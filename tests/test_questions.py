@@ -1899,6 +1899,26 @@ class FoldOlderQuestionTest(TopicFixture, unittest.TestCase):
         self.assertEqual(len(self.painted), 1)
         self.assertIn('question folded token=' + self.old_token, '\n'.join(self.logs))
 
+    def test_fold_older_questions_queries_stores_readonly(self):
+        from covey.core.store import JsonDirectoryStore
+
+        non_readonly = []
+        seen = []
+        real_query = JsonDirectoryStore.query
+
+        def spy_query(store, *args, readonly=False, **filters):
+            if store.directory.name in ('jobs', 'questions'):
+                seen.append((store.directory.name, readonly))
+                if not readonly:
+                    non_readonly.append((store.directory.name, filters))
+            return real_query(store, *args, readonly=readonly, **filters)
+
+        with mock.patch.object(JsonDirectoryStore, 'query', spy_query), \
+                mock.patch.object(self.app.questions, 'fold_question', return_value=False):
+            self.fold()
+        self.assertEqual([name for name, _ in seen], ['questions', 'questions', 'jobs'])
+        self.assertEqual(non_readonly, [])
+
     def test_a_task_still_waiting_for_its_answer_goes_on_as_continued(self):
         job_file = job_path(self.ctx.state_dir, 'om_1105')
         # By hand: the status set back and nothing else, past upsert_job_record's transitions and stamps.

@@ -205,14 +205,18 @@ class Sender:
 
     # What a process sends ----------------------------------------------------------------------------------------
 
-    def record(self, folder, name, data, mono):
+    def record(self, folder, name, data, mono, parsed=None):
         rev = None
-        try:
-            value = json.loads(data)
-            if isinstance(value, dict) and _int(value.get("revision")):
-                rev = value["revision"]
-        except (ValueError, UnicodeDecodeError):
-            return
+        if isinstance(parsed, dict):
+            if _int(parsed.get("revision")):
+                rev = parsed["revision"]
+        else:
+            try:
+                value = json.loads(data)
+                if isinstance(value, dict) and _int(value.get("revision")):
+                    rev = value["revision"]
+            except (ValueError, UnicodeDecodeError):
+                return
         self.send({"t": "rec", "f": folder, "r": name, "rev": rev, "m": mono}, data, slot=("rec", folder, name), keep=True)
 
     def trace(self, key, start, end, full, line, mono=None):
@@ -502,7 +506,7 @@ def serve_local(state_dir, callback, traces=None):
     _local = (_states(state_dir), callback, traces)
 
 
-def wrote(folder, name, data):
+def wrote(folder, name, data, *, mono=None, record=None):
     """core/state.py atomic_write_bytes' hook, once ``name`` is written in ``folder`` (renamed in place): to the
     Bridge's memory or to the Bridge, for the records of FOLDERS; nothing in any other process. Never raises."""
     local, sender = _local, _sender
@@ -514,11 +518,14 @@ def wrote(folder, name, data):
         if base not in FOLDERS:
             return
         parent = os.path.dirname(folder)
-        mono = time.monotonic_ns()  # Still under the writer's record lock: its order among the writes of the record.
+        stamp = time.monotonic_ns() if mono is None else mono  # Captured under the writer's lock to preserve write order.
         if local is not None and parent in local[0]:
-            local[1](base, name, bytes(data), mono)
+            local[1](base, name, record if isinstance(record, dict) else bytes(data), stamp)
         elif sender is not None and parent in sender.states:
-            sender.record(base, name, bytes(data), mono)
+            if isinstance(record, dict):
+                sender.record(base, name, bytes(data), stamp, parsed=record)
+            else:
+                sender.record(base, name, bytes(data), stamp)
     except Exception:  # noqa: BLE001 - a hint never fails its write
         pass
 
@@ -537,6 +544,11 @@ def traced(state_dir, key, start, end, full, line):
             sender.trace(key, start, end, full, bytes(line))
     except Exception:  # noqa: BLE001 - a hint never fails its write
         pass
+
+
+def local_active() -> bool:
+    """Whether this process registers a local in-memory receiver (the Bridge)."""
+    return _local is not None
 
 
 def sender():

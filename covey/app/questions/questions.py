@@ -976,7 +976,7 @@ def fold_older_questions(ctx, harness_questions, *, topic=None):
         return
     store = directory_store(ctx.state_dir / "questions")
     scope = {"topic_id": topic[0], "chat_id": topic[1]} if topic else {}
-    for topic_id, chat in sorted({(r["topic_id"], r["chat_id"]) for _, r in store.query(**scope, status="pending")}):
+    for topic_id, chat in sorted({(r["topic_id"], r["chat_id"]) for _, r in store.query(**scope, status="pending", readonly=True)}):
         try:
             _fold_in_topic(ctx, owners, runtime, store, topic_id, chat)
         except Exception as exc:  # noqa: BLE001 - never stops startup or a message; the next poll tries again
@@ -985,13 +985,13 @@ def fold_older_questions(ctx, harness_questions, *, topic=None):
 
 def _fold_in_topic(ctx, owners, runtime, store, topic_id, chat):
     """fold_older_questions in one topic."""
-    rows = store.query(topic_id=topic_id, chat_id=chat)
+    rows = store.query(topic_id=topic_id, chat_id=chat, readonly=True)
     newest = max((r for _, r in rows if _shown(r)), key=_order, default=None)
     older = sorted(((path, r) for path, r in rows if newest and r.get("status") == "pending"
                     and _order(r) < _order(newest)), key=lambda row: _order(row[1]))
     if not older:
         return
-    jobs = {r.get("key"): r for _, r in directory_store(ctx.state_dir / "jobs").query(topic_id=topic_id, chat_id=chat)}
+    jobs = {r.get("key"): r for _, r in directory_store(ctx.state_dir / "jobs").query(topic_id=topic_id, chat_id=chat, readonly=True)}
     scoped = dataclasses.replace(ctx, topic_id=topic_id)
     gone = {}  # By Harness: the Questions that folded some, and those questions' tokens and tasks.
     for path, record in older:

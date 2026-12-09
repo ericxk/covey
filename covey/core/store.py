@@ -14,7 +14,7 @@ from pathlib import Path
 from covey.core import file_cache, storage_watch, timing
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS
-from covey.core.state import atomic_write_bytes
+from covey.core.state import atomic_write_bytes, write_json
 
 FRESH_SECONDS = 1.0  # A scan older than this is redone whatever the directory says.
 SETTLE_SECONDS = 2.0  # Non-journaled directory mtime younger than this may still absorb same-tick renames.
@@ -34,6 +34,48 @@ INDEX_SECONDS = 300.0
 RELIST = "!"
 MARK_MISSES = True
 _missed = set()  # The folders (str) where a note of this process failed and no RELIST was written since.
+_journal_guard = threading.Lock()
+_journal_queues: dict[str, _JournalBatcher] = {}
+
+
+class _JournalBatcher:
+    """In-process leader-follower group commit state for one directory's ``.journal``."""
+
+    __slots__ = ("cond", "writing", "pending", "next_gen", "done_gen")
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.writing = False
+        self.pending: dict[str, None] = {}
+        self.next_gen = 1
+        self.done_gen = 0
+
+
+def _outbox_pending(record) -> bool:
+    """Whether ``record`` may be due for saved-result redelivery (independent of wall-clock ``outbox_next_at``)."""
+    if record.get("outbox_version") != 1:
+        return False
+    if record.get("outbox_state") in ("paused", "delivered"):
+        return False
+    if record.get("delivery_ok") is True and not (
+        record.get("execution_status") == "waiting_user" and record.get("question_delivery_ok") is not True
+    ):
+        return False
+    if not record.get("paused_question_delivery") and (
+        record.get("verified_reply_authorized") is not True
+        or record.get("verified_reply_state") != "authorized"
+    ):
+        return False
+    return True
+
+
+# Lightweight in-memory active subsets per folder (built on load, maintained on record updates; never persisted in .index).
+ACTIVE_SETS = {
+    "jobs": {
+        "outbox_pending": _outbox_pending,
+        "policy_retry_active": lambda record: record.get("policy_retry_state") in ("pending", "submitting"),
+    },
+}
 INDEX = ".index"  # JsonDirectoryStore.save_index; not *.json either.
 LEGACY_INDEXED = ('topic_id', 'chat_id', 'job_id', 'status', 'request_id')  # Fields older .index files carried before ``indexed`` was saved.
 INDEXED = (*LEGACY_INDEXED, 'auto_retry_state')  # The fields a query can filter on.
@@ -101,25 +143,75 @@ def unlisten(callback):
         _listeners.remove(callback)
 
 
+def _batcher_for(folder_key: str) -> _JournalBatcher:
+    with _journal_guard:
+        batcher = _journal_queues.get(folder_key)
+        if batcher is None:
+            if len(_journal_queues) >= 256:
+                idle = [key for key, item in _journal_queues.items() if not item.writing and not item.pending]
+                for key in idle:
+                    _journal_queues.pop(key, None)
+            batcher = _JournalBatcher()
+            _journal_queues[folder_key] = batcher
+        return batcher
+
+
+def _append_journal_batch(folder: Path, names: tuple[str, ...]) -> None:
+    """Coalesce concurrent in-process ``.journal`` appends for ``folder`` into one ``open/write/close`` per wave."""
+    folder_key = str(folder)
+    batcher = _batcher_for(folder_key)
+    with batcher.cond:
+        for item in names:
+            batcher.pending[item] = None
+        if batcher.writing:
+            target = batcher.next_gen
+            while batcher.done_gen < target:
+                batcher.cond.wait()
+            return
+        batcher.writing = True
+        try:
+            while batcher.pending:
+                batch = tuple(batcher.pending)
+                batcher.pending.clear()
+                batch_gen = batcher.next_gen
+                batcher.next_gen += 1
+                missed = MARK_MISSES and folder_key in _missed
+                batcher.cond.release()
+                ok = False
+                try:
+                    payload = ((RELIST + "\n" if missed else "") + "".join(f"{item}\n" for item in batch)).encode()
+                    fd = os.open(folder / JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                    try:
+                        os.write(fd, payload)
+                    finally:
+                        os.close(fd)
+                    ok = True
+                except OSError:
+                    ok = False
+                finally:
+                    batcher.cond.acquire()
+                if ok:
+                    if missed:
+                        _missed.discard(folder_key)
+                elif MARK_MISSES:
+                    _missed.add(folder_key)
+                batcher.done_gen = batch_gen
+                batcher.cond.notify_all()
+        finally:
+            batcher.writing = False
+            if batcher.done_gen < batcher.next_gen - 1:
+                batcher.done_gen = batcher.next_gen - 1
+            batcher.cond.notify_all()
+
+
 def note_change(folder, name):
     """A writer's note that it wrote record ``name`` in ``folder``, for the folders that keep a journal.
-    One short append (2-4 ms on NAS); if it fails, readers see the write at their next full listing, or (MARK_MISSES)
-    once this process's next note there has put RELIST before its name."""
+    Coalesces concurrent writers in this process into a single append while preserving synchronous visibility;
+    if an append fails, readers catch up at the next listing or once this process's next note writes RELIST."""
     folder = Path(folder)
     if folder.name not in JOURNALED:
         return
-    missed = MARK_MISSES and str(folder) in _missed
-    try:
-        fd = os.open(folder / JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, ((RELIST + "\n" if missed else "") + name + "\n").encode())
-        finally:
-            os.close(fd)
-        if missed:
-            _missed.discard(str(folder))
-    except OSError:
-        if MARK_MISSES:
-            _missed.add(str(folder))
+    _append_journal_batch(folder, (name,))
     notify(folder.name, name)
 
 
@@ -180,7 +272,9 @@ class JsonDirectoryStore:
         self.signature = None
         self.settled = False
         self.checked_at = 0.0
-        self.cache = ({}, {})  # (fingerprints, records), replaced whole under ``lock``: _read takes it without.
+        self._fingerprints = {}  # name -> (ino, mtime_ns, size), updated in place under ``lock``.
+        self._records = {}  # name -> the whole record, updated in place under ``lock``.
+        self._entries = {}  # name -> immutable (fingerprint, record) pair for lock-free single-file ``_read``.
         self.fields = {}  # name -> its INDEXED fields, for every record known.
         self.inodes = {}  # name -> inode number of the file the fields came from.
         self.seen = {}  # name -> (first, last) marks of the read its entry comes from; a gone file's while needed.
@@ -190,6 +284,9 @@ class JsonDirectoryStore:
         self.seeded = False  # .index tried (_seed).
         self.indexed_fields = frozenset(INDEXED)  # Which INDEXED fields every entry in ``fields`` reflects.
         self.seeded_missing = set()  # Names seeded from an older .index lacking a new INDEXED field, not yet read from disk.
+        self.active_predicates = ACTIVE_SETS.get(self.directory.name, {})
+        self.active = {key: set() for key in self.active_predicates}  # Active key -> matching record file names.
+        self.active_unknown = set()  # Names seeded from .index whose full records have not yet been inspected for ``active``.
         self.version, self.saved, self.saved_at = 0, -1, 0.0
         self.index = {}  # (field, value) -> the names whose INDEXED ``field`` is ``value``; kept as ``fields`` move (_index_one).
         self.changes = 0  # Counts the changes of the records in memory, for ``touched``.
@@ -213,19 +310,57 @@ class JsonDirectoryStore:
         self.applied = self.stale = 0  # Records ``apply`` put in, and those it found older than what it had.
 
     @property
+    def cache(self):
+        return self._fingerprints, self._records
+
+    @property
     def records(self):
         """name -> the whole record, once read."""
-        return self.cache[1]
+        return self._records
 
     @property
     def fingerprints(self):
-        return self.cache[0]
+        return self._fingerprints
 
-    def query(self, where=None, *, log=None, narrow=None, readonly=False, **filters):
-        """(path, a copy of the record) per record matching the indexed ``filters`` and, when given,
-        ``where(record)``. A filter's value is one value, or a set (frozenset) of them: any of those
-        (status=RUNNING). ``where`` sees the cached record (it must not change it), so only the
-        records it accepts are copied. A record ``where`` raises on (a field of the wrong type) is
+    def _update_active(self, name, record):
+        """Maintain in-memory active subsets for ``name``; caller holds ``lock``."""
+        self.active_unknown.discard(name)
+        if not self.active_predicates:
+            return
+        if record is None:
+            for members in self.active.values():
+                members.discard(name)
+            return
+        for key, predicate in self.active_predicates.items():
+            try:
+                matched = bool(predicate(record))
+            except Exception:  # noqa: BLE001 - keep malformed records eligible so query's where logs and skips them
+                matched = True
+            if matched:
+                self.active[key].add(name)
+            else:
+                self.active[key].discard(name)
+
+    def _hydrate_active(self, active, filters=None):
+        """Read records seeded from .index whose active-subset membership is not yet known."""
+        if active is None or active not in self.active:
+            return
+        with self._held():
+            if not self.active_unknown:
+                return
+            need = self.active_unknown & self._selected(filters) if filters else set(self.active_unknown)
+            paths = [self.directory / name for name in sorted(need) if name not in self._records and name in self.fields]
+        if paths:
+            with self._leading(wait=True):
+                with self._held():
+                    paths = [path for path in paths if path.name not in self._records and path.name in self.fields]
+                self._fetch(paths)
+
+    def query(self, where=None, *, log=None, narrow=None, readonly=False, active=None, **filters):
+        """(path, a copy of the record) per record matching the indexed ``filters``, optional in-memory
+        ``active`` subset name, and, when given, ``where(record)``. A filter's value is one value, or a set
+        (frozenset) of them: any of those (status=RUNNING). ``where`` sees the cached record (it must not change it),
+        so only the records it accepts are copied. A record ``where`` raises on (a field of the wrong type) is
         left out, and ``log`` gets one line for it until the file changes: one bad record must not
         stop a loop over the others. Inside one_scan() a repeated query reuses the scan. Only the
         records the filters select are read, if not read before. ``narrow(fields)``, when given, tests a record's
@@ -239,15 +374,17 @@ class JsonDirectoryStore:
         one interpreter lock. The caller and whatever it hands them to must change nothing in them, nested lists and
         dicts included. What is in memory is never changed in place either (``_merge`` and ``_put`` put a record in
         whole), so a record so read stays as it was read while other threads write."""
+        if active is not None and active not in self.active:
+            raise ValueError(f"unknown active index: {active}")
         self._look(time.monotonic())
-        rows, missing = self._rows(filters, narrow)
+        self._hydrate_active(active, filters)
+        rows, missing = self._rows(filters, narrow, active=active)
         if missing:  # Known only by their fields (from .index): read by one thread at a time.
             with self._leading(wait=True):
                 with self._held():  # Less those another thread read while this one waited.
-                    records = self.records
-                    missing = [path for path in missing if path.name not in records and path.name in self.fields]
+                    missing = [path for path in missing if path.name not in self._records and path.name in self.fields]
                 self._fetch(missing)
-            rows, _ = self._rows(filters, narrow)
+            rows, _ = self._rows(filters, narrow, active=active)
         return [(self.directory / name, record if readonly else copy.deepcopy(record)) for name, record in rows
                 if where is None or self._accepts(where, name, record, log)]
 
@@ -269,16 +406,22 @@ class JsonDirectoryStore:
                 return [(self.directory / name, copy.deepcopy(record)) for name, record in rows]
         return self.query(**filters)
 
-    def _rows(self, filters, narrow):
-        """((name, the cached record) of each record ``filters`` and ``narrow`` select, in name order; the paths of those
-        known only by their fields), from one look at what is in memory: its records are replaced whole, never
-        changed, so ``narrow`` runs on them after the lock is let go."""
+    def _rows(self, filters, narrow, active=None):
+        """((name, the cached record) of each record ``filters``, ``active`` and ``narrow`` select, in name order;
+        the paths of those known only by their fields), from what is in memory: ``narrow`` runs with no lock held."""
         with self._held():
-            fields = {name: self.fields[name] for name in self._selected(filters)}
-            records = self.records
-        names = sorted(name for name, each in fields.items() if narrow is None or self._narrows(narrow, each))
-        return ([(name, records[name]) for name in names if name in records],
-                [self.directory / name for name in names if name not in records])
+            selected = self._selected(filters, active=active)
+            if not selected:
+                return [], []
+            if narrow is None:
+                names = sorted(selected)
+                return ([(name, self._records[name]) for name in names if name in self._records],
+                        [self.directory / name for name in names if name not in self._records])
+            fields = {name: self.fields[name] for name in selected}
+        names = sorted(name for name, each in fields.items() if self._narrows(narrow, each))
+        with self._held():
+            return ([(name, self._records[name]) for name in names if name in self._records],
+                    [self.directory / name for name in names if name not in self._records])
 
     def _hydrate_unindexed(self, keys, filters=None):
         """Read records seeded from an older .index that lacked any field in ``keys``, narrowed by already-indexed ``filters``."""
@@ -359,14 +502,19 @@ class JsonDirectoryStore:
         finally:
             self.refreshing.release()
 
-    def _selected(self, filters):
-        """The names of the records whose indexed fields match ``filters``, a set of the caller's own. Taken from the
-        smallest of the index's sets the filters name and narrowed by the others, none at all once one is empty: a
-        query of one topic then costs that topic's records, not a copy of every name first (12000 job records: 0.3 ms a
-        query, made hundreds of times a second by the background loops). The index holds only names in ``fields``."""
-        if not filters:
-            return set(self.fields)
+    def _selected(self, filters, active=None):
+        """The names of the records whose indexed fields (and optional ``active`` subset) match ``filters``, as a fresh
+        set. Taken from the smallest set first so selective queries touch only their own records."""
         found = []
+        if active is not None:
+            names = self.active[active] | self.active_unknown if self.active_unknown else self.active[active]
+            if not names:
+                return set()
+            if not filters:
+                return set(names)
+            found.append(names)
+        elif not filters:
+            return set(self.fields)
         for key, value in filters.items():
             if isinstance(value, (set, frozenset)):
                 if not value:
@@ -586,6 +734,8 @@ class JsonDirectoryStore:
             self.inodes = {name: inode for name, (inode, _) in entries.items()}
             self.journal, self.listed_at = position, now - age
             self.index = _built(self.fields)
+            self.active = {key: set() for key in self.active_predicates}
+            self.active_unknown = set(self.fields) if self.active_predicates else set()
             if seeded_indexed >= frozenset(INDEXED) or not self.fields:
                 self.indexed_fields = frozenset(INDEXED)
                 self.seeded_missing = set()
@@ -750,7 +900,7 @@ class JsonDirectoryStore:
         before (None: not known) of each record whose fields changed, for ``_reindex``."""
         if not seen:
             return {}, []
-        fingerprints, records = dict(self.fingerprints), dict(self.records)
+        fingerprints, records, entries = self._fingerprints, self._records, self._entries
         moved, doubts = {}, []
         for name, first, last, fingerprint, record, there in seen:
             was = self.seen.get(name)
@@ -763,6 +913,9 @@ class JsonDirectoryStore:
                 if there and fingerprint is not None:  # The file as it was: its next change is read again.
                     fingerprints[name] = fingerprint
                     self.inodes[name] = fingerprint[0]
+                    kept = records.get(name)
+                    if kept is not None:
+                        entries[name] = (fingerprint, kept)
                 continue
             self.ahead.pop(name, None)
             self.seen[name] = (first, last)
@@ -776,21 +929,29 @@ class JsonDirectoryStore:
                 self.inodes.pop(name, None)
             if not there:
                 records.pop(name, None)
+                entries.pop(name, None)
                 self.fields.pop(name, None)
                 self.invalid.discard(name)
+                self._update_active(name, None)
             elif record is None:
                 records.pop(name, None)
+                entries.pop(name, None)
                 self.fields.pop(name, None)
                 self.invalid.add(name)
+                self._update_active(name, None)
             else:
                 records[name] = record
+                if fingerprint is not None:
+                    entries[name] = (fingerprint, record)
+                else:
+                    entries.pop(name, None)
                 self.fields[name] = _fields_of(record)
                 self.invalid.discard(name)
+                self._update_active(name, record)
             if self.fields.get(name) != before:
                 moved.setdefault(name, before)  # The first ``before``: the index holds it until _reindex.
             if records.get(name) is not old:
                 self._touch(name, there)
-        self.cache = (fingerprints, records)
         if not self.seeded_missing and self.indexed_fields != frozenset(INDEXED):
             self.indexed_fields = frozenset(INDEXED)
             self.version += 1
@@ -853,14 +1014,17 @@ class JsonDirectoryStore:
             self.stale += 1
             return False
         mark = next(self.marks)  # A read begun before it is older: _merge drops it, or reads the file again.
-        fingerprints, records = self.cache
-        records = dict(records)
-        records[name] = record
-        self.cache = (fingerprints, records)
+        self._records[name] = record
+        fp = self._fingerprints.get(name)
+        if fp is not None:
+            self._entries[name] = (fp, record)
+        else:
+            self._entries.pop(name, None)
         before, after = self.fields.get(name), _fields_of(record)
         self.fields[name] = after
         self.invalid.discard(name)
         self.seeded_missing.discard(name)
+        self._update_active(name, record)
         if not self.seeded_missing and self.indexed_fields != frozenset(INDEXED):
             self.indexed_fields = frozenset(INDEXED)
             self.version += 1
@@ -960,16 +1124,16 @@ class JsonDirectoryStore:
     def _read(self, path):
         """(name, fingerprint, record) of one file; the record this store has when the file is unchanged,
         None when it cannot be read or is not an object. Reads only: the scans run it in parallel."""
-        fingerprints, records = self.cache  # One pair, as it runs without the lock.
-        known = path.name in records
+        entry = self._entries.get(path.name)
+        known = entry is not None or path.name in self._records
         try:
             with storage_watch.watched("查文件 " + storage_watch.named(path)):
                 st = file_cache.retry_transient(path.stat, retry_enoent=known)
         except OSError:
             return path.name, None, None
         fingerprint = (st.st_ino, st.st_mtime_ns, st.st_size)
-        if fingerprints.get(path.name) == fingerprint and known:  # A failed read is tried again.
-            return path.name, fingerprint, records[path.name]
+        if entry is not None and entry[0] == fingerprint:  # A failed read is tried again.
+            return path.name, fingerprint, entry[1]
         try:
             with storage_watch.watched("读记录 " + storage_watch.named(path)):
                 text = file_cache.retry_transient(path.read_text, retry_enoent=True)
@@ -1055,7 +1219,6 @@ def update_question(path, change, *, expected=None):
     revisions stays without one): an untouched file keeps its mtime, which maintenance reads as the
     topic's last activity. The record, or None when its status is not in ``expected`` or ``change``
     left it. Never hold this lock while sending it."""
-    from covey.core.state import write_private_text
     path = Path(path)
     with resource_lock('question', path):
         before = json.loads(file_cache.retry_transient(path.read_text, retry_enoent=True))
@@ -1072,7 +1235,7 @@ def update_question(path, change, *, expected=None):
         if after != before:
             if 'revision' in after:
                 after['revision'] = int(after['revision']) + 1
-            write_private_text(path, json.dumps(after, ensure_ascii=False))
+            write_json(path, after, ensure_ascii=False)
         return after
 
 

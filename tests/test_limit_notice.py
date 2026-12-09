@@ -187,6 +187,38 @@ class NoticeTest(unittest.TestCase):
         self.tick(NOW + 200)
         self.assertTrue(any("limit notice failed" in line for line in self.logs))
 
+    def test_stops_filters_by_auto_retry_state_index_and_reads_readonly(self):
+        import copy
+        from covey.core.store import JsonDirectoryStore
+
+        for number in range(1, 21):
+            upsert_job_record(self.state, f"done-{number}", job_id=number, topic_id=f"done-{number}",
+                              chat_id=CHAT, backend="claude", status="done")
+        self.stop(21, at=NOW)
+        self.stop(22, at=NOW + 5)
+
+        seen_calls = []
+        real_query = JsonDirectoryStore.query
+
+        def spy_query(store, *args, **kwargs):
+            if store.directory.name == "jobs":
+                seen_calls.append(kwargs)
+            return real_query(store, *args, **kwargs)
+
+        copied = []
+        real_deepcopy = copy.deepcopy
+        fake_copy = SimpleNamespace(deepcopy=lambda value: copied.append(value.get("job_id")) or real_deepcopy(value))
+        with mock.patch.object(JsonDirectoryStore, "query", spy_query), \
+                mock.patch("covey.core.store.copy", fake_copy):
+            found = limit_notice.stops(self.state, CHAT)
+
+        self.assertEqual(len(found), 2)
+        self.assertEqual(copied, [])
+        self.assertEqual(len(seen_calls), 1)
+        self.assertEqual(seen_calls[0].get("auto_retry_state"), "pending")
+        self.assertEqual(seen_calls[0].get("chat_id"), CHAT)
+        self.assertTrue(seen_calls[0].get("readonly"))
+
 
 if __name__ == "__main__":
     unittest.main()

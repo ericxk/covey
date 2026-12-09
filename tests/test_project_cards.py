@@ -1272,8 +1272,7 @@ class FoldedCardTest(CardCase):
 
 class IndexReadTest(CardCase):
     """The cards ask each second for the lead's and the members' newest job and whether the lead runs a turn: picked and
-    counted in the job store's index, so one record is copied, not every record the topic has (a lead with hundreds held
-    the GIL most of the time)."""
+    counted in the job store's index, read readonly without copying records."""
 
     def spy(self):
         from covey.core.store import JsonDirectoryStore
@@ -1282,19 +1281,19 @@ class IndexReadTest(CardCase):
 
         def query(store, *args, readonly=False, **filters):
             rows = real(store, *args, readonly=readonly, **filters)
-            if store.directory.name == "jobs" and not readonly:  # The copies it made, by the filters it took.
-                seen.append((filters, len(rows)))
+            if store.directory.name == "jobs":
+                seen.append((filters, len(rows), readonly))
             return rows
         return mock.patch.object(JsonDirectoryStore, "query", query), seen
 
-    def test_newest_job_copies_only_the_one_with_the_largest_number(self):
+    def test_newest_job_reads_only_the_one_with_the_largest_number_readonly(self):
         for number in (3, 12, 7):
             self.job(LEAD, number, "done")
         patch, seen = self.spy()
         with patch:
             found = project_facts.newest_job(self.state, LEAD)
         self.assertEqual(found["job_id"], 12)
-        self.assertEqual(seen, [({"topic_id": LEAD, "job_id": 12}, 1)])
+        self.assertEqual(seen, [({"topic_id": LEAD, "job_id": 12}, 1, True)])
 
     def test_newest_job_reads_them_all_without_a_whole_number(self):
         for key in ("draft-b", "draft-a"):
@@ -1303,8 +1302,34 @@ class IndexReadTest(CardCase):
         with patch:
             found = project_facts.newest_job(self.state, LEAD)
         self.assertEqual(found["job_id"], "draft-a")  # As before: none has a number, the first by file name.
-        self.assertEqual(seen, [({"topic_id": LEAD}, 2)])
+        self.assertEqual(seen, [({"topic_id": LEAD}, 2, True)])
         self.assertIsNone(project_facts.newest_job(self.state, T2))
+
+    def test_pending_question_reads_readonly_without_copying(self):
+        import copy
+        from covey.core.store import JsonDirectoryStore
+
+        write_json(self.state / "questions" / "q1.json", {
+            "token": "q1", "topic_id": LEAD, "chat_id": CHAT, "status": "pending", "created_at": 1000.0,
+            "question_message_id": "om_q1", "questions": [{"header": "确认", "question": "继续吗？"}],
+        })
+        copied = []
+        real_deepcopy = copy.deepcopy
+        fake_copy = SimpleNamespace(deepcopy=lambda value: copied.append(value) or real_deepcopy(value))
+        seen = []
+        real_query = JsonDirectoryStore.query
+
+        def spy_query(store, *args, readonly=False, **filters):
+            if store.directory.name == "questions":
+                seen.append(readonly)
+            return real_query(store, *args, readonly=readonly, **filters)
+
+        with mock.patch.object(JsonDirectoryStore, "query", spy_query), \
+                mock.patch("covey.core.store.copy", fake_copy):
+            got = project_facts.pending_question(self.state, [LEAD])
+        self.assertEqual(got, (LEAD, "om_q1"))
+        self.assertEqual(seen, [True])
+        self.assertEqual(copied, [])
 
     def test_newest_job_reads_them_all_when_the_picked_one_went_in_between(self):
         for number in (3, 5):
@@ -1443,3 +1468,48 @@ class FactsCacheTest(CardCase):
         with mock.patch.object(project_cards, "avatar_of", return_value="img_v3_second"):
             self.assertEqual(cards.avatar(ctx, rec, seen, 1011.0), "img_v3_second")
         self.assertEqual(seen["avatar_name"], new_pic)
+
+    def test_refresh_skips_facts_and_render_during_min_gap_cooldown(self):
+        self.job(LEAD, 1, "running")
+        self.tick(1000.0)
+        self.assertEqual(self.put.call_count, 1)
+        # Inputs change inside MIN_GAP cooldown: before the fix, refresh() ran full facts() + project_card() and threw them away.
+        self.job(LEAD, 2, "running", status_message="继续推进")
+        with mock.patch.object(project_cards, "facts", wraps=project_cards.facts) as facts_spy, \
+                mock.patch.object(project_cards, "project_card", wraps=project_cards.project_card) as card_spy:
+            self.tick(1000.0 + project_cards.MIN_GAP / 2)
+        self.assertEqual((facts_spy.call_count, card_spy.call_count), (0, 0))
+        self.assertEqual(self.put.call_count, 1)
+        self.job(LEAD, 3, "done")
+        self.tick(1000.0 + project_cards.MIN_GAP + 1.0)
+        self.assertEqual(self.put.call_count, 2)
+
+    def test_tick_runs_inside_file_cache_reading_and_staggers_member_cache(self):
+        from covey.core import file_cache
+
+        self.assertGreater(project_facts.MEMBER_SECONDS, project_cards.REDRAW)
+        self.assertNotEqual(project_facts.MEMBER_SECONDS % project_cards.REDRAW, 0)
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+        observed = []
+        real_facts = project_cards.facts
+
+        def spy_facts(*args, **kwargs):
+            observed.append(file_cache.active() is not None)
+            return real_facts(*args, **kwargs)
+
+        with mock.patch.object(project_cards, "facts", side_effect=spy_facts):
+            self.tick(1000.0)
+        self.assertEqual(observed, [True])
+
+    def test_facts_skips_memory_listing_when_memory_counts_is_available(self):
+        with mock.patch.object(project_facts, "memory_counts", return_value=(3, 2)), \
+                mock.patch.object(project_facts, "memory_listing",
+                                  side_effect=AssertionError("memory_listing computed despite memory_counts")):
+            shown = project_facts.facts(self.state, self.record(), 1100.0, {})
+        self.assertEqual((shown.memory_counts, shown.memory, shown.memory_total), ((3, 2), (), 0))
+        with mock.patch.object(project_facts, "memory_counts", return_value=()), \
+                mock.patch.object(project_facts, "memory_listing", return_value=((("reg", "内容"),), 1)) as listed:
+            fallback = project_facts.facts(self.state, self.record(), 1100.0, {})
+        listed.assert_called_once()
+        self.assertEqual((fallback.memory_counts, fallback.memory_total), ((), 1))

@@ -242,15 +242,16 @@ def tick(gateway, ctx):
     """Settle every scheduled retry: resolve one a stopped Bridge left mid-submit, cancel one whose topic moved on,
     queue one whose stopped task has ended. Runs every few seconds in the Bridge's outbox loop."""
     retries = select_job_records(ctx.state_dir, lambda r: r.get("policy_retry_state") in ("submitting", "pending"),
-                                 log=gateway.runtime.log)
+                                 log=gateway.runtime.log, active="policy_retry_active")
     if not retries:
         return
     keys = [r["key"] for r in retries if r.get("policy_retry_state") == "submitting"]
     topics = [(r.get("topic_id"), r.get("chat_id")) for r in retries if r.get("policy_retry_state") == "pending"]
     # Read, not copied, as auto_retry.tick's: only compared (checked_target).
+    topic_filter = {"topic_id": frozenset(topic for topic, _ in topics if topic)} if not keys and topics else {}
     records = select_job_records(ctx.state_dir, lambda r: any(r.get("retry_of") == key for key in keys) or any(
         r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics), log=gateway.runtime.log,
-        readonly=True)
+        readonly=True, **topic_filter)
     for record in retries:
         if record.get("policy_retry_state") == "submitting":
             queued = bool(record.get("retried_by")) or any(r.get("retry_of") == record["key"] for r in records)

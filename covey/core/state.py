@@ -7,15 +7,18 @@ from __future__ import annotations
 
 import datetime as _dt
 import errno
+import itertools
 import json
 import logging
 import os
 import tempfile
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from covey.core import file_cache, live_channel, storage_watch
-from covey.core.locks import shared_file_lock
+from covey.core.locks import defer_after_shared_lock, shared_file_lock
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -45,10 +48,60 @@ def _umask():
 # the umask takes some of it away.
 _PRIVATE_DIRS: set = set()
 _UMASK = _umask()
+_WRITE_SEQ = itertools.count(1)
+_WRITE_GUARD = threading.Lock()
+_LATEST_WRITES: dict[str, int] = {}
+_CARRIED_RECORD = threading.local()  # (str(path), dict) carried across write_private_text without altering its signature.
+
+
+def _snapshot_json(value):
+    """Copy plain JSON containers so callers mutating their dict afterwards never alter cached store records."""
+    kind = type(value)
+    if kind is str or kind is int or kind is float or kind is bool or value is None:
+        return value
+    if kind is dict:
+        out = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                return None
+            copied = _snapshot_json(item)
+            if copied is None and item is not None:
+                return None
+            out[key] = copied
+        return out
+    if kind is list or kind is tuple:
+        out = []
+        for item in value:
+            copied = _snapshot_json(item)
+            if copied is None and item is not None:
+                return None
+            out.append(copied)
+        return out
+    return None
+
+
+def _run_post_write(path: Path, folder: Path, data: bytes, *, key: str, seq: int, mono: int,
+                    notify: bool, journaled: bool, record) -> None:
+    """Update caches, live channel and journal after ``path`` was replaced, guarding against out-of-order writers."""
+    with _WRITE_GUARD:
+        is_latest = _LATEST_WRITES.get(key) == seq
+    if is_latest:
+        file_cache.wrote(path, data)
+        with _WRITE_GUARD:
+            still_latest = _LATEST_WRITES.get(key) == seq
+            if still_latest:
+                _LATEST_WRITES.pop(key, None)
+        if not still_latest:
+            file_cache.drop(path)  # A newer write raced past while statting: drop so the newer data wins.
+    if notify:
+        from covey.core.store import note_change
+        live_channel.wrote(folder, path.name, data, mono=mono, record=record)
+        if journaled:
+            note_change(folder, path.name)  # Other processes catch up from this line (core/store.py).
 
 
 def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, suffix: str = ".tmp",
-                       notify: bool = True, remake=None) -> None:
+                       notify: bool = True, remake=None, record=None) -> None:
     """``data`` as the whole of ``path``: written to a private temp file next to it, then renamed over it, so a
     reader sees the old file or the new one. The directory must exist (FileNotFoundError otherwise).
 
@@ -62,6 +115,11 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
     registry writes ever become frequent."""
     folder = path.parent
     prefix = f".{path.name}." if prefix is None else prefix
+    if record is None:
+        carried = getattr(_CARRIED_RECORD, "pair", None)
+        if carried is not None and carried[0] == str(path):
+            record = carried[1]
+            _CARRIED_RECORD.pair = None
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
     except FileNotFoundError:
@@ -82,14 +140,30 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
         except OSError:
             pass
         raise
-    file_cache.wrote(path, data)  # The Bridge's copy of the files its page reads (core/file_cache.py), when it keeps one.
+    # Capture write order and mark in-memory directory invalidation immediately while any record lock is still held;
+    # run NAS-touching cache updates, live channel dispatch and journal appends outside SharedFileLock.
+    key = str(path)
+    seq = next(_WRITE_SEQ)
+    mono = time.monotonic_ns()
+    with _WRITE_GUARD:
+        _LATEST_WRITES[key] = seq
+    journaled = False
     if notify:
-        from covey.core.store import invalidate_directory, note_change
+        from covey.core.store import JOURNALED, invalidate_directory, note_change
         invalidate_directory(folder, path.name)
-        # With the 本机实时通道 on, the record as written: into the Bridge's memory, or sent to it from a task runner
-        # (core/live_channel.py). Before note_change: the listeners it calls read it from there.
-        live_channel.wrote(folder, path.name, data)
-        note_change(folder, path.name)  # Other processes catch up from this line (core/store.py).
+        journaled = folder.name in JOURNALED
+        if not journaled:
+            # Non-journaled folders do no disk I/O in note_change; keep it synchronous for form-transition checks.
+            note_change(folder, path.name)
+    carried_record = None
+    if notify and journaled and isinstance(record, dict):
+        carried_record = _snapshot_json(record) if live_channel.local_active() else {"revision": record.get("revision")}
+    post = lambda: _run_post_write(  # noqa: E731
+        path, folder, data, key=key, seq=seq, mono=mono, notify=notify, journaled=journaled,
+        record=carried_record,
+    )
+    if not defer_after_shared_lock(post):
+        post()
 
 
 def write_private_text(path: Path, content: str) -> None:
@@ -184,9 +258,20 @@ def claim_once(folder: Path, name: str, content: bytes | str | None = None) -> b
             logging.getLogger(__name__).warning("claim temp cleanup failed path=%s error=%s", tmp, cleanup_exc)
 
 
-def write_json(path: Path, value, **dumps) -> None:
-    """``write_private_text`` of ``json.dumps(value, **dumps)``."""
-    write_private_text(path, json.dumps(value, **dumps))
+def write_json(path: Path, value, trailing_newline: bool = False, **dumps) -> None:
+    """``write_private_text`` of ``json.dumps(value, **dumps)`` (carrying dict records for in-memory fast paths)."""
+    text = json.dumps(value, **dumps)
+    if trailing_newline:
+        text += "\n"
+    if isinstance(value, dict) and "default" not in dumps and Path(path).parent.name in live_channel.FOLDERS:
+        prev = getattr(_CARRIED_RECORD, "pair", None)
+        _CARRIED_RECORD.pair = (str(path), value)
+        try:
+            write_private_text(path, text)
+        finally:
+            _CARRIED_RECORD.pair = prev
+    else:
+        write_private_text(path, text)
 
 
 _RAISE = object()

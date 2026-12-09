@@ -182,19 +182,20 @@ class ProjectCards:
         if not projects.enabled():
             return
         now = time.time() if now is None else now
-        for record in projects.records(ctx.state_dir, readonly=True):  # Every second: read as cached, none copied.
-            if isinstance(record.get("pause_ask"), dict):
+        with file_cache.reading():
+            for record in projects.records(ctx.state_dir, readonly=True):  # Every second: read as cached, none copied.
+                if isinstance(record.get("pause_ask"), dict):
+                    try:
+                        self.ask(ctx, record, now)
+                    except Exception as exc:  # noqa: BLE001 - the project's own card still refreshes
+                        self.runtime.log(f"project pause card failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
+                card = record.get("card") if isinstance(record.get("card"), dict) else {}
+                if not card.get("card_id") or not card.get("message_id"):
+                    continue  # Still being sent (created), or no card yet.
                 try:
-                    self.ask(ctx, record, now)
-                except Exception as exc:  # noqa: BLE001 - the project's own card still refreshes
-                    self.runtime.log(f"project pause card failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
-            card = record.get("card") if isinstance(record.get("card"), dict) else {}
-            if not card.get("card_id") or not card.get("message_id"):
-                continue  # Still being sent (created), or no card yet.
-            try:
-                self.refresh(ctx, record, card, now)
-            except Exception as exc:  # noqa: BLE001 - the others still refresh
-                self.runtime.log(f"project card refresh failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
+                    self.refresh(ctx, record, card, now)
+                except Exception as exc:  # noqa: BLE001 - the others still refresh
+                    self.runtime.log(f"project card refresh failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
 
     def refresh(self, ctx, record, card, now) -> None:
         pid = str(record["id"])
@@ -217,6 +218,8 @@ class ProjectCards:
             return self.fold(ctx, record, card, seen, now)
         if now - float(card.get("created_at") or record.get("created_at") or now) > FLIP_AFTER:
             return self.flip(ctx, record, card, seen, now)
+        if now - seen["wrote"] < MIN_GAP:
+            return  # Inside write cooldown: skip facts() and full card build until another write is allowed.
         looked = self.inputs(ctx, record)
         if looked == seen.get("inputs") and seen.get("drawn") == seen["digest"] and 0 <= now - seen["looked_at"] < REDRAW:
             return  # The card says what these say: nothing to draw again yet.
@@ -224,7 +227,7 @@ class ProjectCards:
         built = project_card(view)
         digest = digest_of(built)
         seen.update(inputs=looked, drawn=digest, looked_at=now)
-        if digest == seen["digest"] or now - seen["wrote"] < MIN_GAP:
+        if digest == seen["digest"]:
             return
         if self.write(ctx, record, card, seen, built, now):
             projects.update_card(ctx.state_dir, pid, digest=digest, wrote_at=now)
@@ -245,12 +248,14 @@ class ProjectCards:
     def fold(self, ctx, record, card, seen, now) -> None:
         """A project folded away for being idle (``projects.folded``): its card is one line, written once (a card that is not changed
         is not written again); the card is not closed, so the next look after the project opens again draws it whole."""
+        if now - seen["wrote"] < MIN_GAP:
+            return
         idle = record.get("idle") if isinstance(record.get("idle"), dict) else {}
         days = idle.get("days") if isinstance(idle.get("days"), (int, float)) and not isinstance(idle.get("days"), bool) \
             and idle["days"] > 0 else projects.idle_days()
         built = idle_card(record.get("name"), days)
         digest = digest_of(built)
-        if digest == seen["digest"] or now - seen["wrote"] < MIN_GAP:
+        if digest == seen["digest"]:
             return
         if self.write(ctx, record, card, seen, built, now):
             projects.update_card(ctx.state_dir, str(record["id"]), digest=digest, wrote_at=now)

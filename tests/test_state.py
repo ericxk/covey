@@ -215,5 +215,141 @@ class ClaimOnceTests(unittest.TestCase):
             self.assertFalse(state.claim_once(self.folder, "dup", '{"third":3}'))
 
 
+class DeferredPostWriteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name)
+
+    def test_post_write_hooks_run_after_shared_file_lock_and_carry_in_memory_record(self):
+        from covey.core import file_cache, live_channel, locks, store as store_module
+        from covey.core.jobs import upsert_job_record
+
+        jobs_dir = self.state / "jobs"
+        store = store_module.directory_store(jobs_dir)
+        store.query()
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+        applied = []
+
+        def on_local(folder, name, payload, mono):
+            if isinstance(payload, dict):
+                applied.append((folder, name, payload))
+                store.apply(name, payload, origin="local")
+
+        live_channel.serve_local(self.state, on_local)
+        self.addCleanup(live_channel.reset)
+
+        lock_states = {}
+        real_fc_wrote = file_cache.wrote
+        real_lc_wrote = live_channel.wrote
+        real_note = store_module.note_change
+
+        def wrap_fc(path, data):
+            lock_states["file_cache"] = locks.holding_shared_file_lock()
+            return real_fc_wrote(path, data)
+
+        def wrap_lc(folder, name, data, **kwargs):
+            lock_states["live_channel"] = locks.holding_shared_file_lock()
+            return real_lc_wrote(folder, name, data, **kwargs)
+
+        def wrap_note(folder, name):
+            if Path(folder).name == "jobs":
+                lock_states["note_change"] = locks.holding_shared_file_lock()
+            return real_note(folder, name)
+
+        with mock.patch.object(file_cache, "wrote", side_effect=wrap_fc), \
+                mock.patch.object(live_channel, "wrote", side_effect=wrap_lc), \
+                mock.patch.object(store_module, "note_change", side_effect=wrap_note), \
+                mock.patch("covey.core.store.json.loads", side_effect=AssertionError("second json.loads")), \
+                mock.patch("covey.core.live_channel.json.loads", side_effect=AssertionError("second json.loads")):
+            written = upsert_job_record(self.state, "k1", topic_id="t1", chat_id="c1", job_id=1, status="running",
+                                        tags=["a"])
+
+        self.assertEqual(lock_states, {"file_cache": False, "live_channel": False, "note_change": False})
+        self.assertEqual((jobs_dir / ".journal").read_text().splitlines(), ["k1.json"])
+        self.assertEqual(len(applied), 1)
+        written["tags"].append("mutated_after")
+        self.assertEqual(store.records["k1.json"]["tags"], ["a"])
+
+    def test_concurrent_locked_writes_never_leave_stale_bytes_in_file_cache(self):
+        import threading
+        import time
+        from covey.core import file_cache, locks
+        from covey.core.locks import shared_file_lock
+
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+        path = self.state / "jobs" / "counter.json"
+        state.write_json(path, {"count": 0})
+        with file_cache.reading():
+            self.assertEqual(read_json(path)["count"], 0)
+
+        real_wrote = file_cache.wrote
+        held_states = []
+
+        def jittered_wrote(target, data):
+            if Path(target).name == "counter.json":
+                held_states.append(locks.holding_shared_file_lock())
+                time.sleep(0.001)
+            return real_wrote(target, data)
+
+        errors = []
+
+        def worker():
+            try:
+                for _ in range(15):
+                    with shared_file_lock(path):
+                        cur = state.read_for_write(path)
+                        cur["count"] = cur.get("count", 0) + 1
+                        state.write_json(path, cur)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(file_cache, "wrote", side_effect=jittered_wrote):
+            threads = [threading.Thread(target=worker) for _ in range(6)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(10)
+
+        self.assertEqual(errors, [])
+        self.assertTrue(held_states)
+        self.assertTrue(all(held is False for held in held_states))
+        self.assertEqual(read_json(path)["count"], 90)
+        with file_cache.reading():
+            self.assertEqual(read_json(path)["count"], 90)
+
+    def test_update_question_carries_memory_dict_without_second_json_loads(self):
+        from covey.core import live_channel, store as store_module
+
+        qdir = self.state / "questions"
+        qpath = qdir / "tok1.json"
+        state.write_json(qpath, {"token": "tok1", "topic_id": "t1", "status": "pending"})
+        store = store_module.directory_store(qdir)
+        store.query()
+        received = []
+        live_channel.serve_local(self.state, lambda folder, name, payload, mono: (
+            received.append(payload), store.apply(name, payload, origin="local")))
+        self.addCleanup(live_channel.reset)
+
+        import json as _json
+        loads_count = 0
+        real_loads = _json.loads
+
+        def count_loads(*args, **kwargs):
+            nonlocal loads_count
+            loads_count += 1
+            return real_loads(*args, **kwargs)
+
+        with mock.patch("json.loads", side_effect=count_loads):
+            store_module.update_question(qpath, lambda r: {**r, "status": "submitting"})
+
+        self.assertEqual(len(received), 1)
+        self.assertIsInstance(received[0], dict)
+        self.assertEqual(received[0]["status"], "submitting")
+        self.assertEqual(loads_count, 1)  # Only update_question's read; 0 second loads in live_channel/store.apply.
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,8 @@ def settle_web_only(gateway, ctx, record, *, now=None) -> None:
 
 def tick(gateway, ctx, *, now=None):
     now = time.time() if now is None else now
-    for record in select_job_records(ctx.state_dir, lambda record: due(record, now), log=gateway.runtime.log):
+    for record in select_job_records(ctx.state_dir, lambda record: due(record, now),
+                                     log=gateway.runtime.log, active="outbox_pending"):
         paused = bool(record.get('paused_question_delivery'))
         if gateway.runtime.jobs.settling(record.get('message_id')):
             continue  # The first sender still owns this result.

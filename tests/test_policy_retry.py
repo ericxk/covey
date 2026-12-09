@@ -527,6 +527,34 @@ class PolicyRetryTest(UnifiedCase):
         with self.assertRaises(ValueError):
             policy_retry.advance(self.ctx.state_dir, record['key'], 'pending', 'queued')
 
+    def test_tick_uses_active_subset_and_narrows_secondary_query_by_topic(self):
+        from covey.core.store import JsonDirectoryStore
+
+        for number in range(1, 16):
+            upsert_job_record(self.ctx.state_dir, f'unrelated-{number}', job_id=500 + number,
+                              topic_id=f'unrelated-{number}', chat_id='chat', status='done')
+
+        calls = []
+        real_query = JsonDirectoryStore.query
+
+        def spy_query(store, *args, **kwargs):
+            if store.directory.name == 'jobs':
+                calls.append(kwargs)
+            return real_query(store, *args, **kwargs)
+
+        with mock.patch.object(JsonDirectoryStore, 'query', spy_query):
+            policy_retry.tick(self.app, self.ctx)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].get('active'), 'policy_retry_active')
+
+        calls.clear()
+        record = self.stopped('active-only')
+        with mock.patch.object(JsonDirectoryStore, 'query', spy_query):
+            policy_retry.tick(self.app, self.ctx)
+        self.assertTrue(any(c.get('active') == 'policy_retry_active' for c in calls), calls)
+        topic_filters = [c.get('topic_id') for c in calls if 'topic_id' in c and c.get('readonly')]
+        self.assertTrue(any(isinstance(v, frozenset) and record['topic_id'] in v for v in topic_filters), calls)
+
 
 class ButlerStopTest(unittest.TestCase):
     """A butler turn is not retried: its opened topics, hand-offs and 代答 would run again, without memory of

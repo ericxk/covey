@@ -46,7 +46,7 @@ PROGRESS_RANK = {WAITING: 0, STOPPED: 1, STUCK: 2, RUNNING: 3, CANCELLED: 4}  # 
 OWNER_STOPPED = "你停了这个专项"  # 原因 of a project the owner stopped (core/projects.py pause_tone ``cancelled``).
 NOTHING_RUNS = "没有话题在跑"
 WAITS_OUTSIDE = "在等外部结果"  # Nothing runs, a member's 到点回来看 is pending (its ``look`` after it).
-MEMBER_SECONDS = 10.0  # An ended member's fold (``member_view``) is drawn again at least this often: a 停住了 line may say when it retries.
+MEMBER_SECONDS = 35.0  # Staggered from REDRAW (10 s) so ended members do not expire in lockstep every redraw cycle.
 MEMBERS_KEPT = 4096  # Ended members' folds kept (``_members``); past it they all go and are drawn again as they are asked for.
 FACTS_CACHE_SECONDS = 60.0  # Per-project file-stamped card facts (memory listing, library rows) are rebuilt at least this often.
 FACTS_CACHE_KEPT = 512  # Bounded entry cap for per-project card fact caches; cleared once reached.
@@ -59,17 +59,16 @@ _memory_urls: dict = {}  # project id -> (mono, url)
 
 
 def newest_job(state_dir, topic_id):
-    """``topic_id``'s job record with the largest job number, None without one. The number is picked from the job store's
-    index and only that record is copied: the project cards ask it for each lead and member every second, and a copy of every
-    record of a lead with hundreds of them, to keep one, held the GIL most of the time. A topic with no whole number in the
-    index (or whose record went in between) has them all read, as before."""
+    """``topic_id``'s job record with the largest job number, None without one (returned readonly). The number is picked
+    from the job store's index so only that record is read without copying. A topic with no whole number in the index
+    (or whose record went in between) reads its records readonly as fallback."""
     from covey.app.project.dispatch_cards import job_number
 
     state, topic = Path(state_dir), str(topic_id)
     numbers = [value for value in directory_store(records_dir(state)).field_values("job_id", topic_id=topic)
                if isinstance(value, int) or value.isdigit()]
-    found = topic_job_records(state, topic, job_id=max(numbers, key=int)) if numbers else []
-    return max(found or topic_job_records(state, topic), key=job_number, default=None)
+    found = topic_job_records(state, topic, readonly=True, job_id=max(numbers, key=int)) if numbers else []
+    return max(found or topic_job_records(state, topic, readonly=True), key=job_number, default=None)
 
 
 def pending_question(state_dir, topic_ids):
@@ -77,7 +76,7 @@ def pending_question(state_dir, topic_ids):
     ``topic_ids``; ('', '') for none."""
     best = None
     for topic in topic_ids:
-        for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic, status="pending"):
+        for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic, status="pending", readonly=True):
             if not board_read.asks(row):  # As 等我 counts a question (core/board_read.py waits).
                 continue
             if best is None or (row.get("created_at") or 0) > (best[0] or 0):
@@ -564,7 +563,8 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     if tokens:
         parts.append(answer_card.figure("token", tokens))
     ask = record.get("ask") if isinstance(record.get("ask"), dict) else {}
-    listed = memory_listing(state_dir, record)
+    counts = memory_counts(state_dir, pid)
+    listed = ((), 0) if counts else memory_listing(state_dir, record)
     return Project(project_id=pid, lead_topic=lead, name=str(record.get("name") or ""), status=status,
                    reason=projects.stop_reason(record), need=owned(need), need_url=str(links.get("need") or ""), need_from=need_from,
                    members=members, avatar=str(avatar or ""),
@@ -572,7 +572,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    lead_state=projects.reason_words(record) or lead_now, lead_note=owned(lead_note(record)),
                    lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),
                    triage=triage_lines(record), joins=join_lines(state_dir, record), memory=listed[0], memory_total=listed[1],
-                   memory_counts=memory_counts(state_dir, pid), memory_url=memory_url(pid), library=library_rows(state_dir, pid),
+                   memory_counts=counts, memory_url=memory_url(pid), library=library_rows(state_dir, pid),
                    library_confirm=lib_confirm(record),
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
                    ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),

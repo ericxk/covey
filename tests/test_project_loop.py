@@ -2523,6 +2523,65 @@ class DeterministicReceiptAndPolicyRetryTest(unittest.TestCase):
         # 5. relay_targets._origin_job follows policy_retry_state == "queued" back to the original job.
         self.assertEqual(relay_targets._origin_job(self.state, find_job_record(self.state, retry_key)), (rev_msg, 60))
 
+    def test_project_loop_tick_uses_file_cache_reading_and_readonly_queries(self):
+        from covey.core import file_cache
+        from covey.core.jobs import job_key, upsert_job_record
+        from covey.core.store import JsonDirectoryStore
+
+        lead = projects.lead_topic_id("chat", PID)
+        write_json(self.state / "topics" / lead / "topic.json", {
+            "topic_id": lead, "chat_id": "chat", "harness_id": "claude",
+            "project": projects.project_field(PID, projects.LEAD),
+        })
+        key = job_key("lead-job", 70)
+        upsert_job_record(self.state, key, job_id=70, message_id="lead-job", chat_id="chat", topic_id=lead,
+                          status="done")
+        write_json(self.state / "questions" / "qloop.json", {
+            "token": "qloop", "topic_id": lead, "chat_id": "chat", "job_key": key, "status": "pending",
+            "origin": project_loop.ASK_ORIGIN, "created_at": NOW,
+        })
+        project_lead.add_receipt(self.state, PID, "owner_said", "检查状态", thread=self.topic, at=NOW)
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+
+        import sys
+        non_readonly = []
+        cache_active = []
+        real_query = JsonDirectoryStore.query
+
+        def spy_query(store, *args, readonly=False, **filters):
+            if store.directory.name in ("jobs", "questions"):
+                cache_active.append(file_cache.active() is not None)
+                frame = sys._getframe(1)
+                from_loop = False
+                for _ in range(5):
+                    if frame is None:
+                        break
+                    if frame.f_code.co_filename.endswith("project_loop.py"):
+                        from_loop = True
+                        break
+                    if frame.f_code.co_filename.endswith("project_end.py"):
+                        break
+                    frame = frame.f_back
+                if from_loop and not readonly:
+                    non_readonly.append((store.directory.name, filters))
+            return real_query(store, *args, readonly=readonly, **filters)
+
+        loop = project_loop.ProjectLoop(
+            SimpleNamespace(log=lambda _: None, shutdown=mock.Mock()),
+            SimpleNamespace(state_dir=self.state, topics=SimpleNamespace(apps={})),
+        )
+        rec = projects.read_record(self.state, PID)
+        with mock.patch.object(JsonDirectoryStore, "query", spy_query):
+            loop.tick(NOW + 5)
+            project_loop.asks_owner(self.state, rec)
+            project_loop.has_question(self.state, [lead])
+            project_loop.quietest(self.state, NOW + 5)
+            project_loop.held_for_lead(self.state, self.topic, 70)
+            project_loop.receipt_job(self.state, {"taken_by": key})
+        self.assertEqual(non_readonly, [])
+        self.assertTrue(cache_active and cache_active[0] is True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1133,3 +1133,148 @@ class IndexKeptTest(unittest.TestCase):
         self.assertEqual(counted.count(auto_retry_state='pending'), 1)
         self.assertEqual(counted.field_values('auto_retry_state', topic_id='t0'), {'pending'})
         self.assertEqual(counted.stamp(auto_retry_state='pending')[0], 1)
+
+    def test_active_subsets_avoid_full_scan_and_preserve_index_format(self):
+        due = dict(outbox_version=1, delivery_ok=False, outbox_state='pending', outbox_next_at=0, backend='gone',
+                   verified_reply_authorized=True, verified_reply_state='authorized')
+        self.write('outbox-due.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 1, 'status': 'done', **due})
+        self.write('outbox-later.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 2, 'status': 'done',
+                                         **{**due, 'outbox_next_at': time.time() + 120}})
+        self.write('policy-p.json', {'topic_id': 't2', 'chat_id': 'c1', 'job_id': 3, 'status': 'cancelled',
+                                     'policy_retry_state': 'pending'})
+        self.write('policy-s.json', {'topic_id': 't2', 'chat_id': 'c1', 'job_id': 4, 'status': 'cancelled',
+                                     'policy_retry_state': 'submitting'})
+        for number in range(5, 26):
+            self.write(f'done-{number}.json', {'topic_id': f't{number % 4}', 'chat_id': 'c1', 'job_id': number,
+                                               'status': 'done', 'outbox_version': 1, 'delivery_ok': True})
+        store = directory_store(self.path)
+        store.query()
+
+        visited_outbox = []
+        found_outbox = store.query(lambda r: visited_outbox.append(r['job_id']) or True,
+                                   active='outbox_pending', readonly=True)
+        self.assertEqual(sorted(p.name for p, _ in found_outbox), ['outbox-due.json', 'outbox-later.json'])
+        self.assertEqual(sorted(visited_outbox), [1, 2])
+
+        visited_policy = []
+        found_policy = store.query(lambda r: visited_policy.append(r['job_id']) or True,
+                                   active='policy_retry_active', readonly=True)
+        self.assertEqual(sorted(p.name for p, _ in found_policy), ['policy-p.json', 'policy-s.json'])
+        self.assertEqual(sorted(visited_policy), [3, 4])
+
+        with self.assertRaises(ValueError):
+            store.query(active='unknown_subset')
+
+        # Saved .index keeps the existing format (no active subset keys persisted, auto_retry_state intact).
+        self.assertTrue(store.save_index(every=0))
+        saved = json.loads((self.path / store_module.INDEX).read_text())
+        self.assertEqual(set(saved['indexed']), set(store_module.INDEXED))
+        self.assertNotIn('outbox_pending', saved['indexed'])
+        self.assertNotIn('policy_retry_active', saved['indexed'])
+        self.assertNotIn('outbox_pending', saved['entries']['outbox-due.json'][1])
+
+        # Cold process seeded from .index hydrates unknown entries on first active query, then stays selective.
+        fresh = store_module.JsonDirectoryStore(self.path)
+        self.assertEqual(sorted(p.name for p, _ in fresh.query(active='outbox_pending', readonly=True)),
+                         ['outbox-due.json', 'outbox-later.json'])
+        read, real_read = [], store_module.JsonDirectoryStore._read
+        with mock.patch.object(store_module.JsonDirectoryStore, '_read',
+                               lambda s, f: read.append(f.name) or real_read(s, f)):
+            again = []
+            self.assertEqual(len(fresh.query(lambda r: again.append(r['job_id']) or True,
+                                             active='outbox_pending', readonly=True)), 2)
+        self.assertEqual(read, [])
+        self.assertEqual(sorted(again), [1, 2])
+
+        # Transitions via disk write, local apply, and deletion remove entries from active subsets.
+        self.write('outbox-due.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 1, 'status': 'done',
+                                       'outbox_version': 1, 'delivery_ok': True})
+        self.later()
+        self.assertEqual([p.name for p, _ in fresh.query(active='outbox_pending', readonly=True)], ['outbox-later.json'])
+        fresh.apply('outbox-later.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 2, 'status': 'done',
+                                          'outbox_version': 1, 'outbox_state': 'delivered'}, origin='local')
+        self.assertEqual(fresh.query(active='outbox_pending', readonly=True), [])
+        (self.path / 'policy-p.json').unlink()
+        store_module.note_change(self.path, 'policy-p.json')
+        self.later()
+        self.assertEqual([p.name for p, _ in fresh.query(active='policy_retry_active', readonly=True)], ['policy-s.json'])
+
+    def test_outbox_tick_skips_due_check_when_no_jobs_are_pending(self):
+        for number in range(1, 21):
+            upsert_job_record(self.root, f'done-{number}', job_id=number, topic_id='t1', chat_id='c1',
+                              status='done', outbox_version=1, delivery_ok=True)
+        gateway = SimpleNamespace(runtime=SimpleNamespace(jobs=JobRegistry(), log=lambda *a: None), apps={})
+        real_due = outbox.due
+        checked = []
+        with mock.patch.object(outbox, 'due', side_effect=lambda rec, now: checked.append(rec['job_id']) or real_due(rec, now)):
+            outbox.tick(gateway, SimpleNamespace(state_dir=self.root))
+        self.assertEqual(checked, [])
+
+    def test_merge_and_put_update_records_in_place_without_copying_entire_dict(self):
+        query = store_module.JsonDirectoryStore.query.unchecked
+        for number in range(1, 25):
+            self.write(f'{number}.json', {'topic_id': 't', 'job_id': number, 'status': 'done'})
+        store = directory_store(self.path)
+        (_, first), = query(store, job_id=1, readonly=True)
+        before_records = store.records
+        self.write('1.json', {'topic_id': 't', 'job_id': 1, 'status': 'failed'})
+        self.later()
+        (_, second), = query(store, job_id=1, readonly=True)
+        self.assertIs(store.records, before_records)
+        store.apply('1.json', {'topic_id': 't', 'job_id': 1, 'status': 'cancelled'}, origin='local')
+        (_, third), = query(store, job_id=1, readonly=True)
+        self.assertIs(store.records, before_records)
+        self.assertEqual([first['status'], second['status'], third['status']], ['done', 'failed', 'cancelled'])
+
+    def test_journal_batcher_coalesces_concurrent_appends_with_synchronous_durability(self):
+        self.path.mkdir(parents=True, exist_ok=True)
+        real_open = os.open
+        opens = 0
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        seen_on_return = {}
+        errors = []
+
+        def tracked_open(file, *args, **kwargs):
+            nonlocal opens
+            if Path(file).name == store_module.JOURNAL:
+                opens += 1
+                if opens == 1:
+                    first_entered.set()
+                    release_first.wait(5)
+            return real_open(file, *args, **kwargs)
+
+        def worker(idx):
+            try:
+                name = f'job-{idx}.json'
+                store_module.note_change(self.path, name)
+                lines = set((self.path / store_module.JOURNAL).read_text().splitlines())
+                seen_on_return[idx] = name in lines
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch('covey.core.store.os.open', side_effect=tracked_open):
+            leader = threading.Thread(target=worker, args=(0,))
+            leader.start()
+            self.assertTrue(first_entered.wait(5))
+            followers = [threading.Thread(target=worker, args=(idx,)) for idx in range(1, 12)]
+            for thread in followers:
+                thread.start()
+            batchers = getattr(store_module, '_journal_queues', None)
+            if batchers is not None:
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    batcher = batchers.get(str(self.path))
+                    if batcher is not None and len(batcher.pending) >= 11:
+                        break
+                    time.sleep(0.002)
+            release_first.set()
+            leader.join(5)
+            for thread in followers:
+                thread.join(5)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(seen_on_return), 12)
+        self.assertTrue(all(seen_on_return.values()), seen_on_return)
+        self.assertLessEqual(opens, 3, f'expected coalesced journal opens, got {opens}')
+        lines = (self.path / store_module.JOURNAL).read_text().splitlines()
+        self.assertEqual(set(lines), {f'job-{idx}.json' for idx in range(12)})

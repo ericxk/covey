@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import file_cache, look
-from covey.core.state import ensure_private_dir, utc_now_iso, write_private_text
+from covey.core.state import ensure_private_dir, utc_now_iso, write_json
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING, merge_job_record
@@ -492,7 +492,7 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
             record['timings'] = {**fields['timings'], **current.get('timings', {})}
             record['latency_ms'] = durations(record['timings'])
         record.setdefault("created_at", now)
-        write_private_text(path, json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
     if existing is None and record.get("topic_id"):  # A new job: its topic's archived turns come back for the web page.
         from covey.core import job_archive
         job_archive.revive_topic(state_dir, record["topic_id"])
@@ -517,7 +517,7 @@ def slim_finished_job_record(state_dir: Path, key: str) -> bool:
                 or not any(name in current for name in FINISHED_UNREAD_FIELDS)):
             return False
         slim = {name: value for name, value in current.items() if name not in FINISHED_UNREAD_FIELDS}
-        write_private_text(path, json.dumps(slim, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        write_json(path, slim, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
         return True
 
 
@@ -540,7 +540,7 @@ def housekeep_job_record(state_dir: Path, key: str, *, when: Any = None, restore
         record = merge_job_record(current, {**fields, "key": key})
         if "updated_at" in current:
             record["updated_at"] = current["updated_at"]
-        write_private_text(path, json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
+        write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
         return record
 
 

@@ -175,26 +175,27 @@ class Overview:
         chat = self.chat()
         if not chat:
             return  # No private chat with the owner yet: nowhere to pin it.
-        self.settle(ctx, chat)
-        view = file_cache.scoped(self.view)(ctx, chat, now)  # What it reads of the disk from memory, with the 本机实时通道 on.
-        path = record_path(ctx.state_dir, chat, RECORD)
-        record = read_object(path)
-        if (record.get("chat_id") != chat or not record.get("card_id") or not record.get("message_id")
-                or now - float(record.get("sent_at") or 0) >= ROTATE or self.failures >= FAILS):
-            if now - self.send_tried < SEND_RETRY:
-                return
-            self.send_tried = now
-            new = self.send(ctx, path, record, chat, view, now)
-            if new is None:
-                return
-            if record.get("message_id"):
-                self.retire(ctx, record)
-            record = new
-        else:
-            self.redraw(ctx, path, record, view, now)
-        self.pin(ctx, path, record, now)
-        if "board" in view:
-            self.pins.tick(ctx, chat, read_object(path), now)
+        with file_cache.reading():
+            self.settle(ctx, chat)
+            view = self.view(ctx, chat, now)
+            path = record_path(ctx.state_dir, chat, RECORD)
+            record = read_object(path)
+            if (record.get("chat_id") != chat or not record.get("card_id") or not record.get("message_id")
+                    or now - float(record.get("sent_at") or 0) >= ROTATE or self.failures >= FAILS):
+                if now - self.send_tried < SEND_RETRY:
+                    return
+                self.send_tried = now
+                new = self.send(ctx, path, record, chat, view, now)
+                if new is None:
+                    return
+                if record.get("message_id"):
+                    self.retire(ctx, record)
+                record = new
+            else:
+                self.redraw(ctx, path, record, view, now)
+            self.pin(ctx, path, record, now)
+            if "board" in view:
+                self.pins.tick(ctx, chat, read_object(path), now)
 
     # What the card shows.
 
@@ -508,7 +509,8 @@ class Overview:
             self.runtime.log("pinned overview pin failed")
             return
         with resource_lock("pinned-overview", str(path)):
-            saved = read_object(path)
+            with file_cache.bypass():
+                saved = read_object(path)
             if saved.get("message_id") == record["message_id"]:
                 write_json(path, {**saved, "pinned_at": now})
         self.runtime.log(f"pinned overview pinned message={record['message_id'][-8:]}")

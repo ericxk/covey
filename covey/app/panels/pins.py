@@ -87,7 +87,7 @@ from pathlib import Path
 from covey.core.process_env import env_flag
 from covey.app.butler import butler_relay
 from covey.app.panels.status_cards import StatusCards, card_message
-from covey.core import board_read, placement, projects
+from covey.core import board_read, file_cache, placement, projects
 from covey.core.board_read import seconds, started_at, top_read
 from covey.core.locks import resource_lock
 from covey.core.butler import traits
@@ -310,7 +310,8 @@ def dismiss(state, chat, topics, at, group="", by=""):
     the owner's 不管了 click (``undismiss`` and ``last_click`` know such an entry; a hand unpin or the butler's is not)."""
     path = record_path(state, chat)
     with resource_lock("pinned-topics", str(path)):
-        record = read_object(path)
+        with file_cache.bypass():
+            record = read_object(path)
         dismissed = record.get("dismissed") if record.get("chat_id") == chat else None
         dismissed = dict(dismissed) if isinstance(dismissed, dict) else {}
         new = [topic for topic in topics if topic not in dismissed]
@@ -341,7 +342,8 @@ def undismiss(state, chat, taken):
     was answered or retired, a newer one brought it back: ``active_dismissed``) is left as it is. The topics put back."""
     path = record_path(state, chat)
     with resource_lock("pinned-topics", str(path)):
-        record = read_object(path)
+        with file_cache.bypass():
+            record = read_object(path)
         dismissed = record.get("dismissed") if record.get("chat_id") == chat else None
         if not isinstance(dismissed, dict):
             return []
@@ -401,35 +403,36 @@ class PinnedTopics:
         ``board_results``. The topics taken off (``dismissed``) are the record's either way: 不管了 is the owner's word on a
         topic (the page's, the butler's, a card's), not a rule of the pins, so a deployment without the board keeps it too
         (2026-12-03: with COVEY_PINNED_TOPICS=0 nothing could take a stopped topic off the page)."""
-        record = read_object(record_path(state, chat))
-        ours = record.get("chat_id") == chat
-        if self.since is None:
-            self.since = seconds(record.get("since"), now) if board else 0.0
-        if self.keep_since is None:
-            self.keep_since = seconds(record.get("keep_since") if ours else None, now) if board else None
-        if self.stopped_since is None:
-            self.stopped_since = seconds(record.get("stopped_since") if ours else None, now) if board else None
-        table = record.get("results") if board and ours and isinstance(record.get("results"), dict) else {}
-        if read is None or read.keep != frozenset(table):
-            read = board_read.read(state, chat, now, keep=table)
-        questions, self.priority = read.questions, read.priority
-        rules = board_read.Rules(self.since, self.keep_since, self.stopped_since, table, top_read(read.seen, chat),
-                                 functools.partial(butler_relay.relayed, state), functools.partial(butler_relay.inline_at, state))
-        found = board_read.groups(questions, read.jobs, read.seen, now, rules, read.cells, read.starts)
-        # 要你处理's groups (``asks``): topic by topic, and a stop counts however long before the board it ended (``since``,
-        # ``stopped_since`` are what the board pins, not what asks for the owner); seen or not as the board has it.
-        self.topics = board_read.groups(questions, read.jobs, read.seen, now, dataclasses.replace(
-            rules, since=0.0, stopped_since=None), None, read.starts)
-        self.cells = read.cells
-        self.rows = [aimed(state, chat, row) for row in rows_of(found, self.priority)]
-        self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in self.rows
-                        if row["group"] == "result"}
-        self.asking = frozenset(row.get("topic_id") for row in questions if row.get("topic_id"))
-        # Taken off whether or not the board is laid; one brought back by a newer question or result is not (``active_dismissed``).
-        self.dismissed = active_dismissed(record.get("dismissed") if ours else None, self.rows, self.asking)
-        self.unseen = board_read.unseen(found, self.dismissed)
-        pins = record.get("pins") if ours and isinstance(record.get("pins"), list) else []
-        return self.rows, {pin.get("topic_id") for pin in pins if isinstance(pin, dict) and pin.get("message_id")}
+        with file_cache.reading():
+            record = read_object(record_path(state, chat))
+            ours = record.get("chat_id") == chat
+            if self.since is None:
+                self.since = seconds(record.get("since"), now) if board else 0.0
+            if self.keep_since is None:
+                self.keep_since = seconds(record.get("keep_since") if ours else None, now) if board else None
+            if self.stopped_since is None:
+                self.stopped_since = seconds(record.get("stopped_since") if ours else None, now) if board else None
+            table = record.get("results") if board and ours and isinstance(record.get("results"), dict) else {}
+            if read is None or read.keep != frozenset(table):
+                read = board_read.read(state, chat, now, keep=table)
+            questions, self.priority = read.questions, read.priority
+            rules = board_read.Rules(self.since, self.keep_since, self.stopped_since, table, top_read(read.seen, chat),
+                                     functools.partial(butler_relay.relayed, state), functools.partial(butler_relay.inline_at, state))
+            found = board_read.groups(questions, read.jobs, read.seen, now, rules, read.cells, read.starts)
+            # 要你处理's groups (``asks``): topic by topic, and a stop counts however long before the board it ended (``since``,
+            # ``stopped_since`` are what the board pins, not what asks for the owner); seen or not as the board has it.
+            self.topics = board_read.groups(questions, read.jobs, read.seen, now, dataclasses.replace(
+                rules, since=0.0, stopped_since=None), None, read.starts)
+            self.cells = read.cells
+            self.rows = [aimed(state, chat, row) for row in rows_of(found, self.priority)]
+            self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in self.rows
+                            if row["group"] == "result"}
+            self.asking = frozenset(row.get("topic_id") for row in questions if row.get("topic_id"))
+            # Taken off whether or not the board is laid; one brought back by a newer question or result is not (``active_dismissed``).
+            self.dismissed = active_dismissed(record.get("dismissed") if ours else None, self.rows, self.asking)
+            self.unseen = board_read.unseen(found, self.dismissed)
+            pins = record.get("pins") if ours and isinstance(record.get("pins"), list) else []
+            return self.rows, {pin.get("topic_id") for pin in pins if isinstance(pin, dict) and pin.get("message_id")}
 
     def asks(self, state, chat, waits, now, off=None, *, proposals=False):
         """要你处理 of ``chat`` as the last ``look`` found it (core/board_read.py asking): ``waits`` (core/board_read.py waits,
@@ -446,47 +449,48 @@ class PinnedTopics:
         """One round toward the board ``look`` found, once 手上的事 (``index``, its record) is pinned in ``chat``."""
         if index.get("chat_id") != chat or not index.get("pinned_at"):
             return
-        path = record_path(ctx.state_dir, chat)
-        record = read_object(path)
-        pins = [pin for pin in record.get("pins") or [] if isinstance(pin, dict) and pin.get("message_id")]
-        dismissed = record.get("dismissed") if record.get("chat_id") == chat else None
-        self.read = dict(dismissed) if isinstance(dismissed, dict) else {}
-        dismissed = active_dismissed(dismissed, self.rows, self.asking)
-        state = ctx.state_dir
-        # A status card its topic no longer uses (the 话题区) keeps no place: its turn's card goes.
-        held = [pin for pin in pins if status_pinned(state, chat, pin.get("topic_id") or "")
-                or pin["message_id"] != card_message(state, pin.get("topic_id") or "")]
-        pinned, _ = choose(buffered(self.rows, held, self.priority, now), dismissed)
-        # A status card says where its topic is now, not where ``buffered`` keeps its pin.
-        now_rows = {row["topic"]: row for row in self.rows}
-        cards = self.status.ensure(ctx, chat, [{**now_rows.get(row["topic"], row),
-                                                "started": started_at(now_rows.get(row["topic"], row).get("record") or {})}
-                                               for row in pinned if status_pinned(state, chat, row["topic"])], now)
-        pinned = [{**row, "message_id": cards[row["topic"]]} if row["topic"] in cards else row for row in pinned]
-        groups = {row["message_id"]: row for row in pinned}
-        current = [pin["message_id"] for pin in pins]
-        laid = record.get("index_message_id") == index["message_id"]
-        steps = plan([row["message_id"] for row in pinned], current, frozenset() if laid else frozenset(current))
-        saved = {"schema_version": 1, "chat_id": chat, "since": now if self.since is None else self.since,
-                 "keep_since": now if self.keep_since is None else self.keep_since,
-                 "stopped_since": now if self.stopped_since is None else self.stopped_since, "results": self.results,
-                 "index_message_id": record.get("index_message_id"),
-                 "pins": [{**pin, "group": groups[pin["message_id"]]["group"], "at": groups[pin["message_id"]]["at"]}
-                          if pin["message_id"] in groups else pin for pin in pins], "dismissed": dismissed}
-        if not steps:
-            if not laid or saved != record:
-                self.save(path, {**saved, "index_message_id": index["message_id"]})
-            return
-        if now - self.ran_at < GAP * 2 ** min(self.failures, BACKOFF):
-            return
-        self.ran_at = now
-        for op, message in steps:
-            if not self.step(ctx, path, saved, op, message, groups.get(message), now):
-                self.failures += 1
-                self.runtime.log(f"pinned board failed op={op} message={message[-8:]} failures={self.failures}")
+        with file_cache.reading():
+            path = record_path(ctx.state_dir, chat)
+            record = read_object(path)
+            pins = [pin for pin in record.get("pins") or [] if isinstance(pin, dict) and pin.get("message_id")]
+            dismissed = record.get("dismissed") if record.get("chat_id") == chat else None
+            self.read = dict(dismissed) if isinstance(dismissed, dict) else {}
+            dismissed = active_dismissed(dismissed, self.rows, self.asking)
+            state = ctx.state_dir
+            # A status card its topic no longer uses (the 话题区) keeps no place: its turn's card goes.
+            held = [pin for pin in pins if status_pinned(state, chat, pin.get("topic_id") or "")
+                    or pin["message_id"] != card_message(state, pin.get("topic_id") or "")]
+            pinned, _ = choose(buffered(self.rows, held, self.priority, now), dismissed)
+            # A status card says where its topic is now, not where ``buffered`` keeps its pin.
+            now_rows = {row["topic"]: row for row in self.rows}
+            cards = self.status.ensure(ctx, chat, [{**now_rows.get(row["topic"], row),
+                                                    "started": started_at(now_rows.get(row["topic"], row).get("record") or {})}
+                                                   for row in pinned if status_pinned(state, chat, row["topic"])], now)
+            pinned = [{**row, "message_id": cards[row["topic"]]} if row["topic"] in cards else row for row in pinned]
+            groups = {row["message_id"]: row for row in pinned}
+            current = [pin["message_id"] for pin in pins]
+            laid = record.get("index_message_id") == index["message_id"]
+            steps = plan([row["message_id"] for row in pinned], current, frozenset() if laid else frozenset(current))
+            saved = {"schema_version": 1, "chat_id": chat, "since": now if self.since is None else self.since,
+                     "keep_since": now if self.keep_since is None else self.keep_since,
+                     "stopped_since": now if self.stopped_since is None else self.stopped_since, "results": self.results,
+                     "index_message_id": record.get("index_message_id"),
+                     "pins": [{**pin, "group": groups[pin["message_id"]]["group"], "at": groups[pin["message_id"]]["at"]}
+                              if pin["message_id"] in groups else pin for pin in pins], "dismissed": dismissed}
+            if not steps:
+                if not laid or saved != record:
+                    self.save(path, {**saved, "index_message_id": index["message_id"]})
                 return
-        self.failures = 0
-        self.save(path, {**saved, "index_message_id": index["message_id"]})
+            if now - self.ran_at < GAP * 2 ** min(self.failures, BACKOFF):
+                return
+            self.ran_at = now
+            for op, message in steps:
+                if not self.step(ctx, path, saved, op, message, groups.get(message), now):
+                    self.failures += 1
+                    self.runtime.log(f"pinned board failed op={op} message={message[-8:]} failures={self.failures}")
+                    return
+            self.failures = 0
+            self.save(path, {**saved, "index_message_id": index["message_id"]})
 
     def step(self, ctx, path, saved, op, message, row, now):
         """One step, ``saved`` brought up to date and written once it is done; False when a call failed."""
@@ -556,7 +560,8 @@ class PinnedTopics:
         """``record`` written, with what ``dismiss`` wrote since the round read the record (added to ``record``
         too, for the round's next writes)."""
         with resource_lock("pinned-topics", str(path)):
-            disk = read_object(path)
+            with file_cache.bypass():
+                disk = read_object(path)
             theirs = disk.get("dismissed") if disk.get("chat_id") == record["chat_id"] else None
             for topic, value in (theirs if isinstance(theirs, dict) else {}).items():
                 if isinstance(value, dict) and self.read.get(topic) != value:

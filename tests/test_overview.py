@@ -688,6 +688,29 @@ class TopLevelQuestionsTest(OverviewCase):
             self.assertEqual((proj_row["waiting"], proj_row["running"]), (1, 2))
             self.assertEqual((paused_row["waiting"], paused_row["running"]), (1, 0))
 
+    def test_step_wraps_settle_and_pins_tick_in_file_cache_reading(self):
+        from covey.core import file_cache, topic_seen
+
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+        seen = {}
+        real_settle = self.overview.settle
+        real_pins = self.overview.pins.tick
+
+        def spy_settle(*args, **kwargs):
+            seen["settle"] = file_cache.active() is not None
+            return real_settle(*args, **kwargs)
+
+        def spy_pins(*args, **kwargs):
+            seen["pins"] = file_cache.active() is not None
+            return real_pins(*args, **kwargs)
+
+        with mock.patch.dict(os.environ, {ENV: "1", topic_seen.PINNED_TOPICS_ENV: "1"}), \
+                mock.patch.object(self.overview, "settle", side_effect=spy_settle), \
+                mock.patch.object(self.overview.pins, "tick", side_effect=spy_pins):
+            self.overview.step(self.ctx, NOW)
+        self.assertEqual(seen, {"settle": True, "pins": True})
+
 
 class SpeakerTest(unittest.TestCase):
     def test_the_words_of_each_speaker(self):

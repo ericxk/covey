@@ -1,5 +1,6 @@
 """Resource-scoped locks. The registry never holds a lock during I/O."""
 import fcntl
+import logging
 import os
 import re
 import threading
@@ -9,8 +10,10 @@ from pathlib import Path
 from covey.core import storage_watch
 from covey.core.file_lock import open_lock, runtime_locks_enabled
 
+_LOG = logging.getLogger(__name__)
 _guard = threading.Lock()
 _locks = weakref.WeakValueDictionary()
+_shared_tls = threading.local()  # Per-thread SharedFileLock depth and callbacks deferred until outermost release.
 # Records the bridge and its task runners both rewrite: held across processes too. "answer-cards"
 # (app/turns/answer_cards.py, app/turns/saved_send.py keep): a task runner keeps its answer's Outgoing and lists its cards while the
 # Bridge writes back an upload's 产物 (refresh); held only around reading and writing that file, never another lock.
@@ -30,6 +33,23 @@ def configure_card_locks(state_dir):
     previous = _cards.parent if _cards else None
     _cards = Path(state_dir).absolute() / "cards" if state_dir else None
     return previous
+
+
+def defer_after_shared_lock(callback) -> bool:
+    """Queue ``callback`` to run right after this thread releases its outermost SharedFileLock; False when none is held."""
+    if getattr(_shared_tls, "depth", 0) <= 0:
+        return False
+    deferred = getattr(_shared_tls, "deferred", None)
+    if deferred is None:
+        deferred = []
+        _shared_tls.deferred = deferred
+    deferred.append(callback)
+    return True
+
+
+def holding_shared_file_lock() -> bool:
+    """Whether the current thread currently holds at least one SharedFileLock."""
+    return getattr(_shared_tls, "depth", 0) > 0
 
 
 class SharedFileLock:
@@ -58,6 +78,7 @@ class SharedFileLock:
         if self.depth == 0:
             self.held = storage_watch.watched("持锁 " + self.path.name).enter()
         self.depth += 1
+        _shared_tls.depth = getattr(_shared_tls, "depth", 0) + 1
         return self
 
     def _open_locked(self):
@@ -96,6 +117,18 @@ class SharedFileLock:
                         held.leave()
         finally:
             self.local.release()
+            remaining = max(0, getattr(_shared_tls, "depth", 1) - 1)
+            _shared_tls.depth = remaining
+            if remaining == 0:
+                deferred = getattr(_shared_tls, "deferred", None)
+                if deferred:
+                    pending = list(deferred)
+                    deferred.clear()
+                    for callback in pending:
+                        try:
+                            callback()
+                        except Exception as callback_exc:  # noqa: BLE001 - post-release hooks never mask lock exit
+                            _LOG.warning("deferred post-lock callback failed: %s", type(callback_exc).__name__)
         return False
 
 

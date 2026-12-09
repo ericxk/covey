@@ -747,6 +747,30 @@ class DismissTests(RoundTests):
         self.tick(start + 60 + pins.DEMOTE)
         self.assertEqual(self.feishu.order(), [f"om_loop{cycles}", "om_run4", "om_run3", "om_res", "om_index1"])
 
+    def test_look_and_tick_run_inside_file_cache_reading(self):
+        from covey.core import file_cache
+
+        file_cache.enable()
+        self.addCleanup(file_cache.reset)
+        self.job("a", 1, timings={"backend_started": NOW - 60}, topic="t1")
+        seen = []
+        real_read = pins.read_object
+
+        def spy_read(*args, **kwargs):
+            seen.append(file_cache.active() is not None)
+            return real_read(*args, **kwargs)
+
+        with mock.patch.object(pins, "read_object", side_effect=spy_read):
+            self.overview.pins.look(self.state, "oc_dm", NOW)
+            look_seen = list(seen)
+            seen.clear()
+            self.overview.pins.tick(self.ctx, "oc_dm", {"chat_id": "oc_dm", "message_id": "om_index1",
+                                                        "pinned_at": NOW - 60}, NOW + pins.GAP)
+            tick_seen = list(seen)
+        self.assertEqual(look_seen, [True])
+        self.assertTrue(tick_seen and tick_seen[0] is True, tick_seen)
+        self.assertFalse(tick_seen[-1], tick_seen)  # Locked save() bypasses file_cache.
+
 
 class CardTests(unittest.TestCase):
     def test_the_index_card(self):

@@ -96,7 +96,7 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
+from covey.core import (avatars, board_read, collab, collab_records, failure, file_cache, project_checklist, projects, quota_hold, topic_first, triage,
                         turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
@@ -313,7 +313,7 @@ def inbox(state_dir, project_id) -> list:
     ones (``_settled``) are not read again."""
     folder = project_lead.inbox_dir(state_dir, project_id)
     try:
-        paths = sorted(folder.glob("*.json"))
+        paths = file_cache.paths(folder, "*.json")
     except OSError:
         return []
     with _settled_lock:
@@ -387,7 +387,7 @@ def asks_owner(state_dir, record) -> bool:
         return False
     key = str(record.get("key") or job_key(record.get("message_id"), record.get("job_id")))
     return any(True for _ in directory_store(Path(state_dir) / "questions").query(
-        status="pending", where=lambda row: row.get("job_key") == key and row.get("origin") == ASK_ORIGIN))
+        status="pending", where=lambda row: row.get("job_key") == key and row.get("origin") == ASK_ORIGIN, readonly=True))
 
 
 def lead_busy(state_dir, lead) -> bool:
@@ -423,7 +423,7 @@ def has_question(state_dir, topics) -> bool:
     """Whether any of ``topics`` has an open question waiting on the owner or unconfirmed delivery."""
     store = directory_store(Path(state_dir) / "questions")
     for topic in topics:
-        rows = [row for _, row in store.query(topic_id=topic, status=OPEN_QUESTIONS)]
+        rows = [row for _, row in store.query(topic_id=topic, status=OPEN_QUESTIONS, readonly=True)]
         if rows and waiting.waiting_on((), rows).party in (waiting.OWNER, waiting.UNCERTAIN):
             return True
     return False
@@ -524,7 +524,7 @@ def quietest(state_dir, now=None) -> list:
     first: what ``make_room`` folds and what a refusal names."""
     now = time.time() if now is None else now
     found = []
-    for record in projects.records(state_dir):
+    for record in projects.records(state_dir, readonly=True):
         if projects.state_of(record) != projects.ACTIVE:
             continue
         found.append((now - quiet_since(state_dir, record), record, resting(state_dir, record, unread(state_dir, record["id"]))))
@@ -1199,7 +1199,7 @@ def _watching_projects(state_dir, chat, topic, label, now) -> list[dict]:
         return []
     pat = re.compile(rf"(?<![A-Za-z0-9]){re.escape(label)}(?![0-9])", re.IGNORECASE)
     found = []
-    for proj in projects.records(state_dir, chat):
+    for proj in projects.records(state_dir, chat, readonly=True):
         if proj.get("state") != projects.ACTIVE:
             continue
         threads = [t for t in proj.get("threads") or () if isinstance(t, str)]
@@ -1282,7 +1282,7 @@ def held_for_lead(state_dir, topic, job_id) -> bool:
     if not triage.enabled():
         return False
     return any(True for _ in directory_store(Path(state_dir) / "questions").query(
-        topic_id=topic, where=lambda row: str(row.get("job_id")) == str(job_id) and bool(triage.of(row))))
+        topic_id=topic, where=lambda row: str(row.get("job_id")) == str(job_id) and bool(triage.of(row)), readonly=True))
 
 
 def asked_receipt(state_dir, project_id, topic, record) -> dict:
@@ -1369,7 +1369,7 @@ def receipt_job(state_dir, item) -> str:
     if found is None or not thread:
         return ""
     number = int(found.group(1))
-    for record in topic_job_records(Path(state_dir), thread):
+    for record in topic_job_records(Path(state_dir), thread, readonly=True):
         if str(record.get("job_id") or "") == str(number):
             return str(record.get("key") or job_key(record.get("message_id"), record.get("job_id")))
     return ""
@@ -1486,12 +1486,12 @@ class ProjectLoop:
             return
         self.mine.generation = self.generation if generation is None else generation
         now = time.time() if now is None else now
-        with one_scan():
+        with file_cache.reading(), one_scan():
             if triage.enabled():  # COVEY_PROJECT_TRIAGE=1: receipts for the held questions, the owner's turn for the late ones.
                 triage_flow.sweep(self.env, now, going=lambda: self.going("sweep"))
             if not self.going("projects"):
                 return
-            for record in projects.records(Path(self.env.state_dir), states=(projects.ACTIVE, projects.PAUSED)):
+            for record in projects.records(Path(self.env.state_dir), states=(projects.ACTIVE, projects.PAUSED), readonly=True):
                 pid = str(record.get("id"))
                 if pid in self.stuck and self.stuck[pid].is_alive():
                     continue  # A left-behind look is stuck on it: this one does not get stuck there too.
@@ -2102,7 +2102,7 @@ def failure_held(log, state_dir, record, now=None) -> bool:
         if not needs_owner(record):
             return True
         number = int(record.get("job_id") or 0)
-        earlier = [job for job in topic_job_records(Path(state_dir), str(record["topic_id"])) if int(job.get("job_id") or 0) < number]
+        earlier = [job for job in topic_job_records(Path(state_dir), str(record["topic_id"]), readonly=True) if int(job.get("job_id") or 0) < number]
         before = max(earlier, key=lambda job: int(job.get("job_id") or 0), default=None)
         return before is not None and needs_owner(before) and now - board_read.ended_at(before) < HOUR
     except Exception as exc:  # noqa: BLE001 - on the failure path of a turn: he is told, as before
