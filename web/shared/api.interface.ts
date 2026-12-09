@@ -3354,13 +3354,13 @@ export interface PluginDirtyResponse {
 export const PLUGIN_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
-  'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
   'toggle', 'restart', 'config_save', 'secret_set', 'secret_clear',
   'auth_start', 'auth_submit', 'auth_cancel', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
-  'im_send', 'im_reply', 'workbench_action',
+  'im_send', 'im_reply', 'im_mark_read', 'workbench_action',
 ] as const;
 export const PLUGIN_OP_ACTIONS = [...PLUGIN_READ_ACTIONS, ...PLUGIN_WRITE_ACTIONS] as const;
 export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
@@ -3368,12 +3368,13 @@ export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
 /** 内存进入 CRITICAL（>= 85%）时需返回 503 让路的只读重拉取动作 */
 export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
-  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_threads', 'im_thread_messages',
+  'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
-  'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
 export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
@@ -3512,17 +3513,24 @@ export interface PluginOpPayload {
   chat_id?: string;
   target?: PluginImTarget;
   after_msg_id?: string;
+  after_thread_pos?: number;
+  thread_id?: string;
+  root_msg_id?: string;
+  read_pos?: number;
+  read_ts?: number;
   /** v85/v87 im_media：哪条消息的哪项资源（附件的 resource_key），image、sticker 或 file */
   msg_id?: string;
   resource_key?: string;
   kind?: 'image' | 'sticker' | 'file';
   client_msg_id?: string;
   text?: string;
+  topic_title?: string;
   mentions?: PluginImMention[];
   /** v87 im_send / im_reply：复用 /api/uploads 传好的附件编号（最多 9 个，允许正文为空） */
   files?: SayFile[];
   reply_to_msg_id?: string;
   in_thread?: boolean;
+  sync_to_chat?: boolean;
   route?: string;
   params?: Record<string, unknown>;
   state?: Record<string, unknown>;
@@ -3673,6 +3681,8 @@ export interface PluginImSendResult {
   sent_count?: number;
   failed_count?: number;
   chat_id?: string;
+  thread_id?: string;
+  reply_count?: number;
   created_at?: number | string;
   replayed?: boolean;
   retryable?: boolean;
@@ -3682,6 +3692,7 @@ export interface PluginImSendResult {
   reauth_hint?: string;
   retry_after_seconds?: number;
   message?: Record<string, unknown>;
+  thread?: Record<string, unknown>;
   chat_summary?: Record<string, unknown>;
 }
 
@@ -3692,6 +3703,16 @@ export interface PluginWorkbenchRpcResult {
   pinned_total?: number;
   contacts?: Record<string, unknown>[];
   messages?: Record<string, unknown>[];
+  threads?: Record<string, unknown>[];
+  system_notices?: Record<string, unknown>[];
+  root_message?: Record<string, unknown>;
+  thread_id?: string;
+  reply_count?: number;
+  chat_mode?: 'default' | 'thread' | 'topic';
+  stale?: boolean;
+  local_read_pos?: number;
+  effective_unread_count?: number;
+  total_unmuted_unread?: number;
   members?: Record<string, unknown>[];
   chat_id?: string;
   draft_target?: PluginImTarget;

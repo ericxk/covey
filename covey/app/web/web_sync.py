@@ -2440,7 +2440,11 @@ class WebSync:
                 return "plugin-media"
             if action == "im_avatars":  # A batch of avatars: neither in front of the chat's reads nor of its pictures.
                 return "plugin-avatar"
-            if (action == "im_chats" and payload.get("since_rev")) or (action == "im_messages" and payload.get("after_msg_id")):
+            if (
+                (action == "im_chats" and payload.get("since_rev"))
+                or (action == "im_messages" and payload.get("after_msg_id"))
+                or (action in ("im_threads", "im_thread_messages") and payload.get("after_thread_pos") is not None)
+            ):
                 return "plugin-poll"  # The chat page's quiet refreshes: what the owner just clicked does not wait behind them.
             return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"
         if row.get("kind") == "note_op":

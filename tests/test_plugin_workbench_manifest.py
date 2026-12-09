@@ -355,6 +355,19 @@ class WorkbenchManifestTest(unittest.TestCase):
             self.assertTrue(plan2["permissions_diff"]["expanded"])
             self.assertTrue(plan2["permissions_diff"]["send_text_added"])
 
+    def test_topic_threads_and_local_mark_read_capabilities_accepted(self):
+        base = _base_manifest(version="1.4.0")
+        mf_before = plugin_manifest.parse_manifest_dict(base)
+        with_topics = _base_manifest(version="1.4.0")
+        caps = with_topics["contributes"]["workbench"][0]["capabilities"]
+        caps["topic_threads"] = True
+        caps["local_mark_read"] = True
+        mf_after = plugin_manifest.parse_manifest_dict(with_topics)
+        caps_after = mf_after.workbench[0].capabilities_dict()
+        self.assertTrue(caps_after["topic_threads"])
+        self.assertTrue(caps_after["local_mark_read"])
+        self.assertEqual(mf_before.permissions_digest, mf_after.permissions_digest)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -123,6 +123,7 @@
     --accent-t: #68A2FF;
     --accent-bg: rgba(104, 162, 255, 0.16);
     --btn-bg: #2D5EC9;
+    --btn-bg-hover: #3B72EB;
     --btn-fg: #FFFFFF;
     --btn-pri: #EFECE6;
     --btn-pri-hover: #FFFFFF;
@@ -359,6 +360,7 @@
     --accent-t: #1F54C7;
     --accent-bg: #EBF1FC;
     --btn-bg: #1F54C7;
+    --btn-bg-hover: #1945A6;
     --btn-fg: #FFFFFF;
     --btn-pri: #1C1B18;
     --btn-pri-hover: #302E29;

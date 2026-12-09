@@ -17,6 +17,8 @@
   .cv.m .cv-offline{top:calc(46px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
   .cv.m .cv-offline > span{min-width:0}
   .cv.m .cv-offline.cv-syncing > span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  /* 应用聊天页顶栏下方紧贴搜索框，同步胶囊右对齐停在顶栏空档，避免盖住搜索输入 */
+  .cv.m .cv-offline.cv-syncing.in-app{top:calc(var(--sa-t) + 14px);left:auto;right:56px;margin:0;max-width:calc(100% - 172px)}
 
   /* ---------- 看板：要你处理的卡（Board.tsx ActCard 手机分支） ---------- */
   .cv.m .nb-mact{gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}

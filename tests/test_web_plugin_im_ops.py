@@ -316,6 +316,133 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
             })
             continue
 
+        if method == "im.threads":
+            if params.get("chat_id") == "c_topic_huge":
+                threads = [
+                    {
+                        "thread_id": f"omt_{i}",
+                        "thread_pos": i + 1,
+                        "root_msg_id": f"om_r_{i}",
+                        "topic_title": f"长话题 {i}",
+                        "reply_count": 2,
+                        "root_message": {
+                            "msg_id": f"om_r_{i}",
+                            "sender": {"id": "u_lin", "name": "林屿", "kind": "user", "is_self": False},
+                            "msg_type": "text",
+                            "text": "超长话题内容 " + ("T" * 2048),
+                            "created_at": 1796000000 + i,
+                        },
+                        "preview_replies": [],
+                    }
+                    for i in range(95)
+                ]
+                send({"jsonrpc": "2.0", "id": rid, "result": {"chat_id": "c_topic_huge", "chat_mode": "topic", "threads": threads, "has_more": False}})
+                continue
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "chat_id": params.get("chat_id") or "c_topic_1",
+                    "chat_mode": "topic",
+                    "source": "local",
+                    "stale": False,
+                    "has_more": True,
+                    "next_cursor": "100",
+                    "threads": [
+                        {
+                            "thread_id": "omt_1",
+                            "thread_pos": 120,
+                            "root_msg_id": "om_r1",
+                            "topic_title": "架构评审",
+                            "reply_count": 8,
+                            "last_msg_pos": 8,
+                            "latest_reply_ts": 1796000500,
+                            "rank_ts": 1796000500,
+                            "root_message": {
+                                "msg_id": "om_r1",
+                                "sender": {"id": "u_lin", "name": "林屿", "kind": "user", "is_self": False},
+                                "msg_type": "interactive",
+                                "text": "带密钥检查 token=top-secret-token-value-123456",
+                                "created_at": 1796000100,
+                                "open_url": "javascript:alert(1)",
+                                "card": {
+                                    "header": {"title": "评审卡", "tone": "blue"},
+                                    "blocks": [{"type": "actions", "items": [
+                                        {"kind": "button", "label": "合法", "url": "https://chat.example.com/t/1"},
+                                        {"kind": "button", "label": "拦截", "url": "javascript:alert(1)"},
+                                    ]}],
+                                },
+                            },
+                            "preview_replies": [
+                                {
+                                    "msg_id": "om_p1",
+                                    "thread_pos": 8,
+                                    "sender": {"id": "u_2", "name": "张骞", "kind": "user", "avatar_key": "av_z"},
+                                    "text": "已核对完毕",
+                                    "msg_type": "text",
+                                    "ts": 1796000500,
+                                }
+                            ],
+                        }
+                    ],
+                    "system_notices": [
+                        {"msg_id": "om_sys_1", "system_type": 1500, "text": "当前群成员较多，已自动开启免打扰", "ts": 1796000050}
+                    ],
+                },
+            })
+            continue
+
+        if method == "im.thread_messages":
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "chat_id": params.get("chat_id") or "c_topic_1",
+                    "thread_id": params.get("thread_id") or "omt_1",
+                    "source": "local",
+                    "reply_count": 2,
+                    "has_more": False,
+                    "next_cursor": "",
+                    "root_message": {
+                        "msg_id": params.get("root_msg_id") or "om_r1",
+                        "sender": {"id": "u_lin", "name": "林屿", "kind": "user", "is_self": False},
+                        "msg_type": "text",
+                        "text": "主贴正文",
+                        "created_at": 1796000100,
+                        "open_url": "javascript:void(0)",
+                    },
+                    "messages": [
+                        {
+                            "msg_id": "om_rep_1",
+                            "thread_pos": 1,
+                            "thread_msg_type": 2,
+                            "sender": {"id": "u_2", "name": "张骞", "kind": "user", "is_self": False},
+                            "msg_type": "text",
+                            "text": "回复一条",
+                            "created_at": 1796000200,
+                            "open_url": "https://chat.example.com/r/1",
+                        }
+                    ],
+                },
+            })
+            continue
+
+        if method == "im.mark_read":
+            pos = int(params.get("read_pos") or 0)
+            remaining = 0 if pos >= 999 else 2
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "ok": True,
+                    "chat_id": params.get("chat_id") or "c_topic_1",
+                    "local_read_pos": pos,
+                    "effective_unread_count": 0,
+                    "total_unmuted_unread": remaining,
+                },
+            })
+            continue
+
         if method in ("im.send", "im.reply"):
             text = str(params.get("text") or "")
             cid = str(params.get("client_msg_id") or "")
@@ -450,6 +577,27 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                     "title": "项目协作群",
                     "last_snippet": "S" * 4000,
                 }
+            if params.get("topic_title"):
+                extra_res["thread_id"] = "omt_new_1"
+                extra_res["thread"] = {
+                    "thread_id": "omt_new_1",
+                    "thread_pos": 121,
+                    "root_msg_id": new_mid,
+                    "topic_title": params.get("topic_title"),
+                    "reply_count": 0,
+                    "root_message": {
+                        "msg_id": new_mid,
+                        "sender": {"id": "u_self", "name": "我", "kind": "user", "is_self": True},
+                        "msg_type": "text",
+                        "text": text,
+                        "created_at": 1796000100,
+                        "open_url": "javascript:alert(1)",
+                    },
+                    "preview_replies": [],
+                }
+            if method == "im.reply" and params.get("thread_id"):
+                extra_res["thread_id"] = params.get("thread_id")
+                extra_res["reply_count"] = 9
             send({
                 "jsonrpc": "2.0",
                 "id": rid,
@@ -629,6 +777,8 @@ def _im_manifest(
                         "folders": media_read,
                         "filter_unread": media_read,
                         "filter_mention": media_read,
+                        "topic_threads": send_text,
+                        "local_mark_read": send_text,
                     },
                     "open_external_label": "在原应用打开",
                 },
@@ -1426,6 +1576,109 @@ class WebPluginImOpsTest(WebCase):
         self.assertTrue(all(ev.wait(3.0) for ev in wevents))
         self.assertEqual(write_order, [0, 1, 2], "plugins write lane must stay FIFO ordered")
         self.assertEqual(write_active["max"], 1, "plugins write lane must never exceed concurrency 1")
+
+    def test_topic_threads_drawer_and_local_mark_read_end_to_end(self):
+        self.sync.inbox_once()
+        self.sync.push_plugins(full=True, force=True)
+
+        # Save a secret so redaction is verified on im_threads root_message.
+        self._run_op(action="secret_set", plugin_id="demo-im", name="api_token", value="top-secret-token-value-123456")
+
+        lane = app_web.WebSync.lane_of
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_threads", "chat_id": "c_topic_1"}}), "plugin-read")
+        self.assertEqual(
+            lane({"kind": "plugin_op", "payload": {"action": "im_threads", "chat_id": "c_topic_1", "after_thread_pos": 120}}),
+            "plugin-poll",
+        )
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_thread_messages", "chat_id": "c_topic_1", "thread_id": "omt_1"}}), "plugin-read")
+        self.assertEqual(
+            lane({"kind": "plugin_op", "payload": {"action": "im_thread_messages", "chat_id": "c_topic_1", "thread_id": "omt_1", "after_thread_pos": 8}}),
+            "plugin-poll",
+        )
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_mark_read", "chat_id": "c_topic_1", "read_pos": 120}}), "plugins")
+
+        # 1) im_threads & im_thread_messages are readonly (skip ledger writes), sanitize root_message & enforce 160 KiB budget.
+        with mock.patch.object(self.sync.ledger, "_save", wraps=self.sync.ledger._save) as spy_save:
+            r_threads = self._run_op(action="im_threads", plugin_id="demo-im", chat_id="c_topic_1", limit=20)
+            self.assertEqual(r_threads["state"], "done")
+            d_threads = r_threads["data"]
+            self.assertTrue(d_threads["readonly_preserved"])
+            self.assertEqual(len(d_threads["threads"]), 1)
+            root_msg = d_threads["threads"][0]["root_message"]
+            self.assertNotIn("top-secret-token-value-123456", root_msg["text"])
+            self.assertNotIn("open_url", root_msg)
+            card_items = root_msg["card"]["blocks"][0]["items"]
+            self.assertEqual(card_items[0]["url"], "https://chat.example.com/t/1")
+            self.assertNotIn("url", card_items[1])
+
+            r_huge = self._run_op(action="im_threads", plugin_id="demo-im", chat_id="c_topic_huge", limit=40)
+            self.assertEqual(r_huge["state"], "done")
+            self.assertTrue(r_huge["data"]["truncated"])
+            self.assertLessEqual(web_plugins._json_bytes(r_huge["data"]), web_plugins.IM_THREADS_MAX_BYTES)
+
+            r_drawer = self._run_op(action="im_thread_messages", plugin_id="demo-im", chat_id="c_topic_1", thread_id="omt_1", root_msg_id="om_r1", limit=30)
+            self.assertEqual(r_drawer["state"], "done")
+            self.assertTrue(r_drawer["data"]["readonly_preserved"])
+            self.assertNotIn("open_url", r_drawer["data"]["root_message"])
+            self.assertEqual(r_drawer["data"]["messages"][0]["open_url"], "https://chat.example.com/r/1")
+            self.assertEqual(spy_save.call_count, 0)
+
+        # Unsupported plugin returns error_code=unsupported cleanly.
+        r_unsup_t = self._run_op(action="im_threads", plugin_id="readonly-im", chat_id="c_topic_1")
+        self.assertEqual(r_unsup_t["data"]["error_code"], "unsupported")
+        r_unsup_m = self._run_op(action="im_mark_read", plugin_id="readonly-im", chat_id="c_topic_1", read_pos=10)
+        self.assertEqual(r_unsup_m["data"]["error_code"], "unsupported")
+
+        # 2) im_mark_read updates sidebar badge, triggers plugin:index push, and never fails valid payloads.
+        upserts_before = len(self.web.upserts)
+        r_mark = self._run_op(action="im_mark_read", plugin_id="demo-im", entry_id="messages", chat_id="c_topic_1", read_pos=120)
+        self.assertEqual(r_mark["state"], "done")
+        self.assertTrue(r_mark["data"]["ok"])
+        self.assertEqual(r_mark["data"]["local_read_pos"], 120)
+        self.assertEqual(r_mark["data"]["total_unmuted_unread"], 2)
+        self.assertGreater(len(self.web.upserts), upserts_before, "im_mark_read must bump change and push sidebar badge")
+        idx1 = self._latest_index()
+        demo1 = next(item for item in idx1["items"] if item["id"] == "demo-im")
+        self.assertEqual(demo1["workbench"][0]["badge"], {"text": "2", "tone": "fail"})
+
+        r_mark_zero = self._run_op(action="im_mark_read", plugin_id="demo-im", entry_id="messages", chat_id="c_topic_1", read_pos=999)
+        self.assertEqual(r_mark_zero["state"], "done")
+        self.assertEqual(r_mark_zero["data"]["total_unmuted_unread"], 0)
+        idx2 = self._latest_index()
+        demo2 = next(item for item in idx2["items"] if item["id"] == "demo-im")
+        self.assertIsNone(demo2["workbench"][0].get("badge"))
+
+        self.assertEqual(self._run_op(action="im_mark_read", plugin_id="demo-im", chat_id="c_topic_1", read_pos=-1)["state"], "failed")
+        self.assertEqual(self._run_op(action="im_threads", plugin_id="demo-im", chat_id="c_topic_1", limit=41)["state"], "failed")
+
+        # 3) im_send(topic_title) & im_reply(thread_id, sync_to_chat) echo thread metadata safely.
+        r_new_topic = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_topic_0000000000001",
+            chat_id="c_topic_1",
+            topic_title="新议题标题",
+            text="正文说明",
+        )
+        self.assertEqual(r_new_topic["state"], "done")
+        self.assertEqual(r_new_topic["data"]["thread_id"], "omt_new_1")
+        self.assertEqual(r_new_topic["data"]["thread"]["topic_title"], "新议题标题")
+        self.assertNotIn("open_url", r_new_topic["data"]["thread"]["root_message"])
+
+        r_treply = self._run_op(
+            action="im_reply",
+            plugin_id="demo-im",
+            client_msg_id="cvm_treply_000000000001",
+            chat_id="c_group_1",
+            reply_to_msg_id="om_r1",
+            in_thread=True,
+            thread_id="omt_1",
+            sync_to_chat=True,
+            text="同步发群的回复",
+        )
+        self.assertEqual(r_treply["state"], "done")
+        self.assertEqual(r_treply["data"]["thread_id"], "omt_1")
+        self.assertEqual(r_treply["data"]["reply_count"], 9)
 
 
 if __name__ == "__main__":

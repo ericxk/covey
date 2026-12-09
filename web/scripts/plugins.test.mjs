@@ -1001,3 +1001,66 @@ test('聚合搜索 im_search 校验契约与 opTrack 忽略拉图及搜索盲刷
     assert.deepEqual(plan, { all: [], follow: [] }, `${act} 不应触发插件索引回推`);
   }
 });
+
+test('话题群 im_threads / im_thread_messages 与本地消红点 im_mark_read 校验对称且不误入重读限流', () => {
+  assert.equal(SP.isPluginHeavyReadAction('im_threads'), true);
+  assert.equal(SP.isPluginReadDedupeAction('im_threads'), true);
+  assert.equal(SP.isPluginHeavyReadAction('im_thread_messages'), true);
+  assert.equal(SP.isPluginReadDedupeAction('im_thread_messages'), true);
+  assert.equal(SP.isPluginHeavyReadAction('im_mark_read'), false, 'im_mark_read 绝不能进重读限流');
+  assert.equal(SP.isPluginReadDedupeAction('im_mark_read'), false, 'im_mark_read 绝不能进读去重');
+
+  assert.deepEqual(
+    SP.pluginOpShape(
+      { action: 'im_threads', plugin_id: 'demo-im', entry_id: 'messages', chat_id: 'c_topic', limit: 20, after_thread_pos: 120 },
+      '',
+      '',
+    ),
+    { action: 'im_threads', plugin_id: 'demo-im', entry_id: 'messages', chat_id: 'c_topic', limit: 20, after_thread_pos: 120 },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_threads', plugin_id: 'demo-im', chat_id: 'c_topic', limit: 41 }, '', ''));
+
+  assert.deepEqual(
+    SP.pluginOpShape(
+      { action: 'im_thread_messages', plugin_id: 'demo-im', chat_id: 'c_topic', thread_id: 'omt_1', root_msg_id: 'om_1', limit: 30, after_thread_pos: 5 },
+      '',
+      '',
+    ),
+    { action: 'im_thread_messages', plugin_id: 'demo-im', chat_id: 'c_topic', thread_id: 'omt_1', root_msg_id: 'om_1', limit: 30, after_thread_pos: 5 },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_thread_messages', plugin_id: 'demo-im', chat_id: 'c_topic', thread_id: '' }, '', ''));
+
+  assert.deepEqual(
+    SP.pluginOpShape(
+      { action: 'im_mark_read', plugin_id: 'demo-im', entry_id: 'messages', chat_id: 'c_topic', read_pos: 120, read_ts: 1796000000 },
+      '',
+      '',
+    ),
+    { action: 'im_mark_read', plugin_id: 'demo-im', entry_id: 'messages', chat_id: 'c_topic', read_pos: 120, read_ts: 1796000000 },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_mark_read', plugin_id: 'demo-im', chat_id: 'c_topic', read_pos: -1 }, '', ''));
+
+  assert.deepEqual(
+    SP.pluginOpShape(
+      { action: 'im_send', plugin_id: 'demo-im', client_msg_id: 'cvm_topic_1', chat_id: 'c_topic', topic_title: '议题', text: '内容' },
+      '',
+      '',
+    ),
+    { action: 'im_send', plugin_id: 'demo-im', client_msg_id: 'cvm_topic_1', chat_id: 'c_topic', topic_title: '议题', text: '内容' },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_send', plugin_id: 'demo-im', client_msg_id: 'cvm_topic_2', chat_id: 'c_topic', topic_title: 'x'.repeat(201), text: 'ok' }, '', ''));
+
+  assert.deepEqual(
+    SP.pluginOpShape(
+      { action: 'im_reply', plugin_id: 'demo-im', client_msg_id: 'cvm_rep_1', chat_id: 'c_grp', reply_to_msg_id: 'om_1', in_thread: true, thread_id: 'omt_1', sync_to_chat: true, text: '同步回复' },
+      '',
+      '',
+    ),
+    { action: 'im_reply', plugin_id: 'demo-im', client_msg_id: 'cvm_rep_1', chat_id: 'c_grp', reply_to_msg_id: 'om_1', in_thread: true, thread_id: 'omt_1', sync_to_chat: true, text: '同步回复' },
+  );
+
+  for (const act of ['im_threads', 'im_thread_messages', 'im_mark_read']) {
+    const plan = OT.pullPlan({ kind: 'plugin_op', payload: { action: act, plugin_id: 'demo-im' } });
+    assert.deepEqual(plan, { all: [], follow: [] }, `${act} 不应触发插件索引二次回拉`);
+  }
+});

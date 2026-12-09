@@ -145,6 +145,8 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "folders",
     "filter_unread",
     "filter_mention",
+    "topic_threads",
+    "local_mark_read",
 })
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")

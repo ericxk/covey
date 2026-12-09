@@ -13,6 +13,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import type {
   PluginImMention,
   PluginImSendResult,
+  PluginIndexResponse,
   PluginOpPayload,
   PluginWorkbenchRpcResult,
   SayFile,
@@ -23,13 +24,16 @@ import { newOpId } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
 import type { WorkbenchAppItem } from './workbenchApps';
 import {
+  applyLocalMarkReadToList,
   applySentChatSummary,
   clearImChatCache,
   computeImPollIntervals,
+  computeUnmutedUnreadTotal,
   createClientMsgId,
   filterChatsLocal,
   hydrateImListFromIdb,
   hydrateImThreadFromIdb,
+  hydrateImTopicsFromIdb,
   IM_DIRTY_DEBOUNCE_MS,
   IM_SEARCH_DEBOUNCE_MS,
   imAttachmentSummaryText,
@@ -40,10 +44,12 @@ import {
   isMemberCacheFresh,
   mergeMessages,
   mergeRefresh,
+  mergeTopicThreads,
   parseImAvatarsResult,
   parseImChatsResult,
   parseImChatsSearchResult,
   parseImContactsResult,
+  parseImMarkReadResult,
   parseImMediaFileResult,
   parseImMediaResult,
   parseImMembersResult,
@@ -51,8 +57,12 @@ import {
   parseImOpenDmResult,
   parseImSearchResult,
   parseImSendResult,
+  parseImThreadMessagesResult,
+  parseImThreadsResult,
   persistImListToIdb,
   persistImThreadToIdb,
+  persistImTopicsToIdb,
+  previewRepliesToMessages,
   pruneUnusedMentions,
   searchLocalCachedMessages,
   searchLocalSnapshot,
@@ -68,7 +78,20 @@ import {
   type ImReplyRef,
   type ImRpcErrorInfo,
   type ImSearchMessageHit,
+  type ImSystemNotice,
+  type ImThreadPreviewReply,
+  type ImThreadSummary,
 } from './imChat';
+
+export interface ImOpenThreadTarget {
+  chatId: string;
+  threadId: string;
+  rootMsgId: string;
+  topicTitle: string;
+  rootMessage: ImMessage;
+  replyCount: number;
+  isNormalGroupThread: boolean;
+}
 
 interface CachedMembers {
   members: ImMember[];
@@ -150,6 +173,48 @@ export interface UseImChatState {
   fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
   /** 下载聊天里的普通文件（走 im_media kind='file' + /api/uploads/:id/download） */
   downloadMediaFile: (chatId: string, msgId: string, att: { resourceKey?: string; name?: string }) => Promise<{ ok: boolean; reason?: string }>;
+  /** 话题群卡片流模式与操作 */
+  isTopicMode: boolean;
+  topicThreads: ImThreadSummary[];
+  topicSystemNotices: ImSystemNotice[];
+  topicsLoading: boolean;
+  topicsLoadingOlder: boolean;
+  topicsHasMore: boolean;
+  topicsError: string;
+  loadOlderTopics: () => Promise<void>;
+  createTopic: (
+    topicTitle: string,
+    text: string,
+    mentions: readonly PluginImMention[],
+    files?: readonly SayFile[],
+  ) => Promise<{ outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN'; keepDraft: boolean }>;
+  retryFailedTopic: (threadId: string) => Promise<void>;
+  dismissLocalTopic: (threadId: string) => void;
+  /** 统一话题详情抽屉（话题群与普通群话题串共用） */
+  drawerThread: ImOpenThreadTarget | null;
+  drawerMessages: ImMessage[];
+  drawerReplyCount: number;
+  drawerLoading: boolean;
+  drawerLoadingOlder: boolean;
+  drawerHasMore: boolean;
+  drawerError: string;
+  drawerSending: boolean;
+  openTopicDrawer: (target: ImOpenThreadTarget, previewReplies?: readonly ImThreadPreviewReply[]) => void;
+  closeTopicDrawer: () => void;
+  loadOlderDrawerMessages: () => Promise<void>;
+  refreshDrawer: () => Promise<void>;
+  sendDrawerReply: (
+    text: string,
+    mentions: readonly PluginImMention[],
+    files?: readonly SayFile[],
+    syncToChat?: boolean,
+  ) => Promise<{ outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN'; keepDraft: boolean }>;
+  retryFailedDrawerMessage: (msgId: string) => Promise<void>;
+  dismissLocalDrawerMessage: (msgId: string) => void;
+  /** 纯本地即时消红点与未读软留存 */
+  unreadChatsCount: number;
+  mentionChatsCount: number;
+  setReadingAtBottom: (atBottom: boolean) => void;
 }
 
 /** 同时最多几张聊天图片在取：Bridge 那边图片单走一条道，多了也是排队 */
@@ -169,6 +234,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const cacheScope: string = imCacheScope(authAccount, app.key);
   const dirtyHintRealtime: boolean = Boolean(app.capabilities.dirty_hint_realtime);
   const canAvatars: boolean = Boolean(app.capabilities.avatars);
+  const canTopicThreads: boolean = Boolean(app.capabilities.topic_threads);
+  const canLocalMarkRead: boolean = Boolean(app.capabilities.local_mark_read);
 
   const [pageVisible, setPageVisible] = useState<boolean>(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -232,12 +299,52 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [permError, setPermError] = useState<ImRpcErrorInfo | null>(null);
   const [rateLimitNote, setRateLimitNote] = useState<string>('');
 
+  // 话题群卡片流状态
+  const [topicThreads, setTopicThreads] = useState<ImThreadSummary[]>([]);
+  const [topicSystemNotices, setTopicSystemNotices] = useState<ImSystemNotice[]>([]);
+  const [topicsLoading, setTopicsLoading] = useState<boolean>(false);
+  const [topicsLoadingOlder, setTopicsLoadingOlder] = useState<boolean>(false);
+  const [topicsNextCursor, setTopicsNextCursor] = useState<string>('');
+  const [topicsHasMore, setTopicsHasMore] = useState<boolean>(false);
+  const [topicsError, setTopicsError] = useState<string>('');
+  const [topicThreadsUnsupported, setTopicThreadsUnsupported] = useState<boolean>(false);
+
+  // 统一话题详情抽屉状态（话题群与普通群话题串共用）
+  const [drawerThread, setDrawerThread] = useState<ImOpenThreadTarget | null>(null);
+  const [drawerMessages, setDrawerMessages] = useState<ImMessage[]>([]);
+  const [drawerReplyCount, setDrawerReplyCount] = useState<number>(0);
+  const [drawerLoading, setDrawerLoading] = useState<boolean>(false);
+  const [drawerLoadingOlder, setDrawerLoadingOlder] = useState<boolean>(false);
+  const [drawerNextCursor, setDrawerNextCursor] = useState<string>('');
+  const [drawerHasMore, setDrawerHasMore] = useState<boolean>(false);
+  const [drawerError, setDrawerError] = useState<string>('');
+  const [drawerSendingCount, setDrawerSendingCount] = useState<number>(0);
+
+  // 纯本地消红点：未读筛选页签下软留存已点开的会话，防列表瞬间跳行
+  const [sessionReadIds, setSessionReadIds] = useState<Set<string>>(() => new Set());
+
   const chatsRevRef = useRef<string>(imChatMemory.list(cacheScope, 'all')?.rev ?? '');
   const latestMsgIdRef = useRef<string>('');
+  const latestThreadPosRef = useRef<number>(0);
+  const drawerLatestPosRef = useRef<number>(0);
   // `messages` 现在属于哪个会话：只在它和选中会话一致时写回内存缓存
   const threadChatRef = useRef<string>('');
+  const topicFeedChatRef = useRef<string>('');
   const selectedChatIdRef = useRef<string>('');
   selectedChatIdRef.current = selectedChatId;
+  const drawerThreadRef = useRef<ImOpenThreadTarget | null>(null);
+  drawerThreadRef.current = drawerThread;
+  const chatsRef = useRef<ImChatSummary[]>(chats);
+  chatsRef.current = chats;
+  const pinnedRef = useRef<ImChatSummary[]>(pinned);
+  pinnedRef.current = pinned;
+  const filterRef = useRef<ImChatFilter>(filter);
+  filterRef.current = filter;
+  const atBottomRef = useRef<boolean>(true);
+  const localReadFloorRef = useRef<Map<string, { readPos: number; readAtMs: number }>>(new Map());
+  const topicInFlightRef = useRef<boolean>(false);
+  const drawerInFlightRef = useRef<boolean>(false);
+  const topicIdbPersistTimerRef = useRef<number | null>(null);
   const activeScopeRef = useRef<string>(cacheScope);
   const msgInFlightRef = useRef<boolean>(false);
   const listInFlightRef = useRef<boolean>(false);
@@ -353,7 +460,199 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setSendingCount(0);
     setPermError(null);
     setRateLimitNote('');
+    latestThreadPosRef.current = 0;
+    drawerLatestPosRef.current = 0;
+    topicFeedChatRef.current = '';
+    localReadFloorRef.current.clear();
+    setTopicThreads([]);
+    setTopicSystemNotices([]);
+    setTopicsLoading(false);
+    setTopicsLoadingOlder(false);
+    setTopicsNextCursor('');
+    setTopicsHasMore(false);
+    setTopicsError('');
+    setTopicThreadsUnsupported(false);
+    setDrawerThread(null);
+    setDrawerMessages([]);
+    setDrawerReplyCount(0);
+    setDrawerLoading(false);
+    setDrawerLoadingOlder(false);
+    setDrawerNextCursor('');
+    setDrawerHasMore(false);
+    setDrawerError('');
+    setDrawerSendingCount(0);
+    setSessionReadIds(new Set());
   }, [cacheScope, app.dirtyRev]);
+
+  const syncSidebarBadge = useCallback(
+    (opts: {
+      exactTotal?: number;
+      deltaUnmuted?: number;
+      fallbackChats?: readonly ImChatSummary[];
+      fallbackPinned?: readonly ImChatSummary[];
+    }): void => {
+      qc.setQueryData<PluginIndexResponse | null>(PLUGINS_INDEX_KEY, (prev) => {
+        if (!prev?.data?.items?.length) return prev;
+        let changed = false;
+        const items = prev.data.items.map((item) => {
+          if (item.id !== pluginId || !Array.isArray(item.workbench)) return item;
+          const wb = item.workbench.map((wbEntry) => {
+            if (wbEntry.entry_id !== entryId) return wbEntry;
+            let nextTotal: number | null = null;
+            if (typeof opts.exactTotal === 'number' && Number.isFinite(opts.exactTotal)) {
+              nextTotal = Math.max(0, Math.floor(opts.exactTotal));
+            } else if (typeof opts.deltaUnmuted === 'number' && opts.deltaUnmuted > 0) {
+              const curText = (wbEntry.badge?.text ?? '').trim();
+              if (/^\d+$/u.test(curText)) {
+                nextTotal = Math.max(0, Number(curText) - opts.deltaUnmuted);
+              } else if (opts.fallbackChats) {
+                nextTotal = computeUnmutedUnreadTotal(opts.fallbackChats, opts.fallbackPinned ?? []);
+              }
+            }
+            if (nextTotal === null) return wbEntry;
+            changed = true;
+            if (nextTotal <= 0) {
+              const { badge: _dropped, ...rest } = wbEntry;
+              return rest;
+            }
+            return {
+              ...wbEntry,
+              badge: { text: nextTotal > 99 ? '99+' : String(nextTotal), tone: 'fail' as const },
+            };
+          });
+          return changed ? { ...item, workbench: wb } : item;
+        });
+        if (!changed) return prev;
+        return { ...prev, data: { ...prev.data, items } };
+      });
+    },
+    [entryId, pluginId, qc],
+  );
+
+  const markChatRead = useCallback(
+    (chatId: string, chatHint?: ImChatSummary, opts: { fromClick?: boolean } = {}): void => {
+      if (!chatId) return;
+      const scopeAtCall: string = activeScopeRef.current;
+      const currentChat: ImChatSummary | undefined =
+        chatsRef.current.find((c) => c.chatId === chatId)
+        ?? pinnedRef.current.find((c) => c.chatId === chatId)
+        ?? chatHint;
+      const prevUnread: number = currentChat?.unreadCount ?? 0;
+      const prevUnreadAt: number | undefined = currentChat?.unreadAtCount;
+      const prevHint: ImChatSummary['unreadHint'] = currentChat?.unreadHint ?? 'none';
+      const prevMention: ImChatSummary['mention'] = currentChat?.mention ?? 'none';
+      const prevDirty: boolean = currentChat?.dirty ?? false;
+      const prevMuted: boolean = currentChat?.muted ?? false;
+      const prevLocalReadPos: number = currentChat?.localReadPos ?? 0;
+      const targetReadPos: number = Math.max(currentChat?.lastPos ?? 0, prevLocalReadPos);
+      const hasUnread: boolean =
+        prevUnread > 0
+        || prevHint !== 'none'
+        || prevDirty
+        || prevMention !== 'none'
+        || (targetReadPos > 0 && targetReadPos > prevLocalReadPos);
+
+      if (!hasUnread) return;
+
+      // 未读页签下主动点开时软留存该行，防止列表瞬间塌陷跳动
+      if (opts.fromClick && filterRef.current === 'unread') {
+        setSessionReadIds((prev) => {
+          if (prev.has(chatId)) return prev;
+          const next = new Set(prev);
+          next.add(chatId);
+          return next;
+        });
+      }
+
+      // 仅本地即时乐观消零（列表、置顶/展开汇总、内存与热缓存、侧栏角标四处联动，绝不改原应用已读）
+      if (!canLocalMarkRead) {
+        // 旧插件仅清除本地脏圆点，不发 im_mark_read
+        setChats((prev) => prev.map((c) => (c.chatId === chatId && c.dirty ? { ...c, dirty: false } : c)));
+        setPinned((prev) => prev.map((c) => (c.chatId === chatId && c.dirty ? { ...c, dirty: false } : c)));
+        return;
+      }
+
+      const prevBadgeBefore = qc.getQueryData<PluginIndexResponse | null>(PLUGINS_INDEX_KEY);
+      localReadFloorRef.current.set(chatId, { readPos: targetReadPos, readAtMs: Date.now() });
+
+      const nextChatsSnapshot = applyLocalMarkReadToList(chatsRef.current, chatId, targetReadPos);
+      const nextPinnedSnapshot = applyLocalMarkReadToList(pinnedRef.current, chatId, targetReadPos);
+      setChats((prev) => applyLocalMarkReadToList(prev, chatId, targetReadPos));
+      setPinned((prev) => applyLocalMarkReadToList(prev, chatId, targetReadPos));
+      setExtraSelectedChat((prev) =>
+        prev && prev.chatId === chatId
+          ? {
+              ...prev,
+              unreadCount: 0,
+              unreadAtCount: 0,
+              unreadHint: 'none',
+              mention: 'none',
+              dirty: false,
+              ...(targetReadPos > 0 ? { localReadPos: targetReadPos } : {}),
+            }
+          : prev,
+      );
+      imChatMemory.markReadInLists(scopeAtCall, chatId, targetReadPos);
+      const allCached = imChatMemory.list(scopeAtCall, 'all');
+      if (allCached) {
+        void persistImListToIdb(authAccount, app.key, 'all', allCached);
+      }
+      if (!prevMuted && (prevUnread > 0 || prevHint === 'dot')) {
+        syncSidebarBadge({
+          deltaUnmuted: prevUnread > 0 ? prevUnread : 1,
+          fallbackChats: nextChatsSnapshot,
+          fallbackPinned: nextPinnedSnapshot,
+        });
+      }
+
+      const payload: PluginOpPayload = {
+        action: 'im_mark_read',
+        plugin_id: pluginId,
+        entry_id: entryId,
+        chat_id: chatId,
+        read_pos: targetReadPos,
+        read_ts: Date.now(),
+      };
+      void runPluginOp(payload, 10_000).then((res: OpResult) => {
+        if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) return;
+        const parsed = res.phase === 'done' ? parseImMarkReadResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
+        if (parsed && parsed.ok && !parsed.error) {
+          if (typeof parsed.localReadPos === 'number' && parsed.localReadPos > targetReadPos) {
+            localReadFloorRef.current.set(chatId, { readPos: parsed.localReadPos, readAtMs: Date.now() });
+          }
+          if (typeof parsed.totalUnmutedUnread === 'number') {
+            syncSidebarBadge({ exactTotal: parsed.totalUnmutedUnread });
+          }
+          return;
+        }
+        if (parsed?.error?.errorCode === 'unsupported') {
+          return;
+        }
+        // 失败不打断阅读：温和退回本地未读态，下次切回时可再试
+        localReadFloorRef.current.delete(chatId);
+        const restore = (list: ImChatSummary[]): ImChatSummary[] =>
+          list.map((c) =>
+            c.chatId === chatId
+              ? {
+                  ...c,
+                  unreadCount: prevUnread,
+                  ...(prevUnreadAt !== undefined ? { unreadAtCount: prevUnreadAt } : {}),
+                  unreadHint: prevHint,
+                  mention: prevMention,
+                  dirty: prevDirty,
+                  ...(prevLocalReadPos > 0 ? { localReadPos: prevLocalReadPos } : {}),
+                }
+              : c,
+          );
+        setChats(restore);
+        setPinned(restore);
+        if (prevBadgeBefore !== undefined) {
+          qc.setQueryData<PluginIndexResponse | null>(PLUGINS_INDEX_KEY, prevBadgeBefore);
+        }
+      });
+    },
+    [app.key, authAccount, canLocalMarkRead, entryId, pluginId, qc, runPluginOp, syncSidebarBadge],
+  );
 
   // 列表现在看的是哪个视图：一种筛选，或者某个文件夹里面；回包回来时视图已经换了就不要
   const listView: string = imListView(filter, openFolder?.folderId ?? '');
@@ -402,15 +701,49 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       if (parsed.notModified) return;
       setChatsNextCursor(parsed.nextCursor);
       setChatsHasMore(parsed.hasMore);
-      const nextChats: ImChatSummary[] = opts.cursor
+      const applyReadFloors = (rows: ImChatSummary[]): ImChatSummary[] => {
+        const now = Date.now();
+        let out = rows;
+        for (const [cid, floor] of localReadFloorRef.current.entries()) {
+          const hit = out.find((c) => c.chatId === cid);
+          if (!hit) continue;
+          const serverCaughtUp = (hit.localReadPos ?? 0) >= floor.readPos && hit.unreadCount === 0;
+          const newerArrived = (hit.lastPos ?? 0) > floor.readPos && hit.unreadCount > 0;
+          if (serverCaughtUp || newerArrived) {
+            if (newerArrived && selectedChatIdRef.current === cid && paneActive && pageVisible && atBottomRef.current) {
+              out = applyLocalMarkReadToList(out, cid, hit.lastPos);
+              void Promise.resolve().then(() => markChatRead(cid, hit));
+            } else if (serverCaughtUp || now - floor.readAtMs > 15_000) {
+              localReadFloorRef.current.delete(cid);
+            }
+            continue;
+          }
+          if (now - floor.readAtMs <= 15_000 || ((hit.lastPos ?? 0) > 0 && (hit.lastPos ?? 0) <= floor.readPos)) {
+            out = applyLocalMarkReadToList(out, cid, floor.readPos);
+          }
+        }
+        // 当前打开且停在底部的会话收到新消息时立即自动本地消红点
+        const activeId = selectedChatIdRef.current;
+        if (activeId && canLocalMarkRead && paneActive && pageVisible && atBottomRef.current) {
+          const activeRow = out.find((c) => c.chatId === activeId);
+          if (activeRow && (activeRow.unreadCount > 0 || activeRow.unreadHint !== 'none' || activeRow.dirty)) {
+            out = applyLocalMarkReadToList(out, activeId, activeRow.lastPos);
+            void Promise.resolve().then(() => markChatRead(activeId, activeRow));
+          }
+        }
+        return out;
+      };
+      const rawNextChats: ImChatSummary[] = opts.cursor
         ? [
             ...(cachedList?.chats ?? []),
             ...parsed.chats.filter((c: ImChatSummary) => !cachedList?.chats.some((p: ImChatSummary) => p.chatId === c.chatId)),
           ]
         : parsed.chats;
+      const nextChats: ImChatSummary[] = applyReadFloors(rawNextChats);
       // 文件夹和置顶跟着首页走；翻页只追加会话，不动它们
       const nextFolders: ImFolder[] = opts.cursor ? [...(cachedList?.folders ?? []), ...parsed.folders] : parsed.folders;
-      const nextPinned: ImChatSummary[] = opts.cursor || parsed.pinned === null ? (cachedList?.pinned ?? []) : parsed.pinned;
+      const rawNextPinned: ImChatSummary[] = opts.cursor || parsed.pinned === null ? (cachedList?.pinned ?? []) : parsed.pinned;
+      const nextPinned: ImChatSummary[] = applyReadFloors(rawNextPinned);
       const nextPinnedTotal: number =
         opts.cursor
           ? (cachedList?.pinnedTotal ?? nextPinned.length)
@@ -433,7 +766,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setPinned(nextPinned);
       setPinnedTotal(nextPinnedTotal);
     },
-    [app.key, authAccount, entryId, filter, handleRpcError, openFolder, pluginId, runPluginOp, runUserOp],
+    [app.key, authAccount, canLocalMarkRead, entryId, filter, handleRpcError, markChatRead, openFolder, pageVisible, paneActive, pluginId, runPluginOp, runUserOp],
   );
 
   // 首屏自动拉取会话列表：优先内存热缓存，未命中则异步水合 IndexedDB 后后台静默刷新
@@ -572,20 +905,230 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
 
-  // 选中会话变化时：优先内存缓存，未命中时异步水合 IndexedDB 后后台拉最新一页合并
+  const selectedChat: ImChatSummary | null = useMemo(() => {
+    if (!selectedChatId) return null;
+    return chats.find((c: ImChatSummary) => c.chatId === selectedChatId)
+      ?? pinned.find((c: ImChatSummary) => c.chatId === selectedChatId)
+      ?? (extraSelectedChat?.chatId === selectedChatId ? extraSelectedChat : null);
+  }, [chats, extraSelectedChat, pinned, selectedChatId]);
+
+  const isTopicMode: boolean = Boolean(
+    selectedChat && selectedChat.chatType === 'topic' && canTopicThreads && !topicThreadsUnsupported,
+  );
+  const isTopicModeRef = useRef<boolean>(isTopicMode);
+  isTopicModeRef.current = isTopicMode;
+
+  const fetchTopicThreads = useCallback(
+    async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
+      if (!chatId) return;
+      if (mode === 'append' && topicInFlightRef.current) return;
+      topicInFlightRef.current = true;
+      const scopeAtCall: string = activeScopeRef.current;
+      if (mode === 'replace') {
+        setTopicsLoading(true);
+        setTopicsError('');
+      } else if (mode === 'prepend') {
+        setTopicsLoadingOlder(true);
+      }
+      const payload: PluginOpPayload = {
+        action: 'im_threads',
+        plugin_id: pluginId,
+        entry_id: entryId,
+        chat_id: chatId,
+        limit: 20,
+        ...(mode === 'prepend' && cursor ? { cursor } : {}),
+        ...(mode === 'append' && latestThreadPosRef.current > 0 ? { after_thread_pos: latestThreadPosRef.current } : {}),
+      };
+      const res: OpResult = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
+      topicInFlightRef.current = false;
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
+      if (mode === 'replace') setTopicsLoading(false);
+      if (mode === 'prepend') setTopicsLoadingOlder(false);
+      if (res.phase === 'failed') {
+        const msg = (res.message || '').toLowerCase();
+        if (msg.includes('不合法') || msg.includes('unsupported') || msg.includes('not found') || msg.includes('im_threads')) {
+          setTopicThreadsUnsupported(true);
+          return;
+        }
+        if (mode === 'replace') setTopicsError(res.message || '话题列表拉取失败，请重试');
+        return;
+      }
+      if (res.phase !== 'done') {
+        if (mode === 'replace') setTopicsError(res.message || '话题列表拉取失败，请重试');
+        return;
+      }
+      const parsed = parseImThreadsResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+          setTopicThreadsUnsupported(true);
+          return;
+        }
+        handleRpcError(parsed.error);
+        if (mode === 'replace') setTopicsError(parsed.error.errorText);
+        return;
+      }
+      setRateLimitNote('');
+      if (parsed.latestThreadPos > latestThreadPosRef.current) {
+        latestThreadPosRef.current = parsed.latestThreadPos;
+      }
+      if (mode !== 'append') {
+        setTopicsNextCursor(parsed.nextCursor);
+        setTopicsHasMore(parsed.hasMore);
+      }
+      if (mode === 'replace' || mode === 'refresh' || parsed.systemNotices.length > 0) {
+        setTopicSystemNotices(parsed.systemNotices);
+      }
+      setTopicThreads((prev: ImThreadSummary[]) => mergeTopicThreads(prev, parsed.threads, mode));
+    },
+    [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
+  );
+
+  const fetchDrawerMessages = useCallback(
+    async (
+      target: ImOpenThreadTarget,
+      mode: 'replace' | 'prepend' | 'append',
+      cursor = '',
+    ): Promise<void> => {
+      if (!target.chatId || !target.threadId) return;
+      if (mode === 'append' && drawerInFlightRef.current) return;
+      drawerInFlightRef.current = true;
+      const scopeAtCall: string = activeScopeRef.current;
+      if (mode === 'replace') {
+        setDrawerLoading(true);
+        setDrawerError('');
+      } else if (mode === 'prepend') {
+        setDrawerLoadingOlder(true);
+      }
+      const payload: PluginOpPayload = {
+        action: 'im_thread_messages',
+        plugin_id: pluginId,
+        entry_id: entryId,
+        chat_id: target.chatId,
+        thread_id: target.threadId,
+        ...(target.rootMsgId ? { root_msg_id: target.rootMsgId } : {}),
+        limit: 30,
+        ...(mode === 'prepend' && cursor ? { cursor } : {}),
+        ...(mode === 'append' && drawerLatestPosRef.current > 0 ? { after_thread_pos: drawerLatestPosRef.current } : {}),
+      };
+      const res: OpResult = mode === 'append' ? await runPluginOp(payload, 20_000) : await runUserOp(payload, 20_000);
+      drawerInFlightRef.current = false;
+      if (
+        !aliveRef.current
+        || activeScopeRef.current !== scopeAtCall
+        || drawerThreadRef.current?.threadId !== target.threadId
+      ) {
+        return;
+      }
+      if (mode === 'replace') setDrawerLoading(false);
+      if (mode === 'prepend') setDrawerLoadingOlder(false);
+      if (res.phase !== 'done') {
+        if (mode === 'replace') setDrawerError(res.message || '话题回复拉取失败，请重试');
+        return;
+      }
+      const parsed = parseImThreadMessagesResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        handleRpcError(parsed.error);
+        if (mode === 'replace') setDrawerError(parsed.error.errorText);
+        return;
+      }
+      setRateLimitNote('');
+      if (parsed.latestThreadPos > drawerLatestPosRef.current) {
+        drawerLatestPosRef.current = parsed.latestThreadPos;
+      }
+      if (parsed.rootMessage) {
+        setDrawerThread((cur) => (cur && cur.threadId === target.threadId ? { ...cur, rootMessage: parsed.rootMessage! } : cur));
+      }
+      if (mode !== 'append') {
+        setDrawerNextCursor(parsed.nextCursor);
+        setDrawerHasMore(parsed.hasMore);
+      }
+      setDrawerReplyCount((prev) => Math.max(prev, parsed.replyCount, parsed.messages.length));
+      setDrawerMessages((prev: ImMessage[]) => {
+        const next = mergeMessages(prev, parsed.messages, mode);
+        imChatMemory.putThreadDetail(scopeAtCall, target.threadId, {
+          threadId: target.threadId,
+          rootMessage: parsed.rootMessage ?? target.rootMessage,
+          messages: next,
+          replyCount: Math.max(parsed.replyCount, next.length),
+          nextCursor: mode !== 'append' ? parsed.nextCursor : drawerNextCursor,
+          hasMore: mode !== 'append' ? parsed.hasMore : drawerHasMore,
+          latestThreadPos: Math.max(drawerLatestPosRef.current, parsed.latestThreadPos),
+        });
+        return next;
+      });
+    },
+    [drawerHasMore, drawerNextCursor, entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
+  );
+
+  // 选中会话变化时：区分话题群卡片流（im_threads）与普通消息流（im_messages），均走内存+IndexedDB 零闪屏水合
   useEffect(() => {
-    threadChatRef.current = selectedChatId;
-    setMessagesError('');
+    setDrawerThread(null);
+    setDrawerMessages([]);
+    setDrawerReplyCount(0);
+    setDrawerError('');
+    setDrawerHasMore(false);
+    setDrawerNextCursor('');
+    drawerLatestPosRef.current = 0;
+
     if (!selectedChatId) {
+      threadChatRef.current = '';
+      topicFeedChatRef.current = '';
       latestMsgIdRef.current = '';
+      latestThreadPosRef.current = 0;
       setMessages([]);
       setMessagesNextCursor('');
       setMessagesHasMore(false);
+      setMessagesError('');
+      setTopicThreads([]);
+      setTopicSystemNotices([]);
+      setTopicsNextCursor('');
+      setTopicsHasMore(false);
+      setTopicsError('');
       return;
     }
     setReplyTo(null);
     setReplyInThread(false);
     const scopeAtCall = activeScopeRef.current;
+
+    if (isTopicMode) {
+      threadChatRef.current = '';
+      topicFeedChatRef.current = selectedChatId;
+      setTopicsError('');
+      const cachedTopics = imChatMemory.topicFeed(scopeAtCall, selectedChatId);
+      if (cachedTopics) {
+        latestThreadPosRef.current = cachedTopics.latestThreadPos;
+        setTopicThreads(cachedTopics.threads);
+        setTopicSystemNotices(cachedTopics.systemNotices);
+        setTopicsNextCursor(cachedTopics.nextCursor);
+        setTopicsHasMore(cachedTopics.hasMore);
+        setTopicsLoading(false);
+        void fetchTopicThreads(selectedChatId, 'refresh');
+        return;
+      }
+      latestThreadPosRef.current = 0;
+      setTopicThreads([]);
+      setTopicSystemNotices([]);
+      setTopicsNextCursor('');
+      setTopicsHasMore(false);
+      const targetChat = selectedChatId;
+      void hydrateImTopicsFromIdb(authAccount, app.key, targetChat).then((idbTopics) => {
+        if (!idbTopics || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== targetChat) return;
+        if (imChatMemory.topicFeed(scopeAtCall, targetChat)) return;
+        imChatMemory.putTopicFeed(scopeAtCall, targetChat, idbTopics);
+        latestThreadPosRef.current = idbTopics.latestThreadPos;
+        setTopicThreads((prev) => (prev.length ? prev : idbTopics.threads));
+        setTopicSystemNotices((prev) => (prev.length ? prev : idbTopics.systemNotices));
+        setTopicsNextCursor((prev) => prev || idbTopics.nextCursor);
+        setTopicsHasMore((prev) => prev || idbTopics.hasMore);
+        setTopicsLoading(false);
+      });
+      void fetchTopicThreads(selectedChatId, 'replace');
+      return;
+    }
+
+    topicFeedChatRef.current = '';
+    threadChatRef.current = selectedChatId;
+    setMessagesError('');
     const cached = imChatMemory.thread(scopeAtCall, selectedChatId);
     if (cached) {
       latestMsgIdRef.current = cached.latestMsgId;
@@ -611,7 +1154,30 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setMessagesLoading(false);
     });
     void fetchMessages(selectedChatId, 'replace');
-  }, [app.key, authAccount, selectedChatId, fetchMessages]);
+  }, [app.key, authAccount, selectedChatId, isTopicMode, fetchMessages, fetchTopicThreads]);
+
+  // 当前话题群列表写回内存缓存与轻量 IndexedDB 热缓存
+  useEffect(() => {
+    const chatId: string = selectedChatIdRef.current;
+    if (!chatId || topicFeedChatRef.current !== chatId) return;
+    const scopeAtCall = activeScopeRef.current;
+    if (!topicThreads.length && !topicSystemNotices.length && !imChatMemory.topicFeed(scopeAtCall, chatId)) return;
+    const entry = {
+      threads: topicThreads,
+      systemNotices: topicSystemNotices,
+      nextCursor: topicsNextCursor,
+      hasMore: topicsHasMore,
+      latestThreadPos: latestThreadPosRef.current,
+    };
+    imChatMemory.putTopicFeed(scopeAtCall, chatId, entry);
+    if (topicThreads.some((t) => !t.localStatus)) {
+      if (topicIdbPersistTimerRef.current !== null) window.clearTimeout(topicIdbPersistTimerRef.current);
+      topicIdbPersistTimerRef.current = window.setTimeout(() => {
+        topicIdbPersistTimerRef.current = null;
+        void persistImTopicsToIdb(authAccount, app.key, chatId, entry);
+      }, 300);
+    }
+  }, [app.key, authAccount, topicSystemNotices, topicThreads, topicsHasMore, topicsNextCursor]);
 
   // 当前会话的消息写回内存缓存与轻量 IndexedDB 热缓存（只在 messages 确实属于选中会话时写）
   useEffect(() => {
@@ -647,6 +1213,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ...searchChats.map((c: ImChatSummary) => c.avatarKey),
       ...searchRemoteMessages.map((m: ImSearchMessageHit) => m.chatAvatarKey),
       ...messages.map((m: ImMessage) => m.sender.avatarKey),
+      ...messages.flatMap((m: ImMessage) => m.threadPreviewAvatars ?? []),
+      ...topicThreads.flatMap((t: ImThreadSummary) => [
+        t.rootMessage.sender.avatarKey,
+        ...t.previewReplies.map((r: ImThreadPreviewReply) => r.sender.avatarKey),
+      ]),
+      ...(drawerThread ? [drawerThread.rootMessage.sender.avatarKey] : []),
+      ...drawerMessages.map((m: ImMessage) => m.sender.avatarKey),
     ];
     for (const key of keys) {
       if (!key || q.missed.has(key) || imChatMemory.avatar(cacheScope, key)) continue;
@@ -655,7 +1228,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     if (q.waiting.size && q.timer === null && !q.running) {
       q.timer = window.setTimeout(() => void flushAvatars(), AVATAR_GATHER_MS);
     }
-  }, [cacheScope, canAvatars, chats, flushAvatars, folders, messages, paneActive, pinned, searchChats, searchContacts, searchRemoteMessages]);
+  }, [cacheScope, canAvatars, chats, drawerMessages, drawerThread, flushAvatars, folders, messages, paneActive, pinned, searchChats, searchContacts, searchRemoteMessages, topicThreads]);
 
   useEffect(() => () => {
     const q = avatarQueueRef.current;
@@ -663,6 +1236,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     q.timer = null;
     if (idbPersistTimerRef.current !== null) window.clearTimeout(idbPersistTimerRef.current);
     idbPersistTimerRef.current = null;
+    if (topicIdbPersistTimerRef.current !== null) window.clearTimeout(topicIdbPersistTimerRef.current);
+    topicIdbPersistTimerRef.current = null;
   }, []);
 
   // avatarRev 变了（换到新头像）就换一个新函数，让用到头像的地方重画
@@ -675,11 +1250,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setDraftDm(null);
     setSelectedChatId(chatId);
     if (chatHint) setExtraSelectedChat(chatHint);
-    // 仅清除当前浏览器内存的本地脏圆点，绝不向服务端或原应用标已读
-    setChats((prev: ImChatSummary[]) =>
-      prev.map((c: ImChatSummary) => (c.chatId === chatId && c.dirty ? { ...c, dirty: false } : c)),
-    );
-  }, []);
+    atBottomRef.current = true;
+    markChatRead(chatId, chatHint, { fromClick: true });
+  }, [markChatRead]);
 
   const clearSelection = useCallback((): void => {
     setSelectedChatId('');
@@ -687,6 +1260,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setDraftDm(null);
     setReplyTo(null);
     setReplyInThread(false);
+    setDrawerThread(null);
+    setDrawerMessages([]);
   }, []);
 
   const openContactDm = useCallback(
@@ -1062,7 +1637,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           if (entryRev > 0 && entryRev > prevDirtyRevRef.current) {
             prevDirtyRevRef.current = entryRev;
             if (selectedChatIdRef.current) {
-              void fetchMessages(selectedChatIdRef.current, 'append');
+              if (isTopicModeRef.current) void fetchTopicThreads(selectedChatIdRef.current, 'append');
+              else void fetchMessages(selectedChatIdRef.current, 'append');
+            }
+            if (drawerThreadRef.current) {
+              void fetchDrawerMessages(drawerThreadRef.current, 'append');
             }
             void fetchChatList({ silent: true });
             void qc.invalidateQueries({ queryKey: PLUGINS_INDEX_KEY });
@@ -1093,16 +1672,18 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ctrl?.abort();
       if (sleepTimer !== null) window.clearTimeout(sleepTimer);
     };
-  }, [app.key, fetchChatList, fetchMessages, pageVisible, paneActive, qc]);
+  }, [app.key, fetchChatList, fetchDrawerMessages, fetchMessages, fetchTopicThreads, pageVisible, paneActive, qc]);
 
   useEffect(() => {
     if (!pollIntervals.msgMs || !selectedChatId) return undefined;
     const id: number = window.setInterval(() => {
       if (userOpsRef.current > 0) return;
-      void fetchMessages(selectedChatId, 'append');
+      if (isTopicModeRef.current) void fetchTopicThreads(selectedChatId, 'append');
+      else void fetchMessages(selectedChatId, 'append');
+      if (drawerThreadRef.current) void fetchDrawerMessages(drawerThreadRef.current, 'append');
     }, pollIntervals.msgMs);
     return () => window.clearInterval(id);
-  }, [fetchMessages, pollIntervals.msgMs, selectedChatId]);
+  }, [fetchDrawerMessages, fetchMessages, fetchTopicThreads, pollIntervals.msgMs, selectedChatId]);
 
   useEffect(() => {
     if (!pollIntervals.listMs) return undefined;
@@ -1120,12 +1701,16 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     if (!paneActive || !pageVisible) return undefined;
     const id: number = window.setTimeout(() => {
       if (selectedChatIdRef.current) {
-        void fetchMessages(selectedChatIdRef.current, 'append');
+        if (isTopicModeRef.current) void fetchTopicThreads(selectedChatIdRef.current, 'append');
+        else void fetchMessages(selectedChatIdRef.current, 'append');
+      }
+      if (drawerThreadRef.current) {
+        void fetchDrawerMessages(drawerThreadRef.current, 'append');
       }
       void fetchChatList({ silent: true });
     }, IM_DIRTY_DEBOUNCE_MS);
     return () => window.clearTimeout(id);
-  }, [app.dirtyRev, fetchChatList, fetchMessages, pageVisible, paneActive]);
+  }, [app.dirtyRev, fetchChatList, fetchDrawerMessages, fetchMessages, fetchTopicThreads, pageVisible, paneActive]);
 
   const enqueueSend = useCallback(
     (
@@ -1502,29 +2087,439 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     [cacheScope, entryId, pluginId, runPluginOp],
   );
 
-  const selectedChat: ImChatSummary | null = useMemo(() => {
-    if (!selectedChatId) return null;
-    return chats.find((c: ImChatSummary) => c.chatId === selectedChatId)
-      ?? (extraSelectedChat?.chatId === selectedChatId ? extraSelectedChat : null);
-  }, [chats, extraSelectedChat, selectedChatId]);
+  const createTopic = useCallback(
+    (
+      rawTitle: string,
+      rawText: string,
+      rawMentions: readonly PluginImMention[],
+      rawFiles?: readonly SayFile[],
+    ): Promise<{ outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN'; keepDraft: boolean }> => {
+      const chatId: string = selectedChatIdRef.current;
+      const topicTitle: string = rawTitle.trim().slice(0, 200);
+      const text: string = rawText.trim();
+      const sendFiles: SayFile[] = Array.isArray(rawFiles) ? rawFiles.filter(Boolean) : [];
+      if (!chatId || (!topicTitle && !text && !sendFiles.length)) {
+        return Promise.resolve({ outcome: 'NOT_SENT', keepDraft: true });
+      }
+      const scopeAtCall: string = activeScopeRef.current;
+      const clientMsgId: string = createClientMsgId();
+      const mentions: PluginImMention[] = pruneUnusedMentions(text, rawMentions);
+      const tempId = `local_topic_${clientMsgId}`;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const optimisticAtts: ImAttachment[] = sendFiles.map((f: SayFile) => ({
+        kind: f.mime.startsWith('image/') ? 'image' : 'file',
+        name: f.name,
+        sizeBytes: f.size,
+        mime: f.mime,
+        summary: f.mime.startsWith('image/') ? '[图片]' : f.name,
+      }));
+      const optimisticRoot: ImMessage = {
+        msgId: `local_${clientMsgId}`,
+        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        msgType: sendFiles.length && !text && !topicTitle ? 'image' : 'text',
+        text: text || topicTitle,
+        mentions,
+        threadId: tempId,
+        attachments: optimisticAtts,
+        ...(sendFiles.length ? { localFiles: [...sendFiles] } : {}),
+        createdAt: nowSec,
+        deleted: false,
+        openUrl: null,
+        localStatus: 'sending',
+        clientMsgId,
+        statusNote: '发布中',
+      };
+      const optimisticThread: ImThreadSummary = {
+        threadId: tempId,
+        threadPos: latestThreadPosRef.current + 1,
+        rootMsgId: optimisticRoot.msgId,
+        topicTitle,
+        replyCount: 0,
+        lastMsgPos: 0,
+        latestReplyTs: nowSec,
+        rankTs: nowSec,
+        rootMessage: optimisticRoot,
+        previewReplies: [],
+        localStatus: 'sending',
+        clientMsgId,
+        statusNote: '发布中',
+        ...(sendFiles.length ? { localFiles: [...sendFiles] } : {}),
+      };
+
+      setSendingCount((n) => n + 1);
+      setTopicThreads((prev) => [...prev, optimisticThread]);
+
+      const updateTopicCard = (updater: (t: ImThreadSummary) => ImThreadSummary): void => {
+        if (activeScopeRef.current === scopeAtCall && selectedChatIdRef.current === chatId) {
+          setTopicThreads((prev) => prev.map((t) => (t.threadId === tempId ? updater(t) : t)));
+        }
+      };
+
+      return (async () => {
+        try {
+          const payload: PluginOpPayload = {
+            action: 'im_send',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            client_msg_id: clientMsgId,
+            chat_id: chatId,
+            text,
+            ...(topicTitle ? { topic_title: topicTitle } : {}),
+            ...(mentions.length ? { mentions } : {}),
+            ...(sendFiles.length ? { files: sendFiles } : {}),
+          };
+          const res: OpResult = await runPluginOp(payload, sendFiles.length ? 95_000 : 20_000);
+          if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) {
+            return { outcome: 'UNCERTAIN' as const, keepDraft: false };
+          }
+          const parsed = parseImSendResult(res.data as PluginImSendResult | undefined, res.phase, res.message);
+          if (parsed.outcome === 'SENT') {
+            if (parsed.thread) {
+              const echoed = parsed.thread;
+              if (echoed.threadPos > latestThreadPosRef.current) latestThreadPosRef.current = echoed.threadPos;
+              updateTopicCard(() => ({
+                ...echoed,
+                rootMessage: { ...echoed.rootMessage, sender: { ...echoed.rootMessage.sender, isSelf: true } },
+              }));
+            } else {
+              const realThreadId = parsed.threadId || tempId;
+              const realRootId = parsed.msgId || optimisticRoot.msgId;
+              updateTopicCard((t) => ({
+                ...t,
+                threadId: realThreadId,
+                rootMsgId: realRootId,
+                localStatus: 'sent',
+                statusNote: '已发布',
+                rootMessage: parsed.message
+                  ? { ...parsed.message, sender: { ...parsed.message.sender, isSelf: true }, threadId: realThreadId }
+                  : { ...t.rootMessage, msgId: realRootId, threadId: realThreadId, localStatus: 'sent', statusNote: '已发布' },
+              }));
+            }
+            if (parsed.chatSummary) {
+              setChats((prev) => applySentChatSummary(prev, parsed.chatSummary!));
+            } else {
+              void fetchChatList({ silent: true });
+            }
+            return { outcome: 'SENT' as const, keepDraft: false };
+          }
+          if (parsed.error) handleRpcError(parsed.error);
+          if (parsed.outcome === 'NOT_SENT') {
+            updateTopicCard((t) => ({
+              ...t,
+              localStatus: 'not_sent',
+              retryable: parsed.retryable,
+              statusNote: `未发布：${parsed.error?.errorText || '请求被拒绝'}`,
+            }));
+            return { outcome: 'NOT_SENT' as const, keepDraft: false };
+          }
+          updateTopicCard((t) => ({
+            ...t,
+            localStatus: 'uncertain',
+            retryable: false,
+            statusNote: parsed.error?.errorText || '不确定发布成功没有，请先刷新核对',
+          }));
+          return { outcome: 'UNCERTAIN' as const, keepDraft: false };
+        } finally {
+          if (aliveRef.current) setSendingCount((n) => Math.max(0, n - 1));
+        }
+      })();
+    },
+    [entryId, fetchChatList, handleRpcError, pluginId, runPluginOp],
+  );
+
+  const dismissLocalTopic = useCallback((threadId: string): void => {
+    setTopicThreads((prev) => prev.filter((t) => !(t.threadId === threadId && t.localStatus)));
+  }, []);
+
+  const retryFailedTopic = useCallback(
+    async (threadId: string): Promise<void> => {
+      const target = topicThreads.find((t) => t.threadId === threadId && t.localStatus === 'not_sent');
+      if (!target) return;
+      setTopicThreads((prev) => prev.filter((t) => t.threadId !== threadId));
+      await createTopic(target.topicTitle, target.rootMessage.text, target.rootMessage.mentions, target.localFiles);
+    },
+    [createTopic, topicThreads],
+  );
+
+  const openTopicDrawer = useCallback(
+    (target: ImOpenThreadTarget, previewReplies: readonly ImThreadPreviewReply[] = []): void => {
+      const scopeAtCall: string = activeScopeRef.current;
+      setDrawerThread(target);
+      setDrawerError('');
+      const cached = imChatMemory.threadDetail(scopeAtCall, target.threadId);
+      if (cached) {
+        drawerLatestPosRef.current = cached.latestThreadPos;
+        setDrawerMessages(cached.messages);
+        setDrawerReplyCount(Math.max(target.replyCount, cached.replyCount, cached.messages.length));
+        setDrawerNextCursor(cached.nextCursor);
+        setDrawerHasMore(cached.hasMore);
+        setDrawerLoading(false);
+        void fetchDrawerMessages(target, 'replace');
+        return;
+      }
+      // 0ms 先用卡片预览回复立刻渲染，绝不白屏
+      const seed = previewReplies.length ? previewRepliesToMessages(previewReplies, target.threadId) : [];
+      drawerLatestPosRef.current = seed.reduce((mx, m) => Math.max(mx, m.threadPos ?? 0), 0);
+      setDrawerMessages(seed);
+      setDrawerReplyCount(Math.max(target.replyCount, seed.length));
+      setDrawerNextCursor('');
+      setDrawerHasMore(false);
+      void fetchDrawerMessages(target, 'replace');
+    },
+    [fetchDrawerMessages],
+  );
+
+  const closeTopicDrawer = useCallback((): void => {
+    setDrawerThread(null);
+    setDrawerMessages([]);
+    setDrawerReplyCount(0);
+    setDrawerError('');
+    setDrawerHasMore(false);
+    setDrawerNextCursor('');
+    drawerLatestPosRef.current = 0;
+  }, []);
+
+  const loadOlderDrawerMessages = useCallback(async (): Promise<void> => {
+    const cur = drawerThreadRef.current;
+    if (!cur || !drawerNextCursor || drawerLoadingOlder) return;
+    await fetchDrawerMessages(cur, 'prepend', drawerNextCursor);
+  }, [drawerLoadingOlder, drawerNextCursor, fetchDrawerMessages]);
+
+  const refreshDrawer = useCallback(async (): Promise<void> => {
+    const cur = drawerThreadRef.current;
+    if (!cur) return;
+    await fetchDrawerMessages(cur, 'replace');
+  }, [fetchDrawerMessages]);
+
+  const sendDrawerReply = useCallback(
+    (
+      rawText: string,
+      rawMentions: readonly PluginImMention[],
+      rawFiles?: readonly SayFile[],
+      syncToChat = false,
+    ): Promise<{ outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN'; keepDraft: boolean }> => {
+      const target = drawerThreadRef.current;
+      const text: string = rawText.trim();
+      const sendFiles: SayFile[] = Array.isArray(rawFiles) ? rawFiles.filter(Boolean) : [];
+      if (!target || (!text && !sendFiles.length)) {
+        return Promise.resolve({ outcome: 'NOT_SENT', keepDraft: true });
+      }
+      const scopeAtCall: string = activeScopeRef.current;
+      const clientMsgId: string = createClientMsgId();
+      const mentions: PluginImMention[] = pruneUnusedMentions(text, rawMentions);
+      const optimisticId = `local_${clientMsgId}`;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const optimisticAtts: ImAttachment[] = sendFiles.map((f: SayFile) => ({
+        kind: f.mime.startsWith('image/') ? 'image' : 'file',
+        name: f.name,
+        sizeBytes: f.size,
+        mime: f.mime,
+        summary: f.mime.startsWith('image/') ? '[图片]' : f.name,
+      }));
+      const optimistic: ImMessage = {
+        msgId: optimisticId,
+        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        msgType: sendFiles.length && !text ? (optimisticAtts.every((a) => a.kind === 'image') ? 'image' : 'file') : 'text',
+        text,
+        mentions,
+        threadId: target.threadId,
+        threadMsgType: 2,
+        attachments: optimisticAtts,
+        ...(sendFiles.length ? { localFiles: [...sendFiles] } : {}),
+        createdAt: nowSec,
+        deleted: false,
+        openUrl: null,
+        localStatus: 'sending',
+        clientMsgId,
+        statusNote: '发送中',
+      };
+
+      setDrawerSendingCount((n) => n + 1);
+      setDrawerMessages((prev) => [...prev, optimistic]);
+
+      const updateDrawerBubble = (updater: (m: ImMessage) => ImMessage): void => {
+        if (activeScopeRef.current === scopeAtCall && drawerThreadRef.current?.threadId === target.threadId) {
+          setDrawerMessages((prev) => prev.map((m) => (m.msgId === optimisticId ? updater(m) : m)));
+        }
+      };
+
+      return (async () => {
+        try {
+          const payload: PluginOpPayload = {
+            action: 'im_reply',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            client_msg_id: clientMsgId,
+            chat_id: target.chatId,
+            reply_to_msg_id: target.rootMsgId || target.rootMessage.msgId,
+            in_thread: target.isNormalGroupThread,
+            thread_id: target.threadId,
+            ...(target.isNormalGroupThread && syncToChat ? { sync_to_chat: true } : {}),
+            text,
+            ...(mentions.length ? { mentions } : {}),
+            ...(sendFiles.length ? { files: sendFiles } : {}),
+          };
+          const res: OpResult = await runPluginOp(payload, sendFiles.length ? 95_000 : 20_000);
+          if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) {
+            return { outcome: 'UNCERTAIN' as const, keepDraft: false };
+          }
+          const parsed = parseImSendResult(res.data as PluginImSendResult | undefined, res.phase, res.message);
+          if (parsed.outcome === 'SENT') {
+            const finalId = parsed.msgId || optimisticId;
+            const finalMsg: ImMessage = parsed.message
+              ? {
+                  ...parsed.message,
+                  msgId: parsed.message.msgId || finalId,
+                  sender: { ...parsed.message.sender, isSelf: true },
+                  createdAt: parsed.message.createdAt || parsed.createdAt || nowSec,
+                  localStatus: 'sent',
+                  clientMsgId,
+                  statusNote: '已发出',
+                }
+              : {
+                  ...optimistic,
+                  msgId: finalId,
+                  createdAt: parsed.createdAt || nowSec,
+                  localStatus: 'sent',
+                  statusNote: '已发出',
+                };
+            updateDrawerBubble(() => finalMsg);
+            setDrawerReplyCount((prev) => Math.max(prev + 1, parsed.replyCount ?? 0));
+            // 同步更新话题群卡片上的回复数与最新 5 条预览
+            setTopicThreads((prev) =>
+              prev.map((t) => {
+                if (t.threadId !== target.threadId) return t;
+                const nextCount = Math.max(t.replyCount + 1, parsed.replyCount ?? 0);
+                const newPreview: ImThreadPreviewReply = {
+                  msgId: finalMsg.msgId,
+                  threadPos: (t.lastMsgPos || 0) + 1,
+                  sender: finalMsg.sender,
+                  text: finalMsg.text || imAttachmentSummaryText(sendFiles),
+                  msgType: finalMsg.msgType,
+                  hasImage: sendFiles.some((f) => f.mime.startsWith('image/')),
+                  createdAt: finalMsg.createdAt,
+                };
+                return {
+                  ...t,
+                  replyCount: nextCount,
+                  lastMsgPos: (t.lastMsgPos || 0) + 1,
+                  latestReplyTs: finalMsg.createdAt,
+                  previewReplies: [...t.previewReplies.filter((r) => r.msgId !== newPreview.msgId), newPreview].slice(-5),
+                };
+              }),
+            );
+            // 同步更新普通群主气泡下方话题串回复数
+            if (target.isNormalGroupThread) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.msgId === target.rootMsgId || (m.threadId && m.threadId === target.threadId)
+                    ? {
+                        ...m,
+                        threadMsgType: 1,
+                        replyCount: Math.max((m.replyCount ?? 0) + 1, parsed.replyCount ?? 0),
+                        latestReplyTs: finalMsg.createdAt,
+                      }
+                    : m,
+                ),
+              );
+            }
+            if (parsed.chatSummary) {
+              setChats((prev) => applySentChatSummary(prev, parsed.chatSummary!));
+            } else {
+              void fetchChatList({ silent: true });
+            }
+            return { outcome: 'SENT' as const, keepDraft: false };
+          }
+          if (parsed.error) handleRpcError(parsed.error);
+          if (parsed.outcome === 'NOT_SENT') {
+            updateDrawerBubble((m) => ({
+              ...m,
+              localStatus: 'not_sent',
+              retryable: parsed.retryable,
+              statusNote: `未发出：${parsed.error?.errorText || '请求被拒绝'}`,
+            }));
+            return { outcome: 'NOT_SENT' as const, keepDraft: false };
+          }
+          updateDrawerBubble((m) => ({
+            ...m,
+            localStatus: 'uncertain',
+            retryable: false,
+            statusNote: parsed.error?.errorText || '不确定发出去没有，等几秒看消息有没有出现，别急着重发',
+          }));
+          return { outcome: 'UNCERTAIN' as const, keepDraft: false };
+        } finally {
+          if (aliveRef.current) setDrawerSendingCount((n) => Math.max(0, n - 1));
+        }
+      })();
+    },
+    [entryId, fetchChatList, handleRpcError, pluginId, runPluginOp],
+  );
+
+  const dismissLocalDrawerMessage = useCallback((msgId: string): void => {
+    setDrawerMessages((prev) => prev.filter((m) => !(m.msgId === msgId && m.localStatus)));
+  }, []);
+
+  const retryFailedDrawerMessage = useCallback(
+    async (msgId: string): Promise<void> => {
+      const target = drawerMessages.find((m) => m.msgId === msgId && m.localStatus === 'not_sent');
+      if (!target) return;
+      setDrawerMessages((prev) => prev.filter((m) => m.msgId !== msgId));
+      await sendDrawerReply(target.text, target.mentions, target.localFiles, false);
+    },
+    [drawerMessages, sendDrawerReply],
+  );
 
   const visibleChats: ImChatSummary[] = useMemo(
-    () => filterChatsLocal(chats, filter, searchQuery),
-    [chats, filter, searchQuery],
+    () => filterChatsLocal(chats, filter, searchQuery, sessionReadIds),
+    [chats, filter, searchQuery, sessionReadIds],
   );
+
+  const unreadChatsCount: number = useMemo(() => {
+    const seen = new Set<string>();
+    let n = 0;
+    for (const c of [...pinned, ...chats]) {
+      if (seen.has(c.chatId)) continue;
+      seen.add(c.chatId);
+      if (c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty) n += 1;
+    }
+    return n;
+  }, [chats, pinned]);
+
+  const mentionChatsCount: number = useMemo(() => {
+    const seen = new Set<string>();
+    let n = 0;
+    for (const c of [...pinned, ...chats]) {
+      if (seen.has(c.chatId)) continue;
+      seen.add(c.chatId);
+      if (c.mention !== 'none') n += 1;
+    }
+    return n;
+  }, [chats, pinned]);
+
+  const setReadingAtBottom = useCallback((atBottom: boolean): void => {
+    atBottomRef.current = atBottom;
+  }, []);
 
   const loadOlderMessages = useCallback(async (): Promise<void> => {
     if (!selectedChatId || !messagesNextCursor || loadingOlder) return;
     await fetchMessages(selectedChatId, 'prepend', messagesNextCursor);
   }, [fetchMessages, loadingOlder, messagesNextCursor, selectedChatId]);
 
+  const loadOlderTopics = useCallback(async (): Promise<void> => {
+    if (!selectedChatId || !topicsNextCursor || topicsLoadingOlder) return;
+    await fetchTopicThreads(selectedChatId, 'prepend', topicsNextCursor);
+  }, [fetchTopicThreads, selectedChatId, topicsLoadingOlder, topicsNextCursor]);
+
   const refreshActiveChat = useCallback(async (): Promise<void> => {
     if (!selectedChatId) return;
-    await fetchMessages(selectedChatId, 'replace');
-  }, [fetchMessages, selectedChatId]);
+    if (isTopicModeRef.current) await fetchTopicThreads(selectedChatId, 'replace');
+    else await fetchMessages(selectedChatId, 'replace');
+    if (drawerThreadRef.current) await fetchDrawerMessages(drawerThreadRef.current, 'replace');
+  }, [fetchDrawerMessages, fetchMessages, fetchTopicThreads, selectedChatId]);
 
   const refreshChatList = useCallback(async (): Promise<void> => {
     chatsRevRef.current = '';
+    setSessionReadIds(new Set());
     await fetchChatList({ silent: false });
   }, [fetchChatList]);
 
@@ -1549,6 +2544,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     filter,
     setFilter: (next: ImChatFilter) => {
       chatsRevRef.current = '';
+      setSessionReadIds(new Set());
       setFilterState(next);
     },
     searchQuery,
@@ -1596,5 +2592,34 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     loadMoreChats,
     fetchMedia,
     downloadMediaFile,
+    isTopicMode,
+    topicThreads,
+    topicSystemNotices,
+    topicsLoading,
+    topicsLoadingOlder,
+    topicsHasMore,
+    topicsError,
+    loadOlderTopics,
+    createTopic,
+    retryFailedTopic,
+    dismissLocalTopic,
+    drawerThread,
+    drawerMessages,
+    drawerReplyCount,
+    drawerLoading,
+    drawerLoadingOlder,
+    drawerHasMore,
+    drawerError,
+    drawerSending: drawerSendingCount > 0,
+    openTopicDrawer,
+    closeTopicDrawer,
+    loadOlderDrawerMessages,
+    refreshDrawer,
+    sendDrawerReply,
+    retryFailedDrawerMessage,
+    dismissLocalDrawerMessage,
+    unreadChatsCount,
+    mentionChatsCount,
+    setReadingAtBottom,
   };
 }

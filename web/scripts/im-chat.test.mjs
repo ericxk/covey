@@ -982,3 +982,125 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
     globalThis.indexedDB = origIdb;
   }
 });
+
+test('居中系统消息条折叠、话题群模型解析、普通群话题根防误判与纯本地消红点联动', () => {
+  // 1) 系统消息识别、大群英文免打扰中文兜底与同日连续折叠
+  const baseTs = 1_796_000_000;
+  const sysMsgs = IM.parseImMessagesResult({
+    messages: [
+      { msg_id: 's1', sender: { id: '', name: '系统消息', kind: 'system' }, msg_type: 'system', system_type: 1500, text: 'This is a large group. Notifications are turned off to avoid distractions.', created_at: baseTs + 1 },
+      { msg_id: 's2', sender: { id: '', name: '系统消息', kind: 'system' }, msg_type: 'system', system_type: 1500, text: 'This is a large group. Notifications are turned off to avoid distractions.', created_at: baseTs + 2 },
+      { msg_id: 's3', sender: { id: '', name: '系统消息', kind: 'system' }, msg_type: 'system', system_type: 1500, text: '当前群成员较多，已自动开启免打扰', created_at: baseTs + 3 },
+      { msg_id: 'm1', sender: { id: 'u1', name: '林屿', kind: 'user' }, msg_type: 'text', text: '普通消息带默认 thread_id', thread_id: 'm1', thread_msg_type: 0, reply_count: 0, created_at: baseTs + 10 },
+      { msg_id: 'm2', sender: { id: 'u2', name: '张骞', kind: 'user' }, msg_type: 'text', text: '真正的话题根消息', thread_id: 'omt_2', thread_msg_type: 1, reply_count: 4, thread_preview_avatars: ['av1', 'av2'], latest_reply_ts: baseTs + 50, created_at: baseTs + 20 },
+    ],
+  }).messages;
+
+  const rows = IM.groupDisplayMessages(sysMsgs);
+  assert.equal(rows.length, 3, '连续 3 条同类系统消息应折叠为 1 行');
+  assert.equal(rows[0].kind, 'system');
+  assert.equal(rows[0].text, '当前群成员较多，已自动开启免打扰');
+  assert.equal(rows[0].count, 3);
+  assert.equal(rows[1].kind, 'message');
+  assert.equal(IM.isTopicRootMessage(rows[1].message), false, '普通消息自带 threadId===msgId 且无回复不得误判为话题根');
+  assert.equal(rows[2].kind, 'message');
+  assert.equal(IM.isTopicRootMessage(rows[2].message), true);
+  assert.deepEqual(rows[2].message.threadPreviewAvatars, ['av1', 'av2']);
+
+  // 2) 话题群卡片流解析、按 threadPos 排序与合并、以及抽屉详情解析
+  const parsedThreads = IM.parseImThreadsResult({
+    chat_id: 'c_topic',
+    chat_mode: 'topic',
+    has_more: true,
+    next_cursor: '10',
+    threads: [
+      {
+        thread_id: 'omt_2',
+        thread_pos: 20,
+        root_msg_id: 'om_r2',
+        topic_title: '第二条议题',
+        reply_count: 7,
+        last_msg_pos: 7,
+        latest_reply_ts: baseTs + 200,
+        root_message: { msg_id: 'om_r2', sender: { id: 'u1', name: '林屿' }, text: '正文二', created_at: baseTs + 100 },
+        preview_replies: Array.from({ length: 6 }, (_, i) => ({
+          msg_id: `pr_${i}`,
+          thread_pos: i + 2,
+          sender: { id: `u_${i}`, name: `成员${i}` },
+          text: `预览回复 ${i}`,
+          ts: baseTs + 110 + i,
+        })),
+      },
+      {
+        thread_id: 'omt_1',
+        thread_pos: 10,
+        root_msg_id: 'om_r1',
+        topic_title: '第一条议题',
+        reply_count: 0,
+        root_message: { msg_id: 'om_r1', sender: { id: 'u2', name: '张骞' }, text: '正文一', created_at: baseTs + 50 },
+      },
+    ],
+    system_notices: [
+      { msg_id: 'sn1', system_type: 1500, text: 'This is a large group. Notifications are turned off to avoid distractions.', ts: baseTs + 1 },
+      { msg_id: 'sn2', system_type: 1500, text: '当前群成员较多，已自动开启免打扰', ts: baseTs + 2 },
+    ],
+  });
+  assert.deepEqual(parsedThreads.threads.map((t) => t.threadId), ['omt_1', 'omt_2']);
+  assert.equal(parsedThreads.threads[1].previewReplies.length, 5, '卡片预览最多保留最新 5 条');
+  assert.equal(parsedThreads.systemNotices.length, 1);
+  assert.equal(parsedThreads.systemNotices[0].foldedCount, 2);
+
+  const parsedDrawer = IM.parseImThreadMessagesResult({
+    chat_id: 'c_topic',
+    thread_id: 'omt_2',
+    reply_count: 7,
+    has_more: false,
+    root_message: { msg_id: 'om_r2', sender: { id: 'u1', name: '林屿' }, text: '正文二', created_at: baseTs + 100 },
+    messages: [
+      { msg_id: 'r_2', thread_pos: 2, sender: { id: 'u2', name: '张骞' }, text: '后发', created_at: baseTs + 120 },
+      { msg_id: 'r_1', thread_pos: 1, sender: { id: 'u1', name: '林屿' }, text: '先发', created_at: baseTs + 110 },
+    ],
+  });
+  assert.deepEqual(parsedDrawer.messages.map((m) => m.msgId), ['r_1', 'r_2']);
+  assert.equal(parsedDrawer.replyCount, 7);
+
+  // 3) 纯本地消红点、侧栏非静音计数重算与「未读」页签 sessionReadIds 防跳动
+  const chats = IM.parseImChatsResult({
+    chats: [
+      { chat_id: 'c_topic', chat_type: 'topic', chat_mode: 'topic', title: '话题大群', last_pos: 120, unread_hint: 'count', unread_count: 5, unread_at_count: 1, mention: 'me', muted: false },
+      { chat_id: 'c_muted', chat_type: 'group', title: '免打扰群', last_pos: 80, unread_hint: 'count', unread_count: 9, muted: true },
+      { chat_id: 'c_other', chat_type: 'dm', title: '林屿', last_pos: 40, unread_hint: 'count', unread_count: 3, muted: false },
+    ],
+  }).chats;
+  assert.equal(IM.computeUnmutedUnreadTotal(chats), 8, '侧栏仅汇总非静音红点');
+  const cleared = IM.applyLocalMarkReadToList(chats, 'c_topic', 120);
+  assert.equal(cleared[0].unreadCount, 0);
+  assert.equal(cleared[0].unreadHint, 'none');
+  assert.equal(cleared[0].mention, 'none');
+  assert.equal(cleared[0].localReadPos, 120);
+  assert.equal(IM.computeUnmutedUnreadTotal(cleared), 3);
+
+  const unreadWithoutKeep = IM.filterChatsLocal(cleared, 'unread');
+  assert.deepEqual(unreadWithoutKeep.map((c) => c.chatId), ['c_muted', 'c_other']);
+  const unreadWithKeep = IM.filterChatsLocal(cleared, 'unread', '', new Set(['c_topic']));
+  assert.deepEqual(unreadWithKeep.map((c) => c.chatId), ['c_topic', 'c_muted', 'c_other'], '已读条目经 sessionReadIds 软留存不跳行');
+
+  // 4) 话题缓存脱敏裁剪与前端关键结构标记核验
+  const cleanFeed = IM.sanitizeImTopicThreadsForCache({
+    threads: parsedThreads.threads,
+    systemNotices: parsedThreads.systemNotices,
+    nextCursor: '10',
+    hasMore: true,
+    latestThreadPos: 20,
+  });
+  assert.equal(cleanFeed.threads.length, 2);
+
+  const chatSrc = readCv('ImChatApp.tsx');
+  for (const marker of ['data-testid="im-sys-row"', 'data-testid="im-topic-tag"', 'data-testid="im-topic-row"', 'data-testid="im-new-topic-btn"', 'data-testid="im-topic-drawer"', 'im-thread-pill']) {
+    assert.ok(chatSrc.includes(marker), `ImChatApp.tsx 缺少：${marker}`);
+  }
+  const offlineSrc = readCv('OfflineBar.tsx');
+  assert.ok(offlineSrc.includes("in-app"), 'OfflineBar 需在 /apps/ 页面挂 in-app 避让搜索框');
+  const mBoardCss = readFileSync(new URL('../client/src/cv/m/board-settings.css', import.meta.url), 'utf8');
+  assert.ok(mBoardCss.includes('.cv-offline.cv-syncing.in-app'), '手机端同步胶囊须在 /apps/ 避让搜索框');
+});

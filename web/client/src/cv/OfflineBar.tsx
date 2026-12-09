@@ -46,6 +46,7 @@ export const OfflineBar: React.FC = () => {
   const { isError, data } = useSnapshot();
   const tier: SnapshotTier = useSnapshotTier();
   const at: string | null = useSyncedAt();
+  const isAppRoute: boolean = loc.pathname.startsWith('/apps/');
   const showBootSync: boolean = !desktop || loc.pathname.startsWith('/settings');
   const failing: boolean = isError && !!data;
   const [late, setLate] = useState<boolean>(false);
@@ -80,7 +81,7 @@ export const OfflineBar: React.FC = () => {
   }
   if (!syncShown) return null;
   return (
-    <div className="cv-offline cv-syncing" role="status" aria-live="polite" data-testid="boot-sync-bar">
+    <div className={`cv-offline cv-syncing${isAppRoute ? ' in-app' : ''}`} role="status" aria-live="polite" data-testid="boot-sync-bar">
       <Dot tone="running" />
       <span>正在同步最新状态…</span>
     </div>

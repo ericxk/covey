@@ -135,6 +135,7 @@ export interface ImSummaryCard {
 export interface ImChatSummary {
   chatId: string;
   chatType: 'dm' | 'group' | 'topic';
+  chatMode?: 'default' | 'thread' | 'topic';
   title: string;
   subtitle: string;
   avatarFallback: string;
@@ -151,6 +152,9 @@ export interface ImChatSummary {
   external: boolean;
   unreadHint: 'none' | 'dot' | 'count';
   unreadCount: number;
+  unreadAtCount?: number;
+  lastPos?: number;
+  localReadPos?: number;
   lastSnippet: string;
   lastTs: number | string;
   dirty: boolean;
@@ -236,6 +240,12 @@ export interface ImMessage {
   mentions: PluginImMention[];
   replyTo?: ImReplyRef;
   threadId: string;
+  threadPos?: number;
+  threadMsgType?: 0 | 1 | 2;
+  replyCount?: number;
+  threadPreviewAvatars?: string[];
+  latestReplyTs?: number | string;
+  systemType?: number;
   attachments: ImAttachment[];
   card?: ImCard;
   summaryCard?: ImSummaryCard;
@@ -251,6 +261,64 @@ export interface ImMessage {
   retryable?: boolean;
   localFiles?: SayFile[];
 }
+
+export interface ImThreadPreviewReply {
+  msgId: string;
+  threadPos: number;
+  sender: {
+    id: string;
+    name: string;
+    kind: 'user' | 'bot' | 'system';
+    isSelf: boolean;
+    avatarKey: string;
+  };
+  text: string;
+  msgType: string;
+  hasImage?: boolean;
+  createdAt: number | string;
+}
+
+export interface ImSystemNotice {
+  msgId: string;
+  systemType: number;
+  text: string;
+  createdAt: number | string;
+  foldedCount?: number;
+}
+
+export interface ImThreadSummary {
+  threadId: string;
+  threadPos: number;
+  rootMsgId: string;
+  topicTitle: string;
+  replyCount: number;
+  lastMsgPos: number;
+  latestReplyTs: number | string;
+  rankTs: number | string;
+  rootMessage: ImMessage;
+  previewReplies: ImThreadPreviewReply[];
+  /** 仅前端内存态：本页新建话题乐观发送状态 */
+  localStatus?: ImLocalSendState;
+  clientMsgId?: string;
+  statusNote?: string;
+  retryable?: boolean;
+  localFiles?: SayFile[];
+}
+
+export type ImDisplayRow =
+  | {
+      kind: 'system';
+      msgId: string;
+      text: string;
+      systemType: number;
+      createdAt: number | string;
+      count: number;
+      items: ImMessage[];
+    }
+  | {
+      kind: 'message';
+      message: ImMessage;
+    };
 
 export interface ImMember {
   id: string;
@@ -613,13 +681,28 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
   const chatId: string = asStr(o.chat_id);
   if (!chatId) return null;
   const rawType: string = asStr(o.chat_type);
-  const chatType: ImChatSummary['chatType'] = rawType === 'dm' || rawType === 'topic' ? rawType : 'group';
+  const rawMode: string = asStr(o.chat_mode);
+  const chatMode: ImChatSummary['chatMode'] | undefined =
+    rawMode === 'default' || rawMode === 'thread' || rawMode === 'topic' ? rawMode : undefined;
+  const chatType: ImChatSummary['chatType'] =
+    rawType === 'topic' || chatMode === 'topic' || chatMode === 'thread'
+      ? 'topic'
+      : rawType === 'dm'
+        ? 'dm'
+        : 'group';
   const title: string = asStr(o.title) || chatId;
   const rawMention: string = asStr(o.mention);
   const memberCount: number | undefined = asNum(o.member_count);
+  const lastPos: number | undefined = asNum(o.last_pos);
+  const localReadPos: number | undefined = asNum(o.local_read_pos);
+  const unreadAtCount: number | undefined = asNum(o.unread_at_count);
+  const unreadCount: number = Math.max(0, Math.floor(asNum(o.unread_count) ?? 0));
+  const rawHint = unreadHintOf(o.unread_hint);
+  const unreadHint: ImChatSummary['unreadHint'] = rawHint !== 'none' ? rawHint : unreadCount > 0 ? 'count' : 'none';
   return {
     chatId,
     chatType,
+    ...(chatMode ? { chatMode } : {}),
     title,
     subtitle: asStr(o.subtitle),
     avatarFallback: asStr(o.avatar_fallback) || fallbackChar(title),
@@ -631,8 +714,11 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
     peerKind: asStr(o.peer_kind),
     muted: asBool(o.muted),
     external: asBool(o.external),
-    unreadHint: unreadHintOf(o.unread_hint),
-    unreadCount: Math.max(0, Math.floor(asNum(o.unread_count) ?? 0)),
+    unreadHint,
+    unreadCount,
+    ...(unreadAtCount !== undefined && unreadAtCount >= 0 ? { unreadAtCount: Math.floor(unreadAtCount) } : {}),
+    ...(lastPos !== undefined && lastPos >= 0 ? { lastPos: Math.floor(lastPos) } : {}),
+    ...(localReadPos !== undefined && localReadPos >= 0 ? { localReadPos: Math.floor(localReadPos) } : {}),
     lastSnippet: asStr(o.last_snippet),
     lastTs: asTs(o.last_ts),
     dirty: asBool(o.dirty),
@@ -838,8 +924,14 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const msgId: string = asStr(o.msg_id);
   if (!msgId) return null;
   const s = asObj(o.sender);
+  const msgType: string = asStr(o.msg_type) || 'text';
   const rawKind: string = asStr(s.kind);
-  const senderKind: ImMessage['sender']['kind'] = rawKind === 'bot' || rawKind === 'system' ? rawKind : 'user';
+  const senderKind: ImMessage['sender']['kind'] =
+    rawKind === 'system' || msgType === 'system'
+      ? 'system'
+      : rawKind === 'bot'
+        ? 'bot'
+        : 'user';
   const r = asObj(o.reply_to);
   const replyMsgId: string = asStr(r.msg_id);
   const replyTo: ImReplyRef | undefined = replyMsgId
@@ -848,20 +940,38 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const echoedClientId: string = asStr(o.client_msg_id);
   const card = normalizeImCard(o.card);
   const summaryCard = normalizeSummaryCard(o.summary_card);
+  const threadPos = asNum(o.thread_pos);
+  const rawThreadMsgType = asNum(o.thread_msg_type);
+  const threadMsgType: 0 | 1 | 2 | undefined =
+    rawThreadMsgType === 0 || rawThreadMsgType === 1 || rawThreadMsgType === 2 ? rawThreadMsgType : undefined;
+  const replyCount = asNum(o.reply_count);
+  const systemType = asNum(o.system_type);
+  const rawAvs = Array.isArray(o.thread_preview_avatars) ? o.thread_preview_avatars : [];
+  const threadPreviewAvatars: string[] = rawAvs
+    .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+    .map((k: string) => k.trim())
+    .slice(0, 3);
+  const latestReplyTs = o.latest_reply_ts !== undefined ? asTs(o.latest_reply_ts) : '';
   return {
     msgId,
     sender: {
       id: asStr(s.id),
-      name: asStr(s.name) || (asBool(s.is_self) ? '我' : '成员'),
+      name: senderKind === 'system' ? '' : asStr(s.name) || (asBool(s.is_self) ? '我' : '成员'),
       kind: senderKind,
-      isSelf: asBool(s.is_self),
-      avatarKey: asStr(s.avatar_key),
+      isSelf: senderKind === 'system' ? false : asBool(s.is_self),
+      avatarKey: senderKind === 'system' ? '' : asStr(s.avatar_key),
     },
-    msgType: asStr(o.msg_type) || 'text',
+    msgType,
     text: typeof o.text === 'string' ? o.text : '',
     mentions: normalizeMentions(o.mentions),
     ...(replyTo ? { replyTo } : {}),
     threadId: asStr(o.thread_id),
+    ...(threadPos !== undefined && threadPos >= 0 ? { threadPos: Math.floor(threadPos) } : {}),
+    ...(threadMsgType !== undefined ? { threadMsgType } : {}),
+    ...(replyCount !== undefined && replyCount >= 0 ? { replyCount: Math.floor(replyCount) } : {}),
+    ...(threadPreviewAvatars.length ? { threadPreviewAvatars } : {}),
+    ...(latestReplyTs !== '' ? { latestReplyTs } : {}),
+    ...(systemType !== undefined && systemType > 0 ? { systemType: Math.floor(systemType) } : {}),
     attachments: normalizeAttachments(o.attachments),
     ...(card ? { card } : {}),
     ...(summaryCard ? { summaryCard } : {}),
@@ -871,6 +981,415 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     openUrl: safeHttpsUrl(asStr(o.open_url)),
     ...(CLIENT_MSG_ID_RE.test(echoedClientId) ? { clientMsgId: echoedClientId } : {}),
   };
+}
+
+/** 是否为系统消息（居中灰条，绝不画机器人头像、姓名或悬浮操作条） */
+export function isSystemMessage(m: Pick<ImMessage, 'msgType' | 'sender'>): boolean {
+  return m.msgType === 'system' || m.sender.kind === 'system';
+}
+
+/** 是否为普通群里的真正话题根消息（严禁仅凭 threadId 非空误判） */
+export function isTopicRootMessage(m: Pick<ImMessage, 'threadMsgType' | 'replyCount'>): boolean {
+  return m.threadMsgType === 1 || (m.replyCount ?? 0) > 0;
+}
+
+const LARGE_GROUP_MUTE_EN_RE = /^this is a large group\.\s*notifications are turned off/iu;
+
+/** 归一化系统消息文案（兜底老版本插件可能透出的英文大群免打扰文案） */
+export function normalizeSystemNoticeText(text: string, systemType = 0): string {
+  const clean: string = text.trim();
+  if (systemType === 1500 || LARGE_GROUP_MUTE_EN_RE.test(clean)) {
+    return '当前群成员较多，已自动开启免打扰';
+  }
+  return clean || '系统提示';
+}
+
+/** 连续同类型/同文案系统消息折叠（同一日期内连续同类自动合为一条居中灰条） */
+export function groupDisplayMessages(messages: readonly ImMessage[]): ImDisplayRow[] {
+  const rows: ImDisplayRow[] = [];
+  for (const m of messages) {
+    if (!isSystemMessage(m)) {
+      rows.push({ kind: 'message', message: m });
+      continue;
+    }
+    const sysType: number = m.systemType ?? 0;
+    const normText: string = normalizeSystemNoticeText(m.text, sysType);
+    const curDay: string = messageDayKey(m.createdAt);
+    const prev = rows[rows.length - 1];
+    if (prev && prev.kind === 'system') {
+      const prevDay: string = messageDayKey(prev.createdAt);
+      const sameDay: boolean = !curDay || !prevDay || curDay === prevDay;
+      const sameKind: boolean = (sysType > 0 && prev.systemType === sysType) || prev.text === normText;
+      if (sameDay && sameKind) {
+        prev.count += 1;
+        prev.items.push(m);
+        continue;
+      }
+    }
+    rows.push({
+      kind: 'system',
+      msgId: m.msgId,
+      text: normText,
+      systemType: sysType,
+      createdAt: m.createdAt,
+      count: 1,
+      items: [m],
+    });
+  }
+  return rows;
+}
+
+export function collapseSystemNotices(notices: readonly ImSystemNotice[]): ImSystemNotice[] {
+  const out: ImSystemNotice[] = [];
+  for (const sn of notices) {
+    const text: string = normalizeSystemNoticeText(sn.text, sn.systemType);
+    const curDay: string = messageDayKey(sn.createdAt);
+    const prev = out[out.length - 1];
+    const addCount: number = Math.max(1, sn.foldedCount ?? 1);
+    if (prev) {
+      const prevDay: string = messageDayKey(prev.createdAt);
+      const sameDay: boolean = !curDay || !prevDay || curDay === prevDay;
+      const sameKind: boolean = (sn.systemType > 0 && prev.systemType === sn.systemType) || prev.text === text;
+      if (sameDay && sameKind) {
+        prev.foldedCount = (prev.foldedCount ?? 1) + addCount;
+        continue;
+      }
+    }
+    out.push({ ...sn, text, foldedCount: addCount });
+  }
+  return out;
+}
+
+function normalizeThreadPreviewReply(raw: unknown): ImThreadPreviewReply | null {
+  const o = asObj(raw);
+  const msgId: string = asStr(o.msg_id);
+  const s = asObj(o.sender);
+  const rawKind: string = asStr(s.kind);
+  const senderKind: ImThreadPreviewReply['sender']['kind'] =
+    rawKind === 'bot' || rawKind === 'system' ? rawKind : 'user';
+  const msgType: string = asStr(o.msg_type) || 'text';
+  const text: string = typeof o.text === 'string' ? o.text : '';
+  if (!msgId && !text) return null;
+  const threadPos: number = Math.max(0, Math.floor(asNum(o.thread_pos) ?? 0));
+  return {
+    msgId: msgId || `prev_${threadPos}`,
+    threadPos,
+    sender: {
+      id: asStr(s.id),
+      name: asStr(s.name) || (asBool(s.is_self) ? '我' : '成员'),
+      kind: senderKind,
+      isSelf: asBool(s.is_self),
+      avatarKey: asStr(s.avatar_key),
+    },
+    text,
+    msgType,
+    ...(o.has_image === true || msgType === 'image' ? { hasImage: true } : {}),
+    createdAt: asTs(o.ts ?? o.created_at),
+  };
+}
+
+export function normalizeThreadSummary(raw: unknown): ImThreadSummary | null {
+  const o = asObj(raw);
+  const threadId: string = asStr(o.thread_id);
+  const rootMsg = normalizeMessage(o.root_message);
+  const rootMsgId: string = asStr(o.root_msg_id) || rootMsg?.msgId || '';
+  if (!threadId || !rootMsg) return null;
+  const threadPos: number = Math.max(0, Math.floor(asNum(o.thread_pos) ?? 0));
+  const replyCount: number = Math.max(0, Math.floor(asNum(o.reply_count) ?? 0));
+  const lastMsgPos: number = Math.max(0, Math.floor(asNum(o.last_msg_pos) ?? 0));
+  const previewReplies: ImThreadPreviewReply[] = (Array.isArray(o.preview_replies) ? o.preview_replies : [])
+    .map(normalizeThreadPreviewReply)
+    .filter((r): r is ImThreadPreviewReply => r !== null)
+    .slice(-5);
+  return {
+    threadId,
+    threadPos,
+    rootMsgId: rootMsgId || rootMsg.msgId,
+    topicTitle: asStr(o.topic_title),
+    replyCount: Math.max(replyCount, previewReplies.length),
+    lastMsgPos,
+    latestReplyTs: asTs(o.latest_reply_ts),
+    rankTs: asTs(o.rank_ts ?? o.latest_reply_ts ?? rootMsg.createdAt),
+    rootMessage: { ...rootMsg, threadId: rootMsg.threadId || threadId },
+    previewReplies,
+  };
+}
+
+/** 将话题群卡片按位次/时间从旧到新稳定排序（最新话题在最下方，紧贴底部 + 新建话题按钮） */
+export function orderTopicThreads(list: readonly ImThreadSummary[]): ImThreadSummary[] {
+  const server: ImThreadSummary[] = list.filter((t: ImThreadSummary) => !t.localStatus);
+  const locals: ImThreadSummary[] = list.filter((t: ImThreadSummary) => Boolean(t.localStatus));
+  const keyed = server.map((t: ImThreadSummary, i: number) => ({
+    t,
+    i,
+    pos: t.threadPos > 0 ? t.threadPos : 0,
+    ts: tsSeconds(t.rootMessage.createdAt) ?? tsSeconds(t.rankTs) ?? 0,
+  }));
+  keyed.sort((a, b) => {
+    if (a.pos > 0 && b.pos > 0 && a.pos !== b.pos) return a.pos - b.pos;
+    if (a.ts !== b.ts) return a.ts - b.ts;
+    return a.i - b.i;
+  });
+  return [...keyed.map((k) => k.t), ...locals];
+}
+
+export function mergeTopicThreads(
+  existing: readonly ImThreadSummary[],
+  incoming: readonly ImThreadSummary[],
+  mode: 'replace' | 'prepend' | 'append' | 'refresh',
+): ImThreadSummary[] {
+  if (mode === 'prepend') {
+    const seen = new Set<string>(existing.map((t) => t.threadId));
+    const older = incoming.filter((t) => !seen.has(t.threadId));
+    return orderTopicThreads([...older, ...existing]);
+  }
+  const incomingIds = new Set<string>(incoming.map((t) => t.threadId));
+  const incomingRootClientIds = new Set<string>(
+    incoming.map((t) => t.rootMessage.clientMsgId).filter((x): x is string => Boolean(x)),
+  );
+  const kept = existing.filter((t) => {
+    if (!t.localStatus) return true;
+    if (incomingIds.has(t.threadId)) return false;
+    if (t.clientMsgId && incomingRootClientIds.has(t.clientMsgId)) return false;
+    return true;
+  });
+  if (mode === 'replace') {
+    const locals = kept.filter((t) => t.localStatus && !incomingIds.has(t.threadId));
+    return orderTopicThreads([...incoming, ...locals]);
+  }
+  const byId = new Map<string, ImThreadSummary>();
+  for (const t of kept) byId.set(t.threadId, t);
+  for (const t of incoming) byId.set(t.threadId, t);
+  return orderTopicThreads(Array.from(byId.values()));
+}
+
+export function parseImThreadsResult(raw: PluginWorkbenchRpcResult | undefined): {
+  chatId: string;
+  chatMode: 'default' | 'thread' | 'topic';
+  source?: 'local' | 'remote' | 'merged';
+  stale: boolean;
+  readonlyPreserved: boolean;
+  hasMore: boolean;
+  nextCursor: string;
+  threads: ImThreadSummary[];
+  systemNotices: ImSystemNotice[];
+  latestThreadPos: number;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return {
+      chatId: '',
+      chatMode: 'topic',
+      stale: false,
+      readonlyPreserved: true,
+      hasMore: false,
+      nextCursor: '',
+      threads: [],
+      systemNotices: [],
+      latestThreadPos: 0,
+      error,
+    };
+  }
+  const threads: ImThreadSummary[] = orderTopicThreads(
+    (Array.isArray(raw?.threads) ? raw.threads : [])
+      .map(normalizeThreadSummary)
+      .filter((t): t is ImThreadSummary => t !== null),
+  );
+  const rawNotices = Array.isArray(raw?.system_notices) ? raw.system_notices : [];
+  const notices: ImSystemNotice[] = [];
+  for (let i = 0; i < rawNotices.length; i += 1) {
+    const o = asObj(rawNotices[i]);
+    const sysType = Math.max(0, Math.floor(asNum(o.system_type) ?? 0));
+    const text = normalizeSystemNoticeText(asStr(o.text), sysType);
+    if (!text) continue;
+    notices.push({
+      msgId: asStr(o.msg_id) || `sys_${i}`,
+      systemType: sysType,
+      text,
+      createdAt: asTs(o.ts ?? o.created_at),
+      foldedCount: Math.max(1, Math.floor(asNum(o.folded_count) ?? 1)),
+    });
+  }
+  const latestThreadPos = threads.reduce((mx, t) => Math.max(mx, t.threadPos), 0);
+  const rawMode = asStr(raw?.chat_mode);
+  const chatMode: 'default' | 'thread' | 'topic' =
+    rawMode === 'default' || rawMode === 'thread' || rawMode === 'topic' ? rawMode : 'topic';
+  const rawSource = raw?.source;
+  const source: 'local' | 'remote' | 'merged' | undefined =
+    rawSource === 'local' || rawSource === 'remote' || rawSource === 'merged' ? rawSource : undefined;
+  return {
+    chatId: asStr(raw?.chat_id),
+    chatMode,
+    ...(source ? { source } : {}),
+    stale: raw?.stale === true,
+    readonlyPreserved: raw?.readonly_preserved !== false,
+    hasMore: raw?.has_more === true,
+    nextCursor: asStr(raw?.next_cursor),
+    threads,
+    systemNotices: collapseSystemNotices(notices),
+    latestThreadPos,
+    error: null,
+  };
+}
+
+export function parseImThreadMessagesResult(raw: PluginWorkbenchRpcResult | undefined): {
+  chatId: string;
+  threadId: string;
+  source?: 'local' | 'remote' | 'merged';
+  readonlyPreserved: boolean;
+  replyCount: number;
+  hasMore: boolean;
+  nextCursor: string;
+  rootMessage: ImMessage | null;
+  messages: ImMessage[];
+  latestThreadPos: number;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return {
+      chatId: '',
+      threadId: '',
+      readonlyPreserved: true,
+      replyCount: 0,
+      hasMore: false,
+      nextCursor: '',
+      rootMessage: null,
+      messages: [],
+      latestThreadPos: 0,
+      error,
+    };
+  }
+  const rootMessage = raw?.root_message ? normalizeMessage(raw.root_message) : null;
+  const parsedMsgs = (Array.isArray(raw?.messages) ? raw.messages : [])
+    .map(normalizeMessage)
+    .filter((m): m is ImMessage => m !== null);
+  // 话题回复优先按 threadPos 正序，缺失时回落发出时间从旧到新
+  const orderedMsgs = [...parsedMsgs].sort((a, b) => {
+    const pa = a.threadPos ?? 0;
+    const pb = b.threadPos ?? 0;
+    if (pa > 0 && pb > 0 && pa !== pb) return pa - pb;
+    const ta = tsSeconds(a.createdAt) ?? 0;
+    const tb = tsSeconds(b.createdAt) ?? 0;
+    return ta - tb;
+  });
+  const latestThreadPos = orderedMsgs.reduce((mx, m) => Math.max(mx, m.threadPos ?? 0), 0);
+  const replyCount = Math.max(orderedMsgs.length, Math.floor(asNum(raw?.reply_count) ?? 0));
+  const rawSource = raw?.source;
+  const source: 'local' | 'remote' | 'merged' | undefined =
+    rawSource === 'local' || rawSource === 'remote' || rawSource === 'merged' ? rawSource : undefined;
+  return {
+    chatId: asStr(raw?.chat_id),
+    threadId: asStr(raw?.thread_id),
+    ...(source ? { source } : {}),
+    readonlyPreserved: raw?.readonly_preserved !== false,
+    replyCount,
+    hasMore: raw?.has_more === true,
+    nextCursor: asStr(raw?.next_cursor),
+    rootMessage,
+    messages: orderedMsgs,
+    latestThreadPos,
+    error: null,
+  };
+}
+
+export function parseImMarkReadResult(raw: PluginWorkbenchRpcResult | undefined): {
+  ok: boolean;
+  chatId: string;
+  localReadPos?: number;
+  effectiveUnreadCount?: number;
+  totalUnmutedUnread?: number;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return { ok: false, chatId: '', error };
+  }
+  const localReadPos = asNum(raw?.local_read_pos);
+  const effectiveUnreadCount = asNum(raw?.effective_unread_count);
+  const totalUnmutedUnread = asNum(raw?.total_unmuted_unread);
+  return {
+    ok: raw?.ok !== false,
+    chatId: asStr(raw?.chat_id),
+    ...(localReadPos !== undefined && localReadPos >= 0 ? { localReadPos: Math.floor(localReadPos) } : {}),
+    ...(effectiveUnreadCount !== undefined && effectiveUnreadCount >= 0
+      ? { effectiveUnreadCount: Math.floor(effectiveUnreadCount) }
+      : {}),
+    ...(totalUnmutedUnread !== undefined && totalUnmutedUnread >= 0
+      ? { totalUnmutedUnread: Math.floor(totalUnmutedUnread) }
+      : {}),
+    error: null,
+  };
+}
+
+/** 将话题预览回复转成初始抽屉消息（点开抽屉 0ms 直出，绝不白屏） */
+export function previewRepliesToMessages(previews: readonly ImThreadPreviewReply[], threadId: string): ImMessage[] {
+  return previews.map((r) => ({
+    msgId: r.msgId,
+    sender: { ...r.sender },
+    msgType: r.msgType || 'text',
+    text: r.text,
+    mentions: [],
+    threadId,
+    threadPos: r.threadPos,
+    threadMsgType: 2,
+    attachments: [],
+    createdAt: r.createdAt,
+    deleted: false,
+    openUrl: null,
+  }));
+}
+
+/** 本地乐观消红点：将目标会话在列表/置顶里的未读数、@ 提醒与脏圆点即时归零 */
+export function applyLocalMarkReadToList(
+  list: readonly ImChatSummary[],
+  chatId: string,
+  readPos?: number,
+): ImChatSummary[] {
+  let changed = false;
+  const next = list.map((c: ImChatSummary) => {
+    if (c.chatId !== chatId) return c;
+    const nextReadPos = Math.max(c.localReadPos ?? 0, readPos ?? c.lastPos ?? 0);
+    if (
+      c.unreadCount === 0
+      && (c.unreadAtCount ?? 0) === 0
+      && c.unreadHint === 'none'
+      && c.mention === 'none'
+      && !c.dirty
+      && (c.localReadPos ?? 0) >= nextReadPos
+    ) {
+      return c;
+    }
+    changed = true;
+    return {
+      ...c,
+      unreadCount: 0,
+      unreadAtCount: 0,
+      unreadHint: 'none' as const,
+      mention: 'none' as const,
+      dirty: false,
+      ...(nextReadPos > 0 ? { localReadPos: nextReadPos } : {}),
+    };
+  });
+  return changed ? next : [...list];
+}
+
+/** 仅汇总非静音会话的有效未读红点总数（去重 chats 与 pinned，静音灰标不计入侧栏红点） */
+export function computeUnmutedUnreadTotal(
+  chats: readonly ImChatSummary[],
+  pinned: readonly ImChatSummary[] = [],
+): number {
+  const seen = new Set<string>();
+  let total = 0;
+  for (const c of [...pinned, ...chats]) {
+    if (seen.has(c.chatId)) continue;
+    seen.add(c.chatId);
+    if (c.muted) continue;
+    if (c.unreadCount > 0) total += c.unreadCount;
+    else if (c.unreadHint === 'dot') total += 1;
+  }
+  return total;
 }
 
 export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined): {
@@ -1027,10 +1546,13 @@ export function parseImSendResult(
   sentCount?: number;
   failedCount?: number;
   chatId: string;
+  threadId?: string;
+  replyCount?: number;
   createdAt: number | string;
   replayed: boolean;
   retryable: boolean;
   message?: ImMessage;
+  thread?: ImThreadSummary;
   chatSummary?: ImChatSummary;
   error: ImRpcErrorInfo | null;
 } {
@@ -1085,18 +1607,24 @@ export function parseImSendResult(
   const sentCount = asNum(raw.sent_count);
   const failedCount = asNum(raw.failed_count);
   const echoedMessage: ImMessage | null = outcome === 'SENT' && raw.message ? normalizeMessage(raw.message) : null;
+  const echoedThread: ImThreadSummary | null = outcome === 'SENT' && raw.thread ? normalizeThreadSummary(raw.thread) : null;
   const echoedChatSummary: ImChatSummary | null = outcome === 'SENT' && raw.chat_summary ? normalizeChat(raw.chat_summary) : null;
+  const threadId: string = asStr(raw.thread_id) || echoedThread?.threadId || echoedMessage?.threadId || '';
+  const replyCount = asNum(raw.reply_count);
   return {
     outcome,
-    msgId: asStr(raw.msg_id) || msgIds[0] || echoedMessage?.msgId || '',
+    msgId: asStr(raw.msg_id) || msgIds[0] || echoedMessage?.msgId || echoedThread?.rootMsgId || '',
     ...(msgIds.length ? { msgIds } : {}),
     ...(sentCount !== undefined ? { sentCount: Math.max(0, Math.floor(sentCount)) } : {}),
     ...(failedCount !== undefined ? { failedCount: Math.max(0, Math.floor(failedCount)) } : {}),
     chatId: asStr(raw.chat_id) || echoedChatSummary?.chatId || '',
+    ...(threadId ? { threadId } : {}),
+    ...(replyCount !== undefined && replyCount >= 0 ? { replyCount: Math.floor(replyCount) } : {}),
     createdAt: asTs(raw.created_at) || echoedMessage?.createdAt || '',
     replayed: raw.replayed === true,
     retryable: outcome === 'NOT_SENT' ? raw.retryable === true : false,
     ...(echoedMessage ? { message: echoedMessage } : {}),
+    ...(echoedThread ? { thread: echoedThread } : {}),
     ...(echoedChatSummary ? { chatSummary: echoedChatSummary } : {}),
     error: err,
   };
@@ -1263,6 +1791,24 @@ export interface ImThreadCache {
   latestMsgId: string;
 }
 
+export interface ImTopicThreadsCache {
+  threads: ImThreadSummary[];
+  systemNotices: ImSystemNotice[];
+  nextCursor: string;
+  hasMore: boolean;
+  latestThreadPos: number;
+}
+
+export interface ImThreadDetailCache {
+  threadId: string;
+  rootMessage: ImMessage | null;
+  messages: ImMessage[];
+  replyCount: number;
+  nextCursor: string;
+  hasMore: boolean;
+  latestThreadPos: number;
+}
+
 export interface ImListCache {
   chats: ImChatSummary[];
   folders: ImFolder[];
@@ -1414,21 +1960,23 @@ const IM_IDB_STORE = 'entries';
 
 interface ImIdbRecord {
   key: string;
-  kind: 'list' | 'thread';
+  kind: 'list' | 'thread' | 'topics';
   scope: string;
   pluginId: string;
   updatedAt: number;
   bytes: number;
-  payload: ImListCache | ImThreadCache;
+  payload: ImListCache | ImThreadCache | ImTopicThreadsCache;
 }
 
 /**
- * 页面内存里的聊天缓存：按隔离键（兼容裸 appKey 或 (account_id, appKey)）记会话列表、最近会话消息、图片与头像，
+ * 页面内存里的聊天缓存：按隔离键（兼容裸 appKey 或 (account_id, appKey)）记会话列表、最近会话消息、话题流、图片与头像，
  * 切走再切回时先把上次内容摆出来，再在后台静默拉最新。登出或切号时可按 pluginId 或全量清空。
  */
 export class ImChatMemory {
   private readonly lists = new Map<string, ImListCache>();
   private readonly threads = new Map<string, Map<string, ImThreadCache>>();
+  private readonly topicFeeds = new Map<string, Map<string, ImTopicThreadsCache>>();
+  private readonly threadDetails = new Map<string, Map<string, ImThreadDetailCache>>();
   private readonly media = new Map<string, ImMediaImage>();
   private readonly avatars = new Map<string, string>();
 
@@ -1438,6 +1986,19 @@ export class ImChatMemory {
 
   putList(scopeKey: string, view: string, entry: ImListCache): void {
     this.lists.set(`${scopeKey}\n${view}`, entry);
+  }
+
+  /** 将本地已读同步应用到该 scope 下所有已缓存列表视图（全部/未读/文件夹） */
+  markReadInLists(scopeKey: string, chatId: string, readPos?: number): void {
+    const prefix = `${scopeKey}\n`;
+    for (const [key, entry] of this.lists.entries()) {
+      if (!key.startsWith(prefix)) continue;
+      this.lists.set(key, {
+        ...entry,
+        chats: applyLocalMarkReadToList(entry.chats, chatId, readPos),
+        pinned: applyLocalMarkReadToList(entry.pinned, chatId, readPos),
+      });
+    }
   }
 
   thread(scopeKey: string, chatId: string): ImThreadCache | undefined {
@@ -1460,6 +2021,44 @@ export class ImChatMemory {
       const oldest: string | undefined = byChat.keys().next().value;
       if (oldest === undefined) break;
       byChat.delete(oldest);
+    }
+  }
+
+  topicFeed(scopeKey: string, chatId: string): ImTopicThreadsCache | undefined {
+    return this.topicFeeds.get(scopeKey)?.get(chatId);
+  }
+
+  putTopicFeed(scopeKey: string, chatId: string, entry: ImTopicThreadsCache): void {
+    let byChat: Map<string, ImTopicThreadsCache> | undefined = this.topicFeeds.get(scopeKey);
+    if (!byChat) {
+      byChat = new Map();
+      this.topicFeeds.set(scopeKey, byChat);
+    }
+    byChat.delete(chatId);
+    byChat.set(chatId, entry);
+    while (byChat.size > IM_THREAD_CACHE_MAX) {
+      const oldest: string | undefined = byChat.keys().next().value;
+      if (oldest === undefined) break;
+      byChat.delete(oldest);
+    }
+  }
+
+  threadDetail(scopeKey: string, threadId: string): ImThreadDetailCache | undefined {
+    return this.threadDetails.get(scopeKey)?.get(threadId);
+  }
+
+  putThreadDetail(scopeKey: string, threadId: string, entry: ImThreadDetailCache): void {
+    let byThread: Map<string, ImThreadDetailCache> | undefined = this.threadDetails.get(scopeKey);
+    if (!byThread) {
+      byThread = new Map();
+      this.threadDetails.set(scopeKey, byThread);
+    }
+    byThread.delete(threadId);
+    byThread.set(threadId, entry);
+    while (byThread.size > IM_THREAD_CACHE_MAX) {
+      const oldest: string | undefined = byThread.keys().next().value;
+      if (oldest === undefined) break;
+      byThread.delete(oldest);
     }
   }
 
@@ -1498,6 +2097,8 @@ export class ImChatMemory {
     if (opts.all || !opts.pluginId) {
       this.lists.clear();
       this.threads.clear();
+      this.topicFeeds.clear();
+      this.threadDetails.clear();
       this.media.clear();
       this.avatars.clear();
       return;
@@ -1509,6 +2110,12 @@ export class ImChatMemory {
     }
     for (const k of Array.from(this.threads.keys())) {
       if (matchKey(k)) this.threads.delete(k);
+    }
+    for (const k of Array.from(this.topicFeeds.keys())) {
+      if (matchKey(k)) this.topicFeeds.delete(k);
+    }
+    for (const k of Array.from(this.threadDetails.keys())) {
+      if (matchKey(k)) this.threadDetails.delete(k);
     }
     for (const k of Array.from(this.media.keys())) {
       if (matchKey(k)) this.media.delete(k);
@@ -1571,6 +2178,12 @@ export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
           }
         : {}),
       threadId: m.threadId,
+      ...(m.threadPos !== undefined ? { threadPos: m.threadPos } : {}),
+      ...(m.threadMsgType !== undefined ? { threadMsgType: m.threadMsgType } : {}),
+      ...(m.replyCount !== undefined ? { replyCount: m.replyCount } : {}),
+      ...(m.threadPreviewAvatars?.length ? { threadPreviewAvatars: m.threadPreviewAvatars.slice(0, 3) } : {}),
+      ...(m.latestReplyTs !== undefined ? { latestReplyTs: m.latestReplyTs } : {}),
+      ...(m.systemType !== undefined ? { systemType: m.systemType } : {}),
       attachments: m.attachments.slice(0, 9).map((a: ImAttachment) => ({
         kind: a.kind,
         name: a.name.slice(0, 120),
@@ -1593,6 +2206,44 @@ export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
     nextCursor: entry.nextCursor,
     hasMore: entry.hasMore,
     latestMsgId: entry.latestMsgId,
+  };
+}
+
+/** 仅保留最近 20 条已落定话题群卡片与最新 5 条预览供 IndexedDB 持久化 */
+export function sanitizeImTopicThreadsForCache(entry: ImTopicThreadsCache): ImTopicThreadsCache {
+  const settled = entry.threads
+    .filter((t: ImThreadSummary) => !t.localStatus)
+    .slice(-20)
+    .map((t: ImThreadSummary): ImThreadSummary => {
+      const cleanRoot = sanitizeImThreadForCache({
+        messages: [t.rootMessage],
+        nextCursor: '',
+        hasMore: false,
+        latestMsgId: t.rootMsgId,
+      }).messages[0] ?? t.rootMessage;
+      return {
+        threadId: t.threadId,
+        threadPos: t.threadPos,
+        rootMsgId: t.rootMsgId,
+        topicTitle: t.topicTitle.slice(0, 200),
+        replyCount: t.replyCount,
+        lastMsgPos: t.lastMsgPos,
+        latestReplyTs: t.latestReplyTs,
+        rankTs: t.rankTs,
+        rootMessage: cleanRoot,
+        previewReplies: t.previewReplies.slice(-5).map((r) => ({
+          ...r,
+          sender: { ...r.sender, name: r.sender.name.slice(0, 80) },
+          text: r.text.length > 400 ? `${r.text.slice(0, 399)}…` : r.text,
+        })),
+      };
+    });
+  return {
+    threads: settled,
+    systemNotices: entry.systemNotices.slice(0, 10),
+    nextCursor: entry.nextCursor,
+    hasMore: entry.hasMore,
+    latestThreadPos: entry.latestThreadPos,
   };
 }
 
@@ -1635,7 +2286,7 @@ export class ImHotIdbCache {
     return this.dbPromise;
   }
 
-  async get<T extends ImListCache | ImThreadCache>(key: string): Promise<T | null> {
+  async get<T extends ImListCache | ImThreadCache | ImTopicThreadsCache>(key: string): Promise<T | null> {
     const db = await this.open();
     if (!db) return null;
     return new Promise<T | null>((resolve) => {
@@ -1673,9 +2324,9 @@ export class ImHotIdbCache {
         const allReq = store.getAll();
         allReq.onsuccess = () => {
           const rows = (Array.isArray(allReq.result) ? allReq.result : []) as ImIdbRecord[];
-          // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程
+          // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程（普通会话与话题群共用配额）
           const sameScopeThreads = rows
-            .filter((r) => r.kind === 'thread' && r.scope === fullRec.scope)
+            .filter((r) => (r.kind === 'thread' || r.kind === 'topics') && r.scope === fullRec.scope)
             .sort((a, b) => a.updatedAt - b.updatedAt);
           const toDelete = new Set<string>();
           if (sameScopeThreads.length > IM_IDB_TOP_THREADS) {
@@ -1693,7 +2344,9 @@ export class ImHotIdbCache {
           }
           if (totalBytes > this.maxBytes) {
             surviving.sort((a, b) => {
-              if (a.kind !== b.kind) return a.kind === 'thread' ? -1 : 1;
+              const aIsList = a.kind === 'list';
+              const bIsList = b.kind === 'list';
+              if (aIsList !== bIsList) return aIsList ? 1 : -1;
               return a.updatedAt - b.updatedAt;
             });
             for (const victim of surviving) {
@@ -1799,6 +2452,31 @@ export async function persistImThreadToIdb(
     scope,
     pluginId: pluginIdFromAppKey(appKey),
     payload: sanitizeImThreadForCache(entry),
+  });
+}
+
+export async function hydrateImTopicsFromIdb(
+  accountId: string | undefined,
+  appKey: string,
+  chatId: string,
+): Promise<ImTopicThreadsCache | null> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.get<ImTopicThreadsCache>(`topics\n${scope}\n${chatId}`);
+}
+
+export async function persistImTopicsToIdb(
+  accountId: string | undefined,
+  appKey: string,
+  chatId: string,
+  entry: ImTopicThreadsCache,
+): Promise<boolean> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.put({
+    key: `topics\n${scope}\n${chatId}`,
+    kind: 'topics',
+    scope,
+    pluginId: pluginIdFromAppKey(appKey),
+    payload: sanitizeImTopicThreadsForCache(entry),
   });
 }
 
@@ -2017,17 +2695,23 @@ export function avatarToneIndex(seed: string): number {
   return h % 5;
 }
 
-/** 筛选本地会话列表（全部 / 私聊 / 群聊 + 可选本地关键词） */
+/** 筛选本地会话列表（全部 / 私聊 / 群聊 / 未读 / @我 + 可选本地关键词；未读页签支持 sessionReadIds 软留存防跳动） */
 export function filterChatsLocal(
   chats: readonly ImChatSummary[],
   filter: ImChatFilter,
   query = '',
+  sessionReadIds?: ReadonlySet<string>,
 ): ImChatSummary[] {
   const kw: string = query.trim().toLowerCase();
   return chats.filter((c: ImChatSummary) => {
     if (filter === 'dm' && c.chatType !== 'dm') return false;
     if (filter === 'group' && c.chatType === 'dm') return false;
-    if (filter === 'unread' && !(c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty)) return false;
+    if (
+      filter === 'unread'
+      && !(c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty || Boolean(sessionReadIds?.has(c.chatId)))
+    ) {
+      return false;
+    }
     if (filter === 'mention' && c.mention === 'none') return false;
     if (!kw) return true;
     return c.title.toLowerCase().includes(kw)

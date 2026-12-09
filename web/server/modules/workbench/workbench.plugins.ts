@@ -45,6 +45,8 @@ export const PLUGIN_SENSITIVE_DATA_TTL_MS = 60 * 1000;
 const PLUGIN_FIELDS_MAX = 16;
 const PLUGIN_FIELD_VAL_MAX = 1024;
 const PLUGIN_IM_MENTIONS_MAX = 50;
+const PLUGIN_IM_TOPIC_TITLE_MAX_CHARS = 200;
+const PLUGIN_IM_POS_MAX = Number.MAX_SAFE_INTEGER;
 
 export const isPluginOpAction = (v: unknown): v is PluginOpAction =>
   typeof v === 'string' && (PLUGIN_OP_ACTIONS as readonly string[]).includes(v);
@@ -616,6 +618,95 @@ export function pluginOpShape(
       };
     }
 
+    case 'im_threads': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'cursor', 'limit', 'after_thread_pos'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, 40, 'limit');
+      if (isErr(limit)) return limit;
+      const afterPos = optInt(payload.after_thread_pos, 0, PLUGIN_IM_POS_MAX, 'after_thread_pos');
+      if (isErr(afterPos)) return afterPos;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(afterPos !== undefined ? { after_thread_pos: afterPos } : {}),
+      };
+    }
+
+    case 'im_thread_messages': {
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'chat_id', 'thread_id', 'root_msg_id', 'cursor', 'limit', 'after_thread_pos'],
+        action,
+      );
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const threadId = optText(payload.thread_id, 128, 'thread_id', true);
+      if (isErr(threadId)) return threadId;
+      const rootMsgId = optText(payload.root_msg_id, 128, 'root_msg_id');
+      if (isErr(rootMsgId)) return rootMsgId;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, 50, 'limit');
+      if (isErr(limit)) return limit;
+      const afterPos = optInt(payload.after_thread_pos, 0, PLUGIN_IM_POS_MAX, 'after_thread_pos');
+      if (isErr(afterPos)) return afterPos;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        thread_id: threadId as string,
+        ...(rootMsgId ? { root_msg_id: rootMsgId } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(afterPos !== undefined ? { after_thread_pos: afterPos } : {}),
+      };
+    }
+
+    case 'im_mark_read': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'read_pos', 'thread_id', 'read_ts'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      if (payload.read_pos === undefined) return { error: 'im_mark_read 缺少 read_pos' };
+      const readPos = optInt(payload.read_pos, 0, PLUGIN_IM_POS_MAX, 'read_pos');
+      if (isErr(readPos)) return readPos;
+      const threadId = optText(payload.thread_id, 128, 'thread_id');
+      if (isErr(threadId)) return threadId;
+      const readTs = optInt(payload.read_ts, 0, PLUGIN_IM_POS_MAX, 'read_ts');
+      if (isErr(readTs)) return readTs;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        read_pos: readPos as number,
+        ...(threadId ? { thread_id: threadId } : {}),
+        ...(readTs !== undefined ? { read_ts: readTs } : {}),
+      };
+    }
+
     case 'im_avatars': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'keys'], action);
       if (bad) return { error: bad };
@@ -691,8 +782,8 @@ export function pluginOpShape(
     case 'im_send':
     case 'im_reply': {
       const allowed = action === 'im_send'
-        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions', 'files']
-        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'text', 'mentions', 'files'];
+        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions', 'files', 'topic_title']
+        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'thread_id', 'sync_to_chat', 'text', 'mentions', 'files'];
       const bad = checkAllowedKeys(payload, allowed, action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
@@ -704,11 +795,13 @@ export function pluginOpShape(
       const filesRes = parseImFiles(payload.files);
       if (!filesRes.ok) return { error: filesRes.error || 'files 不合法' };
       const files: SayFile[] = filesRes.value ?? [];
+      const topicTitle = action === 'im_send' ? optText(payload.topic_title, PLUGIN_IM_TOPIC_TITLE_MAX_CHARS, 'topic_title') : undefined;
+      if (isErr(topicTitle)) return topicTitle;
       const rawText = payload.text === undefined || payload.text === null ? '' : payload.text;
       if (typeof rawText !== 'string' || rawText.includes('\0')) {
         return { error: `${action} 的消息正文不合法` };
       }
-      if (!rawText.trim() && files.length === 0) {
+      if (!rawText.trim() && files.length === 0 && !topicTitle) {
         return { error: `${action} 的消息正文和附件不能同时为空` };
       }
       if (Buffer.byteLength(rawText, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) {
@@ -738,6 +831,7 @@ export function pluginOpShape(
         if (!chatId && !target) return { error: 'im_send 需要提供 chat_id 或 target' };
         if (chatId) out.chat_id = chatId;
         if (target) out.target = target;
+        if (topicTitle) out.topic_title = topicTitle;
       } else {
         const chatId = optText(payload.chat_id, 128, 'chat_id', true);
         if (isErr(chatId)) return chatId;
@@ -745,9 +839,15 @@ export function pluginOpShape(
         if (isErr(replyTo)) return replyTo;
         const inThread = optBool(payload.in_thread, 'in_thread');
         if (isErr(inThread)) return inThread;
+        const threadId = optText(payload.thread_id, 128, 'thread_id');
+        if (isErr(threadId)) return threadId;
+        const syncToChat = optBool(payload.sync_to_chat, 'sync_to_chat');
+        if (isErr(syncToChat)) return syncToChat;
         out.chat_id = chatId as string;
         out.reply_to_msg_id = replyTo as string;
         if (inThread !== undefined) out.in_thread = inThread;
+        if (threadId) out.thread_id = threadId;
+        if (syncToChat !== undefined) out.sync_to_chat = syncToChat;
       }
       if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_IM_SEND_MAX_BYTES) {
         return { error: `${action} 请求载荷超过 ${PLUGIN_IM_SEND_MAX_BYTES / 1024} KB 上限` };
