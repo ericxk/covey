@@ -568,6 +568,7 @@ def plan_retired_settings(state_dir: Path) -> dict:
     """Read-only plan of retired/unavailable Harness references in proxy, agent-anywhere, and main-thread configs."""
     from covey.core import butler_settings, proxy as proxy_records
     from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
+    from covey.core.topics import topic_file, topic_key
 
     state_dir = Path(state_dir)
     main_path = butler_settings.path(state_dir)
@@ -580,14 +581,41 @@ def plan_retired_settings(state_dir: Path) -> dict:
             return ""
         return text if (text in REMOVED_HARNESSES or text not in ACTIVE_HARNESSES) else ""
 
-    found: dict = {"proxy": None, "agent_anywhere": None, "main_thread": [], "notices": []}
+    found: dict = {"proxy": None, "proxy_contacts": [], "agent_anywhere": None, "main_thread": [], "notices": []}
 
     proxy_path = proxy_records.proxy_dir(state_dir) / "settings.json"
+    proxy_data = read_object(proxy_path) if proxy_path.is_file() else {}
     if proxy_path.is_file():
-        proxy_data = read_object(proxy_path)
         old = is_gone(proxy_data.get("harness"))
         if old:
             found["proxy"] = {"old": old, "fallback": fallback}
+
+    contacts_dir = proxy_records.proxy_dir(state_dir) / "contacts"
+    group_chat_id = str(proxy_data.get("group_chat_id") or "")
+    for contact_path in sorted(contacts_dir.glob("*.json")) if contacts_dir.is_dir() else ():
+        if contact_path.name.startswith("."):
+            continue
+        contact = read_object(contact_path)
+        topic_id = str(contact.get("topic_id") or "").strip()
+        root_id = str(contact.get("root_id") or "").strip()
+        if not topic_id and not root_id:
+            continue
+        lookup_id = topic_id or (topic_key(group_chat_id, root_id) if group_chat_id and root_id else "")
+        if not lookup_id:
+            continue
+        topic_data = read_object(topic_file(state_dir, lookup_id))
+        if not topic_data:
+            continue
+        retired_kind = str(topic_data.get(RETIRED) or "").strip()
+        old_harness = is_gone(topic_data.get("harness_id"))
+        if retired_kind or old_harness or removed_model(topic_data.get("model")):
+            reason = old_harness or (f"retired:{retired_kind}" if retired_kind else "provider")
+            found["proxy_contacts"].append({
+                "file": str(contact_path.relative_to(state_dir)),
+                "topic_id": topic_id,
+                "root_id": root_id,
+                "reason": reason,
+            })
 
     anywhere_path = state_dir / AGENT_ANYWHERE_SETTINGS
     if anywhere_path.is_file():
@@ -628,7 +656,12 @@ def plan_retired_settings(state_dir: Path) -> dict:
 def _retired_settings_left(state_dir: Path) -> int:
     """Count pending config rewrites (or unrecorded assist notices) for ``retired-settings``."""
     found = plan_retired_settings(state_dir)
-    count = int(found["proxy"] is not None) + int(found["agent_anywhere"] is not None) + len(found["main_thread"])
+    count = (
+        int(found["proxy"] is not None)
+        + len(found["proxy_contacts"])
+        + int(found["agent_anywhere"] is not None)
+        + len(found["main_thread"])
+    )
     if found["notices"]:
         existing = read_retired_settings_notice(state_dir)
         recorded = {
@@ -656,6 +689,8 @@ def _apply_retire_settings(state_dir: Path, found: dict) -> tuple[int, list[str]
     rewrite_files: list[Path] = []
     if found["proxy"] is not None:
         rewrite_files.append(Path(proxy_records.PROXY_DIR) / "settings.json")
+    for item in found.get("proxy_contacts") or ():
+        rewrite_files.append(Path(item["file"]))
     if found["agent_anywhere"] is not None:
         rewrite_files.append(AGENT_ANYWHERE_SETTINGS)
     if found["main_thread"]:
@@ -706,6 +741,41 @@ def _apply_retire_settings(state_dir: Path, found: dict) -> tuple[int, list[str]
                     })
         except Exception:  # noqa: BLE001 - retried on next start
             failed.append("proxy/settings.json")
+
+    unbound_contacts = 0
+    unbound_reasons: set[str] = set()
+    for item in found.get("proxy_contacts") or ():
+        rel = item["file"]
+        contact_path = state_dir / rel
+        try:
+            with proxy_records.LOCK:
+                data = read_for_write(contact_path)
+                if not data:
+                    continue
+                if (str(data.get("topic_id") or "").strip() != item["topic_id"]
+                        or str(data.get("root_id") or "").strip() != item["root_id"]):
+                    continue
+                updated = {k: v for k, v in data.items() if k not in ("topic_id", "root_id", "model_synced_at")}
+                if updated != data:
+                    key = updated.get("key")
+                    if isinstance(key, str) and key and proxy_records.contact_path(state_dir, key) == contact_path:
+                        proxy_records.write_contact(state_dir, updated)
+                    else:
+                        write_json(contact_path, updated, ensure_ascii=False, indent=2)
+                    written += 1
+                    unbound_contacts += 1
+                    unbound_reasons.add(item["reason"])
+        except Exception:  # noqa: BLE001 - retried on next start
+            failed.append(rel)
+    if unbound_contacts:
+        notice_items.append({
+            "file": "proxy/contacts",
+            "field": "topic_id",
+            "old_harness": ",".join(sorted(unbound_reasons)),
+            "new_harness": "",
+            "action": "unbind",
+            "message": f"已为 {unbound_contacts} 位代答联系人解绑已退役引擎或冻结话题的旧绑定（原历史话题完整保留可读，新消息会自动开新话题）。",
+        })
 
     if found["agent_anywhere"] is not None:
         spec = found["agent_anywhere"]
@@ -808,9 +878,15 @@ HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left),
 # after a rollback is taken again.
 RECURRING = frozenset({MEMORY_V2})
 def retired_settings_covers() -> list[str]:
-    """Retired and active Harness names covered by ``retired-settings`` (re-runs when an engine retires or leaves ``NAMES``)."""
+    """Retired and active Harness names covered by ``retired-settings`` (re-runs when an engine or provider retires)."""
+    from covey.core.providers import RETIRED_PREFIXES
     from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
-    return [f"harness:{name}" for name in REMOVED_HARNESSES] + [f"active:{name}" for name in ACTIVE_HARNESSES]
+    return (
+        [f"harness:{name}" for name in REMOVED_HARNESSES]
+        + [f"active:{name}" for name in ACTIVE_HARNESSES]
+        + [f"provider:{prefix}" for prefix in RETIRED_PREFIXES]
+        + ["proxy-contacts:v1"]
+    )
 
 
 # Steps whose mark keeps the names they covered (name -> the names now, ``done``): one covering a name its mark lacks runs again.

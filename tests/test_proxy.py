@@ -25,7 +25,7 @@ from covey.app.proxy import proxy as proxy_module  # noqa: E402
 from covey.app.proxy import proxy_intake as intake_module  # noqa: E402
 from covey.core import proxy as records  # noqa: E402
 from covey.core.jobs import find_job_record, upsert_job_record  # noqa: E402
-from covey.core.topics import read_topic  # noqa: E402
+from covey.core.topics import read_topic, topic_file, topic_key  # noqa: E402
 
 
 class RecordTests(unittest.TestCase):
@@ -1595,6 +1595,109 @@ class FlowTests(ProxyCase):
             self.app.handle_card_action_event(forward.call_args.args[2], self.ctx)
         self.assertIn('outcome=handled', next(line for line in self.logs if 'card action kind=bridge_job_stop' in line))
         self.assertEqual(find_job_record(self.state, first['job_key'])['status'], 'cancelled')  # Queued: never runs.
+
+    def _seed_retired_proxy_topic(self, contact, root_id, *, harness_id='pi', retired='harness', model=''):
+        tid = topic_key('oc_proxy', root_id)
+        data = {
+            'topic_id': tid, 'chat_id': 'oc_proxy', 'root_id': root_id,
+            'harness_id': harness_id, 'model': model, 'effort': '',
+            'workspace_name': 'project', 'workdir': str(self.work), 'binding_revision': 1,
+            'workspace_locked': True, 'harness_locked': True, 'retired': retired,
+            'proxy': {'contact': contact['key'], 'chat_id': 'oc_proxy', 'root_id': root_id},
+        }
+        path = topic_file(self.state, tid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        records.write_contact(self.state, {**contact, 'topic_id': tid, 'root_id': root_id})
+        return tid, data
+
+    def test_sync_topics_isolates_retired_harness_and_frozen_topic_without_blocking_others(self):
+        # Contact 1: retired harness (topic_context raises RetiredHarness); Contact 2: frozen provider topic;
+        # Contact 3: healthy active topic that must still sync to the new model.
+        retired_tid, retired_before = self._seed_retired_proxy_topic(PERSON, 'om_old_pi', harness_id='pi', retired='harness')
+        wang = {**PERSON, 'key': 'p2p:ou_wang', 'target': 'ou_wang', 'name': '王五', 'chat_id': 'oc_wang', 'added_at': 2}
+        frozen_tid, frozen_before = self._seed_retired_proxy_topic(
+            wang, 'om_old_prov', harness_id='codex', retired='provider', model='magpie/gpt-x')
+        li = {**PERSON, 'key': 'p2p:ou_li', 'target': 'ou_li', 'name': '李四', 'chat_id': 'oc_li', 'added_at': 3}
+        records.write_contact(self.state, li)
+        self.cards = iter(['om_live_root'])
+        li_bound = self.proxy.contact_topics.ensure_topic(self.ctx, self.settings(), li)
+
+        self.proxy.commands.set_model(self.ctx, 'claude', 'claude-model', 'high')
+        self.proxy.contact_topics.sync_topics(self.ctx, self.settings())
+
+        live_after = json.loads(topic_file(self.state, li_bound['topic_id']).read_text(encoding='utf-8'))
+        self.assertEqual((live_after['harness_id'], live_after['model'], live_after['effort']),
+                         ('claude', 'claude-model', 'high'))
+        by_key = {c['key']: c for c in records.read_contacts(self.state)}
+        self.assertTrue(by_key['p2p:ou_li'].get('model_synced_at'))
+        self.assertEqual(json.loads(topic_file(self.state, retired_tid).read_text(encoding='utf-8')), retired_before)
+        self.assertEqual(json.loads(topic_file(self.state, frozen_tid).read_text(encoding='utf-8')), frozen_before)
+        self.assertTrue(any('model sync skipped' in line and 'RetiredHarness' in line for line in self.logs))
+        self.assertTrue(any('model sync skipped' in line and 'retired topic' in line for line in self.logs))
+
+    def test_ensure_topic_and_earlier_root_skip_retired_topic_and_reopen_on_active_settings(self):
+        old_tid, old_before = self._seed_retired_proxy_topic(PERSON, 'om_old_pi', harness_id='pi', retired='harness')
+        self.proxy.commands.set_model(self.ctx, 'claude', 'claude-model', 'high')
+
+        # earlier_root skips frozen/retired topics even if the contact is removed and re-added
+        self.assertEqual(self.proxy.contact_topics.earlier_root(self.ctx, 'oc_proxy', PERSON['key']), '')
+
+        self.cards = iter(['om_new_root', 'om_new_mirror'])
+        self.take_in(item('m1', '在吗'))
+        [batch] = self.batches(statuses=('received',))
+        self.proxy.submit(self.ctx, self.settings(), records.read_contacts(self.state)[0], batch)
+
+        updated = records.read_contacts(self.state)[0]
+        self.assertEqual(updated['root_id'], 'om_new_root')
+        self.assertNotEqual(updated['topic_id'], old_tid)
+        # Reopening uses a fresh proxy-root idempotency key so Feishu transport never collides with the frozen root
+        root_call = self.app.messenger.create_and_send_card.call_args_list[0]
+        root_key = root_call.kwargs.get('idempotency_key') or root_call.args[3]
+        self.assertIn('-r1', root_key)
+
+        new_topic = json.loads(topic_file(self.state, updated['topic_id']).read_text(encoding='utf-8'))
+        self.assertEqual((new_topic['harness_id'], new_topic['model'], new_topic['effort']),
+                         ('claude', 'claude-model', 'high'))
+        self.assertEqual(json.loads(topic_file(self.state, old_tid).read_text(encoding='utf-8')), old_before)
+        [submitted] = self.batches(statuses=('submitted',))
+        self.assertEqual(submitted['topic_id'], updated['topic_id'])
+
+        # Removing and re-adding the contact finds only the active topic, never the frozen one
+        self.proxy.commands.cmd_remove(self.ctx, '张三', '', '')
+        self.assertEqual(self.proxy.contact_topics.earlier_root(self.ctx, 'oc_proxy', PERSON['key']), 'om_new_root')
+
+    def test_submit_recovers_received_batch_with_stale_mirror_from_retired_topic(self):
+        old_tid, _ = self._seed_retired_proxy_topic(PERSON, 'om_old_pi', harness_id='pi', retired='harness')
+        self.proxy.commands.set_model(self.ctx, 'claude', 'claude-model', 'high')
+        self.take_in(item('m1', '进度如何'))
+        [batch] = self.batches(statuses=('received',))
+        # Simulate a batch stuck in received after posting mirror_id into the old frozen topic
+        alias = self.state / 'topics' / 'aliases' / f"{topic_key('oc_proxy', 'om_old_mirror')}.json"
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        alias.write_text(json.dumps({'topic_id': old_tid}), encoding='utf-8')
+        batch = {**batch, 'mirror_id': 'om_old_mirror'}
+        records.write_batch(self.state, batch)
+
+        self.cards = iter(['om_new_root', 'om_new_mirror'])
+        self.proxy.submit(self.ctx, self.settings(), records.read_contacts(self.state)[0], batch)
+
+        updated = records.read_contacts(self.state)[0]
+        self.assertEqual(updated['root_id'], 'om_new_root')
+        self.assertNotEqual(updated['topic_id'], old_tid)
+        [submitted] = self.batches(statuses=('submitted',))
+        self.assertEqual(submitted['mirror_id'], 'om_new_mirror')
+        self.assertEqual(submitted['topic_id'], updated['topic_id'])
+
+    def test_check_held_handles_unbound_contact_after_migration(self):
+        self.submitted()
+        self.run_tick('[不回复]\n涉及审批', {'ok': True})
+        [held] = self.batches(statuses=('held',))
+        contact = records.read_contacts(self.state)[0]
+        unbound = {k: v for k, v in contact.items() if k not in ('topic_id', 'root_id', 'model_synced_at')}
+        records.write_contact(self.state, unbound)
+        self.proxy.check_held(self.ctx, self.settings(), unbound, held)
+        self.assertEqual(records.read_batch(self.state, held['id'])['status'], 'held')
 
 
 if __name__ == '__main__':

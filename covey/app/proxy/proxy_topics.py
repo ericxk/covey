@@ -13,11 +13,24 @@ from pathlib import Path
 
 from covey.app.binding import switch_topic
 from covey.cards.elements import notice_card
-from covey.core import proxy as records
+from covey.core import proxy as records, roster
 from covey.core.locks import LOCK
+from covey.core.providers import retired_provider
 from covey.core.state import read_object, write_json
-from covey.core.topics import context_for_topic, read_topic, topic_files
+from covey.core.topics import context_for_topic, read_topic, topic_file, topic_files, topic_key
 from covey.feishu.messenger import CardWriteOp, deliver_card
+
+
+def _topic_retired(data: dict, active_apps=None) -> bool:
+    """Whether a proxy topic's topic.json is frozen or bound to a retired or unavailable Harness."""
+    if not isinstance(data, dict) or not data:
+        return False
+    if data.get("retired"):
+        return True
+    harness = str(data.get("harness_id") or "").strip()
+    if harness and (harness in roster.RETIRED or (active_apps is not None and harness not in active_apps)):
+        return True
+    return bool(retired_provider(data.get("model")))
 
 
 class ProxyTopics:
@@ -31,20 +44,32 @@ class ProxyTopics:
         settings' Harness, model and effort, the way 换配置 does (app/binding.py ``switch_topic``:
         a fresh session that is handed the conversation). One model for all of 代答.
         A topic with a task or a batch under way waits for a later poll; a topic switched by
-        hand after the change keeps its own choice."""
+        hand after the change keeps its own choice. A contact whose topic is frozen or cannot be
+        routed is logged and skipped without interrupting the other contacts."""
         changed = float(settings.get("model_changed_at") or 0)
         if not changed:
             return
         busy = {b["contact"] for b in records.read_batches(ctx.state_dir) if b["status"] in {"submitted", "sending"}}
+        want = (settings.get("harness"), settings.get("model", ""), settings.get("effort", ""))
         for contact in records.read_contacts(ctx.state_dir):
             if float(contact.get("model_synced_at") or 0) >= changed or not contact.get("topic_id") \
                     or not contact.get("root_id") or contact["key"] in busy:
                 continue
-            want = (settings.get("harness"), settings.get("model", ""), settings.get("effort", ""))
-            _, _, target = self.topic_context(ctx, settings, contact, contact["root_id"])
-            topic = read_topic(target)
+            try:
+                _, _, target = self.topic_context(ctx, settings, contact, contact["root_id"])
+                topic = read_topic(target)
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.proxy.runtime.log(
+                    f"proxy topic={str(contact['topic_id'])[:12]} model sync skipped: {type(exc).__name__}: {exc}"
+                )
+                continue
+            if _topic_retired(topic, self.proxy.topics.apps):
+                self.proxy.runtime.log(
+                    f"proxy topic={target.topic_id[:12]} model sync skipped: retired topic"
+                )
+                continue
             if (topic.get("harness_id"), topic.get("model", ""), topic.get("effort", "")) != want:
-                if want[0] not in self.proxy.topics.apps:
+                if want[0] not in self.proxy.topics.apps or topic.get("harness_id") not in self.proxy.topics.apps:
                     continue
                 form = {"harness_id": topic.get("harness_id"), "binding_revision": topic.get("binding_revision", 1),
                         "job_id": None}
@@ -74,9 +99,18 @@ class ProxyTopics:
     def ensure_topic(self, ctx, settings, contact):
         """The contact's topic in the proxy group, bound like a fork (no launch card): created once, and
         found again for a contact added back (one contact, one topic, one session; its binding stays).
+        Skips frozen or retired-Harness topics and opens a fresh topic on the latest valid settings.
         None when the contact left the whitelist meanwhile (it is not written back)."""
+        stale_topic = ""
         if contact.get("topic_id") and contact.get("root_id"):
-            return contact
+            existing = read_object(topic_file(ctx.state_dir, str(contact["topic_id"])))
+            if not _topic_retired(existing, self.proxy.topics.apps):
+                return contact
+            stale_topic = str(contact["topic_id"])
+            self.proxy.runtime.log(
+                f"proxy topic retired, reopening old_topic={stale_topic[:12]} "
+                f"contact={records.digest(contact['key'])[:8]}"
+            )
         group = settings["group_chat_id"]
         root = self.earlier_root(ctx, group, contact["key"])
         if root:
@@ -86,9 +120,15 @@ class ProxyTopics:
             text = (f"**代答 · {contact['name']}**（{'私聊' if contact['kind'] == 'p2p' else '群里 @你的消息'}）\n"
                     "对方的消息和代你发出的回复都记在本话题。想改怎么回，在本话题 @机器人 告诉我，"
                     "我会按你的意思回复对方。")
-            # Keyed on this time on the whitelist: a key once used never carries another card
-            # (feishu/transport.py refuses it), and a contact added back may have had a topic.
+            # Keyed on this time on the whitelist (and prior retired topic count when reopening):
+            # a key once used never carries another card (feishu/transport.py refuses it), and a
+            # contact whose earlier topic retired must not collide with the frozen root card's key.
+            _, retired_ids = self._contact_topics(ctx, group, contact["key"])
+            if stale_topic:
+                retired_ids.add(stale_topic)
             key = f"{records.digest(contact['key'])}-{int(float(contact.get('added_at') or 0))}"
+            if retired_ids:
+                key = f"{key}-r{len(retired_ids)}"
             root = deliver_card(self.proxy.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
                                 chat_id=group, card=notice_card(text, "代答"),
                                 key=self.proxy.voice.key("proxy-root", key), voice=self.proxy.voice).message_id
@@ -115,22 +155,44 @@ class ProxyTopics:
             current = next((c for c in records.read_contacts(ctx.state_dir) if c["key"] == contact["key"]), None)
             if current is not None:
                 current.update(root_id=root, topic_id=target.topic_id)
+                if stale_topic:
+                    current.pop("model_synced_at", None)
                 records.write_contact(ctx.state_dir, current)
         self.proxy.runtime.log(f"proxy topic {opened} topic={target.topic_id[:12]} contact={records.digest(contact['key'])[:8]}")
         return current
 
-    @staticmethod
-    def earlier_root(ctx, group, key):
-        """The root message of the topic contact ``key`` had in proxy group ``group`` before it left the
-        whitelist (the newest, by its topic.json), '' when it never had one."""
-        found = []
+    def _contact_topics(self, ctx, group, key) -> tuple[list[tuple[int, float, str]], set[str]]:
+        """Partition contact ``key``'s topics in ``group`` into usable roots and retired topic ids."""
+        usable, retired = [], set()
+        apps = self.proxy.topics.apps
         for path in topic_files(ctx.state_dir):
             data = read_object(path)
             proxy = data.get("proxy")
             root = isinstance(proxy, dict) and proxy.get("contact") == key and (proxy.get("root_id") or data.get("root_id"))
             if root and (proxy.get("chat_id") or data.get("chat_id")) == group:
-                found.append((int(data.get("topic_number") or 0), path.stat().st_mtime, root))
-        return max(found)[2] if found else ""
+                if _topic_retired(data, apps):
+                    retired.add(path.parent.name)
+                else:
+                    usable.append((int(data.get("topic_number") or 0), path.stat().st_mtime, root))
+        return usable, retired
+
+    def earlier_root(self, ctx, group, key):
+        """The root message of the newest usable topic contact ``key`` had in proxy group ``group``
+        before it left the whitelist (skipping frozen or retired-Harness topics), '' when none."""
+        usable, _ = self._contact_topics(ctx, group, key)
+        return max(usable)[2] if usable else ""
+
+    def stale_mirror(self, ctx, settings, contact, batch) -> bool:
+        """Whether ``batch``'s saved ``mirror_id`` belongs to another (e.g. retired) topic than ``contact``."""
+        mirror = str(batch.get("mirror_id") or "")
+        if not mirror:
+            return False
+        mirror_root = str(batch.get("mirror_root_id") or "")
+        if mirror_root and mirror_root != contact["root_id"]:
+            return True
+        alias = Path(ctx.state_dir) / "topics" / "aliases" / f"{topic_key(settings['group_chat_id'], mirror)}.json"
+        aliased = str(read_object(alias).get("topic_id") or "")
+        return bool(aliased and aliased != contact["topic_id"])
 
     def topic_context(self, ctx, settings, contact, message_id):
         """(app, event, context) of a message in the contact's topic: the Harness the topic is bound to,

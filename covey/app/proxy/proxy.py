@@ -358,15 +358,20 @@ class Proxy:
             return  # Removed meanwhile: the next poll drops the batch.
         shown = records.mirror_text(contact, batch)
         mirror = batch.get("mirror_id")
+        if mirror and self.contact_topics.stale_mirror(ctx, settings, contact, batch):
+            mirror = ""
         if not mirror:
+            mirror_key = batch["id"]
+            if batch.get("mirror_id"):
+                mirror_key = f"{batch['id']}-{records.digest(contact['root_id'])[:8]}"
             mirror = deliver_card(
                 self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
                 chat_id=settings["group_chat_id"], card=notice_card(shown, "代答"),
-                key=self.voice.key("proxy-in", batch["id"]), voice=self.voice,
+                key=self.voice.key("proxy-in", mirror_key), voice=self.voice,
                 reply_to_message_id=contact["root_id"]).message_id
             if not mirror:
                 return  # Tried again next poll; the key makes Feishu return the same message.
-            batch = {**batch, "mirror_id": mirror}
+            batch = {**batch, "mirror_id": mirror, "mirror_root_id": contact["root_id"]}
             records.write_batch(ctx.state_dir, batch)
         app, event, target = self.contact_topics.topic_context(ctx, settings, contact, mirror)
         existing = [r for r in topic_job_records(ctx.state_dir, target.topic_id) if r.get("message_id") == mirror]
@@ -458,8 +463,11 @@ class Proxy:
             # go out the last time (resend.show). Both stay: this is also how that card is tried again.
             batch = self.resend.show(ctx, settings, batch, "failed") or batch
         seen = int(batch.get("considered_job_id") or 0)
-        turns = sorted((r for r in topic_job_records(ctx.state_dir, contact["topic_id"]) if int(r["job_id"]) > seen),
-                       key=lambda r: int(r["job_id"]))
+        topic_id = contact.get("topic_id")
+        if not topic_id:
+            topic_id = batch.get("topic_id")
+        turns = sorted((r for r in topic_job_records(ctx.state_dir, topic_id) if int(r["job_id"]) > seen),
+                       key=lambda r: int(r["job_id"])) if topic_id else []
         for at, record in enumerate(turns):
             if record.get("status") in NOT_ENDED:
                 return

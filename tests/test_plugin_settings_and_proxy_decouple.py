@@ -482,6 +482,147 @@ class RetiredSettingsMigrateTests(unittest.TestCase):
             # Idempotent re-run does nothing
             self.assertEqual(migrate.migrate(state), {})
 
+    def test_retired_settings_unbinds_proxy_contacts_on_retired_topics_preserving_history(self):
+        from covey.core import proxy as proxy_records
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "proxy").mkdir(parents=True)
+            (state / "proxy" / "settings.json").write_text(
+                json.dumps({"enabled": True, "group_chat_id": "oc_proxy", "harness": "pi", "model": "old-m"}),
+                encoding="utf-8",
+            )
+            old_topic = "a1" * 32
+            prov_topic = "b2" * 32
+            live_topic = "c3" * 32
+            topics = {
+                old_topic: {
+                    "topic_id": old_topic, "chat_id": "oc_proxy", "root_id": "om_old_root",
+                    "harness_id": "pi", "model": "", "title": "旧引擎代答历史",
+                    "proxy": {"contact": "p2p:ou_old", "chat_id": "oc_proxy", "root_id": "om_old_root"},
+                },
+                prov_topic: {
+                    "topic_id": prov_topic, "chat_id": "oc_proxy", "root_id": "om_prov_root",
+                    "harness_id": "claude", "model": "magpie/gpt-x", "title": "旧供应商代答历史",
+                    "proxy": {"contact": "p2p:ou_prov", "chat_id": "oc_proxy", "root_id": "om_prov_root"},
+                },
+                live_topic: {
+                    "topic_id": live_topic, "chat_id": "oc_proxy", "root_id": "om_live_root",
+                    "harness_id": "claude", "model": "claude-opus-5-5", "title": "正常代答历史",
+                    "proxy": {"contact": "p2p:ou_live", "chat_id": "oc_proxy", "root_id": "om_live_root"},
+                },
+            }
+            for tid, data in topics.items():
+                path = state / "topics" / tid / "topic.json"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+            proxy_records.write_contact(state, {
+                "key": "p2p:ou_old", "kind": "p2p", "target": "ou_old", "name": "旧引擎联系人",
+                "added_at": 100, "seen": ["m1"], "topic_id": old_topic, "root_id": "om_old_root",
+                "model_synced_at": 101.0,
+            })
+            proxy_records.write_contact(state, {
+                "key": "p2p:ou_prov", "kind": "p2p", "target": "ou_prov", "name": "旧供应商联系人",
+                "added_at": 200, "seen": ["m2"], "topic_id": prov_topic, "root_id": "om_prov_root",
+            })
+            proxy_records.write_contact(state, {
+                "key": "p2p:ou_live", "kind": "p2p", "target": "ou_live", "name": "正常联系人",
+                "added_at": 300, "seen": ["m3"], "topic_id": live_topic, "root_id": "om_live_root",
+            })
+
+            plan = migrate.plan_retired_settings(state)
+            self.assertIsNotNone(plan["proxy"])
+            self.assertEqual(len(plan["proxy_contacts"]), 2)
+            planned_topics = {item["topic_id"] for item in plan["proxy_contacts"]}
+            self.assertEqual(planned_topics, {old_topic, prov_topic})
+
+            # Backup failure leaves contacts and settings untouched
+            with mock.patch.object(migrate.shutil, "copy2", side_effect=OSError("disk full")):
+                self.assertEqual(migrate.retire_settings(state), (0, ["backup"]))
+            by_key = {c["key"]: c for c in proxy_records.read_contacts(state)}
+            self.assertEqual(by_key["p2p:ou_old"]["topic_id"], old_topic)
+
+            # Full migration freezes retired topics, rewrites proxy settings, and unbinds stale contacts
+            summary = migrate.migrate(state)
+            self.assertEqual(summary[migrate.RETIRED_TOPICS], {"written": 2, "failed": 0})
+            self.assertEqual(summary[migrate.RETIRED_SETTINGS], {"written": 3, "failed": 0})
+
+            by_key = {c["key"]: c for c in proxy_records.read_contacts(state)}
+            for stale_key, expected_seen in (("p2p:ou_old", ["m1"]), ("p2p:ou_prov", ["m2"])):
+                self.assertNotIn("topic_id", by_key[stale_key])
+                self.assertNotIn("root_id", by_key[stale_key])
+                self.assertNotIn("model_synced_at", by_key[stale_key])
+                self.assertEqual(by_key[stale_key]["seen"], expected_seen)
+            self.assertEqual(by_key["p2p:ou_live"]["topic_id"], live_topic)
+            self.assertEqual(by_key["p2p:ou_live"]["root_id"], "om_live_root")
+
+            # Original frozen topics remain intact and readable
+            self.assertEqual(
+                json.loads((state / "topics" / old_topic / "topic.json").read_text(encoding="utf-8")),
+                {**topics[old_topic], "retired": "harness"},
+            )
+            self.assertEqual(
+                json.loads((state / "topics" / prov_topic / "topic.json").read_text(encoding="utf-8")),
+                {**topics[prov_topic], "retired": "provider"},
+            )
+            # Backups include both retired-topics and retired-settings (settings + unbound contacts)
+            notice = migrate.read_retired_settings_notice(state)
+            self.assertTrue(any(item.get("action") == "unbind" for item in notice.get("items") or ()))
+            backup_dir = state / notice["backup"]
+            self.assertTrue(backup_dir.is_dir())
+            backed_files = sorted(str(p.relative_to(backup_dir)) for p in backup_dir.rglob("*.json"))
+            self.assertIn("proxy/settings.json", backed_files)
+            self.assertEqual(len([f for f in backed_files if f.startswith("proxy/contacts/")]), 2)
+            self.assertEqual(migrate.migrate(state), {})
+
+    def test_retired_settings_reruns_for_stale_proxy_contacts_after_older_migration_mark(self):
+        from covey.core import proxy as proxy_records
+        from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            (state / "proxy").mkdir(parents=True)
+            (state / "proxy" / "settings.json").write_text(
+                json.dumps({"enabled": True, "group_chat_id": "oc_proxy", "harness": "claude", "model": ""}),
+                encoding="utf-8",
+            )
+            old_topic = "d4" * 32
+            topic_path = state / "topics" / old_topic / "topic.json"
+            topic_path.parent.mkdir(parents=True, exist_ok=True)
+            topic_data = {
+                "topic_id": old_topic, "chat_id": "oc_proxy", "root_id": "om_frozen_root",
+                "harness_id": "pi", "retired": "harness", "title": "旧冻结话题",
+            }
+            topic_path.write_text(json.dumps(topic_data, ensure_ascii=False), encoding="utf-8")
+            proxy_records.write_contact(state, {
+                "key": "p2p:ou_stale", "kind": "p2p", "target": "ou_stale", "name": "遗留联系人",
+                "added_at": 100, "seen": [], "topic_id": old_topic, "root_id": "om_frozen_root",
+            })
+            # Simulate an older release's migrations.json mark that predates proxy-contacts coverage
+            old_covers = sorted(
+                [f"harness:{name}" for name in REMOVED_HARNESSES]
+                + [f"active:{name}" for name in ACTIVE_HARNESSES]
+            )
+            (state / migrate.MIGRATIONS).write_text(
+                json.dumps({
+                    migrate.DESK_RETIRE: {"done": True},
+                    migrate.PROJECT_JOINED: {"done": True},
+                    migrate.MEMORY_V2: {"done": True},
+                    migrate.RETIRED_TOPICS: {"done": True, "covers": sorted(migrate._retired_names())},
+                    migrate.RETIRED_SETTINGS: {"done": True, "covers": old_covers},
+                }),
+                encoding="utf-8",
+            )
+
+            summary = migrate.migrate(state)
+            self.assertEqual(summary[migrate.RETIRED_SETTINGS], {"written": 1, "failed": 0})
+            [contact] = proxy_records.read_contacts(state)
+            self.assertNotIn("topic_id", contact)
+            self.assertNotIn("root_id", contact)
+            self.assertEqual(json.loads(topic_path.read_text(encoding="utf-8")), topic_data)
+            self.assertEqual(migrate.migrate(state), {})
+
 
 if __name__ == "__main__":
     unittest.main()
