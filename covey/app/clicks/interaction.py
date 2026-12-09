@@ -525,13 +525,15 @@ class Interaction:
             return True
         if kind == "bridge_question_status":
             # Read under the card lock: a just-acknowledged answer's follow-up may be painting this card.
-            with question_card_lock(question_path(ctx, token)):
-                record = scoped_question(ctx, chat, token)
-                next_job = self.harness.topic_record(ctx, chat, record.get("continuation_job_id"))
-                if next_job and next_job["status"] in {"running","done","failed"}:
-                    record["delivery_state"] = next_job["status"]
-                self.messenger.publish_card(ctx, ui_chat, mid, clicked_card(event, ctx, record, self.questions.copy_card),
-                                            source_message=event.get("message_id", ""), voice=self.voice)
+            def show_status():
+                with question_card_lock(question_path(ctx, token)):
+                    record = scoped_question(ctx, chat, token)
+                    next_job = self.harness.topic_record(ctx, chat, record.get("continuation_job_id"))
+                    if next_job and next_job["status"] in {"running", "done", "failed"}:
+                        record["delivery_state"] = next_job["status"]
+                    self.messenger.publish_card(ctx, ui_chat, mid, clicked_card(event, ctx, record, self.questions.copy_card),
+                                                source_message=event.get("message_id", ""), voice=self.voice)
+            after_ack(show_status, beside=True)
         elif kind == "bridge_trace":
             raise StaleCard()  # A page control of a task card sent before one page (app/card_actions.py STALE_TEXT).
         elif kind == "bridge_question":
@@ -540,12 +542,13 @@ class Interaction:
                 self.show_folded(ctx, chat, event, token, mid)
                 return True
             if record.get("status") != "pending":
-                with question_card_lock(question_path(ctx, token)):
-                    self.questions.paint_question_state(ctx, scoped_question(ctx, chat, token))
+                if not (record.get("status") == "submitting" and token in self.questions.answering):
+                    self.questions.paint_later(ctx, question_path(ctx, token))
             if raw.get("mode") == "feedback":
                 if record.get("status") != "pending":
                     raise ValueError("该组问题已处理，请在本话题继续说明新要求")
-                self.messenger.publish_card(ctx, ui_chat, mid, question_feedback_card(record), voice=self.voice)
+                after_ack(lambda: self.messenger.publish_card(ctx, ui_chat, mid, question_feedback_card(record), voice=self.voice),
+                          beside=True)
                 return True
             if raw.get("mode") == "feedback_submit":
                 try:
@@ -603,8 +606,8 @@ class Interaction:
             self.show_folded(ctx, chat, event, token, mid)
             return
         if record.get("status") != "pending":
-            with question_card_lock(question_path(ctx, token)):
-                self.questions.paint_question_state(ctx, scoped_question(ctx, chat, token))
+            if not (record.get("status") == "submitting" and token in self.questions.answering):
+                self.questions.paint_later(ctx, question_path(ctx, token))
             self.questions.submit_answer(ctx, chat, token, fields, mid,
                                          by=self.answerer(event.get("operator_id"), CARD))
             return
@@ -625,8 +628,8 @@ class Interaction:
             self.show_folded(ctx, chat, event, token, mid)
             return
         if record.get("status") != "pending":
-            with question_card_lock(question_path(ctx, token)):
-                self.questions.paint_question_state(ctx, scoped_question(ctx, chat, token))
+            if not (record.get("status") == "submitting" and token in self.questions.answering):
+                self.questions.paint_later(ctx, question_path(ctx, token))
             self.questions.submit_answer(ctx, chat, token, fields, mid,  # Refused there, in its own words.
                                          by=self.answerer(event.get("operator_id"), CARD))
             return
@@ -669,8 +672,7 @@ class Interaction:
             self.show_folded(ctx, chat, event, token, mid)
             return
         if record.get("status") not in ("pending", "set_aside"):
-            with question_card_lock(question_path(ctx, token)):
-                self.questions.paint_question_state(ctx, scoped_question(ctx, chat, token))
+            self.questions.paint_later(ctx, question_path(ctx, token))
             raise ValueError(SET_ASIDE_SETTLED)
         try:
             self.questions.set_aside(ctx, chat, token, mid, by=str(event.get("operator_id") or ""))

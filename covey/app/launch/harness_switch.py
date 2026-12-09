@@ -28,6 +28,7 @@ app/binding.py, and the next run's handoff (recent rounds and a transcript file)
 from __future__ import annotations
 
 import dataclasses
+import threading
 import time
 from pathlib import Path
 
@@ -137,11 +138,51 @@ def done_text(record, choice, effort, mode, place, switched, went_on=None):
 
 
 class HarnessSwitch(CardActionQueue):
-    """The 🔁 换配置 button and the switch card; card writes run on a worker."""
+    """The 🔁 换配置 button and the switch card; light UI clicks and heavy confirms run in separate pools."""
     CLAIMED = "harness_switch"  # A click of 换配置's (CardActionQueue.claim).
+    LIGHT_WORKERS = 4
+    CONFIRM_WORKERS = 2
+    CATALOG_TTL = 60.0
 
     def __init__(self, topics):
-        super().__init__(topics, name="harness-switch", workers=2, label="harness switch")
+        super().__init__(topics, name="harness-switch", workers=self.LIGHT_WORKERS, label="harness switch")
+        self.confirm_queue = CardActionQueue(
+            topics, name="harness-switch-confirm", workers=self.CONFIRM_WORKERS, label="harness switch confirm"
+        )
+        self._catalog_lock = threading.Lock()
+        self._catalog_cache = None  # (key, expires_at, choices)
+
+    def submit(self, busy, handler, *args):
+        """Route heavy confirm switches to the dedicated confirm pool; keep open/select/cancel on the light pool."""
+        if getattr(handler, "__func__", None) is HarnessSwitch.finish and len(args) >= 4 and args[3]:
+            return self.confirm_queue.submit(busy, handler, *args)
+        return super().submit(busy, handler, *args)
+
+    def _cached_models(self, ctx) -> dict:
+        """Reuse the launch model catalog for switch-card opens while catalog files stay unchanged."""
+        apps = getattr(self.topics, "apps", None) or {}
+        names = tuple(sorted(apps))
+        state_dir = Path(ctx.state_dir)
+        folder = state_dir / "launch-models"
+        stamps = []
+        for name in names:
+            try:
+                st = (folder / f"{name}.json").stat()
+                stamps.append((name, st.st_ino, st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamps.append((name, None))
+        loader = available_models
+        key = (str(state_dir), names, loader, tuple(stamps))
+        now = time.monotonic()
+        with self._catalog_lock:
+            cached = self._catalog_cache
+            if cached is not None and cached[0] == key and now < cached[1]:
+                return dict(cached[2])
+        choices = loader(self.topics, ctx)
+        if choices:
+            with self._catalog_lock:
+                self._catalog_cache = (key, time.monotonic() + self.CATALOG_TTL, dict(choices))
+        return choices
 
     action = staticmethod(action_value)
 
@@ -332,7 +373,7 @@ class HarnessSwitch(CardActionQueue):
         with resource_lock("switch-form", path):
             if path.exists():
                 return  # A redelivered click.
-            choices = available_models(self.topics, target)
+            choices = self._cached_models(target)
             if not choices:
                 self.tell(app, target, chat, "模型目录准备中，请稍后再点换配置。", "catalog", click, top)
                 return

@@ -22,7 +22,7 @@ from covey.app import butler_reactions
 from covey.app.project import project_approvals, project_context
 from covey.app.memory import memory_proof
 from covey.app.nodes import device_files
-from covey.app.card_lanes import after_ack
+from covey.app.card_lanes import after_ack, in_collecting
 from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
@@ -177,6 +177,12 @@ class Questions:
     def paint_question_state(self, ctx, record):
         return self.display.paint(ctx, record)
 
+    def paint_later(self, ctx, path) -> bool:
+        """Repaint the question card from its latest record once the click is acknowledged."""
+        ran = []
+        after_ack(functools.partial(self._paint_now, ctx, path, ran), beside=True)
+        return not ran
+
     def fold_question(self, ctx, path, newer, job):
         """Fold the pending question at ``path`` under ``newer``, a later question of its topic whose card
         is shown (fold_older_questions): its card says so and points there. ``job``, the record of the
@@ -276,14 +282,15 @@ class Questions:
                 # receipt): that task has the answer. Another under the same key would share its record.
                 answered = transition_question(path, {'uncertain'}, status='answered', delivery_state='queued',
                                                continuation_job_id=queued.get('job_id'))
-                if answered:
-                    self.paint_question_state(ctx, answered)
-                    notes = self.notes
-                    taken = [n for n in notes.held_notes(ctx, chat, 'attached')
-                             if n.get('answer_token') == token and not n.get('job_id')]
-                    notes.settle_notes(ctx, chat, taken, queued.get('job_id'))
-                return
-            self.submit_answer(ctx, chat, token, fields, mid, by=saved_by)
+            else:
+                answered = None
+                self.submit_answer(ctx, chat, token, fields, mid, by=saved_by)
+        if queued and answered:
+            self.paint_later(ctx, path)
+            notes = self.notes
+            taken = [n for n in notes.held_notes(ctx, chat, 'attached')
+                     if n.get('answer_token') == token and not n.get('job_id')]
+            notes.settle_notes(ctx, chat, taken, queued.get('job_id'))
 
     def require_delivered_question(self, ctx, record):
         if record.get("display_pending") or (record.get("body_delivery_required") and (
@@ -328,28 +335,36 @@ class Questions:
         by = answer_by(by)
         return by is not None and (by.party == "" or by.party == PARTY_OWNER and by.channel in (CARD, WEB))
 
+    def _check_not_pending(self, ctx, chat, record, token):
+        if record["status"] == "cancelled":
+            raise ValueError("该问题已取消；如需继续，请在原话题提出新的要求")
+        if folded(record):
+            raise QuestionFolded(folded_refusal(record))
+        self.require_delivered_question(ctx, record)
+        if record["status"] == "submitting" and token in self.answering:
+            live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
+            to_live = live is not None and not getattr(live.backend_control, "remote", False)
+            raise ValueError("回答已提交，正在送给任务；不会重复发送" if to_live else "回答已提交，正在创建后续任务；不会重复发送")
+        if record["status"] in {"submitting", "uncertain"}:
+            raise ValueError("上次回答已保存，但送达状态未确认；请先核查任务，不会重复发送")
+        if record["status"] == SET_ASIDE:
+            raise ValueError(SET_ASIDE_ANSWER)
+        if record["status"] != "pending":
+            raise ValueError("该问题已经提交，不能重复回答；可在话题中补充新的要求")
+
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
         member = self.member_id(by)  # A group member's answer: his open_id (``answer_by`` keeps none of him).
+        # Fast-reject already settled/submitting clicks under the record lock alone so an in-flight card repaint
+        # holding question_card_lock across Feishu I/O never stalls repeat clicks' ack.
+        with resource_lock("question", path):
+            preview = scoped_question(ctx, chat, token)
+            if preview.get("status") != "pending":
+                self._check_not_pending(ctx, chat, preview, token)
         # The card lock first: an answer clicked while its form is still being recorded waits for it.
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
-            if record["status"] == "cancelled":
-                raise ValueError("该问题已取消；如需继续，请在原话题提出新的要求")
-            if folded(record):
-                raise QuestionFolded(folded_refusal(record))
-            self.require_delivered_question(ctx, record)
-            if record["status"] == "submitting" and token in self.answering:
-                # Another answer of this Bridge is on its way (WAVE12 §5.4 R2: a click and a lead's answer at once): it won.
-                live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
-                to_live = live is not None and not getattr(live.backend_control, "remote", False)
-                raise ValueError("回答已提交，正在送给任务；不会重复发送" if to_live else "回答已提交，正在创建后续任务；不会重复发送")
-            if record["status"] in {"submitting", "uncertain"}:
-                raise ValueError("上次回答已保存，但送达状态未确认；请先核查任务，不会重复发送")
-            if record["status"] == SET_ASIDE:
-                raise ValueError(SET_ASIDE_ANSWER)
-            if record["status"] != "pending":
-                raise ValueError("该问题已经提交，不能重复回答；可在话题中补充新的要求")
+            self._check_not_pending(ctx, chat, record, token)
             if record.get("native_live_question") is True:
                 active = self.runtime.jobs.by_id.get(record["job_id"])
                 control = active.backend_control if active is not None else None
@@ -394,10 +409,11 @@ class Questions:
             self._answer_unconfirmed(ctx, path)
             raise
 
-    def _answer_unconfirmed(self, ctx, path):
+    def _answer_unconfirmed(self, ctx, path, paint=True):
         uncertain = transition_question(path, {"submitting"}, status="uncertain")
         if uncertain:
-            self.paint_question_state(ctx, uncertain)
+            if paint:
+                self.paint_question_state(ctx, uncertain)
             try:
                 self.notes.answer_unconfirmed(ctx, uncertain["chat_id"], uncertain["token"])
             except Exception as exc:  # noqa: BLE001 - the question card already says it
@@ -413,17 +429,6 @@ class Questions:
             if feedback:
                 cp["saved_user_answers"].update(response_kind="feedback", feedback=feedback)
             write_private_text(checkpoint, json.dumps(cp, ensure_ascii=False))
-        deferred = False
-        if is_web_message(event_id):
-            # The page's answer (web-<op_id>): saved and held against a second answer above, so the page is told done now; its
-            # card shows where the answer stands once that went out, as its record says then (T1083: two card writes, 1.2-2 s,
-            # came before the ack). Off a card lane (a task runner handed the answer, app/runner_ipc.py) it ran now, as before,
-            # and the commit paints too.
-            ran = []
-            after_ack(functools.partial(self._paint_now, ctx, path, ran), beside=True)
-            deferred = not ran
-        else:
-            self.paint_question_state(ctx, record)
         job = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
         if job is not None and getattr(job.backend_control, "remote", False):
             # Detached runners receive answers via forward_answer; a RemoteControl here means the runner is no longer live.
@@ -432,12 +437,11 @@ class Questions:
             raise ValueError("原生问题已失去原执行上下文，不会新建续答任务")
         if job:
             if job.cancel_event.is_set():
-                # Stopped before its backend closed this question: the card painted 正在发送 above says
-                # cancelled now, as cancel_questions would have (it skips a question no longer pending).
+                # Stopped before its backend closed this question: move straight to cancelled and repaint once.
                 with question_card_lock(path):
                     cancelled = transition_question(path, {"submitting"}, status="cancelled")
-                    if cancelled:
-                        self.paint_question_state(ctx, cancelled)
+                if cancelled:
+                    self.paint_later(ctx, path)
                 raise ValueError("任务已停止，本次回答未发送")
             notes = self.notes.claim_held(ctx, chat, token, "feedback" if feedback else "answer")
             # `shown` is what the user wrote, for cards; `text` adds the attachments' local paths for the model.
@@ -465,31 +469,35 @@ class Questions:
             source_op = str(event_id)[len(WEB_OP_PREFIX):].strip() if is_web_message(event_id) else ""
             # Keep message_id absent on answer lines so web_pairing.pair still matches via answer_record; only stamp source_op.
             append_history(ctx.history_path, "user", text, {"source_op": source_op} if source_op else None)
-        else:
-            from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
-
-            model, effort = strict_recorded_model_settings(original, native_default_model=self.harness.spec.native_default_model)
-            ctx = dataclasses.replace(ctx, model=model, effort=effort, work_mode=recorded_work_mode(original))
-            prior = read_checkpoint(Path(original["checkpoint_path"])) if original.get("checkpoint_path") else None
-            if original.get("paused_question_delivery") is not None:
-                prior = {**(prior or {}), "native_question_continuation": {"token": token, "source_key": original["key"]}}
-            title = answer_title(record, answers, feedback)
-            # A retry on an older model after a safety refusal goes on as one: its subagents on that model, and
-            # never retried again (app/turns/policy_retry.py).
-            retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
-            # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
-            sender = str(original.get("sender_id") or "")
-            # The answer is saved and its card says so: the click is acknowledged. The new task's card
-            # and the notices take seconds; they follow, in this topic's order.
-            # When deferred is True (web answer under card_lanes.collecting), _paint_now is queued beside=True and
-            # runs after primary follow-ups, so _queue_continuation skips its duplicate synchronous card paint.
-            self.answering.add(token)
-            after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,
-                                        prior, title, retried, sender, **({"top": top} if top else {}), paint=not deferred))
+            # Commit answered before ack and collapse submitting -> answered into one deferred card repaint.
+            self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=False)
+            self.paint_later(ctx, path)
+            self.answering.discard(token)
+            self._took(ctx, top)  # The running task has the answer.
             return
-        self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=not deferred)  # Deferred: painted after the ack.
-        self.answering.discard(token)  # Delivered (a continuation's is let go once it is queued, _queue_continuation).
-        self._took(ctx, top)  # The running task has the answer.
+        from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
+
+        model, effort = strict_recorded_model_settings(original, native_default_model=self.harness.spec.native_default_model)
+        ctx = dataclasses.replace(ctx, model=model, effort=effort, work_mode=recorded_work_mode(original))
+        prior = read_checkpoint(Path(original["checkpoint_path"])) if original.get("checkpoint_path") else None
+        if original.get("paused_question_delivery") is not None:
+            prior = {**(prior or {}), "native_question_continuation": {"token": token, "source_key": original["key"]}}
+        title = answer_title(record, answers, feedback)
+        # A retry on an older model after a safety refusal goes on as one: its subagents on that model, and
+        # never retried again (app/turns/policy_retry.py).
+        retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
+        # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
+        sender = str(original.get("sender_id") or "")
+        # Persist submitting before ack for concurrency idempotency; defer continuation and single settled repaint.
+        self.answering.add(token)
+        if in_collecting():
+            # Under collecting(), primary follow-ups run before beside repaints so web push need not wait on Feishu cards.
+            after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,
+                                        prior, title, retried, sender, **({"top": top} if top else {}), paint=False))
+            self.paint_later(ctx, path)
+        else:
+            after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,
+                                        prior, title, retried, sender, **({"top": top} if top else {}), paint=True))
 
     def _device_message(self, ctx, chat, job, token, record, text, delivered):
         """(text, delivered) of an answer to a running task on a device with the files they name put there: the answer
@@ -535,7 +543,7 @@ class Questions:
             record["delivery_state"] = "queued"
             self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=paint)
         except Exception:
-            self._answer_unconfirmed(ctx, path)  # It may have been queued: never sent again by itself.
+            self._answer_unconfirmed(ctx, path, paint=paint)  # It may have been queued: never sent again by itself.
             raise
         finally:
             self.answering.discard(token)
@@ -566,8 +574,11 @@ class Questions:
         if record.get("answer_notice_message_id"):
             # The earlier "not submitted yet" card now says the answer went through.
             notice = "问题反馈已提交，原问题未获回答或授权" if feedback else "回答已提交"
-            self.cards.repaint_browse_card(ctx, chat, f"answer-notice-done-{token}", record["answer_notice_message_id"],
-                                     answer_notice_card(f"✓ **{notice}**（{time.strftime('%H:%M')}）"))
+            notice_id = record["answer_notice_message_id"]
+            after_ack(lambda: self.cards.repaint_browse_card(
+                ctx, chat, f"answer-notice-done-{token}", notice_id,
+                answer_notice_card(f"✓ **{notice}**（{time.strftime('%H:%M')}）"),
+            ), beside=True)
         try:
             self.notes.settle_notes(ctx, chat, notes, record.get("continuation_job_id") or record["job_id"],
                               response_kind="feedback" if feedback else "answer")
@@ -598,22 +609,20 @@ class Questions:
         record's status never moves: one question, one answer, sent whole by 提交回答 on the last page. A question settled meanwhile
         gets its card redrawn instead. Whether the page turned."""
         path = question_path(ctx, token)
-        with question_card_lock(path):
+        with resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
             if record.get("status") != "pending" or folded(record):
-                self.paint_question_state(ctx, record)
-                return False
-            kept = {name: value for name, value in fields.items() if isinstance(name, str)
-                    and (name == SUPPLEMENT or name.startswith(FIELD_PREFIXES))}
-            page = max(0, min(page_count(len(with_dedup(record)["questions"])) - 1, page))
-            record = update_question(path, lambda current: {**current, FORM_PAGE: page, FORM_FIELDS: {
-                **(current.get(FORM_FIELDS) if isinstance(current.get(FORM_FIELDS), dict) else {}), **kept}},
-                                     expected={"pending"})
-            if record is None:
-                self.paint_question_state(ctx, scoped_question(ctx, chat, token))
-                return False
-            self.paint_question_state(ctx, record)
-        return True
+                changed = False
+            else:
+                kept = {name: value for name, value in fields.items() if isinstance(name, str)
+                        and (name == SUPPLEMENT or name.startswith(FIELD_PREFIXES))}
+                page = max(0, min(page_count(len(with_dedup(record)["questions"])) - 1, page))
+                updated = update_question(path, lambda current: {**current, FORM_PAGE: page, FORM_FIELDS: {
+                    **(current.get(FORM_FIELDS) if isinstance(current.get(FORM_FIELDS), dict) else {}), **kept}},
+                                          expected={"pending"})
+                changed = updated is not None
+        self.paint_later(ctx, path)
+        return changed
 
     def set_aside(self, ctx, chat, token, event_id, *, by=""):
         """不处理 on question ``token``'s form: every question 不回答此题 with nothing added, saved and nothing sent;
@@ -638,8 +647,7 @@ class Questions:
                                          set_aside_by=by, set_aside_event=event_id)
             if record is None:
                 raise ValueError(SET_ASIDE_SETTLED)
-        with question_card_lock(path):
-            self.paint_question_state(ctx, scoped_question(ctx, chat, token))
+        self.paint_later(ctx, path)
         router = getattr(self.runtime, "text_router", None)
         if router is not None:
             router.mark_question_closed_everywhere(token)
@@ -660,9 +668,8 @@ class Questions:
             if record.get("status") == "pending":
                 return False
             restored = update_question(path, back, expected={SET_ASIDE}) if record.get("status") == SET_ASIDE else None
-        with question_card_lock(path):
-            current = scoped_question(ctx, chat, token)
-            self.paint_question_state(ctx, current)
+            current = restored or scoped_question(ctx, chat, token)
+        self.paint_later(ctx, path)
         if restored is None:
             taken = current.get("continuation_job_id") if current.get("status") == "answered" else None
             raise ValueError(f"这组题已经随 #{taken} 告诉了模型，撤不回了；有话直接在话题里说" if taken

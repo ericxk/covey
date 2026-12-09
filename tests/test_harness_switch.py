@@ -1676,6 +1676,106 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertEqual(len(calls), 1)
         self.assertIn('摘要', note)
 
+    def test_heavy_confirm_switches_do_not_block_light_open_select_or_cancel(self):
+        import threading
+        from support.world import wait_for
+
+        form1, path1, _ = self.open(click='open-heavy-1')
+        self.click(form1, hs.MODEL, 'claude:claude-model', tag='h1')
+        form2, path2, _ = self.open(click='open-heavy-2')
+        self.click(form2, hs.MODEL, 'claude:claude-model', tag='h2')
+        form_sel, path_sel, _ = self.open(click='open-light-sel')
+        form_cancel, path_cancel, _ = self.open(click='open-light-cancel')
+
+        entered_lock = threading.Lock()
+        entered = []
+        confirm_threads = set()
+        light_threads = set()
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        real_switch = hs.switch_topic
+        real_open = self.switch.open
+        real_rebuild = self.switch.rebuild
+
+        def slow_switch(*args, **kwargs):
+            with entered_lock:
+                entered.append(args[3]['token'])
+                confirm_threads.add(threading.current_thread().name)
+            release.wait(5)
+            return real_switch(*args, **kwargs)
+
+        def tracked_open(*args, **kwargs):
+            with entered_lock:
+                light_threads.add(threading.current_thread().name)
+            return real_open(*args, **kwargs)
+
+        def tracked_rebuild(*args, **kwargs):
+            with entered_lock:
+                light_threads.add(threading.current_thread().name)
+            return real_rebuild(*args, **kwargs)
+
+        with FakeCardKit({'data': {'card_id': 'card_pool'}}, sent=('om_pool', False)), \
+                mock.patch.object(hs, 'switch_topic', side_effect=slow_switch), \
+                mock.patch.object(self.switch, 'open', side_effect=tracked_open), \
+                mock.patch.object(self.switch, 'rebuild', side_effect=tracked_rebuild):
+            # Occupy every worker in the confirm pool with two slow heavy confirmations.
+            for idx, form in enumerate((form1, form2), 1):
+                self.switch.dispatch(self.ctx, {
+                    'chat_id': 'chat', 'event_id': f'ev-confirm-{idx}', 'message_id': form['message_id'],
+                    'action_value': {'kind': hs.CONFIRM, 'token': form['token']},
+                })
+            wait_for(self, lambda: len(entered) == self.switch.CONFIRM_WORKERS)
+
+            # While confirm workers are blocked, light open / select / cancel clicks must finish immediately.
+            topic = self.topic()
+            self.switch.dispatch(self.ctx, {
+                'chat_id': 'chat', 'event_id': 'ev-light-open', 'message_id': 'om_task',
+                'action_value': {
+                    'kind': hs.OPEN, 'topic_id': self.source.topic_id, 'job_id': 1,
+                    'harness_id': topic['harness_id'], 'binding_revision': topic.get('binding_revision', 1),
+                },
+            })
+            self.switch.dispatch(self.ctx, {
+                'chat_id': 'chat', 'event_id': 'ev-light-model', 'message_id': form_sel['message_id'],
+                'option': 'claude:claude-model',
+                'action_value': {'kind': hs.MODEL, 'token': form_sel['token']},
+            })
+            self.switch.dispatch(self.ctx, {
+                'chat_id': 'chat', 'event_id': 'ev-light-cancel', 'message_id': form_cancel['message_id'],
+                'action_value': {'kind': hs.CANCEL, 'token': form_cancel['token']},
+            })
+            light_token = hs.click_token(self.source.topic_id, 'ev-light-open')
+            light_path = self.switch.path(self.ctx, light_token)
+            wait_for(self, lambda: light_path.exists() and json.loads(light_path.read_text()).get('status') == 'ready')
+            wait_for(self, lambda: json.loads(path_sel.read_text()).get('config_pending') is False)
+            wait_for(self, lambda: json.loads(path_cancel.read_text()).get('status') == 'cancelled')
+            self.assertEqual(confirm_threads, {'harness-switch-confirm'})
+            self.assertEqual(light_threads, {'harness-switch'})
+            release.set()
+            self.switch.queue.join()
+            self.switch.confirm_queue.queue.join()
+
+        self.assertEqual(self.topic()['harness_id'], 'claude')
+
+    def test_open_reuses_cached_model_catalog_and_invalidates_on_file_change(self):
+        with mock.patch.object(hs, 'available_models', wraps=hs.available_models) as loader:
+            for n in range(3):
+                form, _, _ = self.open(click=f'cache-hit-{n}')
+                self.assertIsNotNone(form)
+            self.assertEqual(loader.call_count, 1)
+
+            # Updating a catalog file must invalidate the cache immediately.
+            rows = {
+                'codex-model': {'display_name': 'codex model', 'levels': ['high'], 'default': 'high'},
+                'codex-fresh': {'display_name': 'codex fresh', 'levels': ['high'], 'default': 'high'},
+            }
+            write_private_text(self.ctx.state_dir / 'launch-models' / 'codex.json',
+                               json.dumps({'updated_at': time.time(), 'models': rows}))
+            form_after, _, _ = self.open(click='cache-miss-after-write')
+            self.assertEqual(loader.call_count, 2)
+            self.assertIn('codex:codex-fresh', form_after['models'])
+
     def handed_over_keeping(self):
         """``handed_over`` without removing a saved summary first."""
         calls = []

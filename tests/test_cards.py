@@ -1553,6 +1553,57 @@ class CardLaneTests(unittest.TestCase):
         self.assertEqual(health.snapshot()["handler_ms"]["p50"], 200)
         self.assertEqual(health.snapshot()["events"], 1)
 
+    def test_slow_followups_filling_followup_pool_do_not_starve_click_acks(self):
+        # Saturate every worker in the follow-up pool, then verify fresh click acks still complete immediately.
+        release = threading.Event()
+        self.addCleanup(release.set)
+        follow_count = card_lanes.FOLLOWUP_WORKERS
+        entered_lock = threading.Lock()
+        entered = []
+        followup_threads = set()
+        ack_threads = set()
+        acked = []
+
+        def slow_followup(tag):
+            with entered_lock:
+                entered.append(tag)
+                followup_threads.add(threading.current_thread().name)
+            release.wait(5)
+
+        def handle(event, ctx):
+            label = json.loads(event["action_value"])["label"]
+            ack_threads.add(threading.current_thread().name)
+            if label.startswith("slow-"):
+                card_lanes.after_ack(lambda tag=label: slow_followup(tag))
+            else:
+                acked.append(label)
+
+        lanes = self.lanes(handle)
+        for i in range(follow_count):
+            lanes.submit(click(f"slow-{i}", label=f"slow-{i}"), self.ctx)
+        self.wait(lambda: len(entered) == follow_count)
+
+        # Follow-up pool is 100% busy; fresh clicks on other topics must still ack immediately in the ack pool.
+        for i in range(4):
+            lanes.submit(click(f"fast-{i}", label=f"fast-{i}"), self.ctx)
+        self.wait(lambda: len(acked) == 4)
+        self.assertEqual(set(acked), {f"fast-{i}" for i in range(4)})
+        self.assertTrue(all(name.startswith("card-lane-") for name in ack_threads))
+        self.assertTrue(all(name.startswith("card-followup-") for name in followup_threads))
+        self.assertFalse(ack_threads & followup_threads)
+        release.set()
+        self.wait(lambda: lanes.unsettled == 0 and not lanes.lanes)
+
+    def test_clicked_message_is_preserved_in_deferred_follow_up(self):
+        seen = []
+
+        def handle(event, ctx):
+            card_lanes.after_ack(lambda: seen.append(card_lanes.clicked_message()), beside=True)
+
+        lanes = self.lanes(handle)
+        lanes.submit(click("t-msg", message="om_top_copy"), self.ctx)
+        self.wait(lambda: seen == ["om_top_copy"] and lanes.unsettled == 0)
+
 
 class CardActionQueueTests(unittest.TestCase):
     def gateway(self):
