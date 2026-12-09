@@ -33,6 +33,7 @@ A field is left out when nothing is known; the page draws what it gets. Nothing 
 one turn, and never raises."""
 from __future__ import annotations
 
+import functools
 import html
 import json
 import re
@@ -43,12 +44,13 @@ from covey.app.turns import auto_retry, policy_retry
 from covey.cards import facts
 from covey.core import criteria, failure
 from covey.core.butler import BUTLER, BUTLER_OFF, LEAD, LEAD_OFF, traits_of
-from covey.core.checkpoint import artifact_key, artifact_paths, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
+from covey.core.checkpoint import artifact_key, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
 from covey.core import projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
+from covey.core.statuses import NOT_ENDED
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose
 from covey.core.trace_store import load_trace
 from covey.core.turn_words import BRIDGE_DEFAULTS, bridge_title
@@ -285,33 +287,54 @@ def plain_words(text) -> str:
     return " ".join(html.unescape(re.sub(r"\\([`*_\[\]\\])", r"\1", str(text or ""))).split())
 
 
-def step_row(key, step) -> dict:
-    """One ordinary step (data contract v18): ``label`` is its title and what it is about, in plain text; ``detail``, only when there
-    is more to it, is the command after the model's stated purpose or the whole of a label that was cut, so
-    the page neither cuts a long label to its first words nor shows "&amp;" in the command."""
-    title = "调用工具" if step.get("title") == "tool" else str(step.get("title") or "")
-    words = plain_words(step.get("detail"))
+@functools.lru_cache(maxsize=4096)
+def _build_step_row(key_s: str, raw_title, raw_detail, raw_status, raw_started, raw_ended) -> tuple[tuple[str, object], ...]:
+    title = "调用工具" if raw_title == "tool" else str(raw_title or "")
+    words = plain_words(raw_detail)
     purpose, cut, command = words.partition(" · ")
     name, more = (purpose, command) if cut and purpose else (words, "")
     if not (cut and purpose) and words and (title in COMMAND_TITLES or title == CHECKPOINT_TITLE):
-        # A command its model said nothing of in a field (Codex, an Antigravity call without its summary): a comment it began
-        # with, else what it runs past its wrappers and setup lines (core/text.py), never "set -euo pipefail for v in
-        # http_proxy…" (2026-11-24 T738); a checkpoint write by its title alone. The whole command is the detail.
-        text = html.unescape(re.sub(r"\\([`*_\[\]\\])", r"\1", str(step.get("detail") or "")))
+        # A command its model said nothing of in a field: a comment it began with, else what it runs past its wrappers and
+        # setup lines (core/text.py); a checkpoint write by its title alone. The whole command is the detail.
+        text = html.unescape(re.sub(r"\\([`*_\[\]\\])", r"\1", str(raw_detail or "")))
         said = command_purpose(text)
         name = said or ("" if title == CHECKPOINT_TITLE else " ".join(command_core(text).split()))
         more = words if name != words else ""
     label = f"{title}：{name}" if name else title
     if not more and len(label) > LABEL_CHARS:
         more = words
-    status = STEP_STATES.get(step.get("status"), "done")
-    row = {"id": str(key), "kind": step_kind(step.get("title")), "label": label[:LABEL_CHARS],
-           "started_at": step.get("started") if isinstance(step.get("started"), (int, float)) else 0,
-           "ended_at": None if status == "running" else step.get("ended") if isinstance(step.get("ended"), (int, float)) else None,
-           "status": status}
+    status = STEP_STATES.get(raw_status, "done")
+    items: list[tuple[str, object]] = [
+        ("id", key_s),
+        ("kind", step_kind(raw_title)),
+        ("label", label[:LABEL_CHARS]),
+        ("started_at", raw_started if isinstance(raw_started, (int, float)) else 0),
+        ("ended_at", None if status == "running" else raw_ended if isinstance(raw_ended, (int, float)) else None),
+        ("status", status),
+    ]
     if more:
-        row["detail"] = more[:DETAIL_CHARS]
-    return row
+        items.append(("detail", more[:DETAIL_CHARS]))
+    return tuple(items)
+
+
+def step_row(key, step) -> dict:
+    """One ordinary step (data contract v18): ``label`` is its title and what it is about, in plain text; ``detail``, only when there
+    is more to it, is the command after the model's stated purpose or the whole of a label that was cut, so
+    the page neither cuts a long label to its first words nor shows "&amp;" in the command."""
+    key_s = str(key)
+    raw_title = step.get("title")
+    raw_detail = step.get("detail")
+    raw_status = step.get("status")
+    raw_started = step.get("started")
+    raw_ended = step.get("ended")
+    # Running turns re-shape up to STEPS_KEPT steps every second while only the tail step changes; memoize pure scalar rows.
+    if (type(raw_title) in (str, type(None))
+            and type(raw_detail) in (str, type(None))
+            and type(raw_status) in (str, type(None))
+            and type(raw_started) in (int, float, type(None))
+            and type(raw_ended) in (int, float, type(None))):
+        return dict(_build_step_row(key_s, raw_title, raw_detail, raw_status, raw_started, raw_ended))
+    return dict(_build_step_row.__wrapped__(key_s, raw_title, raw_detail, raw_status, raw_started, raw_ended))
 
 
 def agent_words(agent) -> str:
@@ -369,7 +392,7 @@ def figures(record, snapshot, running, now) -> dict:
     return out
 
 
-def ran_with(record, menu=None, topic=None) -> dict:
+def ran_with(record, menu=None, topic=None, tiers_cache=None) -> dict:
     """What the turn the job ``record`` made ran with, in the words the launch card names them (data contract v27 ``ran_with``, the
     answer's foot on the page): {harness, provider, model, effort, workspace}. ``menu`` is the launch card's model menu
     (app/launch_models.py available_models; {} or None: the model's own name, core/model_names.py, and no provider); ``topic`` (topic.json) names the Harness and workspace of an older record that
@@ -384,14 +407,23 @@ def ran_with(record, menu=None, topic=None) -> dict:
     menu = menu if isinstance(menu, dict) else {}
     model = str(record.get("model") or "")
     entry = menu.get(f"{harness}:{model}") or {}
-    harnesses, providers, _ = tiers(menu, harness) if menu else ({}, {}, {})
+    if menu:
+        if tiers_cache is not None and harness in tiers_cache:
+            harnesses, providers, _ = tiers_cache[harness]
+        else:
+            resolved = tiers(menu, harness)
+            if tiers_cache is not None:
+                tiers_cache[harness] = resolved
+            harnesses, providers, _ = resolved
+    else:
+        harnesses, providers = {}, {}
     out = {"harness": str(harnesses.get(harness) or harness), "provider": str(providers.get(entry.get("provider", ""), "")) if entry else "",
            "model": str(entry.get("display_name") or entry.get("label") or "") or model_name(model) or model,
            "effort": str(record.get("effort") or ""), "workspace": str(record.get("workspace_name") or topic.get("workspace_name") or "")}
     return {key: value for key, value in out.items() if value}
 
 
-def artifacts_of(state, record, now=None) -> list:
+def artifacts_of(state, record, now=None, checkpoint=None) -> list:
     """The 产物 of the turn the job ``record`` made (data contract v32 ``artifacts``), the files its answer card lists
     (app/artifact_policy.py ``drive_paths``: configuration and credential paths left off) with what their cloud-space upload says
     (core/checkpoint.py ``upload_ledger``): {name} each, plus ``link`` and ``size`` once up, ``error`` when it could not go up,
@@ -399,8 +431,17 @@ def artifacts_of(state, record, now=None) -> list:
     only: no local path goes to the page. [] without artifacts or when they cannot be read."""
     from covey.app.artifact_policy import drive_paths
     try:
-        if not artifact_paths(record):
+        has_record_artifacts = (
+            (bool(record.get("result_file_path")) and not record.get("result_file_kept"))
+            or bool(record.get("diff_artifact_path"))
+            or bool(record.get("raw_reply_artifact_path"))
+        )
+        if not record.get("checkpoint_path") and not has_record_artifacts:
             return []
+        if isinstance(checkpoint, dict) and not has_record_artifacts:
+            raw_list = checkpoint.get("artifacts", [])
+            if not (isinstance(raw_list, list) and any(isinstance(p, str) for p in raw_list)):
+                return []
         paths = drive_paths(record)
         ledger = upload_ledger(state, record["key"]) if paths else {}
     except (OSError, ValueError, KeyError, TypeError):
@@ -567,7 +608,7 @@ def memory_of(state, record, checkpoint=None) -> dict | None:
             "codes": [key for key in ids if memstore.is_code(key)][:MEMORY_KEPT]}
 
 
-def extras(state, record, running, now=None, snapshot=None) -> dict:
+def extras(state, record, running, now=None, snapshot=None, include_steps=True, checkpoint=None) -> dict:
     """The optional fields of the turn the job ``record`` made (its trace read from disk, unless the caller has ``snapshot``)."""
     now = time.time() if now is None else now
     try:
@@ -576,15 +617,24 @@ def extras(state, record, running, now=None, snapshot=None) -> dict:
         snapshot = {}
     out = {}
     try:
-        (steps, total_steps), plan = steps_with_total(snapshot), plan_of(record)
-        if steps:
-            out["steps"] = steps
-            if total_steps > len(steps):
-                out["total_steps"] = total_steps
-        pnotes = progress_notes_of(snapshot)
-        if pnotes:
-            out["progress_notes"] = pnotes
-        if plan and not running and record.get("status") not in WAITS:
+        if include_steps:
+            steps, total_steps = steps_with_total(snapshot)
+            if steps:
+                out["steps"] = steps
+                if total_steps > len(steps):
+                    out["total_steps"] = total_steps
+            pnotes = progress_notes_of(snapshot)
+            if pnotes:
+                out["progress_notes"] = pnotes
+        ended = not running and record.get("status") not in WAITS
+        # For an ended turn whose status is terminal, current_checkpoint and _checkpoint read the same file: read it once.
+        if ended and record.get("status") not in NOT_ENDED:
+            cp = checkpoint if isinstance(checkpoint, dict) else _checkpoint(record)
+            plan = checkpoint_steps(cp) if cp else []
+        else:
+            plan = plan_of(record)
+            cp = (checkpoint if isinstance(checkpoint, dict) else _checkpoint(record)) if ended else {}
+        if plan and ended:
             # The turn has ended: a step its checkpoint left ``doing`` was not done, and nothing does it now.
             plan = [{**step, "state": "todo"} if step.get("state") == "doing" else step for step in plan]
         if plan:
@@ -593,8 +643,6 @@ def extras(state, record, running, now=None, snapshot=None) -> dict:
         notes = notes_of(record)
         if notes:
             out["notes"] = notes
-        ended = not running and record.get("status") not in WAITS
-        cp = _checkpoint(record) if ended else {}
         memory = memory_of(state, record, cp)
         if memory:
             out["memory"] = memory

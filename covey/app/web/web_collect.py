@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import bisect
 import copy
+import dataclasses
 import hashlib
 import html
 import itertools
@@ -28,7 +29,7 @@ from covey.app.project.project_facts import checkpoint_next, progress_line, rebo
 from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, turn_words, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
-from covey.core import memory as core_memory
+from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
 from covey.core.attachments import split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
@@ -136,6 +137,11 @@ FIGURES_KEPT = 8192  # Ended turns whose figures are remembered (a few numbers e
 # history and trace files again in the next steps (2026-11-23 T673: 512 ended turns' extras were cleared every 26 topics).
 HISTORY_KEPT = 512  # Topics whose history lines are kept (Collector.rows).
 EXTRA_KEPT = 1024  # Ended turns whose process and plan are kept (Collector.ended_extras): up to 80 steps each, so not every one a pass reads.
+LEAD_PREFIX_KEPT = 64  # Lead topics whose settled history prefix is kept for incremental pairing (Shared.lead_prefix).
+SETTLED_TURNS_KEPT = 128  # Hot/running topics whose dressed settled turn items are kept (Shared.settled_turns).
+LEAD_STARTS_KEPT = 64  # Lead projects whose member-to-turn mapping is kept (Shared.lead_starts_cache).
+RECORD_REVS_KEPT = 16384  # Store-cached job/question/collab records whose web_sync.rev is kept by object identity.
+RECORD_STATS_KEPT = 256  # Topics whose settled-prefix record aggregates (turn_seconds, updated, round) are kept.
 FILES_GOING, FILES_SETTLED = 15.0, 300.0  # Seconds a turn's 产物 are kept before they are read again: while one goes up, and after.
 RECEIPTS_KEPT = 200  # The newest receipts of a project's inbox that are looked at.
 # A lead's wake-up turn that told the owner nothing (data contract v68): one folded event line on the page, never left out. The line
@@ -340,7 +346,14 @@ class Shared:
         # project id -> (its record as project_records keeps it, that record's web_sync.rev): a record is read again only when its file
         # changed, so the same object has the same hash; each quick look hashed every project's whole record (12-09: 2 % of the CPU).
         self.project_revs = {}
+        self.record_revs = {}  # (kind, id) -> (readonly record object, web_sync.rev): skips re-hashing unchanged records in inputs().
+        self.record_stats_cache = {}  # topic id -> settled-prefix record aggregates (turn_seconds, max_updated, ran_count, first_started).
         self.project_stamps_at = {}  # project id -> monotonic clock when project_stamp() was last stat'ed for a closed project.
+        self.lead_starts_cache = {}  # project id -> (basis, wakes dict) (Collector._lead_starts).
+        self.member_ends_cache = {}  # project id -> (inbox folder stamp, entries tuple, settled) (Collector.member_ends).
+        self.lead_prefix = {}  # lead topic id -> _LeadPrefix settled history prefix for incremental pairing.
+        self.settled_turns = {}  # topic id -> _SettledTurns assembled settled turn items for running topics.
+        self.images_gen = 0  # Monotonic counter bumped whenever WebSync.push_images uploads new turn images.
         self.job_seqs = {}  # topic id -> {job id: seq of its answer turn}, of a topic in a collaboration (the evidence's seq).
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
         self.unpaired = {}  # topic id -> its answer turns with no task record, as last logged (count_unpaired).
@@ -525,6 +538,280 @@ class Shared:
             self.stuck[topic] = alive if len(alive) > 1 else alive[0]
         return alive
 
+
+
+@dataclasses.dataclass(slots=True)
+class _TurnCtx:
+    """Bundled per-topic inputs shared across settled-turn caching and tail-turn building."""
+    state: Path
+    chat: str
+    topic: str
+    records: list
+    latest: dict | None
+    project: dict | None
+    now: float
+    questions: list
+    form: dict
+    butler: bool
+    topic_data: dict
+    topic_stamp: object
+    is_group: bool
+    is_answer_only: bool
+    active: dict | None
+    hidden: frozenset
+    tracks: tuple
+    live_record: dict | None = None
+    live_checkpoint: dict | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class _LeadPrefix:
+    """Settled prefix of a lead topic's history lines and paired entries for incremental reuse."""
+    project_id: str
+    project_style: object
+    page_figures: bool
+    page_ui: bool
+    rows_prefix: tuple
+    records_prefix: tuple
+    questions_prefix: tuple
+    entries: tuple
+    floor: float
+    shown: frozenset
+    by_message_keys: frozenset
+    prefix_user_mids: frozenset
+    prefix_asst_jids: frozenset
+    prefix_record_mids: frozenset
+    prefix_record_jids: frozenset
+    prefix_job_ids: frozenset
+    prefix_job_keys: tuple
+    prefix_asst_keys: frozenset
+    prefix_wake_keys: tuple
+    prefix_wake_values: tuple
+    prefix_answered_sig: tuple
+    prefix_report_notes: tuple
+    prefix_retold_keys: tuple
+    prefix_retold_reported: tuple
+    inbox_stamp: object
+    prefix_collab_mids: tuple
+    prefix_collab_values: tuple
+    has_unpaired_asst: bool
+    max_unpaired_asst_at: float
+    max_unused_prefix_updated: float
+    has_untaken_prefix_questions: bool
+    max_prefix_user_key: tuple | None
+    has_media_or_figures: bool
+    images_sig: tuple
+    images_expire_at: float
+    has_handed: bool
+    origins_sig: tuple
+
+
+@dataclasses.dataclass(frozen=True)
+class _SettledTurns:
+    """Dressed, room-stamped and rev-hashed turn items for a topic's settled history entries."""
+    basis: tuple
+    settled_records: tuple
+    tail_records_sig: tuple
+    tail_records_exact: tuple | None
+    questions: tuple
+    wakes: dict | None
+    menu_ref: object
+    turn_items: tuple
+    total: int
+    last_seq: int
+    context: dict | None
+    job_seqs: tuple
+    entry_job_ids: frozenset
+    asst_row_jids: frozenset
+    last_row_role_jid: tuple
+    tail_check_rows: tuple
+    entries_anchors: tuple
+    artifact_cache_keys: tuple
+    files_due: float
+    due_at: float
+    built_at: float
+
+
+def _memory_words_sig(state) -> tuple:
+    """Cheap invalidation token for ``memory_words.for_chat`` across a single sync look."""
+    return (
+        core_memory.enabled(),
+        memory_words.owner_chat(state),
+        memory_words.memory_url(),
+        file_stamp(memstore.rev_path(state)),
+        file_stamp(memstore.codes_path(state)),
+    )
+
+
+def _seq_matches(prefix: tuple, seq) -> bool:
+    """Whether ``seq`` starts with ``prefix`` (fast identity check for cached readonly dicts)."""
+    if len(seq) < len(prefix):
+        return False
+    for old, cur in zip(prefix, seq):
+        if old is not cur and old != cur:
+            return False
+    return True
+
+
+def _running_entry_sig(record) -> tuple:
+    """Fields of a non-ended job record that can affect history pairing, owner rows, or synthetic owner rows."""
+    timings = timings_of(record)
+    return (
+        record.get("key"),
+        record.get("job_id"),
+        record.get("message_id"),
+        record.get("status") in RUNNING,
+        record.get("status") == "queued",
+        record.get("never_started"),
+        record.get("retry_of"),
+        record.get("sender_id"),
+        record.get("source_op"),
+        record.get("turn_project_key"),
+        record.get("prompt_text"),
+        record.get("user_text"),
+        record.get("turn_source"),
+        record.get("handoff_ref"),
+        record.get("handoff"),
+        record.get("handed_refs"),
+        timings.get("dispatched"),
+        timings.get("backend_requested"),
+        timings.get("backend_started"),
+    )
+
+
+def _lead_report_notes_sig(project, job_keys=None) -> tuple:
+    """Normalized signature of ``report=True`` notes on ``project`` (optionally filtered to ``job_keys``)."""
+    out = []
+    for row in project.get("notes") or ():
+        if not isinstance(row, dict) or row.get("report") is not True:
+            continue
+        text = str(row.get("text") or "").strip()
+        if not text:
+            continue
+        job = row.get("job")
+        if job_keys is not None and job not in job_keys:
+            continue
+        out.append((job, row.get("kind"), text, row.get("feishu_deduped")))
+    return tuple(out)
+
+
+def _row_has_media_or_figure(row, job) -> bool:
+    """Whether a history row can read turn images or figure pictures (so image uploads/expiry affect it)."""
+    content = str(row.get("content") or "")
+    if row.get("role") == "user":
+        if "/" + web_images.MEDIA + "/" in content or "附件：" in content:
+            return True
+        if job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id")):
+            prompt = str(job.get("prompt_text") or "")
+            if "图片: /" in prompt:
+                return True
+        return False
+    return "```figure" in content
+
+
+def _find_lead_prefix_cut(rows, paired, ordered, records, questions) -> tuple[int, int, int]:
+    """Largest safe settled boundary ``(row_cut, record_cut, question_cut)`` where ``rows[:row_cut]`` pairs only to
+    ended ``records[:record_cut]``, does not reorder across the cut, and is not edited by any row in ``rows[row_cut:]``."""
+    rec_cut = 0
+    for rec in records:
+        if rec.get("status") not in ENDED:
+            break
+        rec_cut += 1
+    q_cut = 0
+    for q in questions:
+        if q.get("status", "pending") in OPEN_QUESTIONS:
+            break
+        q_cut += 1
+    if rec_cut == 0 or len(rows) < 2:
+        return 0, 0, 0
+    prefix_rec_ids = {id(rec) for rec in records[:rec_cut]}
+    tail_rec_ids = {id(rec) for rec in records[rec_cut:]}
+    n = len(rows)
+    # Track cumulative row ids on both paired and ordered: ordered[:p] is a permutation of paired[:p] iff XOR/count matches.
+    in_paired: set[int] = set()
+    in_ordered: set[int] = set()
+    diff_count = 0
+    perm_ok = [False] * (n + 1)
+    prefix_jobs_ok = [True] * (n + 1)
+    user_started_ok = [True] * (n + 1)
+    for idx in range(n):
+        rp_id = id(paired[idx][0])
+        ro_id = id(ordered[idx][0])
+        if rp_id in in_ordered:
+            in_ordered.remove(rp_id)
+            diff_count -= 1
+        else:
+            in_paired.add(rp_id)
+            diff_count += 1
+        if ro_id in in_paired:
+            in_paired.remove(ro_id)
+            diff_count -= 1
+        else:
+            in_ordered.add(ro_id)
+            diff_count += 1
+        perm_ok[idx + 1] = (diff_count == 0)
+        row_p, job_p, _ = paired[idx]
+        job_ok = job_p is None or id(job_p) in prefix_rec_ids
+        prefix_jobs_ok[idx + 1] = prefix_jobs_ok[idx] and job_ok
+        u_ok = True
+        if row_p.get("role") == "user" and web_pairing._job_id_of(job_p) > 0:
+            u_ok = web_pairing._exec_start(job_p) is not None
+        user_started_ok[idx + 1] = user_started_ok[idx] and u_ok
+    # Suffix check: no row in paired[p:] may reference a record in records[:rec_cut].
+    tail_jobs_ok = [True] * (n + 1)
+    for idx in range(n - 1, -1, -1):
+        job_p = paired[idx][1]
+        ok = job_p is None or id(job_p) in tail_rec_ids
+        tail_jobs_ok[idx] = tail_jobs_ok[idx + 1] and ok
+    # Collect edit targets from the right so no tail edit mutates a cached prefix entry.
+    # Conservative: stop before any row whose message_id is targeted by a later edit row.
+    edit_targets_after: list[set[str]] = [set() for _ in range(n + 1)]
+    seen_targets: set[str] = set()
+    for idx in range(n - 1, -1, -1):
+        edit_targets_after[idx] = set(seen_targets)
+        row = rows[idx]
+        if row.get("role") == "user":
+            mid = str(row.get("message_id") or "")
+            if mid.startswith(EDIT_PREFIX):
+                seen_targets.add(mid[len(EDIT_PREFIX):].rsplit("-", 1)[0])
+    # Prefix registered mids for quick edit-crossing check.
+    for cut in range(n, 1, -1):
+        if rows[cut - 1].get("role") == "user":
+            continue
+        if not (perm_ok[cut] and prefix_jobs_ok[cut] and user_started_ok[cut] and tail_jobs_ok[cut]):
+            continue
+        targets = edit_targets_after[cut - 1]
+        if targets:
+            crossed = False
+            for idx in range(cut):
+                row = rows[idx]
+                if row.get("role") != "user":
+                    continue
+                mid = str(row.get("message_id") or "")
+                omid = str(row.get("origin_message_id") or "")
+                if (mid and mid in targets) or (omid and omid in targets):
+                    crossed = True
+                    break
+            if crossed:
+                continue
+        return cut, rec_cut, q_cut
+    return 0, 0, 0
+
+
+def _dedup_running_turns(turns: list) -> list:
+    """Keep at most one non-event ``status == 'running'`` turn per track, preferring the highest ``(seq, index)``."""
+    best_running: dict[int, int] = {}
+    for idx, turn in enumerate(turns):
+        if turn.get("role") != "event" and turn.get("status") == "running":
+            track = int(turn.get("track") or 0)
+            prev = best_running.get(track)
+            if prev is None or (int(turn.get("seq") or 0), idx) >= (int(turns[prev].get("seq") or 0), prev):
+                best_running[track] = idx
+    if not best_running:
+        return turns
+    keep = set(best_running.values())
+    return [turn for idx, turn in enumerate(turns)
+            if turn.get("role") == "event" or turn.get("status") != "running" or idx in keep]
 
 
 _HANDOFF_REF_KINDS = frozenset({"dispatch", "project_send", "ask_butler", "ask_lead"})
@@ -775,6 +1062,10 @@ class Collector:
         self._looked_projects = ([], [])  # (records, family) loaded by look_begins before look_inputs.
         self.bg_files, self.bg_stat_bucket = {}, -1
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
+        self._later_ready = False  # True once look_inputs() populated self.later/self.drafts/self.bg_files for this look.
+        self._worktree_prefix = None  # Cached web_switch._worktree_prefix() for the current look.
+        self._mem_words_sig = None  # Cached memory_words invalidation stamp for the current look.
+        self._owner_send_on = None  # Cached owner_send.enabled() for the current look.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
         self.fetched = {}
         # The topics a full pass left off the page (older than TOPIC_DAYS, not pinned nor fetched): topic id -> its last job's time,
@@ -809,8 +1100,12 @@ class Collector:
 
     def touch(self, topic) -> None:
         """The page acted on ``topic`` (or a collaboration of it changed): the next quick look builds it whatever the indexes say."""
+        key = str(topic)
         with self.shared.lock:
-            self.shared.dirty.add(str(topic))
+            self.shared.dirty.add(key)
+            self.shared.lead_prefix.pop(key, None)
+            self.shared.settled_turns.pop(key, None)
+            self.shared.record_stats_cache.pop(key, None)
 
     def mark(self, doing) -> None:
         """Progress: the look is at ``doing`` now (WebSync.loop's stuck check reads ``moved``, its log line ``doing``)."""
@@ -823,6 +1118,8 @@ class Collector:
         self.thread = threading.current_thread()
         self.now = now
         self.mark("room and collaborations")
+        self._worktree_prefix = web_switch._worktree_prefix()
+        self._mem_words_sig = _memory_words_sig(state)
         if self.origins is None or self.origins.chat != str(chat):
             self.origins = web_said.Origins(state, chat)
         self.room.refresh(state)
@@ -959,7 +1256,7 @@ class Collector:
         if group is not None and group in self.scope:
             return group
         if self.scope and self.env.state_dir:
-            found = str(self.kept_json(topic_file(Path(self.env.state_dir), topic))[0].get("chat_id") or "")
+            found = str(self.kept_json(topic_file(Path(self.env.state_dir), topic), readonly=True)[0].get("chat_id") or "")
             if found in self.scope:
                 with self.shared.lock:
                     self.shared.chat_of[topic] = found
@@ -1259,12 +1556,16 @@ class Collector:
             self.fetched = web_sync.fetched(state, time.time())
         from covey.core import project_proposals
 
-        self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits.enabled(), owner_send.enabled(),
+        revisits_on = revisits.enabled()
+        owner_send_on = owner_send.enabled()
+        self._owner_send_on = owner_send_on
+        self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits_on, owner_send_on,
                                       turn_source.enabled(), pins.laid(), self.images is not None, self.menu(), self.shared.page_figures,
                                       self.shared.page_ui])
-        self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits.enabled() else {}
+        self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits_on else {}
         self.bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
-        self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send.enabled() else {}
+        self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send_on else {}
+        self._later_ready = True
         self.butler_answers = self.read_butler_answers(state)
 
     def read_butler_answers(self, state) -> dict:
@@ -1292,7 +1593,7 @@ class Collector:
         keys = [str(record.get(field) or "") for field in ("butler_job", "lifecycle_job", "answered_by")]
         return self.room.targets(state, [key for key in keys if key], follow=True, label=lambda topic: self.label_of(state, topic),
                                  project=lambda pid: self.project_of(state, pid),
-                                 member=lambda topic: project_of(self.kept_json(topic_file(state, topic))[0]))
+                                 member=lambda topic: project_of(self.kept_json(topic_file(state, topic), readonly=True)[0]))
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -1309,6 +1610,31 @@ class Collector:
         self.folders[str(path)] = (stamp, self.now, made, settled(stamp))
         return made
 
+    def _project_rev(self, record) -> str:
+        pid = str(record.get("id") or "")
+        if pid:
+            held = self.shared.project_revs.get(pid)
+            if held is not None and held[0] is record:
+                return held[1]
+        rec_rev = web_sync.rev(record)
+        if pid:
+            with self.shared.lock:
+                self.shared.project_revs[pid] = (record, rec_rev)
+        return rec_rev
+
+    def _record_rev(self, kind: str, key_field: str, record) -> str:
+        ident = record.get(key_field)
+        if ident is None:
+            return web_sync.rev(record)
+        cache_key = (kind, str(ident))
+        with self.shared.lock:
+            held = self.shared.record_revs.get(cache_key)
+        if held is not None and held[0] is record:
+            return held[1]
+        rec_rev = web_sync.rev(record)
+        self.shared.keep(self.shared.record_revs, cache_key, (record, rec_rev), RECORD_REVS_KEPT)
+        return rec_rev
+
     def inputs(self, state, chat, topic, records):
         """What ``topic``'s items are built from (``topic_items``), as cheaply as it can be read: its job and question records as the
         stores hold them (no file read), a stat of each file of its own the build reads (history.jsonl, topic.json, gist.json), and what
@@ -1318,7 +1644,7 @@ class Collector:
         is built every time. Read before anything the build reads, so a change in between is a change at the next look."""
         if any(record.get("status") not in ENDED for record in records):
             return None
-        questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic)]
+        questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True)]
         if any(row.get("status", "pending") in OPEN_QUESTIONS for row in questions):
             return None
         from covey.core import project_proposals, topic_gist
@@ -1328,7 +1654,7 @@ class Collector:
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if project_proposals.enabled():
             files.append(file_stamp(topic_gist.path(state, topic)))
-        involved = sorted((cid, web_sync.rev(record)) for cid, record in self.collab_now.items()
+        involved = sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
                           if topic in parties(record)) if topic in self.collab_topics else []
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
         lead_project = self.leads.get(topic)
@@ -1337,11 +1663,13 @@ class Collector:
             pid = str(lead_project.get("id") or "")
             members = [t for t in lead_project.get("threads") or () if isinstance(t, str)]
             lead_mark = (
-                web_sync.rev(lead_project),
+                self._project_rev(lead_project),
                 file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
                 tuple(self.states.get(t) for t in members),
             )
-        return web_sync.rev([records, questions, files, involved, joined, lead_mark,
+        return web_sync.rev([[self._record_rev("job", "key", record) for record in records],
+                             [self._record_rev("q", "token", row) for row in questions],
+                             files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
                              self.later.get(topic),
@@ -1365,7 +1693,7 @@ class Collector:
             return None  # A turn that waits with its run not ended (a question its task asks while it lives): its 用时 goes on.
         from covey.core import project_proposals, topic_gist
         from covey.core.trace_store import trace_path
-        questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic)]
+        questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True)]
         files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
@@ -1378,7 +1706,7 @@ class Collector:
                 files.append(file_stamp(trace_path(state, str(record["key"]))))
             if record.get("checkpoint_path"):
                 files.append(file_stamp(record["checkpoint_path"]))
-        involved = sorted((cid, web_sync.rev(record)) for cid, record in self.collab_now.items()
+        involved = sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
                           if topic in parties(record)) if topic in self.collab_topics else []
         joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
         lead_project = self.leads.get(topic)
@@ -1387,11 +1715,13 @@ class Collector:
             pid = str(lead_project.get("id") or "")
             members = [t for t in lead_project.get("threads") or () if isinstance(t, str)]
             lead_mark = (
-                web_sync.rev(lead_project),
+                self._project_rev(lead_project),
                 file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
                 tuple(self.states.get(t) for t in members),
             )
-        return web_sync.rev([records, questions, files, involved, joined, lead_mark,
+        return web_sync.rev([[self._record_rev("job", "key", record) for record in records],
+                             [self._record_rev("q", "token", row) for row in questions],
+                             files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
                              self.later.get(topic),
@@ -1585,7 +1915,8 @@ class Collector:
         project = self.leads.get(topic)  # The record of the project this topic leads (COVEY_PROJECTS=1).
         if not records and not ((butler or project) and self.rows(state, topic)):
             return []  # A topic with no task has nothing the page shows (and a name the page made up is not looked up).
-        asking = sorted(directory_store(state / "questions").query(chat_id=chat, topic_id=topic), key=lambda pair: pair[1].get("created_at") or 0)
+        asking = sorted(directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True),
+                        key=lambda pair: pair[1].get("created_at") or 0)
         questions = [row for _, row in asking]
         latest = next((record for record in reversed(records) if not board_read.unrun(record)), None)
         # 等我 as every reader counts it (core/board_read.py waits): a question that asks, else a task waiting for 开始
@@ -1593,10 +1924,14 @@ class Collector:
         form = board_read.launch_form(state, topic, chat) if latest and latest.get("status") == board_read.START else {}
         starts = bool(form)
         live = next((record for record in reversed(records) if record.get("status") in LIVE), None)
+        history_secs, updated, ran_count, first_started = self._record_stats(
+            topic, records, exclude=live.get("job_id") if live is not None else None, need_seconds=live is not None,
+        )
+        live_cp = current_checkpoint(live) if live is not None else None
         progress = None
         if live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
-            progress = {**turn_progress.progress(live, now=now or time.time(), history=turn_progress.turn_seconds(
-                records, exclude=live.get("job_id"))), **checkpoint_fields(live)}
+            progress = {**turn_progress.progress(live, now=now or time.time(), history=history_secs),
+                        **checkpoint_fields(live, checkpoint=live_cp)}
             if live.get("status") == "cancel_requested":
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         raw_unseen = topic in self.unseen and not butler and not project
@@ -1604,25 +1939,26 @@ class Collector:
         word = STATE_BY_TONE.get(tone, look.word("idle"))
         unseen = not butler and not project and tone == "result"
         self.states[topic] = word
-        label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else board_read.topic_label(state, topic)
-        data, stamp = self.kept_json(topic_file(state, topic))
+        label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else self.label_of(state, topic)
+        data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
         found = None if butler else project_of(data)  # projects.topic_project's reading of the same topic.json.
         top_level = butler or project is not None
         paused = not top_level and _question_blocks_queue(records, questions)
-        queued_items, queued_total = queued_jobs_of(
-            records, active_live_job(records, questions, top_level=top_level), butler=butler, paused=paused,
-        )
-        tracks = [(slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)] if butler else []
-        turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler, tracks=tracks)
-        turns = [owner_turn(state, chat, turn) for turn in turns]  # Display only: the history keeps the model's words.
-        self.put_ran_with(turns, records, data)
+        active = active_live_job(records, questions, top_level=top_level)
+        queued_items, queued_total = queued_jobs_of(records, active, butler=butler, paused=paused)
+        tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
         is_group = chat in self.scope and not (butler or project)
-        is_answer_only = not (butler or project) and agent_command.answer_only(state, topic)
-        self._stamp_room_meta(state, chat, topic, data, turns, records, butler=butler, project=project,
-                              is_group=is_group, is_answer_only=is_answer_only, tracks=tracks)
+        is_answer_only = (not (butler or project) and isinstance(topic, str) and bool(topic)
+                          and "/" not in topic and topic != ".." and data.get(agent_command.FIELD) is True)
+        ctx = _TurnCtx(
+            state=state, chat=chat, topic=topic, records=records, latest=latest, project=project, now=now,
+            questions=questions, form=form, butler=butler, topic_data=data, topic_stamp=stamp,
+            is_group=is_group, is_answer_only=is_answer_only, active=active,
+            hidden=frozenset(hidden_queued_mids(records, active, butler=butler, paused=paused)), tracks=tracks,
+            live_record=live, live_checkpoint=live_cp,
+        )
+        turn_items, count, last_seq, context = self._topic_turn_items(ctx)
         number = int(label[1:]) if label[1:].isdigit() else 0
-        updated = max((epoch_seconds(record.get("updated_at")) or 0 for record in records), default=0)
-        ran = [record for record in records if not board_read.unrun(record)]
         # Waiting for 开始, it runs with what its launch card has chosen, not the binding it was given to wait with.
         # Else its binding's Harness, workspace and model (bound_model).
         bound = bound_model(data, latest)
@@ -1633,7 +1969,7 @@ class Collector:
             "number": number, "title": title, "project_key": (project["id"] if project else found.id if found else ""), "state": word,
             "workspace": choice["workspace"], "harness": choice["harness"],
             "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": unseen,
-            "kind": kind, "round": len(ran)}
+            "kind": kind, "round": ran_count}
         body.update(self.harness_of(choice["harness"], choice["model"], data))  # v62: harness_title and actions.
         from covey.app.launch_models import provider_name
         named = provider_name(self.menu(), choice["harness"], choice["model"])
@@ -1641,10 +1977,9 @@ class Collector:
             # A provider not the Harness's own, named as the selects name it (Antigravity · Flux · Gemini 4 Neon): ``model_name``
             # leaves the route out, so without it a topic on a gateway reads as if on the Harness's own login.
             body["provider_name"] = named
-        if ran:
-            body["started_at"] = board_read.started_at(ran[0])
+        if ran_count:
+            body["started_at"] = first_started
         body.update(web_turns.topic_fields(data))  # v43: the repositories it uses and whether it started in the home.
-        context = next((turn["context"] for turn in reversed(turns) if turn.get("context")), None)
         if context:
             body["context"] = context
         if progress is not None:
@@ -1681,32 +2016,33 @@ class Collector:
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
         # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace).
         if not (butler or starts):
-            config = web_switch.topic_config(data, self.menu())
+            config = web_switch.topic_config(data, self.menu(), prefix=self._worktree_prefix)
             if config:
                 body["config"] = config
         gist = self.kept_gist(state, topic) if not (butler or project) else None
         if gist:
             body["gist"] = gist
         if not (butler or project):  # Data contract v34: what comes back to it at a time it set, and what waits for the owner to send.
-            body.update(self.later_of(state, topic, stamp))
-            bg_rows = bg_commands_of(state, topic, now=now)
-            if bg_rows:
-                body["bg_commands"] = bg_rows
+            if not self._later_ready or topic in self.later or topic in self.drafts:
+                body.update(self.later_of(state, topic, stamp))
+            if not self._later_ready or topic in self.bg_files:
+                bg_rows = bg_commands_of(state, topic, now=now)
+                if bg_rows:
+                    body["bg_commands"] = bg_rows
         # The page drops this topic's turns past it (data contract v12): a turn pushed as running at count + 1 whose answer came in
         # at a lower seq (the answer's row and a stale "running" row of the same task) was never replaced,
         # so the 专项报告 counted that task's tokens twice and drew it as still running.
-        body["last_seq"] = max((turn["seq"] for turn in turns), default=0)
+        body["last_seq"] = last_seq
         # When a member topic came into its project (data contract v13, core/projects.py add_member): the 专项报告 counts its turns
         # from then, as the 专项卡's token does.
         joined = projects.joined_at(self.projects.get(found.id) or {}, topic) if found is not None and project is None else None
         if joined:
             body["joined_at"] = joined
         out = [web_sync.item("topic", topic, body)]
-        out += [web_sync.item("turn", f"{topic}:t{turn['track']}-{turn['track_seq']}" if turn.get("track") else f"{topic}:{turn['seq']}", turn)
-                for turn in turns]
-        if not butler:
+        out.extend(turn_items)
+        if not butler and self.collab_helpers.get(topic):
             topic_live = body["tone"] in ("running", "stuck", "queued", "waiting")
-            helpers = self.helper_rows(topic, turns, body["last_seq"], topic_live=topic_live)
+            helpers = self.helper_rows(topic, [it["data"] for it in turn_items], body["last_seq"], topic_live=topic_live)
             if helpers:
                 self._stamp_room_meta(state, chat, topic, data, [turn for _, turn in helpers], records, butler=False,
                                       project=project, is_group=is_group, is_answer_only=is_answer_only)
@@ -1756,6 +2092,7 @@ class Collector:
     def _stamp_room_meta(
         self, state, chat: str, topic: str, topic_data: dict, turns: list, records: list, *,
         butler: bool, project: dict | None, is_group: bool, is_answer_only: bool, tracks=(),
+        intervals=None,
     ) -> None:
         """Stamp v83 room-routing metadata (``home_room``, ``turn_project_key``, ``feed_scopes``, ``room_at``,
         ``handoff_ref``) onto every collected turn, decoupling web room visibility from Feishu ``relays/``."""
@@ -1768,13 +2105,17 @@ class Collector:
             if found_lead is not None and found_lead.role == projects.LEAD:
                 lead_pid = str(found_lead.id)
         home_room = "butler" if pure_butler else f"lead:{lead_pid}" if lead_pid else f"topic:{topic}"
-        all_records = list(records)
-        for _, track_id in tracks or ():
-            all_records.extend(topic_job_records(state, track_id, readonly=True))
-        by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
-        by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
-        intervals = []
-        if not pure_butler and not lead_pid:
+        by_job_id = None
+        by_mid = None
+        if tracks or len(turns) > 4:
+            all_records = list(records)
+            for _, track_id in tracks or ():
+                all_records.extend(topic_job_records(state, track_id, readonly=True))
+            by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
+            by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
+        if pure_butler or lead_pid:
+            intervals = ()
+        elif intervals is None:
             all_projects = list(self.projects.values()) if self.projects else (
                 projects.records(state, chat, readonly=True) if projects.enabled() else []
             )
@@ -1783,10 +2124,22 @@ class Collector:
             job = None
             jid = str(turn.get("job_id") or "")
             mid = str(turn.get("message_id") or "")
-            if jid and jid in by_job_id:
-                job = by_job_id[jid]
-            elif mid and mid in by_mid:
-                job = by_mid[mid]
+            if by_job_id is not None:
+                if jid and jid in by_job_id:
+                    job = by_job_id[jid]
+                elif mid and mid in by_mid:
+                    job = by_mid[mid]
+            else:
+                if jid:
+                    for rec in reversed(records):
+                        if str(rec.get("job_id") or "") == jid:
+                            job = rec
+                            break
+                if job is None and mid:
+                    for rec in reversed(records):
+                        if str(rec.get("message_id") or "") == mid:
+                            job = rec
+                            break
             room_at = compute_room_at(turn)
             if pure_butler:
                 tpk = ""
@@ -1810,12 +2163,13 @@ class Collector:
         """Each answer's ``ran_with`` (data contract v27, web_turns.ran_with) from its task's record: the page writes it under the answer."""
         by_job = {str(record.get("job_id") or ""): record for record in records if record.get("job_id")}
         menu = None
+        tiers_cache: dict = {}
         for turn in turns:
             job = by_job.get(str(turn.get("job_id") or "")) if turn.get("role") == "agent" else None
             if job is None:
                 continue
             menu = self.menu() if menu is None else menu
-            ran = web_turns.ran_with(job, menu, data)
+            ran = web_turns.ran_with(job, menu, data, tiers_cache=tiers_cache)
             if ran:
                 turn["ran_with"] = ran
 
@@ -1846,7 +2200,7 @@ class Collector:
 
         if not project_proposals.enabled() or not topic or "/" in str(topic):
             return None
-        return gist_view(self.kept_json(topic_gist.path(state, topic))[0])
+        return gist_view(self.kept_json(topic_gist.path(state, topic), readonly=True)[0])
 
     def first_came(self, state, member):
         """web_pairing.first_came of ``member``, kept once it has run (it never changes then) for FIRST_SECONDS; a member that has not
@@ -1874,12 +2228,12 @@ class Collector:
             self.shared.keep(self.shared.labels, topic, (stamp, found), META_KEPT)
         return found
 
-    def inbox_of(self, state, pid) -> list:
+    def inbox_of(self, state, pid, readonly=False) -> list:
         """app/project/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), told apart by one listing of the
         inbox (core/file_cache.py stamps: each receipt's inode as its folder lists it, no stat of its own) and a receipt read again
         only when its inode moved: every writer renames a whole new one in (a lead's turn taking it, the Bridge settling it). A long
         project gathers a thousand receipts, and a stat of each on the network disk held its build (and an operation's ack, which
-        builds it before, WebSync.patch_projects) for seconds. A copy of each the caller may change."""
+        builds it before, WebSync.patch_projects) for seconds. A copy of each the caller may change unless ``readonly``."""
         folder = project_lead.inbox_dir(state, pid)
         out = []
         for name, stamp in file_cache.stamps(folder).items():
@@ -1892,7 +2246,7 @@ class Collector:
                 if item.get("id"):
                     self.shared.keep(self.shared.receipt_files, str(path), (stamp, item), RECEIPT_FILES_KEPT)
             if item.get("id"):
-                out.append(copy.deepcopy(item))
+                out.append(item if readonly else copy.deepcopy(item))
         out.sort(key=project_lead.receipt_order)
         return out
 
@@ -1901,19 +2255,19 @@ class Collector:
         found = self.projects.get(str(pid))
         return found if found is not None else projects.read_record(state, pid)
 
-    def kept_json(self, path) -> tuple:
+    def kept_json(self, path, readonly=False) -> tuple:
         """(read_object(path), its stamp), the file read again only when its stamp moved (Shared.meta, META_KEPT kept): a copy
-        the caller may change. ({}, None) without the file, read not at all; one that reads as nothing is not kept."""
+        the caller may change unless ``readonly``. ({}, None) without the file, read not at all; one that reads as nothing is not kept."""
         stamp = file_stamp(path)
         if stamp is None:
             return {}, None
         kept = self.shared.recall(self.shared.meta, str(path))
         if kept is not None and kept[0] == stamp:
-            return copy.deepcopy(kept[1]), stamp
+            return (kept[1], stamp) if readonly else (copy.deepcopy(kept[1]), stamp)
         data = read_object(path)
         if data:
             self.shared.keep(self.shared.meta, str(path), (stamp, data), META_KEPT)
-        return copy.deepcopy(data), stamp
+        return (data, stamp) if readonly else (copy.deepcopy(data), stamp)
 
     def later_of(self, state, topic, stamp) -> dict:
         """``later_and_drafts`` of ``topic``, made again only when what it is made from moved: its 定时回看's file and its drafts as
@@ -1980,6 +2334,465 @@ class Collector:
         self.shared.keep(self.history, topic, (stamp, rows), HISTORY_KEPT)
         return rows
 
+    def _images_sig(self) -> tuple:
+        if self.images is None:
+            return (False, 0, 0, 0)
+        with self.shared.lock:
+            gen = self.shared.images_gen
+        return (True, gen, len(self.images.ids), len(self.images.bad))
+
+    def _record_stats(self, topic, records, *, exclude=None, need_seconds: bool = False) -> tuple[list, float, int, float | None]:
+        """Cached settled-prefix aggregates of ``records``: (turn_seconds, max_updated, ran_count, first_started_at)."""
+        rec_cut = 0
+        for rec in records:
+            if rec.get("status") not in ENDED:
+                break
+            rec_cut += 1
+        settled = tuple(records[:rec_cut])
+        tail = records[rec_cut:]
+        kept = self.shared.recall(self.shared.record_stats_cache, topic) if settled else None
+        if kept is not None and len(kept[0]) == rec_cut and _seq_matches(kept[0], settled):
+            _, settled_secs, settled_done_jids, settled_max_upd, settled_ran, settled_first = kept
+            if need_seconds and settled_secs is None:
+                settled_secs = tuple(turn_progress.turn_seconds(settled))
+                settled_done_jids = frozenset(str(r.get("job_id")) for r in settled if r.get("status") == "done")
+                self.shared.keep(
+                    self.shared.record_stats_cache,
+                    topic,
+                    (settled, settled_secs, settled_done_jids, settled_max_upd, settled_ran, settled_first),
+                    RECORD_STATS_KEPT,
+                )
+        else:
+            settled_secs = tuple(turn_progress.turn_seconds(settled)) if need_seconds else None
+            settled_done_jids = (
+                frozenset(str(r.get("job_id")) for r in settled if r.get("status") == "done")
+                if need_seconds else frozenset()
+            )
+            settled_max_upd = max((epoch_seconds(r.get("updated_at")) or 0 for r in settled), default=0)
+            settled_ran = 0
+            settled_first = None
+            for rec in settled:
+                if not board_read.unrun(rec):
+                    if settled_ran == 0:
+                        settled_first = board_read.started_at(rec)
+                    settled_ran += 1
+            if settled:
+                self.shared.keep(
+                    self.shared.record_stats_cache,
+                    topic,
+                    (settled, settled_secs, settled_done_jids, settled_max_upd, settled_ran, settled_first),
+                    RECORD_STATS_KEPT,
+                )
+        max_updated = max(settled_max_upd, max((epoch_seconds(r.get("updated_at")) or 0 for r in tail), default=0))
+        ran_count = settled_ran
+        first_started = settled_first
+        for rec in tail:
+            if not board_read.unrun(rec):
+                if ran_count == 0:
+                    first_started = board_read.started_at(rec)
+                ran_count += 1
+        if not need_seconds:
+            secs = []
+        elif (settled_secs is not None
+              and not any(r.get("status") == "done" for r in tail)
+              and (exclude is None or str(exclude) not in settled_done_jids)):
+            secs = list(settled_secs)
+        else:
+            secs = turn_progress.turn_seconds(records, exclude=exclude)
+        return secs, max_updated, ran_count, first_started
+
+    def _lead_starts(self, state, project, records) -> dict:
+        """Cached ``web_pairing.lead_starts`` keyed by the lead's started turns and its members' first runs and topic.json stamps."""
+        pid = str(project.get("id") or "")
+        threads = tuple(member for member in (project.get("threads") or ()) if isinstance(member, str))
+        if not threads:
+            return {}
+        kept = self.shared.recall(self.shared.lead_starts_cache, pid) if pid else None
+        rec_cut = 0
+        for rec in records:
+            if rec.get("status") not in ENDED:
+                break
+            rec_cut += 1
+        settled = tuple(records[:rec_cut])
+        if kept is not None and len(kept[0]) <= rec_cut and _seq_matches(kept[0], settled[:len(kept[0])]):
+            old_n = len(kept[0])
+            settled_turns_sig = kept[1] + tuple(
+                (board_read.started_at(rec), job_key(rec.get("message_id"), rec.get("job_id")))
+                for rec in settled[old_n:] if not board_read.unrun(rec)
+            )
+        else:
+            settled_turns_sig = tuple(
+                (board_read.started_at(rec), job_key(rec.get("message_id"), rec.get("job_id")))
+                for rec in settled if not board_read.unrun(rec)
+            )
+        tail_turns_sig = tuple(
+            (board_read.started_at(rec), job_key(rec.get("message_id"), rec.get("job_id")))
+            for rec in records[rec_cut:] if not board_read.unrun(rec)
+        )
+        turns_sig = settled_turns_sig + tail_turns_sig
+        state_str = str(state)
+        if kept is not None and kept[3] == threads and kept[4] == state_str:
+            thread_paths = kept[5]
+        else:
+            thread_paths = tuple(topic_file(state, member) for member in threads)
+        came_map = {}
+        member_sigs = []
+        for member, path in zip(threads, thread_paths):
+            at = self.first_came(state, member)
+            came_map[member] = at
+            member_sigs.append((member, at, file_stamp(path)))
+        member_sigs_t = tuple(member_sigs)
+        if kept is not None and kept[2] == turns_sig and kept[6] == member_sigs_t:
+            if len(kept[0]) != rec_cut and pid:
+                self.shared.keep(
+                    self.shared.lead_starts_cache,
+                    pid,
+                    (settled, settled_turns_sig, turns_sig, threads, state_str, thread_paths, member_sigs_t, kept[7]),
+                    LEAD_STARTS_KEPT,
+                )
+            return kept[7]
+        path_by_member = dict(zip(threads, thread_paths))
+        wakes = web_pairing.lead_starts(
+            state, project, records,
+            came=came_map.get,
+            label=lambda member: self.label_of(state, member),
+            topic=lambda member: self.kept_json(path_by_member.get(member) or topic_file(state, member), readonly=True)[0],
+        )
+        if pid:
+            self.shared.keep(
+                self.shared.lead_starts_cache,
+                pid,
+                (settled, settled_turns_sig, turns_sig, threads, state_str, thread_paths, member_sigs_t, wakes),
+                LEAD_STARTS_KEPT,
+            )
+        return wakes
+
+    def _tail_turn(self, ctx: _TurnCtx, total: int, job, rows, wakes) -> dict | None:
+        """Build the single trailing live, failed, unstarted, or launch-wait turn after settled history entries, or None."""
+        if job is not None:
+            cp = ctx.live_checkpoint if job is ctx.live_record else None
+            live_item = self.live_turn(ctx.state, ctx.topic, total + 1, job, wakes, ctx.now, butler=ctx.butler, checkpoint=cp)
+            self.mark_collab(live_item, job.get("message_id"))
+            return live_item
+        latest = ctx.latest
+        if latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled") and (not rows or rows[-1].get("role") == "user"):
+            at = epoch_seconds(latest.get("updated_at")) or 0
+            ended = {"topic_key": ctx.topic, "seq": total + 1, "role": "agent", "body": web_sync.clip(latest.get("status_message") or ""),
+                     "status": "stopped" if (latest.get("status") == "cancelled" and failure.is_owner_cancel(latest)) else "failed",
+                     "job_id": str(latest.get("job_id") or ""),
+                     "started_at": board_read.started_at(latest), "ended_at": at, "artifacts": []}
+            fail = web_turns.failure_of(latest)
+            if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
+                ended["failure"], ended["status"] = fail, "failed"
+            self.room_fields(ctx.state, ended, latest, butler=ctx.butler, lead=ctx.project is not None)
+            web_turns.put_source(ended, latest)
+            self.mark_collab(ended, latest.get("message_id"))
+            return ended
+        if (ctx.records and ctx.records[-1].get("status") == "cancelled" and ctx.records[-1].get("never_started")
+                and str(ctx.records[-1].get("message_id") or "") not in ctx.hidden and rows and rows[-1].get("role") == "user"):
+            # The owner's last words were never run: their task waited for 开始 (or in the queue) and was cancelled. Without a
+            # line for it the page drew 排队中… under them for good (launch cards closed by a stop, say).
+            unstarted = ctx.records[-1]
+            why = str(unstarted.get("status_message") or "").strip()
+            return {"topic_key": ctx.topic, "seq": total + 1, "role": "agent", "status": "stopped",
+                    "body": web_sync.clip(UNSTARTED_WORDS + (f"（{why}）" if why else "")),
+                    "job_id": str(unstarted.get("job_id") or ""), "started_at": 0,
+                    "ended_at": epoch_seconds(unstarted.get("updated_at")) or 0, "artifacts": []}
+        if ctx.form and latest is not None and (not rows or rows[-1].get("role") == "user"):
+            return self.start_turn(ctx.state, ctx.topic, total + 1, latest, ctx.form)
+        return None
+
+    def _build_settled_turns(self, ctx: _TurnCtx, wakes) -> tuple:
+        """Pair and dress a topic's settled history turns; returns ``(turns, total, job, rows, meta_dict)``."""
+        rows = self.rows(ctx.state, ctx.topic)
+        if ctx.hidden:
+            rows = [row for row in rows if str(row.get("message_id") or "") not in ctx.hidden]
+        answered = web_pairing.answered(ctx.questions, ctx.records)
+        entries = (
+            self.lead_entries(ctx.state, ctx.topic, ctx.project, rows, ctx.records, wakes, answered, ctx.questions, topic_data=ctx.topic_data)
+            if ctx.project is not None
+            else self.entries(rows, ctx.records, answered, ctx.questions, topic=ctx.topic, state=ctx.state)
+        )
+        if (file_cache.active() is not None and ctx.latest is not None
+                and ctx.latest.get("status") in ("done", "waiting_user")):
+            jid = str(ctx.latest.get("job_id") or "")
+            paired = (any(entry_job is ctx.latest or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
+                          for _, _, entry_job in entries)
+                      or any(row.get("role") == "assistant" and jid and str(row.get("job_id") or "") == jid for row in rows))
+            updated = epoch_seconds(ctx.latest.get("updated_at")) or 0
+            if not paired and (not updated or abs((ctx.now or time.time()) - updated) <= max(file_cache.COLD_EVERY * 2, 120)):
+                path = ctx.state / "topics" / ctx.topic / "history.jsonl"
+                cached_stamp = file_cache.stamp(path)
+                with file_cache.bypass():
+                    disk_stamp = file_cache.stamp(path)
+                if disk_stamp != cached_stamp:
+                    file_cache.drop(path)
+                    with self.shared.lock:
+                        self.history.pop(ctx.topic, None)
+                    rows = self.rows(ctx.state, ctx.topic)
+                    if ctx.hidden:
+                        rows = [row for row in rows if str(row.get("message_id") or "") not in ctx.hidden]
+                    entries = (
+                        self.lead_entries(ctx.state, ctx.topic, ctx.project, rows, ctx.records, wakes, answered, ctx.questions, topic_data=ctx.topic_data)
+                        if ctx.project is not None
+                        else self.entries(rows, ctx.records, answered, ctx.questions, topic=ctx.topic, state=ctx.state)
+                    )
+        # Prefer an actively running task (LIVE) over one merely queued behind it (e.g. a wake-up
+        # queued while a lead turn runs), and never emit a second live_turn when this job already
+        # produced an assistant turn in entries/history (running about to flip, or waiting_user
+        # that already wrote its final reply alongside a question card).
+        job = ctx.active
+        entry_job_ids = frozenset(
+            str(entry_job.get("job_id") or "") for _, _, entry_job in entries if entry_job is not None and entry_job.get("job_id")
+        )
+        if job is not None:
+            jid = str(job.get("job_id") or "")
+            if (any(entry_job is job for _, _, entry_job in entries)
+                    or (jid and jid in entry_job_ids)
+                    or (jid and rows and rows[-1].get("role") != "user" and str(rows[-1].get("job_id") or "") == jid)):
+                job = None
+        tail_job = (job if job is not None
+                    else ctx.latest if (ctx.latest is not None and ctx.latest.get("status") in ("failed", "interrupted", "cancelled")
+                                        and (not rows or rows[-1].get("role") == "user"))
+                    else ctx.latest if (ctx.form and ctx.latest is not None and (not rows or rows[-1].get("role") == "user"))
+                    else None)
+        if ctx.project is None and tail_job is not None and (not entries or entries[-1][1].get("role") != "owner"):
+            syn = self.synthetic_owner_entry(tail_job, ctx.topic, answered, hidden=ctx.hidden,
+                                             include_topic_root=not any(d.get("role") == "owner" for _, d, _ in entries))
+            if syn is not None:
+                entries.append(syn)
+        total = len(entries)
+        self.count_unpaired(ctx.topic, entries)
+        before = web_pairing.retried(ctx.records, entries)
+        out = []
+        seqs = {} if ctx.topic in self.collab_topics else None  # The seq of each answer turn by its task, for the evidence of a collaboration.
+        if seqs is not None:
+            self.job_seqs[ctx.topic] = seqs
+        artifact_cache_keys = []
+        tail_referenced = False
+        now_val = ctx.now or time.time()
+        next_due_at = math.inf
+        for seq, (at, data, entry_job) in enumerate(entries, 1):
+            if seqs is not None and entry_job is not None and data.get("role") == "agent":
+                seqs[str(entry_job.get("job_id") or "")] = seq
+            if entry_job is not None and entry_job.get("status") not in ENDED:
+                tail_referenced = True
+            if seq <= total - TURNS_KEPT:
+                continue
+            turn = {"topic_key": ctx.topic, "seq": seq, **data}
+            self.dress(ctx.state, ctx.topic, turn, entry_job, recent=seq > total - EXTRA_TURNS, before=before, wakes=wakes,
+                       butler=ctx.butler, lead=ctx.project is not None)
+            if entry_job is not None and turn.get("role") == "agent":
+                ak = (job_key(entry_job.get("message_id"), entry_job.get("job_id")), str(entry_job.get("updated_at")))
+                artifact_cache_keys.append(ak)
+                hit = self.files.get(ak)
+                if hit is not None and hit[1]:
+                    going = any(item.get("uploading") for item in hit[1])
+                    next_due_at = min(next_due_at, hit[0] + (FILES_GOING if going else FILES_SETTLED))
+            if ("steps" in turn or "progress_notes" in turn) and turn.get("ended_at"):
+                next_due_at = min(next_due_at, float(turn["ended_at"]) + STEPS_SECONDS)
+            if self.images is not None and (turn.get("images") or (turn.get("role") == "agent" and "img:" in str(turn.get("body") or ""))):
+                exp = float(turn.get("started_at") or now_val) + web_images.KEEP_DAYS * 86400
+                if exp > now_val:
+                    next_due_at = min(next_due_at, exp)
+            out.append(turn)
+        asst_row_jids = frozenset(
+            str(row.get("job_id") or "") for row in rows if row.get("role") == "assistant" and row.get("job_id")
+        )
+        last_row_role_jid = (str(rows[-1].get("role") or ""), str(rows[-1].get("job_id") or "")) if rows else ("", "")
+        meta = {
+            "entry_job_ids": entry_job_ids,
+            "asst_row_jids": asst_row_jids,
+            "last_row_role_jid": last_row_role_jid,
+            "tail_check_rows": (rows[-1],) if rows else (),
+            "entries_anchors": tuple(sorted(at for at, _, _ in entries)) if ctx.tracks else (),
+            "seqs": tuple(seqs.items()) if seqs is not None else (),
+            "tail_referenced": tail_referenced,
+            "artifact_cache_keys": tuple(artifact_cache_keys),
+            "next_due_at": next_due_at,
+        }
+        return out, total, job, rows, meta
+
+    def _topic_turn_items(self, ctx: _TurnCtx) -> tuple[list, int, int, dict | None]:
+        """Build all ``web_sync.item('turn', ...)`` entries for ``ctx``, reusing cached dressed settled turns when unchanged."""
+        wakes = self._lead_starts(ctx.state, ctx.project, ctx.records) if ctx.project is not None else {}
+        history_stamp = file_stamp(ctx.state / "topics" / ctx.topic / "history.jsonl")
+        now_val = ctx.now or time.time()
+        rec_cut = 0
+        for rec in ctx.records:
+            if rec.get("status") not in ENDED:
+                break
+            rec_cut += 1
+        settled_records = tuple(ctx.records[:rec_cut])
+        tail_records = tuple(ctx.records[rec_cut:])
+        tail_sig = tuple(_running_entry_sig(r) for r in tail_records)
+        mem_sig = self._mem_words_sig if self._mem_words_sig is not None else _memory_words_sig(ctx.state)
+        images_sig = self._images_sig()
+        menu = self.menu()
+        in_collab = ctx.topic in self.collab_topics
+        collab_sig = (
+            (True, tuple(sorted((cid, self._record_rev("collab", "id", rec)) for cid, rec in self.collab_now.items() if ctx.topic in parties(rec))))
+            if in_collab else (False, ())
+        )
+        room_sig = (
+            self.room.opened_rev if ctx.butler
+            else None if ctx.project is not None
+            else tuple(self.room.relayed_at(r) for r in settled_records)
+        )
+        if ctx.butler or ctx.project is not None:
+            intervals_sig = None
+        else:
+            all_projects = list(self.projects.values()) if self.projects else (
+                projects.records(ctx.state, ctx.chat, readonly=True) if projects.enabled() else []
+            )
+            intervals_sig = tuple(_topic_project_intervals(ctx.topic, all_projects))
+        if ctx.project is None:
+            lead_sig = None
+        else:
+            pid = str(ctx.project.get("id") or "")
+            lead_sig = (pid, ctx.project.get("style"), _lead_report_notes_sig(ctx.project), tuple(self.member_ends(ctx.state, ctx.project)))
+        receipts = self.butler_ask_receipts(ctx.state, ctx.topic)
+        handover_sig = web_sync.rev(receipts) if receipts else ""
+        scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
+        basis = (
+            ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
+            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui,
+            mem_sig, images_sig, collab_sig, room_sig, intervals_sig, lead_sig, handover_sig, scope_sig,
+            bool(ctx.form),
+            str(ctx.latest.get("status") or "") if ctx.latest is not None else "",
+            str(ctx.latest.get("job_id") or "") if ctx.latest is not None else "",
+        )
+        cached = self.shared.recall(self.shared.settled_turns, ctx.topic)
+        hit = (
+            cached is not None
+            and cached.basis == basis
+            and cached.menu_ref is menu
+            and (cached.wakes is wakes or cached.wakes == wakes)
+            and cached.built_at <= now_val < cached.due_at
+            and len(settled_records) == len(cached.settled_records)
+            and _seq_matches(cached.settled_records, settled_records)
+            and (
+                (len(tail_records) == len(cached.tail_records_exact) and _seq_matches(cached.tail_records_exact, tail_records))
+                if cached.tail_records_exact is not None
+                else cached.tail_records_sig == tail_sig
+            )
+            and len(ctx.questions) == len(cached.questions)
+            and _seq_matches(cached.questions, ctx.questions)
+            and all(ak in self.files for ak in cached.artifact_cache_keys)
+        )
+        if hit and file_cache.active() is not None and ctx.latest is not None and ctx.latest.get("status") in ("done", "waiting_user"):
+            latest_jid = str(ctx.latest.get("job_id") or "")
+            if not (latest_jid and (latest_jid in cached.entry_job_ids or latest_jid in cached.asst_row_jids)):
+                hit = False
+        if hit:
+            self.due = min(self.due, cached.files_due)
+            if in_collab:
+                self.job_seqs[ctx.topic] = dict(cached.job_seqs)
+            job = ctx.active
+            if job is not None:
+                jid = str(job.get("job_id") or "")
+                if jid and (jid in cached.entry_job_ids or (cached.last_row_role_jid[0] != "user" and cached.last_row_role_jid[1] == jid)):
+                    job = None
+            extra_turns = []
+            tail = self._tail_turn(ctx, cached.total, job, cached.tail_check_rows, wakes)
+            if tail is not None:
+                extra_turns.append(tail)
+            if ctx.tracks:
+                extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(cached.entries_anchors))
+            if extra_turns:
+                extra_turns = [owner_turn(ctx.state, ctx.chat, turn) for turn in extra_turns]
+                self.put_ran_with(extra_turns, ctx.records, ctx.topic_data)
+                self._stamp_room_meta(
+                    ctx.state, ctx.chat, ctx.topic, ctx.topic_data, extra_turns, ctx.records,
+                    butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
+                    is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+                )
+                extra_turns = _dedup_running_turns(extra_turns)
+            extra_items = [
+                web_sync.item("turn", f"{ctx.topic}:t{turn['track']}-{turn['track_seq']}" if turn.get("track") else f"{ctx.topic}:{turn['seq']}", turn)
+                for turn in extra_turns
+            ]
+            context = next((turn["context"] for turn in reversed(extra_turns) if turn.get("context")), None) or cached.context
+            last_seq = max(cached.last_seq, max((turn["seq"] for turn in extra_turns), default=0))
+            return [*cached.turn_items, *extra_items], cached.total, last_seq, context
+
+        prev_due = self.due
+        self.due = math.inf
+        settled_turns, total, job, rows, meta = self._build_settled_turns(ctx, wakes)
+        settled_files_due = self.due
+        self.due = min(prev_due, settled_files_due)
+        settled_turns = [owner_turn(ctx.state, ctx.chat, turn) for turn in settled_turns]
+        self.put_ran_with(settled_turns, ctx.records, ctx.topic_data)
+        self._stamp_room_meta(
+            ctx.state, ctx.chat, ctx.topic, ctx.topic_data, settled_turns, ctx.records,
+            butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
+            is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+        )
+        has_running_settled = any(turn.get("role") != "event" and turn.get("status") == "running" for turn in settled_turns)
+        settled_items = tuple(
+            web_sync.item("turn", f"{ctx.topic}:{turn['seq']}", turn)
+            for turn in settled_turns
+        )
+        settled_context = next((turn["context"] for turn in reversed(settled_turns) if turn.get("context")), None)
+        settled_last_seq = max((turn["seq"] for turn in settled_turns), default=0)
+        if not has_running_settled:
+            snapshot = _SettledTurns(
+                basis=basis,
+                settled_records=settled_records,
+                tail_records_sig=tail_sig,
+                tail_records_exact=tail_records if meta["tail_referenced"] else None,
+                questions=tuple(ctx.questions),
+                wakes=wakes,
+                menu_ref=menu,
+                turn_items=settled_items,
+                total=total,
+                last_seq=settled_last_seq,
+                context=settled_context,
+                job_seqs=meta["seqs"],
+                entry_job_ids=meta["entry_job_ids"],
+                asst_row_jids=meta["asst_row_jids"],
+                last_row_role_jid=meta["last_row_role_jid"],
+                tail_check_rows=meta["tail_check_rows"],
+                entries_anchors=meta["entries_anchors"],
+                artifact_cache_keys=meta["artifact_cache_keys"],
+                files_due=settled_files_due,
+                due_at=min(settled_files_due, meta["next_due_at"]),
+                built_at=now_val,
+            )
+            self.shared.keep(self.shared.settled_turns, ctx.topic, snapshot, SETTLED_TURNS_KEPT)
+        extra_turns = []
+        tail = self._tail_turn(ctx, total, job, rows, wakes)
+        if tail is not None:
+            extra_turns.append(tail)
+        if ctx.tracks:
+            extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(meta["entries_anchors"]))
+        if extra_turns:
+            extra_turns = [owner_turn(ctx.state, ctx.chat, turn) for turn in extra_turns]
+            self.put_ran_with(extra_turns, ctx.records, ctx.topic_data)
+            self._stamp_room_meta(
+                ctx.state, ctx.chat, ctx.topic, ctx.topic_data, extra_turns, ctx.records,
+                butler=ctx.butler, project=ctx.project, is_group=ctx.is_group,
+                is_answer_only=ctx.is_answer_only, tracks=ctx.tracks, intervals=intervals_sig,
+            )
+        if has_running_settled:
+            merged = _dedup_running_turns([*settled_turns, *extra_turns])
+            all_items = [
+                web_sync.item("turn", f"{ctx.topic}:t{turn['track']}-{turn['track_seq']}" if turn.get("track") else f"{ctx.topic}:{turn['seq']}", turn)
+                for turn in merged
+            ]
+            context = next((turn["context"] for turn in reversed(merged) if turn.get("context")), None)
+            last_seq = max((turn["seq"] for turn in merged), default=0)
+            return all_items, total, last_seq, context
+        if extra_turns:
+            extra_turns = _dedup_running_turns(extra_turns)
+        extra_items = [
+            web_sync.item("turn", f"{ctx.topic}:t{turn['track']}-{turn['track_seq']}" if turn.get("track") else f"{ctx.topic}:{turn['seq']}", turn)
+            for turn in extra_turns
+        ]
+        context = next((turn["context"] for turn in reversed(extra_turns) if turn.get("context")), None) or settled_context
+        last_seq = max(settled_last_seq, max((turn["seq"] for turn in extra_turns), default=0))
+        return [*settled_items, *extra_items], total, last_seq, context
+
     def turns(self, state, topic, records, latest, word, project=None, now=0.0, questions=(), form=None, butler=False, tracks=()) -> tuple:
         """([turn data with seq], number of turns in the history) for ``topic``: the newest TURNS_KEPT, and one more for the task that runs
         (its progress notes as the body), waits (for an answer, or for 开始 on the launch card ``form``: ``start_turn``) or ended without an
@@ -1988,119 +2801,20 @@ class Collector:
         top_level = butler or project is not None
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
-        hidden = hidden_queued_mids(records, active, butler=butler, paused=paused)
-        rows = self.rows(state, topic)
-        if hidden:
-            rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
-        wakes = {}
-        if project is not None:
-            wakes = web_pairing.lead_starts(state, project, records, came=lambda member: self.first_came(state, member),
-                                            label=lambda member: self.label_of(state, member),
-                                            topic=lambda member: self.kept_json(topic_file(state, member))[0])
-        answered = web_pairing.answered(questions, records)
-        entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
-                   else self.entries(rows, records, answered, questions, topic=topic, state=state))
-        if (file_cache.active() is not None and latest is not None
-                and latest.get("status") in ("done", "waiting_user")):
-            jid = str(latest.get("job_id") or "")
-            paired = (any(entry_job is latest or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
-                          for _, _, entry_job in entries)
-                      or any(row.get("role") == "assistant" and jid and str(row.get("job_id") or "") == jid for row in rows))
-            updated = epoch_seconds(latest.get("updated_at")) or 0
-            if not paired and (not updated or abs((now or time.time()) - updated) <= max(file_cache.COLD_EVERY * 2, 120)):
-                path = state / "topics" / topic / "history.jsonl"
-                cached = file_cache.stamp(path)
-                with file_cache.bypass():
-                    disk = file_cache.stamp(path)
-                if disk != cached:
-                    file_cache.drop(path)
-                    with self.shared.lock:
-                        self.history.pop(topic, None)
-                    rows = self.rows(state, topic)
-                    if hidden:
-                        rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
-                    entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
-                               else self.entries(rows, records, answered, questions, topic=topic, state=state))
-        # Prefer an actively running task (LIVE) over one merely queued behind it (e.g. a wake-up
-        # queued while a lead turn runs), and never emit a second live_turn when this job already
-        # produced an assistant turn in entries/history (running about to flip, or waiting_user
-        # that already wrote its final reply alongside a question card).
-        job = active
-        if job is not None:
-            jid = str(job.get("job_id") or "")
-            if (any(entry_job is job or (jid and entry_job is not None and str(entry_job.get("job_id") or "") == jid)
-                    for _, _, entry_job in entries)
-                    or (jid and rows and rows[-1].get("role") != "user" and str(rows[-1].get("job_id") or "") == jid)):
-                job = None
-        tail_job = (job if job is not None
-                    else latest if (latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled")
-                                    and (not rows or rows[-1].get("role") == "user"))
-                    else latest if (form and latest is not None and (not rows or rows[-1].get("role") == "user"))
-                    else None)
-        if project is None and tail_job is not None and (not entries or entries[-1][1].get("role") != "owner"):
-            syn = self.synthetic_owner_entry(tail_job, topic, answered, hidden=hidden,
-                                             include_topic_root=not any(d.get("role") == "owner" for _, d, _ in entries))
-            if syn is not None:
-                entries.append(syn)
-        total = len(entries)
-        self.count_unpaired(topic, entries)
-        before = web_pairing.retried(records, entries)
-        out = []
-        seqs = {} if topic in self.collab_topics else None  # The seq of each answer turn by its task, for the evidence of a collaboration.
-        if seqs is not None:
-            self.job_seqs[topic] = seqs
-        for seq, (at, data, entry_job) in enumerate(entries, 1):
-            if seqs is not None and entry_job is not None and data.get("role") == "agent":
-                seqs[str(entry_job.get("job_id") or "")] = seq
-            if seq <= total - TURNS_KEPT:
-                continue
-            turn = {"topic_key": topic, "seq": seq, **data}
-            self.dress(state, topic, turn, entry_job, recent=seq > total - EXTRA_TURNS, before=before, wakes=wakes,
-                       butler=butler, lead=project is not None)
-            out.append(turn)
-        if job is not None:
-            out.append(self.live_turn(state, topic, total + 1, job, wakes, now, butler=butler))
-            self.mark_collab(out[-1], job.get("message_id"))
-        elif latest is not None and latest.get("status") in ("failed", "interrupted", "cancelled") and (not rows or rows[-1].get("role") == "user"):
-            at = epoch_seconds(latest.get("updated_at")) or 0
-            ended = {"topic_key": topic, "seq": total + 1, "role": "agent", "body": web_sync.clip(latest.get("status_message") or ""),
-                     "status": "stopped" if (latest.get("status") == "cancelled" and failure.is_owner_cancel(latest)) else "failed",
-                     "job_id": str(latest.get("job_id") or ""),
-                     "started_at": board_read.started_at(latest), "ended_at": at, "artifacts": []}
-            fail = web_turns.failure_of(latest)
-            if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
-                ended["failure"], ended["status"] = fail, "failed"
-            self.room_fields(state, ended, latest, butler=butler, lead=project is not None)
-            web_turns.put_source(ended, latest)
-            self.mark_collab(ended, latest.get("message_id"))
-            out.append(ended)
-        elif (records and records[-1].get("status") == "cancelled" and records[-1].get("never_started")
-              and str(records[-1].get("message_id") or "") not in hidden and rows and rows[-1].get("role") == "user"):
-            # The owner's last words were never run: their task waited for 开始 (or in the queue) and was cancelled. Without a
-            # line for it the page drew 排队中… under them for good (launch cards closed by a stop, say).
-            unstarted = records[-1]
-            why = str(unstarted.get("status_message") or "").strip()
-            out.append({"topic_key": topic, "seq": total + 1, "role": "agent", "status": "stopped",
-                        "body": web_sync.clip(UNSTARTED_WORDS + (f"（{why}）" if why else "")),
-                        "job_id": str(unstarted.get("job_id") or ""), "started_at": 0,
-                        "ended_at": epoch_seconds(unstarted.get("updated_at")) or 0, "artifacts": []})
-        elif form and latest is not None and (not rows or rows[-1].get("role") == "user"):
-            out.append(self.start_turn(state, topic, total + 1, latest, form))
+        hidden = frozenset(hidden_queued_mids(records, active, butler=butler, paused=paused))
+        ctx = _TurnCtx(
+            state=state, chat="", topic=topic, records=records, latest=latest, project=project, now=now,
+            questions=list(questions), form=form or {}, butler=butler, topic_data={}, topic_stamp=None,
+            is_group=False, is_answer_only=False, active=active, hidden=hidden, tracks=tuple(tracks),
+        )
+        wakes = self._lead_starts(state, project, records) if project is not None else {}
+        out, total, job, rows, meta = self._build_settled_turns(ctx, wakes)
+        tail = self._tail_turn(ctx, total, job, rows, wakes)
+        if tail is not None:
+            out.append(tail)
         if tracks:
-            out += self.track_turns(state, topic, tracks, sorted(at for at, _, _ in entries))
-        # Ensure at most one non-event running turn per track is ever emitted for a topic.
-        best_running: dict[int, int] = {}
-        for idx, turn in enumerate(out):
-            if turn.get("role") != "event" and turn.get("status") == "running":
-                track = int(turn.get("track") or 0)
-                prev = best_running.get(track)
-                if prev is None or (int(turn.get("seq") or 0), idx) >= (int(out[prev].get("seq") or 0), prev):
-                    best_running[track] = idx
-        if best_running:
-            keep = set(best_running.values())
-            out = [turn for idx, turn in enumerate(out)
-                   if turn.get("role") == "event" or turn.get("status") != "running" or idx in keep]
-        return out, total
+            out += self.track_turns(state, topic, tracks, list(meta["entries_anchors"]))
+        return _dedup_running_turns(out), total
 
     def track_turns(self, state, topic, tracks, anchors) -> list:
         """The history lines of the butler's other tracks (core/butler_tracks.py: ``tracks`` is [(slot, topic id)] of slots 1..SLOTS) as
@@ -2132,15 +2846,24 @@ class Collector:
         why it did not succeed, the estimate, what a lead's wake-up started (``wakes``), the butler's and a lead's room fields and what
         started it. ``before``: web_pairing.retried's, the earlier tries of each task. Every line of a topic is dressed the same way, the
         butler's other tracks' too (``track_turns``)."""
+        cp = None
+        expired = steps_expired(turn, self.now)
+        if entry_job is not None and turn.get("role") == "agent" and recent and entry_job.get("checkpoint_path") and entry_job.get("status") not in NOT_ENDED:
+            jk = (job_key(entry_job.get("message_id"), entry_job.get("job_id")), str(entry_job.get("updated_at")))
+            with self.shared.lock:
+                need_files = jk not in self.files
+                need_extra = jk not in self.extra and (not expired or (*jk, "nosteps") not in self.extra)
+            if need_files and need_extra:
+                cp = web_turns._checkpoint(entry_job)
         if entry_job is not None and turn.get("role") == "agent":
             turn["job_id"] = str(entry_job.get("job_id") or "")
             web_pairing.put_images(turn, self.images.shown(entry_job, topic, turn.get("started_at"), self.now) if self.images else [])
-            files = self.artifacts(state, entry_job)
+            files = self.artifacts(state, entry_job, checkpoint=cp)
             if files:
                 turn["artifacts"] = files
         if entry_job is not None:
-            extra = self.ended_extras(state, entry_job) if recent else self.ended_figures(state, entry_job)
-            if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
+            extra = self.ended_extras(state, entry_job, include_steps=not expired, checkpoint=cp) if recent else self.ended_figures(state, entry_job)
+            if ("steps" in extra or "progress_notes" in extra) and expired:
                 extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
             turn.update(extra)
             self.fold_usage(state, turn, before.get(id(entry_job)) or ())
@@ -2415,16 +3138,17 @@ class Collector:
 
     # -- a project's lead ---------------------------------------------------------------------------------------------------
 
-    def lead_entries(self, state, topic, project, rows, records, wakes, answered=None, questions=()) -> list:
-        """The lead's conversation: the owner's words and the lead's answers, as ``entries``; a wake-up turn (the Bridge's, not the owner's
-        words) is not his words: its answer is the lead's when the lead meant it for the owner (project_loop.reported), else one folded
-        line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
-        lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
-        event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
-        out, by_message, shown, waking, woke, floor = [], {}, set(), False, "", 0.0
-        running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
-        reported = self.reported_by(state, topic, project)
-        for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
+    def _build_lead_rows(self, state, topic, paired_ordered, wakes, answered, reported, *, floor=0.0, shown=None, cut_at=None) -> tuple:
+        """Assemble lead history entries from an already-paired, queue-ordered sequence.
+
+        When ``cut_at`` is given, captures ``(entry_count, floor, frozenset(shown), frozenset(by_message))`` immediately after
+        processing index ``cut_at - 1`` so the caller can snapshot a settled prefix without re-running the loop."""
+        out: list = []
+        by_message: dict = {}
+        shown = set() if shown is None else shown
+        waking, woke = False, ""
+        snap = None
+        for idx, (row, job, asked) in enumerate(paired_ordered):
             at = epoch_seconds(row.get("time")) or 0
             if row.get("role") == "user":
                 waking = projects.is_wake(row.get("message_id"))
@@ -2463,6 +3187,8 @@ class Collector:
                     web_pairing.put_answers(data, answered, job, True)
                     self.mark_collab(data, mid, prompt=True)
                     out.append((at, data, None))
+                if cut_at is not None and idx + 1 == cut_at:
+                    snap = (len(out), floor, frozenset(shown), frozenset(by_message))
                 continue
             key = job_key(job.get("message_id"), job.get("job_id")) if job is not None else ""
             has_report, is_deduped = reported(key) if key else (False, False)
@@ -2475,6 +3201,8 @@ class Collector:
                     at = floor
                 floor = max(floor, at)
                 out.append((at, wake_entry(woke, str(row.get("content") or ""), at, started), None))
+                if cut_at is not None and idx + 1 == cut_at:
+                    snap = (len(out), floor, frozenset(shown), frozenset(by_message))
                 continue
             waking = False
             if key:
@@ -2491,6 +3219,292 @@ class Collector:
             if job is not None:
                 self.mark_collab(data, job.get("message_id"))
             out.append((at, data, job))
+            if cut_at is not None and idx + 1 == cut_at:
+                snap = (len(out), floor, frozenset(shown), frozenset(by_message))
+        return out, floor, shown, snap
+
+    def _build_lead_prefix(self, state, project, slice_data, wakes, answered, reported, base: _LeadPrefix | None = None) -> _LeadPrefix:
+        """Build or extend a ``_LeadPrefix`` over a newly settled slice of rows/records/questions."""
+        s_rows, s_paired, s_entries, s_records, s_questions, floor, shown, by_message_keys = slice_data
+        pid = str(project.get("id") or "")
+        user_mids = set(base.prefix_user_mids) if base else set()
+        asst_jids = set(base.prefix_asst_jids) if base else set()
+        asst_keys = set(base.prefix_asst_keys) if base else set()
+        wake_keys = list(base.prefix_wake_keys) if base else []
+        wake_vals = list(base.prefix_wake_values) if base else []
+        wake_seen = set(wake_keys)
+        collab_mids = list(base.prefix_collab_mids) if base else []
+        collab_vals = list(base.prefix_collab_values) if base else []
+        collab_seen = set(collab_mids)
+        has_unpaired = base.has_unpaired_asst if base else False
+        max_unpaired_at = base.max_unpaired_asst_at if base else 0.0
+        max_user_key = base.max_prefix_user_key if base else None
+        has_media = base.has_media_or_figures if base else False
+        img_expire = base.images_expire_at if base else math.inf
+        has_handed = base.has_handed if base else False
+        now_val = self.now or time.time()
+        used_rec_ids = set()
+        taken_tokens = set()
+        waking = False
+        for row, job, asked in s_paired:
+            if row.get("role") == "user":
+                mid = str(row.get("message_id") or "")
+                waking = projects.is_wake(mid)
+                if mid:
+                    user_mids.add(mid)
+                    if mid.startswith(web_said.HANDED):
+                        has_handed = True
+                    if REPLY_MESSAGE.fullmatch(mid) and mid not in collab_seen:
+                        collab_seen.add(mid)
+                        collab_mids.append(mid)
+                        collab_vals.append(self.collab_of(mid))
+                if asked is not None and asked.get("token"):
+                    taken_tokens.add(str(asked.get("token")))
+                jid = web_pairing._job_id_of(job)
+                if jid > 0:
+                    began = web_pairing._exec_start(job)
+                    if began is not None:
+                        ukey = (began, jid)
+                        if max_user_key is None or ukey > max_user_key:
+                            max_user_key = ukey
+                if not waking and _row_has_media_or_figure(row, job):
+                    has_media = True
+                    at = epoch_seconds(row.get("time")) or 0
+                    if at > 0 and at + web_images.KEEP_DAYS * 86400 > now_val:
+                        img_expire = min(img_expire, at + web_images.KEEP_DAYS * 86400)
+                continue
+            rjid = str(row.get("job_id") or "")
+            if rjid:
+                asst_jids.add(rjid)
+            if job is not None:
+                used_rec_ids.add(id(job))
+                jkey = job_key(job.get("message_id"), job.get("job_id"))
+                if jkey:
+                    asst_keys.add(jkey)
+                    if waking and projects.woken(job) and not reported(jkey)[0] and jkey not in wake_seen:
+                        wake_seen.add(jkey)
+                        wake_keys.append(jkey)
+                        wake_vals.append(wakes.get(jkey))
+                jmid = str(job.get("message_id") or "")
+                if jmid and REPLY_MESSAGE.fullmatch(jmid) and jmid not in collab_seen:
+                    collab_seen.add(jmid)
+                    collab_mids.append(jmid)
+                    collab_vals.append(self.collab_of(jmid))
+            else:
+                has_unpaired = True
+                max_unpaired_at = max(max_unpaired_at, float(epoch_seconds(row.get("time")) or 0))
+            if _row_has_media_or_figure(row, job):
+                has_media = True
+                at = epoch_seconds(row.get("time")) or 0
+                if at > 0 and at + web_images.KEEP_DAYS * 86400 > now_val:
+                    img_expire = min(img_expire, at + web_images.KEEP_DAYS * 86400)
+            waking = False
+        rec_mids = set(base.prefix_record_mids) if base else set()
+        rec_jids = set(base.prefix_record_jids) if base else set()
+        job_ids = set(base.prefix_job_ids) if base else set()
+        job_keys = list(base.prefix_job_keys) if base else []
+        job_keys_seen = set(job_keys)
+        max_unused_updated = base.max_unused_prefix_updated if base else 0.0
+        for rec in s_records:
+            mid = str(rec.get("message_id") or "")
+            if mid:
+                rec_mids.add(mid)
+            jid = str(rec.get("job_id") or "")
+            if jid:
+                rec_jids.add(jid)
+                job_ids.add(jid)
+            jk = job_key(rec.get("message_id"), rec.get("job_id"))
+            if jk and jk not in job_keys_seen:
+                job_keys_seen.add(jk)
+                job_keys.append(jk)
+            if id(rec) not in used_rec_ids and not board_read.unrun(rec):
+                max_unused_updated = max(max_unused_updated, web_pairing.moment(rec.get("updated_at")))
+        has_untaken_q = (base.has_untaken_prefix_questions if base else False) or any(
+            str(q.get("token") or "") not in taken_tokens for q in s_questions
+        )
+        ans = answered or {}
+        ans_sig = tuple((k, ans.get(("owner", k)), ans.get(("agent", k))) for k in job_keys)
+        report_notes = _lead_report_notes_sig(project, asst_keys)
+        retold_keys = tuple(sorted({
+            job for job, kind, _, _ in report_notes if kind in project_loop.RETOLD and job
+        }))
+        retold_reported = tuple(reported(k) for k in retold_keys)
+        inbox_stamp = file_stamp(project_lead.inbox_dir(state, pid)) if (pid and retold_keys) else None
+        return _LeadPrefix(
+            project_id=pid,
+            project_style=project.get("style"),
+            page_figures=self.shared.page_figures,
+            page_ui=self.shared.page_ui,
+            rows_prefix=(base.rows_prefix + tuple(s_rows)) if base else tuple(s_rows),
+            records_prefix=(base.records_prefix + tuple(s_records)) if base else tuple(s_records),
+            questions_prefix=(base.questions_prefix + tuple(s_questions)) if base else tuple(s_questions),
+            entries=(base.entries + tuple(s_entries)) if base else tuple(s_entries),
+            floor=floor,
+            shown=frozenset(shown),
+            by_message_keys=(base.by_message_keys | by_message_keys) if base else by_message_keys,
+            prefix_user_mids=frozenset(user_mids),
+            prefix_asst_jids=frozenset(asst_jids),
+            prefix_record_mids=frozenset(rec_mids),
+            prefix_record_jids=frozenset(rec_jids),
+            prefix_job_ids=frozenset(job_ids),
+            prefix_job_keys=tuple(job_keys),
+            prefix_asst_keys=frozenset(asst_keys),
+            prefix_wake_keys=tuple(wake_keys),
+            prefix_wake_values=tuple(wake_vals),
+            prefix_answered_sig=ans_sig,
+            prefix_report_notes=report_notes,
+            prefix_retold_keys=retold_keys,
+            prefix_retold_reported=retold_reported,
+            inbox_stamp=inbox_stamp,
+            prefix_collab_mids=tuple(collab_mids),
+            prefix_collab_values=tuple(collab_vals),
+            has_unpaired_asst=has_unpaired,
+            max_unpaired_asst_at=max_unpaired_at,
+            max_unused_prefix_updated=max_unused_updated,
+            has_untaken_prefix_questions=has_untaken_q,
+            max_prefix_user_key=max_user_key,
+            has_media_or_figures=has_media,
+            images_sig=self._images_sig(),
+            images_expire_at=img_expire,
+            has_handed=has_handed,
+            origins_sig=(id(self.origins), self.room.opened_rev),
+        )
+
+    def _can_reuse_lead_prefix(self, state, project, cached: _LeadPrefix, rows, records, wakes, answered, questions, reported) -> bool:
+        """Whether ``cached`` settled lead prefix is 100% equivalent to re-pairing ``rows[:P]`` from scratch."""
+        pid = str(project.get("id") or "")
+        if (cached.project_id != pid or cached.project_style != project.get("style")
+                or cached.page_figures != self.shared.page_figures or cached.page_ui != self.shared.page_ui):
+            return False
+        if not (_seq_matches(cached.rows_prefix, rows)
+                and _seq_matches(cached.records_prefix, records)
+                and _seq_matches(cached.questions_prefix, questions)):
+            return False
+        if cached.has_media_or_figures:
+            if cached.images_sig != self._images_sig():
+                return False
+            if (self.now or time.time()) >= cached.images_expire_at:
+                return False
+        if cached.has_handed and cached.origins_sig != (id(self.origins), self.room.opened_rev):
+            return False
+        tail_questions = questions[len(cached.questions_prefix):]
+        for q in tail_questions:
+            if str(q.get("job_id") or "") in cached.prefix_job_ids:
+                return False
+            if ("answer-" + str(q.get("token") or "")) in cached.prefix_record_mids:
+                return False
+        ans = answered or {}
+        if tuple((k, ans.get(("owner", k)), ans.get(("agent", k))) for k in cached.prefix_job_keys) != cached.prefix_answered_sig:
+            return False
+        tail_records = records[len(cached.records_prefix):]
+        for rec in tail_records:
+            mid = str(rec.get("message_id") or "")
+            if mid and mid in cached.prefix_user_mids:
+                return False
+            jid = str(rec.get("job_id") or "")
+            if jid and jid in cached.prefix_asst_jids:
+                return False
+            if cached.has_unpaired_asst and not board_read.unrun(rec) and rec.get("status") not in RUNNING:
+                if board_read.started_at(rec) <= cached.max_unpaired_asst_at + 2:
+                    return False
+        tail_rows = rows[len(cached.rows_prefix):]
+        for row in tail_rows:
+            if row.get("role") == "user":
+                mid = str(row.get("message_id") or "")
+                if mid:
+                    if mid in cached.prefix_record_mids:
+                        return False
+                    if mid.startswith(EDIT_PREFIX):
+                        target = mid[len(EDIT_PREFIX):].rsplit("-", 1)[0]
+                        if target in cached.by_message_keys:
+                            return False
+                elif cached.has_untaken_prefix_questions:
+                    return False
+            else:
+                jid = str(row.get("job_id") or "")
+                if jid and jid in cached.prefix_record_jids:
+                    return False
+        for k, expected in zip(cached.prefix_wake_keys, cached.prefix_wake_values):
+            if wakes.get(k) != expected:
+                return False
+        if _lead_report_notes_sig(project, cached.prefix_asst_keys) != cached.prefix_report_notes:
+            return False
+        if cached.prefix_retold_keys and file_stamp(project_lead.inbox_dir(state, pid)) != cached.inbox_stamp:
+            if tuple(reported(k) for k in cached.prefix_retold_keys) != cached.prefix_retold_reported:
+                return False
+        for mid, expected in zip(cached.prefix_collab_mids, cached.prefix_collab_values):
+            if self.collab_of(mid) != expected:
+                return False
+        return True
+
+    def lead_entries(self, state, topic, project, rows, records, wakes, answered=None, questions=(), topic_data=None) -> list:
+        """The lead's conversation: the owner's words and the lead's answers, as ``entries``; a wake-up turn (the Bridge's, not the owner's
+        words) is not his words: its answer is the lead's when the lead meant it for the owner (project_loop.reported), else one folded
+        line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
+        lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
+        event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
+        running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
+        reported = self.reported_by(state, topic, project, topic_data=topic_data)
+        cached = self.shared.recall(self.shared.lead_prefix, topic)
+        out = None
+        shown: set = set()
+        if cached is not None and self._can_reuse_lead_prefix(state, project, cached, rows, records, wakes, answered, questions, reported):
+            p_len, r_len, q_len = len(cached.rows_prefix), len(cached.records_prefix), len(cached.questions_prefix)
+            tail_rows = rows[p_len:]
+            tail_records = records[r_len:]
+            tail_questions = questions[q_len:]
+            tail_paired = list(web_pairing.pair(tail_rows, tail_records, tail_questions)) if tail_rows else []
+            tail_safe = True
+            for r_row, r_job, _ in tail_paired:
+                if r_row.get("role") == "user":
+                    continue
+                if r_job is None and cached.max_unused_prefix_updated > 0:
+                    at = epoch_seconds(r_row.get("time")) or 0
+                    if at <= cached.max_unused_prefix_updated + web_pairing.PAIR_SLACK:
+                        tail_safe = False
+                        break
+                jid = web_pairing._job_id_of(r_job)
+                if jid > 0:
+                    began = web_pairing._exec_start(r_job)
+                    if began is None or (cached.max_prefix_user_key is not None and (began, jid) <= cached.max_prefix_user_key):
+                        tail_safe = False
+                        break
+            if tail_safe:
+                tail_ordered = web_pairing.order_queued_users(tail_paired) if tail_paired else []
+                delta_p, delta_r, delta_q = _find_lead_prefix_cut(tail_rows, tail_paired, tail_ordered, tail_records, tail_questions)
+                tail_entries, _, shown, snap = self._build_lead_rows(
+                    state, topic, tail_ordered, wakes, answered, reported,
+                    floor=cached.floor, shown=set(cached.shown), cut_at=delta_p or None,
+                )
+                if delta_p >= 2 and snap is not None:
+                    delta_e, cut_floor, cut_shown, cut_mids = snap
+                    advanced = self._build_lead_prefix(
+                        state, project,
+                        (tail_rows[:delta_p], tail_paired[:delta_p], tail_entries[:delta_e],
+                         tail_records[:delta_r], tail_questions[:delta_q], cut_floor, cut_shown, cut_mids),
+                        wakes, answered, reported, base=cached,
+                    )
+                    self.shared.keep(self.shared.lead_prefix, topic, advanced, LEAD_PREFIX_KEPT)
+                out = [*cached.entries, *tail_entries]
+        if out is None:
+            paired = list(web_pairing.pair(rows, records, questions))
+            ordered = web_pairing.order_queued_users(paired)
+            cut_p, cut_r, cut_q = _find_lead_prefix_cut(rows, paired, ordered, records, questions)
+            out, _, shown, snap = self._build_lead_rows(
+                state, topic, ordered, wakes, answered, reported, cut_at=cut_p or None,
+            )
+            if cut_p >= 2 and snap is not None:
+                cut_e, cut_floor, cut_shown, cut_mids = snap
+                fresh = self._build_lead_prefix(
+                    state, project,
+                    (rows[:cut_p], paired[:cut_p], out[:cut_e],
+                     records[:cut_r], questions[:cut_q], cut_floor, cut_shown, cut_mids),
+                    wakes, answered, reported,
+                )
+                self.shared.keep(self.shared.lead_prefix, topic, fresh, LEAD_PREFIX_KEPT)
+            elif cached is not None:
+                with self.shared.lock:
+                    self.shared.lead_prefix.pop(topic, None)
         for key, started in wakes.items():  # What a wake-up turn nobody sees started.
             if key in shown or key in running or not started:
                 continue
@@ -2535,24 +3549,49 @@ class Collector:
         return [(item["at"], item["line"]) for item in self.butler_ask_receipts(state, topic)]
 
     @staticmethod
-    def reported_by(state, topic, project):
+    def reported_by(state, topic, project, topic_data=None):
         """``project_loop.web_report_info`` for the turns of the lead topic ``topic``, its project's record read once a build:
         returns ``(has_semantic_report, feishu_deduped)`` so ``report=True`` notes stay ``role='agent'`` on web even when
         Feishu skipped sending a card due to ``told_already``."""
-        found = projects.topic_project(state, str(topic or ""))
+        found = project_of(topic_data) if topic_data is not None else projects.topic_project(state, str(topic or ""))
         if found is None:
             return lambda key: (False, False)
-        record = project if str(project.get("id") or "") == found.id else projects.read_record(state, found.id)
-        return lambda key: project_loop.web_report_info(state, found.id, record, key)
+        record = project if str(project.get("id") or "") == found.id else projects.read_record(state, found.id, readonly=True)
+        notes_by_job: dict = {}
+        for row in record.get("notes") or ():
+            if isinstance(row, dict) and row.get("report") is True and str(row.get("text") or "").strip():
+                job = row.get("job")
+                if job:
+                    notes_by_job.setdefault(job, []).append(row)
+        memo: dict = {}
+
+        def check(key):
+            hit = memo.get(key)
+            if hit is not None:
+                return hit
+            rows = notes_by_job.get(key)
+            slim = {**record, "notes": rows if rows is not None else ()}
+            res = project_loop.web_report_info(state, found.id, slim, key)
+            memo[key] = res
+            return res
+
+        return check
 
     def member_ends(self, state, project) -> list:
         """[(time, "T34 做完了")] of the project's inbox: only the receipts of a member's end, which the owner reads as they are."""
-        folder = project_lead.inbox_dir(state, project["id"])
+        pid = project["id"]
+        folder = project_lead.inbox_dir(state, pid)
+        stamp = file_stamp(folder)
+        if stamp is None:
+            return []
+        kept = self.shared.recall(self.shared.member_ends_cache, pid)
+        if kept is not None and kept[0] == stamp and kept[2]:
+            return list(kept[1])
         try:
             names = file_cache.names(folder)[-RECEIPTS_KEPT:]
         except OSError:
             return []
-        seen = self.receipts.setdefault(project["id"], {})
+        seen = self.receipts.setdefault(pid, {})
         for name in names:
             if name not in seen:
                 row = read_object(folder / name)
@@ -2565,6 +3604,7 @@ class Collector:
             words = web_turns.event_words(row.get("text"))
             if words:
                 found.append((float(row.get("at") or 0), words))
+        self.shared.keep(self.shared.member_ends_cache, pid, (stamp, tuple(found), settled(stamp)), LEAD_STARTS_KEPT)
         return found
 
     # -- a running turn -----------------------------------------------------------------------------------------------------
@@ -2599,12 +3639,11 @@ class Collector:
             self.shared.keep(self.figures, key, found, FIGURES_KEPT)
         return found
 
-    def artifacts(self, state, job) -> list:
+    def artifacts(self, state, job, checkpoint=None) -> list:
         """The 产物 of an answer turn (web_turns.artifacts_of, data contract v32), read again only while they can still change: after
         FILES_GOING seconds while one goes up; once settled, FILES_SETTLED after, only when its upload's ledger changed (重新上传 on a
-        card rewrites the ledger, not the job's record; the files and what may be published of them are the job's, which has ended:
-        2026-11-23 T678, the paths of every 产物 resolved again every 300 s were 197 thousand lstats a pass of the live topics); a
-        turn without any is read once."""
+        card rewrites the ledger, not the job's record; the files and what may be published of them are the job's, which has ended);
+        a turn without any is read once."""
         key = (job_key(job.get("message_id"), job.get("job_id")), str(job.get("updated_at")))
         now = self.now or time.time()
         hit = self.shared.recall(self.files, key)
@@ -2617,7 +3656,7 @@ class Collector:
             if not going and ledger is not None and ledger == ledger_rev(state, job):
                 self.shared.keep(self.files, key, (now, items, ledger), FIGURES_KEPT)
                 return items
-        items = web_turns.artifacts_of(state, job, now)
+        items = web_turns.artifacts_of(state, job, now, checkpoint=checkpoint) if checkpoint is not None else web_turns.artifacts_of(state, job, now)
         # Read after them: an upload that changes the ledger in between went through "uploading", which is read again whole.
         self.shared.keep(self.files, key, (now, items, ledger_rev(state, job) if items else None), FIGURES_KEPT)
         self.files_due(now, items)
@@ -2631,13 +3670,22 @@ class Collector:
         if any(item.get("uploading") for item in items):
             self.due = min(self.due, at + FILES_GOING)
 
-    def ended_extras(self, state, job) -> dict:
+    def ended_extras(self, state, job, include_steps=True, checkpoint=None) -> dict:
         """The process, plan and figures of an ended turn, read once (they do not change once it has ended)."""
         key = (job_key(job.get("message_id"), job.get("job_id")), str(job.get("updated_at")))
         found = self.shared.recall(self.extra, key)
-        if found is None:
-            found = web_turns.extras(state, job, False)
-            self.shared.keep(self.extra, key, found, EXTRA_KEPT)
+        if found is not None:
+            return found
+        if not include_steps:
+            short_key = (*key, "nosteps")
+            found = self.shared.recall(self.extra, short_key)
+            if found is not None:
+                return found
+            found = web_turns.extras(state, job, False, include_steps=False, checkpoint=checkpoint)
+            self.shared.keep(self.extra, short_key, found, EXTRA_KEPT)
+            return found
+        found = web_turns.extras(state, job, False, checkpoint=checkpoint) if checkpoint is not None else web_turns.extras(state, job, False)
+        self.shared.keep(self.extra, key, found, EXTRA_KEPT)
         return found
 
     def room_fields(self, state, turn, job, *, butler=False, lead=False) -> None:
@@ -2645,7 +3693,7 @@ class Collector:
         turn's ``relayed_at``; neither on a lead's (its answers are at the top level already)."""
         if butler:
             handed = self.room.handed(state, job, label=lambda topic: self.label_of(state, topic), project=lambda pid: self.project_of(state, pid),
-                                      member=lambda topic: project_of(self.kept_json(topic_file(state, topic))[0]))
+                                      member=lambda topic: project_of(self.kept_json(topic_file(state, topic), readonly=True)[0]))
             if handed:
                 turn["handed"] = handed
         elif not lead:
@@ -2679,7 +3727,7 @@ class Collector:
             self.shared.keep(self.shared.traces, str(path), (stamp, snapshot), TRACES_KEPT)
         return snapshot
 
-    def live_turn(self, state, topic, seq, job, wakes=None, now=0.0, butler=False) -> dict:
+    def live_turn(self, state, topic, seq, job, wakes=None, now=0.0, butler=False, *, checkpoint=None) -> dict:
         notes, snapshot = [], None
         try:
             snapshot = self.trace_of(state, job) or {}
@@ -2698,7 +3746,7 @@ class Collector:
                 "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
         if job.get("status") == "cancel_requested":
             turn["stopping"] = True  # T1130: as the topic's progress ``stopping``.
-        turn.update(web_turns.extras(state, job, job.get("status") in RUNNING, now or time.time(), snapshot))
+        turn.update(web_turns.extras(state, job, job.get("status") in RUNNING, now or time.time(), snapshot, checkpoint=checkpoint))
         web_pairing.put_images(turn, self.images.shown(job, topic, turn["started_at"], now or time.time()) if self.images else [])
         estimate_of(job, turn)
         started = (wakes or {}).get(job_key(job.get("message_id"), job.get("job_id")))
@@ -2724,13 +3772,7 @@ class Collector:
             lead = str(record.get("lead_topic_id") or "")
             word, why = self.project_state(record, [lead, *members])
             forced_this = force is True or (isinstance(force, (set, frozenset)) and str(pid) in force)
-            held = self.shared.project_revs.get(pid)
-            if held is not None and held[0] is record:
-                rec_rev = held[1]
-            else:
-                rec_rev = web_sync.rev(record)
-                with self.shared.lock:
-                    self.shared.project_revs[pid] = (record, rec_rev)
+            rec_rev = self._project_rev(record)
             pstate = record.get("state")
             member_states = tuple(self.states.get(topic) for topic in members) if (first and pstate != projects.CANCELLED) else None
             kept = self.shared.project_rows.get(pid)
@@ -2764,7 +3806,7 @@ class Collector:
             except Exception:  # noqa: BLE001 - the rest of the project is still worth pushing
                 memory, library, version = [], [], ""
             progress = owner_progress(state, chat, {"goal": project_lead.lead_goal(record), **progress_fields(
-                record, self.inbox_of(state, str(pid)) if turn_source.enabled() else ())})
+                record, self.inbox_of(state, str(pid), readonly=True) if turn_source.enabled() else ())})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first else {}
             try:
@@ -3187,11 +4229,11 @@ def optional_fields(item) -> dict:
             if item[key] or key == "waiting_on" and item[key] is not None}
 
 
-def checkpoint_fields(record) -> dict:
+def checkpoint_fields(record, checkpoint=None) -> dict:
     """What a running topic's checkpoint (the file ``record`` names) says that its ``progress`` carries besides core/progress.py's: its
     ``next_step`` (NEXT_STEP characters; not the seed's, not "无"), and ``waiting``, the ``question`` it asks the owner while its
     ``requires_user`` is true (WAITING_TEXT). Each only when there is one (docs/web.md 进度)."""
-    found = current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/turns/live.py), else the file.
+    found = checkpoint if checkpoint is not None else current_checkpoint(record)  # The 本机实时通道's copy while it runs (app/turns/live.py), else the file.
     step = checkpoint_next(found)[:NEXT_STEP]  # The 专项's 进度一行 reads a member's the same way (app/project/project_facts.py).
     asked = " ".join(str(found.get("question") or "").split())
     out = {}

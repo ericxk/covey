@@ -5,7 +5,7 @@ one read of the disk they make is lead_starts' (a member's task records), as the
 from __future__ import annotations
 
 import time
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
@@ -121,32 +121,50 @@ class _Latest:
 
     def __init__(self, keys) -> None:
         self.keys = sorted(set(keys))
+        self.rank = {key: idx + 1 for idx, key in enumerate(self.keys)}
         self.tree = [()] * (len(self.keys) + 1)
 
     def add(self, key, pos, jid) -> None:
-        at = bisect_left(self.keys, key) + 1
-        while at < len(self.tree):
-            self.tree[at] = _latest_two(self.tree[at], ((pos, jid),))
+        at = self.rank[key]
+        pair = ((pos, jid),)
+        tree = self.tree
+        limit = len(tree)
+        while at < limit:
+            tree[at] = _latest_two(tree[at], pair)
             at += at & -at
 
     def below(self, key=None) -> tuple:
         """((pos, jid), ...) latest first, of the rows whose key is below ``key`` (None: all of them)."""
+        if not self.keys:
+            return ()
         at = len(self.keys) if key is None else bisect_left(self.keys, key)
         found = ()
+        tree = self.tree
         while at > 0:
-            found = _latest_two(found, self.tree[at])
+            found = _latest_two(found, tree[at])
             at -= at & -at
         return found
 
 
 def _latest_two(one, other) -> tuple:
-    found = []
-    for pos, jid in sorted((*one, *other), reverse=True):
-        if not found or jid != found[0][1]:
-            found.append((pos, jid))
-            if len(found) == 2:
-                break
-    return tuple(found)
+    if not one:
+        return other
+    if not other:
+        return one
+    if len(one) == 1 and len(other) == 1:
+        p1, p2 = one[0], other[0]
+        if p1 < p2:
+            p1, p2 = p2, p1
+        return (p1,) if p1[1] == p2[1] else (p1, p2)
+    best1 = best2 = None
+    for pair in (*one, *other):
+        if best1 is None or pair > best1:
+            if best1 is not None and best1[1] != pair[1]:
+                best2 = best1
+            best1 = pair
+        elif pair[1] != best1[1] and (best2 is None or pair > best2):
+            best2 = pair
+    return (best1,) if best2 is None else (best1, best2)
 
 
 def _latest_not(found, jid) -> int:
@@ -159,23 +177,72 @@ def _earlier_replies(out) -> dict:
     (``_ran_before``)} for the user rows that have one. ``_ran_before`` compares execution starts when both tasks have one and
     job ids otherwise, so the non-user rows go into four trees by what is known of their task (a start or not, queued or not);
     each user row asks the one or two that answer for its own task, and the rows are walked from the end so that only the rows
-    after it are in them."""
+    after it are in them.
+
+    An O(H) backward scalar pre-scan tracks the minimum execution order among replies after each row: when no user row can have
+    an earlier reply after it (the common ordered history), no Fenwick trees are built at all; otherwise only replies after the
+    earliest candidate user row enter the trees."""
     starts = {}
 
     def start(record):
-        if id(record) not in starts:
-            starts[id(record)] = _exec_start(record)
-        return starts[id(record)]
+        rid = id(record)
+        if rid not in starts:
+            starts[rid] = _exec_start(record)
+        return starts[rid]
 
-    replies = [(pos, job, _job_id_of(job)) for pos, (row, job, _) in enumerate(out) if row.get("role") != "user"]
-    replies = [(pos, job, jid, start(job)) for pos, job, jid in replies if jid > 0]
-    by_start = _Latest((began, jid) for _, _, jid, began in replies if began is not None)
-    started = _Latest(jid for _, _, jid, began in replies if began is not None)
-    unstarted = _Latest(jid for _, _, jid, began in replies if began is None)
-    unstarted_run = _Latest(jid for _, job, jid, began in replies if began is None and job.get("status") != "queued")
-    by_pos = {pos: (job, jid, began) for pos, job, jid, began in replies}
-    found = {}
+    min_by_start = None
+    min_started_jid = None
+    min_unstarted_jid = None
+    min_unstarted_run_jid = None
+    candidates = set()
+    replies = []
     for pos in range(len(out) - 1, -1, -1):
+        row, job, _ = out[pos]
+        jid = _job_id_of(job)
+        if row.get("role") != "user":
+            if jid <= 0:
+                continue
+            began = start(job)
+            replies.append((pos, job, jid, began))
+            if began is not None:
+                key = (began, jid)
+                if min_by_start is None or key < min_by_start:
+                    min_by_start = key
+                if min_started_jid is None or jid < min_started_jid:
+                    min_started_jid = jid
+            else:
+                if min_unstarted_jid is None or jid < min_unstarted_jid:
+                    min_unstarted_jid = jid
+                if job.get("status") != "queued" and (min_unstarted_run_jid is None or jid < min_unstarted_run_jid):
+                    min_unstarted_run_jid = jid
+            continue
+        if jid <= 0:
+            continue
+        began = start(job)
+        if began is not None:
+            if (min_by_start is not None and min_by_start < (began, jid)) or (
+                min_unstarted_run_jid is not None and min_unstarted_run_jid < jid
+            ):
+                candidates.add(pos)
+        elif job.get("status") == "queued":
+            if min_started_jid is not None or (min_unstarted_jid is not None and min_unstarted_jid < jid):
+                candidates.add(pos)
+        else:
+            if (min_started_jid is not None and min_started_jid < jid) or (
+                min_unstarted_jid is not None and min_unstarted_jid < jid
+            ):
+                candidates.add(pos)
+    if not candidates:
+        return {}
+    floor_pos = min(candidates)
+    tail_replies = [item for item in replies if item[0] > floor_pos]
+    by_start = _Latest((began, jid) for _, _, jid, began in tail_replies if began is not None)
+    started = _Latest(jid for _, _, jid, began in tail_replies if began is not None)
+    unstarted = _Latest(jid for _, _, jid, began in tail_replies if began is None)
+    unstarted_run = _Latest(jid for _, job, jid, began in tail_replies if began is None and job.get("status") != "queued")
+    by_pos = {pos: (job, jid, began) for pos, job, jid, began in tail_replies}
+    found = {}
+    for pos in range(len(out) - 1, floor_pos - 1, -1):
         row, job, _ = out[pos]
         if row.get("role") != "user":
             if pos not in by_pos:
@@ -189,9 +256,9 @@ def _earlier_replies(out) -> dict:
                 by_start.add((began, jid), pos, jid)
                 started.add(jid, pos, jid)
             continue
-        jid = _job_id_of(job)
-        if jid <= 0:
+        if pos not in candidates:
             continue
+        jid = _job_id_of(job)
         began = start(job)
         if began is not None:  # Earlier: one that started before it (the job id breaks a tie), or never started and is not queued with a lower job id.
             last = max(_latest_not(by_start.below((began, jid)), jid), _latest_not(unstarted_run.below(jid), jid))
@@ -332,6 +399,7 @@ def lead_starts(state, project, records, *, came=None, label=None, topic=None) -
     topic = topic or (lambda member: read_object(topic_file(state, member)))
     turns = sorted((board_read.started_at(record), job_key(record.get("message_id"), record.get("job_id")))
                    for record in records if not board_read.unrun(record))
+    begans = [began for began, _ in turns]
     out = {}
     for member in project.get("threads") or ():
         if not isinstance(member, str):
@@ -339,12 +407,12 @@ def lead_starts(state, project, records, *, came=None, label=None, topic=None) -
         at = came(member)
         if at is None:
             continue
-        owner = [key for began, key in turns if began <= at + 2]
-        if not owner:
+        idx = bisect_right(begans, at + 2) - 1
+        if idx < 0:
             continue
         number, title = label(member)
-        out.setdefault(owner[-1], []).append({"key": member, "number": int(number[1:]) if number[1:].isdigit() else 0, "title": title,
-                                              "harness": str(topic(member).get("harness_id") or "")})
+        out.setdefault(turns[idx][1], []).append({"key": member, "number": int(number[1:]) if number[1:].isdigit() else 0, "title": title,
+                                                  "harness": str(topic(member).get("harness_id") or "")})
     return out
 
 

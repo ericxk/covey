@@ -1502,6 +1502,9 @@ class WebSync:
             self.images_wait = now + IMAGES_WAIT
             return
         self.images_down = 0
+        if topics:
+            with self.shared.lock:
+                self.shared.images_gen += 1
         if only is not None:
             if topics and again:
                 self.touch_soon(topics)
