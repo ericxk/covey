@@ -1329,3 +1329,47 @@ class IndexReadTest(CardCase):
             shown = project_facts.facts(self.state, self.record(), 1100.0, {})
         self.assertEqual([call.args[1] for call in newest.call_args_list].count(LEAD), 1)
         self.assertTrue(shown.lead_running)
+
+
+class MemberKeptTest(CardCase):
+    """A member whose newest task has ended is drawn once and kept while its job and question records and its topic.json stay
+    (project_facts.member_view): a card with a hundred members was drawn whole every second while one of them ran. A member that
+    runs is drawn every time; a change of one member draws that one alone; MEMBER_SECONDS after, all are drawn again."""
+
+    def setUp(self):
+        super().setUp()  # Its state directory is its own: nothing another test kept is drawn from it.
+        for topic in (T2, T3):
+            projects.add_member(self.state, PID, topic)
+        self.job(T1, 1, "done", status_message="改完了")
+        self.job(T2, 2, "failed", status_message="跑挂了")
+        self.job(T3, 3, "running")
+
+    def drawn(self, now):
+        with mock.patch.object(project_facts, "newest_job", wraps=project_facts.newest_job) as newest:
+            shown = project_facts.facts(self.state, self.record(), now, {})
+        return shown, sorted(call.args[1] for call in newest.call_args_list if call.args[1] != LEAD)
+
+    def test_only_a_member_that_runs_or_changed_is_drawn_again(self):
+        first, read = self.drawn(1100.0)
+        self.assertEqual(read, sorted([T1, T2, T3]))
+        again, read = self.drawn(1101.0)
+        self.assertEqual(read, [T3])  # The one that runs: its 用时 moves on its own.
+        self.assertEqual([(m.topic_id, m.status, m.body) for m in again.members], [(m.topic_id, m.status, m.body) for m in first.members])
+        self.job(T2, 4, "done", status_message="重跑好了")
+        changed, read = self.drawn(1102.0)
+        self.assertEqual(read, sorted([T2, T3]))
+        self.assertEqual(next(m.body for m in changed.members if m.topic_id == T2), "重跑好了")
+        topic_file(self.state, T1).parent.mkdir(parents=True, exist_ok=True)
+        write_json(topic_file(self.state, T1), {"topic_id": T1, "chat_id": CHAT, "custom_title": "新名字"})
+        renamed, read = self.drawn(1103.0)
+        self.assertEqual(read, sorted([T1, T3]))
+        self.assertEqual(next(m.title for m in renamed.members if m.topic_id == T1), "新名字")
+        _, read = self.drawn(1103.0 + project_facts.MEMBER_SECONDS)
+        self.assertEqual(read, sorted([T1, T2, T3]))  # Drawn again all the same once that long has passed.
+
+    def test_a_question_of_a_member_draws_it_again(self):
+        self.drawn(1100.0)
+        upsert_job_record(self.state, "q-job", topic_id=T1, chat_id=CHAT, job_id=5, status="waiting_user")
+        shown, read = self.drawn(1101.0)
+        self.assertIn(T1, read)
+        self.assertEqual(next(m.status for m in shown.members if m.topic_id == T1), project_facts.WAITING)

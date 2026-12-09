@@ -159,11 +159,14 @@ def _lock(path):
     return resource_lock("record", path)
 
 
-def read_record(state_dir, project_id) -> dict:
-    """The record of ``project_id``; {} when there is none or it cannot be read (or the id is not one)."""
+def read_record(state_dir, project_id, readonly=False) -> dict:
+    """The record of ``project_id``; {} when there is none or it cannot be read (or the id is not one). ``readonly``: the
+    cached record itself, not a copy, for a caller that changes nothing in it (a project.json is hundreds of KB, and the web
+    page, the cards and the patrol read them many times a second); the tests hand such a caller a view that refuses any change
+    (tests/support/readonly_records.py)."""
     if not valid_id(project_id):
         return {}
-    return file_cache.read_object_cached(record_path(state_dir, project_id), copy_result=True)
+    return file_cache.read_object_cached(record_path(state_dir, project_id), copy_result=not readonly)
 
 
 def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
@@ -180,10 +183,13 @@ def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
 
-def records(state_dir, chat_id=None, states=None) -> list:
+def records(state_dir, chat_id=None, states=None, readonly=False) -> list:
     """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out. ``states``: only
     those whose ``state`` is one of them (as written: one that names none is left out), and only they are copied, so a look
-    every few seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s)."""
+    every few seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s).
+    ``readonly``: the cached records themselves, none copied, for a caller that changes nothing in them (``read_record``)."""
+    if readonly:
+        return [record for record in _records_iter(state_dir, chat_id, copy_result=False) if states is None or record.get("state") in states]
     if states is None:
         return _records_iter(state_dir, chat_id=chat_id, copy_result=True)
     return [copy.deepcopy(record) for record in _records_iter(state_dir, chat_id, copy_result=False) if record.get("state") in states]
@@ -361,13 +367,14 @@ def remove_member(state_dir, project_id, topic_id) -> dict:
     return update(state_dir, project_id, change)
 
 
-def lead_record(state_dir, topic_id, chat_id=None) -> dict:
+def lead_record(state_dir, topic_id, chat_id=None, readonly=False) -> dict:
     """The record of the project whose lead topic is ``topic_id`` ({} for any other topic, and without COVEY_PROJECTS):
-    what the board's cell of a project (``cells``) and a click on its card (app/project/project_cards.py) are looked up by."""
+    what the board's cell of a project (``cells``) and a click on its card (app/project/project_cards.py) are looked up by.
+    ``readonly``: as ``read_record``'s."""
     if not is_lead_topic(state_dir, topic_id, chat_id):
         return {}
     found = topic_project(state_dir, topic_id)
-    return read_record(state_dir, found.id) if found is not None else {}
+    return read_record(state_dir, found.id, readonly=readonly) if found is not None else {}
 
 
 def card_message(record) -> str:

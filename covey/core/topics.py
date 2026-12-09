@@ -747,7 +747,7 @@ def label_title(state_dir, topic_id, unknown=""):
     if not topic_id:
         return "", unknown
     if projects.enabled():  # A project's lead is the board's cell of the project (core/projects.py cells): its name.
-        record = projects.lead_record(state_dir, topic_id)
+        record = projects.lead_record(state_dir, topic_id, readonly=True)
         if record:
             return "专项", " ".join(str(record.get("name") or "").split()) or unknown
     number = _numbers.get((str(Path(state_dir)), topic_id))  # Kept by topic_number: a number never changes.

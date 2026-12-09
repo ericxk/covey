@@ -1,9 +1,11 @@
-"""The tests' check that nothing changes a record a readonly query handed out (core/store.py JsonDirectoryStore.query).
+"""The tests' check that nothing changes a record a readonly read handed out (core/store.py JsonDirectoryStore.query, and
+core/file_cache.py read_object_cached without a copy: core/projects.py read_record, lead_record and records ``readonly``).
 
-``install`` (from this package's ``__init__``, before any test module loads covey) wraps ``JsonDirectoryStore.query``:
-with ``readonly=True`` each record comes as a ``Frozen`` view of the cached one, a dict (its lists ``FrozenList``) that
-raises ``RecordChanged`` on any change, nested ones included. In the Bridge such a record is the one every other reader
-of the store gets too, so a reader that changes it fails the test it runs in instead of what the others see.
+``install`` (from this package's ``__init__``, before any test module loads covey) wraps ``JsonDirectoryStore.query``
+and ``file_cache.read_object_cached``: with ``readonly=True`` (``copy_result=False``) each record comes as a ``Frozen``
+view of the cached one, a dict (its lists ``FrozenList``) that raises ``RecordChanged`` on any change, nested ones
+included. In the Bridge such a record is the one every other reader gets too, so a reader that changes it fails the
+test it runs in instead of what the others see.
 
 What a copy of one gives is as in the Bridge: ``copy.deepcopy`` gives plain dicts and lists, free to change; ``dict(view)``
 and ``copy.copy`` a plain dict whose nested values are still the shared ones, so still views.
@@ -92,3 +94,14 @@ def install() -> None:
     query.readonly_checked = True
     query.unchecked = real
     store.JsonDirectoryStore.query = query
+
+    from covey.core import file_cache
+
+    read = file_cache.read_object_cached
+
+    def read_object_cached(path, copy_result=True):
+        found = read(path, copy_result=copy_result)
+        return found if copy_result else frozen(found)
+
+    read_object_cached.unchecked = read
+    file_cache.read_object_cached = read_object_cached

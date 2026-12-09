@@ -641,7 +641,7 @@ def _global(state_dir) -> list:
 def _project_rows(state_dir, pid) -> list:
     """(row, archived?) of every line of the project's memory: memory.json's (tombstones too, with their meta) and what a
     full memory let go (memory-archive.json)."""
-    record = projects.read_record(state_dir, pid)
+    record = projects.read_record(state_dir, pid, readonly=True)
     rows = project_memory.entries(state_dir, record) if record else project_memory.stored(state_dir, pid)
     gone = project_memory.archived(state_dir, pid)
     return [(row, False) for row in rows] + [({**row, **(row.get("meta") or {})}, True) for row in gone]
@@ -676,7 +676,29 @@ def _decision_entry(row, scope, owner_key) -> Entry:
                  at=_number(row.get("at")), edited_at=_number(row.get("edited_at")))
 
 
+PROJECT_READ_SECONDS = 60.0  # A project's entries (``_project``) are made again at least this often, its files changed or not.
+
+
 def _project(state_dir, pid) -> list:
+    """Every entry of project ``pid``, made again only when one of the files it is made of changed (their stamps, as
+    core/file_cache.py sees them) or PROJECT_READ_SECONDS after it was last made. The web page asks for one entry of a project
+    for each memory line of each turn it builds, and the project cards count the rules every second: each ask made them all
+    again, reading and parsing seven files of a project with hundreds of lines (12-09: a tenth of the Bridge's CPU). The time is
+    for a read the network disk failed in passing (read as nothing, as before): it does not stand until the files change.
+    Kept in ``_cache`` (a test that clears it starts over); the Entry objects are frozen and shared, the list is the caller's."""
+    files = (projects.record_path(state_dir, pid), project_memory.memory_path(state_dir, pid), project_memory.meta_path(state_dir, pid),
+             project_memory.archive_path(state_dir, pid), sidecar_path(state_dir, "project", pid),
+             decisions_path(state_dir, "project", pid), codes_path(state_dir))
+    key, slot, clock = tuple(file_cache.stamp(path) for path in files), f"project:{Path(state_dir)}:{pid}", time.monotonic()
+    hit = _cache.get(slot)
+    if hit is not None and hit[0] == key and clock - hit[1] < PROJECT_READ_SECONDS:
+        return list(hit[2])
+    made = _project_entries(state_dir, pid)
+    _cache[slot] = (key, clock, tuple(made))
+    return made
+
+
+def _project_entries(state_dir, pid) -> list:
     extra = sidecar(state_dir, "project", pid)
     made = []
     for row, gone in _project_rows(state_dir, pid):

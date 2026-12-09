@@ -181,7 +181,7 @@ class ProjectCards:
         if not projects.enabled():
             return
         now = time.time() if now is None else now
-        for record in projects.records(ctx.state_dir):
+        for record in projects.records(ctx.state_dir, readonly=True):  # Every second: read as cached, none copied.
             if isinstance(record.get("pause_ask"), dict):
                 try:
                     self.ask(ctx, record, now)

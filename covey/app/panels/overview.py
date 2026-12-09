@@ -311,7 +311,7 @@ class Overview:
         waiting_topics = {wait.topic for wait in found_waits.all}
         rank = {"waiting": 0, "stopped": 1, "stuck": 2, "running": 3}
         found = []
-        for record in projects.records(state, chat):
+        for record in projects.records(state, chat, readonly=True):
             if record.get("state") != projects.ACTIVE or projects.folded(record):
                 continue
             lead, card = str(record.get("lead_topic_id") or ""), projects.card_message(record)

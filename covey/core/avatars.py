@@ -163,12 +163,12 @@ def _needs_rebalance(state_dir, leads: dict, project_id: str, current: str, pref
     peers = [pid for pid, pic in leads.items() if pid != project_id and pic == current]
     if not peers:
         return False
-    own = projects.read_record(state_dir, project_id)
+    own = projects.read_record(state_dir, project_id, readonly=True)
     if not own or projects.state_of(own) not in LIVE_STATES:
         return False
     own_key = _active_since(own, project_id)
     for peer_id in peers:
-        peer = projects.read_record(state_dir, peer_id)
+        peer = projects.read_record(state_dir, peer_id, readonly=True)
         if not peer or projects.state_of(peer) not in LIVE_STATES:
             continue
         if prefer_yield or _active_since(peer, peer_id) < own_key:

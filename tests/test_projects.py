@@ -243,6 +243,39 @@ class RecordTest(Case):
         self.assertEqual(Path(shared.call_args[0][0]), projects.record_path(self.state, PID))
 
 
+class ReadOnlyTest(Case):
+    """``readonly`` reads hand out the cached record itself, no copy (a project.json is hundreds of KB and the web page, the cards
+    and 手上的事 read them every second); the tests' guard (support/readonly_records.py) fails a reader that changes one. A plain
+    read is still a copy of its own, free to change."""
+
+    def setUp(self):
+        super().setUp()
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="一", project_id=PID))
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="二", project_id=OTHER))
+        projects.add_member(self.state, PID, "a1" * 16)
+        self.lead()
+
+    def test_readonly_reads_copy_nothing_and_refuse_a_change(self):
+        from support.readonly_records import Frozen, RecordChanged
+
+        with mock.patch("covey.core.file_cache.copy.deepcopy") as copied:
+            one = projects.read_record(self.state, PID, readonly=True)
+            lead = projects.lead_record(self.state, LEAD, CHAT, readonly=True)
+            every = projects.records(self.state, CHAT, readonly=True)
+            on = projects.records(self.state, CHAT, states=(projects.ACTIVE,), readonly=True)
+        copied.assert_not_called()
+        self.assertEqual((one["name"], lead["name"], [r["name"] for r in every], len(on)), ("一", "一", ["一", "二"], 2))
+        for record in (one, lead, *every):
+            self.assertIsInstance(record, Frozen)
+        with self.assertRaises(RecordChanged):
+            one["name"] = "改"
+        with self.assertRaises(RecordChanged):
+            every[0]["threads"].append("b2" * 16)
+        mine = projects.read_record(self.state, PID)
+        mine["threads"].append("b2" * 16)  # A copy of its own.
+        self.assertEqual(projects.read_record(self.state, PID, readonly=True)["threads"], ["a1" * 16])
+
+
 class TopicFieldTest(Case):
     def test_set_keeps_the_rest_of_topic_json_and_says_whether_it_changed(self):
         self.topic(THREAD, topic_number=7, workdir="/w", origin={"title": "t"})

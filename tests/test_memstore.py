@@ -142,6 +142,36 @@ class LazyTest(Case):
         self.assertEqual(memstore.seed_topics(self.state, now=NOW), 30)  # The maintenance's one walk.
 
 
+class ProjectReadTest(Case):
+    """A project's entries are made once and kept while its files stay as they are (``_project``): the web page looks one up for each
+    memory line of each turn it builds, and every look used to read and parse the project's seven files again. A write to any of
+    them, a new line or a decision appended, is seen at the next look; so is everything again after PROJECT_READ_SECONDS."""
+
+    def test_a_project_s_files_are_read_once_while_they_stay_and_again_once_one_changes(self):
+        rule = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="改完先跑全量", now=NOW)
+        memstore.find(self.state, rule.code)
+        with mock.patch.object(project_memory, "entries", wraps=project_memory.entries) as read:
+            for _ in range(5):
+                self.assertEqual(memstore.find(self.state, rule.code), rule)
+            self.assertEqual(memstore.entries(self.state, scope="project", owner_key=PID, kinds=("rule",)), [rule])
+            self.assertEqual(read.call_count, 0)  # Nothing changed: not one file read again.
+            note = memstore.add(self.state, kind="note", scope="project", owner_key=PID, text="网页服务在 8080", now=NOW + 1)
+            self.assertEqual(memstore.find(self.state, note.code), note)
+            decision = memstore.add_decision(self.state, scope="project", owner_key=PID, question="合入吗？", answer="合入", now=NOW + 2)
+            self.assertEqual(memstore.find(self.state, decision.code), decision)  # decisions.jsonl grew: read again.
+            calls = read.call_count
+            self.assertGreater(calls, 0)
+            with mock.patch.object(memstore, "PROJECT_READ_SECONDS", 0.0):  # Once that long has passed: made again all the same.
+                self.assertEqual(memstore.find(self.state, rule.code), rule)
+            self.assertEqual(read.call_count, calls + 1)
+
+    def test_what_a_caller_gets_is_its_own_list(self):
+        memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="改完先跑全量", now=NOW)
+        found = memstore.entries(self.state, scope="project", owner_key=PID)
+        found.clear()
+        self.assertEqual(len(memstore.entries(self.state, scope="project", owner_key=PID)), 1)
+
+
 class WriteTest(Case):
     def test_add_in_every_scope_lands_in_the_store_every_release_reads_with_the_new_fields_beside(self):
         before = rev_mtime(self.state)

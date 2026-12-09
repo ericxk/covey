@@ -337,6 +337,9 @@ class Shared:
         self.receipts = {}  # project id -> {receipt file name: its row} (thread_end only).
         self.numbers = {}  # topic id -> its T number once it has one (a number is never changed): a project's rows name it.
         self.project_rows = {}  # project id -> (what it was built from, its item) (Collector.project_items).
+        # project id -> (its record as project_records keeps it, that record's web_sync.rev): a record is read again only when its file
+        # changed, so the same object has the same hash; each quick look hashed every project's whole record (12-09: 2 % of the CPU).
+        self.project_revs = {}
         self.project_stamps_at = {}  # project id -> monotonic clock when project_stamp() was last stat'ed for a closed project.
         self.job_seqs = {}  # topic id -> {job id: seq of its answer turn}, of a topic in a collaboration (the evidence's seq).
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
@@ -933,7 +936,7 @@ class Collector:
         with self.shared.lock:
             if topic in self.shared.starters:
                 return self.shared.starters[topic]
-        records = sorted(topic_job_records(state, topic, chat_id=chat), key=board_read.job_number)
+        records = sorted(topic_job_records(state, topic, chat_id=chat, readonly=True), key=board_read.job_number)
         found = next((str(record.get("sender_id") or "") for record in records if record.get("sender_id")), "")
         if records:
             with self.shared.lock:
@@ -991,7 +994,9 @@ class Collector:
         seq = self.shared.next_seq()
         self.doing = f"topic {topic[:12]}"
         chat = self.chat_for(topic, chat)  # A group's topic is read in its group (data contract v61).
-        records = sorted(topic_job_records(state, topic, chat_id=chat), key=board_read.job_number)
+        # As the store keeps them, not copies: a build only reads its records (the tests' readonly guard holds it to that), and a
+        # running lead with hundreds of them is built every second (12-09: their copies were 6 % of the Bridge's CPU).
+        records = sorted(topic_job_records(state, topic, chat_id=chat, readonly=True), key=board_read.job_number)
         self.at = topic
         inputs = self.inputs(state, chat, topic, records) if sent is not None else None
         if sent is not None and self.unchanged(topic, inputs, now, sent):
@@ -1759,13 +1764,13 @@ class Collector:
         home_room = "butler" if pure_butler else f"lead:{lead_pid}" if lead_pid else f"topic:{topic}"
         all_records = list(records)
         for _, track_id in tracks or ():
-            all_records.extend(topic_job_records(state, track_id))
+            all_records.extend(topic_job_records(state, track_id, readonly=True))
         by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
         by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
         intervals = []
         if not pure_butler and not lead_pid:
             all_projects = list(self.projects.values()) if self.projects else (
-                projects.records(state, chat) if projects.enabled() else []
+                projects.records(state, chat, readonly=True) if projects.enabled() else []
             )
             intervals = _topic_project_intervals(topic, all_projects)
         for turn in turns:
@@ -2100,7 +2105,7 @@ class Collector:
         process of its newest EXTRA_TURNS, as for the butler's own. A track's task still running shows once its answer is written."""
         out = []
         for slot, track in tracks:
-            records = sorted(topic_job_records(state, track), key=board_read.job_number)
+            records = sorted(topic_job_records(state, track, readonly=True), key=board_read.job_number)
             rows = self.rows(state, track)
             if not records and not rows:
                 continue
@@ -2713,7 +2718,13 @@ class Collector:
             lead = str(record.get("lead_topic_id") or "")
             word, why = self.project_state(record, [lead, *members])
             forced_this = force is True or (isinstance(force, (set, frozenset)) and str(pid) in force)
-            rec_rev = web_sync.rev(record)
+            held = self.shared.project_revs.get(pid)
+            if held is not None and held[0] is record:
+                rec_rev = held[1]
+            else:
+                rec_rev = web_sync.rev(record)
+                with self.shared.lock:
+                    self.shared.project_revs[pid] = (record, rec_rev)
             pstate = record.get("state")
             member_states = tuple(self.states.get(topic) for topic in members) if (first and pstate != projects.CANCELLED) else None
             kept = self.shared.project_rows.get(pid)

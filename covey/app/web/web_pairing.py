@@ -315,7 +315,7 @@ def retried(records, entries) -> dict:
 def first_came(state, member):
     """When ``member``'s first task (by job number) that ran came in (its record's ``created_at``, else its start), None while it has
     none: what ``lead_starts`` pairs a member with its lead's turn by. Never changes once there is one."""
-    jobs = [record for record in topic_job_records(state, member) if not board_read.unrun(record)]
+    jobs = [record for record in topic_job_records(state, member, readonly=True) if not board_read.unrun(record)]
     if not jobs:
         return None
     first = min(jobs, key=board_read.job_number)

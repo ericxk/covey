@@ -11,6 +11,7 @@ the butler or the lead gave for him) read there as his. The page shows them as t
 ``Origins`` reads the butler's request records (core/butler_opened.py) and job records once per message id; the rest is pure."""
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -163,8 +164,10 @@ def _handoff_materials(prompt: str) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
+@functools.lru_cache(maxsize=web_images.TEXTS_KEPT)
 def _clean_quote_text(raw: str) -> tuple[str, str]:
-    """Clean quoted/forwarded context for display, returning ``(label, clean_text)``."""
+    """Clean quoted/forwarded context for display, returning ``(label, clean_text)``. Kept by its words: a running lead's
+    history is built again every second (web_images.TEXTS_KEPT)."""
     text = clean_card_markup(web_images.scrub(redact_inline_attachments(raw))).strip()
     if not text:
         return "", ""

@@ -673,10 +673,11 @@ def stuck_running(found: Groups, now, off=()) -> dict:
 
 
 def halted_projects(state, chat) -> dict:
-    """project id -> the record of each of ``chat``'s projects a guard paused (core/projects.py halted), {} with 专项 off."""
+    """project id -> the record of each of ``chat``'s projects a guard paused (core/projects.py halted), {} with 专项 off. Every
+    record is looked at as cached and only the paused ones (seldom any) are copied: 手上的事 and the web page ask every second."""
     if not projects.enabled():
         return {}
-    return {str(record.get("id")): record for record in projects.records(state, chat) if projects.halted(record)}
+    return {str(record.get("id")): copy.deepcopy(record) for record in projects.records(state, chat, readonly=True) if projects.halted(record)}
 
 
 PROPOSALS_AGE = 60.0  # Seconds ``waiting_proposals`` keeps what it read while the proposals' folder is unchanged.

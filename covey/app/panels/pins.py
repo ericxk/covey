@@ -226,7 +226,7 @@ def aimed(state, chat, row):
     (a 话题区's), the answer card its round sent into its thread (the job's answer_message_id), else its task card;
     every other row as ``board`` has it (the question card, the task card). A project's cell (core/projects.py cells: the
     row's topic is its lead's) is aimed by ``project_aimed``."""
-    lead = projects.lead_record(state, row["topic"], chat)
+    lead = projects.lead_record(state, row["topic"], chat, readonly=True)
     if lead:
         return project_aimed(state, chat, row, lead)
     answer = str((row.get("record") or {}).get("answer_message_id") or "")

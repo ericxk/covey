@@ -20,7 +20,7 @@ from covey.cards.facts import tile_count
 from covey.cards.project_card import (CANCELLED, CORRECTED, DONE, IDLE, RUNNING, STOPPED, STUCK, WAITING, Member,
                                       Project, progress_lines)
 from covey.app.card_publish import clock, words
-from covey.core import board_read, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects
+from covey.core import board_read, file_cache, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects
 from covey.core import project_actions, project_checklist, quiet_hours, topic_first, turn_words
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
@@ -44,6 +44,9 @@ PROGRESS_RANK = {WAITING: 0, STOPPED: 1, STUCK: 2, RUNNING: 3, CANCELLED: 4}  # 
 OWNER_STOPPED = "你停了这个专项"  # 原因 of a project the owner stopped (core/projects.py pause_tone ``cancelled``).
 NOTHING_RUNS = "没有话题在跑"
 WAITS_OUTSIDE = "在等外部结果"  # Nothing runs, a member's 到点回来看 is pending (its ``look`` after it).
+MEMBER_SECONDS = 10.0  # An ended member's fold (``member_view``) is drawn again at least this often: a 停住了 line may say when it retries.
+MEMBERS_KEPT = 4096  # Ended members' folds kept (``_members``); past it they all go and are drawn again as they are asked for.
+_members: dict = {}  # (state dir, topic id, url) -> (what its fold was drawn from, when, the Member)
 
 
 def newest_job(state_dir, topic_id):
@@ -110,6 +113,31 @@ def member_state(job, status, now) -> str:
 
 
 def member_view(state_dir, topic_id, now, url="", titles=None) -> Member:
+    """A member topic's fold on the card. One whose newest task has ended (做完, 停住了, 已停止) is drawn once and kept while what
+    it is drawn from stays (the store stamps of its job and question records, its topic.json, the Harness titles), MEMBER_SECONDS
+    at most: the card of a project with a hundred members was drawn whole every second while one of them ran, each draw reading
+    and copying every member's newest job again (12-09: a tenth of the Bridge's CPU went to the project cards). One that runs or
+    waits is drawn every time (its 用时 and its step move on their own). What it is drawn from is read first, so a change while
+    it is drawn shows at the next ask."""
+    state = Path(state_dir)
+    slot = (str(state), str(topic_id), url)
+    key = (directory_store(records_dir(state)).stamp(topic_id=topic_id), directory_store(state / "questions").stamp(topic_id=topic_id),
+           file_cache.stamp(topic_file(state, topic_id)), tuple(sorted((titles or {}).items())))
+    kept = _members.get(slot)
+    if kept is not None and kept[0] == key and 0 <= now - kept[1] < MEMBER_SECONDS:
+        return kept[2]
+    made = drawn_member(state, topic_id, now, url, titles)
+    if made.status not in (DONE, STOPPED, CANCELLED):
+        _members.pop(slot, None)
+        return made
+    if len(_members) >= MEMBERS_KEPT:
+        _members.clear()
+    _members[slot] = (key, now, made)
+    return made
+
+
+def drawn_member(state_dir, topic_id, now, url="", titles=None) -> Member:
+    """``member_view``'s fold drawn from the records now, nothing kept."""
     from covey.app.project import dispatch_cards as dc
 
     job = newest_job(state_dir, topic_id)
@@ -337,10 +365,15 @@ def checklist_next(record) -> str:
 def revisit_of(state_dir, record) -> dict:
     """The soonest 到点回来看 of the project's members (core/revisits.py records, which 话题优先 lets a member topic set):
     {at: its due time, fired: one of them is being looked at now, look: what the soonest looks at}; {} for none, and with
-    COVEY_REVISIT off."""
+    COVEY_REVISIT off. Only the members that have a record are read (the folder listed once): most have none, and a project of a
+    hundred members tried a hundred opens on the network disk each time its card or its web item was drawn."""
     if not revisit_records.enabled():
         return {}
-    found = [revisit_records.read(state_dir, topic) for topic in record.get("threads") or () if isinstance(topic, str) and topic]
+    try:
+        present = {name[:-len(".json")] for name in file_cache.names(Path(state_dir) / revisit_records.FOLDER)}
+    except OSError:
+        return {}
+    found = [revisit_records.read(state_dir, topic) for topic in record.get("threads") or () if isinstance(topic, str) and topic in present]
     found = [row for row in found if row]
     pending = sorted((row for row in found if row.get("state") == revisit_records.PENDING),
                      key=lambda row: float(row.get("due_at") or 0))

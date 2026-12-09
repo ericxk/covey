@@ -20,6 +20,7 @@ words and the ones a task showed him (its checkpoint's ``show_images``), sent up
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import io
 import re
@@ -63,6 +64,9 @@ PATH_RE = re.compile(
 )
 IMAGE_WORD = "（图片）"
 CARD_PLACEHOLDER_WORD = "[卡片消息]"
+# Owner lines cleaned for the page (``scrub``, ``clean_card_fallback``), kept by their words: a running lead's whole history (hundreds
+# of lines) is built again every second, and the same words come out the same each time (12-09: 3 % of the Bridge's CPU).
+TEXTS_KEPT = 8192
 _ATTACHMENT_IMAGE_RE = re.compile(r"^附件：图片 (\d+) 张(?:、(.+))?$")
 _ATTACHMENT_IMAGE_FAILED_RE = re.compile(r"^附件：图片 (\d+) 张(，.+)$")
 
@@ -79,8 +83,13 @@ class BadImage(ValueError):
 def scrub(text) -> str:
     """``text`` without local paths of received files: each "收到的附件" block becomes its "附件：…" line (none when the line before
     already is one, as a display text's is), a "附件下载失败" block the count of what failed, any other path to a received file
-    IMAGE_WORD."""
-    lines = str(text or "").split("\n")
+    IMAGE_WORD. The same words give the same line: kept (TEXTS_KEPT)."""
+    return _scrubbed(str(text or ""))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def _scrubbed(text: str) -> str:
+    lines = text.split("\n")
     out, i = [], 0
     while i < len(lines):
         line = lines[i]
@@ -114,11 +123,15 @@ def scrub(text) -> str:
 
 def clean_card_fallback(text, dropped_images: int = 0) -> str:
     """Remove standalone Feishu card upgrade fallback lines from displayed owner text and adjust
-    ``附件：图片 N 张`` summary lines by ``dropped_images`` filtered fallback placeholders."""
-    raw = str(text or "")
+    ``附件：图片 N 张`` summary lines by ``dropped_images`` filtered fallback placeholders. Kept by its words (TEXTS_KEPT)."""
+    return _without_fallback(str(text or ""), max(0, int(dropped_images or 0)))
+
+
+@functools.lru_cache(maxsize=TEXTS_KEPT)
+def _without_fallback(raw: str, dropped_images: int) -> str:
     cleaned = strip_card_fallback_lines(raw)
     changed = cleaned != raw
-    remaining = max(0, int(dropped_images or 0))
+    remaining = dropped_images
     if remaining and cleaned:
         out = []
         for line in cleaned.split("\n"):

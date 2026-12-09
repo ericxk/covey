@@ -496,3 +496,56 @@ class GuardTest(SkipCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QuickLookCostTest(SkipCase):
+    """What a quick look does every second costs no copy and no hash it can do without: a topic's build reads its job records as the
+    store keeps them (the tests' guard, support/readonly_records.py, fails a build that changes one), and a project's record is
+    hashed again only once the file it was read from changed (Shared.project_revs: the same object, the same hash)."""
+
+    def test_a_build_reads_its_job_records_as_the_store_keeps_them(self):
+        self.topic(status="running", lines=(("user", "做一下"),))
+        with mock.patch.object(app_collect, "topic_job_records", wraps=app_collect.topic_job_records) as read:
+            self.sync.push_once(T0)
+        mine = [call for call in read.call_args_list if call.args[1] == TOPIC]
+        self.assertTrue(mine)
+        self.assertTrue(all(call.kwargs.get("readonly") is True for call in mine))
+        self.assertIn(TOPIC, [item["key"] for item in self.web.items("topic")])
+
+    def test_a_project_record_is_hashed_again_only_once_its_file_changed(self):
+        name = projects.read_record(self.state, PID)["name"]
+        hashed = []
+        real = app_collect.web_sync.rev
+
+        def rev(data):
+            if isinstance(data, dict) and data.get("id") == PID and "threads" in data:
+                hashed.append(data.get("name"))
+            return real(data)
+        with mock.patch.object(app_collect.web_sync, "rev", side_effect=rev):
+            for step in range(4):
+                self.sync.push_once(T0 + step)
+            self.assertEqual(hashed, [name])
+            projects.update(self.state, PID, lambda record: record.update(name="改了名"))
+            self.sync.push_once(T0 + 2 * app_collect.PROJECTS_SECONDS)
+        self.assertEqual(hashed, [name, "改了名"])
+
+
+class OwnerLineTextTest(unittest.TestCase):
+    """An owner line's words are cleaned for the page the same way each time (web_images.scrub, clean_card_fallback; web_said's
+    quote): kept by the words, so a running lead's history of hundreds of lines built every second is not cleaned again."""
+
+    def test_the_same_words_are_cleaned_once(self):
+        from covey.app.web import web_images, web_said
+
+        words = "看一下这个\n收到的附件：\n- 图片：/absolute/state/incoming_media/a.png\n"
+        with mock.patch.object(web_images, "strip_card_fallback_lines", wraps=web_images.strip_card_fallback_lines) as strip:
+            first = [web_images.clean_card_fallback(web_images.scrub(words), 0) for _ in range(3)]
+        self.assertEqual(len(set(first)), 1)
+        self.assertNotIn("/absolute/state", first[0])
+        self.assertLessEqual(strip.call_count, 1)
+        self.assertEqual(web_images.scrub(None), web_images.scrub(""))
+        quoted = "回复上下文：\n> 原来那句话\n"
+        with mock.patch.object(web_said, "clean_card_markup", wraps=web_said.clean_card_markup) as clean:
+            again = [web_said._clean_quote_text(quoted) for _ in range(3)]
+        self.assertEqual(len(set(again)), 1)
+        self.assertLessEqual(clean.call_count, 1)
