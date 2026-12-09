@@ -51,6 +51,7 @@ from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose
 from covey.core.trace_store import load_trace
+from covey.core.turn_words import BRIDGE_DEFAULTS, bridge_title
 
 STEPS_KEPT = 80
 PROGRESS_NOTES_KEPT = 40
@@ -71,8 +72,6 @@ SYSTEM_SOURCES = AUTO_SOURCES | {turn_source.HANDOVER}  # Their owner line is th
 # A job written before turn_source, by its message id: the revisit and 长命令 wake-ups, a lead's wake-up.
 LEGACY_SOURCES = ((revisits.PREFIX, turn_source.BRIDGE_WAKE), ("bg-wake-", turn_source.BRIDGE_WAKE),
                   (projects.WAKE_PREFIX, turn_source.WAKE))
-BRIDGE_WAKE_HEAD = re.compile(r"^\[Bridge (?:叫醒|唤醒)\]\s*")
-REVISIT_HEAD = "到了上一轮约定的回看时间，要看的是："
 SYSTEM_LINE_CHARS = 80
 LABEL_CHARS = 80
 CHECKPOINT_TITLE = "更新检查点"  # core/trace.py CHECKPOINT_STEP: a command that writes the task's checkpoint.
@@ -676,14 +675,12 @@ def source_of(job, message_id="") -> str:
 
 
 def system_words(source, text) -> str:
-    """The one line the page shows for an owner line the Bridge wrote: its first line without the ``[Bridge 叫醒]`` head, a
-    revisit's as 到点回来看：<what to look at>, cut to SYSTEM_LINE_CHARS with an ellipsis."""
-    first = next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
-    first = BRIDGE_WAKE_HEAD.sub("", first)
-    if first.startswith(REVISIT_HEAD):
-        first = "到点回来看：" + first[len(REVISIT_HEAD):].strip()
-    elif source == turn_source.WAKE and not first:
-        first = "叫醒负责人"
+    """The one line the page shows for an owner line the Bridge wrote: a wake-up's or a revisit's title as its cards say it
+    (core/turn_words.py bridge_title: 收件箱有新回执, 到点回来看：<what to look at>), never the ``[Bridge 唤醒]`` orders after
+    the head; else its first line. Cut to SYSTEM_LINE_CHARS with an ellipsis."""
+    first = bridge_title(text) or next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+    if source == turn_source.WAKE and not first:
+        first = BRIDGE_DEFAULTS["唤醒"]
     return first if len(first) <= SYSTEM_LINE_CHARS else first[:SYSTEM_LINE_CHARS - 1] + "…"
 
 

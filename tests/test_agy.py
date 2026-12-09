@@ -592,6 +592,27 @@ class AntigravityTests(unittest.TestCase):
         rows = SimpleNamespace(result={"status": "ERROR", "error": "401 Unauthorized"}, invalid=False, sid=SID)
         self.assertEqual(stream_outcome(rows, 1, stopped), ("failed", "authentication_error"))
 
+    def test_a_not_found_once_the_conversation_is_under_way_is_a_passing_fault(self):
+        """2026-12-09: Antigravity said NOT_FOUND (code 404) three to five tool steps into four turns of gemini-4-neon, its
+        AGY_ERROR saying retryable false; each turn run again went through, and the owner had to click 检查并继续 for each.
+        Once the conversation began it is a passing server fault, which app/turns/auto_retry.py retries; before it began,
+        or at a stop, it stays what it was."""
+        from types import SimpleNamespace
+        from covey.backends.agy.errors import outcome
+        stderr = ("error: NOT_FOUND (code 404): Requested entity was not found.\n"
+                  'AGY_ERROR: {"short_error":"NOT_FOUND (code 404): Requested entity was not found.","status":"NOT_FOUND",'
+                  '"error_code":404,"code_kind":"http","retryable":false}')
+        running, stopped = threading.Event(), threading.Event()
+        stopped.set()
+        midway = SimpleNamespace(result={"status": "ERROR", "error": ""}, invalid=False, sid=SID)
+        self.assertEqual(outcome(midway, 3, stderr, running), ("failed", "server_fault"))
+        self.assertEqual(outcome(midway, 3, stderr, stopped), ("failed", "root_failed"))
+        unstarted = SimpleNamespace(result=None, invalid=False, sid=None)
+        self.assertEqual(outcome(unstarted, 3, stderr, running), ("failed", "process_exit"))
+        # Another error the turn did not name stays as it was.
+        other = "error: INVALID_ARGUMENT (code 400): bad request"
+        self.assertEqual(outcome(midway, 3, other, running), ("failed", "root_failed"))
+
     def test_stop_ends_the_process_and_is_not_resumable(self):
         cancel = threading.Event()
         threading.Timer(1.0, cancel.set).start()

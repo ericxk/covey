@@ -108,7 +108,7 @@ class JobDispatch:
             app.record_job_state(record_ctx, job, 'failed', failure.STARTUP_FAILED + reason)
             app.runtime.unregister_reply_job(job)
             project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
-            if project_loop.quiet_start(ctx.state_dir, job):
+            if project_loop.failure_held(self.runtime.log, ctx.state_dir, find_job_record(ctx.state_dir, job.message_id) or {}):
                 # A lead's wake-up after its turn that did not start either: the owner was told then, the loop tries
                 # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.
                 self.runtime.log(f'backend startup notice held job=#{job.job_id}: its lead did not start before either')
@@ -128,6 +128,10 @@ class JobDispatch:
             # slash commands are retired. Never infer or rerun a failed send.
             record = find_job_record(ctx.state_dir, job.message_id)
             if record and record.get('status') in {'failed', 'interrupted'}:
+                if project_loop.failure_held(self.runtime.log, ctx.state_dir, record):
+                    # A lead's wake-up the owner was not in: its receipts go back and the loop wakes the lead again.
+                    self.runtime.log(f'wake-up failure not told job=#{job.job_id}: its receipts go back to the lead')
+                    return
                 try:
                     app.controls.show_recovery_card(record_ctx, record)
                 except (OSError, ValueError, RuntimeError) as exc:

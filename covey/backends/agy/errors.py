@@ -40,6 +40,11 @@ FAULT_RE = re.compile(r"\b50[0234] (?:internal|bad gateway|service unavailable|g
 # A safety block (Gemini's finish reasons and policy words): never a limit or a fault, whatever else the error says.
 POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bspii\b|violat|usage polic|"
                        r"content polic|acceptable use|flagged", re.I)
+# Google's NOT_FOUND once the conversation is under way (agy 1.5.27, 2026-12-09: "NOT_FOUND (code 404): Requested entity was
+# not found." 3 to 5 tool steps into four turns of gemini-4-neon, its AGY_ERROR saying retryable false; each one run again went
+# through): a passing fault of its server, retried as one (``outcome``). Before the conversation began it may be the account's
+# or the model's, and stays what the turn said.
+LOST_MIDWAY_RE = re.compile(r"\bNOT_FOUND\b|\(code 404\)")
 # The model is not the account's, not with this budget, or no longer anyone's (agy 1.5.18: 'invalid model selection
 # (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for model …' once its list lost the model;
 # 'unknown model key MODEL_PLACEHOLDER_M535: model not found' resuming a conversation of a model gone). T872.
@@ -126,13 +131,19 @@ def error_words(rows, stderr) -> str:
 
 def outcome(rows, rc, stderr, cancel_event):
     """``stream_outcome``, with a process that ended before its conversation for want of a login said as one, and one
-    that said nothing of its own whose stderr names a safety block or a model the account cannot use said as that."""
+    that said nothing of its own whose stderr names a safety block or a model the account cannot use said as that, or,
+    its conversation under way, a NOT_FOUND of Google's (LOST_MIDWAY_RE) as a passing server fault."""
     status, code = stream_outcome(rows, rc, cancel_event)
     if code in ("process_exit", "root_incomplete") and rows.sid is None and auth_failure(stderr):
         code = "authentication_error"
     elif status == "failed" and code in UNSAID:
-        said = error_code(error_words(rows, stderr))
-        code = said if said in ("policy_refusal", "model_unavailable") else code
+        words = error_words(rows, stderr)
+        said = error_code(words)
+        if said in ("policy_refusal", "model_unavailable"):
+            code = said
+        elif (not said and rows.sid is not None and LOST_MIDWAY_RE.search(words)
+              and not (cancel_event is not None and cancel_event.is_set())):
+            code = "server_fault"
     return status, code
 
 

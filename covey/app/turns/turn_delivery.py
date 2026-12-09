@@ -16,8 +16,8 @@ from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display,
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import (FILE_BYTES, display_saved_reply, paused_question_delivery_key,
                                       saved_delivery_key, saved_delivery_kind)
-from covey.core.jobs import job_key, owner_stopped, quick_held, upsert_job_record
-from covey.core import (background, failure, memory_words, placement, repo_check, topic_repos,
+from covey.core.jobs import find_job_record, job_key, owner_stopped, quick_held, upsert_job_record
+from covey.core import (background, failure, memory_words, placement, projects, repo_check, topic_repos,
                         turn_source, turn_words, web_sync)
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
@@ -115,6 +115,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.silent = False  # A project lead's wake-up turn: its saved reply is not sent (app/project/project_loop.py silent).
         self.lead_quiet = False  # That one: its report notes go apart (app/project/project_loop.py report_out).
         self.quiet_revisit = False  # A revisit turn that found nothing new: not sent, not relayed (app/panels/revisits.py silent).
+        # A lead's wake-up the owner was not in that failed: nothing said of it, the loop wakes the lead again with its
+        # receipts (app/project/project_loop.py failure_held).
+        self.held_failure = False
         self.listed = False  # A stopped or refused butler turn's card (or top-level notice) lists its supplements.
         self.display_text = None  # The reply as its card shows it, once deliver has it.
         # The answer card sent on its own (_answer_apart), saved as the job's answer_message_id: the pinned board
@@ -168,6 +171,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             # A 协作 ask's turn (app/collab/collab_flow.py): whatever its end, nothing is sent; its saved reply counts as delivered
             # (rule 5: its record keeps it), and its collaboration record settles it once its runner is gone.
             self.silent = True
+        if turn.status == "failed" and not standalone_verified and projects.woken(job):
+            # Its record as the turn ends (the last write still said running), with why it failed.
+            record = {**(find_job_record(ctx.state_dir, job.message_id) or {}), "topic_id": job.topic_id,
+                      "job_id": job.job_id, "message_id": job.message_id, "status": "failed", **self.failure_fields()}
+            self.held_failure = project_loop.failure_held(self.runtime.log, ctx.state_dir, record)
         self.note_standalone_result(standalone_verified and not self.in_place and not self.silent, standalone_question)
         mark(job, 'delivery_started')
         set_failure(None)
@@ -350,6 +358,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if self.silent:
             self.runtime.log(f"wake-up reply kept, not sent job=#{job.job_id}")
             return True, False  # Saved and counted as delivered: nothing redelivers it (app/project/project_loop.py silent).
+        if self.held_failure:
+            self.runtime.log(f"wake-up failure not told job=#{job.job_id}: its receipts go back to the lead")
+            return True, False  # Nothing to deliver: no reply was saved, and the loop's next wake-up takes the receipts.
         if self.web_only:
             return True, False  # Pure-web delivery: saved reply + history are authoritative; no Feishu send.
         if self.external_channel:

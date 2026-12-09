@@ -17,6 +17,7 @@ from covey.core import look, web_sync
 from covey.core.jobs import job_stop_action_value
 from covey.core.text import safe_text
 from covey.core.topics import shown_title
+from covey.core.turn_words import bridge_title
 from covey.cards.elements import button_row, find_element, fold, grey, markdown_panel, md, topic_button
 from covey.cards.review import question_preview, queued_summary, running_summary
 from covey.cards.topic_actions import switch_button
@@ -80,8 +81,10 @@ SLIM_DETAILS_TITLE = "详情"
 def card_title_for_question(question: str, runtime: CardRuntime) -> str:
     """The title after T12 · #196 (the title bar and the chat-list and Pin preview): the request's first 24
     characters, two lines in the topic side panel (36 took three there), written as every card
-    writes a title (core/topics.py shown_title: 验收：睡 75 秒, as the answer card and the hand-off say it)."""
-    return shown_title(runtime.compact_text(look.strip_recommended(question), 24)) or runtime.default_title
+    writes a title (core/topics.py shown_title: 验收：睡 75 秒, as the answer card and the hand-off say it). A turn the
+    Bridge started reads as what it is about (core/turn_words.py bridge_title: 收件箱有新回执), never its orders."""
+    shown = bridge_title(question) or look.strip_recommended(question)
+    return shown_title(runtime.compact_text(shown, 24)) or runtime.default_title
 
 
 HEAD_ID = "task_head"

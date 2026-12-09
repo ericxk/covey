@@ -97,7 +97,7 @@
 | 任意布局 × `answer_only`（直答话题） | 否 | THREAD | 无 | NONE | NONE | 否 | 否 | 否 | 是 | NONE |
 | `topics` × 任意 | 否 | THREAD | 无 | NONE | NONE | 否 | 是 | 否 | 否 | THREAD |
 
-专项负责人的**每一轮都不出任务卡**（`area` × `lead` 的 `task_card` 是 NONE，用户定的）：唤醒轮（消息 id 以 `lead-` 开头，`core/projects.py` 的 `is_wake`）、用户引用专项卡或负责人的回答说的（`om_`）、网页上对负责人说的（`web-`）、管家 `project_send` 转来的（`main-`）、回答问题后的续接和它们的重试，都算安静轮，跑多久都不发卡（`Cards.reveal` 不发），负责人在做什么看专项卡的“负责人”一行。只有用户自己的飞书消息有表情（`marked` 只认 `om_`）。唤醒轮的已授权回复默认不发（`TurnDelivery.silent`），除非负责人在这一轮里记了一条按风格该报的 `report` 进展，或这一轮派了活、停了话题、替用户答了或转交了问题（专项记录的 `acted`）；其余的轮，结论是顶层一条新消息，带说话人“专项「名」· 负责人”。没做完（失败、被拒、回答没发出去）的轮在顶层说一句（`app/butler/quiet_delivery.py` 的 `top_notice`、`undelivered_notice`）。管家关着（`topics` 布局）时负责人剩下的部分照旧在话题串里出卡。
+专项负责人的**每一轮都不出任务卡**（`area` × `lead` 的 `task_card` 是 NONE，用户定的）：唤醒轮（消息 id 以 `lead-` 开头，`core/projects.py` 的 `is_wake`）、用户引用专项卡或负责人的回答说的（`om_`）、网页上对负责人说的（`web-`）、管家 `project_send` 转来的（`main-`）、回答问题后的续接和它们的重试，都算安静轮，跑多久都不发卡（`Cards.reveal` 不发），负责人在做什么看专项卡的“负责人”一行。只有用户自己的飞书消息有表情（`marked` 只认 `om_`）。唤醒轮的已授权回复默认不发（`TurnDelivery.silent`），除非负责人在这一轮里记了一条按风格该报的 `report` 进展，或这一轮派了活、停了话题、替用户答了或转交了问题（专项记录的 `acted`）；其余的轮，结论是顶层一条新消息，带说话人“专项「名」· 负责人”。没做完（失败、被拒、回答没发出去）的轮在顶层说一句（`app/butler/quiet_delivery.py` 的 `top_notice`、`undelivered_notice`）；用户不在场的唤醒轮失败或被打断时不说，回执退回、循环再叫醒，只有得用户自己处理的（登录、模型、拒绝、额度、后端起不来）一小时说一次（`project_loop.failure_held`）。管家关着（`topics` 布局）时负责人剩下的部分照旧在话题串里出卡。
 
 | 字段 | 含义 | 读者 |
 | --- | --- | --- |

@@ -19,7 +19,8 @@ choice, not this module's.
   (core/longtask.py TaskMonitor), as the status line, the board and the butler's tools read them;
   ``BLANK_PHASES``, the status card's, also takes an empty phase as none;
 - ``request_line``: the round's request in one line (the status card's line, the answer card's "你问" block, a
-  topic's title without one of the butler's: core/topics.py topic_title).
+  topic's title without one of the butler's: core/topics.py topic_title); ``bridge_title``: how a turn the Bridge started
+  reads there and as a card's title (cards/streaming.py card_title_for_question), never its ``[Bridge 唤醒]`` orders.
 
 - ``defers``: a butler reply that says it will come back later ("稍后", "等下", "我去查") and names no topic that would
   bring it back; ``UNFOLLOWED`` the line the Bridge adds under such a reply when its turn handed nothing to a topic
@@ -78,13 +79,48 @@ _BOLD_WRAP = re.compile(r"\*\*([^*\n]+)\*\*")
 _UPGRADE_PLACEHOLDER = re.compile(r"请升级至最新版本客户端[，,]?\s*以查看内容[。.]?")
 _HR_LINE = re.compile(r"[-*_]{3,}")
 _WRAP_PREFIXES = ("【用户编辑了刚才的消息】", "【用户撤回了刚才那条补充】", "用户对当前提问的反馈")
+# A turn the Bridge started opens with its head: [Bridge 唤醒] a project lead's wake-up (app/project/project_loop.py WAKE_TEXT,
+# OWNER_START_TEXT), [Bridge 叫醒] a revisit or a 长命令's end (app/panels/revisits.py, app/panels/bg_commands.py). What follows
+# is the Agent's orders, not words for the owner: a stopped wake-up's card once read "[Bridge 唤醒] 收件箱有新回执，用户这…".
+BRIDGE_HEAD = re.compile(r"\s*\[Bridge (唤醒|叫醒)\]\s*")
+# How such a turn reads as a title, by the words its first line begins with after the head; a title ending in a colon
+# takes the rest of that line (what the revisit looks at). Any other is its first clause (``bridge_title``).
+BRIDGE_TITLES = (
+    ("用户刚建了这个专项", "安排专项开工"),
+    ("到了上一轮约定的回看时间，要看的是：", "到点回来看："),
+    ("你约的条件满足了，提前回来看：", "回看条件满足了："),
+    ("你约的条件检查出错，已经停了，提前叫醒你：", "回看条件检查出错："),
+    ("这个话题起的长命令有结束的了", "长命令有结束的了"),
+    ("这个话题起的长命令已超时未结束", "长命令超时还没结束"),
+)
+BRIDGE_DEFAULTS = {"唤醒": "收件箱有新回执", "叫醒": "到点回来看"}  # By the head, when nothing follows it.
+_CLAUSE_END = re.compile(r"[，。；：,;:]")
+
+
+def bridge_title(text) -> str:
+    """The title of a turn the Bridge started (``text`` opens with BRIDGE_HEAD), in the owner's words (BRIDGE_TITLES, else
+    the first clause after the head: 收件箱有新回执); '' for any other text. Never the head nor the orders after it."""
+    first = next((line for line in str(text or "").splitlines() if line.strip()), "")
+    head = BRIDGE_HEAD.match(first)
+    if head is None:
+        return ""
+    rest = first[head.end():].strip()
+    for begins, title in BRIDGE_TITLES:
+        if rest.startswith(begins):
+            tail = rest[len(begins):].strip() if title.endswith("：") else ""
+            return title + tail if tail else title.rstrip("：")
+    return _CLAUSE_END.split(rest, maxsplit=1)[0].strip() or BRIDGE_DEFAULTS[head.group(1)]
 
 
 def request_line(text):
     """The round's request in one line: its first line that says something, not a heading the Bridge or a form put
     before the words ("用户补充回答：", a line ending in a colon of a few characters), not an edit/recall wrapper or
     Feishu card downgrade placeholder, nor a code fence's own line (a message pasted inside ```PLAIN_TEXT read
-    "```PLAIN_TEXT" as a topic's title; the words inside the fence are the request)."""
+    "```PLAIN_TEXT" as a topic's title; the words inside the fence are the request). A turn the Bridge started reads as
+    what it is about (``bridge_title``), never its orders."""
+    title = bridge_title(text)
+    if title:
+        return title
     fallback = ""
     for raw in str(text or "").split("\n"):
         line = _FONT_TAG.sub("", raw).replace("\u2060", "").replace("\u200b", "").replace("\ufeff", "").replace("\u00a0", " ").strip()

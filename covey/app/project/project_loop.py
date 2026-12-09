@@ -46,8 +46,10 @@ when something happened since it last looked, and the mechanical checks that sto
   its task runner did not start), or failed as the next would (``stuck``: a refusal, a model the account cannot use, a
   login, or nothing done at all), and the latest ended less than DOWN_LADDER says ago. The receipts wait in the inbox; the
   retry, or the wake after the wait, reads them all in one turn, as any lead turn takes them. A receipt of the owner's own
-  doing that came after that turn (``start``, ``owner_choice``) still wakes it, once. A wake-up that does not start after
-  one that did not either tells the owner nothing (``quiet_start``): he was told when the first did not.
+  doing that came after that turn (``start``, ``owner_choice``) still wakes it, once.
+- A wake-up the owner was not in that fails or is cut off tells him nothing then (``failure_held``): its receipts go back
+  and the loop wakes the lead again. Only one he must mend (a login, a model, a refusal, a spent quota, a Harness that does
+  not start) is told, once an hour; failures that keep coming end in the wake guard's pause card.
 - ``silent`` (app/turns/turn_delivery.py TurnDelivery): the reply of a wake-up turn the owner was not in (``woken``) is not sent,
   done or waiting for the answer to what it asked (its question cards go all the same); its report notes that its style
   lets through (``project_lead.reportable``) go instead, as one message under who says it (``report_out``, W1-A C4: the
@@ -179,6 +181,8 @@ DOWN_LADDER = (60, 180, 600)  # The lead's turns that did not start, 1, 2, 3 or 
 # account cannot use, a login or an account block. T872, 2026-11-27: a lead on a model its account had lost woke every
 # 10 s, 12 failed turns in two minutes each time, until the wake guard paused the project.
 WONT_HEAL = frozenset({"policy_refusal", "model_unavailable", "authentication_error", "model_blocked"})
+# A wake-up's failure the owner is told of (``needs_owner``, ``failure_held``): the ones no retry mends, and a spent quota.
+OWNER_MENDS = WONT_HEAL | {auto_retry.QUOTA}
 
 
 def _times(given) -> list:
@@ -2070,19 +2074,37 @@ def stuck(job) -> bool:
     return code in ("root_failed", "process_exit", "root_incomplete") and idle
 
 
-def quiet_start(state_dir, job, now=None) -> bool:
-    """Whether the owner is told nothing of ``job``, a turn whose Harness did not start (app/turns/job_dispatch.py: no
-    后端暂不可用, no recovery card): it is a wake-up, so he is not there, and the lead's turn before it did not start
-    either, less than an hour ago: he was told of that one, and the loop tries again DOWN_LADDER apart (``limit_wait``).
-    Never raises: on any doubt he is told, as before."""
+def needs_owner(job) -> bool:
+    """Whether the failed turn ``job`` (a record) is one only the owner can mend, whatever the loop tries: its Harness did not
+    start (``backend_down``), or it failed as one of OWNER_MENDS."""
+    return backend_down(job) or failure.failure_code(job) in OWNER_MENDS
+
+
+def failure_held(log, state_dir, record, now=None) -> bool:
+    """Whether the owner is told nothing now of the turn of ``record``, a lead's wake-up he was not in (``woken``) that failed or
+    was cut off: no notice at the chat's top level, no recovery card (app/turns/turn_delivery.py, app/turns/job_dispatch.py,
+    app/clicks/task_controls.py report_unfinished). Nobody waits on it and nothing of it is lost: the receipts it took go back to
+    the inbox (project_lead.gives_back) and the loop wakes the lead again with them, after its automatic retry when one is
+    planned (``limit_wait``). 2026-12-09 17:26: Antigravity's NOT_FOUND three steps into a wake-up sent the owner a notice and a
+    停住了 card with 检查并继续, while the wake-up the loop queued 2 s later did the work.
+
+    He is told of one only he can mend (``needs_owner``: a login, a model, a refusal, a spent quota, a Harness that does not
+    start), once: not again while the lead's turn before it was such a one less than an hour ago, as the loop tries again
+    DOWN_LADDER apart. Of failures that keep coming he hears by the wake guard's pause card (FAIL_WAKES in a row,
+    ``pause_words``). A project not active wakes nobody: told. Never raises: on any doubt he is told, as before."""
     now = time.time() if now is None else now
     try:
-        if not projects.enabled() or not woken(state_dir, job):
+        if record.get("status") not in ("failed", "interrupted") or not projects.enabled() or not woken(state_dir, record):
             return False
-        number = int(job_field(job, "job_id") or 0)
-        earlier = [record for record in topic_job_records(Path(state_dir), job_field(job, "topic_id"))
-                   if int(record.get("job_id") or 0) < number]
-        before = max(earlier, key=lambda record: int(record.get("job_id") or 0), default=None)
-        return before is not None and backend_down(before) and now - board_read.ended_at(before) < HOUR
-    except Exception:  # noqa: BLE001 - on the failure path of a turn: he is told, as before
+        found = projects.topic_project(state_dir, str(record.get("topic_id") or ""))
+        if found is None or found.role != projects.LEAD or projects.read_record(state_dir, found.id).get("state") != projects.ACTIVE:
+            return False
+        if not needs_owner(record):
+            return True
+        number = int(record.get("job_id") or 0)
+        earlier = [job for job in topic_job_records(Path(state_dir), str(record["topic_id"])) if int(job.get("job_id") or 0) < number]
+        before = max(earlier, key=lambda job: int(job.get("job_id") or 0), default=None)
+        return before is not None and needs_owner(before) and now - board_read.ended_at(before) < HOUR
+    except Exception as exc:  # noqa: BLE001 - on the failure path of a turn: he is told, as before
+        log(f"wake-up failure told as before job=#{record.get('job_id')}: {type(exc).__name__}")
         return False

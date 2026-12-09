@@ -38,6 +38,7 @@ from covey.core.store import directory_store
 from covey.app import butler_reactions
 from covey.app.panels import bg_commands
 from covey.app.turns import auto_retry, policy_retry, subagent_recovery
+from covey.app.project import project_loop
 from covey.app.butler import relay_stops
 from covey.app.turns.recovery_cards import paint_answered, recovery_card, render_recovery_text
 from covey.app.channels.plain_presenter import PlainPresenter, is_external_channel, resolve_plain_channel
@@ -297,6 +298,10 @@ class TaskControls(Redelivery):
             return
         if restart and not questions:
             record = auto_retry.schedule_restart(ctx, record)
+        if project_loop.failure_held(self.runtime.log, ctx.state_dir, record):
+            # A lead's wake-up the owner was not in: its receipts go back and the loop wakes the lead again.
+            self.runtime.log(f"wake-up stop not told job=#{record.get('job_id')}: its receipts go back to the lead")
+            return
         if not self.show_recovery_card(ctx, record):
             reply_to = resolve_reply_target(ctx.state_dir, str(record.get("topic_id") or ""),
                                             record.get("reply_to_message_id"))

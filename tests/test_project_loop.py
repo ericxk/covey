@@ -702,8 +702,12 @@ class LimitTest(Loop):
                       status="failed", status_message=failure.STARTUP_FAILED + why)
         return key
 
-    def wake_job(self, number, message=""):
-        return SimpleNamespace(message_id=message or projects.wake_id(PID, number), job_id=number, topic_id=LEAD)
+    def wake_record(self, number, message=""):
+        """The record of the lead's turn ``number`` (a wake-up unless ``message`` says otherwise) once its Harness did not
+        start (``down``): as app/turns/job_dispatch.py has it when it asks whether to tell the owner."""
+        key = message or projects.wake_id(PID, number)
+        return find_job_record(self.state, key) or {"status": "failed", "status_message": failure.STARTUP_FAILED + "x",
+                                                    "topic_id": LEAD, "job_id": number, "message_id": key}
 
     def test_a_backend_that_does_not_start_wakes_the_lead_on_a_ladder_and_the_first_turn_that_starts_reads_every_receipt(self):
         # 2026-11-26 10:57: the lead's Claude Code on the remote machine failed its login check, a wake every 10 s, each
@@ -727,7 +731,7 @@ class LimitTest(Loop):
         self.stop.assert_not_called()
         self.assertEqual({line.split("why=")[1].split()[0] for line in self.logs if "wake held" in line}, {"down"})
         # The owner was told of the first that did not start; of the tries after it, nothing (app/turns/job_dispatch.py).
-        self.assertEqual([project_loop.quiet_start(self.state, self.wake_job(n), now=woken_at[n - 1] + 5)
+        self.assertEqual([project_loop.failure_held(self.logs.append, self.state, self.wake_record(n), now=woken_at[n - 1] + 5)
                           for n in range(1, 7)], [False] + [True] * 5)
         # Every receipt kept, unread.
         self.assertEqual([item["id"] for item in project_loop.unread(self.state, PID)], [item["id"] for item in came])
@@ -808,14 +812,59 @@ class LimitTest(Loop):
         self.assertEqual(self.woken(), [f"lead-{PID}-2"])
 
     def test_only_a_wake_up_after_a_lead_turn_that_did_not_start_tells_the_owner_nothing(self):
-        quiet = project_loop.quiet_start
-        self.assertFalse(quiet(self.state, self.wake_job(1), now=NOW))  # The first: he is told.
+        def quiet(record, now):
+            return project_loop.failure_held(self.logs.append, self.state, record, now=now)
+
+        self.assertFalse(quiet(self.wake_record(1), NOW))  # The first: he is told.
         self.down(1, NOW)
-        self.assertTrue(quiet(self.state, self.wake_job(2), now=NOW + 70))
-        self.assertFalse(quiet(self.state, self.wake_job(2, "om_owner"), now=NOW + 70))  # His own turn: told.
-        self.assertFalse(quiet(self.state, self.wake_job(2), now=NOW + HOUR + 1))  # An hour on: a new outage, told.
+        self.assertTrue(quiet(self.wake_record(2), NOW + 70))
+        self.assertFalse(quiet(self.wake_record(2, "om_owner"), NOW + 70))  # His own turn: told.
+        self.assertFalse(quiet(self.wake_record(2), NOW + HOUR + 1))  # An hour on: a new outage, told.
         write_job(self.state, "k-done", topic_id=LEAD, chat_id=CHAT, job_id=2, message_id="k-done", status="done")
-        self.assertFalse(quiet(self.state, self.wake_job(3), now=NOW + 70))  # The turn before it started: told.
+        self.assertFalse(quiet(self.wake_record(3), NOW + 70))  # The turn before it started: told.
+
+    def test_a_wake_up_that_failed_on_its_way_tells_the_owner_nothing_and_its_receipts_wake_the_lead_again(self):
+        """2026-12-09 17:26: three steps into a wake-up the owner was not in, Antigravity said NOT_FOUND (code 404); a notice
+        and a 停住了 card with 检查并继续 went to his chat, while the loop's next wake-up, 2 s on, took the same receipts and
+        did the work. Such a failure tells him nothing: the receipts go back and the lead is woken again."""
+        self.autowake()
+        came = self.receipt(text="T41 的任务 #7 做完了")
+        self.loop.tick(NOW + 5)
+        key = projects.wake_id(PID, 1)
+        self.assertEqual(self.woken(), [key])
+        write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=1, message_id=key, status="running")
+        self.assertEqual([item["id"] for item in project_lead.take_receipts(self.state, PID, key)], [came["id"]])
+        write_job(self.state, key, status="failed", failure_code="root_failed", tool_step_count=3, input_tokens=331286,
+                  timings={"execution_finished": NOW + 30})
+        record = find_job_record(self.state, key)
+        self.assertTrue(project_loop.failure_held(self.logs.append, self.state, record, now=NOW + 31))
+        self.assertTrue(project_loop.failure_held(self.logs.append, self.state, {**record, "status": "interrupted",
+                                                                                 "interrupted_by": "restart"}, now=NOW + 31))
+        self.loop.tick(NOW + 40)  # Not lost: the next look wakes the lead with it.
+        self.assertEqual(self.woken(), [key, projects.wake_id(PID, 2)])
+        self.assertEqual([item["id"] for item in project_loop.unread(self.state, PID)], [came["id"]])
+        # Told as before: the owner's own turn, a wake-up he spoke into, a project not active, a turn that ended well.
+        own = {**record, "message_id": "om_owner"}
+        self.assertFalse(project_loop.failure_held(self.logs.append, self.state, own, now=NOW + 31))
+        self.assertFalse(project_loop.failure_held(self.logs.append, self.state, {**record, projects.OWNER_PRESENT: True},
+                                                   now=NOW + 31))
+        self.assertFalse(project_loop.failure_held(self.logs.append, self.state, {**record, "status": "done"}, now=NOW + 31))
+        self.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP)
+        self.assertFalse(project_loop.failure_held(self.logs.append, self.state, record, now=NOW + 31))
+
+    def test_a_wake_up_failure_only_the_owner_can_mend_is_told_once_an_hour(self):
+        """A login, a model the account cannot use, a refusal or a spent quota fails the next wake-up as well: the owner is
+        told of the first, not of the tries after it (the loop waits DOWN_LADDER between them), and of one an hour on."""
+        for code in ("model_unavailable", "authentication_error", "policy_refusal", "quota_exhausted"):
+            with self.subTest(code=code):
+                self.setUp()
+                first = {"status": "failed", "failure_code": code, "topic_id": LEAD, "job_id": 1, "message_id": projects.wake_id(PID, 1)}
+                self.assertFalse(project_loop.failure_held(self.logs.append, self.state, first, now=NOW))
+                self.failed(1, ended=NOW, failure_code=code, auto_retry_state=None, auto_retry_kind=None, auto_retry_at=None,
+                            auto_retry_attempt=None)
+                second = {**first, "job_id": 2, "message_id": projects.wake_id(PID, 2)}
+                self.assertTrue(project_loop.failure_held(self.logs.append, self.state, second, now=NOW + 70))
+                self.assertFalse(project_loop.failure_held(self.logs.append, self.state, second, now=NOW + HOUR + 1))
 
     def test_topics_stopping_one_after_another_wake_the_lead_once_and_its_retry_reads_every_receipt(self):
         self.autowake()
@@ -1663,6 +1712,33 @@ class SilentTest(DeliverCase):
                 job = self.job(topic=self.lead_topic, message=message)
                 self.assertFalse(placement.quiet(self.state, job), message)
                 self.assertFalse(placement.cardless(self.state, job), message)
+
+    def test_a_wake_up_that_failed_on_its_way_says_nothing_at_the_top_level(self):
+        """2026-12-09 17:26: a wake-up the owner was not in failed three steps in on Antigravity's NOT_FOUND; a notice went to
+        the top level of his chat (and a 停住了 card after it), while the loop woke the lead again with the same receipts.
+        Now nothing is sent: the record keeps the failure, the receipts go back (app/project/project_loop.py failure_held)."""
+        failed = SimpleNamespace(error_code="root_failed", policy_event=None)
+        delivery = self.deliver(self.lead(), status="failed", verified=False, outcome=failed,
+                                reply="本轮任务未全部完成。主任务收尾时出错了。")
+        self.assertTrue(delivery.held_failure)
+        self.send_text.assert_not_called()
+        self.assertTrue(any("wake-up failure not told" in str(call) for call in delivery.runtime.log.call_args_list))
+        # One the owner must mend (a model his account cannot use) is told, at the top level as before.
+        unusable = SimpleNamespace(error_code="model_unavailable", policy_event=None)
+        delivery = self.deliver(self.lead(), status="failed", verified=False, outcome=unusable, reply="Antigravity 不认这个模型")
+        self.assertFalse(delivery.held_failure)
+        self.send_text.assert_called_once()
+        self.assertEqual(self.send_text.call_args.args[0].reply_to_message_id, "")
+        # So is a failure of a turn he started (project_send's), and of a wake-up he spoke into.
+        delivery = self.deliver(self.job(topic=self.lead_topic, message="main-send3"), status="failed", verified=False,
+                                outcome=failed, reply="本轮任务未全部完成。")
+        self.assertFalse(delivery.held_failure)
+        self.send_text.assert_called_once()
+        spoke = self.lead()
+        setattr(spoke, projects.OWNER_PRESENT, True)
+        delivery = self.deliver(spoke, status="failed", verified=False, outcome=failed, reply="本轮任务未全部完成。")
+        self.assertFalse(delivery.held_failure)
+        self.send_text.assert_called_once()
 
     def test_a_turn_the_butler_handed_on_says_its_answer_and_its_failure_at_the_top_level_with_no_card(self):
         # project_send's turn ("main-…") is the owner's, not a wake-up: its answer goes out, a new top-level message.
