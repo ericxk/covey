@@ -37,6 +37,7 @@ export const RoleAvatar: React.FC<{
         aria-hidden="true"
         width={size}
         height={size}
+        draggable={false}
         loading={lazy ? 'lazy' : undefined}
         decoding={lazy ? 'async' : undefined}
       />

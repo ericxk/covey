@@ -126,6 +126,27 @@ export function applySavedOrder<T>(
   });
 }
 
+/** 计算专项拖拽落点方向：
+ *  - 拖到紧邻下一项（targetIdx === srcIdx + 1）时直接落到其后，消去上半区无操作死区；
+ *  - 拖到紧邻前一项（targetIdx === srcIdx - 1）时直接落到其前，展开长组不用拖过全部子话题才换位；
+ *  - 其余跨项位置按目标标题行中线分上下，鼠标落在展开子话题区归为 after。 */
+export function resolveProjectDropEdge(
+  visibleKeys: readonly string[],
+  srcKey: string,
+  targetKey: string,
+  clientY: number,
+  headerRect: { top: number; height: number },
+): DropEdge | null {
+  if (!srcKey || !targetKey || srcKey === targetKey) return null;
+  const srcIdx: number = visibleKeys.indexOf(srcKey);
+  const targetIdx: number = visibleKeys.indexOf(targetKey);
+  if (srcIdx >= 0 && targetIdx >= 0) {
+    if (targetIdx === srcIdx + 1) return 'after';
+    if (targetIdx === srcIdx - 1) return 'before';
+  }
+  return clientY < headerRect.top + headerRect.height / 2 ? 'before' : 'after';
+}
+
 /** 把 fromKey 挪到 toKey 的 before/after 位置，返回新的唯一键顺序 */
 export function reorderKeys(
   currentKeys: readonly string[],
@@ -377,4 +398,25 @@ export function saveTopicSort(next: SideTopicSort): void {
     /* 静默降级 */
   }
   sortListeners.forEach((fn: () => void) => fn());
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === SIDE_PROJECT_ORDER_KEY) {
+      orderState = { ...orderState, projects: parseKeyList(e.newValue) };
+      orderListeners.forEach((fn: () => void) => fn());
+    } else if (e.key === SIDE_PIN_ORDER_KEY) {
+      orderState = { ...orderState, pins: parseKeyList(e.newValue) };
+      orderListeners.forEach((fn: () => void) => fn());
+    } else if (e.key === SIDE_TOPIC_ORDER_KEY) {
+      orderState = { ...orderState, topics: parseTopicOrderMap(e.newValue) };
+      orderListeners.forEach((fn: () => void) => fn());
+    } else if (e.key === SIDE_TOPIC_SORT_KEY) {
+      const valid: SideTopicSort = parseTopicSort(e.newValue);
+      if (topicSortState !== valid) {
+        topicSortState = valid;
+        sortListeners.forEach((fn: () => void) => fn());
+      }
+    }
+  });
 }

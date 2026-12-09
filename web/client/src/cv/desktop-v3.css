@@ -974,6 +974,52 @@
     display: inline-flex;
   }
 
+  .cv:not(.m) .a-side .a-grp {
+    position: relative;
+    margin: 0;
+    padding: 1px 0;
+  }
+
+  .cv:not(.m) .a-side .a-grph:not(.a-proj-editing) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .cv:not(.m) .a-side .a-grp.drag-before::before,
+  .cv:not(.m) .a-side .a-grp.drag-after::after,
+  .cv:not(.m) .a-side .a-tpw.drag-before::before,
+  .cv:not(.m) .a-side .a-tpw.drag-after::after {
+    content: "";
+    position: absolute;
+    left: var(--sp-1);
+    right: var(--sp-1);
+    height: 2px;
+    border-radius: var(--r-pill);
+    background: var(--a1);
+    pointer-events: none;
+    z-index: 3;
+  }
+
+  .cv:not(.m) .a-side .a-grp.drag-before::before,
+  .cv:not(.m) .a-side .a-tpw.drag-before::before {
+    top: -1px;
+  }
+
+  .cv:not(.m) .a-side .a-grp.drag-after::after,
+  .cv:not(.m) .a-side .a-tpw.drag-after::after {
+    bottom: -1px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw.drag-before,
+  .cv:not(.m) .a-side .a-tpw.drag-after {
+    box-shadow: none;
+  }
+
+  .cv:not(.m) .a-side .a-grp.drag-into > .a-grph {
+    background: var(--accent-bg);
+    box-shadow: inset 0 0 0 1.5px var(--a1);
+  }
+
   .cv:not(.m) .a-side .a-grp.drag-into > .a-grph .a-gacts {
     display: none;
   }

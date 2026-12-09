@@ -74,6 +74,7 @@ import {
   clearTopicOrders,
   DEFAULT_SIDE_TOPIC_SORT,
   reorderKeys,
+  resolveProjectDropEdge,
   savePinOrder,
   saveProjectOrder,
   saveTopicOrder,
@@ -197,6 +198,7 @@ interface SideDragActions {
   canMoveTopic: () => boolean;
   canDropIntoProject: (projectKey: string) => boolean;
   canReorderProject: () => boolean;
+  resolveProjectEdge: (targetKey: string, clientY: number, headerRect: { top: number; height: number }) => DropEdge | null;
   begin: (item: SideDragItem, topic?: SnapshotTopic | null) => void;
   hover: (target: SideDropTarget | null) => void;
   end: () => void;
@@ -723,6 +725,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       title={rowTitle}
       aria-label={unread ? `${name}（做完还没看）` : rowTitle}
       data-retired-stopped={retiredStopped ? '1' : undefined}
+      draggable={canDrag ? false : undefined}
       {...hoverPrefetch(qc, t.key)}
       {...ip}
       onClick={(e: React.MouseEvent) => {
@@ -771,7 +774,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       data-topic-key={t.key}
       draggable={canDrag}
       onDragStart={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
-        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.effectAllowed = 'copyMove';
         e.dataTransfer.setData('text/plain', t.key);
         drag.begin({ kind: 'topic', key: t.key, zone: zoneInfo.zone, projectKey: zoneInfo.projectKey }, t);
       } : undefined}
@@ -1132,6 +1135,7 @@ const ProjectGroup: React.FC<{
   const loc = useLocation();
   const qc = useQueryClient();
   const drag: SideDragActions | null = useContext(SideDragCtx);
+  const headerRef = useRef<HTMLDivElement>(null);
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   const caps = useActionCaps();
@@ -1229,27 +1233,56 @@ const ProjectGroup: React.FC<{
   const canNewHere: boolean = canNew && pFlags.newTopic;
   const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere || Boolean(onToggleScope);
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
+  const onProjectDragOver = canAcceptDrop && drag ? (e: React.DragEvent): void => {
+    const cur: SideDragItem | null = drag.getItem();
+    if (!cur || cur.kind !== 'project') return;
+    if (!draggableProject || cur.key === p.key) {
+      drag.hover(null);
+      return;
+    }
+    const headerEl: HTMLDivElement | null = headerRef.current;
+    if (!headerEl) return;
+    const edge: DropEdge | null = drag.resolveProjectEdge(p.key, e.clientY, headerEl.getBoundingClientRect());
+    if (!edge) {
+      drag.hover(null);
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    drag.hover({ kind: 'project', key: p.key, edge });
+  } : undefined;
   return (
-    <div className={`a-grp${show ? ' open' : ''}${projDragCls}`} data-project-key={p.key}>
+    <div
+      className={`a-grp${show ? ' open' : ''}${projDragCls}`}
+      data-project-key={p.key}
+      onDragEnter={onProjectDragOver}
+      onDragOver={onProjectDragOver}
+      onDrop={canAcceptDrop && drag ? (e: React.DragEvent) => {
+        const cur: SideDragItem | null = drag.getItem();
+        if (!cur || cur.kind !== 'project') return;
+        if (!draggableProject || cur.key === p.key) return;
+        const headerEl: HTMLDivElement | null = headerRef.current;
+        if (!headerEl) return;
+        const edge: DropEdge | null = drag.resolveProjectEdge(p.key, e.clientY, headerEl.getBoundingClientRect());
+        if (!edge) return;
+        e.preventDefault();
+        e.stopPropagation();
+        drag.dropOnProject(p.key, edge);
+      } : undefined}
+    >
       <div
+        ref={headerRef}
         className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${moreOpen ? ' menu-open' : ''}`}
         draggable={canDragProj}
         onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
-          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.effectAllowed = 'copyMove';
           e.dataTransfer.setData('text/plain', p.key);
           drag.begin({ kind: 'project', key: p.key });
         } : undefined}
         onDragOver={canAcceptDrop && drag ? (e: React.DragEvent) => {
           const cur: SideDragItem | null = drag.getItem();
-          if (!cur) return;
-          if (cur.kind === 'project') {
-            if (!draggableProject || cur.key === p.key) return;
-            e.preventDefault();
-            e.dataTransfer.dropEffect = 'move';
-            drag.hover({ kind: 'project', key: p.key, edge: calcEdge(e) });
-            return;
-          }
-          if (cur.kind === 'topic' && drag.canDropIntoProject(p.key)) {
+          if (!cur || cur.kind !== 'topic') return;
+          if (drag.canDropIntoProject(p.key)) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'move';
             drag.hover({ kind: 'project-into', key: p.key });
@@ -1257,15 +1290,8 @@ const ProjectGroup: React.FC<{
         } : undefined}
         onDrop={canAcceptDrop && drag ? (e: React.DragEvent) => {
           const cur: SideDragItem | null = drag.getItem();
-          if (!cur) return;
-          if (cur.kind === 'project') {
-            if (!draggableProject || cur.key === p.key) return;
-            e.preventDefault();
-            e.stopPropagation();
-            drag.dropOnProject(p.key, calcEdge(e));
-            return;
-          }
-          if (cur.kind === 'topic' && drag.canDropIntoProject(p.key)) {
+          if (!cur || cur.kind !== 'topic') return;
+          if (drag.canDropIntoProject(p.key)) {
             e.preventDefault();
             e.stopPropagation();
             setPref(`grp.${p.key}`, '1');
@@ -1291,6 +1317,7 @@ const ProjectGroup: React.FC<{
             to={base}
             className={`a-gname${onProject ? ' on' : ''}`}
             title={`${p.title}（点开直达负责人对话）${p.goal ? `\n${p.goal}` : ''}`}
+            draggable={canDragProj ? false : undefined}
             {...hoverProject(qc, p.key)}
             onClick={() => {
               markPendingPreview({ type: 'project', key: p.key });
@@ -1317,6 +1344,7 @@ const ProjectGroup: React.FC<{
                 aria-label={`在专项 ${p.title} 下开新话题`}
                 title={`在「${p.title}」下开新话题`}
                 data-testid="side-project-new-btn"
+                draggable={false}
                 {...intentProps(newTo)}
               >
                 <Plus aria-hidden="true" />
@@ -2465,6 +2493,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     canMoveTopic,
     pinTopic,
     live,
+    visibleProjectKeys: [] as string[],
     pins,
     groups: side?.groups ?? ([] as SideProject[]),
     topics: side?.topics ?? ([] as SnapshotTopic[]),
@@ -2479,6 +2508,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     canMoveTopic,
     pinTopic,
     live,
+    visibleProjectKeys: live.map((x: SideProject) => x.p.key),
     pins,
     groups: side?.groups ?? [],
     topics: side?.topics ?? [],
@@ -2515,6 +2545,11 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       canMoveTopic: () => dragDepsRef.current.canMoveTopic,
       canDropIntoProject,
       canReorderProject: () => dragDepsRef.current.topicSort === 'status',
+      resolveProjectEdge: (targetKey: string, clientY: number, headerRect: { top: number; height: number }): DropEdge | null => {
+        const cur: SideDragItem | null = dragSnap.item;
+        if (!cur || cur.kind !== 'project') return null;
+        return resolveProjectDropEdge(dragDepsRef.current.visibleProjectKeys, cur.key, targetKey, clientY, headerRect);
+      },
       begin: (item: SideDragItem, topic?: SnapshotTopic | null) => {
         setDragSnap({ item, topic: topic ?? null, over: null });
       },
@@ -2526,6 +2561,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         const cur: SideDragItem | null = dragSnap.item;
         if (cur?.kind === 'project') {
           const d = dragDepsRef.current;
+          holdStill(250);
           saveProjectOrder(reorderKeys(d.live.map((x: SideProject) => x.p.key), cur.key, targetKey, edge));
         }
         clear();
@@ -2603,6 +2639,33 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   }, []);
 
   const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
+
+  // 侧栏收起/禁拖或卸载时立即清零拖拽态（覆盖 880–1199px 拖入分屏自动收起侧栏导致拖拽源脱离文档树、漏发冒泡 dragend）
+  useEffect(() => {
+    if (!dragEnabled) {
+      dragActions.end();
+      setPendingHtmlDrag(null);
+      setSplitDrag(null);
+    }
+  }, [dragEnabled, dragActions]);
+  useEffect(() => {
+    const clearStaleDrag = (): void => {
+      if (!dragActions.getItem()) return;
+      dragActions.end();
+      setPendingHtmlDrag(null);
+      setSplitDrag(null);
+    };
+    window.addEventListener('dragend', clearStaleDrag);
+    window.addEventListener('pointerdown', clearStaleDrag, true);
+    return () => {
+      window.removeEventListener('dragend', clearStaleDrag);
+      window.removeEventListener('pointerdown', clearStaleDrag, true);
+      dragActions.end();
+      setPendingHtmlDrag(null);
+      setSplitDrag(null);
+    };
+  }, [dragActions]);
+
   if (!data || !side) return null;
   const { topics, qKeys, logoChars, act, stoppedKeys, retiredStoppedKeys, alertStoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats } = side;
   const butlerTopic: SnapshotTopic | undefined = data.butler_key ? data.topics.find((t: SnapshotTopic) => t.key === data.butler_key) : undefined;
@@ -2764,6 +2827,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   );
   // 「对话 N」数的是下面真画出来的管家和活跃专项：开了「只看活跃」藏起来的不算，和「普通话题 N」一个口径
   const shownGroups: number = live.filter(showProjectInTree).length + (showButlerInTree ? 1 : 0);
+  dragDepsRef.current.visibleProjectKeys = live.filter(showProjectInTree).map((x: SideProject) => x.p.key);
   const showChatInTree = (g: SideGroup): boolean => (
     allowChats
     && (!activeOnly || g.topics.some(hot) || g.topics.some(isOn))
@@ -2798,7 +2862,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const onAsideDragStart = (e: React.DragEvent<HTMLElement>): void => {
     const srcEl = e.target as Element | null;
     const a: HTMLAnchorElement | null = srcEl?.closest<HTMLAnchorElement>('a[href]')
-      ?? srcEl?.querySelector<HTMLAnchorElement>('a[href]')
+      ?? srcEl?.querySelector<HTMLAnchorElement>('a.a-gname[href], a.a-tp[href], a[href]')
       ?? null;
     if (!a) return;
     try {
@@ -2815,7 +2879,23 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     }
   };
 
+  const onAsideDragOver = (e: React.DragEvent<HTMLElement>): void => {
+    hold.bind.onDragOver();
+    if (!e.defaultPrevented && dragActions.getItem()) {
+      dragActions.hover(null);
+    }
+  };
+
+  const onAsideDragLeave = (e: React.DragEvent<HTMLElement>): void => {
+    if (!dragActions.getItem()) return;
+    const rel = e.relatedTarget as Node | null;
+    if (!rel || !e.currentTarget.contains(rel)) {
+      dragActions.hover(null);
+    }
+  };
+
   const onAsideDragEnd = (): void => {
+    dragActions.end();
     setPendingHtmlDrag(null);
     setSplitDrag(null);
   };
@@ -2827,6 +2907,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       style={{ '--tw': logoChars } as React.CSSProperties}
       onClickCapture={onAsideClickCapture}
       onDragStart={onAsideDragStart}
+      onDragOver={onAsideDragOver}
+      onDragLeave={onAsideDragLeave}
       onDragEnd={onAsideDragEnd}
     >
       <div className="brand">

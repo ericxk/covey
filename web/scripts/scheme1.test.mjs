@@ -1539,3 +1539,53 @@ test('看板等你卡长选项按钮折行、专项记忆页只读隐藏计数�
   }, [{ key: 'config', label: '模型' }]);
   assert.deepEqual(SS.filterGroups(autoAssist, '辅助模型 Gemini 4 Neon').map((g) => g.id), ['config:assist']);
 });
+
+test('侧栏专项拖拽调序：紧邻去死区、展开组体接落点、分屏 copyMove 兼容、原生链接防劫持与桌面层指示线守卫', () => {
+  // 1. resolveProjectDropEdge：同项返回 null；紧邻项消去无操作死区；跨项按标题行中线划分（展开子话题区归 after）
+  assert.equal(typeof P.resolveProjectDropEdge, 'function', 'sidePrefs.ts 须导出 resolveProjectDropEdge');
+  const keys = ['p1', 'p2', 'p3', 'p4'];
+  const hdr = { top: 200, height: 32 };
+  assert.equal(P.resolveProjectDropEdge(keys, 'p2', 'p2', 210, hdr), null);
+  // 紧邻后一项（p1 -> p2）：无论落标题上半、下半还是展开子话题区，均直接落到 after
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p2', 204, hdr), 'after');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p2', 228, hdr), 'after');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p2', 360, hdr), 'after');
+  // 紧邻前一项（p3 -> p2）：无论落展开子话题区还是标题下半，均直接落到 before
+  assert.equal(P.resolveProjectDropEdge(keys, 'p3', 'p2', 360, hdr), 'before');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p3', 'p2', 228, hdr), 'before');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p3', 'p2', 204, hdr), 'before');
+  // 非紧邻跨项（p1 -> p3 / p4 -> p1）：标题上半 before、下半与展开体 after
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p3', 206, hdr), 'before');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p3', 224, hdr), 'after');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p1', 'p3', 340, hdr), 'after');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p4', 'p1', 206, hdr), 'before');
+  assert.equal(P.resolveProjectDropEdge(keys, 'p4', 'p1', 224, hdr), 'after');
+  // 只看活跃子集（隐藏 p2 后 visible=['p1', 'p3']）：p1 拖到 p3 上半同样判为 after，且底层 live 保留 p2
+  assert.equal(P.resolveProjectDropEdge(['p1', 'p3'], 'p1', 'p3', 204, hdr), 'after');
+  assert.deepEqual(P.reorderKeys(['p1', 'p2', 'p3'], 'p1', 'p3', 'after'), ['p2', 'p3', 'p1']);
+
+  // 2. Sidebar.tsx 与 RoleAvatar.tsx 接线守卫
+  const side = readCv('Sidebar.tsx');
+  assert.doesNotMatch(side, /effectAllowed\s*=\s*'move'/u, '侧栏拖拽源不得锁死 effectAllowed=move，须用 copyMove 兼容分屏舞台 copy 停靠');
+  assert.match(side, /effectAllowed\s*=\s*'copyMove'/u, '侧栏专项与话题拖拽源须声明 effectAllowed=copyMove');
+  assert.match(side, /draggable=\{canDragProj \? false : undefined\}/u, '可拖拽专项行内 Link 须禁原生链接拖拽，非拖拽态保留分屏拖拽');
+  assert.match(side, /draggable=\{canDrag \? false : undefined\}/u, '可拖拽话题行内 Link 须禁原生链接拖拽');
+  assert.match(side, /className=\{`a-grp\$\{show \? ' open' : ''\}\$\{projDragCls\}`\}\s+data-project-key=\{p\.key\}\s+onDragEnter=\{onProjectDragOver\}\s+onDragOver=\{onProjectDragOver\}/u, '专项整组 .a-grp 须同时承接 dragEnter 与 dragOver，首帧即亮线且覆盖展开子话题区');
+  assert.match(side, /resolveProjectEdge\(/u, '专项拖拽须走 resolveProjectEdge 计算落点');
+  assert.match(side, /onDragLeave=\{onAsideDragLeave\}/u, '侧栏外层须在离开时清理残留拖拽悬停态');
+  assert.match(side, /const onAsideDragOver\b[\s\S]{0,260}hold\.bind\.onDragOver\(\)[\s\S]{0,260}!e\.defaultPrevented/u, '侧栏外层 onDragOver 须保留 useHeld 续期并在非落点区清零残留指示线');
+  assert.match(side, /const onAsideDragEnd\b[\s\S]{0,160}dragActions\.end\(\)/u, 'onAsideDragEnd 须兜底清理 dragSnap 防止半透明残留');
+  assert.match(side, /dropOnProject:[\s\S]{0,220}holdStill\(/u, '专项落位重排须调用 holdStill 避免子话题与组头错拍滑动');
+
+  assert.match(side, /if \(!dragEnabled\)\s*\{\s*dragActions\.end\(\);/u, '侧栏收起或禁拖时须立刻清空 dragSnap，避免 1024 分屏自动收起卸载源节点导致残留');
+  assert.match(side, /window\.addEventListener\('dragend',\s*clearStaleDrag\)/u, '侧栏须在全局兜底清理脱离文档树后的残留拖拽态');
+
+  const avatarSrc = readCv('RoleAvatar.tsx');
+  assert.match(avatarSrc, /className="a-avatar"[\s\S]{0,180}draggable=\{false\}/u, '侧栏头像 img 须禁原生图片拖拽');
+
+  // 3. desktop-v3.css（@layer desktop）拖拽指示线与归入框守卫（不得被 .a-grph { box-shadow: none } 或选中话题背景压死）
+  const desktopCss = readCv('desktop-v3.css');
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-after::after,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-after::after\s*\{[^}]*background:\s*var\(--a1\)/u);
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-into\s*>\s*\.a-grph\s*\{[^}]*box-shadow:\s*inset 0 0 0 1\.5px var\(--a1\)/u);
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grph:not\(\.a-proj-editing\)\s*\{[^}]*user-select:\s*none/u);
+});
