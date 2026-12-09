@@ -822,6 +822,11 @@
     width: 100%;
   }
 
+  .cv.m .st-seg {
+    height: auto;
+    min-height: 36px;
+  }
+
   .cv.m .ws .st-opt,
   .cv.m .ws .st-opt.sm,
   .cv.m .ws-drawer .st-opt,

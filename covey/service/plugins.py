@@ -612,19 +612,23 @@ def _format_preset_plan(preset_plan: dict[str, Any]) -> str:
         f"预览应用预设：{preset_dict['name']} ({preset_dict['id']}) v{preset_dict['version']}",
         f"来源：{preset_plan.get('source', '')}",
     ]
+    step = 0
     if preset_plan["markets"]:
-        lines.append("1. 市场源：")
+        step += 1
+        lines.append(f"{step}. 市场源：")
         for m in preset_plan["markets"]:
             tag = {"unchanged": "保持不变", "add": "新增", "update": "更新"}.get(m["action"], m["action"])
             lines.append(f"  - [{tag}] {m['id']} ({m['trust_tier']}) -> {m['url']}")
     if preset_plan["extensions"]:
-        lines.append("2. 随版扩展：")
+        step += 1
+        lines.append(f"{step}. 随版扩展：")
         for e in preset_plan["extensions"]:
             tag = {"unchanged": "已启用", "enable": "将启用", "skipped_optional": "跳过（可选）"}.get(e["action"], e["action"])
             extra = f"（{e['reason']}）" if e.get("reason") else ""
             lines.append(f"  - [{tag}] {e['package']}{extra}")
     if preset_plan["plugins"]:
-        lines.append("3. 插件安装：")
+        step += 1
+        lines.append(f"{step}. 插件安装：")
         for p in preset_plan["plugins"]:
             if p["action"] == "unchanged":
                 lines.append(f"  - [保留] {p['id']} v{p.get('installed_version', '')}（已安装，保留现有配置）")

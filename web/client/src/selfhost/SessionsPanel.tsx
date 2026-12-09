@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { clearStored, dropBoot } from '@client/src/data/snapCache';
 import { Confirm } from '@client/src/cv/settingsOps';
+import { useSettings } from '@client/src/hooks/use-workbench';
 import { axiosForBackend } from './getAxiosForBackend';
 
 interface Row {
@@ -19,6 +20,8 @@ const when = (iso: string): string => new Date(iso).toLocaleString('zh-CN', { ho
 
 /** 设置页「通用」里的“账号安全”（仅自托管构建 __SELFHOST__） */
 const SessionsPanel: React.FC = () => {
+  const settingsQ = useSettings();
+  const reloginHint: string = settingsQ.data?.data?.feishu_enabled === false ? '需重新在终端确认登录' : '需重新用飞书登录';
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
   const [asking, setAsking] = useState<ConfirmKind>(null);
@@ -103,7 +106,7 @@ const SessionsPanel: React.FC = () => {
         {asking === 'current' ? (
           <div className="st-confirm-row">
             <Confirm
-              text="退出当前设备的登录态（需重新用飞书登录）？"
+              text={`退出当前设备的登录态（${reloginHint}）？`}
               ok="确认退出当前设备"
               busy={busy}
               onOk={() => void logoutCurrent()}
@@ -114,7 +117,7 @@ const SessionsPanel: React.FC = () => {
         <div className="st-item">
           <div className="st-item-t">
             <div className="st-item-l">全部登出</div>
-            <div className="st-item-d">清除所有浏览器登录态，需重新用飞书登录</div>
+            <div className="st-item-d">清除所有浏览器登录态，{reloginHint}</div>
           </div>
           {asking !== 'all' ? (
             <div className="st-item-c">

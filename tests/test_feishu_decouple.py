@@ -437,7 +437,8 @@ class InstallServiceHealthDoctorDownNoticeTest(unittest.TestCase):
         joined = "\n".join(said)
         self.assertIn("跳过 lark-cli", joined)
         self.assertIn("/pair?token=", joined)
-        self.assertIn("covey web approve", joined)
+        self.assertIn("covey web approve <4位对照码>", joined)
+        self.assertNotIn("8位对照码", joined)
         self.assertNotIn("去飞书私聊", joined)
 
     def test_health_doctor_and_down_notice_in_web_only_mode(self):
@@ -504,6 +505,37 @@ class InstallServiceHealthDoctorDownNoticeTest(unittest.TestCase):
             self.assertNotIn("told", cleared)
             self.assertNotIn("banner", cleared)
             self.assertTrue(any("cleared local notice" in line for line in logs))
+
+    def test_web_settings_snapshot_exposes_feishu_enabled_flag(self):
+        from covey.app.web.web_settings import WebSettings
+
+        rt_off = Runtime(script_path=REPO / "bin/covey_bridge.py", log_sink=lambda _: None)
+        rt_off.state_dir = self.root / "state-web-only"
+        rt_off.state_dir.mkdir(parents=True)
+        rt_off.feishu_enabled = False
+        env = SimpleNamespace(
+            runtime=rt_off,
+            state_dir=rt_off.state_dir,
+            topics=SimpleNamespace(default=""),
+            apps={},
+            settings=SimpleNamespace(rules=None, proxy=None, nodes=None, workspaces=None),
+        )
+        ws = WebSettings(env)
+        ws.context = lambda: SimpleNamespace(state_dir=rt_off.state_dir, default_workdir="", profile="")
+        ws.part_sources = lambda ctx: {}
+        ws.choices = lambda ctx: {}
+        ws.config = lambda *a, **k: {}
+        ws.repos = lambda *a, **k: {}
+        ws.nodes = lambda *a, **k: {}
+        ws.workspaces = lambda *a, **k: {}
+        ws.home = lambda *a, **k: {}
+        ws.about = lambda *a, **k: {}
+        with mock.patch("covey.app.web.web_launch.catalog", return_value={}):
+            snap_off = ws.snapshot("")
+            self.assertIs(snap_off["feishu_enabled"], False)
+            rt_off.feishu_enabled = True
+            snap_on = ws.snapshot("")
+            self.assertIs(snap_on["feishu_enabled"], True)
 
 
 if __name__ == "__main__":

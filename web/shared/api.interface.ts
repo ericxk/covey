@@ -1964,6 +1964,8 @@ export interface SettingsData {
   asks?: SettingsAsks;
   tabs: SettingsTab[];
   feishu: string;
+  /** Bridge 当前是否启用飞书官方机器人渠道（无飞书纯网页模式下为 false；旧版 Bridge 未推送时为 undefined） */
+  feishu_enabled?: boolean;
   /** v34：这个 Covey 认的网页操作；有 project_finish、project_stop、memory_undo 才画收尾、停止和记忆的「不对」，有 revisit_cancel（v35）才画定时回看的「取消」，有 upgrade（v39）才画「版本与更新」，有 quota_refresh（v42）才画「账号与额度」 */
   ops?: string[];
   /** Covey 侧当前声明的数据约定版本（core/web_sync.py CONTRACT_VERSION） */

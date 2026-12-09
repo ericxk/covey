@@ -360,6 +360,49 @@ class PresetFlowAndCliTest(unittest.TestCase):
         # Top-level `covey` shim routes `covey plugins ...` to covey_plugins.py.
         self.assertIn('plugins) shift; exec "{python}" -B "{bin}/covey_plugins.py" "$@" ;;', home.SHIM_TEXT)
 
+    def test_preset_plan_steps_number_contiguously_when_extensions_empty(self):
+        no_ext_preset = self.preset_dir / "no-ext-preset.json"
+        no_ext_preset.write_text(json.dumps({
+            "preset_version": 1,
+            "id": "no-ext-bundle",
+            "name": "纯插件标配预设",
+            "version": "2.0.0",
+            "markets": [
+                {
+                    "id": "team-market",
+                    "name": "团队私有市场",
+                    "url": self.index_path.resolve().as_uri(),
+                    "trust_tier": "private",
+                }
+            ],
+            "extensions": [],
+            "plugins": [
+                {"id": "demo-alpha", "market_id": "team-market", "optional": False},
+            ],
+        }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        dry_res, dry_rc = service_plugins.apply_preset(
+            str(no_ext_preset), dry_run=True, environ=self.env, root=self.repo_root, as_json=True,
+        )
+        self.assertEqual(dry_rc, 0)
+        msg = dry_res["message"]
+        self.assertIn("1. 市场源：", msg)
+        self.assertIn("2. 插件安装：", msg)
+        self.assertNotIn("2. 随版扩展：", msg)
+        self.assertNotIn("3. 插件安装：", msg)
+
+        only_plugins = service_plugins._format_preset_plan({
+            "preset": {"name": "仅插件", "id": "only-p", "version": "1.0.0"},
+            "source": "demo.json",
+            "markets": [],
+            "extensions": [],
+            "plugins": [{"id": "demo-alpha", "action": "unchanged", "installed_version": "1.0.0"}],
+            "has_changes": False,
+        })
+        self.assertIn("1. 插件安装：", only_plugins)
+        self.assertNotIn("2. ", only_plugins)
+        self.assertNotIn("3. ", only_plugins)
+
 
 if __name__ == "__main__":
     unittest.main()

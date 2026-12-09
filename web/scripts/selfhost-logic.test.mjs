@@ -1,12 +1,13 @@
 // 自托管的纯逻辑：对照码、UA 解析、频控、cookie、令牌哈希、密钥比较（server/selfhost/auth.logic.ts、config.ts）
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  CODE_ALPHABET, CODE_LENGTH, LoginLimiter, agentLabel, bearerOk, buildCookie, clearCookie, isLoopback, loginStateOf,
-  newLoginCode, newToken, parseCookies, parseUserAgent, safeEqual, sha256Hex,
+  CODE_ALPHABET, CODE_LENGTH, LoginLimiter, agentLabel, bearerOk, buildCookie, clearCookie, consumePairToken,
+  discoverDataHome, inferFeishuEnabledFromManifests, isLoopback, loginStateOf,
+  newLoginCode, newToken, pairFileCandidates, parseCookies, parseUserAgent, safeEqual, sha256Hex,
 } from '../server/selfhost/auth.logic.ts';
 import { isApiPath, isLoginRoute, isOpenapiPath } from '../server/selfhost/guards.ts';
 import { KeySource, databaseUrlOf, loadConfig } from '../server/selfhost/config.ts';
@@ -97,7 +98,10 @@ test('回环判断', () => {
   for (const a of ['198.51.100.1', '203.0.113.2', '::ffff:198.51.100.1', '', undefined, '128.0.0.1']) assert.equal(isLoopback(a), false, String(a));
 });
 
-test('不需登录的只有发起和轮询登录', () => {
+test('不需登录的只有查询登录模式、发起和轮询登录', () => {
+  assert.equal(isLoginRoute('GET', '/api/auth/mode'), true);
+  assert.equal(isLoginRoute('GET', '/API/AUTH/mode/'), true);
+  assert.equal(isLoginRoute('POST', '/api/auth/mode'), false);
   assert.equal(isLoginRoute('POST', '/api/auth/login-requests'), true);
   assert.equal(isLoginRoute('GET', '/api/auth/login-requests/abc'), true);
   assert.equal(isLoginRoute('GET', '/api/auth/sessions'), false);
@@ -161,4 +165,77 @@ test('自托管设备列表支持退出当前设备：调用 POST /api/auth/logo
   assert.match(panel, /\/api\/auth\/logout/u);
   assert.match(panel, /dropBoot\(\)/u);
   assert.match(panel, /clearStored\(\)/u);
+  assert.match(panel, /feishu_enabled === false/u);
+  assert.match(panel, /需重新在终端确认登录/u);
+});
+
+test('纯网页一次性 /pair 令牌发现、原子消费与清单飞书模式推断', () => {
+  const root = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'sh-pair-'));
+  try {
+    const dbDir = join(root, 'web', 'db');
+    const keyFile = join(root, 'web', 'web-openapi.key');
+    const stateDir = join(root, 'harness-custom');
+    mkdirSync(dbDir, { recursive: true });
+    mkdirSync(join(stateDir, 'web'), { recursive: true });
+    mkdirSync(join(root, 'bridge-services', 'services'), { recursive: true });
+
+    assert.equal(discoverDataHome(dbDir, keyFile), root);
+    assert.equal(inferFeishuEnabledFromManifests(dbDir, keyFile), null);
+
+    // 写入纯网页服务清单（profile 为空且命令无飞书参数）
+    writeFileSync(join(root, 'bridge-services', 'services', 's1.json'), JSON.stringify({
+      id: 's1',
+      desired_state: 'running',
+      state_dir: stateDir,
+      profile: '',
+      command: ['/usr/bin/python3', '-B', '/repo/bin/covey_bridge.py', '--harness', 'unified'],
+    }));
+    assert.equal(inferFeishuEnabledFromManifests(dbDir, keyFile), false);
+
+    const candidates = pairFileCandidates(dbDir, keyFile);
+    const pairFile = join(stateDir, 'web', 'pair-login.json');
+    assert.equal(candidates[0], pairFile);
+
+    const nowMs = 1_796_800_000_000;
+    const token = 'pair-one-time-token-test-12345';
+    writeFileSync(pairFile, JSON.stringify({
+      schema_version: 1,
+      kind: 'web_pair',
+      sha256: sha256Hex(token),
+      issued_at: nowMs / 1000,
+      expires_at: nowMs / 1000 + 3600,
+      used_at: null,
+    }));
+
+    assert.deepEqual(consumePairToken(candidates, '   ', nowMs), { ok: false, reason: 'missing' });
+    assert.deepEqual(consumePairToken(candidates, 'wrong-token', nowMs), { ok: false, reason: 'invalid' });
+    assert.deepEqual(consumePairToken(candidates, token, nowMs + 3601 * 1000), { ok: false, reason: 'expired' });
+    assert.deepEqual(consumePairToken(candidates, token, nowMs + 10_000), { ok: true, path: pairFile });
+    // 原子落盘 used_at 后不可重放
+    assert.deepEqual(consumePairToken(candidates, token, nowMs + 11_000), { ok: false, reason: 'used' });
+    const saved = JSON.parse(readFileSync(pairFile, 'utf8'));
+    assert.equal(typeof saved.used_at, 'number');
+
+    // 清单切为启用飞书机器人后推断返回 true
+    writeFileSync(join(root, 'bridge-services', 'services', 's1.json'), JSON.stringify({
+      id: 's1',
+      desired_state: 'running',
+      state_dir: stateDir,
+      profile: 'bot-main',
+      command: ['/usr/bin/python3', '-B', '/repo/bin/covey_bridge.py', '--profile', 'bot-main', '--app-id', 'cli_demo'],
+    }));
+    assert.equal(inferFeishuEnabledFromManifests(dbDir, keyFile), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('自托管前端：/pair 登录完成后跳 / 避免白屏，无飞书登录页展示终端 4 位对照码命令', () => {
+  const container = readFileSync(new URL('../client/src/selfhost/AppContainer.tsx', import.meta.url), 'utf8');
+  assert.match(container, /window\.location\.replace\('\/'\)/u);
+  assert.match(container, /shouldReplaceToRoot/u);
+  const login = readFileSync(new URL('../client/src/selfhost/LoginPage.tsx', import.meta.url), 'utf8');
+  assert.match(login, /\/api\/auth\/mode/u);
+  assert.match(login, /covey web approve/u);
+  assert.match(login, /pair_error/u);
 });

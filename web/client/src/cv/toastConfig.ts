@@ -1,8 +1,8 @@
 /** 通知条偏移与旧版提示条纯配置（供 sonner.tsx、staleReload.ts 与单测共用） */
 import type { ToasterProps } from 'sonner';
 
-/** 手机顶部通知条偏移：让出 52px 顶栏和 4px 呼吸间距，不盖住返回与更多按钮 */
-export const MOBILE_TOAST_TOP_OFFSET = 'calc(var(--sa-t) + 56px)';
+/** 手机顶部通知条偏移：贴近顶部安全区浮在只读顶栏上，避免向下遮挡详情页顶部开关（top 76–100px）与更多按钮 */
+export const MOBILE_TOAST_TOP_OFFSET = 'calc(var(--sa-t) + 8px)';
 
 export const STALE_TOAST_ID = 'covey-web-stale';
 

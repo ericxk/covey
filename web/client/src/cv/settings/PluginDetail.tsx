@@ -46,11 +46,15 @@ import {
   isConfigDirty,
   plainPermissionLines,
   pluginKindOf,
+  pluginPageUnavailableNotice,
   readConfigPath,
+  resolveOptimisticEnabled,
   safeHttpsUrl,
   schemaFieldAt,
+  shouldClearOptimisticToggle,
   validateConfigSchema,
   writeConfigPath,
+  type OptimisticToggleState,
   type PluginKind,
 } from '../plugins';
 import { sendOp } from '../sendOp';
@@ -500,6 +504,10 @@ export const PluginDetail: React.FC<{
   const [saveError, setSaveError] = useState<string>('');
   const [saving, setSaving] = useState<boolean>(false);
   const [toggleBusy, setToggleBusy] = useState<boolean>(false);
+  const [optimisticToggle, setOptimisticToggle] = useState<OptimisticToggleState | null>(null);
+  const toggleBusyRef = useRef<boolean>(false);
+  const detailRevRef = useRef<string>('');
+  detailRevRef.current = detail?.rev ?? '';
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [askUninstall, setAskUninstall] = useState<boolean>(false);
   const [uninstallBusy, setUninstallBusy] = useState<boolean>(false);
@@ -531,6 +539,17 @@ export const PluginDetail: React.FC<{
   useEffect(() => () => {
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
   }, []);
+
+  useEffect(() => {
+    setOptimisticToggle(null);
+  }, [pluginId]);
+
+  useEffect(() => {
+    if (!detail) return;
+    if (shouldClearOptimisticToggle(detail.enabled, optimisticToggle, detail.rev)) {
+      setOptimisticToggle(null);
+    }
+  }, [detail, optimisticToggle]);
 
   // 深链 ?action=login 或安装完 op.next === 'auth' 时自动拉起登录弹窗（只触发一次）
   const authAutoTriggeredRef = useRef<boolean>(false);
@@ -602,17 +621,23 @@ export const PluginDetail: React.FC<{
   };
 
   const setEnabled = async (next: boolean): Promise<void> => {
-    if (toggleBusy || offline) return;
+    if (toggleBusyRef.current || offline) return;
+    toggleBusyRef.current = true;
     setToggleBusy(true);
+    setOptimisticToggle({ target: next, baseRev: detailRevRef.current, pending: true });
     const res = await sendOp(
       { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'toggle', plugin_id: pluginId, enabled: next } },
       qc,
     );
+    toggleBusyRef.current = false;
     setToggleBusy(false);
     if (res.phase !== 'done') {
+      setOptimisticToggle(null);
       toast.error(`没办成：${res.message || '开关没切过去'}`);
       return;
     }
+    setOptimisticToggle((cur: OptimisticToggleState | null) => (cur ? { ...cur, pending: false } : null));
+    void detailQ.refetch();
     if (next) toast.success(`已开启${pluginName}`);
     else toast.success(`已停用${pluginName}`, { action: { label: '撤销', onClick: () => void setEnabled(true) } });
   };
@@ -721,12 +746,14 @@ export const PluginDetail: React.FC<{
   const account = accountSummaryOf(authTracks);
   const accountTitle: string = detail.auth_title || '账号';
   const status = detail.status;
-  const needsLogin: boolean = detail.enabled && authTracks.length > 0 && account.canLogin && account.tone !== 'done';
+  const effectiveEnabled: boolean = resolveOptimisticEnabled(detail.enabled, optimisticToggle);
+  const feishuEnabled: boolean | undefined = settingsQ.data?.data?.feishu_enabled;
+  const needsLogin: boolean = effectiveEnabled && authTracks.length > 0 && account.canLogin && account.tone !== 'done';
   const upgradeAsk: boolean = Boolean(detail.updates.available_version && detail.updates.upgrade_state === 'needs_permission');
 
   // 出问题时页头下一条提示：说影响和下一步，只给一个按钮
   let banner: React.ReactNode = null;
-  if (detail.enabled && (status === 'error' || status === 'error_paused')) {
+  if (effectiveEnabled && (status === 'error' || status === 'error_paused')) {
     banner = (
       <div className="plg-banner fail" role="alert" data-testid="plugin-banner">
         <AlertTriangle aria-hidden="true" />
@@ -752,7 +779,7 @@ export const PluginDetail: React.FC<{
         </button>
       </div>
     );
-  } else if (detail.enabled && status === 'needs_setup') {
+  } else if (effectiveEnabled && status === 'needs_setup') {
     banner = (
       <div className="plg-banner wait" role="status" data-testid="plugin-banner">
         <Info aria-hidden="true" />
@@ -812,7 +839,7 @@ export const PluginDetail: React.FC<{
       </div>,
     );
   }
-  if (detail.enabled) {
+  if (effectiveEnabled) {
     for (const pg of settingsPages) {
       blocks.push(
         <div key={`page:${pg.id}`} data-plugin-page={pg.id}>
@@ -824,6 +851,7 @@ export const PluginDetail: React.FC<{
             modelCatalog={modelCatalog}
             fallbackModelOptions={modelOptions}
             offline={offline}
+            unavailableNotice={pluginPageUnavailableNotice(pg, feishuEnabled)}
           />
         </div>,
       );
@@ -917,12 +945,12 @@ export const PluginDetail: React.FC<{
             <button
               type="button"
               role="switch"
-              aria-checked={detail.enabled}
-              aria-label={detail.enabled ? `停用${pluginName}` : `开启${pluginName}`}
-              className={`st-switch${detail.enabled ? ' on' : ''}`}
+              aria-checked={effectiveEnabled}
+              aria-label={effectiveEnabled ? `停用${pluginName}` : `开启${pluginName}`}
+              className={`st-switch${effectiveEnabled ? ' on' : ''}`}
               disabled={offline || toggleBusy}
               data-testid="plugin-enable-switch"
-              onClick={() => void setEnabled(!detail.enabled)}
+              onClick={() => void setEnabled(!effectiveEnabled)}
             >
               <i />
             </button>

@@ -921,3 +921,45 @@ test('权限清单把读家目录、发告警这类额外权限逐条说出来',
   ]);
   assert.deepEqual(out.lines, ['可以读你家目录下各个工具自己的文件（比如各 Agent 的会话记录），只读不改']);
 });
+
+test('脱敏日志时间戳格式化：支持字符串浮点秒、整数秒、毫秒、ISO 与 HH:MM:SS', () => {
+  const sampleSec = 1796811657.28;
+  const expected = P.formatLogClock(sampleSec);
+  assert.match(expected, /^\d{2}:\d{2}:\d{2}$/u);
+  assert.equal(P.formatLogClock('1796811657.28'), expected);
+  assert.equal(P.formatLogClock(' 1796811657 '), expected);
+  assert.equal(P.formatLogClock(String(Math.floor(sampleSec * 1000))), expected);
+  assert.equal(P.formatLogClock(new Date(sampleSec * 1000).toISOString()), expected);
+  assert.equal(P.formatLogClock('09:15:42'), '09:15:42');
+  assert.equal(P.formatLogClock(''), '--:--:--');
+  assert.equal(P.formatLogClock('bad-ts'), 'bad-ts');
+});
+
+test('详情页启停乐观态、纯网页代答柔和说明与手机端分段框防溢出样式', () => {
+  // 乐观切换与版本推进清理
+  assert.equal(P.resolveOptimisticEnabled(true, null), true);
+  const pendingOff = { target: false, baseRev: 'r1', pending: true };
+  assert.equal(P.resolveOptimisticEnabled(true, pendingOff), false);
+  assert.equal(P.shouldClearOptimisticToggle(true, pendingOff, 'r2'), false, '请求在途时不清理乐观态');
+  const settledOff = { target: false, baseRev: 'r1', pending: false };
+  assert.equal(P.shouldClearOptimisticToggle(true, settledOff, 'r1'), false, '快照未推进前保持乐观态避免回弹');
+  assert.equal(P.shouldClearOptimisticToggle(false, settledOff, 'r2'), true, '服务端状态追平后清理乐观态');
+  assert.equal(P.shouldClearOptimisticToggle(true, settledOff, 'r2'), true, '服务端推来更新版本时服从服务端真态');
+
+  // 纯网页模式下代答子区给柔和说明，飞书模式下照常加载
+  const proxyPage = { id: 'proxy', replaces: 'proxy' };
+  const otherPage = { id: 'rules', replaces: '' };
+  const notice = P.pluginPageUnavailableNotice(proxyPage, false);
+  assert.ok(notice && notice.includes('飞书机器人'));
+  assert.equal(P.pluginPageUnavailableNotice(proxyPage, true), null);
+  assert.equal(P.pluginPageUnavailableNotice(proxyPage, undefined), null);
+  assert.equal(P.pluginPageUnavailableNotice(otherPage, false), null);
+
+  // 手机端脱敏日志抽屉与插件分段框放开固定高度并收齐 32px 按钮高
+  const pluginsCss = readFileSync(new URL('../client/src/cv/plugins.css', import.meta.url), 'utf8');
+  const phoneLayer = pluginsCss.split('@layer phone')[1] ?? '';
+  assert.match(phoneLayer, /\.cv\.m \.plg-sheet \.st-seg/u);
+  assert.match(phoneLayer, /\.cv\.m \.plg-seg\s*\{[^}]*height:\s*auto/u);
+  assert.match(phoneLayer, /\.cv\.m \.plg-sheet \.st-seg button/u);
+  assert.match(phoneLayer, /\.cv\.m \.plg-seg-btn\s*\{[^}]*height:\s*32px/u);
+});

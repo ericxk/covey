@@ -82,6 +82,8 @@ export const PluginSettingsPage: React.FC<{
   offline: boolean;
   /** 在插件详情页里就地展开：不画返回键、标题栏和刷新键，只留一行小标题 */
   inline?: boolean;
+  /** 当前运行模式暂不支持该子页时的柔和说明（不发起注定报错的 RPC、不展示红框） */
+  unavailableNotice?: string | null;
 }> = ({
   pluginId,
   pluginName,
@@ -90,10 +92,11 @@ export const PluginSettingsPage: React.FC<{
   fallbackModelOptions,
   offline,
   inline = false,
+  unavailableNotice = null,
 }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(!unavailableNotice);
   const [view, setView] = useState<PluginSettingsViewData | null>(null);
   const [errMsg, setErrMsg] = useState<string>('');
   const [errCode, setErrCode] = useState<string>('');
@@ -131,8 +134,14 @@ export const PluginSettingsPage: React.FC<{
   }, [pluginId, page.id, page.route, qc]);
 
   useEffect(() => {
+    if (unavailableNotice) {
+      setLoading(false);
+      setErrMsg('');
+      setErrCode('');
+      return;
+    }
     void loadView(false);
-  }, [loadView]);
+  }, [loadView, unavailableNotice]);
 
   const runAction = useCallback(async (
     actionId: string,
@@ -213,7 +222,12 @@ export const PluginSettingsPage: React.FC<{
       </div>
       </>)}
 
-      {loading && !view ? (
+      {unavailableNotice ? (
+        <div className="plg-notice neutral plg-block-gap" role="status" data-testid="plugin-page-unavailable">
+          <Info aria-hidden="true" />
+          <span>{unavailableNotice}</span>
+        </div>
+      ) : loading && !view ? (
         <div className="st-list st-card plg-block-gap" aria-busy="true">
           <div className="st-item"><div className="st-item-d">正在读…</div></div>
         </div>

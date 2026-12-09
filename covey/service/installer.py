@@ -1151,7 +1151,7 @@ class Installer:
                 lines.append(f"    首次免飞书登录链接（24 小时内有效、一次性）：{pair['url']}")
             except (OSError, ValueError):
                 pass
-            lines.append("    或在浏览器打开网页后，在本机终端执行：covey web approve <8位对照码>")
+            lines.append("    或在浏览器打开网页后，在本机终端执行：covey web approve <4位对照码>")
         public = result.get("public")
         if public:
             ports = "、".join(str(port) for port in result.get("open_ports") or [])

@@ -58,8 +58,9 @@ export function openapiGuard(keys: KeySource, allowRemote: boolean): RequestHand
   };
 }
 
-/** 登录前就要能用的接口：发起登录、轮询登录结果 */
+/** 登录前就要能用的接口：查询登录模式、发起登录、轮询登录结果 */
 export function isLoginRoute(method: string, path: string): boolean {
+  if (method === 'GET' && /^\/api\/auth\/mode\/?$/iu.test(path)) return true;
   if (method === 'POST' && /^\/api\/auth\/login-requests\/?$/iu.test(path)) return true;
   return method === 'GET' && /^\/api\/auth\/login-requests\/[^/]+\/?$/iu.test(path);
 }

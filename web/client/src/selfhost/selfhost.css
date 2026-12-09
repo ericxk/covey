@@ -68,4 +68,32 @@
     letter-spacing: 0.25em;
     padding-left: 0.25em;
   }
+
+  .sh-cmd-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    margin: 12px 0;
+    flex-wrap: wrap;
+  }
+
+  .sh-cmd {
+    display: inline-block;
+    max-width: 100%;
+    padding: 8px 12px;
+    border: 1px solid var(--input);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--foreground);
+    font: 500 13px/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
+  .sh-copy {
+    margin-top: 0;
+    padding: 6px 12px;
+    font-size: 13px;
+  }
 }

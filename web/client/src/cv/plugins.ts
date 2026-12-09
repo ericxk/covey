@@ -550,22 +550,63 @@ export function splitRedactedText(text: string): Array<{ text: string; redacted:
   return out;
 }
 
-/** 格式化时间戳（秒、毫秒、ISO 串或 HH:mm:ss）为 HH:mm:ss（日志抽屉行首） */
-export function formatLogClock(at: string | number): string {
-  if (typeof at === 'string') {
-    const trimmed: string = at.trim();
-    if (/^\d{2}:\d{2}:\d{2}$/u.test(trimmed)) return trimmed;
-    const parsed: number = Date.parse(trimmed);
-    if (!Number.isFinite(parsed)) return trimmed || '--:--:--';
-    const d = new Date(parsed);
-    const pad = (v: number): string => String(v).padStart(2, '0');
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-  }
-  const ms: number = at > 1e12 ? at : at * 1000;
+function formatMsClock(ms: number): string {
   const d = new Date(ms);
   if (Number.isNaN(d.getTime())) return '--:--:--';
   const pad = (v: number): string => String(v).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+/** 格式化时间戳（秒、毫秒、数字串、ISO 串或 HH:mm:ss）为 HH:mm:ss（日志抽屉行首） */
+export function formatLogClock(at: string | number): string {
+  if (typeof at === 'string') {
+    const trimmed: string = at.trim();
+    if (!trimmed) return '--:--:--';
+    if (/^\d{2}:\d{2}:\d{2}$/u.test(trimmed)) return trimmed;
+    if (/^\d+(?:\.\d+)?$/u.test(trimmed)) {
+      const num: number = Number(trimmed);
+      if (!Number.isFinite(num)) return '--:--:--';
+      return formatMsClock(num > 1e12 ? num : num * 1000);
+    }
+    const parsed: number = Date.parse(trimmed);
+    return Number.isFinite(parsed) ? formatMsClock(parsed) : trimmed;
+  }
+  if (!Number.isFinite(at)) return '--:--:--';
+  return formatMsClock(at > 1e12 ? at : at * 1000);
+}
+
+export interface OptimisticToggleState {
+  target: boolean;
+  baseRev: string;
+  pending: boolean;
+}
+
+/** 插件详情页启停开关乐观态：点击后先显示目标态，等服务端推送同步或失败回滚 */
+export function resolveOptimisticEnabled(serverEnabled: boolean, optimistic: OptimisticToggleState | null): boolean {
+  return optimistic ? optimistic.target : serverEnabled;
+}
+
+/** 乐观启停态何时可以清理：仅在请求结束后，服务端状态已追平或推来更新版本时才退出乐观覆盖 */
+export function shouldClearOptimisticToggle(
+  serverEnabled: boolean,
+  optimistic: OptimisticToggleState | null,
+  currentRev: string,
+): boolean {
+  if (!optimistic || optimistic.pending) return false;
+  if (serverEnabled === optimistic.target) return true;
+  return Boolean(currentRev) && currentRev !== optimistic.baseRev;
+}
+
+/** 纯网页（未连接飞书机器人）模式下，对依赖飞书机器人的「代答」内联子区返回柔和说明而非报错 */
+export function pluginPageUnavailableNotice(
+  page: Pick<PluginSettingsPageEntry, 'id' | 'replaces'>,
+  feishuEnabled: boolean | undefined,
+): string | null {
+  if (feishuEnabled !== false) return null;
+  if (page.replaces === 'proxy' || page.id === 'proxy') {
+    return '当前为纯网页模式，未连接飞书机器人。代答需连接飞书机器人后开启，可先在终端运行 ./install 接入飞书机器人。';
+  }
+  return null;
 }
 
 /** 稳定比较两份受限配置草稿是否发生改动（深比较对象/数组/基本值） */

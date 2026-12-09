@@ -15,6 +15,12 @@ const queryClient = new QueryClient({
 
 type Gate = 'checking' | 'in' | 'out' | 'error';
 
+/** 登录通过后若停在 `/pair` 路径或携带 `?pair_error=`，须跳转回首页避免原地刷新白屏 */
+export function shouldReplaceToRoot(pathname: string, search: string): boolean {
+  if (/^\/pair(?:\/|$)/iu.test(pathname)) return true;
+  return new URLSearchParams(search).has('pair_error');
+}
+
 /** 入口页那份骨架（index.html 的 .boot-ph）接着画：页面已经开了 200ms 以上就直接显示，不再等一次 200ms（不然会闪没了再出） */
 const BootSkeleton: React.FC = () => {
   let light = false;
@@ -38,7 +44,20 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     };
     axiosForBackend
       .get('/api/me')
-      .then(() => live && setGate('in'))
+      .then(() => {
+        if (!live) return;
+        if (/^\/pair(?:\/|$)/iu.test(window.location.pathname)) {
+          window.location.replace('/');
+          return;
+        }
+        const qs = new URLSearchParams(window.location.search);
+        if (qs.has('pair_error')) {
+          qs.delete('pair_error');
+          const rest: string = qs.toString();
+          window.history.replaceState(null, '', `${window.location.pathname || '/'}${rest ? `?${rest}` : ''}${window.location.hash}`);
+        }
+        setGate('in');
+      })
       .catch((e: unknown) => {
         const unauthorized: boolean = (e as { response?: { status?: number } })?.response?.status === 401;
         if (unauthorized) out();
@@ -68,7 +87,16 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       </div>
     );
   }
-  if (gate === 'out') return <div className="sh-page"><LoginPage onDone={() => window.location.reload()} /></div>;
+  if (gate === 'out') {
+    const onDone = (): void => {
+      if (shouldReplaceToRoot(window.location.pathname, window.location.search)) {
+        window.location.replace('/');
+        return;
+      }
+      window.location.reload();
+    };
+    return <div className="sh-page"><LoginPage onDone={onDone} /></div>;
+  }
   return <>{children}</>;
 };
 

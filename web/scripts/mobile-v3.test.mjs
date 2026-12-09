@@ -228,11 +228,11 @@ test('手机底栏两标签互斥去重与手机端历史专项入口：全状�
   assert.match(readCv('m/lobby-history.css'), /\.cv\.m \.m-tab-badge\.is-unread/u);
 });
 
-test('手机通知条避让顶栏与新版提示可关闭配置', () => {
+test('手机通知条避让详情页顶部控件与新版提示可关闭配置', () => {
   const phoneOffsets = resolveToasterOffsets(false);
   assert.equal(phoneOffsets.position, 'top-center');
   assert.equal(phoneOffsets.offset.top, MOBILE_TOAST_TOP_OFFSET);
-  assert.equal(phoneOffsets.mobileOffset.top, 'calc(var(--sa-t) + 56px)', '手机通知条必须让出 52px 顶栏');
+  assert.equal(phoneOffsets.mobileOffset.top, 'calc(var(--sa-t) + 8px)', '手机通知条贴近顶部安全区，避免向下遮挡详情页开关与更多按钮');
 
   const desktopOffsets = resolveToasterOffsets(true);
   assert.equal(desktopOffsets.position, 'bottom-center');

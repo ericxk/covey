@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type { Executes } from '../modules/workbench/workbench.guard';
+import { SELFHOST_RUNTIME_PATHS, type SelfhostRuntimePaths } from './data.module';
 import { DRIZZLE_DATABASE } from './platform-shim';
 import { asRows } from '../modules/workbench/workbench.util';
 import {
@@ -8,14 +9,18 @@ import {
   LoginLimiter,
   SESSION_TTL_MS,
   agentLabel,
+  consumePairToken,
+  inferFeishuEnabledFromManifests,
   loginStateOf,
   newId,
   newLoginCode,
   newToken,
+  pairFileCandidates,
   parseUserAgent,
   plainIp,
   sha256Hex,
   type LoginState,
+  type PairErrorReason,
 } from './auth.logic';
 
 export interface LoginStarted {
@@ -55,7 +60,10 @@ export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly limiter = new LoginLimiter();
 
-  constructor(@Inject(DRIZZLE_DATABASE) private readonly db: Executes) {}
+  constructor(
+    @Inject(DRIZZLE_DATABASE) private readonly db: Executes,
+    @Inject(SELFHOST_RUNTIME_PATHS) private readonly paths: SelfhostRuntimePaths,
+  ) {}
 
   /** 发起登录：写 login_requests，并往发件箱写一条 login 操作，由 Covey 取走后给用户发确认卡 */
   async start(from: string, userAgent: string | undefined, now: number = Date.now()): Promise<LoginStarted> {
@@ -88,20 +96,61 @@ export class AuthService {
     return row ? loginStateOf(row.state, row.expires_at.getTime(), now) : null;
   }
 
+  /** 签发一条 30 天浏览器会话并返回明文令牌（库里只存 sha256） */
+  private async issueSession(browser: string, os: string, from: string, now: number = Date.now()): Promise<string> {
+    const ip: string = plainIp(from);
+    const token: string = newToken();
+    const expiresAt: Date = new Date(now + SESSION_TTL_MS);
+    await this.db.execute(sql`insert into web_sessions(id, token_hash, browser, os, ip, expires_at)
+      values (${newId()}, ${sha256Hex(token)}, ${browser}, ${os}, ${ip}, ${expiresAt.toISOString()}::timestamptz)`);
+    return token;
+  }
+
   /** approved 且对得上发起的浏览器：把请求标成 used 并签一个会话，返回会话令牌；否则 null。标 used 是原子的，同一请求只能签一次 */
   async redeem(id: string, secret: string, from: string, userAgent: string | undefined, now: number = Date.now()): Promise<string | null> {
-    const ip: string = plainIp(from);
     const claimed = asRows<{ browser: string; os: string }>(
       await this.db.execute(sql`update login_requests set state = 'used', _updated_at = now()
         where id = ${id} and state = 'approved' and expires_at > now() and browser_hash = ${sha256Hex(secret)}
         returning browser, os`),
     )[0];
     if (!claimed) return null;
-    const token: string = newToken();
-    const expiresAt: Date = new Date(now + SESSION_TTL_MS);
-    await this.db.execute(sql`insert into web_sessions(id, token_hash, browser, os, ip, expires_at)
-      values (${newId()}, ${sha256Hex(token)}, ${claimed.browser}, ${claimed.os}, ${ip}, ${expiresAt.toISOString()}::timestamptz)`);
-    return token;
+    return this.issueSession(claimed.browser, claimed.os, from, now);
+  }
+
+  /** 校验并一次性消费 `/pair?token=...` 令牌，成功则直接签发浏览器会话 */
+  async redeemPairToken(
+    rawToken: string,
+    from: string,
+    userAgent: string | undefined,
+    now: number = Date.now(),
+  ): Promise<{ ok: true; token: string } | { ok: false; reason: PairErrorReason }> {
+    const candidates: string[] = pairFileCandidates(this.paths.dbDir, this.paths.keyFile);
+    const consumed = consumePairToken(candidates, rawToken, now);
+    if (consumed.ok === false) return consumed;
+    const agent = parseUserAgent(userAgent);
+    const token: string = await this.issueSession(agent.browser, agent.os, from, now);
+    this.logger.log(`一次性配对链接登录成功：${agentLabel(agent)}`);
+    return { ok: true, token };
+  }
+
+  /** 当前部署是否启用飞书官方机器人：优先读 Bridge 同步来的 settings.feishu_enabled，冷启动未同步前再读服务清单兜底 */
+  async feishuEnabled(): Promise<boolean> {
+    try {
+      const res = await this.db.execute(sql`select value from sync_state where name = 'settings'`);
+      const raw: unknown = asRows<{ value: unknown }>(res)[0]?.value;
+      const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const data = (parsed as { data?: unknown }).data;
+        if (data && typeof data === 'object' && !Array.isArray(data)) {
+          const rec = data as Record<string, unknown>;
+          if (typeof rec.feishu_enabled === 'boolean') return rec.feishu_enabled;
+          if (typeof rec.feishu === 'string' && rec.feishu.trim().length > 0) return true;
+        }
+      }
+    } catch {
+      /* 冷启动读不到同步状态时走服务清单兜底 */
+    }
+    return inferFeishuEnabledFromManifests(this.paths.dbDir, this.paths.keyFile) ?? true;
   }
 
   private async load(id: string, secret: string): Promise<{ state: string; expires_at: Date } | null> {

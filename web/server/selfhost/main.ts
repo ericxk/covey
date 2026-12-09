@@ -14,7 +14,7 @@ import { openDb } from './db';
 import { OWNER_ID } from './auth.logic';
 import { AuthService } from './auth.service';
 import { apiGuard, openapiGuard, publicGuard, securityHeaders, stripPlatformHeaders, type PublicRequest } from './guards';
-import { backupHandler, healthHandler, type HealthState, type PublicHealth } from './routes';
+import { backupHandler, healthHandler, pairHandler, type HealthState, type PublicHealth } from './routes';
 import { ensureSelfSigned, loadProvided, type TlsMaterial } from './tls';
 import { selfhostAppModule } from './selfhost.module';
 import { bodyLimit } from '../modules/workbench/workbench.limits';
@@ -27,7 +27,10 @@ async function bootstrap(): Promise<void> {
   // 自托管下用户是固定的一个人（会话有效就是用户），workbench 控制器里的 mustBeOwner 照旧比这个值
   process.env.COVEY_OWNER_USER_ID = OWNER_ID;
   const db = await openDb(cfg);
-  const app = await NestFactory.create<NestExpressApplication>(selfhostAppModule(db, cfg.staticDir), { bodyParser: false });
+  const app = await NestFactory.create<NestExpressApplication>(
+    selfhostAppModule(db, cfg.staticDir, { dbDir: cfg.dbDir, keyFile: process.env.COVEY_WEB_KEY_FILE || '' }),
+    { bodyParser: false },
+  );
   // 这一版网页的构建时刻（shared/webBuild.ts）：快照和发件的响应带上它，页面认出没刷新的旧页面
   loadServedBuild(join(cfg.staticDir, 'index.html'));
   // 本机反代（tailscale serve、nginx）带来的 X-Forwarded-*：只信回环来的，req.ip 和 req.secure 才对
@@ -44,6 +47,7 @@ async function bootstrap(): Promise<void> {
   app.useBodyParser('json', { limit: bodyLimit() });
   app.useBodyParser('urlencoded', { extended: true, limit: bodyLimit() });
   app.use(apiGuard(app.get(AuthService)));
+  app.use(pairHandler(app.get(AuthService)));
   app.useStaticAssets(cfg.staticDir, { index: false, maxAge: '1h', setHeaders: (res, path) => {
     if (path.includes('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   } });

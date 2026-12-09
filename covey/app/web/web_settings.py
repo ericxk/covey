@@ -746,8 +746,9 @@ class WebSettings:
         # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
         # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
         # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
-        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir),
-                "contract": web_sync.CONTRACT_VERSION,
+        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(),
+                "feishu_enabled": bool(getattr(self.env.runtime, "feishu_enabled", True)),
+                "ops": page_ops(ctx.state_dir), "contract": web_sync.CONTRACT_VERSION,
                 **({"proxy_redirect": proxy_redirect} if proxy_redirect is not None else {})}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 

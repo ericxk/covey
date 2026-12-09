@@ -3205,3 +3205,104 @@ test('数据约定 v87：OpenAPI 分片传文件、/api/uploads/:id/download 安
   });
   assert.equal(badSend.status, 400);
 });
+
+test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 兑换重定向闭环', async () => {
+  const { createHash } = await import('node:crypto');
+  const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+  // 1. /api/auth/mode 未登录可访问，按 settings.feishu_enabled 返回当前是否启用飞书机器人
+  const m0 = await fetch(`${base}/api/auth/mode`);
+  assert.equal(m0.status, 200);
+  assert.deepEqual(await m0.json(), { feishu_enabled: true });
+
+  const upOff = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [{
+        type: 'settings',
+        key: 'settings',
+        rev: 'auth-mode-off-1',
+        ver: 900001,
+        data: { tabs: [], feishu: '', feishu_enabled: false },
+      }],
+    },
+  });
+  assert.equal(upOff.status < 300, true, await upOff.clone().text());
+  const mOff = await fetch(`${base}/api/auth/mode`);
+  assert.equal(mOff.status, 200);
+  assert.deepEqual(await mOff.json(), { feishu_enabled: false });
+
+  // 2. /pair 缺 token、无效 token、过期 token 均 302 跳回带 pair_error 的首页且不发会话 cookie
+  const noTok = await fetch(`${base}/pair`, { redirect: 'manual' });
+  assert.equal(noTok.status, 302);
+  assert.equal(noTok.headers.get('location'), '/?pair_error=missing');
+  assert.equal(cookieOf(noTok, 'covey_session'), null);
+
+  const pairPath = join(dir, 'harness-local', 'web', 'pair-login.json');
+  mkdirSync(join(dir, 'harness-local', 'web'), { recursive: true });
+  const expiredToken = 'expired-pair-token-test-9999';
+  writeFileSync(pairPath, JSON.stringify({
+    schema_version: 1,
+    kind: 'web_pair',
+    sha256: sha256(expiredToken),
+    issued_at: Date.now() / 1000 - 7200,
+    expires_at: Date.now() / 1000 - 10,
+    used_at: null,
+  }), { mode: 0o600 });
+
+  const expRes = await fetch(`${base}/pair?token=${encodeURIComponent(expiredToken)}`, { redirect: 'manual' });
+  assert.equal(expRes.status, 302);
+  assert.equal(expRes.headers.get('location'), '/?pair_error=expired');
+  assert.equal(cookieOf(expRes, 'covey_session'), null);
+
+  const badRes = await fetch(`${base}/pair?token=definitely-wrong-token`, { redirect: 'manual' });
+  assert.equal(badRes.status, 302);
+  assert.equal(badRes.headers.get('location'), '/?pair_error=invalid');
+  assert.equal(cookieOf(badRes, 'covey_session'), null);
+
+  // 3. 合法一次性 token 兑换成功：写 HttpOnly 会话 cookie 并 302 跳 /，带该 cookie 可直调 /api/me；二次重放返回 used
+  const validToken = 'valid-pair-token-test-20261209';
+  writeFileSync(pairPath, JSON.stringify({
+    schema_version: 1,
+    kind: 'web_pair',
+    sha256: sha256(validToken),
+    issued_at: Date.now() / 1000,
+    expires_at: Date.now() / 1000 + 3600,
+    used_at: null,
+  }), { mode: 0o600 });
+
+  const okRes = await fetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, {
+    redirect: 'manual',
+    headers: { 'user-agent': CHROME_MAC },
+  });
+  assert.equal(okRes.status, 302);
+  assert.equal(okRes.headers.get('location'), '/');
+  assert.equal(okRes.headers.get('referrer-policy'), 'no-referrer');
+  const pairCookie = cookieOf(okRes, 'covey_session');
+  assert.ok(pairCookie, '有效 /pair 令牌必须下发 covey_session cookie');
+  const meRes = await api('/api/me', { cookie: cookiePair(pairCookie) });
+  assert.equal(meRes.status, 200);
+
+  const replayRes = await fetch(`${base}/pair?token=${encodeURIComponent(validToken)}`, { redirect: 'manual' });
+  assert.equal(replayRes.status, 302);
+  assert.equal(replayRes.headers.get('location'), '/?pair_error=used');
+  assert.equal(cookieOf(replayRes, 'covey_session'), null);
+
+  // 恢复飞书启用态，不污染后续测试
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [{
+        type: 'settings',
+        key: 'settings',
+        rev: 'auth-mode-on-2',
+        ver: 900002,
+        data: { tabs: [], feishu: 'https://applink.feishu.cn/client/bot/open?appId=cli_x', feishu_enabled: true },
+      }],
+    },
+  });
+  const mOn = await fetch(`${base}/api/auth/mode`);
+  assert.deepEqual(await mOn.json(), { feishu_enabled: true });
+});

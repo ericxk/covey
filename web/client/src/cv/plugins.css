@@ -2673,8 +2673,17 @@
     padding: var(--sp-2) 0 var(--sp-4);
   }
 
+  .cv.m .plg-root .st-seg,
+  .cv.m .plg-sheet .st-seg,
+  .cv.m .plg-seg {
+    height: auto;
+    min-height: 36px;
+  }
+
   .cv.m .plg-root .btn,
-  .cv.m .plg-root .st-seg button {
+  .cv.m .plg-root .st-seg button,
+  .cv.m .plg-sheet .st-seg button,
+  .cv.m .plg-seg-btn {
     position: relative;
     min-height: 32px;
     height: 32px;
@@ -2683,6 +2692,8 @@
 
   .cv.m .plg-root .btn::before,
   .cv.m .plg-root .st-seg button::before,
+  .cv.m .plg-sheet .st-seg button::before,
+  .cv.m .plg-seg-btn::before,
   .cv.m .plg-more-btn::before,
   .cv.m .plg-foot-link::before,
   .cv.m .plg-root .st-switch::before {
