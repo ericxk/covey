@@ -275,6 +275,64 @@ class SchedulerQuestionMutexTest(unittest.TestCase):
             shutdown.set()
             thread.join(3)
 
+    def test_scheduler_waiting_uses_readonly_avoids_10hz_lock_polling_and_wakes_on_question_write(self):
+        from covey.core import scheduler as sched_mod
+        state = state_dir(self)
+        write_job(state, "k1", topic_id=TOPIC, chat_id=CHAT, job_id=1, message_id="k1", status="waiting_user")
+        _write_question(state, "1212121212121212", job_id=1, job_key="k1", status="pending")
+
+        # topic_waiting_for_question must query questions/jobs with readonly=True.
+        q_store = directory_store(state / "questions")
+        j_store = directory_store(state / "jobs")
+        readonly_flags = []
+        real_q_query, real_j_query = q_store.query, j_store.query
+
+        def wrap_query(fn):
+            def inner(*args, **kwargs):
+                readonly_flags.append(bool(kwargs.get("readonly")))
+                return fn(*args, **kwargs)
+            return inner
+
+        with mock.patch.object(q_store, "query", side_effect=wrap_query(real_q_query)), \
+                mock.patch.object(j_store, "query", side_effect=wrap_query(real_j_query)):
+            self.assertTrue(topic_waiting_for_question(state, CHAT, TOPIC))
+        self.assertTrue(readonly_flags)
+        self.assertTrue(all(readonly_flags), readonly_flags)
+
+        # Waiting state must back off instead of polling at 10 Hz under scheduler.lock, and wake promptly on write.
+        shutdown = threading.Event()
+        incoming = queue.Queue()
+        self.addCleanup(shutdown.set)
+        ran = threading.Event()
+        scheduler = WorkspaceScheduler(shutdown, incoming, lambda _j: ran.set(), lambda _: None, state_dir=state)
+        checks = []
+        lock_held = []
+        real_waiting = sched_mod.topic_waiting_for_question
+
+        def spy_waiting(sdir, cid, tid):
+            checks.append(time.monotonic())
+            lock_held.append(scheduler.lock.locked())
+            return real_waiting(sdir, cid, tid)
+
+        with mock.patch.object(sched_mod, "topic_waiting_for_question", side_effect=spy_waiting):
+            thread = threading.Thread(target=scheduler.run, daemon=True)
+            thread.start()
+            try:
+                incoming.put(_sched_job(2, "web-wait-1", topic_id=TOPIC))
+                time.sleep(1.3)
+                self.assertFalse(ran.is_set())
+                # At 10 Hz there would be ~13 checks; with backoff (0.5 s -> 1.0 s -> ...) there are at most 4.
+                self.assertLessEqual(len(checks), 4, f"too many waiting checks: {len(checks)}")
+                self.assertTrue(all(not held for held in lock_held), f"lock held during query: {lock_held}")
+                # Unblocking question wakes the scheduler promptly without waiting for max backoff.
+                t0 = time.monotonic()
+                _write_question(state, "1212121212121212", job_id=1, job_key="k1", status=SET_ASIDE)
+                self.assertTrue(ran.wait(1.0))
+                self.assertLess(time.monotonic() - t0, 0.8)
+            finally:
+                shutdown.set()
+                thread.join(3)
+
 
 class QueueQuestionSubmissionAndControlsTest(unittest.TestCase):
     def test_ahead_of_lets_answer_continuation_bypass_paused_queued_jobs_only(self):

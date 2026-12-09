@@ -101,28 +101,53 @@ def submit(state_dir, tool: str, args: dict, *, job_key: str, timeout: float = 1
 
 def busy(state_dir) -> int:
     """How many requests are claimed and not answered yet: the calls the Bridge is running now."""
-    base = folder(state_dir)
-    return sum(1 for taken in base.glob("*.taken") if not (base / taken.name.replace(".taken", ".answer.json")).exists())
+    base = Path(state_dir) / DIR
+    try:
+        with os.scandir(base) as entries:
+            names = [entry.name for entry in entries]
+    except FileNotFoundError:
+        return 0
+    answered = {name[:-len(".answer.json")] for name in names if name.endswith(".answer.json")}
+    return sum(1 for name in names if name.endswith(".taken") and name[:-len(".taken")] not in answered)
 
 
 def pending(state_dir, *, now: float | None = None) -> list[Request]:
     """The Bridge's side: requests neither claimed nor answered, oldest first. Removes those older than STALE
     that nobody claimed, and answers older than STALE that nobody read."""
     now = time.time() if now is None else now
-    base, found = folder(state_dir), []
-    for path in base.glob("*.answer.json"):
-        try:
-            if now - path.stat().st_mtime > STALE:
-                _remove(path, base / path.name.replace(".answer.json", ".json"), base / path.name.replace(".answer.json", ".taken"))
-        except FileNotFoundError:
-            continue
-    for path in base.glob("*.json"):
-        if path.name.endswith(".answer.json"):
+    base = Path(state_dir) / DIR
+    try:
+        with os.scandir(base) as it:
+            entries = list(it)
+    except FileNotFoundError:
+        return []
+    if not entries:
+        return []
+    taken: set[str] = set()
+    answered: set[str] = set()
+    request_entries = []
+    for entry in entries:
+        name = entry.name
+        if name.endswith(".answer.json"):
+            req_id = name[:-len(".answer.json")]
+            answered.add(req_id)
+            try:
+                if now - entry.stat().st_mtime > STALE:
+                    _remove(Path(entry.path), base / f"{req_id}.json", base / f"{req_id}.taken")
+            except FileNotFoundError:
+                continue
+        elif name.endswith(".taken"):
+            taken.add(name[:-len(".taken")])
+        elif name.endswith(".json"):
+            request_entries.append((name[:-len(".json")], Path(entry.path)))
+    found = []
+    for stem, path in request_entries:
+        if stem in taken or stem in answered:
             continue
         request = _request(path)
         if request is None:
             continue
-        if (base / f"{request.id}.taken").exists() or (base / f"{request.id}.answer.json").exists():
+        if request.id != stem and (request.id in taken or request.id in answered):
             continue
         if now - request.created_at > STALE:
             _remove(path)
@@ -142,16 +167,25 @@ def claim(state_dir, request_id: str) -> bool:
 
 def orphans(state_dir) -> list[Request]:
     """Requests claimed and never answered: at the Bridge's start, those a previous process was running."""
-    base, found = folder(state_dir), []
-    for taken in base.glob("*.taken"):
-        request_id = taken.name[:-len(".taken")]
-        if (base / f"{request_id}.answer.json").exists():
+    base = Path(state_dir) / DIR
+    try:
+        with os.scandir(base) as entries:
+            names = [entry.name for entry in entries]
+    except FileNotFoundError:
+        return []
+    answered = {name[:-len(".answer.json")] for name in names if name.endswith(".answer.json")}
+    found = []
+    for name in names:
+        if not name.endswith(".taken"):
+            continue
+        request_id = name[:-len(".taken")]
+        if request_id in answered:
             continue
         request = _request(base / f"{request_id}.json")
         if request is not None:
             found.append(request)
         else:
-            _remove(taken)
+            _remove(base / name)
     return found
 
 

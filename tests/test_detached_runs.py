@@ -1031,16 +1031,85 @@ class BridgeSideTests(UnifiedCase):
         shutdown = self.fast_polling()
         watcher, returned = self.watching(app, ctx, job)
         ended = lambda: any("task runner ended job=#7" in line for line in self.logs)
-        watcher.start()
-        self.assertTrue(returned.wait(10))  # The topic is free; a thread watches the runner as it uploads.
-        with failing_reads(directory / rd.RUNNER, 3) as reads:
-            wait_for(self, lambda: len(reads) > 3)
-            self.assertTrue(shutdown.wait_rounds("runner-exit", 3))
+        allow_exit = threading.Event()
+        self.addCleanup(allow_exit.set)
+        with mock.patch.object(detached, "queue_lost", side_effect=lambda *a, **kw: allow_exit.wait(10)):
+            watcher.start()
+            self.assertTrue(returned.wait(10))  # The topic is free; a thread watches the runner as it uploads.
+            with failing_reads(directory / rd.RUNNER, 3) as reads:
+                allow_exit.set()
+                wait_for(self, lambda: len(reads) > 3)
+                self.assertTrue(shutdown.wait_rounds("runner-exit", 3))
         self.assertFalse(ended())  # Its end (finish_detached) is not run while it lives.
         self.assertTrue(app.runtime.jobs.settling("task-7"))
         stub.stop()
         wait_for(self, lambda: not app.runtime.jobs.settling("task-7"))
         self.assertTrue(ended())
+
+    def test_watch_until_exit_caches_runner_pid_without_rereading_runner_json(self):
+        app, ctx, directory, stub = self.running_job(status="running")
+        job = runner_spawn.load_job(json.loads((directory / rd.HANDOFF).read_text())["job"])
+        shutdown = self.fast_polling()
+        runner_path = directory / rd.RUNNER
+        real_read_text = Path.read_text
+        runner_reads = []
+
+        def counting_read_text(path_self, *args, **kwargs):
+            if Path(path_self) == runner_path:
+                runner_reads.append(1)
+            return real_read_text(path_self, *args, **kwargs)
+
+        done = threading.Event()
+        result = []
+        with mock.patch.object(Path, "read_text", counting_read_text):
+            thread = threading.Thread(
+                target=lambda: (result.append(detached.watch_until_exit(self.app, app, job, ctx, directory)), done.set()),
+                name="runner-pid-cache", daemon=True,
+            )
+            thread.start()
+            self.assertTrue(shutdown.wait_rounds("runner-pid-cache", 6))
+            reads_while_alive = len(runner_reads)
+            stub.stop()
+            self.assertTrue(done.wait(10))
+        self.assertEqual(result, [True])
+        self.assertEqual(reads_while_alive, 1)
+
+    def test_watch_until_exit_relaxes_live_channel_poll_interval_and_wakes_promptly(self):
+        app, ctx, directory, stub = self.running_job(status="running")
+        job = runner_spawn.load_job(json.loads((directory / rd.HANDOFF).read_text())["job"])
+        self.assertGreaterEqual(detached.WATCH_LIVE_POLL, 3.0)
+        self.assertLessEqual(detached.WATCH_LIVE_POLL, 5.0)
+        signals = threading.Event()
+        served = []
+        done = threading.Event()
+        result = []
+
+        def record_serve(*_args, **_kwargs):
+            served.append(time.monotonic())
+
+        with mock.patch.object(detached.live, "waiter", return_value=signals), \
+                mock.patch.object(detached.live, "forget_waiter"), \
+                mock.patch.object(detached, "serve_requests", side_effect=record_serve):
+            thread = threading.Thread(
+                target=lambda: (result.append(detached.watch_until_exit(self.app, app, job, ctx, directory)), done.set()),
+                name="runner-live-poll", daemon=True,
+            )
+            thread.start()
+            wait_for(self, lambda: len(served) >= 1)
+            time.sleep(1.1)
+            # Without events, live-channel watch waits 3-5 s instead of polling every 0.5 s.
+            self.assertEqual(len(served), 1)
+            t_sig = time.monotonic()
+            signals.set()
+            wait_for(self, lambda: len(served) >= 2)
+            self.assertLess(served[1] - t_sig, 0.3)
+            run_files(directory, exit={"status": "finished", "finished_at": time.time()})
+            t_exit = time.monotonic()
+            stub.stop()
+            signals.set()
+            self.assertTrue(done.wait(3))
+            self.assertLess(time.monotonic() - t_exit, 0.5)
+        self.assertEqual(result, [True])
 
     def test_a_job_whose_run_directory_holds_a_live_runner_is_watched_not_started_twice(self):
         app, ctx, job = self.unstarted_job()

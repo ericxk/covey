@@ -21,6 +21,8 @@ from covey.core.status_line import (REASONING, THINKING, WAITING_FOR_MODEL, Fact
 # The phase of the checkpoint a turn starts with (app/turns/worker.py): until the model writes its own, the status line
 # names no phase (core/turn_words.py UNSET_PHASES).
 SEED_PHASE = turn_words.SEED_PHASE
+# Periodic job-record heartbeat refresh when no substantive field changed (well below progress.COMMAND_FRESH = 600 s).
+PERSIST_HEARTBEAT = 60.0
 
 
 class TaskMonitor:
@@ -73,6 +75,8 @@ class TaskMonitor:
         self.thread = threading.Thread(target=self.run, daemon=True, name="task-monitor")
         self.frame = 0
         self.last_ui = float("-inf")
+        self.last_persist = float("-inf")
+        self.last_persisted = None
         self.last_checkpoint = None
         self.long_mode = False
         self.last_retry = None
@@ -142,21 +146,45 @@ class TaskMonitor:
             retry = facts.retry
             retry_changed = retry != self.last_retry or facts.queue != self.last_queue
             self.last_retry, self.last_queue = dict(retry), dict(facts.queue or {})
-            self.persist(
-                elapsed_seconds=int(facts.elapsed),
-                last_progress_age_seconds=int(facts.quiet),
-                process_alive=facts.alive,
-                health_checked_at=utc_now_iso(),
-                phase=self.phase,
-                long_task_summary=summary,
-                checkpoint_path=str(self.checkpoint),
-                **({"last_activity_at": found["last_activity_at"], "last_activity": found["last_activity"]}
-                   if found is not None and found["last_activity_at"] is not None else {}),
-                **self.step_fields(),
-                **self.command_fields(),
-                **({"estimate_seconds": self.estimate} if self.estimate is not None else {}),
-                **({"device_state": facts.device} if facts.device else {}),
+            activity_words = found["last_activity"] if found is not None and found["last_activity_at"] is not None else None
+            device_key = (
+                (facts.device.get("alias"), facts.device.get("state"), facts.device.get("reconnects"),
+                 facts.device.get("lost"), facts.device.get("gone"), facts.device.get("reason"),
+                 facts.device.get("checkpoint_over"), facts.device.get("stop_requested"))
+                if isinstance(facts.device, dict) else None
             )
+            persist_key = (
+                facts.alive,
+                self.phase,
+                activity_words,
+                tuple((step["title"], step["state"]) for step in self.steps) if self.stepped else None,
+                dict(self.delivery),
+                self.command,
+                self.estimate,
+                device_key,
+                bool(found and found.get("maybe_stuck")),
+                facts.waiting,
+                facts.native_question_active,
+            )
+            if (changed or retry_changed or persist_key != self.last_persisted
+                    or now - self.last_persist >= PERSIST_HEARTBEAT):
+                self.persist(
+                    elapsed_seconds=int(facts.elapsed),
+                    last_progress_age_seconds=int(facts.quiet),
+                    process_alive=facts.alive,
+                    health_checked_at=utc_now_iso(),
+                    phase=self.phase,
+                    long_task_summary=summary,
+                    checkpoint_path=str(self.checkpoint),
+                    **({"last_activity_at": found["last_activity_at"], "last_activity": found["last_activity"]}
+                       if found is not None and found["last_activity_at"] is not None else {}),
+                    **self.step_fields(),
+                    **self.command_fields(),
+                    **({"estimate_seconds": self.estimate} if self.estimate is not None else {}),
+                    **({"device_state": facts.device} if facts.device else {}),
+                )
+                self.last_persist = now
+                self.last_persisted = persist_key
             if facts.elapsed >= self.long_after and not self.long_mode:
                 self.end_stream()
                 self.long_mode = True

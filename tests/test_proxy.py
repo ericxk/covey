@@ -1802,3 +1802,46 @@ class OwnerFirstTests(ProxyCase):
         sent.assert_not_called()
         after = records.read_batch(self.state, batch['id'])
         self.assertEqual((after['status'], after['reason']), ('skipped', '这批消息里有你自己发的，不代答'))
+
+    def test_proxy_readonly_reads_skip_deepcopy_and_tick_avoids_duplicate_batch_reads_and_resync(self):
+        import copy as copy_mod
+        done_batch = {**records.new_batch(PERSON, [records.incoming(item('m0', '旧消息'))]), 'status': 'sent'}
+        records.write_batch(self.state, done_batch)
+        # Prime folder caches.
+        self.assertEqual(len(records.read_contacts(self.state, readonly=True)), 1)
+        self.assertEqual(records.read_batches(self.state, readonly=True), [])
+        with mock.patch.object(copy_mod, 'deepcopy', wraps=copy_mod.deepcopy) as deep:
+            self.assertEqual(len(records._records(records.proxy_dir(self.state) / 'contacts', readonly=True)), 1)
+            self.assertEqual(len(records.read_contacts(self.state, readonly=True)), 1)
+            self.assertEqual(len(records.read_batches(self.state, statuses=None, readonly=True)), 1)
+            # Even default read_batches(statuses=OPEN, readonly=False) avoids copying historical closed batches.
+            self.assertEqual(records.read_batches(self.state), [])
+            deep.assert_not_called()
+        # Default readonly=False on contacts still returns independent copies.
+        mutated = records.read_contacts(self.state)[0]
+        mutated['name'] = 'MUTATED'
+        self.assertNotEqual(records.read_contacts(self.state, readonly=True)[0]['name'], 'MUTATED')
+        # Proxy.tick calls read_batches once when no batch has stop_job, and skips sync_topics once model_changed_at is synced.
+        settings = self.settings()
+        settings['model_changed_at'] = 12345.0
+        records.write_settings(self.state, settings)
+        with mock.patch.object(self.proxy.contact_topics, 'sync_topics', wraps=self.proxy.contact_topics.sync_topics) as sync, \
+                mock.patch.object(records, 'read_batches', wraps=records.read_batches) as read_b:
+            self.proxy.tick(self.ctx, self.settings())
+            self.assertEqual(sync.call_count, 1)
+            read_b.reset_mock()
+            self.proxy.tick(self.ctx, self.settings())
+            self.assertEqual(sync.call_count, 1)  # Already synced for model_changed_at=12345.0.
+            self.assertEqual(read_b.call_count, 1)
+            self.assertTrue(read_b.call_args.kwargs.get('readonly'))
+        # Disabled Proxy.run does not deep-copy historical batches every poll.
+        self.proxy.commands.cmd_disable(self.ctx, '', '', '')
+        with mock.patch.object(self.proxy, 'rest', side_effect=[False, True]), \
+                mock.patch.object(copy_mod, 'deepcopy', wraps=copy_mod.deepcopy) as deep, \
+                mock.patch.object(records, 'read_batches', wraps=records.read_batches) as read_b:
+            self.proxy.run(self.ctx)
+            self.assertEqual(read_b.call_count, 1)
+            self.assertTrue(read_b.call_args.kwargs.get('readonly'))
+            # Only tiny settings.json may be copied, never historical batches.
+            copied_batches = [call.args[0] for call in deep.call_args_list if isinstance(call.args[0], list)]
+            self.assertEqual(copied_batches, [])

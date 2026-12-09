@@ -26,6 +26,7 @@ Records and their rules: core/proxy.py.
 """
 from __future__ import annotations
 
+import copy
 import subprocess
 import threading
 import time
@@ -91,6 +92,7 @@ class Proxy:
         self.web_lock = threading.Lock()
         self.wake = threading.Event()
         self.soon = None  # ``tick``: a received batch settles in that many seconds; ``run`` goes round then.
+        self._synced_model_at = None  # Last settings ``model_changed_at`` fully synced across contact topics.
         self.runtime.job_ended.append(self.job_ended)
         self.intake = ProxyIntake(self)
         self.contact_topics = ProxyTopics(self)
@@ -134,7 +136,9 @@ class Proxy:
         while not self.rest(POLL_SECONDS if self.soon is None else min(POLL_SECONDS, self.soon + 0.1)):
             settings = self.settings(ctx)
             # Off, nothing is taken in, and the batches still open move on without being sent (``stopped``).
-            if not settings.get("owner_user_id") or not (settings.get("enabled") or records.read_batches(ctx.state_dir)):
+            if not settings.get("owner_user_id") or not (
+                settings.get("enabled") or records.read_batches(ctx.state_dir, readonly=True)
+            ):
                 self.intake.drain_inbox()  # Found just before 代答 went off: not taken in once it is on again.
                 continue
             try:
@@ -167,17 +171,29 @@ class Proxy:
         if settings.get("enabled"):
             for key, messages in inbox.items():
                 self.add_messages(ctx, key, messages)
-        try:
-            self.contact_topics.sync_topics(ctx, settings)
-        except (RuntimeError, OSError, ValueError) as exc:
-            self.runtime.log(f"proxy model sync failed: {type(exc).__name__}: {str(exc)[:200]}")
+        changed = float(settings.get("model_changed_at") or 0)
+        if changed and self._synced_model_at != changed:
+            try:
+                self.contact_topics.sync_topics(ctx, settings)
+            except (RuntimeError, OSError, ValueError) as exc:
+                detail = str(exc)
+                shown = detail[:200] + "…" if len(detail) > 200 else detail
+                self.runtime.log(f"proxy model sync failed: {type(exc).__name__}: {shown}")
+            else:
+                if not any(c.get("topic_id") and c.get("root_id") and float(c.get("model_synced_at") or 0) < changed
+                           for c in records.read_contacts(ctx.state_dir, readonly=True)):
+                    self._synced_model_at = changed
         self.web_login.check_login(ctx, settings)
-        contacts = {c["key"]: c for c in records.read_contacts(ctx.state_dir)}
+        contacts = {c["key"]: c for c in records.read_contacts(ctx.state_dir, readonly=True)}
         self.web.read_backs(ctx, settings, contacts)
-        for batch in records.read_batches(ctx.state_dir):
+        batches = records.read_batches(ctx.state_dir, readonly=True)
+        stopped_any = False
+        for batch in batches:
             if batch.get("stop_job"):  # Its stop not yet asked for: the Bridge stopped after add_messages wrote it.
                 self.stop_overtaken(ctx, settings, batch)
-        batches = records.read_batches(ctx.state_dir)
+                stopped_any = True
+        if stopped_any:
+            batches = records.read_batches(ctx.state_dir, readonly=True)
         now = time.time()
         for batch in batches:  # A batch under way (a held one: since it was held) makes its chat listed sooner.
             self.intake.mark_active(batch["contact"], float(batch.get("updated_at") or 0) if batch["status"] == "held" else now)
@@ -228,7 +244,8 @@ class Proxy:
         before. A sending one is never touched. Only records under ``lock``; the stop and the line in the topic come
         after it (rule 1)."""
         with self.lock:
-            contact = next((c for c in records.read_contacts(ctx.state_dir) if c["key"] == key), None)
+            found = next((c for c in records.read_contacts(ctx.state_dir, readonly=True) if c["key"] == key), None)
+            contact = copy.deepcopy(found) if found is not None else None
             # Found twice (listed and searched, or a round read before the last one was taken in): taken once.
             messages = [m for m in messages if contact is not None and m["id"] not in contact.get("seen", [])]
             if not messages:
@@ -313,7 +330,7 @@ class Proxy:
         by TaskControls.cancel_reply_job_from_card here. Nothing for a job that ended or is stopping already."""
         record = find_job_record(ctx.state_dir, batch["job_key"])
         status = (record or {}).get("status")
-        contact = next((c for c in records.read_contacts(ctx.state_dir) if c["key"] == batch["contact"]), None)
+        contact = next((c for c in records.read_contacts(ctx.state_dir, readonly=True) if c["key"] == batch["contact"]), None)
         if status not in NOT_ENDED or status == "cancel_requested" or not (contact or {}).get("root_id"):
             self.runtime.log(f"proxy stop job=#{batch['job_id']} batch={batch['id'][:8]}: nothing to stop ({status})")
             return
@@ -353,9 +370,12 @@ class Proxy:
                 wait = until - time.time()
                 self.soon = wait if self.soon is None else min(self.soon, wait)
                 return
+        had_topic = bool(contact.get("topic_id"))
         contact = self.contact_topics.ensure_topic(ctx, settings, contact)
         if contact is None:
             return  # Removed meanwhile: the next poll drops the batch.
+        if not had_topic and contact.get("topic_id"):
+            self._synced_model_at = None
         shown = records.mirror_text(contact, batch)
         mirror = batch.get("mirror_id")
         if mirror and self.contact_topics.stale_mirror(ctx, settings, contact, batch):
@@ -451,7 +471,7 @@ class Proxy:
         the newest one's reply goes out (``decide``). A newer batch of the contact replaces it: a batch
         taken in while this one still ran would otherwise wait for the same turn and send its reply twice."""
         if any(b["contact"] == batch["contact"] and b["created_at"] > batch["created_at"]
-               for b in records.read_batches(ctx.state_dir)):
+               for b in records.read_batches(ctx.state_dir, readonly=True)):
             self.resend.close(ctx, records.move_batch(ctx.state_dir, batch, "superseded", reason="对方又发来新消息"))
             return
         if batch.get("reply") and (batch.get("resend_requested") or batch.get("send_failed")
@@ -491,7 +511,7 @@ class Proxy:
         ``check_held`` sends it through every gate of ``send``. Their ids' heads."""
         again = []
         with self.lock:
-            for batch in records.read_batches(ctx.state_dir, statuses={"held"}):
+            for batch in records.read_batches(ctx.state_dir, statuses={"held"}, readonly=True):
                 if batch.get("send_failed") and batch.get("reply") and not batch.get("resend_requested") \
                         and int(batch.get("attempts") or 0) >= records.SEND_ATTEMPTS:
                     records.write_batch(ctx.state_dir, {**batch, "attempts": 0, "relogin_at": round(time.time())})
@@ -627,7 +647,7 @@ class Proxy:
     def newer_batch(ctx, batch):
         """Whether the contact of ``batch`` has a batch taken in after it."""
         return any(b["contact"] == batch["contact"] and b["created_at"] > batch["created_at"]
-                   for b in records.read_batches(ctx.state_dir))  # Open ones only.
+                   for b in records.read_batches(ctx.state_dir, readonly=True))  # Open ones only.
 
     def send(self, ctx, settings, contact, batch, reply, job_id):
         """``reply`` (job ``job_id``'s) sent for ``batch``, or why not; LATER when HOURLY_LIMIT holds off the
@@ -650,7 +670,7 @@ class Proxy:
             skipped = records.move_batch(ctx.state_dir, batch, "skipped", reason=records.OWNER_REPLIED)
             self.tell(ctx, settings, batch, "dropped", "⏭ 你已经亲自回复了，这条不再代发。", shown=skipped)
             return
-        sends = records.read_batches(ctx.state_dir, statuses=None)
+        sends = records.read_batches(ctx.state_dir, statuses=None, readonly=True)
         if records.recent_sends(sends, contact["key"], time.time()) >= records.HOURLY_LIMIT:
             if batch["status"] != "held":
                 if records.move_batch(ctx.state_dir, batch, "held", reason="一小时内代答过多", reply=reply,
@@ -748,7 +768,7 @@ class Proxy:
         so is a reply they asked to send again on its 重新发送 card."""
         if not records.read_settings(ctx.state_dir).get("enabled"):
             return "代答已关闭", "开启代答后"
-        contact = next((c for c in records.read_contacts(ctx.state_dir) if c["key"] == batch["contact"]), None)
+        contact = next((c for c in records.read_contacts(ctx.state_dir, readonly=True) if c["key"] == batch["contact"]), None)
         if contact is None:
             return records.REMOVED, ""
         if contact.get("paused"):

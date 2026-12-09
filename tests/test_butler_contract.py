@@ -182,6 +182,38 @@ class RequestsTest(unittest.TestCase):
         self.assertEqual(butler_requests.pending(self.state, now=10_000.0), [])
         self.assertEqual(sorted(p.name for p in base.iterdir()), [])
 
+    def test_pending_skips_mkdir_and_uses_single_scandir(self):
+        # Missing directory: returns empty without creating main-thread/requests.
+        req_dir = self.state / butler_requests.DIR
+        self.assertFalse(req_dir.exists())
+        self.assertEqual(butler_requests.pending(self.state), [])
+        self.assertFalse(req_dir.exists())
+        self.assertEqual(butler_requests.busy(self.state), 0)
+        self.assertEqual(butler_requests.orphans(self.state), [])
+        self.assertFalse(req_dir.exists())
+
+        # Existing directory: no mkdir, no Path.glob, single os.scandir, skips opening claimed requests.
+        base = butler_requests.folder(self.state)
+        butler_requests._write(base / "claimed.json", {"id": "claimed", "tool": "t", "args": {}, "job_key": "j1", "created_at": 100.0})
+        self.assertTrue(butler_requests.claim(self.state, "claimed"))
+        butler_requests._write(base / "open1.json", {"id": "open1", "tool": "t", "args": {}, "job_key": "j2", "created_at": 9900.0})
+        butler_requests._write(base / "stale.answer.json", {"ok": True})
+        os.utime(base / "stale.answer.json", (1.0, 1.0))
+
+        opened = []
+        real_read = butler_requests._read
+        with mock.patch.object(Path, "mkdir") as mkdir_spy, \
+                mock.patch.object(Path, "glob") as glob_spy, \
+                mock.patch.object(os, "scandir", wraps=os.scandir) as scandir_spy, \
+                mock.patch.object(butler_requests, "_read", side_effect=lambda p: (opened.append(p.name), real_read(p))[1]):
+            found = butler_requests.pending(self.state, now=10_000.0)
+        mkdir_spy.assert_not_called()
+        glob_spy.assert_not_called()
+        self.assertEqual(scandir_spy.call_count, 1)
+        self.assertEqual([r.id for r in found], ["open1"])
+        self.assertNotIn("claimed.json", opened)
+        self.assertFalse((base / "stale.answer.json").exists())
+
 
 class ToolSpecsTest(unittest.TestCase):
     def test_each_tool_is_named_once_and_has_an_object_schema(self):

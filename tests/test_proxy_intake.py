@@ -71,6 +71,27 @@ class SecretChatCooldownTest(unittest.TestCase):
             intake.guarded(src, mock.Mock(side_effect=RuntimeError("HTTP 429: 99991400")), [], contact_key=group["key"])
             self.assertEqual(intake.failures[src], (1, 2000.0 + intake_module.BACKOFF_FIRST))
 
+    def test_due_enforces_exact_interval_without_early_lead_and_listen_reads_contacts_readonly(self):
+        intake, _ = self._make_intake()
+        contact = {"key": "p2p:ou_a", "kind": "p2p", "target": "ou_a", "chat_id": "oc_a", "since": 0}
+        now = [1000.0]
+        fake_time = SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
+        intake.listed_at[contact["key"]] = 1000.0
+        with mock.patch.object(intake_module, "time", fake_time):
+            # Inactive chat waits the full LIST_SECONDS (3 s), never firing 0.5 s early.
+            self.assertFalse(intake.due(contact, 1002.6))
+            self.assertFalse(intake.due(contact, 1002.99))
+            self.assertTrue(intake.due(contact, 1003.0))
+            # Active chat waits the full ACTIVE_LIST_SECONDS (2 s), never firing 0.5 s early.
+            intake.mark_active(contact["key"], now[0])
+            self.assertFalse(intake.due(contact, 1001.6))
+            self.assertFalse(intake.due(contact, 1001.99))
+            self.assertTrue(intake.due(contact, 1002.0))
+        ctx = SimpleNamespace(state_dir="/tmp/unused")
+        with mock.patch.object(intake_module.records, "read_contacts", return_value=[]) as read_contacts:
+            intake.listen_once(ctx, {"owner_user_id": "ou_me"}, search=False)
+        read_contacts.assert_called_once_with("/tmp/unused", readonly=True)
+
 
 if __name__ == "__main__":
     unittest.main()

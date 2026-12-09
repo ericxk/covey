@@ -88,6 +88,52 @@ class LongTaskTest(unittest.TestCase):
             self.assertEqual(records[-1]["last_progress_age_seconds"], 100)
             self.assertIsNone(records[-1]["process_alive"])
 
+    def test_tick_skips_unchanged_persist_and_writes_on_change_or_heartbeat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cp.json"
+            now = [0.0]
+            wall = [1_800_000_000.0]
+            updates = []
+            records = []
+            returncode = [None]
+            job = make_job(backend_process=SimpleNamespace(poll=lambda: returncode[0]))
+            monitor = TaskMonitor(
+                job,
+                path,
+                updates.append,
+                lambda **r: records.append(r),
+                lambda *a: True,
+                lambda _: None,
+                lambda: None,
+                clock=lambda: now[0],
+                wall=lambda: wall[0],
+            )
+            monitor.tick()
+            self.assertEqual(len(records), 1)
+            for seconds in (2.0, 4.0, 6.0, 10.0, 30.0):
+                now[0] = seconds
+                wall[0] = 1_800_000_000.0 + seconds
+                monitor.output()  # First output transitions activity -> 1 write; continuous output must not rewrite every 2 s.
+                monitor.tick()
+            self.assertEqual(len(records), 2)
+            self.assertEqual(len(updates), 6)  # UI cadence stays at 2 s.
+            # Substantive checkpoint phase change persists immediately.
+            now[0], wall[0] = 32.0, 1_800_000_032.0
+            path.write_text(json.dumps({"phase": "运行测试"}, ensure_ascii=False))
+            monitor.tick()
+            self.assertEqual(len(records), 3)
+            self.assertEqual(records[-1]["phase"], "运行测试")
+            # Process liveness change persists immediately.
+            now[0], wall[0] = 34.0, 1_800_000_034.0
+            returncode[0] = 0
+            monitor.tick()
+            self.assertEqual(len(records), 4)
+            self.assertFalse(records[-1]["process_alive"])
+            # Periodic heartbeat persists once PERSIST_HEARTBEAT elapses.
+            now[0], wall[0] = 95.0, 1_800_000_095.0
+            monitor.tick()
+            self.assertEqual(len(records), 5)
+
     def test_recovery_audits_artifacts_without_relaunching_external_jobs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

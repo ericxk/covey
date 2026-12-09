@@ -35,6 +35,7 @@ import time
 from pathlib import Path
 
 from covey.core import agy_tools, file_cache, timing
+from covey.core.procfs import process_alive
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
 from covey.app.channels.plain_presenter import (
@@ -61,10 +62,10 @@ from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job
 from covey.core.topics import resolve_reply_target
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
-from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, ack, live_dirs,
-                                         live_keys as _live_keys, queued_path, read_exit, read_steady,
-                                         restart_blockers as _restart_blockers, run_dir, runner_alive as alive,
-                                         runner_here as here, runner_info, take)
+from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, WAKE, ack, live_dirs,
+                                         live_keys as _live_keys, names_alive, queued_path, read_exit, read_steady,
+                                         restart_blockers as _restart_blockers, run_dir, run_lock_held,
+                                         runner_alive as alive, runner_here as here, runner_info, take)
 from covey.core.saved_results import run_began
 from covey.app.turns.policy_guard import requested
 from covey.app.runner_ipc import remote_control, serve_requests, write_inbox
@@ -77,6 +78,10 @@ RELAUNCH_DELAY = 2.0
 ALIVE, RELAUNCHED, ENDED = "alive", "relaunched", "ended"
 WATCH_AGAIN = 0.5  # The pause before a runner found ALIVE is watched again.
 GONE_AGAIN = 0.5  # A runner that looked gone is looked at once more this much later before its job is settled (_gone).
+WATCH_POLL = 0.5  # Poll interval without the live channel, and shutdown check slice with it on.
+WATCH_LIVE_POLL = 4.0  # Fallback poll interval while the live channel signals done, exit and requests.
+WATCH_EXIT_POLL = 0.2  # Short poll once exit.json is present so runner teardown finishes promptly.
+_DEFAULT_HERE = here
 ENDS = "turn-ends"  # <state>/turn-ends/<job>.json: a job handed to a task runner whose end no Bridge has run yet.
 ENDS_KEPT = 24 * 3600  # A runner that ended longer ago than this at a start has its end dropped, not run.
 
@@ -177,23 +182,60 @@ def run_detached(gateway, app, job, ctx) -> None:
             return  # The runner keeps going; the next bridge adopts it.
 
 
+def _watch_alive(directory: Path, cached: tuple[int, str] | None) -> tuple[bool, tuple[int, str] | None]:
+    """Whether a live runner holds ``directory``, reusing its verified (pid, start_ticks) via procfs to avoid
+    re-reading runner.json on every poll. Falls back to runner.json, wake.json and runner.lock once the cached
+    process exits or cannot be verified, preserving compatibility with older runners and lock-only handoffs."""
+    if here is not _DEFAULT_HERE:
+        return here(directory), None
+    if cached is not None and process_alive(cached[0], cached[1]):
+        return True, cached
+    info = runner_info(directory)
+    if names_alive(directory, info):
+        return True, (info["pid"], str(info["start_ticks"]))
+    try:
+        wake = read_json(Path(directory) / WAKE)
+    except (OSError, ValueError):
+        wake = None
+    if names_alive(directory, wake):
+        return True, (wake["pid"], str(wake["start_ticks"]))
+    return run_lock_held(directory), None
+
+
 def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) -> bool:
     """Serve the requests of the runner in ``directory`` while it lives (runner_here: its runner.json, else its wake.json)
     and once more after: True once it has exited. False when the bridge stops (the runner keeps going; the next bridge
     adopts it) or, with ``release``, when its job is done and release_done has freed its topic while it uploads."""
     signals = live.waiter(Path(directory).name)  # Its done, exit and requests at once, with the 本机实时通道 on.
+    cached = None
+    woken = False
     try:
-        while here(directory):
+        while True:
+            alive_now, cached = _watch_alive(directory, cached)
+            if not alive_now:
+                break
             serve_requests(gateway, app, job, ctx, directory)
             if release and job_done(ctx, job, directory):
                 release_done(gateway, app, job, ctx, directory)
                 return False  # The topic's next task starts while this runner uploads.
             if signals is None:
-                if gateway.runtime.shutdown.wait(0.5):
+                if gateway.runtime.shutdown.wait(WATCH_POLL):
                     return False
-            else:
-                if signals.wait(0.5):
+                continue
+            exiting = (not release or woken) and (Path(directory) / EXIT).exists()
+            interval = WATCH_EXIT_POLL if exiting else WATCH_LIVE_POLL
+            woken = False
+            deadline = time.monotonic() + interval
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                if signals.wait(min(left, WATCH_POLL)):
                     signals.clear()
+                    if gateway.runtime.shutdown.is_set():
+                        return False
+                    woken = True
+                    break
                 if gateway.runtime.shutdown.is_set():
                     return False
         serve_requests(gateway, app, job, ctx, directory)

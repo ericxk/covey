@@ -158,32 +158,59 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:32]
 
 
+_settings_cache: dict = {}  # path -> ((ino, mtime_ns, size), parsed dict)
+_settings_lock = threading.Lock()
+
+
 def read_settings(state_dir: Path) -> dict:
+    path = proxy_dir(state_dir) / "settings.json"
     try:
-        data = read_json(proxy_dir(state_dir) / "settings.json")
+        st = path.stat()
+    except OSError:
+        with _settings_lock:
+            _settings_cache.pop(path, None)
+        return {}
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _settings_lock:
+        cached = _settings_cache.get(path)
+    if cached is not None and cached[0] == stamp:
+        return copy.deepcopy(cached[1])
+    try:
+        data = read_json(path)
     except (OSError, ValueError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    with _settings_lock:
+        _settings_cache[path] = (stamp, data)
+    return copy.deepcopy(data)
 
 
 def write_settings(state_dir: Path, settings: dict) -> None:
-    write_json(proxy_dir(state_dir) / "settings.json", settings, ensure_ascii=False, indent=2)
+    path = proxy_dir(state_dir) / "settings.json"
+    write_json(path, settings, ensure_ascii=False, indent=2)
+    with _settings_lock:
+        _settings_cache.pop(path, None)
 
 
 def contact_key(kind: str, target: str) -> str:
     return f"{kind}:{target}"
 
 
-_folders: dict = {}  # folder -> (its mtime_ns when read, the records in it)
+_folders: dict = {}  # folder -> (its mtime_ns when read, all records, open-status subset)
 _folders_lock = threading.Lock()
+_OPEN_SET = frozenset(OPEN)
 
 
-def _records(folder: Path) -> list[dict]:
+def _records(folder: Path, readonly: bool = False, open_only: bool = False) -> list[dict]:
     """The JSON objects in ``folder``: read again only when it changed since the last read (each
-    caller gets its own copy, to change and write back)."""
+    caller gets its own copy, to change and write back, unless ``readonly`` is True for callers
+    that never mutate the returned records or nested containers)."""
     try:
         stamp = folder.stat().st_mtime_ns
     except OSError:
+        with _folders_lock:
+            _folders.pop(folder, None)
         return []
     with _folders_lock:
         cached = _folders.get(folder)
@@ -196,11 +223,13 @@ def _records(folder: Path) -> list[dict]:
                 continue
             if isinstance(data, dict):
                 found.append(data)
+        open_rows = [row for row in found if row.get("status") in _OPEN_SET]
         # The stamp is from before the read: a write during it makes the next read read again.
-        cached = stamp, found
+        cached = (stamp, found, open_rows)
         with _folders_lock:
             _folders[folder] = cached
-    return copy.deepcopy(cached[1])
+    rows = cached[2] if open_only else cached[1]
+    return list(rows) if readonly else copy.deepcopy(rows)
 
 
 def _changed(path: Path) -> None:
@@ -212,8 +241,8 @@ def contact_path(state_dir: Path, key: str) -> Path:
     return proxy_dir(state_dir) / "contacts" / f"{digest(key)}.json"
 
 
-def read_contacts(state_dir: Path) -> list[dict]:
-    contacts = [c for c in _records(proxy_dir(state_dir) / "contacts") if c.get("key")]
+def read_contacts(state_dir: Path, readonly: bool = False) -> list[dict]:
+    contacts = [c for c in _records(proxy_dir(state_dir) / "contacts", readonly=readonly) if c.get("key")]
     return sorted(contacts, key=lambda c: c.get("added_at", 0))
 
 
@@ -239,8 +268,15 @@ def batch_path(state_dir: Path, batch_id: str) -> Path:
     return proxy_dir(state_dir) / "batches" / f"{batch_id}.json"
 
 
-def read_batches(state_dir: Path, *, statuses=OPEN) -> list[dict]:
-    batches = [b for b in _records(proxy_dir(state_dir) / "batches") if statuses is None or b.get("status") in statuses]
+def read_batches(state_dir: Path, statuses=OPEN, readonly: bool = False) -> list[dict]:
+    only_open = statuses is OPEN or (statuses is not None and set(statuses) <= _OPEN_SET)
+    raw = _records(proxy_dir(state_dir) / "batches", readonly=True, open_only=only_open)
+    if statuses is None or statuses is OPEN:
+        batches = raw
+    else:
+        batches = [b for b in raw if b.get("status") in statuses]
+    if not readonly and batches:
+        batches = copy.deepcopy(batches)
     return sorted(batches, key=lambda b: b.get("created_at", 0))
 
 
@@ -552,7 +588,7 @@ def recent_lines(recent, settings: dict) -> list[str]:
 def proxy_sent(state_dir: Path, key: str) -> tuple[set, set]:
     """What this proxy sent to contact ``key`` as the owner: the ids it read back, and (squashed) the text of those
     that may have gone out (uncertain) or went out without one, for messages that are the proxy's, not the owner's."""
-    done = [b for b in read_batches(state_dir, statuses=("sent", "uncertain")) if b["contact"] == key]
+    done = [b for b in read_batches(state_dir, statuses=("sent", "uncertain"), readonly=True) if b["contact"] == key]
     ids = {b.get("sent_message_id") for b in done if b["status"] == "sent" and b.get("sent_message_id")}
     texts = {squash(b.get("reply")) for b in done if b["status"] == "uncertain" or not b.get("sent_message_id")}
     return ids, texts - {""}
@@ -621,7 +657,7 @@ def recent(state_dir: Path, now=None) -> list[dict]:
     ``contact``, ``at``}, ``at`` when it last moved."""
     now = time.time() if now is None else now
     found = []
-    for batch in read_batches(state_dir, statuses=None):
+    for batch in read_batches(state_dir, statuses=None, readonly=True):
         moves = batch.get("history") or []
         last = moves[-1] if moves and isinstance(moves[-1], list) and len(moves[-1]) > 1 else None
         at = last[1] if last and isinstance(last[1], (int, float)) else batch.get("updated_at") or 0
@@ -732,10 +768,10 @@ def owner_turn_note(state_dir: Path, key: str, message_id: str) -> str:
     batch of the contact waits for a reply (submitted or held): the turn's reply is then the one sent,
     also over the batch's own job's reply when that job was still running (app/proxy/proxy.py ``decide``).
     '' when none waits, or for a batch's own job (its prompt has the rules)."""
-    batches = [b for b in read_batches(state_dir) if b.get("contact") == key]
+    batches = [b for b in read_batches(state_dir, readonly=True) if b.get("contact") == key]
     if not any(b["status"] in {"submitted", "held"} for b in batches) or any(b.get("mirror_id") == message_id for b in batches):
         return ""
-    contact = next((c for c in read_contacts(state_dir) if c["key"] == key), None)
+    contact = next((c for c in read_contacts(state_dir, readonly=True) if c["key"] == key), None)
     name = (contact or {}).get("name") or "对方"
     unsent = next((b for b in batches if b["status"] == "held" and b.get("send_failed") and b.get("reply")), None)
     return (f"\n\n（代答：这是用户在本话题里对你说的话。{name}的消息还在等回复，这一轮的最终回复会原样以用户本人的身份发给{name}。"

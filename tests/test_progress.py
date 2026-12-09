@@ -515,6 +515,10 @@ class CommandMonitorTest(unittest.TestCase):
         wall[0] = NOW + 2410
         monitor.last_ui = float("-inf")
         monitor.tick()
+        after_clear = len(records)
+        monitor.tick()  # Unchanged immediately after clearing: no redundant disk write.
+        self.assertEqual(len(records), after_clear)
+        wall[0] = NOW + 2475  # Next heartbeat write omits command_since.
         monitor.tick()
         self.assertEqual([r.get("command_since", "absent") for r in records[-2:]], [None, "absent"])  # Written empty once.
         self.assertNotIn("在等一条命令跑完", updates[-1])

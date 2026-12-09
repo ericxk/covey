@@ -98,7 +98,7 @@ class ProxyIntake:
     def listen_once(self, ctx, settings, *, search):
         """One round: the chats due listed; with ``search`` the search started in a thread of its own unless the
         last one still runs (repo review F7: its two calls, up to 60 s each, held up every chat's list)."""
-        contacts = [c for c in records.read_contacts(ctx.state_dir) if not c.get("paused")]
+        contacts = [c for c in records.read_contacts(ctx.state_dir, readonly=True) if not c.get("paused")]
         if not contacts:
             return
         if search and not (self.searching and self.searching.is_alive()):
@@ -184,10 +184,9 @@ class ProxyIntake:
 
     def due(self, contact, now):
         """Whether ``contact``'s chat is listed this round: LIST_SECONDS after its last list, ACTIVE_LIST_SECONDS
-        while it is active, and not while its list backs off (``guarded``), which takes no list from the others.
-        Half a round early counts: rounds start a little late, never early, so 3 s would come to 4."""
+        while it is active, and not while its list backs off (``guarded``), which takes no list from the others."""
         every = ACTIVE_LIST_SECONDS if time.time() - self.active.get(contact["key"], 0.0) < ACTIVE_SECONDS else LIST_SECONDS
-        return now - self.listed_at.get(contact["key"], float("-inf")) >= every - ROUND_SECONDS / 2 \
+        return now - self.listed_at.get(contact["key"], float("-inf")) >= every \
             and now >= self.failures.get(list_source(contact), (0, 0.0))[1]
 
     def mark_active(self, key, when):
