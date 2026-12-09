@@ -7,6 +7,7 @@ cleanup (shutdown+EOF -> SIGTERM -> SIGKILL + ``cleanup_group``). Standard libra
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -363,7 +364,7 @@ class PluginRpcClient:
 
     def _stdout_loop(self) -> None:
         proc = self.process
-        stdout = proc.stdout if proc is not None else None
+        stdout = buffered(proc.stdout) if proc is not None else None
         try:
             while stdout is not None:
                 chunk = stdout.readline(MAX_LINE_BYTES + 1)
@@ -455,7 +456,7 @@ class PluginRpcClient:
 
     def _stderr_loop(self) -> None:
         proc = self.process
-        stderr = proc.stderr if proc is not None else None
+        stderr = buffered(proc.stderr) if proc is not None else None
         if stderr is None:
             return
         try:
@@ -574,3 +575,11 @@ class PluginRpcClient:
             if left <= 0:
                 break
             thread.join(timeout=left)
+
+
+def buffered(stream):
+    """The read end of a plugin's pipe read through a buffer, None for none. The pipes are opened with bufsize=0 (the writer
+    sends each frame whole and flushes it), and a raw pipe's readline() makes one read() per byte, each taking the GIL again:
+    with the host's background loops holding it most of the time, a reply of a few KB took hundreds of ms to read. Buffered, a
+    frame takes one or two reads."""
+    return io.BufferedReader(stream) if stream is not None else None

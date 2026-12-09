@@ -25,7 +25,7 @@ from covey.core import project_actions, project_checklist, quiet_hours, topic_fi
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import topic_job_records
+from covey.core.jobs import records_dir, topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.store import directory_store
@@ -47,9 +47,17 @@ WAITS_OUTSIDE = "在等外部结果"  # Nothing runs, a member's 到点回来看
 
 
 def newest_job(state_dir, topic_id):
+    """``topic_id``'s job record with the largest job number, None without one. The number is picked from the job store's
+    index and only that record is copied: the project cards ask it for each lead and member every second, and a copy of every
+    record of a lead with hundreds of them, to keep one, held the GIL most of the time. A topic with no whole number in the
+    index (or whose record went in between) has them all read, as before."""
     from covey.app.project.dispatch_cards import job_number
 
-    return max(topic_job_records(Path(state_dir), str(topic_id)), key=job_number, default=None)
+    state, topic = Path(state_dir), str(topic_id)
+    numbers = [value for value in directory_store(records_dir(state)).field_values("job_id", topic_id=topic)
+               if isinstance(value, int) or value.isdigit()]
+    found = topic_job_records(state, topic, job_id=max(numbers, key=int)) if numbers else []
+    return max(found or topic_job_records(state, topic), key=job_number, default=None)
 
 
 def pending_question(state_dir, topic_ids):
@@ -122,17 +130,19 @@ LIVE_LEAD_STATUS = frozenset({"queued", "starting", "running", "cancel_requested
 
 
 def lead_running(state_dir, record, now) -> bool:
-    """Whether the lead has a running or queued turn now (its card's 停这一轮, cards/project_card.py buttons)."""
+    """Whether the lead has a running or queued turn now (its card's 停这一轮, cards/project_card.py buttons): counted in the job
+    store's index, no record read or copied."""
     lead = str(record.get("lead_topic_id") or "")
     if not lead:
         return False
-    return any(str(job.get("status") or "") in LIVE_LEAD_STATUS for job in topic_job_records(Path(state_dir), lead))
+    return directory_store(records_dir(Path(state_dir))).count(topic_id=lead, status=LIVE_LEAD_STATUS) > 0
 
 
-def lead_state(state_dir, record, now) -> str:
+def lead_state(state_dir, record, now, job) -> str:
+    """What the lead does now, from ``job``, its newest (``newest_job``): 空闲, or its step while it runs (等你 · … while it asks
+    the owner). ``facts`` and ``progress_line`` read it once and hand it on."""
     from covey.app.project import dispatch_cards as dc
 
-    job = newest_job(state_dir, record.get("lead_topic_id") or "")
     if job is None:
         return "空闲"
     status, body = dc.status_of(state_dir, {"topic_id": record.get("lead_topic_id"), "starts": True}, job, now)
@@ -250,21 +260,21 @@ def library_rows(state_dir, project_id) -> tuple:
     return (*rows, *((name,) for name in sorted(names)))[:LIST_CAP]
 
 
-def standing(state_dir, record, now, members) -> tuple:
-    """(state, what waits for the owner, who asks it) of the project ``record`` whose members are ``members`` (``member_view``'s):
-    做完, 停住了 for a guard's pause and 已停止 for the owner's stop (core/projects.py pause_tone), else 等你 while a member or the
-    lead asks the owner, 在做 otherwise; what waits is the asking member's question (its T number asks it) or the lead's."""
+def standing(record, members, lead_now) -> tuple:
+    """(state, what waits for the owner, who asks it) of the project ``record`` whose members are ``members`` (``member_view``'s)
+    and whose lead does ``lead_now`` (``lead_state``'s): 做完, 停住了 for a guard's pause and 已停止 for the owner's stop
+    (core/projects.py pause_tone), else 等你 while a member or the lead asks the owner, 在做 otherwise; what waits is the asking
+    member's question (its T number asks it) or the lead's."""
     from covey.app.project import dispatch_cards as dc
 
     waiting = next((member for member in members if member.status == WAITING), None)
-    state, lead_now = record.get("state"), ""
+    state = record.get("state")
     if state == projects.DONE:
         status = DONE
     elif state == projects.PAUSED:
         # 停住了 (and why) for a guard's pause, 已停止 for the owner's stop (core/projects.py pause_tone).
         status = {"stopped": STOPPED, "cancelled": CANCELLED}.get(projects.pause_tone(record), IDLE)
     else:
-        lead_now = "" if waiting else lead_state(state_dir, record, now)  # Read only when no member asks, as before.
         status = WAITING if waiting or lead_now.startswith("等你") else RUNNING
     need, need_from = "", ""
     if status == WAITING:  # What waits and who asks it: a member's T number, else the lead.
@@ -341,16 +351,15 @@ def revisit_of(state_dir, record) -> dict:
     return {"at": float(first.get("due_at") or 0) if pending else 0.0, "fired": fired, "look": str(first.get("look") or "")}
 
 
-def doing_words(state_dir, record, now, members, doing, revisit) -> str:
+def doing_words(record, members, doing, revisit, lead_now) -> str:
     """What a project at work does now (its 现在): the lead's line on the action under way (``doing``) and up to PROGRESS_RUNNING
-    running members (T12 第 2/5 步：…); else the lead's own turn, else its newest note, else what a pending 到点回来看 waits for,
-    else that nothing runs."""
+    running members (T12 第 2/5 步：…); else the lead's own turn (``lead_now``, ``lead_state``'s), else its newest note, else what
+    a pending 到点回来看 waits for, else that nothing runs."""
     parts = [doing] if doing else []
     parts += [f"{member.label or '话题'} {member.body.removeprefix('阶段：')}".strip()
               for member in members if member.status == RUNNING][:PROGRESS_RUNNING]
     if parts:
         return "，".join(parts)
-    lead_now = lead_state(state_dir, record, now)
     if lead_now not in ("空闲", "待命") and not lead_now.startswith("等你"):
         return f"负责人 {lead_now.removeprefix('阶段：')}"
     note = newest_note(record)
@@ -361,7 +370,7 @@ def doing_words(state_dir, record, now, members, doing, revisit) -> str:
     return NOTHING_RUNS
 
 
-def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
+def progress_line(state_dir, record, now, members=None, stand=None, lead_now=None) -> dict:
     """进度一行 of the project ``record`` (docs/projects.md 进度一行), read from the records now, no model writing it: {state, lead,
     text, next, revisit_at, revisit, revisit_fired}. ``state``: the core/look.py STATES key it is drawn in (等你, 停住了 for a guard's
     pause, the owner's stop or a member that stopped, 可能卡住, 在做); ``lead`` 要你定, 原因 or 现在 (PROGRESS_LEADS) and ``text``
@@ -369,7 +378,8 @@ def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
     the 项目简报's next action (``brief_next``), else the 目标检查表's next item not met (``checklist_next``), else the next step the
     checkpoint of the running member ``text`` names says (``checkpoint_next``), else ''; ``revisit_at`` the soonest 到点回来看 of
     its members (epoch seconds, 0 for none), ``revisit`` that time as the 看板 says it, ``revisit_fired`` one is being looked at.
-    ``members`` (``member_view``'s) and ``stand`` (``standing``'s) when the caller read them already.
+    ``members`` (``member_view``'s), ``stand`` (``standing``'s) and ``lead_now`` (``lead_state``'s) when the caller read them
+    already.
     {} with 话题优先 off (core/topic_first.py), and for a project done, folded away or no longer one."""
     if not topic_first.enabled() or not isinstance(record, dict):
         return {}
@@ -378,7 +388,9 @@ def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
     if members is None:
         topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
         members = tuple(member_view(state_dir, topic, now) for topic in topics)
-    status, need, need_from = stand or standing(state_dir, record, now, members)
+    if lead_now is None:
+        lead_now = lead_state(state_dir, record, now, newest_job(state_dir, record.get("lead_topic_id") or ""))
+    status, need, need_from = stand or standing(record, members, lead_now)
     revisit = revisit_of(state_dir, record)
     step, doing = brief_next(record, members)
     stopped = next((member for member in members if member.status == STOPPED), None)
@@ -396,7 +408,7 @@ def progress_line(state_dir, record, now, members=None, stand=None) -> dict:
         state, text = STUCK, f"{stuck.label or '话题'} 可能卡住了" + (f"：{stuck.body.removeprefix('阶段：')}" if stuck.body else "")
         named = stuck
     else:
-        state, text = RUNNING, doing_words(state_dir, record, now, members, doing, revisit)
+        state, text = RUNNING, doing_words(record, members, doing, revisit, lead_now)
         named = next((member for member in members if member.status == RUNNING), None)
     if not step:
         step = checklist_next(record)
@@ -438,7 +450,9 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     topics = [topic for topic in (record.get("threads") or ()) if isinstance(topic, str)][:MEMBER_CAP]
     members = tuple(member_view(state_dir, topic, now, (links.get("threads") or {}).get(topic, ""), titles)
                     for topic in topics)
-    stand = standing(state_dir, record, now, members)
+    lead_job = newest_job(state_dir, lead)  # Read once: the box, the lead's line, the state and 进度一行 all say it.
+    lead_now = lead_state(state_dir, record, now, lead_job)
+    stand = standing(record, members, lead_now)
     status, need, need_from = stand
 
     def owned(words):  # The card's words as the owner reads them: titles for memory short codes (core/memory_words.py).
@@ -450,7 +464,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     tokens = tile_count(used) if type(used) is int and used > 0 else ""
     # The box is the lead's own: its newest job, else (no job yet, or 换配置 bound it anew since) what its topic.json binds it
     # to (not a member's, which has its own Harness: the card lists it in its fold).
-    job, bound = newest_job(state_dir, lead), read_object(topic_file(Path(state_dir), lead))
+    job, bound = lead_job, read_object(topic_file(Path(state_dir), lead))
     if job is None or rebound(bound, job):
         job = bound
     harness = harness_of(state_dir, lead, job)
@@ -467,7 +481,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    reason=projects.stop_reason(record), need=owned(need), need_url=str(links.get("need") or ""), need_from=need_from,
                    members=members, avatar=str(avatar or ""),
                    elapsed=elapsed, tokens=tokens,
-                   lead_state=projects.reason_words(record) or lead_state(state_dir, record, now), lead_note=owned(lead_note(record)),
+                   lead_state=projects.reason_words(record) or lead_now, lead_note=owned(lead_note(record)),
                    lead_running=record.get("state") == projects.ACTIVE and lead_running(state_dir, record, now),
                    triage=triage_lines(record), joins=join_lines(state_dir, record), memory=listed[0], memory_total=listed[1],
                    memory_counts=memory_counts(state_dir, pid), memory_url=memory_url(pid), library=library_rows(state_dir, pid),
@@ -475,7 +489,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
                    inputs=inputs, outputs=tuple(answer_card.output_lines(parts, answer_card.RUNNING_LINES)),
                    ask_text=str(ask.get("text") or ""), ask_at=str(ask.get("at") or ""), ask_url=str(ask.get("url") or ""),
                    origin_note=origin_words((record.get("origin") or {}).get("note") if isinstance(record.get("origin"), dict) else ""),
-                   progress=progress_line(state_dir, record, now, members, stand) or None)
+                   progress=progress_line(state_dir, record, now, members, stand, lead_now) or None)
 
 
 def lib_confirm(record) -> str:

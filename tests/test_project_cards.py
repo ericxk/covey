@@ -1214,3 +1214,65 @@ class FoldedCardTest(CardCase):
         with mock.patch.object(projects, "idle_days", return_value=3):
             self.tick(1010.0)
         self.assertIn("收起 · 3 天没有新的事", text(self.put.call_args.args[2]))
+
+
+class IndexReadTest(CardCase):
+    """The cards ask each second for the lead's and the members' newest job and whether the lead runs a turn: picked and
+    counted in the job store's index, so one record is copied, not every record the topic has (a lead with hundreds held
+    the GIL most of the time)."""
+
+    def spy(self):
+        from covey.core.store import JsonDirectoryStore
+
+        real, seen = JsonDirectoryStore.query, []
+
+        def query(store, *args, **filters):
+            rows = real(store, *args, **filters)
+            if store.directory.name == "jobs":
+                seen.append((filters, len(rows)))
+            return rows
+        return mock.patch.object(JsonDirectoryStore, "query", query), seen
+
+    def test_newest_job_copies_only_the_one_with_the_largest_number(self):
+        for number in (3, 12, 7):
+            self.job(LEAD, number, "done")
+        patch, seen = self.spy()
+        with patch:
+            found = project_facts.newest_job(self.state, LEAD)
+        self.assertEqual(found["job_id"], 12)
+        self.assertEqual(seen, [({"topic_id": LEAD, "job_id": 12}, 1)])
+
+    def test_newest_job_reads_them_all_without_a_whole_number(self):
+        for key in ("draft-b", "draft-a"):
+            upsert_job_record(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=key, status="done")
+        patch, seen = self.spy()
+        with patch:
+            found = project_facts.newest_job(self.state, LEAD)
+        self.assertEqual(found["job_id"], "draft-a")  # As before: none has a number, the first by file name.
+        self.assertEqual(seen, [({"topic_id": LEAD}, 2)])
+        self.assertIsNone(project_facts.newest_job(self.state, T2))
+
+    def test_newest_job_reads_them_all_when_the_picked_one_went_in_between(self):
+        for number in (3, 5):
+            self.job(LEAD, number, "done")
+        from covey.core.store import JsonDirectoryStore
+
+        with mock.patch.object(JsonDirectoryStore, "field_values", return_value={99}):
+            self.assertEqual(project_facts.newest_job(self.state, LEAD)["job_id"], 5)
+
+    def test_lead_running_counts_in_the_index(self):
+        self.job(LEAD, 1, "done")
+        patch, seen = self.spy()
+        with patch:
+            self.assertFalse(project_facts.lead_running(self.state, self.record(), 1100.0))
+            self.job(LEAD, 2, "queued")
+            self.assertTrue(project_facts.lead_running(self.state, self.record(), 1100.0))
+        self.assertEqual(seen, [])  # Counted, nothing copied.
+
+    def test_one_facts_reads_the_leads_newest_job_once(self):
+        self.job(LEAD, 4, "running")
+        self.job(T1, 5, "done")
+        with mock.patch.object(project_facts, "newest_job", wraps=project_facts.newest_job) as newest:
+            shown = project_facts.facts(self.state, self.record(), 1100.0, {})
+        self.assertEqual([call.args[1] for call in newest.call_args_list].count(LEAD), 1)
+        self.assertTrue(shown.lead_running)

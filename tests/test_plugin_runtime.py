@@ -1,8 +1,10 @@
 """Integration tests for NDJSON bidirectional RPC, subprocess supervisor, multi-step auth flow and PluginManager."""
 from __future__ import annotations
 
+import io
 import json
 import sys
+import threading
 import tempfile
 import textwrap
 import time
@@ -434,6 +436,108 @@ class RpcTransportTests(unittest.TestCase):
         while process_identity(gc_pid) is not None and time.monotonic() < reap_deadline:
             time.sleep(0.05)
         self.assertIsNone(process_identity(gc_pid))
+
+
+class CountingPipe(io.RawIOBase):
+    """A pipe's read end that hands out ``data`` and counts the reads made of it; an ``error`` raised once it is read out."""
+
+    def __init__(self, data: bytes, error: BaseException | None = None):
+        self.data, self.pos, self.reads, self.error = data, 0, 0, error
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        self.reads += 1
+        if self.pos >= len(self.data) and self.error is not None:
+            raise self.error
+        size = min(len(buffer), len(self.data) - self.pos)
+        buffer[:size] = self.data[self.pos:self.pos + size]
+        self.pos += size
+        return size
+
+
+class PipeReaderTests(unittest.TestCase):
+    """The reader threads read the plugin's pipes through a buffer (a raw pipe's readline() made one read per byte), and
+    still split frames, drop an oversized one and settle the waiting calls when the pipe ends."""
+
+    def client(self, stdout=b"", stderr=b"", exit_code=0, error=None):
+        ring = plugin_logs.PluginLogRing("demo-buf")
+        client = plugin_rpc.PluginRpcClient("demo-buf", log_ring=ring)
+        client.process = mock.Mock(stdout=CountingPipe(stdout, error), stderr=CountingPipe(stderr),
+                                   wait=mock.Mock(return_value=exit_code), poll=mock.Mock(return_value=exit_code))
+        client.set_write_timeout_handler(lambda reason: None)
+        return client, ring
+
+    def waiting(self, client, rid):
+        event, box = threading.Event(), {}
+        client._pending[rid] = (event, box)
+        return event, box
+
+    @staticmethod
+    def frame(obj) -> bytes:
+        return (json.dumps(obj) + "\n").encode()
+
+    def test_many_frames_in_one_chunk_take_a_few_reads(self):
+        frames = [self.frame({"jsonrpc": "2.0", "method": "channel.receive", "params": {"i": i, "pad": "x" * 200}})
+                  for i in range(100)]
+        blob = b"".join(frames) + self.frame({"jsonrpc": "2.0", "id": 1, "result": {"pong": True}})
+        client, _ = self.client(blob)
+        got = []
+        client.set_notification_handler(lambda method, params: got.append(params["i"]))
+        event, box = self.waiting(client, 1)
+        client._stdout_loop()
+        self.assertEqual(got, list(range(100)))
+        self.assertTrue(event.is_set())
+        self.assertEqual(box["result"], {"pong": True})
+        self.assertLess(client.process.stdout.reads, 10, f"{len(blob)} bytes")  # Raw: one read per byte.
+
+    def test_oversized_frame_is_dropped_and_the_next_one_in_the_same_chunk_kept(self):
+        big = b"x" * (plugin_rpc.MAX_LINE_BYTES + 128) + b"\n"
+        client, ring = self.client(big + self.frame({"jsonrpc": "2.0", "id": 7, "result": {"ok": True}}))
+        event, box = self.waiting(client, 7)
+        with mock.patch.object(client, "_reply") as replied:
+            client._stdout_loop()
+        self.assertEqual(client.oversized_lines, 1)
+        self.assertEqual(replied.call_args.kwargs["error"][2], {"kind": "line_too_large"})
+        self.assertEqual(box, {"result": {"ok": True}})
+        self.assertTrue(event.is_set())
+        self.assertIn("丢弃超长协议帧", "\n".join(line["text"] for line in ring.tail()["lines"]))
+
+    def test_a_frame_split_across_reads_is_read_whole(self):
+        whole = self.frame({"jsonrpc": "2.0", "id": 3, "result": {"text": "回包" * 3000}})
+        client, _ = self.client(whole)
+        event, box = self.waiting(client, 3)
+        client._stdout_loop()
+        self.assertEqual(box["result"]["text"], "回包" * 3000)
+        self.assertGreater(client.process.stdout.reads, 2)  # More than one buffer's worth: read in pieces, kept together.
+
+    def test_exit_code_settles_the_waiting_calls_and_tells_the_exit_handler(self):
+        client, _ = self.client(exit_code=plugin_rpc.EXIT_AUTH)
+        exits = []
+        client.set_exit_handler(exits.append)
+        event, box = self.waiting(client, 5)
+        client._stdout_loop()
+        self.assertTrue(event.is_set())
+        self.assertEqual(box["error"].kind, "auth_expired")
+        self.assertEqual(exits, [plugin_rpc.EXIT_AUTH])
+
+    def test_read_error_is_logged_and_settles_the_waiting_calls(self):
+        client, ring = self.client(b'{"jsonrpc": "2.0", "method": "half', exit_code=1, error=OSError("pipe broke"))
+        event, box = self.waiting(client, 9)
+        client._stdout_loop()
+        self.assertTrue(event.is_set())
+        self.assertEqual(box["error"].kind, "process_exited")
+        self.assertIn("stdout 读取异常: OSError: pipe broke", "\n".join(line["text"] for line in ring.tail()["lines"]))
+
+    def test_stderr_lines_go_to_the_log_ring_through_a_buffer(self):
+        text = "".join(f"plugin line {i}\n" for i in range(200)).encode()
+        client, ring = self.client(stderr=text)
+        client._stderr_loop()
+        lines = [line["text"] for line in ring.tail(source="plugin")["lines"]]
+        self.assertEqual(lines[0], "plugin line 0")
+        self.assertEqual(lines[-1], "plugin line 199")
+        self.assertLess(client.process.stderr.reads, 5)
 
 
 class SupervisorAuthManagerTests(unittest.TestCase):
