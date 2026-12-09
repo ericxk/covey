@@ -63,6 +63,7 @@ import { openQuestionKeys, selectProjectSteadyAt, selectTopicSteadyAt, selectTop
 import { useTick } from '../ui';
 import { parseWorkRoute, tabId, tabPath, useWorkTabs, type WorkTab } from '../workTabs';
 import { parseDocKey, resolveDocDisplayMeta } from '../docRoute';
+import { getArtifactMeta, useDocCacheVersion } from '../docCache';
 import { HScroll } from './HScroll';
 import { Sheet } from './Sheet';
 import {
@@ -516,6 +517,8 @@ const SwitcherBody: React.FC = () => {
     if (hit) markStoppedTopicSeen(hit.key, stoppedFailureSig(hit));
   }, [activeTopicKey, stoppedKeys, topicMap]);
 
+  const docCacheVer: number = useDocCacheVersion();
+
   // 区 1：最近打开（最新在左）
   const recentItems = useMemo(() => {
     if (!snap) return [];
@@ -534,7 +537,8 @@ const SwitcherBody: React.FC = () => {
       } else if (tab.type === 'doc') {
         const parsed = parseDocKey(tab.key);
         if (!parsed) continue;
-        const dm = resolveDocDisplayMeta(tab.key, snap);
+        const artMeta = parsed.docKind === 'artifact' ? getArtifactMeta(tab.key) : undefined;
+        const dm = resolveDocDisplayMeta(tab.key, snap, { docTitleOverride: artMeta?.name, docUrlOverride: artMeta?.link });
         out.push({ tab, id, to: tabPath(tab), label: dm.shortTitle || dm.title, isDoc: true });
       } else if (tab.type === 'app') {
         continue;
@@ -545,7 +549,7 @@ const SwitcherBody: React.FC = () => {
       }
     }
     return out;
-  }, [snap, workTabs, projectMap, topicMap]);
+  }, [snap, workTabs, projectMap, topicMap, docCacheVer]);
 
   // 区 2：要你处理 N（排除已看过或已接管退场的失败话题，缓解红点疲劳）
   const askRows: AskRowItem[] = useMemo(

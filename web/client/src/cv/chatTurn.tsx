@@ -420,7 +420,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
 
       {/* 第 3 块：附带条（开的话题 / 产物 / 改动 / 完成标准）与纯管家转交回执小卡 */}
-      {live ? null : <TurnAttachments turn={turn} />}
+      {live ? null : <TurnAttachments turn={turn} topicKey={effectiveTopicKey} />}
       {!live && handoverCard ? handoverCard : null}
 
       {/* 第 4 块：尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住块 */}

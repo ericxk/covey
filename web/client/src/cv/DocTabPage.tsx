@@ -5,7 +5,7 @@
  */
 import React, { useMemo } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { ArrowLeft, FileText, PanelRight } from 'lucide-react';
+import { ArrowLeft, PanelRight } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
@@ -16,6 +16,7 @@ import { parseDocRoute, resolveDocDisplayMeta, type DocRouteTarget } from './doc
 import { isProjectNoteEnded } from './noteModel';
 import { setGlobalNoteRailOpen } from './noteStore';
 import { NoteBody } from './NoteBody';
+import { ArtifactDocView } from './ArtifactDocView';
 
 const DocTabPage: React.FC = () => {
   const loc = usePaneLocation();
@@ -31,41 +32,14 @@ const DocTabPage: React.FC = () => {
   }
 
   if (route.docKind === 'artifact') {
-    const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === route.topicKey);
-    const backPath: string = `/topics/${encodeURIComponent(route.topicKey)}`;
-    const title: string = route.artifactKey || '产物文档';
     return (
-      <div className="doc-tab-page" data-testid="doc-artifact-placeholder">
-        {!inSplit ? (
-          <Head
-            title={title}
-            back={desktop ? undefined : backPath}
-            right={(
-              <Link className="btn sm" to={backPath}>
-                <ArrowLeft strokeWidth={1.6} aria-hidden="true" />
-                <span>{topic?.number ? `返回 T${topic.number}` : '返回原话题'}</span>
-              </Link>
-            )}
-          />
-        ) : null}
-        <div className="doc-placeholder-body">
-          <div className="nr-setup-card">
-            <div className="nr-setup-head">
-              <FileText strokeWidth={1.6} aria-hidden="true" />
-              <span>{title}</span>
-            </div>
-            <p className="nr-setup-desc">
-              产物文档签路由已就绪（任务 {route.jobId}），内嵌产物阅读器将在下一批接入；目前可先返回原话题查看产物清单。
-            </p>
-            <div className="nr-state-acts">
-              <Link className="btn sm pri" to={backPath}>
-                <ArrowLeft strokeWidth={1.6} aria-hidden="true" />
-                <span>返回原话题</span>
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
+      <ArtifactDocView
+        topicKey={route.topicKey}
+        jobId={route.jobId}
+        artifactKey={route.artifactKey}
+        inSplit={inSplit}
+        desktop={desktop}
+      />
     );
   }
 

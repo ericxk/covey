@@ -372,7 +372,7 @@ export const ActRow = React.memo(function ActRow({
             ) : (
               <Md body={t.body} dim={false} />
             )}
-            <TurnAttachments turn={t} />
+            <TurnAttachments turn={t} topicKey={effectiveTopicKey} />
             {(!desktop || isRelay) && (quoteTurn || goHref) ? (
               <div className="act-body-acts">
                 {goHref ? <Link className="act-btn short" to={goHref}>{goLabel}</Link> : null}

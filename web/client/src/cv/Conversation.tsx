@@ -88,6 +88,8 @@ import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
 import { buildFeedRows, rowHasTurnKey, rowMatchesTarget, type FeedRow } from './feedRows';
 import { ActCluster, ActRow } from './ActRow';
+import { artifactRefKey } from './docRoute';
+import { registerArtifactMeta } from './docCache';
 
 import { useFeedScroll } from './useFeedScroll';
 import { shouldShowAskJump, shouldShowLivePill } from './scrollFollow';
@@ -271,6 +273,25 @@ export const Conversation: React.FC<{
     [room, isPureButlerRoom, tq.data?.outbox, rq.data?.outbox],
   );
   const data = room ? (rq.data ? { ...(tq.data ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: mergedOutbox } : undefined) : tq.data;
+  useEffect(() => {
+    const list: TurnView[] | undefined = data?.turns;
+    if (!list?.length) return;
+    for (const t of list) {
+      if (!t.artifacts?.length || t.job_id === null || t.job_id === undefined) continue;
+      const tk: string = t.topic_key || topicKey;
+      const jid: string = String(t.job_id);
+      if (!tk || !jid) continue;
+      for (const a of t.artifacts) {
+        const refKey: string = artifactRefKey(a);
+        if (!refKey) continue;
+        registerArtifactMeta(tk, jid, refKey, {
+          name: a.name,
+          ...(a.size !== undefined ? { size: a.size } : {}),
+          ...(a.link ? { link: a.link } : {}),
+        });
+      }
+    }
+  }, [data?.turns, topicKey]);
   const isPlaceholderData: boolean = room ? !rq.data : tq.isPlaceholderData;
   const isError: boolean = room ? rq.isError : tq.isError;
   const error: Error | null = room ? rq.error : tq.error;
@@ -823,7 +844,7 @@ export const Conversation: React.FC<{
   const prevRecentOpsRef = useRef<OutboxView[]>([]);
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
-      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op')
+      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch')
       .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true))
       .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
       .slice(0, 3);

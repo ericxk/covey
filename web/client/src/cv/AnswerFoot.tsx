@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Copy,
   CornerUpLeft,
   ExternalLink,
@@ -14,14 +15,20 @@ import {
   Paperclip,
   Share2,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { ArtifactItem, SnapshotTopic, StartedTopic, TurnRanWith, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMemoryIndex } from '@client/src/hooks/use-workbench';
+import { useMemoryIndex, useWebOps } from '@client/src/hooks/use-workbench';
 import { Sheet } from './m/Sheet';
 import { NoteExcerptCtx } from './noteExcerptCtx';
 import { artifactFold, fileSize, type ArtifactFold as Fold } from './artifactList';
+import { canPreviewArtifact } from './artifactModel';
+import { ArtifactFileIcon } from './ArtifactIcon';
+import { openArtifactInSplit, openArtifactPreview } from './artifactStore';
+import { registerArtifactMeta } from './docCache';
+import { artifactDocPath, artifactRefKey } from './docRoute';
+import { useSplitViewport } from './splitLayout';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { harnessName, isRunning, isWaiting, turnStats } from './lib';
 import { fmtDur, fmtTok } from './format';
@@ -29,6 +36,7 @@ import { criteriaSummary, deliveryBits } from './deliveryWords';
 import './webops.css';
 import './launch.css';
 import './act.css';
+import './artifacts.css';
 import { copyText } from '@client/src/lib/clipboard';
 
 /* 回答第 3 块（附带条）与第 4 块（尾行）：话题页、管家页、专项负责人对话以及展开后的动作行共用。 */
@@ -132,7 +140,11 @@ const StartedTopicChip = React.memo(function StartedTopicChip({ s }: { s: Starte
 });
 
 /** 回答第 3 块：附带条，把开的话题、产物、改动与完成标准收成一排小块，点开看明细 */
-export const TurnAttachments: React.FC<{ turn: TurnView }> = React.memo(function TurnAttachments({ turn }) {
+export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = React.memo(function TurnAttachments({ turn, topicKey }) {
+  const desktop: boolean = useIsDesktop();
+  const topNav = useNavigate();
+  const ops: readonly string[] | undefined = useWebOps();
+  const { viewportWidth } = useSplitViewport();
   const started: StartedTopic[] = turn.started_topics ?? [];
   const artFold: Fold | null = artifactFold(turn.artifacts);
   const delivBits: string[] = deliveryBits(turn.delivery);
@@ -146,6 +158,8 @@ export const TurnAttachments: React.FC<{ turn: TurnView }> = React.memo(function
   const artShown: boolean = artFold ? (artOpen ?? artFold.open) : false;
   const hasDelivDetail: boolean = Boolean(turn.delivery?.verified);
   const validArtifacts: ArtifactItem[] = (turn.artifacts ?? []).filter((a: ArtifactItem) => !!a?.name);
+  const effectiveTopicKey: string = turn.topic_key || topicKey || '';
+  const jobId: string = turn.job_id !== null && turn.job_id !== undefined ? String(turn.job_id) : '';
 
   return (
     <div className="turn-atts" data-testid="turn-attachments">
@@ -216,22 +230,113 @@ export const TurnAttachments: React.FC<{ turn: TurnView }> = React.memo(function
       {artFold && artShown ? (
         <div className="att-panel" data-testid="att-artifacts-panel">
           <ul className="afiles-list">
-            {validArtifacts.map((a: ArtifactItem, i: number) => (
-              <li key={i}>
-                <FileText className="afiles-fi" />
-                {a.link ? (
-                  <a href={a.link} target="_blank" rel="noreferrer" title={`在云空间打开 ${a.name}`}>
+            {validArtifacts.map((a: ArtifactItem, i: number) => {
+              const previewable: boolean = Boolean(effectiveTopicKey) && canPreviewArtifact(a, jobId, ops);
+              const refKey: string = previewable ? artifactRefKey(a) : '';
+              const previewPath: string = previewable && refKey ? artifactDocPath(effectiveTopicKey, jobId, refKey) : '';
+              if (previewable && previewPath) {
+                return (
+                  <li key={i} className="afiles-row" data-testid="artifact-row">
+                    <a
+                      href={previewPath}
+                      className="afiles-main"
+                      data-testid="artifact-preview-link"
+                      title={desktop ? `页内预览 ${a.name}（⌘/Alt + 点击右侧分屏）` : `页内预览 ${a.name}`}
+                      onPointerDown={() => {
+                        registerArtifactMeta(effectiveTopicKey, jobId, refKey, {
+                          name: a.name,
+                          link: a.link,
+                          size: a.size,
+                        });
+                      }}
+                      onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                        if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (desktop && (e.metaKey || e.altKey)) {
+                          openArtifactInSplit({
+                            topicKey: effectiveTopicKey,
+                            jobId,
+                            item: a,
+                            desktop,
+                            viewportWidth,
+                            navigate: topNav,
+                          });
+                          return;
+                        }
+                        openArtifactPreview({
+                          topicKey: effectiveTopicKey,
+                          jobId,
+                          item: a,
+                          desktop,
+                          viewportWidth,
+                          navigate: topNav,
+                        });
+                      }}
+                    >
+                      <ArtifactFileIcon name={a.name} className="afiles-fi" />
+                      <span className="afiles-n">{a.name}</span>
+                    </a>
+                    {a.size !== undefined ? <span className="afiles-sz">{fileSize(a.size)}</span> : null}
+                    {!a.link && a.error ? <span className="afiles-err">{a.error}</span> : null}
+                    {!a.link && !a.error ? <span className="afiles-sz">{a.uploading ? '上传中' : '未上传'}</span> : null}
+                    <span className="afiles-acts">
+                      {desktop ? (
+                        <button
+                          type="button"
+                          className="afiles-ibtn"
+                          data-testid="artifact-split-btn"
+                          aria-label={`在右侧分屏打开 ${a.name}`}
+                          title="在右侧分屏打开（⌘/Alt + 点击）"
+                          onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                            e.stopPropagation();
+                            openArtifactInSplit({
+                              topicKey: effectiveTopicKey,
+                              jobId,
+                              item: a,
+                              desktop,
+                              viewportWidth,
+                              navigate: topNav,
+                            });
+                          }}
+                        >
+                          <Columns2 strokeWidth={1.6} aria-hidden="true" />
+                        </button>
+                      ) : null}
+                      {a.link ? (
+                        <a
+                          href={a.link}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="afiles-ibtn"
+                          data-testid="artifact-feishu-link"
+                          aria-label={`在飞书云空间打开 ${a.name}`}
+                          title={`在飞书云空间打开 ${a.name}`}
+                        >
+                          <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                        </a>
+                      ) : null}
+                    </span>
+                  </li>
+                );
+              }
+              return (
+                <li key={i}>
+                  <FileText className="afiles-fi" />
+                  {a.link ? (
+                    <a href={a.link} target="_blank" rel="noreferrer" title={`在云空间打开 ${a.name}`}>
+                      <span className="afiles-n">{a.name}</span>
+                      <ExternalLink className="afiles-go" />
+                    </a>
+                  ) : (
                     <span className="afiles-n">{a.name}</span>
-                    <ExternalLink className="afiles-go" />
-                  </a>
-                ) : (
-                  <span className="afiles-n">{a.name}</span>
-                )}
-                {a.link && a.size !== undefined ? <span className="afiles-sz">{fileSize(a.size)}</span> : null}
-                {!a.link && a.error ? <span className="afiles-err">{a.error}</span> : null}
-                {!a.link && !a.error ? <span className="afiles-sz">{a.uploading ? '上传中' : '未上传'}</span> : null}
-              </li>
-            ))}
+                  )}
+                  {a.link && a.size !== undefined ? <span className="afiles-sz">{fileSize(a.size)}</span> : null}
+                  {!a.link && a.error ? <span className="afiles-err">{a.error}</span> : null}
+                  {!a.link && !a.error ? <span className="afiles-sz">{a.uploading ? '上传中' : '未上传'}</span> : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
       ) : null}

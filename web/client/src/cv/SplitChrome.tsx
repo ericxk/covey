@@ -50,6 +50,8 @@ import {
 import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 import { useTopicPaneActions } from './PaneContext';
 import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
+import { useArtifactMeta } from './docCache';
+import { ArtifactFileIcon } from './ArtifactIcon';
 import { isNotesSupported } from './noteModel';
 import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
 
@@ -183,11 +185,13 @@ export const SplitPaneHeader: React.FC<{
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
   const globalNote = useGlobalNoteRailState();
   const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
-  const docLiveTitle: string | undefined = useNoteStore((s) => (
+  const artifactMeta = useArtifactMeta(parsedDoc?.docKind === 'artifact' ? parsedDoc.key : undefined);
+  const noteLiveTitle: string | undefined = useNoteStore((s) => (
     parsedDoc?.docKind === 'note'
       ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
       : undefined
   ));
+  const docLiveTitle: string | undefined = parsedDoc?.docKind === 'artifact' ? artifactMeta?.name : noteLiveTitle;
   const pluginsIdx = usePluginsIndex(pluginsSupported(ops) && pane.target.kind === 'app', false);
   const appItem: WorkbenchAppItem | undefined = useMemo(() => {
     if (pane.target.kind !== 'app') return undefined;
@@ -324,7 +328,11 @@ export const SplitPaneHeader: React.FC<{
           ) : pane.target.kind === 'project' ? (
             meta.tone ? <Dot tone={meta.tone} /> : <Folder className="sp-ic" />
           ) : pane.target.kind === 'doc' ? (
-            <FileText className="sp-ic" />
+            parsedDoc?.docKind === 'artifact' ? (
+              <ArtifactFileIcon name={meta.title} ext={artifactMeta?.ext} className="sp-ic" />
+            ) : (
+              <FileText className="sp-ic" />
+            )
           ) : (
             <Dot tone={meta.tone ?? 'idle'} />
           )}

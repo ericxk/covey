@@ -22,6 +22,11 @@ export interface FileVersion {
   /** 第几轮（按回答的先后从 1 数） */
   round: number;
   at: number | null;
+  /** 这一轮的任务号（供页内按需拉取产物） */
+  job_id?: string | null;
+  /** 产物编号（24 位十六进制；旧轮次无 key 时按文件名尝试） */
+  key?: string;
+  size?: number;
   link?: string;
   uploading?: boolean;
   error?: string;
@@ -43,7 +48,16 @@ export function deliverables(turns: readonly TurnView[]): Deliverable[] {
     for (const a of t.artifacts ?? ([] as ArtifactItem[])) {
       if (!a?.name) continue;
       const f: Deliverable = files.get(a.name) ?? { name: a.name, versions: [] };
-      f.versions.unshift({ round, at: t.ended_at ?? t.started_at, link: a.link, uploading: a.uploading, error: a.error });
+      f.versions.unshift({
+        round,
+        at: t.ended_at ?? t.started_at,
+        ...(t.job_id ? { job_id: t.job_id } : {}),
+        ...(a.key ? { key: a.key } : {}),
+        ...(a.size !== undefined ? { size: a.size } : {}),
+        link: a.link,
+        uploading: a.uploading,
+        error: a.error,
+      });
       files.set(a.name, f);
       last.set(a.name, i);
     }

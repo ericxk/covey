@@ -10,6 +10,8 @@ import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIn
 import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
 import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
+import { getArtifactMeta, useDocCacheVersion } from './docCache';
+import { ArtifactFileIcon } from './ArtifactIcon';
 import { useNoteStore } from './noteStore';
 import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
@@ -112,6 +114,7 @@ export const WorkTabBar: React.FC = () => {
   }, [live, snap]);
   const tabs: readonly WorkTab[] = useWorkTabs();
   const noteEntries = useNoteStore((s) => s.entries);
+  useDocCacheVersion();
   const split: SplitLayoutState = useSplitLayout();
   const { viewportWidth, stageWidth } = useSplitViewport();
   const stripRef = useRef<HTMLDivElement>(null);
@@ -953,10 +956,11 @@ export const WorkTabBar: React.FC = () => {
             }
             if (tb.type === 'doc') {
               const parsedDoc = parseDocKey(tb.key);
+              const artifactMeta = parsedDoc?.docKind === 'artifact' ? getArtifactMeta(tb.key) : undefined;
               const liveTitle: string | undefined = parsedDoc?.docKind === 'note'
                 ? noteEntries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
-                : undefined;
-              const metaDoc = resolveDocDisplayMeta(tb.key, snap, { docTitleOverride: liveTitle });
+                : artifactMeta?.name;
+              const metaDoc = resolveDocDisplayMeta(tb.key, snap, { docTitleOverride: liveTitle, docUrlOverride: artifactMeta?.link });
               const title: string = metaDoc.shortTitle || metaDoc.title || tb.key;
               const fullTitle: string = metaDoc.title || tb.key;
               const ip = intentProps(to);
@@ -988,7 +992,11 @@ export const WorkTabBar: React.FC = () => {
                     }}
                   >
                     <span className="wt-lead">
-                      <FileText className="wt-ic" aria-hidden="true" />
+                      {parsedDoc?.docKind === 'artifact' ? (
+                        <ArtifactFileIcon name={title} ext={artifactMeta?.ext} className="wt-ic" />
+                      ) : (
+                        <FileText className="wt-ic" aria-hidden="true" />
+                      )}
                     </span>
                     {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                     <span className="wt-lbl">{title}</span>

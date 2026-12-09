@@ -58,6 +58,7 @@ import { ProjectRenameInput, RenameInput } from './TitleEdit';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { parseDocKey } from './docRoute';
+import { useArtifactMeta } from './docCache';
 import { isNotesSupported } from './noteModel';
 import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
 
@@ -130,6 +131,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
   const globalNote = useGlobalNoteRailState();
   const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
+  const artifactMeta = useArtifactMeta(parsedDoc?.docKind === 'artifact' ? parsedDoc.key : undefined);
   const docLiveUrl: string | undefined = useNoteStore((s) => (
     parsedDoc?.docKind === 'note'
       ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_url
@@ -245,7 +247,7 @@ export const SplitPaneMoreMenu: React.FC<{
         ? snap?.projects.find((p: SnapshotProject) => p.key === parsedDoc.targetKey)?.note_meta?.feishu?.doc_url
         : snap?.topics.find((t: SnapshotTopic) => t.key === parsedDoc.targetKey)?.note_meta?.feishu?.doc_url)
     : undefined;
-  const docFeishuUrl: string | undefined = docLiveUrl || docSnapUrl;
+  const docFeishuUrl: string | undefined = parsedDoc?.docKind === 'artifact' ? artifactMeta?.link : (docLiveUrl || docSnapUrl);
 
   const menuCaps = paneMoreCapabilities({
     kind: pane.target.kind,

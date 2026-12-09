@@ -1,8 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Check, Loader2 } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, Check, Columns2, ExternalLink, Loader2 } from 'lucide-react';
 import type { PlanItem, SnapshotProject, SnapshotTopic, TopicProgress, TurnView } from '@shared/api.interface';
-import { useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useSnapshot, useSnapshotLive, useTurns, useWebOps } from '@client/src/hooks/use-workbench';
+import { canPreviewArtifact } from './artifactModel';
+import { ArtifactFileIcon } from './ArtifactIcon';
+import { openArtifactInSplit, openArtifactPreview } from './artifactStore';
+import { registerArtifactMeta } from './docCache';
+import { artifactDocPath, artifactRefKey } from './docRoute';
+import { useSplitViewport } from './splitLayout';
+import './artifacts.css';
 import { DraftLines, LaterLine, useHasRevisit } from './LaterBits';
 import { BgCommandList, useHasBgCommands } from './BgCommandBits';
 import { useTick } from './ui';
@@ -136,29 +144,143 @@ export const MobileTopicMemory: React.FC<{ topicKey: string }> = ({ topicKey }) 
 
 /** 右栏只放进度：步骤清单、预计还要多久，加所在专项（“最近动静”和时间线重复，夜航 v2 去掉） */
 
-/** 右栏的「交付物」：各轮的产物按文件归在一起，标第几版和时间；传到云空间的点了打开（U33） */
-const FilesPanel: React.FC<{ files: Deliverable[] }> = ({ files }) =>
-  files.length ? (
+/** 右栏的「交付物」：各轮的产物按文件归在一起，标第几版和时间；支持 artifact_fetch 时各版本均走页内预览，旧版自动保持云空间原链 */
+const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ files, topicKey }) => {
+  const desktop: boolean = useIsDesktop();
+  const topNav = useNavigate();
+  const ops: readonly string[] | undefined = useWebOps();
+  const { viewportWidth } = useSplitViewport();
+
+  if (!files.length) return <p className="a-note">这个话题还没有登记产物。</p>;
+
+  const openVersion = (
+    e: React.MouseEvent,
+    name: string,
+    ver: FileVersion,
+    forceSplit = false,
+  ): void => {
+    const jobId: string = ver.job_id !== null && ver.job_id !== undefined ? String(ver.job_id) : '';
+    if (!topicKey || !jobId) return;
+    const item = { name, key: ver.key, link: ver.link, size: ver.size };
+    if (forceSplit || (desktop && (e.metaKey || e.altKey))) {
+      e.preventDefault();
+      e.stopPropagation();
+      openArtifactInSplit({ topicKey, jobId, item, desktop, viewportWidth, navigate: topNav });
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    openArtifactPreview({ topicKey, jobId, item, desktop, viewportWidth, navigate: topNav });
+  };
+
+  return (
     <ul className="a-rfiles">
       {files.map((f: Deliverable) => {
         const v: FileVersion = f.versions[0];
         const ver: string = `v${f.versions.length} · 第 ${v.round} 轮${v.at ? ` · ${shortWhen(v.at)}` : ''}`;
+        const jobId: string = v.job_id !== null && v.job_id !== undefined ? String(v.job_id) : '';
+        const previewable: boolean = Boolean(topicKey) && canPreviewArtifact({ name: f.name, key: v.key }, jobId, ops);
+        const refKey: string = previewable ? artifactRefKey({ name: f.name, key: v.key }) : '';
+        const previewPath: string = previewable && refKey ? artifactDocPath(topicKey, jobId, refKey) : '';
+
         return (
           <li key={f.name}>
-            {v.link ? <a href={v.link} target="_blank" rel="noreferrer"><b>{f.name}</b></a> : <b>{f.name}</b>}
+            {previewable && previewPath ? (
+              <div className="a-rf-top">
+                <a
+                  href={previewPath}
+                  className="a-rf-main"
+                  data-testid="rail-artifact-preview-link"
+                  title={desktop ? `页内预览 ${f.name}（⌘/Alt + 点击右侧分屏）` : `页内预览 ${f.name}`}
+                  onPointerDown={() => {
+                    registerArtifactMeta(topicKey, jobId, refKey, {
+                      name: f.name,
+                      link: v.link,
+                      size: v.size,
+                    });
+                  }}
+                  onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                    if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
+                    openVersion(e, f.name, v);
+                  }}
+                >
+                  <ArtifactFileIcon name={f.name} className="a-rf-fi" />
+                  <b>{f.name}</b>
+                </a>
+                <span className="afiles-acts">
+                  {desktop ? (
+                    <button
+                      type="button"
+                      className="afiles-ibtn"
+                      data-testid="rail-artifact-split-btn"
+                      aria-label={`在右侧分屏打开 ${f.name}`}
+                      title="在右侧分屏打开（⌘/Alt + 点击）"
+                      onClick={(e: React.MouseEvent<HTMLButtonElement>) => openVersion(e, f.name, v, true)}
+                    >
+                      <Columns2 strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {v.link ? (
+                    <a
+                      href={v.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="afiles-ibtn"
+                      aria-label={`在飞书云空间打开 ${f.name}`}
+                      title={`在飞书云空间打开 ${f.name}`}
+                    >
+                      <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                    </a>
+                  ) : null}
+                </span>
+              </div>
+            ) : (
+              v.link ? <a href={v.link} target="_blank" rel="noreferrer"><b>{f.name}</b></a> : <b>{f.name}</b>
+            )}
             <span>{v.uploading ? `${ver} · 上传中` : v.error ? `${ver} · 没传上` : ver}</span>
             {f.versions.length > 1 ? (
               <span className="a-rolder">
-                {f.versions.slice(1, 4).map((o: FileVersion, i: number) => (o.link
-                  ? <a key={i} href={o.link} target="_blank" rel="noreferrer">v{f.versions.length - 1 - i}</a>
-                  : <em key={i}>v{f.versions.length - 1 - i}</em>))}
+                {f.versions.slice(1, 4).map((o: FileVersion, i: number) => {
+                  const verNum: number = f.versions.length - 1 - i;
+                  const oJob: string = o.job_id !== null && o.job_id !== undefined ? String(o.job_id) : '';
+                  const oPreview: boolean = Boolean(topicKey) && canPreviewArtifact({ name: f.name, key: o.key }, oJob, ops);
+                  const oRef: string = oPreview ? artifactRefKey({ name: f.name, key: o.key }) : '';
+                  const oPath: string = oPreview && oRef ? artifactDocPath(topicKey, oJob, oRef) : '';
+                  if (oPreview && oPath) {
+                    return (
+                      <a
+                        key={i}
+                        href={oPath}
+                        className="a-rolder-btn"
+                        title={`页内预览 ${f.name} v${verNum}`}
+                        onPointerDown={() => {
+                          registerArtifactMeta(topicKey, oJob, oRef, {
+                            name: f.name,
+                            link: o.link,
+                            size: o.size,
+                          });
+                        }}
+                        onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+                          if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
+                          openVersion(e, f.name, o);
+                        }}
+                      >
+                        v{verNum}
+                      </a>
+                    );
+                  }
+                  return o.link
+                    ? <a key={i} href={o.link} target="_blank" rel="noreferrer">v{verNum}</a>
+                    : <em key={i}>v{verNum}</em>;
+                })}
               </span>
             ) : null}
           </li>
         );
       })}
     </ul>
-  ) : <p className="a-note">这个话题还没有登记产物。</p>;
+  );
+};
 
 /** 右栏的「改动」：写了交付的那几轮（提交、部署、自检），新的在前（U33） */
 const ChangesPanel: React.FC<{ rows: ChangeRow[] }> = ({ rows }) =>
@@ -223,7 +345,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
           );
         })}
       </div>
-      {tab === 'files' ? <FilesPanel files={files} /> : tab === 'changes' ? <ChangesPanel rows={changed} /> : (
+      {tab === 'files' ? <FilesPanel files={files} topicKey={topicKey} /> : tab === 'changes' ? <ChangesPanel rows={changed} /> : (
       <>
       {v.total > 0 ? (
         <>

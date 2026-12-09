@@ -450,7 +450,7 @@ const Shell: React.FC = () => {
     if (!mainEl) return undefined;
     const tracker = createPreviewScrollTracker(40, 800);
     const inTabBar = (target: EventTarget | null): boolean =>
-      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross, .gnr-rail'));
+      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross, .gnr-rail, [data-preview-stay="1"]'));
     const inUnfocusedPane = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
       const paneEl: HTMLElement | null = target.closest<HTMLElement>('.sp-stage.is-split > .kp[data-pane-id]');

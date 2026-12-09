@@ -4,7 +4,37 @@
  * - 产物页内预览态：/docs/artifact/:topicKey/:jobId/:artifactKey
  * 零 React / DOM 依赖，供 workTabs、splitLayout、WorkTabBar、SplitChrome、SwitcherSheet、DocTabPage 与单测共用。
  */
-import type { NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { ArtifactItem, NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+
+/** 与 @shared/api.interface ARTIFACT_KEY_RE 同形（保持 docRoute 零运行时外部依赖） */
+const ARTIFACT_KEY_HEX_RE = /^[0-9a-f]{24}$/u;
+
+/** 旧轮次产物缺少 24 位 key 时在路由段中用该前缀区分文件名与十六进制 key */
+export const ARTIFACT_NAME_PREFIX = 'name:';
+
+export type ArtifactRef =
+  | { by: 'key'; key: string }
+  | { by: 'name'; name: string };
+
+/** 把单条产物编码为 /docs/artifact 路径第三段：优先 24 位 key，旧轮次无 key 时按 name:<文件名> 编码 */
+export function artifactRefKey(item: Pick<ArtifactItem, 'key' | 'name'>): string {
+  if (typeof item.key === 'string' && ARTIFACT_KEY_HEX_RE.test(item.key)) return item.key;
+  const cleanName: string = (item.name || '').trim().replace(/\//gu, '_').slice(0, 200);
+  return cleanName ? `${ARTIFACT_NAME_PREFIX}${cleanName}` : '';
+}
+
+/** 从路由第三段反解发往后端 artifact_fetch 的检索条件（key 与 name 严格二选一） */
+export function parseArtifactRef(artifactKey: string): ArtifactRef | null {
+  const raw: string = (artifactKey || '').trim();
+  if (!raw) return null;
+  if (ARTIFACT_KEY_HEX_RE.test(raw)) return { by: 'key', key: raw };
+  if (raw.startsWith(ARTIFACT_NAME_PREFIX)) {
+    const name: string = raw.slice(ARTIFACT_NAME_PREFIX.length).trim().slice(0, 200);
+    return name ? { by: 'name', name } : null;
+  }
+  const name: string = raw.slice(0, 200);
+  return name ? { by: 'name', name } : null;
+}
 
 export type DocRouteTarget =
   | { docKind: 'note'; scope: NoteScope; targetKey: string; key: string }
@@ -148,8 +178,9 @@ export function resolveDocDisplayMeta(
   }
   const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);
   const code: string = t?.number ? `T${t.number}` : '';
-  const shortKey: string = parsed.artifactKey.slice(0, 8);
-  const title: string = opts?.docTitleOverride?.trim() || `产物 ${shortKey}`;
+  const ref: ArtifactRef | null = parseArtifactRef(parsed.artifactKey);
+  const fallbackName: string = ref?.by === 'name' ? ref.name : `产物 ${parsed.artifactKey.slice(0, 8)}`;
+  const title: string = opts?.docTitleOverride?.trim() || fallbackName;
   return {
     docKind: 'artifact',
     title,
