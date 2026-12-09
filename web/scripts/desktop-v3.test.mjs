@@ -680,7 +680,7 @@ function fakeEl(name, doc, { shown = true } = {}) {
   return { name, getClientRects: () => (shown ? [{}] : []), focus() { doc.activeElement = this; }, contains: (x) => x?.name === name };
 }
 
-test('共用浮层按 Esc：收起浮层并标记已处理，焦点不在浮层里也不连旁栏笔记一起收；组字中、别的窗格不收', async () => {
+test('共用浮层按 Esc：收起浮层并标记已处理，焦点不在浮层里也不让后面的 Esc 监听再当一次；组字中、别的窗格不收', async () => {
   const FPop = await import('../client/src/cv/popDismiss.ts');
   const saved = globalThis.document;
   const doc = fakeDoc();
@@ -688,13 +688,10 @@ test('共用浮层按 Esc：收起浮层并标记已处理，焦点不在浮层�
   try {
     let closed = 0;
     const stop = FPop.watchPopDismiss({ triggerRef: { current: null }, popRef: { current: null }, paneFocused: true, onClose: () => { closed += 1; } });
-    // 旁栏笔记挂在 window 上、只认 defaultPrevented：照它的判法在 document 之后看同一个事件
-    const railWouldClose = (e) => !e.defaultPrevented;
     const esc = keyEvent('Escape');
     doc.dispatchEvent(esc);
     assert.equal(closed, 1, 'Esc 收起浮层');
-    assert.equal(esc.defaultPrevented, true, 'Esc 用掉了，后面的监听不再收别的');
-    assert.equal(railWouldClose(esc), false, '笔记栏不跟着收');
+    assert.equal(esc.defaultPrevented, true, 'Esc 用掉了，后面只认 defaultPrevented 的监听不再收别的');
     const composing = keyEvent('Escape', { isComposing: true });
     doc.dispatchEvent(composing);
     assert.equal(closed, 1, '组字时的 Esc 是取消候选词，不收浮层');

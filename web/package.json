@@ -144,6 +144,7 @@
     "test:notes": "node --import ./scripts/alias.mjs --test scripts/notes.test.mjs",
     "test:im-chat": "node --import ./scripts/alias.mjs --test scripts/im-chat.test.mjs",
     "test:notes-ui": "node --import ./scripts/alias.mjs --test scripts/notes-ui.test.mjs",
+    "test:note-esc": "node --import ./scripts/alias.mjs --test scripts/note-esc.test.mjs",
     "test:api-gzip": "node --import ./scripts/alias.mjs --test scripts/api-gzip.test.mjs",
     "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs",
     "test:answer-pending": "node --import ./scripts/alias.mjs --test scripts/answer-pending.test.mjs",

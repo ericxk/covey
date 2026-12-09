@@ -799,7 +799,6 @@ const TopicPage: React.FC = () => {
         <NoteRail
           open={noteOpen}
           containerRef={topicBoxRef}
-          focused={paneFocused}
           topic={t}
           topicKey={key}
           topicTitle={noteDisplayTitle}

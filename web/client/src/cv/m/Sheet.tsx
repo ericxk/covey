@@ -2,6 +2,7 @@
  * 工作空间、分享、底部切换器……）。
  *
  * - 后面一层遮罩，点遮罩、按 Esc、按住顶部把手往下拖、或正文滚到顶部（scrollTop <= 0）继续下滑都可平滑拉关；
+ *   精读笔记这类边看边写的抽屉传 closeOnEscape={false}，按 Esc 不关，其余几种照旧；
  * - 正文下拉带 1.3 方向锁定（不误拦横滑）、正在选字保护与平滑阻尼回弹；
  * - 最高到可视区往下 48px（键盘开着时按 --app-h 算，不落到键盘后面）；里面自己竖着滚，滚到头不带着下面的页面；
  * - 底部只让出 Home 条（--sa-b），不为右下角的平台浮标抬高。主确认键放在浮标盖不到的地方，二选一：
@@ -64,8 +65,10 @@ export const Sheet: React.FC<{
   foot?: { primary: Act; cancel?: string };
   className?: string;
   scrimClassName?: string;
+  /** 按 Esc 关不关，默认关；精读笔记这类写着东西的抽屉传 false */
+  closeOnEscape?: boolean;
   children: React.ReactNode;
-}> = ({ open, onClose, title, done, foot, className, scrimClassName, children }) => {
+}> = ({ open, onClose, title, done, foot, className, scrimClassName, closeOnEscape = true, children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -76,6 +79,8 @@ export const Sheet: React.FC<{
   const springTimerRef = useRef<number>(0);
   const closeRef = useRef<() => void>(onClose);
   closeRef.current = onClose;
+  const escCloseRef = useRef<boolean>(closeOnEscape);
+  escCloseRef.current = closeOnEscape;
   useBackgroundInert(open);
 
   const clearSpring = (): void => {
@@ -168,14 +173,14 @@ export const Sheet: React.FC<{
   }, [open]);
 
   // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回；
-  // onClose 走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点
+  // onClose 和 closeOnEscape 都走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点
   useEffect(() => {
     if (!open) return undefined;
     const back: Element | null = document.activeElement;
     const sheetEl: HTMLDivElement | null = ref.current;
     ref.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.defaultPrevented && !isDialogCoveredByHigherModal(ref.current)) {
+      if (e.key === 'Escape' && escCloseRef.current && !e.defaultPrevented && !isDialogCoveredByHigherModal(ref.current)) {
         e.stopPropagation();
         closeRef.current();
       }

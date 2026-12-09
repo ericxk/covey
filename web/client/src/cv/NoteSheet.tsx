@@ -1,6 +1,6 @@
 /**
  * 手机端（390px）精读笔记半屏抽屉：
- * - 严格复用现有 cv/m/Sheet.tsx（零改动 Sheet 内部），默认 65dvh 半屏高度露出上方对话原文；
+ * - 复用 cv/m/Sheet.tsx，默认 65dvh 半屏高度露出上方对话原文；按 Esc 不关（closeOnEscape={false}），点遮罩或往下拉才关；
  * - 支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px、输入框字号 16px 防缩放。
  */
 import React, { useEffect, useState } from 'react';
@@ -49,6 +49,7 @@ export const NoteSheet: React.FC<NoteSheetProps> = ({
       onClose={onClose}
       className={expanded ? 'note-msheet is-tall' : 'note-msheet'}
       scrimClassName="note-mscrim"
+      closeOnEscape={false}
     >
       <NoteBody
         topic={topic}

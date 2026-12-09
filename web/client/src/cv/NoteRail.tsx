@@ -2,7 +2,7 @@
  * 桌面端方案 A 右伴可伸缩精读边栏：
  * - 宽屏（容器净宽 >= 780px）：右侧并排展开，最小 320px，上限动态放宽至约 65% 容器宽且对话列保底 360px（宽存 localStorage）；
  * - 分屏窄窗（容器净宽 < 780px）：自动退化为该窗格右侧轻滑层，不加暗色全屏遮罩，左侧分屏窗格零遮挡；
- * - 内部直接挂载 NoteBody，支持 Esc 聚焦态收起与双击分割线恢复默认宽。
+ * - 内部直接挂载 NoteBody，双击分割线恢复默认宽；按 Esc 不收起，只有点关闭钮或再点顶栏「笔记」才收。
  */
 import React, { useEffect, useRef, useState } from 'react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
@@ -14,7 +14,6 @@ import './notes.css';
 export interface NoteRailProps {
   open: boolean;
   containerRef: React.RefObject<HTMLDivElement | null>;
-  focused: boolean;
   topic: SnapshotTopic | undefined;
   topicKey: string;
   topicTitle: string;
@@ -30,7 +29,6 @@ export interface NoteRailProps {
 export const NoteRail: React.FC<NoteRailProps> = ({
   open,
   containerRef,
-  focused,
   topic,
   topicKey,
   topicTitle,
@@ -68,20 +66,6 @@ export const NoteRail: React.FC<NoteRailProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [containerRef, open]);
-
-  useEffect(() => {
-    if (!open || !focused) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
-      const active = document.activeElement;
-      if (active instanceof Element && active.closest('[data-testid="note-feishu-panel"], [data-testid="note-target-menu"]')) {
-        return;
-      }
-      onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, focused, onClose]);
 
   if (!open) return null;
 

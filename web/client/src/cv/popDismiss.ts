@@ -7,7 +7,7 @@ import type { RefObject } from 'react';
 /**
  * 浮层开着时挂在 document 上的两条，返回摘掉它们的函数：点浮层和触发钮以外的地方收起；按 Esc 收起。
  * Esc 收起时标记已处理（preventDefault）：焦点不在浮层里（点了浮层里不能聚焦的字、Tab 出去了）时 Esc 只走到这里，
- * 不标记的话，挂在 window 上、只看 defaultPrevented 的旁栏笔记会跟着一起收起。组字时的 Esc 是取消候选词，不收；
+ * 不标记的话，后面只看 defaultPrevented 的 Esc 监听（比如对话区挂在 window 上的双击 Esc 停止）会把同一下再算一次。组字时的 Esc 是取消候选词，不收；
  * 分屏时只有聚焦的窗格收。
  */
 export function watchPopDismiss({ triggerRef, popRef, onClose, paneFocused }: {
