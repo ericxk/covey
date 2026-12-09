@@ -1758,12 +1758,13 @@ class Ops:
         label, title = board_read.topic_label(state, topic)
         return (f"{label} {title}".strip() if label else (title or "话题笔记")), label or title or "话题", {}
 
-    def _note_target(self, state, chat, row, scope: str, action: str) -> tuple[str, str, str]:
-        """Validate target ownership/scope for ``note_op`` and return ``(key, source_title, source_url)``.
+    def _note_target(self, state, chat, row, scope: str, action: str) -> tuple[str, str, str, bool]:
+        """Validate target ownership/scope for ``note_op`` and return ``(key, source_title, source_url, writable)``.
 
         A note that may only be looked at takes ``notes.READ_ACTIONS`` alone: a topic of a group the bot has left, and the
         专项总记 and the lead's note of a project that has ended (done or cancelled; one paused is still the owner's to
-        work on). Its doc stays the owner's in Feishu, editable there; Covey only stops writing to it.
+        work on). Its doc stays the owner's in Feishu, editable there; Covey only stops writing to it, including the title
+        a read would otherwise refresh (``writable`` False).
         """
         base = self._page_base()
         writes = action not in notes.READ_ACTIONS
@@ -1774,13 +1775,15 @@ class Ops:
             if not TOPIC_ID.fullmatch(topic):
                 raise ValueError("没有合法的话题编号")
             shown = self.shown()
-            if shown.get(chat, {}).get("left") and writes:
+            left = bool(shown.get(chat, {}).get("left"))
+            if left and writes:
                 raise ValueError("机器人已经不在那个群里，这个话题的笔记现在只能查看")
             source_title, _, lead = self._topic_names(state, chat, topic)
-            if writes and lead and projects.state_of(lead) not in (projects.ACTIVE, projects.PAUSED):
+            ended = bool(lead) and projects.state_of(lead) not in (projects.ACTIVE, projects.PAUSED)
+            if writes and ended:
                 raise ValueError(ENDED_NOTE)
             source_url = f"{base}/topics/{quote(topic, safe='')}" if base else ""
-            return topic, source_title, source_url
+            return topic, source_title, source_url, not (left or ended)
 
         if row.get("topic_key"):
             raise ValueError("专项总记不能同时带 topic_key")
@@ -1790,11 +1793,12 @@ class Ops:
         record = projects.read_record(state, pid)
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
-        if writes and projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
+        ended = projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED)
+        if writes and ended:
             raise ValueError(ENDED_NOTE)
         source_title = f"专项「{str(record.get('name') or pid)}」"
         source_url = f"{base}/projects/{quote(pid, safe='')}" if base else ""
-        return pid, source_title, source_url
+        return pid, source_title, source_url, not ended
 
     def note_op(self, state, chat, row, payload) -> str:
         """Sidebar notes (v82, core/notes.py + feishu/docs.py). The Feishu doc a note is bound to is the note: the page
@@ -1823,7 +1827,7 @@ class Ops:
         if extra:
             raise ValueError(f"note_op({action}) 不认识 {sorted(extra)[0]}")
 
-        target_key, source_title, source_url = self._note_target(state, chat, row, scope, action)
+        target_key, source_title, source_url, writable = self._note_target(state, chat, row, scope, action)
         op_id = str(row.get("op_id") or "")
 
         if action == "fetch":
@@ -1837,7 +1841,7 @@ class Ops:
         if action == "doc_unbind":
             return self._note_doc_unbind(state, op_id, scope, target_key, payload)
         if action == "doc_fetch_view":
-            return self._note_doc_view(state, op_id, scope, target_key)
+            return self._note_doc_view(state, op_id, scope, target_key, writable)
         if action == "doc_comments":
             return self._note_doc_comments(state, op_id, scope, target_key)
         if action == "doc_append_excerpt":
@@ -1882,9 +1886,18 @@ class Ops:
         self._set_op_data(op_id, {**result, "doc": self._doc_wire(removed)})
         return f"已解除关联：{removed.doc_title or '飞书文档'}（飞书里的文档没动）"
 
-    def _note_doc_view(self, state, op_id: str, scope: str, target_key: str) -> str:
+    def _note_doc_view(self, state, op_id: str, scope: str, target_key: str, writable: bool) -> str:
+        """The 精读 view of the bound doc. A doc renamed in Feishu after it was bound has its new title stored in the
+        binding as it is read (the page and each turn's prompt tail went on naming the old one); a read-only note keeps
+        what it has, and a note unbound or rebound meanwhile is not touched (``notes.refresh_feishu_title``)."""
         feishu, probe = self._bound_doc(state, scope, target_key)
         got = feishu_docs.fetch_view(probe.profile, feishu.doc_token, log=self.runtime.log)
+        if writable:
+            renamed = notes.refresh_feishu_title(state, scope, target_key, expected_doc_token=feishu.doc_token,
+                                                 title=got["title"])
+            if renamed is not None:
+                feishu = renamed
+                self._note_patch_target(op_id, scope, target_key)
         view = {"markdown": got["markdown"], "title": got["title"] or feishu.doc_title or "未命名飞书文档",
                 "fetched_at": int(time.time())}
         if "revision_id" in got:

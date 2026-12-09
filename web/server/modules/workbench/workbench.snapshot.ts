@@ -47,7 +47,7 @@ import { collabOf, turnCollabOf } from '@shared/collab';
 import { countProjectTopics } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
-import { OUT_PAYLOAD } from './workbench.outbox';
+import { ON_DEMAND_KINDS_SQL, OUT_PAYLOAD } from './workbench.outbox';
 import { REV_SQL, REV_SQL_NO_READS, syncedOf } from './workbench.rev';
 import {
   RoomReadStore,
@@ -1021,7 +1021,7 @@ export class SnapshotReads {
         : sql`select key, topic_key, turn_key, state, data from questions
             where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`;
       const outboxSub = sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
-        from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op') order by seq desc limit 20`;
+        from outbox where topic_key = ${key} and kind not in ${ON_DEMAND_KINDS_SQL} order by seq desc limit 20`;
       const collabCol = withCollabs
         ? sql`(select coalesce(json_agg(cl order by cl.updated_at desc), '[]'::json) from (
             select key, data, updated_at from collabs

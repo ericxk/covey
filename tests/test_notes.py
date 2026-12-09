@@ -1,6 +1,7 @@
 """Behavior unit tests for covey/core/notes.py (local Markdown note storage, optimistic lock, meta cache, escaping)."""
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 import unittest
 from pathlib import Path
@@ -451,6 +452,44 @@ class NotesStorageTest(unittest.TestCase):
         absent, nothing = notes.clear_feishu_meta(self.state, "topic", TOPIC_A)
         self.assertEqual((absent.exists, nothing), (False, None))
         self.assertFalse(notes.note_path(self.state, "topic", TOPIC_A).exists())
+
+    def test_refresh_feishu_title_changes_only_the_title_of_the_doc_still_bound(self) -> None:
+        """A doc renamed in Feishu: its new title replaces ``doc_title`` and nothing else (body, updated_at, sync cursor and
+        the note's own frontmatter keys stay). An empty or unchanged title, another doc bound by now, no binding and a
+        note.md that is not UTF-8 write nothing."""
+        path = notes.note_path(self.state, "topic", TOPIC_A)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("---\nscope: topic\ncustom_key: 留着\n---\n- 第一条\n- 第二条\n", encoding="utf-8")
+        meta = notes.NoteFeishuMeta(doc_token="doxcnBound01", doc_url="https://example.feishu.cn/docx/doxcnBound01",
+                                    doc_title="旧名", last_revision_id=7, synced_at=1_700_000_100, synced_cursor_line=1)
+        bound = notes.update_feishu_meta(self.state, "topic", TOPIC_A, meta, now=1_700_000_100)
+        self.assertEqual(notes.note_meta(self.state, "topic", TOPIC_A)["feishu"]["doc_title"], "旧名")  # Cached now.
+
+        fresh = notes.refresh_feishu_title(self.state, "topic", TOPIC_A, expected_doc_token="doxcnBound01",
+                                           title="  飞书里的新名字 ")
+        self.assertEqual(fresh, dataclasses.replace(bound.feishu, doc_title="飞书里的新名字"))
+        again = notes.read_note(self.state, "topic", TOPIC_A)
+        self.assertEqual(again.feishu, fresh)
+        self.assertEqual((again.markdown, again.rev, again.updated_at), (bound.markdown, bound.rev, bound.updated_at))
+        self.assertEqual(again.extra_frontmatter, bound.extra_frontmatter)
+        self.assertIn("custom_key: 留着", path.read_text(encoding="utf-8"))
+        self.assertEqual(notes.note_meta(self.state, "topic", TOPIC_A)["feishu"]["doc_title"], "飞书里的新名字")
+
+        before = path.read_bytes()
+        for title, token in (("飞书里的新名字", "doxcnBound01"), ("  ", "doxcnBound01"), ("别的文档的名字", "doxcnOther99")):
+            with self.subTest(title=title, token=token):
+                self.assertIsNone(notes.refresh_feishu_title(self.state, "topic", TOPIC_A, expected_doc_token=token,
+                                                             title=title))
+                self.assertEqual(path.read_bytes(), before)
+
+        self.assertIsNone(notes.refresh_feishu_title(self.state, "project", PROJECT_A, expected_doc_token="doxcnBound01",
+                                                     title="没绑过"))
+        self.assertFalse(notes.note_path(self.state, "project", PROJECT_A).exists())
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        self.assertIsNone(notes.refresh_feishu_title(self.state, "topic", TOPIC_A, expected_doc_token="doxcnBound01",
+                                                     title="编码坏了也不写"))
+        self.assertEqual(path.read_bytes(), raw_gbk)
 
 
 if __name__ == "__main__":

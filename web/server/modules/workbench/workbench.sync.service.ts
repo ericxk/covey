@@ -23,6 +23,7 @@ import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, ob
 import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
 import { backfillTopicsLatestSummary } from './workbench.snapshot';
 import { stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
+import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
 import { wake, waitForResult } from './workbench.wake';
 
@@ -1475,7 +1476,7 @@ export class WorkbenchSyncService {
     };
   }
 
-  /** v70/v80/v82/v88：异步节流清理 10 分钟前已消费的按需回包（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch）._data，避免大回包长期滞留库中 */
+  /** v70/v80/v82/v88：异步节流清理 10 分钟前已消费的按需回包（ON_DEMAND_KINDS）._data，避免大回包长期滞留库中 */
   private async maybeCleanStepsData(): Promise<void> {
     const now: number = Date.now();
     if (this.cleaningStepsData || now - this.lastStepsClean < STEPS_DATA_CLEAN_MS) return;
@@ -1483,7 +1484,7 @@ export class WorkbenchSyncService {
     this.lastStepsClean = now;
     try {
       await this.db.execute(sql`update outbox set payload = payload - '_data'
-        where kind in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch') and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
+        where kind in ${ON_DEMAND_KINDS_SQL} and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
     } catch (e: unknown) {
       this.logger.warn(`清理过期按需回包缓存失败：${(e as Error)?.message || String(e)}`);
     } finally {

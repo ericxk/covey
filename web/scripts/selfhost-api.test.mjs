@@ -3136,28 +3136,30 @@ test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路�
   assert.equal(snap1.room_unread?.butler, 2);
   assert.equal(snap1.room_unread?.[`lead:${projKey}`], 1);
 
-  // 标纯管家已读到 nowS + 10：纯管家归零，全部动态同步扣除这两条；旧水位写回不回退
+  // 标纯管家已读到最新那条（页面标已读时 read_at 就是那条的 room_at）：纯管家归零，全部动态同步扣除这两条；旧水位写回不回退。
+  // 不能写成比它晚的时刻：服务端把水位夹在“库里现在 + 60 秒”和全库最新 room_at 里大的那个以内，这里的 nowS 在未来，
+  // 写 nowS + 10 能不能原样写进去，就看前面别的用例有没有留下更晚的轮次
   const markButler = await api('/api/room/read', {
     method: 'PUT',
     cookie,
-    body: { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 },
+    body: { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 6 },
   });
   assert.equal(markButler.status, 200);
-  assert.deepEqual(await markButler.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 });
+  assert.deepEqual(await markButler.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 6 });
 
   const regressed = await api('/api/room/read', {
     method: 'PUT',
     cookie,
-    body: { room_key: 'butler', turn_key: `${butlerKey}:1`, read_at: nowS + 1 },
+    body: { room_key: 'butler', turn_key: `${butlerKey}:1`, read_at: nowS + 2 },
   });
   assert.equal(regressed.status, 200);
-  assert.deepEqual(await regressed.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 });
+  assert.deepEqual(await regressed.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 6 });
 
   const snap2 = await (await api('/api/snapshot?compact=1', { cookie })).json();
   assert.equal(snap2.room_unread?.butler, 0);
   assert.equal(snap2.room_unread?.[`lead:${projKey}`], 1);
   const bRoomAfter = await (await api('/api/room?scope=butler&limit=10', { cookie })).json();
-  assert.deepEqual(bRoomAfter.room_read, { key: `${indKey}:1`, at: nowS + 10 });
+  assert.deepEqual(bRoomAfter.room_read, { key: `${indKey}:1`, at: nowS + 6 });
 });
 
 test('数据约定 v87：OpenAPI 分片传文件、/api/uploads/:id/download 安全下载头与 plugin_op im_send 校验附件存在', async () => {

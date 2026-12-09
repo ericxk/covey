@@ -1,10 +1,12 @@
 """End-to-end Bridge tests for v82 sidebar notes (note_op, note_meta, lanes, K5 AckBundle, left-group guard)."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import unittest
 from unittest import mock
 
+from covey.app import prompts
 from covey.app.turns import reply_docs
 from covey.app.web.web_sync import WebSync
 from covey.core import notes, projects
@@ -721,6 +723,57 @@ class FeishuNoteOpsTest(NotesCase):
             self.assertEqual(project_comments["data"]["comments"]["resolved"], [])
             self.assertIn("未解决 1 条", project_comments["message"])
 
+    def test_doc_fetch_view_stores_the_title_renamed_in_feishu(self) -> None:
+        """A doc renamed in Feishu after it was bound: reading it for 精读 stores the new title in the binding, so the page and
+        each turn's prompt tail stop naming the old one. The body and the rest of the binding stay; an unchanged or missing
+        title writes nothing, and a note rebound to another doc while the title was being read keeps its own."""
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        notes.write_note(self.state, "topic", TOPIC, "- 本地留的一条\n", base_rev="")
+        self._bind("topic", TOPIC, title="绑定时的旧名")
+        path = notes.note_path(self.state, "topic", TOPIC)
+        bound = notes.read_note(self.state, "topic", TOPIC)
+
+        renamed = {"markdown": "# 飞书里改过的名字\n\n正文", "title": "飞书里改过的名字", "revision_id": 12, "truncated": False}
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "fetch_view", return_value=renamed):
+            self.web.op("note_op", 130, "op-rename", TOPIC, action="doc_fetch_view", scope="topic")
+            self.sync.inbox_once()
+        ack = self._ack("op-rename")
+        self.assertEqual(ack["state"], "done")
+        self.assertEqual(ack["data"]["doc"]["title"], "飞书里改过的名字")
+        after = notes.read_note(self.state, "topic", TOPIC)
+        self.assertEqual(after.feishu, dataclasses.replace(bound.feishu, doc_title="飞书里改过的名字"))
+        self.assertEqual((after.markdown, after.rev, after.updated_at), (bound.markdown, bound.rev, bound.updated_at))
+        self.assertEqual(self._latest_item("topic", TOPIC)["data"]["note_meta"]["feishu"]["doc_title"], "飞书里改过的名字")
+        tail = prompts.note_docs_block(self.state, TOPIC)
+        self.assertIn("《飞书里改过的名字》", tail)
+        self.assertNotIn("绑定时的旧名", tail)
+
+        before = path.read_bytes()
+        untitled = {"markdown": "正文第一行不是标题", "title": "", "truncated": False}
+        for seq, (op_id, view) in enumerate((("op-same", renamed), ("op-untitled", untitled)), start=131):
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "fetch_view", return_value=view):
+                self.web.op("note_op", seq, op_id, TOPIC, action="doc_fetch_view", scope="topic")
+                self.sync.inbox_once()
+            self.assertEqual(self._ack(op_id)["state"], "done")
+            self.assertEqual(path.read_bytes(), before, op_id)
+
+        other = notes.NoteFeishuMeta(doc_token="doxcnOther0001", doc_url="https://example.feishu.cn/docx/doxcnOther0001",
+                                     doc_title="另一个文档")
+
+        def rebound_meanwhile(*_args, **_kwargs) -> dict:
+            notes.update_feishu_meta(self.state, "topic", TOPIC, other)
+            return {"markdown": "# 旧文档又改了名\n", "title": "旧文档又改了名", "truncated": False}
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "fetch_view", side_effect=rebound_meanwhile):
+            self.web.op("note_op", 133, "op-race", TOPIC, action="doc_fetch_view", scope="topic")
+            self.sync.inbox_once()
+        self.assertEqual(self._ack("op-race")["state"], "done")
+        self.assertEqual(notes.read_note(self.state, "topic", TOPIC).feishu.doc_title, "另一个文档")
+
     def test_doc_append_excerpt_adds_the_words_and_a_link_back_and_leaves_the_local_note_alone(self) -> None:
         self.topic(status="done")
         self.sync.push_once(T0 + 10)
@@ -833,6 +886,7 @@ class FeishuNoteOpsTest(NotesCase):
             for scope, key in (("project", pid), ("topic", lead)):
                 kept = notes.read_note(self.state, scope, key)
                 self.assertEqual((kept.markdown, kept.feishu.doc_token), ("- 收尾前的记录", self.DOC))
+                self.assertEqual(kept.feishu.doc_title, "精读笔记")  # The doc's title as read is not written back either.
 
     def test_a_left_group_still_reads_the_doc_but_appends_nothing(self) -> None:
         group_chat = "oc_group_left_02"
@@ -852,6 +906,7 @@ class FeishuNoteOpsTest(NotesCase):
             self.assertEqual(self._ack("op-lg-ex")["state"], "failed")
             self.assertIn("只能查看", self._ack("op-lg-ex")["message"])
         mk_append.assert_not_called()
+        self.assertEqual(notes.read_note(self.state, "topic", group_topic).feishu.doc_title, "精读笔记")
 
 
 if __name__ == "__main__":

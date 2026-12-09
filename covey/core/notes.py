@@ -1050,6 +1050,38 @@ def clear_feishu_meta(
         return updated, current.feishu
 
 
+def refresh_feishu_title(
+    state_dir: Path | str,
+    scope: str,
+    key: str,
+    *,
+    expected_doc_token: str,
+    title: str,
+) -> NoteFeishuMeta | None:
+    """Store the title the bound doc has in Feishu now (renamed there after it was bound), so the page and each turn's
+    prompt tail name it as Feishu does: the new binding, or None when nothing was written.
+
+    Only ``doc_title`` changes; the body, ``updated_at`` and every other frontmatter key stay (a rename in Feishu is not an
+    edit of the note). The title is read over the network before the lock is taken, so the note may have been unbound or
+    bound to another doc meanwhile: anything but ``expected_doc_token`` bound now is left alone. Nothing is written either
+    for an empty or unchanged title, or over a note.md that is not UTF-8 (its binding cannot be read).
+    """
+    clean_title = title.strip()
+    if not clean_title:
+        return None
+    clean_scope, clean_key = validate_scope_key(scope, key)
+    path = note_path(state_dir, clean_scope, clean_key)
+    with resource_lock("note", str(path)):
+        current = read_note(state_dir, clean_scope, clean_key)
+        bound = current.feishu
+        if current.decode_error or bound is None or bound.doc_token != expected_doc_token or bound.doc_title == clean_title:
+            return None
+        updated = dataclasses.replace(current, feishu=dataclasses.replace(bound, doc_title=clean_title))
+        atomic_write_bytes(path, render_note(updated).encode("utf-8"), remake=lambda: ensure_private_dir(path.parent))
+        _evict_meta_cache(path)
+        return updated.feishu
+
+
 def commit_feishu_sync(
     state_dir: Path | str,
     scope: str,

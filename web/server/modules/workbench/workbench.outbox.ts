@@ -14,6 +14,13 @@ import { wake, waitFor } from './workbench.wake';
 export const OUTBOX_STEP_MS = 100;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
+/**
+ * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物）：结果放在回执的一次性 data 里，页面按 op_id 取。
+ * 它们不进话题的最近发件（不然页面会冒出回执气泡、还挤占那 20 条），已消费的 _data 十分钟后清掉。
+ * 话题发件列表、话题轮次接口和清理任务都用这一份；以前各写一份，新加的 artifact_fetch 就漏在了轮次接口里。
+ */
+export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch'] as const;
+export const ON_DEMAND_KINDS_SQL = sql.raw(`(${ON_DEMAND_KINDS.map((k: string) => `'${k}'`).join(', ')})`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
 function patchedOf(v: unknown): OutboxStatus['patched'] | undefined {
@@ -31,7 +38,7 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch') order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind not in ${ON_DEMAND_KINDS_SQL} order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
           _created_at as created_at from outbox where project_key = ${key} and kind not in ('plugin_op', 'note_op') order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
