@@ -216,6 +216,47 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 ]
                 send({"jsonrpc": "2.0", "id": rid, "result": {"chat_id": "c_huge", "messages": msgs, "has_more": False}})
                 continue
+            if params.get("chat_id") == "c_rich":
+                around_pos = params.get("around_pos")
+                msgs = [
+                    {
+                        "msg_id": "m_rich_1",
+                        "sender": {"id": "u_lin", "name": "林屿", "kind": "user", "is_self": False},
+                        "msg_type": "post",
+                        "text": "请看文档",
+                        "is_edited": True,
+                        "updated_at": 1796000099.0,
+                        "created_at": 1796000020,
+                        "rich_blocks": [
+                            {
+                                "type": "paragraph",
+                                "spans": [
+                                    {"type": "text", "text": "重点 ", "marks": ["bold", "italic", "bad_mark"]},
+                                    {"type": "link", "text": "安全文档", "href": "https://chat.example.com/doc/1", "doc_type": "云文档"},
+                                    {"type": "link", "text": "危险链接", "href": "javascript:alert(1)"},
+                                    {"type": "emotion", "key": "THUMBSUP", "emoji": "👍", "label": "赞"},
+                                ],
+                            },
+                            {"type": "code_block", "language": "python", "code": "print('ok')"},
+                            {"type": "image", "resource_key": "img_inline_1", "width": 800, "height": 600},
+                        ],
+                        "link_cards": [
+                            {"variant": "doc", "title": "架构方案", "subtitle": "云文档", "url": "https://chat.example.com/doc/1"},
+                            {"variant": "link", "title": "拦截坏链", "subtitle": "外部", "url": "javascript:alert(1)"},
+                        ],
+                        "reactions": [
+                            {"key": "THUMBSUP", "emoji": "👍", "label": "赞", "count": 2, "is_self": True, "users": ["我", "林屿"]},
+                            {"key": "ZERO", "emoji": "🔥", "label": "火", "count": 0},
+                        ],
+                    }
+                ]
+                res = {"chat_id": "c_rich", "messages": msgs, "has_more": True, "next_cursor": "10.0"}
+                if around_pos:
+                    res["around_pos"] = around_pos
+                    res["anchor_msg_id"] = "m_rich_1"
+                    res["has_newer"] = True
+                send({"jsonrpc": "2.0", "id": rid, "result": res})
+                continue
             if params.get("chat_id") == "c_card":
                 huge_blocks = [{"type": "markdown", "content": "B" * 2500} for _ in range(12)]
                 msgs = [
@@ -309,8 +350,14 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
-                    "members": [{"id": "u_lin", "name": "林屿", "kind": "user"}],
-                    "total": 1,
+                    "members": [
+                        {"id": "u_lin", "name": "林屿", "kind": "user", "avatar_key": "av_lin", "alias": "linyu"},
+                        {"id": "b_ops", "name": "值班助手", "kind": "bot", "avatar_key": "av_bot"},
+                    ],
+                    "human_count": 1,
+                    "bot_count": 1,
+                    "total": 2,
+                    "source": "web",
                     "has_more": False,
                 },
             })
@@ -1753,6 +1800,48 @@ class WebPluginImOpsTest(WebCase):
             second = self._run_op(action="im_avatars", plugin_id="demo-im", keys=["av_ok"])
         self.assertEqual(second["state"], "done")
         self.assertEqual(second["data"]["avatars"], first["data"]["avatars"])
+
+    def test_im_messages_around_pos_rich_blocks_link_cards_reactions_and_members_counts(self):
+        self.sync.inbox_once()
+        # 1) around_pos validation: reject 0 / negative / non-int, allow positive int.
+        for bad in (0, -5, "abc", True):
+            with self.subTest(around_pos=bad):
+                res_bad = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_rich", around_pos=bad)
+                self.assertEqual(res_bad["state"], "failed")
+
+        ok = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_rich", around_pos=90, limit=30)
+        self.assertEqual(ok["state"], "done")
+        data = ok["data"]
+        self.assertEqual(data["around_pos"], 90)
+        self.assertEqual(data["anchor_msg_id"], "m_rich_1")
+        self.assertIs(data["has_newer"], True)
+        msg = data["messages"][0]
+        self.assertIs(msg["is_edited"], True)
+        # rich_blocks: unknown marks filtered, javascript: link downgraded to plain text.
+        para_spans = msg["rich_blocks"][0]["spans"]
+        self.assertEqual(para_spans[0]["marks"], ["bold", "italic"])
+        self.assertEqual(para_spans[1]["href"], "https://chat.example.com/doc/1")
+        self.assertEqual(para_spans[2]["type"], "text")
+        self.assertNotIn("href", para_spans[2])
+        self.assertEqual(para_spans[3]["emoji"], "👍")
+        self.assertEqual(msg["rich_blocks"][2]["resource_key"], "img_inline_1")
+        # link_cards: safe url preserved, javascript: url stripped.
+        self.assertEqual(len(msg["link_cards"]), 2)
+        self.assertEqual(msg["link_cards"][0]["url"], "https://chat.example.com/doc/1")
+        self.assertNotIn("url", msg["link_cards"][1])
+        # reactions: count <= 0 dropped, read-only fields preserved.
+        self.assertEqual(len(msg["reactions"]), 1)
+        self.assertEqual(msg["reactions"][0]["key"], "THUMBSUP")
+        self.assertEqual(msg["reactions"][0]["users"], ["我", "林屿"])
+        self.assertIs(msg["reactions"][0]["is_self"], True)
+
+        # 2) im_members passes through human_count / bot_count / avatar_key / alias.
+        mem = self._run_op(action="im_members", plugin_id="demo-im", chat_id="c_group_1", limit=100)
+        self.assertEqual(mem["state"], "done")
+        self.assertEqual(mem["data"]["human_count"], 1)
+        self.assertEqual(mem["data"]["bot_count"], 1)
+        self.assertEqual(mem["data"]["members"][0]["avatar_key"], "av_lin")
+        self.assertEqual(mem["data"]["members"][0]["alias"], "linyu")
 
 
 if __name__ == "__main__":

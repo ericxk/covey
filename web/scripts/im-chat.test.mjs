@@ -1217,3 +1217,193 @@ test('二轮提速：细粒度头像订阅、2000 条映射导入导出、三段
   assert.ok(chatSrc.includes('useSyncExternalStore'));
   assert.equal(chatSrc.includes('avatarImageId'), false, '应彻底移除整树 avatarImageId 透传');
 });
+
+test('协议字段补齐：around_pos、rich_blocks、link_cards 去重、只读 reactions、is_edited 与群真人/机器人数拆分', () => {
+  // 1) around_pos / anchor_msg_id / has_newer + rich_blocks + link_cards + reactions + is_edited 解析与坏链过滤
+  const parsed = IM.parseImMessagesResult({
+    chat_id: 'c_rich',
+    around_pos: 120,
+    anchor_msg_id: 'm_anchor',
+    has_newer: true,
+    has_more: true,
+    next_cursor: '90',
+    messages: [
+      {
+        msg_id: 'm_anchor',
+        sender: { id: 'u1', name: '林屿', kind: 'user', is_self: false, avatar_key: 'av_1' },
+        msg_type: 'post',
+        text: '看下文档',
+        is_edited: true,
+        summary_card: { variant: 'doc', title: '架构文档', url: 'https://example.com/doc/1' },
+        link_cards: [
+          { variant: 'doc', title: '架构文档', url: 'https://example.com/doc/1' },
+          { variant: 'link', title: '评测看板', url: 'https://example.com/board/2', subtitle: '最新实测' },
+          { variant: 'link', title: '非法链接', url: 'javascript:alert(1)' },
+        ],
+        reactions: [
+          { key: 'THUMBSUP', emoji: '👍', label: '赞', count: 3, is_self: true, users: ['林屿', '张骞'] },
+          { key: 'ZERO', emoji: '🔥', label: '忽略零次', count: 0 },
+          { key: 'CUSTOM', emoji: '', label: '收到', count: 1 },
+        ],
+        rich_blocks: [
+          { type: 'heading', level: 2, spans: [{ type: 'text', text: '本周进展', marks: ['bold'] }] },
+          {
+            type: 'paragraph',
+            spans: [
+              { type: 'text', text: '加粗斜体', marks: ['bold', 'italic', 'strikethrough', 'code', 'evil_mark'] },
+              { type: 'at', id: 'u2', name: '张骞' },
+              { type: 'link', text: '安全链接', href: 'https://example.com/ok', doc_title: '设计稿' },
+              { type: 'link', text: '坏链降纯字', href: 'javascript:alert(1)' },
+              { type: 'emotion', key: 'OK', emoji: '👌', label: '好的' },
+              { type: 'emotion', key: 'NO_UNI', emoji: '', label: '自定义表情' },
+            ],
+          },
+          { type: 'quote', spans: [{ type: 'text', text: '引用段' }] },
+          { type: 'list_item', ordered: true, index: 1, spans: [{ type: 'text', text: '第一项' }] },
+          { type: 'code_block', language: 'ts', code: 'const x = 1;' },
+          { type: 'image', resource_key: 'img_inline_1', width: 800, height: 600 },
+          { type: 'divider' },
+        ],
+        attachments: [
+          { kind: 'image', name: '内嵌图', summary: '[图片]', resource_key: 'img_inline_1' },
+          { kind: 'image', name: '第二张图', summary: '[图片]', resource_key: 'img_extra_2', width: 640, height: 480 },
+        ],
+        created_at: 1_796_100_000,
+      },
+    ],
+  });
+  assert.equal(parsed.aroundPos, 120);
+  assert.equal(parsed.anchorMsgId, 'm_anchor');
+  assert.equal(parsed.hasNewer, true);
+  const m = parsed.messages[0];
+  assert.equal(m.isEdited, true);
+  assert.equal(m.reactions?.length, 2);
+  assert.equal(m.reactions?.[0].isSelf, true);
+  assert.deepEqual(m.reactions?.[0].users, ['林屿', '张骞']);
+  assert.equal(m.reactions?.[1].emoji, '');
+  assert.equal(m.richBlocks?.length, 7);
+  const para = m.richBlocks?.[1];
+  assert.equal(para?.type, 'paragraph');
+  if (para?.type === 'paragraph') {
+    assert.deepEqual(para.spans[0].type === 'text' ? para.spans[0].marks : [], ['bold', 'italic', 'strikethrough', 'code']);
+    assert.equal(para.spans[2].type === 'link' ? para.spans[2].href : '', 'https://example.com/ok');
+    assert.equal(para.spans[3].type, 'text', '不安全链接须降级为纯文本');
+    assert.equal(para.spans[5].type === 'emotion' ? para.spans[5].emoji : 'x', '', '无 Unicode 表情不回填假字符');
+  }
+  const dedupedCards = IM.dedupeLinkCards(m.linkCards, m.summaryCard);
+  assert.equal(dedupedCards.length, 2, '重复 summaryCard 的文档卡须去重，非法链接已剥离 url');
+  assert.equal(dedupedCards[0].title, '评测看板');
+  assert.equal(dedupedCards[1].url, undefined);
+
+  // 2) 多图收集：覆盖卡片图、richBlocks 混排图与附件图并去重保序
+  const refs = IM.collectMessagesImageRefs([m]);
+  assert.deepEqual(refs.map((r) => r.resourceKey), ['img_inline_1', 'img_extra_2']);
+
+  // 3) 群成员人数拆分（human_count / bot_count）与 alias、搜索命中 pos
+  const mems = IM.parseImMembersResult({
+    total: 20,
+    human_count: 17,
+    bot_count: 3,
+    members: [{ id: 'u1', name: '张骞', alias: 'qian.zhang', kind: 'user', avatar_key: 'av_zq' }],
+  });
+  assert.equal(mems.humanCount, 17);
+  assert.equal(mems.botCount, 3);
+  assert.equal(mems.members[0].alias, 'qian.zhang');
+  assert.equal(IM.formatGroupMemberSummary({ isTopic: true, memberCount: 20, humanCount: 17, botCount: 3 }), '话题群 · 17 人 · 3 机器人');
+  assert.equal(IM.formatGroupMemberSummary({ isTopic: false, memberCount: 20 }), '20 人');
+  assert.equal(IM.filterMembersLocal(mems.members, 'qian').length, 1, '支持按 alias 过滤群成员');
+
+  const searchRes = IM.parseImSearchResult({
+    messages: [{ msg_id: 'm_hit', chat_id: 'c_rich', chat_title: '架构群', snippet: '命中正文', pos: 120, created_at: 1_796_100_000 }],
+  });
+  assert.equal(searchRes.messages[0].pos, 120);
+});
+
+test('中文行内艾特、localStorage 草稿持久化与 [草稿] 摘要、分段正则缓存及 60 帧/手机 390 结构守卫', () => {
+  // 1) 中文紧接唤起 @ 且邮箱不误触
+  assert.deepEqual(IM.detectAtTrigger('请看下@张', 5), { start: 3, end: 5, query: '张' });
+  assert.deepEqual(IM.detectAtTrigger('好的，@', 4), { start: 3, end: 4, query: '' });
+  assert.equal(IM.detectAtTrigger('eric.xu@example.com', 19), null);
+  assert.equal(IM.detectAtTrigger('foo_1@bar', 9), null);
+
+  // 2) 分段正则 LRU 缓存多次调用结果一致
+  const seg1 = IM.splitMessageSegments('请看@张骞 和 https://example.com/a', [{ id: 'u1', name: '张骞' }]);
+  const seg2 = IM.splitMessageSegments('请看@张骞 和 https://example.com/a', [{ id: 'u1', name: '张骞' }]);
+  assert.deepEqual(seg1, seg2);
+
+  // 3) localStorage 草稿持久化：作用域隔离、增删、提取 [草稿] 摘要与隐私模式静默降级
+  const store = new Map();
+  const origLs = globalThis.localStorage;
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => { store.set(k, String(v)); },
+      removeItem: (k) => { store.delete(k); },
+    };
+    const scopeA = IM.imCacheScope('acct_1', 'demo/chat');
+    const scopeB = IM.imCacheScope('acct_2', 'demo/chat');
+    let drafts = IM.loadImDrafts(scopeA);
+    drafts = IM.saveImDraft(scopeA, drafts, 'chat:c1', { text: '下午三点同步方案', mentions: [], replyTo: null, replyInThread: false }, 100);
+    drafts = IM.saveImDraft(scopeA, drafts, 'chat:c2', { text: '第二条草稿', mentions: [], replyTo: null, replyInThread: false }, 200);
+    const reloaded = IM.loadImDrafts(scopeA);
+    assert.equal(reloaded.get('chat:c1')?.text, '下午三点同步方案');
+    assert.equal(IM.loadImDrafts(scopeB).size, 0, '跨账号草稿不得串漏');
+    const previews = IM.extractChatDraftPreviews(reloaded);
+    assert.equal(previews.get('c1'), '下午三点同步方案');
+    drafts = IM.saveImDraft(scopeA, reloaded, 'chat:c1', null, 300);
+    assert.equal(IM.loadImDrafts(scopeA).has('chat:c1'), false, '清空草稿应同步删除持久化条目');
+
+    // 隐私模式抛错时静默降级不崩溃
+    globalThis.localStorage = {
+      getItem: () => { throw new Error('blocked'); },
+      setItem: () => { throw new Error('blocked'); },
+      removeItem: () => { throw new Error('blocked'); },
+    };
+    assert.equal(IM.loadImDrafts(scopeA).size, 0);
+    assert.equal(IM.persistImDrafts(scopeA, drafts), false);
+  } finally {
+    globalThis.localStorage = origLs;
+  }
+
+  // 4) 前端关键交互与 60 帧 / 手机 390 结构守卫
+  const chatSrc = readCv('ImChatApp.tsx');
+  for (const marker of [
+    'ImRichBlocksView',
+    'ImReactionsBar',
+    'ImChatRow',
+    'ImMessageRow',
+    'ImComposer',
+    'data-testid="im-rich-blocks"',
+    'data-testid="im-reactions"',
+    'data-testid="im-edited-note"',
+    'data-testid="im-link-cards"',
+    'data-testid="im-draft-mark"',
+    'data-testid="im-scroll-bottom-btn"',
+    'data-testid="im-anchor-bar"',
+    '<Lightbox',
+  ]) {
+    assert.ok(chatSrc.includes(marker), `ImChatApp.tsx 缺少：${marker}`);
+  }
+  // 只读表情回应组件严禁引入点击按钮或写操作
+  const reactSlice = chatSrc.slice(chatSrc.indexOf('const ImReactionsBar'), chatSrc.indexOf('const ImChatRow'));
+  assert.equal(reactSlice.includes('<button'), false, '表情回应胶囊必须严格只读，不得含可点击按钮');
+  assert.equal(reactSlice.includes('onClick'), false, '表情回应胶囊必须严格只读，不得挂点击事件');
+
+  const hookSrc = readCv('useImChat.ts');
+  for (const marker of ['around_pos', 'openMessageContext', 'jumpToLatest', 'anchorModeRef', 'membersHumanCount', 'membersBotCount']) {
+    assert.ok(hookSrc.includes(marker), `useImChat.ts 缺少：${marker}`);
+  }
+
+  const cardSrc = readCv('ImCardView.tsx');
+  assert.ok(cardSrc.includes('--im-card-cols'), 'ImCardView 多列须改用 CSS 变量，防止行内样式盖过 390 窄屏单列折行');
+  assert.equal(cardSrc.includes('gridTemplateColumns: tpl'), false, 'ImCardView 不得再写行内 gridTemplateColumns');
+
+  const cssSrc = readCv('imChat.css');
+  assert.ok(cssSrc.includes('overscroll-behavior: contain'), 'imChat.css 滚动区须加 overscroll-behavior: contain');
+  assert.ok(cssSrc.includes('contain: layout style'), '会话行与消息行须加 contain: layout style 稳 60 帧');
+  assert.ok(cssSrc.includes('var(--im-card-cols'), 'imChat.css .im-card-cols 须读取 --im-card-cols');
+
+  const mBoardCss = readFileSync(new URL('../client/src/cv/m/board-settings.css', import.meta.url), 'utf8');
+  assert.ok(mBoardCss.includes('.main:has(.im-shell.has-chat) .cv-offline.cv-syncing.in-app'), '手机会话详情页同步胶囊须避开头栏按钮');
+  assert.ok(mBoardCss.includes('.main:has(.cv-offline.cv-syncing.in-app) .im-shell.has-chat'), '同步胶囊出现时消息流须让位不压首条消息');
+});

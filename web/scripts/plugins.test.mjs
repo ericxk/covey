@@ -1064,3 +1064,14 @@ test('话题群 im_threads / im_thread_messages 与本地消红点 im_mark_read 
     assert.deepEqual(plan, { all: [], follow: [] }, `${act} 不应触发插件索引二次回拉`);
   }
 });
+
+test('im_messages around_pos 校验：仅放行正整数，拒绝 0、负数和非整数', () => {
+  assert.deepEqual(
+    SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: 120, limit: 30 }, '', ''),
+    { action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: 120, limit: 30 },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: 0 }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: -3 }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: 1.5 }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: '90' }, '', ''));
+});

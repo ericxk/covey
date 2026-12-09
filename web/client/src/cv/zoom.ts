@@ -39,8 +39,26 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 /** 放大了没有（留一点浮点误差） */
 export const zoomed = (v: View): boolean => v.s > 1.01;
 
+/** 旋转角度归一化为 0 / 90 / 180 / 270 */
+export function normalizeRotation(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  return (((Math.round(deg / 90) * 90) % 360) + 360) % 360;
+}
+
+/** 旋转 90°/270° 时图片的视觉宽高互换，供缩放拖动边界与自适应缩放计算 */
+export function rotatedBox(img: Box, rot = 0): Box {
+  return normalizeRotation(rot) % 180 === 0 ? img : { w: img.h, h: img.w };
+}
+
+/** 旋转 90°/270° 时防止长宽比悬殊的图超出舞台：算一个 <= 1 的自适应基准系数 */
+export function fitScaleForRotation(stage: Box, img: Box, rot = 0): number {
+  if (normalizeRotation(rot) % 180 === 0) return 1;
+  if (stage.w <= 0 || stage.h <= 0 || img.w <= 0 || img.h <= 0) return 1;
+  return Math.min(1, stage.w / img.h, stage.h / img.w);
+}
+
 /** 收进能去的范围：倍数在 1 到 max；图比舞台大的那一边，边不离开舞台的边（不露出空白），比舞台小的那一边居中；未加载完零尺寸或非法坐标安全回退 FIT */
-export function clampView(v: View, stage: Box, img: Box, max: number = MAX_SCALE): View {
+export function clampView(v: View, stage: Box, img: Box, max: number = MAX_SCALE, rot = 0): View {
   if (
     !Number.isFinite(stage.w) || !Number.isFinite(stage.h)
     || !Number.isFinite(img.w) || !Number.isFinite(img.h)
@@ -51,8 +69,10 @@ export function clampView(v: View, stage: Box, img: Box, max: number = MAX_SCALE
   const s: number = clamp(Number.isFinite(v.s) ? v.s : 1, 1, max);
   const vx: number = Number.isFinite(v.x) ? v.x : 0;
   const vy: number = Number.isFinite(v.y) ? v.y : 0;
-  const mx: number = Math.max(0, (img.w * s - stage.w) / 2);
-  const my: number = Math.max(0, (img.h * s - stage.h) / 2);
+  const vis: Box = rotatedBox(img, rot);
+  const base: number = fitScaleForRotation(stage, img, rot);
+  const mx: number = Math.max(0, (vis.w * base * s - stage.w) / 2);
+  const my: number = Math.max(0, (vis.h * base * s - stage.h) / 2);
   const x: number = clamp(vx, -mx, mx);
   const y: number = clamp(vy, -my, my);
   return { s, x: x || 0, y: y || 0 };
@@ -106,5 +126,9 @@ export function isDoubleTap(prev: Tap | null, now: Tap): boolean {
   return !!prev && now.t - prev.t <= DOUBLE_MS && Math.hypot(now.x - prev.x, now.y - prev.y) <= DOUBLE_PX;
 }
 
-/** 写进 style.transform 的那一串 */
-export const transformOf = (v: View): string => `translate3d(${v.x.toFixed(1)}px, ${v.y.toFixed(1)}px, 0) scale(${v.s.toFixed(4)})`;
+/** 写进 style.transform 的那一串（默认 rot=0 保持纯平移+缩放） */
+export const transformOf = (v: View, rot = 0): string => {
+  const base = `translate3d(${v.x.toFixed(1)}px, ${v.y.toFixed(1)}px, 0) scale(${v.s.toFixed(4)})`;
+  const deg = normalizeRotation(rot);
+  return deg ? `${base} rotate(${deg}deg)` : base;
+};

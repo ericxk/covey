@@ -131,7 +131,11 @@ const CardBlocks: React.FC<{
             .map((col) => `minmax(0, ${Math.max(1, Math.min(12, col.weight ?? 1))}fr)`)
             .join(' ');
           return (
-            <div key={idx} className="im-card-cols" style={{ gridTemplateColumns: tpl }}>
+            <div
+              key={idx}
+              className="im-card-cols"
+              style={{ ['--im-card-cols' as string]: tpl } as React.CSSProperties}
+            >
               {b.columns.map((col, cIdx) => (
                 <div key={cIdx} className={`im-card-col${col.tone ? ` ${toneClass(col.tone)}` : ''}`}>
                   <CardBlocks blocks={col.blocks} ctx={ctx} />

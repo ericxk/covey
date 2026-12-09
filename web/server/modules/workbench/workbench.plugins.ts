@@ -585,7 +585,7 @@ export function pluginOpShape(
     }
 
     case 'im_messages': {
-      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'target', 'cursor', 'limit', 'after_msg_id'], action);
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'target', 'cursor', 'limit', 'after_msg_id', 'around_pos'], action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
       if (typeof id === 'object') return id;
@@ -606,6 +606,8 @@ export function pluginOpShape(
       if (isErr(limit)) return limit;
       const afterMsg = optText(payload.after_msg_id, 128, 'after_msg_id');
       if (isErr(afterMsg)) return afterMsg;
+      const aroundPos = optInt(payload.around_pos, 1, PLUGIN_IM_POS_MAX, 'around_pos');
+      if (isErr(aroundPos)) return aroundPos;
       return {
         action,
         plugin_id: id,
@@ -615,6 +617,7 @@ export function pluginOpShape(
         ...(cursor ? { cursor } : {}),
         ...(limit !== undefined ? { limit } : {}),
         ...(afterMsg ? { after_msg_id: afterMsg } : {}),
+        ...(aroundPos !== undefined ? { around_pos: aroundPos } : {}),
       };
     }
 

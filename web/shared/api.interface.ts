@@ -3578,6 +3578,70 @@ export interface ImSummaryCardWire {
   previews?: { sender: string; text: string }[];
 }
 
+export interface ImReactionWire {
+  key: string;
+  emoji: string;
+  label: string;
+  count: number;
+  is_self?: boolean;
+  users?: string[];
+}
+
+export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code';
+
+export type ImRichSpanWire =
+  | { type: 'text'; text: string; marks?: ImRichTextMark[] }
+  | { type: 'at'; id: string; name: string; is_all?: boolean }
+  | { type: 'link'; text: string; href: string; doc_title?: string; doc_type?: string }
+  | { type: 'emotion'; key: string; emoji: string; label: string };
+
+export type ImRichBlockWire =
+  | { type: 'paragraph'; spans: ImRichSpanWire[] }
+  | { type: 'heading'; level: number; spans: ImRichSpanWire[] }
+  | { type: 'quote'; spans: ImRichSpanWire[] }
+  | { type: 'list_item'; ordered?: boolean; index?: number; spans: ImRichSpanWire[] }
+  | { type: 'code_block'; language?: string; code: string }
+  | { type: 'image'; resource_key: string; width?: number; height?: number }
+  | { type: 'divider' };
+
+export interface ImMemberWire {
+  id: string;
+  name: string;
+  kind?: 'user' | 'bot';
+  subtitle?: string;
+  avatar_key?: string;
+  avatar_fallback?: string;
+  alias?: string;
+}
+
+export interface ImMessageWire {
+  msg_id: string;
+  sender?: Record<string, unknown>;
+  msg_type?: string;
+  text?: string;
+  mentions?: PluginImMention[];
+  reply_to?: Record<string, unknown>;
+  thread_id?: string;
+  thread_pos?: number;
+  thread_msg_type?: number;
+  reply_count?: number;
+  thread_preview_avatars?: string[];
+  latest_reply_ts?: number | string;
+  system_type?: number;
+  attachments?: Record<string, unknown>[];
+  card?: ImCardWire;
+  summary_card?: ImSummaryCardWire;
+  link_cards?: ImSummaryCardWire[];
+  rich_blocks?: ImRichBlockWire[];
+  reactions?: ImReactionWire[];
+  is_edited?: boolean;
+  created_at?: number | string;
+  updated_at?: number | string;
+  deleted?: boolean;
+  open_url?: string;
+  client_msg_id?: string;
+}
+
 export interface PluginOpPayload {
   action: PluginOpAction;
   plugin_id?: string;
@@ -3620,6 +3684,7 @@ export interface PluginOpPayload {
   chat_id?: string;
   target?: PluginImTarget;
   after_msg_id?: string;
+  around_pos?: number;
   after_thread_pos?: number;
   thread_id?: string;
   root_msg_id?: string;
@@ -3821,6 +3886,12 @@ export interface PluginWorkbenchRpcResult {
   effective_unread_count?: number;
   total_unmuted_unread?: number;
   members?: Record<string, unknown>[];
+  human_count?: number;
+  bot_count?: number;
+  around_pos?: number;
+  anchor_msg_id?: string;
+  has_newer?: boolean;
+  local_max_pos?: number;
   chat_id?: string;
   draft_target?: PluginImTarget;
   title?: string;
@@ -3861,7 +3932,7 @@ export interface PluginWorkbenchRpcResult {
   missing?: string[];
   /** 聚合搜索回落或来源标识 */
   fallback?: boolean;
-  source?: 'local' | 'remote' | 'merged';
+  source?: 'local' | 'remote' | 'merged' | 'web';
 }
 
 export type PluginOpResultData =

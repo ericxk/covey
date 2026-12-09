@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
 import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult, type ImageLease } from './imageGot';
@@ -211,15 +211,31 @@ export function useShownImageUrl(id: string | undefined): [string | null, () => 
   return [got && typeof got === 'object' ? got.url : null, onBroken];
 }
 
+/** 生成灯箱原图下载文件名（清洗非法路径字符，缺说明时按短编号兜底） */
+export function lightboxDownloadName(img: DrawnImage): string {
+  const raw: string = (img.note || '').trim().replace(/[\\/:*?"<>|\s]+/gu, '_').replace(/^_+|_+$/gu, '');
+  const stem: string = raw && raw !== '图片' && raw !== '[图片]'
+    ? raw.slice(0, 64)
+    : `image-${(img.id || 'photo').slice(0, 8)}`;
+  return /\.(?:png|jpe?g|webp|gif|bmp|avif)$/iu.test(stem) ? stem : `${stem}.png`;
+}
+
 /** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（常规横图最宽 360、竖图最宽 200；超宽横图最宽 420 且完整 contain 展示防裁白）；2、4 张两列方块；
- *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到 */
-export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
+ *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到；支持传入 onOpen 接入外部多图相册灯箱 */
+export const SentImages: React.FC<{ images: DrawnImage[]; onOpen?: (index: number) => void }> = ({ images, onOpen }) => {
   const [at, setAt] = useState<number | null>(null);
   const [naturalWide, setNaturalWide] = useState<boolean>(false);
   const firstKey: string = images.length === 1 ? `${images[0].id}:${images[0].src ?? ''}` : '';
   useEffect(() => {
     setNaturalWide(false);
   }, [firstKey]);
+  const openIdx = (idx: number): void => {
+    if (onOpen) {
+      onOpen(idx);
+      return;
+    }
+    setAt(idx);
+  };
   let body: React.ReactNode;
   if (images.length === 1) {
     const one: DrawnImage = images[0];
@@ -236,7 +252,7 @@ export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
           onMeasure={(w: number, h: number) => {
             if (w / h > ULTRA_WIDE_IMAGE_RATIO) setNaturalWide(true);
           }}
-          onOpen={() => setAt(0)}
+          onOpen={() => openIdx(0)}
         />
       </div>
     );
@@ -245,7 +261,7 @@ export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
     body = (
       <div className={`tis tis-a grid${images.length === 2 || images.length === 4 ? ' two' : ''}`}>
         {shown.map((img: DrawnImage, i: number) => (
-          <Tile key={`${img.id}-${i}`} img={img} cls="sq" onOpen={() => setAt(i)} more={i === shown.length - 1 && images.length > 6 ? images.length - 6 : 0} />
+          <Tile key={`${img.id}-${i}`} img={img} cls="sq" onOpen={() => openIdx(i)} more={i === shown.length - 1 && images.length > 6 ? images.length - 6 : 0} />
         ))}
       </div>
     );
@@ -253,7 +269,7 @@ export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
   return (
     <>
       {body}
-      {at !== null ? <Lightbox images={images} at={at} onAt={setAt} onClose={() => setAt(null)} /> : null}
+      {!onOpen && at !== null ? <Lightbox images={images} at={at} onAt={setAt} onClose={() => setAt(null)} /> : null}
     </>
   );
 };
@@ -327,26 +343,52 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
 };
 
 /** 看大图：全屏遮罩，左右切换（← → 键、两侧按钮、下方缩略条、手机上左右滑），Esc 或点空白处关；
- *  能放大（ZoomStage）：手机双指捏合、双击，电脑双击、滚轮，顶栏的放大钮，键盘 + - 0；放大后拖着看 */
-const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {
-  const img: DrawnImage = images[at];
+ *  能放大/缩小/旋转 90°/1:1 重置/一键下载原图（ZoomStage）：手机双指捏合、双击，电脑双击、滚轮，底部工具栏，键盘 + - 0 R；放大后拖着看 */
+export const Lightbox: React.FC<{
+  images: DrawnImage[];
+  at: number;
+  onAt: (i: number) => void;
+  onClose: () => void;
+}> = ({ images, at, onAt, onClose }) => {
+  const safeAt: number = images.length ? Math.max(0, Math.min(at, images.length - 1)) : 0;
+  const img: DrawnImage | undefined = images[safeAt];
   const n: number = images.length;
   useBackgroundInert(true);
-  const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);
-  const [thumbFallback] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', !img.src && !fetched);
-  const got: Got | null = img.src
-    ? { url: img.src }
-    : (fetched ?? (thumbFallback && typeof thumbFallback === 'object' ? thumbFallback : null));
+  const [fetched, again] = useImage(img && !img.gone && !img.src && img.id ? img.id : undefined, 'full', Boolean(img && !img.src && img.id));
+  const [thumbFallback] = useImage(img && !img.gone && !img.src && img.id ? img.id : undefined, 'thumb', Boolean(img && !img.src && img.id && !fetched));
+  const got: Got | null = !img
+    ? 'gone'
+    : img.src
+      ? { url: img.src }
+      : !img.id
+        ? null
+        : (fetched ?? (thumbFallback && typeof thumbFallback === 'object' ? thumbFallback : null));
   const gone: boolean = got === 'gone';
   const zoom = useRef<ZoomHandle>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const [big, setBig] = useState<boolean>(false);
-  const go = useCallback((d: number) => onAt((at + d + n) % n), [at, n, onAt]);
-  useEffect(() => setBig(false), [at]);
+  const [scale, setScale] = useState<number>(1);
+  const [rotation, setRotation] = useState<number>(0);
+  const go = useCallback((d: number) => {
+    if (n <= 1) return;
+    onAt((safeAt + d + n) % n);
+  }, [safeAt, n, onAt]);
+  const resetView = useCallback((): void => {
+    zoom.current?.reset();
+    setRotation(0);
+  }, []);
+  const rotateCw = useCallback((): void => {
+    setRotation((r: number) => (r + 90) % 360);
+  }, []);
+  useEffect(() => {
+    setBig(false);
+    setScale(1);
+    setRotation(0);
+  }, [safeAt, img?.id]);
   useEffect(() => {
     if (n <= 1) return;
     stripRef.current?.querySelector<HTMLElement>('button.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [at, n]);
+  }, [safeAt, n]);
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
@@ -354,7 +396,8 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
       else if (e.key === 'ArrowRight' && n > 1) go(1);
       else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
       else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
-      else if (e.key === '0' && !e.ctrlKey && !e.metaKey) zoom.current?.reset();
+      else if (e.key === '0' && !e.ctrlKey && !e.metaKey) resetView();
+      else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey) rotateCw();
     };
     window.addEventListener('keydown', key);
     const overflow: string = document.body.style.overflow;
@@ -363,35 +406,45 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
       window.removeEventListener('keydown', key);
       document.body.style.overflow = overflow;
     };
-  }, [go, n, onClose]);
+  }, [go, n, onClose, resetView, rotateCw]);
+  if (!img) return null;
+  const hasBlob = Boolean(got && typeof got === 'object');
+  const blobUrl = got && typeof got === 'object' ? got.url : '';
+  const downloadName = lightboxDownloadName(img);
+  const canReset = big || rotation !== 0;
   return createPortal(
-    <div className={n > 1 ? 'lbx has-strip' : 'lbx'} role="dialog" aria-modal="true" aria-label="看大图" onClick={() => { if (!big) onClose(); }}>
+    <div className={n > 1 ? 'lbx has-strip' : 'lbx'} role="dialog" aria-modal="true" aria-label="看大图" data-testid="image-lightbox" onClick={() => { if (!big) onClose(); }}>
       <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
+        <span className="lbx-n" data-testid="lbx-counter">{n > 1 ? `${safeAt + 1} / ${n}` : ''}</span>
         <span className="lbx-note">{img.note || (img.w && img.h ? `${img.w} × ${img.h}` : '')}</span>
-        {got && typeof got === 'object' ? (
-          <>
-            <button type="button" className="lbx-btn" onClick={() => zoom.current?.toggle()} title={big ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'} aria-label={big ? '回原样' : '放大'}>
-              {big ? <ZoomOut /> : <ZoomIn />}
-            </button>
-            <a className="lbx-btn" href={got.url} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开">
-              <ExternalLink />
-            </a>
-          </>
+        {hasBlob ? (
+          <a className="lbx-btn" href={blobUrl} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开">
+            <ExternalLink />
+          </a>
         ) : null}
         <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭">
           <X />
         </button>
       </div>
-      {got && typeof got === 'object' ? (
-        <ZoomStage ref={zoom} src={got.url} alt={img.note || ''} resetKey={`${img.id}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? go : undefined} onZoomed={setBig} />
+      {hasBlob ? (
+        <ZoomStage
+          ref={zoom}
+          src={blobUrl}
+          alt={img.note || ''}
+          resetKey={`${img.id}-${safeAt}`}
+          rotation={rotation}
+          onBackdrop={onClose}
+          onSwipe={n > 1 ? go : undefined}
+          onZoomed={setBig}
+          onScaleChange={setScale}
+        />
       ) : (
         <div className="lbx-stage">
           {gone ? (
-            <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}><ImageOff />这张图已过期，网页上只留 90 天；飞书里还能看</span>
+            <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}><ImageOff />这张图已过期，网页上只留 90 天；原应用里还能看</span>
           ) : notLoaded(got) ? (
             <span className="lbx-gone" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-              <ImageOff />{got === 'missing' ? '网页上暂时没有这张图，飞书里能看' : '没加载出来，可能是网络慢'}
+              <ImageOff />{got === 'missing' ? '网页上暂时没有这张图，原应用里能看' : '没加载出来，可能是网络慢'}
               <button type="button" className="lbx-again" onClick={again}><RotateCw />再试一次</button>
             </span>
           ) : (
@@ -401,17 +454,78 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
       )}
       {n > 1 ? (
         <>
-          <button type="button" className="lbx-nav l" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(-1); }} aria-label="上一张"><ChevronLeft /></button>
-          <button type="button" className="lbx-nav r" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(1); }} aria-label="下一张"><ChevronRight /></button>
-          <div ref={stripRef} className="lbx-strip" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+          <button type="button" className="lbx-nav l" data-testid="lbx-prev" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(-1); }} aria-label="上一张"><ChevronLeft /></button>
+          <button type="button" className="lbx-nav r" data-testid="lbx-next" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(1); }} aria-label="下一张"><ChevronRight /></button>
+        </>
+      ) : null}
+      <div className="lbx-foot" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+        {hasBlob ? (
+          <div className="lbx-tools" role="toolbar" aria-label="图片操作" data-testid="lbx-tools">
+            <button
+              type="button"
+              className="lbx-btn"
+              data-testid="lbx-zoom-out"
+              disabled={scale <= 1.01}
+              onClick={() => zoom.current?.zoomBy(1 / 1.5)}
+              title="缩小（-）"
+              aria-label="缩小"
+            >
+              <ZoomOut />
+            </button>
+            <button
+              type="button"
+              className="lbx-btn"
+              data-testid="lbx-zoom-in"
+              disabled={scale >= 4.95}
+              onClick={() => zoom.current?.zoomBy(1.5)}
+              title="放大（+）"
+              aria-label="放大"
+            >
+              <ZoomIn />
+            </button>
+            <button
+              type="button"
+              className="lbx-btn lbx-btn-txt"
+              data-testid="lbx-reset"
+              disabled={!canReset}
+              onClick={resetView}
+              title="重置为 1:1（0）"
+              aria-label="重置 1:1"
+            >
+              1:1
+            </button>
+            <button
+              type="button"
+              className="lbx-btn"
+              data-testid="lbx-rotate"
+              onClick={rotateCw}
+              title="顺时针旋转 90°（R）"
+              aria-label="旋转 90 度"
+            >
+              <RotateCw />
+            </button>
+            <a
+              className="lbx-btn"
+              data-testid="lbx-download"
+              href={blobUrl}
+              download={downloadName}
+              title="下载原图"
+              aria-label="下载原图"
+            >
+              <Download />
+            </a>
+          </div>
+        ) : null}
+        {n > 1 ? (
+          <div ref={stripRef} className="lbx-strip">
             {images.map((x: DrawnImage, i: number) => (
-              <button type="button" key={`${x.id}-${i}`} className={i === at ? 'on' : ''} onClick={() => onAt(i)} aria-label={`第 ${i + 1} 张`}>
-                <StripThumb img={x} active={Math.abs(i - at) <= 6} />
+              <button type="button" key={`${x.id || 'wait'}-${i}`} className={i === safeAt ? 'on' : ''} onClick={() => onAt(i)} aria-label={`第 ${i + 1} 张`}>
+                <StripThumb img={x} active={Math.abs(i - safeAt) <= 6} />
               </button>
             ))}
           </div>
-        </>
-      ) : null}
+        ) : null}
+      </div>
     </div>,
     portalRoot(),
   );

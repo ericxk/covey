@@ -7,10 +7,11 @@
  *   普通文件下载、引用点击定位闪动、悬停复制/引用/转管家/开新话题，以及失败重试或刷新核对；
  * - 输入框按能力位接入图片/文件上传（选图、选文件、粘贴截图、拖拽蒙层、静态图发前缩放去 EXIF）、按会话记草稿与自动撑高。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   AtSign,
   BellOff,
@@ -49,19 +50,23 @@ import { shortWhen } from './format';
 import { ImCardView, ImSummaryCardView } from './ImCardView';
 import { prepareImFiles } from './imImagePrep';
 import { withQuote } from './progressData';
-import { SentImages, useShownImageUrl } from './TurnImages';
+import { Lightbox, SentImages, useShownImageUrl, type DrawnImage } from './TurnImages';
 import type { WorkbenchAppItem } from './workbenchApps';
 import {
   applyMentionPick,
   avatarToneIndex,
   chatPreview,
+  collectMessagesImageRefs,
   computePinnedCollapse,
   dateDividerLabel,
+  dedupeLinkCards,
   detectAtTrigger,
+  extractChatDraftPreviews,
   filterMembersLocal,
   folderPreview,
   formatAttachmentSize,
   formatDuration,
+  formatGroupMemberSummary,
   formatImMessageDraft,
   imChatMemory,
   groupDisplayMessages,
@@ -69,7 +74,10 @@ import {
   isAttachmentPlaceholder,
   isTopicRootMessage,
   listWhen,
+  loadImDrafts,
+  mediaKey,
   messageDayKey,
+  saveImDraft,
   shouldMergeMessages,
   splitMessageSegments,
   type ImAttachment,
@@ -79,11 +87,17 @@ import {
   type ImContact,
   type ImDisplayRow,
   type ImFolder,
+  type ImGalleryPhotoRef,
   type ImMediaImage,
   type ImMember,
   type ImMessage,
+  type ImReaction,
   type ImReplyRef,
+  type ImRichBlock,
+  type ImRichSpan,
+  type ImSavedDraft,
   type ImSearchMessageHit,
+  type ImSummaryCard,
   type ImSystemNotice,
   type ImThreadPreviewReply,
   type ImThreadSummary,
@@ -101,13 +115,6 @@ const FILTER_TABS: readonly { key: ImChatFilter; label: string; cap?: string }[]
   { key: 'dm', label: '私聊' },
   { key: 'group', label: '群聊' },
 ];
-
-interface SavedChatDraft {
-  text: string;
-  mentions: PluginImMention[];
-  replyTo: ImReplyRef | null;
-  replyInThread: boolean;
-}
 
 type SearchNavItem =
   | { kind: 'chat'; key: string; chat: ImChatSummary }
@@ -277,14 +284,15 @@ const AttachmentCard: React.FC<{
   );
 };
 
-/** 聊天里的一张图：固定比例骨架不塌成细竖条，滚到眼前换图，拿不到退回可重试附件卡 */
+/** 聊天里的一张图：固定比例骨架不塌成细竖条，滚到眼前换图，点击接入同消息/同会话多图灯箱，拿不到退回可重试附件卡 */
 const ChatImage: React.FC<{
   att: ImAttachment;
   chatId: string;
   msgId: string;
   aspectRatio?: number;
   fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
-}> = ({ att, chatId, msgId, aspectRatio, fetchMedia }) => {
+  onOpenLightbox?: (msgId: string, resourceKey: string, loaded?: ImMediaImage) => void;
+}> = React.memo(function ChatImage({ att, chatId, msgId, aspectRatio, fetchMedia, onOpenLightbox }) {
   const latest = useRef({ att, fetchMedia });
   latest.current = { att, fetchMedia };
   const resourceKey: string = att.resourceKey ?? '';
@@ -323,7 +331,12 @@ const ChatImage: React.FC<{
   }, [near, chatId, msgId, resourceKey, round]);
 
   if (image) {
-    return <SentImages images={[{ id: image.id, w: image.w || undefined, h: image.h || undefined, kind: 'sent' }]} />;
+    const imgNote: string | undefined = att.name && att.name !== '[图片]' && att.name !== '图片' ? att.name : undefined;
+    return (
+      <SentImages images={[{ id: image.id, w: image.w || undefined, h: image.h || undefined, kind: 'sent', ...(imgNote ? { note: imgNote } : {}) }]}
+        onOpen={onOpenLightbox && resourceKey ? () => onOpenLightbox(msgId, resourceKey, image) : undefined}
+      />
+    );
   }
   const box = skeletonSizeOf(att.width, att.height, aspectRatio);
   return (
@@ -352,7 +365,1564 @@ const ChatImage: React.FC<{
       )}
     </div>
   );
-};
+});
+
+/** 渲染富文本内联 span：加粗/斜体/下划线/删除线/行内代码、@提及、可点超链接、标准/自定义表情 */
+function renderRichSpans(spans: readonly ImRichSpan[]): React.ReactNode {
+  return spans.map((sp: ImRichSpan, idx: number) => {
+    if (sp.type === 'at') {
+      return (
+        <span key={idx} className="im-at-chip">
+          {sp.isAll ? '@所有人' : `@${sp.name}`}
+        </span>
+      );
+    }
+    if (sp.type === 'link') {
+      const label: string = sp.docTitle || sp.text || sp.href || '';
+      if (sp.href) {
+        return (
+          <a
+            key={idx}
+            href={sp.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="im-msg-link"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {label}
+          </a>
+        );
+      }
+      return <React.Fragment key={idx}>{label}</React.Fragment>;
+    }
+    if (sp.type === 'emotion') {
+      const tip: string = sp.label || sp.key;
+      return (
+        <span key={idx} className={sp.emoji ? 'im-rich-emo' : 'im-rich-emo is-txt short'} title={tip}>
+          {sp.emoji || `[${tip}]`}
+        </span>
+      );
+    }
+    let node: React.ReactNode = sp.text;
+    const marks = sp.marks;
+    if (marks && marks.length > 0) {
+      if (marks.includes('code')) node = <code className="im-rich-code">{node}</code>;
+      if (marks.includes('strikethrough')) node = <s>{node}</s>;
+      if (marks.includes('underline')) node = <u>{node}</u>;
+      if (marks.includes('italic')) node = <em>{node}</em>;
+      if (marks.includes('bold')) node = <strong>{node}</strong>;
+    }
+    return <React.Fragment key={idx}>{node}</React.Fragment>;
+  });
+}
+
+/** 富文本消息块视图：保留加粗/斜体/代码/代码块/列表/引用/链接及图文原始穿插顺序 */
+const ImRichBlocksView: React.FC<{
+  blocks: readonly ImRichBlock[];
+  chatId: string;
+  msgId: string;
+  canSeeImages: boolean;
+  fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
+  onOpenLightbox?: (msgId: string, resourceKey: string, loaded?: ImMediaImage) => void;
+  clamped?: boolean;
+  isEdited?: boolean;
+}> = React.memo(function ImRichBlocksView({
+  blocks,
+  chatId,
+  msgId,
+  canSeeImages,
+  fetchMedia,
+  onOpenLightbox,
+  clamped,
+  isEdited,
+}) {
+  return (
+    <div className={`im-rich-blocks${clamped ? ' im-topic-text is-clamped' : ''}`} data-testid="im-rich-blocks">
+      {blocks.map((b: ImRichBlock, idx: number) => {
+        const isLastText = Boolean(isEdited && idx === blocks.length - 1 && (b.type === 'paragraph' || b.type === 'heading' || b.type === 'quote' || b.type === 'list_item'));
+        const editedEl = isLastText ? (
+          <span className="im-edited-note short" data-testid="im-edited-note">(已编辑)</span>
+        ) : null;
+        if (b.type === 'paragraph') {
+          return (
+            <p key={idx} className="im-rich-p">
+              {renderRichSpans(b.spans)}
+              {editedEl}
+            </p>
+          );
+        }
+        if (b.type === 'heading') {
+          const lvl = Math.min(4, Math.max(1, b.level || 3));
+          return (
+            <div key={idx} className={`im-rich-h is-h${lvl}`}>
+              {renderRichSpans(b.spans)}
+              {editedEl}
+            </div>
+          );
+        }
+        if (b.type === 'quote') {
+          return (
+            <blockquote key={idx} className="im-rich-quote">
+              {renderRichSpans(b.spans)}
+              {editedEl}
+            </blockquote>
+          );
+        }
+        if (b.type === 'list_item') {
+          return (
+            <div key={idx} className="im-rich-li">
+              <span className="im-rich-li-m" aria-hidden="true">{b.ordered ? `${b.index ?? 1}.` : '•'}</span>
+              <span className="im-rich-li-b">
+                {renderRichSpans(b.spans)}
+                {editedEl}
+              </span>
+            </div>
+          );
+        }
+        if (b.type === 'code_block') {
+          return (
+            <pre key={idx} className="im-rich-pre">
+              {b.language ? <span className="im-rich-lang">{b.language}</span> : null}
+              <code>{b.code}</code>
+            </pre>
+          );
+        }
+        if (b.type === 'divider') {
+          return <hr key={idx} className="im-rich-hr" />;
+        }
+        if (b.type === 'image') {
+          const att: ImAttachment = {
+            kind: 'image',
+            name: '图片',
+            summary: '[图片]',
+            resourceKey: b.resourceKey,
+            ...(b.width ? { width: b.width } : {}),
+            ...(b.height ? { height: b.height } : {}),
+          };
+          return (
+            <div key={idx} className="im-rich-img">
+              {canSeeImages && chatId ? (
+                <ChatImage
+                  att={att}
+                  chatId={chatId}
+                  msgId={msgId}
+                  fetchMedia={fetchMedia}
+                  onOpenLightbox={onOpenLightbox}
+                />
+              ) : (
+                <AttachmentCard att={att} />
+              )}
+            </div>
+          );
+        }
+        return null;
+      })}
+      {isEdited && blocks.length > 0 && !['paragraph', 'heading', 'quote', 'list_item'].includes(blocks[blocks.length - 1].type) ? (
+        <span className="im-edited-note short" data-testid="im-edited-note">(已编辑)</span>
+      ) : null}
+    </div>
+  );
+});
+
+/** 只读表情回应胶囊条（纯展示，严禁点击点赞或写操作以免影响上游已读状态） */
+const ImReactionsBar: React.FC<{ reactions?: readonly ImReaction[] }> = React.memo(function ImReactionsBar({ reactions }) {
+  if (!reactions || !reactions.length) return null;
+  return (
+    <div className="im-reactions" data-testid="im-reactions" aria-label="表情回应">
+      {reactions.map((r: ImReaction) => {
+        const tip: string = r.users?.length
+          ? `${r.label || r.key}：${r.users.join('、')}${r.count > r.users.length ? ` 等 ${r.count} 人` : ''}`
+          : (r.label || r.key);
+        return (
+          <span
+            key={r.key}
+            className={`im-react-chip short${r.isSelf ? ' is-self' : ''}`}
+            title={tip}
+            data-testid="im-react-chip"
+          >
+            {r.emoji ? (
+              <span className="im-react-emo" aria-hidden="true">{r.emoji}</span>
+            ) : (
+              <span className="im-react-lbl">{r.label || r.key}</span>
+            )}
+            <span className="im-react-num">{r.count}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+});
+
+/** 会话列表单行（React.memo 隔离滚动与输入重绘，未激活会话自动显示红字 [草稿]） */
+const ImChatRow: React.FC<{
+  chat: ImChatSummary;
+  isSelected: boolean;
+  activeNav?: boolean;
+  navIdx?: number;
+  highlight?: string;
+  fromSearch?: boolean;
+  draftPreview?: string;
+  cacheScope: string;
+  canLocalMarkRead: boolean;
+  onSelect: (chat: ImChatSummary, fromSearch: boolean) => void;
+  onHoverNav?: (idx: number) => void;
+}> = React.memo(function ImChatRow({
+  chat: c,
+  isSelected,
+  activeNav,
+  navIdx,
+  highlight,
+  fromSearch = false,
+  draftPreview,
+  cacheScope,
+  canLocalMarkRead,
+  onSelect,
+  onHoverNav,
+}) {
+  const timeText: string = listWhen(c.lastTs);
+  const count: number = c.unreadHint === 'count' ? c.unreadCount : 0;
+  const snip: string = chatPreview(c);
+  const showDraft: boolean = Boolean(!isSelected && !highlight && draftPreview);
+  return (
+    <button
+      type="button"
+      className={`im-chat-row${isSelected ? ' on' : ''}${activeNav ? ' is-nav-active' : ''}`}
+      data-testid={`im-chat-row-${c.chatId}`}
+      data-search-idx={navIdx}
+      onMouseEnter={navIdx !== undefined && onHoverNav ? () => onHoverNav(navIdx) : undefined}
+      onClick={() => onSelect(c, fromSearch)}
+    >
+      <ImAvatar scope={cacheScope} avatarKey={c.avatarKey} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
+        <UnreadMark
+          count={count}
+          dot={c.dirty || c.unreadHint === 'dot'}
+          muted={c.muted}
+          localHint={canLocalMarkRead}
+        />
+      </ImAvatar>
+      <div className="im-chat-meta">
+        <div className="im-chat-top">
+          <span className="im-chat-name">
+            {highlight ? <HighlightText text={c.title} query={highlight} /> : c.title}
+          </span>
+          {c.chatType === 'topic' ? (
+            <span className="im-mini-tag is-topic short" data-testid="im-topic-tag">
+              话题
+            </span>
+          ) : null}
+          {c.external ? <span className="im-mini-tag short">外部</span> : null}
+          {c.peerKind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
+          {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
+        </div>
+        <div className="im-chat-sub">
+          <span className="im-chat-snip">
+            {showDraft ? (
+              <>
+                <span className="im-draft-mark short" data-testid="im-draft-mark">[草稿]</span>
+                {draftPreview}
+              </>
+            ) : (
+              <>
+                {c.mention !== 'none' ? <span className="im-at-mark">{c.mention === 'all' ? '[@所有人]' : '[有人@我]'}</span> : null}
+                {highlight && snip ? <HighlightText text={snip} query={highlight} /> : snip}
+              </>
+            )}
+          </span>
+          {c.muted ? <BellOff className="im-mute-ic" aria-label="消息免打扰" /> : null}
+        </div>
+      </div>
+    </button>
+  );
+});
+
+const ImFolderRow: React.FC<{
+  folder: ImFolder;
+  cacheScope: string;
+  onEnter: (f: ImFolder) => void;
+}> = React.memo(function ImFolderRow({ folder: f, cacheScope, onEnter }) {
+  const words = folderPreview(f);
+  const timeText: string = listWhen(f.lastTs);
+  return (
+    <button
+      type="button"
+      className="im-chat-row is-folder"
+      data-testid={`im-folder-row-${f.folderId}`}
+      onClick={() => onEnter(f)}
+    >
+      <ImAvatar scope={cacheScope} avatarKey={f.avatarKey} fallback={<Inbox />} tone={0} extra="is-folder">
+        <UnreadMark count={f.unreadHint === 'count' ? f.unreadCount : 0} dot={f.unreadHint === 'dot'} muted />
+      </ImAvatar>
+      <div className="im-chat-meta">
+        <div className="im-chat-top">
+          <span className="im-chat-name">{f.title}</span>
+          {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
+        </div>
+        <div className="im-chat-sub">
+          <span className="im-chat-snip">
+            {words.mention ? <span className="im-at-mark">{words.mention}</span> : null}
+            {words.rest}
+          </span>
+        </div>
+      </div>
+    </button>
+  );
+});
+
+/** 单条消息气泡行（React.memo 隔离滚动、输入与局部操作态，消除桌面 60 帧掉帧） */
+const ImMessageRow: React.FC<{
+  message: ImMessage;
+  merged: boolean;
+  showDateDiv: boolean;
+  isActsOn: boolean;
+  isFlashing: boolean;
+  isDrawerActive: boolean;
+  singlePane: boolean;
+  cacheScope: string;
+  selectedChatId: string;
+  activeOpenUrl: string | null;
+  openExternalLabel: string;
+  canSeeImages: boolean;
+  canDownloadFiles: boolean;
+  canSend: boolean;
+  canReply: boolean;
+  downloadingKey: string;
+  fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
+  onOpenLightbox: (msgId: string, resourceKey: string, loaded?: ImMediaImage) => void;
+  onDownloadFile: (chatId: string, msgId: string, att: { resourceKey?: string; name?: string }) => void;
+  onToggleActs: (msgId: string) => void;
+  onJumpToMessage: (msgId: string) => void;
+  onCopy: (m: ImMessage) => void;
+  onReply: (m: ImMessage) => void;
+  onToButler: (m: ImMessage) => void;
+  onToNewTopic: (m: ImMessage) => void;
+  onOpenThread: (m: ImMessage) => void;
+  onRetryLocal: (msgId: string) => void;
+  onDismissLocal: (msgId: string) => void;
+  onRefresh: () => void;
+}> = React.memo(function ImMessageRow({
+  message: m,
+  merged,
+  showDateDiv,
+  isActsOn,
+  isFlashing,
+  isDrawerActive,
+  singlePane,
+  cacheScope,
+  selectedChatId,
+  activeOpenUrl,
+  openExternalLabel,
+  canSeeImages,
+  canDownloadFiles,
+  canSend,
+  canReply,
+  downloadingKey,
+  fetchMedia,
+  onOpenLightbox,
+  onDownloadFile,
+  onToggleActs,
+  onJumpToMessage,
+  onCopy,
+  onReply,
+  onToButler,
+  onToNewTopic,
+  onOpenThread,
+  onRetryLocal,
+  onDismissLocal,
+  onRefresh,
+}) {
+  const hasRichCard: boolean = Boolean(!m.deleted && m.card);
+  const hasSummaryCard: boolean = Boolean(!m.deleted && !m.card && m.summaryCard);
+  const hasRichBlocks: boolean = Boolean(!m.deleted && !hasRichCard && !hasSummaryCard && m.richBlocks && m.richBlocks.length > 0);
+  const inlineImageKeys: Set<string> = useMemo(() => {
+    const set = new Set<string>();
+    if (hasRichBlocks && m.richBlocks) {
+      for (const rb of m.richBlocks) {
+        if (rb.type === 'image' && rb.resourceKey) set.add(rb.resourceKey);
+      }
+    }
+    return set;
+  }, [hasRichBlocks, m.richBlocks]);
+  const extraLinkCards: ImSummaryCard[] = useMemo(
+    () => (m.deleted ? [] : dedupeLinkCards(m.linkCards, m.summaryCard)),
+    [m.deleted, m.linkCards, m.summaryCard],
+  );
+  const remainingAttachments: ImAttachment[] = useMemo(
+    () => m.attachments.filter((att: ImAttachment) => !(att.resourceKey && inlineImageKeys.has(att.resourceKey))),
+    [inlineImageKeys, m.attachments],
+  );
+  const imageAtts: ImAttachment[] = useMemo(
+    () => remainingAttachments.filter((att: ImAttachment) => isImageKind(att) && Boolean(att.resourceKey)),
+    [remainingAttachments],
+  );
+  const otherAtts: ImAttachment[] = useMemo(
+    () => remainingAttachments.filter((att: ImAttachment) => !(isImageKind(att) && Boolean(att.resourceKey))),
+    [remainingAttachments],
+  );
+  const segments = useMemo(
+    () => (hasRichBlocks || m.deleted || !m.text ? [] : splitMessageSegments(m.text, m.mentions)),
+    [hasRichBlocks, m.deleted, m.mentions, m.text],
+  );
+  const when: string = formatImClock(m.createdAt);
+  const localImgFiles: SayFile[] = (m.localFiles ?? []).filter((f: SayFile) => f.mime.startsWith('image/'));
+  const showBubble: boolean = !hasRichCard && (
+    m.deleted
+    || Boolean(m.replyTo)
+    || hasRichBlocks
+    || (!hasSummaryCard && (!isAttachmentPlaceholder(m.text, m.attachments) && Boolean(m.text)))
+    || remainingAttachments.length > 0
+    || localImgFiles.length > 0
+  );
+  const editedOutsideBubble: boolean = Boolean(!m.deleted && m.isEdited && !showBubble);
+
+  return (
+    <>
+      {showDateDiv ? (
+        <div className="im-date-div" data-testid="im-date-div">
+          <span>{dateDividerLabel(m.createdAt)}</span>
+        </div>
+      ) : null}
+      <article
+        className={[
+          'im-msg-item',
+          m.sender.isSelf && !hasRichCard ? 'is-self' : '',
+          hasRichCard ? 'has-card' : '',
+          merged ? 'is-merged' : '',
+          isActsOn ? 'acts-on' : '',
+          isFlashing ? 'is-flash' : '',
+        ].filter(Boolean).join(' ')}
+        data-testid="im-msg-item"
+        data-msg-id={m.msgId}
+        data-local-status={m.localStatus || undefined}
+        onClick={singlePane ? () => onToggleActs(m.msgId) : undefined}
+      >
+        {merged ? (
+          <span className="im-msg-av-slot" aria-hidden="true">
+            {when ? <span className="im-msg-hover-time">{when}</span> : null}
+          </span>
+        ) : (
+          <ImAvatar
+            scope={cacheScope}
+            avatarKey={m.sender.avatarKey}
+            fallback={Array.from(m.sender.name)[0] ?? '?'}
+            tone={avatarToneIndex(m.sender.id || m.sender.name)}
+            size="sm"
+          />
+        )}
+
+        <div className="im-msg-body-wrap">
+          {!merged ? (
+            <div className="im-msg-who">
+              <span className="im-msg-sender">{m.sender.name}</span>
+              {m.sender.kind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
+              {when ? <span className="im-time-tag short">{when}</span> : null}
+            </div>
+          ) : null}
+
+          {hasRichCard && m.card ? (
+            <ImCardView
+              card={m.card}
+              openUrl={m.openUrl || activeOpenUrl}
+              openExternalLabel={openExternalLabel}
+              renderImage={
+                canSeeImages && selectedChatId
+                  ? (blk: Extract<ImCardBlock, { type: 'image' }>) =>
+                      blk.resourceKey ? (
+                        <ChatImage
+                          att={{
+                            kind: 'image',
+                            name: blk.alt || '图片',
+                            summary: blk.alt || '[图片]',
+                            resourceKey: blk.resourceKey,
+                          }}
+                          chatId={selectedChatId}
+                          msgId={m.msgId}
+                          aspectRatio={blk.aspectRatio}
+                          fetchMedia={fetchMedia}
+                          onOpenLightbox={onOpenLightbox}
+                        />
+                      ) : null
+                  : undefined
+              }
+              renderFile={(blk: Extract<ImCardBlock, { type: 'file' }>) => {
+                const dlKey = `${m.msgId}:${blk.resourceKey ?? blk.name}`;
+                return (
+                  <AttachmentCard
+                    att={{
+                      kind: 'file',
+                      name: blk.name,
+                      summary: blk.summary || blk.name,
+                      sizeBytes: blk.sizeBytes,
+                      resourceKey: blk.resourceKey,
+                    }}
+                    canDownload={Boolean(canDownloadFiles && blk.resourceKey && selectedChatId)}
+                    downloading={downloadingKey === dlKey}
+                    onDownload={() => {
+                      if (selectedChatId && blk.resourceKey) {
+                        onDownloadFile(selectedChatId, m.msgId, blk);
+                      }
+                    }}
+                  />
+                );
+              }}
+            />
+          ) : null}
+
+          {hasSummaryCard && m.summaryCard ? (
+            <ImSummaryCardView card={m.summaryCard} />
+          ) : null}
+
+          {showBubble ? (
+            <div className={`im-msg-bubble${m.deleted ? ' is-deleted' : ''}`}>
+              {m.replyTo ? (
+                <button
+                  type="button"
+                  className="im-msg-quote"
+                  data-testid="im-msg-quote"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (m.replyTo?.msgId) onJumpToMessage(m.replyTo.msgId);
+                  }}
+                >
+                  {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ''}
+                  {m.replyTo.snippet || '引用了一条消息'}
+                </button>
+              ) : null}
+
+              {m.deleted ? (
+                <p className="im-msg-text">（该消息已撤回或删除）</p>
+              ) : hasRichBlocks && m.richBlocks ? (
+                <ImRichBlocksView
+                  blocks={m.richBlocks}
+                  chatId={selectedChatId}
+                  msgId={m.msgId}
+                  canSeeImages={canSeeImages}
+                  fetchMedia={fetchMedia}
+                  onOpenLightbox={onOpenLightbox}
+                  isEdited={Boolean(m.isEdited)}
+                />
+              ) : isAttachmentPlaceholder(m.text, m.attachments) || !m.text ? (
+                m.isEdited ? <span className="im-edited-note short" data-testid="im-edited-note">(已编辑)</span> : null
+              ) : (
+                <p className="im-msg-text">
+                  {segments.map((seg, idx: number) =>
+                    seg.kind === 'mention' ? (
+                      <span key={idx} className="im-at-chip">
+                        {seg.text}
+                      </span>
+                    ) : seg.kind === 'url' && seg.href ? (
+                      <a
+                        key={idx}
+                        href={seg.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="im-msg-link"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {seg.text}
+                      </a>
+                    ) : (
+                      <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                    ),
+                  )}
+                  {m.isEdited ? <span className="im-edited-note short" data-testid="im-edited-note">(已编辑)</span> : null}
+                </p>
+              )}
+
+              {m.localStatus && localImgFiles.length > 0 ? (
+                <div className="im-att-list">
+                  <div className="im-local-imgs">
+                    {localImgFiles.map((f: SayFile) => {
+                      const loc = localImage(f.id);
+                      return loc ? (
+                        <img key={f.id} src={loc.src} alt={f.name} className="im-local-img" />
+                      ) : (
+                        <AttachmentCard
+                          key={f.id}
+                          att={{ kind: 'image', name: f.name, sizeBytes: f.size, summary: f.name }}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {remainingAttachments.length > 0 && !(m.localStatus && localImgFiles.length === m.attachments.length) ? (
+                <div className="im-att-list">
+                  {imageAtts.length > 0 && !(m.localStatus && localImgFiles.length > 0) ? (
+                    <div className={imageAtts.length > 1 ? 'im-att-imgs is-multi' : 'im-att-imgs'}>
+                      {imageAtts.map((att: ImAttachment, aIdx: number) =>
+                        canSeeImages && selectedChatId ? (
+                          <ChatImage
+                            key={`${att.resourceKey}-${aIdx}`}
+                            att={att}
+                            chatId={selectedChatId}
+                            msgId={m.msgId}
+                            fetchMedia={fetchMedia}
+                            onOpenLightbox={onOpenLightbox}
+                          />
+                        ) : (
+                          <AttachmentCard key={`${att.resourceKey}-${aIdx}`} att={att} />
+                        ),
+                      )}
+                    </div>
+                  ) : null}
+                  {otherAtts.map((att: ImAttachment, aIdx: number) => {
+                    if (m.localStatus && att.kind === 'image' && localImgFiles.length > 0) return null;
+                    const dlKey = `${m.msgId}:${att.resourceKey ?? att.name}`;
+                    const downloadable: boolean = Boolean(
+                      canDownloadFiles && att.kind === 'file' && att.resourceKey && selectedChatId,
+                    );
+                    return (
+                      <AttachmentCard
+                        key={aIdx}
+                        att={att}
+                        canDownload={downloadable}
+                        downloading={downloadingKey === dlKey}
+                        onDownload={
+                          downloadable
+                            ? () => onDownloadFile(selectedChatId, m.msgId, att)
+                            : undefined
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {extraLinkCards.length > 0 ? (
+            <div className="im-link-cards" data-testid="im-link-cards">
+              {extraLinkCards.map((lc: ImSummaryCard, idx: number) => (
+                <ImSummaryCardView key={lc.url || `${lc.title}-${idx}`} card={lc} />
+              ))}
+            </div>
+          ) : null}
+
+          {editedOutsideBubble ? (
+            <span className="im-edited-note is-block short" data-testid="im-edited-note">(已编辑)</span>
+          ) : null}
+
+          {!m.deleted && m.reactions && m.reactions.length > 0 ? (
+            <ImReactionsBar reactions={m.reactions} />
+          ) : null}
+
+          {/* 普通群话题串入口：严格仅当 threadMsgType===1 或 replyCount>0 渲染 */}
+          {!m.deleted && isTopicRootMessage(m) && selectedChatId ? (
+            <button
+              type="button"
+              className={`im-thread-bar${isDrawerActive ? ' is-active' : ''}`}
+              data-testid={`im-thread-pill-${m.msgId}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenThread(m);
+              }}
+            >
+              {m.threadPreviewAvatars && m.threadPreviewAvatars.length > 0 ? (
+                <span className="im-thread-avs" aria-hidden="true">
+                  {m.threadPreviewAvatars.slice(0, 3).map((avKey, avIdx) => (
+                    <ImAvatar
+                      key={`${avKey}-${avIdx}`}
+                      scope={cacheScope}
+                      avatarKey={avKey}
+                      fallback="·"
+                      tone={avatarToneIndex(avKey || String(avIdx))}
+                      size="xs"
+                    />
+                  ))}
+                </span>
+              ) : (
+                <MessageCircle className="im-thread-ic" aria-hidden="true" />
+              )}
+              <span className="im-thread-label">
+                {m.replyCount && m.replyCount > 0 ? `${m.replyCount} 条话题回复` : '查看话题'}
+              </span>
+              {m.latestReplyTs ? (
+                <span className="im-thread-ts short">{formatImClock(m.latestReplyTs)}</span>
+              ) : null}
+              <ChevronRight className="im-thread-chev" aria-hidden="true" />
+            </button>
+          ) : null}
+
+          {m.localStatus ? (
+            <div
+              className={`im-send-state is-${m.localStatus}`}
+              data-testid={`im-send-state-${m.localStatus}`}
+              role={m.localStatus === 'uncertain' || m.localStatus === 'not_sent' ? 'alert' : 'status'}
+            >
+              {m.localStatus === 'sent' ? <Check aria-hidden="true" /> : null}
+              {m.localStatus === 'uncertain' || m.localStatus === 'not_sent' ? (
+                <AlertTriangle aria-hidden="true" />
+              ) : null}
+              <span>{m.statusNote}</span>
+              {m.localStatus === 'not_sent' ? (
+                <>
+                  <button
+                    type="button"
+                    className="im-send-act"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRetryLocal(m.msgId);
+                    }}
+                  >
+                    <RotateCcw aria-hidden="true" />
+                    <span>重试</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="im-send-act"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDismissLocal(m.msgId);
+                    }}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    <span>删除</span>
+                  </button>
+                </>
+              ) : null}
+              {m.localStatus === 'uncertain' ? (
+                <button
+                  type="button"
+                  className="im-send-act"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRefresh();
+                  }}
+                >
+                  <RefreshCw aria-hidden="true" />
+                  <span>刷新核对</span>
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {!m.deleted && !m.localStatus ? (
+            <div className="im-msg-acts">
+              <button
+                type="button"
+                className="im-act-link"
+                data-testid="im-act-copy"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCopy(m);
+                }}
+              >
+                <Copy aria-hidden="true" />
+                <span>复制</span>
+              </button>
+              {canSend && canReply && selectedChatId ? (
+                <button
+                  type="button"
+                  className="im-act-link"
+                  data-testid="im-act-reply"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReply(m);
+                  }}
+                >
+                  <CornerUpLeft aria-hidden="true" />
+                  <span>引用回复</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="im-act-link"
+                data-testid="im-act-to-butler"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToButler(m);
+                }}
+              >
+                <Send aria-hidden="true" />
+                <span>转给管家</span>
+              </button>
+              <button
+                type="button"
+                className="im-act-link"
+                data-testid="im-act-to-new"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToNewTopic(m);
+                }}
+              >
+                <MessageSquarePlus aria-hidden="true" />
+                <span>开新话题</span>
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </article>
+    </>
+  );
+});
+
+interface ImComposerHandle {
+  focus: () => void;
+  openMention: () => void;
+  openTopicComposer: () => void;
+  addFiles: (files: FileList | File[]) => void;
+}
+
+interface ImComposerProps {
+  appKey: string;
+  openExternalLabel: string;
+  cacheScope: string;
+  draftKey: string;
+  selectedChatId: string;
+  activeChatTitle: string;
+  draftDmTitle: string;
+  activeOpenUrl: string | null;
+  desktop: boolean;
+  isGroupChat: boolean;
+  isTopicMode: boolean;
+  canSend: boolean;
+  canSendText: boolean;
+  canSendImage: boolean;
+  canSendFile: boolean;
+  canMentions: boolean;
+  allowMentionAll: boolean;
+  canReplyInThread: boolean;
+  replyTo: ImReplyRef | null;
+  replyInThread: boolean;
+  onSetReplyTo: (ref: ImReplyRef | null) => void;
+  onSetReplyInThread: (v: boolean) => void;
+  members: ImMember[];
+  membersTotal?: number;
+  membersLoading: boolean;
+  membersTruncated: boolean;
+  membersTruncatedNotice: string;
+  ensureMembersLoaded: (chatId: string) => Promise<void>;
+  onSendMessage: (text: string, mentions: readonly PluginImMention[], files?: readonly SayFile[]) => Promise<unknown>;
+  onCreateTopic: (title: string, text: string, mentions: readonly PluginImMention[], files?: readonly SayFile[]) => Promise<unknown>;
+  onDraftPreviewsChange: (previews: Map<string, string>) => void;
+}
+
+/** 独立输入框组件（React.memo 隔离击键状态，草稿防抖落盘 localStorage，选人框复用缓存真头像） */
+const ImComposer = React.memo(
+  forwardRef<ImComposerHandle, ImComposerProps>(function ImComposer(
+    {
+      appKey,
+      openExternalLabel,
+      cacheScope,
+      draftKey,
+      selectedChatId,
+      activeChatTitle,
+      draftDmTitle,
+      activeOpenUrl,
+      desktop,
+      isGroupChat,
+      isTopicMode,
+      canSend,
+      canSendText,
+      canSendImage,
+      canSendFile,
+      canMentions,
+      allowMentionAll,
+      canReplyInThread,
+      replyTo,
+      replyInThread,
+      onSetReplyTo,
+      onSetReplyInThread,
+      members,
+      membersTotal,
+      membersLoading,
+      membersTruncated,
+      membersTruncatedNotice,
+      ensureMembersLoaded,
+      onSendMessage,
+      onCreateTopic,
+      onDraftPreviewsChange,
+    },
+    ref,
+  ) {
+    const [composerText, setComposerText] = useState<string>('');
+    const [topicComposerOpen, setTopicComposerOpen] = useState<boolean>(false);
+    const [topicTitle, setTopicTitle] = useState<string>('');
+    const [selectedMentions, setSelectedMentions] = useState<PluginImMention[]>([]);
+    const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
+    const [mentionForceOpen, setMentionForceOpen] = useState<boolean>(false);
+    const [mentionIdx, setMentionIdx] = useState<number>(0);
+
+    const composerRef = useRef<HTMLTextAreaElement>(null);
+    const topicTitleRef = useRef<HTMLInputElement>(null);
+    const imgInputRef = useRef<HTMLInputElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+    const composingRef = useRef<boolean>(false);
+    const draftsRef = useRef<Map<string, ImSavedDraft>>(new Map());
+    const prevDraftKeyRef = useRef<string>('');
+    const scopeRef = useRef<string>(cacheScope);
+    const persistTimerRef = useRef<number | null>(null);
+
+    const atts = useAttachments(`im:${appKey}:${draftKey}`);
+
+    const composerStateRef = useRef<Omit<ImSavedDraft, 'updatedAt'>>({
+      text: '',
+      mentions: [],
+      replyTo: null,
+      replyInThread: false,
+    });
+    composerStateRef.current = {
+      text: composerText,
+      mentions: selectedMentions,
+      replyTo,
+      replyInThread,
+    };
+
+    // 加载按 (account, appKey) 隔离的持久化草稿
+    useEffect(() => {
+      scopeRef.current = cacheScope;
+      const loaded = loadImDrafts(cacheScope);
+      draftsRef.current = loaded;
+      onDraftPreviewsChange(extractChatDraftPreviews(loaded));
+      if (draftKey !== 'none') {
+        const cur = loaded.get(draftKey);
+        if (cur) {
+          setComposerText(cur.text);
+          setSelectedMentions(cur.mentions);
+          if (cur.replyTo) {
+            onSetReplyTo(cur.replyTo);
+            onSetReplyInThread(cur.replyInThread);
+          }
+        }
+      }
+    }, [cacheScope]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // 切会话前将旧会话草稿落盘到 localStorage，再还原新会话草稿
+    useEffect(() => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      const prevKey = prevDraftKeyRef.current;
+      if (prevKey && prevKey !== 'none' && prevKey !== draftKey) {
+        draftsRef.current = saveImDraft(scopeRef.current, draftsRef.current, prevKey, composerStateRef.current);
+        onDraftPreviewsChange(extractChatDraftPreviews(draftsRef.current));
+      }
+      prevDraftKeyRef.current = draftKey;
+      const restored = draftKey !== 'none' ? draftsRef.current.get(draftKey) : undefined;
+      setComposerText(restored?.text ?? '');
+      setSelectedMentions(restored?.mentions ?? []);
+      if (restored?.replyTo) {
+        onSetReplyTo(restored.replyTo);
+        onSetReplyInThread(restored.replyInThread);
+      }
+      setMentionTrigger(null);
+      setMentionForceOpen(false);
+      setMentionIdx(0);
+      setTopicComposerOpen(false);
+      setTopicTitle('');
+    }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // 350ms 防抖将当前输入草稿写入 localStorage（刷新页面不丢草稿，不触发左侧列表重绘）
+    useEffect(() => {
+      if (!draftKey || draftKey === 'none') return undefined;
+      if (persistTimerRef.current !== null) window.clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        draftsRef.current = saveImDraft(scopeRef.current, draftsRef.current, draftKey, composerStateRef.current);
+      }, 350);
+      return () => {
+        if (persistTimerRef.current !== null) {
+          window.clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+      };
+    }, [composerText, draftKey, replyInThread, replyTo, selectedMentions]);
+
+    // 关闭页面或卸载前立即落盘当前草稿
+    useEffect(() => {
+      const flushNow = (): void => {
+        const key = prevDraftKeyRef.current;
+        if (!key || key === 'none') return;
+        draftsRef.current = saveImDraft(scopeRef.current, draftsRef.current, key, composerStateRef.current);
+      };
+      window.addEventListener('beforeunload', flushNow);
+      return () => {
+        window.removeEventListener('beforeunload', flushNow);
+        flushNow();
+      };
+    }, []);
+
+    // 输入框随行数自动撑高
+    useLayoutEffect(() => {
+      const ta = composerRef.current;
+      if (!ta) return;
+      ta.style.height = 'auto';
+      const maxH: number = desktop ? 160 : 110;
+      const minH: number = desktop ? 44 : 40;
+      ta.style.height = `${Math.max(minH, Math.min(maxH, ta.scrollHeight))}px`;
+    }, [composerText, desktop, draftKey, topicComposerOpen]);
+
+    const mentionOpen: boolean = canMentions && Boolean(mentionTrigger || mentionForceOpen);
+
+    const filteredMembers: ImMember[] = useMemo(() => {
+      if (!mentionOpen) return [];
+      return filterMembersLocal(members, mentionTrigger?.query ?? '', {
+        allowMentionAll,
+        totalCount: membersTotal,
+      });
+    }, [allowMentionAll, members, membersTotal, mentionOpen, mentionTrigger?.query]);
+
+    useEffect(() => {
+      setMentionIdx(0);
+    }, [mentionTrigger?.query, mentionOpen]);
+
+    const closeMentionPopup = useCallback((): void => {
+      setMentionTrigger(null);
+      setMentionForceOpen(false);
+      setMentionIdx(0);
+    }, []);
+
+    const openMentionPopup = useCallback(
+      (force: boolean): void => {
+        if (!canMentions || !selectedChatId) return;
+        void ensureMembersLoaded(selectedChatId);
+        if (force) {
+          const ta: HTMLTextAreaElement | null = composerRef.current;
+          const pos: number = ta?.selectionStart ?? composerText.length;
+          const existing = detectAtTrigger(composerText, pos);
+          if (existing) {
+            setMentionTrigger(existing);
+            setMentionForceOpen(true);
+            ta?.focus();
+            return;
+          }
+          const prevCh: string = pos > 0 ? (composerText[pos - 1] ?? '') : '';
+          const needSpace: boolean = Boolean(prevCh && /[\w.%+-]/u.test(prevCh));
+          const insert: string = needSpace ? ' @' : '@';
+          const nextVal = `${composerText.slice(0, pos)}${insert}${composerText.slice(pos)}`;
+          const nextPos: number = pos + insert.length;
+          setComposerText(nextVal);
+          setMentionTrigger({ start: nextPos - 1, end: nextPos, query: '' });
+          setMentionForceOpen(true);
+          window.requestAnimationFrame(() => {
+            ta?.focus();
+            ta?.setSelectionRange(nextPos, nextPos);
+          });
+        }
+      },
+      [canMentions, composerText, ensureMembersLoaded, selectedChatId],
+    );
+
+    const pickMember = useCallback(
+      (member: ImMember): void => {
+        const ta: HTMLTextAreaElement | null = composerRef.current;
+        const curPos: number = ta?.selectionStart ?? composerText.length;
+        const trigger = mentionTrigger ?? { start: curPos, end: curPos };
+        const { nextText, nextCursor, nextMentions } = applyMentionPick(
+          composerText,
+          trigger,
+          member,
+          selectedMentions,
+        );
+        setComposerText(nextText);
+        setSelectedMentions(nextMentions);
+        closeMentionPopup();
+        window.requestAnimationFrame(() => {
+          ta?.focus();
+          ta?.setSelectionRange(nextCursor, nextCursor);
+        });
+      },
+      [closeMentionPopup, composerText, mentionTrigger, selectedMentions],
+    );
+
+    const enqueueOutboundFiles = useCallback(
+      async (incoming: FileList | File[]): Promise<void> => {
+        if (!canSendImage && !canSendFile) return;
+        const rawList: File[] = Array.from(incoming);
+        if (!rawList.length) return;
+        const prepared: File[] = await prepareImFiles(rawList);
+        const accepted: File[] = [];
+        const blocked: string[] = [];
+        for (const f of prepared) {
+          const isImg: boolean = f.type.startsWith('image/') && f.type !== 'image/svg+xml';
+          if (isImg && !canSendImage && !canSendFile) {
+            blocked.push(`${f.name}（当前插件不支持发图片）`);
+            continue;
+          }
+          if (!isImg && !canSendFile) {
+            blocked.push(`${f.name}（当前插件仅支持发图片）`);
+            continue;
+          }
+          accepted.push(f);
+        }
+        if (blocked.length) toast.error(blocked[0]);
+        if (!accepted.length) return;
+        const warn: string = atts.add(accepted);
+        if (warn) toast.error(warn);
+      },
+      [atts, canSendFile, canSendImage],
+    );
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        focus: () => composerRef.current?.focus(),
+        openMention: () => {
+          if (isTopicMode && !topicComposerOpen) setTopicComposerOpen(true);
+          window.requestAnimationFrame(() => openMentionPopup(true));
+        },
+        openTopicComposer: () => {
+          setTopicComposerOpen(true);
+          window.requestAnimationFrame(() => topicTitleRef.current?.focus());
+        },
+        addFiles: (files: FileList | File[]) => {
+          void enqueueOutboundFiles(files);
+        },
+      }),
+      [enqueueOutboundFiles, isTopicMode, openMentionPopup, topicComposerOpen],
+    );
+
+    const onComposerChange = (e: React.ChangeEvent<HTMLTextAreaElement>): void => {
+      const val: string = e.target.value;
+      const cursor: number = e.target.selectionStart ?? val.length;
+      setComposerText(val);
+      if (!canMentions || !selectedChatId) {
+        closeMentionPopup();
+        return;
+      }
+      const trig = detectAtTrigger(val, cursor);
+      if (trig) {
+        setMentionTrigger(trig);
+        setMentionForceOpen(false);
+        void ensureMembersLoaded(selectedChatId);
+      } else {
+        closeMentionPopup();
+      }
+    };
+
+    const hasReadyFiles: boolean = atts.files.length > 0;
+    const canSubmitNow: boolean =
+      canSend
+      && atts.ready
+      && (
+        (canSendText && Boolean(composerText.trim() || (isTopicMode && topicTitle.trim())))
+        || hasReadyFiles
+      );
+
+    const handleSend = useCallback((): void => {
+      if (!canSubmitNow) return;
+      const text: string = canSendText ? composerText.trim() : '';
+      const title: string = isTopicMode && canSendText ? topicTitle.trim() : '';
+      const files: SayFile[] = [...atts.files];
+      const mentions: PluginImMention[] = [...selectedMentions];
+      if (!text && !title && !files.length) return;
+      closeMentionPopup();
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      setComposerText('');
+      setSelectedMentions([]);
+      atts.clear();
+      if (draftKey !== 'none') {
+        draftsRef.current = saveImDraft(scopeRef.current, draftsRef.current, draftKey, null);
+        onDraftPreviewsChange(extractChatDraftPreviews(draftsRef.current));
+      }
+      if (isTopicMode) {
+        setTopicTitle('');
+        setTopicComposerOpen(false);
+        void onCreateTopic(title, text, mentions, files);
+        return;
+      }
+      void onSendMessage(text, mentions, files);
+      if (desktop) composerRef.current?.focus();
+    }, [atts, canSendText, canSubmitNow, closeMentionPopup, composerText, desktop, draftKey, isTopicMode, onCreateTopic, onDraftPreviewsChange, onSendMessage, selectedMentions, topicTitle]);
+
+    const onComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+      if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return;
+      if (mentionOpen && filteredMembers.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setMentionIdx((i: number) => (i + 1) % filteredMembers.length);
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setMentionIdx((i: number) => (i - 1 + filteredMembers.length) % filteredMembers.length);
+          return;
+        }
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          const picked: ImMember | undefined = filteredMembers[Math.min(mentionIdx, filteredMembers.length - 1)];
+          if (picked) pickMember(picked);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeMentionPopup();
+          return;
+        }
+      } else if (mentionOpen && e.key === 'Escape') {
+        e.preventDefault();
+        closeMentionPopup();
+        return;
+      }
+      if (isTopicMode && e.key === 'Escape' && !composerText.trim() && !topicTitle.trim() && atts.items.length === 0) {
+        e.preventDefault();
+        setTopicComposerOpen(false);
+        return;
+      }
+      if (desktop && e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        void handleSend();
+      }
+    };
+
+    const onComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+      if (!canSendImage && !canSendFile) return;
+      const files: File[] = [];
+      for (const item of Array.from(e.clipboardData?.items ?? [])) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
+        }
+      }
+      if (!files.length) return;
+      e.preventDefault();
+      void enqueueOutboundFiles(files);
+    };
+
+    return (
+      <div
+        className={isTopicMode ? 'im-topic-dock' : 'im-composer-dock'}
+        data-testid={isTopicMode ? 'im-topic-dock' : 'im-composer-dock'}
+      >
+        {!isTopicMode && replyTo ? (
+          <div className="im-reply-preview" data-testid="im-reply-preview">
+            <div className="im-reply-preview-txt">
+              <span>回复 {replyTo.senderName}：{replyTo.snippet || '原消息'}</span>
+              {canReplyInThread ? (
+                <label className="im-thread-toggle">
+                  <input
+                    type="checkbox"
+                    checked={replyInThread}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => onSetReplyInThread(e.target.checked)}
+                  />
+                  <span>在话题串内回复</span>
+                </label>
+              ) : null}
+            </div>
+            <button
+              type="button"
+              className="im-ico-btn"
+              aria-label="取消引用回复"
+              onClick={() => onSetReplyTo(null)}
+            >
+              <X aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {mentionOpen ? (
+          <div
+            className="im-mention-pop"
+            role="listbox"
+            aria-label="选择要提及的群成员"
+            data-testid="im-mention-pop"
+          >
+            <div className="im-mention-hd">
+              <span>选择要 @ 的人</span>
+              {desktop ? <span className="im-mention-kbd">↑↓ Enter</span> : null}
+            </div>
+            {membersLoading && !filteredMembers.length ? (
+              <div className="im-mention-empty">正在读取群成员…</div>
+            ) : filteredMembers.length === 0 ? (
+              <div className="im-mention-empty">未匹配到群成员</div>
+            ) : (
+              <div className="im-mention-list">
+                {filteredMembers.map((mem: ImMember, idx: number) => {
+                  const subText: string = [
+                    mem.alias && mem.alias !== mem.name ? mem.alias : '',
+                    mem.subtitle,
+                  ].filter(Boolean).join(' · ');
+                  return (
+                    <button
+                      key={mem.id}
+                      type="button"
+                      role="option"
+                      aria-selected={idx === mentionIdx}
+                      className={`im-mention-row${idx === mentionIdx ? ' active' : ''}`}
+                      data-testid={`im-mention-opt-${mem.id}`}
+                      onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+                      onMouseEnter={() => setMentionIdx(idx)}
+                      onClick={() => pickMember(mem)}
+                    >
+                      {mem.isAll ? (
+                        <span className="im-mention-av is-all" aria-hidden="true">@</span>
+                      ) : (
+                        <ImAvatar
+                          scope={cacheScope}
+                          avatarKey={mem.avatarKey}
+                          fallback={Array.from(mem.name)[0] ?? '?'}
+                          tone={avatarToneIndex(mem.id || mem.name)}
+                          size="xs"
+                          extra="im-mention-real-av"
+                        />
+                      )}
+                      <div className="im-mention-meta">
+                        <span className="im-mention-name">{mem.name}</span>
+                        {subText ? <span className="im-mention-sub">{subText}</span> : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {membersTruncated ? (
+              <div className="im-mention-foot" data-testid="im-members-truncated">
+                {membersTruncatedNotice || '大群成员列表已截断，可输入关键词收紧范围'}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {!canSend ? (
+          <div className="im-readonly-dock" data-testid="im-readonly-dock">
+            <span>{isTopicMode ? '这里只能看话题' : '这里只能看消息'}</span>
+            {activeOpenUrl ? (
+              <a href={activeOpenUrl} target="_blank" rel="noopener noreferrer" className="im-perm-btn">
+                {openExternalLabel}
+              </a>
+            ) : null}
+          </div>
+        ) : isTopicMode && !topicComposerOpen ? (
+          <button
+            type="button"
+            className="im-new-topic-btn"
+            data-testid="im-new-topic-btn"
+            onClick={() => {
+              setTopicComposerOpen(true);
+              window.requestAnimationFrame(() => composerRef.current?.focus());
+            }}
+          >
+            <Plus aria-hidden="true" />
+            <span>新建话题</span>
+          </button>
+        ) : (
+          <div
+            className={`im-composer-card${isTopicMode ? ' im-topic-composer' : ''}`}
+            data-testid={isTopicMode ? 'im-topic-composer' : undefined}
+          >
+            {isTopicMode ? (
+              <input
+                ref={topicTitleRef}
+                type="text"
+                className="im-topic-title-input"
+                value={topicTitle}
+                maxLength={200}
+                disabled={!canSendText}
+                placeholder="话题标题（选填）"
+                aria-label="话题标题（选填）"
+                data-testid="im-topic-title-input"
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTopicTitle(e.target.value)}
+                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === 'Escape' && !topicTitle.trim() && !composerText.trim() && atts.items.length === 0) {
+                    e.preventDefault();
+                    setTopicComposerOpen(false);
+                  } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    composerRef.current?.focus();
+                  }
+                }}
+              />
+            ) : null}
+
+            {atts.items.length > 0 ? (
+              <div className="im-draft-atts" data-testid="im-draft-atts">
+                {atts.items.map((a: Attachment) => (
+                  <div key={a.key} className={`im-draft-att is-${a.phase}`}>
+                    {a.image && a.thumb ? (
+                      <img src={a.thumb} alt={a.name} className="im-draft-thumb" />
+                    ) : (
+                      <span className="im-draft-ico" aria-hidden="true">
+                        {a.image ? <ImageIcon /> : <FileText />}
+                      </span>
+                    )}
+                    <div className="im-draft-info">
+                      <span className="im-draft-name">{a.name}</span>
+                      <span className="im-draft-meta">
+                        {a.phase === 'uploading'
+                          ? `上传中 ${Math.round(a.progress * 100)}%`
+                          : a.phase === 'failed'
+                            ? a.error || '上传失败'
+                            : formatAttachmentSize(a.size)}
+                      </span>
+                    </div>
+                    {a.phase === 'failed' ? (
+                      <button
+                        type="button"
+                        className="im-draft-act"
+                        aria-label={`重试上传 ${a.name}`}
+                        onClick={() => atts.retry(a.key)}
+                      >
+                        <RotateCcw aria-hidden="true" />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="im-draft-act"
+                      aria-label={`移除附件 ${a.name}`}
+                      onClick={() => atts.remove(a.key)}
+                    >
+                      <X aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+
+            {selectedMentions.length > 0 ? (
+              <div className="im-mention-tags" data-testid="im-mention-tags">
+                {selectedMentions.map((m: PluginImMention) => (
+                  <span key={m.id} className="im-m-pill short">
+                    <span>@{m.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除提及 ${m.name}`}
+                      onClick={() =>
+                        setSelectedMentions((prev: PluginImMention[]) =>
+                          prev.filter((x: PluginImMention) => x.id !== m.id),
+                        )
+                      }
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+
+            <textarea
+              ref={composerRef}
+              className="im-composer-ta"
+              rows={desktop ? 2 : 1}
+              value={composerText}
+              disabled={!canSendText}
+              placeholder={
+                !canSendText
+                  ? '可添加图片或文件发送…'
+                  : isTopicMode
+                    ? `在 ${activeChatTitle} 发布新话题… 输入 @ 选择群成员`
+                    : draftDmTitle
+                      ? `给 ${draftDmTitle} 发第一条私聊消息…`
+                      : isGroupChat
+                        ? `发消息到 ${activeChatTitle}… 输入 @ 选择群成员`
+                        : `发私聊给 ${activeChatTitle}…`
+              }
+              aria-label={isTopicMode ? '输入新话题内容' : '输入消息内容'}
+              data-testid="im-composer-input"
+              onCompositionStart={() => { composingRef.current = true; }}
+              onCompositionEnd={() => { composingRef.current = false; }}
+              onChange={onComposerChange}
+              onKeyDown={onComposerKeyDown}
+              onPaste={onComposerPaste}
+            />
+
+            {canSendImage ? (
+              <input
+                ref={imgInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="im-hidden-input"
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  if (e.target.files?.length) void enqueueOutboundFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            ) : null}
+            {canSendFile ? (
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="im-hidden-input"
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  if (e.target.files?.length) void enqueueOutboundFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            ) : null}
+
+            <div className="im-composer-bar">
+              <div className="im-composer-tools">
+                {canSendImage ? (
+                  <button
+                    type="button"
+                    className={desktop ? 'im-tool-btn' : 'im-m-ico'}
+                    aria-label="发送图片"
+                    title="发送图片（支持粘贴截图）"
+                    data-testid="im-tool-image"
+                    onClick={() => imgInputRef.current?.click()}
+                  >
+                    <ImageIcon aria-hidden="true" />
+                    {desktop ? <span>图片</span> : null}
+                  </button>
+                ) : null}
+                {canSendFile ? (
+                  <button
+                    type="button"
+                    className={desktop ? 'im-tool-btn' : 'im-m-ico'}
+                    aria-label="发送文件"
+                    title="发送文件（单个 ≤ 20 MB）"
+                    data-testid="im-tool-file"
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <Paperclip aria-hidden="true" />
+                    {desktop ? <span>文件</span> : null}
+                  </button>
+                ) : null}
+                {canMentions ? (
+                  <button
+                    type="button"
+                    className={desktop ? 'im-tool-btn' : 'im-m-ico'}
+                    aria-label="提及群成员"
+                    data-testid="im-tool-mention"
+                    onClick={() => openMentionPopup(true)}
+                  >
+                    <AtSign aria-hidden="true" />
+                    {desktop ? <span>提及</span> : null}
+                  </button>
+                ) : null}
+              </div>
+              <div className="im-composer-acts">
+                {isTopicMode ? (
+                  <button
+                    type="button"
+                    className="im-cancel-btn"
+                    onClick={() => {
+                      setTopicComposerOpen(false);
+                      setTopicTitle('');
+                      setComposerText('');
+                      setSelectedMentions([]);
+                      atts.clear();
+                    }}
+                  >
+                    取消
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="im-send-btn"
+                  disabled={!canSubmitNow}
+                  aria-label={isTopicMode ? '发布话题' : '发送消息'}
+                  data-testid="im-send-btn"
+                  data-send-mode={isTopicMode ? 'topic' : 'message'}
+                  onClick={() => handleSend()}
+                >
+                  <Send aria-hidden="true" />
+                  <span>{!atts.ready ? '上传中…' : isTopicMode ? '发布话题' : '发送'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }),
+);
 
 /** 置顶多行网格：默认 2 行，超出时末格让给展开圆钮（带折叠项未读汇总角标），展开后底部给出收起条 */
 const ImPinGrid: React.FC<{
@@ -363,7 +1933,7 @@ const ImPinGrid: React.FC<{
   localMarkRead?: boolean;
   cacheScope: string;
   onSelect: (chat: ImChatSummary) => void;
-}> = ({ pinned, pinnedTotal, selectedChatId, hasDraftDm, localMarkRead, cacheScope, onSelect }) => {
+}> = React.memo(function ImPinGrid({ pinned, pinnedTotal, selectedChatId, hasDraftDm, localMarkRead, cacheScope, onSelect }) {
   const gridRef = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState<number>(5);
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -405,7 +1975,7 @@ const ImPinGrid: React.FC<{
             type="button"
             role="listitem"
             className={`im-pin-item${!hasDraftDm && selectedChatId === c.chatId ? ' on' : ''}`}
-            title={c.title}
+            title={c.alias ? `${c.title}（${c.alias}）` : c.title}
             data-testid={`im-pin-${c.chatId}`}
             onClick={() => onSelect(c)}
           >
@@ -458,7 +2028,7 @@ const ImPinGrid: React.FC<{
       ) : null}
     </div>
   );
-};
+});
 
 export const ImChatApp: React.FC<{
   app: WorkbenchAppItem;
@@ -491,26 +2061,21 @@ export const ImChatApp: React.FC<{
   const singlePane: boolean = !desktop || narrowPane;
   const drawerOverlay: boolean = desktop && !narrowPane && shellWidth > 639 && shellWidth <= 960;
 
-  const [composerText, setComposerText] = useState<string>('');
-  const [topicComposerOpen, setTopicComposerOpen] = useState<boolean>(false);
-  const [topicTitle, setTopicTitle] = useState<string>('');
   const [expandedTopics, setExpandedTopics] = useState<Record<string, boolean>>({});
   const [drawerText, setDrawerText] = useState<string>('');
   const [drawerSyncToChat, setDrawerSyncToChat] = useState<boolean>(false);
-  const [selectedMentions, setSelectedMentions] = useState<PluginImMention[]>([]);
-  const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
-  const [mentionForceOpen, setMentionForceOpen] = useState<boolean>(false);
-  const [mentionIdx, setMentionIdx] = useState<number>(0);
   const [actsMsgId, setActsMsgId] = useState<string>('');
   const [flashMsgId, setFlashMsgId] = useState<string>('');
   const [searchActiveIdx, setSearchActiveIdx] = useState<number>(0);
   const [downloadingKey, setDownloadingKey] = useState<string>('');
   const [dragActive, setDragActive] = useState<boolean>(false);
+  const [draftPreviews, setDraftPreviews] = useState<Map<string, string>>(() => extractChatDraftPreviews(loadImDrafts(im.cacheScope)));
+  const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
+  const [newBelowCount, setNewBelowCount] = useState<number>(0);
+  const [gallery, setGallery] = useState<{ chatId: string; photos: ImGalleryPhotoRef[]; at: number } | null>(null);
+  const [galleryResolved, setGalleryResolved] = useState<Record<string, ImMediaImage>>({});
 
-  const composerRef = useRef<HTMLTextAreaElement>(null);
-  const topicTitleRef = useRef<HTMLInputElement>(null);
-  const imgInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerHandleRef = useRef<ImComposerHandle>(null);
   const drawerFeedRef = useRef<HTMLDivElement>(null);
   const drawerTaRef = useRef<HTMLTextAreaElement>(null);
   const drawerImgInputRef = useRef<HTMLInputElement>(null);
@@ -518,7 +2083,6 @@ export const ImChatApp: React.FC<{
   const feedRef = useRef<HTMLDivElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef<number>(0);
-  const composingRef = useRef<boolean>(false);
   const drawerComposingRef = useRef<boolean>(false);
   const searchComposingRef = useRef<boolean>(false);
   const prevScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
@@ -526,8 +2090,10 @@ export const ImChatApp: React.FC<{
   const drawerScrollAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const drawerPrevCountRef = useRef<number>(0);
   const drawerFocusWantedRef = useRef<boolean>(false);
-  const draftsRef = useRef<Map<string, SavedChatDraft>>(new Map());
-  const prevDraftKeyRef = useRef<string>('');
+  const lastHandledAnchorSeqRef = useRef<number>(0);
+  const flashTimerRef = useRef<number | null>(null);
+  const showScrollBottomRef = useRef<boolean>(false);
+  showScrollBottomRef.current = showScrollBottom;
 
   const hasActivePane: boolean = Boolean(im.selectedChatId || im.draftDm);
   const isGroupChat: boolean = Boolean(im.selectedChat && im.selectedChat.chatType !== 'dm');
@@ -548,7 +2114,6 @@ export const ImChatApp: React.FC<{
     : im.draftDm?.draftTarget?.contact_id
       ? `dm:${im.draftDm.draftTarget.contact_id}`
       : 'none';
-  const atts = useAttachments(`im:${app.key}:${draftKey}`);
   const drawerAtts = useAttachments(`im:${app.key}:drawer:${im.drawerThread?.threadId || 'none'}`);
 
   // 仅在宽屏双栏时自动选中首条；手机端与 <= 639px 窄分屏停在会话列表，点返回不弹回
@@ -557,40 +2122,13 @@ export const ImChatApp: React.FC<{
     im.selectChat(im.chats[0].chatId, im.chats[0]);
   }, [singlePane, im.chats, im.draftDm, im.selectChat, im.selectedChatId]);
 
-  // 按会话记忆草稿：切换前存下当前文字/提及/引用，切回来原样还原
-  const composerStateRef = useRef<SavedChatDraft>({ text: '', mentions: [], replyTo: null, replyInThread: false });
-  composerStateRef.current = {
-    text: composerText,
-    mentions: selectedMentions,
-    replyTo: im.replyTo,
-    replyInThread: im.replyInThread,
-  };
-
   useEffect(() => {
-    const prevKey = prevDraftKeyRef.current;
-    if (prevKey && prevKey !== 'none' && prevKey !== draftKey) {
-      const cur = composerStateRef.current;
-      if (cur.text.trim() || cur.mentions.length || cur.replyTo) {
-        draftsRef.current.set(prevKey, { ...cur });
-      } else {
-        draftsRef.current.delete(prevKey);
-      }
-    }
-    prevDraftKeyRef.current = draftKey;
-    const restored = draftKey !== 'none' ? draftsRef.current.get(draftKey) : undefined;
-    setComposerText(restored?.text ?? '');
-    setSelectedMentions(restored?.mentions ?? []);
-    if (restored?.replyTo) {
-      im.setReplyTo(restored.replyTo);
-      im.setReplyInThread(restored.replyInThread);
-    }
-    setMentionTrigger(null);
-    setMentionForceOpen(false);
-    setMentionIdx(0);
     setActsMsgId('');
-    setTopicComposerOpen(false);
-    setTopicTitle('');
     setExpandedTopics({});
+    setShowScrollBottom(false);
+    setNewBelowCount(0);
+    setGallery(null);
+    setGalleryResolved({});
     im.setReadingAtBottom(true);
     prevMsgCountRef.current = 0;
   }, [draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -608,16 +2146,6 @@ export const ImChatApp: React.FC<{
     }
   }, [desktop, im.drawerReplyCount, im.drawerThread?.threadId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 输入框随行数自动撑高
-  useLayoutEffect(() => {
-    const ta = composerRef.current;
-    if (!ta) return;
-    ta.style.height = 'auto';
-    const maxH: number = desktop ? 160 : 110;
-    const minH: number = desktop ? 44 : 40;
-    ta.style.height = `${Math.max(minH, Math.min(maxH, ta.scrollHeight))}px`;
-  }, [composerText, desktop, draftKey, topicComposerOpen]);
-
   // 抽屉回复框随行数自动撑高
   useLayoutEffect(() => {
     const ta = drawerTaRef.current;
@@ -629,7 +2157,7 @@ export const ImChatApp: React.FC<{
 
   const activeFeedLen: number = im.isTopicMode ? im.topicThreads.length : im.messages.length;
 
-  // 上拉翻页后保持阅读锚点；新消息/新话题到达且原本接近底部时自动贴底
+  // 上拉翻页后保持阅读锚点；新消息/新话题到达且原本接近底部时自动贴底，停在上方时累计新消息浮标数
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = feedRef.current;
     if (!el) return;
@@ -643,11 +2171,54 @@ export const ImChatApp: React.FC<{
     }
     const prevCount: number = prevMsgCountRef.current;
     prevMsgCountRef.current = activeFeedLen;
+    if (im.anchorMode || im.anchorSeq > lastHandledAnchorSeqRef.current) return;
     if (activeFeedLen > prevCount) {
       const nearBottom: boolean = prevCount === 0 || el.scrollHeight - el.clientHeight - el.scrollTop < 140;
-      if (nearBottom) el.scrollTop = el.scrollHeight;
+      if (nearBottom) {
+        el.scrollTop = el.scrollHeight;
+        setNewBelowCount(0);
+        if (showScrollBottomRef.current) setShowScrollBottom(false);
+      } else if (prevCount > 0) {
+        setNewBelowCount((n: number) => n + (activeFeedLen - prevCount));
+      }
     }
-  }, [activeFeedLen, im.isTopicMode, im.messages, im.topicThreads]);
+  }, [activeFeedLen, im.anchorMode, im.anchorSeq, im.isTopicMode, im.messages, im.topicThreads]);
+
+  // 搜索定位上下文加载完成后，自动居中滚动并闪动高亮目标消息
+  useEffect(() => {
+    if (!im.anchorSeq || im.anchorSeq === lastHandledAnchorSeqRef.current) return;
+    if (!im.anchorMsgId || im.messagesLoading || !im.messages.length) return;
+    const targetId = im.anchorMsgId;
+    const feed = feedRef.current;
+    if (!feed) return;
+    const nodes = feed.querySelectorAll<HTMLElement>('[data-msg-id]');
+    let target: HTMLElement | null = null;
+    for (const node of Array.from(nodes)) {
+      if (node.dataset.msgId === targetId) {
+        target = node;
+        break;
+      }
+    }
+    lastHandledAnchorSeqRef.current = im.anchorSeq;
+    if (!target) {
+      toast('未在当前上下文中找到目标消息，可向上翻页或回到最新');
+      return;
+    }
+    target.scrollIntoView({ behavior: 'auto', block: 'center' });
+    setFlashMsgId(targetId);
+    if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => {
+      flashTimerRef.current = null;
+      setFlashMsgId((cur) => (cur === targetId ? '' : cur));
+    }, 1800);
+  }, [im.anchorMsgId, im.anchorSeq, im.messages, im.messagesLoading]);
+
+  useEffect(() => () => {
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+      flashTimerRef.current = null;
+    }
+  }, []);
 
   // 抽屉内分页保持阅读锚点，新回复贴底
   useLayoutEffect(() => {
@@ -669,95 +2240,94 @@ export const ImChatApp: React.FC<{
     }
   }, [im.drawerMessages, im.drawerThread]);
 
-  const mentionOpen: boolean = canMentions && Boolean(mentionTrigger || mentionForceOpen);
+  // 多图灯箱：打开同消息/同会话图片集合并按需补拉当前及相邻图片
+  const imStateRef = useRef(im);
+  imStateRef.current = im;
 
-  const filteredMembers: ImMember[] = useMemo(() => {
-    if (!mentionOpen) return [];
-    return filterMembersLocal(im.members, mentionTrigger?.query ?? '', {
-      allowMentionAll,
-      totalCount: im.membersTotal,
-    });
-  }, [allowMentionAll, im.members, im.membersTotal, mentionOpen, mentionTrigger?.query]);
-
-  useEffect(() => {
-    setMentionIdx(0);
-  }, [mentionTrigger?.query, mentionOpen]);
-
-  const openMentionPopup = useCallback(
-    (force: boolean): void => {
-      if (!canMentions || !im.selectedChatId) return;
-      void im.ensureMembersLoaded(im.selectedChatId);
-      if (force) {
-        const ta: HTMLTextAreaElement | null = composerRef.current;
-        const pos: number = ta?.selectionStart ?? composerText.length;
-        const existing = detectAtTrigger(composerText, pos);
-        if (existing) {
-          setMentionTrigger(existing);
-          setMentionForceOpen(true);
-          ta?.focus();
-          return;
-        }
-        const needSpace: boolean = pos > 0 && !/\s/u.test(composerText[pos - 1] ?? '');
-        const insert: string = needSpace ? ' @' : '@';
-        const nextVal = `${composerText.slice(0, pos)}${insert}${composerText.slice(pos)}`;
-        const nextPos: number = pos + insert.length;
-        setComposerText(nextVal);
-        setMentionTrigger({ start: nextPos - 1, end: nextPos, query: '' });
-        setMentionForceOpen(true);
-        window.requestAnimationFrame(() => {
-          ta?.focus();
-          ta?.setSelectionRange(nextPos, nextPos);
-        });
+  const openLightbox = useCallback(
+    (msgId: string, resourceKey: string, loaded?: ImMediaImage, source: 'main' | 'drawer' = 'main'): void => {
+      const cur = imStateRef.current;
+      const chatId: string = cur.selectedChatId;
+      if (!chatId || !resourceKey) return;
+      const poolMsgs: readonly ImMessage[] =
+        source === 'drawer' && cur.drawerThread
+          ? [cur.drawerThread.rootMessage, ...cur.drawerMessages]
+          : cur.isTopicMode
+            ? cur.topicThreads.map((t: ImThreadSummary) => t.rootMessage)
+            : cur.messages;
+      const photos: ImGalleryPhotoRef[] = collectMessagesImageRefs(poolMsgs);
+      let idx: number = photos.findIndex((p) => p.msgId === msgId && p.resourceKey === resourceKey);
+      if (idx === -1) {
+        photos.unshift({ msgId, resourceKey, name: '图片' });
+        idx = 0;
       }
+      const seeded: Record<string, ImMediaImage> = {};
+      for (const p of photos) {
+        const hit = imChatMemory.image(mediaKey(cur.cacheScope, chatId, p.msgId, p.resourceKey));
+        if (hit) seeded[`${p.msgId}\n${p.resourceKey}`] = hit;
+      }
+      if (loaded) seeded[`${msgId}\n${resourceKey}`] = loaded;
+      setGalleryResolved(seeded);
+      setGallery({ chatId, photos, at: idx });
     },
-    [canMentions, composerText, im],
+    [],
   );
 
-  const closeMentionPopup = useCallback((): void => {
-    setMentionTrigger(null);
-    setMentionForceOpen(false);
-    setMentionIdx(0);
-  }, []);
-
-  const pickMember = useCallback(
-    (member: ImMember): void => {
-      const ta: HTMLTextAreaElement | null = composerRef.current;
-      const curPos: number = ta?.selectionStart ?? composerText.length;
-      const trigger = mentionTrigger ?? { start: curPos, end: curPos };
-      const { nextText, nextCursor, nextMentions } = applyMentionPick(
-        composerText,
-        trigger,
-        member,
-        selectedMentions,
-      );
-      setComposerText(nextText);
-      setSelectedMentions(nextMentions);
-      closeMentionPopup();
-      window.requestAnimationFrame(() => {
-        ta?.focus();
-        ta?.setSelectionRange(nextCursor, nextCursor);
-      });
-    },
-    [closeMentionPopup, composerText, mentionTrigger, selectedMentions],
+  const openDrawerLightbox = useCallback(
+    (msgId: string, resourceKey: string, loaded?: ImMediaImage): void => openLightbox(msgId, resourceKey, loaded, 'drawer'),
+    [openLightbox],
   );
 
-  const onComposerChange = (e: React.ChangeEvent<HTMLTextAreaElement>): void => {
-    const val: string = e.target.value;
-    const cursor: number = e.target.selectionStart ?? val.length;
-    setComposerText(val);
-    if (!canMentions || !im.selectedChatId) {
-      closeMentionPopup();
-      return;
+  // 灯箱翻页时按需拉取当前张与前后相邻各 1 张图片资源
+  useEffect(() => {
+    if (!gallery) return undefined;
+    let live = true;
+    const indices: number[] = [gallery.at, gallery.at - 1, gallery.at + 1].filter(
+      (i) => i >= 0 && i < gallery.photos.length,
+    );
+    for (const i of indices) {
+      const p = gallery.photos[i];
+      const k = `${p.msgId}\n${p.resourceKey}`;
+      if (galleryResolved[k]) continue;
+      const memHit = imChatMemory.image(mediaKey(im.cacheScope, gallery.chatId, p.msgId, p.resourceKey));
+      if (memHit) {
+        setGalleryResolved((prev) => (prev[k] ? prev : { ...prev, [k]: memHit }));
+        continue;
+      }
+      void im
+        .fetchMedia(gallery.chatId, p.msgId, {
+          kind: 'image',
+          name: p.name || '图片',
+          summary: '[图片]',
+          resourceKey: p.resourceKey,
+          ...(p.width ? { width: p.width } : {}),
+          ...(p.height ? { height: p.height } : {}),
+        })
+        .then((res) => {
+          if (!live || !res.image) return;
+          const gotImg = res.image;
+          setGalleryResolved((prev) => (prev[k] ? prev : { ...prev, [k]: gotImg }));
+        });
     }
-    const trig = detectAtTrigger(val, cursor);
-    if (trig) {
-      setMentionTrigger(trig);
-      setMentionForceOpen(false);
-      void im.ensureMembersLoaded(im.selectedChatId);
-    } else {
-      closeMentionPopup();
-    }
-  };
+    return () => {
+      live = false;
+    };
+  }, [gallery, galleryResolved, im]);
+
+  const galleryDrawnImages: DrawnImage[] = useMemo(() => {
+    if (!gallery) return [];
+    return gallery.photos.map((p: ImGalleryPhotoRef): DrawnImage => {
+      const k = `${p.msgId}\n${p.resourceKey}`;
+      const hit = galleryResolved[k] ?? imChatMemory.image(mediaKey(im.cacheScope, gallery.chatId, p.msgId, p.resourceKey));
+      return {
+        id: hit?.id ?? '',
+        w: hit?.w || p.width,
+        h: hit?.h || p.height,
+        note: p.name && p.name !== '图片' && p.name !== '[图片]' ? p.name : undefined,
+        kind: 'sent',
+      };
+    });
+  }, [gallery, galleryResolved, im.cacheScope]);
 
   const enqueueFilesTo = useCallback(
     async (targetAtts: ReturnType<typeof useAttachments>, incoming: FileList | File[]): Promise<void> => {
@@ -787,47 +2357,10 @@ export const ImChatApp: React.FC<{
     [canSendFile, canSendImage],
   );
 
-  const enqueueOutboundFiles = useCallback(
-    async (incoming: FileList | File[]): Promise<void> => enqueueFilesTo(atts, incoming),
-    [atts, enqueueFilesTo],
-  );
-
   const enqueueDrawerFiles = useCallback(
     async (incoming: FileList | File[]): Promise<void> => enqueueFilesTo(drawerAtts, incoming),
     [drawerAtts, enqueueFilesTo],
   );
-
-  const hasReadyFiles: boolean = atts.files.length > 0;
-  const canSubmitNow: boolean =
-    canSend
-    && atts.ready
-    && (
-      (canSendText && Boolean(composerText.trim() || (im.isTopicMode && topicTitle.trim())))
-      || hasReadyFiles
-    );
-
-  const handleSend = useCallback((): void => {
-    if (!canSubmitNow) return;
-    const text: string = canSendText ? composerText.trim() : '';
-    const title: string = im.isTopicMode && canSendText ? topicTitle.trim() : '';
-    const files: SayFile[] = [...atts.files];
-    const mentions: PluginImMention[] = [...selectedMentions];
-    if (!text && !title && !files.length) return;
-    closeMentionPopup();
-    // 立刻清空输入与附件并交由按会话队列发送，允许用户连续输入发送下一条
-    setComposerText('');
-    setSelectedMentions([]);
-    atts.clear();
-    if (draftKey !== 'none') draftsRef.current.delete(draftKey);
-    if (im.isTopicMode) {
-      setTopicTitle('');
-      setTopicComposerOpen(false);
-      void im.createTopic(title, text, mentions, files);
-      return;
-    }
-    void im.sendMessage(text, mentions, files);
-    if (desktop) composerRef.current?.focus();
-  }, [atts, canSendText, canSubmitNow, closeMentionPopup, composerText, desktop, draftKey, im, selectedMentions, topicTitle]);
 
   const canDrawerSubmitNow: boolean =
     canSend
@@ -853,60 +2386,6 @@ export const ImChatApp: React.FC<{
     },
     [im],
   );
-
-  const onComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return;
-    if (mentionOpen && filteredMembers.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setMentionIdx((i: number) => (i + 1) % filteredMembers.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setMentionIdx((i: number) => (i - 1 + filteredMembers.length) % filteredMembers.length);
-        return;
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const picked: ImMember | undefined = filteredMembers[Math.min(mentionIdx, filteredMembers.length - 1)];
-        if (picked) pickMember(picked);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeMentionPopup();
-        return;
-      }
-    } else if (mentionOpen && e.key === 'Escape') {
-      e.preventDefault();
-      closeMentionPopup();
-      return;
-    }
-    if (im.isTopicMode && e.key === 'Escape' && !composerText.trim() && !topicTitle.trim() && atts.items.length === 0) {
-      e.preventDefault();
-      setTopicComposerOpen(false);
-      return;
-    }
-    if (desktop && e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      void handleSend();
-    }
-  };
-
-  const onComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
-    if (!canSendImage && !canSendFile) return;
-    const files: File[] = [];
-    for (const item of Array.from(e.clipboardData?.items ?? [])) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (!files.length) return;
-    e.preventDefault();
-    void enqueueOutboundFiles(files);
-  };
 
   const onPaneDragEnter = (e: React.DragEvent<HTMLElement>): void => {
     if (!canSendImage && !canSendFile) return;
@@ -935,14 +2414,20 @@ export const ImChatApp: React.FC<{
     dragDepthRef.current = 0;
     setDragActive(false);
     if (e.dataTransfer.files?.length) {
-      void enqueueOutboundFiles(e.dataTransfer.files);
+      composerHandleRef.current?.addFiles(e.dataTransfer.files);
     }
   };
 
   const onFeedScroll = (e: React.UIEvent<HTMLDivElement>): void => {
     const el: HTMLDivElement = e.currentTarget;
-    const atBottom: boolean = el.scrollHeight - el.clientHeight - el.scrollTop < 80;
+    const distFromBottom: number = el.scrollHeight - el.clientHeight - el.scrollTop;
+    const atBottom: boolean = distFromBottom < 80;
     im.setReadingAtBottom(atBottom);
+    if (atBottom && newBelowCount > 0) setNewBelowCount(0);
+    const shouldShowBtn: boolean = distFromBottom > 220;
+    if (shouldShowBtn !== showScrollBottomRef.current) {
+      setShowScrollBottom(shouldShowBtn);
+    }
     if (im.isTopicMode) {
       if (el.scrollTop < 64 && im.topicsHasMore && !im.topicsLoadingOlder && !im.topicsLoading) {
         prevScrollAnchorRef.current = { height: el.scrollHeight, top: el.scrollTop };
@@ -1020,21 +2505,27 @@ export const ImChatApp: React.FC<{
   const activeChatTitle: string = im.draftDm?.title || im.selectedChat?.title || app.title;
   const activeChatSubtitle: string = im.draftDm
     ? [im.draftDm.subtitle, '新私聊'].filter(Boolean).join(' · ')
-    : im.selectedChat?.chatType === 'topic'
-      ? ['话题群', im.selectedChat.memberCount ? `${im.selectedChat.memberCount} 人` : ''].filter(Boolean).join(' · ')
-      : im.selectedChat?.memberCount && im.selectedChat.chatType !== 'dm'
-        ? `${im.selectedChat.memberCount} 人`
-        : '';
+    : im.selectedChat && im.selectedChat.chatType !== 'dm'
+      ? formatGroupMemberSummary({
+          isTopic: im.selectedChat.chatType === 'topic',
+          memberCount: im.selectedChat.memberCount ?? im.membersTotal,
+          humanCount: im.selectedChat.humanCount ?? im.membersHumanCount,
+          botCount: im.selectedChat.botCount ?? im.membersBotCount,
+        })
+      : im.selectedChat?.alias || '';
   const activeOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || app.externalUrl;
 
+  const activeMetaRef = useRef({ activeChatTitle, activeOpenUrl });
+  activeMetaRef.current = { activeChatTitle, activeOpenUrl };
+
   // 转给管家 / 开新话题：严格只预填草稿，绝不自动发送
-  const prefillToButler = (msg: ImMessage): void => {
+  const prefillToButler = useCallback((msg: ImMessage): void => {
     const quote: string = formatImMessageDraft({
       appTitle: app.shortTitle || app.title,
-      chatTitle: activeChatTitle,
+      chatTitle: activeMetaRef.current.activeChatTitle,
       senderName: msg.sender.name,
       text: msg.text || msg.card?.header?.title || msg.attachments.map((a: ImAttachment) => a.summary).join('；'),
-      openUrl: msg.openUrl || activeOpenUrl,
+      openUrl: msg.openUrl || activeMetaRef.current.activeOpenUrl,
     });
     const butlerKey: string | null = snap?.butler_key ?? null;
     if (butlerKey) {
@@ -1046,20 +2537,80 @@ export const ImChatApp: React.FC<{
     setDraft(NEW_TOPIC_DRAFT_KEY, withQuote(quote, getDraft(NEW_TOPIC_DRAFT_KEY)));
     void navigate('/new');
     toast.success('已预填至新话题草稿，确认后再开始');
-  };
+  }, [app.shortTitle, app.title, navigate, snap?.butler_key]);
 
-  const prefillToNewTopic = (msg: ImMessage): void => {
+  const prefillToNewTopic = useCallback((msg: ImMessage): void => {
     const quote: string = formatImMessageDraft({
       appTitle: app.shortTitle || app.title,
-      chatTitle: activeChatTitle,
+      chatTitle: activeMetaRef.current.activeChatTitle,
       senderName: msg.sender.name,
       text: msg.text || msg.card?.header?.title || msg.attachments.map((a: ImAttachment) => a.summary).join('；'),
-      openUrl: msg.openUrl || activeOpenUrl,
+      openUrl: msg.openUrl || activeMetaRef.current.activeOpenUrl,
     });
     setDraft(NEW_TOPIC_DRAFT_KEY, withQuote(quote, getDraft(NEW_TOPIC_DRAFT_KEY)));
     void navigate('/new');
     toast.success('已预填至新话题草稿，补充后即可开始任务');
-  };
+  }, [app.shortTitle, app.title, navigate]);
+
+  const handleToggleActs = useCallback((msgId: string): void => {
+    setActsMsgId((cur: string) => (cur === msgId ? '' : msgId));
+  }, []);
+
+  const handleReplyMessage = useCallback((m: ImMessage): void => {
+    imStateRef.current.setReplyTo({
+      msgId: m.msgId,
+      senderName: m.sender.name,
+      snippet: (m.text || m.card?.header?.title || m.attachments[0]?.summary || '').slice(0, 60),
+    });
+    composerHandleRef.current?.focus();
+  }, []);
+
+  const handleOpenMessageThread = useCallback((m: ImMessage): void => {
+    const chatId = imStateRef.current.selectedChatId;
+    if (!chatId) return;
+    openDrawerFor(
+      {
+        chatId,
+        threadId: m.threadId || m.msgId,
+        rootMsgId: m.msgId,
+        topicTitle: '',
+        rootMessage: m,
+        replyCount: m.replyCount ?? 0,
+        isNormalGroupThread: true,
+      },
+      [],
+      false,
+    );
+  }, [openDrawerFor]);
+
+  const handleRetryLocal = useCallback((msgId: string): void => {
+    void imStateRef.current.retryFailedMessage(msgId);
+  }, []);
+
+  const handleDismissLocal = useCallback((msgId: string): void => {
+    imStateRef.current.dismissLocalMessage(msgId);
+  }, []);
+
+  const handleRefreshActive = useCallback((): void => {
+    void imStateRef.current.refreshActiveChat();
+  }, []);
+
+  const handleSelectChatRow = useCallback((c: ImChatSummary, fromSearch: boolean): void => {
+    imStateRef.current.selectChat(c.chatId, c);
+    if (fromSearch) imStateRef.current.clearSearch();
+  }, []);
+
+  const handleSelectPin = useCallback((c: ImChatSummary): void => {
+    imStateRef.current.selectChat(c.chatId, c);
+  }, []);
+
+  const handleEnterFolder = useCallback((f: ImFolder): void => {
+    imStateRef.current.enterFolder(f);
+  }, []);
+
+  const handleHoverSearchNav = useCallback((idx: number): void => {
+    setSearchActiveIdx(idx);
+  }, []);
 
   const isSearching: boolean = im.searchQuery.trim().length > 0;
   const extraSearchChats: ImChatSummary[] = useMemo(() => {
@@ -1112,7 +2663,7 @@ export const ImChatApp: React.FC<{
           dirty: false,
           openUrl: hit.openUrl,
         };
-        im.selectChat(hit.chatId, hint);
+        void im.openMessageContext(hit.chatId, { pos: hit.pos, msgId: hit.msgId, chatHint: hint });
       } else {
         void im.openContactDm(item.contact);
       }
@@ -1129,18 +2680,28 @@ export const ImChatApp: React.FC<{
 
   const renderMessageRichBody = (
     m: ImMessage,
-    opts: { clampLong?: boolean; expanded?: boolean; onToggleExpand?: () => void; omitTitle?: string } = {},
+    opts: { clampLong?: boolean; expanded?: boolean; onToggleExpand?: () => void; omitTitle?: string; inDrawer?: boolean } = {},
   ): React.ReactNode => {
     const hasRichCard: boolean = Boolean(!m.deleted && m.card);
     const hasSummaryCard: boolean = Boolean(!m.deleted && !m.card && m.summaryCard);
+    const hasRichBlocks: boolean = Boolean(!m.deleted && !hasRichCard && !hasSummaryCard && m.richBlocks && m.richBlocks.length > 0);
+    const inlineImgKeys = new Set<string>();
+    if (hasRichBlocks && m.richBlocks) {
+      for (const rb of m.richBlocks) {
+        if (rb.type === 'image' && rb.resourceKey) inlineImgKeys.add(rb.resourceKey);
+      }
+    }
+    const extraLinkCards: ImSummaryCard[] = m.deleted ? [] : dedupeLinkCards(m.linkCards, m.summaryCard);
+    const remainingAtts: ImAttachment[] = m.attachments.filter((att) => !(att.resourceKey && inlineImgKeys.has(att.resourceKey)));
     const rawText: string =
       opts.omitTitle && m.text.trim() === opts.omitTitle.trim() ? '' : m.text;
     const hideText: boolean = !rawText || isAttachmentPlaceholder(rawText, m.attachments);
-    const segments = hideText ? [] : splitMessageSegments(rawText, m.mentions);
+    const segments = hideText || hasRichBlocks ? [] : splitMessageSegments(rawText, m.mentions);
     const localImgFiles: SayFile[] = (m.localFiles ?? []).filter((f: SayFile) => f.mime.startsWith('image/'));
     const isLong: boolean = Boolean(
-      opts.clampLong && !hideText && (rawText.length > 420 || rawText.split('\n').length > 10),
+      opts.clampLong && (!hideText || hasRichBlocks) && (rawText.length > 420 || rawText.split('\n').length > 10),
     );
+    const lbOpen = opts.inDrawer ? openDrawerLightbox : openLightbox;
     return (
       <>
         {hasRichCard && m.card ? (
@@ -1163,6 +2724,7 @@ export const ImChatApp: React.FC<{
                         msgId={m.msgId}
                         aspectRatio={blk.aspectRatio}
                         fetchMedia={im.fetchMedia}
+                        onOpenLightbox={lbOpen}
                       />
                     ) : null
                 : undefined
@@ -1195,6 +2757,31 @@ export const ImChatApp: React.FC<{
 
         {m.deleted ? (
           <p className="im-msg-text">（该消息已撤回或删除）</p>
+        ) : hasRichBlocks && m.richBlocks ? (
+          <>
+            <ImRichBlocksView
+              blocks={m.richBlocks}
+              chatId={im.selectedChatId}
+              msgId={m.msgId}
+              canSeeImages={canSeeImages}
+              fetchMedia={im.fetchMedia}
+              onOpenLightbox={lbOpen}
+              clamped={isLong && !opts.expanded}
+              isEdited={Boolean(m.isEdited)}
+            />
+            {isLong && opts.onToggleExpand ? (
+              <button
+                type="button"
+                className="im-topic-expand"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  opts.onToggleExpand?.();
+                }}
+              >
+                {opts.expanded ? '收起' : '展开全文'}
+              </button>
+            ) : null}
+          </>
         ) : !hasRichCard && !hasSummaryCard && !hideText ? (
           <>
             <p className={`im-msg-text${isLong && !opts.expanded ? ' im-topic-text is-clamped' : ''}`}>
@@ -1218,6 +2805,7 @@ export const ImChatApp: React.FC<{
                   <React.Fragment key={idx}>{seg.text}</React.Fragment>
                 ),
               )}
+              {m.isEdited ? <span className="im-edited-note short" data-testid="im-edited-note">(已编辑)</span> : null}
             </p>
             {isLong && opts.onToggleExpand ? (
               <button
@@ -1232,6 +2820,8 @@ export const ImChatApp: React.FC<{
               </button>
             ) : null}
           </>
+        ) : m.isEdited ? (
+          <span className="im-edited-note is-block short" data-testid="im-edited-note">(已编辑)</span>
         ) : null}
 
         {m.localStatus && localImgFiles.length > 0 ? (
@@ -1252,9 +2842,9 @@ export const ImChatApp: React.FC<{
           </div>
         ) : null}
 
-        {m.attachments.length > 0 && !(m.localStatus && localImgFiles.length === m.attachments.length) ? (
+        {remainingAtts.length > 0 && !(m.localStatus && localImgFiles.length === m.attachments.length) ? (
           <div className="im-att-list">
-            {m.attachments.map((att: ImAttachment, aIdx: number) => {
+            {remainingAtts.map((att: ImAttachment, aIdx: number) => {
               if (m.localStatus && att.kind === 'image' && localImgFiles.length > 0) return null;
               if (canSeeImages && att.resourceKey && isImageKind(att) && im.selectedChatId) {
                 return (
@@ -1264,6 +2854,7 @@ export const ImChatApp: React.FC<{
                     chatId={im.selectedChatId}
                     msgId={m.msgId}
                     fetchMedia={im.fetchMedia}
+                    onOpenLightbox={lbOpen}
                   />
                 );
               }
@@ -1287,6 +2878,18 @@ export const ImChatApp: React.FC<{
             })}
           </div>
         ) : null}
+
+        {extraLinkCards.length > 0 ? (
+          <div className="im-link-cards" data-testid="im-link-cards">
+            {extraLinkCards.map((lc: ImSummaryCard, idx: number) => (
+              <ImSummaryCardView key={lc.url || `${lc.title}-${idx}`} card={lc} />
+            ))}
+          </div>
+        ) : null}
+
+        {!m.deleted && m.reactions && m.reactions.length > 0 ? (
+          <ImReactionsBar reactions={m.reactions} />
+        ) : null}
       </>
     );
   };
@@ -1294,87 +2897,26 @@ export const ImChatApp: React.FC<{
   const renderChatRow = (
     c: ImChatSummary,
     opts: { highlight?: string; activeNav?: boolean; navIdx?: number; fromSearch?: boolean } = {},
-  ): React.ReactNode => {
-    const isOn: boolean = !im.draftDm && im.selectedChatId === c.chatId;
-    const timeText: string = listWhen(c.lastTs);
-    const count: number = c.unreadHint === 'count' ? c.unreadCount : 0;
-    const snip: string = chatPreview(c);
-    return (
-      <button
-        key={opts.fromSearch ? `s:${c.chatId}` : c.chatId}
-        type="button"
-        className={`im-chat-row${isOn ? ' on' : ''}${opts.activeNav ? ' is-nav-active' : ''}`}
-        data-testid={`im-chat-row-${c.chatId}`}
-        data-search-idx={opts.navIdx}
-        onMouseEnter={opts.navIdx !== undefined ? () => setSearchActiveIdx(opts.navIdx as number) : undefined}
-        onClick={() => {
-          im.selectChat(c.chatId, c);
-          if (opts.fromSearch) im.clearSearch();
-        }}
-      >
-        <ImAvatar scope={im.cacheScope} avatarKey={c.avatarKey} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
-          <UnreadMark
-            count={count}
-            dot={c.dirty || c.unreadHint === 'dot'}
-            muted={c.muted}
-            localHint={canLocalMarkRead}
-          />
-        </ImAvatar>
-        <div className="im-chat-meta">
-          <div className="im-chat-top">
-            <span className="im-chat-name">
-              {opts.highlight ? <HighlightText text={c.title} query={opts.highlight} /> : c.title}
-            </span>
-            {c.chatType === 'topic' ? (
-              <span className="im-mini-tag is-topic short" data-testid="im-topic-tag">
-                话题
-              </span>
-            ) : null}
-            {c.external ? <span className="im-mini-tag short">外部</span> : null}
-            {c.peerKind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
-            {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
-          </div>
-          <div className="im-chat-sub">
-            <span className="im-chat-snip">
-              {c.mention !== 'none' ? <span className="im-at-mark">{c.mention === 'all' ? '[@所有人]' : '[有人@我]'}</span> : null}
-              {opts.highlight && snip ? <HighlightText text={snip} query={opts.highlight} /> : snip}
-            </span>
-            {c.muted ? <BellOff className="im-mute-ic" aria-label="消息免打扰" /> : null}
-          </div>
-        </div>
-      </button>
-    );
-  };
+  ): React.ReactNode => (
+    <ImChatRow
+      key={opts.fromSearch ? `s:${c.chatId}` : c.chatId}
+      chat={c}
+      isSelected={!im.draftDm && im.selectedChatId === c.chatId}
+      activeNav={opts.activeNav}
+      navIdx={opts.navIdx}
+      highlight={opts.highlight}
+      fromSearch={opts.fromSearch}
+      draftPreview={draftPreviews.get(c.chatId)}
+      cacheScope={im.cacheScope}
+      canLocalMarkRead={canLocalMarkRead}
+      onSelect={handleSelectChatRow}
+      onHoverNav={opts.navIdx !== undefined ? handleHoverSearchNav : undefined}
+    />
+  );
 
-  const renderFolderRow = (f: ImFolder): React.ReactNode => {
-    const words = folderPreview(f);
-    const timeText: string = listWhen(f.lastTs);
-    return (
-      <button
-        key={`folder:${f.folderId}`}
-        type="button"
-        className="im-chat-row is-folder"
-        data-testid={`im-folder-row-${f.folderId}`}
-        onClick={() => im.enterFolder(f)}
-      >
-        <ImAvatar scope={im.cacheScope} avatarKey={f.avatarKey} fallback={<Inbox />} tone={0} extra="is-folder">
-          <UnreadMark count={f.unreadHint === 'count' ? f.unreadCount : 0} dot={f.unreadHint === 'dot'} muted />
-        </ImAvatar>
-        <div className="im-chat-meta">
-          <div className="im-chat-top">
-            <span className="im-chat-name">{f.title}</span>
-            {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
-          </div>
-          <div className="im-chat-sub">
-            <span className="im-chat-snip">
-              {words.mention ? <span className="im-at-mark">{words.mention}</span> : null}
-              {words.rest}
-            </span>
-          </div>
-        </div>
-      </button>
-    );
-  };
+  const renderFolderRow = (f: ImFolder): React.ReactNode => (
+    <ImFolderRow key={`folder:${f.folderId}`} folder={f} cacheScope={im.cacheScope} onEnter={handleEnterFolder} />
+  );
 
   const showFolders: boolean = !im.openFolder && im.filter === 'all';
   const foldersAt: Map<string, ImFolder[]> = useMemo(() => {
@@ -1714,7 +3256,7 @@ export const ImChatApp: React.FC<{
                     hasDraftDm={Boolean(im.draftDm)}
                     localMarkRead={canLocalMarkRead}
                     cacheScope={im.cacheScope}
-                    onSelect={(c) => im.selectChat(c.chatId, c)}
+                    onSelect={handleSelectPin}
                   />
                 ) : null}
                 {showFolders ? (foldersAt.get('') ?? []).map(renderFolderRow) : null}
@@ -1798,10 +3340,7 @@ export const ImChatApp: React.FC<{
                           type="button"
                           className="im-hdr-btn"
                           data-testid="im-hdr-mention-btn"
-                          onClick={() => {
-                            if (im.isTopicMode && !topicComposerOpen) setTopicComposerOpen(true);
-                            window.requestAnimationFrame(() => openMentionPopup(true));
-                          }}
+                          onClick={() => composerHandleRef.current?.openMention()}
                         >
                           <Users aria-hidden="true" />
                           <span>@ 群成员</span>
@@ -1880,7 +3419,24 @@ export const ImChatApp: React.FC<{
                     </div>
                   ) : null}
 
-                  {/* 消息流 / 话题群卡片流 */}
+                  {im.anchorMode && !im.isTopicMode ? (
+                    <div className="im-anchor-bar" role="status" data-testid="im-anchor-bar">
+                      <span>正在查看历史消息上下文</span>
+                      <button
+                        type="button"
+                        className="im-anchor-btn"
+                        onClick={() => {
+                          setNewBelowCount(0);
+                          void im.jumpToLatest();
+                        }}
+                      >
+                        回到最新
+                      </button>
+                    </div>
+                  ) : null}
+
+                  {/* 消息流 / 话题群卡片流（外包 im-feed-wrap 承托右下角回底/新消息浮标） */}
+                  <div className="im-feed-wrap">
                   <div
                     ref={feedRef}
                     className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}`}
@@ -1964,10 +3520,7 @@ export const ImChatApp: React.FC<{
                                 <button
                                   type="button"
                                   className="im-new-topic-btn"
-                                  onClick={() => {
-                                    setTopicComposerOpen(true);
-                                    window.requestAnimationFrame(() => topicTitleRef.current?.focus());
-                                  }}
+                                  onClick={() => composerHandleRef.current?.openTopicComposer()}
                                 >
                                   <Plus aria-hidden="true" />
                                   <span>新建话题</span>
@@ -2264,708 +3817,115 @@ export const ImChatApp: React.FC<{
                             const m: ImMessage = row.message;
                             const prevMsg: ImMessage | undefined = prevRow?.kind === 'message' ? prevRow.message : undefined;
                             const merged: boolean = !showDateDiv && shouldMergeMessages(prevMsg, m);
-                            const hasRichCard: boolean = Boolean(!m.deleted && m.card);
-                            const hasSummaryCard: boolean = Boolean(!m.deleted && !m.card && m.summaryCard);
-                            const segments = splitMessageSegments(m.text, m.mentions);
-                            const when: string = formatImClock(m.createdAt);
-                            const localImgFiles: SayFile[] = (m.localFiles ?? []).filter((f: SayFile) => f.mime.startsWith('image/'));
-                            const showBubble: boolean = !hasRichCard && (
-                              m.deleted
-                              || Boolean(m.replyTo)
-                              || (!hasSummaryCard && (!isAttachmentPlaceholder(m.text, m.attachments) && Boolean(m.text)))
-                              || m.attachments.length > 0
-                              || localImgFiles.length > 0
-                            );
                             const threadKey: string = m.threadId || m.msgId;
+                            const rowDownloadKey: string = downloadingKey.startsWith(`${m.msgId}:`) ? downloadingKey : '';
 
                             return (
-                              <React.Fragment key={m.msgId}>
-                                {showDateDiv ? (
-                                  <div className="im-date-div" data-testid="im-date-div">
-                                    <span>{dateDividerLabel(m.createdAt)}</span>
-                                  </div>
-                                ) : null}
-                                <article
-                                  className={[
-                                    'im-msg-item',
-                                    m.sender.isSelf && !hasRichCard ? 'is-self' : '',
-                                    hasRichCard ? 'has-card' : '',
-                                    merged ? 'is-merged' : '',
-                                    actsMsgId === m.msgId ? 'acts-on' : '',
-                                    flashMsgId === m.msgId ? 'is-flash' : '',
-                                  ].filter(Boolean).join(' ')}
-                                  data-testid="im-msg-item"
-                                  data-msg-id={m.msgId}
-                                  data-local-status={m.localStatus || undefined}
-                                  onClick={singlePane ? () => setActsMsgId((cur: string) => (cur === m.msgId ? '' : m.msgId)) : undefined}
-                                >
-                                  {merged ? (
-                                    <span className="im-msg-av-slot" aria-hidden="true">
-                                      {when ? <span className="im-msg-hover-time">{when}</span> : null}
-                                    </span>
-                                  ) : (
-                                    <ImAvatar
-                                      scope={im.cacheScope}
-                                      avatarKey={m.sender.avatarKey}
-                                      fallback={Array.from(m.sender.name)[0] ?? '?'}
-                                      tone={avatarToneIndex(m.sender.id || m.sender.name)}
-                                      size="sm"
-                                    />
-                                  )}
-
-                                  <div className="im-msg-body-wrap">
-                                    {!merged ? (
-                                      <div className="im-msg-who">
-                                        <span className="im-msg-sender">{m.sender.name}</span>
-                                        {m.sender.kind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
-                                        {when ? <span className="im-time-tag short">{when}</span> : null}
-                                      </div>
-                                    ) : null}
-
-                                    {hasRichCard && m.card ? (
-                                      <ImCardView
-                                        card={m.card}
-                                        openUrl={m.openUrl || activeOpenUrl}
-                                        openExternalLabel={app.openExternalLabel}
-                                        renderImage={
-                                          canSeeImages && im.selectedChatId
-                                            ? (blk: Extract<ImCardBlock, { type: 'image' }>) =>
-                                                blk.resourceKey ? (
-                                                  <ChatImage
-                                                    att={{
-                                                      kind: 'image',
-                                                      name: blk.alt || '图片',
-                                                      summary: blk.alt || '[图片]',
-                                                      resourceKey: blk.resourceKey,
-                                                    }}
-                                                    chatId={im.selectedChatId}
-                                                    msgId={m.msgId}
-                                                    aspectRatio={blk.aspectRatio}
-                                                    fetchMedia={im.fetchMedia}
-                                                  />
-                                                ) : null
-                                            : undefined
-                                        }
-                                        renderFile={(blk: Extract<ImCardBlock, { type: 'file' }>) => {
-                                          const dlKey = `${m.msgId}:${blk.resourceKey ?? blk.name}`;
-                                          return (
-                                            <AttachmentCard
-                                              att={{
-                                                kind: 'file',
-                                                name: blk.name,
-                                                summary: blk.summary || blk.name,
-                                                sizeBytes: blk.sizeBytes,
-                                                resourceKey: blk.resourceKey,
-                                              }}
-                                              canDownload={Boolean(canDownloadFiles && blk.resourceKey && im.selectedChatId)}
-                                              downloading={downloadingKey === dlKey}
-                                              onDownload={() => {
-                                                if (im.selectedChatId && blk.resourceKey) {
-                                                  void triggerFileDownload(im.selectedChatId, m.msgId, blk);
-                                                }
-                                              }}
-                                            />
-                                          );
-                                        }}
-                                      />
-                                    ) : null}
-
-                                    {hasSummaryCard && m.summaryCard ? (
-                                      <ImSummaryCardView card={m.summaryCard} />
-                                    ) : null}
-
-                                    {showBubble ? (
-                                      <div className={`im-msg-bubble${m.deleted ? ' is-deleted' : ''}`}>
-                                        {m.replyTo ? (
-                                          <button
-                                            type="button"
-                                            className="im-msg-quote"
-                                            data-testid="im-msg-quote"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              if (m.replyTo?.msgId) jumpToMessage(m.replyTo.msgId);
-                                            }}
-                                          >
-                                            {m.replyTo.senderName ? `${m.replyTo.senderName}：` : ''}
-                                            {m.replyTo.snippet || '引用了一条消息'}
-                                          </button>
-                                        ) : null}
-
-                                        {m.deleted ? (
-                                          <p className="im-msg-text">（该消息已撤回或删除）</p>
-                                        ) : isAttachmentPlaceholder(m.text, m.attachments) || !m.text ? null : (
-                                          <p className="im-msg-text">
-                                            {segments.map((seg, idx: number) =>
-                                              seg.kind === 'mention' ? (
-                                                <span key={idx} className="im-at-chip">
-                                                  {seg.text}
-                                                </span>
-                                              ) : seg.kind === 'url' && seg.href ? (
-                                                <a
-                                                  key={idx}
-                                                  href={seg.href}
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
-                                                  className="im-msg-link"
-                                                  onClick={(e) => e.stopPropagation()}
-                                                >
-                                                  {seg.text}
-                                                </a>
-                                              ) : (
-                                                <React.Fragment key={idx}>{seg.text}</React.Fragment>
-                                              ),
-                                            )}
-                                          </p>
-                                        )}
-
-                                        {m.localStatus && localImgFiles.length > 0 ? (
-                                          <div className="im-att-list">
-                                            <div className="im-local-imgs">
-                                              {localImgFiles.map((f: SayFile) => {
-                                                const loc = localImage(f.id);
-                                                return loc ? (
-                                                  <img key={f.id} src={loc.src} alt={f.name} className="im-local-img" />
-                                                ) : (
-                                                  <AttachmentCard
-                                                    key={f.id}
-                                                    att={{ kind: 'image', name: f.name, sizeBytes: f.size, summary: f.name }}
-                                                  />
-                                                );
-                                              })}
-                                            </div>
-                                          </div>
-                                        ) : null}
-
-                                        {m.attachments.length > 0 && !(m.localStatus && localImgFiles.length === m.attachments.length) ? (
-                                          <div className="im-att-list">
-                                            {m.attachments.map((att: ImAttachment, aIdx: number) => {
-                                              if (m.localStatus && att.kind === 'image' && localImgFiles.length > 0) return null;
-                                              if (canSeeImages && att.resourceKey && isImageKind(att) && im.selectedChatId) {
-                                                return (
-                                                  <ChatImage
-                                                    key={`${att.resourceKey}-${aIdx}`}
-                                                    att={att}
-                                                    chatId={im.selectedChatId}
-                                                    msgId={m.msgId}
-                                                    fetchMedia={im.fetchMedia}
-                                                  />
-                                                );
-                                              }
-                                              const dlKey = `${m.msgId}:${att.resourceKey ?? att.name}`;
-                                              const downloadable: boolean = Boolean(
-                                                canDownloadFiles && att.kind === 'file' && att.resourceKey && im.selectedChatId,
-                                              );
-                                              return (
-                                                <AttachmentCard
-                                                  key={aIdx}
-                                                  att={att}
-                                                  canDownload={downloadable}
-                                                  downloading={downloadingKey === dlKey}
-                                                  onDownload={
-                                                    downloadable
-                                                      ? () => void triggerFileDownload(im.selectedChatId, m.msgId, att)
-                                                      : undefined
-                                                  }
-                                                />
-                                              );
-                                            })}
-                                          </div>
-                                        ) : null}
-                                      </div>
-                                    ) : null}
-
-                                    {/* 普通群话题串入口：严格仅当 threadMsgType===1 或 replyCount>0 渲染 */}
-                                    {!m.deleted && isTopicRootMessage(m) && im.selectedChatId ? (
-                                      <button
-                                        type="button"
-                                        className={`im-thread-bar${im.drawerThread?.threadId === threadKey ? ' is-active' : ''}`}
-                                        data-testid={`im-thread-pill-${m.msgId}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          openDrawerFor(
-                                            {
-                                              chatId: im.selectedChatId,
-                                              threadId: threadKey,
-                                              rootMsgId: m.msgId,
-                                              topicTitle: '',
-                                              rootMessage: m,
-                                              replyCount: m.replyCount ?? 0,
-                                              isNormalGroupThread: true,
-                                            },
-                                            [],
-                                            false,
-                                          );
-                                        }}
-                                      >
-                                        {m.threadPreviewAvatars && m.threadPreviewAvatars.length > 0 ? (
-                                          <span className="im-thread-avs" aria-hidden="true">
-                                            {m.threadPreviewAvatars.slice(0, 3).map((avKey, avIdx) => (
-                                              <ImAvatar
-                                                key={`${avKey}-${avIdx}`}
-                                                scope={im.cacheScope}
-                                                avatarKey={avKey}
-                                                fallback="·"
-                                                tone={avatarToneIndex(avKey || String(avIdx))}
-                                                size="xs"
-                                              />
-                                            ))}
-                                          </span>
-                                        ) : (
-                                          <MessageCircle className="im-thread-ic" aria-hidden="true" />
-                                        )}
-                                        <span className="im-thread-label">
-                                          {m.replyCount && m.replyCount > 0 ? `${m.replyCount} 条话题回复` : '查看话题'}
-                                        </span>
-                                        {m.latestReplyTs ? (
-                                          <span className="im-thread-ts short">{formatImClock(m.latestReplyTs)}</span>
-                                        ) : null}
-                                        <ChevronRight className="im-thread-chev" aria-hidden="true" />
-                                      </button>
-                                    ) : null}
-
-                                    {m.localStatus ? (
-                                      <div
-                                        className={`im-send-state is-${m.localStatus}`}
-                                        data-testid={`im-send-state-${m.localStatus}`}
-                                        role={m.localStatus === 'uncertain' || m.localStatus === 'not_sent' ? 'alert' : 'status'}
-                                      >
-                                        {m.localStatus === 'sent' ? <Check aria-hidden="true" /> : null}
-                                        {m.localStatus === 'uncertain' || m.localStatus === 'not_sent' ? (
-                                          <AlertTriangle aria-hidden="true" />
-                                        ) : null}
-                                        <span>{m.statusNote}</span>
-                                        {m.localStatus === 'not_sent' ? (
-                                          <>
-                                            <button
-                                              type="button"
-                                              className="im-send-act"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                void im.retryFailedMessage(m.msgId);
-                                              }}
-                                            >
-                                              <RotateCcw aria-hidden="true" />
-                                              <span>重试</span>
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="im-send-act"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                im.dismissLocalMessage(m.msgId);
-                                              }}
-                                            >
-                                              <Trash2 aria-hidden="true" />
-                                              <span>删除</span>
-                                            </button>
-                                          </>
-                                        ) : null}
-                                        {m.localStatus === 'uncertain' ? (
-                                          <button
-                                            type="button"
-                                            className="im-send-act"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              void im.refreshActiveChat();
-                                            }}
-                                          >
-                                            <RefreshCw aria-hidden="true" />
-                                            <span>刷新核对</span>
-                                          </button>
-                                        ) : null}
-                                      </div>
-                                    ) : null}
-
-                                    {!m.deleted && !m.localStatus ? (
-                                      <div className="im-msg-acts">
-                                        <button
-                                          type="button"
-                                          className="im-act-link"
-                                          data-testid="im-act-copy"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            copyMessageText(m);
-                                          }}
-                                        >
-                                          <Copy aria-hidden="true" />
-                                          <span>复制</span>
-                                        </button>
-                                        {canSend && canReply && im.selectedChatId ? (
-                                          <button
-                                            type="button"
-                                            className="im-act-link"
-                                            data-testid="im-act-reply"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              im.setReplyTo({
-                                                msgId: m.msgId,
-                                                senderName: m.sender.name,
-                                                snippet: (m.text || m.card?.header?.title || m.attachments[0]?.summary || '').slice(0, 60),
-                                              });
-                                              composerRef.current?.focus();
-                                            }}
-                                          >
-                                            <CornerUpLeft aria-hidden="true" />
-                                            <span>引用回复</span>
-                                          </button>
-                                        ) : null}
-                                        <button
-                                          type="button"
-                                          className="im-act-link"
-                                          data-testid="im-act-to-butler"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            prefillToButler(m);
-                                          }}
-                                        >
-                                          <Send aria-hidden="true" />
-                                          <span>转给管家</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="im-act-link"
-                                          data-testid="im-act-to-new"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            prefillToNewTopic(m);
-                                          }}
-                                        >
-                                          <MessageSquarePlus aria-hidden="true" />
-                                          <span>开新话题</span>
-                                        </button>
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                </article>
-                              </React.Fragment>
+                              <ImMessageRow
+                                key={m.msgId}
+                                message={m}
+                                merged={merged}
+                                showDateDiv={showDateDiv}
+                                isActsOn={actsMsgId === m.msgId}
+                                isFlashing={flashMsgId === m.msgId}
+                                isDrawerActive={im.drawerThread?.threadId === threadKey}
+                                singlePane={singlePane}
+                                cacheScope={im.cacheScope}
+                                selectedChatId={im.selectedChatId}
+                                activeOpenUrl={activeOpenUrl}
+                                openExternalLabel={app.openExternalLabel}
+                                canSeeImages={canSeeImages}
+                                canDownloadFiles={canDownloadFiles}
+                                canSend={canSend}
+                                canReply={canReply}
+                                downloadingKey={rowDownloadKey}
+                                fetchMedia={im.fetchMedia}
+                                onOpenLightbox={openLightbox}
+                                onDownloadFile={triggerFileDownload}
+                                onToggleActs={handleToggleActs}
+                                onJumpToMessage={jumpToMessage}
+                                onCopy={copyMessageText}
+                                onReply={handleReplyMessage}
+                                onToButler={prefillToButler}
+                                onToNewTopic={prefillToNewTopic}
+                                onOpenThread={handleOpenMessageThread}
+                                onRetryLocal={handleRetryLocal}
+                                onDismissLocal={handleDismissLocal}
+                                onRefresh={handleRefreshActive}
+                              />
                             );
                           })
                         )}
                       </>
                     )}
                   </div>
-
-                  {/* 底部操作区：话题群默认左对齐 + 新建话题并可就地展开；普通会话常规输入框 */}
-                  <div
-                    className={im.isTopicMode ? 'im-topic-dock' : 'im-composer-dock'}
-                    data-testid={im.isTopicMode ? 'im-topic-dock' : 'im-composer-dock'}
-                  >
-                    {!im.isTopicMode && im.replyTo ? (
-                      <div className="im-reply-preview" data-testid="im-reply-preview">
-                        <div className="im-reply-preview-txt">
-                          <span>回复 {im.replyTo.senderName}：{im.replyTo.snippet || '原消息'}</span>
-                          {canReplyInThread ? (
-                            <label className="im-thread-toggle">
-                              <input
-                                type="checkbox"
-                                checked={im.replyInThread}
-                                onChange={(e: React.ChangeEvent<HTMLInputElement>) => im.setReplyInThread(e.target.checked)}
-                              />
-                              <span>在话题串内回复</span>
-                            </label>
-                          ) : null}
-                        </div>
-                        <button
-                          type="button"
-                          className="im-ico-btn"
-                          aria-label="取消引用回复"
-                          onClick={() => im.setReplyTo(null)}
-                        >
-                          <X aria-hidden="true" />
-                        </button>
-                      </div>
-                    ) : null}
-
-                    {mentionOpen ? (
-                      <div
-                        className="im-mention-pop"
-                        role="listbox"
-                        aria-label="选择要提及的群成员"
-                        data-testid="im-mention-pop"
-                      >
-                        <div className="im-mention-hd">
-                          <span>选择要 @ 的人</span>
-                          {desktop ? <span className="im-mention-kbd">↑↓ Enter</span> : null}
-                        </div>
-                        {im.membersLoading && !filteredMembers.length ? (
-                          <div className="im-mention-empty">正在读取群成员…</div>
-                        ) : filteredMembers.length === 0 ? (
-                          <div className="im-mention-empty">未匹配到群成员</div>
-                        ) : (
-                          <div className="im-mention-list">
-                            {filteredMembers.map((mem: ImMember, idx: number) => (
-                              <button
-                                key={mem.id}
-                                type="button"
-                                role="option"
-                                aria-selected={idx === mentionIdx}
-                                className={`im-mention-row${idx === mentionIdx ? ' active' : ''}`}
-                                data-testid={`im-mention-opt-${mem.id}`}
-                                onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-                                onMouseEnter={() => setMentionIdx(idx)}
-                                onClick={() => pickMember(mem)}
-                              >
-                                <span className={`im-mention-av${mem.isAll ? ' is-all' : ''}`} aria-hidden="true">
-                                  {mem.isAll ? '@' : (Array.from(mem.name)[0] ?? '?')}
-                                </span>
-                                <div className="im-mention-meta">
-                                  <span className="im-mention-name">{mem.name}</span>
-                                  {mem.subtitle ? <span className="im-mention-sub">{mem.subtitle}</span> : null}
-                                </div>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {im.membersTruncated ? (
-                          <div className="im-mention-foot" data-testid="im-members-truncated">
-                            {im.membersTruncatedNotice || '大群成员列表已截断，可输入关键词收紧范围'}
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : null}
-
-                    {!canSend ? (
-                      <div className="im-readonly-dock" data-testid="im-readonly-dock">
-                        <span>{im.isTopicMode ? '这里只能看话题' : '这里只能看消息'}</span>
-                        {activeOpenUrl ? (
-                          <a href={activeOpenUrl} target="_blank" rel="noopener noreferrer" className="im-perm-btn">
-                            {app.openExternalLabel}
-                          </a>
-                        ) : null}
-                      </div>
-                    ) : im.isTopicMode && !topicComposerOpen ? (
-                      <button
-                        type="button"
-                        className="im-new-topic-btn"
-                        data-testid="im-new-topic-btn"
-                        onClick={() => {
-                          setTopicComposerOpen(true);
-                          window.requestAnimationFrame(() => composerRef.current?.focus());
-                        }}
-                      >
-                        <Plus aria-hidden="true" />
-                        <span>新建话题</span>
-                      </button>
-                    ) : (
-                      <div
-                        className={`im-composer-card${im.isTopicMode ? ' im-topic-composer' : ''}`}
-                        data-testid={im.isTopicMode ? 'im-topic-composer' : undefined}
-                      >
-                        {im.isTopicMode ? (
-                          <input
-                            ref={topicTitleRef}
-                            type="text"
-                            className="im-topic-title-input"
-                            value={topicTitle}
-                            maxLength={200}
-                            disabled={!canSendText}
-                            placeholder="话题标题（选填）"
-                            aria-label="话题标题（选填）"
-                            data-testid="im-topic-title-input"
-                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTopicTitle(e.target.value)}
-                            onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                              if (e.key === 'Escape' && !topicTitle.trim() && !composerText.trim() && atts.items.length === 0) {
-                                e.preventDefault();
-                                setTopicComposerOpen(false);
-                              } else if (e.key === 'Enter') {
-                                e.preventDefault();
-                                composerRef.current?.focus();
-                              }
-                            }}
-                          />
-                        ) : null}
-
-                        {atts.items.length > 0 ? (
-                          <div className="im-draft-atts" data-testid="im-draft-atts">
-                            {atts.items.map((a: Attachment) => (
-                              <div key={a.key} className={`im-draft-att is-${a.phase}`}>
-                                {a.image && a.thumb ? (
-                                  <img src={a.thumb} alt={a.name} className="im-draft-thumb" />
-                                ) : (
-                                  <span className="im-draft-ico" aria-hidden="true">
-                                    {a.image ? <ImageIcon /> : <FileText />}
-                                  </span>
-                                )}
-                                <div className="im-draft-info">
-                                  <span className="im-draft-name">{a.name}</span>
-                                  <span className="im-draft-meta">
-                                    {a.phase === 'uploading'
-                                      ? `上传中 ${Math.round(a.progress * 100)}%`
-                                      : a.phase === 'failed'
-                                        ? a.error || '上传失败'
-                                        : formatAttachmentSize(a.size)}
-                                  </span>
-                                </div>
-                                {a.phase === 'failed' ? (
-                                  <button
-                                    type="button"
-                                    className="im-draft-act"
-                                    aria-label={`重试上传 ${a.name}`}
-                                    onClick={() => atts.retry(a.key)}
-                                  >
-                                    <RotateCcw aria-hidden="true" />
-                                  </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  className="im-draft-act"
-                                  aria-label={`移除附件 ${a.name}`}
-                                  onClick={() => atts.remove(a.key)}
-                                >
-                                  <X aria-hidden="true" />
-                                </button>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        {selectedMentions.length > 0 ? (
-                          <div className="im-mention-tags" data-testid="im-mention-tags">
-                            {selectedMentions.map((m: PluginImMention) => (
-                              <span key={m.id} className="im-m-pill short">
-                                <span>@{m.name}</span>
-                                <button
-                                  type="button"
-                                  aria-label={`移除提及 ${m.name}`}
-                                  onClick={() =>
-                                    setSelectedMentions((prev: PluginImMention[]) =>
-                                      prev.filter((x: PluginImMention) => x.id !== m.id),
-                                    )
-                                  }
-                                >
-                                  ×
-                                </button>
-                              </span>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        <textarea
-                          ref={composerRef}
-                          className="im-composer-ta"
-                          rows={desktop ? 2 : 1}
-                          value={composerText}
-                          disabled={!canSendText}
-                          placeholder={
-                            !canSendText
-                              ? '可添加图片或文件发送…'
-                              : im.isTopicMode
-                                ? `在 ${activeChatTitle} 发布新话题… 输入 @ 选择群成员`
-                                : im.draftDm
-                                  ? `给 ${im.draftDm.title} 发第一条私聊消息…`
-                                  : isGroupChat
-                                    ? `发消息到 ${activeChatTitle}… 输入 @ 选择群成员`
-                                    : `发私聊给 ${activeChatTitle}…`
-                          }
-                          aria-label={im.isTopicMode ? '输入新话题内容' : '输入消息内容'}
-                          data-testid="im-composer-input"
-                          onCompositionStart={() => { composingRef.current = true; }}
-                          onCompositionEnd={() => { composingRef.current = false; }}
-                          onChange={onComposerChange}
-                          onKeyDown={onComposerKeyDown}
-                          onPaste={onComposerPaste}
-                        />
-
-                        {canSendImage ? (
-                          <input
-                            ref={imgInputRef}
-                            type="file"
-                            accept="image/*"
-                            multiple
-                            className="im-hidden-input"
-                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                              if (e.target.files?.length) void enqueueOutboundFiles(e.target.files);
-                              e.target.value = '';
-                            }}
-                          />
-                        ) : null}
-                        {canSendFile ? (
-                          <input
-                            ref={fileInputRef}
-                            type="file"
-                            multiple
-                            className="im-hidden-input"
-                            onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                              if (e.target.files?.length) void enqueueOutboundFiles(e.target.files);
-                              e.target.value = '';
-                            }}
-                          />
-                        ) : null}
-
-                        <div className="im-composer-bar">
-                          <div className="im-composer-tools">
-                            {canSendImage ? (
-                              <button
-                                type="button"
-                                className={desktop ? 'im-tool-btn' : 'im-m-ico'}
-                                aria-label="发送图片"
-                                title="发送图片（支持粘贴截图）"
-                                data-testid="im-tool-image"
-                                onClick={() => imgInputRef.current?.click()}
-                              >
-                                <ImageIcon aria-hidden="true" />
-                                {desktop ? <span>图片</span> : null}
-                              </button>
-                            ) : null}
-                            {canSendFile ? (
-                              <button
-                                type="button"
-                                className={desktop ? 'im-tool-btn' : 'im-m-ico'}
-                                aria-label="发送文件"
-                                title="发送文件（单个 ≤ 20 MB）"
-                                data-testid="im-tool-file"
-                                onClick={() => fileInputRef.current?.click()}
-                              >
-                                <Paperclip aria-hidden="true" />
-                                {desktop ? <span>文件</span> : null}
-                              </button>
-                            ) : null}
-                            {canMentions ? (
-                              <button
-                                type="button"
-                                className={desktop ? 'im-tool-btn' : 'im-m-ico'}
-                                aria-label="提及群成员"
-                                data-testid="im-tool-mention"
-                                onClick={() => openMentionPopup(true)}
-                              >
-                                <AtSign aria-hidden="true" />
-                                {desktop ? <span>提及</span> : null}
-                              </button>
-                            ) : null}
-                          </div>
-                          <div className="im-composer-acts">
-                            {im.isTopicMode ? (
-                              <button
-                                type="button"
-                                className="im-cancel-btn"
-                                onClick={() => {
-                                  setTopicComposerOpen(false);
-                                  setTopicTitle('');
-                                  setComposerText('');
-                                  setSelectedMentions([]);
-                                  atts.clear();
-                                }}
-                              >
-                                取消
-                              </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              className="im-send-btn"
-                              disabled={!canSubmitNow}
-                              aria-label={im.isTopicMode ? '发布话题' : '发送消息'}
-                              data-testid="im-send-btn"
-                              data-send-mode={im.isTopicMode ? 'topic' : 'message'}
-                              onClick={() => handleSend()}
-                            >
-                              <Send aria-hidden="true" />
-                              <span>{!atts.ready ? '上传中…' : im.isTopicMode ? '发布话题' : '发送'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                  {(showScrollBottom || im.anchorMode) && !im.draftDm ? (
+                    <button
+                      type="button"
+                      className={`im-scroll-bottom-btn short${im.anchorMode || im.newSinceAnchor > 0 || newBelowCount > 0 ? ' has-new' : ''}`}
+                      data-testid="im-scroll-bottom-btn"
+                      aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
+                      onClick={() => {
+                        setNewBelowCount(0);
+                        if (im.anchorMode) {
+                          void im.jumpToLatest();
+                          return;
+                        }
+                        const el: HTMLDivElement | null = feedRef.current;
+                        if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                        setShowScrollBottom(false);
+                        im.setReadingAtBottom(true);
+                      }}
+                    >
+                      <ArrowDown aria-hidden="true" />
+                      <span>
+                        {im.newSinceAnchor > 0
+                          ? `${im.newSinceAnchor} 条新消息`
+                          : newBelowCount > 0
+                            ? `${newBelowCount} 条新消息`
+                            : im.anchorMode
+                              ? '回到最新消息'
+                              : '回到底部'}
+                      </span>
+                    </button>
+                  ) : null}
                   </div>
+
+                  {/* 底部操作区：独立 React.memo 输入框组件，击键不引起消息流与会话列表重绘 */}
+                  <ImComposer
+                    ref={composerHandleRef}
+                    appKey={app.key}
+                    openExternalLabel={app.openExternalLabel}
+                    cacheScope={im.cacheScope}
+                    draftKey={draftKey}
+                    selectedChatId={im.selectedChatId}
+                    activeChatTitle={activeChatTitle}
+                    draftDmTitle={im.draftDm?.title ?? ''}
+                    activeOpenUrl={activeOpenUrl}
+                    desktop={desktop}
+                    isGroupChat={isGroupChat}
+                    isTopicMode={im.isTopicMode}
+                    canSend={canSend}
+                    canSendText={canSendText}
+                    canSendImage={canSendImage}
+                    canSendFile={canSendFile}
+                    canMentions={canMentions}
+                    allowMentionAll={allowMentionAll}
+                    canReplyInThread={canReplyInThread}
+                    replyTo={im.replyTo}
+                    replyInThread={im.replyInThread}
+                    onSetReplyTo={im.setReplyTo}
+                    onSetReplyInThread={im.setReplyInThread}
+                    members={im.members}
+                    membersTotal={im.membersTotal}
+                    membersLoading={im.membersLoading}
+                    membersTruncated={im.membersTruncated}
+                    membersTruncatedNotice={im.membersTruncatedNotice}
+                    ensureMembersLoaded={im.ensureMembersLoaded}
+                    onSendMessage={im.sendMessage}
+                    onCreateTopic={im.createTopic}
+                    onDraftPreviewsChange={setDraftPreviews}
+                  />
                 </>
               )}
             </section>
@@ -3054,6 +4014,7 @@ export const ImChatApp: React.FC<{
                   <div className="im-topic-body">
                     {renderMessageRichBody(im.drawerThread.rootMessage, {
                       omitTitle: im.drawerThread.topicTitle,
+                      inDrawer: true,
                     })}
                   </div>
                 </div>
@@ -3125,7 +4086,7 @@ export const ImChatApp: React.FC<{
                           {rm.sender.kind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
                           {rWhen ? <span className="im-time-tag short">{rWhen}</span> : null}
                         </div>
-                        {renderMessageRichBody(rm)}
+                        {renderMessageRichBody(rm, { inDrawer: true })}
                         {rm.localStatus ? (
                           <div
                             className={`im-send-state is-${rm.localStatus}`}
@@ -3330,6 +4291,15 @@ export const ImChatApp: React.FC<{
             </aside>
           ) : null}
         </div>
+      ) : null}
+
+      {gallery && galleryDrawnImages.length > 0 ? (
+        <Lightbox
+          images={galleryDrawnImages}
+          at={gallery.at}
+          onAt={(i: number) => setGallery((g) => (g ? { ...g, at: i } : null))}
+          onClose={() => setGallery(null)}
+        />
       ) : null}
     </div>
   );

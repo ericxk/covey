@@ -14,11 +14,13 @@
 @layer phone {
   /* ---------- 同步提示（OfflineBar.tsx）：手机上只有这一处，放在页头（46px）下面，不压页头的标题；短的那句不折，断网那句折成两行。
      左右各留 16px、按字的宽度居中：旧写法 left:50% 加平移，盒子最宽只到半屏，长的那句会被挤成窄窄几行 ---------- */
-  .cv.m .cv-offline{top:calc(46px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
+  .cv.m .cv-offline{top:calc(var(--sa-t) + 46px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
   .cv.m .cv-offline > span{min-width:0}
   .cv.m .cv-offline.cv-syncing > span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  /* 应用聊天页顶栏下方紧贴搜索框，同步胶囊右对齐停在顶栏空档，避免盖住搜索输入 */
+  /* 应用聊天页列表态顶栏下方紧贴搜索框，同步胶囊停在顶栏右空档；进会话详情后下移至头栏下方居中并由消息流顶部让位，不压头栏按钮也不压首条消息 */
   .cv.m .cv-offline.cv-syncing.in-app{top:calc(var(--sa-t) + 14px);left:auto;right:56px;margin:0;max-width:calc(100% - 172px)}
+  .cv.m .main:has(.im-shell.has-chat) .cv-offline.cv-syncing.in-app{top:calc(var(--sa-t) + 56px);left:var(--sp-4);right:var(--sp-4);margin:0 auto;max-width:calc(100% - 32px)}
+  .cv.m .main:has(.cv-offline.cv-syncing.in-app) .im-shell.has-chat :is(.im-msg-feed,.im-drawer-feed){padding-top:calc(var(--sp-3) + 34px)}
 
   /* ---------- 看板：要你处理的卡（Board.tsx ActCard 手机分支） ---------- */
   .cv.m .nb-mact{gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}

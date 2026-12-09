@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import { RETRY_MS, createImagePool, gotOf, keep, notLoaded, retryAfterMs } from '../client/src/cv/imageGot.ts';
-import { FIT, MAX_SCALE, SWIPE_PX, TAP_SCALE, clampView, isDoubleTap, pinch, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from '../client/src/cv/zoom.ts';
+import { FIT, MAX_SCALE, SWIPE_PX, TAP_SCALE, clampView, fitScaleForRotation, isDoubleTap, normalizeRotation, pinch, rotatedBox, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from '../client/src/cv/zoom.ts';
 
 const CV_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
@@ -444,4 +444,43 @@ test('AvatarLightbox、79 高清头像池与默认不拦截导航契约：全量
 
   const shell = fs.readFileSync(path.join(CV_DIR, 'Shell.tsx'), 'utf8');
   assert.match(shell, /<AvatarLightbox \/>/u, 'Shell 必须挂载 AvatarLightbox');
+});
+
+test('灯箱旋转 90°、边界缩放、底部工具栏（缩小/放大/1:1/旋转/下载原图）与多图回调接入', () => {
+  assert.equal(normalizeRotation(0), 0);
+  assert.equal(normalizeRotation(90), 90);
+  assert.equal(normalizeRotation(-90), 270);
+  assert.equal(normalizeRotation(450), 90);
+
+  // 旋转 90°/270° 交换包围盒宽高并计算适配缩放比防裁切
+  assert.deepEqual(rotatedBox({ w: 400, h: 200 }, 90), { w: 200, h: 400 });
+  assert.deepEqual(rotatedBox({ w: 400, h: 200 }, 180), { w: 400, h: 200 });
+  const rotFit = fitScaleForRotation({ w: 300, h: 220 }, { w: 300, h: 150 }, 90);
+  assert.ok(near(rotFit, 220 / 300), '横图转 90° 高度超过舞台时应按比例缩小至完整可见');
+  assert.equal(fitScaleForRotation({ w: 500, h: 500 }, { w: 200, h: 150 }, 90), 1);
+
+  // transformOf 默认 0° 输出不变，非 0° 追加 rotate
+  assert.equal(transformOf({ s: 2, x: 10, y: -5 }), 'translate3d(10.0px, -5.0px, 0) scale(2.0000)');
+  assert.equal(transformOf({ s: 1.5, x: 0, y: 0 }, 90), 'translate3d(0.0px, 0.0px, 0) scale(1.5000) rotate(90deg)');
+
+  // 旋转 90° 后拖动边界按旋转后的尺寸约束
+  const clampedRot = clampView({ s: 2, x: 9999, y: -9999 }, { w: 300, h: 300 }, { w: 200, h: 100 }, MAX_SCALE, 90);
+  assert.equal(clampedRot.x, 0, '转 90° 后宽 100*2=200 < 300 应水平居中');
+  assert.equal(clampedRot.y, -(200 * 2 - 300) / 2, '转 90° 后高 200*2=400 > 300 应夹在垂直边缘');
+
+  // TurnImages 导出 Lightbox、支持 SentImages.onOpen、底部工具栏含缩放/1:1/旋转/下载原图
+  const tiSrc = fs.readFileSync(path.join(CV_DIR, 'TurnImages.tsx'), 'utf8');
+  for (const marker of [
+    'export const Lightbox',
+    'export function lightboxDownloadName',
+    'onOpen?: (index: number) => void',
+    'data-testid="lbx-tools"',
+    'data-testid="lbx-zoom-out"',
+    'data-testid="lbx-zoom-in"',
+    'data-testid="lbx-reset"',
+    'data-testid="lbx-rotate"',
+    'data-testid="lbx-download"',
+  ]) {
+    assert.ok(tiSrc.includes(marker), `TurnImages.tsx 缺少：${marker}`);
+  }
 });

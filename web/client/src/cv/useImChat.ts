@@ -100,6 +100,8 @@ export interface ImOpenThreadTarget {
 interface CachedMembers {
   members: ImMember[];
   total?: number;
+  humanCount?: number;
+  botCount?: number;
   truncated: boolean;
   truncatedNotice: string;
   fetchedAt: number;
@@ -148,15 +150,24 @@ export interface UseImChatState {
   loadingOlder: boolean;
   messagesHasMore: boolean;
   messagesError: string;
+  /** 处于历史锚点上下文视图（搜索定位到较早消息且下方仍有更新消息） */
+  anchorMode: boolean;
+  anchorMsgId: string;
+  anchorSeq: number;
+  newSinceAnchor: number;
+  openMessageContext: (chatId: string, opts: { pos?: number; msgId: string; chatHint?: ImChatSummary }) => Promise<void>;
+  jumpToLatest: () => Promise<void>;
   loadOlderMessages: () => Promise<void>;
   refreshActiveChat: () => Promise<void>;
   refreshChatList: () => Promise<void>;
   members: ImMember[];
   membersTotal?: number;
+  membersHumanCount?: number;
+  membersBotCount?: number;
   membersLoading: boolean;
   membersTruncated: boolean;
   membersTruncatedNotice: string;
-  ensureMembersLoaded: (chatId: string) => Promise<void>;
+  ensureMembersLoaded: (chatId: string, opts?: { silent?: boolean }) => Promise<void>;
   replyTo: ImReplyRef | null;
   setReplyTo: (ref: ImReplyRef | null) => void;
   replyInThread: boolean;
@@ -290,9 +301,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [messagesNextCursor, setMessagesNextCursor] = useState<string>('');
   const [messagesHasMore, setMessagesHasMore] = useState<boolean>(false);
   const [messagesError, setMessagesError] = useState<string>('');
+  const [anchorMode, setAnchorMode] = useState<boolean>(false);
+  const [anchorMsgId, setAnchorMsgId] = useState<string>('');
+  const [anchorSeq, setAnchorSeq] = useState<number>(0);
+  const [newSinceAnchor, setNewSinceAnchor] = useState<number>(0);
 
   const [members, setMembers] = useState<ImMember[]>([]);
   const [membersTotal, setMembersTotal] = useState<number | undefined>(undefined);
+  const [membersHumanCount, setMembersHumanCount] = useState<number | undefined>(undefined);
+  const [membersBotCount, setMembersBotCount] = useState<number | undefined>(undefined);
   const [membersLoading, setMembersLoading] = useState<boolean>(false);
   const [membersTruncated, setMembersTruncated] = useState<boolean>(false);
   const [membersTruncatedNotice, setMembersTruncatedNotice] = useState<string>('');
@@ -347,6 +364,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const filterRef = useRef<ImChatFilter>(filter);
   filterRef.current = filter;
   const atBottomRef = useRef<boolean>(true);
+  const anchorModeRef = useRef<boolean>(false);
+  anchorModeRef.current = anchorMode;
+  const pendingAnchorRef = useRef<{ chatId: string; pos?: number; msgId: string } | null>(null);
+  const messagesRef = useRef<ImMessage[]>(messages);
+  messagesRef.current = messages;
   const localReadFloorRef = useRef<Map<string, { readPos: number; readAtMs: number }>>(new Map());
   const topicInFlightRef = useRef<boolean>(false);
   const drawerInFlightRef = useRef<boolean>(false);
@@ -490,8 +512,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setMessagesNextCursor('');
     setMessagesHasMore(false);
     setMessagesError('');
+    setAnchorMode(false);
+    anchorModeRef.current = false;
+    setAnchorMsgId('');
+    setNewSinceAnchor(0);
+    pendingAnchorRef.current = null;
     setMembers([]);
     setMembersTotal(undefined);
+    setMembersHumanCount(undefined);
+    setMembersBotCount(undefined);
     setMembersTruncated(false);
     setMembersTruncatedNotice('');
     setReplyTo(null);
@@ -749,7 +778,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           const serverCaughtUp = (hit.localReadPos ?? 0) >= floor.readPos && hit.unreadCount === 0;
           const newerArrived = (hit.lastPos ?? 0) > floor.readPos && hit.unreadCount > 0;
           if (serverCaughtUp || newerArrived) {
-            if (newerArrived && selectedChatIdRef.current === cid && paneActive && pageVisible && atBottomRef.current) {
+            if (newerArrived && selectedChatIdRef.current === cid && paneActive && pageVisible && atBottomRef.current && !anchorModeRef.current) {
               out = applyLocalMarkReadToList(out, cid, hit.lastPos);
               void Promise.resolve().then(() => markChatRead(cid, hit));
             } else if (serverCaughtUp || now - floor.readAtMs > 15_000) {
@@ -761,9 +790,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             out = applyLocalMarkReadToList(out, cid, floor.readPos);
           }
         }
-        // 当前打开且停在底部的会话收到新消息时立即自动本地消红点
+        // 当前打开且停在底部的会话收到新消息时立即自动本地消红点（查看历史锚点时不自动消）
         const activeId = selectedChatIdRef.current;
-        if (activeId && canLocalMarkRead && paneActive && pageVisible && atBottomRef.current) {
+        if (activeId && canLocalMarkRead && paneActive && pageVisible && atBottomRef.current && !anchorModeRef.current) {
           const activeRow = out.find((c) => c.chatId === activeId);
           if (activeRow && (activeRow.unreadCount > 0 || activeRow.unreadHint !== 'none' || activeRow.dirty)) {
             out = applyLocalMarkReadToList(out, activeId, activeRow.lastPos);
@@ -956,7 +985,12 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const fetchMessages = useCallback(
     async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
       if (!chatId) return;
-      if (mode === 'append' && msgInFlightRef.current) return;
+      if (mode === 'append' && (msgInFlightRef.current || anchorModeRef.current)) return;
+      if (mode === 'replace' || mode === 'refresh') {
+        anchorModeRef.current = false;
+        setAnchorMode(false);
+        setNewSinceAnchor(0);
+      }
       msgInFlightRef.current = true;
       const scopeAtCall: string = activeScopeRef.current;
       if (mode === 'replace') {
@@ -990,7 +1024,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         return;
       }
       setRateLimitNote('');
-      if (parsed.latestMsgId && mode !== 'prepend') {
+      if (parsed.latestMsgId && mode !== 'prepend' && !anchorModeRef.current) {
         latestMsgIdRef.current = parsed.latestMsgId;
       }
       if (mode === 'refresh') {
@@ -1011,6 +1045,68 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setMessages((prev: ImMessage[]) => mergeMessages(prev, parsed.messages, mode));
     },
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
+  );
+
+  /** 按 around_pos 拉取历史消息上下文窗口（老服务不认 around_pos 时自动回落 cursor: "around:<pos>"，锚点态绝不污染最新流缓存） */
+  const fetchAroundMessages = useCallback(
+    async (chatId: string, aroundPos: number, targetMsgId: string): Promise<void> => {
+      if (!chatId || aroundPos <= 0) return;
+      msgInFlightRef.current = true;
+      const scopeAtCall: string = activeScopeRef.current;
+      threadChatRef.current = chatId;
+      setMessagesLoading(true);
+      setMessagesError('');
+      const runWith = async (useLegacyCursor: boolean): Promise<OpResult> =>
+        runUserOp(
+          {
+            action: 'im_messages',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            chat_id: chatId,
+            limit: 30,
+            ...(useLegacyCursor ? { cursor: `around:${aroundPos}` } : { around_pos: aroundPos }),
+          },
+          20_000,
+        );
+      let res: OpResult = await runWith(false);
+      let parsed = res.phase === 'done' ? parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
+      const needLegacyFallback: boolean =
+        res.phase === 'failed'
+        || parsed?.error?.errorCode === 'invalid_params'
+        || parsed?.error?.errorCode === 'unsupported';
+      if (needLegacyFallback && aliveRef.current && activeScopeRef.current === scopeAtCall && selectedChatIdRef.current === chatId) {
+        res = await runWith(true);
+        parsed = res.phase === 'done' ? parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
+      }
+      msgInFlightRef.current = false;
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
+      setMessagesLoading(false);
+      if (res.phase !== 'done' || !parsed) {
+        setMessagesError(res.message || '历史上下文拉取失败，请重试');
+        return;
+      }
+      if (parsed.error) {
+        handleRpcError(parsed.error);
+        setMessagesError(parsed.error.errorText);
+        return;
+      }
+      setRateLimitNote('');
+      const inHistoryWindow: boolean = parsed.hasNewer;
+      anchorModeRef.current = inHistoryWindow;
+      setAnchorMode(inHistoryWindow);
+      setNewSinceAnchor(0);
+      if (!inHistoryWindow && parsed.latestMsgId) {
+        latestMsgIdRef.current = parsed.latestMsgId;
+      }
+      atBottomRef.current = !inHistoryWindow;
+      setMessagesNextCursor(parsed.nextCursor);
+      setMessagesHasMore(parsed.hasMore);
+      setMessages(parsed.messages);
+      const resolvedAnchor: string = parsed.anchorMsgId || targetMsgId;
+      setAnchorMsgId(resolvedAnchor);
+      setAnchorSeq((n: number) => n + 1);
+    },
+    [entryId, handleRpcError, pluginId, runUserOp],
   );
 
   const selectedChat: ImChatSummary | null = useMemo(() => {
@@ -1183,10 +1279,21 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       topicFeedChatRef.current = '';
       latestMsgIdRef.current = '';
       latestThreadPosRef.current = 0;
+      anchorModeRef.current = false;
+      setAnchorMode(false);
+      setAnchorMsgId('');
+      setNewSinceAnchor(0);
+      pendingAnchorRef.current = null;
       setMessages([]);
       setMessagesNextCursor('');
       setMessagesHasMore(false);
       setMessagesError('');
+      setMembers([]);
+      setMembersTotal(undefined);
+      setMembersHumanCount(undefined);
+      setMembersBotCount(undefined);
+      setMembersTruncated(false);
+      setMembersTruncatedNotice('');
       setTopicThreads([]);
       setTopicSystemNotices([]);
       setTopicsNextCursor('');
@@ -1196,9 +1303,31 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     }
     setReplyTo(null);
     setReplyInThread(false);
+    // 切换会话同步还原或清空群成员缓存，避免跨群串人数与串选人框
+    const cachedMem: CachedMembers | undefined = memberCacheRef.current.get(selectedChatId);
+    if (cachedMem && isMemberCacheFresh(cachedMem.fetchedAt)) {
+      setMembers(cachedMem.members);
+      setMembersTotal(cachedMem.total);
+      setMembersHumanCount(cachedMem.humanCount);
+      setMembersBotCount(cachedMem.botCount);
+      setMembersTruncated(cachedMem.truncated);
+      setMembersTruncatedNotice(cachedMem.truncatedNotice);
+    } else {
+      setMembers([]);
+      setMembersTotal(undefined);
+      setMembersHumanCount(undefined);
+      setMembersBotCount(undefined);
+      setMembersTruncated(false);
+      setMembersTruncatedNotice('');
+    }
     const scopeAtCall = activeScopeRef.current;
 
     if (isTopicMode) {
+      pendingAnchorRef.current = null;
+      anchorModeRef.current = false;
+      setAnchorMode(false);
+      setAnchorMsgId('');
+      setNewSinceAnchor(0);
       threadChatRef.current = '';
       topicFeedChatRef.current = selectedChatId;
       setTopicsError('');
@@ -1237,6 +1366,21 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     topicFeedChatRef.current = '';
     threadChatRef.current = selectedChatId;
     setMessagesError('');
+
+    // 搜索定位带 around_pos 跳转时直接拉取该条消息上下文，跳过最新页替换
+    const pendingAnchor = pendingAnchorRef.current;
+    if (pendingAnchor && pendingAnchor.chatId === selectedChatId && pendingAnchor.pos && pendingAnchor.pos > 0) {
+      pendingAnchorRef.current = null;
+      setMessages([]);
+      setMessagesNextCursor('');
+      setMessagesHasMore(false);
+      void fetchAroundMessages(selectedChatId, pendingAnchor.pos, pendingAnchor.msgId);
+      return;
+    }
+
+    anchorModeRef.current = false;
+    setAnchorMode(false);
+    setNewSinceAnchor(0);
     const cached = imChatMemory.thread(scopeAtCall, selectedChatId);
     if (cached) {
       latestMsgIdRef.current = cached.latestMsgId;
@@ -1253,7 +1397,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     const targetChat = selectedChatId;
     void hydrateImThreadFromIdb(authAccount, app.key, targetChat).then((idbThread) => {
       if (!idbThread || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== targetChat) return;
-      if (imChatMemory.thread(scopeAtCall, targetChat)) return;
+      if (anchorModeRef.current || imChatMemory.thread(scopeAtCall, targetChat)) return;
       imChatMemory.putThread(scopeAtCall, targetChat, idbThread);
       latestMsgIdRef.current = idbThread.latestMsgId;
       setMessages((prev) => (prev.length ? prev : idbThread.messages));
@@ -1262,7 +1406,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setMessagesLoading(false);
     });
     void fetchMessages(selectedChatId, 'replace');
-  }, [app.key, authAccount, selectedChatId, isTopicMode, fetchMessages, fetchTopicThreads]);
+  }, [app.key, authAccount, selectedChatId, isTopicMode, fetchAroundMessages, fetchMessages, fetchTopicThreads]);
 
   // 当前话题群列表写回内存缓存与轻量 IndexedDB 热缓存
   useEffect(() => {
@@ -1287,10 +1431,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     }
   }, [app.key, authAccount, topicSystemNotices, topicThreads, topicsHasMore, topicsNextCursor]);
 
-  // 当前会话的消息写回内存缓存与轻量 IndexedDB 热缓存（只在 messages 确实属于选中会话时写）
+  // 当前会话的消息写回内存缓存与轻量 IndexedDB 热缓存（仅在 messages 属于选中会话且不处于历史锚点视图时写）
   useEffect(() => {
     const chatId: string = selectedChatIdRef.current;
-    if (!chatId || threadChatRef.current !== chatId) return;
+    if (!chatId || threadChatRef.current !== chatId || anchorModeRef.current) return;
     const scopeAtCall = activeScopeRef.current;
     if (!messages.length && !imChatMemory.thread(scopeAtCall, chatId)) return;
     const entry = {
@@ -1324,6 +1468,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ]),
       ...(drawerThread ? [drawerThread.rootMessage.sender.avatarKey] : []),
       ...drawerMessages.map((m: ImMessage) => m.sender.avatarKey),
+      ...members.slice(0, 20).map((m: ImMember) => m.avatarKey),
       ...pinned.map((c: ImChatSummary) => c.avatarKey),
       ...chats.slice(0, 12).map((c: ImChatSummary) => c.avatarKey),
       ...searchContacts.map((c: ImContact) => c.avatarKey),
@@ -1331,6 +1476,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ...searchRemoteMessages.map((m: ImSearchMessageHit) => m.chatAvatarKey),
     ];
     const normalKeys: string[] = [
+      ...members.slice(20).map((m: ImMember) => m.avatarKey),
       ...chats.slice(12).map((c: ImChatSummary) => c.avatarKey),
       ...folders.map((f: ImFolder) => f.avatarKey),
     ];
@@ -1346,7 +1492,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     if ((q.priority.size > 0 || q.waiting.size > 0) && q.timer === null && q.inflight < AVATAR_CONCURRENCY) {
       q.timer = window.setTimeout(() => flushAvatars(), AVATAR_GATHER_MS);
     }
-  }, [cacheScope, canAvatars, chats, drawerMessages, drawerThread, extraSelectedChat, flushAvatars, folders, messages, paneActive, pinned, searchChats, searchContacts, searchRemoteMessages, selectedChatId, topicThreads]);
+  }, [cacheScope, canAvatars, chats, drawerMessages, drawerThread, extraSelectedChat, flushAvatars, folders, members, messages, paneActive, pinned, searchChats, searchContacts, searchRemoteMessages, selectedChatId, topicThreads]);
 
   useEffect(() => () => {
     const q = avatarQueueRef.current;
@@ -1363,6 +1509,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   }, []);
 
   const selectChat = useCallback((chatId: string, chatHint?: ImChatSummary): void => {
+    pendingAnchorRef.current = null;
+    anchorModeRef.current = false;
+    setAnchorMode(false);
+    setAnchorMsgId('');
+    setNewSinceAnchor(0);
     setDraftDm(null);
     setSelectedChatId(chatId);
     if (chatHint) setExtraSelectedChat(chatHint);
@@ -1370,7 +1521,76 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     markChatRead(chatId, chatHint, { fromClick: true });
   }, [markChatRead]);
 
+  const openMessageContext = useCallback(
+    async (chatId: string, opts: { pos?: number; msgId: string; chatHint?: ImChatSummary }): Promise<void> => {
+      if (!chatId) return;
+      const pos: number = typeof opts.pos === 'number' && opts.pos > 0 ? Math.floor(opts.pos) : 0;
+      const msgId: string = opts.msgId || '';
+      if (selectedChatIdRef.current === chatId) {
+        if (msgId && messagesRef.current.some((m: ImMessage) => m.msgId === msgId)) {
+          setAnchorMsgId(msgId);
+          setAnchorSeq((n: number) => n + 1);
+          return;
+        }
+        if (pos > 0 && !isTopicModeRef.current) {
+          await fetchAroundMessages(chatId, pos, msgId);
+          return;
+        }
+        if (msgId) {
+          setAnchorMsgId(msgId);
+          setAnchorSeq((n: number) => n + 1);
+        }
+        return;
+      }
+      if (pos > 0) {
+        pendingAnchorRef.current = { chatId, pos, msgId };
+        setDraftDm(null);
+        if (opts.chatHint) setExtraSelectedChat(opts.chatHint);
+        atBottomRef.current = false;
+        setSelectedChatId(chatId);
+        return;
+      }
+      selectChat(chatId, opts.chatHint);
+      if (msgId) {
+        setAnchorMsgId(msgId);
+        setAnchorSeq((n: number) => n + 1);
+      }
+    },
+    [fetchAroundMessages, selectChat],
+  );
+
+  const jumpToLatest = useCallback(async (): Promise<void> => {
+    const chatId: string = selectedChatIdRef.current;
+    if (!chatId) return;
+    pendingAnchorRef.current = null;
+    anchorModeRef.current = false;
+    setAnchorMode(false);
+    setNewSinceAnchor(0);
+    setAnchorMsgId('');
+    atBottomRef.current = true;
+    if (isTopicModeRef.current) {
+      await fetchTopicThreads(chatId, 'refresh');
+      return;
+    }
+    const cached = imChatMemory.thread(activeScopeRef.current, chatId);
+    if (cached) {
+      latestMsgIdRef.current = cached.latestMsgId;
+      setMessages(cached.messages);
+      setMessagesNextCursor(cached.nextCursor);
+      setMessagesHasMore(cached.hasMore);
+      await fetchMessages(chatId, 'refresh');
+    } else {
+      await fetchMessages(chatId, 'replace');
+    }
+    markChatRead(chatId);
+  }, [fetchMessages, fetchTopicThreads, markChatRead]);
+
   const clearSelection = useCallback((): void => {
+    pendingAnchorRef.current = null;
+    anchorModeRef.current = false;
+    setAnchorMode(false);
+    setAnchorMsgId('');
+    setNewSinceAnchor(0);
     setSelectedChatId('');
     setExtraSelectedChat(null);
     setDraftDm(null);
@@ -1691,38 +1911,40 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   }, [localSearchMessages, searchQuery, searchRemoteMessages, searchRemoteQuery]);
 
   const ensureMembersLoaded = useCallback(
-    async (chatId: string): Promise<void> => {
+    async (chatId: string, opts: { silent?: boolean } = {}): Promise<void> => {
       if (!chatId) return;
       const cached: CachedMembers | undefined = memberCacheRef.current.get(chatId);
       if (cached && isMemberCacheFresh(cached.fetchedAt)) {
         setMembers(cached.members);
         setMembersTotal(cached.total);
+        setMembersHumanCount(cached.humanCount);
+        setMembersBotCount(cached.botCount);
         setMembersTruncated(cached.truncated);
         setMembersTruncatedNotice(cached.truncatedNotice);
         return;
       }
-      setMembersLoading(true);
-      const res: OpResult = await runUserOp(
-        {
-          action: 'im_members',
-          plugin_id: pluginId,
-          entry_id: entryId,
-          chat_id: chatId,
-          limit: 100,
-        },
-        15_000,
-      );
+      if (!opts.silent) setMembersLoading(true);
+      const payload: PluginOpPayload = {
+        action: 'im_members',
+        plugin_id: pluginId,
+        entry_id: entryId,
+        chat_id: chatId,
+        limit: 100,
+      };
+      const res: OpResult = opts.silent ? await runPluginOp(payload, 15_000) : await runUserOp(payload, 15_000);
       if (!aliveRef.current || selectedChatIdRef.current !== chatId) return;
-      setMembersLoading(false);
+      if (!opts.silent) setMembersLoading(false);
       if (res.phase !== 'done') return;
       const parsed = parseImMembersResult(res.data as PluginWorkbenchRpcResult | undefined);
       if (parsed.error) {
-        handleRpcError(parsed.error);
+        if (!opts.silent) handleRpcError(parsed.error);
         return;
       }
       const entry: CachedMembers = {
         members: parsed.members,
         total: parsed.total,
+        humanCount: parsed.humanCount,
+        botCount: parsed.botCount,
         truncated: parsed.truncated,
         truncatedNotice: parsed.truncatedNotice,
         fetchedAt: Date.now(),
@@ -1730,11 +1952,27 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       memberCacheRef.current.set(chatId, entry);
       setMembers(entry.members);
       setMembersTotal(entry.total);
+      setMembersHumanCount(entry.humanCount);
+      setMembersBotCount(entry.botCount);
       setMembersTruncated(entry.truncated);
       setMembersTruncatedNotice(entry.truncatedNotice);
     },
-    [entryId, handleRpcError, pluginId, runUserOp],
+    [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
+
+  // 进入群聊停留稳定后低优预拉一次 5 分钟成员缓存：补齐群头栏真人/机器人数拆分，同时让 @ 选人框首次唤起即有头像
+  useEffect(() => {
+    if (!paneActive || !selectedChatId || !selectedChat || selectedChat.chatType === 'dm') return undefined;
+    if (app.capabilities.mentions === false) return undefined;
+    const cached = memberCacheRef.current.get(selectedChatId);
+    if (cached && isMemberCacheFresh(cached.fetchedAt)) return undefined;
+    const targetChatId = selectedChatId;
+    const timer = window.setTimeout(() => {
+      if (!aliveRef.current || selectedChatIdRef.current !== targetChatId) return;
+      void ensureMembersLoaded(targetChatId, { silent: true });
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [app.capabilities.mentions, ensureMembersLoaded, paneActive, selectedChat, selectedChatId]);
 
   // 活跃轮询节流：仅停留且页面可见时运行；切走或切后台立即停定时器（0 QPS）
   const pollIntervals = useMemo(
@@ -1798,6 +2036,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             if (preciseChats === null) {
               if (selectedChatIdRef.current) {
                 if (isTopicModeRef.current) void fetchTopicThreads(selectedChatIdRef.current, 'append');
+                else if (anchorModeRef.current) setNewSinceAnchor((n: number) => n + 1);
                 else void fetchMessages(selectedChatIdRef.current, 'append');
               }
               if (drawerThreadRef.current) {
@@ -1812,6 +2051,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
               const hitSet = new Set<string>(preciseChats);
               if (selectedChatIdRef.current && hitSet.has(selectedChatIdRef.current)) {
                 if (isTopicModeRef.current) void fetchTopicThreads(selectedChatIdRef.current, 'append');
+                else if (anchorModeRef.current) setNewSinceAnchor((n: number) => n + 1);
                 else void fetchMessages(selectedChatIdRef.current, 'append');
               }
               if (drawerThreadRef.current && hitSet.has(drawerThreadRef.current.chatId)) {
@@ -1875,7 +2115,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     const id: number = window.setInterval(() => {
       if (userOpsRef.current > 0) return;
       if (isTopicModeRef.current) void fetchTopicThreads(selectedChatId, 'append');
-      else void fetchMessages(selectedChatId, 'append');
+      else if (!anchorModeRef.current) void fetchMessages(selectedChatId, 'append');
       if (drawerThreadRef.current) void fetchDrawerMessages(drawerThreadRef.current, 'append');
     }, pollIntervals.msgMs);
     return () => window.clearInterval(id);
@@ -1898,6 +2138,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     const id: number = window.setTimeout(() => {
       if (selectedChatIdRef.current) {
         if (isTopicModeRef.current) void fetchTopicThreads(selectedChatIdRef.current, 'append');
+        else if (anchorModeRef.current) setNewSinceAnchor((n: number) => n + 1);
         else void fetchMessages(selectedChatIdRef.current, 'append');
       }
       if (drawerThreadRef.current) {
@@ -1959,7 +2200,25 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       };
 
       setSendingCount((n: number) => n + 1);
-      setMessages((prev: ImMessage[]) => [...prev, optimistic]);
+      if (anchorModeRef.current && initialChatId) {
+        // 历史锚点视图下发消息：先退回最新消息流再挂乐观气泡，避免贴在旧历史切片尾部
+        anchorModeRef.current = false;
+        setAnchorMode(false);
+        setNewSinceAnchor(0);
+        setAnchorMsgId('');
+        atBottomRef.current = true;
+        const cachedLatest = imChatMemory.thread(scopeAtCall, initialChatId);
+        if (cachedLatest) {
+          latestMsgIdRef.current = cachedLatest.latestMsgId;
+          setMessagesNextCursor(cachedLatest.nextCursor);
+          setMessagesHasMore(cachedLatest.hasMore);
+          setMessages([...cachedLatest.messages, optimistic]);
+        } else {
+          setMessages([optimistic]);
+        }
+      } else {
+        setMessages((prev: ImMessage[]) => [...prev, optimistic]);
+      }
       if (!replyOverride) {
         setReplyTo(null);
         setReplyInThread(false);
@@ -2765,11 +3024,19 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     loadingOlder,
     messagesHasMore,
     messagesError,
+    anchorMode,
+    anchorMsgId,
+    anchorSeq,
+    newSinceAnchor,
+    openMessageContext,
+    jumpToLatest,
     loadOlderMessages,
     refreshActiveChat,
     refreshChatList,
     members,
     membersTotal,
+    membersHumanCount,
+    membersBotCount,
     membersLoading,
     membersTruncated,
     membersTruncatedNotice,

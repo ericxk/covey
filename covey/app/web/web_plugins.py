@@ -85,6 +85,11 @@ IM_CARD_TONES = frozenset({
 IM_CARD_ACTION_KINDS = frozenset({"button", "select", "input", "picker"})
 IM_CARD_ACTION_STYLES = frozenset({"default", "primary", "danger", "text"})
 IM_SUMMARY_VARIANTS = frozenset({"link", "doc", "share_chat", "share_user", "forward"})
+IM_RICH_TEXT_MARKS = frozenset({"bold", "italic", "underline", "strikethrough", "code"})
+IM_LINK_CARDS_MAX = 6
+IM_REACTIONS_MAX = 32
+IM_RICH_BLOCKS_MAX = 80
+IM_RICH_SPANS_MAX = 120
 IM_AVATARS_MAX_BYTES = 16 * 1024
 IM_AVATAR_KEYS_MAX = 20
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
@@ -657,6 +662,162 @@ def _normalize_summary_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> di
                 previews.append({"sender": sender.strip(), "text": text.strip()})
         if previews:
             out["previews"] = previews
+    return out
+
+
+def _normalize_link_cards(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
+    """Validate and redact an optional list of inline document/link summary cards."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw[:IM_LINK_CARDS_MAX]:
+        card = _normalize_summary_card(entry, redactor)
+        if card is not None:
+            out.append(card)
+    return out
+
+
+def _normalize_reactions(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
+    """Validate and redact read-only message reaction capsules."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw[:IM_REACTIONS_MAX]:
+        if not isinstance(entry, dict):
+            continue
+        key, _ = _clean_card_text(entry.get("key"), redactor, 80)
+        key = key.strip()
+        if not key:
+            continue
+        cnt = entry.get("count")
+        if not isinstance(cnt, int) or isinstance(cnt, bool) or cnt <= 0:
+            continue
+        emoji, _ = _clean_card_text(entry.get("emoji"), redactor, 16)
+        label, _ = _clean_card_text(entry.get("label"), redactor, 60)
+        item: dict[str, Any] = {
+            "key": key,
+            "emoji": emoji.strip(),
+            "label": label.strip() or key,
+            "count": cnt,
+        }
+        if entry.get("is_self") is True:
+            item["is_self"] = True
+        raw_users = entry.get("users")
+        if isinstance(raw_users, list):
+            users: list[str] = []
+            for raw_u in raw_users[:5]:
+                uname, _ = _clean_card_text(raw_u, redactor, 40)
+                if uname.strip():
+                    users.append(uname.strip())
+            if users:
+                item["users"] = users
+        out.append(item)
+    return out
+
+
+def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
+    """Validate and redact inline spans inside a rich_blocks entry."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw[:IM_RICH_SPANS_MAX]:
+        if not isinstance(entry, dict):
+            continue
+        stype = str(entry.get("type") or "").strip()
+        if stype == "text":
+            text, _ = _clean_card_text(entry.get("text"), redactor, 2000)
+            if not text:
+                continue
+            span: dict[str, Any] = {"type": "text", "text": text}
+            raw_marks = entry.get("marks")
+            if isinstance(raw_marks, list):
+                marks = [m for m in raw_marks if isinstance(m, str) and m in IM_RICH_TEXT_MARKS]
+                if marks:
+                    span["marks"] = list(dict.fromkeys(marks))
+            out.append(span)
+        elif stype == "at":
+            name, _ = _clean_card_text(entry.get("name"), redactor, 80)
+            name = name.strip()
+            if not name:
+                continue
+            uid, _ = _clean_card_text(entry.get("id"), redactor, 128)
+            span = {"type": "at", "id": uid.strip(), "name": name}
+            if entry.get("is_all") is True or uid.strip() == "all":
+                span["is_all"] = True
+            out.append(span)
+        elif stype == "link":
+            label, _ = _clean_card_text(entry.get("text"), redactor, 400)
+            href = _safe_card_url(entry.get("href"))
+            if href:
+                span = {"type": "link", "text": label.strip() or href, "href": href}
+                doc_title, _ = _clean_card_text(entry.get("doc_title"), redactor, 200)
+                doc_type, _ = _clean_card_text(entry.get("doc_type"), redactor, 40)
+                if doc_title.strip():
+                    span["doc_title"] = doc_title.strip()
+                if doc_type.strip():
+                    span["doc_type"] = doc_type.strip()
+                out.append(span)
+            elif label.strip():
+                out.append({"type": "text", "text": label})
+        elif stype == "emotion":
+            key, _ = _clean_card_text(entry.get("key"), redactor, 80)
+            emoji, _ = _clean_card_text(entry.get("emoji"), redactor, 16)
+            label, _ = _clean_card_text(entry.get("label"), redactor, 60)
+            if key.strip() or emoji.strip() or label.strip():
+                out.append({
+                    "type": "emotion",
+                    "key": key.strip(),
+                    "emoji": emoji.strip(),
+                    "label": label.strip() or key.strip(),
+                })
+    return out
+
+
+def _normalize_rich_blocks(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
+    """Validate and redact ordered rich-text blocks while stripping unsafe URLs."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw[:IM_RICH_BLOCKS_MAX]:
+        if not isinstance(entry, dict):
+            continue
+        btype = str(entry.get("type") or "").strip()
+        if btype in ("paragraph", "quote"):
+            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            if spans:
+                out.append({"type": btype, "spans": spans})
+        elif btype == "heading":
+            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            if spans:
+                lvl = entry.get("level")
+                level = lvl if isinstance(lvl, int) and not isinstance(lvl, bool) and 1 <= lvl <= 6 else 2
+                out.append({"type": "heading", "level": level, "spans": spans})
+        elif btype == "list_item":
+            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            if spans:
+                ordered = entry.get("ordered") is True
+                idx_raw = entry.get("index")
+                idx = idx_raw if isinstance(idx_raw, int) and not isinstance(idx_raw, bool) and idx_raw > 0 else 1
+                out.append({"type": "list_item", "ordered": ordered, "index": idx, "spans": spans})
+        elif btype == "code_block":
+            code, _ = _clean_card_text(entry.get("code"), redactor, IM_CARD_MAX_MD_CHARS)
+            if code:
+                lang, _ = _clean_card_text(entry.get("language"), redactor, 32)
+                out.append({"type": "code_block", "language": lang.strip(), "code": code})
+        elif btype == "image":
+            rkey, _ = _clean_card_text(entry.get("resource_key"), redactor, 256)
+            rkey = rkey.strip()
+            if rkey:
+                blk: dict[str, Any] = {"type": "image", "resource_key": rkey}
+                w = entry.get("width")
+                h = entry.get("height")
+                if isinstance(w, int) and not isinstance(w, bool) and w > 0:
+                    blk["width"] = w
+                if isinstance(h, int) and not isinstance(h, bool) and h > 0:
+                    blk["height"] = h
+                out.append(blk)
+        elif btype == "divider":
+            out.append({"type": "divider"})
     return out
 
 
@@ -1410,7 +1571,11 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
         }
 
     if action == "im_messages":
-        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "target", "cursor", "limit", "after_msg_id"), action)
+        _check_keys(
+            payload,
+            ("action", "plugin_id", "entry_id", "chat_id", "target", "cursor", "limit", "after_msg_id", "around_pos"),
+            action,
+        )
         chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
         target = _validate_im_target(payload["target"]) if payload.get("target") is not None else None
         if not chat_id and target is None:
@@ -1423,6 +1588,8 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "limit": _opt_int(payload, "limit", 1, 40, 30),
             "after_msg_id": _opt_str(payload, "after_msg_id", None, "after_msg_id", 128),
         }
+        if payload.get("around_pos") is not None:
+            out["around_pos"] = _opt_int(payload, "around_pos", 1, IM_POS_MAX, 1)
         if chat_id:
             out["chat_id"] = chat_id
         if target is not None:
@@ -3248,13 +3415,16 @@ class WebPlugins:
 
     @staticmethod
     def _sanitize_im_message_item(raw_msg: dict[str, Any], redactor: plugin_logs.PluginLogRing) -> dict[str, Any]:
-        """Sanitize one IM message dict while normalizing ``card`` and ``summary_card`` with card-safe URL rules."""
+        """Sanitize one IM message dict while normalizing structured cards, rich blocks and read-only reactions."""
         raw_card = raw_msg.get("card")
         raw_summary = raw_msg.get("summary_card")
+        raw_link_cards = raw_msg.get("link_cards")
+        raw_rich_blocks = raw_msg.get("rich_blocks")
+        raw_reactions = raw_msg.get("reactions")
         sanitized = WebPlugins._sanitize_workbench_tree(raw_msg, redactor)
         assert isinstance(sanitized, dict)
-        sanitized.pop("card", None)
-        sanitized.pop("summary_card", None)
+        for key in ("card", "summary_card", "link_cards", "rich_blocks", "reactions"):
+            sanitized.pop(key, None)
         if raw_card is not None:
             norm_card = _normalize_im_card(raw_card, redactor)
             if norm_card is not None:
@@ -3263,6 +3433,22 @@ class WebPlugins:
             norm_summary = _normalize_summary_card(raw_summary, redactor)
             if norm_summary is not None:
                 sanitized["summary_card"] = norm_summary
+        if raw_link_cards is not None:
+            norm_links = _normalize_link_cards(raw_link_cards, redactor)
+            if norm_links:
+                sanitized["link_cards"] = norm_links
+        if raw_rich_blocks is not None:
+            norm_blocks = _normalize_rich_blocks(raw_rich_blocks, redactor)
+            if norm_blocks:
+                sanitized["rich_blocks"] = norm_blocks
+        if raw_reactions is not None:
+            norm_reactions = _normalize_reactions(raw_reactions, redactor)
+            if norm_reactions:
+                sanitized["reactions"] = norm_reactions
+        if raw_msg.get("is_edited") is True:
+            sanitized["is_edited"] = True
+        else:
+            sanitized.pop("is_edited", None)
         return sanitized
 
     def _enforce_workbench_result_budget(self, action: str, result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
@@ -3443,6 +3629,20 @@ class WebPlugins:
                     self._sanitize_im_message_item(msg, redactor) if isinstance(msg, dict) else msg
                     for msg in raw_msgs
                 ]
+            raw_around = sanitized.get("around_pos")
+            if raw_around is not None:
+                if isinstance(raw_around, int) and not isinstance(raw_around, bool) and raw_around > 0:
+                    sanitized["around_pos"] = raw_around
+                else:
+                    sanitized.pop("around_pos", None)
+            raw_anchor = sanitized.get("anchor_msg_id")
+            if raw_anchor is not None:
+                if isinstance(raw_anchor, str) and raw_anchor.strip():
+                    sanitized["anchor_msg_id"] = raw_anchor.strip()
+                else:
+                    sanitized.pop("anchor_msg_id", None)
+            if "has_newer" in sanitized:
+                sanitized["has_newer"] = bool(sanitized["has_newer"])
         elif action == "im_threads":
             sanitized["readonly_preserved"] = True
             if raw_threads is not None:

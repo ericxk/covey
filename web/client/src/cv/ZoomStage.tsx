@@ -1,5 +1,5 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
-import { FIT, MOVE_PX, clampView, isDoubleTap, pinch, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from './zoom';
+import { FIT, MAX_SCALE, MOVE_PX, clampView, fitScaleForRotation, isDoubleTap, normalizeRotation, pinch, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from './zoom';
 import type { Box, Pt, Tap, View } from './zoom';
 import './images.css';
 import './lightbox.css';
@@ -26,15 +26,20 @@ export const ZoomStage = forwardRef<ZoomHandle, {
   src: string;
   alt: string;
   resetKey: string;
+  rotation?: number;
   onBackdrop: () => void;
   /** 没放大时左右滑：-1 上一张、1 下一张；没有就不换 */
   onSwipe?: (d: -1 | 1) => void;
   onZoomed?: (z: boolean) => void;
-}>(({ src, alt, resetKey, onBackdrop, onSwipe, onZoomed }, ref) => {
+  onScaleChange?: (s: number) => void;
+}>(({ src, alt, resetKey, rotation = 0, onBackdrop, onSwipe, onZoomed, onScaleChange }, ref) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const view = useRef<View>(FIT);
+  const rotRef = useRef<number>(normalizeRotation(rotation));
+  rotRef.current = normalizeRotation(rotation);
   const was = useRef<boolean>(false);
+  const lastScale = useRef<number>(1);
   const pts = useRef<Map<number, Pt>>(new Map());
   const g = useRef<Gesture>({ kind: 'none' });
   const lastTap = useRef<Tap | null>(null);
@@ -56,14 +61,18 @@ export const ZoomStage = forwardRef<ZoomHandle, {
     return [{ w: sw, h: sh }, { w: iw, h: ih }];
   }, []);
 
-  /** 画出这一刻：anim 为 true 时带过渡（双击、松手回弹），手指跟着动时不带 */
+  /** 画出这一刻：anim 为 true 时带过渡（双击、松手回弹、旋转），手指跟着动时不带 */
   const paint = useCallback((v: View, anim: boolean): void => {
     view.current = v;
     const im: HTMLImageElement | null = imgRef.current;
     const st: HTMLDivElement | null = stageRef.current;
+    const deg: number = rotRef.current;
     if (im) {
       im.classList.toggle('lbx-anim', anim);
-      im.style.transform = v.s === 1 && v.x === 0 && v.y === 0 ? '' : transformOf(v);
+      const b = boxes();
+      const base: number = b ? fitScaleForRotation(b[0], b[1], deg) : 1;
+      const drawn: View = base !== 1 ? { ...v, s: v.s * base } : v;
+      im.style.transform = deg === 0 && v.s === 1 && v.x === 0 && v.y === 0 ? '' : transformOf(drawn, deg);
     }
     const z: boolean = zoomed(v);
     if (st) st.classList.toggle('zoomed', z);
@@ -71,21 +80,40 @@ export const ZoomStage = forwardRef<ZoomHandle, {
       was.current = z;
       onZoomed?.(z);
     }
-  }, [onZoomed]);
+    if (Math.abs(v.s - lastScale.current) > 0.005) {
+      lastScale.current = v.s;
+      onScaleChange?.(v.s);
+    }
+  }, [boxes, onScaleChange, onZoomed]);
 
   const fit = useCallback((v: View, anim: boolean): void => {
     const b = boxes();
-    paint(b ? clampView(v, b[0], b[1]) : FIT, anim);
+    paint(b ? clampView(v, b[0], b[1], MAX_SCALE, rotRef.current) : FIT, anim);
   }, [boxes, paint]);
 
   useImperativeHandle(ref, () => ({
     toggle: () => {
       const b = boxes();
-      if (b) paint(toggleAt(view.current, { x: 0, y: 0 }, b[0], b[1]), true);
+      if (b) {
+        const next = zoomed(view.current)
+          ? FIT
+          : clampView(zoomAt(view.current, toggleAt(FIT, { x: 0, y: 0 }, b[0], b[1]).s, { x: 0, y: 0 }), b[0], b[1], MAX_SCALE, rotRef.current);
+        paint(next, true);
+      }
     },
     zoomBy: (k: number) => fit(zoomAt(view.current, view.current.s * k, { x: 0, y: 0 }), true),
     reset: () => paint(FIT, true),
   }), [boxes, fit, paint]);
+
+  // 旋转角度变化时按新宽高边界平滑重绘
+  const prevRotRef = useRef<number>(normalizeRotation(rotation));
+  useEffect(() => {
+    const deg = normalizeRotation(rotation);
+    rotRef.current = deg;
+    if (prevRotRef.current === deg) return;
+    prevRotRef.current = deg;
+    fit(view.current, true);
+  }, [rotation, fit]);
 
   // 换一张、窗口大小变了：回原样并清掉可能残留的拖拽光标态
   useEffect(() => {
