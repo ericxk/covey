@@ -8,6 +8,24 @@ export interface WorkTab {
   type: WorkTabKind;
   key: string;
   preview?: boolean;
+  /** 可选持久化展示标题（供产物签等冷刷新后在内存缓存清空时仍显示真实文件名） */
+  title?: string;
+}
+
+function cleanTabTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed: string = raw.trim().slice(0, 200);
+  return trimmed || undefined;
+}
+
+function makeWorkTab(type: WorkTabKind, key: string, opts?: { preview?: boolean; title?: string }): WorkTab {
+  const title: string | undefined = cleanTabTitle(opts?.title);
+  return {
+    type,
+    key,
+    ...(opts?.preview ? { preview: true } : {}),
+    ...(title ? { title } : {}),
+  };
 }
 
 export const WORK_TABS_KEY = 'covey.workTabs.v1';
@@ -106,11 +124,19 @@ export function readSavedWorkPath(): string | null {
   }
 }
 
-/** 往标签列表里加入一项：已存在则保持原位置不变，超出上限则移除最早打开且非当前的那一项 */
+/** 往标签列表里加入一项：已存在则保持原位置不变（若提供了新标题则顺带补全），超出上限则移除最早打开且非当前的那一项 */
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
-  if (tabs.some((x: WorkTab) => tabId(x) === id)) return [...tabs];
-  const next: WorkTab[] = [...tabs, { type: item.type, key: item.key }];
+  const incomingTitle: string | undefined = cleanTabTitle(item.title);
+  const existIdx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
+  if (existIdx >= 0) {
+    const prev: WorkTab = tabs[existIdx];
+    if (!incomingTitle || prev.title === incomingTitle) return [...tabs];
+    const next: WorkTab[] = [...tabs];
+    next[existIdx] = makeWorkTab(prev.type, prev.key, { preview: prev.preview, title: incomingTitle });
+    return next;
+  }
+  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle })];
   while (next.length > max) next.shift();
   return next;
 }
@@ -118,10 +144,18 @@ export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MA
 /** 单击侧栏以临时预览签打开：已在栏中则保持原位和原状态；否则原地替换唯一的预览签，无预览签则追加到末尾 */
 export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
-  if (tabs.some((x: WorkTab) => tabId(x) === id)) return [...tabs];
+  const incomingTitle: string | undefined = cleanTabTitle(item.title);
+  const existIdx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
+  if (existIdx >= 0) {
+    const prev: WorkTab = tabs[existIdx];
+    if (!incomingTitle || prev.title === incomingTitle) return [...tabs];
+    const next: WorkTab[] = [...tabs];
+    next[existIdx] = makeWorkTab(prev.type, prev.key, { preview: prev.preview, title: incomingTitle });
+    return next;
+  }
   const next: WorkTab[] = [...tabs];
   const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview));
-  const entry: WorkTab = { type: item.type, key: item.key, preview: true };
+  const entry: WorkTab = makeWorkTab(item.type, item.key, { preview: true, title: incomingTitle });
   if (prevIdx >= 0) {
     next[prevIdx] = entry;
     return next;
@@ -137,14 +171,17 @@ export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: num
 /** 以常驻签打开：若已在栏中且是预览签则原地转正，否则追加为常驻签 */
 export function openPermanentTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
+  const incomingTitle: string | undefined = cleanTabTitle(item.title);
   const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
   if (idx >= 0) {
-    if (!tabs[idx].preview) return [...tabs];
+    const prev: WorkTab = tabs[idx];
+    const nextTitle: string | undefined = incomingTitle ?? prev.title;
+    if (!prev.preview && nextTitle === prev.title) return [...tabs];
     const next: WorkTab[] = [...tabs];
-    next[idx] = { type: item.type, key: item.key };
+    next[idx] = makeWorkTab(prev.type, prev.key, { title: nextTitle });
     return next;
   }
-  const next: WorkTab[] = [...tabs, { type: item.type, key: item.key }];
+  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle })];
   while (next.length > max) next.shift();
   return next;
 }
@@ -155,7 +192,7 @@ export function promotePreviewTab(tabs: readonly WorkTab[], target: WorkTab | st
   const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id && Boolean(x.preview));
   if (idx < 0) return tabs as WorkTab[];
   const next: WorkTab[] = [...tabs];
-  next[idx] = { type: next[idx].type, key: next[idx].key };
+  next[idx] = makeWorkTab(next[idx].type, next[idx].key, { title: next[idx].title });
   return next;
 }
 
@@ -290,11 +327,12 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
       const rawPreview = (item as { preview?: unknown }).preview;
+      const title: string | undefined = cleanTabTitle((item as { title?: unknown }).title);
       if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'activity' && type !== 'app' && type !== 'doc') || typeof key !== 'string' || !key) continue;
       if (type === 'doc' && !parseDocKey(key)) continue;
       const preview: boolean = Boolean(rawPreview) && !hasPreview;
       if (preview) hasPreview = true;
-      const t: WorkTab = preview ? { type, key, preview: true } : { type, key };
+      const t: WorkTab = makeWorkTab(type, key, { preview, title });
       const id: string = tabId(t);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -336,9 +374,9 @@ let lastWorkPersisted: boolean = (() => {
 
 const tabListeners = new Set<() => void>();
 const workPathListeners = new Set<() => void>();
-let pendingPreview: { id: string; at: number } | null = null;
+let pendingPreview: { id: string; at: number; title?: string } | null = null;
 
-/** 显式关闭或快照清理产出的淘汰批次：只由主动关签/清理触发，预览签原地替换不发出，避免误把旧话题踢出 6 槽保活池 */
+/** 显式关闭、快照清理或文档/产物临时签被替换产出的淘汰批次：话题临时签替换不淘汰以留给 LRU 快切，大体积文档/产物临时签被替换时同步释放保活窗格 */
 export interface TabEvictionBatch {
   seq: number;
   ids: readonly string[];
@@ -419,7 +457,11 @@ function scheduleWorkTabsFlush(): void {
 function saveTabs(next: WorkTab[]): void {
   if (
     next.length === tabsState.length
-    && next.every((t: WorkTab, i: number) => tabId(t) === tabId(tabsState[i]) && Boolean(t.preview) === Boolean(tabsState[i].preview))
+    && next.every((t: WorkTab, i: number) => (
+      tabId(t) === tabId(tabsState[i])
+      && Boolean(t.preview) === Boolean(tabsState[i].preview)
+      && (t.title ?? '') === (tabsState[i].title ?? '')
+    ))
   ) return;
   tabsState = next;
   tabsDirty = true;
@@ -451,16 +493,28 @@ export function promoteOtherVisiblePreviews(protectedIds: ReadonlySet<string>): 
   const next: WorkTab[] = tabsState.map((t: WorkTab) => {
     if (t.preview && protectedIds.has(tabId(t))) {
       changed = true;
-      return { type: t.type, key: t.key };
+      return makeWorkTab(t.type, t.key, { title: t.title });
     }
     return t;
   });
   if (changed) saveTabs(next);
 }
 
-/** 标记即将通过单击侧栏进入的目标页应以临时预览签打开 */
+/** 标记即将通过单击侧栏或产物行进入的目标页应以临时预览签打开 */
 export function markPendingPreview(item: WorkTab): void {
-  pendingPreview = { id: tabId(item), at: Date.now() };
+  pendingPreview = { id: tabId(item), at: Date.now(), ...(cleanTabTitle(item.title) ? { title: cleanTabTitle(item.title) } : {}) };
+}
+
+/** 为已打开的工作签补全或更新持久化标题（用于产物签在拉取回执或轮次到位后固化真实文件名） */
+export function setWorkTabTitle(target: WorkTab | string, title: string): void {
+  const clean: string | undefined = cleanTabTitle(title);
+  if (!clean) return;
+  const id: string = typeof target === 'string' ? target : tabId(target);
+  const idx: number = tabsState.findIndex((t: WorkTab) => tabId(t) === id);
+  if (idx < 0 || tabsState[idx].title === clean) return;
+  const next: WorkTab[] = [...tabsState];
+  next[idx] = makeWorkTab(next[idx].type, next[idx].key, { preview: next[idx].preview, title: clean });
+  saveTabs(next);
 }
 
 /** 立即将目标页以常驻签打开或原地转正（侧栏双击等） */
@@ -497,8 +551,21 @@ export function syncRouteToWorkTabs(pathname: string, search = ''): void {
   if (!parsed) return;
   const id: string = tabId(parsed);
   if (pendingPreview && pendingPreview.id === id && Date.now() - pendingPreview.at < 2000) {
+    const title: string | undefined = pendingPreview.title;
     pendingPreview = null;
-    saveTabs(openPreviewTab(tabsState, parsed));
+    const prev: WorkTab[] = tabsState;
+    const withTitle: WorkTab = title ? { ...parsed, title } : parsed;
+    const next: WorkTab[] = openPreviewTab(prev, withTitle);
+    saveTabs(next);
+    // 文档/产物临时预览签被新预览签原地替换时，同步释放被替换路由的保活窗格，防止大文件 DOM 堆在内存里不退
+    const replacedDocs: WorkTab[] = prev.filter((t: WorkTab) => (
+      t.preview
+      && t.type === 'doc'
+      && !next.some((x: WorkTab) => tabId(x) === tabId(t))
+    ));
+    if (replacedDocs.length > 0) {
+      emitClosedTabs(replacedDocs, next);
+    }
     return;
   }
   pendingPreview = null;

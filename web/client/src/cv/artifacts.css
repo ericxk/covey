@@ -409,6 +409,30 @@
     color: var(--t3);
   }
 
+  .cv .ad-md-raw-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cv .ad-md-rich-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    max-width: 76ch;
+    margin: 0 auto var(--sp-3);
+    padding: 6px var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--t2);
+    font: var(--fw-normal) var(--fs-xs)/18px var(--font);
+  }
+
   .cv .ad-md-scroll {
     flex: 1;
     min-height: 0;
@@ -443,7 +467,31 @@
       box-shadow: var(--elev-shadow);
     }
 
-    .cv .ad-md-scroll {
+    .cv .ad-md-raw-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cv .ad-md-rich-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    max-width: 76ch;
+    margin: 0 auto var(--sp-3);
+    padding: 6px var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--t2);
+    font: var(--fw-normal) var(--fs-xs)/18px var(--font);
+  }
+
+  .cv .ad-md-scroll {
       padding: var(--sp-4);
     }
   }
@@ -582,7 +630,7 @@
     flex: 1;
     min-height: 0;
     min-width: 0;
-    overflow-y: auto;
+    overflow: auto;
     padding: var(--sp-3);
     display: flex;
     flex-direction: column;
@@ -650,79 +698,110 @@
     scrollbar-width: thin;
   }
 
-  .cv .ad-diff-tbl {
-    width: 100%;
-    border-collapse: collapse;
+  .cv .ad-diff-vlist {
+    position: relative;
+    min-width: 100%;
+    flex: none;
+  }
+
+  .cv .ad-diff-vwin {
+    background: var(--code-bg);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+  }
+
+  .cv .ad-diff-rows {
+    min-width: max-content;
     font: var(--fw-normal) var(--fs-xs)/20px var(--mono);
     font-variant-numeric: tabular-nums;
   }
 
-  .cv .ad-dl td {
-    padding: 0 6px;
-    vertical-align: top;
+  .cv .ad-diff-fhd-row {
+    position: static;
+    height: 34px;
+    box-sizing: border-box;
+  }
+
+  .cv .ad-diff-spacer {
+    height: 12px;
+    background: var(--d-paper-bg);
+    border-top: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv .ad-dl-row {
+    display: flex;
+    align-items: stretch;
+    height: 20px;
+    font: var(--fw-normal) var(--fs-xs)/20px var(--mono);
+    font-variant-numeric: tabular-nums;
   }
 
   .cv .ad-dl-num {
-    width: 1%;
-    min-width: 38px;
+    width: 46px;
+    padding: 0 6px;
     text-align: right;
     color: var(--t4);
     user-select: none;
     border-right: 1px solid var(--hairline);
+    flex: none;
+    box-sizing: border-box;
   }
 
   .cv .ad-dl-sign {
-    width: 18px;
+    width: 20px;
+    padding: 0 4px;
     text-align: center;
     user-select: none;
     color: var(--t3);
+    flex: none;
+    box-sizing: border-box;
   }
 
   .cv .ad-dl-code {
+    flex: 1;
     white-space: pre;
     color: var(--t1);
-    padding-right: var(--sp-3);
+    padding: 0 var(--sp-3) 0 6px;
   }
 
-  .cv .ad-dl.is-add {
+  .cv .ad-dl-row.is-add {
     background: color-mix(in srgb, var(--done) 12%, transparent);
   }
 
-  .cv .ad-dl.is-add .ad-dl-num {
+  .cv .ad-dl-row.is-add .ad-dl-num {
     background: color-mix(in srgb, var(--done) 16%, transparent);
     color: var(--done);
   }
 
-  .cv .ad-dl.is-add .ad-dl-sign {
+  .cv .ad-dl-row.is-add .ad-dl-sign {
     color: var(--done);
     font-weight: var(--fw-semibold);
   }
 
-  .cv .ad-dl.is-del {
+  .cv .ad-dl-row.is-del {
     background: color-mix(in srgb, var(--fail) 11%, transparent);
   }
 
-  .cv .ad-dl.is-del .ad-dl-num {
+  .cv .ad-dl-row.is-del .ad-dl-num {
     background: color-mix(in srgb, var(--fail) 16%, transparent);
     color: var(--fail);
   }
 
-  .cv .ad-dl.is-del .ad-dl-sign {
+  .cv .ad-dl-row.is-del .ad-dl-sign {
     color: var(--fail);
     font-weight: var(--fw-semibold);
   }
 
-  .cv .ad-dl.is-hunk {
+  .cv .ad-dl-row.is-hunk {
     background: var(--accent-soft);
   }
 
-  .cv .ad-dl.is-hunk .ad-dl-code {
+  .cv .ad-dl-row.is-hunk .ad-dl-code {
     color: var(--accent-t);
-    padding-top: 2px;
-    padding-bottom: 2px;
   }
 
-  .cv .ad-dl.is-meta .ad-dl-code {
+  .cv .ad-dl-row.is-meta .ad-dl-code {
     color: var(--t3);
   }
 
@@ -756,14 +835,26 @@
   .cv .ad-sub-note {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 6px var(--sp-3);
     border-bottom: 1px solid var(--hairline);
     background: var(--bg-subtle);
     color: var(--t2);
     font: var(--fw-normal) var(--fs-xs)/18px var(--font);
+    flex: none;
   }
 
+  .cv .ad-sub-note.is-action {
+    justify-content: flex-start;
+  }
+
+  .cv .ad-sub-note.is-action > span {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
+  .cv .ad-sub-note.is-action svg,
   .cv .ad-sub-note.is-safe svg {
     width: 14px;
     height: 14px;
@@ -778,15 +869,57 @@
     min-width: max-content;
   }
 
+  .cv .ad-code-lines.ad-vlist {
+    position: relative;
+    padding: 0;
+    min-width: 100%;
+  }
+
+  .cv .ad-vlist-win {
+    position: absolute;
+    top: 8px;
+    left: 0;
+    min-width: 100%;
+    width: max-content;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cv .ad-diff-vlist .ad-vlist-win {
+    top: 0;
+  }
+
   .cv .ad-code-lines.is-wrap {
     min-width: 0;
     width: 100%;
+  }
+
+  .cv .ad-code-chunk {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 10000px;
+  }
+
+  .cv .ad-load-more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    background: var(--bg-subtle);
+    color: var(--t2);
+    font: var(--fw-normal) var(--fs-xs)/18px var(--font);
   }
 
   .cv .ad-cl {
     display: flex;
     align-items: flex-start;
     padding-right: var(--sp-4);
+  }
+
+  .cv .ad-vlist .ad-cl {
+    height: 20px;
   }
 
   .cv .ad-cl-n {

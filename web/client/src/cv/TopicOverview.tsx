@@ -144,7 +144,7 @@ export const MobileTopicMemory: React.FC<{ topicKey: string }> = ({ topicKey }) 
 
 /** 右栏只放进度：步骤清单、预计还要多久，加所在专项（“最近动静”和时间线重复，夜航 v2 去掉） */
 
-/** 右栏的「交付物」：各轮的产物按文件归在一起，标第几版和时间；支持 artifact_fetch 时各版本均走页内预览，旧版自动保持云空间原链 */
+/** 右栏的「交付物」：各轮的产物按文件归在一起，标第几版和时间；支持 artifact_fetch 时最新版本走页内预览，历史旧版本有飞书链接时保持云空间原链查看历史快照 */
 const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ files, topicKey }) => {
   const desktop: boolean = useIsDesktop();
   const topNav = useNavigate();
@@ -162,7 +162,7 @@ const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ file
     const jobId: string = ver.job_id !== null && ver.job_id !== undefined ? String(ver.job_id) : '';
     if (!topicKey || !jobId) return;
     const item = { name, key: ver.key, link: ver.link, size: ver.size };
-    if (forceSplit || (desktop && (e.metaKey || e.altKey))) {
+    if (forceSplit || (desktop && e.altKey)) {
       e.preventDefault();
       e.stopPropagation();
       openArtifactInSplit({ topicKey, jobId, item, desktop, viewportWidth, navigate: topNav });
@@ -191,7 +191,7 @@ const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ file
                   href={previewPath}
                   className="a-rf-main"
                   data-testid="rail-artifact-preview-link"
-                  title={desktop ? `页内预览 ${f.name}（⌘/Alt + 点击右侧分屏）` : `页内预览 ${f.name}`}
+                  title={desktop ? `页内预览 ${f.name}（Alt + 点击右侧分屏）` : `页内预览 ${f.name}`}
                   onPointerDown={() => {
                     registerArtifactMeta(topicKey, jobId, refKey, {
                       name: f.name,
@@ -200,7 +200,7 @@ const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ file
                     });
                   }}
                   onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                    if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
+                    if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.metaKey) return;
                     openVersion(e, f.name, v);
                   }}
                 >
@@ -214,7 +214,7 @@ const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ file
                       className="afiles-ibtn"
                       data-testid="rail-artifact-split-btn"
                       aria-label={`在右侧分屏打开 ${f.name}`}
-                      title="在右侧分屏打开（⌘/Alt + 点击）"
+                      title="在右侧分屏打开（Alt + 点击）"
                       onClick={(e: React.MouseEvent<HTMLButtonElement>) => openVersion(e, f.name, v, true)}
                     >
                       <Columns2 strokeWidth={1.6} aria-hidden="true" />
@@ -242,35 +242,18 @@ const FilesPanel: React.FC<{ files: Deliverable[]; topicKey: string }> = ({ file
               <span className="a-rolder">
                 {f.versions.slice(1, 4).map((o: FileVersion, i: number) => {
                   const verNum: number = f.versions.length - 1 - i;
-                  const oJob: string = o.job_id !== null && o.job_id !== undefined ? String(o.job_id) : '';
-                  const oPreview: boolean = Boolean(topicKey) && canPreviewArtifact({ name: f.name, key: o.key }, oJob, ops);
-                  const oRef: string = oPreview ? artifactRefKey({ name: f.name, key: o.key }) : '';
-                  const oPath: string = oPreview && oRef ? artifactDocPath(topicKey, oJob, oRef) : '';
-                  if (oPreview && oPath) {
-                    return (
+                  return o.link
+                    ? (
                       <a
                         key={i}
-                        href={oPath}
-                        className="a-rolder-btn"
-                        title={`页内预览 ${f.name} v${verNum}`}
-                        onPointerDown={() => {
-                          registerArtifactMeta(topicKey, oJob, oRef, {
-                            name: f.name,
-                            link: o.link,
-                            size: o.size,
-                          });
-                        }}
-                        onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                          if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
-                          openVersion(e, f.name, o);
-                        }}
+                        href={o.link}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={`在飞书云空间查看 ${f.name} v${verNum} 历史快照`}
                       >
                         v{verNum}
                       </a>
-                    );
-                  }
-                  return o.link
-                    ? <a key={i} href={o.link} target="_blank" rel="noreferrer">v{verNum}</a>
+                    )
                     : <em key={i}>v{verNum}</em>;
                 })}
               </span>

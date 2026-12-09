@@ -1,11 +1,12 @@
 /**
  * 产物页内预览主容器（供 DocTabPage /docs/artifact/:topicKey/:jobId/:artifactKey 承载）：
  * - 统一管理按需拉取（canDo(ops, 'artifact_fetch')）、16 份模块级 LRU 缓存与 180ms 延迟骨架屏；
- * - 顶栏提供文件名、大小、视图切换、复制、与原话题左右分屏、飞书云空间原链与强制刷新；
- * - 同轮包含多份产物时在顶栏下方提供轻量快切条（标 data-preview-stay 保持临时预览签原地复用）；
- * - 按回执 kind 与扩展名分发至 Markdown / Unified Diff / Log / JSON / 代码与 SVG 源码 / 图片 / 下载与降级态。
+ * - 区分设置接口失败与旧 Bridge 不支持，离页立即中止轮询，强刷清切片，已有缓存刷新失败弹轻提示；
+ * - 舞台外包局部 ErrorBoundary（resetKeys={[docKey, result]}），异常时仅降级当前签并提供「按纯文本查看」；
+ * - 顶栏与渲染器间只计算一次 Markdown 目录/Log/JSON 解析结果并稳定化回调，防止快照轮询触发整表重建。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ErrorBoundary } from 'react-error-boundary';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -33,10 +34,15 @@ import { useSettings, useSnapshot, useTurns, useWebOps } from '@client/src/hooks
 import { fileSize } from './artifactList';
 import {
   classifyArtifactRenderer,
+  extractArtifactMarkdownHeadings,
   parseLogLines,
+  shouldDefaultMarkdownToRaw,
   tryParseJsonDocument,
   type ArtifactErrorKind,
   type ArtifactRendererKind,
+  type ArtifactTocResult,
+  type JsonParseOutcome,
+  type ParsedLogLines,
 } from './artifactModel';
 import { ArtifactFileIcon } from './ArtifactIcon';
 import {
@@ -49,6 +55,7 @@ import {
   ArtifactMarkdownView,
   ArtifactSourceView,
   ArtifactTruncationBar,
+  PlainNumberedLines,
 } from './ArtifactRenderers';
 import {
   fetchArtifact,
@@ -56,6 +63,7 @@ import {
   openArtifactInSplit,
   openArtifactPreview,
   saveUploadedArtifact,
+  setArtifactDownloading,
   useArtifactRuntime,
 } from './artifactStore';
 import {
@@ -65,14 +73,17 @@ import {
   useCachedArtifactDoc,
 } from './docCache';
 import { artifactDocKey, artifactRefKey, parseArtifactRef } from './docRoute';
+import { shortWhen } from './format';
 import { topicAllows } from './groups';
-import { extractMarkdownHeadings } from './noteModel';
 import { Head } from './Shell';
 import { useSplitViewport } from './splitLayout';
 import { canDo } from './webOps';
+import { setWorkTabTitle, useWorkTabs, type WorkTab } from './workTabs';
 import './artifacts.css';
 
 const SKELETON_DELAY_MS = 180;
+const EMPTY_TOC: ArtifactTocResult = { headings: [], total: 0, truncated: false };
+const EMPTY_LOG: ParsedLogLines = { lines: [], errorCount: 0, warnCount: 0, droppedLeadingPartial: false };
 
 export interface ArtifactDocViewProps {
   topicKey: string;
@@ -96,11 +107,17 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
   const { data: turnsData } = useTurns(topicKey);
   const settingsQuery = useSettings();
   const ops: readonly string[] | undefined = useWebOps();
+  const workTabs = useWorkTabs();
 
   const docKey: string = artifactDocKey(topicKey, jobId, artifactKey);
   const cached = useCachedArtifactDoc(topicKey, jobId, artifactKey);
   const meta = useArtifactMeta(docKey);
   const runtime = useArtifactRuntime(topicKey, jobId, artifactKey);
+
+  const persistedTitle: string | undefined = useMemo(
+    () => workTabs.find((tb: WorkTab) => tb.type === 'doc' && tb.key === docKey)?.title,
+    [workTabs, docKey],
+  );
 
   const topic: SnapshotTopic | undefined = useMemo(
     () => snap?.topics.find((t: SnapshotTopic) => t.key === topicKey),
@@ -132,16 +149,19 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
   }, [siblings, artifactKey, parsedRef]);
 
   const feishuLink: string | undefined = currentItem?.link || cached?.link || meta?.link;
+  const feishuLinkRef = useRef<string | undefined>(feishuLink);
+  feishuLinkRef.current = feishuLink;
   const displayName: string =
     cached?.result?.name
     || cached?.name
     || currentItem?.name
     || meta?.name
+    || persistedTitle
     || (parsedRef?.by === 'name' ? parsedRef.name : `产物 ${artifactKey.slice(0, 8)}`);
   const displayExt: string = cached?.result?.ext || cached?.ext || '';
   const displaySize: number | undefined = cached?.result?.size ?? cached?.knownSize ?? currentItem?.size ?? meta?.size;
 
-  // 冷刷新直达路由时，轮次到位即补登文件名与飞书链接，顶签栏与分屏头立即同步
+  // 冷刷新直达路由时，轮次到位即补登文件名与飞书链接，并固化持久化工作签标题
   useEffect(() => {
     if (!currentItem) return;
     registerArtifactMeta(topicKey, jobId, artifactKey, {
@@ -149,21 +169,35 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
       link: currentItem.link,
       size: currentItem.size,
     });
-  }, [topicKey, jobId, artifactKey, currentItem]);
+    setWorkTabTitle({ type: 'doc', key: docKey }, currentItem.name);
+  }, [topicKey, jobId, artifactKey, docKey, currentItem]);
 
   const supportsFetch: boolean = canDo(ops, 'artifact_fetch');
+  const settingsFailed: boolean = settingsQuery.isError && ops === undefined;
   const opsSettled: boolean = ops !== undefined || (!settingsQuery.isLoading && settingsQuery.fetchStatus === 'idle');
-  const unsupportedBridge: boolean = opsSettled && !supportsFetch;
+  const unsupportedBridge: boolean = opsSettled && !settingsFailed && !supportsFetch;
 
-  // 触发按需拉取（命中 16 份 LRU 缓存零网络请求）
+  // 触发按需拉取（命中 16 份 LRU 缓存零网络请求；离页或切产物时经 gone 立即停轮询，不因 feishuLink 异步补全而误中止）
   useEffect(() => {
-    if (!supportsFetch || !topicKey || !jobId || !artifactKey) return;
-    void fetchArtifact({ topicKey, jobId, artifactKey, mode: 'preview', qc, link: feishuLink });
-  }, [supportsFetch, topicKey, jobId, artifactKey, qc, feishuLink]);
+    if (!supportsFetch || !topicKey || !jobId || !artifactKey) return undefined;
+    let active = true;
+    void fetchArtifact({
+      topicKey,
+      jobId,
+      artifactKey,
+      mode: 'preview',
+      qc,
+      link: feishuLinkRef.current,
+      gone: () => !active,
+    });
+    return () => {
+      active = false;
+    };
+  }, [supportsFetch, topicKey, jobId, artifactKey, qc]);
 
   // 加载骨架屏延迟 180ms，避免缓存命中或毫秒级响应闪烁
   const [showSkeleton, setShowSkeleton] = useState<boolean>(false);
-  const waitingFirstLoad: boolean = !cached?.result && !runtime.errorKind && !unsupportedBridge && (runtime.loading || !opsSettled);
+  const waitingFirstLoad: boolean = !cached?.result && !runtime.errorKind && !unsupportedBridge && !settingsFailed && (runtime.loading || !opsSettled);
   useEffect(() => {
     if (!waitingFirstLoad) {
       setShowSkeleton(false);
@@ -175,6 +209,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
 
   // 视图局部交互态（随切换产物重置，不影响缓存）
   const [tocOpen, setTocOpen] = useState<boolean>(() => desktop && !inSplit);
+  const [mdForceRich, setMdForceRich] = useState<boolean>(false);
   const [diffMode, setDiffMode] = useState<'diff' | 'raw'>('diff');
   const [diffTreeOpen, setDiffTreeOpen] = useState<boolean>(() => desktop && !inSplit);
   const [logErrorOnly, setLogErrorOnly] = useState<boolean>(false);
@@ -182,22 +217,32 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
   const [jsonExpandGen, setJsonExpandGen] = useState<{ mode: 'default' | 'all' | 'none'; seq: number }>({ mode: 'default', seq: 0 });
   const [wrap, setWrap] = useState<boolean>(false);
   const [copied, setCopied] = useState<boolean>(false);
+  const [forcePlainText, setForcePlainText] = useState<boolean>(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const result: ArtifactFetchResult | undefined = cached?.result;
+  const hasCachedResultRef = useRef<boolean>(false);
+  hasCachedResultRef.current = Boolean(result);
 
   useEffect(() => {
     setDiffMode('diff');
+    setMdForceRich(false);
     setLogErrorOnly(false);
     setJsonMode('tree');
     setJsonExpandGen({ mode: 'default', seq: 0 });
     setWrap(false);
     setCopied(false);
+    setForcePlainText(false);
     setTocOpen(desktop && !inSplit);
     setDiffTreeOpen(desktop && !inSplit);
   }, [topicKey, jobId, artifactKey, desktop, inSplit]);
 
+  // 刷新或切换切片后若拿到新结果，解除错误边界后的纯文本降级锁
+  useEffect(() => {
+    setForcePlainText(false);
+  }, [result]);
+
   // 从 LRU 缓存恢复滚动位置
-  const result: ArtifactFetchResult | undefined = cached?.result;
   useEffect(() => {
     const el: HTMLDivElement | null = scrollRef.current;
     if (!el || !result) return;
@@ -215,56 +260,97 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
     return classifyArtifactRenderer(result.name || displayName, result.ext || displayExt);
   }, [result, displayName, displayExt]);
 
-  const mdHeadingCount: number = useMemo(() => {
-    if (rendererKind !== 'markdown' || result?.kind !== 'text') return 0;
-    return extractMarkdownHeadings(result.text).length;
+  const largeMarkdown: boolean = useMemo(() => {
+    if (rendererKind !== 'markdown' || result?.kind !== 'text') return false;
+    return shouldDefaultMarkdownToRaw(result.text);
   }, [rendererKind, result]);
 
-  const logErrorCount: number = useMemo(() => {
-    if (rendererKind !== 'log' || result?.kind !== 'text') return 0;
-    return parseLogLines(result.text).errorCount;
+  const mdShowingRaw: boolean = largeMarkdown && !mdForceRich;
+
+  // 目录大纲只在父组件线性解析一次后下传，避免重复解析与超大文档源码态无谓计算
+  const mdToc: ArtifactTocResult = useMemo(() => {
+    if (rendererKind !== 'markdown' || mdShowingRaw || result?.kind !== 'text') return EMPTY_TOC;
+    return extractArtifactMarkdownHeadings(result.text);
+  }, [rendererKind, mdShowingRaw, result]);
+
+  // 日志只在父组件解析一次后下传，避免 7.5 万行日志父子重复切分
+  const parsedLog: ParsedLogLines = useMemo(() => {
+    if (rendererKind !== 'log' || result?.kind !== 'text') return EMPTY_LOG;
+    return parseLogLines(result.text, { truncated: result.truncated, slice: result.slice });
   }, [rendererKind, result]);
 
-  const jsonTreeReady: boolean = useMemo(() => {
-    if (rendererKind !== 'json' || result?.kind !== 'text') return false;
-    return tryParseJsonDocument(result.text, result.truncated, result.ext).ok;
+  // JSON 只在父组件解析一次后下传
+  const parsedJson: JsonParseOutcome | null = useMemo(() => {
+    if (rendererKind !== 'json' || result?.kind !== 'text') return null;
+    return tryParseJsonDocument(result.text, result.truncated, result.ext);
   }, [rendererKind, result]);
 
-  const handleRefresh = (): void => {
+  const jsonTreeReady: boolean = Boolean(parsedJson?.ok);
+
+  const handleCloseToc = useCallback((): void => setTocOpen(false), []);
+  const handleShowAllLog = useCallback((): void => setLogErrorOnly(false), []);
+  const handleSetMdRaw = useCallback((raw: boolean): void => setMdForceRich(!raw), []);
+
+  const handleRetrySettings = useCallback((): void => {
+    void settingsQuery.refetch();
+  }, [settingsQuery]);
+
+  const handleRefresh = useCallback((): void => {
     if (!supportsFetch) return;
-    void fetchArtifact({ topicKey, jobId, artifactKey, mode: 'preview', qc, force: true, link: feishuLink });
-  };
+    const hadResult: boolean = hasCachedResultRef.current;
+    void fetchArtifact({ topicKey, jobId, artifactKey, mode: 'preview', qc, force: true, link: feishuLink }).then((out) => {
+      if (!out.ok && !out.aborted && hadResult) {
+        toast.error(out.message || '刷新失败，当前仍显示上次缓存内容');
+      }
+    });
+  }, [supportsFetch, topicKey, jobId, artifactKey, qc, feishuLink]);
 
-  const handleSelectSlice = (slice: 'head' | 'tail'): void => {
+  const handleSelectSlice = useCallback((slice: 'head' | 'tail'): void => {
     if (!supportsFetch) return;
     void fetchArtifact({ topicKey, jobId, artifactKey, mode: slice, qc, link: feishuLink }).then((out) => {
-      if (!out.ok && out.message) toast.error(out.message);
+      if (!out.ok && !out.aborted && out.message) toast.error(out.message);
     });
-  };
+  }, [supportsFetch, topicKey, jobId, artifactKey, qc, feishuLink]);
 
-  const handleDownloadFull = async (): Promise<void> => {
+  const handleDownloadFull = useCallback(async (): Promise<void> => {
     if (result?.kind === 'file') {
-      const saved = await saveUploadedArtifact(result);
-      if (!saved.ok && saved.message) toast.error(saved.message);
+      setArtifactDownloading(topicKey, jobId, artifactKey, true);
+      try {
+        const saved = await saveUploadedArtifact(result);
+        if (!saved.ok && saved.message) toast.error(saved.message);
+      } finally {
+        setArtifactDownloading(topicKey, jobId, artifactKey, false);
+      }
       return;
     }
     if (!supportsFetch) return;
     const out = await fetchArtifact({ topicKey, jobId, artifactKey, mode: 'download', qc, link: feishuLink });
     if (!out.ok || !out.result) {
-      toast.error(out.message || '未能准备完整下载，请去飞书云空间打开');
+      if (!out.aborted) {
+        toast.error(out.message || '未能准备完整下载，请去飞书云空间打开');
+      }
       return;
     }
     if (out.result.kind === 'file') {
-      const saved = await saveUploadedArtifact(out.result as ArtifactFetchFile);
-      if (!saved.ok && saved.message) toast.error(saved.message);
+      setArtifactDownloading(topicKey, jobId, artifactKey, true);
+      try {
+        const saved = await saveUploadedArtifact(out.result as ArtifactFetchFile);
+        if (!saved.ok && saved.message) toast.error(saved.message);
+      } finally {
+        setArtifactDownloading(topicKey, jobId, artifactKey, false);
+      }
       return;
     }
     if (out.result.kind === 'fallback') {
       toast.error(out.result.message || '该文件不支持直接下载，请去飞书云空间打开');
     }
-  };
+  }, [result, supportsFetch, topicKey, jobId, artifactKey, qc, feishuLink]);
 
-  const handleCopyAll = (): void => {
+  const handleDownloadFullClick = useCallback((): void => {
+    void handleDownloadFull();
+  }, [handleDownloadFull]);
+
+  const handleCopyAll = useCallback((): void => {
     if (result?.kind !== 'text') return;
     void copyText(result.text, { readonly: true }).then((ok: boolean) => {
       if (!ok) {
@@ -274,21 +360,23 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     });
-  };
+  }, [result]);
 
-  const handleSiblingClick = (e: React.MouseEvent<HTMLButtonElement>, item: ArtifactItem): void => {
-    if (desktop && (e.metaKey || e.altKey)) {
+  const handleSiblingClick = useCallback((e: React.MouseEvent<HTMLButtonElement>, item: ArtifactItem): void => {
+    if (desktop && e.altKey && !e.ctrlKey && !e.shiftKey) {
       e.preventDefault();
       openArtifactInSplit({ topicKey, jobId, item, desktop, viewportWidth, navigate: topNav });
       return;
     }
     openArtifactPreview({ topicKey, jobId, item, desktop, viewportWidth, navigate: topNav });
-  };
+  }, [desktop, topicKey, jobId, viewportWidth, topNav]);
 
   const showWrapControl: boolean = Boolean(
     result?.kind === 'text'
     && (
-      rendererKind === 'log'
+      forcePlainText
+      || mdShowingRaw
+      || rendererKind === 'log'
       || rendererKind === 'code'
       || rendererKind === 'text'
       || rendererKind === 'svg-source'
@@ -296,8 +384,25 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
     ),
   );
 
+  const busyFetching: boolean = runtime.loading || runtime.sliceLoading;
+  const refreshTitle: string = cached?.fetchedAt
+    ? `重新拉取最新内容（上次取于 ${shortWhen(cached.fetchedAt / 1000)}，15 秒内重复刷新会复用服务端结果）`
+    : '重新拉取最新内容（15 秒内重复刷新会复用服务端结果）';
+
   let bodyNode: React.ReactNode = null;
-  if (unsupportedBridge) {
+  if (settingsFailed && !result) {
+    bodyNode = (
+      <ArtifactFallbackView
+        kind="failed"
+        message="暂时无法读取开发机能力配置，请检查连接后重试。"
+        name={displayName}
+        size={displaySize}
+        link={feishuLink}
+        loading={settingsQuery.isFetching}
+        onRetry={handleRetrySettings}
+      />
+    );
+  } else if (unsupportedBridge) {
     bodyNode = (
       <ArtifactFallbackView
         kind="unsupported"
@@ -314,6 +419,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         name={displayName}
         size={displaySize}
         link={feishuLink}
+        loading={busyFetching}
         onRetry={handleRefresh}
       />
     );
@@ -335,6 +441,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         name={result.name || displayName}
         size={result.size ?? displaySize}
         link={feishuLink}
+        loading={busyFetching}
         onRetry={handleRefresh}
       />
     );
@@ -346,7 +453,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         file={result}
         link={feishuLink}
         downloading={runtime.downloading}
-        onDownload={() => void handleDownloadFull()}
+        onDownload={handleDownloadFullClick}
       />
     );
   } else {
@@ -355,20 +462,41 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
       <div className="ad-text-stage">
         <ArtifactTruncationBar
           result={textRes}
-          sliceLoading={runtime.sliceLoading}
+          sliceLoading={busyFetching}
           downloading={runtime.downloading}
           onSelectSlice={handleSelectSlice}
-          onDownloadFull={() => void handleDownloadFull()}
+          onDownloadFull={handleDownloadFullClick}
         />
-        {rendererKind === 'markdown' ? (
+        {forcePlainText ? (
+          <div className="ad-md-raw-wrap" data-testid="artifact-renderer-plaintext-fallback">
+            <div className="ad-sub-note is-action">
+              <span>当前已切换为纯文本安全视图展示原文。</span>
+              <button type="button" className="btn sm" onClick={() => setForcePlainText(false)}>
+                恢复默认视图
+              </button>
+            </div>
+            <div
+              ref={scrollRef}
+              className="ad-code-scroll"
+              onScroll={(e: React.UIEvent<HTMLDivElement>) => handleScrollPos(e.currentTarget.scrollTop)}
+            >
+              <PlainNumberedLines text={textRes.text} wrap={wrap} scrollRef={scrollRef} />
+            </div>
+          </div>
+        ) : rendererKind === 'markdown' ? (
           <ArtifactMarkdownView
             text={textRes.text}
             name={displayName}
             link={feishuLink}
             topicKey={topicKey}
             topicReadOnly={topicReadOnly}
+            toc={mdToc}
             tocOpen={tocOpen}
-            onCloseToc={() => setTocOpen(false)}
+            onCloseToc={handleCloseToc}
+            largeMarkdown={largeMarkdown}
+            renderAsRaw={mdShowingRaw}
+            wrap={wrap}
+            onSetRenderAsRaw={handleSetMdRaw}
             scrollRef={scrollRef}
             onScrollPosition={handleScrollPos}
           />
@@ -382,18 +510,19 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
           />
         ) : rendererKind === 'log' ? (
           <ArtifactLogView
-            text={textRes.text}
+            parsed={parsedLog}
+            truncated={textRes.truncated}
+            slice={textRes.slice}
             errorOnly={logErrorOnly}
             wrap={wrap}
-            onShowAll={() => setLogErrorOnly(false)}
+            onShowAll={handleShowAllLog}
             scrollRef={scrollRef}
             onScrollPosition={handleScrollPos}
           />
-        ) : rendererKind === 'json' ? (
+        ) : rendererKind === 'json' && parsedJson ? (
           <ArtifactJsonView
             text={textRes.text}
-            ext={textRes.ext}
-            truncated={textRes.truncated}
+            parsed={parsedJson}
             mode={jsonMode}
             wrap={wrap}
             expandGen={jsonExpandGen}
@@ -419,7 +548,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
     <div
       className={`doc-tab-page ad-page${inSplit ? ' is-split' : ''}`}
       data-testid="artifact-doc-page"
-      data-artifact-kind={result?.kind ?? (runtime.errorKind ? 'error' : 'loading')}
+      data-artifact-kind={result?.kind ?? (runtime.errorKind || settingsFailed ? 'error' : 'loading')}
     >
       {!inSplit && !desktop ? (
         <Head
@@ -448,7 +577,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
           {rendererKind === 'svg-source' ? (
             <span className="ad-meta-lbl short" data-testid="artifact-svg-pill">SVG 源码</span>
           ) : null}
-          {rendererKind === 'markdown' && mdHeadingCount > 0 ? (
+          {!forcePlainText && rendererKind === 'markdown' && !mdShowingRaw && mdToc.headings.length > 0 ? (
             <button
               type="button"
               className={`ad-act-btn short${tocOpen ? ' is-on' : ''}`}
@@ -460,7 +589,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
               <span>目录</span>
             </button>
           ) : null}
-          {rendererKind === 'diff' && diffMode === 'diff' ? (
+          {!forcePlainText && rendererKind === 'diff' && diffMode === 'diff' ? (
             <button
               type="button"
               className={`ad-act-btn short${diffTreeOpen ? ' is-on' : ''}`}
@@ -475,7 +604,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         </div>
 
         <div className="ad-head-r">
-          {rendererKind === 'diff' ? (
+          {!forcePlainText && rendererKind === 'diff' ? (
             <div className="ad-seg" role="tablist" aria-label="Diff 展示方式" data-testid="diff-mode-switch">
               <button
                 type="button"
@@ -498,7 +627,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
             </div>
           ) : null}
 
-          {rendererKind === 'log' ? (
+          {!forcePlainText && rendererKind === 'log' ? (
             <button
               type="button"
               className={`ad-act-btn short${logErrorOnly ? ' is-on' : ''}`}
@@ -507,11 +636,11 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
               onClick={() => setLogErrorOnly((v: boolean) => !v)}
             >
               <Filter strokeWidth={1.6} aria-hidden="true" />
-              <span>只看 ERROR{logErrorCount > 0 ? ` (${logErrorCount})` : ''}</span>
+              <span>只看 ERROR{parsedLog.errorCount > 0 ? ` (${parsedLog.errorCount})` : ''}</span>
             </button>
           ) : null}
 
-          {rendererKind === 'json' && jsonTreeReady ? (
+          {!forcePlainText && rendererKind === 'json' && jsonTreeReady ? (
             <>
               <div className="ad-seg" role="tablist" aria-label="JSON 展示方式" data-testid="json-view-switch">
                 <button
@@ -577,7 +706,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
                 className="ad-act-btn short"
                 title="与原话题左右分屏对照"
                 data-testid="artifact-split-with-topic"
-                onClick={() => openArtifactBesideTopic({ topicKey, jobId, artifactKey, viewportWidth, navigate: topNav })}
+                onClick={() => openArtifactBesideTopic({ topicKey, jobId, artifactKey, title: displayName, viewportWidth, navigate: topNav })}
               >
                 <Columns2 strokeWidth={1.6} aria-hidden="true" />
                 <span>分屏对照</span>
@@ -608,12 +737,12 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
               type="button"
               className="ad-ic-btn"
               aria-label="重新拉取产物"
-              title="重新拉取最新内容"
-              disabled={runtime.loading}
+              title={refreshTitle}
+              disabled={runtime.loading || runtime.sliceLoading}
               data-testid="artifact-refresh-btn"
               onClick={handleRefresh}
             >
-              <RefreshCw className={runtime.loading ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
+              <RefreshCw className={busyFetching ? 'spin' : undefined} strokeWidth={1.6} aria-hidden="true" />
             </button>
           ) : null}
         </div>
@@ -638,7 +767,7 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
                   type="button"
                   className={`ad-sib-chip short${active ? ' is-on' : ''}`}
                   aria-current={active ? 'page' : undefined}
-                  title={`${item.name}${desktop ? '（⌘/Alt + 点击右侧分屏）' : ''}`}
+                  title={`${item.name}${desktop ? '（Alt + 点击右侧分屏）' : ''}`}
                   onClick={(e: React.MouseEvent<HTMLButtonElement>) => handleSiblingClick(e, item)}
                 >
                   <ArtifactFileIcon name={item.name} className="ad-sib-ic" />
@@ -650,9 +779,34 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
         </div>
       ) : null}
 
-      <div className="ad-stage">
-        {bodyNode}
-      </div>
+      <ErrorBoundary
+        resetKeys={[docKey, result]}
+        fallbackRender={({ resetErrorBoundary }) => (
+          <div className="ad-stage" data-testid="artifact-error-boundary">
+            <ArtifactFallbackView
+              kind="failed"
+              title="渲染这份产物时出错"
+              message="这份产物内容触发了渲染异常，仅影响当前签。可切换按纯文本查看，或去飞书云空间打开。"
+              name={displayName}
+              size={displaySize}
+              link={feishuLink}
+              onRetry={() => {
+                setForcePlainText(false);
+                resetErrorBoundary();
+                handleRefresh();
+              }}
+              onViewPlainText={result?.kind === 'text' ? () => {
+                setForcePlainText(true);
+                resetErrorBoundary();
+              } : undefined}
+            />
+          </div>
+        )}
+      >
+        <div className="ad-stage">
+          {bodyNode}
+        </div>
+      </ErrorBoundary>
     </div>
   );
 };

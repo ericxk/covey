@@ -959,7 +959,7 @@ export const WorkTabBar: React.FC = () => {
               const artifactMeta = parsedDoc?.docKind === 'artifact' ? getArtifactMeta(tb.key) : undefined;
               const liveTitle: string | undefined = parsedDoc?.docKind === 'note'
                 ? noteEntries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
-                : artifactMeta?.name;
+                : (artifactMeta?.name || tb.title);
               const metaDoc = resolveDocDisplayMeta(tb.key, snap, { docTitleOverride: liveTitle, docUrlOverride: artifactMeta?.link });
               const title: string = metaDoc.shortTitle || metaDoc.title || tb.key;
               const fullTitle: string = metaDoc.title || tb.key;

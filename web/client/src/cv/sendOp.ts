@@ -70,6 +70,8 @@ export function attachQueueDropRecall(opId: string, recallText: string): void {
 export interface OpResult {
   phase: Extract<OpPhase, 'done' | 'failed' | 'unsent' | 'timeout'>;
   message: string;
+  /** HTTP 响应状态码（如 400/403/404，供调用方区分服务端拒收与网络断开） */
+  status?: number;
   settled?: Promise<boolean>;
   /** 只读按需拉取（如 steps_fetch）随回执返回的数据 */
   data?: OutboxStatus['data'];
@@ -385,9 +387,10 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
     posted = await postOutbox(body, waitSec);
   } catch (e) {
     const msg: string = errorText(e);
+    const status: number | undefined = httpStatusOf(e);
     clearSeenDedupeIfNeeded(op ?? undefined);
     pendingOps.patch(body.op_id, { phase: 'unsent', error: msg, settled: true });
-    return { phase: 'unsent', message: msg };
+    return { phase: 'unsent', message: msg, ...(status !== undefined ? { status } : {}) };
   }
   const trackedBody: OutboxRequest = posted?.op_id && posted.op_id !== body.op_id
     ? { ...body, op_id: posted.op_id }

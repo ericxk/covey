@@ -19,8 +19,126 @@ import { canDo } from './webOps';
 /** 前端单次拉取产物等待上限（15 秒无响应进入超时降级卡，避免长时间干等） */
 export const ARTIFACT_FETCH_WAIT_MS = 15_000;
 
+/** 超过 128 KiB 的 Markdown 默认按源码展示，避免主线程同步解析数万节点造成卡顿 */
+export const ARTIFACT_MD_AUTO_RAW_BYTES = 128 * 1024;
+
+/** Markdown 目录大纲条目上限，避免上万个标题渲染出上万个目录按钮 */
+export const ARTIFACT_TOC_MAX_HEADINGS = 500;
+
+/** JSON 结构树「全部展开」行预算上限，避免超宽嵌套网格瞬间展开数十万行 */
+export const JSON_EXPAND_ALL_MAX_ROWS = 5000;
+
+/** JSON 单层默认分页展示条目数（与渲染器 JsonNodeRow 保持一致） */
+export const JSON_CHILDREN_PAGE = 200;
+
 /** 合法的任务号格式（与服务端 workbench.outbox-check.ts 保持一致） */
 const JOB_ID_RE = /^\d{1,12}$/u;
+
+const utf8Encoder: TextEncoder | null = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+/** 计算字符串的 UTF-8 字节长度（供大 Markdown 默认源码阈值判定） */
+export function utf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (utf8Encoder) return utf8Encoder.encode(text).length;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code: number = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+/** 超过 128 KiB 的 Markdown 产物默认按源码展示，由用户按需点击渲染 */
+export function shouldDefaultMarkdownToRaw(text: string): boolean {
+  if (!text) return false;
+  // 纯 ASCII 下字符数即为字节数，先快速短路避免不必要编码
+  if (text.length > ARTIFACT_MD_AUTO_RAW_BYTES) return true;
+  if (text.length * 3 <= ARTIFACT_MD_AUTO_RAW_BYTES) return false;
+  return utf8ByteLength(text) > ARTIFACT_MD_AUTO_RAW_BYTES;
+}
+
+const COVEY_TOPIC_SCHEME = 'covey-topic:';
+
+/** 安全解析 covey-topic: 站内话题链接，遇畸形百分号编码（如 %E0）返回 null 避免整页崩溃 */
+export function decodeCoveyTopicHref(href: string | undefined): string | null {
+  if (!href || !href.startsWith(COVEY_TOPIC_SCHEME)) return null;
+  const raw: string = href.slice(COVEY_TOPIC_SCHEME.length);
+  if (!raw) return null;
+  try {
+    const decoded: string = decodeURIComponent(raw);
+    return decoded || null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ArtifactMarkdownHeading {
+  index: number;
+  level: number;
+  text: string;
+}
+
+export interface ArtifactTocResult {
+  headings: ArtifactMarkdownHeading[];
+  total: number;
+  truncated: boolean;
+}
+
+const MD_FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/u;
+const MD_HEADING_RE = /^(#{1,6})[ \t]+(.*)$/u;
+const MD_CLOSING_HASHES_RE = /(?:^|[ \t])#+$/u;
+
+/** 线性解析 Markdown 标题目录（无回溯爆炸，忽略围栏代码块内 #，并按上限截断） */
+export function extractArtifactMarkdownHeadings(
+  markdown: string,
+  maxCount: number = ARTIFACT_TOC_MAX_HEADINGS,
+): ArtifactTocResult {
+  if (!markdown) return { headings: [], total: 0, truncated: false };
+  const headings: ArtifactMarkdownHeading[] = [];
+  let total = 0;
+  let fenceChar = '';
+  let fenceLen = 0;
+  const lines: string[] = markdown.split(/\r?\n/u);
+  for (const raw of lines) {
+    const fm = MD_FENCE_RE.exec(raw);
+    if (fm) {
+      const ch: string = fm[1][0];
+      const len: number = fm[1].length;
+      if (!fenceChar) {
+        fenceChar = ch;
+        fenceLen = len;
+      } else if (ch === fenceChar && len >= fenceLen && raw.trim().length === len) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar) continue;
+    const hm = MD_HEADING_RE.exec(raw);
+    if (!hm) continue;
+    const body: string = hm[2]
+      .trimEnd()
+      .replace(MD_CLOSING_HASHES_RE, '')
+      .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+      .replace(/[*_`~]/gu, '')
+      .trim();
+    if (!body) continue;
+    if (headings.length < maxCount) {
+      headings.push({ index: total, level: hm[1].length, text: body });
+    }
+    total += 1;
+  }
+  return {
+    headings,
+    total,
+    truncated: total > headings.length,
+  };
+}
 
 export type ArtifactRendererKind =
   | 'markdown'
@@ -394,7 +512,7 @@ export function parseUnifiedDiff(text: string): ParsedDiff {
   return { files, totalAdded, totalDeleted, preamble: cleanPreamble };
 }
 
-/* ---------- 2. Log 解析与 ERROR 筛选（保留紧跟堆栈） ---------- */
+/* ---------- 2. Log 解析与 ERROR 筛选（去 ANSI、按错误块计数、保留紧跟堆栈） ---------- */
 
 export type LogLevel = 'error' | 'warn' | 'normal';
 
@@ -404,34 +522,81 @@ export interface LogLine {
   text: string;
 }
 
-const LOG_ERROR_RE = /\b(?:ERROR|FATAL|CRITICAL|PANIC|EXCEPTION|TRACEBACK)\b|^\s*Traceback \(most recent call last\):|\bERR\b|\[E\]|"level"\s*:\s*"(?:error|fatal|critical)"|\blevel=(?:error|fatal|panic)\b/iu;
-const LOG_WARN_RE = /\b(?:WARN|WARNING)\b|\[W\]|"level"\s*:\s*"warn(?:ing)?"|\blevel=warn(?:ing)?\b/iu;
-const LOG_NEW_NON_ERR_RE = /^\s*(?:\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})[\s.,\d]*(?:\[?(?:INFO|DEBUG|TRACE|WARN|WARNING)\]?)/iu;
-const STACK_CONT_RE = /^(?:\s+\S|Caused by:|During handling of the above exception|[A-Za-z_][\w.]*(?:Error|Exception|Failure)\s*:)/u;
+export interface ParsedLogLines {
+  lines: LogLine[];
+  errorCount: number;
+  warnCount: number;
+  droppedLeadingPartial: boolean;
+}
+
+// 剥离 ANSI CSI/OSC 控制转义序列，避免 loguru/rich 等彩色日志干扰错误识别与展示
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/gu;
+
+/** 去除日志中的 ANSI 终端颜色与控制转义序列 */
+export function stripAnsi(text: string): string {
+  return text.includes('\u001b') ? text.replace(ANSI_ESCAPE_RE, '') : text;
+}
+
+const LOG_ERROR_CI_RE = /\b(?:ERROR|FATAL|CRITICAL|PANIC|PANICKED|EXCEPTION|TRACEBACK)\b|^\s*Traceback \(most recent call last\):|\bERR\b|\[E\]|"level"\s*:\s*"(?:error|fatal|critical)"|\blevel=(?:error|fatal|panic)\b/iu;
+const LOG_ERROR_CS_RE = /^\s*(?:E\d{4}\s+\d{2}:\d{2}:\d{2}|FAILED\b|E {3,}\S)/u;
+const LOG_WARN_CI_RE = /\b(?:WARN|WARNING)\b|\[W\]|"level"\s*:\s*"warn(?:ing)?"|\blevel=warn(?:ing)?\b/iu;
+const LOG_WARN_CS_RE = /^\s*W\d{4}\s+\d{2}:\d{2}:\d{2}/u;
+const LOG_TIMESTAMP_HEAD_RE = /^\s*(?:\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2}|[IWEF]\d{4}\s+\d{2}:\d{2}:\d{2})/u;
+const LOG_NEW_NON_ERR_RE = /^\s*(?:\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})[\s.,\d|]*(?:\[?(?:INFO|DEBUG|TRACE|WARN|WARNING)\]?)|^\s*[IW]\d{4}\s+\d{2}:\d{2}:\d{2}/iu;
+const STACK_CONT_RE = /^(?:\s+\S|Caused by:|During handling of the above exception|[A-Za-z_][\w.]*(?:Error|Exception|Failure)\s*:|goroutine \d+\b|created by\s|E {3,}\S|[A-Za-z0-9_./-]+\([0-9a-fx, .]*\)$)/u;
 
 export function classifyLogLine(line: string): LogLevel {
-  if (LOG_ERROR_RE.test(line)) return 'error';
-  if (LOG_WARN_RE.test(line)) return 'warn';
+  const clean: string = stripAnsi(line);
+  if (LOG_ERROR_CI_RE.test(clean) || LOG_ERROR_CS_RE.test(clean)) return 'error';
+  if (LOG_WARN_CI_RE.test(clean) || LOG_WARN_CS_RE.test(clean)) return 'warn';
   return 'normal';
 }
 
-export function parseLogLines(text: string): { lines: LogLine[]; errorCount: number; warnCount: number } {
-  if (!text) return { lines: [], errorCount: 0, warnCount: 0 };
+export function parseLogLines(
+  text: string,
+  opts?: { truncated?: boolean; slice?: 'full' | 'head' | 'tail' },
+): ParsedLogLines {
+  if (!text) return { lines: [], errorCount: 0, warnCount: 0, droppedLeadingPartial: false };
   const raw: string[] = text.replace(/\r\n/gu, '\n').split('\n');
   if (raw.length > 1 && raw[raw.length - 1] === '') raw.pop();
+
+  let droppedLeadingPartial = false;
+  if (opts?.truncated && opts.slice === 'tail' && raw.length > 1) {
+    // 末尾按字节截断时，首行通常是上一行的残缺半行，丢弃避免误导阅读与筛选
+    raw.shift();
+    droppedLeadingPartial = true;
+  }
+
   const lines: LogLine[] = [];
   let errorCount = 0;
   let warnCount = 0;
+  let inErrorBlock = false;
   for (let i = 0; i < raw.length; i += 1) {
-    const level: LogLevel = classifyLogLine(raw[i]);
-    if (level === 'error') errorCount += 1;
-    else if (level === 'warn') warnCount += 1;
-    lines.push({ num: i + 1, level, text: raw[i] });
+    const clean: string = stripAnsi(raw[i]);
+    const level: LogLevel = classifyLogLine(clean);
+    if (level === 'error') {
+      const startsNewBlock: boolean = !inErrorBlock || LOG_TIMESTAMP_HEAD_RE.test(clean);
+      if (startsNewBlock) errorCount += 1;
+      inErrorBlock = true;
+    } else if (
+      inErrorBlock
+      && clean.length > 0
+      && level !== 'warn'
+      && !LOG_NEW_NON_ERR_RE.test(clean)
+      && STACK_CONT_RE.test(clean)
+    ) {
+      // 紧跟在错误行后的堆栈/异常总结续行归属同一错误块
+    } else {
+      inErrorBlock = false;
+      if (level === 'warn') warnCount += 1;
+    }
+    lines.push({ num: i + 1, level, text: clean });
   }
-  return { lines, errorCount, warnCount };
+  return { lines, errorCount, warnCount, droppedLeadingPartial };
 }
 
-/** 只看 ERROR 时保留每一条 ERROR 及其紧跟的缩进堆栈续行，避免报错上下文被截断 */
+/** 只看 ERROR 时保留每一条 ERROR 及其紧跟的缩进堆栈与 Go goroutine 续行，避免报错上下文被截断 */
 export function filterErrorLogLines(lines: readonly LogLine[]): LogLine[] {
   const out: LogLine[] = [];
   let keepStack = false;
@@ -450,22 +615,84 @@ export function filterErrorLogLines(lines: readonly LogLine[]): LogLine[] {
   return out;
 }
 
-/* ---------- 3. JSON 解析与格式化 ---------- */
+/* ---------- 3. JSON 解析、超深嵌套保护与全部展开预算规划 ---------- */
 
 export type JsonParseOutcome =
   | { ok: true; value: unknown; formatted: string }
-  | { ok: false; reason: 'truncated' | 'jsonl' | 'invalid' };
+  | { ok: false; reason: 'truncated' | 'jsonl' | 'too_deep' | 'invalid' };
 
 export function tryParseJsonDocument(text: string, truncated: boolean, ext = '.json'): JsonParseOutcome {
   if (truncated) return { ok: false, reason: 'truncated' };
   if (ext.toLowerCase() === '.jsonl') return { ok: false, reason: 'jsonl' };
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(text);
-    const formatted: string = JSON.stringify(value, null, 2);
-    return { ok: true, value, formatted };
-  } catch {
+    value = JSON.parse(text);
+  } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: 'too_deep' };
     return { ok: false, reason: 'invalid' };
   }
+  try {
+    const formatted: string = JSON.stringify(value, null, 2);
+    return { ok: true, value, formatted };
+  } catch (err) {
+    if (err instanceof RangeError) return { ok: false, reason: 'too_deep' };
+    return { ok: false, reason: 'invalid' };
+  }
+}
+
+export interface JsonExpandPlan {
+  expandedPaths: Set<string>;
+  truncated: boolean;
+  shownRows: number;
+}
+
+/** 迭代规划 JSON「全部展开」的节点集合，按行预算上限截停，防超宽网格展开数十万行且零递归栈溢出 */
+export function planJsonExpandAll(
+  rootValue: unknown,
+  maxRows: number = JSON_EXPAND_ALL_MAX_ROWS,
+  pageLimit: number = JSON_CHILDREN_PAGE,
+): JsonExpandPlan {
+  const expandedPaths = new Set<string>();
+  const isBranch = (v: unknown): boolean => v !== null && typeof v === 'object';
+  if (!isBranch(rootValue)) {
+    return { expandedPaths, truncated: false, shownRows: 1 };
+  }
+  // 使用显式队列（BFS 优先展开浅层再展开深层）遍历，确保顶部结构优先可见且无递归栈溢出
+  const queue: { path: string; value: unknown }[] = [{ path: 'root', value: rootValue }];
+  let qHead = 0;
+  let shownRows = 1;
+  let truncated = false;
+
+  while (qHead < queue.length) {
+    const cur = queue[qHead];
+    qHead += 1;
+    const raw = cur.value;
+    const childList: [string, unknown][] = Array.isArray(raw)
+      ? raw.map((item: unknown, idx: number): [string, unknown] => [String(idx), item])
+      : Object.entries(raw as Record<string, unknown>);
+    if (childList.length === 0) continue;
+
+    const visibleCount: number = Math.min(childList.length, pageLimit);
+    // 展开该分支新增：visibleCount 个子项行 + 闭合括号行（以及可能存在的“展开其余”按钮行）
+    const cost: number = visibleCount + 1 + (childList.length > visibleCount ? 1 : 0);
+    if (shownRows + cost > maxRows && expandedPaths.size > 0) {
+      truncated = true;
+      break;
+    }
+    expandedPaths.add(cur.path);
+    shownRows += cost;
+    for (let i = 0; i < visibleCount; i += 1) {
+      const [k, v] = childList[i];
+      if (isBranch(v)) {
+        queue.push({ path: `${cur.path}.${k}`, value: v });
+      }
+    }
+    if (shownRows >= maxRows) {
+      if (qHead < queue.length) truncated = true;
+      break;
+    }
+  }
+  return { expandedPaths, truncated, shownRows };
 }
 
 /* ---------- 4. 截断区间说明、划词引用与降级原因文案 ---------- */

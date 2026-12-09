@@ -241,7 +241,7 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
                       href={previewPath}
                       className="afiles-main"
                       data-testid="artifact-preview-link"
-                      title={desktop ? `页内预览 ${a.name}（⌘/Alt + 点击右侧分屏）` : `页内预览 ${a.name}`}
+                      title={desktop ? `页内预览 ${a.name}（Alt + 点击右侧分屏）` : `页内预览 ${a.name}`}
                       onPointerDown={() => {
                         registerArtifactMeta(effectiveTopicKey, jobId, refKey, {
                           name: a.name,
@@ -250,10 +250,10 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
                         });
                       }}
                       onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
-                        if (e.button !== 0 || e.ctrlKey || e.shiftKey) return;
+                        if (e.button !== 0 || e.ctrlKey || e.shiftKey || e.metaKey) return;
                         e.preventDefault();
                         e.stopPropagation();
-                        if (desktop && (e.metaKey || e.altKey)) {
+                        if (desktop && e.altKey) {
                           openArtifactInSplit({
                             topicKey: effectiveTopicKey,
                             jobId,
@@ -287,7 +287,7 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
                           className="afiles-ibtn"
                           data-testid="artifact-split-btn"
                           aria-label={`在右侧分屏打开 ${a.name}`}
-                          title="在右侧分屏打开（⌘/Alt + 点击）"
+                          title="在右侧分屏打开（Alt + 点击）"
                           onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
                             e.stopPropagation();
                             openArtifactInSplit({

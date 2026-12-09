@@ -26,6 +26,10 @@ export class Lru<K, V> {
     return this.map.size;
   }
 
+  entries(): IterableIterator<[K, V]> {
+    return this.map.entries();
+  }
+
   clear(): void {
     this.map.clear();
   }

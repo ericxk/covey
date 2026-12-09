@@ -10,6 +10,7 @@ import { CodeBlock, MdStreamingCtx, RichBody } from './RichBody';
 import { hasRich, richBlocks, type RichBlock } from './richBlocks';
 import { prepareCjkMarkdown, stripSentinelFromMdast } from './markdownCjk';
 import { cleanNodeText, extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
+import { decodeCoveyTopicHref } from './artifactModel';
 
 interface MdNode {
   type: string;
@@ -242,7 +243,8 @@ const COMPONENTS = {
   pre: CodeBlock,
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
     if (href?.startsWith(SCHEME)) {
-      const key: string = decodeURIComponent(href.slice(SCHEME.length));
+      const key: string | null = decodeCoveyTopicHref(href);
+      if (!key) return <span>{children}</span>;
       // 真实的路由地址：能新标签打开、能复制链接；普通点击由路由接管
       return <Link to={`/topics/${encodeURIComponent(key)}`}>{children}</Link>;
     }
@@ -419,7 +421,13 @@ const MdBlock = React.memo(function MdBlock({
 /** said：你说的话（气泡、时间线里你说的那行、输入框的预览），换行照写的保留，字号和留白收紧；不认富文本块（贴进来的日志不变样）。
  * 回答里的富文本块（提示框、折叠块、指标条）切开来画，块里的 Markdown 还是这里画；streaming 时按已闭合块缓存、末块节流且不污染全局 LRU。
  * 不订阅快照：编号表只在正文里有 T 号时才订阅，表换了（新编号的话题）才重画 */
-const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean; streaming?: boolean }> = ({ body, dim, said, streaming = false }) => {
+const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean; streaming?: boolean; cacheable?: boolean }> = ({
+  body,
+  dim,
+  said,
+  streaming = false,
+  cacheable = true,
+}) => {
   const linked: boolean = HAS_T.test(body);
   const idx: TopicIndex | null = useTopicIndexStore((s: TopicIndex) => (linked ? s : null));
   const split = useMemo(
@@ -431,11 +439,11 @@ const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean; streaming
     () => (split || said || !hasRich(body) ? null : richBlocks(body)),
     [split, body, said],
   );
-  const render = useCallback((text: string): React.ReactNode => renderText(text, !!said, idx, true), [said, idx]);
+  const render = useCallback((text: string): React.ReactNode => renderText(text, !!said, idx, cacheable), [said, idx, cacheable]);
   const content: React.ReactNode = split ? (
     <>
       {split.stable.map((chunk: string, i: number) => (
-        <MdBlock key={i} text={chunk} said={false} idx={idx} cacheable={true} />
+        <MdBlock key={i} text={chunk} said={false} idx={idx} cacheable={cacheable} />
       ))}
       {throttledTail ? (
         <MdStreamingCtx.Provider value={true}>

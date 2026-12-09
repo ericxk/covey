@@ -20,7 +20,7 @@ import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import { groupTag } from './groups';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
 import { portalRoot } from './useFloatingPop';
-import { isMacPlatform, openWorkTabPermanent, type WorkTab } from './workTabs';
+import { isMacPlatform, openWorkTabPermanent, useWorkTabs, type WorkTab } from './workTabs';
 import {
   MIN_PANE_H,
   MIN_PANE_W,
@@ -186,12 +186,16 @@ export const SplitPaneHeader: React.FC<{
   const globalNote = useGlobalNoteRailState();
   const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
   const artifactMeta = useArtifactMeta(parsedDoc?.docKind === 'artifact' ? parsedDoc.key : undefined);
+  const workTabs = useWorkTabs();
+  const tabTitle: string | undefined = parsedDoc?.docKind === 'artifact'
+    ? workTabs.find((tb: WorkTab) => tb.type === 'doc' && tb.key === parsedDoc.key)?.title
+    : undefined;
   const noteLiveTitle: string | undefined = useNoteStore((s) => (
     parsedDoc?.docKind === 'note'
       ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
       : undefined
   ));
-  const docLiveTitle: string | undefined = parsedDoc?.docKind === 'artifact' ? artifactMeta?.name : noteLiveTitle;
+  const docLiveTitle: string | undefined = parsedDoc?.docKind === 'artifact' ? (artifactMeta?.name || tabTitle) : noteLiveTitle;
   const pluginsIdx = usePluginsIndex(pluginsSupported(ops) && pane.target.kind === 'app', false);
   const appItem: WorkbenchAppItem | undefined = useMemo(() => {
     if (pane.target.kind !== 'app') return undefined;

@@ -7,7 +7,6 @@
  */
 import { useSyncExternalStore } from 'react';
 import type {
-  ArtifactFetchFile,
   ArtifactFetchResult,
   ArtifactFetchText,
   NoteDocComments,
@@ -47,8 +46,6 @@ export interface CachedArtifactDoc {
   topicKey: string;
   jobId: string;
   artifactKey: string;
-  /** 后端返回的规范 24 位产物 key（按旧轮次文件名查到时也补齐） */
-  resolvedKey?: string;
   name?: string;
   ext?: string;
   link?: string;
@@ -56,7 +53,6 @@ export interface CachedArtifactDoc {
   result?: ArtifactFetchResult;
   slices?: Partial<Record<ArtifactTextSlice, ArtifactFetchText>>;
   activeSlice?: ArtifactTextSlice;
-  downloadFile?: ArtifactFetchFile;
   fetchedAt?: number;
   scrollTop?: number;
 }
@@ -65,7 +61,9 @@ const noteDocLru = new Lru<string, CachedNoteDoc>(NOTE_DOC_LRU_MAX);
 const artifactDocLru = new Lru<string, CachedArtifactDoc>(ARTIFACT_DOC_LRU_MAX);
 const artifactMetaLru = new Lru<string, ArtifactMeta>(ARTIFACT_META_MAX);
 const listeners = new Set<() => void>();
+const clearListeners = new Set<() => void>();
 let scopePrefix = 'default';
+let scopeGeneration = 0;
 let cacheVersion = 0;
 
 function emit(): void {
@@ -73,9 +71,28 @@ function emit(): void {
   listeners.forEach((fn: () => void) => fn());
 }
 
+function emitCleared(): void {
+  clearListeners.forEach((fn: () => void) => fn());
+}
+
 export function subscribeDocCache(cb: () => void): () => void {
   listeners.add(cb);
   return () => listeners.delete(cb);
+}
+
+/** 订阅缓存因切账号或退出登录而整表清空的事件（供 artifactStore 同步清在途状态） */
+export function subscribeDocCacheClear(cb: () => void): () => void {
+  clearListeners.add(cb);
+  return () => clearListeners.delete(cb);
+}
+
+export function getNoteDocCacheScope(): string {
+  return scopePrefix;
+}
+
+/** 真实切换账号或显式清空缓存时才递增（首次 default -> 真实作用域迁移不递增，防冷刷新在途请求被误丢弃） */
+export function getNoteDocCacheGeneration(): number {
+  return scopeGeneration;
 }
 
 export function useDocCacheVersion(): number {
@@ -94,22 +111,46 @@ function artifactMetaCacheKey(docKey: string): string {
   return `${scopePrefix}:${docKey}`;
 }
 
+function migrateLruScope<T>(lru: Lru<string, T>, fromPrefix: string, toPrefix: string): void {
+  const oldLead = `${fromPrefix}:`;
+  const snapshot: [string, T][] = [...lru.entries()];
+  if (!snapshot.length) return;
+  lru.clear();
+  for (const [k, v] of snapshot) {
+    const suffix: string = k.startsWith(oldLead) ? k.slice(oldLead.length) : k;
+    lru.set(`${toPrefix}:${suffix}`, v);
+  }
+}
+
 export function setNoteDocCacheScope(prefix: string): void {
   const clean: string = prefix || 'default';
   if (scopePrefix === clean) return;
+  const prev: string = scopePrefix;
   scopePrefix = clean;
+  // 冷刷新首次从 default 确定真实账号作用域时不清空已登记的名字与缓存（身份不一致时 use-snapshot-cache 会整页刷新）
+  if (prev === 'default' && clean !== 'default') {
+    migrateLruScope(noteDocLru, prev, clean);
+    migrateLruScope(artifactDocLru, prev, clean);
+    migrateLruScope(artifactMetaLru, prev, clean);
+    emit();
+    return;
+  }
   noteDocLru.clear();
   artifactDocLru.clear();
   artifactMetaLru.clear();
+  scopeGeneration += 1;
+  emitCleared();
   emit();
 }
 
 export function clearNoteDocCache(): void {
-  if (noteDocLru.size === 0 && artifactDocLru.size === 0 && artifactMetaLru.size === 0) return;
+  const hadData: boolean = noteDocLru.size > 0 || artifactDocLru.size > 0 || artifactMetaLru.size > 0;
   noteDocLru.clear();
   artifactDocLru.clear();
   artifactMetaLru.clear();
-  emit();
+  scopeGeneration += 1;
+  emitCleared();
+  if (hadData) emit();
 }
 
 export function getCachedNoteDoc(scope: NoteScope, targetKey: string, docToken: string): CachedNoteDoc | undefined {
@@ -250,24 +291,22 @@ export function setCachedArtifactResult(
   jobId: string,
   artifactKey: string,
   result: ArtifactFetchResult,
-  opts?: { link?: string },
+  opts?: { link?: string; resetSlices?: boolean },
 ): CachedArtifactDoc {
   const k: string = artifactDocCacheKey(topicKey, jobId, artifactKey);
   const prev: CachedArtifactDoc | undefined = artifactDocLru.get(k);
-  const nextSlices: Partial<Record<ArtifactTextSlice, ArtifactFetchText>> = { ...(prev?.slices ?? {}) };
-  let activeSlice: ArtifactTextSlice | undefined = prev?.activeSlice;
-  let downloadFile: ArtifactFetchFile | undefined = prev?.downloadFile;
+  const nextSlices: Partial<Record<ArtifactTextSlice, ArtifactFetchText>> = opts?.resetSlices
+    ? {}
+    : { ...(prev?.slices ?? {}) };
+  let activeSlice: ArtifactTextSlice | undefined = opts?.resetSlices ? undefined : prev?.activeSlice;
 
   if (result.kind === 'text') {
     nextSlices[result.slice] = result;
     activeSlice = result.slice;
-  } else if (result.kind === 'file') {
-    downloadFile = result;
   }
 
   const next: CachedArtifactDoc = {
     ...(prev ?? { topicKey, jobId, artifactKey }),
-    ...(result.key ? { resolvedKey: result.key } : {}),
     ...(result.name ? { name: result.name } : {}),
     ...(result.ext !== undefined ? { ext: result.ext } : {}),
     ...(opts?.link ? { link: opts.link } : {}),
@@ -275,7 +314,6 @@ export function setCachedArtifactResult(
     result,
     slices: nextSlices,
     activeSlice,
-    downloadFile,
     fetchedAt: Date.now(),
   };
   artifactDocLru.set(k, next);
@@ -285,29 +323,6 @@ export function setCachedArtifactResult(
     link: next.link,
     size: next.knownSize,
   });
-  emit();
-  return next;
-}
-
-/** 仅缓存 mode='download' 拿回来的 file_id，不覆盖当前正在展示的截断文本预览 */
-export function setCachedArtifactDownload(
-  topicKey: string,
-  jobId: string,
-  artifactKey: string,
-  file: ArtifactFetchFile,
-): CachedArtifactDoc {
-  const k: string = artifactDocCacheKey(topicKey, jobId, artifactKey);
-  const prev: CachedArtifactDoc | undefined = artifactDocLru.get(k);
-  const next: CachedArtifactDoc = {
-    ...(prev ?? { topicKey, jobId, artifactKey }),
-    ...(file.key ? { resolvedKey: file.key } : {}),
-    ...(file.name ? { name: file.name } : {}),
-    ...(file.ext !== undefined ? { ext: file.ext } : {}),
-    ...(file.size !== undefined ? { knownSize: file.size } : {}),
-    downloadFile: file,
-    fetchedAt: Date.now(),
-  };
-  artifactDocLru.set(k, next);
   emit();
   return next;
 }
@@ -343,13 +358,6 @@ export function setCachedArtifactScroll(
   const prev: CachedArtifactDoc | undefined = artifactDocLru.get(k);
   if (!prev) return;
   prev.scrollTop = Math.max(0, Math.round(scrollTop));
-}
-
-export function clearArtifactDocCache(): void {
-  if (artifactDocLru.size === 0 && artifactMetaLru.size === 0) return;
-  artifactDocLru.clear();
-  artifactMetaLru.clear();
-  emit();
 }
 
 export function getArtifactDocCacheSize(): number {

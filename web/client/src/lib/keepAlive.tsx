@@ -214,6 +214,7 @@ export function KeepAlivePool({
   // 每一页最后一次露着时的位置：池里有它就是去过。藏着的页拿到的位置对象不变，memo 挡住重画
   const [seen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
   const [dynSeen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
+  const [pendingEvict] = useState<Set<string>>(() => new Set());
   const lastEvictSeqRef = useRef<number>(0);
 
   const visMap = new Map<string, VisiblePaneSlot>();
@@ -245,7 +246,21 @@ export function KeepAlivePool({
       if (dynamic.evict && dynamic.evict.seq !== lastEvictSeqRef.current) {
         lastEvictSeqRef.current = dynamic.evict.seq;
         for (const id of dynamic.evict.ids) {
-          if (!activeDynKeys.has(id)) dynSeen.delete(id);
+          if (activeDynKeys.has(id)) {
+            // 关闭当前激活签时 evict 可能早于路由跳转一帧到达，先记待回收，离开活跃集即刻释放
+            pendingEvict.add(id);
+          } else {
+            dynSeen.delete(id);
+            pendingEvict.delete(id);
+          }
+        }
+      }
+      if (pendingEvict.size > 0) {
+        for (const id of [...pendingEvict]) {
+          if (!activeDynKeys.has(id)) {
+            dynSeen.delete(id);
+            pendingEvict.delete(id);
+          }
         }
       }
       if (dynamic.keepKeys) {
@@ -282,7 +297,20 @@ export function KeepAlivePool({
       if (dynamic.evict && dynamic.evict.seq !== lastEvictSeqRef.current) {
         lastEvictSeqRef.current = dynamic.evict.seq;
         for (const id of dynamic.evict.ids) {
-          if (id !== activeDyn) dynSeen.delete(id);
+          if (id === activeDyn) {
+            pendingEvict.add(id);
+          } else {
+            dynSeen.delete(id);
+            pendingEvict.delete(id);
+          }
+        }
+      }
+      if (pendingEvict.size > 0) {
+        for (const id of [...pendingEvict]) {
+          if (id !== activeDyn) {
+            dynSeen.delete(id);
+            pendingEvict.delete(id);
+          }
         }
       }
       if (dynamic.keepKeys) {
