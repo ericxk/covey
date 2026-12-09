@@ -238,6 +238,37 @@ class LockThrottleArchiveAndLedgerTest(WebCase):
         self.assertIs(lock_during_http.get("settings"), False, "settings_lock must be released before HTTP upsert")
         self.assertEqual(concurrent_skipped, [], f"must not log plugins skipped during HTTP: {concurrent_skipped}")
 
+    def test_plugins_lock_not_held_during_build_all_and_pass_tick_coalesces(self):
+        self.sync.page_contract = web_sync.CONTRACT_VERSION
+        entered_build = threading.Event()
+        release_build = threading.Event()
+        self.addCleanup(release_build.set)
+        lock_during_build = {}
+        build_calls = []
+
+        def slow_build_all():
+            build_calls.append(1)
+            lock_during_build["plugins"] = self.sync.plugins_lock.locked()
+            entered_build.set()
+            release_build.wait(2.0)
+            return {"plugin:index": {"v": 1, "items": []}}
+
+        self.sync.ops._web_plugins = SimpleNamespace(stamps=lambda: ("s1",), build_all=slow_build_all)
+
+        t = threading.Thread(target=self.sync.push_plugins, kwargs={"force": True}, daemon=True)
+        t.start()
+        self.assertTrue(entered_build.wait(2.0))
+        logs_before = len(self.logs)
+        # Background pass tick during slow disk build must coalesce cleanly without logging plugins skipped.
+        self.assertEqual(self.sync.push_plugins(full=False), 0)
+        skipped = [line for line in self.logs[logs_before:] if "plugins skipped" in line]
+        release_build.set()
+        t.join(5.0)
+
+        self.assertIs(lock_during_build.get("plugins"), False, "plugins_lock must not be held during builder.build_all()")
+        self.assertEqual(skipped, [], f"background pass tick must coalesce without logging skipped: {skipped}")
+        self.assertEqual(len(build_calls), 1, "background pass tick should not trigger duplicate concurrent build_all()")
+
     def test_heard_throttles_traces_and_checkpoints_but_not_jobs_or_questions(self):
         clock = [100.0]
         with mock.patch.object(app_web.time, "monotonic", side_effect=lambda: clock[0]):

@@ -362,6 +362,7 @@ class WebSync:
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
         self.plugins_stamps, self.plugins_lock, self.plugins_failed, self.plugins_wait = None, threading.Lock(), 0, 0.0
+        self.plugins_building = 0  # Active plugin snapshot builds outside plugins_lock so background ticks coalesce cleanly.
         # The 历史话题目录 item (push_archive): snapshot last pushed, pass version counters, failures in a row, cached topic rows.
         self.archive_stamp, self.archive_failed, self.archive_rows = None, 0, {}
         self.archive_snapshot = None
@@ -2159,22 +2160,32 @@ class WebSync:
 
     def push_plugins(self, full=False, force=False, wait=0.0) -> int:
         """Plugin Center ``settings`` items (``plugin:index`` and ``plugin:item:<id>``, data contract v80/v81):
-        ``plugins_lock`` only guards snapshot building and state updates and is released before HTTP ``upsert``
-        so concurrent pass/dirty triggers do not collide on network I/O."""
+        ``plugins_lock`` only guards short in-memory state checks and updates; both ``builder.stamps()`` /
+        ``builder.build_all()`` and HTTP ``upsert`` run outside the lock so slow disk or network I/O never
+        causes lock contention or ``plugins skipped`` noise."""
         if not self.env.state_dir or not self.page_says(web_sync.PLUGINS_FROM):
             return 0
         lock_wait = wait if wait > 0 else (PLUGINS_LOCK_WAIT if force else 0.0)
         if not (self.plugins_lock.acquire(timeout=lock_wait) if lock_wait > 0 else self.plugins_lock.acquire(blocking=False)):
             return self.lock_held("plugins")
-        bundle = getattr(self.bundle_local, "bundle", None)
         try:
             caught = self.catch_up("plugins", full)
             clock = time.monotonic()
             if not force and clock < self.plugins_wait:
                 return 0
+            if not force and self.plugins_building > 0:
+                if full or caught:
+                    self.plugins_stamps = None
+                return 0
+            prev_stamps = self.plugins_stamps
+            self.plugins_building += 1
+        finally:
+            self.plugins_lock.release()
+        bundle = getattr(self.bundle_local, "bundle", None)
+        try:
             builder = self.ops.web_plugins
             stamps = builder.stamps()
-            if not (force or caught or full or self.plugins_stamps is None or stamps != self.plugins_stamps):
+            if not (force or caught or full or prev_stamps is None or stamps != prev_stamps):
                 return 0
             read_ver = self.ver_clock.next()
             built = builder.build_all()
@@ -2191,24 +2202,30 @@ class WebSync:
                 ]
             gone = [{"type": "settings", "key": key, "ver": read_ver} for key in had if key not in built]
             if not detail_items and not index_items and not gone:
-                self.plugins_stamps = stamps
+                with self.plugins_lock:
+                    self.plugins_stamps = stamps
                 return 0
             if not gone and bundle is not None and bundle.mode == "ack" and self.carry(detail_items + index_items)[1]:
                 with self.backlog_lock:
                     self.mark_sent(detail_items + index_items)
                 self.sent_changed = True
-                self.plugins_failed, self.plugins_wait, self.plugins_stamps = 0, 0.0, stamps
+                with self.plugins_lock:
+                    self.plugins_failed, self.plugins_wait, self.plugins_stamps = 0, 0.0, stamps
                 return len(detail_items) + len(index_items)
-            # Mark stamps before releasing the lock so background pass ticks with unchanged stamps skip rebuilding during HTTP.
-            self.plugins_stamps = stamps
+            # Mark stamps before HTTP so background pass ticks with unchanged stamps skip rebuilding during network I/O.
+            with self.plugins_lock:
+                self.plugins_stamps = stamps
         except Exception as exc:  # noqa: BLE001 - a plugin snapshot error must not halt other sync loops
-            self.plugins_failed += 1
-            self.plugins_wait = time.monotonic() + min(CENTER_WAIT * 2 ** (self.plugins_failed - 1), CENTER_WAIT_MAX)
-            if self.plugins_failed == 1 or self.plugins_failed % 10 == 0:
-                self.runtime.log(f"web plugins not built ({self.plugins_failed}): {type(exc).__name__}")
+            with self.plugins_lock:
+                self.plugins_failed += 1
+                self.plugins_wait = time.monotonic() + min(CENTER_WAIT * 2 ** (self.plugins_failed - 1), CENTER_WAIT_MAX)
+                failed = self.plugins_failed
+            if failed == 1 or failed % 10 == 0:
+                self.runtime.log(f"web plugins not built ({failed}): {type(exc).__name__}")
             return 0
         finally:
-            self.plugins_lock.release()
+            with self.plugins_lock:
+                self.plugins_building = max(0, self.plugins_building - 1)
         try:
             push_ctx = self.client.urgent() if force else contextlib.nullcontext()
             with push_ctx:
