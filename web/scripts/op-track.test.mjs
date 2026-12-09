@@ -458,3 +458,31 @@ test('重新打开、停止专项（12-09 17:11 重开后只读底条挂了约�
   assert.ok(c.pulls.length > 1 + K.SETTLE_BLIND, `取了 ${c.pulls.length} 次`);
   assert.ok(c.t >= 4000 && c.t < 6000, `${c.t} 毫秒时停`);
 });
+
+test('switch / recover / project_finish 的收敛预期与长窗口：看板与侧栏无 turns 时也能按快照收敛', () => {
+  assert.equal(K.settleMs('switch'), 15000);
+  assert.equal(K.settleMs('recover'), 15000);
+  assert.equal(K.settleMs('project_finish'), 15000);
+
+  // switch：同时支持 turns 和 snap 视图收敛
+  const swExp = K.expectation(
+    { op_id: 'sw1', kind: 'switch', topic_key: 't1', payload: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } },
+    new Set(),
+  );
+  assert.ok(swExp, 'switch 必须提供 expectation');
+  assert.equal(swExp({ turns: { topic: { key: 't1', config: { model: 'claude:sonnet', effort: 'medium', work_mode: '' } }, turns: [] } }), false);
+  assert.equal(swExp({ turns: { topic: { key: 't1', config: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } }, turns: [] } }), true);
+  assert.equal(swExp({ snap: { topics: [{ key: 't1', config: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } }], projects: [], questions: [] } }), true);
+
+  // recover：看板或侧栏右键重跑时 v.turns 为空，靠 v.snap 准确收敛
+  const recExp = K.expectation({ op_id: 'rc1', kind: 'recover', topic_key: 't2', payload: { job_id: '9', action: 'continue' } }, new Set());
+  assert.ok(recExp);
+  assert.equal(recExp({ snap: { topics: [{ key: 't2', state: '停住了', tone: 'stopped' }], projects: [], questions: [] } }), false);
+  assert.equal(recExp({ snap: { topics: [{ key: 't2', state: '在做', tone: 'running' }], projects: [], questions: [] } }), true);
+
+  // project_finish：停住专项变在做即收敛，原本在做拉一次即收敛
+  const pfExp = K.expectation({ op_id: 'pf1', kind: 'project_finish', project_key: 'p1', payload: {} }, new Set());
+  assert.ok(pfExp, 'project_finish 必须提供 expectation');
+  assert.equal(pfExp({ snap: { projects: [{ key: 'p1', status: '停住', status_reason: 'token 用完了' }], topics: [], questions: [] } }), false);
+  assert.equal(pfExp({ snap: { projects: [{ key: 'p1', status: '在做', status_reason: '' }], topics: [], questions: [] } }), true);
+});

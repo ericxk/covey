@@ -1338,3 +1338,126 @@ test('重新打开、停止专项的乐观叠加：发出去专项就先换状�
   assert.equal(flip.projects[0].status, '在做');
   assert.equal(store.get('op-s2'), undefined);
 });
+
+test('高频操作乐观态补齐：switch / recover / project_finish / answer(restore) / 话题页答题与 say 切在做重开专项', () => {
+  let clock = 1_765_020_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const baseTopic = (key, extra = {}) => ({
+    key,
+    kind: 'topic',
+    number: 88,
+    title: '高频优化',
+    state: '做完',
+    tone: 'done',
+    updated_at: 1000,
+    unseen: false,
+    board: '',
+    round: 3,
+    harness: 'claude',
+    model: 'sonnet',
+    model_name: 'Sonnet',
+    provider_name: '旧供应商',
+    config: { model: 'claude:sonnet', effort: 'medium', work_mode: '', workspace: 'covey', run_mode: 'direct', device: '' },
+    ...extra,
+  });
+  const baseProject = (key, status, status_reason = '') => ({ key, title: key, status, status_reason, avatar: 'sea-octopus' });
+  const put = (req, ctx = {}, phase = 'waiting') => {
+    clock += 10;
+    const intent = PO.buildIntentFromOutbox(req, { ...ctx, nowMs: clock });
+    store.upsert({
+      opId: req.op_id,
+      kind: intent.type,
+      outboxKind: req.kind,
+      ...(req.topic_key ? { topicKey: req.topic_key } : {}),
+      ...(req.project_key ? { projectKey: req.project_key } : {}),
+      phase,
+      message: '',
+      createdAt: clock,
+      updatedAt: clock,
+      settled: false,
+      intent,
+    });
+    return intent;
+  };
+
+  // 1) switch 乐观切换 config 与模型字段，并在目标 config 推回后收敛
+  const tSwitch = baseTopic('t-sw');
+  put({ op_id: 'op-sw-1', kind: 'switch', topic_key: 't-sw', payload: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } }, { topic: tSwitch });
+  const snapSw = PO.overlaySnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [tSwitch], questions: [] }, store.snapshotOps(), clock);
+  assert.equal(snapSw.topics[0].config.model, 'agy:gemini-4-neon');
+  assert.equal(snapSw.topics[0].config.effort, 'high');
+  assert.equal(snapSw.topics[0].harness, 'agy');
+  assert.equal(snapSw.topics[0].provider_name, undefined, '换模型时清掉旧供应商，防串味');
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [tSwitch], questions: [] }, clock), []);
+  const tSwitched = { ...tSwitch, harness: 'agy', model: 'gemini-4-neon', config: { ...tSwitch.config, model: 'agy:gemini-4-neon', effort: 'high' } };
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [tSwitched], questions: [] }, clock), ['op-sw-1']);
+
+  // 2) recover 乐观切在做，stop_auto_retry 不切在做
+  const tStop = baseTopic('t-rec', { state: '停住了', tone: 'stopped', board: 'stopped', view: { tone: 'stopped', raw_tone: 'stopped', group: 'act', pressing: true, live: true, unread_result: false, sort_key: 1 } });
+  const stopAutoIntent = PO.buildIntentFromOutbox({ op_id: 'op-stop-auto', kind: 'recover', topic_key: 't-rec', payload: { job_id: '5', action: 'stop_auto_retry' } });
+  assert.equal(stopAutoIntent.type, 'other');
+  put({ op_id: 'op-rec-1', kind: 'recover', topic_key: 't-rec', payload: { job_id: '5', action: 'continue' } }, { topic: tStop });
+  const snapRec = PO.overlaySnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [tStop], questions: [] }, store.snapshotOps(), clock);
+  assert.equal(snapRec.topics[0].tone, 'running');
+  assert.equal(snapRec.topics[0].state, '在做');
+  assert.equal(snapRec.topics[0].board, '');
+  const tRunning = { ...tStop, state: '在做', tone: 'running', board: '' };
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [tRunning], questions: [] }, clock), ['op-rec-1']);
+
+  // 3) project_finish 对停住专项乐观切在做（摘掉停住条）
+  const pHalt = baseProject('p-fin', '停住', 'token 用完了');
+  put({ op_id: 'op-pf-1', kind: 'project_finish', project_key: 'p-fin', payload: {} });
+  const snapPf = PO.overlaySnapshot({ synced_at: 's', butler_key: null, projects: [pHalt], topics: [], questions: [] }, store.snapshotOps(), clock);
+  assert.equal(snapPf.projects[0].status, '在做');
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [baseProject('p-fin', '在做')], topics: [], questions: [] }, clock), ['op-pf-1']);
+
+  // 4) answer(restore) 乐观恢复 waiting + 题面 open；话题页 overlayTurns 不再跳过 answer 切态
+  const tAside = baseTopic('t-ans', { state: '空闲', tone: 'idle' });
+  const qAside = { token: 'tk-1', topic_key: 't-ans', state: 'aside', restorable: true, questions: [{ id: 'q1', question: '确认？', options: [], multiple: false }] };
+  put({ op_id: 'op-rst-1', kind: 'answer', topic_key: 't-ans', payload: { token: 'tk-1', restore: true } }, { topic: tAside });
+  const turnsRestored = PO.overlayTurns({ topic: tAside, turns: [], question: qAside, outbox: [] }, store.topicOverlayOps('t-ans'), clock);
+  assert.equal(turnsRestored.topic.tone, 'waiting');
+  assert.equal(turnsRestored.topic.state, '等你');
+  assert.equal(turnsRestored.question.state, 'open', '撤销不处理瞬间把题面恢复为 open');
+
+  const tWait = baseTopic('t-ans2', { state: '等你', tone: 'waiting', board: 'waiting' });
+  put({ op_id: 'op-ans-2', kind: 'answer', topic_key: 't-ans2', payload: { token: 'tk-2', answers: { q1: '好' }, note: '' } }, { topic: tWait });
+  const turnsAnswered = PO.overlayTurns({ topic: tWait, turns: [], question: { ...qAside, token: 'tk-2', state: 'open' }, outbox: [] }, store.topicOverlayOps('t-ans2'), clock);
+  assert.equal(turnsAnswered.topic.tone, 'running', '话题页答题后 topic 状态立刻乐观切蓝');
+  assert.equal(turnsAnswered.topic.state, '在做');
+
+  // 5) say 切在做 + 对 DONE 负责人发话乐观重开专项，且轮次增长后不把已结束话题重新盖回在做
+  const pDone = baseProject('p-done', '做完', '再说话会重开');
+  const tLead = baseTopic('t-lead', { kind: 'lead', project_key: 'p-done', state: '做完', tone: 'done', round: 5 });
+  put({ op_id: 'op-say-lead', kind: 'say', topic_key: 't-lead', payload: { text: '继续查一下' } }, { topic: tLead });
+  const snapSay = PO.overlaySnapshot({ synced_at: 's', butler_key: null, projects: [pDone], topics: [tLead], questions: [] }, store.snapshotOps(), clock);
+  assert.equal(snapSay.topics[0].tone, 'running');
+  assert.equal(snapSay.topics[0].state, '在做');
+  assert.equal(snapSay.projects[0].status, '在做', '对 DONE 专项负责人发话立刻乐观重开专项');
+  const tLeadEnded = { ...tLead, round: 6, state: '做完', tone: 'done' };
+  const snapAfterTurn = PO.overlaySnapshot({ synced_at: 's', butler_key: null, projects: [baseProject('p-done', '在做')], topics: [tLeadEnded], questions: [] }, store.snapshotOps(), clock);
+  assert.equal(snapAfterTurn.topics[0].tone, 'done', '服务端 round 推进说明该轮已跑完，不得再把话题盖回在做');
+});
+
+test('高频组件接线守卫：QueuedBubbles 解开假乐观、ConfigBar 立即关弹层乐观切换、QuestionPanel 提交乐观折叠', () => {
+  const qb = readSrc('cv/QueuedBubbles.tsx');
+  const submitEditIdx = qb.indexOf('const submitEdit');
+  const submitSlice = qb.slice(submitEditIdx, submitEditIdx + 900);
+  assert.doesNotMatch(submitSlice, /setSaving\(true\)/u, 'QueuedBubbles 提交编辑不得锁死 saving=true 挡住乐观态');
+  assert.match(submitSlice, /setEditing\(null\)/u, 'QueuedBubbles 提交编辑后立即关闭编辑框');
+
+  const cfg = readSrc('cv/ConfigBar.tsx');
+  const confirmIdx = cfg.indexOf('const confirm =');
+  const footIdx = cfg.indexOf('const foot =', confirmIdx);
+  const confirmSlice = cfg.slice(confirmIdx, footIdx > confirmIdx ? footIdx : confirmIdx + 2200);
+  assert.match(confirmSlice, /pendingOps\.upsert/u, 'ConfigBar 提交换配置先写乐观意图');
+  assert.match(confirmSlice, /setOpen\(false\)/u, 'ConfigBar 确认更换后立即关弹层不干等 2.6 秒');
+  assert.ok(confirmSlice.indexOf('setOpen(false)') < confirmSlice.indexOf('sendOp('), 'ConfigBar 必须在等待 sendOp 前先关弹层');
+  assert.doesNotMatch(confirmSlice, /setPhase\('sending'\)/u, 'ConfigBar 不再在弹层内锁死 sending 态干等回执');
+
+  const qSrc = readSrc('cv/Question.tsx');
+  assert.match(qSrc, /optimisticFold|data-testid="question-submitted-fold"/u, '话题页 QuestionPanel 提交后乐观折叠收起');
+
+  const launchSrc = readSrc('cv/launch.ts');
+  assert.match(launchSrc, /getQueryCache\(\)\.subscribe/u, 'launch 监听快照缓存更新立跳，免 500ms 步进盲等');
+});

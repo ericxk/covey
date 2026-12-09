@@ -13,6 +13,7 @@ import { butlerActionFlags, copyActionLink, projectActionFlags, topicActionFlags
 import { usePinTopic } from './PinBits';
 import { moveTopicToProject } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
+import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { sendOp } from './sendOp';
 import { quickRerunAction } from './sideGroupTopics';
 import { selectTopicView } from './topicSelectors';
@@ -384,7 +385,8 @@ export const SideMenu: React.FC = () => {
               qc,
             ).then((res) => {
               if (res.phase === 'done') toast.success(`已发起「${rerun.label}」`);
-              else if (res.phase === 'failed') toast.error(res.message || '快捷重跑失败，可点进话题再试');
+              else if (res.phase === 'timeout') toast.message(`${AWAITING_CONFIRM_WORD}：「${rerun.label}」留在发件箱里，Covey 收到后会执行`);
+              else toast.error(opWords(res.phase === 'unsent' ? 'unsent' : 'failed', res.message) || '快捷重跑失败，可点进话题再试');
             });
           })}
         >

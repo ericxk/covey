@@ -346,12 +346,43 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
 export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ form, text, onWrite, onSubmitted, readonly = false }) => {
   const desktop: boolean = useIsDesktop();
   const [folded, setFolded] = useState<boolean>(false);
+  const [peekToken, setPeekToken] = useState<string>('');
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
   const question: QuestionView | null = form.question;
   if (!question) return null;
   if (question.state !== 'open') return <AsidePanel form={form} />;
   const locked: boolean = form.locked || readonly;
   const can: boolean = form.complete(text) && !locked;
+  const peekOpen: boolean = peekToken === question.token;
+  // 提交回答 / 不处理 / 停止后先乐观收起题面，避免大卡片一直锁在眼前；回执拒绝时 form.locked 自动解开并重展开原题
+  const optimisticFold: boolean = !readonly && form.locked && !peekOpen;
+  if (optimisticFold) {
+    const foldHead: string = form.act === 'aside'
+      ? '已暂不处理'
+      : form.act === 'stop'
+        ? '已请求停止话题'
+        : '已提交回答';
+    return (
+      <div className="qc" data-testid="question-submitted-fold" aria-label={foldHead} style={{ borderColor: 'var(--line)', boxShadow: 'none' }}>
+        <div className="qh" style={{ color: 'var(--t2)' }}>
+          <Check style={{ width: 14, height: 14, color: 'var(--a1)' }} />
+          <span>{foldHead}</span>
+          <span className="t3" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 400 }}>
+            {question.questions[0]?.question ?? ''}
+          </span>
+          <button
+            type="button"
+            aria-expanded="false"
+            onClick={() => setPeekToken(question.token)}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, background: 'none', border: 0, cursor: 'pointer', color: 'inherit', fontSize: 12 }}
+          >
+            查看原题 <ChevronRight style={{ width: 13, height: 13 }} />
+          </button>
+        </div>
+        <PhaseLine form={form} />
+      </div>
+    );
+  }
   if (folded) {
     return (
       <button type="button" className="qc" aria-expanded="false" onClick={() => setFolded(false)} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', cursor: 'pointer', color: 'var(--wait)', fontSize: 12, textAlign: 'left' }}>
@@ -369,7 +400,16 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         等你 · 要你定
         {question.questions.length > 1 ? <span className="t3">· {question.questions.length} 道题</span> : null}
         <span style={{ flex: 1 }} />
-        <button type="button" aria-expanded="true" aria-label="收起问题" onClick={() => setFolded(true)} style={{ display: 'inline-flex', alignItems: 'center', gap: 2, background: 'none', border: 0, cursor: 'pointer', color: 'inherit', fontSize: 12 }}>
+        <button
+          type="button"
+          aria-expanded="true"
+          aria-label="收起问题"
+          onClick={() => {
+            if (peekOpen) setPeekToken('');
+            else setFolded(true);
+          }}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, background: 'none', border: 0, cursor: 'pointer', color: 'inherit', fontSize: 12 }}
+        >
           收起 <ChevronDown style={{ width: 13, height: 13 }} />
         </button>
       </div>

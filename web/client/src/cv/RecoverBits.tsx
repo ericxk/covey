@@ -88,6 +88,10 @@ export const RecoverActions: React.FC<{
 }> = ({ failure, topicKey, jobId, canSwitch, isButler, extra, noJob, onSwitch, fold, className }) => {
   // 停住的一轮、右栏总览、看板卡各有一组按钮：点一处，处处锁住（同一个话题同一时刻只有一条恢复操作在等）
   const op = useOutboxOp(`recover:${topicKey}`);
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
+  const activeRecover: PendingOp | undefined = topicOps.find(
+    (x: PendingOp) => x.kind === 'recover' && isOverlayPhase(x.phase),
+  );
   const nav = usePaneNavigate();
   const { data: snap } = useSnapshot();
   const feishu: string = useSettings().data?.data?.feishu ?? '';
@@ -96,8 +100,21 @@ export const RecoverActions: React.FC<{
   const plan: RecoverPlan = recoverPlan(failure, { canSwitch: canSwitch ?? true, isButler: butlerTopic });
   const [pressed, setPressed] = useState<FailureButton | null>(null);
   const [more, setMore] = useState<boolean>(false);
-  // 办好了就收起按钮（新的一轮会接着出来）；停止自动重试例外：推回来的这一轮不再排着自动重试时，照新的 failure 再给按钮（检查并继续）
-  const done: boolean = op.phase === 'done' && (pressed !== 'stop_auto_retry' || !!plan.auto);
+  // 办好了或乐观恢复在途就收起按钮（新的一轮会接着出来）；停止自动重试例外：推回来的这一轮不再排着自动重试时，照新的 failure 再给按钮（检查并继续）
+  const done: boolean = (op.phase === 'done' || !!activeRecover) && (pressed !== 'stop_auto_retry' || !!plan.auto);
+  const line: string = op.line || (
+    activeRecover?.phase === 'awaiting_confirm'
+      ? AWAITING_CONFIRM_WORD
+      : activeRecover?.phase === 'sending'
+        ? opWords('sending')
+        : activeRecover?.phase === 'waiting'
+          ? opWords('waiting')
+          : activeRecover?.phase === 'done'
+            ? opWords('done', activeRecover.message)
+            : ''
+  );
+  const lineTitle: string = op.title || (activeRecover?.phase === 'awaiting_confirm' ? opWords('timeout') : '');
+  const lineBad: boolean = op.phase === 'failed' || op.phase === 'unsent';
   const press = (b: RecoverButton): void => {
     const act = resolveRecoverAction(b, { jobId, hasOnSwitch: Boolean(onSwitch) });
     if (act.kind === 'settings') {
@@ -122,7 +139,9 @@ export const RecoverActions: React.FC<{
     setPressed(b.key);
     // 新的一轮一开，这几颗按钮就收起了（组件卸下）：回执照样等到，记下来写在那一轮下面
     void op.run({ op_id: newOpId(), kind: 'recover', topic_key: topicKey, payload: { ...act.payload } }, true).then((r: OpResult) => {
-      putSaid(topicKey, jobId, { line: opWords(r.phase, r.message), bad: r.phase === 'failed' || r.phase === 'unsent', at: Date.now() });
+      const words: string = opWords(r.phase, r.message);
+      putSaid(topicKey, jobId, { line: words, bad: r.phase === 'failed' || r.phase === 'unsent', at: Date.now() });
+      if (r.phase === 'failed' || r.phase === 'unsent') toast.error(words);
     });
   };
   const shown: RecoverButton[] = plan.buttons.filter((b: RecoverButton) => b.how !== 'recover' || !!recoverPayload(jobId, b.key) || !!noJob);
@@ -143,9 +162,9 @@ export const RecoverActions: React.FC<{
             ) : null}
           </span>
         )}
-        {op.line ? (
-          <span className={`rc-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role={op.phase === 'failed' || op.phase === 'unsent' ? 'alert' : 'status'} title={op.title || undefined}>
-            {op.line}
+        {line ? (
+          <span className={`rc-said${lineBad ? ' bad' : ''}`} role={lineBad ? 'alert' : 'status'} title={lineTitle || undefined}>
+            {line}
           </span>
         ) : null}
         <Sheet open={more && !done} onClose={() => setMore(false)} title="还能怎么处理">
@@ -173,9 +192,9 @@ export const RecoverActions: React.FC<{
           {extra}
         </span>
       )}
-      {op.line ? (
-        <span className={`rc-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role={op.phase === 'failed' || op.phase === 'unsent' ? 'alert' : 'status'} title={op.title || undefined}>
-          {op.line}
+      {line ? (
+        <span className={`rc-said${lineBad ? ' bad' : ''}`} role={lineBad ? 'alert' : 'status'} title={lineTitle || undefined}>
+          {line}
         </span>
       ) : null}
     </div>

@@ -43,7 +43,16 @@ export const SETTLE_BLIND = 2;
  * 重新打开、停止专项（reopen、project_stop）：新 Covey 回执随带专项条目，取一次就到；旧 Covey 要等下一轮快看重建专项，
  * 以前回执后只补取两次（约 1 秒）就停，只读底条一直挂到常规取数碰上（12-09 17:11 实测约一分钟）。
  */
-const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000, say: 15000, reopen: 15000, project_stop: 15000 };
+const SETTLE_LONG: Readonly<Record<string, number>> = {
+  stop: 15000,
+  answer: 15000,
+  say: 15000,
+  reopen: 15000,
+  project_finish: 15000,
+  project_stop: 15000,
+  recover: 15000,
+  switch: 15000,
+};
 /** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
 export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
   if (kind === 'answer' && (payload?.aside === true || payload?.restore === true)) return SETTLE_MS;
@@ -266,10 +275,38 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
         return !!v.snap && matched(t?.queued_jobs);
       };
     }
+    case 'switch': {
+      const model: string = bodyOf(p, 'model');
+      if (!model) return null;
+      const effort: string = bodyOf(p, 'effort');
+      const workMode: string = bodyOf(p, 'work_mode');
+      const workspace: string | undefined = typeof p?.workspace === 'string' ? p.workspace.trim() : undefined;
+      const runMode: string | undefined = typeof p?.run_mode === 'string' ? p.run_mode.trim() : undefined;
+      const device: string | undefined = typeof p?.device === 'string' ? p.device.trim() : undefined;
+      const key: string = body.topic_key ?? '';
+      const matched = (cfg: SnapshotTopic['config'] | undefined): boolean =>
+        !!cfg
+        && cfg.model === model
+        && cfg.effort === effort
+        && (cfg.work_mode ?? '') === workMode
+        && (workspace === undefined || (cfg.workspace ?? '') === workspace)
+        && (runMode === undefined || (cfg.run_mode ?? '') === runMode)
+        && (device === undefined || (cfg.device ?? '') === device);
+      return (v: View): boolean => {
+        if (v.turns) return matched(v.turns.topic.config);
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && matched(t?.config);
+      };
+    }
     case 'recover': {
       const action: string = bodyOf(p, 'action');
       if (action === 'stop_auto_retry') return null;
-      return (v: View): boolean => !!v.turns && (v.turns.topic.state === '在做' || v.turns.turns.some((t) => !before.has(t.key)));
+      const key: string = body.topic_key ?? '';
+      return (v: View): boolean => {
+        if (v.turns) return v.turns.topic.state === '在做' || v.turns.turns.some((t) => !before.has(t.key));
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && !!t && (LIVE_TONES.has(t.view?.tone ?? t.tone ?? '') || t.state === '在做');
+      };
     }
     case 'dismiss':
       return (v: View): boolean => {
@@ -281,12 +318,13 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       return num ? (v: View): boolean => !!v.snap?.topics.some((t) => t.number === num && t.kind === 'topic') : null;
     }
     case 'reopen':
+    case 'project_finish':
     case 'project_stop': {
       const key: string = body.project_key ?? '';
       if (!key) return null;
-      const moved = body.kind === 'reopen'
-        ? (p: SnapshotProject): boolean => !reopenable(p)
-        : (p: SnapshotProject): boolean => !resolveProjectStatus(p).canStop;
+      const moved = body.kind === 'project_stop'
+        ? (p: SnapshotProject): boolean => !resolveProjectStatus(p).canStop
+        : (p: SnapshotProject): boolean => !reopenable(p);
       return (v: View): boolean => {
         const p = v.snap?.projects.find((x: SnapshotProject) => x.key === key);
         return !!v.snap && (!p || moved(p));
@@ -408,8 +446,37 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
   }
   if (body.kind === 'answer') {
     const p: Record<string, unknown> = (body.payload ?? {}) as Record<string, unknown>;
-    if (p.restore === true || t.tone !== 'waiting') return null;
+    if (p.restore === true) {
+      if (t.tone === 'waiting' && t.state === '等你') return null;
+      return { ...t, tone: 'waiting', state: '等你', board: t.board || 'waiting' };
+    }
+    if (t.tone !== 'waiting') return null;
     return { ...t, tone: p.aside === true ? 'idle' : 'running' };
+  }
+  if (body.kind === 'recover') {
+    const action: string = bodyOf(body.payload, 'action');
+    if (!action || action === 'stop_auto_retry' || LIVE_TONES.has(t.tone ?? '') || t.state === '在做') return null;
+    return { ...t, tone: 'running', state: '在做', board: '' };
+  }
+  if (body.kind === 'switch') {
+    const model: string = bodyOf(body.payload, 'model');
+    if (!model) return null;
+    const effort: string = bodyOf(body.payload, 'effort');
+    const workMode: string = bodyOf(body.payload, 'work_mode');
+    const colon: number = model.indexOf(':');
+    const nextHarness: string = colon >= 0 ? model.slice(0, colon) : t.harness;
+    const nextModel: string = colon >= 0 ? model.slice(colon + 1) : model;
+    return {
+      ...t,
+      harness: nextHarness,
+      model: nextModel,
+      config: {
+        ...(t.config ?? { model: '', effort: '', work_mode: '', workspace: '', run_mode: '', device: '' }),
+        model,
+        effort,
+        work_mode: workMode,
+      },
+    };
   }
   return null;
 }

@@ -5175,9 +5175,13 @@ class AnswerBeforeAckTest(WebCase):
         self.sync.inbox_once()
         self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
         sent = [(kind, body) for kind, body in self.requests()[len([p for _, p, _ in self.web.seen[:before] if p.startswith(("/sync/upsert", "/sync/ack"))]):]]
-        self.assertEqual([kind for kind, _ in sent], ["upsert", "ack"])  # No touch ran: the question went up on its own, then the ack.
-        [item] = sent[0][1]
+        self.assertEqual([kind for kind, _ in sent], ["upsert", "ack"])  # Question and topic go up in one batch before ack.
+        batch_items = sent[0][1]
+        q_items = [each for each in batch_items if each["type"] == "question"]
+        self.assertEqual(len(q_items), 1)
+        item = q_items[0]
         self.assertEqual((item["type"], item["key"]), ("question", TOKEN))
+        self.assertTrue(any(each["type"] == "topic" and each["key"] == TOPIC for each in batch_items))
         data = item["data"]
         self.assertEqual((data["state"], data["closed_by"], data["answer"], data["topic_key"], data["topic_number"], data["project_key"]),
                          ("answered", "owner", "B", TOPIC, 7, ""))
@@ -5223,7 +5227,9 @@ class AnswerBeforeAckTest(WebCase):
         self.sync.inbox_once()
         self.assertTrue(self.wait_for(lambda: not self.sync.op_lanes.lanes))
         self.assertEqual([row["state"] for row in self.web.acks], ["done", "done"])
-        self.assertEqual(len(self.web.items("question")), count)  # Open again, it needs the topic's turns: the touch sends it.
+        # Restore flips status back to pending and pushes the reopened question immediately before its ack.
+        self.assertEqual(len(self.web.items("question")), count + 1)
+        self.assertEqual(self.web.items("question")[-1]["data"]["state"], "open")
         self.sync.touch_soon([TOPIC])
         self.sync.touch_once(T0 + 3)
         self.assertEqual(self.web.items("question")[-1]["data"]["state"], "open")

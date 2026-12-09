@@ -1,7 +1,7 @@
 /**
  * 网页工作台统一的乐观意图与未确认发件薄层（按 op_id 索引）：
  * - 收拢全部 6 类元数据意图（已读、置顶、话题改名、话题归属、专项改名、专项头像）、
- *   4 类交互控制意图（停止、答题/暂不处理、不管了、改排队/撤排队）以及待确认发件（say/steer/queue）；
+ *   7 类交互控制意图（停止、答题/暂不处理/撤销、不管了、改排队/撤排队、换配置、恢复重试、专项收尾/重开/停止）以及待确认发件（say/steer/queue）；
  * - 在视图读取前（useSnapshot / useTurns / 侧栏冻住快照）统一叠加，并兼容既有 topicSelectors；
  * - 等回执超时（timeout）不再静默回滚，转为 awaiting_confirm（展示“等 Covey 确认”），待服务端状态收敛或明确拒绝后干净回收；
  * - 未确认发件与关键操作持久化到浏览器 IndexedDB（按站点与登录身份隔离），刷新重开不丢，无痕或配额受限时平滑退回内存。
@@ -107,6 +107,7 @@ export type PendingIntent =
       type: 'say';
       text: string;
       baseSeq: number;
+      baseRound?: number;
       delivery?: 'steer' | 'queue';
       targetJobId?: string;
       room?: boolean;
@@ -142,8 +143,26 @@ export type PendingIntent =
   | { type: 'topic_move'; projectKey: string | null }
   | { type: 'project_rename'; title: string }
   | { type: 'project_avatar'; avatar: ProjectAvatarName }
+  /** 换配置（switch）：回执前先在底部配置栏和快照里切到目标模型与参数 */
+  | {
+      type: 'switch';
+      model: string;
+      effort: string;
+      workMode: string;
+      workspace?: string;
+      runMode?: string;
+      device?: string;
+      modelName?: string;
+      harness?: string;
+      harnessTitle?: string;
+      providerName?: string;
+    }
+  /** 恢复重试（recover，不含 stop_auto_retry）：回执前先从停住切回在做 */
+  | { type: 'recover'; action: string; jobId?: string }
   /** 重新打开专项、继续（reopen）：回执前先画成在做，只读底条、停住条马上换掉 */
   | { type: 'project_reopen' }
+  /** 专项收尾（project_finish）：停住或收起的专项先摘掉停住条画成在做，由负责人总结收尾 */
+  | { type: 'project_finish' }
   /** 停止专项（project_stop）：回执前先画成你停的停住 */
   | { type: 'project_stop' }
   | { type: 'other'; kind: string };
@@ -188,6 +207,7 @@ export interface PendingOp {
 }
 
 const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
+  'say',
   'seen',
   'topic_pin',
   'topic_rename',
@@ -195,12 +215,15 @@ const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'project_rename',
   'project_avatar',
   'project_reopen',
+  'project_finish',
   'project_stop',
   'stop',
   'answer',
   'dismiss',
   'queue_edit',
   'queue_drop',
+  'switch',
+  'recover',
 ]);
 
 const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
@@ -210,6 +233,8 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'dismiss',
   'queue_edit',
   'queue_drop',
+  'switch',
+  'recover',
   'seen',
   'topic_pin',
   'topic_rename',
@@ -217,11 +242,18 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'project_rename',
   'project_avatar',
   'project_reopen',
+  'project_finish',
   'project_stop',
 ]);
 
 /** 专项自己的意图：按 projectKey 叠在快照的专项上 */
-const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>(['project_rename', 'project_avatar', 'project_reopen', 'project_stop']);
+const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
+  'project_rename',
+  'project_avatar',
+  'project_reopen',
+  'project_finish',
+  'project_stop',
+]);
 
 export const isOverlayPhase = (phase: PendingOpPhase): boolean =>
   phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm' || phase === 'done';
@@ -460,10 +492,13 @@ export function buildIntentFromOutbox(
         : undefined;
       const targetRoom: string | undefined = typeof p.target_room === 'string' && p.target_room.trim() ? p.target_room.trim() : undefined;
       const fromActivity: boolean = p.from_activity === true;
+      const rawRound: unknown = ctx?.topic ? (ctx.topic as { round?: unknown }).round : undefined;
+      const baseRound: number | undefined = typeof rawRound === 'number' && Number.isFinite(rawRound) ? rawRound : undefined;
       return {
         type: 'say',
         text,
         baseSeq: ctx?.baseSeq ?? 0,
+        ...(baseRound !== undefined ? { baseRound } : {}),
         ...(delivery ? { delivery } : {}),
         ...(targetJobId ? { targetJobId } : {}),
         ...(p.room === true ? { room: true } : {}),
@@ -545,8 +580,34 @@ export function buildIntentFromOutbox(
         ? { type: 'project_avatar', avatar: avatar as ProjectAvatarName }
         : { type: 'other', kind: 'project_avatar' };
     }
+    case 'switch': {
+      const model: string = typeof p.model === 'string' ? p.model.trim() : '';
+      if (!model || !body.topic_key) return { type: 'other', kind: 'switch' };
+      const effort: string = typeof p.effort === 'string' ? p.effort.trim() : '';
+      const workMode: string = typeof p.work_mode === 'string' ? p.work_mode.trim() : '';
+      const workspace: string | undefined = typeof p.workspace === 'string' ? p.workspace.trim() : undefined;
+      const runMode: string | undefined = typeof p.run_mode === 'string' ? p.run_mode.trim() : undefined;
+      const device: string | undefined = typeof p.device === 'string' ? p.device.trim() : undefined;
+      return {
+        type: 'switch',
+        model,
+        effort,
+        workMode,
+        ...(workspace !== undefined ? { workspace } : {}),
+        ...(runMode !== undefined ? { runMode } : {}),
+        ...(device !== undefined ? { device } : {}),
+      };
+    }
+    case 'recover': {
+      const action: string = typeof p.action === 'string' ? p.action.trim() : '';
+      if (!action || action === 'stop_auto_retry' || !body.topic_key) return { type: 'other', kind: 'recover' };
+      const jobId: string | undefined = typeof p.job_id === 'string' && p.job_id.trim() ? p.job_id.trim() : undefined;
+      return { type: 'recover', action, ...(jobId ? { jobId } : {}) };
+    }
     case 'reopen':
       return body.project_key ? { type: 'project_reopen' } : { type: 'other', kind: 'reopen' };
+    case 'project_finish':
+      return body.project_key ? { type: 'project_finish' } : { type: 'other', kind: 'project_finish' };
     case 'project_stop':
       return body.project_key ? { type: 'project_stop' } : { type: 'other', kind: 'project_stop' };
     default:
@@ -608,6 +669,19 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
     case 'project_avatar':
       payload = { avatar: it.avatar };
       break;
+    case 'switch':
+      payload = {
+        model: it.model,
+        effort: it.effort,
+        work_mode: it.workMode,
+        ...(it.workspace !== undefined ? { workspace: it.workspace } : {}),
+        ...(it.runMode !== undefined ? { run_mode: it.runMode } : {}),
+        ...(it.device !== undefined ? { device: it.device } : {}),
+      };
+      break;
+    case 'recover':
+      payload = { action: it.action, ...(it.jobId ? { job_id: it.jobId } : {}) };
+      break;
     default:
       payload = {};
   }
@@ -623,15 +697,25 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
 /** 同一单值元数据或队列编辑槽位的唯一键，用于后发意图覆盖先发未决意图 */
 function overwriteSlot(op: PendingOp): string {
   const it: PendingIntent = op.intent;
-  if (it.type === 'topic_pin' || it.type === 'topic_rename' || it.type === 'topic_move' || it.type === 'seen') {
+  if (
+    it.type === 'topic_pin'
+    || it.type === 'topic_rename'
+    || it.type === 'topic_move'
+    || it.type === 'seen'
+    || it.type === 'switch'
+    || it.type === 'recover'
+  ) {
     return op.topicKey ? `${it.type}:${op.topicKey}` : '';
   }
   if (it.type === 'project_rename' || it.type === 'project_avatar') {
     return op.projectKey ? `${it.type}:${op.projectKey}` : '';
   }
-  // 重开和停止改的是同一个状态：后点的盖过先点的（停了又马上继续）
-  if (it.type === 'project_reopen' || it.type === 'project_stop') {
+  // 重开、收尾和停止改的是同一个状态：后点的盖过先点的（停了又马上继续或收尾）
+  if (it.type === 'project_reopen' || it.type === 'project_finish' || it.type === 'project_stop') {
     return op.projectKey ? `project_state:${op.projectKey}` : '';
+  }
+  if (it.type === 'answer') {
+    return op.topicKey ? `answer:${op.topicKey}:${it.token}` : '';
   }
   if (it.type === 'queue_edit') {
     return op.topicKey ? `queue_edit:${op.topicKey}:${it.jobId}` : '';
@@ -648,6 +732,20 @@ function opStillFresh(op: PendingOp, nowMs: number): boolean {
     return nowMs - doneAt < DONE_HOLD_MS;
   }
   return nowMs - op.createdAt < PENDING_OP_TTL_MS;
+}
+
+function switchConfigMatched(
+  cfg: SnapshotTopic['config'] | undefined,
+  intent: Extract<PendingIntent, { type: 'switch' }>,
+): boolean {
+  if (!cfg) return false;
+  if (cfg.model !== intent.model) return false;
+  if (cfg.effort !== intent.effort) return false;
+  if ((cfg.work_mode ?? '') !== intent.workMode) return false;
+  if (intent.workspace !== undefined && (cfg.workspace ?? '') !== intent.workspace) return false;
+  if (intent.runMode !== undefined && (cfg.run_mode ?? '') !== intent.runMode) return false;
+  if (intent.device !== undefined && (cfg.device ?? '') !== intent.device) return false;
+  return true;
 }
 
 function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
@@ -688,12 +786,74 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
     return { ...topic, progress: { ...(topic.progress ?? {}), stopping: true } };
   }
   if (intent.type === 'answer') {
-    if (intent.act === 'restore') return topic;
+    if (intent.act === 'restore') {
+      const tone: string = topic.view?.tone ?? topic.tone ?? '';
+      if (tone === 'waiting' && topic.state === '等你') return topic;
+      const next: T = { ...topic, tone: 'waiting', state: '等你', board: topic.board || 'waiting' };
+      delete (next as Partial<SnapshotTopic>).view;
+      return next;
+    }
     const tone: string = topic.view?.tone ?? topic.tone ?? '';
     if (tone !== 'waiting' && topic.state !== '等你') return topic;
     const nextTone: string = intent.act === 'aside' ? 'idle' : 'running';
     const nextState: string = intent.act === 'aside' ? '空闲' : '在做';
     const next: T = { ...topic, tone: nextTone, state: nextState };
+    delete (next as Partial<SnapshotTopic>).view;
+    return next;
+  }
+  if (intent.type === 'switch') {
+    if (switchConfigMatched(topic.config, intent) && (!intent.modelName || topic.model_name === intent.modelName)) {
+      return topic;
+    }
+    const colon: number = intent.model.indexOf(':');
+    const nextHarness: string = intent.harness ?? (colon >= 0 ? intent.model.slice(0, colon) : topic.harness);
+    const nextModel: string = colon >= 0 ? intent.model.slice(colon + 1) : intent.model;
+    const modelMoved: boolean = intent.model !== (topic.config?.model ?? '');
+    const nextConfig = {
+      ...(topic.config ?? { model: '', effort: '', work_mode: '', workspace: '', run_mode: '', device: '' }),
+      model: intent.model,
+      effort: intent.effort,
+      work_mode: intent.workMode,
+      ...(intent.workspace !== undefined ? { workspace: intent.workspace } : {}),
+      ...(intent.runMode !== undefined ? { run_mode: intent.runMode } : {}),
+      ...(intent.device !== undefined ? { device: intent.device } : {}),
+    };
+    const next: T = {
+      ...topic,
+      harness: nextHarness,
+      model: nextModel,
+      ...(intent.workspace !== undefined ? { workspace: intent.workspace } : {}),
+      config: nextConfig,
+    };
+    if (intent.modelName) next.model_name = intent.modelName;
+    else if (modelMoved) delete (next as Partial<SnapshotTopic>).model_name;
+    if (intent.harnessTitle) next.harness_title = intent.harnessTitle;
+    else if (nextHarness && nextHarness !== topic.harness) delete (next as Partial<SnapshotTopic>).harness_title;
+    if (intent.providerName) next.provider_name = intent.providerName;
+    else if (modelMoved) delete (next as Partial<SnapshotTopic>).provider_name;
+    return next;
+  }
+  if (intent.type === 'recover') {
+    const tone: string = topic.view?.tone ?? topic.tone ?? '';
+    if (LIVE_TONES.has(tone) || topic.state === '在做') return topic;
+    const next: T = { ...topic, tone: 'running', state: '在做', board: '' };
+    delete (next as Partial<SnapshotTopic>).view;
+    return next;
+  }
+  if (intent.type === 'say') {
+    if (intent.room || intent.targetRoom) return topic;
+    if (typeof intent.baseRound === 'number' && typeof topic.round === 'number' && topic.round > intent.baseRound) {
+      return topic;
+    }
+    const tone: string = topic.view?.tone ?? topic.tone ?? '';
+    if (LIVE_TONES.has(tone) || topic.state === '在做' || tone === 'waiting' || topic.state === '等你') return topic;
+    const next: T = {
+      ...topic,
+      tone: 'running',
+      state: '在做',
+      unseen: false,
+      ...(topic.board === 'stopped' || topic.board === 'result' ? { board: '' } : {}),
+    };
     delete (next as Partial<SnapshotTopic>).view;
     return next;
   }
@@ -779,6 +939,7 @@ export function overlaySnapshot(
   const byTopic = new Map<string, PendingOp[]>();
   const byProject = new Map<string, PendingOp[]>();
   const answeredTokens = new Set<string>();
+  const reopenBySay = new Set<string>();
 
   for (const op of active) {
     if (op.intent.type === 'answer' && (op.intent.act === 'answer' || op.intent.act === 'aside')) {
@@ -802,24 +963,38 @@ export function overlaySnapshot(
         const list: PendingOp[] | undefined = byTopic.get(t.key);
         if (!list) return t;
         let cur: SnapshotTopic = t;
-        for (const op of list) cur = applyTopicIntent(cur, op);
+        for (const op of list) {
+          if (
+            op.intent.type === 'say'
+            && t.kind === 'lead'
+            && t.project_key
+            && !(typeof op.intent.baseRound === 'number' && typeof t.round === 'number' && t.round > op.intent.baseRound)
+          ) {
+            reopenBySay.add(t.project_key);
+          }
+          cur = applyTopicIntent(cur, op);
+        }
         if (cur !== t) topicsChanged = true;
         return cur;
       })
     : snap.topics;
 
   let projectsChanged = false;
-  let projects: SnapshotProject[] = byProject.size
+  let projects: SnapshotProject[] = byProject.size || reopenBySay.size
     ? snap.projects.map((p: SnapshotProject) => {
         const list: PendingOp[] | undefined = byProject.get(p.key);
-        if (!list) return p;
+        const sayReopen: boolean = reopenBySay.has(p.key);
+        if (!list && !sayReopen) return p;
         let cur: SnapshotProject = p;
-        for (const op of list) {
+        if (sayReopen && reopenable(cur)) {
+          cur = { ...cur, ...REOPENED_PROJECT };
+        }
+        for (const op of list ?? []) {
           if (op.intent.type === 'project_rename' && op.intent.title && cur.title !== op.intent.title) {
             cur = { ...cur, title: op.intent.title };
           } else if (op.intent.type === 'project_avatar' && cur.avatar !== op.intent.avatar) {
             cur = { ...cur, avatar: op.intent.avatar };
-          } else if (op.intent.type === 'project_reopen' && reopenable(cur)) {
+          } else if ((op.intent.type === 'project_reopen' || op.intent.type === 'project_finish') && reopenable(cur)) {
             cur = { ...cur, ...REOPENED_PROJECT };
           } else if (op.intent.type === 'project_stop' && resolveProjectStatus(cur).canStop) {
             cur = { ...cur, ...OWNER_STOPPED_PROJECT };
@@ -868,17 +1043,33 @@ export function overlayTurns<T extends TurnsResponse>(
   const runningNow: boolean = data.turns.some((t: TurnView) => isRunningTurnStatus(t));
   const liveJob: string = liveJobIdOf(data.turns, key);
   let nextTopic: T['topic'] = data.topic;
+  let nextQuestion: QuestionView | null | undefined = data.question;
   for (const op of active) {
     // 停止意图只在目标任务仍在跑时叠加 progress.stopping，避免旧停止操作误标新任务
     if (op.intent.type === 'stop') {
       if (!runningNow) continue;
       if (op.intent.targetJobId && liveJob && op.intent.targetJobId !== liveJob) continue;
     }
-    // 话题页内答题保留原 question 面板以展示“等 Covey 确认 / 已提交”，只叠加其余字段
-    if (op.intent.type === 'answer') continue;
+    if (op.intent.type === 'say' && findEchoedTurn(opToPending(op), data.turns, !!op.intent.room)) {
+      continue;
+    }
+    if (
+      op.intent.type === 'answer'
+      && op.intent.act === 'restore'
+      && nextQuestion
+      && nextQuestion.token === op.intent.token
+      && nextQuestion.state !== 'open'
+    ) {
+      nextQuestion = { ...nextQuestion, state: 'open' };
+    }
     nextTopic = applyTopicIntent(nextTopic, op);
   }
-  return nextTopic === data.topic ? data : { ...data, topic: nextTopic };
+  if (nextTopic === data.topic && nextQuestion === data.question) return data;
+  return {
+    ...data,
+    topic: nextTopic,
+    ...(nextQuestion !== data.question ? { question: nextQuestion } : {}),
+  };
 }
 
 /* ---------- 服务端原始数据收敛判断（只对照原始服务端响应，绝不对照已叠加视图） ---------- */
@@ -895,8 +1086,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
     return !p || p.avatar === intent.avatar;
   }
-  // 重开：Covey 推回的已经不是做完、收起、停住；停止：已经不是在做、等你（多半是你停的停住）
-  if (intent.type === 'project_reopen') {
+  // 重开与收尾：Covey 推回的已经不是做完、收起、停住；停止：已经不是在做、等你（多半是你停的停住）
+  if (intent.type === 'project_reopen' || intent.type === 'project_finish') {
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
     return !p || !reopenable(p);
   }
@@ -948,6 +1139,13 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       // 携带撤回原文的 queue_drop 须等回执确认 done 并把原文写进草稿后再回收，避免刷新或离页期间提前清掉丢字
       if (intent.recallText && !op.recallApplied) return false;
       return !(t?.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
+    case 'switch':
+      return !t || switchConfigMatched(t.config, intent);
+    case 'recover': {
+      if (!t) return true;
+      const tone: string = t.view?.tone ?? t.tone ?? '';
+      return LIVE_TONES.has(tone) || t.state === '在做';
+    }
     case 'say': {
       const mid: string = pendingMessageId(op.opId);
       if ((t?.queued_jobs ?? []).some((q: QueuedJobView) => q.message_id === mid)) return true;
@@ -997,6 +1195,12 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
     case 'queue_drop':
       if (intent.recallText && !op.recallApplied) return false;
       return !(data.topic.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
+    case 'switch':
+      return switchConfigMatched(data.topic.config, intent);
+    case 'recover': {
+      const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
+      return LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
+    }
     case 'seen':
       return (!data.topic.unseen && data.topic.tone !== 'result') || !seenCovers(data.topic, { ...intent, t: op.createdAt });
     case 'dismiss':

@@ -735,38 +735,29 @@ export const QueuedBubbles: React.FC<{
   }, []);
 
   const submitEdit = (nextText: string): void => {
-    if (!editing || saving) return;
+    if (!editing) return;
     const targetId: string = editing.jobId;
-    setSaving(true);
-    setSaveError('');
     const body: OutboxRequest = {
       op_id: newOpId(),
       kind: 'queue_edit',
       topic_key: topicKey,
       payload: { job_id: targetId, text: nextText, ...(roomLead ? { room: true } : {}) } satisfies QueueEditPayload,
     };
-    void sendOp(body, qc).then(async (r: OpResult) => {
+    // sendOp 会同步写入 pendingOps 乐观态；立刻关掉编辑框让修改立现气泡，失败时自动回滚并提示
+    const req: Promise<OpResult> = sendOp(body, qc);
+    setSaving(false);
+    setSaveError('');
+    setEditing(null);
+    void req.then(async (r: OpResult) => {
       if (r.phase === 'done') {
         await r.settled;
-        if (!alive.current) return;
-        setSaving(false);
-        setEditing((cur: QueuedEditingSession | null) => (cur?.jobId === targetId ? null : cur));
         return;
       }
       if (r.phase === 'timeout') {
-        // 超时不回滚也不打断：改动已叠在排队气泡并持久化，温和关闭编辑器等待服务端确认
         toast.message(`${AWAITING_CONFIRM_WORD}：修改留在发件箱里，Covey 收到后会生效`);
-        if (!alive.current) return;
-        setSaving(false);
-        setEditing((cur: QueuedEditingSession | null) => (cur?.jobId === targetId ? null : cur));
         return;
       }
-      if (!alive.current) return;
-      setSaving(false);
-      const msg: string = r.phase === 'unsent'
-        ? opWords('unsent', r.message)
-        : opWords('failed', r.message);
-      setSaveError(msg);
+      toast.error(opWords(r.phase === 'unsent' ? 'unsent' : 'failed', r.message));
     });
   };
 

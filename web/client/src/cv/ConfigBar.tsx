@@ -13,8 +13,9 @@ import { configWhere, isRepoMode, switchPayload } from './launchRepos';
 import { LaunchPanel, type PanelBox } from './LaunchPanel';
 import { engineText } from './lib';
 import { formatModelName } from './modelName';
-import { opWords } from './opWords';
-import { sendOp, type OpResult } from './sendOp';
+import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
+import { pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
@@ -50,6 +51,8 @@ export const ConfigBar: React.FC<{
 }> = ({ topic, workspace, busy, onStop, stopping = false, stopLabel }) => {
   const desktop: boolean = useIsDesktop();
   const { data: settings } = useSettings();
+  const topicOps: readonly PendingOp[] = useTopicOverlayOps(topic?.key);
+  const switchAwaiting: boolean = topicOps.some((op: PendingOp) => op.kind === 'switch' && op.phase === 'awaiting_confirm');
   const all: LaunchData | undefined = settings?.data?.launch;
   const lead: boolean = topic?.kind === 'lead';
   const config = topic?.kind === 'topic' || lead ? topic?.config : undefined;
@@ -215,30 +218,54 @@ export const ConfigBar: React.FC<{
   };
   const forModel: boolean = why === 'model';
   const confirm = (): void => {
-    if (!topic || blocked || !changed.length || phase === 'sending') return;
+    if (!topic || blocked || !changed.length) return;
     // 旧 Covey 原样；新 Covey 去掉 workspace、run_mode、仓库（不带 repos：话题照旧用 Covey 记下的仓库）
     const payload: SwitchPayload = switchPayload(all, cur) as unknown as SwitchPayload;
-    setPhase('sending');
+    const nextModel: LaunchModel | undefined = all.models.find((m: LaunchModel) => m.key === payload.model);
+    const opId: string = newOpId();
+    const nowMs: number = Date.now();
+    // 先写入包含模型与供应商展示名的乐观意图，马上收起弹层并切底部配置栏，失败再自动回滚并提示
+    pendingOps.upsert({
+      opId,
+      kind: 'switch',
+      outboxKind: 'switch',
+      topicKey: topic.key,
+      phase: 'sending',
+      message: '',
+      createdAt: nowMs,
+      updatedAt: nowMs,
+      settled: false,
+      intent: {
+        type: 'switch',
+        model: payload.model,
+        effort: payload.effort ?? '',
+        workMode: payload.work_mode ?? '',
+        ...(payload.workspace !== undefined ? { workspace: payload.workspace } : {}),
+        ...(payload.run_mode !== undefined ? { runMode: payload.run_mode } : {}),
+        ...(payload.device !== undefined ? { device: payload.device } : {}),
+        ...(nextModel ? {
+          modelName: nextModel.label,
+          harness: nextModel.harness,
+          harnessTitle: nextModel.harness_title,
+          ...(nextModel.provider_name ? { providerName: nextModel.provider_name } : {}),
+        } : {}),
+      },
+    });
+    setPhase('idle');
     setMessage('');
-    void (async (): Promise<void> => {
-      const fail = (m: string): void => {
-        if (!alive.current) return;
-        setPhase('failed');
-        setMessage(m);
-      };
-      const r: OpResult = await sendOp({ op_id: newOpId(), kind: 'switch', topic_key: topic.key, payload: { ...payload } }, qc, undefined, () => !alive.current);
-      if (r.phase !== 'done') {
-        fail(opWords(r.phase, r.message));
+    setSel(null);
+    setOpen(false);
+    void sendOp({ op_id: opId, kind: 'switch', topic_key: topic.key, payload: { ...payload } }, qc).then((r: OpResult) => {
+      if (r.phase === 'done') {
+        toast.success(opWords('done', r.message || '已换配置'));
         return;
       }
-      // 回执后跟踪器已经取了这个话题的轮次和快照（opTrack.pullPlan）
-      toast.success(opWords('done', r.message || '已换配置'));
-      if (alive.current) {
-        setPhase('idle');
-        setSel(null);
-        setOpen(false);
+      if (r.phase === 'timeout') {
+        toast.message(`${AWAITING_CONFIRM_WORD}：换配置留在发件箱里，Covey 收到后会生效`);
+        return;
       }
-    })();
+      toast.error(opWords(r.phase === 'unsent' ? 'unsent' : 'failed', r.message));
+    });
   };
   const foot = (
     <div className="cfg-foot">
@@ -303,7 +330,7 @@ export const ConfigBar: React.FC<{
         className={`cfg-btn${open ? ' on' : ''}${busy ? ' is-busy' : ''}`}
         onClick={toggle}
         aria-expanded={open}
-        title={busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}
+        title={`${busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`}
         data-testid="config-bar"
       >
         {desktop ? (

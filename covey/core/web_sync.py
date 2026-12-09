@@ -106,6 +106,11 @@ LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch",
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
+LEDGER_WAL = "inbox.jsonl"
+LEDGER_COMPACT_EVERY = 128
+ITEM_BYTES_MAX = 8192
+_REV_BYTES: dict[str, int] = {}
+_REV_BYTES_LOCK = threading.Lock()
 PUSH_SECONDS, POLL_SECONDS, FULL_SECONDS = 1.0, 0.5, 60.0
 BATCH_ITEMS, BATCH_BYTES = 500, 1_000_000  # Bytes as sent (UTF-8) to a page without ``limits`` (before v44): it refuses a body over 1 MiB.
 # The sizes for a page without ``limits`` (BATCH_BYTES, IMAGE_PART, IMAGE_OLD) are an old contract's: retire that fallback when every
@@ -269,7 +274,29 @@ class VerClock:
 
 def rev(data) -> str:
     """The hash of an item's data."""
-    return hashlib.sha1(json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    raw = json.dumps(data, ensure_ascii=False, sort_keys=True, default=str).encode()
+    digest = hashlib.sha1(raw).hexdigest()[:16]
+    with _REV_BYTES_LOCK:
+        if len(_REV_BYTES) >= ITEM_BYTES_MAX:
+            for old_key in list(_REV_BYTES)[:ITEM_BYTES_MAX // 2]:
+                _REV_BYTES.pop(old_key, None)
+        _REV_BYTES[digest] = len(raw)
+    return digest
+
+
+def item_bytes(each) -> int:
+    """UTF-8 byte length of one sync item, reusing the size measured during ``rev()`` when available."""
+    if isinstance(each, dict):
+        digest = each.get("rev")
+        if isinstance(digest, str) and "data" in each:
+            with _REV_BYTES_LOCK:
+                body_len = _REV_BYTES.get(digest)
+            if body_len is not None:
+                kind_len = len(str(each.get("type") or "").encode())
+                key_len = len(str(each.get("key") or "").encode())
+                ver_len = len(str(each["ver"])) + 9 if "ver" in each else 0
+                return body_len + kind_len + key_len + len(digest) + ver_len + 64
+    return len(json.dumps(each, ensure_ascii=False).encode())
 
 
 def item(kind, key, data, ver=0) -> dict:
@@ -293,7 +320,7 @@ def batches(items, limit=BATCH_BYTES) -> list:
     is three; one item over the size is a batch of its own)."""
     out, current, size = [], [], 0
     for each in items:
-        weight = len(json.dumps(each, ensure_ascii=False).encode()) + 2
+        weight = item_bytes(each) + 2
         if current and (len(current) >= BATCH_ITEMS or size + weight > limit):
             out.append(current)
             current, size = [], 0
@@ -318,7 +345,7 @@ def ack_fits(items) -> bool:
     """Whether ``items`` may ride on one /sync/ack (K5): ACK_ITEMS_MOST items and ACK_ITEMS_BYTES bytes as sent, at most."""
     if len(items) > ACK_ITEMS_MOST:
         return False
-    return sum(len(json.dumps(each, ensure_ascii=False).encode()) + 2 for each in items) <= ACK_ITEMS_BYTES
+    return sum(item_bytes(each) + 2 for each in items) <= ACK_ITEMS_BYTES
 
 
 def ack_took(answer) -> bool:
@@ -402,6 +429,7 @@ class Ledger:
 
     def __init__(self, state_dir, base_url) -> None:
         self.path = Path(state_dir) / FOLDER / LEDGER
+        self.wal_path = Path(state_dir) / FOLDER / LEDGER_WAL
         self.lock = threading.Lock()
         self.base_url = base_url
         data = read_object(self.path)
@@ -409,18 +437,74 @@ class Ledger:
         same = data.get("base_url") in (None, base_url)
         self.ops = ops if same else {}
         self.dropped = 0 if same else len(ops)
+        raw_gen = data.get("wal_gen") if same else 0
+        self._wal_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen >= 0 else 0
+        self._wal_entries = 0
+        self._ephemeral: set[str] = set()
+        self._need_snapshot = (not self.path.exists()) or (not same)
+        if same:
+            self._replay_wal()
+        elif self.wal_path.exists():
+            try:
+                self.wal_path.unlink()
+            except OSError:
+                pass
+
+    def _replay_wal(self) -> None:
+        """Apply append-only WAL entries matching the current snapshot generation onto ``self.ops``."""
+        if not self.wal_path.exists():
+            return
+        try:
+            lines = self.wal_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
+            return
+        applied = 0
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("gen") != self._wal_gen or entry.get("base_url") not in (None, self.base_url):
+                continue
+            kind = entry.get("op")
+            if kind == "set":
+                op_id, row = entry.get("id"), entry.get("row")
+                if isinstance(op_id, str) and op_id and isinstance(row, dict):
+                    self.ops[op_id] = row
+                    applied += 1
+            elif kind == "ack":
+                for op_id in entry.get("ids") or ():
+                    if isinstance(op_id, str) and op_id in self.ops:
+                        row = {**self.ops[op_id], "acked": True}
+                        row.pop("data", None)
+                        self.ops[op_id] = row
+                applied += 1
+        self._wal_entries = applied
 
     def get(self, op_id) -> dict | None:
         with self.lock:
             return dict(self.ops[op_id]) if op_id in self.ops else None
 
-    def take(self, op_id, seq) -> None:
-        """Write the op down as received, before anything is done for it."""
-        self._set(op_id, {"seq": seq, "state": "received", "message": "", "acked": False})
+    def take(self, op_id, seq, persist=True) -> None:
+        """Write the op down as received, before anything is done for it (in-memory only when ``persist`` is False)."""
+        row = {"seq": seq, "state": "received", "message": "", "acked": False}
+        if not persist:
+            with self.lock:
+                self._ephemeral.add(op_id)
+                self.ops[op_id] = row
+            return
+        with self.lock:
+            self._ephemeral.discard(op_id)
+        self._set(op_id, row)
 
-    def finish(self, op_id, state, message, data=None) -> None:
+    def finish(self, op_id, state, message, data=None, *, persist=None) -> None:
         with self.lock:
             row = dict(self.ops.get(op_id) or {})
+            ephemeral = (op_id in self._ephemeral) if persist is None else (not persist)
         raw_msg = str(message)
         clipped = raw_msg[:499] + "…" if len(raw_msg) > 500 else raw_msg
         updated = {**row, "state": state, "message": clipped}
@@ -428,16 +512,26 @@ class Ledger:
             updated["data"] = data
         else:
             updated.pop("data", None)
+        if ephemeral:
+            with self.lock:
+                self._ephemeral.add(op_id)
+                self.ops[op_id] = updated
+            return
         self._set(op_id, updated)
 
-    def acked(self, op_ids) -> None:
+    def acked(self, op_ids, persist=None) -> None:
         with self.lock:
+            durable = []
             for op_id in op_ids:
                 if op_id in self.ops:
                     row = {**self.ops[op_id], "acked": True}
                     row.pop("data", None)
                     self.ops[op_id] = row
-            self._save()
+                    is_durable = (op_id not in self._ephemeral) if persist is None else bool(persist)
+                    if is_durable:
+                        durable.append(op_id)
+            if durable:
+                self._save({"op": "ack", "ids": durable})
 
     def replay_failures(self, op_id) -> int:
         """Consecutive failed late-replay ack attempts recorded for ``op_id``."""
@@ -452,8 +546,11 @@ class Ledger:
             row = dict(self.ops.get(op_id) or {})
             raw = row.get("replay_failures")
             count = (raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0) + 1
-            self.ops[op_id] = {**row, "replay_failures": count}
-            self._save()
+            updated = {**row, "replay_failures": count}
+            self.ops[op_id] = updated
+            # Promote ephemeral read-only ops on persistent failure so retry caps survive restart.
+            self._ephemeral.discard(op_id)
+            self._save({"op": "set", "id": op_id, "row": updated})
             return count
 
     def after(self) -> int:
@@ -471,20 +568,43 @@ class Ledger:
             numbered = [op_id for op_id, row in self.ops.items() if row.get("seq") is not None]
             for op_id in numbered:
                 self.ops[op_id] = {**self.ops[op_id], "seq": None}
-            self._save()
+            self._save(None)
         return len(numbered)
 
     def _set(self, op_id, row) -> None:
         with self.lock:
             self.ops[op_id] = row
-            self._save()
+            self._save({"op": "set", "id": op_id, "row": row})
 
-    def _save(self) -> None:
+    def _save(self, entry=None) -> None:
+        """Append one WAL record when a snapshot exists and WAL is short; otherwise compact to ``inbox.json``."""
+        if (
+            entry is not None
+            and not self._need_snapshot
+            and self._wal_entries < LEDGER_COMPACT_EVERY
+            and len(self.ops) <= LEDGER_KEPT + LEDGER_COMPACT_EVERY
+        ):
+            line = json.dumps({"gen": self._wal_gen, "base_url": self.base_url, **entry}, ensure_ascii=False) + "\n"
+            self.wal_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.wal_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+            self._wal_entries += 1
+            return
         if len(self.ops) > LEDGER_KEPT:
             old = sorted((name for name, row in self.ops.items() if row.get("acked")), key=lambda name: self.ops[name].get("seq") or 0)
             for name in old[:len(self.ops) - LEDGER_KEPT]:
                 self.ops.pop(name, None)
-        write_json(self.path, {"base_url": self.base_url, "ops": self.ops}, ensure_ascii=False)
+                self._ephemeral.discard(name)
+        durable = {name: row for name, row in self.ops.items() if name not in self._ephemeral}
+        self._wal_gen += 1
+        write_json(self.path, {"base_url": self.base_url, "wal_gen": self._wal_gen, "ops": durable}, ensure_ascii=False)
+        if self.wal_path.exists():
+            try:
+                self.wal_path.unlink()
+            except OSError:
+                pass
+        self._wal_entries = 0
+        self._need_snapshot = False
 
 
 # -- the topics fetched back (topic_fetch, v68) ---------------------------------------------------------------------------------

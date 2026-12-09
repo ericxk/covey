@@ -529,6 +529,7 @@ class Ops:
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
             avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
+            self._note_projects(op_id, str(lead["id"]))
         from covey.app.web import web_images
 
         project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
@@ -1463,10 +1464,12 @@ class Ops:
             update_history_message(Path(history_path), str(target.message_id or ""), full_text)
         cards = getattr(app, "cards", None)
         if cards is not None and callable(getattr(cards, "refresh_queued_request", None)) and getattr(target, "progress", None):
-            try:
-                cards.refresh_queued_request(ctx, target)
-            except Exception as exc:  # noqa: BLE001 - best-effort Feishu card refresh after durable edit
-                self.runtime.log(f"queued card refresh failed job=#{job_id}: {type(exc).__name__}")
+            def _refresh_queued():
+                try:
+                    cards.refresh_queued_request(ctx, target)
+                except Exception as exc:  # noqa: BLE001 - best-effort Feishu card refresh after durable edit
+                    self.runtime.log(f"queued card refresh failed job=#{job_id}: {type(exc).__name__}")
+            after_ack(_refresh_queued, beside=True)
         return f"已修改排队的任务 #{job_id}"
 
     def stop_collab(self, state, chat, collab_id) -> str:

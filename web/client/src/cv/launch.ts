@@ -134,8 +134,6 @@ export interface LaunchBox {
   send: (text: string, onDone: () => void, files?: SayFile[]) => void;
 }
 
-const sleep = (ms: number): Promise<void> => new Promise<void>((r) => window.setTimeout(r, ms));
-
 /** 页面用的开新话题：没有 launch 块（旧 Covey）是 null；传 projectKey 时直接归属到该专项 */
 export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
   const { data: settings } = useSettings();
@@ -183,22 +181,40 @@ export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
       put({ touched: null });
       if (alive.current) onDone();
       show('done', r.message);
-      // 等新话题推上来再跳：跟踪器回执后每 0.5 秒取快照，最长 3 秒（opTrack.expectation：快照里有这个 T 号）；
-      // 还没到就每 0.5 秒看缓存（快照自己每秒在取），最多等 90 秒（现网第一次验收等了一分多钟）
+      // 等新话题推上来再跳：新 Covey 在回执里随带新话题条目（r.settled 拉一次快照即到）；
+      // 若尚未入缓存，则订阅快照查询缓存更新，一到就跳，免 500ms 步进盲等（最多等 90 秒）
       const num: number = Number(/T(\d+)/.exec(r.message)?.[1] ?? 0);
       if (!num) return;
       await r.settled;
-      for (let k = 0; k < 180 && alive.current; k += 1) {
+      const tryJump = (): boolean => {
+        if (!alive.current) return true;
         const t = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.topics.find((x) => x.number === num && x.kind === 'topic');
-        if (t) {
-          if (targetProject && t.project_key !== targetProject) {
-            toast.warning('话题已开，但未归入指定专项，可在侧栏拖进专项');
-          }
-          nav(`/topics/${encodeURIComponent(t.key)}`, { replace: true });
-          return;
+        if (!t) return false;
+        if (targetProject && t.project_key !== targetProject) {
+          toast.warning('话题已开，但未归入指定专项，可在侧栏拖进专项');
         }
-        await sleep(500);
-      }
+        nav(`/topics/${encodeURIComponent(t.key)}`, { replace: true });
+        return true;
+      };
+      if (tryJump()) return;
+      await new Promise<void>((resolve) => {
+        let done = false;
+        let unsub: (() => void) | null = null;
+        let timer = 0;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          unsub?.();
+          window.clearTimeout(timer);
+          resolve();
+        };
+        unsub = qc.getQueryCache().subscribe((ev) => {
+          if (ev.query.queryKey[0] !== SNAPSHOT_KEY[0]) return;
+          if (tryJump()) finish();
+        });
+        timer = window.setTimeout(finish, 90_000);
+        if (tryJump()) finish();
+      });
     })();
   };
   return {
