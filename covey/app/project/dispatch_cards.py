@@ -184,7 +184,7 @@ def status_of(state_dir, record, job, now) -> tuple[str, str]:
     topic_id = record.get("topic_id")
     if not topic_id:
         topic_id = job.get("topic_id")
-    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id)]
+    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id, readonly=True)]
                 if topic_id and status in ("waiting_user", "running") else ())
     wait = waiting.waiting_on((job,), topic_qs) if topic_qs or status == "waiting_user" else None
     if status == "waiting_workspace":

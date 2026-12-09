@@ -145,7 +145,8 @@ class LazyTest(Case):
 class ProjectReadTest(Case):
     """A project's entries are made once and kept while its files stay as they are (``_project``): the web page looks one up for each
     memory line of each turn it builds, and every look used to read and parse the project's seven files again. A write to any of
-    them, a new line or a decision appended, is seen at the next look; so is everything again after PROJECT_READ_SECONDS."""
+    them, a new line or a decision appended, is seen at the next look; so is everything again after PROJECT_READ_SECONDS. The
+    record's own rewrites (its card's bookkeeping, every few seconds while the project works) leave the memory as made."""
 
     def test_a_project_s_files_are_read_once_while_they_stay_and_again_once_one_changes(self):
         rule = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="改完先跑全量", now=NOW)
@@ -155,6 +156,9 @@ class ProjectReadTest(Case):
                 self.assertEqual(memstore.find(self.state, rule.code), rule)
             self.assertEqual(memstore.entries(self.state, scope="project", owner_key=PID, kinds=("rule",)), [rule])
             self.assertEqual(read.call_count, 0)  # Nothing changed: not one file read again.
+            projects.update_card(self.state, PID, sequence=7, digest="d1")  # A project at work rewrites its record every few seconds.
+            self.assertEqual(memstore.find(self.state, rule.code), rule)
+            self.assertEqual(read.call_count, 0)  # Its memory did not change: still as made.
             note = memstore.add(self.state, kind="note", scope="project", owner_key=PID, text="网页服务在 8080", now=NOW + 1)
             self.assertEqual(memstore.find(self.state, note.code), note)
             decision = memstore.add_decision(self.state, scope="project", owner_key=PID, question="合入吗？", answer="合入", now=NOW + 2)
