@@ -215,7 +215,7 @@
 | `V05` | error | `_check_referenced_files` | 校验 binary 入口可执行位、mcp_servers 参数中的 ${plugin_dir} 文件存在及 env_keys 白名单 |
 | `V06` | error | `_check_legacy_migration` | 若存在 legacy-migration.json，按 plugin_migrate 规则校验 JSON 结构与路径边界 |
 | `V07` | warn | `_check_copy_taste` | 检查名称长度、简介运行态括注与 permissions.summary 模板套话复读 |
-| `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件源码与清单，拦截真实平台 ID、私网 IP、令牌形状与个人路径 |
-| `V09` | error | `_check_version_sync` | 扫描源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
+| `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址） |
+| `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
 | `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验 |
 <!-- plugin-schema:end -->

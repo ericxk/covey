@@ -239,15 +239,74 @@ class PluginDevWorkflowTests(unittest.TestCase):
         v07_warns = [w for w in res_v07["warnings"] if "[V07]" in w]
         self.assertGreaterEqual(len(v07_warns), 3, res_v07["warnings"])
 
-        # V08: privacy leak caught, inline privacy allow exempts line.
+        # V08: privacy leak caught in shippable files, inline privacy allow exempts line;
+        # root tests/ fixtures, locked upstream (*.lock.json) subdirs, declared network_hosts IPs
+        # and SSH git@<host>: repo URLs are allowed, while undeclared IPs/real emails still fail.
         v08_dir = Path(plugin_dev.scaffold_plugin("demo-v08", template="tool", target_parent=self.root)["path"])
         fake_token = "sk-" + "a" * 24
+        fake_mail = "alice" + "@corp.io"
+        declared_ip = "10." + "20.30.40"
+        undeclared_ip = "10." + "99.88.77"
         (v08_dir / "src" / "leak.py").write_text(f"TOKEN = '{fake_token}'\n", encoding="utf-8")
         res_v08 = plugin_dev.validate_plugin(v08_dir)
         self.assertFalse(res_v08["ok"])
         self.assertTrue(any("[V08]" in e for e in res_v08["errors"]), res_v08["errors"])
         (v08_dir / "src" / "leak.py").write_text(f"TOKEN = '{fake_token}'  # privacy: allow 单测样例\n", encoding="utf-8")
         self.assertTrue(plugin_dev.validate_plugin(v08_dir)["ok"])
+
+        # Top-level tests/ fixtures containing fake tokens/IPs/emails are skipped by V08.
+        (v08_dir / "tests" / "fixture_data.py").write_text(
+            f"FAKE_TOKEN = '{fake_token}'\nFAKE_IP = '{undeclared_ip}'\nFAKE_MAIL = '{fake_mail}'\n",
+            encoding="utf-8",
+        )
+        # SSH repo default expansion in a shell script is allowed by V08.
+        (v08_dir / "src" / "install.sh").write_text(
+            'REPO="${REPO:-git@code.acme.invalid:org/tool.git}"\n',
+            encoding="utf-8",
+        )
+        # Declared IP in permissions.network_hosts is allowed by V08.
+        mf_v08 = json.loads((v08_dir / "covey-plugin.json").read_text(encoding="utf-8"))
+        mf_v08["permissions"]["network_hosts"] = [declared_ip]
+        (v08_dir / "covey-plugin.json").write_text(json.dumps(mf_v08, ensure_ascii=False, indent=2), encoding="utf-8")
+        (v08_dir / "src" / "endpoint.py").write_text(f"HOST = 'http://{declared_ip}:8080'\n", encoding="utf-8")
+        # Vendored upstream subdirectory with *.lock.json is skipped by both V08 and V09 (including nested subdirs).
+        locked_dir = v08_dir / "vendor" / "upstream_pkg"
+        (locked_dir / "sub").mkdir(parents=True)
+        (locked_dir / "upstream.lock.json").write_text('{"sha256": "deadbeef"}\n', encoding="utf-8")
+        (locked_dir / "__init__.py").write_text(
+            f"__version__ = '9.9.9'\nUPSTREAM_IP = '{undeclared_ip}'\n",
+            encoding="utf-8",
+        )
+        (locked_dir / "sub" / "mod.py").write_text(
+            f"VERSION = '8.8.8'\nUPSTREAM_TOKEN = '{fake_token}'\n",
+            encoding="utf-8",
+        )
+        res_v08_ok = plugin_dev.validate_plugin(v08_dir)
+        self.assertTrue(res_v08_ok["ok"], res_v08_ok["errors"])
+
+        # Negative check: an undeclared private IP in src/ is still rejected even when another IP is declared.
+        (v08_dir / "src" / "endpoint.py").write_text(
+            f"HOST = 'http://{declared_ip}:8080'\nBAD = 'http://{undeclared_ip}:8080'\n",
+            encoding="utf-8",
+        )
+        res_v08_bad_ip = plugin_dev.validate_plugin(v08_dir)
+        self.assertFalse(res_v08_bad_ip["ok"])
+        self.assertTrue(any("[V08]" in e and "私网 IP" in e for e in res_v08_bad_ip["errors"]), res_v08_bad_ip["errors"])
+
+        # Negative check: a real email in bash default expansion is still caught.
+        (v08_dir / "src" / "endpoint.py").write_text(f"HOST = 'http://{declared_ip}:8080'\n", encoding="utf-8")
+        (v08_dir / "src" / "install.sh").write_text(f'MAIL="${{MAIL:-{fake_mail}}}"\n', encoding="utf-8")
+        res_v08_bad_mail = plugin_dev.validate_plugin(v08_dir)
+        self.assertFalse(res_v08_bad_mail["ok"])
+        self.assertTrue(any("[V08]" in e and "真实邮箱" in e for e in res_v08_bad_mail["errors"]), res_v08_bad_mail["errors"])
+
+        # Negative check: a root-level *.lock.json does NOT disable V08/V09 for the plugin's own src/.
+        (v08_dir / "src" / "install.sh").unlink()
+        (v08_dir / "package.lock.json").write_text("{}\n", encoding="utf-8")
+        (v08_dir / "src" / "own_ver.py").write_text("VERSION = '7.7.7'\n", encoding="utf-8")
+        res_root_lock = plugin_dev.validate_plugin(v08_dir)
+        self.assertFalse(res_root_lock["ok"])
+        self.assertTrue(any("[V09]" in e and "own_ver.py" in e for e in res_root_lock["errors"]), res_root_lock["errors"])
 
         # V09: top-level VERSION mismatch caught.
         v09_dir = Path(plugin_dev.scaffold_plugin("demo-v09", template="tool", target_parent=self.root)["path"])

@@ -6,6 +6,7 @@ exemptions. Standard library only.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 
 ALLOW = re.compile(r"privacy:\s*allow\s+(\S.*)")
@@ -65,19 +66,42 @@ RULES = (
 EMAIL = re.compile(r"(?<![\w.+-])([\w.+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w-])")
 SSH_USERS = {"git", "hg"}
 HOME = re.compile(r"/home/([A-Za-z0-9._-]+)")
+IP_RULE_NAMES = frozenset({"私网 IP", "内网 IPv6"})
 
 
-def scan_text(text: str, denylist=(), rel: str = "") -> list[tuple[int, str]]:
+def normalize_ip(raw: str) -> str | None:
+    """Return canonical IPv4/IPv6 string if ``raw`` is an IP literal, else ``None``."""
+    text = str(raw or "").strip().lower().strip("[]")
+    if not text:
+        return None
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return None
+
+
+def scan_text(text: str, denylist=(), rel: str = "", allowed_ips=()) -> list[tuple[int, str]]:
     """Return ``[(lineno, rule_name), ...]``; lines with ``privacy: allow <reason>`` are skipped."""
     found: list[tuple[int, str]] = []
     active_denylist = [] if ALLOW_FILE.search(text) else [(n, p) for n, p, skip in denylist if not rel.startswith(skip)]
+    allowed_ip_set = {norm for raw_ip in allowed_ips if (norm := normalize_ip(raw_ip)) is not None}
     for number, line in enumerate(text.splitlines(), 1):
         if ALLOW.search(line) and not ALLOW_FILE.search(line):
             continue
-        hits = [name for name, pat in RULES if pat.search(line)]
+        hits: list[str] = []
+        for name, pat in RULES:
+            if allowed_ip_set and name in IP_RULE_NAMES:
+                for match in pat.finditer(line):
+                    matched_ip = normalize_ip(match.group(0)) or match.group(0).lower()
+                    if matched_ip not in allowed_ip_set:
+                        hits.append(name)
+                        break
+            elif pat.search(line):
+                hits.append(name)
         for match in EMAIL.finditer(line):
+            local_part = match.group(1).lower()
             domain = match.group(2).lower()
-            if match.group(1) in SSH_USERS:
+            if local_part in SSH_USERS or (local_part.lstrip("-+") in SSH_USERS and line[match.end():match.end() + 1] == ":"):
                 continue
             if domain not in PLACEHOLDER_MAIL_DOMAINS and not domain.endswith(".example"):
                 hits.append("真实邮箱")

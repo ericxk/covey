@@ -126,13 +126,13 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "id": "V08",
         "level": "error",
         "validator": "_check_privacy_rules",
-        "summary": "复用通用隐私规则扫描插件源码与清单，拦截真实平台 ID、私网 IP、令牌形状与个人路径",
+        "summary": "复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址）",
     },
     {
         "id": "V09",
         "level": "error",
         "validator": "_check_version_sync",
-        "summary": "扫描源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致",
+        "summary": "扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致",
     },
     {
         "id": "V10",
@@ -1884,12 +1884,29 @@ def _check_copy_taste(manifest: plugin_manifest.Manifest) -> list[str]:
     return warnings
 
 
-def _check_privacy_rules(root: Path) -> list[str]:
-    """V08: scan plugin source and manifest text with generic privacy rules."""
+def _is_locked_upstream_dir(current: Path, root: Path, filenames: list[str]) -> bool:
+    """Return True for a vendored/locked upstream subdirectory (strictly below ``root``) carrying ``*.lock.json``."""
+    return current != root and any(fname.endswith(".lock.json") for fname in filenames)
+
+
+def _check_privacy_rules(root: Path, manifest: plugin_manifest.Manifest | None = None) -> list[str]:
+    """V08: scan shippable plugin files with generic privacy rules, skipping root ``tests/`` and locked upstream dirs."""
     errors: list[str] = []
+    allowed_ips = tuple(
+        norm
+        for host in (manifest.permissions.network_hosts if manifest is not None else ())
+        if (norm := privacy_rules.normalize_ip(host)) is not None
+    )
     for dirpath, dirnames, filenames in os.walk(root):
         current = Path(dirpath)
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES and not d.startswith("."))
+        at_top = current == root
+        if _is_locked_upstream_dir(current, root, filenames):
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIR_NAMES and not d.startswith(".") and not (at_top and d in SKIP_ROOT_DIRS)
+        )
         for fname in sorted(filenames):
             if fname.startswith(".") or Path(fname).suffix.lower() in _BINARY_SKIP_SUFFIXES:
                 continue
@@ -1901,7 +1918,7 @@ def _check_privacy_rules(root: Path) -> list[str]:
                 text = fpath.read_text(encoding="utf-8")
             except (UnicodeDecodeError, OSError):
                 continue
-            for lineno, rule in privacy_rules.scan_text(text, rel=rel):
+            for lineno, rule in privacy_rules.scan_text(text, rel=rel, allowed_ips=allowed_ips):
                 errors.append(f"[V08] {rel}:{lineno}: 命中通用隐私规则（{rule}）")
     return errors
 
@@ -1912,6 +1929,9 @@ def _check_version_sync(root: Path, manifest: plugin_manifest.Manifest) -> list[
     for dirpath, dirnames, filenames in os.walk(root):
         current = Path(dirpath)
         at_top = current == root
+        if _is_locked_upstream_dir(current, root, filenames):
+            dirnames[:] = []
+            continue
         dirnames[:] = sorted(
             d for d in dirnames
             if d not in SKIP_DIR_NAMES and not d.startswith(".") and not (at_top and d in SKIP_ROOT_DIRS)
@@ -2274,7 +2294,7 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
         "detail": "未发现核心/扩展反向导入" if not ast_errors else f"发现 {len(ast_errors)} 处隔离违规",
     })
 
-    priv_errors = _check_privacy_rules(root)
+    priv_errors = _check_privacy_rules(root, manifest)
     errors.extend(priv_errors)
     checks.append({
         "name": "privacy",
