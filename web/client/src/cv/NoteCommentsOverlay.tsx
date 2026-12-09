@@ -5,7 +5,7 @@
  * - 支持多选评论后「填入输入框」或「发给处理」（复用去重发送目标列表并遵守已结束专项只读）；
  * - 按 Esc 先关本叠层并阻断冒泡，绝不外泄误停笔记栏或运行中 Agent。
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Check,
@@ -32,6 +32,8 @@ import { shortTime } from './format';
 import { onDevice } from './launch';
 import { launchPayload } from './launchRepos';
 import { sendOp } from './sendOp';
+import { usePaneFocused } from './PaneContext';
+import { watchEscapeDismiss } from './popDismiss';
 import {
   buildCommentsFeedbackPrompt,
   type NoteSendTargetKind,
@@ -86,19 +88,20 @@ export const NoteCommentsOverlay: React.FC<NoteCommentsOverlayProps> = ({
   const [sending, setSending] = useState<boolean>(false);
   const [copiedCmd, setCopiedCmd] = useState<boolean>(false);
 
+  const paneFocused: boolean = usePaneFocused();
+  const onCloseRef = useRef<() => void>(onClose);
+  onCloseRef.current = onClose;
+  const paneFocusedRef = useRef<boolean>(paneFocused);
+  paneFocusedRef.current = paneFocused;
+
   useEffect(() => {
     if (!open) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [open, onClose]);
+    return watchEscapeDismiss({
+      onClose: () => onCloseRef.current(),
+      isActive: () => paneFocusedRef.current,
+      stopPropagation: true,
+    });
+  }, [open]);
 
   const unresolvedList: readonly NoteDocComment[] = comments?.unresolved ?? [];
   const resolvedList: readonly NoteDocComment[] = comments?.resolved ?? [];

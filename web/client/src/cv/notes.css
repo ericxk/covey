@@ -348,6 +348,101 @@
     white-space: nowrap;
   }
 
+  .cv .nr-stash-st {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    min-height: 18px;
+    border-radius: var(--r-pill);
+    font: var(--fw-medium) var(--fs-badge)/1 var(--font);
+    background: var(--bg-subtle);
+    color: var(--t2);
+    border: 1px solid var(--hairline);
+  }
+
+  .cv .nr-stash-st.is-failed {
+    background: var(--stop-bg);
+    border-color: color-mix(in srgb, var(--fail) 34%, transparent);
+    color: var(--t1);
+  }
+
+  .cv .nr-stash-st.is-uncertain {
+    background: var(--wait-bg);
+    border-color: color-mix(in srgb, var(--wait) 34%, transparent);
+    color: var(--t1);
+  }
+
+  .cv .nr-bound-stash {
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid color-mix(in srgb, var(--wait) 32%, transparent);
+    background: var(--wait-bg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    flex: none;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .cv .nr-bound-stash-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .cv .nr-bound-stash-ttl {
+    font: var(--fw-semibold) var(--fs-xs)/18px var(--font);
+    color: var(--t1);
+  }
+
+  .cv .nr-stash-item.is-bound {
+    align-items: flex-start;
+  }
+
+  .cv .nr-stash-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .cv .nr-stash-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .cv .nr-stash-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+
+  .cv .nr-legacy-draft-box {
+    border-color: color-mix(in srgb, var(--wait) 36%, transparent);
+    background: var(--wait-bg);
+  }
+
+  .cv .nr-legacy-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+
+  .cv .nr-legacy-acts {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .cv .nr-legacy-md {
     max-height: 240px;
     overflow-y: auto;
@@ -901,6 +996,7 @@
   }
 
   .cv .nf-hint {
+    margin: 0;
     font: var(--fw-normal) var(--fs-xs)/18px var(--font);
     color: var(--t3);
   }
@@ -1235,6 +1331,8 @@
   .cv .nr-body.is-mobile .nr-ic-btn,
   .cv .nr-body.is-mobile .nr-subbar-btn,
   .cv .nr-body.is-mobile .nr-subbar-link,
+  .cv .nr-body.is-mobile .nr-bound-stash .btn,
+  .cv .nr-body.is-mobile .nr-legacy-acts .btn,
   .cv .nr-body.is-mobile .nr-cmt-foot .btn {
     min-height: var(--hit);
     min-width: var(--hit);

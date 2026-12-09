@@ -6,7 +6,7 @@ import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, p
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
 import { clearImChatCache } from '@client/src/cv/imChat';
-import { clearNoteDraftScope, setNoteDraftScope } from '@client/src/cv/noteStore';
+import { clearNoteDraftScope, scanAndCleanLegacyNoteDrafts, setNoteDraftScope } from '@client/src/cv/noteStore';
 import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { markCompactSnap } from '@client/src/lib/compactSnap';
@@ -59,6 +59,7 @@ export function useSnapshotCache(): void {
       // 画出来的是别的身份留下的：整份清掉、整页重来（查询的初始数据是建它时拿的，reset 会把它还原回来）
       dropBoot();
       clearStored();
+      void clearNoteDraftScope();
       void clearImChatCache({ all: true });
       void pendingOps.clearStored();
       window.location.reload();
@@ -69,6 +70,7 @@ export function useSnapshotCache(): void {
     setNoteDraftScope(siteOf(window.location), who);
     void pendingOps.setScope(siteOf(window.location), who).then(() => resumePendingOps(qc));
     whenIdle(() => void pruneIdb(siteOf(window.location), who), 5000);
+    whenIdle(() => void scanAndCleanLegacyNoteDrafts(siteOf(window.location), who), 3000);
   }, [who, qc]);
 
   useEffect(() => {
@@ -76,7 +78,7 @@ export function useSnapshotCache(): void {
     whoRef.current = null;
     dropBoot();
     clearStored();
-    clearNoteDraftScope();
+    void clearNoteDraftScope();
     void clearImChatCache({ all: true });
     void pendingOps.clearStored();
   }, [status]);

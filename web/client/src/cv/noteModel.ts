@@ -58,7 +58,13 @@ export interface GlobalNoteRailLayout {
   closeOnEscape: boolean;
 }
 
-const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#].*)?$/u;
+export const FEISHU_ALLOWED_ROOT_DOMAINS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const;
+export const FEISHU_IFRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads';
+const FEISHU_DOC_PATH_RE = /^\/(docx|wiki)\/([A-Za-z0-9_-]{8,128})(?:\/|$)/u;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+const VALID_DNS_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
+const CONTROL_OR_SPACE_RE = /[\s\u0000-\u001f\u007f\u0085\u2028\u2029]/u;
+const DOT_SEG_RAW_RE = /^(?:\.|%2e){1,2}$/iu;
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/u;
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*\s*$/u;
 
@@ -196,9 +202,71 @@ export function resolveDefaultNoteView(opts: {
   return 'edit';
 }
 
+/** 校验并规范化飞书租户域名（支持纯主机名或 https:// 地址，拒绝 IP、localhost、非 443 端口与 userinfo） */
+export function normalizeFeishuTenantHost(raw: string | undefined | null): string | null {
+  const clean: string = (raw ?? '').trim().toLowerCase();
+  if (!clean || CONTROL_OR_SPACE_RE.test(clean) || clean.includes('\\')) return null;
+  let host: string = clean;
+  if (clean.includes('://')) {
+    if (!clean.startsWith('https://')) return null;
+    const afterScheme: string = clean.slice('https://'.length);
+    const authEnd: number = afterScheme.search(/[/?#]/u);
+    const authority: string = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
+    if (!authority || authority.includes('@')) return null;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port !== '') return null;
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  }
+  if (!host || host.includes(':') || host.includes('[') || host.includes(']') || host.endsWith('.') || host.startsWith('.')) {
+    return null;
+  }
+  if (host === 'localhost' || IPV4_RE.test(host) || !VALID_DNS_HOST_RE.test(host)) return null;
+  return host;
+}
+
+/** 判断主机名是否属于允许的飞书根域子域或当前租户域 */
+export function isAllowedFeishuDocHost(
+  host: string,
+  opts?: { tenantHost?: string | null; allowedHosts?: readonly string[] },
+): boolean {
+  const lower: string = host.trim().toLowerCase();
+  if (!lower || IPV4_RE.test(lower) || !VALID_DNS_HOST_RE.test(lower)) return false;
+  for (const root of FEISHU_ALLOWED_ROOT_DOMAINS) {
+    if (lower.length > root.length + 1 && lower.endsWith(`.${root}`)) return true;
+  }
+  const tenant: string | null = normalizeFeishuTenantHost(opts?.tenantHost);
+  if (tenant && lower === tenant) return true;
+  if (opts?.allowedHosts) {
+    for (const extra of opts.allowedHosts) {
+      const norm: string | null = normalizeFeishuTenantHost(extra);
+      if (norm && lower === norm) return true;
+    }
+  }
+  return false;
+}
+
+/** 按校验通过的飞书源构造 iframe 剪贴板 Permissions Policy（绝不对任意域放开剪贴板读写） */
+export function buildFeishuIframeAllow(origin: string): string {
+  return `clipboard-read ${origin}; clipboard-write ${origin}`;
+}
+
+export interface FeishuDocUrlValidationOk {
+  ok: true;
+  url: string;
+  origin: string;
+  host: string;
+  docType: 'docx' | 'wiki';
+  token: string;
+}
+
 export function validateFeishuDocUrl(
   rawUrl: string,
-): { ok: true; url: string; docType: 'docx' | 'wiki' } | { ok: false; error: string } {
+  opts?: { tenantHost?: string | null; allowedHosts?: readonly string[] },
+): FeishuDocUrlValidationOk | { ok: false; error: string } {
   const clean: string = rawUrl.trim();
   if (!clean) {
     return { ok: false, error: '请先粘贴飞书云文档或知识库链接' };
@@ -206,11 +274,76 @@ export function validateFeishuDocUrl(
   if (clean.length > 1000) {
     return { ok: false, error: '链接太长，请检查是否贴了多余文字' };
   }
-  const m = FEISHU_DOC_URL_RE.exec(clean);
-  if (!m) {
+  if (CONTROL_OR_SPACE_RE.test(clean) || clean.includes('\\')) {
+    return { ok: false, error: '链接包含非法空白或反斜杠，请重新复制完整的飞书链接' };
+  }
+  if (!/^https:\/\//iu.test(clean)) {
     return { ok: false, error: '仅支持 https:// 开头的飞书 /docx/ 或 /wiki/ 链接' };
   }
-  return { ok: true, url: clean, docType: m[1] === 'wiki' ? 'wiki' : 'docx' };
+  const afterScheme: string = clean.slice('https://'.length);
+  const authEnd: number = afterScheme.search(/[/?#]/u);
+  const authority: string = authEnd >= 0 ? afterScheme.slice(0, authEnd) : afterScheme;
+  if (!authority) {
+    return { ok: false, error: '链接缺少域名，请检查是否复制完整' };
+  }
+  if (authority.includes('@')) {
+    return { ok: false, error: '链接不能包含用户名或 @ 认证信息' };
+  }
+  if (authEnd < 0 || afterScheme[authEnd] !== '/') {
+    return { ok: false, error: '仅支持飞书 /docx/ 或 /wiki/ 文档链接' };
+  }
+  const rest: string = afterScheme.slice(authEnd);
+  const queryOrHash: number = rest.search(/[?#]/u);
+  const rawPath: string = queryOrHash >= 0 ? rest.slice(0, queryOrHash) : rest;
+  for (const seg of rawPath.split('/')) {
+    if (!seg) continue;
+    if (DOT_SEG_RAW_RE.test(seg)) {
+      return { ok: false, error: '链接路径不能包含 . 或 .. 跳转段' };
+    }
+    try {
+      const decoded: string = decodeURIComponent(seg);
+      if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) {
+        return { ok: false, error: '链接路径不能包含 . 或 .. 跳转段' };
+      }
+    } catch {
+      return { ok: false, error: '链接路径编码格式不合法' };
+    }
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return { ok: false, error: '链接格式不合法，请重新复制完整的飞书文档地址' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: '仅支持 https:// 开头的飞书 /docx/ 或 /wiki/ 链接' };
+  }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: '链接不能包含用户名或密码信息' };
+  }
+  if (parsed.port !== '') {
+    return { ok: false, error: '不支持非 443 端口的文档链接' };
+  }
+  const host: string = parsed.hostname.toLowerCase();
+  if (!host || host.includes(':') || host.includes('[') || host.includes(']') || IPV4_RE.test(host)) {
+    return { ok: false, error: '不支持 IP 地址链接，请使用飞书文档域名' };
+  }
+  if (!isAllowedFeishuDocHost(host, opts)) {
+    return { ok: false, error: '仅支持 feishu.cn、larksuite.com、larkoffice.com 子域或当前租户域的飞书链接' };
+  }
+  const pathMatch = FEISHU_DOC_PATH_RE.exec(parsed.pathname);
+  if (!pathMatch) {
+    return { ok: false, error: '仅支持飞书 /docx/ 或 /wiki/ 文档链接' };
+  }
+  return {
+    ok: true,
+    url: parsed.href,
+    origin: parsed.origin,
+    host,
+    docType: pathMatch[1] === 'wiki' ? 'wiki' : 'docx',
+    token: pathMatch[2],
+  };
 }
 
 export interface MarkdownHeading {

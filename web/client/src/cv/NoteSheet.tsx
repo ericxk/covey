@@ -4,7 +4,7 @@
  * - 默认打开暖石「精读」视图，支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px。
  */
 import React, { useEffect, useState } from 'react';
-import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import type { NoteScope, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { Sheet } from './m/Sheet';
 import { NoteBody } from './NoteBody';
 import './notes.css';
@@ -17,7 +17,7 @@ export interface NoteSheetProps {
   topicTitle?: string;
   project?: SnapshotProject;
   projectKey?: string;
-  fixedScope?: 'project';
+  fixedScope?: NoteScope;
   topicReadOnly?: boolean;
   noteReadOnly?: boolean;
   onInsertComposer?: (markdown: string) => void;

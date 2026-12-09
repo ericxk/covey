@@ -60,6 +60,7 @@ import {
   ESC_DOUBLE_WINDOW_MS,
   extractRecallFromOwners,
   extractRecallFromRound,
+  isRecallDomBlocked,
   mergeRecallIntoDraft,
   pickUpArrowRecall,
   planRestoreAttachmentsFeedback,
@@ -587,18 +588,7 @@ export const Conversation: React.FC<{
   };
   const isRecallBlocked = (eventTarget?: EventTarget | null): boolean => {
     if (isMentionOpen() || queueEditing || Boolean(shareKey) || Boolean(forwardKey) || Boolean(sel)) return true;
-    if (typeof document === 'undefined') return false;
-    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper], [data-testid="mention-list"], .lb, .composer.big')) {
-      return true;
-    }
-    const rootEl: HTMLElement | null = paneRoot.current;
-    if (rootEl?.querySelector('[aria-expanded="true"][aria-haspopup="menu"]')) return true;
-    if (eventTarget instanceof Element) {
-      if (eventTarget.closest('[data-testid="note-body"], [data-testid="note-rail"]')) return true;
-      const editable = eventTarget.closest('input, textarea, [contenteditable="true"]');
-      if (editable && (!rootEl || !rootEl.contains(editable))) return true;
-    }
-    return false;
+    return isRecallDomBlocked(paneRoot.current, eventTarget);
   };
   /** 把原文放回输入框；返回失败气泡收掉了没有（附件放不回去时留着气泡） */
   const fillRecallToComposer = (draft: RecallDraft, opts: { warnFiles?: boolean } = {}): boolean => {

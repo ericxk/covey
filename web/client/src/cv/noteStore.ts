@@ -7,6 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
+import { del as idbDel, get as idbGet, keys as idbKeys } from 'idb-keyval';
 import type { QueryClient } from '@tanstack/react-query';
 import {
   NOTE_MAX_BYTES,
@@ -32,6 +33,7 @@ import {
 } from './docCache';
 import {
   appendToDraftMarkdown,
+  normalizeFeishuTenantHost,
   noteKeyOf,
   type NoteFollowMode,
   type NoteViewMode,
@@ -46,6 +48,8 @@ function makeNoteOpId(): string {
 
 const WIDTH_PRESET_KEY = 'covey.note.widthPreset.v2';
 const STASH_KEY_PREFIX = 'covey.note.stash.v2:';
+const LEGACY_DRAFT_KEY_PREFIX = 'covey.note.v2:';
+const TENANT_HOST_KEY_PREFIX = 'covey.note.tenantHost.v2:';
 const NOTE_OP_WAIT_MS = 25_000;
 /** 服务端飞书文档单次操作超时上限 90s，前端放宽到 100s，避免服务端仍在落盘时误报超时 */
 export const FEISHU_OP_WAIT_MS = 100_000;
@@ -55,7 +59,11 @@ export interface NoteTargetRef {
   key: string;
   topicKey?: string;
   projectKey?: string;
+  /** 文档签锁定作用域时透传，避免跟随全局 scopeByTopic 误切 */
+  fixedScope?: NoteScope;
 }
+
+export type StashedExcerptStatus = 'pending' | 'failed' | 'uncertain';
 
 export interface StashedFeishuExcerpt {
   id: string;
@@ -64,6 +72,28 @@ export interface StashedFeishuExcerpt {
   sourceSeq?: number;
   heading?: string;
   createdAt: number;
+  status?: StashedExcerptStatus;
+  lastError?: string;
+}
+
+export interface LegacyUnsyncedDraft {
+  storageKey: string;
+  scope: NoteScope;
+  key: string;
+  markdown: string;
+  updatedAt: number;
+}
+
+export interface FlushStashedResult {
+  sent: number;
+  failed: number;
+  uncertain: number;
+}
+
+export interface LegacyDraftIdbAdapter {
+  keys: () => Promise<readonly unknown[]>;
+  get: (key: string) => Promise<unknown>;
+  del: (key: string) => Promise<void>;
 }
 
 export interface NoteEntryState {
@@ -106,8 +136,12 @@ export interface NoteStoreState {
   scopeByTopic: Record<string, NoteScope>;
   /** 每个笔记的手动视图切换偏好（'edit' | 'read'） */
   viewModeById: Record<string, NoteViewMode>;
-  /** 未绑定飞书文档时的待带入摘录 */
+  /** 未绑定飞书文档时的待带入摘录（含失败/超时待确认项） */
   stashedById: Record<string, StashedFeishuExcerpt[]>;
+  /** 升级前旧 TipTap 遗留在本机且尚未同步到服务端的草稿 */
+  legacyDraftById: Record<string, LegacyUnsyncedDraft>;
+  /** 从后端 doc_create 返回规范链接观测到的当前飞书租户域（用于私有化部署白名单） */
+  tenantHost: string | null;
   entries: Record<string, NoteEntryState>;
 }
 
@@ -147,13 +181,24 @@ const defaultNoteOpRunner: NoteOpRunner = async (req: OutboxRequest, qc: QueryCl
   return sendOp(req, qc, undefined, undefined, waitMs);
 };
 
+const defaultLegacyIdb: LegacyDraftIdbAdapter = {
+  keys: async (): Promise<readonly unknown[]> => (typeof indexedDB !== 'undefined' ? idbKeys() : []),
+  get: async (key: string): Promise<unknown> => (typeof indexedDB !== 'undefined' ? idbGet(key) : undefined),
+  del: async (key: string): Promise<void> => {
+    if (typeof indexedDB !== 'undefined') await idbDel(key);
+  },
+};
+
 let noteOpRunner: NoteOpRunner = defaultNoteOpRunner;
+let legacyIdb: LegacyDraftIdbAdapter = defaultLegacyIdb;
 let explicitScopeTag: string | null = null;
+let scopeGeneration = 0;
 
 const fetchingInFlight = new Map<string, Promise<NoteEntryState>>();
 const viewInFlight = new Map<string, Promise<{ ok: boolean; view?: NoteDocView; message: string }>>();
 const commentsInFlight = new Map<string, Promise<{ ok: boolean; comments?: NoteDocComments; message: string }>>();
 const feishuInFlight = new Set<string>();
+const stashFlushInFlight = new Set<string>();
 
 function resolveScopeTag(): string {
   if (explicitScopeTag) return explicitScopeTag;
@@ -169,6 +214,15 @@ function stashStorageKey(scope: NoteScope, key: string): string {
   return `${STASH_KEY_PREFIX}${resolveScopeTag()}:${noteKeyOf(scope, key)}`;
 }
 
+function legacyDraftStorageKey(scope: NoteScope, key: string, scopeTag = resolveScopeTag()): string {
+  return `${LEGACY_DRAFT_KEY_PREFIX}${scopeTag}:${noteKeyOf(scope, key)}`;
+}
+
+function normalizeStashStatus(raw: unknown): StashedExcerptStatus | undefined {
+  if (raw === 'pending' || raw === 'failed' || raw === 'uncertain') return raw;
+  return undefined;
+}
+
 function readStoredStash(scope: NoteScope, key: string): StashedFeishuExcerpt[] {
   if (typeof window === 'undefined') return [];
   try {
@@ -181,6 +235,7 @@ function readStoredStash(scope: NoteScope, key: string): StashedFeishuExcerpt[] 
       if (!item || typeof item !== 'object') continue;
       const o = item as Partial<StashedFeishuExcerpt>;
       if (typeof o.id === 'string' && typeof o.excerpt === 'string' && o.excerpt.trim()) {
+        const status: StashedExcerptStatus | undefined = normalizeStashStatus(o.status);
         out.push({
           id: o.id,
           excerpt: o.excerpt,
@@ -188,6 +243,8 @@ function readStoredStash(scope: NoteScope, key: string): StashedFeishuExcerpt[] 
           ...(typeof o.sourceSeq === 'number' && o.sourceSeq > 0 ? { sourceSeq: o.sourceSeq } : {}),
           ...(typeof o.heading === 'string' && o.heading ? { heading: o.heading } : {}),
           createdAt: typeof o.createdAt === 'number' ? o.createdAt : Date.now(),
+          ...(status ? { status } : {}),
+          ...(typeof o.lastError === 'string' && o.lastError ? { lastError: o.lastError } : {}),
         });
       }
     }
@@ -208,11 +265,152 @@ function writeStoredStash(scope: NoteScope, key: string, list: readonly StashedF
   }
 }
 
+function removeLocalStorageByPrefixes(prefixes: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ls = window.localStorage;
+    const toRemove: string[] = [];
+    for (let i = 0; i < ls.length; i += 1) {
+      const k: string | null = ls.key(i);
+      if (k && prefixes.some((p: string) => k.startsWith(p))) {
+        toRemove.push(k);
+      }
+    }
+    for (const k of toRemove) ls.removeItem(k);
+  } catch {
+    /* 忽略隐身或禁用存储异常 */
+  }
+}
+
+function deleteLegacyLocalStorageKey(storageKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    /* 忽略存储异常 */
+  }
+}
+
+async function deleteLegacyIdbKey(storageKey: string): Promise<void> {
+  try {
+    await legacyIdb.del(storageKey);
+  } catch {
+    /* 受限 WebView 下忽略 IDB 删除异常 */
+  }
+}
+
+async function deleteLegacyDraftBoth(storageKey: string): Promise<void> {
+  deleteLegacyLocalStorageKey(storageKey);
+  await deleteLegacyIdbKey(storageKey);
+}
+
+async function removeAllLegacyIdbDrafts(): Promise<void> {
+  try {
+    const allKeys: readonly unknown[] = await legacyIdb.keys();
+    for (const rawKey of allKeys) {
+      if (typeof rawKey === 'string' && rawKey.startsWith(LEGACY_DRAFT_KEY_PREFIX)) {
+        await deleteLegacyIdbKey(rawKey);
+      }
+    }
+  } catch {
+    /* 忽略受限环境 IDB 读取异常 */
+  }
+}
+
+function parseLegacyDraftKey(rawKey: string): { tag: string; scope: NoteScope; key: string } | null {
+  if (!rawKey.startsWith(LEGACY_DRAFT_KEY_PREFIX)) return null;
+  const rest: string = rawKey.slice(LEGACY_DRAFT_KEY_PREFIX.length);
+  const firstSep: number = rest.indexOf(':');
+  if (firstSep <= 0) return null;
+  const tag: string = rest.slice(0, firstSep);
+  const afterTag: string = rest.slice(firstSep + 1);
+  const secondSep: number = afterTag.indexOf(':');
+  if (secondSep <= 0) return null;
+  const rawScope: string = afterTag.slice(0, secondSep);
+  const targetKey: string = afterTag.slice(secondSep + 1);
+  if ((rawScope !== 'topic' && rawScope !== 'project') || !targetKey) return null;
+  return { tag, scope: rawScope, key: targetKey };
+}
+
+interface ParsedLegacyRecord {
+  markdown: string;
+  dirty: boolean;
+  updatedAt: number;
+  pendingExcerpts: string[];
+}
+
+function parseLegacyDraftRecord(raw: unknown): ParsedLegacyRecord | null {
+  let obj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const r = obj as Record<string, unknown>;
+  if (typeof r.markdown !== 'string') return null;
+  const pendingExcerpts: string[] = [];
+  if (Array.isArray(r.pendingExcerpts)) {
+    for (const item of r.pendingExcerpts) {
+      if (typeof item === 'string' && item.trim()) {
+        pendingExcerpts.push(item.trim());
+      } else if (item && typeof item === 'object' && typeof (item as { excerpt?: unknown }).excerpt === 'string') {
+        const text: string = ((item as { excerpt: string }).excerpt).trim();
+        if (text) pendingExcerpts.push(text);
+      }
+    }
+  }
+  return {
+    markdown: r.markdown,
+    dirty: r.dirty === true,
+    updatedAt: typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : 0,
+    pendingExcerpts,
+  };
+}
+
+function combineLegacyUnsyncedMarkdown(rec: ParsedLegacyRecord): string {
+  const parts: string[] = [];
+  if (rec.dirty && rec.markdown.trim()) {
+    parts.push(rec.markdown.trim());
+  }
+  for (const ex of rec.pendingExcerpts) {
+    parts.push(ex);
+  }
+  return parts.join('\n\n').trim();
+}
+
 function clearRuntimeMaps(): void {
   fetchingInFlight.clear();
   viewInFlight.clear();
   commentsInFlight.clear();
   feishuInFlight.clear();
+  stashFlushInFlight.clear();
+}
+
+function tenantHostStorageKey(scopeTag = resolveScopeTag()): string {
+  return `${TENANT_HOST_KEY_PREFIX}${scopeTag}`;
+}
+
+function readStoredTenantHost(scopeTag = resolveScopeTag()): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return normalizeFeishuTenantHost(window.localStorage.getItem(tenantHostStorageKey(scopeTag)));
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTenantHost(host: string | null, scopeTag = resolveScopeTag()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const k: string = tenantHostStorageKey(scopeTag);
+    if (!host) window.localStorage.removeItem(k);
+    else window.localStorage.setItem(k, host);
+  } catch {
+    /* 忽略配额错误 */
+  }
 }
 
 /** 绑定当前站点与登录身份哈希，保证不同妙搭应用或切换账号后的笔记缓存与暂存摘录互不串台 */
@@ -222,18 +420,57 @@ export function setNoteDraftScope(site: string, who: string): void {
   if (explicitScopeTag === nextTag) return;
   const hadPrevious: boolean = explicitScopeTag !== null;
   explicitScopeTag = nextTag;
+  scopeGeneration += 1;
+  const restoredTenant: string | null = readStoredTenantHost(nextTag);
   if (hadPrevious) {
     clearRuntimeMaps();
-    useNoteStore.setState((s: NoteStoreState) => ({ ...s, entries: {}, stashedById: {} }));
+    useNoteStore.setState((s: NoteStoreState) => ({
+      ...s,
+      tenantHost: restoredTenant,
+      entries: {},
+      stashedById: {},
+      legacyDraftById: {},
+    }));
+  } else if (restoredTenant && !useNoteStore.getState().tenantHost) {
+    useNoteStore.setState({ tenantHost: restoredTenant });
   }
 }
 
-/** 退出登录或会话失效（401/403）时清理内存中的笔记缓存与 LRU */
-export function clearNoteDraftScope(): void {
+/** 退出登录或会话失效（401/403）时清理内存缓存、LRU 及浏览器本地旧草稿与暂存摘录 */
+export async function clearNoteDraftScope(): Promise<void> {
+  scopeGeneration += 1;
   explicitScopeTag = null;
   clearRuntimeMaps();
   clearNoteDocCache();
-  useNoteStore.setState((s: NoteStoreState) => ({ ...s, entries: {}, stashedById: {} }));
+  useNoteStore.setState((s: NoteStoreState) => ({
+    ...s,
+    tenantHost: null,
+    entries: {},
+    stashedById: {},
+    legacyDraftById: {},
+  }));
+  removeLocalStorageByPrefixes([LEGACY_DRAFT_KEY_PREFIX, STASH_KEY_PREFIX, TENANT_HOST_KEY_PREFIX]);
+  await removeAllLegacyIdbDrafts();
+}
+
+export function setNoteTenantHost(hostOrUrl: string | null): void {
+  const norm: string | null = normalizeFeishuTenantHost(hostOrUrl);
+  useNoteStore.setState({ tenantHost: norm });
+  writeStoredTenantHost(norm);
+}
+
+export function useNoteTenantHost(): string | null {
+  return useNoteStore((s: NoteStoreState) => s.tenantHost);
+}
+
+function rememberTenantHostFromCanonicalUrl(url: string | undefined): void {
+  if (!url) return;
+  const norm: string | null = normalizeFeishuTenantHost(url);
+  if (!norm) return;
+  if (useNoteStore.getState().tenantHost !== norm) {
+    useNoteStore.setState({ tenantHost: norm });
+  }
+  writeStoredTenantHost(norm);
 }
 
 function emptyEntry(scope: NoteScope, key: string): NoteEntryState {
@@ -277,6 +514,8 @@ export const useNoteStore = create<NoteStoreState>(() => ({
   scopeByTopic: {},
   viewModeById: {},
   stashedById: {},
+  legacyDraftById: {},
+  tenantHost: null,
   entries: {},
 }));
 
@@ -356,6 +595,7 @@ export function setGlobalNoteTarget(target: NoteTargetRef | null): void {
     && cur?.key === target?.key
     && cur?.topicKey === target?.topicKey
     && cur?.projectKey === target?.projectKey
+    && cur?.fixedScope === target?.fixedScope
   ) {
     return;
   }
@@ -448,19 +688,33 @@ export function useGlobalNoteRailState(): {
   return { open, followMode, activeTarget, widthPreset };
 }
 
-/* ---------- 未绑定态暂存摘录管理 ---------- */
+/* ---------- 未绑定态暂存摘录管理（按 id 合并防多标签覆盖） ---------- */
 
-function ensureStashLoaded(scope: NoteScope, key: string): StashedFeishuExcerpt[] {
-  const id: string = noteKeyOf(scope, key);
-  const cur: StashedFeishuExcerpt[] | undefined = useNoteStore.getState().stashedById[id];
-  if (cur !== undefined) return cur;
-  const restored: StashedFeishuExcerpt[] = readStoredStash(scope, key);
-  if (restored.length > 0) {
-    useNoteStore.setState((s: NoteStoreState) => ({
-      stashedById: { ...s.stashedById, [id]: restored },
-    }));
+function mergeStashLists(
+  primary: readonly StashedFeishuExcerpt[],
+  secondary: readonly StashedFeishuExcerpt[],
+): StashedFeishuExcerpt[] {
+  const map = new Map<string, StashedFeishuExcerpt>();
+  for (const item of primary) map.set(item.id, item);
+  for (const item of secondary) {
+    if (!map.has(item.id)) map.set(item.id, item);
   }
-  return restored;
+  return Array.from(map.values());
+}
+
+function readMergedStash(scope: NoteScope, key: string): StashedFeishuExcerpt[] {
+  const id: string = noteKeyOf(scope, key);
+  const mem: StashedFeishuExcerpt[] | undefined = useNoteStore.getState().stashedById[id];
+  const stored: StashedFeishuExcerpt[] = readStoredStash(scope, key);
+  if (mem === undefined) {
+    if (stored.length > 0) {
+      useNoteStore.setState((s: NoteStoreState) => ({
+        stashedById: { ...s.stashedById, [id]: stored },
+      }));
+    }
+    return stored;
+  }
+  return mergeStashLists(mem, stored);
 }
 
 export function addStashedExcerpt(
@@ -469,11 +723,12 @@ export function addStashedExcerpt(
   item: Omit<StashedFeishuExcerpt, 'id' | 'createdAt'>,
 ): StashedFeishuExcerpt[] {
   const id: string = noteKeyOf(scope, key);
-  const prev: StashedFeishuExcerpt[] = ensureStashLoaded(scope, key);
+  const prev: StashedFeishuExcerpt[] = readMergedStash(scope, key);
   const nextItem: StashedFeishuExcerpt = {
     ...item,
     id: makeNoteOpId(),
     createdAt: Date.now(),
+    status: item.status ?? 'pending',
   };
   const next: StashedFeishuExcerpt[] = [...prev, nextItem];
   useNoteStore.setState((s: NoteStoreState) => ({
@@ -485,7 +740,7 @@ export function addStashedExcerpt(
 
 export function removeStashedExcerpt(scope: NoteScope, key: string, excerptId: string): void {
   const id: string = noteKeyOf(scope, key);
-  const prev: StashedFeishuExcerpt[] = ensureStashLoaded(scope, key);
+  const prev: StashedFeishuExcerpt[] = readMergedStash(scope, key);
   const next: StashedFeishuExcerpt[] = prev.filter((x: StashedFeishuExcerpt) => x.id !== excerptId);
   useNoteStore.setState((s: NoteStoreState) => ({
     stashedById: { ...s.stashedById, [id]: next },
@@ -504,6 +759,122 @@ export function clearStashedExcerpts(scope: NoteScope, key: string): void {
 export function useStashedExcerpts(scope: NoteScope, key: string): readonly StashedFeishuExcerpt[] {
   const id: string = noteKeyOf(scope, key);
   return useNoteStore((s: NoteStoreState) => s.stashedById[id] ?? EMPTY_STASH);
+}
+
+/* ---------- 退役 TipTap 旧本地草稿空闲扫描、展示、迁入与清理 ---------- */
+
+export function useLegacyNoteDraft(scope: NoteScope, key: string): LegacyUnsyncedDraft | null {
+  const id: string = noteKeyOf(scope, key);
+  return useNoteStore((s: NoteStoreState) => s.legacyDraftById[id] ?? null);
+}
+
+/**
+ * 拿到站点与登录身份后在空闲时扫描 localStorage 与默认 IndexedDB（idb-keyval）中的旧 TipTap 草稿（covey.note.v2:*）：
+ * - 本身份下存在未同步改动（dirty:true 或未合入暂存摘录）且内容非空的，登记进 legacyDraftById 供空态展示「本机未同步草稿」；
+ * - 其余已同步、空白、格式损坏或异身份遗留键立即清理，避免明文长期滞留浏览器。
+ */
+export async function scanAndCleanLegacyNoteDrafts(
+  site?: string,
+  who?: string,
+): Promise<{ found: number; cleaned: number }> {
+  const gen: number = scopeGeneration;
+  const currentTag: string = site !== undefined && who !== undefined
+    ? hash(`${site}\u0000${who}`)
+    : resolveScopeTag();
+
+  const lsRecords = new Map<string, ParsedLegacyRecord | null>();
+  if (typeof window !== 'undefined') {
+    try {
+      const ls = window.localStorage;
+      for (let i = 0; i < ls.length; i += 1) {
+        const k: string | null = ls.key(i);
+        if (k && k.startsWith(LEGACY_DRAFT_KEY_PREFIX)) {
+          lsRecords.set(k, parseLegacyDraftRecord(ls.getItem(k)));
+        }
+      }
+    } catch {
+      /* 忽略隐身模式读取异常 */
+    }
+  }
+
+  const idbRecords = new Map<string, ParsedLegacyRecord | null>();
+  try {
+    const rawKeys: readonly unknown[] = await legacyIdb.keys();
+    for (const rk of rawKeys) {
+      if (typeof rk !== 'string' || !rk.startsWith(LEGACY_DRAFT_KEY_PREFIX)) continue;
+      const val: unknown = await legacyIdb.get(rk);
+      idbRecords.set(rk, parseLegacyDraftRecord(val));
+    }
+  } catch {
+    /* 受限 WebView 下忽略 IDB 读取异常 */
+  }
+
+  if (gen !== scopeGeneration) return { found: 0, cleaned: 0 };
+
+  const allKeys = new Set<string>([...lsRecords.keys(), ...idbRecords.keys()]);
+  const discovered: Record<string, LegacyUnsyncedDraft> = {};
+  let cleaned = 0;
+
+  for (const storageKey of allKeys) {
+    const parsedKey = parseLegacyDraftKey(storageKey);
+    if (!parsedKey || parsedKey.tag !== currentTag) {
+      await deleteLegacyDraftBoth(storageKey);
+      cleaned += 1;
+      continue;
+    }
+
+    const lsRec: ParsedLegacyRecord | null = lsRecords.get(storageKey) ?? null;
+    const idbRec: ParsedLegacyRecord | null = idbRecords.get(storageKey) ?? null;
+    const winner: ParsedLegacyRecord | null = lsRec && idbRec
+      ? (lsRec.updatedAt >= idbRec.updatedAt ? lsRec : idbRec)
+      : (lsRec ?? idbRec);
+
+    const unsyncedMd: string = winner ? combineLegacyUnsyncedMarkdown(winner) : '';
+    if (!winner || !unsyncedMd) {
+      await deleteLegacyDraftBoth(storageKey);
+      cleaned += 1;
+      continue;
+    }
+
+    const id: string = noteKeyOf(parsedKey.scope, parsedKey.key);
+    const loadedEntry: NoteEntryState | undefined = useNoteStore.getState().entries[id];
+    if (loadedEntry?.loaded && loadedEntry.legacyMarkdown.trim() === unsyncedMd) {
+      await deleteLegacyDraftBoth(storageKey);
+      cleaned += 1;
+      continue;
+    }
+
+    discovered[id] = {
+      storageKey,
+      scope: parsedKey.scope,
+      key: parsedKey.key,
+      markdown: unsyncedMd,
+      updatedAt: winner.updatedAt,
+    };
+  }
+
+  if (gen !== scopeGeneration) return { found: 0, cleaned };
+
+  useNoteStore.setState((s: NoteStoreState) => ({
+    ...s,
+    legacyDraftById: discovered,
+  }));
+
+  return { found: Object.keys(discovered).length, cleaned };
+}
+
+/** 丢弃并清理指定笔记的旧本地未同步草稿（同时删 localStorage 与 IndexedDB） */
+export async function discardLegacyNoteDraft(scope: NoteScope, key: string): Promise<void> {
+  const id: string = noteKeyOf(scope, key);
+  const draft: LegacyUnsyncedDraft | undefined = useNoteStore.getState().legacyDraftById[id];
+  const storageKey: string = draft?.storageKey ?? legacyDraftStorageKey(scope, key);
+  useNoteStore.setState((s: NoteStoreState) => {
+    if (!s.legacyDraftById[id]) return s;
+    const next = { ...s.legacyDraftById };
+    delete next[id];
+    return { ...s, legacyDraftById: next };
+  });
+  await deleteLegacyDraftBoth(storageKey);
 }
 
 /* ---------- 跨窗格「填入底部输入框」通道 ---------- */
@@ -557,7 +928,7 @@ export async function fetchNote(
 ): Promise<NoteEntryState> {
   if (!key) return emptyEntry(scope, key);
   const id: string = noteKeyOf(scope, key);
-  ensureStashLoaded(scope, key);
+  readMergedStash(scope, key);
   const running = fetchingInFlight.get(id);
   if (running && !opts?.force) return running;
 
@@ -574,6 +945,10 @@ export async function fetchNote(
       const data: NoteOpResult | undefined = asNoteResult(res.data);
       if (data) {
         const legacyMd: string = typeof data.markdown === 'string' ? data.markdown.trim() : '';
+        const draft: LegacyUnsyncedDraft | undefined = useNoteStore.getState().legacyDraftById[id];
+        if (draft && draft.markdown.trim() === legacyMd) {
+          void discardLegacyNoteDraft(scope, key);
+        }
         return patchEntry(scope, key, {
           legacyMarkdown: legacyMd,
           loaded: true,
@@ -600,31 +975,107 @@ export async function fetchNote(
   }
 }
 
-/** 将未绑定期间暂存的摘录依次带入刚创建或关联好的飞书文档末尾 */
+export function formatStashedFlushSummary(res: FlushStashedResult): string {
+  const parts: string[] = [];
+  if (res.sent > 0) parts.push(`已带入 ${res.sent} 条暂存摘录`);
+  if (res.failed > 0) parts.push(`${res.failed} 条带入失败（可重试）`);
+  if (res.uncertain > 0) parts.push(`${res.uncertain} 条等待超时待确认（请先去飞书核对，不会自动重发）`);
+  return parts.join('，');
+}
+
+/**
+ * 将暂存摘录依次带入已绑定的飞书文档末尾：
+ * - 区分成功（sent）、明确失败（failed，可重试）与等待超时（uncertain，标为待确认且默认不自动重发）；
+ * - 写回前重新读取 localStorage 与当前内存按 id 合并，避免覆盖期间其他标签页新写入的暂存条目。
+ */
 async function flushStashedExcerptsToDoc(
   scope: NoteScope,
   key: string,
   qc: QueryClient | null,
-): Promise<{ sent: number; failed: number }> {
-  const list: StashedFeishuExcerpt[] = [...ensureStashLoaded(scope, key)];
-  if (!list.length) return { sent: 0, failed: 0 };
+  opts?: { excerptId?: string; includeUncertain?: boolean },
+): Promise<FlushStashedResult> {
+  const id: string = noteKeyOf(scope, key);
+  const snapshot: StashedFeishuExcerpt[] = [...readMergedStash(scope, key)];
+  if (!snapshot.length) return { sent: 0, failed: 0, uncertain: 0 };
+
+  const targets: StashedFeishuExcerpt[] = snapshot.filter((item: StashedFeishuExcerpt) => {
+    if (opts?.excerptId && item.id !== opts.excerptId) return false;
+    if (item.status === 'uncertain' && !opts?.includeUncertain) return false;
+    return true;
+  });
+  if (!targets.length) return { sent: 0, failed: 0, uncertain: 0 };
+
   let sent = 0;
-  const remaining: StashedFeishuExcerpt[] = [];
-  for (const item of list) {
+  let failed = 0;
+  let uncertain = 0;
+  const outcomes = new Map<string, { outcome: 'sent' | 'failed' | 'uncertain'; error?: string }>();
+
+  for (const item of targets) {
     const res = await runAppendExcerptOp(scope, key, {
       excerpt: item.excerpt,
       sourceTopicKey: item.sourceTopicKey,
       sourceSeq: item.sourceSeq,
     }, qc);
-    if (res.ok) sent += 1;
-    else remaining.push(item);
+    if (res.ok) {
+      sent += 1;
+      outcomes.set(item.id, { outcome: 'sent' });
+    } else if (res.timeout) {
+      uncertain += 1;
+      outcomes.set(item.id, { outcome: 'uncertain', error: res.message });
+    } else {
+      failed += 1;
+      outcomes.set(item.id, { outcome: 'failed', error: res.message });
+    }
   }
-  const id: string = noteKeyOf(scope, key);
+
+  // 重新合并期间当前标签或其他标签页新写入的条目，按 id 逐条更新本次处理结果
+  const latestMem: StashedFeishuExcerpt[] = useNoteStore.getState().stashedById[id] ?? [];
+  const latestStored: StashedFeishuExcerpt[] = readStoredStash(scope, key);
+  const combined: StashedFeishuExcerpt[] = mergeStashLists(mergeStashLists(latestMem, latestStored), snapshot);
+  const remaining: StashedFeishuExcerpt[] = [];
+  for (const item of combined) {
+    const out = outcomes.get(item.id);
+    if (!out) {
+      remaining.push(item);
+      continue;
+    }
+    if (out.outcome === 'sent') continue;
+    remaining.push({
+      ...item,
+      status: out.outcome,
+      ...(out.error ? { lastError: out.error } : {}),
+    });
+  }
+
   useNoteStore.setState((s: NoteStoreState) => ({
     stashedById: { ...s.stashedById, [id]: remaining },
   }));
   writeStoredStash(scope, key, remaining);
-  return { sent, failed: remaining.length };
+  return { sent, failed, uncertain };
+}
+
+/** 已绑定飞书文档后手动重试未带入的暂存摘录（默认跳过待确认项，仅显式传 includeUncertain 时才重发单条待确认项） */
+export async function retryStashedExcerpts(
+  scope: NoteScope,
+  key: string,
+  qc: QueryClient | null,
+  opts?: { excerptId?: string; includeUncertain?: boolean },
+): Promise<FlushStashedResult & { ok: boolean; message: string }> {
+  const id: string = noteKeyOf(scope, key);
+  if (stashFlushInFlight.has(id) || feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
+    return { ok: false, sent: 0, failed: 0, uncertain: 0, message: '飞书文档操作正在处理，请稍候' };
+  }
+  stashFlushInFlight.add(id);
+  try {
+    const res: FlushStashedResult = await flushStashedExcerptsToDoc(scope, key, qc, opts);
+    const summary: string = formatStashedFlushSummary(res);
+    if (!summary) {
+      return { ok: true, ...res, message: '当前没有可自动重试的暂存摘录' };
+    }
+    return { ok: res.failed === 0 && res.uncertain === 0, ...res, message: summary };
+  } finally {
+    stashFlushInFlight.delete(id);
+  }
 }
 
 export async function createFeishuNoteDoc(
@@ -632,7 +1083,15 @@ export async function createFeishuNoteDoc(
   key: string,
   qc: QueryClient | null,
   opts?: { title?: string; parentToken?: string },
-): Promise<{ ok: boolean; timeout?: boolean; message: string; doc?: NoteOpDoc; stashedSent?: number }> {
+): Promise<{
+  ok: boolean;
+  timeout?: boolean;
+  message: string;
+  doc?: NoteOpDoc;
+  stashedSent?: number;
+  stashedFailed?: number;
+  stashedUncertain?: number;
+}> {
   const id: string = noteKeyOf(scope, key);
   if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
     return { ok: false, message: '飞书文档操作正在处理，请稍候' };
@@ -658,6 +1117,7 @@ export async function createFeishuNoteDoc(
       return { ok: false, message: msg };
     }
     const data: NoteOpResult | undefined = asNoteResult(res.data);
+    rememberTenantHostFromCanonicalUrl(data?.doc?.url ?? data?.meta?.feishu?.doc_url);
     patchEntry(scope, key, {
       feishuError: '',
       loaded: true,
@@ -665,13 +1125,16 @@ export async function createFeishuNoteDoc(
       ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
       ...(typeof data?.feishu_hint === 'string' ? { feishuHint: data.feishu_hint } : {}),
     });
-    const flushed = await flushStashedExcerptsToDoc(scope, key, qc);
-    const extra: string = flushed.sent > 0 ? `，已带入 ${flushed.sent} 条暂存摘录` : '';
+    const flushed: FlushStashedResult = await flushStashedExcerptsToDoc(scope, key, qc);
+    const flushSummary: string = formatStashedFlushSummary(flushed);
+    const extra: string = flushSummary ? `，${flushSummary}` : '';
     return {
       ok: true,
       message: `${res.message || '已创建并关联飞书文档'}${extra}`,
       doc: data?.doc,
       stashedSent: flushed.sent,
+      stashedFailed: flushed.failed,
+      stashedUncertain: flushed.uncertain,
     };
   } finally {
     feishuInFlight.delete(id);
@@ -679,12 +1142,85 @@ export async function createFeishuNoteDoc(
   }
 }
 
+/** 一键迁入旧 TipTap 本机未同步草稿：创建飞书文档后追加本机草稿，成功后彻底清理旧存储键，失败/超时转入暂存栏可重试 */
+export async function migrateLegacyNoteDraft(
+  scope: NoteScope,
+  key: string,
+  qc: QueryClient | null,
+  opts?: { title?: string; parentToken?: string },
+): Promise<{
+  ok: boolean;
+  timeout?: boolean;
+  message: string;
+  doc?: NoteOpDoc;
+  stashedSent?: number;
+  stashedFailed?: number;
+  stashedUncertain?: number;
+}> {
+  const id: string = noteKeyOf(scope, key);
+  const draft: LegacyUnsyncedDraft | undefined = useNoteStore.getState().legacyDraftById[id];
+  if (!draft || !draft.markdown.trim()) {
+    return { ok: false, message: '未找到待迁入的本机未同步草稿' };
+  }
+  const hadServerLegacy: boolean = Boolean(getEntry(scope, key).legacyMarkdown.trim());
+  const serverLegacyMd: string = getEntry(scope, key).legacyMarkdown.trim();
+  const created = await createFeishuNoteDoc(scope, key, qc, opts);
+  if (!created.ok) return created;
+
+  const cleanDraft: string = draft.markdown.trim();
+  if (cleanDraft === serverLegacyMd) {
+    await discardLegacyNoteDraft(scope, key);
+    return created;
+  }
+
+  const chunk: string = hadServerLegacy ? `### 本机未同步草稿\n\n${cleanDraft}` : cleanDraft;
+  const appendRes = await runAppendExcerptOp(scope, key, { excerpt: chunk }, qc);
+  if (appendRes.ok) {
+    await discardLegacyNoteDraft(scope, key);
+    const extra: string = formatStashedFlushSummary({
+      sent: created.stashedSent ?? 0,
+      failed: created.stashedFailed ?? 0,
+      uncertain: created.stashedUncertain ?? 0,
+    });
+    return {
+      ...created,
+      message: `已创建飞书文档并迁入本机未同步草稿${extra ? `，${extra}` : ''}`,
+    };
+  }
+
+  const nextStatus: StashedExcerptStatus = appendRes.timeout ? 'uncertain' : 'failed';
+  addStashedExcerpt(scope, key, {
+    excerpt: chunk,
+    heading: '本机未同步草稿',
+    status: nextStatus,
+    lastError: appendRes.message,
+  });
+  await discardLegacyNoteDraft(scope, key);
+  return {
+    ...created,
+    timeout: appendRes.timeout,
+    stashedFailed: (created.stashedFailed ?? 0) + (nextStatus === 'failed' ? 1 : 0),
+    stashedUncertain: (created.stashedUncertain ?? 0) + (nextStatus === 'uncertain' ? 1 : 0),
+    message: appendRes.timeout
+      ? '已创建飞书文档，本机未同步草稿追加等待超时（已标为待确认，请先去飞书核对）'
+      : `已创建飞书文档，但本机未同步草稿追加失败（${appendRes.message}），请在未带入列表点击重试`,
+  };
+}
+
 export async function bindFeishuNoteDoc(
   scope: NoteScope,
   key: string,
   docUrl: string,
   qc: QueryClient | null,
-): Promise<{ ok: boolean; timeout?: boolean; message: string; doc?: NoteOpDoc; stashedSent?: number }> {
+): Promise<{
+  ok: boolean;
+  timeout?: boolean;
+  message: string;
+  doc?: NoteOpDoc;
+  stashedSent?: number;
+  stashedFailed?: number;
+  stashedUncertain?: number;
+}> {
   const id: string = noteKeyOf(scope, key);
   if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
     return { ok: false, message: '飞书文档操作正在处理，请稍候' };
@@ -715,13 +1251,16 @@ export async function bindFeishuNoteDoc(
       ...(data?.meta ? { meta: data.meta } : {}),
       ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
     });
-    const flushed = await flushStashedExcerptsToDoc(scope, key, qc);
-    const extra: string = flushed.sent > 0 ? `，已带入 ${flushed.sent} 条暂存摘录` : '';
+    const flushed: FlushStashedResult = await flushStashedExcerptsToDoc(scope, key, qc);
+    const flushSummary: string = formatStashedFlushSummary(flushed);
+    const extra: string = flushSummary ? `，${flushSummary}` : '';
     return {
       ok: true,
       message: `${res.message || '已关联飞书文档'}${extra}`,
       doc: data?.doc,
       stashedSent: flushed.sent,
+      stashedFailed: flushed.failed,
+      stashedUncertain: flushed.uncertain,
     };
   } finally {
     feishuInFlight.delete(id);
@@ -978,21 +1517,29 @@ export async function appendExcerptToNote(
 
 export function configureNoteRuntimeForTest(opts: {
   runner?: NoteOpRunner;
+  legacyIdb?: LegacyDraftIdbAdapter;
   site?: string;
   who?: string;
+  tenantHost?: string | null;
 }): void {
   if (opts.runner) noteOpRunner = opts.runner;
+  if (opts.legacyIdb) legacyIdb = opts.legacyIdb;
   if (opts.site !== undefined || opts.who !== undefined) {
     explicitScopeTag = hash(`${opts.site ?? ''}\u0000${opts.who ?? ''}`);
     setNoteDocCacheScope(explicitScopeTag);
   }
+  if (opts.tenantHost !== undefined) {
+    setNoteTenantHost(opts.tenantHost);
+  }
 }
 
 export function resetNoteStoreForTest(): void {
+  scopeGeneration += 1;
   clearRuntimeMaps();
   clearNoteDocCache();
   explicitScopeTag = null;
   noteOpRunner = defaultNoteOpRunner;
+  legacyIdb = defaultLegacyIdb;
   useNoteStore.setState({
     globalOpen: false,
     followMode: 'auto',
@@ -1002,6 +1549,8 @@ export function resetNoteStoreForTest(): void {
     scopeByTopic: {},
     viewModeById: {},
     stashedById: {},
+    legacyDraftById: {},
+    tenantHost: null,
     entries: {},
   });
 }

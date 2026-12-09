@@ -43,6 +43,8 @@ import { onDevice } from './launch';
 import { launchPayload } from './launchRepos';
 import { Md } from './Md';
 import { NoteExcerptCtx } from './noteExcerptCtx';
+import { usePaneFocused } from './PaneContext';
+import { watchEscapeDismiss, watchPopDismiss } from './popDismiss';
 import { scrollBehavior } from './scrollMotion';
 import { sendOp } from './sendOp';
 import { portalRoot } from './useFloatingPop';
@@ -54,10 +56,12 @@ import {
 } from './docCache';
 import {
   buildAiEditPrompt,
+  buildFeishuIframeAllow,
   buildNoteContextSnippet,
   buildSendTargetOptions,
   clampSelectionCoords,
   extractMarkdownHeadings,
+  FEISHU_IFRAME_SANDBOX,
   isProjectNoteEnded,
   isSafariBrowser,
   resolveDefaultNoteView,
@@ -69,16 +73,22 @@ import {
 } from './noteModel';
 import {
   bindFeishuNoteDoc,
+  clearStashedExcerpts,
   createFeishuNoteDoc,
+  discardLegacyNoteDraft,
   dispatchNoteComposerInsert,
   fetchFeishuDocComments,
   fetchFeishuDocView,
   fetchNote,
+  migrateLegacyNoteDraft,
   removeStashedExcerpt,
+  retryStashedExcerpts,
   setNoteScopeForTopic,
   setNoteViewMode,
+  useLegacyNoteDraft,
   useNoteEntry,
   useNoteScopeForTopic,
+  useNoteTenantHost,
   useNoteViewMode,
   useStashedExcerpts,
   type StashedFeishuExcerpt,
@@ -97,8 +107,8 @@ export interface NoteBodyProps {
   topicTitle?: string;
   project?: SnapshotProject;
   projectKey?: string;
-  /** 固定只看专项总记（专项页与 /docs/note/project/:key 使用） */
-  fixedScope?: 'project';
+  /** 固定锁定笔记作用域（专项页传 'project'，文档签传 route.scope，不跟随全局 scopeByTopic） */
+  fixedScope?: NoteScope;
   /** 独立文档签模式（/docs/note/...） */
   standalone?: boolean;
   topicReadOnly?: boolean;
@@ -142,8 +152,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   const resolvedProjectKey: string = project?.key || projectKey;
   const hasProject: boolean = Boolean(resolvedProjectKey);
-  const topicScope: NoteScope = useNoteScopeForTopic(topicKey, hasProject && fixedScope !== 'project');
-  const scope: NoteScope = fixedScope === 'project' ? 'project' : topicScope;
+  const topicScope: NoteScope = useNoteScopeForTopic(topicKey, hasProject && !fixedScope);
+  const scope: NoteScope = fixedScope ?? topicScope;
   const activeKey: string = scope === 'project' ? resolvedProjectKey : topicKey;
 
   const projectEnded: boolean = isProjectNoteEnded(project);
@@ -157,8 +167,18 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const entry = useNoteEntry(scope, activeKey);
   const feishu = entry.meta?.feishu ?? null;
   const docToken: string = feishu?.doc_token ?? '';
+  const tenantHost: string | null = useNoteTenantHost();
+  const validFeishuDoc = useMemo(
+    () => (feishu?.doc_url ? validateFeishuDocUrl(feishu.doc_url, { tenantHost }) : null),
+    [feishu?.doc_url, tenantHost],
+  );
+  const safeDocUrl: string | undefined = validFeishuDoc?.ok ? validFeishuDoc.url : undefined;
   const cachedDoc = useCachedNoteDoc(scope, activeKey, docToken);
   const stashed: readonly StashedFeishuExcerpt[] = useStashedExcerpts(scope, activeKey);
+  const legacyDraft = useLegacyNoteDraft(scope, activeKey);
+  const paneFocused: boolean = usePaneFocused();
+  const paneFocusedRef = useRef<boolean>(paneFocused);
+  paneFocusedRef.current = paneFocused;
 
   const storedView: NoteViewMode | undefined = useNoteViewMode(scope, activeKey);
   const safariNow: boolean = useMemo(() => isSafariBrowser(), []);
@@ -191,6 +211,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const [aiEditInst, setAiEditInst] = useState<string>('');
   const [aiEditTargetKind, setAiEditTargetKind] = useState<NoteSendTargetKind>('current_topic');
   const [aiEditSending, setAiEditSending] = useState<boolean>(false);
+  const [migratingDraft, setMigratingDraft] = useState<boolean>(false);
+  const [retryingStash, setRetryingStash] = useState<boolean>(false);
 
   const underlyingRef = useRef<HTMLDivElement>(null);
   const readScrollRef = useRef<HTMLDivElement>(null);
@@ -239,7 +261,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   // iframe 加载超时检测（6 秒无 onLoad 给温和降级条，不阻断渲染）
   useEffect(() => {
-    if (!feishu?.doc_url || viewMode !== 'edit') {
+    if (!safeDocUrl || viewMode !== 'edit') {
       setIframeLoaded(false);
       setIframeSlow(false);
       return undefined;
@@ -250,7 +272,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       setIframeSlow(true);
     }, IFRAME_SLOW_MS);
     return () => window.clearTimeout(timer);
-  }, [feishu?.doc_url, viewMode]);
+  }, [safeDocUrl, viewMode]);
 
   // 精读视图恢复与持久化滚动位置（绑定到 LRU 缓存）
   useEffect(() => {
@@ -265,49 +287,37 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     };
   }, [scope, activeKey, docToken, viewMode, cachedDoc?.view?.markdown]);
 
-  // 目录弹层关闭（外部点击 / Esc 优先拦截）
+  // 目录弹层关闭（经 popDismiss 共享栈：点外部或按 Esc 逐层收起，不吞后开浮层）
   useEffect(() => {
     if (!tocOpen) return undefined;
-    const onOutside = (e: PointerEvent): void => {
-      const t = e.target as Node | null;
-      if (tocPopRef.current?.contains(t) || tocBtnRef.current?.contains(t)) return;
-      setTocOpen(false);
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setTocOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onOutside, true);
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('pointerdown', onOutside, true);
-      window.removeEventListener('keydown', onKey, true);
-    };
+    return watchPopDismiss({
+      triggerRef: tocBtnRef,
+      popRef: tocPopRef,
+      paneFocused: true,
+      isActive: () => paneFocusedRef.current,
+      onClose: () => setTocOpen(false),
+      stopPropagation: true,
+    });
   }, [tocOpen]);
 
-  // 「让 AI 改这段」弹层 Esc 优先关闭
+  // 「让 AI 改这段」弹层 Esc 经 popDismiss 共享栈逐层关闭
+  const hasAiEdit: boolean = Boolean(aiEditText);
   useEffect(() => {
-    if (!aiEditText) return undefined;
+    if (!hasAiEdit) return undefined;
     const raf: number = window.requestAnimationFrame(() => aiInputRef.current?.focus());
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
+    const offEsc = watchEscapeDismiss({
+      isActive: () => paneFocusedRef.current,
+      onClose: () => {
         setAiEditText('');
         setAiEditInst('');
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
+      },
+      stopPropagation: true,
+    });
     return () => {
       window.cancelAnimationFrame(raf);
-      window.removeEventListener('keydown', onKey, true);
+      offEsc();
     };
-  }, [aiEditText]);
+  }, [hasAiEdit]);
 
   // 精读视图划词监听
   useEffect(() => {
@@ -448,7 +458,11 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       parentToken: emptyParentToken.trim() || undefined,
     });
     if (res.ok) {
-      toast.success(res.message);
+      if ((res.stashedFailed ?? 0) > 0 || (res.stashedUncertain ?? 0) > 0) {
+        toast.message(res.message);
+      } else {
+        toast.success(res.message);
+      }
     } else if (res.timeout) {
       toast.message(res.message);
     } else {
@@ -457,7 +471,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   };
 
   const handleEmptyBind = async (): Promise<void> => {
-    const check = validateFeishuDocUrl(emptyUrl);
+    const check = validateFeishuDocUrl(emptyUrl, { tenantHost });
     if (check.ok === false) {
       setEmptyUrlErr(check.error);
       return;
@@ -465,7 +479,11 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     setEmptyUrlErr('');
     const res = await bindFeishuNoteDoc(scope, activeKey, check.url, qc);
     if (res.ok) {
-      toast.success(res.message);
+      if ((res.stashedFailed ?? 0) > 0 || (res.stashedUncertain ?? 0) > 0) {
+        toast.message(res.message);
+      } else {
+        toast.success(res.message);
+      }
       setEmptyUrl('');
     } else if (res.timeout) {
       toast.message(res.message);
@@ -475,11 +493,68 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     }
   };
 
+  const handleCopyLegacyDraft = (): void => {
+    if (!legacyDraft) return;
+    void copyText(legacyDraft.markdown, { readonly: true }).then((ok: boolean) => {
+      if (ok) toast.success('已复制本机未同步草稿');
+      else toast.error('复制失败，请手动选中复制');
+    });
+  };
+
+  const handleMigrateLegacyDraft = async (): Promise<void> => {
+    if (!legacyDraft || migratingDraft) return;
+    setMigratingDraft(true);
+    try {
+      const res = await migrateLegacyNoteDraft(scope, activeKey, qc, {
+        title: emptyTitle.trim() || defaultDocTitle,
+        parentToken: emptyParentToken.trim() || undefined,
+      });
+      if (res.ok) {
+        if ((res.stashedFailed ?? 0) > 0 || (res.stashedUncertain ?? 0) > 0) {
+          toast.message(res.message);
+        } else {
+          toast.success(res.message);
+        }
+      } else if (res.timeout) {
+        toast.message(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } finally {
+      setMigratingDraft(false);
+    }
+  };
+
+  const handleDiscardLegacyDraft = async (): Promise<void> => {
+    await discardLegacyNoteDraft(scope, activeKey);
+    toast.success('已清理本机未同步草稿');
+  };
+
+  const handleRetryStashed = async (excerptId?: string, includeUncertain = false): Promise<void> => {
+    if (retryingStash) return;
+    setRetryingStash(true);
+    try {
+      const res = await retryStashedExcerpts(scope, activeKey, qc, {
+        ...(excerptId ? { excerptId } : {}),
+        ...(includeUncertain ? { includeUncertain: true } : {}),
+      });
+      if (res.ok && res.sent > 0) {
+        toast.success(res.message);
+      } else if (res.uncertain > 0 || res.sent > 0) {
+        toast.message(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } finally {
+      setRetryingStash(false);
+    }
+  };
+
   const handleReadAddCtx = (): void => {
     if (!readSel || !canInsertComposer) return;
     const snippet: string = buildNoteContextSnippet({
       docTitle: docDisplayTitle,
-      docUrl: feishu?.doc_url,
+      docUrl: safeDocUrl,
       text: readSel.text,
     });
     if (!snippet) return;
@@ -511,7 +586,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     if (aiEditSending || !activeAiTarget || !aiEditText.trim() || !aiEditInst.trim()) return;
     const text: string = buildAiEditPrompt({
       docTitle: docDisplayTitle,
-      docUrl: feishu?.doc_url,
+      docUrl: safeDocUrl,
       docToken: feishu?.doc_token,
       selectedText: aiEditText,
       instruction: aiEditInst,
@@ -584,6 +659,10 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           {fixedScope === 'project' ? (
             <span className="nr-head-ttl" data-testid="note-head-project-label">
               {standalone && project?.title ? `${project.title} · 专项总记` : '专项总记'}
+            </span>
+          ) : fixedScope === 'topic' ? (
+            <span className="nr-head-ttl" data-testid="note-head-topic-label">
+              {standalone ? docDisplayTitle : '精读笔记'}
             </span>
           ) : hasProject ? (
             <div className="nr-seg" role="tablist" aria-label="笔记归属范围">
@@ -891,8 +970,13 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                   </div>
                   <ul className="nr-stash-ul">
                     {stashed.map((item: StashedFeishuExcerpt) => (
-                      <li key={item.id} className="nr-stash-item">
+                      <li key={item.id} className="nr-stash-item" data-stash-status={item.status ?? 'pending'}>
                         <span className="nr-stash-tx">{item.heading ? `${item.heading} · ` : ''}{item.excerpt}</span>
+                        {item.status === 'failed' || item.status === 'uncertain' ? (
+                          <span className={`nr-stash-st short is-${item.status}`}>
+                            {item.status === 'uncertain' ? '待确认' : '未带入'}
+                          </span>
+                        ) : null}
                         <button
                           type="button"
                           className="nr-ic-btn"
@@ -907,6 +991,55 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                 </div>
               ) : null}
 
+              {legacyDraft ? (
+                <div className="nr-legacy-box nr-legacy-draft-box" data-testid="note-legacy-draft">
+                  <div className="nr-legacy-head-row">
+                    <span className="nr-legacy-head">本机未同步草稿</span>
+                    <div className="nr-legacy-acts">
+                      <button
+                        type="button"
+                        className="btn sm"
+                        data-testid="note-legacy-draft-copy"
+                        onClick={handleCopyLegacyDraft}
+                      >
+                        <Copy strokeWidth={1.6} aria-hidden="true" />
+                        <span>复制</span>
+                      </button>
+                      {!activeReadOnly && entry.feishuReady !== false ? (
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          data-testid="note-legacy-draft-migrate"
+                          disabled={entry.feishuBusy || migratingDraft}
+                          onClick={() => void handleMigrateLegacyDraft()}
+                        >
+                          <FilePlus2 strokeWidth={1.6} aria-hidden="true" />
+                          <span>{migratingDraft ? '迁入中…' : '一键迁入'}</span>
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn sm"
+                        data-testid="note-legacy-draft-discard"
+                        disabled={migratingDraft}
+                        onClick={() => void handleDiscardLegacyDraft()}
+                      >
+                        <Trash2 strokeWidth={1.6} aria-hidden="true" />
+                        <span>丢弃</span>
+                      </button>
+                    </div>
+                  </div>
+                  <p className="nf-hint">
+                    检测到升级前尚未同步到服务端的旧本地草稿，可先复制、一键迁入新飞书文档或丢弃清理。
+                  </p>
+                  <div className="nr-legacy-md">
+                    <NoteExcerptCtx.Provider value={null}>
+                      <Md body={legacyDraft.markdown} />
+                    </NoteExcerptCtx.Provider>
+                  </div>
+                </div>
+              ) : null}
+
               {hasLegacyMarkdown ? (
                 <div className="nr-legacy-box" data-testid="note-legacy-preview">
                   <div className="nr-legacy-head">旧版本地笔记（只读预览）</div>
@@ -918,243 +1051,363 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                 </div>
               ) : null}
             </div>
-          ) : viewMode === 'edit' ? (
-            <div className="nr-edit-wrap" data-testid="note-edit-view">
-              <div className="nr-subbar">
-                <span className="nr-subbar-ttl" title={docDisplayTitle}>{docDisplayTitle}</span>
-                <div className="nr-subbar-r">
-                  <a
-                    className="nr-subbar-link short"
-                    href={feishu.doc_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    data-testid="note-edit-open-external"
-                  >
-                    <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-                    <span>去飞书打开</span>
-                  </a>
-                </div>
-              </div>
-              {safariNow || (iframeSlow && !iframeLoaded) ? (
-                <div className="nr-fallback-bar" role="note" data-testid="note-iframe-fallback">
-                  <span>
-                    {safariNow
-                      ? 'Safari 可能拦截内嵌飞书登录态，建议切至精读视图或去飞书新标签编辑。'
-                      : '飞书文档加载较慢或受浏览器 Cookie 限制，可切至精读视图或去飞书打开。'}
-                  </span>
-                  <div className="nr-fallback-acts">
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      data-testid="note-switch-to-read"
-                      onClick={() => handleSwitchView('read')}
-                    >
-                      切至精读视图
-                    </button>
-                    <a className="btn sm" href={feishu.doc_url} target="_blank" rel="noreferrer">
-                      去飞书打开
-                    </a>
-                  </div>
-                </div>
-              ) : null}
-              <iframe
-                key={feishu.doc_url}
-                src={feishu.doc_url}
-                title={docDisplayTitle}
-                className="nr-iframe"
-                data-testid="note-feishu-iframe"
-                allow="clipboard-read; clipboard-write"
-                onLoad={() => {
-                  setIframeLoaded(true);
-                  setIframeSlow(false);
-                }}
-              />
-            </div>
           ) : (
-            <div className="nr-read-wrap" data-testid="note-read-view">
-              <div className="nr-subbar" data-testid="note-read-toolbar">
-                <div className="nr-subbar-l">
-                  {headings.length > 0 ? (
-                    <div className="nr-toc-wrap">
-                      <button
-                        ref={tocBtnRef}
-                        type="button"
-                        className={`nr-subbar-btn short${tocOpen ? ' is-on' : ''}`}
-                        data-testid="note-toc-toggle"
-                        aria-expanded={tocOpen}
-                        aria-haspopup="menu"
-                        onClick={() => setTocOpen((v: boolean) => !v)}
-                      >
-                        <ListTree strokeWidth={1.6} aria-hidden="true" />
-                        <span>目录 ({headings.length})</span>
-                      </button>
-                      {tocOpen ? (
-                        <div
-                          ref={tocPopRef}
-                          className="nr-toc-pop"
-                          role="menu"
-                          aria-label="文档目录"
-                          data-testid="note-toc-popover"
+            <>
+              {stashed.length > 0 ? (() => {
+                const uncertainCount: number = stashed.filter((x: StashedFeishuExcerpt) => x.status === 'uncertain').length;
+                const retryableCount: number = stashed.length - uncertainCount;
+                return (
+                  <div className="nr-bound-stash" data-testid="note-bound-stashed-bar" role="region" aria-label="未带入的暂存摘录">
+                    <div className="nr-bound-stash-head">
+                      <span className="nr-bound-stash-ttl">
+                        {stashed.length} 条暂存未带入
+                        {uncertainCount > 0 ? `（含 ${uncertainCount} 条待确认）` : ''}
+                      </span>
+                      <div className="nr-stash-acts">
+                        {retryableCount > 0 && !activeReadOnly ? (
+                          <button
+                            type="button"
+                            className="btn sm pri"
+                            data-testid="note-stash-retry-all"
+                            disabled={retryingStash || entry.feishuBusy}
+                            onClick={() => void handleRetryStashed()}
+                          >
+                            <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                            <span>{retryingStash ? '重试中…' : '重试未带入'}</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn sm"
+                          data-testid="note-stash-discard-all"
+                          disabled={retryingStash}
+                          onClick={() => clearStashedExcerpts(scope, activeKey)}
                         >
-                          {headings.map((h: MarkdownHeading) => (
-                            <button
-                              key={`${h.index}:${h.text}`}
-                              type="button"
-                              role="menuitem"
-                              className={`nr-toc-item lv-${h.level}`}
-                              data-testid="note-toc-item"
-                              onClick={() => handleJumpHeading(h)}
-                            >
-                              {h.text}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  <span className="nr-subbar-meta">
-                    {cachedDoc?.view?.fetched_at
-                      ? `读取于 ${shortTime(cachedDoc.view.fetched_at)}`
-                      : cachedDoc?.view?.revision_id !== undefined
-                        ? `v${cachedDoc.view.revision_id}`
-                        : docDisplayTitle}
-                  </span>
-                </div>
-                <div className="nr-subbar-r">
-                  <button
-                    type="button"
-                    className="nr-subbar-btn short"
-                    data-testid="note-read-refresh"
-                    disabled={entry.viewLoading}
-                    onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
-                  >
-                    <RefreshCw strokeWidth={1.6} aria-hidden="true" />
-                    <span>{entry.viewLoading ? '刷新中…' : '刷新'}</span>
-                  </button>
-                  <a
-                    className="nr-subbar-link short"
-                    href={feishu.doc_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    data-testid="note-read-open-external"
-                  >
-                    <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-                    <span>飞书打开</span>
-                  </a>
-                </div>
-              </div>
-
-              {cachedDoc?.view?.truncated ? (
-                <div className="nr-notice" role="note" data-testid="note-read-truncated">
-                  文档内容较长，精读视图展示前段内容；查看全文请切至「编辑」或去飞书打开。
-                </div>
-              ) : null}
-
-              {aiEditText ? (
-                <div className="nr-aiedit-bar" role="dialog" aria-label="让 AI 修改选中片段" data-testid="note-ai-edit-dialog" data-note-ui="1">
-                  <div className="nr-aiedit-head">
-                    <Sparkles strokeWidth={1.6} aria-hidden="true" />
-                    <span>让 AI 改这段</span>
-                    <button
-                      type="button"
-                      className="nr-ic-btn"
-                      aria-label="取消改写"
-                      onClick={() => {
-                        setAiEditText('');
-                        setAiEditInst('');
-                      }}
-                    >
-                      <X strokeWidth={1.6} aria-hidden="true" />
-                    </button>
-                  </div>
-                  <blockquote className="nr-aiedit-quote">{aiEditText}</blockquote>
-                  <div className="nr-aiedit-row">
-                    <input
-                      ref={aiInputRef}
-                      type="text"
-                      className="nf-input"
-                      data-testid="note-ai-edit-input"
-                      placeholder="输入修改要求，例如：精简成三条结论…"
-                      value={aiEditInst}
-                      disabled={aiEditSending}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAiEditInst(e.target.value)}
-                      onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                          e.preventDefault();
-                          void handleSubmitAiEdit();
-                        }
-                      }}
-                    />
-                    {targetOptions.length > 1 && activeAiTarget ? (
-                      <select
-                        className="nr-target-sel"
-                        aria-label="选择执行修改的对象"
-                        data-testid="note-ai-edit-target"
-                        value={activeAiTarget.kind}
-                        onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setAiEditTargetKind(e.target.value as NoteSendTargetKind)}
-                      >
-                        {targetOptions.map((opt: NoteSendTargetOption) => (
-                          <option key={opt.kind} value={opt.kind}>{opt.shortLabel}</option>
-                        ))}
-                      </select>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      data-testid="note-ai-edit-submit"
-                      disabled={aiEditSending || !aiEditInst.trim() || !activeAiTarget}
-                      onClick={() => void handleSubmitAiEdit()}
-                    >
-                      <Send strokeWidth={1.6} aria-hidden="true" />
-                      <span>{aiEditSending ? '发送中…' : '发送'}</span>
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-
-              <div
-                ref={readScrollRef}
-                className="nr-read-scroll"
-                data-testid="note-read-body"
-              >
-                {entry.viewLoading && !cachedDoc?.view ? (
-                  <div className="nr-state-card" role="status">正在拉取飞书精读正文…</div>
-                ) : entry.viewError && !cachedDoc?.view ? (
-                  <div className="nr-state-card is-err" role="alert" data-testid="note-read-error">
-                    <p className="nr-state-tx">{entry.viewError}</p>
-                    {looksLikeFeishuAuthErr(entry.viewError) ? (
-                      <div className="nf-cmd-box">
-                        <code className="nf-cmd">{loginCmd}</code>
-                        <button type="button" className="nf-copy-btn" onClick={handleCopyLoginCmd}>
-                          {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
-                          <span>{copiedCmd ? '已复制' : '复制'}</span>
+                          <span>全部丢弃</span>
                         </button>
                       </div>
-                    ) : null}
-                    <div className="nr-state-acts">
-                      <button
-                        type="button"
-                        className="btn sm pri"
-                        onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
-                      >
-                        重新读取
-                      </button>
-                      <a className="btn sm" href={feishu.doc_url} target="_blank" rel="noreferrer">
-                        去飞书打开
-                      </a>
+                    </div>
+                    <ul className="nr-stash-ul">
+                      {stashed.map((item: StashedFeishuExcerpt) => {
+                        const st = item.status ?? 'pending';
+                        const isUncertain: boolean = st === 'uncertain';
+                        return (
+                          <li key={item.id} className="nr-stash-item is-bound" data-testid="note-bound-stash-item" data-stash-status={st}>
+                            <div className="nr-stash-meta">
+                              <div className="nr-stash-line">
+                                <span className={`nr-stash-st short is-${st}`}>
+                                  {isUncertain ? '待确认' : st === 'failed' ? '未带入' : '待带入'}
+                                </span>
+                                <span className="nr-stash-tx">{item.heading ? `${item.heading} · ` : ''}{item.excerpt}</span>
+                              </div>
+                              {isUncertain ? (
+                                <span className="nf-hint">等待超时可能已写入，请先去飞书核对再决定重试或丢弃</span>
+                              ) : item.lastError ? (
+                                <span className="nf-hint">{item.lastError}</span>
+                              ) : null}
+                            </div>
+                            <div className="nr-stash-acts">
+                              {!activeReadOnly ? (
+                                <button
+                                  type="button"
+                                  className="btn sm"
+                                  data-testid={isUncertain ? 'note-stash-item-retry-uncertain' : 'note-stash-item-retry'}
+                                  disabled={retryingStash || entry.feishuBusy}
+                                  onClick={() => void handleRetryStashed(item.id, isUncertain)}
+                                >
+                                  <span>{isUncertain ? '仍要重试' : '重试'}</span>
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="nr-ic-btn"
+                                data-testid="note-stash-item-discard"
+                                aria-label="丢弃这条暂存摘录"
+                                title="丢弃"
+                                disabled={retryingStash}
+                                onClick={() => removeStashedExcerpt(scope, activeKey, item.id)}
+                              >
+                                <Trash2 strokeWidth={1.6} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                );
+              })() : null}
+
+              {viewMode === 'edit' ? (
+                <div className="nr-edit-wrap" data-testid="note-edit-view">
+                  <div className="nr-subbar">
+                    <span className="nr-subbar-ttl" title={docDisplayTitle}>{docDisplayTitle}</span>
+                    <div className="nr-subbar-r">
+                      {safeDocUrl ? (
+                        <a
+                          className="nr-subbar-link short"
+                          href={safeDocUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          data-testid="note-edit-open-external"
+                        >
+                          <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                          <span>去飞书打开</span>
+                        </a>
+                      ) : null}
                     </div>
                   </div>
-                ) : cachedDoc?.view ? (
-                  <article className="nr-read-article">
-                    <NoteExcerptCtx.Provider value={null}>
-                      <Md body={cachedDoc.view.markdown} />
-                    </NoteExcerptCtx.Provider>
-                  </article>
-                ) : (
-                  <div className="nr-state-card">文档正文为空，可切至「编辑」视图开始记录。</div>
-                )}
-              </div>
-            </div>
+                  {validFeishuDoc?.ok ? (
+                    <>
+                      {safariNow || (iframeSlow && !iframeLoaded) ? (
+                        <div className="nr-fallback-bar" role="note" data-testid="note-iframe-fallback">
+                          <span>
+                            {safariNow
+                              ? 'Safari 可能拦截内嵌飞书登录态，建议切至精读视图或去飞书新标签编辑。'
+                              : '飞书文档加载较慢或受浏览器 Cookie 限制，可切至精读视图或去飞书打开。'}
+                          </span>
+                          <div className="nr-fallback-acts">
+                            <button
+                              type="button"
+                              className="btn sm pri"
+                              data-testid="note-switch-to-read"
+                              onClick={() => handleSwitchView('read')}
+                            >
+                              切至精读视图
+                            </button>
+                            <a className="btn sm" href={validFeishuDoc.url} target="_blank" rel="noreferrer">
+                              去飞书打开
+                            </a>
+                          </div>
+                        </div>
+                      ) : null}
+                      <iframe
+                        key={validFeishuDoc.url}
+                        src={validFeishuDoc.url}
+                        title={docDisplayTitle}
+                        className="nr-iframe"
+                        data-testid="note-feishu-iframe"
+                        sandbox={FEISHU_IFRAME_SANDBOX}
+                        referrerPolicy="no-referrer"
+                        allow={buildFeishuIframeAllow(validFeishuDoc.origin)}
+                        onLoad={() => {
+                          setIframeLoaded(true);
+                          setIframeSlow(false);
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <div className="nr-empty-wrap" data-testid="note-iframe-blocked">
+                      <div className="nr-state-card is-err" role="alert">
+                        <p className="nr-state-tx">
+                          {validFeishuDoc && validFeishuDoc.ok === false
+                            ? `已拦截内嵌展示：${validFeishuDoc.error}`
+                            : '当前关联的飞书文档地址无效，已拦截内嵌展示。'}
+                        </p>
+                        <div className="nr-state-acts">
+                          <button
+                            type="button"
+                            className="btn sm pri"
+                            onClick={() => handleSwitchView('read')}
+                          >
+                            切至精读视图
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="nr-read-wrap" data-testid="note-read-view">
+                  <div className="nr-subbar" data-testid="note-read-toolbar">
+                    <div className="nr-subbar-l">
+                      {headings.length > 0 ? (
+                        <div className="nr-toc-wrap">
+                          <button
+                            ref={tocBtnRef}
+                            type="button"
+                            className={`nr-subbar-btn short${tocOpen ? ' is-on' : ''}`}
+                            data-testid="note-toc-toggle"
+                            aria-expanded={tocOpen}
+                            aria-haspopup="menu"
+                            onClick={() => setTocOpen((v: boolean) => !v)}
+                          >
+                            <ListTree strokeWidth={1.6} aria-hidden="true" />
+                            <span>目录 ({headings.length})</span>
+                          </button>
+                          {tocOpen ? (
+                            <div
+                              ref={tocPopRef}
+                              className="nr-toc-pop"
+                              role="menu"
+                              aria-label="文档目录"
+                              data-testid="note-toc-popover"
+                            >
+                              {headings.map((h: MarkdownHeading) => (
+                                <button
+                                  key={`${h.index}:${h.text}`}
+                                  type="button"
+                                  role="menuitem"
+                                  className={`nr-toc-item lv-${h.level}`}
+                                  data-testid="note-toc-item"
+                                  onClick={() => handleJumpHeading(h)}
+                                >
+                                  {h.text}
+                                </button>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      <span className="nr-subbar-meta">
+                        {cachedDoc?.view?.fetched_at
+                          ? `读取于 ${shortTime(cachedDoc.view.fetched_at)}`
+                          : cachedDoc?.view?.revision_id !== undefined
+                            ? `v${cachedDoc.view.revision_id}`
+                            : docDisplayTitle}
+                      </span>
+                    </div>
+                    <div className="nr-subbar-r">
+                      <button
+                        type="button"
+                        className="nr-subbar-btn short"
+                        data-testid="note-read-refresh"
+                        disabled={entry.viewLoading}
+                        onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
+                      >
+                        <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                        <span>{entry.viewLoading ? '刷新中…' : '刷新'}</span>
+                      </button>
+                      {safeDocUrl ? (
+                        <a
+                          className="nr-subbar-link short"
+                          href={safeDocUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          data-testid="note-read-open-external"
+                        >
+                          <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                          <span>飞书打开</span>
+                        </a>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  {cachedDoc?.view?.truncated ? (
+                    <div className="nr-notice" role="note" data-testid="note-read-truncated">
+                      文档内容较长，精读视图展示前段内容；查看全文请切至「编辑」或去飞书打开。
+                    </div>
+                  ) : null}
+
+                  {aiEditText ? (
+                    <div className="nr-aiedit-bar" role="dialog" aria-label="让 AI 修改选中片段" data-testid="note-ai-edit-dialog" data-note-ui="1">
+                      <div className="nr-aiedit-head">
+                        <Sparkles strokeWidth={1.6} aria-hidden="true" />
+                        <span>让 AI 改这段</span>
+                        <button
+                          type="button"
+                          className="nr-ic-btn"
+                          aria-label="取消改写"
+                          onClick={() => {
+                            setAiEditText('');
+                            setAiEditInst('');
+                          }}
+                        >
+                          <X strokeWidth={1.6} aria-hidden="true" />
+                        </button>
+                      </div>
+                      <blockquote className="nr-aiedit-quote">{aiEditText}</blockquote>
+                      <div className="nr-aiedit-row">
+                        <input
+                          ref={aiInputRef}
+                          type="text"
+                          className="nf-input"
+                          data-testid="note-ai-edit-input"
+                          placeholder="输入修改要求，例如：精简成三条结论…"
+                          value={aiEditInst}
+                          disabled={aiEditSending}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAiEditInst(e.target.value)}
+                          onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              void handleSubmitAiEdit();
+                            }
+                          }}
+                        />
+                        {targetOptions.length > 1 && activeAiTarget ? (
+                          <select
+                            className="nr-target-sel"
+                            aria-label="选择执行修改的对象"
+                            data-testid="note-ai-edit-target"
+                            value={activeAiTarget.kind}
+                            onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setAiEditTargetKind(e.target.value as NoteSendTargetKind)}
+                          >
+                            {targetOptions.map((opt: NoteSendTargetOption) => (
+                              <option key={opt.kind} value={opt.kind}>{opt.shortLabel}</option>
+                            ))}
+                          </select>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          data-testid="note-ai-edit-submit"
+                          disabled={aiEditSending || !aiEditInst.trim() || !activeAiTarget}
+                          onClick={() => void handleSubmitAiEdit()}
+                        >
+                          <Send strokeWidth={1.6} aria-hidden="true" />
+                          <span>{aiEditSending ? '发送中…' : '发送'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div
+                    ref={readScrollRef}
+                    className="nr-read-scroll"
+                    data-testid="note-read-body"
+                  >
+                    {entry.viewLoading && !cachedDoc?.view ? (
+                      <div className="nr-state-card" role="status">正在拉取飞书精读正文…</div>
+                    ) : entry.viewError && !cachedDoc?.view ? (
+                      <div className="nr-state-card is-err" role="alert" data-testid="note-read-error">
+                        <p className="nr-state-tx">{entry.viewError}</p>
+                        {looksLikeFeishuAuthErr(entry.viewError) ? (
+                          <div className="nf-cmd-box">
+                            <code className="nf-cmd">{loginCmd}</code>
+                            <button type="button" className="nf-copy-btn" onClick={handleCopyLoginCmd}>
+                              {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+                              <span>{copiedCmd ? '已复制' : '复制'}</span>
+                            </button>
+                          </div>
+                        ) : null}
+                        <div className="nr-state-acts">
+                          <button
+                            type="button"
+                            className="btn sm pri"
+                            onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
+                          >
+                            重新读取
+                          </button>
+                          {safeDocUrl ? (
+                            <a className="btn sm" href={safeDocUrl} target="_blank" rel="noreferrer">
+                              去飞书打开
+                            </a>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : cachedDoc?.view ? (
+                      <article className="nr-read-article">
+                        <NoteExcerptCtx.Provider value={null}>
+                          <Md body={cachedDoc.view.markdown} />
+                        </NoteExcerptCtx.Provider>
+                      </article>
+                    ) : (
+                      <div className="nr-state-card">文档正文为空，可切至「编辑」视图开始记录。</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -1163,7 +1416,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
             open={commentsOpen}
             onClose={() => setCommentsOpen(false)}
             docTitle={docDisplayTitle}
-            docUrl={feishu.doc_url}
+            docUrl={safeDocUrl}
             comments={cachedDoc?.comments}
             loading={entry.commentsLoading}
             error={entry.commentsError}

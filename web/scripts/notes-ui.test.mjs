@@ -44,6 +44,7 @@ import {
   workTabToTarget,
 } from '../client/src/cv/splitLayout.ts';
 import {
+  FEISHU_IFRAME_SANDBOX,
   GLOBAL_NOTE_WIDTH_DEFAULT,
   GLOBAL_NOTE_WIDTH_WIDE,
   NOTES_FROM,
@@ -51,14 +52,17 @@ import {
   buildAiEditPrompt,
   buildCommentsFeedbackPrompt,
   buildFeishuExcerptMarkdown,
+  buildFeishuIframeAllow,
   buildNoteContextSnippet,
   buildSendTargetOptions,
   clampSelectionCoords,
   computeGlobalNoteRailLayout,
   extractMarkdownHeadings,
+  isAllowedFeishuDocHost,
   isNotesSupported,
   isProjectNoteEnded,
   isSafariBrowser,
+  normalizeFeishuTenantHost,
   resolveDefaultNoteView,
   tableRowsToMarkdown,
   validateFeishuDocUrl,
@@ -67,17 +71,23 @@ import {
   appendExcerptToNote,
   bindFeishuNoteDoc,
   buildNoteOutboxRequest,
+  clearNoteDraftScope,
   configureNoteRuntimeForTest,
   createFeishuNoteDoc,
+  discardLegacyNoteDraft,
   dispatchNoteComposerInsert,
   fetchFeishuDocComments,
   fetchFeishuDocView,
   fetchNote,
+  migrateLegacyNoteDraft,
   removeStashedExcerpt,
   resetNoteStoreForTest,
+  retryStashedExcerpts,
+  scanAndCleanLegacyNoteDrafts,
   selectNoteEntry,
   setGlobalNoteRailOpen,
   setNoteFollowMode,
+  setNoteDraftScope,
   setNoteScopeForTopic,
   setNoteWidthPreset,
   toggleGlobalNoteRail,
@@ -85,6 +95,7 @@ import {
   unbindFeishuNoteDoc,
   useNoteStore,
 } from '../client/src/cv/noteStore.ts';
+import { hash } from '../client/src/data/snapCache.ts';
 import { extractTurnContextFromElement } from '../client/src/cv/noteExcerptCtx.ts';
 import { pullPlan } from '../client/src/cv/opTrack.ts';
 
@@ -317,11 +328,47 @@ test('领域模型：目录大纲、飞书链接校验、摘录/反哺文案与�
     [[1, '文档总标题'], [2, '背景与目标'], [3, '细节与 加粗 标题'], [4, '第四级']],
   );
 
-  // 飞书链接校验
+  // 飞书链接校验（严格 URL 解析 + 域名白名单 + 拒收 userinfo / IP / 非 443 端口 / 点段）
   assert.equal(validateFeishuDocUrl('https://example.feishu.cn/docx/AbCdEfGh123456').ok, true);
-  assert.equal(validateFeishuDocUrl('https://example.feishu.cn/wiki/WkToken98765432?from=note').ok, true);
-  assert.equal(validateFeishuDocUrl('http://example.feishu.cn/docx/AbCdEfGh1234').ok, false);
-  assert.equal(validateFeishuDocUrl('https://example.feishu.cn/drive/folder/AbCdEfGh1234').ok, false);
+  assert.equal(validateFeishuDocUrl('https://example.feishu.cn:443/docx/AbCdEfGh123456').ok, true);
+  assert.equal(validateFeishuDocUrl('https://team.larkoffice.com/wiki/WkToken98765432?from=note').ok, true);
+  assert.equal(validateFeishuDocUrl('https://corp.larksuite.com/docx/AbCdEfGh123456#h1').ok, true);
+  assert.equal(
+    validateFeishuDocUrl('https://docs.private-lark.corp/docx/AbCdEfGh123456', { tenantHost: 'docs.private-lark.corp' }).ok,
+    true,
+    '当前租户域应放行',
+  );
+  assert.equal(validateFeishuDocUrl('https://docs.private-lark.corp/docx/AbCdEfGh123456').ok, false, '未配置租户域时拒收未知域');
+  for (const bad of [
+    'http://example.feishu.cn/docx/AbCdEfGh1234',
+    'https://example.feishu.cn/drive/folder/AbCdEfGh1234',
+    'https://evil.example/docx/AbCdEfGh123456',
+    'https://feishu.cn/docx/AbCdEfGh123456',
+    'https://evilfeishu.cn/docx/AbCdEfGh123456',
+    'https://example.feishu.cn.evil.example/wiki/AbCdEfGh123456',
+    'https://example.feishu.cn@evil.example/docx/AbCdEfGh123456',
+    ['https://u:p', 'example.feishu.cn/docx/AbCdEfGh123456'].join('@'),
+    'https://@example.feishu.cn/docx/AbCdEfGh123456',
+    'https://127.0.0.1/docx/AbCdEfGh123456',
+    'https://127.0.0.1:8443/docx/AbCdEfGh123456',
+    'https://[::1]/docx/AbCdEfGh123456',
+    'https://2130706433/docx/AbCdEfGh123456',
+    'https://example.feishu.cn:8443/docx/AbCdEfGh123456',
+    'https://example.feishu.cn/docx/AbCdEfGh123456/../../app/other',
+    'https://example.feishu.cn/docx/AbCdEfGh123456/%2e%2e/app/other',
+    'https://example.feishu.cn/docx/AbCdEfGh123456/./foo',
+    'https://example.feishu.cn\\@evil.example/docx/AbCdEfGh123456',
+    'javascript:alert(1)//docx/AbCdEfGh123456',
+    'data:text/html,<script>1</script>/docx/AbCdEfGh123456',
+  ]) {
+    assert.equal(validateFeishuDocUrl(bad).ok, false, `非法飞书链接必须被拒收: ${bad}`);
+  }
+  assert.equal(normalizeFeishuTenantHost('https://docs.acme.internal/docx/AbCdEfGh123456'), 'docs.acme.internal');
+  assert.equal(normalizeFeishuTenantHost('https://127.0.0.1/docx/AbCdEfGh123456'), null);
+  assert.equal(isAllowedFeishuDocHost('team.feishu.cn'), true);
+  assert.equal(isAllowedFeishuDocHost('evil.example'), false);
+  assert.equal(FEISHU_IFRAME_SANDBOX.includes('allow-top-navigation'), false);
+  assert.equal(buildFeishuIframeAllow('https://example.feishu.cn'), 'clipboard-read https://example.feishu.cn; clipboard-write https://example.feishu.cn');
 
   // 摘录、表格、上下文与 AI 改写文案
   const excerpt = buildFeishuExcerptMarkdown({ heading: '核心结论', text: '第一行\n第二行', kind: 'selection' });
@@ -582,6 +629,215 @@ test('noteStore 飞书直连状态机：未绑暂存自动带入、四新动作�
   resetNoteStoreForTest();
 });
 
+test('重要-12/13 行为：旧 TipTap 草稿扫描/迁入/清理、登出清空及暂存摘录三态与跨标签合并', async () => {
+  const prevWin = globalThis.window;
+  const lsMap = new Map();
+  const idbMap = new Map();
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (lsMap.has(k) ? lsMap.get(k) : null),
+      setItem: (k, v) => lsMap.set(k, String(v)),
+      removeItem: (k) => lsMap.delete(k),
+      key: (i) => [...lsMap.keys()][i] ?? null,
+      get length() { return lsMap.size; },
+    },
+    location: { origin: 'https://covey.test', host: 'covey.test', pathname: '/', href: 'https://covey.test/' },
+  };
+  const fakeIdb = {
+    keys: async () => [...idbMap.keys()],
+    get: async (k) => idbMap.get(k),
+    del: async (k) => { idbMap.delete(k); },
+  };
+
+  try {
+    resetNoteStoreForTest();
+    const SITE = 'https://covey.test';
+    const WHO = 'owner-u1';
+    const curTag = hash(`${SITE}\u0000${WHO}`);
+    const otherTag = hash(`${SITE}\u0000other-u2`);
+
+    const K_DIRTY_MIGRATE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const K_DIRTY_DISCARD = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const K_DIRTY_SAME_AS_SERVER = 'cccccccccccccccccccccccccccccccc';
+    const K_CLEAN = 'dddddddddddddddddddddddddddddddd';
+
+    // 1. 预置 localStorage 与 IndexedDB 遗留旧草稿：IDB 较新胜出；dirty=false 与异身份键应立即清理
+    lsMap.set(`covey.note.v2:${curTag}:topic:${K_DIRTY_MIGRATE}`, JSON.stringify({ markdown: '旧 LS 副本', dirty: true, updatedAt: 10 }));
+    idbMap.set(`covey.note.v2:${curTag}:topic:${K_DIRTY_MIGRATE}`, { markdown: '较新的 IDB 未同步草稿', dirty: true, updatedAt: 20 });
+    lsMap.set(`covey.note.v2:${curTag}:topic:${K_DIRTY_DISCARD}`, JSON.stringify({ markdown: '打算丢弃的草稿', dirty: true, updatedAt: 15 }));
+    lsMap.set(`covey.note.v2:${curTag}:topic:${K_DIRTY_SAME_AS_SERVER}`, JSON.stringify({ markdown: '# 与服务端一致', dirty: true, updatedAt: 15 }));
+    lsMap.set(`covey.note.v2:${curTag}:topic:${K_CLEAN}`, JSON.stringify({ markdown: '已同步明文', dirty: false, updatedAt: 15 }));
+    idbMap.set(`covey.note.v2:${curTag}:topic:${K_CLEAN}`, { markdown: '已同步明文', dirty: false, updatedAt: 15 });
+    lsMap.set(`covey.note.v2:${otherTag}:topic:${K_CLEAN}`, JSON.stringify({ markdown: '其他账号草稿', dirty: true, updatedAt: 99 }));
+    idbMap.set(`covey.note.v2:${otherTag}:topic:${K_CLEAN}`, { markdown: '其他账号草稿', dirty: true, updatedAt: 99 });
+
+    const ops = [];
+    let boundDoc = null;
+    configureNoteRuntimeForTest({
+      site: SITE,
+      who: WHO,
+      legacyIdb: fakeIdb,
+      runner: async (req) => {
+        const p = req.payload;
+        ops.push(p);
+        if (p.action === 'fetch') {
+          const md = req.topic_key === K_DIRTY_SAME_AS_SERVER ? '# 与服务端一致' : '';
+          return {
+            phase: 'done',
+            message: 'ok',
+            data: {
+              action: 'fetch',
+              scope: p.scope,
+              markdown: md,
+              feishu_ready: true,
+              ...(boundDoc ? { meta: { rev: 'r1', updated_at: 1, item_count: 1, unsent_count: 0, feishu: boundDoc } } : {}),
+            },
+          };
+        }
+        if (p.action === 'doc_create') {
+          boundDoc = { doc_token: 'MigTok001', doc_url: 'https://docs.corp-tenant.internal/docx/MigTok001', doc_type: 'docx', doc_title: '迁入笔记' };
+          return {
+            phase: 'done',
+            message: '已创建文档',
+            data: {
+              action: 'doc_create',
+              scope: p.scope,
+              feishu_ready: true,
+              doc: { url: boundDoc.doc_url, token: boundDoc.doc_token, title: boundDoc.doc_title },
+              meta: { rev: 'r1', updated_at: 2, item_count: 1, unsent_count: 0, feishu: boundDoc },
+            },
+          };
+        }
+        if (p.action === 'doc_append_excerpt') {
+          if (String(p.excerpt).includes('会失败')) return { phase: 'failed', message: '飞书限流' };
+          if (String(p.excerpt).includes('会超时')) return { phase: 'timeout', message: '' };
+          return { phase: 'done', message: 'ok', data: { action: 'doc_append_excerpt', scope: p.scope } };
+        }
+        return { phase: 'done', message: 'ok', data: { action: p.action, scope: p.scope } };
+      },
+    });
+
+    const scan = await scanAndCleanLegacyNoteDrafts(SITE, WHO);
+    assert.equal(scan.found, 3, '只保留本身份下 3 条 dirty 草稿');
+    assert.equal(scan.cleaned, 2, '已同步键与异身份键应立刻清理');
+    assert.equal(useNoteStore.getState().legacyDraftById[`topic:${K_DIRTY_MIGRATE}`]?.markdown, '较新的 IDB 未同步草稿');
+    assert.equal(lsMap.has(`covey.note.v2:${curTag}:topic:${K_CLEAN}`), false);
+    assert.equal(idbMap.has(`covey.note.v2:${curTag}:topic:${K_CLEAN}`), false);
+    assert.equal(lsMap.has(`covey.note.v2:${otherTag}:topic:${K_CLEAN}`), false);
+    assert.equal(idbMap.has(`covey.note.v2:${otherTag}:topic:${K_CLEAN}`), false);
+
+    // fetchNote 发现服务端 note.md 已与草稿一致 -> 自动清理，不反复打扰用户
+    await fetchNote('topic', K_DIRTY_SAME_AS_SERVER, null);
+    assert.equal(useNoteStore.getState().legacyDraftById[`topic:${K_DIRTY_SAME_AS_SERVER}`], undefined);
+    assert.equal(lsMap.has(`covey.note.v2:${curTag}:topic:${K_DIRTY_SAME_AS_SERVER}`), false);
+
+    // 丢弃一条草稿 -> 同步清理内存与本地存储
+    await discardLegacyNoteDraft('topic', K_DIRTY_DISCARD);
+    assert.equal(useNoteStore.getState().legacyDraftById[`topic:${K_DIRTY_DISCARD}`], undefined);
+    assert.equal(lsMap.has(`covey.note.v2:${curTag}:topic:${K_DIRTY_DISCARD}`), false);
+
+    // 一键迁入：doc_create（并观测到私有租户域）+ doc_append_excerpt + 清理 LS 与 IDB
+    const mig = await migrateLegacyNoteDraft('topic', K_DIRTY_MIGRATE, null, { title: '迁入笔记' });
+    assert.equal(mig.ok, true);
+    assert.equal(useNoteStore.getState().tenantHost, 'docs.corp-tenant.internal', 'doc_create 返回链接应自动记录当前租户域');
+    // 模拟刷新页面后按站点+身份恢复持久化的当前租户域
+    resetNoteStoreForTest();
+    setNoteDraftScope(SITE, WHO);
+    assert.equal(useNoteStore.getState().tenantHost, 'docs.corp-tenant.internal', '刷新恢复站点身份后仍保留当前租户域');
+    assert.equal(useNoteStore.getState().legacyDraftById[`topic:${K_DIRTY_MIGRATE}`], undefined);
+    assert.equal(lsMap.has(`covey.note.v2:${curTag}:topic:${K_DIRTY_MIGRATE}`), false);
+    assert.equal(idbMap.has(`covey.note.v2:${curTag}:topic:${K_DIRTY_MIGRATE}`), false);
+    assert.ok(ops.some((p) => p.action === 'doc_append_excerpt' && p.excerpt === '较新的 IDB 未同步草稿'));
+
+    // 2. 暂存摘录三态（成功 / 失败 / 待确认）+ 跨标签合并 + 不自动重发待确认项
+    boundDoc = null;
+    const K_STASH = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+    let injectedTabB = false;
+    let failCount = 0;
+    const appendedExcerpts = [];
+    configureNoteRuntimeForTest({
+      site: SITE,
+      who: WHO,
+      legacyIdb: fakeIdb,
+      runner: async (req) => {
+        const p = req.payload;
+        if (p.action === 'fetch') {
+          return { phase: 'done', message: 'ok', data: { action: 'fetch', scope: 'topic', markdown: '', feishu_ready: true } };
+        }
+        if (p.action === 'doc_create') {
+          boundDoc = { doc_token: 'StTok123', doc_url: 'https://example.feishu.cn/docx/StTok123', doc_type: 'docx', doc_title: '测试' };
+          return {
+            phase: 'done',
+            message: '已创建文档',
+            data: { action: 'doc_create', scope: 'topic', feishu_ready: true, meta: { rev: 'r2', updated_at: 3, item_count: 0, unsent_count: 0, feishu: boundDoc } },
+          };
+        }
+        if (p.action === 'doc_append_excerpt') {
+          appendedExcerpts.push(p.excerpt);
+          const sk = [...lsMap.keys()].find((k) => k.startsWith('covey.note.stash.v2:') && k.endsWith(`:topic:${K_STASH}`));
+          if (!injectedTabB && sk) {
+            injectedTabB = true;
+            const cur = JSON.parse(lsMap.get(sk) || '[]');
+            cur.push({ id: 'from-tab-b', excerpt: '> 另一标签页并发新增的摘录', createdAt: Date.now() });
+            lsMap.set(sk, JSON.stringify(cur));
+          }
+          if (p.excerpt.includes('会失败') && failCount === 0) {
+            failCount += 1;
+            return { phase: 'failed', message: '服务暂不可用' };
+          }
+          if (p.excerpt.includes('会超时')) return { phase: 'timeout', message: '' };
+          return { phase: 'done', message: 'ok', data: { action: 'doc_append_excerpt', scope: 'topic' } };
+        }
+        return { phase: 'failed', message: 'unexpected' };
+      },
+    });
+
+    await appendExcerptToNote('topic', K_STASH, { excerpt: '> 第一条成功' }, null);
+    await appendExcerptToNote('topic', K_STASH, { excerpt: '> 第二条会失败' }, null);
+    await appendExcerptToNote('topic', K_STASH, { excerpt: '> 第三条会超时' }, null);
+
+    const created = await createFeishuNoteDoc('topic', K_STASH, null, { title: '测试' });
+    assert.equal(created.ok, true);
+    assert.equal(created.stashedSent, 1);
+    assert.equal(created.stashedFailed, 1);
+    assert.equal(created.stashedUncertain, 1);
+    assert.match(created.message, /已带入 1 条/u);
+    assert.match(created.message, /1 条带入失败/u);
+    assert.match(created.message, /1 条等待超时待确认/u);
+
+    const afterCreate = useNoteStore.getState().stashedById[`topic:${K_STASH}`] ?? [];
+    assert.equal(afterCreate.length, 3, '保留失败项、待确认项以及另一标签页并发新增项');
+    assert.equal(afterCreate.find((x) => x.excerpt.includes('会失败'))?.status, 'failed');
+    assert.equal(afterCreate.find((x) => x.excerpt.includes('会超时'))?.status, 'uncertain');
+    assert.ok(afterCreate.some((x) => x.id === 'from-tab-b'), '多标签并发写入的暂存条目不得被覆盖丢失');
+
+    // 批量重试：只重发失败项与新待带入项，绝不自动重发待确认（uncertain）项
+    appendedExcerpts.length = 0;
+    const retried = await retryStashedExcerpts('topic', K_STASH, null);
+    assert.equal(retried.sent, 2, '重试成功带入失败项与 tab B 新增项');
+    assert.equal(retried.failed, 0);
+    assert.equal(retried.uncertain, 0);
+    assert.equal(appendedExcerpts.some((t) => t.includes('会超时')), false, '超时待确认项绝不自动重发');
+    const afterRetry = useNoteStore.getState().stashedById[`topic:${K_STASH}`] ?? [];
+    assert.equal(afterRetry.length, 1);
+    assert.equal(afterRetry[0].status, 'uncertain');
+
+    // 3. 退出登录 / 401 / 403 调用 clearNoteDraftScope：清空所有旧草稿与暂存摘录（LS + IDB）
+    lsMap.set(`covey.note.v2:${curTag}:topic:residue1`, JSON.stringify({ markdown: '残留', dirty: true, updatedAt: 1 }));
+    idbMap.set(`covey.note.v2:${curTag}:topic:residue2`, { markdown: 'IDB残留', dirty: true, updatedAt: 1 });
+    await clearNoteDraftScope();
+    assert.equal(useNoteStore.getState().tenantHost, null);
+    assert.equal(
+      [...lsMap.keys()].some((k) => k.startsWith('covey.note.v2:') || k.startsWith('covey.note.stash.v2:') || k.startsWith('covey.note.tenantHost.v2:')),
+      false,
+    );
+    assert.equal([...idbMap.keys()].some((k) => k.startsWith('covey.note.v2:')), false);
+  } finally {
+    resetNoteStoreForTest();
+    globalThis.window = prevWin;
+  }
+});
+
 test('架构与边界源码守卫：四处 else 补齐、TipTap 彻底退役、ProjectPage 拉齐与 CSS 规约', () => {
   const appSrc = fs.readFileSync(path.join(WEB, 'client', 'src', 'app.tsx'), 'utf8');
   assert.match(appSrc, /docs\/note\/:scope\/:targetKey/u, 'app.tsx 须注册 /docs/note/:scope/:targetKey');
@@ -624,10 +880,19 @@ test('架构与边界源码守卫：四处 else 补齐、TipTap 彻底退役、P
   assert.match(readCv('chatTurn.tsx'), /data-orig-seq=/u, 'chatTurn 须输出 data-orig-seq');
   assert.match(readCv('ActRow.tsx'), /data-orig-seq=/u, 'ActRow 须输出 data-orig-seq');
 
-  // 6. Conversation / NoteSheet / CSS 守卫
+  // 6. Conversation / NoteSheet / 登出与 401 清理 / CSS 守卫
   const convSrc = readCv('Conversation.tsx');
   assert.match(convSrc, /o\.kind !== 'note_op'/u, 'Conversation recentOps 必须排除 note_op');
   assert.match(convSrc, /<SelectionToolbar/u, 'Conversation 必须挂载通用 SelectionToolbar');
+  assert.match(convSrc, /isRecallDomBlocked\(/u, 'Conversation 必须通过 isRecallDomBlocked 拦截双击 Esc');
+  assert.doesNotMatch(convSrc, /data-testid="note-rail"/u, 'Conversation 不得再引用已删除的旧 note-rail 选择器');
+  const snapHookSrc = fs.readFileSync(path.join(WEB, 'client', 'src', 'hooks', 'use-snapshot-cache.ts'), 'utf8');
+  assert.match(snapHookSrc, /scanAndCleanLegacyNoteDrafts\(/u, '拿到站点和身份后须在空闲时扫描旧草稿');
+  assert.match(snapHookSrc, /clearNoteDraftScope\(/u, '401/403 与换身份须清理旧草稿与暂存');
+  const sessionsSrc = fs.readFileSync(path.join(WEB, 'client', 'src', 'selfhost', 'SessionsPanel.tsx'), 'utf8');
+  assert.match(sessionsSrc, /clearNoteDraftScope\(/u, '自托管登出须一并清理旧草稿与暂存');
+  const appContSrc = fs.readFileSync(path.join(WEB, 'client', 'src', 'selfhost', 'AppContainer.tsx'), 'utf8');
+  assert.match(appContSrc, /clearNoteDraftScope\(/u, '自托管 401 门禁须一并清理旧草稿与暂存');
   const sheetSrc = readCv('NoteSheet.tsx');
   assert.match(sheetSrc, /import \{ Sheet \} from '\.\/m\/Sheet'/u, 'NoteSheet 必须复用 m/Sheet.tsx');
   const cssSrc = readCv('notes.css');

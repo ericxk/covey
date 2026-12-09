@@ -107,7 +107,7 @@ const DocTabPage: React.FC = () => {
           topicTitle={topic?.title || ''}
           project={project}
           projectKey={projectKey}
-          fixedScope={route.scope === 'project' ? 'project' : undefined}
+          fixedScope={route.scope}
           topicReadOnly={topicReadOnly}
           noteReadOnly={noteReadOnly}
           mobile={!desktop}

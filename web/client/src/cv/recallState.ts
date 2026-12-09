@@ -129,6 +129,26 @@ export function advanceDoubleEsc(
   return { action: 'arm', nextLastAt: nowMs };
 }
 
+/** 对话区双击 Esc 停止与空框 ↑ 回拉的全局浮层拦截选择器（含工作区浮层态的全局宽笔记栏） */
+export const RECALL_BLOCKING_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper], [data-testid="mention-list"], [data-testid="global-note-rail"][data-note-mode="overlay"], .lb, .composer.big';
+
+/** 焦点或按键目标位于笔记栏与笔记内容体内时拦截对话区双击 Esc 停止 */
+export const RECALL_BLOCKING_TARGET_SELECTOR = '[data-testid="note-body"], [data-testid="global-note-rail"]';
+
+export function isRecallDomBlocked(rootEl: ParentNode | null, eventTarget?: EventTarget | null): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.querySelector(RECALL_BLOCKING_OVERLAY_SELECTOR)) {
+    return true;
+  }
+  if (rootEl?.querySelector('[aria-expanded="true"][aria-haspopup="menu"]')) return true;
+  if (typeof Element !== 'undefined' && eventTarget instanceof Element) {
+    if (eventTarget.closest(RECALL_BLOCKING_TARGET_SELECTOR)) return true;
+    const editable = eventTarget.closest('input, textarea, [contenteditable="true"]');
+    if (editable && (!rootEl || !rootEl.contains(editable))) return true;
+  }
+  return false;
+}
+
 export interface OwnerTurnImageMap {
   turnKey: string;
   sentImages: { id: string; gone?: boolean }[];

@@ -12,6 +12,7 @@ import { ArrowLeftRight, Columns2, Pin, PinOff } from 'lucide-react';
 import type { NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { isLeftGroup, topicAllows } from './groups';
+import { watchEscapeDismiss } from './popDismiss';
 import { useCollapsed } from './store';
 import { noteDocKey, parseDocKey } from './docRoute';
 import { openWorkTabPermanent } from './workTabs';
@@ -48,7 +49,7 @@ import './notes.css';
 function resolveFocusedTargetFromPane(
   target: PaneTarget | null,
   snap: SnapshotResponse | undefined,
-): { scope: NoteScope; key: string; topicKey?: string; projectKey?: string } | null {
+): NoteTargetRef | null {
   if (!target) return null;
   if (target.kind === 'topic') {
     const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === target.key);
@@ -70,7 +71,7 @@ function resolveFocusedTargetFromPane(
     const parsed = parseDocKey(target.key);
     if (parsed?.docKind === 'note') {
       if (parsed.scope === 'project') {
-        return { scope: 'project', key: parsed.targetKey, projectKey: parsed.targetKey };
+        return { scope: 'project', key: parsed.targetKey, projectKey: parsed.targetKey, fixedScope: 'project' };
       }
       const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.targetKey);
       return {
@@ -78,6 +79,7 @@ function resolveFocusedTargetFromPane(
         key: parsed.targetKey,
         topicKey: parsed.targetKey,
         projectKey: t?.project_key,
+        fixedScope: 'topic',
       };
     }
   }
@@ -133,36 +135,30 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     [viewportWidth, visiblePanes.length, split.split2Dir, widthPreset, userSideCollapsed],
   );
 
-  // 停靠态按 Esc 不关；仅工作区浮层降级态（<1308px 或三四分屏）按 Esc 逐层关闭
+  // 停靠态按 Esc 不关；仅工作区浮层降级态（<1308px 或三四分屏）经 popDismiss 共享栈逐层关闭并阻断冒泡到 window
   useEffect(() => {
     if (!open || hidden || !layout.closeOnEscape) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setGlobalNoteRailOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return watchEscapeDismiss({
+      onClose: () => setGlobalNoteRailOpen(false),
+      stopPropagation: true,
+    });
   }, [open, hidden, layout.closeOnEscape]);
 
   const topicKeyForScope: string = effectiveTarget?.topicKey ?? (effectiveTarget?.scope === 'topic' ? effectiveTarget.key : '');
   const topicObj: SnapshotTopic | undefined = topicKeyForScope
     ? snap?.topics.find((t: SnapshotTopic) => t.key === topicKeyForScope)
     : undefined;
-  const projectKey: string = effectiveTarget?.projectKey
-    ?? (effectiveTarget?.scope === 'project' ? effectiveTarget.key : '')
-    ?? topicObj?.project_key
-    ?? '';
+  const projectKey: string = effectiveTarget?.scope === 'project'
+    ? effectiveTarget.key
+    : (topicObj?.project_key ?? effectiveTarget?.projectKey ?? '');
   const projectObj: SnapshotProject | undefined = projectKey
     ? snap?.projects.find((p: SnapshotProject) => p.key === projectKey)
     : undefined;
 
-  const isFixedProject: boolean = effectiveTarget?.scope === 'project' && !effectiveTarget.topicKey;
-  const topicNoteScope: NoteScope = useNoteScopeForTopic(topicKeyForScope, Boolean(projectKey) && !isFixedProject);
-  const actualScope: NoteScope = isFixedProject ? 'project' : topicNoteScope;
+  const fixedTargetScope: NoteScope | undefined = effectiveTarget?.fixedScope
+    ?? (effectiveTarget?.scope === 'project' && !effectiveTarget.topicKey ? 'project' : undefined);
+  const topicNoteScope: NoteScope = useNoteScopeForTopic(topicKeyForScope, Boolean(projectKey) && !fixedTargetScope);
+  const actualScope: NoteScope = fixedTargetScope ?? topicNoteScope;
   const actualKey: string = actualScope === 'project' ? projectKey : topicKeyForScope;
 
   if (hidden || !open || !noteSupported || !effectiveTarget || !actualKey) return null;
@@ -207,7 +203,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
         topicTitle={topicObj?.title || ''}
         project={projectObj}
         projectKey={projectKey}
-        fixedScope={isFixedProject ? 'project' : undefined}
+        fixedScope={fixedTargetScope}
         topicReadOnly={topicReadOnly}
         noteReadOnly={noteReadOnly}
         containerWidth={widthPx}

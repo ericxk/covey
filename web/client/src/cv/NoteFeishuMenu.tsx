@@ -23,6 +23,8 @@ import { toast } from 'sonner';
 import type { NoteScope } from '@shared/api.interface';
 import { copyText } from '@client/src/lib/clipboard';
 import { shortTime } from './format';
+import { usePaneFocused } from './PaneContext';
+import { watchPopDismiss } from './popDismiss';
 import { portalRoot } from './useFloatingPop';
 import { validateFeishuDocUrl } from './noteModel';
 import {
@@ -32,6 +34,7 @@ import {
   fetchFeishuDocView,
   fetchNote,
   unbindFeishuNoteDoc,
+  useNoteTenantHost,
   type NoteEntryState,
 } from './noteStore';
 
@@ -75,6 +78,13 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   const [refreshing, setRefreshing] = useState<boolean>(false);
 
   const feishu = entry.meta?.feishu ?? null;
+  const tenantHost: string | null = useNoteTenantHost();
+  const safeFeishuUrl: string | undefined = feishu?.doc_url
+    ? (() => {
+        const res = validateFeishuDocUrl(feishu.doc_url, { tenantHost });
+        return res.ok ? res.url : undefined;
+      })()
+    : undefined;
   const actionsLocked: boolean = entry.feishuBusy || readOnly || !entry.loaded;
 
   useEffect(() => {
@@ -104,30 +114,27 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     setOpen(true);
   };
 
+  const paneFocused: boolean = usePaneFocused();
+  const paneFocusedRef = useRef<boolean>(paneFocused);
+  paneFocusedRef.current = paneFocused;
+
   useEffect(() => {
     if (!open) return undefined;
-    const onOutside = (e: PointerEvent): void => {
-      const t = e.target as Element | null;
-      if (!t) return;
-      if (panelRef.current?.contains(t) || triggerRef.current?.contains(t)) return;
-      setOpen(false);
-      setConfirmUnbind(false);
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.stopPropagation();
+    const offDismiss = watchPopDismiss({
+      triggerRef,
+      popRef: panelRef,
+      paneFocused: true,
+      isActive: () => paneFocusedRef.current,
+      onClose: () => {
         setOpen(false);
         setConfirmUnbind(false);
-      }
-    };
+      },
+      stopPropagation: true,
+    });
     const onResize = (): void => setPos(computePos());
-    document.addEventListener('pointerdown', onOutside, true);
-    window.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onResize);
     return () => {
-      document.removeEventListener('pointerdown', onOutside, true);
-      window.removeEventListener('keydown', onKey, true);
+      offDismiss();
       window.removeEventListener('resize', onResize);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -176,7 +183,11 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
       parentToken: parentToken.trim() || undefined,
     });
     if (res.ok) {
-      toast.success(res.message);
+      if ((res.stashedFailed ?? 0) > 0 || (res.stashedUncertain ?? 0) > 0) {
+        toast.message(res.message);
+      } else {
+        toast.success(res.message);
+      }
       setRebindMode(false);
       setOpen(false);
     } else if (res.timeout) {
@@ -187,7 +198,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   };
 
   const handleBind = async (): Promise<void> => {
-    const check = validateFeishuDocUrl(docUrlInput);
+    const check = validateFeishuDocUrl(docUrlInput, { tenantHost });
     if (check.ok === false) {
       setUrlError(check.error);
       return;
@@ -195,7 +206,11 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     setUrlError('');
     const res = await bindFeishuNoteDoc(scope, targetKey, check.url, qc);
     if (res.ok) {
-      toast.success(res.message);
+      if ((res.stashedFailed ?? 0) > 0 || (res.stashedUncertain ?? 0) > 0) {
+        toast.message(res.message);
+      } else {
+        toast.success(res.message);
+      }
       setDocUrlInput('');
       setRebindMode(false);
       setOpen(false);
@@ -355,17 +370,19 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                         {feishu.last_revision_id !== undefined ? <span>v{feishu.last_revision_id}</span> : null}
                       </div>
                     </div>
-                    <a
-                      className="nf-open-link"
-                      href={feishu.doc_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label="在飞书打开文档"
-                      title="在飞书打开文档"
-                      data-testid="note-feishu-open-external"
-                    >
-                      <ExternalLink strokeWidth={1.6} aria-hidden="true" />
-                    </a>
+                    {safeFeishuUrl ? (
+                      <a
+                        className="nf-open-link"
+                        href={safeFeishuUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label="在飞书打开文档"
+                        title="在飞书打开文档"
+                        data-testid="note-feishu-open-external"
+                      >
+                        <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                      </a>
+                    ) : null}
                   </div>
 
                   {entry.feishuError ? (
@@ -478,7 +495,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       role="tab"
                       aria-selected={tab === 'create'}
-                      className={`nf-tab${tab === 'create' ? ' is-on' : ''}`}
+                      className={`nf-tab short${tab === 'create' ? ' is-on' : ''}`}
                       data-testid="note-feishu-tab-create"
                       onClick={() => setTab('create')}
                     >
@@ -488,7 +505,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       role="tab"
                       aria-selected={tab === 'bind'}
-                      className={`nf-tab${tab === 'bind' ? ' is-on' : ''}`}
+                      className={`nf-tab short${tab === 'bind' ? ' is-on' : ''}`}
                       data-testid="note-feishu-tab-bind"
                       onClick={() => setTab('bind')}
                     >

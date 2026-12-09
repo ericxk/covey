@@ -6,6 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { axiosForBackend, UNAUTHORIZED_EVENT } from './getAxiosForBackend';
 import { clearImChatCache } from '@client/src/cv/imChat';
+import { clearNoteDraftScope } from '@client/src/cv/noteStore';
 import { clearStored, dropBoot, hasBoot } from '@client/src/data/snapCache';
 import LoginPage from './LoginPage';
 import './selfhost.css';
@@ -42,6 +43,7 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const out = (): void => {
       dropBoot();
       clearStored();
+      void clearNoteDraftScope();
       void clearImChatCache({ all: true });
     };
     axiosForBackend

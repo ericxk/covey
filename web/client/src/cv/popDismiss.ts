@@ -1,20 +1,75 @@
 /**
- * 浮层开着时的收起和焦点（useFloatingPop 和用它的菜单共用）：点外面、按 Esc 收起，浮层里按 Tab 不出去。
- * 只碰 document 和传进来的元素，不依赖 React，单测用假 document 跑（scripts/desktop-v3.test.mjs）。
+ * 浮层开着时的收起和焦点（useFloatingPop、笔记栏浮层与内部弹层共用）：点外面、按 Esc 逐层收起，浮层里按 Tab 不出去。
+ * 只碰 document 和传进来的元素，不依赖 React，单测用假 document 跑（scripts/desktop-v3.test.mjs、scripts/note-esc.test.mjs）。
  */
 import type { RefObject } from 'react';
 
+interface EscapeLayer {
+  doc: Document;
+  isActive: () => boolean;
+}
+
+const escStack: EscapeLayer[] = [];
+
+function isTopActiveLayer(target: EscapeLayer): boolean {
+  for (let i = escStack.length - 1; i >= 0; i -= 1) {
+    const layer = escStack[i];
+    if (layer.doc !== target.doc || !layer.isActive()) continue;
+    return layer === target;
+  }
+  return false;
+}
+
 /**
- * 浮层开着时挂在 document 上的两条，返回摘掉它们的函数：点浮层和触发钮以外的地方收起；按 Esc 收起。
- * Esc 收起时标记已处理（preventDefault）：焦点不在浮层里（点了浮层里不能聚焦的字、Tab 出去了）时 Esc 只走到这里，
- * 不标记的话，后面只看 defaultPrevented 的 Esc 监听（比如对话区挂在 window 上的双击 Esc 停止）会把同一下再算一次。组字时的 Esc 是取消候选词，不收；
+ * 在 document 冒泡阶段登记一层 Esc 收起回调（按打开先后 LIFO 栈处理，每次 Esc 只收最上层活跃弹层）：
+ * - 先检查 defaultPrevented、输入法组字（isComposing / keyCode === 229），不抢输入框内候选词与 React 内层 onKeyDown；
+ * - 命中后标记 preventDefault 并阻断继续冒泡到 window（防止外泄触发对话区双击 Esc 停止任务）。
+ */
+export function watchEscapeDismiss({
+  onClose,
+  paneFocused = true,
+  isActive,
+  stopPropagation = true,
+}: {
+  onClose: () => void;
+  paneFocused?: boolean;
+  isActive?: () => boolean;
+  stopPropagation?: boolean;
+}): () => void {
+  if (typeof document === 'undefined') return () => undefined;
+  const layer: EscapeLayer = {
+    doc: document,
+    isActive: isActive ?? (() => paneFocused),
+  };
+  escStack.push(layer);
+  const esc = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && isTopActiveLayer(layer)) {
+      e.preventDefault();
+      if (stopPropagation) e.stopPropagation();
+      onClose();
+    }
+  };
+  document.addEventListener('keydown', esc);
+  return () => {
+    const idx: number = escStack.indexOf(layer);
+    if (idx >= 0) escStack.splice(idx, 1);
+    document.removeEventListener('keydown', esc);
+  };
+}
+
+/**
+ * 浮层开着时挂在 document 上的两条，返回摘掉它们的函数：点浮层和触发钮以外的地方收起；按 Esc 经共享 LIFO 栈逐层收起。
+ * Esc 收起时标记已处理（preventDefault）并阻断冒泡到 window：焦点不在浮层里（点了浮层里不能聚焦的字、Tab 出去了）时 Esc 只走到这里，
+ * 后面只看 defaultPrevented 或挂在 window 上的 Esc 监听（比如对话区双击 Esc 停止）不会把同一下再算一次。组字时的 Esc 是取消候选词，不收；
  * 分屏时只有聚焦的窗格收。
  */
-export function watchPopDismiss({ triggerRef, popRef, onClose, paneFocused }: {
+export function watchPopDismiss({ triggerRef, popRef, onClose, paneFocused, isActive, stopPropagation = true }: {
   triggerRef: RefObject<HTMLElement | null>;
   popRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   paneFocused: boolean;
+  isActive?: () => boolean;
+  stopPropagation?: boolean;
 }): () => void {
   const away = (e: PointerEvent): void => {
     const target = e.target as Node | null;
@@ -22,17 +77,11 @@ export function watchPopDismiss({ triggerRef, popRef, onClose, paneFocused }: {
     if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return;
     onClose();
   };
-  const esc = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && !e.isComposing && paneFocused) {
-      e.preventDefault();
-      onClose();
-    }
-  };
   document.addEventListener('pointerdown', away, true);
-  document.addEventListener('keydown', esc);
+  const offEsc = watchEscapeDismiss({ onClose, paneFocused, isActive, stopPropagation });
   return () => {
     document.removeEventListener('pointerdown', away, true);
-    document.removeEventListener('keydown', esc);
+    offEsc();
   };
 }
 
