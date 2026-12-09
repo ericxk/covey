@@ -2037,8 +2037,10 @@ class WorkbenchAppsChatTest(unittest.TestCase):
 
 
 class ShareDialogTest(unittest.TestCase):
-    """U56: 分享对话左选右看、手机回落选轮次页；分享成品只有提问是浅灰气泡、回答平铺带圆头像和短名；
-    飞书文档也走脱敏；share.css 自己写 @layer，不在旧样式表名单里。"""
+    """U56: 分享对话左选右看、手机回落选轮次页；分享成品对齐网页对话区样式统一：
+    只有提问是柔和淡蓝微尖角气泡（带细蓝边与蓝竖线引用）、回答平铺配暖石圆角 T 号横条、
+    普通话题保留彩色 T 号徽标、正文恢复加粗、斜体与浅底蓝字代码胶囊；飞书文档也走脱敏；
+    share.css 自己写 @layer，不在旧样式表名单里。"""
 
     WEB = REPO / "web"
     CV = WEB / "client" / "src" / "cv"
@@ -2061,7 +2063,7 @@ class ShareDialogTest(unittest.TestCase):
                 self.assertNotIn(old, modal)
         picker = self.read("SharePicker.tsx")
         for word in ("从这开始", "到这结束", "只看我问过的", "定位已选", "selectSpan(spanOrder, selected, anchorRef.current, key)",
-                     "groupByPart(shown)", "e.shiftKey"):
+                     "groupByPart(shown)", "e.shiftKey", "sameInPicker"):
             with self.subTest(word=word):
                 self.assertIn(word, picker)
 
@@ -2075,17 +2077,32 @@ class ShareDialogTest(unittest.TestCase):
 
     def test_only_the_question_is_a_bubble(self):
         html = (self.WEB / "shared" / "shareHtml.ts").read_text(encoding="utf-8")
-        self.assertIn(".sh-bubble{max-width:84%;background:var(--bubble);border-radius:16px;padding:13px 18px}", html)
+        self.assertIn("--bubble:#E4EEFB;--bubble-bd:rgba(31,84,199,.16)", html)
+        self.assertIn("--bubble:#1D2A40;--bubble-bd:rgba(104,162,255,.22)", html)
+        self.assertIn(".sh-bubble{max-width:84%;background:var(--bubble);border:1px solid var(--bubble-bd);border-radius:14px 14px 5px 14px;padding:13px 18px}", html)
+        self.assertIn("border-left:2.5px solid var(--quote-bar)", html)
+        self.assertIn("background:var(--who-bg);border:1px solid var(--who-bd)", html)
+        self.assertIn("border-radius:6px;background:var(--brand)", html)
+        self.assertIn("color:var(--icode-fg)", html)
         self.assertNotIn('class="sh-meta"', html)
         self.assertIn("ownerShareText(t.body)", html)
         self.assertIn(".sh-av{width:22px;height:22px;flex:none;border-radius:50%", html)
         image = self.read("longImage.ts")
+        self.assertIn("bubbleBg: '#E4EEFB'", image)
+        self.assertIn("bubbleBg: '#1D2A40'", image)
+        self.assertIn("inlineCodeText: '#1F54C7'", image)
+        self.assertIn("inlineCodeText: '#7AB0FF'", image)
+        self.assertIn("whoBarBg: '#F4F2ED'", image)
         owner = image.split("if (turn.role === 'owner') {", 1)[1].split("// 回答平铺", 1)[0]
         self.assertIn("ownerShareText(turn.body)", owner)
         self.assertIn("const bodyFont = `400 15px ${SANS}`;", owner)
-        self.assertNotIn("bubbleBd", owner)  # 气泡不描边
+        self.assertIn("pal.bubbleBd", owner)
+        self.assertIn("pal.bubbleQuoteBar", owner)
         self.assertNotIn("metaStr", owner)  # 不写“我 · 时间”
         self.assertIn("turnsDone: drawn.done", image)
+        conv = self.read("Conversation.tsx")
+        self.assertIn("topicFace.number", conv)
+        self.assertIn("sameInPicker: true", conv)
 
     def test_share_css_is_layered(self):
         legacy = (self.WEB / "scripts" / "wrap-legacy-layer.cjs").read_text(encoding="utf-8")

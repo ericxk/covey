@@ -458,11 +458,20 @@ export const Conversation: React.FC<{
 
   const lastAgentSeq: number | null = [...groups].reverse().find((g: Group) => g.agent && g.agent.role !== 'event')?.agent?.seq ?? null;
   const topicWho: string = harnessTitle(topic) || 'Covey';
-  const topicFace: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null } = topic?.kind === 'butler'
-    ? { kind: 'butler' }
-    : isLeadTopic(topic)
-      ? { kind: 'lead', avatar: snap?.projects.find((p: SnapshotProject) => p.key === topic?.project_key)?.avatar }
-      : { kind: 'topic', number: topic?.number ?? null };
+  const topicIsButler: boolean = topic?.kind === 'butler';
+  const topicIsLead: boolean = isLeadTopic(topic);
+  const topicNumber: number | null = topic?.number ?? null;
+  const topicLeadAvatar: string | undefined = topicIsLead
+    ? snap?.projects.find((p: SnapshotProject) => p.key === topic?.project_key)?.avatar
+    : undefined;
+  const topicFace = useMemo<{ kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }>(
+    () => (topicIsButler
+      ? { kind: 'butler' }
+      : topicIsLead
+        ? { kind: 'lead', avatar: topicLeadAvatar }
+        : { kind: 'topic', number: topicNumber }),
+    [topicIsButler, topicIsLead, topicLeadAvatar, topicNumber],
+  );
 
   // 有题在等时底部输入框就是回答
   const asking = question && isOpenQuestion(question) ? question : null;
@@ -686,14 +695,22 @@ export const Conversation: React.FC<{
       const roundWho: string = mode === 'topic' ? topicWho : sp ? sp.name : (who || 'Covey');
       const key: string = g.agent?.key ?? g.owner[0]?.key ?? '';
       const seq: number = g.agent?.seq ?? g.owner[0]?.seq ?? 0;
-      // 分享里回答头写短名：负责人、管家，话题写标题（T 号画在头像上），不再每轮重复整串专项名
-      const shareSpeaker: ShareSpeaker | undefined = !sp
-        ? undefined
-        : isOrdinaryTopic(sp)
-          ? { kind: 'topic', name: sp.title || sp.name, number: sp.number ?? null }
-          : isLeadTopic(sp)
-            ? { kind: 'lead', name: '负责人', ...(sp.avatar ? { avatar: sp.avatar } : {}) }
-            : { kind: 'butler', name: '管家', avatar: 'butler' };
+      // 分享里回答头写短名：负责人、管家，话题保留彩色 T 号徽标；单话题页复用 topicFace 但标记不在左栏选轮次列表重复显示
+      const shareSpeaker: ShareSpeaker | undefined = mode === 'topic'
+        ? topic?.kind === 'butler'
+          ? { kind: 'butler', name: '管家', avatar: 'butler', sameInPicker: true }
+          : isLeadTopic(topic)
+            ? { kind: 'lead', name: '负责人', ...(topicFace.avatar ? { avatar: topicFace.avatar } : {}), sameInPicker: true }
+            : topicFace.number
+              ? { kind: 'topic', name: topicWho, number: topicFace.number, sameInPicker: true }
+              : undefined
+        : !sp
+          ? undefined
+          : isOrdinaryTopic(sp)
+            ? { kind: 'topic', name: sp.title || sp.name, number: sp.number ?? null }
+            : isLeadTopic(sp)
+              ? { kind: 'lead', name: '负责人', ...(sp.avatar ? { avatar: sp.avatar } : {}) }
+              : { kind: 'butler', name: '管家', avatar: 'butler' };
       if (key) allRounds.push({ key, seq, who: roundWho, owner: g.owner, agent: g.agent, ...(shareSpeaker ? { speaker: shareSpeaker } : {}) });
     }
     const findRound = (k: string | null): ShareRound | null =>
@@ -720,7 +737,7 @@ export const Conversation: React.FC<{
       shareRound: findRound(shareKey),
       forwardRound: findRound(forwardKey),
     };
-  }, [shareKey, forwardKey, groups, mode, topicWho, room, snap, butlerKey, who, topic]);
+  }, [shareKey, forwardKey, groups, mode, topicWho, topicFace, room, snap, butlerKey, who, topic]);
 
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));

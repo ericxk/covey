@@ -2,7 +2,8 @@
 // - 左栏每轮一行的摘要不露 Markdown 记号、跳过“调度记录：”这类短标签，按日期加时段分组；点一下、Shift 连选、从这开始 / 到这结束；
 //   顶上的“第 105–114 轮 · 时间段 · 几轮 · 你问了几次 · 约多少字”和快捷范围；
 // - 长图画满时说清楚画到第几轮、哪几轮会被截掉（渲染器报画到了哪一条）；
-// - 长图和网页分享页只有提问是浅灰气泡：不写“我 · 时间”、不露 Markdown、引用缩成一行；回答头是圆头像（T 号胶囊）加短名；
+// - 长图和网页分享页对齐网页对话区样式统一：柔和淡蓝微尖角提问气泡（带细蓝边与蓝竖线引用，不写“我 · 时间”）、
+//   暖石圆角回答头横条与 6px 圆角彩色 T 号徽标、正文加粗/斜体与浅底蓝字行内代码胶囊、列表悬挂缩进与轻纸卡外底托；
 // - 飞书文档和长图、网页走同一套脱敏。
 // 跑：npm run test:share-pick
 import { test } from 'node:test';
@@ -176,25 +177,33 @@ test('提问气泡的字：不露 Markdown，引用缩成一行“负责人：�
   assert.doesNotMatch(masked.quote, /\[\[已脱[^\]]*…/u, '不把 [[已脱敏]] 截成半个');
 });
 
-test('网页分享页：提问只有一块浅灰气泡，不写“我 · 时间”、不描边；回答头圆头像和 T 号胶囊，时间淡一档', () => {
+test('网页分享页：柔和淡蓝微尖角气泡带细蓝边与引用竖线，暖石圆角回答头与 6px T 号徽标，行内代码浅底蓝字', () => {
   const html = renderShareDocument({
     title: '分享',
     subtitle: '12-08 19:09 → 20:23 · 第 105–114 轮',
     theme: 'light',
     turns: [
       { role: 'owner', who: '我', time: '12-08 19:06', body: '> 引用 负责人：\n> 上一条\n\n现在 **进度** 如何' },
-      { role: 'agent', who: '负责人', time: '12-08 19:09', body: '**整体推进顺利**' },
+      { role: 'agent', who: '负责人', time: '12-08 19:09', body: '**整体推进顺利**，检查 `web_ops.py` 即可' },
       { role: 'agent', who: '修插件热挂载', time: '12-08 19:22', body: '好了', badge: 'T1673', hue: '#C2410C' },
     ],
   });
   assert.doesNotMatch(html, /class="sh-meta"/u, '提问气泡不再有“我 · 时间”抬头');
   assert.match(html, /<div class="sh-quote">引用「负责人：上一条」<\/div>/u);
   assert.match(html, /<div class="sh-owner-body">现在 进度 如何<\/div>/u);
-  assert.match(html, /\.sh-bubble\{max-width:84%;background:var\(--bubble\);border-radius:16px;padding:13px 18px\}/u, '气泡不描边');
+  assert.match(html, /--bubble:#E4EEFB;--bubble-bd:rgba\(31,84,199,\.16\)/u, '浅色提问气泡对齐对话区柔和淡蓝');
+  assert.match(html, /--bubble:#1D2A40;--bubble-bd:rgba\(104,162,255,\.22\)/u, '深色提问气泡对齐对话区石板蓝');
+  assert.match(html, /\.sh-bubble\{max-width:84%;background:var\(--bubble\);border:1px solid var\(--bubble-bd\);border-radius:14px 14px 5px 14px;padding:13px 18px\}/u);
+  assert.match(html, /\.sh-quote\{[^}]*border-left:2\.5px solid var\(--quote-bar\)/u, '引用行左侧带细蓝竖线');
+  assert.match(html, /\.sh-who\{[^}]*background:var\(--who-bg\);border:1px solid var\(--who-bd\)/u, '回答头采用暖石圆角横条');
+  assert.match(html, /\.sh-tag\{[^}]*border-radius:6px/u, 'T 号徽标对齐 6px 圆角矩形');
+  assert.match(html, /\.sh-md code\{[^}]*color:var\(--icode-fg\)/u, '行内代码胶囊浅底蓝字');
+  assert.match(html, /\.sh-agent\+\.sh-owner\{margin-top:20px\}/u, '新提问前拉宽轮次间距');
   assert.match(html, /\.sh-owner-body\{font-size:15px;line-height:24px/u, '提问字号跟回答一样');
   assert.match(html, /<span class="sh-av">负<\/span><b>负责人<\/b>/u);
   assert.match(html, /<span class="sh-tag" style="background:#C2410C">T1673<\/span><b>修插件热挂载<\/b>/u);
   assert.match(html, /\.sh-time\{font-size:12px;color:var\(--t4\)/u);
+  assert.match(html, /<strong>整体推进顺利<\/strong>.*<code>web_ops\.py<\/code>/u);
   assert.match(html, /<script>/u, '在线分享页照旧带切换深浅色的小脚本');
   const pv = renderShareDocument({ title: '分享', turns: [{ role: 'agent', who: '负责人', body: '好' }] }, { noScript: true });
   assert.doesNotMatch(pv, /<script|sh-theme-btn/u, '弹窗里的沙箱预览不带脚本');
@@ -255,28 +264,41 @@ test('审查补的边界：只有图的记录不因图没拉到而消失、引�
   assert.deepEqual(selectSpan(['b', 'd', 'f'], ['a', 'b'], 'b', 'f').sort(), ['a', 'b', 'd', 'f']);
 });
 
-// ---- 长图在假画布上画：记下写了哪些字，数画到第几条 ----
+// ---- 长图在假画布上画：记下写了哪些字、坐标、字重、颜色和描边，数画到第几条 ----
 function fakeCanvas() {
   const texts = [];
-  const strokes = { count: 0 };
-  const ctx = {
-    fillStyle: '', strokeStyle: '', lineWidth: 0, font: '', textAlign: '', textBaseline: '', globalAlpha: 1,
-    scale() {}, save() {}, restore() {}, clip() {}, beginPath() {}, moveTo() {}, lineTo() {}, arcTo() {}, closePath() {},
-    fill() {}, fillRect() {}, drawImage() {},
-    stroke() { strokes.count += 1; },
-    fillText(s) { texts.push(String(s)); },
-    measureText: (s) => ({ width: [...String(s)].length * 15 }),
+  const calls = [];
+  const fills = [];
+  const strokes = [];
+  let ctxSeq = 0;
+  const makeCtx = (record) => {
+    const ctx = {
+      fillStyle: '', strokeStyle: '', lineWidth: 0, font: '', textAlign: '', textBaseline: '', globalAlpha: 1,
+      scale() {}, save() {}, restore() {}, clip() {}, beginPath() {}, moveTo() {}, lineTo() {}, arcTo() {}, closePath() {},
+      fill() { if (record) fills.push(String(ctx.fillStyle)); },
+      fillRect() {}, drawImage() {},
+      stroke() { if (record) strokes.push(String(ctx.strokeStyle)); },
+      fillText(s, x, y) {
+        if (!record) return;
+        const text = String(s);
+        texts.push(text);
+        calls.push({ text, x, y, font: ctx.font, fillStyle: ctx.fillStyle });
+      },
+      measureText: (s) => ({ width: [...String(s)].length * 12 }),
+    };
+    return ctx;
   };
   globalThis.document = {
     createElement: () => {
-      const c = { width: 0, height: 0, getContext: () => ctx, toBlob: (cb) => setTimeout(() => cb(new Blob(['png'])), 0) };
+      const idx = ctxSeq++;
+      const c = { width: 0, height: 0, getContext: () => makeCtx(idx > 0), toBlob: (cb) => setTimeout(() => cb(new Blob(['png'])), 0) };
       return c;
     },
   };
-  return { texts, strokes };
+  return { texts, calls, fills, strokes };
 }
 
-test('长图：提问气泡不写“我 · 时间”、不描边，Markdown 记号不进画布；回答头写短名和 T 号', async () => {
+test('长图：柔和淡蓝提问气泡带细蓝边与引用竖线、暖石 T 号横条、正文加粗与蓝字代码胶囊、列表悬挂缩进及防断词', async () => {
   const prev = globalThis.document;
   const seen = fakeCanvas();
   try {
@@ -286,17 +308,78 @@ test('长图：提问气泡不写“我 · 时间”、不描边，Markdown 记�
       theme: 'light',
       turns: [
         { role: 'owner', who: '我', time: '12-08 19:06', body: '> 引用 负责人：\n> 上一条\n\n现在 **进度** 如何' },
-        { role: 'agent', who: '修插件热挂载', time: '12-08 19:22', body: '好了', badge: 'T1673', hue: '#C2410C' },
+        {
+          role: 'agent',
+          who: 'Antigravity',
+          time: '21:38',
+          badge: 'T1121',
+          hue: '#C2410C',
+          body: [
+            '**结论**：改 `web_ops.py` 即可，*顺手*核对 `__init__.py`、_说明_、***重点***、算式 2*3*4=24，以及 **参数 `**kwargs` 透传**。',
+            '',
+            '- **悬挂缩进验证**：' + '这是一段足够长到一定会折成两行的无序列表说明正文用于校验第二行左对齐位置。',
+            '',
+            '```bash',
+            'python3 -B scripts/run_oracle.py --case case089_fc789e1eef42 --no-network',
+            '```',
+          ].join('\n'),
+        },
+        { role: 'owner', who: '我', time: '21:40', body: '收到' },
       ],
-    }, { width: 740 });
+    }, { width: 420, theme: 'light' });
     assert.equal(out.truncated, false);
-    assert.equal(out.turnsDone, 2);
+    assert.equal(out.turnsDone, 3);
     assert.ok(!seen.texts.some((t) => t.startsWith('我 ·') || t.includes('12-08 19:06')), '气泡里不画“我 · 时间”');
-    assert.ok(!seen.texts.some((t) => t.includes('**')), '不画 ** 记号');
+    assert.ok(!seen.texts.some((t) => t.includes('`')), 'Markdown 反引号不进画布');
+    const joined = seen.texts.join('');
+    assert.ok(joined.includes('2*3*4=24'), '算式里的乘号 2*3*4=24 必须原样保留');
+    assert.ok(joined.includes('顺手') && joined.includes('__init__.py') && joined.includes('说明') && joined.includes('重点'), '斜体/下划线/粗斜体内容完整保留');
+    assert.ok(!joined.includes('*顺手*') && !joined.includes('_说明_') && !joined.includes('***重点***'), '已配对的斜体/粗斜体定界符不裸露');
+    assert.ok(seen.calls.some((c) => c.text.includes('顺手') && c.font.startsWith('italic 400 15px')), '单星号斜体应按 italic 400 字型绘制');
+    assert.ok(seen.calls.some((c) => c.text.includes('说明') && c.font.startsWith('italic 400 15px')), '单下划线斜体应按 italic 400 字型绘制');
+    assert.ok(seen.calls.some((c) => c.text.includes('重点') && c.font.startsWith('italic 600 15px')), '三星号粗斜体应按 italic 600 字型绘制');
+    assert.ok(seen.calls.some((c) => c.text === '**kwargs' && c.fillStyle === '#1F54C7' && c.font.includes('monospace')), '加粗内套含 ** 的行内代码应完整画成代码胶囊而不提前截断外层加粗');
+    assert.ok(seen.calls.some((c) => c.text.includes('参数') && c.font.startsWith('600 15px')), '加粗内套行内代码前的文字应保持加粗');
+    assert.ok(seen.calls.some((c) => c.text.includes('透传') && c.font.startsWith('600 15px')), '加粗内套行内代码后的文字应保持加粗');
     assert.ok(seen.texts.includes('引用「负责人：上一条」'));
     assert.ok(seen.texts.includes('现在 进度 如何'));
-    assert.ok(seen.texts.includes('T1673') && seen.texts.includes('修插件热挂载'));
-    assert.match(seen.texts.join(''), /12-08 19:09 → 20:23 · 第 105–114 轮 · 共 2 条记录 · ?Covey 工作台/u, '副标题是时间段和第几轮');
+    assert.ok(seen.texts.includes('T1121') && seen.texts.includes('Antigravity'));
+    assert.ok(seen.fills.includes('#E4EEFB'), '浅色提问气泡应使用对话区柔和淡蓝');
+    assert.ok(seen.strokes.includes('rgba(31, 84, 199, 0.16)'), '浅色提问气泡应描细蓝边');
+    assert.ok(seen.fills.includes('#F4F2ED'), '回答头应画暖石圆角横条');
+    assert.ok(seen.fills.includes('#C2410C'), '普通话题回答头应画彩色 T 号徽标');
+    // 正文加粗与浅底蓝字行内代码胶囊
+    const boldHit = seen.calls.find((c) => c.text.includes('结论') && c.font.startsWith('600 15px'));
+    assert.ok(boldHit, '回答正文加粗段应按 600 字重绘制');
+    const codeHit = seen.calls.find((c) => c.text === 'web_ops.py' && c.fillStyle === '#1F54C7' && c.font.includes('monospace'));
+    assert.ok(codeHit, '行内代码胶囊应按浅底蓝字等宽绘制');
+    // 列表悬挂缩进：列表条目所有折行都从 padX + 16 开始（420 宽下 outerPad=10, padX=26, 正文起点=42）
+    const listWrapLines = seen.calls.filter((c) => c.text.includes('这是一段') || c.text.includes('校验第二行'));
+    assert.ok(listWrapLines.length >= 2, '长列表项应折成多行');
+    for (const l of listWrapLines) {
+      assert.ok(l.x >= 42, `列表折行须悬挂缩进对齐（期望 >= 42，实际 ${l.x}：${l.text}）`);
+    }
+    // 代码块按词元换行：完整参数名不被腰斩
+    assert.ok(seen.texts.some((t) => t.includes('case089_fc789e1eef42')), '代码块窄屏换行不应把完整参数从词中劈断');
+    // 页眉副标题与页脚外底托品牌收口（窄屏副标题允许折行，按整串比对）
+    assert.ok(seen.texts.join('').includes('12-08 19:09 → 20:23 · 第 105–114 轮'));
+    assert.ok(seen.texts.includes('Covey') && seen.texts.includes('共 3 条记录'));
+
+    // 深色主题同样对齐网页对话区色板（石板蓝气泡、淡蓝细边、深暖石回答头横条、亮蓝代码胶囊）
+    const darkSeen = fakeCanvas();
+    const darkOut = await renderLongImageWithLayout({
+      title: '深色验证',
+      theme: 'dark',
+      turns: [
+        { role: 'owner', who: '我', body: '确认深色气泡' },
+        { role: 'agent', who: 'Antigravity', body: '检查 `tokens.css` 生效。', badge: 'T1121', hue: '#C2410C' },
+      ],
+    }, { width: 740, theme: 'dark' });
+    assert.equal(darkOut.turnsDone, 2);
+    assert.ok(darkSeen.fills.includes('#1D2A40'), '深色提问气泡应为 #1D2A40');
+    assert.ok(darkSeen.strokes.includes('rgba(104, 162, 255, 0.22)'), '深色提问气泡应描淡蓝细边');
+    assert.ok(darkSeen.fills.includes('#25231F'), '深色回答头应为暖石横条 #25231F');
+    assert.ok(darkSeen.calls.some((c) => c.text === 'tokens.css' && c.fillStyle === '#7AB0FF'), '深色行内代码应为亮蓝 #7AB0FF');
   } finally {
     globalThis.document = prev;
   }
@@ -322,4 +405,97 @@ test('长图画满：渲染器报出整条画完和动了笔的记录数，和 c
   } finally {
     globalThis.document = prev;
   }
+});
+
+test('长图窄屏表格与有序列表：单列超长时不挤爆短列且列与列零重叠，9 到 10 有序列表左对齐一致', async () => {
+  const prev = globalThis.document;
+  const seen = fakeCanvas();
+  try {
+    const longCell = '这是一段超过一百三十字的超长表格说明文字用于验证手机竖图四列表格里前三列短内容不会被极度压扁也不会和相邻列发生字压字重叠问题，同时确认自动换行严格受当前列宽约束且各列视觉边界清清楚楚没有任何半字溢出到下一列区域内部去影响阅读体验。';
+    const olLines = Array.from({ length: 10 }, (_, idx) => `${idx + 1}. 第${idx + 1}条有序正文`);
+    const out = await renderLongImageWithLayout({
+      title: '窄表与有序列表回归',
+      theme: 'light',
+      turns: [
+        {
+          role: 'agent',
+          who: 'Antigravity',
+          time: '22:10',
+          badge: 'T1818',
+          hue: '#1F54C7',
+          body: [
+            '| 序号 | 阶段 | 状态 | 详细说明 |',
+            '| --- | --- | --- | --- |',
+            `| 01 | 初筛 | 通过 | ${longCell} |`,
+            `| 02 | 复审 | 待修 | 简短备注 |`,
+            '',
+            ...olLines,
+          ].join('\n'),
+        },
+      ],
+    }, { width: 420, theme: 'light' });
+    assert.equal(out.truncated, false);
+    const tableBlock = out.blocks.find((b) => b.kind === 'table');
+    assert.ok(tableBlock, '应记录表格区块');
+    // 表格内每一条横向水平线上，按 x 排序后相邻单元格文字绝不重叠，且不超出表格右边界
+    const tableCalls = seen.calls.filter(
+      (c) => c.y >= tableBlock.y && c.y <= tableBlock.y + tableBlock.h && c.font.includes('12px'),
+    );
+    assert.ok(tableCalls.length >= 10, '表格应绘制表头和各行单元格文字');
+    const byRowY = new Map();
+    for (const c of tableCalls) {
+      const key = Math.round(c.y);
+      const list = byRowY.get(key) ?? [];
+      list.push(c);
+      byRowY.set(key, list);
+    }
+    for (const [ry, rowCalls] of byRowY.entries()) {
+      rowCalls.sort((a, b) => a.x - b.x);
+      for (let i = 0; i < rowCalls.length; i += 1) {
+        const cur = rowCalls[i];
+        const curW = [...cur.text].length * 12;
+        assert.ok(
+          cur.x + curW <= tableBlock.x + tableBlock.w + 1,
+          `表格行 y=${ry} 文字「${cur.text}」超出右边界`,
+        );
+        if (i + 1 < rowCalls.length) {
+          const next = rowCalls[i + 1];
+          assert.ok(
+            cur.x + curW <= next.x + 1,
+            `表格行 y=${ry} 发生列重叠：「${cur.text}」右沿 ${cur.x + curW} > 「${next.text}」左沿 ${next.x}`,
+          );
+        }
+      }
+    }
+    // 有序列表第 1 条和第 10 条正文左边缘必须严格对齐
+    const firstItem = seen.calls.find((c) => c.text.includes('第1条有序正文'));
+    const tenthItem = seen.calls.find((c) => c.text.includes('第10条有序正文'));
+    assert.ok(firstItem && tenthItem, '有序列表第 1 条与第 10 条都应绘出');
+    assert.equal(firstItem.x, tenthItem.x, `有序列表 9→10 左边缘错位：第 1 条 x=${firstItem.x}，第 10 条 x=${tenthItem.x}`);
+  } finally {
+    globalThis.document = prev;
+  }
+});
+
+test('单话题搜索与网页超长标题保护：sameInPicker 发言人不污染搜索，shareHtml 回答头带截断样式', () => {
+  const sameTopicRound = round(1, {
+    ask: '改气泡配色',
+    answer: '已处理完成。',
+    speaker: { kind: 'topic', name: 'Antigravity', number: 1121, sameInPicker: true },
+  });
+  assert.equal(roundDigest(sameTopicRound).text.includes('antigravity'), false, '单话题隐藏发言人时搜索文本不应带入 Harness 名');
+  const multiRoomRound = round(2, {
+    ask: '看进度',
+    answer: '正常。',
+    speaker: { kind: 'topic', name: '专题排障', number: 1122 },
+  });
+  assert.equal(roundDigest(multiRoomRound).text.includes('专题排障'), true, '多发言人房间仍应支持按发言人名搜索');
+
+  const html = renderShareDocument({
+    title: '长标题测试',
+    theme: 'light',
+    turns: [{ role: 'agent', who: 'SuperLongTopicNameWithoutAnySpacesForMobileOverflowCheck', time: '22:15', badge: 'T1818', hue: '#1F54C7', body: '正文' }],
+  });
+  assert.ok(html.includes('.sh-who b{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'), '回答头标题须单行省略防撑破手机横条');
+  assert.ok(html.includes('.sh-time{font-size:12px;color:var(--t4);font-variant-numeric:tabular-nums;flex:none}'), '回答头时间须禁止被长标题压扁');
 });

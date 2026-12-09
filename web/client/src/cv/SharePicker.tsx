@@ -35,10 +35,10 @@ const hm = (sec: number | null): string => {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
-/** 一轮的“谁”：负责人、管家，话题是 T 号胶囊加标题；单个话题自己的对话里不写（每轮都一样） */
+/** 一轮的“谁”：负责人、管家，话题是 T 号徽标加标题；单个话题自己的对话里不写（每轮都一样） */
 const Who: React.FC<{ round: ShareRound }> = ({ round }) => {
   const sp = round.speaker;
-  if (!sp) return null;
+  if (!sp || sp.sameInPicker) return null;
   if (sp.kind === 'topic') {
     return (
       <span className="shp-who">

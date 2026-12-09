@@ -7,12 +7,13 @@ import { topicColor } from './look.gen';
 import { REDACT_BLOCK_TOKEN, REDACT_INLINE_TOKEN } from './shareRedact';
 
 /** 这一轮是谁答的：管家、负责人或某个话题。name 是分享里写的短名（“负责人”“管家”，话题写标题，T 号画在头像上），
- *  avatar 是管家、负责人的头像图名，number 是话题的 T 号 */
+ *  avatar 是管家、负责人的头像图名，number 是话题的 T 号；sameInPicker 为真时仅用于分享成品抬头，不在选轮次列表每行重复显示 */
 export interface ShareSpeaker {
   kind: 'butler' | 'lead' | 'topic';
   name: string;
   avatar?: string;
   number?: number | null;
+  sameInPicker?: boolean;
 }
 
 export interface ShareRound {
@@ -500,7 +501,7 @@ export function roundDigest(r: ShareRound): RoundDigest {
   return {
     ask: asked ? askOf(asked) : '',
     answer: answer || (r.agent?.status === 'running' ? '正在回答…' : '（没有正文）'),
-    text: `${r.owner.map(ownerText).join('\n')}\n${r.agent?.body ?? ''}\n${r.speaker?.name ?? ''}`.toLowerCase(),
+    text: `${r.owner.map(ownerText).join('\n')}\n${r.agent?.body ?? ''}\n${r.speaker && !r.speaker.sameInPicker ? r.speaker.name : ''}`.toLowerCase(),
     at: roundAt(r),
     auto: Boolean(r.agent?.auto) && !asked,
   };
