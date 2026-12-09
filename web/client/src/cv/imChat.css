@@ -1400,14 +1400,6 @@
     height: 14px;
   }
 
-  .cv .im-idem-hint {
-    font-size: var(--fs-badge);
-    color: var(--t4);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .cv .im-send-btn {
     min-height: 32px;
     padding: 0 var(--sp-4);

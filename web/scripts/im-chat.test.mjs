@@ -495,7 +495,7 @@ test('imChat：图片附件带 resource_key、im_media 回执只认图片编号�
 
   const chat = readCv('ImChatApp.tsx');
   const hook = readCv('useImChat.ts');
-  for (const gone of ['摘要占位', '脏提示加速', '已连脏提示', '幂等键', 'im-day-div']) {
+  for (const gone of ['摘要占位', '脏提示加速', '已连脏提示', '幂等键', '四层幂等防重', '远端搜索', 'im-day-div']) {
     assert.equal(chat.includes(gone) || hook.includes(gone), false, `不该再有：${gone}`);
   }
   assert.equal(hook.includes('shortKey'), false, '发出后不再显示 cvm_ 内部编号');

@@ -633,7 +633,7 @@ export const ImChatApp: React.FC<{
                   ))
                 ) : (
                   <p className="im-list-hint">
-                    {im.searchLoading ? '正在检索联系人…' : '没有找到匹配的联系人，按回车可立即重试远端搜索'}
+                    {im.searchLoading ? '正在检索联系人…' : '没找到这个人，换个关键词或按回车再搜一次'}
                   </p>
                 )}
 
@@ -1106,9 +1106,6 @@ export const ImChatApp: React.FC<{
                             <AtSign aria-hidden="true" />
                             {desktop ? <span>提及</span> : null}
                           </button>
-                        ) : null}
-                        {desktop ? (
-                          <span className="im-idem-hint">四层幂等防重 · 仅文本与 @ 提及</span>
                         ) : null}
                       </div>
                       <button
