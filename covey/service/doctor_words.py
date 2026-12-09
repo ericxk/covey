@@ -155,6 +155,7 @@ def service_rows(row, state, root_arg) -> list:
     rows += web_sync_rows(_dict(row.get("web_sync")))
     rows += ledger_rows(_dict(row.get("owner_ledger")), state_arg)
     rows += agy_rows(_dict(row.get("agy_accounts")))
+    rows += agy_tools_rows(_dict(row.get("agy_tools_left_out")), log)
     custom = _dict(row.get("agy_custom_agents"))
     if custom.get("found"):  # service/doctor.py agy_custom_row: agy bills these agents' requests at four times the quota.
         rows.append((NOTE, "Antigravity 有自定义 agent，用到它的对话按 4 倍扣额度：" + "；".join(map(str, custom["found"])),
@@ -260,6 +261,29 @@ def agy_rows(agy) -> list:
     if agy.get("error"):
         return [(NOTE, f"Antigravity 多账号的配置用不了：{agy['error']}", "看 docs/quota.md「Antigravity 多账号」")]
     return [(OK, f"Antigravity 多账号已开（{int(agy['accounts'])} 个号）", "")] if agy.get("accounts") else []
+
+
+def agy_tools_rows(found, log) -> list:
+    """Antigravity core Bridge tools dropped by budget trimming (service/doctor.py agy_tools_row)."""
+    items = [one for one in found.get("items") or () if isinstance(one, dict) and one.get("missing")]
+    if not items:
+        return []
+    roles = {"butler": "管家", "lead": "专项负责人", "topic": "话题"}
+    rows = []
+    for item in items:
+        missing = [str(name) for name in item.get("missing") or () if str(name).strip()]
+        core = [str(name) for name in item.get("core_missing") or () if str(name).strip()]
+        who = roles.get(str(item.get("role") or ""), "会话")
+        listed = int(item.get("listed_count") or 0)
+        at = clock(item.get("at"))
+        detail = (f"（{listed} 个里少了 {len(missing)} 个" + (f"，{at}" if at else "") + "）"
+                  if listed else (f"（{at}）" if at else ""))
+        rows.append((
+            FAULT if core else NOTE,
+            f"Antigravity 裁掉了{who}的{'核心工具' if core else ' Bridge 工具'}：{'、'.join(missing)}{detail}",
+            f"检查 Skill 注入与工具体积，查日志：grep 'agy core bridge tools dropped' {log}",
+        ))
+    return rows
 
 
 LEDGER_WORDS = (("waiting", "等你"), ("stopped", "停住了"), ("stuck", "可能卡住"), ("result", "有结果"))

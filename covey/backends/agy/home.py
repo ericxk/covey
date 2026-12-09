@@ -74,20 +74,22 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
-from covey.backends.agy.trajectory import left_out
-from covey.core import device_tools, plugin_inject
+from covey.backends.agy.trajectory import check_listed
+from covey.core import agy_tools, device_tools, plugin_inject
 from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
+from covey.core.butler import MCP_SERVER
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
 from covey.core.harness import EXTERNAL
-from covey.core.tool_limits_map import CONSULT, DEVICE_TOOLS, limit as tool_limit, reading
+from covey.core.tool_limits_map import CONSULT, DEVICE_TOOLS, LEAD, limit as tool_limit, reading
 from covey.core.private_home import TempHome, link_entries, write_private
 from covey.core.process import device_of
 
@@ -112,12 +114,18 @@ STORES = "covey-agy-topics"  # Under the real ~/.gemini: a topic's antigravity-c
 DB_PARTS = ("-wal", "-shm", "")
 RULES_BYTES = 23000  # Of one rules file: agy 1.5.18 cuts one at 24000 bytes, by lines.
 PROTOCOL = "2025-06-18"
-# What a server's eager tools may take (``tool_size``). The butler's that work with topics take 14.7 KB with the
-# projects on; on 1.5.16 that and the others by name fit beside 62 skills (40 KB of them), all 21 eager did not.
+# What a server's eager tools may take (``tool_size``). Measured against agy's combined skills + MCP tools budget:
+# 59.2 KB passed without trimming while 60.2 KB dropped the largest tool whole. Dynamic eager room subtracts the
+# isolated HOME's actual mounted skill description bytes plus a safety margin so excess tools demote to lazy instead.
 EAGER_BYTES = 15000
+AGY_BUDGET_BYTES = 59000
+BUDGET_MARGIN_BYTES = 4000
+SKILL_HEADER_BYTES = 400
+SKILL_FRONTMATTER_READ_BYTES = 16384
 PLUGIN_EAGER_BYTES = plugin_inject.PLUGIN_EAGER_BYTES
 AGENTS_DIR = ".agents"
 SKILLS_SUBDIR = "skills"
+_SKILL_FIELD_RE = re.compile(r"^(name|description|disable-model-invocation)\s*:\s*(.*)$")
 
 
 def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
@@ -167,22 +175,113 @@ def eager_names(tools, room) -> list:
 
 
 def eager_room(env) -> int:
-    """Byte budget for eager MCP tools."""
+    """Static upper bound in bytes for eager MCP tools."""
     return EAGER_BYTES
 
 
-def agy_servers(config, env, plugin_meta=None, role_scope="") -> tuple[dict, dict]:
+def available_eager_bytes(skill_bytes: int) -> int:
+    """Dynamic byte budget left for eager MCP tools after subtracting mounted skill descriptions and safety margin."""
+    return max(0, AGY_BUDGET_BYTES - BUDGET_MARGIN_BYTES - max(0, int(skill_bytes)))
+
+
+def _parse_skill_frontmatter(skill_md: Path) -> tuple[str, str, bool]:
+    """Read (name, description, model_invocation_disabled) from a SKILL.md YAML frontmatter header."""
+    fallback = skill_md.parent.name
+    try:
+        with open(skill_md, "rb") as handle:
+            text = handle.read(SKILL_FRONTMATTER_READ_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return fallback, "", False
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return fallback, "", False
+    end = next((idx for idx in range(1, len(lines)) if lines[idx].strip() == "---"), -1)
+    if end < 0:
+        return fallback, "", False
+    fm = lines[1:end]
+    name, desc_parts, disabled, idx = fallback, [], False, 0
+    while idx < len(fm):
+        match = _SKILL_FIELD_RE.match(fm[idx])
+        if match:
+            key, val = match.group(1), match.group(2).strip()
+            if key == "name" and val:
+                name = val.strip("\"'")
+            elif key == "disable-model-invocation" and val.lower() == "true":
+                disabled = True
+            elif key == "description":
+                if val in (">", "|", ">-", "|-"):
+                    idx += 1
+                    block = []
+                    while idx < len(fm) and (fm[idx].startswith((" ", "\t")) or not fm[idx].strip()):
+                        block.append(fm[idx].strip())
+                        idx += 1
+                    desc_parts.append(" ".join(part for part in block if part))
+                    continue
+                if val:
+                    desc_parts.append(val.strip("\"'"))
+        idx += 1
+    return name, " ".join(desc_parts), disabled
+
+
+def home_skill_bytes(home: Path, workdir: Path | None = None) -> int:
+    """Estimate the UTF-8 byte footprint of all skill descriptions agy will mount from ``home`` (and ``workdir``)."""
+    roots = [
+        Path(home) / GEMINI / STATE_DIR / "builtin" / SKILLS_SUBDIR,
+        Path(home) / GEMINI / SKILLS_SUBDIR,
+        Path(home) / GEMINI / CONFIG / SKILLS_SUBDIR,
+        Path(home) / AGENTS_DIR / SKILLS_SUBDIR,
+    ]
+    if workdir is not None:
+        wd = Path(workdir)
+        roots.extend([
+            wd / GEMINI / SKILLS_SUBDIR,
+            wd / AGENTS_DIR / SKILLS_SUBDIR,
+        ])
+    seen: dict[str, int] = {}
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            entries = sorted(os.scandir(root), key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            skill_md = Path(entry.path) / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            name, desc, disabled = _parse_skill_frontmatter(skill_md)
+            if disabled or name in seen:
+                continue
+            seen[name] = len(f"- {name} ({skill_md}): {desc}\n".encode("utf-8"))
+    return (SKILL_HEADER_BYTES + sum(seen.values())) if seen else 0
+
+
+def is_coordinator_turn(role_scope: str = "", config: dict | None = None, limit: str = "") -> bool:
+    """Whether an agy turn is a coordinator role (butler or project lead) rather than a worker topic."""
+    if role_scope in plugin_inject.COORDINATOR_SCOPES or limit == LEAD:
+        return True
+    servers = (config or {}).get("mcpServers") if isinstance(config, dict) else None
+    return isinstance(servers, dict) and MCP_SERVER in servers
+
+
+def agy_servers(config, env, plugin_meta=None, role_scope="", *, skill_bytes: int = 0) -> tuple[dict, dict]:
     """``config`` (an --mcp-config: {"mcpServers": {name: {command, args, env}}}) as agy's mcp_config.json entries, and
     the names of the tools each server listed ({name: [tool]}). Core servers (``bridge``, ``bridge_workspace``) always
-    come first and share ``EAGER_BYTES``. Plugin MCP servers (those named in ``plugin_meta``) come strictly after core:
-    on butler/lead turns they are forced lazy-only (0 bytes of ``EAGER_BYTES``); on ordinary topic turns only servers
-    with ``eager_hint == "eager"`` share a separate ``PLUGIN_EAGER_BYTES`` (8000 B) budget."""
+    come first and share the dynamic eager budget (``min(EAGER_BYTES, available_eager_bytes(skill_bytes))``). Plugin
+    MCP servers (those named in ``plugin_meta``) come strictly after core: on butler/lead turns they are forced
+    lazy-only (0 eager bytes); on ordinary topic turns only servers with ``eager_hint == "eager"`` share
+    ``min(PLUGIN_EAGER_BYTES, remaining_room)`` so excess tools demote to lazy instead of triggering agy truncation."""
     raw_servers = (config or {}).get("mcpServers") or {}
     meta = plugin_meta if isinstance(plugin_meta, dict) else {}
     ordered = plugin_inject.ordered_mcp_servers(raw_servers, meta)
-    core_role = role_scope in (plugin_inject.SCOPE_BUTLER, plugin_inject.SCOPE_LEAD) or "bridge" in ordered
+    core_role = is_coordinator_turn(role_scope, {"mcpServers": ordered})
     servers, listed = {}, {}
-    core_room = eager_room(env)
+    static_core = eager_room(env)
+    static_plugin = min(PLUGIN_EAGER_BYTES, static_core)
+    dynamic_cap = available_eager_bytes(skill_bytes)
+    core_room = min(static_core, dynamic_cap)
     plugin_room = min(PLUGIN_EAGER_BYTES, core_room)
     for name, server in ordered.items():
         tools = listed_tools(server, env)
@@ -200,11 +299,30 @@ def agy_servers(config, env, plugin_meta=None, role_scope="") -> tuple[dict, dic
                 names = []
             else:
                 names = eager_names(tools, plugin_room)
+                if skill_bytes > 0 and plugin_room < static_plugin:
+                    static_names = eager_names(tools, static_plugin)
+                    if len(names) < len(static_names):
+                        logging.getLogger(__name__).info(
+                            "agy dynamic eager budget: skills=%d B, available=%d B, server=%s eager=%d/%d (demoted %d to lazy)",
+                            skill_bytes, dynamic_cap, name, len(names), len(tools), len(static_names) - len(names),
+                        )
+                    static_plugin -= sum(tool_size(tool) for tool in tools if tool["name"] in static_names)
                 plugin_room -= sum(tool_size(tool) for tool in tools if tool["name"] in names)
             timeout = int(info.get("timeout_seconds") or TOOL_SECONDS)
         else:
             names = eager_names(tools, core_room)
-            core_room -= sum(tool_size(tool) for tool in tools if tool["name"] in names)
+            if skill_bytes > 0 and core_room < static_core:
+                static_names = eager_names(tools, static_core)
+                if len(names) < len(static_names):
+                    logging.getLogger(__name__).info(
+                        "agy dynamic eager budget: skills=%d B, available=%d B, server=%s eager=%d/%d (demoted %d to lazy)",
+                        skill_bytes, dynamic_cap, name, len(names), len(tools), len(static_names) - len(names),
+                    )
+                static_core -= sum(tool_size(tool) for tool in tools if tool["name"] in static_names)
+                static_plugin = min(static_plugin, static_core)
+            used = sum(tool_size(tool) for tool in tools if tool["name"] in names)
+            core_room -= used
+            plugin_room = min(plugin_room, core_room)
             timeout = TOOL_SECONDS
         eager = {tool: {"eager": True} for tool in names}
         servers[name] = {"command": server["command"], "args": list(server.get("args") or ()),
@@ -300,7 +418,7 @@ class PrivateHome(TempHome):
     PREFIX = "agy-home-"
 
     def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation="",
-                 plugin_meta=None, role_scope="", plugin_skills=()):
+                 plugin_meta=None, role_scope="", plugin_skills=(), strip_skills: bool | None = None, workdir=None):
         super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
@@ -311,11 +429,16 @@ class PrivateHome(TempHome):
         self.conversation = str(conversation or "")
         self.plugin_meta = dict(plugin_meta) if isinstance(plugin_meta, dict) else {}
         self.role_scope = str(role_scope or "")
-        self.plugin_skills = tuple(plugin_skills or ())
+        self.strip_skills = (
+            is_coordinator_turn(self.role_scope, self.config) if strip_skills is None else bool(strip_skills)
+        )
+        self.plugin_skills = () if self.strip_skills else tuple(plugin_skills or ())
+        self.workdir = Path(workdir) if workdir else None
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
         self.stored = None
         self.note = ""
         self.listed = {}
+        self.skill_bytes = 0
 
     def claim(self):
         """The topic's home, made empty, with its lock held; None without a key or when another turn holds it."""
@@ -346,28 +469,37 @@ class PrivateHome(TempHome):
             pass  # A home that cannot take it: agy makes it where it can, as before.
         first, rest = rules_parts(self.rules)
         hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
-        skip_top = (GEMINI, AGENTS_DIR) if self.plugin_skills else GEMINI
+        skip_top = (GEMINI, AGENTS_DIR) if (self.strip_skills or self.plugin_skills) else GEMINI
         link_entries(self.home, path, skip_top)
-        if self.plugin_skills:
+        if self.strip_skills:
+            real_agents = self.home / AGENTS_DIR
+            if real_agents.is_dir():
+                priv_agents = path / AGENTS_DIR
+                priv_agents.mkdir(parents=True, mode=0o700)
+                link_entries(real_agents, priv_agents, SKILLS_SUBDIR)
+        elif self.plugin_skills:
             self._fill_plugin_skills(path)
         (path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
         self.stored = self.topic_store()
-        link_entries(real, path / GEMINI, (CONFIG, *((RULES_FILE,) if first else ()),
+        link_entries(real, path / GEMINI, (CONFIG, *((SKILLS_SUBDIR,) if self.strip_skills else ()),
+                                           *((RULES_FILE,) if first else ()),
                                            *((STATE_DIR,) if self.stored else ())))
         if self.stored:
             self.sync(real / STATE_DIR)
             os.symlink(self.stored, path / GEMINI / STATE_DIR)
         gateway_env = bool(str((self.env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
         link_entries(real / CONFIG, path / GEMINI / CONFIG,
-                     (*((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
+                     (*((SKILLS_SUBDIR,) if self.strip_skills else ()),
+                      *((MCP_FILE,) if self.config else ()), *((RULES_FILE,) if rest else ()),
                       *((HOOKS_FILE,) if hooks is not None else ()),
                       *((CONFIG_FILE,) if gateway_env else ())))
         if hooks is not None:
             self.write_budget(hooks)
         if self.config:
+            self.skill_bytes = home_skill_bytes(path, workdir=self.workdir)
             own = self.owner_servers(real / CONFIG / MCP_FILE)
             servers, self.listed = agy_servers(self.config, self.env, plugin_meta=self.plugin_meta,
-                                               role_scope=self.role_scope)
+                                               role_scope=self.role_scope, skill_bytes=self.skill_bytes)
             data = {"mcpServers": {**own, **servers}}
             write_private(path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
         if first:
@@ -579,8 +711,10 @@ class Homes:
         config = home_config(self.ctx)
         key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
         gateway_env = not device_of(self.ctx) and bool(str((env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
-        plugin_skills = plugin_inject.agy_skill_links(self.ctx)
-        if not config and not self.rules and not key and not gateway_env and not plugin_skills:
+        role_scope = str(self.ctx.options.get(plugin_inject.TURN_SCOPE_OPTION) or "")
+        strip_skills = is_coordinator_turn(role_scope, config, tool_limit(self.ctx) or "")
+        plugin_skills = () if strip_skills else plugin_inject.agy_skill_links(self.ctx)
+        if not config and not self.rules and not key and not gateway_env and not plugin_skills and not strip_skills:
             return env
         # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
         home = PrivateHome(
@@ -588,8 +722,10 @@ class Homes:
             rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
             name_home=Path.home(), conversation=self.conversation,
             plugin_meta=self.ctx.options.get(plugin_inject.MCP_META_OPTION),
-            role_scope=str(self.ctx.options.get(plugin_inject.TURN_SCOPE_OPTION) or ""),
+            role_scope=role_scope,
             plugin_skills=plugin_skills,
+            strip_skills=strip_skills,
+            workdir=None if device_of(self.ctx) else getattr(self.ctx, "workdir", None),
         )
         path = home.__enter__()
         self.home = home
@@ -619,21 +755,62 @@ class Homes:
         return self.env(env), note
 
     def check(self, conversation):
-        """Say in the log which of the Bridge's tools agy left out of ``conversation``'s latest request (``left_out``):
-        the turn ran without them, and its model could not know they were there."""
+        """Log and persist which Bridge tools agy left out of ``conversation``'s latest request (``check_listed``).
+
+        Returns the alert payload dict when tools from the ``bridge`` server were dropped, else None.
+        """
         home = self.home
         if home is None or device_of(self.ctx) or not getattr(home, "listed", None):
-            return
+            return None
         try:  # Through the turn's own home: its conversations are the topic's (home.py).
-            missing = left_out(home.path or home.home, conversation, home.listed)
+            observed, missing = check_listed(home.path or home.home, conversation, home.listed)
         except Exception:  # Only a note: the turn's result stands.
             logging.getLogger(__name__).debug("agy tools check failed", exc_info=True)
-            return
+            return None
+        topic_id = str(getattr(self.ctx, "topic_id", "") or "")
+        role = (plugin_inject.SCOPE_LEAD
+                if tool_limit(self.ctx) == LEAD or home.role_scope == plugin_inject.SCOPE_LEAD
+                else (plugin_inject.SCOPE_BUTLER
+                      if MCP_SERVER in home.listed or home.role_scope == plugin_inject.SCOPE_BUTLER
+                      else plugin_inject.SCOPE_TOPIC))
         for server, names in missing.items():
             logging.getLogger(__name__).warning(
                 "agy left %d of the %s server's %d tools out of conversation %s: %s. agy fits a turn's skills and MCP "
                 "tools in one budget and drops the largest first; fewer skills leave more room",
                 len(names), server, len(home.listed[server]), conversation, ", ".join(names))
+        bridge_missing = missing.get(MCP_SERVER)
+        if bridge_missing:
+            listed_count = len(home.listed[MCP_SERVER])
+            alert = {
+                "topic_id": topic_id,
+                "role": role,
+                "server": MCP_SERVER,
+                "missing": list(bridge_missing),
+                "core_missing": agy_tools.core_dropped(MCP_SERVER, bridge_missing),
+                "listed_count": listed_count,
+                "conversation": str(conversation or ""),
+            }
+            try:
+                saved = agy_tools.record_left_out(
+                    self.ctx.state_dir,
+                    topic_id=topic_id,
+                    role=role,
+                    server=MCP_SERVER,
+                    missing=bridge_missing,
+                    listed_count=listed_count,
+                    conversation=str(conversation or ""),
+                )
+                if saved is not None:
+                    alert = saved
+            except OSError:
+                logging.getLogger(__name__).warning("agy tools alert not persisted", exc_info=True)
+            return alert
+        if observed and MCP_SERVER in home.listed:
+            try:
+                agy_tools.clear_left_out(self.ctx.state_dir, topic_id=topic_id, role=role)
+            except OSError:
+                logging.getLogger(__name__).debug("agy tools alert not cleared", exc_info=True)
+        return None
 
     def close(self):
         home, self.home = self.home, None

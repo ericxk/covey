@@ -251,20 +251,31 @@ class PluginInjectCoreTests(unittest.TestCase):
         self.assertEqual([s.plugin_id for s in topic_bundle.mcp_servers], ["topic-only"])
         self.assertEqual([s.plugin_id for s in topic_bundle.skills], ["topic-only"])
 
-        # Butler turn sees only butler-opt, and after applying to context core "bridge" stays first.
+        # Butler turn sees only butler-opt MCP (never plugin skills), and after applying to context core "bridge" stays first.
         butler_ctx = make_context(
             self.workdir,
             state_dir=self.state_dir,
             options={"mcp_config": {"mcpServers": {"bridge": {"command": sys.executable, "args": [], "env": {}}}}},
         )
         butler_bundle = plugin_inject.prepare_turn(butler_ctx, paths=self.paths, is_butler=True)
+        self.assertTrue(butler_bundle.skills_blocked)
+        self.assertEqual(butler_bundle.skills, ())
         self.assertEqual([s.plugin_id for s in butler_bundle.mcp_servers], ["butler-opt"])
         merged_ctx = plugin_inject.apply_to_context(butler_ctx, butler_bundle)
         self.assertEqual(list(merged_ctx.options["mcp_config"]["mcpServers"]), ["bridge", "butler-opt"])
+        self.assertNotIn(plugin_inject.SKILLS_OPTION, merged_ctx.options)
+        # Defense-in-depth: turn_skill_links also returns () on coordinator roles even if options carry plugin skills.
+        forced_skill_ctx = dataclasses.replace(merged_ctx, options={
+            **merged_ctx.options,
+            plugin_inject.SKILLS_OPTION: [{"link": "butler-opt-b-skill", "path": str(self.paths.active_skills_dir)}],
+        })
+        self.assertEqual(plugin_inject.turn_skill_links(forced_skill_ctx), ())
 
-        # Lead turn sees only butler-opt (declared lead scope), never topic-only.
+        # Lead turn sees only butler-opt MCP (declared lead scope), zero plugin skills, never topic-only.
         lead_ctx = make_context(self.workdir, state_dir=self.state_dir, options={TOOL_LIMIT: LEAD})
         lead_bundle = plugin_inject.prepare_turn(lead_ctx, paths=self.paths, is_lead=True)
+        self.assertTrue(lead_bundle.skills_blocked)
+        self.assertEqual(lead_bundle.skills, ())
         self.assertEqual([s.plugin_id for s in lead_bundle.mcp_servers], ["butler-opt"])
 
         # Remote device turn skips local hub plugins.
@@ -343,6 +354,16 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
         self.assertEqual(set(topic_servers["pb"]["tools"]), {"pb_2"})
         self.assertNotIn("tools", topic_servers["pl"])
         self.assertEqual(topic_servers["pa"]["timeoutSeconds"], 40)
+
+        # 3. Ordinary topic with heavy user skills (~51 KB) shrinks plugin eager room below 8000 B and demotes excess to lazy.
+        heavy_skill_bytes = agy_home.AGY_BUDGET_BYTES - agy_home.BUDGET_MARGIN_BYTES - 4500
+        with mock.patch.object(agy_home, "listed_tools", lambda srv, env: fake_lists[srv["command"]]):
+            tight_servers, _ = agy_home.agy_servers(
+                topic_cfg, {}, plugin_meta=plugin_meta, role_scope="topic", skill_bytes=heavy_skill_bytes
+            )
+        self.assertEqual(set(tight_servers["pa"]["tools"]), {"pa_1"})
+        self.assertEqual(set(tight_servers["pb"]["tools"]), {"pb_2"})
+        self.assertNotIn("tools", tight_servers["pl"])
 
     def test_agy_private_home_merges_active_skills_without_polluting_real_home_and_consult_stays_clean(self) -> None:
         _install_plugin(

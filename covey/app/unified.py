@@ -469,7 +469,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         pid_path = ctx.state_dir / "bridge.pid"
         write_private_text(pid_path, str(os.getpid()))
         workers = {}
-        threading.Thread(target=serve, args=(instance, lambda: bridge_snapshot(self.runtime, workers),
+        threading.Thread(target=serve, args=(instance, lambda: bridge_snapshot(self.runtime, workers, state_dir=ctx.state_dir),
                                              self.runtime.shutdown),
                          name='bridge-health', daemon=True).start()
         previous_receipts = configure_receipts(ctx.state_dir)

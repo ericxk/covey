@@ -42,6 +42,8 @@ SCOPE_TOPIC = "topic"
 SCOPE_BUTLER = "butler"
 SCOPE_LEAD = "lead"
 VALID_SCOPES = frozenset({SCOPE_TOPIC, SCOPE_BUTLER, SCOPE_LEAD})
+# Coordinator roles (butler and project lead) only triage and dispatch work; never inject plugin skills into them.
+COORDINATOR_SCOPES = frozenset({SCOPE_BUTLER, SCOPE_LEAD})
 
 # Subdirectory under a workspace's ``.skills/`` reserved for managed plugin skill symlinks.
 PLUGIN_SKILLS_SUBDIR = "_covey_plugins"
@@ -484,7 +486,7 @@ def prepare_turn(
     limit = tool_limit(ctx) or ""
     scope = resolve_turn_scope(ctx, is_butler=is_butler, is_lead=is_lead)
     mcp_blocked = limit in BLOCKED_TOOL_LIMITS
-    skills_blocked = limit in BLOCKED_TOOL_LIMITS
+    skills_blocked = limit in BLOCKED_TOOL_LIMITS or scope in COORDINATOR_SCOPES
 
     # Local hub plugin paths do not exist on remote devices.
     if getattr(ctx, "device", ""):
@@ -731,9 +733,18 @@ def skills_prompt_note(skills: tuple[PluginSkillEntry, ...]) -> str:
 
 
 def turn_skill_links(ctx) -> tuple[tuple[str, Path], ...]:
-    """Return ``(link_name, target_dir)`` pairs for isolated-home Harnesses (empty on restricted/device turns)."""
+    """Return ``(link_name, target_dir)`` pairs for isolated-home Harnesses (empty on restricted/coordinator/device turns)."""
     options = getattr(ctx, "options", None)
-    if not isinstance(options, Mapping) or getattr(ctx, "device", "") or tool_limit(ctx) in BLOCKED_TOOL_LIMITS:
+    if not isinstance(options, Mapping) or getattr(ctx, "device", ""):
+        return ()
+    limit = tool_limit(ctx)
+    if limit in BLOCKED_TOOL_LIMITS or limit == LEAD:
+        return ()
+    if str(options.get(TURN_SCOPE_OPTION) or "") in COORDINATOR_SCOPES:
+        return ()
+    raw_cfg = options.get("mcp_config")
+    raw_servers = raw_cfg.get("mcpServers") if isinstance(raw_cfg, Mapping) else None
+    if isinstance(raw_servers, Mapping) and MCP_SERVER in raw_servers:
         return ()
     return _skill_links_from_options(options)
 

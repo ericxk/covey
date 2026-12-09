@@ -6,11 +6,11 @@ import os
 from covey.app.turns import live
 from covey.feishu import ws_intake
 from covey.feishu.events import consumers_snapshot
-from covey.core import storage_watch
+from covey.core import agy_tools, storage_watch
 from covey.core.process import process_identity
 
 
-def bridge_snapshot(runtime, workers):
+def bridge_snapshot(runtime, workers, state_dir=None):
 
     consumers = consumers_snapshot()
     threads = {name: thread.is_alive() for name, thread in tuple(workers.items())}
@@ -49,7 +49,9 @@ def bridge_snapshot(runtime, workers):
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
+    agy_dropped = agy_tools.active_left_out(state_dir) if state_dir else []
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
+            **({'agy_tools_left_out': agy_dropped} if agy_dropped else {}),
             **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}),
             **({'channels': channel_rows} if channel_rows else {}), 'schema_version': 1,
             'process': process_identity(os.getpid()),

@@ -476,6 +476,7 @@
 | `core/agent_command.py` | 直答话题: `/agent <要做的事>` opens a topic that answers with its final words alone, the switch, the command's words … |
 | `core/agent_history.py` | The owner's own Claude Code and Codex sessions on this machine, read for 首次导入 and the history index |
 | `core/agy_home.py` | A HOME of its own for one Antigravity (`agy`) run that must leave nothing behind |
+| `core/agy_tools.py` | Active alert store for Antigravity turns whose core Bridge MCP tools were dropped by budget trimming |
 | `core/app_manifest.py` | What the Feishu app behind a Bridge must have, and what its online version lacks |
 | `core/ask_kinds.py` | 照常要问用户的五类事 (部署、删除、花钱、对外发送、占机器) in one place |
 | `core/assist.py` | 辅助模型: what the background model calls (分流, 整理专项, 看看, 记忆) share across processes, in … |

@@ -33,7 +33,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import file_cache, timing
+from covey.core import agy_tools, file_cache, timing
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
 from covey.app.turns import live, scheduler_failover
@@ -478,6 +478,10 @@ def after_job(gateway, app, job, ctx) -> None:
     promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
     scheduler_failover.after_turn(gateway, app, job, ctx)  # Optional backup failover for butler/lead scheduler roles only.
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
+    record = find_job_record(ctx.state_dir, job.message_id)
+    dropped = record.get("tools_left_out") if isinstance(record, dict) else None
+    if isinstance(dropped, dict) and dropped.get("missing"):
+        gateway.runtime.log(agy_tools.log_line(dropped, job_id=job.job_id))
 
 
 def end_stranded(gateway, ctx) -> None:

@@ -1193,6 +1193,26 @@ class BridgeSideTests(UnifiedCase):
         self.assertEqual([(e["text"], e["by"], e["source"]["job_key"]) for e in knowledge.entries(ctx.state_dir)],
                          [("rg 会扫 NAS", "topic", "task-7")])
 
+    def test_tools_left_out_from_runner_bubbles_into_main_bridge_log(self):
+        app, ctx, directory, stub = self.running_job(status="done")
+        upsert_job_record(ctx.state_dir, "task-7", tools_left_out={
+            "topic_id": "butler-topic-1",
+            "role": "butler",
+            "server": "bridge",
+            "missing": ["topic_start"],
+            "core_missing": ["topic_start"],
+            "listed_count": 22,
+            "conversation": "11111111-2222-3333-4444-555555555555",
+        })
+        job = runner_spawn.load_job(json.loads((directory / rd.HANDOFF).read_text())["job"])
+        stub.stop()
+        with mock.patch.object(detached.butler_relay, "after_runner"):
+            detached.finish_detached(self.app, app, job, ctx, directory)
+        self.assertTrue(any(
+            "WARNING: agy core bridge tools dropped" in line and "missing=topic_start" in line and "job=#7" in line
+            for line in self.logs
+        ), self.logs)
+
     def stranded(self, **exit_fields):
         """A turn that ended (done) in a runner this Bridge handed it to, the runner gone while no Bridge watched it
         (exit.json written, its process ended): its end still due (turn-ends/). The app, context and run directory."""

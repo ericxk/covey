@@ -54,7 +54,7 @@ def _template_tool(plugin_id: str, display: str) -> dict[str, str]:
                     {
                         "name": plugin_id,
                         "path": f"skills/{plugin_id}",
-                        "scopes": ["topic", "butler", "lead"],
+                        "scopes": ["topic"],
                         "description_bytes_max": 1024,
                     }
                 ]

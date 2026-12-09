@@ -233,19 +233,19 @@ def listed_in_prompt(block, server):
     return names
 
 
-def left_out(home, conversation, listed):
-    """Of ``listed`` ({server: [tool]}, what the Bridge's servers listed for the turn, backends/agy/home.py), the tools
-    agy did not give its model in the conversation's latest request, {server: [tool]}: neither up front nor by name, all
-    of a server's when the request has no line for it (it did not start). Read from
-    ``<home>/.gemini/antigravity-cli/conversations/<conversation>.db``, read only; {} for anything it cannot read or
-    find, a request without the block among them, and nothing is said."""
+def check_listed(home, conversation, listed) -> tuple[bool, dict[str, list[str]]]:
+    """Read ``<mcp_servers>`` from ``conversation``'s latest model request and compare against ``listed``.
+
+    Returns ``(observed, missing)`` where ``observed`` is True only when a ``<mcp_servers>`` block was found in
+    ``gen_metadata`` (so callers can tell a clean check apart from an unreadable conversation database).
+    """
     if not home or not listed or not isinstance(conversation, str) or not UUID_RE.fullmatch(conversation):
-        return {}
+        return False, {}
     path = Path(home) / CONVERSATIONS / f"{conversation}.db"
     block = None
     try:
         if not path.is_file():
-            return {}
+            return False, {}
         with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
             for (data,) in db.execute("SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT ?", (GEN_ROWS,)):
                 at = data.rfind(SERVERS_OPEN) if isinstance(data, (bytes, bytearray)) else -1
@@ -254,13 +254,22 @@ def left_out(home, conversation, listed):
                     block = bytes(data[at:end if end >= 0 else None]).decode("utf-8", "replace")
                     break
     except (sqlite3.Error, OSError, ValueError):
-        return {}
+        return False, {}
     if block is None:
-        return {}
+        return False, {}
     missing = {}
     for server, names in listed.items():
         named = listed_in_prompt(block, server)
         gone = [name for name in names if named is None or name not in named]
         if gone:
             missing[server] = gone
-    return missing
+    return True, missing
+
+
+def left_out(home, conversation, listed):
+    """Of ``listed`` ({server: [tool]}, what the Bridge's servers listed for the turn, backends/agy/home.py), the tools
+    agy did not give its model in the conversation's latest request, {server: [tool]}: neither up front nor by name, all
+    of a server's when the request has no line for it (it did not start). Read from
+    ``<home>/.gemini/antigravity-cli/conversations/<conversation>.db``, read only; {} for anything it cannot read or
+    find, a request without the block among them, and nothing is said."""
+    return check_listed(home, conversation, listed)[1]

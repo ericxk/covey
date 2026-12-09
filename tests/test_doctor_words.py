@@ -163,6 +163,29 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("结论：机器人在运行；有 1 项要看", text)
         self.assertNotIn("结论：都正常", text)
 
+    def test_agy_tools_left_out_renders_fault_for_core_and_note_for_non_core(self):
+        self.assertNotIn("裁掉了", said(report()))
+        core_drop = said(report(agy_tools_left_out={"items": [{
+            "role": "butler",
+            "missing": ["topic_start"],
+            "core_missing": ["topic_start"],
+            "listed_count": 22,
+            "at": 1700000000.0,
+        }]}))
+        self.assertIn("✗ Antigravity 裁掉了管家的核心工具：topic_start（22 个里少了 1 个", core_drop)
+        self.assertIn(f"grep 'agy core bridge tools dropped' {STATE}/bridge.log", core_drop)
+        self.assertIn("结论：机器人在运行；有 1 项要看", core_drop)
+
+        minor_drop = said(report(agy_tools_left_out={"items": [{
+            "role": "lead",
+            "missing": ["project_style"],
+            "core_missing": [],
+            "listed_count": 23,
+            "at": 1700000000.0,
+        }]}))
+        self.assertIn("! Antigravity 裁掉了专项负责人的 Bridge 工具：project_style（23 个里少了 1 个", minor_drop)
+        self.assertIn("结论：都正常，有 1 条提示", minor_drop)
+
     def test_diagnose_has_the_page_row_only_for_a_running_service_that_asked(self):
         asked = {"environment": {"COVEY_WEB_SELFHOST_DIR": "/absolute/page", "COVEY_DATA_HOME": "/absolute/data"}}
         with mock.patch.object(doctor.web_selfhost, "check", return_value={"status": "ready", "problems": []}) as check:

@@ -443,6 +443,60 @@ class HealthTests(unittest.TestCase):
                 out.write('[2026-12-06T06:09:50.000+00:00] bridge started pid=200 generation=21 release=9999aaaa\n')
             self.assertIsNone(doctor.web_sync_row(manifest, {'status': 'ready'}, now=now))
 
+    def test_agy_tools_left_out_surfaces_in_health_snapshot_and_doctor_without_blocking_runtime_ready(self):
+        from types import SimpleNamespace
+        from covey.app.health import bridge_snapshot
+        from covey.core import agy_tools
+        from covey.service import doctor
+        from covey.service.manager import process_identity, register, save
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            state.mkdir()
+            runtime = SimpleNamespace(
+                feishu_enabled=False,
+                channels=None,
+                connection_health={},
+                web_sync_health=None,
+                availability_health='ok',
+                shutdown=threading.Event(),
+                jobs=SimpleNamespace(queue=SimpleNamespace(qsize=lambda: 0)),
+            )
+            # Clean state omits agy_tools_left_out completely.
+            clean_snap = bridge_snapshot(runtime, {}, state_dir=state)
+            self.assertNotIn('agy_tools_left_out', clean_snap)
+            self.assertEqual(clean_snap['status'], 'ready')
+
+            # Persisted alert surfaces in both bridge_snapshot and doctor.diagnose without flipping runtime_status.
+            agy_tools.record_left_out(
+                state,
+                topic_id='butler-1',
+                role='butler',
+                server='bridge',
+                missing=['topic_start'],
+                listed_count=22,
+                conversation='11111111-2222-3333-4444-555555555555',
+            )
+            snap = bridge_snapshot(runtime, {}, state_dir=state)
+            self.assertEqual(snap['status'], 'ready')
+            self.assertEqual(len(snap['agy_tools_left_out']), 1)
+            self.assertEqual(snap['agy_tools_left_out'][0]['core_missing'], ['topic_start'])
+
+            manifest = register(root, state, [sys.executable, '-c', 'pass'], workdir=root)
+            identity = process_identity(os.getpid())
+            save(root / 'status' / (service_key(state) + '.json'), {'process': identity, 'generation': manifest['generation']})
+            with mock.patch('covey.service.doctor.manager_health', return_value={'process': identity, 'lag': 0}), \
+                 mock.patch('covey.service.doctor.query', return_value={'process': identity, 'status': 'ready'}):
+                report = doctor.diagnose(root, check_events=False)
+            self.assertEqual(report['runtime_status'], 'ready')
+            self.assertEqual(report['services'][0]['agy_tools_left_out']['items'][0]['missing'], ['topic_start'])
+
+            # Recovery clears both snapshot and doctor rows.
+            self.assertTrue(agy_tools.clear_left_out(state, 'butler-1'))
+            self.assertNotIn('agy_tools_left_out', bridge_snapshot(runtime, {}, state_dir=state))
+            self.assertIsNone(doctor.agy_tools_row(state))
+
 
 if __name__ == '__main__':
     unittest.main()

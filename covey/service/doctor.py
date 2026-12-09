@@ -214,6 +214,16 @@ def agy_row(manifest):
     return {'accounts': len(found), 'error': error[:200]}
 
 
+def agy_tools_row(state_dir):
+    """Recent Antigravity turns where Bridge MCP tools were dropped by budget trimming; None when clean."""
+    from covey.core import agy_tools
+    try:
+        items = agy_tools.active_left_out(state_dir)
+    except (OSError, ValueError, TypeError):
+        return None
+    return {'items': items} if items else None
+
+
 def agy_custom_row(manifest):
     """Antigravity's custom agents on this machine (backends/agy/custom_agents.py ``found``: the service's HOME's
     ``~/.gemini/config``, and the workspace roots of its workdir and of each repository of the repo map on this machine), and
@@ -638,6 +648,8 @@ def diagnose(root, *, check_events=True, probe=False):
             row['owner_ledger'] = found  # 等用户的账 and its 补发: said, never makes the service degraded.
         if (found := agy_row(manifest)) is not None:
             row['agy_accounts'] = found  # Antigravity 多账号: said, never makes the service degraded.
+        if (found := agy_tools_row(manifest['state_dir'])) is not None:
+            row['agy_tools_left_out'] = found  # Antigravity core Bridge tools dropped: said, never blocks runtime-only.
         if (found := upgrade_row(manifest, root)) is not None:
             row['upgrade'] = found  # How far behind, and the daily automatic upgrade: said, never makes the service degraded.
         feishu_off = (health.get('event_transport') == 'none' if isinstance(health, dict)

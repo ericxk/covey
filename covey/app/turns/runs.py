@@ -35,7 +35,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
-from covey.core import context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
+from covey.core import agy_tools, context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -398,6 +398,13 @@ class Runs:
                 return None
             if kind == "backend_failure":  # Only the log hears of it.
                 log_backend_failure(self.runtime.log, job.job_id, data)
+                return None
+            if kind == "tools_left_out":
+                self.runtime.log(agy_tools.log_line(data, job_id=job.job_id))
+                try:
+                    upsert_job_record(live.ctx.state_dir, job.message_id, tools_left_out=data)
+                except (OSError, ValueError) as exc:
+                    self.runtime.log(f"tools_left_out of job=#{job.job_id} not recorded: {type(exc).__name__}")
                 return None
             if kind == "prompt_read":  # The turn a ↩️ 回退 would drop starts here (app/launch/rewind.py).
                 try:

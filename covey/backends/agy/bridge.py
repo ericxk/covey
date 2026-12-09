@@ -391,7 +391,9 @@ class AntigravityBackend(BackendRuntime):
             try:
                 result = run_stream(request, argv, stdin, homes.env(env),
                                     switch=None if switch is None else lambda failure: homes.switched(switch(failure)))
-                homes.check(result.session_id)
+                alert = homes.check(result.session_id)
+                if alert:
+                    request.emit("tools_left_out", alert, None)
                 settle = getattr(switch, "settle", None)
                 return settle(result) if callable(settle) else result
             finally:

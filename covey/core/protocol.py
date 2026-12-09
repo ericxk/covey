@@ -115,6 +115,7 @@ def queue_note(queue, since):
 PROGRESS_EVENT_KINDS = frozenset({
     "tool", "progress_note", "agent_state", "answer_snapshot", "first_token", "token_usage", "subtask_usage",
     "trace_finished", "question_resolved", "model_reasoning", "model_output", "model_request", "backend_failure",
+    "tools_left_out",
 })
 
 

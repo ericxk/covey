@@ -1591,5 +1591,221 @@ class AccountHomeCacheKeyTests(unittest.TestCase):
             self.assertTrue(name1.startswith("agy-home-"))
 
 
+class CoordinatorSkillsAndDynamicBudgetTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+
+    @staticmethod
+    def _write_skill(parent: Path, folder: str, name: str, desc: str, extra: str = "") -> Path:
+        skill_dir = parent / folder
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        body = f"---\nname: {name}\ndescription: {desc}\n{extra}---\n# {name}\n"
+        (skill_dir / "SKILL.md").write_text(body, encoding="utf-8")
+        return skill_dir
+
+    def test_coordinator_homes_strip_user_and_plugin_skills_while_ordinary_topics_keep_all(self):
+        from support import make_context
+        from covey.backends.agy.home import Homes
+        from covey.core import plugin_inject
+        from covey.core.harness import LEAD, TOOL_LIMIT
+
+        real_home = self.root / "real-home"
+        state_dir = self.root / "state"
+        workdir = self.root / "work"
+        workdir.mkdir()
+        (real_home / ".gemini" / "antigravity-cli" / "builtin" / "skills").mkdir(parents=True)
+        self._write_skill(real_home / ".gemini" / "antigravity-cli" / "builtin" / "skills", "builtin-one", "builtin-one", "内置技能")
+        self._write_skill(real_home / ".gemini" / "skills", "user-gem", "user-gem", "用户 gemini 技能")
+        self._write_skill(real_home / ".gemini" / "config" / "skills", "user-cfg", "user-cfg", "用户 config 技能")
+        self._write_skill(real_home / ".agents" / "skills", "user-agent", "user-agent", "用户 agent 技能")
+        (real_home / ".agents" / ".skill-lock.json").write_text("{}", encoding="utf-8")
+        plug_dir = self._write_skill(self.root / "plugins", "plug-one", "plug-one", "插件技能")
+        plug_opt = [{"link": "plug-one", "path": str(plug_dir)}]
+        bridge_cfg = {"mcpServers": {"bridge": {"command": sys.executable, "args": ["-c", "pass"], "env": {}}}}
+
+        # 1. Butler turn (has bridge MCP) strips all user & plugin skills, keeps builtin and .agents metadata.
+        butler_ctx = make_context(workdir, state_dir=state_dir, options={
+            "mcp_config": bridge_cfg,
+            plugin_inject.SKILLS_OPTION: plug_opt,
+            plugin_inject.TURN_SCOPE_OPTION: plugin_inject.SCOPE_BUTLER,
+        })
+        butler_homes = Homes(butler_ctx)
+        try:
+            b_home = Path(butler_homes.env({"HOME": str(real_home)})["HOME"])
+            self.assertFalse((b_home / ".gemini" / "skills").exists())
+            self.assertFalse((b_home / ".gemini" / "config" / "skills").exists())
+            self.assertFalse((b_home / ".agents" / "skills").exists())
+            self.assertTrue((b_home / ".agents" / ".skill-lock.json").is_symlink())
+            self.assertTrue((b_home / ".gemini" / "antigravity-cli" / "builtin" / "skills" / "builtin-one" / "SKILL.md").is_file())
+        finally:
+            butler_homes.close()
+
+        # 2. Lead turn (TOOL_LIMIT=LEAD, even without mcp_config) strips all user & plugin skills too.
+        lead_ctx = make_context(workdir, state_dir=state_dir, options={
+            TOOL_LIMIT: LEAD,
+            plugin_inject.SKILLS_OPTION: plug_opt,
+        })
+        lead_homes = Homes(lead_ctx)
+        try:
+            l_home = Path(lead_homes.env({"HOME": str(real_home)})["HOME"])
+            self.assertFalse((l_home / ".gemini" / "skills").exists())
+            self.assertFalse((l_home / ".gemini" / "config" / "skills").exists())
+            self.assertFalse((l_home / ".agents" / "skills").exists())
+        finally:
+            lead_homes.close()
+
+        # 3. Ordinary worker topic keeps all user skills and injected plugin skills intact.
+        topic_ctx = make_context(workdir, state_dir=state_dir, options={
+            plugin_inject.SKILLS_OPTION: plug_opt,
+            plugin_inject.TURN_SCOPE_OPTION: plugin_inject.SCOPE_TOPIC,
+        })
+        topic_homes = Homes(topic_ctx)
+        try:
+            t_home = Path(topic_homes.env({"HOME": str(real_home)})["HOME"])
+            self.assertTrue((t_home / ".gemini" / "skills" / "user-gem" / "SKILL.md").is_file())
+            self.assertTrue((t_home / ".gemini" / "config" / "skills" / "user-cfg" / "SKILL.md").is_file())
+            self.assertTrue((t_home / ".agents" / "skills" / "user-agent" / "SKILL.md").is_file())
+            self.assertTrue((t_home / ".agents" / "skills" / "plug-one" / "SKILL.md").is_file())
+        finally:
+            topic_homes.close()
+
+    def test_trimmed_bridge_tool_specs_stay_compact_with_headroom(self):
+        from covey.backends.agy.home import EAGER_BYTES, tool_size
+        from covey.core.butler_tool_specs import SECONDARY, listed
+
+        butler_env = {"COVEY_PROJECTS": "1", "COVEY_BUTLER_RULES": "1", "COVEY_TOPIC_FIRST": "1",
+                      "COVEY_SCHEDULES": "1", "COVEY_HISTORY_CMD": "/bin/true"}
+        lead_env = {"COVEY_PROJECT_LEAD": "p1", "COVEY_COLLAB": "1", "COVEY_TOPIC_FIRST": "1",
+                    "COVEY_PROJECT_TRIAGE": "1", "COVEY_PROJECT_AUTOWAKE": "1"}
+        butler_sizes = {t["name"]: tool_size({"description": t["description"], "inputSchema": t["input_schema"]})
+                        for t in listed(butler_env)}
+        lead_sizes = {t["name"]: tool_size({"description": t["description"], "inputSchema": t["input_schema"]})
+                      for t in listed(lead_env)}
+        self.assertLessEqual(butler_sizes["topic_start"], 4000)
+        self.assertLessEqual(lead_sizes["project_topic_start"], 2500)
+        self.assertLessEqual(sum(v for k, v in butler_sizes.items() if k not in SECONDARY), 12000)
+        self.assertLessEqual(sum(v for k, v in lead_sizes.items() if k not in SECONDARY), 12000)
+        self.assertLess(sum(v for k, v in butler_sizes.items() if k not in SECONDARY), EAGER_BYTES)
+
+    def test_home_skill_bytes_counts_folded_yaml_deduplicates_and_skips_disabled(self):
+        from covey.backends.agy.home import SKILL_HEADER_BYTES, home_skill_bytes
+
+        home = self.root / "home-count"
+        workdir = self.root / "work-count"
+        self.assertEqual(home_skill_bytes(home, workdir), 0)
+        self._write_skill(home / ".gemini" / "skills", "dup", "dup", "first copy")
+        self._write_skill(workdir / ".agents" / "skills", "folded", "folded", ">-\n  line one\n  line two")
+        baseline = home_skill_bytes(home, workdir)
+        self.assertGreater(baseline, SKILL_HEADER_BYTES + 40)
+        # Adding a duplicate skill name and a disable-model-invocation skill must not inflate the footprint.
+        self._write_skill(home / ".agents" / "skills", "dup", "dup", "duplicate ignored " + "x" * 200)
+        self._write_skill(home / ".agents" / "skills", "disabled", "disabled", "x" * 300, extra="disable-model-invocation: true\n")
+        self.assertEqual(home_skill_bytes(home, workdir), baseline)
+
+    def test_dynamic_eager_budget_demotes_excess_core_tools_to_lazy_without_dropping(self):
+        from covey.backends.agy import home as agy_home
+        from covey.core import butler_mcp
+
+        butler_env = {"COVEY_PROJECTS": "1", "COVEY_BUTLER_RULES": "1", "COVEY_TOPIC_FIRST": "1", "COVEY_SCHEDULES": "1"}
+        tools = butler_mcp.tool_list(butler_env)
+        sizes = {t["name"]: agy_home.tool_size(t) for t in tools}
+        config = {"mcpServers": {"bridge": {"command": "/bin/bridge"}}}
+
+        # 1. Heavy skills leave ~6 KB: core handing tools (topic_start + topic_send) stay eager, rest demote to lazy.
+        target_room = sizes["topic_start"] + sizes["topic_send"] + 100
+        heavy_skills = agy_home.AGY_BUDGET_BYTES - agy_home.BUDGET_MARGIN_BYTES - target_room
+        self.assertEqual(agy_home.available_eager_bytes(heavy_skills), target_room)
+        with mock.patch.object(agy_home, "listed_tools", return_value=tools):
+            servers, listed = agy_home.agy_servers(config, {}, skill_bytes=heavy_skills)
+        eager = set((servers["bridge"].get("tools") or {}).keys())
+        self.assertEqual(len(listed["bridge"]), len(tools))  # Every tool stays listed and callable via Lazy.
+        self.assertIn("topic_start", eager)
+        self.assertIn("topic_send", eager)
+        self.assertLess(len(eager), len(tools))
+        self.assertLessEqual(sum(sizes[name] for name in eager), target_room)
+
+        # 2. Extreme skill footprint saturates budget: all tools demote to lazy (no tools key) instead of hitting agy cap.
+        extreme_skills = agy_home.AGY_BUDGET_BYTES
+        with mock.patch.object(agy_home, "listed_tools", return_value=tools):
+            servers_lazy, listed_lazy = agy_home.agy_servers(config, {}, skill_bytes=extreme_skills)
+        self.assertEqual(len(listed_lazy["bridge"]), len(tools))
+        self.assertNotIn("tools", servers_lazy["bridge"])
+
+        # 3. End-to-end PrivateHome measures mounted workdir skills and demotes excess tools dynamically.
+        real_home = self.root / "dyn-home"
+        workdir = self.root / "dyn-work"
+        (real_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        # Put ~47 KB of workspace skills so dynamic available room (~8 KB) fits core handing tools but demotes excess.
+        for idx in range(44):
+            self._write_skill(workdir / ".agents" / "skills", f"ws-{idx:02d}", f"ws-{idx:02d}", "a" * 950)
+        with mock.patch.object(agy_home, "listed_tools", return_value=tools):
+            priv = agy_home.PrivateHome(self.root / "state", real_home, config, {}, workdir=workdir)
+            with priv as priv_path:
+                written = json.loads((priv_path / ".gemini" / "config" / "mcp_config.json").read_text())
+        self.assertGreater(priv.skill_bytes, 44000)
+        self.assertLess(agy_home.available_eager_bytes(priv.skill_bytes), agy_home.EAGER_BYTES)
+        dyn_eager = set((written["mcpServers"]["bridge"].get("tools") or {}).keys())
+        self.assertIn("topic_start", dyn_eager)
+        self.assertLess(len(dyn_eager), len(tools))
+        self.assertLessEqual(sum(sizes[name] for name in dyn_eager), agy_home.available_eager_bytes(priv.skill_bytes))
+
+    def test_core_bridge_tool_left_out_persists_alert_and_clears_on_recovery(self):
+        import contextlib
+        import sqlite3
+        from support import make_context
+        from covey.backends.agy.home import Homes
+        from covey.core import agy_tools
+
+        real_home = self.root / "alert-home"
+        state_dir = self.root / "alert-state"
+        workdir = self.root / "alert-work"
+        workdir.mkdir()
+        (real_home / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        config = {"mcpServers": {"bridge": {"command": "/bin/bridge"}}}
+        tools = [
+            {"name": "topic_start", "description": "start", "inputSchema": {"type": "object"}},
+            {"name": "topics_list", "description": "list", "inputSchema": {"type": "object"}},
+        ]
+        ctx = make_context(workdir, state_dir=state_dir, topic_id="butler-topic-1", options={"mcp_config": config})
+
+        def write_db(priv_home: Path, eager_block: str) -> None:
+            db_path = priv_home / CONVERSATIONS / f"{SID}.db"
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            block = f"<mcp_servers>\n# bridge\nEager:\n{eager_block}\n</mcp_servers>".encode("utf-8")
+            with contextlib.closing(sqlite3.connect(db_path)) as db:
+                db.execute("CREATE TABLE IF NOT EXISTS gen_metadata (idx integer, data blob, PRIMARY KEY (idx))")
+                db.execute("DELETE FROM gen_metadata")
+                db.execute("INSERT INTO gen_metadata (idx, data) VALUES (1, ?)", (block,))
+                db.commit()
+
+        # First turn: topic_start is missing -> alert recorded and returned.
+        homes = Homes(ctx)
+        with mock.patch("covey.backends.agy.home.listed_tools", return_value=tools):
+            env = homes.env({"HOME": str(real_home)})
+            write_db(Path(env["HOME"]), "topics_list")
+            with self.assertLogs("covey.backends.agy.home", level="WARNING"):
+                alert = homes.check(SID)
+        homes.close()
+        self.assertIsNotNone(alert)
+        self.assertEqual(alert["missing"], ["topic_start"])
+        self.assertEqual(alert["core_missing"], ["topic_start"])
+        self.assertEqual(alert["role"], "butler")
+        active = agy_tools.active_left_out(state_dir)
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["missing"], ["topic_start"])
+
+        # Second turn of the same topic: all bridge tools intact -> alert cleared automatically.
+        homes2 = Homes(ctx)
+        with mock.patch("covey.backends.agy.home.listed_tools", return_value=tools):
+            env2 = homes2.env({"HOME": str(real_home)})
+            write_db(Path(env2["HOME"]), "topics_list\ntopic_start")
+            alert2 = homes2.check(SID)
+        homes2.close()
+        self.assertIsNone(alert2)
+        self.assertEqual(agy_tools.active_left_out(state_dir), [])
+
+
 if __name__ == "__main__":
     unittest.main()
