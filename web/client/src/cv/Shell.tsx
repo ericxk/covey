@@ -13,7 +13,7 @@ import { Toaster } from '@/components/ui/sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
-import { usePluginsIndex } from '@client/src/hooks/use-plugins';
+import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
@@ -277,11 +277,15 @@ const KEEP_PHONE: readonly KeepSpec[] = [
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
-  // 首屏骨架的侧栏和成品一样宽（T1253）：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
+  const loc = useLocation();
+  const how = useNavigationType();
+  const isDirectApp: boolean = loc.pathname.startsWith('/apps/');
+  // 首屏骨架的侧栏和成品一样宽：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
   const sideMini: boolean = useCollapsed() || !wide;
-  const { isLoading, isError, error, refetch, data } = useSnapshot();
+  const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
   const ops = useSettings().data?.data?.ops;
-  const pluginsIdx = usePluginsIndex(pluginsSupported(ops), false);
+  const pluginsReady: boolean = ops !== undefined ? pluginsSupported(ops) : (isDirectApp || Boolean(readCachedPluginsIndex()));
+  const pluginsIdx = usePluginsIndex(pluginsReady, false);
   const appKeys: ReadonlySet<string> | undefined = useMemo(() => {
     const idxData = pluginsIdx.data?.data;
     if (!idxData) return undefined;
@@ -290,8 +294,6 @@ const Shell: React.FC = () => {
   useSnapshotCache();
   // 发版之前打开、没刷新的旧页面：切走时自动刷新（旧页面按旧规则算话交给谁，修过的串台会再出现）
   useStaleReload();
-  const loc = useLocation();
-  const how = useNavigationType();
   // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
   const navigate = useNavigate();
   const splitState: SplitLayoutState = useSplitLayout();
@@ -764,7 +766,7 @@ const Shell: React.FC = () => {
       },
     };
   }, [desktop, inSettings, loc, how, splitState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit]);
-  if (isLoading) {
+  if (isLoading && !isDirectApp) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
       <div className={cls} data-testid="first-load">
@@ -793,7 +795,7 @@ const Shell: React.FC = () => {
       </div>
     );
   }
-  if (isError && !data) {
+  if (isError && !data && !isDirectApp) {
     return (
       <div className={cls}>
         <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 10, padding: 24, textAlign: 'center' }}>

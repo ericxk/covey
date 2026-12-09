@@ -21,6 +21,8 @@ export interface SendOptions {
   t0?: bigint;
   /** 给弱 ETag，If-None-Match 对上了回 304 */
   etag?: boolean;
+  /** HTTP 状态码（默认 200，POST 接口可传 201） */
+  status?: number;
 }
 
 const ms = (n: number): string => (Number.isFinite(n) && n > 0 ? n : 0).toFixed(1);
@@ -71,7 +73,7 @@ export function sendJson(req: Request, res: Response, payload: unknown, opts: Se
       return 0;
     }
   }
-  res.statusCode = 200;
+  res.statusCode = opts.status ?? 200;
   res.setHeader('Content-Length', String(body.length));
   res.end(body);
   return body.length;

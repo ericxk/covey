@@ -5,16 +5,17 @@
  */
 import { memory, type Pressure } from './workbench.guard';
 
-export type WakeChannel = 'inbox' | 'ack' | 'plugin_dirty';
+export type WakeChannel = 'inbox' | 'ack' | 'plugin_dirty' | 'image_full';
 
 const waiting = new Map<WakeChannel, Set<() => void>>([
   ['inbox', new Set()],
   ['ack', new Set()],
   ['plugin_dirty', new Set()],
+  ['image_full', new Set()],
 ]);
-/** 同时挂着的请求上限，每条通道各算：多了就不挂（马上按当时的库返回）。取件只有 Covey 在等；回执是页面上每个在等的操作；plugin_dirty 是活跃聊天页的脏通知长轮询 */
-export const MAX_HELD: Record<WakeChannel, number> = { inbox: 4, ack: 16, plugin_dirty: 8 };
-const held: Record<WakeChannel, number> = { inbox: 0, ack: 0, plugin_dirty: 0 };
+/** 同时挂着的请求上限，每条通道各算：多了就不挂（马上按当时的库返回）。取件只有 Covey 在等；回执是页面上每个在等的操作；plugin_dirty 是活跃聊天页的脏通知长轮询；image_full 是灯箱按需等原图补传 */
+export const MAX_HELD: Record<WakeChannel, number> = { inbox: 4, ack: 16, plugin_dirty: 8, image_full: 8 };
+const held: Record<WakeChannel, number> = { inbox: 0, ack: 0, plugin_dirty: 0, image_full: 0 };
 /** 内存水位（workbench.guard.ts）：单测换成假的 */
 let pressure: () => Pressure = () => memory.pressure();
 export function setPressureForTest(fn: () => Pressure): void {

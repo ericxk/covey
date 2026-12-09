@@ -8,6 +8,7 @@ import type {
   MemoryKeyResponse,
   PluginDetailData,
   PluginDetailResponse,
+  PluginDirtyLogItem,
   PluginDirtyResponse,
   PluginIndexData,
   PluginIndexResponse,
@@ -37,12 +38,133 @@ export interface PluginDirtySnapshot {
   rev: string;
   index_rev: string;
   dirty_revs: Record<string, number>;
+  badge_revs: Record<string, number>;
+  badge_sig: string;
+  dirty_logs: Record<string, PluginDirtyLogItem[]>;
   at: string;
 }
 
-/** 从 plugin:index 快照提取全部工作台入口的 dirty_rev 映射与稳定签名 */
+interface ParsedDirtySince {
+  dirtyRevs: Record<string, number>;
+  badgeSig: string;
+}
+
+function parseDirtySince(since: string): ParsedDirtySince | null {
+  const raw = since.trim();
+  if (!raw) return null;
+  let dirtyPart = raw;
+  let badgeSig = '';
+  const badgeIdx = raw.indexOf('|b:');
+  if (badgeIdx >= 0) {
+    dirtyPart = raw.slice(0, badgeIdx);
+    badgeSig = raw.slice(badgeIdx + 3);
+  } else if (raw.startsWith('b:')) {
+    dirtyPart = '';
+    badgeSig = raw.slice(2);
+  }
+  const dirtyRevs: Record<string, number> = {};
+  if (dirtyPart.startsWith('d:')) {
+    for (const seg of dirtyPart.slice(2).split(';')) {
+      const eq = seg.lastIndexOf('=');
+      if (eq <= 0) continue;
+      const k = seg.slice(0, eq);
+      const n = Number(seg.slice(eq + 1));
+      if (k && Number.isFinite(n) && n > 0) dirtyRevs[k] = Math.floor(n);
+    }
+  }
+  return { dirtyRevs, badgeSig };
+}
+
+function normalizeDirtyLog(raw: unknown): PluginDirtyLogItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PluginDirtyLogItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as { rev?: unknown; chats?: unknown; all?: unknown };
+    const rev = typeof rec.rev === 'number' && Number.isFinite(rec.rev) && rec.rev > 0 ? Math.floor(rec.rev) : 0;
+    if (!rev) continue;
+    const chats: string[] = [];
+    if (Array.isArray(rec.chats)) {
+      const seen = new Set<string>();
+      for (const cid of rec.chats) {
+        const s = str(cid);
+        if (s && s.length <= 128 && !seen.has(s)) {
+          seen.add(s);
+          chats.push(s);
+          if (chats.length >= 32) break;
+        }
+      }
+    }
+    out.push({
+      rev,
+      ...(chats.length ? { chats } : {}),
+      ...(rec.all === true ? { all: true } : {}),
+    });
+  }
+  out.sort((a, b) => a.rev - b.rev);
+  return out;
+}
+
+function dirtyDeltaFields(
+  latest: PluginDirtySnapshot,
+  since: string,
+): Pick<PluginDirtyResponse, 'chat_ids' | 'chat_ids_by_entry' | 'badge_changed' | 'badge_revs' | 'full_refresh'> {
+  const baseBadgeRevs = Object.keys(latest.badge_revs).length ? { badge_revs: latest.badge_revs } : {};
+  const parsed = parseDirtySince(since);
+  if (!parsed) {
+    return {
+      chat_ids: [],
+      chat_ids_by_entry: {},
+      badge_changed: false,
+      full_refresh: false,
+      ...baseBadgeRevs,
+    };
+  }
+  const badgeChanged = latest.badge_sig !== parsed.badgeSig;
+  const allChats = new Set<string>();
+  const byEntry: Record<string, string[]> = {};
+  let fullRefresh = false;
+  for (const [k, curRev] of Object.entries(latest.dirty_revs)) {
+    const prevRev = parsed.dirtyRevs[k] ?? 0;
+    if (curRev <= prevRev) continue;
+    const logs = latest.dirty_logs[k] ?? [];
+    if (prevRev <= 0 || !logs.length || logs[0].rev > prevRev + 1) {
+      fullRefresh = true;
+      continue;
+    }
+    const relevant = logs.filter((ev) => ev.rev > prevRev && ev.rev <= curRev);
+    if (!relevant.length || relevant.some((ev) => ev.all === true)) {
+      fullRefresh = true;
+      continue;
+    }
+    const entryChats: string[] = [];
+    const seen = new Set<string>();
+    for (const ev of relevant) {
+      for (const cid of ev.chats ?? []) {
+        if (!seen.has(cid)) {
+          seen.add(cid);
+          entryChats.push(cid);
+          allChats.add(cid);
+        }
+      }
+    }
+    byEntry[k] = entryChats;
+  }
+  return {
+    chat_ids: Array.from(allChats),
+    chat_ids_by_entry: byEntry,
+    badge_changed: badgeChanged,
+    full_refresh: fullRefresh,
+    ...baseBadgeRevs,
+  };
+}
+
+/** 从 plugin:index 快照提取全部工作台入口的 dirty_rev、角标签名、增量变更日志与稳定签名 */
 export function extractPluginDirty(idx: PluginIndexResponse | null): PluginDirtySnapshot {
   const dirtyRevs: Record<string, number> = {};
+  const badgeRevs: Record<string, number> = {};
+  const badgeTokens: Record<string, string> = {};
+  const dirtyLogs: Record<string, PluginDirtyLogItem[]> = {};
   const items = Array.isArray(idx?.data?.items) ? idx.data.items : [];
   for (const item of items) {
     if (!item || typeof item !== 'object') continue;
@@ -52,19 +174,46 @@ export function extractPluginDirty(idx: PluginIndexResponse | null): PluginDirty
     if (!Array.isArray(entries)) continue;
     for (const entry of entries) {
       if (!entry || typeof entry !== 'object') continue;
-      const rec = entry as { entry_id?: unknown; id?: unknown; dirty_rev?: unknown };
+      const rec = entry as {
+        entry_id?: unknown;
+        id?: unknown;
+        dirty_rev?: unknown;
+        badge_rev?: unknown;
+        badge?: unknown;
+        dirty_log?: unknown;
+      };
       const eid = str(rec.entry_id ?? rec.id);
+      if (!eid) continue;
+      const key = `${pid}/${eid}`;
       const rawRev = rec.dirty_rev;
-      if (eid && typeof rawRev === 'number' && Number.isFinite(rawRev) && rawRev > 0) {
-        dirtyRevs[`${pid}/${eid}`] = Math.floor(rawRev);
+      if (typeof rawRev === 'number' && Number.isFinite(rawRev) && rawRev > 0) {
+        dirtyRevs[key] = Math.floor(rawRev);
       }
+      const rawBadgeRev = rec.badge_rev;
+      const bRev = typeof rawBadgeRev === 'number' && Number.isFinite(rawBadgeRev) && rawBadgeRev > 0 ? Math.floor(rawBadgeRev) : 0;
+      if (bRev > 0) badgeRevs[key] = bRev;
+      const bObj = rec.badge && typeof rec.badge === 'object' ? (rec.badge as { text?: unknown; tone?: unknown }) : null;
+      const bText = bObj ? str(bObj.text) : '';
+      const bTone = bObj ? str(bObj.tone) : '';
+      if (bRev > 0 || bText || bTone) {
+        badgeTokens[key] = `${bRev}:${encodeURIComponent(bText)}:${bTone}`;
+      }
+      const logs = normalizeDirtyLog(rec.dirty_log);
+      if (logs.length) dirtyLogs[key] = logs;
     }
   }
   const indexRev = idx?.rev ?? '';
-  const keys = Object.keys(dirtyRevs).sort();
-  const dirtySig = keys.map((k) => `${k}=${dirtyRevs[k]}`).join(';');
-  const rev = dirtySig ? `d:${dirtySig}` : indexRev ? `i:${indexRev}` : '';
-  return { rev, index_rev: indexRev, dirty_revs: dirtyRevs, at: idx?.at ?? '' };
+  const dirtySig = Object.keys(dirtyRevs)
+    .sort()
+    .map((k) => `${k}=${dirtyRevs[k]}`)
+    .join(';');
+  const badgeSig = Object.keys(badgeTokens)
+    .sort()
+    .map((k) => `${k}=${badgeTokens[k]}`)
+    .join(';');
+  const baseRev = dirtySig ? `d:${dirtySig}` : indexRev ? `i:${indexRev}` : '';
+  const rev = badgeSig ? (baseRev ? `${baseRev}|b:${badgeSig}` : `b:${badgeSig}`) : baseRev;
+  return { rev, index_rev: indexRev, dirty_revs: dirtyRevs, badge_revs: badgeRevs, badge_sig: badgeSig, dirty_logs: dirtyLogs, at: idx?.at ?? '' };
 }
 
 /** 设置类条目的读：门面类（workbench.query.service.ts）转过来 */
@@ -164,41 +313,46 @@ export class SettingsReads {
     return { rev: str(o.rev), data: o.data as PluginIndexData, at: str(o.at) };
   }
 
-  /** 长轮询插件工作台脏版本（复用 wake('plugin_dirty')，内存吃紧或挂起满额自动降级短回） */
+  /** 长轮询插件工作台脏版本（复用 wake('plugin_dirty')，返回自 since 起的增量 chat_ids 与 badge_changed，内存吃紧自动降级短回） */
   async pluginsDirty(
     since = '',
     waitMs = 0,
     aborted: () => boolean = () => false,
   ): Promise<PluginDirtyResponse> {
+    const build = (snap: PluginDirtySnapshot, changed: boolean, waited: boolean, degraded: boolean): PluginDirtyResponse => ({
+      rev: snap.rev,
+      index_rev: snap.index_rev,
+      dirty_revs: snap.dirty_revs,
+      ...dirtyDeltaFields(snap, since),
+      changed,
+      waited,
+      degraded,
+      at: snap.at,
+    });
     let latest = extractPluginDirty(await this.pluginsIndex());
     if (!since || latest.rev !== since) {
-      return {
-        ...latest,
-        changed: Boolean(since && latest.rev !== since),
-        waited: false,
-        degraded: pressureNow() !== 'ok',
-      };
+      return build(latest, Boolean(since && latest.rev !== since), false, pressureNow() !== 'ok');
     }
     if (waitMs <= 0 || !canHold('plugin_dirty')) {
-      return {
-        ...latest,
-        changed: false,
-        waited: false,
-        degraded: waitMs > 0 ? !canHold('plugin_dirty') : pressureNow() !== 'ok',
-      };
+      return build(latest, false, false, waitMs > 0 ? !canHold('plugin_dirty') : pressureNow() !== 'ok');
     }
+    let firstCheck = true;
     return waitFor<PluginDirtyResponse>(
       'plugin_dirty',
       waitMs,
       PLUGIN_DIRTY_STEP_MS,
       async () => {
+        if (firstCheck) {
+          firstCheck = false;
+          return null;
+        }
         latest = extractPluginDirty(await this.pluginsIndex());
         if (latest.rev !== since) {
-          return { ...latest, changed: true, waited: true, degraded: false };
+          return build(latest, true, true, false);
         }
         return null;
       },
-      () => ({ ...latest, changed: false, waited: true, degraded: pressureNow() !== 'ok' }),
+      () => build(latest, false, true, pressureNow() !== 'ok'),
       aborted,
     );
   }

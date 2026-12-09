@@ -12,12 +12,58 @@ import { KEEP_MS, quietWhenHidden } from './query-shared';
 export const PLUGINS_INDEX_KEY = ['plugins', 'index'] as const;
 export const pluginDetailKey = (id: string) => ['plugins', 'item', id] as const;
 
+const PLUGINS_INDEX_CACHE_PREFIX = 'covey.plugins.index.v1.';
+const PLUGINS_INDEX_CACHE_MAX_CHARS = 256 * 1024;
+const PLUGINS_INDEX_WHO_KEY = 'covey.snap.who';
+
+function pluginsCacheKey(): string {
+  try {
+    const who = (typeof window !== 'undefined' ? window.localStorage.getItem(PLUGINS_INDEX_WHO_KEY) : null) || 'default';
+    return `${PLUGINS_INDEX_CACHE_PREFIX}${who.slice(0, 64)}`;
+  } catch {
+    return `${PLUGINS_INDEX_CACHE_PREFIX}default`;
+  }
+}
+
+/** 读取本地缓存的插件清单，供直达 /apps/<plugin>/<page> 时立即挂载应用并读取 IndexedDB */
+export function readCachedPluginsIndex(): PluginIndexResponse | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const raw = window.localStorage.getItem(pluginsCacheKey());
+    if (!raw || raw.length > PLUGINS_INDEX_CACHE_MAX_CHARS) return undefined;
+    const parsed = JSON.parse(raw) as PluginIndexResponse | null;
+    if (parsed && typeof parsed === 'object' && parsed.data && Array.isArray(parsed.data.items)) {
+      return parsed;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+export function writeCachedPluginsIndex(value: PluginIndexResponse | null): void {
+  if (typeof window === 'undefined' || !value || !value.data || !Array.isArray(value.data.items)) return;
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized.length > PLUGINS_INDEX_CACHE_MAX_CHARS) return;
+    window.localStorage.setItem(pluginsCacheKey(), serialized);
+  } catch {
+    // 隐私模式或配额满时静默忽略
+  }
+}
+
 export const usePluginsIndex = (enabled = true, poll = true) => {
   const active: boolean = usePaneActive();
   return useQuery<PluginIndexResponse | null>({
     queryKey: PLUGINS_INDEX_KEY,
-    queryFn: fetchPluginsIndex,
+    queryFn: async () => {
+      const res = await fetchPluginsIndex();
+      if (res) writeCachedPluginsIndex(res);
+      return res;
+    },
     enabled,
+    initialData: () => readCachedPluginsIndex(),
+    initialDataUpdatedAt: 0,
     staleTime: poll ? 10_000 : 60_000,
     refetchOnWindowFocus: false,
     ...quietWhenHidden(active),

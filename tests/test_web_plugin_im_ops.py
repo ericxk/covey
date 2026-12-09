@@ -703,8 +703,9 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 path = os.path.join(root, "avatars", key + ".png")
                 if key == "av_out":
                     path = os.path.join(os.path.dirname(root), "av_out.png")
-                with open(path, "wb") as out:
-                    out.write(png if key != "av_fake" else b"<svg/>")
+                if not os.path.exists(path):
+                    with open(path, "wb") as out:
+                        out.write(png if key != "av_fake" else b"<svg/>")
                 rows.append({"key": key, "file_path": path, "size_bytes": os.path.getsize(path)})
             rows.append({"key": "not_asked", "file_path": os.path.join(root, "avatars", "av_ok.png")})
             send({"jsonrpc": "2.0", "id": rid, "result": {"avatars": rows}})
@@ -929,7 +930,12 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual((ok["data"]["w"], ok["data"]["h"]), (1, 1))
         self.assertNotIn("file_path", ok["data"])
         posted = [path for method, path, _ in self.web.seen if method == "POST" and path.startswith("/sync/image")]
-        self.assertEqual(len([p for p in posted if p == "/sync/image"]), 2)  # 缩略图和大图各一份
+        # im.media 缩略图先行上传即刻返回，后台异步补传原图
+        self.assertGreaterEqual(len([p for p in posted if p == "/sync/image"]), 1)
+        if self.sync.images is not None:
+            self.sync.images.wait_background(5.0)
+        posted_after = [path for method, path, _ in self.web.seen if method == "POST" and path.startswith("/sync/image")]
+        self.assertEqual(len([p for p in posted_after if p == "/sync/image"]), 2)  # 缩略图和大图各一份
         again = self._run_op(**base, resource_key="ok")
         self.assertEqual(again["data"]["image_id"], ok["data"]["image_id"])
         self.assertEqual(len([path for method, path, _ in self.web.seen if path == "/sync/image"]), 2)  # 同一张图只传一次
@@ -1494,7 +1500,7 @@ class WebPluginImOpsTest(WebCase):
         def traced_request(method, path, body=None):
             seen_calls.append((method, path, body))
             urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
-            if path == "/sync/image":
+            if path in ("/sync/image", "/sync/images/batch"):
                 got_lock = images.lock.acquire(blocking=False)
                 lock_free_during_upload.append(got_lock)
                 if got_lock:
@@ -1505,23 +1511,56 @@ class WebPluginImOpsTest(WebCase):
         with mock.patch.object(self.sync.client, "request", side_effect=traced_request), \
                 mock.patch.object(web_images, "write_json", wraps=web_images.write_json) as mock_write:
             uploaded = self.sync.put_plugin_images(items, thumb_only=True)
+            images.wait_background(5.0)
 
         self.assertEqual(len(uploaded), 4)
         self.assertTrue(all(u and u["id"] for u in uploaded))
         have_calls = [body for _, path, body in seen_calls if path == "/sync/images/have"]
+        batch_calls = [body for _, path, body in seen_calls if path == "/sync/images/batch"]
         img_calls = [body for _, path, body in seen_calls if path == "/sync/image"]
         self.assertEqual(len(have_calls), 1, "batch should issue a single /sync/images/have request")
         self.assertEqual(have_calls[0].get("v"), "thumb")
-        self.assertEqual(len(img_calls), 4, "thumb_only should upload only thumb, never full")
-        self.assertTrue(all(body["v"] == "thumb" for body in img_calls))
-        self.assertTrue(all(urgent_flags), "all batch image calls including worker threads must run under urgent()")
+        self.assertEqual(len(batch_calls), 1, "thumb_only batch should pack into one /sync/images/batch request")
+        self.assertEqual(len(batch_calls[0]["items"]), 4)
+        self.assertTrue(all(row["v"] == "thumb" for row in batch_calls[0]["items"]))
+        self.assertEqual(len(img_calls), 0)
+        self.assertTrue(all(urgent_flags), "all batch image calls must run under urgent()")
         self.assertTrue(all(lock_free_during_upload), "network image upload must not hold WebImages.lock")
         self.assertEqual(mock_write.call_count, 1, "batch should flush images.json only once at the end")
+
+        # Older server returning 404 on /sync/images/batch automatically falls back to single /sync/image uploads.
+        seen_calls.clear()
+        lock_free_during_upload.clear()
+        urgent_flags.clear()
+        more_items = [(make_png((10, i * 50, 80)), "image/png") for i in range(3)]
+
+        def traced_404(method, path, body=None):
+            seen_calls.append((method, path, body))
+            urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
+            if path == "/sync/images/batch":
+                raise app_web.WebError("http 404", 404)
+            if path == "/sync/image":
+                got_lock = images.lock.acquire(blocking=False)
+                lock_free_during_upload.append(got_lock)
+                if got_lock:
+                    images.lock.release()
+            return orig_request(method, path, body)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=traced_404):
+            fb_uploaded = self.sync.put_plugin_images(more_items, thumb_only=True)
+            images.wait_background(5.0)
+        self.assertEqual(len(fb_uploaded), 3)
+        self.assertTrue(all(u and u["id"] for u in fb_uploaded))
+        self.assertEqual(len([p for _, p, _ in seen_calls if p == "/sync/images/batch"]), 1)
+        self.assertEqual(len([p for _, p, _ in seen_calls if p == "/sync/image"]), 3)
+        self.assertTrue(all(urgent_flags))
+        self.assertTrue(all(lock_free_during_upload))
 
         # Subsequent full upload for the same bytes upgrades from thumb_only to full.
         seen_calls.clear()
         with mock.patch.object(self.sync.client, "request", side_effect=traced_request):
             full_res = self.sync.put_plugin_image(items[0][0], "image/png", thumb_only=False)
+            images.wait_background(5.0)
         self.assertEqual(full_res["id"], uploaded[0]["id"])
         full_parts = [body["v"] for _, path, body in seen_calls if path == "/sync/image"]
         self.assertIn("full", full_parts)
@@ -1679,6 +1718,41 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(r_treply["state"], "done")
         self.assertEqual(r_treply["data"]["thread_id"], "omt_1")
         self.assertEqual(r_treply["data"]["reply_count"], 9)
+
+    def test_workbench_dirty_chat_ids_badge_rev_and_avatar_path_cache(self):
+        from covey.core import plugin_media
+
+        self.sync.inbox_once()
+        wp = self.sync.ops.web_plugins
+        self.addCleanup(lambda: self.sync.images and self.sync.images.wait_background(5.0))
+
+        # 1) dirty_log carries chat_ids / all, and badge_rev only increments when badge actually changes.
+        with mock.patch.object(web_plugins, "WORKBENCH_DIRTY_THROTTLE_SECONDS", 60.0):
+            self.assertTrue(wp.handle_workbench_dirty("demo-im", {"entry_id": "messages", "scope": "chat", "chat_id": "c_1", "badge": {"text": "2", "tone": "fail"}}))
+            self.assertTrue(wp.handle_workbench_dirty("demo-im", {"entry_id": "messages", "scope": "chat", "chat_id": "c_2", "badge": {"text": "2", "tone": "fail"}}))
+            self.assertTrue(wp.handle_workbench_dirty("demo-im", {"entry_id": "messages", "scope": "chats", "chat_ids": ["c_3", "c_1"]}))
+            self.assertTrue(wp.handle_workbench_dirty("demo-im", {"entry_id": "messages", "scope": "chats"}))
+        self.sync.push_plugins(full=True, force=True)
+        idx = self._latest_index()
+        wb = next(item for item in idx["items"] if item["id"] == "demo-im")["workbench"][0]
+        self.assertEqual(wb["badge"], {"text": "2", "tone": "fail"})
+        self.assertEqual(wb["badge_rev"], 1, "identical badge update must not bump badge_rev")
+        logs = wb.get("dirty_log") or []
+        self.assertEqual(len(logs), 4)
+        self.assertEqual(logs[0]["chats"], ["c_1"])
+        self.assertEqual(logs[1]["chats"], ["c_2"])
+        self.assertEqual(logs[2]["chats"], ["c_3", "c_1"])
+        self.assertTrue(logs[3].get("all"))
+
+        # 2) im_avatars second fetch reuses images.json path cache without re-reading picture bytes.
+        first = self._run_op(action="im_avatars", plugin_id="demo-im", keys=["av_ok"])
+        self.assertEqual(first["state"], "done")
+        if self.sync.images is not None:
+            self.sync.images.wait_background(5.0)
+        with mock.patch.object(plugin_media, "read_picture", side_effect=AssertionError("hot avatar must skip read_picture")):
+            second = self._run_op(action="im_avatars", plugin_id="demo-im", keys=["av_ok"])
+        self.assertEqual(second["state"], "done")
+        self.assertEqual(second["data"]["avatars"], first["data"]["avatars"])
 
 
 if __name__ == "__main__":

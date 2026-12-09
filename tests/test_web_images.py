@@ -36,7 +36,7 @@ class ImageWeb(Web):
     a status for the image paths alone."""
 
     def __init__(self, test):
-        self.images, self.have, self.refuse, self.refuse_image = {}, set(), 0, 0
+        self.images, self.have, self.refuse, self.refuse_image, self.refuse_batch = {}, set(), 0, 0, 0
         super().__init__(test)
 
     def handle(self, handler, body):
@@ -46,6 +46,15 @@ class ImageWeb(Web):
             status, answer = 200, {"ok": True}
             if self.refuse or (self.refuse_image and handler.path == "/sync/image"):
                 status, answer = self.refuse or self.refuse_image, {"ok": False}
+            elif handler.path == "/sync/images/batch":
+                if self.refuse_batch:
+                    status, answer = self.refuse_batch, {"ok": False}
+                else:
+                    uploaded = []
+                    for item in request.get("items") or ():
+                        self.images[(item["id"], item["v"])] = item
+                        uploaded.append(item["id"])
+                    answer = {"ok": True, "uploaded": uploaded}
             elif handler.path.startswith("/sync/images/have"):
                 answer = {"have": [each for each in request["ids"] if each in self.have]}
                 if self.limits is not None:  # Web.limits: a page of data contract v44 says what it takes here too.
@@ -407,7 +416,7 @@ class TouchImageTest(ImagesCase):
         held, done = threading.Event(), threading.Event()
 
         def pass_uploading():
-            with self.sync.images.lock:
+            with self.sync.images.upload_lock:
                 held.set()
                 done.wait(5)
         thread = threading.Thread(target=pass_uploading, daemon=True)
@@ -653,3 +662,109 @@ class CardFallbackDisplayTest(ImagesCase):
             refs, dropped = images.sent_with_dropped(f"`{chart}` `{rocket}`", TOPIC, T0, T0)
         self.assertEqual([ref["id"] for ref in refs], [chart_id])
         self.assertEqual(dropped, 1)
+
+    def test_batch_upload_404_fallback_path_cache_async_full_and_off_lock(self):
+        self.sync.images_ready()
+        images = self.sync.images
+        assert images is not None
+        self.addCleanup(images.wait_background, 5.0)
+
+        # 1) Background topic upload holding upload_lock must NOT block interactive put_bytes / put_batch.
+        av1 = png(self.media / "av_1.png", size=(64, 64), color=(10, 40, 200))
+        av2 = png(self.media / "av_2.png", size=(64, 64), color=(200, 40, 10))
+        with images.upload_lock:
+            got = images.put_batch(
+                self.sync.client,
+                [(av1.read_bytes(), "image/png"), (av2.read_bytes(), "image/png")],
+                thumb_only=True,
+                now=T0,
+            )
+        self.assertEqual(len(got), 2)
+        self.assertTrue(all(row and row["id"] for row in got))
+        batch_posts = [p for _, p, _ in self.web.seen if p == "/sync/images/batch"]
+        single_posts = [p for _, p, _ in self.web.seen if p == "/sync/image"]
+        self.assertEqual(len(batch_posts), 1, "thumbnails should pack into one POST /sync/images/batch")
+        self.assertEqual(len(single_posts), 0)
+        images.wait_background(5.0)
+
+        # 2) Older server returning 404 on /sync/images/batch automatically falls back to single /sync/image uploads.
+        self.web.seen.clear()
+        self.web.refuse_batch = 404
+        av3 = png(self.media / "av_3.png", size=(64, 64), color=(20, 180, 60))
+        av4 = png(self.media / "av_4.png", size=(64, 64), color=(180, 180, 20))
+        got_fb = images.put_batch(
+            self.sync.client,
+            [(av3.read_bytes(), "image/png"), (av4.read_bytes(), "image/png")],
+            thumb_only=True,
+            now=T0,
+        )
+        self.assertEqual(len(got_fb), 2)
+        self.assertTrue(all(row and row["id"] for row in got_fb))
+        self.assertEqual(len([p for _, p, _ in self.web.seen if p == "/sync/images/batch"]), 1)
+        self.assertEqual(len([p for _, p, _ in self.web.seen if p == "/sync/image"]), 2)
+        self.web.refuse_batch = 0
+        images._batch_unsupported_until = 0.0
+
+        # 3) put_batch_files reuses images.json files cache to skip disk read & hashing on hot avatars.
+        reads = []
+        st3 = av3.stat()
+        av5 = png(self.media / "av_5.png", size=(64, 64), color=(90, 90, 220))
+        st5 = av5.stat()
+
+        def load_file(p):
+            reads.append(p.name)
+            return p.read_bytes(), "image/png"
+
+        first_files = images.put_batch_files(
+            self.sync.client,
+            [
+                (str(av5), st5.st_size, st5.st_mtime_ns, lambda: load_file(av5)),
+                (str(av3), st3.st_size, st3.st_mtime_ns, lambda: load_file(av3)),
+            ],
+            thumb_only=True,
+            now=T0,
+        )
+        self.assertEqual(len(first_files), 2)
+        self.assertEqual(set(reads), {"av_5.png", "av_3.png"})
+        images.wait_background(5.0)
+        reads.clear()
+        self.web.seen.clear()
+        second_files = images.put_batch_files(
+            self.sync.client,
+            [
+                (str(av5), st5.st_size, st5.st_mtime_ns, lambda: load_file(av5)),
+                (str(av3), st3.st_size, st3.st_mtime_ns, lambda: load_file(av3)),
+            ],
+            thumb_only=True,
+            now=T0 + 1,
+        )
+        self.assertEqual([r["id"] for r in second_files], [r["id"] for r in first_files])
+        self.assertEqual(reads, [], "hot avatars cached by (path, size, mtime_ns) must skip disk read & hash")
+        self.assertEqual(self.web.seen, [], "hot avatars must not hit network again")
+
+        # 4) put_bytes(async_full=True) uploads thumb first and returns immediately, then completes full asynchronously;
+        #    thumb_only state persists across images.json reload.
+        big = png(self.media / "chat_big.png", size=(800, 600), color=(40, 140, 180))
+        raw_big = big.read_bytes()
+        gate = threading.Event()
+        orig_req = self.sync.client.request
+
+        def gated_req(method, path, body=None):
+            if path == "/sync/image" and isinstance(body, dict) and body.get("v") == "full":
+                gate.wait(5.0)
+            return orig_req(method, path, body)
+
+        self.web.seen.clear()
+        with mock.patch.object(self.sync.client, "request", side_effect=gated_req):
+            shown = images.put_bytes(self.sync.client, raw_big, "image/png", now=T0, async_full=True)
+            ident = shown["id"]
+            self.assertIn((ident, "thumb"), self.web.images)
+            self.assertNotIn((ident, "full"), self.web.images)
+            self.assertIn(ident, images.thumb_only_ids)
+            images.save(T0)
+            reloaded = web_images.WebImages(self.state)
+            self.assertIn(ident, reloaded.thumb_only_ids)
+            gate.set()
+            images.wait_background(5.0)
+        self.assertIn((ident, "full"), self.web.images)
+        self.assertNotIn(ident, images.thumb_only_ids)

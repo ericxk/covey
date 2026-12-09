@@ -3606,3 +3606,162 @@ test('包 A 性能优化端到端：精简快照剥离专项大字段、辅助�
     rmSync(assetsDir, { recursive: true, force: true });
   }
 });
+
+test('二轮提速端到端：images/batch、缩略图缓存、full?wait=5 唤醒、outbox?wait=5 一跳直返与 dirty 增量载荷', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+
+  // 1) POST /openapi/sync/images/batch：批量上传缩略图 + 非 thumb 进 rejected + 超 20 张 400
+  const tinyWebp = Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00', 'binary');
+  const fullWebp = Buffer.from('RIFF\x1c\x00\x00\x00WEBPVP8L\x0f\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00\xaa\xbb', 'binary');
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const bIds = ['f1000000000000000000000000000001', 'f1000000000000000000000000000002'];
+  const batchRes = await open('images/batch', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { id: bIds[0], v: 'thumb', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+        { id: bIds[1], v: 'thumb', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+        { id: 'f1000000000000000000000000000003', v: 'full', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+      ],
+    },
+  });
+  assert.equal(batchRes.status < 300, true, await batchRes.clone().text());
+  const batchBody = await batchRes.json();
+  assert.deepEqual(batchBody.uploaded.sort(), bIds);
+  assert.equal(batchBody.rejected?.length, 1);
+
+  const tooMany = await open('images/batch', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: Array.from({ length: 21 }, (_, i) => ({
+        id: `f2${String(i).padStart(30, '0')}`,
+        v: 'thumb',
+        mime: 'image/webp',
+        w: 64,
+        h: 64,
+        expires_at: exp,
+        data: tinyWebp.toString('base64'),
+      })),
+    },
+  });
+  assert.equal(tooMany.status, 400);
+
+  // 2) GET /api/images/:id?v=thumb 正常命中 immutable；仅有 thumb 时 ?v=full 回 no-store + X-Image-Variant: thumb；
+  //    带 ?v=full&wait=5 挂等，原图补传后毫秒唤醒返回真原图 + immutable
+  const thumbGet = await api(`/api/images/${bIds[0]}?v=thumb`, { cookie });
+  assert.equal(thumbGet.status, 200);
+  assert.equal(thumbGet.headers.get('x-image-variant'), 'thumb');
+  assert.ok((thumbGet.headers.get('cache-control') || '').includes('immutable'));
+
+  const fullFallback = await api(`/api/images/${bIds[0]}?v=full`, { cookie });
+  assert.equal(fullFallback.status, 200);
+  assert.equal(fullFallback.headers.get('x-image-variant'), 'thumb');
+  assert.equal(fullFallback.headers.get('cache-control'), 'no-store');
+
+  const tImg = Date.now();
+  const waitFull = api(`/api/images/${bIds[0]}?v=full&wait=5`, { cookie });
+  await new Promise((r) => setTimeout(r, 120));
+  const upFull = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { id: bIds[0], v: 'full', mime: 'image/webp', w: 800, h: 600, expires_at: exp, data: fullWebp.toString('base64') },
+  });
+  assert.equal(upFull.status < 300, true);
+  const fullReady = await waitFull;
+  assert.equal(fullReady.status, 200);
+  assert.ok(Date.now() - tImg < 2500, '原图补传后应毫秒唤醒 ?v=full&wait=5');
+  assert.equal(fullReady.headers.get('x-image-variant'), 'full');
+  assert.ok((fullReady.headers.get('cache-control') || '').includes('immutable'));
+  assert.deepEqual(Buffer.from(await fullReady.arrayBuffer()), fullWebp);
+
+  // 3) POST /api/outbox?wait=5：只读 plugin_op 一跳直返带 data；写操作忽略 wait 立刻返回 state='new'
+  const readOpId = `op_read_wait_${Date.now()}`;
+  const tOut = Date.now();
+  const readWaitReq = api('/api/outbox?wait=5', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: readOpId,
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', entry_id: 'messages', filter: 'all', limit: 20 },
+    },
+  });
+  await new Promise((r) => setTimeout(r, 120));
+  const ackRead = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{ op_id: readOpId, state: 'done', message: 'ok', data: { ok: true, chats: [], rev: 'r_fast' } }],
+    },
+  });
+  assert.equal(ackRead.status < 300, true);
+  const readWaitRes = await readWaitReq;
+  assert.equal(readWaitRes.status, 201);
+  assert.ok(Date.now() - tOut < 2500, '只读 plugin_op 应由 ack 唤醒一跳直返');
+  const readBody = await readWaitRes.json();
+  assert.equal(readBody.state, 'done');
+  assert.equal(readBody.waited, true);
+  assert.equal(readBody.data?.rev, 'r_fast');
+
+  const writeOpId = `op_write_nowait_${Date.now()}`;
+  const tWrite = Date.now();
+  const writeRes = await api('/api/outbox?wait=5', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: writeOpId,
+      kind: 'plugin_op',
+      payload: { action: 'im_mark_read', plugin_id: 'demo-im', entry_id: 'messages', chat_id: 'c_1', read_pos: 10 },
+    },
+  });
+  assert.equal(writeRes.status, 201);
+  assert.ok(Date.now() - tWrite < 1500, '写操作应忽略 ?wait=5 立刻返回');
+  assert.equal((await writeRes.json()).state, 'new');
+
+  // 4) /api/plugins/dirty 端到端增量 chat_ids 与 badge_changed
+  const pushDirty = (dirtyRev, badgeRev, badge, dirtyLog, ver) => open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [{
+        type: 'settings',
+        key: 'plugin:index',
+        rev: `dirty-e2e-${dirtyRev}-${badgeRev}`,
+        ver,
+        data: {
+          schema_version: 1,
+          items: [{
+            id: 'demo-im',
+            name: '消息示例',
+            workbench: [{
+              entry_id: 'messages',
+              kind: 'im_chat',
+              dirty_rev: dirtyRev,
+              badge_rev: badgeRev,
+              ...(badge ? { badge } : {}),
+              dirty_log: dirtyLog,
+            }],
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal((await pushDirty(30, 1, { text: '4', tone: 'fail' }, [{ rev: 30, chats: ['c_a'] }], 920001)).status < 300, true);
+  const s1 = await (await api('/api/plugins/dirty', { cookie })).json();
+  const waitDirty = api(`/api/plugins/dirty?wait=10&since=${encodeURIComponent(s1.rev)}`, { cookie });
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal((await pushDirty(31, 1, { text: '4', tone: 'fail' }, [{ rev: 30, chats: ['c_a'] }, { rev: 31, chats: ['c_b'] }], 920002)).status < 300, true);
+  const s2 = await (await waitDirty).json();
+  assert.equal(s2.changed, true);
+  assert.equal(s2.badge_changed, false);
+  assert.equal(s2.full_refresh, false);
+  assert.deepEqual(s2.chat_ids, ['c_b']);
+});

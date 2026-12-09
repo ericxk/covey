@@ -5,13 +5,13 @@ import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
-import { isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
+import { isPluginReadAction, isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
 import { artifactFetchResultOf, shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
 /** 挂着等回执时多久查一次库（毫秒） */
-const OUTBOX_STEP_MS = 250;
+export const OUTBOX_STEP_MS = 100;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 
@@ -39,7 +39,7 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
 
 /** 发件箱的写和查：门面类（workbench.query.service.ts）转过来 */
 export class OutboxStore {
-  /** 挂着等回执的请求各自每 250 毫秒查一次：同一时刻的合成一条 `op_id in (...)`（T876） */
+  /** 挂着等回执的请求各自每 100 毫秒查一次：同一时刻的合成一条 `op_id in (...)` */
   private readonly db: Executes;
   private readonly acks: Batcher<string, OutboxStatus>;
 
@@ -156,7 +156,37 @@ export class OutboxStore {
   }
 
   /**
-   * 一条发件的结果（页面按 op_id 问）。waitMs > 0（v38，?wait=<秒>）：它还是 new 就挂着，每 200 毫秒查一次库
+   * 建单并在只读 plugin_op 带 waitMs > 0 时原地等回执一跳直返，省去前端二次 GET /api/outbox/:opId 往返。
+   * 写操作或非 plugin_op 忽略 waitMs 立即返回建单结果；等满超时仍未 ack 时返回 state='new' 由前端无缝续轮询。
+   */
+  async addOutboxAndWait(
+    req: OutboxRequest,
+    waitMs = 0,
+    aborted: () => boolean = () => false,
+  ): Promise<OutboxResponse> {
+    const created: OutboxResponse = await this.addOutbox(req);
+    const action: unknown = (req?.payload as Record<string, unknown> | undefined)?.action;
+    if (waitMs <= 0 || req?.kind !== 'plugin_op' || !isPluginReadAction(action)) {
+      return created;
+    }
+    const status: OutboxStatus = await this.outboxStatus(
+      created.op_id,
+      created.state === 'new' ? waitMs : 0,
+      aborted,
+    );
+    return {
+      seq: created.seq,
+      op_id: created.op_id,
+      state: status.state,
+      message: status.message,
+      ...(status.patched ? { patched: status.patched } : {}),
+      ...(status.data ? { data: status.data } : {}),
+      waited: true,
+    };
+  }
+
+  /**
+   * 一条发件的结果（页面按 op_id 问）。waitMs > 0（?wait=<秒>）：它还是 new 就挂着，每 100 毫秒查一次库
    * （同进程里 Covey 回执会提前叫醒），最多等 waitMs 毫秒，不是 new 了马上返回；没有这条发件仍是 404。不带 wait 和以前一样。
    */
   async outboxStatus(opId: string, waitMs = 0, aborted: () => boolean = () => false): Promise<OutboxStatus> {

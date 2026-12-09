@@ -37,7 +37,7 @@ import type {
 import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX } from '@shared/api.interface';
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
-import { isPluginHeavyReadAction } from './workbench.plugins';
+import { isPluginHeavyReadAction, isPluginReadAction } from './workbench.plugins';
 import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
@@ -331,15 +331,30 @@ export class WorkbenchController {
   /** v19：一轮的图片。只有用户；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。
    *  过期了 410，网页上没有 404，文件存储这会儿取不到 503（页面照这三种分别写“已过期”“没加载出来”并稍后再取）；出错的回答不缓存 */
   @Get('images/:id')
-  async image(@Req() req: Request, @Res() res: Response, @Param('id') id: string, @Query('v') v?: string): Promise<void> {
+  async image(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('id') id: string,
+    @Query('v') v?: string,
+    @Query('wait') wait?: string,
+  ): Promise<void> {
     mustBeOwner(req);
     res.setHeader('Cache-Control', 'no-store');
-    const found = await this.images.get(id, v === 'full' ? 'full' : 'thumb');
+    const want: 'thumb' | 'full' = v === 'full' ? 'full' : 'thumb';
+    const waitMs: number = want === 'full' ? waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000 : 0;
+    let closed = false;
+    if (waitMs > 0) res.once('close', () => { closed = true; });
+    const found = waitMs > 0
+      ? await this.images.getWait(id, want, waitMs, () => closed)
+      : await this.images.get(id, want);
     if (found === 'expired') throw new GoneException('图片已过期');
     if (!found) throw new NotFoundException('网页上没有这张图');
     res.setHeader('Content-Type', found.mime);
     res.setHeader('Content-Length', String(found.data.length));
-    res.setHeader('Cache-Control', 'private, max-age=604800, immutable');
+    res.setHeader('X-Image-Variant', found.variant);
+    // 请求 full 但原图尚未异步补传完、回退返回 thumb 时绝不下发 immutable 强缓存，避免浏览器锁死在缩略图
+    const isFullFallback: boolean = want === 'full' && found.variant === 'thumb';
+    res.setHeader('Cache-Control', isFullFallback ? 'no-store' : 'private, max-age=604800, immutable');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Content-Disposition', 'inline');
@@ -403,13 +418,20 @@ export class WorkbenchController {
   }
 
   @Post('outbox')
-  outbox(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: OutboxRequest): Promise<OutboxResponse> {
+  outbox(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Body() body: OutboxRequest,
+    @Query('wait') wait?: string,
+  ): Promise<void> {
     // plugin_op 可能携带明文密钥或 PIN 码，先剥离 req.body 防止平台日志拦截器落盘
     if (body?.kind === 'plugin_op') forgetBody(req);
     mustBeOwner(req);
     stampBuild(res);
+    const action: string = body?.kind === 'plugin_op'
+      ? str((body.payload as Record<string, unknown> | undefined)?.action).trim()
+      : '';
     if (body?.kind === 'plugin_op' && memory.pressure() === 'critical') {
-      const action: string = str((body.payload as Record<string, unknown> | undefined)?.action).trim();
       if (isPluginHeavyReadAction(action)) {
         res.setHeader('Retry-After', '5');
         throw new ServiceUnavailableException('服务端内存紧张，稍后再试');
@@ -418,6 +440,16 @@ export class WorkbenchController {
     // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现
     const stale: string = body?.kind === 'say' ? staleRefusal(req.headers[WEB_BUILD_HEADER.toLowerCase()], servedBuild()) : '';
     if (stale) throw new ConflictException(stale);
-    return timed(res, () => this.svc.addOutbox(body));
+    const waitMs: number = body?.kind === 'plugin_op' && isPluginReadAction(action)
+      ? waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000
+      : 0;
+    let closed = false;
+    if (waitMs > 0) res.once('close', () => { closed = true; });
+    return respond<OutboxResponse>(
+      req,
+      res,
+      () => (waitMs > 0 ? this.svc.addOutboxAndWait(body, waitMs, () => closed) : this.svc.addOutbox(body)),
+      { status: 201 },
+    );
   }
 }

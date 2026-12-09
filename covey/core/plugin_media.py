@@ -32,8 +32,8 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
-def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> bytes:
-    """Read raw bytes of a regular file at ``file_path`` inside ``root`` without following symlinks below ``root``."""
+def _open_regular_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> tuple[str, int, os.stat_result]:
+    """Validate and open a regular file inside ``root`` without following any symlink below ``root``."""
     if not isinstance(file_path, str) or not file_path or "\x00" in file_path:
         raise MediaRefused(f"插件没给出{label}路径")
     path = Path(file_path)
@@ -70,6 +70,23 @@ def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "�
             raise MediaRefused(f"{label}路径不是普通文件")
         if not 0 < info.st_size <= max_bytes:
             raise MediaRefused(f"{label}大小 {info.st_size} 字节超出范围（上限 {max_bytes} 字节）")
+    except Exception:
+        os.close(leaf)
+        raise
+    return str(base.joinpath(*parts)), leaf, info
+
+
+def inspect_file(root: Path, file_path: object, max_bytes: int, *, label: str = "图片") -> tuple[str, int, int]:
+    """Safely validate and stat a regular file inside ``root`` without reading its body: ``(path, size, mtime_ns)``."""
+    canonical, leaf, info = _open_regular_file(root, file_path, max_bytes, label=label)
+    os.close(leaf)
+    return canonical, info.st_size, info.st_mtime_ns
+
+
+def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> bytes:
+    """Read raw bytes of a regular file at ``file_path`` inside ``root`` without following symlinks below ``root``."""
+    _, leaf, _ = _open_regular_file(root, file_path, max_bytes, label=label)
+    try:
         with os.fdopen(leaf, "rb", closefd=False) as stream:
             data = stream.read(max_bytes + 1)
     finally:

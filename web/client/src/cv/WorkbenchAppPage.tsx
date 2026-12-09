@@ -12,7 +12,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Layers, Settings } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings } from '@client/src/hooks/use-workbench';
-import { usePluginsIndex } from '@client/src/hooks/use-plugins';
+import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { pluginsSupported } from './plugins';
 import { ImChatApp } from './ImChatApp';
@@ -142,13 +142,17 @@ const WorkbenchAppPage: React.FC = () => {
   const loc = useLocation();
   const desktop: boolean = useIsDesktop();
   const paneActive: boolean = usePaneActive();
-  const ops = useSettings().data?.data?.ops;
-  const supported: boolean = pluginsSupported(ops);
-  // 停留且窗格在屏时开启 plugin:index 10 秒轮询，以便及时感知 workbench.dirty 推送的 dirty_rev / badge
-  const idx = usePluginsIndex(supported, paneActive);
+  const settingsQ = useSettings();
+  const ops = settingsQ.data?.data?.ops;
+  // 直达 /apps/<plugin>/<page> 时不等 /api/settings 返回即并行拉取并复用本地缓存清单立即挂载应用读 IndexedDB；
+  // 仅当 /api/settings 明确返回且不含 plugin_op 时才显示不支持提示
+  const cachedIdx = readCachedPluginsIndex();
+  const explicitlyUnsupported: boolean = ops !== undefined && !pluginsSupported(ops);
+  const indexEnabled: boolean = !explicitlyUnsupported && (ops !== undefined || Boolean(cachedIdx) || loc.pathname.startsWith('/apps/'));
+  const idx = usePluginsIndex(indexEnabled, paneActive);
   const parsed = parseAppRoute(loc.pathname);
 
-  if (!supported) {
+  if (explicitlyUnsupported) {
     return (
       <div className="im-generic-page" data-testid="workbench-app-unsupported">
         <div className="im-generic-scroll">

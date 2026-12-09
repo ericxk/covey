@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
+import { PLUGIN_READ_ACTIONS } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { PLUGINS_INDEX_KEY, pluginDetailKey } from '@client/src/hooks/use-plugins';
@@ -27,6 +28,7 @@ import {
   pullPlan,
   QUIET_MS,
   QUIET_WAIT_S,
+  SERVER_WAIT_S,
   quietGap,
   settle,
   settleMs,
@@ -34,8 +36,17 @@ import {
   trackReceipt,
   type Pull,
   type TrackDeps,
+  type TrackResult,
   type View,
 } from './opTrack';
+
+const PLUGIN_READ_ACTION_SET = new Set<string>(PLUGIN_READ_ACTIONS);
+
+function isReadPluginOp(body: OutboxRequest): boolean {
+  if (body.kind !== 'plugin_op') return false;
+  const action = (body.payload as Record<string, unknown> | undefined)?.action;
+  return typeof action === 'string' && PLUGIN_READ_ACTION_SET.has(action);
+}
 
 /* 发件箱的操作统一从这里发、在这里等回执和拉数据：说法在 opWords.ts，等法和拉数据的节奏在 opTrack.ts，
  * 所有未决意图和待确认发件统一收拢在 data/pendingOps.ts（按 op_id 索引并持久化到 IndexedDB）。 */
@@ -274,54 +285,65 @@ const activeTracks = new Map<string, Promise<OpResult>>();
  * - 等满 timeout：不静默回滚，转为 awaiting_confirm（展示“等 Covey 确认”），待服务端推回结果或切回前台重查后干净回收；
  * - 回执 done：按 pullPlan 与 settle 拉新数据，由原始服务端数据通过 reconcile 干净回收。
  */
+function finalizeTrackedResult(
+  qc: QueryClient,
+  body: OutboxRequest,
+  r: TrackResult,
+  o: { gone?: () => boolean; quiet?: boolean } = {},
+  preCtx?: ReturnType<typeof depsFor>,
+): OpResult {
+  const { deps, before } = preCtx ?? depsFor(qc, body);
+  const latest: PendingOp | undefined = pendingOps.get(body.op_id);
+  if (shouldUndo(r.phase, !!o.gone?.())) {
+    clearSeenDedupeIfNeeded(latest);
+    if (!latest && body.kind === 'say') {
+      // 旧 Covey 先写历史再校验：回显比回执先到，本页那条已按回显收掉了。补回一条拒收的发言，
+      // 残留行才一直认得出是没发出去的（发件箱只带最近几十条，滚过去就认不出了）
+      pendingOps.upsert(rejectedSayOf(body, r.message, Date.now()));
+    } else {
+      pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
+    }
+    if (!o.quiet && !o.gone?.() && (body.kind === 'stop' || body.kind === 'answer')) {
+      toast.error(opWords('failed', r.message), body.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
+    }
+  }
+  if (r.phase === 'timeout') {
+    // 超时或组件卸载不再静默回滚：转为 awaiting_confirm 保持意图并等待服务端收敛确认
+    pendingOps.patch(body.op_id, { phase: 'awaiting_confirm', settled: false });
+    return { phase: 'timeout', message: '' };
+  }
+  if (r.phase === 'done') {
+    pendingOps.patch(body.op_id, { phase: 'done', message: r.message, doneAt: Date.now() });
+  }
+  const turnsActive: boolean = !body.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' });
+  const plan = pullPlan(body, turnsActive);
+  if (r.patchedItems?.length) {
+    const have = new Set<string>(plan.all.map(pullId));
+    for (const p of patchedPulls(r.patchedItems, body.topic_key)) if (!have.has(pullId(p))) plan.all.push(p);
+  }
+  if (r.phase === 'done') {
+    for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
+  }
+  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind, body.payload)).catch(() => false);
+  void settled.then(() => {
+    pendingOps.patch(body.op_id, { settled: true });
+  });
+  return { phase: r.phase, message: r.message, settled, ...(r.data ? { data: r.data } : {}) };
+}
+
 export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => boolean; ms?: number; quiet?: boolean } = {}): Promise<OpResult> {
   const inflight: Promise<OpResult> | undefined = activeTracks.get(body.op_id);
   if (inflight) return inflight;
   const run = async (): Promise<OpResult> => {
-    const { deps, before } = depsFor(qc, body);
+    const ctx = depsFor(qc, body);
     const curOp: PendingOp | null = registerPendingOp(qc, body, 'waiting');
     if (curOp && curOp.phase === 'sending') {
       pendingOps.patch(body.op_id, { phase: 'waiting' });
     }
-    const r = await trackReceipt(deps, body.op_id, o.quiet
+    const r = await trackReceipt(ctx.deps, body.op_id, o.quiet
       ? { ms: o.ms ?? QUIET_MS, gone: o.gone, waitSec: QUIET_WAIT_S, gap: quietGap }
       : { ms: o.ms, gone: o.gone });
-    const latest: PendingOp | undefined = pendingOps.get(body.op_id);
-    if (shouldUndo(r.phase, !!o.gone?.())) {
-      clearSeenDedupeIfNeeded(latest);
-      if (!latest && body.kind === 'say') {
-        // 旧 Covey 先写历史再校验：回显比回执先到，本页那条已按回显收掉了。补回一条拒收的发言，
-        // 残留行才一直认得出是没发出去的（发件箱只带最近几十条，滚过去就认不出了）
-        pendingOps.upsert(rejectedSayOf(body, r.message, Date.now()));
-      } else {
-        pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
-      }
-      if (!o.quiet && !o.gone?.() && (body.kind === 'stop' || body.kind === 'answer')) {
-        toast.error(opWords('failed', r.message), body.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
-      }
-    }
-    if (r.phase === 'timeout') {
-      // 超时或组件卸载不再静默回滚：转为 awaiting_confirm 保持意图并等待服务端收敛确认
-      pendingOps.patch(body.op_id, { phase: 'awaiting_confirm', settled: false });
-      return { phase: 'timeout', message: '' };
-    }
-    if (r.phase === 'done') {
-      pendingOps.patch(body.op_id, { phase: 'done', message: r.message, doneAt: Date.now() });
-    }
-    const turnsActive: boolean = !body.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' });
-    const plan = pullPlan(body, turnsActive);
-    if (r.patchedItems?.length) {
-      const have = new Set<string>(plan.all.map(pullId));
-      for (const p of patchedPulls(r.patchedItems, body.topic_key)) if (!have.has(pullId(p))) plan.all.push(p);
-    }
-    if (r.phase === 'done') {
-      for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
-    }
-    const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind, body.payload)).catch(() => false);
-    void settled.then(() => {
-      pendingOps.patch(body.op_id, { settled: true });
-    });
-    return { phase: r.phase, message: r.message, settled, ...(r.data ? { data: r.data } : {}) };
+    return finalizeTrackedResult(qc, body, r, o, ctx);
   };
   const promise: Promise<OpResult> = run().finally(() => {
     if (activeTracks.get(body.op_id) === promise) activeTracks.delete(body.op_id);
@@ -352,12 +374,15 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
   );
 }
 
-/** 发一条操作并等回执；onSent 在请求发出去（写进网页库）以后调一次（界面从“发送中”换成“等 Covey”） */
+/** 发一条操作并等回执；只读 plugin_op 走 POST /api/outbox?wait=5 一跳直返，旧服务端回 state='new' 自动回落轮询 */
 export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () => void, gone?: () => boolean, ms?: number): Promise<OpResult> {
   const op: PendingOp | null = registerPendingOp(qc, body, 'sending');
+  const waitSec: number = isReadPluginOp(body)
+    ? Math.min(SERVER_WAIT_S, Math.max(1, Math.ceil((ms ?? 20_000) / 1000)))
+    : 0;
   let posted: OutboxResponse;
   try {
-    posted = await postOutbox(body);
+    posted = await postOutbox(body, waitSec);
   } catch (e) {
     const msg: string = errorText(e);
     clearSeenDedupeIfNeeded(op ?? undefined);
@@ -368,6 +393,17 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
     ? { ...body, op_id: posted.op_id }
     : body;
   if (trackedBody.op_id !== body.op_id) pendingOps.migrate(body.op_id, trackedBody.op_id);
+  if (posted.state === 'done' || posted.state === 'failed') {
+    onSent?.();
+    const direct: TrackResult = {
+      phase: posted.state,
+      message: posted.message ?? '',
+      ...(posted.patched?.items?.length ? { patchedItems: posted.patched.items } : {}),
+      ...(posted.patched?.data_rev ? { dataRev: posted.patched.data_rev } : {}),
+      ...(posted.data ? { data: posted.data } : {}),
+    };
+    return finalizeTrackedResult(qc, trackedBody, direct, { gone });
+  }
   pendingOps.patch(trackedBody.op_id, { phase: 'waiting' });
   onSent?.();
   return trackOp(qc, trackedBody, { gone, ms });

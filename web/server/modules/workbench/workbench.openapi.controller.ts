@@ -1,6 +1,8 @@
 import { Body, Controller, Get, Inject, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import type {
+  ImageBatchUploadRequest,
+  ImageBatchUploadResponse,
   ImageHaveRequest,
   ImageHaveResponse,
   ImageUploadRequest,
@@ -67,6 +69,13 @@ export class WorkbenchOpenApiController {
   image(@Req() req: Request, @Body() body: ImageUploadRequest): Promise<{ ok: true }> {
     forgetBody(req);
     return this.images.upload(body);
+  }
+
+  /** 批量上传缩略图（单次最多 20 张、总解码字节不超过 1 MiB） */
+  @Post('images/batch')
+  imageBatch(@Req() req: Request, @Body() body: ImageBatchUploadRequest): Promise<ImageBatchUploadResponse> {
+    forgetBody(req);
+    return this.images.uploadBatch(body);
   }
 
   /** v19：哪些图已经有了 */

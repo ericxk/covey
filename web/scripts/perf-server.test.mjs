@@ -571,4 +571,99 @@ test('/api/plugins/dirty 长轮询：复用 wake(plugin_dirty) 毫秒唤醒，�
   const onlyIdx = extractPluginDirty({ rev: 'r99', at: '', data: { items: [{ id: 'p', workbench: [{ entry_id: 'e' }] }] } });
   assert.equal(onlyIdx.rev, 'i:r99');
   assert.deepEqual(onlyIdx.dirty_revs, {});
+
+  // 5) 增量 chat_ids 与 badge_changed：仅变更会话命中、角标未变时 badge_changed=false、仅角标变时毫秒唤醒且 chat_ids=[]
+  let dirtyRev2 = 10;
+  let badgeRev2 = 1;
+  let badgeText = '3';
+  let dirtyLog2 = [{ rev: 10, chats: ['c_init'] }];
+  const db2 = {
+    async execute() {
+      return {
+        rows: [{
+          value: {
+            rev: `idx-${dirtyRev2}-${badgeRev2}`,
+            at: '2026-12-10T02:00:00Z',
+            data: {
+              items: [{
+                id: 'demo-im',
+                workbench: [{
+                  entry_id: 'messages',
+                  dirty_rev: dirtyRev2,
+                  badge_rev: badgeRev2,
+                  badge: badgeText ? { text: badgeText, tone: 'fail' } : undefined,
+                  dirty_log: dirtyLog2,
+                }],
+              }],
+            },
+          },
+        }],
+      };
+    },
+  };
+  const reads2 = new SettingsReads(db2);
+  const baseSnap = await reads2.pluginsDirty('', 0);
+  assert.equal(baseSnap.badge_changed, false);
+  assert.deepEqual(baseSnap.chat_ids, []);
+
+  // 静音群消息到达：dirty_rev 递增但 badge 不变
+  dirtyRev2 = 11;
+  dirtyLog2 = [{ rev: 10, chats: ['c_init'] }, { rev: 11, chats: ['c_muted_1'] }];
+  const mutedDelta = await reads2.pluginsDirty(baseSnap.rev, 0);
+  assert.equal(mutedDelta.changed, true);
+  assert.equal(mutedDelta.badge_changed, false);
+  assert.equal(mutedDelta.full_refresh, false);
+  assert.deepEqual(mutedDelta.chat_ids, ['c_muted_1']);
+  assert.deepEqual(mutedDelta.chat_ids_by_entry, { 'demo-im/messages': ['c_muted_1'] });
+
+  // 仅角标变化（如本地消红点）：dirty_rev 不变但 badge_rev 变化，长轮询毫秒唤醒且 chat_ids=[]
+  const waitBadge = reads2.pluginsDirty(mutedDelta.rev, 5_000);
+  await sleep(30);
+  badgeRev2 = 2;
+  badgeText = '2';
+  wake('plugin_dirty');
+  const badgeWoke = await waitBadge;
+  assert.equal(badgeWoke.changed, true);
+  assert.equal(badgeWoke.waited, true);
+  assert.equal(badgeWoke.badge_changed, true);
+  assert.deepEqual(badgeWoke.chat_ids, []);
+  assert.equal(badgeWoke.full_refresh, false);
+
+  // 日志截断或通配 all=true：回落 full_refresh=true
+  dirtyRev2 = 25;
+  dirtyLog2 = [{ rev: 25, chats: ['c_x'] }];
+  const truncated = await reads2.pluginsDirty(badgeWoke.rev, 0);
+  assert.equal(truncated.full_refresh, true);
+});
+
+test('32 MiB 热门缩略图 LRU 缓存与 OUTBOX_STEP_MS=100、addOutboxAndWait 守卫', async () => {
+  const { ThumbLruCache, THUMB_CACHE_MAX_BYTES } = await import('../server/modules/workbench/workbench.thumb-cache.ts');
+  const { OUTBOX_STEP_MS } = await import('../server/modules/workbench/workbench.outbox.ts');
+  const { memory } = await import('../server/modules/workbench/workbench.guard.ts');
+
+  assert.equal(OUTBOX_STEP_MS, 100);
+  assert.equal(THUMB_CACHE_MAX_BYTES, 32 * 1024 * 1024);
+
+  const lru = new ThumbLruCache(10);
+  const now = 1_700_000_000_000;
+  lru.set('a', 'image/webp', Buffer.from('12345'), now + 60_000, now);
+  lru.set('b', 'image/webp', Buffer.from('67890'), now + 60_000, now);
+  assert.equal(lru.stats().bytes, 10);
+  // 访问 a 将其移到队尾，随后写入 c 淘汰最久未用的 b
+  assert.deepEqual(lru.get('a', now)?.data, Buffer.from('12345'));
+  lru.set('c', 'image/webp', Buffer.from('abcde'), now + 60_000, now);
+  assert.equal(lru.get('b', now), null);
+  assert.deepEqual(lru.get('a', now)?.data, Buffer.from('12345'));
+  assert.deepEqual(lru.get('c', now)?.data, Buffer.from('abcde'));
+  // 过期不返回
+  assert.equal(lru.get('a', now + 60_001), null);
+  // 内存压力非 ok 时自动清空缓存
+  const origPressure = memory.pressure.bind(memory);
+  memory.pressure = () => 'high';
+  try {
+    assert.equal(lru.get('c', now), null);
+    assert.equal(lru.stats().count, 0);
+  } finally {
+    memory.pressure = origPressure;
+  }
 });

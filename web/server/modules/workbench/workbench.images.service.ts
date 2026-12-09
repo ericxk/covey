@@ -1,12 +1,22 @@
 import { Injectable, Inject, BadRequestException, ServiceUnavailableException } from '@nestjs/common';
 import type { Executes } from './workbench.guard';
 import { sql } from 'drizzle-orm';
-import type { ImageHaveRequest, ImageHaveResponse, ImageUploadRequest } from '@shared/api.interface';
+import type {
+  ImageBatchUploadRequest,
+  ImageBatchUploadResponse,
+  ImageHaveRequest,
+  ImageHaveResponse,
+  ImageUploadRequest,
+} from '@shared/api.interface';
 import { arr, asRows, num, str } from './workbench.util';
 import { BlobPlace, imagePath, missingColumn } from './workbench.blobs';
 import { memory } from './workbench.guard';
 import { imageBytes } from './workbench.limits';
 import { IMAGE_BLOBS, WB_DB } from './workbench.tokens';
+import { THUMB_CACHE_MAX_BYTES, ThumbLruCache, type StoredImage } from './workbench.thumb-cache';
+import { canHold, waitFor, wake } from './workbench.wake';
+
+export { THUMB_CACHE_MAX_BYTES, ThumbLruCache, type StoredImage } from './workbench.thumb-cache';
 
 /** 一轮的图片（Covey 数据约定 v19，T582）：Covey 经 /openapi 传上来，页面只经 /api/images/:id 取（要登录、只有用户）。
  *  不发签名直链给页面、不放公开存储；过期（消息之后 90 天）的每小时清一次。
@@ -16,21 +26,33 @@ const ID = /^[0-9a-f]{16,64}$/u;
 const MIMES: readonly string[] = ['image/webp', 'image/png', 'image/jpeg', 'image/gif'];
 /** 一份图片的字节上限：请求体上限推出来（workbench.limits.ts），1 MiB 的旧上限下是 760 KB */
 export const MAX_IMAGE_BYTES = imageBytes();
+/** 批量上传缩略图上限：单次最多 20 张、总解码字节不超过 1 MiB */
+export const BATCH_IMAGE_MAX = 20;
+export const BATCH_IMAGE_TOTAL_BYTES = 1024 * 1024;
+const IMAGE_FULL_STEP_MS = 200;
 const HAVE_MAX = 200;
 const SWEEP_MS = 3600 * 1000;
 /** 回迁一次最多搬几行（每行两份） */
 export const BACKFILL_MAX = 50;
-
-export interface StoredImage {
-  mime: string;
-  data: Buffer;
-}
 
 interface ImageRow {
   mime: string;
   path: string | null;
   data: string | null;
   expired: boolean | null;
+  has_full?: boolean | null;
+  exp_sec?: number | null;
+}
+
+interface ValidBatchThumb {
+  id: string;
+  mime: string;
+  w: number;
+  h: number;
+  data: Buffer;
+  b64: string;
+  at: string;
+  expiresAtMs: number;
 }
 
 /** 取一份的结果：字节；'expired' 过了消息之后 90 天（控制器回 410）；null 网页上没有这张图（404）。
@@ -40,11 +62,16 @@ export type ImageGot = StoredImage | 'expired' | null;
 @Injectable()
 export class WorkbenchImagesService {
   private swept = 0;
+  private readonly thumbCache = new ThumbLruCache(THUMB_CACHE_MAX_BYTES);
 
   constructor(
     @Inject(WB_DB) private readonly db: Executes,
     @Inject(IMAGE_BLOBS) private readonly blobs: BlobPlace,
   ) {}
+
+  thumbCacheStats(): { count: number; bytes: number; maxBytes: number } {
+    return this.thumbCache.stats();
+  }
 
   /** Covey 传一份（thumb 或 full）；同一个 id 再传就覆盖那一份 */
   async upload(body: ImageUploadRequest): Promise<{ ok: true }> {
@@ -65,6 +92,8 @@ export class WorkbenchImagesService {
     const at: string = new Date(expires * 1000).toISOString();
     const path: string | null = await this.store(id, v, mime, data);
     if (path !== null && (await this.writePath(id, v, mime, w, h, path, at))) {
+      if (v === 'thumb') this.thumbCache.set(id, mime, data, expires * 1000);
+      else wake('image_full');
       await this.sweep();
       return { ok: true };
     }
@@ -74,13 +103,150 @@ export class WorkbenchImagesService {
       await this.db.execute(sql`insert into images(id, mime, w, h, thumb_data, expires_at) values (${id}, ${mime}, ${w}, ${h}, decode(${b64}, 'base64'), ${at})
         on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_data = excluded.thumb_data,
           expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+      this.thumbCache.set(id, mime, data, expires * 1000);
     } else {
       await this.db.execute(sql`insert into images(id, mime, w, h, full_data, expires_at) values (${id}, ${mime}, ${w}, ${h}, decode(${b64}, 'base64'), ${at})
         on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, full_data = excluded.full_data,
           expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+      wake('image_full');
     }
     await this.sweep();
     return { ok: true };
+  }
+
+  /** 批量上传缩略图（单次最多 20 张、总解码字节不超过 1 MiB，面向头像等小图消除网关限流） */
+  async uploadBatch(body: ImageBatchUploadRequest): Promise<ImageBatchUploadResponse> {
+    if (memory.pressure() !== 'ok') throw new ServiceUnavailableException('服务端内存紧张，稍后再传');
+    const rawItems: ImageUploadRequest[] = arr<ImageUploadRequest>(body?.items);
+    if (rawItems.length > BATCH_IMAGE_MAX) {
+      throw new BadRequestException(`一批最多上传 ${BATCH_IMAGE_MAX} 张缩略图`);
+    }
+    if (!rawItems.length) return { ok: true, uploaded: [] };
+    const byId = new Map<string, ValidBatchThumb>();
+    const rejected: Array<{ id: string; reason: string }> = [];
+    let totalBytes = 0;
+    for (const item of rawItems) {
+      const id: string = str(item?.id);
+      const v: string = str(item?.v);
+      const mime: string = str(item?.mime);
+      if (!ID.test(id)) {
+        rejected.push({ id, reason: 'id 不合法' });
+        continue;
+      }
+      if (v !== 'thumb') {
+        rejected.push({ id, reason: '批量上传仅支持 thumb' });
+        continue;
+      }
+      if (!MIMES.includes(mime)) {
+        rejected.push({ id, reason: '不支持的图片格式' });
+        continue;
+      }
+      const data: Buffer = Buffer.from(str(item?.data), 'base64');
+      if (!data.length) {
+        rejected.push({ id, reason: 'data 为空' });
+        continue;
+      }
+      if (data.length > MAX_IMAGE_BYTES) {
+        rejected.push({ id, reason: '图片太大' });
+        continue;
+      }
+      const expires: number = num(item?.expires_at);
+      if (!expires) {
+        rejected.push({ id, reason: '缺少 expires_at' });
+        continue;
+      }
+      totalBytes += data.length;
+      if (totalBytes > BATCH_IMAGE_TOTAL_BYTES) {
+        throw new BadRequestException('批量缩略图总大小超过 1 MiB 上限');
+      }
+      byId.set(id, {
+        id,
+        mime,
+        w: Math.max(0, Math.floor(num(item?.w))),
+        h: Math.max(0, Math.floor(num(item?.h))),
+        data,
+        b64: data.toString('base64'),
+        at: new Date(expires * 1000).toISOString(),
+        expiresAtMs: expires * 1000,
+      });
+    }
+    const valid: ValidBatchThumb[] = Array.from(byId.values());
+    if (!valid.length) {
+      return { ok: true, uploaded: [], ...(rejected.length ? { rejected } : {}) };
+    }
+    const uploaded: string[] = [];
+    const blobItems: Array<ValidBatchThumb & { path: string }> = [];
+    const byteaItems: ValidBatchThumb[] = [];
+    for (const it of valid) {
+      const path: string | null = await this.store(it.id, 'thumb', it.mime, it.data);
+      if (path !== null) blobItems.push({ ...it, path });
+      else byteaItems.push(it);
+    }
+    if (blobItems.length) {
+      let bulkOk = false;
+      try {
+        const rowsJson = JSON.stringify(
+          blobItems.map((it) => ({ id: it.id, mime: it.mime, w: it.w, h: it.h, path: it.path, expires_at: it.at })),
+        );
+        await this.db.execute(sql`insert into images(id, mime, w, h, thumb_path, expires_at)
+          select r.id, r.mime, r.w, r.h, r.path, r.expires_at::timestamptz
+          from jsonb_to_recordset(${rowsJson}::jsonb) as r(id varchar(64), mime varchar(32), w integer, h integer, path text, expires_at text)
+          on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_path = excluded.thumb_path, thumb_data = null,
+            expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+        this.blobs.columns = true;
+        bulkOk = true;
+        for (const it of blobItems) {
+          this.thumbCache.set(it.id, it.mime, it.data, it.expiresAtMs);
+          uploaded.push(it.id);
+        }
+      } catch (e) {
+        if (missingColumn(e)) {
+          this.blobs.noColumns();
+          await this.blobs.store?.remove(blobItems.map((it) => it.path)).catch(() => undefined);
+          byteaItems.push(...blobItems);
+          bulkOk = true;
+        }
+      }
+      if (!bulkOk) {
+        for (const it of blobItems) {
+          if (await this.writePath(it.id, 'thumb', it.mime, it.w, it.h, it.path, it.at)) {
+            this.thumbCache.set(it.id, it.mime, it.data, it.expiresAtMs);
+            uploaded.push(it.id);
+          } else {
+            byteaItems.push(it);
+          }
+        }
+      }
+    }
+    if (byteaItems.length) {
+      let bulkByteaOk = false;
+      try {
+        const rowsJson = JSON.stringify(
+          byteaItems.map((it) => ({ id: it.id, mime: it.mime, w: it.w, h: it.h, b64: it.b64, expires_at: it.at })),
+        );
+        await this.db.execute(sql`insert into images(id, mime, w, h, thumb_data, expires_at)
+          select r.id, r.mime, r.w, r.h, decode(r.b64, 'base64'), r.expires_at::timestamptz
+          from jsonb_to_recordset(${rowsJson}::jsonb) as r(id varchar(64), mime varchar(32), w integer, h integer, b64 text, expires_at text)
+          on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_data = excluded.thumb_data,
+            expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+        bulkByteaOk = true;
+      } catch {
+        bulkByteaOk = false;
+      }
+      if (!bulkByteaOk) {
+        for (const it of byteaItems) {
+          await this.db.execute(sql`insert into images(id, mime, w, h, thumb_data, expires_at) values (${it.id}, ${it.mime}, ${it.w}, ${it.h}, decode(${it.b64}, 'base64'), ${it.at})
+            on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_data = excluded.thumb_data,
+              expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+        }
+      }
+      for (const it of byteaItems) {
+        this.thumbCache.set(it.id, it.mime, it.data, it.expiresAtMs);
+        uploaded.push(it.id);
+      }
+    }
+    await this.sweep();
+    return { ok: true, uploaded, ...(rejected.length ? { rejected } : {}) };
   }
 
   /** 存进文件存储，回路径；不该或不能存（自托管、库没有路径列、平台报错）是 null，调用方存 bytea */
@@ -149,39 +315,91 @@ export class WorkbenchImagesService {
    *  （2026-11-30 现网：文件存储 ETIMEDOUT，刚发的图显示已过期） */
   async get(id: string, v: 'thumb' | 'full'): Promise<ImageGot> {
     if (!ID.test(id)) return null;
+    if (v === 'thumb') {
+      const cached = this.thumbCache.get(id);
+      if (cached) return cached;
+    }
     const res = await this.withColumns(
       () => this.db.execute(
         v === 'thumb'
           ? sql`select mime, thumb_path as path, case when thumb_path is null then encode(thumb_data, 'base64') end as data,
-              expires_at <= now() as expired from images where id = ${id}`
+              expires_at <= now() as expired, extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`
           : sql`select mime, coalesce(full_path, case when full_data is null then thumb_path end) as path,
               case when full_path is null then encode(coalesce(full_data, case when thumb_path is null then thumb_data end), 'base64') end as data,
-              expires_at <= now() as expired from images where id = ${id}`,
+              expires_at <= now() as expired, (full_path is not null or full_data is not null) as has_full,
+              extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`,
       ),
       () => this.db.execute(
         v === 'thumb'
-          ? sql`select mime, null as path, encode(thumb_data, 'base64') as data, expires_at <= now() as expired from images where id = ${id}`
-          : sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data, expires_at <= now() as expired from images where id = ${id}`,
+          ? sql`select mime, null as path, encode(thumb_data, 'base64') as data, expires_at <= now() as expired,
+              extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`
+          : sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data, expires_at <= now() as expired,
+              (full_data is not null) as has_full, extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`,
       ),
     );
     const row: ImageRow | undefined = asRows<ImageRow>(res)[0];
     if (!row) return null;
-    if (row.expired === true) return 'expired';
+    if (row.expired === true) {
+      this.thumbCache.delete(id);
+      return 'expired';
+    }
     const mime: string = MIMES.includes(row.mime) ? row.mime : 'application/octet-stream';
+    const variant: 'thumb' | 'full' = v === 'thumb' ? 'thumb' : row.has_full === true ? 'full' : 'thumb';
+    const expMs: number = num(row.exp_sec) > 0 ? num(row.exp_sec) * 1000 : Date.now() + 600_000;
     if (row.path) {
       const got: Buffer | null | 'unavailable' = await this.fetchBlob(row.path);
-      if (got && got !== 'unavailable') return { mime, data: got };
+      if (got && got !== 'unavailable') {
+        if (v === 'thumb') this.thumbCache.set(id, mime, got, expMs);
+        return { mime, data: got, variant };
+      }
       // 文件存储里没有或取不到：回迁复制过的行 bytea 还在，再读一次 bytea
       const old = asRows<{ data: string | null }>(await this.db.execute(
         v === 'thumb'
           ? sql`select encode(thumb_data, 'base64') as data from images where id = ${id}`
           : sql`select encode(coalesce(full_data, thumb_data), 'base64') as data from images where id = ${id}`,
       ))[0];
-      if (old?.data) return { mime, data: decode64(old.data) };
+      if (old?.data) {
+        const buf = decode64(old.data);
+        if (v === 'thumb') this.thumbCache.set(id, mime, buf, expMs);
+        return { mime, data: buf, variant };
+      }
       if (got === 'unavailable') throw new ServiceUnavailableException('图片暂时取不到，稍后再试');
       return null;
     }
-    return row.data ? { mime, data: decode64(row.data) } : null;
+    if (!row.data) return null;
+    const buf = decode64(row.data);
+    if (v === 'thumb') this.thumbCache.set(id, mime, buf, expMs);
+    return { mime, data: buf, variant };
+  }
+
+  /** 按需等待原图补传（仅在 v='full'、waitMs>0 且当前只有 thumb 时挂等，补传完成毫秒唤醒，超时回退 thumb） */
+  async getWait(
+    id: string,
+    v: 'thumb' | 'full',
+    waitMs = 0,
+    aborted: () => boolean = () => false,
+  ): Promise<ImageGot> {
+    let latest: ImageGot = await this.get(id, v);
+    if (v !== 'full' || waitMs <= 0 || !latest || latest === 'expired' || latest.variant === 'full' || !canHold('image_full')) {
+      return latest;
+    }
+    let firstCheck = true;
+    return waitFor<ImageGot>(
+      'image_full',
+      waitMs,
+      IMAGE_FULL_STEP_MS,
+      async () => {
+        if (firstCheck) {
+          firstCheck = false;
+          return null;
+        }
+        latest = await this.get(id, 'full');
+        if (!latest || latest === 'expired' || latest.variant === 'full') return latest;
+        return null;
+      },
+      () => latest,
+      aborted,
+    );
   }
 
   /** 文件存储里的一份；没有这个文件是 null，这会儿取不到（连不上、超时、平台报错）是 'unavailable' */

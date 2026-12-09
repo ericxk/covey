@@ -703,6 +703,11 @@ export interface OutboxResponse {
   seq: number;
   op_id: string;
   state: string;
+  /** 只读 plugin_op 走 POST /api/outbox?wait=N 一跳直返时附带的回执字段；旧服务端或超时未落定时不带 */
+  message?: string;
+  patched?: OutboxPatched;
+  data?: OutboxStatus['data'];
+  waited?: boolean;
 }
 /** 按 op_id 读一条发件的结果（看板「整理」这种不属于话题的动作用） */
 export interface OutboxStatus {
@@ -1457,6 +1462,15 @@ export interface ImageUploadRequest {
   /** 秒：消息之后 90 天，过了就删 */
   expires_at: number;
   data: string;
+}
+/** 批量上传缩略图（POST /openapi/sync/images/batch，单次最多 20 张、总原始字节不超过 1 MiB） */
+export interface ImageBatchUploadRequest {
+  items: ImageUploadRequest[];
+}
+export interface ImageBatchUploadResponse {
+  ok: true;
+  uploaded: string[];
+  rejected?: Array<{ id: string; reason: string }>;
 }
 /** v19：POST /openapi/sync/images/have，哪些图已有（v='thumb' 时仅检查缩略图，默认两份都有） */
 export interface ImageHaveRequest {
@@ -3097,6 +3111,12 @@ export interface PluginWorkbenchBadge {
   tone?: PluginWorkbenchBadgeTone;
 }
 
+export interface PluginDirtyLogItem {
+  rev: number;
+  chats?: string[];
+  all?: boolean;
+}
+
 export interface PluginWorkbenchEntry {
   entry_id: string;
   title: string;
@@ -3110,6 +3130,8 @@ export interface PluginWorkbenchEntry {
   description?: string;
   badge?: PluginWorkbenchBadge;
   dirty_rev?: number;
+  badge_rev?: number;
+  dirty_log?: PluginDirtyLogItem[];
 }
 
 export interface PluginSettingsPageEntry {
@@ -3424,6 +3446,12 @@ export interface PluginDirtyResponse {
   rev: string;
   index_rev: string;
   dirty_revs: Record<string, number>;
+  /** 自 since 以来精准变更的会话 ID 列表；旧服务端不返回，日志截断或全量刷新时配合 full_refresh=true */
+  chat_ids?: string[];
+  chat_ids_by_entry?: Record<string, string[]>;
+  badge_changed?: boolean;
+  badge_revs?: Record<string, number>;
+  full_refresh?: boolean;
   changed: boolean;
   waited: boolean;
   degraded?: boolean;

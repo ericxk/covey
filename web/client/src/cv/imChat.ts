@@ -28,7 +28,11 @@ export const IM_MSG_POLL_ACTIVE_MS = 3_000;
 export const IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000;
 export const IM_CHAT_LIST_POLL_MS = 10_000;
 export const IM_DIRTY_DEBOUNCE_MS = 250;
-export const IM_SEARCH_DEBOUNCE_MS = 180;
+export const IM_MUTED_DIRTY_MERGE_MS = 2_500;
+export const IM_SEARCH_LOCAL_DEBOUNCE_MS = 0;
+export const IM_SEARCH_PLUGIN_DEBOUNCE_MS = 120;
+export const IM_SEARCH_REMOTE_DEBOUNCE_MS = 350;
+export const IM_SEARCH_DEBOUNCE_MS = IM_SEARCH_PLUGIN_DEBOUNCE_MS;
 export const IM_MEMBER_CACHE_TTL_MS = 5 * 60 * 1000;
 export const IM_MERGE_WINDOW_SEC = 300;
 
@@ -1826,8 +1830,9 @@ export function imListView(filter: ImChatFilter, folderId = ''): string {
 
 /** 每个聊天应用最多记住多少个会话的消息 */
 export const IM_THREAD_CACHE_MAX = 30;
-/** 最多记住多少张已经换到网页图片编号的聊天图片 */
-export const IM_MEDIA_CACHE_MAX = 500;
+/** 最多记住多少条头像或聊天图片的网页图片编号（与 IndexedDB 持久化映射上限对齐） */
+export const IM_MEDIA_CACHE_MAX = 2000;
+export const IM_IDB_MEDIA_MAP_MAX = 2000;
 
 /** 聊天图片送上网页后的编号和尺寸（按 /api/images/:id 取） */
 export interface ImMediaImage {
@@ -1958,19 +1963,31 @@ const IM_IDB_ENTRY_MAX_BYTES = 512 * 1024;
 const IM_IDB_NAME = 'covey_im_hot_cache_v1';
 const IM_IDB_STORE = 'entries';
 
-interface ImIdbRecord {
+/** IndexedDB 持久化的头像与聊天图片映射（单 scope 合计最多 2000 条） */
+export interface ImMediaMapCache {
+  avatars: Array<[string, string]>;
+  media: Array<[string, ImMediaImage]>;
+}
+
+type ImIdbKind = 'list' | 'thread' | 'topics' | 'media_map';
+type ImIdbPayload = ImListCache | ImThreadCache | ImTopicThreadsCache | ImMediaMapCache;
+
+interface ImIdbMeta {
   key: string;
-  kind: 'list' | 'thread' | 'topics';
+  kind: ImIdbKind;
   scope: string;
   pluginId: string;
   updatedAt: number;
   bytes: number;
-  payload: ImListCache | ImThreadCache | ImTopicThreadsCache;
+}
+
+interface ImIdbRecord extends ImIdbMeta {
+  payload: ImIdbPayload;
 }
 
 /**
  * 页面内存里的聊天缓存：按隔离键（兼容裸 appKey 或 (account_id, appKey)）记会话列表、最近会话消息、话题流、图片与头像，
- * 切走再切回时先把上次内容摆出来，再在后台静默拉最新。登出或切号时可按 pluginId 或全量清空。
+ * 切走再切回时先把上次内容摆出来，再在后台静默拉最新。头像支持按 key 细粒度订阅，避免单张头像到达引起整树重渲染。
  */
 export class ImChatMemory {
   private readonly lists = new Map<string, ImListCache>();
@@ -1979,6 +1996,31 @@ export class ImChatMemory {
   private readonly threadDetails = new Map<string, Map<string, ImThreadDetailCache>>();
   private readonly media = new Map<string, ImMediaImage>();
   private readonly avatars = new Map<string, string>();
+  private readonly avatarListeners = new Map<string, Set<() => void>>();
+
+  private emitAvatar(fullKey: string): void {
+    const subs = this.avatarListeners.get(fullKey);
+    if (!subs) return;
+    for (const fn of Array.from(subs)) fn();
+  }
+
+  /** 按具体 (scopeKey, avatarKey) 细粒度订阅头像编号变化，单头像到达只重绘对应头像节点 */
+  subscribeAvatar(scopeKey: string, avatarKey: string, listener: () => void): () => void {
+    if (!scopeKey || !avatarKey) return () => undefined;
+    const fullKey = `${scopeKey}\n${avatarKey}`;
+    let subs = this.avatarListeners.get(fullKey);
+    if (!subs) {
+      subs = new Set();
+      this.avatarListeners.set(fullKey, subs);
+    }
+    subs.add(listener);
+    return () => {
+      const cur = this.avatarListeners.get(fullKey);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.avatarListeners.delete(fullKey);
+    };
+  }
 
   list(scopeKey: string, view: string): ImListCache | undefined {
     return this.lists.get(`${scopeKey}\n${view}`);
@@ -2073,13 +2115,18 @@ export class ImChatMemory {
 
   putAvatar(scopeKey: string, avatarKey: string, imageId: string): void {
     const key = `${scopeKey}\n${avatarKey}`;
+    const prev = this.avatars.get(key);
     this.avatars.delete(key);
     this.avatars.set(key, imageId);
+    let evictedKey: string | undefined;
     while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
       const oldest: string | undefined = this.avatars.keys().next().value;
       if (oldest === undefined) break;
       this.avatars.delete(oldest);
+      evictedKey = oldest;
     }
+    if (prev !== imageId) this.emitAvatar(key);
+    if (evictedKey && evictedKey !== key) this.emitAvatar(evictedKey);
   }
 
   putImage(key: string, image: ImMediaImage): void {
@@ -2092,6 +2139,58 @@ export class ImChatMemory {
     }
   }
 
+  /** 导出某 scope 下最近使用的头像与图片映射，供写入 IndexedDB 持久化 */
+  exportMediaMap(scopeKey: string, maxEntries = IM_IDB_MEDIA_MAP_MAX): ImMediaMapCache {
+    const prefix = `${scopeKey}\n`;
+    const avAll: Array<[string, string]> = [];
+    for (const [k, id] of this.avatars.entries()) {
+      if (k.startsWith(prefix)) avAll.push([k.slice(prefix.length), id]);
+    }
+    const medAll: Array<[string, ImMediaImage]> = [];
+    for (const [k, img] of this.media.entries()) {
+      if (k.startsWith(prefix)) medAll.push([k.slice(prefix.length), img]);
+    }
+    const cap = Math.max(1, maxEntries);
+    const avKeep = Math.min(avAll.length, Math.max(Math.floor(cap * 0.7), cap - medAll.length));
+    const medKeep = Math.min(medAll.length, Math.max(0, cap - avKeep));
+    return {
+      avatars: avAll.slice(-avKeep),
+      media: medAll.slice(-medKeep),
+    };
+  }
+
+  /** 将 IndexedDB 读出的头像与图片映射注入内存，仅通知发生变化的头像订阅者 */
+  hydrateMediaMap(scopeKey: string, map: ImMediaMapCache): number {
+    let changed = 0;
+    const prefix = `${scopeKey}\n`;
+    for (const [avKey, imageId] of map.avatars ?? []) {
+      if (!avKey || !imageId) continue;
+      const fullKey = `${prefix}${avKey}`;
+      if (this.avatars.has(fullKey)) continue;
+      this.avatars.set(fullKey, imageId);
+      while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
+        const oldest: string | undefined = this.avatars.keys().next().value;
+        if (oldest === undefined) break;
+        this.avatars.delete(oldest);
+      }
+      this.emitAvatar(fullKey);
+      changed += 1;
+    }
+    for (const [subKey, img] of map.media ?? []) {
+      if (!subKey || !img || !img.id) continue;
+      const fullKey = `${prefix}${subKey}`;
+      if (this.media.has(fullKey)) continue;
+      this.media.set(fullKey, img);
+      while (this.media.size > IM_MEDIA_CACHE_MAX) {
+        const oldest: string | undefined = this.media.keys().next().value;
+        if (oldest === undefined) break;
+        this.media.delete(oldest);
+      }
+      changed += 1;
+    }
+    return changed;
+  }
+
   /** 按插件 ID 或全量清空内存缓存，用于登出、切号或鉴权失效 */
   clear(opts: { pluginId?: string; all?: boolean } = {}): void {
     if (opts.all || !opts.pluginId) {
@@ -2100,7 +2199,9 @@ export class ImChatMemory {
       this.topicFeeds.clear();
       this.threadDetails.clear();
       this.media.clear();
+      const prevKeys = Array.from(this.avatars.keys());
       this.avatars.clear();
+      for (const k of prevKeys) this.emitAvatar(k);
       return;
     }
     const marker = `${opts.pluginId}/`;
@@ -2121,7 +2222,10 @@ export class ImChatMemory {
       if (matchKey(k)) this.media.delete(k);
     }
     for (const k of Array.from(this.avatars.keys())) {
-      if (matchKey(k)) this.avatars.delete(k);
+      if (matchKey(k)) {
+        this.avatars.delete(k);
+        this.emitAvatar(k);
+      }
     }
   }
 }
@@ -2247,10 +2351,57 @@ export function sanitizeImTopicThreadsForCache(entry: ImTopicThreadsCache): ImTo
   };
 }
 
+/** 清洗并裁剪头像与图片映射（总条数 <= IM_IDB_MEDIA_MAP_MAX），仅存 id/尺寸不存原图字节 */
+export function sanitizeImMediaMapForCache(
+  map: ImMediaMapCache,
+  maxEntries = IM_IDB_MEDIA_MAP_MAX,
+): ImMediaMapCache {
+  const idRe = /^[0-9a-f]{16,64}$/u;
+  const cleanAvatars: Array<[string, string]> = [];
+  const seenAv = new Set<string>();
+  for (const pair of map.avatars ?? []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const k = String(pair[0] ?? '').slice(0, 256);
+    const id = String(pair[1] ?? '');
+    if (!k || !idRe.test(id) || seenAv.has(k)) continue;
+    seenAv.add(k);
+    cleanAvatars.push([k, id]);
+  }
+  const cleanMedia: Array<[string, ImMediaImage]> = [];
+  const seenMed = new Set<string>();
+  for (const pair of map.media ?? []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const k = String(pair[0] ?? '').slice(0, 320);
+    const img = pair[1];
+    if (!k || !img || typeof img !== 'object' || !idRe.test(String(img.id ?? '')) || seenMed.has(k)) continue;
+    seenMed.add(k);
+    cleanMedia.push([
+      k,
+      {
+        id: img.id,
+        w: Math.max(0, Math.floor(Number(img.w) || 0)),
+        h: Math.max(0, Math.floor(Number(img.h) || 0)),
+      },
+    ]);
+  }
+  const cap = Math.max(1, maxEntries);
+  const avKeep = Math.min(cleanAvatars.length, Math.max(Math.floor(cap * 0.7), cap - cleanMedia.length));
+  const medKeep = Math.min(cleanMedia.length, Math.max(0, cap - avKeep));
+  return {
+    avatars: cleanAvatars.slice(-avKeep),
+    media: cleanMedia.slice(-medKeep),
+  };
+}
+
 export class ImHotIdbCache {
   private disabled = false;
   private dbPromise: Promise<IDBDatabase | null> | null = null;
   private readonly maxBytes: number;
+  private readonly meta = new Map<string, ImIdbMeta>();
+  private totalBytes = 0;
+  private lastClock = 0;
+  private metaLoaded = false;
+  private metaLoading: Promise<void> | null = null;
 
   constructor(maxBytes = IM_IDB_MAX_BYTES) {
     this.maxBytes = maxBytes;
@@ -2286,7 +2437,83 @@ export class ImHotIdbCache {
     return this.dbPromise;
   }
 
-  async get<T extends ImListCache | ImThreadCache | ImTopicThreadsCache>(key: string): Promise<T | null> {
+  /** 仅在首轮写盘前一次性加载轻量元数据并累计字节数，彻底去掉每次 put() 的 store.getAll() 全表扫描 */
+  private ensureMeta(db: IDBDatabase): Promise<void> {
+    if (this.metaLoaded) return Promise.resolve();
+    if (this.metaLoading) return this.metaLoading;
+    this.metaLoading = new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(IM_IDB_STORE, 'readonly');
+        const store = tx.objectStore(IM_IDB_STORE);
+        const recordRow = (r: ImIdbRecord): void => {
+          if (!r || typeof r.key !== 'string') return;
+          const bytes = Number(r.bytes) || 0;
+          const prev = this.meta.get(r.key);
+          if (prev) this.totalBytes = Math.max(0, this.totalBytes - prev.bytes);
+          this.meta.set(r.key, {
+            key: r.key,
+            kind: r.kind,
+            scope: r.scope,
+            pluginId: r.pluginId,
+            updatedAt: Number(r.updatedAt) || 0,
+            bytes,
+          });
+          this.totalBytes += bytes;
+        };
+        if (typeof store.openCursor === 'function') {
+          const curReq = store.openCursor();
+          curReq.onsuccess = () => {
+            const cursor = curReq.result;
+            if (cursor) {
+              recordRow(cursor.value as ImIdbRecord);
+              cursor.continue();
+            } else {
+              this.metaLoaded = true;
+              resolve();
+            }
+          };
+          curReq.onerror = () => {
+            this.metaLoaded = true;
+            resolve();
+          };
+        } else {
+          const allReq = store.getAll();
+          allReq.onsuccess = () => {
+            const rows = (Array.isArray(allReq.result) ? allReq.result : []) as ImIdbRecord[];
+            for (const r of rows) recordRow(r);
+            this.metaLoaded = true;
+            resolve();
+          };
+          allReq.onerror = () => {
+            this.metaLoaded = true;
+            resolve();
+          };
+        }
+      } catch {
+        this.metaLoaded = true;
+        resolve();
+      }
+    }).finally(() => {
+      this.metaLoading = null;
+    });
+    return this.metaLoading;
+  }
+
+  private setMeta(entry: ImIdbMeta): void {
+    const prev = this.meta.get(entry.key);
+    if (prev) this.totalBytes = Math.max(0, this.totalBytes - prev.bytes);
+    this.meta.set(entry.key, entry);
+    this.totalBytes += entry.bytes;
+  }
+
+  private deleteMeta(key: string): void {
+    const prev = this.meta.get(key);
+    if (!prev) return;
+    this.meta.delete(key);
+    this.totalBytes = Math.max(0, this.totalBytes - prev.bytes);
+  }
+
+  async get<T extends ImIdbPayload>(key: string): Promise<T | null> {
     const db = await this.open();
     if (!db) return null;
     return new Promise<T | null>((resolve) => {
@@ -2315,50 +2542,63 @@ export class ImHotIdbCache {
       return false;
     }
     if (bytes <= 0 || bytes > IM_IDB_ENTRY_MAX_BYTES || bytes > this.maxBytes) return false;
-    const fullRec: ImIdbRecord = { ...record, bytes, updatedAt: Date.now() };
+    await this.ensureMeta(db);
+    const nowTs = Math.max(Date.now(), this.lastClock + 1);
+    this.lastClock = nowTs;
+    const fullRec: ImIdbRecord = { ...record, bytes, updatedAt: nowTs };
+    const nextMeta: ImIdbMeta = {
+      key: fullRec.key,
+      kind: fullRec.kind,
+      scope: fullRec.scope,
+      pluginId: fullRec.pluginId,
+      updatedAt: fullRec.updatedAt,
+      bytes: fullRec.bytes,
+    };
+    const prevMeta = this.meta.get(fullRec.key);
+    const candidateRows = Array.from(this.meta.values()).filter((r) => r.key !== fullRec.key);
+    candidateRows.push(nextMeta);
+    const toDelete = new Set<string>();
+    // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程（普通会话与话题群共用配额）
+    const sameScopeThreads = candidateRows
+      .filter((r) => (r.kind === 'thread' || r.kind === 'topics') && r.scope === fullRec.scope)
+      .sort((a, b) => a.updatedAt - b.updatedAt);
+    if (sameScopeThreads.length > IM_IDB_TOP_THREADS) {
+      for (const old of sameScopeThreads.slice(0, sameScopeThreads.length - IM_IDB_TOP_THREADS)) {
+        if (old.key !== fullRec.key) toDelete.add(old.key);
+      }
+    }
+    // 2) 全库总字节硬上限 8 MiB，靠内存计数计算淘汰，优先删旧线程、其次删映射，最后删旧列表
+    let projectedBytes = this.totalBytes - (prevMeta?.bytes ?? 0) + fullRec.bytes;
+    for (const k of toDelete) {
+      projectedBytes -= this.meta.get(k)?.bytes ?? 0;
+    }
+    if (projectedBytes > this.maxBytes) {
+      const priorityOf = (kind: ImIdbKind): number => (kind === 'list' ? 2 : kind === 'media_map' ? 1 : 0);
+      const surviving = candidateRows
+        .filter((r) => !toDelete.has(r.key) && r.key !== fullRec.key)
+        .sort((a, b) => {
+          const pa = priorityOf(a.kind);
+          const pb = priorityOf(b.kind);
+          if (pa !== pb) return pa - pb;
+          return a.updatedAt - b.updatedAt;
+        });
+      for (const victim of surviving) {
+        if (projectedBytes <= this.maxBytes) break;
+        toDelete.add(victim.key);
+        projectedBytes -= victim.bytes || 0;
+      }
+    }
     return new Promise<boolean>((resolve) => {
       try {
         const tx = db.transaction(IM_IDB_STORE, 'readwrite');
         const store = tx.objectStore(IM_IDB_STORE);
         store.put(fullRec);
-        const allReq = store.getAll();
-        allReq.onsuccess = () => {
-          const rows = (Array.isArray(allReq.result) ? allReq.result : []) as ImIdbRecord[];
-          // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程（普通会话与话题群共用配额）
-          const sameScopeThreads = rows
-            .filter((r) => (r.kind === 'thread' || r.kind === 'topics') && r.scope === fullRec.scope)
-            .sort((a, b) => a.updatedAt - b.updatedAt);
-          const toDelete = new Set<string>();
-          if (sameScopeThreads.length > IM_IDB_TOP_THREADS) {
-            for (const old of sameScopeThreads.slice(0, sameScopeThreads.length - IM_IDB_TOP_THREADS)) {
-              toDelete.add(old.key);
-            }
-          }
-          // 2) 全库总字节硬上限 8 MiB，超限时按最久未访问淘汰（优先删线程，必要时删旧列表）
-          let totalBytes = 0;
-          const surviving: ImIdbRecord[] = [];
-          for (const r of rows) {
-            if (toDelete.has(r.key)) continue;
-            totalBytes += r.bytes || 0;
-            surviving.push(r);
-          }
-          if (totalBytes > this.maxBytes) {
-            surviving.sort((a, b) => {
-              const aIsList = a.kind === 'list';
-              const bIsList = b.kind === 'list';
-              if (aIsList !== bIsList) return aIsList ? 1 : -1;
-              return a.updatedAt - b.updatedAt;
-            });
-            for (const victim of surviving) {
-              if (totalBytes <= this.maxBytes) break;
-              if (victim.key === fullRec.key) continue;
-              toDelete.add(victim.key);
-              totalBytes -= victim.bytes || 0;
-            }
-          }
-          for (const k of toDelete) store.delete(k);
+        for (const k of toDelete) store.delete(k);
+        tx.oncomplete = () => {
+          this.setMeta(nextMeta);
+          for (const k of toDelete) this.deleteMeta(k);
+          resolve(true);
         };
-        tx.oncomplete = () => resolve(true);
         tx.onerror = () => {
           this.disabled = true;
           resolve(false);
@@ -2377,22 +2617,34 @@ export class ImHotIdbCache {
   async clear(opts: { pluginId?: string; all?: boolean } = {}): Promise<void> {
     const db = await this.open();
     if (!db) return;
+    if (!opts.all && opts.pluginId) {
+      await this.ensureMeta(db);
+    }
     await new Promise<void>((resolve) => {
       try {
         const tx = db.transaction(IM_IDB_STORE, 'readwrite');
         const store = tx.objectStore(IM_IDB_STORE);
+        const removedKeys: string[] = [];
         if (opts.all || !opts.pluginId) {
           store.clear();
         } else {
-          const req = store.getAll();
-          req.onsuccess = () => {
-            const rows = (Array.isArray(req.result) ? req.result : []) as ImIdbRecord[];
-            for (const r of rows) {
-              if (r.pluginId === opts.pluginId) store.delete(r.key);
+          for (const row of this.meta.values()) {
+            if (row.pluginId === opts.pluginId) {
+              store.delete(row.key);
+              removedKeys.push(row.key);
             }
-          };
+          }
         }
-        tx.oncomplete = () => resolve();
+        tx.oncomplete = () => {
+          if (opts.all || !opts.pluginId) {
+            this.meta.clear();
+            this.totalBytes = 0;
+            this.metaLoaded = true;
+          } else {
+            for (const k of removedKeys) this.deleteMeta(k);
+          }
+          resolve();
+        };
         tx.onerror = () => resolve();
         tx.onabort = () => resolve();
       } catch {
@@ -2404,6 +2656,29 @@ export class ImHotIdbCache {
 }
 
 const imHotIdb = new ImHotIdbCache();
+
+export async function hydrateImMediaMapFromIdb(
+  accountId: string | undefined,
+  appKey: string,
+): Promise<ImMediaMapCache | null> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.get<ImMediaMapCache>(`media_map\n${scope}`);
+}
+
+export async function persistImMediaMapToIdb(
+  accountId: string | undefined,
+  appKey: string,
+  map: ImMediaMapCache,
+): Promise<boolean> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.put({
+    key: `media_map\n${scope}`,
+    kind: 'media_map',
+    scope,
+    pluginId: pluginIdFromAppKey(appKey),
+    payload: sanitizeImMediaMapForCache(map),
+  });
+}
 
 export async function hydrateImListFromIdb(
   accountId: string | undefined,

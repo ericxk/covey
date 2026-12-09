@@ -869,8 +869,9 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
   await IM.clearImChatCache({ all: true });
   assert.equal(IM.imChatMemory.avatar(IM.imCacheScope('acct_A', 'other-im/messages'), 'av2'), undefined);
 
-  // 5) 真实 IndexedDB 事务路径：Top 20 线程淘汰、字节硬上限淘汰、按插件与全量清空、隐私模式抛错退回内存
+  // 5) 真实 IndexedDB 事务路径：Top 20 线程淘汰、字节硬上限淘汰、按插件与全量清空、内存计数无全表扫描、隐私模式抛错退回内存
   const rows = new Map();
+  let getAllCount = 0;
   const makeFakeIdb = (failOpen = false) => ({
     open() {
       const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
@@ -882,7 +883,13 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
         const db = {
           objectStoreNames: { contains: () => true },
           createObjectStore() {},
-          transaction() {
+          transaction(_storeName, mode) {
+            let scheduled = false;
+            const finishTx = () => {
+              if (scheduled || mode !== 'readwrite') return;
+              scheduled = true;
+              queueMicrotask(() => tx.oncomplete?.());
+            };
             const tx = {
               oncomplete: null,
               onerror: null,
@@ -896,28 +903,28 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
                   },
                   put(rec) {
                     rows.set(rec.key, rec);
+                    finishTx();
                   },
                   delete(k) {
                     rows.delete(k);
+                    finishTx();
                   },
                   clear() {
                     rows.clear();
+                    finishTx();
                   },
                   getAll() {
+                    getAllCount += 1;
                     const r = { result: [...rows.values()], onsuccess: null, onerror: null };
                     queueMicrotask(() => {
                       r.onsuccess?.();
-                      queueMicrotask(() => tx.oncomplete?.());
+                      finishTx();
                     });
                     return r;
                   },
                 };
               },
             };
-            queueMicrotask(() => {
-              // clear() 不走 getAll() 时单独触发 oncomplete
-              if (!rows.size) tx.oncomplete?.();
-            });
             return tx;
           },
         };
@@ -933,6 +940,7 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
     globalThis.indexedDB = makeFakeIdb(false);
     const cache = new IM.ImHotIdbCache(4 * 1024 * 1024);
     const scope = IM.imCacheScope('acct_idb', 'demo-im/messages');
+    getAllCount = 0;
     for (let i = 1; i <= 23; i += 1) {
       await cache.put({
         key: `thread\n${scope}\nc_${i}`,
@@ -941,14 +949,45 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
         pluginId: 'demo-im',
         payload: { messages: [], nextCursor: '', hasMore: false, latestMsgId: `m_${i}` },
       });
-      // 让 updatedAt 严格递增以验证淘汰最旧线程
-      const stored = rows.get(`thread\n${scope}\nc_${i}`);
-      if (stored) stored.updatedAt = 1000 + i;
     }
+    assert.ok(getAllCount <= 1, `内存计数应去掉每次 put 的全表扫描，实际 getAll=${getAllCount}`);
     const keptThreads = [...rows.values()].filter((r) => r.kind === 'thread');
     assert.equal(keptThreads.length, 20, '每个 (account, appKey) 仅保留最近 Top 20 会话线程');
     assert.equal(rows.has(`thread\n${scope}\nc_1`), false);
     assert.equal(rows.has(`thread\n${scope}\nc_23`), true);
+
+    // 持久化头像与图片映射（上限 2000 条）
+    const avId1 = 'a'.repeat(32);
+    const avId2 = 'b'.repeat(32);
+    const imgId1 = 'c'.repeat(32);
+    const rawMap = {
+      avatars: [
+        ['av_1', avId1],
+        ['av_2', avId2],
+        ['bad_id', 'not-hex'],
+      ],
+      media: [
+        ['c_1\nm_1\nimg_1', { id: imgId1, w: 800, h: 600 }],
+      ],
+    };
+    const cleanedMap = IM.sanitizeImMediaMapForCache(rawMap, 2000);
+    assert.equal(cleanedMap.avatars.length, 2);
+    assert.equal(cleanedMap.media.length, 1);
+    const overCap = {
+      avatars: Array.from({ length: 1800 }, (_, i) => [`av_${i}`, `${i.toString(16).padStart(32, '0')}`]),
+      media: Array.from({ length: 500 }, (_, i) => [`m_${i}`, { id: `${(i + 5000).toString(16).padStart(32, '0')}`, w: 100, h: 100 }]),
+    };
+    const cappedMap = IM.sanitizeImMediaMapForCache(overCap, 2000);
+    assert.equal(cappedMap.avatars.length + cappedMap.media.length, 2000);
+    assert.equal(await cache.put({
+      key: `media_map\n${scope}`,
+      kind: 'media_map',
+      scope,
+      pluginId: 'demo-im',
+      payload: cleanedMap,
+    }), true);
+    const loadedMap = await cache.get(`media_map\n${scope}`);
+    assert.deepEqual(loadedMap, cleanedMap);
 
     // 字节预算上限测试（1 KiB 预算下写入大线程自动淘汰旧线程）
     const tight = new IM.ImHotIdbCache(1024);
@@ -961,8 +1000,6 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
         pluginId: 'demo-im',
         payload: { messages: [], nextCursor: 'x'.repeat(350), hasMore: false, latestMsgId: `m_${i}` },
       });
-      const stored = rows.get(`thread\n${scope}\nbig_${i}`);
-      if (stored) stored.updatedAt = 2000 + i;
     }
     const totalBytes = [...rows.values()].reduce((acc, r) => acc + r.bytes, 0);
     assert.ok(totalBytes <= 1024, `总字节 ${totalBytes} 不得超过预算 1024`);
@@ -1103,4 +1140,80 @@ test('居中系统消息条折叠、话题群模型解析、普通群话题根�
   assert.ok(offlineSrc.includes("in-app"), 'OfflineBar 需在 /apps/ 页面挂 in-app 避让搜索框');
   const mBoardCss = readFileSync(new URL('../client/src/cv/m/board-settings.css', import.meta.url), 'utf8');
   assert.ok(mBoardCss.includes('.cv-offline.cv-syncing.in-app'), '手机端同步胶囊须在 /apps/ 避让搜索框');
+});
+
+test('二轮提速：细粒度头像订阅、2000 条映射导入导出、三段搜索防抖与直达应用页解耦契约', async () => {
+  // 1) ImChatMemory 细粒度订阅：单头像更新只通知对应 key，不打扰其他订阅者
+  const mem = new IM.ImChatMemory();
+  const scope = IM.imCacheScope('acct_sub', 'demo-im/messages');
+  let hitsA = 0;
+  let hitsB = 0;
+  const offA = mem.subscribeAvatar(scope, 'av_a', () => { hitsA += 1; });
+  const offB = mem.subscribeAvatar(scope, 'av_b', () => { hitsB += 1; });
+  mem.putAvatar(scope, 'av_a', '1'.repeat(32));
+  assert.equal(hitsA, 1);
+  assert.equal(hitsB, 0);
+  mem.putAvatar(scope, 'av_a', '1'.repeat(32));
+  assert.equal(hitsA, 1, '相同 imageId 不应重复通知');
+  const exported = mem.exportMediaMap(scope);
+  assert.deepEqual(exported.avatars, [['av_a', '1'.repeat(32)]]);
+  const mem2 = new IM.ImChatMemory();
+  let hydHits = 0;
+  mem2.subscribeAvatar(scope, 'av_a', () => { hydHits += 1; });
+  assert.equal(mem2.hydrateMediaMap(scope, exported), 1);
+  assert.equal(hydHits, 1);
+  assert.equal(mem2.avatar(scope, 'av_a'), '1'.repeat(32));
+  offA();
+  offB();
+
+  // 2) 搜索三段防抖与静音合并常量
+  assert.equal(IM.IM_SEARCH_LOCAL_DEBOUNCE_MS, 0);
+  assert.equal(IM.IM_SEARCH_PLUGIN_DEBOUNCE_MS, 120);
+  assert.equal(IM.IM_SEARCH_REMOTE_DEBOUNCE_MS, 350);
+  assert.equal(IM.IM_MEDIA_CACHE_MAX, 2000);
+  assert.equal(IM.IM_IDB_MEDIA_MAP_MAX, 2000);
+  assert.ok(IM.IM_MUTED_DIRTY_MERGE_MS >= 2000 && IM.IM_MUTED_DIRTY_MERGE_MS <= 3000);
+
+  // 3) imageGot fallbackThumb 不固化在长期缓存里
+  const { createImagePool } = await import('../client/src/cv/imageGot.ts');
+  let fetchCount = 0;
+  const revoked = [];
+  const imgPool = createImagePool({
+    limit: 10,
+    maxConcurrent: 2,
+    fetchImage: async () => {
+      fetchCount += 1;
+      return { got: { url: `blob:img-${fetchCount}` }, fallbackThumb: fetchCount === 1 };
+    },
+    revoke: (u) => revoked.push(u),
+  });
+  const l1 = imgPool.acquire('id1:full');
+  const r1 = await l1.promise;
+  assert.equal(r1.fallbackThumb, true);
+  l1.release();
+  assert.deepEqual(revoked, ['blob:img-1']);
+  const l2 = imgPool.acquire('id1:full');
+  const r2 = await l2.promise;
+  assert.equal(fetchCount, 2, 'fallbackThumb 不固化缓存，下次拉取应重新请求原图');
+  assert.equal(r2.fallbackThumb, false);
+  l2.release();
+
+  // 4) 直达页解耦、一跳直返与精准局部刷新源码守卫
+  const shellSrc = readCv('Shell.tsx');
+  assert.ok(shellSrc.includes("startsWith('/apps/')"));
+  assert.ok(shellSrc.includes('isLoading && !isDirectApp'));
+  const appPageSrc = readCv('WorkbenchAppPage.tsx');
+  assert.ok(appPageSrc.includes('readCachedPluginsIndex'));
+  const sendOpSrc = readCv('sendOp.ts');
+  assert.ok(sendOpSrc.includes('postOutbox(body, waitSec)'));
+  assert.ok(sendOpSrc.includes("posted.state === 'done' || posted.state === 'failed'"));
+  const hookSrc = readCv('useImChat.ts');
+  assert.ok(hookSrc.includes('AVATAR_CONCURRENCY = 2'));
+  assert.ok(hookSrc.includes('IM_MUTED_DIRTY_MERGE_MS'));
+  assert.ok(hookSrc.includes('IM_SEARCH_PLUGIN_DEBOUNCE_MS'));
+  assert.ok(hookSrc.includes('IM_SEARCH_REMOTE_DEBOUNCE_MS'));
+  assert.ok(hookSrc.includes('hydrateImMediaMapFromIdb'));
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('useSyncExternalStore'));
+  assert.equal(chatSrc.includes('avatarImageId'), false, '应彻底移除整树 avatarImageId 透传');
 });

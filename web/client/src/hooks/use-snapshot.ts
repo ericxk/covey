@@ -418,15 +418,60 @@ const anyRunning = (data: SnapshotResponse | undefined): boolean => (data?.topic
 export const useSnapshotOps = (): readonly PendingOp[] =>
   useSyncExternalStore(pendingOps.subscribeSnapshot, pendingOps.snapshotOps, pendingOps.snapshotOps);
 
-export const useSnapshot = () => {
+/** 直达 /apps/<plugin>/<page> 时延后首次全量 /api/snapshot 的时长（毫秒），避免阻塞应用读 IndexedDB */
+export const DIRECT_APP_SNAPSHOT_DEFER_MS = 1200;
+
+let directAppDeferred: boolean =
+  typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && window.location.pathname.startsWith('/apps/');
+let directAppTimer: ReturnType<typeof setTimeout> | null = null;
+const directAppListeners = new Set<() => void>();
+
+function notifyDirectAppDefer(): void {
+  for (const fn of directAppListeners) fn();
+}
+
+export function releaseDirectAppSnapshotDefer(): void {
+  if (directAppTimer !== null) {
+    clearTimeout(directAppTimer);
+    directAppTimer = null;
+  }
+  if (!directAppDeferred) return;
+  directAppDeferred = false;
+  notifyDirectAppDefer();
+}
+
+export function isDirectAppSnapshotDeferred(): boolean {
+  return directAppDeferred;
+}
+
+function subscribeDirectAppDefer(listener: () => void): () => void {
+  directAppListeners.add(listener);
+  if (directAppDeferred && directAppTimer === null && typeof window !== 'undefined') {
+    directAppTimer = setTimeout(releaseDirectAppSnapshotDefer, DIRECT_APP_SNAPSHOT_DEFER_MS);
+  }
+  return () => {
+    directAppListeners.delete(listener);
+  };
+}
+
+export const useSnapshot = (opts: { defer?: boolean } = {}) => {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
   const snapOps: readonly PendingOp[] = useSnapshotOps();
+  const deferred: boolean = useSyncExternalStore(
+    subscribeDirectAppDefer,
+    isDirectAppSnapshotDeferred,
+    () => false,
+  );
+  useEffect(() => {
+    if (opts.defer === false) releaseDirectAppSnapshotDefer();
+  }, [opts.defer]);
   useEffect(() => watchPage(qc), [qc]);
   const res = useQuery<SnapshotResponse>({
     queryKey: SNAPSHOT_KEY,
     queryFn: ({ signal }) => fetchSnapshotMerged(qc, 'poll', signal),
     ...quietWhenHidden(live),
+    enabled: live && !deferred,
     refetchInterval: (q): number => pagePollMs(calib, page, Date.now() - touchedAt, anyRunning(q.state.data)),
     staleTime: 500,
     gcTime: KEEP_MS,

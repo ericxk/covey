@@ -48,6 +48,8 @@ export function retryAfterMs(
 export interface ImageFetchResult {
   got: Got;
   retryAfterMs?: number;
+  /** 请求 full 时服务端原图仍在异步补传、暂时回退返回了 thumb（不固化进长期缓存） */
+  fallbackThumb?: boolean;
 }
 
 export interface ImagePoolOptions<Args extends unknown[]> {
@@ -169,6 +171,11 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
             if (isCurrent || entry.refs > 0) {
               // 仍在表内或已被摘除但仍有旧持有者等待渲染：挂在条目上，等引用归零后再吊销
               entry.url = res.got.url;
+              // 若请求 full 拿到的是服务端临时回退的 thumb，从表内摘除使下次请求能重新拉真原图，但保留当前 lease 安全展示
+              if (res.fallbackThumb && isCurrent) {
+                entries.delete(key);
+                entry.evicted = true;
+              }
             } else {
               opts.revoke(res.got.url);
             }

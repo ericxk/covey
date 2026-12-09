@@ -91,6 +91,8 @@ WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
 WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
 WORKBENCH_DIRTY_MAX_BYTES = 1024
 WORKBENCH_DIRTY_THROTTLE_SECONDS = 0.5
+WORKBENCH_DIRTY_LOG_MAX = 32
+WORKBENCH_DIRTY_CHATS_MAX = 32
 IM_MENTIONS_MAX = 50
 FIELDS_MAX = 16
 FIELD_VAL_MAX = 1024
@@ -1902,6 +1904,7 @@ class WebPlugins:
         fetch_upload=None,
         put_file=None,
         put_images_batch=None,
+        put_image_files=None,
     ) -> None:
         self.env = env
         self.on_changed = on_changed
@@ -1910,6 +1913,7 @@ class WebPlugins:
         # picture the page will not take.
         self.put_image = put_image
         self.put_images_batch = put_images_batch
+        self.put_image_files = put_image_files
         self.fetch_upload = fetch_upload
         self.put_file = put_file
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
@@ -1921,6 +1925,7 @@ class WebPlugins:
         self._workbench_state: dict[tuple[str, str], dict[str, Any]] = {}
         self._auth_status_cache: dict[str, dict[str, Any]] = {}
         self._dirty_seq = 0
+        self._badge_seq = 0
         self._dirty_last_push = 0.0
         self._dirty_timer: threading.Timer | None = None
         self._bound_supervisor_id: int | None = None
@@ -2068,17 +2073,48 @@ class WebPlugins:
                 if b_tone:
                     clean_badge["tone"] = b_tone
 
+        chat_ids: list[str] = []
+        seen_chats: set[str] = set()
+        raw_chat = params.get("chat_id")
+        if isinstance(raw_chat, str):
+            cid = raw_chat.strip()
+            if cid and len(cid) <= 128:
+                seen_chats.add(cid)
+                chat_ids.append(cid)
+        raw_chats = params.get("chat_ids")
+        if isinstance(raw_chats, list):
+            for item in raw_chats:
+                if len(chat_ids) >= WORKBENCH_DIRTY_CHATS_MAX:
+                    break
+                if isinstance(item, str):
+                    cid = item.strip()
+                    if cid and len(cid) <= 128 and cid not in seen_chats:
+                        seen_chats.add(cid)
+                        chat_ids.append(cid)
+
         with self._lock:
             self._dirty_seq += 1
             rev = self._dirty_seq
             key = (plugin_id, entry_id)
             cur = dict(self._workbench_state.get(key) or {})
             cur["dirty_rev"] = rev
+            old_badge = cur.get("badge")
             if badge_set:
                 if clean_badge:
                     cur["badge"] = clean_badge
                 else:
                     cur.pop("badge", None)
+                if cur.get("badge") != old_badge:
+                    self._badge_seq += 1
+                    cur["badge_rev"] = self._badge_seq
+            log_entries = list(cur.get("dirty_log") or ())
+            if chat_ids:
+                log_entries.append({"rev": rev, "chats": chat_ids})
+            else:
+                log_entries.append({"rev": rev, "all": True})
+            if len(log_entries) > WORKBENCH_DIRTY_LOG_MAX:
+                log_entries = log_entries[-WORKBENCH_DIRTY_LOG_MAX:]
+            cur["dirty_log"] = log_entries
             self._workbench_state[key] = cur
             self._bump += 1
             now_mono = time.monotonic()
@@ -2668,6 +2704,10 @@ class WebPlugins:
                                 wb_row["badge"] = dict(mem["badge"])
                             if mem.get("dirty_rev"):
                                 wb_row["dirty_rev"] = int(mem["dirty_rev"])
+                            if mem.get("badge_rev"):
+                                wb_row["badge_rev"] = int(mem["badge_rev"])
+                            if mem.get("dirty_log"):
+                                wb_row["dirty_log"] = [dict(ev) for ev in mem["dirty_log"]]
                     wb_projected.append(wb_row)
                 if wb_projected:
                     idx_row["workbench"] = wb_projected
@@ -3499,7 +3539,7 @@ class WebPlugins:
         if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(picture):
             raise ValueError("图片大小和插件说的不一致")
         try:
-            shown = self.put_image(picture, mime)
+            shown = self.put_image(picture, mime, async_full=True)
         except TimeoutError:
             data = {"ok": False, "error_code": "rate_limited", "error_text": "图片正在排队上传，稍后再看", "retry_after_seconds": 3}
             return data["error_text"], data, False
@@ -3535,42 +3575,72 @@ class WebPlugins:
         if not isinstance(rows, list):
             raise ValueError(f"{rpc_method} 返回格式异常")
         data_dir = mgr.paths.plugin_data_dir(pid)
-        loaded: list[tuple[str, bytes, str]] = []
-        seen_keys: set[str] = set()
-        for row in rows:
-            key = row.get("key") if isinstance(row, dict) else None
-            if not isinstance(key, str) or key not in wanted or key in seen_keys:
-                continue
-            seen_keys.add(key)
-            try:
-                picture, mime = plugin_media.read_picture(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
-            except plugin_media.MediaRefused as exc:
-                self.runtime.log(f"plugin {pid} im.avatars refused one: {exc}")
-                continue
-            loaded.append((key, picture, mime))
-
         shown: list[dict[str, str]] = []
         done: set[str] = set()
-        if loaded and self.put_images_batch is not None:
-            try:
-                uploaded = self.put_images_batch([(pic, mime) for _, pic, mime in loaded], thumb_only=True)
-            except TimeoutError:
-                uploaded = []
-            for (key, _, _), image in zip(loaded, uploaded):
-                if isinstance(image, dict) and image.get("id"):
-                    done.add(key)
-                    shown.append({"key": key, "image_id": str(image["id"])})
-        else:
-            for key, picture, mime in loaded:
-                try:
-                    image = self.put_image(picture, mime)
-                except TimeoutError:
-                    break  # The image channel is busy: the rest come back as missing and the page asks again later.
-                except ValueError as exc:
-                    self.runtime.log(f"plugin {pid} im.avatars picture not shown: {exc}")
+        if self.put_image_files is not None:
+            file_items: list[tuple[str, str, int, int]] = []
+            seen_keys: set[str] = set()
+            for row in rows:
+                key = row.get("key") if isinstance(row, dict) else None
+                if not isinstance(key, str) or key not in wanted or key in seen_keys:
                     continue
-                done.add(key)
-                shown.append({"key": key, "image_id": image["id"]})
+                seen_keys.add(key)
+                try:
+                    safe_path, size, mtime_ns = plugin_media.inspect_file(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
+                except plugin_media.MediaRefused as exc:
+                    self.runtime.log(f"plugin {pid} im.avatars refused one: {exc}")
+                    continue
+                file_items.append((key, safe_path, size, mtime_ns))
+            if file_items:
+                try:
+                    uploaded = self.put_image_files(
+                        [
+                            (safe_path, size, mtime_ns, lambda p=safe_path: plugin_media.read_picture(data_dir, p, plugin_media.MAX_BYTES))
+                            for _, safe_path, size, mtime_ns in file_items
+                        ],
+                        thumb_only=True,
+                    )
+                except TimeoutError:
+                    uploaded = []
+                for (key, _, _, _), image in zip(file_items, uploaded):
+                    if isinstance(image, dict) and image.get("id"):
+                        done.add(key)
+                        shown.append({"key": key, "image_id": str(image["id"])})
+        else:
+            loaded: list[tuple[str, bytes, str]] = []
+            seen_keys = set()
+            for row in rows:
+                key = row.get("key") if isinstance(row, dict) else None
+                if not isinstance(key, str) or key not in wanted or key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                try:
+                    picture, mime = plugin_media.read_picture(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
+                except plugin_media.MediaRefused as exc:
+                    self.runtime.log(f"plugin {pid} im.avatars refused one: {exc}")
+                    continue
+                loaded.append((key, picture, mime))
+
+            if loaded and self.put_images_batch is not None:
+                try:
+                    uploaded = self.put_images_batch([(pic, mime) for _, pic, mime in loaded], thumb_only=True)
+                except TimeoutError:
+                    uploaded = []
+                for (key, _, _), image in zip(loaded, uploaded):
+                    if isinstance(image, dict) and image.get("id"):
+                        done.add(key)
+                        shown.append({"key": key, "image_id": str(image["id"])})
+            else:
+                for key, picture, mime in loaded:
+                    try:
+                        image = self.put_image(picture, mime)
+                    except TimeoutError:
+                        break  # The image channel is busy: the rest come back as missing and the page asks again later.
+                    except ValueError as exc:
+                        self.runtime.log(f"plugin {pid} im.avatars picture not shown: {exc}")
+                        continue
+                    done.add(key)
+                    shown.append({"key": key, "image_id": image["id"]})
         missing = [key for key in wanted if key not in done]
         return f"已取到 {len(shown)} 个头像", {"avatars": shown, "missing": missing}, False
 
@@ -3860,17 +3930,24 @@ class WebPlugins:
                     cur = dict(self._workbench_state[fallback_key])
                 else:
                     cur = {}
+                old_badge = cur.get("badge")
                 if total > 0:
                     cur["badge"] = {"text": "99+" if total > 99 else str(total), "tone": "fail"}
                 else:
                     cur.pop("badge", None)
+                if cur.get("badge") != old_badge:
+                    self._badge_seq += 1
+                    cur["badge_rev"] = self._badge_seq
                 self._workbench_state[key] = cur
                 if fallback_key != key and fallback_key in self._workbench_state:
                     fb = dict(self._workbench_state[fallback_key])
+                    fb_old = fb.get("badge")
                     if total > 0:
                         fb["badge"] = dict(cur["badge"])
                     else:
                         fb.pop("badge", None)
+                    if fb.get("badge") != fb_old:
+                        fb["badge_rev"] = cur.get("badge_rev", self._badge_seq)
                     self._workbench_state[fallback_key] = fb
         self._bump_change()
         return "已更新本地已读状态", sanitized, True

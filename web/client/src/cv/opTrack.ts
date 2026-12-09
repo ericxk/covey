@@ -616,7 +616,7 @@ export interface TrackDeps {
   view: () => View;
 }
 
-interface TrackResult {
+export interface TrackResult {
   /** timeout：等满了还没回音（不是失败） */
   phase: 'done' | 'failed' | 'timeout';
   message: string;

@@ -217,9 +217,9 @@ export async function fetchProject(key: string, o: ReqOpts = {}): Promise<Projec
   return res.data as ProjectDetailResponse;
 }
 
-export async function postOutbox(body: OutboxRequest): Promise<OutboxResponse> {
-  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）
-  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
+export async function postOutbox(body: OutboxRequest, wait = 0): Promise<OutboxResponse> {
+  // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）；只读 plugin_op 可带 wait 一跳直返
+  const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
   noteServed(res.headers);
   noteDegraded(res.headers);
   return res.data as OutboxResponse;

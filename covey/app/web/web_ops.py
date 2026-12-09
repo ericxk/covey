@@ -224,8 +224,9 @@ class Ops:
         self.checked = None
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
         self.plugins_changed = None  # Async plugin op finished: app/web/web_sync.py pushes updated plugin:* snapshots.
-        self.image_put = None  # A plugin's chat picture to the page (bytes, mime) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
+        self.image_put = None  # A plugin's chat picture to the page (bytes, mime, async_full=...) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
         self.image_put_batch = None  # Batch picture upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
+        self.image_put_files = None  # Path-cached batch avatar upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.file_put = None  # A plugin's chat file to the page (bytes, name, mime) -> {"id", "name", "mime", "size"}: app/web/web_sync.py.
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
@@ -297,14 +298,17 @@ class Ops:
                 on_changed=lambda: (self.plugins_changed or (lambda: 0))(),
                 put_image=self.put_image,
                 put_images_batch=self.put_images_batch,
+                put_image_files=self.put_image_files,
                 fetch_upload=self.fetch,
                 put_file=self.put_file,
             )
         return self._web_plugins
 
-    def put_image(self, data: bytes, mime: str) -> dict:
+    def put_image(self, data: bytes, mime: str, async_full: bool = False) -> dict:
         if self.image_put is None:
             raise ValueError("网页图片通道还没准备好")
+        if async_full:
+            return self.image_put(data, mime, async_full=True)
         return self.image_put(data, mime)
 
     def put_images_batch(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
@@ -318,6 +322,23 @@ class Ops:
                 out.append(self.image_put(data, mime))
             except ValueError:
                 out.append(None)
+        return out
+
+    def put_image_files(self, items, thumb_only: bool = True) -> list[dict | None]:
+        if self.image_put_files is not None:
+            return self.image_put_files(items, thumb_only=thumb_only)
+        loaded: list[tuple[int, bytes, str]] = []
+        for idx, (_, _, _, read_fn) in enumerate(items):
+            try:
+                data, mime = read_fn()
+            except ValueError as exc:
+                self.runtime.log(f"web image fallback file read refused: {exc}")
+                continue
+            loaded.append((idx, data, mime))
+        results = self.put_images_batch([(d, m) for _, d, m in loaded], thumb_only=thumb_only) if loaded else []
+        out: list[dict | None] = [None] * len(items)
+        for (idx, _, _), res in zip(loaded, results):
+            out[idx] = res
         return out
 
     def put_file(self, data: bytes, name: str, mime: str) -> dict:

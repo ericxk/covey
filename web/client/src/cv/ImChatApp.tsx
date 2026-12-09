@@ -7,7 +7,7 @@
  *   普通文件下载、引用点击定位闪动、悬停复制/引用/转管家/开新话题，以及失败重试或刷新核对；
  * - 输入框按能力位接入图片/文件上传（选图、选文件、粘贴截图、拖拽蒙层、静态图发前缩放去 EXIF）、按会话记草稿与自动撑高。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -63,6 +63,7 @@ import {
   formatAttachmentSize,
   formatDuration,
   formatImMessageDraft,
+  imChatMemory,
   groupDisplayMessages,
   highlightQuerySegments,
   isAttachmentPlaceholder,
@@ -113,16 +114,30 @@ type SearchNavItem =
   | { kind: 'contact'; key: string; contact: ImContact }
   | { kind: 'message'; key: string; hit: ImSearchMessageHit };
 
-/** 头像：有网页图片编号就画图，没有或取不到画首字；角上可以挂未读数或小圆点 */
+const NOOP_SUB = (): (() => void) => () => undefined;
+
+/** 头像：按 (scope, avatarKey) 细粒度订阅内存头像编号，单头像到达仅重绘自身，绝不触发列表/消息流整树重渲染 */
 const ImAvatar: React.FC<{
+  scope?: string;
+  avatarKey?: string;
   imageId?: string;
   fallback: React.ReactNode;
   tone: number;
   size?: 'xs' | 'sm' | 'lg';
   extra?: string;
   children?: React.ReactNode;
-}> = ({ imageId, fallback, tone, size, extra, children }) => {
-  const [url, onBroken] = useShownImageUrl(imageId);
+}> = React.memo(function ImAvatar({ scope, avatarKey, imageId, fallback, tone, size, extra, children }) {
+  const subscribe = useCallback(
+    (onChange: () => void) => (scope && avatarKey ? imChatMemory.subscribeAvatar(scope, avatarKey, onChange) : NOOP_SUB()),
+    [scope, avatarKey],
+  );
+  const getSnapshot = useCallback(
+    () => (scope && avatarKey ? imChatMemory.avatar(scope, avatarKey) : undefined),
+    [scope, avatarKey],
+  );
+  const subscribedId: string | undefined = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const resolvedId: string | undefined = imageId ?? subscribedId;
+  const [url, onBroken] = useShownImageUrl(resolvedId);
   const cls: string = ['im-av', 'round', `tone-${tone}`, size, url ? 'has-img' : '', extra].filter(Boolean).join(' ');
   return (
     <span className={cls} aria-hidden="true">
@@ -130,7 +145,7 @@ const ImAvatar: React.FC<{
       {children}
     </span>
   );
-};
+});
 
 /** 头像角上的未读：有数写数（免打扰变灰），只有“有新消息”时一个小圆点 */
 const UnreadMark: React.FC<{ count: number; dot: boolean; muted: boolean; localHint?: boolean }> = ({
@@ -346,9 +361,9 @@ const ImPinGrid: React.FC<{
   selectedChatId: string;
   hasDraftDm: boolean;
   localMarkRead?: boolean;
-  avatarImageId: (key: string) => string | undefined;
+  cacheScope: string;
   onSelect: (chat: ImChatSummary) => void;
-}> = ({ pinned, pinnedTotal, selectedChatId, hasDraftDm, localMarkRead, avatarImageId, onSelect }) => {
+}> = ({ pinned, pinnedTotal, selectedChatId, hasDraftDm, localMarkRead, cacheScope, onSelect }) => {
   const gridRef = useRef<HTMLDivElement>(null);
   const [cols, setCols] = useState<number>(5);
   const [expanded, setExpanded] = useState<boolean>(false);
@@ -394,7 +409,7 @@ const ImPinGrid: React.FC<{
             data-testid={`im-pin-${c.chatId}`}
             onClick={() => onSelect(c)}
           >
-            <ImAvatar imageId={avatarImageId(c.avatarKey)} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
+            <ImAvatar scope={cacheScope} avatarKey={c.avatarKey} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
               <UnreadMark
                 count={c.unreadHint === 'count' ? c.unreadCount : 0}
                 dot={c.dirty || c.unreadHint === 'dot'}
@@ -1297,7 +1312,7 @@ export const ImChatApp: React.FC<{
           if (opts.fromSearch) im.clearSearch();
         }}
       >
-        <ImAvatar imageId={im.avatarImageId(c.avatarKey)} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
+        <ImAvatar scope={im.cacheScope} avatarKey={c.avatarKey} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
           <UnreadMark
             count={count}
             dot={c.dirty || c.unreadHint === 'dot'}
@@ -1342,7 +1357,7 @@ export const ImChatApp: React.FC<{
         data-testid={`im-folder-row-${f.folderId}`}
         onClick={() => im.enterFolder(f)}
       >
-        <ImAvatar imageId={im.avatarImageId(f.avatarKey)} fallback={<Inbox />} tone={0} extra="is-folder">
+        <ImAvatar scope={im.cacheScope} avatarKey={f.avatarKey} fallback={<Inbox />} tone={0} extra="is-folder">
           <UnreadMark count={f.unreadHint === 'count' ? f.unreadCount : 0} dot={f.unreadHint === 'dot'} muted />
         </ImAvatar>
         <div className="im-chat-meta">
@@ -1545,7 +1560,7 @@ export const ImChatApp: React.FC<{
                           im.clearSearch();
                         }}
                       >
-                        <ImAvatar imageId={im.avatarImageId(ct.avatarKey)} fallback={ct.avatarFallback} tone={avatarToneIndex(ct.contactId)} />
+                        <ImAvatar scope={im.cacheScope} avatarKey={ct.avatarKey} fallback={ct.avatarFallback} tone={avatarToneIndex(ct.contactId)} />
                         <div className="im-chat-meta">
                           <div className="im-chat-top">
                             <span className="im-chat-name">
@@ -1619,7 +1634,8 @@ export const ImChatApp: React.FC<{
                         onClick={() => openSearchNavItem({ kind: 'message', key: `msg:${hit.chatId}:${hit.msgId}`, hit })}
                       >
                         <ImAvatar
-                          imageId={im.avatarImageId(knownChat?.avatarKey || hit.chatAvatarKey)}
+                          scope={im.cacheScope}
+                          avatarKey={knownChat?.avatarKey || hit.chatAvatarKey}
                           fallback={knownChat?.avatarFallback || hit.chatAvatarFallback}
                           tone={avatarToneIndex(hit.chatId)}
                         />
@@ -1697,7 +1713,7 @@ export const ImChatApp: React.FC<{
                     selectedChatId={im.selectedChatId}
                     hasDraftDm={Boolean(im.draftDm)}
                     localMarkRead={canLocalMarkRead}
-                    avatarImageId={im.avatarImageId}
+                    cacheScope={im.cacheScope}
                     onSelect={(c) => im.selectChat(c.chatId, c)}
                   />
                 ) : null}
@@ -1766,7 +1782,8 @@ export const ImChatApp: React.FC<{
                         </button>
                       ) : null}
                       <ImAvatar
-                        imageId={im.avatarImageId(im.selectedChat?.avatarKey ?? '')}
+                        scope={im.cacheScope}
+                        avatarKey={im.selectedChat?.avatarKey ?? ''}
                         fallback={im.selectedChat?.avatarFallback || (activeChatTitle ? Array.from(activeChatTitle)[0] : '?')}
                         tone={avatarToneIndex(im.selectedChatId || im.draftDm?.title || 'dm')}
                       />
@@ -2004,7 +2021,8 @@ export const ImChatApp: React.FC<{
                                   >
                                     <div className="im-topic-av-col">
                                       <ImAvatar
-                                        imageId={im.avatarImageId(root.sender.avatarKey)}
+                                        scope={im.cacheScope}
+                                        avatarKey={root.sender.avatarKey}
                                         fallback={Array.from(root.sender.name || '?')[0] ?? '?'}
                                         tone={avatarToneIndex(root.sender.id || root.sender.name || t.threadId)}
                                         size="sm"
@@ -2094,7 +2112,8 @@ export const ImChatApp: React.FC<{
                                                     onClick={() => openThisDrawer(false)}
                                                   >
                                                     <ImAvatar
-                                                      imageId={im.avatarImageId(pr.sender.avatarKey)}
+                                                      scope={im.cacheScope}
+                                                      avatarKey={pr.sender.avatarKey}
                                                       fallback={Array.from(pr.sender.name || '?')[0] ?? '?'}
                                                       tone={avatarToneIndex(pr.sender.id || pr.sender.name)}
                                                       size="xs"
@@ -2286,7 +2305,8 @@ export const ImChatApp: React.FC<{
                                     </span>
                                   ) : (
                                     <ImAvatar
-                                      imageId={im.avatarImageId(m.sender.avatarKey)}
+                                      scope={im.cacheScope}
+                                      avatarKey={m.sender.avatarKey}
                                       fallback={Array.from(m.sender.name)[0] ?? '?'}
                                       tone={avatarToneIndex(m.sender.id || m.sender.name)}
                                       size="sm"
@@ -2482,7 +2502,8 @@ export const ImChatApp: React.FC<{
                                             {m.threadPreviewAvatars.slice(0, 3).map((avKey, avIdx) => (
                                               <ImAvatar
                                                 key={`${avKey}-${avIdx}`}
-                                                imageId={im.avatarImageId(avKey)}
+                                                scope={im.cacheScope}
+                                                avatarKey={avKey}
                                                 fallback="·"
                                                 tone={avatarToneIndex(avKey || String(avIdx))}
                                                 size="xs"
@@ -3012,7 +3033,8 @@ export const ImChatApp: React.FC<{
                 <div className="im-drawer-root">
                   <div className="im-drawer-root-hd">
                     <ImAvatar
-                      imageId={im.avatarImageId(im.drawerThread.rootMessage.sender.avatarKey)}
+                      scope={im.cacheScope}
+                      avatarKey={im.drawerThread.rootMessage.sender.avatarKey}
                       fallback={Array.from(im.drawerThread.rootMessage.sender.name || '?')[0] ?? '?'}
                       tone={avatarToneIndex(im.drawerThread.rootMessage.sender.id || im.drawerThread.rootMessage.sender.name)}
                       size="sm"
@@ -3091,7 +3113,8 @@ export const ImChatApp: React.FC<{
                       data-local-status={rm.localStatus || undefined}
                     >
                       <ImAvatar
-                        imageId={im.avatarImageId(rm.sender.avatarKey)}
+                        scope={im.cacheScope}
+                        avatarKey={rm.sender.avatarKey}
                         fallback={Array.from(rm.sender.name || '?')[0] ?? '?'}
                         tone={avatarToneIndex(rm.sender.id || rm.sender.name)}
                         size="sm"

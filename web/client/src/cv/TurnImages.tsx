@@ -22,9 +22,24 @@ const MAX_CONCURRENT = 4;
 const AVATAR_KEPT = 800;
 const AVATAR_MAX_CONCURRENT = 6;
 
+const FULL_WAIT_S = 5;
+const FULL_FALLBACK_RETRIES = 2;
+const FULL_FALLBACK_RETRY_MS = 2000;
+
 const fetchImageBlob = (id: string, v: Size): Promise<ImageFetchResult> =>
-  axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
-    .then((res: { data: unknown }): ImageFetchResult => ({ got: { url: URL.createObjectURL(res.data as Blob) } }))
+  axiosForBackend({
+    url: `/api/images/${encodeURIComponent(id)}`,
+    method: 'GET',
+    params: v === 'full' ? { v, wait: FULL_WAIT_S } : { v },
+    responseType: 'blob',
+  })
+    .then((res: { data: unknown; headers?: Record<string, unknown> }): ImageFetchResult => {
+      const variant = String(res.headers?.['x-image-variant'] ?? res.headers?.['X-Image-Variant'] ?? '').toLowerCase();
+      return {
+        got: { url: URL.createObjectURL(res.data as Blob) },
+        ...(v === 'full' && variant === 'thumb' ? { fallbackThumb: true } : {}),
+      };
+    })
     .catch((err: { response?: { status?: number; headers?: Record<string, unknown> } }): ImageFetchResult => {
       const status = err?.response?.status;
       const got = gotOf(status);
@@ -67,6 +82,7 @@ function useImage(
     let live = true;
     let lease: ImageLease | null = null;
     let tries = 0;
+    let fallbackTries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const drop = (): void => {
       if (!lease) return;
@@ -77,7 +93,7 @@ function useImage(
     curUrlRef.current = undefined;
     setGot(null);
     const go = (): void => {
-      drop();
+      const prevLease = lease;
       const nextLease: ImageLease = targetPool.acquire(key, id, v);
       lease = nextLease;
       void nextLease.promise.then((res: ImageFetchResult) => {
@@ -85,6 +101,7 @@ function useImage(
           nextLease.release();
           return;
         }
+        prevLease?.release();
         curUrlRef.current = typeof res.got === 'object' ? res.got.url : undefined;
         setGot(res.got);
         if (notLoaded(res.got)) {
@@ -94,6 +111,9 @@ function useImage(
             tries += 1;
             timer = setTimeout(go, wait);
           }
+        } else if (res.fallbackThumb && fallbackTries < FULL_FALLBACK_RETRIES) {
+          fallbackTries += 1;
+          timer = setTimeout(go, FULL_FALLBACK_RETRY_MS);
         }
       });
     };
@@ -313,7 +333,10 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
   const n: number = images.length;
   useBackgroundInert(true);
   const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);
-  const got: Got | null = img.src ? { url: img.src } : fetched;
+  const [thumbFallback] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', !img.src && !fetched);
+  const got: Got | null = img.src
+    ? { url: img.src }
+    : (fetched ?? (thumbFallback && typeof thumbFallback === 'object' ? thumbFallback : null));
   const gone: boolean = got === 'gone';
   const zoom = useRef<ZoomHandle>(null);
   const stripRef = useRef<HTMLDivElement>(null);

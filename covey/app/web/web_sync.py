@@ -320,6 +320,7 @@ class WebSync:
         self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
         self.ops.image_put = self.put_plugin_image
         self.ops.image_put_batch = self.put_plugin_images
+        self.ops.image_put_files = self.put_plugin_image_files
         self.ops.file_put = self.put_plugin_file
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
@@ -1458,13 +1459,13 @@ class WebSync:
         self.collector.images = self.passer.images = self.toucher.images = self.rereader.images = self.images
         self.passer.backfill = not self.images.backfilled
 
-    def put_plugin_image(self, data: bytes, mime: str, thumb_only: bool = False) -> dict:
+    def put_plugin_image(self, data: bytes, mime: str, thumb_only: bool = False, async_full: bool = False) -> dict:
         """A chat plugin's picture (app/web/web_plugins.py im_media) on the page now, through the urgent image channel."""
         self.images_ready()
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
         with self.client.urgent():
-            return self.images.put_bytes(self.client, data, mime, thumb_only=thumb_only)
+            return self.images.put_bytes(self.client, data, mime, thumb_only=thumb_only, async_full=async_full)
 
     def put_plugin_images(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
         """Batch upload of a chat plugin's pictures (e.g. avatar batches) through the urgent image channel."""
@@ -1473,6 +1474,14 @@ class WebSync:
             raise ValueError("网页图片通道还没准备好")
         with self.client.urgent():
             return self.images.put_batch(self.client, items, thumb_only=thumb_only)
+
+    def put_plugin_image_files(self, items, thumb_only: bool = True) -> list[dict | None]:
+        """Path-cached batch upload of plugin avatar files through the urgent image channel."""
+        self.images_ready()
+        if self.images is None:
+            raise ValueError("网页图片通道还没准备好")
+        with self.client.urgent():
+            return self.images.put_batch_files(self.client, items, thumb_only=thumb_only)
 
     def put_plugin_file(self, data: bytes, name: str, mime: str) -> dict:
         """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through urgent chunked uploads."""

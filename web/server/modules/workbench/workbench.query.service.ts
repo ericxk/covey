@@ -243,6 +243,10 @@ export class WorkbenchQueryService {
     return this.outbox.addOutbox(req);
   }
 
+  addOutboxAndWait(req: OutboxRequest, waitMs = 0, aborted: () => boolean = () => false): Promise<OutboxResponse> {
+    return this.outbox.addOutboxAndWait(req, waitMs, aborted);
+  }
+
   outboxStatus(opId: string, waitMs = 0, aborted: () => boolean = () => false): Promise<OutboxStatus> {
     return this.outbox.outboxStatus(opId, waitMs, aborted);
   }
