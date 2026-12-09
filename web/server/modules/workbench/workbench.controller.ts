@@ -18,6 +18,7 @@ import type {
   SearchHit,
   SearchResult,
   SettingsResponse,
+  StepsFetchResult,
   TidyResponse,
   StatsResponse,
   UsageDetailResponse,
@@ -87,9 +88,9 @@ export class WorkbenchController {
 
   /** v7：设置页的快照；Covey 还没推过就是 null */
   @Get('settings')
-  settings(@Req() req: Request): Promise<SettingsResponse | null> {
+  settings(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.settings();
+    return respond<SettingsResponse | null>(req, res, () => this.svc.settings(), { etag: true });
   }
 
   /** v52：主目录的文件（AGENTS.md 全文和自己的约定、快照、操作记录、仓库 AGENTS.md 的预览）；Covey 还没推过就是 null。
@@ -103,33 +104,35 @@ export class WorkbenchController {
   /** v37：主记忆（全局和各工作区的原则、知识条目、候选）；Covey 还没推过就是 null。
    *  v43：带 ?key=memory:index（或 MEMORY_KEY_RE 认的别的 memory:* 键）取记忆中心那一键，没推过是 null；不认的键 400 */
   @Get('memory')
-  memory(@Req() req: Request, @Query('key') key?: string): Promise<MainMemoryResponse | MemoryKeyResponse | null> {
+  memory(@Req() req: Request, @Res() res: Response, @Query('key') key?: string): Promise<void> {
     mustBeOwner(req);
-    if (key === undefined || key === '') return this.svc.memory();
+    if (key === undefined || key === '') {
+      return respond<MainMemoryResponse | null>(req, res, () => this.svc.memory(), { etag: true });
+    }
     const k: string = String(key);
     if (!MEMORY_KEY_RE.test(k)) throw new BadRequestException('key 要是 memory:* 记忆键（memory:index、memory:global、memory:p:<专项 id>…）');
-    return this.svc.memoryKey(k);
+    return respond<MemoryKeyResponse | null>(req, res, () => this.svc.memoryKey(k), { etag: true });
   }
 
   /** v39：版本与更新（现网和最新的 release、更新内容、上次升级的结果）；Covey 没推过就是 null */
   @Get('upgrade')
-  upgrade(@Req() req: Request): Promise<UpgradeResponse | null> {
+  upgrade(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.upgrade();
+    return respond<UpgradeResponse | null>(req, res, () => this.svc.upgrade(), { etag: true });
   }
 
   /** v42：账号与额度（每个来源的号、两个窗口的剩余和时刻）；Covey 没推过就是 null */
   @Get('quota')
-  quota(@Req() req: Request): Promise<QuotaResponse | null> {
+  quota(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.quota();
+    return respond<QuotaResponse | null>(req, res, () => this.svc.quota(), { etag: true });
   }
 
   /** v48：周期任务（规则、交给谁、下一次、最近几次）；Covey 没推过就是 null */
   @Get('schedules')
-  schedules(@Req() req: Request): Promise<SchedulesResponse | null> {
+  schedules(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.schedules();
+    return respond<SchedulesResponse | null>(req, res, () => this.svc.schedules(), { etag: true });
   }
 
   /** v80：插件中心全局紧凑索引（sync_state plugin:index），带弱 ETag/304 并经 respond 绕过日志拦截器 */
@@ -165,9 +168,9 @@ export class WorkbenchController {
 
   /** v16：整理专项的建议；Covey 还没推过就是 null */
   @Get('tidy')
-  tidy(@Req() req: Request): Promise<TidyResponse | null> {
+  tidy(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.tidy();
+    return respond<TidyResponse | null>(req, res, () => this.svc.tidy(), { etag: true });
   }
 
   /** K1（T1082）：pinc=1（和 since 一起）专项也只回改过的；compact=1 专项不带 memory、library（K1b 给条数）；rev=<data_rev> 没变只回 unchanged；
@@ -207,6 +210,14 @@ export class WorkbenchController {
     // before 越界（seq 是 integer）当没带，不让库报错成 500
     const page = { limit: intParam(limit, 1, TURNS_LIMIT_MAX), before: intParam(before, 0, 2147483647) };
     return respond(req, res, () => this.svc.turns(key, Number.isFinite(n) ? n : null, since ? String(since) : null, page));
+  }
+
+  /** 单轮执行步骤与进展说明按需直查（大厅已完成轮次折叠后展开时按主键读库） */
+  @Get('turns/:key/steps')
+  turnSteps(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
+    mustBeOwner(req);
+    if (!key || key.length > 160) throw new BadRequestException('turn key 不合法');
+    return respond<StepsFetchResult>(req, res, () => this.svc.turnSteps(key), { etag: true });
   }
 
   /** 分房时间线查询（数据约定 v83）：scope=butler|lead|activity，兼容未传 scope 的旧客户端（# compat(v83)） */
@@ -260,14 +271,14 @@ export class WorkbenchController {
   @Get('stats')
   stats(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return respond<StatsResponse>(req, res, () => this.svc.stats());
+    return respond<StatsResponse>(req, res, () => this.svc.stats(), { etag: true });
   }
 
   /** v26：用量页的按天用量；Covey 还没推过是 null */
   @Get('usage')
-  usage(@Req() req: Request): Promise<UsageResponse | null> {
+  usage(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
-    return this.svc.usage();
+    return respond<UsageResponse | null>(req, res, () => this.svc.usage(), { etag: true });
   }
 
   /** v51：用量页的用量明细（每天按话题、按模型拆开，网页自己按选的日子加）；Covey 还没推过是 null */
@@ -310,11 +321,11 @@ export class WorkbenchController {
     return this.svc.locate(mid, q);
   }
 
-  /** 专项页（记忆、文件全量）：自己写出，平台日志拦截器不再整个序列化 */
+  /** 专项页（记忆、文件与简报详情全量）：自己写出并附弱 ETag，平台日志拦截器不再整个序列化 */
   @Get('projects/:key')
   project(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
     mustBeOwner(req);
-    return respond<ProjectDetailResponse>(req, res, () => this.svc.project(key));
+    return respond<ProjectDetailResponse>(req, res, () => this.svc.project(key), { etag: true });
   }
 
   /** v19：一轮的图片。只有用户；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。

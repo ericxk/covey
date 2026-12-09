@@ -32,8 +32,8 @@ const ButlerPage: React.FC = () => {
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
 
   const room = useMemo(() => ({ scope: 'butler' as const }), []);
-  const key: string | null = data?.butler_key ?? null;
-  const rq = useRoomTurns(Boolean(key), null, key, { scope: 'butler' });
+  const rq = useRoomTurns(true, null, data?.butler_key ?? null, { scope: 'butler' });
+  const key: string | null = data?.butler_key ?? rq.data?.butler_key ?? null;
   const t = data?.topics.find((x) => x.key === key);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(data), [data]);
   const ownTurnsReady: boolean = Boolean(key && rq.data && (rq.isFetchedAfterMount || isRoomFetched({ scope: 'butler' })));
@@ -191,6 +191,10 @@ const ButlerPage: React.FC = () => {
           )}
           placeholder={desktop ? '和管家说话，或输入 @ 提及专项、话题' : '发消息给管家…'}
         />
+      ) : (rq.isLoading || !snapLive) ? (
+        <div className="nb-empty">
+          <span>正在载入对话…</span>
+        </div>
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么
         <div className="nb-empty">

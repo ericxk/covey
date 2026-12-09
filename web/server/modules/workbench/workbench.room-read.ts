@@ -16,7 +16,7 @@ import {
   type RoomReadUpsertItem,
 } from '@shared/api.interface';
 import type { Executes } from './workbench.guard';
-import { asRows, missingTable, num, obj, str } from './workbench.util';
+import { asRows, missingColumn, missingTable, num, obj, str } from './workbench.util';
 
 type Frag = ReturnType<typeof sql>;
 
@@ -54,6 +54,32 @@ export const EFF_ROOM_AT: Frag = sql.raw(`coalesce(
         nullif(case when jsonb_typeof(u.data->'started_at') = 'number' then (u.data->>'started_at')::double precision end, 0)) end,
     0)`);
 
+/** 纯函数：与 EFF_ROOM_AT 同口径计算一轮的统一时间线排序时刻（秒），供同步写入原生 room_at 列 */
+export function turnRoomAtOf(d: Record<string, unknown>, role = 'agent'): number {
+  const pos = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
+  const nonZero = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v !== 0 ? v : null);
+  const finite = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const ra: number | null = pos(d.room_at);
+  if (ra !== null) return ra;
+  const rel: number | null = nonZero(d.relayed_at);
+  if (rel !== null) return rel;
+  if (role === 'owner') return finite(d.started_at) ?? finite(d.ended_at) ?? 0;
+  return nonZero(d.ended_at) ?? nonZero(d.started_at) ?? 0;
+}
+
+/** 幂等分批回填历史 turns.room_at（不改 _updated_at，不扰动增量游标），返回本批写入行数 */
+export async function backfillTurnsRoomAt(db: Executes, batchSize = 1000): Promise<number> {
+  const cap: number = Math.max(1, Math.min(5000, Math.floor(batchSize)));
+  const res = await db.execute(sql`with todo as (
+      select key from turns where room_at is null limit ${cap}
+    )
+    update turns u set room_at = ${EFF_ROOM_AT}
+    from todo
+    where u.key = todo.key and u.room_at is null
+    returning u.key`);
+  return asRows<{ key: string }>(res).length;
+}
+
 /** 独立私聊话题集合（非管家、非负责人、非群聊、非专项成员），供旧无 feed_scopes 数据兜底 */
 export const INDEPENDENT_TOPIC_KEYS_SQL: Frag = sql.raw(
   `(select key from topics where coalesce(project_key, '') = '' and coalesce(nullif(data->>'kind', ''), 'topic') = 'topic' and coalesce(data->'chat'->>'key', '') = '')`,
@@ -84,12 +110,37 @@ export function effectiveHomeRoomSql(butlerKey: string | null | Frag): Frag {
  *   32 个房间、2 万多条轮次时一次快照要 2 秒；
  * - activity 同步扣除已在原房读过的条目，零额外数据库往返。
  */
-export function snapshotRoomReadSql(gate: Frag, withReadState: boolean): Frag {
+export function snapshotRoomReadSql(gate: Frag, withReadState: boolean, withRoomAtCol = true): Frag {
   if (!withReadState) {
     return sql`'[]'::json as room_reads, '{}'::json as room_unread_turns`;
   }
   const butlerExpr: Frag = sql.raw(`coalesce((select butler_key from head), '')`);
   const homeExpr: Frag = effectiveHomeRoomSql(butlerExpr);
+  const turnCte: Frag = withRoomAtCol
+    ? sql`select u.key, u.topic_key, u.room_at as eff, (${homeExpr}) as home, u.data->'feed_scopes' as fs,
+          ${RELAYED_SQL} as relayed, t.key is not null as known, coalesce(t.project_key, '') as tpk,
+          coalesce(nullif(t.data->>'kind', ''), 'topic') as tkind, coalesce(t.data->'chat'->>'key', '') as tchat
+        from turns u
+        left join topics t on t.key = u.topic_key
+        where u.role not in ('owner', 'event')
+          and u.room_at is not null
+          and u.room_at > (select min(read_at) from rr_room)
+        union all
+        select u.key, u.topic_key, ${EFF_ROOM_AT} as eff, (${homeExpr}) as home, u.data->'feed_scopes' as fs,
+          ${RELAYED_SQL} as relayed, t.key is not null as known, coalesce(t.project_key, '') as tpk,
+          coalesce(nullif(t.data->>'kind', ''), 'topic') as tkind, coalesce(t.data->'chat'->>'key', '') as tchat
+        from turns u
+        left join topics t on t.key = u.topic_key
+        where u.role not in ('owner', 'event')
+          and u.room_at is null
+          and ${EFF_ROOM_AT} > (select min(read_at) from rr_room)`
+    : sql`select u.key, u.topic_key, ${EFF_ROOM_AT} as eff, (${homeExpr}) as home, u.data->'feed_scopes' as fs,
+          ${RELAYED_SQL} as relayed, t.key is not null as known, coalesce(t.project_key, '') as tpk,
+          coalesce(nullif(t.data->>'kind', ''), 'topic') as tkind, coalesce(t.data->'chat'->>'key', '') as tchat
+        from turns u
+        left join topics t on t.key = u.topic_key
+        where u.role not in ('owner', 'event')
+          and ${EFF_ROOM_AT} > (select min(read_at) from rr_room)`;
   return sql`(select coalesce(json_agg(json_build_array(room_key, turn_key, read_at)), '[]'::json) from room_read_state where ${gate}) as room_reads,
     (select coalesce(json_object_agg(z.rk, z.keys), '{}'::json) from (
       with rr_room as (
@@ -100,13 +151,7 @@ export function snapshotRoomReadSql(gate: Frag, withReadState: boolean): Frag {
         select 'lead:' || p.key as rk, p.data->>'lead_topic_key' as topic_key from projects p
         where coalesce(p.data->>'lead_topic_key', '') <> ''
       ), rr_turn as (
-        select u.key, u.topic_key, ${EFF_ROOM_AT} as eff, (${homeExpr}) as home, u.data->'feed_scopes' as fs,
-          ${RELAYED_SQL} as relayed, t.key is not null as known, coalesce(t.project_key, '') as tpk,
-          coalesce(nullif(t.data->>'kind', ''), 'topic') as tkind, coalesce(t.data->'chat'->>'key', '') as tchat
-        from turns u
-        left join topics t on t.key = u.topic_key
-        where u.role not in ('owner', 'event')
-          and ${EFF_ROOM_AT} > (select min(read_at) from rr_room)
+        ${turnCte}
       ), rr_hit as (
         -- 各支互不重叠（有 feed_scopes 的走第一支，旧数据按房间分支），union all 免去整体去重排序；
         -- feed_scopes 里同一房间写了两次也只算一次，否则封顶前 100 个键里会有重复
@@ -252,6 +297,7 @@ export interface UnreadTopicInput {
 export class RoomReadStore {
   private readonly db: Executes;
   private noTable = false;
+  private noRoomAtColumn = false;
 
   constructor(db: Executes) {
     this.db = db;
@@ -274,12 +320,13 @@ export class RoomReadStore {
         out.push({ room_key: item.room_key, turn_key: item.turn_key, read_at: item.read_at });
         continue;
       }
-      try {
-        // 超过上限的夹到上限（turn_key 跟着清空，它指的那条不在这个时刻）；库里已有的值超过上限（以前写进去的未来水位）时
-        // 允许这次写入把它拉回来，否则坏值永远退不回去
-        const res = await this.db.execute(sql`with lim as (
+      const runUpsert = (): Promise<unknown> => {
+        const maxRoomAt = this.noRoomAtColumn
+          ? sql`coalesce((select max((data->>'room_at')::double precision) from turns where jsonb_typeof(data->'room_at') = 'number'), 0)`
+          : sql`coalesce((select max(room_at) from turns where room_at is not null), (select max((data->>'room_at')::double precision) from turns where jsonb_typeof(data->'room_at') = 'number'), 0)`;
+        return this.db.execute(sql`with lim as (
             select greatest(extract(epoch from now())::double precision + ${READ_AT_FUTURE_SLACK_S},
-              coalesce((select max((data->>'room_at')::double precision) from turns where jsonb_typeof(data->'room_at') = 'number'), 0)) as cap
+              ${maxRoomAt}) as cap
           ), up as (
             insert into room_read_state (room_key, turn_key, read_at, _updated_at)
             select ${item.room_key}, case when ${item.read_at}::double precision > lim.cap then '' else ${item.turn_key} end,
@@ -299,6 +346,21 @@ export class RoomReadStore {
           select room_key, turn_key, read_at from room_read_state
            where room_key = ${item.room_key} and not exists (select 1 from up)
           limit 1`);
+      };
+      try {
+        // 超过上限的夹到上限（turn_key 跟着清空，它指的那条不在这个时刻）；库里已有的值超过上限（以前写进去的未来水位）时
+        // 允许这次写入把它拉回来，否则坏值永远退不回去
+        let res: unknown;
+        try {
+          res = await runUpsert();
+        } catch (e: unknown) {
+          if (!this.noRoomAtColumn && missingColumn(e)) {
+            this.noRoomAtColumn = true;
+            res = await runUpsert();
+          } else {
+            throw e;
+          }
+        }
         const row = asRows<{ room_key: string; turn_key: string; read_at: number | string }>(res)[0];
         if (row) {
           out.push({ room_key: str(row.room_key), turn_key: str(row.turn_key), read_at: num(row.read_at) });

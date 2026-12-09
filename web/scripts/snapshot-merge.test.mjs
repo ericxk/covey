@@ -73,7 +73,7 @@ test('服务端：since、cursor、keys、partial 和 wait 都在，不带参数
   assert.match(q, /export const CURSOR_OVERLAP_S = 60;/u, '游标往前留 60 秒：一条写入从开始到提交超过 5 秒也不漏');
   assert.match(q, /select topic_key from turns where _updated_at > /u);
   const inbox = readFileSync(join(dir, 'workbench.sync.service.ts'), 'utf8');
-  assert.match(inbox, /return \{ items, waited: true \}/u);
+  assert.match(inbox, /return \{ items: res\.value, waited: res\.waited \}/u);
   assert.match(inbox, /if \(waitMs === null\) return \{ items: await fetchRows\(\) \}/u);
   const ctl = readFileSync(join(dir, 'workbench.openapi.controller.ts'), 'utf8');
   assert.match(ctl, /INBOX_WAIT_MAX = 10/u);

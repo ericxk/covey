@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronRight, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
 import type { StepView, StepsFetchResult, TurnProgressNote } from '@shared/api.interface';
+import { fetchTurnSteps } from '@client/src/api/workbench';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { STEP_CLS } from './lib';
@@ -215,6 +216,10 @@ const StepRow = React.memo(function StepRow({
 });
 
 export interface ProcessStreamProps {
+  /** 轮次主键（大厅等列表省略已完成轮次 steps 时直查 /api/turns/:key/steps） */
+  turnKey?: string;
+  /** 列表接口省略了 steps/progress_notes 明细，展开时先直查数据库补齐 */
+  stepsOmitted?: boolean;
   topicKey?: string;
   jobId?: string | null;
   steps?: StepView[];
@@ -244,6 +249,8 @@ export interface ProcessStreamProps {
  * - 常规同步保持最近 80 步轻量；点「全部工具」或「加载全部 N 步」时经 steps_fetch（v70）按需补齐完整步骤与进展，并按总预算分段展开、锚定视口防拽回底部。
  */
 export const ProcessStream: React.FC<ProcessStreamProps> = ({
+  turnKey,
+  stepsOmitted = false,
   topicKey,
   jobId,
   steps,
@@ -267,7 +274,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
   const now: number = useTick(live ? 1000 : 0);
-  const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : '';
+  const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : (turnKey ? `turn:${turnKey}` : '');
   const prevStepItemsRef = useRef<Map<string, ProcessStepItem>>(new Map());
 
   const [fetched, setFetched] = useState<StepsFetchResult | null>(() => readCachedSteps(cacheKey, live));
@@ -424,7 +431,36 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const canRequestFetch: boolean = !!cacheKey && (!opsKnown || supportsFetch);
 
   const triggerFetchFull = useCallback(async (opts: { silent?: boolean } = {}): Promise<void> => {
-    if (!topicKey || !jobId || fetchingRef.current) return;
+    if (fetchingRef.current) return;
+    // 大厅等列表接口省略了已完成轮次的 steps 明细：先走 HTTP 直查数据库（约几十毫秒，无需经 Bridge 往返）
+    if (!live && stepsOmitted && turnKey && !fetched) {
+      fetchingRef.current = true;
+      if (!opts.silent) {
+        notifyExpandUnfollow();
+        setFetchState({ status: 'loading' });
+      }
+      try {
+        const direct: StepsFetchResult = await fetchTurnSteps(turnKey, { intent: 'user' });
+        fetchingRef.current = false;
+        if (goneRef.current) return;
+        if (direct && (direct.steps.length > 0 || (direct.progress_notes?.length ?? 0) > 0)) {
+          captureViewportAnchor();
+          if (cacheKey) writeCachedSteps(cacheKey, direct, false);
+          setFetched(direct);
+          // 库里存的步骤已被 80 步截断时保持 idle，继续允许点击「加载全部 N 步」走 steps_fetch 补齐完整步骤
+          setFetchState(direct.complete === false ? { status: 'idle' } : { status: 'loaded', complete: true });
+          return;
+        }
+      } catch {
+        fetchingRef.current = false;
+        if (goneRef.current) return;
+        if (!opts.silent) {
+          setFetchState({ status: 'fallback', note: '加载执行过程失败，请重试', retryable: true });
+        }
+        return;
+      }
+    }
+    if (!topicKey || !jobId) return;
     if (ops !== undefined && !canDo(ops, 'steps_fetch')) {
       setFetchState({ status: 'unsupported' });
       return;
@@ -488,7 +524,13 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
       note: reason || '暂时无法加载更早步骤，继续展示最近步骤',
       retryable: !/已清理|不认识|没有可展示|只有机器人的使用者|超过单次传输上限/u.test(reason),
     });
-  }, [topicKey, jobId, cacheKey, ops, qc, live, notifyExpandUnfollow, captureViewportAnchor]);
+  }, [turnKey, stepsOmitted, fetched, topicKey, jobId, cacheKey, ops, qc, live, notifyExpandUnfollow, captureViewportAnchor]);
+
+  // 大厅已完成轮次默认剥离 steps 明细：用户点开过程流时自动直查 /api/turns/:key/steps 补齐
+  useEffect(() => {
+    if (live || !stepsOmitted || !turnKey || fetched || steps?.length || fetchState.status !== 'idle') return;
+    void triggerFetchFull();
+  }, [live, stepsOmitted, turnKey, fetched, steps, fetchState.status, triggerFetchFull]);
 
   // 运行中任务推进超 80 步出现中间断层时，自动静默补拉最新全量以保持 1..N 连续无断层
   useEffect(() => {

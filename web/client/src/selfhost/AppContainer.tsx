@@ -35,8 +35,8 @@ const BootSkeleton: React.FC = () => {
 };
 
 const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  // 本地有上一次的快照（data/snapCache.ts）就先当已登录画出来，不等 /api/me 一来一回；/api/me 或后面任何接口回 401 再换成登录页并清掉快照
-  const [gate, setGate] = useState<Gate>(() => (hasBoot() ? 'in' : 'checking'));
+  // 非 /pair 路径直接进入渲染并并行校验 /api/me，避免冷启动串行白等；/api/me 或后续任意接口回 401 立即切回登录页并清掉缓存
+  const [gate, setGate] = useState<Gate>(() => (shouldReplaceToRoot(window.location.pathname, window.location.search) ? 'checking' : 'in'));
   useEffect(() => {
     let live = true;
     const out = (): void => {
@@ -46,8 +46,9 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     };
     axiosForBackend
       .get('/api/me')
-      .then(() => {
+      .then((res) => {
         if (!live) return;
+        queryClient.setQueryData(['me'], res.data);
         if (/^\/pair(?:\/|$)/iu.test(window.location.pathname)) {
           window.location.replace('/');
           return;

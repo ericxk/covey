@@ -349,7 +349,7 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   const wbSrc = read('api/workbench.ts');
   const fwSrc = read('cv/useFeedWindow.ts');
 
-  assert.match(wbSrc, /export const ROOM_FIRST = 100;/u);
+  assert.match(wbSrc, /export const ROOM_FIRST = 40;/u);
   assert.match(wbSrc, /export const ROOM_FIRST_PHONE = 40;/u);
   assert.match(wbSrc, /export const ROOM_PAGE = 100;/u);
   assert.match(wbSrc, /export const ROOM_PAGE_PHONE = 40;/u);

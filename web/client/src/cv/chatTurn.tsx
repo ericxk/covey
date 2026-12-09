@@ -219,13 +219,15 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const chipElapsed: number | null = elapsed ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
-  const hasProgressNotes: boolean = !!(turn.progress_notes && turn.progress_notes.length);
+  const progressNotesCount: number = turn.progress_notes?.length ?? turn.progress_notes_count ?? 0;
+  const hasProgressNotes: boolean = progressNotesCount > 0;
   const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
   const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey;
-  const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0);
+  const stepsOmitted: boolean = !live && !turn.steps?.length && ((turn.steps_count ?? 0) > 0 || (turn.progress_notes_count ?? 0) > 0);
+  const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0 || (turn.steps_count ?? 0) > 0);
   const canLoadOlderSteps: boolean = !live && !hasSteps && !!effectiveTopicKey && !!turn.job_id && (ops === undefined || canDo(ops, 'steps_fetch'));
   const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes || canLoadOlderSteps);
-  const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes || canLoadOlderSteps);
+  const showProcess: boolean = open && (!!turn.steps?.length || stepsOmitted || hasFigs || hasProgressNotes || canLoadOlderSteps);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const liveNote = live && liveTopic ? liveProgressNote(liveTopic.progress, now, snapLive) : null;
   const liveEta = live && liveTopic ? liveEtaDisplay(liveTopic.progress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
@@ -243,7 +245,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     : loadedMeta && loadedMeta.totalSteps > 0
       ? `工具 ${loadedMeta.totalSteps}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
       : hasProgressNotes
-        ? `进展 ${turn.progress_notes!.length}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
+        ? `进展 ${progressNotesCount}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
         : canLoadOlderSteps
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
@@ -272,7 +274,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     const toolCount: number = st?.tools ?? loadedMeta?.totalSteps ?? 0;
     const slimParts: string[] = ['已停止'];
     if (toolCount > 0) slimParts.push(`工具 ${toolCount}`);
-    else if (hasProgressNotes) slimParts.push(`进展 ${turn.progress_notes!.length}`);
+    else if (hasProgressNotes) slimParts.push(`进展 ${progressNotesCount}`);
     if (chipElapsed) slimParts.push(fmtDur(chipElapsed));
     const slimSummary: string = slimParts.join(' · ');
     return (
@@ -314,10 +316,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         </div>
         {showProcess ? (
           <ProcessStream
+            turnKey={turn.key}
+            stepsOmitted={stepsOmitted}
             topicKey={effectiveTopicKey}
             jobId={turn.job_id}
             steps={turn.steps}
-            totalSteps={turn.total_steps}
+            totalSteps={turn.total_steps ?? turn.steps_count}
             progressNotes={turn.progress_notes}
             live={false}
             brief={brief}
@@ -431,10 +435,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {!live && showProcess ? (
         <ProcessStream
+          turnKey={turn.key}
+          stepsOmitted={stepsOmitted}
           topicKey={effectiveTopicKey}
           jobId={turn.job_id}
           steps={turn.steps}
-          totalSteps={turn.total_steps}
+          totalSteps={turn.total_steps ?? turn.steps_count}
           progressNotes={turn.progress_notes}
           live={false}
           brief={brief}

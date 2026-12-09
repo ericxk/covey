@@ -7,7 +7,8 @@ import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { backfillTurnsRoomAt } from '../modules/workbench/workbench.room-read';
 import { SCHEMA } from './schema';
 import type { SelfhostConfig } from './config';
 
@@ -59,8 +60,10 @@ export async function openDb(cfg: Pick<SelfhostConfig, 'databaseUrl' | 'dbDir'>)
     const client = postgres(cfg.databaseUrl, { max: 8, onnotice: () => undefined });
     const orm = drizzle(client);
     for (const ddl of SCHEMA) await client.unsafe(ddl);
+    const db: SelfhostDb = { kind: 'postgres', execute: (q: SQL) => orm.execute(q) as Promise<unknown>, close: () => client.end(), dump: () => Promise.resolve(null) };
+    await backfillOnBoot(db, log);
     log.log('已连外部 Postgres（DATABASE_URL）');
-    return { kind: 'postgres', execute: (q: SQL) => orm.execute(q) as Promise<unknown>, close: () => client.end(), dump: () => Promise.resolve(null) };
+    return db;
   }
   const { PGlite } = await import('@electric-sql/pglite');
   applyRestore(cfg.dbDir);
@@ -69,14 +72,33 @@ export async function openDb(cfg: Pick<SelfhostConfig, 'databaseUrl' | 'dbDir'>)
   await pg.waitReady;
   const dialect = new PgDialect();
   await pg.exec(`${SCHEMA.join(';\n')};`);
-  log.log(`进程内 PGlite，数据目录 ${cfg.dbDir}`);
-  return {
+  const db: SelfhostDb = {
     kind: 'pglite',
     execute: (q: SQL) => {
-      const { sql, params } = dialect.sqlToQuery(q);
-      return pg.query(sql, params as unknown[]);
+      const { sql: querySql, params } = dialect.sqlToQuery(q);
+      return pg.query(querySql, params as unknown[]);
     },
     close: () => pg.close(),
     dump: async () => Buffer.from(await (await pg.dumpDataDir('gzip')).arrayBuffer()),
   };
+  await backfillOnBoot(db, log);
+  log.log(`进程内 PGlite，数据目录 ${cfg.dbDir}`);
+  return db;
+}
+
+async function backfillOnBoot(db: SelfhostDb, log: Logger): Promise<void> {
+  try {
+    const hasNull = await db.execute(sql`select 1 as one from turns where room_at is null limit 1`);
+    const rows = Array.isArray(hasNull) ? hasNull : ((hasNull as { rows?: unknown[] })?.rows ?? []);
+    if (!rows.length) return;
+    let total = 0;
+    for (;;) {
+      const filled: number = await backfillTurnsRoomAt(db, 2000);
+      total += filled;
+      if (filled < 2000) break;
+    }
+    if (total > 0) log.log(`已回填 ${total} 条历史轮次的 room_at 列`);
+  } catch (e: unknown) {
+    log.warn(`启动回填 turns.room_at 跳过：${e instanceof Error ? e.message : String(e)}`);
+  }
 }

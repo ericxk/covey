@@ -372,8 +372,8 @@ export const ProjectBriefOne: React.FC<{
   const [filePageLimit, setFilePageLimit] = useState<number>(BRIEF_TOPIC_PAGE);
 
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
-  const b: Brief = useMemo(() => briefOf(p, snap, now), [p, snap, now]);
-  const o: OneBrief = useMemo(() => oneBrief(b, p, snap, now), [b, p, snap, now]);
+  const b: Brief = useMemo(() => briefOf(full, snap, now), [full, snap, now]);
+  const o: OneBrief = useMemo(() => oneBrief(b, full, snap, now), [b, full, snap, now]);
 
   const topicSel: BriefTopicSelection = useMemo(
     () =>

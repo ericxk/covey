@@ -8,6 +8,7 @@ import {
   LOGIN_TTL_MS,
   LoginLimiter,
   SESSION_TTL_MS,
+  SessionCache,
   agentLabel,
   consumePairToken,
   inferFeishuEnabledFromManifests,
@@ -52,6 +53,7 @@ export class RateLimited extends Error {
 
 interface SessionRow {
   id: string;
+  expires_at: Date | string;
   last_used_at: Date | string;
 }
 
@@ -59,6 +61,7 @@ interface SessionRow {
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
   private readonly limiter = new LoginLimiter();
+  private readonly sessionCache = new SessionCache();
 
   constructor(
     @Inject(DRIZZLE_DATABASE) private readonly db: Executes,
@@ -161,17 +164,37 @@ export class AuthService {
     return row ? { state: row.state, expires_at: new Date(row.expires_at) } : null;
   }
 
-  /** 会话令牌换会话 id；过期的、没有的返回 null。最近使用时间一分钟内不重复写 */
+  /** 会话令牌换会话 id（30 秒进程内缓存，登出时立即失效）；过期的、没有的返回 null。最近使用时间一分钟内不重复写且异步刷新不阻塞请求 */
   async verify(token: string): Promise<string | null> {
     if (!token) return null;
+    const hash: string = sha256Hex(token);
+    const now: number = Date.now();
+    const cached = this.sessionCache.get(hash, now);
+    if (cached) {
+      if (now - cached.lastUsedAt > 60_000) {
+        this.sessionCache.touchLastUsed(hash, now);
+        void this.touchLastUsed(cached.id);
+      }
+      return cached.id;
+    }
     const row = asRows<SessionRow>(
-      await this.db.execute(sql`select id, last_used_at from web_sessions where token_hash = ${sha256Hex(token)} and expires_at > now()`),
+      await this.db.execute(sql`select id, expires_at, last_used_at from web_sessions where token_hash = ${hash} and expires_at > now()`),
     )[0];
     if (!row) return null;
-    if (Date.now() - new Date(row.last_used_at).getTime() > 60_000) {
-      await this.db.execute(sql`update web_sessions set last_used_at = now(), _updated_at = now() where id = ${row.id}`);
-    }
+    const expiresAt: number = new Date(row.expires_at).getTime();
+    const lastUsedAt: number = new Date(row.last_used_at).getTime();
+    const needTouch: boolean = now - lastUsedAt > 60_000;
+    this.sessionCache.set(hash, { id: row.id, expiresAt, lastUsedAt: needTouch ? now : lastUsedAt }, now);
+    if (needTouch) void this.touchLastUsed(row.id);
     return row.id;
+  }
+
+  private async touchLastUsed(id: string): Promise<void> {
+    try {
+      await this.db.execute(sql`update web_sessions set last_used_at = now(), _updated_at = now() where id = ${id}`);
+    } catch (e: unknown) {
+      this.logger.warn(`更新会话活跃时间失败（${id.slice(0, 8)}）：${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   async list(currentId: string): Promise<SessionInfo[]> {
@@ -191,10 +214,12 @@ export class AuthService {
   }
 
   async logout(id: string): Promise<void> {
+    this.sessionCache.deleteById(id);
     await this.db.execute(sql`delete from web_sessions where id = ${id}`);
   }
 
   async logoutAll(): Promise<number> {
+    this.sessionCache.clear();
     return asRows<{ n: number }>(await this.db.execute(sql`delete from web_sessions returning 1 as n`)).length;
   }
 }

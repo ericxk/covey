@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS topics (
   ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
   updated_at double precision NOT NULL DEFAULT 0,
+  latest_summary jsonb,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
   _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
   _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -54,6 +55,8 @@ CREATE INDEX IF NOT EXISTS idx_topics_touched ON topics(_updated_at);
 -- 搜索按话题号找（T514、纯数字 514，数据约定 v68）
 CREATE INDEX IF NOT EXISTS idx_topics_number ON topics(number);
 ALTER TABLE topics ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
+ALTER TABLE topics ADD COLUMN IF NOT EXISTS latest_summary jsonb;
+CREATE INDEX IF NOT EXISTS idx_topics_latest_summary_null ON topics(key) WHERE latest_summary IS NULL;
 
 CREATE TABLE IF NOT EXISTS turns (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -66,6 +69,7 @@ CREATE TABLE IF NOT EXISTS turns (
   rev varchar(64) NOT NULL DEFAULT '',
   ver bigint NOT NULL DEFAULT 0,
   data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  room_at double precision,
   _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
   _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
   _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -84,6 +88,9 @@ CREATE INDEX IF NOT EXISTS idx_turns_ended_at ON turns(((data->>'ended_at')::dou
 CREATE INDEX IF NOT EXISTS idx_turns_feed_scopes ON turns USING GIN ((data->'feed_scopes')) WHERE jsonb_typeof(data->'feed_scopes') = 'array';
 CREATE INDEX IF NOT EXISTS idx_turns_room_at ON turns(((data->>'room_at')::double precision) DESC) WHERE jsonb_typeof(data->'room_at') = 'number';
 ALTER TABLE turns ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
+ALTER TABLE turns ADD COLUMN IF NOT EXISTS room_at double precision;
+CREATE INDEX IF NOT EXISTS idx_turns_room_at_col ON turns(room_at DESC) WHERE room_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_turns_room_at_null ON turns(key) WHERE room_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS questions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -102,6 +109,7 @@ CREATE TABLE IF NOT EXISTS questions (
 COMMENT ON TABLE questions IS 'Covey 推来的等你回答的问题';
 CREATE INDEX IF NOT EXISTS idx_questions_topic_key ON questions(topic_key);
 CREATE INDEX IF NOT EXISTS idx_questions_state ON questions(state);
+CREATE INDEX IF NOT EXISTS idx_questions_topic_created ON questions(topic_key, _created_at DESC);
 ALTER TABLE questions ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS outbox (
@@ -124,6 +132,7 @@ COMMENT ON TABLE outbox IS '网页发出的操作（说一句、答题、停止�
 CREATE INDEX IF NOT EXISTS idx_outbox_seq ON outbox(seq);
 CREATE INDEX IF NOT EXISTS idx_outbox_state ON outbox(state);
 CREATE INDEX IF NOT EXISTS idx_outbox_topic_key ON outbox(topic_key);
+CREATE INDEX IF NOT EXISTS idx_outbox_topic_seq ON outbox(topic_key, seq DESC) WHERE topic_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_outbox_steps_data ON outbox(acked_at) WHERE kind = 'steps_fetch' AND payload->'_data' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_outbox_steps_lookup ON outbox(topic_key, (payload->>'job_id'), seq DESC) WHERE kind = 'steps_fetch';
 

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ReportResponse, SearchResult, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
-import { bootEntry, validBootSync, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
+import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
   FOREGROUND_STAGGER_MS, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict,
   type Calib, type PollPage,
@@ -118,6 +118,55 @@ export function seedBootMeta(): void {
 let pageUnloading = false;
 const inflightSnaps = new Set<AbortController>();
 
+interface BootPrefetch {
+  since: string | null;
+  rev: string | null;
+  khash: string | null;
+  qhash: string | null;
+  ctrl: AbortController;
+  promise: Promise<SnapshotReply>;
+}
+
+let bootPrefetch: BootPrefetch | null = null;
+let bootUnloadHooked = false;
+
+/** 入口首行与 primeBoot 并行起跑：同步读 localStorage 轻游标立即发出首份快照请求，消除等 IndexedDB 与 React 挂载的串行空窗 */
+export function prefetchBootSnapshot(): void {
+  if (bootPrefetch || snapFetched || typeof window === 'undefined') return;
+  if (/^\/pair(?:\/|$)/iu.test(window.location.pathname)) return;
+  const store = storeNow();
+  let who: string | null = null;
+  try {
+    who = store?.getItem(SNAP_WHO) ?? null;
+  } catch {
+    who = null;
+  }
+  // 自托管未登录过时先由登录门处理，避免冷启登录页多发一次必然 401 的快照请求
+  const selfhost: boolean = typeof __SELFHOST__ !== 'undefined' && Boolean(__SELFHOST__);
+  if (selfhost && !who) return;
+  const sync: IdbSyncMeta | null = loadBootSync(store, siteOf(window.location));
+  const since: string | null = sync?.cursor ?? null;
+  const rev: string | null = sync?.dataRev ?? null;
+  const khash: string | null = sync?.keysHash ?? null;
+  const qhash: string | null = sync?.questionsHash ?? null;
+  const ctrl = new AbortController();
+  inflightSnaps.add(ctrl);
+  if (!bootUnloadHooked) {
+    bootUnloadHooked = true;
+    window.addEventListener('pagehide', () => {
+      pageUnloading = true;
+      for (const c of inflightSnaps) c.abort();
+      inflightSnaps.clear();
+    });
+  }
+  const promise: Promise<SnapshotReply> = fetchSnapshot(since, { rev, khash, qhash, intent: 'user', signal: ctrl.signal });
+  // 挂载兜底 catch，避免预取被丢弃或中止时产生未处理 Promise 拒绝
+  void promise.catch(() => undefined).finally(() => {
+    inflightSnaps.delete(ctrl);
+  });
+  bootPrefetch = { since, rev, khash, qhash, ctrl, promise };
+}
+
 function isAbortError(e: unknown): boolean {
   if (!e || typeof e !== 'object') return false;
   const err = e as { name?: unknown; code?: unknown };
@@ -131,6 +180,30 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   const plan = planSnapshot(snapCursor, !!qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), calib, Date.now());
   calib = plan.next;
   const get = async (since: string | null): Promise<SnapshotReply> => {
+    const pre: BootPrefetch | null = bootPrefetch;
+    bootPrefetch = null;
+    if (pre) {
+      const sameAsk: boolean = pre.since === since && pre.rev === dataRev && pre.khash === keysHash && pre.qhash === questionsHash;
+      if (sameAsk) {
+        const onAbort = (): void => pre.ctrl.abort();
+        if (signal?.aborted || pageUnloading) pre.ctrl.abort();
+        else signal?.addEventListener('abort', onAbort, { once: true });
+        try {
+          const r: SnapshotReply = await pre.promise;
+          if (since && isSnapshotUnchanged(r)) return r;
+          if (!isSnapshot(r)) throw new Error('快照响应不完整');
+          return r as SnapshotWire;
+        } catch (e) {
+          if (!pre.ctrl.signal.aborted && !pageUnloading && !isAbortError(e)) {
+            calib = calibFailed(calib, Date.now());
+          }
+          throw e;
+        } finally {
+          signal?.removeEventListener('abort', onAbort);
+        }
+      }
+      pre.ctrl.abort();
+    }
     const ctrl = new AbortController();
     const onAbort = (): void => ctrl.abort();
     if (signal?.aborted || pageUnloading) ctrl.abort();

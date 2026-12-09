@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSyn
 import http from 'node:http';
 import https from 'node:https';
 import { X509Certificate } from 'node:crypto';
-import { gunzipSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import net from 'node:net';
@@ -3414,4 +3414,159 @@ test('插件提速接口：/openapi/sync/images/have 支持 v=thumb 查重，/ap
     },
   });
   assert.equal(okSearch.status < 300, true, await okSearch.clone().text());
+});
+
+test('包 A 性能优化端到端：精简快照剥离专项大字段、辅助接口 ETag/304、大厅折叠步骤直查与自托管静态 .br 压缩', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+  const now = Math.floor(Date.now() / 1000) + 50000;
+  const V = 1796600000000000;
+  const steps = Array.from({ length: 6 }, (_, i) => ({
+    id: `ps-${i}`,
+    kind: i % 2 === 0 ? 'think' : 'tool',
+    label: `步骤 ${i}`,
+    started_at: now + i,
+    ended_at: now + i + 1,
+    status: 'done',
+  }));
+  const notes = [{ id: 'pn-1', at: now + 1, text: '进展记录 1' }];
+
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'project',
+          key: 'pPackA',
+          rev: 'pa-p1',
+          ver: V,
+          data: {
+            title: '包A专项',
+            goal: '验证瘦身与按需加载',
+            status: '在做',
+            updated_at: now,
+            checklist: [{ id: 'c1', criterion: '达标', topic: '', needs: [], evidence: '', gap: '', state: 'open', at: now }],
+            milestones: [{ id: 'm1', at: now, kind: 'milestone', text: '里程碑' }],
+            decisions: [{ id: 'd1', at: now, kind: 'note', text: '决定' }],
+            actions: [{ id: 'a1', title: '动作', note: '推进中', items: ['c1'], topics: [], state: 'open', at: now }],
+            topic_keys: ['tPackA'],
+            background: '背景文本内容',
+            gaps: [{ id: 'g1', thread: 'tPackA', text: '缺口', at: now }],
+          },
+        },
+        {
+          type: 'turn',
+          key: 'bk:pack-a-done',
+          rev: 'pa-t1',
+          ver: V,
+          data: {
+            topic_key: 'bk',
+            seq: 99910,
+            role: 'agent',
+            status: 'done',
+            body: '包A已完成轮次',
+            job_id: '9910',
+            started_at: now + 10,
+            ended_at: now + 20,
+            room_at: now + 20,
+            feed_scopes: ['butler', 'activity'],
+            steps,
+            total_steps: 6,
+            progress_notes: notes,
+          },
+        },
+        { type: 'settings', key: 'settings', rev: 'pa-s1', ver: V, data: { version: 'test-pack-a' } },
+        { type: 'settings', key: 'memory', rev: 'pa-s2', ver: V, data: { entries: [] } },
+        { type: 'settings', key: 'schedules', rev: 'pa-s5', ver: V, data: { at: now, items: [] } },
+        { type: 'settings', key: 'tidy', rev: 'pa-s6', ver: V, data: { proposals: [] } },
+        { type: 'settings', key: 'usage', rev: 'pa-s7', ver: V, data: { at: now, history: { days: [{ date: '2026-12-10', tasks: 2, tokens: 1000 }], spans: [], first: '2026-12-10' } } },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  // 1) compact=1 快照剥离专项大字段，/api/projects/pPackA 按需返回并支持 ETag/304
+  const snap = await (await api('/api/snapshot?pinc=1&compact=1', { cookie })).json();
+  const cp = snap.projects.find((p) => p.key === 'pPackA');
+  assert.ok(cp);
+  assert.equal(cp.checklist, undefined);
+  assert.equal(cp.actions, undefined);
+  assert.equal(cp.background, undefined);
+  assert.equal(cp.gaps, undefined);
+  assert.deepEqual(cp.topic_keys, []);
+
+  const projRes = await api('/api/projects/pPackA', { cookie });
+  assert.equal(projRes.status, 200);
+  const projEtag = projRes.headers.get('etag');
+  assert.match(projEtag ?? '', /^W\/"/u);
+  const projBody = await projRes.json();
+  assert.equal(projBody.checklist?.length, 1);
+  assert.equal(projBody.actions?.length, 1);
+  assert.equal(projBody.background, '背景文本内容');
+  assert.equal((await api('/api/projects/pPackA', { cookie, headers: { 'if-none-match': projEtag } })).status, 304);
+
+  // 2) 辅助只读接口全部支持弱 ETag 与 304
+  for (const path of ['/api/settings', '/api/memory', '/api/upgrade', '/api/quota', '/api/schedules', '/api/tidy', '/api/stats', '/api/usage']) {
+    const r1 = await api(path, { cookie });
+    assert.equal(r1.status, 200, path);
+    const etag = r1.headers.get('etag');
+    assert.match(etag ?? '', /^W\/"/u, `${path} 必须返回弱 ETag`);
+    const r2 = await api(path, { cookie, headers: { 'if-none-match': etag } });
+    assert.equal(r2.status, 304, `${path} 带 If-None-Match 必须返回 304`);
+  }
+
+  // 3) 大厅已完成轮次折叠 steps/progress_notes 并保留计数，/api/turns/:key/steps 直查补齐且带 ETag/304
+  const roomRes = await (await api('/api/room?scope=butler&limit=40', { cookie })).json();
+  const dt = roomRes.turns.find((t) => t.key === 'bk:pack-a-done');
+  assert.ok(dt);
+  assert.equal(dt.steps, undefined);
+  assert.equal(dt.progress_notes, undefined);
+  assert.equal(dt.steps_count, 6);
+  assert.equal(dt.tool_steps, 3);
+  assert.equal(dt.think_steps, 3);
+  assert.equal(dt.progress_notes_count, 1);
+
+  const stepsRes = await api(`/api/turns/${encodeURIComponent('bk:pack-a-done')}/steps`, { cookie });
+  assert.equal(stepsRes.status, 200);
+  const stepsEtag = stepsRes.headers.get('etag');
+  assert.match(stepsEtag ?? '', /^W\/"/u);
+  const stepsData = await stepsRes.json();
+  assert.equal(stepsData.steps.length, 6);
+  assert.equal(stepsData.total_steps, 6);
+  assert.equal(stepsData.progress_notes?.length, 1);
+  assert.equal((await api(`/api/turns/${encodeURIComponent('bk:pack-a-done')}/steps`, { cookie, headers: { 'if-none-match': stepsEtag } })).status, 304);
+
+  // 4) 自托管静态资源 .br 压缩传输与 304 校验
+  const assetsDir = join(dir, 'client', 'assets');
+  mkdirSync(assetsDir, { recursive: true });
+  const jsText = 'export const packA = "' + 'covey-static-compress-'.repeat(80) + '";\n';
+  const jsPath = join(assetsDir, 'pack-a-test.js');
+  writeFileSync(jsPath, jsText);
+  writeFileSync(`${jsPath}.br`, brotliCompressSync(Buffer.from(jsText)));
+  try {
+    const rawGet = (path, headers) => new Promise((resolve, reject) => {
+      const req = http.get(`${base}${path}`, { headers }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      });
+      req.on('error', reject);
+    });
+    const rBr = await rawGet('/assets/pack-a-test.js', { 'accept-encoding': 'br, gzip' });
+    assert.equal(rBr.status, 200);
+    assert.equal(rBr.headers['content-encoding'], 'br');
+    assert.match(String(rBr.headers.vary ?? ''), /Accept-Encoding/iu);
+    assert.equal(brotliDecompressSync(rBr.body).toString('utf8'), jsText);
+    const r304 = await rawGet('/assets/pack-a-test.js', { 'accept-encoding': 'br', 'if-none-match': rBr.headers.etag });
+    assert.equal(r304.status, 304);
+  } finally {
+    rmSync(assetsDir, { recursive: true, force: true });
+  }
 });

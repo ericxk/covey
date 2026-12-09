@@ -48,21 +48,30 @@ function nap(channel: WakeChannel, ms: number): Promise<void> {
   });
 }
 
+export interface WaitResult<T> {
+  value: T;
+  waited: boolean;
+}
+
 /**
  * 最多等 waitMs 毫秒，直到 check() 给出结果（非 null）；每隔 stepMs 毫秒查一次，被 wake(channel) 叫醒也马上查。
- * 超时返回 last（最后一次查的结果）。waitMs <= 0、这条通道挂着的请求太多、内存水位不是 ok 或 aborted() 为真就只查一次。
+ * 超时返回 last（最后一次查的结果）。waitMs <= 0、这条通道挂着的请求太多、内存水位不是 ok 或 aborted() 为真就只查一次，
+ * 并在 waited 返回 false，让调用方感知压力早退并退避轮询，避免 0ms 空转打爆接口。
  */
-export async function waitFor<T>(
+export async function waitForResult<T>(
   channel: WakeChannel,
   waitMs: number,
   stepMs: number,
   check: () => Promise<T | null>,
   last: () => T,
   aborted: () => boolean = () => false,
-): Promise<T> {
+): Promise<WaitResult<T>> {
   const first: T | null = await check();
-  if (first !== null) return first;
-  if (waitMs <= 0 || held[channel] >= MAX_HELD[channel] || pressure() !== 'ok') return last();
+  if (first !== null) return { value: first, waited: true };
+  if (waitMs <= 0) return { value: last(), waited: true };
+  if (held[channel] >= MAX_HELD[channel] || pressure() !== 'ok' || aborted()) {
+    return { value: last(), waited: false };
+  }
   held[channel] += 1;
   try {
     const end: number = Date.now() + waitMs;
@@ -72,12 +81,23 @@ export async function waitFor<T>(
       await nap(channel, Math.min(stepMs, left));
       if (aborted()) break;
       const got: T | null = await check();
-      if (got !== null) return got;
+      if (got !== null) return { value: got, waited: true };
     }
-    return last();
+    return { value: last(), waited: true };
   } finally {
     held[channel] -= 1;
   }
+}
+
+export async function waitFor<T>(
+  channel: WakeChannel,
+  waitMs: number,
+  stepMs: number,
+  check: () => Promise<T | null>,
+  last: () => T,
+  aborted: () => boolean = () => false,
+): Promise<T> {
+  return (await waitForResult(channel, waitMs, stepMs, check, last, aborted)).value;
 }
 
 /** ?wait=<秒> 的取值：不是数、小于等于 0 都当不等；超过 max 按 max */

@@ -11,7 +11,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import RoutesComponent from './app.tsx';
 import { primeBoot } from '@client/src/data/snapCache';
 import { primePendingOps } from '@client/src/data/pendingOps';
-import { seedBootMeta } from '@client/src/hooks/use-workbench';
+import { prefetchBootSnapshot, seedBootMeta } from '@client/src/hooks/use-workbench';
 
 type ErrorRenderer = React.ComponentType<{ error: Error; resetErrorBoundary: (...args: any[]) => void }>;
 
@@ -22,8 +22,9 @@ export const AppBody: React.FC<{ ErrorRender: ErrorRenderer }> = ({ ErrorRender 
   </ErrorBoundary>
 );
 
-/** 先读本地快照与未确认操作（IndexedDB，最多等 150 毫秒）再画：冷启第一帧就有上次的看板、大厅、最近话题及待确认发件 */
+/** 首行并行预取快照，并同时读本地快照与未确认操作（IndexedDB，最多等 150 毫秒）再画：冷启第一帧就有上次的看板、大厅、最近话题及待确认发件 */
 export function mountApp(app: React.ReactElement): void {
+  prefetchBootSnapshot();
   const opsReady: Promise<number> = primePendingOps();
   void primeBoot().finally(() => {
     void opsReady.finally(() => {

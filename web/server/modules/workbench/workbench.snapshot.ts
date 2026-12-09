@@ -30,7 +30,9 @@ import {
   type SnapshotTopic,
   type SnapshotWire,
   type StepView,
+  type StepsFetchResult,
   type SyncTombstone,
+  type OutboxView,
   type TopicKind,
   type TopicView,
   type TurnHandoffRef,
@@ -45,7 +47,7 @@ import { collabOf, turnCollabOf } from '@shared/collab';
 import { countProjectTopics } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
-import { outboxOf } from './workbench.outbox';
+import { OUT_PAYLOAD } from './workbench.outbox';
 import { REV_SQL, REV_SQL_NO_READS, syncedOf } from './workbench.rev';
 import {
   RoomReadStore,
@@ -165,18 +167,45 @@ const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_
       select jsonb_agg(z.s) from (select e.s from jsonb_array_elements(case when jsonb_typeof(w.data->'steps') = 'array' then w.data->'steps' else '[]'::jsonb end)
         with ordinality e(s, i) where e.s->>'status' = 'running' order by e.i desc limit 1) z), '[]'::jsonb))`);
 
+/** 幂等分批回填历史 topics.latest_summary（不改 _updated_at，不扰动增量游标），返回本批写入行数 */
+export async function backfillTopicsLatestSummary(db: Executes, batchSize = 200): Promise<number> {
+  const cap: number = Math.max(1, Math.min(1000, Math.floor(batchSize)));
+  const res = await db.execute(sql`with todo as (
+      select key from topics where latest_summary is null limit ${cap}
+    ), calc as (
+      select t.key, coalesce(l.summary, '{}'::jsonb) as summary
+      from todo t
+      left join lateral (
+        ${LATEST_OWN(`jsonb_build_object('body', left((coalesce(nullif(u.data->>'display', ''), u.body) || ''), 160), 'role', u.role, 'status', u.status, 'key', u.key, 'job_id', u.data->>'job_id') as summary`)}
+      ) l on true
+    )
+    update topics t set latest_summary = calc.summary
+    from calc
+    where t.key = calc.key and t.latest_summary is null
+    returning t.key`);
+  return asRows<{ key: string }>(res).length;
+}
+
 /** 快照用的话题一行：每个话题带最新一轮（LATEST_OWN），正文只取前 preview 字（页面再截成一行 120 字）。
  * 截正文一律先 `body || ''`：PostgreSQL 17.5 对压缩存放（TOAST）的长中文直接 left()/substring() 只解压一段，
  * 段尾切在汉字中间就报 22021“invalid byte sequence”，整条查询失败。
  * 首屏轻快照（compact=1）实行“瘦身不裁员”：保留全部话题行与侧栏/看板/导航所需轻字段，
  * 普通话题（非管家、非负责人）剥离 repos/session/context 并把 gist 压成一句 essence/goal；
- * 静止普通话题进一步剥离 config/actions/queued_jobs/progress/latest_failure 并将 latest 限到 120 字，打开话题页时由 /turns 补齐。 */
-function snapTopicsSql(preview: number, compact: boolean, withVer = true): ReturnType<typeof sql> {
+ * 静止普通话题跳过 LATEST_OWN 的 turns 回表，直接从 topics.latest_summary 读 <=80 字轻摘要，
+ * 同时剥离 config/actions/queued_jobs/progress/latest_failure/latest_key，打开话题页时由 /turns 补齐。 */
+function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLatestSummary = true): ReturnType<typeof sql> {
   const cap: number = Math.floor(preview);
   const verCol = withVer ? sql`, t.ver` : sql``;
   const latest = compact
-    ? sql.raw(`case when ${QUIET_TOPIC} then left(l.body || '', 120) else left(l.body || '', ${cap}) end`)
+    ? (withLatestSummary
+        ? sql.raw(`case when ${QUIET_TOPIC} then left(coalesce(t.latest_summary->>'body', '') || '', 80) else left(l.body || '', ${cap}) end`)
+        : sql.raw(`case when ${QUIET_TOPIC} then '' else left(l.body || '', ${cap}) end`))
     : sql.raw(`left(l.body || '', ${cap})`);
+  const latestRole = compact
+    ? (withLatestSummary
+        ? sql.raw(`case when ${QUIET_TOPIC} then coalesce(t.latest_summary->>'role', '') else l.role end`)
+        : sql.raw(`case when ${QUIET_TOPIC} then '' else l.role end`))
+    : sql.raw(`l.role`);
   const latestFailure = compact
     ? sql.raw(`case when ${QUIET_TOPIC} then null else l.failure end`)
     : sql.raw(`l.failure`);
@@ -184,7 +213,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
     ? sql.raw(`case when ${ORDINARY_TOPIC} then null else t.data->'context' end`)
     : sql.raw(`t.data->'context'`);
   const gist = compact
-    ? sql.raw(`case when ${ORDINARY_TOPIC} then ${COMPACT_GIST} else t.data->'gist' end`)
+    ? sql.raw(`case when ${QUIET_TOPIC} then ${COMPACT_GIST_QUIET} when ${ORDINARY_TOPIC} then ${COMPACT_GIST} else t.data->'gist' end`)
     : sql.raw(`t.data->'gist'`);
   const progress = compact
     ? sql.raw(`case when ${QUIET_TOPIC} then null else t.data->'progress' end`)
@@ -207,9 +236,16 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   const session = compact
     ? sql.raw(`case when ${ORDINARY_TOPIC} then null else t.data->'session' end`)
     : sql.raw(`t.data->'session'`);
+  const latestLateral = compact
+    ? sql`select (coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure
+        from turns u
+        where not (${sql.raw(QUIET_TOPIC)})
+          and u.key = (select w.key from turns w where not (${sql.raw(QUIET_TOPIC)}) and w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc, ${sql.raw(turnTrackOrder('w', 'desc'))}, w.key desc limit 1)
+        limit 1`
+    : LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`);
   return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at${verCol},
   coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
-  t.data->>'model_name' as model_name, ${latest} as latest, l.role as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, ${latestFailure} as latest_failure,
+  t.data->>'model_name' as model_name, ${latest} as latest, ${latestRole} as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, ${latestFailure} as latest_failure,
   t.data->>'round' as round,
   case when jsonb_typeof(t.data->'started_at') = 'number' then (t.data->>'started_at')::float8 end as started_at,
   ${context} as context, ${gist} as gist, ${progress} as progress, t.data->>'tone' as tone, t.data->>'board' as board, t.data->'view' as view,
@@ -221,7 +257,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, ${session} as session, r.data as rdata
   from topics t left join lateral (
-    ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
+    ${latestLateral}
   ) l on true
   left join lateral (
     select ${RUNNING_DATA} as data from turns w where (t.data->'view'->>'group' = 'running' or t.state = '在做' or t.data->>'tone' in ('running', 'stuck', 'queued'))
@@ -232,13 +268,15 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
 
 /** 普通话题（非管家、非负责人）：管家页和专项页直接读快照里的 session/context，普通话题则在打开话题页时由 /turns 补齐 */
 const ORDINARY_TOPIC = `(coalesce(nullif(t.data->>'kind', ''), 'topic') = 'topic')`;
-/** 首屏轻快照里的精简要点：只保留 essence（或退回 goal）前 120 字，去掉 involves/changed/related 等详情字段 */
-const COMPACT_GIST = `(case
+/** 首屏轻快照里的精简要点：只保留 essence（或退回 goal），去掉 involves/changed/related 等详情字段 */
+const compactGistExpr = (maxChars: number): string => `(case
   when jsonb_typeof(t.data->'gist') <> 'object' then null
-  when coalesce(t.data->'gist'->>'essence', '') <> '' then jsonb_build_object('essence', left((t.data->'gist'->>'essence') || '', 120))
-  when coalesce(t.data->'gist'->>'goal', '') <> '' then jsonb_build_object('goal', left((t.data->'gist'->>'goal') || '', 120))
+  when coalesce(t.data->'gist'->>'essence', '') <> '' then jsonb_build_object('essence', left((t.data->'gist'->>'essence') || '', ${maxChars}))
+  when coalesce(t.data->'gist'->>'goal', '') <> '' then jsonb_build_object('goal', left((t.data->'gist'->>'goal') || '', ${maxChars}))
   else null
 end)`;
+const COMPACT_GIST = compactGistExpr(120);
+const COMPACT_GIST_QUIET = compactGistExpr(80);
 /** 静止普通话题：不在做、不等你、不卡住、未停住、无未读、无待答进度，首屏仅需列表轻字段；打开话题页时 /turns 补齐全部重字段 */
 const QUIET_TOPIC = `(${ORDINARY_TOPIC}
   and coalesce(t.data->'view'->>'live', '') <> 'true'
@@ -276,17 +314,6 @@ export interface SnapshotOptions {
 export interface PageOptions {
   limit?: number | null;
   before?: number | null;
-}
-
-/** v31：协作条目，collabs 表还没建时是 [] */
-async function collabRows(run: () => Promise<unknown>): Promise<CollabView[]> {
-  try {
-    return asRows<{ key: string; data: unknown }>(await run()).map((r: { key: string; data: unknown }) => collabOf(r.key, r.data))
-      .filter((c: CollabView | null): c is CollabView => c !== null);
-  } catch (e) {
-    if (missingTable(e)) return [];
-    throw e;
-  }
 }
 
 function runningNow(d: Record<string, unknown>): RunningNow {
@@ -600,8 +627,20 @@ export function turnView(r: TurnRow): TurnView {
     ...(typeof d.total_steps === 'number' && Number.isFinite(d.total_steps) && d.total_steps > 0
       ? { total_steps: Math.round(d.total_steps) }
       : {}),
+    ...(typeof d.steps_count === 'number' && Number.isFinite(d.steps_count) && d.steps_count > 0
+      ? { steps_count: Math.round(d.steps_count) }
+      : {}),
+    ...(typeof d.tool_steps === 'number' && Number.isFinite(d.tool_steps) && d.tool_steps > 0
+      ? { tool_steps: Math.round(d.tool_steps) }
+      : {}),
+    ...(typeof d.think_steps === 'number' && Number.isFinite(d.think_steps) && d.think_steps > 0
+      ? { think_steps: Math.round(d.think_steps) }
+      : {}),
     // v69：一轮执行过程中的带时间戳中文进展说明（叙事主线交织流）
     ...(progressNotesOf(d.progress_notes) ? { progress_notes: progressNotesOf(d.progress_notes) } : {}),
+    ...(typeof d.progress_notes_count === 'number' && Number.isFinite(d.progress_notes_count) && d.progress_notes_count > 0
+      ? { progress_notes_count: Math.round(d.progress_notes_count) }
+      : {}),
     ...(Array.isArray(d.plan) ? { plan: arr<PlanItem>(d.plan) } : {}),
     ...(d.usage && typeof d.usage === 'object' ? { usage: obj(d.usage) } : {}),
     ...(typeof d.seconds === 'number' ? { seconds: d.seconds } : {}),
@@ -656,7 +695,10 @@ export class SnapshotReads {
   private readonly db: Executes;
   private readonly readStore: RoomReadStore;
   private noTombstoneTable = false;
+  private noCollabTable = false;
   private noVerColumn = false;
+  private noRoomAtColumn = false;
+  private noLatestSummaryColumn = false;
 
   constructor(db: Executes, readStore?: RoomReadStore) {
     this.db = db;
@@ -692,8 +734,10 @@ export class SnapshotReads {
     const changed = since
       ? sql` and (t._updated_at > ${since}::timestamptz or t.key in (select topic_key from turns where _updated_at > ${since}::timestamptz))`
       : sql``;
-    // compact：专项的 memory、library 在库里就去掉，不读出来，只数条数；pinc：没改过的专项只要 key、计数用的几列，不读 data
-    const pdata = compact ? sql`data - 'memory' - 'library'` : sql`data`;
+    // compact：专项的 memory、library 与 6 个详情大字段及 gaps 在库里就剥离，不读出来（详情由 /api/projects/:key 按需补齐）；pinc：没改过的专项只取 key 与计数列
+    const pdata = compact
+      ? sql`data - 'memory' - 'library' - 'checklist' - 'milestones' - 'actions' - 'decisions' - 'topic_keys' - 'background' - 'gaps'`
+      : sql`data`;
     const counts = compact
       ? sql`, case when jsonb_typeof(data->'memory') = 'array' then jsonb_array_length(data->'memory') else 0 end as memory_count,
           case when jsonb_typeof(data->'library') = 'array' then jsonb_array_length(data->'library') else 0 end as library_count`
@@ -704,7 +748,7 @@ export class SnapshotReads {
     const agg = (body: ReturnType<typeof sql>, order: string): ReturnType<typeof sql> =>
       sql`(select coalesce(json_agg(x order by ${sql.raw(order)}), '[]'::json) from (${body}) x)`;
     const clientRev: string = wantRev ? String(opts.rev) : '';
-    const runSnap = (withTombstones: boolean, withVer: boolean, withReads: boolean): Promise<unknown> => {
+    const runSnap = (withTombstones: boolean, withVer: boolean, withReads: boolean, withRoomAt: boolean, withLatestSummary: boolean): Promise<unknown> => {
       const revExpr = withReads ? REV_SQL : REV_SQL_NO_READS;
       const deletedCol = since && withTombstones && withVer
         ? agg(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
@@ -718,7 +762,7 @@ export class SnapshotReads {
             from questions where state = 'open' and ${gate}`
         : sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
             from questions where state = 'open' and ${gate}`;
-      const readCols = snapshotRoomReadSql(gate, withReads);
+      const readCols = snapshotRoomReadSql(gate, withReads, withRoomAt);
       // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks、删除墓碑与跨端分房水位/未读。版本对上时其余各段整段跳过
       return this.db.execute(sql`with head as (
           select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${revExpr} as rev,
@@ -728,7 +772,7 @@ export class SnapshotReads {
           select (${clientRev} <> '' and ${clientRev} = (select rev from head)) as ok
         )
         select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
-          ${agg(sql`${snapTopicsSql(compact ? 160 : 600, compact, withVer)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
+          ${agg(sql`${snapTopicsSql(compact ? 160 : 600, compact, withVer, withLatestSummary)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
           ${since
             ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic'), data->>'tone', data->>'board', data->'view', coalesce(data->'chat'->>'key', '')) order by updated_at desc, key), '[]'::json)
                 from topics where ${gate})`
@@ -742,11 +786,11 @@ export class SnapshotReads {
     let res: unknown;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing);
+        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing, !this.noRoomAtColumn, !this.noLatestSummaryColumn);
         break;
       } catch (e: unknown) {
-        if (attempt < 4 && missingTable(e)) {
-          const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
+        const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
+        if (attempt < 6 && missingTable(e)) {
           if (!this.readStore.missing && (msg.includes('room_read_state') || !since || this.noTombstoneTable)) {
             this.readStore.markMissing();
             continue;
@@ -760,9 +804,27 @@ export class SnapshotReads {
             continue;
           }
         }
-        if (attempt < 4 && !this.noVerColumn && missingColumn(e)) {
-          this.noVerColumn = true;
-          continue;
+        if (attempt < 6 && missingColumn(e)) {
+          if (msg.includes('room_at') && !this.noRoomAtColumn) {
+            this.noRoomAtColumn = true;
+            continue;
+          }
+          if (msg.includes('latest_summary') && !this.noLatestSummaryColumn) {
+            this.noLatestSummaryColumn = true;
+            continue;
+          }
+          if (!this.noVerColumn) {
+            this.noVerColumn = true;
+            continue;
+          }
+          if (!this.noRoomAtColumn) {
+            this.noRoomAtColumn = true;
+            continue;
+          }
+          if (!this.noLatestSummaryColumn) {
+            this.noLatestSummaryColumn = true;
+            continue;
+          }
         }
         throw e;
       }
@@ -917,6 +979,26 @@ export class SnapshotReads {
    * 每次响应都带话题现在的 last_seq（Covey 推过才有）：服务端删掉 seq 比它大的轮次（推丢了的旧“在跑”行，trimTurns），增量里不会说，
    * 页面按它剪掉自己缓存里的这些行。
    */
+  /** 单轮执行步骤直查（大厅等列表接口折叠步骤后展开时直接按主键读库，无需经 Bridge 往返） */
+  async turnSteps(key: string): Promise<StepsFetchResult> {
+    const res = await this.db.execute(sql`select data->'steps' as steps, data->'total_steps' as total_steps, data->'progress_notes' as progress_notes
+      from turns where key = ${key} limit 1`);
+    const row = asRows<{ steps: unknown; total_steps: unknown; progress_notes: unknown }>(res)[0];
+    if (!row) throw new NotFoundException('没有这一轮');
+    const steps: StepView[] = arr<StepView>(row.steps).map((x: StepView) => (typeof x.label === 'string' ? { ...x, label: unescapeHtml(x.label) } : x));
+    const rawTotal: number = typeof row.total_steps === 'number' && Number.isFinite(row.total_steps) && row.total_steps > 0
+      ? Math.round(row.total_steps)
+      : steps.length;
+    const totalSteps: number = Math.max(rawTotal, steps.length);
+    const notes = progressNotesOf(row.progress_notes);
+    return {
+      steps,
+      total_steps: totalSteps,
+      ...(notes ? { progress_notes: notes } : {}),
+      complete: totalSteps <= steps.length,
+    };
+  }
+
   async turns(key: string, after: number | null, sinceRaw: string | null = null, page: PageOptions = {}): Promise<TurnsResponse> {
     const sinceMs: number = sinceRaw ? Date.parse(sinceRaw) : NaN;
     const since: string | null = Number.isNaN(sinceMs) ? null : new Date(sinceMs).toISOString();
@@ -924,74 +1006,96 @@ export class SnapshotReads {
     const limit: number = Math.min(Math.max(Math.floor(page.limit ?? TURNS_LIMIT_MAX), 1), TURNS_LIMIT_MAX);
     const before: number | null = after === null && typeof page.before === 'number' && Number.isInteger(page.before) && page.before >= 0 && page.before <= 2147483647 ? page.before : null;
     const older = before === null ? sql`` : sql` and seq < ${before}`;
-    const runCore = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, Awaited<ReturnType<typeof outboxOf>>]> => {
+    const runSingle = (withVer: boolean, withCollabs: boolean, withTombstones: boolean): Promise<unknown> => {
       const turnCols = withVer ? TURN_COLS : TURN_COLS_LEGACY;
-      const qSql = withVer
+      const headBase = withVer ? SNAP_TOPICS : SNAP_TOPICS_LEGACY;
+      const turnsSub = after === null
+        ? sql`select ${turnCols} from turns where topic_key = ${key} and seq in (
+              select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
+            order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc`
+        : sql`select ${turnCols} from turns where topic_key = ${key}
+            and (seq > ${after} or status = 'running'${changed}) order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc limit 500`;
+      const qSub = withVer
         ? sql`select key, topic_key, turn_key, state, data, ver from questions
             where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`
         : sql`select key, topic_key, turn_key, state, data from questions
             where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`;
-      return Promise.all([
-        this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
-        this.db.execute(sql`${withVer ? SNAP_TOPICS : SNAP_TOPICS_LEGACY} where t.key = ${key}`),
-        after === null
-          ? this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key} and seq in (
-                select distinct seq from turns where topic_key = ${key}${older} order by seq desc limit ${limit + 1})
-              order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc`)
-          : this.db.execute(sql`select ${turnCols} from turns where topic_key = ${key}
-              and (seq > ${after} or status = 'running'${changed}) order by seq asc, ${sql.raw(turnTrackOrder('turns', 'asc'))}, key asc limit 500`),
-        this.db.execute(qSql),
-        outboxOf(this.db, 'topic_key', key, 20),
-      ]);
+      const outboxSub = sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
+        from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op') order by seq desc limit 20`;
+      const collabCol = withCollabs
+        ? sql`(select coalesce(json_agg(cl order by cl.updated_at desc), '[]'::json) from (
+            select key, data, updated_at from collabs
+            where (integrator = ${key} or data->'helpers' @> jsonb_build_array(${key}::text))
+              ${after === null ? sql`` : sql`and (state = 'open' or _updated_at > now() - interval '2 hours')`}
+            order by updated_at desc limit 20) cl)`
+        : sql`'[]'::json`;
+      const delCol = after !== null && since && withTombstones && withVer
+        ? sql`(select coalesce(json_agg(dl order by dl.ver desc, dl.key asc), '[]'::json) from (
+            select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
+            where topic_key = ${key} and deleted_at > ${since}::timestamptz and entity_type in ('turn', 'question')
+            order by ver desc, entity_key asc limit 200) dl)`
+        : sql`'[]'::json`;
+      return this.db.execute(sql`with tk as (
+          select key, data->>'workspace' as workspace, data->'memory' as memory, data->'last_seq' as last_seq,
+            (select title from projects p where p.key = topics.project_key) as project_title
+          from topics where key = ${key} limit 1
+        )
+        select
+          now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c,
+          (select row_to_json(h) from (${headBase} where t.key = ${key}) h) as head,
+          (select row_to_json(e) from tk e) as extra,
+          case when exists (select 1 from tk) then (select coalesce(json_agg(u order by u.seq asc, ${sql.raw(turnTrackOrder('u', 'asc'))}, u.key asc), '[]'::json) from (${turnsSub}) u) else '[]'::json end as turns,
+          case when exists (select 1 from tk) then (select row_to_json(q) from (${qSub}) q) else null end as question,
+          case when exists (select 1 from tk) then (select coalesce(json_agg(o order by o.seq desc), '[]'::json) from (${outboxSub}) o) else '[]'::json end as outbox,
+          case when exists (select 1 from tk) then ${collabCol} else '[]'::json end as collabs,
+          case when exists (select 1 from tk) then ${delCol} else '[]'::json end as deleted`);
     };
-    let cursorRes: unknown;
-    let headRes: unknown;
-    let turnRes: unknown;
-    let qRes: unknown;
-    let outbox: Awaited<ReturnType<typeof outboxOf>>;
-    try {
-      [cursorRes, headRes, turnRes, qRes, outbox] = await runCore(!this.noVerColumn);
-    } catch (e: unknown) {
-      if (!this.noVerColumn && missingColumn(e)) {
-        this.noVerColumn = true;
-        [cursorRes, headRes, turnRes, qRes, outbox] = await runCore(false);
-      } else {
+    let res: unknown;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        res = await runSingle(!this.noVerColumn, !this.noCollabTable, !this.noTombstoneTable);
+        break;
+      } catch (e: unknown) {
+        const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
+        if (attempt < 5 && missingTable(e)) {
+          if (!this.noCollabTable && (msg.includes('collabs') || this.noTombstoneTable || !since || after === null)) {
+            this.noCollabTable = true;
+            continue;
+          }
+          if (!this.noTombstoneTable) {
+            this.noTombstoneTable = true;
+            continue;
+          }
+        }
+        if (attempt < 5 && !this.noVerColumn && missingColumn(e)) {
+          this.noVerColumn = true;
+          continue;
+        }
         throw e;
       }
     }
-    const head: SnapTopicRow | undefined = asRows<SnapTopicRow>(headRes)[0];
+    const row = asRows<{
+      c: string | Date;
+      head: SnapTopicRow | null;
+      extra: { workspace: string | null; project_title: string | null; memory: unknown; last_seq: unknown } | null;
+      turns: unknown;
+      question: QuestionRow | null;
+      outbox: unknown;
+      collabs: unknown;
+      deleted: unknown;
+    }>(res)[0];
+    const head: SnapTopicRow | undefined = row?.head ?? undefined;
     if (!head) throw new NotFoundException('没有这个话题');
-    const [extraRes, collabs, delRes] = await Promise.all([
-      this.db.execute(sql`select t.data->>'workspace' as workspace, t.data->'memory' as memory, t.data->'last_seq' as last_seq,
-        (select title from projects p where p.key = t.project_key) as project_title from topics t where t.key = ${key}`),
-      // v31：它当汇总方或协助方的协作；增量取时只带还开着的和两小时内动过的（页面按 key 合并，漏一次轮询也补得上）
-      collabRows(() => this.db.execute(sql`select key, data from collabs
-        where (integrator = ${key} or data->'helpers' @> jsonb_build_array(${key}::text))
-          ${after === null ? sql`` : sql`and (state = 'open' or _updated_at > now() - interval '2 hours')`}
-        order by updated_at desc limit 20`)),
-      after !== null && since && !this.noTombstoneTable && !this.noVerColumn
-        ? this.db.execute(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
-            where topic_key = ${key} and deleted_at > ${since}::timestamptz and entity_type in ('turn', 'question')
-            order by ver desc, entity_key asc limit 200`)
-            .catch((e: unknown) => {
-              if (missingTable(e)) {
-                this.noTombstoneTable = true;
-                return [];
-              }
-              if (missingColumn(e)) {
-                this.noVerColumn = true;
-                return [];
-              }
-              throw e;
-            })
-        : Promise.resolve([]),
-    ]);
-    const extra = asRows<{ workspace: string | null; project_title: string | null; memory: unknown; last_seq: unknown }>(extraRes)[0];
+    const extra = row?.extra;
     const lastSeq: unknown = extra?.last_seq;
-    const q: QuestionRow | undefined = asRows<QuestionRow>(qRes)[0];
+    const q: QuestionRow | undefined = row?.question ?? undefined;
     const memory: MemoryItem[] = arr<MemoryItem>(extra?.memory);
-    const deleted: SyncTombstone[] = tombstonesOf(asRows<TombstoneWireRow>(delRes));
-    let rows: TurnRow[] = asRows<TurnRow>(turnRes);
+    const outbox: OutboxView[] = jsonRows<OutboxView>(row?.outbox);
+    const collabs: CollabView[] = jsonRows<{ key: string; data: unknown }>(row?.collabs)
+      .map((r: { key: string; data: unknown }) => collabOf(r.key, r.data))
+      .filter((c: CollabView | null): c is CollabView => c !== null);
+    const deleted: SyncTombstone[] = tombstonesOf(row?.deleted);
+    let rows: TurnRow[] = jsonRows<TurnRow>(row?.turns);
     // 不带 after 时按“几个不同的 seq”取（协作的协助方那几行和话题里某一轮共用 seq，同一个 seq 的几行要么都在这一页、要么都不在，
     // 下一页带 before=<这一页最早的 seq> 才不会漏），多取了一个 seq 用来看前面还有没有
     const seqs: number[] = [...new Set(rows.map((r: TurnRow) => r.seq))];
@@ -1000,7 +1104,7 @@ export class SnapshotReads {
     return {
       topic: { ...snapTopic(head), workspace: extra?.workspace ?? '', project_title: extra?.project_title ?? null },
       turns: dedupeRunningTurns(rows.map((r: TurnRow) => turnView(r))),
-      ...(before === null ? { cursor: new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString() } : {}),
+      ...(before === null ? { cursor: new Date(row?.c ?? Date.now()).toISOString() } : {}),
       question: q ? questionView(q) : null,
       outbox,
       ...(collabs.length ? { collabs } : {}),

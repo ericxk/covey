@@ -14,9 +14,21 @@ export function useProjectDetail(key: string, enabled = true) {
   return useQuery<ProjectDetailResponse>({ queryKey: projectKey(key), queryFn: () => fetchProject(key), enabled: enabled && live && !!key && compact, staleTime: 10_000, gcTime: KEEP_MS, retry: 1, ...quietWhenHidden(live) });
 }
 
-/** 专项带上详情里的记忆和文件（精简快照时）；详情还没到时 loading 为真（右栏先画“载入中”，不误闪“暂无”） */
-export function withDetail<P extends Pick<SnapshotProject, 'memory' | 'library'>>(p: P, d: Pick<ProjectDetailResponse, 'memory' | 'library'> | undefined): P {
-  return d ? { ...p, memory: d.memory ?? p.memory, library: d.library ?? p.library } : p;
+/** 专项带上详情里的记忆、文件与简报大字段（精简快照时）；详情还没到时 loading 为真（右栏先画“载入中”，不误闪“暂无”） */
+export function withDetail<P extends Pick<SnapshotProject, 'memory' | 'library'>>(p: P, d: Partial<ProjectDetailResponse> | undefined): P {
+  if (!d) return p;
+  return {
+    ...p,
+    memory: d.memory ?? p.memory,
+    library: d.library ?? p.library,
+    ...(d.topic_keys ? { topic_keys: d.topic_keys } : {}),
+    ...(d.checklist !== undefined ? { checklist: d.checklist } : {}),
+    ...(d.milestones !== undefined ? { milestones: d.milestones } : {}),
+    ...(d.decisions !== undefined ? { decisions: d.decisions } : {}),
+    ...(d.background !== undefined ? { background: d.background } : {}),
+    ...(d.actions !== undefined ? { actions: d.actions } : {}),
+    ...(d.gaps !== undefined ? { gaps: d.gaps } : {}),
+  };
 }
 
 export function useProjectFull<P extends Pick<SnapshotProject, 'key' | 'memory' | 'library'>>(p: P): { p: P; loading: boolean } {

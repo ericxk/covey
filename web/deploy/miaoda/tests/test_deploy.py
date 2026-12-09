@@ -828,8 +828,9 @@ class DeployTest(unittest.TestCase):
         self.assertNotIn("anon", sql)
         # 新建库一步到位，带上所有同步、统计、删除墓碑与分房水位索引
         for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_turns_ended_at",
-                     "idx_turns_feed_scopes", "idx_turns_room_at",
-                     "idx_topics_touched", "idx_turns_touched", "idx_topics_number",
+                     "idx_turns_feed_scopes", "idx_turns_room_at", "idx_turns_room_at_col", "idx_turns_room_at_null",
+                     "idx_topics_touched", "idx_turns_touched", "idx_topics_number", "idx_topics_latest_summary_null",
+                     "idx_outbox_topic_seq", "idx_questions_topic_created",
                      "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
                      "idx_room_read_state_touched"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", sql)
@@ -882,8 +883,10 @@ class MigrationTest(unittest.TestCase):
     def test_selfhost_schema_has_the_same_indexes(self):
         selfhost = (deploy.WEB / "server" / "selfhost" / "schema.ts").read_text(encoding="utf-8")
         for name in ("idx_topics_touched", "idx_turns_touched", "idx_projects_touched", "idx_turns_relayed", "idx_turns_ended_at",
-                     "idx_turns_feed_scopes", "idx_turns_room_at",
-                     "idx_collabs_touched", "idx_topics_number", "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
+                     "idx_turns_feed_scopes", "idx_turns_room_at", "idx_turns_room_at_col", "idx_turns_room_at_null",
+                     "idx_collabs_touched", "idx_topics_number", "idx_topics_latest_summary_null",
+                     "idx_outbox_topic_seq", "idx_questions_topic_created",
+                     "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
                      "idx_room_read_state_touched"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
         self.assertIn("CREATE TABLE IF NOT EXISTS room_read_state", selfhost)

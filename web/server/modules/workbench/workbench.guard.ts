@@ -158,7 +158,7 @@ export function requestPrio(lane: Lane, method: string, path: string, intent: un
   if (lane === 'page') {
     if ((m === 'POST' && /\/api\/outbox$/u.test(p)) || (m === 'GET' && /\/api\/outbox\/[^/]+$/u.test(p))) return PRIO_INTERACTIVE;
     if (byIntent !== null) return byIntent;
-    return /\/api\/stats$/u.test(p) ? PRIO_LOW : PRIO_NORMAL;
+    return /\/api\/(stats|settings|memory|tidy|upgrade|quota|usage|schedules)$/u.test(p) ? PRIO_LOW : PRIO_NORMAL;
   }
   if (/\/openapi\/sync\/(inbox|ack)$/u.test(p)) return PRIO_INTERACTIVE;
   if (byIntent !== null) return byIntent;

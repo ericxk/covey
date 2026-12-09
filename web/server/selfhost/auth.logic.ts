@@ -11,6 +11,7 @@ export const CODE_ALPHABET = 'ACDEFGHJKMNPQRTUVWXY3467';
 export const CODE_LENGTH = 4;
 export const LOGIN_TTL_MS = 5 * 60 * 1000;
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+export const SESSION_CACHE_TTL_MS = 30 * 1000;
 export const IP_WINDOW_MS = 30 * 1000;
 export const MAX_PENDING = 5;
 export const LOGIN_COOKIE = 'covey_login';
@@ -104,6 +105,69 @@ export class LoginLimiter {
     if (this.last.size > 1000) {
       for (const [k, t] of this.last) if (now - t >= this.ipWindowMs) this.last.delete(k);
     }
+  }
+}
+
+export interface CachedSession {
+  id: string;
+  expiresAt: number;
+  lastUsedAt: number;
+}
+
+interface SessionCacheEntry extends CachedSession {
+  cachedUntil: number;
+}
+
+/** 自托管会话令牌 30 秒进程内缓存：避免每个 API 请求反复查 web_sessions，登出时按 id 立即失效 */
+export class SessionCache {
+  private readonly entries = new Map<string, SessionCacheEntry>();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+
+  constructor(ttlMs: number = SESSION_CACHE_TTL_MS, maxEntries = 256) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+
+  get(tokenHash: string, now: number = Date.now()): CachedSession | null {
+    const e: SessionCacheEntry | undefined = this.entries.get(tokenHash);
+    if (!e) return null;
+    if (now >= e.cachedUntil || now >= e.expiresAt) {
+      this.entries.delete(tokenHash);
+      return null;
+    }
+    return { id: e.id, expiresAt: e.expiresAt, lastUsedAt: e.lastUsedAt };
+  }
+
+  set(tokenHash: string, session: CachedSession, now: number = Date.now()): void {
+    const cachedUntil: number = Math.min(now + this.ttlMs, session.expiresAt);
+    if (cachedUntil <= now) return;
+    this.entries.set(tokenHash, { ...session, cachedUntil });
+    if (this.entries.size > this.maxEntries) {
+      for (const [k, v] of this.entries) {
+        if (now >= v.cachedUntil || now >= v.expiresAt) this.entries.delete(k);
+      }
+      while (this.entries.size > this.maxEntries) {
+        const oldest: string | undefined = this.entries.keys().next().value;
+        if (oldest === undefined) break;
+        this.entries.delete(oldest);
+      }
+    }
+  }
+
+  touchLastUsed(tokenHash: string, at: number): void {
+    const e: SessionCacheEntry | undefined = this.entries.get(tokenHash);
+    if (e && at > e.lastUsedAt) e.lastUsedAt = at;
+  }
+
+  deleteById(id: string): void {
+    for (const [k, v] of this.entries) {
+      if (v.id === id) this.entries.delete(k);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
   }
 }
 

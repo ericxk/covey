@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
-import type { RoomResponse, SnapshotResponse } from '@shared/api.interface';
+import type { SnapshotResponse } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
-import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
+import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveBootSync, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
 import { clearImChatCache } from '@client/src/cv/imChat';
@@ -11,8 +11,8 @@ import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { markCompactSnap } from '@client/src/lib/compactSnap';
 import { whenIdle } from '@client/src/lib/idle';
-import { seedBootSync, snapshotSyncMeta } from './use-snapshot';
-import { ROOM_KEY, roomKey, SNAPSHOT_KEY, turnsKey, useMe } from './use-workbench';
+import { seedBootSync, snapshotFetched, snapshotSyncMeta } from './use-snapshot';
+import { SNAPSHOT_KEY, turnsKey, useMe } from './use-workbench';
 
 /** 冷启动读到的最近几个话题放进查询缓存（Shell 第一次画的时候做一次，话题页挂上时已经有了；更新时刻是存下的那一刻，照常马上取增量） */
 function seedTurns(qc: QueryClient): void {
@@ -95,34 +95,35 @@ export function useSnapshotCache(): void {
       cancelIdle = null;
       const w: string | null = whoRef.current;
       const sq: Query | undefined = cache.find({ queryKey: SNAPSHOT_KEY });
-      if (!w || !sq || sq.state.dataUpdateCount === 0) return;
+      // 首份线上快照未到前绝不落盘：防止 onLateBoot 或未读本地乐观改写触发 flush 把 IndexedDB 里原有 sync 游标抹成 null
+      if (!w || !sq || sq.state.dataUpdateCount === 0 || !snapshotFetched()) return;
       const snap = sq.state.data as SnapshotResponse | undefined;
-      const rq: Query | undefined = cache.find({ queryKey: roomKey({ scope: 'butler' }), exact: true });
-      const room = (rq?.state.data as RoomResponse | undefined) ?? null;
       if (!snap) return;
       // 最近从线上取过的话题（预取的也算）
       const topics = cache.findAll({ queryKey: ['turns'] })
         .filter((q: Query) => q.state.dataUpdateCount > 0 && q.state.data && typeof q.queryKey[1] === 'string')
         .map((q: Query) => ({ key: q.queryKey[1] as string, at: q.state.dataUpdatedAt, data: q.state.data as TurnsWire }));
       const sync = snapshotSyncMeta(snap);
-      const next: unknown[] = [snap.topics, snap.projects, snap.questions, sync?.cursor ?? null, sync?.dataRev ?? null, room?.turns, ...topics.map((t) => t.data.turns)];
+      const next: unknown[] = [snap.topics, snap.projects, snap.questions, sync?.cursor ?? null, sync?.dataRev ?? null, ...topics.map((t) => t.data.turns)];
       if (same(next)) return;
       sig = next;
-      // 同步时刻不在快照缓存里（lib/syncMeta.ts），存的时候放回去，冷启时“最后同步”照旧；sync 元信息存顶层供下次增量冷启
-      const e = buildIdbEntry(siteOf(window.location), w, { ...snap, synced_at: getSyncedAt() }, room, sq.state.dataUpdatedAt, rq?.state.dataUpdatedAt ?? 0, topics, sync);
+      // 同步时刻不在快照缓存里（lib/syncMeta.ts），存的时候放回去，冷启时“最后同步”照旧；不重复写入无人读取的旧 IdbEntry.room
+      const site: string = siteOf(window.location);
+      const e = buildIdbEntry(site, w, { ...snap, synced_at: getSyncedAt() }, null, sq.state.dataUpdatedAt, 0, topics, sync);
+      if (e.sync) saveBootSync(storeNow(), site, w, e.sync, e.at);
       void saveIdb(e);
     };
     const idleFlush = (): void => {
-      if (!cancelIdle) cancelIdle = whenIdle(flush, 5000);
+      if (!cancelIdle) cancelIdle = whenIdle(flush, 800);
     };
-    // 首次落盘在空闲 1.2 秒后尽早持久化（含增量游标，短停留刷新也能命中增量冷启）；之后前台最多每分钟写一次
+    // 首次落盘在 300 毫秒 + 空闲 800 毫秒内尽早持久化（含增量游标，短停留刷新也能命中增量冷启）；之后前台最多每分钟写一次
     const sched = (): void => {
       if (timer !== undefined) return;
       if (sig.length === 0) {
         timer = window.setTimeout(() => {
           timer = undefined;
           idleFlush();
-        }, 1200);
+        }, 300);
         return;
       }
       timer = window.setTimeout(() => {
@@ -131,12 +132,12 @@ export function useSnapshotCache(): void {
       }, SAVE_EVERY_MS);
     };
     kickSaveRef.current = () => {
-      if (sig.length === 0 && cache.find({ queryKey: SNAPSHOT_KEY })?.state.dataUpdateCount) sched();
+      if (sig.length === 0 && snapshotFetched() && cache.find({ queryKey: SNAPSHOT_KEY })?.state.dataUpdateCount) sched();
     };
     if (whoRef.current) kickSaveRef.current();
     const off = cache.subscribe((ev) => {
       const k: unknown = ev.query.queryKey[0];
-      if ((k === SNAPSHOT_KEY[0] || k === ROOM_KEY[0] || k === 'turns') && ev.type === 'updated' && ev.action.type === 'success') sched();
+      if ((k === SNAPSHOT_KEY[0] || k === 'turns') && ev.type === 'updated' && ev.action.type === 'success') sched();
     });
     const onHide = (): void => {
       if (document.visibilityState === 'hidden') {

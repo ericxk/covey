@@ -270,8 +270,10 @@ export const ActRow = React.memo(function ActRow({
     const quoteTurn = onQuote ? () => onQuote(t) : undefined;
     const st = turnStats(t);
     const elapsed: number | null = st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
-    const hasProgressNotes: boolean = Boolean(t.progress_notes && t.progress_notes.length);
-    const hasSteps: boolean = Boolean(t.steps?.length || (t.total_steps ?? 0) > 0);
+    const progressNotesCount: number = t.progress_notes?.length ?? t.progress_notes_count ?? 0;
+    const hasProgressNotes: boolean = progressNotesCount > 0;
+    const stepsOmitted: boolean = !running && !t.steps?.length && ((t.steps_count ?? 0) > 0 || (t.progress_notes_count ?? 0) > 0);
+    const hasSteps: boolean = Boolean(t.steps?.length || (t.total_steps ?? 0) > 0 || (t.steps_count ?? 0) > 0);
     const effectiveTopicKey: string = t.topic_key || topicKey;
     const canLoadOlderSteps: boolean = !running && !hasSteps && Boolean(effectiveTopicKey && t.job_id) && (ops === undefined || canDo(ops, 'steps_fetch'));
     const hasProcess: boolean = !running && Boolean(st || hasProgressNotes || canLoadOlderSteps);
@@ -280,7 +282,7 @@ export const ActRow = React.memo(function ActRow({
       : loadedMeta && loadedMeta.totalSteps > 0
         ? `工具 ${loadedMeta.totalSteps}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
         : hasProgressNotes
-          ? `进展 ${t.progress_notes!.length}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
+          ? `进展 ${progressNotesCount}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
           : `查看执行过程${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`;
     const processEntry = hasProcess
       ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen((v: boolean) => !v) }
@@ -348,10 +350,12 @@ export const ActRow = React.memo(function ActRow({
           <div className="act-body" hidden={!open} data-testid={running && !isRelay ? 'act-lead-live-panel' : undefined}>
             {running ? (
               <ProcessStream
+                turnKey={t.key}
+                stepsOmitted={stepsOmitted}
                 topicKey={effectiveTopicKey}
                 jobId={t.job_id}
                 steps={t.steps}
-                totalSteps={t.total_steps}
+                totalSteps={t.total_steps ?? t.steps_count}
                 progressNotes={t.progress_notes}
                 liveBody={t.body}
                 live
@@ -378,10 +382,12 @@ export const ActRow = React.memo(function ActRow({
             {!running ? <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} /> : null}
             {!running && procOpen && hasProcess ? (
               <ProcessStream
+                turnKey={t.key}
+                stepsOmitted={stepsOmitted}
                 topicKey={effectiveTopicKey}
                 jobId={t.job_id}
                 steps={t.steps}
-                totalSteps={t.total_steps}
+                totalSteps={t.total_steps ?? t.steps_count}
                 progressNotes={t.progress_notes}
                 live={false}
                 brief

@@ -39,6 +39,8 @@ export const SNAP_DEBOUNCE_MS = 350;
 const SNAP_PREFIX = 'covey.snap.';
 /** 最近一次验过的身份哈希（冷启动找键用） */
 export const SNAP_WHO = 'covey.snap.who';
+/** 轻量同步游标元信息（<250 B，供首行与 IndexedDB 并行发起增量快照） */
+export const SNAP_SYNC = 'covey.snap.sync';
 
 /** 一档的条数上限；装不下就换下一档（越往后越小） */
 interface Limits {
@@ -182,7 +184,7 @@ export function clearAll(store: Store | null = browserStore(), keep = ''): void 
     const gone: string[] = [];
     for (let i = 0; i < store.length; i += 1) {
       const k: string | null = store.key(i);
-      if (k && k.startsWith(SNAP_PREFIX) && k !== keep && !(keep && k === SNAP_WHO)) gone.push(k);
+      if (k && k.startsWith(SNAP_PREFIX) && k !== keep && !(keep && (k === SNAP_WHO || k === SNAP_SYNC))) gone.push(k);
     }
     gone.forEach((k: string) => store.removeItem(k));
   } catch {
@@ -350,6 +352,51 @@ export function validBootSync(e: IdbEntry | Entry | null | undefined, now: numbe
   return normalizeSyncMeta(e.sync) ?? null;
 }
 
+interface BootSyncEntry {
+  v: number;
+  site: string;
+  who: string;
+  at: number;
+  sync: IdbSyncMeta;
+}
+
+/** 将轻游标元信息同步写入 localStorage（<250 B），供下次页面首行无需等 IndexedDB 即可并行发起增量快照 */
+export function saveBootSync(
+  store: Store | null,
+  site: string,
+  who: string,
+  sync: IdbSyncMeta | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!store || !who) return false;
+  const clean: IdbSyncMeta | undefined = normalizeSyncMeta(sync);
+  if (!clean) return false;
+  try {
+    const entry: BootSyncEntry = { v: IDB_VERSION, site, who, at: now, sync: clean };
+    store.setItem(SNAP_SYNC, JSON.stringify(entry));
+    store.setItem(SNAP_WHO, who);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 同步读取当前站点与身份的未过期轻游标（6 天墓碑安全窗口内）；校验不通过返回 null */
+export function loadBootSync(store: Store | null, site: string, now: number = Date.now()): IdbSyncMeta | null {
+  if (!store) return null;
+  try {
+    const who: string | null = store.getItem(SNAP_WHO);
+    const raw: string | null = store.getItem(SNAP_SYNC);
+    if (!who || !raw) return null;
+    const e = JSON.parse(raw) as Partial<BootSyncEntry> | null;
+    if (!e || e.v !== IDB_VERSION || e.site !== site || e.who !== who) return null;
+    if (typeof e.at !== 'number' || e.at > now + 60000 || now - e.at > BOOT_INC_MAX_AGE_MS) return null;
+    return normalizeSyncMeta(e.sync) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 存进 IndexedDB 的一份：在 IDB_MAX_BYTES 预算内完整保留全部话题与专项（不裁员）并附带 sync 元信息以支持冷启直接增量；
  * 超出预算时先裁掉最近话题的轮次尾巴，仍超限时退回 IDB_LIMITS 裁剪并去掉 sync（下次冷启走全量轻快照）。
@@ -435,6 +482,8 @@ export async function saveIdb(e: IdbEntry): Promise<boolean> {
     const store: Store | null = browserStore();
     try {
       store?.setItem(SNAP_WHO, e.who);
+      if (e.sync) saveBootSync(store, e.site, e.who, e.sync, e.at);
+      else store?.removeItem(SNAP_SYNC);
     } catch {
       /* 隐私模式 */
     }

@@ -18,8 +18,10 @@ export const SCHEMA: string[] = [
     key varchar(128) PRIMARY KEY, project_key varchar(128), number integer, title text NOT NULL DEFAULT '',
     state varchar(16) NOT NULL DEFAULT '空闲', unseen boolean NOT NULL DEFAULT false, rev varchar(64) NOT NULL DEFAULT '',
     ver bigint NOT NULL DEFAULT 0, data jsonb NOT NULL DEFAULT '{}'::jsonb, updated_at double precision NOT NULL DEFAULT 0,
-    _created_at ${TS}, _updated_at ${TS})`,
+    latest_summary jsonb, _created_at ${TS}, _updated_at ${TS})`,
   'ALTER TABLE topics ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0',
+  'ALTER TABLE topics ADD COLUMN IF NOT EXISTS latest_summary jsonb',
+  'CREATE INDEX IF NOT EXISTS idx_topics_latest_summary_null ON topics(key) WHERE latest_summary IS NULL',
   'CREATE INDEX IF NOT EXISTS idx_topics_project_key ON topics(project_key)',
   'CREATE INDEX IF NOT EXISTS idx_topics_state ON topics(state)',
   // 快照增量（?since=）按它找变过的话题
@@ -29,8 +31,11 @@ export const SCHEMA: string[] = [
   `CREATE TABLE IF NOT EXISTS turns (
     key varchar(160) PRIMARY KEY, topic_key varchar(128) NOT NULL, seq integer NOT NULL DEFAULT 0,
     role varchar(16) NOT NULL DEFAULT 'agent', status varchar(16) NOT NULL DEFAULT 'done', body text NOT NULL DEFAULT '',
-    rev varchar(64) NOT NULL DEFAULT '', ver bigint NOT NULL DEFAULT 0, data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS})`,
+    rev varchar(64) NOT NULL DEFAULT '', ver bigint NOT NULL DEFAULT 0, data jsonb NOT NULL DEFAULT '{}'::jsonb, room_at double precision, _created_at ${TS}, _updated_at ${TS})`,
   'ALTER TABLE turns ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0',
+  'ALTER TABLE turns ADD COLUMN IF NOT EXISTS room_at double precision',
+  'CREATE INDEX IF NOT EXISTS idx_turns_room_at_col ON turns(room_at DESC) WHERE room_at IS NOT NULL',
+  'CREATE INDEX IF NOT EXISTS idx_turns_room_at_null ON turns(key) WHERE room_at IS NULL',
   'CREATE INDEX IF NOT EXISTS idx_turns_topic_key ON turns(topic_key, seq)',
   // 快照增量找变过的轮次；大厅里发到私聊的话题结论与看板近 24 小时最近交付（部分表达式索引，条件与查询保持一致）
   'CREATE INDEX IF NOT EXISTS idx_turns_touched ON turns(_updated_at)',
@@ -44,12 +49,14 @@ export const SCHEMA: string[] = [
   'ALTER TABLE questions ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0',
   'CREATE INDEX IF NOT EXISTS idx_questions_topic_key ON questions(topic_key)',
   'CREATE INDEX IF NOT EXISTS idx_questions_state ON questions(state)',
+  'CREATE INDEX IF NOT EXISTS idx_questions_topic_created ON questions(topic_key, _created_at DESC)',
   `CREATE TABLE IF NOT EXISTS outbox (
     seq bigserial, op_id varchar(64) PRIMARY KEY, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128),
     payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '',
     acked_at timestamptz(3), _created_at ${TS}, _updated_at ${TS})`,
   'CREATE INDEX IF NOT EXISTS idx_outbox_seq ON outbox(seq)',
   'CREATE INDEX IF NOT EXISTS idx_outbox_state ON outbox(state)',
+  'CREATE INDEX IF NOT EXISTS idx_outbox_topic_seq ON outbox(topic_key, seq DESC) WHERE topic_key IS NOT NULL',
   "CREATE INDEX IF NOT EXISTS idx_outbox_steps_data ON outbox(acked_at) WHERE kind = 'steps_fetch' AND payload->'_data' IS NOT NULL",
   "CREATE INDEX IF NOT EXISTS idx_outbox_steps_lookup ON outbox(topic_key, (payload->>'job_id'), seq DESC) WHERE kind = 'steps_fetch'",
   `CREATE TABLE IF NOT EXISTS sync_state (

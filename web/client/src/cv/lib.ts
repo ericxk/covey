@@ -94,24 +94,34 @@ export const queuedWords = (who: string, desktop: boolean): { placeholder: strin
 export const STEP_CLS: Record<string, string> = {
   read: 'read', search: 'read', edit: 'write', command: 'bash', subagent: 'sub', think: 'think', web: 'web', other: '',
 };
-/** 一轮的真实总步数（v66 截断时用 total_steps，旧快照或未截断时回退 steps.length） */
-export function turnTotalSteps(t: Pick<TurnView, 'steps' | 'total_steps'>): number {
+/** 一轮的真实总步数（v66 截断时用 total_steps，大厅省略 steps 明细时读 steps_count，其余回退 steps.length） */
+export function turnTotalSteps(t: Pick<TurnView, 'steps' | 'total_steps' | 'steps_count'>): number {
   const shown: number = t.steps?.length ?? 0;
   const raw: number = typeof t.total_steps === 'number' && Number.isFinite(t.total_steps) && t.total_steps > 0 ? Math.round(t.total_steps) : 0;
-  return Math.max(raw, shown);
+  const count: number = typeof t.steps_count === 'number' && Number.isFinite(t.steps_count) && t.steps_count > 0 ? Math.round(t.steps_count) : 0;
+  return Math.max(raw, shown, count);
 }
 
-/** 一轮的“工具 N · 思考 N”（发生 80 步截断时，摘要按真实总步数展示，并标记 truncated 以便过程区提示） */
+/** 一轮的“工具 N · 思考 N”（发生 80 步截断或大厅省略 steps 明细时按真实计数展示，并标记 truncated 以便按需加载） */
 export function turnStats(t: TurnView): { tools: number; thinks: number; total: number; shown: number; truncated: boolean; seconds: number | null } | null {
-  if (!t.steps || !t.steps.length) return null;
-  const shown: number = t.steps.length;
-  const total: number = turnTotalSteps(t);
-  const truncated: boolean = total > shown;
-  const thinks: number = t.steps.filter((s: StepView) => s.kind === 'think').length;
   const seconds: number | null = t.seconds ?? (t.started_at && t.ended_at ? t.ended_at - t.started_at : null);
-  return truncated
-    ? { tools: total, thinks: 0, total, shown, truncated: true, seconds }
-    : { tools: shown - thinks, thinks, total: shown, shown, truncated: false, seconds };
+  if (t.steps && t.steps.length) {
+    const shown: number = t.steps.length;
+    const total: number = turnTotalSteps(t);
+    const truncated: boolean = total > shown;
+    const thinks: number = t.steps.filter((s: StepView) => s.kind === 'think').length;
+    return truncated
+      ? { tools: total, thinks: 0, total, shown, truncated: true, seconds }
+      : { tools: shown - thinks, thinks, total: shown, shown, truncated: false, seconds };
+  }
+  const count: number = typeof t.steps_count === 'number' && Number.isFinite(t.steps_count) && t.steps_count > 0 ? Math.round(t.steps_count) : 0;
+  if (!count) return null;
+  const toolSteps: number = typeof t.tool_steps === 'number' && Number.isFinite(t.tool_steps) && t.tool_steps > 0 ? Math.round(t.tool_steps) : 0;
+  const thinkSteps: number = typeof t.think_steps === 'number' && Number.isFinite(t.think_steps) && t.think_steps > 0 ? Math.round(t.think_steps) : 0;
+  if (toolSteps + thinkSteps > 0 && toolSteps + thinkSteps >= count) {
+    return { tools: toolSteps, thinks: thinkSteps, total: count, shown: 0, truncated: false, seconds };
+  }
+  return { tools: count, thinks: 0, total: count, shown: 0, truncated: true, seconds };
 }
 
 /** 把运行中 `turn.body` 里的多条进展说明按顶层空行分块（保留围栏代码块完整），默认只展开最新 keep 条、较早条目可折叠展开 */

@@ -210,6 +210,13 @@ export interface ProjectDetailResponse {
   lead_topic_key: string | null;
   memory: MemoryItem[];
   library: LibraryItem[];
+  topic_keys?: string[];
+  checklist?: ChecklistItem[];
+  milestones?: ProjectNote[];
+  decisions?: ProjectNote[];
+  background?: string;
+  actions?: BriefAction[];
+  gaps?: ProjectGap[];
   updated_at: number;
   topics: TopicBrief[];
   outbox: OutboxView[];
@@ -553,8 +560,14 @@ export interface TurnView {
   steps?: StepView[];
   /** v66 新增，可选：步骤超过 80 步截断时的真实总步数；未截断或旧快照省略，前端回退 steps.length */
   total_steps?: number;
+  /** 列表接口在已完成轮次省略 steps 明细时的轻量步骤计数（总步数、工具步数、思考步数） */
+  steps_count?: number;
+  tool_steps?: number;
+  think_steps?: number;
   /** v69 新增，可选：一轮执行过程中的带时间戳中文进展说明；旧快照或无进展说明时省略 */
   progress_notes?: TurnProgressNote[];
+  /** 列表接口在已完成轮次省略 progress_notes 明细时的条数 */
+  progress_notes_count?: number;
   plan?: PlanItem[];
   usage?: TokenUsage;
   seconds?: number;
@@ -1428,8 +1441,8 @@ export interface InboxItem {
 }
 export interface InboxResponse {
   items: InboxItem[];
-  /** 请求带了 wait 时才有：这个服务端认 wait（不管这次有没有真的等）。旧服务端没有，不带 wait 的旧 Covey 看到的和以前一样 */
-  waited?: true;
+  /** 请求带了 wait 时才有：真实执行了挂起等待（或立即命中待取项）为 true，内存高压或挂起槽满早退时为 false 以通知 Bridge 退避 */
+  waited?: boolean;
   /** K6（T1082）：请求带了 skip 时才有：这个服务端认 skip（这次跳过了几条取了几条不论）。旧服务端不认 skip、也没有这个键，
    *  Covey 看到在途的 seq 又回来了就照旧短退避 */
   skipping?: true;

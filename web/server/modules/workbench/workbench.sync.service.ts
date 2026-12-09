@@ -20,9 +20,11 @@ import {
   type SyncUpsertResponse,
 } from '@shared/api.interface';
 import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
+import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
+import { backfillTopicsLatestSummary } from './workbench.snapshot';
 import { stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
 import { readRev } from './workbench.rev';
-import { wake, waitFor } from './workbench.wake';
+import { wake, waitForResult } from './workbench.wake';
 
 const MAX_ITEMS = 500;
 /** 一批里同时写几条（逐条写时）：库查询过闸门（workbench.guard.ts，Covey 这边最多 2 条连接），多发也只是排队，所以 4 条一组就够 */
@@ -40,6 +42,8 @@ const TOMBSTONE_CLEAN_MS = 10 * 60_000;
 export const TOMBSTONE_KEEP_DAYS = 7;
 /** v82：过期已回执 note_op:save 发件行清理节流间隔（毫秒） */
 const NOTE_SAVE_OUTBOX_CLEAN_MS = 10 * 60_000;
+/** 历史 turns.room_at 与 topics.latest_summary 懒回填节流间隔（毫秒） */
+const BACKFILL_STEP_MS = 2_000;
 /** 整批写的类型和先后：话题先于轮次（话题的 last_seq 先删掉推丢了的旧轮次，再写新的轮次） */
 const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab'];
 
@@ -133,6 +137,17 @@ export class WorkbenchSyncService {
   private noTombstoneTable = false;
   /** 老库还没加 ver 列（42703）时只记一次（自动退回按 rev 写入、裁剪与删除，不整站 500） */
   private noVerColumn = false;
+  /** 老库还没加 turns.room_at 列（42703）时只记一次 */
+  private noRoomAtColumn = false;
+  /** 老库还没加 topics.latest_summary 列（42703）时只记一次 */
+  private noLatestSummaryColumn = false;
+  /** 历史 turns.room_at / topics.latest_summary 懒回填状态（线上只同步 DDL 时自动补全） */
+  private roomAtBackfilled = false;
+  private backfillingRoomAt = false;
+  private lastRoomAtBackfill = 0;
+  private latestSummaryBackfilled = false;
+  private backfillingLatestSummary = false;
+  private lastLatestSummaryBackfill = 0;
   /** 妙搭模式没有登录表，第一次发现后不再查 */
   private noLoginTable = false;
   /** 整批写（jsonb_to_recordset）在这个库上用不了（语法、函数不认）时不再试，逐条写 */
@@ -188,6 +203,8 @@ export class WorkbenchSyncService {
     void this.maybeCleanStepsData();
     void this.maybeCleanPluginSensitiveData();
     if (removed > 0 || wrote.snap) void this.maybeCleanTombstones();
+    void this.maybeBackfillRoomAt();
+    void this.maybeBackfillLatestSummary();
     return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed };
   }
 
@@ -233,11 +250,33 @@ export class WorkbenchSyncService {
     this.noVerColumn = true;
   }
 
+  private handleMissingColumn(e: unknown): boolean {
+    const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
+    if (msg.includes('room_at') && !this.noRoomAtColumn) {
+      this.noRoomAtColumn = true;
+      this.logger.warn('库里缺少 turns.room_at 列（42703）：写入自动退回不写 room_at 列，请执行迁移脚本');
+      return true;
+    }
+    if (msg.includes('latest_summary') && !this.noLatestSummaryColumn) {
+      this.noLatestSummaryColumn = true;
+      return true;
+    }
+    if (!this.noVerColumn) {
+      this.markNoVerColumn();
+      return true;
+    }
+    if (!this.noRoomAtColumn) {
+      this.noRoomAtColumn = true;
+      return true;
+    }
+    return false;
+  }
+
   /** 一类条目整批写；不行退回逐条（4 条一组并行，同以前） */
   private async writeGroup(type: SyncType, list: SyncItem[]): Promise<number> {
     const items: SyncItem[] = type === 'turn' ? dedupeRunningBatch(list) : list;
     if (!this.noBatch) {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 4; attempt += 1) {
         try {
           return await this.batchWrite(type, items);
         } catch (e) {
@@ -251,8 +290,7 @@ export class WorkbenchSyncService {
             this.logger.warn('sync_tombstones 表还没建：写入暂跳过墓碑防复活检查（请执行迁移脚本）');
             continue;
           }
-          if (!this.noVerColumn && missingColumn(e)) {
-            this.markNoVerColumn();
+          if (missingColumn(e) && this.handleMissingColumn(e)) {
             continue;
           }
           if (e instanceof HttpException) throw e;
@@ -314,19 +352,38 @@ export class WorkbenchSyncService {
             returning key, 0 as ver`);
           break;
         case 'turn':
-          written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
-            select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.data
-            from jsonb_to_recordset(${rows((it, d) => ({
-              key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
-              body: clipBody(str(d.body)), rev: str(it.rev), data: { ...d, body: undefined },
-            }))}::jsonb)
-              as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, data jsonb)
-            order by x.key
-            on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
-              role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-              data = excluded.data, _updated_at = now()
-            where (turns.rev <> excluded.rev or excluded.rev = '')
-            returning key, 0 as ver`);
+          written = await this.writeReturning(
+            this.noRoomAtColumn
+              ? sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
+                  select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.data
+                  from jsonb_to_recordset(${rows((it, d) => ({
+                    key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
+                    body: clipBody(str(d.body)), rev: str(it.rev), data: { ...d, body: undefined },
+                  }))}::jsonb)
+                    as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, data jsonb)
+                  order by x.key
+                  on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                    role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                    data = excluded.data, _updated_at = now()
+                  where (turns.rev <> excluded.rev or excluded.rev = '')
+                  returning key, 0 as ver`
+              : sql`insert into turns(key, topic_key, seq, role, status, body, rev, data, room_at)
+                  select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.data, x.room_at
+                  from jsonb_to_recordset(${rows((it, d) => {
+                    const role: string = str(d.role, 'agent');
+                    return {
+                      key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role, status: str(d.status, 'done'),
+                      body: clipBody(str(d.body)), rev: str(it.rev), data: { ...d, body: undefined }, room_at: turnRoomAtOf(d, role),
+                    };
+                  })}::jsonb)
+                    as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, data jsonb, room_at double precision)
+                  order by x.key
+                  on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                    role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                    data = excluded.data, room_at = excluded.room_at, _updated_at = now()
+                  where (turns.rev <> excluded.rev or excluded.rev = '')
+                  returning key, 0 as ver`,
+          );
           break;
         case 'question':
           written = await this.writeReturning(sql`insert into questions(key, topic_key, turn_key, state, rev, data)
@@ -359,7 +416,9 @@ export class WorkbenchSyncService {
           throw new Error(`不整批写 ${type}`);
       }
       if (type === 'turn' && written.length) {
-        await this.reconcileRunningTurns(list, new Set<string>(written.map((r: WrittenRow) => r.key)));
+        const writtenSet = new Set<string>(written.map((r: WrittenRow) => r.key));
+        await this.reconcileRunningTurns(list, writtenSet);
+        await this.refreshTopicsLatestSummary(list.filter((it) => writtenSet.has(it.key)).map((it) => str(obj(it.data).topic_key)));
       }
       return written.length;
     }
@@ -414,30 +473,60 @@ export class WorkbenchSyncService {
           returning key, ver`);
         break;
       case 'turn':
-        written = await this.writeReturning(sql`with src as (
-            select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
-            from jsonb_to_recordset(${rows((it, d, ver) => ({
-              key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
-              body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined },
-            }))}::jsonb)
-              as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb)${alive('turn')}
-          ), bumped as (
-            update turns t set ver = greatest(t.ver, x.ver)
-            from src x
-            where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
-            returning t.key
-          )
-          insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
-          select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
-          from src x
-          where not exists (select 1 from bumped b where b.key = x.key)
-          order by x.key
-          on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
-            role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-            ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
-          where (excluded.ver = 0 or excluded.ver > turns.ver)
-            and (turns.rev <> excluded.rev or excluded.rev = '')
-          returning key, ver`);
+        written = await this.writeReturning(
+          this.noRoomAtColumn
+            ? sql`with src as (
+                select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
+                from jsonb_to_recordset(${rows((it, d, ver) => ({
+                  key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role: str(d.role, 'agent'), status: str(d.status, 'done'),
+                  body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined },
+                }))}::jsonb)
+                  as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb)${alive('turn')}
+              ), bumped as (
+                update turns t set ver = greatest(t.ver, x.ver)
+                from src x
+                where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+                returning t.key
+              )
+              insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+              select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data
+              from src x
+              where not exists (select 1 from bumped b where b.key = x.key)
+              order by x.key
+              on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
+              where (excluded.ver = 0 or excluded.ver > turns.ver)
+                and (turns.rev <> excluded.rev or excluded.rev = '')
+              returning key, ver`
+            : sql`with src as (
+                select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data, x.room_at
+                from jsonb_to_recordset(${rows((it, d, ver) => {
+                  const role: string = str(d.role, 'agent');
+                  return {
+                    key: it.key, topic_key: str(d.topic_key), seq: num(d.seq), role, status: str(d.status, 'done'),
+                    body: clipBody(str(d.body)), rev: str(it.rev), ver, data: { ...d, body: undefined }, room_at: turnRoomAtOf(d, role),
+                  };
+                })}::jsonb)
+                  as x(key text, topic_key text, seq integer, role text, status text, body text, rev text, ver bigint, data jsonb, room_at double precision)${alive('turn')}
+              ), bumped as (
+                update turns t set ver = greatest(t.ver, x.ver)
+                from src x
+                where t.key = x.key and x.ver > t.ver and x.rev <> '' and t.rev = x.rev
+                returning t.key
+              )
+              insert into turns(key, topic_key, seq, role, status, body, rev, ver, data, room_at)
+              select x.key, x.topic_key, x.seq, x.role, x.status, x.body, x.rev, x.ver, x.data, x.room_at
+              from src x
+              where not exists (select 1 from bumped b where b.key = x.key)
+              order by x.key
+              on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                ver = greatest(turns.ver, excluded.ver), data = excluded.data, room_at = excluded.room_at, _updated_at = now()
+              where (excluded.ver = 0 or excluded.ver > turns.ver)
+                and (turns.rev <> excluded.rev or excluded.rev = '')
+              returning key, ver`,
+        );
         break;
       case 'question':
         written = await this.writeReturning(sql`with src as (
@@ -494,7 +583,9 @@ export class WorkbenchSyncService {
     }
     if (written.length) await this.clearTombstones(type, written);
     if (type === 'turn' && written.length) {
-      await this.reconcileRunningTurns(list, new Set<string>(written.map((r: WrittenRow) => r.key)));
+      const writtenSet = new Set<string>(written.map((r: WrittenRow) => r.key));
+      await this.reconcileRunningTurns(list, writtenSet);
+      await this.refreshTopicsLatestSummary(list.filter((it) => writtenSet.has(it.key)).map((it) => str(obj(it.data).topic_key)));
     }
     return written.length;
   }
@@ -742,14 +833,26 @@ export class WorkbenchSyncService {
           case 'turn': {
             const body: string = clipBody(str(d.body));
             const rest: string = JSON.stringify({ ...d, body: undefined });
-            written = await this.writeReturning(sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
-              values (${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
-                ${str(d.status, 'done')}, ${body}, ${rev}, ${rest}::jsonb)
-              on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
-                role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-                data = excluded.data, _updated_at = now()
-              where (turns.rev <> excluded.rev or excluded.rev = '')
-              returning key, 0 as ver`);
+            const role: string = str(d.role, 'agent');
+            written = await this.writeReturning(
+              this.noRoomAtColumn
+                ? sql`insert into turns(key, topic_key, seq, role, status, body, rev, data)
+                    values (${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${role},
+                      ${str(d.status, 'done')}, ${body}, ${rev}, ${rest}::jsonb)
+                    on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                      role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                      data = excluded.data, _updated_at = now()
+                    where (turns.rev <> excluded.rev or excluded.rev = '')
+                    returning key, 0 as ver`
+                : sql`insert into turns(key, topic_key, seq, role, status, body, rev, data, room_at)
+                    values (${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${role},
+                      ${str(d.status, 'done')}, ${body}, ${rev}, ${rest}::jsonb, ${turnRoomAtOf(d, role)})
+                    on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                      role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                      data = excluded.data, room_at = excluded.room_at, _updated_at = now()
+                    where (turns.rev <> excluded.rev or excluded.rev = '')
+                    returning key, 0 as ver`,
+            );
             break;
           }
           case 'question':
@@ -772,6 +875,7 @@ export class WorkbenchSyncService {
         }
         if (it.type === 'turn' && written.length) {
           await this.reconcileRunningTurns([it], new Set<string>([it.key]));
+          await this.refreshTopicsLatestSummary([str(d.topic_key)]);
         }
         return written.length;
       }
@@ -819,21 +923,40 @@ export class WorkbenchSyncService {
         case 'turn': {
           const body: string = clipBody(str(d.body));
           const rest: string = JSON.stringify({ ...d, body: undefined });
-          written = await this.writeReturning(sql`with bumped as (
-              update turns set ver = greatest(ver, ${verSql})
-              where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
-              returning key
-            )
-            insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
-            select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${str(d.role, 'agent')},
-              ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb
-            where not exists (select 1 from bumped)${aliveOne('turn')}
-            on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
-              role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
-              ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
-            where (excluded.ver = 0 or excluded.ver > turns.ver)
-              and (turns.rev <> excluded.rev or excluded.rev = '')
-            returning key, ver`);
+          const role: string = str(d.role, 'agent');
+          written = await this.writeReturning(
+            this.noRoomAtColumn
+              ? sql`with bumped as (
+                  update turns set ver = greatest(ver, ${verSql})
+                  where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+                  returning key
+                )
+                insert into turns(key, topic_key, seq, role, status, body, rev, ver, data)
+                select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${role},
+                  ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb
+                where not exists (select 1 from bumped)${aliveOne('turn')}
+                on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                  role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                  ver = greatest(turns.ver, excluded.ver), data = excluded.data, _updated_at = now()
+                where (excluded.ver = 0 or excluded.ver > turns.ver)
+                  and (turns.rev <> excluded.rev or excluded.rev = '')
+                returning key, ver`
+              : sql`with bumped as (
+                  update turns set ver = greatest(ver, ${verSql})
+                  where key = ${it.key} and ${verSql} > ver and ${rev} <> '' and rev = ${rev}
+                  returning key
+                )
+                insert into turns(key, topic_key, seq, role, status, body, rev, ver, data, room_at)
+                select ${it.key}, ${str(d.topic_key)}, ${num(d.seq)}, ${role},
+                  ${str(d.status, 'done')}, ${body}, ${rev}, ${verSql}, ${rest}::jsonb, ${turnRoomAtOf(d, role)}
+                where not exists (select 1 from bumped)${aliveOne('turn')}
+                on conflict (key) do update set topic_key = excluded.topic_key, seq = excluded.seq,
+                  role = excluded.role, status = excluded.status, body = excluded.body, rev = excluded.rev,
+                  ver = greatest(turns.ver, excluded.ver), data = excluded.data, room_at = excluded.room_at, _updated_at = now()
+                where (excluded.ver = 0 or excluded.ver > turns.ver)
+                  and (turns.rev <> excluded.rev or excluded.rev = '')
+                returning key, ver`,
+          );
           break;
         }
         case 'question':
@@ -877,10 +1000,11 @@ export class WorkbenchSyncService {
       if (written.length) await this.clearTombstones(it.type, written);
       if (it.type === 'turn' && written.length) {
         await this.reconcileRunningTurns([it], new Set<string>([it.key]));
+        await this.refreshTopicsLatestSummary([str(d.topic_key)]);
       }
       return written.length;
     };
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
         return await runOnce();
       } catch (e) {
@@ -889,8 +1013,7 @@ export class WorkbenchSyncService {
           this.logger.warn('sync_tombstones 表还没建：逐条写入暂跳过墓碑检查（请执行迁移脚本）');
           continue;
         }
-        if (!this.noVerColumn && missingColumn(e)) {
-          this.markNoVerColumn();
+        if (missingColumn(e) && this.handleMissingColumn(e)) {
           continue;
         }
         throw e;
@@ -1197,7 +1320,7 @@ export class WorkbenchSyncService {
     };
     if (waitMs === null) return { items: await fetchRows() };
     let latest: OutboxRow[] = [];
-    const items: OutboxRow[] = await waitFor<OutboxRow[]>(
+    const res = await waitForResult<OutboxRow[]>(
       'inbox',
       waitMs,
       INBOX_STEP_MS,
@@ -1208,7 +1331,7 @@ export class WorkbenchSyncService {
       () => latest,
       aborted,
     );
-    return { items, waited: true };
+    return { items: res.value, waited: res.waited };
   }
 
   /**
@@ -1425,6 +1548,93 @@ export class WorkbenchSyncService {
       this.logger.warn(`清理过期笔记保存发件行失败：${(e as Error)?.message || String(e)}`);
     } finally {
       this.cleaningNoteSaveOutbox = false;
+    }
+  }
+
+  /** 轮次落库后同步刷新对应话题的 latest_summary 轻摘要（不动 _updated_at，不扰动增量游标） */
+  private async refreshTopicsLatestSummary(topicKeys: string[]): Promise<void> {
+    if (this.noLatestSummaryColumn || !topicKeys.length) return;
+    const uniq: string[] = [...new Set(topicKeys.filter(Boolean))];
+    if (!uniq.length) return;
+    try {
+      await this.db.execute(sql`with keys as (
+          select distinct k as key from jsonb_array_elements_text(${JSON.stringify(uniq)}::jsonb) k
+        ), calc as (
+          select t.key, coalesce(l.summary, '{}'::jsonb) as summary
+          from keys t
+          left join lateral (
+            select jsonb_build_object(
+              'body', left((coalesce(nullif(u.data->>'display', ''), u.body) || ''), 160),
+              'role', u.role,
+              'status', u.status,
+              'key', u.key,
+              'job_id', u.data->>'job_id'
+            ) as summary
+            from turns u
+            where u.key = (
+              select w.key from turns w
+              where w.topic_key = t.key
+                and (w.role <> 'event' or coalesce(w.data->'collab'->>'role', '') <> 'helper')
+              order by w.seq desc,
+                coalesce(case when jsonb_typeof(w.data->'track') = 'number' then (w.data->>'track')::int end, 0) desc,
+                coalesce(case when jsonb_typeof(w.data->'track_seq') = 'number' then (w.data->>'track_seq')::int end, 0) desc,
+                w.key desc
+              limit 1
+            )
+            limit 1
+          ) l on true
+        )
+        update topics t set latest_summary = calc.summary
+        from calc
+        where t.key = calc.key and t.latest_summary is distinct from calc.summary`);
+    } catch (e: unknown) {
+      if (missingColumn(e)) {
+        this.noLatestSummaryColumn = true;
+        return;
+      }
+      this.logger.warn(`刷新 topics.latest_summary 失败：${(e as Error)?.message || String(e)}`);
+    }
+  }
+
+  /** 线上 DDL 迁移后按批次懒回填历史 turns.room_at（清零后进程内停跑，不占平时查询开销） */
+  private async maybeBackfillRoomAt(): Promise<void> {
+    if (this.noRoomAtColumn || this.roomAtBackfilled || this.backfillingRoomAt) return;
+    const now: number = Date.now();
+    if (now - this.lastRoomAtBackfill < BACKFILL_STEP_MS) return;
+    this.backfillingRoomAt = true;
+    this.lastRoomAtBackfill = now;
+    try {
+      const filled: number = await backfillTurnsRoomAt(this.db, 1000);
+      if (filled < 1000) this.roomAtBackfilled = true;
+    } catch (e: unknown) {
+      if (missingColumn(e)) {
+        this.noRoomAtColumn = true;
+        return;
+      }
+      this.logger.warn(`懒回填 turns.room_at 失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.backfillingRoomAt = false;
+    }
+  }
+
+  /** 线上 DDL 迁移后按批次懒回填历史 topics.latest_summary（清零后进程内停跑） */
+  private async maybeBackfillLatestSummary(): Promise<void> {
+    if (this.noLatestSummaryColumn || this.latestSummaryBackfilled || this.backfillingLatestSummary) return;
+    const now: number = Date.now();
+    if (now - this.lastLatestSummaryBackfill < BACKFILL_STEP_MS) return;
+    this.backfillingLatestSummary = true;
+    this.lastLatestSummaryBackfill = now;
+    try {
+      const filled: number = await backfillTopicsLatestSummary(this.db, 200);
+      if (filled < 200) this.latestSummaryBackfilled = true;
+    } catch (e: unknown) {
+      if (missingColumn(e)) {
+        this.noLatestSummaryColumn = true;
+        return;
+      }
+      this.logger.warn(`懒回填 topics.latest_summary 失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.backfillingLatestSummary = false;
     }
   }
 

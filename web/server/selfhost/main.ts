@@ -16,6 +16,7 @@ import { AuthService } from './auth.service';
 import { apiGuard, openapiGuard, publicGuard, securityHeaders, stripPlatformHeaders, type PublicRequest } from './guards';
 import { backupHandler, healthHandler, pairHandler, type HealthState, type PublicHealth } from './routes';
 import { ensureSelfSigned, loadProvided, type TlsMaterial } from './tls';
+import { createStaticCompressMiddleware } from './static-compress';
 import { selfhostAppModule } from './selfhost.module';
 import { bodyLimit } from '../modules/workbench/workbench.limits';
 import { loadServedBuild } from '../modules/workbench/workbench.webbuild';
@@ -48,6 +49,7 @@ async function bootstrap(): Promise<void> {
   app.useBodyParser('urlencoded', { extended: true, limit: bodyLimit() });
   app.use(apiGuard(app.get(AuthService)));
   app.use(pairHandler(app.get(AuthService)));
+  app.use(createStaticCompressMiddleware(cfg.staticDir));
   app.useStaticAssets(cfg.staticDir, { index: false, maxAge: '1h', setHeaders: (res, path) => {
     if (path.includes('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
   } });

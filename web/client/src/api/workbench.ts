@@ -22,6 +22,7 @@ import type {
   SearchResult,
   SettingsResponse,
   StatsResponse,
+  StepsFetchResult,
   TidyResponse,
   UsageDetailResponse,
   UsageResponse,
@@ -111,11 +112,17 @@ export async function fetchTurns(
   return res.data as TurnsWire;
 }
 
-/** 大厅与专项对话首屏和翻页批量（K3）；桌面加大批量避免折叠动态吃掉首屏，手机端保持轻量 */
-export const ROOM_FIRST = 100;
+/** 大厅与专项对话首屏和翻页批量（K3）；首屏收紧到 40 轮减少冷启动载荷与渲染，手机端保持轻量 */
+export const ROOM_FIRST = 40;
 export const ROOM_FIRST_PHONE = 40;
 export const ROOM_PAGE = 100;
 export const ROOM_PAGE_PHONE = 40;
+
+/** 按轮次键直查单轮完整执行步骤与进展说明（大厅已完成轮次折叠后展开时按需拉取） */
+export async function fetchTurnSteps(turnKey: string, o: ReqOpts = {}): Promise<StepsFetchResult> {
+  const res = await axiosForBackend({ url: `/api/turns/${encodeURIComponent(turnKey)}/steps`, method: 'GET', ...extra(o) });
+  return res.data as StepsFetchResult;
+}
 
 export interface FetchRoomOpts extends ReqOpts {
   limit?: number;

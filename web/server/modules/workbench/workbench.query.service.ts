@@ -6,6 +6,8 @@
 import { Injectable, Inject, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import type {
+  BriefAction,
+  ChecklistItem,
   HomeFilesResponse,
   LibraryItem,
   LocateResponse,
@@ -19,6 +21,8 @@ import type {
   PluginDirtyResponse,
   PluginIndexResponse,
   ProjectDetailResponse,
+  ProjectGap,
+  ProjectNote,
   QuotaResponse,
   ReportResponse,
   RoomReadResponse,
@@ -28,6 +32,7 @@ import type {
   SettingsResponse,
   SnapshotReply,
   StatsResponse,
+  StepsFetchResult,
   TidyResponse,
   TopicBrief,
   TopicKind,
@@ -45,7 +50,7 @@ import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, SnapshotReads, type PageOptions, type ProjectRow, type SnapshotOptions,
 } from './workbench.snapshot';
-import { reposOf } from './workbench.shapes';
+import { actionsOf, backgroundOf, checklistOf, gapsOf, projectNotesOf, reposOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
 import { arr, asRows, num, obj, oneLine, str } from './workbench.util';
@@ -130,6 +135,13 @@ export class WorkbenchQueryService {
     if (!p) throw new NotFoundException('没有这个专项');
     const topicRows = asRows<TopicRow>(topicRes);
     const d: Record<string, unknown> = obj(p.data);
+    const checklist: ChecklistItem[] | undefined = checklistOf(d.checklist);
+    const milestones: ProjectNote[] | undefined = projectNotesOf(d.milestones);
+    const decisions: ProjectNote[] | undefined = projectNotesOf(d.decisions);
+    const background: string | undefined = backgroundOf(d.background);
+    const actions: BriefAction[] | undefined = actionsOf(d.actions);
+    const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
+    const topicKeys: string[] = arr<string>(d.topic_keys);
     return {
       key: p.key,
       title: p.title,
@@ -139,6 +151,13 @@ export class WorkbenchQueryService {
       lead_topic_key: str(d.lead_topic_key) || null,
       memory: arr<MemoryItem>(d.memory),
       library: arr<LibraryItem>(d.library),
+      ...(topicKeys.length ? { topic_keys: topicKeys } : {}),
+      ...(checklist ? { checklist } : {}),
+      ...(milestones ? { milestones } : {}),
+      ...(decisions ? { decisions } : {}),
+      ...(background ? { background } : {}),
+      ...(actions ? { actions } : {}),
+      ...(gaps ? { gaps } : {}),
       updated_at: num(p.updated_at),
       topics: topicRows.map((r: TopicRow) => this.brief(r)),
       outbox,
@@ -193,6 +212,10 @@ export class WorkbenchQueryService {
 
   turns(key: string, after: number | null, sinceRaw: string | null = null, page: PageOptions = {}): Promise<TurnsResponse> {
     return this.snaps.turns(key, after, sinceRaw, page);
+  }
+
+  turnSteps(key: string): Promise<StepsFetchResult> {
+    return this.snaps.turnSteps(key);
   }
 
   room(
