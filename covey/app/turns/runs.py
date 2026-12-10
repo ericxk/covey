@@ -34,7 +34,7 @@ from covey.app.turns.sessions import mark_system_rules, started_with_system_rule
 from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
-from covey.core.attachments import encoded_size, fit_images, native_image_attachments
+from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agy_tools, context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
@@ -712,12 +712,72 @@ class Runs:
         detail = quota_hold.failure_words(gateway, quota_hold.read(ctx.state_dir, gateway))
         return dataclasses.replace(result, text=detail if result.is_error else result.text, failure_detail=detail)
 
+    def _topic_root_id(self, ctx: BridgeContext, job: ReplyJob) -> str:
+        """This topic's own Feishu thread root message ID, or '' for butler, lead and proxy topics."""
+        topic_id = str(getattr(job, "topic_id", "") or ctx.topic_id or "")
+        chat_id = str(getattr(job, "chat_id", "") or "")
+        if is_butler_topic(topic_id, chat_id) or proxy_topic(ctx):
+            return ""
+        try:
+            root = str(read_topic(ctx).get("root_id") or "").strip()
+        except (OSError, ValueError, KeyError, TypeError):
+            root = ""
+        return root or str(getattr(ctx, "reply_to_message_id", "") or "").strip()
+
+    def _session_saw_topic_root(self, ctx: BridgeContext, job: ReplyJob, session_id: str, root_id: str) -> bool:
+        """Whether ``session_id`` already saw ``root_id`` (the topic's first message or an earlier completed turn that
+        carried its background). Returns True when no prior records remain for ``session_id``, and False when all
+        completed turns of ``session_id`` only quoted other messages in the thread without carrying the root."""
+        try:
+            same = [r for r in self.harness.topic_records(ctx, job.chat_id)
+                    if r.get("job_id") != job.job_id and r.get("session_id") == session_id
+                    and r.get("status") in ("done", "waiting_user", "continued")]
+        except (OSError, ValueError, AttributeError):
+            return True
+        if not same:
+            return True
+        root_marker = f"- root_id: `{root_id}`"
+        for record in same:
+            prompt = str(record.get("prompt_text") or "")
+            if record.get("message_id") == root_id or (TOPIC_ROOT_HEAD in prompt and drop_topic_root(prompt, root_id) != prompt):
+                return True
+            if "回复上下文：" not in prompt or root_marker not in prompt:
+                return True
+        return False
+
+    @staticmethod
+    def _dedup_earlier_topic_root(rows: list[dict], root_id: str, said: str) -> list[dict]:
+        """Drop repeated TOPIC_ROOT_HEAD blocks from earlier user rows once ``root_id`` is already in ``said`` or an
+        earlier row, keeping the latest message's copy intact on fresh, switched, or reopened turns."""
+        if not root_id:
+            return rows
+        seen = TOPIC_ROOT_HEAD in said and drop_topic_root(said, root_id) != said
+        out = []
+        for row in rows:
+            if isinstance(row, dict) and row.get("role") == "user":
+                content = str(row.get("content") or "")
+                if row.get("message_id") == root_id:
+                    seen = True
+                elif TOPIC_ROOT_HEAD in content:
+                    stripped = drop_topic_root(content, root_id)
+                    if stripped != content:
+                        if seen:
+                            row = {**row, "content": stripped or content}
+                        else:
+                            seen = True
+            out.append(row)
+        return out
+
     def _turn_message(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None) -> tuple[BridgeContext, str]:
         """The message before the rules, and the context to run in (a fork's first run has its own)."""
         said = job.prompt_text or job.user_text  # The history's last row is these words (``earlier_history``).
-        user_text = said + proxy_turn_note(ctx, job)
+        root_id = self._topic_root_id(ctx, job)
         if session_id:
-            return ctx, resume_message(user_text)
+            resumed = said
+            if root_id and TOPIC_ROOT_HEAD in said and self._session_saw_topic_root(ctx, job, session_id, root_id):
+                resumed = drop_topic_root(said, root_id) or said
+            return ctx, resume_message(resumed + proxy_turn_note(ctx, job))
+        user_text = said + proxy_turn_note(ctx, job)
         history_snapshot = (
             job.history_snapshot if job.history_snapshot is not None else recent_history(ctx.history_path)
         )
@@ -728,7 +788,8 @@ class Runs:
         if getattr(job, "policy_retry", None):
             # A retry after a safety refusal (app/turns/policy_retry.py) starts from its own snapshot, the refused round
             # taken out: a switch handoff would bring that round back, and the switch notice, again.
-            return ctx, first_turn_message(user_text, earlier_history(history_snapshot, job.message_id, said))
+            earlier = self._dedup_earlier_topic_root(earlier_history(history_snapshot, job.message_id, said), root_id, said)
+            return ctx, first_turn_message(user_text, earlier)
         # The old model's summary is not asked for a turn generate_reply refuses below (a missing workdir, a member's
         # read-only turn on a Harness that cannot hold it).
         history_snapshot, handoff = self.switch.switch_handoff(
@@ -747,6 +808,8 @@ class Runs:
                     content = str(row.get("content") or "")
                     if row.get("speaker") and content.startswith(SENDER_HEAD):
                         content = content.partition("\n")[2]  # The name is in front: its own 发送者 line goes.
+                    if root_id and row.get("role") == "user":
+                        content = drop_topic_root(content, root_id) or content
                     body = " ".join(content.split())
                     if body:
                         body = body[:240] + ("…" if len(body) > 240 else "")
@@ -762,7 +825,7 @@ class Runs:
                 handoff = relay_handoff(ctx, self.harness.backend, relay)
                 if handoff:
                     self._bridge_note(ctx, job, "bridge-relay", f"{relay['why']}；会话不带到别的账号上续，这一轮开新会话接着做（已交接）")
-        earlier = earlier_history(history_snapshot, job.message_id, said)
+        earlier = self._dedup_earlier_topic_root(earlier_history(history_snapshot, job.message_id, said), root_id, said)
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.
         # After a switch each earlier message is cut short: the transcript file has them whole.

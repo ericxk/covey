@@ -320,6 +320,65 @@ def strip_topic_root(text: str) -> str:
     return "\n".join(out)
 
 
+_PARENT_ID_LINE = re.compile(r"^- parent_id: `([^`\n]+)`$")
+_ROOT_ID_LINE = re.compile(r"^- root_id: `([^`\n]+)`$")
+_DOC_NOTE_LINE = re.compile(r"^消息中有 \d+ 个飞书文档链接。桥接只取得了链接和标题")
+_PRE_START_SUPPLEMENT = "用户在任务开始前补充："
+_POST_ROOT_HEADS = re.compile(
+    r"^(?:消息中有 \d+ 个飞书文档链接。桥接只取得了链接和标题|群里前面的消息|用户在任务开始前补充：$)"
+)
+
+
+def drop_topic_root(text: str, root_id: str = "") -> str:
+    """Remove Bridge-generated depth-0 TOPIC_ROOT_HEAD background blocks (matching ``root_id`` when given) from a
+    turn's prompt text and reconcile any trailing ``document_link_note`` whose links only came from the dropped block."""
+    raw_text = str(text or "")
+    if TOPIC_ROOT_HEAD not in raw_text:
+        return raw_text
+    lines = raw_text.split("\n")
+    out: list[str] = []
+    i, n = 0, len(lines)
+    dropped_any = False
+    seg_start = 0
+    while i < n:
+        line = lines[i]
+        if line == TOPIC_ROOT_HEAD and i + 1 < n:
+            pmatch = _PARENT_ID_LINE.fullmatch(lines[i + 1].strip())
+            if pmatch:
+                pid = pmatch.group(1)
+                rmatch = _ROOT_ID_LINE.fullmatch(lines[i + 2].strip()) if i + 2 < n else None
+                rid = rmatch.group(1) if rmatch else pid
+                if not root_id or (pid == root_id and rid == root_id):
+                    dropped_any = True
+                    while out and not out[-1].strip():
+                        out.pop()
+                    i += 2
+                    while i < n and not _POST_ROOT_HEADS.match(lines[i]):
+                        i += 1
+                    if i < n and _DOC_NOTE_LINE.match(lines[i]):
+                        refreshed = document_link_note("\n".join(out[seg_start:]))
+                        if refreshed:
+                            if out and out[-1].strip():
+                                out.append("")
+                            out.append(refreshed)
+                        i += 1
+                    if i < n and out and out[-1].strip() and lines[i].strip():
+                        out.append("")
+                    continue
+        if dropped_any and not line.strip() and (not out or not out[-1].strip()):
+            i += 1
+            continue
+        out.append(line)
+        if line == _PRE_START_SUPPLEMENT:
+            seg_start = len(out)
+        i += 1
+    if not dropped_any:
+        return raw_text
+    while out and not out[-1].strip():
+        out.pop()
+    return "\n".join(out)
+
+
 def redact_inline_attachments(text: str) -> str:
     """Replace inline local attachment paths (``[图片: /path]``, ``[被回复文件: /path]（name）``) with pathless labels
     (``[图片]``, ``[被回复文件（name）]``), preserving leading indentation, quote prefixes, and surrounding text."""
