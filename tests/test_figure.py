@@ -175,6 +175,72 @@ class ShotTest(unittest.TestCase):
             self.shoot('<div class="fig">x</div><script>nope();</script>')
         self.assertIn("脚本报错", str(caught.exception))
 
+    def test_native_specs_render_clean_320px_pngs_with_zero_warnings(self):
+        specs = {
+            "flow": {
+                "kind": "flow",
+                "caption": "发布流程与旧单对照",
+                "views": [
+                    {
+                        "label": "整体流程",
+                        "stages": [
+                            {"title": "1. 输入", "nodes": [{"id": "n1", "title": "收集任务", "tone": "blue", "tag": "入口"}]},
+                            {"title": "2. 校验", "nodes": [{"id": "n2", "title": "合并检查", "tone": "red", "sub": "旧单曾跳过"}]},
+                        ],
+                    },
+                    {
+                        "label": "旧单对比",
+                        "stages": [
+                            {"title": "旧路", "nodes": [{"id": "n3", "title": "直接入库", "tone": "warn"}]},
+                        ],
+                    },
+                ],
+            },
+            "chart": {
+                "kind": "chart",
+                "caption": "24 小时并发峰值与供给",
+                "y_unit": "槽",
+                "x": ["00:00", "08:00", "14:00", "20:00"],
+                "kpis": [{"label": "底盘", "value": "2,800", "unit": "槽", "tone": "blue"}],
+                "series": [
+                    {"name": "常驻", "type": "bar", "stack": "cap", "tone": "blue", "data": [1600, 1600, 1600, 1600]},
+                    {"name": "Spot", "type": "bar", "stack": "cap", "tone": "ok", "data": [1200, 1200, 1200, 1200]},
+                    {"name": "峰值", "type": "line", "tone": "red", "data": [1100, 1800, 2508, 1750]},
+                ],
+                "lines": [{"label": "底盘", "value": 2800, "tone": "blue", "dashed": True}],
+            },
+            "table": {
+                "kind": "table",
+                "caption": "读写耗时拆解",
+                "columns": [
+                    {"key": "op", "label": "操作"},
+                    {"key": "p50", "label": "P50", "type": "number", "unit": "ms"},
+                    {"key": "p90", "label": "P90", "type": "number", "unit": "ms", "red_above": 5000},
+                    {"key": "parts", "label": "构成", "type": "bar", "hide_mobile": True},
+                ],
+                "rows": [
+                    {"id": "r1", "cells": {"op": "冷会话翻页", "p50": 1820, "p90": 7450, "parts": [{"label": "排队", "value": 6210, "tone": "red"}]}},
+                    {"id": "r2", "cells": {"op": "搜联系人", "p50": 180, "p90": 420, "parts": [{"label": "往返", "value": 420, "tone": "blue"}]}},
+                ],
+            },
+        }
+        for name, spec in specs.items():
+            with self.subTest(kind=name):
+                path = self.dir / f"{name}.json"
+                path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+                with mock.patch.object(figure, "system_has_chinese", return_value=True), \
+                        mock.patch.dict(os.environ, {"FONTCONFIG_FILE": "/etc/fonts/fonts.conf"}):
+                    shown, warnings = figure.render(path, data_root=self.dir)
+                self.assertEqual(warnings, [], f"{name} 320px 静态截图不应产生溢出或字号警告")
+                png = self.dir / (f"{name}-1.png" if name == "flow" else f"{name}.png")
+                self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+                self.assertTrue(figure.made(png))
+                canvas = figure.read_canvas(png)
+                self.assertIsNotNone(canvas)
+                self.assertEqual(canvas["kind"], "native")
+                self.assertEqual(canvas["spec"]["kind"], name)
+                self.assertIn(str(png), shown)
+
 
 class UploadTest(unittest.TestCase):
     def setUp(self):
@@ -390,7 +456,7 @@ class WebTest(unittest.TestCase):
     def words(self, text, page_figures, images):
         from covey.app.web.web_collect import _resolve_figures
 
-        shared = SimpleNamespace(page_figures=page_figures, page_canvas=False)
+        shared = SimpleNamespace(page_figures=page_figures, page_canvas=False, page_canvas_native=False)
         shown, _ = _resolve_figures(shared, images, 100.0, text, "topic-1", 50)
         return shown
 
@@ -464,12 +530,12 @@ class WebTest(unittest.TestCase):
             images = mock.Mock(bad={})
             images.known.side_effect = lambda p: {png_a: "aa" * 16, png_b: "bb" * 16}.get(p)
             images.refs.return_value = []
-            shared_v88 = SimpleNamespace(page_figures=True, page_canvas=False)
+            shared_v88 = SimpleNamespace(page_figures=True, page_canvas=False, page_canvas_native=False)
             out_v88, canvases_v88 = _resolve_figures(shared_v88, images, 100.0, shown, "topic-1", 50)
             self.assertEqual(canvases_v88, [])
             self.assertIn("img:" + "bb" * 16, out_v88)
 
-            shared_v89 = SimpleNamespace(page_figures=True, page_canvas=True)
+            shared_v89 = SimpleNamespace(page_figures=True, page_canvas=True, page_canvas_native=False)
             _, canvases_v89 = _resolve_figures(shared_v89, images, 100.0, shown, "topic-1", 50)
             self.assertEqual(len(canvases_v89), 1)
             self.assertEqual(canvases_v89[0]["image_id"], "bb" * 16)
@@ -489,10 +555,135 @@ class WebTest(unittest.TestCase):
             self.assertFalse(figure.canvas_mark_of(root / "big.png").exists())
             self.assertIsNone(figure.read_canvas(root / "big.png"))
 
+    def test_native_structured_spec_validation_static_export_and_v90_gating(self):
+        from covey.app.web.web_collect import _resolve_figures
+        from covey.core import figure_native
+
+        flow_spec = {
+            "kind": "flow",
+            "caption": "发布流程：旧单跳过校验",
+            "subtitle": "点击节点查看原因",
+            "views": [
+                {
+                    "label": "整体流程",
+                    "stages": [
+                        {"title": "1. 入口", "nodes": [{"id": "a", "title": "提交收集", "tone": "blue", "tag": "起点"}]},
+                        {"title": "2. 校验", "nodes": [{"id": "b", "title": "合并检查 <script>x</script>", "tone": "red"}]},
+                    ],
+                },
+                {
+                    "label": "旧单对比",
+                    "stages": [
+                        {"title": "旧路", "nodes": [{"id": "c", "title": "直出冲突", "tone": "warn"}]},
+                    ],
+                },
+            ],
+        }
+        parsed_flow = figure_native.parse_native_spec(flow_spec)
+        self.assertEqual(len(parsed_flow["views"]), 2)
+        flow_html = figure_native.render_native_html(parsed_flow, 0)
+        self.assertNotIn("<script>x</script>", flow_html)
+        self.assertIn("&lt;script&gt;x&lt;/script&gt;", flow_html)
+
+        chart_spec = {
+            "kind": "chart",
+            "caption": "24 小时供给对比",
+            "y_unit": "槽",
+            "x": ["00:00", "14:00"],
+            "kpis": [{"label": "峰余量", "value": "+292", "unit": "槽", "tone": "ok"}],
+            "series": [
+                {"name": "常驻", "type": "bar", "stack": "cap", "tone": "blue", "data": [1600, 1600]},
+                {"name": "峰值", "type": "line", "tone": "red", "data": [1100, 2508]},
+            ],
+            "lines": [{"label": "底盘", "value": 2800, "tone": "blue", "dashed": True}],
+        }
+        parsed_chart = figure_native.parse_native_spec(chart_spec)
+        chart_html = figure_native.render_native_html(parsed_chart, 0)
+        self.assertIn("<svg ", chart_html)
+        self.assertIn("峰余量", chart_html)
+
+        table_spec = {
+            "kind": "table",
+            "caption": "耗时拆解",
+            "default_sort": {"col": "p90", "dir": "desc"},
+            "columns": [
+                {"key": "op", "label": "操作"},
+                {"key": "p90", "label": "P90", "type": "number", "unit": "ms", "red_above": 5000},
+                {"key": "parts", "label": "构成", "type": "bar", "hide_mobile": True},
+            ],
+            "rows": [
+                {
+                    "id": "r1",
+                    "cells": {"op": "冷会话翻页", "p90": 7450, "parts": [{"label": "排队", "value": 6210, "tone": "red"}]},
+                    "detail": "全量同步持锁",
+                }
+            ],
+        }
+        parsed_table = figure_native.parse_native_spec(table_spec)
+        table_html = figure_native.render_native_html(parsed_table, 0)
+        self.assertIn("冷会话翻页", table_html)
+        self.assertNotIn("构成", table_html)  # hide_mobile column omitted on 320px Feishu card.
+
+        # Reject invalid finite numbers and unknown kinds.
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({"kind": "unknown", "caption": "bad"})
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({
+                "kind": "chart", "caption": "bad", "x": ["a"],
+                "series": [{"name": "s", "type": "line", "data": [float("nan")]}],
+            })
+
+        # End-to-end render + v89 vs v90 gating.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec_file = root / "flow.json"
+            spec_file.write_text(json.dumps(flow_spec, ensure_ascii=False), encoding="utf-8")
+            (root / "fonts").mkdir()
+            (root / "fonts" / "Sans.ttf").write_bytes(b"font")
+
+            def fake_shoot(found, conf, python, timeout):
+                for row in found:
+                    Path(row["png"]).write_bytes(b"\x89PNG-v90")
+                return [{"png": row["png"], "ok": True, "warnings": []} for row in found]
+
+            with mock.patch.object(browser_env, "playwright_python", return_value="/bin/true"), \
+                    mock.patch.object(figure, "shoot", side_effect=fake_shoot):
+                shown, warnings = figure.render(spec_file, default="旧单对比", data_root=root)
+            self.assertEqual(warnings, [])
+            png1 = root / "flow-1.png"
+            png2 = root / "flow-2.png"
+            self.assertTrue(figure.canvas_mark_of(png2).is_file())
+            sidecar = figure.read_canvas(png2)
+            self.assertIsNotNone(sidecar)
+            self.assertEqual(sidecar["kind"], "native")
+            self.assertEqual(sidecar["spec"]["kind"], "flow")
+            self.assertEqual(sidecar["pick"], 1)
+
+            images = mock.Mock(bad={})
+            images.known.side_effect = lambda p: {png1: "11" * 16, png2: "22" * 16}.get(p)
+            images.refs.return_value = []
+            # v89 page (page_canvas=True, page_canvas_native=False) skips native canvas and shows static PNG.
+            shared_v89 = SimpleNamespace(page_figures=True, page_canvas=True, page_canvas_native=False)
+            out_v89, canvases_v89 = _resolve_figures(shared_v89, images, 100.0, shown, "topic-1", 50)
+            self.assertEqual(canvases_v89, [])
+            self.assertIn("img:" + "22" * 16, out_v89)
+
+            # v90 page gets structured native spec with zero HTML payload.
+            shared_v90 = SimpleNamespace(page_figures=True, page_canvas=True, page_canvas_native=True)
+            _, canvases_v90 = _resolve_figures(shared_v90, images, 100.0, shown, "topic-1", 50)
+            self.assertEqual(len(canvases_v90), 1)
+            self.assertEqual(canvases_v90[0]["kind"], "native")
+            self.assertNotIn("html", canvases_v90[0])
+            self.assertEqual(canvases_v90[0]["spec"]["kind"], "flow")
+            self.assertEqual(canvases_v90[0]["pick"], 1)
+
 
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_there_only_when_figures_are_on(self):
-        self.assertIn(prompts.FIGURE_RULE, prompts.constraints("Claude Code"))
+        rules = prompts.constraints("Claude Code")
+        self.assertIn(prompts.FIGURE_RULE, rules)
+        self.assertIn("结构化 JSON", rules)
+        self.assertNotIn("covey ui guide", rules)
         self.assertNotIn("covey figure guide", prompts.constraints("Claude Code", butler=True))
         with mock.patch("covey.core.figure.enabled", return_value=False):
             self.assertNotIn("covey figure guide", prompts.constraints("Claude Code"))

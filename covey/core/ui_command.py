@@ -14,8 +14,8 @@ GUIDE = Path(__file__).resolve().parents[1] / "assets" / "ui" / "guide.md"
 
 
 def enabled() -> bool:
-    """智能 UI 默认对所有话题开启（app/prompts.py）。"""
-    return True
+    """停用向模型注入旧 ui 交互块提示词；历史消息里的旧 ui 块照常只读解析和展示。"""
+    return False
 
 
 def check(text) -> tuple:

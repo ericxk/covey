@@ -7,6 +7,7 @@ export const VENDOR: readonly [string, RegExp][] = [
   ['vendor-react', /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom|@tanstack[\\/]react-query|@tanstack[\\/]query-core|zustand|use-sync-external-store)[\\/]/u],
   ['vendor-tiptap', /[\\/]node_modules[\\/](@tiptap[\\/][^\\/]+|prosemirror-[^\\/]+|orderedmap|rope-sequence|w3c-keyname|linkifyjs|marked)[\\/]/u],
   ['vendor-markdown', /[\\/]node_modules[\\/](react-markdown|remark-[^\\/]+|unified|micromark[^\\/]*|mdast-[^\\/]+|hast-[^\\/]+|unist-[^\\/]+|vfile[^\\/]*|property-information|space-separated-tokens|comma-separated-tokens|decode-named-character-reference|character-entities[^\\/]*|html-url-attributes|devlop|bail|trough|is-plain-obj|ccount|zwitch|longest-streak|markdown-table|estree-util-[^\\/]+|style-to-js|style-to-object|inline-style-parser|trim-lines|extend)[\\/]/u],
+  ['vendor-echarts', /[\\/]node_modules[\\/](echarts|zrender)[\\/]/u],
 ];
 
 /** 一个模块进哪个稳定分块（manualChunks 用）；不属于这几块是 undefined，交给打包器自己分 */

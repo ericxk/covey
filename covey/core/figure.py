@@ -25,6 +25,7 @@ from html import escape  # Not xml.sax.saxutils: it imports urllib.request, whic
 
 from covey.core import browser_env
 from covey.core import env as cenv
+from covey.core import figure_native
 from covey.core.rich_md import MAX_STATES
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "figure"
@@ -94,22 +95,14 @@ def read_canvas(path) -> dict | None:
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         LOG.warning("忽略损坏的图解源码 %s：%s", sidecar.name, type(exc).__name__)
         return None
-    if not isinstance(raw, dict) or raw.get("v") != 1:
+    ver = raw.get("v") if isinstance(raw, dict) else None
+    if not isinstance(raw, dict) or ver not in (1, 2):
         LOG.warning("忽略格式不符的图解源码 %s", sidecar.name)
         return None
     if str(raw.get("png_sha256") or "") != sha:
         LOG.warning("忽略校验和不匹配的图解源码 %s", sidecar.name)
         return None
-    html = raw.get("html")
-    if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > CANVAS_MAX_BYTES:
-        LOG.warning("忽略空或超限的图解源码 %s", sidecar.name)
-        return None
-    if WHOLE_PAGE.search(html):
-        LOG.warning("忽略含整页标签的图解源码 %s", sidecar.name)
-        return None
-    vary_name = str(raw.get("vary_name") or "").strip()
-    if vary_name and not _VARY_NAME.fullmatch(vary_name):
-        vary_name = ""
+    kind = str(raw.get("kind") or "sandbox").strip().lower()
     states = []
     for item in raw.get("states") if isinstance(raw.get("states"), list) else ():
         if not isinstance(item, dict):
@@ -129,7 +122,42 @@ def read_canvas(path) -> dict | None:
     caption = " ".join(str(raw.get("caption") or "").split())
     if len(caption) > 200:
         caption = caption[:199] + "…"
-    return {"caption": caption, "html": html, "vary_name": vary_name, "states": states, "pick": pick, "theme": theme}
+    if kind == "native":
+        try:
+            spec = figure_native.parse_native_spec(raw.get("spec"), caption_override=caption, max_bytes=CANVAS_MAX_BYTES)
+        except ValueError as exc:
+            LOG.warning("忽略无效的原生图解规格 %s：%s", sidecar.name, exc)
+            return None
+        return {
+            "kind": "native",
+            "caption": spec["caption"],
+            "spec": spec,
+            "states": states,
+            "pick": pick,
+            "theme": theme,
+        }
+    if kind != "sandbox":
+        LOG.warning("忽略未知类型的图解源码 %s：%s", sidecar.name, kind)
+        return None
+    html = raw.get("html")
+    if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > CANVAS_MAX_BYTES:
+        LOG.warning("忽略空或超限的图解源码 %s", sidecar.name)
+        return None
+    if WHOLE_PAGE.search(html):
+        LOG.warning("忽略含整页标签的图解源码 %s", sidecar.name)
+        return None
+    vary_name = str(raw.get("vary_name") or "").strip()
+    if vary_name and not _VARY_NAME.fullmatch(vary_name):
+        vary_name = ""
+    return {
+        "kind": "sandbox",
+        "caption": caption,
+        "html": html,
+        "vary_name": vary_name,
+        "states": states,
+        "pick": pick,
+        "theme": theme,
+    }
 
 
 def enabled() -> bool:
@@ -260,23 +288,41 @@ def shoot(pages, conf, python, timeout) -> list:
         raise FigureError("出图的浏览器回的不是预期的结果") from None
 
 
-def render(fragment, caption, vary="", default="", theme="light", data_root=None) -> tuple:
-    """Render the fragment at ``fragment``: (the ```figure block, warnings). Raises FigureError."""
+def render(fragment, caption="", vary="", default="", theme="light", data_root=None) -> tuple:
+    """Render an HTML fragment or structured native JSON spec at ``fragment``: (the ```figure block, warnings)."""
     from covey.core.paths import data_home
 
     fragment = Path(fragment).expanduser().resolve()
     caption = " ".join(str(caption or "").split())
-    if not caption:
-        raise FigureError("--caption 要写一句话说明这张图（飞书预览和纯文字的地方只显示它）", 2)
     if theme not in THEMES:
         raise FigureError("--theme 只能是 light 或 dark", 2)
     try:
         text = fragment.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise FigureError(f"读不了片段 {fragment}：{type(exc).__name__}", 2) from None
-    if WHOLE_PAGE.search(text):
-        raise FigureError("片段只写 <div class=\"fig\">…</div> 和脚本，不写 <html>、<head>、<body>、<!doctype>", 2)
-    states, pick = states_of(fragment, vary, default)
+
+    is_native = fragment.suffix.lower() == ".json" or text.lstrip().startswith("{")
+    native_spec: dict | None = None
+    name = ""
+    if is_native:
+        if vary:
+            raise FigureError("结构化 JSON 视图不需要 --vary，请直接写在 JSON 的 views 字段里", 2)
+        try:
+            raw_json = json.loads(text)
+            native_spec = figure_native.parse_native_spec(raw_json, caption_override=caption, max_bytes=CANVAS_MAX_BYTES)
+            raw_states, pick = figure_native.native_states(native_spec, fragment, default=default)
+        except (ValueError, TypeError) as exc:
+            raise FigureError(f"结构化图解 JSON 校验未通过：{exc}", 2) from None
+        caption = native_spec["caption"]
+        states = tuple(State(label, value, png) for label, value, png in raw_states)
+    else:
+        if not caption:
+            raise FigureError("--caption 要写一句话说明这张图（飞书预览和纯文字的地方只显示它）", 2)
+        if WHOLE_PAGE.search(text):
+            raise FigureError("片段只写 <div class=\"fig\">…</div> 和脚本，不写 <html>、<head>、<body>、<!doctype>", 2)
+        states, pick = states_of(fragment, vary, default)
+        name = vary.partition("=")[0].strip()
+
     python = browser_env.playwright_python()
     if python is None:
         raise FigureError("这台机器没有装 Playwright 的 Python（COVEY_PLAYWRIGHT_PYTHON，或数据根下 proxy-web/venv），出不了图；"
@@ -287,8 +333,13 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
         raise FigureError(f"这台机器没有中文字体，出的图会是方块：把一个中文字体文件（如 Noto Sans SC 的 ttf）放进 "
                           f"{root / FONT_FOLDER}/ 再试，或改用文字说明", 2)
     css = (ASSETS / "figure.css").read_text(encoding="utf-8")
-    name = vary.partition("=")[0].strip()
-    pages = [{"html": page(text, css, state, name, theme), "png": str(state.png)} for state in states]
+    if native_spec is not None:
+        pages = [
+            {"html": page(figure_native.render_native_html(native_spec, idx), css, state, "", theme), "png": str(state.png)}
+            for idx, state in enumerate(states)
+        ]
+    else:
+        pages = [{"html": page(text, css, state, name, theme), "png": str(state.png)} for state in states]
     found = shoot(pages, fontconfig(folder) if folder else None, python, 30 + 20 * len(pages))
     failed = [row["error"] for row in found if not row.get("ok")]
     if failed:
@@ -301,11 +352,26 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
         digests[state.png] = sha
         mark_of(state.png).write_text(sha + "\n", encoding="utf-8")
         canvas_mark_of(state.png).unlink(missing_ok=True)
-    if len(text.encode("utf-8")) <= CANVAS_MAX_BYTES:
-        default_png = states[pick].png
-        sidecar = canvas_mark_of(default_png)
+    default_png = states[pick].png
+    sidecar = canvas_mark_of(default_png)
+    if native_spec is not None:
+        payload = {
+            "v": 2,
+            "kind": "native",
+            "png_sha256": digests[default_png],
+            "caption": caption,
+            "spec": native_spec,
+            "states": [{"label": state.label, "value": state.value} for state in states],
+            "pick": pick,
+            "theme": theme,
+        }
+        fresh = sidecar.with_name(f"{sidecar.name}.{os.getpid()}.tmp")
+        fresh.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(fresh, sidecar)
+    elif len(text.encode("utf-8")) <= CANVAS_MAX_BYTES:
         payload = {
             "v": 1,
+            "kind": "sandbox",
             "png_sha256": digests[default_png],
             "caption": caption,
             "html": text,
@@ -323,14 +389,14 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="covey_figure.py", description="图解：把 HTML 片段出成图，放进回答（先看 guide）")
+    parser = argparse.ArgumentParser(prog="covey_figure.py", description="图解：把结构化 JSON 或 HTML 片段出成图，放进回答（先看 guide）")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("guide", help="怎么画图解、怎么放进回答")
-    one = commands.add_parser("render", help="把一个 HTML 片段出成 PNG，打印要放进回答的 figure 块")
-    one.add_argument("fragment", help="HTML 片段文件（只写 <div class=\"fig\"> 和脚本）")
-    one.add_argument("--caption", required=True, help="一句话说明这张图（飞书预览和纯文字的地方只显示它）")
-    one.add_argument("--vary", default="", help=f"几档切换：名字=值1,值2,…（2 到 {MAX_STATES} 个值，值就是按钮上的字）")
-    one.add_argument("--default", default="", help="先显示哪一档（--vary 的一个值，不写是第一个）")
+    one = commands.add_parser("render", help="把结构化 JSON（原生宽屏视图）或 HTML 片段出成 PNG，打印要放进回答的 figure 块")
+    one.add_argument("fragment", help="结构化 JSON（flow/chart/table）或 HTML 片段文件")
+    one.add_argument("--caption", default="", help="一句话说明这张图（HTML 片段必填；JSON 已写 caption 时可省略或用于覆盖）")
+    one.add_argument("--vary", default="", help=f"HTML 片段的几档切换：名字=值1,值2,…（2 到 {MAX_STATES} 个值，值就是按钮上的字）")
+    one.add_argument("--default", default="", help="先显示哪一档（--vary 或 JSON views 里的一个标签，不写是第一个）")
     one.add_argument("--theme", default="light", choices=THEMES, help="配色，默认 light")
     args = parser.parse_args(argv)
     if args.command == "guide":

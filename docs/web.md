@@ -906,6 +906,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v90：图解原生宽屏视图
+
+在 v89 的 `turns.data.canvases` 同一通道下扩展结构化原生宽屏视图，网页工作台声明 `contract >= 90`（`CANVAS_NATIVE_FROM = 90`）时，Bridge 同步由 `covey figure render` 校验签发的原生视图规格，与长尾隔离沙箱画布共用同一画布外壳与分屏文档签。
+
+- **结构化规格与上限**：`covey figure render` 支持直接传入结构化 JSON（`kind` 为 `flow` 交互流程图、`chart` ECharts 宽屏数据图、`table` 可排序筛选排查对比表），先经 `core/figure_native.py` 白名单校验，再按原飞书色板生成各档 320px 静态 PNG 供飞书卡片与分享长图消费，并在默认档 PNG 旁写入 `v: 2`、`kind: "native"` 的 `.canvas.json` 校验文件。单份 `spec` 序列化后不超过 48 KiB，与沙箱画布共同计入每轮最多 4 份、总计不超过 64 KiB 上限。
+- **字段形状与向后兼容**：原生画布条目为 `{id, kind: "native", image_id?, caption, spec, states?, pick?, theme?}`（不含 `html`）；旧网页（`contract < 90`）不推送原生画布条目，自动平滑退回已同步的静态 PNG。
+- **零脚本执行与安全边界**：原生视图不创建 `iframe`、不使用 `dangerouslySetInnerHTML`、不执行模型代码；数据图通过按需异步拆包的 ECharts 6.1 渲染并随暖石深浅色实时刷新，三类视图均原生支持正文与分屏画布内划词摘录、节点/行点选追问，写动作继续由宿主按钮独占触发。旧 `ui` 交互块停用默认提示词注入，历史轮次中的 `ui` 块仍按 v67 原样只读展示与分享降级。
+
 ### 数据约定 v89：图解交互画布
 
 `covey figure render` 按飞书卡片原色板生成飞书与分享用 320px PNG 的同时，在默认档位 PNG 旁写入校验绑定（`png_sha256`）的 `.canvas.json` 片段源码；网页工作台声明 `contract >= 89`（`CANVAS_FROM = 89`）时，Bridge 在回答轮次 `turns.data.canvases` 中附带经过校验的画布条目。
@@ -1064,5 +1072,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v87 | 聊天卡片、发图发文件与文件下载（[数据约定 v87](#数据约定-v87聊天结构化卡片发图发文件与普通文件下载)）：工作台能力新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；`im_send` / `im_reply` 复用 `/api/uploads` 支持最多 9 个附件与空正文；`im_media` 支持 `kind=file` 经 `POST /openapi/sync/upload` 上传并由 `GET /api/uploads/:id/download` 安全下载；`im_messages` 预算升至 `160 KiB` 并放行 `card` / `summary_card`；`im_chats` 支持 `pinned_total`，搜索放行 `avatar_key` / `match_source` |
 | v88 | 按需打开产物（[数据约定 v88](#数据约定-v88按需打开产物)）：一轮的产物多 `key` 和本机还没传上的文件的 `size`，发件新增只读 `artifact_fetch`（进 `LEFT_GROUP_OPS`，单走 `artifact-read` 车道），回执 `data` 是 `text` / `image` / `file` / `fallback` 之一；专项资料库的条目多 `id`，`link` 只给网址和交付那一行，不给本机路径 |
 | v89 | 图解交互画布（[数据约定 v89](#数据约定-v89图解交互画布)）：一轮多可选 `canvases`（每轮最多 4 份、单份 ≤48 KiB、总计 ≤64 KiB，须通过 `png_sha256` 校验绑定并拒绝整页标签）；网页工作台在隔离 `iframe` 沙箱里用暖石浅/深色板自适应宽屏展示，支持分屏文档签与宿主按钮驱动的节点摘录/追问，普通跳转自动退回静态 PNG 且标题栏提示勿输入账号密码；飞书卡片与分享长图保持原配色静态图，分享链路同步补齐 `figure` / `ui` / `metrics` 降级 |
+| v90 | 图解原生宽屏视图（[数据约定 v90](#数据约定-v90图解原生宽屏视图)）：同一 `canvases` 通道新增 `kind: "native"` + 结构化 `spec`（`CANVAS_NATIVE_FROM = 90`），在同一画布外壳与分屏文档签下原生渲染交互流程图、按需拆包的 ECharts 6.1 数据图与可排序筛选排查对比表（零 `iframe`、不执行模型代码，支持深浅色与划词摘录进笔记）；飞书卡片与分享长图继续使用确定性静态 PNG，旧网页（`<90`）平滑回落静态图，同时停注旧 `ui` 提示词并保留历史只读展示 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

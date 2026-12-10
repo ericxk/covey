@@ -17,6 +17,7 @@ const readRepo = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
 import {
   canvasesOf,
   CONTRACT_VERSION,
+  nativeSpecOf,
   TURN_CANVAS_HTML_MAX_BYTES,
   TURN_CANVAS_MAX,
   TURN_CANVAS_TOTAL_MAX_BYTES,
@@ -50,7 +51,7 @@ import {
 } from '../client/src/cv/shareFormat.ts';
 
 test('canvasesOf 严格校验字段、拒绝整页标签并卡死单份与单轮体积上限', () => {
-  assert.equal(CONTRACT_VERSION, 89);
+  assert.equal(CONTRACT_VERSION, 90);
   const ok = canvasesOf([
     {
       id: 'c0',
@@ -307,7 +308,7 @@ test('安全阻断二：沙箱 iframe 第二次 load 必须拦截退回静态图
   assert.deepEqual(parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token: 'tok-nav', type: 'nav' }, 'tok-nav'), { type: 'nav' });
 
   const sandboxSrc = readRepo('web/client/src/cv/SandboxCanvas.tsx');
-  assert.match(sandboxSrc, /advanceCanvasLoad\(/u, 'SandboxCanvas onLoad 必须经 advanceCanvasLoad 计数拦截');
+  assert.match(sandboxSrc, /createCanvasLoadTracker\(/u, 'SandboxCanvas 必须通过 createCanvasLoadTracker 按 token 独立追踪加载计数');
   assert.match(sandboxSrc, /canPushCanvasTheme\(/u, 'SandboxCanvas 主题同步必须受 canPushCanvasTheme 守卫');
   assert.doesNotMatch(sandboxSrc, /onLoad=\{\(\)\s*=>\s*pushTheme\(/u, '禁止无条件在 onLoad 里直接 pushTheme');
   assert.match(sandboxSrc, /图解内容由模型生成，不要在里面输入账号密码/u, '标题栏必须展示防钓鱼灰字提示');
@@ -374,4 +375,210 @@ test('飞书与分享长图保持原有配色，仅网页沙箱使用暖石色�
     assert.ok(figureCss.includes(cls), `figure.css 缺少基础类 ${cls}`);
     assert.ok(CANVAS_BASE_CSS.includes(cls), `CANVAS_BASE_CSS 缺少基础类 ${cls}`);
   }
+});
+
+/** 轻量 CSS 规则解析器：提取顶层与 @container 内的归一化声明表，防止 figure.css 与 CANVAS_BASE_CSS 悄悄分叉 */
+function parseNormalizedCssRules(cssText) {
+  const clean = cssText.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const rules = new Map();
+  const normDecl = (body) =>
+    body
+      .split(';')
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => {
+        const idx = item.indexOf(':');
+        if (idx < 0) return item;
+        const prop = item.slice(0, idx).trim();
+        const val = item
+          .slice(idx + 1)
+          .trim()
+          .replace(/\s+/gu, ' ')
+          .replace(/0\.(\d+)/gu, '.$1');
+        return `${prop}: ${val}`;
+      })
+      .sort()
+      .join('; ');
+
+  const walk = (src, prefix) => {
+    let i = 0;
+    while (i < src.length) {
+      while (i < src.length && /\s/u.test(src[i])) i += 1;
+      if (i >= src.length) break;
+      const open = src.indexOf('{', i);
+      if (open < 0) break;
+      const head = src.slice(i, open).replace(/\s+/gu, ' ').trim();
+      let depth = 1;
+      let j = open + 1;
+      while (j < src.length && depth > 0) {
+        if (src[j] === '{') depth += 1;
+        else if (src[j] === '}') depth -= 1;
+        j += 1;
+      }
+      const inner = src.slice(open + 1, j - 1);
+      if (head.startsWith('@container')) {
+        walk(inner, `${head} :: `);
+      } else {
+        const key = `${prefix}${head}`;
+        const prev = rules.get(key);
+        const cur = normDecl(inner);
+        rules.set(key, prev ? `${prev}; ${cur}` : cur);
+      }
+      i = j;
+    }
+  };
+  walk(clean, '');
+  return rules;
+}
+
+test('防分叉守卫：figure.css 与 CANVAS_BASE_CSS 所有非白名单共享规则逐条声明一致', () => {
+  const figureRules = parseNormalizedCssRules(readRepo('covey/assets/figure/figure.css'));
+  const canvasRules = parseNormalizedCssRules(CANVAS_BASE_CSS);
+
+  // 有意分叉白名单：飞书色板 vs 暖石色板、320px 固定卡片 vs 100% 宽屏、网页专属悬停/选中与超宽增强
+  const ALLOWED_DIFF = new Set([
+    ':root, [data-theme="light"]',
+    '[data-theme="dark"]',
+    'html, body',
+    'body',
+    '.fig',
+    '.seg .on',
+    '.result',
+    '[data-node]',
+  ]);
+  const CANVAS_ONLY = new Set([
+    '@container (min-width: 520px) :: .lane',
+    '@container (min-width: 560px) :: .stats',
+    '[data-node]:hover',
+    '[data-node].is-selected',
+  ]);
+
+  for (const [sel, fDecl] of figureRules.entries()) {
+    assert.ok(canvasRules.has(sel), `CANVAS_BASE_CSS 缺失 figure.css 的规则：${sel}`);
+    if (ALLOWED_DIFF.has(sel)) continue;
+    assert.equal(canvasRules.get(sel), fDecl, `figure.css 与 CANVAS_BASE_CSS 在「${sel}」发生样式分叉`);
+  }
+  for (const sel of canvasRules.keys()) {
+    if (CANVAS_ONLY.has(sel)) continue;
+    assert.ok(figureRules.has(sel), `CANVAS_BASE_CSS 新增了未同步进 figure.css（且未进白名单）的规则：${sel}`);
+  }
+});
+
+test('加载计数按 token 独立追踪：数据刷新不闪烁，旧帧迟到 load 被忽略，二次 load 立刻拦截', () => {
+  const tracker = canvasDoc.createCanvasLoadTracker();
+  tracker.setActive('tok-A', 'light');
+  assert.deepEqual(tracker.onLoad('tok-A', 'light'), { loads: 1, allowTheme: true, navBlocked: false });
+
+  // 同一 token 重复调用 setActive（模拟 useTurns 数据轮询刷新）：不重置计数，不闪烁
+  tracker.setActive('tok-A', 'light');
+  assert.equal(tracker.get('tok-A', 'light').loads, 1);
+
+  // 切换到新 token 后，即便新帧 onLoad 抢在 useEffect 前到来，从 0 -> 1 正常首载
+  tracker.setActive('tok-B', 'dark');
+  assert.deepEqual(tracker.onLoad('tok-B', 'dark'), { loads: 1, allowTheme: true, navBlocked: false });
+
+  // 旧 token 迟到的 load 被直接忽略，不干扰新 token 状态
+  assert.equal(tracker.onLoad('tok-A', 'light'), null);
+  assert.equal(tracker.get('tok-B', 'dark').navBlocked, false);
+
+  // 同一激活 token 的第二次 load（异常自导航）立刻拦截
+  assert.deepEqual(tracker.onLoad('tok-B', 'dark'), { loads: 2, allowTheme: false, navBlocked: true });
+  assert.equal(tracker.get('tok-B', 'dark').navBlocked, true);
+});
+
+test('v90 原生宽屏视图契约：flow/chart/table 白名单校验、零 iframe 与分屏摘录联动', () => {
+  const flowSpec = {
+    kind: 'flow',
+    caption: 'Verifier 合成全流程',
+    subtitle: '点击节点查看机制',
+    views: [
+      {
+        label: '整体流程',
+        stages: [
+          { title: '1. 输入', nodes: [{ id: 'n1', title: '解析工单', tone: 'blue', tag: '入口' }] },
+          { title: '2. 校验', nodes: [{ id: 'n2', title: '合并检查', tone: 'red', detail: '旧单漏合并' }] },
+        ],
+      },
+    ],
+  };
+  const chartSpec = {
+    kind: 'chart',
+    caption: '24 小时并发供给对比',
+    y_unit: '槽',
+    views: [
+      {
+        label: '稳健推荐',
+        x: ['00:00', '14:00'],
+        kpis: [{ label: '峰余量', value: '+292', unit: '槽', tone: 'ok' }],
+        series: [
+          { name: '常驻', type: 'bar', stack: 'cap', tone: 'blue', data: [1600, 1600] },
+          { name: '峰值', type: 'line', tone: 'red', data: [1100, 2508] },
+        ],
+        lines: [{ label: '底盘', value: 2800, tone: 'blue', dashed: true }],
+      },
+    ],
+  };
+  const tableSpec = {
+    kind: 'table',
+    caption: '飞书读写 P50/P90 耗时拆解',
+    views: [
+      {
+        label: 'P90',
+        default_sort: { col: 'p90', dir: 'desc' },
+        filter_col: 'cat',
+        columns: [
+          { key: 'op', label: '操作', type: 'text', align: 'left', sortable: true },
+          { key: 'cat', label: '类别', type: 'badge', align: 'left', sortable: true },
+          { key: 'p90', label: 'P90', type: 'number', align: 'right', sortable: true, unit: 'ms', red_above: 5000 },
+          { key: 'parts', label: '构成', type: 'bar', align: 'left', sortable: true, hide_mobile: true },
+        ],
+        rows: [
+          {
+            id: 'r1',
+            tone: 'red',
+            cells: {
+              op: '冷会话翻页',
+              cat: '读',
+              p90: 7450,
+              parts: [{ label: '排队', value: 6210, tone: 'red' }],
+            },
+            detail: '全量同步期持锁',
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(nativeSpecOf(flowSpec)?.kind, 'flow');
+  assert.equal(nativeSpecOf(chartSpec)?.kind, 'chart');
+  assert.equal(nativeSpecOf(tableSpec)?.kind, 'table');
+  assert.equal(nativeSpecOf({ kind: 'chart', caption: 'bad', views: [{ label: '', x: ['a'], series: [{ name: 's', type: 'line', data: [Number.NaN] }] }] }), null);
+
+  const parsed = canvasesOf([
+    { id: 'c0', kind: 'native', image_id: '11223344aabbccdd', caption: '流程', spec: flowSpec, html: '<script>evil()</script>' },
+    { id: 'c1', kind: 'native', caption: '图', spec: chartSpec },
+    { id: 'c2', kind: 'native', caption: '表', spec: tableSpec },
+    { id: 'bad', kind: 'native', caption: '缺规格' },
+  ]);
+  assert.equal(parsed?.length, 3);
+  assert.equal(parsed?.[0].kind, 'native');
+  assert.equal(parsed?.[0].html, undefined, '原生视图绝不携带 html 载荷');
+  assert.equal(parsed?.[0].spec?.kind, 'flow');
+  assert.equal(parsed?.[1].spec?.kind, 'chart');
+  assert.equal(parsed?.[2].spec?.kind, 'table');
+
+  // 原生视图组件零 iframe、零 dangerouslySetInnerHTML、ECharts 独立拆包且分屏页接通摘录
+  for (const rel of [
+    'web/client/src/cv/NativeFlowView.tsx',
+    'web/client/src/cv/NativeChartView.tsx',
+    'web/client/src/cv/NativeTableView.tsx',
+  ]) {
+    const src = readRepo(rel);
+    assert.doesNotMatch(src, /<iframe\b/iu, `${rel} 不得使用 iframe`);
+    assert.doesNotMatch(src, /dangerouslySetInnerHTML/u, `${rel} 不得使用 dangerouslySetInnerHTML`);
+  }
+  assert.match(readRepo('web/vite-vendor-chunks.ts'), /vendor-echarts/u, 'ECharts 须拆入独立 vendor-echarts 分块');
+  assert.match(readRepo('web/client/src/cv/CanvasDocView.tsx'), /NoteExcerptCtx\.Provider/u, '分屏画布页须接通 NoteExcerptCtx');
+  assert.match(readRepo('web/client/src/cv/CanvasDocView.tsx'), /SelectionToolbar/u, '分屏画布页须支持原生划词摘录浮条');
+  assert.match(readRepo('web/client/src/cv/GlobalNoteRail.tsx'), /parsed\?\.docKind === 'canvas'/u, '全局笔记栏须自动跟随画布分屏所属话题');
 });

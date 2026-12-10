@@ -168,7 +168,7 @@ class CommandTest(unittest.TestCase):
             with mock.patch("sys.stderr", missing_err):
                 self.assertEqual(ui_command.main(["check", str(Path(directory) / "missing.json")]), 2)
 
-        self.assertTrue(ui_command.enabled())
+        self.assertFalse(ui_command.enabled())
 
 
 class RichAndStaticTest(unittest.TestCase):
@@ -362,7 +362,7 @@ class WebContractTest(unittest.TestCase):
         sync = WebSync.__new__(WebSync)
         sync.contract_lock = __import__("threading").Lock()
         sync.page_contract = None
-        sync.shared = SimpleNamespace(page_figures=False, page_ui=False, page_canvas=False)
+        sync.shared = SimpleNamespace(page_figures=False, page_ui=False, page_canvas=False, page_canvas_native=False)
         sync.runtime = SimpleNamespace(log=lambda *_: None)
         sync.heard_answer({"contract": 66})
         self.assertEqual((sync.shared.page_figures, sync.shared.page_ui), (True, False))
@@ -371,11 +371,11 @@ class WebContractTest(unittest.TestCase):
 
 
 class PromptTest(unittest.TestCase):
-    def test_ui_rule_only_present_when_enabled_for_ordinary_topics(self):
-        self.assertIn(prompts.UI_RULE, prompts.constraints("Claude Code"))
+    def test_ui_rule_is_retired_by_default_and_kept_for_explicit_opt_in(self):
+        self.assertNotIn("covey ui guide", prompts.constraints("Claude Code"))
         self.assertNotIn("covey ui guide", prompts.constraints("Claude Code", butler=True))
-        with mock.patch.object(ui_command, "enabled", return_value=False):
-            self.assertNotIn("covey ui guide", prompts.constraints("Claude Code"))
+        with mock.patch.object(ui_command, "enabled", return_value=True):
+            self.assertIn(prompts.UI_RULE, prompts.constraints("Claude Code"))
 
 
 if __name__ == "__main__":

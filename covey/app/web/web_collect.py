@@ -212,10 +212,11 @@ UI_ON_FEISHU = "（这里是一个交互界面，在飞书里能调）"  # A ui 
 
 
 def _resolve_figures(shared, images, now, text, topic, at) -> tuple[str, list[dict]]:
-    """Rewrite ``figure`` blocks for web sync and collect verified v89 sandbox canvases beside surviving PNG states."""
+    """Rewrite ``figure`` blocks for web sync and collect verified sandbox (v89) and native (v90) canvases."""
     text = str(text or "")
     page_figures = bool(shared.page_figures)
     page_canvas = bool(shared.page_canvas)
+    page_canvas_native = bool(shared.page_canvas_native)
     canvases: list[dict] = []
     canvas_bytes = 0
     for block in rich_md.figures(text):
@@ -236,7 +237,7 @@ def _resolve_figures(shared, images, now, text, topic, at) -> tuple[str, list[di
                  for label, ref, first, _, _ in kept]
         shown = "\n".join(["```figure", block.caption, *lines, "```"]) if kept else f"{block.caption}\n\n{FIGURE_ON_FEISHU}"
         text = text.replace(block.source, shown, 1)
-        if page_canvas and kept and len(canvases) < web_sync.CANVAS_MAX_PER_TURN:
+        if (page_canvas or page_canvas_native) and kept and len(canvases) < web_sync.CANVAS_MAX_PER_TURN:
             picked = next((item for item in kept if item[2]), kept[0])
             ordered_paths = [picked[3], *(item[3] for item in kept if item[3] != picked[3])]
             canvas = None
@@ -245,26 +246,39 @@ def _resolve_figures(shared, images, now, text, topic, at) -> tuple[str, list[di
                 if canvas is not None:
                     break
             if canvas is not None:
-                html_text = canvas["html"]
-                html_bytes = len(html_text.encode("utf-8"))
-                if html_bytes <= web_sync.CANVAS_HTML_MAX_BYTES and canvas_bytes + html_bytes <= web_sync.CANVAS_TURN_TOTAL_MAX_BYTES:
+                kind = canvas.get("kind") or "sandbox"
+                if kind == "native":
+                    if not page_canvas_native:
+                        continue
+                    spec = canvas["spec"]
+                    payload_bytes = len(json.dumps(spec, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+                else:
+                    if not page_canvas:
+                        continue
+                    html_text = canvas["html"]
+                    payload_bytes = len(html_text.encode("utf-8"))
+                if payload_bytes <= web_sync.CANVAS_HTML_MAX_BYTES and canvas_bytes + payload_bytes <= web_sync.CANVAS_TURN_TOTAL_MAX_BYTES:
                     raw_cap = canvas.get("caption") or block.caption
                     cap = raw_cap if len(raw_cap) <= 200 else raw_cap[:199] + "…"
                     item: dict = {
                         "id": f"c{len(canvases)}",
+                        "kind": kind,
                         "image_id": str(picked[4]).lower(),
                         "caption": cap,
-                        "html": html_text,
                     }
-                    if canvas.get("vary_name"):
-                        item["vary_name"] = canvas["vary_name"]
+                    if kind == "native":
+                        item["spec"] = canvas["spec"]
+                    else:
+                        item["html"] = canvas["html"]
+                        if canvas.get("vary_name"):
+                            item["vary_name"] = canvas["vary_name"]
                     if canvas.get("states"):
                         item["states"] = canvas["states"]
                         item["pick"] = canvas.get("pick", 0)
                     if canvas.get("theme") in ("light", "dark"):
                         item["theme"] = canvas["theme"]
                     canvases.append(item)
-                    canvas_bytes += html_bytes
+                    canvas_bytes += payload_bytes
     return text, canvases
 
 
@@ -430,6 +444,7 @@ class Shared:
         self.page_figures = False  # Whether the page draws 图解 (data contract FIGURES_FROM), set with ``scope`` before each look.
         self.page_ui = False  # Whether the page draws ui blocks (data contract UI_FROM), set with ``page_figures``.
         self.page_canvas = False  # Whether the page renders verified sandbox figure canvases (data contract CANVAS_FROM).
+        self.page_canvas_native = False  # Whether the page renders structured native figure canvases (CANVAS_NATIVE_FROM).
         self.board_at = -math.inf  # ``now`` of the last look that read the board (Collector.read_board), the quick look's or the pass's.
         self.pushed_topics, self.pass_seen, self.pushed_collabs = set(), set(), set()
         # topic id -> the left-behind thread stuck reading it, or a tuple of them (a quick look's, then a touch's or a reread's, app/web/web_sync.py):
@@ -647,6 +662,7 @@ class _LeadPrefix:
     page_figures: bool
     page_ui: bool
     page_canvas: bool
+    page_canvas_native: bool
     rows_prefix: tuple
     records_prefix: tuple
     questions_prefix: tuple
@@ -1684,7 +1700,7 @@ class Collector:
         look_key = (
             projects.enabled(), proposals_on, revisits_on, owner_send_on,
             turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
-            self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas,
+            self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
         )
         if look_key != self._look_rev_key:
             self._look_rev_key = look_key
@@ -2865,7 +2881,7 @@ class Collector:
         scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
         basis = (
             ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
-            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas,
+            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
             mem_sig, images_sig, collab_sig, room_sig, intervals_sig, lead_sig, handover_sig, scope_sig,
             bool(ctx.form),
             str(ctx.latest.get("status") or "") if ctx.latest is not None else "",
@@ -3525,6 +3541,7 @@ class Collector:
             page_figures=self.shared.page_figures,
             page_ui=self.shared.page_ui,
             page_canvas=self.shared.page_canvas,
+            page_canvas_native=self.shared.page_canvas_native,
             rows_prefix=(base.rows_prefix + tuple(s_rows)) if base else tuple(s_rows),
             records_prefix=(base.records_prefix + tuple(s_records)) if base else tuple(s_records),
             questions_prefix=(base.questions_prefix + tuple(s_questions)) if base else tuple(s_questions),
@@ -3565,7 +3582,8 @@ class Collector:
         pid = str(project.get("id") or "")
         if (cached.project_id != pid or cached.project_style != project.get("style")
                 or cached.page_figures != self.shared.page_figures or cached.page_ui != self.shared.page_ui
-                or cached.page_canvas != self.shared.page_canvas):
+                or cached.page_canvas != self.shared.page_canvas
+                or cached.page_canvas_native != self.shared.page_canvas_native):
             return False
         if not (_seq_matches(cached.rows_prefix, rows)
                 and _seq_matches(cached.records_prefix, records)

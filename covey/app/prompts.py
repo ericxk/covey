@@ -62,12 +62,14 @@ RICH_RULE = ("- 逐项校验清单、宽命令输出表或超过五六行的日�
              "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、`- [ ]` 清单和 `metrics` 指标条（只放实测数）只在长交付或方案对比时用，块里不再套块。")
 LEAD_FOLD_RULE = ("- 回答复杂问题或长汇报时，超过四五行的排查时间线、文件或开关清单和明细，优先用 "
                   "`<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键要点。")
-# 图解 (core/figure.py, COVEY_FIGURES, default off): beside RICH_RULE in a topic's first message when it is on; the
-# whole way of drawing one is in ``covey figure guide``, read when a figure is wanted, not carried by every turn.
-FIGURE_RULE = ("- 讲机制、讲参数怎么影响结果，看图比读字快的时候，可以画一张图解：先跑 `covey figure guide` 照着画、出图、看一眼图再放进回答；"
-               "一条回答最多一张，图里的数字要算出来或实测过，结论照样写在正文。")
-# 智能 UI (core/ui_command.py, COVEY_UI, default off): a ui block (core/ui_spec.py) beside RICH_RULE when it is on; how to
-# write one is in ``covey ui guide``, read when one is wanted.
+# 图解 (core/figure.py): beside RICH_RULE in a topic's first message; regular flows, charts and comparison tables use
+# structured JSON (rendered natively on the web workbench), while custom mechanisms or simulations use HTML fragments.
+FIGURE_RULE = (
+    "- 讲流程、画数据图、做排查对比，或者讲复杂机制看图比读字快时，可以配一张图解：先跑 `covey figure guide` 照着写、出图、看一眼图再放进回答；"
+    "常规流程、图表和排查对比优先写结构化 JSON（网页原生宽屏渲染，飞书自动出静态图），只有特殊机制或自定义仿真才写 HTML 片段；"
+    "一条回答最多一张，图里的数字要算出来或实测过，结论照样写在正文。"
+)
+# 智能 UI (core/ui_command.py): retired from default prompt injection; legacy ```ui blocks in historical replies stay readable.
 UI_RULE = ("- 要对比几组数、调一个参数看结果、几组数据一起看时，可以放一个交互界面：先跑 `covey ui guide` 照着写，"
            "`covey ui check` 过了再放进回答；一句话或一张表能说清就不放，一条回答最多一个，结论照样写在正文。")
 
@@ -270,8 +272,8 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
         *WRITING_RULES,
         *((RICH_RULE,) if topic else (LEAD_FOLD_RULE,) if lead else ()),
-        *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),  # COVEY_FIGURES off: the rules as they were.
-        *((UI_RULE,) if topic and ui_command.enabled() else ()),  # COVEY_UI off: the rules as they were.
+        *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),
+        *((UI_RULE,) if topic and ui_command.enabled() else ()),
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),

@@ -36,7 +36,7 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v89: 回答轮次可选带 ``canvases``（``CANVAS_FROM = 89``，每轮最多 4 份、单份源码 <=48 KiB、每轮总计 <=64 KiB），携带 ``covey figure`` 校验签发的响应式 HTML 片段供网页端隔离沙箱宽屏渲染、分屏展开与深浅色同步，飞书卡片与分享继续用已同步 PNG；v88: 一轮的产物多 ``key``（core/checkpoint.py artifact_key）和本机还没传上的普通文件的
+# The data contract this Covey speaks (docs/web.md 数据约定 v90: 回答轮次 ``canvases`` 新增结构化原生宽屏视图（``CANVAS_NATIVE_FROM = 90``，``kind: "native"`` + ``spec`` 支持流程图、ECharts 数据图与可排序筛选排查对比表，不走 iframe、不执行模型代码；旧网页 <90 继续回落静态 PNG）；v89: 回答轮次可选带 ``canvases``（``CANVAS_FROM = 89``，每轮最多 4 份、单份源码 <=48 KiB、每轮总计 <=64 KiB），携带 ``covey figure`` 校验签发的响应式 HTML 片段供网页端隔离沙箱宽屏渲染、分屏展开与深浅色同步，飞书卡片与分享继续用已同步 PNG；v88: 一轮的产物多 ``key``（core/checkpoint.py artifact_key）和本机还没传上的普通文件的
 # ``size``，发件箱新增只读 ``artifact_fetch``（单走 ``artifact-read`` 车道），按任务自己的产物清单反查文件，回执 ``data`` 带
 # ``text`` / ``image`` / ``file`` / ``fallback`` 四种之一；v87: 聊天插件能力扩展 send_image/send_file/media_file_read/rich_card/pinned_expand，
 # im_send/im_reply 复用 /api/uploads 放行最多 9 个 files 并允许空正文（Bridge 重组落盘至插件临时目录仅传本地路径、超时 90s、用完清理），
@@ -80,7 +80,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 89
+CONTRACT_VERSION = 90
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -101,9 +101,10 @@ ARCHIVE_FROM = 68
 PLUGINS_FROM = 80
 # 旁栏精读笔记与飞书文档打通 (docs/web.md 数据约定 v82): ``note_meta`` on topics/projects and ``note_op`` outbox kind.
 NOTES_FROM = 82
-# 图解交互画布 (docs/web.md 数据约定 v89): verified HTML fragment sidecars synced in ``turns.data.canvases`` for
-# isolated wide-screen sandbox rendering on the web workbench; older pages continue rendering synced PNGs.
+# 图解交互画布 (docs/web.md 数据约定 v89/v90): verified sandbox HTML fragments (v89) and structured native specs (v90)
+# synced in ``turns.data.canvases``; older pages fall back cleanly to synced PNGs.
 CANVAS_FROM = 89
+CANVAS_NATIVE_FROM = 90
 CANVAS_MAX_PER_TURN = 4
 CANVAS_HTML_MAX_BYTES = 48 * 1024
 CANVAS_TURN_TOTAL_MAX_BYTES = 64 * 1024

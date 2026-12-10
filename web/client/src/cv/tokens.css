@@ -308,6 +308,30 @@
     --im-tone-indigo-fg: #FFFFFF;
     --im-tone-grey-bg: rgba(245, 240, 230, 0.08);
     --im-tone-grey-fg: #B8B3A8;
+
+    /* 原生宽屏图解与 ECharts 暖石深色板（6 色高区分，供图表、流程图与排查对比表共用） */
+    --cv-chart-1: #68A2FF;
+    --cv-chart-2: #3DD68C;
+    --cv-chart-3: #F5A524;
+    --cv-chart-4: #F47276;
+    --cv-chart-5: #A78BFA;
+    --cv-chart-6: #94A3B8;
+    --cv-chart-grid: rgba(245, 240, 230, 0.10);
+    --cv-chart-axis: #A6A094;
+    --cv-chart-tip-bg: #262420;
+    --cv-chart-tip-line: rgba(245, 240, 230, 0.18);
+    --cv-tone-blue-bg: rgba(104, 162, 255, 0.15);
+    --cv-tone-blue-fg: #7EB3FF;
+    --cv-tone-blue-line: rgba(104, 162, 255, 0.42);
+    --cv-tone-ok-bg: rgba(61, 214, 140, 0.14);
+    --cv-tone-ok-fg: #4DE09B;
+    --cv-tone-ok-line: rgba(61, 214, 140, 0.40);
+    --cv-tone-warn-bg: rgba(245, 165, 36, 0.15);
+    --cv-tone-warn-fg: #F7B74F;
+    --cv-tone-warn-line: rgba(245, 165, 36, 0.42);
+    --cv-tone-red-bg: rgba(244, 114, 118, 0.15);
+    --cv-tone-red-fg: #F78A8E;
+    --cv-tone-red-line: rgba(244, 114, 118, 0.44);
   }
 
   .cv:not(.light) {
@@ -542,6 +566,30 @@
     --im-tone-indigo-fg: #FFFFFF;
     --im-tone-grey-bg: #ECEAE3;
     --im-tone-grey-fg: #5B574E;
+
+    /* 原生宽屏图解与 ECharts 暖石浅色板（6 色高区分，深浅双色统一口径） */
+    --cv-chart-1: #1F54C7;
+    --cv-chart-2: #147548;
+    --cv-chart-3: #C25E00;
+    --cv-chart-4: #B82626;
+    --cv-chart-5: #5E47C2;
+    --cv-chart-6: #64748B;
+    --cv-chart-grid: rgba(28, 27, 24, 0.09);
+    --cv-chart-axis: #5B574E;
+    --cv-chart-tip-bg: #FFFFFF;
+    --cv-chart-tip-line: rgba(28, 27, 24, 0.16);
+    --cv-tone-blue-bg: #EBF1FC;
+    --cv-tone-blue-fg: #1F54C7;
+    --cv-tone-blue-line: rgba(31, 84, 199, 0.34);
+    --cv-tone-ok-bg: #E8F6EE;
+    --cv-tone-ok-fg: #147548;
+    --cv-tone-ok-line: rgba(20, 117, 72, 0.34);
+    --cv-tone-warn-bg: #FFF3E2;
+    --cv-tone-warn-fg: #9A4600;
+    --cv-tone-warn-line: rgba(154, 70, 0, 0.34);
+    --cv-tone-red-bg: #FDEEEE;
+    --cv-tone-red-fg: #B82626;
+    --cv-tone-red-line: rgba(184, 38, 38, 0.36);
   }
 }
 

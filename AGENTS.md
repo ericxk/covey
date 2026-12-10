@@ -539,6 +539,7 @@
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
 | `core/failure_rules.py` | What a failure's words, or the structured code it came with, mean in Covey's failure codes or in a reason of … |
 | `core/figure.py` | `covey figure`: `guide` prints how a figure is drawn and put in a reply |
+| `core/figure_native.py` | Structured native figure specs (flow, chart, table) for `covey figure` |
 | `core/figure_shot.py` | The screenshots of `covey figure render`, run alone by the interpreter that has Playwright with `-I` |
 | `core/file_cache.py` | The Bridge's copy of the small files its web page and boards look at on every pass (the page's config … |
 | `core/file_lock.py` | Explicit host-local lock files |

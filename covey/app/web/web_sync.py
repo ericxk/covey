@@ -638,6 +638,7 @@ class WebSync:
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
         self.shared.page_ui = self.page_says(web_sync.UI_FROM)
         self.shared.page_canvas = self.page_says(web_sync.CANVAS_FROM)
+        self.shared.page_canvas_native = self.page_says(web_sync.CANVAS_NATIVE_FROM)
         try:
             with store.bounded(HOT_WAIT):
                 items = collector.collect_hot(chat, now)
@@ -794,6 +795,7 @@ class WebSync:
         # What the next look draws for it: no wait for the next pass's scope (figures and ui blocks, look_rev with them).
         self.shared.page_figures, self.shared.page_ui = self.page_says(web_sync.FIGURES_FROM), self.page_says(web_sync.UI_FROM)
         self.shared.page_canvas = self.page_says(web_sync.CANVAS_FROM)
+        self.shared.page_canvas_native = self.page_says(web_sync.CANVAS_NATIVE_FROM)
         if self.page_says(web_sync.PLUGINS_FROM):
             self.plugins_stamps = None
         health_lock = getattr(self, "health_lock", None)
@@ -1387,6 +1389,7 @@ class WebSync:
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
         self.shared.page_ui = self.page_says(web_sync.UI_FROM)
         self.shared.page_canvas = self.page_says(web_sync.CANVAS_FROM)
+        self.shared.page_canvas_native = self.page_says(web_sync.CANVAS_NATIVE_FROM)
         # A full pass is due (or the groups shown changed) and none is under way.
         full = not passer.pass_left and (now - self.last_full >= FULL_SECONDS or self.scope_moved)
         if full:

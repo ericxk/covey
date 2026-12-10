@@ -198,8 +198,9 @@ class WebSyncContractTest(unittest.TestCase):
         # v82: sidebar notes and Feishu docs integration constants match across Python and TypeScript.
         self.assertEqual(web_sync.NOTES_FROM, 82)
         self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
-        # v89: verified interactive figure canvas sync constants match across Python and TypeScript.
+        # v89/v90: verified interactive figure canvas (sandbox + native) sync constants match across Python and TypeScript.
         self.assertEqual(web_sync.CANVAS_FROM, 89)
+        self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)
         self.assertEqual(web_sync.CANVAS_MAX_PER_TURN, ts_number("TURN_CANVAS_MAX"))
         self.assertEqual(web_sync.CANVAS_HTML_MAX_BYTES, ts_number("TURN_CANVAS_HTML_MAX_BYTES"))
         self.assertEqual(web_sync.CANVAS_TURN_TOTAL_MAX_BYTES, ts_number("TURN_CANVAS_TOTAL_MAX_BYTES"))

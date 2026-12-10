@@ -10,7 +10,14 @@ import { MISSING, evaluate, fill, namesOf, show, truthy, type Names, type UiNode
 
 type Render = (md: string) => React.ReactNode;
 const TONES: Record<string, string> = { info: 'uib-info', success: 'uib-ok', warning: 'uib-warn', danger: 'uib-warn' };
-const PALETTE = ['var(--a1)', 'var(--a2)', 'var(--t3)', 'var(--t2)', 'var(--line2)', 'var(--t1)'];
+const PALETTE = [
+  'var(--cv-chart-1)',
+  'var(--cv-chart-2)',
+  'var(--cv-chart-3)',
+  'var(--cv-chart-4)',
+  'var(--cv-chart-5)',
+  'var(--cv-chart-6)',
+];
 
 function numberOf(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;

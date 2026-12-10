@@ -82,6 +82,15 @@ function resolveFocusedTargetFromPane(
         fixedScope: 'topic',
       };
     }
+    if (parsed?.docKind === 'canvas' || parsed?.docKind === 'artifact') {
+      const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);
+      return {
+        scope: 'topic',
+        key: parsed.topicKey,
+        topicKey: parsed.topicKey,
+        projectKey: t?.project_key,
+      };
+    }
   }
   return null;
 }

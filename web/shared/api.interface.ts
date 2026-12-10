@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 89;
+export const CONTRACT_VERSION = 90;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch'] as const;
@@ -98,7 +98,7 @@ export interface ArtifactItem {
 /** v88：产物编号的样子（core/checkpoint.py artifact_key） */
 export const ARTIFACT_KEY_RE = /^[0-9a-f]{24}$/u;
 
-/** v89：回答内图解的交互画布上限（与 core/web_sync.py CANVAS_* 一致） */
+/** v89/v90：回答内图解的交互画布上限（与 core/web_sync.py CANVAS_* 一致） */
 export const TURN_CANVAS_MAX = 4;
 export const TURN_CANVAS_HTML_MAX_BYTES = 48 * 1024;
 export const TURN_CANVAS_TOTAL_MAX_BYTES = 64 * 1024;
@@ -108,13 +108,149 @@ export interface TurnCanvasState {
   value: string;
 }
 
-/** v89：回答内图解的可交互画布（covey figure 校验签发，网页端经安全隔离沙箱响应式渲染，飞书与分享降级为同步 PNG） */
+export type NativeCanvasTone = 'neutral' | 'blue' | 'ok' | 'warn' | 'red';
+
+export interface NativeKvItem {
+  k: string;
+  v: string;
+}
+
+export interface NativeFlowNode {
+  id: string;
+  title: string;
+  sub?: string;
+  tone: NativeCanvasTone;
+  tag?: string;
+  items?: NativeKvItem[];
+  detail?: string;
+  meta?: NativeKvItem[];
+}
+
+export interface NativeFlowStage {
+  title: string;
+  nodes: NativeFlowNode[];
+}
+
+export interface NativeFlowView {
+  label: string;
+  stages: NativeFlowStage[];
+  note?: string;
+}
+
+export interface NativeFlowSpec {
+  kind: 'flow';
+  caption: string;
+  subtitle?: string;
+  note?: string;
+  views: NativeFlowView[];
+}
+
+export interface NativeChartKpi {
+  label: string;
+  value: string;
+  unit?: string;
+  delta?: string;
+  tone: NativeCanvasTone;
+}
+
+export interface NativeChartRefLine {
+  label: string;
+  value: number;
+  tone: NativeCanvasTone;
+  dashed: boolean;
+  y_axis?: 1;
+}
+
+export interface NativeChartSeries {
+  name: string;
+  type: 'bar' | 'line' | 'area' | 'scatter';
+  data: (number | null)[];
+  tone?: NativeCanvasTone;
+  stack?: string;
+  dashed?: boolean;
+  smooth?: boolean;
+  y_axis?: 1;
+}
+
+export interface NativeChartView {
+  label: string;
+  x: string[];
+  series: NativeChartSeries[];
+  kpis?: NativeChartKpi[];
+  lines?: NativeChartRefLine[];
+  note?: string;
+}
+
+export interface NativeChartSpec {
+  kind: 'chart';
+  caption: string;
+  subtitle?: string;
+  note?: string;
+  x_label?: string;
+  y_label?: string;
+  y_unit?: string;
+  y2_label?: string;
+  y2_unit?: string;
+  views: NativeChartView[];
+}
+
+export interface NativeTableBarSeg {
+  label: string;
+  value: number;
+  tone: NativeCanvasTone;
+}
+
+export interface NativeTableColumn {
+  key: string;
+  label: string;
+  type: 'text' | 'number' | 'badge' | 'bar';
+  align: 'left' | 'right' | 'center';
+  sortable: boolean;
+  unit?: string;
+  warn_above?: number;
+  red_above?: number;
+  hide_mobile?: boolean;
+}
+
+export interface NativeTableRow {
+  id: string;
+  cells: Record<string, string | number | NativeTableBarSeg[]>;
+  tone?: NativeCanvasTone;
+  detail?: string;
+  meta?: NativeKvItem[];
+}
+
+export interface NativeTableView {
+  label: string;
+  columns: NativeTableColumn[];
+  rows: NativeTableRow[];
+  default_sort?: { col: string; dir: 'asc' | 'desc' };
+  filter_col?: string;
+  bar_legend?: { label: string; tone: NativeCanvasTone }[];
+  note?: string;
+}
+
+export interface NativeTableSpec {
+  kind: 'table';
+  caption: string;
+  subtitle?: string;
+  note?: string;
+  views: NativeTableView[];
+}
+
+export type NativeCanvasSpec = NativeFlowSpec | NativeChartSpec | NativeTableSpec;
+export type TurnCanvasKind = 'sandbox' | 'native';
+
+/** v89/v90：回答内图解画布（v89 隔离沙箱 HTML + v90 原生宽屏结构化视图，飞书与分享降级为同步 PNG） */
 export interface TurnCanvas {
   id: string;
+  /** 画布车道：'native' 走前端原生组件（零 iframe、零模型代码），缺省或 'sandbox' 走隔离沙箱 */
+  kind?: TurnCanvasKind;
   /** 关联 ```figure 块中默认档位的同步图片编号（img:<image_id>），旧网页忽略 canvases 仍照常画 PNG */
   image_id?: string;
   caption: string;
-  html: string;
+  html?: string;
+  spec?: NativeCanvasSpec;
   vary_name?: string;
   states?: TurnCanvasState[];
   pick?: number;
@@ -124,6 +260,9 @@ export interface TurnCanvas {
 const CANVAS_VARY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/u;
 const CANVAS_IMAGE_ID_RE = /^[0-9a-f]{8,64}$/iu;
 const CANVAS_WHOLE_PAGE_RE = /<\s*(!doctype|html|head|body)\b/iu;
+const NATIVE_TONE_SET = new Set<NativeCanvasTone>(['neutral', 'blue', 'ok', 'warn', 'red']);
+const NATIVE_CHART_TYPES = new Set<NativeChartSeries['type']>(['bar', 'line', 'area', 'scatter']);
+const NATIVE_COL_TYPES = new Set<NativeTableColumn['type']>(['text', 'number', 'badge', 'bar']);
 
 const UTF8_ENCODER = new TextEncoder();
 
@@ -131,27 +270,360 @@ function utf8ByteLength(s: string): number {
   return UTF8_ENCODER.encode(s).length;
 }
 
-/** v89：服务端接收与吐出一轮的交互画布时只留认得的字段并严格卡体积与单轮上限 */
+function trimWithEllipsis(raw: unknown, maxLen: number, singleLine = true): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned: string = singleLine ? raw.replace(/\s+/gu, ' ').trim() : raw.trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return maxLen > 1 ? `${cleaned.slice(0, maxLen - 1)}…` : '…';
+}
+
+function toneOf(raw: unknown): NativeCanvasTone {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return NATIVE_TONE_SET.has(s as NativeCanvasTone) ? (s as NativeCanvasTone) : 'neutral';
+}
+
+function finiteNum(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
+function kvListOf(raw: unknown, limit: number, kMax: number, vMax: number): NativeKvItem[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  const out: NativeKvItem[] = [];
+  for (const item of raw) {
+    if (out.length >= limit) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const o = item as Record<string, unknown>;
+    const k = trimWithEllipsis(o.k, kMax);
+    const v = trimWithEllipsis(o.v, vMax);
+    if (k || v) out.push({ k, v });
+  }
+  return out.length ? out : undefined;
+}
+
+/** v90：服务端与前端共用的原生宽屏图解规格白名单校验（纯数据，不收 HTML/脚本） */
+export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const kind = o.kind;
+  const caption = trimWithEllipsis(o.caption, 200);
+  if (!caption) return null;
+  const subtitle = trimWithEllipsis(o.subtitle, 240) || undefined;
+  const note = trimWithEllipsis(o.note, 300) || undefined;
+  const rawViews = Array.isArray(o.views) ? o.views.slice(0, 6) : [];
+  if (!rawViews.length) return null;
+
+  if (kind === 'flow') {
+    const views: NativeFlowView[] = [];
+    for (const rv of rawViews) {
+      if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
+      const vo = rv as Record<string, unknown>;
+      const rawStages = Array.isArray(vo.stages) ? vo.stages.slice(0, 6) : [];
+      if (!rawStages.length) return null;
+      const stages: NativeFlowStage[] = [];
+      let totalNodes = 0;
+      for (const rs of rawStages) {
+        if (!rs || typeof rs !== 'object' || Array.isArray(rs)) return null;
+        const so = rs as Record<string, unknown>;
+        const title = trimWithEllipsis(so.title, 60);
+        const rawNodes = Array.isArray(so.nodes) ? so.nodes.slice(0, 8) : [];
+        if (!title || !rawNodes.length) return null;
+        const nodes: NativeFlowNode[] = [];
+        for (const rn of rawNodes) {
+          if (!rn || typeof rn !== 'object' || Array.isArray(rn)) return null;
+          const no = rn as Record<string, unknown>;
+          totalNodes += 1;
+          if (totalNodes > 32) return null;
+          const nTitle = trimWithEllipsis(no.title, 80);
+          if (!nTitle) return null;
+          const node: NativeFlowNode = {
+            id: trimWithEllipsis(no.id, 40) || `n${totalNodes}`,
+            title: nTitle,
+            tone: toneOf(no.tone),
+          };
+          const sub = trimWithEllipsis(no.sub, 160);
+          if (sub) node.sub = sub;
+          const tag = trimWithEllipsis(no.tag, 24);
+          if (tag) node.tag = tag;
+          const items = kvListOf(no.items, 8, 40, 100);
+          if (items) node.items = items;
+          const detail = trimWithEllipsis(no.detail, 600, false);
+          if (detail) node.detail = detail;
+          const meta = kvListOf(no.meta, 6, 40, 160);
+          if (meta) node.meta = meta;
+          nodes.push(node);
+        }
+        stages.push({ title, nodes });
+      }
+      const vNote = trimWithEllipsis(vo.note, 300) || undefined;
+      views.push({ label: trimWithEllipsis(vo.label, 16), stages, ...(vNote ? { note: vNote } : {}) });
+    }
+    return {
+      kind: 'flow',
+      caption,
+      ...(subtitle ? { subtitle } : {}),
+      ...(note ? { note } : {}),
+      views,
+    };
+  }
+
+  if (kind === 'chart') {
+    const views: NativeChartView[] = [];
+    for (const rv of rawViews) {
+      if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
+      const vo = rv as Record<string, unknown>;
+      const rawX = Array.isArray(vo.x) ? vo.x.slice(0, 120) : [];
+      const rawSeries = Array.isArray(vo.series) ? vo.series.slice(0, 8) : [];
+      if (!rawX.length || !rawSeries.length) return null;
+      const x: string[] = rawX.map((pt: unknown) => trimWithEllipsis(String(pt ?? ''), 32));
+      const series: NativeChartSeries[] = [];
+      for (const rs of rawSeries) {
+        if (!rs || typeof rs !== 'object' || Array.isArray(rs)) return null;
+        const so = rs as Record<string, unknown>;
+        const name = trimWithEllipsis(so.name, 48);
+        const sType = typeof so.type === 'string' ? so.type.trim().toLowerCase() : 'line';
+        if (!name || !NATIVE_CHART_TYPES.has(sType as NativeChartSeries['type'])) return null;
+        if (!Array.isArray(so.data) || so.data.length !== x.length) return null;
+        const data: (number | null)[] = [];
+        for (const p of so.data) {
+          if (p === null) data.push(null);
+          else {
+            const num = finiteNum(p);
+            if (num === null) return null;
+            data.push(num);
+          }
+        }
+        const sItem: NativeChartSeries = {
+          name,
+          type: sType as NativeChartSeries['type'],
+          data,
+        };
+        if (so.tone !== undefined) sItem.tone = toneOf(so.tone);
+        const stack = trimWithEllipsis(so.stack, 24);
+        if (stack) sItem.stack = stack;
+        if (so.dashed === true) sItem.dashed = true;
+        if (so.smooth === true) sItem.smooth = true;
+        if (so.y_axis === 1) sItem.y_axis = 1;
+        series.push(sItem);
+      }
+      const kpis: NativeChartKpi[] = [];
+      if (Array.isArray(vo.kpis)) {
+        for (const rk of vo.kpis.slice(0, 6)) {
+          if (!rk || typeof rk !== 'object' || Array.isArray(rk)) continue;
+          const ko = rk as Record<string, unknown>;
+          const label = trimWithEllipsis(ko.label, 40);
+          const value = trimWithEllipsis(ko.value, 40);
+          if (!label || !value) continue;
+          const kpi: NativeChartKpi = { label, value, tone: toneOf(ko.tone) };
+          const unit = trimWithEllipsis(ko.unit, 20);
+          if (unit) kpi.unit = unit;
+          const delta = trimWithEllipsis(ko.delta, 40);
+          if (delta) kpi.delta = delta;
+          kpis.push(kpi);
+        }
+      }
+      const lines: NativeChartRefLine[] = [];
+      if (Array.isArray(vo.lines)) {
+        for (const rl of vo.lines.slice(0, 4)) {
+          if (!rl || typeof rl !== 'object' || Array.isArray(rl)) continue;
+          const lo = rl as Record<string, unknown>;
+          const num = finiteNum(lo.value);
+          if (num === null) continue;
+          const line: NativeChartRefLine = {
+            label: trimWithEllipsis(lo.label, 48) || String(num),
+            value: num,
+            tone: toneOf(lo.tone),
+            dashed: lo.dashed !== false,
+          };
+          if (lo.y_axis === 1) line.y_axis = 1;
+          lines.push(line);
+        }
+      }
+      const vNote = trimWithEllipsis(vo.note, 300) || undefined;
+      views.push({
+        label: trimWithEllipsis(vo.label, 16),
+        x,
+        series,
+        ...(kpis.length ? { kpis } : {}),
+        ...(lines.length ? { lines } : {}),
+        ...(vNote ? { note: vNote } : {}),
+      });
+    }
+    const xLabel = trimWithEllipsis(o.x_label, 32) || undefined;
+    const yLabel = trimWithEllipsis(o.y_label, 32) || undefined;
+    const yUnit = trimWithEllipsis(o.y_unit, 32) || undefined;
+    const y2Label = trimWithEllipsis(o.y2_label, 32) || undefined;
+    const y2Unit = trimWithEllipsis(o.y2_unit, 32) || undefined;
+    return {
+      kind: 'chart',
+      caption,
+      ...(subtitle ? { subtitle } : {}),
+      ...(note ? { note } : {}),
+      ...(xLabel ? { x_label: xLabel } : {}),
+      ...(yLabel ? { y_label: yLabel } : {}),
+      ...(yUnit ? { y_unit: yUnit } : {}),
+      ...(y2Label ? { y2_label: y2Label } : {}),
+      ...(y2Unit ? { y2_unit: y2Unit } : {}),
+      views,
+    };
+  }
+
+  if (kind === 'table') {
+    const views: NativeTableView[] = [];
+    for (const rv of rawViews) {
+      if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
+      const vo = rv as Record<string, unknown>;
+      const rawCols = Array.isArray(vo.columns) ? vo.columns.slice(0, 10) : [];
+      const rawRows = Array.isArray(vo.rows) ? vo.rows.slice(0, 100) : [];
+      if (!rawCols.length || !rawRows.length) return null;
+      const columns: NativeTableColumn[] = [];
+      const colKeys = new Set<string>();
+      for (const rc of rawCols) {
+        if (!rc || typeof rc !== 'object' || Array.isArray(rc)) return null;
+        const co = rc as Record<string, unknown>;
+        const key = trimWithEllipsis(co.key, 32);
+        const label = trimWithEllipsis(co.label, 40);
+        const cType = typeof co.type === 'string' ? co.type.trim().toLowerCase() : 'text';
+        if (!key || !label || colKeys.has(key) || !NATIVE_COL_TYPES.has(cType as NativeTableColumn['type'])) return null;
+        colKeys.add(key);
+        const rawAlign = typeof co.align === 'string' ? co.align.trim().toLowerCase() : '';
+        const align: NativeTableColumn['align'] =
+          rawAlign === 'right' || rawAlign === 'center' || rawAlign === 'left'
+            ? rawAlign
+            : cType === 'number'
+              ? 'right'
+              : 'left';
+        const col: NativeTableColumn = {
+          key,
+          label,
+          type: cType as NativeTableColumn['type'],
+          align,
+          sortable: co.sortable !== false,
+        };
+        const unit = trimWithEllipsis(co.unit, 20);
+        if (unit) col.unit = unit;
+        const warnAbove = finiteNum(co.warn_above);
+        if (warnAbove !== null) col.warn_above = warnAbove;
+        const redAbove = finiteNum(co.red_above);
+        if (redAbove !== null) col.red_above = redAbove;
+        if (co.hide_mobile === true) col.hide_mobile = true;
+        columns.push(col);
+      }
+      const rows: NativeTableRow[] = [];
+      for (let rIdx = 0; rIdx < rawRows.length; rIdx += 1) {
+        const rr = rawRows[rIdx];
+        if (!rr || typeof rr !== 'object' || Array.isArray(rr)) return null;
+        const ro = rr as Record<string, unknown>;
+        const rawCells = ro.cells && typeof ro.cells === 'object' && !Array.isArray(ro.cells) ? (ro.cells as Record<string, unknown>) : null;
+        if (!rawCells) return null;
+        const cells: Record<string, string | number | NativeTableBarSeg[]> = {};
+        for (const col of columns) {
+          const val = rawCells[col.key];
+          if (val === undefined || val === null) continue;
+          if (col.type === 'number') {
+            const num = finiteNum(val);
+            if (num === null) return null;
+            cells[col.key] = num;
+          } else if (col.type === 'bar') {
+            if (!Array.isArray(val)) continue;
+            const segs: NativeTableBarSeg[] = [];
+            for (const rs of val.slice(0, 6)) {
+              if (!rs || typeof rs !== 'object' || Array.isArray(rs)) continue;
+              const so = rs as Record<string, unknown>;
+              const num = finiteNum(so.value);
+              if (num === null || num < 0) continue;
+              segs.push({ label: trimWithEllipsis(so.label, 32), value: num, tone: toneOf(so.tone) });
+            }
+            if (segs.length) cells[col.key] = segs;
+          } else {
+            cells[col.key] = trimWithEllipsis(String(val), 160);
+          }
+        }
+        const rowOut: NativeTableRow = {
+          id: trimWithEllipsis(ro.id, 40) || `r${rIdx + 1}`,
+          cells,
+        };
+        if (ro.tone !== undefined) rowOut.tone = toneOf(ro.tone);
+        const detail = trimWithEllipsis(ro.detail, 600, false);
+        if (detail) rowOut.detail = detail;
+        const meta = kvListOf(ro.meta, 6, 40, 160);
+        if (meta) rowOut.meta = meta;
+        rows.push(rowOut);
+      }
+      let defaultSort: { col: string; dir: 'asc' | 'desc' } | undefined;
+      if (vo.default_sort && typeof vo.default_sort === 'object' && !Array.isArray(vo.default_sort)) {
+        const ds = vo.default_sort as Record<string, unknown>;
+        const col = trimWithEllipsis(ds.col, 32);
+        if (colKeys.has(col)) {
+          defaultSort = { col, dir: ds.dir === 'asc' ? 'asc' : 'desc' };
+        }
+      }
+      const rawFilter = trimWithEllipsis(vo.filter_col, 32);
+      const filterCol = colKeys.has(rawFilter) ? rawFilter : undefined;
+      const barLegend: { label: string; tone: NativeCanvasTone }[] = [];
+      if (Array.isArray(vo.bar_legend)) {
+        for (const bl of vo.bar_legend.slice(0, 6)) {
+          if (!bl || typeof bl !== 'object' || Array.isArray(bl)) continue;
+          const bo = bl as Record<string, unknown>;
+          const lb = trimWithEllipsis(bo.label, 32);
+          if (lb) barLegend.push({ label: lb, tone: toneOf(bo.tone) });
+        }
+      }
+      const vNote = trimWithEllipsis(vo.note, 300) || undefined;
+      views.push({
+        label: trimWithEllipsis(vo.label, 16),
+        columns,
+        rows,
+        ...(defaultSort ? { default_sort: defaultSort } : {}),
+        ...(filterCol ? { filter_col: filterCol } : {}),
+        ...(barLegend.length ? { bar_legend: barLegend } : {}),
+        ...(vNote ? { note: vNote } : {}),
+      });
+    }
+    return {
+      kind: 'table',
+      caption,
+      ...(subtitle ? { subtitle } : {}),
+      ...(note ? { note } : {}),
+      views,
+    };
+  }
+
+  return null;
+}
+
+/** v89/v90：服务端接收与吐出一轮的交互画布时只留认得的字段并严格卡体积与单轮上限 */
 export function canvasesOf(v: unknown): TurnCanvas[] | undefined {
   if (!Array.isArray(v) || !v.length) return undefined;
   const out: TurnCanvas[] = [];
   let totalBytes = 0;
   for (const x of v.slice(0, TURN_CANVAS_MAX)) {
     const o: Record<string, unknown> = x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : {};
-    const html: string = typeof o.html === 'string' ? o.html : '';
-    if (!html.trim() || CANVAS_WHOLE_PAGE_RE.test(html)) continue;
-    const htmlBytes: number = utf8ByteLength(html);
-    if (htmlBytes > TURN_CANVAS_HTML_MAX_BYTES || totalBytes + htmlBytes > TURN_CANVAS_TOTAL_MAX_BYTES) continue;
     const rawId: string = typeof o.id === 'string' ? o.id.trim().slice(0, 32) : '';
     const id: string = rawId || `c${out.length}`;
     const rawCap: string = typeof o.caption === 'string' ? o.caption.replace(/\s+/gu, ' ').trim() : '';
     const caption: string = rawCap.length > 200 ? `${rawCap.slice(0, 199)}…` : rawCap;
-    const item: TurnCanvas = { id, caption, html };
+    const isNative: boolean = o.kind === 'native';
+
+    let item: TurnCanvas;
+    let payloadBytes: number;
+    if (isNative) {
+      const spec = nativeSpecOf(o.spec);
+      if (!spec) continue;
+      payloadBytes = utf8ByteLength(JSON.stringify(spec));
+      if (payloadBytes > TURN_CANVAS_HTML_MAX_BYTES || totalBytes + payloadBytes > TURN_CANVAS_TOTAL_MAX_BYTES) continue;
+      item = { id, kind: 'native', caption: caption || spec.caption, spec };
+    } else {
+      const html: string = typeof o.html === 'string' ? o.html : '';
+      if (!html.trim() || CANVAS_WHOLE_PAGE_RE.test(html)) continue;
+      payloadBytes = utf8ByteLength(html);
+      if (payloadBytes > TURN_CANVAS_HTML_MAX_BYTES || totalBytes + payloadBytes > TURN_CANVAS_TOTAL_MAX_BYTES) continue;
+      item = { id, kind: 'sandbox', caption, html };
+      if (typeof o.vary_name === 'string' && CANVAS_VARY_RE.test(o.vary_name.trim())) {
+        item.vary_name = o.vary_name.trim();
+      }
+    }
     if (typeof o.image_id === 'string' && CANVAS_IMAGE_ID_RE.test(o.image_id.trim())) {
       item.image_id = o.image_id.trim().toLowerCase();
-    }
-    if (typeof o.vary_name === 'string' && CANVAS_VARY_RE.test(o.vary_name.trim())) {
-      item.vary_name = o.vary_name.trim();
     }
     if (Array.isArray(o.states) && o.states.length) {
       const states: TurnCanvasState[] = [];
@@ -169,7 +641,7 @@ export function canvasesOf(v: unknown): TurnCanvas[] | undefined {
     if (o.theme === 'light' || o.theme === 'dark') {
       item.theme = o.theme;
     }
-    totalBytes += htmlBytes;
+    totalBytes += payloadBytes;
     out.push(item);
   }
   return out.length ? out : undefined;

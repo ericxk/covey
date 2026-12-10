@@ -264,6 +264,66 @@ export interface CanvasLoadState {
   navBlocked: boolean;
 }
 
+export interface CanvasTokenEntry {
+  loads: number;
+  ready: boolean;
+  navBlocked: boolean;
+  scriptError: boolean;
+  syncedTheme: 'light' | 'dark';
+}
+
+export interface CanvasLoadTracker {
+  setActive(token: string, bakedTheme: 'light' | 'dark'): CanvasTokenEntry;
+  get(token: string, bakedTheme: 'light' | 'dark'): CanvasTokenEntry;
+  isActive(token: string): boolean;
+  onLoad(token: string, bakedTheme: 'light' | 'dark'): CanvasLoadState | null;
+}
+
+/** 按随机实例 token 隔离追踪沙箱 iframe 的加载计数与握手状态，避免轮询刷新或旧帧迟到 load 引发误判与闪烁 */
+export function createCanvasLoadTracker(maxEntries = 4): CanvasLoadTracker {
+  const map = new Map<string, CanvasTokenEntry>();
+  let activeToken = '';
+  const ensure = (token: string, bakedTheme: 'light' | 'dark'): CanvasTokenEntry => {
+    const hit = map.get(token);
+    if (hit) return hit;
+    const fresh: CanvasTokenEntry = {
+      loads: 0,
+      ready: false,
+      navBlocked: false,
+      scriptError: false,
+      syncedTheme: bakedTheme,
+    };
+    map.set(token, fresh);
+    while (map.size > Math.max(2, maxEntries)) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined || oldest === activeToken) break;
+      map.delete(oldest);
+    }
+    return fresh;
+  };
+  return {
+    setActive(token: string, bakedTheme: 'light' | 'dark'): CanvasTokenEntry {
+      activeToken = token;
+      return ensure(token, bakedTheme);
+    },
+    get(token: string, bakedTheme: 'light' | 'dark'): CanvasTokenEntry {
+      return ensure(token, bakedTheme);
+    },
+    isActive(token: string): boolean {
+      return Boolean(token) && token === activeToken;
+    },
+    onLoad(token: string, bakedTheme: 'light' | 'dark'): CanvasLoadState | null {
+      if (!token || token !== activeToken) return null;
+      const st = ensure(token, bakedTheme);
+      if (st.navBlocked || st.scriptError) return null;
+      const next = advanceCanvasLoad(st.loads);
+      st.loads = next.loads;
+      if (next.navBlocked) st.navBlocked = true;
+      return next;
+    },
+  };
+}
+
 /** 沙箱 iframe 加载计数状态机：首次 load 允许下发主题，第二次起判定为异常跳转并立即拦截 */
 export function advanceCanvasLoad(prevLoads: number): CanvasLoadState {
   const loads: number = Math.max(0, Math.floor(prevLoads)) + 1;
