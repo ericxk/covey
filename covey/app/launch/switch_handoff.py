@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import time
 from pathlib import Path
 
@@ -41,16 +42,18 @@ from covey.core import gates
 from covey.core import assist, devices, quota_hold
 from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities, provides
-from covey.core.jobs import topic_job_records
+from covey.core.jobs import find_job_record, topic_job_records
 from covey.core.session_guard import session_is_blocked
 from covey.core.state import epoch_seconds, write_private_text
-from covey.core.history_storage import history_lines, recent_rounds
+from covey.core.history_storage import history_lines, maybe_save_full_text, recent_rounds, save_full_text
 from covey.core.topics import proxy_topic, read_topic, topic_traits
 
 HANDOFF_ROUNDS = 3  # Rounds the new Harness gets in plain text without a summary; the rest stays in the transcript file.
 SUMMARY_ROUNDS = 1  # With a summary.
 MESSAGE_CHARS = 2000  # Of each message in plain text.
+RECENT_HISTORY_BUDGET_BYTES = 16 * 1024  # Total UTF-8 bytes of "最近的对话" so old turns cannot crowd out the latest message.
 CUT = "…（完整内容见记录文件）"
+_TRANSCRIPT_PATH_RE = re.compile(r"^- 完整会话记录：([^\n（]+)", re.M)
 SUMMARY_CHARS = 4000  # Of the summary in the prompt; the file keeps it whole.
 WAITING = "正在请原模型写交接摘要（最多 3 分钟），写好后再开始本轮。"
 STOPPED = "已停止，没有写交接摘要。"
@@ -105,6 +108,34 @@ def _binding_label(binding):
             + tagged(binding.get("work_mode")))
 
 
+def transcript_path_of(handoff: str) -> Path | None:
+    """Extract the transcript file path written by ``handoff_note`` / ``relay_note``, or None."""
+    match = _TRANSCRIPT_PATH_RE.search(str(handoff or ""))
+    return Path(match.group(1).strip()) if match else None
+
+
+def _full_text_path(ctx, row: dict) -> str:
+    """Locate or lazily materialize the full-text file path for a history row whose saved content is a shortened view."""
+    recorded = str(row.get("full_text_path") or "").strip()
+    if recorded and Path(recorded).is_file():
+        return recorded
+    if ctx is None or row.get("role") != "user":
+        return ""
+    mid = str(row.get("message_id") or "").strip()
+    state_dir = getattr(ctx, "state_dir", None)
+    history_path = getattr(ctx, "history_path", None)
+    if not mid or not state_dir or not history_path:
+        return ""
+    content = str(row.get("content") or "")
+    # Only probe job records for rows that look summarized or handed off, avoiding disk scans on plain messages.
+    if not (mid.startswith("main-") or content.rstrip().endswith("…") or content.startswith(("↪ ", "[合并转发"))):
+        return ""
+    job = find_job_record(Path(state_dir), mid)
+    if not isinstance(job, dict):
+        return ""
+    return maybe_save_full_text(Path(history_path), mid, content, str(job.get("prompt_text") or ""))
+
+
 def write_transcript(ctx, topic):
     """The topic's whole conversation as one Markdown file; returns (path, rounds)."""
     switches = topic.get("switches") or []
@@ -143,7 +174,9 @@ def write_transcript(ctx, topic):
             if answered:
                 rounds += 1
                 answered = False
-            lines += [f"## 第 {rounds} 轮 · 用户 · {row.get('time', '')}", "", content, ""]
+            full_path = _full_text_path(ctx, row)
+            body = f"{content}\n\n（完整原文见 {full_path}）" if full_path and full_path not in content else content
+            lines += [f"## 第 {rounds} 轮 · 用户 · {row.get('time', '')}", "", body, ""]
         else:
             answered = True
             label = _binding_label(current) if current.get("title") else "回复"
@@ -179,15 +212,48 @@ def _show(show, element):
         pass
 
 
-def capped(rows, limit=MESSAGE_CHARS):
-    """``rows`` with each message cut at ``limit`` characters (the rest is in the transcript file)."""
+def capped(rows, limit=MESSAGE_CHARS, *, transcript_path=None, ctx=None, max_total_bytes=0):
+    """``rows`` with each long message cut at ``limit`` characters and annotated with its full-text file path, plus
+    any display-summarized row linked to its saved full text. When ``max_total_bytes`` > 0, keeps the newest rows within
+    that UTF-8 byte budget so recent history cannot crowd out the turn's latest message."""
+    tpath = str(transcript_path) if transcript_path else ""
     out = []
     for row in rows:
-        content = row.get("content") if isinstance(row, dict) else None
-        if isinstance(content, str) and len(content) > limit:
-            row = {**row, "content": content[:limit] + CUT}
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        content = row.get("content")
+        if not isinstance(content, str):
+            out.append(row)
+            continue
+        full_path = _full_text_path(ctx, row) if ctx is not None else str(row.get("full_text_path") or "")
+        if len(content) > limit:
+            target = full_path or tpath
+            if not target and ctx is not None and getattr(ctx, "history_path", None):
+                target = save_full_text(Path(ctx.history_path), str(row.get("message_id") or ""), content)
+            suffix = f"{CUT}：{target}" if target else CUT
+            row = {**row, "content": content[:limit] + suffix}
+        elif full_path and full_path not in content:
+            row = {**row, "content": f"{content}\n（完整原文见 {full_path}）"}
         out.append(row)
-    return out
+    if max_total_bytes <= 0 or not out:
+        return out
+    kept = []
+    used = 0
+    for row in reversed(out):
+        text = str(row.get("content") or "") if isinstance(row, dict) else str(row)
+        cost = len(text.encode("utf-8")) + 16
+        if kept and used + cost > max_total_bytes:
+            break
+        kept.append(row)
+        used += cost
+    kept.reverse()
+    omitted = len(out) - len(kept)
+    if omitted > 0:
+        where = tpath or (str(ctx.history_path) if ctx is not None and getattr(ctx, "history_path", None) else "")
+        hint = f"（完整记录见 {where}）" if where else ""
+        kept.insert(0, {"role": "assistant", "content": f"（更早 {omitted} 条对话已按预算折叠{hint}）"})
+    return kept
 
 
 def settled(ctx, revision):

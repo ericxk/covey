@@ -67,7 +67,7 @@ from covey.core.locks import LOCK, topic_lock
 from covey.core.butler_opened import by_token, done, once_a_turn, record_path, request_token, save
 from covey.core.butler import is_butler_topic, is_lead
 from covey.core.state import read_object, write_json
-from covey.core.history_storage import append_history
+from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import (claim_area_root, find_topic_by_number, load_topic, mark_home, message_topic, read_topic, topic_label,
                                        retired_topic, start_marks, topic_file, topic_files, topic_title, workspace_locked)
@@ -1378,7 +1378,9 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> st
                                        items=items)
     source = source_of(env, request, owner)
     handoff = _handoff_record(env, request, butler_handoff.START, owner, items, prompt, target_topic_id=ctx.topic_id)
-    append_history(ctx.history_path, "user", content, {"message_id": mid})
+    full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
+    append_history(ctx.history_path, "user", content,
+                   {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
     queued = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=record["title"],
                                              **({"source": source} if source else {}),
                                              **({"handoff": handoff} if handoff else {}))
@@ -1568,9 +1570,11 @@ def topic_send(env, request):
         queued_job = None
         if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
             content = butler_handoff.shown(owner, text, items)
-            append_history(ctx.history_path, "user", content, {"message_id": mid})
             sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
                                                  items=items, extra=note)
+            full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
+            append_history(ctx.history_path, "user", content,
+                           {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
             queued_job = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
                                                          **({"source": source} if source else {}),
                                                          **({"handoff": handoff} if handoff else {}))
@@ -1629,9 +1633,11 @@ def topic_send(env, request):
         if refused:
             return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：{refused}", **data))
         content = butler_handoff.shown(owner, text, items)
-        append_history(ctx.history_path, "user", content, {"message_id": mid})
         sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
                                            items=items, extra=note)
+        full_path = maybe_save_full_text(ctx.history_path, mid, content, sent)
+        append_history(ctx.history_path, "user", content,
+                       {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
         # Its card is headed by the topic's title, not the owner's words about where it goes.
         if app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=title,
                                            **({"source": source} if source else {}),
@@ -1767,7 +1773,9 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
             stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
             handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
                                       source_topic_id=ctx.topic_id, target_topic_id=fork["topic_id"])
-            append_history(target.history_path, "user", content, {"message_id": mid})
+            full_path = maybe_save_full_text(target.history_path, mid, content, sent)
+            append_history(target.history_path, "user", content,
+                           {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
             if target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
                                                       **({"source": stamped} if stamped else {}),
                                                       **({"handoff": handoff} if handoff else {})) is not None:

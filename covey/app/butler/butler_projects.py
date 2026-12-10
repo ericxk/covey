@@ -69,7 +69,12 @@ def projects_list(env, request):
         return reply(True, "还没有专项" + (pending or "。"), count=0, waiting=len(waiting))
     rows, now = [], time.time()
     for record in [*live, *ended]:
-        threads = "、".join(topic_label(state, topic) or topic[:6] for topic in record.get("threads") or ()) or "还没有话题"
+        raw_threads = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
+        if len(raw_threads) > 12:
+            shown_threads = "、".join(topic_label(state, topic) or topic[:6] for topic in raw_threads[-12:])
+            threads = f"共 {len(raw_threads)} 个（最近：{shown_threads}）"
+        else:
+            threads = "、".join(topic_label(state, topic) or topic[:6] for topic in raw_threads) or "还没有话题"
         # 话题优先 on: the project's 进度一行 (app/butler/butler.py project_progress, as the snapshot says it) in place of the lead's last note.
         said = butler.project_progress(state, record, now) if topic_first.enabled() else ""
         note = "" if said else project_facts.lead_note(record)
@@ -170,7 +175,7 @@ def project_send(env, request):
 def _send(env, request, chat, state, text, path, token):
     """project_send's work once its arguments are checked and no same call came first."""
     from covey.app.butler import butler_handoff, butler_topics
-    from covey.core.history_storage import append_history
+    from covey.core.history_storage import append_history, maybe_save_full_text
     from covey.core.jobs import job_key
     from covey.core.steer import SteerRefused, SteerUncertain
 
@@ -255,7 +260,8 @@ def _send(env, request, chat, state, text, path, token):
         except SteerRefused as exc:  # Nothing was sent (rule 6).
             return done(path, note, reply(False, f"没有送进专项「{name}」负责人正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                         "等这一轮结束后再转。", **data))
-        relayed(state, record["id"], owner, mid, steer=True, items=items, log=env.runtime.log)
+        full_path = maybe_save_full_text(ctx.history_path, mid, shown, sent)
+        relayed(state, record["id"], owner, mid, steer=True, items=items, request_file=full_path, log=env.runtime.log)
         butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
         # ``job_key``: the running turn that took them, whose topics opened from here on are what came of it (app/web/web_room.py lead_turns).
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
@@ -265,7 +271,9 @@ def _send(env, request, chat, state, text, path, token):
         refused = app.submission.precheck(ctx, chat, mid)
         if refused:
             return done(path, note, reply(False, f"专项「{name}」负责人的下一轮没有提交：{refused}", **data))
-        append_history(ctx.history_path, "user", shown, {"message_id": mid})
+        full_path = maybe_save_full_text(ctx.history_path, mid, shown, sent)
+        append_history(ctx.history_path, "user", shown,
+                       {"message_id": mid, **({"full_text_path": full_path} if full_path else {})})
         if app.submission.enqueue_chat_job(ctx, shown, chat, mid, prompt_content=sent, title=name,
                                            **({"source": source} if source else {}), handoff=handoff,
                                            **({"handoff_ref": handoff_ref} if handoff_ref else {})) is None:
@@ -276,7 +284,7 @@ def _send(env, request, chat, state, text, path, token):
             from covey.app.project import project_loop
 
             project_loop.owner_turn(state, lead, chat, mid)
-        relayed(state, record["id"], owner, mid, steer=False, items=items, log=env.runtime.log)
+        relayed(state, record["id"], owner, mid, steer=False, items=items, request_file=full_path, log=env.runtime.log)
         butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
     return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}",
                                 **data, steered=False))
@@ -299,7 +307,7 @@ RELAYED_TEXT = 600
 RELAYED_FULL = 1600
 
 
-def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), log=None) -> None:
+def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), request_file="", log=None) -> None:
     """The owner's words and carried attachments of the butler turn ``owner`` handed to the lead, kept on the project record
     (``RELAYED``: message_id, text, full when longer, attachments when any, at, job, steer): read by owner_word_lines,
     triage grounds, and wake-up follow-on dispatches. Nothing without his message (``message_id``). Never raises."""
@@ -315,6 +323,7 @@ def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), log=None)
     row = {"message_id": owner.message_id, "text": cut(text, RELAYED_TEXT), "at": latest_at,
            "job": str(job_key or ""), "steer": bool(steer),
            **({"full": cut(full, RELAYED_FULL)} if full and full != text else {}),
+           **({"request_file": str(request_file)} if request_file else {}),
            **({"attachments": saved_items} if saved_items else {}),
            **({"empty_forward": True} if empty_forward else {})}
 

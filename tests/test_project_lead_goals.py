@@ -122,7 +122,7 @@ class ChecklistTest(unittest.TestCase):
         record = {"id": PID}
         self.pc.apply(record, [{"criterion": f"第 {n} 条", "state": "done", "evidence": "x"} for n in range(self.pc.MAX_TOTAL)],
                       now=NOW)
-        with self.assertRaisesRegex(ValueError, "一共最多 100 条，这次会有 101 条"):
+        with self.assertRaisesRegex(ValueError, f"一共最多 {self.pc.MAX_TOTAL} 条，这次会有 {self.pc.MAX_TOTAL + 1} 条"):
             self.pc.apply(record, [{"criterion": "多一条", "state": "done", "evidence": "x"}], now=NOW + 1)
 
     def test_an_item_turned_dropped_names_one_of_the_owners_words_the_bridge_found(self):

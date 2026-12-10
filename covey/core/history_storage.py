@@ -6,7 +6,10 @@ from __future__ import annotations
 import datetime as _dt
 import functools
 import gzip
+import hashlib
 import json
+import logging
+import re
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +19,41 @@ from covey.core import file_cache
 from covey.core.locks import resource_lock
 from covey.core.logs import append_private_text
 from covey.core.state import write_private_text
+
+_log = logging.getLogger(__name__)
+_SAFE_MESSAGE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+FULL_TEXT_DIR = "messages"
+
+
+def save_full_text(history_path: Path, key: str, full_text: str) -> str:
+    """Persist lossless full text beside ``history_path`` under ``messages/<key>.md``; '' on empty text or write error."""
+    cleaned = str(full_text or "").strip()
+    if not cleaned:
+        return ""
+    raw_key = str(key or "").strip()
+    if raw_key and _SAFE_MESSAGE_ID.fullmatch(raw_key) and raw_key not in (".", ".."):
+        stem = raw_key
+    else:
+        stem = "msg-" + hashlib.sha256((raw_key or cleaned).encode("utf-8")).hexdigest()[:16]
+    target = Path(history_path).parent / FULL_TEXT_DIR / f"{stem}.md"
+    try:
+        if not target.exists():
+            write_private_text(target, cleaned + "\n")
+        return str(target)
+    except OSError as exc:
+        _log.warning("full message text not saved path=%s: %s", target, type(exc).__name__)
+        return ""
+
+
+def maybe_save_full_text(history_path: Path, key: str, shown: str, full_text: str) -> str:
+    """Save ``full_text`` beside ``history_path`` only when it carries meaningful content omitted from ``shown``."""
+    shown_norm = " ".join(str(shown or "").split())
+    full_norm = " ".join(str(full_text or "").split())
+    if not full_norm or full_norm == shown_norm:
+        return ""
+    if not (len(full_norm) > len(shown_norm) + 40 or shown_norm.endswith("…")):
+        return ""
+    return save_full_text(history_path, key, full_text)
 
 
 class MaintenanceGate:
@@ -140,6 +178,7 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
             "job_id",
             "source_op",
             "handoff_ref",
+            "full_text_path",
         ):
             value = event.get(key)
             if value not in (None, "", [], {}):

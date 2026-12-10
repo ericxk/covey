@@ -32,7 +32,7 @@ from covey.app.prompts import (GROUP_RULES, MEMORY_FIX_RULE, REMEMBER_RULE, brid
                                         note_docs_block, turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
 from covey.app.turns.recovery_cards import paint_answered
-from covey.app.launch.switch_handoff import capped, relay_handoff
+from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agy_tools, context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
@@ -828,8 +828,11 @@ class Runs:
         earlier = self._dedup_earlier_topic_root(earlier_history(history_snapshot, job.message_id, said), root_id, said)
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.
-        # After a switch each earlier message is cut short: the transcript file has them whole.
-        return ctx, first_turn_message(user_text, capped(earlier) if handoff else earlier) + handoff
+            return ctx, first_turn_message(user_text, earlier) + handoff
+        # Bound every earlier message with a full-text path so recent history never crowds out the latest message.
+        bounded = capped(earlier, transcript_path=transcript_path_of(handoff), ctx=ctx,
+                         max_total_bytes=RECENT_HISTORY_BUDGET_BYTES)
+        return ctx, first_turn_message(user_text, bounded) + handoff
 
     def team_group(self, ctx: BridgeContext, job: ReplyJob | None) -> bool:
         """Whether ``job``'s topic is an ordinary topic of a group open to its members (app/access.py active), whose rules

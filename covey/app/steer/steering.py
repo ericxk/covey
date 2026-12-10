@@ -28,7 +28,7 @@ from covey.core.butler import traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
-from covey.core.history_storage import append_history
+from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.message_ref import feishu_message_id, is_feishu_message_id, normalize_reply_target
 from covey.core.text import literal
 from covey.core.topics import load_topic, message_topic, remember_topic_message
@@ -432,7 +432,12 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked)
         steer_ref = ((requeue.get("handoff") or {}).get("handoff_ref")
                      if isinstance(requeue, dict) and isinstance(requeue.get("handoff"), dict) else None)
-        history_meta = {"message_id": mid, **({"handoff_ref": dict(steer_ref)} if isinstance(steer_ref, dict) and steer_ref else {})}
+        full_path = maybe_save_full_text(ctx.history_path, mid, shown, text) if (record_history and shown) else ""
+        history_meta = {
+            "message_id": mid,
+            **({"handoff_ref": dict(steer_ref)} if isinstance(steer_ref, dict) and steer_ref else {}),
+            **({"full_text_path": full_path} if full_path else {}),
+        }
         if merged is not None:
             if record_history:
                 append_history(ctx.history_path, "user", shown or text, history_meta)

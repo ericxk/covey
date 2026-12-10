@@ -31,6 +31,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import logging
 import re
 import sys
 import threading
@@ -75,6 +76,8 @@ from covey.feishu.message_request import configure_top_level
 HARNESS = contract.HARNESS  # Its Harness when the settings name none (core/butler_settings.py Settings.harness).
 RELEASE = Path(__file__).resolve().parents[3]  # covey/app/butler/butler.py -> the release's root
 SNAPSHOT = "main-snapshot.json"
+SNAPSHOT_BUDGET_BYTES = 24 * 1024  # Target byte ceiling for the butler snapshot so it never crowds out user words.
+LOGGER = logging.getLogger(__name__)
 RESULTS = turn_words.RESULTS  # How the snapshot says a result ended (core/board_read.py BOARD_RESULTS).
 ROWS = 15  # Per group; topics_list has the rest.
 LINE = 100
@@ -635,6 +638,15 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     if track and harness is not None:
         ctx, prompt, note = track_start(ctx, job, prompt, session_id, harness, log)
         whole = not session_id and not ctx.options.get("track_fork")
+    # How it asks the owner while the turn runs: its Harness's question tool, or the checkpoint (W2-A).
+    ask = ask_of(ctx, harness)
+    # The butler's rules at the system level with the bridge rules (app/turns/runs.py bridge_rules), else at the message's head.
+    rules = "" if rules_sent.at_system(job) else own_rules(ctx, ask)
+    extra = digest_note(ctx, job, key, track, note, log, whole=whole)
+    reserved = (len(rules.encode("utf-8")) + len(extra.encode("utf-8"))
+                + len(str(prompt or "").encode("utf-8")) + project_lead.TURN_TAIL_RESERVE_BYTES)
+    snap_budget = min(SNAPSHOT_BUDGET_BYTES,
+                      max(project_lead.MIN_STATE_BUDGET_BYTES, project_lead.PROMPT_SAFE_BYTES - reserved))
     try:
         # A request this turn takes compacts the session first; one left to the idle compaction does not.
         request = None if track else compaction.request(ctx)
@@ -642,15 +654,12 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
         # when the turn's plan says the conversation may have lost what earlier turns told it (app/memory/rules_sent.py).
         snapshot = take_snapshot(ctx, job.chat_id, key, save=not track,
                                  full=bool(track) or not session_id or not compaction.supported(ctx)
-                                 or (request is not None and not left_for_idle(request)) or rules_sent.lost(job))
+                                 or (request is not None and not left_for_idle(request)) or rules_sent.lost(job),
+                                 budget_bytes=snap_budget, log=log)
     except Exception as exc:  # noqa: BLE001 - the owner's message goes on without it
         log(f"main thread snapshot unavailable job=#{job.job_id}: {type(exc).__name__}")
         snapshot = "[快照暂时读不到，需要时用 topics_list]"
-    # How it asks the owner while the turn runs: its Harness's question tool, or the checkpoint (W2-A).
-    ask = ask_of(ctx, harness)
-    # The butler's rules at the system level with the bridge rules (app/turns/runs.py bridge_rules), else at the message's head.
-    rules = "" if rules_sent.at_system(job) else own_rules(ctx, ask)
-    return ctx, butler_message(snapshot, prompt, digest_note(ctx, job, key, track, note, log, whole=whole), ask, rules=rules)
+    return ctx, butler_message(snapshot, prompt, extra, ask, rules=rules)
 
 
 def note_alongside(ctx, job, log) -> None:
@@ -887,30 +896,88 @@ def project_progress(state, record, now) -> str:
     return said[:PROGRESS_LINE - 1] + "…" if len(said) > PROGRESS_LINE else said
 
 
-def render_snapshot(groups, previous, *, full, at, receipts) -> str:
-    """``previous``: the groups the last turn read, when this one says only what changed."""
-    sections, shown = [], 0
+_SNAPSHOT_TRIM_STEPS = (
+    ("gone", 3), ("gone", 0),
+    ("opened", 8), ("opened", 3), ("opened", 0),
+    ("projects_clip", 90), ("projects", 25), ("projects", 12), ("projects", 6), ("projects", 3), ("projects", 0),
+    ("result", 8), ("result", 4), ("result", 2), ("result", 0),
+    ("running", 8), ("running", 4), ("running", 2), ("running", 0),
+    ("waiting", 8), ("waiting", 4), ("waiting", 2), ("waiting", 1),
+)
+
+
+def render_snapshot(groups, previous, *, full, at, receipts, budget_bytes=SNAPSHOT_BUDGET_BYTES, log=None) -> str:
+    """``previous``: the groups the last turn read, when this one says only what changed. When ``budget_bytes`` is
+    exceeded, trims lower-priority sections (gone, opened, projects, result, running) first while keeping waiting
+    items intact and logging the exact trimmed bytes."""
+    entries, shown = [], 0
     for key, name in (*GROUPS, *((PROJECT_GROUP,) if "projects" in groups else ())):
         rows = groups[key]
         changed = rows if full else {topic: text for topic, text in rows.items() if previous.get(key, {}).get(topic) != text}
-        name = name if receipts or key != "result" else NO_RECEIPTS
+        display_name = name if receipts or key != "result" else NO_RECEIPTS
         if changed or (full and (rows or key != PROJECT_GROUP[0])):
             limit, more = (PROJECT_ROWS, "projects_list") if key == PROJECT_GROUP[0] else (ROWS, "topics_list")
-            items = [f"- {text}" for text in list(changed.values())[:limit]]
-            if len(changed) > limit:
-                items.append(f"- 另有 {len(changed) - limit} 个，用 {more} 看")
-            sections.append("\n".join((f"{name}：", *(items or ["（无）"]))))
+            entries.append(("group", key, display_name, list(changed.values()), limit, more))
             shown += len(changed)
         gone = [] if full else [text for topic, text in previous.get(key, {}).items() if topic not in rows]
         if gone and key != "opened":
-            sections.append("\n".join((f"不再在“{name}”：", *(f"- {text}" for text in gone[:ROWS]))))
+            entries.append(("gone", key, display_name, gone, ROWS, ""))
             shown += len(gone)
     head = ("[快照 {}：全部]" if full else "[快照 {}：只列和上一轮相比变了的，其余没变]" if shown
             else "[快照 {}：和上一轮相比没有变化]").format(at)
-    return "\n".join((head, *sections))
+
+    def render(caps: dict[str, int], gone_cap: int, project_clip: int) -> str:
+        sections = []
+        for kind, key, display_name, values, default_limit, more in entries:
+            if kind == "group":
+                limit = min(default_limit, caps.get(key, default_limit))
+                chosen = values[:limit]
+                if key == PROJECT_GROUP[0] and project_clip > 0:
+                    chosen = [cut(text, project_clip) for text in chosen]
+                items = [f"- {text}" for text in chosen]
+                if len(values) > limit:
+                    items.append(f"- 另有 {len(values) - limit} 个，用 {more} 看")
+                sections.append("\n".join((f"{display_name}：", *(items or ["（无）"]))))
+            else:
+                limit = min(default_limit, gone_cap)
+                items = [f"- {text}" for text in values[:limit]]
+                if len(values) > limit:
+                    items.append(f"- 另有 {len(values) - limit} 个")
+                sections.append("\n".join((f"不再在“{display_name}”：", *items)))
+        return "\n".join((head, *sections))
+
+    text = render({}, ROWS, 0)
+    before_bytes = len(text.encode("utf-8"))
+    if not budget_bytes or budget_bytes <= 0 or before_bytes <= budget_bytes:
+        return text
+    target = max(1024, budget_bytes - 200)
+    caps: dict[str, int] = {}
+    gone_cap = ROWS
+    project_clip = 0
+    for target_key, val in _SNAPSHOT_TRIM_STEPS:
+        if target_key == "gone":
+            gone_cap = val
+        elif target_key == "projects_clip":
+            project_clip = val
+        else:
+            caps[target_key] = val
+        text = render(caps, gone_cap, project_clip)
+        if len(text.encode("utf-8")) <= target:
+            break
+    after_bytes = len(text.encode("utf-8"))
+    trimmed = max(0, before_bytes - after_bytes)
+    notice = (f"[快照已按预算裁剪：共裁剪 {trimmed} 字节（{before_bytes} → {after_bytes} 字节），"
+              "用户原话保持完整；更多列表用 topics_list、projects_list 查]")
+    msg = f"butler snapshot trimmed before={before_bytes} after={after_bytes} trimmed={trimmed} budget={budget_bytes}"
+    if callable(log):
+        log(msg)
+    else:
+        LOGGER.warning(msg)
+    return text + "\n" + notice
 
 
-def take_snapshot(ctx, chat, key, *, full, now=None, save=True) -> str:
+def take_snapshot(ctx, chat, key, *, full, now=None, save=True,
+                  budget_bytes=SNAPSHOT_BUDGET_BYTES, log=None) -> str:
     """This turn's snapshot text; saved, for the next turn to compare with (``save`` False: a track's, which only reads
     the record and leaves it as the butler's last turn made it)."""
     now = time.time() if now is None else now
@@ -927,7 +994,8 @@ def take_snapshot(ctx, chat, key, *, full, now=None, save=True) -> str:
     full = full or compacted or not settled or not isinstance(previous, dict)
     groups = snapshot_groups(ctx, chat, now)
     text = render_snapshot(groups, previous if isinstance(previous, dict) else {}, full=full,
-                           at=time.strftime("%m-%d %H:%M", time.localtime(now)), receipts=(ctx.state_dir / SEEN_FILE).exists())
+                           at=time.strftime("%m-%d %H:%M", time.localtime(now)), receipts=(ctx.state_dir / SEEN_FILE).exists(),
+                           budget_bytes=budget_bytes, log=log)
     if save:
         write_json(path, {"schema_version": 1, "job": key, "at": now, "groups": groups}, ensure_ascii=False)
     return text

@@ -32,6 +32,7 @@ Rules 1 and 6 (AGENTS.md): the records are written under their own lock and noth
 from __future__ import annotations
 
 import dataclasses
+import logging
 import re
 import secrets
 import sys
@@ -75,6 +76,21 @@ HEAVY_CTX_PCT = 60  # Latest context_tokens / context_window percentage.
 HEAVY_CTX_FALLBACK = 500_000  # Fallback context_tokens threshold when the backend omits context_window.
 HEAVY_STEERS = 2  # Mid-turn supplements already sent into the running job.
 LEAD_WINDOW_SECONDS = 24 * 3600
+ENDED_TOPICS_SHOWN = 8  # Older ended topics kept in full before folding; the rest are counted with tool hints.
+MET_CHECKLIST_SHOWN = 5  # Most recently satisfied checklist items shown in a new session; older ones fold to ids.
+STATE_PACK_BUDGET_BYTES = 36 * 1024  # Target byte ceiling for foldable state sections (inbox/questions/user words stay outside).
+PROMPT_SAFE_BYTES = 140 * 1024  # Safe total prompt ceiling across Harnesses (headroom below agy CLI's ~191.6 KB cutoff).
+MIN_STATE_BUDGET_BYTES = 4 * 1024  # Minimum floor for foldable state even when user input is huge.
+TURN_TAIL_RESERVE_BYTES = 12 * 1024  # Reserve for separators and framing around rules, state pack, and user message.
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclasses.dataclass(frozen=True)
+class PackBudget:
+    """Budget constraints and logger for ``state_pack`` so foldable state never crowds out inbox or user words."""
+    state_bytes: int | None = STATE_PACK_BUDGET_BYTES
+    max_pack_bytes: int | None = None
+    log: object = None
 
 # What the lead may do itself, on any Harness: read and search, and its Bridge tools; it changes nothing and runs no command
 # (the work is the threads'). Its turn is held to LEAD (core/harness.py): Claude Code gets Read, Grep and Glob, Codex its
@@ -652,11 +668,18 @@ def member_row(state_dir, topic_id) -> dict:
     artifacts = checkpoint.get("artifacts")
     artifacts = [str(item) for item in artifacts if item] if isinstance(artifacts, list) else []
     load = topic_load(state_dir, topic_id, records)
+    updated_at = board_read.ended_at(latest) if latest else 0.0
+    if not updated_at and latest:
+        raw_ts = latest.get("updated_at")
+        if not raw_ts:
+            raw_ts = latest.get("created_at")
+        updated_at = epoch_seconds(raw_ts) or 0.0
     return {"topic_id": topic_id, "label": topic_label(state_dir, topic_id) or topic_id[:8],
             "title": topic_title(state_dir, topic_id) or "（没有标题）", "status": status_words,
             "said": cut(said, LINE), "artifacts": artifacts[:3],
             "live": is_live, "waiting": is_waiting,
             "ended": status in ENDED or status == "continued" or (wait is not None and wait.only_set_aside),
+            "updated_at": float(updated_at),
             "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
             "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
             "branch": load["branch"], "heavy": load["heavy"]}
@@ -720,11 +743,16 @@ def deploy_block(state_dir, record) -> str:
     return (f"合进待部署（{len(rows)} 轮还没部署，怎么办见规则的“部署先看记忆”）{more}：\n" + "\n".join(lines))
 
 
-def thread_line(row) -> str:
+def thread_line(row, compact=False) -> str:
     # Volatile live metrics (elapsed minutes, active steers, queued turns) only appear on live rows so ended rows keep stable digests for pack_sent dedup.
     status = row["status"]
     if row.get("live") and not row.get("waiting") and row.get("running_minutes", 0) >= 1:
         status = f"{status} {row['running_minutes']} 分"
+    if compact:
+        parts = [f"{row['label']} · {cut(row['title'], 24)} · {status}"]
+        if row["said"]:
+            parts.append(cut(row["said"], 48))
+        return "- " + " · ".join(parts)
     parts = [f"{row['label']} · {cut(row['title'], 40)} · {status}"]
     if row.get("turns", 0) >= 2:
         parts.append(f"{row['turns']} 轮")
@@ -1010,19 +1038,21 @@ def owner_word_lines(state_dir, record) -> list:
     app/butler/butler_projects.py project_send, WAVE12 C2: his message in the butler's chat, his words), the newest first (at most
     OWNER_WORDS_SHOWN), each naming itself as project_answer's evidence does: msg:<message id>."""
     lead = str(record.get("lead_topic_id") or "")
-    rows = [(epoch_seconds(job.get("created_at")) or 0, str(job["message_id"]), job.get("user_text"), "")
+    rows = [(epoch_seconds(job.get("created_at")) or 0, str(job["message_id"]), job.get("user_text"), "", "")
             for job in (topic_job_records(state_dir, lead) if lead else ()) if owner_message(job)]
     seen = {row[1] for row in rows}
-    rows += [(float(item.get("at") or 0), str(item["message_id"]), item.get("text"), "（管家转来）")
+    rows += [(float(item.get("at") or 0), str(item["message_id"]), item.get("text"), "（管家转来）",
+              str(item.get("request_file") or ""))
              for item in record.get("relayed") or () if isinstance(item, dict) and item.get("message_id")
              and is_owner_direct_message_id(item["message_id"]) and item["message_id"] not in seen]
     rows.sort(key=lambda row: row[0], reverse=True)
     return [f"- msg:{message} · {stamp(at)} · {via}{cut(text, OWNER_WORDS_TEXT)}"
-            for at, message, text, via in rows[:OWNER_WORDS_SHOWN]]
+            + (f"（完整原文见 {req_file}）" if req_file else "")
+            for at, message, text, via, req_file in rows[:OWNER_WORDS_SHOWN]]
 
 
 def origin_pointer_lines(record) -> list:
-    """Lossless pointers to kickoff full-text file, recent relayed messages (when triage is off), and
+    """Lossless pointers to kickoff full-text file, recent relayed messages (and their full-text files), and
     deduplicated attachment paths for session creation or rebuild."""
     from covey.core.attachments import attachments_from_dicts
 
@@ -1040,11 +1070,15 @@ def origin_pointer_lines(record) -> list:
     for relayed_row in (row["relayed"] or ())[-OWNER_WORDS_SHOWN:]:
         if not isinstance(relayed_row, dict):
             continue
-        item_row = {"text": "", "full": "", "at": 0, "attachments": (), **relayed_row}
+        item_row = {"text": "", "full": "", "at": 0, "attachments": (), "request_file": "", **relayed_row}
+        relayed_file = str(item_row["request_file"] or "")
         if not triage_on:
             text = str(item_row["text"] or item_row["full"] or "").strip()
             if text:
-                lines.append(f"- [转交 · {stamp(item_row['at'])}] {cut(text, OWNER_WORDS_TEXT)}")
+                suffix = f"（完整原文见 `{relayed_file}`）" if relayed_file else ""
+                lines.append(f"- [转交 · {stamp(item_row['at'])}] {cut(text, OWNER_WORDS_TEXT)}{suffix}")
+        elif relayed_file:
+            lines.append(f"- [转交全文 · {stamp(item_row['at'])}] `{relayed_file}`")
         for item in attachments_from_dicts(item_row["attachments"]):
             if item.path and item.path not in att_paths:
                 att_paths.append(item.path)
@@ -1119,32 +1153,66 @@ def delivering(item) -> str:
     return (project_checklist.topics_of(item) or [""])[0]
 
 
-def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
+def checklist_block(state_dir, record, rows, detail=False, full=True, *,
+                    met_limit=None, keep_ids=(), compact_met=False, open_gaps=None) -> str:
     """The 目标检查表 and the 协作 gaps not dealt with, as the pack says them (core/project_checklist.py): the items with no short
     title under the head (``UNTITLED_HEAD``), an item a line (its id, state, short title or ``NO_TITLE_MARK``, criterion, the
     topic that delivers it and how that topic is, what it waits on, the evidence, the gap); then what to
     look into: an item met while one it needs is not, an item not met whose topic has ended (its claim is to be checked
     against the criterion); then the open gaps. ``rows``: ``member_rows``. ``detail``: for the tool's answer, an item says the
     other topics on it too (``topics``), what a ``topics`` of a change replaces. The topic an item's line names is ``delivering``.
-    ``full`` false (a resumed session, which has had them whole): the items met fold into one line of their ids (W2-C)."""
+    ``full`` false (a resumed session, which has had them whole): the items met fold into one line of their ids (W2-C).
+    ``met_limit``: cap the number of satisfied items expanded in full (keeping newest plus ``keep_ids`` and conflict rows);
+    older satisfied items fold into one summary line pointing to ``project_checklist``."""
     entries = project_checklist.items(record)
     out = []
     if entries:
         by_topic = {row["topic_id"]: row for row in rows}
         states = {item["id"]: item["state"] for item in entries}
-        met = sum(1 for item in entries if item["state"] in project_checklist.MET)
+        met_entries = [(idx, item) for idx, item in enumerate(entries) if item["state"] in project_checklist.MET]
         missing = project_checklist.untitled(entries)
-        out.append(f"目标检查表（{len(entries)} 条：{met} 条满足或不做了，{len(entries) - met} 条没满足）：")
+        out.append(f"目标检查表（{len(entries)} 条：{len(met_entries)} 条满足或不做了，{len(entries) - len(met_entries)} 条没满足）：")
         if missing:
             out.append(UNTITLED_HEAD.format(n=len(missing), ids=id_list(missing, FOLDED_SHOWN)))
-        folded = [] if full else [item["id"] for item in entries if item["state"] in project_checklist.MET]
-        if folded:
-            out.append(f"- 满足或不做了：{id_list(folded, FOLDED_SHOWN)}（续接的会话里只列 id）")
+        conflict_rows = project_checklist.conflicts(record)
+        folded: list[str] = []
+        fold_line = ""
+        if not detail and not full:
+            folded = [item["id"] for _, item in met_entries]
+            if folded:
+                fold_line = f"- 满足或不做了：{id_list(folded, FOLDED_SHOWN)}（续接的会话里只列 id）"
+        elif met_limit is not None and len(met_entries) > max(0, met_limit):
+            kept_met = set(keep_ids)
+            if met_limit > 0:
+                kept_met |= {item["id"] for item, _ in conflict_rows}
+                ranked = sorted(
+                    met_entries,
+                    key=lambda pair: (float(pair[1]["done_at"] if pair[1]["done_at"] else pair[1]["at"]), pair[0]),
+                    reverse=True,
+                )
+                kept_met |= {item["id"] for _, item in ranked[:met_limit]}
+            folded = [item["id"] for _, item in met_entries if item["id"] not in kept_met]
+            if folded:
+                prefix = "更早满足或不做了" if len(folded) < len(met_entries) else "满足或不做了"
+                fold_line = f"- {prefix}（{len(folded)} 条）：{id_list(folded, FOLDED_SHOWN)}（要查明细用 project_checklist）"
+        if fold_line:
+            out.append(fold_line)
+        folded_set = set(folded)
+        keep_set = set(keep_ids)
         for item in entries:
-            if item["id"] in folded:
+            if item["id"] in folded_set:
                 continue
             topic = delivering(item)
             row = by_topic.get(topic)
+            if compact_met and item["state"] in project_checklist.MET and item["id"] not in keep_set:
+                parts = [item["id"], project_checklist.STATE_WORDS[item["state"]],
+                         f"「{item['title']}」" if item["title"] else cut(item["criterion"], 24),
+                         (f"{row['label'] if row else topic_label(state_dir, topic) or topic[:8]}"
+                          if topic else "无话题")]
+                if item["evidence"]:
+                    parts.append("证据：" + cut(item["evidence"], 80))
+                out.append("- " + " · ".join(parts))
+                continue
             parts = [item["id"], project_checklist.STATE_WORDS[item["state"]],
                      f"「{item['title']}」" if item["title"] else NO_TITLE_MARK, item["criterion"],
                      (f"{row['label'] if row else topic_label(state_dir, topic) or topic[:8]}"
@@ -1158,7 +1226,7 @@ def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
                                                for need in item["needs"]))
             parts += [f"{name}：{item[key]}" for key, name in (("evidence", "证据"), ("gap", "缺口")) if item[key]]
             out.append("- " + " · ".join(parts))
-        for item, waiting in project_checklist.conflicts(record):
+        for item, waiting in conflict_rows:
             out.append(f"⚠️ {item['id']} 标了{project_checklist.STATE_WORDS[item['state']]}，但它依赖的 {'、'.join(waiting)} "
                        "还没满足：核对是不是冲突，或漏了前置结果。")
         for item in entries:
@@ -1168,9 +1236,9 @@ def checklist_block(state_dir, record, rows, detail=False, full=True) -> str:
                            "对照这条标准核对它的交付和证据，缺什么就让它返工。")
     else:
         out.append(CHECKLIST_EMPTY)
-    open_gaps = project_checklist.gaps(record, inbox_items(state_dir, record["id"]))
-    if open_gaps:
-        out += [GAPS_HEAD, *(f"- {gap['id']} · {stamp(gap['at'])} · {cut(gap['text'], 200)}" for gap in open_gaps)]
+    gaps_list = project_checklist.gaps(record, inbox_items(state_dir, record["id"])) if open_gaps is None else open_gaps
+    if gaps_list:
+        out += [GAPS_HEAD, *(f"- {gap['id']} · {stamp(gap['at'])} · {cut(gap['text'], 200)}" for gap in gaps_list)]
     return "\n".join(out)
 
 
@@ -1374,8 +1442,94 @@ def handovers_block(state_dir, record) -> str:
     return "\n".join(lines)
 
 
+_FOLD_TRIM_ORDER = (
+    "struck", "library", "notes", "decisions", "origin_pointers",
+    "owner_words", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals",
+)
+_DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "origin_pointers", "owner_words", "reopened"})
+
+
+def _topics_block(rows, full_lines, *, sent, named, attention, ended_limit, compact=False) -> str:
+    """Render the project's topic list, keeping live, inbox-named, attention and newest ended topics."""
+    if not rows:
+        return "话题（还没有）："
+    unchanged_ids: set[str] = set()
+    if isinstance(sent, dict) and isinstance(sent.get("topics"), dict):
+        unchanged_ids = {
+            row["topic_id"] for row in rows
+            if not row["live"] and row["ended"] and row["topic_id"] not in named
+            and sent["topics"].get(row["topic_id"]) == digest(full_lines[row["topic_id"]])
+        }
+    candidates = [row for row in rows if row["topic_id"] not in unchanged_ids]
+    priority_ids = {
+        row["topic_id"] for row in candidates
+        if row["live"] or not row["ended"] or row["topic_id"] in named or row["topic_id"] in attention
+    }
+    other_ended = [(idx, row) for idx, row in enumerate(candidates) if row["topic_id"] not in priority_ids]
+    folded_ended = 0
+    kept_ids = set(priority_ids)
+    if ended_limit is not None and len(other_ended) > max(0, ended_limit):
+        ranked = sorted(other_ended, key=lambda pair: (float(pair[1].get("updated_at") or 0.0), pair[0]), reverse=True)
+        kept_ids |= {row["topic_id"] for _, row in ranked[:max(0, ended_limit)]}
+        folded_ended = len(other_ended) - max(0, ended_limit)
+    else:
+        kept_ids |= {row["topic_id"] for _, row in other_ended}
+    shown = [row for row in candidates if row["topic_id"] in kept_ids]
+    rendered = [thread_line(row, compact=True) if compact else full_lines[row["topic_id"]] for row in shown]
+    parts = [f"话题（{len(rows)} 个，{sum(1 for row in rows if row['live'])} 个没结束）：", *rendered]
+    if unchanged_ids:
+        parts.append(TOPICS_LEFT.format(count=len(unchanged_ids)))
+    if folded_ended:
+        parts.append(f"另有 {folded_ended} 个更早结束的话题已折叠（查历史话题用 topics_list 或 topics_search，看明细用 topic_read）。")
+    return "\n".join(parts)
+
+
+def _trim_foldable_blocks(blocks: list[tuple[str, str]], budget_bytes: int) -> list[tuple[str, str]]:
+    """Trim lower-priority foldable state blocks on line boundaries so their UTF-8 size fits ``budget_bytes``."""
+    out = [(name, text) for name, text in blocks if text]
+    total = len("\n\n".join(text for _, text in out).encode("utf-8"))
+    if total <= budget_bytes:
+        return out
+    index_by_name = {name: idx for idx, (name, _) in enumerate(out)}
+    for name in _FOLD_TRIM_ORDER:
+        if total <= budget_bytes:
+            break
+        idx = index_by_name.get(name)
+        if idx is None or not out[idx][1]:
+            continue
+        text = out[idx][1]
+        cur_bytes = len(text.encode("utf-8"))
+        over = total - budget_bytes
+        target_bytes = max(0, cur_bytes - over)
+        if name in _DROPPABLE_BLOCKS and target_bytes < 160:
+            out[idx] = (name, "")
+        else:
+            lines = text.splitlines()
+            if len(lines) <= 1:
+                if name in _DROPPABLE_BLOCKS:
+                    out[idx] = (name, "")
+                else:
+                    continue
+            else:
+                kept = [lines[0]]
+                used = len(lines[0].encode("utf-8"))
+                reserve = 72
+                for line in lines[1:]:
+                    need = len(line.encode("utf-8")) + 1
+                    if used + need + reserve > target_bytes:
+                        break
+                    kept.append(line)
+                    used += need
+                omitted = len(lines) - len(kept)
+                if omitted > 0:
+                    kept.append(f"- …（按预算折叠了其余 {omitted} 行）")
+                out[idx] = (name, "\n".join(kept))
+        total = len("\n\n".join(part for _, part in out if part).encode("utf-8"))
+    return [(name, text) for name, text in out if text]
+
+
 def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=None, keep=None,
-               words="") -> str:
+               words="", budget=None) -> str:
     """The pack at the head of the lead's turn ``key``. ``full``: the whole of it (a new session); else the parts that
     change between turns (members, memory, style, inbox, decisions), the goal being in the session already.
     ``receipts``: the inbox's items when the caller has taken them. The memory is the store's 规矩 and 决定 in the lead's own
@@ -1384,111 +1538,196 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     turn's start (a resumed session: what was voided since then is said); with the triage on, the owner's own
     words (``owner_word_lines``: grounds project_answer may name, W0-2). With 协作 on (COVEY_COLLAB=1) also
     the 简报 (``brief_block``: its background in a new session only), the 目标检查表 and the open 协作 gaps (``checklist_block``:
-    a resumed session's items met in one line) and the inbox in groups (``inbox_block``), in a new session and a resumed one.
-    A resumed session gets what the library has new since its previous turn began (``library_added``), and a turn after one
-    the owner stopped the receipts that one had taken (``stopped_block``).
+    a resumed session's items met in one line; a new session folds older satisfied items past ``MET_CHECKLIST_SHOWN``) and
+    the inbox in groups (``inbox_block``), in a new session and a resumed one. A resumed session gets what the library has new
+    since its previous turn began (``library_added``), and a turn after one the owner stopped the receipts that one had taken
+    (``stopped_block``).
 
     ``sent`` (a resumed session's, app/memory/rules_sent.py: what it read of the pack before, ``pack_sent``): three parts only say
     what changed (WAVE12 C9): the topics, only those not ended, whose line changed or that a receipt of this turn names,
     the rest counted; the memory, only its version when that did not change; the decisions, only the new ones. ``keep``: a
-    dict given gets what this pack says of those three (``topics``, ``memory``, ``decisions``), for ``pack_sent``."""
+    dict given gets what this pack says of those three (``topics``, ``memory``, ``decisions``), for ``pack_sent``.
+    ``budget`` (``PackBudget`` or byte int): bounds foldable state blocks while always preserving questions, handovers,
+    stopped receipts and inbox intact, logging any budget-driven trimming."""
     style = style_of(record)
     if receipts is None:
         receipts = take_receipts(state_dir, record["id"], key)
     collab_on = turn_source.enabled()
-    out = [f"[专项状态：{record.get('name') or record['id']}]"]
+    header_parts = [f"[专项状态：{record.get('name') or record['id']}]"]
     if full:
-        out.append("目标和完成标准：\n" + (record.get("goal") or "（用户没有写目标：第一轮先问清楚，或按专项名推断）")
-                   + ("\n你写下的（project_goal）：" + lead_goal(record) if lead_goal(record) else ""))
+        header_parts.append("目标和完成标准：\n" + (record.get("goal") or "（用户没有写目标：第一轮先问清楚，或按专项名推断）")
+                            + ("\n你写下的（project_goal）：" + lead_goal(record) if lead_goal(record) else ""))
     if not lead_goal(record):
-        out.append("（还没用 project_goal 写专项的目标：这一轮写一句给用户看的，说清要做成什么、做到什么算完）")
+        header_parts.append("（还没用 project_goal 写专项的目标：这一轮写一句给用户看的，说清要做成什么、做到什么算完）")
     if full:
         name, value = device_workspace(state_dir, record)
         if value:
-            out.append(DEVICE_PLACE.format(name=name or value, value=value, alias=value.split(":", 1)[0]))
+            header_parts.append(DEVICE_PLACE.format(name=name or value, value=value, alias=value.split(":", 1)[0]))
+    header_block = "\n\n".join(header_parts)
+
     rows = member_rows(state_dir, record)
-    lines = {row["topic_id"]: thread_line(row) for row in rows}
-    shown = rows
-    if isinstance(sent, dict) and isinstance(sent.get("topics"), dict):
-        named = {str(item.get("thread") or "") for item in receipts or () if isinstance(item, dict)}
-        shown = [row for row in rows if row["live"] or row["topic_id"] in named
-                 or sent["topics"].get(row["topic_id"]) != digest(lines[row["topic_id"]])]
-    out.append("话题（" + (f"{len(rows)} 个，{sum(1 for row in rows if row['live'])} 个没结束" if rows else "还没有") + "）："
-               + ("\n" + "\n".join(lines[row["topic_id"]] for row in shown) if shown else "")
-               + ("\n" + TOPICS_LEFT.format(count=len(rows) - len(shown)) if len(shown) < len(rows) else ""))
+    full_lines = {row["topic_id"]: thread_line(row) for row in rows}
+    named = {str(item.get("thread") or "") for item in receipts or () if isinstance(item, dict) and item.get("thread")}
+    open_gaps = project_checklist.gaps(record, inbox_items(state_dir, record["id"])) if collab_on else []
+    attention: set[str] = set()
     if collab_on:
-        out += [brief_block(state_dir, record, rows, full=full), checklist_block(state_dir, record, rows, full=full)]
+        for item in project_checklist.items(record):
+            if item["state"] not in project_checklist.MET:
+                attention.update(project_checklist.topics_of(item))
+        attention.update(str(gap.get("thread") or "") for gap in open_gaps if gap.get("thread"))
+    brief_text = brief_block(state_dir, record, rows, full=full) if collab_on else ""
     waiting = deploy_block(state_dir, record)
-    if waiting:
-        out.append(waiting)
     granted = project_approvals.active_lines(record)
-    if granted:
-        out.append("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted))
+    approvals_text = ("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted)) if granted else ""
+
     notes = []
     if core_memory.enabled():  # The store's three kinds (T908 M5); off, the three parts every reader read before.
         memory, notes = store_memory(state_dir, record, since=None if full else since, words=words)
         head = STORE_HEAD
     else:
-        rows = project_memory.entries(state_dir, record)
-        view = core_memory.project_view(rows + project_context.decision_rows(state_dir, record["id"], rows), record["id"],
-                                        since=None if full else since)
+        mem_rows = project_memory.entries(state_dir, record)
+        view = core_memory.project_view(mem_rows + project_context.decision_rows(state_dir, record["id"], mem_rows),
+                                        record["id"], since=None if full else since)
         memory = memory_lines(view, memory_codes(state_dir, record["id"]) if view["parts"] else None)
         head = LEAD_MEMORY_HEAD
     memory_version = digest("\n".join(memory))
     if memory and isinstance(sent, dict) and sent.get("memory") == memory_version:
-        out.append(MEMORY_SAME.format(version=memory_version))
+        memory_text = MEMORY_SAME.format(version=memory_version)
     elif memory:
-        out.append(head + "\n" + "\n".join(memory))
-    if notes:
-        out.append("\n".join(notes))
-    words = owner_word_lines(state_dir, record) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
-    if words:
-        out.append(OWNER_WORDS_HEAD + "\n" + "\n".join(words))
+        memory_text = head + "\n" + "\n".join(memory)
+    else:
+        memory_text = ""
+    notes_text = "\n".join(notes) if notes else ""
+    owner_words = owner_word_lines(state_dir, record) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
+    owner_words_text = (OWNER_WORDS_HEAD + "\n" + "\n".join(owner_words)) if owner_words else ""
+    origin_text = ""
+    struck_text = ""
+    library_text = ""
     if full:
         origin_lines = origin_pointer_lines(record)
         if origin_lines:
-            out.append("原始需求与转交留底（重建会话时可按路径直读全文与附件）：\n" + "\n".join(origin_lines))
+            origin_text = "原始需求与转交留底（重建会话时可按路径直读全文与附件）：\n" + "\n".join(origin_lines)
         struck = project_memory.tombstones(state_dir, record)
         if struck:
-            out.append("用户删掉的记忆（近 30 天，不要再记回去）：\n" + "\n".join(f"- [{row['kind']}] {row['text']}" for row in struck[-10:]))
+            struck_text = "用户删掉的记忆（近 30 天，不要再记回去）：\n" + "\n".join(
+                f"- [{row['kind']}] {row['text']}" for row in struck[-10:])
         library = library_index(state_dir, record["id"])
         if library:
-            out.append("资料库：\n" + "\n".join(f"- {line}" for line in library))
+            library_text = "资料库：\n" + "\n".join(f"- {line}" for line in library)
     elif since:
-        added = library_added(state_dir, record["id"], since)
-        if added:
-            out.append(added)
-    held = pack_block(state_dir, record)  # COVEY_PROJECT_TRIAGE=1: the questions held for the lead, else nothing.
-    if held:
-        out.append(held)
-    asked = asks_block(state_dir, record, receipts)
-    if asked:
-        out.append(asked)
-    handovers = handovers_block(state_dir, record)
-    if handovers:
-        out.append(handovers)
-    out.append("风格：" + "；".join(f"{name}={value}" for name, value in style.items()))
-    decisions = [row for row in record.get("decisions") or () if isinstance(row, dict) and row.get("text")][-DECISIONS:]
-    ids = [str(row.get("id") or row.get("at") or "") for row in decisions]
-    if decisions and isinstance(sent, dict) and isinstance(sent.get("decisions"), list):
-        new = [row for row, ident in zip(decisions, ids) if ident not in sent["decisions"]]
-        if new:
-            out.append(DECISIONS_NEW.format(count=len(new), before=len(decisions) - len(new)) + "\n"
-                       + "\n".join(f"- {stamp(row.get('at'))} {row['text']}" for row in new))
-    elif decisions:
-        out.append(f"近 {len(decisions)} 条决定：\n" + "\n".join(f"- {stamp(row.get('at'))} {row['text']}" for row in decisions))
+        library_text = library_added(state_dir, record["id"], since)
+    style_text = "风格：" + "；".join(f"{name}={value}" for name, value in style.items())
+
+    all_decisions = [row for row in record.get("decisions") or () if isinstance(row, dict) and row.get("text")]
+    ids = [str(row["id"]) if row.get("id") else str(row.get("at") or "") for row in all_decisions[-DECISIONS:]]
     if isinstance(keep, dict):
-        keep.update(topics={tid: digest(line) for tid, line in lines.items()}, memory=memory_version, decisions=ids)
+        keep.update(topics={tid: digest(line) for tid, line in full_lines.items()}, memory=memory_version, decisions=ids)
     reopened = [row for row in record.get("reopened") or () if isinstance(row, dict)]
+    reopened_text = ""
     if reopened and record.get("state") == projects.ACTIVE:
         last = reopened[-1]
-        out.append(f"重开：这个专项收过尾（{cut(str(last.get('summary') or ''), 120) or '没有写结论'}），用户 {stamp(last.get('at'))} "
-                   "又在专项里说话，已重新打开：按用户的新要求接着做，做完再 project_finish。")
-    stopped = stopped_block(state_dir, record, key)
-    if stopped:
-        out.append(stopped)
-    out.append(inbox_block(state_dir, receipts, record))
-    return "\n\n".join(out)
+        reopened_text = (f"重开：这个专项收过尾（{cut(str(last.get('summary') or ''), 120) or '没有写结论'}），用户 {stamp(last.get('at'))} "
+                         "又在专项里说话，已重新打开：按用户的新要求接着做，做完再 project_finish。")
+
+    # Protected sections: actionable items and inbox receipts are never folded away or truncated.
+    protected = [part for part in (
+        pack_block(state_dir, record),
+        asks_block(state_dir, record, receipts),
+        handovers_block(state_dir, record),
+        stopped_block(state_dir, record, key),
+        inbox_block(state_dir, receipts, record),
+    ) if part]
+
+    def build_foldable(ended_limit, met_limit, decision_limit, *,
+                       compact_topics=False, compact_met=False, drop_extras=False) -> list[tuple[str, str]]:
+        blocks: list[tuple[str, str]] = [
+            ("header", header_block),
+            ("topics", _topics_block(rows, full_lines, sent=sent, named=named, attention=attention,
+                                     ended_limit=ended_limit, compact=compact_topics)),
+        ]
+        if collab_on:
+            blocks.append(("brief", brief_text))
+            blocks.append(("checklist", checklist_block(
+                state_dir, record, rows, full=full, met_limit=met_limit if full else None,
+                compact_met=compact_met, open_gaps=open_gaps)))
+        if waiting:
+            blocks.append(("deploy", waiting))
+        if approvals_text:
+            blocks.append(("approvals", approvals_text))
+        if memory_text:
+            blocks.append(("memory", memory_text))
+        if notes_text and not drop_extras:
+            blocks.append(("notes", notes_text))
+        if owner_words_text:
+            blocks.append(("owner_words", owner_words_text))
+        if origin_text:
+            blocks.append(("origin_pointers", origin_text))
+        if struck_text and not drop_extras:
+            blocks.append(("struck", struck_text))
+        if library_text and not drop_extras:
+            blocks.append(("library", library_text))
+        blocks.append(("style", style_text))
+        if all_decisions:
+            if isinstance(sent, dict) and isinstance(sent.get("decisions"), list):
+                recent = all_decisions[-DECISIONS:]
+                new = [row for row, ident in zip(recent, ids) if ident not in sent["decisions"]]
+                if new:
+                    shown_new = new[-decision_limit:] if decision_limit > 0 else []
+                    if shown_new:
+                        blocks.append(("decisions", DECISIONS_NEW.format(count=len(shown_new),
+                                                                         before=len(recent) - len(shown_new))
+                                       + "\n" + "\n".join(f"- {stamp(row.get('at'))} {row['text']}" for row in shown_new)))
+            elif decision_limit > 0:
+                picked = all_decisions[-decision_limit:]
+                older = len(all_decisions) - len(picked)
+                more = f"\n另有 {older} 条更早的决定已折叠（用 memory_search 查）。" if older > 0 else ""
+                blocks.append(("decisions", f"近 {len(picked)} 条决定：\n"
+                               + "\n".join(f"- {stamp(row.get('at'))} {row['text']}" for row in picked) + more))
+            else:
+                blocks.append(("decisions", f"决定：共 {len(all_decisions)} 条已按预算折叠（用 memory_search 查）。"))
+        if reopened_text:
+            blocks.append(("reopened", reopened_text))
+        return [(name, text) for name, text in blocks if text]
+
+    cfg = (budget if isinstance(budget, PackBudget)
+           else PackBudget(state_bytes=budget) if isinstance(budget, int)
+           else PackBudget())
+    protected_bytes = sum(len(part.encode("utf-8")) + 2 for part in protected)
+    budget_caps = []
+    if cfg.state_bytes is not None and cfg.state_bytes > 0:
+        budget_caps.append(cfg.state_bytes)
+    if cfg.max_pack_bytes is not None and cfg.max_pack_bytes > 0:
+        budget_caps.append(max(MIN_STATE_BUDGET_BYTES, cfg.max_pack_bytes - protected_bytes))
+    state_budget = min(budget_caps) if budget_caps else 0
+
+    blocks = build_foldable(ENDED_TOPICS_SHOWN, MET_CHECKLIST_SHOWN if full else None, DECISIONS)
+    foldable_text = "\n\n".join(text for _, text in blocks)
+    before_bytes = len(foldable_text.encode("utf-8"))
+    trim_notice = ""
+    if state_budget > 0 and before_bytes > state_budget:
+        for stage in (
+            (3, 2 if full else None, 3, False, True, True),
+            (0, 0 if full else None, 0, True, True, True),
+        ):
+            blocks = build_foldable(stage[0], stage[1], stage[2],
+                                    compact_topics=stage[3], compact_met=stage[4], drop_extras=stage[5])
+            foldable_text = "\n\n".join(text for _, text in blocks)
+            if len(foldable_text.encode("utf-8")) <= max(1024, state_budget - 240):
+                break
+        if len(foldable_text.encode("utf-8")) > max(1024, state_budget - 240):
+            blocks = _trim_foldable_blocks(blocks, max(1024, state_budget - 240))
+            foldable_text = "\n\n".join(text for _, text in blocks)
+        after_bytes = len(foldable_text.encode("utf-8"))
+        trimmed = max(0, before_bytes - after_bytes)
+        trim_notice = (f"[状态已按预算裁剪：共裁剪 {trimmed} 字节（{before_bytes} → {after_bytes} 字节），"
+                       "收件箱与本轮用户原话保持完整；历史明细用 topics_list、project_checklist、memory_search 查]")
+        log_line = (f"lead state pack trimmed project={record.get('id', '')} job={key} "
+                    f"before={before_bytes} after={after_bytes} trimmed={trimmed} budget={state_budget}")
+        if callable(cfg.log):
+            cfg.log(log_line)
+        else:
+            LOGGER.warning(log_line)
+    return "\n\n".join(part for part in (foldable_text, trim_notice, *protected) if part)
 
 
 LIBRARY_ADDED = 5  # Lines of a resumed session's 资料库新增, its count line among them.
@@ -1645,20 +1884,24 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     plan = getattr(job, "rules_plan", None)
     at_system = rules_sent.at_system(job)
     whole = not session_id or rules_sent.lost(job)
+    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
+    note = ANSWER_NOTE if turn_source.kind(job) == turn_source.ANSWER else ""
+    reserved = (len(rules.encode("utf-8")) + len(note.encode("utf-8"))
+                + len(str(prompt or "").encode("utf-8")) + TURN_TAIL_RESERVE_BYTES)
+    max_pack_bytes = max(MIN_STATE_BUDGET_BYTES, PROMPT_SAFE_BYTES - reserved)
     keep = {}
     job.pack_pending = None  # This turn's alone (``pack_settle``): never one an earlier try of the job left.
     try:
         pack = state_pack(ctx.state_dir, record, key, full=whole,
                           since=board_read.previous_start(ctx.state_dir, job.topic_id, job.job_id) if session_id and not whole else None,
                           sent=pack_sent(ctx.state_dir, record["id"], job, session_id) if at_system and not whole else None,
-                          keep=keep, words=turn_words(ctx, job))
+                          keep=keep, words=turn_words(ctx, job),
+                          budget=PackBudget(max_pack_bytes=max_pack_bytes, log=log))
         if plan is not None:
             job.pack_pending = {"project": record["id"], **keep}
     except Exception as exc:  # noqa: BLE001 - the turn goes on with the rules alone
         log(f"lead state pack unavailable job=#{job.job_id}: {type(exc).__name__}")
         pack = "[专项状态暂时读不到：先用 topic_read 看话题]"
-    rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
-    note = ANSWER_NOTE if turn_source.kind(job) == turn_source.ANSWER else ""
     return ctx, "\n\n".join(part for part in (rules, pack, note, prompt) if part)
 
 

@@ -1378,7 +1378,12 @@ def project_checklist(env, request):
     else:
         changed = []
     members = project_lead.member_rows(state, record)
-    text = project_lead.checklist_block(state, record, members, detail=True)
+    if rows or close or acts:
+        text = project_lead.checklist_block(state, record, members, detail=True,
+                                            met_limit=project_lead.MET_CHECKLIST_SHOWN, keep_ids=set(changed))
+    else:
+        met_count = sum(1 for item in checklist.items(record) if item["state"] in checklist.MET)
+        text = project_lead.checklist_block(state, record, members, detail=True, compact_met=met_count > 30)
     if acts or not (rows or close):
         text = project_lead.brief_block(state, record, members, full=True, detail=True) + "\n" + text
     head = f"已更新{what}（{'、'.join(changed)}）。" if changed else ""

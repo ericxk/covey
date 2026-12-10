@@ -96,6 +96,9 @@ __all__ = ["AGY_SPEC", "AgyControl", "AntigravityBackend", "AntigravityEventAdap
 
 DEFAULT_MODEL = ""  # agy's own default (its saved /model, else the account's).
 MODELS_SECONDS = 60  # How long ``agy models`` may take for the launch catalog.
+# agy CLI enforces a ~192 KB per-user-message truncation cutoff when rendering USER_REQUEST to the model; warn loudly
+# before approaching it so any future overflow is visible in logs instead of being silently clipped at the tail.
+AGY_PROMPT_WARN_BYTES = 180 * 1024
 NOT_LOGGED_IN = ("Antigravity 还没有登录：在运行机器人的账号下执行一次 agy，选 Google OAuth 登录"
                  "（远程机器上打开它给的链接、把授权码贴回终端），再重试本轮。")
 
@@ -386,6 +389,12 @@ class AntigravityBackend(BackendRuntime):
         options = {**ctx.options, "harness_id": "agy", "harness_label": "Antigravity",
                    "error_texts": {**ctx.options.get("error_texts", {}), "authentication_error": NOT_LOGGED_IN}}
         request = dataclasses.replace(request, context=dataclasses.replace(ctx, options=options))
+        prompt_bytes = len(str(request.prompt or "").encode("utf-8"))
+        if prompt_bytes > AGY_PROMPT_WARN_BYTES:
+            logging.getLogger(__name__).warning(
+                "agy prompt near CLI single-message truncation limit bytes=%d warn_bytes=%d",
+                prompt_bytes, AGY_PROMPT_WARN_BYTES,
+            )
         stdin = json.dumps({"event": "user", "message": {"content": request.prompt}}, ensure_ascii=False) + "\n"
         env = self.environment(ctx)
         with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id,

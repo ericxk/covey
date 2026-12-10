@@ -50,7 +50,7 @@ from covey.core import butler, butler_opened, projects, schedules, triage, turn_
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
-from covey.core.history_storage import append_history, history_lines
+from covey.core.history_storage import append_history, history_lines, maybe_save_full_text
 from covey.core.jobs import context_for_job, find_job_record, job_field, job_key
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
@@ -720,8 +720,11 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
                                       **({"question": said.removeprefix(ANSWER)} if said.startswith(ANSWER) else {})})
     if app.submission.precheck(target, chat, message):
         return None  # Refused by the butler's model settings, said under the message: no history line left behind.
+    full_path = maybe_save_full_text(target.history_path, message, text, prompt or text)
     append_history(target.history_path, "user", text,
-                   {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
+                   {"message_id": message, "chat_id": chat,
+                    **({"sender_id": owner} if owner else {}),
+                    **({"full_text_path": full_path} if full_path else {})})
     job = app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=prompt or text,
                                           sender_id=owner, source=source, handoff=handoff)
     return None if job is None else str(getattr(job, "message_id", "") or message)
