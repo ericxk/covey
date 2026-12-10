@@ -29,6 +29,7 @@ const {
   CANVAS_BASE_CSS,
   CANVAS_CSP,
   CANVAS_MSG_TAG,
+  capCanvasMeta,
   formatCanvasAskPrompt,
   formatCanvasExcerptText,
   matchTurnCanvas,
@@ -377,28 +378,27 @@ test('飞书与分享长图保持原有配色，仅网页沙箱使用暖石色�
   }
 });
 
-/** 轻量 CSS 规则解析器：提取顶层与 @container 内的归一化声明表，防止 figure.css 与 CANVAS_BASE_CSS 悄悄分叉 */
+/** 轻量 CSS 规则解析器：按属性粒度提取顶层与 @container 内的归一化声明表，防止 figure.css 与 CANVAS_BASE_CSS 悄悄分叉 */
 function parseNormalizedCssRules(cssText) {
   const clean = cssText.replace(/\/\*[\s\S]*?\*\//gu, '');
   const rules = new Map();
-  const normDecl = (body) =>
-    body
-      .split(';')
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .map((item) => {
-        const idx = item.indexOf(':');
-        if (idx < 0) return item;
-        const prop = item.slice(0, idx).trim();
-        const val = item
-          .slice(idx + 1)
-          .trim()
-          .replace(/\s+/gu, ' ')
-          .replace(/0\.(\d+)/gu, '.$1');
-        return `${prop}: ${val}`;
-      })
-      .sort()
-      .join('; ');
+  const parseDecls = (body) => {
+    const props = new Map();
+    for (const raw of body.split(';')) {
+      const item = raw.trim();
+      if (!item) continue;
+      const idx = item.indexOf(':');
+      if (idx < 0) continue;
+      const prop = item.slice(0, idx).trim();
+      const val = item
+        .slice(idx + 1)
+        .trim()
+        .replace(/\s+/gu, ' ')
+        .replace(/0\.(\d+)/gu, '.$1');
+      props.set(prop, val);
+    }
+    return props;
+  };
 
   const walk = (src, prefix) => {
     let i = 0;
@@ -420,9 +420,11 @@ function parseNormalizedCssRules(cssText) {
         walk(inner, `${head} :: `);
       } else {
         const key = `${prefix}${head}`;
-        const prev = rules.get(key);
-        const cur = normDecl(inner);
-        rules.set(key, prev ? `${prev}; ${cur}` : cur);
+        const prev = rules.get(key) || new Map();
+        for (const [prop, val] of parseDecls(inner).entries()) {
+          prev.set(prop, val);
+        }
+        rules.set(key, prev);
       }
       i = j;
     }
@@ -431,20 +433,23 @@ function parseNormalizedCssRules(cssText) {
   return rules;
 }
 
-test('防分叉守卫：figure.css 与 CANVAS_BASE_CSS 所有非白名单共享规则逐条声明一致', () => {
+test('防分叉守卫：figure.css 与 CANVAS_BASE_CSS 所有非白名单属性逐条声明一致', () => {
   const figureRules = parseNormalizedCssRules(readRepo('covey/assets/figure/figure.css'));
   const canvasRules = parseNormalizedCssRules(CANVAS_BASE_CSS);
 
-  // 有意分叉白名单：飞书色板 vs 暖石色板、320px 固定卡片 vs 100% 宽屏、网页专属悬停/选中与超宽增强
-  const ALLOWED_DIFF = new Set([
+  // 整块有意不同的仅限浅/深两套主题色板变量声明块
+  const ALLOWED_WHOLE_DIFF = new Set([
     ':root, [data-theme="light"]',
     '[data-theme="dark"]',
-    'html, body',
-    'body',
-    '.fig',
-    '.seg .on',
-    '.result',
-    '[data-node]',
+  ]);
+  // 其余共享选择器仅按属性级白名单放行（例如 320px 卡片宽 vs 100% 满宽、暖石底色与过渡动效），其余属性必须完全一致
+  const ALLOWED_PROP_DIFF = new Map([
+    ['html, body', new Set(['background', 'color', 'padding'])],
+    ['body', new Set(['width', 'max-width', 'font', 'color', '-webkit-font-smoothing', 'overflow-x'])],
+    ['.fig', new Set(['width', 'max-width', 'padding', 'border-radius', 'overflow'])],
+    ['.seg .on', new Set(['background'])],
+    ['.result', new Set(['background'])],
+    ['[data-node]', new Set(['transition'])],
   ]);
   const CANVAS_ONLY = new Set([
     '@container (min-width: 520px) :: .lane',
@@ -453,10 +458,20 @@ test('防分叉守卫：figure.css 与 CANVAS_BASE_CSS 所有非白名单共享�
     '[data-node].is-selected',
   ]);
 
-  for (const [sel, fDecl] of figureRules.entries()) {
+  for (const [sel, fProps] of figureRules.entries()) {
     assert.ok(canvasRules.has(sel), `CANVAS_BASE_CSS 缺失 figure.css 的规则：${sel}`);
-    if (ALLOWED_DIFF.has(sel)) continue;
-    assert.equal(canvasRules.get(sel), fDecl, `figure.css 与 CANVAS_BASE_CSS 在「${sel}」发生样式分叉`);
+    if (ALLOWED_WHOLE_DIFF.has(sel)) continue;
+    const cProps = canvasRules.get(sel);
+    const allowedProps = ALLOWED_PROP_DIFF.get(sel) || new Set();
+    const allProps = new Set([...fProps.keys(), ...cProps.keys()]);
+    for (const prop of allProps) {
+      if (allowedProps.has(prop)) continue;
+      assert.equal(
+        cProps.get(prop),
+        fProps.get(prop),
+        `figure.css 与 CANVAS_BASE_CSS 在「${sel}」的属性「${prop}」发生样式分叉`,
+      );
+    }
   }
   for (const sel of canvasRules.keys()) {
     if (CANVAS_ONLY.has(sel)) continue;
@@ -581,4 +596,131 @@ test('v90 原生宽屏视图契约：flow/chart/table 白名单校验、零 ifra
   assert.match(readRepo('web/client/src/cv/CanvasDocView.tsx'), /NoteExcerptCtx\.Provider/u, '分屏画布页须接通 NoteExcerptCtx');
   assert.match(readRepo('web/client/src/cv/CanvasDocView.tsx'), /SelectionToolbar/u, '分屏画布页须支持原生划词摘录浮条');
   assert.match(readRepo('web/client/src/cv/GlobalNoteRail.tsx'), /parsed\?\.docKind === 'canvas'/u, '全局笔记栏须自动跟随画布分屏所属话题');
+});
+
+test('二期复审回归：超限拒收不静默截断、ID 去重、emoji 码点截断、ECharts 重试与手机划词', () => {
+  // 1. 超上限数组直接拒收，不静默丢弃
+  assert.equal(
+    nativeSpecOf({
+      kind: 'chart',
+      caption: '超KPI',
+      views: [{
+        label: '',
+        x: ['a'],
+        kpis: Array.from({ length: 7 }, (_, i) => ({ label: `k${i}`, value: `${i}` })),
+        series: [{ name: 's', type: 'line', data: [1] }],
+      }],
+    }),
+    null,
+  );
+  assert.equal(
+    nativeSpecOf({
+      kind: 'chart',
+      caption: '超参考线',
+      views: [{
+        label: '',
+        x: ['a'],
+        lines: Array.from({ length: 5 }, (_, i) => ({ label: `l${i}`, value: i })),
+        series: [{ name: 's', type: 'line', data: [1] }],
+      }],
+    }),
+    null,
+  );
+  assert.equal(
+    nativeSpecOf({
+      kind: 'table',
+      caption: '超堆叠段',
+      views: [{
+        label: '',
+        columns: [{ key: 'op', label: '操作', type: 'text' }, { key: 'b', label: '构成', type: 'bar' }],
+        rows: [{ cells: { op: 'a', b: Array.from({ length: 7 }, (_, i) => ({ label: `s${i}`, value: 1 })) } }],
+      }],
+    }),
+    null,
+  );
+
+  // 2. 流程图节点与表格行 ID 查重且不抢占显式 ID，40 码点截断后仍去重
+  const longBase = 'x'.repeat(45);
+  const dedupFlow = nativeSpecOf({
+    kind: 'flow',
+    caption: '🔥'.repeat(205),
+    views: [{
+      label: '',
+      stages: [{
+        title: '阶段',
+        nodes: [
+          { title: '无ID' },
+          { id: 'n1', title: '显式n1' },
+          { id: 'dup', title: '重复1' },
+          { id: 'dup', title: '重复2' },
+          { id: 'dup-2', title: '显式dup-2' },
+          { id: `${longBase}A`, title: '长1' },
+          { id: `${longBase}B`, title: '长2' },
+        ],
+      }],
+    }],
+  });
+  assert.ok(dedupFlow && dedupFlow.kind === 'flow');
+  // emoji 截断按码点切，绝不产生孤立代理项
+  assert.equal(Array.from(dedupFlow.caption).length, 200);
+  assert.ok(dedupFlow.caption.endsWith('…'));
+  assert.doesNotThrow(() => encodeURIComponent(dedupFlow.caption));
+  const fIds = dedupFlow.views[0].stages[0].nodes.map((n) => n.id);
+  assert.deepEqual(fIds.slice(0, 5), ['n2', 'n1', 'dup', 'dup-3', 'dup-2']);
+  assert.equal(new Set(fIds).size, fIds.length);
+  assert.ok(fIds.every((id) => Array.from(id).length <= 40));
+
+  const dedupTable = nativeSpecOf({
+    kind: 'table',
+    caption: '行去重',
+    views: [{
+      label: '',
+      columns: [{ key: 'op', label: '操作', type: 'text' }],
+      rows: [
+        { cells: { op: 'a' } },
+        { id: 'r1', cells: { op: 'b' } },
+        { id: 'row', cells: { op: 'c' } },
+        { id: 'row', cells: { op: 'd' } },
+      ],
+    }],
+  });
+  assert.ok(dedupTable && dedupTable.kind === 'table');
+  assert.deepEqual(dedupTable.views[0].rows.map((r) => r.id), ['r2', 'r1', 'row', 'row-2']);
+
+  // 3. capCanvasMeta 不静默截断，超上限显式给出余项计数
+  const ten = Array.from({ length: 10 }, (_, i) => ({ k: `项${i}`, v: `${i}` }));
+  const capped = capCanvasMeta(ten, 8);
+  assert.equal(capped.length, 8);
+  assert.deepEqual(capped[7], { k: '更多', v: '另有 3 项未展开' });
+  assert.equal(capCanvasMeta(ten.slice(0, 6), 8).length, 6);
+
+  // 4. 关键交互与错误恢复源码契约
+  const chartSrc = readRepo('web/client/src/cv/NativeChartView.tsx');
+  assert.match(chartSrc, /echartsLoader = null/u, 'ECharts 加载失败必须清掉缓存以便重试');
+  assert.match(chartSrc, /console\.error\(/u, 'ECharts 加载失败必须记日志');
+  assert.match(chartSrc, /data-testid="native-chart-retry"/u, 'ECharts 失败界面须提供重试加载按钮');
+  assert.match(chartSrc, /legendHoverLink:\s*false/u, '参考线须挂在独立无图例系列上');
+  assert.match(chartSrc, /spec\.y2_unit/u, 'grid.top 须考虑右轴 y2_unit');
+
+  const docSrc = readRepo('web/client/src/cv/CanvasDocView.tsx');
+  assert.match(docSrc, /copyText\(/u, '画布页复制须走共享 copyText');
+  assert.match(docSrc, /toast\.error\('没复制上，请手动复制'\)/u, '复制失败须给明确提示');
+  assert.match(docSrc, /addEventListener\('touchend'/u, '手机全屏画布页须监听 touchend 弹划词条');
+  assert.match(docSrc, /addEventListener\('selectionchange'/u, '手机全屏画布页须监听 selectionchange 弹划词条');
+  assert.match(docSrc, /addEventListener\('scroll'/u, '滚动时须收起划词浮条');
+  assert.match(docSrc, /topicAllows\(topic, 'say'\)/u, '只读话题须隐藏追问入口');
+  assert.match(docSrc, /data-canvas-host="1"/u, '画布页须使用 data-canvas-host 而非假 seq');
+  assert.doesNotMatch(docSrc, /effectiveSeq \?\? 1/u, '画布页不得伪造 data-seq=1');
+
+  for (const rel of [
+    'web/client/src/cv/NativeFlowView.tsx',
+    'web/client/src/cv/NativeTableView.tsx',
+    'web/client/src/cv/NativeChartView.tsx',
+  ]) {
+    assert.doesNotMatch(readRepo(rel), /\.slice\(0,\s*6\)/u, `${rel} 不得对详情元信息做静默 slice(0, 6)`);
+  }
+  const canvasCss = readRepo('web/client/src/cv/canvas.css');
+  assert.match(canvasCss, /\.cv-flow-node\s*\{[^}]*-webkit-user-select:\s*text/su, '流程节点须覆盖 feel.css 的 [role=button] user-select:none 以支持 Safari/iOS 划词');
+  const clipSrc = readRepo('web/client/src/lib/clipboard.ts');
+  assert.match(clipSrc, /savedRanges/u, 'copyText 回退 execCommand 失败时须恢复原选区 Range，避免 WebKit 下清空用户选区');
 });

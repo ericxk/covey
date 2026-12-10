@@ -49,7 +49,7 @@ class SwitchesTests(unittest.TestCase):
         from covey.app.panels.overview import Overview
         from covey.core import (butler_tracks, devices, env as cenv, figure, knowledge, memory, project_proposals,
                                 projects, repo_check, revisits, schedules, topic_first, topic_seen, triage,
-                                turn_source, ui_command)
+                                turn_source)
         readers = {
             "COVEY_PROJECTS": projects.enabled, "COVEY_PROJECT_AUTOWAKE": projects.autowake_enabled,
             "COVEY_PROJECT_ASK": projects.ask_enabled, "COVEY_PROJECT_MEMORY": projects.memory_enabled,
@@ -61,7 +61,7 @@ class SwitchesTests(unittest.TestCase):
             "COVEY_BUTLER_RULES": prompts.butler_on, "COVEY_WORKSPACE_GISTS": workspace_gists.count,
             "COVEY_COLLAB": turn_source.enabled, "COVEY_DEVICES": devices.enabled,
             "COVEY_PROJECT_NUDGE": topic_promote.enabled, "COVEY_REPO_CHECK": repo_check.enabled,
-            "COVEY_FIGURES": figure.enabled, "COVEY_UI": ui_command.enabled}
+            "COVEY_FIGURES": figure.enabled}
         spelled = {spelling for name in (*readers, "COVEY_PROJECT_TRIAGE") for spelling in cenv.spellings(name)}
         clean = {key: value for key, value in os.environ.items() if key not in spelled}
         with mock.patch.dict(os.environ, clean, clear=True):

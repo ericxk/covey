@@ -13,6 +13,7 @@ import type {
   NativeTableView as TableViewData,
 } from '@shared/api.interface';
 import type { NativeCanvasSelection } from './NativeFlowView';
+import { capCanvasMeta, formatCanvasNumber, hasSelectionInside } from './canvasDoc';
 
 export interface NativeTableViewProps {
   view: TableViewData;
@@ -20,15 +21,7 @@ export interface NativeTableViewProps {
   onSelect: (item: NativeCanvasSelection | null) => void;
 }
 
-function hasTextSelection(): boolean {
-  if (typeof window === 'undefined' || !window.getSelection) return false;
-  return Boolean(window.getSelection()?.toString().trim());
-}
-
-function fmtNum(val: number): string {
-  if (Number.isInteger(val)) return val.toLocaleString('en-US');
-  return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
-}
+const TABLE_COLLATOR = new Intl.Collator('zh-CN', { numeric: true });
 
 function barTotal(val: unknown): number {
   if (!Array.isArray(val)) return 0;
@@ -56,29 +49,34 @@ function rowSearchText(row: NativeTableRow, columns: NativeTableColumn[]): strin
 function summarizeRow(row: NativeTableRow, columns: NativeTableColumn[]): { label: string; detail: string; meta: NativeKvItem[] } {
   const firstCol = columns[0];
   const firstVal = firstCol ? row.cells[firstCol.key] : undefined;
-  const label = typeof firstVal === 'string' && firstVal ? firstVal : row.id;
+  const label =
+    typeof firstVal === 'number'
+      ? `${formatCanvasNumber(firstVal)}${firstCol?.unit ? ` ${firstCol.unit}` : ''}`
+      : typeof firstVal === 'string' && firstVal
+        ? firstVal
+        : row.id;
   const meta: NativeKvItem[] = [];
+  if (row.meta?.length) {
+    for (const m of row.meta) meta.push(m);
+  }
   const kvParts: string[] = [];
   for (const col of columns.slice(1)) {
     const val = row.cells[col.key];
     if (val === undefined) continue;
     if (typeof val === 'number') {
-      const shown = `${fmtNum(val)}${col.unit ? ` ${col.unit}` : ''}`;
+      const shown = `${formatCanvasNumber(val)}${col.unit ? ` ${col.unit}` : ''}`;
       meta.push({ k: col.label, v: shown });
       kvParts.push(`${col.label} ${shown}`);
     } else if (typeof val === 'string' && val) {
       meta.push({ k: col.label, v: val });
       kvParts.push(`${col.label} ${val}`);
     } else if (Array.isArray(val) && val.length) {
-      const segText = val.map((seg: NativeTableBarSeg) => `${seg.label} ${fmtNum(seg.value)}`).join(' / ');
+      const segText = val.map((seg: NativeTableBarSeg) => `${seg.label} ${formatCanvasNumber(seg.value)}`).join(' / ');
       kvParts.push(`${col.label}（${segText}）`);
     }
   }
-  if (row.meta?.length) {
-    for (const m of row.meta) meta.push(m);
-  }
   const detail = [row.detail, kvParts.join(' · ')].filter(Boolean).join(' — ');
-  return { label, detail, meta: meta.slice(0, 6) };
+  return { label, detail, meta: capCanvasMeta(meta) };
 }
 
 export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selectedId, onSelect }) => {
@@ -139,15 +137,18 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
         list = [...list].sort((a: NativeTableRow, b: NativeTableRow) => {
           const av = a.cells[col.key];
           const bv = b.cells[col.key];
+          const aMissing = av === undefined || av === null || av === '' || (col.type === 'bar' && (!Array.isArray(av) || !av.length));
+          const bMissing = bv === undefined || bv === null || bv === '' || (col.type === 'bar' && (!Array.isArray(bv) || !bv.length));
+          if (aMissing && bMissing) return 0;
+          if (aMissing) return 1;
+          if (bMissing) return -1;
           if (col.type === 'number') {
-            const an = typeof av === 'number' ? av : -Infinity;
-            const bn = typeof bv === 'number' ? bv : -Infinity;
-            return (an - bn) * dir;
+            return (Number(av) - Number(bv)) * dir;
           }
           if (col.type === 'bar') {
             return (barTotal(av) - barTotal(bv)) * dir;
           }
-          return String(av ?? '').localeCompare(String(bv ?? ''), 'zh-CN') * dir;
+          return TABLE_COLLATOR.compare(String(av), String(bv)) * dir;
         });
       }
     }
@@ -164,8 +165,7 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
     }
   };
 
-  const handleRowClick = (row: NativeTableRow): void => {
-    if (hasTextSelection()) return;
+  const handleRowSelect = (row: NativeTableRow): void => {
     if (selectedId === row.id) {
       onSelect(null);
       return;
@@ -280,11 +280,14 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
                     tabIndex={0}
                     data-testid={`native-table-row-${row.id}`}
                     className={`${row.tone ? `row-tone-${row.tone} ` : ''}${isSel ? 'is-selected' : ''}`}
-                    onClick={() => handleRowClick(row)}
+                    onClick={(e: React.MouseEvent<HTMLTableRowElement>) => {
+                      if (hasSelectionInside(e.currentTarget)) return;
+                      handleRowSelect(row);
+                    }}
                     onKeyDown={(e: React.KeyboardEvent) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        handleRowClick(row);
+                        handleRowSelect(row);
                       }
                     }}
                   >
@@ -300,7 +303,7 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
                               : '';
                         return (
                           <td key={col.key} className={`${cls} is-num${toneCls}`}>
-                            {fmtNum(val)}
+                            {formatCanvasNumber(val)}
                             {col.unit ? <span className="cv-tbl-unit">{col.unit}</span> : null}
                           </td>
                         );
@@ -316,7 +319,7 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
                         const maxVal = barMaxByCol.get(col.key) || 1;
                         const total = barTotal(val);
                         const titleText = val
-                          .map((seg: NativeTableBarSeg) => `${seg.label || '项'}：${fmtNum(seg.value)}`)
+                          .map((seg: NativeTableBarSeg) => `${seg.label || '项'}：${formatCanvasNumber(seg.value)}`)
                           .join(' · ');
                         return (
                           <td key={col.key} className={`${cls} is-bar`}>
@@ -333,7 +336,7 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
                                   );
                                 })}
                               </div>
-                              <span className="cv-tbl-stack-sum">{fmtNum(total)}</span>
+                              <span className="cv-tbl-stack-sum">{formatCanvasNumber(total)}</span>
                             </div>
                           </td>
                         );

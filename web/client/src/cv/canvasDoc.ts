@@ -4,7 +4,7 @@
  * - 网页端使用工作台暖石浅/深语义色板（飞书与分享 PNG 仍保留 figure.css 原配色），并与 figure.css 共享同一套语义变量与布局类；
  * - 主页面仅接受经随机实例令牌校验的只读交互事件（resize / select / selection / error / nav），写动作（摘录/追问）只由宿主按钮触发。
  */
-import type { TurnCanvas } from '@shared/api.interface';
+import type { NativeKvItem, TurnCanvas } from '@shared/api.interface';
 
 export const CANVAS_MSG_TAG = '__coveyCanvas';
 export const CANVAS_MIN_HEIGHT = 120;
@@ -458,4 +458,28 @@ export function createCanvasToken(): string {
     return Array.from(bytes, (b: number) => b.toString(16).padStart(2, '0')).join('');
   }
   return `cvc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+/** 原生视图统一数字格式（整数千分位，小数最多保留两位） */
+export function formatCanvasNumber(val: number | null | undefined): string {
+  if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+  if (Number.isInteger(val)) return val.toLocaleString('en-US');
+  return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+/** 仅当选区落在当前点击的节点/行元素内时跳过点击切换，不误伤键盘操作与页面别处选区 */
+export function hasSelectionInside(el: Element | null): boolean {
+  if (!el || typeof window === 'undefined' || !window.getSelection) return false;
+  const sel: Selection | null = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+  const anchor = sel.anchorNode;
+  const focus = sel.focusNode;
+  return Boolean((anchor && el.contains(anchor)) || (focus && el.contains(focus)));
+}
+
+/** 详情栏元信息不静默截断：超过上限时显式追加余项计数提示 */
+export function capCanvasMeta(items: NativeKvItem[], limit = 8): NativeKvItem[] {
+  if (items.length <= limit) return items;
+  const keep = Math.max(1, limit - 1);
+  return [...items.slice(0, keep), { k: '更多', v: `另有 ${items.length - keep} 项未展开` }];
 }

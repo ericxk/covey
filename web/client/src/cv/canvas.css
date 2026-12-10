@@ -293,6 +293,8 @@
     background: var(--bg);
     cursor: pointer;
     text-align: left;
+    -webkit-user-select: text;
+    user-select: text;
     transition: border-color 0.14s var(--ease), background-color 0.14s var(--ease), box-shadow 0.14s var(--ease);
   }
 
@@ -349,12 +351,17 @@
   .cv-flow-tag {
     display: inline-flex;
     align-items: center;
+    flex-shrink: 0;
+    max-width: 112px;
     padding: 1px 6px;
     border-radius: var(--r-sm);
     font-size: var(--fs-badge);
     font-weight: var(--fw-medium);
     background: var(--s3);
     color: var(--t2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .cv-flow-tag.tone-blue {
@@ -502,10 +509,21 @@
   }
 
   .cv-chart-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
     padding: var(--sp-6);
     text-align: center;
     font-size: var(--fs-sm);
     color: var(--t3);
+  }
+
+  .cv-canvas-retry-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    margin-top: 4px;
   }
 
   /* ---------- 原生视图 3：可排序筛选排查对比表（NativeTableView） ---------- */
@@ -669,6 +687,8 @@
     border-bottom: 1px solid var(--hairline);
     color: var(--t1);
     vertical-align: middle;
+    -webkit-user-select: text;
+    user-select: text;
   }
 
   .cv-tbl-grid tbody tr {
@@ -682,6 +702,11 @@
 
   .cv-tbl-grid tbody tr:hover {
     background: var(--hover);
+  }
+
+  .cv-tbl-grid tbody tr:focus-visible {
+    outline: 2px solid var(--a1);
+    outline-offset: -2px;
   }
 
   .cv-tbl-grid tbody tr.is-selected {
@@ -1019,6 +1044,16 @@
 
   .cv.m .cv-tbl-search input {
     font-size: var(--fs-md);
+  }
+
+  .cv.m .cv-tbl-search-clr {
+    width: 36px;
+    height: 36px;
+  }
+
+  .cv.m .cv-tbl-sort {
+    min-height: 36px;
+    padding: 0 4px;
   }
 
   .cv.m .cv-canvas-doc-body {

@@ -10,9 +10,10 @@ import { ArrowLeft, Columns2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic, TurnCanvas, TurnView } from '@shared/api.interface';
 import { useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { copyText } from '@client/src/lib/clipboard';
 import { openCanvasBesideTopic, registerCanvasMeta, useCanvasMeta } from './canvasStore';
 import { canvasDocKey } from './docRoute';
-import { isLeftGroup } from './groups';
+import { isLeftGroup, topicAllows } from './groups';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
 import { buildFeishuExcerptMarkdown, isNotesSupported, isProjectNoteEnded } from './noteModel';
 import { appendExcerptToNote, dispatchNoteComposerInsert, useNoteScopeForTopic } from './noteStore';
@@ -58,6 +59,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
   );
   const noteScope = useNoteScopeForTopic(topicKey, Boolean(topicProject));
   const noteReadOnly: boolean = isLeftGroup(topic);
+  const canAsk: boolean = !topic || topicAllows(topic, 'say');
   const noteSupported: boolean = isNotesSupported(useWebContract(), useWebOps());
   const canExcerpt: boolean = noteSupported && !(noteReadOnly && !topicProject);
 
@@ -153,7 +155,8 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
   const excerptCtxVal = useMemo(() => (canExcerpt ? { onExcerpt: onNoteExcerpt } : null), [canExcerpt, onNoteExcerpt]);
 
   useEffect(() => {
-    const syncSel = (): void => {
+    let timer: number | null = null;
+    const syncNow = (): void => {
       const host = bodyRef.current;
       if (!host) {
         setSelectionPop(null);
@@ -165,24 +168,48 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
       });
       setSelectionPop(next);
     };
-    const clearSel = (): void => setSelectionPop(null);
-    document.addEventListener('mouseup', syncSel);
-    document.addEventListener('keyup', syncSel);
-    window.addEventListener('resize', clearSel);
+    const scheduleSync = (delayMs: number): void => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        syncNow();
+      }, delayMs);
+    };
+    const onPointerEnd = (e: Event): void => {
+      if (e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]')) return;
+      scheduleSync(0);
+    };
+    const onSelChange = (): void => scheduleSync(80);
+    const onScrollOrResize = (): void => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+      setSelectionPop(null);
+    };
+    const bodyEl = bodyRef.current;
+    document.addEventListener('mouseup', onPointerEnd);
+    document.addEventListener('keyup', onPointerEnd);
+    document.addEventListener('touchend', onPointerEnd, { passive: true });
+    document.addEventListener('selectionchange', onSelChange);
+    bodyEl?.addEventListener('scroll', onScrollOrResize, { passive: true });
+    window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
+    window.addEventListener('resize', onScrollOrResize);
     return () => {
-      document.removeEventListener('mouseup', syncSel);
-      document.removeEventListener('keyup', syncSel);
-      window.removeEventListener('resize', clearSel);
+      if (timer !== null) window.clearTimeout(timer);
+      document.removeEventListener('mouseup', onPointerEnd);
+      document.removeEventListener('keyup', onPointerEnd);
+      document.removeEventListener('touchend', onPointerEnd);
+      document.removeEventListener('selectionchange', onSelChange);
+      bodyEl?.removeEventListener('scroll', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
     };
   }, []);
 
   const clearWindowSelection = (): void => {
     setSelectionPop(null);
-    try {
-      window.getSelection()?.removeAllRanges();
-    } catch {
-      /* ignore */
-    }
+    window.getSelection?.()?.removeAllRanges();
   };
 
   return (
@@ -225,9 +252,15 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
         <div
           ref={bodyRef}
           className="cv-canvas-doc-body"
-          data-seq={effectiveSeq ?? 1}
-          data-orig-seq={effectiveOrigSeq ?? effectiveSeq ?? 1}
+          data-canvas-host="1"
+          data-seq={effectiveSeq}
+          data-orig-seq={effectiveOrigSeq ?? effectiveSeq}
           data-topic-key={topicKey}
+          onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
+            if (selectionPop && !(e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]'))) {
+              setSelectionPop(null);
+            }
+          }}
         >
           {canvas ? (
             <SandboxCanvas
@@ -241,6 +274,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
               origSeq={effectiveOrigSeq}
               canvasIdx={canvasIdx}
               standalone
+              readOnly={!canAsk}
             />
           ) : (
             <div className="cv-canvas-doc-empty">
@@ -252,10 +286,14 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
       {selectionPop ? (
         <SelectionToolbar
           selection={selectionPop}
-          onAsk={() => {
-            dispatchNoteComposerInsert(topicKey, `> 图解「${caption}」\n> ${selectionPop.text}\n\n`);
+          onAsk={canAsk ? () => {
+            const quoted: string = selectionPop.text
+              .split('\n')
+              .map((line: string) => `> ${line}`)
+              .join('\n');
+            dispatchNoteComposerInsert(topicKey, `> 图解「${caption}」\n${quoted}\n\n`);
             clearWindowSelection();
-          }}
+          } : undefined}
           onNote={canExcerpt ? () => {
             onNoteExcerpt({
               text: selectionPop.text,
@@ -268,8 +306,15 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
             clearWindowSelection();
           } : undefined}
           onCopy={() => {
-            void navigator.clipboard?.writeText(selectionPop.text).catch(() => undefined);
-            clearWindowSelection();
+            const text: string = selectionPop.text;
+            void copyText(text, { readonly: true }).then((ok: boolean) => {
+              if (ok) {
+                toast.success('已复制选中内容');
+                clearWindowSelection();
+              } else {
+                toast.error('没复制上，请手动复制');
+              }
+            });
           }}
         />
       ) : null}

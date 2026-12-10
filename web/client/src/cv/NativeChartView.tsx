@@ -15,13 +15,15 @@ import type {
   NativeKvItem,
 } from '@shared/api.interface';
 import type { NativeCanvasSelection } from './NativeFlowView';
+import type { EChartsInstance } from './echartsRuntime';
+import { capCanvasMeta, formatCanvasNumber } from './canvasDoc';
 
 export interface NativeChartViewProps {
   spec: NativeChartSpec;
   view: ChartViewData;
   theme: 'light' | 'dark';
   standalone: boolean;
-  selectedId: string | null;
+  hasFallbackImages?: boolean;
   onSelect: (item: NativeCanvasSelection | null) => void;
   onError?: () => void;
 }
@@ -36,15 +38,17 @@ interface ChartPalette {
   tipLine: string;
 }
 
-function readPalette(el: HTMLElement): ChartPalette {
+function readPalette(el: HTMLElement, theme: 'light' | 'dark'): ChartPalette {
   const cs = window.getComputedStyle(el);
-  const pick = (name: string, fallback: string): string => cs.getPropertyValue(name).trim() || fallback;
-  const c1 = pick('--cv-chart-1', '#1F54C7');
-  const c2 = pick('--cv-chart-2', '#147548');
-  const c3 = pick('--cv-chart-3', '#C25E00');
-  const c4 = pick('--cv-chart-4', '#B82626');
-  const c5 = pick('--cv-chart-5', '#5E47C2');
-  const c6 = pick('--cv-chart-6', '#64748B');
+  const dark = theme === 'dark';
+  const pick = (name: string, lightFallback: string, darkFallback: string): string =>
+    cs.getPropertyValue(name).trim() || (dark ? darkFallback : lightFallback);
+  const c1 = pick('--cv-chart-1', '#1F54C7', '#68A2FF');
+  const c2 = pick('--cv-chart-2', '#147548', '#3DD68C');
+  const c3 = pick('--cv-chart-3', '#C25E00', '#F5A524');
+  const c4 = pick('--cv-chart-4', '#B82626', '#F47276');
+  const c5 = pick('--cv-chart-5', '#5E47C2', '#A78BFA');
+  const c6 = pick('--cv-chart-6', '#64748B', '#9CA3AF');
   return {
     colors: [c1, c2, c3, c4, c5, c6],
     tone: {
@@ -54,27 +58,23 @@ function readPalette(el: HTMLElement): ChartPalette {
       warn: c3,
       red: c4,
     },
-    grid: pick('--cv-chart-grid', 'rgba(28, 27, 24, 0.09)'),
-    axis: pick('--cv-chart-axis', '#5B574E'),
-    text: pick('--t1', '#1C1B18'),
-    tipBg: pick('--cv-chart-tip-bg', '#FFFFFF'),
-    tipLine: pick('--cv-chart-tip-line', 'rgba(28, 27, 24, 0.16)'),
+    grid: pick('--cv-chart-grid', 'rgba(28, 27, 24, 0.09)', 'rgba(245, 240, 230, 0.12)'),
+    axis: pick('--cv-chart-axis', '#5B574E', '#A6A094'),
+    text: pick('--t1', '#1C1B18', '#EFECE6'),
+    tipBg: pick('--cv-chart-tip-bg', '#FFFFFF', '#1E1D1A'),
+    tipLine: pick('--cv-chart-tip-line', 'rgba(28, 27, 24, 0.16)', 'rgba(245, 240, 230, 0.16)'),
   };
 }
-
-function fmtNum(val: number | null): string {
-  if (val === null || !Number.isFinite(val)) return '—';
-  if (Number.isInteger(val)) return val.toLocaleString('en-US');
-  return val.toLocaleString('en-US', { maximumFractionDigits: 2 });
-}
-
-import type { EChartsInstance } from './echartsRuntime';
 
 let echartsLoader: Promise<typeof import('./echartsRuntime')> | null = null;
 
 function loadECharts(): Promise<typeof import('./echartsRuntime')> {
   if (!echartsLoader) {
-    echartsLoader = import('./echartsRuntime');
+    echartsLoader = import('./echartsRuntime').catch((err: unknown) => {
+      echartsLoader = null;
+      console.error('[canvas] echarts chunk load failed', err);
+      throw err;
+    });
   }
   return echartsLoader;
 }
@@ -84,6 +84,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
   view,
   theme,
   standalone,
+  hasFallbackImages = false,
   onSelect,
   onError,
 }) => {
@@ -99,6 +100,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
 
   const [ready, setReady] = useState<boolean>(false);
   const [failed, setFailed] = useState<boolean>(false);
+  const [retrySeq, setRetrySeq] = useState<number>(0);
 
   const hasSecondAxis: boolean = useMemo(
     () =>
@@ -130,7 +132,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           for (const s of curView.series) {
             const val = s.data[idx] ?? null;
             const unit = s.y_axis === 1 ? (curSpec.y2_unit || '') : (curSpec.y_unit || '');
-            const shown = `${fmtNum(val)}${unit ? ` ${unit}` : ''}`;
+            const shown = `${formatCanvasNumber(val)}${unit ? ` ${unit}` : ''}`;
             meta.push({ k: s.name, v: shown });
             parts.push(`${s.name} ${shown}`);
           }
@@ -138,7 +140,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
             id: `pt-${idx}`,
             label: `${curSpec.x_label ? `${curSpec.x_label} ` : ''}${xLabel}`,
             detail: parts.join(' · '),
-            meta: meta.slice(0, 6),
+            meta: capCanvasMeta(meta),
           });
         });
         if (typeof ResizeObserver !== 'undefined') {
@@ -147,6 +149,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           });
           ro.observe(canvasBoxRef.current);
         }
+        setFailed(false);
         setReady(true);
       })
       .catch(() => {
@@ -164,14 +167,14 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
       }
       setReady(false);
     };
-  }, [onError]);
+  }, [onError, retrySeq]);
 
   // 数据、档位或深浅主题变化时就地刷新 ECharts option，避免闪烁和重建
   useEffect(() => {
     const inst = chartRef.current;
     const host = hostRef.current;
     if (!ready || !inst || !host) return;
-    const pal = readPalette(host);
+    const pal = readPalette(host, theme);
     const boxW: number = canvasBoxRef.current?.clientWidth || 640;
     const compact: boolean = boxW < 440;
     // 按容器实际宽度与系列名估算图例折行数，动态预留 grid.bottom 防止窄屏图例压住 X 轴刻度
@@ -207,20 +210,9 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           }
         : undefined;
 
-    let attachedAxis0 = false;
-    let attachedAxis1 = false;
-
-    const ecSeries = view.series.map((s: NativeChartSeries, idx: number) => {
+    const ecSeries: Record<string, unknown>[] = view.series.map((s: NativeChartSeries, idx: number) => {
       const color = s.tone && s.tone !== 'neutral' ? pal.tone[s.tone] : pal.colors[idx % pal.colors.length];
       const axisIndex = s.y_axis === 1 ? 1 : 0;
-      let markLine: ReturnType<typeof buildMarkLine>;
-      if (axisIndex === 0 && !attachedAxis0 && refLinesByAxis0.length) {
-        markLine = buildMarkLine(refLinesByAxis0);
-        attachedAxis0 = true;
-      } else if (axisIndex === 1 && !attachedAxis1 && refLinesByAxis1.length) {
-        markLine = buildMarkLine(refLinesByAxis1);
-        attachedAxis1 = true;
-      }
 
       if (s.type === 'bar') {
         return {
@@ -236,7 +228,6 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
             opacity: 0.88,
           },
           emphasis: { focus: 'series' as const },
-          ...(markLine ? { markLine } : {}),
         };
       }
       if (s.type === 'scatter') {
@@ -247,7 +238,6 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           data: s.data,
           symbolSize: 8,
           itemStyle: { color },
-          ...(markLine ? { markLine } : {}),
         };
       }
       return {
@@ -265,9 +255,34 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
         },
         itemStyle: { color },
         ...(s.type === 'area' ? { areaStyle: { color, opacity: 0.14 } } : {}),
-        ...(markLine ? { markLine } : {}),
       };
     });
+
+    // 参考线挂在独立的无图例空系列上，切换图例显隐不影响参考线，且无右轴数据系列时仍可绘出右轴参考线
+    if (refLinesByAxis0.length) {
+      ecSeries.push({
+        type: 'line',
+        yAxisIndex: 0,
+        data: [],
+        silent: true,
+        tooltip: { show: false },
+        legendHoverLink: false,
+        animation: false,
+        markLine: buildMarkLine(refLinesByAxis0),
+      });
+    }
+    if (refLinesByAxis1.length) {
+      ecSeries.push({
+        type: 'line',
+        yAxisIndex: 1,
+        data: [],
+        silent: true,
+        tooltip: { show: false },
+        legendHoverLink: false,
+        animation: false,
+        markLine: buildMarkLine(refLinesByAxis1),
+      });
+    }
 
     const yAxisList = [
       {
@@ -306,6 +321,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           },
         },
         legend: {
+          data: view.series.map((s: NativeChartSeries) => s.name),
           bottom: 2,
           left: 'center',
           itemWidth: 10,
@@ -315,7 +331,7 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           textStyle: { color: pal.axis, fontSize: 11 },
         },
         grid: {
-          top: spec.y_label || spec.y_unit || spec.y2_label ? 30 : 16,
+          top: spec.y_label || spec.y_unit || spec.y2_label || spec.y2_unit ? 30 : 16,
           left: compact ? 42 : 52,
           right: hasSecondAxis ? (compact ? 42 : 52) : 16,
           bottom: gridBottom,
@@ -342,7 +358,22 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
   if (failed) {
     return (
       <div className="cv-chart-empty" data-testid="native-chart-error">
-        图表引擎加载失败，可点击右上角「静态图」查看同步版图片。
+        <span>
+          {hasFallbackImages
+            ? '图表引擎加载失败，可重试加载或点击右上角「静态图」查看。'
+            : '图表引擎加载失败，请检查网络后重试。'}
+        </span>
+        <button
+          type="button"
+          className="cv-canvas-btn"
+          data-testid="native-chart-retry"
+          onClick={() => {
+            setFailed(false);
+            setRetrySeq((n: number) => n + 1);
+          }}
+        >
+          重试加载
+        </button>
       </div>
     );
   }

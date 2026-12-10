@@ -52,6 +52,7 @@ export interface SandboxCanvasProps {
   origSeq?: number;
   canvasIdx?: number;
   standalone?: boolean;
+  readOnly?: boolean;
 }
 
 export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
@@ -65,6 +66,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   origSeq,
   canvasIdx = 0,
   standalone = false,
+  readOnly = false,
 }) => {
   const ui = useUi();
   const desktop: boolean = useIsDesktop();
@@ -373,12 +375,24 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
 
   if (isNative && nativeError && fallbackImages.length > 0) {
     return (
-      <FigureImages
-        caption={displayCaption}
-        states={states}
-        pick={safeIdx}
-        fallbackNotice="图表引擎未能加载，已自动切回静态图"
-      />
+      <div>
+        <FigureImages
+          caption={displayCaption}
+          states={states}
+          pick={safeIdx}
+          fallbackNotice="图表引擎未能加载，已自动切回静态图"
+        />
+        <div className="cv-canvas-retry-row">
+          <button
+            type="button"
+            className="cv-canvas-btn"
+            data-testid="canvas-retry-native-btn"
+            onClick={() => setNativeError(false)}
+          >
+            重试加载交互图表
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -435,7 +449,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
                 <span>{excerptDone ? '已摘录' : '摘录'}</span>
               </button>
             ) : null}
-            {topicKey ? (
+            {topicKey && !readOnly ? (
               <button
                 type="button"
                 className="cv-canvas-btn"
@@ -515,7 +529,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
               view={nativeSpec.views[Math.min(safeIdx, nativeSpec.views.length - 1)]}
               theme={theme}
               standalone={standalone}
-              selectedId={selected?.id ?? null}
+              hasFallbackImages={fallbackImages.length > 0}
               onSelect={handleNativeSelect}
               onError={handleNativeError}
             />
@@ -569,7 +583,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
                   <span>摘录此项</span>
                 </button>
               ) : null}
-              {topicKey ? (
+              {topicKey && !readOnly ? (
                 <button
                   type="button"
                   className="cv-canvas-btn"

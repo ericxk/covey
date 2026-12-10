@@ -273,8 +273,9 @@ function utf8ByteLength(s: string): number {
 function trimWithEllipsis(raw: unknown, maxLen: number, singleLine = true): string {
   if (typeof raw !== 'string') return '';
   const cleaned: string = singleLine ? raw.replace(/\s+/gu, ' ').trim() : raw.trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return maxLen > 1 ? `${cleaned.slice(0, maxLen - 1)}…` : '…';
+  const chars: string[] = Array.from(cleaned);
+  if (chars.length <= maxLen) return cleaned;
+  return maxLen > 1 ? `${chars.slice(0, maxLen - 1).join('')}…` : '…';
 }
 
 function toneOf(raw: unknown): NativeCanvasTone {
@@ -286,11 +287,12 @@ function finiteNum(raw: unknown): number | null {
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 }
 
-function kvListOf(raw: unknown, limit: number, kMax: number, vMax: number): NativeKvItem[] | undefined {
+/** 校验键值列表：超上限返回 null（拒绝静默截断），非数组或空数组返回 undefined */
+function kvListOf(raw: unknown, limit: number, kMax: number, vMax: number): NativeKvItem[] | undefined | null {
   if (!Array.isArray(raw) || !raw.length) return undefined;
+  if (raw.length > limit) return null;
   const out: NativeKvItem[] = [];
   for (const item of raw) {
-    if (out.length >= limit) break;
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
     const k = trimWithEllipsis(o.k, kMax);
@@ -298,6 +300,42 @@ function kvListOf(raw: unknown, limit: number, kMax: number, vMax: number): Nati
     if (k || v) out.push({ k, v });
   }
   return out.length ? out : undefined;
+}
+
+/** 视图内节点/行 ID 补齐与去重：不抢占显式 ID，重复项补 -2/-3 且保持 <= 40 码点 */
+function assignUniqueIds(items: { id: string }[], prefix: string): void {
+  const reserved = new Set<string>();
+  for (const it of items) {
+    if (it.id) reserved.add(it.id);
+  }
+  const used = new Set<string>();
+  let autoN = 1;
+  for (const it of items) {
+    const base = it.id;
+    let cand = base;
+    if (!base) {
+      while (used.has(`${prefix}${autoN}`) || reserved.has(`${prefix}${autoN}`)) {
+        autoN += 1;
+      }
+      cand = `${prefix}${autoN}`;
+      autoN += 1;
+    } else if (used.has(cand)) {
+      const baseChars = Array.from(base);
+      let suffixN = 2;
+      while (true) {
+        const suffix = `-${suffixN}`;
+        const trimmed =
+          baseChars.length + suffix.length > 40
+            ? baseChars.slice(0, 40 - suffix.length).join('')
+            : base;
+        cand = `${trimmed}${suffix}`;
+        if (!used.has(cand) && !reserved.has(cand)) break;
+        suffixN += 1;
+      }
+    }
+    used.add(cand);
+    it.id = cand;
+  }
 }
 
 /** v90：服务端与前端共用的原生宽屏图解规格白名单校验（纯数据，不收 HTML/脚本） */
@@ -309,24 +347,25 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
   if (!caption) return null;
   const subtitle = trimWithEllipsis(o.subtitle, 240) || undefined;
   const note = trimWithEllipsis(o.note, 300) || undefined;
-  const rawViews = Array.isArray(o.views) ? o.views.slice(0, 6) : [];
-  if (!rawViews.length) return null;
+  if (!Array.isArray(o.views) || !o.views.length || o.views.length > 6) return null;
+  const rawViews = o.views;
 
   if (kind === 'flow') {
     const views: NativeFlowView[] = [];
     for (const rv of rawViews) {
       if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
       const vo = rv as Record<string, unknown>;
-      const rawStages = Array.isArray(vo.stages) ? vo.stages.slice(0, 6) : [];
-      if (!rawStages.length) return null;
+      if (!Array.isArray(vo.stages) || !vo.stages.length || vo.stages.length > 6) return null;
+      const rawStages = vo.stages;
       const stages: NativeFlowStage[] = [];
+      const allNodes: NativeFlowNode[] = [];
       let totalNodes = 0;
       for (const rs of rawStages) {
         if (!rs || typeof rs !== 'object' || Array.isArray(rs)) return null;
         const so = rs as Record<string, unknown>;
         const title = trimWithEllipsis(so.title, 60);
-        const rawNodes = Array.isArray(so.nodes) ? so.nodes.slice(0, 8) : [];
-        if (!title || !rawNodes.length) return null;
+        if (!title || !Array.isArray(so.nodes) || !so.nodes.length || so.nodes.length > 8) return null;
+        const rawNodes = so.nodes;
         const nodes: NativeFlowNode[] = [];
         for (const rn of rawNodes) {
           if (!rn || typeof rn !== 'object' || Array.isArray(rn)) return null;
@@ -336,7 +375,7 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
           const nTitle = trimWithEllipsis(no.title, 80);
           if (!nTitle) return null;
           const node: NativeFlowNode = {
-            id: trimWithEllipsis(no.id, 40) || `n${totalNodes}`,
+            id: trimWithEllipsis(no.id, 40),
             title: nTitle,
             tone: toneOf(no.tone),
           };
@@ -345,15 +384,19 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
           const tag = trimWithEllipsis(no.tag, 24);
           if (tag) node.tag = tag;
           const items = kvListOf(no.items, 8, 40, 100);
+          if (items === null) return null;
           if (items) node.items = items;
           const detail = trimWithEllipsis(no.detail, 600, false);
           if (detail) node.detail = detail;
           const meta = kvListOf(no.meta, 6, 40, 160);
+          if (meta === null) return null;
           if (meta) node.meta = meta;
           nodes.push(node);
+          allNodes.push(node);
         }
         stages.push({ title, nodes });
       }
+      assignUniqueIds(allNodes, 'n');
       const vNote = trimWithEllipsis(vo.note, 300) || undefined;
       views.push({ label: trimWithEllipsis(vo.label, 16), stages, ...(vNote ? { note: vNote } : {}) });
     }
@@ -371,9 +414,10 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
     for (const rv of rawViews) {
       if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
       const vo = rv as Record<string, unknown>;
-      const rawX = Array.isArray(vo.x) ? vo.x.slice(0, 120) : [];
-      const rawSeries = Array.isArray(vo.series) ? vo.series.slice(0, 8) : [];
-      if (!rawX.length || !rawSeries.length) return null;
+      if (!Array.isArray(vo.x) || !vo.x.length || vo.x.length > 120) return null;
+      if (!Array.isArray(vo.series) || !vo.series.length || vo.series.length > 8) return null;
+      const rawX = vo.x;
+      const rawSeries = vo.series;
       const x: string[] = rawX.map((pt: unknown) => trimWithEllipsis(String(pt ?? ''), 32));
       const series: NativeChartSeries[] = [];
       for (const rs of rawSeries) {
@@ -407,7 +451,8 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
       }
       const kpis: NativeChartKpi[] = [];
       if (Array.isArray(vo.kpis)) {
-        for (const rk of vo.kpis.slice(0, 6)) {
+        if (vo.kpis.length > 6) return null;
+        for (const rk of vo.kpis) {
           if (!rk || typeof rk !== 'object' || Array.isArray(rk)) continue;
           const ko = rk as Record<string, unknown>;
           const label = trimWithEllipsis(ko.label, 40);
@@ -423,7 +468,8 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
       }
       const lines: NativeChartRefLine[] = [];
       if (Array.isArray(vo.lines)) {
-        for (const rl of vo.lines.slice(0, 4)) {
+        if (vo.lines.length > 4) return null;
+        for (const rl of vo.lines) {
           if (!rl || typeof rl !== 'object' || Array.isArray(rl)) continue;
           const lo = rl as Record<string, unknown>;
           const num = finiteNum(lo.value);
@@ -472,9 +518,10 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
     for (const rv of rawViews) {
       if (!rv || typeof rv !== 'object' || Array.isArray(rv)) return null;
       const vo = rv as Record<string, unknown>;
-      const rawCols = Array.isArray(vo.columns) ? vo.columns.slice(0, 10) : [];
-      const rawRows = Array.isArray(vo.rows) ? vo.rows.slice(0, 100) : [];
-      if (!rawCols.length || !rawRows.length) return null;
+      if (!Array.isArray(vo.columns) || !vo.columns.length || vo.columns.length > 10) return null;
+      if (!Array.isArray(vo.rows) || !vo.rows.length || vo.rows.length > 100) return null;
+      const rawCols = vo.columns;
+      const rawRows = vo.rows;
       const columns: NativeTableColumn[] = [];
       const colKeys = new Set<string>();
       for (const rc of rawCols) {
@@ -525,8 +572,9 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
             cells[col.key] = num;
           } else if (col.type === 'bar') {
             if (!Array.isArray(val)) continue;
+            if (val.length > 6) return null;
             const segs: NativeTableBarSeg[] = [];
-            for (const rs of val.slice(0, 6)) {
+            for (const rs of val) {
               if (!rs || typeof rs !== 'object' || Array.isArray(rs)) continue;
               const so = rs as Record<string, unknown>;
               const num = finiteNum(so.value);
@@ -539,16 +587,18 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
           }
         }
         const rowOut: NativeTableRow = {
-          id: trimWithEllipsis(ro.id, 40) || `r${rIdx + 1}`,
+          id: trimWithEllipsis(ro.id, 40),
           cells,
         };
         if (ro.tone !== undefined) rowOut.tone = toneOf(ro.tone);
         const detail = trimWithEllipsis(ro.detail, 600, false);
         if (detail) rowOut.detail = detail;
         const meta = kvListOf(ro.meta, 6, 40, 160);
+        if (meta === null) return null;
         if (meta) rowOut.meta = meta;
         rows.push(rowOut);
       }
+      assignUniqueIds(rows, 'r');
       let defaultSort: { col: string; dir: 'asc' | 'desc' } | undefined;
       if (vo.default_sort && typeof vo.default_sort === 'object' && !Array.isArray(vo.default_sort)) {
         const ds = vo.default_sort as Record<string, unknown>;
@@ -561,7 +611,8 @@ export function nativeSpecOf(raw: unknown): NativeCanvasSpec | null {
       const filterCol = colKeys.has(rawFilter) ? rawFilter : undefined;
       const barLegend: { label: string; tone: NativeCanvasTone }[] = [];
       if (Array.isArray(vo.bar_legend)) {
-        for (const bl of vo.bar_legend.slice(0, 6)) {
+        if (vo.bar_legend.length > 6) return null;
+        for (const bl of vo.bar_legend) {
           if (!bl || typeof bl !== 'object' || Array.isArray(bl)) continue;
           const bo = bl as Record<string, unknown>;
           const lb = trimWithEllipsis(bo.label, 32);

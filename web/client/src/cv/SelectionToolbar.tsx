@@ -43,7 +43,7 @@ export function resolveFeedSelection(
   if (feedRoot && (!feedRoot.contains(anchorEl) || !feedRoot.contains(focusEl))) return null;
   if (anchorEl.closest('[data-note-ui="1"], input, textarea, [contenteditable="true"]')) return null;
 
-  const host: Element | null = anchorEl.closest('[data-room-key], [data-seq]');
+  const host: Element | null = anchorEl.closest('[data-room-key], [data-seq], [data-canvas-host]');
   if (!host || !host.contains(focusEl)) return null;
 
   const rect: DOMRect = sel.getRangeAt(0).getBoundingClientRect();

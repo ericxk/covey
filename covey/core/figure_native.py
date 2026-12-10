@@ -65,9 +65,14 @@ def _clean_text(value: Any, limit: int, single_line: bool = True) -> str:
 
 
 def _finite_number(value: Any, field: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{field} 必须是有限数字")
-    num = float(value)
+    try:
+        num = float(value)
+    except OverflowError:
+        raise ValueError(f"{field} 必须是有限数字") from None
+    if not math.isfinite(num):
+        raise ValueError(f"{field} 必须是有限数字")
     return int(num) if num.is_integer() and abs(num) < 1e15 else round(num, 6)
 
 
@@ -76,13 +81,13 @@ def _tone_of(value: Any) -> str:
     return raw if raw in TONES else "neutral"
 
 
-def _kv_list(raw: Any, limit: int, k_max: int, v_max: int) -> list[dict[str, str]]:
+def _kv_list(raw: Any, limit: int, k_max: int, v_max: int, field: str) -> list[dict[str, str]]:
     if not isinstance(raw, list):
         return []
+    if len(raw) > limit:
+        raise ValueError(f"{field} 最多 {limit} 项（现在 {len(raw)} 项）")
     out: list[dict[str, str]] = []
     for item in raw:
-        if len(out) >= limit:
-            break
         if not isinstance(item, dict):
             continue
         k = _clean_text(item.get("k"), k_max)
@@ -90,6 +95,33 @@ def _kv_list(raw: Any, limit: int, k_max: int, v_max: int) -> list[dict[str, str
         if k or v:
             out.append({"k": k, "v": v})
     return out
+
+
+def _assign_unique_ids(items: list[dict[str, Any]], prefix: str) -> None:
+    """Fill missing IDs and suffix duplicates so every ID in a view is unique (<= 40 chars)."""
+    reserved = {it["id"] for it in items if it["id"]}
+    used: set[str] = set()
+    auto_n = 1
+    for it in items:
+        base = it["id"]
+        if not base:
+            while f"{prefix}{auto_n}" in used or f"{prefix}{auto_n}" in reserved:
+                auto_n += 1
+            cand = f"{prefix}{auto_n}"
+            auto_n += 1
+        else:
+            cand = base
+            if cand in used:
+                suffix_n = 2
+                while True:
+                    suffix = f"-{suffix_n}"
+                    trimmed = base[: 40 - len(suffix)] if len(base) + len(suffix) > 40 else base
+                    cand = f"{trimmed}{suffix}"
+                    if cand not in used and cand not in reserved:
+                        break
+                    suffix_n += 1
+        used.add(cand)
+        it["id"] = cand
 
 
 def _validate_view_labels(views: list[dict[str, Any]]) -> None:
@@ -121,6 +153,7 @@ def _parse_flow_view(raw_view: Any, view_idx: int) -> dict[str, Any]:
     if not isinstance(raw_stages, list) or not 1 <= len(raw_stages) <= MAX_STAGES:
         raise ValueError(f"flow 视图需要 1 到 {MAX_STAGES} 个 stages 阶段列")
     stages: list[dict[str, Any]] = []
+    all_nodes: list[dict[str, Any]] = []
     total_nodes = 0
     for s_idx, raw_stage in enumerate(raw_stages):
         if not isinstance(raw_stage, dict):
@@ -141,9 +174,8 @@ def _parse_flow_view(raw_view: Any, view_idx: int) -> dict[str, Any]:
             node_title = _clean_text(raw_node.get("title"), 80)
             if not node_title:
                 raise ValueError(f"阶段「{title}」存在缺少 title 的节点")
-            node_id = _clean_text(raw_node.get("id"), 40) or f"n{total_nodes}"
             node: dict[str, Any] = {
-                "id": node_id,
+                "id": _clean_text(raw_node.get("id"), 40),
                 "title": node_title,
                 "tone": _tone_of(raw_node.get("tone")),
             }
@@ -153,17 +185,19 @@ def _parse_flow_view(raw_view: Any, view_idx: int) -> dict[str, Any]:
             tag = _clean_text(raw_node.get("tag"), 24)
             if tag:
                 node["tag"] = tag
-            items = _kv_list(raw_node.get("items"), MAX_NODE_ITEMS, 40, 100)
+            items = _kv_list(raw_node.get("items"), MAX_NODE_ITEMS, 40, 100, f"节点「{node_title}」.items")
             if items:
                 node["items"] = items
             detail = _clean_text(raw_node.get("detail"), 600, single_line=False)
             if detail:
                 node["detail"] = detail
-            meta = _kv_list(raw_node.get("meta"), MAX_META_ITEMS, 40, 160)
+            meta = _kv_list(raw_node.get("meta"), MAX_META_ITEMS, 40, 160, f"节点「{node_title}」.meta")
             if meta:
                 node["meta"] = meta
             nodes.append(node)
+            all_nodes.append(node)
         stages.append({"title": title, "nodes": nodes})
+    _assign_unique_ids(all_nodes, "n")
     out: dict[str, Any] = {"label": str(raw_view.get("label") or "").strip(), "stages": stages}
     note = _clean_text(raw_view.get("note"), MAX_NOTE)
     if note:
@@ -174,10 +208,10 @@ def _parse_flow_view(raw_view: Any, view_idx: int) -> dict[str, Any]:
 def _parse_chart_kpis(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
+    if len(raw) > MAX_KPIS:
+        raise ValueError(f"kpis 最多 {MAX_KPIS} 项（现在 {len(raw)} 项）")
     out: list[dict[str, Any]] = []
     for item in raw:
-        if len(out) >= MAX_KPIS:
-            break
         if not isinstance(item, dict):
             continue
         label = _clean_text(item.get("label"), 40)
@@ -198,10 +232,10 @@ def _parse_chart_kpis(raw: Any) -> list[dict[str, Any]]:
 def _parse_chart_lines(raw: Any) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
+    if len(raw) > MAX_REF_LINES:
+        raise ValueError(f"lines 最多 {MAX_REF_LINES} 条（现在 {len(raw)} 条）")
     out: list[dict[str, Any]] = []
     for idx, item in enumerate(raw):
-        if len(out) >= MAX_REF_LINES:
-            break
         if not isinstance(item, dict):
             continue
         label = _clean_text(item.get("label"), 48)
@@ -291,10 +325,10 @@ def _parse_table_bar(raw_val: Any, col_key: str) -> list[dict[str, Any]]:
         return [{"label": col_key, "value": max(0.0, _finite_number(raw_val, col_key)), "tone": "blue"}]
     if not isinstance(raw_val, list):
         return []
+    if len(raw_val) > MAX_BAR_SEGMENTS:
+        raise ValueError(f"{col_key} 最多 {MAX_BAR_SEGMENTS} 段（现在 {len(raw_val)} 段）")
     segs: list[dict[str, Any]] = []
     for idx, seg in enumerate(raw_val):
-        if len(segs) >= MAX_BAR_SEGMENTS:
-            break
         if not isinstance(seg, dict):
             continue
         val = max(0.0, _finite_number(seg.get("value"), f"{col_key}[{idx}].value"))
@@ -374,7 +408,7 @@ def _parse_table_view(raw_view: Any, view_idx: int, shared_cols: Any, shared_leg
             else:
                 cells[ckey] = _clean_text(cval, 160)
         row_out: dict[str, Any] = {
-            "id": _clean_text(raw_r.get("id"), 40) or f"r{r_idx + 1}",
+            "id": _clean_text(raw_r.get("id"), 40),
             "cells": cells,
         }
         if raw_r.get("tone") is not None:
@@ -382,10 +416,11 @@ def _parse_table_view(raw_view: Any, view_idx: int, shared_cols: Any, shared_leg
         detail = _clean_text(raw_r.get("detail"), 600, single_line=False)
         if detail:
             row_out["detail"] = detail
-        meta = _kv_list(raw_r.get("meta"), MAX_META_ITEMS, 40, 160)
+        meta = _kv_list(raw_r.get("meta"), MAX_META_ITEMS, 40, 160, f"rows[{r_idx}].meta")
         if meta:
             row_out["meta"] = meta
         rows.append(row_out)
+    _assign_unique_ids(rows, "r")
 
     out: dict[str, Any] = {
         "label": str(raw_view.get("label") or "").strip(),
@@ -403,8 +438,10 @@ def _parse_table_view(raw_view: Any, view_idx: int, shared_cols: Any, shared_leg
         out["filter_col"] = filter_col
     raw_legend = raw_view.get("bar_legend") if raw_view.get("bar_legend") is not None else shared_legend
     if isinstance(raw_legend, list):
+        if len(raw_legend) > MAX_BAR_SEGMENTS:
+            raise ValueError(f"bar_legend 最多 {MAX_BAR_SEGMENTS} 项（现在 {len(raw_legend)} 项）")
         legend: list[dict[str, str]] = []
-        for item in raw_legend[:MAX_BAR_SEGMENTS]:
+        for item in raw_legend:
             if isinstance(item, dict):
                 lb = _clean_text(item.get("label"), 32)
                 if lb:
@@ -532,17 +569,11 @@ def _chart_color(series: dict[str, Any], index: int) -> str:
     return _SERIES_PALETTE[index % len(_SERIES_PALETTE)]
 
 
-def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
-    x_vals: list[str] = view["x"]
-    series_list: list[dict[str, Any]] = view["series"]
-    lines: list[dict[str, Any]] = view.get("lines") or []
-    kpis: list[dict[str, Any]] = view.get("kpis") or []
-
-    # Compute y-axis bounds across stacked bars, lines and reference lines.
+def _axis_bounds(series_subset: list[dict[str, Any]], lines_subset: list[dict[str, Any]]) -> tuple[float, float]:
     stacked_totals: dict[tuple[str, int], float] = {}
     y_min, y_max = 0.0, 0.0
     has_val = False
-    for s in series_list:
+    for s in series_subset:
         stack = s.get("stack") if s["type"] == "bar" else ""
         for idx, val in enumerate(s["data"]):
             if val is None:
@@ -555,47 +586,86 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
             y_min = min(y_min, v) if has_val else min(0.0, v)
             y_max = max(y_max, v) if has_val else max(0.0, v)
             has_val = True
-    for ref in lines:
+    for ref in lines_subset:
         rv = float(ref["value"])
-        y_min = min(y_min, rv)
-        y_max = max(y_max, rv)
+        y_min = min(y_min, rv) if has_val else min(0.0, rv)
+        y_max = max(y_max, rv) if has_val else max(0.0, rv)
+        has_val = True
     if y_max <= y_min:
         y_max = y_min + 1.0
     pad = (y_max - y_min) * 0.1
     y_hi = y_max + pad
     y_lo = y_min - (pad if y_min < 0 else 0.0)
-    span = y_hi - y_lo
+    return y_lo, y_hi
+
+
+def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
+    x_vals: list[str] = view["x"]
+    series_list: list[dict[str, Any]] = view["series"]
+    lines: list[dict[str, Any]] = view.get("lines") or []
+    kpis: list[dict[str, Any]] = view.get("kpis") or []
+
+    left_series = [s for s in series_list if s.get("y_axis") != 1]
+    right_series = [s for s in series_list if s.get("y_axis") == 1]
+    left_lines = [ln for ln in lines if ln.get("y_axis") != 1]
+    right_lines = [ln for ln in lines if ln.get("y_axis") == 1]
+    has_right = bool(right_series or right_lines)
+
+    left_bounds = _axis_bounds(left_series, left_lines)
+    right_bounds = _axis_bounds(right_series, right_lines) if has_right else (0.0, 1.1)
+    bounds = (left_bounds, right_bounds)
 
     svg_w, svg_h = 292, 164
-    ml, mr, mt, mb = 38, 8, 12, 24
+    ml = 38
+    mr = 38 if has_right else 8
+    mt, mb = 12, 24
     pw, ph = svg_w - ml - mr, svg_h - mt - mb
     n = len(x_vals)
 
-    def y_px(v: float) -> float:
-        return mt + ph - ((v - y_lo) / span) * ph
+    def axis_y(v: float, axis_idx: int) -> float:
+        lo, hi = bounds[axis_idx]
+        return mt + ph - ((v - lo) / (hi - lo)) * ph
 
     def x_center(i: int) -> float:
         return ml + (i + 0.5) * (pw / max(1, n))
 
+    left_lo, left_hi = left_bounds
+    left_span = left_hi - left_lo
+    left_digits = 2 if left_span < 2 else 1
+    right_lo, right_hi = right_bounds
+    right_span = right_hi - right_lo
+    right_digits = 2 if right_span < 2 else 1
+
     svg_parts: list[str] = [f'<svg viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}">']
     for step in range(4):
-        gv = y_lo + span * (step / 3)
-        gy = y_px(gv)
+        gv = left_lo + left_span * (step / 3)
+        gy = axis_y(gv, 0)
         svg_parts.append(f'<line x1="{ml}" y1="{gy:.1f}" x2="{svg_w - mr}" y2="{gy:.1f}" stroke="var(--line)" stroke-width="1"/>')
-        svg_parts.append(f'<text x="{ml - 4}" y="{gy + 3.5:.1f}" text-anchor="end" font-size="11" fill="var(--muted)">{escape(_fmt_num(round(gv, 1)))}</text>')
+        svg_parts.append(
+            f'<text x="{ml - 4}" y="{gy + 3.5:.1f}" text-anchor="end" font-size="11" fill="var(--muted)" data-axis="left">'
+            f'{escape(_fmt_num(round(gv, left_digits)))}</text>'
+        )
+        if has_right:
+            gv2 = right_lo + right_span * (step / 3)
+            svg_parts.append(
+                f'<text x="{svg_w - mr + 4}" y="{gy + 3.5:.1f}" text-anchor="start" font-size="11" fill="var(--muted)" data-axis="right">'
+                f'{escape(_fmt_num(round(gv2, right_digits)))}</text>'
+            )
 
-    # Group bars by stack key or standalone index.
+    # Group bars by (axis, stack key) or standalone index.
     bar_groups: list[list[tuple[int, dict[str, Any]]]] = []
-    stack_slot: dict[str, int] = {}
+    stack_slot: dict[tuple[int, str], int] = {}
     for idx, s in enumerate(series_list):
         if s["type"] != "bar":
             continue
+        ax = 1 if s.get("y_axis") == 1 else 0
         sk = s.get("stack") or ""
-        if sk and sk in stack_slot:
-            bar_groups[stack_slot[sk]].append((idx, s))
+        slot_key = (ax, sk)
+        if sk and slot_key in stack_slot:
+            bar_groups[stack_slot[slot_key]].append((idx, s))
         else:
             if sk:
-                stack_slot[sk] = len(bar_groups)
+                stack_slot[slot_key] = len(bar_groups)
             bar_groups.append([(idx, s)])
 
     slot_w = pw / max(1, n)
@@ -603,7 +673,6 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
         grp_count = len(bar_groups)
         bar_w = max(2.0, min(18.0, (slot_w * 0.72) / grp_count))
         total_bw = bar_w * grp_count
-        y0 = y_px(0.0)
         for i in range(n):
             base_x = x_center(i) - total_bw / 2
             for g_idx, group in enumerate(bar_groups):
@@ -613,46 +682,58 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
                     val = s["data"][i]
                     if val is None or val <= 0:
                         continue
-                    top_y = y_px(acc + float(val))
-                    bot_y = y_px(acc)
+                    ax = 1 if s.get("y_axis") == 1 else 0
+                    top_y = axis_y(acc + float(val), ax)
+                    bot_y = axis_y(acc, ax)
                     acc += float(val)
+                    axis_attr = ' data-y-axis="1"' if ax == 1 else ""
                     svg_parts.append(
                         f'<rect x="{bx:.1f}" y="{top_y:.1f}" width="{max(1.5, bar_w - 0.8):.1f}" '
-                        f'height="{max(1.0, bot_y - top_y):.1f}" rx="1.5" fill="{_chart_color(s, s_idx)}" opacity="0.86"/>'
+                        f'height="{max(1.0, bot_y - top_y):.1f}" rx="1.5" fill="{_chart_color(s, s_idx)}" opacity="0.86"{axis_attr}/>'
                     )
                 if len(group) == 1 and (group[0][1]["data"][i] or 0) < 0:
                     s_idx, s = group[0]
-                    neg_y = y_px(float(s["data"][i]))
+                    ax = 1 if s.get("y_axis") == 1 else 0
+                    y0 = axis_y(0.0, ax)
+                    neg_y = axis_y(float(s["data"][i]), ax)
+                    axis_attr = ' data-y-axis="1"' if ax == 1 else ""
                     svg_parts.append(
                         f'<rect x="{bx:.1f}" y="{y0:.1f}" width="{max(1.5, bar_w - 0.8):.1f}" '
-                        f'height="{max(1.0, neg_y - y0):.1f}" rx="1.5" fill="{_chart_color(s, s_idx)}" opacity="0.86"/>'
+                        f'height="{max(1.0, neg_y - y0):.1f}" rx="1.5" fill="{_chart_color(s, s_idx)}" opacity="0.86"{axis_attr}/>'
                     )
 
     for s_idx, s in enumerate(series_list):
         if s["type"] == "bar":
             continue
+        ax = 1 if s.get("y_axis") == 1 else 0
+        axis_attr = ' data-y-axis="1"' if ax == 1 else ""
         color = _chart_color(s, s_idx)
-        pts = [(x_center(i), y_px(float(v))) for i, v in enumerate(s["data"]) if v is not None]
+        pts = [(x_center(i), axis_y(float(v), ax)) for i, v in enumerate(s["data"]) if v is not None]
         if s["type"] == "scatter":
             for px, py in pts:
-                svg_parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3" fill="{color}"/>')
+                svg_parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="3" fill="{color}"{axis_attr}/>')
             continue
         if len(pts) >= 2:
             d = " ".join(f"{'M' if k == 0 else 'L'}{px:.1f},{py:.1f}" for k, (px, py) in enumerate(pts))
             if s["type"] == "area":
-                area_d = f"{d} L{pts[-1][0]:.1f},{y_px(y_lo):.1f} L{pts[0][0]:.1f},{y_px(y_lo):.1f} Z"
-                svg_parts.append(f'<path d="{area_d}" fill="{color}" opacity="0.16"/>')
+                base_y = axis_y(bounds[ax][0], ax)
+                area_d = f"{d} L{pts[-1][0]:.1f},{base_y:.1f} L{pts[0][0]:.1f},{base_y:.1f} Z"
+                svg_parts.append(f'<path d="{area_d}" fill="{color}" opacity="0.16"{axis_attr}/>')
             dash = ' stroke-dasharray="4 3"' if s.get("dashed") else ""
-            svg_parts.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2"{dash}/>')
+            svg_parts.append(f'<path d="{d}" fill="none" stroke="{color}" stroke-width="2"{dash}{axis_attr}/>')
         if len(pts) <= 12:
             for px, py in pts:
-                svg_parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="2.2" fill="{color}"/>')
+                svg_parts.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="2.2" fill="{color}"{axis_attr}/>')
 
     for ref in lines:
-        ry = y_px(float(ref["value"]))
+        ax = 1 if ref.get("y_axis") == 1 else 0
+        axis_attr = ' data-y-axis="1"' if ax == 1 else ""
+        ry = axis_y(float(ref["value"]), ax)
         rcolor = _TONE_COLOR.get(ref.get("tone", "neutral"), "var(--muted)")
         dash = ' stroke-dasharray="4 3"' if ref.get("dashed", True) else ""
-        svg_parts.append(f'<line x1="{ml}" y1="{ry:.1f}" x2="{svg_w - mr}" y2="{ry:.1f}" stroke="{rcolor}" stroke-width="1.3"{dash}/>')
+        svg_parts.append(
+            f'<line x1="{ml}" y1="{ry:.1f}" x2="{svg_w - mr}" y2="{ry:.1f}" stroke="{rcolor}" stroke-width="1.3"{dash}{axis_attr}/>'
+        )
 
     tick_step = max(1, math.ceil(n / 5))
     for i in range(0, n, tick_step):
@@ -673,11 +754,26 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
             for k in kpis[:4]
         )
         parts.append(f'<div class="stats">{kpi_html}</div>')
+        if len(kpis) > 4:
+            parts.append(f'<div class="note">其余 {len(kpis) - 4} 项指标请在网页端查看</div>')
+    if has_right:
+        left_tag = spec["y_label"] if "y_label" in spec else spec.get("y_unit", "")
+        right_tag = spec["y2_label"] if "y2_label" in spec else spec.get("y2_unit", "")
+        if left_tag and spec.get("y_unit") and spec["y_unit"] not in left_tag:
+            left_tag = f"{left_tag} ({spec['y_unit']})"
+        if right_tag and spec.get("y2_unit") and spec["y2_unit"] not in right_tag:
+            right_tag = f"{right_tag} ({spec['y2_unit']})"
+        if left_tag or right_tag:
+            parts.append(
+                '<div class="row" style="justify-content:space-between">'
+                f'<span class="note">左轴：{escape(left_tag or "数值")}</span>'
+                f'<span class="note">右轴：{escape(right_tag or "数值")}</span></div>'
+            )
     parts.append("".join(svg_parts))
     legend_html = "".join(
         f'<span class="note" style="display:inline-flex;align-items:center;gap:4px">'
         f'<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:{_chart_color(s, i)}"></i>'
-        f'{escape(s["name"])}</span>'
+        f'{escape(s["name"] + ("（右轴）" if has_right and s.get("y_axis") == 1 else ""))}</span>'
         for i, s in enumerate(series_list)
     )
     parts.append(f'<div class="row">{legend_html}</div>')
@@ -695,6 +791,8 @@ def _render_table_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
     cols = cols[:4]
     rows = view["rows"]
     shown_rows = rows[:MAX_STATIC_ROWS]
+    omitted_cols = len(view["columns"]) - len(cols)
+    omitted_rows = max(0, len(rows) - MAX_STATIC_ROWS)
 
     parts: list[str] = ['<div class="fig">']
     parts.append(f'<div class="cap">{escape(spec["caption"])}</div>')
@@ -733,8 +831,13 @@ def _render_table_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
         '<table style="width:100%;border-collapse:collapse;table-layout:fixed">'
         f'<thead><tr>{header_cells}</tr></thead><tbody>{"".join(body_rows)}</tbody></table>'
     )
-    if len(rows) > MAX_STATIC_ROWS:
-        parts.append(f'<div class="note">其余 {len(rows) - MAX_STATIC_ROWS} 行请在网页端交互展开筛选排序</div>')
+    if omitted_cols or omitted_rows:
+        hints: list[str] = []
+        if omitted_cols:
+            hints.append(f"其余 {omitted_cols} 列")
+        if omitted_rows:
+            hints.append(f"其余 {omitted_rows} 行")
+        parts.append(f'<div class="note">{"、".join(hints)}请在网页端交互展开筛选排序</div>')
     foot = view["note"] if "note" in view else spec.get("note", "")
     if foot:
         parts.append(f'<div class="result">{escape(foot)}</div>')

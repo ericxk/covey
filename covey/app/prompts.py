@@ -21,7 +21,6 @@ from covey.core.by_line import SENDER_HEAD
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, notes, projects, schedules, topic_first, turn_source
 from covey.core import figure as core_figure
-from covey.core import ui_command
 from covey.core import memory as core_memory
 from covey.core.text import short_count, stamp
 from covey.core.checkpoint import ASK_SHORT, checkpoint_rules
@@ -69,9 +68,6 @@ FIGURE_RULE = (
     "常规流程、图表和排查对比优先写结构化 JSON（网页原生宽屏渲染，飞书自动出静态图），只有特殊机制或自定义仿真才写 HTML 片段；"
     "一条回答最多一张，图里的数字要算出来或实测过，结论照样写在正文。"
 )
-# 智能 UI (core/ui_command.py): retired from default prompt injection; legacy ```ui blocks in historical replies stay readable.
-UI_RULE = ("- 要对比几组数、调一个参数看结果、几组数据一起看时，可以放一个交互界面：先跑 `covey ui guide` 照着写，"
-           "`covey ui check` 过了再放进回答；一句话或一张表能说清就不放，一条回答最多一个，结论照样写在正文。")
 
 
 # How a reply reads: conclusion first, short scannable bullets, restrained bold for key judgments, everyday Chinese.
@@ -273,7 +269,6 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         *WRITING_RULES,
         *((RICH_RULE,) if topic else (LEAD_FOLD_RULE,) if lead else ()),
         *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),
-        *((UI_RULE,) if topic and ui_command.enabled() else ()),
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),

@@ -209,6 +209,23 @@ class ShotTest(unittest.TestCase):
                 ],
                 "lines": [{"label": "底盘", "value": 2800, "tone": "blue", "dashed": True}],
             },
+            "dual_chart": {
+                "kind": "chart",
+                "caption": "QPS 与错误率双轴对照",
+                "y_label": "QPS",
+                "y2_label": "错误率",
+                "y2_unit": "%",
+                "x": ["10:00", "11:00", "12:00", "13:00"],
+                "kpis": [
+                    {"label": "峰值 QPS", "value": "3,000", "tone": "blue"},
+                    {"label": "错误率", "value": "3.0", "unit": "%", "tone": "red"},
+                ],
+                "series": [
+                    {"name": "QPS", "type": "bar", "tone": "blue", "data": [1000, 2000, 3000, 2400]},
+                    {"name": "错误率", "type": "line", "tone": "red", "y_axis": 1, "data": [1.0, 2.0, 3.0, 1.8]},
+                ],
+                "lines": [{"label": "SLO", "value": 2.0, "tone": "warn", "y_axis": 1}],
+            },
             "table": {
                 "kind": "table",
                 "caption": "读写耗时拆解",
@@ -238,7 +255,7 @@ class ShotTest(unittest.TestCase):
                 canvas = figure.read_canvas(png)
                 self.assertIsNotNone(canvas)
                 self.assertEqual(canvas["kind"], "native")
-                self.assertEqual(canvas["spec"]["kind"], name)
+                self.assertEqual(canvas["spec"]["kind"], spec["kind"])
                 self.assertIn(str(png), shown)
 
 
@@ -623,8 +640,44 @@ class WebTest(unittest.TestCase):
         table_html = figure_native.render_native_html(parsed_table, 0)
         self.assertIn("冷会话翻页", table_html)
         self.assertNotIn("构成", table_html)  # hide_mobile column omitted on 320px Feishu card.
+        self.assertIn("其余 1 列请在网页端交互展开筛选排序", table_html)
 
-        # Reject invalid finite numbers and unknown kinds.
+        # Dual Y-axis static chart: QPS (1000..3000) on left + error rate (1..3%) & SLO (2%) on right.
+        dual_chart = figure_native.parse_native_spec({
+            "kind": "chart",
+            "caption": "QPS 与错误率双轴对比",
+            "y_label": "QPS",
+            "y2_label": "错误率",
+            "y2_unit": "%",
+            "x": ["10:00", "11:00", "12:00"],
+            "kpis": [
+                {"label": f"指标{i}", "value": str(i)} for i in range(1, 6)
+            ],
+            "series": [
+                {"name": "QPS", "type": "bar", "tone": "blue", "data": [1000, 2000, 3000]},
+                {"name": "错误率", "type": "line", "tone": "red", "y_axis": 1, "data": [1, 2, 3]},
+            ],
+            "lines": [
+                {"label": "SLO", "value": 2, "tone": "warn", "y_axis": 1},
+            ],
+        })
+        dual_html = figure_native.render_native_html(dual_chart, 0)
+        self.assertIn('data-axis="right"', dual_html)
+        self.assertIn("错误率（右轴）", dual_html)
+        self.assertIn("其余 1 项指标请在网页端查看", dual_html)
+        import re as _re
+        right_path = _re.search(r'<path d="([^"]+)"[^>]*data-y-axis="1"', dual_html)
+        self.assertIsNotNone(right_path)
+        ys = [float(m.group(1)) for m in _re.finditer(r'[ML][\d.]+,([\d.]+)', right_path.group(1))]
+        self.assertEqual(len(ys), 3)
+        # Error rate 1 -> 3 must span vertically across the right axis, not squash near baseline y=140.
+        self.assertGreater(ys[0] - ys[2], 60.0)
+        self.assertLess(ys[2], 40.0)
+        right_line = _re.search(r'<line[^>]*y1="([\d.]+)"[^>]*data-y-axis="1"', dual_html)
+        self.assertIsNotNone(right_line)
+        self.assertAlmostEqual(float(right_line.group(1)), ys[1], places=1)
+
+        # Reject invalid finite numbers, 400-digit huge ints, unknown kinds, and over-limit arrays.
         with self.assertRaises(ValueError):
             figure_native.parse_native_spec({"kind": "unknown", "caption": "bad"})
         with self.assertRaises(ValueError):
@@ -632,6 +685,76 @@ class WebTest(unittest.TestCase):
                 "kind": "chart", "caption": "bad", "x": ["a"],
                 "series": [{"name": "s", "type": "line", "data": [float("nan")]}],
             })
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({
+                "kind": "chart", "caption": "huge", "x": ["a"],
+                "series": [{"name": "s", "type": "line", "data": [10**400]}],
+            })
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({
+                "kind": "chart", "caption": "many-kpis", "x": ["a"],
+                "kpis": [{"label": f"k{i}", "value": str(i)} for i in range(7)],
+                "series": [{"name": "s", "type": "line", "data": [1]}],
+            })
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({
+                "kind": "chart", "caption": "many-lines", "x": ["a"],
+                "lines": [{"label": f"l{i}", "value": i} for i in range(5)],
+                "series": [{"name": "s", "type": "line", "data": [1]}],
+            })
+        with self.assertRaises(ValueError):
+            figure_native.parse_native_spec({
+                "kind": "table", "caption": "many-bar-segs",
+                "columns": [{"key": "op", "label": "操作"}, {"key": "b", "label": "构成", "type": "bar"}],
+                "rows": [{"cells": {"op": "a", "b": [{"label": f"s{i}", "value": 1} for i in range(7)]}}],
+            })
+
+        # Deduplicate explicit, auto-generated, and >40-char truncated node & row IDs.
+        long_prefix = "x" * 45
+        dedup_flow = figure_native.parse_native_spec({
+            "kind": "flow", "caption": "ID 去重",
+            "stages": [{
+                "title": "阶段",
+                "nodes": [
+                    {"title": "无ID节点"},
+                    {"id": "n1", "title": "显式占n1"},
+                    {"id": "dup", "title": "重复1"},
+                    {"id": "dup", "title": "重复2"},
+                    {"id": "dup-2", "title": "显式dup-2"},
+                    {"id": long_prefix + "A", "title": "长ID1"},
+                    {"id": long_prefix + "B", "title": "长ID2"},
+                ],
+            }],
+        })
+        flow_ids = [n["id"] for n in dedup_flow["views"][0]["stages"][0]["nodes"]]
+        self.assertEqual(len(flow_ids), len(set(flow_ids)))
+        self.assertEqual(flow_ids[:5], ["n2", "n1", "dup", "dup-3", "dup-2"])
+        self.assertTrue(all(len(nid) <= 40 for nid in flow_ids))
+
+        dedup_table = figure_native.parse_native_spec({
+            "kind": "table", "caption": "行ID去重",
+            "columns": [{"key": "op", "label": "操作"}],
+            "rows": [
+                {"cells": {"op": "无ID"}},
+                {"id": "r1", "cells": {"op": "显式r1"}},
+                {"id": "row", "cells": {"op": "重复1"}},
+                {"id": "row", "cells": {"op": "重复2"}},
+            ],
+        })
+        row_ids = [r["id"] for r in dedup_table["views"][0]["rows"]]
+        self.assertEqual(row_ids, ["r2", "r1", "row", "row-2"])
+
+        # Huge integer in JSON file produces a clean FigureError via figure.render (no OverflowError traceback).
+        with tempfile.TemporaryDirectory() as directory:
+            huge_file = Path(directory) / "huge.json"
+            huge_file.write_text(
+                '{"kind":"chart","caption":"超大数","x":["a"],"series":[{"name":"s","type":"line","data":['
+                + ("9" * 400) + ']}]}',
+                encoding="utf-8",
+            )
+            with self.assertRaises(figure.FigureError) as ctx:
+                figure.render(huge_file, data_root=Path(directory))
+            self.assertIn("有限数字", str(ctx.exception))
 
         # End-to-end render + v89 vs v90 gating.
         with tempfile.TemporaryDirectory() as directory:

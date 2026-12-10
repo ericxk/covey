@@ -13,11 +13,6 @@ from covey.core import ui_spec
 GUIDE = Path(__file__).resolve().parents[1] / "assets" / "ui" / "guide.md"
 
 
-def enabled() -> bool:
-    """停用向模型注入旧 ui 交互块提示词；历史消息里的旧 ui 块照常只读解析和展示。"""
-    return False
-
-
 def check(text) -> tuple:
     """(the ```ui block of the spec ``text`` (one line of JSON), its metrics at the defaults); SpecError says what is wrong."""
     spec = ui_spec.parse(text)

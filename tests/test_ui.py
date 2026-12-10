@@ -168,8 +168,6 @@ class CommandTest(unittest.TestCase):
             with mock.patch("sys.stderr", missing_err):
                 self.assertEqual(ui_command.main(["check", str(Path(directory) / "missing.json")]), 2)
 
-        self.assertFalse(ui_command.enabled())
-
 
 class RichAndStaticTest(unittest.TestCase):
     def test_static_render_degrades_ui_and_preserves_fence_for_local_links(self):
@@ -371,11 +369,11 @@ class WebContractTest(unittest.TestCase):
 
 
 class PromptTest(unittest.TestCase):
-    def test_ui_rule_is_retired_by_default_and_kept_for_explicit_opt_in(self):
+    def test_ui_rule_is_removed_from_default_prompts(self):
         self.assertNotIn("covey ui guide", prompts.constraints("Claude Code"))
         self.assertNotIn("covey ui guide", prompts.constraints("Claude Code", butler=True))
-        with mock.patch.object(ui_command, "enabled", return_value=True):
-            self.assertIn(prompts.UI_RULE, prompts.constraints("Claude Code"))
+        self.assertFalse(hasattr(prompts, "UI_RULE"))
+        self.assertFalse(hasattr(ui_command, "enabled"))
 
 
 if __name__ == "__main__":

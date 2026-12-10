@@ -6,6 +6,7 @@
 import React from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { NativeFlowNode, NativeFlowView as FlowViewData, NativeKvItem } from '@shared/api.interface';
+import { capCanvasMeta, hasSelectionInside } from './canvasDoc';
 
 export interface NativeCanvasSelection {
   id: string;
@@ -18,11 +19,6 @@ export interface NativeFlowViewProps {
   view: FlowViewData;
   selectedId: string | null;
   onSelect: (item: NativeCanvasSelection | null) => void;
-}
-
-function hasTextSelection(): boolean {
-  if (typeof window === 'undefined' || !window.getSelection) return false;
-  return Boolean(window.getSelection()?.toString().trim());
 }
 
 function summarizeNode(node: NativeFlowNode): string {
@@ -39,20 +35,20 @@ export const NativeFlowView: React.FC<NativeFlowViewProps> = ({ view, selectedId
   const stageCount: number = view.stages.length;
 
   const handleToggle = (node: NativeFlowNode, stageTitle: string): void => {
-    if (hasTextSelection()) return;
     if (selectedId === node.id) {
       onSelect(null);
       return;
     }
-    const baseMeta: NativeKvItem[] = [{ k: '所在阶段', v: stageTitle }];
+    const baseMeta: NativeKvItem[] = [];
     if (node.meta?.length) {
       for (const m of node.meta) baseMeta.push(m);
     }
+    baseMeta.push({ k: '所在阶段', v: stageTitle });
     onSelect({
       id: node.id,
       label: node.title,
       detail: summarizeNode(node),
-      meta: baseMeta.slice(0, 6),
+      meta: capCanvasMeta(baseMeta),
     });
   };
 
@@ -83,7 +79,10 @@ export const NativeFlowView: React.FC<NativeFlowViewProps> = ({ view, selectedId
                     aria-pressed={isSel}
                     data-testid={`flow-node-${node.id}`}
                     className={`cv-flow-node tone-${node.tone}${isSel ? ' is-selected' : ''}`}
-                    onClick={() => handleToggle(node, stage.title)}
+                    onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                      if (hasSelectionInside(e.currentTarget)) return;
+                      handleToggle(node, stage.title);
+                    }}
                     onKeyDown={(e: React.KeyboardEvent) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
