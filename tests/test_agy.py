@@ -4,6 +4,8 @@ import json
 import logging
 import os
 from pathlib import Path
+import platform
+import subprocess
 import sys
 import tempfile
 import threading
@@ -772,6 +774,43 @@ class AntigravityTests(unittest.TestCase):
         snapshots = [data["text"] for kind, data in events if kind == "answer_snapshot"]
         self.assertNotIn("后台还在跑，先看日志\n", snapshots)  # The stream's own rows add nothing.
         self.assertFalse([t for t in threading.enumerate() if t.name == agy_transcript.NoteWatch.name])
+
+    def test_a_command_waiting_for_keyboard_input_is_stopped_and_the_turn_ends(self):
+        """agy runs a command in a pseudo-terminal nothing writes to (1.5.27, 2026-12-10: ``tail -n 30`` with no file sat
+        in read(0) for hours and held the turn's answer back): InputWatch stops that process alone, the step ends, the
+        turn ends with its answer, and 执行过程 says which command waited."""
+        from covey.backends.agy import input_watch
+        from covey.core import procfs
+        if procfs.READ_SYSCALL.get(platform.machine().lower()) is None or not Path("/proc/self/syscall").exists():
+            self.skipTest("/proc/<pid>/syscall is Linux on x86_64 or arm64")
+        started = time.monotonic()
+        with mock.patch.object(input_watch, "WAIT", 0.5), mock.patch.object(input_watch, "LOOK", 0.1):
+            result, events, _replies, _sessions, _record = self.run_agy("tty-read")
+        self.assertLess(time.monotonic() - started, 20)  # The fake command would wait 30 s.
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(result.text, "完成")
+        child = int(Path(os.environ["FAKE_AGY_RECORD"] + ".child").read_text())
+        notes = [data["text"] for kind, data in events if kind == "progress_note" and data["id"] == f"agy-input-{child}"]
+        self.assertEqual(notes, ["命令里的 `tail -n 30` 在等键盘输入，Antigravity 的命令没人能输入，等了 1 分钟，"
+                                 "已停下它，命令接着往下跑"])
+        self.assertFalse([t for t in threading.enumerate() if t.name == input_watch.InputWatch.name])
+
+    def test_a_process_reading_a_pipe_is_not_taken_for_one_waiting_on_its_terminal(self):
+        """A command fed by a pipe (``sort`` behind a slow producer) waits in read too, but for its input: never stopped."""
+        from covey.core import procfs
+        number = procfs.READ_SYSCALL.get(platform.machine().lower())
+        if number is None or not Path("/proc/self/syscall").exists():
+            self.skipTest("/proc/<pid>/syscall is Linux on x86_64 or arm64")
+        child = subprocess.Popen(["tail", "-n", "30"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+        self.addCleanup(child.stdin.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        syscall = Path("/proc") / str(child.pid) / "syscall"
+        waited = time.monotonic() + 10
+        while syscall.read_text().split()[0] != str(number) and time.monotonic() < waited:
+            time.sleep(0.05)
+        self.assertEqual(syscall.read_text().split()[0], str(number))  # It sits in a read...
+        self.assertIsNone(procfs.terminal_read(child.pid, number))  # ...of a pipe, not a terminal.
 
     def test_a_hung_model_request_goes_on_in_the_same_conversation(self):
         """agy printed nothing with no step under way (its model's stream left open, T1051): StallWatch stops it and the

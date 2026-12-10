@@ -148,6 +148,25 @@ if scenario == "background":
     step(5, "DONE", "agent_response", text_delta=text + "\n")
     result("SUCCESS", "先看一下目录后台还在跑，先看日志\n" + text + "\n")
     sys.exit(0)
+if scenario == "tty-read":
+    # agy 1.5.27 (2026-12-10): it runs a command in a pseudo-terminal nothing writes to, so ``tail -n 30`` with no file
+    # waits in read(0) for good, its step under way, and every later row (the answer) waits behind it. Here the rows go
+    # on once the command has ended, or after 30 s.
+    import subprocess
+    leader, terminal = os.openpty()
+    child = subprocess.Popen(["tail", "-n", "30"], stdin=terminal, stdout=terminal, stderr=terminal,
+                             start_new_session=True)
+    os.close(terminal)
+    open(os.environ["FAKE_AGY_RECORD"] + ".child", "w").write(str(child.pid))
+    step(3, "ACTIVE", "tool", tool_name="run_command", tool_info={"name": "run_command", "parameters": {
+        "CommandLine": "tail -n 30"}})
+    try:
+        child.wait(30)
+    except subprocess.TimeoutExpired:
+        child.kill()
+    step(3, "DONE", "tool", tool_name="run_command", tool_info={"name": "run_command", "parameters": {
+        "CommandLine": "tail -n 30"}})
+    os.close(leader)
 if scenario == "slow":
     time.sleep(30)
 if scenario == "hang-tool":

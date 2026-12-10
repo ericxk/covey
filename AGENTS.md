@@ -628,7 +628,7 @@
 | `core/private_home.py` | A HOME of its own for a CLI's run (a whole HOME, or a Harness's directory like CODEX_HOME) |
 | `core/process.py` | Which processes belong to whom |
 | `core/process_env.py` | Environment for backend child processes, and on/off switches read from the environment |
-| `core/procfs.py` | A process's /proc/<pid>/stat and this boot's id, read one way for every reader in the package |
+| `core/procfs.py` | A process's /proc/<pid>/stat, whether it waits in a read of a terminal, and this boot's id, read one way for … |
 | `core/progress.py` | A running turn's progress worked out in one place (`progress`), for every reader that says how a turn is going |
 | `core/project_actions.py` | 动作: the few things a project's goal is split into, each with its items of the 目标检查表 and the topics that work … |
 | `core/project_checklist.py` | 目标检查表: a project's done-when as a few items its lead keeps, and the 协作 gaps it has not dealt with yet, as … |
@@ -802,6 +802,7 @@
 | `backends/agy/errors.py` | What agy's failures mean in Covey's failure codes (`error_code`, `outcome`), and what a failed turn says of … |
 | `backends/agy/events.py` | agy's stream-json rows as public Harness events (AntigravityEventAdapter), and what one agy process printed … |
 | `backends/agy/home.py` | agy's private home for one turn that takes the Bridge's tools (`options["mcp_config"]`, the butler's), or the … |
+| `backends/agy/input_watch.py` | A command of agy's that waits for keyboard input nobody will type (InputWatch) |
 | `backends/agy/judge.py` | One question to Antigravity and nothing else: the background model's questions when they go to Antigravity |
 | `backends/agy/models.py` | The launch catalog of `agy models` and enabled extensions' `agy_models` hooks |
 | `backends/agy/runtime.py` | One job's turn of agy processes over stream-json (`run_stream`) |

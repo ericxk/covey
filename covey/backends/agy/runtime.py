@@ -12,6 +12,7 @@ from covey.backends.agy.errors import (LONG_RESET, error_words, failed_turn, is_
                                        said_words, stderr_lines)
 from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
+from covey.backends.agy.input_watch import InputWatch
 from covey.backends.agy.transcript import NoteWatch
 from covey.backends.agy.words import (STALL_NOTE, STALL_SAID, STALL_SAID_ONCE, SWITCH_NOTE, next_words, quiet_words,
                                       resume_argv, stall_words, user_line)
@@ -66,6 +67,8 @@ def run_stream(request, argv, stdin, env, switch=None):
             watch = StallWatch(control, rows, stall).start()
             # What the model says while a background command holds the stream back, read from its transcript.
             notes = NoteWatch(adapter, rows).start()
+            # A command that waits for keyboard input nobody can type would hold the stream back for good.
+            inputs = InputWatch(adapter, rows).start()
             try:
                 rc, stderr = stream_subprocess_lines(argv, stdin_text=stdin, timeout=left, on_line=rows.on_line,
                                                      env=env, cwd=start, cancel_event=cancel_event,
@@ -73,6 +76,7 @@ def run_stream(request, argv, stdin, env, switch=None):
             finally:
                 watch.stop()
                 notes.stop()
+                inputs.stop()
             message, event_ids = control.take()
             stalled = control.take_stall()
             if cancel_event.is_set() or rows.invalid or control.closing:

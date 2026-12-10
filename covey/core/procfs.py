@@ -1,5 +1,5 @@
-"""A process's /proc/<pid>/stat and this boot's id, read one way for every reader in the package. Standard library
-only. The boot watchdog (service/boot.py), the memory watchdog (service/memguard.py) and an extension's runtime supervisor
+"""A process's /proc/<pid>/stat, whether it waits in a read of a terminal, and this boot's id, read one way for
+every reader in the package. Standard library only. The boot watchdog (service/boot.py), the memory watchdog (service/memguard.py) and an extension's runtime supervisor
 (an extension's supervisor) keep their own readers: each of them runs without the rest of the package."""
 from __future__ import annotations
 
@@ -57,6 +57,29 @@ def process_alive(pid, start=None) -> bool:
         return False
     info = proc_info(pid)
     return bool(info) and info[0][:1] not in "ZX" and (start is None or info[2] == str(start))
+
+
+# The number of read(2) in /proc/<pid>/syscall, by machine: x86_64's own table, and the generic one arm64 uses.
+READ_SYSCALL = {"x86_64": 0, "amd64": 0, "aarch64": 63, "arm64": 63}
+
+
+def terminal_read(pid, number) -> tuple[str, int] | None:
+    """``(terminal, read count)`` while ``pid`` sits in a read(2) (syscall ``number``, ``READ_SYSCALL``) of a terminal
+    (``/dev/pts/*`` or ``/dev/tty*``), the count being the reads it has finished (``syscr`` of /proc/<pid>/io): the same
+    pair a while later means it has waited all along. None for any other process, one that is running, gone or not
+    readable (another user's)."""
+    base = Path("/proc") / str(pid)
+    try:
+        fields = (base / "syscall").read_text().split()
+        if len(fields) < 2 or fields[0] != str(number):
+            return None
+        terminal = os.readlink(base / "fd" / str(int(fields[1], 16)))
+        if not terminal.startswith(("/dev/pts/", "/dev/tty")):
+            return None
+        counts = dict(line.split(":", 1) for line in (base / "io").read_text().splitlines() if ":" in line)
+        return terminal, int(counts["syscr"])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def boot_id() -> str:

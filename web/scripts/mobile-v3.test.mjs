@@ -169,6 +169,8 @@ test('整理建议回流待处理（1A）与「有结果」精准筛选（#25）
 
   const waitView = buildMobileLobby(snap, NOW, true, 'waiting', undefined, tidy);
   assert.equal(waitView.filterCounts.waiting, waitView.feed.length);
+  assert.equal(waitView.filterCounts.waiting, counts.actTotal, '「要处理」标签和顶上、底栏「看板」同一个数');
+  assert.deepEqual(waitView.feed.filter((x) => x.kind === 'proposal').map((x) => [x.key, x.to]), [['proposal:tp-1', '/'], ['proposal:tp-2', '/']], '整理建议在「要处理」里各一行，点进看板');
 
   const runView = buildMobileLobby(snap, NOW, true, 'running', undefined, tidy);
   assert.equal(runView.filterCounts.running, runView.feed.length);
@@ -226,6 +228,68 @@ test('手机底栏两标签互斥去重与手机端历史专项入口：全状�
   assert.match(readCv('TabBar.tsx'), /badgeTone="unread"/u);
   assert.match(readCv('TabBar.tsx'), /badgeTone="wait"/u);
   assert.match(readCv('m/lobby-history.css'), /\.cv\.m \.m-tab-badge\.is-unread/u);
+});
+
+function stuckChildSnap() {
+  // 线上截图的样子：负责人上一轮早已做完，名下一个话题可能卡住；另一个专项的负责人和两个话题在做
+  const running = (started) => ({ step_label: '跑单测', step_kind: 'tool', plan_done: 1, plan_total: 3, started_at: started });
+  return {
+    synced_at: new Date(NOW * 1000).toISOString(),
+    butler_key: 'butler-1',
+    projects: [
+      { key: 'p-plugin', title: '插件与多端接入', status: '进行中', avatar: 'dog', updated_at: NOW - 30, lead_key: 'lead-plugin' },
+      { key: 'p-ux', title: '产品体验优化', status: '进行中', avatar: 'cat', updated_at: NOW - 20, lead_key: 'lead-ux' },
+    ],
+    topics: [
+      { key: 'butler-1', kind: 'butler', number: null, title: '管家', tone: 'idle', updated_at: NOW - 900, latest: '在听' },
+      { key: 'lead-plugin', kind: 'lead', number: null, project_key: 'p-plugin', title: '插件与多端接入 · 负责人', tone: 'done', state: '做完', updated_at: NOW - 600, latest: '负责人调度：已核对上一轮结论与报告' },
+      { key: 'lead-ux', kind: 'lead', number: null, project_key: 'p-ux', title: '产品体验优化 · 负责人', tone: 'running', updated_at: NOW - 20, latest: '正在派活', running: running(NOW - 60) },
+      { key: 't-stuck', kind: 'topic', number: 1867, project_key: 'p-plugin', title: '线上实测验收', tone: 'stuck', state: '可能卡住', updated_at: NOW - 10, progress: { maybe_stuck: true, last_activity_at: NOW - 6000 }, running: running(NOW - 9000) },
+      { key: 't-run-a', kind: 'topic', number: 1869, project_key: 'p-ux', title: '产物刷新急修', tone: 'running', updated_at: NOW - 15, running: running(NOW - 300) },
+      { key: 't-run-b', kind: 'topic', number: 1871, project_key: 'p-ux', title: '卡住误显排查', tone: 'running', updated_at: NOW - 12, running: running(NOW - 200) },
+    ],
+    questions: [],
+  };
+}
+
+test('专项行只代表负责人和专项自己：子话题卡住或在做不让筛选标签多算一遍，三处数字一致', () => {
+  const snap = stuckChildSnap();
+  const counts = computeMobileBoardCounts(snap, NOW, true);
+  assert.equal(counts.actTotal, 1, '要处理只有那个可能卡住的话题');
+  assert.equal(counts.runningCount, 3, '在做：负责人 1 个 + 话题 2 个');
+  for (const f of ['all', 'projects', 'waiting', 'running', 'result']) {
+    const v = buildMobileLobby(snap, NOW, true, f);
+    assert.deepEqual(
+      v.filterCounts,
+      { projects: 2, waiting: counts.actTotal, running: counts.runningCount, result: counts.unreadResults },
+      `${f}：筛选标签和顶上副标题、底栏「看板」同一个数`,
+    );
+  }
+  const wait = buildMobileLobby(snap, NOW, true, 'waiting');
+  assert.deepEqual(wait.feed.map((x) => x.key), ['topic:t-stuck'], '专项行不再因为子话题卡住也进「要处理」');
+  const run = buildMobileLobby(snap, NOW, true, 'running');
+  assert.deepEqual(run.feed.map((x) => x.key).sort(), ['project:p-ux', 'topic:t-run-a', 'topic:t-run-b'], '在做：负责人在做的专项行和在做的话题，各一行');
+});
+
+test('专项胶囊来自子话题的异常时，预览点名是哪个话题，不配负责人已结束的旧摘要', () => {
+  const snap = stuckChildSnap();
+  const row = buildMobileLobby(snap, NOW, true, 'all').feed.find((x) => x.key === 'project:p-plugin');
+  assert.equal(row?.tone, 'stuck');
+  assert.equal(row?.preview, 'T1867 可能卡住 · 线上实测验收');
+
+  snap.topics.push({ key: 't-stuck-2', kind: 'topic', number: 1868, project_key: 'p-plugin', title: '另一个卡住的', tone: 'stuck', state: '可能卡住', updated_at: NOW - 8, progress: { maybe_stuck: true, last_activity_at: NOW - 6000 }, running: { step_label: '等', step_kind: 'tool', plan_done: 0, plan_total: 1, started_at: NOW - 9000 } });
+  const two = buildMobileLobby(snap, NOW, true, 'all').feed.find((x) => x.key === 'project:p-plugin');
+  assert.equal(two?.preview, 'T1868、T1867 可能卡住');
+
+  // 负责人自己在等你：胶囊说的是负责人，预览照旧是负责人的话
+  snap.topics.find((t) => t.key === 'lead-plugin').tone = 'waiting';
+  snap.questions.push({ key: 'q-lead', topic_key: 'lead-plugin', token: 'tok-lead', state: 'open', questions: [{ id: 'a', question: '先修哪个？', options: [{ label: 'A（推荐）' }] }] });
+  const leadAsks = buildMobileLobby(snap, NOW, true, 'all').feed.find((x) => x.key === 'project:p-plugin');
+  assert.equal(leadAsks?.tone, 'waiting');
+  assert.equal(leadAsks?.preview, '负责人调度：已核对上一轮结论与报告');
+  const wait = buildMobileLobby(snap, NOW, true, 'waiting');
+  assert.ok(wait.feed.some((x) => x.key === 'project:p-plugin'), '负责人有题在等时专项行进「要处理」');
+  assert.equal(wait.filterCounts.waiting, wait.feed.length);
 });
 
 test('手机通知条避让详情页顶部控件与新版提示可关闭配置', () => {

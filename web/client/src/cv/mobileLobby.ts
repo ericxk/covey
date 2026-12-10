@@ -113,7 +113,8 @@ export interface LobbyPinnedItem {
 
 export interface LobbyFeedItem {
   key: string;
-  kind: 'butler' | 'activity' | 'project' | 'topic';
+  /** proposal：整理专项要你定的一条建议，只在「要处理」筛选里出一行，点进看板去定 */
+  kind: 'butler' | 'activity' | 'project' | 'topic' | 'proposal';
   to: string;
   name: string;
   preview: string;
@@ -144,16 +145,40 @@ export interface MobileLobbyView {
   groups: SideGroup[];
 }
 
-function matchesLobbyFilter(
-  item: Pick<LobbyFeedItem, 'kind' | 'tone'>,
+/** computeMobileBoardCounts 数进去的事，按筛选分三组：要处理（等你、停住了、可能卡住、护栏停住的专项 `project:<key>`、
+ *  整理建议 `proposal:<id>`）、在做、有结果。 */
+interface LobbyCounted {
+  act: ReadonlySet<string>;
+  running: ReadonlySet<string>;
+  unread: ReadonlySet<string>;
+}
+
+/** 一行进不进某个筛选，看它代表的事（stands）有没有被数进那一组：管家行代表管家本人，专项行代表它的负责人和护栏停住的
+ *  专项自己，话题行代表话题本身。子话题有自己的行，专项胶囊上汇总来的卡住、在做不再让专项行进筛选：以前专项行和
+ *  子话题行各算一次，筛选标签写「要处理 2」，顶上和底栏「看板」写 1。 */
+function inLobbyFilter(
+  item: Pick<LobbyFeedItem, 'kind'>,
+  stands: readonly string[],
   filter: LobbyFilter,
-  opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {},
+  counted: LobbyCounted,
 ): boolean {
   if (filter === 'all') return true;
   if (filter === 'projects') return item.kind === 'project';
-  if (filter === 'waiting') return item.tone === 'waiting' || item.tone === 'stopped' || item.tone === 'stuck';
-  if (filter === 'running') return item.tone === 'running' || item.tone === 'queued' || Boolean(opts.leadRunning);
-  return item.kind === 'topic' && (Boolean(opts.isUnreadResult) || item.tone === 'result');
+  const set: ReadonlySet<string> = filter === 'waiting' ? counted.act : filter === 'running' ? counted.running : counted.unread;
+  return stands.some((k: string) => set.has(k));
+}
+
+const CHILD_FLAG_TONES: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck']);
+
+/** 专项胶囊的等你、停住了、可能卡住来自子话题时，专项行的预览直接说是哪几个话题，
+ *  不把负责人上一轮（可能早已结束）的摘要配在「可能卡住」旁边。 */
+function flaggedTopicsWords(list: readonly SnapshotTopic[], tone: ToneKey): string {
+  const word: string = toneWord(tone);
+  const code = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : t.title);
+  const [first] = list;
+  if (list.length === 1) return first.number ? `T${first.number} ${word} · ${first.title}` : `${first.title} ${word}`;
+  const shown: string = list.slice(0, 2).map(code).join('、');
+  return list.length > 2 ? `${shown} 等 ${list.length} 个话题${word}` : `${shown} ${word}`;
 }
 
 function urgencyRank(tone: ToneKey): number {
@@ -216,11 +241,22 @@ export function buildMobileLobby(
   const dedupKeys = new Set<string>(filter === 'all' ? pinned.map((p: LobbyPinnedItem) => p.key) : []);
   const feed: LobbyFeedItem[] = [];
   const earlierProjects: LobbyFeedItem[] = [];
-  const filterCounts: LobbyFilterCounts = { projects: snap.projects.length, waiting: 0, running: 0, result: 0 };
-  const tally = (item: Pick<LobbyFeedItem, 'kind' | 'tone'>, opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {}): void => {
-    if (matchesLobbyFilter(item, 'waiting', opts)) filterCounts.waiting += 1;
-    if (matchesLobbyFilter(item, 'running', opts)) filterCounts.running += 1;
-    if (matchesLobbyFilter(item, 'result', opts)) filterCounts.result += 1;
+  // 筛选标签上的数和顶上「N 要处理 · N 在做」、底栏「看板」同一口径，都是 counts 里的事数，不是行数；
+  // 每件事在对应筛选里都有一行（专项行代表负责人，整理建议各一行），所以标签上的数也等于点开后的行数
+  const filterCounts: LobbyFilterCounts = {
+    projects: snap.projects.length,
+    waiting: counts.actTotal,
+    running: counts.runningCount,
+    result: counts.unreadResults,
+  };
+  const counted: LobbyCounted = {
+    act: new Set<string>([
+      ...[...counts.waiting, ...counts.stopped, ...counts.stuck].map((t: SnapshotTopic) => t.key),
+      ...counts.halted.map((p: SnapshotProject) => `project:${p.key}`),
+      ...counts.proposals.map((p: TidyProposal) => `proposal:${p.id}`),
+    ]),
+    running: new Set<string>(counts.running.map((t: SnapshotTopic) => t.key)),
+    unread: unreadKeySet,
   };
 
   // 1. 管家（方案 B：纯管家自身及直管独立话题摘要，不被无关专项负责人污染；未读数优先用跨端 room_unread.butler）
@@ -261,8 +297,7 @@ export function buildMobileLobby(
         avatar: 'butler',
         topic: bt,
       };
-      tally(item);
-      if (matchesLobbyFilter(item, filter)) feed.push(item);
+      if (inLobbyFilter(item, [bt.key], filter, counted)) feed.push(item);
     }
   }
 
@@ -302,20 +337,21 @@ export function buildMobileLobby(
   // 2. 专项（活跃/停住的专项进主流，已结束/已收起进底部折叠区「更早的专项」；排位统一用稳定活跃时刻，屏蔽运行中心跳）
   const activeProjRows: { item: LobbyFeedItem; steady: number }[] = [];
   const earlierProjRows: { item: LobbyFeedItem; steady: number }[] = [];
+  const statusFilter: boolean = filter === 'waiting' || filter === 'running' || filter === 'result';
   for (const p of snap.projects) {
     const st = selectProjectStatus(p);
     const topics: SnapshotTopic[] = ownTopics(snap, p);
+    const views = topics.map((x: SnapshotTopic) => ({ topic: x, view: selectTopicView(x, topicOpts) }));
     const lead: SnapshotTopic | undefined = leadOf(snap, p);
     const leadView = lead ? selectTopicView(lead, topicOpts) : null;
-    const leadRunning: boolean = Boolean(leadView && !leadView.stopped && (leadView.doing || leadView.waiting));
     const pill = projectPill(
       p,
-      topics.map((x: SnapshotTopic) => selectTopicView(x, topicOpts).tone),
+      views.map((x) => x.view.tone),
       lead,
       topicOpts,
     );
-    const unreadTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, topicOpts).unreadResult).length;
-    const waitingTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, topicOpts).waiting).length
+    const unreadTopics: number = views.filter((x) => x.view.unreadResult).length;
+    const waitingTopics: number = views.filter((x) => x.view.waiting).length
       + (leadView && leadView.waiting ? 1 : 0);
     const leadRoomUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
     const unread: number = Math.max(waitingTopics + unreadTopics + (isHalted(p) ? 1 : 0), leadRoomUnread);
@@ -327,9 +363,15 @@ export function buildMobileLobby(
     const steady: number = selectProjectSteadyAt(p, lead, topics, topicOpts);
     const isEarlier: boolean = st.finished || st.cancelled || st.folded || st.ownerStopped;
     const isHistorical: boolean = isEarlier && !isHalted(p);
+    // 胶囊是子话题的异常（负责人自己不是这个状态）时，预览说是哪几个话题
+    const flagged: SnapshotTopic[] = !isHalted(p) && CHILD_FLAG_TONES.has(pill.tone) && leadView?.tone !== pill.tone
+      ? views.filter((x) => x.view.tone === pill.tone).map((x) => x.topic).sort(byNumberDesc)
+      : [];
     const preview: string = isHalted(p)
       ? haltWords(p)
-      : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
+      : flagged.length
+        ? flaggedTopicsWords(flagged, pill.tone)
+        : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
     const histTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
     const item: LobbyFeedItem = {
       key: `project:${p.key}`,
@@ -344,13 +386,12 @@ export function buildMobileLobby(
       avatar: p.avatar,
       project: p,
     };
-    if (isHistorical) {
+    const stands: string[] = [...(lead ? [lead.key] : []), ...(isHalted(p) ? [`project:${p.key}`] : [])];
+    // 状态筛选只看这一行代表的事：已结束专项的负责人还有题在等，也在「要处理」里出现
+    if ((statusFilter || !isHistorical) && inLobbyFilter(item, stands, filter, counted)) {
+      activeProjRows.push({ item, steady });
+    } else if (isHistorical) {
       earlierProjRows.push({ item, steady });
-    } else {
-      tally(item, { leadRunning });
-      if (matchesLobbyFilter(item, filter, { leadRunning })) {
-        activeProjRows.push({ item, steady });
-      }
     }
   }
   activeProjRows.sort((a, b) =>
@@ -379,9 +420,8 @@ export function buildMobileLobby(
       number: t.number,
       topic: t,
     };
-    tally(item, { isUnreadResult });
     if (dedupKeys.has(t.key)) continue;
-    if (!matchesLobbyFilter(item, filter, { isUnreadResult })) continue;
+    if (!inLobbyFilter(item, [t.key], filter, counted)) continue;
     topicItems.push(item);
   }
   topicItems.sort((a: LobbyFeedItem, b: LobbyFeedItem) => {
@@ -394,6 +434,23 @@ export function buildMobileLobby(
     return a.topic && b.topic ? byNumberDesc(a.topic, b.topic) : a.key.localeCompare(b.key);
   });
   feed.push(...topicItems);
+
+  // 3b. 整理建议：算在「要处理」里（看板同一口径），筛选里每条一行，点进看板去定
+  if (filter === 'waiting') {
+    for (const pr of counts.proposals) {
+      feed.push({
+        key: `proposal:${pr.id}`,
+        kind: 'proposal',
+        to: '/',
+        name: pr.headline,
+        preview: '整理专项的建议 · 去看板定',
+        tone: 'waiting',
+        word: toneWord('waiting'),
+        at: 0,
+        unread: 0,
+      });
+    }
+  }
 
   // 4. 群聊分组摘要
   const actKeys = new Set<string>(counts.waiting.map((t: SnapshotTopic) => t.key));
