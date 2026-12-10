@@ -752,6 +752,16 @@ class ConnectionDiscoveryTests(unittest.TestCase):
             self.assertEqual(gateways.upstream_url(gw, connection.RESPONSES), "http://127.0.0.1:9/pinned")
         fake_mod.base_url.assert_not_called()
 
+    def test_an_orchestration_mode_reaches_the_upstream_as_xhigh_not_max(self):
+        from covey.backends.gateway.bridges import anthropic_to_responses_payload, normalize_effort
+
+        for mode in ("ultra", "ultracode", "UltraCode"):
+            with self.subTest(mode=mode):
+                self.assertEqual(normalize_effort(mode), "xhigh")
+                _payload, effort = anthropic_to_responses_payload(
+                    {"model": "m", "messages": [{"role": "user", "content": "hi"}]}, default_effort=mode)
+                self.assertEqual(effort, "xhigh")
+
     def test_none_and_minimal_efforts_across_bridges_claude_agy_and_codex(self):
         from covey.backends.codex import appserver as codex_appserver
         from covey.backends.gateway.bridges import (

@@ -25,15 +25,18 @@ STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def levels_with_ultracode(efforts):
-    """``efforts`` with ``ultracode`` added where ``xhigh`` is offered, as on Claude Code's own models."""
+    """``efforts`` with ``ultracode`` added where ``xhigh`` is offered. Only Claude Code's own list gets it
+    (normalize_catalog): ultracode is Claude Code's orchestration mode, not a budget a model gateway's or an
+    extension's directory offers, so their models keep the levels their directories name, as a gateway's Codex
+    models get no ``ultra`` added either."""
     efforts = list(efforts)
     return efforts + [ULTRACODE] if ULTRACODE_RUNS_AS in efforts and ULTRACODE not in efforts else efforts
 
 
 def catalog_row(slug, display_name, description, efforts, default):
-    """One model of Claude's list."""
+    """One model of Claude's list, with ``efforts`` as they are."""
     return {"slug": slug, "display_name": display_name, "description": description, "visibility": "list",
-            "supported_reasoning_levels": [{"effort": effort} for effort in levels_with_ultracode(efforts)],
+            "supported_reasoning_levels": [{"effort": effort} for effort in efforts],
             "default_reasoning_level": default}
 
 
@@ -82,7 +85,7 @@ def normalize_catalog(info):
         known = [x for x in raw if isinstance(x, str) and x in EFFORTS] if isinstance(raw, list) else []
         levels = list(dict.fromkeys(known)) if row.get("supportsEffort") is True else []
         catalog[slug] = catalog_row(slug, str(row.get("displayName") or slug), str(row.get("description") or ""),
-                                    levels, "")  # Do not invent a model's default effort.
+                                    levels_with_ultracode(levels), "")  # Do not invent a model's default effort.
     return catalog
 
 

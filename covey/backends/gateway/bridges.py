@@ -64,7 +64,9 @@ def _first_present(mapping: dict[str, Any], *keys: str) -> Any:
 def normalize_effort(raw: str | None, default: str = "high") -> str:
     val = str(raw or "").strip().lower()
     if val in ("ultra", "ultracode"):
-        return "max"
+        # Codex's ultra and Claude Code's ultracode are each Harness's own orchestration on xhigh, not a deeper
+        # budget (core/defaults.py budget_of): the upstream model gets xhigh, never max.
+        return "xhigh"
     return val if val in VALID_EFFORTS else (default if default in VALID_EFFORTS else "high")
 
 

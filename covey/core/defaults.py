@@ -5,8 +5,9 @@ from covey.core.extensions import work_modes
 RECOMMENDED = "top_minus_one"
 # `--effort ultracode` is xhigh plus standing workflow orchestration; Claude Code (2.1.310) offers it on every
 # model that supports xhigh while dynamic workflows are enabled, but the initialization response does not list
-# it. So the Bridge offers it exactly where ULTRACODE_RUNS_AS is offered (backends/claude/models.py
-# levels_with_ultracode).
+# it. So the Bridge offers it on Claude Code's own models exactly where ULTRACODE_RUNS_AS is offered
+# (backends/claude/models.py levels_with_ultracode); a model gateway's or an extension's models keep the levels
+# their directories name.
 ULTRACODE = "ultracode"
 ULTRACODE_RUNS_AS = "xhigh"
 EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", ULTRACODE)
