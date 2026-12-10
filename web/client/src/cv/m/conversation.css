@@ -826,6 +826,9 @@
     height: 13px;
     flex: none;
   }
+  .cv.m .feedwrap.has-pill > .to-latest {
+    bottom: 35px;
+  }
   .cv.m .to-latest.to-unread {
     border: 0;
     background: transparent;
@@ -835,8 +838,15 @@
     border-color: color-mix(in srgb, var(--a1) 48%, var(--line2));
     color: var(--accent-t);
   }
-  /* 仅在上翻远历史或运行轮次未渲染时出现：贴在 .mdock 上方正常文档流内，实体底色与顶线分界清晰，绝不叠压过程卡 */
+  /* 仅在上翻远历史或运行轮次未渲染时出现：整条浮在对话区底边上（不占文档流，显隐不改滚动区高度），实体底色与顶线分界清晰；
+     过程卡一露进视口它就收起，不叠压过程卡 */
   .cv.m .livepill {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    transform: none;
+    z-index: 2;
     width: 100%;
     max-width: none;
     margin: 0;

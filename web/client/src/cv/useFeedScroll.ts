@@ -73,6 +73,10 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   /** 恢复历史阅读位置时，若内容（Markdown/图片/末屏窗口）还在撑高，记住目标 scrollTop 等容器够高后落到位 */
   const pendingTop = useRef<number | null>(null);
   const userAt = useRef<number>(0);
+  /** 手指按在滚动区上 */
+  const touching = useRef<boolean>(false);
+  /** 最近一次不是程序自己滚的滚动事件（你滚的、惯性、被夹回）的时间 */
+  const movedAt = useRef<number>(0);
   if (restoredKey.current !== topicKey) {
     restoredKey.current = topicKey;
     restored.current = false;
@@ -221,22 +225,40 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
   const lastTurn = turns[turns.length - 1];
   const signal = `${turns.length}:${lastTurn?.body.length ?? 0}:${lastTurn?.total_steps ?? lastTurn?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}:${queuedCount}`;
-  // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚；分屏非聚焦格停在底部时也继续跟随新输出（读游标和已读仍仅归聚焦格）
+  /** 离你最后一次动手（触摸、滚轮、按键、按下）或非程序的滚动过了多少毫秒；手指按着算 0 */
+  const quietFor = (): number => (touching.current ? 0 : Date.now() - Math.max(userAt.current, movedAt.current));
+  /** 对话区重画时要不要稳住你正在看的位置（FeedAnchor）：落好位、没在跟随贴底、没在回到最新途中、没在等历史位置撑开 */
+  const steady = (): boolean => restored.current && paneActiveRef.current && !fs.current.follow && !fs.current.homing && pendingTop.current === null;
+  const settleTimer = useRef<number>(0);
+  useEffect(() => () => window.clearTimeout(settleTimer.current), []);
+  // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚；分屏非聚焦格停在底部时也继续跟随新输出（读游标和已读仍仅归聚焦格）。
+  // 你手指按着或惯性还在走时不贴（scrollFollow.ts followPull），停稳了再贴
   const pull = (): void => {
     const el: HTMLDivElement | null = box.current;
-    if (
-      !el
-      || !F.shouldAutoFollowPull({
-        restored: restored.current,
-        follow: fs.current.follow,
-        paneActive: paneActiveRef.current,
-      })
-      || !isLayoutReady(el)
-    ) return;
+    if (!el || !isLayoutReady(el)) return;
+    const act = F.followPull({
+      restored: restored.current,
+      follow: fs.current.follow,
+      paneActive: paneActiveRef.current,
+      quiet: quietFor(),
+    });
+    if (act === 'skip') return;
+    if (act === 'later') {
+      if (!settleTimer.current) {
+        settleTimer.current = window.setTimeout(() => {
+          settleTimer.current = 0;
+          pullRef.current();
+          syncRef.current();
+        }, F.SETTLE_MS);
+      }
+      return;
+    }
     const before: number = el.scrollTop;
     el.scrollTop = el.scrollHeight;
     fs.current = F.pulled(fs.current, before, el.scrollTop);
   };
+  const pullRef = useRef<() => void>(pull);
+  pullRef.current = pull;
   const metrics = (el: HTMLElement): F.Metrics => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
   const hasIO: boolean = typeof IntersectionObserver !== 'undefined';
   const syncLatest = (): void => {
@@ -468,14 +490,29 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   };
   const onTouchStart = (e: React.TouchEvent): void => {
     touched();
+    touching.current = true;
     touchY.current = e.touches[0]?.clientY ?? null;
   };
   const onTouchMove = (e: React.TouchEvent): void => {
+    // 每一下都算你在动：慢慢拖超过 800ms 后的滚动也还是你滚的，不会被当成程序或内容变化
+    touched();
     const y: number | undefined = e.touches[0]?.clientY;
-    if (touchY.current === null || y === undefined) return touched();
-    // 手指往下拖是往上看
-    if (Math.abs(y - touchY.current) > 4) towards(y > touchY.current ? 'up' : 'down');
+    if (y === undefined) return;
+    if (touchY.current === null) {
+      touchY.current = y;
+      return;
+    }
+    // 位移从上次认定方向的位置累计（scrollFollow.ts touchDir），过了阈值才换起点
+    const dir = F.touchDir(touchY.current, y);
+    if (!dir) return;
+    towards(dir);
     touchY.current = y;
+  };
+  const onTouchEnd = (e: React.TouchEvent): void => {
+    if (e.touches.length) return;
+    touching.current = false;
+    touchY.current = null;
+    userAt.current = Date.now();
   };
   const onKeyDown = (e: React.KeyboardEvent): void => {
     const t = e.target as HTMLElement;
@@ -492,8 +529,9 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const onScroll = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el || !restored.current || !paneActive || !isLayoutReady(el)) return;
-    const st: F.Step = F.scrolled(fs.current, metrics(el), Date.now() - userAt.current < 800);
+    const st: F.Step = F.scrolled(fs.current, metrics(el), touching.current || Date.now() - userAt.current < 800);
     scrollCause.current = st.cause;
+    if (st.cause !== 'own') movedAt.current = Date.now();
     apply(st);
     const bottom: boolean = fs.current.follow || F.distance(metrics(el)) < F.NEAR_BOTTOM;
     setScroll(topicKey, { top: el.scrollTop, bottom });
@@ -522,5 +560,5 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };
-  return { box, fs, scrollCause, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead };
+  return { box, fs, scrollCause, restored, askSeen, liveCardSeen, userAt, quietFor, steady, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onTouchEnd, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead };
 }

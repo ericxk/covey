@@ -48,6 +48,10 @@
 .cv .feed-older-err{color:var(--t2)}
 .cv .feed-older-retry{background:none;border:0;padding:0 4px;min-height:24px;color:var(--accent-t);font-size:12px;font-weight:500;cursor:pointer}
 .cv .feed-older-retry:hover{text-decoration:underline}
+/* 续载条三种状态（可点的“载入更早的对话”、正在载入、没载入）一样高，都按可点那种的高度（按钮 + 分隔线上下边距）：
+   换状态时它下面的对话不被顶上顶下。停在最顶上时浏览器的滚动锚定不管，以前一换就跳 48px */
+.cv .feed .feed-older{min-height:52px}
+@media (pointer:coarse){.cv .feed .feed-older{min-height:72px}}
 
 /* 7. 轻量输入框（原生文本框，Composer.tsx）：随内容长高交给浏览器（field-sizing），不用每个按键量一遍；富文本切换钮 */
 .cv textarea.cp-lite{field-sizing:content;resize:none}

@@ -21,6 +21,7 @@ import {
   shouldStopTopicLocateFetch,
   stripOneShotSearchParams,
   trimStartByHeight,
+  trimWait,
   willWindowExpandStart,
   type LocateAction,
 } from './topicSlot';
@@ -36,8 +37,9 @@ const FEED_WINDOW_PHONE_FIRST = 4;
 /** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 100;
-const FEED_STEP_PHONE = 40;
-/** 回到最底部并稳定停留超过该时长（ms）后收窄扩大的滑窗，释放视口外历史 DOM；收到哪按留下的像素定（topicSlot.ts trimStartByHeight） */
+/** 手机上往上续一次多画几组：一次画 40 组（不再有 content-visibility 跳过屏外的）在甩动中要卡几百毫秒，分小步画 */
+const FEED_STEP_PHONE = 16;
+/** 回到最底部、手指离开、滚动停稳超过该时长（ms）后收窄扩大的滑窗，释放视口外历史 DOM；收到哪按留下的像素定（topicSlot.ts trimStartByHeight） */
 const TRIM_IDLE_MS = 1500;
 const TRIM_MARGIN_DESKTOP = 16;
 const TRIM_MARGIN_PHONE = 8;
@@ -122,7 +124,7 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
  * 对话的末屏窗口：首帧轻绘下一帧扩窗、滚近顶部约 280px 自动续载更早对话并稳稳锚定阅读位置，
  * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -139,6 +141,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   fs: React.MutableRefObject<F.Follow>;
   /** 最近一次滚动是谁滚的（useFeedScroll 记）：只有你滚的才把自动续载计数清零 */
   scrollCause: React.MutableRefObject<F.Cause>;
+  /** 离你最后一次动手或滚动过了多少毫秒，手指按着是 0（useFeedScroll）：回底裁剪要等停稳 */
+  quietFor: () => number;
   restored: React.MutableRefObject<boolean>;
   hold: boolean;
   loaded: boolean;
@@ -161,7 +165,12 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const start: number = computeFeedStart(groups.length, win, lineIdx);
   const shown: Group[] = useMemo(() => (start ? groups.slice(start) : groups), [groups, start]);
   const canEarlier: boolean = start > 0 || older;
-  /** 往上挂一段时记下离底部多远，挂上以后放回去（内容只在上面长，眼前的不动） */
+  // 这一屏里出现过续载条（还有更早的能载）：载到最早一轮时顶上留一条同样高的「已经是最早的对话」，不让下面整段往上跳
+  // （topicSlot.ts olderBannerState）
+  const olderSeenRef = useRef<{ key: string; seen: boolean }>({ key: topicKey, seen: false });
+  if (olderSeenRef.current.key !== topicKey) olderSeenRef.current = { key: topicKey, seen: false };
+  if (loaded && !hold && canEarlier) olderSeenRef.current.seen = true;
+  /** 往上挂一段时记下离底部多远：挂上之前不再自动续载；跟随时挂上以后贴回底部（没跟随时阅读位置由 FeedAnchor 稳住） */
   const grow = useRef<number | null>(null);
   const growTimer = useRef<number>(0);
   const winRef = useRef<number>(win);
@@ -320,9 +329,13 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       return;
     }
     if (grow.current === null) return;
-    // 跟随时锚到底：扩窗前量的离底距离到这时可能已经不准（在跑的一轮刷新、图片载入把下面撑高了），照它放回去会停在离底一截的地方
-    el.scrollTop = fs.current.follow ? el.scrollHeight : Math.max(0, el.scrollHeight - grow.current);
-    fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
+    // 跟随时锚到底；没跟随时阅读位置已经在这次提交里稳住了：浏览器自己的滚动锚定，加上 FeedAnchor 补齐它没补的那点。
+    // 不再按扩窗前量的离底距离把 scrollTop 写回去：从量到画完之间你的惯性还在走、在跑的一轮也可能把下面撑高，
+    // 照旧值写回去会把这段路程抹掉，内容往回跳一截（甩动中扩窗实测倒退 117px）
+    if (fs.current.follow) {
+      el.scrollTop = el.scrollHeight;
+      fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
+    }
     clearGrow();
   }, [firstShown, clearGrow]);
 
@@ -399,6 +412,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
   };
 
+  const quietForRef = useRef<() => number>(quietFor);
+  quietForRef.current = quietFor;
   const scheduleTrimCheckRef = useRef<() => void>(() => undefined);
   scheduleTrimCheckRef.current = (): void => {
     const el: HTMLDivElement | null = box.current;
@@ -425,10 +440,16 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       return;
     }
     if (trimTimerRef.current) return;
-    trimTimerRef.current = window.setTimeout(() => {
+    const fire = (): void => {
       trimTimerRef.current = 0;
       const curEl: HTMLDivElement | null = box.current;
       if (!curEl || !paneActiveRef.current || curEl.closest('.kp-off')) return;
+      // 计时从第一次滚动算起；你还按着或刚滚过就顺延到停稳满 TRIM_IDLE_MS
+      const wait: number = trimWait(quietForRef.current(), TRIM_IDLE_MS);
+      if (wait > 0) {
+        trimTimerRef.current = window.setTimeout(fire, wait);
+        return;
+      }
       const curDist: number = F.distance({ top: curEl.scrollTop, height: curEl.scrollHeight, client: curEl.clientHeight });
       if (!shouldTrimFeedWindow({
         paneActive: paneActiveRef.current,
@@ -457,7 +478,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       if (next === null) return;
       trimStickRef.current = true;
       setWin(groupsLenRef.current - next);
-    }, TRIM_IDLE_MS);
+    };
+    trimTimerRef.current = window.setTimeout(fire, TRIM_IDLE_MS);
   };
 
   // 由 .feed 的 JSX onScroll 直接触发：首次取数失败点重试重挂 .feed 时自动跟随新节点，绝不丢滚动监听
@@ -610,5 +632,5 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlCollab, loaded, groups, location.key, start, hold]);
-  return { start, shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll };
+  return { start, shown, canEarlier, olderSeen: olderSeenRef.current.seen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll };
 }

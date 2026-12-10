@@ -128,7 +128,7 @@ test('Conversation 消除管家/无题负责人冗余 useTurns 双发，清理�
 
   const chatTurn = readSrc('cv/chatTurn.tsx');
   assert.match(chatTurn, /const processEntry = useMemo\(/u, 'AgentTurn 传给 AnswerFoot 的 processEntry 须 useMemo 稳定引用');
-  assert.match(chatTurn, /className=\{`msg\$\{live \? ' is-live' : ''\}/u, '运行中回答 .msg 需标 is-live 以免被历史 content-visibility 命中');
+  assert.match(chatTurn, /className=\{`msg\$\{live \? ' is-live' : ''\}/u, '运行中回答 .msg 标 is-live');
   assert.match(chatTurn, /useTick\(live \? 1000 : 0\)/u, '历史回答轮次应传 0 停用时钟订阅');
 });
 
@@ -430,7 +430,7 @@ test('HScroll 改模块级单共享 ResizeObserver 且同帧读写分离批处�
   }
 });
 
-test('useFeedWindow 补滑窗回底裁剪、virtual.tsx 消除无依赖 useLayoutEffect、scheme1.css 补历史项 content-visibility', () => {
+test('useFeedWindow 补滑窗回底裁剪、virtual.tsx 消除无依赖 useLayoutEffect、对话区条目不用 content-visibility', () => {
   const fwMod = loadTsx('cv/useFeedWindow.ts', {
     react: {
       default: {},
@@ -518,10 +518,12 @@ test('useFeedWindow 补滑窗回底裁剪、virtual.tsx 消除无依赖 useLayou
   assert.doesNotMatch(vr, /useLayoutEffect\(watch\);/u, 'VirtualRows 不得使用无依赖数组 useLayoutEffect(watch)');
   assert.match(vr, /MutationObserver/u, 'VirtualRows 应以直接子元素 MutationObserver 接管增删组后的重测');
 
+  // 对话区是嵌套滚动区：WebKit（iOS Safari、飞书 iPhone 内置浏览器）等一轮露进视口才画，占位 180px 画出来几百上千像素，
+  // 往上滑每露出一轮就整块跳一次（T1949）。DOM 的量由末屏窗口管
   const s1 = readSrc('cv/scheme1.css');
-  assert.match(
+  assert.doesNotMatch(
     s1,
-    /\.feed\s+\.msg:not\(\.is-live\)[\s\S]*?\.feed\s+\.um[\s\S]*?\.feed\s+\.act-row[\s\S]*?content-visibility:\s*auto;[\s\S]*?contain-intrinsic-size:\s*auto 180px;/u,
-    'scheme1.css 必须为历史对话项补齐 content-visibility: auto 与 contain-intrinsic-size: auto 180px',
+    /\.feed\s+\.(?:msg|um|act-row|act|act-cl)\b[^{]*\{[^}]*content-visibility/u,
+    '对话区条目不得再用 content-visibility: auto',
   );
 });

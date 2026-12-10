@@ -164,6 +164,12 @@
 .cv .livepill .dot{flex:none;margin:0}
 .cv .livepill .dot.tone-running{width:11px;height:11px}
 .cv .livepill.stuck{color:var(--wait)}
+/* 胶囊浮在对话区底边上（.feedwrap 里绝对定位），不占文档流：它随过程卡进出视口显隐，占流时每次都把滚动区压矮或撑高一截，
+   停在底部时滚动位置被夹回、还会触发贴底，看着就是一跳。和「回到最新」同时出现时按钮让到胶囊上面 */
+.cv .feedwrap > .livepill{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);margin:0;z-index:2}
+.cv .feedwrap.has-pill > .to-latest{bottom:48px}
+/* 话题在跑、过程卡还没同步出来时胶囊一直在：对话末尾留出它的高度，滚到底最后一行不被它压住 */
+.cv .feedwrap.pill-pin > .feed > .col::after{content:"";display:block;height:44px}
 /* 输入框 = 主框 + 底座（T753，学 Copilot、Kimi）：下沿那一行（工作区、模型、上下文、按钮）铺浅灰底，像从主框下面长出来；圆角放大 */
 /* 输入框不裁里面的东西（不写 overflow:hidden）：换配置面板（.cfg-pop）、由谁汇总的菜单（.rc-menu）都从底座往上浮出输入框，
    裁了就是点开箭头翻上、面板看不见（T789）。底座按外框圆角自己收边（外框 18px 减 1px 边框） */

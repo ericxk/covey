@@ -456,7 +456,9 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
 
   const feedScroll = read('cv/useFeedScroll.ts');
   assert.match(feedScroll, /shouldAdvanceReadCursor\(/u, '读游标严格按聚焦门控纯函数判定');
-  assert.match(feedScroll, /shouldAutoFollowPull\(/u, '非焦点分屏贴底自动跟随走纯函数判定');
+  // 贴底走 followPull：它先按 shouldAutoFollowPull 判跟不跟（非焦点分屏也跟），再看手指按着、惯性没停就等停稳
+  assert.match(feedScroll, /F\.followPull\(\{/u, '非焦点分屏贴底自动跟随走纯函数判定');
+  assert.match(read('cv/scrollFollow.ts'), /if \(!shouldAutoFollowPull\(p\)\) return 'skip';/u, 'followPull 先过 shouldAutoFollowPull');
 
   const qs = read('cv/QuickSwitch.tsx');
   assert.match(qs, /data-testid="qs-split-btn"/u);

@@ -3147,18 +3147,10 @@
   contain-intrinsic-size: auto 34px;
 }
 
-.cv .feed .msg:not(.is-live),
-.cv .feed .um,
-.cv .feed .act-row {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 180px;
-}
-
-.cv .feed .act:not(.is-running),
-.cv .feed .act-cl {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 48px;
-}
+/* 对话区（.feed）里的一轮一轮不用 content-visibility: auto。.feed 是嵌套的滚动区，WebKit（iOS Safari、飞书 iPhone 内置浏览器）
+   要等一轮真露进视口才画它：先按占位的 180px 排，画出来是几百到两千多像素，变高的正是视口顶端那一行，
+   浏览器的滚动锚定不补，往上滑每露出一轮内容就整块往下跳一次（iOS 27.2 模拟器实测 40 轮跳 32 次，最大 998px）。
+   DOM 的量由末屏窗口（useFeedWindow）管，不靠它省 */
 
 .cv .ps-fold-row {
   display: flex;

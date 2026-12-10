@@ -167,6 +167,40 @@ export const shouldAutoFollowPull = (p: {
 }): boolean => p.restored && p.follow && p.paneActive;
 
 /**
+ * 手指离开屏幕后惯性还在走，滚动事件会一帧一帧连着来；连续这么久没有你的输入、也没有非程序的滚动事件，才算停稳
+ */
+export const SETTLE_MS = 150;
+
+/**
+ * 该贴底时现在贴还是等停稳再贴：手指按着（quiet = 0）或者惯性还在走（离上次你的输入或滚动不到 SETTLE_MS）时，
+ * 程序改 scrollTop 会把手指下的内容拽走一截（底部附近往下拖、慢慢回到 NEAR_BOTTOM 里，在跑的一轮一刷新就被拉到底），
+ * iOS 上还会把惯性掐断。这时记下来，停稳后再贴（later）。quiet：离你最后一次动手或滚动过了多少毫秒，按着时传 0。
+ */
+export const followPull = (p: {
+  restored: boolean;
+  follow: boolean;
+  paneActive: boolean;
+  quiet: number;
+}): 'skip' | 'later' | 'now' => {
+  if (!shouldAutoFollowPull(p)) return 'skip';
+  return p.quiet < SETTLE_MS ? 'later' : 'now';
+};
+
+/** 手指拖动多远算有方向（像素） */
+const TOUCH_INTENT_PX = 4;
+
+/**
+ * 手指从 from 拖到 y 是往上看还是往下看：位移从上次认定方向（或按下）的位置累计，超过 TOUCH_INTENT_PX 才算。
+ * 不能每个 touchmove 都拿上一个事件比：120Hz 屏幕慢慢拖一帧只挪 1～3px，逐个比永远不过阈值，跟随停不下来。
+ * 手指往下拖是往上看。
+ */
+export const touchDir = (from: number, y: number): 'up' | 'down' | null => {
+  if (y - from > TOUCH_INTENT_PX) return 'up';
+  if (from - y > TOUCH_INTENT_PX) return 'down';
+  return null;
+};
+
+/**
  * 是否推进未读游标与自动标记已读：
  * 仅当页面前台可见、窗格在屏可见且为当前聚焦窗格时才推进，非聚焦分屏跟随新输出也不偷标已读。
  */

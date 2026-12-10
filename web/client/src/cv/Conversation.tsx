@@ -97,6 +97,7 @@ import { registerArtifactMeta } from './docCache';
 
 import { useFeedScroll } from './useFeedScroll';
 import { shouldShowAskJump, shouldShowLivePill } from './scrollFollow';
+import { FeedAnchor } from './FeedAnchor';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
@@ -446,7 +447,7 @@ export const Conversation: React.FC<{
     [isActivityRoom, snap, unfilteredRoomLatest?.at],
   );
   const suspendAutoRead: boolean = Boolean(isActivityRoom && (room?.unreadOnly || room?.memberKey));
-  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, scrollCause, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
+  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, scrollCause, quietFor, steady, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onTouchEnd, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll, roomReadKey, serverReadMark, homeReads: snap?.room_reads ?? null, homeReadCtx, suspendAutoRead, latestMarkOverride: isActivityRoom ? unfilteredRoomLatest : undefined, markAllReadFloorAt,
   });
   useEffect(() => {
@@ -492,8 +493,8 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(ownData);
-  const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+  const { shown, canEarlier, olderSeen, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   const feedRows: FeedRow[] = useMemo(
@@ -1143,14 +1144,16 @@ export const Conversation: React.FC<{
   const sceneCls: string = room ? ' conv-room' : mode === 'topic' ? ' conv-topic' : '';
   const askingLeadKey: string | null = asking && room?.lead ? room.lead.key : null;
 
-  const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+  const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen });
+  const livePill: boolean = Boolean(!queueEditing && running && topic && !isActivityRoom
+    && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }));
 
   return (
     <TurnActionsCtx.Provider value={turnActions}>
     <NoteExcerptCtx.Provider value={noteExcerptCtxValue}>
     <div className={`conv${sceneCls}`}>
       {head}
-      <div className="feedwrap">
+      <div className={`feedwrap${livePill ? ' has-pill' : ''}${livePill && !ownHasRunningTurn ? ' pill-pin' : ''}`}>
       <div
         className={`feed${loaded ? '' : ' wait'}${queueEditing ? ' qedit' : ''}`}
         ref={box}
@@ -1158,9 +1161,11 @@ export const Conversation: React.FC<{
         onWheel={onWheel}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
-        onTouchEnd={() => {
+        onTouchEnd={(e: React.TouchEvent<HTMLDivElement>) => {
+          onTouchEnd(e);
           if (room || mode === 'topic') onMouseUp(box.current);
         }}
+        onTouchCancel={onTouchEnd}
         onKeyDown={onKeyDown}
         onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
           if (sel && !(e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]'))) {
@@ -1172,6 +1177,7 @@ export const Conversation: React.FC<{
         data-testid="turns"
       >
         <div className="col">
+          <FeedAnchor box={box} fs={fs} steady={steady} rows={feedRows} />
           {!hold && (loaded || (mode === 'topic' && !desktop)) ? lead : null}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
           {loaded && !hold && !turns.length && !question && empty ? empty : null}
@@ -1183,6 +1189,10 @@ export const Conversation: React.FC<{
             <div className="feed-older feed-older-err" role="alert" data-testid="feed-older-error">
               <span>更早的对话没载入</span>
               <button type="button" className="feed-older-retry" onClick={retryOlder}>重试</button>
+            </div>
+          ) : olderBanner === 'end' ? (
+            <div className="feed-older feed-older-end" data-testid="feed-older-end">
+              <span>已经是最早的对话</span>
             </div>
           ) : olderBanner !== 'hidden' ? (
             <div className="feed-older">
@@ -1484,8 +1494,10 @@ export const Conversation: React.FC<{
           <span className="to-latest-in short"><ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}</span>
         </button>
       ) : null}
+      {/* 运行胶囊浮在对话区底边上，不占文档流：它在滚动中随过程卡进出视口显隐，占流的话每次都把滚动区压矮或撑高 31px，
+          停在底部时滚动位置被夹回一截，还会触发贴底 */}
+      {livePill && topic ? <LivePill topic={topic} /> : null}
       </div>
-      {!queueEditing && running && topic && !isActivityRoom && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>

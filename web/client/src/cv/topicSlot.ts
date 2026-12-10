@@ -171,6 +171,12 @@ export function trimStartByHeight(p: { start: number; baseStart: number; tops: r
   return null;
 }
 
+/**
+ * 回底裁剪还要等多久（毫秒，0 是现在就裁）：要你停手、滚动停稳满 idle 才裁。裁的那一下会把窗口收短再贴底，
+ * 手指还在底部附近拖、或者惯性还在走的时候裁，内容会从手指下突然跳到底。quiet：离你最后一次动手或滚动过了多少毫秒
+ */
+export const trimWait = (quiet: number, idle: number): number => Math.max(0, idle - quiet);
+
 /** 判断首帧把窗口扩到 targetWin 时，起始下标是否真会往前推；不变时不得记录 grow 锚点，避免永久锁死自动续载 */
 export function willWindowExpandStart(groupsLen: number, currentWin: number, targetWin: number, lineIdx: number): boolean {
   const curStart: number = computeFeedStart(groupsLen, currentWin, lineIdx);
@@ -184,9 +190,11 @@ export function isLocateTerminal(act: LocateAction): boolean {
   return act === 'scroll' || act === 'none';
 }
 
-export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more';
+export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more' | 'end';
 
-/** 对话顶部「载入更早的对话」提示区状态：只要还有更早历史且未加载中，始终提供轻量手动文字按钮作兜底入口 */
+/** 对话顶部「载入更早的对话」提示区状态：只要还有更早历史且未加载中，始终提供轻量手动文字按钮作兜底入口。
+ *  这一屏里出现过续载条（seen）、往上载到了最早一轮时换成同样高的「已经是最早的对话」（end），不直接拿掉：
+ *  这时你多半正停在最顶上（scrollTop 接近 0），条一拿掉下面整段往上跳它那么高，滚动位置没法再往上补 */
 export function olderBannerState(p: {
   loaded: boolean;
   canEarlier: boolean;
@@ -194,8 +202,10 @@ export function olderBannerState(p: {
   fetchingOlder: boolean;
   olderError: boolean;
   autoCapped: boolean;
+  seen?: boolean;
 }): OlderBannerKind {
-  if (!p.loaded || !p.canEarlier || p.hold) return 'hidden';
+  if (!p.loaded || p.hold) return 'hidden';
+  if (!p.canEarlier) return p.seen ? 'end' : 'hidden';
   if (p.fetchingOlder) return 'loading';
   if (p.olderError) return 'error';
   return p.autoCapped ? 'more-capped' : 'more';

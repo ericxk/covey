@@ -634,7 +634,7 @@ test('贴底跟随不和扩窗锚定、自动续载护栏、过程卡静默补�
   // 扩窗、回底裁剪后程序自己贴底那一下的滚动事件不清零续载计数，否则 AUTO_CHAIN_MAX 护栏永远不起作用
   assert.match(fw, /if \(autoChainRef\.current > 0 && scrollCause\.current === 'user'\)/u);
   // 跟随时扩窗锚到底，不按扩窗前量的离底距离（这期间在跑的一轮、图片撑高了下面就差一截）
-  assert.match(fw, /el\.scrollTop = fs\.current\.follow \? el\.scrollHeight : Math\.max\(0, el\.scrollHeight - grow\.current\);/u);
+  assert.match(fw, /if \(fs\.current\.follow\) \{\s*el\.scrollTop = el\.scrollHeight;/u);
   const scroll = read('cv/useFeedScroll.ts');
   assert.match(scroll, /scrollCause\.current = st\.cause;/u, '滚动区记下这次滚动是谁滚的');
   assert.match(read('cv/Conversation.tsx'), /scrollCause, /u, 'Conversation 把滚动来由交给末屏窗口');
@@ -642,6 +642,116 @@ test('贴底跟随不和扩窗锚定、自动续载护栏、过程卡静默补�
   const wf = read('cv/Waterfall.tsx');
   assert.match(wf, /captureViewportAnchor\(!opts\.silent\)/u);
   assert.match(wf, /if \(anchor\.user\) notifyExpandUnfollow\(\);/u);
+});
+
+// 手机对话区手动上下滑动时的跳动和闪动（T1949）。逐帧复现见 misc-tasks 里的双引擎滑动脚本；这里守住每个根因的改法
+test('滑动跳动 1：手指按着或惯性还在走时程序不贴底，停稳再贴；回底裁剪也等停稳', async () => {
+  const F = await import('../client/src/cv/scrollFollow.ts');
+  const { trimWait } = await import('../client/src/cv/topicSlot.ts');
+  const base = { restored: true, follow: true, paneActive: true };
+  // 在底部附近往下拖、回到 NEAR_BOTTOM 以内跟随就恢复了；在跑的一轮这时刷新，手指还按着就不能把内容拽到底（改前实测一下跳 73px）
+  assert.equal(F.followPull({ ...base, quiet: 0 }), 'later', '手指按着：记下来，停稳再贴');
+  assert.equal(F.followPull({ ...base, quiet: F.SETTLE_MS - 1 }), 'later', '松手后惯性还在走：等');
+  assert.equal(F.followPull({ ...base, quiet: F.SETTLE_MS }), 'now', '停稳了：贴底');
+  assert.equal(F.followPull({ ...base, follow: false, quiet: 1e9 }), 'skip', '翻在上面看：不贴');
+  assert.equal(F.followPull({ ...base, paneActive: false, quiet: 1e9 }), 'skip', '藏起来的窗格：不贴');
+  // 按 Conversation 的接法走一遍：离底 60px，手指按住往下拖回底部（跟随恢复），按着时和松手后各来一次刷新，内容长一截
+  const feed = { top: 3000 - 700 - 60, height: 3000, client: 700 };
+  let s = F.start(false, feed.top);
+  let pending = false;
+  const pulls = [];
+  for (let t = 0; t <= 4000; t += 16) {
+    const touching = t < 3000;
+    if (touching && t % 160 === 0 && F.distance(feed) > 1) {
+      feed.top += 4;
+      s = F.scrolled(s, feed, true).s;
+    }
+    if ([992, 2992, 3504].includes(t)) {
+      feed.height += 30;
+      const act = F.followPull({ ...base, follow: s.follow, quiet: touching ? 0 : t - 3000 });
+      if (act === 'now') pulls.push(t);
+      if (act === 'later') pending = true;
+    }
+    if (pending && !touching && t - 3000 >= F.SETTLE_MS) {
+      pending = false;
+      pulls.push(t);
+    }
+  }
+  assert.ok(s.follow, '拖回底部附近，跟随照旧恢复');
+  assert.ok(pulls.length > 0 && pulls.every((t) => t >= 3000 + F.SETTLE_MS), `贴底只发生在松手停稳之后，实际在 ${pulls.join(', ')}ms`);
+  // 回底裁剪：计时到了但你刚滚过，顺延到停稳满 1.5 秒
+  assert.equal(trimWait(200, 1500), 1300);
+  assert.equal(trimWait(0, 1500), 1500, '手指还按着');
+  assert.equal(trimWait(1500, 1500), 0);
+  // 接线
+  const scroll = read('cv/useFeedScroll.ts');
+  assert.match(scroll, /const act = F\.followPull\(\{[\s\S]*?quiet: quietFor\(\),/u, '贴底走 followPull，带上离你上次动手多久');
+  assert.match(scroll, /touching\.current = true;/u, '按下记手指按着');
+  assert.match(scroll, /if \(st\.cause !== 'own'\) movedAt\.current = Date\.now\(\);/u, '惯性中的滚动也算在动');
+  assert.match(read('cv/Conversation.tsx'), /onTouchCancel=\{onTouchEnd\}/u, '手指离开（含被系统取消）才算松手');
+  assert.match(read('cv/useFeedWindow.ts'), /trimWait\(quietForRef\.current\(\), TRIM_IDLE_MS\)/u, '回底裁剪等停稳');
+});
+
+test('滑动跳动 2：120Hz 慢慢拖每帧只挪 1～3px，方向按累计位移认，每一下都算你在动', async () => {
+  const F = await import('../client/src/cv/scrollFollow.ts');
+  let from = 500;
+  const dirs = [];
+  for (const y of [502, 504, 506, 508, 510, 512]) {
+    const d = F.touchDir(from, y);
+    if (d) {
+      dirs.push(d);
+      from = y;
+    }
+  }
+  assert.deepEqual(dirs, ['up', 'up'], '手指一帧挪 2px 往下拖（往上看）：累计过 4px 认一次，再累计过 4px 再认一次');
+  assert.equal(F.touchDir(500, 504), null, '不到阈值不认');
+  assert.equal(F.touchDir(500, 495), 'down');
+  const scroll = read('cv/useFeedScroll.ts');
+  assert.match(scroll, /const onTouchMove = \(e: React\.TouchEvent\): void => \{\s*\/\/[^\n]*\n\s*touched\(\);/u, 'touchmove 每一下都刷新你在动的时间');
+  assert.match(scroll, /const dir = F\.touchDir\(touchY\.current, y\);\s*if \(!dir\) return;/u, '没过阈值不换起点');
+});
+
+test('滑动跳动 3：对话区条目不用 content-visibility；扩窗不按旧的离底距离写回，FeedAnchor 只补浏览器没补的差', () => {
+  // WebKit 嵌套滚动区里等一轮露进视口才画：占位 180px 画出来几百上千像素，变高的正是视口顶端那一行，滚动锚定不补
+  const rules = [];
+  postcss.parse(read('cv/scheme1.css')).walkDecls('content-visibility', (d) => rules.push(d.parent.selector));
+  assert.deepEqual(rules.filter((sel) => /\.feed\b/u.test(sel)), [], '对话区里的条目不得用 content-visibility');
+  const fw = read('cv/useFeedWindow.ts');
+  assert.doesNotMatch(fw, /el\.scrollHeight - grow\.current/u, '扩窗后不再按扩窗前量的离底距离写回 scrollTop（甩动中会倒退一截）');
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /<FeedAnchor box=\{box\} fs=\{fs\} steady=\{steady\} rows=\{feedRows\} \/>/u, '每次重画都稳住阅读位置');
+  const fa = read('cv/FeedAnchor.tsx');
+  assert.match(fa, /getSnapshotBeforeUpdate\(\)/u, '在 DOM 改之前量');
+  assert.match(fa, /if \(Math\.abs\(d\) < 1\) return;/u, '浏览器已经补过的不再动');
+  assert.match(read('cv/useFeedScroll.ts'), /const steady = \(\): boolean => restored\.current && paneActiveRef\.current && !fs\.current\.follow/u, '跟随贴底时不插手');
+});
+
+test('滑动跳动 4：运行胶囊浮在对话区底边，显隐不改滚动区高度；续载条各状态同高，载到最早留同高的一条', async () => {
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /\{livePill && topic \? <LivePill topic=\{topic\} \/> : null\}\s*<\/div>/u, '胶囊画在 .feedwrap 里');
+  assert.match(conv, /className=\{`feedwrap\$\{livePill \? ' has-pill' : ''\}/u);
+  const decl = (file, sel, prop) => {
+    let v = null;
+    postcss.parse(read(file)).walkRules((r) => {
+      if (r.selector === sel) r.walkDecls(prop, (d) => { v = d.value; });
+    });
+    return v;
+  };
+  assert.equal(decl('cv/composer.css', '.cv .feedwrap > .livepill', 'position'), 'absolute', '电脑端胶囊不占文档流');
+  assert.equal(decl('cv/m/conversation.css', '.cv.m .livepill', 'position'), 'absolute', '手机端胶囊不占文档流');
+  // 续载条：可点那种是按钮（细指针 24px、触屏 44px）加分隔线上下边距；其余两种状态的条要和它一样高
+  const margin = decl('cv/scheme1.css', '.cv .daysep', 'margin').split(/\s+/u).map((x) => parseFloat(x));
+  const vertical = margin[0] + margin[2];
+  const fine = Math.max(...[...read('cv/a11y.css').matchAll(/\.cv \.feed-older-btn,\.cv \.feed-older-retry\{min-height:(\d+)px\}/gu)].map((m) => Number(m[1])).slice(0, 1));
+  const coarse = Number([...read('cv/a11y.css').matchAll(/\.cv \.feed-older-btn,\.cv \.feed-older-retry\{min-height:(\d+)px\}/gu)][1][1]);
+  const snappy = read('cv/snappy.css');
+  assert.match(snappy, new RegExp(`\\.cv \\.feed \\.feed-older\\{min-height:${fine + vertical}px\\}`, 'u'), '细指针：条高 = 按钮 + 分隔线上下边距');
+  assert.match(snappy, new RegExp(`@media \\(pointer:coarse\\)\\{\\.cv \\.feed \\.feed-older\\{min-height:${coarse + vertical}px\\}\\}`, 'u'), '触屏：条高 = 按钮 + 分隔线上下边距');
+  const { olderBannerState } = await import('../client/src/cv/topicSlot.ts');
+  const st = { loaded: true, canEarlier: false, hold: false, fetchingOlder: false, olderError: false, autoCapped: false };
+  assert.equal(olderBannerState({ ...st, seen: true }), 'end', '往上载到最早一轮：留一条同样高的「已经是最早的对话」');
+  assert.equal(olderBannerState({ ...st, seen: false }), 'hidden', '本来就没有更早的：不画');
+  assert.match(conv, /olderBanner === 'end' \? \(\s*<div className="feed-older feed-older-end"/u);
 });
 
 test('T1120 F4：hold 帧问题卡先用快照里开着的题；平时轮次到了用轮次里的；没到用快照里的', () => {
