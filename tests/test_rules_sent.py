@@ -98,7 +98,7 @@ class DecideTest(Case):
             self.recorded(number=10 + number, current="v2", reason="told")
         self.assertEqual(self.decide(current="v2"), (OVERRIDE, "every_n", False))
 
-    def test_a_harness_that_reads_them_again_keeps_the_sessions_own_there_until_a_compaction(self):
+    def test_a_harness_that_reads_them_again_keeps_the_sessions_own_there_until_an_idle_compaction(self):
         # dsh, agy: the system prompt is the prefix of the whole conversation, so a turn's newer rules would cost its cache.
         reread = rules_sent.REREAD
         self.assertEqual(self.decide(sid=None, refresh=reread), (SYSTEM, "new_session", True))
@@ -111,10 +111,34 @@ class DecideTest(Case):
                                 before=None, text="NEW RULES")
         self.assertEqual((found.mode, found.pinned), (OVERRIDE, "OLD RULES"))  # The session's own stay there.
         self.assertEqual(rules_sent.system_text(found, "NEW RULES"), "OLD RULES")
-        after = rules_sent.make(self.ctx, self.job(), SID, current="v-new", refresh=reread,
-                                previous={"status": "done", "compactions": 1}, before=None, text="NEW RULES")
-        self.assertEqual((after.mode, after.reason, after.pinned), (SYSTEM, "refresh", ""))  # Its cache was gone anyway.
-        self.assertEqual(rules_sent.system_text(after, "NEW RULES"), "NEW RULES")
+        # In-turn compaction, context drop, and compact_first still keep the pinned prefix so post-compaction cache
+        # (and the pre-turn /compact request itself) stay hot; new rules go via OVERRIDE with intact=False.
+        compact_ctx = make_context(self.root, topic_id=TOPIC, history_path=self.ctx.history_path, model="m",
+                                   options={"compact_first": True})
+        for ctx, prev, prev_before, expected_reason in (
+                (self.ctx, {"status": "done", "compactions": 1}, None, "compacted"),
+                (self.ctx, {"status": "done", "context_tokens": 60_000}, {"context_tokens": 200_000}, "context_dropped"),
+                (compact_ctx, {"status": "done"}, None, "compacted")):
+            with self.subTest(reason=expected_reason, compact_first=bool(ctx.options.get("compact_first"))):
+                after = rules_sent.make(ctx, self.job(), SID, current="v-new", refresh=reread,
+                                        previous=prev, before=prev_before, text="NEW RULES")
+                self.assertEqual((after.mode, after.reason, after.intact, after.pinned),
+                                 (OVERRIDE, expected_reason, False, "OLD RULES"))
+                self.assertEqual(rules_sent.system_text(after, "NEW RULES"), "OLD RULES")
+        # Only an idle compaction completed between turns (no subsequent turn warmed the cache) refreshes system rules.
+        write_json(self.state / "topics" / TOPIC / rules_sent.IDLE_COMPACTED,
+                   {"at": 200.0, "session_id": SID, "job": "om4"})
+        idle_after = rules_sent.make(self.ctx, self.job(), SID, current="v-new", refresh=reread,
+                                     previous={"key": "om4", "status": "done", "timings": {"execution_finished": 100.0}},
+                                     before=None, text="NEW RULES")
+        self.assertEqual((idle_after.mode, idle_after.reason, idle_after.intact, idle_after.pinned),
+                         (SYSTEM, "refresh", False, ""))
+        self.assertEqual(rules_sent.system_text(idle_after, "NEW RULES"), "NEW RULES")
+        # Once a later turn ran after the idle compaction, stale compacted.json no longer triggers refresh.
+        later = rules_sent.make(self.ctx, self.job(), SID, current="v-new", refresh=reread,
+                                previous={"key": "om5", "status": "done", "timings": {"execution_finished": 300.0}},
+                                before=None, text="NEW RULES")
+        self.assertEqual((later.mode, later.reason, later.intact, later.pinned), (OVERRIDE, "changed", True, "OLD RULES"))
 
     def test_a_switch_of_binding_or_model_counts_as_no_record_and_a_fork_reads_its_source(self):
         self.recorded()

@@ -56,6 +56,8 @@ def compact_main(directory) -> int:
         gateway.runtime.owner_open_id = handoff.get("owner") or None
         app = gateway.apps[handoff["harness"]]
         job = runner_spawn.load_job(handoff["job"])
+        if not job.result_backend:
+            job.result_backend = handoff["harness"]
         target = context_for_job(app.harness.context, job)
         session = app.sessions.read_session_id(target.session_path) or ""
         if target.device:
@@ -80,12 +82,17 @@ def compact_main(directory) -> int:
                             write_json(mark, {**current, "claude": process_identity(process.pid)}, ensure_ascii=False)
             log(f"idle compaction topic={job.topic_id[:12]} session={session}")
             # The rules at the system level as the turn has them (app/memory/rules_sent.py): Claude Code renders the session's
-            # system prompt again from this process's, and agy's compaction request starts as the turn's does.
-            # A compaction without them would leave a Claude Code session without its rules: none then, the request
-            # goes back and the next turn compacts first, with its own.
+            # system prompt again from this process's, while a Harness that reads them again at every turn (agy, dsh) keeps the
+            # session's pinned text so the compaction request reads the turn's prompt from cache instead of missing or splitting
+            # the cache track. Without rules on Claude Code the session would lose its rules: the request goes back and the next
+            # turn compacts first, with its own.
             caps = backend_capabilities(app.backend, target)
-            rules = (app.runs.bridge_rules(target, job, system=True)
-                     if gates.value(caps, "system_rules") and rules_sent.enabled() else "")
+            rules = ""
+            if gates.value(caps, "system_rules") and rules_sent.enabled():
+                rules = (rules_sent.pinned_text(target, job, rules_sent.entry(target, job, session))
+                         if rules_sent.refresh_of(caps) == rules_sent.REREAD else "")
+                if not rules:
+                    rules = app.runs.bridge_rules(target, job, system=True)
             done = app.backend.compact_session(RunRequest(target, "", session, callbacks=RunCallbacks(process=observe),
                                                           inputs=RunInputs(cancel), instructions=rules))
             outcome = idle.DONE if done else idle.CANCELLED if cancel.is_set() else idle.NOT_DONE

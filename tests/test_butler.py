@@ -1671,7 +1671,7 @@ class IdleCompactionTest(ButlerUnifiedCase):
             detached._compact_when_idle(self.app, self.claude, self.job, self.claude.harness.context)
         self.assertTrue(any('idle compaction not scheduled' in line for line in self.lines))
 
-    def compact(self, result, tools=False):
+    def compact(self, result, tools=False, refresh="compaction"):
         """``compact_main`` on the marker a start wrote, its Bridge stubbed; (exit status, the backend's request).
         ``tools``: a backend that compacts with the butler's tools (``compact_with_tools``, agy's)."""
         self.ask()
@@ -1688,7 +1688,7 @@ class IdleCompactionTest(ButlerUnifiedCase):
             backend.compact_session.side_effect = result
         else:
             backend.compact_session.return_value = result
-        backend.capabilities.return_value = HarnessCapabilities(system_instructions=True, system_refresh="compaction")
+        backend.capabilities.return_value = HarnessCapabilities(system_instructions=True, system_refresh=refresh)
         runs = SimpleNamespace(bridge_rules=lambda ctx, job, system=False: "THE TURN'S RULES" if system else "")
         app = SimpleNamespace(harness=self.claude.harness, sessions=self.claude.sessions, backend=backend, runs=runs)
         gateway = SimpleNamespace(runtime=SimpleNamespace(runner=None, log=self.lines.append, owner_open_id=None),
@@ -1700,6 +1700,28 @@ class IdleCompactionTest(ButlerUnifiedCase):
         self.assertFalse(self.mark.exists())
         self.assertEqual(self.claude.sessions.read_session_id(pointer), SID)  # The session goes on under its ID.
         return status, backend.compact_session.call_args.args[0]
+
+    def test_reread_backend_idle_compaction_uses_pinned_rules_when_recorded(self):
+        from covey.app.memory import rules_sent
+        # Without a pinned record, a reread backend (agy/dsh) falls back to current bridge rules.
+        status, request = self.compact(True, tools=True, refresh=rules_sent.REREAD)
+        self.assertEqual(status, idle_compaction.DONE)
+        self.assertEqual(request.instructions, "THE TURN'S RULES")
+        # With a pinned record written by a finished turn (which sets result_backend), idle compaction
+        # keeps the session's pinned rules even though the Bridge's handoff job leaves result_backend empty.
+        recorded_job = dataclasses.replace(self.job)
+        recorded_job.result_backend = "claude"
+        rules_sent.record(self.target, recorded_job, SID,
+                          rules_sent.Plan(rules_sent.SYSTEM, "new_session", rules_sent.version("PINNED OLD RULES"),
+                                          rules_sent.REREAD, text="PINNED OLD RULES"))
+        self.assertEqual(self.job.result_backend, "")
+        status, request = self.compact(True, tools=True, refresh=rules_sent.REREAD)
+        self.assertEqual(status, idle_compaction.DONE)
+        self.assertEqual(request.instructions, "PINNED OLD RULES")
+        # ON_COMPACTION (Claude Code) still receives current rules so compaction re-renders the updated system prompt.
+        status, request = self.compact(True, refresh=rules_sent.ON_COMPACTION)
+        self.assertEqual(status, idle_compaction.DONE)
+        self.assertEqual(request.instructions, "THE TURN'S RULES")
 
     def test_the_runner_compacts_the_topics_session_and_the_next_snapshot_is_whole(self):
         snapshot = self.state / 'topics' / BUTLER / session.SNAPSHOT

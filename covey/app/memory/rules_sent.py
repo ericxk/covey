@@ -9,7 +9,9 @@ a local fake model service):
 
 - ``"turn"`` (dsh: its patch's ``personaSuffix``; agy: the private home's ``~/.gemini/GEMINI.md``): read again at every
   turn. A change there would cost the whole conversation's cache (the system prompt is its prefix), so the session keeps
-  its own text (``pinned_text``, under ``<topic>/rules-text/``) until a compaction, and is told a newer one as below.
+  its own text (``pinned_text``, under ``<topic>/rules-text/``) through in-turn compactions (whose follow-up steps already
+  rebuilt the cache with the pinned prefix) and ``compact_first``, switching only after an idle compaction between turns
+  (``compacted.json``), and is told a newer one as below.
 - ``"compaction"`` (Claude Code: ``--append-system-prompt`` on every invocation): a session keeps the system prompt of its
   first invocation, until a compaction renders it again from the invocation's own.
 - ``""`` (Codex: a new thread's ``developerInstructions``): kept in the thread's history from its start, through a
@@ -43,6 +45,7 @@ import hashlib
 from pathlib import Path
 
 from covey.core import gates
+from covey.core.board_read import ended_at
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import job_key, job_path, read_job_record
 from covey.core.locks import resource_lock
@@ -54,6 +57,7 @@ FULL = "full"  # What a turn without system rules sends (its job record's ``rule
 N_FULL = 8  # Turns after an override before it is told again.
 DROP = 0.3  # The previous turn's context this much smaller than the one before: a compaction no event said.
 FILE = "rules-sent.json"
+IDLE_COMPACTED = "compacted.json"
 SESSIONS_KEPT = 20  # Sessions a topic's record keeps; the oldest go.
 GOOD_ENDS = ("done", "waiting_user", "continued")  # A turn that ended well: its prompt is in its session.
 MISSING = "rules_missing"  # A checkpoint's field: the turn could not see its rules.
@@ -165,7 +169,22 @@ def intact(ctx, previous: dict | None, before: dict | None, found: dict | None =
     return True, ""
 
 
-CACHE_GONE = ("compacted", "context_dropped")  # An ``intact`` reason after which the cache has nothing to keep.
+def idle_compacted(ctx, job, session_id: str | None, previous: dict | None) -> bool:
+    """Whether ``session_id`` finished an idle compaction between ``previous`` and this turn (``compacted.json``)."""
+    topic = _topic(ctx, job)
+    if not topic or not session_id or not isinstance(previous, dict):
+        return False
+    idle = read_object(Path(ctx.state_dir) / "topics" / topic / IDLE_COMPACTED)
+    at = idle.get("at")
+    if idle.get("session_id") != str(session_id) or not isinstance(at, (int, float)) or isinstance(at, bool) or at <= 0:
+        return False
+    prev_end = ended_at(previous)
+    prev_key = previous.get("key")
+    if idle.get("job") and prev_key:
+        if idle["job"] != prev_key:
+            return False
+        return prev_end <= 0 or float(at) >= prev_end
+    return prev_end > 0 and float(at) > prev_end
 
 
 def pinned_path(state_dir, topic_id, version_: str) -> Path:
@@ -191,18 +210,22 @@ def decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict |
     ``previous`` the topic's last turn's job record before this one and ``before`` the one before that (None: none).
     A Harness that reads them again at every turn keeps a session's own (``pinned_text``) at the system level: its
     prompt's prefix stays the same, and its cache with it; it takes the turn's in a new session, when it has none kept,
-    and after a compaction (``CACHE_GONE``), else is told them as any other (OVERRIDE)."""
+    and after an idle compaction between turns (``idle_compacted``: no post-compaction turn has warmed the cache yet),
+    else keeps the pinned prefix and is told them as any other (OVERRIDE)."""
     found = entry(ctx, job, session_id)
     held, why = intact(ctx, previous, before, found)
     if not session_id and not (getattr(ctx, "options", None) or {}).get("fork_session"):
         return SYSTEM, "new_session", True
+    between_turns = idle_compacted(ctx, job, session_id, previous)
+    if between_turns:
+        held, why = False, "compacted"
     if refresh == REREAD:
         if found.get("system") == current:
             return SYSTEM, "", held
         if not pinned_text(ctx, job, found):
             return SYSTEM, "reread", held  # Nothing kept: the turn's go there, and are kept from now on.
-        if why in CACHE_GONE:
-            return SYSTEM, "refresh", held  # The cache has nothing left to keep: the turn's go there.
+        if between_turns:
+            return SYSTEM, "refresh", held  # Compacted between turns with no post-compaction cache to keep.
     if found.get("system") == current:
         return SYSTEM, "", held
     if found.get("override") == current and held:

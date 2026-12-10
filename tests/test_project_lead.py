@@ -584,7 +584,7 @@ class TurnTest(Case):
         self.assertNotIn("[负责人规则]", message)
         self.assertIn("把账单迁到新库", message)  # The goal: the whole pack after a compaction.
 
-    def test_native_compaction_or_context_drop_resends_full_pack_and_refreshes_rules(self):
+    def test_native_compaction_or_context_drop_resends_full_pack_and_keeps_pinned_rules(self):
         from covey.app.memory import rules_sent
         from covey.core import project_library
 
@@ -598,15 +598,16 @@ class TurnTest(Case):
         self.lead_job("lead-prev", job_id=1, status="done", model="gemini-4-neon", session_id="sid",
                       timings={"backend_started": NOW - 120, "execution_finished": NOW - 60})
 
-        # Both an explicit native compaction count and an unannounced >30% context drop mark intact=False.
+        # Both an explicit native compaction count and an unannounced >30% context drop mark intact=False,
+        # resending the full state pack and delivering new rules via OVERRIDE while keeping the pinned prefix hot.
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_MEMORY": "1"}):
             for prev, before in (({"status": "done", "compactions": 1, "context_tokens": 220_000}, {"context_tokens": 200_000}),
                                  ({"status": "done", "context_tokens": 220_000}, {"context_tokens": 490_000})):
                 plan = rules_sent.make(ctx, job_rec, "sid", current=new_ver, refresh=rules_sent.REREAD,
                                        previous=prev, before=before, text=new_rules)
                 self.assertFalse(plan.intact)
-                self.assertEqual(plan.mode, rules_sent.SYSTEM)
-                self.assertEqual(plan.pinned, "")  # REREAD refreshes system rules after compaction.
+                self.assertEqual(plan.mode, rules_sent.OVERRIDE)
+                self.assertEqual(plan.pinned, old_rules)
                 next_job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT, message_id="lead-2", job_id=2, kind="chat",
                                            rules_plan=plan)
                 _, message = session.butler_turn(ctx, next_job, "继续", "sid", mock.Mock(), self.logs.append)
