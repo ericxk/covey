@@ -1,4 +1,4 @@
-"""Developer workflow for Covey v1 plugins: 6 templates, V01-V09 static validation, V10 black-box conformance, tests and dev-install."""
+"""Developer workflow for Covey v1 plugins: 6 templates, V01-V09/V11 static validation, V10 black-box conformance, tests and dev-install."""
 from __future__ import annotations
 
 import ast
@@ -140,6 +140,12 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "validator": "run_conformance_checks",
         "summary": "covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验",
     },
+    {
+        "id": "V11",
+        "level": "error / warn",
+        "validator": "_check_acp_error_codes",
+        "summary": "校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice",
+    },
 )
 
 SKIP_DIR_NAMES = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"})
@@ -161,6 +167,22 @@ _BOILERPLATE_SUMMARY_MARKERS = (
     "不常驻后台进程", "不常驻后台", "仅限专属数据目录", "仅读写插件自身数据目录",
 )
 _SEND_OUTCOMES = frozenset({"SENT", "NOT_SENT", "UNCERTAIN"})
+_ACP_AUTH_CODE = -32000
+_ACP_AUTH_SYMBOL_RE = re.compile(r"(?:AUTH|LOGIN|UNAUTH|CRED|TOKEN)")
+_ACP_MIXED_AUTH_SYMBOL_RE = re.compile(r"(?:FATAL|GENERIC|DEFAULT|INTERNAL|UNKNOWN|COMMON|TIMEOUT|LIMIT|RATE|NETWORK|UPSTREAM|HTTP_ERR|OR_)")
+_ACP_NON_AUTH_MSG_RE = re.compile(
+    r"(?:\b429\b|rate[ _-]?limit|too many requests|\b50[0-4]\b|\b529\b|overload|time[d ]?out|\beof\b|"
+    r"connect(?:ion)?|disconnect|network|socket|upstream|server error|internal error|frame|conflict|busy|"
+    r"concurrency|missing|invalid param|限流|超时|过载|断连|连接|服务异常|内部错误|并发|超限|缺少)",
+    re.I,
+)
+_ACP_AUTH_MSG_RE = re.compile(
+    r"(?:auth|login|log in|sign in|unauthori|forbidden|\b40[13]\b|token|credential|permission|"
+    r"登录|鉴权|认证|令牌|凭据|未授权)",
+    re.I,
+)
+_ACP_QUOTA_TRANSIENT_RE = re.compile(r"(?:\b429\b|rate[ _-]?limit|too many requests)", re.I)
+_ACP_QUOTA_WORD_RE = re.compile(r"(?:quota|billing|balance|credit|额度|余额)", re.I)
 
 
 def _display_name(plugin_id: str, custom_name: str) -> str:
@@ -1923,6 +1945,121 @@ def _check_privacy_rules(root: Path, manifest: plugin_manifest.Manifest | None =
     return errors
 
 
+def _is_acp_auth_code_node(node: ast.AST | None) -> bool:
+    if isinstance(node, ast.Constant) and type(node.value) is int and node.value == _ACP_AUTH_CODE:
+        return True
+    return (
+        isinstance(node, ast.UnaryOp)
+        and isinstance(node.op, ast.USub)
+        and isinstance(node.operand, ast.Constant)
+        and type(node.operand.value) is int
+        and node.operand.value == -_ACP_AUTH_CODE
+    )
+
+
+def _literal_text_parts(node: ast.AST) -> list[str]:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [part.value for part in node.values if isinstance(part, ast.Constant) and isinstance(part.value, str)]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return [*_literal_text_parts(node.left), *_literal_text_parts(node.right)]
+    return []
+
+
+def _check_acp_error_codes(root: Path, manifest: plugin_manifest.Manifest) -> tuple[list[str], list[str]]:
+    """V11: catch ACP plugins abusing JSON-RPC -32000 (auth_required) for non-auth failures or mixing 429 into quota_notice."""
+    if manifest.acp_agent is None:
+        return [], []
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    for pattern in manifest.acp_agent.quota_notice:
+        if _ACP_QUOTA_TRANSIENT_RE.search(pattern) and not _ACP_QUOTA_WORD_RE.search(pattern):
+            warnings.append(
+                f"[V11] contributes.acp_agent.quota_notice 包含瞬时限流规则 {pattern!r}，"
+                "会把 HTTP 429 误归为额度用完并阻断自动重试，请移出 quota_notice"
+            )
+
+    for dirpath, dirnames, filenames in os.walk(root):
+        current = Path(dirpath)
+        at_top = current == root
+        if _is_locked_upstream_dir(current, root, filenames):
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in SKIP_DIR_NAMES and not d.startswith(".") and not (at_top and d in SKIP_ROOT_DIRS)
+        )
+        for fname in sorted(filenames):
+            if not fname.endswith(".py") or fname.startswith("."):
+                continue
+            fpath = current / fname
+            rel = fpath.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(fpath.read_text(encoding="utf-8"), filename=rel)
+            except (OSError, UnicodeDecodeError, SyntaxError):
+                continue
+
+            auth_names: set[str] = set()
+            for node in ast.walk(tree):
+                names: list[str] = []
+                value_node: ast.AST | None = None
+                if isinstance(node, ast.Assign):
+                    names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+                    value_node = node.value
+                elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                    names = [node.target.id]
+                    value_node = node.value
+                if not names or not _is_acp_auth_code_node(value_node):
+                    continue
+                for var_name in names:
+                    auth_names.add(var_name)
+                    upper = var_name.upper()
+                    if _ACP_MIXED_AUTH_SYMBOL_RE.search(upper) or not _ACP_AUTH_SYMBOL_RE.search(upper):
+                        errors.append(
+                            f"[V11] {rel}:{node.lineno}: 常量 {var_name} 将 -32000（ACP auth_required）用于非纯鉴权语义，"
+                            "请仅保留给登录/鉴权失败（401/403），其他错误改用 -32603 或 -32001"
+                        )
+
+            for node in ast.walk(tree):
+                texts: list[str] = []
+                if isinstance(node, ast.Dict):
+                    has_auth_code = False
+                    for key, val in zip(node.keys, node.values):
+                        if isinstance(key, ast.Constant) and key.value == "code":
+                            if _is_acp_auth_code_node(val) or (isinstance(val, ast.Name) and val.id in auth_names):
+                                has_auth_code = True
+                        else:
+                            texts.extend(_literal_text_parts(val))
+                    if not has_auth_code:
+                        continue
+                elif isinstance(node, ast.Call):
+                    has_auth_code = False
+                    for arg in node.args:
+                        if _is_acp_auth_code_node(arg) or (isinstance(arg, ast.Name) and arg.id in auth_names):
+                            has_auth_code = True
+                        else:
+                            texts.extend(_literal_text_parts(arg))
+                    for kw in node.keywords:
+                        if _is_acp_auth_code_node(kw.value) or (isinstance(kw.value, ast.Name) and kw.value.id in auth_names):
+                            has_auth_code = True
+                        else:
+                            texts.extend(_literal_text_parts(kw.value))
+                    if not has_auth_code:
+                        continue
+                else:
+                    continue
+                joined = " ".join(part.strip() for part in texts if part.strip())
+                if joined and _ACP_NON_AUTH_MSG_RE.search(joined) and not _ACP_AUTH_MSG_RE.search(joined):
+                    snippet = joined[:48] + "…" if len(joined) > 48 else joined
+                    errors.append(
+                        f"[V11] {rel}:{node.lineno}: -32000（ACP auth_required）不能用于非鉴权错误（{snippet!r}），"
+                        "请改用 -32603 或 -32001 以避免误判掉登录并阻断自动重试"
+                    )
+    return errors, warnings
+
+
 def _check_version_sync(root: Path, manifest: plugin_manifest.Manifest) -> list[str]:
     """V09: verify top-level ``VERSION`` / ``__version__`` SemVer constants match ``covey-plugin.json``."""
     errors: list[str] = []
@@ -2274,6 +2411,16 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
             "ok": not ver_errors,
             "detail": "源码版本常量与清单一致" if not ver_errors else f"发现 {len(ver_errors)} 处版本号不一致",
         })
+
+        if manifest.acp_agent is not None:
+            acp_errors, acp_warnings = _check_acp_error_codes(root, manifest)
+            errors.extend(acp_errors)
+            warnings.extend(acp_warnings)
+            checks.append({
+                "name": "acp_error_codes",
+                "ok": not acp_errors,
+                "detail": "ACP 错误码语义与 -32000 边界正常" if not acp_errors else f"发现 {len(acp_errors)} 处 -32000 滥用",
+            })
 
         warnings.extend(_check_copy_taste(manifest))
 
@@ -2866,7 +3013,8 @@ def dev_install_plugin(
         "plugin_id": done["plugin_id"],
         "version": done["version"],
         "installed_dir": str(installed_dir),
-        "source": "local",
+        "source": done["record"].get("source", "local"),
+        "origin_market_id": done.get("origin_market_id", ""),
         "validation": validation,
         "record": done["record"],
         "next_action": done.get("next_action", ""),

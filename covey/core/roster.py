@@ -66,9 +66,10 @@ CORE_HARNESSES = {
                         devices=True, butler_rank=3),
     # Any coding agent that speaks ACP (Agent Client Protocol, JSON-RPC over stdio: Cursor CLI, Gemini CLI, Qwen Code ...),
     # each a provider of it from harnesses.json's acp_agents (core/acp_agents.py). Off until one is configured: with none,
-    # the Bridge does not start it (app/harnesses.py enabled_names). Not on a device (its program is a path here); questions
-    # go through the checkpoint; no butler or lead on it (backends/acp/bridge.py).
-    "acp": RosterEntry("covey.backends.acp.bridge", "AcpSessionStore"),
+    # the Bridge does not start it (app/harnesses.py enabled_names). Not on a device (its program is a path here); live
+    # questions (elicitation/create forms and question_requests) keep the turn open when asked; no butler or lead on it
+    # (backends/acp/bridge.py).
+    "acp": RosterEntry("covey.backends.acp.bridge", "AcpSessionStore", question_mode=LIVE),
 }
 # A Harness is the agent program; where its models come from is a provider (core/providers.py), never a
 # Harness of its own. Removed Harnesses by ID, with the name their topics showed. Old topics, jobs and

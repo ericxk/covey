@@ -224,10 +224,10 @@ class TurnTests(AcpCase):
         self.assertEqual(methods, ["initialize", "session/new", "session/prompt"])  # m-a is the session's own model already.
         init = self.requests("initialize")[0]["params"]
         self.assertEqual(init["protocolVersion"], 1)
-        # No file system or terminal of Covey's; compactions, notices and subagents shown; no question form until the roster
-        # keeps an ACP turn open on its questions (backends/acp/offer.py client_capabilities).
+        # No file system or terminal of Covey's; compactions, notices, subagents and form elicitation are declared.
         self.assertEqual(init["clientCapabilities"], {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False,
-                                                      "session": {"compaction": {}, "notices": {}}, "subagents": {}})
+                                                      "session": {"compaction": {}, "notices": {}}, "subagents": {},
+                                                      "elicitation": {"form": {}}})
         new = self.requests("session/new")[0]["params"]
         self.assertEqual((new["cwd"], new["mcpServers"]), (str(self.ctx.workdir), []))
         prompt = self.requests("session/prompt")[0]["params"]
@@ -508,6 +508,53 @@ class FailureTests(AcpCase):
             with self.subTest(words=words):
                 self.assertEqual(errors.classify(agent, words), code)
 
+    def test_non_auth_rate_limit_and_server_fault_trigger_auto_retry(self):
+        from covey.app.turns import auto_retry
+        from covey.core import gates
+        from covey.core.result import ExecutionOutcome
+        from support import make_job
+        from types import SimpleNamespace
+
+        agent = acp_agents.agents()["fake"]
+        for rpc_code in (-32001, -32603, None):
+            with self.subTest(rpc_code=rpc_code):
+                self.assertEqual(
+                    errors.classify(agent, "Upstream rate limit reached (HTTP 429).", rpc_code),
+                    "rate_limited",
+                )
+                self.assertEqual(
+                    errors.classify(agent, "HTTP 502 Bad Gateway", rpc_code),
+                    "server_fault",
+                )
+        # Known -32000 remains strictly authentication_error (never retried).
+        self.assertEqual(
+            errors.classify(agent, "Authentication required (HTTP 401)", errors.AUTH_REQUIRED),
+            "authentication_error",
+        )
+
+        caps = self.backend.capabilities(self.ctx)
+        self.assertEqual(caps.retry, frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT}))
+        fake_app = SimpleNamespace(backend=self.backend, harness=SimpleNamespace(context=self.ctx, backend=self.backend))
+        self.assertTrue(auto_retry.applies(fake_app, self.ctx, auto_retry.RATE_LIMITED))
+        self.assertTrue(auto_retry.applies(fake_app, self.ctx, auto_retry.SERVER_FAULT))
+
+        job = make_job(job_id=7, message_id="om_acp_retry", topic_id="t" * 32, chat_id="oc_chat",
+                       harness_capabilities=caps)
+        rate_turn = SimpleNamespace(outcome=ExecutionOutcome("failed", "rate_limited"),
+                                    verified_delivery=None, limit=None)
+        fault_turn = SimpleNamespace(outcome=ExecutionOutcome("failed", "server_fault"),
+                                     verified_delivery=None, limit=None)
+        auth_turn = SimpleNamespace(outcome=ExecutionOutcome("failed", "authentication_error"),
+                                    verified_delivery=None, limit=None)
+        rate_plan = auto_retry.plan(fake_app, self.ctx, job, rate_turn)
+        fault_plan = auto_retry.plan(fake_app, self.ctx, job, fault_turn)
+        auth_plan = auto_retry.plan(fake_app, self.ctx, job, auth_turn)
+        self.assertIsNotNone(rate_plan)
+        self.assertEqual(rate_plan.kind, auto_retry.RATE_LIMITED)
+        self.assertIsNotNone(fault_plan)
+        self.assertEqual(fault_plan.kind, auto_retry.SERVER_FAULT)
+        self.assertIsNone(auth_plan)
+
 
 EVERYTHING = "resume,image,system,steering,fork,mcp"
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000")
@@ -531,7 +578,9 @@ class NegotiationTests(AcpCase):
         return result, events, controls, sessions
 
     def test_nothing_is_lit_before_the_agents_first_turn_and_a_turn_keeps_its_offer(self):
-        self.assertEqual(self.caps(), bridge.HarnessCapabilities())
+        expected_base = offers.lit(acp_agents.agents()["fake"], None, live_questions=True)
+        self.assertEqual(self.caps(), expected_base)
+        self.assertTrue(expected_base.questions and expected_base.rate_limit_retry and expected_base.fault_retry)
         self.scenario("ok", FAKE_ACP_CAPS=EVERYTHING)
         self.turn()
         saved = offers.saved(self.ctx, acp_agents.agents()["fake"])
@@ -546,12 +595,14 @@ class NegotiationTests(AcpCase):
         caps = self.caps()
         self.assertEqual((caps.steering, caps.native_fork, caps.system_instructions, caps.system_refresh, caps.image_bytes > 0),
                          (True, True, True, "compaction", True))
-        # The roster does not keep an ACP turn open on its questions yet; no Bridge tools, no compaction asked of it.
-        self.assertEqual((caps.questions, caps.question_tool, caps.bridge_tools, caps.compaction, caps.rewind),
-                         (False, "", False, False, False))
+        # Live questions and rate-limit/server-fault retry stay on; no question_tool for butler, no Bridge tools or rewind.
+        self.assertEqual((caps.questions, caps.question_tool, caps.rate_limit_retry, caps.fault_retry,
+                          caps.bridge_tools, caps.compaction, caps.rewind),
+                         (True, "", True, True, False, False, False))
         self.scenario("ok", FAKE_ACP_CAPS="")
         self.turn()
-        self.assertEqual(self.caps(), bridge.HarnessCapabilities(), "an agent that offers less lights less from its next turn")
+        expected_base = offers.lit(acp_agents.agents()["fake"], None, live_questions=True)
+        self.assertEqual(self.caps(), expected_base, "an agent that offers less lights less from its next turn")
 
     def test_read_only_and_consult_are_never_lit_by_an_offer_only_by_verified(self):
         self.scenario("ok", FAKE_ACP_CAPS=EVERYTHING)
@@ -689,8 +740,9 @@ class NegotiationTests(AcpCase):
 
     def test_without_steering_or_live_questions_no_control_is_handed_and_nothing_is_steered(self):
         self.scenario("ok")
-        _result, _events, controls, _s = self.turn()
-        self.assertEqual(controls, [], "the Bridge queues a supplement for the next turn, as before")
+        with mock.patch.object(bridge, "live_questions", return_value=False):
+            _result, _events, controls, _s = self.turn()
+        self.assertEqual(controls, [], "the Bridge queues a supplement for the next turn when neither steering nor live questions apply")
         quiet = acp_control.AcpControl(None, None, lambda *a: None, steering=False, label="Fake")
         with self.assertRaises(SteerRefused):
             quiet.steer("补充", "steer-1")
@@ -714,9 +766,8 @@ class NegotiationTests(AcpCase):
         self.scenario("elicit")
         on_event, seen = self.answer_live({"0": {"answers": ["Postgres"]}, "1": {"answers": ["A", "B"]},
                                            "2": {"answers": ["是"]}, "3": {"answers": ["3"]}})
-        with mock.patch.object(bridge, "live_questions", return_value=True):
-            result, events, *_ = self.turn(on_event=on_event)
-            self.assertTrue(self.caps().questions)
+        result, events, *_ = self.turn(on_event=on_event)
+        self.assertTrue(self.caps().questions)
         self.assertEqual(self.requests("initialize")[0]["params"]["clientCapabilities"]["elicitation"], {"form": {}})
         questions = seen["data"]["questions"]
         self.assertEqual([(q["header"], q["multiple"], [o["label"] for o in q.get("options", [])]) for q in questions],
@@ -732,7 +783,8 @@ class NegotiationTests(AcpCase):
 
     def test_without_live_questions_a_form_is_declined_and_the_turn_says_so(self):
         self.scenario("elicit")
-        result, events, *_ = self.turn()
+        with mock.patch.object(bridge, "live_questions", return_value=False):
+            result, events, *_ = self.turn()
         self.assertNotIn("elicitation", self.requests("initialize")[0]["params"]["clientCapabilities"])
         self.assertIn('"action": "decline"', result.text)
         self.assertNotIn("question", [k for k, _d, _c in events])
@@ -742,13 +794,73 @@ class NegotiationTests(AcpCase):
         acp_agents.configure({"fake": fake(question_requests=["^interaction_"])})
         self.scenario("ask")
         on_event, seen = self.answer_live({"0": {"answers": ["Blue"]}})
-        with mock.patch.object(bridge, "live_questions", return_value=True):
-            result, *_ = self.turn(on_event=on_event)
+        result, *_ = self.turn(on_event=on_event)
         self.assertEqual([o["label"] for o in seen["data"]["questions"][0]["options"]], ["Red", "Blue"])
         self.assertIn("选的是：opt-blue", result.text)
         self.scenario("ask")  # Not live: never approved as a permission, cancelled.
-        result, *_ = self.turn(ctx=dataclasses.replace(self.ctx, skip_permissions=True))
+        with mock.patch.object(bridge, "live_questions", return_value=False):
+            result, *_ = self.turn(ctx=dataclasses.replace(self.ctx, skip_permissions=True))
         self.assertIn("选的是：cancelled", result.text)
+
+    def test_elicitation_form_end_to_end_through_native_questions_card_and_answer(self):
+        from covey.core import roster
+        from support import make_job, quiet
+        from support.world import harness_app
+
+        self.assertEqual(roster.HARNESSES["acp"].question_mode, roster.LIVE)
+        self.assertIn("acp", roster.LIVE_QUESTIONS)
+
+        app = harness_app(bridge.ACP_SPEC, self.backend, bridge.AcpSessionStore())
+        quiet(app)
+        topic_id = "e" * 32
+        ctx = dataclasses.replace(self.ctx, topic_id=topic_id)
+        cp_path = self.root / "checkpoint.json"
+        cp_path.write_text("{}", encoding="utf-8")
+        job = make_job(job_id=9, message_id="om_acp_q", topic_id=topic_id, chat_id="oc_chat",
+                       bridge_run_id=RUN, checkpoint_path=str(cp_path),
+                       harness_capabilities=self.backend.capabilities(ctx))
+        app.runtime.jobs.by_id[job.job_id] = job
+        published_cards = []
+        answer_errors = []
+
+        def fake_publish(call_ctx, record, visible=None):
+            published_cards.append(dict(record))
+            answers = {"0": {"answers": ["Postgres"]}, "1": {"answers": ["A", "B"]},
+                       "2": {"answers": ["是"]}, "3": {"answers": ["3"]}}
+
+            def submit():
+                try:
+                    control = app.questions.native.live_control(call_ctx, job, record)
+                    control.answer(record["request_id"], answers)
+                except Exception as exc:  # noqa: BLE001
+                    answer_errors.append(exc)
+
+            threading.Thread(target=submit, daemon=True).start()
+            return True
+
+        self.scenario("elicit")
+        with mock.patch.object(app.runtime.access, "feishu_deliverable", return_value=True), \
+                mock.patch.object(app.questions, "publish_question_card", side_effect=fake_publish), \
+                mock.patch.object(app.questions.native, "mirror"):
+            result = self.backend.run(RunRequest(
+                ctx,
+                "请帮我确认配置",
+                callbacks=RunCallbacks(
+                    event=lambda kind, data, control: (
+                        app.questions.dispatch_question_event(ctx, job, kind, data, control)
+                        if kind == "question" else None
+                    ),
+                    control=lambda ctrl: setattr(job, "backend_control", ctrl),
+                ),
+                inputs=RunInputs(threading.Event(), run_id=RUN),
+            ))
+
+        self.assertEqual(answer_errors, [])
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(len(published_cards), 1)
+        self.assertTrue(published_cards[0]["native_live_question"])
+        self.assertEqual(published_cards[0]["live_question_proof"]["backend"], "acp")
+        self.assertIn('表单回答：{"action": "accept", "content": {"db": "pg", "go": true, "n": 3, "parts": ["a", "b"]}}', result.text)
 
     def test_agys_own_form_asks_the_fields_title_and_takes_the_chosen_option(self):
         # agy 1.5.22's ask_question as it came over ACP (the client had said elicitation.form): the message only says a

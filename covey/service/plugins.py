@@ -138,6 +138,33 @@ def _format_version(version: str) -> str:
     return clean
 
 
+def _upgradable_plugins(
+    paths: plugin_store.PluginPaths,
+    updates: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    """Return installed plugins that have a newer non-skipped version in their bound market cache."""
+    registry = plugin_store.read_registry(paths)
+    found = plugin_market.check_available_updates(paths) if updates is None else updates
+    rows: list[dict[str, str]] = []
+    for pid, info in sorted(found.items()):
+        state = str(info.get("upgrade_state", ""))
+        if state not in ("available", "needs_permission"):
+            continue
+        rec = registry.get(pid) or {}
+        cur_ver = str(rec.get("current_version", "")).strip()
+        avail_ver = str(info.get("version", "")).strip()
+        if not cur_ver or not avail_ver:
+            continue
+        rows.append({
+            "id": pid,
+            "current_version": cur_ver,
+            "available_version": avail_ver,
+            "market_id": str(info.get("market_id", "")),
+            "upgrade_state": state,
+        })
+    return rows
+
+
 def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     """What ``list`` prints: legacy extensions plus unified catalog projection including v1 plugins."""
     effective = os.environ if environ is None else environ
@@ -146,7 +173,10 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     chose_on, chose_off = extensions.choices(effective, root)
     present = found(effective, root)
     paths = _plugin_paths(effective, root)
-    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root, include_internal=True,
+    updates = plugin_market.check_available_updates(paths)
+    upgradable = _upgradable_plugins(paths, updates)
+    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root,
+                                             market_updates=updates, include_internal=True,
                                              include_core_hooks=True)
     by_id = {item["id"]: item for item in catalog["items"] if item.get("runtime_kind") == "core_hook"}
     rows = []
@@ -166,6 +196,7 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
         "packages": rows,
         "items": catalog["items"],
         "attention_count": catalog["attention_count"],
+        "upgradable_plugins": upgradable,
     }
 
 
@@ -281,11 +312,18 @@ def doctor(environ=None, root: Path = extensions.ROOT, fix: bool = False) -> dic
         except plugin_manifest.ManifestError as exc:
             plugin_problems.append(f"{pid}: 清单无效（{exc}）")
     all_problems = ([problem] if problem else []) + plugin_problems
+    upgradable = _upgradable_plugins(paths)
     notes = _format_choice_migrations(migrations)
     if notes and fixed_choices:
         notes.append("已按 --fix 自动清理数据根 extensions/enabled 中的旧包名与退役残留")
     elif notes:
         notes.append("可运行 covey_plugins.py doctor --fix 清理数据根 extensions/enabled 中的旧条目")
+    for item in upgradable:
+        extra = "，涉及权限或命令变更" if item["upgrade_state"] == "needs_permission" else ""
+        notes.append(
+            f"插件 {item['id']} 当前 v{item['current_version']}，市场 {item['market_id']} 已有新版本 "
+            f"v{item['available_version']} 可升{extra}（运行 covey plugins upgrade {item['id']}）"
+        )
     summary_msg = "；".join(all_problems) if all_problems else "启用的扩展与已装插件均正常，没有冲突"
     if notes:
         summary_msg = summary_msg + "\n" + "\n".join(f"提示：{line}" for line in notes)
@@ -293,6 +331,7 @@ def doctor(environ=None, root: Path = extensions.ROOT, fix: bool = False) -> dic
         "ok": not all_problems,
         "enabled": on,
         "plugin_problems": plugin_problems,
+        "upgradable_plugins": upgradable,
         "choice_migrations": migrations,
         "fixed_choices": fixed_choices,
         "notes": notes,
@@ -360,9 +399,15 @@ def _render_terminal_qr(qr_url: str) -> str:
 
 def _format_preview(plan: dict[str, Any]) -> str:
     action = "升级" if plan.get("is_upgrade") else "安装"
+    if plan.get("origin_preserved") and plan.get("origin_market_id"):
+        origin_line = f"来源：{plan['trust_tier']}（保留原市场源 {plan['origin_market_id']}，传 --market local 可解绑）"
+    elif plan.get("origin_market_id"):
+        origin_line = f"来源：{plan['trust_tier']} ({plan['origin_market_id']})"
+    else:
+        origin_line = f"来源：{plan['trust_tier']}"
     lines = [
         f"预览{action}：{plan['name']} ({plan['plugin_id']}) v{plan['version']}",
-        f"来源：{plan['trust_tier']}" + (f" ({plan['origin_market_id']})" if plan.get("origin_market_id") else ""),
+        origin_line,
         f"计划哈希：{plan['plan_hash'][:16]}…（10 分钟内有效）",
         "权限摘要：",
     ]
@@ -841,7 +886,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     inst = commands.add_parser("install", help="两步预览并安装插件（支持市场 ID 或本地路径）")
     inst.add_argument("target", help="市场插件 ID 或本地目录/压缩包路径")
-    inst.add_argument("--market", default="", help="指定来源市场 ID")
+    inst.add_argument("--market", default="", help="指定来源市场 ID（本地升级已有插件时默认保留原市场源，传 local 可解绑）")
     inst.add_argument("--dry-run", action="store_true", help="仅做哈希与权限预览，不落盘")
     inst.add_argument("--yes", action="store_true", help="跳过交互确认并确认风险提示")
     inst.add_argument("--json", action="store_true")
@@ -947,7 +992,15 @@ def main(argv=None) -> int:
                     for item in v1_items:
                         mark = "●" if item["enabled"] else "○"
                         ver_label = _format_version(item["version"])
-                        print(f"{mark} {item['id']:<20} {ver_label:<11} {item['status']:<12} auth={item['auth_state']}  {item['summary']}")
+                        up_tag = ""
+                        if item.get("upgradable_to") and item.get("upgrade_state") != "skipped":
+                            suffix = "，需确认权限" if item.get("upgrade_state") == "needs_permission" else ""
+                            up_tag = f"  [可升至 v{item['upgradable_to']}{suffix}]"
+                        print(f"{mark} {item['id']:<20} {ver_label:<11} {item['status']:<12} auth={item['auth_state']}  {item['summary']}{up_tag}")
+                upgradable = result.get("upgradable_plugins") or []
+                if upgradable:
+                    brief = "、".join(f"{u['id']} v{u['current_version']}→v{u['available_version']}" for u in upgradable)
+                    print(f"提示：有 {len(upgradable)} 个插件可升级（{brief}），运行 covey plugins upgrade <id> 升级")
             return 0
 
         if args.command == "doctor":
@@ -998,7 +1051,11 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": False, "message": msg, "plan": plan}, ensure_ascii=False) if as_json else msg)
                 return 1
             done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True)
-            msg = f"已装好 {done['plugin_id']} v{done['version']}" + ("（请运行 login 完成账号登录）" if done.get("next_action") == "auth" else "")
+            msg = f"已装好 {done['plugin_id']} v{done['version']}"
+            if done.get("origin_preserved") and done.get("origin_market_id"):
+                msg += f"（保留原市场源 {done['origin_market_id']}）"
+            if done.get("next_action") == "auth":
+                msg += "（请运行 login 完成账号登录）"
             if done["config_pruned"]:
                 msg += f"，清掉了 {len(done['config_pruned'])} 个新版不再使用的旧配置项（回滚时恢复）"
             print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
@@ -1037,7 +1094,12 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "status":
-            catalog = plugin_catalog.unified_catalog(paths, include_internal=True, include_core_hooks=True)
+            catalog = plugin_catalog.unified_catalog(
+                paths,
+                market_updates=plugin_market.check_available_updates(paths),
+                include_internal=True,
+                include_core_hooks=True,
+            )
             match = next((item for item in catalog["items"] if item["id"] == args.plugin_id), None)
             if match is None:
                 msg = f"找不到插件或扩展: {args.plugin_id}"
@@ -1050,6 +1112,8 @@ def main(argv=None) -> int:
                 vis_tag = _visibility_tag(str(match.get("visibility") or "user"))
                 print(f"{match['name']} ({match['id']}) {ver_label} [{match['runtime_kind']}]{vis_tag}")
                 print(f"状态：{match['status']}  登录态：{match['auth_state']}  启用：{'是' if match['enabled'] else '否'}")
+                if match.get("upgradable_to") and match.get("upgrade_state") != "skipped":
+                    print(f"更新：市场 {match['market_id']} 已有新版本 v{match['upgradable_to']} 可升（运行 covey plugins upgrade {match['id']}）")
                 if match.get("status_note"):
                     print(f"说明：{match['status_note']}")
             return 0

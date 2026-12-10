@@ -42,6 +42,29 @@ class StoragePathsTest(unittest.TestCase):
             self.assertEqual(component_dir("acme-lark-bridge", repo_root=self.repo), target / "acme-lark-bridge")
         self.assertFalse(target.exists())
 
+    def test_release_layout_resolves_to_parent_data_home(self):
+        data_root = self.root / "covey-data"
+        release_dir = data_root / "releases" / "20261210-a5b61cbb"
+        release_dir.mkdir(parents=True)
+        (release_dir / "RELEASE_MANIFEST").write_text("core a5b61cbb\n", encoding="utf-8")
+        self.assertEqual(data_home(release_dir), data_root.resolve())
+        self.assertEqual(component_dir("plugins", repo_root=release_dir), data_root.resolve() / "plugins")
+
+        # Even without RELEASE_MANIFEST yet, a non-git release directory under releases/ resolves to its parent data home.
+        bare_release = data_root / "releases" / "20261210-bare"
+        bare_release.mkdir(parents=True)
+        self.assertEqual(data_home(bare_release), data_root.resolve())
+
+        # A real git checkout sitting under a folder named releases/ keeps the sibling <repo>-data layout.
+        git_checkout = self.root / "releases" / "covey"
+        (git_checkout / ".git").mkdir(parents=True)
+        self.assertEqual(data_home(git_checkout), (self.root / "releases" / "covey-data").resolve())
+
+        # Explicit COVEY_DATA_HOME always wins over release-layout detection.
+        override = self.root / "explicit-data"
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(override)}):
+            self.assertEqual(data_home(release_dir), override.resolve())
+
     def test_a_checkout_s_local_state_is_not_read(self):
         # The data a checkout kept in <code>/.local-state went after 0.2.0 (CHANGELOG): the data home is the one place.
         old = self.repo / ".local-state" / "acme-lark-bridge"

@@ -4,8 +4,11 @@ last words it wrote on stderr, by the agent's own ``error_map`` first and the wo
 longer has by ACP's "resource not found" or its ``session_lost`` (``lost``).
 
 ACP has no error codes of its own beyond JSON-RPC's (-32000 ``auth_required`` and -32002 ``resource not found`` are the
-ones ACP names), so a rate limit or an expired login is told by what the agent says. A word list is a guess: a failure it
-cannot place is ``root_failed``, which is never retried (docs/harnesses.md ACP).
+ones ACP names), so a rate limit or an expired login is told by what the agent says. Because ``-32000`` maps directly to
+``authentication_error`` (never retried), agents must reserve ``-32000`` strictly for genuine authentication failures
+(missing/expired login, HTTP 401/403) and report rate limits, timeouts or 5xx faults with non-``-32000`` codes (such as
+``-32603`` or ``-32001``) so ``error_map`` and ``AGENT_WORDS`` can classify them into ``rate_limited`` / ``server_fault``.
+A word list is a guess: a failure it cannot place is ``root_failed``, which is never retried (docs/harnesses.md ACP).
 """
 from __future__ import annotations
 

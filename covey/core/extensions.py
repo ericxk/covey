@@ -271,13 +271,16 @@ def _names(names) -> list[str]:
 
 
 def data_home(environ=None, root: Path = ROOT) -> Path:
-    """The data home as core/paths.py ``data_home`` says (``COVEY_DATA_HOME``, else ``<root>-data``), read from
-    ``environ``."""
+    """The data home as core/paths.py ``data_home`` says (``COVEY_DATA_HOME``, ``<data_home>/releases/<rel>`` ->
+    ``<data_home>``, else ``<root>-data``), read from ``environ``."""
     environ = os.environ if environ is None else environ
     home = cenv.get("COVEY_DATA_HOME", "", environ).strip()
     if home:
         return Path(home).expanduser().resolve()
     root = Path(root).resolve()
+    if (root.parent.name == "releases" and len(root.parents) >= 3
+            and ((root / "RELEASE_MANIFEST").is_file() or not (root / ".git").exists())):
+        return root.parents[1]
     return root.with_name(root.name + "-data")
 
 

@@ -988,6 +988,129 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
                 done = plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=True)
                 self.assertEqual(done["record"]["venv_name"], "")
 
+    def test_local_archive_upgrade_preserves_origin_market_and_allows_detach(self):
+        v1_mf = make_plugin_manifest("hotfix-pack", "1.0.0")
+        p1, s1, z1 = build_tar_package(self.site / "hotfix-1.0.0.tar.gz", v1_mf)
+        idx = write_static_index(
+            self.site / "company.json",
+            "company-test",
+            "private",
+            [{"id": "hotfix-pack", "manifest": v1_mf, "packages": [{"platforms": ["any"], "url": p1.as_uri(), "sha256": s1, "size_bytes": z1}]}],
+        )
+        plugin_market.add_market_source(self.paths, "company-test", idx.as_uri(), name="私有源", trust_tier="private")
+        plugin_market.refresh_all_markets(self.paths, market_id="company-test", include_official=False)
+
+        plan1 = plugin_market.preview_install(self.paths, "hotfix-pack", market_id="company-test", include_official=False)
+        plugin_market.commit_install(self.paths, plan1["plan_id"], plan1["plan_hash"], install_deps=False)
+
+        # Upgrade via local .tar.gz without --market preserves origin_market_id and market source by default.
+        v11_mf = make_plugin_manifest("hotfix-pack", "1.1.0")
+        p11, _, _ = build_tar_package(self.site / "hotfix-1.1.0.tar.gz", v11_mf)
+        plan11 = plugin_market.preview_install(self.paths, str(p11), include_official=False)
+        self.assertTrue(plan11["requires_risk_ack"])
+        self.assertTrue(plan11["origin_preserved"])
+        self.assertEqual(plan11["origin_market_id"], "company-test")
+        self.assertEqual(plan11["source"], "private")
+        self.assertIn("保留原市场源 company-test", plugins_cli._format_preview(plan11))
+        done11 = plugin_market.commit_install(
+            self.paths, plan11["plan_id"], plan11["plan_hash"], risk_acknowledged=True, install_deps=False
+        )
+        self.assertTrue(done11["origin_preserved"])
+        self.assertEqual(done11["origin_market_id"], "company-test")
+        rec11 = plugin_store.get_installed(self.paths, "hotfix-pack")
+        self.assertEqual((rec11["current_version"], rec11["origin_market_id"], rec11["source"]),
+                         ("1.1.0", "company-test", "private"))
+
+        # Future updates published in company-test remain visible and upgradable.
+        v12_mf = make_plugin_manifest("hotfix-pack", "1.2.0")
+        p12, s12, z12 = build_tar_package(self.site / "hotfix-1.2.0.tar.gz", v12_mf)
+        write_static_index(
+            idx,
+            "company-test",
+            "private",
+            [{"id": "hotfix-pack", "manifest": v12_mf, "packages": [{"platforms": ["any"], "url": p12.as_uri(), "sha256": s12, "size_bytes": z12}]}],
+        )
+        plugin_market.refresh_all_markets(self.paths, market_id="company-test", include_official=False)
+        updates = plugin_market.check_available_updates(self.paths, include_official=False)
+        self.assertEqual(updates["hotfix-pack"], {"version": "1.2.0", "market_id": "company-test", "upgrade_state": "available"})
+        plan12 = plugin_market.preview_install(self.paths, "hotfix-pack", include_official=False)
+        plugin_market.commit_install(self.paths, plan12["plan_id"], plan12["plan_hash"], install_deps=False)
+        self.assertEqual(plugin_store.get_installed(self.paths, "hotfix-pack")["current_version"], "1.2.0")
+
+        # Passing --market local detaches explicitly, and rollback restores the previous market binding.
+        v13_mf = make_plugin_manifest("hotfix-pack", "1.3.0")
+        p13, _, _ = build_tar_package(self.site / "hotfix-1.3.0.tar.gz", v13_mf)
+        plan13 = plugin_market.preview_install(self.paths, str(p13), market_id="local", include_official=False)
+        self.assertFalse(plan13["origin_preserved"])
+        self.assertEqual((plan13["origin_market_id"], plan13["source"]), ("", "local"))
+        plugin_market.commit_install(self.paths, plan13["plan_id"], plan13["plan_hash"], risk_acknowledged=True, install_deps=False)
+        rec13 = plugin_store.get_installed(self.paths, "hotfix-pack")
+        self.assertEqual((rec13["origin_market_id"], rec13["source"]), ("", "local"))
+        self.assertEqual(plugin_market.check_available_updates(self.paths, include_official=False), {})
+
+        rb = plugin_market.rollback_plugin(self.paths, "hotfix-pack")
+        self.assertEqual(rb["current_version"], "1.2.0")
+        rec_rb = plugin_store.get_installed(self.paths, "hotfix-pack")
+        self.assertEqual((rec_rb["origin_market_id"], rec_rb["source"]), ("company-test", "private"))
+
+    def test_cli_list_doctor_and_status_hint_lagging_plugins(self):
+        v1_mf = make_plugin_manifest("lag-pack", "1.0.0")
+        p1, s1, z1 = build_tar_package(self.site / "lag-1.0.0.tar.gz", v1_mf)
+        idx = write_static_index(
+            self.site / "lag.json",
+            "lag-mkt",
+            "private",
+            [{"id": "lag-pack", "manifest": v1_mf, "packages": [{"platforms": ["any"], "url": p1.as_uri(), "sha256": s1, "size_bytes": z1}]}],
+        )
+        plugin_market.add_market_source(self.paths, "lag-mkt", idx.as_uri(), trust_tier="private")
+        plugin_market.refresh_all_markets(self.paths, market_id="lag-mkt", include_official=False)
+        plan1 = plugin_market.preview_install(self.paths, "lag-pack", market_id="lag-mkt", include_official=False)
+        plugin_market.commit_install(self.paths, plan1["plan_id"], plan1["plan_hash"], install_deps=False)
+
+        # Publish v1.2.0 in the bound market so lag-pack becomes lagging.
+        v2_mf = make_plugin_manifest("lag-pack", "1.2.0", extra_hosts=["new.example.com"])
+        p2, s2, z2 = build_tar_package(self.site / "lag-1.2.0.tar.gz", v2_mf)
+        write_static_index(
+            idx,
+            "lag-mkt",
+            "private",
+            [{"id": "lag-pack", "manifest": v2_mf, "packages": [{"platforms": ["any"], "url": p2.as_uri(), "sha256": s2, "size_bytes": z2}]}],
+        )
+        plugin_market.refresh_all_markets(self.paths, market_id="lag-mkt", include_official=False)
+
+        env = {"COVEY_DATA_HOME": str(self.root / "data"), "COVEY_EXTENSIONS": ""}
+        with mock.patch.dict(os.environ, env, clear=False):
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(plugins_cli.main(["list"]), 0)
+            list_text = out.getvalue()
+            self.assertIn("可升至 v1.2.0", list_text)
+            self.assertIn("有 1 个插件可升级", list_text)
+
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(plugins_cli.main(["list", "--json"]), 0)
+            listed = json.loads(out.getvalue())
+            self.assertEqual(listed["upgradable_plugins"][0]["id"], "lag-pack")
+            self.assertEqual(listed["upgradable_plugins"][0]["available_version"], "1.2.0")
+            lag_item = next(i for i in listed["items"] if i["id"] == "lag-pack")
+            self.assertEqual(lag_item["upgradable_to"], "1.2.0")
+
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(plugins_cli.main(["doctor"]), 0)
+            doc_text = out.getvalue()
+            self.assertIn("lag-pack", doc_text)
+            self.assertIn("v1.2.0", doc_text)
+            self.assertIn("covey plugins upgrade lag-pack", doc_text)
+
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(plugins_cli.main(["doctor", "--json"]), 0)
+            doc_json = json.loads(out.getvalue())
+            self.assertTrue(doc_json["ok"])
+            self.assertEqual(len(doc_json["upgradable_plugins"]), 1)
+
+            with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(plugins_cli.main(["status", "lag-pack"]), 0)
+            self.assertIn("v1.2.0", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

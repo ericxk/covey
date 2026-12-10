@@ -232,6 +232,34 @@ def get_installed(paths: PluginPaths, plugin_id: str) -> dict[str, Any] | None:
     return dict(entry) if isinstance(entry, dict) else None
 
 
+def resolve_local_origin(
+    existing: dict[str, Any] | None,
+    requested_market_id: str = "",
+    preserve_existing: bool = True,
+) -> tuple[str, str, bool]:
+    """Resolve ``(origin_market_id, source, preserved)`` for a local package install or upgrade.
+
+    Upgrading an installed plugin from a local archive or directory preserves its existing ``origin_market_id``
+    (and market ``source``) by default so future updates from that market stay visible. Pass
+    ``requested_market_id="local"`` or ``preserve_existing=False`` to detach explicitly.
+    """
+    existing_origin = str(existing.get("origin_market_id", "")).strip() if isinstance(existing, dict) else ""
+    existing_source = str(existing.get("source", "")).strip() if isinstance(existing, dict) else ""
+    wanted = str(requested_market_id or "").strip()
+    if wanted == "local" or not preserve_existing:
+        return "", "local", False
+    if wanted:
+        if not validate_plugin_id(wanted):
+            raise ValueError(f"非法市场源 ID: {wanted!r}")
+        if existing_origin and existing_origin != wanted:
+            raise ValueError(f"插件已锁定来源市场 {existing_origin}，请先传 --market local 解绑后再改绑 {wanted}")
+        source = existing_source if existing_origin == wanted and existing_source else "local"
+        return wanted, source, existing_origin == wanted
+    if existing_origin:
+        return existing_origin, existing_source or "local", True
+    return "", "local", False
+
+
 def upsert_installed(paths: PluginPaths, plugin_id: str, record: dict[str, Any]) -> dict[str, Any]:
     """Atomically write or update one plugin entry in ``registry.json`` under lock."""
     _require_id(plugin_id)

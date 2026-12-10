@@ -1317,6 +1317,7 @@ def preview_install(
     covey_version: str = DEFAULT_COVEY_VERSION,
     include_official: bool = True,
     extra_indexes: list[dict[str, Any]] | None = None,
+    preserve_origin: bool = True,
 ) -> dict[str, Any]:
     """Step 1 (side-effect free): download/verify SHA-256, unpack to staging, verify manifest and compute diff."""
     plugin_store.ensure_layout(paths)
@@ -1399,7 +1400,25 @@ def preview_install(
         existing = plugin_store.get_installed(paths, pkg_manifest.id)
         is_upgrade = existing is not None
         previous_version = str(existing.get("current_version", "")) if existing is not None else ""
-        if is_upgrade and not is_local and existing is not None:
+        origin_preserved = False
+        plan_source = trust_tier
+        if is_local:
+            try:
+                origin_market_id, plan_source, origin_preserved = plugin_store.resolve_local_origin(
+                    existing,
+                    requested_market_id=market_id,
+                    preserve_existing=preserve_origin,
+                )
+            except ValueError as exc:
+                raise MarketError(str(exc)) from exc
+            if origin_market_id and plan_source == "local":
+                matched_mkt = next(
+                    (m for m in configured_markets(paths, include_official=include_official) if m.get("id") == origin_market_id),
+                    None,
+                )
+                if matched_mkt is not None:
+                    plan_source = str(matched_mkt.get("trust_tier") or "local")
+        elif is_upgrade and existing is not None:
             locked_origin = str(existing.get("origin_market_id", ""))
             if locked_origin and locked_origin != origin_market_id:
                 raise MarketError(f"插件 {pkg_manifest.id} 已锁定市场源 {locked_origin}，拒绝跨源升级")
@@ -1435,6 +1454,14 @@ def preview_install(
         perm_diff["command_changes"] = cmd_diff["changes"]
         perm_diff["command_summary"] = cmd_diff["summary"]
         plan_warnings = list(pkg_manifest.warnings)
+        if origin_preserved:
+            plan_warnings.append(
+                f"本地安装将保留原市场源 {origin_market_id}，后续仍可接收同源更新（如需解除绑定请传 --market local）"
+            )
+        elif is_local and existing is not None and str(existing.get("origin_market_id", "")).strip():
+            plan_warnings.append(
+                f"已解除原市场源 {existing['origin_market_id']} 绑定，后续将不再接收该市场更新"
+            )
         if config_pruned:
             shown = "、".join(config_pruned[:4]) + (" 等" if len(config_pruned) > 4 else "")
             plan_warnings.insert(
@@ -1482,7 +1509,8 @@ def preview_install(
             "is_upgrade": is_upgrade,
             "previous_version": previous_version,
             "origin_market_id": origin_market_id,
-            "source": trust_tier,
+            "origin_preserved": origin_preserved,
+            "source": plan_source,
             "trust_tier": trust_tier,
             "sha256": pkg_sha256,
             "official_protocol": pkg_manifest.official_protocol,
@@ -1664,6 +1692,7 @@ def commit_install(
     existing = plugin_store.get_installed(paths, plugin_id)
     prev_version = ""
     prev_origin = ""
+    prev_source = ""
     prev_digest = ""
     prev_venv = ""
     installed_at = utc_now_iso()
@@ -1680,12 +1709,14 @@ def commit_install(
         if old_ver and old_ver != version:
             prev_version = old_ver
             prev_origin = str(existing.get("origin_market_id", ""))
+            prev_source = str(existing.get("source", ""))
             prev_digest = str(existing.get("permissions_digest", ""))
             prev_venv = str(existing.get("venv_name", ""))
             pruned_config = pruned_now
         else:
             prev_version = str(existing.get("previous_version", ""))
             prev_origin = str(existing.get("previous_origin_market_id", ""))
+            prev_source = str(existing.get("previous_source", ""))
             prev_digest = str(existing.get("previous_permissions_digest", ""))
             prev_venv = str(existing.get("previous_venv_name", ""))
             pruned_config = [*(existing.get("pruned_config") or ()), *pruned_now]
@@ -1699,6 +1730,7 @@ def commit_install(
         "origin_market_id": str(plan.get("origin_market_id", "")),
         "previous_origin_market_id": prev_origin,
         "source": str(plan.get("source", "local")),
+        "previous_source": prev_source,
         "enabled": bool(enable_after),
         "installed_at": installed_at,
         "permissions_digest": manifest.permissions_digest,
@@ -1735,6 +1767,8 @@ def commit_install(
         "plugin_id": plugin_id,
         "version": version,
         "previous_version": prev_version,
+        "origin_market_id": saved["origin_market_id"],
+        "origin_preserved": bool(plan.get("origin_preserved", False)),
         "record": saved,
         "next_action": "auth" if needs_login else "",
         "config_pruned": [".".join(entry["path"]) for entry in pruned_now],
@@ -1776,6 +1810,9 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
     restored["previous_version"] = ""
     restored["origin_market_id"] = str(existing.get("previous_origin_market_id", existing.get("origin_market_id", "")))
     restored["previous_origin_market_id"] = ""
+    if existing.get("previous_source"):
+        restored["source"] = str(existing["previous_source"])
+    restored["previous_source"] = ""
     restored["permissions_digest"] = str(existing.get("previous_permissions_digest") or prev_manifest.permissions_digest)
     restored["previous_permissions_digest"] = ""
     restored["venv_name"] = str(existing.get("previous_venv_name", ""))

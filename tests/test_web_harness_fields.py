@@ -96,12 +96,15 @@ class AcpModelTest(unittest.TestCase):
     def test_each_agents_offer_is_its_models_topic(self):
         steady = web_switch.harness_fields(self.apps, "acp", "steady/model-a")
         plain = web_switch.harness_fields(self.apps, "acp", "plain/model-b")
-        self.assertEqual(steady["actions"], ["steer", "fork"])
-        self.assertEqual(plain["actions"], [])
+        self.assertEqual(steady["actions"], ["steer", "questions", "fork", "retry_rate_limited", "retry_server_fault"])
+        self.assertEqual(plain["actions"], ["questions", "retry_rate_limited", "retry_server_fault"])
         self.assertEqual(steady["harness_title"], plain["harness_title"])
 
     def test_no_model_reads_the_first_agent(self):
-        self.assertEqual(web_switch.harness_fields(self.apps, "acp", "")["actions"], ["steer", "fork"])
+        self.assertEqual(
+            web_switch.harness_fields(self.apps, "acp", "")["actions"],
+            ["steer", "questions", "fork", "retry_rate_limited", "retry_server_fault"],
+        )
 
 
 if __name__ == "__main__":

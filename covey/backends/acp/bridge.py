@@ -31,7 +31,7 @@ from covey.core import acp_agents, env as cenv, home, plugin_inject, roster, too
 from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core import turn_outcome
-from covey.core.harness import (CONSULT, READ, BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
+from covey.core.harness import (CONSULT, READ, BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessSpec,
                                 JobCancelled, for_device)
 from covey.core.paths import data_home
 from covey.core.process import deadline, expired
@@ -544,11 +544,11 @@ class AcpBackend(BackendRuntime):
 
     def capabilities(self, ctx):
         """What the turn's agent offered in its last turn lights (backends/acp/offer.py ``lit``); its ``verified`` holds
-        alone light ``read_only`` and ``collab``. The defaults before any of its turns, and for no agent."""
+        alone light ``read_only`` and ``collab``. Automatic retry (rate limit, server fault) and live questions follow
+        the Harness defaults even before any offer or configured agent."""
         agent = agent_of(ctx)
-        if agent is None:
-            return HarnessCapabilities()
-        return for_device(offers.lit(agent, self.offer_of(ctx, agent), live_questions=live_questions()), ctx)
+        offer = self.offer_of(ctx, agent) if agent is not None else None
+        return for_device(offers.lit(agent, offer, live_questions=live_questions()), ctx)
 
     @staticmethod
     def offer_of(ctx, agent):

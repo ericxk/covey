@@ -19,6 +19,7 @@ import datetime
 import json
 import os
 import re
+import shlex
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -193,6 +194,9 @@ __pycache__/
 """
 SHIM_TEXT = """#!/bin/sh
 # Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey history …、covey figure …、covey ui …、covey web …、covey plugins …
+if [ -z "${COVEY_DATA_HOME:-}" ] && [ -z "${LARK_BRIDGE_DATA_HOME:-}" ]; then
+  export COVEY_DATA_HOME={data_home}
+fi
 case "$1" in
   repo) shift; exec "{python}" -B "{bin}/covey_repo.py" "$@" ;;
   memory) shift; exec "{python}" -B "{bin}/covey_memory.py" "$@" ;;
@@ -706,8 +710,14 @@ def bin_dir(root=None) -> Path:
     return Path(root or data_home()) / "bin"
 
 
-def shim_text(tool_bin=None, python=None) -> str:
-    return SHIM_TEXT.format(python=python or _python(), bin=str(tool_bin or BIN_DIR))
+def shim_text(tool_bin=None, python=None, data_root=None) -> str:
+    resolved_data = Path(data_root).expanduser().resolve() if data_root is not None else data_home()
+    return (
+        SHIM_TEXT
+        .replace("{python}", python or _python())
+        .replace("{bin}", str(tool_bin or BIN_DIR))
+        .replace("{data_home}", shlex.quote(str(resolved_data)))
+    )
 
 
 def search_shim_text(tool_bin=None, python=None) -> str:
@@ -731,10 +741,12 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
     new release). A file in bin/ without ``SHIM_MARK`` (``GIT_SHIM_MARK``) that is not ``covey`` is never overwritten.
     The ``covey`` path; None when it cannot be written (a shim that cannot be is skipped: that check is then just not
     made)."""
+    data_root = Path(root).expanduser().resolve() if root is not None else data_home()
     tool_bin = Path(tool_bin or BIN_DIR)
-    target = bin_dir(root) / SHIM
+    target = bin_dir(data_root) / SHIM
     try:
-        _write_shim(target, shim_text(tool_bin), tool_bin, "covey_repo.py", force)
+        _write_shim(target, shim_text(tool_bin, data_root=data_root), tool_bin, "covey_repo.py", force,
+                    require_text="COVEY_DATA_HOME=")
     except OSError:
         return None
     for name in SEARCH_SHIMS:
@@ -751,13 +763,14 @@ def ensure_shim(root=None, *, tool_bin=None, force=False) -> Path | None:
     return target
 
 
-def _write_shim(target, text, tool_bin, script, force, mark="") -> None:
+def _write_shim(target, text, tool_bin, script, force, mark="", require_text="") -> None:
     if target.exists() and not target.is_symlink() and mark:
         if mark not in target.read_text(encoding="utf-8", errors="replace"):
             return  # Not ours.
     if not force and target.is_file():
-        named = re.search(r'"([^"]+)/' + re.escape(script) + '"', target.read_text(encoding="utf-8", errors="replace"))
-        if named and Path(named.group(1), script).is_file():
+        existing = target.read_text(encoding="utf-8", errors="replace")
+        named = re.search(r'"([^"]+)/' + re.escape(script) + '"', existing)
+        if named and Path(named.group(1), script).is_file() and (not require_text or require_text in existing):
             return
     target.parent.mkdir(parents=True, exist_ok=True)
     write_private_text(target, text)

@@ -228,4 +228,5 @@
 | `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址） |
 | `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
 | `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验 |
+| `V11` | error / warn | `_check_acp_error_codes` | 校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice |
 <!-- plugin-schema:end -->

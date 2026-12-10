@@ -318,6 +318,57 @@ class PluginDevWorkflowTests(unittest.TestCase):
         self.assertFalse(res_v09["ok"])
         self.assertTrue(any("[V09]" in e for e in res_v09["errors"]), res_v09["errors"])
 
+    def test_v11_catches_acp_auth_code_abuse_and_allows_real_auth(self) -> None:
+        acp_dir = Path(plugin_dev.scaffold_plugin("demo-v11", template="acp-agent", target_parent=self.root)["path"])
+        src_path = acp_dir / "src" / "acp_agent.py"
+        original_src = src_path.read_text(encoding="utf-8")
+
+        # 1) Legitimate -32000 for genuine auth failure (HTTP 401/403) passes cleanly.
+        valid_addition = (
+            "\nJSONRPC_AUTH_REQUIRED = -32000\n"
+            "def _auth_err(rid):\n"
+            "    return {'jsonrpc': '2.0', 'id': rid, 'error': {'code': JSONRPC_AUTH_REQUIRED, 'message': 'Authentication required (HTTP 401)'}}\n"
+            "def _rate_err(rid):\n"
+            "    return {'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32603, 'message': 'Upstream rate limit reached (HTTP 429)'}}\n"
+        )
+        src_path.write_text(original_src + valid_addition, encoding="utf-8")
+        ok_res = plugin_dev.validate_plugin(acp_dir)
+        self.assertTrue(ok_res["ok"], ok_res["errors"])
+        self.assertEqual(ok_res["warnings"], [])
+
+        # 2) Mixed fatal alias for -32000 is rejected by V11.
+        src_path.write_text(original_src + "\nJSONRPC_AUTH_OR_FATAL = -32000\n", encoding="utf-8")
+        bad_alias = plugin_dev.validate_plugin(acp_dir)
+        self.assertFalse(bad_alias["ok"])
+        self.assertTrue(any("[V11]" in e and "JSONRPC_AUTH_OR_FATAL" in e for e in bad_alias["errors"]), bad_alias["errors"])
+
+        # 3) Using -32000 or an auth-named symbol for 429 rate limit / SSE timeout is rejected by V11.
+        bad_usage_src = (
+            "\nAUTH_REQUIRED = -32000\n"
+            "def _send_err(rid, code, msg): return {'id': rid, 'error': {'code': code, 'message': msg}}\n"
+            "def _bad(rid):\n"
+            "    a = _send_err(rid, AUTH_REQUIRED, 'Upstream rate limit reached (HTTP 429).')\n"
+            "    b = {'code': -32000, 'message': 'SSE idle timeout'}\n"
+            "    return a, b\n"
+        )
+        src_path.write_text(original_src + bad_usage_src, encoding="utf-8")
+        bad_usage = plugin_dev.validate_plugin(acp_dir)
+        self.assertFalse(bad_usage["ok"])
+        v11_errs = [e for e in bad_usage["errors"] if "[V11]" in e]
+        self.assertGreaterEqual(len(v11_errs), 2, v11_errs)
+
+        # 4) Transient 429 / rate limit regex inside quota_notice triggers a V11 warning, while genuine quota does not.
+        src_path.write_text(original_src + valid_addition, encoding="utf-8")
+        mf_path = acp_dir / "covey-plugin.json"
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        mf["contributes"]["acp_agent"]["quota_notice"] = [r"rate limit exceeded", r"daily quota exhausted"]
+        mf_path.write_text(json.dumps(mf, ensure_ascii=False, indent=2), encoding="utf-8")
+        warn_res = plugin_dev.validate_plugin(acp_dir)
+        self.assertTrue(warn_res["ok"], warn_res["errors"])
+        v11_warns = [w for w in warn_res["warnings"] if "[V11]" in w]
+        self.assertEqual(len(v11_warns), 1, warn_res["warnings"])
+        self.assertIn("rate limit exceeded", v11_warns[0])
+
     def test_v10_conformance_catches_bare_ok_channel_send_and_missing_pre_init_guard(self) -> None:
         bad_ch = Path(plugin_dev.scaffold_plugin("bad-conformance", template="channel", target_parent=self.root)["path"])
         (bad_ch / "src" / "plugin_main.py").write_text(

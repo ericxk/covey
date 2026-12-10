@@ -167,6 +167,20 @@ class ChoiceTest(ExtensionCase):
         self.assertEqual(extensions.choice_path({}, self.root),
                          self.root.resolve().with_name(self.root.name + "-data") / "extensions" / "enabled")
 
+    def test_release_layout_resolves_to_parent_data_home(self):
+        from covey.core import plugin_store
+
+        data_root = self.root / "deploy-data"
+        release_dir = data_root / "releases" / "20261210-abcd1234"
+        release_dir.mkdir(parents=True)
+        (release_dir / "RELEASE_MANIFEST").write_text("core abcd1234\n", encoding="utf-8")
+        self.assertEqual(extensions.data_home({}, release_dir), data_root.resolve())
+        self.assertEqual(extensions.choice_path({}, release_dir), data_root.resolve() / "extensions" / "enabled")
+        self.assertEqual(plugin_store.resolve_paths(environ={}, repo_root=release_dir).data_home, data_root.resolve())
+        # Explicit COVEY_DATA_HOME still overrides release-layout detection.
+        override = self.root / "other-data"
+        self.assertEqual(extensions.data_home({"COVEY_DATA_HOME": str(override)}, release_dir), override.resolve())
+
 
 class PluginsCommandTest(ExtensionCase):
     """bin/covey_plugins.py (covey/service/plugins.py): list, enable, disable, doctor."""

@@ -18,9 +18,11 @@ What an offer lights (docs/harnesses.md ACP):
   same one and lets an agent take a new one only at its next compaction).
 - ``_meta.steering.supported`` (the ``_session/steering`` extension): a supplement into the running turn (``steering``).
 - ``sessionCapabilities.fork``: a fork copies the session (``native_fork``).
-- live questions (``elicitation/create`` forms and the agent's ``question_requests``) once the roster keeps an ACP turn
-  open on its questions (core/roster.py ``live_questions``): until then nothing is declared and the questions go through
-  the checkpoint as before.
+- ``retry``: rate limits and transient server faults (``RATE_LIMITED``, ``SERVER_FAULT``) are always eligible for
+  automatic retry (app/turns/auto_retry.py), regardless of what ``initialize`` offered.
+- live questions (``elicitation/create`` forms and the agent's ``question_requests``) when the roster keeps an ACP turn
+  open on its questions (core/roster.py ``live_questions``), regardless of ``initialize`` offer: ``elicitation.form`` is
+  declared to the agent and answers go back into the running turn.
 - ``mcpCapabilities``: the turn's MCP servers (``options["mcp_config"]``) are handed on. ``bridge_tools`` stays off: the
   butler and a lead are never moved onto an agent by what it says.
 - ``read_only``, ``collab``: never by the offer; only the agent's ``verified`` (core/acp_agents.py) turns them on
@@ -35,12 +37,14 @@ import dataclasses
 import time
 from pathlib import Path
 
+from covey.core import gates
 from covey.core.attachments import MAX_IMAGE_BYTES
 from covey.core.harness import HarnessCapabilities
 from covey.core.state import read_json, write_json
 
 OFFERS = "acp-offers"
 REFRESH = "compaction"  # How a session keeps its system prompt (HarnessCapabilities.system_refresh).
+RETRY = frozenset({gates.RATE_LIMITED, gates.SERVER_FAULT})
 
 
 def _has(value) -> bool:
@@ -105,11 +109,12 @@ def lit(agent, offer, *, live_questions=False) -> HarnessCapabilities:
     # A 协作 ask is held to reading as well (app/turns/tool_limits.py refusal): ``consult`` counts with ``read_only`` only.
     verified = {"read_only": agent.verifies("read_only"),
                 "collab": agent.verifies("consult") and agent.verifies("read_only")} if agent is not None else {}
+    question_mode = gates.LIVE if live_questions else gates.NONE
     if offer is None:
-        return HarnessCapabilities(**verified)
+        return HarnessCapabilities(question_mode=question_mode, retry=RETRY, **verified)
     images = offer.image and not agent.drops_images
     return HarnessCapabilities(
-        questions=bool(live_questions), image_bytes=MAX_IMAGE_BYTES if images else 0, steering=offer.steering,
+        question_mode=question_mode, retry=RETRY, image_bytes=MAX_IMAGE_BYTES if images else 0, steering=offer.steering,
         native_fork=offer.fork, system_instructions=offer.system_prompt, system_refresh=REFRESH if offer.system_prompt else "",
         **verified)
 

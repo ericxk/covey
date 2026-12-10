@@ -219,6 +219,58 @@ class HomeTest(Sandbox):
         home.ensure_shim(tool_bin=old.parent / "x", force=True)  # A deploy points it at its release.
         self.assertIn("/rel1/x/covey_repo.py", shim.read_text())
 
+    def test_shim_exports_default_data_home_and_respects_override(self):
+        import subprocess
+        import sys
+        from support import exec_tempdir
+
+        with exec_tempdir() as tmp:
+            base = Path(tmp).resolve()
+            data_root = base / "my covey-data"
+            release_bin = data_root / "releases" / "rel1" / "bin"
+            release_bin.mkdir(parents=True)
+            (release_bin / "covey_repo.py").write_text("", encoding="utf-8")
+            (release_bin / "covey_plugins.py").write_text(
+                "import os; print(os.environ.get('COVEY_DATA_HOME', ''))\n",
+                encoding="utf-8",
+            )
+            shim = home.ensure_shim(data_root, tool_bin=release_bin, force=True)
+            self.assertIsNotNone(shim)
+            self.assertIn("export COVEY_DATA_HOME=", shim.read_text(encoding="utf-8"))
+
+            # Without COVEY_DATA_HOME (typical SSH shell), bin/covey exports its owning data root.
+            clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            done = subprocess.run([str(shim), "plugins"], env=clean_env, capture_output=True, text=True, check=True)
+            self.assertEqual(done.stdout.strip(), str(data_root))
+
+            # Explicit COVEY_DATA_HOME or legacy LARK_BRIDGE_DATA_HOME is respected and not overwritten.
+            explicit = str(base / "explicit-data")
+            done_override = subprocess.run(
+                [str(shim), "plugins"],
+                env={**clean_env, "COVEY_DATA_HOME": explicit},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(done_override.stdout.strip(), explicit)
+
+            done_legacy = subprocess.run(
+                [str(shim), "plugins"],
+                env={**clean_env, "LARK_BRIDGE_DATA_HOME": explicit},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(done_legacy.stdout.strip(), "")
+
+            # A legacy shim without COVEY_DATA_HOME export gets healed even when force=False.
+            shim.write_text(
+                f'#!/bin/sh\ncase "$1" in\n  repo) shift; exec "{sys.executable}" -B "{release_bin}/covey_repo.py" "$@" ;;\nesac\n',
+                encoding="utf-8",
+            )
+            home.ensure_shim(data_root, tool_bin=release_bin, force=False)
+            self.assertIn("export COVEY_DATA_HOME=", shim.read_text(encoding="utf-8"))
+
 
 class RepoMapTest(Sandbox):
     def test_the_map_is_made_once_from_the_workspaces_and_the_repositories_under_the_home(self):

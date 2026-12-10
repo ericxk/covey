@@ -58,6 +58,10 @@ def data_home(repo_root: Path | None = None) -> Path:
     if configured is not None:
         return configured
     root = (repo_root or tool_root()).resolve()
+    # A deployed release lives at <data_home>/releases/<rel>; walk up two levels instead of inventing releases/<rel>-data.
+    if (root.parent.name == "releases" and len(root.parents) >= 3
+            and ((root / "RELEASE_MANIFEST").is_file() or not (root / ".git").exists())):
+        return root.parents[1]
     # Stay on the same storage volume as the tool checkout, outside its source.
     return root.with_name(root.name + "-data")
 

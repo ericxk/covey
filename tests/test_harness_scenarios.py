@@ -800,23 +800,28 @@ def check_steer_late(case, names, cells=CELLS):
                 except SteerRefused:
                     refused.append(control)
             last_none = not controls or controls[-1] is None
+            caps = capabilities(name, run.ctx)
+            expects_control = caps.steering or caps.question_mode == gates.LIVE
             cells.check(case, STEER_LATE, name, last_none and len(refused) == len(handed)
-                        and bool(handed) == capabilities(name, run.ctx).steering)
+                        and bool(handed) == expects_control)
 
 
 def check_question_way(case, names, cells=CELLS):
-    """Layer 1: a Harness with native questions keeps its turn open for the answer (roster live_questions: Claude Code)
-    or pauses it and resumes it with the answer (paused_questions: Codex), and its rules name its question tool; one
-    without asks in the checkpoint's ``questions`` (app/prompts.py ask_words)."""
+    """Layer 1: a Harness with native questions keeps its turn open for the answer (roster live_questions: Claude Code, ACP)
+    or pauses it and resumes it with the answer (paused_questions: Codex), and its rules name its question tool when it
+    runs the butler; one without asks in the checkpoint's ``questions`` (app/prompts.py ask_words)."""
     for name in names:
         for place, ctx in places(name):
             with case.subTest(name, place=place):
                 caps = capabilities(name, ctx)
                 entry = roster.HARNESSES[name]
+                tool_ok = (bool(caps.question_tool) == caps.questions) if caps.bridge_tools else (
+                    not caps.question_tool or caps.questions
+                )
                 cells.check(case, QUESTION_WAY, name,
                             caps.questions == (entry.live_questions or entry.paused_questions)
                             and not (entry.live_questions and entry.paused_questions)
-                            and bool(caps.question_tool) == caps.questions
+                            and tool_ok
                             and prompts.ask_words(caps)["tool"] == caps.question_tool)
 
 
@@ -861,8 +866,26 @@ def asked_codex(case, run):
             and not second.is_error)
 
 
+def asked_acp(case, run):
+    """ACP keeps the turn open on ``elicitation/create``: answered live, the same turn goes on to its reply."""
+    events = []
+
+    def event(kind, data, control):
+        events.append(kind)
+        if kind == "question":
+            answers = {"0": {"answers": ["Postgres"]}, "1": {"answers": ["A", "B"]},
+                       "2": {"answers": ["是"]}, "3": {"answers": ["3"]}}
+            threading.Thread(target=control.answer, args=(data["request_id"], answers), daemon=True).start()
+
+    run.stack.enter_context(mock.patch.dict(os.environ, {"FAKE_ACP_SCENARIO": "elicit"}))
+    result = run.app.backend.run(RunRequest(run.ctx, "Ask me.", callbacks=RunCallbacks(event=event),
+                                            inputs=RunInputs(threading.Event(), run_id=RUN)))
+    return (not result.is_error and "表单回答：" in result.text and result.outcome.status == "completed"
+            and "question" in events and "question_resolved" in events)
+
+
 # How each Harness with native questions is seen to ask one and take its answer at layer 2.
-QUESTION_TURNS = {"claude": asked_claude, "codex": asked_codex}
+QUESTION_TURNS = {"claude": asked_claude, "codex": asked_codex, "acp": asked_acp}
 
 
 def check_question_asked(case, names, cells=CELLS, turns=QUESTION_TURNS):
@@ -1094,7 +1117,8 @@ class SourceScenarioTest(unittest.TestCase):
 PROOFS = {
     "question_mode": {"claude": "test_claude.ClaudeAlignmentTests.test_native_question_multiselect_and_ack",
                       "codex": "test_native_questions.CodexNativeQuestionDeliveryTests."
-                               "test_native_question_successful_delivery_allows_answer_resume"},
+                               "test_native_question_successful_delivery_allows_answer_resume",
+                      "acp": "test_acp.NegotiationTests.test_elicitation_form_end_to_end_through_native_questions_card_and_answer"},
     "question_tool": {name: "test_matrix.RulesRowTest.test_how_its_turn_asks_the_owner" for name in ("claude", "codex")},
     "question_refusal": {},
     "steer": {"claude": "test_claude.ClaudeAlignmentTests.test_steer_waits_for_accepted_supplement",
@@ -1113,13 +1137,15 @@ PROOFS = {
         "codex": "test_auto_retry.AutoRetryTest."
                  "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
         "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
-        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
+        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past",
+        "acp": "test_acp.FailureTests.test_non_auth_rate_limit_and_server_fault_trigger_auto_retry"},
     "retry:server_fault": {
         "claude": "test_claude.ClaudeAlignmentTests.test_every_rate_limit_ends_as_rate_limited",
         "codex": "test_auto_retry.AutoRetryTest."
                  "test_a_codex_turn_that_hit_a_limit_or_a_passing_fault_is_retried_and_a_refused_one_is_not",
         "dsh": "test_dsh.DshTests.test_failures_map_to_bridge_codes_without_native_text",
-        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past"},
+        "agy": "test_agy.AntigravityTests.test_a_limit_and_a_passing_fault_are_told_from_what_no_retry_gets_past",
+        "acp": "test_acp.FailureTests.test_non_auth_rate_limit_and_server_fault_trigger_auto_retry"},
     "retry:incomplete": {"claude": "test_claude.ClaudeAlignmentTests.test_a_settle_wait_with_no_finished_turn_is_still_a_settle_timeout"},
     # C8: the installed CLI refused a real write (BRIDGE_C8_REAL_CLI=1); Antigravity's hook, short of that.
     "consult": {"claude": "test_collab_c8.ClaudeC8.test_a_consult_fork_refuses_every_write_and_leaves_the_forked_session_as_it_was",
@@ -1327,18 +1353,23 @@ def check_handed(case, names):
             case.assertEqual(bool(monitor.call_args.kwargs["starting"]), caps.model_requests)
 
 
-# ACP lights its capabilities from what each agent offered in its last turn (backends/acp/offer.py), which none has in the
-# matrix above: there every field of it is off. Here an agent has offered everything ACP can (resume, images, the system
-# prompt, steering, a fork, MCP) and is verified for both holds: each field it lights has its proof, and each gate offers
-# exactly what it lights. ``question_mode`` stays "none" until the roster keeps an ACP turn open on them (core/roster.py).
+# ACP lights its negotiated capabilities from what each agent offered in its last turn (backends/acp/offer.py), on top
+# of its always-on live questions and rate-limit/server-fault retry. Here an agent has offered everything ACP can
+# (resume, images, the system prompt, steering, a fork, MCP) and is verified for both holds: each field it lights has
+# its proof, and each gate offers exactly what it lights.
 NEGOTIATED = "test_acp.NegotiationTests."
-ACP_PROOFS = {field: {"acp": NEGOTIATED + test} for field, test in (
-    ("images", "test_images_go_with_the_prompt_when_offered_and_not_dropped"),
-    ("steer", "test_a_supplement_goes_into_the_running_turn_over_steering_when_offered"),
-    ("native_fork", "test_a_fork_copies_the_source_session_when_offered_else_starts_afresh_and_says_so"),
-    ("system_rules", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
-    ("read_only", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"),
-    ("consult", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"))}
+ACP_PROOFS = {
+    "question_mode": {"acp": PROOFS["question_mode"]["acp"]},
+    "retry:rate_limited": {"acp": PROOFS["retry:rate_limited"]["acp"]},
+    "retry:server_fault": {"acp": PROOFS["retry:server_fault"]["acp"]},
+    **{field: {"acp": NEGOTIATED + test} for field, test in (
+        ("images", "test_images_go_with_the_prompt_when_offered_and_not_dropped"),
+        ("steer", "test_a_supplement_goes_into_the_running_turn_over_steering_when_offered"),
+        ("native_fork", "test_a_fork_copies_the_source_session_when_offered_else_starts_afresh_and_says_so"),
+        ("system_rules", "test_the_rules_go_at_the_system_level_when_offered_else_ahead_of_the_prompt"),
+        ("read_only", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"),
+        ("consult", "test_a_held_turn_runs_only_on_a_verified_agent_and_lets_only_reading_through"))},
+}
 
 
 class AcpNegotiatedProofTest(unittest.TestCase):
@@ -1353,8 +1384,9 @@ class AcpNegotiatedProofTest(unittest.TestCase):
 
     def test_what_an_agent_offered_is_proved_and_its_gates_offer_it(self):
         caps = capabilities("acp")
-        self.assertTrue(caps.steering and caps.native_fork and caps.system_instructions and caps.read_only and caps.collab)
-        self.assertFalse(caps.questions or caps.bridge_tools or caps.compaction, "lit by an offer only where ACP says it")
+        self.assertTrue(caps.questions and caps.rate_limit_retry and caps.fault_retry
+                        and caps.steering and caps.native_fork and caps.system_instructions and caps.read_only and caps.collab)
+        self.assertFalse(caps.bridge_tools or caps.compaction, "lit by an offer only where ACP says it")
         check_proofs(self, ["acp"], proofs=ACP_PROOFS, cells=Cells({}))
         check_gates(self, ["acp"], cells=Cells({}))
 
