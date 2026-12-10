@@ -28,6 +28,9 @@ from covey.core.process import device_of
 from covey.core.providers import provider_of
 
 LOG_LIMIT = 2 * 1024 * 1024
+# Explicit per-turn relay contract exported to local Claude wrappers that pin their upstream endpoint.
+RELAY_ENDPOINT_ENV = "COVEY_CLAUDE_RELAY_ENDPOINT"
+RELAY_UPSTREAM_ENV = "COVEY_CLAUDE_RELAY_UPSTREAM"
 
 
 def relay_log(state_dir, relay):
@@ -167,10 +170,11 @@ def plugin_turn(ctx, env):
         turn_env = dict(relay.turn_env)
         settings = {"ANTHROPIC_BASE_URL": server.base_url, "NO_PROXY": loopback["NO_PROXY"],
                     "no_proxy": loopback["no_proxy"], upstream.GATEWAY_MODELS_ENV: "0", **turn_env}
+        relay_env = {RELAY_ENDPOINT_ENV: server.base_url, RELAY_UPSTREAM_ENV: server.upstream}
         bare = model[len(relay.prefix):] if relay.prefix and model.startswith(relay.prefix) else model
         with server:
             yield (dataclasses.replace(ctx, model=bare or ctx.model,
                                        options={**ctx.options, upstream.SETTINGS_ENV: settings}),
-                   {**env, **turn_env})
+                   {**env, **turn_env, **relay_env})
         return
     yield ctx, env
