@@ -69,6 +69,7 @@ PLUGIN_TO_HOST_RPCS: dict[str, str] = {
 }
 PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
     "plugin.status": "上报插件自检状态（ok/degraded/error）、摘要与关注标记",
+    "gateways.dirty": "模型网关插件后台探活或目录有变化后请宿主马上重读它的网关与启动卡（同一插件 5 秒内多次合并为一次）",
 }
 
 

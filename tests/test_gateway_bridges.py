@@ -903,5 +903,89 @@ class ConnectionDiscoveryTests(unittest.TestCase):
                 self.assertEqual(params["config"]["model_reasoning_effort"], eff)
 
 
+class ModelWithoutReasoningTests(unittest.TestCase):
+    """A directory row whose level list is there and empty is an ordinary chat model: no levels on the launch card
+    and no reasoning setting sent; a row with no list at all keeps the standard levels as before."""
+
+    def tearDown(self):
+        gateways.configure(None)
+        gateways.forget()
+
+    def test_an_empty_level_list_beats_the_gateways_levels_and_leaves_the_bridge_spec_without_any(self):
+        from covey.backends.gateway.catalog import model_specs
+
+        gw = gateways.parse("nr", {"display": "NR", "prefix": "nr/", "base_url": "https://nr.example.com",
+                                   "key_env": "NR_KEY", "protocols": ["openai-responses"],
+                                   "reasoning_levels": ["low", "high"]}, "")
+        listed = connection.parse_catalog([
+            {"id": "m-plain", "protocol": "openai-responses", "supported_reasoning_levels": []},
+            {"id": "m-unlisted", "protocol": "openai-responses"},
+            {"id": "m-unreadable", "protocol": "openai-responses", "supported_reasoning_levels": [{"x": 1}]},
+        ], connection.RESPONSES, reasoning_levels=gw.reasoning_levels)
+        self.assertEqual((listed["m-plain"]["supported_reasoning_levels"], listed["m-plain"].get("no_reasoning")), ([], True))
+        for model in ("m-unlisted", "m-unreadable"):
+            self.assertEqual([r["effort"] for r in listed[model]["supported_reasoning_levels"]], ["low", "high"], model)
+            self.assertNotIn("no_reasoning", listed[model])
+        specs = {spec.id: spec for spec in model_specs(gw, listed, default_effort="high")}
+        self.assertEqual((specs["m-plain"].efforts, specs["m-plain"].default_effort), ((), ""))
+        self.assertEqual((specs["m-unlisted"].efforts, specs["m-unlisted"].default_effort), (("low", "high"), "high"))
+
+    def test_launch_menus_and_both_bridges_leave_a_model_without_reasoning_without_it(self):
+        seen: list[dict] = []
+
+        def fake_up(handler, body):
+            if handler.path == "/v1/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({"data": [
+                    {"id": "m-plain", "display_name": "M Plain", "supported_reasoning_levels": []},
+                    {"id": "m-think", "display_name": "M Think"},
+                ]}).encode("utf-8"))
+                return
+            seen.append(json.loads((body or b"{}").decode("utf-8")))
+            _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="ok"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-plain", read_body=read_http_body, verbs=("GET", "POST")) as up, \
+                mock.patch.dict(os.environ, {"NRGW_KEY": "nr-secret"}, clear=False):
+            gateways.configure({"nrgw": {
+                "display": "NRGW", "prefix": "nrgw/", "base_url": up.base_url, "key_env": "NRGW_KEY",
+                "protocols": ["openai-responses"], "protocol_mode": "default", "allow_bridge": True,
+            }})
+            cc_backend, agy_be = claude_bridge.ClaudeBackend(), agy_bridge.AntigravityBackend()
+            cc_ctx = _ctx(Path(td), model="nrgw/m-plain", effort="", backend_cmd=["claude"])
+            with mock.patch.object(claude_bridge, "model_catalog", side_effect=RuntimeError("no login")):
+                cc_rows = cc_backend.refresh_model_catalog(cc_ctx)
+            agy_ctx = _ctx(Path(td), model="nrgw/m-plain", effort="", backend_cmd=["agy"])
+            with mock.patch.object(agy_bridge.subprocess, "run",
+                                   return_value=SimpleNamespace(returncode=1, stdout="", stderr="not signed in")):
+                agy_rows = agy_be.refresh_model_catalog(agy_ctx)
+            for rows in (cc_rows, agy_rows):
+                self.assertEqual(rows["nrgw/m-plain"]["supported_reasoning_levels"], [])
+                self.assertIn("high", [r["effort"] for r in rows["nrgw/m-think"]["supported_reasoning_levels"]])
+
+            asked = {"messages": [{"role": "user", "content": "hi"}], "stream": False,
+                     "thinking": {"type": "enabled", "budget_tokens": 5000}}
+            with claude_bridge._extension_turn(cc_ctx, {"PATH": "/usr/bin"}) as (_turn_ctx, turn_env):
+                for model in ("m-plain", "m-think"):
+                    status, _, _ = _http_call(turn_env["ANTHROPIC_BASE_URL"] + "/v1/messages", "POST",
+                                              {**asked, "model": model})
+                    self.assertEqual(status, 200)
+            with agy_bridge._turn_context(agy_ctx, {}) as (_tctx, tenv, _):
+                status, raw, _ = _http_call(tenv["AGY_LLM_GATEWAY_URL"] + "/v1beta/models")
+                listing = {m["name"]: m["thinking"] for m in json.loads(raw)["models"]}
+                self.assertEqual(listing["models/m-plain"], False)  # Once, under its own id.
+                self.assertNotIn("models/m-plain-high", listing)
+                self.assertTrue(listing["models/m-think-high"])
+                status, _, _ = _http_call(tenv["AGY_LLM_GATEWAY_URL"] + "/v1beta/models/m-plain:generateContent", "POST",
+                                          {"contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                                           "generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}}})
+                self.assertEqual(status, 200)
+        self.assertEqual([body["model"] for body in seen], ["m-plain", "m-think", "m-plain"])
+        for body in (seen[0], seen[2]):  # An upstream refuses either on a model without reasoning.
+            self.assertNotIn("reasoning", body)
+            self.assertNotIn("include", body)
+        self.assertEqual(seen[1]["reasoning"]["effort"], "medium")
+        self.assertEqual(seen[1]["include"], ["reasoning.encrypted_content"])
+
+
 if __name__ == "__main__":
     unittest.main()

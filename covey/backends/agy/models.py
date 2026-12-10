@@ -124,7 +124,10 @@ def gateway_models(ctx, refresh: bool = False) -> dict:
                 item["effort"] for item in row.get("supported_reasoning_levels") or []
                 if isinstance(item, dict) and item.get("effort") in GATEWAY_EFFORTS
             ]
-            levels = raw_levels or (list(STANDARD_EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
+            # A row that lists no levels gets the standard ones when bridged or when the directory names no protocols;
+            # one whose list is empty is a model without reasoning (connection.parse_catalog) and gets none.
+            standard = (bridged or gateway.protocol_mode == "default") and not row.get("no_reasoning")
+            levels = raw_levels or (list(STANDARD_EFFORTS) if standard else [])
             ordered = ladder(levels)
             display = str(row.get("display_name") or model) + f" ({gateway.display})"
             entry = {

@@ -175,6 +175,7 @@
 | 通知名 | 归属模块 | 职责 |
 | --- | --- | --- |
 | `plugin.status` | `covey/app/plugins/supervisor.py` | 上报插件自检状态（ok/degraded/error）、摘要与关注标记 |
+| `gateways.dirty` | `covey/app/plugins/supervisor.py` | 模型网关插件后台探活或目录有变化后请宿主马上重读它的网关与启动卡（同一插件 5 秒内多次合并为一次） |
 | `channel.receive` | `covey/app/channels/subprocess_adapter.py` | 上报入站消息事件（文字、附件、引用、群与发送者、audience 与 chat_title 等信息） |
 | `channel.status` | `covey/app/channels/subprocess_adapter.py` | 上报渠道连接状态变化（connected / needs_auth / rate_limited / error 等） |
 | `workbench.dirty` | `covey/app/web/web_plugins.py` | 通知工作台对应插件页面或会话有新数据可静默刷新（0.5 秒节流） |

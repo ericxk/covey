@@ -236,6 +236,8 @@ def iter_sse_events(resp):
 
 @dataclass(frozen=True)
 class ModelSpec:
+    """A model a bridge serves. ``efforts`` () is a model without reasoning (catalog.model_specs)."""
+
     id: str
     display_name: str
     efforts: tuple[str, ...] = VALID_EFFORTS
@@ -247,6 +249,13 @@ class ModelSpec:
     @property
     def target_id(self) -> str:
         return self.upstream_id or self.id
+
+
+def _takes_reasoning(models: list[ModelSpec], target_model: str) -> bool:
+    """Whether a request bound for ``target_model`` may carry a reasoning setting: not when the bridge's spec of it
+    lists no levels; a model it has no spec of keeps getting one, as before."""
+    spec = next((m for m in models if m.target_id == target_model), None)
+    return spec is None or bool(spec.efforts)
 
 
 class ResponsesUpstream:
@@ -385,7 +394,10 @@ def gemini_to_responses_payload(
     default_effort: str = "high",
     *,
     force_effort: bool = False,
+    reasoning: bool = True,
 ) -> tuple[dict[str, Any], str]:
+    """The Responses request for a Gemini one, and the effort it carries. ``reasoning`` False: the model takes no
+    reasoning setting, so the request has none (nor asks for the encrypted trace) and the effort is ''."""
     base_model, suffix_effort = split_model_effort(requested_model)
     model_name = target_model or base_model or requested_model
 
@@ -603,6 +615,9 @@ def gemini_to_responses_payload(
         else:
             payload["text"] = {"format": {"type": "json_object"}}
 
+    if not reasoning:
+        del payload["include"]
+        return payload, ""
     tcfg = gen_cfg.get("thinkingConfig")
     if force_effort:
         effort = normalize_effort(default_effort)
@@ -738,26 +753,26 @@ class GeminiResponsesBridge:
             if path.startswith("/v1beta/"):
                 out = []
                 for spec in self.models:
-                    for eff in spec.efforts:
+                    for eff in spec.efforts or ("",):  # A model without reasoning once, under its own id.
                         out.append({
-                            "name": f"models/{spec.id}-{eff}",
-                            "displayName": f"{spec.display_name} ({EFFORT_LABELS[eff]})",
+                            "name": f"models/{spec.id}-{eff}" if eff else f"models/{spec.id}",
+                            "displayName": f"{spec.display_name} ({EFFORT_LABELS[eff]})" if eff else spec.display_name,
                             "description": f"Routed via OpenAI Responses bridge ({spec.id})",
                             "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
                             "inputTokenLimit": spec.max_tokens,
                             "outputTokenLimit": spec.max_output_tokens,
-                            "thinking": eff != "none",
+                            "thinking": eff not in ("", "none"),
                         })
                 _send_json(handler, 200, {"models": out})
             else:
                 out = [{
-                    "id": f"{m.id}-{eff}",
+                    "id": f"{m.id}-{eff}" if eff else m.id,
                     "object": "model",
                     "owned_by": "covey-gateway-bridge",
                     "context_window": m.max_tokens,
                     "max_tokens": m.max_tokens,
                     "max_output_tokens": m.max_output_tokens,
-                } for m in self.models for eff in m.efforts]
+                } for m in self.models for eff in m.efforts or ("",)]
                 _send_json(handler, 200, {"object": "list", "data": out})
             return
         _send_gemini_error(handler, 404, f"Unsupported path: {path}")
@@ -795,6 +810,7 @@ class GeminiResponsesBridge:
             target_model=target_model,
             default_effort=self.default_effort,
             force_effort=self.force_effort,
+            reasoning=_takes_reasoning(self.models, target_model),
         )
 
         started = time.monotonic()
@@ -1054,7 +1070,10 @@ def anthropic_to_responses_payload(
     default_effort: str = "high",
     *,
     force_effort: bool = False,
+    reasoning: bool = True,
 ) -> tuple[dict[str, Any], str]:
+    """The Responses request for an Anthropic Messages one, and the effort it carries; ``reasoning`` as for
+    ``gemini_to_responses_payload``."""
     req_model = str(req_body.get("model") or "")
     base_model, suffix_effort = split_model_effort(req_model)
     model_name = target_model or base_model or req_model
@@ -1230,6 +1249,9 @@ def anthropic_to_responses_payload(
     if isinstance(req_body.get("top_p"), (int, float)):
         payload["top_p"] = req_body["top_p"]
 
+    if not reasoning:
+        del payload["include"]
+        return payload, ""
     effort = normalize_effort(default_effort) if force_effort else (suffix_effort or _map_anthropic_effort(req_body, default_effort))
     payload["reasoning"] = {"effort": effort} if effort == "none" else {"effort": effort, "summary": "auto"}
     return payload, effort
@@ -1342,6 +1364,7 @@ class AnthropicResponsesBridge:
             target_model=target_model,
             default_effort=self.default_effort,
             force_effort=self.force_effort,
+            reasoning=_takes_reasoning(self.models, target_model),
         )
         is_stream = bool(req_body.get("stream", False))
 

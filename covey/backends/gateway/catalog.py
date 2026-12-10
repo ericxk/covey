@@ -65,9 +65,10 @@ def model_specs(gateway, rows: dict, default_model: str = "", default_effort: st
     for model_id, row in (rows or {}).items():
         if not isinstance(model_id, str) or not model_id or not isinstance(row, dict):
             continue
-        levels = tuple(e for e in efforts(row) if e in VALID_EFFORTS) or VALID_EFFORTS
+        # A model without reasoning (connection.parse_catalog ``no_reasoning``) has no levels: the bridge sends it none.
+        levels = tuple(e for e in efforts(row) if e in VALID_EFFORTS) or (() if row.get("no_reasoning") else VALID_EFFORTS)
         row_default = str(row.get("default_reasoning_level") or "")
-        picked_default = row_default if row_default in levels else (fallback_effort if fallback_effort in levels else levels[0])
+        picked_default = next((e for e in (row_default, fallback_effort) if e in levels), levels[0] if levels else "")
         default_ctx = 1048576 if "gemini" in model_id.lower() else 200000
         raw_max = row.get("max_tokens")
         max_tok = raw_max if isinstance(raw_max, int) and raw_max > 0 else default_ctx

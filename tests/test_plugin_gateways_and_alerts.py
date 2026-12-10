@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO  # The repository on the path, a shell's Bridge settings left out.
+from support.world import UnifiedCase, wait_for
 
 from covey.app.panels import about_panel
 from covey.app.plugins import plugin_alerts
@@ -231,6 +232,61 @@ if sys.argv[1] == "resolve":
         self.assertEqual(connection.gateway_headers(gw_a), {"x-call": "3"})
         self.assertEqual(connection.gateway_headers(gw_b), {"x-call": "2"})
 
+    def test_the_adapter_is_told_its_data_folder_and_the_data_root_whatever_the_bridge_was_started_with(self):
+        adapter = '''
+import json, os
+print(json.dumps({"data_dir": os.environ.get("COVEY_PLUGIN_DATA_DIR", ""),
+                  "data_home": os.environ.get("COVEY_DATA_HOME", "")}))
+'''
+        row = {"id": "nimbus", "display": "Nimbus", "prefix": "nimbus/", "base_url": "http://127.0.0.1:18999",
+               "protocols": ["openai-responses"], "adapter": {"command": "adapter.py", "supports": ["resolve"]}}
+        self.install(manifest(gateways_rows=[row], secrets=[]), files={"adapter.py": adapter})
+        gateway = gateways.named("nimbus")
+        with mock.patch.dict(os.environ):
+            del os.environ["COVEY_DATA_HOME"]  # A Bridge that found its data root another way.
+            told = plugin_gateways.run_adapter(gateway, "where")
+        data_dir = self.paths.plugin_data_dir("nimbus").resolve()
+        self.assertEqual(told["data_dir"], str(data_dir))
+        self.assertEqual(Path(told["data_home"]).resolve(), (self.root / "data").resolve())
+        self.assertEqual(data_dir.stat().st_mode & 0o777, 0o700)  # Made for it, the owner's alone.
+
+    def test_a_directory_the_adapter_fails_to_give_keeps_the_last_one_and_only_exit_3_drops_it(self):
+        adapter = '''
+import json, pathlib, sys
+mode = pathlib.Path(sys.argv[0]).with_name("mode").read_text().strip()
+if mode == "ok":
+    print(json.dumps({"rows": [{"id": "pro-1", "protocol": "openai-responses"}]}))
+elif mode == "none":
+    print(json.dumps({"rows": []}))
+elif mode == "garbage":
+    print("not json")
+elif mode == "no-rows":
+    print(json.dumps({"error": "busy"}))
+else:
+    sys.exit(3 if mode == "refused" else 1)
+'''
+        row = {"id": "nimbus", "display": "Nimbus", "prefix": "nimbus/", "base_url": "http://127.0.0.1:18999",
+               "protocols": ["openai-responses"], "adapter": {"command": "adapter.py", "supports": ["discover_models"]}}
+        folder = self.install(manifest(gateways_rows=[row], secrets=[]), files={"adapter.py": adapter, "mode": "ok"})
+        gateway, state = gateways.named("nimbus"), self.root / "state"
+        self.assertEqual(set(connection.refresh_catalog(gateway, state, connection.RESPONSES)), {"pro-1"})
+        for mode in ("crash", "garbage", "no-rows"):
+            (folder / "mode").write_text(mode)
+            self.assertEqual(set(connection.refresh_catalog(gateway, state, connection.RESPONSES)), {"pro-1"}, mode)
+        with mock.patch.object(plugin_gateways.subprocess, "run", side_effect=subprocess.TimeoutExpired("adapter", 20)):
+            self.assertEqual(set(connection.refresh_catalog(gateway, state, connection.RESPONSES)), {"pro-1"})
+        log = (state / "nimbus" / "relay.log").read_text()
+        self.assertEqual(log.count("nimbus catalog unavailable, the last one read stands in: "), 4)
+        self.assertIn("Nimbus 的适配器 20 秒没有答复（discover）", log)
+        (folder / "mode").write_text("refused")  # The gateway refused the key: the last directory must not stand in.
+        with self.assertRaises(connection.CatalogError) as caught:
+            connection.refresh_catalog(gateway, state, connection.RESPONSES)
+        self.assertTrue(caught.exception.auth)
+        self.assertIn("不认这个密钥（适配器 discover 退出码 3）", str(caught.exception))
+        (folder / "mode").write_text("none")  # No models now is an answer: the gateway leaves the launch card.
+        self.assertEqual(connection.refresh_catalog(gateway, state, connection.RESPONSES), {})
+        self.assertEqual(connection.saved_rows(gateway, state), [])
+
     def test_secret_and_workbench_actions_trigger_configured_lifecycle_and_clear_resolve_cache(self):
         from covey.app.plugins import manager
 
@@ -362,6 +418,31 @@ if sys.argv[1] == "resolve":
                     self.assertEqual(hdrs.get("x-goog-api-key"), "tok-lazy-9")
                 else:
                     self.assertEqual(hdrs.get("authorization"), "Bearer tok-lazy-9")
+
+
+class GatewaysDirtyTests(UnifiedCase):
+    """A plugin's ``gateways.dirty`` (its background probe of the models ended, say) reaches the launch card now."""
+
+    def test_the_gateways_are_read_again_at_once_then_at_most_once_a_window_for_each_plugin(self):
+        from covey.app import unified
+
+        self.enterContext(mock.patch.object(unified, "GATEWAYS_DIRTY_SECONDS", 0.5))
+        synced = []
+        self.enterContext(mock.patch.object(self.app, "_sync_plugin_gateways",
+                                            side_effect=lambda pid: synced.append((pid, time.monotonic()))))
+        dropped = self.enterContext(mock.patch.object(plugin_gateways, "invalidate_resolve_cache"))
+        self.app._on_plugin_notification("nimbus", "gateways.dirty", {})
+        wait_for(self, lambda: len(synced) == 1, timeout=5)
+        for _ in range(4):  # A probe saying so after each model: one more re-read when the window is up.
+            self.app._on_plugin_notification("nimbus", "gateways.dirty", {})
+        self.app._on_plugin_notification("zephyr", "gateways.dirty", {})  # Another plugin has a window of its own.
+        wait_for(self, lambda: len(synced) == 3, timeout=5)
+        time.sleep(0.7)
+        self.assertEqual(sorted(pid for pid, _ in synced), ["nimbus", "nimbus", "zephyr"])
+        first, second = [at for pid, at in synced if pid == "nimbus"]
+        self.assertGreaterEqual(second - first, 0.4)
+        self.assertEqual(dropped.call_count, 6 + 3)  # Each notice drops the kept resolve answers, and each re-read.
+        self.assertIn("plugin nimbus gateways.dirty: its model gateways are read again", "\n".join(self.logs))
 
 
 class TurnRelayTests(InstalledPlugin):

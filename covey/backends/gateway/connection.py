@@ -11,7 +11,8 @@
 
 目录读不到时分两种（``CatalogError``）：网关拒了密钥（401、403、密钥没配）照常报错，启动卡上不再列它的模型；
 别的失败（超时、连不上、5xx、回的不是目录）沿用上次读到的目录并在 ``<名字>/relay.log`` 记一行，网络抖一下不会把
-启动卡上这个网关的模型清空。适配器的 ``discover_models`` 想要同样的待遇就抛 ``CatalogError``。
+启动卡上这个网关的模型清空。适配器的 ``discover_models`` 想要同样的待遇就抛 ``CatalogError``；插件的适配器命令不用
+自己抛：没答复、出错都按别的失败算，以退出码 3 退出才算网关拒了密钥（两样都在 core/plugin_gateways.py）。
 """
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from covey.core.gateways import (  # api_key lives in core/gateways.py where the
     upstream_url,
 )
 from covey.core.logs import line_log
+from covey.core.plugin_gateways import CatalogError
 from covey.core.state import read_json, write_json
 
 RESPONSES, MESSAGES, GENAI = PROTO_RESPONSES, PROTO_MESSAGES, PROTO_GENAI
@@ -88,15 +90,6 @@ def relay_log(gateway, state_dir):
 
 NO_REDIRECT = http_upstream.opener()  # 密钥只发往网关地址：3xx 就是答案，不跟随。
 DIRECT_NO_REDIRECT = http_upstream.opener(direct=True)
-
-
-class CatalogError(ValueError):
-    """A gateway's model directory that could not be read. ``auth``: the gateway refused the key (or there is none),
-    so the last directory read must not stand in for it; any other failure lets it (``refresh_catalog``)."""
-
-    def __init__(self, text, auth=False):
-        super().__init__(text)
-        self.auth = auth
 
 
 def catalog_error(gateway, error) -> CatalogError:
@@ -225,15 +218,21 @@ def _row_model_id(row: dict) -> str:
     return ""
 
 
-def _row_efforts(row: dict) -> tuple[list[str], str]:
-    levels: list[str] = []
+def _row_efforts(row: dict) -> tuple[list[str] | None, str]:
+    """The reasoning levels a row lists and its default. The levels are None when it has no list or none of the list
+    can be read, which is not the same as an empty list: that is a model that takes no reasoning setting."""
     raw_levels = row.get("supported_reasoning_levels")
     if not isinstance(raw_levels, list):
         raw_levels = row.get("efforts")
-    for value in raw_levels or []:
+    if not isinstance(raw_levels, list):
+        return None, ""
+    levels: list[str] = []
+    for value in raw_levels:
         effort = value.get("effort") if isinstance(value, dict) else value
         if isinstance(effort, str) and effort and effort not in levels:
             levels.append(effort)
+    if raw_levels and not levels:
+        return None, ""
     default = row.get("default_reasoning_level")
     if not isinstance(default, str) or not default:
         default = row.get("default_effort")
@@ -245,7 +244,11 @@ def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocol
                   reasoning_levels: tuple = ()):
     """Manual models served over one wire protocol, in launch-catalog form. ``reasoning_levels``: the levels the
     gateway declares every model takes (core/gateways.py), added to the ones a row lists: a directory that writes
-    none or only some of them would otherwise narrow the launch card and refuse a level the upstream serves."""
+    none or only some of them would otherwise narrow the launch card and refuse a level the upstream serves.
+
+    A row whose level list is there and empty (``"supported_reasoning_levels": []``) is a model without reasoning,
+    an ordinary chat model: it gets no levels, the gateway's included, and ``no_reasoning`` so the Harnesses do not
+    offer their standard ones for it either nor a protocol bridge send it one (backends/gateway/catalog.py)."""
     catalog = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -266,8 +269,9 @@ def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocol
                 continue
         else:
             continue
-        levels, default = _row_efforts(row)
-        if reasoning_levels:
+        listed, default = _row_efforts(row)
+        levels = listed or []
+        if reasoning_levels and listed != []:
             # Levels below low (none, minimal) as the row has them, then low..max in order.
             levels = [level for level in levels if level not in gateways.REASONING_LEVELS] + [
                 level for level in gateways.REASONING_LEVELS if level in levels or level in reasoning_levels]
@@ -277,6 +281,8 @@ def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocol
             "supported_reasoning_levels": [{"effort": value} for value in levels],
             "default_reasoning_level": default,
         }
+        if listed == []:
+            entry["no_reasoning"] = True
         upstream_id = row.get("upstream_id")
         if isinstance(upstream_id, str) and upstream_id.strip() and upstream_id.strip() != model:
             entry["upstream_id"] = upstream_id.strip()

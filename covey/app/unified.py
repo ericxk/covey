@@ -72,6 +72,9 @@ old_paths.install()
 
 CARD_ACTION_RETRY_SECONDS = 300
 INTAKE_WAIT_SECONDS = 3.0  # How long the start waits for the SDK connection before its recovery (start_intake).
+# A plugin's model gateways are read again at most this often on its gateways.dirty: a background probe that says so
+# after each model it checks costs one re-read at once and one at the end of the stretch, not one per model.
+GATEWAYS_DIRTY_SECONDS = 5.0
 
 
 def run_json(argv: list[str], timeout: int = 30) -> dict[str, Any]:
@@ -188,6 +191,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self._acp_allowed_by_config = True
         self._catalog_refresh_active = False
         self._gateway_plugins: set = set()  # Plugins whose model gateways the Bridge last saw (_sync_plugin_gateways).
+        # Each plugin's latest re-read of its gateways on its gateways.dirty (time.monotonic, done or due), and the
+        # plugins with one due (_on_gateways_dirty).
+        self._gateways_reread: dict[str, float] = {}
+        self._gateways_waiting: set = set()
+        self._gateways_dirty_lock = threading.Lock()
         self._acp_lock = threading.RLock()
         self._channel_plugins: dict[str, Any] = {}
         # Each plugin's last ``channel.status`` and when (time.monotonic) it came, for an adapter attached after it: at
@@ -692,7 +700,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.runtime.log(f"plugin manager start failed: {type(exc).__name__}: {exc}")
 
     def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
-        """Forward plugin NDJSON notifications to the matching ``SubprocessChannelAdapter``."""
+        """Forward plugin NDJSON notifications to the matching ``SubprocessChannelAdapter``; a ``gateways.dirty`` has
+        the plugin's model gateways read again."""
+        if method == 'gateways.dirty':
+            self._on_gateways_dirty(plugin_id)
+            return
         at = time.monotonic()
         with self._channel_plugins_lock:
             if method == 'channel.status':
@@ -719,6 +731,31 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         quota = self.__dict__.get('quota_watch')
         if quota is not None:
             quota.wake(self._plugin_quota_ids(plugin_id))
+
+    def _on_gateways_dirty(self, plugin_id: str) -> None:
+        """``plugin_id`` says its gateways answer differently now (say, its background probe of the models ended): its
+        kept ``resolve`` answers go at once, and the gateway Harnesses read their model menus again
+        (_sync_plugin_gateways) at once when the last such re-read was GATEWAYS_DIRTY_SECONDS ago, else once when
+        they are up, for all the notices that came meanwhile."""
+        plugin_gateways.invalidate_resolve_cache(plugin_id)
+        now = time.monotonic()
+        with self._gateways_dirty_lock:
+            if plugin_id in self._gateways_waiting:
+                return
+            delay = max(0.0, self._gateways_reread.get(plugin_id, now - GATEWAYS_DIRTY_SECONDS) + GATEWAYS_DIRTY_SECONDS - now)
+            self._gateways_waiting.add(plugin_id)
+            self._gateways_reread[plugin_id] = now + delay
+
+        def reread():
+            if self.runtime.shutdown.wait(delay):
+                return
+            with self._gateways_dirty_lock:
+                self._gateways_waiting.discard(plugin_id)
+            self.runtime.log(f"plugin {plugin_id} gateways.dirty: its model gateways are read again")
+            plugin_gateways.invalidate_resolve_cache(plugin_id)
+            self._sync_plugin_gateways(plugin_id)
+
+        threading.Thread(target=reread, daemon=True, name='gateways-dirty').start()
 
     def _plugins_with_gateways(self) -> set:
         return {g.plugin.plugin_id for g in gateways.all_gateways() if g.plugin is not None}

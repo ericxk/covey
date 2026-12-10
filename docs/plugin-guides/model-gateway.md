@@ -24,6 +24,10 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
      - `resolve --protocol <anthropic-messages|openai-responses|genai>`：返回 `{"ready", "base_url", "protocol_urls", "headers", "token_file", "token_env", "token", "error"}`。**优先返回 `token_file` 或 `token_env`**，让核心在发请求时自行以 `O_NOFOLLOW` 惰性读取，长期密钥绝不经子进程标准输出打印；`token` 字段只用于按次签发的短期令牌。
      - `ensure-ready`：返回 `{"ok": true|false, "error": "..."}`，在拉取模型目录或每轮开始前确认本地条件就绪。
      - `discover`：返回 `{"rows": [{"id": "...", "upstream_id": "...", "name": "..."}]}`。对外展示名与上游真实模型 ID 不同时填写 `upstream_id`，核心会自动完成模型 ID 的剥离与还原。
+       - **出错分两种**：上游不认密钥时以退出码 `3` 退出，启动卡不再列这个网关；超时、崩溃、别的非零退出码或没给出 `rows`，都按一时故障处理，沿用上次读到的目录，并在网关的 `relay.log` 记一行。当前确实没有模型就返回 `{"rows": []}`，这个网关会从启动卡上隐藏。
+       - **思考档位**：每行用 `supported_reasoning_levels` 写实测过的档位。写空数组 `[]` 表示这是不带思考的普通模型：启动卡不给它档位，协议桥转发时也不带 `reasoning` 参数；整个字段不写时，各 Harness 照旧给标准档位。
+   - **运行环境**：适配器在插件版本目录里运行，宿主总会注入 `COVEY_PLUGIN_DATA_DIR`（插件自己的数据目录，不存在时自动建好、仅本人可读写）和 `COVEY_DATA_HOME`。后台探活结果可以写进 `COVEY_PLUGIN_DATA_DIR`，`discover` 直接读缓存秒回，不必每次现查上游。
+   - **探活完立即刷新启动卡**：带常驻进程的网关插件在后台探活或目录有变化后，发一条 `gateways.dirty` 通知（不带参数也行）。宿主会马上清掉这个插件缓存的 `resolve` 结果并重读网关目录与启动卡，不用等 5 分钟一次的定时刷新；同一插件 5 秒内多条通知合并成一次，可以每测完一个模型就发。
 3. **声明式回合协议中继（`mode: "turn_relay"`）**
    - 适合仅针对 Claude Code 在本机环回地址做 Anthropic 协议归一化的中继场景（每个插件最多声明 1 条）。
    - 固定声明 `harnesses: ["claude"]`、`auth_mode: "passthrough"`，可按需开启 `normalize_anthropic: true`、`retry_429: false` 与受控 `turn_env`（最多 8 项，禁止覆盖 `COVEY_*`、`LARK_BRIDGE_*`、`ANTHROPIC_*` 及宿主保护变量）。

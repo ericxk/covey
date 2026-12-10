@@ -1136,6 +1136,9 @@ def _template_model_gateway(plugin_id: str, display: str) -> dict[str, str]:
                 return 0
 
             if args.cmd == "discover":
+                # Exit 3 when the upstream refuses the key: the launch card drops this gateway. Any other failure keeps
+                # the last directory read. "supported_reasoning_levels": [] marks a model without reasoning; leave
+                # the field out and the Harnesses offer their standard levels.
                 rows = [
                     {{"id": "demo-chat", "upstream_id": "demo-chat-v1", "name": "Demo Chat"}},
                 ]

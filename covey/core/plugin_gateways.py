@@ -19,7 +19,13 @@ An adapter command is run once per question with a sub-command and prints one JS
 - ``ensure-ready``: ``{"ok", "error"}``, before a directory read and before each turn (say, a resident service started
   cold).
 - ``discover``: ``{"rows": [...]}``, the model directory's rows as backends/gateway/connection.py reads them
-  (``upstream_id`` maps a public id back to the upstream's).
+  (``upstream_id`` maps a public id back to the upstream's). ``{"rows": []}`` is an answer: the gateway has no models
+  now. A run that fails (no answer in time, an exit code other than 0, no rows) is a passing trouble, so the last
+  directory read stands in; only exit code EXIT_AUTH says the gateway refused the key and empties the launch card.
+
+The command runs in its plugin's version folder with ``COVEY_PLUGIN_DATA_DIR`` (the plugin's own data folder, made when
+missing) and ``COVEY_DATA_HOME`` set whatever the Bridge's environment says, so it reads what the plugin's process or an
+earlier run left there (say a background probe's results) from the Bridge and from a task runner alike.
 
 Hot paths ask whether a gateway is ready often: with ``ready_files`` declared and none of them there, the answer is no
 without running anything. Standard library only.
@@ -38,10 +44,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import plugin_cache, plugin_manifest, plugin_store
+from covey.core.state import ensure_private_dir
 
 LOG = logging.getLogger(__name__)
 
 RESOLVE_SECONDS = 30  # How long one ``resolve`` answer is used.
+EXIT_AUTH = 3  # An adapter exiting with it says the gateway refused the key: a plugin process's code for that too.
 MAX_OUTPUT = 4 * 1024 * 1024  # Bytes of an adapter's stdout read at most (a model directory can be large).
 TOKEN_BYTES = 4096
 
@@ -53,7 +61,8 @@ class PluginLink:
     ``secret_key`` names the plugin's sealed secret that is the key (read after ``key_env``, before ``key_file``).
     ``adapter`` is the argv of the plugin's adapter command, () for none; ``ready_files``: absolute paths of which at least
     one must be there before the adapter is asked anything. ``env`` is the plugin's configuration under the variable names
-    it declares (``env_from_config``): the Bridge's own environment wins over it wherever the gateway reads a variable."""
+    it declares (``env_from_config``): the Bridge's own environment wins over it wherever the gateway reads a variable.
+    ``data_dir``: the plugin's own data folder, which the adapter is told of (``run_adapter``)."""
 
     plugin_id: str
     secret_key: str = ""
@@ -64,6 +73,7 @@ class PluginLink:
     env: tuple = ()
     cwd: str = ""
     data_home: str = ""
+    data_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -225,6 +235,7 @@ def _gateway(spec, manifest, config, paths, plugin_id, version_dir, venv_dir) ->
         env=plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration()),
         cwd=str(version_dir),
         data_home=str(paths.data_home),
+        data_dir=str(paths.plugin_data_dir(plugin_id).resolve()),
     )
     return Contributed(name=spec.id, fields_json=spec.fields_json, link=link, retry_429=spec.retry_429)
 
@@ -247,13 +258,28 @@ _resolved: dict = {}  # (gateway name, protocol, argv) -> (time read, answer, pl
 _resolved_lock = threading.Lock()
 
 
+class KeyRefused(ValueError):
+    """An adapter run that exited EXIT_AUTH: the gateway refused the key."""
+
+
+class CatalogError(ValueError):
+    """A gateway's model directory that could not be read. ``auth``: the gateway refused the key (or there is none),
+    so the last directory read must not stand in for it; any other failure lets it (backends/gateway/connection.py
+    ``refresh_catalog``). Here, below the directory read, so a plugin's adapter command can fail the same way."""
+
+    def __init__(self, text, auth=False):
+        super().__init__(text)
+        self.auth = auth
+
+
 def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) -> dict:
     """One run of ``gateway``'s adapter command with sub-command ``call``: the JSON object it printed. ValueError, in
-    words for the owner, when it could not run, failed or printed something else."""
+    words for the owner, when it could not run, failed or printed something else (KeyRefused for EXIT_AUTH)."""
     link = gateway.plugin
-    env = {**os.environ, **dict(link.env)}
+    env = {**os.environ, **dict(link.env), "COVEY_DATA_HOME": link.data_home, "COVEY_PLUGIN_DATA_DIR": link.data_dir}
     limit = timeout if timeout is not None else link.timeout
     try:
+        ensure_private_dir(Path(link.data_dir))
         done = subprocess.run([*link.adapter, call, *args], stdin=subprocess.DEVNULL, capture_output=True, env=env,
                               cwd=link.cwd or None, timeout=limit, start_new_session=True, check=False)
     except subprocess.TimeoutExpired:
@@ -264,6 +290,8 @@ def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) ->
         tail = done.stderr.decode("utf-8", "replace").strip().splitlines()[-1:] if done.stderr else []
         LOG.warning("gateway %s adapter %s exited %s%s", gateway.name, call, done.returncode,
                     f": {_clip(tail[0])}" if tail else "")
+        if done.returncode == EXIT_AUTH:
+            raise KeyRefused(f"{gateway.display} 不认这个密钥（适配器 {call} 退出码 {EXIT_AUTH}）：密钥无效或已过期，请换一个新密钥")
         raise ValueError(f"{gateway.display} 的适配器出错了（{call} 退出码 {done.returncode}）")
     if len(done.stdout) > MAX_OUTPUT:
         raise ValueError(f"{gateway.display} 的适配器输出超过 {MAX_OUTPUT // 1024 // 1024} MB（{call}）")
@@ -373,9 +401,15 @@ def command_adapter(gateway, api_key) -> types.SimpleNamespace:
         return dict(resolve(gw, "").headers)
 
     def discover_models(gw, env=None, timeout=20):
-        rows = run_adapter(gw, "discover", timeout=max(float(timeout), float(gw.plugin.timeout))).get("rows")
+        try:
+            answer = run_adapter(gw, "discover", timeout=max(float(timeout), float(gw.plugin.timeout)))
+        except KeyRefused as exc:
+            raise CatalogError(str(exc), auth=True) from None
+        except ValueError as exc:
+            raise CatalogError(str(exc)) from None
+        rows = answer.get("rows")
         if not isinstance(rows, list):
-            raise ValueError(f"{gw.display} 的适配器没有给出模型目录（discover 要输出 rows 列表）")
+            raise CatalogError(f"{gw.display} 的适配器没有给出模型目录（discover 要输出 rows 列表）")
         return rows
 
     hooks.is_ready = is_ready
