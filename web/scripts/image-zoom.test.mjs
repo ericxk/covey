@@ -480,7 +480,11 @@ test('灯箱旋转 90°、边界缩放、底部工具栏（缩小/放大/1:1/旋
     'data-testid="lbx-reset"',
     'data-testid="lbx-rotate"',
     'data-testid="lbx-download"',
+    'data-testid="lbx-thumb-skel"',
   ]) {
     assert.ok(tiSrc.includes(marker), `TurnImages.tsx 缺少：${marker}`);
   }
+  const lbxCss = fs.readFileSync(path.join(CV_DIR, 'lightbox.css'), 'utf8');
+  assert.ok(lbxCss.includes('.lbx-thumb-skel'), 'lightbox.css 须提供远距缩略图柔和骨架占位样式');
+  assert.match(lbxCss, /prefers-reduced-motion:\s*reduce[\s\S]*?\.lbx-thumb-skel/u, '骨架动画须尊重 prefers-reduced-motion');
 });

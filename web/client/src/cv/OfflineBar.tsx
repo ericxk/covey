@@ -1,10 +1,42 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { WifiOff } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { Dot } from './ui';
+
+type SlotListener = () => void;
+let inlineHostEl: HTMLElement | null = null;
+const slotListeners = new Set<SlotListener>();
+
+/** 注册手机端会话详情页 / 全屏抽屉的流内挂载容器：同一时刻全局严格只渲染唯一一条 OfflineBar，不重复挂 DOM、不压消息 */
+export function registerInlineOfflineHost(el: HTMLElement | null): void {
+  if (inlineHostEl === el) return;
+  inlineHostEl = el;
+  for (const fn of slotListeners) fn();
+}
+
+/** 仅当当前全局挂点仍是本槽位时才释放，避免保活页交叉切换时误清已激活页的槽位 */
+export function unregisterInlineOfflineHost(el: HTMLElement | null): void {
+  if (!el || inlineHostEl !== el) return;
+  inlineHostEl = null;
+  for (const fn of slotListeners) fn();
+}
+
+function useInlineOfflineHost(): HTMLElement | null {
+  const [host, setHost] = useState<HTMLElement | null>(() => inlineHostEl);
+  useEffect(() => {
+    const sync = (): void => setHost(inlineHostEl);
+    slotListeners.add(sync);
+    sync();
+    return () => {
+      slotListeners.delete(sync);
+    };
+  }, []);
+  return host;
+}
 
 /** 浏览器报离线（online / offline 事件） */
 function useOnline(): boolean {
@@ -34,10 +66,10 @@ const clock = (iso: string | null): string => {
 };
 
 /**
- * 顶部状态浮条（不占布局高度，零 CLS）：
+ * 顶部状态条：
  * - 断网或连不上网页服务超过 5 秒时，温和说明当前展示的是何时的数据；
- * - 缓存态（boot）下在没有工作标签栏的页面（手机端、桌面设置页）温和提示“正在同步最新状态…”，不亮红警。
- *   手机上这是唯一一处：看板的页头、结论带和页底不再各写一遍（Board.tsx），这一条浮在页头下面（m/board-settings.css），不压标题、不在右边被截。
+ * - 缓存态（boot）下在没有工作标签栏的页面（手机端、桌面设置页）温和提示“正在同步最新状态…”，不亮红警；
+ * - 手机端进入聊天会话详情页或全屏抽屉时，自动借流内槽位落到头栏与消息流之间，长会话滚动绝不压消息；其余页面保持浮条零 CLS。
  */
 export const OfflineBar: React.FC = () => {
   const online: boolean = useOnline();
@@ -46,7 +78,9 @@ export const OfflineBar: React.FC = () => {
   const { isError, data } = useSnapshot();
   const tier: SnapshotTier = useSnapshotTier();
   const at: string | null = useSyncedAt();
+  const inlineHost: HTMLElement | null = useInlineOfflineHost();
   const isAppRoute: boolean = loc.pathname.startsWith('/apps/');
+  const useInline: boolean = !desktop && isAppRoute && Boolean(inlineHost);
   const showBootSync: boolean = !desktop || loc.pathname.startsWith('/settings');
   const failing: boolean = isError && !!data;
   const [late, setLate] = useState<boolean>(false);
@@ -72,18 +106,25 @@ export const OfflineBar: React.FC = () => {
 
   if (!online || late) {
     const when: string = clock(at);
-    return (
-      <div className="cv-offline" role="status" aria-live="polite" data-testid="offline-bar">
+    const node = (
+      <div className={`cv-offline${useInline ? ' is-inline' : ''}`} role="status" aria-live="polite" data-testid="offline-bar">
         <WifiOff size={14} aria-hidden="true" />
         <span>{online ? '连不上网页服务' : '网络断了'}：页面上是{when ? ` ${when} ` : '上次'}的数据，{online ? '连上后' : '网络恢复后'}自动更新。</span>
       </div>
     );
+    return useInline && inlineHost ? createPortal(node, inlineHost) : node;
   }
   if (!syncShown) return null;
-  return (
-    <div className={`cv-offline cv-syncing${isAppRoute ? ' in-app' : ''}`} role="status" aria-live="polite" data-testid="boot-sync-bar">
+  const node = (
+    <div
+      className={`cv-offline cv-syncing${isAppRoute ? ' in-app' : ''}${useInline ? ' is-inline' : ''}`}
+      role="status"
+      aria-live="polite"
+      data-testid="boot-sync-bar"
+    >
       <Dot tone="running" />
       <span>正在同步最新状态…</span>
     </div>
   );
+  return useInline && inlineHost ? createPortal(node, inlineHost) : node;
 };

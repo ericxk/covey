@@ -16,7 +16,7 @@ from unittest import mock
 
 from covey.app.web import web_images
 from covey.app.web import web_sync as app_web
-from covey.app.web.web_push_client import Client, Gate, WebError
+from covey.app.web.web_push_client import Client, Gate, SmoothPacer, WebError
 from covey.core import http_upstream, web_sync
 from covey.core.serving import LoopbackServer
 from covey.core.state import write_json
@@ -156,6 +156,17 @@ class GateTest(unittest.TestCase):
             each.join(10)
         self.assertGreaterEqual(time.monotonic() - began, 19 / 100 - 0.01)  # 20 requests, one at once, 100 a second.
 
+    def test_smooth_pacer_spaces_concurrent_bursts_without_delaying_single_call(self):
+        clock = FakeClock()
+        pacer = SmoothPacer(0.15)
+        with mock.patch("covey.app.web.web_push_client.time.monotonic", side_effect=clock), \
+                mock.patch("covey.app.web.web_push_client.time.sleep", side_effect=clock.sleep):
+            self.assertEqual(pacer.wait(), 0.0)
+            waits = [pacer.wait() for _ in range(3)]
+        self.assertEqual(len(waits), 3)
+        self.assertAlmostEqual(sum(waits), 0.45, places=6)
+        self.assertAlmostEqual(clock.now - 100.0, 0.45, places=6)
+
 
 class Kept:
     """KeepAlive's place: hands out the answers given, records what was sent."""
@@ -286,6 +297,7 @@ class ClientTest(unittest.TestCase):
             self.client.request("POST", "/sync/upsert", {"items": []})
         self.assertEqual(len(seen), 3)
         self.assertEqual(self.gate.calls, [])
+        self.assertFalse(self.client.is_remote())
         self.client.rate = FAST
         self.assertEqual(self.client.batch_bytes(), 5_000_000)  # A self-hosted page of v44 says its limits too.
 

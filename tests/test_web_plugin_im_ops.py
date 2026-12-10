@@ -1563,11 +1563,11 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(len(uploaded), 4)
         self.assertTrue(all(u and u["id"] for u in uploaded))
         have_calls = [body for _, path, body in seen_calls if path == "/sync/images/have"]
-        batch_calls = [body for _, path, body in seen_calls if path == "/sync/images/batch"]
-        img_calls = [body for _, path, body in seen_calls if path == "/sync/image"]
+        batch_calls = [body for _, path, body in seen_calls if path == "/sync/image" and isinstance(body, dict) and isinstance(body.get("items"), list)]
+        img_calls = [body for _, path, body in seen_calls if path == "/sync/image" and not (isinstance(body, dict) and isinstance(body.get("items"), list))]
         self.assertEqual(len(have_calls), 1, "batch should issue a single /sync/images/have request")
         self.assertEqual(have_calls[0].get("v"), "thumb")
-        self.assertEqual(len(batch_calls), 1, "thumb_only batch should pack into one /sync/images/batch request")
+        self.assertEqual(len(batch_calls), 1, "thumb_only batch should pack into one batch POST /sync/image request")
         self.assertEqual(len(batch_calls[0]["items"]), 4)
         self.assertTrue(all(row["v"] == "thumb" for row in batch_calls[0]["items"]))
         self.assertEqual(len(img_calls), 0)
@@ -1575,17 +1575,18 @@ class WebPluginImOpsTest(WebCase):
         self.assertTrue(all(lock_free_during_upload), "network image upload must not hold WebImages.lock")
         self.assertEqual(mock_write.call_count, 1, "batch should flush images.json only once at the end")
 
-        # Older server returning 404 on /sync/images/batch automatically falls back to single /sync/image uploads.
+        # Older server or restricted gateway returning 403 on batch POST /sync/image cools down 600s and falls back to single /sync/image uploads.
         seen_calls.clear()
         lock_free_during_upload.clear()
         urgent_flags.clear()
         more_items = [(make_png((10, i * 50, 80)), "image/png") for i in range(3)]
 
-        def traced_404(method, path, body=None):
+        def traced_403(method, path, body=None):
             seen_calls.append((method, path, body))
             urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
-            if path == "/sync/images/batch":
-                raise app_web.WebError("http 404", 404)
+            is_batch = path == "/sync/image" and isinstance(body, dict) and isinstance(body.get("items"), list)
+            if is_batch:
+                raise app_web.WebError("http 403", 403)
             if path == "/sync/image":
                 got_lock = images.lock.acquire(blocking=False)
                 lock_free_during_upload.append(got_lock)
@@ -1593,13 +1594,14 @@ class WebPluginImOpsTest(WebCase):
                     images.lock.release()
             return orig_request(method, path, body)
 
-        with mock.patch.object(self.sync.client, "request", side_effect=traced_404):
+        with mock.patch.object(self.sync.client, "request", side_effect=traced_403):
             fb_uploaded = self.sync.put_plugin_images(more_items, thumb_only=True)
             images.wait_background(5.0)
         self.assertEqual(len(fb_uploaded), 3)
         self.assertTrue(all(u and u["id"] for u in fb_uploaded))
-        self.assertEqual(len([p for _, p, _ in seen_calls if p == "/sync/images/batch"]), 1)
-        self.assertEqual(len([p for _, p, _ in seen_calls if p == "/sync/image"]), 3)
+        self.assertEqual(len([b for _, p, b in seen_calls if p == "/sync/image" and isinstance(b, dict) and isinstance(b.get("items"), list)]), 1)
+        self.assertEqual(len([b for _, p, b in seen_calls if p == "/sync/image" and not (isinstance(b, dict) and isinstance(b.get("items"), list))]), 3)
+        self.assertGreater(images._batch_unsupported_until, 0.0)
         self.assertTrue(all(urgent_flags))
         self.assertTrue(all(lock_free_during_upload))
 
@@ -1621,6 +1623,28 @@ class WebPluginImOpsTest(WebCase):
             r_read = self._run_op(action="im_chats", plugin_id="demo-im", filter="all", limit=10)
             self.assertEqual(r_read["state"], "done")
             self.assertEqual(spy_save.call_count, 0, "read-only plugin_op must skip inbox ledger disk writes")
+
+            # Remote plugin_op ack paces concurrent acks and retries once on HTTP 429.
+            paced = []
+            ack_hits = {"n": 0}
+            orig_req = self.sync.client.request
+
+            def flaky_ack(method, path, body=None):
+                if path == "/sync/ack":
+                    ack_hits["n"] += 1
+                    if ack_hits["n"] == 1:
+                        raise app_web.WebError("http 429", 429)
+                return orig_req(method, path, body)
+
+            with (mock.patch.object(self.sync.client, "is_remote", return_value=True),
+                  mock.patch.object(self.sync.plugin_ack_pacer, "wait", side_effect=lambda ev=None: paced.append(ev) or 0.0),
+                  mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited,
+                  mock.patch.object(self.sync.client, "request", side_effect=flaky_ack)):
+                ok = self.sync.ack("plugin_op", 9001, "op_429_test", "done", self.sync.ledger, None, data={"ok": True}, message="", skip_ledger=True)
+            self.assertTrue(ok)
+            self.assertEqual(ack_hits["n"], 2, "ack must retry once after HTTP 429")
+            self.assertEqual(len(paced), 2, "remote plugin_op ack and its 429 retry must both be paced")
+            waited.assert_called_with(app_web.ACK_429_RETRY_WAIT)
 
             r_write = self._run_op(
                 action="im_send",

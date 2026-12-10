@@ -41,12 +41,13 @@ class ImageWeb(Web):
 
     def handle(self, handler, body):
         if handler.path.startswith("/sync/image") and handler.headers.get("Authorization") == "Bearer " + KEY:
-            self.seen.append((handler.command, handler.path, None))
             request = json.loads(body)
+            is_batch_body = isinstance(request, dict) and isinstance(request.get("items"), list)
+            self.seen.append((handler.command, handler.path, "batch" if is_batch_body else None))
             status, answer = 200, {"ok": True}
-            if self.refuse or (self.refuse_image and handler.path == "/sync/image"):
+            if self.refuse or (self.refuse_image and handler.path == "/sync/image" and not is_batch_body):
                 status, answer = self.refuse or self.refuse_image, {"ok": False}
-            elif handler.path == "/sync/images/batch":
+            elif handler.path == "/sync/images/batch" or (handler.path == "/sync/image" and is_batch_body):
                 if self.refuse_batch:
                     status, answer = self.refuse_batch, {"ok": False}
                 else:
@@ -681,27 +682,38 @@ class CardFallbackDisplayTest(ImagesCase):
             )
         self.assertEqual(len(got), 2)
         self.assertTrue(all(row and row["id"] for row in got))
-        batch_posts = [p for _, p, _ in self.web.seen if p == "/sync/images/batch"]
-        single_posts = [p for _, p, _ in self.web.seen if p == "/sync/image"]
-        self.assertEqual(len(batch_posts), 1, "thumbnails should pack into one POST /sync/images/batch")
+        batch_posts = [p for _, p, kind in self.web.seen if p == "/sync/image" and kind == "batch"]
+        single_posts = [p for _, p, kind in self.web.seen if p == "/sync/image" and kind != "batch"]
+        self.assertEqual(len(batch_posts), 1, "thumbnails should pack into one batch POST /sync/image")
         self.assertEqual(len(single_posts), 0)
         images.wait_background(5.0)
 
-        # 2) Older server returning 404 on /sync/images/batch automatically falls back to single /sync/image uploads.
-        self.web.seen.clear()
-        self.web.refuse_batch = 404
-        av3 = png(self.media / "av_3.png", size=(64, 64), color=(20, 180, 60))
-        av4 = png(self.media / "av_4.png", size=(64, 64), color=(180, 180, 20))
-        got_fb = images.put_batch(
-            self.sync.client,
-            [(av3.read_bytes(), "image/png"), (av4.read_bytes(), "image/png")],
-            thumb_only=True,
-            now=T0,
-        )
-        self.assertEqual(len(got_fb), 2)
-        self.assertTrue(all(row and row["id"] for row in got_fb))
-        self.assertEqual(len([p for _, p, _ in self.web.seen if p == "/sync/images/batch"]), 1)
-        self.assertEqual(len([p for _, p, _ in self.web.seen if p == "/sync/image"]), 2)
+        # 2) Older server or restricted gateway returning 400/403/404 on batch POST /sync/image cools down 600s and falls back to single uploads.
+        for idx, refuse_code in enumerate((400, 403, 404)):
+            self.web.seen.clear()
+            self.web.refuse_batch = refuse_code
+            images._batch_unsupported_until = 0.0
+            av_a = png(self.media / f"av_fb_{refuse_code}_a.png", size=(64, 64), color=(20 + idx * 15, 180, 60))
+            av_b = png(self.media / f"av_fb_{refuse_code}_b.png", size=(64, 64), color=(180, 180 - idx * 15, 20))
+            got_fb = images.put_batch(
+                self.sync.client,
+                [(av_a.read_bytes(), "image/png"), (av_b.read_bytes(), "image/png")],
+                thumb_only=True,
+                now=T0,
+            )
+            self.assertEqual(len(got_fb), 2)
+            self.assertTrue(all(row and row["id"] for row in got_fb))
+            self.assertEqual(len([p for _, p, k in self.web.seen if p == "/sync/image" and k == "batch"]), 1)
+            self.assertEqual(len([p for _, p, k in self.web.seen if p == "/sync/image" and k != "batch"]), 2)
+            self.assertGreater(images._batch_unsupported_until, 0.0, f"HTTP {refuse_code} must trigger 600s batch cooldown")
+            # During cooldown, subsequent batches skip probing batch body altogether.
+            self.web.seen.clear()
+            av_c = png(self.media / f"av_fb_{refuse_code}_c.png", size=(64, 64), color=(90 + idx * 20, 40, 140))
+            got_cool = images.put_batch(self.sync.client, [(av_c.read_bytes(), "image/png")], thumb_only=True, now=T0)
+            self.assertEqual(len(got_cool), 1)
+            self.assertEqual(len([p for _, p, k in self.web.seen if p == "/sync/image" and k == "batch"]), 0)
+            self.assertEqual(len([p for _, p, k in self.web.seen if p == "/sync/image" and k != "batch"]), 1)
+        av3 = self.media / "av_fb_404_a.png"
         self.web.refuse_batch = 0
         images._batch_unsupported_until = 0.0
 
@@ -725,7 +737,7 @@ class CardFallbackDisplayTest(ImagesCase):
             now=T0,
         )
         self.assertEqual(len(first_files), 2)
-        self.assertEqual(set(reads), {"av_5.png", "av_3.png"})
+        self.assertEqual(set(reads), {"av_5.png", av3.name})
         images.wait_background(5.0)
         reads.clear()
         self.web.seen.clear()
@@ -768,3 +780,49 @@ class CardFallbackDisplayTest(ImagesCase):
             images.wait_background(5.0)
         self.assertIn((ident, "full"), self.web.images)
         self.assertNotIn(ident, images.thumb_only_ids)
+
+    def test_remote_fallback_is_paced_and_429_retries_batch_without_fanout(self):
+        from covey.app.web.web_push_client import WebError
+
+        self.sync.images_ready()
+        images = self.sync.images
+        assert images is not None
+        self.addCleanup(images.wait_background, 5.0)
+
+        # 1) HTTP 429 on batch upload retries the single batch request once rather than fanning out into N single requests.
+        imgs = [png(self.media / f"rl_{i}.png", size=(48, 48), color=(30 * i, 100, 200)) for i in range(4)]
+        calls = []
+        orig_req = self.sync.client.request
+        first_batch_429 = {"hit": False}
+
+        def flaky_429(method, path, body=None):
+            calls.append((path, isinstance(body, dict) and isinstance(body.get("items"), list)))
+            if path == "/sync/image" and isinstance(body, dict) and isinstance(body.get("items"), list) and not first_batch_429["hit"]:
+                first_batch_429["hit"] = True
+                raise WebError("http 429", 429)
+            return orig_req(method, path, body)
+
+        with (mock.patch.object(self.sync.client, "request", side_effect=flaky_429),
+              mock.patch.object(web_images.time, "sleep") as slept):
+            res = images.put_batch(self.sync.client, [(p.read_bytes(), "image/png") for p in imgs], thumb_only=True, now=T0)
+        self.assertEqual(len(res), 4)
+        self.assertTrue(all(r and r["id"] for r in res))
+        self.assertEqual(calls, [("/sync/images/have", False), ("/sync/image", True), ("/sync/image", True)])
+        self.assertEqual(images._batch_unsupported_until, 0.0, "429 must not mark batch as unsupported")
+        slept.assert_any_call(web_images.BATCH_429_RETRY_WAIT)
+
+        # 2) On remote HTTPS pages, single-image fallback spaces requests via SmoothPacer and caps concurrency at FALLBACK_SINGLE_WORKERS.
+        imgs2 = [png(self.media / f"rl_fb_{i}.png", size=(48, 48), color=(200, 30 * i, 60)) for i in range(3)]
+        images._batch_unsupported_until = web_images.time.monotonic() + 300.0
+        paced = []
+
+        def fake_wait(stop_event=None):
+            paced.append(stop_event)
+            return 0.0
+
+        with (mock.patch.object(self.sync.client, "is_remote", return_value=True),
+              mock.patch.object(images._fallback_pacer, "wait", side_effect=fake_wait)):
+            res2 = images.put_batch(self.sync.client, [(p.read_bytes(), "image/png") for p in imgs2], thumb_only=True, now=T0)
+        self.assertEqual(len(res2), 3)
+        self.assertTrue(all(r and r["id"] for r in res2))
+        self.assertEqual(len(paced), 3, "every remote single-image fallback must go through SmoothPacer")

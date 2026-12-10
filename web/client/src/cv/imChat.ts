@@ -819,29 +819,45 @@ export function normalizeRichBlocks(raw: unknown): ImRichBlock[] {
   return out;
 }
 
-/** 群头栏人数副标题格式化：有真人与机器人拆分数据时优先拆开展示，无数据时平滑回落总人数 */
+/** 群头栏人数副标题格式化：有完整真人与机器人拆分数据时优先拆开展示；成员被截断时不把群真实总人数改小 */
 export function formatGroupMemberSummary(opts: {
   isTopic?: boolean;
   memberCount?: number;
   humanCount?: number;
   botCount?: number;
+  truncated?: boolean;
 }): string {
   const parts: string[] = [];
   if (opts.isTopic) parts.push('话题群');
+  const memberTotal: number =
+    typeof opts.memberCount === 'number' && Number.isFinite(opts.memberCount) && opts.memberCount > 0
+      ? Math.floor(opts.memberCount)
+      : 0;
   const hasSplit: boolean =
     (typeof opts.humanCount === 'number' && Number.isFinite(opts.humanCount) && opts.humanCount >= 0)
     || (typeof opts.botCount === 'number' && Number.isFinite(opts.botCount) && opts.botCount >= 0);
-  if (hasSplit) {
-    const humans: number = Math.max(0, Math.floor(opts.humanCount ?? 0));
-    const bots: number = Math.max(0, Math.floor(opts.botCount ?? 0));
-    if (humans > 0 || bots > 0) {
-      if (humans > 0) parts.push(`${humans} 人`);
-      if (bots > 0) parts.push(`${bots} 机器人`);
+  const humans: number = hasSplit ? Math.max(0, Math.floor(opts.humanCount ?? 0)) : 0;
+  const bots: number = hasSplit ? Math.max(0, Math.floor(opts.botCount ?? 0)) : 0;
+  const splitTotal: number = humans + bots;
+  const splitTruncated: boolean =
+    opts.truncated === true || (memberTotal > 0 && splitTotal >= 500 && memberTotal > splitTotal);
+
+  if (splitTruncated) {
+    if (memberTotal > splitTotal) {
+      parts.push(`${memberTotal} 人`);
       return parts.join(' · ');
     }
+    const approx: number = Math.max(memberTotal, splitTotal);
+    if (approx > 0) parts.push(`约 ${approx} 人`);
+    return parts.join(' · ');
   }
-  if (typeof opts.memberCount === 'number' && opts.memberCount > 0) {
-    parts.push(`${Math.floor(opts.memberCount)} 人`);
+  if (hasSplit && splitTotal > 0) {
+    if (humans > 0) parts.push(`${humans} 人`);
+    if (bots > 0) parts.push(`${bots} 机器人`);
+    return parts.join(' · ');
+  }
+  if (memberTotal > 0) {
+    parts.push(`${memberTotal} 人`);
   }
   return parts.join(' · ');
 }

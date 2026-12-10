@@ -40,10 +40,10 @@ class DeployTest(unittest.TestCase):
         self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER}
         self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
                                                          "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                                                         "FAKE_TABLES")}
+                                                         "FAKE_TABLES", "FAKE_KEYS_INFOS")}
         os.environ.update(self.env)
         for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                  "FAKE_TABLES"):
+                  "FAKE_TABLES", "FAKE_KEYS_INFOS"):
             os.environ.pop(k, None)
         self.addCleanup(self.restore_env)
 
@@ -66,7 +66,7 @@ class DeployTest(unittest.TestCase):
 
     def writes(self) -> list[str]:
         names = ("+create", "+feature-enable", "+init", "+db-execute", "+db-env-migrate", "+env-set",
-                 "+openapi-key-create", "+release-create", "+access-scope-set")
+                 "+openapi-key-create", "+openapi-key-update", "+release-create", "+access-scope-set")
         return [c for c in self.fake()["calls"] if "--help" not in c and any(f" {n} " in f" {c} " for n in names)]
 
     def test_dry_run_writes_nothing(self):
@@ -365,6 +365,69 @@ class DeployTest(unittest.TestCase):
         self.assertIn('CREATE POLICY "只有主人能读写" ON room_read_state', sql_calls[-1])
         self.assertIn("100000000042", sql_calls[-1])
         self.assertNotIn("<OWNER_UID>", sql_calls[-1])
+
+    def test_existing_web_key_with_restricted_scope_is_upgraded_to_scope_all_without_rotation(self):
+        os.environ["FAKE_KEYS_INFOS"] = "1"
+        self.out.mkdir(parents=True, exist_ok=True)
+        key_path = self.out / "web-key.txt"
+        key_path.write_text("existing-secret-oby4\n", encoding="utf-8")
+        key_path.chmod(0o600)
+        web_json = self.out / "web.json"
+        web_json.write_text(json.dumps({
+            "base_url": "https://fake.example.com/app/app_demo01/openapi",
+            "key_file": str(key_path),
+            "direct": True,
+        }), encoding="utf-8")
+        (self.out / "miaoda-deploy.json").write_text(json.dumps({
+            "app_id": "app_demo01", "adopted": True, "database": True, "schema": True, "env": True, "scope": True,
+            "migrations_applied": [p.name for p in deploy.migration_files()],
+        }), encoding="utf-8")
+        Path(os.environ["FAKE_LARK_STATE"]).write_text(json.dumps({
+            "calls": [], "tables": list(deploy.TABLES), "db": True, "env": {}, "polls": 0, "sql_calls": [],
+            "keys": [
+                {
+                    "api_key_id": "1882108931318868",
+                    "name": "covey-live",
+                    "key_preview": "****oby4",
+                    "status": 1,
+                    "config": {"request_scope": {"allow_all": False, "http_infos": [{"http_method": "POST", "http_path": "/openapi/sync/image"}]}},
+                },
+                {
+                    "api_key_id": "1882087151440995",
+                    "name": "covey-spike",
+                    "key_preview": "****Hjwo",
+                    "status": 0,
+                    "config": {"request_scope": {"allow_all": True}},
+                },
+            ],
+        }), encoding="utf-8")
+
+        # 1) --dry-run inspects infos and prints the planned +openapi-key-update without executing it.
+        code, dry_text = self.run_deploy("--dry-run", "--web-config", str(web_json))
+        self.assertEqual(code, 0, dry_text)
+        self.assertIn("+openapi-key-update", dry_text)
+        self.assertNotIn("existing-secret-oby4", dry_text)
+        self.assertEqual(self.writes(), [])
+
+        # 2) --yes upgrades the matched active key to --scope-all in place without creating a new key or touching web-key.txt.
+        code, text = self.run_deploy("--yes", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text)
+        self.assertIn("补齐全部 /openapi/** 路由放行", text)
+        self.assertNotIn("existing-secret-oby4", text)
+        self.assertEqual(key_path.read_text(encoding="utf-8").strip(), "existing-secret-oby4")
+        updates = [c for c in self.writes() if "+openapi-key-update" in c]
+        self.assertEqual(len(updates), 1, updates)
+        self.assertIn("--key-id 1882108931318868", updates[0])
+        self.assertIn("--scope-all", updates[0])
+        self.assertEqual([c for c in self.writes() if "+openapi-key-create" in c], [])
+        self.assertTrue(self.fake()["keys"][0]["config"]["request_scope"]["allow_all"])
+
+        # 3) Running again when allow_all is already true does not call +openapi-key-update again.
+        before = len(self.fake()["calls"])
+        code, text2 = self.run_deploy("--yes", "--web-config", str(web_json))
+        self.assertEqual(code, 0, text2)
+        again = self.fake()["calls"][before:]
+        self.assertFalse([c for c in again if "+openapi-key-update" in c], again)
 
     def test_existing_app_runs_pending_migrations_in_order_and_reapply_schema_works(self):
         os.environ["FAKE_MULTIENV"] = "1"

@@ -55,7 +55,7 @@ from covey.app.panels import schedules, self_upgrade
 from covey.app.web import web_files, web_images, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
 from covey.app.web.web_collect import Collector, Shared, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
-from covey.app.web.web_push_client import Client, WebError
+from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.core import avatars, board_read, file_cache, model_names, notes, projects, spaces, store, topic_gist, topic_pins, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.topics import topic_file
@@ -118,6 +118,8 @@ INBOX_BACKOFF, INBOX_BACKOFF_MOST = 0.2, 1.0
 # asked again (a copy rides on an ack, the items go by /sync/upsert as before) this long after.
 ACK_PROBE_SECONDS = 600.0
 ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
+ACK_429_RETRY_WAIT = 1.6  # Wait for gateway cooldown before retrying a rate-limited POST /sync/ack.
+PLUGIN_ACK_MIN_GAP = 0.14  # Space concurrent plugin_op acks on remote HTTPS pages so bursts stay below the 10 req/s gateway limit.
 STEPS_ACK_413_FIRST_BYTES = 400_000  # First shrunk payload budget on HTTP 413 for steps_fetch ack.
 STEPS_ACK_413_FLOOR_BYTES = 24_576  # Tight 24 KiB floor before falling back to a clean failed ack on HTTP 413.
 # Consecutive late-replay ack failures allowed for one steps_fetch before settling it with a data-less failed ack.
@@ -382,6 +384,7 @@ class WebSync:
         # K5: whether the page writes the items an ack carries (None: not known yet; core/web_sync.py ack_took), and when one that did
         # not is asked again (monotonic); the bundle of the operation this thread is doing (``bundling``).
         self.ack_items, self.ack_probe_at, self.bundle_local = None, 0.0, threading.local()
+        self.plugin_ack_pacer = SmoothPacer(PLUGIN_ACK_MIN_GAP)
         self.topic_items = {}  # topic id -> the topic item last posted (its ``sent`` rev): what ``patch_topic`` changes a field of.
         self.touch_marks = {}  # topic id -> (kind, seq, monotonic time) of the operation whose touch is due: its touch logs how long it took.
         self.pace = Pace(runtime.log)  # The quick looks' and the touches' step times, logged once a minute.
@@ -2681,12 +2684,19 @@ class WebSync:
         body = {"results": [entry], **({"items": items} if items else {})}
         alone = bundle is not None and bundle.mode == "ack"
         try:
+            pace_plugin_ack = kind == "plugin_op" and self.client.is_remote()
             with self.client.urgent():
+                if pace_plugin_ack:
+                    self.plugin_ack_pacer.wait(self.runtime.shutdown)
                 try:
                     answer = self.client.request("POST", "/sync/ack", body)
                 except WebError as exc:
                     if exc.status == 413 and kind == "steps_fetch" and isinstance(data, dict):
                         answer = self._retry_steps_ack_413(op_id, state, ledger, entry, body)
+                    elif exc.status == 429 and not self.runtime.shutdown.wait(ACK_429_RETRY_WAIT):
+                        if pace_plugin_ack:
+                            self.plugin_ack_pacer.wait(self.runtime.shutdown)
+                        answer = self.client.request("POST", "/sync/ack", body)
                     elif exc.status in (0, 502, 503, 504) and not self.runtime.shutdown.wait(ACK_RETRY_WAIT):
                         try:
                             answer = self.client.request("POST", "/sync/ack", body)

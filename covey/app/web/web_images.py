@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Callable
 
 from covey.app.turns.turn_images import wanted
+from covey.app.web.web_push_client import SmoothPacer
 from covey.core import web_sync
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER, attachment_summary,
                                     listed_attachments, strip_topic_root)
@@ -54,10 +55,13 @@ UPLOADS_PER_STEP = 8  # Images sent in one push step, and at most UPLOAD_SECONDS
 UPLOAD_SECONDS = 20.0
 TOUCH_UPLOAD_SECONDS = 8.0  # The touch's upload of what the page just sent (web_sync.WebSync.touch_once): its step is stuck after 15 s.
 PUT_WAIT = 5.0  # Seconds a plugin's chat picture waits for another upload to let go of the images (WebImages.put_bytes).
-PUT_BATCH_WORKERS = 4  # Parallel image encode/upload workers for avatar batches.
-BATCH_UPLOAD_MAX = 20  # Maximum thumbnails packed into one POST /sync/images/batch request.
+PUT_BATCH_WORKERS = 4  # Parallel image encode workers for avatar batches.
+BATCH_UPLOAD_MAX = 20  # Maximum thumbnails packed into one batch POST /sync/image request.
 BATCH_UPLOAD_RAW_BYTES = 700_000  # Cap raw bytes per batch so base64 JSON stays well under 1 MiB.
-BATCH_UNSUPPORTED_COOLDOWN = 600.0  # Cooldown after a 404 from an older server before probing /sync/images/batch again.
+BATCH_UNSUPPORTED_COOLDOWN = 600.0  # Cooldown after 400/403/404 from an older server or restricted gateway before probing batch again.
+BATCH_429_RETRY_WAIT = 1.6  # Wait for gateway cooldown before one retry on HTTP 429 during batch/fallback image uploads.
+FALLBACK_SINGLE_WORKERS = 2  # Bounded concurrency for single-image fallback so remote gateways are not flooded.
+FALLBACK_SINGLE_GAP = 0.16  # Minimum spacing (seconds) between fallback single-image uploads to a remote HTTPS gateway.
 FULL_BG_WORKERS = 2  # Background workers completing full-resolution image uploads after thumb-first ack.
 FULL_BG_MAX_INFLIGHT = 16  # Bound queued full-size raw buffers in memory.
 SAVE_INTERVAL_SECONDS = 12.0  # Coalesce single-image images.json writes to at most once per 12 s on disk.
@@ -370,6 +374,7 @@ class WebImages:
         self._save_pending_now: float | None = None
         self._last_save_mono = 0.0
         self._batch_unsupported_until = 0.0
+        self._fallback_pacer = SmoothPacer(FALLBACK_SINGLE_GAP)
         self._full_pool: ThreadPoolExecutor | None = None
         self._full_inflight: set[str] = set()
         self._full_futures: set[Future] = set()
@@ -721,7 +726,8 @@ class WebImages:
         *,
         workers: int = PUT_BATCH_WORKERS,
     ) -> tuple[dict[str, tuple[int, int]], dict[str, str]]:
-        """Pack up to BATCH_UPLOAD_MAX thumbnails into POST /sync/images/batch; auto-fallback to /sync/image on 404."""
+        """Pack up to BATCH_UPLOAD_MAX thumbnails into POST /sync/image (items payload); cool down 600s on 400/403/404
+        and fall back to paced single-image uploads."""
         uploaded: dict[str, tuple[int, int]] = {}
         bad_updates: dict[str, str] = {}
         if not encoded_items:
@@ -729,23 +735,32 @@ class WebImages:
 
         caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
         urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
+        is_remote_fn = getattr(client, "is_remote", None)
+        pace_remote = bool(is_remote_fn()) if callable(is_remote_fn) else False
 
         def _fallback_single(items_to_send: list[tuple[str, tuple]]) -> None:
             def _send_one(pair: tuple[str, tuple]) -> tuple[str, tuple[int, int] | None, str | None]:
                 ident, encoded = pair
                 ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
                 with ctx:
-                    try:
-                        dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=True)
-                        return ident, dims, None
-                    except BadImage as exc:
-                        return ident, None, str(exc)
-                    except Exception as exc:  # noqa: BLE001 - isolate single-item failure from the rest of the batch
-                        if self.log:
-                            self.log(f"web image batch item {ident[:8]} failed: {type(exc).__name__}: {exc}")
-                        return ident, None, None
+                    for attempt in range(2):
+                        if pace_remote:
+                            self._fallback_pacer.wait()
+                        try:
+                            dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=True)
+                            return ident, dims, None
+                        except BadImage as exc:
+                            return ident, None, str(exc)
+                        except Exception as exc:  # noqa: BLE001 - isolate single-item failure from the rest of the batch
+                            if getattr(exc, "status", 0) == 429 and attempt == 0:
+                                time.sleep(BATCH_429_RETRY_WAIT)
+                                continue
+                            if self.log:
+                                self.log(f"web image batch item {ident[:8]} failed: {type(exc).__name__}: {exc}")
+                            return ident, None, None
+                return ident, None, None
 
-            pool_workers = max(1, min(int(workers), len(items_to_send)))
+            pool_workers = max(1, min(FALLBACK_SINGLE_WORKERS, int(workers), len(items_to_send)))
             if pool_workers == 1:
                 results = [_send_one(pair) for pair in items_to_send]
             else:
@@ -800,15 +815,28 @@ class WebImages:
                     for ident, encoded in chunk
                 ],
             }
-            try:
-                resp = client.request("POST", "/sync/images/batch", payload)
-            except Exception as exc:  # noqa: BLE001 - fall back to single-image uploads on 404 or batch refusal
-                if getattr(exc, "status", 0) == 404:
+            resp = None
+            batch_exc: Exception | None = None
+            for attempt in range(2):
+                try:
+                    resp = client.request("POST", "/sync/image", payload)
+                    batch_exc = None
+                    break
+                except Exception as exc:  # noqa: BLE001 - fall back to single-image uploads on unsupported batch body
+                    batch_exc = exc
+                    if getattr(exc, "status", 0) == 429 and attempt == 0:
+                        time.sleep(BATCH_429_RETRY_WAIT)
+                        continue
+                    break
+            if batch_exc is not None:
+                status = getattr(batch_exc, "status", 0)
+                if status in (400, 403, 404):
                     self._batch_unsupported_until = time.monotonic() + BATCH_UNSUPPORTED_COOLDOWN
                     batch_broken = True
-                elif self.log:
-                    self.log(f"web image batch upload fallback: {type(exc).__name__}: {exc}")
-                fallback_items.extend(chunk)
+                if self.log:
+                    self.log(f"web image batch upload fallback: {type(batch_exc).__name__}: {batch_exc}")
+                if status != 429:
+                    fallback_items.extend(chunk)
                 continue
             by_id = {ident: (encoded[0], encoded[1]) for ident, encoded in chunk}
             raw_uploaded = resp.get("uploaded") if isinstance(resp, dict) else None
@@ -919,7 +947,7 @@ class WebImages:
         workers: int = PUT_BATCH_WORKERS,
     ) -> list[dict | None]:
         """Batch-upload pictures (e.g. avatar batches): one bulk ``/sync/images/have``, parallel off-lock encode, single
-        ``POST /sync/images/batch`` upload for thumbnails (falling back to single uploads on 404), and async ledger flush."""
+        batch ``POST /sync/image`` upload for thumbnails (falling back to paced single uploads on 400/403/404), and async ledger flush."""
         if not items:
             return []
         now = time.time() if now is None else now

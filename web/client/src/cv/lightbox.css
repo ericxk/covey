@@ -12,6 +12,17 @@
   }
 }
 
+@keyframes lbx-skel {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+
+  50% {
+    opacity: 0.85;
+  }
+}
+
 @layer ui {
   .lbx {
     position: fixed;
@@ -332,6 +343,15 @@
     object-fit: cover;
   }
 
+  .lbx-thumb-skel {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: rgba(255, 255, 255, 0.14);
+    animation: lbx-skel 1.6s var(--ease) infinite;
+  }
+
   /* 头像放大预览：正圆 480px 高清原图按舞台可用宽高的最小值锁定 1:1 比例，矮视口或窄屏下不压扁成椭圆 */
   .lbx.lbx-av .lbx-stage {
     container-type: size;
@@ -403,6 +423,11 @@
 
     .lbx-stage.zoomable img.lbx-anim {
       transition: none;
+    }
+
+    .lbx-thumb-skel {
+      animation: none;
+      opacity: 0.65;
     }
   }
 }

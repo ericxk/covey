@@ -700,6 +700,53 @@ def resolve_key_file(ctx: Ctx) -> Path:
     return configured[0] if configured else ctx.out_dir / "web-openapi.key"
 
 
+def list_openapi_keys(ctx: Ctx, app: str) -> list[dict]:
+    """列出应用的开放接口密钥元数据（不含密钥原文），兼容真实返回键 infos 与旧版/测试键 items。"""
+    payload = data(cli(ctx, "apps", "+openapi-key-list", "--app-id", app))
+    if isinstance(payload.get("infos"), list):
+        raw = payload["infos"]
+    elif isinstance(payload.get("items"), list):
+        raw = payload["items"]
+    else:
+        raw = []
+    return [k for k in raw if isinstance(k, dict)]
+
+
+def key_allows_all_routes(item: dict) -> bool | None:
+    """判断一条开放接口密钥元数据是否放行全部 /openapi/** 路由；结构未知时返回 None。"""
+    cfg = item.get("config")
+    if isinstance(cfg, dict):
+        scope = cfg.get("request_scope")
+        if isinstance(scope, dict) and "allow_all" in scope:
+            return bool(scope["allow_all"])
+    if "scope_all" in item:
+        return bool(item["scope_all"])
+    return None
+
+
+def match_active_key(keys: list[dict], key_file: Path) -> dict | None:
+    """按本机密钥末尾预览、名称或唯一启用密钥定位线上正在使用的那条密钥（仅内存中比对，绝不打印原文）。"""
+    active = [k for k in keys if k.get("status") != 0]
+    if not active:
+        return None
+    tail4 = ""
+    try:
+        secret = key_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if len(secret) >= 4:
+            tail4 = secret[-4:]
+    except OSError:
+        tail4 = ""
+    if tail4:
+        for item in active:
+            preview = str(item.get("key_preview") or "").strip()
+            if preview and preview.endswith(tail4):
+                return item
+    for item in active:
+        if item.get("name") == KEY_NAME:
+            return item
+    return active[0] if len(active) == 1 else None
+
+
 def step_key(ctx: Ctx) -> None:
     app = ctx.state["app_id"]
     key_file = resolve_key_file(ctx)
@@ -707,11 +754,37 @@ def step_key(ctx: Ctx) -> None:
     if has_valid_key_file(key_file):
         ctx.state["key"] = True
         ctx.save()
+        if app and app != "app_dryrun":
+            try:
+                keys = list_openapi_keys(ctx, app)
+            except StepFailed as exc:
+                say(f"6. 开放接口密钥：已有（{key_file}）；跳过线上路由放行核查（{exc}）")
+                return
+            matched = match_active_key(keys, key_file)
+            if matched is not None and key_allows_all_routes(matched) is False:
+                raw_id = matched["api_key_id"] if "api_key_id" in matched else matched.get("id")
+                key_id = str(raw_id or "").strip()
+                key_name = str(matched.get("name") or KEY_NAME)
+                if key_id:
+                    if ctx.args.dry_run:
+                        cli(ctx, "apps", "+openapi-key-update", "--app-id", app, "--key-id", key_id, "--scope-all", write=True)
+                        say(f"6. 开放接口密钥：已有（{key_file}）；线上密钥 {key_name} 未放行全部 /openapi/** 路由，[不执行] 将补齐 --scope-all（不更换密钥）")
+                        return
+                    try:
+                        cli(ctx, "apps", "+openapi-key-update", "--app-id", app, "--key-id", key_id, "--scope-all", write=True)
+                        say(f"6. 开放接口密钥：已有（{key_file}），已为线上密钥 {key_name} 补齐全部 /openapi/** 路由放行（未更换密钥）")
+                        return
+                    except StepFailed as exc:
+                        say(f"6. 开放接口密钥：已有（{key_file}），但补齐 {key_name} 全部路由放行失败（{exc}）；"
+                            f"可手动运行 `lark-cli apps +openapi-key-update --app-id {app} --key-id {key_id} --scope-all --as user`")
+                        return
+                say(f"6. 开放接口密钥：已有（{key_file}），但线上密钥 {key_name} 未开启全部 /openapi/** 路由放行且缺少 key_id，请在妙搭后台放行全部路由")
+                return
         say(f"6. 开放接口密钥：已有（{key_file}）")
         return
     if not ctx.args.dry_run:
-        keys = data(cli(ctx, "apps", "+openapi-key-list", "--app-id", app)).get("items") or []
-        if any(isinstance(k, dict) and k.get("name") == KEY_NAME for k in keys) and not key_file.is_file():
+        keys = list_openapi_keys(ctx, app)
+        if any(k.get("name") == KEY_NAME for k in keys) and not key_file.is_file():
             raise StepFailed(f"应用里已有名为 {KEY_NAME} 的密钥，但本机的密钥文件 {key_file} 不在了（密钥只在创建时给一次）。"
                              f"要么找回那个文件，要么在妙搭后台重置这个密钥后，把新密钥写进 {key_file}（权限 600）。")
     env = cli(ctx, "apps", "+openapi-key-create", "--app-id", app, "--name", KEY_NAME, "--scope-all", write=True)

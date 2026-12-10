@@ -1453,7 +1453,8 @@ export interface SyncTombstone {
 }
 /** K5：一条同步条目的类型和 key（不带内容） */
 export type SyncRef = SyncDeleted;
-/** v19：Covey 传一张图的一份（POST /openapi/sync/image）；data 是 base64，解出来不超过 760 KB（v44：不超过服务端 limits.image_bytes） */
+/** v19：Covey 传一张图的一份（POST /openapi/sync/image）；data 是 base64，解出来不超过 760 KB（v44：不超过服务端 limits.image_bytes）；
+ *  同一路径亦兼容批量缩略图请求体（ImageBatchUploadRequest），让已有妙搭应用免重签密钥即生效 */
 export interface ImageUploadRequest {
   id: string;
   v: 'thumb' | 'full';
@@ -1464,7 +1465,7 @@ export interface ImageUploadRequest {
   expires_at: number;
   data: string;
 }
-/** 批量上传缩略图（POST /openapi/sync/images/batch，单次最多 20 张、总原始字节不超过 1 MiB） */
+/** 批量上传缩略图（POST /openapi/sync/image 与 /openapi/sync/images/batch，单次最多 20 张、总原始字节不超过 1 MiB） */
 export interface ImageBatchUploadRequest {
   items: ImageUploadRequest[];
 }
@@ -1473,6 +1474,8 @@ export interface ImageBatchUploadResponse {
   uploaded: string[];
   rejected?: Array<{ id: string; reason: string }>;
 }
+export type ImageOrBatchUploadRequest = ImageUploadRequest | ImageBatchUploadRequest;
+export type ImageOrBatchUploadResponse = { ok: true } | ImageBatchUploadResponse;
 /** v19：POST /openapi/sync/images/have，哪些图已有（v='thumb' 时仅检查缩略图，默认两份都有） */
 export interface ImageHaveRequest {
   ids: string[];

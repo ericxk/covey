@@ -5,6 +5,8 @@ import type {
   ImageBatchUploadResponse,
   ImageHaveRequest,
   ImageHaveResponse,
+  ImageOrBatchUploadRequest,
+  ImageOrBatchUploadResponse,
   ImageUploadRequest,
   InboxResponse,
   OpenUploadInfo,
@@ -64,11 +66,14 @@ export class WorkbenchOpenApiController {
     return timed(res, async () => ({ ...(await this.svc.upsert(body)), limits: this.limits(), contract: CONTRACT_VERSION }));
   }
 
-  /** v19：一张图的一份（缩略图或大图）；base64 的请求体同样用完就丢 */
+  /** v19：一张图的一份（缩略图或大图），同时兼容批量缩略图请求体（items 数组，免旧密钥重签）；base64 请求体用完即丢 */
   @Post('image')
-  image(@Req() req: Request, @Body() body: ImageUploadRequest): Promise<{ ok: true }> {
+  image(@Req() req: Request, @Body() body: ImageOrBatchUploadRequest): Promise<ImageOrBatchUploadResponse> {
     forgetBody(req);
-    return this.images.upload(body);
+    if (body && typeof body === 'object' && Array.isArray((body as ImageBatchUploadRequest).items)) {
+      return this.images.uploadBatch(body as ImageBatchUploadRequest);
+    }
+    return this.images.upload(body as ImageUploadRequest);
   }
 
   /** 批量上传缩略图（单次最多 20 张、总解码字节不超过 1 MiB） */

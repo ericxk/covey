@@ -54,6 +54,32 @@ class WebError(Exception):
         self.status = status
 
 
+class SmoothPacer:
+    """Space concurrent requests from one subsystem by at least ``min_interval`` seconds so parallel bursts do not exceed a remote
+    gateway's per-second limit. Single isolated requests pay zero wait."""
+
+    def __init__(self, min_interval: float) -> None:
+        self.min_interval = max(0.0, float(min_interval))
+        self.lock = threading.Lock()
+        self.next_at = 0.0
+
+    def wait(self, stop_event: threading.Event | None = None) -> float:
+        """Reserve the next paced slot and sleep until it is due; returns seconds waited."""
+        if self.min_interval <= 0.0:
+            return 0.0
+        with self.lock:
+            now = time.monotonic()
+            slot = now if now >= self.next_at else self.next_at
+            self.next_at = slot + self.min_interval
+            delay = slot - now
+        if delay > 0.0:
+            if stop_event is not None:
+                stop_event.wait(delay)
+            else:
+                time.sleep(delay)
+        return delay
+
+
 class Gate:
     """A token bucket shared by the threads of one Client: ``take`` waits until a request may go (WAIT_MOST at most), ``cool`` holds
     every request back COOL_SECONDS after the page's gateway said 429. A request that is not ``urgent`` takes a token only while
@@ -160,6 +186,15 @@ class Client:
         """The config's ``name`` (push_seconds, poll_seconds) as last read, ``default`` before the first read: no file is touched,
         for the loops' own threads, which no stuck check watches (WebSync.loop)."""
         return getattr(self.config, name, default) if self.config is not None else default
+
+    def is_remote(self) -> bool:
+        """Whether the configured page sits behind a remote HTTPS gateway that enforces per-second rate limits."""
+        if self.config is not None:
+            return self.config.base_url.startswith("https://")
+        try:
+            return self.settings().base_url.startswith("https://")
+        except ValueError:
+            return False
 
     def request(self, method, path, body=None) -> dict:
         try:

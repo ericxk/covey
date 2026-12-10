@@ -3550,10 +3550,28 @@
     max-height: 112px;
   }
 
+  .cv .im-drawer-composer .im-composer-bar {
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+
+  .cv .im-drawer-composer .im-composer-tools {
+    flex: 1 1 auto;
+    gap: var(--sp-1);
+  }
+
+  .cv .im-drawer-composer .im-tool-btn {
+    padding: 0 var(--sp-1);
+  }
+
+  .cv .im-drawer-composer .im-send-btn {
+    padding: 0 var(--sp-2);
+  }
+
   .cv .im-sync-chat-chk {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-1);
     font-size: var(--fs-xs);
     color: var(--ink-3);
     cursor: pointer;
@@ -3563,10 +3581,6 @@
   .cv .im-drawer-hint {
     font-size: var(--fs-badge);
     color: var(--t4);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 
   /* 窄分屏窗格（<= 639px）自动切单栏，配合 JS singlePane 返回按钮，防双栏挤压与死锁 */
@@ -4050,6 +4064,14 @@
 
   .cv.m .im-drawer-composer .im-composer-ta {
     font-size: var(--fs-md);
+  }
+
+  .cv.m .im-drawer-composer .im-composer-tools {
+    gap: var(--hit-gap);
+  }
+
+  .cv.m .im-drawer-composer .im-send-btn {
+    padding: 0 var(--sp-3);
   }
 }
 

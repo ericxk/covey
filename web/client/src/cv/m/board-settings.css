@@ -17,10 +17,12 @@
   .cv.m .cv-offline{top:calc(var(--sa-t) + 46px + var(--sp-2));left:var(--sp-4);right:var(--sp-4);width:fit-content;max-width:none;margin:0 auto;transform:none}
   .cv.m .cv-offline > span{min-width:0}
   .cv.m .cv-offline.cv-syncing > span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-  /* 应用聊天页列表态顶栏下方紧贴搜索框，同步胶囊停在顶栏右空档；进会话详情后下移至头栏下方居中并由消息流顶部让位，不压头栏按钮也不压首条消息 */
+  /* 应用聊天页列表态顶栏下方紧贴搜索框，同步胶囊停在顶栏右空档；进会话详情或全屏抽屉后改为流内贴顶横幅（位于头栏与消息流之间），滚动绝不压消息 */
   .cv.m .cv-offline.cv-syncing.in-app{top:calc(var(--sa-t) + 14px);left:auto;right:56px;margin:0;max-width:calc(100% - 172px)}
-  .cv.m .main:has(.im-shell.has-chat) .cv-offline.cv-syncing.in-app{top:calc(var(--sa-t) + 56px);left:var(--sp-4);right:var(--sp-4);margin:0 auto;max-width:calc(100% - 32px)}
-  .cv.m .main:has(.cv-offline.cv-syncing.in-app) .im-shell.has-chat :is(.im-msg-feed,.im-drawer-feed){padding-top:calc(var(--sp-3) + 34px)}
+  .cv.m .im-offline-slot{flex:none;min-width:0}
+  .cv.m .im-offline-slot:empty{display:none}
+  .cv.m .cv-offline.is-inline{position:static;top:auto;left:auto;right:auto;transform:none;width:100%;max-width:100%;margin:0;box-sizing:border-box;border-radius:0;border:0;border-bottom:1px solid var(--hairline);background:var(--s2);padding:var(--sp-2) var(--sp-3);justify-content:center;pointer-events:auto}
+  .cv.m .cv-offline.cv-syncing.in-app.is-inline{top:auto;left:auto;right:auto;margin:0;max-width:100%;padding:6px var(--sp-3)}
 
   /* ---------- 看板：要你处理的卡（Board.tsx ActCard 手机分支） ---------- */
   .cv.m .nb-mact{gap:var(--sp-2);padding:var(--sp-3) var(--sp-4)}

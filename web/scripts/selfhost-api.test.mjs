@@ -3693,6 +3693,58 @@ test('二轮提速端到端：images/batch、缩略图缓存、full?wait=5 唤�
   });
   assert.equal(tooMany.status, 400);
 
+  // 1b) POST /openapi/sync/image 兼容接收批量体（items 数组，免旧妙搭密钥重签）：最多 20 张、总解码字节 <= 1 MiB
+  const compatIds = ['f3000000000000000000000000000001', 'f3000000000000000000000000000002'];
+  const compatRes = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { id: compatIds[0], v: 'thumb', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+        { id: compatIds[1], v: 'thumb', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+        { id: 'f3000000000000000000000000000003', v: 'full', mime: 'image/webp', w: 96, h: 96, expires_at: exp, data: tinyWebp.toString('base64') },
+      ],
+    },
+  });
+  assert.equal(compatRes.status < 300, true, await compatRes.clone().text());
+  const compatBody = await compatRes.json();
+  assert.deepEqual(compatBody.uploaded.sort(), compatIds);
+  assert.equal(compatBody.rejected?.length, 1);
+
+  const compatThumbGet = await api(`/api/images/${compatIds[0]}?v=thumb`, { cookie });
+  assert.equal(compatThumbGet.status, 200);
+  assert.equal(compatThumbGet.headers.get('x-image-variant'), 'thumb');
+
+  const compatTooMany = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: Array.from({ length: 21 }, (_, i) => ({
+        id: `f4${String(i).padStart(30, '0')}`,
+        v: 'thumb',
+        mime: 'image/webp',
+        w: 64,
+        h: 64,
+        expires_at: exp,
+        data: tinyWebp.toString('base64'),
+      })),
+    },
+  });
+  assert.equal(compatTooMany.status, 400);
+
+  const bigChunk = Buffer.alloc(600 * 1024, 0x2a).toString('base64');
+  const compatTooBig = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { id: 'f5000000000000000000000000000001', v: 'thumb', mime: 'image/webp', w: 64, h: 64, expires_at: exp, data: bigChunk },
+        { id: 'f5000000000000000000000000000002', v: 'thumb', mime: 'image/webp', w: 64, h: 64, expires_at: exp, data: bigChunk },
+      ],
+    },
+  });
+  assert.equal(compatTooBig.status, 400);
+
   // 2) GET /api/images/:id?v=thumb 正常命中 immutable；仅有 thumb 时 ?v=full 回 no-store + X-Image-Variant: thumb；
   //    带 ?v=full&wait=5 挂等，原图补传后毫秒唤醒返回真原图 + immutable
   const thumbGet = await api(`/api/images/${bIds[0]}?v=thumb`, { cookie });

@@ -189,9 +189,28 @@ def main():
             s["env"][opt(args, "--environment") + ":" + opt(args, "--key")] = stdin
             out({"ok": True, "data": {}})
         if cmd == "+openapi-key-list":
+            if os.environ.get("FAKE_KEYS_INFOS"):
+                out({"ok": True, "data": {"infos": s["keys"]}})
             out({"ok": True, "data": {"items": s["keys"]}})
+        if cmd == "+openapi-key-update":
+            key_id = opt(args, "--key-id")
+            allow_all = "--scope-all" in args
+            updated = None
+            for item in s["keys"]:
+                if str(item.get("api_key_id") or item.get("id") or "") == key_id:
+                    if isinstance(item.get("config"), dict) and isinstance(item["config"].get("request_scope"), dict):
+                        item["config"]["request_scope"]["allow_all"] = allow_all
+                    item["scope_all"] = allow_all
+                    updated = item
+                    break
+            if updated is None:
+                fail("not_found", f"key {key_id} not found")
+            out({"ok": True, "data": {"info": updated}})
         if cmd == "+openapi-key-create":
-            s["keys"].append({"name": opt(args, "--name"), "key_preview": "****abcd", "scope_all": "--scope-all" in args})
+            s["keys"].append({"api_key_id": f"k_{len(s['keys']) + 1}", "name": opt(args, "--name"),
+                              "key_preview": "****abcd", "status": 1,
+                              "scope_all": "--scope-all" in args,
+                              "config": {"request_scope": {"allow_all": "--scope-all" in args}}})
             if os.environ.get("FAKE_FAIL") == "empty_key":
                 out({"ok": True, "data": {"api_key": ""}})
             out({"ok": True, "data": {"api_key": "fake-secret-abcd"}})

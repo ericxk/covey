@@ -1311,6 +1311,21 @@ test('协议字段补齐：around_pos、rich_blocks、link_cards 去重、只读
   assert.equal(mems.members[0].alias, 'qian.zhang');
   assert.equal(IM.formatGroupMemberSummary({ isTopic: true, memberCount: 20, humanCount: 17, botCount: 3 }), '话题群 · 17 人 · 3 机器人');
   assert.equal(IM.formatGroupMemberSummary({ isTopic: false, memberCount: 20 }), '20 人');
+  assert.equal(
+    IM.formatGroupMemberSummary({ isTopic: true, memberCount: 4970, humanCount: 1991, botCount: 9, truncated: true }),
+    '话题群 · 4970 人',
+    '超大群成员被截断时不得把群头栏真实总人数改小',
+  );
+  assert.equal(
+    IM.formatGroupMemberSummary({ isTopic: true, memberCount: 2000, humanCount: 1991, botCount: 9, truncated: true }),
+    '话题群 · 约 2000 人',
+    '超大群无更大总人数且已截断时须显式标约',
+  );
+  assert.equal(
+    IM.formatGroupMemberSummary({ isTopic: true, memberCount: 4970, humanCount: 1991, botCount: 9 }),
+    '话题群 · 4970 人',
+    '旧插件漏传 truncated 但拆分合计已达大群截断量级且低于真实总人数时仍保留总人数',
+  );
   assert.equal(IM.filterMembersLocal(mems.members, 'qian').length, 1, '支持按 alias 过滤群成员');
 
   const searchRes = IM.parseImSearchResult({
@@ -1404,6 +1419,18 @@ test('中文行内艾特、localStorage 草稿持久化与 [草稿] 摘要、分
   assert.ok(cssSrc.includes('var(--im-card-cols'), 'imChat.css .im-card-cols 须读取 --im-card-cols');
 
   const mBoardCss = readFileSync(new URL('../client/src/cv/m/board-settings.css', import.meta.url), 'utf8');
-  assert.ok(mBoardCss.includes('.main:has(.im-shell.has-chat) .cv-offline.cv-syncing.in-app'), '手机会话详情页同步胶囊须避开头栏按钮');
-  assert.ok(mBoardCss.includes('.main:has(.cv-offline.cv-syncing.in-app) .im-shell.has-chat'), '同步胶囊出现时消息流须让位不压首条消息');
+  assert.ok(mBoardCss.includes('.cv.m .cv-offline.is-inline'), '手机会话详情页离线/同步条须改为流内贴顶横幅不压消息');
+  assert.ok(mBoardCss.includes('.cv.m .im-offline-slot'), '手机会话详情页须提供流内离线/同步条槽位');
+  assert.equal(mBoardCss.includes('padding-top:calc(var(--sp-3) + 34px)'), false, '不再靠悬浮补丁抬高消息流 padding-top');
+
+  const offlineSrc = readCv('OfflineBar.tsx');
+  assert.ok(offlineSrc.includes('registerInlineOfflineHost'), 'OfflineBar 须支持手机聊天详情页流内挂载');
+  assert.ok(offlineSrc.includes('unregisterInlineOfflineHost'), 'OfflineBar 须安全注销槽位避免保活页互踩');
+
+  assert.ok(chatSrc.includes('data-testid="im-chat-offline-slot"'), '会话详情页须在头栏与消息流间提供流内横幅槽位');
+  assert.ok(chatSrc.includes('data-testid="im-drawer-offline-slot"'), '手机全屏抽屉须提供流内横幅槽位');
+  assert.ok(chatSrc.includes('<span>同步到群</span>'), '话题抽屉普通群勾选文案应紧凑为「同步到群」防 360/390 截断');
+  assert.ok(chatSrc.includes('仅回话题'), '话题抽屉提示文案应紧凑为「仅回话题」防 360/390 截断');
+  assert.equal(chatSrc.includes('仅回复当前话题'), false, '不再使用在 360px/390px 会截断成仅回…的长文案');
+  assert.ok(chatSrc.includes('truncated: !hasChatOwnSplit && im.membersTruncated'), '群头栏人数须把成员截断标记传给 formatGroupMemberSummary');
 });

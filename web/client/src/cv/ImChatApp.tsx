@@ -50,6 +50,7 @@ import { shortWhen } from './format';
 import { ImCardView, ImSummaryCardView } from './ImCardView';
 import { prepareImFiles } from './imImagePrep';
 import { withQuote } from './progressData';
+import { registerInlineOfflineHost, unregisterInlineOfflineHost } from './OfflineBar';
 import { Lightbox, SentImages, useShownImageUrl, type DrawnImage } from './TurnImages';
 import type { WorkbenchAppItem } from './workbenchApps';
 import {
@@ -2082,6 +2083,8 @@ export const ImChatApp: React.FC<{
   const drawerFileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
+  const chatOfflineSlotRef = useRef<HTMLDivElement>(null);
+  const drawerOfflineSlotRef = useRef<HTMLDivElement>(null);
   const dragDepthRef = useRef<number>(0);
   const drawerComposingRef = useRef<boolean>(false);
   const searchComposingRef = useRef<boolean>(false);
@@ -2503,6 +2506,9 @@ export const ImChatApp: React.FC<{
   );
 
   const activeChatTitle: string = im.draftDm?.title || im.selectedChat?.title || app.title;
+  const hasChatOwnSplit: boolean = Boolean(
+    im.selectedChat && (im.selectedChat.humanCount !== undefined || im.selectedChat.botCount !== undefined),
+  );
   const activeChatSubtitle: string = im.draftDm
     ? [im.draftDm.subtitle, '新私聊'].filter(Boolean).join(' · ')
     : im.selectedChat && im.selectedChat.chatType !== 'dm'
@@ -2511,6 +2517,7 @@ export const ImChatApp: React.FC<{
           memberCount: im.selectedChat.memberCount ?? im.membersTotal,
           humanCount: im.selectedChat.humanCount ?? im.membersHumanCount,
           botCount: im.selectedChat.botCount ?? im.membersBotCount,
+          truncated: !hasChatOwnSplit && im.membersTruncated,
         })
       : im.selectedChat?.alias || '';
   const activeOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || app.externalUrl;
@@ -2676,6 +2683,28 @@ export const ImChatApp: React.FC<{
   const showListPane: boolean = !singlePane || !hasActivePane;
   const showMainWrap: boolean = !singlePane || hasActivePane;
   const showChatPane: boolean = !singlePane || (hasActivePane && !showDrawer);
+  const inlineOfflineTarget: 'none' | 'chat' | 'drawer' =
+    !desktop && paneActive && hasActivePane
+      ? showDrawer && singlePane
+        ? 'drawer'
+        : showChatPane
+          ? 'chat'
+          : 'none'
+      : 'none';
+
+  useLayoutEffect(() => {
+    const el: HTMLElement | null =
+      inlineOfflineTarget === 'drawer'
+        ? drawerOfflineSlotRef.current
+        : inlineOfflineTarget === 'chat'
+          ? chatOfflineSlotRef.current
+          : null;
+    if (el) registerInlineOfflineHost(el);
+    return () => {
+      if (el) unregisterInlineOfflineHost(el);
+    };
+  }, [inlineOfflineTarget, im.drawerThread?.threadId, im.selectedChatId]);
+
   const displayRows: ImDisplayRow[] = useMemo(() => groupDisplayMessages(im.messages), [im.messages]);
 
   const renderMessageRichBody = (
@@ -3378,6 +3407,9 @@ export const ImChatApp: React.FC<{
                     </div>
                   </header>
 
+                  {/* 手机端详情页离线/同步条流内贴顶挂点：位于头栏与消息流之间，长会话滚动绝不压消息 */}
+                  <div ref={chatOfflineSlotRef} className="im-offline-slot" data-testid="im-chat-offline-slot" />
+
                   {/* -32008 缺权限或登录引导横幅 */}
                   {im.permError ? (
                     <div className="im-perm-banner" role="alert" data-testid="im-perm-banner">
@@ -3984,6 +4016,9 @@ export const ImChatApp: React.FC<{
                 </div>
               </header>
 
+              {/* 手机端全屏抽屉离线/同步条流内贴顶挂点 */}
+              <div ref={drawerOfflineSlotRef} className="im-offline-slot" data-testid="im-drawer-offline-slot" />
+
               <div
                 ref={drawerFeedRef}
                 className="im-drawer-feed"
@@ -4260,17 +4295,17 @@ export const ImChatApp: React.FC<{
                           </button>
                         ) : null}
                         {im.drawerThread.isNormalGroupThread ? (
-                          <label className="im-sync-chat-chk">
+                          <label className="im-sync-chat-chk short">
                             <input
                               type="checkbox"
                               checked={drawerSyncToChat}
                               data-testid="im-drawer-sync-chat"
                               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setDrawerSyncToChat(e.target.checked)}
                             />
-                            <span>同时发送到群</span>
+                            <span>同步到群</span>
                           </label>
                         ) : (
-                          <span className="im-drawer-hint">仅回复当前话题</span>
+                          <span className="im-drawer-hint short" data-testid="im-drawer-hint">仅回话题</span>
                         )}
                       </div>
                       <button

@@ -532,7 +532,15 @@ export const Lightbox: React.FC<{
 };
 
 const StripThumb: React.FC<{ img: DrawnImage; active: boolean }> = ({ img, active }) => {
-  const [fetched, , onBroken] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', active && !img.src);
-  const got: Got | null = img.src ? { url: img.src } : fetched;
-  return got && typeof got === 'object' ? <img src={got.url} alt="" draggable={false} onError={img.src ? undefined : onBroken} /> : <ImageOff />;
+  const hasId: boolean = Boolean(img.id);
+  const [fetched, , onBroken] = useImage(img.gone || img.src || !hasId ? undefined : img.id, 'thumb', active && !img.src && hasId);
+  const got: Got | null = img.src ? { url: img.src } : !hasId ? null : fetched;
+  if (got && typeof got === 'object') {
+    return <img src={got.url} alt="" draggable={false} onError={img.src ? undefined : onBroken} />;
+  }
+  const failed: boolean = Boolean(img.gone) || (hasId && (got === 'gone' || notLoaded(got)));
+  if (failed) {
+    return <ImageOff aria-hidden="true" />;
+  }
+  return <span className="lbx-thumb-skel" data-testid="lbx-thumb-skel" aria-hidden="true" />;
 };
