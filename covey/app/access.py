@@ -664,7 +664,7 @@ class Access:
                   if isinstance(m, dict) and m.get('id') and str(m.get('name') or '').strip()}
         if first in roster:
             roster[first] = roster.pop(first)  # The newest: kept whatever the size of the group.
-        if roster and CHAT_ID.fullmatch(chat_id):
+        if roster:
             self.note_group(chat_id, names=roster, roster=True)
         return found
 
