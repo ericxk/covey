@@ -167,8 +167,11 @@ def topic_config(topic, choices=None, prefix=None):
 
 
 def _label(app, choices, key, topic) -> str:
+    from covey.app.harnesses import title_of
+
     entry = choices.get(key) or {}
-    return str(entry.get("label") or f"{app.spec.title} · {topic.get('model') or '默认模型'}")
+    title = app.spec.title if app is not None else title_of(str(topic.get("harness_id") or ""))
+    return str(entry.get("label") or f"{title} · {topic.get('model') or '默认模型'}")
 
 
 # Old contract R2 (a page before v43 moves a topic to another workspace or run mode): retire when every page in use says
@@ -201,11 +204,12 @@ def _place(env, ctx, chat, current, workspace, mode, harness, choice):
 
 
 def _receipt(apps, before, after, lead=False, repos="") -> str:
+    from covey.app.harnesses import title_of
     from covey.core.model_names import model_name
 
     def named(side):
         app = apps.get(side["harness_id"])
-        title = app.spec.title if app is not None else side["harness_id"]
+        title = app.spec.title if app is not None else title_of(str(side["harness_id"] or ""))
         return " · ".join(part for part in (title, model_name(side.get("model")) or side.get("model") or "默认模型") if part)
     parts = []
     if [before[k] for k in ("harness_id", "model", "effort", "work_mode")] != [after[k] for k in ("harness_id", "model", "effort", "work_mode")]:
@@ -231,7 +235,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     from covey.core.topics import topic_label, update_repos
     state = Path(env.state_dir)
     lead = lead_harness.target(env.topics, state, str(topic_id or ""), chat)  # A project's lead (v36), else None.
-    found = lead[:3] if lead else env.topics.target(state, str(topic_id or ""), chat)
+    found = lead[:3] if lead else env.topics.switch_target(state, str(topic_id or ""), chat)
     if found is None:
         raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
     app, target, topic = found
@@ -272,6 +276,8 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     def set_repos():
         update_repos(state, target.topic_id, lambda entries: merged_repos(entries, repos))
     if same:  # Only the repositories: topic.json's, no rebind (binding_revision and the session stay).
+        if topic.get("retired") or app is None:
+            raise ValueError("这个话题原来的引擎或供应商已不可用，请先切换到可用的 Harness 和模型")
         set_repos()
         after_ack(functools.partial(_note, env, app, target, chat, f"网页上改了用到的仓库：{moved[3:]}（会话不变）", op_id, topic_id))
         return f"已换配置：{moved}，会话不变"
@@ -301,7 +307,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         except OSError as exc:
             env.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
     text = done_text(record, choice, effort, work_mode, place, switched) + (f"\n{moved}" if moved else "")
-    now = env.topics.apps.get(harness, app)
+    now = env.topics.apps.get(harness) or app
     # Feishu's thread says it too, once the page has its done (T1083: a reply is no part of the switch); the switch is done whether
     # this goes out or not.
     after_ack(functools.partial(_note, env, now, target, chat, text, op_id, topic_id))

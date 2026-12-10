@@ -88,10 +88,10 @@ def able(feature) -> frozenset:
 
 
 def title_of(name) -> str:
-    """The title of the roster's Harness ``name`` (its spec's); ``name`` for one the roster does not have."""
+    """The title of the roster's Harness ``name`` (its spec's, or retired title); ``name`` if unknown."""
     entry = HARNESSES.get(name)
     if entry is None:
-        return name
+        return RETIRED.get(name, name)
     try:
         module = importlib.import_module(entry.module)
     except ImportError:

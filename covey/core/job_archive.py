@@ -369,19 +369,21 @@ def _outbox_waits(record) -> bool:
             and record.get("outbox_state") not in {"paused", "delivered"})
 
 
-def select(records, live, now, days_, questions) -> list[tuple[str, str]]:
+def select(records, live, now, days_, questions, pinned=()) -> list[tuple[str, str]]:
     """(key, month) of each record to archive now, oldest first: ended, no runner of it alive (``live``: their keys), last
-    changed ``days_`` days ago or more, not among the newest TURNS_KEPT of a topic with a job of the last TOPIC_DAYS days, no
-    question still waiting on it (``questions``), no result the outbox may still send, and the whole chain of its retries
-    (``retry_of``) as old. Reads nothing: ``records`` are every job record, as the store has them."""
+    changed ``days_`` days ago or more, not among the newest TURNS_KEPT of a topic with a job of the last TOPIC_DAYS days
+    or pinned on the web workbench (``pinned``), no question still waiting on it (``questions``), no result the outbox may
+    still send, and the whole chain of its retries (``retry_of``) as old. Reads nothing: ``records`` are every job record,
+    as the store has them."""
     cutoff, recent = now - days_ * DAY, now - TOPIC_DAYS * DAY
     waiting = {row.get("job_key") for row in questions if row.get("status", "pending") in WAITING_QUESTIONS}
+    pinned_topics = frozenset(pinned or ())
     by_topic: dict = {}
     for record in records:
         by_topic.setdefault(record.get("topic_id"), []).append(record)
     kept = set()
-    for rows in by_topic.values():
-        if any((changed_at(row) or now) >= recent for row in rows):
+    for topic_id, rows in by_topic.items():
+        if topic_id in pinned_topics or any((changed_at(row) or now) >= recent for row in rows):
             rows = sorted(rows, key=_number, reverse=True)
             kept.update(row.get("key") for row in rows[:TURNS_KEPT])
 

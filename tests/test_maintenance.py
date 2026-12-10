@@ -941,7 +941,7 @@ class BackupListTest(unittest.TestCase):
             kept = ["principles.json", "main-thread.json", "knowledge/owner.jsonl",
                     "knowledge/workspaces/app.jsonl", "projects/abc123def456.json", "projects/abc123def456/memory.json",
                     "projects/abc123def456/library.json", "projects/tidy/state.json", "owner-chat.json",
-                    "pinned-topics.json", "status-cards/x.json", "held-notes/y.json", "web/inbox.json", "digest.json",
+                    "pinned-topics.json", "topic-pins.json", "status-cards/x.json", "held-notes/y.json", "web/inbox.json", "digest.json",
                     "memory/global.json", "memory/review.json", "memory/log.jsonl", "memory/codes.json",
                     "projects/abc123def456/memory-v2.json", "projects/abc123def456/decisions.jsonl",
                     "topics/t1/memory-v2.json", "topics/t1/decisions.jsonl", "repos.json", "home.json"]

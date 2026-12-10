@@ -1524,6 +1524,21 @@ class Collector:
                     self.shared.chat_of.update({topic: group for topic in found})
                 jobs.update({topic: records_ for topic, records_ in found.items() if topic not in jobs})
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones;
+            # if daily job archiving previously moved all of its jobs out of jobs/, revive the newest TURNS_KEPT back into jobs/.
+            missing_pinned = [topic for topic in self.pinned if topic not in jobs]
+            if missing_pinned:
+                from covey.core import job_archive
+                for topic in missing_pinned:
+                    try:
+                        if job_archive.revive_topic(state, topic):
+                            chat_id = self.chat_for(topic, chat)
+                            revived = sorted(topic_job_records(state, topic, chat_id=chat_id, readonly=True),
+                                             key=board_read.job_number)
+                            if revived:
+                                jobs[topic] = revived
+                    except OSError as exc:
+                        if self.log is not None:
+                            self.log(f"web sync revive pinned topic {topic[:12]} failed: {type(exc).__name__}")
             # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
                               if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]
@@ -2144,8 +2159,9 @@ class Collector:
         by_member = (group_meta.get("started_by") or {}).get("by") == "member"
         body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member)
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
-        # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace).
-        if not (butler or starts):
+        # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace), nor for a
+        # permanently frozen front-desk topic.
+        if not (butler or starts) and data.get("retired") != "desk":
             config = web_switch.topic_config(data, self.menu(), prefix=self._worktree_prefix)
             if config:
                 body["config"] = config

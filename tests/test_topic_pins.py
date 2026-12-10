@@ -66,6 +66,33 @@ class StoreTest(unittest.TestCase):
         self.assertTrue(topic_pins.set_pin(self.state, CHAT, extra, True, now=300.0))
         self.assertEqual(list(topic_pins.read(self.state, CHAT)), [*topics[2:], extra])
 
+    def test_retired_harness_provider_and_unreadable_topics_survive_pin_writes(self):
+        from covey.core.state import Unreadable
+
+        h_topic, p_topic, flaky_topic, fresh = "11" + "a" * 30, "22" + "b" * 30, "33" + "c" * 30, "44" + "d" * 30
+        self.topic(h_topic, harness_id="neeko", retired="harness")
+        self.topic(p_topic, retired="provider")
+        self.topic(flaky_topic)
+        self.topic(fresh)
+        for idx, tid in enumerate((h_topic, p_topic, flaky_topic)):
+            self.assertTrue(topic_pins.set_pin(self.state, CHAT, tid, True, now=100.0 + idx))
+        self.assertEqual(topic_pins.all_pinned(self.state), {h_topic, p_topic, flaky_topic})
+
+        real_read = topic_pins.read_for_write
+
+        def flaky_read(target, **kwargs):
+            if target.parent.name == flaky_topic:
+                raise Unreadable("transient NAS error")
+            return real_read(target, **kwargs)
+
+        with mock.patch.object(topic_pins, "read_for_write", side_effect=flaky_read):
+            self.assertTrue(topic_pins.set_pin(self.state, CHAT, fresh, True, now=200.0))
+        self.assertEqual(list(topic_pins.read(self.state, CHAT)), [h_topic, p_topic, flaky_topic, fresh])
+
+        topic_pins.path(self.state).write_text("{corrupt")
+        with self.assertRaises(Unreadable):
+            topic_pins.all_pinned(self.state, strict=True)
+
     def test_each_chat_has_its_own_and_a_file_that_cannot_be_read_has_none(self):
         self.topic(TOPIC)
         self.topic(OTHER, chat="oc_other")
@@ -128,10 +155,38 @@ class PinOpTest(WebCase):
         self.assertEqual(self.web.acks[-1]["state"], "failed")
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, proxy={"name": "张三"})
         self.assertEqual(self.pin(6)[0], "failed")
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7, retired="desk")
+        self.assertEqual(self.pin(7)[0], "failed")
         self.runtime.access.is_owner = lambda open_id: False
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7)
-        self.assertEqual(self.pin(7), ("failed", "只有机器人的使用者能置顶话题"))
+        self.assertEqual(self.pin(8), ("failed", "只有机器人的使用者能置顶话题"))
         self.assertEqual(topic_pins.read(self.state, CHAT), {})
+
+    def test_retired_harness_topic_can_be_pinned(self):
+        self.topic()
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="neeko", topic_number=7, retired="harness")
+        self.sync.push_once(T0)
+        self.assertEqual(self.pin(1), ("done", "已置顶"))
+        self.assertIn(TOPIC, topic_pins.read(self.state, CHAT))
+
+    def test_archived_pinned_topic_is_revived_by_full_pass(self):
+        from covey.core import job_archive
+
+        self.topic()
+        self.topic(OTHER, number=8, title="归档置顶")
+        topic_pins.set_pin(self.state, CHAT, OTHER, True, now=T0)
+        path = job_file(self.state, f"k-{OTHER[:4]}")
+        old = datetime.datetime.fromtimestamp(T0 - 45 * 86400, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        record = {**json.loads(path.read_text()), "updated_at": old, "status": "done"}
+        write_private_text(path, json.dumps(record))
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(record), lambda _: True))
+        self.assertFalse(path.exists())
+        again = WebSync(self.runtime, self.env)
+        again.client.opener = http_upstream.opener(direct=True)
+        for step in range(1, 5):
+            again.push_once(T0 + step)
+        self.assertTrue(path.exists())
+        self.assertIn(OTHER, {item["key"] for item in self.web.items("topic")})
 
     def test_pinning_beyond_ten_succeeds_without_limit(self):
         topics = [f"{n:02x}" + "f" * 30 for n in range(12)]

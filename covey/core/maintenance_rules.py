@@ -26,12 +26,12 @@ from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
 from covey.core.process import paths_in_commands, paths_in_use
-from covey.core import bg, job_archive, memstore, project_library, project_memory
+from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
 from covey.core.stale import STALE_DAYS, stale_records
-from covey.core.state import DAY, epoch_seconds, read_object
+from covey.core.state import DAY, Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED, NOT_ENDED
 from covey.core.store import JOURNAL, JOURNALED, directory_store
 from covey.core.trace_store import compress_trace, trace_path
@@ -806,9 +806,13 @@ class ArchiveJobs(Rule):
         days = job_archive.days()
         if days is None:
             return []
+        try:
+            pinned = topic_pins.all_pinned(run.state, strict=True)
+        except Unreadable:
+            return []
         folder = run.state / "questions"
         questions = [row for _, row in directory_store(folder).query()] if folder.is_dir() else []
-        return job_archive.select(records, run.live, run.now, days, questions)
+        return job_archive.select(records, run.live, run.now, days, questions, pinned=pinned)
 
     def select(self, run):
         return self.due(run, run.records)

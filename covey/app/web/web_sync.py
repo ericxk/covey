@@ -2861,11 +2861,10 @@ class WebSync:
                 board_val = body.get("board") if "board" in body else None
                 body["view"] = topic_view(str(body.get("tone") or "idle"), kind=kind_val, board=board_val, by_member=by_member)
             if kind == "switch":
-                harness_id = str(data.get("harness_id") or "")
-                if not harness_id:
-                    harness_id = str(body.get("harness") or "")
+                old_harness = str(body.get("harness") or "")
+                harness_id = str(data.get("harness_id") or "") or old_harness
                 bound = str(data.get("model") or "")
-                if not bound:
+                if not bound and harness_id == old_harness and not data.get("switches"):
                     bound = str(body.get("model") or "")
                 body["harness"] = harness_id
                 body["model"] = bound
@@ -2879,6 +2878,7 @@ class WebSync:
                     body["provider_name"] = named
                 else:
                     body.pop("provider_name", None)
+                body.pop("repos", None)
                 body.update(web_turns.topic_fields(data))
                 if kind_val != "butler":
                     cfg = web_switch.topic_config(data, menu)

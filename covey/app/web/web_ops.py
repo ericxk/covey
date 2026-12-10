@@ -1043,7 +1043,7 @@ class Ops:
             found = projects.topic_project(state, topic)
             if is_butler_root(topic, chat) or (found is not None and found.role == projects.LEAD):
                 raise ValueError("管家和负责人的对话不用置顶，在侧栏顶上和专项里")
-            if data.get("proxy") or data.get("retired"):
+            if data.get("proxy") or data.get("retired") == "desk":
                 raise ValueError("这个话题不能置顶")
         changed = topic_pins.set_pin(state, chat, topic, pinned, at=payload.get("at"))
         if pinned:

@@ -187,6 +187,27 @@ class FastPushAndLightPatchTest(WebCase):
         self.assertEqual(latest["data"]["model"], "claude-sonnet-4-6")
         self.assertEqual((latest["data"].get("config") or {}).get("effort"), "high")
 
+        # 6) switch across Harnesses to a default model ("") and cleared repos must not keep the old Harness's model or repos
+        tdata = json.loads(tfile.read_text())
+        tdata["repos"] = [{"name": "covey", "mode": "write"}]
+        write_json(tfile, tdata)
+        self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        self.assertTrue(self.web.items("topic")[-1]["data"].get("repos"))
+
+        tdata["harness_id"] = "codex"
+        tdata["model"] = ""
+        tdata["effort"] = ""
+        tdata["repos"] = []
+        tdata["switches"] = [{"at": T0 + 20, "revision": 2, "from": {"harness_id": "claude"}, "to": {"harness_id": "codex"}}]
+        write_json(tfile, tdata)
+        with mock.patch.object(web_collect.Collector, "build", side_effect=AssertionError("must not rebuild all turns")):
+            self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        latest = self.web.items("topic")[-1]["data"]
+        self.assertEqual(latest["harness"], "codex")
+        self.assertEqual(latest["model"], "")
+        self.assertEqual(latest["model_name"], "")
+        self.assertNotIn("repos", latest)
+
 
 class LockThrottleArchiveAndLedgerTest(WebCase):
     def test_plugins_and_settings_locks_not_held_across_http(self):

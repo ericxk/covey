@@ -1297,6 +1297,52 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(state, "done", words)
         self.assertEqual(json.loads(path.read_text())["harness_id"], other["harness"])
 
+    def test_a_switch_migrates_retired_or_disabled_harness_topic_and_clears_retired(self):
+        models = self.snap()["launch"]["models"]
+        target_model = models[0]
+        topic, path = self.opened(target_model)
+        replies = []
+        for app in self.app.topics.apps.values():
+            app.messenger.reply = mock.Mock(side_effect=lambda *a, **k: replies.append(a[2]))
+
+        # 1) Retired Harness topic (e.g. legacy Harness removed from apps): switch migrates and clears retired.
+        data = json.loads(path.read_text())
+        data.update(harness_id="neeko", model="legacy-model", retired="harness")
+        write_json(path, data)
+        state, words = self.switch(topic, "op-ret-h", model=target_model["key"], effort=target_model["start_budget"],
+                                   work_mode="", redaction="off")
+        self.assertEqual(state, "done", words)
+        self.assertIn("Neeko", words)
+        after = json.loads(path.read_text())
+        self.assertEqual(after["harness_id"], target_model["harness"])
+        self.assertNotIn("retired", after)
+        self.assertEqual(after["switches"][-1]["from"]["harness_id"], "neeko")
+        self.assertEqual(after["switches"][-1]["from"]["title"], "Neeko")
+
+        # 2) Retired provider topic: switching to an active model clears retired.
+        after.update(model="kiro-shared/claude-opus", retired="provider")
+        write_json(path, after)
+        state, words = self.switch(topic, "op-ret-p", model=target_model["key"], effort=target_model["start_budget"],
+                                   work_mode="", redaction="off")
+        self.assertEqual(state, "done", words)
+        after = json.loads(path.read_text())
+        self.assertNotIn("retired", after)
+
+        # 3) Disabled (not retired) Harness not in apps: switch still migrates cleanly.
+        after.update(harness_id="disabled-harness", model="some-model")
+        write_json(path, after)
+        state, words = self.switch(topic, "op-dis-h", model=target_model["key"], effort=target_model["start_budget"],
+                                   work_mode="", redaction="off")
+        self.assertEqual(state, "done", words)
+        self.assertEqual(json.loads(path.read_text())["harness_id"], target_model["harness"])
+
+        # 4) Front-desk retired topic stays permanently refused.
+        after = json.loads(path.read_text())
+        after["retired"] = "desk"
+        write_json(path, after)
+        self.assertEqual(self.switch(topic, "op-ret-desk", model=target_model["key"], effort=target_model["start_budget"],
+                                     work_mode="", redaction="off")[0], "failed")
+
     def repos_map(self):
         write_json(self.repos_file(), {"version": 1, "repos": [
             {"name": "covey", "path": str(self.root / "covey")}, {"name": "web", "path": str(self.root / "web"), "status": "readonly"}]})

@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from covey.app import butler_harness
+from covey.app.harnesses import title_of
 from covey.app.launch.launch_submit import launch_in_progress
 from covey.cards.switch_form import UNCHANGED
 from covey.cards.topic_actions import SWITCH_OPEN
@@ -137,11 +138,12 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
     own = None
     if isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD and not following:
         own = butler_harness.configured(ctx.state_dir, topics.apps) or None
-    old_app, new_app = topics.apps[topic["harness_id"]], topics.apps[name]
+    old_app = topics.apps.get(topic["harness_id"])
+    new_app = topics.apps[name]
     topic_dir = ctx.history_path.parent
-    old_sid = old_app.sessions.read_session_id(topic_dir / old_app.spec.session_filename) or ""
+    old_sid = old_app.sessions.read_session_id(topic_dir / old_app.spec.session_filename) or "" if old_app is not None else ""
     # A glob on the NAS: outside LOCK. A device's transcript is on the device: none here.
-    transcript = None if getattr(ctx, "device", "") else native_transcript(old_app, ctx.workdir, old_sid)
+    transcript = None if (old_app is None or getattr(ctx, "device", "")) else native_transcript(old_app, ctx.workdir, old_sid)
     with topic_lock(ctx), LOCK:  # The topic lock waits out a submission or retry still sending its card.
         topic = read_topic(ctx)
         if (topic.get("harness_id") != form["harness_id"]
@@ -150,14 +152,16 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
         reason = busy_reason(topics, ctx, chat)
         if reason:
             raise ValueError(reason)
-        if not (place is not None or (name, model, effort, work_mode) != (
+        retiring = topic.get("retired") in ("harness", "provider")
+        if not (retiring or place is not None or (name, model, effort, work_mode) != (
                 topic["harness_id"], topic.get("model", ""), topic.get("effort", ""), topic.get("work_mode", ""))):
             raise ValueError(UNCHANGED)
-        if (old_app.sessions.read_session_id(topic_dir / old_app.spec.session_filename) or "") != old_sid:
+        if old_app is not None and (old_app.sessions.read_session_id(topic_dir / old_app.spec.session_filename) or "") != old_sid:
             raise ValueError("会话状态正在变化，请稍后重试")
         here = {"workspace": topic.get("workspace_name", ""), "workdir": str(topic.get("workdir") or ""),
                 "run_mode": run_mode_of(topic.get("workdir") or "")}
-        outgoing = {"harness_id": topic["harness_id"], "title": old_app.spec.title, "model": topic.get("model", ""),
+        old_title = old_app.spec.title if old_app is not None else title_of(str(topic.get("harness_id") or ""))
+        outgoing = {"harness_id": topic["harness_id"], "title": old_title, "model": topic.get("model", ""),
                     "effort": topic.get("effort", ""), "work_mode": topic.get("work_mode", ""), "session_id": old_sid,
                     "transcript": str(transcript) if transcript else "",
                     **here}
@@ -174,6 +178,8 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
         revision = int(topic.get("binding_revision", 1)) + 1
         topic.update(harness_id=name, model=model, effort=effort, model_settings_snapshot=True,
                      binding_revision=revision, harness_locked=True, workspace_locked=True)
+        if retiring:
+            topic.pop("retired", None)
         if place:
             topic.update(workspace_name=place["workspace"], workdir=place["workdir"])
         if work_mode:

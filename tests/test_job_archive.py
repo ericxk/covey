@@ -80,6 +80,23 @@ class SelectTest(ArchiveCase):
         self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "x"}), job_archive.DEFAULT_DAYS)
         self.assertEqual(job_archive.days({"COVEY_ARCHIVE_DAYS": "30"}), job_archive.DEFAULT_DAYS)
 
+    def test_pinned_topics_are_exempt_from_archiving_and_unreadable_pins_defers(self):
+        from types import SimpleNamespace
+        from covey.core import maintenance_rules, topic_pins
+
+        pinned = self.job("pin-old", 1, topic="t-pinned", age=60)
+        unpinned = self.job("other-old", 2, topic="t-other", age=60)
+        chosen = job_archive.select([pinned, unpinned], set(), NOW, 30, [], pinned={"t-pinned"})
+        self.assertEqual([key for key, _ in chosen], ["other-old"])
+
+        topic_pins.path(self.state).write_text(json.dumps({"schema_version": 1, "chats": {"chat": {"t-pinned": 100.0}}}))
+        run = SimpleNamespace(state=self.state, live=set(), now=NOW)
+        due = maintenance_rules.ArchiveJobs.due(run, [pinned, unpinned])
+        self.assertEqual([key for key, _ in due], ["other-old"])
+
+        topic_pins.path(self.state).write_text("{corrupt")
+        self.assertEqual(maintenance_rules.ArchiveJobs.due(run, [pinned, unpinned]), [])
+
 
 class MoveTest(ArchiveCase):
     def test_an_archived_record_is_found_by_its_key_its_number_and_its_trace(self):

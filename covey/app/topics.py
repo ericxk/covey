@@ -59,6 +59,10 @@ def route_locked(ctx):
                        for r in topic_job_records(ctx.state_dir, ctx.topic_id)))
 
 
+# Retired reasons that can be migrated to another active Harness via 换配置 (front-desk topics stay permanently frozen).
+SWITCHABLE_RETIRED = frozenset({"", "harness", "provider"})
+
+
 class Topics:
     """The Bridge's Harnesses and their apps by name, and the routes of its topics.
 
@@ -114,6 +118,28 @@ class Topics:
                 or topic.get("retired")):
             return None
         return app, topic_target(app, chat_id, topic), topic
+
+    def switch_target(self, state_dir, topic_id, chat_id):
+        """(app_or_none, context, topic.json) of a topic eligible for Harness/model switching, or None.
+
+        Allows topics frozen by a retired Harness or provider (or bound to a currently disabled Harness) to switch
+        onto an active Harness while still refusing retired front-desk topics and other chats.
+        """
+        if not isinstance(topic_id, str) or not re.fullmatch("[0-9a-f]{16,128}", topic_id):
+            return None
+        try:
+            topic = load_topic(state_dir, topic_id)
+        except (OSError, ValueError):
+            return None
+        retired = str(topic.get("retired") or "")
+        if (topic.get("chat_id") != chat_id or not traits(topic_id, chat_id).card_target
+                or retired not in SWITCHABLE_RETIRED):
+            return None
+        app = self.apps.get(topic.get("harness_id"))
+        carrier = app or self.apps.get(self.default) or next(iter(self.apps.values()), None)
+        if carrier is None:
+            return None
+        return app, topic_target(carrier, chat_id, topic), topic
 
     def route_or_refuse(self, ctx, event):
         """route(), or None once a message or click in a frozen topic, or in one bound to a Harness this Bridge has no

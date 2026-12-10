@@ -18,7 +18,7 @@ from pathlib import Path
 
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
-from covey.core.topics import retired_topic, topic_file
+from covey.core.topics import topic_file
 
 FILE = "topic-pins.json"
 SKEW = 60.0  # An ``at`` brought back may be this far ahead of the Bridge's clock (the page's, a phone's), no further.
@@ -55,10 +55,29 @@ def read(state_dir, chat) -> dict:
     return dict(sorted(pins.items(), key=lambda item: (item[1], item[0])))
 
 
+def all_pinned(state_dir, strict: bool = False) -> set[str]:
+    """Every pinned topic id across all chats in ``topic-pins.json``.
+
+    When ``strict`` is True, reads via ``read_for_write`` so a transiently unreadable file raises ``Unreadable``
+    rather than looking empty (used by job archiving to avoid evicting pinned topics on transient disk errors).
+    """
+    if not state_dir:
+        return set()
+    file = path(state_dir)
+    record = read_for_write(file) if strict else read_object(file)
+    chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
+    return {topic for chat in chats for topic in _chat_pins(record, chat)}
+
+
 def _alive(state_dir, chat, topic) -> bool:
-    """Whether ``topic`` is still one ``chat`` can have pinned: its topic.json is there, is that chat's and is not retired."""
-    data = read_object(topic_file(Path(state_dir), topic))
-    return bool(data) and data.get("chat_id") == chat and not retired_topic(state_dir, topic)
+    """Whether ``topic`` is still one ``chat`` can have pinned: its topic.json exists, belongs to ``chat``, and is not
+    a retired front-desk topic. Unreadable files (transient disk/NAS glitches) are kept rather than dropped, and topics
+    frozen by a retired Harness or provider remain pinned so they stay visible and switchable."""
+    try:
+        data = read_for_write(topic_file(Path(state_dir), topic))
+    except Unreadable:
+        return True
+    return bool(data) and data.get("chat_id") == chat and data.get("retired") != "desk"
 
 
 def set_pin(state_dir, chat, topic, pinned, at=None, now=None) -> bool:
