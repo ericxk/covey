@@ -171,8 +171,10 @@ def render_replied_message_context(
     downloader: Any = download_resource,
     message_detail_fetcher: Any = None,
     owner_id: str = "",
+    names: dict[str, str] | None = None,
 ) -> str:
-    """The message ``event`` replies to, as prompt context; ``owner_id`` labels its sender (a group topic)."""
+    """The message ``event`` replies to, as prompt context; ``owner_id`` labels its sender (a group topic), by the name
+    ``names`` gives him where it does."""
     parent_id = str(event.get("parent_id") or "").strip()
     if not parent_id:
         return ""
@@ -199,7 +201,7 @@ def render_replied_message_context(
         lines.append("- 被回复消息获取失败：响应里没有对应消息。")
         return "\n".join(lines)
 
-    sender = _sender_label(item, owner_id)
+    sender = _sender_label(item, owner_id, names)
     msg_type = item_type(item) or "unknown"
     created = _message_time(item)
     header = f"{'话题起始消息' if topic_root else '被回复消息'}：发送者 {sender}，类型 `{msg_type}`"

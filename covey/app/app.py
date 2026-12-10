@@ -279,10 +279,15 @@ class BridgeApp:
             return
         group = event.get("chat_type") == "group"
         received_at = time.time()
+        if group:
+            # A member's name, from the group's record or, the first time he speaks, Feishu's member list: outside every lock.
+            access.learn_name(ctx.profile, event)
+            timing.mark("names")
         enriched = enrich_incoming_event(event, ctx.history_path.parent / "incoming_media",
                                          profile=ctx.profile, fetch_message_details=fetch_message_details,
                                          **({"owner_id": self.runtime.owner_open_id or "",
-                                             "hidden_mentions": access.own_ids()} if group else {}))
+                                             "hidden_mentions": access.own_ids(),
+                                             "names": access.names_of(chat_id)} if group else {}))
         timing.mark("enrich")
         if not enriched.text:
             if access.is_owner(sender):
@@ -311,10 +316,6 @@ class BridgeApp:
                 and self.quick_ask(self, ctx, enriched.event, content)):
             timing.outcome("quick_ask")
             return
-        if group:
-            # A member's name, from the group's record or, the first time he speaks, Feishu's member list: outside every lock.
-            access.learn_name(ctx.profile, event)
-            timing.mark("names")
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)

@@ -611,6 +611,12 @@ class Access:
         turns (app/prompts.py render_history) and 群里前面的消息 (app/panels/group_context.py); reads only what is noted."""
         return by_line.speaker(self.runtime.state_dir, chat_id, sender_id, self.is_owner(sender_id))
 
+    def names_of(self, chat_id) -> dict:
+        """open_id -> name of the people group ``chat_id``'s record names (core/spaces.py ``names``), for the labels of the
+        messages a group message quotes or forwards (feishu/media.py enrich_incoming_event); {} when it names none."""
+        names = spaces.read_space(self.runtime.state_dir, str(chat_id or '')).get('names')
+        return dict(names) if isinstance(names, dict) else {}
+
     @staticmethod
     def _mentioned(event, open_id) -> str:
         """The name ``event``'s mentions give ``open_id``; '' when they do not name him."""

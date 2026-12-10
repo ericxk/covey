@@ -112,6 +112,26 @@ class LearntNameTests(SpeakerCase):
         self.assertEqual(by_line.speaker(state, 'oc_other', MEMBER, False), '群成员 12345678')
 
 
+class QuotedTests(SpeakerCase):
+    def test_the_message_a_topic_starts_with_names_its_sender_too(self):
+        root = {'message_id': 'om_root', 'msg_type': 'text', 'body': {'content': '{"text":"置顶少了几个话题"}'},
+                'sender': {'sender_type': 'user', 'id': MEMBER}}
+        fetched = mock.Mock(return_value={'data': {'items': [root]}})
+        self.send(group_event('m0', '@Covey 你好', MEMBER))  # His name learnt.
+        real = enrich_incoming_event
+        with mock.patch('covey.app.app.enrich_incoming_event',
+                        side_effect=lambda *a, **k: real(*a, **{**k, 'fetch_message_details': True,
+                                                                'message_detail_fetcher': fetched})):
+            self.app.handle_event(group_event('o1', '@Covey 同时帮他也修一下', parent_id='om_root', root_id='om_root',
+                                              thread_id='omt_1'), self.ctx)
+        prompt = self.prompt('o1')
+        self.assertIn('话题起始消息：发送者 张三 (12345678，非用户本人)', prompt)
+        self.assertNotIn('user (12345678', prompt)
+        from covey.app.web.web_said import extract_quote
+        quote = extract_quote({'content': prompt, 'display_content': '同时帮他也修一下'}, include_topic_root=True)
+        self.assertEqual((quote['label'], quote['text'].splitlines()[0]), ('话题起始消息', '张三：'))  # The page: his name, no id.
+
+
 class PromptHeadTests(SpeakerCase):
     def test_the_line_above_a_group_message_names_its_sender(self):
         said = '发送者：张三（群成员）\n\n我的置顶少了'

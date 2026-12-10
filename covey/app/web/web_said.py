@@ -51,6 +51,7 @@ _REPLIED_PREFIX = ("被回复消息：发送者 ", "话题起始消息：发送�
 _META_TYPE_TS = re.compile(r"，(?:类型|时间戳)\s*`[^`]+`")
 _OPAQUE_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}\)$", re.I)
 _OTHER_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}[，,]\s*非用户本人\)$", re.I)
+_NAMED_OTHER = re.compile(r"^(.+?)\s*\([0-9A-Za-z_-]{6,16}[，,]\s*非用户本人\)$")  # "张三 (12345678，非用户本人)": his name.
 _FORWARD_TS = re.compile(r"[　\s]+时间戳：\S+")
 _UNUSEFUL_QUOTE = re.compile(r"^(?:-\s*被回复消息获取失败：|\[被回复消息无可提取文本\]$)")
 
@@ -193,8 +194,11 @@ def _clean_quote_text(raw: str) -> tuple[str, str]:
         if stripped.startswith(_REPLIED_PREFIX):
             if not is_forward:
                 who = _META_TYPE_TS.sub("", stripped.split("：发送者 ", 1)[1]).strip()
+                named = _NAMED_OTHER.fullmatch(who)
                 if _OTHER_USER.fullmatch(who):
                     sender_note = "对方消息："
+                elif named:
+                    sender_note = f"{named.group(1)}："
                 elif who and who != "用户" and not _OPAQUE_USER.fullmatch(who):
                     sender_note = f"{who}："
             continue

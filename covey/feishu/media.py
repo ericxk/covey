@@ -107,8 +107,10 @@ def _merge_forward_message(
     profile: str | None,
     fetcher: Any,
     owner_id: str = "",
+    names: dict[str, str] | None = None,
 ) -> EnrichedIncomingMessage:
     state = new_forward_state(owner=owner_id)
+    state["names"].update(names or {})
     text = render_merge_forward_detail(
         detail,
         parent_message_id=message_id,
@@ -185,6 +187,7 @@ def _reply_context_lines(
     fetch_message_details: bool,
     fetcher: Any,
     owner_id: str = "",
+    names: dict[str, str] | None = None,
 ) -> tuple[list[str], str]:
     """Mentions and the replied-to message, for a message that is not a command; and the quote:
     the replied-to message when it is not the topic's first message, which every reply in a topic
@@ -222,6 +225,7 @@ def _reply_context_lines(
             media_dir=media_dir,
             profile=profile,
             owner_id=owner_id,
+            names=names,
         )
         if reply_context:
             lines.append(reply_context)
@@ -239,10 +243,12 @@ def enrich_incoming_event(
     message_detail_fetcher: Any = fetch_message_detail,
     owner_id: str = "",
     hidden_mentions=(),
+    names: dict[str, str] | None = None,
 ) -> EnrichedIncomingMessage:
     """Build backend prompt text from a Lark event, downloading image resources when possible.
 
-    In a group topic ``owner_id`` labels who sent quoted and forwarded messages, and the
+    In a group topic ``owner_id`` labels who sent quoted and forwarded messages (by the name ``names``, open_id -> name as
+    the group's record has it, gives them), and the
     mentions naming one of ``hidden_mentions`` (this bot) are left out, also when the
     message detail fetched here lists them again."""
     enriched_event = dict(with_parent(event))  # lark-cli's name for the parent is reply_to.
@@ -258,7 +264,7 @@ def enrich_incoming_event(
     if message_type == MERGE_FORWARD_TYPE:
         detail = message_detail if message_detail is not None else fetch_detail_or_error(message_detail_fetcher, message_id, profile)
         return _merge_forward_message(detail, enriched_event, message_id, media_dir=media_dir, profile=profile,
-                                      fetcher=message_detail_fetcher, owner_id=owner_id)
+                                      fetcher=message_detail_fetcher, owner_id=owner_id, names=names)
 
     texts, image_keys, file_keys, file_names = collect_message_parts_named(raw_content)
 
@@ -283,7 +289,7 @@ def enrich_incoming_event(
     attachments = "\n".join(attachment_lines)
     context, quote = _reply_context_lines(enriched_event, message_id, media_dir=media_dir, profile=profile,
                                           fetch_message_details=fetch_message_details,
-                                          fetcher=message_detail_fetcher, owner_id=owner_id)
+                                          fetcher=message_detail_fetcher, owner_id=owner_id, names=names)
     lines.extend(context)
 
     note = document_link_note("\n".join(lines))
