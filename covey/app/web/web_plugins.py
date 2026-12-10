@@ -4885,18 +4885,36 @@ class WebPlugins:
             target_cids = [default_cid]
         else:
             target_cids = list(dict.fromkeys([*(str(c["id"]) for c in owned), default_cid]))
+        record = plugin_store.get_installed(mgr.paths, pid) or {}
+        managed = mgr.supervisor.get_managed(pid)
+        with managed.lock:
+            alive = bool(managed.client is not None and managed.client.is_alive and managed.client.initialized)
+        # 登录资料常留在插件自己那边（浏览器资料目录、本机会话缓存）。on_call 插件闲置一阵就被回收，
+        # 这时只清宿主这边，页面显示已退出，插件下次启动又报回已登录。所以启用中的插件先按需拉起，
+        # 插件确认退出了宿主才跟着清；拉不起来或插件退出失败就报错，宿主这边什么都不动。停用的插件不为退出去拉起。
+        reach_plugin = alive or (bool(record.get("enabled")) and record.get("runtime_kind") != "declarative")
+        notify_cids = target_cids if reach_plugin else []
+        for cid in notify_cids:
+            logout_params: dict[str, Any] = {"connection_id": cid}
+            if track_id:
+                logout_params["track_id"] = track_id
+            try:
+                resp = mgr.supervisor.call(pid, "auth.logout", logout_params, timeout=5.0, allow_disabled=True)
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
+                    managed.log_ring.append("插件没实现 auth.logout，只清宿主这边的凭据", source="host", level="info")
+                    break
+                reason = str(exc)
+            except Exception as exc:  # noqa: BLE001 - starting the plugin fails many ways; all end as one clear error
+                reason = str(exc)
+            else:
+                if not (isinstance(resp, dict) and resp.get("ok") is False):
+                    continue
+                reason = str(resp.get("error") or "插件回复没退出成功")
+            managed.log_ring.append(f"插件退出登录没成功，宿主这边的登录先留着: {reason}", source="host", level="warn")
+            shown = managed.log_ring.sanitize(reason).replace(plugin_logs.REDACTED, "***")
+            raise ValueError(f"插件没退出成功，登录还在：{shown}")
         for cid in target_cids:
-            managed = mgr.supervisor.get_managed(pid)
-            with managed.lock:
-                alive = bool(managed.client is not None and managed.client.is_alive and managed.client.initialized)
-            if alive:
-                logout_params: dict[str, Any] = {"connection_id": cid}
-                if track_id:
-                    logout_params["track_id"] = track_id
-                try:
-                    mgr.supervisor.call(pid, "auth.logout", logout_params, timeout=5.0, allow_disabled=True)
-                except Exception as exc:  # noqa: BLE001 - best-effort remote logout; local shred always proceeds
-                    managed.log_ring.append(f"通知插件退出登录失败（已继续清理本地凭据）: {exc}", source="host", level="warn")
             plugin_secrets.shred_connection_secrets(mgr.paths, cid)
             plugin_store.set_connection_auth_state(mgr.paths, cid, "signed_out")
         with self._lock:
@@ -4913,7 +4931,6 @@ class WebPlugins:
             str(c.get("id") or "") not in target_cids and c.get("auth_state") == "signed_in"
             for c in owned
         )
-        managed = mgr.supervisor.get_managed(pid)
         if not remaining_signed_in:
             with managed.lock:
                 managed.auth_state = "signed_out"

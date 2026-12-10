@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -315,6 +316,107 @@ class WebPluginCenterProjectionTests(unittest.TestCase):
         self.assertEqual(web_plugins._project_auth_challenge({"session_id": "s", "state": "cancelled"})["error_kind"], "cancelled")
         added = web_plugins._format_added_permissions({"expanded": True, "added_host_dirs": HOST_DIRS[:1]})
         self.assertEqual(added[0]["title"], "新增使用本机目录")
+
+
+# Records every auth.logout it gets in a file (the process is stopped and started again in between), and can be told to
+# fail the logout the way a plugin that cannot remove its login folder would.
+LOGOUT_PLUGIN_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import os
+    import sys
+
+    behavior = json.loads(os.environ.get("FAKE_BEHAVIOR_JSON", "{}") or "{}")
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        msg = json.loads(raw)
+        method, rid = msg.get("method"), msg.get("id")
+        if method == "shutdown":
+            break
+        if rid is None:
+            continue
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "auth_state": "signed_in"}})
+        elif method == "auth.logout":
+            with open(behavior["logout_log"], "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(msg.get("params") or {}) + "\\n")
+            if behavior.get("logout_fails") == "rpc_error":
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32603, "message": "登录资料删不掉"}})
+            elif behavior.get("logout_fails") == "not_ok":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": False, "error": "登录资料删不掉"}})
+            else:
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+        else:
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+    """
+)
+
+
+class LogoutReachesOnCallPluginTests(unittest.TestCase):
+    """Signing out from the settings page while an on_call plugin sleeps: the host wakes it to clear its own login
+    first, and says so when the plugin could not, instead of showing 已退出 and flipping back on the next start."""
+
+    CID = "demo_proto:default"
+
+    def _setup(self, logout_fails: str = ""):
+        tmp = tempfile.TemporaryDirectory(dir=os.environ.get("BRIDGE_TEST_EXEC_TMPDIR") or None)
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        paths = plugin_store.resolve_paths(data_home=root / "data", state_dir=root / "state")
+        plugin_store.ensure_layout(paths)
+        self.logout_log = root / "logout.jsonl"
+        install_fake_plugin(paths, "demo-oncall", "1.0.0", activation="on_call", script=LOGOUT_PLUGIN_SCRIPT,
+                            behavior={"logout_log": str(self.logout_log), "logout_fails": logout_fails})
+        plugin_store.upsert_connection(paths, self.CID, {"owner_plugin_id": "demo-oncall", "auth_state": "signed_in"})
+        plugin_secrets.write_connection_secrets(paths, self.CID, {"bot_token": "fake-token-for-test"})
+        fake_runtime = SimpleNamespace(log=lambda _msg: None, plugins=None)
+        wp = web_plugins.WebPlugins(SimpleNamespace(runtime=fake_runtime, state_dir=paths.state_dir))
+        wp._fallback_manager = web_plugins.PluginManager(paths)
+        self.addCleanup(wp._fallback_manager.close)
+        sup = wp._fallback_manager.supervisor
+        # Used once, then left idle past idle_timeout_seconds: the monitor reclaims the process like it does in service.
+        sup.call("demo-oncall", "ping", {})
+        managed = sup.get_managed("demo-oncall")
+        sup.tick_once(now=managed.last_activity_mono + 601.0)
+        self.assertEqual(managed.snapshot()["status"], "stopped")
+        return paths, wp
+
+    def _logout_calls(self) -> list[dict]:
+        if not self.logout_log.exists():
+            return []
+        return [json.loads(line) for line in self.logout_log.read_text(encoding="utf-8").splitlines()]
+
+    def test_reclaimed_plugin_is_woken_to_sign_out(self):
+        paths, wp = self._setup()
+        _, data, _ = wp.execute({"action": "auth_logout", "plugin_id": "demo-oncall"})
+        self.assertEqual(data, {"ok": True})
+        self.assertEqual(self._logout_calls(), [{"connection_id": self.CID}])
+        self.assertEqual(plugin_store.get_connection(paths, self.CID)["auth_state"], "signed_out")
+        self.assertEqual(plugin_secrets.read_connection_secrets(paths, self.CID), {})
+
+    def test_plugin_failing_to_sign_out_is_reported_and_nothing_is_cleared(self):
+        for how in ("rpc_error", "not_ok"):
+            with self.subTest(how=how):
+                paths, wp = self._setup(logout_fails=how)
+                with self.assertRaisesRegex(ValueError, "插件没退出成功，登录还在：登录资料删不掉"):
+                    wp.execute({"action": "auth_logout", "plugin_id": "demo-oncall"})
+                self.assertEqual(len(self._logout_calls()), 1)
+                self.assertEqual(plugin_store.get_connection(paths, self.CID)["auth_state"], "signed_in")
+                self.assertEqual(plugin_secrets.read_connection_secrets(paths, self.CID),
+                                 {"bot_token": "fake-token-for-test"})
+
+    def test_plugin_that_cannot_start_is_reported(self):
+        paths, wp = self._setup()
+        mgr = wp.manager()
+        with mock.patch.object(mgr.supervisor, "start_plugin", side_effect=RuntimeError("插件启动超时")):
+            with self.assertRaisesRegex(ValueError, "插件启动超时"):
+                wp.execute({"action": "auth_logout", "plugin_id": "demo-oncall"})
+        self.assertEqual(self._logout_calls(), [])
+        self.assertEqual(plugin_store.get_connection(paths, self.CID)["auth_state"], "signed_in")
 
 
 if __name__ == "__main__":
