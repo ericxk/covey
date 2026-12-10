@@ -29,6 +29,7 @@ import threading
 import time
 from pathlib import Path
 
+from covey.app.access import group_label, readable_group_chat, speaker_label
 from covey.app.panels import pins
 from covey.app.channels.plain_presenter import external_source_heading, is_external_channel
 from covey.app.butler import butler_topics, config_basis
@@ -238,29 +239,60 @@ def _lead_resolve(env, chat, ref):
     return None
 
 
-def _external_resolve(env, ref, wanted_number: int | None = None):
-    """(topic_id, its records) for an external-channel topic during read-only butler lookup, or None."""
+def topic_starter(records) -> str:
+    """The sender_id of the earliest turn in ``records`` that recorded one, or ''."""
+    return next((str(rec.get("sender_id") or "").strip() for rec in records if rec.get("sender_id")), "")
+
+
+def _lookup_cross_chat_meta(env, ref, wanted_number: int | None = None):
     if wanted_number is not None:
         meta = topics.find_topic_by_number(env.state_dir, wanted_number)
-        if not isinstance(meta, dict):
-            return None
-        tid = str(meta.get("topic_id") or "")
-        tchat = str(meta.get("chat_id") or "")
-        if tid and is_external_channel(meta) and not butler.is_butler_topic(tid, tchat):
-            return tid, sorted(topic_job_records(env.state_dir, tid), key=job_number)
-        return None
-    if re.fullmatch("[0-9a-f]{16,128}", ref):
+        tid = str(meta.get("topic_id") or "") if isinstance(meta, dict) else ""
+    elif re.fullmatch("[0-9a-f]{16,128}", ref):
         meta = topic_data(env, ref)
-        tchat = str(meta.get("chat_id") or "")
-        if meta and is_external_channel(meta) and not butler.is_butler_topic(ref, tchat):
-            return ref, sorted(topic_job_records(env.state_dir, ref), key=job_number)
-    return None
+        tid = ref if meta else ""
+    else:
+        return "", {}
+    if not tid or not isinstance(meta, dict):
+        return "", {}
+    return tid, meta
 
 
-def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False):
+def _cross_chat_resolve(env, chat, ref, *, wanted_number: int | None = None,
+                        allow_external: bool = False, allow_group: bool = False):
+    """(topic_id, its records) for an external-channel or registered open-group topic during read-only lookup."""
+    tid, meta = _lookup_cross_chat_meta(env, ref, wanted_number=wanted_number)
+    if not tid:
+        return None
+    tchat = str(meta.get("chat_id") or "")
+    if not tchat or tchat == chat or butler.is_butler_topic(tid, tchat) or meta.get("proxy"):
+        return None
+    if is_external_channel(meta):
+        if not allow_external:
+            return None
+    elif not (allow_group and readable_group_chat(env.state_dir, tchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+        return None
+    return tid, sorted(topic_job_records(env.state_dir, tid), key=job_number)
+
+
+def _group_readonly_refusal(env, chat, ref, *, wanted_number: int | None = None) -> str:
+    """Refusal reason when a write tool targets a readable open-group topic, or '' otherwise."""
+    tid, meta = _lookup_cross_chat_meta(env, ref, wanted_number=wanted_number)
+    if not tid or is_external_channel(meta) or meta.get("proxy"):
+        return ""
+    tchat = str(meta.get("chat_id") or "")
+    if not tchat or tchat == chat or butler.is_butler_topic(tid, tchat):
+        return ""
+    if not readable_group_chat(env.state_dir, tchat, access=getattr(getattr(env, "runtime", None), "access", None)):
+        return ""
+    name = f"T{wanted_number}" if wanted_number is not None else label(env, tid, meta)
+    return f"{name} 是{group_label(env.state_dir, tchat)}的话题，只能通过 topic_read 只读查看，不能在私聊里修改或操作"
+
+
+def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False, allow_group=False):
     """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, a project id / lead topic
-    id when ``allow_lead`` is True, or an external-channel topic when ``allow_external`` is True for read-only
-    butler inspection); ValueError otherwise."""
+    id when ``allow_lead`` is True, an external-channel topic when ``allow_external`` is True, or a registered
+    open-group topic when ``allow_group`` is True for read-only inspection); ValueError otherwise."""
     ref = str(ref or "").strip()
     records = topic_jobs(env.state_dir, chat) if records is None else records
     match = re.fullmatch(r"[Tt]?(\d+)", ref)
@@ -269,10 +301,13 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         for topic_id in records:
             if number(env, topic_id) == wanted:
                 return topic_id, records[topic_id]
-        if allow_external:
-            ext = _external_resolve(env, ref, wanted_number=wanted)
-            if ext is not None:
-                return ext
+        if allow_external or allow_group:
+            found = _cross_chat_resolve(env, chat, ref, wanted_number=wanted,
+                                        allow_external=allow_external, allow_group=allow_group)
+            if found is not None:
+                return found
+        elif refusal := _group_readonly_refusal(env, chat, ref, wanted_number=wanted):
+            raise ValueError(refusal)
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
     if ref in records:
         return ref, records[ref]
@@ -280,10 +315,12 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         lead = _lead_resolve(env, chat, ref)
         if lead is not None:
             return lead
-    if allow_external:
-        ext = _external_resolve(env, ref)
-        if ext is not None:
-            return ext
+    if allow_external or allow_group:
+        found = _cross_chat_resolve(env, chat, ref, allow_external=allow_external, allow_group=allow_group)
+        if found is not None:
+            return found
+    elif refusal := _group_readonly_refusal(env, chat, ref):
+        raise ValueError(refusal)
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat \
             and not butler.is_butler_topic(ref, chat):
         return ref, []
@@ -490,6 +527,9 @@ def topic_read(env, request):
     if not chat:
         return reply(False, "还不知道用户的私聊。")
     question_chat = chat
+    is_group = False
+    group_name, starter_name = "", ""
+    access = getattr(getattr(env, "runtime", None), "access", None)
     if str(request.args.get("topic") or "").strip() == BUTLER_REF:
         if butler_topics.lead_of(env, request):
             return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问用户。")
@@ -501,7 +541,8 @@ def topic_read(env, request):
     else:
         topic_id, records = resolve(env, chat, request.args.get("topic"),
                                     allow_lead=not butler_topics.lead_of(env, request),
-                                    allow_external=True)
+                                    allow_external=True,
+                                    allow_group=True)
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
         question_chat = str(data.get("chat_id") or chat)
@@ -511,14 +552,26 @@ def topic_read(env, request):
             lines = [f"专项「{proj.get('name') or '专项'}」负责人（{found_project.id}） · "
                      f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
         else:
-            ext_tag = f" · {external_source_heading(env.state_dir, '', meta=data.get('external_session'))}" if is_external_channel(data) else ""
-            lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)}{ext_tag} · 工作区 {data.get('workspace_name') or '—'} · "
+            if is_external_channel(data):
+                source_tag = f" · {external_source_heading(env.state_dir, '', meta=data.get('external_session'))}"
+            elif question_chat != chat:
+                is_group = True
+                group_name = group_label(env.state_dir, question_chat)
+                starter_name = speaker_label(env.state_dir, question_chat, topic_starter(records), access=access)
+                source_tag = f" · {group_name}" + (f" · 发起人 {starter_name}" if starter_name else "") + " · 只读"
+            else:
+                source_tag = ""
+            lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)}{source_tag} · 工作区 {data.get('workspace_name') or '—'} · "
                      f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
     if not shown:
         lines.append("还没有任务。")
     for record in shown:
         lines.append(f"\n#{record.get('job_id')} {record.get('status') or ''} · 更新 {stamp(when(record))}")
-        lines.append("  用户：" + cut(record.get("user_text") or record.get("prompt_text"), text_chars))
+        who = speaker_label(env.state_dir, question_chat, record.get("sender_id"), access=access) if is_group else ""
+        raw_text = record.get("user_text")
+        if not raw_text:
+            raw_text = record.get("prompt_text")
+        lines.append(f"  {who or '用户'}：" + cut(raw_text, text_chars))
         result = str(record.get("final_text") or "").strip()
         if result:
             lines.append("  结果开头：" + (result if len(result) <= result_chars else result[:result_chars] + "…"))
@@ -539,7 +592,8 @@ def topic_read(env, request):
         ]
     for question in asked:
         lines += ["", *question_lines(question)]
-    return reply(True, "\n".join(lines), topic_id=topic_id, pending_questions=len(asked))
+    extra = {"read_only": True, "group": group_name, "starter": starter_name} if is_group else {}
+    return reply(True, "\n".join(lines), topic_id=topic_id, pending_questions=len(asked), **extra)
 
 
 def workspace_spaces(env):

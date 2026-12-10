@@ -149,14 +149,14 @@ TOOLS = (
                                                     "按链接、路径、内容找是哪个话题做的，用 topics_search"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_LIST_MAX, "description": f"最多几行，默认 {limits.TOPICS_LIST_DEFAULT}"}}}},
     {"name": "topics_search",
-     "description": "按线索搜私聊所有话题每轮（用户话、结果、检查点产物）：1~5 条，链接/路径比关键词准；wiki 未命中时改搜 docx token 或标题词。"
+     "description": "按线索搜私聊与已开放群聊（只读）每轮（用户话、结果、检查点产物）：1~5 条，链接/路径比关键词准；wiki 未命中时改搜 docx token 或标题词。"
                     "命中标首次出现/结果也有/仅提到；多个都像问用户。",
      "input_schema": {"type": "object", "required": ["clues"], "properties": {
          "clues": {"type": "array", "minItems": 1, "maxItems": limits.TOPICS_SEARCH_CLUES_MAX, "items": {"type": "string"},
                    "description": "飞书链接/token、路径或关键词"},
          "limit": {"type": "integer", "minimum": 1, "maximum": limits.TOPICS_SEARCH_MAX, "description": f"最多几轮，默认 {limits.TOPICS_SEARCH_DEFAULT}"}}}},
     {"name": "topic_read",
-     "description": "读话题最近几轮（问题、结论、检查点、步骤与待答问题）；给 job 读指定轮。查进度或替答前用它，别读原始记录文件。",
+     "description": "读私聊、已开放群聊（只读）或外部渠道话题最近几轮（问题、结论、检查点、步骤与待答问题）；给 job 读指定轮。查进度或替答前用它，别读原始记录文件。",
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC,
          "job": {"type": "string", "description": "可选，轮次号（如 2906）"},

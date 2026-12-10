@@ -21,6 +21,9 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
+from covey.app.access import is_proxy_chat, readable_group_chats
+from covey.core import butler
+from covey.core.groups import read_group
 from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
@@ -88,25 +91,34 @@ def _active(folder, now) -> bool:
     return False
 
 
-def topic_numbers(state_dir, chat_id) -> dict:
-    """{T number: topic id} of ``chat_id``'s topics active within RECENT (``_active``), read again when a topic is
-    added (the topics directory's mtime changes) or an hour on. A butler answer quotes other bots' topics too
-    (another bot's "T13" must not link to this chat's month-old T13)."""
+def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
+    """{T number: topic id} of ``chat_id``'s topics active within RECENT (``_active``), plus active topics in
+    registered open groups when ``include_groups`` is True (for read-only private-chat links), read again when a
+    topic is added, the readable groups set changes, or an hour passes."""
     base = Path(state_dir) / "topics"
     try:
         stamp = base.stat().st_mtime
     except OSError:
         return {}
-    key, now = (str(base), str(chat_id)), time.time()
+    groups = readable_group_chats(state_dir) - {str(chat_id)} if include_groups else frozenset()
+    key, now = (str(base), str(chat_id), groups), time.time()
     cached = _index_cache.get(key)
     if cached and cached[0] == stamp and now - cached[2] < 3600:
         return cached[1]
-    numbers = {}
+    numbers, group_numbers = {}, {}
     for path in base.glob("*/topic.json"):
         data = read_object(path)
-        if (data.get("chat_id") == chat_id and isinstance(data.get("topic_number"), int)
-                and _active(path.parent, now)):
-            numbers[data["topic_number"]] = path.parent.name
+        num = data.get("topic_number")
+        if type(num) is not int or not _active(path.parent, now):
+            continue
+        tchat = str(data.get("chat_id") or "")
+        tid = path.parent.name
+        if tchat == chat_id:
+            numbers[num] = tid
+        elif groups and tchat in groups and not data.get("proxy") and not butler.is_butler_topic(tid, tchat):
+            group_numbers[num] = tid
+    if group_numbers:
+        numbers = {**group_numbers, **numbers}
     _index_cache[key] = (stamp, numbers, now)
     return numbers
 
@@ -202,19 +214,24 @@ def link_for(state_dir, topic_id, *, card="", profile=None, fetch=None) -> str:
     root = _where(state_dir, topic_id, str(topic.get("root_id") or ""), profile, fetch)
     if root.get("thread_id"):
         return thread_link(chat, root["thread_id"])
-    return message_link(chat, root["position"]) if root.get("position") else ""
+    if root.get("position"):
+        return message_link(chat, root["position"])
+    saved_thread = str(topic.get("thread_id") or "").strip()
+    return thread_link(chat, saved_thread) if saved_thread else ""
 
 
 def linkify(text, state_dir, chat_id, *, profile=None, fetch=None, skip=(), cards=None) -> str:
-    """``text`` (card Markdown) with each T number of a topic in ``chat_id`` as a link to it, outside code and
-    links already there; ``skip``: topic ids left plain (the card's own topic); ``cards``: {topic id: the card its
-    T number opens} (a relay's own turn), any other opens at its topic's newest card (``link_for``). The messages of up to FETCHES topics
-    are read at once, in parallel, for at most BUDGET seconds (a status list of eleven T numbers added six seconds
-    one by one). Never raises."""
+    """``text`` (card Markdown) with each T number of a topic in ``chat_id`` (and registered open groups when
+    ``chat_id`` is a private chat) as a link to it, outside code and links already there; ``skip``: topic ids left
+    plain (the card's own topic); ``cards``: {topic id: the card its T number opens} (a relay's own turn), any other
+    opens at its topic's newest card (``link_for``). The messages of up to FETCHES topics are read at once, in
+    parallel, for at most BUDGET seconds. Never raises."""
     if not text or "T" not in text:
         return text
     try:
-        numbers = topic_numbers(state_dir, chat_id)
+        state = Path(state_dir)
+        include_groups = bool(chat_id) and not read_group(state, str(chat_id)) and not is_proxy_chat(state, str(chat_id))
+        numbers = topic_numbers(state_dir, chat_id, include_groups=include_groups)
         parts, last = [], 0
         for code in _CODE.finditer(text):
             parts.append((False, text[last:code.start()]))

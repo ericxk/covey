@@ -187,8 +187,8 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 | 工具 | 参数 | 做什么 |
 | --- | --- | --- |
 | `topics_list` | group、query、limit | 按等你 → 有结果没看 → 在做 → 最近列话题 |
-| `topics_search` | clues*、limit | 按线索找是哪个话题哪一轮做的 |
-| `topic_read` | topic*、job、turns | 读话题最近几轮：问题、结论、检查点、没答的问题 |
+| `topics_search` | clues*、limit | 按线索找私聊和已开放群聊（只读）里是哪个话题哪一轮做的 |
+| `topic_read` | topic*、job、turns | 读私聊、已开放群聊（只读，标明所属群和发起人）或外部渠道话题最近几轮：问题、结论、检查点、没答的问题 |
 | `repos_list` | 无 | 列主目录、常用路径（名字、状态：可写、只读、冻结，原地改的标出，用途、路径）和调用的这个话题在改、在读的仓库（`app/turns/repos_turn.py` 的 `repos_list`，结构化结果另放在 `data` 里）；常用路径里还没有仓库时列登记的工作区 |
 | `repos_edit` | `action`（`add` 记下、`set` 改用途或状态、`remove` 去掉）、`path`（`add` 的绝对路径，设备上的写 `别名:/绝对路径`）或 `name`、可选 `note`、`status`（`set` 的 `active`、`readonly`、`frozen`） | 用户明说要记住、改、去掉一个常用路径时当场改，回执是那一句“已记下常用路径：foo（推荐服务）”，没给用途时按它的 README、`AGENTS.md` 开头补一句（`app/butler/butler_tools.py` 的 `repos_edit`，经 `app/launch/path_notes.py` 的 `apply_edit` 和 `core/path_memory.py` 执行）；设备要已在设备名单里，设备本身的可写、只读不改；管家这一轮的任务记录里也记一行（`repo_notes`），答案卡另发时带「不对」 |
 | `topic_start` | title*、prompt*、user_requested*、why*、repos、workspace、local、memory、attachments、message、criteria、harness、model、effort、basis | 为新的事开话题，从主目录直接开工；`local: false` 是用不上本机仓库和文件的外部话题（见[外部话题](#外部话题)）；`memory` 是带给它的记忆短码（见[派活时挑带](#派活时挑带)）；`repos` 是要用的仓库（`[{name, mode: read|write}]`，最多 10 项，冻结或只读的仓库不能写）；旧参数 `workspace` 当作一项只读仓库；`message` 见[一轮几条消息](#一轮几条消息)；填了 harness、model、effort 要写 basis（见下面[点名配置的依据](#点名配置的依据)） |
@@ -222,7 +222,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 
 ### 按线索找话题
 
-`topics_search`（`app/butler/butler_search.py`）一次 1 到 `MAX_CLUES`（5）条线索（飞书链接、token、路径或关键词），搜用户私聊每个话题每一轮的用户原话、结果、状态行和检查点，按匹配程度排序、按话题分组列出。不读会话原文、不搜群聊、不加锁。匹配和排序的规则见[实现细节 · 按线索找话题的细节](butler-internals.md#按线索找话题的细节)。
+`topics_search`（`app/butler/butler_search.py`）一次 1 到 `MAX_CLUES`（5）条线索（飞书链接、token、路径或关键词），搜用户私聊和已登记开放群聊（只读，不含未登记、停用、外部、代答或机器人已离开的群）每个话题每一轮的用户原话、结果、状态行和检查点，按匹配程度排序、按话题分组列出；命中群聊话题时标明所属群、发起人与每轮发送人。不读会话原文、不加锁。匹配和排序的规则见[实现细节 · 按线索找话题的细节](butler-internals.md#按线索找话题的细节)。
 
 ## 开话题、转交、分叉
 
@@ -398,7 +398,7 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 
 ## 话题链接
 
-管家卡、回带卡上的 T 号是链接（`app/topic_links.py` 的 `linkify`），打开话题并停在一张卡上：回带卡上它自己的话题停在回带的那一轮的卡，别的停在最新的任务卡。
+管家卡、回带卡上的 T 号是链接（`app/topic_links.py` 的 `linkify`），打开话题并停在一张卡上：回带卡上它自己的话题停在回带的那一轮的卡，别的停在最新的任务卡。私聊里提到已登记开放群聊的活跃话题号也会自动生成只读跳转链接；未登记、停用、外部、代答或机器人已离开的群不生成链接，群聊内也不跨群生成其它群的链接。
 
 - 有话题串的用 applink `client/thread/open?…&thread_position=…`，读不到位置时只打开话题串。
 - 位置由 `feishu/message_read.py` 的 `fetch_message_detail` 读一次，记在 `<state>/topic-links.json`，每个话题留 `KEPT`（8）条。

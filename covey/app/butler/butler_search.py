@@ -28,15 +28,18 @@ import re
 import time
 from pathlib import Path
 
+from covey.app.access import group_label, readable_group_chats, speaker_label
 from covey.app.butler.butler_env import reply
-from covey.app.butler.butler_tools import label, title, when
+from covey.app.butler.butler_tools import label, title, topic_starter, when
 from covey.core.board_read import job_number
 from covey.core import butler, butler_tracks, collab, limits, projects
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import jobs_dir
+from covey.core.jobs import jobs_dir, topic_job_records
+from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.statuses import ENDED
 from covey.core.text import stamp
+from covey.core.topics import topic_file
 
 LIMIT, MAX_LIMIT = limits.TOPICS_SEARCH_DEFAULT, limits.TOPICS_SEARCH_MAX  # Turns shown.
 MAX_CLUES = limits.TOPICS_SEARCH_CLUES_MAX
@@ -52,8 +55,8 @@ CHECKPOINT_NAMES = {"phase": "阶段", "completed": "做完的步骤", "artifact
                     "next_step": "下一步", "question": "在问", "questions": "问题", "saved_user_answers": "用户的回答"}
 FIRST, ALSO, LATER, MENTIONED = "第一次出现", "结果里也有", "后续沿用", "只是提到"
 CLASS_WEIGHT = {FIRST: 3, ALSO: 2, LATER: 1, MENTIONED: 1}
-KEPT = ("topic_id", "job_id", "status", "user_text", "prompt_text", "final_text", "status_message", "checkpoint_path",
-        "updated_at", "created_at", "workspace_name")  # Of a job record: what a search reads.
+KEPT = ("topic_id", "chat_id", "sender_id", "job_id", "status", "user_text", "prompt_text", "final_text",
+        "status_message", "checkpoint_path", "updated_at", "created_at", "workspace_name")  # Of a job record: what a search reads.
 KIND_NAMES = {"token": "token", "path": "路径", "keyword": "关键词"}
 NOTHING = ("没有命中：话题的记录（用户的话、结果、检查点）里没有这些线索。wiki 链接可先查出它对应的 docx token 再搜，"
            "也可以读文档，用标题或正文里的词再搜；还找不到就告诉用户没找到来源。")
@@ -166,18 +169,34 @@ class Hit:
 
 
 def turns_of(env, chat, include_leads=True):
-    """Each turn of the owner's topics (and project leads when ``include_leads`` is True, i.e. butler search),
-    excluding the butler's own slots and 咨询通道, oldest first: its KEPT fields, taken from the jobs/ cache."""
+    """Each turn of the owner's topics (and project leads when ``include_leads`` is True, i.e. butler search)
+    plus registered open-group topics read-only, excluding the butler's own slots and 咨询通道, oldest first:
+    its KEPT fields, taken from the jobs/ cache."""
+    access = getattr(getattr(env, "runtime", None), "access", None)
+    group_chats = readable_group_chats(env.state_dir, access=access) - {chat}
+    allowed = frozenset({chat, *group_chats})
+    proxy_cache: dict[str, bool] = {}
     kept = []
 
     def keep(record):
         topic_id = record.get("topic_id")
-        if (isinstance(topic_id, str) and topic_id and butler_tracks.track_of(topic_id, chat) is None
-                and not collab.is_channel(topic_id)
-                and (include_leads or not projects.is_lead_topic(env.state_dir, topic_id, chat))):
-            kept.append({key: record.get(key) for key in KEPT})
+        record_chat = str(record.get("chat_id") or "")
+        if not (isinstance(topic_id, str) and topic_id and record_chat in allowed) or collab.is_channel(topic_id):
+            return False
+        if record_chat == chat:
+            if (butler_tracks.track_of(topic_id, chat) is not None
+                    or (not include_leads and projects.is_lead_topic(env.state_dir, topic_id, chat))):
+                return False
+        else:
+            if butler.is_butler_topic(topic_id, record_chat):
+                return False
+            if topic_id not in proxy_cache:
+                proxy_cache[topic_id] = bool(read_object(topic_file(Path(env.state_dir), topic_id)).get("proxy"))
+            if proxy_cache[topic_id]:
+                return False
+        kept.append({key: record.get(key) for key in KEPT})
         return False
-    directory_store(jobs_dir(env.state_dir)).query(keep, chat_id=chat)
+    directory_store(jobs_dir(env.state_dir)).query(keep, chat_id=allowed if len(allowed) > 1 else chat)
     return sorted(kept, key=job_number)
 
 
@@ -219,22 +238,27 @@ def search(env, chat, clues, include_leads=True):
     return hits, counts
 
 
-def hit_line(hit, many):
+def hit_line(hit, many, speaker=""):
     parts = []
     for index, kind, where, text, whole in hit.found:
         mark = f"[{index + 1}] " if many else ""
         parts.append(f"{mark}{kind}{'' if whole else '（部分匹配）'} · {where}：{text}")
-    return f"  #{hit.record.get('job_id')} · {stamp(when(hit.record))} · " + "；".join(parts)
+    who = f" · {speaker}" if speaker else ""
+    return f"  #{hit.record.get('job_id')} · {stamp(when(hit.record))}{who} · " + "；".join(parts)
 
 
-def _topic_heading(env, topic_id) -> tuple[str, str]:
-    """(heading prefix, short reference for topic_read) of ``topic_id``: project lead name + pid when it is a lead."""
+def _topic_heading(env, topic_id, *, chat="", topic_chat="", starter="") -> tuple[str, str]:
+    """(heading prefix, short reference for topic_read) of ``topic_id``: project lead name + pid when it is a lead,
+    or group label + starter + 只读 when it belongs to a registered open group."""
     found = projects.topic_project(env.state_dir, topic_id)
     if found is not None and found.role == projects.LEAD:
         rec = projects.read_record(env.state_dir, found.id) or {}
         name = str(rec.get("name") or "专项")[:TITLE_CHARS]
         return f"专项「{name}」负责人（{found.id}）", found.id
     ref = label(env, topic_id)
+    if topic_chat and chat and topic_chat != chat:
+        tag = f" · {group_label(env.state_dir, topic_chat)}" + (f" · 发起人 {starter}" if starter else "") + " · 只读"
+        return f"{ref} · {title(env, topic_id)[:TITLE_CHARS]}{tag}", ref
     return f"{ref} · {title(env, topic_id)[:TITLE_CHARS]}", ref
 
 
@@ -260,12 +284,22 @@ def topics_search(env, request):
         if hit.topic_id not in by_topic:
             order.append(hit.topic_id)
         by_topic.setdefault(hit.topic_id, []).append(hit)
+    access = getattr(getattr(env, "runtime", None), "access", None)
     lines = [*heads]
     for topic_id in order:
-        heading, _ = _topic_heading(env, topic_id)
+        topic_chat = str(by_topic[topic_id][0].record.get("chat_id") or chat)
+        is_group = bool(topic_chat and topic_chat != chat)
+        starter = ""
+        if is_group:
+            all_records = sorted(topic_job_records(env.state_dir, topic_id, chat_id=topic_chat), key=job_number)
+            starter = speaker_label(env.state_dir, topic_chat, topic_starter(all_records), access=access)
+        heading, _ = _topic_heading(env, topic_id, chat=chat, topic_chat=topic_chat, starter=starter)
         workspace = str(by_topic[topic_id][-1].record.get("workspace_name") or "—")
         lines.append(f"{heading} · {workspace} · {topic_id}")
-        lines += [hit_line(hit, many) for hit in sorted(by_topic[topic_id], key=lambda hit: job_number(hit.record))]
+        for hit in sorted(by_topic[topic_id], key=lambda item: job_number(item.record)):
+            turn_speaker = (speaker_label(env.state_dir, topic_chat, hit.record.get("sender_id"), access=access)
+                            if is_group else "")
+            lines.append(hit_line(hit, many, speaker=turn_speaker))
     if len(hits) > len(shown):
         lines.append(f"（共 {len(hits)} 轮命中，只列了最可能的 {len(shown)} 轮；加线索或换更具体的词缩小）")
     lines.append("用 topic_read 的 job 读某一轮的全文。")

@@ -86,7 +86,7 @@ class Admission:
     group: bool
 
 
-def _proxy_chat(state_dir, chat_id) -> bool:
+def is_proxy_chat(state_dir, chat_id) -> bool:
     """Whether ``chat_id`` is a proxy group recorded in ``state_dir``."""
     if not chat_id or state_dir is None:
         return False
@@ -94,6 +94,74 @@ def _proxy_chat(state_dir, chat_id) -> bool:
         return True
     return any(c.get('kind') == 'group' and chat_id in (c.get('chat_id'), c.get('target'))
                for c in read_contacts(state_dir))
+
+
+def readable_group_chat(state_dir, chat_id, access=None) -> bool:
+    """Whether ``chat_id`` is a registered active non-external team group the bot is still in,
+    visible read-only to the butler and project leads."""
+    cid = str(chat_id or '')
+    if not cid or state_dir is None:
+        return False
+    base = Path(state_dir)
+    if access is not None and hasattr(access, 'readable_group'):
+        return bool(access.readable_group(cid))
+    record = read_group(base, cid)
+    if record.get('deactivated_at'):
+        return False
+    space = spaces.read_space(base, cid)
+    if space.get('left') is True:
+        return False
+    if access is not None and hasattr(access, 'active'):
+        if not access.active(cid):
+            return False
+        if hasattr(access, 'proxy_chat') and access.proxy_chat(cid):
+            return False
+        return True
+    if record.get('active') is not True or record.get('external') is not False:
+        return False
+    if is_proxy_chat(base, cid) or space.get('kind') in (spaces.PERSONAL, spaces.PROXY):
+        return False
+    return True
+
+
+def readable_group_chats(state_dir, access=None) -> frozenset[str]:
+    """The chat_ids of registered active open groups visible read-only to the butler and project leads."""
+    if state_dir is None:
+        return frozenset()
+    if access is not None and hasattr(access, 'readable_groups'):
+        return frozenset(access.readable_groups())
+    base = Path(state_dir)
+    return frozenset(
+        record['chat_id']
+        for record in list_groups(base)
+        if readable_group_chat(base, record.get('chat_id'), access=access)
+    )
+
+
+def group_label(state_dir, chat_id) -> str:
+    """Display label of group ``chat_id`` for read-only butler/lead outputs."""
+    cid = str(chat_id or '')
+    title = str(spaces.read_space(Path(state_dir), cid).get('title') or '').strip() if state_dir else ''
+    if title:
+        return f'群聊「{title}」'
+    tail = cid[-8:]
+    return f'群聊（{tail}）' if tail else '群聊'
+
+
+def speaker_label(state_dir, chat_id, sender_id, access=None) -> str:
+    """Human-readable speaker name in group ``chat_id`` via core/by_line.py ``speaker``."""
+    sender = str(sender_id or '').strip()
+    if not sender:
+        return ''
+    if access is not None and hasattr(access, 'speaker'):
+        return str(access.speaker(chat_id, sender) or '')
+    owner = False
+    if access is not None and hasattr(access, 'is_owner'):
+        owner = bool(access.is_owner(sender))
+    elif access is not None and hasattr(access, 'owner_id'):
+        owner_id = str(access.owner_id() or '').strip()
+        owner = bool(owner_id) and sender == owner_id
+    return by_line.speaker(Path(state_dir) if state_dir is not None else None, chat_id, sender, owner)
 
 
 def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
@@ -113,7 +181,7 @@ def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
             return False
         return not read_group(state_dir, chat) and spaces.read_space(state_dir, chat).get('kind') not in (
             spaces.TEAM, spaces.PROXY)
-    if state_dir is None or _proxy_chat(state_dir, chat):
+    if state_dir is None or is_proxy_chat(state_dir, chat):
         return False
     base = Path(state_dir)
     owner_saved = read_object(base / OWNER_CHAT)
@@ -276,6 +344,27 @@ class Access:
         record = self.group(chat_id)
         return record.get('active') is True and record.get('external') is False
 
+    def readable_group(self, chat_id) -> bool:
+        """Whether topics in group ``chat_id`` are visible read-only to the butler and project leads:
+        a registered active non-external team group that is neither a proxy chat nor marked left."""
+        cid = str(chat_id or '')
+        if not cid or not self.active(cid) or self.proxy_chat(cid):
+            return False
+        if self.group(cid).get('deactivated_at'):
+            return False
+        return spaces.read_space(self.runtime.state_dir, cid).get('left') is not True
+
+    def readable_groups(self) -> frozenset[str]:
+        """The chat_ids of registered active team groups visible read-only to the butler and project leads."""
+        state = self.runtime.state_dir
+        if state is None:
+            return frozenset()
+        return frozenset(
+            record['chat_id']
+            for record in list_groups(state)
+            if self.readable_group(record.get('chat_id'))
+        )
+
     def allows(self, user_id, chat_id) -> bool:
         """A click or a routed message from ``user_id`` in ``chat_id``: the owner, or an active group."""
         return self.is_owner(user_id) or bool(user_id and self.active(chat_id))
@@ -342,7 +431,7 @@ class Access:
     def proxy_chat(self, chat_id) -> bool:
         """Whether the proxy uses group ``chat_id`` (its own group or a whitelisted one): it sends as the owner there,
         so a message without the @ there may be its reply rather than the owner's words."""
-        return _proxy_chat(self.runtime.state_dir, chat_id)
+        return is_proxy_chat(self.runtime.state_dir, chat_id)
 
     def owner_turn(self, chat_id, sender_id) -> bool:
         """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/turns/runs.py): when the message

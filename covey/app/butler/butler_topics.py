@@ -42,6 +42,7 @@ from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
+from covey.app.access import group_label, readable_group_chat
 from covey.app.butler import config_basis, butler_handoff
 from covey.app.launch import repo_peers
 from covey.app.project import dispatch_cards
@@ -68,7 +69,7 @@ from covey.core.butler import is_butler_topic, is_lead
 from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history
 from covey.core.steer import SteerRefused, SteerUncertain
-from covey.core.topics import (claim_area_root, load_topic, mark_home, message_topic, read_topic, topic_label,
+from covey.core.topics import (claim_area_root, find_topic_by_number, load_topic, mark_home, message_topic, read_topic, topic_label,
                                        retired_topic, start_marks, topic_file, topic_files, topic_title, workspace_locked)
 from covey.core.workspaces import RUN_MODES, config_path, load_config, topic_context, touch_workspace
 from covey.feishu.messenger import CardWriteOp, deliver_card
@@ -194,6 +195,12 @@ def topic_ref(env, chat, name):
     elif re.fullmatch("[0-9a-f]{16,128}", text):
         found = text
     if not found:
+        if number:
+            meta = find_topic_by_number(env.state_dir, int(number.group(1)))
+            gchat = str((meta or {}).get("chat_id") or "")
+            if (isinstance(meta, dict) and gchat and gchat != chat and not meta.get("proxy")
+                    and readable_group_chat(env.state_dir, gchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+                return f"T{int(number.group(1))} 是{group_label(env.state_dir, gchat)}的话题，管家和负责人只能通过 topic_read 只读查看，不能发送消息或改动。"
         return f"没有找到话题 {text or '（空）'}：用 topics_list 查 T 号。"
     if is_lead(found, chat):
         # A project's lead is of the butler's family but is not "the butler itself": say whose topic it is and where to go.
@@ -210,6 +217,12 @@ def topic_ref(env, chat, name):
                 "或者用 topic_start 开一个新话题。")
     target = env.topics.target(Path(env.state_dir), found, chat)
     if target is None:
+        meta = read_object(topic_file(Path(env.state_dir), found))
+        gchat = str(meta.get("chat_id") or "")
+        if (gchat and gchat != chat and not meta.get("proxy")
+                and readable_group_chat(env.state_dir, gchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+            shown = topic_label(Path(env.state_dir), found) or text
+            return f"{shown} 是{group_label(env.state_dir, gchat)}的话题，管家和负责人只能通过 topic_read 只读查看，不能发送消息或改动。"
         return f"话题 {text} 不在用户私聊里，或者它用的 Harness 本机器人没有启用。"
     if target[2].get("proxy"):
         return f"{text} 是代答话题，管家不往里转话。"
