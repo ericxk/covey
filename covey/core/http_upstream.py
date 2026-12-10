@@ -74,12 +74,18 @@ class KeepAlive:
         self.clock = clock
         self.sleep = sleep
         self._ssl = None
+        self._local = threading.local()
+
+    @property
+    def last_retry_after(self) -> str | None:
+        return getattr(self._local, "retry_after", None)
 
     def send(self, method, url, body, headers, timeout):
         """(status, body bytes) of one request. OSError when no answer came."""
         import http.client
         import ssl
         from urllib.parse import urlsplit
+        self._local.retry_after = None
         parts = urlsplit(url)
         path = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
         key = (parts.hostname, parts.port or 443)
@@ -112,6 +118,8 @@ class KeepAlive:
                 self.discard(conn)
             else:
                 self.give_back(key, conn)
+            response_headers = getattr(response, "headers", None)
+            self._local.retry_after = response_headers.get("Retry-After") if response_headers is not None else None
             return response.status, data
         raise OSError("no answer")  # Not reached: the second attempt returns or raises.
 

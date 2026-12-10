@@ -1,9 +1,13 @@
 """网页工作台同步的上限与节流 (app/web/web_push_client.py, core/web_sync.py, data contract v44): a page that says what it takes (``limits`` in
 its answers) gets batches of up to 5 MB and images of up to 3 MB, a page that says nothing gets 1 MB and 700 KB as before, another page
-starts from nothing again; requests to an https:// page go through one token bucket for all the threads of a client (8 a second, 10 at
-once, waiting 2 s at most) and a 429 holds them all back 1.5 s; a self-hosted page on loopback (http://) is not paced."""
+starts from nothing again; requests to an https:// page go through one token bucket for all the threads of a client (6 a second, 4 at
+once; urgent requests wait 2 s at most, background requests wait out cooldown/refill without overdrawing) and a 429 holds them all back
+for Retry-After (bounded) or 1.5 s; a self-hosted page on loopback (http://) is not paced."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+import http.client
 import json
 import os
 import random
@@ -16,7 +20,7 @@ from unittest import mock
 
 from covey.app.web import web_images
 from covey.app.web import web_sync as app_web
-from covey.app.web.web_push_client import Client, Gate, SmoothPacer, WebError
+from covey.app.web.web_push_client import Client, Gate, MAX_RETRY_AFTER, SmoothPacer, WebError, parse_retry_after
 from covey.core import http_upstream, web_sync
 from covey.core.serving import LoopbackServer
 from covey.core.state import write_json
@@ -93,22 +97,42 @@ class GateTest(unittest.TestCase):
 
     def test_a_burst_goes_at_once_and_the_rest_at_the_rate(self):
         gate, clock = self.gate(reserve=0)
-        waits = [gate.take() for _ in range(10)]
-        self.assertEqual(waits, [0.0] * 10)
+        waits = [gate.take() for _ in range(4)]
+        self.assertEqual(waits, [0.0] * 4)
         began = clock.now
-        for _ in range(16):
+        for _ in range(12):
             gate.take()
-        self.assertAlmostEqual(clock.now - began, 16 / 8, places=6)  # 8 a second after the first 10.
+        self.assertAlmostEqual(clock.now - began, 12 / 6, places=6)  # 6 a second after the initial burst of 4.
 
-    def test_a_request_waits_two_seconds_at_most_and_then_goes(self):
+    def test_an_urgent_request_waits_two_seconds_at_most_and_then_goes(self):
         gate, clock = self.gate(rate=0.01, burst=1)
-        self.assertEqual(gate.take(), 0.0)
-        self.assertAlmostEqual(gate.take(), 2.0)
+        self.assertEqual(gate.take(urgent=True), 0.0)
+        self.assertAlmostEqual(gate.take(urgent=True), 2.0)
         self.assertLessEqual(max(clock.slept), 2.0)
         self.assertGreaterEqual(gate.tokens, -gate.burst)  # Going anyway leaves a debt of a burst at most.
         for _ in range(5):
-            gate.take()
+            gate.take(urgent=True)
         self.assertGreaterEqual(gate.tokens, -gate.burst)
+
+    def test_background_request_never_overdraws_during_cooldown_or_empty_bucket(self):
+        # 1) Active cooldown longer than WAIT_MOST: non-urgent traffic waits until cooldown ends + 1 real token refills.
+        gate, clock = self.gate()
+        gate.cool(3.0)
+        began = clock.now
+        waited = gate.take(most=2.0, urgent=False)
+        self.assertAlmostEqual(waited, 3.0 + 1 / 6, places=6)
+        self.assertAlmostEqual(clock.now - began, 3.0 + 1 / 6, places=6)
+        self.assertGreaterEqual(gate.tokens, 0.0)
+
+        # 2) Empty slow bucket: non-urgent traffic waits past WAIT_MOST for a real token rather than going negative.
+        slow, slow_clock = self.gate(rate=0.25, burst=4.0, reserve=2.0)
+        for _ in range(4):
+            self.assertEqual(slow.take(urgent=True), 0.0)
+        began = slow_clock.now
+        waited = slow.take(most=2.0, urgent=False)
+        self.assertAlmostEqual(waited, 4.0, places=6)
+        self.assertAlmostEqual(slow_clock.now - began, 4.0, places=6)
+        self.assertGreaterEqual(slow.tokens, 0.0)
 
     def test_a_429_holds_every_request_back_a_moment_then_they_go_from_no_tokens(self):
         gate, clock = self.gate(reserve=0)
@@ -117,15 +141,15 @@ class GateTest(unittest.TestCase):
         began = clock.now
         gate.take()
         self.assertGreaterEqual(clock.now - began, 1.5)
-        self.assertLess(clock.now - began, 1.5 + 2 / 8)
+        self.assertLess(clock.now - began, 1.5 + 2 / 6)
         again = clock.now
         gate.take()
-        self.assertAlmostEqual(clock.now - again, 1 / 8, places=6)  # No burst saved up while cooling.
+        self.assertAlmostEqual(clock.now - again, 1 / 6, places=6)  # No burst saved up while cooling.
 
     def test_the_background_leaves_tokens_for_the_owners_operations(self):
-        """2026-12-01 T1083: a pass's burst of batches took every token and the inbox, an ack and a touch waited behind it."""
+        """A background burst leaves RESERVE tokens untouched so urgent clicks get immediate tokens."""
         gate, clock = self.gate()
-        self.assertEqual([gate.take() for _ in range(8)], [0.0] * 8)  # BURST less RESERVE at once.
+        self.assertEqual([gate.take() for _ in range(2)], [0.0] * 2)  # BURST (4) less RESERVE (2) at once.
         self.assertEqual([gate.take(urgent=True) for _ in range(2)], [0.0, 0.0])  # The reserve is the urgent ones'.
         began = clock.now
         gate.take()
@@ -186,6 +210,7 @@ class Recorder:
 
     def __init__(self):
         self.calls = []
+        self.cooled = []
 
     def take(self, most=2.0):
         self.calls.append("take")
@@ -193,6 +218,7 @@ class Recorder:
 
     def cool(self, seconds=1.5):
         self.calls.append("cool")
+        self.cooled.append(seconds)
 
 
 class ClientTest(unittest.TestCase):
@@ -274,6 +300,41 @@ class ClientTest(unittest.TestCase):
         with self.assertRaises(WebError):
             self.client.request("GET", "/sync/inbox?after=0")
         self.assertEqual(self.gate.calls, ["take"])
+
+    def test_429_retry_after_header_is_parsed_bounded_and_applied_to_gate(self):
+        self.assertEqual(parse_retry_after("2.5"), 2.5)
+        self.assertEqual(parse_retry_after("120"), MAX_RETRY_AFTER)
+        for bad in (None, "", "0", "-2", "abc", "nan", "inf"):
+            self.assertIsNone(parse_retry_after(bad), bad)
+        future_hdr = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=3), usegmt=True)
+        parsed_future = parse_retry_after(future_hdr)
+        self.assertIsNotNone(parsed_future)
+        self.assertGreater(parsed_future, 0.0)
+        self.assertLessEqual(parsed_future, MAX_RETRY_AFTER)
+        past_hdr = format_datetime(datetime.now(timezone.utc) - timedelta(seconds=10), usegmt=True)
+        self.assertIsNone(parse_retry_after(past_hdr))
+
+        # KeepAlive forwards the Retry-After header via last_retry_after while keeping its (status, data) tuple contract.
+        def handle(handler, body):
+            handler.send_response(429)
+            handler.send_header("Retry-After", "3")
+            handler.send_header("Content-Length", "0")
+            handler.end_headers()
+
+        with LoopbackServer(handle, "web-retry-after-fake") as server:
+            kept = http_upstream.KeepAlive(
+                factory=lambda host, port, timeout: http.client.HTTPConnection(host, port, timeout=timeout)
+            )
+            self.addCleanup(kept.close)
+            self.client.kept = kept
+            self.client.config = web_sync.Config(server.base_url.replace("http://", "https://"), "fake-key")
+            self.client.loaded = time.monotonic()
+            with self.assertRaises(WebError) as caught:
+                self.client.request("POST", "/sync/upsert", {"items": []})
+        self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(caught.exception.retry_after, 3.0)
+        self.assertEqual(self.gate.calls, ["take", "cool"])
+        self.assertEqual(self.gate.cooled, [3.0])
 
     def test_a_self_hosted_page_on_loopback_is_not_paced(self):
         statuses = [200, 429, 200]
@@ -359,6 +420,134 @@ class PushTest(WebCase):
             self.sync.push_once(T0 + 3)
         self.assertTrue(cut.call_args_list)
         self.assertEqual({call.args[1] for call in cut.call_args_list}, {5_000_000})
+
+
+class Sync429RetryTest(WebCase):
+    def test_push_hot_retries_once_on_429_respecting_retry_after_and_stops_on_shutdown(self):
+        self.topic(status="running")
+        real_request = self.sync.client.request
+        calls = {"topic_batch": 0}
+
+        def flaky(method, path, body=None):
+            if path == "/sync/upsert" and any(it.get("type") == "topic" for it in (body or {}).get("items") or ()):
+                calls["topic_batch"] += 1
+                if calls["topic_batch"] == 1:
+                    raise WebError("http 429", 429, retry_after=2.5)
+            return real_request(method, path, body)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=flaky), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            sent = self.sync.push_hot(T0)
+        self.assertGreater(sent, 0)
+        self.assertEqual(calls["topic_batch"], 2)
+        waited.assert_called_once_with(2.5)
+
+        # Two consecutive 429s do not spin forever: the second raises after one retry.
+        self.topic(title="账单二", status="running")
+        self.sync.collector.touch(TOPIC)
+        with mock.patch.object(self.sync.client, "request", side_effect=WebError("http 429", 429)) as req, \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            with self.assertRaises(WebError) as caught:
+                self.sync.push_hot(T0 + 1)
+        self.assertEqual(caught.exception.status, 429)
+        self.assertEqual(req.call_count, 2)
+        waited.assert_called_once_with(app_web.SYNC_429_RETRY_WAIT)
+
+        # Shutdown cancels the retry immediately without a second HTTP attempt.
+        self.topic(title="账单三", status="running")
+        self.sync.collector.touch(TOPIC)
+        with mock.patch.object(self.sync.client, "request", side_effect=WebError("http 429", 429)) as req, \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=True) as waited:
+            with self.assertRaises(WebError):
+                self.sync.push_hot(T0 + 2)
+        self.assertEqual(req.call_count, 1)
+        waited.assert_called_once_with(app_web.SYNC_429_RETRY_WAIT)
+
+    def test_push_plugins_retries_once_on_429_without_logging_error_or_cooldown(self):
+        self.sync.heard_answer({"contract": web_sync.PLUGINS_FROM})
+        fake_builder = SimpleNamespace(
+            stamps=lambda: ("v1",),
+            build_all=lambda: {
+                "plugin:item:demo": {"v": 80, "id": "demo", "status": "running"},
+                "plugin:index": {"v": 80, "items": [{"id": "demo"}]},
+            },
+        )
+        real_request = self.sync.client.request
+        calls = {"n": 0}
+
+        def flaky(method, path, body=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise WebError("http 429", 429, retry_after=1.9)
+            return real_request(method, path, body)
+
+        with mock.patch.object(self.sync.ops, "_web_plugins", fake_builder), \
+                mock.patch.object(self.sync.client, "request", side_effect=flaky), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            pushed = self.sync.push_plugins()
+        self.assertEqual(pushed, 2)
+        self.assertEqual(calls["n"], 3)  # detail batch retried once (2 calls) + index batch (1 call).
+        self.assertEqual(self.sync.plugins_failed, 0)
+        self.assertEqual(self.sync.plugins_wait, 0.0)
+        self.assertFalse(any("web plugins not pushed" in line for line in self.logs))
+        waited.assert_called_once_with(1.9)
+
+    def test_inbox_once_retries_once_on_429_for_poll_and_late_ack(self):
+        real_request = self.sync.client.request
+        poll_hits = {"n": 0}
+
+        def flaky_poll(method, path, body=None):
+            if method == "GET" and path.startswith("/sync/inbox"):
+                poll_hits["n"] += 1
+                if poll_hits["n"] == 1:
+                    raise WebError("http 429", 429, retry_after=2.2)
+            return real_request(method, path) if body is None else real_request(method, path, body)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=flaky_poll), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            self.assertEqual(self.sync.inbox_once(), 0)
+        self.assertEqual(poll_hits["n"], 2)
+        waited.assert_called_once_with(2.2)
+
+        # Late ack replay on inbox_once also retries once on 429.
+        ledger = self.sync.ledger
+        ledger.take("op_late_429", 7)
+        ledger.finish("op_late_429", "done", "ok")
+        self.web.op("seen", 7, "op_late_429", topic=TOPIC)
+        ack_hits = {"n": 0}
+
+        def flaky_late_ack(method, path, body=None):
+            if method == "POST" and path == "/sync/ack":
+                ack_hits["n"] += 1
+                if ack_hits["n"] == 1:
+                    raise WebError("http 429", 429)
+            return real_request(method, path) if body is None else real_request(method, path, body)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=flaky_late_ack), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            self.sync.inbox_once()
+        self.assertEqual(ack_hits["n"], 2)
+        self.assertEqual(self.sync.inbox_ack_failed, 0)
+        waited.assert_called_once_with(app_web.SYNC_429_RETRY_WAIT)
+
+    def test_ack_429_retry_prefers_retry_after_when_present(self):
+        self.sync.inbox_once()
+        ack_hits = {"n": 0}
+
+        def flaky_ack(method, path, body=None):
+            if path == "/sync/ack":
+                ack_hits["n"] += 1
+                if ack_hits["n"] == 1:
+                    raise WebError("http 429", 429, retry_after=2.4)
+                return {"ok": True}
+            return {"ok": True}
+
+        with mock.patch.object(self.sync.client, "request", side_effect=flaky_ack), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            ok = self.sync.ack("plugin_op", 9002, "op_429_ra", "done", self.sync.ledger, None, data={"ok": True}, message="", skip_ledger=True)
+        self.assertTrue(ok)
+        self.assertEqual(ack_hits["n"], 2)
+        waited.assert_called_once_with(2.4)
 
 
 @unittest.skipUnless(Image, "needs Pillow (optional)")

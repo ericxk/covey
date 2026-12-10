@@ -3,12 +3,14 @@ behind when it is stuck, is core/loops.py ``Worker``. No records are read here.
 
 - What the page says it takes (data contract v44, ``limits`` in its answers) is kept, and the batches and images are as large as that
   allows (``Client.batch_bytes``, ``Client.image_bytes``); a page that says nothing gets what it got before.
-- Requests to an https:// page (on the full-stack app platform, behind Feishu's gateway: about 10 a second a key, then 429 with no Retry-After, T874) go through
-  one ``Gate`` for all the threads of a Client: RATE a second, BURST at once; after a 429 every thread waits COOL_SECONDS. A request
-  waits WAIT_MOST seconds at most and then goes anyway. A page on this machine's loopback (http://, self-hosted) has no gateway: no gate.
+- Requests to an https:// page (behind the hosted gateway: about 10 a second a key, then 429) go through one ``Gate`` for all
+  the threads of a Client: RATE a second, BURST at once; after a 429 every thread waits ``Retry-After`` (when present and
+  bounded) or COOL_SECONDS. Urgent requests wait WAIT_MOST seconds at most so interactive clicks never stall; non-urgent
+  background requests never bypass an active cooldown or spend into negative token debt. A page on this machine's loopback
+  (http://, self-hosted) has no gateway: no gate.
   The owner's operations come first (``Client.urgent``: the inbox, an operation's pushes and ack, the touch of what it changed): the
-  background's requests (the quick looks, the pass, images) leave RESERVE tokens of the bucket to them, so a pass's burst of batches
-  never makes a click wait for a token (2026-12-01 T1083).
+  background's requests (the quick looks, the pass, images) leave RESERVE tokens of the bucket to them while waiting within
+  WAIT_MOST, so a pass's burst of batches never makes a click wait for a token.
 - How fast the way to the page carries a request is measured on each one of RATE_MIN_BYTES or more (``Client.rate``, an average that
   follows the last few), and a batch or an image is no larger than a few seconds of it (core/web_sync.py ``batch_bytes``): through the
   dev machine's proxy 5 MB took 52 s and the quick look took it for stuck (2026-11-27 T876). The config's ``direct`` reaches the page
@@ -18,7 +20,10 @@ behind when it is stuck, is core/loops.py ``Worker``. No records are read here.
 from __future__ import annotations
 
 import contextlib
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import json
+import math
 import os
 import threading
 import time
@@ -28,12 +33,38 @@ from covey.core import http_upstream, web_sync
 
 TIMEOUT = 20
 CHECK_SECONDS = 10  # How often the config file's stat is looked at (Client.settings).
-RATE, BURST = 8.0, 10.0  # Requests a second to an https:// page, and at once (the gateway lets about 10 a second through, T874).
-COOL_SECONDS = 1.5  # After a 429 no request goes for this long.
-WAIT_MOST = 2.0  # A request waits for the gate this long at most, then goes anyway: the gate paces, it never stops the push.
+RATE, BURST = 6.0, 4.0  # Requests a second to an https:// page, and at once (kept below the ~10 req/s gateway ceiling).
+COOL_SECONDS = 1.5  # After a 429 with no Retry-After header, no request goes for this long.
+MAX_RETRY_AFTER = 5.0  # Cap honored Retry-After waits so one sync step never hits stuck detection.
+WAIT_MOST = 2.0  # Urgent requests wait at most this long; background requests relax reserve after this without going in debt.
 RESERVE = 2.0  # Tokens a background request leaves in the bucket for the urgent ones (Gate.take ``urgent``).
 RATE_MIN_BYTES = 200_000  # A request this large or larger tells how fast the way to the page carries one (Client.rate).
 RATE_WEIGHT = 0.5  # Of each new measurement in the average.
+_GATE_EPS = 1e-9  # Float tolerance in Gate token/cooldown comparisons to avoid sub-ULP spin loops.
+
+
+def parse_retry_after(raw, max_seconds=MAX_RETRY_AFTER) -> float | None:
+    """Parse an HTTP Retry-After header (delay-seconds or HTTP-date) into bounded positive seconds, or None."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            target = parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if target is None:
+            return None
+        if target.tzinfo is None:
+            target = target.replace(tzinfo=timezone.utc)
+        seconds = (target - datetime.now(timezone.utc)).total_seconds()
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, float(max_seconds))
 
 
 def config_stamp():
@@ -49,9 +80,10 @@ def config_stamp():
 class WebError(Exception):
     """A request the page did not take: its HTTP status, or the connection."""
 
-    def __init__(self, text, status=0) -> None:
+    def __init__(self, text, status=0, retry_after=None) -> None:
         super().__init__(text)
         self.status = status
+        self.retry_after = retry_after
 
 
 class SmoothPacer:
@@ -81,9 +113,10 @@ class SmoothPacer:
 
 
 class Gate:
-    """A token bucket shared by the threads of one Client: ``take`` waits until a request may go (WAIT_MOST at most), ``cool`` holds
-    every request back COOL_SECONDS after the page's gateway said 429. A request that is not ``urgent`` takes a token only while
-    ``reserve`` more are left, so the owner's operations always find one. ``clock`` and ``sleep`` are time's, tests pass their own."""
+    """A token bucket shared by the threads of one Client: ``take`` waits for a token, ``cool`` holds every request back
+    COOL_SECONDS (or a bounded Retry-After) after the page's gateway said 429. Urgent requests wait at most WAIT_MOST;
+    non-urgent background requests leave ``reserve`` tokens for urgent ones within WAIT_MOST and never bypass an active
+    cooldown or spend into negative token debt. ``clock`` and ``sleep`` are time's, tests pass their own."""
 
     def __init__(self, rate=RATE, burst=BURST, clock=time.monotonic, sleep=time.sleep, reserve=RESERVE) -> None:
         self.rate, self.burst, self.clock, self.sleep = rate, burst, clock, sleep
@@ -92,25 +125,28 @@ class Gate:
         self.tokens, self.at = burst, clock()  # ``at``: tokens are counted up to it; later than now while cooling.
 
     def take(self, most=WAIT_MOST, urgent=False) -> float:
-        """Wait for a token, ``most`` seconds at most (then go without one, leaving a debt of at most a burst); the seconds waited.
-        Not ``urgent``: only while ``reserve`` tokens stay for the urgent ones."""
+        """Wait for a token and return the seconds waited.
+        Urgent requests wait ``most`` seconds at most (then go with a bounded debt of at most a burst).
+        Non-urgent requests leave ``reserve`` tokens for urgent ones while waiting within ``most``; after ``most`` they still
+        wait for cooldown to expire and at least one real token to refill rather than overdrawing into debt."""
         began = self.clock()
-        floor = 1.0 if urgent else 1.0 + self.reserve
         while True:
             with self.lock:
                 now = self.clock()
                 if now > self.at:
                     self.tokens = min(self.burst, self.tokens + (now - self.at) * self.rate)
                     self.at = now
-                if now >= self.at and self.tokens >= floor:
-                    self.tokens -= 1
-                    return now - began
                 left = most - (now - began)
-                if left <= 0:
+                floor = 1.0 if (urgent or left <= _GATE_EPS) else 1.0 + self.reserve
+                if now + _GATE_EPS >= self.at and self.tokens + _GATE_EPS >= floor:
+                    self.tokens = max(0.0, self.tokens - 1.0)
+                    return now - began
+                if urgent and left <= _GATE_EPS:
                     self.tokens = max(self.tokens - 1, -self.burst)
                     return now - began
                 wait = max(self.at - now, 0.0) + max(floor - self.tokens, 0.0) / self.rate
-            self.sleep(min(wait, left))
+                pause = min(wait, left) if left > _GATE_EPS else wait
+            self.sleep(max(pause, _GATE_EPS))
 
     def cool(self, seconds=COOL_SECONDS) -> None:
         """The gateway said 429: no request for ``seconds``, then the tokens come back from none."""
@@ -211,23 +247,32 @@ class Client:
             else:
                 self.gate.take()
         began = time.monotonic()  # After the gate: only the request itself is timed.
+        retry_after_raw = None
         try:
             if url.startswith("https://"):
-                status, raw = (self.kept_direct if config.direct else self.kept).send(method, url, data, headers, TIMEOUT)
+                transport = self.kept_direct if config.direct else self.kept
+                status, raw = transport.send(method, url, data, headers, TIMEOUT)
+                retry_after_raw = getattr(transport, "last_retry_after", None)
             else:
                 status, response = http_upstream.send(self.opener, method, url, data, headers, TIMEOUT)
                 raw = response.read()
+                response_headers = getattr(response, "headers", None)
+                retry_after_raw = response_headers.get("Retry-After") if response_headers is not None else None
         except OSError as exc:
             if large:  # A large request that timed out or broke: it took at least this long, so the way is at most this fast.
                 self.measured(len(data), time.monotonic() - began)
             raise WebError(type(exc).__name__) from None
         if large and status < 300:
             self.measured(len(data), time.monotonic() - began)
+        retry_after = parse_retry_after(retry_after_raw) if status == 429 else None
         if status == 429 and url.startswith("https://"):
-            self.gate.cool()  # Every thread of this client holds back a moment; the caller's loop still backs off as for any failure.
+            if retry_after is not None:
+                self.gate.cool(retry_after)
+            else:
+                self.gate.cool()  # Every thread of this client holds back a moment; the caller retries once or backs off.
         if status >= 300:
             self.loaded, self.stamp = 0.0, None  # The config or its key may have been fixed meanwhile: read it again.
-            raise WebError(f"http {status}", status)
+            raise WebError(f"http {status}", status, retry_after=retry_after)
         try:
             value = json.loads(raw or b"{}")
         except ValueError:

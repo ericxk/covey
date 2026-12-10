@@ -119,6 +119,7 @@ INBOX_BACKOFF, INBOX_BACKOFF_MOST = 0.2, 1.0
 ACK_PROBE_SECONDS = 600.0
 ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
 ACK_429_RETRY_WAIT = 1.6  # Wait for gateway cooldown before retrying a rate-limited POST /sync/ack.
+SYNC_429_RETRY_WAIT = 1.6  # Default wait before one lightweight retry on HTTP 429 for sync push, plugins, and inbox calls.
 PLUGIN_ACK_MIN_GAP = 0.14  # Space concurrent plugin_op acks on remote HTTPS pages so bursts stay below the 10 req/s gateway limit.
 STEPS_ACK_413_FIRST_BYTES = 400_000  # First shrunk payload budget on HTTP 413 for steps_fetch ack.
 STEPS_ACK_413_FLOOR_BYTES = 24_576  # Tight 24 KiB floor before falling back to a clean failed ack on HTTP 413.
@@ -1029,6 +1030,23 @@ class WebSync:
             raise
         return {**answer, "carried": True} if carried else answer
 
+    def _retry_429_delay(self, exc: WebError, default: float = SYNC_429_RETRY_WAIT) -> float:
+        """Honor a bounded Retry-After carried by ``exc`` when present; otherwise fall back to ``default``."""
+        hint = getattr(exc, "retry_after", None)
+        if isinstance(hint, (int, float)) and not isinstance(hint, bool) and hint > 0:
+            return float(hint)
+        return float(default)
+
+    def _request_with_429_retry(self, method: str, path: str, body=None) -> dict:
+        """Send one idempotent sync request with a single cooldown-aware retry on HTTP 429."""
+        call = (lambda: self.client.request(method, path)) if body is None else (lambda: self.client.request(method, path, body))
+        try:
+            return call()
+        except WebError as exc:
+            if exc.status != 429 or self.runtime.shutdown.wait(self._retry_429_delay(exc)):
+                raise
+            return call()
+
     def post_halves(self, body, lone=False) -> dict:
         """POST /sync/upsert. The page refuses a whole batch (400) for one item or deletion it does not take, so one bad item held up
         every topic, turn and deletion behind it for good. A refused batch goes again in two halves, down to the one the page refuses:
@@ -1037,7 +1055,7 @@ class WebSync:
         pushes): the other pushes of one item handle a refusal themselves (an older page that does not know the key). The halves'
         answers in one, with ``refused``: how many were left out."""
         try:
-            return self.client.request("POST", "/sync/upsert", body)
+            return self._request_with_429_retry("POST", "/sync/upsert", body)
         except WebError as exc:
             parts = [("items", each) for each in body.get("items") or ()] + [("deleted", each) for each in body.get("deleted") or ()]
             if exc.status != 400 or not parts or (len(parts) == 1 and not lone):
@@ -2341,8 +2359,10 @@ class WebSync:
             doing = list(self.inflight_seq.values())
         after = ledger.after()
         with self.client.urgent():
-            data = self.client.request("GET", f"/sync/inbox?after={after}&limit=100&wait={INBOX_WAIT:g}"
-                                              f"{web_sync.skip_param(doing)}")
+            data = self._request_with_429_retry(
+                "GET",
+                f"/sync/inbox?after={after}&limit=100&wait={INBOX_WAIT:g}{web_sync.skip_param(doing)}",
+            )
         fetched = time.time()
         top = data.get("max_seq")
         if isinstance(top, int) and not isinstance(top, bool) and 0 <= top < after:
@@ -2428,7 +2448,7 @@ class WebSync:
         if late:  # Done before and not acknowledged (the page did not take the ack), or failed as uncertain just now.
             try:
                 with self.client.urgent():
-                    self.client.request("POST", "/sync/ack", {"results": late})
+                    self._request_with_429_retry("POST", "/sync/ack", {"results": late})
             except WebError:
                 self.inbox_ack_failed += 1
                 self.inbox_waited = False
@@ -2693,7 +2713,7 @@ class WebSync:
                 except WebError as exc:
                     if exc.status == 413 and kind == "steps_fetch" and isinstance(data, dict):
                         answer = self._retry_steps_ack_413(op_id, state, ledger, entry, body)
-                    elif exc.status == 429 and not self.runtime.shutdown.wait(ACK_429_RETRY_WAIT):
+                    elif exc.status == 429 and not self.runtime.shutdown.wait(self._retry_429_delay(exc, ACK_429_RETRY_WAIT)):
                         if pace_plugin_ack:
                             self.plugin_ack_pacer.wait(self.runtime.shutdown)
                         answer = self.client.request("POST", "/sync/ack", body)
