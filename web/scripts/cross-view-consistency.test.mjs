@@ -487,7 +487,7 @@ test('负责人因新冒出题目等你时，看板在做行、话题页在做�
   assert.deepEqual(countProjectTopics(snap.topics, 'p_view_wait', qKeys), { topics: 0, waiting: 1, running: 1 });
 });
 
-test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 组输入逐键一致', (ctx) => {
+test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 480 组输入逐键一致（含负责人代表专项的 unseen）', (ctx) => {
   const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const collectPy = join(repoRoot, 'covey', 'app', 'web', 'web_collect.py');
   if (!existsSync(collectPy)) {
@@ -505,7 +505,8 @@ test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 
     '    for kind in kinds:',
     '        for board in boards:',
     '            for by_member in (False, True):',
-    '                rows.append({"tone": tone, "kind": kind, "board": board, "by_member": by_member, "view": topic_view(tone, kind=kind, board=board, by_member=by_member)})',
+    '                for unseen in (False, True):',
+    '                    rows.append({"tone": tone, "kind": kind, "board": board, "by_member": by_member, "unseen": unseen, "view": topic_view(tone, kind=kind, board=board, by_member=by_member, unseen=unseen)})',
     'print(json.dumps(rows, ensure_ascii=False))',
   ].join('\n');
   const raw = execFileSync('python3', ['-B', '-c', pyCode], {
@@ -514,7 +515,7 @@ test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 
     encoding: 'utf8',
   });
   const cases = JSON.parse(raw);
-  assert.equal(cases.length, 240);
+  assert.equal(cases.length, 480);
   for (const c of cases) {
     const pyExpected = {
       tone: c.view.tone,
@@ -529,12 +530,12 @@ test('跨端真值对照：Python topic_view 与 TS resolveTopicView 全部 240 
       key: 'parity',
       kind: c.kind,
       state: '空闲',
-      unseen: c.tone === 'result',
+      unseen: c.unseen,
       tone: c.tone,
       ...(c.board !== null ? { board: c.board } : {}),
       ...(c.by_member ? { started_by: { by: 'member', name: '同事' } } : {}),
     };
-    const tag = JSON.stringify({ tone: c.tone, kind: c.kind, board: c.board, by_member: c.by_member });
+    const tag = JSON.stringify({ tone: c.tone, kind: c.kind, board: c.board, by_member: c.by_member, unseen: c.unseen });
     const tsFallback = resolveTopicView(baseInput, { live: true });
     assert.deepEqual(tsFallback, pyExpected, `TS 回退路径与 Python topic_view 不一致：${tag}`);
     const tsPushed = resolveTopicView({ ...baseInput, view: c.view }, { live: true });

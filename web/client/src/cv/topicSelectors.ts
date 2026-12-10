@@ -71,7 +71,8 @@ export interface SelectedTopicView {
   /** 是否计入「在做」（含 running、queued，以及缓存态下的 stuck 和负责人在跑/排队） */
   doing: boolean;
   queued: boolean;
-  /** 是否属于「有结果没看」：仅正常做完未读，停住且未读恒为 false */
+  /** 是否属于「有结果没看」：仅正常做完未读，停住且未读恒为 false；专项负责人代表整个专项（子话题做完没看），
+   *  它自己在跑或等你也算 */
   unreadResult: boolean;
   cancelled: boolean;
   finished: boolean;
@@ -119,7 +120,7 @@ export function selectTopicView(t: TopicViewInput, opts: TopicSelectOptions = {}
   const stuck: boolean = tone === 'stuck' && group === 'act';
   const doing: boolean = group === 'running';
   const queued: boolean = tone === 'queued';
-  const unreadResult: boolean = resolved.unread_result && !waiting && !stopped && !stuck && !doing;
+  const unreadResult: boolean = resolved.unread_result && (t.kind === 'lead' || (!waiting && !stopped && !stuck && !doing));
   return {
     tone,
     rawTone: resolved.raw_tone as ToneKey,
@@ -225,7 +226,8 @@ export function selectRunningTopics(
   });
 }
 
-/** 全站「有结果没看」列表：仅正常做完且未读的普通话题，失败或停住且未读绝不进入 */
+/** 全站「有结果没看」列表：正常做完且未读的普通话题，加上有子话题做完没看的专项（按专项合并成负责人一条，点开进专项页）；
+ *  失败或停住且未读绝不进入 */
 export function selectUnreadResults(
   snap: Pick<SnapshotResponse, 'topics' | 'questions'>,
   opts: TopicSelectOptions = {},
@@ -233,7 +235,7 @@ export function selectUnreadResults(
   const qKeys: ReadonlySet<string> = opts.qKeys ?? openQuestionKeys(snap);
   const merged: TopicSelectOptions = { ...opts, qKeys };
   return snap.topics
-    .filter((t: SnapshotTopic) => t.kind === 'topic' && selectTopicView(t, merged).unreadResult)
+    .filter((t: SnapshotTopic) => (t.kind === 'topic' || t.kind === 'lead') && selectTopicView(t, merged).unreadResult)
     .sort(byRecent);
 }
 

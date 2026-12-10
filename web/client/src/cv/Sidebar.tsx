@@ -1273,6 +1273,8 @@ const ProjectGroup = React.memo(function ProjectGroup({
   const leadRole = selectRoleActivity(lead, { qKeys });
   const leadBusy: boolean = x.leadLive || leadRole.live;
   const leadTone: ToneKey = x.leadWaiting || leadRole.waiting ? 'waiting' : leadRole.tone;
+  // 专项里有话题做完没看（负责人代表整个专项的有结果）：负责人不忙时头像角上亮「有结果」的点，点进专项页就记为看过
+  const leadResult: boolean = !leadBusy && Boolean(lead && selectTopicView(lead, { qKeys }).unreadResult);
   const zoneDraggable: boolean = dragEnabled && !filtering;
   const zoneValue = useMemo<TopicZoneInfo>(() => ({
     zone: 'project',
@@ -1381,9 +1383,9 @@ const ProjectGroup = React.memo(function ProjectGroup({
               openWorkTabPermanent({ type: 'project', key: p.key });
             }}
           >
-            <span className="a-project-avatar" title={leadBusy ? `负责人 · ${toneWord(leadTone)}` : '负责人'}>
+            <span className="a-project-avatar" title={leadBusy ? `负责人 · ${toneWord(leadTone)}` : leadResult ? `负责人 · ${toneWord('result')}` : '负责人'}>
               <RoleAvatar name={p.avatar} />
-              {leadBusy ? <i className={`tone-${leadTone}`} /> : null}
+              {leadBusy ? <i className={`tone-${leadTone}`} /> : leadResult ? <i className="tone-result" /> : null}
             </span>
             <span className="a-gtitle">{p.title}</span>
           </Link>

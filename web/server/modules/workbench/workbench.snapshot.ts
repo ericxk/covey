@@ -678,7 +678,8 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
     kind,
     project_key: r.project_key || null,
     state: r.state,
-    unseen: kind !== 'topic' ? false : r.unseen,
+    // 负责人的 unseen 是整个专项的「有结果」（子话题做完没看，shared/topicView.ts）；管家没有
+    unseen: kind === 'butler' ? false : r.unseen,
     updated_at: num(r.updated_at),
     harness: r.harness ?? '',
     model: r.model ?? '',

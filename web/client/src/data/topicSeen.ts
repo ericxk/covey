@@ -1,5 +1,5 @@
-/** 已读意图（看过的乐观状态）：点进「有结果」话题或在看板点「记为看过」后，Covey 回执与下一次同步回来之前，
- *  先按已看画，避免并发的 /api/snapshot 轮询或侧栏鼠标悬停冻结（sideHold.ts）把蓝点闪回来。
+/** 已读意图（看过的乐观状态）：点进「有结果」话题、点进专项页（负责人代表整个专项的有结果）或在看板点「记为看过」后，
+ *  Covey 回执与下一次同步回来之前，先按已看画，避免并发的 /api/snapshot 轮询或侧栏鼠标悬停冻结（sideHold.ts）把蓝点闪回来。
  *  只覆盖同一轮或更早的结果：一旦有新一轮结果回来（round 增加或 latest_job_id 变化），旧意图自动让位。纯函数，便于单测。 */
 import type { SnapshotTopic } from '@shared/api.interface';
 
@@ -36,9 +36,12 @@ export function seenCovers(
   return (t.updated_at ?? 0) <= intent.updatedAt;
 }
 
+/** 能记为看过的：普通话题和专项负责人（它的 unseen 是整个专项的有结果） */
+export const seenable = (t: Pick<SnapshotTopic, 'kind'>): boolean => t.kind === 'topic' || t.kind === 'lead';
+
 /** 从当前话题快照构造一条已读意图；本来就不是未读结果时返回 null */
 export function makeSeenIntent(t: SeenTopicLike, nowMs: number = Date.now()): SeenIntent | null {
-  if (t.kind !== 'topic') return null;
+  if (!seenable(t)) return null;
   if (!t.unseen && t.tone !== 'result') return null;
   return {
     round: t.round ?? 0,
@@ -60,7 +63,7 @@ export function withSeenIntents<T extends SeenTopicLike>(
   let changed = false;
   const out: T[] = topics.map((t: T) => {
     const i: SeenIntent | undefined = intents.get(t.key);
-    if (!i || nowMs - i.t >= SEEN_INTENT_MS || t.kind !== 'topic') return t;
+    if (!i || nowMs - i.t >= SEEN_INTENT_MS || !seenable(t)) return t;
     if (!t.unseen && t.tone !== 'result') return t;
     if (!seenCovers(t, i)) return t;
     changed = true;
@@ -75,7 +78,7 @@ export function withSeenIntents<T extends SeenTopicLike>(
 
 /** seen 请求失败或超时后回滚单个话题：只回滚仍停在同一版结果上的乐观已读 */
 export function restoreSeenTopic<T extends SeenTopicLike>(t: T, intent: SeenIntent): T {
-  if (t.kind !== 'topic' || t.unseen || !seenCovers(t, intent)) return t;
+  if (!seenable(t) || t.unseen || !seenCovers(t, intent)) return t;
   return {
     ...t,
     unseen: true,

@@ -358,6 +358,19 @@ def topics_list(env, request):
         if query and query not in " ".join((row["label"], row["title"], row["workspace"])).lower():
             continue
         rows.append(row)
+    # A project's 有结果没看 is one row (core/board_read.py unseen: keyed by its lead's topic id, the record its thread's), as the
+    # 看板 and the web page list it; its thread is in the rows above as a topic of its own, not under result.
+    for lead, record in (unseen.items() if wanted in ("result", "all") else ()):
+        member = str(record.get("topic_id") or "")
+        if member == lead or member not in records:
+            continue
+        row, _ = topic_row(env, member, records[member], [], {member}, now)
+        name = projects.lead_record(state, lead, chat, readonly=True).get("name") or title(env, lead)
+        row = {**row, "label": "专项", "title": f"{name}：{row['label']} {row['title']}", "group": "result",
+               "topic_id": lead}
+        if query and query not in " ".join((row["label"], row["title"], row["workspace"])).lower():
+            continue
+        rows.append(row)
     order = {name: index for index, name in enumerate((*GROUPS, ""))}
     rows.sort(key=lambda row: (order[row["group"]], -row["moved"]))
     shown = rows[:limit]

@@ -29,7 +29,7 @@ import { browserStore } from '@client/src/lib/browserStore';
 import { createSubscribers } from '@client/src/lib/subscribers';
 import { SNAP_WHO, hash, siteOf } from './snapCache';
 import { isPinned } from './topicPins';
-import { makeSeenIntent, seenCovers, type SeenTopicLike } from './topicSeen';
+import { makeSeenIntent, seenable, seenCovers, type SeenTopicLike } from './topicSeen';
 
 export const PENDING_OPS_VERSION = 1;
 const OPS_PREFIX = 'covey.ops.';
@@ -751,8 +751,10 @@ function switchConfigMatched(
 function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
   const intent: PendingIntent = op.intent;
   if (intent.type === 'seen') {
-    if (topic.kind !== 'topic' || (!topic.unseen && topic.tone !== 'result')) return topic;
+    if (!seenable(topic) || (!topic.unseen && topic.tone !== 'result')) return topic;
     if (!seenCovers(topic, { ...intent, t: op.createdAt })) return topic;
+    // 负责人的有结果只看 unseen（shared/topicView.ts），它自己的 view 照旧留着
+    if (topic.kind === 'lead') return { ...topic, unseen: false };
     const next: T = { ...topic, unseen: false, ...(topic.tone === 'result' ? { tone: 'done' } : {}) };
     delete (next as Partial<SnapshotTopic>).view;
     return next;

@@ -385,6 +385,9 @@ class PinnedTopics:
         self.dismissed = {}  # The last look's topics taken off, {topic: {group, at}}.
         self.asking = frozenset()  # The last look's topics with a pending question.
         self.unseen = {}  # The last look's 有结果未看, topic -> job record (core/board_read.py unseen).
+        # The last look's projects whose result not seen is behind their question or work (core/board_read.py Groups.behind), as
+        # result rows: not pinned (the cell's pin is the question or the project's card), 手上的事 lists them under 有结果.
+        self.behind = []
         # The last look's groups topic by topic (no cells: a project's topics each), for 要你处理 (``asks``), and its cells
         # (core/board_read.py Read.cells: a project's topic -> its lead's, the cell its pin is).
         self.topics = board_read.Groups({}, {}, {})
@@ -425,11 +428,15 @@ class PinnedTopics:
                 rules, since=0.0, stopped_since=None), None, read.starts)
             self.cells = read.cells
             self.rows = [aimed(state, chat, row) for row in rows_of(found, self.priority)]
-            self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in self.rows
+            self.behind = [{**entry(topic, "result", record["card_message_id"], at, record), "seen": first}
+                           for topic, (record, at, first) in found.behind.items()]
+            # Kept in the record (``kept``) as a pinned result is, so a project's result not seen stays however long its work goes on.
+            self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in (*self.behind, *self.rows)
                             if row["group"] == "result"}
             self.asking = frozenset(row.get("topic_id") for row in questions if row.get("topic_id"))
-            # Taken off whether or not the board is laid; one brought back by a newer question or result is not (``active_dismissed``).
-            self.dismissed = active_dismissed(record.get("dismissed") if ours else None, self.rows, self.asking)
+            # Taken off whether or not the board is laid; one brought back by a newer question or result is not (``active_dismissed``):
+            # a project's result behind its work brings it back too (its row first, so the cell's own row is the one ``shown``).
+            self.dismissed = active_dismissed(record.get("dismissed") if ours else None, [*self.behind, *self.rows], self.asking)
             self.unseen = board_read.unseen(found, self.dismissed)
             pins = record.get("pins") if ours and isinstance(record.get("pins"), list) else []
             return self.rows, {pin.get("topic_id") for pin in pins if isinstance(pin, dict) and pin.get("message_id")}

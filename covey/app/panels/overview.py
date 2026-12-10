@@ -357,12 +357,15 @@ class Overview:
         # counts (``stopped``: a topic's, a project's), each unless a pin shows that very stop (its topic's own pin, or its
         # project's cell pinned on that thread's result). One behind its project's pinned cell showing another thread is
         # listed: the band counts it and nothing else on the card would show it (T734).
-        results = listed.pop("result")
+        # A project's result not seen behind its question or work (PinnedTopics.behind) has no pin of its own: listed here, as the band
+        # counts it, the same 有结果 the web page and the butler say.
+        behind = [row for row in self.pins.behind if row["topic"] not in off]
+        results = listed.pop("result") + [self.board_row(state, row, asks) for row in behind]
         shown = {str((row.get("record") or {}).get("topic_id") or row["topic"]) for row in rows if row["topic"] in held}
         listed.update(stopped=[row for row in stopped if row.get("project") or row["topic"] not in shown],
                       cancelled=[row for row in results if row["tone"] == "cancelled"],
                       result=[row for row in results if row["tone"] not in ("stopped", "cancelled")])
-        tones = [board_row_tone(row, self.pins.unseen) for row in rows if row["group"] == "result"]
+        tones = [board_row_tone(row, self.pins.unseen) for row in (*rows, *behind) if row["group"] == "result"]
         stuck = sum(row["group"] == "running" and (row.get("record") or {}).get("topic_id") in asks.stuck for row in rows)
         waiting_leads = board_read.waiting_leads(state, chat, found)
         running_job_topics = {(row.get("record") or {}).get("topic_id") for row in rows if row["group"] == "running"}

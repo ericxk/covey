@@ -6,8 +6,11 @@ import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneN
 import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
-import { getDraft, setDraft } from '@client/src/lib/conv-store';
+import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import { seenToken } from '@client/src/data/topicSeen';
+import { usePageVisible } from './ConvBits';
 import { whenIdle } from '@client/src/lib/idle';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
@@ -15,12 +18,12 @@ import { Conversation } from './Conversation';
 import { SessionChip } from './SessionChip';
 import { lazyPage } from './pages';
 import { Pill, useTick } from './ui';
-import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, type ProjectMetrics } from './projectData';
+import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, projectResultTopic, type ProjectMetrics } from './projectData';
 import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { ProjectMenu, ProjectOps, reopenProject } from './ProjectOps';
-import { useOutboxOp } from './sendOp';
+import { sendQuiet, useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
 import { ProjectTitleEdit } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
@@ -391,6 +394,19 @@ const ProjectPage: React.FC = () => {
     () => (leadNow && key ? { scope: 'lead' as const, lead: { key: leadNow.key, project: key } } : undefined),
     [leadNow?.key, key],
   );
+
+  // 点进专项页（对话、简报、记忆哪一页都算）就是看过了这个专项的结果：负责人代表整个专项的「有结果」，记为看过一次；
+  // 待在页上时又有话题做完（做完的那个话题或它的版本变了）再记一次。只在这一格正显示、页面在前台、焦点在这一格时记
+  const paneActive: boolean = usePaneActive();
+  const pageVisible: boolean = usePageVisible();
+  const leadResult: boolean = Boolean(leadNow && selectTopicView(leadNow).unreadResult);
+  const resultTopic: SnapshotTopic | undefined = leadResult && snap && rawProj ? projectResultTopic(snap, rawProj) : undefined;
+  const leadSeenSig: string = leadNow ? `${seenToken(leadNow)}:${resultTopic?.key ?? ''}:${resultTopic?.updated_at ?? ''}` : '';
+  useEffect(() => {
+    if (!leadNow || !leadResult || !paneActive || !pageVisible || !paneFocused) return;
+    if (!markSeenSent(leadNow.key, leadSeenSig)) return;
+    sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: leadNow.key, payload: {} });
+  }, [leadNow?.key, leadResult, paneActive, pageVisible, paneFocused, leadSeenSig, qc]);
 
   useEffect(() => {
     setSheetOpen(false);

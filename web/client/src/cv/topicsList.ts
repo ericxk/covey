@@ -7,7 +7,7 @@
  *  两种都按侧栏「话题排序」那一项排（sidePrefs.ts，电脑和手机同一份），不另设一套。
  *  纯函数，单测在 scripts/topics-list.test.mjs。 */
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import type { Asks } from './projectData';
+import { projectResultTopic, type Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
 import { pinnedTopics } from '@client/src/data/topicPins';
@@ -135,6 +135,14 @@ export function topicsView(
     key: t.key, to: `/topics/${encodeURIComponent(t.key)}`, kind: 'topic', tone: toneOf(t), title: t.title,
     sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: unreadOf(t),
   });
+  // 专项合并成一条「有结果」（负责人那一条）：标题写专项名，第二行写做完的是哪个话题，点开进专项页
+  const projectResultRow = (t: SnapshotTopic): ListRow => {
+    const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
+    const done: SnapshotTopic | undefined = p ? projectResultTopic(snap, p) : undefined;
+    const what: string = done ? `${done.number ? `T${done.number} ` : ''}${done.title}` : '专项里有话题做完了';
+    return { key: t.key, to: topicPath(t), kind: 'lead', tone: toneOf(t), title: p?.title ?? t.title, sub: `${wordOf(t)} · ${what}`,
+      number: null, avatar: p?.avatar, at: t.updated_at, unseen: true };
+  };
   // 专项那一节里的行：第二行不再写专项名（节标题就是）
   const projectRow = (t: SnapshotTopic): ListRow => ({ ...recentRow(t), sub: recentSub(t, [], wordOf(t)) });
   const byRecent = (x: SnapshotTopic, y: SnapshotTopic): number => compareTopicsByRecent(x, y, { qKeys });
@@ -156,7 +164,7 @@ export function topicsView(
   });
   const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !listed.has(t.key) && !t.chat);
   const rest: SnapshotTopic[] = shape.sort ? sortSideTopics(loose, shape.sort, { qKeys }) : loose.sort(byRecent);
-  const results: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => unreadOf(t)).sort(byRecent);
+  const results: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => (t.kind === 'topic' || isLeadTopic(t)) && unreadOf(t)).sort(byRecent);
   const counts: Record<TopicFilter, number> = {
     all: topics.length, act: act.length, running: run.length, result: results.length, groups: topics.filter((t: SnapshotTopic) => !!t.chat).length,
   };
@@ -171,7 +179,10 @@ export function topicsView(
   }
   if (filter === 'act') return { sections: [{ key: 'act', label: '要你处理', rows: act }], counts };
   if (filter === 'running') return { sections: [{ key: 'running', label: '在做', rows: run }], counts };
-  if (filter === 'result') return { sections: [{ key: 'recent', label: '有结果，还没看', rows: results.map(recentRow) }], counts };
+  if (filter === 'result') {
+    const rows: ListRow[] = results.map((t: SnapshotTopic) => (isLeadTopic(t) ? projectResultRow(t) : recentRow(t)));
+    return { sections: [{ key: 'recent', label: '有结果，还没看', rows }], counts };
+  }
   if (filter === 'groups') {
     return { sections: chats.map((g: SideGroup): ListSection => ({ key: 'group', group: g.key, label: g.name, rows: g.topics.map(recentRow) })), counts };
   }

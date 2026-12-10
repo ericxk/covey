@@ -812,6 +812,9 @@ def snapshot_groups(ctx, chat, now) -> dict:
         if topic in off:
             continue
         label, title = topic_words(state, topic)
+        member = str(record.get("topic_id") or "")
+        if member and member != topic:  # A project's (keyed by its lead): which of its topics it is.
+            title = f"{title}：{' '.join(part for part in topic_words(state, member) if part)}"
         text = line(label, f"{title}：{RESULTS.get(record['status'], record['status'])}",
                     time.strftime("%m-%d %H:%M", time.localtime(ended_at(record))))
         # Its conclusion quoted the owner's message at the top level (app/butler/butler_relay.py): kept whole on the line.

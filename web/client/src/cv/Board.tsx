@@ -16,7 +16,7 @@ import { ConclusionBand, Dot, Pill, RollNum, StateBar, StepCells, TodoBar, useTi
 import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
 import { FALLBACK_FAILURE, liveEtaDisplay, mobileRunMeta, progressNote, splitTitle } from './topicText';
-import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, type Asks } from './projectData';
+import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, projectResultTopic, type Asks } from './projectData';
 import { isLeadTopic, isRunningTurn, openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
@@ -484,20 +484,30 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
   );
 };
 
-/** 有结果没看：一行，右边「记为看过」。点了先乐观记为看过（sendOp.sendQuiet），这一行跟着从“有结果没看”里拿掉，Covey 没办成再回来 */
-const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
+/** 有结果没看：一行，右边「记为看过」。点了先乐观记为看过（sendOp.sendQuiet），这一行跟着从“有结果没看”里拿掉，Covey 没办成再回来。
+ *  专项合并成负责人这一条：写专项名和做完的是哪个话题，点开进专项页（进去就记为看过），「记为看过」记的是整个专项 */
+const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse }> = ({ t, snap }) => {
   const nav = usePaneNavigate();
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
   const [seen, setSeen] = useState<boolean>(false);
-  const line: string = t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
+  const project: SnapshotProject | undefined = isLeadTopic(t) && t.project_key
+    ? snap.projects.find((p: SnapshotProject) => p.key === t.project_key)
+    : undefined;
+  const done: SnapshotTopic | undefined = project ? projectResultTopic(snap, project) : undefined;
+  const title: string = project ? project.title : t.title;
+  const line: string = project
+    ? (done ? `${done.number ? `T${done.number} ` : ''}${done.title}` : '专项里有话题做完了')
+    : t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
+  // 专项这一条用专项头像，不用 T 号徽标：T 号属于做完的那个话题，写在后面
+  const badge: React.ReactNode = project ? <RoleAvatar name={project.avatar} size={22} /> : <TopicBadge number={t.number} />;
   if (!desktop) {
     return (
       <div className="nb-row nb-res nb-mres" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
         <div className="nb-mres-head">
           <div className="nb-mres-top">
-            {t.number ? <TopicBadge number={t.number} /> : null}
-            <b className="nb-rowt">{t.title}</b>
+            {project || t.number ? badge : null}
+            <b className="nb-rowt">{title}</b>
             <GroupTag t={t} />
           </div>
           {seen ? (
@@ -521,8 +531,8 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
     <div className="nb-row nb-res" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
       <div className="nb-rowh">
         <Pill tone="result" />
-        <TopicBadge number={t.number} />
-        <b className="nb-rowt">{t.title}</b>
+        {badge}
+        <b className="nb-rowt">{title}</b>
         <GroupTag t={t} />
         <span className="nb-rowl nb-inl">{line}</span>
         {seen ? (
@@ -834,7 +844,7 @@ const Board: React.FC = () => {
       {unread.length > 0 ? (
         <section className="m-bsec" aria-label="有结果没看" data-testid="board-result-section">
           <h2 className="nb-sh">{STATES.result.heading}<em data-testid="board-res-cnt">{unread.length}</em></h2>
-          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} snap={viewSnap} />)}</div>
           {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
         </section>
       ) : null}
@@ -870,7 +880,7 @@ const Board: React.FC = () => {
       {unread.length ? (
         <>
           <h2 className="nb-sh">{STATES.result.heading}<em>{unread.length}</em></h2>
-          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} snap={viewSnap} />)}</div>
           {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
         </>
       ) : null}

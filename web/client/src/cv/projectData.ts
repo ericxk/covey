@@ -93,6 +93,10 @@ export function leadOf(snap: SnapshotResponse, p: SnapshotProject): SnapshotTopi
 export const ownTopics = (snap: SnapshotResponse, p: SnapshotProject): SnapshotTopic[] =>
   snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic' && t.project_key === p.key);
 
+/** 专项合并成一条「有结果」时，是它下面哪个话题做完没看：Covey 把这个话题在看板上的组写成 result（web_collect.py board_groups） */
+export const projectResultTopic = (snap: Pick<SnapshotResponse, 'topics'>, p: Pick<SnapshotProject, 'key'>): SnapshotTopic | undefined =>
+  snap.topics.find((t: SnapshotTopic) => t.kind === 'topic' && t.project_key === p.key && t.board === 'result');
+
 interface PerTopic {
   seconds: number;
   tokens: number;

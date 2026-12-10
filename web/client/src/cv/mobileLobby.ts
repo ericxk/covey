@@ -6,10 +6,11 @@ import { plainPreview } from './briefOne';
 import { byMember, groupTag, sideGroups, starterWords, type SideGroup } from './groups';
 import { byNumberDesc, toneWord, type ToneKey } from './lib';
 import { formatModelName } from './modelName';
-import { asks, haltWords, isHalted, leadOf, ownTopics, projectNote, projectPill, type Asks } from './projectData';
+import { asks, haltWords, isHalted, leadOf, ownTopics, projectNote, projectPill, projectResultTopic, type Asks } from './projectData';
 import {
   compareRunningTopics,
   compareTopicsByRecent,
+  isLeadTopic,
   openQuestionKeys,
   selectProjectStatus,
   selectProjectSteadyAt,
@@ -58,19 +59,21 @@ export function computeMobileBoardCounts(
   const qKeys: Set<string> = openQuestionKeys(snap);
   const found: Asks = asks(snap, now, tidy);
   const seenKeys = new Set<string>();
-  const takeUnique = (list: readonly SnapshotTopic[]): SnapshotTopic[] =>
-    list.filter((t: SnapshotTopic) => {
-      if (seenKeys.has(t.key)) return false;
-      seenKeys.add(t.key);
-      return true;
-    });
+  const firstTime = (t: SnapshotTopic): boolean => {
+    if (seenKeys.has(t.key)) return false;
+    seenKeys.add(t.key);
+    return true;
+  };
+  const takeUnique = (list: readonly SnapshotTopic[]): SnapshotTopic[] => list.filter(firstTime);
   const waiting: SnapshotTopic[] = takeUnique(found.waiting);
   const stopped: SnapshotTopic[] = takeUnique(found.stopped);
   const stuck: SnapshotTopic[] = live ? takeUnique(found.stuck) : [];
   const halted: SnapshotProject[] = found.projects;
   const proposals: TidyProposal[] = found.proposals;
   const dedupedAsks: Asks = { ...found, waiting, stopped, stuck, proposals };
-  const unread: SnapshotTopic[] = takeUnique(selectUnreadResults(snap, { qKeys, now, live }));
+  // 专项按负责人一条进「有结果」：专项里另有话题在跑、负责人在等你也照样算，所以负责人不参与去重，也不占掉它在「在做」里的位置
+  const unread: SnapshotTopic[] = selectUnreadResults(snap, { qKeys, now, live })
+    .filter((t: SnapshotTopic) => isLeadTopic(t) || firstTime(t));
   const running: SnapshotTopic[] = takeUnique(selectRunningTopics(snap, { qKeys, now, live }));
   const waitingCount: number = waiting.length + proposals.length;
   const stoppedCount: number = stopped.length + halted.length;
@@ -179,6 +182,11 @@ function flaggedTopicsWords(list: readonly SnapshotTopic[], tone: ToneKey): stri
   if (list.length === 1) return first.number ? `T${first.number} ${word} · ${first.title}` : `${first.title} ${word}`;
   const shown: string = list.slice(0, 2).map(code).join('、');
   return list.length > 2 ? `${shown} 等 ${list.length} 个话题${word}` : `${shown} ${word}`;
+}
+
+/** 专项合并成一条「有结果」时，预览说是哪个话题做完了 */
+function resultWords(t: SnapshotTopic): string {
+  return t.number ? `T${t.number} ${toneWord('result')} · ${t.title}` : `${t.title} ${toneWord('result')}`;
 }
 
 function urgencyRank(tone: ToneKey): number {
@@ -350,7 +358,7 @@ export function buildMobileLobby(
       lead,
       topicOpts,
     );
-    const unreadTopics: number = views.filter((x) => x.view.unreadResult).length;
+    const unreadTopics: number = views.filter((x) => x.view.unreadResult).length + (leadView?.unreadResult ? 1 : 0);
     const waitingTopics: number = views.filter((x) => x.view.waiting).length
       + (leadView && leadView.waiting ? 1 : 0);
     const leadRoomUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
@@ -367,11 +375,17 @@ export function buildMobileLobby(
     const flagged: SnapshotTopic[] = !isHalted(p) && CHILD_FLAG_TONES.has(pill.tone) && leadView?.tone !== pill.tone
       ? views.filter((x) => x.view.tone === pill.tone).map((x) => x.topic).sort(byNumberDesc)
       : [];
+    // 有做完没看的话题时预览说是哪个；在「有结果」筛选里它排在子话题的等你、停住前面（这一行是因为它才在这里）
+    const result: SnapshotTopic | undefined = leadView?.unreadResult ? projectResultTopic(snap, p) : undefined;
     const preview: string = isHalted(p)
       ? haltWords(p)
-      : flagged.length
-        ? flaggedTopicsWords(flagged, pill.tone)
-        : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
+      : result && filter === 'result'
+        ? resultWords(result)
+        : flagged.length
+          ? flaggedTopicsWords(flagged, pill.tone)
+          : result
+            ? resultWords(result)
+            : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
     const histTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
     const item: LobbyFeedItem = {
       key: `project:${p.key}`,

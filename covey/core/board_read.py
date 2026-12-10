@@ -49,6 +49,8 @@ import copy
 import dataclasses
 import functools
 import re
+import types
+from collections.abc import Mapping
 from pathlib import Path
 
 from covey.core.jobs import find_job_record, records_dir, select_job_records, topic_job_records
@@ -395,14 +397,16 @@ def ended_at(record):
 
 def mark_seen(state, chat, topic, now) -> bool:
     """记为看过: ``topic``'s results in ``chat`` read as seen at ``now`` (or its last end, if later), as a read receipt
-    would (core/topic_seen.py); False when they were seen already. The 看板's button and the web page's."""
+    would (core/topic_seen.py); False when they were seen already. The 看板's button and the web page's. A project's lead
+    stands for its project's cell (``seen_at``): its threads' results that ended by ``now`` are seen with it, so its read
+    moves to ``now`` whenever it is before, not only when the lead's own turns ended after it."""
     ended = max((ended_at(record) for record in topic_job_records(state, topic, readonly=True, chat_id=chat)
                  if record.get("status") not in RUNNING and not unrun(record)), default=0.0)
     read = read_seen(state)
-    if topic in read and read[topic] >= ended:
+    lead = projects.is_lead_topic(state, topic, chat)
+    if topic in read and read[topic] >= (now if lead else ended):
         return False
-    record_reads(state, {topic: max(now, ended)})
-    return True
+    return bool(record_reads(state, {topic: max(now, ended)}))
 
 
 def unrun(record):
@@ -467,14 +471,17 @@ def top_read(seen, chat):
     return max((value for topic, value in seen.items() if traits(topic, chat).top_level), default=0.0)
 
 
-def seen_at(record, seen, read_top=0.0, inline=None):
+def seen_at(record, seen, read_top=0.0, inline=None, cell=""):
     """When the owner has seen the result of ``record`` (a job record that ended), None when not yet: its topic read
-    at or after its end (``seen``), or, for an answer written on a top-level card (a conclusion an older release
+    at or after its end (``seen``), or its ``cell``'s (a project's thread: its lead's topic id, ``groups``): reading the
+    lead's messages, opening the project's page on the web or 记为看过 on its row there sees the project's results that
+    ended by then. Else, for an answer written on a top-level card (a conclusion an older release
     wrote on the butler's card: ``inline``, a job record -> when, or None), the top
     level read (``read_top``) once it was there, never before its end."""
     topic, at = record.get("topic_id") or "", ended_at(record)
-    if topic in seen and seen[topic] >= at:
-        return seen[topic]
+    for key in (topic, cell):
+        if key in seen and seen[key] >= at:
+            return seen[key]
     if not read_top:
         return None
     if traits(topic, record.get("chat_id")).top_level:
@@ -503,7 +510,7 @@ def board_result(topic, record, seen, now, *, since, relayed, read_top, keep_sin
     kept = kept if isinstance(kept, dict) and kept.get("at") == at else {}
     first = kept.get("seen")
     if not isinstance(first, (int, float)) or isinstance(first, bool):
-        first = seen_at(record, seen, read_top, inline)
+        first = seen_at(record, seen, read_top, inline, cell=topic)
     if first is not None and now - first >= KEEP_SEEN:
         return None
     return at, first
@@ -535,16 +542,22 @@ def rules(record, chat, now, seen, *, board=True, relayed=None, inline=None) -> 
                  relayed, inline)
 
 
+NOTHING_BEHIND: Mapping = types.MappingProxyType({})  # ``Groups.behind`` of a read with no project's result behind its work.
+
+
 @dataclasses.dataclass(frozen=True)
 class Groups:
     """A read split as the board splits it, topic -> record: ``waiting`` the newest question, ``running`` the job
     its pin shows (``order``), ``results`` (record, when it ended, when the owner first saw it or None);
     ``starting`` topic -> its Wait for 开始 (``starts``), the rest of the waiting group: a topic with no question
-    waiting that waits for the owner to press 开始 on its launch card."""
+    waiting that waits for the owner to press 开始 on its launch card. ``behind``: a project's cell in waiting or
+    running -> its result not seen yet, as ``results`` has one: the cell's pin is its question or its work, and its
+    threads' results the owner has not seen are still 有结果未看 (``unseen``)."""
     waiting: dict
     running: dict
     results: dict
     starting: dict = dataclasses.field(default_factory=dict)
+    behind: Mapping = NOTHING_BEHIND
 
 
 def order(record):
@@ -563,10 +576,12 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -
     are one topic here, the lead's, so the board has a cell for the project and not one for each thread. In a cell the
     newest question waits, the running job the board shows is the one running before one queued and then the latest
     (``order``; job ids are the Bridge's one count, so they order jobs of different topics too), and the result is the
-    one of the cell's threads' latest jobs (as each would be a topic's) that the owner has not seen, the one that
-    ended last of them, else the one that ended last: an older result not seen is not lost behind a newer one seen,
-    but only one is pinned. With ``cells`` empty or none of a topic's, a topic is its own cell and every rule is as it
-    was before cells."""
+    one of the cell's threads' latest jobs (as each would be a topic's) that the owner has not seen, a done one before
+    one that stopped (停住了 is counted thread by thread, ``asking``), the one that ended last of them, else the one that
+    ended last: an older result not seen is not lost behind a newer one seen, but only one is pinned. A project's cell
+    that waits or runs keeps its result not seen in ``behind``: a project's threads run one after another all day, and
+    one that is done must not be hidden behind the next one at work or the lead's question. With ``cells`` empty or none
+    of a topic's, a topic is its own cell and every rule is as it was before cells."""
     cell = (lambda topic: cells.get(topic, topic)) if cells else (lambda topic: topic)
     waiting, running, results = {}, {}, {}
     for record in questions:
@@ -593,8 +608,11 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -
     members = {}
     for member, record in latest.items():
         members.setdefault(cell(member), []).append(record)
+    behind = {}
     for topic, records in members.items():
-        if topic in waiting or topic in starting or topic in running:
+        busy = topic in waiting or topic in starting or topic in running
+        project = any(record.get("topic_id") != topic for record in records)
+        if busy and not project:
             continue
         found = []
         for record in records:
@@ -603,15 +621,24 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -
                                   stopped_since=rules.stopped_since, inline=rules.inline)
             if result is not None:
                 found.append((record, *result))
-        if found:
-            results[topic] = max(found, key=lambda item: (item[2] is None, item[1], int(item[0].get("job_id") or 0)))
-    return Groups(waiting, running, results, starting)
+        if not found:
+            continue
+        best = max(found, key=lambda item: (item[2] is None, item[0].get("status") == "done", item[1],
+                                            int(item[0].get("job_id") or 0)))
+        if not busy:
+            results[topic] = best
+        elif best[2] is None:
+            behind[topic] = best
+    return Groups(waiting, running, results, starting, behind)
 
 
 def unseen(found: Groups, off=()) -> dict:
     """有结果未看: topic -> the job record of its result the owner has not seen (``found``'s results first seen
-    never), not a topic in ``off`` (taken off the board: app/panels/pins.py dismissed). The one rule of all its readers."""
-    return {topic: record for topic, (record, _, first) in found.results.items() if first is None and topic not in off}
+    never, and a project's behind its question or work, ``behind``), not a topic in ``off`` (taken off the board:
+    app/panels/pins.py dismissed). The one rule of all its readers: a project is one entry, its lead's topic id, whose
+    record is its thread's."""
+    return {topic: record for topic, (record, _, first) in (*found.results.items(), *found.behind.items())
+            if first is None and topic not in off}
 
 
 ACT = look.ACT_KEYS  # 要你处理: 等你, 停住了, 可能卡住 (core/look.py), the states every card counts as asking for the owner.

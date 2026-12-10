@@ -6,6 +6,8 @@
  *    - 失败或停住且未读不算「有结果没看」，在看板上归入「要你处理 / 停住了」，撤出看板则灰为已停止；
  *    - 专项负责人在跑、排队或等你时计入活跃与全站/专项计数；
  *    - 手动停止（cancelled）归入静默组（calm）。
+ * 3. 专项负责人的 unseen 代表整个专项的「有结果」：专项里有子话题正常做完还没看，就算 unread_result，
+ *    不管负责人自己在跑、在等你还是空闲（它的 tone、group 照旧）；点进专项页记为看过后 unseen 回到 false。
  */
 import type { ProjectCounts, TopicKind, TopicView, TopicViewGroup } from './api.interface';
 
@@ -120,9 +122,15 @@ function fromRawTone(
 /**
  * 统一解析话题视图：
  * - Bridge 推了 view 时直接采信 view（仅叠加实时 open 问题与冷启 !live 的 stuck 降级）；
- * - 旧数据缺 view 时走同一套四项口径回退计算。
+ * - 旧数据缺 view 时走同一套四项口径回退计算；
+ * - 专项负责人的 unread_result 只看它的 unseen（整个专项有没有做完没看的子话题），乐观记为看过把 unseen 改成 false 就立刻生效。
  */
 export function resolveTopicView(t: TopicViewInput, opts: DeriveTopicViewOptions = {}): DerivedTopicView {
+  const own: DerivedTopicView = resolveOwnView(t, opts);
+  return t.kind === 'lead' ? { ...own, unread_result: t.unseen === true } : own;
+}
+
+function resolveOwnView(t: TopicViewInput, opts: DeriveTopicViewOptions): DerivedTopicView {
   const kind: TopicKind = t.kind === 'butler' ? 'butler' : t.kind === 'lead' ? 'lead' : 'topic';
   const byMember: boolean = t.started_by?.by === 'member';
   const liveOnline: boolean = opts.live !== false;

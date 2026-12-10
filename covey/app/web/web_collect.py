@@ -1190,9 +1190,11 @@ class Collector:
         read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
         looked = pins.PinnedTopics(None, None)
         looked.look(state, chat, now, read, board=pins.laid())
-        unseen = set(looked.unseen)
+        unseen = unseen_keys(looked.unseen, read.cells)
         asked = self.asked(state, chat, now, looked)
-        board = board_groups(looked.rows, looked.dismissed, asked)
+        # A project's result behind its question or work first: the thread's ``board`` says result, which thread the project's 有结果 is
+        # (the page names it on the project's row); a row of its own on the board, later, says more.
+        board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
         self.read_group_boards(state, now, unseen=unseen, board=board)
         with self.shared.lock:
             cutoff = began - 120.0
@@ -1236,10 +1238,10 @@ class Collector:
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
             if unseen is not None:
-                unseen |= set(looked.unseen)
+                unseen |= unseen_keys(looked.unseen, read.cells)
             else:
-                self.unseen = set(self.unseen) | set(looked.unseen)
-            group_board = board_groups(looked.rows, looked.dismissed, asked)
+                self.unseen = set(self.unseen) | unseen_keys(looked.unseen, read.cells)
+            group_board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
             if board is not None:
                 board.update(group_board)
             elif self.board is not None:
@@ -2082,7 +2084,9 @@ class Collector:
         raw_unseen = topic in self.unseen and not butler and not project
         tone = self.tone(records, latest, questions, raw_unseen, progress, starts)
         word = STATE_BY_TONE.get(tone, look.word("idle"))
-        unseen = not butler and not project and tone == "result"
+        # A project's lead stands for its project's 有结果 (``unseen_keys``): one of its threads done and not seen, whatever the lead
+        # itself is doing; the project's page marks it seen. An ordinary topic's is its own result, as its tone says.
+        unseen = topic in self.unseen if project else not butler and tone == "result"
         self.states[topic] = word
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else self.label_of(state, topic)
         data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
@@ -2157,7 +2161,7 @@ class Collector:
         if group_meta:
             body.update(group_meta)  # v61: the group it is in, who started it, what the page may do on it.
         by_member = (group_meta.get("started_by") or {}).get("by") == "member"
-        body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member)
+        body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member, unseen=unseen)
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
         # it waits for 开始, its launch card's to choose (a switch now would bind it to what the card is about to replace), nor for a
         # permanently frozen front-desk topic.
@@ -4677,13 +4681,16 @@ def bg_commands_of(state, topic, now=None) -> list[dict]:
     return rows
 
 
-def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_member: bool = False) -> dict:
+def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_member: bool = False,
+               unseen: bool = False) -> dict:
     """Derive the unified workbench ``view`` object from a topic's canonical ``tone`` and board placement.
 
     Single source of truth shared with the web server and frontend:
     - queued topics count as live and running (group="running");
     - stopped/failed topics never count as unread_result even if unread;
     - project leads waiting or running/queued count as live and participate in counts;
+    - a project lead's ``unseen`` (a thread of its project done and not seen) is its unread_result, whatever its own tone
+      and group: the project is one 有结果 even while another of its threads runs or the lead asks;
     - group member-initiated topics stay visible in their group without pressing on the owner.
     """
     raw_tone = tone if tone in look.STATES else "idle"
@@ -4710,12 +4717,20 @@ def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_m
         "group": group,
         "pressing": pressing,
         "live": group != "calm",
-        "unread_result": unread_result,
+        "unread_result": unread_result or (kind == "lead" and unseen),
         "sort_key": VIEW_SORT_KEYS.get(display_tone, 8),
     }
     if display_tone != raw_tone:
         out["raw_tone"] = raw_tone
     return out
+
+
+def unseen_keys(found, cells) -> set:
+    """The page's 有结果 of a board look's ``found`` (core/board_read.py unseen, topic -> record): every topic's, and a project's
+    (its lead's topic id, a value of ``cells``) only when its thread's result is done: a thread that stopped is 停住了 on its
+    own row (core/board_read.py asking), not the project's 有结果."""
+    leads = set(cells.values())
+    return {topic for topic, record in found.items() if topic not in leads or record.get("status") == "done"}
 
 
 def board_groups(rows, dismissed, asks=None) -> dict:
