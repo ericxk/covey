@@ -25,18 +25,17 @@ STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def levels_with_ultracode(efforts):
-    """``efforts`` with ``ultracode`` added where ``xhigh`` is offered. Only Claude Code's own list gets it
-    (normalize_catalog): ultracode is Claude Code's orchestration mode, not a budget a model gateway's or an
-    extension's directory offers, so their models keep the levels their directories name, as a gateway's Codex
-    models get no ``ultra`` added either."""
+    """``efforts`` with ``ultracode`` added where ``xhigh`` is offered, as on Claude Code's own models. A model
+    gateway's or an extension's model gets it too: ultracode is Claude Code's own orchestration on top of xhigh, so
+    any model that takes xhigh runs it (the request upstream carries xhigh)."""
     efforts = list(efforts)
     return efforts + [ULTRACODE] if ULTRACODE_RUNS_AS in efforts and ULTRACODE not in efforts else efforts
 
 
 def catalog_row(slug, display_name, description, efforts, default):
-    """One model of Claude's list, with ``efforts`` as they are."""
+    """One model of Claude's list."""
     return {"slug": slug, "display_name": display_name, "description": description, "visibility": "list",
-            "supported_reasoning_levels": [{"effort": effort} for effort in efforts],
+            "supported_reasoning_levels": [{"effort": effort} for effort in levels_with_ultracode(efforts)],
             "default_reasoning_level": default}
 
 
@@ -85,7 +84,7 @@ def normalize_catalog(info):
         known = [x for x in raw if isinstance(x, str) and x in EFFORTS] if isinstance(raw, list) else []
         levels = list(dict.fromkeys(known)) if row.get("supportsEffort") is True else []
         catalog[slug] = catalog_row(slug, str(row.get("displayName") or slug), str(row.get("description") or ""),
-                                    levels_with_ultracode(levels), "")  # Do not invent a model's default effort.
+                                    levels, "")  # Do not invent a model's default effort.
     return catalog
 
 

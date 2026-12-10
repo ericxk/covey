@@ -660,9 +660,9 @@ class ClaudeAlignmentTests(unittest.TestCase):
         self.assertEqual([r["effort"] for r in catalog["c"]["supported_reasoning_levels"]], ["low", "high", "max"])
         self.assertEqual(catalog["a"]["default_reasoning_level"], "")
 
-    def test_ultracode_is_added_to_claude_codes_own_models_and_never_to_a_gateways(self):
-        # ultracode is Claude Code's own orchestration, not a budget a gateway's directory offers: every gateway model
-        # with xhigh got it on the launch card, unlike a gateway's Codex models, which get no ultra added.
+    def test_ultracode_is_offered_wherever_xhigh_is_on_claude_codes_own_models_and_a_gateways(self):
+        # ultracode is Claude Code's own orchestration on top of xhigh, so a gateway's model that takes xhigh runs it as
+        # well as Claude Code's own do; one without xhigh gets none.
         from covey.backends.claude import models
         from covey.core import gateways
 
@@ -676,14 +676,17 @@ class ClaudeAlignmentTests(unittest.TestCase):
         directory = {
             "listed": {"display_name": "Listed", "default_reasoning_level": "high", "supported_reasoning_levels": [
                 {"effort": effort} for effort in ("none", "low", "high", "xhigh", "max")]},
+            "capped": {"display_name": "Capped", "supported_reasoning_levels": [
+                {"effort": effort} for effort in ("low", "medium", "high")]},
             "unlisted": {"display_name": "Unlisted"},  # Bridged without levels: the standard ones.
         }
         with mock.patch.object(models.gateways, "for_harness", return_value=(relay,)), \
                 mock.patch.object(models.connection, "catalog_for_harness", return_value=directory):
             rows = models.gateway_models(SimpleNamespace(state_dir=self.root))
         self.assertEqual({slug: [r["effort"] for r in row["supported_reasoning_levels"]] for slug, row in rows.items()},
-                         {"relay/listed": ["none", "low", "high", "xhigh", "max"],
-                          "relay/unlisted": ["low", "medium", "high", "xhigh", "max"]})
+                         {"relay/listed": ["none", "low", "high", "xhigh", "max", "ultracode"],
+                          "relay/capped": ["low", "medium", "high"],
+                          "relay/unlisted": ["low", "medium", "high", "xhigh", "max", "ultracode"]})
 
     def test_a_level_this_release_does_not_know_is_left_off_its_model_not_the_whole_list(self):
         # T766: one unknown value took every Claude model off a new install's launch card (no older list to fall back on).
