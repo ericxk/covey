@@ -631,8 +631,16 @@ def _fmt_axis_tick(val: float, span: float) -> str:
             scaled = val / threshold
             text = f"{scaled:.0f}" if abs(scaled) >= 100 else f"{scaled:.1f}".rstrip("0").rstrip(".")
             return f"{text}{suffix}"
-    digits = 2 if span < 2 else (1 if span < 20 else 0)
-    return _fmt_num(round(val, digits))
+    if mag < 1e-4:
+        return f"{val:.1e}".replace("e-0", "e-")
+    step = span / 3.0 if span > 0 else mag
+    digits = max(0, min(8, -math.floor(math.log10(step)) + 1)) if 0 < step < 10 else 0
+    if digits == 0:
+        return _fmt_num(round(val))
+    rounded = round(val, digits)
+    if abs(rounded) < 1e-12:
+        return "0"
+    return f"{rounded:.{digits}f}".rstrip("0").rstrip(".")
 
 
 def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:

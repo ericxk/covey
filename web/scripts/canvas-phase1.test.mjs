@@ -743,21 +743,37 @@ test('ECharts 6.1 真实 SSR 渲染行为：参考线超出数据范围、无右
     tipLine: 'rgba(28, 27, 24, 0.16)',
   };
 
-  const renderSvg = (spec, extraOption, width = 640) => {
+  const renderWithMeta = (spec, extraOption, width = 640) => {
     const inst = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height: 320 });
     try {
       const opt = buildNativeChartOption(spec, spec.views[0], testPal, width);
       if (extraOption) Object.assign(opt, extraOption);
       inst.setOption(opt);
-      return inst.renderToSVGString();
+      const svg = inst.renderToSVGString();
+      const linePixels = (spec.views[0].lines || []).map((ln) => ({
+        label: ln.label,
+        y: Number(inst.convertToPixel({ yAxisIndex: ln.y_axis === 1 ? 1 : 0 }, ln.value)),
+      }));
+      return { svg, linePixels };
     } finally {
       inst.dispose();
     }
   };
+  const renderSvg = (spec, extraOption, width = 640) => renderWithMeta(spec, extraOption, width).svg;
   const extractDashedYs = (svg) =>
     [...svg.matchAll(/<path[^>]*d="M[\d.+-]+\s+([\d.+-]+)L[\d.+-]+\s+([\d.+-]+)"[^>]*stroke-dasharray="[^"]+"/gu)]
       .filter((m) => Math.abs(Number(m[1]) - Number(m[2])) < 1)
       .map((m) => Number(m[1]));
+  const minLeftTickGap = (svg) => {
+    const ys = [...svg.matchAll(/<text[^>]*transform="translate\(([\d.]+)\s+([\d.]+)\)"[^>]*>([^<]+)<\/text>/gu)]
+      .map((m) => ({ x: Number(m[1]), y: Number(m[2]) }))
+      .filter((t) => Math.abs(t.x - 44) < 2)
+      .map((t) => t.y)
+      .sort((a, b) => a - b);
+    let gap = Infinity;
+    for (let i = 1; i < ys.length; i += 1) gap = Math.min(gap, ys[i] - ys[i - 1]);
+    return { count: ys.length, gap };
+  };
 
   // 场景 A：左轴数据 100~300，阈值参考线 500（高于全部数据）-> SVG 必须画出参考线与标签，且虚线 y 落在绘图区内
   const svgA = renderSvg({
@@ -884,4 +900,88 @@ test('ECharts 6.1 真实 SSR 渲染行为：参考线超出数据范围、无右
   assert.ok(svgG.includes('>400M<') && svgG.includes('>500M<'), '场景 G：大数值刻度应格式化为 400M/500M 紧凑写法');
   assert.ok(!svgG.includes('400,000,000'), '场景 G：不得在窄屏输出超长未缩写数字刻度');
   assert.ok(svgG.includes('上限 400M'), '场景 G：大数值参考线标签须正常绘出');
+
+  // 场景 H：3 位以上小数参考线（precision: -1），不得被四舍五入到 0 或 0.01 导致错位/消失
+  const h1 = renderWithMeta({
+    kind: 'chart',
+    caption: '小数 SLO',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: '错误率', type: 'line', tone: 'blue', data: [0.001, 0.002, 0.003] }],
+      lines: [{ label: 'SLO 0.002', value: 0.002, tone: 'warn', dashed: true }],
+    }],
+  });
+  const ysH1 = extractDashedYs(h1.svg);
+  assert.equal(ysH1.length, 1, '场景 H1：0.002 参考线必须真实绘出');
+  assert.ok(
+    Math.abs(ysH1[0] - h1.linePixels[0].y) < 1.5,
+    `场景 H1：0.002 虚线 y=${ysH1[0]} 应紧贴 convertToPixel=${h1.linePixels[0].y}，不得落回纵轴 0 位置`,
+  );
+
+  const h2 = renderWithMeta({
+    kind: 'chart',
+    caption: '小数上限',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: '错误率', type: 'line', tone: 'blue', data: [0.001, 0.002, 0.003] }],
+      lines: [{ label: '上限 0.005', value: 0.005, tone: 'red', dashed: true }],
+    }],
+  });
+  const ysH2 = extractDashedYs(h2.svg);
+  assert.ok(h2.svg.includes('上限 0.005') && ysH2.length === 1, '场景 H2：0.005 不得取整为 0.01 出界消失');
+  assert.ok(
+    Math.abs(ysH2[0] - h2.linePixels[0].y) < 1.5,
+    `场景 H2：0.005 虚线 y=${ysH2[0]} 应紧贴 convertToPixel=${h2.linePixels[0].y}`,
+  );
+
+  const h3 = renderWithMeta({
+    kind: 'chart',
+    caption: '三位小数阈值',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: '比例', type: 'line', tone: 'blue', data: [0.1, 0.2, 0.3] }],
+      lines: [{ label: '阈值 0.125', value: 0.125, tone: 'warn', dashed: true }],
+    }],
+  });
+  const ysH3 = extractDashedYs(h3.svg);
+  assert.equal(ysH3.length, 1);
+  assert.ok(
+    Math.abs(ysH3[0] - h3.linePixels[0].y) < 1.5,
+    `场景 H3：0.125 虚线 y=${ysH3[0]} 应紧贴 convertToPixel=${h3.linePixels[0].y}，不得偏到 0.13`,
+  );
+
+  // 场景 I：上下双参考线（+500 & -50）与负数据配正阈值（-30..-10 & 5），相邻纵轴刻度间距 >= 20px 不叠字
+  const i1 = renderSvg({
+    kind: 'chart',
+    caption: '上下双参考线',
+    views: [{
+      label: '',
+      x: ['A', 'B', 'C'],
+      series: [{ name: '差值', type: 'line', tone: 'blue', data: [100, 200, 300] }],
+      lines: [
+        { label: '上限 500', value: 500, tone: 'red', dashed: true },
+        { label: '下限 -50', value: -50, tone: 'warn', dashed: true },
+      ],
+    }],
+  });
+  const gapI1 = minLeftTickGap(i1);
+  assert.ok(gapI1.count >= 4 && gapI1.gap >= 20, `场景 I1：上下双参考线纵轴刻度须整齐不叠字，实际 gap=${gapI1.gap}`);
+  assert.ok(i1.includes('上限 500') && i1.includes('下限 -50'));
+
+  const i2 = renderSvg({
+    kind: 'chart',
+    caption: '负数据配正阈值',
+    views: [{
+      label: '',
+      x: ['A', 'B', 'C'],
+      series: [{ name: '偏移', type: 'line', tone: 'blue', data: [-30, -20, -10] }],
+      lines: [{ label: '阈值 5', value: 5, tone: 'warn', dashed: true }],
+    }],
+  });
+  const gapI2 = minLeftTickGap(i2);
+  assert.ok(gapI2.count >= 4 && gapI2.gap >= 20, `场景 I2：负数据配正阈值纵轴刻度须整齐不叠字，实际 gap=${gapI2.gap}`);
+  assert.ok(i2.includes('阈值 5'));
 });

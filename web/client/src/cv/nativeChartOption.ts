@@ -1,7 +1,8 @@
 /**
  * 原生宽屏数据图（ECharts）的纯 option 构造器（零 React / 零 DOM，供 NativeChartView 与 Node ECharts SSR 单测共用）：
- * - 左右两根数值轴均把各自参考线（lines）纳入上下限计算，与后端 figure_native._axis_bounds 口径一致；
- * - 解决参考线高于/低于数据范围时不画、右轴仅有参考线无数据系列时出现空 0~1 刻度、以及图例隐藏数据系列后参考线消失三类问题。
+ * - 参考线挂在独立不进图例的隐藏系列上，并把参考线值作为透明锚点交给 ECharts 原生轴范围算法计算：
+ *   同时解决参考线高于/低于数据时不画、右轴仅参考线无数据时出空 0~1 刻度、图例藏系列丢线，以及上下双参考线时轴端刻度叠字；
+ * - markLine 显式设 precision: -1，避免 ECharts 默认 2 位小数取整导致 0.002/0.005/0.125 等小数参考线错位或消失。
  */
 import type {
   NativeCanvasTone,
@@ -21,25 +22,7 @@ export interface ChartPalette {
   tipLine: string;
 }
 
-interface AxisExtent {
-  min: number;
-  max: number;
-}
-
-/** 将正数向上取到整洁的刻度档（1 / 1.5 / 2 / 2.5 / 3 / 4 / 5 / 6 / 8 × 10^n），避免顶刻度出现 575、2.4 这类零头 */
-function niceCeil(val: number): number {
-  if (!Number.isFinite(val) || val === 0) return 0;
-  const sign = val < 0 ? -1 : 1;
-  const abs = Math.abs(val);
-  const exp = Math.floor(Math.log10(abs));
-  const base = 10 ** exp;
-  const norm = abs / base;
-  const steps = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-  const picked = steps.find((s) => s >= norm - 1e-9) ?? 10;
-  return Number((sign * picked * base).toPrecision(6));
-}
-
-/** 与后端 figure_native._fmt_axis_tick 同口径的紧凑坐标轴刻度格式（不影响 tooltip 精确值） */
+/** 网页宽屏数据图紧凑坐标轴刻度（1 万起缩写为 K/M/B/T，飞书 320px 静态图因窄边距自 1000 起缩写；不影响 tooltip 精确值） */
 export function fmtAxisTick(val: number): string {
   if (!Number.isFinite(val)) return '';
   if (Object.is(val, -0) || val === 0) return '0';
@@ -56,50 +39,6 @@ export function fmtAxisTick(val: number): string {
   if (abs >= 1e4) return compact(1e3, 'K');
   if (Number.isInteger(val)) return String(val);
   return Number(val.toPrecision(4)).toString();
-}
-
-function axisMinWithRefs(refVals: number[]): ((extent: AxisExtent) => number | undefined) | undefined {
-  if (!refVals.length) return undefined;
-  const refMin = Math.min(...refVals);
-  const refMax = Math.max(...refVals);
-  return (extent: AxisExtent): number | undefined => {
-    const hasData = Number.isFinite(extent.min) && Number.isFinite(extent.max);
-    if (!hasData) {
-      const lo = Math.min(0, refMin);
-      const hi = Math.max(0, refMax);
-      const span = hi > lo ? hi - lo : Math.abs(lo) || 1;
-      return lo < 0 ? -niceCeil(Math.abs(lo - span * 0.15)) : 0;
-    }
-    if (refMin < extent.min) {
-      if (refMin >= 0) return 0;
-      const span = Math.max(extent.max, refMax) - refMin || Math.abs(refMin) || 1;
-      return -niceCeil(Math.abs(refMin - span * 0.1));
-    }
-    return undefined;
-  };
-}
-
-function axisMaxWithRefs(refVals: number[]): ((extent: AxisExtent) => number | undefined) | undefined {
-  if (!refVals.length) return undefined;
-  const refMin = Math.min(...refVals);
-  const refMax = Math.max(...refVals);
-  return (extent: AxisExtent): number | undefined => {
-    const hasData = Number.isFinite(extent.min) && Number.isFinite(extent.max);
-    if (!hasData) {
-      const lo = Math.min(0, refMin);
-      const hi = Math.max(0, refMax);
-      const span = hi > lo ? hi - lo : Math.abs(hi) || 1;
-      if (hi > 0) return niceCeil(hi + span * 0.2);
-      return hi === 0 && lo < 0 ? 0 : 1;
-    }
-    if (refMax >= extent.max) {
-      const lo = Math.min(0, extent.min, refMin);
-      const span = refMax - lo || Math.abs(refMax) || 1;
-      const raw = refMax + span * 0.15;
-      return raw > 0 ? niceCeil(raw) : raw === 0 ? 0 : -niceCeil(Math.abs(raw));
-    }
-    return undefined;
-  };
 }
 
 export function buildNativeChartOption(
@@ -125,6 +64,8 @@ export function buildNativeChartOption(
     view.series.some((s: NativeChartSeries) => s.y_axis === 1) || refLinesByAxis1.length > 0;
 
   const buildMarkLine = (lines: NativeChartRefLine[]) => ({
+    // 禁用 ECharts 默认的 2 位小数取整，防止 0.002/0.005/0.125 等小数参考线画错位置或被取整出界
+    precision: -1,
     symbol: ['none', 'none'],
     silent: true,
     label: {
@@ -143,6 +84,29 @@ export function buildNativeChartOption(
       },
     })),
   });
+
+  const buildRefHostSeries = (axisIndex: 0 | 1, lines: NativeChartRefLine[]): Record<string, unknown> => {
+    // 透明二维锚点 [0, value] 不增加 X 类目，只让 ECharts 原生纵轴算法把参考线纳入统一整洁刻度；
+    // 正值最高参考线附带 5% 轻留白锚点，防止参考线紧贴顶边挡住 insideEndTop 标签
+    const anchors: [number, number][] = lines.map((ln: NativeChartRefLine) => [0, ln.value]);
+    const maxRef = Math.max(...lines.map((ln: NativeChartRefLine) => ln.value));
+    if (maxRef > 0) anchors.push([0, maxRef * 1.05]);
+    return {
+      type: 'line',
+      yAxisIndex: axisIndex,
+      data: anchors,
+      showSymbol: false,
+      symbol: 'none',
+      lineStyle: { opacity: 0, width: 0 },
+      itemStyle: { opacity: 0 },
+      emphasis: { disabled: true },
+      silent: true,
+      tooltip: { show: false },
+      legendHoverLink: false,
+      animation: false,
+      markLine: buildMarkLine(lines),
+    };
+  };
 
   const ecSeries: Record<string, unknown>[] = view.series.map((s: NativeChartSeries, idx: number) => {
     const color = s.tone && s.tone !== 'neutral' ? pal.tone[s.tone] : pal.colors[idx % pal.colors.length];
@@ -192,38 +156,13 @@ export function buildNativeChartOption(
     };
   });
 
-  // 参考线挂在独立的无图例空系列上，配合坐标轴 min/max 纳入参考线值，切换图例显隐或无右轴数据系列时均能完整绘出
+  // 参考线挂在独立的无图例透明锚点系列上，切换图例显隐或无右轴数据系列时均按 ECharts 整齐刻度完整绘出
   if (refLinesByAxis0.length) {
-    ecSeries.push({
-      type: 'line',
-      yAxisIndex: 0,
-      data: [],
-      silent: true,
-      tooltip: { show: false },
-      legendHoverLink: false,
-      animation: false,
-      markLine: buildMarkLine(refLinesByAxis0),
-    });
+    ecSeries.push(buildRefHostSeries(0, refLinesByAxis0));
   }
   if (refLinesByAxis1.length) {
-    ecSeries.push({
-      type: 'line',
-      yAxisIndex: 1,
-      data: [],
-      silent: true,
-      tooltip: { show: false },
-      legendHoverLink: false,
-      animation: false,
-      markLine: buildMarkLine(refLinesByAxis1),
-    });
+    ecSeries.push(buildRefHostSeries(1, refLinesByAxis1));
   }
-
-  const refVals0 = refLinesByAxis0.map((ln: NativeChartRefLine) => ln.value);
-  const refVals1 = refLinesByAxis1.map((ln: NativeChartRefLine) => ln.value);
-  const y0Min = axisMinWithRefs(refVals0);
-  const y0Max = axisMaxWithRefs(refVals0);
-  const y1Min = axisMinWithRefs(refVals1);
-  const y1Max = axisMaxWithRefs(refVals1);
 
   const yAxisList: Record<string, unknown>[] = [
     {
@@ -233,8 +172,6 @@ export function buildNativeChartOption(
       nameTextStyle: { color: pal.axis, fontSize: 11, padding: [0, 0, 0, 4] },
       axisLabel: { color: pal.axis, fontSize: 11, formatter: fmtAxisTick },
       splitLine: { show: hasLeft, lineStyle: { color: pal.grid } },
-      ...(y0Min ? { min: y0Min } : {}),
-      ...(y0Max ? { max: y0Max } : {}),
     },
     ...(hasSecondAxis
       ? [
@@ -244,8 +181,6 @@ export function buildNativeChartOption(
             nameTextStyle: { color: pal.axis, fontSize: 11 },
             axisLabel: { color: pal.axis, fontSize: 11, formatter: fmtAxisTick },
             splitLine: { show: !hasLeft, lineStyle: { color: pal.grid } },
-            ...(y1Min ? { min: y1Min } : {}),
-            ...(y1Max ? { max: y1Max } : {}),
           },
         ]
       : []),

@@ -236,6 +236,16 @@ class ShotTest(unittest.TestCase):
                 ],
                 "lines": [{"label": "上限 400M", "value": 400000000, "tone": "red", "y_axis": 1}],
             },
+            "small_decimal_chart": {
+                "kind": "chart",
+                "caption": "小数错误率与 SLO",
+                "y_label": "错误率",
+                "x": ["10:00", "11:00", "12:00"],
+                "series": [
+                    {"name": "错误率", "type": "line", "tone": "blue", "data": [0.001, 0.002, 0.003]},
+                ],
+                "lines": [{"label": "SLO 0.002", "value": 0.002, "tone": "warn"}],
+            },
             "table": {
                 "kind": "table",
                 "caption": "读写耗时拆解",
@@ -695,7 +705,21 @@ class WebTest(unittest.TestCase):
         self.assertIn("450M", all_right_html)
         self.assertIn("150M", all_right_html)
         self.assertIn('data-ref-label="1">红线</text>', all_right_html)
+
+        # Small decimal data (0.001..0.003 + SLO 0.002): all 4 left-axis ticks must be distinct, never all "0".
+        small_dec = figure_native.parse_native_spec({
+            "kind": "chart",
+            "caption": "小数错误率",
+            "x": ["10:00", "11:00", "12:00"],
+            "series": [{"name": "错误率", "type": "line", "data": [0.001, 0.002, 0.003]}],
+            "lines": [{"label": "SLO 0.002", "value": 0.002, "tone": "warn"}],
+        })
+        small_dec_html = figure_native.render_native_html(small_dec, 0)
         import re as _re
+        small_ticks = _re.findall(r'data-axis="left">([^<]+)</text>', small_dec_html)
+        self.assertEqual(len(small_ticks), 4)
+        self.assertEqual(len(set(small_ticks)), 4, f"小数图 4 个刻度应互不相同，实际 {small_ticks}")
+        self.assertTrue(any(t.startswith("0.00") for t in small_ticks), f"小数图应带精确小数刻度，实际 {small_ticks}")
         right_path = _re.search(r'<path d="([^"]+)"[^>]*data-y-axis="1"', dual_html)
         self.assertIsNotNone(right_path)
         ys = [float(m.group(1)) for m in _re.finditer(r'[ML][\d.]+,([\d.]+)', right_path.group(1))]
