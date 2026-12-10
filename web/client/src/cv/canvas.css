@@ -16,7 +16,7 @@
   .cv-canvas-hd {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: var(--sp-1);
     padding: 8px 12px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--hairline);
@@ -235,7 +235,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
-    padding: 7px 10px;
+    padding: 8px 10px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--hairline);
   }

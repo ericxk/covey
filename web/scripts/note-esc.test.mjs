@@ -355,6 +355,7 @@ const STUBS = {
     'export const markNoteDocViewStale = () => {};',
   ].join('\n'),
   './notes.css': 'export {};',
+  './CanvasDocView': 'export const CanvasDocView = () => null;',
   './gesture': ['beginSheetBodyDrag', 'hasActiveSelection', 'moveSheetBodyDrag', 'sheetDragClose', 'sheetDragOffset', 'sheetScrimOpacity']
     .map((name) => noop.replace('NAME', name)).join('\n'),
   '../avatarPicker': 'export const isDialogCoveredByHigherModal = () => false;',
