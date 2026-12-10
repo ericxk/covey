@@ -254,7 +254,8 @@ class DevicesTest(Fixture):
         saved = json.loads(paths.config_file.read_text(encoding="utf-8"))
         self.assertEqual(saved["default_browser_device"], "macmini")
         self.assertEqual(saved["devices"]["macmini"], {"mode": "silent", "app": "Microsoft Edge", "window_hint": "intra",
-                                                       "is_workstation": True, "mac_user": "", "port": 2222})
+                                                       "is_workstation": True, "mac_user": "", "port": 2222,
+                                                       "dev_ssh": "", "desktop_until": 0.0, "allowed_apps": []})
         self.assertEqual(paths.config_file.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.mu.default_alias(self.mu.load_config(paths), self.mu.mac_devices(paths, self.mu.load_config(paths))),
                          "macmini")
@@ -263,9 +264,11 @@ class DevicesTest(Fixture):
         paths = self.paths()
         paths.config_file.parent.mkdir(parents=True, exist_ok=True)
         paths.config_file.write_text(json.dumps({"default_browser_device": "Bad Name", "devices": {
-            "office-mac": {"mode": "desktop", "app": "Terminal", "port": "22", "is_workstation": "yes"}}}), encoding="utf-8")
+            "office-mac": {"mode": "turbo", "app": "Terminal", "port": "22", "is_workstation": "yes",
+                           "desktop_until": "soon", "dev_ssh": "a b; rm", "allowed_apps": "all"}}}), encoding="utf-8")
         prefs = self.mu.load_config(paths).prefs("office-mac")
         self.assertEqual((prefs.mode, prefs.app, prefs.port, prefs.is_workstation), ("silent", "auto", 2222, True))
+        self.assertEqual((prefs.desktop_until, prefs.dev_ssh, prefs.allowed_apps), (0.0, "", ()))
         paths.config_file.write_text("{not json", encoding="utf-8")
         with self.assertRaises(self.mu.Problem) as caught:
             self.mu.load_config(paths)

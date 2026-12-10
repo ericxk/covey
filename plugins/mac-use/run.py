@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Mac Use 插件的按需 NDJSON JSON-RPC 2.0 运行时：设置页 ``mac_use``（``workbench.view`` / ``workbench.action``）。
+"""Mac Use 插件的按需 NDJSON JSON-RPC 2.0 运行时：设置页 ``mac_use``「我的 Mac」（``workbench.view`` / ``workbench.action``）。
 
-- 自动列出 devices.json 里的 Mac（自检记下是 Darwin 的，或名字带 mac 的），每台一行：静默档、在线和锁屏状态、浏览器偏好；
-  行内能改浏览器、选窗口提示词、是不是办公主力机，能单独重查；页头选默认用哪台开网页。
-- 一台 Mac 都没有时静默待命：不连 ssh、不跑自检、不报红，只给“添加一台 Mac”的表单和 Mac 那一侧要做的几步。
-- 添加 Mac：填设备名、Mac 用户名和隧道端口，跑随包 ``mac_use.py setup --register``（专用钥匙、ssh 别名、登记设备），
-  之后页面展示开发机公钥和 Mac 侧步骤。
-
-偏好直接读写 ``<数据根>/plugins/config/mac-use.json``（以 importlib 加载随包 ``mac_use.py`` 的同一套读写）；连 Mac 的事
-（自检、接入）以子进程跑 ``mac_use.py``，HOME 换成宿主给的真实家目录（``COVEY_USER_HOME``），和话题里 Agent 跑的是同一套
-命令和 ssh 配置。自检放后台、按设备缓存 60 秒，单次请求不撞宿主 15 / 20 秒的上限。只用标准库，不导入 covey.*。
+页面照着能少就少来：
+- 自动列出 devices.json 里的 Mac（自检记下是 Darwin 的，或名字带 mac 的），一台一行：一个状态徽章（在线、离线、待授权）、
+  一句短副标题（默认 · 仅网页或桌面操控 · 锁屏状态，或者卡在哪一步）。合盖离线是常态，用中性灰，不标红。
+- 行内动作只有要用的：两台以上时非默认的「设为默认」、「开启桌面操控」/「切回仅网页」（办公主力机原地确认一次，30 分钟
+  自动关）、离线时「重连命令」、「检查」。浏览器、窗口都自动挑，不在页面上设置。
+- 底部「添加 Mac」：只填 Mac 用户名和可选的连开发机 SSH 别名，跑随包 ``mac_use.py setup --register``（设备名、隧道端口自动
+  挑），给一条在 Mac 终端里粘一次的命令；连通后命令自动收起。一台 Mac 都没有时直接展开，不连 ssh、不报红。
+- 开启桌面操控后在后台把助手的安装脚本推到 Mac，只给一条 ``bash ~/.covey/install-mac-helper.sh``；授权好了自动收起。
+  命令卡片带 ``copy_text``，前端能一键复制；不能复制的前端照样在说明里看得到命令。
+- 用户允许过的普通 App 列在下面，能撤销（没有就不显示）。
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 PLUGIN_ID = "mac-use"
 PAGE_ID = "mac_use"
 RPC_WORKERS = 4
@@ -45,19 +46,26 @@ DOCTOR_TIMEOUT = 150.0       # 一台 Mac 的自检最多跑多久（不在线�
 VIEW_WAIT = 6.0              # workbench.view 最多等自检这么久（宿主上限 15 秒）
 RECHECK_WAIT = 12.0          # 「重新检查」最多等这么久（宿主上限 20 秒）
 SETUP_TIMEOUT = 18.0         # 添加 Mac 最多等这么久（生成钥匙、写 ssh 别名、登记设备都在本机）
+SYNC_TIMEOUT = 12.0          # 切档位后把档位同步给助手最多等这么久（宿主上限 20 秒）
+HELPER_PUSH_TIMEOUT = 120.0  # 把助手源码推到 Mac 放后台做，最多这么久
 
-APP_OPTIONS = [
-    {"value": "auto", "label": "自动挑开着的"},
-    {"value": "Google Chrome", "label": "Chrome"},
-    {"value": "Microsoft Edge", "label": "Edge"},
-    {"value": "Brave Browser", "label": "Brave"},
-]
-WORKSTATION_OPTIONS = [
-    {"value": "yes", "label": "是：平时在用，只做后台静默操作"},
-    {"value": "no", "label": "否：闲置常开的 Mac"},
-]
+PAGE_TITLE = "我的 Mac"
+PAGE_SUMMARY = "借你的 Mac 打开证书网页或操作桌面软件"
+EMPTY_TEXT = "还没有连接 Mac；需要打开要设备证书的网页或操作 Mac 软件时再添加"
+SCREEN_SHORT = {"active": "未锁屏", "locked": "已锁屏", "away": "屏幕前没人登录"}
+# 连上了但浏览器还差一步时，副标题只说这一步
+WAIT_HINTS = {
+    "js_disabled": "请在浏览器菜单勾上「允许 Apple 事件中的 JavaScript」",
+    "not_authorized": "请在 Mac 弹窗点「允许」控制浏览器",
+    "mac_timeout": "请在 Mac 弹窗点「允许」控制浏览器",
+    "browser_not_running": "请在 Mac 上打开浏览器",
+    "browser_missing": "请在 Mac 上装 Chrome、Edge 或 Brave",
+    "no_window": "请在 Mac 上打开一个浏览器普通窗口",
+    "screen_recording": "截图要在 Mac 上给屏幕录制权限",
+}
 CHECK_LABELS = {"device": "设备登记", "ssh": "经 ssh 连接", "browser": "浏览器", "window": "浏览器窗口",
-                "js": "页面 JS", "screen": "截图权限"}
+                "js": "页面 JS", "screen": "截图权限", "helper": "桌面助手", "accessibility": "辅助功能权限",
+                "screen_recording": "屏幕录制权限", "policy": "助手认的档位", "mode": "档位"}
 
 
 def _load_cli():
@@ -130,26 +138,35 @@ class DeviceDoctors:
         self.reports: dict[str, dict] = {}
         self.checked: dict[str, float] = {}
         self.threads: dict[str, threading.Thread] = {}
+        self.again: dict[str, bool] = {}     # 正在查时又要强制重查的：查完按最新的档位再查一遍
 
-    def refresh(self, aliases: list[str], force: bool = False, wait: float = 0.0) -> None:
+    def refresh(self, aliases: list[str], force: bool = False, wait: float = 0.0, desktop: frozenset = frozenset()) -> None:
+        """后台重查过期的设备；desktop 里的设备（处在桌面操控档）另查一遍桌面助手。"""
         started = []
         with self.lock:
             for alias in aliases:
                 stale = force or alias not in self.reports or time.time() - self.checked.get(alias, 0) > DOCTOR_MAX_AGE
-                if stale and alias not in self.threads:
-                    thread = threading.Thread(target=self._run, args=(alias,), name=f"mac-use-doctor-{alias}", daemon=True)
-                    self.threads[alias] = thread
-                    thread.start()
+                if stale and alias in self.threads and force:
+                    self.again[alias] = alias in desktop
+                elif stale and alias not in self.threads:
+                    self._start(alias, alias in desktop)
                 if alias in self.threads:
                     started.append(self.threads[alias])
         deadline = time.monotonic() + wait
         for thread in started:
             thread.join(timeout=max(0.0, deadline - time.monotonic()))
 
-    def _run(self, alias: str) -> None:
+    def _start(self, alias: str, desktop: bool) -> None:
+        thread = threading.Thread(target=self._run, args=(alias, desktop), name=f"mac-use-doctor-{alias}", daemon=True)
+        self.threads[alias] = thread
+        thread.start()
+
+    def _run(self, alias: str, desktop: bool) -> None:
         try:
             code, body = self.runner.run(["browser", "doctor", "--device", alias, "--json", "--no-screenshot"],
                                          DOCTOR_TIMEOUT)
+            if desktop and body is not None:
+                body["desktop"] = self.runner.run(["desktop", "doctor", "--device", alias, "--json"], DOCTOR_TIMEOUT)[1]
         except Exception as exc:  # noqa: BLE001 - 一台 Mac 的自检起不来只记在这一台上，不能一直挂着“检查中”
             _log(f"doctor {alias} failed: {type(exc).__name__}: {exc}")
             code, body = -1, None
@@ -161,10 +178,46 @@ class DeviceDoctors:
             self.reports[alias] = body
             self.checked[alias] = time.time()
             self.threads.pop(alias, None)
+            if alias in self.again:
+                self._start(alias, self.again.pop(alias))
 
     def snapshot(self, alias: str) -> tuple[dict | None, float, bool]:
         with self.lock:
             return self.reports.get(alias), self.checked.get(alias, 0.0), alias in self.threads
+
+
+class HelperPushes:
+    """开启桌面操控时在后台把助手的安装脚本和源码推到 Mac、把档位同步给助手（几次 covey device put，可能比宿主单次请求的
+    上限久）；每台 Mac 记最近一次的结果：pushing / ready（带安装命令）/ failed（带原因）。"""
+
+    def __init__(self, runner: MacCli) -> None:
+        self.runner = runner
+        self.lock = threading.Lock()
+        self.states: dict[str, dict] = {}
+
+    def start(self, alias: str, force: bool = False) -> None:
+        with self.lock:
+            if self.states.get(alias, {}).get("state") == "pushing" or (alias in self.states and not force):
+                return
+            self.states[alias] = {"state": "pushing"}
+        threading.Thread(target=self._run, args=(alias,), name=f"mac-use-helper-{alias}", daemon=True).start()
+
+    def _run(self, alias: str) -> None:
+        try:
+            code, body = self.runner.run(["desktop", "helper-install-cmd", "--device", alias, "--json"], HELPER_PUSH_TIMEOUT)
+        except Exception as exc:  # noqa: BLE001 - 推不上只记在这一台上，页面给「重试」
+            _log(f"helper push {alias} failed: {type(exc).__name__}: {exc}")
+            code, body = -1, None
+        if code == 0 and body and body.get("ok") and body.get("command"):
+            state = {"state": "ready", "command": str(body["command"])}
+        else:
+            state = {"state": "failed", "error": str((body or {}).get("hint") or f"没传上（退出码 {code}），Mac 连上后点重试")}
+        with self.lock:
+            self.states[alias] = state
+
+    def get(self, alias: str) -> dict | None:
+        with self.lock:
+            return self.states.get(alias)
 
 
 class MacUseRuntime:
@@ -180,6 +233,11 @@ class MacUseRuntime:
         self._paths = None
         self._runner = MacCli(self._environ)
         self._doctors = DeviceDoctors(self._runner)
+        self._pushes = HelperPushes(self._runner)
+        self._adding = False                 # 点了「添加 Mac」，底部展开表单
+        self._connect: dict[str, str] = {}   # 刚生成、还没连通的接入命令（设备名 → 命令），连通后自动收起
+        self._unsynced: set[str] = set()     # 切了档位、还没同步给助手的 Mac（也记在插件数据目录，运行时回收了也不丢）
+        self._syncing: set[str] = set()      # 正在后台补同步的
 
     # --- 帧收发 ---
 
@@ -207,8 +265,10 @@ class MacUseRuntime:
         with self._lock:
             if data_home and data_dir:
                 self._paths = cli.Paths(Path(data_home), Path(state_dir) if state_dir else None, Path(data_dir))
+                self._unsynced = self._read_unsynced()
             self._runner = MacCli(env)
             self._doctors = DeviceDoctors(self._runner)
+            self._pushes = HelperPushes(self._runner)
             self._initialized = True
         return {"ok": True, "version": VERSION, "capabilities": ["settings_pages"]}
 
@@ -217,130 +277,176 @@ class MacUseRuntime:
     def _home(self) -> Path:
         return Path(self._runner.env["HOME"])
 
-    def _device_row(self, mac, prefs, report: dict | None, running: bool, default: str) -> dict[str, Any]:
-        bits = ["静默档"]
-        if report is None:
-            badge, tone = ("检查中", "run") if running else ("待检查", "stop")
-        elif report.get("ok"):
-            badge, tone = "能用", "done"
-            bits.append(f"在线 · {cli.SCREEN_WORDS.get(report.get('screen'), '看不出锁屏状态')}")
-            window = report.get("window") or {}
-            if window.get("title"):
-                bits.append(f"窗口「{_clip(window['title'], 30)}」")
-        else:
-            failed = next((c for c in report.get("checks") or () if c.get("ok") is False), {})
-            badge, tone = "没就绪", "fail"
-            label = CHECK_LABELS.get(str(failed.get("key")), "自检")
-            fix = next((line for line in failed.get("fix") or () if not str(line).endswith("：")), "")
-            bits.append(f"{label}：{_clip(failed.get('detail'), 80)}" + (f" → {_clip(fix, 90)}" if fix else ""))
-        if not mac.writable:
-            badge, tone = "只读设备", "warn"
-        app = next(o["label"] for o in APP_OPTIONS if o["value"] == prefs.app)
-        bits.append(f"浏览器 {app}" + (f" · 选窗口提示「{_clip(prefs.window_hint, 20)}」" if prefs.window_hint else ""))
-        bits.append("办公主力机" if prefs.is_workstation else "闲置常开")
-        title = f"{mac.title}（{mac.alias}）" + (" · 默认" if mac.alias == default else "")
-        return {
-            "id": mac.alias, "title": title, "subtitle": " · ".join(bits), "badge": badge, "tone": tone,
-            "actions": [
-                {"action_id": "check_device", "label": "重新检查"},
-                {"action_id": "edit_prefs", "label": "浏览器偏好", "submit_label": "保存", "fields": [
-                    {"name": "app", "label": "用哪个浏览器", "type": "select", "value": prefs.app, "options": APP_OPTIONS},
-                    {"name": "window_hint", "label": "选窗口提示词", "type": "text", "value": prefs.window_hint,
-                     "placeholder": "工作窗口常开网址或标题里的一段字（可空）"},
-                    {"name": "is_workstation", "label": "这是办公主力机吗", "type": "select",
-                     "value": "yes" if prefs.is_workstation else "no", "options": WORKSTATION_OPTIONS},
-                ]},
-            ],
-        }
+    def _load(self) -> tuple[Any, list]:
+        cfg = cli.load_config(self._paths)
+        return cfg, cli.mac_devices(self._paths, cfg)
 
-    def _add_form(self) -> dict[str, Any]:
-        return {"action_id": "setup_mac", "submit_label": "生成钥匙并登记", "fields": [
-            {"name": "alias", "label": "设备名（也是 ssh 别名）", "type": "text", "value": cli.DEFAULT_ALIAS,
-             "required": True, "placeholder": "小写字母开头，如 office-mac"},
-            {"name": "mac_user", "label": "Mac 用户名", "type": "text", "required": True,
-             "placeholder": "在 Mac 终端运行 whoami 看到的名字"},
-            {"name": "port", "label": "开发机上的隧道端口", "type": "text", "value": str(cli.DEFAULT_PORT),
-             "placeholder": "Mac 那边 RemoteForward 用的端口"},
-        ]}
+    @staticmethod
+    def _desktop_set(cfg, macs) -> frozenset:
+        return frozenset(m.alias for m in macs if cli.effective_mode(cfg.prefs(m.alias)) == "desktop")
+
+    def _device_row(self, mac, prefs, report: dict | None, running: bool, default: str, count: int) -> dict[str, Any]:
+        """一台 Mac 一行：标题、一个状态徽章、一句短副标题（默认 · 仅网页或桌面操控 · 锁屏状态或卡在哪），和几个行内动作。
+        合盖离线是常态，用中性灰「离线」；连上了但缺授权用「待授权」；不标红。"""
+        mode = cli.effective_mode(prefs)
+        lead = "默认 · " if mac.alias == default and count > 1 else ""
+        kind = "桌面操控" if mode == "desktop" else "仅网页"
+        if mode == "desktop" and prefs.desktop_until:
+            kind += f"（{time.strftime('%H:%M', time.localtime(prefs.desktop_until))} 自动关）"
+        check = {"action_id": "check", "label": "检查"}
+        row = {"id": mac.alias, "title": mac.title}
+        if not mac.writable:
+            return dict(row, badge="只读设备", tone="warn", subtitle="在 设置 › 工作空间 › 常用设备 里改成可写才能用",
+                        actions=[check])
+        if report is None:
+            return dict(row, badge="检查中" if running else "待检查", tone="run" if running else "stop",
+                        subtitle=lead + kind, actions=[check])
+        failed = next((c for c in report.get("checks") or () if c.get("ok") is False), None)
+        online = failed is None or failed.get("key") not in ("device", "ssh")
+        if not online:
+            actions = [{"action_id": "reconnect", "label": "重连命令"}] if prefs.mac_user else []
+            return dict(row, badge="离线", tone="stop", subtitle=f"{lead}{kind} · 合盖或反向隧道未连接",
+                        actions=actions + [check])
+        actions = []
+        if count > 1 and mac.alias != default:
+            actions.append({"action_id": "set_default", "label": "设为默认"})
+        if mode == "desktop":
+            actions.append({"action_id": "desktop_off", "label": "切回仅网页"})
+        elif prefs.is_workstation:
+            actions.append({"action_id": "desktop_on", "label": "开启桌面操控", "danger": True,
+                            "confirm_text": "这是办公主力机：桌面操控开 30 分钟后自动关，期间每个写操作都先问你。"})
+        else:
+            actions.append({"action_id": "desktop_on", "label": "开启桌面操控"})
+        actions.append(check)
+        screen = SCREEN_SHORT.get(str(report.get("screen")), "")
+        if mode == "desktop":
+            desk = report.get("desktop") if isinstance(report.get("desktop"), dict) else None
+            if desk is None or not desk.get("ok"):
+                return dict(row, badge="待授权", tone="wait", subtitle=f"{lead}{kind} · 桌面助手还没装好", actions=actions)
+            return dict(row, badge="在线", tone="done", subtitle=f"{lead}{kind} · {screen}".rstrip(" ·"), actions=actions)
+        if failed is not None:
+            hint = WAIT_HINTS.get(str(failed.get("error_code") or ""), "浏览器还没就绪，点「检查」看详情")
+            return dict(row, badge="待授权", tone="wait", subtitle=hint, actions=actions)
+        return dict(row, badge="在线", tone="done", subtitle=f"{lead}{kind} · {screen}".rstrip(" ·"), actions=actions)
+
+    @staticmethod
+    def _command_card(key: str, label: str, status: str, tone: str, command: str, after: str, button: str,
+                      action: str) -> dict[str, Any]:
+        """一条要用户在 Mac 终端里粘贴的命令：copy_text 给能复制的前端，description 里也留着命令给不能复制的。"""
+        field = {"key": key, "type": "status", "label": label, "status_text": status, "tone": tone,
+                 "description": f"{after}命令：{command}" if command else after,
+                 "button_label": button, "button_action_id": action}
+        if command:
+            field.update(copy_text=command, copy_label="复制命令")
+        return {"id": key, "kind": "fields", "fields": [field]}
+
+    def _add_section(self, empty: bool) -> dict[str, Any]:
+        return {"id": "connect_mac", "kind": "managed_list", "items": [],
+                "empty_text": EMPTY_TEXT if empty else "填好后生成一条命令，在新 Mac 的终端里粘贴执行",
+                "add": {"action_id": "setup_mac", "submit_label": "生成接入命令", "fields": [
+                    {"name": "mac_user", "label": "Mac 用户名", "type": "text", "required": True,
+                     "placeholder": "在 Mac 终端运行 whoami 看到的名字"},
+                    {"name": "dev_ssh_host", "label": "连开发机的 SSH 别名（可选）", "type": "text",
+                     "placeholder": "平时在 Mac 上 ssh 后面跟的那个名字"},
+                ]}}
 
     def _rpc_workbench_view(self, params: Mapping[str, Any]) -> dict[str, Any]:
         entry_id = str(params.get("entry_id") or PAGE_ID).strip() or PAGE_ID
         if entry_id != PAGE_ID:
             raise _RpcErr(ERR_INVALID_REQUEST, f"未知设置页：{entry_id}")
-        paths = self._paths
-        if paths is None:
-            return {"ok": True, "title": "Mac Use", "summary": "插件没拿到 Covey 数据根",
+        if self._paths is None:
+            return {"ok": True, "title": PAGE_TITLE, "summary": PAGE_SUMMARY,
                     "sections": [{"id": "no_data", "kind": "notice", "tone": "warn",
-                                  "text": "这个插件要读 devices.json 和自己的配置：重新安装并允许它读本机 Covey 数据后再打开。"}]}
+                                  "text": "插件没拿到 Covey 的数据目录：重新安装并允许它读本机 Covey 数据后再打开。"}]}
         try:
-            cfg = cli.load_config(paths)
-            macs = cli.mac_devices(paths, cfg)
+            cfg, macs = self._load()
         except cli.Problem as exc:
-            return {"ok": True, "title": "Mac Use", "summary": str(exc),
-                    "sections": [{"id": "broken", "kind": "notice", "tone": "fail", "text": _clip(f"{exc} {' '.join(exc.fix)}", 400)}]}
-        key = cli.public_key(self._home())
+            return {"ok": True, "title": PAGE_TITLE, "summary": PAGE_SUMMARY,
+                    "sections": [{"id": "broken", "kind": "notice", "tone": "warn", "text": _clip(str(exc), 200)}]}
         if not macs:
-            return self._standby_view(key)
+            # 一台 Mac 都没有：静默待命，不连 ssh、不跑自检、不报红，直接给添加表单
+            sections = [self._add_section(empty=True)] + self._connect_cards({})
+            return {"ok": True, "title": PAGE_TITLE, "summary": PAGE_SUMMARY, "sections": sections}
         aliases = [m.alias for m in macs]
         fresh = [a for a in aliases if self._doctors.snapshot(a)[0] is None]
-        self._doctors.refresh(aliases, wait=VIEW_WAIT if fresh else 0.0)
+        self._doctors.refresh(aliases, wait=VIEW_WAIT if fresh else 0.0, desktop=self._desktop_set(cfg, macs))
         default = cli.default_alias(cfg, macs)
-        items, not_ready, checking = [], [], False
+        items, titles = [], {}
         for mac in macs:
             report, _at, running = self._doctors.snapshot(mac.alias)
-            checking = checking or running
-            if not (report and report.get("ok")):
-                not_ready.append(mac)
-            items.append(self._device_row(mac, cfg.prefs(mac.alias), report, running, default))
-        ready = len(macs) - len(not_ready)
-        summary = f"{ready} 台能用 / 共 {len(macs)} 台" + (" · 正在检查" if checking else "")
-        sections: list[dict[str, Any]] = [{
-            "id": "overview", "kind": "fields", "fields": [
-                {"key": "overview", "type": "status", "label": "Mac 设备", "status_text": summary,
-                 "tone": "done" if ready else ("run" if checking else "fail"),
-                 "description": "静默档：在 Mac 的浏览器里后台开临时标签页读网页、截图，不抢前台、不拷贝证书",
-                 "button_label": "重新检查全部", "button_action_id": "recheck"},
-                {"key": "default_browser_device", "type": "select", "label": "默认用哪台 Mac 开网页", "value": default,
-                 "options": [{"value": m.alias, "label": f"{m.title}（{m.alias}）"} for m in macs],
-                 "description": "别的插件转交过来、或话题里没指定设备时用它"},
-            ],
-        }, {
-            "id": "devices", "kind": "managed_list", "title": "已接入的 Mac",
-            "description": "从 devices.json 自动找出的 Mac；一期都是静默档，桌面操控档在下一版",
-            "add": self._add_form(), "items": items,
-        }]
-        if key:
-            sections.append({"id": "key", "kind": "fields", "title": "开发机公钥", "fields": [
-                {"key": "public_key", "type": "status", "label": "加到 Mac 的 ~/.ssh/authorized_keys", "tone": "done",
-                 "status_text": "已生成", "description": key}]})
-        if not_ready:
-            # Mac 侧步骤里的隧道端口按第一台没就绪的 Mac 接入时填的写；页面不渲染 Markdown，去掉反引号
-            steps = cli.mac_steps(cfg.prefs(not_ready[0].alias).port, key)[1:]
-            sections.append({"id": "steps", "kind": "notice", "tone": "info",
-                             "text": f"{not_ready[0].alias} 还没就绪时，Mac 上要做一次：" + " ".join(steps).replace("`", "")})
-        return self._fit_budget({"ok": True, "title": "Mac Use", "summary": summary, "sections": sections})
+            titles[mac.alias] = mac.title
+            ssh_ok = report is not None and any(c.get("key") == "ssh" and c.get("ok") for c in report.get("checks") or ())
+            with self._lock:
+                if ssh_ok:
+                    self._connect.pop(mac.alias, None)    # 连通了，接入命令自动收起
+                owed = ssh_ok and mac.alias in self._unsynced
+            if owed:
+                self._sync_later(mac.alias)
+            items.append(self._device_row(mac, cfg.prefs(mac.alias), report, running, default, len(macs)))
+        sections: list[dict[str, Any]] = [{"id": "macs", "kind": "managed_list", "items": items}]
+        sections += self._connect_cards(titles)
+        sections += self._helper_cards(cfg, macs)
+        allowed = [{"id": f"{m.alias}|{app}", "title": app, "subtitle": m.title,
+                    "actions": [{"action_id": "revoke_app", "label": "撤销", "danger": True,
+                                 "confirm_text": f"撤销后在 {m.title} 上操作它又要先问你。"}]}
+                   for m in macs for app in cfg.prefs(m.alias).allowed_apps]
+        if allowed:
+            sections.append({"id": "allowed_apps", "kind": "managed_list", "title": "免确认的 App", "items": allowed})
+        with self._lock:
+            adding = self._adding
+        if adding:
+            sections.append(self._add_section(empty=False))
+        else:
+            sections.append({"id": "add_entry", "kind": "fields", "fields": [
+                {"key": "add_mac_entry", "type": "status", "label": "连接另一台 Mac",
+                 "description": "生成一条 Mac 终端命令，自动写公钥、配隧道并打开系统开关",
+                 "button_label": "添加 Mac", "button_action_id": "toggle_add_mac"}]})
+        return self._fit_budget({"ok": True, "title": PAGE_TITLE, "summary": PAGE_SUMMARY, "sections": sections})
 
-    def _standby_view(self, key: str) -> dict[str, Any]:
-        """一台 Mac 都没有：静默待命，不连 ssh、不跑自检、不报红，只给添加表单和步骤。"""
-        sections: list[dict[str, Any]] = [
-            {"id": "overview", "kind": "fields", "fields": [
-                {"key": "overview", "type": "status", "label": "Mac 设备", "status_text": "未接入", "tone": "stop",
-                 "description": "需要打开要本机证书的网页、或想让 Covey 用你的 Mac 时，在下面添加一台；不接不影响别的功能"}]},
-            {"id": "devices", "kind": "managed_list", "title": "已接入的 Mac", "add": self._add_form(), "items": [],
-             "empty_text": "还没有找到 Mac 设备。填 Mac 用户名添加：在开发机生成专用钥匙、写 ssh 别名并登记设备"},
-            {"id": "steps", "kind": "notice", "tone": "info",
-             "text": "约 3 分钟：添加后按页面给的步骤在 Mac 上打开远程登录、加开发机公钥、挂反向隧道、"
-                     "在浏览器里勾上「允许 Apple 事件中的 JavaScript」，再点「重新检查」。不用给辅助功能或完全磁盘访问。"},
-        ]
-        if key:
-            sections.insert(2, {"id": "key", "kind": "fields", "title": "开发机公钥", "fields": [
-                {"key": "public_key", "type": "status", "label": "加到 Mac 的 ~/.ssh/authorized_keys", "tone": "done",
-                 "status_text": "已生成", "description": key}]})
-        return {"ok": True, "title": "Mac Use", "summary": "还没有接入 Mac", "sections": sections}
+    def _connect_cards(self, titles: Mapping[str, str]) -> list[dict[str, Any]]:
+        cards = []
+        with self._lock:
+            pending = sorted(self._connect.items())
+        for alias, command in pending:
+            label = "在 Mac 终端粘贴执行" if len(pending) == 1 else f"在 {titles.get(alias, alias)} 的终端粘贴执行"
+            cards.append(self._command_card(f"connect_{alias}", label, "待完成", "wait", command,
+                                            "执行完点「我已执行，检查连接」，连通后这里自动收起。", "我已执行，检查连接",
+                                            "check_connect"))
+        if cards:
+            cards.append({"id": "connect_note", "kind": "notice", "tone": "info",
+                          "text": "命令会自动写入专用公钥、配好反向隧道并打开「远程登录」设置页；首次控制浏览器时在 Mac 上点一次「允许」即可。"})
+        return cards
+
+    def _helper_cards(self, cfg, macs) -> list[dict[str, Any]]:
+        """开了桌面操控、助手还没就绪的 Mac：给一条在 Mac 终端里运行的安装命令（源码先在后台推过去），就绪后自动收起。"""
+        cards = []
+        for mac in macs:
+            report = self._doctors.snapshot(mac.alias)[0]
+            desk = report.get("desktop") if isinstance(report, dict) and isinstance(report.get("desktop"), dict) else None
+            if cli.effective_mode(cfg.prefs(mac.alias)) != "desktop" or (desk is not None and desk.get("ok")):
+                continue
+            push = self._pushes.get(mac.alias)
+            if report is None and push is None:
+                continue        # 还没查过这台：先等自检，别为装好了的助手白推一遍、白闪一下卡片
+            if push is None:
+                self._pushes.start(mac.alias)
+                push = {"state": "pushing"}
+            key, label = f"helper_{mac.alias}", f"{mac.title} · 安装桌面助手"
+            if push["state"] == "pushing":
+                cards.append(self._command_card(key, label, "准备中", "run", "", "正在把安装脚本传到这台 Mac，几秒后点刷新。",
+                                                "刷新", "check_helper"))
+            elif push["state"] == "failed":
+                cards.append(self._command_card(key, label, "没传上", "stop", "", _clip(push.get("error"), 120) + " ",
+                                                "重试", "retry_helper"))
+            else:
+                cards.append(self._command_card(key, label, "待授权", "wait", push["command"],
+                                                f"在 {mac.title} 的终端粘贴执行，会打开「辅助功能」和「屏幕录制」开关页。",
+                                                "检查权限", "check_helper"))
+        return cards
 
     @staticmethod
     def _fit_budget(view: dict[str, Any]) -> dict[str, Any]:
-        """超出 28 KiB 时先去掉操作步骤提示，再把每台设备的说明截短。"""
+        """超出 28 KiB 时先去掉提示条，再把每台设备的说明截短。"""
         def size() -> int:
             return len(json.dumps(view, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
@@ -357,15 +463,21 @@ class MacUseRuntime:
         if entry_id != PAGE_ID:
             return _fail("invalid_entry", f"未知设置页：{entry_id}")
         if self._paths is None:
-            return _fail("no_data_home", "插件没拿到 Covey 数据根")
+            return _fail("no_data_home", "插件没拿到 Covey 的数据目录")
         action_id = str(params.get("action_id") or "").strip()
         payload = params.get("payload") if isinstance(params.get("payload"), Mapping) else {}
         handlers = {
-            "recheck": self._action_recheck,
-            "check_device": self._action_check_device,
-            "set_default_browser_device": self._action_set_default,
-            "edit_prefs": self._action_edit_prefs,
+            "check": self._action_check,
+            "set_default": self._action_set_default,
+            "desktop_on": self._action_desktop_on,
+            "desktop_off": self._action_desktop_off,
+            "reconnect": self._action_reconnect,
+            "revoke_app": self._action_revoke_app,
+            "toggle_add_mac": self._action_toggle_add,
             "setup_mac": self._action_setup_mac,
+            "check_connect": self._action_check_connect,
+            "check_helper": self._action_check_helper,
+            "retry_helper": self._action_retry_helper,
         }
         handler = handlers.get(action_id)
         if handler is None:
@@ -375,65 +487,170 @@ class MacUseRuntime:
         except cli.Problem as exc:
             return _fail(exc.error_code, _clip(f"{exc} {' '.join(exc.fix[:1])}", 300))
 
-    def _macs(self) -> list[str]:
-        return [m.alias for m in cli.mac_devices(self._paths, cli.load_config(self._paths))]
+    def _target(self, payload: Mapping[str, Any], prefix: str = "") -> tuple[Any, Any]:
+        """行内动作带的是 id，命令卡片上的按钮带的是 key（前缀加设备名）：找回那台 Mac 和当前配置。"""
+        raw = str((payload.get("key") if prefix else payload.get("id")) or "")
+        alias = raw[len(prefix):] if prefix and raw.startswith(prefix) else raw
+        cfg, macs = self._load()
+        mac = next((m for m in macs if m.alias == alias), None)
+        if mac is None:
+            raise cli.Problem(f"没有找到这台 Mac：{alias}", cli.EXIT_USAGE, "unknown_device")
+        return mac, cfg
 
-    def _action_recheck(self, _payload: Mapping[str, Any]) -> dict[str, Any]:
-        aliases = self._macs()
-        if not aliases:
-            return {"ok": True, "toast": "还没有接入 Mac"}
-        self._doctors.refresh(aliases, force=True, wait=RECHECK_WAIT)
-        waiting = [a for a in aliases if self._doctors.snapshot(a)[2]]
-        return {"ok": True, "toast": f"{'、'.join(waiting)} 还在查，过一会儿点刷新看结果" if waiting else "已重新检查"}
+    def _recheck(self, alias: str, cfg, macs, started: float) -> dict | None:
+        """重查一台，最多等到宿主 20 秒上限之前；返回查到的结果（还在查是 None）。"""
+        self._doctors.refresh([alias], force=True, wait=max(0.0, RECHECK_WAIT - (time.monotonic() - started)),
+                              desktop=self._desktop_set(cfg, macs))
+        report, _at, running = self._doctors.snapshot(alias)
+        return None if running else report
 
-    def _action_check_device(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        alias = str(payload.get("id") or "")
-        if alias not in self._macs():
-            return _fail("unknown_device", f"没有找到 Mac 设备 {alias}")
-        self._doctors.refresh([alias], force=True, wait=RECHECK_WAIT)
-        return {"ok": True, "toast": "还在查，过一会儿点刷新看结果" if self._doctors.snapshot(alias)[2] else f"已重新检查 {alias}"}
+    def _unsynced_file(self) -> Path:
+        return self._paths.plugin_data / "unsynced.json"
+
+    def _read_unsynced(self) -> set[str]:
+        try:
+            raw = json.loads(self._unsynced_file().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return set()
+        except (OSError, ValueError) as exc:
+            _log(f"unsynced.json unreadable, starting empty: {exc}")
+            return set()
+        return {a for a in raw if isinstance(a, str) and cli.ALIAS_RE.fullmatch(a)} if isinstance(raw, list) else set()
+
+    def _sync(self, alias: str) -> bool:
+        """把设置页的档位同步给这台 Mac 上的助手；没同步上就记下来，Mac 连上以后在后台补。"""
+        code, body = self._runner.run(["desktop", "sync", "--device", alias, "--json"], SYNC_TIMEOUT)
+        synced = code == 0 and bool(body and body.get("ok"))
+        with self._lock:
+            if synced:
+                self._unsynced.discard(alias)
+            else:
+                self._unsynced.add(alias)
+            cli.write_private(self._unsynced_file(), json.dumps(sorted(self._unsynced)) + "\n")
+        return synced
+
+    def _sync_later(self, alias: str) -> None:
+        with self._lock:
+            if alias in self._syncing:
+                return
+            self._syncing.add(alias)
+
+        def run() -> None:
+            try:
+                self._sync(alias)
+            finally:
+                with self._lock:
+                    self._syncing.discard(alias)
+
+        threading.Thread(target=run, name=f"mac-use-sync-{alias}", daemon=True).start()
+
+    def _action_check(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        mac, cfg = self._target(payload)
+        with self._lock:
+            owed = mac.alias in self._unsynced
+        if owed:
+            self._sync(mac.alias)
+        report = self._recheck(mac.alias, cfg, self._load()[1], started)
+        if report is None:
+            return {"ok": True, "toast": "还在查，过一会儿点刷新看结果"}
+        failed = next((c for c in report.get("checks") or () if c.get("ok") is False), None)
+        return {"ok": True, "toast": f"{mac.title} 能用" if failed is None else _clip(f"{mac.title}：{failed.get('detail')}", 80)}
 
     def _action_set_default(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        alias = str(payload.get("value") or "")
-        if alias not in self._macs():
-            return _fail("unknown_device", f"没有找到 Mac 设备 {alias}")
-        cli.save_default_device(self._paths, alias)
-        return {"ok": True, "toast": f"默认用 {alias} 开网页"}
+        mac, _cfg = self._target(payload)
+        cli.save_default_device(self._paths, mac.alias)
+        return {"ok": True, "toast": f"默认用 {mac.title}"}
 
-    def _action_edit_prefs(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        alias = str(payload.get("id") or "")
-        app = str(payload.get("app") or "auto").strip()
-        hint = str(payload.get("window_hint") or "").strip()
-        workstation = str(payload.get("is_workstation") or "")
-        if alias not in self._macs():
-            return _fail("unknown_device", f"没有找到 Mac 设备 {alias}")
-        if app not in cli.APPS:
-            return _fail("invalid_value", "浏览器只能选自动、Chrome、Edge 或 Brave")
-        if cli.CONTROL_RE.search(hint) or len(hint) > 80:
-            return _fail("invalid_value", "选窗口提示词最多 80 个字，不能有换行")
-        if workstation not in ("yes", "no"):
-            return _fail("invalid_value", "办公主力机只能选是或否")
-        cli.save_device_prefs(self._paths, alias, app=app, window_hint=hint, is_workstation=workstation == "yes")
-        self._doctors.refresh([alias], force=True)
-        return {"ok": True, "toast": f"已保存 {alias} 的浏览器偏好"}
+    def _action_desktop_on(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        mac, cfg = self._target(payload)
+        cli.switch_mode(self._paths, mac.alias, "desktop")
+        # 推安装脚本和源码、把档位同步给助手，都在后台；每次开启都重推一遍，关了再开、到点后重开助手那边才会跟上
+        self._pushes.start(mac.alias, force=True)
+        cfg, macs = self._load()
+        self._doctors.refresh([mac.alias], force=True, desktop=self._desktop_set(cfg, macs))
+        lapse = f"，{cli.WORKSTATION_MINUTES} 分钟后自动关" if cfg.prefs(mac.alias).is_workstation else ""
+        return {"ok": True, "toast": f"已开启 {mac.title} 的桌面操控{lapse}；按下方命令装好桌面助手"}
+
+    def _action_desktop_off(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        mac, _cfg = self._target(payload)
+        cli.switch_mode(self._paths, mac.alias, "silent")
+        if self._sync(mac.alias):
+            return {"ok": True, "toast": f"{mac.title} 切回仅网页"}
+        return {"ok": True, "toast": f"{mac.title} 切回仅网页；Mac 现在连不上，连上后点一次「检查」同步给桌面助手"}
+
+    def _action_reconnect(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        mac, cfg = self._target(payload)
+        prefs = cfg.prefs(mac.alias)
+        if not prefs.mac_user:
+            return _fail("not_connected_here", "这台 Mac 不是在这里接入的，请确认它开着、和开发机之间的连接正常")
+        cli.write_connect_script(self._home(), mac.alias, cli.public_key(self._home()), prefs.port)
+        with self._lock:
+            self._connect[mac.alias] = cli.connect_command(mac.alias, prefs.dev_ssh)
+        return {"ok": True, "toast": "在 Mac 终端粘贴下方命令，重新挂上隧道"}
+
+    def _action_revoke_app(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        alias, _sep, app = str(payload.get("id") or "").partition("|")
+        mac, cfg = self._target({"id": alias})
+        kept = tuple(a for a in cfg.prefs(mac.alias).allowed_apps if a != app)
+        cli.save_device_prefs(self._paths, mac.alias, allowed_apps=kept)
+        return {"ok": True, "toast": f"已撤销：在 {mac.title} 上操作 {app} 又要先问你"}
+
+    def _action_toggle_add(self, _payload: Mapping[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._adding = not self._adding
+        return {"ok": True}
 
     def _action_setup_mac(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        alias = str(payload.get("alias") or cli.DEFAULT_ALIAS).strip()
         user = str(payload.get("mac_user") or "").strip()
-        port = str(payload.get("port") or cli.DEFAULT_PORT).strip()
-        if not cli.ALIAS_RE.fullmatch(alias):
-            return _fail("invalid_alias", "设备名要小写字母开头，只含小写字母、数字和短横线")
+        dev = str(payload.get("dev_ssh_host") or "").strip()
         if not cli.MAC_USER_RE.fullmatch(user):
             return _fail("invalid_mac_user", "Mac 用户名只能有字母、数字、点、下划线和短横线（在 Mac 终端运行 whoami 看）")
-        if not port.isdigit() or not 1024 <= int(port) <= 65535:
-            return _fail("invalid_port", "隧道端口要在 1024 到 65535 之间")
-        code, body = self._runner.run(
-            ["setup", "--device", alias, "--mac-user", user, "--port", port, "--register", "--json"], SETUP_TIMEOUT)
+        if dev and not cli.DEV_SSH_RE.fullmatch(dev):
+            return _fail("invalid_dev_ssh", "SSH 别名只能有字母、数字、点、下划线、短横线和一个 @")
+        code, body = self._runner.run(["setup", "--mac-user", user, *(["--dev-ssh", dev] if dev else []), "--register",
+                                       "--json"], SETUP_TIMEOUT)
         if code != 0 or body is None or not body.get("ok"):
             why = (body or {}).get("message") or f"退出码 {code}"
-            return _fail("setup_failed", _clip(f"接入没成功：{why}", 300))
+            return _fail("setup_failed", _clip(f"没生成成功：{why}", 300))
+        alias = str(body["device"])
+        with self._lock:
+            self._connect[alias] = str(body["mac_command"])
+            self._adding = False
         self._doctors.refresh([alias], force=True)
-        return {"ok": True, "toast": f"已生成专用钥匙并登记 {alias}：按页面里的步骤配好 Mac 那一侧，再点重新检查"}
+        return {"ok": True, "toast": "命令生成好了：在 Mac 终端粘贴执行"}
+
+    def _action_check_connect(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        mac, cfg = self._target(payload, "connect_")
+        report = self._recheck(mac.alias, cfg, self._load()[1], started)
+        if report is None:
+            return {"ok": True, "toast": "还在查，过一会儿点刷新看结果"}
+        ssh = next((c for c in report.get("checks") or () if c.get("key") == "ssh"), None)
+        if ssh and ssh.get("ok"):
+            with self._lock:
+                self._connect.pop(mac.alias, None)
+            return {"ok": True, "toast": f"{mac.title} 连上了"}
+        failed = next((c for c in report.get("checks") or () if c.get("ok") is False), {})
+        return {"ok": True, "toast": _clip(f"还没连上：{failed.get('detail') or '再等几秒点一次'}", 100)}
+
+    def _action_check_helper(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
+        mac, cfg = self._target(payload, "helper_")
+        report = self._recheck(mac.alias, cfg, self._load()[1], started)
+        desk = report.get("desktop") if isinstance(report, dict) and isinstance(report.get("desktop"), dict) else None
+        if desk is None:
+            return {"ok": True, "toast": "还在查，过一会儿点刷新看结果"}
+        if desk.get("ok"):
+            return {"ok": True, "toast": f"{mac.title} 的桌面助手可以用了"}
+        failed = next((c for c in desk.get("checks") or () if c.get("ok") is False), {})
+        label = CHECK_LABELS.get(str(failed.get("key")), "桌面助手")
+        return {"ok": True, "toast": _clip(f"还差{label}：{failed.get('detail') or ''}", 100)}
+
+    def _action_retry_helper(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        mac, _cfg = self._target(payload, "helper_")
+        self._pushes.start(mac.alias, force=True)
+        return {"ok": True, "toast": "重新传安装脚本，几秒后点刷新"}
 
     # --- 分发与 NDJSON 循环 ---
 

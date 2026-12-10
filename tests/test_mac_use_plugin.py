@@ -1,5 +1,6 @@
-"""Mac Use 官方插件（``plugins/mac-use``）：清单、V01–V11、协议一致性、插件自带的隔离单测、官方市场归档，
-以及给别的插件转交用的命令行契约（多设备发现、没接 Mac 时静默待命、统一 JSON 字段和退出码）。
+"""Mac Use 官方插件（``plugins/mac-use``）：清单、V01–V11、协议一致性、插件自带的隔离单测（含桌面操控档的四道
+护栏）、官方市场归档（含 Mac 上的桌面助手源码），以及给别的插件转交用的命令行契约（多设备发现、没接 Mac 时静默待命、
+统一 JSON 字段和退出码，1.1.0 起不变）。
 
 这里不连任何真设备：所有用例的 devices.json 里要么没有 Mac，要么只跑不碰设备的 ``devices`` 命令。
 """
@@ -26,7 +27,8 @@ from covey.service import plugin_dev
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "mac-use"
 INDEX_PATH = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / "mac-use-1.0.0.tar.gz"
+VERSION = "1.1.0"
+ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / f"mac-use-{VERSION}.tar.gz"
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",
                  "error_code", "hint"}
@@ -66,8 +68,8 @@ def _write_devices(data_home: Path, state_dir: Path, devices: dict, profiles: di
 class ManifestTest(unittest.TestCase):
     def test_manifest_matches_the_agreed_shape(self):
         manifest = plugin_manifest.load_manifest(PLUGIN_SRC, allow_core_hook=False)
-        self.assertEqual((manifest.id, manifest.name, manifest.version), ("mac-use", "Mac Use", "1.0.0"))
-        self.assertEqual(manifest.description, "借已绑定 Mac 静默开证书网页或操控桌面软件")
+        self.assertEqual((manifest.id, manifest.name, manifest.version), ("mac-use", "Mac Use", VERSION))
+        self.assertEqual(manifest.description, "借你的 Mac 打开证书网页或操作桌面软件")
         self.assertEqual((manifest.publisher, manifest.license), ("Covey 官方", "MIT"))
         self.assertTrue(manifest.official_protocol)
         self.assertEqual(plugin_manifest.check_compatibility(manifest), [])
@@ -76,7 +78,7 @@ class ManifestTest(unittest.TestCase):
         contributes = manifest.contributes()
         skills = contributes["declarative"]["skills"]
         self.assertEqual([(s["name"], s["scopes"]) for s in skills], [("covey-mac-use", ["topic", "butler", "lead"])])
-        self.assertEqual([page["id"] for page in contributes["settings_pages"]], ["mac_use"])
+        self.assertEqual([(page["id"], page["title"]) for page in contributes["settings_pages"]], [("mac_use", "我的 Mac")])
         perms = manifest.permissions
         self.assertEqual((perms.local_data, perms.home_read), (True, True))
         self.assertEqual((perms.risk_level, perms.write_confirmation), ("high", "confirm_always"))
@@ -120,19 +122,20 @@ class ValidationTest(unittest.TestCase):
     def test_the_plugins_own_isolated_tests(self):
         res = plugin_dev.run_plugin_tests(PLUGIN_SRC, timeout=300)
         self.assertTrue(res["ok"], res["output"][-3000:])
-        self.assertEqual(res["test_files"], ["tests/test_mac_use_cli.py", "tests/test_mac_use_runtime.py"])
+        self.assertEqual(res["test_files"], ["tests/test_mac_use_cli.py", "tests/test_mac_use_desktop.py",
+                                             "tests/test_mac_use_runtime.py"])
 
 
 class OfficialMarketTest(unittest.TestCase):
     def test_committed_archive_and_index_match_the_source(self):
         verified = PACK_PLUGIN.verify_index_against_packages(INDEX_PATH)
-        self.assertTrue(any(line.startswith("mac-use@1.0.0") for line in verified), verified)
+        self.assertTrue(any(line.startswith(f"mac-use@{VERSION}") for line in verified), verified)
         self.assertTrue(any(line.startswith("wechat-ilink@1.0.0") for line in verified), verified)
         index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
         entry = next(p for p in index["plugins"] if p["id"] == "mac-use")
         self.assertEqual((entry["category"], entry["featured"]), ("tool", False))
         pkg = entry["packages"][0]
-        self.assertEqual(pkg["url"], "packages/mac-use-1.0.0.tar.gz")
+        self.assertEqual(pkg["url"], f"packages/mac-use-{VERSION}.tar.gz")
         with tempfile.TemporaryDirectory() as tmp:
             repacked = PACK_PLUGIN.pack_plugin_dir(PLUGIN_SRC, Path(tmp))
             self.assertEqual(pkg["sha256"], repacked.sha256,
@@ -142,8 +145,11 @@ class OfficialMarketTest(unittest.TestCase):
         with tarfile.open(ARCHIVE_PATH, "r:gz") as tf:
             names = tf.getnames()
             self.assertFalse(any(m.issym() or m.islnk() for m in tf.getmembers()))
-        self.assertIn("mac-use-1.0.0/skills/covey-mac-use/scripts/mac_use.py", names)
-        self.assertFalse([n for n in names if n.startswith("mac-use-1.0.0/tests/")])   # 插件自带单测不进包
+        root = f"mac-use-{VERSION}"
+        for rel in ("skills/covey-mac-use/scripts/mac_use.py", "helper/CoveyMacHelper/main.swift",
+                    "helper/CoveyMacHelper/Info.plist", "helper/install.sh", "helper/mac-connect.sh"):
+            self.assertIn(f"{root}/{rel}", names)
+        self.assertFalse([n for n in names if n.startswith(f"{root}/tests/")])   # 插件自带单测不进包
 
     def test_bundled_fallback_install_shows_high_risk_and_exposes_the_contract_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,12 +175,12 @@ class OfficialMarketTest(unittest.TestCase):
                 self.assertEqual(plan["permissions"]["write_confirmation"], "confirm_always")
                 done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True,
                                                     install_deps=False)
-            self.assertEqual(done["version"], "1.0.0")
+            self.assertEqual(done["version"], VERSION)
             self.assertEqual(done["record"]["origin_market_id"], plugin_market.OFFICIAL_MARKET_ID)
             entry = paths.active_skills_dir / CONTRACT_ENTRY
             self.assertTrue(entry.is_file())
             self.assertEqual(entry.resolve(),
-                             (paths.plugin_version_dir("mac-use", "1.0.0") / "skills" / "covey-mac-use" / "scripts"
+                             (paths.plugin_version_dir("mac-use", VERSION) / "skills" / "covey-mac-use" / "scripts"
                               / "mac_use.py").resolve())
 
             # 别的插件的进程里没有 COVEY_DATA_HOME：入口按自己装在哪推出数据根
@@ -215,6 +221,15 @@ class HandoverContractTest(unittest.TestCase):
                 self.assertTrue(body["hint"])
         code, report = _run_entry(self.entry, "browser", "doctor", "--json", env=self.env)
         self.assertEqual((code, report["ok"], report["error_code"]), (4, False, "no_mac_device"))
+        self.assertFalse((self.root / "no-covey").exists())
+
+    def test_desktop_on_a_silent_mac_is_refused_without_touching_it(self):
+        _write_devices(self.data, self.state_dir, {
+            "office-mac": {"title": "办公 Mac", "ssh": {"host": "office-mac"}, "access": "write"}}, {"office-mac": "Darwin"})
+        for argv in (("state",), ("act", "press", "--app", "com.example.editor", "--element", "w0/1")):
+            with self.subTest(argv=argv):
+                code, body = _run_entry(self.entry, "desktop", *argv, "--device", "office-mac", "--json", env=self.env)
+                self.assertEqual((code, body["engine"], body["error_code"]), (2, "mac-desktop", "silent_mode"))
         self.assertFalse((self.root / "no-covey").exists())
 
     def test_usage_errors_exit_1_with_a_json_body(self):
@@ -270,16 +285,18 @@ class RuntimeEndToEndTest(unittest.TestCase):
                     preview = manager.preview_install("mac-use", market_id="local-test", include_official=False)
                 installed = manager.commit_install(preview["plan_id"], preview["plan_hash"], risk_acknowledged=True,
                                                    enable_after=True, install_deps=False)
-                self.assertEqual(installed["record"]["current_version"], "1.0.0")
+                self.assertEqual(installed["record"]["current_version"], VERSION)
                 self.assertTrue(manager.supervisor.call("mac-use", "ping", {}, timeout=20.0)["ok"])
                 view = manager.supervisor.call("mac-use", "workbench.view", {"entry_id": "mac_use"}, timeout=15.0)
-                overview = view["sections"][0]["fields"][0]
-                self.assertEqual((overview["status_text"], overview["tone"]), ("未接入", "stop"))
-                devices = next(s for s in view["sections"] if s["id"] == "devices")
-                self.assertEqual((devices["items"], devices["add"]["action_id"]), ([], "setup_mac"))
+                self.assertEqual((view["title"], view["summary"]), ("我的 Mac", "借你的 Mac 打开证书网页或操作桌面软件"))
+                connect = next(s for s in view["sections"] if s["id"] == "connect_mac")
+                self.assertEqual((connect["items"], connect["add"]["action_id"]), ([], "setup_mac"))
+                self.assertEqual([f["name"] for f in connect["add"]["fields"]], ["mac_user", "dev_ssh_host"])
+                self.assertNotIn('"fail"', json.dumps(view, ensure_ascii=False))
                 res = manager.supervisor.call("mac-use", "workbench.action",
-                                              {"entry_id": "mac_use", "action_id": "recheck", "payload": {}}, timeout=20.0)
-                self.assertEqual(res, {"ok": True, "toast": "还没有接入 Mac"})
+                                              {"entry_id": "mac_use", "action_id": "check", "payload": {"id": "nope"}},
+                                              timeout=20.0)
+                self.assertEqual((res["ok"], res["error_code"]), (False, "unknown_device"))
                 manager.disable_plugin("mac-use")
             finally:
                 manager.close()

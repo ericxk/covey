@@ -3,7 +3,7 @@
   "market_id": "covey-official",
   "name": "Covey 官方插件目录",
   "trust_tier": "official",
-  "updated_at": "2026-12-10T14:58:24Z",
+  "updated_at": "2026-12-10T16:44:46Z",
   "plugins": [
     {
       "id": "mac-use",
@@ -18,8 +18,8 @@
         "manifest_version": 1,
         "id": "mac-use",
         "name": "Mac Use",
-        "version": "1.0.0",
-        "description": "借已绑定 Mac 静默开证书网页或操控桌面软件",
+        "version": "1.1.0",
+        "description": "借你的 Mac 打开证书网页或操作桌面软件",
         "publisher": "Covey 官方",
         "homepage": "https://github.com/ericxk/covey",
         "license": "MIT",
@@ -60,9 +60,9 @@
           "settings_pages": [
             {
               "id": "mac_use",
-              "title": "Mac 设备",
+              "title": "我的 Mac",
               "icon": "compass",
-              "description": "接入 Mac、检查静默网页通道、选默认设备和浏览器"
+              "description": "查看已连接的 Mac，或生成新 Mac 的接入命令"
             }
           ]
         },
@@ -75,8 +75,8 @@
           "summary": [
             "经你在 Covey 登记的 Mac，在它开着的浏览器里后台开临时标签页读网页、截图，绝不拷贝证书或 Cookie",
             "用家目录里的 SSH 配置连 Mac；只有你在设置页点添加时，才在 ~/.ssh 生成专用钥匙、写 ssh 别名并登记设备",
-            "只用只读的 ioreg 看 Mac 在不在线、锁没锁屏，不唤醒屏幕、不把浏览器提到前台",
-            "在 Mac 的网页里点按钮、填表或对外发送前，始终先问你"
+            "你把某台 Mac 切到桌面操控档、并在那台 Mac 上装好桌面助手后，才看屏幕、读控件、点按和输入；锁屏时一律不动",
+            "终端、系统设置、钥匙串和密码管理器每次操作都要你批准；办公主力机的桌面操控 30 分钟自动关，期间每次写操作都问你"
           ]
         }
       },
@@ -85,9 +85,9 @@
           "platforms": [
             "any"
           ],
-          "url": "packages/mac-use-1.0.0.tar.gz",
-          "sha256": "5099d26281aeff9e17295774c4e94c0d588b01bfe53da3208018d908de96e969",
-          "size_bytes": 34612
+          "url": "packages/mac-use-1.1.0.tar.gz",
+          "sha256": "28dccba020871dba96672edf8ccba73eb8988897d5affbe4680025f47b61c3dd",
+          "size_bytes": 85643
         }
       ]
     },
