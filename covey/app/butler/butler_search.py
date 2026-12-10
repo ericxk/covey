@@ -172,8 +172,7 @@ def turns_of(env, chat, include_leads=True):
     """Each turn of the owner's topics (and project leads when ``include_leads`` is True, i.e. butler search)
     plus registered open-group topics read-only, excluding the butler's own slots and 咨询通道, oldest first:
     its KEPT fields, taken from the jobs/ cache."""
-    access = getattr(getattr(env, "runtime", None), "access", None)
-    group_chats = readable_group_chats(env.state_dir, access=access) - {chat}
+    group_chats = readable_group_chats(env.state_dir, access=env.runtime.access) - {chat}
     allowed = frozenset({chat, *group_chats})
     proxy_cache: dict[str, bool] = {}
     kept = []
@@ -284,7 +283,7 @@ def topics_search(env, request):
         if hit.topic_id not in by_topic:
             order.append(hit.topic_id)
         by_topic.setdefault(hit.topic_id, []).append(hit)
-    access = getattr(getattr(env, "runtime", None), "access", None)
+    access = env.runtime.access
     lines = [*heads]
     for topic_id in order:
         topic_chat = str(by_topic[topic_id][0].record.get("chat_id") or chat)

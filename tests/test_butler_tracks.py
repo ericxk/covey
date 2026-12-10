@@ -168,7 +168,7 @@ class CallSitesTest(Env):
 
     def test_topics_search_leaves_the_slots_out_as_the_butler(self):
         self.jobs()
-        env = SimpleNamespace(state_dir=self.state)
+        env = make_env(self.state)
         self.assertEqual({row["topic_id"] for row in turns_of(env, CHAT)},
                          {"ab" * 16, track_topic_id(CHAT, 1), track_topic_id(CHAT, 2)})
         self.tracks()
@@ -196,7 +196,7 @@ class CallSitesTest(Env):
         self.assertEqual(ask("stranger"), REFUSED)
 
     def test_a_slot_is_no_topic_to_read_or_fork_with_the_switch_on(self):
-        env = SimpleNamespace(state_dir=self.state)
+        env = make_env(self.state)
         slot = track_topic_id(CHAT, 1)
         with mock.patch.object(butler_tools, "topic_data", return_value={"chat_id": CHAT}):
             self.assertEqual(butler_tools.resolve(env, CHAT, slot), (slot, []))  # By id, off: a topic nothing ran in.
@@ -206,7 +206,7 @@ class CallSitesTest(Env):
                     butler_tools.resolve(env, CHAT, ref)
 
     def test_an_area_is_free_on_a_question_kept_by_the_butler_of_any_slot(self):
-        env = SimpleNamespace(state_dir=str(self.state))
+        env = make_env(self.state)
         write_job(self.state, "main-1", chat_id=CHAT, topic_id=butler_topic_id(CHAT), job_id=1, status="running",
                   message_id="om_ask")
         request = SimpleNamespace(job_key="main-1")

@@ -199,7 +199,7 @@ def topic_ref(env, chat, name):
             meta = find_topic_by_number(env.state_dir, int(number.group(1)))
             gchat = str((meta or {}).get("chat_id") or "")
             if (isinstance(meta, dict) and gchat and gchat != chat and not meta.get("proxy")
-                    and readable_group_chat(env.state_dir, gchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+                    and readable_group_chat(env.state_dir, gchat, access=env.runtime.access)):
                 return f"T{int(number.group(1))} 是{group_label(env.state_dir, gchat)}的话题，管家和负责人只能通过 topic_read 只读查看，不能发送消息或改动。"
         return f"没有找到话题 {text or '（空）'}：用 topics_list 查 T 号。"
     if is_lead(found, chat):
@@ -220,7 +220,7 @@ def topic_ref(env, chat, name):
         meta = read_object(topic_file(Path(env.state_dir), found))
         gchat = str(meta.get("chat_id") or "")
         if (gchat and gchat != chat and not meta.get("proxy")
-                and readable_group_chat(env.state_dir, gchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+                and readable_group_chat(env.state_dir, gchat, access=env.runtime.access)):
             shown = topic_label(Path(env.state_dir), found) or text
             return f"{shown} 是{group_label(env.state_dir, gchat)}的话题，管家和负责人只能通过 topic_read 只读查看，不能发送消息或改动。"
         return f"话题 {text} 不在用户私聊里，或者它用的 Harness 本机器人没有启用。"

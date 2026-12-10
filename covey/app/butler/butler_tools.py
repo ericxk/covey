@@ -270,7 +270,7 @@ def _cross_chat_resolve(env, chat, ref, *, wanted_number: int | None = None,
     if is_external_channel(meta):
         if not allow_external:
             return None
-    elif not (allow_group and readable_group_chat(env.state_dir, tchat, access=getattr(getattr(env, "runtime", None), "access", None))):
+    elif not (allow_group and readable_group_chat(env.state_dir, tchat, access=env.runtime.access)):
         return None
     return tid, sorted(topic_job_records(env.state_dir, tid), key=job_number)
 
@@ -283,7 +283,7 @@ def _group_readonly_refusal(env, chat, ref, *, wanted_number: int | None = None)
     tchat = str(meta.get("chat_id") or "")
     if not tchat or tchat == chat or butler.is_butler_topic(tid, tchat):
         return ""
-    if not readable_group_chat(env.state_dir, tchat, access=getattr(getattr(env, "runtime", None), "access", None)):
+    if not readable_group_chat(env.state_dir, tchat, access=env.runtime.access):
         return ""
     name = f"T{wanted_number}" if wanted_number is not None else label(env, tid, meta)
     return f"{name} 是{group_label(env.state_dir, tchat)}的话题，只能通过 topic_read 只读查看，不能在私聊里修改或操作"
@@ -529,7 +529,7 @@ def topic_read(env, request):
     question_chat = chat
     is_group = False
     group_name, starter_name = "", ""
-    access = getattr(getattr(env, "runtime", None), "access", None)
+    access = env.runtime.access
     if str(request.args.get("topic") or "").strip() == BUTLER_REF:
         if butler_topics.lead_of(env, request):
             return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问用户。")
