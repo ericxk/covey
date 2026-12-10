@@ -10,6 +10,7 @@ export interface TurnCanvasContextValue {
   seq?: number;
   origSeq?: number;
   canvases?: readonly TurnCanvas[];
+  readOnly?: boolean;
 }
 
 export const TurnCanvasCtx = React.createContext<TurnCanvasContextValue | null>(null);

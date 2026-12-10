@@ -1287,6 +1287,7 @@ export const Conversation: React.FC<{
                   <ChatRound
                     owner={g.owner}
                     agent={g.agent}
+                    readOnly={Boolean(readonly)}
                     hl={hl?.seq ?? null}
                     who={topicWho}
                     avatar={faceEl(topicFace)}
@@ -1358,6 +1359,7 @@ export const Conversation: React.FC<{
                       return (
                         <AgentTurn
                           turn={ag}
+                          readOnly={Boolean(readonly)}
                           hl={isHlMatch(hl, rt)}
                           who={sp.name}
                           avatar={faceEl(sp)}
@@ -1395,6 +1397,7 @@ export const Conversation: React.FC<{
                   <ChatRound
                     owner={g.owner}
                     agent={g.agent}
+                    readOnly={Boolean(readonly)}
                     hl={hl?.seq ?? null}
                     who={who}
                     onEditResend={editResendFn(row.key, plainStoppedRecall)}

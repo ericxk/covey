@@ -569,6 +569,18 @@ def _chart_color(series: dict[str, Any], index: int) -> str:
     return _SERIES_PALETTE[index % len(_SERIES_PALETTE)]
 
 
+def _nice_step(raw_step: float) -> float:
+    if raw_step <= 0:
+        return 1.0
+    exp = math.floor(math.log10(raw_step))
+    base = 10.0 ** exp
+    norm = raw_step / base
+    for cand in (1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0):
+        if cand >= norm - 1e-9:
+            return cand * base
+    return 10.0 * base
+
+
 def _axis_bounds(series_subset: list[dict[str, Any]], lines_subset: list[dict[str, Any]]) -> tuple[float, float]:
     stacked_totals: dict[tuple[str, int], float] = {}
     y_min, y_max = 0.0, 0.0
@@ -596,7 +608,31 @@ def _axis_bounds(series_subset: list[dict[str, Any]], lines_subset: list[dict[st
     pad = (y_max - y_min) * 0.1
     y_hi = y_max + pad
     y_lo = y_min - (pad if y_min < 0 else 0.0)
-    return y_lo, y_hi
+    if y_lo == 0.0 and y_hi > 0.0:
+        step = _nice_step(y_hi / 3.0)
+        return 0.0, step * 3.0
+    step = _nice_step((y_hi - y_lo) / 3.0)
+    nice_lo = math.floor(y_lo / step) * step
+    nice_hi = nice_lo + step * 3.0
+    while nice_hi < y_hi - 1e-9:
+        step = _nice_step(step * 1.25)
+        nice_lo = math.floor(y_lo / step) * step
+        nice_hi = nice_lo + step * 3.0
+    return nice_lo, nice_hi
+
+
+def _fmt_axis_tick(val: float, span: float) -> str:
+    """Compact axis tick label that fits within the 38px left/right margin without clipping."""
+    if abs(val) < 1e-12:
+        return "0"
+    mag = abs(val)
+    for threshold, suffix in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if mag >= threshold:
+            scaled = val / threshold
+            text = f"{scaled:.0f}" if abs(scaled) >= 100 else f"{scaled:.1f}".rstrip("0").rstrip(".")
+            return f"{text}{suffix}"
+    digits = 2 if span < 2 else (1 if span < 20 else 0)
+    return _fmt_num(round(val, digits))
 
 
 def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
@@ -609,14 +645,15 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
     right_series = [s for s in series_list if s.get("y_axis") == 1]
     left_lines = [ln for ln in lines if ln.get("y_axis") != 1]
     right_lines = [ln for ln in lines if ln.get("y_axis") == 1]
+    has_left = bool(left_series or left_lines)
     has_right = bool(right_series or right_lines)
 
-    left_bounds = _axis_bounds(left_series, left_lines)
+    left_bounds = _axis_bounds(left_series, left_lines) if has_left else (0.0, 1.1)
     right_bounds = _axis_bounds(right_series, right_lines) if has_right else (0.0, 1.1)
     bounds = (left_bounds, right_bounds)
 
     svg_w, svg_h = 292, 164
-    ml = 38
+    ml = 38 if has_left else 8
     mr = 38 if has_right else 8
     mt, mb = 12, 24
     pw, ph = svg_w - ml - mr, svg_h - mt - mb
@@ -631,25 +668,24 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
 
     left_lo, left_hi = left_bounds
     left_span = left_hi - left_lo
-    left_digits = 2 if left_span < 2 else 1
     right_lo, right_hi = right_bounds
     right_span = right_hi - right_lo
-    right_digits = 2 if right_span < 2 else 1
 
     svg_parts: list[str] = [f'<svg viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}">']
     for step in range(4):
-        gv = left_lo + left_span * (step / 3)
-        gy = axis_y(gv, 0)
+        gy = mt + ph - (step / 3) * ph
         svg_parts.append(f'<line x1="{ml}" y1="{gy:.1f}" x2="{svg_w - mr}" y2="{gy:.1f}" stroke="var(--line)" stroke-width="1"/>')
-        svg_parts.append(
-            f'<text x="{ml - 4}" y="{gy + 3.5:.1f}" text-anchor="end" font-size="11" fill="var(--muted)" data-axis="left">'
-            f'{escape(_fmt_num(round(gv, left_digits)))}</text>'
-        )
+        if has_left:
+            gv = left_lo + left_span * (step / 3)
+            svg_parts.append(
+                f'<text x="{ml - 4}" y="{gy + 3.5:.1f}" text-anchor="end" font-size="11" fill="var(--muted)" data-axis="left">'
+                f'{escape(_fmt_axis_tick(gv, left_span))}</text>'
+            )
         if has_right:
             gv2 = right_lo + right_span * (step / 3)
             svg_parts.append(
                 f'<text x="{svg_w - mr + 4}" y="{gy + 3.5:.1f}" text-anchor="start" font-size="11" fill="var(--muted)" data-axis="right">'
-                f'{escape(_fmt_num(round(gv2, right_digits)))}</text>'
+                f'{escape(_fmt_axis_tick(gv2, right_span))}</text>'
             )
 
     # Group bars by (axis, stack key) or standalone index.
@@ -734,6 +770,14 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
         svg_parts.append(
             f'<line x1="{ml}" y1="{ry:.1f}" x2="{svg_w - mr}" y2="{ry:.1f}" stroke="{rcolor}" stroke-width="1.3"{dash}{axis_attr}/>'
         )
+        ref_lbl = _clean_text(ref.get("label"), 14)
+        if ref_lbl:
+            ly = max(mt + 9.0, ry - 3.0)
+            lx = svg_w - mr - 2
+            svg_parts.append(
+                f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="end" font-size="11" fill="{rcolor}" data-ref-label="1">'
+                f'{escape(ref_lbl)}</text>'
+            )
 
     tick_step = max(1, math.ceil(n / 5))
     for i in range(0, n, tick_step):
@@ -763,17 +807,22 @@ def _render_chart_html(spec: dict[str, Any], view: dict[str, Any]) -> str:
             left_tag = f"{left_tag} ({spec['y_unit']})"
         if right_tag and spec.get("y2_unit") and spec["y2_unit"] not in right_tag:
             right_tag = f"{right_tag} ({spec['y2_unit']})"
-        if left_tag or right_tag:
+        if has_left and (left_tag or right_tag):
             parts.append(
                 '<div class="row" style="justify-content:space-between">'
                 f'<span class="note">左轴：{escape(left_tag or "数值")}</span>'
                 f'<span class="note">右轴：{escape(right_tag or "数值")}</span></div>'
             )
+        elif not has_left and right_tag:
+            parts.append(
+                '<div class="row" style="justify-content:flex-end">'
+                f'<span class="note">右轴：{escape(right_tag)}</span></div>'
+            )
     parts.append("".join(svg_parts))
     legend_html = "".join(
         f'<span class="note" style="display:inline-flex;align-items:center;gap:4px">'
         f'<i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:{_chart_color(s, i)}"></i>'
-        f'{escape(s["name"] + ("（右轴）" if has_right and s.get("y_axis") == 1 else ""))}</span>'
+        f'{escape(s["name"] + ("（右轴）" if has_left and has_right and s.get("y_axis") == 1 else ""))}</span>'
         for i, s in enumerate(series_list)
     )
     parts.append(f'<div class="row">{legend_html}</div>')

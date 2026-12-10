@@ -649,10 +649,9 @@ export function canvasesOf(v: unknown): TurnCanvas[] | undefined {
   let totalBytes = 0;
   for (const x of v.slice(0, TURN_CANVAS_MAX)) {
     const o: Record<string, unknown> = x && typeof x === 'object' && !Array.isArray(x) ? (x as Record<string, unknown>) : {};
-    const rawId: string = typeof o.id === 'string' ? o.id.trim().slice(0, 32) : '';
+    const rawId: string = trimWithEllipsis(o.id, 32);
     const id: string = rawId || `c${out.length}`;
-    const rawCap: string = typeof o.caption === 'string' ? o.caption.replace(/\s+/gu, ' ').trim() : '';
-    const caption: string = rawCap.length > 200 ? `${rawCap.slice(0, 199)}…` : rawCap;
+    const caption: string = trimWithEllipsis(o.caption, 200);
     const isNative: boolean = o.kind === 'native';
 
     let item: TurnCanvas;
@@ -680,8 +679,8 @@ export function canvasesOf(v: unknown): TurnCanvas[] | undefined {
       const states: TurnCanvasState[] = [];
       for (const s of o.states.slice(0, 6)) {
         const so = s && typeof s === 'object' && !Array.isArray(s) ? (s as Record<string, unknown>) : {};
-        const label = typeof so.label === 'string' ? so.label.trim().slice(0, 16) : '';
-        const value = typeof so.value === 'string' ? so.value.trim().slice(0, 40) : label;
+        const label = trimWithEllipsis(so.label, 16);
+        const value = trimWithEllipsis(so.value, 40) || label;
         states.push({ label, value });
       }
       if (states.length) item.states = states;

@@ -477,9 +477,9 @@ export function hasSelectionInside(el: Element | null): boolean {
   return Boolean((anchor && el.contains(anchor)) || (focus && el.contains(focus)));
 }
 
-/** 详情栏元信息不静默截断：超过上限时显式追加余项计数提示 */
+/** 详情栏元信息不静默截断：超过上限时显式提示其余项见上方说明 */
 export function capCanvasMeta(items: NativeKvItem[], limit = 8): NativeKvItem[] {
   if (items.length <= limit) return items;
   const keep = Math.max(1, limit - 1);
-  return [...items.slice(0, keep), { k: '更多', v: `另有 ${items.length - keep} 项未展开` }];
+  return [...items.slice(0, keep), { k: '更多', v: `其余 ${items.length - keep} 项见上方说明` }];
 }

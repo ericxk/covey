@@ -226,6 +226,16 @@ class ShotTest(unittest.TestCase):
                 ],
                 "lines": [{"label": "SLO", "value": 2.0, "tone": "warn", "y_axis": 1}],
             },
+            "big_right_chart": {
+                "kind": "chart",
+                "caption": "大数值右轴与全右轴紧凑刻度",
+                "y2_label": "请求总量",
+                "x": ["D1", "D2", "D3"],
+                "series": [
+                    {"name": "总量", "type": "bar", "tone": "blue", "y_axis": 1, "data": [120000000, 240000000, 355800000]},
+                ],
+                "lines": [{"label": "上限 400M", "value": 400000000, "tone": "red", "y_axis": 1}],
+            },
             "table": {
                 "kind": "table",
                 "caption": "读写耗时拆解",
@@ -663,8 +673,28 @@ class WebTest(unittest.TestCase):
         })
         dual_html = figure_native.render_native_html(dual_chart, 0)
         self.assertIn('data-axis="right"', dual_html)
+        self.assertIn('data-ref-label="1">SLO</text>', dual_html)
         self.assertIn("错误率（右轴）", dual_html)
         self.assertIn("其余 1 项指标请在网页端查看", dual_html)
+
+        self.assertIn("3.6K", dual_html)
+        self.assertNotIn("2,273", dual_html)
+
+        # All-right-axis + huge numbers: omit bogus left ticks and format ticks compactly (M/K).
+        all_right = figure_native.parse_native_spec({
+            "kind": "chart",
+            "caption": "仅右轴大数",
+            "y2_label": "总量",
+            "x": ["A", "B"],
+            "series": [{"name": "请求", "type": "bar", "y_axis": 1, "data": [120000000, 355800000]}],
+            "lines": [{"label": "红线", "value": 400000000, "tone": "red", "y_axis": 1}],
+        })
+        all_right_html = figure_native.render_native_html(all_right, 0)
+        self.assertNotIn('data-axis="left"', all_right_html)
+        self.assertIn('data-axis="right"', all_right_html)
+        self.assertIn("450M", all_right_html)
+        self.assertIn("150M", all_right_html)
+        self.assertIn('data-ref-label="1">红线</text>', all_right_html)
         import re as _re
         right_path = _re.search(r'<path d="([^"]+)"[^>]*data-y-axis="1"', dual_html)
         self.assertIsNotNone(right_path)

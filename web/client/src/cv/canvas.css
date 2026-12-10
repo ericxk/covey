@@ -1033,12 +1033,12 @@
   .cv.m .cv-canvas-btn,
   .cv.m .cv-canvas-seg-btn,
   .cv.m .cv-tbl-flt-pill {
-    min-height: 36px;
+    min-height: var(--hit);
     padding: 0 10px;
   }
 
   .cv.m .cv-tbl-search {
-    min-height: 36px;
+    min-height: var(--hit);
     flex: 1 1 100%;
   }
 
@@ -1047,12 +1047,12 @@
   }
 
   .cv.m .cv-tbl-search-clr {
-    width: 36px;
-    height: 36px;
+    width: var(--hit);
+    height: var(--hit);
   }
 
   .cv.m .cv-tbl-sort {
-    min-height: 36px;
+    min-height: var(--hit);
     padding: 0 4px;
   }
 

@@ -24,6 +24,10 @@ import {
 } from '../shared/api.interface.ts';
 import { renderShareMarkdown } from '../shared/shareHtml.ts';
 import * as canvasDoc from '../client/src/cv/canvasDoc.ts';
+import { echarts } from '../client/src/cv/echartsRuntime.ts';
+import { buildNativeChartOption } from '../client/src/cv/nativeChartOption.ts';
+import { SVGRenderer } from 'echarts/renderers';
+echarts.use([SVGRenderer]);
 const {
   buildCanvasSrcDoc,
   CANVAS_BASE_CSS,
@@ -687,11 +691,11 @@ test('二期复审回归：超限拒收不静默截断、ID 去重、emoji 码�
   assert.ok(dedupTable && dedupTable.kind === 'table');
   assert.deepEqual(dedupTable.views[0].rows.map((r) => r.id), ['r2', 'r1', 'row', 'row-2']);
 
-  // 3. capCanvasMeta 不静默截断，超上限显式给出余项计数
+  // 3. capCanvasMeta 不静默截断，超上限显式给出余项计数提示
   const ten = Array.from({ length: 10 }, (_, i) => ({ k: `项${i}`, v: `${i}` }));
   const capped = capCanvasMeta(ten, 8);
   assert.equal(capped.length, 8);
-  assert.deepEqual(capped[7], { k: '更多', v: '另有 3 项未展开' });
+  assert.deepEqual(capped[7], { k: '更多', v: '其余 3 项见上方说明' });
   assert.equal(capCanvasMeta(ten.slice(0, 6), 8).length, 6);
 
   // 4. 关键交互与错误恢复源码契约
@@ -699,15 +703,16 @@ test('二期复审回归：超限拒收不静默截断、ID 去重、emoji 码�
   assert.match(chartSrc, /echartsLoader = null/u, 'ECharts 加载失败必须清掉缓存以便重试');
   assert.match(chartSrc, /console\.error\(/u, 'ECharts 加载失败必须记日志');
   assert.match(chartSrc, /data-testid="native-chart-retry"/u, 'ECharts 失败界面须提供重试加载按钮');
-  assert.match(chartSrc, /legendHoverLink:\s*false/u, '参考线须挂在独立无图例系列上');
-  assert.match(chartSrc, /spec\.y2_unit/u, 'grid.top 须考虑右轴 y2_unit');
+  assert.doesNotMatch(chartSrc, /hasFallbackImages/u, '不得保留走不到的 hasFallbackImages 分支');
+  assert.doesNotMatch(chartSrc, /#[0-9A-Fa-f]{6}/u, 'readPalette 应直接读 tokens.css 变量，不写死过时兜底色');
 
   const docSrc = readRepo('web/client/src/cv/CanvasDocView.tsx');
   assert.match(docSrc, /copyText\(/u, '画布页复制须走共享 copyText');
   assert.match(docSrc, /toast\.error\('没复制上，请手动复制'\)/u, '复制失败须给明确提示');
   assert.match(docSrc, /addEventListener\('touchend'/u, '手机全屏画布页须监听 touchend 弹划词条');
   assert.match(docSrc, /addEventListener\('selectionchange'/u, '手机全屏画布页须监听 selectionchange 弹划词条');
-  assert.match(docSrc, /addEventListener\('scroll'/u, '滚动时须收起划词浮条');
+  assert.match(docSrc, /bodyEl\?\.addEventListener\('scroll',\s*onScrollOrResize,\s*\{\s*passive:\s*true,\s*capture:\s*true\s*\}\)/u, '滚动收起浮条须仅挂在画布 body 容器的 capture 阶段');
+  assert.doesNotMatch(docSrc, /window\.addEventListener\('scroll'/u, '不得把 scroll capture 挂在 window 上以免分屏左侧对话滚动误关浮条');
   assert.match(docSrc, /topicAllows\(topic, 'say'\)/u, '只读话题须隐藏追问入口');
   assert.match(docSrc, /data-canvas-host="1"/u, '画布页须使用 data-canvas-host 而非假 seq');
   assert.doesNotMatch(docSrc, /effectiveSeq \?\? 1/u, '画布页不得伪造 data-seq=1');
@@ -721,6 +726,162 @@ test('二期复审回归：超限拒收不静默截断、ID 去重、emoji 码�
   }
   const canvasCss = readRepo('web/client/src/cv/canvas.css');
   assert.match(canvasCss, /\.cv-flow-node\s*\{[^}]*-webkit-user-select:\s*text/su, '流程节点须覆盖 feel.css 的 [role=button] user-select:none 以支持 Safari/iOS 划词');
+  assert.match(canvasCss, /\.cv\.m\s+\.cv-tbl-sort\s*\{[^}]*min-height:\s*var\(--hit\)/su, '手机端热区须统一使用 44px --hit 令牌');
   const clipSrc = readRepo('web/client/src/lib/clipboard.ts');
   assert.match(clipSrc, /savedRanges/u, 'copyText 回退 execCommand 失败时须恢复原选区 Range，避免 WebKit 下清空用户选区');
+  assert.match(clipSrc, /finally\s*\{/u, 'copyText 回退路径须用 finally 清理隐藏 textarea 与恢复选区');
+});
+
+test('ECharts 6.1 真实 SSR 渲染行为：参考线超出数据范围、无右轴数据系列、图例藏系列与负阈值均真实绘出', () => {
+  const testPal = {
+    colors: ['#1F54C7', '#147548', '#C25E00', '#B82626', '#5E47C2', '#64748B'],
+    tone: { neutral: '#64748B', blue: '#1F54C7', ok: '#147548', warn: '#C25E00', red: '#B82626' },
+    grid: 'rgba(28, 27, 24, 0.09)',
+    axis: '#5B574E',
+    text: '#1C1B18',
+    tipBg: '#FFFFFF',
+    tipLine: 'rgba(28, 27, 24, 0.16)',
+  };
+
+  const renderSvg = (spec, extraOption, width = 640) => {
+    const inst = echarts.init(null, null, { renderer: 'svg', ssr: true, width, height: 320 });
+    try {
+      const opt = buildNativeChartOption(spec, spec.views[0], testPal, width);
+      if (extraOption) Object.assign(opt, extraOption);
+      inst.setOption(opt);
+      return inst.renderToSVGString();
+    } finally {
+      inst.dispose();
+    }
+  };
+  const extractDashedYs = (svg) =>
+    [...svg.matchAll(/<path[^>]*d="M[\d.+-]+\s+([\d.+-]+)L[\d.+-]+\s+([\d.+-]+)"[^>]*stroke-dasharray="[^"]+"/gu)]
+      .filter((m) => Math.abs(Number(m[1]) - Number(m[2])) < 1)
+      .map((m) => Number(m[1]));
+
+  // 场景 A：左轴数据 100~300，阈值参考线 500（高于全部数据）-> SVG 必须画出参考线与标签，且虚线 y 落在绘图区内
+  const svgA = renderSvg({
+    kind: 'chart',
+    caption: '阈值高于数据',
+    y_unit: 'ms',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: '耗时', type: 'line', tone: 'blue', data: [100, 200, 300] }],
+      lines: [{ label: '上限 500', value: 500, tone: 'red', dashed: true }],
+    }],
+  });
+  assert.ok(svgA.includes('上限 500'), '场景 A：高于数据的参考线标签必须渲染进 SVG');
+  const ysA = extractDashedYs(svgA);
+  assert.ok(ysA.length >= 1 && ysA.every((y) => y > 25 && y < 275), `场景 A：参考虚线须落在绘图区内，实际 y=${ysA.join(',')}`);
+  assert.ok(svgA.includes('>600<'), '场景 A：顶刻度应圆整到 600 以留出标签空间');
+
+  // 场景 B：左轴有 QPS，右轴仅有 SLO 2% 参考线、无任何右轴数据系列 -> 必须绘出 SLO 2%，且右轴不能退回 0~1 空刻度
+  const svgB = renderSvg({
+    kind: 'chart',
+    caption: '右轴仅参考线',
+    y_label: 'QPS',
+    y2_label: '错误率',
+    y2_unit: '%',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: 'QPS', type: 'bar', tone: 'blue', data: [1000, 2000, 3000] }],
+      lines: [{ label: 'SLO 2%', value: 2, tone: 'warn', dashed: true, y_axis: 1 }],
+    }],
+  });
+  assert.ok(svgB.includes('SLO 2%'), '场景 B：无右轴数据系列时右轴参考线必须绘出');
+  const ysB = extractDashedYs(svgB);
+  assert.ok(ysB.length >= 1 && ysB.every((y) => y > 25 && y < 275), `场景 B：右轴参考虚线须落在绘图区内，实际 y=${ysB.join(',')}`);
+  assert.ok(svgB.includes('>2.5<'), '场景 B：右轴刻度须覆盖到 2.5，不得退回 0~1 空刻度');
+  assert.ok(!svgB.includes('>0.2<'), '场景 B：右轴不得出现 0~1 默认空刻度');
+
+  // 场景 C：右轴数据 1~3 + SLO 2%，通过图例隐藏全部右轴数据系列后，参考线仍必须留在图上
+  const specC = {
+    kind: 'chart',
+    caption: '藏图例保参考线',
+    y_label: 'QPS',
+    y2_label: '错误率',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [
+        { name: 'QPS', type: 'bar', tone: 'blue', data: [1000, 2000, 3000] },
+        { name: '错误率', type: 'line', tone: 'red', y_axis: 1, data: [1, 2, 3] },
+      ],
+      lines: [{ label: 'SLO 2%', value: 2, tone: 'warn', dashed: true, y_axis: 1 }],
+    }],
+  };
+  const baseOptC = buildNativeChartOption(specC, specC.views[0], testPal, 640);
+  const svgC = renderSvg(specC, {
+    legend: { ...(baseOptC.legend), selected: { QPS: true, 错误率: false } },
+  });
+  assert.ok(svgC.includes('SLO 2%'), '场景 C：图例隐藏右轴唯一数据系列后，SLO 2% 仍须留在 SVG 中');
+  const ysC = extractDashedYs(svgC);
+  assert.ok(ysC.length >= 1 && ysC.every((y) => y > 25 && y < 275), `场景 C：隐藏系列后虚线仍须落在绘图区内，实际 y=${ysC.join(',')}`);
+
+  // 场景 D：右轴数据 0.1~0.3，SLO 2%（远高于右轴数据）-> 必须绘出参考线
+  const svgD = renderSvg({
+    kind: 'chart',
+    caption: '右轴数据远低于 SLO',
+    y_label: 'QPS',
+    y2_label: '错误率',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [
+        { name: 'QPS', type: 'bar', tone: 'blue', data: [1000, 2000, 3000] },
+        { name: '错误率', type: 'line', tone: 'red', y_axis: 1, data: [0.1, 0.2, 0.3] },
+      ],
+      lines: [{ label: 'SLO 2%', value: 2, tone: 'warn', dashed: true, y_axis: 1 }],
+    }],
+  });
+  assert.ok(svgD.includes('SLO 2%'), '场景 D：右轴参考线高于右轴数据时仍须绘出');
+  const ysD = extractDashedYs(svgD);
+  assert.ok(ysD.length >= 1 && ysD.every((y) => y > 25 && y < 275), `场景 D：右轴高于数据参考虚线须落在绘图区内，实际 y=${ysD.join(',')}`);
+
+  // 场景 E：左轴正数据 + 负值参考线 -5 -> 必须向下扩展纵轴并绘出
+  const svgE = renderSvg({
+    kind: 'chart',
+    caption: '负参考线',
+    views: [{
+      label: '',
+      x: ['A', 'B', 'C'],
+      series: [{ name: '差值', type: 'line', tone: 'blue', data: [10, 20, 30] }],
+      lines: [{ label: '下限 -5', value: -5, tone: 'red', dashed: true }],
+    }],
+  });
+  assert.ok(svgE.includes('下限 -5'), '场景 E：负参考线须向下扩展纵轴并绘出');
+  const ysE = extractDashedYs(svgE);
+  assert.ok(ysE.length >= 1 && ysE.every((y) => y > 25 && y < 275), `场景 E：负参考虚线须落在绘图区内，实际 y=${ysE.join(',')}`);
+
+  // 场景 F：全系列放右轴时，左轴 yAxis[0].show 为 false，不画空左轴刻度
+  const specF = {
+    kind: 'chart',
+    caption: '全右轴',
+    y2_label: '总量',
+    views: [{
+      label: '',
+      x: ['A', 'B'],
+      series: [{ name: '总量', type: 'bar', tone: 'blue', y_axis: 1, data: [100, 200] }],
+    }],
+  };
+  const optF = buildNativeChartOption(specF, specF.views[0], testPal, 640);
+  assert.equal(optF.yAxis[0].show, false, '场景 F：全右轴时左轴应隐藏不画空刻度');
+
+  // 场景 G：窄屏大数值（355M + 400M 参考线）走紧凑刻度格式（M/K），不被超长数字挤占或裁切
+  const svgG = renderSvg({
+    kind: 'chart',
+    caption: '大数值紧凑刻度',
+    y_unit: '次',
+    views: [{
+      label: '',
+      x: ['10:00', '11:00', '12:00'],
+      series: [{ name: '调用', type: 'bar', tone: 'blue', data: [120000000, 280000000, 355800000] }],
+      lines: [{ label: '上限 400M', value: 400000000, tone: 'red', dashed: true }],
+    }],
+  }, null, 360);
+  assert.ok(svgG.includes('>400M<') && svgG.includes('>500M<'), '场景 G：大数值刻度应格式化为 400M/500M 紧凑写法');
+  assert.ok(!svgG.includes('400,000,000'), '场景 G：不得在窄屏输出超长未缩写数字刻度');
+  assert.ok(svgG.includes('上限 400M'), '场景 G：大数值参考线标签须正常绘出');
 });

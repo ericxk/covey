@@ -347,6 +347,10 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
     });
   }, []);
 
+  const handleNativeReady = useCallback((): void => {
+    setNativeError(false);
+  }, []);
+
   const handleNativeError = useCallback((): void => {
     setNativeError(true);
   }, []);
@@ -529,8 +533,8 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
               view={nativeSpec.views[Math.min(safeIdx, nativeSpec.views.length - 1)]}
               theme={theme}
               standalone={standalone}
-              hasFallbackImages={fallbackImages.length > 0}
               onSelect={handleNativeSelect}
+              onReady={handleNativeReady}
               onError={handleNativeError}
             />
           ) : (

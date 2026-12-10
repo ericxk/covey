@@ -192,8 +192,8 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
     document.addEventListener('keyup', onPointerEnd);
     document.addEventListener('touchend', onPointerEnd, { passive: true });
     document.addEventListener('selectionchange', onSelChange);
-    bodyEl?.addEventListener('scroll', onScrollOrResize, { passive: true });
-    window.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
+    // 仅在画布容器上用 capture 监听滚动：同时覆盖画布正文及内部表格横滑，不被分屏左侧对话自动跟底滚动误关浮条
+    bodyEl?.addEventListener('scroll', onScrollOrResize, { passive: true, capture: true });
     window.addEventListener('resize', onScrollOrResize);
     return () => {
       if (timer !== null) window.clearTimeout(timer);
@@ -201,8 +201,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
       document.removeEventListener('keyup', onPointerEnd);
       document.removeEventListener('touchend', onPointerEnd);
       document.removeEventListener('selectionchange', onSelChange);
-      bodyEl?.removeEventListener('scroll', onScrollOrResize);
-      window.removeEventListener('scroll', onScrollOrResize, true);
+      bodyEl?.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
     };
   }, []);

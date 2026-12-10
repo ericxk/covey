@@ -115,6 +115,7 @@ export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => R
                 seq={canvasCtx?.seq}
                 origSeq={canvasCtx?.origSeq}
                 canvasIdx={matched.index}
+                readOnly={canvasCtx?.readOnly}
               />
             );
           }

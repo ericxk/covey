@@ -4,12 +4,9 @@
  * - 从 tokens.css 读取暖石深浅双主题图表色板，主题切换实时重绘不闪屏；
  * - 支持柱状/堆叠柱/折线/面积/散点、双 Y 轴、水平参考线与顶部实测 KPI，点选柱/点可联动外壳摘录与追问。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
-  NativeCanvasTone,
   NativeChartKpi,
-  NativeChartRefLine,
-  NativeChartSeries,
   NativeChartSpec,
   NativeChartView as ChartViewData,
   NativeKvItem,
@@ -17,38 +14,27 @@ import type {
 import type { NativeCanvasSelection } from './NativeFlowView';
 import type { EChartsInstance } from './echartsRuntime';
 import { capCanvasMeta, formatCanvasNumber } from './canvasDoc';
+import { buildNativeChartOption, type ChartPalette } from './nativeChartOption';
 
 export interface NativeChartViewProps {
   spec: NativeChartSpec;
   view: ChartViewData;
   theme: 'light' | 'dark';
   standalone: boolean;
-  hasFallbackImages?: boolean;
   onSelect: (item: NativeCanvasSelection | null) => void;
+  onReady?: () => void;
   onError?: () => void;
 }
 
-interface ChartPalette {
-  colors: string[];
-  tone: Record<NativeCanvasTone, string>;
-  grid: string;
-  axis: string;
-  text: string;
-  tipBg: string;
-  tipLine: string;
-}
-
-function readPalette(el: HTMLElement, theme: 'light' | 'dark'): ChartPalette {
+function readPalette(el: HTMLElement): ChartPalette {
   const cs = window.getComputedStyle(el);
-  const dark = theme === 'dark';
-  const pick = (name: string, lightFallback: string, darkFallback: string): string =>
-    cs.getPropertyValue(name).trim() || (dark ? darkFallback : lightFallback);
-  const c1 = pick('--cv-chart-1', '#1F54C7', '#68A2FF');
-  const c2 = pick('--cv-chart-2', '#147548', '#3DD68C');
-  const c3 = pick('--cv-chart-3', '#C25E00', '#F5A524');
-  const c4 = pick('--cv-chart-4', '#B82626', '#F47276');
-  const c5 = pick('--cv-chart-5', '#5E47C2', '#A78BFA');
-  const c6 = pick('--cv-chart-6', '#64748B', '#9CA3AF');
+  const read = (name: string): string => cs.getPropertyValue(name).trim();
+  const c1 = read('--cv-chart-1');
+  const c2 = read('--cv-chart-2');
+  const c3 = read('--cv-chart-3');
+  const c4 = read('--cv-chart-4');
+  const c5 = read('--cv-chart-5');
+  const c6 = read('--cv-chart-6');
   return {
     colors: [c1, c2, c3, c4, c5, c6],
     tone: {
@@ -58,11 +44,11 @@ function readPalette(el: HTMLElement, theme: 'light' | 'dark'): ChartPalette {
       warn: c3,
       red: c4,
     },
-    grid: pick('--cv-chart-grid', 'rgba(28, 27, 24, 0.09)', 'rgba(245, 240, 230, 0.12)'),
-    axis: pick('--cv-chart-axis', '#5B574E', '#A6A094'),
-    text: pick('--t1', '#1C1B18', '#EFECE6'),
-    tipBg: pick('--cv-chart-tip-bg', '#FFFFFF', '#1E1D1A'),
-    tipLine: pick('--cv-chart-tip-line', 'rgba(28, 27, 24, 0.16)', 'rgba(245, 240, 230, 0.16)'),
+    grid: read('--cv-chart-grid'),
+    axis: read('--cv-chart-axis'),
+    text: read('--t1'),
+    tipBg: read('--cv-chart-tip-bg'),
+    tipLine: read('--cv-chart-tip-line'),
   };
 }
 
@@ -84,8 +70,8 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
   view,
   theme,
   standalone,
-  hasFallbackImages = false,
   onSelect,
+  onReady,
   onError,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -100,14 +86,8 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
 
   const [ready, setReady] = useState<boolean>(false);
   const [failed, setFailed] = useState<boolean>(false);
+  const [failCount, setFailCount] = useState<number>(0);
   const [retrySeq, setRetrySeq] = useState<number>(0);
-
-  const hasSecondAxis: boolean = useMemo(
-    () =>
-      view.series.some((s: NativeChartSeries) => s.y_axis === 1) ||
-      Boolean(view.lines?.some((ln: NativeChartRefLine) => ln.y_axis === 1)),
-    [view.series, view.lines],
-  );
 
   // 初始化 ECharts 实例并挂接容器尺寸自适应与点选事件
   useEffect(() => {
@@ -150,11 +130,15 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
           ro.observe(canvasBoxRef.current);
         }
         setFailed(false);
+        setFailCount(0);
         setReady(true);
+        onReady?.();
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        console.error('[canvas] echarts init failed', err);
         if (!alive) return;
         setFailed(true);
+        setFailCount((n: number) => n + 1);
         onError?.();
       });
 
@@ -167,200 +151,25 @@ export const NativeChartView: React.FC<NativeChartViewProps> = ({
       }
       setReady(false);
     };
-  }, [onError, retrySeq]);
+  }, [onReady, onError, retrySeq]);
 
   // 数据、档位或深浅主题变化时就地刷新 ECharts option，避免闪烁和重建
   useEffect(() => {
     const inst = chartRef.current;
     const host = hostRef.current;
     if (!ready || !inst || !host) return;
-    const pal = readPalette(host, theme);
+    const pal = readPalette(host);
     const boxW: number = canvasBoxRef.current?.clientWidth || 640;
-    const compact: boolean = boxW < 440;
-    // 按容器实际宽度与系列名估算图例折行数，动态预留 grid.bottom 防止窄屏图例压住 X 轴刻度
-    const legendEstW: number = view.series.reduce(
-      (acc: number, s: NativeChartSeries) => acc + 28 + Math.min(20, s.name.length) * 11 + (compact ? 10 : 14),
-      0,
-    );
-    const legendRows: number = Math.max(1, Math.min(4, Math.ceil(legendEstW / Math.max(200, boxW - 24))));
-    const gridBottom: number = 28 + legendRows * 22;
-    const refLinesByAxis0 = (view.lines || []).filter((ln: NativeChartRefLine) => ln.y_axis !== 1);
-    const refLinesByAxis1 = (view.lines || []).filter((ln: NativeChartRefLine) => ln.y_axis === 1);
-
-    const buildMarkLine = (lines: NativeChartRefLine[]) =>
-      lines.length
-        ? {
-            symbol: ['none', 'none'],
-            silent: true,
-            label: {
-              position: 'insideEndTop' as const,
-              color: pal.axis,
-              fontSize: 11,
-              formatter: (p: { name?: string }) => p.name || '',
-            },
-            data: lines.map((ln: NativeChartRefLine) => ({
-              name: ln.label,
-              yAxis: ln.value,
-              lineStyle: {
-                color: pal.tone[ln.tone] || pal.axis,
-                width: 1.5,
-                type: ln.dashed ? ('dashed' as const) : ('solid' as const),
-              },
-            })),
-          }
-        : undefined;
-
-    const ecSeries: Record<string, unknown>[] = view.series.map((s: NativeChartSeries, idx: number) => {
-      const color = s.tone && s.tone !== 'neutral' ? pal.tone[s.tone] : pal.colors[idx % pal.colors.length];
-      const axisIndex = s.y_axis === 1 ? 1 : 0;
-
-      if (s.type === 'bar') {
-        return {
-          name: s.name,
-          type: 'bar',
-          yAxisIndex: axisIndex,
-          data: s.data,
-          ...(s.stack ? { stack: s.stack } : {}),
-          barMaxWidth: 28,
-          itemStyle: {
-            color,
-            borderRadius: s.stack ? [0, 0, 0, 0] : [3, 3, 0, 0],
-            opacity: 0.88,
-          },
-          emphasis: { focus: 'series' as const },
-        };
-      }
-      if (s.type === 'scatter') {
-        return {
-          name: s.name,
-          type: 'scatter',
-          yAxisIndex: axisIndex,
-          data: s.data,
-          symbolSize: 8,
-          itemStyle: { color },
-        };
-      }
-      return {
-        name: s.name,
-        type: 'line',
-        yAxisIndex: axisIndex,
-        data: s.data,
-        smooth: Boolean(s.smooth),
-        showSymbol: view.x.length <= 16,
-        symbolSize: 6,
-        lineStyle: {
-          color,
-          width: 2,
-          type: s.dashed ? ('dashed' as const) : ('solid' as const),
-        },
-        itemStyle: { color },
-        ...(s.type === 'area' ? { areaStyle: { color, opacity: 0.14 } } : {}),
-      };
-    });
-
-    // 参考线挂在独立的无图例空系列上，切换图例显隐不影响参考线，且无右轴数据系列时仍可绘出右轴参考线
-    if (refLinesByAxis0.length) {
-      ecSeries.push({
-        type: 'line',
-        yAxisIndex: 0,
-        data: [],
-        silent: true,
-        tooltip: { show: false },
-        legendHoverLink: false,
-        animation: false,
-        markLine: buildMarkLine(refLinesByAxis0),
-      });
-    }
-    if (refLinesByAxis1.length) {
-      ecSeries.push({
-        type: 'line',
-        yAxisIndex: 1,
-        data: [],
-        silent: true,
-        tooltip: { show: false },
-        legendHoverLink: false,
-        animation: false,
-        markLine: buildMarkLine(refLinesByAxis1),
-      });
-    }
-
-    const yAxisList = [
-      {
-        type: 'value',
-        name: spec.y_label || spec.y_unit || '',
-        nameTextStyle: { color: pal.axis, fontSize: 11, padding: [0, 0, 0, 4] },
-        axisLabel: { color: pal.axis, fontSize: 11 },
-        splitLine: { lineStyle: { color: pal.grid } },
-      },
-      ...(hasSecondAxis
-        ? [
-            {
-              type: 'value',
-              name: spec.y2_label || spec.y2_unit || '',
-              nameTextStyle: { color: pal.axis, fontSize: 11 },
-              axisLabel: { color: pal.axis, fontSize: 11 },
-              splitLine: { show: false },
-            },
-          ]
-        : []),
-    ];
-
-    inst.setOption(
-      {
-        animationDuration: 240,
-        color: pal.colors,
-        tooltip: {
-          trigger: 'axis',
-          confine: true,
-          backgroundColor: pal.tipBg,
-          borderColor: pal.tipLine,
-          borderWidth: 1,
-          textStyle: { color: pal.text, fontSize: 12 },
-          axisPointer: {
-            type: view.series.some((s: NativeChartSeries) => s.type === 'bar') ? 'shadow' : 'line',
-          },
-        },
-        legend: {
-          data: view.series.map((s: NativeChartSeries) => s.name),
-          bottom: 2,
-          left: 'center',
-          itemWidth: 10,
-          itemHeight: 8,
-          itemGap: compact ? 10 : 14,
-          padding: [2, 4, 2, 4],
-          textStyle: { color: pal.axis, fontSize: 11 },
-        },
-        grid: {
-          top: spec.y_label || spec.y_unit || spec.y2_label || spec.y2_unit ? 30 : 16,
-          left: compact ? 42 : 52,
-          right: hasSecondAxis ? (compact ? 42 : 52) : 16,
-          bottom: gridBottom,
-        },
-        xAxis: {
-          type: 'category',
-          data: view.x,
-          axisLine: { lineStyle: { color: pal.grid } },
-          axisTick: { show: false },
-          axisLabel: {
-            color: pal.axis,
-            fontSize: 11,
-            hideOverlap: true,
-          },
-        },
-        yAxis: yAxisList,
-        series: ecSeries,
-      },
-      true,
-    );
+    inst.setOption(buildNativeChartOption(spec, view, pal, boxW), true);
     inst.resize();
-  }, [ready, spec, view, theme, hasSecondAxis]);
+  }, [ready, spec, view, theme]);
 
   if (failed) {
     return (
       <div className="cv-chart-empty" data-testid="native-chart-error">
         <span>
-          {hasFallbackImages
-            ? '图表引擎加载失败，可重试加载或点击右上角「静态图」查看。'
+          {failCount >= 2
+            ? '图表引擎多次加载失败（可能页面版本已更新），请刷新页面后重试。'
             : '图表引擎加载失败，请检查网络后重试。'}
         </span>
         <button

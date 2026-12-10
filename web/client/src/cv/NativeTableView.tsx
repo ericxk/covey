@@ -54,7 +54,9 @@ function summarizeRow(row: NativeTableRow, columns: NativeTableColumn[]): { labe
       ? `${formatCanvasNumber(firstVal)}${firstCol?.unit ? ` ${firstCol.unit}` : ''}`
       : typeof firstVal === 'string' && firstVal
         ? firstVal
-        : row.id;
+        : Array.isArray(firstVal) && firstVal.length
+          ? `${firstCol?.label || '合计'} ${formatCanvasNumber(barTotal(firstVal))}`
+          : row.id;
   const meta: NativeKvItem[] = [];
   if (row.meta?.length) {
     for (const m of row.meta) meta.push(m);
@@ -137,8 +139,8 @@ export const NativeTableView: React.FC<NativeTableViewProps> = ({ view, selected
         list = [...list].sort((a: NativeTableRow, b: NativeTableRow) => {
           const av = a.cells[col.key];
           const bv = b.cells[col.key];
-          const aMissing = av === undefined || av === null || av === '' || (col.type === 'bar' && (!Array.isArray(av) || !av.length));
-          const bMissing = bv === undefined || bv === null || bv === '' || (col.type === 'bar' && (!Array.isArray(bv) || !bv.length));
+          const aMissing = av === undefined || av === '' || (col.type === 'bar' && (!Array.isArray(av) || !av.length));
+          const bMissing = bv === undefined || bv === '' || (col.type === 'bar' && (!Array.isArray(bv) || !bv.length));
           if (aMissing && bMissing) return 0;
           if (aMissing) return 1;
           if (bMissing) return -1;

@@ -163,7 +163,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -194,6 +194,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   replyAction?: { label: string; onClick: () => void };
   /** 纯管家页转交专项后在回答下方展示的紧凑转交回执小卡 */
   handoverCard?: React.ReactNode;
+  /** 只读话题（如别人设备或历史只读视图）：隐藏画布内嵌追问按钮 */
+  readOnly?: boolean;
 }) {
   const ops = useWebOps();
   const snapLive: boolean = useSnapshotLive();
@@ -234,9 +236,10 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             seq: turn.seq,
             origSeq: origSeqNum ?? turn.seq,
             canvases: turn.canvases,
+            readOnly,
           }
         : null,
-    [effectiveTopicKey, turn.key, turn.seq, origSeqNum, turn.canvases],
+    [effectiveTopicKey, turn.key, turn.seq, origSeqNum, turn.canvases, readOnly],
   );
   const stepsOmitted: boolean = !live && !turn.steps?.length && ((turn.steps_count ?? 0) > 0 || (turn.progress_notes_count ?? 0) > 0);
   const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0 || (turn.steps_count ?? 0) > 0);
@@ -486,7 +489,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey, ownerFails }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey, ownerFails, readOnly }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -503,6 +506,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   lastOwnerKey?: string | null;
   /** 其实没发出去的那几行（轮次 key → 底下那块未发送） */
   ownerFails?: ReadonlyMap<string, React.ReactNode>;
+  readOnly?: boolean;
 }) {
   return (
     <>
@@ -516,7 +520,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           fail={ownerFails?.get(o.key)}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} readOnly={readOnly} /> : null}
     </>
   );
 });

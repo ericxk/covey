@@ -9,29 +9,32 @@ export async function copyText(text: string, o: { readonly?: boolean } = {}): Pr
   } catch {
     // 落到下面的老办法
   }
-  try {
-    const sel: Selection | null = typeof window !== 'undefined' ? window.getSelection?.() ?? null : null;
-    const savedRanges: Range[] = [];
-    if (sel && sel.rangeCount > 0) {
-      for (let i = 0; i < sel.rangeCount; i += 1) {
-        savedRanges.push(sel.getRangeAt(i).cloneRange());
-      }
+  const sel: Selection | null = typeof window !== 'undefined' ? window.getSelection?.() ?? null : null;
+  const savedRanges: Range[] = [];
+  if (sel && sel.rangeCount > 0) {
+    for (let i = 0; i < sel.rangeCount; i += 1) {
+      savedRanges.push(sel.getRangeAt(i).cloneRange());
     }
-    const area: HTMLTextAreaElement = document.createElement('textarea');
+  }
+  let ok = false;
+  let area: HTMLTextAreaElement | null = null;
+  try {
+    area = document.createElement('textarea');
     area.value = text;
     if (o.readonly) area.setAttribute('readonly', '');
     area.style.position = 'fixed';
     area.style.opacity = '0';
     document.body.appendChild(area);
     area.select();
-    const ok: boolean = document.execCommand('copy');
-    area.remove();
+    ok = document.execCommand('copy');
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    area?.remove();
     if (!ok && sel && savedRanges.length > 0) {
       sel.removeAllRanges();
       for (const r of savedRanges) sel.addRange(r);
     }
-    return ok;
-  } catch {
-    return false;
   }
 }
