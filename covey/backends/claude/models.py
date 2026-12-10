@@ -19,6 +19,8 @@ from covey.core.state import read_json, write_json
 _LOCK = threading.RLock()
 _CACHE = {}
 EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max", ULTRACODE})
+GATEWAY_ONLY_EFFORTS = frozenset({"none", "minimal"})
+GATEWAY_EFFORTS = EFFORTS | GATEWAY_ONLY_EFFORTS
 STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
@@ -202,7 +204,7 @@ def gateway_models(ctx, refresh: bool = False) -> dict:
                 continue
             raw_levels = [
                 item["effort"] for item in row.get("supported_reasoning_levels") or []
-                if isinstance(item, dict) and item.get("effort") in EFFORTS
+                if isinstance(item, dict) and item.get("effort") in GATEWAY_EFFORTS
             ]
             levels = raw_levels or (list(STANDARD_EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
             display = str(row.get("display_name") or model) + f" ({gateway.display})"

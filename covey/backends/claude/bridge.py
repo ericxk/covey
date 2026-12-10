@@ -30,6 +30,7 @@ from covey.core.process_env import child_process_env, process_device
 from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
 from covey.core.state import read_json
 from covey.backends.claude.models import (
+    GATEWAY_ONLY_EFFORTS,
     cached_catalog as memory_cached_catalog,
     gateway_models,
     model_catalog,
@@ -324,12 +325,18 @@ class ClaudeBackend(BackendRuntime):
                                 catalog=catalog, strict=False)
 
     def resolve_argv_settings(self, ctx) -> tuple[str, str]:
-        """Ensure a Claude turn always passes an explicit model and matching effort to the CLI."""
+        """Ensure a Claude turn always passes an explicit model and CLI-supported effort."""
         want_model, want_effort = self._configured_defaults(ctx, prefer_ctx=False)
         catalog = self.cached_catalog(ctx) if ctx is not None else {}
-        return resolve_settings(getattr(ctx, "model", ""), getattr(ctx, "effort", ""),
-                                default_model=want_model, default_effort=want_effort,
-                                catalog=catalog, strict=False)
+        model, effort = resolve_settings(getattr(ctx, "model", ""), getattr(ctx, "effort", ""),
+                                         default_model=want_model, default_effort=want_effort,
+                                         catalog=catalog, strict=False)
+        if effort in GATEWAY_ONLY_EFFORTS and (
+            ctx.options.get("claude_provider_handled") or gateways.for_model("claude", getattr(ctx, "model", "")) is not None
+        ):
+            # Claude CLI --effort rejects none/minimal; the local gateway bridge enforces it on upstream requests.
+            return model, ""
+        return model, effort
 
     def normalize_model_settings(self, ctx, model, effort):
         raw_model = model.strip() if isinstance(model, str) else ""

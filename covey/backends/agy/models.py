@@ -11,7 +11,9 @@ from covey.core.budgets import ladder
 
 # The budgets agy's --effort takes (it refuses others). Their order and the one a card preselects are core/budgets.py's: a
 # row here says only what the model offers, and its default only where agy or the gateway names one.
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
+STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+GATEWAY_EFFORTS = ("none", "minimal", *STANDARD_EFFORTS)
 SLUG_RE = re.compile(r"[a-z][a-z0-9]*(?:[-._][a-z0-9]+)+")
 LOG = logging.getLogger(__name__)
 _REPORTED = set()  # What was logged already, so a bad row or a failing hook is one line, not one per refresh.
@@ -120,9 +122,9 @@ def gateway_models(ctx, refresh: bool = False) -> dict:
                 continue
             raw_levels = [
                 item["effort"] for item in row.get("supported_reasoning_levels") or []
-                if isinstance(item, dict) and item.get("effort") in EFFORTS
+                if isinstance(item, dict) and item.get("effort") in GATEWAY_EFFORTS
             ]
-            levels = raw_levels or (list(EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
+            levels = raw_levels or (list(STANDARD_EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
             ordered = ladder(levels)
             display = str(row.get("display_name") or model) + f" ({gateway.display})"
             entry = {

@@ -3205,9 +3205,45 @@ export interface PluginRemoteListCandidate {
   payload?: Record<string, unknown>;
 }
 
+export interface PluginManagedListField {
+  name: string;
+  label: string;
+  type?: 'text' | 'select';
+  placeholder?: string;
+  required?: boolean;
+  value?: string;
+  options?: Array<{ value: string; label: string }>;
+}
+
+export interface PluginManagedListAddSpec {
+  action_id: string;
+  submit_label?: string;
+  fields: PluginManagedListField[];
+}
+
+export interface PluginManagedListAction {
+  action_id: string;
+  label: string;
+  danger?: boolean;
+  confirm_text?: string;
+  submit_label?: string;
+  fields?: PluginManagedListField[];
+}
+
+export interface PluginManagedListItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  tone?: 'ok' | 'done' | 'run' | 'wait' | 'warn' | 'fail' | 'stop';
+  link_url?: string;
+  link_label?: string;
+  actions?: PluginManagedListAction[];
+}
+
 export interface PluginSettingsSection {
   id: string;
-  kind: 'notice' | 'fields' | 'remote_list';
+  kind: 'notice' | 'fields' | 'remote_list' | 'managed_list';
   title?: string;
   description?: string;
   tone?: 'info' | 'warn' | 'fail';
@@ -3221,7 +3257,10 @@ export interface PluginSettingsSection {
   resume_action_id?: string;
   remove_action_id?: string;
   add_options?: PluginRemoteListAddOption[];
-  items?: PluginRemoteListItem[];
+  add?: PluginManagedListAddSpec;
+  items?: Array<PluginRemoteListItem & PluginManagedListItem>;
+  truncated?: boolean;
+  omitted_count?: number;
 }
 
 export interface PluginSettingsViewData {

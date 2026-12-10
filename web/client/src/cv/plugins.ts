@@ -12,6 +12,7 @@ import type {
   PluginConfigSchema,
   PluginIndexData,
   PluginIndexItem,
+  PluginManagedListField,
   PluginMarketSourceMeta,
   PluginModelBinding,
   PluginPermissionItem,
@@ -858,4 +859,53 @@ export function formatModelBindingLabel(raw: unknown, catalog: readonly ModelCat
     }
   }
   return [hLabel, mLabel, eLabel].filter(Boolean).join(' · ') || '跟随默认模型';
+}
+
+const MANAGED_LIST_TONE_MAP: Readonly<Record<string, PluginTone>> = {
+  ok: 'done',
+  done: 'done',
+  run: 'run',
+  wait: 'wait',
+  warn: 'wait',
+  fail: 'fail',
+  stop: 'stop',
+};
+
+/** 将受管列表条目的状态 tone 映射为统一色相类（ok→done、warn→wait） */
+export function managedListToneClass(tone: string | undefined): PluginTone {
+  return MANAGED_LIST_TONE_MAP[String(tone ?? '').trim().toLowerCase()] ?? 'stop';
+}
+
+/** 按受管列表表单字段定义生成初始值表（select 无预设值时落到第一项） */
+export function managedListInitialValues(fields: readonly PluginManagedListField[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const field of fields) {
+    if (typeof field.value === 'string' && field.value) {
+      out[field.name] = field.value;
+    } else if (field.type === 'select') {
+      out[field.name] = field.options?.[0]?.value ?? '';
+    } else {
+      out[field.name] = '';
+    }
+  }
+  return out;
+}
+
+/** 校验并整理受管列表表单输入；缺少必填项时返回明确错误文案且不改动原始输入 */
+export function validateManagedListValues(
+  fields: readonly PluginManagedListField[],
+  values: Readonly<Record<string, string>>,
+): { ok: true; payload: Record<string, string> } | { ok: false; error: string } {
+  const payload: Record<string, string> = {};
+  for (const field of fields) {
+    const raw: string = String(values[field.name] ?? '').trim();
+    if (field.required && !raw) {
+      return { ok: false, error: `请先填写「${field.label}」` };
+    }
+    if (field.type === 'select' && field.options?.length && raw && !field.options.some((o) => o.value === raw)) {
+      return { ok: false, error: `「${field.label}」所选项不在可选范围` };
+    }
+    payload[field.name] = raw;
+  }
+  return { ok: true, payload };
 }

@@ -18,6 +18,7 @@ from covey.app.plugins.supervisor import PluginSupervisor
 from covey.core import (
     extensions,
     plugin_catalog,
+    plugin_gateways,
     plugin_inject,
     plugin_manifest,
     plugin_market,
@@ -495,6 +496,7 @@ class PluginManager:
             except plugin_rpc.PluginRpcError as exc:
                 managed.log_ring.append(f"推送配置更新失败: {exc}", source="host", level="warn")
         # What reads the plugin's settings outside its process (a gateway's address, a quota source) hears it now.
+        plugin_gateways.invalidate_resolve_cache(plugin_id)
         self._emit_lifecycle("configured", plugin_id)
         return {
             "ok": True,

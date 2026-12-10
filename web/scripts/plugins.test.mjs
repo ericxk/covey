@@ -1075,3 +1075,40 @@ test('im_messages around_pos 校验：仅放行正整数，拒绝 0、负数和�
   assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: 1.5 }, '', ''));
   assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'c_1', around_pos: '90' }, '', ''));
 });
+
+test('managed_list 通用区块：初始值、必填与枚举校验、状态 tone 映射和外链过滤', () => {
+  assert.equal(P.managedListToneClass('ok'), 'done');
+  assert.equal(P.managedListToneClass('warn'), 'wait');
+  assert.equal(P.managedListToneClass('fail'), 'fail');
+  assert.equal(P.managedListToneClass('unknown'), 'stop');
+
+  const fields = [
+    { name: 'source', label: '模型链接或 ID', type: 'text', required: true },
+    { name: 'alias', label: '简称', type: 'text', value: 'demo' },
+    {
+      name: 'mode',
+      label: '思考模式',
+      type: 'select',
+      options: [
+        { value: 'auto', label: '自动' },
+        { value: 'none', label: '关闭思考' },
+      ],
+    },
+  ];
+  assert.deepEqual(P.managedListInitialValues(fields), { source: '', alias: 'demo', mode: 'auto' });
+
+  const missing = P.validateManagedListValues(fields, { source: '   ', alias: 'my-alias', mode: 'none' });
+  assert.equal(missing.ok, false);
+  assert.match(missing.error, /模型链接或 ID/);
+
+  const badOpt = P.validateManagedListValues(fields, { source: 'https://models.example.com/a', alias: '', mode: 'bogus' });
+  assert.equal(badOpt.ok, false);
+
+  const ok = P.validateManagedListValues(fields, { source: '  https://models.example.com/a  ', alias: '  m1 ', mode: 'none' });
+  assert.deepEqual(ok, { ok: true, payload: { source: 'https://models.example.com/a', alias: 'm1', mode: 'none' } });
+
+  assert.equal(P.statusLinkHref('https://models.example.com/a', 'workbench.example'), 'https://models.example.com/a');
+  assert.equal(P.statusLinkHref('http://127.0.0.1:8080/a', '127.0.0.1'), 'http://127.0.0.1:8080/a');
+  assert.equal(P.statusLinkHref('http://127.0.0.1:8080/a', 'workbench.example'), '');
+  assert.equal(P.statusLinkHref('javascript:alert(1)', '127.0.0.1'), '');
+});

@@ -25,6 +25,7 @@ from covey.backends.gateway.relay import (
     blocked_response,
     client_gone,
     clip_text,
+    disable_anthropic_thinking,
     event_blocked,
     is_loopback,
     normalize_anthropic_messages,
@@ -35,8 +36,16 @@ from covey.backends.gateway.relay import (
 )
 from covey.core.http_upstream import copy_headers, opener as build_opener, send
 
-VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-EFFORT_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh", "max": "Max"}
+VALID_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+EFFORT_LABELS = {
+    "none": "None",
+    "minimal": "Minimal",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "XHigh",
+    "max": "Max",
+}
 _INT_SCHEMA_KEYS = {"minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"}
 _STRIP_SCHEMA_KEYS = {"nullable", "propertyOrdering", "example", "behavior"}
 _RESPONSE_DROP = frozenset({"connection", "keep-alive", "transfer-encoding", "content-length"})
@@ -56,8 +65,6 @@ def normalize_effort(raw: str | None, default: str = "high") -> str:
     val = str(raw or "").strip().lower()
     if val in ("ultra", "ultracode"):
         return "max"
-    if val == "minimal":
-        return "low"
     return val if val in VALID_EFFORTS else (default if default in VALID_EFFORTS else "high")
 
 
@@ -275,8 +282,11 @@ class ResponsesUpstream:
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
             "Accept-Encoding": "identity",
-            **self.headers,
         }
+        if self.headers:
+            override = {k.lower() for k in self.headers}
+            req_headers = {k: v for k, v in req_headers.items() if k.lower() not in override}
+            req_headers.update(self.headers)
         token = str(self.token_loader() or "").strip()
         if token and not any(k.lower() == "authorization" for k in req_headers):
             req_headers["Authorization"] = f"Bearer {token}"
@@ -342,7 +352,8 @@ def _map_gemini_thinking_effort(gen_cfg: dict[str, Any], default_effort: str) ->
     if isinstance(lvl, str) and lvl:
         u = lvl.upper().removeprefix("THINKING_LEVEL_")
         mapping = {
-            "MINIMAL": "low",
+            "NONE": "none",
+            "MINIMAL": "minimal",
             "LOW": "low",
             "MEDIUM": "medium",
             "HIGH": "high",
@@ -355,6 +366,8 @@ def _map_gemini_thinking_effort(gen_cfg: dict[str, Any], default_effort: str) ->
             return mapping[u]
     budget = tc.get("thinkingBudget")
     if isinstance(budget, int):
+        if budget == 0:
+            return "none"
         if budget <= 2048:
             return "low"
         if budget <= 8192:
@@ -370,6 +383,8 @@ def gemini_to_responses_payload(
     requested_model: str,
     target_model: str | None = None,
     default_effort: str = "high",
+    *,
+    force_effort: bool = False,
 ) -> tuple[dict[str, Any], str]:
     base_model, suffix_effort = split_model_effort(requested_model)
     model_name = target_model or base_model or requested_model
@@ -589,13 +604,15 @@ def gemini_to_responses_payload(
             payload["text"] = {"format": {"type": "json_object"}}
 
     tcfg = gen_cfg.get("thinkingConfig")
-    if isinstance(tcfg, dict) and isinstance(tcfg.get("thinkingBudget"), int) and tcfg["thinkingBudget"] == 0:
-        effort = "low"
+    if force_effort:
+        effort = normalize_effort(default_effort)
+    elif isinstance(tcfg, dict) and isinstance(tcfg.get("thinkingBudget"), int) and tcfg["thinkingBudget"] == 0:
+        effort = "none"
     elif suffix_effort:
         effort = suffix_effort
     else:
         effort = _map_gemini_thinking_effort(gen_cfg, normalize_effort(default_effort))
-    payload["reasoning"] = {"effort": effort, "summary": "auto"}
+    payload["reasoning"] = {"effort": effort} if effort == "none" else {"effort": effort, "summary": "auto"}
     return payload, effort
 
 
@@ -679,6 +696,7 @@ class GeminiResponsesBridge:
         *,
         default_model: str = "",
         default_effort: str = "high",
+        force_effort: bool = False,
         log=None,
     ):
         self.upstream = upstream
@@ -686,6 +704,7 @@ class GeminiResponsesBridge:
         self.by_id = {m.id: m for m in self.models}
         self.default_model = default_model or (self.models[0].id if self.models else "")
         self.default_effort = normalize_effort(default_effort)
+        self.force_effort = bool(force_effort)
         self.log = log or (lambda _msg: None)
 
     def _resolve_target(self, req_model: str) -> str:
@@ -727,7 +746,7 @@ class GeminiResponsesBridge:
                             "supportedGenerationMethods": ["generateContent", "streamGenerateContent", "countTokens"],
                             "inputTokenLimit": spec.max_tokens,
                             "outputTokenLimit": spec.max_output_tokens,
-                            "thinking": True,
+                            "thinking": eff != "none",
                         })
                 _send_json(handler, 200, {"models": out})
             else:
@@ -771,7 +790,11 @@ class GeminiResponsesBridge:
 
         target_model = self._resolve_target(requested_model)
         payload, effort = gemini_to_responses_payload(
-            req_body, requested_model, target_model=target_model, default_effort=self.default_effort
+            req_body,
+            requested_model,
+            target_model=target_model,
+            default_effort=self.default_effort,
+            force_effort=self.force_effort,
         )
 
         started = time.monotonic()
@@ -999,7 +1022,7 @@ def _map_anthropic_effort(req_body: dict[str, Any], default_effort: str) -> str:
     if isinstance(thinking, dict):
         ttype = str(thinking.get("type") or "").lower()
         if ttype == "disabled":
-            return "low"
+            return "none"
         if ttype == "enabled":
             budget = thinking.get("budget_tokens")
             if isinstance(budget, int):
@@ -1029,6 +1052,8 @@ def anthropic_to_responses_payload(
     req_body: dict[str, Any],
     target_model: str | None = None,
     default_effort: str = "high",
+    *,
+    force_effort: bool = False,
 ) -> tuple[dict[str, Any], str]:
     req_model = str(req_body.get("model") or "")
     base_model, suffix_effort = split_model_effort(req_model)
@@ -1205,8 +1230,8 @@ def anthropic_to_responses_payload(
     if isinstance(req_body.get("top_p"), (int, float)):
         payload["top_p"] = req_body["top_p"]
 
-    effort = suffix_effort or _map_anthropic_effort(req_body, default_effort)
-    payload["reasoning"] = {"effort": effort, "summary": "auto"}
+    effort = normalize_effort(default_effort) if force_effort else (suffix_effort or _map_anthropic_effort(req_body, default_effort))
+    payload["reasoning"] = {"effort": effort} if effort == "none" else {"effort": effort, "summary": "auto"}
     return payload, effort
 
 
@@ -1258,6 +1283,7 @@ class AnthropicResponsesBridge:
         *,
         default_model: str = "",
         default_effort: str = "high",
+        force_effort: bool = False,
         log=None,
     ):
         self.upstream = upstream
@@ -1265,6 +1291,7 @@ class AnthropicResponsesBridge:
         self.by_id = {m.id: m for m in self.models}
         self.default_model = default_model or (self.models[0].id if self.models else "")
         self.default_effort = normalize_effort(default_effort)
+        self.force_effort = bool(force_effort)
         self.log = log or (lambda _msg: None)
 
     def _resolve_target(self, req_model: str) -> str:
@@ -1311,7 +1338,10 @@ class AnthropicResponsesBridge:
         req_model = str(req_body.get("model") or "")
         target_model = self._resolve_target(req_model)
         payload, effort = anthropic_to_responses_payload(
-            req_body, target_model=target_model, default_effort=self.default_effort
+            req_body,
+            target_model=target_model,
+            default_effort=self.default_effort,
+            force_effort=self.force_effort,
         )
         is_stream = bool(req_body.get("stream", False))
 
@@ -1648,6 +1678,7 @@ class PassthroughRelay:
         normalize_anthropic: bool = False,
         model_rewrite: dict[str, str] | None = None,
         spent_format: str = "anthropic",
+        force_thinking_disabled: bool = False,
     ):
         self.upstream = upstream_base.rstrip("/")
         self.token_loader = token_loader or (lambda: "")
@@ -1660,6 +1691,7 @@ class PassthroughRelay:
         self.normalize_anthropic = bool(normalize_anthropic)
         self.model_rewrite = dict(model_rewrite or {})
         self.spent_format = spent_format
+        self.force_thinking_disabled = bool(force_thinking_disabled)
         self.opener = build_opener(direct=is_loopback(self.upstream))
 
     def _target_url(self, req_path: str) -> str:
@@ -1673,7 +1705,10 @@ class PassthroughRelay:
             k: v for k, v in handler.headers.items()
             if k.lower() not in _PASSTHROUGH_HOP and k.lower() not in AUTH_HEADERS
         }
-        fwd_headers.update(self.headers)
+        if self.headers:
+            override = {k.lower() for k in self.headers}
+            fwd_headers = {k: v for k, v in fwd_headers.items() if k.lower() not in override}
+            fwd_headers.update(self.headers)
         token = str(self.token_loader() or "").strip()
         if token:
             fwd_headers[self.auth_header] = f"{self.auth_prefix}{token}"
@@ -1688,6 +1723,12 @@ class PassthroughRelay:
             if plain_body:
                 fwd_headers = {k: v for k, v in fwd_headers.items() if k.lower() != "content-encoding"}
                 encoding = "identity"
+        if self.force_thinking_disabled and handler.command == "POST" and path == "/v1/messages" and send_body:
+            send_body, _disabled, body_plain = disable_anthropic_thinking(send_body, encoding)
+            if body_plain and not plain_body:
+                fwd_headers = {k: v for k, v in fwd_headers.items() if k.lower() != "content-encoding"}
+                encoding = "identity"
+                plain_body = True
         if self.model_rewrite and handler.command == "POST" and send_body:
             send_body, _rewrote, body_plain = rewrite_model_in_body(send_body, self.model_rewrite, encoding)
             if body_plain and not plain_body:

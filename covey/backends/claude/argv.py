@@ -141,6 +141,8 @@ def stream_argv(backend, ctx, session_id=None, *, catalog=False, instructions=""
             argv += ["--append-system-prompt", instructions]
         resolver = getattr(backend, "resolve_argv_settings", None)
         model, effort = resolver(ctx) if callable(resolver) else (ctx.model, ctx.effort)
+        if effort in ("none", "minimal") and ctx.options.get("claude_provider_handled"):
+            effort = ""
         if model:
             argv += ["--model", model]
         if effort:

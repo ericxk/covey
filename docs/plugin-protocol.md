@@ -38,6 +38,12 @@
 
 - 宿主通过标准输入传入 `{"config": {...}, "secrets": {...}}`，短命令或 `settings.check` RPC 返回 `{"ok": true|false, "message": "...", "warning": "..."}`；每分钟最多调用 6 次，超时上限 15 秒。
 
+### 设置子页声明式区块（`workbench.view` / `workbench.action`）
+
+- `contributes.settings_pages` 页面通过 `workbench.view` 返回 `sections[]` 声明式区块（零 HTML、零 iframe，单次请求与响应严守 32 KB 上限），支持 `notice`、`fields`、`remote_list` 与 `managed_list` 四种通用区块。
+- `managed_list` 面向手动增删维护的条目清单（如自选模型、自定义源）：提供可选 `add` 添加表单（`action_id`、`submit_label` 与 `text`/`select` 字段数组）和 `items` 列表（每条含 `id`、`title`、可选 `subtitle`/`badge`/`tone`/`link_url`/`link_label` 及行内 `actions`，带 `fields` 的动作原地展开行内编辑，`danger: true` 动作原地二次确认）。外链 `link_url` 仅放行 `https://` 或本机回环 `http://`，表单提交报错保留用户输入并提示。
+- 模型网关或额度插件在 `workbench.action` 返回 `refresh_plugin: true` 或 `refresh_gateways: true` 时，宿主立即清除适配器 30 秒 `resolve` 缓存、触发 `configured` 生命周期刷新目录与额度，并由前端同步更新模型目录。
+
 ## 4. 自动生成协议参考
 
 <!-- plugin-schema:begin (scripts/plugin_schema_doc.py --write) -->

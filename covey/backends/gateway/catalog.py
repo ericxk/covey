@@ -233,11 +233,21 @@ def gateway_relay(request, gateway, state_dir, harness: str, *, model: str = "",
             )
             if harness == "agy":
                 handler_obj = GeminiResponsesBridge(
-                    upstream, specs, default_model=model, default_effort=effort or "high", log=log,
+                    upstream,
+                    specs,
+                    default_model=model,
+                    default_effort=effort or "high",
+                    force_effort=(effort == "minimal"),
+                    log=log,
                 )
             else:
                 handler_obj = AnthropicResponsesBridge(
-                    upstream, specs, default_model=model, default_effort=effort or "high", log=log,
+                    upstream,
+                    specs,
+                    default_model=model,
+                    default_effort=effort or "high",
+                    force_effort=(harness == "claude" and effort in ("none", "minimal")),
+                    log=log,
                 )
             label = f"{gateway.name}-{harness}-bridge"
         else:
@@ -253,6 +263,7 @@ def gateway_relay(request, gateway, state_dir, harness: str, *, model: str = "",
                 normalize_anthropic=bool(gateway.normalize_anthropic and proto == connection.MESSAGES),
                 model_rewrite=model_map or None,
                 spent_format="gemini" if is_genai else "anthropic",
+                force_thinking_disabled=(harness == "claude" and proto == connection.MESSAGES and effort == "none"),
             )
             label = f"{gateway.name}-{harness}-relay"
         with LoopbackServer(handler_obj.handle, label, read_body=read_http_body, verbs=("GET", "HEAD", "POST")) as server:

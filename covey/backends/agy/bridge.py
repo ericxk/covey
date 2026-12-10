@@ -62,7 +62,7 @@ from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
 from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
 from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
-from covey.backends.agy.models import EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
+from covey.backends.agy.models import EFFORTS, GATEWAY_EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
 from covey.backends.agy.runtime import MAX_SWITCHES, run_stream
 from covey.backends.agy.sessions import AntigravitySessionStore, native_home
 from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
@@ -341,8 +341,9 @@ class AntigravityBackend(BackendRuntime):
     def normalize_model_settings(self, ctx, model, effort):
         """An empty model is agy's own default; a budget agy does not know never reaches it, nor one the saved
         catalog says the model lacks (agy refuses those itself, after starting)."""
-        if effort and effort not in EFFORTS:
-            raise ValueError(f"Antigravity 没有推理档位 {effort}（可选：{'、'.join(EFFORTS)}），请换档位后再发")
+        allowed = GATEWAY_EFFORTS if gateways.for_model("agy", model) is not None else EFFORTS
+        if effort and effort not in allowed:
+            raise ValueError(f"Antigravity 没有推理档位 {effort}（可选：{'、'.join(allowed)}），请换档位后再发")
         levels = self.levels(ctx, model)
         if effort and levels and effort not in levels:
             # Its name as the launch card lists it, and the id beside it when they differ (a gateway's row may have no name).
@@ -359,7 +360,9 @@ class AntigravityBackend(BackendRuntime):
 
     def argv(self, ctx, session_id, *, effort=None):
         # A model the catalog lists without budgets takes no --effort (agy refuses one).
-        if effort is None:
+        if ctx.options.get("agy_gateway_managed_effort"):
+            effort = ""
+        elif effort is None:
             effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
         return [*ctx.backend_cmd, "--output-format", "stream-json", "--input-format", "stream-json",
                 "--disable-slash-commands",
@@ -496,7 +499,8 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
                 compact_override = agy_auto_compact_override(specs, bare_model)
                 if compact_override:
                     next_env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_override
-            yield dataclasses.replace(ctx, model=bare_model), next_env, None
+            next_options = {**ctx.options, "agy_gateway_managed_effort": True} if (ctx.effort and ctx.effort not in EFFORTS) else ctx.options
+            yield dataclasses.replace(ctx, model=bare_model, options=next_options), next_env, None
         return
     if "/" in str(ctx.model or "") and not _external_provider(ctx.model):
         state_dir = getattr(ctx, "state_dir", None)

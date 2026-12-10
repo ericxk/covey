@@ -288,6 +288,96 @@ class PluginSettingsAndAuthManifestTests(unittest.TestCase):
                 self.assertTrue(apush)
                 self.assertEqual(mcall.call_count, 2)
 
+            # managed_list section: whitelists text/select fields, strips HTML/iframe and unsafe URLs, enforces 32 KB limit
+            raw_view = {
+                "ok": True,
+                "sections": [{
+                    "id": "models",
+                    "kind": "managed_list",
+                    "title": "已添加模型",
+                    "description": "粘贴链接维护常用模型",
+                    "empty_text": "还没有添加模型",
+                    "html": "<script>alert(1)</script>",
+                    "iframe_url": "https://evil.example/embed",
+                    "add": {
+                        "action_id": "add_model",
+                        "submit_label": "验证并添加",
+                        "fields": [
+                            {"name": "source", "label": "模型链接或 ID", "required": True, "placeholder": "粘贴链接"},
+                            {"name": "mode", "label": "思考模式", "type": "select", "default": "auto",
+                             "options": [{"value": "auto", "label": "自动"}, {"value": "none", "label": "关闭"}]},
+                            {"name": "bad", "label": "坏字段", "type": "html"},
+                        ],
+                    },
+                    "items": [
+                        {
+                            "id": "m1",
+                            "title": "demo-alpha",
+                            "subtitle": "1M 上下文",
+                            "tone": "ok",
+                            "badge": "健康",
+                            "link_url": "https://models.example.com/m1?workspace=home",
+                            "html": "<b>no</b>",
+                            "actions": [
+                                {"action_id": "edit_model", "label": "修改", "fields": [
+                                    {"name": "alias", "label": "简称", "value": "demo-alpha"},
+                                ]},
+                                {"action_id": "remove_model", "label": "移除", "danger": True},
+                                {"action_id": "../bad", "label": "非法动作"},
+                            ],
+                        },
+                        {
+                            "id": "m2",
+                            "title": "unsafe-link",
+                            "link_url": "javascript:alert(1)",
+                        },
+                        {
+                            "id": "m3",
+                            "title": "plain-http-remote",
+                            "link_url": "http://remote.example.com/m3",
+                        },
+                        {
+                            "id": "m4",
+                            "title": "loopback-ok",
+                            "link_url": "http://127.0.0.1:8765/m4",
+                        },
+                    ],
+                }],
+            }
+            with mock.patch.object(mgr.supervisor, "call", return_value=raw_view):
+                _, ml_data, _ = wp.execute({
+                    "action": "workbench_view",
+                    "plugin_id": "demo-conn",
+                    "entry_id": "proxy-config",
+                    "route": "models",
+                })
+            sec = ml_data["sections"][0]
+            self.assertEqual(sec["kind"], "managed_list")
+            self.assertNotIn("html", sec)
+            self.assertNotIn("iframe_url", sec)
+            self.assertEqual([f["name"] for f in sec["add"]["fields"]], ["source", "mode"])
+            self.assertEqual(sec["add"]["fields"][0]["type"], "text")
+            self.assertEqual(sec["add"]["fields"][1]["value"], "auto")
+            self.assertEqual(len(sec["items"]), 4)
+            self.assertNotIn("html", sec["items"][0])
+            self.assertEqual(sec["items"][0]["link_url"], "https://models.example.com/m1?workspace=home")
+            self.assertEqual([a["action_id"] for a in sec["items"][0]["actions"]], ["edit_model", "remove_model"])
+            self.assertNotIn("link_url", sec["items"][1])
+            self.assertNotIn("link_url", sec["items"][2])
+            self.assertEqual(sec["items"][3]["link_url"], "http://127.0.0.1:8765/m4")
+
+            huge_items = [{"id": f"m-{i}", "title": f"model-{i}", "subtitle": "x" * 220} for i in range(180)]
+            with mock.patch.object(mgr.supervisor, "call", return_value={
+                "ok": True, "sections": [{"id": "models", "kind": "managed_list", "items": huge_items}],
+            }):
+                with self.assertRaisesRegex(ValueError, "32 KB"):
+                    wp.execute({
+                        "action": "workbench_view",
+                        "plugin_id": "demo-conn",
+                        "entry_id": "proxy-config",
+                        "route": "models",
+                    })
+
 
 class ProxyAndAgentDecoupleTests(unittest.TestCase):
     def test_v1_plugin_replaces_proxy_sender_hook_and_triggers_proxy_redirect(self):

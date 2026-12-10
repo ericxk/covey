@@ -10,9 +10,9 @@ from typing import NamedTuple
 from covey.core.harness import backend_capabilities
 from covey.core.model_names import readable_model
 from covey.core import budgets, gateways
-from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of
+from covey.core.providers import RETIRED_PREFIXES, menu_name, missing_gateway, own_account, provider_of
 from covey.core.roster import NAMES
-from covey.core.state import read_json, read_object, write_json
+from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_json
 
 def spelled(text):
     return re.sub('[-_ ]+', ' ', text.lower())
@@ -146,10 +146,82 @@ FRESH = 900  # Seconds a catalog its Harness last answered with is offered.
 KEEP_UNANSWERED = 3600
 
 
+def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
+    """Model ids a ready gateway's saved native-models cache currently offers to ``harness_name``."""
+    if not gw or not gateways.ready(gw):
+        return set()
+    proto, _bridged = gw.wire_for(harness_name)
+    if not proto:
+        return set()
+    saved = read_object(state_dir / 'native-models' / (gw.name + '.json'))
+    rows = saved.get('rows')
+    if not isinstance(rows, list):
+        return set()
+    ids: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.get('hidden') or row.get('status') in ('deprecated', 'removed'):
+            continue
+        raw_id = row.get('id')
+        if isinstance(raw_id, str) and raw_id.strip():
+            mid = raw_id.strip()
+        else:
+            raw_slug = row.get('slug')
+            mid = raw_slug.strip() if isinstance(raw_slug, str) and raw_slug.strip() else ''
+        if not mid:
+            continue
+        listed = row.get('supported_protocols')
+        named = [raw for raw in [row.get('protocol'), *(listed if isinstance(listed, list) else ())]
+                 if isinstance(raw, str) and raw.strip()]
+        if named:
+            if proto not in {gateways.normalize_protocol(raw) for raw in named}:
+                continue
+        elif gw.protocol_mode == 'default':
+            if gw.protocols and proto not in gw.protocols:
+                continue
+        else:
+            continue
+        ids.add(mid)
+    return ids
+
+
+def _prune_gateway_models(ctx, harness_name: str) -> None:
+    """Drop stale entries of emptied, unready or removed gateways from ``launch-models/<harness>.json``."""
+    path = ctx.state_dir / 'launch-models' / (harness_name + '.json')
+    try:
+        saved = read_for_write(path)
+    except Unreadable:
+        return
+    models = saved.get('models')
+    if not isinstance(models, dict) or not models:
+        return
+    if harness_name == 'dsh':
+        live = _cached_gateway_model_ids(ctx.state_dir, gateways.dsh_gateway(), 'dsh')
+        kept = {m: row for m, row in models.items() if m in live}
+    else:
+        live_by_gw: dict[str, set[str]] = {}
+        kept = {}
+        for model, row in models.items():
+            gw = gateways.for_model(harness_name, model)
+            if gw is not None:
+                if gw.name not in live_by_gw:
+                    live_by_gw[gw.name] = _cached_gateway_model_ids(ctx.state_dir, gw, harness_name)
+                if model[len(gw.prefix):] not in live_by_gw[gw.name]:
+                    continue
+            elif '/' in model and missing_gateway(harness_name, model):
+                continue
+            kept[model] = row
+    if kept != models:
+        write_json(path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
+
+
 def refresh_catalog(app, ctx):
     refresh = getattr(app.backend, 'refresh_model_catalog', None)
-    catalog = refresh(ctx) if callable(refresh) else app.models.backend_model_catalog(ctx)
-    if not isinstance(catalog, dict) or not catalog:
+    try:
+        catalog = refresh(ctx) if callable(refresh) else app.models.backend_model_catalog(ctx)
+    except ValueError:
+        _prune_gateway_models(ctx, app.spec.name)
+        raise
+    if not isinstance(catalog, dict):
         raise ValueError('模型目录暂不可用')
     clean = {}
     for model, row in catalog.items():

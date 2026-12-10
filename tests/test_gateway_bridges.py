@@ -752,6 +752,156 @@ class ConnectionDiscoveryTests(unittest.TestCase):
             self.assertEqual(gateways.upstream_url(gw, connection.RESPONSES), "http://127.0.0.1:9/pinned")
         fake_mod.base_url.assert_not_called()
 
+    def test_none_and_minimal_efforts_across_bridges_claude_agy_and_codex(self):
+        from covey.backends.codex import appserver as codex_appserver
+        from covey.backends.gateway.bridges import (
+            anthropic_to_responses_payload,
+            gemini_to_responses_payload,
+            normalize_effort,
+            split_model_effort,
+        )
+
+        # Pure effort normalization & suffix splitting preserve none and minimal.
+        self.assertEqual(normalize_effort("none"), "none")
+        self.assertEqual(normalize_effort("minimal"), "minimal")
+        self.assertEqual(split_model_effort("demo-model-none"), ("demo-model", "none"))
+        self.assertEqual(split_model_effort("demo-model-minimal"), ("demo-model", "minimal"))
+
+        # Gemini -> Responses payload mapping.
+        p0, e0 = gemini_to_responses_payload(
+            {"contents": [], "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}},
+            "demo", default_effort="high",
+        )
+        self.assertEqual((e0, p0["reasoning"]), ("none", {"effort": "none"}))
+        p_min, e_min = gemini_to_responses_payload(
+            {"contents": [], "generationConfig": {"thinkingConfig": {"thinkingLevel": "MINIMAL"}}},
+            "demo", default_effort="high",
+        )
+        self.assertEqual((e_min, p_min["reasoning"]), ("minimal", {"effort": "minimal", "summary": "auto"}))
+        p_forced, e_forced = gemini_to_responses_payload(
+            {"contents": [], "generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}}},
+            "demo", default_effort="minimal", force_effort=True,
+        )
+        self.assertEqual((e_forced, p_forced["reasoning"]), ("minimal", {"effort": "minimal", "summary": "auto"}))
+
+        # Anthropic -> Responses payload mapping.
+        a_off, ae_off = anthropic_to_responses_payload(
+            {"model": "demo", "thinking": {"type": "disabled"}, "messages": []}, default_effort="high",
+        )
+        self.assertEqual((ae_off, a_off["reasoning"]), ("none", {"effort": "none"}))
+        a_forced, ae_forced = anthropic_to_responses_payload(
+            {"model": "demo", "output_config": {"effort": "high"}, "thinking": {"type": "enabled", "budget_tokens": 12000}, "messages": []},
+            default_effort="none", force_effort=True,
+        )
+        self.assertEqual((ae_forced, a_forced["reasoning"]), ("none", {"effort": "none"}))
+
+        # End-to-end Claude, Agy, Codex and direct Anthropic PassthroughRelay.
+        seen_bodies: list[dict] = []
+
+        def fake_up(handler, body):
+            if handler.path == "/v1/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({
+                    "data": [{
+                        "id": "m-think",
+                        "display_name": "M Think",
+                        "context_length": 1000000,
+                        "supported_reasoning_levels": [{"effort": "none"}, {"effort": "minimal"}, {"effort": "high"}],
+                        "default_reasoning_level": "high",
+                    }],
+                }).encode("utf-8"))
+                return
+            seen_bodies.append(json.loads((body or b"{}").decode("utf-8")))
+            if handler.path == "/v1/messages":
+                _send_bytes(handler, 200, "application/json", json.dumps({"id": "msg_1", "content": []}).encode("utf-8"))
+            else:
+                _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="ok"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-none", read_body=read_http_body, verbs=("GET", "POST")) as up, \
+                mock.patch.dict(os.environ, {"THGW_KEY": "th-secret"}, clear=False):
+            gateways.configure({
+                "thgw": {
+                    "display": "THGW", "prefix": "thgw/", "base_url": up.base_url,
+                    "key_env": "THGW_KEY", "protocols": ["openai-responses"],
+                    "protocol_mode": "default", "allow_bridge": True,
+                },
+                "thdir": {
+                    "display": "THDir", "prefix": "thdir/", "base_url": up.base_url,
+                    "key_env": "THGW_KEY", "protocols": ["anthropic-messages"],
+                    "protocol_mode": "default", "allow_bridge": False,
+                },
+            })
+            self.addCleanup(gateways.configure, None)
+
+            # Claude: catalog keeps none/minimal; CLI argv omits --effort none/minimal while bridge forces reasoning.effort.
+            cc_backend = claude_bridge.ClaudeBackend()
+            cc_ctx = _ctx(Path(td), model="thgw/m-think", effort="none", backend_cmd=["claude"])
+            with mock.patch.object(claude_bridge, "model_catalog", side_effect=RuntimeError("no login")):
+                cc_rows = cc_backend.refresh_model_catalog(cc_ctx)
+            self.assertEqual([r["effort"] for r in cc_rows["thgw/m-think"]["supported_reasoning_levels"]],
+                             ["none", "minimal", "high"])
+            for eff in ("none", "minimal"):
+                turn_in = _ctx(Path(td), model="thgw/m-think", effort=eff, backend_cmd=["claude"])
+                with claude_bridge._extension_turn(turn_in, {"PATH": "/usr/bin"}) as (turn_ctx, turn_env):
+                    argv = claude_argv.stream_argv(cc_backend, turn_ctx)
+                    self.assertNotIn("--effort", argv)
+                    status, _, _ = _http_call(
+                        turn_env["ANTHROPIC_BASE_URL"] + "/v1/messages", "POST",
+                        {"model": "m-think", "stream": False, "output_config": {"effort": "high"},
+                         "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                    self.assertEqual(status, 200)
+            self.assertEqual(seen_bodies[0]["reasoning"], {"effort": "none"})
+            self.assertEqual(seen_bodies[1]["reasoning"], {"effort": "minimal", "summary": "auto"})
+
+            # Direct Anthropic passthrough: Claude effort=none injects thinking.type=disabled and strips output_config.effort.
+            dir_ctx = _ctx(Path(td), model="thdir/m-think", effort="none", backend_cmd=["claude"])
+            with claude_bridge._extension_turn(dir_ctx, {"PATH": "/usr/bin"}) as (turn_ctx, turn_env):
+                self.assertNotIn("--effort", claude_argv.stream_argv(cc_backend, turn_ctx))
+                status, _, _ = _http_call(
+                    turn_env["ANTHROPIC_BASE_URL"] + "/v1/messages", "POST",
+                    {"model": "m-think", "output_config": {"effort": "high"}, "messages": [{"role": "user", "content": "hi"}]},
+                )
+                self.assertEqual(status, 200)
+            self.assertEqual(seen_bodies[2]["thinking"], {"type": "disabled"})
+            self.assertNotIn("output_config", seen_bodies[2])
+
+            # Agy: catalog keeps none/minimal; --effort none passed, --effort minimal omitted & bridge-enforced.
+            agy_be = agy_bridge.AntigravityBackend()
+            agy_ctx_none = _ctx(Path(td), model="thgw/m-think", effort="none", backend_cmd=["agy"])
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=SimpleNamespace(returncode=1, stdout="", stderr="not signed in")):
+                agy_rows = agy_be.refresh_model_catalog(agy_ctx_none)
+            self.assertEqual([r["effort"] for r in agy_rows["thgw/m-think"]["supported_reasoning_levels"]],
+                             ["none", "minimal", "high"])
+            self.assertEqual(agy_be.normalize_model_settings(agy_ctx_none, "thgw/m-think", "none"), ("thgw/m-think", "none"))
+            self.assertEqual(agy_be.normalize_model_settings(agy_ctx_none, "thgw/m-think", "minimal"), ("thgw/m-think", "minimal"))
+            with agy_bridge._turn_context(agy_ctx_none, {}) as (tctx, tenv, _):
+                self.assertIn("--effort", agy_be.argv(tctx, None, effort="none"))
+                status, _, _ = _http_call(
+                    tenv["AGY_LLM_GATEWAY_URL"] + "/v1beta/models/m-think:generateContent", "POST",
+                    {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]},
+                )
+                self.assertEqual(status, 200)
+            agy_ctx_min = _ctx(Path(td), model="thgw/m-think", effort="minimal", backend_cmd=["agy"])
+            with agy_bridge._turn_context(agy_ctx_min, {}) as (tctx, tenv, _):
+                self.assertNotIn("--effort", agy_be.argv(tctx, None, effort="minimal"))
+                status, _, _ = _http_call(
+                    tenv["AGY_LLM_GATEWAY_URL"] + "/v1beta/models/m-think:generateContent", "POST",
+                    {"contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                     "generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH"}}},
+                )
+                self.assertEqual(status, 200)
+            self.assertEqual(seen_bodies[3]["reasoning"], {"effort": "none"})
+            self.assertEqual(seen_bodies[4]["reasoning"], {"effort": "minimal", "summary": "auto"})
+
+            # Codex: check accepts none/minimal and thread_params forwards model_reasoning_effort verbatim.
+            gw = gateways.named("thgw")
+            for eff in ("none", "minimal"):
+                cx_ctx = _ctx(Path(td), model="thgw/m-think", effort=eff, backend_cmd=["codex"])
+                codex_gateway.check(cx_ctx, gw, {})
+                params, _ = codex_appserver.thread_params(cx_ctx, "hi", None, "", {})
+                self.assertEqual(params["config"]["model_reasoning_effort"], eff)
+
 
 if __name__ == "__main__":
     unittest.main()

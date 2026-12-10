@@ -211,6 +211,29 @@ def rewrite_model_in_body(body: bytes, model_rewrite: dict[str, str], content_en
     return encoded, True, True
 
 
+def disable_anthropic_thinking(body: bytes, content_encoding: str = ""):
+    """Force ``thinking: {'type': 'disabled'}`` and strip ``output_config.effort`` on Anthropic Messages JSON."""
+    if not body:
+        return body, False, False
+    try:
+        raw = decoded_body(body, content_encoding)
+        payload = json.loads(raw.decode("utf-8"))
+    except (ValueError, OSError, zlib.error):
+        return body, False, False
+    if not isinstance(payload, dict):
+        return body, False, False
+    payload["thinking"] = {"type": "disabled"}
+    oc = payload.get("output_config")
+    if isinstance(oc, dict) and "effort" in oc:
+        rest = {k: v for k, v in oc.items() if k != "effort"}
+        if rest:
+            payload["output_config"] = rest
+        else:
+            payload.pop("output_config", None)
+    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return encoded, True, True
+
+
 def error_message(payload):
     """An error body's message: its JSON ``error.message``, else the body as text."""
     try:
@@ -740,6 +763,8 @@ class BusyRelay(BusyTransport):
             if k.lower() not in HOP and (not drop_auth or k.lower() not in AUTH_HEADERS)
         }
         if self.extra_headers:
+            override = {k.lower() for k in self.extra_headers}
+            headers = {k: v for k, v in headers.items() if k.lower() not in override}
             headers.update(self.extra_headers)
         if self.token_loader is not None:
             token = str(self.token_loader() or "").strip()

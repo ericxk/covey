@@ -38,7 +38,7 @@ RESPONSES, MESSAGES, GENAI = PROTO_RESPONSES, PROTO_MESSAGES, PROTO_GENAI
 PROTOCOL_ALIASES = gateways.PROTOCOL_ALIASES
 CACHE_SECONDS = 900
 # Where a directory row gives a model's context window: max_tokens, or the names some directories use instead.
-WINDOW_KEYS = ("max_tokens", "context_window", "max_context_tokens")
+WINDOW_KEYS = ("max_tokens", "context_window", "max_context_tokens", "context_length")
 DESCRIPTION_CHARS = 200  # A model's description on the launch card's choices, its notes added.
 # 没有固定上游模型的路由别名，从不是手选的启动选项。
 DISABLED_MODELS = frozenset({"auto", "auto-max"})

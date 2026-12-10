@@ -1150,6 +1150,120 @@
     color: var(--ink);
   }
 
+  /* 受管条目列表（managed_list：添加表单 + 状态/外链展示 + 行内编辑/移除） */
+  .cv .plg-ml-add {
+    gap: var(--sp-3);
+  }
+
+  .cv .plg-ml-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3);
+    width: 100%;
+  }
+
+  .cv .plg-ml-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .cv .plg-ml-field.wide {
+    grid-column: 1 / -1;
+  }
+
+  .cv .plg-ml-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-2);
+  }
+
+  .cv .plg-ml-req {
+    color: var(--fail);
+  }
+
+  .cv .plg-input.plg-ml-ctrl,
+  .cv .plg-select.plg-ml-ctrl {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 36px;
+  }
+
+  .cv .plg-ml-err {
+    margin: 0;
+  }
+
+  .cv .plg-ml-form-foot {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .cv .plg-ml-row {
+    align-items: flex-start;
+  }
+
+  .cv .plg-ml-main {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .cv .plg-ml-title {
+    overflow-wrap: anywhere;
+  }
+
+  .cv .plg-ml-sub {
+    overflow-wrap: anywhere;
+  }
+
+  .cv .plg-ml-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--accent-t);
+    text-decoration: none;
+  }
+
+  .cv .plg-ml-link:hover {
+    text-decoration: underline;
+  }
+
+  .cv .plg-ml-link > svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+  }
+
+  .cv .plg-ml-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .cv .plg-ml-edit-box {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    margin-top: var(--sp-3);
+    padding: var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  .cv .plg-ml-edit-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
   /* 表单控件 */
   .cv .plg-item-stack {
     flex-direction: column;
@@ -2747,6 +2861,34 @@
 
   .cv.m .plg-textarea {
     max-width: none;
+    width: 100%;
+  }
+
+  .cv.m .plg-ml-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .cv.m .plg-ml-ctrl {
+    max-width: none;
+    width: 100%;
+    min-height: 40px;
+  }
+
+  .cv.m .plg-ml-form-foot {
+    justify-content: flex-start;
+  }
+
+  .cv.m .plg-ml-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .cv.m .plg-ml-row > .st-item-t {
+    flex-basis: auto;
+  }
+
+  .cv.m .plg-ml-actions {
+    justify-content: flex-start;
     width: 100%;
   }
 

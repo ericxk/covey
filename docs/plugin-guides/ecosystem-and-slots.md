@@ -51,7 +51,7 @@
 - **对应槽位**：`contributes.settings_pages` 与 `contributes.detail_rows`。
 - **适用场景**：
   - **`contributes.detail_rows`**：无需写任何前端代码，从插件自身的 `configuration.properties` 中挑出 1 到 4 组高频叶子字段，让使用者在插件详情页直接原地修改。
-  - **`contributes.settings_pages`**：适用于确实需要在网页设置左侧挂载独立配置子页的子进程插件（最多 4 页，图标从 24 个标准语义图标白名单中挑选，禁止 `html` / `iframe_url` / `order` / `pinned`）。
+  - **`contributes.settings_pages`**：适用于确实需要在网页设置左侧挂载独立配置子页的子进程插件（最多 4 页，图标从 24 个标准语义图标白名单中挑选，禁止 `html` / `iframe_url` / `order` / `pinned`）。页面通过 `workbench.view` / `workbench.action` 渲染声明式区块（`notice`、`fields`、`remote_list`、`managed_list`）；其中 `managed_list` 支持带 `text`/`select` 字段的添加表单、状态与安全外链展示及行内编辑/移除，提交返回 `refresh_gateways: true` 或 `refresh_plugin: true` 时自动热刷新网关目录。
 
 ## 何时扩展新能力槽
 

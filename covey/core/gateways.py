@@ -43,7 +43,7 @@ PROTOCOL_ALIASES = {
 PROTOCOL_MODES = ("field", "default")
 AUTH_MODES = ("env", "relay_lazy")
 # 网关能声明的推理档位，和协议桥的 VALID_EFFORTS（backends/gateway/bridges.py）同一套。
-REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
+REASONING_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 ADAPTER_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")

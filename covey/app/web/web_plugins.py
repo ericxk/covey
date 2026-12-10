@@ -30,6 +30,7 @@ from covey.core import (
     paths as cpaths,
     plugin_cache,
     plugin_catalog,
+    plugin_gateways,
     plugin_logs,
     plugin_manifest,
     plugin_market,
@@ -232,6 +233,13 @@ _VALID_OP_STEP_KEYS = frozenset({"download", "verify", "unpack", "check", "insta
 _VALID_IM_FILTERS = frozenset({"all", "dm", "group", "unread", "mention"})
 _VALID_BADGE_TONES = frozenset({"neutral", "accent", "wait", "fail"})
 _VALID_SEND_OUTCOMES = frozenset({"SENT", "NOT_SENT", "UNCERTAIN"})
+_MANAGED_LIST_FIELD_TYPES = frozenset({"text", "select"})
+_MANAGED_LIST_TONES = frozenset({"ok", "done", "run", "wait", "warn", "fail", "stop"})
+_MANAGED_LIST_FIELD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_MANAGED_LIST_MAX_FIELDS = 8
+_MANAGED_LIST_MAX_OPTIONS = 40
+_MANAGED_LIST_MAX_ACTIONS = 6
+_MANAGED_LIST_MAX_ITEMS = 200
 _STEP_RUNNING = plugin_ops.VALID_STEP_STATES[1]
 _STEP_DONE = plugin_ops.VALID_STEP_STATES[2]
 _STEP_FAILED = plugin_ops.VALID_STEP_STATES[3]
@@ -299,15 +307,144 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 def _safe_link_url(raw: Any) -> str:
-    """A settings page's status link: any https address, or http(s) on this machine's loopback (a plugin's local page,
-    which the page only makes clickable when it is opened on this machine too); '' for anything else."""
+    """A settings page's status or managed-list link: any https address, or http on this machine's loopback (a plugin's
+    local page, which the page only makes clickable when it is opened on this machine too); '' for anything else."""
     url = str(raw or "").strip()
-    if not url or any(ch.isspace() for ch in url) or len(url) > 300:
+    if not url or any(ch.isspace() or ord(ch) < 32 for ch in url) or len(url) > 1024:
         return ""
     parts = urlsplit(url)
     if parts.scheme == "https" and parts.netloc:
         return url
     return url if parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS else ""
+
+
+def _normalize_managed_list_fields(raw_fields: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_fields, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in raw_fields:
+        if len(out) >= _MANAGED_LIST_MAX_FIELDS:
+            break
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("name") or "").strip()
+        label = _clip_chars(row.get("label") or "", 60)
+        if not name or not _MANAGED_LIST_FIELD_NAME_RE.fullmatch(name) or name in seen or not label:
+            continue
+        ftype = str(row.get("type") or "text").strip().lower()
+        if ftype not in _MANAGED_LIST_FIELD_TYPES:
+            continue
+        field: dict[str, Any] = {"name": name, "label": label, "type": ftype}
+        placeholder = _clip_chars(row.get("placeholder") or "", 120)
+        if placeholder:
+            field["placeholder"] = placeholder
+        if row.get("required") is True:
+            field["required"] = True
+        raw_val = row.get("value") if isinstance(row.get("value"), str) else row.get("default")
+        if isinstance(raw_val, str) and raw_val:
+            field["value"] = _clip_chars(raw_val, 1024)
+        if ftype == "select":
+            raw_opts = row.get("options")
+            if not isinstance(raw_opts, list):
+                continue
+            opts: list[dict[str, str]] = []
+            for opt in raw_opts:
+                if len(opts) >= _MANAGED_LIST_MAX_OPTIONS:
+                    break
+                if not isinstance(opt, dict):
+                    continue
+                oval = str(opt.get("value") if opt.get("value") is not None else "").strip()
+                olabel = _clip_chars(opt.get("label") or oval, 60)
+                if olabel:
+                    opts.append({"value": _clip_chars(oval, 128), "label": olabel})
+            if not opts:
+                continue
+            field["options"] = opts
+        seen.add(name)
+        out.append(field)
+    return out
+
+
+def _normalize_managed_list_section(raw: dict[str, Any]) -> dict[str, Any]:
+    """Validate and whitelist a declarative ``managed_list`` section (no HTML/iframe, safe links, bounded counts)."""
+    out: dict[str, Any] = {
+        "id": _clip_chars(raw.get("id") or "managed_list", 64),
+        "kind": "managed_list",
+    }
+    for key, limit in (("title", 80), ("description", 240), ("empty_text", 160)):
+        val = _clip_chars(raw.get(key) or "", limit)
+        if val:
+            out[key] = val
+    raw_add = raw.get("add")
+    if isinstance(raw_add, dict):
+        act_id = str(raw_add.get("action_id") or "").strip()
+        fields = _normalize_managed_list_fields(raw_add.get("fields"))
+        if act_id and _ACTION_ID_RE.fullmatch(act_id) and fields:
+            out["add"] = {
+                "action_id": act_id,
+                "submit_label": _clip_chars(raw_add.get("submit_label") or "添加", 32),
+                "fields": fields,
+            }
+    raw_items = raw.get("items")
+    items: list[dict[str, Any]] = []
+    if isinstance(raw_items, list):
+        for entry in raw_items[:_MANAGED_LIST_MAX_ITEMS]:
+            if not isinstance(entry, dict):
+                continue
+            item_id = _clip_chars(entry.get("id") or "", 128)
+            title = _clip_chars(entry.get("title") or "", 120)
+            if not item_id or not title:
+                continue
+            item: dict[str, Any] = {"id": item_id, "title": title}
+            subtitle = _clip_chars(entry.get("subtitle") or "", 240)
+            if subtitle:
+                item["subtitle"] = subtitle
+            badge = _clip_chars(entry.get("badge") or "", 32)
+            if badge:
+                item["badge"] = badge
+            tone = str(entry.get("tone") or "").strip().lower()
+            if tone in _MANAGED_LIST_TONES:
+                item["tone"] = tone
+            link_url = _safe_link_url(entry.get("link_url"))
+            if link_url:
+                item["link_url"] = link_url
+                link_label = _clip_chars(entry.get("link_label") or "", 40)
+                if link_label:
+                    item["link_label"] = link_label
+            raw_actions = entry.get("actions")
+            if isinstance(raw_actions, list):
+                actions: list[dict[str, Any]] = []
+                for act in raw_actions:
+                    if len(actions) >= _MANAGED_LIST_MAX_ACTIONS:
+                        break
+                    if not isinstance(act, dict):
+                        continue
+                    aid = str(act.get("action_id") or "").strip()
+                    alabel = _clip_chars(act.get("label") or "", 32)
+                    if not aid or not _ACTION_ID_RE.fullmatch(aid) or not alabel:
+                        continue
+                    norm_act: dict[str, Any] = {"action_id": aid, "label": alabel}
+                    if act.get("danger") is True:
+                        norm_act["danger"] = True
+                    confirm_text = _clip_chars(act.get("confirm_text") or "", 200)
+                    if confirm_text:
+                        norm_act["confirm_text"] = confirm_text
+                    submit_label = _clip_chars(act.get("submit_label") or "", 32)
+                    if submit_label:
+                        norm_act["submit_label"] = submit_label
+                    act_fields = _normalize_managed_list_fields(act.get("fields"))
+                    if act_fields:
+                        norm_act["fields"] = act_fields
+                    actions.append(norm_act)
+                if actions:
+                    item["actions"] = actions
+            items.append(item)
+        if len(raw_items) > _MANAGED_LIST_MAX_ITEMS:
+            out["truncated"] = True
+            out["omitted_count"] = len(raw_items) - _MANAGED_LIST_MAX_ITEMS
+    out["items"] = items
+    return out
 
 
 def _safe_card_url(raw: Any) -> str:
@@ -4157,7 +4294,7 @@ class WebPlugins:
         action = clean["action"]
         pid = clean["plugin_id"]
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
-        self._resolve_workbench_entry(mgr, pid, entry_id=clean["entry_id"])
+        manifest, _entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean["entry_id"])
         is_write = action == "workbench_action"
         rpc_params = {
             k: v
@@ -4176,10 +4313,24 @@ class WebPlugins:
             raise ValueError(f"{rpc_method} 返回格式异常")
         sanitized = self._sanitize_workbench_tree(resp, redactor)
         assert isinstance(sanitized, dict)
+        if action == "workbench_view" and isinstance(sanitized.get("sections"), list):
+            sanitized["sections"] = [
+                _normalize_managed_list_section(sec)
+                if isinstance(sec, dict) and sec.get("kind") == "managed_list"
+                else sec
+                for sec in sanitized["sections"]
+            ]
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         should_push = bool(is_write and bounded.get("refresh_plugin") is True)
         if should_push:
             self._bump_change()
+        if (
+            is_write
+            and (bounded.get("refresh_plugin") is True or bounded.get("refresh_gateways") is True)
+            and (manifest.model_gateways or manifest.quota_source is not None)
+        ):
+            plugin_gateways.invalidate_resolve_cache(pid)
+            mgr._emit_lifecycle("configured", pid)
         return f"已执行 {action}", bounded, should_push
 
     # -- preview / install / upgrade / rollback / uninstall ----------------------------------------------------------------
@@ -4607,7 +4758,9 @@ class WebPlugins:
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
         plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
+        plugin_gateways.invalidate_resolve_cache(pid)
         self._notify_secret_update(mgr, pid, manifest)
+        mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         hint = plugin_secrets.secret_hint(value).lstrip("…")
         data: dict[str, Any] = {"ok": True, "set": True}
@@ -4628,7 +4781,9 @@ class WebPlugins:
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
         plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
+        plugin_gateways.invalidate_resolve_cache(pid)
         self._notify_secret_update(mgr, pid, manifest)
+        mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return f"已清除密钥 {name}", {"ok": True, "set": False}, True
 
@@ -4671,6 +4826,9 @@ class WebPlugins:
             raise ValueError(str(exc)) from exc
         challenge = _project_auth_challenge(view)
         terminal = bool(challenge.get("done") or challenge.get("status") in ("expired", "failed", "blocked"))
+        if challenge.get("done"):
+            plugin_gateways.invalidate_resolve_cache(pid)
+            mgr._emit_lifecycle("configured", pid)
         if terminal:
             self._bump_change()
         return "已更新登录进度", challenge, terminal
@@ -4690,6 +4848,9 @@ class WebPlugins:
         except (AuthFlowError, plugin_manifest.ManifestError) as exc:
             raise ValueError(str(exc)) from exc
         challenge = _project_auth_challenge(view)
+        if challenge.get("done"):
+            plugin_gateways.invalidate_resolve_cache(pid)
+            mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return "已提交验证信息", challenge, True
 
@@ -4756,6 +4917,8 @@ class WebPlugins:
         if not remaining_signed_in:
             with managed.lock:
                 managed.auth_state = "signed_out"
+        plugin_gateways.invalidate_resolve_cache(pid)
+        mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return "已退出登录并清除凭据", {"ok": True}, True
 

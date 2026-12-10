@@ -201,6 +201,168 @@ class PluginGatewayTests(InstalledPlugin):
             outcome = BusyTransport(retry_429=False).open_upstream("POST", "http://127.0.0.1:1/v1/responses", b"{}", {})
         self.assertEqual((outcome.kind, outcome.status, sent.call_count), ("response", 429, 1))
 
+    def test_invalidate_resolve_cache_clears_target_plugin_only_or_all(self):
+        counter_adapter = '''
+import json, pathlib, sys
+log = pathlib.Path(sys.argv[0]).with_name("calls.txt")
+count = int(log.read_text()) + 1 if log.exists() else 1
+log.write_text(str(count))
+if sys.argv[1] == "resolve":
+    print(json.dumps({"ready": True, "headers": {"x-call": str(count)}}))
+'''
+        row_a = {"id": "nimbus", "display": "Nimbus", "prefix": "nimbus/", "base_url": "http://127.0.0.1:18991",
+                 "protocols": ["openai-responses"], "adapter": {"command": "adapter.py", "supports": ["resolve"]}}
+        row_b = {"id": "zephyr", "display": "Zephyr", "prefix": "zephyr/", "base_url": "http://127.0.0.1:18992",
+                 "protocols": ["openai-responses"], "adapter": {"command": "adapter.py", "supports": ["resolve"]}}
+        self.install(manifest(plugin_id="nimbus", gateways_rows=[row_a], secrets=[]), files={"adapter.py": counter_adapter})
+        self.install(manifest(plugin_id="zephyr", gateways_rows=[row_b], secrets=[]), files={"adapter.py": counter_adapter})
+        gw_a, gw_b = gateways.named("nimbus"), gateways.named("zephyr")
+        self.assertEqual(connection.gateway_headers(gw_a), {"x-call": "1"})
+        self.assertEqual(connection.gateway_headers(gw_b), {"x-call": "1"})
+        # Still cached within 30s.
+        self.assertEqual(connection.gateway_headers(gw_a), {"x-call": "1"})
+        self.assertEqual(connection.gateway_headers(gw_b), {"x-call": "1"})
+        # Invalidate only nimbus: zephyr stays cached.
+        plugin_gateways.invalidate_resolve_cache("nimbus")
+        self.assertEqual(connection.gateway_headers(gw_a), {"x-call": "2"})
+        self.assertEqual(connection.gateway_headers(gw_b), {"x-call": "1"})
+        # Invalidate all: both re-resolve.
+        plugin_gateways.invalidate_resolve_cache()
+        self.assertEqual(connection.gateway_headers(gw_a), {"x-call": "3"})
+        self.assertEqual(connection.gateway_headers(gw_b), {"x-call": "2"})
+
+    def test_secret_and_workbench_actions_trigger_configured_lifecycle_and_clear_resolve_cache(self):
+        from covey.app.plugins import manager
+
+        doc = manifest(
+            runtime={"kind": "python_venv", "entry": ["python3", "run.py"], "activation": "on_call"},
+        )
+        doc["contributes"]["settings_pages"] = [{"id": "models", "title": "模型列表"}]
+        self.install(doc, files={"run.py": ""})
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        events = []
+        mgr.add_lifecycle_listener(lambda ev, pid: events.append((ev, pid)))
+        fake_runtime = SimpleNamespace(log=lambda _msg: None, plugins=mgr)
+        wp = web_plugins.WebPlugins(SimpleNamespace(runtime=fake_runtime, state_dir=self.paths.state_dir))
+
+        with mock.patch("covey.core.plugin_gateways.invalidate_resolve_cache") as inv:
+            wp.execute({"action": "secret_set", "plugin_id": "nimbus", "name": "api_key", "value": "sk-fake-12345678"})
+            wp.execute({"action": "secret_clear", "plugin_id": "nimbus", "name": "api_key"})
+            with mock.patch.object(mgr.supervisor, "call", return_value={"ok": True, "refresh_gateways": True}):
+                wp.execute({
+                    "action": "workbench_action", "plugin_id": "nimbus", "entry_id": "models",
+                    "action_id": "add_model", "client_action_id": "act-gw-1", "payload": {"source": "demo"},
+                })
+            with mock.patch.object(mgr.supervisor, "call", return_value={"ok": True, "refresh_plugin": True}):
+                wp.execute({
+                    "action": "workbench_action", "plugin_id": "nimbus", "entry_id": "models",
+                    "action_id": "remove_model", "client_action_id": "act-gw-2", "payload": {"id": "demo"},
+                })
+            with mock.patch.object(mgr.supervisor, "call", return_value={"ok": True, "sections": [], "refresh_gateways": True}):
+                wp.execute({"action": "workbench_view", "plugin_id": "nimbus", "entry_id": "models", "route": "models"})
+        self.assertEqual(events, [
+            ("configured", "nimbus"),
+            ("configured", "nimbus"),
+            ("configured", "nimbus"),
+            ("configured", "nimbus"),
+        ])
+        self.assertEqual(inv.call_count, 4)
+
+    def test_relay_lazy_plugin_adapter_resolve_headers_reach_all_relays(self):
+        import urllib.request
+        from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay
+        from covey.backends.gateway.relay import read_http_body
+        from covey.core.http_upstream import opener as build_opener
+        from covey.core.serving import LoopbackServer
+
+        seen = []
+
+        def fake_upstream(handler, body):
+            seen.append((handler.path, {k.lower(): v for k, v in handler.headers.items()}))
+            if handler.path.endswith("/responses"):
+                sse = (
+                    b'data: {"type":"response.output_text.delta","delta":"ok"}\n\n'
+                    b'data: {"type":"response.completed","response":{"id":"r1","status":"completed",'
+                    b'"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}\n\n'
+                    b'data: [DONE]\n\n'
+                )
+                handler.send_response(200)
+                handler.send_header("Content-Type", "text/event-stream")
+                handler.send_header("Content-Length", str(len(sse)))
+                handler.end_headers()
+                handler.wfile.write(sse)
+            else:
+                out = json.dumps({"ok": True}).encode("utf-8")
+                handler.send_response(200)
+                handler.send_header("Content-Type", "application/json")
+                handler.send_header("Content-Length", str(len(out)))
+                handler.end_headers()
+                handler.wfile.write(out)
+
+        def post(url, payload, extra=None):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json", **(extra or {})},
+                method="POST",
+            )
+            with build_opener(direct=True).open(req, timeout=10) as resp:
+                return resp.status
+
+        with LoopbackServer(fake_upstream, "lazy-hdr-up", read_body=read_http_body, verbs=("POST",)) as up:
+            adapter_code = (
+                "import json, sys\n"
+                "if sys.argv[1] == 'resolve':\n"
+                f"    print(json.dumps({{'ready': True, 'base_url': {up.base_url!r}, "
+                "'headers': {'x-relay-passthrough': 'off', 'x-workspace-route': 'ws-9'}, 'token': 'tok-lazy-9'}))\n"
+            )
+            # 1) Bridged Responses gateway: codex (BusyRelay), claude (AnthropicResponsesBridge), agy (GeminiResponsesBridge)
+            bridged_row = {
+                "id": "lazyresp", "display": "LazyResp", "prefix": "lr/", "base_url": up.base_url,
+                "protocols": ["openai-responses"], "allow_bridge": True, "auth_mode": "relay_lazy",
+                "headers": {"x-static": "1"},
+                "adapter": {"command": "adapter.py", "supports": ["resolve"]},
+            }
+            # 2) Direct passthrough gateway: claude (Anthropic PassthroughRelay) and agy (GenAI PassthroughRelay)
+            direct_row = {
+                "id": "lazydir", "display": "LazyDir", "prefix": "ld/", "base_url": up.base_url,
+                "protocols": ["anthropic-messages", "genai"], "allow_bridge": False, "auth_mode": "relay_lazy",
+                "headers": {"x-static": "2"},
+                "adapter": {"command": "adapter.py", "supports": ["resolve"]},
+            }
+            self.install(
+                manifest(plugin_id="lazyhdr", gateways_rows=[bridged_row, direct_row], secrets=[]),
+                files={"adapter.py": adapter_code},
+            )
+            gw_b = gateways.named("lazyresp")
+            gw_d = gateways.named("lazydir")
+            with gateway_relay(None, gw_b, self.paths.state_dir, "codex", model="m1", effort="high") as (relay, _):
+                self.assertEqual(post(relay.base_url + "/v1/responses", {"model": "m1", "input": []},
+                                      {"Authorization": "Bearer " + PLACEHOLDER_KEY, "X-Relay-Passthrough": "on"}), 200)
+            with gateway_relay(None, gw_b, self.paths.state_dir, "claude", model="m1", effort="high") as (srv, _):
+                self.assertEqual(post(srv.base_url + "/v1/messages",
+                                      {"model": "m1", "stream": False, "messages": [{"role": "user", "content": "hi"}]}), 200)
+            with gateway_relay(None, gw_b, self.paths.state_dir, "agy", model="m1", effort="high") as (srv, _):
+                self.assertEqual(post(srv.base_url + "/v1beta/models/m1:generateContent",
+                                      {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}), 200)
+            with gateway_relay(None, gw_d, self.paths.state_dir, "claude", model="m1", effort="high") as (srv, _):
+                self.assertEqual(post(srv.base_url + "/v1/messages", {"model": "m1", "messages": []},
+                                      {"X-Relay-Passthrough": "on"}), 200)
+            with gateway_relay(None, gw_d, self.paths.state_dir, "agy", model="m1", effort="high") as (srv, _):
+                self.assertEqual(post(srv.base_url + "/v1beta/models/m1:generateContent", {"contents": []}), 200)
+
+        self.assertEqual(len(seen), 5)
+        for idx, (_path, hdrs) in enumerate(seen):
+            with self.subTest(relay_index=idx):
+                self.assertEqual(hdrs.get("x-relay-passthrough"), "off")
+                self.assertEqual(hdrs.get("x-workspace-route"), "ws-9")
+                self.assertEqual(hdrs.get("x-static"), "1" if idx < 3 else "2")
+                if idx == 4:
+                    self.assertEqual(hdrs.get("x-goog-api-key"), "tok-lazy-9")
+                else:
+                    self.assertEqual(hdrs.get("authorization"), "Bearer tok-lazy-9")
+
 
 class TurnRelayTests(InstalledPlugin):
     def relay(self, **change):

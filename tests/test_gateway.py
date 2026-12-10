@@ -206,6 +206,27 @@ class GatewayTests(AcmeTestCase):
         self.assertNotIn("description", listed["c"])
         self.assertEqual((len(listed["d"]["description"]), listed["d"]["description"][-1]), (200, "…"))
 
+    def test_parse_catalog_reads_context_length_and_gateway_accepts_none_and_minimal(self):
+        from covey.backends.gateway.catalog import agy_auto_compact_override, model_specs
+
+        listed = connection.parse_catalog([
+            {"id": "ctx-1m", "protocol": "openai-responses", "context_length": 1000000, "max_output_tokens": 100000,
+             "supported_reasoning_levels": [{"effort": "none"}, {"effort": "minimal"}, {"effort": "high"}],
+             "default_reasoning_level": "high"},
+        ], connection.RESPONSES)
+        self.assertEqual(listed["ctx-1m"]["max_tokens"], 1000000)
+        self.assertEqual([r["effort"] for r in listed["ctx-1m"]["supported_reasoning_levels"]], ["none", "minimal", "high"])
+        gw = gateways.parse("ctx", {
+            "display": "Ctx", "prefix": "ctx/", "base_url": "https://ctx.example.com",
+            "key_env": "CTX_KEY", "protocols": ["openai-responses"],
+            "reasoning_levels": ["none", "minimal", "low", "medium", "high"],
+        }, "")
+        self.assertEqual(gw.reasoning_levels, ("none", "minimal", "low", "medium", "high"))
+        specs = model_specs(gw, listed, default_model="ctx-1m", default_effort="none")
+        self.assertEqual(specs[0].max_tokens, 1000000)
+        self.assertEqual(specs[0].efforts, ("none", "minimal", "high"))
+        self.assertEqual(agy_auto_compact_override(specs, "ctx-1m"), "512K")
+
     def test_key_comes_from_the_environment_or_an_owner_only_file(self):
         self.assertEqual(connection.api_key(acme_gateway()), KEY)
         del os.environ["ACME_API_KEY"]
@@ -305,6 +326,41 @@ class CodexAcmeTests(AcmeTestCase):
         self.assertEqual(set(catalog), {"gpt-6-astra"})
         del os.environ["ACME_API_KEY"]
         self.assertEqual(set(self.codex.backend.refresh_model_catalog(self.app.harnesses["codex"].context)), {"gpt-6-astra"})
+
+    def test_launch_models_clears_stale_entries_after_gateway_empties_all_models(self):
+        # 1) Gateway-only Codex: refresh returning {} writes empty models and removes the stale launch-card entry.
+        with mock.patch("covey.core.model_settings.model_catalog", return_value={}):
+            self.refresh("codex")
+            self.assertIn("codex:acme/gpt-6-astra", available_models(self.app.topics, self.ctx))
+            with mock.patch.object(connection, "fetch_models", return_value=[]):
+                cleaned = refresh_catalog(self.codex, self.app.harnesses["codex"].context)
+            self.assertEqual(cleaned, {})
+            self.assertFalse([k for k in available_models(self.app.topics, self.ctx) if k.startswith("codex:")])
+
+        # 2) Gateway-only dsh: emptying the gateway clears stale launch-models/dsh.json on ValueError.
+        self.refresh("dsh")
+        self.assertTrue([k for k in available_models(self.app.topics, self.ctx) if k.startswith("dsh:")])
+        with mock.patch.object(connection, "fetch_models", return_value=[]):
+            with self.assertRaises(ValueError):
+                refresh_catalog(self.app.apps["dsh"], self.app.harnesses["dsh"].context)
+        self.assertFalse([k for k in available_models(self.app.topics, self.ctx) if k.startswith("dsh:")])
+
+        # 3) Gateway-only Claude/Agy: native probe raises ValueError after last gateway model is removed -> prunes only gateway entries.
+        gateways.configure({"solo": {
+            "display": "Solo", "prefix": "solo/", "base_url": "https://solo.example.com",
+            "key_env": "ACME_API_KEY", "protocols": ["openai-responses"], "protocol_mode": "default", "allow_bridge": True,
+        }})
+        self.addCleanup(gateways.configure, None)
+        claude_app = self.app.apps["claude"]
+        claude_ctx = self.app.harnesses["claude"].context
+        with mock.patch("covey.backends.claude.bridge.model_catalog", side_effect=ValueError("not logged in")):
+            with mock.patch.object(connection, "fetch_models", return_value=[{"id": "m1", "display_name": "M1"}]):
+                refresh_catalog(claude_app, claude_ctx)
+            self.assertIn("claude:solo/m1", available_models(self.app.topics, self.ctx))
+            with mock.patch.object(connection, "fetch_models", return_value=[]):
+                with self.assertRaises(ValueError):
+                    refresh_catalog(claude_app, claude_ctx)
+            self.assertNotIn("claude:solo/m1", available_models(self.app.topics, self.ctx))
 
     def run_codex(self, model, session=None, effort="high"):
         from support.fake_backends import FakeRpc, RUN, finished

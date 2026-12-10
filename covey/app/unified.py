@@ -46,7 +46,7 @@ from covey.app.runtime import Runtime
 from covey.app.topics import DEFAULT, Topics
 from covey.core import extensions
 from covey.core.harness import BridgeContext, format_timeout
-from covey.core import acp_agents, gateways
+from covey.core import acp_agents, gateways, plugin_gateways
 from covey.core import spaces
 from covey.core.locks import configure_card_locks
 from covey.core.loops import supervised
@@ -714,6 +714,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self._attach_channel_plugin(plugin_id, ctx)
         if event != 'configured':
             self._sync_acp_harness(ctx)
+        plugin_gateways.invalidate_resolve_cache(plugin_id)
         self._sync_plugin_gateways(plugin_id)
         quota = self.__dict__.get('quota_watch')
         if quota is not None:

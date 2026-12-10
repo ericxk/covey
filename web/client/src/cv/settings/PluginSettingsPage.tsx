@@ -1,15 +1,19 @@
 /**
  * 插件独立设置子页（路由 /settings/plugins/:pluginId/pages/:pageId）：
  * 通过标准 workbench_view / workbench_action RPC 拉取与提交声明式区块（零 HTML / 零 iframe），
- * 支持 notice 提示条、fields 设置卡（boolean + confirm_off、4 级 model_binding、select、text、status）与 remote_list 远程搜索白名单列表。
+ * 支持 notice 提示条、fields 设置卡（boolean + confirm_off、4 级 model_binding、select、text、status）、
+ * remote_list 远程搜索白名单列表与 managed_list 受管条目列表（添加表单 + 状态/外链展示 + 行内编辑/移除）。
  */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, Info, LogIn, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ExternalLink, Info, LogIn, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
 import type {
   ModelCatalogHarness,
+  PluginManagedListAction,
+  PluginManagedListField,
+  PluginManagedListItem,
   PluginRemoteListCandidate,
   PluginRemoteListItem,
   PluginSettingsFieldItem,
@@ -17,17 +21,410 @@ import type {
   PluginSettingsSection,
   PluginSettingsViewData,
 } from '@shared/api.interface';
-import { newOpId } from '@client/src/hooks/use-workbench';
-import { PLUGINS_TO, enumControlKind, statusLinkHref } from '../plugins';
+import { SETTINGS_KEY, newOpId } from '@client/src/hooks/use-workbench';
+import { PLUGINS_INDEX_KEY, pluginDetailKey } from '@client/src/hooks/use-plugins';
+import {
+  PLUGINS_TO,
+  enumControlKind,
+  managedListInitialValues,
+  managedListToneClass,
+  statusLinkHref,
+  validateManagedListValues,
+} from '../plugins';
 import { sendOp } from '../sendOp';
+import { Confirm } from '../settingsOps';
 import { ConfirmOffSwitch, PluginModelBindingPicker, PluginRemoteList } from './PluginSettingsControls';
 
 const TONE_CLASS: Record<string, string> = {
+  ok: 'done',
   done: 'done',
   run: 'run',
   wait: 'wait',
+  warn: 'wait',
   fail: 'fail',
   stop: 'stop',
+};
+
+export interface ManagedListActionOutcome {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+}
+
+const ManagedListFields: React.FC<{
+  idPrefix: string;
+  fields: readonly PluginManagedListField[];
+  values: Readonly<Record<string, string>>;
+  disabled: boolean;
+  onChange: (name: string, nextVal: string) => void;
+  onSubmit: () => void;
+}> = ({ idPrefix, fields, values, disabled, onChange, onSubmit }) => (
+  <div className="plg-ml-grid">
+    {fields.map((field: PluginManagedListField, idx: number) => {
+      const inputId = `${idPrefix}-${field.name}`;
+      const wide: boolean = idx === 0 && (field.type ?? 'text') === 'text' && fields.length % 2 === 1;
+      const cur: string = values[field.name] ?? '';
+      return (
+        <div key={field.name} className={`plg-ml-field${wide ? ' wide' : ''}`}>
+          <label className="plg-ml-lbl" htmlFor={inputId}>
+            <span>{field.label}</span>
+            {field.required ? <span className="plg-ml-req" aria-hidden="true">*</span> : null}
+          </label>
+          {field.type === 'select' ? (
+            <select
+              id={inputId}
+              className="plg-select plg-ml-ctrl"
+              value={cur}
+              disabled={disabled}
+              data-testid={`ml-field-${idPrefix}-${field.name}`}
+              onChange={(e: React.ChangeEvent<HTMLSelectElement>) => onChange(field.name, e.target.value)}
+            >
+              {(field.options ?? []).map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              id={inputId}
+              type="text"
+              className="plg-input plg-ml-ctrl"
+              value={cur}
+              disabled={disabled}
+              placeholder={field.placeholder}
+              data-testid={`ml-field-${idPrefix}-${field.name}`}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => onChange(field.name, e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  onSubmit();
+                }
+              }}
+            />
+          )}
+        </div>
+      );
+    })}
+  </div>
+);
+
+export const ManagedListSection: React.FC<{
+  section: PluginSettingsSection;
+  disabled?: boolean;
+  onAction: (actionId: string, payload: Record<string, unknown>, busyKey: string) => Promise<ManagedListActionOutcome>;
+  onChanged: (data?: Record<string, unknown>) => Promise<void>;
+}> = ({ section, disabled = false, onAction, onChanged }) => {
+  const addSpec = section.add;
+  const items: readonly PluginManagedListItem[] = section.items ?? [];
+  const pageHost: string = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  const [addValues, setAddValues] = useState<Record<string, string>>(() =>
+    managedListInitialValues(addSpec?.fields ?? []),
+  );
+  const [addBusy, setAddBusy] = useState<boolean>(false);
+  const [addErr, setAddErr] = useState<string>('');
+
+  const [editing, setEditing] = useState<{ itemId: string; actionId: string } | null>(null);
+  const [editValues, setEditValues] = useState<Record<string, string>>({});
+  const [editErr, setEditErr] = useState<string>('');
+  const [confirming, setConfirming] = useState<{ itemId: string; actionId: string } | null>(null);
+  const [rowBusy, setRowBusy] = useState<string>('');
+  const [rowErr, setRowErr] = useState<{ itemId: string; text: string } | null>(null);
+
+  const submitAdd = async (): Promise<void> => {
+    if (!addSpec || disabled || addBusy) return;
+    const checked = validateManagedListValues(addSpec.fields, addValues);
+    if ('error' in checked) {
+      setAddErr(checked.error);
+      return;
+    }
+    setAddBusy(true);
+    setAddErr('');
+    try {
+      const outcome = await onAction(
+        addSpec.action_id,
+        { section_id: section.id, ...checked.payload },
+        `ml:add:${section.id}`,
+      );
+      if (!outcome.ok) {
+        setAddErr(outcome.error || '添加没成功，请检查输入后重试');
+        return;
+      }
+      setAddValues(managedListInitialValues(addSpec.fields));
+      setAddErr('');
+      await onChanged(outcome.data);
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const openEdit = (item: PluginManagedListItem, act: PluginManagedListAction): void => {
+    if (editing?.itemId === item.id && editing.actionId === act.action_id) {
+      setEditing(null);
+      setEditErr('');
+      return;
+    }
+    setConfirming(null);
+    setRowErr(null);
+    setEditErr('');
+    setEditing({ itemId: item.id, actionId: act.action_id });
+    setEditValues(managedListInitialValues(act.fields ?? []));
+  };
+
+  const submitEdit = async (item: PluginManagedListItem, act: PluginManagedListAction): Promise<void> => {
+    if (disabled || rowBusy) return;
+    const fields = act.fields ?? [];
+    const checked = validateManagedListValues(fields, editValues);
+    if ('error' in checked) {
+      setEditErr(checked.error);
+      return;
+    }
+    const key = `ml:row:${item.id}:${act.action_id}`;
+    setRowBusy(key);
+    setEditErr('');
+    try {
+      const outcome = await onAction(
+        act.action_id,
+        { section_id: section.id, id: item.id, ...checked.payload },
+        key,
+      );
+      if (!outcome.ok) {
+        setEditErr(outcome.error || '保存没成功，请检查输入后重试');
+        return;
+      }
+      setEditing(null);
+      setEditErr('');
+      await onChanged(outcome.data);
+    } finally {
+      setRowBusy('');
+    }
+  };
+
+  const runRowAction = async (item: PluginManagedListItem, act: PluginManagedListAction): Promise<void> => {
+    if (disabled || rowBusy) return;
+    const key = `ml:row:${item.id}:${act.action_id}`;
+    setRowBusy(key);
+    setRowErr(null);
+    try {
+      const outcome = await onAction(
+        act.action_id,
+        { section_id: section.id, id: item.id },
+        key,
+      );
+      if (!outcome.ok) {
+        setRowErr({ itemId: item.id, text: outcome.error || `${act.label}没成功，请稍后再试` });
+        return;
+      }
+      setConfirming(null);
+      setRowErr(null);
+      await onChanged(outcome.data);
+    } finally {
+      setRowBusy('');
+    }
+  };
+
+  return (
+    <section className="st-sec" data-testid={`plugin-managed-list-${section.id}`}>
+      {section.title ? <h3 className="st-h">{section.title}</h3> : null}
+      {section.description ? <p className="st-lead">{section.description}</p> : null}
+
+      <div className="st-list st-card plg-block-gap">
+        {addSpec && addSpec.fields.length ? (
+          <div className="st-item plg-item-stack plg-ml-add" data-testid={`managed-list-add-${section.id}`}>
+            <ManagedListFields
+              idPrefix={`add-${section.id}`}
+              fields={addSpec.fields}
+              values={addValues}
+              disabled={disabled || addBusy}
+              onChange={(name, nextVal) => {
+                setAddValues((prev) => ({ ...prev, [name]: nextVal }));
+                if (addErr) setAddErr('');
+              }}
+              onSubmit={() => void submitAdd()}
+            />
+            {addErr ? (
+              <div className="plg-notice fail plg-ml-err" role="alert" data-testid={`managed-list-add-err-${section.id}`}>
+                <AlertTriangle aria-hidden="true" />
+                <span>{addErr}</span>
+              </div>
+            ) : null}
+            <div className="plg-ml-form-foot">
+              <button
+                type="button"
+                className="btn sm pri"
+                disabled={disabled || addBusy}
+                data-testid={`managed-list-add-submit-${section.id}`}
+                onClick={() => void submitAdd()}
+              >
+                {addBusy ? '提交中…' : (addSpec.submit_label || '添加')}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {items.length ? (
+          items.map((item: PluginManagedListItem) => {
+            const tone = managedListToneClass(item.tone);
+            const linkHref: string = statusLinkHref(item.link_url, pageHost);
+            const actions: readonly PluginManagedListAction[] = item.actions ?? [];
+            const activeEditAct: PluginManagedListAction | undefined = editing?.itemId === item.id
+              ? actions.find((a) => a.action_id === editing.actionId && (a.fields?.length ?? 0) > 0)
+              : undefined;
+            const activeConfirmAct: PluginManagedListAction | undefined = confirming?.itemId === item.id
+              ? actions.find((a) => a.action_id === confirming.actionId)
+              : undefined;
+            const itemErr: string = rowErr?.itemId === item.id ? rowErr.text : '';
+
+            return (
+              <div
+                key={item.id}
+                className="st-item plg-item-ctrl plg-ml-row"
+                data-testid={`managed-list-item-${item.id}`}
+              >
+                <div className="st-item-t plg-ml-main">
+                  <div className="st-item-l plg-title-inline">
+                    <span className="plg-ml-title">{item.title}</span>
+                    {item.badge ? (
+                      <span className={`plg-pill short ${tone}`}>{item.badge}</span>
+                    ) : null}
+                    {linkHref ? (
+                      <a
+                        className="plg-ml-link"
+                        href={linkHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid={`managed-list-link-${item.id}`}
+                      >
+                        <span>{item.link_label || '查看页面'}</span>
+                        <ExternalLink aria-hidden="true" />
+                      </a>
+                    ) : null}
+                  </div>
+                  {item.subtitle ? <div className="st-item-d plg-ml-sub">{item.subtitle}</div> : null}
+                  {!linkHref && item.link_url ? (
+                    <div className="st-item-d plg-ml-sub">在这台机器上打开：{item.link_url}</div>
+                  ) : null}
+
+                  {itemErr ? (
+                    <div className="plg-notice fail plg-ml-err" role="alert" data-testid={`managed-list-row-err-${item.id}`}>
+                      <AlertTriangle aria-hidden="true" />
+                      <span>{itemErr}</span>
+                    </div>
+                  ) : null}
+
+                  {activeEditAct ? (
+                    <div className="plg-ml-edit-box" data-testid={`managed-list-edit-${item.id}`}>
+                      <ManagedListFields
+                        idPrefix={`edit-${section.id}-${item.id}`}
+                        fields={activeEditAct.fields ?? []}
+                        values={editValues}
+                        disabled={disabled || Boolean(rowBusy)}
+                        onChange={(name, nextVal) => {
+                          setEditValues((prev) => ({ ...prev, [name]: nextVal }));
+                          if (editErr) setEditErr('');
+                        }}
+                        onSubmit={() => void submitEdit(item, activeEditAct)}
+                      />
+                      {editErr ? (
+                        <div className="plg-notice fail plg-ml-err" role="alert" data-testid={`managed-list-edit-err-${item.id}`}>
+                          <AlertTriangle aria-hidden="true" />
+                          <span>{editErr}</span>
+                        </div>
+                      ) : null}
+                      <div className="plg-ml-edit-foot">
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          disabled={disabled || Boolean(rowBusy)}
+                          data-testid={`managed-list-edit-save-${item.id}`}
+                          onClick={() => void submitEdit(item, activeEditAct)}
+                        >
+                          {rowBusy === `ml:row:${item.id}:${activeEditAct.action_id}` ? '保存中…' : (activeEditAct.submit_label || '保存')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm ghost"
+                          disabled={Boolean(rowBusy)}
+                          onClick={() => {
+                            setEditing(null);
+                            setEditErr('');
+                          }}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {activeConfirmAct ? (
+                    <div className="plg-confirm-wrap" data-testid={`managed-list-confirm-${item.id}`}>
+                      <Confirm
+                        text={activeConfirmAct.confirm_text || `确定要${activeConfirmAct.label}「${item.title}」吗？`}
+                        ok={`确认${activeConfirmAct.label}`}
+                        busy={rowBusy === `ml:row:${item.id}:${activeConfirmAct.action_id}`}
+                        onOk={() => void runRowAction(item, activeConfirmAct)}
+                        onNo={() => setConfirming(null)}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+
+                {actions.length ? (
+                  <div className="plg-ctrl-slot plg-ml-actions">
+                    {actions.map((act: PluginManagedListAction) => {
+                      const isEditingThis: boolean = editing?.itemId === item.id && editing.actionId === act.action_id;
+                      const busyThis: boolean = rowBusy === `ml:row:${item.id}:${act.action_id}`;
+                      const btnCls = act.danger ? 'btn sm ghost plg-btn-danger-ghost' : 'btn sm ghost';
+                      return (
+                        <button
+                          key={act.action_id}
+                          type="button"
+                          className={btnCls}
+                          disabled={disabled || Boolean(rowBusy)}
+                          data-testid={`managed-list-act-${item.id}-${act.action_id}`}
+                          onClick={() => {
+                            if (act.fields?.length) {
+                              openEdit(item, act);
+                            } else if (act.danger) {
+                              setEditing(null);
+                              setEditErr('');
+                              setRowErr(null);
+                              setConfirming((prev) =>
+                                prev?.itemId === item.id && prev.actionId === act.action_id
+                                  ? null
+                                  : { itemId: item.id, actionId: act.action_id },
+                              );
+                            } else {
+                              void runRowAction(item, act);
+                            }
+                          }}
+                        >
+                          {busyThis ? '处理中…' : isEditingThis ? '收起' : act.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        ) : (
+          <div className="st-item" data-testid={`managed-list-empty-${section.id}`}>
+            <div className="st-item-t">
+              <div className="st-item-d">{section.empty_text || '还没有添加条目，在上方表单填写后点击添加'}</div>
+            </div>
+          </div>
+        )}
+
+        {section.truncated && section.omitted_count ? (
+          <div className="st-item">
+            <div className="st-item-t">
+              <div className="st-item-d">已展示前 {items.length} 条，另有 {section.omitted_count} 条未展开</div>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
 };
 
 const TextActionRow: React.FC<{
@@ -101,6 +498,27 @@ export const PluginSettingsPage: React.FC<{
   const [errMsg, setErrMsg] = useState<string>('');
   const [errCode, setErrCode] = useState<string>('');
   const [busyKey, setBusyKey] = useState<string>('');
+  const catalogTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (catalogTimerRef.current !== null) {
+      window.clearTimeout(catalogTimerRef.current);
+      catalogTimerRef.current = null;
+    }
+  }, []);
+
+  const refreshModelCatalog = useCallback((data?: Record<string, unknown>): void => {
+    void qc.invalidateQueries({ queryKey: SETTINGS_KEY });
+    if (data?.refresh_plugin === true) {
+      void qc.invalidateQueries({ queryKey: PLUGINS_INDEX_KEY });
+      void qc.invalidateQueries({ queryKey: pluginDetailKey(pluginId) });
+    }
+    if (catalogTimerRef.current !== null) window.clearTimeout(catalogTimerRef.current);
+    catalogTimerRef.current = window.setTimeout(() => {
+      catalogTimerRef.current = null;
+      void qc.invalidateQueries({ queryKey: SETTINGS_KEY });
+    }, 1500);
+  }, [pluginId, qc]);
 
   const loadView = useCallback(async (silent = false): Promise<void> => {
     if (!silent) setLoading(true);
@@ -143,14 +561,13 @@ export const PluginSettingsPage: React.FC<{
     void loadView(false);
   }, [loadView, unavailableNotice]);
 
-  const runAction = useCallback(async (
+  const runActionOutcome = useCallback(async (
     actionId: string,
     payload: Record<string, unknown>,
     keyForBusy: string,
-  ): Promise<Record<string, unknown> | null> => {
+  ): Promise<ManagedListActionOutcome> => {
     if (offline) {
-      toast.error('当前已离线，暂时不能修改');
-      return null;
+      return { ok: false, error: '当前已离线，暂时不能修改' };
     }
     setBusyKey(keyForBusy);
     const res = await sendOp(
@@ -170,19 +587,33 @@ export const PluginSettingsPage: React.FC<{
     );
     setBusyKey('');
     if (res.phase !== 'done') {
-      toast.error(res.message || '操作没成功');
-      return null;
+      return { ok: false, error: res.message || '操作没成功' };
     }
     const data = (res.data ?? {}) as Record<string, unknown>;
     if (data.ok === false || typeof data.error_code === 'string') {
-      toast.error(String(data.error_text || data.reauth_hint || '操作未通过'));
-      return null;
+      return { ok: false, error: String(data.error_text || data.reauth_hint || '操作未通过') };
     }
     if (typeof data.toast === 'string' && data.toast) {
       toast.success(data.toast);
     }
-    return data;
+    return { ok: true, data };
   }, [offline, pluginId, page.id, qc]);
+
+  const runAction = useCallback(async (
+    actionId: string,
+    payload: Record<string, unknown>,
+    keyForBusy: string,
+  ): Promise<Record<string, unknown> | null> => {
+    const out = await runActionOutcome(actionId, payload, keyForBusy);
+    if (!out.ok) {
+      toast.error(out.error || '操作没成功');
+      return null;
+    }
+    if (out.data?.refresh_gateways === true || out.data?.refresh_plugin === true) {
+      refreshModelCatalog(out.data);
+    }
+    return out.data ?? {};
+  }, [refreshModelCatalog, runActionOutcome]);
 
   const pageTitle: string = view?.title || page.title;
   const backUrl = `${PLUGINS_TO}/${encodeURIComponent(pluginId)}`;
@@ -484,6 +915,21 @@ export const PluginSettingsPage: React.FC<{
                 onRemove={async (item: PluginRemoteListItem) => {
                   const out = await runAction(sec.remove_action_id || 'remove', { section_id: sec.id, id: item.id }, `rl:rm:${item.id}`);
                   if (out) await loadView(true);
+                }}
+              />
+            );
+          }
+
+          if (sec.kind === 'managed_list') {
+            return (
+              <ManagedListSection
+                key={sec.id}
+                section={sec}
+                disabled={offline}
+                onAction={runActionOutcome}
+                onChanged={async (data) => {
+                  await loadView(true);
+                  refreshModelCatalog(data);
                 }}
               />
             );

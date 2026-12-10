@@ -243,7 +243,7 @@ def plugin_secret(gateway) -> str:
     return str(found.get(link.secret_key) or "").strip()
 
 
-_resolved: dict = {}  # (gateway name, protocol, argv) -> (time read, answer)
+_resolved: dict = {}  # (gateway name, protocol, argv) -> (time read, answer, plugin_id)
 _resolved_lock = threading.Lock()
 
 
@@ -296,14 +296,23 @@ def resolve(gateway, protocol: str = "") -> Resolved | None:
         return kept[1]
     answer = Resolved.of(run_adapter(gateway, "resolve", "--protocol", protocol))
     with _resolved_lock:
-        _resolved[key] = (now, answer)
+        _resolved[key] = (now, answer, link.plugin_id)
     return answer
+
+
+def invalidate_resolve_cache(plugin_id: str | None = None) -> None:
+    """Drop cached ``resolve`` answers for ``plugin_id``, or all plugins when ``plugin_id`` is omitted."""
+    with _resolved_lock:
+        if not plugin_id:
+            _resolved.clear()
+            return
+        for key in [k for k, entry in _resolved.items() if entry[2] == plugin_id]:
+            _resolved.pop(key, None)
 
 
 def forget_resolved() -> None:
     """Drop the kept ``resolve`` answers (after ``ensure-ready`` started something, and for tests)."""
-    with _resolved_lock:
-        _resolved.clear()
+    invalidate_resolve_cache()
 
 
 def _read_token_file(gateway, raw) -> str:
