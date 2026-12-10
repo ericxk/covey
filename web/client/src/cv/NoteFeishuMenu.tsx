@@ -67,7 +67,10 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   const [open, setOpen] = useState<boolean>(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const [tab, setTab] = useState<MenuTab>('create');
-  const [titleInput, setTitleInput] = useState<string>(defaultTitle);
+  // 同 NoteBody：改过的标题记在所属笔记目标名下，换目标当帧回到新目标的默认标题
+  const titleOwner: string = `${scope}:${targetKey}`;
+  const [titleEdit, setTitleEdit] = useState<{ owner: string; text: string } | null>(null);
+  const titleInput: string = titleEdit?.owner === titleOwner ? titleEdit.text : defaultTitle;
   const [parentToken, setParentToken] = useState<string>('');
   const [showParent, setShowParent] = useState<boolean>(false);
   const [docUrlInput, setDocUrlInput] = useState<string>('');
@@ -86,10 +89,6 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
       })()
     : undefined;
   const actionsLocked: boolean = entry.feishuBusy || readOnly || !entry.loaded;
-
-  useEffect(() => {
-    setTitleInput(defaultTitle);
-  }, [defaultTitle, targetKey, scope]);
 
   useEffect(() => {
     setRebindMode(false);
@@ -526,7 +525,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                         maxLength={100}
                         value={titleInput}
                         disabled={actionsLocked}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleInput(e.target.value)}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleEdit({ owner: titleOwner, text: e.target.value })}
                       />
                       <button
                         type="button"

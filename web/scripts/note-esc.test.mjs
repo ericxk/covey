@@ -80,7 +80,8 @@ globalThis.__fakeReact = {
 };
 
 const mounted = new Set();
-function mount(Component, props) {
+// onRender：每画一遍（含 effect 改状态后的重画）都回调一次，用来抓“首帧”画了什么
+function mount(Component, props, { onRender } = {}) {
   const state = { slots: [], effects: [], dirty: false, i: 0 };
   let curProps = props;
   let tree = null;
@@ -91,6 +92,7 @@ function mount(Component, props) {
       state.dirty = false;
       tree = Component(curProps);
       hooks.current = null;
+      onRender?.(tree);
       state.effects.splice(0).forEach((run) => run());
       if (!state.dirty) return;
     }
@@ -766,4 +768,73 @@ test('手机笔记抽屉按 Esc 不关；点遮罩照旧关；别处默认 Sheet
   const e = press('Escape');
   assert.equal(defaultSheetClosed, 1, '默认 Sheet 按 Esc 关上');
   assert.equal(e.stopped, true, '默认 Sheet 阻断 Esc 冒泡');
+});
+
+test('飞书内嵌编辑慢载提示条：onLoad 到了自动收起；正文已画出但 onLoad 迟迟不来时能手动关掉', () => {
+  globalThis.__escTestEnv.viewMode = 'edit';
+  globalThis.__escTestEnv.entry = makeBoundEntry();
+  const slowTimers = [];
+  const realSetTimeout = window.setTimeout;
+  window.setTimeout = (fn, ms) => (ms === 6000 ? slowTimers.push(fn) : realSetTimeout(fn, ms));
+  const fireSlow = () => {
+    slowTimers.splice(0).forEach((fn) => fn());
+    flushAll();
+  };
+  const props = { topic: TOPIC, topicKey: TOPIC.key, project: PROJECT, projectKey: PROJECT.key };
+  try {
+    const loaded = mount(NoteBody, props);
+    assert.equal(byTestId(loaded, 'note-iframe-fallback'), undefined, '没到慢载阈值不弹提示条');
+    fireSlow();
+    assert.ok(byTestId(loaded, 'note-iframe-fallback'), '超过慢载阈值弹出提示条');
+    byTestId(loaded, 'note-feishu-iframe').props.onLoad();
+    flushAll();
+    assert.equal(byTestId(loaded, 'note-iframe-fallback'), undefined, 'iframe onLoad 到了提示条自动收起');
+    loaded.unmount();
+
+    const stuck = mount(NoteBody, props);
+    fireSlow();
+    const close = byTestId(stuck, 'note-iframe-fallback-close');
+    assert.ok(close, '提示条带关闭钮');
+    assert.equal(close.props['aria-label'], '关闭提示');
+    close.props.onClick();
+    flushAll();
+    assert.equal(byTestId(stuck, 'note-iframe-fallback'), undefined, '点关闭后提示条收起，不再占着正文上方');
+    assert.ok(byTestId(stuck, 'note-feishu-iframe'), '关提示条不影响内嵌文档');
+    fireSlow();
+    assert.equal(byTestId(stuck, 'note-iframe-fallback'), undefined, '同一篇文档关过就不再弹');
+  } finally {
+    window.setTimeout = realSetTimeout;
+  }
+});
+
+test('从话题切到未绑定的活跃专项：创建飞书文档的标题框第一帧就是专项默认标题，不闪上一话题的标题', () => {
+  globalThis.__escTestEnv.entry = makeUnboundEntry();
+  const TOPIC_TITLE = 'T12 示例话题 · 精读笔记';
+  const PROJECT_TITLE = '专项「示例专项」· 精读总记';
+  const valueOf = (tree, id) => [...walk(tree)].find((n) => n.props?.['data-testid'] === id)?.props.value;
+
+  const frames = [];
+  const topicProps = { topic: TOPIC, topicKey: TOPIC.key, project: PROJECT, projectKey: PROJECT.key };
+  const projectProps = { project: PROJECT, projectKey: PROJECT.key, fixedScope: 'project' };
+  const nb = mount(NoteBody, topicProps, { onRender: (tree) => frames.push(valueOf(tree, 'note-empty-title-input')) });
+  assert.equal(valueOf(nb.tree, 'note-empty-title-input'), TOPIC_TITLE);
+
+  byTestId(nb, 'note-empty-title-input').props.onChange({ target: { value: '我改过的话题标题' } });
+  flushAll();
+  assert.equal(valueOf(nb.tree, 'note-empty-title-input'), '我改过的话题标题');
+
+  frames.length = 0;
+  nb.rerender(projectProps);
+  assert.ok(frames.length > 0);
+  assert.deepEqual([...new Set(frames)], [PROJECT_TITLE], '切到专项后每一帧（含第一帧）都是专项默认标题');
+
+  // 飞书菜单里的「创建飞书文档」标题框同理
+  const menuFrames = [];
+  const menuProps = (scope, targetKey, defaultTitle) => ({ scope, targetKey, entry: makeUnboundEntry(), defaultTitle });
+  const menu = mount(NoteFeishuMenu, menuProps('topic', TOPIC.key, TOPIC_TITLE), { onRender: (tree) => menuFrames.push(valueOf(tree, 'note-feishu-title-input')) });
+  clickTrigger(menu, 'note-feishu-trigger');
+  assert.equal(valueOf(menu.tree, 'note-feishu-title-input'), TOPIC_TITLE);
+  menuFrames.length = 0;
+  menu.rerender(menuProps('project', PROJECT.key, PROJECT_TITLE));
+  assert.deepEqual([...new Set(menuFrames)], [PROJECT_TITLE], '飞书菜单切到专项后第一帧就是专项默认标题');
 });

@@ -703,7 +703,8 @@ export interface OutboxResponse {
   seq: number;
   op_id: string;
   state: string;
-  /** 只读 plugin_op 走 POST /api/outbox?wait=N 一跳直返时附带的回执字段；旧服务端或超时未落定时不带 */
+  /** 回执字段：只读 plugin_op 走 POST /api/outbox?wait=N 一跳直返时，或 steps_fetch、artifact_fetch 复用到已回执的旧单时附带；
+   *  旧服务端、超时未落定或复用到在途旧单时不带 */
   message?: string;
   patched?: OutboxPatched;
   data?: OutboxStatus['data'];

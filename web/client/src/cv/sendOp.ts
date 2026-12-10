@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
+import type { OutboxKind, OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { PLUGIN_READ_ACTIONS } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
@@ -41,6 +41,8 @@ import {
 } from './opTrack';
 
 const PLUGIN_READ_ACTION_SET = new Set<string>(PLUGIN_READ_ACTIONS);
+/** 结果随回执一起返回、页面要拿着数据用的按需拉取操作 */
+const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc']);
 
 function isReadPluginOp(body: OutboxRequest): boolean {
   if (body.kind !== 'plugin_op') return false;
@@ -396,7 +398,9 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
     ? { ...body, op_id: posted.op_id }
     : body;
   if (trackedBody.op_id !== body.op_id) pendingOps.migrate(body.op_id, trackedBody.op_id);
-  if (posted.state === 'done' || posted.state === 'failed') {
+  // 按需拉取复用到已回执的旧单时，旧服务端只回 done 不带结果数据：这时不能就此收工，按旧 op_id 再问一次回执把数据取回来
+  const missingData: boolean = posted.state === 'done' && posted.data === undefined && RECEIPT_DATA_KINDS.has(body.kind);
+  if ((posted.state === 'done' || posted.state === 'failed') && !missingData) {
     onSent?.();
     const direct: TrackResult = {
       phase: posted.state,

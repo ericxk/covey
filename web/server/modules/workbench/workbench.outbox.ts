@@ -102,7 +102,7 @@ export class OutboxStore {
             or (state = 'done' and payload->'_data' is not null and acked_at > now() - ${doneCache})
           )
         order by seq desc limit 1`))[0];
-      if (reuse) return reuse;
+      if (reuse) return this.reusedReceipt(reuse);
     }
     // v88：同一轮同一个产物同一种打开方式：在途的 20 秒内、已回执带结果的 15 秒内直接复用，不重复读文件、不重复往网页传
     if (req.kind === 'artifact_fetch') {
@@ -115,7 +115,7 @@ export class OutboxStore {
             or (state = 'done' and payload->'_data' is not null and acked_at > now() - interval '15 seconds')
           )
         order by seq desc limit 1`))[0];
-      if (reuse) return reuse;
+      if (reuse) return this.reusedReceipt(reuse);
     }
     // v81：工作台与 IM 只读 plugin_op 复用 2 秒内同 (plugin_id, action, params) 的在途或刚完成记录，避免高频并发打爆平台频控
     if (req.kind === 'plugin_op' && isPluginReadDedupeAction(payload.action)) {
@@ -160,6 +160,24 @@ export class OutboxStore {
     // 同进程里挂着等取件的 Covey 请求（/sync/inbox?wait=）马上取走，不用等下一次查库
     wake('inbox');
     return row;
+  }
+
+  /**
+   * 按需拉取（steps_fetch、artifact_fetch）复用到已回执的旧单时，把旧单的回执和结果数据一起带回去。
+   * 只回 seq、op_id、state 的话，页面看到 done 就收工，手里没有正文（产物 15 秒内再开一次报「回执缺少产物内容」）。
+   * 还在途（new）的旧单照旧只回这三项，页面接着按旧 op_id 等回执。
+   */
+  private async reusedReceipt(row: OutboxResponse): Promise<OutboxResponse> {
+    if (row.state !== 'done') return row;
+    const status: OutboxStatus = await this.outboxStatus(row.op_id);
+    return {
+      seq: row.seq,
+      op_id: row.op_id,
+      state: status.state,
+      message: status.message,
+      ...(status.patched ? { patched: status.patched } : {}),
+      ...(status.data ? { data: status.data } : {}),
+    };
   }
 
   /**

@@ -153,7 +153,8 @@
     "test:room-split-v83": "node --import ./scripts/alias.mjs --test scripts/room-split-v83.test.mjs",
     "test:room-split-ui": "node --import ./scripts/alias.mjs --test scripts/room-split-ui.test.mjs",
     "test:conv-perf": "node --import ./scripts/alias.mjs --test scripts/conv-perf-d.test.mjs",
-    "test:artifact-preview": "node --import ./scripts/alias.mjs --test scripts/artifact-preview.test.mjs"
+    "test:artifact-preview": "node --import ./scripts/alias.mjs --test scripts/artifact-preview.test.mjs",
+    "test:sendop": "node --import ./scripts/alias.mjs --test scripts/send-op.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

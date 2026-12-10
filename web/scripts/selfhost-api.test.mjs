@@ -840,6 +840,8 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
   assert.equal(reusePost.status, 201);
   const reused = await reusePost.json();
   assert.equal(reused.op_id, opId, '15 秒内直接复用已有 done op_id');
+  assert.equal(reused.state, 'done');
+  assert.equal(reused.data?.steps?.length, 664, '复用已回执的旧单时 POST 直接带回结果数据，页面不用再问一次');
   const inboxAfterReuse = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
   assert.equal(inboxAfterReuse.items.some((x) => x.op_id === 'sf-reuse-attempt'), false);
   const reusedStatus = await (await api(`/api/outbox/${reused.op_id}`, { cookie })).json();
@@ -1006,8 +1008,9 @@ test('数据约定 v88（artifact_fetch）：按需打开产物经回执 data �
   assert.ok(row, 'inbox 取到 artifact_fetch 发件');
   assert.deepEqual(row.payload, { job_id: '7', key, mode: 'preview' });
 
-  // 在途的同一请求直接复用；换一种打开方式是另一条
-  assert.equal((await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-dup', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } })).json()).op_id, 'af-ok');
+  // 在途的同一请求直接复用（还没结果，不带 data）；换一种打开方式是另一条
+  const dup = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-dup', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } })).json();
+  assert.deepEqual(dup, { seq: dup.seq, op_id: 'af-ok', state: 'new' });
   assert.equal((await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-tail', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key, mode: 'tail' } } })).json()).op_id, 'af-tail');
 
   const data = { key, name: 'run.log', ext: '.log', size: 600000, kind: 'text', text: '末尾一行\n', encoding: 'utf-8', truncated: true, slice: 'tail', shown_bytes: 13 };
@@ -1018,8 +1021,14 @@ test('数据约定 v88（artifact_fetch）：按需打开产物经回执 data �
   assert.deepEqual(st.data, data, '只留认得的字段');
 
   // 已回执带结果的 15 秒内复用，不再进 inbox
-  const reused = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-reuse', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } })).json();
+  // 线上实测过：刷新页面后 15 秒内再开同一份产物，POST 只回 done 不带正文，页面报「回执缺少产物内容」
+  const reusePost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-reuse', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } });
+  assert.equal(reusePost.status, 201);
+  const reused = await reusePost.json();
   assert.equal(reused.op_id, 'af-ok');
+  assert.equal(reused.state, 'done');
+  assert.equal(reused.message, '文件有 585 KB，只取了末尾 512 KB');
+  assert.deepEqual(reused.data, data, '复用已回执的旧单时 POST 直接带回产物内容');
   const after = await (await open('inbox?after=0&limit=100', { key: SECOND_KEY })).json();
   assert.equal(after.items.some((x) => x.op_id === 'af-reuse' || x.op_id === 'af-dup'), false);
 

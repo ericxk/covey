@@ -194,7 +194,10 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   const docDisplayTitle: string = feishu?.doc_title || cachedDoc?.view?.title || defaultDocTitle;
 
-  const [emptyTitle, setEmptyTitle] = useState<string>(defaultDocTitle);
+  // 改过的标题记在它所属的笔记目标名下：换了目标当帧就显示新目标的默认标题，不等 effect 下一帧再刷（不然会先闪一下上一个目标的标题）
+  const titleOwner: string = `${scope}:${activeKey}`;
+  const [titleEdit, setTitleEdit] = useState<{ owner: string; text: string } | null>(null);
+  const emptyTitle: string = titleEdit?.owner === titleOwner ? titleEdit.text : defaultDocTitle;
   const [emptyParentToken, setEmptyParentToken] = useState<string>('');
   const [showParentOpt, setShowParentOpt] = useState<boolean>(false);
   const [emptyUrl, setEmptyUrl] = useState<string>('');
@@ -203,6 +206,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
   const [iframeLoaded, setIframeLoaded] = useState<boolean>(false);
   const [iframeSlow, setIframeSlow] = useState<boolean>(false);
+  // 飞书文档是长流式页面，onLoad 常在正文画出来很久以后才到；提示条给个关闭钮，关过的这篇文档不再弹
+  const [fallbackClosedUrl, setFallbackClosedUrl] = useState<string>('');
   const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
   const [tocOpen, setTocOpen] = useState<boolean>(false);
 
@@ -219,10 +224,6 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const tocBtnRef = useRef<HTMLButtonElement>(null);
   const tocPopRef = useRef<HTMLDivElement>(null);
   const aiInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setEmptyTitle(defaultDocTitle);
-  }, [defaultDocTitle, scope, activeKey]);
 
   useEffect(() => {
     setCommentsOpen(false);
@@ -876,7 +877,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                         maxLength={100}
                         value={emptyTitle}
                         disabled={entry.feishuBusy}
-                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEmptyTitle(e.target.value)}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleEdit({ owner: titleOwner, text: e.target.value })}
                       />
                       <button
                         type="button"
@@ -1159,7 +1160,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                   </div>
                   {validFeishuDoc?.ok ? (
                     <>
-                      {safariNow || (iframeSlow && !iframeLoaded) ? (
+                      {fallbackClosedUrl !== validFeishuDoc.url && (safariNow || (iframeSlow && !iframeLoaded)) ? (
                         <div className="nr-fallback-bar" role="note" data-testid="note-iframe-fallback">
                           <span>
                             {safariNow
@@ -1178,6 +1179,16 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                             <a className="btn sm" href={validFeishuDoc.url} target="_blank" rel="noreferrer">
                               去飞书打开
                             </a>
+                            <button
+                              type="button"
+                              className="nr-ic-btn"
+                              aria-label="关闭提示"
+                              title="关闭提示"
+                              data-testid="note-iframe-fallback-close"
+                              onClick={() => setFallbackClosedUrl(validFeishuDoc.url)}
+                            >
+                              <X strokeWidth={1.6} aria-hidden="true" />
+                            </button>
                           </div>
                         </div>
                       ) : null}
