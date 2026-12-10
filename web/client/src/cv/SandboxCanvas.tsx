@@ -8,7 +8,9 @@ import { BookmarkPlus, Check, Columns2, Image as ImageIcon, MessageSquarePlus, X
 import type { TurnCanvas, TurnCanvasState } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import {
+  advanceCanvasLoad,
   buildCanvasSrcDoc,
+  canPushCanvasTheme,
   CANVAS_DEFAULT_HEIGHT,
   CANVAS_MAX_INLINE_HEIGHT,
   CANVAS_MIN_HEIGHT,
@@ -63,8 +65,13 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
 
   const theme: 'light' | 'dark' = ui.light ? 'light' : 'dark';
   const initialThemeRef = useRef<'light' | 'dark'>(theme);
+  const srcDocThemeRef = useRef<'light' | 'dark'>(theme);
+  const themeRef = useRef<'light' | 'dark'>(theme);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const token: string = useMemo(() => createCanvasToken(), []);
+  const loadCountRef = useRef<number>(0);
+  const readyRef = useRef<boolean>(false);
+  const readyTimerRef = useRef<number | null>(null);
+  const navBlockedRef = useRef<boolean>(false);
 
   const canvasStates: TurnCanvasState[] = useMemo(() => {
     if (canvas.states?.length) return canvas.states;
@@ -73,20 +80,25 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   }, [canvas.states, states]);
 
   const initialIdx: number = useMemo(() => {
-    const raw = canvas.pick ?? pick ?? 0;
+    const raw = standalone ? pick : (canvas.pick ?? pick ?? 0);
     return canvasStates.length ? Math.max(0, Math.min(raw, canvasStates.length - 1)) : 0;
-  }, [canvas.pick, pick, canvasStates.length]);
+  }, [standalone, canvas.pick, pick, canvasStates.length]);
 
   const [stateIdx, setStateIdx] = useState<number>(initialIdx);
   const [height, setHeight] = useState<number>(CANVAS_DEFAULT_HEIGHT);
   const [selected, setSelected] = useState<SelectedCanvasItem | null>(null);
   const [scriptError, setScriptError] = useState<boolean>(false);
+  const [navBlocked, setNavBlocked] = useState<boolean>(false);
   const [excerptDone, setExcerptDone] = useState<boolean>(false);
   const [lightboxOpen, setLightboxOpen] = useState<boolean>(false);
 
+  useEffect(() => {
+    if (standalone) setStateIdx(initialIdx);
+  }, [standalone, initialIdx]);
+
   const safeIdx: number = canvasStates.length ? Math.max(0, Math.min(stateIdx, canvasStates.length - 1)) : 0;
   const activeState: TurnCanvasState | undefined = canvasStates[safeIdx];
-  const displayCaption: string = caption.trim() || canvas.caption || '交互图解';
+  const displayCaption: string = caption.trim() || canvas.caption || '图解';
 
   const fallbackImages: DrawnImage[] = useMemo(() => {
     const out: DrawnImage[] = [];
@@ -99,28 +111,48 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   }, [states, displayCaption]);
 
   useEffect(() => {
-    setScriptError(false);
-    setSelected(null);
-  }, [canvas.html, safeIdx]);
-
-  useEffect(() => {
     if (!excerptDone) return undefined;
     const t: number = window.setTimeout(() => setExcerptDone(false), 1800);
     return () => window.clearTimeout(t);
   }, [excerptDone]);
 
-  const srcDoc: string = useMemo(
-    () =>
-      buildCanvasSrcDoc({
+  // 每次切换图解内容或档位轮换通信令牌并重建 iframe，杜绝旧文档卸载/加载事件串扰新实例
+  const { token, srcDoc, bakedTheme } = useMemo(() => {
+    const nextToken: string = createCanvasToken();
+    const nextTheme: 'light' | 'dark' = initialThemeRef.current;
+    return {
+      token: nextToken,
+      bakedTheme: nextTheme,
+      srcDoc: buildCanvasSrcDoc({
         html: canvas.html,
-        theme: initialThemeRef.current,
+        theme: nextTheme,
         varyName: canvas.vary_name,
         stateValue: activeState?.value,
-        token,
+        token: nextToken,
         mode: standalone ? 'split' : 'inline',
       }),
-    [canvas.html, canvas.vary_name, activeState?.value, token, standalone],
-  );
+    };
+  }, [canvas.html, canvas.vary_name, activeState?.value, standalone]);
+
+  useEffect(() => {
+    srcDocThemeRef.current = bakedTheme;
+    loadCountRef.current = 0;
+    readyRef.current = false;
+    navBlockedRef.current = false;
+    if (readyTimerRef.current) {
+      window.clearTimeout(readyTimerRef.current);
+      readyTimerRef.current = null;
+    }
+    setNavBlocked(false);
+    setScriptError(false);
+    setSelected(null);
+    return () => {
+      if (readyTimerRef.current) {
+        window.clearTimeout(readyTimerRef.current);
+        readyTimerRef.current = null;
+      }
+    };
+  }, [token, bakedTheme]);
 
   const pushTheme = useCallback(
     (nextTheme: 'light' | 'dark'): void => {
@@ -129,17 +161,47 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
           { [CANVAS_MSG_TAG]: 1, token, type: 'theme', theme: nextTheme },
           '*',
         );
+        srcDocThemeRef.current = nextTheme;
       } catch {
-        /* 沙箱尚未就绪时由 onLoad 再次同步 */
+        /* 沙箱尚未就绪时由首载握手同步 */
       }
     },
     [token],
   );
 
   useEffect(() => {
+    themeRef.current = theme;
     initialThemeRef.current = theme;
-    pushTheme(theme);
+    if (canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, readyRef.current) && theme !== srcDocThemeRef.current) {
+      pushTheme(theme);
+    }
   }, [theme, pushTheme]);
+
+  const handleFrameLoad = useCallback((): void => {
+    if (navBlockedRef.current) return;
+    const next = advanceCanvasLoad(loadCountRef.current);
+    loadCountRef.current = next.loads;
+    if (next.navBlocked) {
+      navBlockedRef.current = true;
+      setNavBlocked(true);
+      return;
+    }
+    if (next.allowTheme) {
+      if (readyRef.current) {
+        if (themeRef.current !== srcDocThemeRef.current) {
+          pushTheme(themeRef.current);
+        }
+      } else {
+        if (readyTimerRef.current) window.clearTimeout(readyTimerRef.current);
+        readyTimerRef.current = window.setTimeout(() => {
+          if (!readyRef.current && !navBlockedRef.current) {
+            navBlockedRef.current = true;
+            setNavBlocked(true);
+          }
+        }, 180);
+      }
+    }
+  }, [pushTheme]);
 
   const doExcerpt = useCallback(
     (text: string, heading?: string): void => {
@@ -167,10 +229,31 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent): void => {
-      if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
+      if (navBlockedRef.current) return;
       const msg = parseCanvasMessage(ev.data, token);
       if (!msg) return;
+      // 文档卸载跳转（pagehide）送达父页面时 ev.source 可能已断开为 null，只要随机令牌匹配即立即阻断
+      if (msg.type === 'nav') {
+        navBlockedRef.current = true;
+        setNavBlocked(true);
+        return;
+      }
+      if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       switch (msg.type) {
+        case 'ready': {
+          readyRef.current = true;
+          if (readyTimerRef.current) {
+            window.clearTimeout(readyTimerRef.current);
+            readyTimerRef.current = null;
+          }
+          if (
+            themeRef.current !== srcDocThemeRef.current &&
+            canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, true)
+          ) {
+            pushTheme(themeRef.current);
+          }
+          break;
+        }
         case 'resize': {
           const maxH: number = standalone ? 2400 : CANVAS_MAX_INLINE_HEIGHT;
           setHeight(Math.max(CANVAS_MIN_HEIGHT, Math.min(maxH, msg.height)));
@@ -185,14 +268,6 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
           setSelected({ kind: 'selection', label: '选中文字', detail: msg.text });
           break;
         }
-        case 'ask': {
-          doAsk(msg.prompt);
-          break;
-        }
-        case 'excerpt': {
-          doExcerpt(msg.text, msg.heading);
-          break;
-        }
         case 'error': {
           setScriptError(true);
           break;
@@ -201,10 +276,11 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [token, standalone, doAsk, doExcerpt]);
+  }, [token, standalone, pushTheme]);
 
   const clearSelection = (): void => {
     setSelected(null);
+    if (!canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, readyRef.current)) return;
     try {
       frameRef.current?.contentWindow?.postMessage({ [CANVAS_MSG_TAG]: 1, token, type: 'clear-selection' }, '*');
     } catch {
@@ -212,13 +288,24 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
     }
   };
 
+  if (navBlocked && fallbackImages.length > 0) {
+    return (
+      <FigureImages
+        caption={displayCaption}
+        states={states}
+        pick={safeIdx}
+        fallbackNotice="检测到图解内异常跳转，已自动切回静态图"
+      />
+    );
+  }
+
   if (scriptError && fallbackImages.length > 0) {
     return (
       <FigureImages
         caption={displayCaption}
         states={states}
-        pick={pick}
-        fallbackNotice="画布脚本异常，已自动切回静态图"
+        pick={safeIdx}
+        fallbackNotice="图解脚本异常，已自动切回静态图"
       />
     );
   }
@@ -322,16 +409,23 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
       </div>
 
       <div className="cv-canvas-stage">
-        <iframe
-          ref={frameRef}
-          className="cv-canvas-frame"
-          title={displayCaption}
-          sandbox="allow-scripts"
-          referrerPolicy="no-referrer"
-          srcDoc={srcDoc}
-          style={{ height: `${height}px` }}
-          onLoad={() => pushTheme(theme)}
-        />
+        {navBlocked ? (
+          <div className="cv-canvas-note" data-testid="canvas-nav-blocked">
+            检测到图解内异常跳转，已停止加载该视图。
+          </div>
+        ) : (
+          <iframe
+            key={token}
+            ref={frameRef}
+            className="cv-canvas-frame"
+            title={displayCaption}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            srcDoc={srcDoc}
+            style={{ height: `${height}px` }}
+            onLoad={handleFrameLoad}
+          />
+        )}
       </div>
 
       {selected ? (
@@ -384,7 +478,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
       ) : null}
 
       {scriptError ? (
-        <div className="cv-canvas-note">画布脚本执行异常，部分交互可能不可用。</div>
+        <div className="cv-canvas-note">图解脚本执行异常，部分交互可能不可用。</div>
       ) : null}
 
       {lightboxOpen && fallbackImages.length > 0 ? (

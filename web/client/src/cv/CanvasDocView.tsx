@@ -59,6 +59,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
   }, [cached?.states, turn?.body, canvas]);
 
   const caption: string = canvas?.caption || cached?.caption || `图解 #${canvasIdx + 1}`;
+  const activePick: number = cached?.pick ?? canvas?.pick ?? 0;
   const backPath = `/topics/${encodeURIComponent(topicKey)}`;
   const canSplitBeside: boolean = !inSplit && desktop && viewportWidth >= MIN_SPLIT_VIEWPORT_W;
 
@@ -68,12 +69,12 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
       caption,
       canvas,
       states,
-      pick: canvas.pick ?? cached?.pick ?? 0,
+      pick: activePick,
       seq: turn?.seq ?? cached?.seq,
       origSeq: (turn as (TurnView & { orig_seq?: number }) | undefined)?.orig_seq ?? turn?.seq ?? cached?.origSeq,
     });
     setWorkTabTitle({ type: 'doc', key: docKey }, caption);
-  }, [docKey, caption, canvas, states, cached?.pick, cached?.seq, cached?.origSeq, turn]);
+  }, [docKey, caption, canvas, states, activePick, cached?.seq, cached?.origSeq, turn]);
 
   return (
     <div className="cv-canvas-doc" data-testid="canvas-doc-page">
@@ -117,7 +118,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
             canvas={canvas}
             caption={caption}
             states={states}
-            pick={canvas.pick ?? cached?.pick ?? 0}
+            pick={activePick}
             topicKey={topicKey}
             turnKey={turnKey}
             seq={turn?.seq ?? cached?.seq}
@@ -127,7 +128,7 @@ export const CanvasDocView: React.FC<CanvasDocViewProps> = ({
           />
         ) : (
           <div className="cv-canvas-doc-empty">
-            {isLoading ? '正在加载交互图解…' : '未找到该轮次的交互图解，可能尚未同步或已清理。'}
+            {isLoading ? '正在加载图解…' : '未找到该轮次的图解，可能尚未同步或已清理。'}
           </div>
         )}
       </div>

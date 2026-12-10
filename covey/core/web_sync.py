@@ -87,7 +87,7 @@ CONTRACT_VERSION = 89
 # (app/web/web_ops.py chat_for: in its group).
 GROUPS_FROM = 61
 # 图解 (docs/web.md 数据约定 v65): a figure's pictures go to a page that says this contract or a newer one by their ids
-# (``img:<id>`` in its words, app/web/web_collect.py figure_words); an older page gets its caption and a line that it shows on
+# (``img:<id>`` in its words, app/web/web_collect.py _resolve_figures); an older page gets its caption and a line that it shows on
 # Feishu, never a local path.
 FIGURES_FROM = 65
 # 智能 UI (docs/web.md 数据约定 v67): a reply's ui blocks go to a page that says this contract or a newer one as they are

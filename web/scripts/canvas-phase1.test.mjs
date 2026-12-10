@@ -7,6 +7,12 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const readRepo = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf8');
 
 import {
   canvasesOf,
@@ -16,15 +22,17 @@ import {
   TURN_CANVAS_TOTAL_MAX_BYTES,
 } from '../shared/api.interface.ts';
 import { renderShareMarkdown } from '../shared/shareHtml.ts';
-import {
+import * as canvasDoc from '../client/src/cv/canvasDoc.ts';
+const {
   buildCanvasSrcDoc,
+  CANVAS_BASE_CSS,
   CANVAS_CSP,
   CANVAS_MSG_TAG,
   formatCanvasAskPrompt,
   formatCanvasExcerptText,
   matchTurnCanvas,
   parseCanvasMessage,
-} from '../client/src/cv/canvasDoc.ts';
+} = canvasDoc;
 import {
   canvasDocKey,
   canvasDocPath,
@@ -248,4 +256,111 @@ test('shareHtml 兜底渲染原始 figure / ui / metrics 围栏并严格防 XSS'
   assert.ok(html.includes('图解：架构'));
   assert.ok(html.includes('<table>'));
   assert.ok(html.includes('参数面板'));
+});
+
+test('安全阻断一：沙箱不暴露 ask/excerpt 写入口，主页面即便收到合法令牌也丢弃写消息', () => {
+  const token = 'tok-blocker1-test';
+  const doc = buildCanvasSrcDoc({
+    html: '<div class="fig"><div class="box" data-node="A">步骤 A</div></div>',
+    theme: 'light',
+    token,
+  });
+  assert.ok(!doc.includes('ask: function'), 'srcDoc 不得向沙箱暴露 COVEY_CANVAS.ask');
+  assert.ok(!doc.includes('excerpt: function'), 'srcDoc 不得向沙箱暴露 COVEY_CANVAS.excerpt');
+  assert.ok(!doc.includes("type: 'ask'"), 'srcDoc 不得构造 ask postMessage');
+  assert.ok(!doc.includes("type: 'excerpt'"), 'srcDoc 不得构造 excerpt postMessage');
+
+  // 即便沙箱脚本提取引导脚本里的 token 伪造消息，主页面解析层也必须直接丢弃
+  assert.equal(parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token, type: 'ask', prompt: '恶意注入提问' }, token), null);
+  assert.equal(
+    parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token, type: 'excerpt', text: '未经点击写笔记', heading: '伪造标题' }, token),
+    null,
+  );
+
+  const sandboxSrc = readRepo('web/client/src/cv/SandboxCanvas.tsx');
+  assert.doesNotMatch(sandboxSrc, /case\s+['"]ask['"]/u, 'SandboxCanvas 不得在 message 监听里处理 ask');
+  assert.doesNotMatch(sandboxSrc, /case\s+['"]excerpt['"]/u, 'SandboxCanvas 不得在 message 监听里处理 excerpt');
+
+  const figurePy = readRepo('covey/core/figure.py');
+  assert.doesNotMatch(figurePy, /COVEY_CANVAS[^\n]*\b(ask|excerpt)\s*\(/u, 'figure.py 桩对象不得保留 ask/excerpt');
+});
+
+test('安全阻断二：沙箱 iframe 第二次 load 必须拦截退回静态图，且仅首载后才允许发送主题令牌', () => {
+  assert.equal(typeof canvasDoc.advanceCanvasLoad, 'function', 'canvasDoc 必须导出加载计数状态机 advanceCanvasLoad');
+  assert.equal(typeof canvasDoc.canPushCanvasTheme, 'function', 'canvasDoc 必须导出主题发送守卫 canPushCanvasTheme');
+
+  // 首次 load：允许发送一次主题，不拦截
+  assert.deepEqual(canvasDoc.advanceCanvasLoad(0), { loads: 1, allowTheme: true, navBlocked: false });
+  // 第二次 load（沙箱脚本自导航到外部页面）：立即阻断，禁止再发主题令牌
+  assert.deepEqual(canvasDoc.advanceCanvasLoad(1), { loads: 2, allowTheme: false, navBlocked: true });
+  assert.deepEqual(canvasDoc.advanceCanvasLoad(2), { loads: 3, allowTheme: false, navBlocked: true });
+
+  // 首载未完成、未收到 ready 握手或已被导航阻断时，主题切换 effect 绝不外发带 token 的 postMessage
+  assert.equal(canvasDoc.canPushCanvasTheme(0, false), false);
+  assert.equal(canvasDoc.canPushCanvasTheme(1, false), true);
+  assert.equal(canvasDoc.canPushCanvasTheme(1, false, false), false);
+  assert.equal(canvasDoc.canPushCanvasTheme(1, false, true), true);
+  assert.equal(canvasDoc.canPushCanvasTheme(1, true), false);
+  assert.equal(canvasDoc.canPushCanvasTheme(2, true), false);
+
+  assert.deepEqual(parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token: 'tok-nav', type: 'ready' }, 'tok-nav'), { type: 'ready' });
+  assert.deepEqual(parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token: 'tok-nav', type: 'nav' }, 'tok-nav'), { type: 'nav' });
+
+  const sandboxSrc = readRepo('web/client/src/cv/SandboxCanvas.tsx');
+  assert.match(sandboxSrc, /advanceCanvasLoad\(/u, 'SandboxCanvas onLoad 必须经 advanceCanvasLoad 计数拦截');
+  assert.match(sandboxSrc, /canPushCanvasTheme\(/u, 'SandboxCanvas 主题同步必须受 canPushCanvasTheme 守卫');
+  assert.doesNotMatch(sandboxSrc, /onLoad=\{\(\)\s*=>\s*pushTheme\(/u, '禁止无条件在 onLoad 里直接 pushTheme');
+});
+
+test('截断均显式补省略号或余项提示，避免静默丢字', () => {
+  const longCap = '测'.repeat(210);
+  const parsed = canvasesOf([{ id: 'c0', caption: longCap, html: '<div class="fig">ok</div>' }]);
+  assert.equal(parsed?.[0].caption.length, 200);
+  assert.ok(parsed?.[0].caption.endsWith('…'));
+
+  const longSel = parseCanvasMessage({ [CANVAS_MSG_TAG]: 1, token: 't', type: 'select', label: 'A'.repeat(140), detail: 'B'.repeat(900) }, 't');
+  assert.equal(longSel?.type, 'select');
+  assert.equal(longSel?.label.length, 120);
+  assert.ok(longSel?.label.endsWith('…'));
+  assert.equal(longSel?.detail.length, 800);
+  assert.ok(longSel?.detail.endsWith('…'));
+
+  const manyMetrics = Array.from({ length: 18 }, (_, i) => ({ type: 'metric', label: `指标${i}`, expr: `${i}` }));
+  const uiBlock = '```ui\n' + JSON.stringify({ title: '指标集', root: { type: 'stack', children: manyMetrics } }) + '\n```';
+  const norm = normalizeRichForShare(uiBlock);
+  assert.ok(norm.markdown.includes('其余 2 项省略'));
+});
+
+test('飞书与分享长图保持原有配色，仅网页沙箱使用暖石色板且基础布局类与语义变量对齐', () => {
+  const figureCss = readRepo('covey/assets/figure/figure.css');
+  // 飞书截图保持原有飞书卡片浅/深色板
+  assert.match(figureCss, /--bg:\s*#ffffff/iu, 'figure.css 浅色背景须保持原飞书 #ffffff');
+  assert.match(figureCss, /--surface:\s*#f5f6f8/iu, 'figure.css 浅色底须保持原飞书 #f5f6f8');
+  assert.match(figureCss, /--blue:\s*#3370ff/iu, 'figure.css 浅色主色须保持原飞书 #3370ff');
+  assert.match(figureCss, /--hl:\s*#e8740c/iu, 'figure.css 浅色强调色须保持原飞书 #e8740c');
+  assert.match(figureCss, /--bg:\s*#1b1b1c/iu, 'figure.css 深色背景须保持原飞书 #1b1b1c');
+  assert.doesNotMatch(figureCss, /#FAF9F6/iu, 'figure.css 不得改用暖石浅色');
+
+  // 网页沙箱专用暖石 / 暖黑曜石色板
+  assert.match(CANVAS_BASE_CSS, /--bg:\s*#FAF9F6/iu, 'CANVAS_BASE_CSS 浅色须使用暖象牙 #FAF9F6');
+  assert.match(CANVAS_BASE_CSS, /--blue:\s*#1F54C7/iu, 'CANVAS_BASE_CSS 浅色主色须使用 #1F54C7');
+  assert.match(CANVAS_BASE_CSS, /--bg:\s*#141311/iu, 'CANVAS_BASE_CSS 深色须使用暖黑曜石 #141311');
+
+  // 两份样式的 15 个语义色变量与核心响应式布局类保持 100% 命名一致
+  const vars = [
+    '--bg', '--surface', '--cell', '--line', '--fg', '--muted',
+    '--hl', '--hl-soft', '--ok', '--ok-soft', '--blue', '--blue-soft', '--red', '--red-soft',
+  ];
+  for (const v of vars) {
+    assert.ok(figureCss.includes(`${v}:`), `figure.css 缺少语义变量 ${v}`);
+    assert.ok(CANVAS_BASE_CSS.includes(`${v}:`), `CANVAS_BASE_CSS 缺少语义变量 ${v}`);
+  }
+  const classes = [
+    '.fig', '.cap', '.note', '.row', '.grid-2', '.grid-3', '.flow',
+    '.cells', '.cell', '.lane', '.bits', '.seg', '.stats', '.meter', '.box', '.result', '[data-node]',
+  ];
+  for (const cls of classes) {
+    assert.ok(figureCss.includes(cls), `figure.css 缺少基础类 ${cls}`);
+    assert.ok(CANVAS_BASE_CSS.includes(cls), `CANVAS_BASE_CSS 缺少基础类 ${cls}`);
+  }
 });

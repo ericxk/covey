@@ -385,13 +385,14 @@ class SharedCardTest(unittest.TestCase):
 
 
 class WebTest(unittest.TestCase):
-    """What the page gets of a figure (app/web/web_collect.py figure_words, data contract v65)."""
+    """What the page gets of a figure (app/web/web_collect.py _resolve_figures, data contract v65 / v89)."""
 
     def words(self, text, page_figures, images):
-        from covey.app.web.web_collect import Collector
+        from covey.app.web.web_collect import _resolve_figures
 
-        me = SimpleNamespace(shared=SimpleNamespace(page_figures=page_figures), images=images, now=100.0)
-        return Collector.figure_words(me, text, "topic-1", 50)
+        shared = SimpleNamespace(page_figures=page_figures, page_canvas=False)
+        shown, _ = _resolve_figures(shared, images, 100.0, text, "topic-1", 50)
+        return shown
 
     def test_a_page_that_draws_figures_gets_each_picture_by_its_id_and_no_path(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -362,7 +362,7 @@ class WebContractTest(unittest.TestCase):
         sync = WebSync.__new__(WebSync)
         sync.contract_lock = __import__("threading").Lock()
         sync.page_contract = None
-        sync.shared = SimpleNamespace(page_figures=False, page_ui=False)
+        sync.shared = SimpleNamespace(page_figures=False, page_ui=False, page_canvas=False)
         sync.runtime = SimpleNamespace(log=lambda *_: None)
         sync.heard_answer({"contract": 66})
         self.assertEqual((sync.shared.page_figures, sync.shared.page_ui), (True, False))

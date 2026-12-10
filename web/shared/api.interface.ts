@@ -125,9 +125,10 @@ const CANVAS_VARY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,31}$/u;
 const CANVAS_IMAGE_ID_RE = /^[0-9a-f]{8,64}$/iu;
 const CANVAS_WHOLE_PAGE_RE = /<\s*(!doctype|html|head|body)\b/iu;
 
+const UTF8_ENCODER = new TextEncoder();
+
 function utf8ByteLength(s: string): number {
-  if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
-  return unescape(encodeURIComponent(s)).length;
+  return UTF8_ENCODER.encode(s).length;
 }
 
 /** v89：服务端接收与吐出一轮的交互画布时只留认得的字段并严格卡体积与单轮上限 */
@@ -143,7 +144,8 @@ export function canvasesOf(v: unknown): TurnCanvas[] | undefined {
     if (htmlBytes > TURN_CANVAS_HTML_MAX_BYTES || totalBytes + htmlBytes > TURN_CANVAS_TOTAL_MAX_BYTES) continue;
     const rawId: string = typeof o.id === 'string' ? o.id.trim().slice(0, 32) : '';
     const id: string = rawId || `c${out.length}`;
-    const caption: string = typeof o.caption === 'string' ? o.caption.replace(/\s+/gu, ' ').trim().slice(0, 200) : '';
+    const rawCap: string = typeof o.caption === 'string' ? o.caption.replace(/\s+/gu, ' ').trim() : '';
+    const caption: string = rawCap.length > 200 ? `${rawCap.slice(0, 199)}…` : rawCap;
     const item: TurnCanvas = { id, caption, html };
     if (typeof o.image_id === 'string' && CANVAS_IMAGE_ID_RE.test(o.image_id.trim())) {
       item.image_id = o.image_id.trim().toLowerCase();

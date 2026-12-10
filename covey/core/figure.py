@@ -13,6 +13,7 @@ import argparse
 import dataclasses
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,6 +41,7 @@ MONO = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", ui-monospace, mo
 THEMES = ("light", "dark")
 WHOLE_PAGE = re.compile(r"<\s*(!doctype|html|head|body)\b", re.IGNORECASE)
 _VARY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
+LOG = logging.getLogger(__name__)
 
 
 def mark_of(png) -> Path:
@@ -58,35 +60,52 @@ def digest(path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def _verified_digest(path) -> str | None:
+    """Return sha256 hex digest if ``path`` is an absolute file matching its ``.figure`` mark, else None."""
+    png = Path(path)
+    try:
+        if not (png.is_absolute() and png.is_file()):
+            return None
+        expected = mark_of(png).read_text(encoding="utf-8").strip()
+        actual = digest(png)
+        return actual if expected == actual else None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def made(path) -> bool:
     """Whether ``path`` is a picture ``covey figure`` drew and nobody changed since (its ``mark_of`` holds its sha256):
-    the only local file a figure uploads (feishu/outgoing_images.py figure_images, app/web/web_collect.py figure_words),
+    the only local file a figure uploads (feishu/outgoing_images.py figure_images, app/web/web_collect.py _resolve_figures),
     so a figure cannot carry another file of the machine to Feishu or the page."""
-    path = Path(path)
-    try:
-        return path.is_absolute() and path.is_file() and mark_of(path).read_text(encoding="utf-8").strip() == digest(path)
-    except (OSError, UnicodeDecodeError):
-        return False
+    return _verified_digest(path) is not None
 
 
 def read_canvas(path) -> dict | None:
     """Verified canvas sidecar bound to ``path`` via matching ``png_sha256`` (and ``made(path)``), or None if absent/invalid."""
     png = Path(path)
-    if not made(png):
+    sha = _verified_digest(png)
+    if sha is None:
         return None
     sidecar = canvas_mark_of(png)
+    if not sidecar.is_file():
+        return None
     try:
         raw = json.loads(sidecar.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError):
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        LOG.warning("忽略损坏的图解源码 %s：%s", sidecar.name, type(exc).__name__)
         return None
     if not isinstance(raw, dict) or raw.get("v") != 1:
+        LOG.warning("忽略格式不符的图解源码 %s", sidecar.name)
         return None
-    if str(raw.get("png_sha256") or "") != digest(png):
+    if str(raw.get("png_sha256") or "") != sha:
+        LOG.warning("忽略校验和不匹配的图解源码 %s", sidecar.name)
         return None
     html = raw.get("html")
     if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > CANVAS_MAX_BYTES:
+        LOG.warning("忽略空或超限的图解源码 %s", sidecar.name)
         return None
     if WHOLE_PAGE.search(html):
+        LOG.warning("忽略含整页标签的图解源码 %s", sidecar.name)
         return None
     vary_name = str(raw.get("vary_name") or "").strip()
     if vary_name and not _VARY_NAME.fullmatch(vary_name):
@@ -192,15 +211,14 @@ def system_has_chinese() -> bool:
     return bool(listed.stdout.strip())
 
 
-def page(fragment_text, css, state, name, theme, *, shot=True) -> str:
+def page(fragment_text, css, state, name, theme) -> str:
     """The whole document of one state: the stylesheet first, then ``window.FIG``, then the fragment."""
     params = {name: state.value} if name else {}
     script = ("window.FIG = " + json.dumps({**params, "theme": theme}, ensure_ascii=False).replace("</", "<\\/") + ";"
-              "window.COVEY_CANVAS = window.COVEY_CANVAS || {select(){}, ask(){}, excerpt(){}};")
-    body_cls = ' class="covey-shot"' if shot else ""
+              "window.COVEY_CANVAS = window.COVEY_CANVAS || {select(){}};")
     return ("<!doctype html><html><head><meta charset=\"utf-8\">"
             f"<style>:root {{ --sans: {SANS}; --mono: {MONO}; }}</style><style>{css}</style></head>"
-            f"<body{body_cls} data-theme=\"{theme}\"><script>{script}</script>\n{fragment_text}\n</body></html>")
+            f"<body class=\"covey-shot\" data-theme=\"{theme}\"><script>{script}</script>\n{fragment_text}\n</body></html>")
 
 
 def block(caption, states, pick) -> str:
@@ -275,22 +293,20 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
     failed = [row["error"] for row in found if not row.get("ok")]
     if failed:
         raise FigureError("\n".join(failed))
+    digests: dict[Path, str] = {}
     for state in states:  # What a figure may upload (``made``).
         if not state.png.is_file():
             raise FigureError(f"出图的浏览器说出好了，却没有 {state.png}")
-        mark_of(state.png).write_text(digest(state.png) + "\n", encoding="utf-8")
-        stale = canvas_mark_of(state.png)
-        if stale.exists():
-            try:
-                stale.unlink()
-            except OSError:
-                pass
+        sha = digest(state.png)
+        digests[state.png] = sha
+        mark_of(state.png).write_text(sha + "\n", encoding="utf-8")
+        canvas_mark_of(state.png).unlink(missing_ok=True)
     if len(text.encode("utf-8")) <= CANVAS_MAX_BYTES:
         default_png = states[pick].png
         sidecar = canvas_mark_of(default_png)
         payload = {
             "v": 1,
-            "png_sha256": digest(default_png),
+            "png_sha256": digests[default_png],
             "caption": caption,
             "html": text,
             "vary_name": name,

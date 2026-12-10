@@ -31,8 +31,12 @@ function formatMetricsMarkdown(items: [string, string, string][]): string {
 function formatUiMarkdown(spec: UiSpec): string {
   const out: string[] = [`**${spec.title}**`];
   if (spec.summary) out.push(spec.summary);
-  const lines = metricLines(spec).slice(0, 16);
-  if (lines.length) out.push(lines.map((line: string) => `- ${line}`).join('\n'));
+  const allLines = metricLines(spec);
+  const shown = allLines.slice(0, 16).map((line: string) => `- ${line}`);
+  if (allLines.length > 16) {
+    shown.push(`- …（其余 ${allLines.length - 16} 项省略）`);
+  }
+  if (shown.length) out.push(shown.join('\n'));
   return out.join('\n\n');
 }
 

@@ -1,8 +1,8 @@
 /**
- * 网页工作台隔离沙箱画布的文档拼装、安全消息校验与匹配工具（v89，零 React / DOM 依赖，Node 单测直接导入）。
+ * 网页工作台隔离沙箱图解的文档拼装、安全消息校验、导航计数守卫与匹配工具（v89，零 React / DOM 依赖，Node 单测直接导入）。
  * - 使用严格 CSP（default-src 'none'; connect-src 'none'）与无 allow-same-origin 的 iframe srcdoc 隔离执行；
- * - 注入与工作台一致的暖石浅/深语义变量与响应式基础类（与 covey/assets/figure/figure.css 同源）；
- * - 主页面仅接受经随机实例令牌校验且通过白名单清洗的纯文本 postMessage 事件。
+ * - 网页端使用工作台暖石浅/深语义色板（飞书与分享 PNG 仍保留 figure.css 原配色），并与 figure.css 共享同一套语义变量与布局类；
+ * - 主页面仅接受经随机实例令牌校验的只读交互事件（resize / select / selection / error / nav），写动作（摘录/追问）只由宿主按钮触发。
  */
 import type { TurnCanvas } from '@shared/api.interface';
 
@@ -57,13 +57,12 @@ export const CANVAS_BASE_CSS = `
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: var(--surface); color: var(--fg); }
-body { width: 100%; max-width: 100%; font: 400 13.5px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: auto; }
-body[data-mode="split"] { padding: 4px; background: var(--surface); }
+body { width: 100%; max-width: 100%; font: 400 13px/1.55 var(--sans); -webkit-font-smoothing: antialiased; overflow-x: auto; }
 .mono { font-family: var(--mono); }
 .tabular { font-variant-numeric: tabular-nums; }
 .fig { width: 100%; max-width: 100%; padding: 14px 16px; background: var(--surface); display: flex; flex-direction: column; gap: 12px; container-type: inline-size; }
 .cap { color: var(--muted); font-size: 12px; }
-.note { color: var(--muted); font-size: 11.5px; }
+.note { color: var(--muted); font-size: 11px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .grow { flex: 1; min-width: 0; }
 .arrow { text-align: center; color: var(--muted); line-height: 1; }
@@ -82,7 +81,7 @@ body[data-mode="split"] { padding: 4px; background: var(--surface); }
   .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 }
 .cells { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; }
-.cell { background: var(--cell); border-radius: 7px; text-align: center; padding: 6px 2px 4px; min-width: 0; }
+.cell { background: var(--cell); border-radius: 7px; text-align: center; padding: 5px 0 3px; min-width: 0; }
 .cell b { display: block; font-size: 18px; font-weight: 500; }
 .cell .sub { display: block; font-size: 11px; color: var(--muted); }
 .cell.hl { background: var(--hl-soft); }
@@ -114,7 +113,7 @@ body[data-mode="split"] { padding: 4px; background: var(--surface); }
 .meter .fill { position: absolute; left: 0; top: 8px; height: 6px; border-radius: 3px; background: var(--blue); }
 .meter .mark { position: absolute; top: 3px; width: 2px; height: 16px; background: var(--fg); opacity: .55; }
 .meter .lab { position: absolute; top: 19px; font-size: 11px; color: var(--muted); transform: translateX(-50%); white-space: nowrap; }
-.box { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 9px 11px; }
+.box { border: 1px solid var(--line); background: var(--bg); border-radius: 10px; padding: 8px 10px; }
 .box.hl { border-color: var(--hl); background: var(--hl-soft); }
 .box.ok { border-color: var(--ok); background: var(--ok-soft); }
 .box.blue { border-color: var(--blue); background: var(--blue-soft); }
@@ -165,12 +164,6 @@ export function buildCanvasSrcDoc(opts: CanvasDocOptions): string {
   window.COVEY_CANVAS = {
     select: function(label, detail) {
       post({ type: 'select', label: String(label || ''), detail: String(detail || '') });
-    },
-    ask: function(prompt) {
-      post({ type: 'ask', prompt: String(prompt || '') });
-    },
-    excerpt: function(text, heading) {
-      post({ type: 'excerpt', text: String(text || ''), heading: String(heading || '') });
     }
   };
   var lastH = 0;
@@ -228,6 +221,9 @@ export function buildCanvasSrcDoc(opts: CanvasDocOptions): string {
   }
   document.addEventListener('mouseup', reportSelection);
   document.addEventListener('keyup', reportSelection);
+  window.addEventListener('pagehide', function() {
+    post({ type: 'nav' });
+  });
   window.addEventListener('error', function(ev) {
     post({ type: 'error', message: String((ev && ev.message) || '脚本执行异常') });
   });
@@ -236,6 +232,7 @@ export function buildCanvasSrcDoc(opts: CanvasDocOptions): string {
     post({ type: 'error', message: String((reason && reason.message) || reason || '异步执行异常') });
   });
   window.addEventListener('load', function() {
+    post({ type: 'ready' });
     measure();
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(measure, function(){});
@@ -253,29 +250,53 @@ export function buildCanvasSrcDoc(opts: CanvasDocOptions): string {
 }
 
 export type CanvasBridgeEvent =
+  | { type: 'ready' }
   | { type: 'resize'; height: number }
   | { type: 'select'; label: string; detail: string }
   | { type: 'selection'; text: string }
-  | { type: 'ask'; prompt: string }
-  | { type: 'excerpt'; text: string; heading?: string }
-  | { type: 'error'; message: string };
+  | { type: 'error'; message: string }
+  | { type: 'nav' };
+
+export interface CanvasLoadState {
+  loads: number;
+  allowTheme: boolean;
+  navBlocked: boolean;
+}
+
+/** 沙箱 iframe 加载计数状态机：首次 load 允许下发主题，第二次起判定为异常跳转并立即拦截 */
+export function advanceCanvasLoad(prevLoads: number): CanvasLoadState {
+  const loads: number = Math.max(0, Math.floor(prevLoads)) + 1;
+  if (loads === 1) {
+    return { loads, allowTheme: true, navBlocked: false };
+  }
+  return { loads, allowTheme: false, navBlocked: true };
+}
+
+/** 仅当首载完成、未被跳转拦截且收到初始 srcDoc 的 ready 握手时，才允许向沙箱下发带令牌的主题消息 */
+export function canPushCanvasTheme(loads: number, navBlocked: boolean, ready = true): boolean {
+  return loads === 1 && !navBlocked && ready;
+}
 
 function cleanPlainText(raw: unknown, maxLen: number): string {
   if (typeof raw !== 'string') return '';
-  // 去掉控制字符（保留换行与常规空白）并裁到上限
-  return raw
+  // 去掉控制字符（保留换行与常规空白），超出上限时明确补省略号避免静默截断
+  const cleaned: string = raw
     .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, '')
     .replace(/[ \t]+/gu, ' ')
-    .trim()
-    .slice(0, maxLen);
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return maxLen > 1 ? `${cleaned.slice(0, maxLen - 1)}…` : '…';
 }
 
-/** 校验并解包沙箱 iframe 发来的 postMessage：令牌不匹配或消息类型不在白名单内一律丢弃 */
+/** 校验并解包沙箱 iframe 发来的 postMessage：仅放行只读 UI 事件，写动作须由宿主按钮触发 */
 export function parseCanvasMessage(raw: unknown, expectedToken: string): CanvasBridgeEvent | null {
   if (!expectedToken || !raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
   if (o[CANVAS_MSG_TAG] !== 1 || o.token !== expectedToken || typeof o.type !== 'string') return null;
   switch (o.type) {
+    case 'ready': {
+      return { type: 'ready' };
+    }
     case 'resize': {
       const h = Number(o.height);
       if (!Number.isFinite(h) || h <= 0) return null;
@@ -292,18 +313,11 @@ export function parseCanvasMessage(raw: unknown, expectedToken: string): CanvasB
       const text = cleanPlainText(o.text, 1200);
       return text ? { type: 'selection', text } : null;
     }
-    case 'ask': {
-      const prompt = cleanPlainText(o.prompt, 1200);
-      return prompt ? { type: 'ask', prompt } : null;
-    }
-    case 'excerpt': {
-      const text = cleanPlainText(o.text, 1200);
-      if (!text) return null;
-      const heading = cleanPlainText(o.heading, 120);
-      return heading ? { type: 'excerpt', text, heading } : { type: 'excerpt', text };
-    }
     case 'error': {
       return { type: 'error', message: cleanPlainText(o.message, 300) || '脚本执行异常' };
+    }
+    case 'nav': {
+      return { type: 'nav' };
     }
     default:
       return null;
@@ -337,7 +351,7 @@ export function formatCanvasExcerptText(caption: string, label?: string, detail?
   if (node && det && det !== node) return `【图解 · ${cap || '未命名'}】${node}：${det}`;
   if (node) return `【图解 · ${cap || '未命名'}】${node}`;
   if (det) return `【图解 · ${cap || '未命名'}】${det}`;
-  return `【图解】${cap || '交互图解'}`;
+  return `【图解】${cap || '图解'}`;
 }
 
 /** 按 img:<id>（首选）或归一化标题（兜底）为正文里的 figure 块匹配本轮同步的画布 */
@@ -370,9 +384,17 @@ export function matchTurnCanvas(
   return null;
 }
 
-/** 生成每个画布实例专属的随机通信令牌 */
+/** 生成每个图解沙箱实例专属的加密级随机通信令牌 */
 export function createCanvasToken(): string {
-  const c = typeof globalThis !== 'undefined' ? (globalThis as { crypto?: { randomUUID?: () => string } }).crypto : undefined;
+  const c =
+    typeof globalThis !== 'undefined'
+      ? (globalThis as { crypto?: { randomUUID?: () => string; getRandomValues?: (arr: Uint8Array) => Uint8Array } }).crypto
+      : undefined;
   if (c?.randomUUID) return c.randomUUID();
+  if (c?.getRandomValues) {
+    const bytes = new Uint8Array(16);
+    c.getRandomValues(bytes);
+    return Array.from(bytes, (b: number) => b.toString(16).padStart(2, '0')).join('');
+  }
   return `cvc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }

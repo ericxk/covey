@@ -214,8 +214,8 @@ UI_ON_FEISHU = "（这里是一个交互界面，在飞书里能调）"  # A ui 
 def _resolve_figures(shared, images, now, text, topic, at) -> tuple[str, list[dict]]:
     """Rewrite ``figure`` blocks for web sync and collect verified v89 sandbox canvases beside surviving PNG states."""
     text = str(text or "")
-    page_figures = bool(getattr(shared, "page_figures", False))
-    page_canvas = bool(getattr(shared, "page_canvas", False))
+    page_figures = bool(shared.page_figures)
+    page_canvas = bool(shared.page_canvas)
     canvases: list[dict] = []
     canvas_bytes = 0
     for block in rich_md.figures(text):
@@ -1684,7 +1684,7 @@ class Collector:
         look_key = (
             projects.enabled(), proposals_on, revisits_on, owner_send_on,
             turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
-            self.shared.page_figures, self.shared.page_ui, getattr(self.shared, "page_canvas", False),
+            self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas,
         )
         if look_key != self._look_rev_key:
             self._look_rev_key = look_key
@@ -2865,7 +2865,7 @@ class Collector:
         scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
         basis = (
             ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
-            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, getattr(self.shared, "page_canvas", False),
+            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas,
             mem_sig, images_sig, collab_sig, room_sig, intervals_sig, lead_sig, handover_sig, scope_sig,
             bool(ctx.form),
             str(ctx.latest.get("status") or "") if ctx.latest is not None else "",
@@ -3270,15 +3270,6 @@ class Collector:
         if origin_message_id:
             by_message[origin_message_id] = data
 
-    def figure_words(self, text, topic, at) -> str:
-        """An agent's words ``text`` as the page draws its figures (core/rich_md.py figure, data contract FIGURES_FROM): each
-        local picture by its id (``img:<id>``; it goes up as a turn's images do, web_images.WebImages.refs, the page fetching it
-        again until it is there), for a page that draws figures; for an older page, or one without images, a figure is its
-        caption and a line that it shows on Feishu. No local path reaches the page; a picture ``covey figure`` did not draw
-        (core/figure.py made; an uploaded Feishu key too) or one past the days the page keeps images is left out."""
-        shown, _ = _resolve_figures(self.shared, self.images, self.now, text, topic, at)
-        return shown
-
     def ui_words(self, text) -> str:
         """An agent's words ``text`` as the page draws its ui blocks (core/rich_md.py ui, data contract UI_FROM): as they
         are for a page that draws them and whose cut (web_sync.clip) halves none; else each as its words (its title, summary
@@ -3533,7 +3524,7 @@ class Collector:
             project_style=project.get("style"),
             page_figures=self.shared.page_figures,
             page_ui=self.shared.page_ui,
-            page_canvas=getattr(self.shared, "page_canvas", False),
+            page_canvas=self.shared.page_canvas,
             rows_prefix=(base.rows_prefix + tuple(s_rows)) if base else tuple(s_rows),
             records_prefix=(base.records_prefix + tuple(s_records)) if base else tuple(s_records),
             questions_prefix=(base.questions_prefix + tuple(s_questions)) if base else tuple(s_questions),
@@ -3574,7 +3565,7 @@ class Collector:
         pid = str(project.get("id") or "")
         if (cached.project_id != pid or cached.project_style != project.get("style")
                 or cached.page_figures != self.shared.page_figures or cached.page_ui != self.shared.page_ui
-                or cached.page_canvas != getattr(self.shared, "page_canvas", False)):
+                or cached.page_canvas != self.shared.page_canvas):
             return False
         if not (_seq_matches(cached.rows_prefix, rows)
                 and _seq_matches(cached.records_prefix, records)
