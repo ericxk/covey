@@ -533,7 +533,7 @@ class TreeAndStateTest(Fixture):
     def test_state_and_doctor(self):
         self.fake(answers={"screen_state": {"ok": True, "session": "active", "displays": [], "frontmost": {},
                                             "windows": [], "windows_total": 0, "windows_omitted": 0},
-                           "permissions": {"ok": True, "version": self.mu.VERSION, "accessibility": True,
+                           "permissions": {"ok": True, "version": self.mu.HELPER_VERSION, "accessibility": True,
                                            "screen_recording": False,
                                            "policy": {"effective": "silent"}}})
         code, body = self.cli_json("desktop", "state", "--device", "macmini")
@@ -637,6 +637,26 @@ class HelperSourceTest(unittest.TestCase):
         audit = self.swift[self.swift.index("final class Audit"):self.swift.index("final class Awake")]
         self.assertIn('row["payload_bytes"] = text.utf8.count', audit)
         self.assertNotIn('row["text"]', audit)
+
+    def test_helper_version_is_one_number_everywhere(self):
+        """插件出小版本不改助手时，Mac 上的助手不算旧版；助手源码改了要三处一起升。"""
+        mu = load_module()
+        self.assertIn(f'let helperVersion = "{mu.HELPER_VERSION}"', self.swift)
+        plist = (HELPER / "CoveyMacHelper" / "Info.plist").read_text(encoding="utf-8")
+        self.assertEqual(plist.count(f"<string>{mu.HELPER_VERSION}</string>"), 2)
+
+    def test_connect_script_knows_both_ways_ssh_prints_a_remote_forward(self):
+        """Mac 的 ssh 配置里已配过同一个 RemoteForward 时不再加 -R（加了会撞端口、隧道起不来）。"""
+        line = next(l for l in self.connect.splitlines() if "grep -qiE" in l and "remoteforward" in l)
+        pattern = line[line.index('grep -qiE "') + len('grep -qiE "'):line.index('"; then')]
+        for printed, found in (("remoteforward 2222 [127.0.0.1]:22", True),
+                               ("remoteforward [127.0.0.1]:2222 [127.0.0.1]:22", True),
+                               ("remoteforward 22220 [127.0.0.1]:22", False),
+                               ("remoteforward [localhost]:2223 [127.0.0.1]:22", False)):
+            with self.subTest(printed=printed):
+                done = subprocess.run(["bash", "-c", f'printf "%s\\n" "$LINE" | grep -qiE "{pattern}"'],
+                                      env={"PATH": "/usr/bin:/bin", "PORT": "2222", "LINE": printed}, timeout=30)
+                self.assertEqual(done.returncode == 0, found)
 
     def test_connect_script_template(self):
         self.assertIn("__COVEY_PUBLIC_KEY__", self.connect)

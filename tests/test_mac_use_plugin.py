@@ -27,7 +27,7 @@ from covey.service import plugin_dev
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "mac-use"
 INDEX_PATH = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / f"mac-use-{VERSION}.tar.gz"
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",

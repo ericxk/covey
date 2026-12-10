@@ -32,9 +32,10 @@ if ! /usr/bin/nc -z 127.0.0.1 22 >/dev/null 2>&1; then
   echo "· 远程登录还没开：在刚打开的设置页里把「远程登录」打开"
 fi
 
-# 以前照老步骤在 ~/.ssh/config 里给这台开发机配过同一个 RemoteForward 的，ssh 连上就会自己转发；再加 -R 会撞端口
+# 以前照老步骤在 ~/.ssh/config 里给这台开发机配过同一个 RemoteForward 的，ssh 连上就会自己转发；再加 -R 会撞端口。
+# ssh -G 把它写成 "remoteforward 2222 [127.0.0.1]:22"，配置里写了监听地址的是 "remoteforward [127.0.0.1]:2222 …"
 FORWARD="<string>-R</string><string>$PORT:127.0.0.1:22</string>"
-if /usr/bin/ssh -G "$DEV" 2>/dev/null | grep -qi "^remoteforward $PORT "; then
+if /usr/bin/ssh -G "$DEV" 2>/dev/null | grep -qiE "^remoteforward (\[[^]]*\]:)?$PORT "; then
   FORWARD=""
 fi
 

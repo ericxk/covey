@@ -5,11 +5,13 @@
 - 自动列出 devices.json 里的 Mac（自检记下是 Darwin 的，或名字带 mac 的），一台一行：一个状态徽章（在线、离线、待授权）、
   一句短副标题（默认 · 仅网页或桌面操控 · 锁屏状态，或者卡在哪一步）。合盖离线是常态，用中性灰，不标红。
 - 行内动作只有要用的：两台以上时非默认的「设为默认」、「开启桌面操控」/「切回仅网页」（办公主力机原地确认一次，30 分钟
-  自动关）、离线时「重连命令」、「检查」。浏览器、窗口都自动挑，不在页面上设置。
+  自动关）、经反向隧道接的 Mac 离线时「重连命令」（早先接入、偏好里没记用户名的也有）、「检查」，和每行最后的「移除」
+  （原地确认，清掉设备登记、本插件的偏好、接入脚本和它写的 ssh 别名，Mac 上的文件不动；删空了回到添加表单）。
+  浏览器、窗口都自动挑，不在页面上设置。
 - 底部「添加 Mac」：只填 Mac 用户名和可选的连开发机 SSH 别名，跑随包 ``mac_use.py setup --register``（设备名、隧道端口自动
   挑），给一条在 Mac 终端里粘一次的命令；连通后命令自动收起。一台 Mac 都没有时直接展开，不连 ssh、不报红。
 - 开启桌面操控后在后台把助手的安装脚本推到 Mac，只给一条 ``bash ~/.covey/install-mac-helper.sh``；授权好了自动收起。
-  命令卡片带 ``copy_text``，前端能一键复制；不能复制的前端照样在说明里看得到命令。
+  命令只放在命令卡片的 ``copy_text`` 复制框里，说明里不再贴一遍。
 - 用户允许过的普通 App 列在下面，能撤销（没有就不显示）。
 """
 from __future__ import annotations
@@ -27,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 PLUGIN_ID = "mac-use"
 PAGE_ID = "mac_use"
 RPC_WORKERS = 4
@@ -294,19 +296,24 @@ class MacUseRuntime:
         if mode == "desktop" and prefs.desktop_until:
             kind += f"（{time.strftime('%H:%M', time.localtime(prefs.desktop_until))} 自动关）"
         check = {"action_id": "check", "label": "检查"}
+        remove = {"action_id": "remove", "label": "移除", "danger": True,
+                  "confirm_text": f"从 Covey 的常用设备里移除「{mac.title}」，清掉 Mac Use 给它生成的接入命令和 ssh 别名；"
+                                  "Mac 上的文件不动，之后可以重新添加。"}
         row = {"id": mac.alias, "title": mac.title}
         if not mac.writable:
             return dict(row, badge="只读设备", tone="warn", subtitle="在 设置 › 工作空间 › 常用设备 里改成可写才能用",
-                        actions=[check])
+                        actions=[check, remove])
         if report is None:
             return dict(row, badge="检查中" if running else "待检查", tone="run" if running else "stop",
-                        subtitle=lead + kind, actions=[check])
+                        subtitle=lead + kind, actions=[check, remove])
         failed = next((c for c in report.get("checks") or () if c.get("ok") is False), None)
         online = failed is None or failed.get("key") not in ("device", "ssh")
         if not online:
-            actions = [{"action_id": "reconnect", "label": "重连命令"}] if prefs.mac_user else []
+            # 自检认出是反向隧道没在听，或是在这里添加的：都能沿用原来的端口给一条重连命令
+            tunnel = failed.get("error_code") == "tunnel_down" or bool(prefs.mac_user)
+            actions = [{"action_id": "reconnect", "label": "重连命令"}] if tunnel else []
             return dict(row, badge="离线", tone="stop", subtitle=f"{lead}{kind} · 合盖或反向隧道未连接",
-                        actions=actions + [check])
+                        actions=actions + [check, remove])
         actions = []
         if count > 1 and mac.alias != default:
             actions.append({"action_id": "set_default", "label": "设为默认"})
@@ -317,7 +324,7 @@ class MacUseRuntime:
                             "confirm_text": "这是办公主力机：桌面操控开 30 分钟后自动关，期间每个写操作都先问你。"})
         else:
             actions.append({"action_id": "desktop_on", "label": "开启桌面操控"})
-        actions.append(check)
+        actions += [check, remove]
         screen = SCREEN_SHORT.get(str(report.get("screen")), "")
         if mode == "desktop":
             desk = report.get("desktop") if isinstance(report.get("desktop"), dict) else None
@@ -332,10 +339,9 @@ class MacUseRuntime:
     @staticmethod
     def _command_card(key: str, label: str, status: str, tone: str, command: str, after: str, button: str,
                       action: str) -> dict[str, Any]:
-        """一条要用户在 Mac 终端里粘贴的命令：copy_text 给能复制的前端，description 里也留着命令给不能复制的。"""
+        """一条要用户在 Mac 终端里粘贴的命令：命令只放在 copy_text 复制框里，说明只讲执行完点什么，不再贴一遍命令。"""
         field = {"key": key, "type": "status", "label": label, "status_text": status, "tone": tone,
-                 "description": f"{after}命令：{command}" if command else after,
-                 "button_label": button, "button_action_id": action}
+                 "description": after, "button_label": button, "button_action_id": action}
         if command:
             field.update(copy_text=command, copy_label="复制命令")
         return {"id": key, "kind": "fields", "fields": [field]}
@@ -409,9 +415,11 @@ class MacUseRuntime:
             pending = sorted(self._connect.items())
         for alias, command in pending:
             label = "在 Mac 终端粘贴执行" if len(pending) == 1 else f"在 {titles.get(alias, alias)} 的终端粘贴执行"
+            rename = (f"先把命令里的「{cli.DEV_SSH_PLACEHOLDER}」换成你在 Mac 上 ssh 开发机用的名字；"
+                      if cli.DEV_SSH_PLACEHOLDER in command else "")
             cards.append(self._command_card(f"connect_{alias}", label, "待完成", "wait", command,
-                                            "执行完点「我已执行，检查连接」，连通后这里自动收起。", "我已执行，检查连接",
-                                            "check_connect"))
+                                            f"{rename}执行完点「我已执行，检查连接」，连通后这里自动收起。",
+                                            "我已执行，检查连接", "check_connect"))
         if cards:
             cards.append({"id": "connect_note", "kind": "notice", "tone": "info",
                           "text": "命令会自动写入专用公钥、配好反向隧道并打开「远程登录」设置页；首次控制浏览器时在 Mac 上点一次「允许」即可。"})
@@ -472,6 +480,7 @@ class MacUseRuntime:
             "desktop_on": self._action_desktop_on,
             "desktop_off": self._action_desktop_off,
             "reconnect": self._action_reconnect,
+            "remove": self._action_remove,
             "revoke_app": self._action_revoke_app,
             "toggle_add_mac": self._action_toggle_add,
             "setup_mac": self._action_setup_mac,
@@ -580,14 +589,36 @@ class MacUseRuntime:
         return {"ok": True, "toast": f"{mac.title} 切回仅网页；Mac 现在连不上，连上后点一次「检查」同步给桌面助手"}
 
     def _action_reconnect(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        mac, cfg = self._target(payload)
-        prefs = cfg.prefs(mac.alias)
-        if not prefs.mac_user:
-            return _fail("not_connected_here", "这台 Mac 不是在这里接入的，请确认它开着、和开发机之间的连接正常")
-        cli.write_connect_script(self._home(), mac.alias, cli.public_key(self._home()), prefs.port)
+        """沿用原来的设备名和隧道端口重写接入脚本（mac_use.py reconnect：用户名和端口按 ssh 配置或偏好认），给一条命令。"""
+        mac, _cfg = self._target(payload)
+        code, body = self._runner.run(["reconnect", "--device", mac.alias, "--json"], SETUP_TIMEOUT)
+        if code != 0 or body is None or not body.get("ok"):
+            why = (body or {}).get("message") or f"退出码 {code}"
+            return _fail("reconnect_failed", _clip(f"没生成重连命令：{why}", 300))
         with self._lock:
-            self._connect[mac.alias] = cli.connect_command(mac.alias, prefs.dev_ssh)
-        return {"ok": True, "toast": "在 Mac 终端粘贴下方命令，重新挂上隧道"}
+            self._connect[mac.alias] = str(body["mac_command"])
+        return {"ok": True, "toast": "在 Mac 终端粘贴下方命令，重新挂上隧道（以后断了会自动重连）"}
+
+    def _action_remove(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """移除一台 Mac：清掉设备登记、偏好、接入脚本和本插件写的 ssh 别名（cli.remove_device），连同这里记着的状态。"""
+        mac, _cfg = self._target(payload)
+        done = cli.remove_device(self._paths, self._home(), mac.alias)
+        with self._lock:
+            self._connect.pop(mac.alias, None)
+            if mac.alias in self._unsynced:
+                self._unsynced.discard(mac.alias)
+                cli.write_private(self._unsynced_file(), json.dumps(sorted(self._unsynced)) + "\n")
+        with self._doctors.lock:
+            for book in (self._doctors.reports, self._doctors.checked, self._doctors.again):
+                book.pop(mac.alias, None)
+        with self._pushes.lock:
+            self._pushes.states.pop(mac.alias, None)
+        _log(f"removed {mac.alias}: {'; '.join(done)}")
+        ssh_config = self._home() / ".ssh" / "config"
+        if ssh_config.is_file() and cli.has_host(ssh_config.read_text(encoding="utf-8"), mac.alias):
+            return {"ok": True, "toast": f"已移除 {mac.title}，Mac 上的文件没动；~/.ssh/config 里的 Host {mac.alias} "
+                                         "不是 Mac Use 写的，留着没动"}
+        return {"ok": True, "toast": f"已移除 {mac.title}，Mac 上的文件没动"}
 
     def _action_revoke_app(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         alias, _sep, app = str(payload.get("id") or "").partition("|")

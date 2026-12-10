@@ -555,6 +555,133 @@ class SetupTest(Fixture):
         self.assertFalse((self.home / ".ssh").exists())
 
 
+class ReconnectTest(Fixture):
+    """离线的反向隧道 Mac 重新接上：沿用设备名和端口，早先接入、偏好里没记用户名的也行。"""
+
+    def setUp(self):
+        super().setUp()
+        (self.home / ".ssh").mkdir()
+        (self.home / ".ssh" / "covey_office_mac").write_text("PRIVATE-TEST-ONLY\n", encoding="utf-8")
+        (self.home / ".ssh" / "covey_office_mac.pub").write_text("ssh-ed25519 AAAATESTKEY covey-mac-use\n",
+                                                                 encoding="utf-8")
+        no_keygen = mock.patch.object(self.mu.subprocess, "run", side_effect=AssertionError("不该跑子进程"))
+        no_keygen.start()
+        self.addCleanup(no_keygen.stop)
+
+    def settings(self, **conf):
+        return mock.patch.object(self.mu, "ssh_settings", return_value=conf)
+
+    def test_an_old_mac_reuses_user_and_port_from_the_ssh_config(self):
+        with self.settings(hostname="127.0.0.1", port="2222", user="alice"):
+            code, body = self.cli_json("reconnect", "--device", "office-mac")
+        self.assertEqual(code, 0, body)
+        self.assertEqual((body["device"], body["port"]), ("office-mac", 2222))
+        self.assertEqual(body["mac_command"], "ssh 你连开发机的ssh名 'cat ~/.config/covey/mac-connect-office-mac.sh' | bash")
+        text = self.mu.connect_script_path(self.home, "office-mac").read_text(encoding="utf-8")
+        self.assertIn("PORT='2222'", text)
+        self.assertIn("KEY='ssh-ed25519 AAAATESTKEY covey-mac-use'", text)
+        self.assertNotIn("PRIVATE-TEST-ONLY", text + json.dumps(body, ensure_ascii=False))
+        self.assertFalse((self.home / ".ssh" / "config").exists())       # ssh 配置里那段本来就在，不动
+        prefs = self.mu.load_config(self.paths()).prefs("office-mac")
+        self.assertEqual((prefs.mac_user, prefs.port, prefs.is_workstation), ("alice", 2222, True))
+
+    def test_the_dev_ssh_name_given_when_added_goes_into_the_command(self):
+        self.mu.save_device_prefs(self.paths(), "macmini", dev_ssh="devbox")
+        with self.settings(hostname="localhost", port="2230", user="bob"):
+            body = self.mu.reconnect(self.paths(), self.home, "macmini")
+        self.assertEqual(body["mac_command"],
+                         "ssh devbox 'cat ~/.config/covey/mac-connect-macmini.sh' | bash -s -- devbox")
+
+    def test_a_lost_ssh_block_comes_back_from_the_prefs(self):
+        self.mu.save_device_prefs(self.paths(), "macmini", mac_user="bob", port=2230)
+        with self.settings(hostname="macmini", port="22", user="tester"):
+            body = self.mu.reconnect(self.paths(), self.home, "macmini")
+        self.assertEqual(body["port"], 2230)
+        text = (self.home / ".ssh" / "config").read_text(encoding="utf-8")
+        self.assertIn(self.mu.SSH_MARK + "\nHost macmini\n", text)
+        self.assertIn("Port 2230", text)
+        self.assertIn("User bob", text)
+        self.assertIn("PORT='2230'", self.mu.connect_script_path(self.home, "macmini").read_text(encoding="utf-8"))
+
+    def test_a_mac_not_behind_a_tunnel_has_no_reconnect_command(self):
+        with self.settings(hostname="192.0.2.5", port="22", user="me"):
+            code, body = self.cli_json("reconnect", "--device", "macmini")
+        self.assertEqual((code, body["error_code"]), (4, "not_a_tunnel"))
+        self.assertFalse(self.mu.connect_script_path(self.home, "macmini").exists())
+        with self.settings(hostname="127.0.0.1", port="22", user="me"):
+            self.assertEqual(self.cli_json("reconnect", "--device", "macmini")[1]["error_code"], "bad_tunnel")
+
+    def test_ssh_settings_carry_the_registered_ssh_options(self):
+        relay = {"host": "macmini-relay", "options": ["-F", "/x/cfg"]}
+        self.write_devices({"macmini": {"title": "Mac mini", "ssh": relay, "access": "write"}},
+                           profiles={"macmini": "Darwin"})
+        mac = self.mu.pick_device(self.paths(), self.mu.load_config(self.paths()), "macmini")
+        done = subprocess.CompletedProcess([], 0, "hostname 192.0.2.5\nport 22\nuser me\n", "")
+        with mock.patch.object(self.mu.subprocess, "run", return_value=done) as run:
+            self.assertEqual(self.mu.ssh_settings(mac), {"hostname": "192.0.2.5", "port": "22", "user": "me"})
+        self.assertEqual(run.call_args.args[0], ["ssh", "-G", "-F", "/x/cfg", "macmini-relay"])
+        bad = subprocess.CompletedProcess([], 255, "", "Bad configuration option")
+        with mock.patch.object(self.mu.subprocess, "run", return_value=bad), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.mu.ssh_settings(mac), {})
+        self.assertIn("Bad configuration option", err.getvalue())
+
+    def test_a_new_mac_never_takes_the_port_of_an_old_mac_whose_tunnel_is_down(self):
+        old_mac = {"office-mac": 2222}
+        with mock.patch.object(self.mu, "loopback_port", side_effect=lambda mac: old_mac.get(mac.alias)), \
+                mock.patch.object(self.mu, "tunnel_open", return_value=False):
+            self.assertEqual(self.mu.next_port(self.paths()), 2223)
+
+
+class RemoveTest(Fixture):
+    """移除一台 Mac：只清本插件和 Covey 设备登记里的，别处写的 ssh 配置和 Mac 上的文件不动。"""
+
+    def test_remove_clears_registration_prefs_script_and_only_its_own_ssh_block(self):
+        ssh = self.home / ".ssh"
+        ssh.mkdir()
+        mine = self.mu.SSH_BLOCK.format(alias="macmini", port=2224, user="me", key="/k")
+        theirs = "Host office-mac\n    HostName 127.0.0.1\n    Port 2222\n"
+        (ssh / "config").write_text("Host other\n    HostName example.test\n" + mine + theirs, encoding="utf-8")
+        self.mu.save_device_prefs(self.paths(), "macmini", mac_user="me", port=2224)
+        self.mu.save_default_device(self.paths(), "macmini")
+        self.mu.save_default_device(self.paths(), "macmini", desktop=True)
+        self.mu.save_device_prefs(self.paths(), "office-mac", window_hint="内网")
+        script = self.mu.connect_script_path(self.home, "macmini")
+        script.parent.mkdir(parents=True)
+        script.write_text("echo hi\n", encoding="utf-8")
+        done = self.mu.remove_device(self.paths(), self.home, "macmini")
+        self.assertEqual(len(done), 4, done)
+        devices = json.loads((self.data / "devices.json").read_text(encoding="utf-8"))["devices"]
+        self.assertEqual(sorted(devices), ["office-mac", "testbox"])
+        self.assertEqual((self.data / "devices.json").stat().st_mode & 0o777, 0o600)
+        self.assertIn("macmini", json.loads((self.data / "devices.json.bak-covey-mac-use").read_text(encoding="utf-8"))
+                      ["devices"])
+        cfg = self.mu.load_config(self.paths())
+        self.assertEqual(([p.alias for p in cfg.devices], cfg.default_browser_device, cfg.default_desktop_device),
+                         (["office-mac"], "", ""))
+        self.assertEqual(cfg.prefs("office-mac").window_hint, "内网")
+        self.assertFalse(script.exists())
+        self.assertEqual((ssh / "config").read_text(encoding="utf-8"),
+                         "Host other\n    HostName example.test\n" + theirs)
+        self.assertTrue((ssh / "config.bak-covey-mac-use").is_file())
+        kept = self.mu.remove_device(self.paths(), self.home, "office-mac")
+        self.assertIn("~/.ssh/config 里的 Host office-mac 不是 Mac Use 写的，没动", kept)
+        self.assertIn("Host office-mac", (ssh / "config").read_text(encoding="utf-8"))
+        self.assertIn("没有 office-mac", self.mu.remove_device(self.paths(), self.home, "office-mac")[0])
+        self.assertFalse([c for c in self.calls()])                     # 不连 Mac
+        with self.assertRaises(self.mu.Problem):
+            self.mu.remove_device(self.paths(), self.home, "../x")
+
+    def test_drop_host_block_only_takes_the_marked_block_of_that_alias(self):
+        mine = self.mu.SSH_BLOCK.format(alias="mac-2", port=2223, user="me", key="/k")
+        self.assertEqual(self.mu.drop_host_block(mine.lstrip("\n"), "mac-2"), "")
+        self.assertIsNone(self.mu.drop_host_block(mine, "mac-3"))
+        self.assertIsNone(self.mu.drop_host_block("Host mac-2\n    Port 2223\n", "mac-2"))
+        tail = "\tHost other\nHost next\n"
+        self.assertEqual(self.mu.drop_host_block("Host a\n" + mine + "Host next\n", "mac-2"), "Host a\nHost next\n")
+        self.assertTrue(self.mu.drop_host_block(mine + tail, "mac-2").endswith("Host next\n"))
+
+
 class MacScriptTest(unittest.TestCase):
     """mac_browser.js：语法（有 node 时）和几条硬规矩。"""
 

@@ -14,6 +14,7 @@ Brave 窗口里后台开临时标签页，读完按标签 id 关掉，不把浏�
   browser doctor|windows|read|shot|eval   静默档网页通道；--json 的字段和退出码是给别的插件转交用的稳定契约
   desktop doctor|state|screenshot|tree|act|sync|helper-install-cmd   桌面操控档
   setup                                   开发机这一侧接入一台 Mac：专用钥匙、ssh 别名、登记设备，给出 Mac 上粘一次的命令
+  reconnect                               经反向隧道接的 Mac 断了：沿用原来的设备名和端口，再给一条 Mac 上粘一次的命令
   devices                                 列出找到的 Mac 设备和各自的偏好
 
 退出码：0 正常；1 命令用法错；2 被拦截（网页被条件访问或设备证书拦截，或桌面操控被护栏拦下）；3 要登录；
@@ -42,7 +43,8 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
+HELPER_VERSION = "1.1.0"             # Mac 上的桌面助手该是哪版：helper/ 源码变了才升，插件小版本不逼用户重装
 PLUGIN_ID = "mac-use"
 MAC_SCRIPT = Path(__file__).resolve().with_name("mac_browser.js")
 
@@ -54,6 +56,7 @@ DEFAULT_PORT = 2222                  # 开发机上反向隧道的端口（转�
 KEY_NAME = "covey_office_mac"        # 开发机上专用的 ssh 钥匙 ~/.ssh/covey_office_mac；老的接入沿用同一把，不用重配 Mac
 MODES = ("silent", "desktop")        # 静默档只开浏览器后台标签；桌面操控档要 Mac 上装桌面助手
 APPS = ("auto", "Google Chrome", "Microsoft Edge", "Brave Browser")   # 只认这几个 Chromium 浏览器，不让 osascript 碰别的 App
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 LOCK_WAIT = 90                       # 同一台 Mac 上别的话题在用浏览器时最多等多久
 POLL = 1.0
 TUNNEL_PROBE_SECONDS = 3             # 反向隧道端口没在听就马上说，不等 ssh 超时
@@ -287,6 +290,7 @@ class MacDevice:
     ssh_host: str
     writable: bool
     os_name: str          # 设备自检记下的系统（Darwin）；从没自检过是空的
+    ssh_options: tuple = ()   # devices.json 里这台登记的额外 ssh 参数（如 -F 另一份配置），解 ssh 设置时一起带上
 
 
 def read_devices(paths: Paths) -> dict:
@@ -328,7 +332,9 @@ def mac_devices(paths: Paths, cfg: Config) -> list[MacDevice]:
             continue
         ssh = entry.get("ssh") if isinstance(entry.get("ssh"), dict) else {}
         host = ssh.get("host") if isinstance(ssh.get("host"), str) and ssh.get("host") else alias
-        found.append(MacDevice(alias, title, host, entry.get("access") == "write", os_name))
+        options = ssh.get("options") if isinstance(ssh.get("options"), list) else []
+        found.append(MacDevice(alias, title, host, entry.get("access") == "write", os_name,
+                               tuple(o for o in options if isinstance(o, str))))
     return found
 
 
@@ -388,8 +394,9 @@ def reach_fix(dev: MacDevice) -> list:
 
 def tunnel_fix(port: int) -> list:
     return [f"开发机 127.0.0.1:{port} 没有在监听：Mac 那条带 RemoteForward 的 ssh 现在没连着这台开发机。",
-            "在 Mac 终端重新 ssh 连一次开发机（`ssh -fN <你连开发机的别名>`）；出现 “remote port forwarding failed” "
-            f"就是转发没成。确认连的是这台开发机（{socket.gethostname()}）。"]
+            "在网页工作台 设置 › 插件 › Mac Use 里点这台 Mac 的「重连命令」，在 Mac 终端粘贴一次：会装好登录后自启、"
+            "断了自动重连的隧道（命令行：mac_use.py reconnect --device <设备名>）。",
+            f"确认 Mac 连的是这台开发机（{socket.gethostname()}）；出现 “remote port forwarding failed” 就是端口被占或转发没成。"]
 
 
 def permission_fix() -> list:
@@ -422,18 +429,26 @@ def covey_cli(paths: Paths) -> str:
     return ""
 
 
-def loopback_port(host: str):
-    """ssh 别名指向本机回环地址（经反向隧道）时返回端口；不是或看不出来时 None。"""
+def ssh_settings(mac: MacDevice) -> dict:
+    """``ssh -G`` 解出来的这台 Mac 最终的 ssh 设置（带上 devices.json 里登记的 ssh 参数，只解析不连接）；解不出来是空的。"""
     try:
-        done = subprocess.run(["ssh", "-G", host], capture_output=True, text=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
+        done = subprocess.run(["ssh", "-G", *mac.ssh_options, mac.ssh_host], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as exc:
+        say(f"ssh -G {mac.ssh_host} 没跑成：{exc}", err=True)
+        return {}
+    if done.returncode != 0:
+        say(f"ssh -G {mac.ssh_host} 解不出 ssh 设置：{(done.stderr or '').strip()}", err=True)
+        return {}
+    return {key: value.strip() for key, value in
+            (line.split(" ", 1) for line in (done.stdout or "").splitlines() if " " in line)}
+
+
+def loopback_port(mac: MacDevice):
+    """这台 Mac 的 ssh 指向本机回环地址（经反向隧道）时返回端口；不是或看不出来时 None。"""
+    conf = ssh_settings(mac)
+    if conf.get("hostname") not in LOOPBACK_HOSTS or not conf.get("port", "").isdigit():
         return None
-    conf = dict(line.split(" ", 1) for line in (done.stdout or "").splitlines() if " " in line)
-    if conf.get("hostname", "").strip() not in ("127.0.0.1", "localhost", "::1"):
-        return None
-    with contextlib.suppress(ValueError):
-        return int(conf.get("port", "22").strip())
-    return None
+    return int(conf["port"])
 
 
 def tunnel_open(port: int) -> bool:
@@ -493,7 +508,7 @@ class Device:
 
     def reach(self) -> str:
         """连得上就返回屏幕状态（active / locked / away / unknown）：经反向隧道的先 3 秒探端口，再跑只读的 ioreg。"""
-        port = loopback_port(self.mac_device.ssh_host)
+        port = loopback_port(self.mac_device)
         if port is not None and not tunnel_open(port):
             raise Problem(f"{self.alias} 的反向隧道 127.0.0.1:{port} 没有在监听", EXIT_SETUP, "tunnel_down", tunnel_fix(port))
         body = self.run(["/usr/sbin/ioreg", "-n", "Root", "-d1"], IOREG_SECONDS)
@@ -1289,8 +1304,9 @@ def desktop_doctor(paths: Paths, cfg: Config, alias: str = "") -> dict:
         add("helper", "桌面助手", False, str(exc), exc.fix, exc.error_code)
         return report(mac, mode, screen)
     version = str(got.get("version") or "")
-    add("helper", "桌面助手", version == VERSION, f"在跑，版本 {version}",
-        [] if version == VERSION else [f"助手是旧版（插件是 {VERSION}）：" + install_fix(mac.alias)[0]], "helper_outdated")
+    add("helper", "桌面助手", version == HELPER_VERSION, f"在跑，版本 {version}",
+        [] if version == HELPER_VERSION else [f"助手是旧版（要 {HELPER_VERSION}）：" + install_fix(mac.alias)[0]],
+        "helper_outdated")
     add("accessibility", "辅助功能权限", got.get("accessibility") is True,
         "有" if got.get("accessibility") else "没有", [HELPER_FIXES["no_accessibility"]], "no_accessibility")
     add("screen_recording", "屏幕录制权限", got.get("screen_recording") is True,
@@ -1512,8 +1528,9 @@ def print_desktop(report: dict) -> None:
 
 # ---------------------------------------------------------------- setup：开发机这一侧
 
+SSH_MARK = "# covey mac-use：经反向隧道连 Mac（mac_use.py setup 写的）"   # 移除时只认带这行的那段
 SSH_BLOCK = """
-# covey mac-use：经反向隧道连 Mac（mac_use.py setup 写的）
+""" + SSH_MARK + """
 Host {alias}
     HostName 127.0.0.1
     Port {port}
@@ -1525,6 +1542,7 @@ Host {alias}
 
 
 DEV_SSH_RE = re.compile(r"[A-Za-z0-9._-]+(?:@[A-Za-z0-9._-]+)?")
+DEV_SSH_PLACEHOLDER = "你连开发机的ssh名"      # 不知道 Mac 上连开发机用哪个名字时，命令里留这个占位让用户换掉
 CONNECT_TEMPLATE = Path(__file__).resolve().parents[3] / "helper" / "mac-connect.sh"
 
 
@@ -1548,7 +1566,7 @@ def connect_command(alias: str, dev_ssh: str) -> str:
     source = f"'cat ~/.config/covey/mac-connect-{alias}.sh'"
     if dev_ssh:
         return f"ssh {dev_ssh} {source} | bash -s -- {dev_ssh}"
-    return f"ssh 你连开发机的ssh名 {source} | bash"
+    return f"ssh {DEV_SSH_PLACEHOLDER} {source} | bash"
 
 
 def next_alias(paths: Paths) -> str:
@@ -1563,8 +1581,10 @@ def next_alias(paths: Paths) -> str:
 
 
 def next_port(paths: Paths) -> int:
-    """新 Mac 的隧道端口：从 2222 往上找一个别的 Mac 没用、开发机本机也没在听的（最多找 100 个）。"""
-    used = {p.port for p in load_config(paths).devices}
+    """新 Mac 的隧道端口：从 2222 往上找一个别的 Mac 没用、开发机本机也没在听的（最多找 100 个）。别的 Mac 用着的端口
+    既看偏好里记的，也看它的 ssh 配置：早先接入的 Mac 偏好里没记端口，隧道一断就不在听，不能当成空闲的再分出去。"""
+    cfg = load_config(paths)
+    used = {p.port for p in cfg.devices} | {loopback_port(m) for m in mac_devices(paths, cfg)}
     for port in range(DEFAULT_PORT, DEFAULT_PORT + 100):
         if port not in used and not tunnel_open(port):
             return port
@@ -1595,28 +1615,7 @@ def setup(paths: Paths, home: Path, alias: str, mac_user: str, port: int = 0, re
         raise Problem("Mac 用户名不对（在 Mac 终端运行 whoami 看）", EXIT_USAGE, "bad_args")
     if not 1024 <= int(port) <= 65535:
         raise Problem("隧道端口要在 1024 到 65535 之间", EXIT_USAGE, "bad_args")
-    ssh_dir = home / ".ssh"
-    ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key = ssh_dir / KEY_NAME
-    done = []
-    if key.is_file():
-        done.append(f"专用钥匙 ~/.ssh/{KEY_NAME} 已有，没动")
-    else:
-        made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "covey-mac-use", "-f", str(key)],
-                              capture_output=True, text=True, timeout=60)
-        if made.returncode != 0:
-            raise Problem(f"生成钥匙失败：{(made.stderr or '').strip()[-200:]}", EXIT_SETUP, "keygen_failed")
-        done.append(f"生成专用钥匙 ~/.ssh/{KEY_NAME}（私钥只在这台开发机）")
-    config = ssh_dir / "config"
-    text = config.read_text(encoding="utf-8") if config.is_file() else ""
-    if has_host(text, alias):
-        done.append(f"~/.ssh/config 里已有 Host {alias}，没动")
-    else:
-        if text:
-            shutil.copy2(str(config), str(config) + ".bak-covey-mac-use")
-        block = SSH_BLOCK.format(alias=alias, port=port, user=mac_user, key=key)
-        write_private(config, text.rstrip("\n") + ("\n" if text else "") + block)
-        done.append(f"~/.ssh/config 加了 Host {alias}（127.0.0.1:{port}，用户 {mac_user}）")
+    done = [ensure_key(home), ensure_host(home, alias, int(port), mac_user)]
     save_device_prefs(paths, alias, mac_user=mac_user, port=int(port), dev_ssh=dev_ssh)
     if register:
         done.append(register_device(paths, alias))
@@ -1624,6 +1623,99 @@ def setup(paths: Paths, home: Path, alias: str, mac_user: str, port: int = 0, re
     write_connect_script(home, alias, pub, int(port))
     return {"ok": True, "device": alias, "port": int(port), "done": done, "public_key": pub,
             "mac_command": connect_command(alias, dev_ssh), "mac_steps": mac_steps(int(port), pub)}
+
+
+def ensure_key(home: Path) -> str:
+    """开发机上的专用钥匙：已有就不动，没有就生成（私钥只在开发机，不读出来）。"""
+    ssh_dir = home / ".ssh"
+    ssh_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = ssh_dir / KEY_NAME
+    if key.is_file():
+        return f"专用钥匙 ~/.ssh/{KEY_NAME} 已有，没动"
+    made = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "covey-mac-use", "-f", str(key)],
+                          capture_output=True, text=True, timeout=60)
+    if made.returncode != 0:
+        raise Problem(f"生成钥匙失败：{(made.stderr or '').strip()[-200:]}", EXIT_SETUP, "keygen_failed")
+    return f"生成专用钥匙 ~/.ssh/{KEY_NAME}（私钥只在这台开发机）"
+
+
+def ensure_host(home: Path, alias: str, port: int, mac_user: str) -> str:
+    """~/.ssh/config 里经反向隧道连这台 Mac 的 Host 别名：已有就不动，没有就在末尾加一段（改之前留一份备份）。"""
+    config = home / ".ssh" / "config"
+    text = config.read_text(encoding="utf-8") if config.is_file() else ""
+    if has_host(text, alias):
+        return f"~/.ssh/config 里已有 Host {alias}，没动"
+    if text:
+        shutil.copy2(str(config), str(config) + ".bak-covey-mac-use")
+    block = SSH_BLOCK.format(alias=alias, port=port, user=mac_user, key=home / ".ssh" / KEY_NAME)
+    write_private(config, text.rstrip("\n") + ("\n" if text else "") + block)
+    return f"~/.ssh/config 加了 Host {alias}（127.0.0.1:{port}，用户 {mac_user}）"
+
+
+def reconnect(paths: Paths, home: Path, alias: str) -> dict:
+    """经反向隧道接的 Mac 断了以后重新接上：沿用原来的设备名和隧道端口，重写接入脚本，给一条 Mac 终端里粘一次的命令
+    （和添加时同一个脚本：装登录后自启、断了自动重连的隧道）。用户名和端口先按 ssh 配置（早先接入、偏好里没记的 Mac
+    也认得），ssh 配置里那段被删了的再按在这里添加时记下的偏好补回来；都不是经反向隧道接的就说没有重连命令。"""
+    cfg = load_config(paths)
+    mac = pick_device(paths, cfg, alias)
+    prefs = cfg.prefs(mac.alias)
+    conf = ssh_settings(mac)
+    lost_host = False
+    if conf.get("hostname") in LOOPBACK_HOSTS and conf.get("port", "").isdigit():
+        user, port = prefs.mac_user or conf.get("user", ""), int(conf["port"])
+    elif prefs.mac_user and conf.get("hostname") == mac.ssh_host == mac.alias and not mac.ssh_options:
+        user, port, lost_host = prefs.mac_user, prefs.port, True
+    else:
+        raise Problem(f"{mac.title} 不是经反向隧道接的，没有重连命令", EXIT_SETUP, "not_a_tunnel", reach_fix(mac))
+    if not MAC_USER_RE.fullmatch(user) or not 1024 <= port <= 65535:
+        raise Problem(f"{mac.title} 的 ssh 配置里用户名或隧道端口不对（{user}，{port}）", EXIT_SETUP, "bad_tunnel",
+                      [f"在 ~/.ssh/config 的 Host {mac.ssh_host} 里改好 User 和 Port，或在设置页移除后重新添加。"])
+    done = [ensure_key(home)] + ([ensure_host(home, mac.alias, port, user)] if lost_host else [])
+    save_device_prefs(paths, mac.alias, mac_user=user, port=port)
+    write_connect_script(home, mac.alias, public_key(home), port)
+    return {"ok": True, "device": mac.alias, "port": port, "done": done,
+            "mac_command": connect_command(mac.alias, prefs.dev_ssh)}
+
+
+def drop_host_block(text: str, alias: str) -> str | None:
+    """去掉 setup 写的那段 Host <别名>（只认紧跟在本插件标记行后面的），别的原样留着；没有这段返回 None。"""
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines[:-1]):
+        if line.strip() != SSH_MARK or lines[index + 1].split() != ["Host", alias]:
+            continue
+        end = index + 2
+        while end < len(lines) and lines[end].startswith((" ", "\t")):
+            end += 1
+        start = index - 1 if index and not lines[index - 1].strip() else index     # setup 在这段前面空了一行
+        return "".join(lines[:start] + lines[end:])
+    return None
+
+
+def remove_device(paths: Paths, home: Path, alias: str) -> list:
+    """移除一台 Mac，好删了重新添加：devices.json 里的登记（改前留一份备份）、本插件的偏好和默认设备、给它生成的接入
+    脚本、setup 写的那段 ssh 别名。别处写的 ssh 配置、开发机的专用钥匙和 Mac 上的文件都不动。返回做了哪些事。"""
+    if not ALIAS_RE.fullmatch(alias):
+        raise Problem(f"设备名 {alias!r} 不对", EXIT_USAGE, "bad_args")
+    done = [unregister_device(paths, alias)]
+    update_config(paths, lambda cfg: dataclasses.replace(
+        cfg, devices=tuple(p for p in cfg.devices if p.alias != alias),
+        default_browser_device="" if cfg.default_browser_device == alias else cfg.default_browser_device,
+        default_desktop_device="" if cfg.default_desktop_device == alias else cfg.default_desktop_device))
+    done.append("清掉了 Mac Use 里这台的偏好")
+    script = connect_script_path(home, alias)
+    if script.is_file():
+        script.unlink()
+        done.append(f"删了接入脚本 ~/.config/covey/{script.name}")
+    config = home / ".ssh" / "config"
+    text = config.read_text(encoding="utf-8") if config.is_file() else ""
+    kept = drop_host_block(text, alias)
+    if kept is not None:
+        shutil.copy2(str(config), str(config) + ".bak-covey-mac-use")
+        write_private(config, kept)
+        done.append(f"~/.ssh/config 去掉了 Mac Use 写的 Host {alias}")
+    elif has_host(text, alias):
+        done.append(f"~/.ssh/config 里的 Host {alias} 不是 Mac Use 写的，没动")
+    return done
 
 
 def _lock_root(paths: Paths) -> str | None:
@@ -1718,6 +1810,26 @@ def register_device(paths: Paths, alias: str) -> str:
     return f"devices.json 登记了 {alias}（可写）"
 
 
+def unregister_device(paths: Paths, alias: str) -> str:
+    """把这台从 devices.json 去掉（和登记拿同一把锁）；改之前把原文件留成 devices.json.bak-covey-mac-use。"""
+    path = paths.devices_file
+    with devices_lock(paths):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            before = json.loads(raw)
+        except FileNotFoundError:
+            return f"devices.json 里没有 {alias}"
+        except (OSError, ValueError) as exc:
+            raise Problem(f"devices.json 读不了，没敢改：{exc}", EXIT_SETUP, "bad_devices") from exc
+        rows = before.get("devices") if isinstance(before, dict) else None
+        if not isinstance(rows, dict) or alias not in rows:
+            return f"devices.json 里没有 {alias}，没动"
+        write_private(path.with_name(path.name + ".bak-covey-mac-use"), raw)
+        after = dict(before, devices={name: row for name, row in rows.items() if name != alias})
+        write_private(path, json.dumps(after, ensure_ascii=False, indent=2) + "\n")
+    return f"devices.json 里去掉了 {alias}（原文件留在 devices.json.bak-covey-mac-use）"
+
+
 # ---------------------------------------------------------------- 命令行
 
 class Parser(argparse.ArgumentParser):
@@ -1808,6 +1920,10 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--register", action="store_true", help="同时把这台 Mac 登记成可写的 Covey 设备")
     st.add_argument("--dev-ssh", default="", help="Mac 上平时连这台开发机用的 ssh 名（可不填，Mac 上运行时再问）")
     st.add_argument("--json", action="store_true", help="打印一个 JSON 对象")
+
+    rc = subs.add_parser("reconnect", help="经反向隧道接的 Mac 断了：沿用设备名和端口，再给一条 Mac 上粘一次的命令")
+    rc.add_argument("--device", default="", help="哪台 Mac（默认设置页里选的）")
+    rc.add_argument("--json", action="store_true", help="打印一个 JSON 对象")
 
     dv = subs.add_parser("devices", help="列出找到的 Mac 设备和各自的偏好")
     dv.add_argument("--json", action="store_true", help="打印一个 JSON 对象")
@@ -1932,9 +2048,12 @@ def main(argv=None) -> int:
             return run_browser(args, paths)
         if args.cmd == "desktop":
             return run_desktop(args, paths)
-        if args.cmd == "setup":
-            done = setup(paths, home, args.device, args.mac_user, args.port, register=args.register,
-                         dev_ssh=args.dev_ssh)
+        if args.cmd in ("setup", "reconnect"):
+            if args.cmd == "setup":
+                done = setup(paths, home, args.device, args.mac_user, args.port, register=args.register,
+                             dev_ssh=args.dev_ssh)
+            else:
+                done = reconnect(paths, home, args.device)
             if args.json:
                 say(json.dumps(done, ensure_ascii=False))
             else:

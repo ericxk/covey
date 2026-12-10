@@ -19,6 +19,12 @@ ssh <你连开发机的 ssh 名> 'cat ~/.config/covey/mac-connect-office-mac.sh'
 
 在 Mac 的终端里粘贴运行：把开发机公钥加进 `~/.ssh/authorized_keys`；远程登录没开就打开它的设置页；能免密连开发机时装一个登录后自启、断了自动重连的反向隧道 LaunchAgent（`com.covey.mac-tunnel`），否则在这个终端里连一次挂到后台；看一眼浏览器的「允许 Apple 事件中的 JavaScript」开没开。不用 sudo，不改 Mac 的 ssh 配置，重跑是安全的。回设置页点「我已执行，检查连接」，连通后命令自动收起。
 
+### 断了重连、移除
+
+经反向隧道接的 Mac 离线时（自检报 `tunnel_down`，或是在这里添加的），行里有「重连命令」：`mac_use.py reconnect --device <设备名>` 沿用原来的设备名和隧道端口，用户名和端口先看 `ssh -G` 解出来的 ssh 配置（早先接入、偏好里没记用户名的 Mac 也认得），ssh 配置里那段被删了的再按偏好补回来；重写接入脚本，给同一条 Mac 终端命令。这次能免密连开发机的 Mac 会装上登录后自启、断了自动重连的隧道，以前手动 `ssh -fN` 挂的隧道睡眠或换网络后就断的问题不再有。经跳板直连、不走反向隧道的 Mac 没有重连命令。
+
+每行最后有「移除」（原地确认一次）：去掉 `devices.json` 里的登记（改前留一份 `devices.json.bak-covey-mac-use`）、本插件的偏好和默认设备、接入脚本，以及 `setup` 写的那段 ssh 别名（只认带本插件标记行的那段，别的工具写的不动）。开发机的专用钥匙和 Mac 上的文件都不动。删空了页面回到添加表单，重新添加会沿用原来的设备名。
+
 ## 桌面操控档和桌面助手
 
 经 ssh 跑的命令归在 sshd 名下，拿不到辅助功能和屏幕录制权限，所以桌面权限只给一个极薄的原生助手：
@@ -31,7 +37,7 @@ ssh <你连开发机的 ssh 名> 'cat ~/.config/covey/mac-connect-office-mac.sh'
                     permissions / screen_state / capture / ax_tree / ax_act / gui_act
 ```
 
-- 开启桌面操控时，开发机经已有的 ssh 把 `helper/install.sh` 推成 `~/.covey/install-mac-helper.sh`、源码推到 `~/.covey/mac-helper/src/`，页面只给一条 `bash ~/.covey/install-mac-helper.sh`。用户在 **Mac 本机终端**运行：先用不弹窗的 `xcode-select -p` 确认有命令行工具，几秒钟本地编译、本机签名，注册 LaunchAgent，再以助手自己的身份弹一次系统授权并打开「辅助功能」「屏幕录制」两个开关页。经 ssh 运行会直接拒绝（经 ssh 注册的 LaunchAgent 不在图形会话里，也拿不到授权）。源码没变就不重编，系统给的权限不会掉。`--uninstall` 停掉并删除。
+- 开启桌面操控时，开发机经已有的 ssh 把 `helper/install.sh` 推成 `~/.covey/install-mac-helper.sh`、源码推到 `~/.covey/mac-helper/src/`，页面只给一条 `bash ~/.covey/install-mac-helper.sh`。用户在 **Mac 本机终端**运行：先用不弹窗的 `xcode-select -p` 确认有命令行工具，几秒钟本地编译、本机签名，注册 LaunchAgent，再以助手自己的身份弹一次系统授权并打开「辅助功能」「屏幕录制」两个开关页。经 ssh 运行会直接拒绝（经 ssh 注册的 LaunchAgent 不在图形会话里，也拿不到授权）。源码没变就不重编，系统给的权限不会掉。助手自己的版本（`mac_use.py` 的 `HELPER_VERSION`）只在 `helper/` 源码变了时才升，插件出小版本时 Mac 上装好的助手不会被当成旧版。`--uninstall` 停掉并删除。
 - 截屏用 ScreenCaptureKit，窗口优先、原分辨率、JPEG 85，旁边存一份 `.json` 记窗口号、左上角坐标和缩放；控件树按节点数、深度、字数和时间预算读，超了明确说停在哪，窗口按屏幕窗口号编号（`w<窗口号>/…`，切换窗口顺序不会认错）；操作先走辅助功能的后台动作（`AXPress`、`AXSetValue` 等，不抢焦点，要带控件角色核对），不行再走前台的 CGEvent。操作期间 `caffeinate -dimsu -t 600 -w <助手 pid>`，助手退出或 10 分钟没操作自己结束；办公主力机只用 `-ims`，不压显示器休眠和自动锁屏。请求带截止时刻，助手排队等过了就不做，避免开发机重试变成重复点击。助手要 macOS 14 或更新。
 
 ### 四道护栏（开发机和助手各查一遍）
@@ -47,7 +53,7 @@ ssh <你连开发机的 ssh 名> 'cat ~/.config/covey/mac-connect-office-mac.sh'
 
 ## 设置页「我的 Mac」
 
-一台 Mac 一行：一个状态（在线、离线用中性灰、待授权）、一句短副标题（默认 · 仅网页或桌面操控 · 锁屏状态，或卡在哪一步），行内只有要用的动作：两台以上时非默认的「设为默认」、「开启桌面操控」/「切回仅网页」、离线时「重连命令」、「检查」。浏览器和窗口自动挑（运行中的 Chromium 浏览器，优先已开着目标域名的普通窗口），不在页面上设置。用户允许过的普通 App 列在下面，能撤销。命令卡片带 `copy_text`，说明里也留着命令。
+一台 Mac 一行：一个状态（在线、离线用中性灰、待授权）、一句短副标题（默认 · 仅网页或桌面操控 · 锁屏状态，或卡在哪一步），行内只有要用的动作：两台以上时非默认的「设为默认」、「开启桌面操控」/「切回仅网页」、反向隧道断了时「重连命令」、「检查」和「移除」。浏览器和窗口自动挑（运行中的 Chromium 浏览器，优先已开着目标域名的普通窗口），不在页面上设置。用户允许过的普通 App 列在下面，能撤销。命令只放在卡片的复制框（`copy_text`）里，说明里不再贴一遍。
 
 偏好存在 `<数据根>/plugins/config/mac-use.json`：
 
@@ -82,7 +88,7 @@ python3 <入口> browser read|shot|eval <URL> \
 3. 结果：标准输出一个 JSON 对象，成功和出错是同一组字段：`ok`、`engine`（恒为 `mac`）、`device`、`mode`、`status`（`ok` / `blocked` / `login` / `error`）、`title`、`url`、`final_url`、`text`、`screenshot`、`notes`、`error_code`、`hint`；成功时另有 `eval`、`window`、`closed`、`kept_tab`、`screen`，带了 `--from-plugin` 时回写 `from_plugin`。
 4. 退出码：`0` 正常；`1` 命令用法错；`2` 页面被条件访问或设备证书拦截；`3` 要登录；`4` Mac 链路或环境没就绪（`error_code` 如 `no_mac_device`、`device_not_registered`、`tunnel_down`、`device_offline`、`browser_not_running`、`not_authorized`）；`5` 浏览器运行失败（如 `mac_timeout`、`browser_failed`、`busy`）。
 
-这一段从 1.0.0 起没变，1.1.0 只加了 `desktop` 命令组。同一台 Mac 同时只让一个调用动浏览器：锁在插件数据目录下按设备分开（`device-<别名>.lock`），不同的 Mac 互不等。
+这一段从 1.0.0 起没变，1.1.0 只加了 `desktop` 命令组，1.1.1 加了 `reconnect`。同一台 Mac 同时只让一个调用动浏览器：锁在插件数据目录下按设备分开（`device-<别名>.lock`），不同的 Mac 互不等。
 
 ## 测试
 

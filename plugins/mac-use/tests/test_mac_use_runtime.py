@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import time
@@ -40,6 +41,13 @@ def doctor_offline(alias):
          "fix": ["开发机 127.0.0.1:2222 没有在监听："], "error_code": "tunnel_down"}]}
 
 
+def doctor_unreachable(alias):
+    """不经反向隧道接的 Mac（比如经跳板直连）连不上：没有重连命令可给。"""
+    report = doctor_offline(alias)
+    report["checks"][1].update(detail="没有答复", error_code="device_offline")
+    return report
+
+
 def doctor_js_off(alias):
     report = doctor_ok(alias)
     report["ok"] = False
@@ -65,6 +73,7 @@ class RuntimeFixture(unittest.TestCase):
         self.doctor = {"office-mac": doctor_ok("office-mac"), "macmini": doctor_offline("macmini")}
         self.desktop_doctor = {}
         self.sync_ok = True
+        self.reconnect_reply = None          # None：照常给一条带占位的命令；否则 (退出码, JSON) 原样回
         self.out = io.StringIO()
         self.rt = self.rt_mod.MacUseRuntime(out_stream=self.out, environ={"PATH": "/usr/bin:/bin",
                                                                             "COVEY_USER_HOME": str(self.home)})
@@ -85,6 +94,12 @@ class RuntimeFixture(unittest.TestCase):
             return 0, {"ok": True, "command": "bash ~/.covey/install-mac-helper.sh", "pushed": []}
         if args[:2] == ["desktop", "sync"]:
             return (0, {"ok": True}) if self.sync_ok else (4, {"ok": False})
+        if args[0] == "reconnect":
+            alias = args[args.index("--device") + 1]
+            if self.reconnect_reply is not None:
+                return self.reconnect_reply
+            return 0, {"ok": True, "device": alias, "port": 2222, "done": [],
+                       "mac_command": f"ssh 你连开发机的ssh名 'cat ~/.config/covey/mac-connect-{alias}.sh' | bash"}
         if args[0] == "setup":
             alias = "mac-2"
             dev = args[args.index("--dev-ssh") + 1] if "--dev-ssh" in args else ""
@@ -104,7 +119,7 @@ class RuntimeFixture(unittest.TestCase):
             (folder / "profile.json").write_text(json.dumps({"os": os_name}), encoding="utf-8")
 
     def init(self, **extra):
-        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.0", "data_dir": str(self.tmp / "plugin-data"),
+        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.1", "data_dir": str(self.tmp / "plugin-data"),
                   "config": {}, "secrets": {}, "connections": {}, "data_home": str(self.data),
                   "state_dir": str(self.state_dir)}
         params.update(extra)
@@ -152,7 +167,7 @@ class HandshakeTest(RuntimeFixture):
         res = self.init()
         self.assertTrue(res["ok"])
         self.assertEqual(res["capabilities"], ["settings_pages"])
-        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.0")
+        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.1")
         with self.assertRaises(self.rt_mod._RpcErr) as caught:
             self.rt.handle_request("nope", {})
         self.assertEqual(caught.exception.code, self.rt_mod.ERR_METHOD_NOT_FOUND)
@@ -217,18 +232,22 @@ class DevicesViewTest(RuntimeFixture):
         self.init()
 
     def test_one_row_a_mac_offline_is_neutral_grey(self):
+        self.doctor["macmini"] = doctor_unreachable("macmini")
         view = self.settled_view()
         rows = self.rows(view)
         self.assertEqual(sorted(rows), ["macmini", "office-mac"])
         office, mini = rows["office-mac"], rows["macmini"]
         self.assertEqual((office["title"], office["badge"], office["tone"]), ("办公 Mac", "在线", "done"))
         self.assertEqual(office["subtitle"], "默认 · 仅网页 · 未锁屏")
-        self.assertEqual(self.actions(office), ["desktop_on", "check"])
+        self.assertEqual(self.actions(office), ["desktop_on", "check", "remove"])
         self.assertTrue(office["actions"][0]["danger"])                    # 办公主力机开桌面操控先确认一次
         self.assertIn("30 分钟", office["actions"][0]["confirm_text"])
+        remove = office["actions"][-1]
+        self.assertEqual((remove["label"], remove["danger"]), ("移除", True))   # 移除原地确认一次
+        self.assertIn("Mac 上的文件不动", remove["confirm_text"])
         self.assertEqual((mini["badge"], mini["tone"]), ("离线", "stop"))
         self.assertEqual(mini["subtitle"], "仅网页 · 合盖或反向隧道未连接")
-        self.assertEqual(self.actions(mini), ["check"])                    # 不是在这里接入的，没有重连命令
+        self.assertEqual(self.actions(mini), ["check", "remove"])          # 不是经反向隧道接的，没有重连命令
         entry = self.section(view, "add_entry")["fields"][0]
         self.assertEqual((entry["label"], entry["button_label"], entry["button_action_id"]),
                          ("连接另一台 Mac", "添加 Mac", "toggle_add_mac"))
@@ -244,7 +263,7 @@ class DevicesViewTest(RuntimeFixture):
         row = self.rows(self.settled_view())["macmini"]
         self.assertEqual((row["badge"], row["tone"]), ("待授权", "wait"))
         self.assertEqual(row["subtitle"], "请在浏览器菜单勾上「允许 Apple 事件中的 JavaScript」")
-        self.assertEqual(self.actions(row), ["set_default", "desktop_on", "check"])
+        self.assertEqual(self.actions(row), ["set_default", "desktop_on", "check", "remove"])
 
     def test_set_default_and_check(self):
         self.doctor["macmini"] = doctor_ok("macmini")
@@ -277,7 +296,7 @@ class DevicesViewTest(RuntimeFixture):
         command = "ssh devbox 'cat ~/.config/covey/mac-connect-mac-2.sh' | bash -s -- devbox"
         self.assertEqual((card["label"], card["status_text"], card["tone"]), ("在 Mac 终端粘贴执行", "待完成", "wait"))
         self.assertEqual((card["copy_text"], card["copy_label"]), (command, "复制命令"))
-        self.assertIn(command, card["description"])                         # 不能复制的前端也看得到命令
+        self.assertEqual(card["description"], "执行完点「我已执行，检查连接」，连通后这里自动收起。")  # 命令只在复制框里出现一次
         self.assertEqual((card["button_label"], card["button_action_id"]), ("我已执行，检查连接", "check_connect"))
         self.assertIn("远程登录", self.section(view, "connect_note")["text"])
         self.assertNotIn("connect_mac", {s["id"] for s in view["sections"]})  # 生成后表单收起
@@ -287,17 +306,82 @@ class DevicesViewTest(RuntimeFixture):
         self.assertNotIn("connect_mac-2", {s["id"] for s in self.settled_view()["sections"]})
 
     def test_reconnect_command_for_a_mac_added_here(self):
+        """在这里添加过的 Mac（偏好里记着用户名），哪怕自检没认出是隧道，也给重连命令。"""
+        self.doctor["macmini"] = doctor_unreachable("macmini")
         (self.data / "plugins" / "config").mkdir(parents=True)
         (self.data / "plugins" / "config" / "mac-use.json").write_text(json.dumps({"devices": {
             "macmini": {"mac_user": "me", "port": 2224, "dev_ssh": "devbox"}}}), encoding="utf-8")
         row = self.rows(self.settled_view())["macmini"]
-        self.assertEqual(self.actions(row), ["reconnect", "check"])
+        self.assertEqual(self.actions(row), ["reconnect", "check", "remove"])
+        command = "ssh devbox 'cat ~/.config/covey/mac-connect-macmini.sh' | bash -s -- devbox"
+        self.reconnect_reply = (0, {"ok": True, "device": "macmini", "port": 2224, "done": [], "mac_command": command})
         self.assertTrue(self.act("reconnect", id="macmini")["ok"])
-        script = self.home / ".config" / "covey" / "mac-connect-macmini.sh"
-        self.assertIn("PORT='2224'", script.read_text(encoding="utf-8"))
-        self.assertNotIn("PRIVATE-TEST-ONLY", script.read_text(encoding="utf-8"))
+        self.assertIn(["reconnect", "--device", "macmini", "--json"], self.calls)
         card = self.section(self.view(), "connect_macmini")["fields"][0]
-        self.assertEqual(card["copy_text"], "ssh devbox 'cat ~/.config/covey/mac-connect-macmini.sh' | bash -s -- devbox")
+        self.assertEqual(card["copy_text"], command)
+        self.assertEqual(card["description"], "执行完点「我已执行，检查连接」，连通后这里自动收起。")
+
+    def test_an_old_tunnel_mac_without_prefs_gets_a_reconnect_command_too(self):
+        """早先接入的 Mac 偏好里没记用户名：自检认出反向隧道没在听，就给重连命令，不再只剩「检查」。"""
+        self.assertFalse((self.data / "plugins" / "config" / "mac-use.json").exists())
+        row = self.rows(self.settled_view())["macmini"]
+        self.assertEqual(self.actions(row), ["reconnect", "check", "remove"])
+        self.assertIn("在 Mac 终端粘贴", self.act("reconnect", id="macmini")["toast"])
+        card = self.section(self.view(), "connect_macmini")["fields"][0]
+        command = "ssh 你连开发机的ssh名 'cat ~/.config/covey/mac-connect-macmini.sh' | bash"
+        self.assertEqual((card["copy_text"], card["copy_label"]), (command, "复制命令"))
+        self.assertTrue(card["description"].startswith("先把命令里的「你连开发机的ssh名」换成"))
+        self.assertNotIn(command, card["description"])
+
+    def test_reconnect_says_why_when_no_command_can_be_made(self):
+        self.settled_view()
+        self.reconnect_reply = (4, {"ok": False, "error_code": "not_a_tunnel",
+                                    "message": "Mac mini 不是经反向隧道接的，没有重连命令"})
+        res = self.act("reconnect", id="macmini")
+        self.assertEqual(res["error_code"], "reconnect_failed")
+        self.assertIn("不是经反向隧道接的", res["error_text"])
+        self.assertNotIn("connect_macmini", {s["id"] for s in self.view()["sections"]})
+
+    def test_remove_clears_what_this_plugin_made_and_empties_back_to_the_add_form(self):
+        cli = self.rt_mod.cli
+        config_dir = self.data / "plugins" / "config"
+        config_dir.mkdir(parents=True)
+        (config_dir / "mac-use.json").write_text(json.dumps({"default_browser_device": "macmini", "devices": {
+            "macmini": {"mac_user": "me", "port": 2224}, "office-mac": {"window_hint": "内网"}}}), encoding="utf-8")
+        script = cli.connect_script_path(self.home, "macmini")
+        script.parent.mkdir(parents=True)
+        script.write_text("echo hi\n", encoding="utf-8")
+        ssh_config = self.home / ".ssh" / "config"
+        theirs = "# 别的工具写的\nHost office-mac\n    HostName 127.0.0.1\n    Port 2222\n"
+        ssh_config.write_text("Host other\n    HostName example.test\n"
+                              + cli.SSH_BLOCK.format(alias="macmini", port=2224, user="me", key="/k") + theirs,
+                              encoding="utf-8")
+        self.settled_view()
+        self.rt._unsynced.add("macmini")
+        before = len(self.calls)
+        with mock.patch.dict(os.environ), mock.patch.object(cli, "_lock_root", return_value=None):
+            os.environ.pop("COVEY_DEVICES_FILE", None)                    # 只改这里的临时 devices.json
+            res = self.act("remove", id="macmini")
+            self.assertEqual(res, {"ok": True, "toast": "已移除 Mac mini，Mac 上的文件没动"})
+            self.assertEqual(self.calls[before:], [])                      # 不连 Mac
+            devices = json.loads((self.data / "devices.json").read_text(encoding="utf-8"))["devices"]
+            self.assertEqual(sorted(devices), ["office-mac", "testbox"])
+            backup = json.loads((self.data / "devices.json.bak-covey-mac-use").read_text(encoding="utf-8"))
+            self.assertIn("macmini", backup["devices"])
+            self.assertEqual(self.config(), {"default_browser_device": "", "default_desktop_device": "", "devices": {
+                "office-mac": cli.load_config(self.rt._paths).prefs("office-mac").to_json()}})
+            self.assertFalse(script.exists())
+            self.assertEqual(ssh_config.read_text(encoding="utf-8"),
+                             "Host other\n    HostName example.test\n" + theirs)
+            self.assertEqual(json.loads((self.tmp / "plugin-data" / "unsynced.json").read_text(encoding="utf-8")), [])
+            self.assertEqual(sorted(self.rows(self.view())), ["office-mac"])
+            res = self.act("remove", id="office-mac")
+        self.assertIn("Host office-mac 不是 Mac Use 写的，留着没动", res["toast"])
+        self.assertIn("Host office-mac", ssh_config.read_text(encoding="utf-8"))
+        view = self.view()
+        self.assertEqual([s["id"] for s in view["sections"]], ["connect_mac"])   # 删空了回到添加表单
+        self.assertEqual(self.section(view, "connect_mac")["empty_text"], self.rt_mod.EMPTY_TEXT)
+        self.assertFalse(self.act("remove", id="office-mac")["ok"])
 
     def test_unknown_action_and_entry(self):
         self.assertEqual(self.act("nope")["error_code"], "unknown_action")

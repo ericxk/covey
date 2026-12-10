@@ -3,7 +3,7 @@
   "market_id": "covey-official",
   "name": "Covey 官方插件目录",
   "trust_tier": "official",
-  "updated_at": "2026-12-10T16:44:46Z",
+  "updated_at": "2026-12-10T17:41:43Z",
   "plugins": [
     {
       "id": "mac-use",
@@ -18,7 +18,7 @@
         "manifest_version": 1,
         "id": "mac-use",
         "name": "Mac Use",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "description": "借你的 Mac 打开证书网页或操作桌面软件",
         "publisher": "Covey 官方",
         "homepage": "https://github.com/ericxk/covey",
@@ -85,9 +85,9 @@
           "platforms": [
             "any"
           ],
-          "url": "packages/mac-use-1.1.0.tar.gz",
-          "sha256": "28dccba020871dba96672edf8ccba73eb8988897d5affbe4680025f47b61c3dd",
-          "size_bytes": 85643
+          "url": "packages/mac-use-1.1.1.tar.gz",
+          "sha256": "8a775b8b0bd013020a75212588fd88e1e1fae81b76b90aa1d8106d1952bd93f0",
+          "size_bytes": 89465
         }
       ]
     },

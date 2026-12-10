@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "mac-use",
   "name": "Mac Use",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "借你的 Mac 打开证书网页或操作桌面软件",
   "publisher": "Covey 官方",
   "homepage": "https://github.com/ericxk/covey",
