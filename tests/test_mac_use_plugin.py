@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -28,8 +30,9 @@ ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / "mac-use-1.0.0.ta
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",
                  "error_code", "hint"}
-# 开源官方插件不带任何公司或单一 IM 平台的词（按小写比对）
-COMPANY_WORDS = ("feishu", "飞书", "lark", "bytedance", "字节跳动", "byted")
+# 开源官方插件对聊天平台保持中立，不写死某一家 IM（按小写比对）；公司名词不写在这里，由 scripts/privacy_check.py
+# 按部署给的词表（COVEY_PRIVACY_DENYLIST）查
+IM_PLATFORM_WORDS = ("feishu", "飞书", "lark")
 
 
 def _load_module(name: str, path: Path):
@@ -87,7 +90,7 @@ class ManifestTest(unittest.TestCase):
         for path in sorted(p for p in PLUGIN_SRC.rglob("*") if p.is_file() and "__pycache__" not in p.parts):
             rel = path.relative_to(PLUGIN_SRC).as_posix()
             source = path.read_text(encoding="utf-8")
-            for word in COMPANY_WORDS:
+            for word in IM_PLATFORM_WORDS:
                 self.assertNotIn(word, source.lower(), f"{rel} 带了 {word!r}")
             if path.suffix != ".py":
                 continue
@@ -96,7 +99,10 @@ class ManifestTest(unittest.TestCase):
                          else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
                 for name in names:
                     self.assertFalse(name.split(".")[0] in ("covey", "extensions"), f"{rel} 导入了 {name}")
-        self.assertEqual(PRIVACY.run([str(PLUGIN_SRC)], None, explicit=True), [])
+        found = io.StringIO()
+        with contextlib.redirect_stdout(found), contextlib.redirect_stderr(io.StringIO()):
+            code = PRIVACY.main([str(PLUGIN_SRC), __file__])     # 设了词表就连公司名词一起查，这个测试文件自己也查
+        self.assertEqual(code, 0, found.getvalue())
 
 
 class ValidationTest(unittest.TestCase):
