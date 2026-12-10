@@ -1,0 +1,66 @@
+{
+  "manifest_version": 1,
+  "id": "mac-use",
+  "name": "Mac Use",
+  "version": "1.0.0",
+  "description": "借已绑定 Mac 静默开证书网页或操控桌面软件",
+  "publisher": "Covey 官方",
+  "homepage": "https://github.com/ericxk/covey",
+  "license": "MIT",
+  "official_protocol": true,
+  "risk_notice": "",
+  "engines": {
+    "covey": ">=0.3.1",
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "kind": "python_venv",
+    "entry": [
+      "python",
+      "-I",
+      "run.py"
+    ],
+    "python_requires": ">=3.9",
+    "activation": "on_call",
+    "idle_timeout_seconds": 600,
+    "ready_timeout_seconds": 20,
+    "rpc_timeout_seconds": 30
+  },
+  "contributes": {
+    "declarative": {
+      "skills": [
+        {
+          "name": "covey-mac-use",
+          "path": "skills/covey-mac-use",
+          "scopes": [
+            "topic",
+            "butler",
+            "lead"
+          ],
+          "description_bytes_max": 1024
+        }
+      ]
+    },
+    "settings_pages": [
+      {
+        "id": "mac_use",
+        "title": "Mac 设备",
+        "icon": "compass",
+        "description": "接入 Mac、检查静默网页通道、选默认设备和浏览器"
+      }
+    ]
+  },
+  "permissions": {
+    "network_hosts": [],
+    "local_data": true,
+    "home_read": true,
+    "write_confirmation": "confirm_always",
+    "risk_level": "high",
+    "summary": [
+      "经你在 Covey 登记的 Mac，在它开着的浏览器里后台开临时标签页读网页、截图，绝不拷贝证书或 Cookie",
+      "用家目录里的 SSH 配置连 Mac；只有你在设置页点添加时，才在 ~/.ssh 生成专用钥匙、写 ssh 别名并登记设备",
+      "只用只读的 ioreg 看 Mac 在不在线、锁没锁屏，不唤醒屏幕、不把浏览器提到前台",
+      "在 Mac 的网页里点按钮、填表或对外发送前，始终先问你"
+    ]
+  }
+}
