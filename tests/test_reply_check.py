@@ -211,6 +211,79 @@ class TriageTest(unittest.TestCase):
         self.assertTrue(wall_t.needs_polish)
         self.assertIn("long_block", {sig.kind for sig in wall_t.signals})
 
+    def test_long_block_excludes_inline_code_and_paths_in_items_and_paragraphs(self):
+        code_items = "\n".join(
+            f"- 第 {i} 处改在 `covey/backends/demo/module_{i}/handler_impl.py` 的 `handle_stream_event_payload_{i}()`，行为保持一致。"
+            for i in range(1, 12)
+        )
+        bare_path_para = (
+            "本地完整排查记录保存在 /absolute/workspace/runs/20261210-demo-12345678/r1/detailed_verification_audit_report.md "
+            "和 covey/app/turns/turn_delivery_pipeline_helper.py，主流程没有报错，结果清晰可读。"
+        )
+        filler = "\n".join(f"- 补充说明第 {i} 条：验证步骤按顺序跑完，状态一致。" for i in range(1, 30))
+        reply = f"**结论：核心问题已经查清并修复，没有引入新回归。**\n\n{bare_path_para}\n\n{code_items}\n\n{filler}"
+        self.assertGreater(len(reply), 1800)
+        triaged = reply_check.triage_reply(reply)
+        self.assertFalse(triaged.needs_polish, triaged.reasons)
+        self.assertEqual(triaged.signals, ())
+        self.assertFalse(triaged.metrics.long_item)
+        self.assertFalse(triaged.metrics.long_para)
+
+    def test_solo_long_items_under_1800_skips_polish_while_real_issues_and_walls_still_trigger(self):
+        long_items = "\n".join(
+            f"- 第 {i} 条真实排查说明写清了现场现象、代码定位依据与具体处理步骤，为了把整个前因后果交代明白，这一条正文在去掉代码片段和路径之后依然超过一百一十五个可见中文字符，但整体结构依然清楚易读，没有夹带黑话、宽表或未解释的编号。"
+            for i in range(1, 5)
+        )
+        short_filler = "\n".join(f"- 第 {i} 条补充确认：各项检查结果一致，没有异常。" for i in range(1, 30))
+        mid_solo = f"**结论：原因已经定位清楚，按下面四条直接处理即可。**\n\n{long_items}\n\n{short_filler}"
+        self.assertGreater(len(mid_solo), reply_check.TRIAGE_MIN_CHARS)
+        self.assertLessEqual(len(mid_solo), 1800)
+        t_mid = reply_check.triage_reply(mid_solo)
+        self.assertFalse(t_mid.needs_polish, t_mid.reasons)
+        self.assertEqual(t_mid.signals, ())
+
+        # Same length with any real issue must still trigger both the real issue and long_block.
+        real_cases = (
+            ("zero_hype", "- 压测期间 0 报错，过程平稳。"),
+            ("jargon_calque", "- 先把线上数据落盘并对齐口径。"),
+            ("old_address", "- 已把说明同步给主人确认。"),
+            ("dense_parens", "- 这一条塞了（说明一）（说明二）（说明三）（说明四）四组括号。"),
+            ("opaque_codes", "- 涉及类型 A/B/C/D、P0-1/P0-2 和 [0,1,2,3] 以及 case027、case036、case051/060/013。"),
+            (
+                "wide_table",
+                "| 维度 | 方案一 | 方案二 | 方案三 | 方案四 |\n| --- | --- | --- | --- | --- |\n| 指标 | 1 | 2 | 3 | 4 |",
+            ),
+        )
+        for kind, snippet in real_cases:
+            with self.subTest(kind=kind):
+                with_issue = f"{mid_solo}\n{snippet}"
+                self.assertLessEqual(len(with_issue), 1800)
+                t_issue = reply_check.triage_reply(with_issue)
+                self.assertTrue(t_issue.needs_polish)
+                kinds = {sig.kind for sig in t_issue.signals}
+                self.assertIn(kind, kinds)
+                self.assertIn("long_block", kinds)
+
+        # Past the solo long-item threshold (> 1,800 chars), solo long_block still triggers.
+        over_cap = mid_solo + "\n" + "\n".join(f"- 扩展说明第 {i} 条：继续补充背景与排查细节。" for i in range(1, 25))
+        self.assertGreater(len(over_cap), 1800)
+        t_over = reply_check.triage_reply(over_cap)
+        self.assertTrue(t_over.needs_polish)
+        self.assertEqual([sig.kind for sig in t_over.signals], ["long_block"])
+
+        # Under 1,800 chars, a genuine continuous prose wall (> 150 visible chars) still triggers.
+        para_wall = (
+            "**结论：先看下面这段连续长段落。**\n\n"
+            + ("这是一段没有任何换行且不含代码路径的连续中文长段落用来验证超过一百五十字的真实文字墙在阈值以内依然会被拦住。" * 4)
+            + "\n\n"
+            + "\n".join(f"- 第 {i} 条短列表说明检查通过，没有异常。" for i in range(1, 56))
+        )
+        self.assertGreater(len(para_wall), reply_check.TRIAGE_MIN_CHARS)
+        self.assertLessEqual(len(para_wall), 1800)
+        t_wall = reply_check.triage_reply(para_wall)
+        self.assertTrue(t_wall.needs_polish)
+        self.assertEqual([sig.kind for sig in t_wall.signals], ["long_block"])
+
 
 class FactPreservationTest(unittest.TestCase):
     def test_accepts_faithful_polish_with_format_equivalents(self):

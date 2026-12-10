@@ -105,6 +105,7 @@ ZERO_HYPE_THRESHOLD = 1
 TRIAGE_LONG_PARA_CHARS = 150
 TRIAGE_LONG_ITEM_CHARS = 100
 TRIAGE_LONG_ITEM_COUNT = 3
+TRIAGE_SOLO_LONG_ITEM_MAX_CHARS = 1800
 DENSE_PARENS_COUNT = 4
 OPAQUE_CODE_THRESHOLD = 3
 OPAQUE_BARE_LINE_THRESHOLD = 3
@@ -491,6 +492,12 @@ def _visible_list_items(text: str) -> list[str]:
     return [_MD_LINK_LABEL_RE.sub(r"\1", line.strip()) for line in text.splitlines() if LIST_ITEM_RE.match(line)]
 
 
+def _prose_length(text: str) -> int:
+    """Visible prose length excluding inline code spans, bare URLs, and file paths."""
+    cleaned = PATH_RE.sub("", LINK_TARGET_RE.sub("", INLINE_CODE_RE.sub("", text)))
+    return len(re.sub(r"[ \t]{2,}", " ", cleaned).strip())
+
+
 def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
     """Compute readability signals for a reply (shared between ``triage_reply`` and ``analyze_reply``)."""
     has_details = "<details" in reply.lower()
@@ -545,20 +552,6 @@ def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
             samples=uniq[:6],
         ))
 
-    long_paras = [p for p in _prose_paragraphs(visible) if len(p) > TRIAGE_LONG_PARA_CHARS]
-    long_items = [item for item in _visible_list_items(visible) if len(item) > TRIAGE_LONG_ITEM_CHARS]
-    if long_paras or len(long_items) >= TRIAGE_LONG_ITEM_COUNT:
-        bits = []
-        if long_paras:
-            bits.append(f"{len(long_paras)} 段超 {TRIAGE_LONG_PARA_CHARS} 字长段落")
-        if len(long_items) >= TRIAGE_LONG_ITEM_COUNT:
-            bits.append(f"{len(long_items)} 条超 {TRIAGE_LONG_ITEM_CHARS} 字长列表项")
-        signals.append(Signal(
-            kind="long_block",
-            summary=f"正文含 {'、'.join(bits)}，建议拆短或将明细收进 <details>",
-            count=len(long_paras) + len(long_items),
-        ))
-
     prose_no_links = LINK_FULL_RE.sub(" ", INLINE_CODE_RE.sub(" ", visible))
     max_parens = max(
         ((line.count("（") + line.count("(")) for line in prose_no_links.splitlines() if line.strip()),
@@ -585,6 +578,25 @@ def _triage_signals(reply: str) -> tuple[list[Signal], TableSummary, bool, int]:
             samples=combined[:6],
         ))
 
+    # Measure readable prose length without inline code spans, paths, or bare URLs so technical references
+    # in clean bullet replies do not trigger unnecessary polish calls. Mid-length replies (<= 1,800 chars)
+    # that have no other readability issues and no continuous long prose paragraph also skip polish.
+    long_paras = [p for p in _prose_paragraphs(visible) if _prose_length(p) > TRIAGE_LONG_PARA_CHARS]
+    long_items = [item for item in _visible_list_items(visible) if _prose_length(item) > TRIAGE_LONG_ITEM_CHARS]
+    has_long_items = len(long_items) >= TRIAGE_LONG_ITEM_COUNT
+    solo_items_exempt = not signals and not long_paras and len(reply.strip()) <= TRIAGE_SOLO_LONG_ITEM_MAX_CHARS
+    if long_paras or (has_long_items and not solo_items_exempt):
+        bits = []
+        if long_paras:
+            bits.append(f"{len(long_paras)} 段超 {TRIAGE_LONG_PARA_CHARS} 字长段落")
+        if has_long_items:
+            bits.append(f"{len(long_items)} 条超 {TRIAGE_LONG_ITEM_CHARS} 字长列表项")
+        signals.append(Signal(
+            kind="long_block",
+            summary=f"正文含 {'、'.join(bits)}，建议拆短或将明细收进 <details>",
+            count=len(long_paras) + (len(long_items) if has_long_items else 0),
+        ))
+
     return signals, tables, opaque_hit, len(long_items)
 
 
@@ -594,9 +606,9 @@ def _analyze_with_signals(text: str, request: str = "") -> tuple[ReplyMetrics, s
     prose = strip_code(reply)
     terms = match_terms(reply)
     multi_paren = any((para.count("（") + para.count("(")) >= 4 for para in prose.split("\n") if para.strip())
-    long_para = any(len(p) > 120 for p in _prose_paragraphs(no_fence))
+    long_para = any(_prose_length(p) > 120 for p in _prose_paragraphs(no_fence))
     no_fence_lines = no_fence.splitlines()
-    long_items_80 = [item for item in _visible_list_items(no_fence) if len(item) > 80]
+    long_items_80 = [item for item in _visible_list_items(no_fence) if _prose_length(item) > 80]
     flat_long = len(prose.strip()) >= 250 and not BOLD_SPAN_RE.search(no_fence) and not HEADING_LINE_RE.search(no_fence)
     glued_heading = any(
         LIST_ITEM_RE.match(no_fence_lines[i]) and CN_SECTION_LINE_RE.match(no_fence_lines[i + 1])
