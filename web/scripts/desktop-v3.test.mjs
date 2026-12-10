@@ -1055,3 +1055,49 @@ test('列表头像 96x96 WebP 瘦身、Inter 字体 preload 与手机端 lobby �
   assert.match(appSrc, /\(min-width:\s*768px\)/u, 'app.tsx 须按 768px 桌面断点判定手机屏宽');
   assert.match(appSrc, /MobileLobbyPage\.preload\(\)/u, 'app.tsx 须在手机屏宽下并行预加载 MobileLobbyPage');
 });
+
+test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外边距叠加，统一为发丝线分隔并保留窄轨与拖拽态', () => {
+  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const rules = new Map();
+  root.walkRules((r) => {
+    if (r.parent?.type === 'atrule' && r.parent.name === 'layer') {
+      rules.set(
+        r.selector.replace(/\s+/gu, ' ').trim(),
+        Object.fromEntries(r.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value])),
+      );
+    }
+  });
+
+  const nav = rules.get('.cv:not(.m) .a-side .side-primary-nav');
+  assert.equal(nav?.padding, '0 0 6px', '主导航底边内边距收齐至 6px，与「全部动态 → 应用」分割线上距对齐');
+  assert.equal(nav?.['margin-bottom'], '0', '主导航下外边距归零，避免与下方小节 padding-top 双重叠加');
+
+  const pins = rules.get('.cv:not(.m) .a-side .a-pins');
+  assert.equal(pins?.['margin-bottom'], '0', '置顶区下外边距归零，避免与「对话」小节标题上距叠加');
+  assert.equal(pins?.['padding-bottom'], '6px', '置顶区底部留出与主导航一致的 6px');
+  assert.equal(pins?.['border-bottom'], '1px solid var(--hairline)', '置顶区底部使用与上方一致的发丝线分隔');
+
+  const pinsDrag = rules.get('.cv:not(.m) .a-side .a-pins.drag-over');
+  assert.equal(pinsDrag?.['border-bottom-color'], 'transparent', '拖拽悬停置顶区时隐藏底线，避免与高亮底色冲突');
+
+  const navBeforePinsDrag = rules.get('.cv:not(.m) .a-side .side-primary-nav:has(+ .a-pins.drag-over)');
+  assert.equal(navBeforePinsDrag?.['border-bottom-color'], 'transparent', '拖拽悬停置顶区时同步隐藏主导航底线，避免高亮块顶边贴线');
+
+  const sec = rules.get('.cv:not(.m) .a-side .sec');
+  assert.equal(sec?.padding, 'var(--sp-2) var(--sp-2) 6px', '桌面侧栏普通小节标题顶部收齐至 8px，不再沿用旧版 20px');
+
+  const secDrag = rules.get('.cv:not(.m) .a-side :is(.a-grp, .a-tpw, .a-tp, .a-more, .a-archive) + .sec.drag-over');
+  assert.equal(secDrag?.['border-top-color'], 'var(--a1)', '拖拽悬停普通小节时保留强调色顶线反馈');
+
+  const secWithActs = rules.get('.cv:not(.m) .a-side .sec:has(> .a-sec-r, > .a-sec-reset)');
+  assert.equal(secWithActs?.padding, '6px 2px 4px var(--sp-2)', '带 24px 图标按钮的小节标题扣去居中偏移，保持与普通小节一致的视觉上下距');
+
+  const miniNav = rules.get('.cv:not(.m) .side.a-side.mini .side-primary-nav');
+  assert.equal(miniNav?.['padding-bottom'], 'var(--sp-2)', '收起窄轨仍保留主导航底部内边距');
+  assert.equal(miniNav?.['margin-bottom'], 'var(--sp-2)', '收起窄轨仍保留主导航下间距，避免图标紧贴分割线');
+
+  const noDoubleLine = rules.get(
+    '.cv:not(.m) .a-side :is(.side-primary-nav, .a-pins) + .a-archive, .cv:not(.m) .a-side .side-primary-nav + .a-pin-drop-float + .a-archive',
+  );
+  assert.equal(noDoubleLine?.['border-top'], '0', '主导航或置顶区直接紧接折叠归档区时去掉后者顶线，杜绝双发丝线');
+});

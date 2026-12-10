@@ -702,8 +702,8 @@
   }
 
   .cv:not(.m) .a-side .side-primary-nav {
-    padding: 0 0 var(--sp-2);
-    margin-bottom: var(--sp-2);
+    padding: 0 0 6px;
+    margin-bottom: 0;
     border-bottom: 1px solid var(--hairline);
     display: flex;
     flex-direction: column;
@@ -716,6 +716,58 @@
     margin-bottom: 0;
     padding-bottom: 0;
     border-bottom: 0;
+  }
+
+  .cv:not(.m) .a-side .side-primary-nav > .side-apps:not(:last-child) {
+    margin-bottom: var(--sp-1);
+    padding-bottom: 6px;
+  }
+
+  /* 应用区折叠只剩标题行时，收掉标题底部多余留白，与上方分割线保持对称 */
+  .cv:not(.m) .a-side .side-apps > .side-apps-hd:last-child {
+    padding-bottom: 2px;
+  }
+
+  /* 主导航或置顶区底部分割线下方直接接分组树（如搜索命中的管家组或无专项时的未编号组）时，补齐 6px 对称留白 */
+  .cv:not(.m) .a-side :is(.side-primary-nav, .a-pins) + .a-grp,
+  .cv:not(.m) .a-side .side-primary-nav + .a-pin-drop-float + .a-grp {
+    margin-top: 6px;
+  }
+
+  /* 主导航或置顶区已自带底部分割线，若紧接群聊/历史专项折叠区则去掉后者的顶线，避免叠成双发丝线 */
+  .cv:not(.m) .a-side :is(.side-primary-nav, .a-pins) + .a-archive,
+  .cv:not(.m) .a-side .side-primary-nav + .a-pin-drop-float + .a-archive {
+    margin-top: var(--sp-1);
+    border-top: 0;
+  }
+
+  /* 置顶区与其他分组共用统一分隔节拍：行底 6px + 1px 发丝线 + 下方小节标题 8px */
+  .cv:not(.m) .a-side .a-pins {
+    margin-bottom: 0;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv:not(.m) .a-side .a-pins.drag-over {
+    border-bottom-color: transparent;
+  }
+
+  .cv:not(.m) .a-side .side-primary-nav:has(+ .a-pins.drag-over) {
+    border-bottom-color: transparent;
+  }
+
+  .cv:not(.m) .a-side .sec {
+    padding: var(--sp-2) var(--sp-2) 6px;
+  }
+
+  /* 前方未自带底部分割线的后续小节（搜索结果分组、无管家普通话题）补同款发丝线分隔 */
+  .cv:not(.m) .a-side :is(.a-grp, .a-tpw, .a-tp, .a-more, .a-archive) + .sec {
+    margin-top: 6px;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv:not(.m) .a-side :is(.a-grp, .a-tpw, .a-tp, .a-more, .a-archive) + .sec.drag-over {
+    border-top-color: var(--a1);
   }
 
   .cv:not(.m) .a-side .a-nav-wrap {
@@ -1119,11 +1171,11 @@
 
   /* 小节标题行（「对话」「专项」「已筛选负责人」）：左边标题加计数，右边一排同尺寸的图标按钮。
      按钮和分组行上的「+」「⋯」同一个尺寸（24px 见方、13px 图标），悬停才出底色；它们一直露着，所以颜色比标题再浅一级，
-     眼睛先落在标题上。标题行跟着按钮垂直居中 */
+     眼睛先落在标题上。标题行跟着按钮垂直居中；上下内边距扣去 24px 按钮较 18px 文字多出的居中留白，使视觉间距与普通小节一致 */
   .cv:not(.m) .a-side .sec:has(> .a-sec-r, > .a-sec-reset) {
     align-items: center;
     gap: var(--sp-2);
-    padding-right: 2px;
+    padding: 6px 2px 4px var(--sp-2);
   }
 
   .cv:not(.m) .a-side .a-sec-t {
@@ -1401,6 +1453,8 @@
 
   .cv:not(.m) .side.a-side.mini .side-primary-nav {
     align-items: center;
+    padding-bottom: var(--sp-2);
+    margin-bottom: var(--sp-2);
   }
 
   .cv:not(.m) .side.a-side.mini .a-nav-wrap {
@@ -1476,6 +1530,7 @@
 
   .cv:not(.m) .a-side .a-groups-archive {
     margin-top: var(--sp-1);
+    border-top-color: var(--hairline);
   }
 
   /* ---------------- 无框双栏看板（@container main >= 940px 双栏，< 940px 单栏） ---------------- */
