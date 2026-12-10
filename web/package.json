@@ -156,6 +156,7 @@
     "test:room-split-ui": "node --import ./scripts/alias.mjs --test scripts/room-split-ui.test.mjs",
     "test:conv-perf": "node --import ./scripts/alias.mjs --test scripts/conv-perf-d.test.mjs",
     "test:artifact-preview": "node --import ./scripts/alias.mjs --test scripts/artifact-preview.test.mjs",
+    "test:canvas-phase1": "node --import ./scripts/alias.mjs --test scripts/canvas-phase1.test.mjs",
     "test:sendop": "node --import ./scripts/alias.mjs --test scripts/send-op.test.mjs"
   },
   "dependencies": {

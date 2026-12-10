@@ -43,7 +43,7 @@ from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
 from covey.core import rich_md
-from covey.core.figure import made as figure_made
+from covey.core.figure import made as figure_made, read_canvas as figure_read_canvas
 from covey.core.text import local_links, no_paths
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
@@ -211,6 +211,63 @@ FIGURE_ON_FEISHU = "（这里有一张图解，在飞书里看）"  # A figure o
 UI_ON_FEISHU = "（这里是一个交互界面，在飞书里能调）"  # A ui block on a page older than UI_FROM: its words and this.
 
 
+def _resolve_figures(shared, images, now, text, topic, at) -> tuple[str, list[dict]]:
+    """Rewrite ``figure`` blocks for web sync and collect verified v89 sandbox canvases beside surviving PNG states."""
+    text = str(text or "")
+    page_figures = bool(getattr(shared, "page_figures", False))
+    page_canvas = bool(getattr(shared, "page_canvas", False))
+    canvases: list[dict] = []
+    canvas_bytes = 0
+    for block in rich_md.figures(text):
+        kept = []
+        for n, (label, picture) in enumerate(block.states if page_figures and images is not None else ()):
+            path = Path(picture)
+            ident = images.known(path) if figure_made(path) else None  # Only what ``covey figure`` drew.
+            if ident is None or ident in images.bad:
+                continue
+            sent = images.refs([(path, label)], "figure", topic, at, now)  # Sent with the turns' images.
+            if sent and sent[0].get("gone"):
+                continue  # Older than the page keeps an image (web_images.KEEP_DAYS): never fetched again.
+            kept.append((label, f"img:{ident}", n == block.pick, path, ident))
+        if kept and not any(first for _, _, first, _, _ in kept):
+            label0, ref0, _, path0, ident0 = kept[0]
+            kept[0] = (label0, ref0, True, path0, ident0)
+        lines = [ref if not label else f"{label} | {ref}" + (" | 默认" if first and len(kept) > 1 else "")
+                 for label, ref, first, _, _ in kept]
+        shown = "\n".join(["```figure", block.caption, *lines, "```"]) if kept else f"{block.caption}\n\n{FIGURE_ON_FEISHU}"
+        text = text.replace(block.source, shown, 1)
+        if page_canvas and kept and len(canvases) < web_sync.CANVAS_MAX_PER_TURN:
+            picked = next((item for item in kept if item[2]), kept[0])
+            ordered_paths = [picked[3], *(item[3] for item in kept if item[3] != picked[3])]
+            canvas = None
+            for candidate in ordered_paths:
+                canvas = figure_read_canvas(candidate)
+                if canvas is not None:
+                    break
+            if canvas is not None:
+                html_text = canvas["html"]
+                html_bytes = len(html_text.encode("utf-8"))
+                if html_bytes <= web_sync.CANVAS_HTML_MAX_BYTES and canvas_bytes + html_bytes <= web_sync.CANVAS_TURN_TOTAL_MAX_BYTES:
+                    raw_cap = canvas.get("caption") or block.caption
+                    cap = raw_cap if len(raw_cap) <= 200 else raw_cap[:199] + "…"
+                    item: dict = {
+                        "id": f"c{len(canvases)}",
+                        "image_id": str(picked[4]).lower(),
+                        "caption": cap,
+                        "html": html_text,
+                    }
+                    if canvas.get("vary_name"):
+                        item["vary_name"] = canvas["vary_name"]
+                    if canvas.get("states"):
+                        item["states"] = canvas["states"]
+                        item["pick"] = canvas.get("pick", 0)
+                    if canvas.get("theme") in ("light", "dark"):
+                        item["theme"] = canvas["theme"]
+                    canvases.append(item)
+                    canvas_bytes += html_bytes
+    return text, canvases
+
+
 def live_notes_body(notes, limit=web_sync.BODY_BYTES) -> str:
     """Committed progress notes of a running turn joined for ``turn.body``.
 
@@ -372,6 +429,7 @@ class Shared:
         self.scope = {}
         self.page_figures = False  # Whether the page draws 图解 (data contract FIGURES_FROM), set with ``scope`` before each look.
         self.page_ui = False  # Whether the page draws ui blocks (data contract UI_FROM), set with ``page_figures``.
+        self.page_canvas = False  # Whether the page renders verified sandbox figure canvases (data contract CANVAS_FROM).
         self.board_at = -math.inf  # ``now`` of the last look that read the board (Collector.read_board), the quick look's or the pass's.
         self.pushed_topics, self.pass_seen, self.pushed_collabs = set(), set(), set()
         # topic id -> the left-behind thread stuck reading it, or a tuple of them (a quick look's, then a touch's or a reread's, app/web/web_sync.py):
@@ -588,6 +646,7 @@ class _LeadPrefix:
     project_style: object
     page_figures: bool
     page_ui: bool
+    page_canvas: bool
     rows_prefix: tuple
     records_prefix: tuple
     questions_prefix: tuple
@@ -1625,7 +1684,7 @@ class Collector:
         look_key = (
             projects.enabled(), proposals_on, revisits_on, owner_send_on,
             turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
-            self.shared.page_figures, self.shared.page_ui,
+            self.shared.page_figures, self.shared.page_ui, getattr(self.shared, "page_canvas", False),
         )
         if look_key != self._look_rev_key:
             self._look_rev_key = look_key
@@ -2806,7 +2865,7 @@ class Collector:
         scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
         basis = (
             ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
-            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui,
+            history_stamp, ctx.hidden, self.shared.page_figures, self.shared.page_ui, getattr(self.shared, "page_canvas", False),
             mem_sig, images_sig, collab_sig, room_sig, intervals_sig, lead_sig, handover_sig, scope_sig,
             bool(ctx.form),
             str(ctx.latest.get("status") or "") if ctx.latest is not None else "",
@@ -3170,9 +3229,12 @@ class Collector:
                     out.append(syn)
                     seen_owner = True
             prev_was_user = False
-            body = self.ui_words(self.figure_words(row.get("content"), topic, at))
+            fig_text, canvases = _resolve_figures(self.shared, self.images, self.now, row.get("content"), topic, at)
+            body = self.ui_words(fig_text)
             data = {"role": "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
                     "started_at": at, "ended_at": at, "artifacts": []}
+            if canvases:
+                data["canvases"] = canvases
             if job is not None:
                 self.mark_collab(data, job.get("message_id"))
             web_pairing.put_answers(data, answered, job, False)
@@ -3214,25 +3276,8 @@ class Collector:
         again until it is there), for a page that draws figures; for an older page, or one without images, a figure is its
         caption and a line that it shows on Feishu. No local path reaches the page; a picture ``covey figure`` did not draw
         (core/figure.py made; an uploaded Feishu key too) or one past the days the page keeps images is left out."""
-        text = str(text or "")
-        for block in rich_md.figures(text):
-            rows = []
-            for n, (label, picture) in enumerate(block.states if self.shared.page_figures and self.images is not None else ()):
-                path = Path(picture)
-                ident = self.images.known(path) if figure_made(path) else None  # Only what ``covey figure`` drew.
-                if ident is None or ident in self.images.bad:
-                    continue
-                sent = self.images.refs([(path, label)], "figure", topic, at, self.now)  # Sent with the turns' images.
-                if sent and sent[0].get("gone"):
-                    continue  # Older than the page keeps an image (web_images.KEEP_DAYS): never fetched again.
-                rows.append((label, f"img:{ident}", n == block.pick))
-            if rows and not any(first for _, _, first in rows):
-                rows[0] = (*rows[0][:2], True)
-            lines = [picture if not label else f"{label} | {picture}" + (" | 默认" if first and len(rows) > 1 else "")
-                     for label, picture, first in rows]
-            shown = "\n".join(["```figure", block.caption, *lines, "```"]) if rows else f"{block.caption}\n\n{FIGURE_ON_FEISHU}"
-            text = text.replace(block.source, shown, 1)
-        return text
+        shown, _ = _resolve_figures(self.shared, self.images, self.now, text, topic, at)
+        return shown
 
     def ui_words(self, text) -> str:
         """An agent's words ``text`` as the page draws its ui blocks (core/rich_md.py ui, data contract UI_FROM): as they
@@ -3360,9 +3405,12 @@ class Collector:
             if at < floor:
                 at = floor
             floor = max(floor, at)
-            data = {"role": "agent", "body": web_sync.clip(self.ui_words(self.figure_words(row.get("content"), topic, at))), "status": "done",
+            fig_text, canvases = _resolve_figures(self.shared, self.images, self.now, row.get("content"), topic, at)
+            data = {"role": "agent", "body": web_sync.clip(self.ui_words(fig_text)), "status": "done",
                     "job_id": "", "started_at": at,
                     "ended_at": at, "artifacts": []}
+            if canvases:
+                data["canvases"] = canvases
             if is_deduped:
                 data["feishu_deduped"] = True
             web_pairing.put_answers(data, answered, job, False)
@@ -3485,6 +3533,7 @@ class Collector:
             project_style=project.get("style"),
             page_figures=self.shared.page_figures,
             page_ui=self.shared.page_ui,
+            page_canvas=getattr(self.shared, "page_canvas", False),
             rows_prefix=(base.rows_prefix + tuple(s_rows)) if base else tuple(s_rows),
             records_prefix=(base.records_prefix + tuple(s_records)) if base else tuple(s_records),
             questions_prefix=(base.questions_prefix + tuple(s_questions)) if base else tuple(s_questions),
@@ -3524,7 +3573,8 @@ class Collector:
         """Whether ``cached`` settled lead prefix is 100% equivalent to re-pairing ``rows[:P]`` from scratch."""
         pid = str(project.get("id") or "")
         if (cached.project_id != pid or cached.project_style != project.get("style")
-                or cached.page_figures != self.shared.page_figures or cached.page_ui != self.shared.page_ui):
+                or cached.page_figures != self.shared.page_figures or cached.page_ui != self.shared.page_ui
+                or cached.page_canvas != getattr(self.shared, "page_canvas", False)):
             return False
         if not (_seq_matches(cached.rows_prefix, rows)
                 and _seq_matches(cached.records_prefix, records)

@@ -4,7 +4,107 @@
 import type { SnapshotProject, TurnView } from '@shared/api.interface';
 import type { ShareImage, ShareTurn } from '@shared/shareHtml';
 import { topicColor } from './look.gen';
+import { hasRich, richBlocks, type RichBlock } from './richBlocks';
+import { metricLines, type UiSpec } from './uiSpec';
 import { REDACT_BLOCK_TOKEN, REDACT_INLINE_TOKEN } from './shareRedact';
+
+export interface ShareFigureImageRef {
+  id: string;
+  alt: string;
+}
+
+function escapeTableCell(s: string): string {
+  return s.replace(/\|/gu, '\\|').replace(/\r?\n/gu, ' ').trim();
+}
+
+function formatMetricsMarkdown(items: [string, string, string][]): string {
+  const hasDelta = items.some(([, , delta]) => Boolean(delta.trim()));
+  const head = hasDelta ? '| 指标 | 数值 | 变化 |\n| --- | --- | --- |' : '| 指标 | 数值 |\n| --- | --- |';
+  const rows = items.map(([label, value, delta]) => (
+    hasDelta
+      ? `| ${escapeTableCell(label)} | ${escapeTableCell(value)} | ${escapeTableCell(delta || '—')} |`
+      : `| ${escapeTableCell(label)} | ${escapeTableCell(value)} |`
+  ));
+  return [head, ...rows].join('\n');
+}
+
+function formatUiMarkdown(spec: UiSpec): string {
+  const out: string[] = [`**${spec.title}**`];
+  if (spec.summary) out.push(spec.summary);
+  const lines = metricLines(spec).slice(0, 16);
+  if (lines.length) out.push(lines.map((line: string) => `- ${line}`).join('\n'));
+  return out.join('\n\n');
+}
+
+/** 将回答正文里的 figure / ui / metrics 富文本块归一为分享友好 Markdown，同时抽出 figure 默认档位的同步图编号（供长图和分享页拉图嵌入） */
+export function normalizeRichForShare(body: string): { markdown: string; figureImages: ShareFigureImageRef[] } {
+  const raw = String(body || '');
+  if (!raw || !hasRich(raw)) return { markdown: raw, figureImages: [] };
+  const figureImages: ShareFigureImageRef[] = [];
+  const seenIds = new Set<string>();
+  const transform = (text: string, depth: number): { md: string; changed: boolean } => {
+    const blocks: RichBlock[] = richBlocks(text);
+    let changed = false;
+    const parts: string[] = [];
+    for (const b of blocks) {
+      if (b.kind === 'figure') {
+        changed = true;
+        const caption = (b.caption || '图解').replace(/\s+/gu, ' ').trim();
+        const states = b.states ?? [];
+        const pick = Math.max(0, Math.min(b.pick ?? 0, Math.max(0, states.length - 1)));
+        const ordered = states.length ? [states[pick], ...states.filter((_, idx) => idx !== pick)] : [];
+        let activeLabel = states[pick]?.[0] || '';
+        for (const [label, pic] of ordered) {
+          if (typeof pic === 'string' && pic.startsWith('img:')) {
+            const id = pic.slice(4).trim().toLowerCase();
+            if (id && !seenIds.has(id)) {
+              seenIds.add(id);
+              figureImages.push({ id, alt: label ? `${label} · ${caption}` : caption });
+            }
+            activeLabel = label || activeLabel;
+            break;
+          }
+        }
+        const suffix = states.length > 1 && activeLabel ? `（展示「${activeLabel}」，共 ${states.length} 档）` : '';
+        parts.push(`> 图解：${caption}${suffix}`);
+        continue;
+      }
+      if (b.kind === 'ui' && b.spec) {
+        changed = true;
+        parts.push(formatUiMarkdown(b.spec as unknown as UiSpec));
+        continue;
+      }
+      if (b.kind === 'metrics' && b.items?.length) {
+        changed = true;
+        parts.push(formatMetricsMarkdown(b.items));
+        continue;
+      }
+      if (b.kind === 'details' && depth < 2 && b.body && hasRich(b.body)) {
+        const inner = transform(b.body, depth + 1);
+        if (inner.changed) {
+          changed = true;
+          const head = `<details${b.open ? ' open' : ''}>\n<summary>${b.title || '详情'}</summary>`;
+          parts.push(`${head}\n\n${inner.md}\n</details>`);
+          continue;
+        }
+      }
+      if (b.kind === 'callout' && depth < 2 && b.body && hasRich(b.body)) {
+        const inner = transform(b.body, depth + 1);
+        if (inner.changed) {
+          changed = true;
+          const toneTag = `[!${(b.tone || 'note').toUpperCase()}]${b.title ? ` ${b.title}` : ''}`;
+          const quoted = inner.md.split('\n').map((l: string) => (l ? `> ${l}` : '>')).join('\n');
+          parts.push(`> ${toneTag}\n${quoted}`);
+          continue;
+        }
+      }
+      parts.push(b.source);
+    }
+    return { md: changed ? parts.join('\n\n') : text, changed };
+  };
+  const res = transform(raw, 0);
+  return { markdown: res.md, figureImages };
+}
 
 /** 这一轮是谁答的：管家、负责人或某个话题。name 是分享里写的短名（“负责人”“管家”，话题写标题，T 号画在头像上），
  *  avatar 是管家、负责人的头像图名，number 是话题的 T 号；sameInPicker 为真时仅用于分享成品抬头，不在选轮次列表每行重复显示 */
@@ -41,25 +141,34 @@ function fmtClock(epochSec?: number | null): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-/** 提取一组轮次里全部已同步图片的 id（去重，保留顺序，上限 9 张） */
+/** 提取一组轮次里全部已同步图片（含回答内 figure 图解默认档位 PNG）的 id（去重，保留顺序，上限 9 张） */
 export function collectRoundImageIds(rounds: ShareRound[], limit = 9): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
-  const push = (t: TurnView | null | undefined): void => {
+  const addId = (rawId: string): boolean => {
+    const id = String(rawId || '').trim().toLowerCase();
+    if (!id || seen.has(id)) return false;
+    seen.add(id);
+    out.push(id);
+    return out.length >= limit;
+  };
+  const push = (t: TurnView | null | undefined, includeFigure = false): void => {
     for (const img of t?.images ?? []) {
-      const id = String(img?.id || '').trim().toLowerCase();
-      if (!id || img.gone || seen.has(id)) continue;
-      seen.add(id);
-      out.push(id);
-      if (out.length >= limit) return;
+      if (img.gone) continue;
+      if (addId(img?.id || '')) return;
+    }
+    if (includeFigure && t?.body) {
+      for (const ref of normalizeRichForShare(t.body).figureImages) {
+        if (addId(ref.id)) return;
+      }
     }
   };
   for (const r of rounds) {
     for (const o of r.owner) {
-      push(o);
+      push(o, false);
       if (out.length >= limit) return out;
     }
-    push(r.agent);
+    push(r.agent, true);
     if (out.length >= limit) return out;
   }
   return out;
@@ -79,15 +188,31 @@ export function shareTurnsOf(
   const turns: ShareTurn[] = [];
   const roundOf: number[] = [];
   const imageCounts: number[] = [];
-  const pickImages = (t: TurnView): ShareImage[] | undefined => {
-    if (!t.images?.length || !dataUrls) return undefined;
+  const pickImages = (t: TurnView, extraRefs?: readonly ShareFigureImageRef[]): ShareImage[] | undefined => {
+    if (!dataUrls) return undefined;
     const imgs: ShareImage[] = [];
-    for (const im of t.images) {
-      const u = dataUrls.get(String(im.id || '').toLowerCase());
+    const seen = new Set<string>();
+    for (const im of t.images ?? []) {
+      if (im.gone) continue;
+      const id = String(im.id || '').trim().toLowerCase();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const u = dataUrls.get(id);
       if (u) {
         // 脱敏前保留完整附图说明（仅做上限保护），避免截断点劈开敏感令牌导致漏脱敏
         const cleanNote = String(im.note || '').replace(/\s+/gu, ' ').trim();
         const alt = cleanNote.length > 1000 ? `${cleanNote.slice(0, 999)}…` : cleanNote;
+        imgs.push({ dataUrl: u, ...(alt ? { alt } : {}) });
+      }
+    }
+    for (const ref of extraRefs ?? []) {
+      const id = ref.id.trim().toLowerCase();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const u = dataUrls.get(id);
+      if (u) {
+        const cleanAlt = ref.alt.replace(/\s+/gu, ' ').trim();
+        const alt = cleanAlt.length > 1000 ? `${cleanAlt.slice(0, 999)}…` : cleanAlt;
         imgs.push({ dataUrl: u, ...(alt ? { alt } : {}) });
       }
     }
@@ -96,7 +221,16 @@ export function shareTurnsOf(
 
   // 一条记录在不在只看它本身有没有字或图，不看图拉没拉到：每条记录挂稳定身份键（轮次键 + 记录键 + 角色），
   // 长图、网页（拉了图）和飞书文档（不拉图）共享同一套稳定编号，增减勾选轮次时涂红不会漂移
-  const imagesOf = (t: TurnView): number => (t.images ?? []).filter((im) => im?.id && !im.gone).length;
+  const imagesOf = (t: TurnView, extraRefs?: readonly ShareFigureImageRef[]): number => {
+    const ids = new Set<string>();
+    for (const im of t.images ?? []) {
+      if (im?.id && !im.gone) ids.add(String(im.id).trim().toLowerCase());
+    }
+    for (const ref of extraRefs ?? []) {
+      if (ref.id) ids.add(ref.id.trim().toLowerCase());
+    }
+    return ids.size;
+  };
   const usedTurnKeys = new Set<string>();
   const allocTurnKey = (raw: string): string | undefined => {
     if (!raw) return undefined;
@@ -132,9 +266,11 @@ export function shareTurnsOf(
       imageCounts.push(imagesOf(o));
     });
     if (r.agent) {
-      const body = String(r.agent.body || '').trim();
-      const images = pickImages(r.agent);
-      if (body || imagesOf(r.agent)) {
+      const norm = normalizeRichForShare(String(r.agent.body || ''));
+      const body = norm.markdown.trim();
+      const images = pickImages(r.agent, norm.figureImages);
+      const imgCount = imagesOf(r.agent, norm.figureImages);
+      if (body || imgCount) {
         const aId: string = String(r.agent.key || '').trim();
         const key: string | undefined = allocTurnKey(
           aId ? `${roundKey ? `${roundKey}/` : ''}${aId}:agent` : roundKey ? `${roundKey}/a:agent` : '',
@@ -149,7 +285,7 @@ export function shareTurnsOf(
           ...(images ? { images } : {}),
         });
         roundOf.push(ri);
-        imageCounts.push(imagesOf(r.agent));
+        imageCounts.push(imgCount);
       }
     }
   });
@@ -189,7 +325,8 @@ export function roundsToBodyMarkdown(rounds: ShareRound[]): string {
     if (r.agent && String(r.agent.body || '').trim()) {
       const when = fmtClock(r.agent.ended_at || r.agent.started_at);
       const who = r.who || 'Covey';
-      lines.push(`### ${who}${when ? ` · ${when}` : ''}`, '', String(r.agent.body).trim(), '');
+      const body = normalizeRichForShare(String(r.agent.body)).markdown.trim();
+      if (body) lines.push(`### ${who}${when ? ` · ${when}` : ''}`, '', body, '');
     }
   }
   return lines.join('\n').trim();
@@ -236,7 +373,8 @@ export function buildForwardToLeadPayload(
     }
     if (r.agent && String(r.agent.body || '').trim()) {
       const who = r.who || 'Covey';
-      bodyLines.push(`${who}：\n${String(r.agent.body).trim()}`);
+      const body = normalizeRichForShare(String(r.agent.body)).markdown.trim();
+      if (body) bodyLines.push(`${who}：\n${body}`);
     }
   }
   parts.push(bodyLines.join('\n\n'));

@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Activity, FileText, Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
+import { Activity, FileText, Folder, LayoutDashboard, LayoutTemplate, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -11,6 +11,7 @@ import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
 import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
 import { getArtifactMeta, useDocCacheVersion } from './docCache';
+import { getCanvasMeta } from './canvasStore';
 import { ArtifactFileIcon } from './ArtifactIcon';
 import { useNoteStore } from './noteStore';
 import { pluginsSupported } from './plugins';
@@ -957,9 +958,12 @@ export const WorkTabBar: React.FC = () => {
             if (tb.type === 'doc') {
               const parsedDoc = parseDocKey(tb.key);
               const artifactMeta = parsedDoc?.docKind === 'artifact' ? getArtifactMeta(tb.key) : undefined;
+              const canvasMeta = parsedDoc?.docKind === 'canvas' ? getCanvasMeta(tb.key) : undefined;
               const liveTitle: string | undefined = parsedDoc?.docKind === 'note'
                 ? noteEntries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
-                : (artifactMeta?.name || tb.title);
+                : parsedDoc?.docKind === 'canvas'
+                  ? (canvasMeta?.caption || tb.title)
+                  : (artifactMeta?.name || tb.title);
               const metaDoc = resolveDocDisplayMeta(tb.key, snap, { docTitleOverride: liveTitle, docUrlOverride: artifactMeta?.link });
               const title: string = metaDoc.shortTitle || metaDoc.title || tb.key;
               const fullTitle: string = metaDoc.title || tb.key;
@@ -994,6 +998,8 @@ export const WorkTabBar: React.FC = () => {
                     <span className="wt-lead">
                       {parsedDoc?.docKind === 'artifact' ? (
                         <ArtifactFileIcon name={title} ext={artifactMeta?.ext} className="wt-ic" />
+                      ) : parsedDoc?.docKind === 'canvas' ? (
+                        <LayoutTemplate className="wt-ic" aria-hidden="true" />
                       ) : (
                         <FileText className="wt-ic" aria-hidden="true" />
                       )}

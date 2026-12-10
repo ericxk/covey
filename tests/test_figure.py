@@ -431,6 +431,63 @@ class WebTest(unittest.TestCase):
                 self.assertIn("batch size 和算术强度\n\n（这里有一张图解，在飞书里看）", out)
         self.assertEqual(self.words("没有图解", True, None), "没有图解")
 
+    def test_canvas_sidecar_is_verified_and_gated_by_v89(self):
+        from covey.app.web.web_collect import _resolve_figures
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            frag = root / "flow.html"
+            frag.write_text('<div class="fig"><div class="box" data-node="step1">阶段一</div></div>', encoding="utf-8")
+            (root / "fonts").mkdir()
+            (root / "fonts" / "Sans.ttf").write_bytes(b"font")
+
+            def fake_shoot(found, conf, python, timeout):
+                for row in found:
+                    Path(row["png"]).write_bytes(b"\x89PNG-v89")
+                return [{"png": row["png"], "ok": True, "warnings": []} for row in found]
+
+            with mock.patch.object(browser_env, "playwright_python", return_value="/bin/true"), \
+                    mock.patch.object(figure, "shoot", side_effect=fake_shoot):
+                shown, warnings = figure.render(frag, "验证流程", "m=a,b", "b", data_root=root)
+            self.assertEqual(warnings, [])
+            png_a = root / "flow-1.png"
+            png_b = root / "flow-2.png"
+            self.assertTrue(figure.canvas_mark_of(png_b).is_file())
+            self.assertFalse(figure.canvas_mark_of(png_a).exists())
+            parsed = figure.read_canvas(png_b)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed["vary_name"], "m")
+            self.assertEqual(parsed["pick"], 1)
+            self.assertIn('data-node="step1"', parsed["html"])
+
+            images = mock.Mock(bad={})
+            images.known.side_effect = lambda p: {png_a: "aa" * 16, png_b: "bb" * 16}.get(p)
+            images.refs.return_value = []
+            shared_v88 = SimpleNamespace(page_figures=True, page_canvas=False)
+            out_v88, canvases_v88 = _resolve_figures(shared_v88, images, 100.0, shown, "topic-1", 50)
+            self.assertEqual(canvases_v88, [])
+            self.assertIn("img:" + "bb" * 16, out_v88)
+
+            shared_v89 = SimpleNamespace(page_figures=True, page_canvas=True)
+            _, canvases_v89 = _resolve_figures(shared_v89, images, 100.0, shown, "topic-1", 50)
+            self.assertEqual(len(canvases_v89), 1)
+            self.assertEqual(canvases_v89[0]["image_id"], "bb" * 16)
+            self.assertEqual(canvases_v89[0]["vary_name"], "m")
+            self.assertEqual(canvases_v89[0]["pick"], 1)
+
+            # Tampering PNG invalidates canvas sidecar immediately.
+            png_b.write_bytes(b"\x89PNG-tampered")
+            self.assertIsNone(figure.read_canvas(png_b))
+
+            # Oversize fragment (>48 KiB) skips canvas sidecar cleanly.
+            big = root / "big.html"
+            big.write_text('<div class="fig">' + ("a" * (figure.CANVAS_MAX_BYTES + 16)) + "</div>", encoding="utf-8")
+            with mock.patch.object(browser_env, "playwright_python", return_value="/bin/true"), \
+                    mock.patch.object(figure, "shoot", side_effect=fake_shoot):
+                figure.render(big, "超大片段", data_root=root)
+            self.assertFalse(figure.canvas_mark_of(root / "big.png").exists())
+            self.assertIsNone(figure.read_canvas(root / "big.png"))
+
 
 class PromptTest(unittest.TestCase):
     def test_the_rule_is_there_only_when_figures_are_on(self):

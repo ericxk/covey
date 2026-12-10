@@ -125,7 +125,10 @@ const LEVELS: string[][] = [['||'], ['&&'], ['==', '!='], ['<', '<=', '>', '>=']
 class Parser {
   at = 0;
   depth = 0;
-  constructor(private toks: Token[]) {}
+  private toks: Token[];
+  constructor(toks: Token[]) {
+    this.toks = toks;
+  }
   peek(): Token {
     return this.toks[this.at] ?? ['end', null];
   }

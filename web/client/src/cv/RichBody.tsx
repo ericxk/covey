@@ -4,6 +4,9 @@ import { DETAILS_WORD, TONE_WORDS, hasRich, richBlocks, type RichBlock, type Ton
 import './rich.css';
 import { copyText } from '@client/src/lib/clipboard';
 import { FigureImages } from './TurnImages';
+import { SandboxCanvas } from './SandboxCanvas';
+import { TurnCanvasCtx } from './canvasCtx';
+import { matchTurnCanvas } from './canvasDoc';
 import { UiBlock } from './UiBlock';
 import type { UiSpec } from './uiSpec';
 import { HScroll } from './m/HScroll';
@@ -42,63 +45,86 @@ const Inner: React.FC<{ text: string; render: (md: string) => React.ReactNode; d
   return <>{blocks ? <RichBody blocks={blocks} render={render} depth={depth + 1} /> : render(text)}</>;
 };
 
-export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => React.ReactNode; depth?: number }> = ({ blocks, render, depth = 0 }) => (
-  <div className="mdr">
-    {blocks.map((b: RichBlock, i: number) => {
-      if (b.kind === 'callout') {
-        const tone: Tone = b.tone ?? 'note';
-        const Icon = TONE_ICONS[tone];
-        return (
-          <aside key={i} className={`mdc mdc-${tone}`} role="note">
-            <div className="mdc-h">
-              <Icon className="mdc-i" />
-              <span className="mdc-w">{TONE_WORDS[tone]}</span>
-              {b.title && !sameWord(b.title, tone) ? (
-                <span className="mdc-t">
-                  <Inline text={b.title} />
-                </span>
+export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => React.ReactNode; depth?: number }> = ({ blocks, render, depth = 0 }) => {
+  const canvasCtx = useContext(TurnCanvasCtx);
+  return (
+    <div className="mdr">
+      {blocks.map((b: RichBlock, i: number) => {
+        if (b.kind === 'callout') {
+          const tone: Tone = b.tone ?? 'note';
+          const Icon = TONE_ICONS[tone];
+          return (
+            <aside key={i} className={`mdc mdc-${tone}`} role="note">
+              <div className="mdc-h">
+                <Icon className="mdc-i" />
+                <span className="mdc-w">{TONE_WORDS[tone]}</span>
+                {b.title && !sameWord(b.title, tone) ? (
+                  <span className="mdc-t">
+                    <Inline text={b.title} />
+                  </span>
+                ) : null}
+              </div>
+              {b.body ? (
+                <div className="mdc-b">
+                  <Inner text={b.body} render={render} depth={depth} />
+                </div>
               ) : null}
-            </div>
-            {b.body ? (
-              <div className="mdc-b">
-                <Inner text={b.body} render={render} depth={depth} />
-              </div>
-            ) : null}
-          </aside>
-        );
-      }
-      if (b.kind === 'details') {
-        return (
-          <details key={i} className="mdd" open={b.open || undefined}>
-            <summary>
-              <Inline text={b.title || DETAILS_WORD} />
-            </summary>
-            <div className="mdd-b">{b.body ? <Inner text={b.body} render={render} depth={depth} /> : null}</div>
-          </details>
-        );
-      }
-      if (b.kind === 'metrics') {
-        const items = b.items ?? [];
-        return (
-          <dl key={i} className="mdm" data-n={items.length <= 4 ? items.length : items.length <= 6 ? 3 : 4} aria-label="指标">
-            {items.map(([label, value, delta], k: number) => (
-              <div key={k} className="mdm-i">
-                <dt>{label}</dt>
-                <dd className="mdm-v">{value}</dd>
-                {delta ? <dd className="mdm-d">{delta}</dd> : null}
-              </div>
-            ))}
-          </dl>
-        );
-      }
-      if (b.kind === 'ui' && b.spec) return <UiBlock key={i} spec={b.spec as unknown as UiSpec} render={render} />;
-      if (b.kind === 'figure') {
-        return <FigureImages key={i} caption={b.caption ?? ''} states={b.states ?? []} pick={b.pick ?? 0} />;
-      }
-      return <React.Fragment key={i}>{render(b.source)}</React.Fragment>;
-    })}
-  </div>
-);
+            </aside>
+          );
+        }
+        if (b.kind === 'details') {
+          return (
+            <details key={i} className="mdd" open={b.open || undefined}>
+              <summary>
+                <Inline text={b.title || DETAILS_WORD} />
+              </summary>
+              <div className="mdd-b">{b.body ? <Inner text={b.body} render={render} depth={depth} /> : null}</div>
+            </details>
+          );
+        }
+        if (b.kind === 'metrics') {
+          const items = b.items ?? [];
+          return (
+            <dl key={i} className="mdm" data-n={items.length <= 4 ? items.length : items.length <= 6 ? 3 : 4} aria-label="指标">
+              {items.map(([label, value, delta], k: number) => (
+                <div key={k} className="mdm-i">
+                  <dt>{label}</dt>
+                  <dd className="mdm-v">{value}</dd>
+                  {delta ? <dd className="mdm-d">{delta}</dd> : null}
+                </div>
+              ))}
+            </dl>
+          );
+        }
+        if (b.kind === 'ui' && b.spec) return <UiBlock key={i} spec={b.spec as unknown as UiSpec} render={render} />;
+        if (b.kind === 'figure') {
+          const caption: string = b.caption ?? '';
+          const states: [string, string][] = b.states ?? [];
+          const pick: number = b.pick ?? 0;
+          const matched = matchTurnCanvas(canvasCtx?.canvases, states, caption);
+          if (matched) {
+            return (
+              <SandboxCanvas
+                key={i}
+                canvas={matched.canvas}
+                caption={caption}
+                states={states}
+                pick={pick}
+                topicKey={canvasCtx?.topicKey}
+                turnKey={canvasCtx?.turnKey}
+                seq={canvasCtx?.seq}
+                origSeq={canvasCtx?.origSeq}
+                canvasIdx={matched.index}
+              />
+            );
+          }
+          return <FigureImages key={i} caption={caption} states={states} pick={pick} />;
+        }
+        return <React.Fragment key={i}>{render(b.source)}</React.Fragment>;
+      })}
+    </div>
+  );
+};
 
 /* ---------- 代码块：语言标签、复制、diff 按行着色、其余语言按需高亮 ---------- */
 

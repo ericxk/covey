@@ -38,7 +38,8 @@ export function parseArtifactRef(artifactKey: string): ArtifactRef | null {
 
 export type DocRouteTarget =
   | { docKind: 'note'; scope: NoteScope; targetKey: string; key: string }
-  | { docKind: 'artifact'; topicKey: string; jobId: string; artifactKey: string; key: string };
+  | { docKind: 'artifact'; topicKey: string; jobId: string; artifactKey: string; key: string }
+  | { docKind: 'canvas'; topicKey: string; turnKey: string; canvasIdx: number; key: string };
 
 function safeSegment(raw: string): string | null {
   if (!raw) return null;
@@ -59,12 +60,22 @@ export function artifactDocKey(topicKey: string, jobId: string, artifactKey: str
   return `artifact/${topicKey}/${jobId}/${artifactKey}`;
 }
 
+export function canvasDocKey(topicKey: string, turnKey: string, canvasIdx: number): string {
+  const idx: number = Number.isInteger(canvasIdx) && canvasIdx >= 0 ? canvasIdx : 0;
+  return `canvas/${topicKey}/${turnKey}/${idx}`;
+}
+
 export function noteDocPath(scope: NoteScope, targetKey: string): string {
   return `/docs/note/${scope}/${encodeURIComponent(targetKey)}`;
 }
 
 export function artifactDocPath(topicKey: string, jobId: string, artifactKey: string): string {
   return `/docs/artifact/${encodeURIComponent(topicKey)}/${encodeURIComponent(jobId)}/${encodeURIComponent(artifactKey)}`;
+}
+
+export function canvasDocPath(topicKey: string, turnKey: string, canvasIdx: number): string {
+  const idx: number = Number.isInteger(canvasIdx) && canvasIdx >= 0 ? canvasIdx : 0;
+  return `/docs/canvas/${encodeURIComponent(topicKey)}/${encodeURIComponent(turnKey)}/${idx}`;
 }
 
 /** 把 /docs/note/... 或 /docs/artifact/... 路径解析为规范文档目标 */
@@ -85,10 +96,18 @@ export function parseDocRoute(pathname: string): DocRouteTarget | null {
     if (!topicKey || !jobId || !artifactKey) return null;
     return { docKind: 'artifact', topicKey, jobId, artifactKey, key: artifactDocKey(topicKey, jobId, artifactKey) };
   }
+  const cm: RegExpMatchArray | null = /^\/docs\/canvas\/([^/]+)\/([^/]+)\/(\d+)$/u.exec(clean);
+  if (cm) {
+    const topicKey: string | null = safeSegment(cm[1]);
+    const turnKey: string | null = safeSegment(cm[2]);
+    const canvasIdx: number = Number(cm[3]);
+    if (!topicKey || !turnKey || !Number.isInteger(canvasIdx) || canvasIdx < 0 || canvasIdx > 32) return null;
+    return { docKind: 'canvas', topicKey, turnKey, canvasIdx, key: canvasDocKey(topicKey, turnKey, canvasIdx) };
+  }
   return null;
 }
 
-/** 从 WorkTab.key / PaneTarget.key 反解文档目标（格式 note/<scope>/<targetKey> 或 artifact/<topicKey>/<jobId>/<artifactKey>） */
+/** 从 WorkTab.key / PaneTarget.key 反解文档目标（note / artifact / canvas） */
 export function parseDocKey(key: string): DocRouteTarget | null {
   if (!key || typeof key !== 'string') return null;
   const parts: string[] = key.split('/');
@@ -99,6 +118,12 @@ export function parseDocKey(key: string): DocRouteTarget | null {
   if (parts.length === 4 && parts[0] === 'artifact' && parts[1] && parts[2] && parts[3]) {
     return { docKind: 'artifact', topicKey: parts[1], jobId: parts[2], artifactKey: parts[3], key };
   }
+  if (parts.length === 4 && parts[0] === 'canvas' && parts[1] && parts[2] && /^\d+$/u.test(parts[3])) {
+    const canvasIdx: number = Number(parts[3]);
+    if (Number.isInteger(canvasIdx) && canvasIdx >= 0 && canvasIdx <= 32) {
+      return { docKind: 'canvas', topicKey: parts[1], turnKey: parts[2], canvasIdx, key };
+    }
+  }
   return null;
 }
 
@@ -107,6 +132,7 @@ export function docRoutePath(target: DocRouteTarget | string): string {
   const parsed: DocRouteTarget | null = typeof target === 'string' ? parseDocKey(target) : target;
   if (!parsed) return `/docs/${typeof target === 'string' ? target : ''}`;
   if (parsed.docKind === 'note') return noteDocPath(parsed.scope, parsed.targetKey);
+  if (parsed.docKind === 'canvas') return canvasDocPath(parsed.topicKey, parsed.turnKey, parsed.canvasIdx);
   return artifactDocPath(parsed.topicKey, parsed.jobId, parsed.artifactKey);
 }
 
@@ -127,7 +153,7 @@ export function isDocKeyValid(
 }
 
 export interface DocDisplayMeta {
-  docKind: 'note' | 'artifact';
+  docKind: 'note' | 'artifact' | 'canvas';
   title: string;
   shortTitle: string;
   code: string;
@@ -174,6 +200,17 @@ export function resolveDocDisplayMeta(
       shortTitle: title,
       code,
       docUrl: opts?.docUrlOverride || feishu?.doc_url,
+    };
+  }
+  if (parsed.docKind === 'canvas') {
+    const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);
+    const code: string = t?.number ? `T${t.number}` : '';
+    const title: string = opts?.docTitleOverride?.trim() || (t?.title ? `${t.title} · 图解` : `图解 #${parsed.canvasIdx + 1}`);
+    return {
+      docKind: 'canvas',
+      title,
+      shortTitle: title,
+      code,
     };
   }
   const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === parsed.topicKey);

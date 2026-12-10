@@ -6,6 +6,7 @@ import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   artifactsOf,
+  canvasesOf,
   HANDOFF_REF_KINDS,
   ROOM_KEY_RE,
   TURN_EVENTS,
@@ -447,6 +448,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (typeof d.track_seq === 'number' && Number.isInteger(d.track_seq) && d.track_seq >= 1) out.track_seq = d.track_seq;
   const ran: TurnRanWith = ranWithOf(d.ran_with);
   if (Object.keys(ran).length) out.ran_with = ran;
+  const canvases = canvasesOf(d.canvases);
+  if (canvases) out.canvases = canvases;
   return out;
 }
 

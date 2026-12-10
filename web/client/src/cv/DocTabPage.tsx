@@ -17,6 +17,7 @@ import { isProjectNoteEnded } from './noteModel';
 import { setGlobalNoteRailOpen } from './noteStore';
 import { NoteBody } from './NoteBody';
 import { ArtifactDocView } from './ArtifactDocView';
+import { CanvasDocView } from './CanvasDocView';
 
 const DocTabPage: React.FC = () => {
   const loc = usePaneLocation();
@@ -37,6 +38,18 @@ const DocTabPage: React.FC = () => {
         topicKey={route.topicKey}
         jobId={route.jobId}
         artifactKey={route.artifactKey}
+        inSplit={inSplit}
+        desktop={desktop}
+      />
+    );
+  }
+
+  if (route.docKind === 'canvas') {
+    return (
+      <CanvasDocView
+        topicKey={route.topicKey}
+        turnKey={route.turnKey}
+        canvasIdx={route.canvasIdx}
         inSplit={inSplit}
         desktop={desktop}
       />

@@ -1,0 +1,288 @@
+/* 网页图解沙箱画布与历史静态图暖石适配（v89）：严格分进 @layer，零裸十六进制色值、零固定大宽，
+   使用 tokens.css 暖石浅/深语义令牌与 @container 容器查询。 */
+
+@layer ui {
+  .cv-canvas {
+    width: 100%;
+    max-width: 100%;
+    margin: 4px 0 8px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    overflow: hidden;
+    container-type: inline-size;
+  }
+
+  .cv-canvas-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 8px 12px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv-canvas-title {
+    min-width: 0;
+    flex: 1;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    line-height: 1.4;
+    color: var(--t2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv-canvas-acts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .cv-canvas-seg {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--r-sm);
+    background: var(--s3);
+    margin-right: 4px;
+  }
+
+  .cv-canvas-seg-btn {
+    height: 24px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--t2);
+    font: inherit;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 120px;
+  }
+
+  .cv-canvas-seg-btn:hover {
+    color: var(--t1);
+  }
+
+  .cv-canvas-seg-btn.on {
+    background: var(--surface);
+    color: var(--t1);
+    font-weight: var(--fw-medium);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .cv-canvas-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t2);
+    font: inherit;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 128px;
+    transition: background-color 0.14s var(--ease), color 0.14s var(--ease), border-color 0.14s var(--ease);
+  }
+
+  .cv-canvas-btn svg {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+
+  .cv-canvas-btn:hover {
+    color: var(--t1);
+    background: var(--hover);
+  }
+
+  .cv-canvas-btn:focus-visible {
+    outline: 2px solid var(--a1);
+    outline-offset: 1px;
+  }
+
+  .cv-canvas-btn.is-done {
+    color: var(--done);
+  }
+
+  .cv-canvas-stage {
+    position: relative;
+    width: 100%;
+    background: var(--surface);
+  }
+
+  .cv-canvas-frame {
+    display: block;
+    width: 100%;
+    min-height: 120px;
+    border: 0;
+    background: var(--surface);
+  }
+
+  .cv-canvas-sel {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 8px 12px;
+    background: var(--accent-soft);
+    border-top: 1px solid var(--hairline);
+    font-size: var(--fs-xs);
+    color: var(--t1);
+  }
+
+  .cv-canvas-sel-tx {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv-canvas-sel-tx strong {
+    font-weight: var(--fw-semibold);
+    color: var(--accent-t);
+    margin-right: 6px;
+  }
+
+  .cv-canvas-sel-acts {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .cv-canvas-note {
+    padding: 6px 12px;
+    border-top: 1px solid var(--hairline);
+    background: var(--bg-subtle);
+    font-size: var(--fs-xs);
+    color: var(--t3);
+  }
+
+  /* 独立/分屏画布文档签页 */
+  .cv-canvas-doc {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    background: var(--bg);
+  }
+
+  .cv-canvas-doc-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: var(--sp-4);
+  }
+
+  .cv-canvas-doc-body .cv-canvas {
+    margin: 0;
+    min-height: 360px;
+  }
+
+  .cv-canvas-doc-empty {
+    padding: var(--sp-6);
+    text-align: center;
+    color: var(--t3);
+    font-size: var(--fs-sm);
+  }
+
+  /* 历史纯静态 PNG 图解：暖石收边与深色柔和降刺眼 */
+  .mdf-legacy {
+    width: 100%;
+    max-width: 440px;
+    margin: 4px 0 8px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .mdf-legacy-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 7px 10px;
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .mdf-legacy-cap {
+    min-width: 0;
+    flex: 1;
+    font-size: var(--fs-xs);
+    color: var(--t2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mdf-legacy-body {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .cv:not(.light) .mdf-legacy .mdf-img img {
+    filter: brightness(0.9) contrast(0.98);
+    border: 1px solid var(--hairline);
+  }
+
+  @container (max-width: 480px) {
+    .cv-canvas-hd {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+
+    .cv-canvas-title {
+      white-space: normal;
+    }
+
+    .cv-canvas-acts {
+      justify-content: flex-start;
+    }
+
+    .cv-canvas-sel {
+      flex-direction: column;
+      align-items: stretch;
+    }
+  }
+}
+
+@layer phone {
+  .cv.m .cv-canvas-btn,
+  .cv.m .cv-canvas-seg-btn {
+    min-height: 36px;
+    padding: 0 10px;
+  }
+
+  .cv.m .cv-canvas-doc-body {
+    padding: var(--sp-3);
+  }
+
+  .cv.m .mdf-legacy {
+    max-width: 100%;
+  }
+}

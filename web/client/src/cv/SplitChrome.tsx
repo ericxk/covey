@@ -7,7 +7,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, ChevronDown, FileText, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
+import { Activity, ChevronDown, FileText, Folder, GripVertical, LayoutDashboard, LayoutTemplate, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -51,6 +51,7 @@ import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 import { useTopicPaneActions } from './PaneContext';
 import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
 import { useArtifactMeta } from './docCache';
+import { useCanvasMeta } from './canvasStore';
 import { ArtifactFileIcon } from './ArtifactIcon';
 import { isNotesSupported } from './noteModel';
 import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
@@ -186,8 +187,9 @@ export const SplitPaneHeader: React.FC<{
   const globalNote = useGlobalNoteRailState();
   const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
   const artifactMeta = useArtifactMeta(parsedDoc?.docKind === 'artifact' ? parsedDoc.key : undefined);
+  const canvasMeta = useCanvasMeta(parsedDoc?.docKind === 'canvas' ? parsedDoc.key : undefined);
   const workTabs = useWorkTabs();
-  const tabTitle: string | undefined = parsedDoc?.docKind === 'artifact'
+  const tabTitle: string | undefined = parsedDoc?.docKind === 'artifact' || parsedDoc?.docKind === 'canvas'
     ? workTabs.find((tb: WorkTab) => tb.type === 'doc' && tb.key === parsedDoc.key)?.title
     : undefined;
   const noteLiveTitle: string | undefined = useNoteStore((s) => (
@@ -195,7 +197,11 @@ export const SplitPaneHeader: React.FC<{
       ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
       : undefined
   ));
-  const docLiveTitle: string | undefined = parsedDoc?.docKind === 'artifact' ? (artifactMeta?.name || tabTitle) : noteLiveTitle;
+  const docLiveTitle: string | undefined = parsedDoc?.docKind === 'artifact'
+    ? (artifactMeta?.name || tabTitle)
+    : parsedDoc?.docKind === 'canvas'
+      ? (canvasMeta?.caption || tabTitle)
+      : noteLiveTitle;
   const pluginsIdx = usePluginsIndex(pluginsSupported(ops) && pane.target.kind === 'app', false);
   const appItem: WorkbenchAppItem | undefined = useMemo(() => {
     if (pane.target.kind !== 'app') return undefined;
@@ -334,6 +340,8 @@ export const SplitPaneHeader: React.FC<{
           ) : pane.target.kind === 'doc' ? (
             parsedDoc?.docKind === 'artifact' ? (
               <ArtifactFileIcon name={meta.title} ext={artifactMeta?.ext} className="sp-ic" />
+            ) : parsedDoc?.docKind === 'canvas' ? (
+              <LayoutTemplate className="sp-ic" />
             ) : (
               <FileText className="sp-ic" />
             )

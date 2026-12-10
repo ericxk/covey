@@ -38,6 +38,7 @@ const RoutesComponent = () => {
         <Route path="apps/:pluginId/:entryId/*" element={<WorkbenchAppPage />} />
         <Route path="docs/note/:scope/:targetKey" element={<DocTabPage />} />
         <Route path="docs/artifact/:topicKey/:jobId/:artifactKey" element={<DocTabPage />} />
+        <Route path="docs/canvas/:topicKey/:turnKey/:canvasIdx" element={<DocTabPage />} />
         <Route path="docs/*" element={<DocTabPage />} />
         <Route path="settings" element={<SettingsPage />} />
         <Route path="settings/:tab" element={<SettingsPage />} />

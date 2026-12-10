@@ -6,6 +6,7 @@ import { AnswerFoot, TurnAttachments } from './AnswerFoot';
 import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
 import { Md } from './Md';
+import { TurnCanvasCtx } from './canvasCtx';
 import { ProcessStream } from './Waterfall';
 import { liveStepHeadline } from './processStream';
 import { Pill, useTick } from './ui';
@@ -223,6 +224,20 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const hasProgressNotes: boolean = progressNotesCount > 0;
   const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
   const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey;
+  const origSeqNum: number | undefined = (turn as TurnView & { orig_seq?: number }).orig_seq;
+  const canvasCtxVal = useMemo(
+    () =>
+      turn.canvases?.length
+        ? {
+            topicKey: effectiveTopicKey,
+            turnKey: turn.key,
+            seq: turn.seq,
+            origSeq: origSeqNum ?? turn.seq,
+            canvases: turn.canvases,
+          }
+        : null,
+    [effectiveTopicKey, turn.key, turn.seq, origSeqNum, turn.canvases],
+  );
   const stepsOmitted: boolean = !live && !turn.steps?.length && ((turn.steps_count ?? 0) > 0 || (turn.progress_notes_count ?? 0) > 0);
   const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0 || (turn.steps_count ?? 0) > 0);
   const canLoadOlderSteps: boolean = !live && !hasSteps && !!effectiveTopicKey && !!turn.job_id && (ops === undefined || canDo(ops, 'steps_fetch'));
@@ -395,14 +410,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         />
       ) : null}
       {turn.body && !live && !hideBody ? (
-        isFolded ? (
-          <div className="brief-clip" data-testid="brief-clip">
+        <TurnCanvasCtx.Provider value={canvasCtxVal}>
+          {isFolded ? (
+            <div className="brief-clip" data-testid="brief-clip">
+              <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} />
+              <div className="brief-fade" aria-hidden="true" />
+            </div>
+          ) : (
             <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} />
-            <div className="brief-fade" aria-hidden="true" />
-          </div>
-        ) : (
-          <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} />
-        )
+          )}
+        </TurnCanvasCtx.Provider>
       ) : null}
       {isFolded && activeFold ? (
         <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">

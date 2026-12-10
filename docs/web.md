@@ -906,6 +906,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v89：图解交互画布
+
+`covey figure render` 生成飞书与分享用 320px PNG 的同时，在默认档位 PNG 旁写入校验绑定（`png_sha256`）的 `.canvas.json` 片段源码；网页工作台声明 `contract >= 89`（`CANVAS_FROM = 89`）时，Bridge 在回答轮次 `turns.data.canvases` 中附带经过校验的画布条目。
+
+- **同步上限**：每轮最多 4 份画布（`CANVAS_MAX_PER_TURN = 4`），单份源码不超过 48 KiB UTF-8（`CANVAS_HTML_MAX_BYTES`），单轮画布源码总计不超过 64 KiB（`CANVAS_TURN_TOTAL_MAX_BYTES`）；仅同步带有效校验标记且通过 `made()` 与 `png_sha256` 一致性核验的片段，拒绝整页文档标签（`<!doctype>`、`<html>`、`<head>`、`<body>`）。
+- **字段形状**：每条画布含 `{id, image_id?, caption, html, vary_name?, states?, pick?, theme?}`，经 `image_id` 关联正文中 ```` ```figure ```` 块的同步图片编号；旧网页与历史轮次照常只读渲染 PNG，飞书卡片与分享长图/分享页继续用 PNG 降级。
+- **网页端渲染与交互**：网页工作台使用严格隔离的 `<iframe sandbox="allow-scripts" srcdoc>`（无 `allow-same-origin`、CSP `default-src 'none'; connect-src 'none'`）自适应铺满 740px 阅读列，支持实时浅/深暖石色板切换、多档切换、节点点选追问与摘录到笔记，并可一键展开为 `/docs/canvas/:topicKey/:turnKey/:canvasIdx` 顶部文档签或右侧分屏。
+
 ### 数据约定 v88：按需打开产物
 
 网页上点一轮的产物，可以不跳飞书云空间、直接在页面里看。Covey 一侧在 `app/web/web_artifacts.py`，找文件和打开文件的安全规则在 `app/artifact_policy.py`。

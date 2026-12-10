@@ -64,6 +64,7 @@ import { useTick } from '../ui';
 import { parseWorkRoute, tabId, tabPath, useWorkTabs, type WorkTab } from '../workTabs';
 import { parseDocKey, resolveDocDisplayMeta } from '../docRoute';
 import { getArtifactMeta, useDocCacheVersion } from '../docCache';
+import { getCanvasMeta } from '../canvasStore';
 import { HScroll } from './HScroll';
 import { Sheet } from './Sheet';
 import {
@@ -538,7 +539,8 @@ const SwitcherBody: React.FC = () => {
         const parsed = parseDocKey(tab.key);
         if (!parsed) continue;
         const artMeta = parsed.docKind === 'artifact' ? getArtifactMeta(tab.key) : undefined;
-        const dm = resolveDocDisplayMeta(tab.key, snap, { docTitleOverride: artMeta?.name || tab.title, docUrlOverride: artMeta?.link });
+        const cnvMeta = parsed.docKind === 'canvas' ? getCanvasMeta(tab.key) : undefined;
+        const dm = resolveDocDisplayMeta(tab.key, snap, { docTitleOverride: artMeta?.name || cnvMeta?.caption || tab.title, docUrlOverride: artMeta?.link });
         out.push({ tab, id, to: tabPath(tab), label: dm.shortTitle || dm.title, isDoc: true });
       } else if (tab.type === 'app') {
         continue;

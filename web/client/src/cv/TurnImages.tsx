@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { BookmarkPlus, ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
 import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult, type ImageLease } from './imageGot';
@@ -8,6 +8,7 @@ import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { singleSentImageSpec, stripSentImageLine, ULTRA_WIDE_IMAGE_RATIO } from './recallState';
+import { extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
 import './lightbox.css';
 
 /** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
@@ -298,10 +299,10 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
   );
 };
 
-/** 回答里的图解（富文本块 figure，Covey 数据约定 v65）：Covey 把每一档的图换成编号 img:<编号> 推来，图同样只走 /api/images/:id。
- *  画选中那一档的大图（宽到 360，按原比例），多档时上面一排分段按钮，本页切换、不发请求；说明在下面，点图看大图（能翻到别的档）。
- *  不是 img: 的图（本机路径、飞书的图片 key）网页取不到，不画那一档 */
-export const FigureImages: React.FC<{ caption: string; states: [string, string][]; pick: number }> = ({ caption, states, pick }) => {
+/** 回答里的图解（富文本块 figure，Covey 数据约定 v65）：无 v89 交互画布源码的旧轮次或脚本回落态照此画静态 PNG。
+ *  套暖石轻框并在深色主题下柔和压低白底刺眼感；多档时分段切换，支持摘录图注进笔记与点图看大图。 */
+export const FigureImages: React.FC<{ caption: string; states: readonly [string, string][]; pick: number; fallbackNotice?: string }> = ({ caption, states, pick, fallbackNotice }) => {
+  const excerptCtx = useContext(NoteExcerptCtx);
   const kept: number[] = states.map((_: [string, string], i: number) => i).filter((i: number) => states[i][1].startsWith('img:'));
   const shown: DrawnImage[] = kept.map((i: number): DrawnImage => {
     const [label, picture] = states[i];
@@ -310,31 +311,52 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
   const labels: string[] = kept.map((i: number) => states[i][0]);
   const [chosen, setAt] = useState<number>(Math.max(0, kept.indexOf(pick)));
   const [open, setOpen] = useState<number | null>(null);
+  const figRef = useRef<HTMLElement>(null);
   const [ref, near] = useNear<HTMLButtonElement>();
   const at: number = Math.min(chosen, Math.max(0, shown.length - 1)); // 快照里少了几档时不越界
   const img: DrawnImage | undefined = shown[at];
   const [got, again, onBroken] = useImage(img?.id, 'full', near && !!img);
   if (!img) return <p className="mdf-cap">{caption}</p>;
   return (
-    <figure className="mdf">
-      {shown.length > 1 ? (
-        <div className="mdf-seg" role="tablist" aria-label="切换图解">
-          {labels.map((label: string, i: number) => (
-            <button key={i} type="button" role="tab" aria-selected={i === at} className={i === at ? 'on' : undefined} onClick={() => setAt(i)}>
-              {label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-      <button ref={ref} type="button" className="mdf-img" onClick={() => { if (notLoaded(got)) again(); setOpen(at); }}
-        aria-label={`看大图：${img.note}`} title={notLoaded(got) ? '没加载出来，点开再试' : undefined}>
-        {got === 'gone' ? <Gone /> : notLoaded(got) ? (
-          <span className="ti-gone"><ImageOff />没加载出来</span>
-        ) : got && typeof got === 'object' ? (
-          <img src={got.url} alt={caption} decoding="async" draggable={false} onError={onBroken} />
-        ) : <span className="mdf-wait" />}
-      </button>
-      <figcaption className="mdf-cap">{caption}</figcaption>
+    <figure ref={figRef} className="mdf mdf-legacy" data-testid="legacy-figure">
+      <div className="mdf-legacy-hd">
+        <figcaption className="mdf-legacy-cap" title={caption}>{caption}</figcaption>
+        {excerptCtx ? (
+          <button
+            type="button"
+            className="cv-canvas-btn"
+            data-note-ui="1"
+            title="摘录图解说明到笔记"
+            onClick={() => {
+              const meta = extractTurnContextFromElement(figRef.current);
+              excerptCtx.onExcerpt({ text: `【图解】${caption}`, ...meta, heading: caption, kind: 'paragraph' });
+            }}
+          >
+            <BookmarkPlus aria-hidden="true" />
+            <span>摘录</span>
+          </button>
+        ) : null}
+      </div>
+      <div className="mdf-legacy-body">
+        {shown.length > 1 ? (
+          <div className="mdf-seg" role="tablist" aria-label="切换图解">
+            {labels.map((label: string, i: number) => (
+              <button key={i} type="button" role="tab" aria-selected={i === at} className={i === at ? 'on' : undefined} onClick={() => setAt(i)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <button ref={ref} type="button" className="mdf-img" onClick={() => { if (notLoaded(got)) again(); setOpen(at); }}
+          aria-label={`看大图：${img.note}`} title={notLoaded(got) ? '没加载出来，点开再试' : undefined}>
+          {got === 'gone' ? <Gone /> : notLoaded(got) ? (
+            <span className="ti-gone"><ImageOff />没加载出来</span>
+          ) : got && typeof got === 'object' ? (
+            <img src={got.url} alt={caption} decoding="async" draggable={false} onError={onBroken} />
+          ) : <span className="mdf-wait" />}
+        </button>
+      </div>
+      {fallbackNotice ? <div className="cv-canvas-note">{fallbackNotice}</div> : null}
       {open !== null ? (
         <Lightbox images={shown} at={Math.min(open, shown.length - 1)} onAt={(i: number) => { setOpen(i); setAt(i); }} onClose={() => setOpen(null)} />
       ) : null}

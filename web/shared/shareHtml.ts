@@ -327,11 +327,12 @@ export function renderShareMarkdown(md: string): string {
       continue;
     }
 
-    // Fenced code block
+    // Fenced code block (with clean fallback for raw figure / ui / metrics blocks)
     const fence = /^(`{3,}|~{3,})\s*([^\s`~]*)\s*$/u.exec(trimmed);
     if (fence) {
       const marker = fence[1][0];
       const len = fence[1].length;
+      const rawLang = (fence[2] || '').toLowerCase();
       const lang = escapeHtml(fence[2] || '');
       const codeLines: string[] = [];
       i += 1;
@@ -343,6 +344,60 @@ export function renderShareMarkdown(md: string): string {
         }
         codeLines.push(lines[i]);
         i += 1;
+      }
+      if (rawLang === 'metrics') {
+        const rows: [string, string, string][] = [];
+        for (const rawRow of codeLines) {
+          const t = rawRow.trim();
+          if (!t || /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/u.test(t)) continue;
+          if (t.includes('|')) {
+            const c = splitTableRow(t);
+            if (c.length >= 2 && c[0] && c[1]) rows.push([c[0], c[1], c.slice(2).filter(Boolean).join(' · ')]);
+          } else {
+            const pair = /^([^:：]+?)\s*[:：]\s*(.+)$/u.exec(t);
+            if (pair) rows.push([pair[1].trim(), pair[2].trim(), '']);
+          }
+        }
+        if (rows.length) {
+          const hasDelta = rows.some((r) => Boolean(r[2]));
+          const head = hasDelta
+            ? '<thead><tr><th>指标</th><th>数值</th><th>变化</th></tr></thead>'
+            : '<thead><tr><th>指标</th><th>数值</th></tr></thead>';
+          const body = `<tbody>${rows.map((r) => (
+            hasDelta
+              ? `<tr><td>${renderInline(r[0])}</td><td>${renderInline(r[1])}</td><td>${renderInline(r[2] || '—')}</td></tr>`
+              : `<tr><td>${renderInline(r[0])}</td><td>${renderInline(r[1])}</td></tr>`
+          )).join('')}</tbody>`;
+          out.push(`<div class="sh-tbl"><table>${head}${body}</table></div>`);
+          continue;
+        }
+      }
+      if (rawLang === 'figure') {
+        const capLines: string[] = [];
+        for (const rawRow of codeLines) {
+          const t = rawRow.trim();
+          if (!t) continue;
+          if (/(?:img:[0-9a-f]{8,64}|img_[A-Za-z0-9_-]+|\/\S+\.(?:png|jpe?g|webp|gif))(?:\s*\||$)/iu.test(t)) continue;
+          capLines.push(t);
+        }
+        const caption = capLines.join(' ').trim();
+        if (caption) {
+          out.push(`<blockquote><p>图解：${renderInline(caption)}</p></blockquote>`);
+          continue;
+        }
+      }
+      if (rawLang === 'ui') {
+        try {
+          const parsed = JSON.parse(codeLines.join('\n')) as Record<string, unknown>;
+          if (parsed && typeof parsed === 'object' && typeof parsed.title === 'string' && parsed.title.trim()) {
+            const title = renderInline(parsed.title.trim());
+            const summary = typeof parsed.summary === 'string' && parsed.summary.trim() ? `<p>${renderInline(parsed.summary.trim())}</p>` : '';
+            out.push(`<blockquote><p><strong>${title}</strong></p>${summary}</blockquote>`);
+            continue;
+          }
+        } catch {
+          /* 非合法 JSON 回落原代码块 */
+        }
       }
       const codeHtml = renderRedactionTokens(escapeHtml(codeLines.join('\n')));
       out.push(

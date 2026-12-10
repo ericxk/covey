@@ -32,18 +32,26 @@ FONT_FOLDER = "fonts"  # Under the data root: a font file that has Chinese, for 
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
 FONTCONFIG = ".fontconfig"  # In FONT_FOLDER: the fontconfig file that adds it, and its cache.
 WIDTH, SCALE = 320, 3  # A phone's card is about 290px wide (docs/cards.md); three pixels each stays sharp on a desktop's.
+CANVAS_MAX_BYTES = 48 * 1024  # Max UTF-8 fragment HTML synced to the web sandbox canvas (data contract v89).
 MAX_LABEL = 8
 PAGE_MS = 15000
 SANS = '"Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif'
 MONO = '"JetBrains Mono", "DejaVu Sans Mono", "Noto Sans Mono", ui-monospace, monospace'
 THEMES = ("light", "dark")
 WHOLE_PAGE = re.compile(r"<\s*(!doctype|html|head|body)\b", re.IGNORECASE)
+_VARY_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
 
 
 def mark_of(png) -> Path:
     """The file beside ``png`` that says ``covey figure`` drew it: the sha256 of its bytes."""
     png = Path(png)
     return png.with_name(f".{png.name}.figure")
+
+
+def canvas_mark_of(png) -> Path:
+    """The sidecar beside the default state's ``png`` holding verified responsive HTML for the web sandbox canvas."""
+    png = Path(png)
+    return png.with_name(f".{png.name}.canvas.json")
 
 
 def digest(path) -> str:
@@ -59,6 +67,50 @@ def made(path) -> bool:
         return path.is_absolute() and path.is_file() and mark_of(path).read_text(encoding="utf-8").strip() == digest(path)
     except (OSError, UnicodeDecodeError):
         return False
+
+
+def read_canvas(path) -> dict | None:
+    """Verified canvas sidecar bound to ``path`` via matching ``png_sha256`` (and ``made(path)``), or None if absent/invalid."""
+    png = Path(path)
+    if not made(png):
+        return None
+    sidecar = canvas_mark_of(png)
+    try:
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return None
+    if str(raw.get("png_sha256") or "") != digest(png):
+        return None
+    html = raw.get("html")
+    if not isinstance(html, str) or not html.strip() or len(html.encode("utf-8")) > CANVAS_MAX_BYTES:
+        return None
+    if WHOLE_PAGE.search(html):
+        return None
+    vary_name = str(raw.get("vary_name") or "").strip()
+    if vary_name and not _VARY_NAME.fullmatch(vary_name):
+        vary_name = ""
+    states = []
+    for item in raw.get("states") if isinstance(raw.get("states"), list) else ():
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        value = str(item.get("value") or "").strip()
+        if len(label) > MAX_LABEL or len(value) > MAX_LABEL:
+            continue
+        states.append({"label": label, "value": value})
+        if len(states) >= MAX_STATES:
+            break
+    pick = raw.get("pick")
+    pick = pick if isinstance(pick, int) and not isinstance(pick, bool) and 0 <= pick < max(1, len(states)) else 0
+    theme = str(raw.get("theme") or "light")
+    if theme not in THEMES:
+        theme = "light"
+    caption = " ".join(str(raw.get("caption") or "").split())
+    if len(caption) > 200:
+        caption = caption[:199] + "…"
+    return {"caption": caption, "html": html, "vary_name": vary_name, "states": states, "pick": pick, "theme": theme}
 
 
 def enabled() -> bool:
@@ -140,13 +192,15 @@ def system_has_chinese() -> bool:
     return bool(listed.stdout.strip())
 
 
-def page(fragment_text, css, state, name, theme) -> str:
+def page(fragment_text, css, state, name, theme, *, shot=True) -> str:
     """The whole document of one state: the stylesheet first, then ``window.FIG``, then the fragment."""
     params = {name: state.value} if name else {}
-    script = "window.FIG = " + json.dumps({**params, "theme": theme}, ensure_ascii=False).replace("</", "<\\/") + ";"
+    script = ("window.FIG = " + json.dumps({**params, "theme": theme}, ensure_ascii=False).replace("</", "<\\/") + ";"
+              "window.COVEY_CANVAS = window.COVEY_CANVAS || {select(){}, ask(){}, excerpt(){}};")
+    body_cls = ' class="covey-shot"' if shot else ""
     return ("<!doctype html><html><head><meta charset=\"utf-8\">"
             f"<style>:root {{ --sans: {SANS}; --mono: {MONO}; }}</style><style>{css}</style></head>"
-            f"<body data-theme=\"{theme}\"><script>{script}</script>\n{fragment_text}\n</body></html>")
+            f"<body{body_cls} data-theme=\"{theme}\"><script>{script}</script>\n{fragment_text}\n</body></html>")
 
 
 def block(caption, states, pick) -> str:
@@ -225,6 +279,28 @@ def render(fragment, caption, vary="", default="", theme="light", data_root=None
         if not state.png.is_file():
             raise FigureError(f"出图的浏览器说出好了，却没有 {state.png}")
         mark_of(state.png).write_text(digest(state.png) + "\n", encoding="utf-8")
+        stale = canvas_mark_of(state.png)
+        if stale.exists():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+    if len(text.encode("utf-8")) <= CANVAS_MAX_BYTES:
+        default_png = states[pick].png
+        sidecar = canvas_mark_of(default_png)
+        payload = {
+            "v": 1,
+            "png_sha256": digest(default_png),
+            "caption": caption,
+            "html": text,
+            "vary_name": name,
+            "states": [{"label": state.label, "value": state.value} for state in states],
+            "pick": pick,
+            "theme": theme,
+        }
+        fresh = sidecar.with_name(f"{sidecar.name}.{os.getpid()}.tmp")
+        fresh.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(fresh, sidecar)
     warnings = [f"{state.label or state.png.name}：{warning}" for state, row in zip(states, found)
                 for warning in row.get("warnings") or ()]
     return block(caption, states, pick), warnings
