@@ -124,6 +124,31 @@ export function computeFeedStart(groupsLen: number, win: number, lineIdx: number
   return Math.max(0, Math.min(groupsLen - win, lineIdx >= 0 ? lineIdx - 2 : Infinity));
 }
 
+/**
+ * 回底裁剪的新起点，按留下的像素高度定，不按组数：组数和高度对不上（几十条动态折成一行 36px 的动态组），
+ * 只按组数裁回基线会把内容裁得比顶部续载区还矮，停在底部时 scrollTop 落进 AUTO_LOAD_TOP_PX，下一帧又自动扩回去，
+ * 1.5 秒后再裁，来回跳个不停。
+ *
+ * 从按组数算的基线起点 baseStart 往前挪，直到留下的内容停在底部时，scrollTop 比续载区还高出一屏；挪到不比现在的起点
+ * start 靠后，就是裁不了，返回 null。tops[i] 是第 i 组在滚动内容里的上沿；折进动态组、没单独画出来的组是 null，
+ * 按它后面第一个画出来的组算（少算了动态组那一行，偏向少裁）。
+ */
+export function trimStartByHeight(p: { start: number; baseStart: number; tops: readonly (number | null)[]; height: number; client: number }): number | null {
+  if (p.client <= 0) return null;
+  const need: number = p.client * 2 + AUTO_LOAD_TOP_PX;
+  let below: number | null = null;
+  const at: (number | null)[] = new Array<number | null>(p.tops.length).fill(null);
+  for (let i = p.tops.length - 1; i >= 0; i -= 1) {
+    below = p.tops[i] ?? below;
+    at[i] = below;
+  }
+  for (let i = Math.min(p.baseStart, p.tops.length - 1); i > p.start; i -= 1) {
+    const top: number | null = at[i];
+    if (top !== null && p.height - top >= need) return i;
+  }
+  return null;
+}
+
 /** 判断首帧把窗口扩到 targetWin 时，起始下标是否真会往前推；不变时不得记录 grow 锚点，避免永久锁死自动续载 */
 export function willWindowExpandStart(groupsLen: number, currentWin: number, targetWin: number, lineIdx: number): boolean {
   const curStart: number = computeFeedStart(groupsLen, currentWin, lineIdx);

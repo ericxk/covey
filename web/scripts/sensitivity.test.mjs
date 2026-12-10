@@ -536,6 +536,114 @@ test('翻历史防卡死（#7–#9）：未读线钉住起点不记无用 grow�
   assert.match(read('cv/Conversation.tsx'), /data-testid="feed-older-btn"/u);
 });
 
+/**
+ * 手机负责人页的样子：最前面几组普通对话、一条很长的回答，接着 34 条子话题交回（折成一行 36px 的动态组，
+ * 组里每条都没单独画出来），最后是用户带图的一句和负责人在跑的一轮。按 Conversation 的接法摆出窗口里每组的上沿和总高。
+ */
+function phoneLeadRoom() {
+  const groups = [
+    ...Array.from({ length: 4 }, () => ({ kind: 'dialog', h: 520 })),
+    { kind: 'dialog', h: 900 },
+    ...Array.from({ length: 34 }, () => ({ kind: 'event' })),
+    { kind: 'dialog', h: 560 },
+  ];
+  const layout = (start) => {
+    const tops = new Array(groups.length).fill(null);
+    let y = start > 0 ? 40 : 0; // 顶上「载入更早的对话」
+    for (let i = start; i < groups.length; i += 1) {
+      if (groups[i].kind === 'dialog') {
+        tops[i] = y;
+        y += groups[i].h;
+        continue;
+      }
+      const run = groups[i - 1]?.kind === 'event' && i > start;
+      if (!run) y += 36; // 一串动态只画一行动态组，组里各条不单独画
+    }
+    return { tops, height: y };
+  };
+  return { groups, layout };
+}
+
+test('手机停在底部、末尾几十条动态折成一行时：回底裁剪按留下的像素定，裁完不落进续载区，不再扩窗缩窗来回跳', async () => {
+  const { trimStartByHeight } = await import('../client/src/cv/topicSlot.ts');
+  assert.equal(typeof trimStartByHeight, 'function', 'topicSlot 要有按像素选回底裁剪起点的 trimStartByHeight');
+  const { groups, layout } = phoneLeadRoom();
+  const len = groups.length;
+  const client = 685;
+  const baseWin = 8;
+  // 改前的接法：按组数裁回 8 组，留下的只有 7 条动态折成的一行加最后一组，停在底部 scrollTop 落进 280 的续载区
+  const old = layout(computeFeedStart(len, baseWin, -1));
+  assert.ok(Math.max(0, old.height - client) <= 280, '按组数裁回 8 组会落进续载区（这就是来回跳的起点）');
+
+  let win = 48; // 刚自动扩过窗：40 组全在
+  let changes = 0;
+  for (let cycle = 0; cycle < 8; cycle += 1) {
+    // 停底 1.5 秒：Conversation 的回底裁剪
+    let start = computeFeedStart(len, win, -1);
+    let l = layout(start);
+    const baseStart = computeFeedStart(len, baseWin, -1);
+    if (baseStart > start) {
+      const next = trimStartByHeight({ start, baseStart, tops: l.tops, height: l.height, client });
+      if (next !== null) {
+        assert.ok(next > start && next <= baseStart);
+        win = len - next;
+        changes += 1;
+      }
+    }
+    // 裁完贴底，下一帧看要不要自动续载
+    start = computeFeedStart(len, win, -1);
+    l = layout(start);
+    const top = Math.max(0, l.height - client);
+    const auto = shouldAutoLoadOlder({
+      paneActive: true, hold: false, loaded: true, restored: true, canEarlier: start > 0, fetchingOlder: false,
+      olderError: false, scrollTop: top, clientHeight: client, autoChain: 0, hasPendingJump: false,
+    });
+    if (auto) {
+      win = Math.max(win, len - start) + 40;
+      changes += 1;
+    }
+  }
+  assert.ok(changes <= 1, `停在底部不动时窗口最多裁一次，实际变了 ${changes} 次`);
+  const final = layout(computeFeedStart(len, win, -1));
+  assert.ok(final.height - client > 280 + client, '裁完停在底部时 scrollTop 至少比续载区高出一屏');
+  assert.ok(computeFeedStart(len, win, -1) <= 4, '那条很长的回答和整串动态都留在窗口里');
+});
+
+test('回底裁剪按像素选起点：普通长对话照旧裁回 8 组释放 DOM；动态组里没画出来的组按后面第一组算；留不够就不裁', async () => {
+  const { trimStartByHeight } = await import('../client/src/cv/topicSlot.ts');
+  assert.equal(typeof trimStartByHeight, 'function');
+  // 翻上去载了 200 组普通对话（每组 400px）再回到底部：基线起点 192 留下 8 组 3200px，够高，照旧裁回 8 组
+  const tops = Array.from({ length: 200 }, (_, i) => 40 + i * 400);
+  assert.equal(trimStartByHeight({ start: 0, baseStart: 192, tops, height: 40 + 200 * 400, client: 685 }), 192);
+  // 末尾 6 组折在动态组里（null），按最后一组的上沿算；要往前挪到够高的那组
+  const mixed = [0, 600, 1200, 1800, null, null, null, null, null, null, 2400];
+  assert.equal(trimStartByHeight({ start: 0, baseStart: 6, tops: mixed, height: 3000, client: 685 }), 2, '从第 2 组起留下 1800px，够一屏加续载区再加一屏');
+  // 整个窗口都不够高：不裁
+  assert.equal(trimStartByHeight({ start: 0, baseStart: 6, tops: mixed, height: 1300, client: 685 }), null);
+  // 能留够高的起点不比现在的起点靠后：不裁
+  assert.equal(trimStartByHeight({ start: 3, baseStart: 6, tops: mixed, height: 3000, client: 685 }), null);
+  // 滚动区还没量出高度：不裁
+  assert.equal(trimStartByHeight({ start: 0, baseStart: 192, tops, height: 80040, client: 0 }), null);
+});
+
+test('贴底跟随不和扩窗锚定、自动续载护栏、过程卡静默补拉互相拉扯', () => {
+  const fw = read('cv/useFeedWindow.ts');
+  assert.doesNotMatch(fw, /setWin\(baseWin\)/u, '回底裁剪不再一律裁回基线组数');
+  assert.match(fw, /trimStartByHeight\(\{/u, '回底裁剪按 trimStartByHeight 量过像素再定起点');
+  assert.match(fw, /groupTops\(curEl, groupsRef\.current, topicKey\)/u, '裁剪前现量每组的上沿');
+  // 扩窗、回底裁剪后程序自己贴底那一下的滚动事件不清零续载计数，否则 AUTO_CHAIN_MAX 护栏永远不起作用
+  assert.match(fw, /if \(autoChainRef\.current > 0 && scrollCause\.current === 'user'\)/u);
+  // 跟随时扩窗锚到底，不按扩窗前量的离底距离（这期间在跑的一轮、图片撑高了下面就差一截）
+  assert.match(fw, /el\.scrollTop = fs\.current\.follow \? el\.scrollHeight : Math\.max\(0, el\.scrollHeight - grow\.current\);/u);
+  const scroll = read('cv/useFeedScroll.ts');
+  assert.match(scroll, /scrollCause\.current = st\.cause;/u, '滚动区记下这次滚动是谁滚的');
+  assert.match(read('cv/Conversation.tsx'), /scrollCause, /u, 'Conversation 把滚动来由交给末屏窗口');
+  // 在跑轮次超 80 步的静默补拉不是你点开的：不取消跟随
+  const wf = read('cv/Waterfall.tsx');
+  assert.match(wf, /captureViewportAnchor\(!opts\.silent\)/u);
+  assert.match(wf, /if \(anchor\.user\) notifyExpandUnfollow\(\);/u);
+});
+
 test('T1120 F4：hold 帧问题卡先用快照里开着的题；平时轮次到了用轮次里的；没到用快照里的', () => {
   const snapQ = { token: 'new', state: 'open' };
   const oldQ = { token: 'old', state: 'answered' };

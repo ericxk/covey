@@ -43,7 +43,8 @@ export interface Follow {
   downBy: number;
 }
 
-type Cause = 'own' | 'user' | 'other';
+/** 一次滚动是谁滚的：程序自己设的（own）、你滚的（user）、别的（内容变短被夹回、滚动锚定等） */
+export type Cause = 'own' | 'user' | 'other';
 type Overview = 'compact' | 'expand' | null;
 export interface Step {
   s: Follow;

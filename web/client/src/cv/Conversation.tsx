@@ -430,7 +430,7 @@ export const Conversation: React.FC<{
     [isActivityRoom, snap, unfilteredRoomLatest?.at],
   );
   const suspendAutoRead: boolean = Boolean(isActivityRoom && (room?.unreadOnly || room?.memberKey));
-  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
+  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, scrollCause, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll, roomReadKey, serverReadMark, homeReads: snap?.room_reads ?? null, homeReadCtx, suspendAutoRead, latestMarkOverride: isActivityRoom ? unfilteredRoomLatest : undefined, markAllReadFloorAt,
   });
   useEffect(() => {
@@ -477,7 +477,7 @@ export const Conversation: React.FC<{
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
   const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   const feedRows: FeedRow[] = useMemo(

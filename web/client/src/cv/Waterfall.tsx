@@ -283,7 +283,8 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     return cached ? { status: 'loaded', complete: cached.complete !== false } : { status: 'idle' };
   });
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const pendingAnchorRef = useRef<{ feed: HTMLElement; el: HTMLElement; top: number } | null>(null);
+  /** user：是你点开的（展开、加载更早步骤）才取消对话区跟随；在跑轮次的静默补拉只锚住视口，不打断贴底跟随 */
+  const pendingAnchorRef = useRef<{ feed: HTMLElement; el: HTMLElement; top: number; user: boolean } | null>(null);
   const goneRef = useRef<boolean>(false);
   const fetchingRef = useRef<boolean>(false);
   const lastAutoRefreshRef = useRef<number>(0);
@@ -311,7 +312,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     });
   }, []);
 
-  const captureViewportAnchor = useCallback((): void => {
+  const captureViewportAnchor = useCallback((user = true): void => {
     const card: HTMLDivElement | null = cardRef.current;
     const feed: HTMLElement | null = card?.closest<HTMLElement>('.feed') ?? null;
     if (card && feed) {
@@ -324,9 +325,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
           break;
         }
       }
-      pendingAnchorRef.current = { feed, el: anchor, top: anchor.getBoundingClientRect().top };
+      pendingAnchorRef.current = { feed, el: anchor, top: anchor.getBoundingClientRect().top, user };
     }
-    notifyExpandUnfollow();
+    if (user) notifyExpandUnfollow();
   }, [notifyExpandUnfollow]);
 
   useEffect(() => {
@@ -411,7 +412,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
       const delta: number = anchor.el.getBoundingClientRect().top - anchor.top;
       if (Math.abs(delta) > 1) anchor.feed.scrollTop += Math.round(delta);
     }
-    notifyExpandUnfollow();
+    if (anchor.user) notifyExpandUnfollow();
   }, [fetched, earlierOpen, chapterLimit, chapterStepBudget, plainLimit, chStepLimits, notifyExpandUnfollow]);
 
   // 运行中刚出现第一条中文进展时，如用户未手动收起，自动平滑露出最新叙事流
@@ -444,7 +445,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
         fetchingRef.current = false;
         if (goneRef.current) return;
         if (direct && (direct.steps.length > 0 || (direct.progress_notes?.length ?? 0) > 0)) {
-          captureViewportAnchor();
+          captureViewportAnchor(!opts.silent);
           if (cacheKey) writeCachedSteps(cacheKey, direct, false);
           setFetched(direct);
           // 库里存的步骤已被 80 步截断时保持 idle，继续允许点击「加载全部 N 步」走 steps_fetch 补齐完整步骤
@@ -481,7 +482,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     if (goneRef.current) return;
     const stepsData: StepsFetchResult | null = r.phase === 'done' && r.data && 'steps' in r.data ? r.data : null;
     if (stepsData && (stepsData.steps.length > 0 || (stepsData.progress_notes?.length ?? 0) > 0)) {
-      captureViewportAnchor();
+      captureViewportAnchor(!opts.silent);
       writeCachedSteps(cacheKey, stepsData, live);
       setFetched(stepsData);
       setFetchState({ status: 'loaded', complete: stepsData.complete !== false });

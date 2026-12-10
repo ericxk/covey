@@ -61,6 +61,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const box = useRef<HTMLDivElement>(null);
   // 跟随到底和总览收起的状态（scrollFollow.ts）；latest：要不要显示「回到最新」
   const fs = useRef<F.Follow>(F.start(true));
+  /** 最近一次滚动事件是谁滚的（F.scrolled 认出来的），末屏窗口据此决定要不要把自动续载计数清零 */
+  const scrollCause = useRef<F.Cause>('other');
   const [latest, setLatest] = useState<boolean>(false);
   // 问题卡露在可视区里时「回到最新」不画（scrollFollow.ts questionInView）：窄屏话题页按钮会压住问题卡上沿
   const [askSeen, setAskSeen] = useState<boolean>(false);
@@ -490,7 +492,9 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const onScroll = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el || !restored.current || !paneActive || !isLayoutReady(el)) return;
-    apply(F.scrolled(fs.current, metrics(el), Date.now() - userAt.current < 800));
+    const st: F.Step = F.scrolled(fs.current, metrics(el), Date.now() - userAt.current < 800);
+    scrollCause.current = st.cause;
+    apply(st);
     const bottom: boolean = fs.current.follow || F.distance(metrics(el)) < F.NEAR_BOTTOM;
     setScroll(topicKey, { top: el.scrollTop, bottom });
   };
@@ -518,5 +522,5 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };
-  return { box, fs, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead };
+  return { box, fs, scrollCause, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead };
 }

@@ -20,6 +20,7 @@ import {
   shouldAutoLoadOlder,
   shouldStopTopicLocateFetch,
   stripOneShotSearchParams,
+  trimStartByHeight,
   willWindowExpandStart,
   type LocateAction,
 } from './topicSlot';
@@ -36,7 +37,7 @@ const FEED_WINDOW_PHONE_FIRST = 4;
 const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 100;
 const FEED_STEP_PHONE = 40;
-/** 回到最底部并稳定停留超过该时长（ms）后，将扩大的滑窗收回到基线大小，释放视口外历史 DOM */
+/** 回到最底部并稳定停留超过该时长（ms）后收窄扩大的滑窗，释放视口外历史 DOM；收到哪按留下的像素定（topicSlot.ts trimStartByHeight） */
 const TRIM_IDLE_MS = 1500;
 const TRIM_MARGIN_DESKTOP = 16;
 const TRIM_MARGIN_PHONE = 8;
@@ -58,7 +59,8 @@ export interface TrimWindowInput {
   lineIdx: number;
 }
 
-/** 判断滑窗是否应当回底裁剪：仅当用户稳定停在最底部、无在途拉取/跳转、挂起组数显著高于基线且不裁掉未读分界线时返回 true */
+/** 回底裁剪的前置判断（只看组数，不碰 DOM）：用户稳定停在最底部、无在途拉取/跳转、挂起组数显著高于基线且不裁掉未读分界线时返回 true；
+ *  真裁到哪还要量过像素（trimStartByHeight），留不够高就不裁 */
 export function shouldTrimFeedWindow(p: TrimWindowInput): boolean {
   if (!p.paneActive || p.hold || !p.loaded || !p.restored) return false;
   if (p.fetchingOlder || p.hasPendingJump) return false;
@@ -83,6 +85,30 @@ export function isHlMatch(hl: HlTarget | null, turn: { seq: number; topic_key?: 
   return !hl.topicKey || turn.topic_key === hl.topicKey;
 }
 
+/**
+ * 每组在滚动内容里的上沿（像素），按组里各轮画出来的块（data-seq，再对 data-topic-key）找；折进动态组、
+ * 没单独画出来的组是 null。只在回底裁剪那一下量一次
+ */
+function groupTops(root: HTMLElement, groups: readonly Group[], topicKey: string): (number | null)[] {
+  const base: number = root.getBoundingClientRect().top - root.scrollTop;
+  const at = new Map<string, number>();
+  for (const el of root.querySelectorAll<HTMLElement>('[data-seq]')) {
+    const key = `${el.dataset.topicKey ?? ''}:${el.dataset.seq ?? ''}`;
+    const r: DOMRect = el.getBoundingClientRect();
+    // 没排版的（藏起来的）量出来是 0×0，位置不可信，跳过
+    if (at.has(key) || (r.width === 0 && r.height === 0)) continue;
+    at.set(key, r.top - base);
+  }
+  return groups.map((g: Group): number | null => {
+    let top: number | null = null;
+    for (const t of g.agent ? [...g.owner, g.agent] : g.owner) {
+      const y: number | undefined = at.get(`${t.topic_key || topicKey}:${t.seq}`) ?? at.get(`:${t.seq}`);
+      if (y !== undefined && (top === null || y < top)) top = y;
+    }
+    return top;
+  });
+}
+
 function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string | null): Element | null {
   if (!root) return null;
   if (!topicKey) return root.querySelector(`[data-seq="${seq}"]`);
@@ -96,7 +122,7 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
  * 对话的末屏窗口：首帧轻绘下一帧扩窗、滚近顶部约 280px 自动续载更早对话并稳稳锚定阅读位置，
  * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -111,6 +137,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   qc: QueryClient;
   box: React.RefObject<HTMLDivElement>;
   fs: React.MutableRefObject<F.Follow>;
+  /** 最近一次滚动是谁滚的（useFeedScroll 记）：只有你滚的才把自动续载计数清零 */
+  scrollCause: React.MutableRefObject<F.Cause>;
   restored: React.MutableRefObject<boolean>;
   hold: boolean;
   loaded: boolean;
@@ -144,6 +172,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   startRef.current = start;
   const groupsLenRef = useRef<number>(groups.length);
   groupsLenRef.current = groups.length;
+  const groupsRef = useRef<Group[]>(groups);
+  groupsRef.current = groups;
   const canEarlierRef = useRef<boolean>(canEarlier);
   canEarlierRef.current = canEarlier;
   const [fetchingOlder, setFetchingOlder] = useState<boolean>(false);
@@ -290,7 +320,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       return;
     }
     if (grow.current === null) return;
-    el.scrollTop = Math.max(0, el.scrollHeight - grow.current);
+    // 跟随时锚到底：扩窗前量的离底距离到这时可能已经不准（在跑的一轮刷新、图片载入把下面撑高了），照它放回去会停在离底一截的地方
+    el.scrollTop = fs.current.follow ? el.scrollHeight : Math.max(0, el.scrollHeight - grow.current);
     fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     clearGrow();
   }, [firstShown, clearGrow]);
@@ -415,8 +446,17 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         trimAbove,
         lineIdx: lineIdxRef.current,
       })) return;
+      // 按组数裁回基线可能裁得比续载区还矮（几十条动态折成一行），下一帧又自动扩回去：量过每组的上沿，留够高度才裁
+      const next: number | null = trimStartByHeight({
+        start: startRef.current,
+        baseStart: computeFeedStart(groupsLenRef.current, baseWin, lineIdxRef.current),
+        tops: groupTops(curEl, groupsRef.current, topicKey),
+        height: curEl.scrollHeight,
+        client: curEl.clientHeight,
+      });
+      if (next === null) return;
       trimStickRef.current = true;
-      setWin(baseWin);
+      setWin(groupsLenRef.current - next);
     }, TRIM_IDLE_MS);
   };
 
@@ -430,7 +470,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       return;
     }
     if (root.scrollTop > AUTO_LOAD_TOP_PX) {
-      if (autoChainRef.current > 0) {
+      // 只有你滚离了顶部才把续载计数清零：扩窗锚定、回底裁剪这些程序自己的滚动不算，不然 AUTO_CHAIN_MAX 护栏永远拦不住自己和自己来回拉
+      if (autoChainRef.current > 0 && scrollCause.current === 'user') {
         autoChainRef.current = 0;
         setAutoCapped(false);
       }
@@ -439,7 +480,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
     cancelTrim();
     checkAutoLoadRef.current();
-  }, [box, cancelTrim]);
+  }, [box, cancelTrim, scrollCause]);
 
   // 内容撑不满一屏或一页回填后仍处于顶部触发区时，下一帧自动补续（受 AUTO_CHAIN_MAX 护栏保护）
   useEffect(() => {
