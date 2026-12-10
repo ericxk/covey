@@ -366,6 +366,37 @@ class PluginSettingsAndAuthManifestTests(unittest.TestCase):
             self.assertNotIn("link_url", sec["items"][2])
             self.assertEqual(sec["items"][3]["link_url"], "http://127.0.0.1:8765/m4")
 
+            # fields status copy_text / copy_label pass through workbench_view untouched (with secret redaction)
+            copy_view = {
+                "ok": True,
+                "sections": [{
+                    "id": "onboard",
+                    "kind": "fields",
+                    "fields": [{
+                        "key": "connect_cmd",
+                        "type": "status",
+                        "label": "在 Mac 终端粘贴执行",
+                        "status_text": "待完成",
+                        "tone": "wait",
+                        "copy_text": "ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash -s -- devbox",
+                        "copy_label": "复制命令",
+                    }],
+                }],
+            }
+            with mock.patch.object(mgr.supervisor, "call", return_value=copy_view):
+                _, cp_data, _ = wp.execute({
+                    "action": "workbench_view",
+                    "plugin_id": "demo-conn",
+                    "entry_id": "proxy-config",
+                    "route": "onboard",
+                })
+            cp_field = cp_data["sections"][0]["fields"][0]
+            self.assertEqual(
+                cp_field["copy_text"],
+                "ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash -s -- devbox",
+            )
+            self.assertEqual(cp_field["copy_label"], "复制命令")
+
             huge_items = [{"id": f"m-{i}", "title": f"model-{i}", "subtitle": "x" * 220} for i in range(180)]
             with mock.patch.object(mgr.supervisor, "call", return_value={
                 "ok": True, "sections": [{"id": "models", "kind": "managed_list", "items": huge_items}],

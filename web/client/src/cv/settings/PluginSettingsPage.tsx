@@ -7,8 +7,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowLeft, ExternalLink, Info, LogIn, RefreshCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, Copy, ExternalLink, Info, LogIn, RefreshCw } from 'lucide-react';
 import { toast } from 'sonner';
+import { copyText } from '@client/src/lib/clipboard';
 import type {
   ModelCatalogHarness,
   PluginManagedListAction,
@@ -28,6 +29,7 @@ import {
   enumControlKind,
   managedListInitialValues,
   managedListToneClass,
+  statusCopySpec,
   statusLinkHref,
   validateManagedListValues,
 } from '../plugins';
@@ -470,6 +472,60 @@ const TextActionRow: React.FC<{
   );
 };
 
+const StatusCopyBox: React.FC<{
+  fieldKey: string;
+  text: string;
+  label: string;
+}> = ({ fieldKey, text, label }) => {
+  const [copied, setCopied] = useState<boolean>(false);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback((): void => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearTimer, [clearTimer]);
+
+  useEffect(() => {
+    clearTimer();
+    setCopied(false);
+  }, [text, clearTimer]);
+
+  const handleCopy = async (): Promise<void> => {
+    const ok: boolean = await copyText(text, { readonly: true });
+    if (!ok) {
+      clearTimer();
+      setCopied(false);
+      toast.error('复制失败，请手动选中命令复制');
+      return;
+    }
+    setCopied(true);
+    clearTimer();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 2000);
+  };
+
+  return (
+    <div className="plg-copy-box" data-testid={`plugin-page-copy-${fieldKey}`}>
+      <pre className="plg-copy-cmd" data-testid={`plugin-page-copy-text-${fieldKey}`}>{text}</pre>
+      <button
+        type="button"
+        className={`btn sm plg-copy-btn${copied ? ' copied' : ''}`}
+        data-testid={`plugin-page-copy-btn-${fieldKey}`}
+        onClick={() => void handleCopy()}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        <span>{copied ? '已复制' : label}</span>
+      </button>
+    </div>
+  );
+};
+
 export const PluginSettingsPage: React.FC<{
   pluginId: string;
   pluginName: string;
@@ -812,11 +868,17 @@ export const PluginSettingsPage: React.FC<{
                       );
                     }
 
-                    // status 只读状态行；带 link_url 时能点的给链接，点不了的（本机地址、网页不在本机打开）只写地址
+                    // status 只读状态行；带 link_url 时能点的给链接，点不了的（本机地址、网页不在本机打开）只写地址；
+                    // 带 copy_text 时在下方渲染等宽自动折行命令盒与一键复制按钮
                     const tone = TONE_CLASS[field.tone || 'stop'] || 'stop';
                     const linkHref: string = statusLinkHref(field.link_url, window.location.hostname);
+                    const copySpec = statusCopySpec(field);
                     return (
-                      <div key={field.key} className="st-item plg-item-ctrl" data-testid={`plugin-page-field-${field.key}`}>
+                      <div
+                        key={field.key}
+                        className={`st-item plg-item-ctrl${copySpec ? ' plg-item-copy' : ''}`}
+                        data-testid={`plugin-page-field-${field.key}`}
+                      >
                         <div className="st-item-t">
                           <div className="st-item-l plg-title-inline">
                             <span>{field.label}</span>
@@ -835,6 +897,9 @@ export const PluginSettingsPage: React.FC<{
                             <div className="st-item-d">在这台机器上打开：{field.link_url}</div>
                           ) : null}
                         </div>
+                        {copySpec ? (
+                          <StatusCopyBox fieldKey={field.key} text={copySpec.text} label={copySpec.label} />
+                        ) : null}
                         {field.button_label && field.button_action_id ? (
                           <div className="plg-ctrl-slot">
                             <button

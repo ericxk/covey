@@ -1112,3 +1112,63 @@ test('managed_list 通用区块：初始值、必填与枚举校验、状态 ton
   assert.equal(P.statusLinkHref('http://127.0.0.1:8080/a', 'workbench.example'), '');
   assert.equal(P.statusLinkHref('javascript:alert(1)', '127.0.0.1'), '');
 });
+
+test('插件设置页 status 复制命令盒与 390px 窄屏长串防溢出样式守卫', () => {
+  // statusCopySpec 规范化：空串和纯空白不渲染，按钮文案默认「复制命令」
+  assert.equal(P.statusCopySpec({}), null);
+  assert.equal(P.statusCopySpec({ copy_text: '' }), null);
+  assert.equal(P.statusCopySpec({ copy_text: '   \n\t  ' }), null);
+  assert.deepEqual(
+    P.statusCopySpec({ copy_text: "  ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash  " }),
+    { text: "ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash", label: '复制命令' },
+  );
+  assert.deepEqual(
+    P.statusCopySpec({ copy_text: 'bash ~/.covey/install-mac-helper.sh', copy_label: '  复制安装命令 ' }),
+    { text: 'bash ~/.covey/install-mac-helper.sh', label: '复制安装命令' },
+  );
+  assert.deepEqual(
+    P.statusCopySpec({ copy_text: 'echo hi', copy_label: '   ' }),
+    { text: 'echo hi', label: '复制命令' },
+  );
+
+  // 组件源码守卫：经全站 copyText({ readonly: true }) 复制并渲染命令盒
+  const pageSrc = readFileSync(new URL('../client/src/cv/settings/PluginSettingsPage.tsx', import.meta.url), 'utf8');
+  assert.match(pageSrc, /import \{ copyText \} from '@client\/src\/lib\/clipboard'/u);
+  assert.match(pageSrc, /copyText\(text, \{ readonly: true \}\)/u);
+  assert.match(pageSrc, /className="plg-copy-box"/u);
+  assert.match(pageSrc, /className="plg-copy-cmd"/u);
+  assert.match(pageSrc, /statusCopySpec\(field\)/u);
+
+  // 样式守卫：@layer ui 长串折行、弹性收缩与命令盒；@layer phone 账号行与竖排命令盒；.st-wrap 禁横滑
+  const pluginsCss = readFileSync(new URL('../client/src/cv/plugins.css', import.meta.url), 'utf8');
+  const [uiLayer = '', phoneLayer = ''] = pluginsCss.split('@layer phone');
+  for (const sel of [
+    '.cv .plg-root .st-item-d',
+    '.cv .plg-notice > span',
+    '.cv .plg-banner > span',
+    '.cv .plg-dh-t',
+    '.cv .plg-fl-l',
+    '.cv .plg-fl-h',
+    '.cv .plg-field-err',
+    '.cv .plg-rl-name',
+    '.cv .plg-title-inline > span',
+    '.cv .plg-page-hd > div',
+    '.cv .plg-copy-box',
+    '.cv .plg-copy-cmd',
+  ]) {
+    assert.ok(uiLayer.includes(sel), `plugins.css @layer ui 缺少 ${sel}`);
+  }
+  assert.match(uiLayer, /\.cv \.plg-copy-cmd\s*\{[^}]*font-family:\s*var\(--mono\)[^}]*white-space:\s*pre-wrap[^}]*overflow-wrap:\s*anywhere/su);
+  assert.match(uiLayer, /\.cv \.plg-pill\s*\{[^}]*display:\s*inline-block[^}]*text-overflow:\s*ellipsis/su);
+  assert.match(uiLayer, /\.cv \.plg-chip\s*\{[^}]*display:\s*inline-block[^}]*text-overflow:\s*ellipsis/su);
+  assert.match(uiLayer, /\.cv \.plg-copy-btn > span\s*\{[^}]*overflow:\s*hidden[^}]*text-overflow:\s*ellipsis/su);
+  assert.match(uiLayer, /\.cv \.plg-fr\s*\{[^}]*flex-wrap:\s*wrap/su);
+  assert.match(uiLayer, /\.cv \.plg-fv\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/su);
+  assert.match(uiLayer, /\.cv \.plg-fv > span:not\(\.plg-dot\)\s*\{[^}]*min-width:\s*0/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fv\s*\{[^}]*max-width:\s*100%/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-fr > \.plg-fl\s*\{[^}]*flex:\s*1 1 120px/su);
+  assert.match(phoneLayer, /\.cv\.m \.plg-copy-box\s*\{[^}]*flex-direction:\s*column[^}]*align-items:\s*stretch/su);
+
+  const primCss = readFileSync(new URL('../client/src/cv/m/primitives.css', import.meta.url), 'utf8');
+  assert.match(primCss, /\.cv\.m :is\([^)]*\.st-wrap[^)]*\)\{overflow-x:hidden/u);
+});

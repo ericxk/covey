@@ -26,7 +26,7 @@ from covey.backends.claude import turn_relay, upstream
 from covey.backends.gateway import connection
 from covey.backends.gateway.relay import BusyTransport
 from covey.cards import system_alert
-from covey.core import gateways, plugin_cache, plugin_gateways, plugin_manifest, plugin_rpc, plugin_store, providers
+from covey.core import gateways, plugin_cache, plugin_gateways, plugin_logs, plugin_manifest, plugin_rpc, plugin_store, providers
 from covey.core import process, quota, quota_sources
 from covey.service import plugin_dev
 
@@ -669,6 +669,32 @@ class HostingAndPageTests(unittest.TestCase):
         tree = web_plugins.WebPlugins._sanitize_workbench_tree(
             {"type": "status", "link_url": "http://203.0.113.9/"}, SimpleNamespace(sanitize=lambda text: text))
         self.assertNotIn("link_url", tree)
+
+    def test_status_copy_text_and_label_pass_through_workbench_sanitizer(self):
+        ring = SimpleNamespace(sanitize=lambda text: text.replace("SECRET_TOKEN", plugin_logs.REDACTED))
+        raw = {
+            "ok": True,
+            "sections": [{
+                "id": "onboard",
+                "kind": "fields",
+                "fields": [{
+                    "key": "connect_cmd",
+                    "type": "status",
+                    "label": "在 Mac 终端粘贴执行",
+                    "status_text": "待完成",
+                    "tone": "wait",
+                    "copy_text": "ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash -s -- SECRET_TOKEN",
+                    "copy_label": "复制接入命令",
+                }],
+            }],
+        }
+        tree = web_plugins.WebPlugins._sanitize_workbench_tree(raw, ring)
+        field = tree["sections"][0]["fields"][0]
+        self.assertEqual(
+            field["copy_text"],
+            "ssh devbox 'cat ~/.config/covey/mac-connect.sh' | bash -s -- ***",
+        )
+        self.assertEqual(field["copy_label"], "复制接入命令")
 
 
 class MigrateAndPackTests(unittest.TestCase):

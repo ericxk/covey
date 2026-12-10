@@ -10,6 +10,15 @@
     min-width: 0;
   }
 
+  .cv .plg-root .st-item-l,
+  .cv .plg-root .st-item-d,
+  .cv .plg-root .st-lead,
+  .cv .plg-page-inline .st-item-l,
+  .cv .plg-page-inline .st-item-d,
+  .cv .plg-page-inline .st-lead {
+    overflow-wrap: anywhere;
+  }
+
   .cv .plg-head-row {
     display: flex;
     align-items: center;
@@ -212,16 +221,18 @@
     color: color-mix(in srgb, var(--pc) 76%, var(--ink));
   }
 
-  /* 状态胶囊（white-space / flex-shrink 由 tags.css 统一提供） */
+  /* 状态胶囊（white-space / flex-shrink 由 tags.css 统一提供；用 inline-block 让纯文本省略号真正生效） */
   .cv .plg-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    display: inline-block;
+    vertical-align: middle;
+    max-width: 100%;
     padding: 2px var(--sp-2);
     border-radius: var(--r-pill);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     line-height: var(--lh-note);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .cv .plg-pill-dot {
@@ -243,14 +254,17 @@
   .cv .plg-pill.stop .plg-pill-dot { background: var(--stop); }
 
   .cv .plg-chip {
-    display: inline-flex;
-    align-items: center;
+    display: inline-block;
+    vertical-align: middle;
+    max-width: 100%;
     padding: 1px 6px;
     border-radius: var(--r-sm);
     font-size: var(--fs-badge);
     font-weight: var(--fw-medium);
     background: var(--bg-subtle);
     color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .cv .plg-chip.risk { background: var(--wait-bg); color: var(--wait); }
@@ -278,6 +292,7 @@
   .cv .plg-notice > span {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-notice.info { background: var(--accent-soft); color: var(--accent-t); }
@@ -816,6 +831,10 @@
     flex-wrap: wrap;
   }
 
+  .cv .plg-title-inline > span {
+    min-width: 0;
+  }
+
   .cv .plg-inline-ico {
     width: 14px;
     height: 14px;
@@ -833,6 +852,8 @@
     gap: var(--sp-2);
     flex-shrink: 0;
     flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   /* 控件比标题宽时整块换到下一行靠右，标题不再被挤成一字一行（电脑和手机一样，手机标题列起步窄一些） */
@@ -907,13 +928,24 @@
     margin-bottom: var(--sp-3);
   }
 
+  .cv .plg-page-hd > div {
+    flex: 1;
+    min-width: 0;
+  }
+
   .cv .plg-page-err-body {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
     flex: 1;
+    min-width: 0;
     flex-wrap: wrap;
+  }
+
+  .cv .plg-page-err-body > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-page-entry {
@@ -1148,6 +1180,7 @@
     font-size: var(--fs-sm);
     font-weight: var(--fw-medium);
     color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
   /* 受管条目列表（managed_list：添加表单 + 状态/外链展示 + 行内编辑/移除） */
@@ -1329,6 +1362,7 @@
     margin-top: 4px;
     font-size: var(--fs-xs);
     color: var(--fail);
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-textarea-foot {
@@ -1380,11 +1414,20 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
     padding: 2px var(--sp-2);
     border-radius: var(--r-pill);
     background: var(--bg-subtle);
     font-size: var(--fs-xs);
     color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cv .plg-tag-item > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .cv .plg-tag-rm {
@@ -2394,6 +2437,7 @@
   .cv .plg-banner {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--sp-2);
     margin: var(--sp-4) 0 0;
     padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
@@ -2414,6 +2458,11 @@
     flex: 1;
     min-width: 0;
     color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .cv .plg-banner > .btn {
+    margin-left: auto;
   }
 
   .cv .plg-banner.wait { background: var(--wait-tint); }
@@ -2448,6 +2497,7 @@
   .cv .plg-dh-t {
     flex: 1;
     min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-dh-t > h2 {
@@ -2610,10 +2660,82 @@
     margin: var(--sp-4) 0 var(--sp-1);
   }
 
+  /* status 字段可选一键复制命令盒（复用工作空间 .ws-sshcmd 等宽折行风格） */
+  .cv .plg-item-ctrl.plg-item-copy,
+  .cv .plg-page-inline .st-item.plg-item-copy {
+    row-gap: var(--sp-2);
+  }
+
+  .cv .plg-copy-box {
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--s2);
+  }
+
+  .cv .plg-copy-cmd {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    font-family: var(--mono);
+    font-size: var(--fs-sub);
+    line-height: var(--lh-sub);
+    color: var(--t1);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .cv .plg-copy-btn {
+    flex: none;
+    min-width: 0;
+    max-width: 100%;
+    background: var(--s3);
+    border-color: var(--hairline-strong);
+  }
+
+  .cv.light .plg-copy-btn {
+    background: var(--surface);
+  }
+
+  .cv:not(.m) .plg-copy-btn {
+    max-width: 220px;
+  }
+
+  .cv .plg-copy-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  .cv .plg-copy-btn > svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  .cv .plg-copy-btn > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .plg-copy-btn.copied {
+    color: var(--done);
+    border-color: color-mix(in srgb, var(--done) 40%, var(--hairline-strong));
+  }
+
   .cv .plg-fr {
     display: flex;
     align-items: center;
-    gap: var(--sp-4);
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
     min-height: 48px;
     padding: var(--sp-2) 0;
     border-top: 1px solid var(--hairline);
@@ -2632,6 +2754,7 @@
     font-size: var(--fs-sm);
     line-height: 20px;
     color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-fl-h {
@@ -2639,16 +2762,28 @@
     font-size: var(--fs-xs);
     line-height: 16px;
     color: var(--ink-3);
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-fv {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--sp-2);
     flex: none;
+    min-width: 0;
     max-width: 60%;
+    margin-left: auto;
     font-size: var(--fs-sm);
     color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .cv .plg-fv > span:not(.plg-dot) {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: calc(100% - 14px);
   }
 
   .cv .plg-dot {
@@ -2781,6 +2916,26 @@
   .cv.m .plg-fv {
     font-size: var(--fs-sm);
     line-height: 20px;
+  }
+
+  .cv.m .plg-fr > .plg-fl {
+    flex: 1 1 120px;
+  }
+
+  .cv.m .plg-fv {
+    max-width: 100%;
+  }
+
+  .cv.m .plg-copy-box {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+  }
+
+  .cv.m .plg-copy-btn {
+    width: 100%;
+    justify-content: center;
   }
 
   .cv.m .plg-dh {

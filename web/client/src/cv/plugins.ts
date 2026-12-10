@@ -17,6 +17,7 @@ import type {
   PluginModelBinding,
   PluginPermissionItem,
   PluginRunStatus,
+  PluginSettingsFieldItem,
   PluginSettingsPageEntry,
   SettingsData,
   SettingsTab,
@@ -908,4 +909,16 @@ export function validateManagedListValues(
     payload[field.name] = raw;
   }
   return { ok: true, payload };
+}
+
+/** 解析 status 行可选的一键复制命令：空串或纯空白返回 null，按钮文案默认「复制命令」 */
+export function statusCopySpec(
+  field: Pick<PluginSettingsFieldItem, 'copy_text' | 'copy_label'>,
+): { text: string; label: string } | null {
+  const text: string = typeof field.copy_text === 'string' ? field.copy_text.trim() : '';
+  if (!text) return null;
+  const label: string = typeof field.copy_label === 'string' && field.copy_label.trim()
+    ? field.copy_label.trim()
+    : '复制命令';
+  return { text, label };
 }

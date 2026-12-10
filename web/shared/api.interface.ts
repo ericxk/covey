@@ -3253,6 +3253,10 @@ export interface PluginSettingsFieldItem {
   status_text?: string;
   /** status 行可带的链接：https，或本机回环地址（只在网页也从本机打开时能点，见 plugins.ts statusLinkHref） */
   link_url?: string;
+  /** status 行可带的一键复制命令文本：前端以等宽自动折行盒展示并配复制按钮 */
+  copy_text?: string;
+  /** status 行复制按钮文案（默认「复制命令」） */
+  copy_label?: string;
   button_label?: string;
   button_action_id?: string;
   disabled?: boolean;
