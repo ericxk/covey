@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.cards.review import render_history
+from covey.core.by_line import SENDER_HEAD
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, notes, projects, schedules, topic_first, turn_source
 from covey.core import figure as core_figure
@@ -217,6 +218,15 @@ def external_agent_note(chat_title: str = "", chat_type: str = "p2p", impersonat
         "- 严禁自己调用 lark-cli 或其他工具直接向外部聊天发消息，最终回复由桥接器统一发出。",
         f"- 需要用户本人确认、补充信息或涉及高危操作（如{ASK_SHORT}）时，照常在检查点写 requires_user=true 与 questions：平台会把这一轮说明和提问卡私密发给用户本人确认，不会发到外部会话；等用户确认后再生成发回外部会话的最终答复。",
     ))
+
+
+# A topic of a group open to its members (app/access.py active; app/turns/runs.py adds them to the constraints' notes):
+# who speaks, whose the machine is, whom a reply is to.
+GROUP_RULES = (
+    "群聊话题里谁说的看每条消息开头的“发送者”：“用户本人”是用户，“群成员”是群里的同事。本机的环境、配置和数据都是用户本人的；"
+    "群成员说“我的环境”“我的配置”指他自己那边，别把本机数据当成他的，先问清或按代码共性排查。",
+    "几个人接力同一个话题时，回复开头自然点名在回谁（如“张三，……”）；要用户本人拍板的事，问题里写清是谁提的。",
+)
 
 
 def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...] = (), waits: str = "", *,
@@ -785,6 +795,18 @@ def earlier_history(rows: list[dict[str, Any]], message_id: str, user_text: str)
 RECENT_HEAD = "最近的对话："  # app/launch/switch_handoff.py names it.
 
 
+GROUP_LATEST = "群聊最新消息，发送者是{who}："
+
+
+def latest_head(user_text: str, owner_head: str) -> str:
+    """The line above a turn's words: in a group, the person its 发送者 line names (a group message's prompt starts with it,
+    app/access.py sender_label; a member's own lines that read like it are quoted, feishu/mentions.py quote_label_lines),
+    so the line above and the words below name the same one; ``owner_head`` for any other turn."""
+    first = user_text.partition("\n")[0].strip()
+    who = first[len(SENDER_HEAD):].strip() if first.startswith(SENDER_HEAD) else ""
+    return GROUP_LATEST.format(who=who) if who else owner_head
+
+
 def first_turn_message(user_text: str, history_snapshot: list[dict[str, Any]]) -> str:
     history = render_history(history_snapshot)
     return "\n".join((
@@ -793,7 +815,7 @@ def first_turn_message(user_text: str, history_snapshot: list[dict[str, Any]]) -
         RECENT_HEAD,
         history or "（无）",
         "",
-        "用户最新的消息：",
+        latest_head(user_text, "用户最新的消息："),
         user_text,
     ))
 
@@ -803,7 +825,7 @@ def resume_message(user_text: str) -> str:
     return "\n".join((
         f"当前时间：{_now()}",
         "",
-        "用户最新的飞书消息：",
+        latest_head(user_text, "用户最新的飞书消息："),
         user_text,
     ))
 

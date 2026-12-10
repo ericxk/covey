@@ -27,7 +27,7 @@ from covey.app.proxy import owner_send
 from covey.core.statuses import ENDED, RUNNING
 from covey.app.turns.leftovers import stop_task_leftovers
 from covey.app.butler.butler import butler_turn, family_rules
-from covey.app.prompts import (MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, earlier_history, first_turn_message,
+from covey.app.prompts import (GROUP_RULES, MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, earlier_history, first_turn_message,
                                         home_section, principles_block, context_high, resume_message, resume_reminders,
                                         note_docs_block, turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
@@ -44,6 +44,7 @@ from covey.core.harness import (CONSULT, EXTERNAL, LEAD, TOOL_LIMIT, BridgeConte
                                          backend_capabilities, normalize_run_result)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import upsert_job_record
+from covey.core.by_line import SENDER_HEAD
 from covey.core import memory
 from covey.core import principles as owner_principles
 from covey.core.butler import is_butler_topic, is_lead, traits
@@ -248,7 +249,7 @@ class Runs:
             workspace_name=ctx.workspace_name,
             workdir=ctx.workdir, device=ctx.device, remote_workdir=ctx.remote_workdir,
             runtime_note=self.harness.backend.prompt_runtime_note(ctx),
-            notes=self.backend_notes(ctx),
+            notes=(*self.backend_notes(ctx), *(GROUP_RULES if self.team_group(ctx, job) else ())),
             principles=principles,
             project=project,
             knowledge_text=knowledge_text,
@@ -723,6 +724,7 @@ class Runs:
         ctx, history_snapshot = self.forks.fork_start(ctx, history_snapshot)
         # A 协作 ask's channel (app/collab/collab_channel.py): a fork of its helper's session, else the helper's record.
         ctx, history_snapshot = collab_channel.fork_start(self.harness, self.runtime.log, ctx, job, history_snapshot)
+        history_snapshot = self.named_rows(job.chat_id, history_snapshot)
         if getattr(job, "policy_retry", None):
             # A retry after a safety refusal (app/turns/policy_retry.py) starts from its own snapshot, the refused round
             # taken out: a switch handoff would bring that round back, and the switch notice, again.
@@ -741,8 +743,11 @@ class Runs:
                 brief = earlier_history(history_snapshot, job.message_id, said)
                 lines = []
                 for row in brief[-4:]:
-                    who = "用户" if row.get("role") == "user" else "助手"
-                    body = " ".join(str(row.get("content") or "").split())
+                    who = row.get("speaker") or ("用户" if row.get("role") == "user" else "助手")
+                    content = str(row.get("content") or "")
+                    if row.get("speaker") and content.startswith(SENDER_HEAD):
+                        content = content.partition("\n")[2]  # The name is in front: its own 发送者 line goes.
+                    body = " ".join(content.split())
                     if body:
                         body = body[:240] + ("…" if len(body) > 240 else "")
                         lines.append(f"- {who}：{body}")
@@ -762,6 +767,31 @@ class Runs:
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.
         # After a switch each earlier message is cut short: the transcript file has them whole.
         return ctx, first_turn_message(user_text, capped(earlier) if handoff else earlier) + handoff
+
+    def team_group(self, ctx: BridgeContext, job: ReplyJob | None) -> bool:
+        """Whether ``job``'s topic is an ordinary topic of a group open to its members (app/access.py active), whose rules
+        say who speaks there (app/prompts.py GROUP_RULES): not a 代答 topic; False without an access."""
+        access = getattr(getattr(self, "runtime", None), "access", None)
+        chat = str(getattr(job, "chat_id", "") or "")
+        return bool(chat) and access is not None and not proxy_topic(ctx) and bool(access.active(chat))
+
+    def named_rows(self, chat_id: str, rows: list[dict]) -> list[dict]:
+        """``rows`` (a topic's history) with each group message's ``speaker``: who said it as the Bridge names him now
+        (app/access.py speaker, from the open_id the line kept), for the history (app/prompts.py render_history) and the
+        relay's summary, so a topic several people take turns in does not fold them into one 用户."""
+        access = getattr(getattr(self, "runtime", None), "access", None)
+        if access is None:
+            return rows
+        known: dict[str, str] = {}
+        named = []
+        for row in rows:
+            sender = str(row.get("sender_id") or "") if row.get("chat_type") == "group" else ""
+            if sender and row.get("role") == "user":
+                if sender not in known:
+                    known[sender] = access.speaker(chat_id, sender)
+                row = {**row, "speaker": known[sender]}
+            named.append(row)
+        return named
 
     def _handoff_block(self, ctx: BridgeContext, job: ReplyJob, element: dict) -> None:
         """The 交接 block (app/launch/switch_handoff.py) on the job's task card, right above its answer; replaced in place."""

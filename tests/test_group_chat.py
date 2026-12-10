@@ -89,7 +89,8 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         self.send(group_event('m2', '@Covey 帮我看看', MEMBER))
         self.send(group_event('o2', '@Covey 又一个任务'))
         self.assertEqual(len(self.topic_dirs()), 3)
-        self.assertEqual((self.lookups, self.listed), (['group'], ['group']))  # Looked at once.
+        # Looked at once to open it; the second read is m2's sender's name (app/access.py learn_name).
+        self.assertEqual((self.lookups, self.listed), (['group'], ['group', 'group']))
         self.assertEqual(self.notices(), [])  # No card in his private chat, nothing in the group.
         self.assertTrue(self.access.allows(MEMBER, 'group'))
         self.assertFalse(self.access.allows(MEMBER, 'chat'))  # A direct chat stays the owner's.
@@ -300,7 +301,7 @@ class GroupMessageTests(GroupFixture, UnifiedCase):
         self.send(group_event('o1', '@Covey 看下日志'))
         self.assertEqual(find_job_record(self.ctx.state_dir, 'o1')['prompt_text'], '发送者：用户\n\n看下日志')
         self.assertEqual(self.access.sender_label({'sender_id': 'ou_zs', 'mentions': [{'id': 'ou_zs', 'name': '张三'}]}),
-                         '发送者：群成员 张三')
+                         '发送者：张三（群成员）')
         self.send({'chat_id': 'dm', 'chat_type': 'p2p', 'sender_type': 'user', 'sender_id': 'owner',
                    'message_id': 'd1', 'content': '看下日志'})
         self.assertEqual(find_job_record(self.ctx.state_dir, 'd1')['prompt_text'], '看下日志')  # A direct chat: unchanged.

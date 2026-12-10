@@ -49,7 +49,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import devices, inbound_ledger, owner_identity
+from covey.core import by_line, devices, inbound_ledger, owner_identity
 from covey.core.channel_ids import (
     EXTERNAL_ACTOR_ID,
     FEISHU,
@@ -75,6 +75,8 @@ OWNER_IDENTITY = owner_identity.FILE_NAME
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
 WEB_GROUPS_SECONDS = 30.0  # How long the web page's groups (``web_groups``) are kept before their folder is listed again.
+NAMES_FRESH = 7 * 86400  # Seconds a group's member list (core/spaces.py ``names_at``) is taken as it is (``learn_name``).
+NAMES_RETRY = 600  # Seconds before a group whose member list named no one (it failed, or left the speaker out) is asked again.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -179,6 +181,7 @@ class Access:
         self.members = members or (lambda profile, chat_id: chat_members(profile, chat_id, self.runtime.log))
         self.files = {}  # name -> (its stat when read, its data): owner-chat.json, owner-chats.json (``saved``).
         self._web_groups = None  # (monotonic time, ``web_groups``) as last listed.
+        self._names_tried = {}  # chat_id -> monotonic time its member list last named no one (``learn_name``).
 
     def identify(self, *, app_id='', bot_open_id=''):
         self.app_id, self.bot_open_id = str(app_id or ''), str(bot_open_id or '')
@@ -592,14 +595,78 @@ class Access:
         return {**event, 'content': quote_label_lines(str(event.get('content') or ''))}
 
     def sender_label(self, event) -> str:
-        """Who sent a group message, as the line its prompt starts with."""
+        """Who sent a group message, as the line its prompt starts with: core/by_line.py ``speaker`` (the names
+        ``learn_name`` noted), the name the message's own mentions give where the record has none."""
         sender = str(event.get('sender_id') or '')
-        if self.is_owner(sender):
-            return '发送者：用户'
+        chat = str(event.get('chat_id') or '')
+        owner = self.is_owner(sender)
+        who = by_line.speaker(self.runtime.state_dir, chat, sender, owner)
+        if not owner and who.startswith(by_line.MEMBER):
+            name = self._mentioned(event, sender)
+            who = f'{name}（{by_line.MEMBER}）' if name else who
+        return by_line.SENDER_HEAD + who
+
+    def speaker(self, chat_id, sender_id) -> str:
+        """How a prompt names who said something in group ``chat_id`` (core/by_line.py ``speaker``), for the history's
+        turns (app/prompts.py render_history) and 群里前面的消息 (app/panels/group_context.py); reads only what is noted."""
+        return by_line.speaker(self.runtime.state_dir, chat_id, sender_id, self.is_owner(sender_id))
+
+    @staticmethod
+    def _mentioned(event, open_id) -> str:
+        """The name ``event``'s mentions give ``open_id``; '' when they do not name him."""
         mentions = event.get('mentions') if isinstance(event.get('mentions'), list) else []
-        name = next((str(m.get('name') or '') for m in mentions
-                     if isinstance(m, dict) and mention_id(m) == sender and m.get('name')), '')
-        return '发送者：群成员 ' + (name or sender[-8:])
+        return next((str(m.get('name')).strip().lstrip('@') for m in mentions
+                     if isinstance(m, dict) and mention_id(m) == open_id and str(m.get('name') or '').strip()), '')
+
+    def learn_name(self, profile, event) -> None:
+        """Has the record of the group ``event`` was sent in (core/spaces.py ``names``) name its sender, for the prompt's
+        发送者 line (``sender_label``), the cards' grey lines (core/by_line.py) and the web page: the owner's name is
+        bot-identity.json's, nothing to do; a member's is taken from the record while its member list is fresh (NAMES_FRESH
+        since ``names_at``), else from the message's mentions, else from Feishu's member list of the group (``members``, the
+        app's im:chat.members:read), read here, outside every lock, at most once in NAMES_RETRY per group while it names
+        no one. A failure is logged and leaves the record as it was: a name noted before stays, else the prompt names him
+        by the end of his open_id."""
+        sender = str(event.get('sender_id') or '')
+        chat = str(event.get('chat_id') or '')
+        if not sender or self.runtime.state_dir is None or not CHAT_ID.fullmatch(chat) or self.is_owner(sender):
+            return
+        record = spaces.read_space(self.runtime.state_dir, chat)
+        names = record.get('names') if isinstance(record.get('names'), dict) else {}
+        listed_at = epoch_seconds(record.get('names_at'))
+        if names.get(sender) and listed_at is not None and time.time() - listed_at < NAMES_FRESH:
+            return
+        mentioned = self._mentioned(event, sender)
+        if mentioned and not names.get(sender):
+            self.note_group(chat, names={sender: mentioned})
+            return
+        clock = time.monotonic()
+        if clock - self._names_tried.get(chat, -float('inf')) < NAMES_RETRY:
+            return
+        found = self.note_roster(profile, chat, sender) or ()
+        if any(isinstance(m, dict) and m.get('id') == sender and str(m.get('name') or '').strip() for m in found):
+            self._names_tried.pop(chat, None)
+        else:
+            self._names_tried[chat] = clock
+
+    def note_roster(self, profile, chat_id, first=''):
+        """Feishu's member list of group ``chat_id`` (``members``) with their names noted in its record (core/spaces.py
+        ``note_group`` ``roster``), ``first`` kept should the record keep only the newest NAMES_KEPT; outside every lock.
+        The list, or None when Feishu did not give it (logged)."""
+        try:
+            found = self.members(profile, chat_id)
+        except Exception as exc:  # noqa: BLE001 - the names stay as noted; the prompt says the open_id's end
+            self.runtime.log(f'group members not read chat={chat_id[-8:]} ({type(exc).__name__})')
+            return None
+        if not isinstance(found, list):
+            self.runtime.log(f'group members not read chat={chat_id[-8:]}')
+            return None
+        roster = {str(m.get('id')): str(m.get('name') or '').strip() for m in found
+                  if isinstance(m, dict) and m.get('id') and str(m.get('name') or '').strip()}
+        if first in roster:
+            roster[first] = roster.pop(first)  # The newest: kept whatever the size of the group.
+        if roster and CHAT_ID.fullmatch(chat_id):
+            self.note_group(chat_id, names=roster, roster=True)
+        return found
 
     def _save(self, chat_id, change):
         """Apply ``change(record)`` to the group's record under its lock; no Feishu call inside."""
@@ -732,14 +799,9 @@ class Access:
     def owner_listed(self, ctx, chat_id):
         """True or False as Feishu's member list of group ``chat_id`` says whether the owner (any of his accounts) is in
         it; None when Feishu did not list them (the app needs ``im:chat.members:read``; logged)."""
-        try:
-            found = self.members(ctx.profile, chat_id)
-        except Exception as exc:  # noqa: BLE001 - nothing decided; the owner's @ opens it all the same
-            self.runtime.log(f'group members not read chat={chat_id[-8:]} ({type(exc).__name__})')
-            return None
-        if not isinstance(found, list):
-            self.runtime.log(f'group members not read chat={chat_id[-8:]}')
-            return None
+        found = self.note_roster(ctx.profile, chat_id)  # Its names too: the member's 发送者 line needs no second read.
+        if found is None:
+            return None  # Nothing decided; the owner's @ opens it all the same.
         return any(isinstance(m, dict) and self.is_owner(str(m.get('id') or '')) for m in found)
 
     def needs_at(self, chat_id) -> bool:

@@ -35,8 +35,9 @@ from covey.core.trace import has_subtasks, turn_usage
 class CardLook(NamedTuple):
     """How a job's task card is drawn, worked out by app/clicks/task_card.py card_look: ``steer``, its 补充 button (the
     Harness steers); ``switch``, its 换配置 button; ``slim``, the butler's slim card; ``said``, a grey line under its row
-    saying whose words the turn answers where its readers cannot see them (who and when, "李四 · 14:05 · 在网页上": the
-    owner's words typed on the web page in a group's topic, docs/web.md 数据约定 v61), '' for every other turn."""
+    saying whose words the turn answers in a group (who and when, app/clicks/cards.py said_line: "李四 · 14:05 · 在网页上" for the
+    owner's words typed on the web page in a group's topic, docs/web.md 数据约定 v61; "张三 · 14:05" for a message sent in a
+    group open to its members), '' for every other turn."""
 
     steer: bool = False
     switch: bool = False

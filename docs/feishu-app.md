@@ -38,9 +38,9 @@
 | `application:application:self_manage` | 检查应用配置（自动补齐靠它读应用详情） |
 | `im:chat.tabs:write_only` | 私聊顶栏的「工作台」标签（网页工作台一键部署以机器人身份建，见 [web/README.md 的「部署」](../web/README.md#部署)）；免审核，默认就要。建和更新标签的响应里已带会话全部标签，所以不要 `im:chat.tabs:read` |
 | `im:message.pins:read`、`im:message.pins:write_only` | 置顶看板；`COVEY_PINNED_TOPICS` 或 `COVEY_PINNED_OVERVIEW` 没关时要（默认开） |
-| `im:chat.members:read` | 群成员 @ 机器人时看你在不在群里（在就对群成员开放，见[在群里用](usage.md#在群里用)）；免审核，默认就要 |
+| `im:chat.members:read` | 群成员 @ 机器人时看你在不在群里（在就对群成员开放，见[在群里用](usage.md#在群里用)），并记下群成员的名字，模型和卡片据此写出是谁说的；免审核，默认就要 |
 
-`lark-cli config init --new` 的应用模板带了其中大部分。某个订阅具体要哪些权限，以 `lark-cli event schema <订阅名>` 的 `Required Scopes` 为准。默认不要申请 `im:message.group_msg`（收群里全部消息，要租户管理员审核）：群里只收 @ 机器人的消息，见[在群里用](usage.md#在群里用)。只有想让群里平铺的 @ 也带上群里最近的聊天（`COVEY_GROUP_CONTEXT`，见[使用参考 · 群聊](reference.md#群聊)）时才申请它；不申请只是不带，话题串里的 @ 不需要它。申请后飞书会把机器人所在群的每条消息都推给 Bridge，没 @ 的在准入一步丢掉，每条在 `bridge.log` 记一行 `ignored message … reason=not_mentioned`。
+`lark-cli config init --new` 的应用模板带了其中大部分。某个订阅具体要哪些权限，以 `lark-cli event schema <订阅名>` 的 `Required Scopes` 为准。默认不要申请 `im:message.group_msg`（收群里全部消息，要租户管理员审核）：群里只收 @ 机器人的消息，见[在群里用](usage.md#在群里用)。群里 @ 时带上前面的聊天（`COVEY_GROUP_CONTEXT`，见[使用参考 · 群聊](reference.md#群聊)）要读群里的消息，话题串里的也一样：没有它时以用户本人读（`im:message.group_msg:get_as_user`，代答也用它），两样都没有只是不带。申请后飞书会把机器人所在群的每条消息都推给 Bridge，没 @ 的在准入一步丢掉，每条在 `bridge.log` 记一行 `ignored message … reason=not_mentioned`。
 
 **斜杠命令（默认，官方 OpenAPI 自动注册，无需浏览器与开发者后台）**：`./install` 与 Bridge 的日常检查会以机器人身份调用 `lark-cli application +slash-command-create --as bot --force`（对应 `POST /open-apis/application/v7/app_slash_commands`，使用 `lark-cli config init --new` 默认自带的 `application:app_slash_command:read/write` 权限，定义在 `feishu/slash_commands.py`），在输入框打 `/` 即可呼出（客户端缓存约 5 分钟生效，也可直接手打英文命令或中文别名）：
 

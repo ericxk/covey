@@ -311,6 +311,10 @@ class BridgeApp:
                 and self.quick_ask(self, ctx, enriched.event, content)):
             timing.outcome("quick_ask")
             return
+        if group:
+            # A member's name, from the group's record or, the first time he speaks, Feishu's member list: outside every lock.
+            access.learn_name(ctx.profile, event)
+            timing.mark("names")
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)

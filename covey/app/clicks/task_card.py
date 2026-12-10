@@ -461,8 +461,9 @@ def card_look(job: Any, steers: bool = False, said: Callable[[Any], str] | None 
     """How ``job``'s task card is drawn (cards/streaming.py build_stream_card): 补充 when its Harness steers (its
     recorded capabilities, else ``steers``: a Codex job recorded without them), 换配置 for a job with a Harness
     in a topic that offers it (none on the butler), the butler's slim look (core/butler.py
-    Traits), and the line ``said`` gives (app/clicks/cards.py Cards.said_line: who and when) for the owner's words typed on
-    the web page in a group the page shows: its readers in the group see the card, not the words' message."""
+    Traits), and the line ``said`` gives (app/clicks/cards.py Cards.said_line: who and when) for a group's turn: the owner's
+    words typed on the web page (its readers in the group see the card, not the words' message), or a message sent in a group
+    open to its members (several people take turns there)."""
     traits = butler.traits_of(job)
     line = said(job) if said is not None else ""
     caps = getattr(job, "harness_capabilities", None)
@@ -486,7 +487,7 @@ class StreamingCard:
     messenger: Any  # the Messenger: CardKit writes
     send_card: Callable[..., Any]  # Messenger.send_card in the Harness's voice: one card message
     card_limit: int = STREAM_CARD_CHARS  # The most characters of a body before it is cut.
-    # The grey line a group's card says of a turn typed on the web page (app/clicks/cards.py Cards.said_line); None: never.
+    # The grey line a group's card says of whose words a turn answers (app/clicks/cards.py Cards.said_line); None: never.
     said: Callable[[Any], str] | None = None
     update_interval: float = 1.0  # Seconds between two unforced body writes.
     replacement_limit: int = 1  # Replacement cards a job may get before it goes on in text.

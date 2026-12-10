@@ -9,6 +9,8 @@ import logging
 import os
 import re
 import subprocess
+import threading
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,10 +143,18 @@ def list_thread_messages(thread_id: str, profile: str | None = None, page_size: 
     return list_container_messages("thread", thread_id, profile, page_size, timeout)[0]
 
 
-# Feishu's answers for an app that lacks the permission to read a container's messages (a group's whole chat needs
-# ``im:message.group_msg``), as lark-cli prints them.
+# Feishu's answers for an app that lacks the permission to read a container's messages, as lark-cli prints them: the bot
+# reads a group's messages, its threads' too, only with ``im:message.group_msg``, which a tenant admin approves
+# (230027 "access denied for this bot operation" otherwise, lark-cli exit 3).
 DENIED_CODES = ("99991672", "99991663", "230027")
 DENIED, FAILED = "denied", "failed"
+# Who reads: the bot, else the user himself (``im:message.group_msg:get_as_user``, the 代答's, with his login in the
+# profile: docs/configuration.md COVEY_PROXY_PROFILE), who is in the groups the Bridge serves (app/access.py opens a group
+# only with him in it). An identity Feishu refused is not tried again for DENIED_FOR seconds.
+IDENTITIES = ("bot", "user")
+DENIED_FOR = 3600
+_denied_as: dict[tuple[str, str], float] = {}  # (profile, identity) -> when it may be tried again.
+_denied_lock = threading.Lock()
 
 
 def denied_by(text: str) -> bool:
@@ -152,13 +162,34 @@ def denied_by(text: str) -> bool:
     return any(code in text for code in DENIED_CODES) or "im:message.group_msg" in text
 
 
+def forget_denied() -> None:
+    with _denied_lock:
+        _denied_as.clear()
+
+
 def list_container_messages(container_type: str, container_id: str, profile: str | None = None, page_size: int = 50,
                             timeout: float = 30) -> tuple[list[dict[str, Any]], str]:
-    """(the container's newest ``page_size`` messages oldest first, ''), or ([], DENIED) when the app lacks the permission
-    to read them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
+    """(the container's newest ``page_size`` messages oldest first, ''), or ([], DENIED) when neither identity
+    (IDENTITIES) may read them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
+    why = DENIED
+    for identity in IDENTITIES:
+        key = (str(profile or ""), identity)
+        with _denied_lock:
+            if time.time() < _denied_as.get(key, 0):
+                continue
+        items, why = _list_as(identity, container_type, container_id, profile, page_size, timeout)
+        if why != DENIED:
+            return items, why
+        with _denied_lock:
+            _denied_as[key] = time.time() + DENIED_FOR
+        _log.info("message list denied as %s; not asked as it again for %ss", identity, DENIED_FOR)
+    return [], why
+
+
+def _list_as(identity, container_type, container_id, profile, page_size, timeout) -> tuple[list[dict[str, Any]], str]:
     params = {"container_id_type": container_type, "container_id": container_id, "sort_type": "ByCreateTimeDesc",
               "page_size": page_size}
-    argv = lark_argv(profile, "api", "GET", "/open-apis/im/v1/messages", "--as", "bot",
+    argv = lark_argv(profile, "api", "GET", "/open-apis/im/v1/messages", "--as", identity,
                      "--params", json.dumps(params, separators=(",", ":")), "--format", "json")
     try:
         payload = cli_json(argv, timeout=timeout)

@@ -479,6 +479,12 @@ class Ops:
             return tid
         raise ValueError("目标房间不合法")
 
+    @staticmethod
+    def owner_label(state, chat) -> str:
+        """The 发送者 line of the owner's words typed on the page in group ``chat``, as his message there starts
+        (app/access.py sender_label): his name, as the Bridge has it."""
+        return by_line.SENDER_HEAD + by_line.speaker(state, chat, "", True)
+
     def say(self, state, chat, row, payload) -> str:
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
         delivery = str(payload.get("delivery") or "steer").strip().lower()
@@ -555,7 +561,7 @@ class Ops:
 
         project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
-        prompt = text if chat == self.runtime.access.owner_space() else "发送者：用户\n\n" + text
+        prompt = text if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + text
         if steers:
             try:
                 requeue = {
@@ -1468,7 +1474,7 @@ class Ops:
             full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
             old_prompt = str(getattr(target, "prompt_text", "") or "")
             merged_suffix = marker + old_prompt.split(marker, 1)[1] if marker in old_prompt else ""
-            base_prompt = full_text if chat == self.runtime.access.owner_space() else "发送者：用户\n\n" + full_text
+            base_prompt = full_text if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + full_text
             new_prompt = base_prompt + merged_suffix
             target.user_text = full_text
             target.prompt_text = new_prompt

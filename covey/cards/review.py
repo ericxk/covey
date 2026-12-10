@@ -10,6 +10,7 @@ from typing import Any
 from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits, rich_md, turn_words
+from covey.core.by_line import SENDER_HEAD
 from covey.core.text import compact_card_tokens, local_links, redact
 
 STREAM_PROGRESS_STATUS_MAX_CHARS = card_limits.STREAM_PROGRESS_STATUS_MAX_CHARS
@@ -227,12 +228,18 @@ def recent_user_questions(rows: list[dict[str, Any]], current_text: str, limit: 
 
 
 def render_history(rows: list[dict[str, Any]]) -> str:
+    """The last 12 turns of ``rows`` as "role: words". A group message's row with its ``speaker`` (app/turns/runs.py
+    named_rows: who said it, as the Bridge names him now) is "张三（群成员）: words", its own 发送者 line taken off, so a
+    topic several people take turns in keeps who said what."""
     rendered = []
     for row in rows:
         role = row.get("role", "user")
         content = str(row.get("content", "")).strip()
+        speaker = str(row.get("speaker") or "")
+        if speaker and content.startswith(SENDER_HEAD):
+            content = content.partition("\n")[2].strip()
         if content:
-            rendered.append(f"{role}: {content}")
+            rendered.append(f"{speaker or role}: {content}")
     return "\n".join(rendered[-12:])
 
 

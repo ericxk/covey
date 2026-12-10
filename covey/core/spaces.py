@@ -134,10 +134,11 @@ def save_space(state_dir, chat_id, kind, title='') -> dict:
 NAMES_KEPT = 200  # The people whose names a group's record keeps (``note_group``): the newest.
 
 
-def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None, dismissed=None) -> dict:
+def note_group(state_dir, chat_id, *, kind='', title=None, names=None, roster=False, left=None, dismissed=None) -> dict:
     """What the web page shows of group ``chat_id`` (docs/web.md 数据约定 v61), noted where the Bridge learns it: its
     ``title`` (Feishu's name for it; ``title_at`` when Feishu last said it), ``names`` (open_id -> name of the people who
-    started its topics, merged in, the newest NAMES_KEPT kept) and ``left`` (Feishu says the bot is not in it; False takes
+    speak or start topics there, merged in, the newest NAMES_KEPT kept; ``roster``: they are Feishu's member list of it,
+    and ``names_at`` notes when, for app/access.py learn_name to read it again after a while) and ``left`` (Feishu says the bot is not in it; False takes
     it off) and ``dismissed`` (topic id -> {group, at, by}: the owner's 不管了 on the web page for a topic of the group, merged
     in, the newest NAMES_KEPT kept; a group keeps no board record of its own). None leaves a field as it is; ``kind`` '' keeps
     the noted one (a new record is ``team``). Written only when
@@ -158,6 +159,8 @@ def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None
                     kept.pop(who, None)
                     kept[who] = str(name).strip()[:40]
             new['names'] = dict(list(kept.items())[-NAMES_KEPT:])
+            if roster:
+                new['names_at'] = utc_now_iso()
         if dismissed:
             kept = dict(record.get('dismissed')) if isinstance(record.get('dismissed'), dict) else {}
             for topic, value in dismissed.items():

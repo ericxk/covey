@@ -1,13 +1,16 @@
 """群里前面的消息 (COVEY_GROUP_CONTEXT, default on): a group message that starts a new topic goes to the model with the chat
 that came before it, as one block after its words (docs/architecture.md 谁被服务 · 群里前面的消息).
 
-- In a thread (a reply thread, a topic group's topic): the thread's earlier messages, which need no new permission.
-- At the group's top level, quoting nothing: the group's latest messages (``container_id_type=chat``), which need
-  ``im:message.group_msg``. An app without it is remembered for DENIED_FOR seconds and not asked again meanwhile.
+- In a thread (a reply thread, a topic group's topic): the thread's earlier messages.
+- At the group's top level, quoting nothing: the group's latest messages (``container_id_type=chat``).
+- Both are read as the bot where the app has ``im:message.group_msg`` (a tenant admin approves it), else as the user
+  himself (``im:message.group_msg:get_as_user`` and his login in the profile; feishu/message_read.py IDENTITIES). Where
+  neither may, it is remembered for DENIED_FOR seconds and not asked again meanwhile.
 - Never in a topic that has a history already (its session holds the chat), never the message quoted (its own block is in
   the prompt), the message itself, a recalled one, the bot's own or a card.
 - What the block holds is what other people said: each line is one line (a message cannot start a line of its own that
-  poses as the Bridge's label), names who said it by id, and the block says it is background, not the owner's word. It goes
+  poses as the Bridge's label), names who said it as the prompt names him (app/access.py speaker: by name where the group's
+  record has it, else by the id's end), and the block says it is background, not the owner's word. It goes
   into the job's ``prompt_text`` only; the history line, ``user_text`` (what the memory reads as the owner's words) and the
   cards keep the message as written.
 
@@ -78,8 +81,8 @@ def _cut(text: str) -> str:
     return text if len(text) <= PER_MESSAGE else text[:PER_MESSAGE - 1] + "…"
 
 
-def _line(item, access, skip, at):
-    """The line of one message of the chat, or None when it is not one to carry."""
+def _line(item, access, chat_id, skip, at):
+    """The line of one message of group ``chat_id``'s chat, or None when it is not one to carry."""
     sender = item.get("sender") if isinstance(item.get("sender"), dict) else {}
     sid = str(sender.get("id") or "")
     kind = str(item.get("msg_type") or item.get("message_type") or "").lower()
@@ -93,11 +96,10 @@ def _line(item, access, skip, at):
         text = KINDS.get(kind, "")
     if not text:
         return None
-    if access.is_owner(sid):
-        who = "用户"
+    if sender.get("sender_type") == "app":
+        who = "机器人 " + (sid[-8:] or "未知")
     else:
-        who = ("机器人 " if str(sender.get("sender_type") or sender.get("type") or "") == "app" else "群成员 ") \
-            + (sid[-8:] or "未知")
+        who = access.speaker(chat_id, sid) if sid else "群成员 未知"
     return f"- {who}：{_cut(text)}"
 
 
@@ -121,26 +123,25 @@ def _block(event, ctx, access, log) -> str:
     if not message_id or not chat_id or _has_history(ctx):
         return ""
     profile = getattr(ctx, "profile", None)
-    if thread_id:
-        items = message_read.list_thread_messages(thread_id, profile, PAGE, TIMEOUT)
-    elif parent:
+    if parent and not thread_id:
         return ""  # It quotes: the quoted message is in the prompt already.
-    elif denied(profile):
+    if denied(profile):
         return ""
-    else:
-        items, why = message_read.list_container_messages("chat", chat_id, profile, PAGE, TIMEOUT)
-        if why == message_read.DENIED:
-            remember_denied(profile)
-            log(f"group context off for {DENIED_FOR // 60} min: the app cannot read the group's chat (im:message.group_msg)")
-            return ""
-        if why:
-            log("group context not read")
-            return ""
+    where = ("thread", thread_id) if thread_id else ("chat", chat_id)
+    items, why = message_read.list_container_messages(*where, profile, PAGE, TIMEOUT)
+    if why == message_read.DENIED:
+        remember_denied(profile)
+        log(f"group context off for {DENIED_FOR // 60} min: the app cannot read the group's {where[0]} as the bot "
+            "(im:message.group_msg) or as the user (im:message.group_msg:get_as_user)")
+        return ""
+    if why:
+        log(f"group context not read ({where[0]})")
+        return ""
     skip = {message_id, parent}
     at = _millis(event.get("create_time"))
     kept, used = [], 0
     for item in reversed(items):  # Newest first: past the limits the oldest go.
-        line = _line(item, access, skip, at)
+        line = _line(item, access, chat_id, skip, at)
         if line is None:
             continue
         if kept and (len(kept) >= MAX_MESSAGES or used + len(line) > TOTAL):

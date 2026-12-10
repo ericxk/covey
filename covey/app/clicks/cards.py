@@ -38,6 +38,7 @@ from covey.cards.review import (compact_text, outcome_line, question_preview, re
 from covey.cards.elements import grey
 from covey.cards.task_status import ACTIVITY_ELEMENT_ID, LOOK_ID, STATUS_MORE_ID, look_element
 from covey.core import butler, by_line, placement, turn_source, web_sync
+from covey.core.message_ref import is_feishu_message_id
 from covey.cards.streaming import (ACTION_ROW_ELEMENT_ID, SIDE_CHAT_ELEMENT_ID, STEER_ELEMENT_ID, answer_element,
                                    build_collapsible_markdown_panel, card_title_for_question, steer_button)
 from covey.cards.card_cost import exceeds_stream_card_limit
@@ -144,12 +145,20 @@ class Cards:
         self.records = RecordCards(self)
 
     def said_line(self, job: ReplyJob) -> str:
-        """The grey line under the row of a group's task card for a turn the owner typed on the web page, where the group's
-        readers cannot see his words: who and when ("李四 · 14:05 · 在网页上", core/by_line.py); '' for any other turn."""
-        if not (web_sync.is_web_message(str(getattr(job, "message_id", "") or "")) and self.web_group(job.chat_id)):
+        """The grey line under the row of a group's task card that names whose words the turn answers, who and when
+        (core/by_line.py, docs/ui.md U39): a turn the owner typed on the web page, where the group's readers cannot see his
+        words ("李四 · 14:05 · 在网页上"), and a turn a message sent in a group open to its members started, where several people
+        take turns ("张三 · 14:05", the owner's name for his own); '' for any other turn."""
+        message = str(getattr(job, "message_id", "") or "")
+        received = (getattr(job, "timings", None) or {}).get("received")
+        state = self.runtime.state_dir
+        if web_sync.is_web_message(message) and self.web_group(job.chat_id):
+            return by_line.text(by_line.person(state, job.chat_id), received, by_line.WEB)
+        sender = str(getattr(job, "sender_id", "") or "")
+        access = getattr(self.runtime, "access", None)
+        if not (sender and is_feishu_message_id(message) and access is not None and access.active(job.chat_id)):
             return ""
-        return by_line.text(by_line.person(self.runtime.state_dir, job.chat_id), (getattr(job, "timings", None) or {}).get("received"),
-                            by_line.WEB)
+        return by_line.text(by_line.person(state, job.chat_id, "" if access.is_owner(sender) else sender), received)
 
     def web_group(self, chat_id: str) -> bool:
         """Whether ``chat_id`` is a group whose topics the web page shows (app/access.py web_groups, kept a while there): a

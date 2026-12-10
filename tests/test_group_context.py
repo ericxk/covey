@@ -46,12 +46,22 @@ class GroupContextCase(UnifiedCase):
         env.start()
         self.addCleanup(env.stop)
         self.read_chat = message_read.list_container_messages  # The real one, for the tests of its parsing.
+        message_read.forget_denied()
+        self.addCleanup(message_read.forget_denied)
+        # What a group's chat read answers (items, why), and a thread's (its items, or (items, why)).
         self.chat = mock.Mock(return_value=([], ''))
         self.thread = mock.Mock(return_value=[])
-        for name, fake in (('list_container_messages', self.chat), ('list_thread_messages', self.thread)):
-            patch = mock.patch.object(message_read, name, fake)
-            patch.start()
-            self.addCleanup(patch.stop)
+
+        def read(kind, container, *args, **kwargs):
+            if kind == 'chat':
+                return self.chat(kind, container, *args, **kwargs)
+            got = self.thread(container, *args, **kwargs)
+            return got if isinstance(got, tuple) else (got, '')
+        patch = mock.patch.object(message_read, 'list_container_messages', side_effect=read)
+        patch.start()
+        self.addCleanup(patch.stop)
+        # Members' names (app/access.py learn_name) are not what these tests are about: none known.
+        self.access.members = lambda profile, chat_id: []
 
     def send(self, ev):
         real = enrich_incoming_event
@@ -91,7 +101,7 @@ class CarriedTests(GroupContextCase):
         self.assertIn('- 群成员 12345678：日志在这', self.prompt('o1'))
         self.assertTrue(self.prompt('o1').startswith('发送者：用户\n\n总结一下\n\n' + group_context.HEAD))
 
-    def test_a_thread_carries_the_threads_earlier_messages_and_asks_for_no_permission(self):
+    def test_a_thread_carries_the_threads_earlier_messages(self):
         self.thread.return_value = [item('r', '话题起点', MEMBER, at=1000), item('t1', '第二条', OTHER, at=2000),
                                     item('t2', '@Covey 看看', MEMBER, at=5000)]
         self.send(event('t2', '@Covey 看看', MEMBER, thread_id='omt_1', root_id='r', parent_id='r'))
@@ -143,10 +153,18 @@ class PermissionTests(GroupContextCase):
         self.assertEqual(self.chat.call_count, 1)
         self.assertEqual(self.prompt('g2'), '发送者：群成员 12345678\n\n二')
         self.assertTrue(any('group context off' in line for line in self.logs))
-        # A thread needs no such permission: still read.
+        # A thread's messages need the same permission (230027 for the bot): not read within the hour either.
         self.thread.return_value = [item('t1', '串里的', OTHER, at=1000)]
         self.send(event('g3', '@Covey 三', MEMBER, thread_id='omt_3', root_id='r3'))
-        self.assertIn('串里的', self.prompt('g3'))
+        self.assertNotIn('串里的', self.prompt('g3'))
+        self.thread.assert_not_called()
+
+    def test_a_thread_the_app_cannot_read_is_logged_and_remembered_too(self):
+        self.thread.return_value = ([], message_read.DENIED)
+        self.send(event('t1', '@Covey 一', MEMBER, thread_id='omt_1', root_id='r1'))
+        self.send(event('t2', '@Covey 二', MEMBER, thread_id='omt_2', root_id='r2'))
+        self.assertEqual(self.thread.call_count, 1)
+        self.assertTrue(any("group context off" in line and "thread" in line for line in self.logs))
 
     def test_the_hour_runs_out_and_a_failed_read_is_not_a_missing_permission(self):
         group_context.remember_denied('test-bot', now=1000)
@@ -165,6 +183,7 @@ class PermissionTests(GroupContextCase):
                           ('{"code":230027,"msg":"Lack of necessary permissions"}', message_read.DENIED),
                           ('need scope im:message.group_msg', message_read.DENIED),
                           ('{"error":{"code":230002,"message":"bot not in chat"}}', message_read.FAILED)):
+            message_read.forget_denied()
             with mock.patch.object(message_read, 'cli_json', side_effect=failing(text)):
                 self.assertEqual(self.read_chat('chat', 'oc_1'), ([], why), text)
         with mock.patch.object(message_read, 'cli_json', side_effect=subprocess.TimeoutExpired('lark', 10)):
@@ -174,6 +193,27 @@ class PermissionTests(GroupContextCase):
             got = self.read_chat('chat', 'oc_1', 'p', 20, 10)
         self.assertEqual([m['message_id'] for m in got[0]], ['b', 'a'])  # Oldest first.
         self.assertEqual(read.call_args.kwargs['timeout'], 10)
+
+    def test_where_the_bot_is_refused_the_user_himself_reads_and_the_bot_is_not_asked_again_for_an_hour(self):
+        denied = CliFailed(SimpleNamespace(returncode=3, stdout='', stderr='{"error":{"code":230027,"message":"access denied"}}'))
+        payload = {'code': 0, 'data': {'items': [{'message_id': 'a'}]}}
+        identities = []
+
+        def answer(argv, timeout):
+            identities.append(argv[argv.index('--as') + 1])
+            if identities[-1] == 'bot':
+                raise denied
+            return payload
+        with mock.patch.object(message_read, 'cli_json', side_effect=answer):
+            self.assertEqual([m['message_id'] for m in self.read_chat('thread', 'omt_1', 'p')[0]], ['a'])
+            self.assertEqual([m['message_id'] for m in self.read_chat('chat', 'oc_1', 'p')[0]], ['a'])
+        self.assertEqual(identities, ['bot', 'user', 'user'])
+        with mock.patch.object(message_read, 'cli_json', side_effect=denied):  # Neither may: denied, both remembered.
+            message_read.forget_denied()
+            self.assertEqual(self.read_chat('chat', 'oc_1', 'p'), ([], message_read.DENIED))
+        with mock.patch.object(message_read, 'cli_json') as read:
+            self.assertEqual(self.read_chat('chat', 'oc_1', 'p'), ([], message_read.DENIED))
+        read.assert_not_called()
 
 
 class LeftOutTests(GroupContextCase):
@@ -195,6 +235,14 @@ class LeftOutTests(GroupContextCase):
             item('g', '正文', MEMBER),
         ])
         self.assertEqual(got, ['- 机器人 her00099：另一个机器人说的', '- 群成员 12345678：[图片]', '- 群成员 12345678：正文'])
+
+    def test_each_line_names_who_said_it_as_the_senders_line_does(self):
+        from covey.core import spaces
+        from covey.core.state import write_json
+        write_json(self.ctx.state_dir / 'bot-identity.json', {'owner': 'owner', 'owner_name': '李四'})
+        spaces.note_group(self.ctx.state_dir, 'group', names={MEMBER: '张三'})
+        got = self.lines([item('a', '服务挂了', MEMBER), item('b', '我看看', 'owner'), item('c', '日志在这', OTHER)])
+        self.assertEqual(got, ['- 张三（群成员）：服务挂了', '- 李四（用户本人）：我看看', '- 群成员 abcd9876：日志在这'])
 
     def test_nothing_to_carry_leaves_no_block(self):
         self.assertEqual(self.lines([item('a', '撤回的', MEMBER, deleted=True)]), [])
