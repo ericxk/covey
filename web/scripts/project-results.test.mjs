@@ -23,7 +23,7 @@ function sampleSnap({ runUnseen = true, askUnseen = true } = {}) {
     butler_key: 'butler-1',
     projects: [
       { key: 'p-run', title: '推理服务扩缩容', status: '进行中', avatar: 'fox', updated_at: NOW - 100, lead_topic_key: 'lead-run' },
-      { key: 'p-ask', title: '题包消融', status: '进行中', avatar: 'owl', updated_at: NOW - 200, lead_topic_key: 'lead-ask' },
+      { key: 'p-ask', title: '账号体系改版', status: '进行中', avatar: 'owl', updated_at: NOW - 200, lead_topic_key: 'lead-ask' },
     ],
     topics: [
       { key: 'butler-1', kind: 'butler', number: null, title: '管家', tone: 'idle', updated_at: NOW - 60, latest: '' },
