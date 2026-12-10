@@ -15,12 +15,25 @@
 
   .cv-canvas-hd {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
+    flex-direction: column;
+    gap: 3px;
     padding: 8px 12px;
     background: var(--bg-subtle);
     border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv-canvas-hd-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .cv-canvas-warn {
+    font-size: var(--fs-badge);
+    line-height: 1.35;
+    color: var(--t3);
   }
 
   .cv-canvas-title {
@@ -250,7 +263,7 @@
   }
 
   @container (max-width: 480px) {
-    .cv-canvas-hd {
+    .cv-canvas-hd-top {
       flex-direction: column;
       align-items: stretch;
       gap: 6px;

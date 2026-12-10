@@ -736,7 +736,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 回答里的图解（富文本块 `figure`，[docs/ui.md 2.6](ui.md#26-富文本块卡片和网页)）在网页上也画：图加一排分段按钮，本页切换。
 
-- **正文**：回答那一轮的 `body` 里，图解每一档的本机图片路径换成 `img:<id>`（`id` 同 v19 的图片编号，`app/web/web_collect.py` 的 `figure_words`）；图同 v19 的图片一样传（缩略图和大图、留 90 天），不进这一轮的 `images`。传上去之前网页取图得 404，照 v19 的重试再取。
+- **正文**：回答那一轮的 `body` 里，图解每一档的本机图片路径换成 `img:<id>`（`id` 同 v19 的图片编号，`app/web/web_collect.py` 的 `_resolve_figures`）；图同 v19 的图片一样传（缩略图和大图、留 90 天），不进这一轮的 `images`。传上去之前网页取图得 404，照 v19 的重试再取。
 - **网页**：`richBlocks.ts` 认 `figure` 块（规则和 Bridge 的 `core/rich_md.py` 一样），`TurnImages.tsx` 的 `FigureImages` 画选中那一档（宽到 360 按原比例）、上面一排分段按钮（不发请求）、说明在下面，点图看大图能翻到别的档；不是 `img:` 的档（飞书的图片 key）不画。
 - **兼容**：只对说了 v65 及以上的网页这样推（`core/web_sync.py` 的 `FIGURES_FROM`，`WebSync.page_says`；换了版本的网页重推话题，`look_rev` 带着它）。旧网页收到的正文里，图解是它的说明加一行“（这里有一张图解，在飞书里看）”；本机路径从不进网页。
 
@@ -914,8 +914,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **字段形状与兼容**：每条画布含 `{id, image_id?, caption, html, vary_name?, states?, pick?, theme?}`，经 `image_id` 关联正文中 ```` ```figure ```` 块的同步图片编号；飞书卡片、分享长图/分享页以及旧网页与历史轮次继续使用原配色静态 PNG，分享链路同步把 `figure` / `ui` / `metrics` 归一为静态图与清晰 Markdown。
 - **网页端隔离渲染与安全边界**：
   - 网页工作台使用严格隔离的 `<iframe sandbox="allow-scripts" srcdoc>`（无 `allow-same-origin`、CSP `default-src 'none'; connect-src 'none'`）自适应铺满 740px 阅读列，仅在网页沙箱内套用暖石浅/深色板，支持多档切换、节点点选与一键展开为 `/docs/canvas/:topicKey/:turnKey/:canvasIdx` 顶部文档签或右侧分屏。
-  - 写动作隔离：沙箱脚本只允许通过实例令牌上报只读界面事件（`ready` / `resize` / `select` / `selection` / `error` / `nav`），不暴露 `ask` / `excerpt` 等写入口；摘录到笔记与插入输入框追问只能由用户点击宿主按钮触发。
-  - 跳转拦截与数据零注入：宿主对每个 `srcDoc` 实例单独轮换令牌并计数 `load` 事件，仅在首次加载完成且收到初始 `srcDoc` 的 `ready` 握手后才在主题变化时下发主题同步；监测到第二次加载、文档卸载跳转（`pagehide`）或首载缺少 `ready` 握手（同步跳转替换）时立即卸载 `iframe` 并退回静态 PNG，不再外发任何令牌或主题消息。由于浏览器层 `sandbox="allow-scripts"` 与 `<meta>` CSP 无法阻断 DNS 预取或 WebRTC 侧信道，沙箱内只放模型自己写的 HTML 片段，绝不传入任何工作台业务数据、会话信息或凭据。
+  - 写动作隔离：沙箱脚本只允许通过实例令牌上报只读界面事件（`ready` / `resize` / `select` / `selection` / `error` / `nav`），不暴露 `ask` / `excerpt` 等写入口；摘录到笔记与插入输入框追问只认宿主按钮，这条路写不了数据。
+  - 跳转拦截与安全边界：宿主对每个 `srcDoc` 实例单独轮换令牌并计数 `load` 事件，普通跳转会被拦下、卸载 `iframe` 并退回静态 PNG。但浏览器在 `sandbox="allow-scripts"` 下无法彻底禁止框内自导航，导航请求也不受 `<meta>` CSP 约束——故意构造的脚本（如同步跳转前让桥接脚本发不出消息并转交令牌，或跳向永不加载完成的外部页）能让外部页面留在图解框里，跳转请求及 DNS 预取/WebRTC 也能把图里的内容带出去；因此沙箱内只放模型自己写的 HTML 片段，绝不传入任何工作台业务数据、会话信息或凭据，图解标题栏同时展示防钓鱼灰字提示「图解内容由模型生成，不要在里面输入账号密码」。
 
 ### 数据约定 v88：按需打开产物
 
@@ -1063,6 +1063,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v86 | 聊天会话列表增强（[数据约定 v86](#数据约定-v86聊天会话列表对标常见聊天软件)）：会话行多 `avatar_key`、`mention`、`last_sender_name`、`member_count` 及文件夹行与首页 `pinned`；新增 `im_avatars` 批量换头像（`plugin-avatar` 车道）与 `unread` / `mention` 筛选 |
 | v87 | 聊天卡片、发图发文件与文件下载（[数据约定 v87](#数据约定-v87聊天结构化卡片发图发文件与普通文件下载)）：工作台能力新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；`im_send` / `im_reply` 复用 `/api/uploads` 支持最多 9 个附件与空正文；`im_media` 支持 `kind=file` 经 `POST /openapi/sync/upload` 上传并由 `GET /api/uploads/:id/download` 安全下载；`im_messages` 预算升至 `160 KiB` 并放行 `card` / `summary_card`；`im_chats` 支持 `pinned_total`，搜索放行 `avatar_key` / `match_source` |
 | v88 | 按需打开产物（[数据约定 v88](#数据约定-v88按需打开产物)）：一轮的产物多 `key` 和本机还没传上的文件的 `size`，发件新增只读 `artifact_fetch`（进 `LEFT_GROUP_OPS`，单走 `artifact-read` 车道），回执 `data` 是 `text` / `image` / `file` / `fallback` 之一；专项资料库的条目多 `id`，`link` 只给网址和交付那一行，不给本机路径 |
-| v89 | 图解交互画布（[数据约定 v89](#数据约定-v89图解交互画布)）：一轮多可选 `canvases`（每轮最多 4 份、单份 ≤48 KiB、总计 ≤64 KiB，须通过 `png_sha256` 校验绑定并拒绝整页标签）；网页工作台在隔离 `iframe` 沙箱里用暖石浅/深色板自适应宽屏展示，支持分屏文档签与宿主按钮驱动的节点摘录/追问，二次加载跳转自动退回静态 PNG；飞书卡片与分享长图保持原配色静态图，分享链路同步补齐 `figure` / `ui` / `metrics` 降级 |
+| v89 | 图解交互画布（[数据约定 v89](#数据约定-v89图解交互画布)）：一轮多可选 `canvases`（每轮最多 4 份、单份 ≤48 KiB、总计 ≤64 KiB，须通过 `png_sha256` 校验绑定并拒绝整页标签）；网页工作台在隔离 `iframe` 沙箱里用暖石浅/深色板自适应宽屏展示，支持分屏文档签与宿主按钮驱动的节点摘录/追问，普通跳转自动退回静态 PNG 且标题栏提示勿输入账号密码；飞书卡片与分享长图保持原配色静态图，分享链路同步补齐 `figure` / `ui` / `metrics` 降级 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

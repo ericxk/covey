@@ -310,6 +310,17 @@ test('安全阻断二：沙箱 iframe 第二次 load 必须拦截退回静态图
   assert.match(sandboxSrc, /advanceCanvasLoad\(/u, 'SandboxCanvas onLoad 必须经 advanceCanvasLoad 计数拦截');
   assert.match(sandboxSrc, /canPushCanvasTheme\(/u, 'SandboxCanvas 主题同步必须受 canPushCanvasTheme 守卫');
   assert.doesNotMatch(sandboxSrc, /onLoad=\{\(\)\s*=>\s*pushTheme\(/u, '禁止无条件在 onLoad 里直接 pushTheme');
+  assert.match(sandboxSrc, /图解内容由模型生成，不要在里面输入账号密码/u, '标题栏必须展示防钓鱼灰字提示');
+  assert.match(sandboxSrc, /st\.navBlocked \|\| st\.scriptError/u, 'scriptError 触发回退后不得被卸载期的 nav 覆盖文案');
+
+  const srcDoc = buildCanvasSrcDoc({ html: '<div class="fig">ok</div>', theme: 'light', token: 'tok-bfcache' });
+  assert.match(srcDoc, /if \(ev && ev\.persisted\) return;/u, 'bfcache 的 pagehide（persisted=true）不得发送 nav');
+
+  const canvasStoreSrc = readRepo('web/client/src/cv/canvasStore.ts');
+  assert.doesNotMatch(canvasStoreSrc, /'交互图解'/u, 'canvasStore 备用标题须统一为「图解」');
+
+  const webDoc = readRepo('docs/web.md');
+  assert.doesNotMatch(webDoc, /\bfigure_words\b/u, 'docs/web.md 不得残留已删除的 figure_words');
 });
 
 test('截断均显式补省略号或余项提示，避免静默丢字', () => {

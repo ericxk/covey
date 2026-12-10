@@ -221,7 +221,8 @@ export function buildCanvasSrcDoc(opts: CanvasDocOptions): string {
   }
   document.addEventListener('mouseup', reportSelection);
   document.addEventListener('keyup', reportSelection);
-  window.addEventListener('pagehide', function() {
+  window.addEventListener('pagehide', function(ev) {
+    if (ev && ev.persisted) return;
     post({ type: 'nav' });
   });
   window.addEventListener('error', function(ev) {

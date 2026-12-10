@@ -105,7 +105,7 @@ export function openCanvasInSplit(opts: {
   if (!opts.topicKey || !opts.turnKey) return null;
   const docKey: string = canvasDocKey(opts.topicKey, opts.turnKey, opts.canvasIdx);
   const path: string = canvasDocPath(opts.topicKey, opts.turnKey, opts.canvasIdx);
-  const title: string = opts.caption.trim() || opts.canvas.caption || '交互图解';
+  const title: string = opts.caption.trim() || opts.canvas.caption || '图解';
   registerCanvasMeta(docKey, {
     caption: title,
     canvas: opts.canvas,

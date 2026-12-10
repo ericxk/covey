@@ -65,13 +65,38 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
 
   const theme: 'light' | 'dark' = ui.light ? 'light' : 'dark';
   const initialThemeRef = useRef<'light' | 'dark'>(theme);
-  const srcDocThemeRef = useRef<'light' | 'dark'>(theme);
   const themeRef = useRef<'light' | 'dark'>(theme);
   const frameRef = useRef<HTMLIFrameElement>(null);
-  const loadCountRef = useRef<number>(0);
-  const readyRef = useRef<boolean>(false);
   const readyTimerRef = useRef<number | null>(null);
-  const navBlockedRef = useRef<boolean>(false);
+  const frameStateRef = useRef<{
+    token: string;
+    loads: number;
+    ready: boolean;
+    navBlocked: boolean;
+    scriptError: boolean;
+    syncedTheme: 'light' | 'dark';
+  }>({
+    token: '',
+    loads: 0,
+    ready: false,
+    navBlocked: false,
+    scriptError: false,
+    syncedTheme: theme,
+  });
+
+  const getFrameState = useCallback((forToken: string, forTheme: 'light' | 'dark') => {
+    if (frameStateRef.current.token !== forToken) {
+      frameStateRef.current = {
+        token: forToken,
+        loads: 0,
+        ready: false,
+        navBlocked: false,
+        scriptError: false,
+        syncedTheme: forTheme,
+      };
+    }
+    return frameStateRef.current;
+  }, []);
 
   const canvasStates: TurnCanvasState[] = useMemo(() => {
     if (canvas.states?.length) return canvas.states;
@@ -135,10 +160,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   }, [canvas.html, canvas.vary_name, activeState?.value, standalone]);
 
   useEffect(() => {
-    srcDocThemeRef.current = bakedTheme;
-    loadCountRef.current = 0;
-    readyRef.current = false;
-    navBlockedRef.current = false;
+    getFrameState(token, bakedTheme);
     if (readyTimerRef.current) {
       window.clearTimeout(readyTimerRef.current);
       readyTimerRef.current = null;
@@ -152,7 +174,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
         readyTimerRef.current = null;
       }
     };
-  }, [token, bakedTheme]);
+  }, [token, bakedTheme, getFrameState]);
 
   const pushTheme = useCallback(
     (nextTheme: 'light' | 'dark'): void => {
@@ -161,47 +183,50 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
           { [CANVAS_MSG_TAG]: 1, token, type: 'theme', theme: nextTheme },
           '*',
         );
-        srcDocThemeRef.current = nextTheme;
+        getFrameState(token, bakedTheme).syncedTheme = nextTheme;
       } catch {
         /* 沙箱尚未就绪时由首载握手同步 */
       }
     },
-    [token],
+    [token, bakedTheme, getFrameState],
   );
 
   useEffect(() => {
     themeRef.current = theme;
     initialThemeRef.current = theme;
-    if (canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, readyRef.current) && theme !== srcDocThemeRef.current) {
+    const st = getFrameState(token, bakedTheme);
+    if (canPushCanvasTheme(st.loads, st.navBlocked, st.ready) && theme !== st.syncedTheme) {
       pushTheme(theme);
     }
-  }, [theme, pushTheme]);
+  }, [theme, token, bakedTheme, getFrameState, pushTheme]);
 
   const handleFrameLoad = useCallback((): void => {
-    if (navBlockedRef.current) return;
-    const next = advanceCanvasLoad(loadCountRef.current);
-    loadCountRef.current = next.loads;
+    const st = getFrameState(token, bakedTheme);
+    if (st.navBlocked || st.scriptError) return;
+    const next = advanceCanvasLoad(st.loads);
+    st.loads = next.loads;
     if (next.navBlocked) {
-      navBlockedRef.current = true;
+      st.navBlocked = true;
       setNavBlocked(true);
       return;
     }
     if (next.allowTheme) {
-      if (readyRef.current) {
-        if (themeRef.current !== srcDocThemeRef.current) {
+      if (st.ready) {
+        if (themeRef.current !== st.syncedTheme) {
           pushTheme(themeRef.current);
         }
       } else {
         if (readyTimerRef.current) window.clearTimeout(readyTimerRef.current);
         readyTimerRef.current = window.setTimeout(() => {
-          if (!readyRef.current && !navBlockedRef.current) {
-            navBlockedRef.current = true;
+          const cur = getFrameState(token, bakedTheme);
+          if (!cur.ready && !cur.navBlocked && !cur.scriptError) {
+            cur.navBlocked = true;
             setNavBlocked(true);
           }
         }, 180);
       }
     }
-  }, [pushTheme]);
+  }, [token, bakedTheme, getFrameState, pushTheme]);
 
   const doExcerpt = useCallback(
     (text: string, heading?: string): void => {
@@ -229,27 +254,26 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
 
   useEffect(() => {
     const onMessage = (ev: MessageEvent): void => {
-      if (navBlockedRef.current) return;
+      const st = getFrameState(token, bakedTheme);
+      // 已触发脚本异常回退静态图后，卸载 iframe 会引发 pagehide/nav，不再改判为异常跳转
+      if (st.navBlocked || st.scriptError) return;
       const msg = parseCanvasMessage(ev.data, token);
       if (!msg) return;
       // 文档卸载跳转（pagehide）送达父页面时 ev.source 可能已断开为 null，只要随机令牌匹配即立即阻断
       if (msg.type === 'nav') {
-        navBlockedRef.current = true;
+        st.navBlocked = true;
         setNavBlocked(true);
         return;
       }
       if (!frameRef.current || ev.source !== frameRef.current.contentWindow) return;
       switch (msg.type) {
         case 'ready': {
-          readyRef.current = true;
+          st.ready = true;
           if (readyTimerRef.current) {
             window.clearTimeout(readyTimerRef.current);
             readyTimerRef.current = null;
           }
-          if (
-            themeRef.current !== srcDocThemeRef.current &&
-            canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, true)
-          ) {
+          if (themeRef.current !== st.syncedTheme && canPushCanvasTheme(st.loads, st.navBlocked, true)) {
             pushTheme(themeRef.current);
           }
           break;
@@ -269,6 +293,11 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
           break;
         }
         case 'error': {
+          st.scriptError = true;
+          if (readyTimerRef.current) {
+            window.clearTimeout(readyTimerRef.current);
+            readyTimerRef.current = null;
+          }
           setScriptError(true);
           break;
         }
@@ -276,11 +305,12 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [token, standalone, pushTheme]);
+  }, [token, bakedTheme, standalone, getFrameState, pushTheme]);
 
   const clearSelection = (): void => {
     setSelected(null);
-    if (!canPushCanvasTheme(loadCountRef.current, navBlockedRef.current, readyRef.current)) return;
+    const st = getFrameState(token, bakedTheme);
+    if (!canPushCanvasTheme(st.loads, st.navBlocked, st.ready)) return;
     try {
       frameRef.current?.contentWindow?.postMessage({ [CANVAS_MSG_TAG]: 1, token, type: 'clear-selection' }, '*');
     } catch {
@@ -315,10 +345,11 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   return (
     <figure className="cv-canvas" data-testid="sandbox-canvas" data-canvas-id={canvas.id}>
       <div className="cv-canvas-hd">
-        <figcaption className="cv-canvas-title" title={displayCaption}>
-          {displayCaption}
-        </figcaption>
-        <div className="cv-canvas-acts">
+        <div className="cv-canvas-hd-top">
+          <figcaption className="cv-canvas-title" title={displayCaption}>
+            {displayCaption}
+          </figcaption>
+          <div className="cv-canvas-acts">
           {canvasStates.length > 1 ? (
             <div className="cv-canvas-seg" role="tablist" aria-label="切换图解档位">
               {canvasStates.map((st: TurnCanvasState, i: number) => (
@@ -405,6 +436,10 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
               <span>静态图</span>
             </button>
           ) : null}
+          </div>
+        </div>
+        <div className="cv-canvas-warn" data-testid="canvas-trust-hint">
+          图解内容由模型生成，不要在里面输入账号密码
         </div>
       </div>
 
