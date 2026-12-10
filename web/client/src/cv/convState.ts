@@ -2,8 +2,8 @@
  * 三类房间（管家大厅、专项负责人对话、普通话题）共用的运行态、停止态与底栏按钮纯状态机。
  * 零 DOM / React 依赖，供 Conversation / ButlerPage / Composer 与单测复用，确保单屏、分屏、页头与底部按钮严格单一真相源。
  */
-import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
-import { isRunningTurn, resolveTopicRunning, selectTopicView, type SelectedTopicView } from './topicSelectors';
+import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { isOpenQuestion, isRunningTurn, resolveTopicRunning, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import { runningTargetJobId } from './queuedState';
 
 export type ConversationRoomKind = 'butler' | 'lead' | 'topic';
@@ -39,6 +39,90 @@ export function mergeRoomOutbox(
 export function filterOwnOutbox(outbox: readonly OutboxView[], topicKey: string): OutboxView[] {
   if (!topicKey) return outbox.slice();
   return outbox.filter((o: OutboxView) => !o.topic_key || o.topic_key === topicKey);
+}
+
+/**
+ * 这个会话主角自己的轮次（/api/topics/<key>）要不要拉、拉到的算不算实时数据。普通话题页一直拉；纯管家页和全部动态不拉，用房间轮次；
+ * 负责人页只在用得上时拉：快照里有它开着的题、本页正在交回答（交卷期间快照叠加已经把题去掉），
+ * 或本次挂载拉到的负责人轮次里还有这道题（following，见 ownAskFollowed）。
+ * 负责人页挂载时另外先拉一次（Conversation 里的 leadProbed），那一次拉到之前缓存里的不算数。
+ */
+export function ownTurnsNeeded(o: { room: boolean; lead: boolean; answering: boolean; snapAsks: boolean; following: boolean }): boolean {
+  if (!o.room) return true;
+  return o.lead && (o.answering || o.snapAsks || o.following);
+}
+
+/**
+ * 本次挂载后拉到的负责人轮次里还有这道题（开着的，或点过“不处理”还能撤销的）：负责人页接着拉，直到拉到的数据确认题没了。
+ * 快照只列开着的题，能撤销的只有轮次接口有；交卷、撤销的操作收敛、快照还没跟上的那几帧，靠的也是这份。
+ * 一直在拉，所以它不会冻住；其中开着的题若已被更新的快照判了过期，问题卡由 answeredElsewhere 藏掉。
+ * 冷启从本地恢复、本次挂载还没拉过的不算。
+ */
+export function ownAskFollowed(q: {
+  data: { question?: { state?: string | null; restorable?: boolean } | null } | undefined;
+  isPlaceholderData: boolean;
+  isFetchedAfterMount: boolean;
+}): boolean {
+  const ask = q.data?.question;
+  return q.isFetchedAfterMount && !q.isPlaceholderData && !!ask && (isOpenQuestion(ask) || !!ask.restorable);
+}
+
+/** 主角自己的轮次这一刻能当实时数据用的那份 */
+export interface OwnTurnsLive<T> {
+  /** 正在拉取时是 React Query 的数据（可能是占位）；不拉取时一律 undefined */
+  data: T | undefined;
+  /** 拉到了真的（不是快照头部做的占位） */
+  ready: boolean;
+}
+
+/**
+ * 不拉取时 React Query 照样把缓存里那份还回来：上次有题时取的，或冷启从本地恢复的。它不再刷新，
+ * 拿它当实时数据，飞书上早答完的题、跑完的那一轮、清空了的排队会一直挂在页面上，所以不拉取就当没有。
+ */
+export function liveOwnTurns<T>(need: boolean, q: { data: T | undefined; isPlaceholderData: boolean }): OwnTurnsLive<T> {
+  if (!need || q.data === undefined) return { data: undefined, ready: false };
+  return { data: q.data, ready: !q.isPlaceholderData };
+}
+
+type OwnTurnsShape<Turn> = { turns: Turn[]; topic: Pick<SnapshotTopic, 'queued_jobs' | 'queued_total'> };
+
+export interface OwnRuntime<Turn> {
+  /** 主角自己的轮次是否已就绪（resolveRoomRuntimeState 的 ownTurnsReady） */
+  ownTurnsReady: boolean;
+  ownTurns: Turn[];
+  queuedJobs: QueuedJobView[];
+  queuedTotal: number | undefined;
+}
+
+const NO_TURNS: never[] = [];
+const NO_QUEUED: QueuedJobView[] = [];
+
+/**
+ * 会话主角自己的轮次和排队从哪来：实时的自身轮次就绪时以它为准；负责人、纯管家没在拉（或还没到）时退回房间里属于自己的轮次，
+ * 排队退回快照里的话题（负责人和管家的快照不剥排队字段）；全部动态没有单一主角。
+ * turns 是普通话题页已经画出来的轮次（占位时为空），roomFetched 是房间轮次取到过（本次挂载或冷启前）。
+ */
+export function selectOwnRuntime<Turn extends Pick<TurnView, 'topic_key'> & { synth?: string }>(o: {
+  kind: ConversationRoomKind;
+  activity: boolean;
+  own: OwnTurnsLive<OwnTurnsShape<Turn>>;
+  turns: Turn[];
+  roomTurns: readonly Turn[];
+  roomFetched: boolean;
+  topicKey: string;
+  topic: Pick<SnapshotTopic, 'queued_jobs' | 'queued_total'> | undefined;
+}): OwnRuntime<Turn> {
+  if (o.activity) return { ownTurnsReady: false, ownTurns: NO_TURNS, queuedJobs: NO_QUEUED, queuedTotal: undefined };
+  const live: OwnTurnsShape<Turn> | undefined = o.own.ready ? o.own.data : undefined;
+  const queuedJobs: QueuedJobView[] = (live ? live.topic.queued_jobs : o.topic?.queued_jobs) ?? NO_QUEUED;
+  const queuedTotal: number | undefined = live ? live.topic.queued_total : o.topic?.queued_total;
+  if (o.kind === 'topic') return { ownTurnsReady: o.own.ready, ownTurns: o.turns, queuedJobs, queuedTotal };
+  return {
+    ownTurnsReady: o.own.ready || o.roomFetched,
+    ownTurns: live ? live.turns : filterOwnTurns(o.roomTurns, o.topicKey, true),
+    queuedJobs,
+    queuedTotal,
+  };
 }
 
 export interface RoomRuntimeInput {

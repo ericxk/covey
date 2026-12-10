@@ -3,7 +3,7 @@ import { Link, useLocation } from 'react-router-dom';
 import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QueuedJobView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
@@ -42,9 +42,12 @@ import {
 } from './topicSelectors';
 import {
   filterOwnOutbox,
-  filterOwnTurns,
+  liveOwnTurns,
   mergeRoomOutbox,
+  ownAskFollowed,
+  ownTurnsNeeded,
   resolveRoomRuntimeState,
+  selectOwnRuntime,
   type ConversationRoomKind,
 } from './convState';
 import { FailBox, stopWords } from './Timeline';
@@ -82,7 +85,7 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
 import { appendToDraftMarkdown } from './noteModel';
 import { copyText } from '@client/src/lib/clipboard';
-import { olderBannerState, pickQuestion } from './topicSlot';
+import { answeredElsewhere, olderBannerState, pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, type MentionInfo, type QuoteRef } from './collab';
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
@@ -122,8 +125,6 @@ function oid(o: object | null | undefined): number {
 
 /** 没有协作时用同一个空数组（免得每次重算对话的分组） */
 const NO_COLLABS: CollabView[] = [];
-/** 没有排队消息时用同一个空数组 */
-const NO_QUEUED: QueuedJobView[] = [];
 /** 没有失败发言时用同一个空表 */
 const NO_FAIL_ELS: ReadonlyMap<string, React.ReactNode> = new Map<string, React.ReactNode>();
 
@@ -192,15 +193,38 @@ export const Conversation: React.FC<{
     syncTopicStatusIndex(snap?.topics, true);
   }, [snap?.topics]);
   const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
-  // 纯管家与全部动态不双发 /turns；专项负责人仅存在待答/可恢复问题卡或进行中答题操作时按需拉取自身 turns
-  const leadHasQuestion: boolean = Boolean(
-    room?.lead && (
-      topicOverlayOps.some((op: PendingOp) => op.intent.type === 'answer')
-      || Boolean(snap?.questions.some((q: QuestionView) => q.topic_key === topicKey && (isOpenQuestion(q) || q.restorable)))
-    ),
+  // 本页正在交的回答（含“不处理”和撤销）：交卷期间快照叠加已经把这道题去掉，问题卡和自身轮次都还要接着跟
+  const answeringTokens: string[] = useMemo(
+    () => topicOverlayOps.flatMap((op: PendingOp) => (op.intent.type === 'answer' ? [op.intent.token] : [])),
+    [topicOverlayOps],
   );
-  const needOwnTurns: boolean = !room || leadHasQuestion;
-  const tq = useTurns(topicKey, needOwnTurns);
+  // 快照里这个会话开着的题
+  const snapOpen: QuestionView[] = useMemo(
+    () => (snap?.questions ?? []).filter((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)),
+    [snap?.questions, topicKey],
+  );
+  const [ownFollowing, setOwnFollowing] = useState<boolean>(false);
+  const [leadProbed, setLeadProbed] = useState<boolean>(false);
+  // 纯管家与全部动态不双发 /turns；负责人只在有题等你、本页在交回答、或本次拉到的轮次里还有这道题时拉自己的轮次（convState.ownTurnsNeeded）
+  const needOwnTurns: boolean = ownTurnsNeeded({
+    room: !!room,
+    lead: !!room?.lead,
+    answering: answeringTokens.length > 0,
+    snapAsks: snapOpen.length > 0,
+    following: ownFollowing,
+  });
+  // 负责人页挂载时先拉一次：点过“不处理”还能撤销的题快照里没有，只有拉了才知道（拉到之前缓存里那份不用）
+  const tq = useTurns(topicKey, needOwnTurns || (!!room?.lead && !leadProbed));
+  // 本次拉到的负责人轮次里还有这道题：操作收敛、快照去掉题的同一帧照样用，并从下一帧起接着拉，直到拉到的确认题没了（convState.ownAskFollowed）
+  const followNow: boolean = !!room?.lead && ownAskFollowed(tq);
+  useEffect(() => {
+    setOwnFollowing(followNow);
+  }, [followNow]);
+  useEffect(() => {
+    if (tq.isFetchedAfterMount) setLeadProbed(true);
+  }, [tq.isFetchedAfterMount]);
+  // 不拉取时缓存里那份是冻住的旧数据（飞书上答完的题、跑完的轮次、清空了的排队），下面只认 ownData
+  const { data: ownData, ready: ownReady } = liveOwnTurns(needOwnTurns || followNow, tq);
   const rq = useRoomTurns(
     !!room,
     roomProject,
@@ -265,15 +289,15 @@ export const Conversation: React.FC<{
     prevRoom.current = st;
     return { roomTurns: st, unfilteredRoomLatest: unfilteredLatest };
   }, [room, rq.data, snap, isActivityRoom, serverReadMark]);
-  const collabs: CollabView[] = (room ? rq.data?.collabs : tq.data?.collabs) ?? NO_COLLABS;
+  const collabs: CollabView[] = (room ? rq.data?.collabs : ownData?.collabs) ?? NO_COLLABS;
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
   const butlerKey: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
-  const roomAsk = room ? roomQuestion(!!room.lead, tq.data, rq.data?.outbox ?? []) : null;
+  const roomAsk = room ? roomQuestion(!!room.lead, ownData, rq.data?.outbox ?? []) : null;
   const mergedOutbox: OutboxView[] = useMemo(
-    () => (room ? (room.lead || isPureButlerRoom ? mergeRoomOutbox(tq.data?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (tq.data?.outbox ?? [])),
-    [room, isPureButlerRoom, tq.data?.outbox, rq.data?.outbox],
+    () => (room ? (room.lead || isPureButlerRoom ? mergeRoomOutbox(ownData?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (ownData?.outbox ?? [])),
+    [room, isPureButlerRoom, ownData?.outbox, rq.data?.outbox],
   );
-  const data = room ? (rq.data ? { ...(tq.data ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: mergedOutbox } : undefined) : tq.data;
+  const data = room ? (rq.data ? { ...(ownData ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: mergedOutbox } : undefined) : ownData;
   useEffect(() => {
     const list: TurnView[] | undefined = data?.turns;
     if (!list?.length) return;
@@ -352,7 +376,7 @@ export const Conversation: React.FC<{
   // 精简快照里归档话题没有 config：退回轮次接口回的；复用 topicMap O(1) 查找避免线性扫描全量话题
   const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
   const snapTopic: SnapshotTopic | undefined = topicMap.get(topicKey);
-  const fullTopic = tq.data?.topic;
+  const fullTopic = ownData?.topic;
   const topic: SnapshotTopic | undefined = useMemo(
     () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
     [snapTopic, fullTopic],
@@ -366,20 +390,12 @@ export const Conversation: React.FC<{
   const failIdx: ReadonlyMap<string, FailedSay> = useMemo(() => failedSayIndex(outbox, failedLocal), [outbox, failedLocal]);
   const failedTurns: ReadonlyMap<string, FailedSay> = useMemo(() => failedTurnsOf(turns, failIdx), [turns, failIdx]);
   const roomKind: ConversationRoomKind = !room ? 'topic' : room.lead ? 'lead' : 'butler';
-  // 三类房间统一只认本会话主角自己的真实轮次：普通话题读 tq.data，纯管家与负责人优先读已有 tq.data 或已落地的房间轮次，全部动态页无单一主角运行态
-  const ownTurnsReady: boolean = isActivityRoom
-    ? false
-    : !room
-      ? (!!tq.data && !tq.isPlaceholderData)
-      : ((!!tq.data && !tq.isPlaceholderData) || (!!rq.data && (rq.isFetchedAfterMount || isRoomFetched(roomSpec ?? null))));
-  const ownTurns: TurnView[] = useMemo(() => {
-    if (isActivityRoom) return [];
-    if (!room) return turns;
-    if (room.lead || isPureButlerRoom) {
-      return tq.data && !tq.isPlaceholderData ? tq.data.turns : filterOwnTurns(roomTurns, topicKey, true);
-    }
-    return filterOwnTurns(roomTurns, topicKey, true);
-  }, [isActivityRoom, room, isPureButlerRoom, turns, tq.data, tq.isPlaceholderData, roomTurns, topicKey]);
+  // 三类房间统一只认本会话主角自己的真实轮次和排队：在拉的自身轮次就绪时以它为准，负责人、纯管家没在拉时用房间里自己的轮次和快照里的排队，全部动态页无单一主角运行态
+  const roomFetched: boolean = !!rq.data && (rq.isFetchedAfterMount || isRoomFetched(roomSpec ?? null));
+  const { ownTurnsReady, ownTurns, queuedJobs, queuedTotal } = useMemo(
+    () => selectOwnRuntime({ kind: roomKind, activity: isActivityRoom, own: { data: ownData, ready: ownReady }, turns, roomTurns, roomFetched, topicKey, topic }),
+    [roomKind, isActivityRoom, ownData, ownReady, turns, roomTurns, roomFetched, topicKey, topic],
+  );
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   const topicView = topic ? selectTopicView(topic, { qKeys, live: snapLive }) : null;
   const { running, ownHasRunningTurn, queuedNow, stoppable, liveJobId, stopIdleTitle } = useMemo(
@@ -399,25 +415,25 @@ export const Conversation: React.FC<{
         })),
     [isActivityRoom, roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
   );
-  const snapAsk: QuestionView | null = useMemo(
-    () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null) : null),
-    [mode, butler, snap?.questions, topicKey],
-  );
-  const question: QuestionView | null = pickQuestion({ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data?.question, fromSnap: snapAsk });
+  const snapAsk: QuestionView | null = mode === 'topic' && !butler ? (snapOpen[0] ?? null) : null;
+  // 飞书上答完了、快照先到而轮次接口那份还没跟上：不把旧题挂出来让人再选一次（topicSlot.answeredElsewhere）
+  const turnsStale: boolean = answeredElsewhere(data?.question, {
+    snapLive,
+    fetching: tq.isFetching,
+    snapTopicVer: snapTopic?.ver,
+    turnsTopicVer: ownData?.topic.ver,
+    snapOpen,
+    answering: answeringTokens,
+  });
+  const question: QuestionView | null = pickQuestion({ hold, turnsReady: !!data && !isPlaceholderData, turnsStale, fromTurns: data?.question, fromSnap: snapAsk });
   const loaded: boolean = !isPlaceholderData;
-  const dataReady: boolean = !isPlaceholderData && (room ? rq.data !== undefined : tq.data !== undefined);
+  const dataReady: boolean = !isPlaceholderData && (room ? rq.data !== undefined : ownData !== undefined);
   const hasExplicitTarget: boolean = useMemo(() => {
     const params = new URLSearchParams(location.search);
     return params.has('seq') || params.has('turn') || params.has('collab');
   }, [location.search]);
   const input = useRef<ComposerHandle>(null);
   const form = useQuestionForm(topicKey, butler || isActivityRoom ? null : question, roomAsk ? roomAsk.ops : outbox);
-  const queuedJobs: QueuedJobView[] = !isActivityRoom && tq.data && !tq.isPlaceholderData
-    ? (tq.data.topic.queued_jobs ?? NO_QUEUED)
-    : (!isActivityRoom ? (topic?.queued_jobs ?? NO_QUEUED) : NO_QUEUED);
-  const queuedTotal: number | undefined = !isActivityRoom && tq.data && !tq.isPlaceholderData
-    ? tq.data.topic.queued_total
-    : (!isActivityRoom ? topic?.queued_total : undefined);
   // 纯管家页解绑历史枷锁，与负责人/普通话题一致展示独立排队气泡；仅全部动态多路聚合页不展示单会话排队
   const showQueuedBubbles: boolean = !isActivityRoom;
 
@@ -475,7 +491,7 @@ export const Conversation: React.FC<{
     () => replyRefs(groups, room ? (t: TurnView) => t.topic_key ?? '' : () => topicKey),
     [groups, room, topicKey],
   );
-  const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
+  const older: boolean = room ? hasOlder(rq.data) : hasOlder(ownData);
   const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
     topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
@@ -702,7 +718,7 @@ export const Conversation: React.FC<{
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
     : room?.lead && !butler && isLeadTopic(topic)
-      ? <ConfigBar topic={topic} workspace={tq.data?.topic.workspace ?? ''} busy={leadBusy} />
+      ? <ConfigBar topic={topic} workspace={ownData?.topic.workspace ?? ''} busy={leadBusy} />
       : undefined;
   const nav = usePaneNavigate();
   const leadSwitch = (key: string): (() => void) | undefined => {

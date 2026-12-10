@@ -66,6 +66,7 @@
     "precommit": "node scripts/hooks/run-precommit.js",
     "upgrade": "npx -y @lark-apaas/fullstack-cli sync --disable-gen-openapi",
     "test:room": "node --import ./scripts/alias.mjs --test scripts/room.test.mjs",
+    "test:stale-own": "node --import ./scripts/alias.mjs --test scripts/stale-own-turns.test.mjs",
     "test:feedrows": "node --import ./scripts/alias.mjs --test scripts/feed-rows.test.mjs",
     "test:tidy": "node --test scripts/tidy-panel.test.mjs",
     "test:assist": "node --import ./scripts/alias.mjs --test scripts/assist-recent.test.mjs",

@@ -1,5 +1,6 @@
 /* 话题页的保活槽和“去回答”第 0 帧（T1081 三期）用到的纯函数；单测在 scripts/sensitivity.test.mjs */
 import type { QuestionView } from '@shared/api.interface';
+import { isOpenQuestion } from '@shared/topicView';
 
 /** 一个路径是不是话题页（/topics/<key>，不含话题列表 /topics）：保活池里最近一个话题槽认它 */
 export const isTopicPath = (pathname: string): boolean => /^\/topics\/[^/]+$/u.test(pathname);
@@ -106,12 +107,33 @@ export function locateAction(o: { hold: boolean; loaded: boolean; found: boolean
   return 'none';
 }
 
-/** 问题卡用哪张题（T1120 F4）：第 0 帧只画问题卡时先用快照里这个话题开着的那张（轮次缓存可能是冷启从本地恢复的旧数据，
- *  里面的题已经答过了或是空的）；平时轮次取到了用轮次里的（它最新），没取到（或是上一个话题的占位）用快照里的 */
-export function pickQuestion<Q>(o: { hold: boolean; turnsReady: boolean; fromTurns: Q | null | undefined; fromSnap: Q | null }): Q | null {
+/** 问题卡用哪张题：第 0 帧只画问题卡时先用快照里这个话题开着的那张（轮次缓存可能是冷启从本地恢复的旧数据，
+ *  里面的题已经答过了或是空的）；平时轮次取到了用轮次里的（它通常最新），没取到（或是上一个话题的占位）、
+ *  或轮次里那张已被更新的快照判了过期（turnsStale，见 answeredElsewhere），用快照里的 */
+export function pickQuestion<Q>(o: { hold: boolean; turnsReady: boolean; turnsStale?: boolean; fromTurns: Q | null | undefined; fromSnap: Q | null }): Q | null {
   if (o.hold && o.fromSnap) return o.fromSnap;
-  if (o.turnsReady) return o.fromTurns ?? null;
+  if (o.turnsReady && !o.turnsStale) return o.fromTurns ?? null;
   return o.fromSnap;
+}
+
+/**
+ * 轮次里还开着的这道题，是不是已经在别处答完了（飞书上、另一个页面）而轮次接口那份还没跟上：轮次要等下一次拉取，
+ * 快照通常先到，这段时间问题卡不该还挂着让人再选一次。要有把握才算：快照是线上取到的（冷启本地那份只存了一部分题），
+ * 快照里这个话题的版本（Bridge 读盘时刻的单调 ver）比轮次接口那份新，快照里这个话题开着的题没有它，
+ * 而且不是本页正在交的那道（交卷期间快照叠加先把它去掉了，卡要留着显示提交中）。版本缺失（旧服务端）一律不算。
+ * 轮次正在拉（fetching）时也不算：快照里题的变化会立刻触发补拉，等它回来就是准的；本页点了“不处理”、
+ * 快照先把操作收掉时，这样“已暂不处理，等待刷新”那张卡不会先闪掉再换成“撤销”那一行。
+ */
+export function answeredElsewhere(
+  q: { token: string; state?: string | null } | null | undefined,
+  o: { snapLive: boolean; fetching: boolean; snapTopicVer: number | undefined; turnsTopicVer: number | undefined; snapOpen: readonly { token: string }[]; answering: readonly string[] },
+): boolean {
+  if (!q || !isOpenQuestion(q) || !o.snapLive || o.fetching) return false;
+  const snapVer: number = o.snapTopicVer ?? 0;
+  const turnsVer: number = o.turnsTopicVer ?? 0;
+  if (snapVer <= 0 || turnsVer <= 0 || snapVer <= turnsVer) return false;
+  if (o.answering.includes(q.token)) return false;
+  return !o.snapOpen.some((s: { token: string }) => s.token === q.token);
 }
 
 /** 滚距顶部不超过该像素时自动续载更早对话 */

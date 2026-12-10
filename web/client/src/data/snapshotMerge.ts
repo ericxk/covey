@@ -366,10 +366,10 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
   return { ...roomMeta(strip(res)), projects, questions, topics: same ? prev.topics : topics };
 }
 
-/** 对比前后两份快照中状态、版本或房间已读水位发生变化的话题/负责人/管家/全部动态，供分屏非聚焦空闲窗格按需补拉轮次 */
+/** 对比前后两份快照中状态、版本、开着的题或房间已读水位发生变化的话题/负责人/管家/全部动态，供开着的窗格按需补拉轮次 */
 export function changedTopicSignals(
-  prev: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'> | undefined,
-  next: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'>,
+  prev: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'> & Partial<Pick<SnapshotResponse, 'questions'>> | undefined,
+  next: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'> & Partial<Pick<SnapshotResponse, 'questions'>>,
 ): { topicKeys: string[]; leadProjects: string[]; butlerChanged: boolean; activityChanged: boolean } {
   if (!prev) return { topicKeys: [], leadProjects: [], butlerChanged: false, activityChanged: false };
   const before = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
@@ -408,6 +408,23 @@ export function changedTopicSignals(
           if (t.project_key) leadSet.add(t.project_key);
           else butlerChanged = true;
         }
+      }
+    }
+  }
+  // 快照里开着的题变了（飞书上答完、又问了一道），话题那几个字段却可能没变：照样补拉这个话题的轮次，
+  // 不然安静的窗格不定时轮询，问题卡要挂到下一次别的变化才消失
+  if (prev.questions && next.questions && prev.questions !== next.questions) {
+    const pairs = (list: readonly QuestionView[]): Set<string> => new Set<string>(list.map((q: QuestionView) => `${q.topic_key}\u0000${q.token}`));
+    const wasOpen: Set<string> = pairs(prev.questions);
+    const nowOpen: Set<string> = pairs(next.questions);
+    const keys = new Set<string>(topicKeys);
+    for (const [from, to] of [[wasOpen, nowOpen], [nowOpen, wasOpen]] as const) {
+      for (const pair of from) {
+        if (to.has(pair)) continue;
+        const key: string = pair.slice(0, pair.indexOf('\u0000'));
+        if (keys.has(key)) continue;
+        keys.add(key);
+        topicKeys.push(key);
       }
     }
   }
