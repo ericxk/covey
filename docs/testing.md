@@ -372,6 +372,8 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - 规模在 130 个测试模块上下；8 个并行时 `build` 约 45 秒（机器负载高时到 70 秒），逐个串行约 140 秒。在 NAS 上约慢 4 倍。
 - 默认档跳过 `test_claude` 的慢速档。其余跳过取决于机器：要扩展自己的 SDK、显式开启的 Claude CLI 契约、无特权 PID namespace 或开发机身份的用例。
 - 子进程导入时读 NFS 上的 `.py` 可能卡在 D 状态（约 10 秒的整数倍），所以新起子进程的用例用宽的等待上限（`CHILD_DEADLINE`），模块耗时偶尔多出 10–30 秒是正常的。
+- 在 Harness 的 shell 里跑测试时，`tests/support` 先把 PATH 里 Covey 的垫片目录（`<数据根>/bin`，git、rg、find 都是 shell 脚本）去掉，测试用系统自己的工具，和 CI 一样；不然每次 git 都要先从数据根的盘上起一个 sh，盘慢时一个模块能多出几百秒。`support/git.py` 的 `run_git` 限 120 秒，卡住的一次调用尽快失败、交给模块重跑。
+- 单个模块超过 600 秒（`test_map.py` 的 `MODULE_TIMEOUT`）算超时：一个类占了模块大半时间的，拆成自己的模块并行跑（如 `test_deploy_extensions` 从 `test_tooling_scripts` 拆出，共用夹具放 `tests/support/deploy.py`）。
 - 已知偶发：`test_claude.ClaudeLiveQuestionDeliveryTests` 在同机并发跑多个全量时失败；`test_native_questions` 在并行下偶尔卡约 185 秒（NFSv4.1 委托等待）。单独重跑确认，`flaky` 看历史。
 
 ### GitHub 上的 CI

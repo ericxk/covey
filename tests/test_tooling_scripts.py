@@ -24,6 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import REPO, exec_tempdir
+from support.deploy import APP, DEPLOY, EXT_FILES, DeployFixture, make_repo
 
 from covey.service.manager import runtime_environment
 
@@ -41,40 +42,6 @@ _spec.loader.exec_module(cross_release)
 _spec = importlib.util.spec_from_file_location("check_doc_links_script", REPO / "scripts" / "check_doc_links.py")
 check_doc_links = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(check_doc_links)
-
-DEPLOY = REPO / "scripts" / "deploy_bridge.sh"
-APP = "cli_test"
-
-
-class DeployFixture(unittest.TestCase):
-    def setUp(self):
-        self.root = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        self.data, self.services, self.workdir = self.root / "data", self.root / "services", self.root / "work"
-        self.state = self.data / f"harness-{APP}"
-        for path in (self.state, self.services / "services", self.workdir):
-            path.mkdir(parents=True)
-        self.env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(self.root)), "LANG": "C.UTF-8",
-                    "TMPDIR": str(self.root), "COVEY_DATA_HOME": str(self.data),
-                    "COVEY_SERVICE_ROOT": str(self.services), "APP_ID": APP}
-        self.args = ["--harness", "unified", "--state-dir", str(self.state), "--workdir", str(self.workdir),
-                     "--profile", "bot", "--app-id", APP, "--sandbox", "danger-full-access",
-                     "--harness-config", str(self.data / "harnesses.json"), "--sandbox", "danger-full-access"]
-        self.manifest(runtime_environment(self.env), self.args)
-
-    def manifest(self, environment, args):
-        python = shutil.which("python3", path=self.env["PATH"])
-        (self.services / "services" / "a.json").write_text(json.dumps({
-            "state_dir": str(self.state.resolve()), "environment": environment,
-            "command": [python, "-B", "/releases/old/bin/covey_bridge.py", *args]}))
-
-    def deploy(self, *args, env=None):
-        child = subprocess.run(["bash", str(DEPLOY), *args], env=env or self.env, capture_output=True, text=True,
-                               timeout=120)
-        lines = child.stdout.splitlines()
-        self.assertEqual(len(lines), 1, child.stdout + child.stderr)
-        return child.returncode, json.loads(lines[0])
-
 
 class DeployScriptTests(DeployFixture):
     def test_check_only_takes_the_names_of_the_operations_guide_and_deploys_nothing(self):
@@ -393,26 +360,9 @@ class DeployQueueTests(DeployFixture):
         self.assertIn("fetch it first", out["pre"]["rollback"][0])
 
 
-def make_repo(path, files, message="init"):
-    """A git repository at path with the given files ({relative path: text}, one commit); returns its commit."""
-    for name, text in files.items():
-        target = Path(path) / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text)
-    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost",
-           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@localhost"}
-    for cmd in (["init", "-q", "-b", "master"], ["add", "-A"], ["commit", "-q", "-m", message]):
-        subprocess.run(["git", *cmd], cwd=path, env=env, check=True, capture_output=True)
-    return subprocess.run(["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True).stdout.strip()
-
-
 ASSEMBLE = REPO / "scripts" / "assemble_release.py"
 CORE_FILES = {"README.md": "core\n", "covey/__init__.py": "", "bin/acme_tool.py": "# forwarder\n",
               "bin/covey_bridge.py": "# bridge\n", "docs/a.md": "a\n"}
-EXT_FILES = {"acme_ext/manifest.py": "HARNESSES = {}\n", "acme_ext/__init__.py": "",
-             "acme_ext/bin/acme_tool.py": "# the real one\n",
-             "acme_ext/standalone/core.lock": "x\n", "acme_ext/tests/test_x.py": "# t\n",
-             "README.md": "ext\n", "core.lock": "# comment\n{core}\n", "dev/test.sh": "#!/bin/sh\n"}
 SECOND_FILES = {"covey_second/manifest.py": "SETTINGS = {}\n", "covey_second/bin/covey_second_tool.py": "# tool\n"}
 
 
@@ -616,191 +566,6 @@ class AssembleReleaseTests(unittest.TestCase):
         code, _, err = self.assemble(self.root / "r3", "--ext", str(bare))
         self.assertEqual(code, 1)
         self.assertIn("no extension package", err)
-
-
-class DeployExtensionTests(DeployFixture):
-    """deploy_bridge.sh --ext-repo: release id, commits in the result, core.lock and environment pre-checks
-    (--check-only on the fake state directory of DeployScriptTests; the core is this checkout)."""
-
-    def setUp(self):
-        super().setUp()
-        self.head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip()
-        self.ext = self.root / "ext"
-        self.ext_sha = make_repo(self.ext, {**EXT_FILES, "core.lock": f"# c\n{self.head[:8]}\n"})
-        self.base = ["--check-only", "--workdir", str(self.workdir), "--profile", "bot", "--"]
-        self.tail = ["--sandbox", "danger-full-access"]
-
-    def check(self, *extra, env=None):
-        return self.deploy(*self.base[:-1], *extra, "--", *self.tail, env=env)
-
-    def test_without_an_extension_the_result_has_no_extension_fields(self):
-        code, out = self.check()
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("release_id", out)
-        self.assertNotIn("ext_commits", out)
-        self.assertNotIn("core_lock_mismatch", out["pre"])
-        self.assertEqual(out["release"], str(self.data / "releases" / self.head))
-
-    def test_an_extension_names_the_release_after_both_commits_and_keeps_the_core_commit(self):
-        code, out = self.check("--ext-repo", str(self.ext))
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out["commit"], out["ext_commits"], out["release_id"]),
-                         (self.head, [self.ext_sha], f"{self.head[:8]}-{self.ext_sha[:8]}"))
-        self.assertEqual(out["release"], str(self.data / "releases" / out["release_id"]))
-        self.assertFalse((self.data / "releases").exists())
-        second = self.root / "ext2"
-        sha2 = make_repo(second, {**EXT_FILES, "core.lock": f"{self.head[:8]}\n"})
-        code, out = self.check("--ext-repo", str(self.ext), "--ext-commit", "HEAD", "--ext-repo", str(second))
-        self.assertEqual(out["release_id"], f"{self.head[:8]}-{self.ext_sha[:8]}-{sha2[:8]}")
-
-    def test_the_extensions_own_checks_run_in_the_release_and_block_unless_allowed(self):
-        code, out = self.check("--ext-repo", str(self.ext))
-        self.assertEqual((code, out["pre"]["extension_checks"], out["pre"]["extension_notes"]), (0, [], []), out)
-        checked = self.root / "checked"
-        make_repo(checked, {**EXT_FILES, "core.lock": f"{self.head[:8]}\n",
-                            "acme_ext/manifest.py": 'HARNESSES = {}\nHOOKS = {"deploy_check": "acme_ext.check"}\n',
-                            "acme_ext/check.py": "import os\n"
-                            "def check(config):\n"
-                            "    return {'problems': ['wrong revision'], 'notes': [f'{config} {os.getcwd()}']}\n"})
-        code, out = self.check("--ext-repo", str(checked))
-        self.assertEqual((code, out["ok"]), (1, False), out)
-        self.assertIn("extension_checks", out["error"])
-        self.assertEqual(out["pre"]["extension_checks"], ["acme_ext: wrong revision"])
-        config, where = out["pre"]["extension_notes"][0].removeprefix("acme_ext: ").split()
-        self.assertEqual(config, str(self.data / "harnesses.json"))
-        self.assertTrue(where.startswith(out["run_dir"]), where)  # Assembled in the run dir, not under releases/,
-        self.assertFalse(Path(where).exists())  # and removed after.
-        self.assertFalse((self.data / "releases").exists())
-        code, out = self.check("--ext-repo", str(checked), "--allow-extension-checks")
-        self.assertEqual((code, out["ok"]), (0, True), out)
-
-    def test_a_core_lock_naming_another_commit_blocks_unless_allowed(self):
-        other = self.root / "other"
-        make_repo(other, {**EXT_FILES, "core.lock": "deadbeef\n"})
-        code, out = self.check("--ext-repo", str(other))
-        self.assertEqual((code, out["ok"]), (1, False))
-        self.assertEqual(len(out["pre"]["core_lock_mismatch"]), 1)
-        self.assertIn("core_lock_mismatch", out["error"])
-        code, out = self.check("--ext-repo", str(other), "--allow-core-mismatch")
-        self.assertEqual((code, out["ok"]), (0, True), out)
-        self.assertTrue(out["pre"]["core_lock_mismatch"])
-
-    def test_the_extension_variables_in_the_manifest_or_the_shell_block(self):
-        for what, kept, shell in (("manifest", {"LARK_BRIDGE_EXTENSION_PATH": "/x"}, {}),
-                                  ("shell", {}, {"COVEY_EXTENSIONS": ""})):
-            with self.subTest(what):
-                env = {**self.env, **shell}
-                self.manifest({**runtime_environment(env), **kept}, self.args)
-                code, out = self.check("--ext-repo", str(self.ext), env=env)
-                self.assertEqual((code, out["ok"]), (1, False), out)
-                self.assertIn("extension_env", out["error"])
-                self.assertIn("EXTENSION", " ".join(out["pre"]["extension_env"]))
-
-    def personal(self, name="mine", files=None):
-        """A personal extension checkout under the data home's extensions/ (covey/service/personal_extensions.py)."""
-        path = self.data / "extensions" / name
-        sha = make_repo(path, files or {"covey_mine/manifest.py": "HARNESSES = {}\n", "covey_mine/__init__.py": ""})
-        for each in (path, path / ".git"):
-            each.chmod(0o755)
-        return path, sha
-
-    def test_a_personal_extension_under_the_data_home_is_packed_after_the_extensions(self):
-        (self.data / "extensions").mkdir(parents=True)
-        (self.data / "extensions" / "enabled").write_text("-other\n")  # covey_plugins.py's choices: not a checkout.
-        loose = self.data / "extensions" / "loose"
-        (loose / "covey_loose").mkdir(parents=True)
-        (loose / "covey_loose" / "manifest.py").write_text("HARNESSES = {}\n")
-        mine, sha = self.personal()
-        (mine / "notes.txt").write_text("not committed\n")
-        code, out = self.check("--ext-repo", str(self.ext))
-        self.assertEqual(code, 0, out)
-        self.assertEqual((out["ext_commits"], out["release_id"]),
-                         ([self.ext_sha], f"{self.head[:8]}-{self.ext_sha[:8]}-{sha[:8]}"))
-        self.assertEqual(out["personal_extensions"], [{"path": str(mine), "commit": sha, "packages": ["covey_mine"]}])
-        self.assertEqual(out["pre"]["extension_checks"], [])  # Assembled with it and imported.
-        self.assertEqual(out["pre"]["personal_problems"], [])
-        notes = " ".join(out["pre"]["personal_notes"])
-        self.assertIn(f"{loose}: not a git checkout", notes)
-        (mine / "covey_mine" / "manifest.py").write_text("HARNESSES = {'x': 1}\n")
-        code, out = self.check("--ext-repo", str(self.ext))
-        self.assertIn("changes not committed are not packed", " ".join(out["pre"]["personal_notes"]))
-        # A core-only deploy packs it too; the same checkout given as --ext-repo is not packed twice.
-        code, out = self.check()
-        self.assertEqual((code, out["release_id"], out["ext_commits"]), (0, f"{self.head[:8]}-{sha[:8]}", []), out)
-        code, out = self.check("--ext-repo", str(mine))
-        self.assertEqual((code, out["release_id"]), (0, f"{self.head[:8]}-{sha[:8]}"), out)
-        self.assertNotIn("personal_extensions", out)
-        # A checkout others can write stops the deploy.
-        mine.chmod(0o775)
-        code, out = self.check()
-        self.assertEqual((code, out["ok"]), (1, False), out)
-        self.assertIn("personal_problems", out["error"])
-        self.assertIn("chmod go-w", out["pre"]["personal_problems"][0])
-
-    def test_a_broken_personal_extension_stops_the_check_and_is_named_with_the_command_that_turns_it_off(self):
-        _, sha = self.personal(files={"covey_mine/manifest.py": "HOOKS = {'claude_turn': 'covey_mine.turn'}\n",
-                                      "covey_mine/__init__.py": "",
-                                      "covey_mine/turn.py": "from covey.core.extensions import no_such_name\n"})
-        code, out = self.check()
-        self.assertEqual((code, out["ok"]), (1, False), out)
-        self.assertIn("extension_checks", out["error"])
-        [problem] = out["pre"]["extension_checks"]
-        self.assertTrue(problem.startswith("covey_mine: cannot import hook claude_turn (covey_mine.turn): ImportError"), problem)
-        command = out["pre"]["extension_disable"]["covey_mine"]
-        self.assertTrue(command.endswith("bin/covey_plugins.py disable covey_mine"), command)
-        done = subprocess.run(["bash", "-c", command], env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        code, out = self.check()  # Turned off for this deployment: packed, not imported, the deploy goes on.
-        self.assertEqual((code, out["ok"], out["release_id"]), (0, True, f"{self.head[:8]}-{sha[:8]}"), out)
-        self.assertNotIn("extension_disable", out["pre"])
-
-    def test_nested_extensions_layout_is_recognized_as_ext_repo_package(self):
-        nested_ext = self.root / "nested-ext-repo"
-        make_repo(nested_ext, {
-            "core.lock": self.head + "\n",
-            "extensions/enabled": "covey_nested\n",
-            "extensions/covey_nested/__init__.py": "",
-            "extensions/covey_nested/manifest.py": "HOOKS = {'claude_turn': 'covey_nested.turn'}\n",
-            "extensions/covey_nested/turn.py": "from covey.core.extensions import no_such_symbol\n",
-        })
-        self.personal(files={
-            "covey_mine/manifest.py": "HOOKS = {'claude_turn': 'covey_mine.turn'}\n",
-            "covey_mine/__init__.py": "",
-            "covey_mine/turn.py": "from covey.core.extensions import no_such_symbol\n",
-        })
-        code, out = self.check("--ext-repo", str(nested_ext))
-        self.assertEqual((code, out["ok"]), (1, False), out)
-        self.assertIn("extension_checks", out["error"])
-        # Official nested --ext-repo package must not be misclassified as a personal extension in extension_disable.
-        self.assertNotIn("covey_nested", out["pre"].get("extension_disable", {}))
-        self.assertIn("covey_mine", out["pre"].get("extension_disable", {}))
-
-    def test_bash_env_in_the_shell_is_said(self):
-        startup = self.root / "bashrc"
-        startup.write_text('export PATH="/absolute/login/bin:$PATH"\n')
-        code, out = self.check(env={**self.env, "BASH_ENV": str(startup)})
-        self.assertEqual((code, out["ok"]), (1, False), out)
-        self.assertEqual(out["pre"]["env_value_diff"], ["PATH"])
-        self.assertEqual(out["pre"]["shell_startup_env"], ["BASH_ENV"])
-        self.assertIn("env -u BASH_ENV -u ENV", out["pre"]["shell_startup_note"])
-        code, out = self.check()
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("shell_startup_env", out["pre"])
-
-    def test_check_only_does_not_report_retired_switches_on(self):
-        code, out = self.check("--allow-rollback")
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("switches_on", out["pre"])
-
-    def test_a_missing_checkout_or_commit_or_an_orphan_ext_commit_is_a_usage_error(self):
-        code, out = self.check("--ext-repo", str(self.root / "nowhere"))
-        self.assertEqual(code, 2)
-        self.assertIn("not a git checkout", out["error"])
-        code, out = self.check("--ext-repo", str(self.ext), "--ext-commit", "nosuchrev")
-        self.assertEqual(code, 2)
-        self.assertIn("not a commit", out["error"])
-        code, out = self.check("--ext-commit", "HEAD")
-        self.assertEqual(code, 2)
 
 
 PRECOMPILE = REPO / "scripts" / "precompile_release.py"

@@ -1198,5 +1198,37 @@ class ProveTest(unittest.TestCase):
         self.assertIn("no test added or changed", outputs[1][1])
 
 
+class SupportEnvironmentTest(unittest.TestCase):
+    """What tests/support sets up for every test module: the system's tools, not a Harness shell's shims, and a git call
+    that cannot hold a module past its timeout."""
+
+    def test_a_harness_shims_directory_leaves_the_path_and_other_directories_stay(self):
+        import support
+        from covey.core import home
+        with tempfile.TemporaryDirectory() as tmp:
+            shims, search, tools = Path(tmp) / "data" / "bin", Path(tmp) / "older" / "bin", Path(tmp) / "tools"
+            for folder in (shims, search, tools):
+                folder.mkdir(parents=True)
+            (shims / "git").write_text(home.git_shim_text())
+            (search / "rg").write_text(home.search_shim_text())
+            (tools / "git").write_text("#!/bin/sh\nexec /usr/bin/git \"$@\"\n")  # Somebody's own wrapper stays.
+            (tools / "covey").write_text("#!/bin/sh\n")
+            path = os.pathsep.join([str(shims), str(tools), "", str(search), "/usr/bin"])
+            # An empty entry (the current directory) is the shell's own and stays.
+            self.assertEqual(support.without_covey_shims(path), os.pathsep.join([str(tools), "", "/usr/bin"]))
+        for entry in filter(None, os.environ["PATH"].split(os.pathsep)):
+            git = Path(entry) / home.GIT_SHIM
+            if git.is_file():
+                self.assertNotIn(home.GIT_SHIM_MARK, git.read_text(errors="replace")[:400], entry)
+
+    def test_a_git_call_of_a_throwaway_repository_has_a_time_limit(self):
+        from support import git as support_git
+        done = subprocess.CompletedProcess(["git"], 0, stdout="ok\n", stderr="")
+        with mock.patch.object(support_git.subprocess, "run", return_value=done) as run:
+            self.assertEqual(support_git.run_git(Path("."), "status"), "ok\n")
+        self.assertEqual(run.call_args.kwargs["timeout"], support_git.GIT_SECONDS)
+        self.assertLess(support_git.GIT_SECONDS, 600)
+
+
 if __name__ == "__main__":
     unittest.main()

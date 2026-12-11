@@ -47,6 +47,29 @@ for _name in [name for name in os.environ
 # Nor do they reach Feishu: a Bridge's startup would try a direct connection and add the host to this
 # process's no_proxy (feishu/sdk.py lark_cli_direct). The tests of direct turn it on themselves.
 os.environ["COVEY_FEISHU_DIRECT"] = "0"
+
+
+def without_covey_shims(path: str) -> str:
+    """``path`` without the directories of a Harness's shims (core/home.py ensure_shim: ``<数据根>/bin`` first on its PATH,
+    with git, rg, find … as shell scripts). Each of a run's thousands of git calls started one more process from there, on
+    the data root's disk, a network one on some machines: while it was slow a 20 s module took 90 to 470 s and others ran
+    into test_map.py's 600 s. Tests run the system's tools, as CI does; a test of the shims writes its own."""
+    from covey.core.home import GIT_SHIM, GIT_SHIM_MARK, SEARCH_SHIMS, SHIM_MARK
+
+    def shims(entry):
+        for name, mark in ((GIT_SHIM, GIT_SHIM_MARK), (SEARCH_SHIMS[0], SHIM_MARK)):
+            try:
+                with open(os.path.join(entry, name), encoding="utf-8", errors="replace") as handle:
+                    if mark in handle.read(400):
+                        return True
+            except OSError:
+                pass
+        return False
+
+    return os.pathsep.join(entry for entry in path.split(os.pathsep) if not (entry and shims(entry)))
+
+
+os.environ["PATH"] = without_covey_shims(os.environ.get("PATH", ""))
 # No test uploads an avatar to Feishu (covey/feishu/avatars.py); the tests of avatars restore AVATAR_IMAGE_KEY.
 from covey.feishu import avatars as _avatars  # noqa: E402
 

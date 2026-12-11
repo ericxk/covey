@@ -49,6 +49,13 @@ def run(*args, cwd):
 
 class LandTest(unittest.TestCase):
     def setUp(self):
+        # The hand-in checks here are stand-ins of a second or less (fake node and npm among them): one stuck on a slow disk
+        # fails within this instead of the real checks' 300 and 900 s, which held the module past test_map.py's 600 s twice
+        # (2026-12-09, 12-10) and only its retry got it through.
+        for name in ("GATE_SECONDS", "WEB_SELFHOST_API_SECONDS"):
+            patcher = mock.patch.object(land, name, 150)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.root = Path(tempfile.mkdtemp(prefix="land-"))
         self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
         origin, self.clone = self.root / "origin.git", self.root / "clone"
