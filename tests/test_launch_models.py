@@ -360,3 +360,79 @@ class ProviderNameTest(unittest.TestCase):
             self.assertEqual(provider_name({}, "codex", "acme/gpt-6-astra_reasoning_high"), "Acme")  # Not on the menu (a preset id).
         with mock.patch("covey.app.launch_models.provider_of", return_value=None):
             self.assertEqual(provider_name({}, "nope", "x"), "")
+
+
+class CatalogRefreshRecoveryTests(unittest.TestCase):
+    """Login-state fingerprint changes wake the 5-minute catalog refresh early, and a successful turn on a model
+    missing from the saved catalog triggers a throttled background self-heal refresh."""
+
+    def test_wait_wakes_early_when_catalog_fingerprint_changes(self):
+        import threading
+        from types import SimpleNamespace
+        from covey.app import launch_models as lm
+
+        fingerprints = iter([("main", ((False, False), (1, 10))), ("main", ((False, False), (2, 20)))])
+        logs = []
+        app = SimpleNamespace(
+            spec=SimpleNamespace(name="agy"),
+            backend=SimpleNamespace(catalog_fingerprint=lambda ctx: next(fingerprints)),
+        )
+        topics = SimpleNamespace(
+            apps={"agy": app},
+            runtime=SimpleNamespace(shutdown=threading.Event(), log=logs.append),
+        )
+        with mock.patch.object(lm, "CATALOG_REFRESH_SECONDS", 300), \
+                mock.patch.object(lm, "FINGERPRINT_POLL_SECONDS", 0.01), \
+                mock.patch.object(lm, "FINGERPRINT_MIN_GAP", 0.0):
+            stopped = lm._wait_for_next_refresh(
+                topics, "agy", app, SimpleNamespace(), ("main", ((False, False), (1, 10))), time.monotonic() - 20.0,
+            )
+        self.assertFalse(stopped)
+        self.assertTrue(any("fingerprint changed" in line for line in logs))
+
+    def test_refresh_if_missing_self_heals_with_cooldown_and_skips_present_or_inactive(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+        from types import SimpleNamespace
+        from covey.app import launch_models as lm
+
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            folder = state / "launch-models"
+            folder.mkdir(parents=True)
+            (folder / "agy.json").write_text(json.dumps({
+                "updated_at": time.time(),
+                "models": {
+                    "claude-sonnet-5-5": {"display_name": "Claude Sonnet 5.5", "levels": ["high"]},
+                    "gemini-4-hydrogen": {"display_name": "Gemini 4 Hydrogen", "levels": ["high"],
+                                          "family": {"high": "gemini-4-hydrogen-high"}},
+                },
+            }))
+            logs = []
+            app = SimpleNamespace(
+                spec=SimpleNamespace(name="agy"),
+                harness=SimpleNamespace(context=SimpleNamespace(state_dir=state)),
+                backend=SimpleNamespace(),
+            )
+            topics = SimpleNamespace(
+                apps={"agy": app},
+                runtime=SimpleNamespace(shutdown=threading.Event(), log=logs.append),
+            )
+            # Inactive refresh loop (e.g. unit tests without start_catalog_refresh): never spawns threads.
+            with mock.patch.object(lm, "ensure_catalog_refresh") as trigger:
+                self.assertFalse(lm.refresh_if_missing(topics, "agy", "gemini-4-neon"))
+                trigger.assert_not_called()
+            # Active refresh loop: present model, [1m] suffix, or family preset skips refresh.
+            app._catalog_refresh_topics = topics
+            with mock.patch.object(lm, "ensure_catalog_refresh") as trigger:
+                self.assertFalse(lm.refresh_if_missing(topics, "agy", "claude-sonnet-5-5"))
+                self.assertFalse(lm.refresh_if_missing(topics, "agy", "claude-sonnet-5-5[1m]"))
+                self.assertFalse(lm.refresh_if_missing(topics, "agy", "gemini-4-hydrogen-high"))
+                trigger.assert_not_called()
+                # Missing working model triggers immediate refresh once, then respects cooldown.
+                self.assertTrue(lm.refresh_if_missing(topics, "agy", "gemini-4-neon"))
+                trigger.assert_called_once_with(topics, "agy", app, trigger_now=True)
+                self.assertFalse(lm.refresh_if_missing(topics, "agy", "gemini-4-neon"))
+                self.assertEqual(trigger.call_count, 1)
+            self.assertTrue(any("missing working model" in line for line in logs))

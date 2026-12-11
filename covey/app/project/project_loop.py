@@ -2042,6 +2042,14 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
             until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]
             if now < until:
                 return "down", until
+        if latest and latest.get("status") == "cancelled" and owner_stopped(latest) and projects.woken(latest):
+            # Owner stopping a waking lead must not immediately bounce back on the next 10 s tick while they are
+            # switching models or investigating; preserve any prior stuck backoff streak or hold at least one step.
+            rest = [job for job in turns if not (job.get("status") == "cancelled" and owner_stopped(job) and projects.woken(job))]
+            prior_row = next((n for n, job in enumerate(rest) if not stuck(job)), len(rest)) if rest and stuck(rest[0]) else 1
+            until = ended + DOWN_LADDER[min(max(1, prior_row), len(DOWN_LADDER)) - 1]
+            if now < until:
+                return "down", until
         if latest and failure.failure_code(latest) in auto_retry.OTHER_CODES:
             state = latest.get("auto_retry_state")
             due = float(latest.get("auto_retry_at") or 0) or ended

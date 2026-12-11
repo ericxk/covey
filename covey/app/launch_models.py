@@ -1,6 +1,7 @@
 """Local launch choices; slow native catalog probes never run on card clicks."""
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -379,6 +380,45 @@ def refresh_once(topics, app, ctx):
                            f'detail={" ".join(str(exc).split())[:80]}')
 
 
+CATALOG_REFRESH_SECONDS = 300
+FINGERPRINT_POLL_SECONDS = 5
+FINGERPRINT_MIN_GAP = 10.0
+SELF_HEAL_COOLDOWN = 60.0
+
+
+def _safe_fingerprint(app, ctx):
+    probe = getattr(app.backend, 'catalog_fingerprint', None)
+    if not callable(probe):
+        return None
+    try:
+        return probe(ctx)
+    except Exception as exc:  # noqa: BLE001 - fingerprint failure falls back to timed polling
+        logging.getLogger(__name__).warning('catalog fingerprint check failed harness=%s: %s', app.spec.name, exc)
+        return None
+
+
+def _wait_for_next_refresh(topics, name, app, ctx, last_fp, last_at: float) -> bool:
+    """Wait up to CATALOG_REFRESH_SECONDS; wake early when ``catalog_fingerprint`` changes. Returns True on stop."""
+    probe = getattr(app.backend, 'catalog_fingerprint', None)
+    if not callable(probe):
+        return topics.runtime.shutdown.wait(CATALOG_REFRESH_SECONDS)
+    deadline = time.monotonic() + CATALOG_REFRESH_SECONDS
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if topics.runtime.shutdown.wait(min(FINGERPRINT_POLL_SECONDS, remaining)):
+            return True
+        if topics.apps.get(name) is not app:
+            return True
+        if time.monotonic() - last_at < FINGERPRINT_MIN_GAP:
+            continue
+        current = _safe_fingerprint(app, ctx)
+        if current is not None and current != last_fp:
+            topics.runtime.log(f'launch catalog fingerprint changed harness={name}; refreshing early')
+            return False
+
+
 def ensure_catalog_refresh(topics, name, app, trigger_now=True):
     """Ensure a background refresh loop runs for ``app`` and optionally trigger an immediate refresh."""
     ctx = app.harness.context
@@ -390,13 +430,45 @@ def ensure_catalog_refresh(topics, name, app, trigger_now=True):
         def refresh():
             while not topics.runtime.shutdown.is_set() and topics.apps.get(name) is app:
                 refresh_once(topics, app, ctx)
-                if topics.runtime.shutdown.wait(300):
+                last_at = time.monotonic()
+                last_fp = _safe_fingerprint(app, ctx)
+                if _wait_for_next_refresh(topics, name, app, ctx, last_fp, last_at):
                     break
 
         threading.Thread(target=refresh, daemon=True).start()
         return
     if trigger_now:
         threading.Thread(target=refresh_once, args=(topics, app, ctx), daemon=True).start()
+
+
+def refresh_if_missing(topics, name: str, model: str) -> bool:
+    """Trigger an immediate background refresh when a turn succeeds on a model missing from the saved cache."""
+    model = str(model or '').strip()
+    if not name or not model or topics.runtime.shutdown.is_set():
+        return False
+    app = topics.apps.get(name)
+    if app is None or getattr(app, '_catalog_refresh_topics', None) is not topics:
+        return False
+    ctx = getattr(getattr(app, 'harness', None), 'context', None)
+    if ctx is None or not getattr(ctx, 'state_dir', None):
+        return False
+    saved = read_object(Path(ctx.state_dir) / 'launch-models' / f'{name}.json').get('models')
+    bare = re.sub(r'\[[^\]]*\]$', '', model)
+    if isinstance(saved, dict) and (
+        model in saved
+        or bare in saved
+        or any(isinstance(row, dict) and isinstance(row.get('family'), dict) and model in row['family'].values()
+               for row in saved.values())
+    ):
+        return False
+    now = time.monotonic()
+    last = float(getattr(app, '_catalog_self_heal_at', 0.0) or 0.0)
+    if last and now - last < SELF_HEAL_COOLDOWN:
+        return False
+    app._catalog_self_heal_at = now
+    ensure_catalog_refresh(topics, name, app, trigger_now=True)
+    topics.runtime.log(f'launch catalog missing working model harness={name} model={model}; refreshing')
+    return True
 
 
 def start_catalog_refresh(topics):

@@ -44,6 +44,7 @@ from covey.app.channels.plain_presenter import (
     is_isolated_external,
     private_owner_chat,
 )
+from covey.app import launch_models
 from covey.app.turns import live, saved_send, scheduler_failover
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
@@ -532,6 +533,11 @@ def after_job(gateway, app, job, ctx) -> None:
     scheduler_failover.after_turn(gateway, app, job, ctx)  # Optional backup failover for butler/lead scheduler roles only.
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
     record = find_job_record(ctx.state_dir, job.message_id)
+    if isinstance(record, dict) and record.get("status") == "done":
+        harness_name = str(record.get("backend") or getattr(getattr(app, "spec", None), "name", "") or "")
+        model = str(record.get("model") or getattr(job, "model", "") or "").strip()
+        if harness_name and model:
+            launch_models.refresh_if_missing(gateway.topics, harness_name, model)
     dropped = record.get("tools_left_out") if isinstance(record, dict) else None
     if isinstance(dropped, dict) and dropped.get("missing"):
         gateway.runtime.log(agy_tools.log_line(dropped, job_id=job.job_id))

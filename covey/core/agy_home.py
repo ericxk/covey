@@ -42,6 +42,20 @@ def signed_in(env=None) -> bool:
     return (real_home(env) / GEMINI / CLI / TOKEN).is_file()
 
 
+def auth_fingerprint(env=None) -> tuple:
+    """Stat-only fingerprint of agy's login in ``env`` (never reads token contents): sign-in env flags and
+    ``antigravity-oauth-token``'s ``(mtime_ns, size)``, or None when absent."""
+    source = env if env is not None else os.environ
+    env_flags = tuple(bool(str(source.get(name) or "").strip()) for name in SIGN_IN_ENV)
+    try:
+        info = (real_home(env) / GEMINI / CLI / TOKEN).stat()
+    except OSError:
+        mark = None
+    else:
+        mark = (info.st_mtime_ns, info.st_size)
+    return env_flags, mark
+
+
 class ScratchHome(TempHome):
     """``with ScratchHome(parent, env) as home``: the run's HOME (a Path), ``env`` the environment whose HOME is the real
     one."""

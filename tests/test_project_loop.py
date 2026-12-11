@@ -802,6 +802,56 @@ class LimitTest(Loop):
         self.loop.tick(NOW + 30)
         self.assertEqual(len(self.queued), 1)
 
+    def test_owner_stopping_a_waking_lead_holds_backoff_until_cooldown_or_model_switch(self):
+        """Stopping a waking lead must not immediately bounce back 10 s later on leftover unread receipts; it preserves
+        any prior stuck backoff streak, while a model switch or cooldown expiry wakes it cleanly."""
+        self.autowake()
+        self.env.topics.apps["agy"] = self.app
+        self.receipt()
+        # Two consecutive model_unavailable failures, followed by a wake-up turn stopped by the owner from web.
+        for n in (1, 2):
+            key = projects.wake_id(PID, n)
+            write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=n, message_id=key, status="failed",
+                      failure_code="model_unavailable", backend="agy", model="gemini-4-neon",
+                      timings={"execution_finished": NOW - 300 + n * 60})
+        stopped_key = projects.wake_id(PID, 3)
+        write_job(self.state, stopped_key, topic_id=LEAD, chat_id=CHAT, job_id=3, message_id=stopped_key,
+                  status="cancelled", cancel_requested_by="web", backend="agy", model="gemini-4-neon",
+                  timings={"execution_finished": NOW})
+        # Lead topic is still bound to the same model: preserves 2-failure streak (DOWN_LADDER[1] = 180 s).
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="agy", model="gemini-4-neon",
+                    project=projects.project_field(PID, projects.LEAD))
+        self.update(wakes={"count": 3, "streak": 3, "last_at": NOW, "recent": [NOW]})
+        self.loop.tick(NOW + 15)
+        self.loop.tick(NOW + 120)
+        self.assertEqual(self.woken(), [])
+        self.assertTrue(any("why=down" in line for line in self.logs))
+        # Switching the lead's model releases the old model's hold immediately.
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="agy", model="claude-opus-5-5",
+                    project=projects.project_field(PID, projects.LEAD))
+        self.loop.tick(NOW + 125)
+        self.assertEqual(len(self.queued), 1)
+        # Without a model switch, the hold lifts after the preserved 180 s cooldown.
+        self.setUp()
+        self.autowake()
+        self.env.topics.apps["agy"] = self.app
+        self.receipt()
+        for n in (1, 2):
+            key = projects.wake_id(PID, n)
+            write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=n, message_id=key, status="failed",
+                      failure_code="model_unavailable", backend="agy", model="gemini-4-neon",
+                      timings={"execution_finished": NOW - 300 + n * 60})
+        write_job(self.state, stopped_key, topic_id=LEAD, chat_id=CHAT, job_id=3, message_id=stopped_key,
+                  status="cancelled", cancel_requested_by="web", backend="agy", model="gemini-4-neon",
+                  timings={"execution_finished": NOW})
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="agy", model="gemini-4-neon",
+                    project=projects.project_field(PID, projects.LEAD))
+        self.update(wakes={"count": 3, "streak": 3, "last_at": NOW, "recent": [NOW]})
+        self.loop.tick(NOW + 175)
+        self.assertEqual(self.woken(), [])
+        self.loop.tick(NOW + 185)
+        self.assertEqual(len(self.queued), 1)
+
     def test_the_owners_choice_after_a_backend_down_wakes_the_lead_at_once(self):
         self.receipt("start", at=NOW - 60)
         self.down(1, NOW)

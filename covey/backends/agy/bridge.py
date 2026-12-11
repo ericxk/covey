@@ -79,7 +79,7 @@ from covey.core import env as cenv, gates, gateways, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
 from covey.core.state import read_object
-from covey.core.agy_home import ScratchHome
+from covey.core.agy_home import ScratchHome, auth_fingerprint
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
 from covey.core.providers import missing_gateway, provider_of, retired_provider, retired_provider_notice
@@ -96,6 +96,15 @@ __all__ = ["AGY_SPEC", "AgyControl", "AntigravityBackend", "AntigravityEventAdap
 
 DEFAULT_MODEL = ""  # agy's own default (its saved /model, else the account's).
 MODELS_SECONDS = 60  # How long ``agy models`` may take for the launch catalog.
+# Gateway relay vars stripped before running native ``agy models`` so a leaked relay never lists unprefixed gateway
+# slugs as native Google account models.
+_NATIVE_STRIP_ENV = (
+    "AGY_LLM_GATEWAY_URL",
+    "AGY_LLM_GATEWAY_API_KEY",
+    "AGY_LLM_GATEWAY_WIRE_PROTOCOL",
+    "AGY_LLM_GATEWAY_HEADERS",
+    "AGY_LLM_GATEWAY_PROXY_URL",
+)
 # agy CLI enforces a ~192 KB per-user-message truncation cutoff when rendering USER_REQUEST to the model; warn loudly
 # before approaching it so any future overflow is visible in logs instead of being silently clipped at the tail.
 AGY_PROMPT_WARN_BYTES = 180 * 1024
@@ -243,14 +252,42 @@ class AntigravityBackend(BackendRuntime):
         where = Path(covey_home.external_cwd(ctx)) if ctx.options.get(EXTERNAL) else ctx.workdir
         return {**child_process_env(where, device=process_device(ctx)), **covey_home.env(ctx)}
 
+    def _native_catalog_env(self, ctx) -> tuple[dict, str]:
+        """Environment (stripped of gateway relay vars) and account name for native ``agy models`` probing.
+        With multi-account configured, follows the active unheld Gemini account read-only without probing spare
+        accounts on a timer."""
+        base = {k: v for k, v in self.environment(ctx).items() if k not in _NATIVE_STRIP_ENV}
+        if device_of(ctx):
+            return base, ""
+        try:
+            listed = accounts.load(base)
+        except ValueError:
+            listed = []
+        if not listed:
+            return base, ""
+        state = accounts.Records(ctx.state_dir).read()
+        real = Path(base.get("HOME") or Path.home())
+        picked = accounts.pick(state, listed, "gemini", time.time(), real)
+        if picked.home is None:
+            return base, picked.name
+        return {**base, "HOME": str(picked.home)}, picked.name
+
+    def catalog_fingerprint(self, ctx):
+        """Stat-only fingerprint of the active native Antigravity login and account; changes wake catalog refresh."""
+        if device_of(ctx):
+            return None
+        env, account = self._native_catalog_env(ctx)
+        return account, auth_fingerprint(env)
+
     def start_refusal(self, ctx):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
         (app/turns/runs.py): a removed provider's prefix, its group's quota held (accounts.holding, a spent one's reset
         said by an earlier turn; with the accounts on, accounts.refusal: every account still held out of the group a
-        turn found none left in — skipped for prefixed extension providers), or a model the saved list
-        (``model_catalog``) no longer has (a gateway-only list with no native entries never blocks a native model).
-        None otherwise, for agy's own default, on a device, and on any doubt: the turn then starts and fails as it
-        would."""
+        turn found none left in — skipped for prefixed extension providers), or a prefixed gateway/extension model no
+        longer in that provider's saved catalog. Native Antigravity models are never pre-refused from the cached
+        catalog (stale or partial login-window snapshots must not block a working native turn; agy itself reports
+        ``model_unavailable`` when a model is truly gone). None otherwise, for agy's own default, on a device, and on
+        any doubt."""
         if not ctx.model or device_of(ctx):
             return None
         removed = retired_provider(ctx.model)
@@ -268,9 +305,13 @@ class AntigravityBackend(BackendRuntime):
                     if found is not None:
                         return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
                                 float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
+            if _is_native_model(ctx.model):
+                return None
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:
-                if _is_native_model(ctx.model) and not any(_is_native_model(slug) for slug in catalog):
+                provider = provider_of("agy", ctx.model)
+                if provider is not None and provider.prefix and not any(
+                        slug.startswith(provider.prefix) for slug in catalog):
                     return None
                 return ("model_unavailable", f"Antigravity 的模型列表里已经没有 {ctx.model}（账号没有它的权限，或它已下线），"
                         "这一轮没有开始；换个模型接着做", 0.0)
@@ -315,12 +356,12 @@ class AntigravityBackend(BackendRuntime):
         ``agy_models``; none (not signed in, not installed, and no gateway/extension models) raises. When ``agy models``
         times out or exits non-zero for a reason other than the login while gateway or extension models are on, the
         native models the last saved list (``launch-models/agy.json``) had are kept beside them, with a warning:
-        written back without them, the launch card would lose every native model and ``start_refusal`` would turn
-        them away until the next listing came through. Not signed in, agy missing or a listing with no models drops
-        them as before. In a scratch HOME (core/agy_home.py ``ScratchHome``: the login, no conversations), as each
-        agy that is no topic's turn: through an LLM gateway even ``agy models`` goes on, as it starts, with the
-        conversations it finds (backends/agy/home.py)."""
-        env = self.environment(ctx)
+        written back without them, the launch card would lose every native model until the next listing came through.
+        Not signed in, agy missing or a listing with no models drops them as before. In a scratch HOME
+        (core/agy_home.py ``ScratchHome``: the login, no conversations) over the active account's HOME with gateway
+        relay vars stripped, as each agy that is no topic's turn: through an LLM gateway even ``agy models`` goes on,
+        as it starts, with the conversations it finds (backends/agy/home.py)."""
+        env, _account = self._native_catalog_env(ctx)
         error = None
         keep_native = False
         catalog = {}

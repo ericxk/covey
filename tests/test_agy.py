@@ -565,41 +565,124 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(result.outcome.error_code, "rate_limited")
         self.assertAlmostEqual(result.limit["reset_at"] - time.time(), 3723, delta=60)
 
-    def test_a_model_gone_from_the_saved_list_is_refused_before_the_turn_starts(self):
-        """F2 (T872): the account's list (launch-models/agy.json, ``agy models``) no longer has the topic's model: the
-        turn is refused before it starts, in words that say to switch; agy's own default and an empty list never are."""
+    def test_native_models_are_never_refused_from_cached_catalog_before_start(self):
+        """Cached launch-models/agy.json may lag a login switch or hold a partial native list (e.g. non-Ultra subset):
+        never pre-refuse native Antigravity models from the cache before agy itself runs."""
         folder = Path(self.ctx.state_dir) / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "agy.json").write_text(json.dumps({"models": {"gemini-4-hydrogen": {"levels": ["high"]}}}))
-        code, words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon"))
-        self.assertEqual((code, reset), ("model_unavailable", 0.0))
-        self.assertIn("gemini-4-neon", words)
+        # Even a populated partial native list (e.g. missing gemini-4-neon during login-cache window) must not block.
+        (folder / "agy.json").write_text(json.dumps({"models": {
+            "claude-sonnet-5-5": {"display_name": "Claude Sonnet 5.5", "levels": ["high"]},
+            "gemini-4-hydrogen": {"display_name": "Gemini 4 Hydrogen", "levels": ["high"]},
+            "claude-opus-5-5": {"display_name": "Claude Opus 5.5", "levels": ["high"]},
+        }}))
+        self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-hydrogen")))
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="")))
         (folder / "agy.json").write_text(json.dumps({"models": {}}))
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
 
-    def test_gateway_only_catalog_never_refuses_native_model_before_start(self):
-        """A cache holding only slash-prefixed gateway/extension models means native probing has no entries; never
-        block a native model with model_unavailable, while still refusing a missing gateway model or a native model
-        absent from a populated native list."""
+    def test_gateway_models_are_refused_only_within_their_providers_cached_catalog(self):
+        """Prefixed gateway/extension models are still refused when absent from their own provider's cached entries,
+        while a missing provider prefix or native model never triggers a false refusal."""
+        from covey.core.providers import Provider
+        from covey.backends.agy import bridge as agy_bridge
+
         folder = Path(self.ctx.state_dir) / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "agy.json").write_text(json.dumps({"models": {
             "acme/gemini-4-pro": {"display_name": "Gemini 4 Pro", "levels": ["high"]},
         }}))
-        # Native model passes through to agy when the cache has no native entries at all.
+        # Native model passes through to agy whether the cache has only gateway models or partial native models.
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
-        # Missing gateway model is still refused when gateway catalog entries exist.
-        code, _words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="acme/removed-model"))
+        # Missing gateway model is refused when that provider has entries in the catalog.
+        code, words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="acme/removed-model"))
         self.assertEqual((code, reset), ("model_unavailable", 0.0))
-        # Once native entries are present, an unlisted native model is refused as before.
+        self.assertIn("acme/removed-model", words)
+        # Another declared provider with zero entries in the catalog (e.g. temporarily unreachable) is not false-refused.
+        other = Provider("other", "agy", "Other", "other/", "gateway")
+        with mock.patch.object(agy_bridge, "provider_of", return_value=other):
+            self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="other/gemini-4-pro")))
+        # Adding partial native entries still never refuses native gemini-4-neon.
         (folder / "agy.json").write_text(json.dumps({"models": {
             "gemini-4-hydrogen": {"display_name": "Gemini 4 Hydrogen", "levels": ["high"]},
             "acme/gemini-4-pro": {"display_name": "Gemini 4 Pro", "levels": ["high"]},
         }}))
-        code, _words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon"))
-        self.assertEqual((code, reset), ("model_unavailable", 0.0))
+        self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
+
+    def test_refresh_model_catalog_strips_gateway_env_and_follows_active_multi_account(self):
+        """Native ``agy models`` strips leaked AGY_LLM_GATEWAY_* vars and probes the active unheld account from
+        agy-accounts.json, while ``catalog_fingerprint`` changes on login token updates and account switches."""
+        from types import SimpleNamespace
+        from covey.backends.agy import accounts as agy_accounts, bridge as agy_bridge
+        from covey.core import agy_home as core_agy_home
+
+        # 1) Leaked gateway relay env vars must be stripped before probing native agy models.
+        seen_envs = []
+
+        def fake_run(cmd, **kwargs):
+            seen_envs.append(dict(kwargs.get("env") or {}))
+            return SimpleNamespace(returncode=0, stdout="gemini-4-neon-high\tGemini 4 Neon (High)\n", stderr="")
+
+        with mock.patch.dict(os.environ, {
+            "AGY_LLM_GATEWAY_URL": "http://127.0.0.1:19999",
+            "AGY_LLM_GATEWAY_API_KEY": "placeholder",
+            "AGY_LLM_GATEWAY_WIRE_PROTOCOL": "genai",
+            "AGY_LLM_GATEWAY_HEADERS": "X-Test: 1",
+            "AGY_LLM_GATEWAY_PROXY_URL": "http://127.0.0.1:8888",
+        }):
+            with mock.patch.object(agy_bridge.subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value={}), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                catalog = self.backend.refresh_model_catalog(self.ctx)
+        self.assertIn("gemini-4-neon", catalog)
+        self.assertEqual(len(seen_envs), 1)
+        for leaked in agy_bridge._NATIVE_STRIP_ENV:
+            self.assertNotIn(leaked, seen_envs[0])
+
+        # 2) auth_fingerprint changes when token file appears, changes size/mtime, or vanishes.
+        token = self.root / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        token.parent.mkdir(parents=True, exist_ok=True)
+        fp_missing = core_agy_home.auth_fingerprint({"HOME": str(self.root)})
+        token.write_text("fake-token-a")
+        fp_a = core_agy_home.auth_fingerprint({"HOME": str(self.root)})
+        self.assertNotEqual(fp_missing, fp_a)
+        token.write_text("fake-token-account-b")
+        fp_b = core_agy_home.auth_fingerprint({"HOME": str(self.root)})
+        self.assertNotEqual(fp_a, fp_b)
+
+        # 3) Multi-account: refresh_model_catalog & catalog_fingerprint follow the active unheld Gemini account.
+        acct_b = self.root / "acct-b"
+        tok_b = acct_b / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        tok_b.parent.mkdir(parents=True, exist_ok=True)
+        tok_b.write_text("fake-token-b")
+        cfg = self.root / "agy-accounts.json"
+        cfg.write_text(json.dumps({"accounts": [
+            {"name": "主号"},
+            {"name": "副号", "home": str(acct_b)},
+        ]}))
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.change(lambda s: s["active"].__setitem__("gemini", "主号"))
+        with mock.patch.dict(os.environ, {"COVEY_AGY_ACCOUNTS": str(cfg)}):
+            fp_main = self.backend.catalog_fingerprint(self.ctx)
+            self.assertEqual(fp_main[0], "主号")
+            # Switch active Gemini account to 副号: fingerprint changes and refresh links 副号's token.
+            records.change(lambda s: s["active"].__setitem__("gemini", "副号"))
+            fp_sub = self.backend.catalog_fingerprint(self.ctx)
+            self.assertEqual(fp_sub[0], "副号")
+            self.assertNotEqual(fp_main, fp_sub)
+            linked_targets = []
+
+            def check_link(cmd, **kwargs):
+                home = Path(kwargs["env"]["HOME"])
+                linked_targets.append(os.readlink(home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"))
+                return SimpleNamespace(returncode=0, stdout="gemini-4-neon-high\tGemini 4 Neon (High)\n", stderr="")
+
+            with mock.patch.object(agy_bridge.subprocess, "run", side_effect=check_link), \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value={}), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                self.backend.refresh_model_catalog(self.ctx)
+        self.assertEqual(linked_targets, [str(tok_b)])
 
     def test_refresh_model_catalog_keeps_cached_native_models_and_logs_on_transient_failure(self):
         """When ``agy models`` fails transiently while gateway models are available, keep cached native models from
