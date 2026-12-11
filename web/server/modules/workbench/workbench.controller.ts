@@ -35,6 +35,7 @@ import type {
   MemoryKeyResponse,
 } from '@shared/api.interface';
 import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import { contentDisposition, inlineMediaMime, parseByteRange, planPartSlices, type ByteRange, type PartSlice } from './workbench.download';
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { isPluginHeavyReadAction, isPluginReadAction } from './workbench.plugins';
@@ -386,26 +387,61 @@ export class WorkbenchController {
     return this.uploads.done(id);
   }
 
-  /** v87：下载聊天插件推送的普通文件（强制 attachment + nosniff + sandbox 防 XSS，逐片写出避免峰值翻倍） */
+  /** v87：下载聊天插件推送的普通文件（强制 attachment + nosniff + sandbox 防 XSS，逐片写出避免峰值翻倍）。
+   *  v93：带 inline=1、类型是能在页面里播放的语音视频（INLINE_MEDIA_MIMES）且不超过 INLINE_MEDIA_MAX_BYTES 的按内联给，
+   *  支持单段 Range（206，不可满足的 416）；别的情况完全照旧：attachment、octet-stream、不认 Range */
   @Get('uploads/:id/download')
-  async uploadDownload(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
+  async uploadDownload(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('id') id: string,
+    @Query('inline') inline?: string,
+  ): Promise<void> {
     mustBeOwner(req);
     res.setHeader('Cache-Control', 'no-store');
     const meta = await this.uploads.openDownload(id);
-    const first: Buffer = meta.parts > 0 ? await this.uploads.readPartBuffer(id, 0) : Buffer.alloc(0);
-    const asciiName: string = meta.name.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\]/gu, '_') || 'download';
-    const utf8Name: string = encodeURIComponent(meta.name);
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Length', String(meta.size));
-    res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`);
-    res.setHeader('Cache-Control', 'private, max-age=3600, no-transform');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    if (first.length) res.write(first);
-    for (let n = 1; n < meta.parts; n += 1) {
-      const chunk: Buffer = await this.uploads.readPartBuffer(id, n);
-      res.write(chunk);
+    const mime: string | null = inline === '1' ? inlineMediaMime(meta.mime, meta.size) : null;
+    const range: ByteRange | 'full' | 'unsatisfiable' = mime ? parseByteRange(req.headers.range, meta.size) : 'full';
+    if (range === 'unsatisfiable') {
+      res.status(416);
+      res.setHeader('Content-Range', `bytes */${meta.size}`);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.end();
+      return;
     }
+    // 响应头等第一段读出来再写：取不到时 Nest 还能回一个正常的错误，不会写出半个文件
+    const writeHead = (status: number, length: number): void => {
+      res.status(status);
+      res.setHeader('Content-Type', mime ?? 'application/octet-stream');
+      res.setHeader('Content-Length', String(length));
+      res.setHeader('Content-Disposition', contentDisposition(mime ? 'inline' : 'attachment', meta.name));
+      if (mime) res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'private, max-age=3600, no-transform');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    };
+    if (range === 'full') {
+      const first: Buffer = meta.parts > 0 ? await this.uploads.readPartBuffer(id, 0) : Buffer.alloc(0);
+      writeHead(200, meta.size);
+      if (first.length) res.write(first);
+      for (let n = 1; n < meta.parts; n += 1) res.write(await this.uploads.readPartBuffer(id, n));
+      res.end();
+      return;
+    }
+    // Range：只读和这段重叠的那几段，逐段读出、切片后写出，不把整个文件读进内存
+    const slices: PartSlice[] = planPartSlices(await this.uploads.partSizes(id), meta.size, range);
+    const sliceOf = async (s: PartSlice): Promise<Buffer> => {
+      const buf: Buffer = await this.uploads.readPartBuffer(id, s.n);
+      if (buf.length === s.bytes) return buf.subarray(s.from, s.to);
+      // 存下的这段和库里记的长度对不上：不切出错位的字节。头已写出时只能断开连接，错误由 Nest 记日志
+      if (res.headersSent) res.destroy();
+      throw new Error(`附件第 ${s.n} 段读出 ${buf.length} 字节，和记下的 ${s.bytes} 字节对不上`);
+    };
+    const head: Buffer = await sliceOf(slices[0]);
+    writeHead(206, range.end - range.start + 1);
+    res.setHeader('Content-Range', `bytes ${range.start}-${range.end}/${meta.size}`);
+    res.write(head);
+    for (const s of slices.slice(1)) res.write(await sliceOf(s));
     res.end();
   }
 
@@ -426,8 +462,8 @@ export class WorkbenchController {
     @Body() body: OutboxRequest,
     @Query('wait') wait?: string,
   ): Promise<void> {
-    // plugin_op 可能携带明文密钥或 PIN 码，先剥离 req.body 防止平台日志拦截器落盘
-    if (body?.kind === 'plugin_op') forgetBody(req);
+    // plugin_op 可能携带明文密钥或 PIN 码，im_assist 带着聊天原文：先剥离 req.body 防止平台日志拦截器落盘
+    if (body?.kind === 'plugin_op' || body?.kind === 'im_assist') forgetBody(req);
     mustBeOwner(req);
     stampBuild(res);
     const action: string = body?.kind === 'plugin_op'

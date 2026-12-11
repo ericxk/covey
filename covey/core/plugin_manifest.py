@@ -155,6 +155,12 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "forward_message",
     "recall_own_message",
     "edit_own_message",
+    "link_preview",
+    "emoji_catalog",
+    "chat_info",
+    "user_profile",
+    "set_chat_pin",
+    "set_chat_mute",
 })
 # Workbench capabilities that change something on the chat platform beyond plain text: each enters ``permissions_digest``
 # only when declared true (older manifests keep their digest) and turning one on asks the owner again on upgrade.
@@ -164,6 +170,8 @@ WORKBENCH_WRITE_GRANTS: dict[str, str] = {
     "forward_message": "新增工作台转发消息能力（forward_message）",
     "recall_own_message": "新增工作台撤回自己消息能力（recall_own_message）",
     "edit_own_message": "新增工作台编辑自己消息能力（edit_own_message）",
+    "set_chat_pin": "新增工作台置顶会话能力（set_chat_pin），会改原应用里的会话列表",
+    "set_chat_mute": "新增工作台会话免打扰能力（set_chat_mute），会改原应用里的会话列表",
 }
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")

@@ -430,6 +430,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `topic_fetch`（v68） | `topic_key`，`payload` 空：把超过 30 天、网页上已经没有的话题（[历史话题目录](#数据约定-v68搜索历史话题目录与负责人调度)里的）取回网页，记进 `<state>/web/fetched.json`，之后 7 天（`FETCH_DAYS`）全量一遍不删它，像置顶的一样；操作的 touch 马上构建并推上去。只认用户、你私聊里的话题，代答的话题回 failed |
 | `steps_fetch`（v70） | `topic_key`，`payload` 为 `{job_id}`，只认用户（含已退群的只读查看）：按需拉取某一轮的完整执行步骤与进展说明（覆盖运行中、已结束、gzip 归档及本地仍保留轨迹的较早轮次），通过回执 `data` 一次性返回给 `GET /api/outbox/:opId`，不改写 `turns` 表也不触发常规同步重推 |
 | `artifact_fetch`（v88） | `topic_key`，`payload` 为 `{job_id, key, mode?}`（没有 `key` 的旧轮次给 `name`），只认用户（含已退群的只读查看），单走 `artifact-read` 车道：按任务自己的产物清单找到文件，经回执 `data` 一次性返回文本、图片、下载文件或打不开的原因，见[数据约定 v88](#数据约定-v88按需打开产物) |
+| `im_assist`（v93） | 不带 `topic_key`、`project_key`，`payload` 是 `{mode, messages, chat_title?, chat_kind?, reply_to_msg_id?, intent?}`，只认用户，单走 `im-assist` 车道：聊天区的只读 AI 摘要或帮拟回复草稿，用页面手上的几条消息问一次辅助模型，经回执 `data` 返回，见[数据约定 v92](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -909,6 +910,23 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v93：会话标记、音视频、资料卡、置顶免打扰与聊天区 AI 辅助
+
+聊天插件可以多给的字段和多声明的动作，全部可选：插件不给、不声明，页面照 v92 的样子画。动作和插件方法的对应、插件该回什么，见 [聊天插件指南 · 会话标记、音视频、资料卡与置顶免打扰](plugin-guides/channel-im.md#会话标记音视频资料卡与置顶免打扰)。
+
+- **一页消息旁边的标记**（`im_messages`、`im_thread_messages` 回执，Bridge 逐项核过才给）：
+  - `thread_activity`：比这一页最新一条更新、只在话题里的回复，按话题合并，最新的在前，最多 3 组。每组必有 `root_msg_id`、`thread_id`（单聊的话题没有平台话题号，就是根消息的编号）、`root_title`，可带 `latest_msg_id`、`sender_id`、`sender_name`、`summary`、`created_at`（秒，可带小数）、`new_reply_count`、`reply_count`。插件给空列表时照样给空列表：页面每次整体替换，空的就把上次的收起来。左栏显示的最新一条是话题里的回复、右栏最新一页却看不到它，就靠这一项在底部提示。
+  - `effective_read_pos`（进会话前已经读到哪条的位次）和 `at_me_pos`（最新一条没读的 @我 的位次）：非负整数，页面拿它们和消息的 `position` 比，画“以下为新消息”和“↑ @我”。
+- **消息上的新字段**：`position`（这条在会话里的位次，正整数）；附件 `transcript`（语音自带的转写文字，最多 4000 字，超出截断加省略号）、`cover_key` 和 `cover_width`、`cover_height`（视频封面，发 `im_media` kind `image` 换图，Covey 知道网页上已有这张封面时另带 `cover_image_id`，网页还没有的照图片一样后台预热）；摘要卡和链接卡 `doc_type`（小写的文档细分类型）、`icon_key`、`cover_key`；表情回应的 `users` 从最多 5 个名字放宽到 20 个（人数照旧看 `count`）。
+- **会话行**：`im_chats` 的会话行可带 `last_message_in_thread: true`（最新一条是只在话题里的回复，左栏摘要前加“回复话题：”），只有真为 `true` 才留。
+- **语音和视频**：`im_media` 的 `kind` 多 `audio`（语音）和 `media`（视频），和 `file` 一样要入口声明 `media_file_read`、走分片上传。回执比 `file` 多一个 `playable`：类型（去掉参数）在 `INLINE_MEDIA_MIMES` 里、大小不超过 20 MiB 时为 `true`，插件没说类型时按文件名猜。
+- **在页面里播放**：`GET /api/uploads/:id/download?inline=1`，附件类型在 `INLINE_MEDIA_MIMES` 里、大小在 20 MiB 以内时内联返回（`Content-Disposition: inline`、原类型、`Accept-Ranges: bytes`），支持单段 `Range`（206，越界 416）；其余情况和不带 `inline` 的一样按附件下载。`nosniff` 和 `sandbox` 照旧。
+- **新只读动作**（`plugin_op`，各要入口声明对应能力位，没声明或插件没实现时回 `unsupported`）：`im_link_preview`（`{chat_id, items: [{url, msg_id?}]}`，最多 50 条，回 `{previews: [{url, msg_id?, card}], missing}`，单走 `plugin-preview` 车道）、`im_emoji_catalog`（回 `{groups: [{id, title, emojis: [{key, label}]}]}`）、`im_chat_info`（`{chat_id}`，回 `{chat}`，群公告文字给 `text`、文档公告只给链接）、`im_user_profile`（`{user_id, chat_id?}`，回 `{profile}`）。都进服务端的重读限流和 2 秒去重。
+- **新写动作**：`im_set_pin`（`{chat_id, pinned}`）和 `im_set_mute`（`{chat_id, muted}`），改的是使用者自己在原应用里的会话列表（置顶、免打扰），不碰任何人的已读。回执 `{ok, chat_id, pinned | muted}`；明确没改成的 `ok: false` 带原因，说不清改没改成的 `error_code: "uncertain"`，页面提示去原应用核对，不自动重试。给他人消息点表情回应、标未读仍然不开放。
+- **`im_assist` 发件**（只读，不带话题和专项）：`payload` 是 `{mode, messages, chat_title?, chat_kind?, reply_to_msg_id?, intent?}`。`mode` 为 `summary`（把一段群聊或一个话题压成“要点、还没定的、和你有关的”三节短 Markdown）或 `draft`（替使用者拟一条回复，纯文本；`reply_to_msg_id` 指要回的那条，不给就回最后一条别人发的；`intent` 是一句意图，如“委婉推到下周三”）。`messages` 按从旧到新最多 200 条，每条 `{sender, text, at?, msg_id?, is_self?}`，正文最多 2000 字，整个 payload 最多 64 KiB；模型最多读最新的约 20000 字，更早的不读并在回执里标 `truncated`、`used`。
+  - Covey 用辅助模型（`app/assist.py` 的 `IM_ASSIST`，思考预算最高 `low`）问一次，算使用者自己点的（熔断和冷却中的线路一分钟放行一次），单走 `im-assist` 车道（两路），不挡聊天的读写。回执 `data` 是 `{ok, mode, text?, ms?, truncated?, used?, error_code?, error_text?}`：`off` 是没问模型（设置成了不用模型，或选的那个现在用不了），`failed` 是问了没答出来。
+  - 不留痕：消息只在这一次调用的内存里，账本只在内存里记、不写操作账本文件，日志只记条数和用时，不写业务记录、不碰记忆、不调插件任何接口；网页服务端回执后把发件行的 `payload` 换成 `{mode, message_count}`，15 分钟后删掉。草稿只能填进输入框，发不发由使用者自己点。
+
 ### 数据约定 v92：交付进度与网页版本
 
 一个改动合进主干以后，要经过合入排队、自动测试、本机 Bridge 切换、网页发布，再在维护者机器上连续跑满几小时才切稳定通道；这一路的进度散在几个程序各自的文件里，Bridge 升了、网页没跟上也只能靠人去看。v92 让这些程序每走一步都写一份进度，Bridge 只读本机文件和本地 git 拼成一条线（`core/delivery_pipeline.py`，不发任何网络请求），推给网页、带上飞书答案卡。
@@ -1103,5 +1121,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v90 | 图解原生宽屏视图（[数据约定 v90](#数据约定-v90图解原生宽屏视图)）：同一 `canvases` 通道新增 `kind: "native"` + 结构化 `spec`（`CANVAS_NATIVE_FROM = 90`），在同一画布外壳与分屏文档签下原生渲染交互流程图、按需拆包的 ECharts 6.1 数据图与可排序筛选排查对比表（零 `iframe`、不执行模型代码，支持深浅色与划词摘录进笔记）；飞书卡片与分享长图继续使用确定性静态 PNG，旧网页（`<90`）平滑回落静态图，同时停注旧 `ui` 提示词并保留历史只读展示 |
 | v91 | 聊天图片按需原图、回执带图片编号（[数据约定 v91](#数据约定-v91聊天图片按需原图回执带图片编号)）：`im_media` 多可选 `variant`（气泡 `thumb` 只传缩略图，打开大图 `full` 才传原图，不带的旧网页照旧）和 `stale_image_id`；Covey 按资源记住插件图片的网页编号并在消息回执里补 `image_id`、`avatar_image_id`，网页还没有的图后台预热；取图上传走自己的令牌份额、图片车道 4 路；`im_mark_read` 回执前不再重建插件条目；网页服务端取件、回执、去重少查库，查重可带 `expires_at` 延期 |
 | v92 | 交付进度与网页版本（[数据约定 v92](#数据约定-v92交付进度与网页版本)）：`settings` 的 `upgrade` 条目多可选 `pipeline`（合入到本机和网页生效的各段、Bridge 和网页的五种关系、排队和最近合入的提交，不超过 16 KiB）；网页服务端 `/sync` 应答多 `web_rev`、`web_build`、`stale_tabs`，Bridge 记进 `<状态目录>/web/peer.json`；页面取快照带自己的构建时刻 |
+| v93 | 聊天会话标记、音视频、资料卡、置顶免打扰与 AI 辅助（[数据约定 v93](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助)）：`im_messages` 带 `thread_activity`、`effective_read_pos`、`at_me_pos`，消息带 `position`、语音转写、视频封面，卡片带 `doc_type`、`icon_key`、`cover_key`，表情回应名字放到 20 个，会话行可带 `last_message_in_thread`；`im_media` 多 `audio`、`media` 并回 `playable`，下载端点支持 `inline=1` 与 `Range`；新增只读 `im_link_preview`、`im_emoji_catalog`、`im_chat_info`、`im_user_profile` 与写 `im_set_pin`、`im_set_mute`；发件新增只读 `im_assist`（聊天区 AI 摘要与帮拟回复，独立车道，不留痕） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

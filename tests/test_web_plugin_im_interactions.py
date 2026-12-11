@@ -455,7 +455,8 @@ class WebPluginImInteractionsTest(WebCase):
             "im_recall": {"chat_id": "c_group_1", "msg_id": "m_self"},
             "im_edit": {"chat_id": "c_group_1", "msg_id": "m_self", "text": "x"},
         }
-        self.assertEqual(set(calls), set(web_plugins.IM_ACTION_CAPABILITY))
+        # The capabilities of this batch (NEW_CAPABILITIES); tests/test_web_plugin_im_details.py covers the later ones.
+        self.assertEqual(set(calls), {a for a, (cap, _) in web_plugins.IM_ACTION_CAPABILITY.items() if cap in NEW_CAPABILITIES})
         for plugin_id in ("plain-im", "older-im"):
             for action, extra in calls.items():
                 with self.subTest(plugin=plugin_id, action=action):

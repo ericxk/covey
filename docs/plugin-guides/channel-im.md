@@ -77,6 +77,28 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 7. **搜索命中跳到上下文**：`im.search` 的消息命中可以带 `position`（这条消息在会话里的位次，网页打开会话时当 `im_messages` 的 `around_pos`）和 `source`（`local` 本地缓存命中、`remote` 平台远端命中）；宿主只留正整数的 `position` 和这两个值的 `source`，旧插件给的 `pos`、`match_source` 照旧放行。
 8. **权限确认**：`forward_message`、`recall_own_message`、`edit_own_message` 和 `send_image`、`send_file` 一样计入权限摘要（只在声明为 `true` 时计入，旧插件摘要不变），新版插件第一次声明其中任何一个时，升级会停下来请使用者确认扩大的权限。只读的几个能力位不影响权限摘要。
 
+## 会话标记、音视频、资料卡与置顶免打扰
+
+数据约定 v93 起，`im_chat` 入口还可以声明下面这些能力位（可选布尔，不声明就当没有），规矩和上一节一样：没声明的入口对应动作回 `unsupported`，声明了却没实现方法（`-32601`）也回 `unsupported`。
+
+| 能力位 | 网页动作 → 插件方法 | 读还是写 |
+| --- | --- | --- |
+| `link_preview` | `im_link_preview` → `im.link_preview` | 只读 |
+| `emoji_catalog` | `im_emoji_catalog` → `im.emoji_catalog` | 只读 |
+| `chat_info` | `im_chat_info` → `im.chat_info` | 只读 |
+| `user_profile` | `im_user_profile` → `im.user_profile` | 只读 |
+| `set_chat_pin` | `im_set_pin` → `im.set_pin` | 写 |
+| `set_chat_mute` | `im_set_mute` → `im.set_mute` | 写 |
+
+1. **一页消息旁边的标记**：`im.messages` 最新一页（整页和增量）可以带 `thread_activity`：比这一页最新一条更新、只在话题里的回复，按话题合并，最新的在前，最多 3 组；没有时给空列表（页面整体替换，空的就收起提示）。每组必有 `root_msg_id`、`thread_id`（平台没有话题号的单聊话题，用根消息的编号，`im.thread_messages` 要能按它读）、`root_title`（根消息第一行，根不在本地时用最新回复第一行），可带 `latest_msg_id`、`sender_id`、`sender_name`、`summary`、`created_at`（秒）、`new_reply_count`、`reply_count`。往前翻的历史页和话题群不用带。回包还可以带 `effective_read_pos`（进会话前读到哪条的位次）和 `at_me_pos`（最新一条没读的 @我 的位次），都是非负整数，和消息的 `position`（正整数）同一套位次。
+2. **消息上的新字段**：附件可带 `transcript`（语音自带的转写，宿主最多留 4000 字）、`cover_key`、`cover_width`、`cover_height`（视频封面，`cover_key` 要能用 `im.media` 的 `kind: "image"` 取到）；摘要卡、链接卡可带 `doc_type`（小写细分类型，如 `docx`、`sheet`、`bitable`、`wiki`）、`icon_key`、`cover_key`；表情回应的 `users` 宿主留 20 个名字。会话行可带 `last_message_in_thread: true`。
+3. **语音和视频（`im.media`）**：`kind` 多 `audio`、`media`，和 `file` 一样存进插件数据目录、回 `{file_path, file_name?, mime_type?, size_bytes?}`，宿主核验后走分片上传；`mime_type` 尽量给真实类型（如 `audio/ogg`、`video/mp4`），浏览器能播的才会在页面里直接放。只解消息自带的转写，不要为了转写去调平台的语音识别写接口。
+4. **链接预览（`im.link_preview`，只读）**：参数 `{chat_id, items: [{url, msg_id?}]}`，一次最多 50 条，是页面上滚进视野的链接；回 `{previews: [{url, msg_id?, card}]}`，`card` 是 `variant` 为 `link` 或 `doc` 的摘要卡。宿主只留问到的链接，没给的进 `missing`。**不要**在后台批量扫会话去预取，每次只答这一批；慢的预览接口自己做短时缓存。
+5. **表情面板（`im.emoji_catalog`，只读）**：回 `{groups: [{id, title, emojis: [{key, label}]}]}`，key 和表情回应的 key 同一套，图照旧走 `im.emojis`。宿主最多留 32 组、1200 个表情。
+6. **会话资料与资料卡（`im.chat_info`、`im.user_profile`，只读）**：`im.chat_info` 参数 `{chat_id}`，回 `{chat: {name?, description?, avatar_key?, member_count?, owner_id?, owner_name?, announcement?}}`，`announcement` 是 `{text?, url?, updated_at?, updater_name?}`：文字公告给 `text`，文档公告只给链接，**不要**为了显示去打开或预读文档（可能触发文档升级或已读）。`im.user_profile` 参数 `{user_id, chat_id?}`，回 `{profile: {name, en_name?, alias?, avatar_key?, department?, job_title?, signature?, status_text?, is_bot?, can_dm?}}`；宿主不收邮箱、手机号这类字段。这两个接口平台上往往要一秒左右，插件自己按人按会话做短时缓存。
+7. **置顶、免打扰（`im.set_pin`、`im.set_mute`，写）**：参数 `{chat_id, pinned}`、`{chat_id, muted}`，改的是使用者自己在原应用里的会话列表，不能带出任何已读回执。回 `{ok, pinned?}` / `{ok, muted?}`（改完以后的状态）；明确没改成回 `ok: false` 带 `error_code`、`error_text`（如置顶数到上限），说不清改没改成的（超时、崩溃）宿主一律回 `error_code: "uncertain"`，不自动重试。
+8. **权限确认**：`set_chat_pin`、`set_chat_mute` 和发图、转发、撤回一样计入权限摘要，新版插件第一次声明时升级会停下来请使用者确认；四个只读能力位不影响权限摘要。给他人消息点表情回应、标未读都会改动别人看得到的状态，核心不提供这类动作。
+
 ## 上线前一致性验证
 
 渠道插件合入或打包前，务必跑通黑盒一致性检验：

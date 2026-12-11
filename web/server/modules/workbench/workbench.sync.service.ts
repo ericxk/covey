@@ -24,7 +24,7 @@ import {
 import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
 import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
 import { backfillTopicsLatestSummary } from './workbench.snapshot';
-import { artifactFetchResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
+import { artifactFetchResultOf, imAssistResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
 import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
 import { wake, waitForResult } from './workbench.wake';
@@ -38,9 +38,11 @@ const INBOX_STEP_MS = 200;
 export const SYNCED_EMPTY_MS = 30_000;
 /** v70/v80：过期按需回包缓存（payload._data）的异步清理节流间隔（毫秒） */
 const STEPS_DATA_CLEAN_MS = 5 * 60_000;
-/** 只读 plugin_op 旧行多久删一次、一次最多删几行 */
-const PLUGIN_READ_CLEAN_MS = 5 * 60_000;
-const PLUGIN_READ_CLEAN_BATCH = 2000;
+/** 只读发件（只读 plugin_op、im_assist）的旧行多久删一次、一次最多删几行 */
+const READ_OUTBOX_CLEAN_MS = 5 * 60_000;
+const READ_OUTBOX_CLEAN_BATCH = 2000;
+/** 回执带的 data 要先按页面收的样子核一遍的发件：产物内容（v88）和聊天区 AI 辅助的结果（v93） */
+const CHECKED_DATA_KINDS: readonly string[] = ['artifact_fetch', 'im_assist'];
 /** v80：敏感插件回包（auth_* / secret_set 的 payload._data）60 秒强擦节流间隔（毫秒） */
 const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
@@ -163,8 +165,8 @@ export class WorkbenchSyncService {
   /** v70/v80：上次异步清理过期 _data 的时刻（毫秒）与并发锁 */
   private lastStepsClean = 0;
   private cleaningStepsData = false;
-  private lastPluginReadOutboxClean = 0;
-  private cleaningPluginReadOutbox = false;
+  private lastReadOutboxClean = 0;
+  private cleaningReadOutbox = false;
   /** v80：上次异步强擦敏感插件 _data（60 秒 TTL）的时刻（毫秒）与并发锁 */
   private lastPluginSensitiveClean = 0;
   private cleaningPluginSensitive = false;
@@ -1400,14 +1402,15 @@ export class WorkbenchSyncService {
     let updated = 0;
     let hasData = false;
     if (results.length) {
-      // v88：产物内容按页面收的样子先过一遍（文本按 UTF-8 字节限 ARTIFACT_TEXT_MAX_BYTES）；过不了的回执改成 failed 并说明，不给页面一个没内容的 done
-      // v91：Covey 在每条回执里带上发件的 kind，说了不是 artifact_fetch 的不用再查库核对；旧 Covey 不带，照旧查
+      // v88：产物内容按页面收的样子先过一遍（文本按 UTF-8 字节限 ARTIFACT_TEXT_MAX_BYTES）；过不了的回执改成 failed 并说明，不给页面一个没内容的 done。
+      // v93：聊天区 AI 辅助的结果同样先过 imAssistResultOf，库里存理过的
+      // v91：Covey 在每条回执里带上发件的 kind，说了不是这两种的不用再查库核对；旧 Covey 不带，照旧查
       const withData: string[] = results
-        .filter((r: AckResult) => r.data !== undefined && r.data !== null && (r.kind === undefined || r.kind === 'artifact_fetch'))
+        .filter((r: AckResult) => r.data !== undefined && r.data !== null && (r.kind === undefined || CHECKED_DATA_KINDS.includes(r.kind)))
         .map((r: AckResult) => str(r.op_id));
-      const artifactOps = new Set<string>(withData.length
-        ? asRows<{ op_id: string }>(await this.db.execute(sql`select op_id from outbox where kind = 'artifact_fetch'
-            and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string }) => x.op_id)
+      const checkedKinds = new Map<string, string>(withData.length
+        ? asRows<{ op_id: string; kind: string }>(await this.db.execute(sql`select op_id, kind from outbox where kind in ('artifact_fetch', 'im_assist')
+            and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string; kind: string }): [string, string] => [x.op_id, x.kind])
         : []);
       const prepared = results.map((r: AckResult) => {
         let data: Record<string, unknown> | null = null;
@@ -1417,7 +1420,8 @@ export class WorkbenchSyncService {
           if (typeof r.data === 'object' && !Array.isArray(r.data)) {
             const rawObj = r.data as Record<string, unknown>;
             const bytes: number = Buffer.byteLength(JSON.stringify(rawObj), 'utf8');
-            if (bytes <= ACK_DATA_MAX_BYTES && artifactOps.has(str(r.op_id)) && !artifactFetchResultOf(rawObj)) {
+            const checkedKind: string | undefined = checkedKinds.get(str(r.op_id));
+            if (bytes <= ACK_DATA_MAX_BYTES && checkedKind === 'artifact_fetch' && !artifactFetchResultOf(rawObj)) {
               const kind: string = str(rawObj.kind);
               const textBytes: number = kind === 'text' ? Buffer.byteLength(str(rawObj.text), 'utf8') : 0;
               this.logger.warn(`回执 ${str(r.op_id)} 的产物内容不合约定（kind=${kind.slice(0, 16)}，文本 ${textBytes} 字节），置为 failed`);
@@ -1425,6 +1429,15 @@ export class WorkbenchSyncService {
               message = textBytes > ARTIFACT_TEXT_MAX_BYTES
                 ? `这个文件的文本超过网页一次能显示的 ${ARTIFACT_TEXT_MAX_BYTES / 1024} KB，请在飞书云空间打开`
                 : '产物内容格式不对，没能显示，请在飞书云空间打开';
+            } else if (bytes <= ACK_DATA_MAX_BYTES && checkedKind === 'im_assist') {
+              const assist = imAssistResultOf(rawObj);
+              if (assist) {
+                data = assist as unknown as Record<string, unknown>;
+              } else {
+                this.logger.warn(`回执 ${str(r.op_id)} 的 AI 辅助结果不合约定（ok=${String(rawObj.ok).slice(0, 8)}，mode=${str(rawObj.mode).slice(0, 16)}），置为 failed`);
+                state = 'failed';
+                message = 'AI 辅助的结果格式不对，没能显示，请稍后再试';
+              }
             } else if (bytes <= ACK_DATA_MAX_BYTES) {
               if (Array.isArray(rawObj.steps) && rawObj.steps.length > STEPS_FETCH_MAX_ACK) {
                 const clipped = stepsFetchResultOf(rawObj);
@@ -1459,7 +1472,8 @@ export class WorkbenchSyncService {
       const rows: string = JSON.stringify(prepared);
       const patchedExpr = patched ? sql` || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
       const dataExpr = hasData ? sql` || case when x.data is not null then jsonb_build_object('_data', x.data) else '{}'::jsonb end` : sql``;
-      // v80/v82：敏感插件载荷在回执事务内即时擦除；note_op:save 与带 append_markdown 的 doc_sync 压成摘要，避免正文长期滞留发件表
+      // v80/v82：敏感插件载荷在回执事务内即时擦除；note_op:save 与带 append_markdown 的 doc_sync 压成摘要，避免正文长期滞留发件表。
+      // v93：im_assist 带的是别人的聊天原文，回执后只留 mode 和消息条数
       const basePayload = sql`case
         when outbox.kind = 'plugin_op' and outbox.payload->>'action' = 'secret_set'
           then jsonb_build_object('action', 'secret_set', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'name', coalesce(outbox.payload->>'name', ''), 'scrubbed', true)
@@ -1493,6 +1507,11 @@ export class WorkbenchSyncService {
             'append_bytes', octet_length(coalesce(outbox.payload->>'append_markdown', '')),
             'compacted', true
           )
+        when outbox.kind = 'im_assist'
+          then jsonb_build_object(
+            'mode', coalesce(outbox.payload->>'mode', ''),
+            'message_count', case when jsonb_typeof(outbox.payload->'messages') = 'array' then jsonb_array_length(outbox.payload->'messages') else 0 end
+          )
         else outbox.payload
       end`;
       updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now(),
@@ -1508,7 +1527,7 @@ export class WorkbenchSyncService {
     if (hasData && updated > 0) {
       void this.maybeCleanStepsData();
       void this.maybeCleanPluginSensitiveData();
-      void this.maybeCleanPluginReadOutbox();
+      void this.maybeCleanReadOutbox();
     }
     return {
       ok: true,
@@ -1574,29 +1593,28 @@ export class WorkbenchSyncService {
   }
 
   /**
-   * 异步节流删掉只读 plugin_op 的旧行：回执带的结果 10 分钟后已清掉，页面不会再按 op_id 问，留着只会让发件表越来越大。
-   * 写操作（发消息、标已读等）的行照旧保留；一次最多删 PLUGIN_READ_CLEAN_BATCH 行，保留最大 seq 防 max_seq 回退。
+   * 异步节流删掉只读发件的旧行（只读 plugin_op、v93 起还有 im_assist）：回执带的结果 10 分钟后已清掉，页面不会再按 op_id 问，
+   * 留着只会让发件表越来越大。写操作（发消息、标已读等）的行照旧保留；一次最多删 READ_OUTBOX_CLEAN_BATCH 行，保留最大 seq 防 max_seq 回退。
    */
-  private async maybeCleanPluginReadOutbox(): Promise<void> {
+  private async maybeCleanReadOutbox(): Promise<void> {
     const now: number = Date.now();
-    if (this.cleaningPluginReadOutbox || now - this.lastPluginReadOutboxClean < PLUGIN_READ_CLEAN_MS) return;
-    this.cleaningPluginReadOutbox = true;
-    this.lastPluginReadOutboxClean = now;
+    if (this.cleaningReadOutbox || now - this.lastReadOutboxClean < READ_OUTBOX_CLEAN_MS) return;
+    this.cleaningReadOutbox = true;
+    this.lastReadOutboxClean = now;
     const actions = sql.join(PLUGIN_READ_ACTIONS.map((a: string) => sql`${a}`), sql`, `);
     try {
       await this.db.execute(sql`delete from outbox where seq in (
           select seq from outbox
-          where kind = 'plugin_op'
+          where ((kind = 'plugin_op' and payload->>'action' in (${actions})) or kind = 'im_assist')
             and state in ('done', 'failed')
-            and payload->>'action' in (${actions})
             and payload->'_data' is null
             and acked_at < now() - interval '15 minutes'
             and seq < (select coalesce(max(seq), 0) from outbox)
-          limit ${PLUGIN_READ_CLEAN_BATCH})`);
+          limit ${READ_OUTBOX_CLEAN_BATCH})`);
     } catch (e: unknown) {
-      this.logger.warn(`清理过期只读插件发件行失败：${(e as Error)?.message || String(e)}`);
+      this.logger.warn(`清理过期只读发件行失败：${(e as Error)?.message || String(e)}`);
     } finally {
-      this.cleaningPluginReadOutbox = false;
+      this.cleaningReadOutbox = false;
     }
   }
 

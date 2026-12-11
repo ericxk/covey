@@ -211,6 +211,9 @@ PLUGIN_LANE_CONCURRENCY = {
     # Two quiet refreshes at once: an open chat's incremental pull does not wait behind the chat list's (each is a few ms in the
     # plugin; one lane made the second wait the whole round trip of the first).
     "plugin-poll": 2,
+    # The chat area's AI summaries and reply drafts (im_assist): a model's answer takes seconds to a minute, two at once, behind
+    # nothing else and nothing behind them.
+    "im-assist": 2,
 }
 
 
@@ -2584,7 +2587,7 @@ class WebSync:
     def is_memory_only_ledger_op(row) -> bool:
         """Whether ``row`` is an idempotent read-only op tracked in-memory for replay guards without writing inbox files."""
         kind = row.get("kind")
-        if kind == "steps_fetch":
+        if kind in ("steps_fetch", "im_assist"):
             return True
         if kind == "note_op":
             payload = row.get("payload")
@@ -2609,6 +2612,8 @@ class WebSync:
                 return "plugin-avatar"
             if action == "im_mark_read":  # A local read cursor (milliseconds): not behind a send with attachments (up to 90 s).
                 return "plugin-mark-read"
+            if action == "im_link_preview":  # Links coming into view, about a second each on the platform: one batch at a time,
+                return "plugin-preview"  # behind none of the owner's clicks and holding none of them up.
             if (
                 (action == "im_chats" and payload.get("since_rev") and not payload.get("force_refresh"))
                 or (action == "im_messages" and payload.get("after_msg_id"))
@@ -2632,6 +2637,8 @@ class WebSync:
             return "read:" + str(row.get("topic_key") or "")
         if row.get("kind") == "artifact_fetch":  # Reads and uploads up to 20 MB: one at a time, behind no chat's operation.
             return "artifact-read"
+        if row.get("kind") == "im_assist":
+            return "im-assist"
         if row.get("topic_key"):
             return "topic:" + str(row["topic_key"])
         if row.get("project_key"):
@@ -2691,7 +2698,7 @@ class WebSync:
                                 self.patch_projects([note_key], kind)
                     finally:
                         self.bundle_local.bundle = None
-            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch"):
+            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.

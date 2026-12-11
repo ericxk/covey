@@ -3298,6 +3298,174 @@ test('数据约定 v87：OpenAPI 分片传文件、/api/uploads/:id/download 安
   assert.equal(badSend.status, 400);
 });
 
+test('数据约定 v93：语音视频带 inline=1 在页面里直接播放，单段 Range 回 206、不可满足回 416；别的类型和不带 inline 照旧按附件下载', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+  const upload = async (name, mime, bytes) => {
+    const started = await (await open('upload', { method: 'POST', key: SECOND_KEY, body: { name, mime, size: bytes.length } })).json();
+    const part = await open(`upload/part?id=${started.id}`, { method: 'POST', key: SECOND_KEY, body: { id: started.id, n: 0, data: bytes.toString('base64') } });
+    assert.equal(part.status < 300, true, await part.clone().text());
+    const done = await open(`upload/done?id=${started.id}`, { method: 'POST', key: SECOND_KEY, body: { id: started.id } });
+    assert.equal(done.status < 300, true, await done.clone().text());
+    return started.id;
+  };
+  const get = (path, range) => api(path, { cookie, headers: range ? { range } : {} });
+  const voice = Buffer.from('OggS v93 voice sample 0123456789abcdef', 'utf8');
+  const size = voice.length;
+  const id = await upload('语音.ogg', 'audio/ogg; codecs=opus', voice);
+  const inline = `/api/uploads/${id}/download?inline=1`;
+
+  // 1. 内联全量：规范化后的类型、inline、Accept-Ranges，安全头照旧
+  const full = await get(inline);
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('content-type'), 'audio/ogg');
+  assert.equal(full.headers.get('content-disposition'), `inline; filename="__.ogg"; filename*=UTF-8''${encodeURIComponent('语音.ogg')}`);
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+  assert.equal(full.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(full.headers.get('content-security-policy'), "default-src 'none'; sandbox");
+  assert.equal(full.headers.get('cache-control'), 'private, max-age=3600, no-transform');
+  assert.equal(full.headers.get('content-length'), String(size));
+  assert.deepEqual(Buffer.from(await full.arrayBuffer()), voice);
+
+  // 2. 单段三种写法回 206，只给那一段
+  for (const [range, start, end] of [['bytes=2-5', 2, 5], [`bytes=${size - 4}-`, size - 4, size - 1], ['bytes=-6', size - 6, size - 1], ['bytes=0-99999', 0, size - 1]]) {
+    const r = await get(inline, range);
+    assert.equal(r.status, 206, range);
+    assert.equal(r.headers.get('content-range'), `bytes ${start}-${end}/${size}`, range);
+    assert.equal(r.headers.get('content-length'), String(end - start + 1), range);
+    assert.equal(r.headers.get('content-type'), 'audio/ogg');
+    assert.match(r.headers.get('content-disposition') ?? '', /^inline;/u);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), voice.subarray(start, end + 1), range);
+  }
+
+  // 3. 多段：忽略 Range 回 200 全量
+  const multi = await get(inline, 'bytes=0-1,4-5');
+  assert.equal(multi.status, 200);
+  assert.deepEqual(Buffer.from(await multi.arrayBuffer()), voice);
+
+  // 4. 不可满足：416，带 bytes */size
+  for (const range of [`bytes=${size}-`, 'bytes=-0', 'bytes=9-3', 'bytes=x-1']) {
+    const r = await get(inline, range);
+    assert.equal(r.status, 416, range);
+    assert.equal(r.headers.get('content-range'), `bytes */${size}`, range);
+    await r.arrayBuffer();
+  }
+
+  // 5. 不带 inline=1：完全照旧（attachment、octet-stream、不认 Range）
+  for (const q of ['', '?inline=0', '?inline=true']) {
+    const r = await get(`/api/uploads/${id}/download${q}`, 'bytes=2-5');
+    assert.equal(r.status, 200, q);
+    assert.equal(r.headers.get('content-type'), 'application/octet-stream', q);
+    assert.match(r.headers.get('content-disposition') ?? '', /^attachment;/u);
+    assert.equal(r.headers.get('accept-ranges'), null);
+    assert.equal(r.headers.get('content-range'), null);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), voice, q);
+  }
+
+  // 6. 不能在页面里播放的类型带 inline=1 也按附件给
+  const pdfBytes = Buffer.from('%PDF-1.4 v93 not playable', 'utf8');
+  const pdf = await upload('说明.pdf', 'application/pdf', pdfBytes);
+  const asFile = await get(`/api/uploads/${pdf}/download?inline=1`, 'bytes=0-1');
+  assert.equal(asFile.status, 200);
+  assert.equal(asFile.headers.get('content-type'), 'application/octet-stream');
+  assert.match(asFile.headers.get('content-disposition') ?? '', /^attachment;/u);
+  assert.deepEqual(Buffer.from(await asFile.arrayBuffer()), pdfBytes);
+  assert.equal((await api(inline)).status, 401, '没登录照旧 401');
+});
+
+test('数据约定 v93（im_assist）：发件校验、回执结果过滤，回执后发件行只留 mode 和条数，只读旧行 15 分钟后删掉', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+  const messages = [{ sender: ' 林屿 ', text: '周三能上线吗？', at: 1765400000, msg_id: 'm1' }, { sender: '我', text: '可以', is_self: true }];
+  const post = (body) => api('/api/outbox', { method: 'POST', cookie, body });
+
+  // 1. 发件校验：带 topic_key、摘要带 intent 的不收；合法的收下，Covey 取到的是理过的 payload
+  assert.equal((await post({ op_id: 'assist-bad-1', kind: 'im_assist', topic_key: 'a'.repeat(32), payload: { mode: 'summary', messages } })).status, 400);
+  assert.equal((await post({ op_id: 'assist-bad-2', kind: 'im_assist', payload: { mode: 'summary', messages, intent: '概括' } })).status, 400);
+  const before = (await (await open('inbox?after=999999999', { key: SECOND_KEY })).json()).max_seq;
+  const okRes = await post({ op_id: 'assist-ok-1', kind: 'im_assist', payload: { mode: 'summary', messages, chat_title: '发布群', chat_kind: 'group' } });
+  assert.equal(okRes.status, 201, await okRes.clone().text());
+  const inbox = await (await open(`inbox?after=${before}`, { key: SECOND_KEY })).json();
+  const got = inbox.items.find((i) => i.op_id === 'assist-ok-1');
+  assert.ok(got, JSON.stringify(inbox).slice(0, 300));
+  assert.equal(got.kind, 'im_assist');
+  assert.deepEqual(got.payload.messages[0], { sender: '林屿', text: '周三能上线吗？', at: 1765400000, msg_id: 'm1' });
+
+  // 2. 回执：data 只留认得的字段（via 丢掉）；形状不对的改成 failed 并说明
+  const ack = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { results: [{ op_id: 'assist-ok-1', state: 'done', message: '', kind: 'im_assist', data: { ok: true, mode: 'summary', text: '- 周三上线', via: 'Codex', ms: 1500, used: 2 } }] },
+  });
+  assert.equal(ack.status < 300, true, await ack.clone().text());
+  const st = await (await api('/api/outbox/assist-ok-1', { cookie })).json();
+  assert.equal(st.state, 'done');
+  assert.deepEqual(st.data, { ok: true, mode: 'summary', text: '- 周三上线', ms: 1500, used: 2 });
+  assert.equal((await post({ op_id: 'assist-ok-2', kind: 'im_assist', payload: { mode: 'draft', messages, intent: '委婉推迟' } })).status, 201);
+  // 旧 Covey 不带 kind 时服务端自己查库认出 im_assist
+  await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ op_id: 'assist-ok-2', state: 'done', message: '', data: { ok: true, mode: 'draft' } }] } });
+  const st2 = await (await api('/api/outbox/assist-ok-2', { cookie })).json();
+  assert.equal(st2.state, 'failed');
+  assert.match(st2.message, /格式不对/u);
+  assert.equal(st2.data, undefined);
+
+  // 3. 直接对库验证：回执后 payload 只剩 mode、message_count（外加给页面取的 _data），超过 15 分钟的只读旧行删掉、写操作的行留着
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const stale = "INSERT INTO outbox(op_id, kind, payload, state, message, acked_at) VALUES ($1, $2, $3::jsonb, 'done', '', now() - interval '20 minutes')";
+    await pg.query(stale, ['assist-stale', 'im_assist', JSON.stringify({ mode: 'summary', message_count: 3 })]);
+    await pg.query(stale, ['send-stale', 'plugin_op', JSON.stringify({ action: 'im_send', plugin_id: 'demo-im', chat_id: 'c_1', text: 'hi' })]);
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'im_assist', $2::jsonb), ($3, 'im_assist', $4::jsonb)",
+      ['assist-db-1', JSON.stringify({ mode: 'summary', messages }), 'assist-db-2', JSON.stringify({ mode: 'draft', messages: messages.slice(0, 1), intent: '推迟' })],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'assist-db-1', state: 'done', message: '', kind: 'im_assist', data: { ok: true, mode: 'summary', text: '要点', via: 'Codex' } },
+        { op_id: 'assist-db-2', state: 'failed', message: '辅助模型没答出来', kind: 'im_assist' },
+      ],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq ASC')).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['assist-stale'], undefined, '超过 15 分钟、_data 已清的 im_assist 旧行删掉');
+    assert.ok(byId['send-stale'], '写操作的发件行不删');
+    assert.deepEqual(byId['assist-db-1'], { mode: 'summary', message_count: 2, _data: { ok: true, mode: 'summary', text: '要点' } });
+    assert.deepEqual(byId['assist-db-2'], { mode: 'draft', message_count: 1 }, '没带结果的回执也不留聊天原文和意图');
+  } finally {
+    await pg.close();
+  }
+});
+
 test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 兑换重定向闭环', async () => {
   const { createHash } = await import('node:crypto');
   const sha256 = (s) => createHash('sha256').update(s, 'utf8').digest('hex');

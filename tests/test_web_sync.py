@@ -304,7 +304,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 92)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 93)
         self.assertEqual(web_sync.CANVAS_FROM, 89)
         self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
@@ -315,9 +315,10 @@ class ContractTest(WebCase):
         self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
         self.assertIn("note_op", page_ops(self.state))
         for action in web_plugins.READ_ACTIONS:
-            # 聊天图片和头像、表情图各走一条道，不挡点击类读；一页消息的已读人数算静默刷新
+            # 聊天图片和头像、表情图各走一条道，不挡点击类读；一页消息的已读人数算静默刷新；链接预览一批一批单走
             lane = {
                 "im_media": "plugin-media", "im_avatars": "plugin-avatar", "im_emojis": "plugin-avatar", "im_read_state": "plugin-poll",
+                "im_link_preview": "plugin-preview",
             }.get(action, "plugin-read")
             self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
         for action in web_plugins.WRITE_ACTIONS:  # 本地消红点单走一条道，不排在带附件的发送后面

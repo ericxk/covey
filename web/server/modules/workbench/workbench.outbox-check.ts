@@ -6,6 +6,11 @@ import { BadRequestException } from '@nestjs/common';
 import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
+  IM_ASSIST_INTENT_MAX_CHARS,
+  IM_ASSIST_MESSAGES_MAX,
+  IM_ASSIST_MODES,
+  IM_ASSIST_PAYLOAD_MAX_BYTES,
+  IM_ASSIST_TEXT_MAX_CHARS,
   LAUNCH_RUN_MODES,
   OWNER_SEND_ACTIONS,
   OWNER_SEND_PICKS_MAX,
@@ -20,6 +25,9 @@ import {
   UPLOAD_MAX_FILES,
   type ArtifactFetchMode,
   type ArtifactFetchPayload,
+  type ImAssistMessage,
+  type ImAssistMode,
+  type ImAssistPayload,
   type OutboxRequest,
   type OwnerSendActPayload,
   type SayFile,
@@ -154,6 +162,86 @@ export function artifactFetchShape(payload: Record<string, unknown>, topicKey: s
   const mode: string = payload.mode === undefined ? 'preview' : str(payload.mode);
   if (!(ARTIFACT_FETCH_MODES as readonly string[]).includes(mode)) return { error: 'artifact_fetch 的 mode 不合法' };
   return { job_id: job, ...(key ? { key } : { name }), mode: mode as ArtifactFetchMode };
+}
+
+const IM_ASSIST_KEYS: readonly string[] = ['mode', 'messages', 'chat_title', 'chat_kind', 'reply_to_msg_id', 'intent'];
+const IM_ASSIST_MESSAGE_KEYS: readonly string[] = ['sender', 'text', 'at', 'msg_id', 'is_self'];
+const IM_ASSIST_CHAT_KINDS: readonly string[] = ['dm', 'group', 'topic'];
+/** 发件人显示名、会话名最多几个字 */
+const IM_ASSIST_SENDER_MAX_CHARS = 80;
+const IM_ASSIST_TITLE_MAX_CHARS = 120;
+
+/** im_assist 里的一段文字：去首尾空白，字数按码点数（[...s].length，emoji 算一个字，和 Bridge 用 Python len 数的一致）。
+ *  required 的去空白后不能是空的；可选的不带或空串都当没带。不是字符串、带 \0（库里的 jsonb 存不下）的不收 */
+function assistText(v: unknown, max: number, label: string, required: boolean): string | undefined | { error: string } {
+  if (v === undefined && !required) return undefined;
+  if (typeof v !== 'string' || v.includes('\0')) return { error: `im_assist 的 ${label} 要是文字` };
+  const clean: string = v.trim();
+  if (!clean) return required ? { error: `im_assist 的 ${label} 不能为空` } : undefined;
+  if ([...clean].length > max) return { error: `im_assist 的 ${label} 最多 ${max} 字` };
+  return clean;
+}
+
+/** v93：聊天区的只读 AI 辅助（群或话题摘要、拟回复草稿）：不带 topic_key、project_key；payload 是页面手上已有的几条消息正文，
+ *  reply_to_msg_id、intent 只在拟草稿（draft）时带。文字都去掉首尾空白，理过的 payload 按 UTF-8 不超过 IM_ASSIST_PAYLOAD_MAX_BYTES */
+export function imAssistShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): ImAssistPayload | { error: string } {
+  if (topicKey || projectKey) return { error: 'im_assist 不带 topic_key、project_key' };
+  const extra: string | undefined = Object.keys(payload).find((k: string) => !IM_ASSIST_KEYS.includes(k));
+  if (extra) return { error: `im_assist 不认识 ${extra}` };
+  if (!(IM_ASSIST_MODES as readonly unknown[]).includes(payload.mode)) return { error: 'im_assist 的 mode 只能是 summary 或 draft' };
+  const mode = payload.mode as ImAssistMode;
+  const raw: unknown = payload.messages;
+  if (!Array.isArray(raw) || !raw.length) return { error: 'im_assist 至少要带 1 条消息' };
+  if (raw.length > IM_ASSIST_MESSAGES_MAX) return { error: `im_assist 一次最多带 ${IM_ASSIST_MESSAGES_MAX} 条消息` };
+  const messages: ImAssistMessage[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return { error: `im_assist 的 messages[${i}] 要是对象` };
+    const m = item as Record<string, unknown>;
+    const bad: string | undefined = Object.keys(m).find((k: string) => !IM_ASSIST_MESSAGE_KEYS.includes(k));
+    if (bad) return { error: `im_assist 的 messages[${i}] 不认识 ${bad}` };
+    const sender = assistText(m.sender, IM_ASSIST_SENDER_MAX_CHARS, `messages[${i}].sender`, true);
+    if (typeof sender === 'object') return sender;
+    const text = assistText(m.text, IM_ASSIST_TEXT_MAX_CHARS, `messages[${i}].text`, true);
+    if (typeof text === 'object') return text;
+    const msgId = m.msg_id === undefined ? undefined : assistText(m.msg_id, 128, `messages[${i}].msg_id`, true);
+    if (typeof msgId === 'object') return msgId;
+    if (m.at !== undefined && !(typeof m.at === 'number' && Number.isFinite(m.at) && m.at >= 0)) {
+      return { error: `im_assist 的 messages[${i}].at 要是不小于 0 的秒数` };
+    }
+    if (m.is_self !== undefined && typeof m.is_self !== 'boolean') return { error: `im_assist 的 messages[${i}].is_self 要是布尔` };
+    messages.push({
+      sender: sender as string,
+      text: text as string,
+      ...(m.at !== undefined ? { at: m.at as number } : {}),
+      ...(msgId ? { msg_id: msgId } : {}),
+      ...(m.is_self !== undefined ? { is_self: m.is_self as boolean } : {}),
+    });
+  }
+  const title = assistText(payload.chat_title, IM_ASSIST_TITLE_MAX_CHARS, 'chat_title', false);
+  if (typeof title === 'object') return title;
+  if (payload.chat_kind !== undefined && !IM_ASSIST_CHAT_KINDS.includes(str(payload.chat_kind))) {
+    return { error: 'im_assist 的 chat_kind 只能是 dm、group 或 topic' };
+  }
+  if (mode !== 'draft' && (payload.reply_to_msg_id !== undefined || payload.intent !== undefined)) {
+    return { error: 'im_assist 只有拟回复草稿（mode 为 draft）时才带 reply_to_msg_id、intent' };
+  }
+  const replyTo = payload.reply_to_msg_id === undefined ? undefined : assistText(payload.reply_to_msg_id, 128, 'reply_to_msg_id', true);
+  if (typeof replyTo === 'object') return replyTo;
+  const intent = assistText(payload.intent, IM_ASSIST_INTENT_MAX_CHARS, 'intent', false);
+  if (typeof intent === 'object') return intent;
+  const out: ImAssistPayload = {
+    mode,
+    messages,
+    ...(title ? { chat_title: title } : {}),
+    ...(payload.chat_kind !== undefined ? { chat_kind: payload.chat_kind as ImAssistPayload['chat_kind'] } : {}),
+    ...(replyTo ? { reply_to_msg_id: replyTo } : {}),
+    ...(intent ? { intent } : {}),
+  };
+  if (Buffer.byteLength(JSON.stringify(out), 'utf8') > IM_ASSIST_PAYLOAD_MAX_BYTES) {
+    return { error: `带的消息太多，超过一次 ${IM_ASSIST_PAYLOAD_MAX_BYTES / 1024} KB 的上限，少选几条再试` };
+  }
+  return out;
 }
 
 /** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
@@ -545,6 +633,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'artifact_fetch') {
     // v88：按需打开一轮的某个产物（只读）；文件由 Covey 按任务自己的产物清单反查，这里只挡形状不对的
     const shape = artifactFetchShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
+  if (kind === 'im_assist') {
+    // v93：聊天区的只读 AI 辅助；Covey 答一次、经回执 data 返回，不写记录。存进发件箱的是理过的 payload
+    const shape = imAssistShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     for (const k of Object.keys(payload)) delete payload[k];
     Object.assign(payload, shape);

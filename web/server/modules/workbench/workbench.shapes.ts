@@ -11,6 +11,8 @@ import {
   FAILURE_ACTIONS,
   FAILURE_HOWS,
   HARNESS_ACTIONS,
+  IM_ASSIST_ERROR_CODES,
+  IM_ASSIST_MODES,
   OWNER_SEND_PICKS_MAX,
   OWNER_SEND_STATES,
   OWNER_SEND_TEXT_MAX,
@@ -25,6 +27,9 @@ import {
   type ChecklistState,
   type FailureAction,
   type HarnessAction,
+  type ImAssistErrorCode,
+  type ImAssistMode,
+  type ImAssistResult,
   type OwnerSendCandidate,
   type OwnerSendDraft,
   type OwnerSendRecipient,
@@ -199,6 +204,36 @@ export function artifactFetchResultOf(v: unknown): ArtifactFetchResult | undefin
     return { ...base, kind, reason: known, message: str(o.message).trim().slice(0, 300) || '这个产物在网页上打不开，请在飞书云空间打开' };
   }
   return undefined;
+}
+
+/** v93：im_assist 回执的正文（摘要或草稿）、出错说明最多几个字 */
+const IM_ASSIST_RESULT_TEXT_MAX_CHARS = 8000;
+const IM_ASSIST_ERROR_TEXT_MAX_CHARS = 240;
+
+/** v93：im_assist 回执里的辅助结果，只留认得的字段，字数按码点数（和 Bridge 用 Python len 数的一致）。
+ * ok 不是布尔、mode 不认识、text 不是文字或超过 8000 字、ok 却没有正文的算形状不对，返回 undefined，
+ * 收回执时（workbench.sync.service.ts ack）据此把这条改成 failed 并说明；可选字段（ms、truncated、used、error_code、error_text）
+ * 形状不对或超长的整项丢掉，不截断 */
+export function imAssistResultOf(v: unknown): ImAssistResult | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  if (typeof o.ok !== 'boolean' || !(IM_ASSIST_MODES as readonly unknown[]).includes(o.mode)) return undefined;
+  if (o.text !== undefined && (typeof o.text !== 'string' || [...o.text].length > IM_ASSIST_RESULT_TEXT_MAX_CHARS)) return undefined;
+  if (o.ok && !str(o.text).trim()) return undefined;
+  const count = (x: unknown): number | undefined => (typeof x === 'number' && Number.isInteger(x) && x >= 0 ? x : undefined);
+  const ms: number | undefined = count(o.ms);
+  const used: number | undefined = count(o.used);
+  const errorText: string = typeof o.error_text === 'string' && [...o.error_text].length <= IM_ASSIST_ERROR_TEXT_MAX_CHARS ? o.error_text : '';
+  return {
+    ok: o.ok,
+    mode: o.mode as ImAssistMode,
+    ...(typeof o.text === 'string' ? { text: o.text } : {}),
+    ...(ms !== undefined ? { ms } : {}),
+    ...(typeof o.truncated === 'boolean' ? { truncated: o.truncated } : {}),
+    ...(used !== undefined ? { used } : {}),
+    ...((IM_ASSIST_ERROR_CODES as readonly unknown[]).includes(o.error_code) ? { error_code: o.error_code as ImAssistErrorCode } : {}),
+    ...(errorText ? { error_text: errorText } : {}),
+  };
 }
 
 /** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?, window?, notice?}；形状不对返回 undefined */

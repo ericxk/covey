@@ -36,7 +36,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v92: 交付进度与网页版本，``settings`` 的 ``upgrade`` 条目多可选 ``pipeline``
+# The data contract this Covey speaks (docs/web.md 数据约定 v93: 聊天插件消息多 ``position``、语音转写和视频封面，``im_messages`` 带
+# ``thread_activity``、``effective_read_pos``、``at_me_pos``，新增只读 ``im_link_preview``、``im_emoji_catalog``、``im_chat_info``、
+# ``im_user_profile`` 与写 ``im_set_pin``、``im_set_mute``，``im_media`` 认 ``audio``、``media``，发件新增只读 ``im_assist``（聊天区 AI 摘要与拟回复）；
+# v92: 交付进度与网页版本，``settings`` 的 ``upgrade`` 条目多可选 ``pipeline``
 # （core/delivery_pipeline.py view，<=16 KiB，旧网页不认就丢掉），网页服务端的 /sync 应答多 ``web_rev``（构建它的核心提交）、``web_build``
 # 和 ``stale_tabs``（最近还在轮询的旧构建标签页数），Bridge 记进 <state>/web/peer.json（``peer_of``、PEER）；v91: 聊天插件取图分档（``im_media`` 的 ``variant``）、
 # 回执带图片编号；v90: 回答轮次 ``canvases`` 新增结构化原生宽屏视图（``CANVAS_NATIVE_FROM = 90``，``kind: "native"`` + ``spec`` 支持流程图、ECharts 数据图与可排序筛选排查对比表，不走 iframe、不执行模型代码；旧网页 <90 继续回落静态 PNG）；v89: 回答轮次可选带 ``canvases``（``CANVAS_FROM = 89``，每轮最多 4 份、单份源码 <=48 KiB、每轮总计 <=64 KiB），携带 ``covey figure`` 校验签发的响应式 HTML 片段供网页端隔离沙箱宽屏渲染、分屏展开与深浅色同步，飞书卡片与分享继续用已同步 PNG；v88: 一轮的产物多 ``key``（core/checkpoint.py artifact_key）和本机还没传上的普通文件的
@@ -83,7 +86,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 92
+CONTRACT_VERSION = 93
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -139,7 +142,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
-         "artifact_fetch")
+         "artifact_fetch", "im_assist")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).

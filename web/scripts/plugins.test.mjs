@@ -1279,3 +1279,160 @@ test('聊天互动 6 个动作：网页服务端入参校验与 Bridge 对称，
     assert.ok((API.PLUGIN_WRITE_ACTIONS).includes(act));
   }
 });
+
+test('聊天区 v93 的 6 个动作：链接预览、表情面板、会话资料、资料卡只读，置顶、免打扰是写；im_media 多收语音和视频', () => {
+  const shape = (p) => SP.pluginOpShape({ plugin_id: 'demo-im', ...p }, '', '');
+  const bad = (p) => 'error' in shape(p);
+
+  // im_link_preview：去首尾空白，url 和 msg_id 都相同的只留第一条，保持先后；scheme 大小写不敏感、原样保留
+  assert.deepEqual(
+    shape({
+      action: 'im_link_preview', entry_id: 'chat', chat_id: ' c_1 ',
+      items: [
+        { url: ' https://example.com/a ', msg_id: ' m1 ' },
+        { url: 'https://example.com/a', msg_id: 'm1' },
+        { url: 'HTTP://Example.com/b?q=1#x' },
+        { url: 'https://example.com/a' },
+      ],
+    }),
+    {
+      action: 'im_link_preview', plugin_id: 'demo-im', entry_id: 'chat', chat_id: 'c_1',
+      items: [{ url: 'https://example.com/a', msg_id: 'm1' }, { url: 'HTTP://Example.com/b?q=1#x' }, { url: 'https://example.com/a' }],
+    },
+  );
+  assert.equal(API.PLUGIN_IM_LINK_PREVIEW_MAX, 50);
+  assert.equal(API.PLUGIN_IM_LINK_URL_MAX_CHARS, 2048);
+  const many = (n) => Array.from({ length: n }, (_, i) => ({ url: `https://example.com/${i}` }));
+  assert.equal(shape({ action: 'im_link_preview', chat_id: 'c_1', items: many(50) }).items.length, 50);
+  // 字数按码点数：2048 个码点（含汉字）收，多一个不收
+  const head = 'https://e.cn/';
+  const longest = head + '中'.repeat(2048 - head.length);
+  assert.equal(shape({ action: 'im_link_preview', chat_id: 'c_1', items: [{ url: longest }] }).items[0].url, longest);
+  for (const items of [
+    [], 'https://example.com', many(51), ['https://example.com'], [{}], [{ url: 3 }], [{ url: '  ' }],
+    [{ url: `${longest}中` }], [{ url: 'ftp://example.com/a' }], [{ url: 'javascript:alert(1)' }], [{ url: '//example.com' }],
+    [{ url: 'https://' }], [{ url: 'https:///path' }], [{ url: 'https://?q' }], [{ url: 'https://exa mple.com' }],
+    [{ url: 'https://example.com/a\nb' }], [{ url: 'https://example.com/\u0007' }], [{ url: 'https://example.com/\tx' }],
+    [{ url: 'https://example.com', msg_id: '' }], [{ url: 'https://example.com', msg_id: 'm'.repeat(129) }],
+    [{ url: 'https://example.com', msg_id: 7 }], [{ url: 'https://example.com', title: 'x' }],
+  ]) {
+    assert.ok(bad({ action: 'im_link_preview', chat_id: 'c_1', items }), JSON.stringify(items).slice(0, 80));
+  }
+  assert.ok(bad({ action: 'im_link_preview', items: many(1) }), 'chat_id 必填');
+  assert.ok(bad({ action: 'im_link_preview', chat_id: 'c'.repeat(129), items: many(1) }));
+  assert.ok(bad({ action: 'im_link_preview', chat_id: 'c_1', items: many(1), msg_id: 'm1' }), '多余的键不收');
+
+  // im_emoji_catalog：只有插件和入口
+  assert.deepEqual(shape({ action: 'im_emoji_catalog' }), { action: 'im_emoji_catalog', plugin_id: 'demo-im' });
+  assert.deepEqual(shape({ action: 'im_emoji_catalog', entry_id: 'chat' }), { action: 'im_emoji_catalog', plugin_id: 'demo-im', entry_id: 'chat' });
+  assert.ok(bad({ action: 'im_emoji_catalog', chat_id: 'c_1' }));
+  assert.ok(bad({ action: 'im_emoji_catalog', entry_id: 'Bad Entry' }));
+
+  // im_chat_info：chat_id 必填
+  assert.deepEqual(shape({ action: 'im_chat_info', chat_id: ' c_1 ' }), { action: 'im_chat_info', plugin_id: 'demo-im', chat_id: 'c_1' });
+  for (const p of [{}, { chat_id: '' }, { chat_id: '  ' }, { chat_id: 'c'.repeat(129) }, { chat_id: 3 }, { chat_id: 'c_1', user_id: 'u1' }]) {
+    assert.ok(bad({ action: 'im_chat_info', ...p }), JSON.stringify(p).slice(0, 60));
+  }
+
+  // im_user_profile：user_id 必填，chat_id 可选
+  assert.deepEqual(shape({ action: 'im_user_profile', user_id: ' u_1 ' }), { action: 'im_user_profile', plugin_id: 'demo-im', user_id: 'u_1' });
+  assert.deepEqual(shape({ action: 'im_user_profile', user_id: 'u_1', chat_id: 'c_1' }), {
+    action: 'im_user_profile', plugin_id: 'demo-im', user_id: 'u_1', chat_id: 'c_1',
+  });
+  for (const p of [{}, { chat_id: 'c_1' }, { user_id: '' }, { user_id: 'u'.repeat(129) }, { user_id: 'u_1', chat_id: 'c'.repeat(129) }, { user_id: 'u_1', msg_id: 'm1' }]) {
+    assert.ok(bad({ action: 'im_user_profile', ...p }), JSON.stringify(p).slice(0, 60));
+  }
+
+  // im_set_pin / im_set_mute：chat_id 必填，开关必须是布尔，false 也照样带上
+  for (const [action, flag, other] of [['im_set_pin', 'pinned', 'muted'], ['im_set_mute', 'muted', 'pinned']]) {
+    for (const on of [true, false]) {
+      assert.deepEqual(shape({ action, chat_id: 'c_1', [flag]: on }), { action, plugin_id: 'demo-im', chat_id: 'c_1', [flag]: on });
+    }
+    for (const p of [{ chat_id: 'c_1' }, { chat_id: 'c_1', [flag]: 'true' }, { chat_id: 'c_1', [flag]: 1 }, { [flag]: true },
+      { chat_id: 'c'.repeat(129), [flag]: true }, { chat_id: 'c_1', [flag]: true, [other]: true }]) {
+      assert.ok(bad({ action, ...p }), `${action} ${JSON.stringify(p).slice(0, 60)}`);
+    }
+  }
+
+  // im_media：kind 多了 audio、media；variant 对它们和对 file 一样（照常校验、原样带上）
+  assert.deepEqual(API.PLUGIN_IM_MEDIA_KINDS, ['image', 'sticker', 'file', 'audio', 'media']);
+  const media = { action: 'im_media', chat_id: 'c_1', msg_id: 'm1', resource_key: 'r1' };
+  for (const kind of API.PLUGIN_IM_MEDIA_KINDS) assert.equal(shape({ ...media, kind }).kind, kind);
+  assert.equal(shape(media).kind, 'image', '不带 kind 的当图片');
+  for (const kind of ['audio', 'media']) {
+    assert.deepEqual(shape({ ...media, kind, variant: 'thumb' }), { ...shape({ ...media, kind: 'file', variant: 'thumb' }), kind });
+    assert.ok(bad({ ...media, kind, variant: 'huge' }));
+  }
+  for (const kind of ['video', 'voice', '', 3]) assert.ok(bad({ ...media, kind }), String(kind));
+
+  // 只读的进重读限流和 2 秒去重；写的不进
+  for (const act of ['im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile']) {
+    assert.equal(SP.isPluginReadAction(act), true, act);
+    assert.equal(SP.isPluginHeavyReadAction(act), true, act);
+    assert.equal(SP.isPluginReadDedupeAction(act), true, act);
+  }
+  for (const act of ['im_set_pin', 'im_set_mute']) {
+    assert.equal(SP.isPluginReadAction(act), false, `${act} 是写`);
+    assert.equal(SP.isPluginHeavyReadAction(act), false, act);
+    assert.equal(SP.isPluginReadDedupeAction(act), false, `${act} 绝不能被 2 秒去重吞掉`);
+    assert.ok(API.PLUGIN_WRITE_ACTIONS.includes(act));
+  }
+});
+
+test('附件内联播放（v93）：能播放的类型和大小、单段 Range 三种写法、多段与别的单位回全量、不可满足回 416、按记下的段长跨段切片', async () => {
+  const D = await import('../server/modules/workbench/workbench.download.ts');
+
+  // 能不能内联：去掉参数、去空白、小写后在白名单里，且 0 < size ≤ 上限
+  assert.equal(D.inlineMediaMime('audio/ogg; codecs=opus', 10), 'audio/ogg');
+  assert.equal(D.inlineMediaMime(' Video/MP4 ', 10), 'video/mp4');
+  assert.equal(D.inlineMediaMime('audio/mpeg', API.INLINE_MEDIA_MAX_BYTES), 'audio/mpeg');
+  for (const [mime, size] of [['audio/mpeg', 0], ['audio/mpeg', API.INLINE_MEDIA_MAX_BYTES + 1], ['text/html', 10],
+    ['image/svg+xml', 10], ['application/octet-stream', 10], ['video/mp4x', 10], ['', 10]]) {
+    assert.equal(D.inlineMediaMime(mime, size), null, `${mime} ${size}`);
+  }
+  assert.equal(D.contentDisposition('inline', '语音 "1".ogg'), `inline; filename="__ _1_.ogg"; filename*=UTF-8''${encodeURIComponent('语音 "1".ogg')}`);
+  assert.equal(D.contentDisposition('attachment', '全中文'), `attachment; filename="___"; filename*=UTF-8''${encodeURIComponent('全中文')}`);
+
+  // 单段三种写法；终点超过末尾的截到末尾
+  const size = 100;
+  const ok = [
+    ['bytes=0-9', 0, 9], ['bytes=90-', 90, 99], ['bytes=-10', 90, 99], ['bytes=-500', 0, 99],
+    ['bytes=95-200', 95, 99], ['BYTES= 5-5 ', 5, 5], ['bytes=0-', 0, 99], ['bytes=99-99', 99, 99],
+  ];
+  for (const [header, start, end] of ok) assert.deepEqual(D.parseByteRange(header, size), { start, end }, header);
+  // 不带、多段、别的单位：忽略 Range，回全量
+  for (const header of [undefined, '', '  ', 'bytes=0-1,5-6', 'bytes=0-1, 5-', 'items=0-1']) {
+    assert.equal(D.parseByteRange(header, size), 'full', String(header));
+  }
+  // 语法错、起点越界、-0、倒着的：416
+  for (const header of ['bytes=100-', 'bytes=100-200', 'bytes=-0', 'bytes=5-3', 'bytes=abc', 'bytes=-', 'bytes=1.5-2', 'bytes=0-1 x', 'bytes=--1', 'bytes=']) {
+    assert.equal(D.parseByteRange(header, size), 'unsatisfiable', header);
+  }
+  assert.equal(D.parseByteRange('bytes=0-', 0), 'unsatisfiable', '空文件取不到任何字节');
+
+  // 按记下的段长切：三段 4、3、5 字节（不是等长）
+  const file = Buffer.from('abcdefghijkl');
+  const parts = [{ n: 0, bytes: 4 }, { n: 1, bytes: 3 }, { n: 2, bytes: 5 }];
+  const bufs = [file.subarray(0, 4), file.subarray(4, 7), file.subarray(7, 12)];
+  assert.deepEqual(D.planPartSlices(parts, 12, { start: 2, end: 5 }), [{ n: 0, from: 2, to: 4, bytes: 4 }, { n: 1, from: 0, to: 2, bytes: 3 }]);
+  assert.deepEqual(D.planPartSlices(parts, 12, { start: 4, end: 6 }), [{ n: 1, from: 0, to: 3, bytes: 3 }], '正好一整段只读这一段');
+  assert.deepEqual(D.planPartSlices(parts, 12, { start: 11, end: 11 }), [{ n: 2, from: 4, to: 5, bytes: 5 }], '只读最后一段');
+  assert.equal(D.planPartSlices(parts, 12, { start: 0, end: 11 }).length, 3);
+  // 任意起止都切得和整个文件的那一截一样
+  for (let start = 0; start < 12; start += 1) {
+    for (let end = start; end < 12; end += 1) {
+      const got = Buffer.concat(D.planPartSlices(parts, 12, { start, end }).map((s) => bufs[s.n].subarray(s.from, s.to)));
+      assert.deepEqual(got, file.subarray(start, end + 1), `${start}-${end}`);
+    }
+  }
+  // 解析和切片连起来：最后 5 个字节跨两段
+  const tail = D.parseByteRange('bytes=-5', 12);
+  assert.deepEqual(D.planPartSlices(parts, 12, tail).map((s) => s.n), [2]);
+  const mid = D.parseByteRange('bytes=3-7', 12);
+  assert.deepEqual(D.planPartSlices(parts, 12, mid).map((s) => s.n), [0, 1, 2]);
+  // 记录对不上就报错，不硬切
+  assert.throws(() => D.planPartSlices([{ n: 0, bytes: 4 }, { n: 1, bytes: 3 }, { n: 2, bytes: 4 }], 12, { start: 0, end: 1 }), /对不上/u);
+  assert.throws(() => D.planPartSlices([{ n: 0, bytes: 4 }, { n: 2, bytes: 8 }], 12, { start: 0, end: 1 }), /记录不对/u);
+  assert.throws(() => D.planPartSlices([{ n: 0, bytes: 12 }, { n: 1, bytes: 0 }], 12, { start: 0, end: 1 }), /记录不对/u);
+  assert.throws(() => D.planPartSlices(parts, 12, { start: 5, end: 12 }), /不在/u);
+});

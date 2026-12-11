@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -77,7 +78,17 @@ IM_TEXT_MAX_BYTES = 12 * 1024
 IM_SEND_WITH_FILES_TIMEOUT = 90.0
 IM_MEDIA_MAX_BYTES = 2 * 1024
 IM_MEDIA_FILE_TIMEOUT = 60.0
-IM_MEDIA_KINDS = ("image", "sticker", "file")
+# What ``im_media`` fetches: pictures (image, sticker) go to the page's image channel, the rest (a file, a voice message
+# ``audio``, a video ``media``) to its chunked uploads.
+IM_MEDIA_KINDS = ("image", "sticker", "file", "audio", "media")
+IM_MEDIA_FILE_KINDS = frozenset({"file", "audio", "media"})
+# Audio and video the page may play inline from /api/uploads/:id/download?inline=1 (web/shared/api.interface.ts
+# INLINE_MEDIA_MIMES and INLINE_MEDIA_MAX_BYTES, which the page's server enforces again): the type without parameters.
+IM_INLINE_MEDIA_MIMES = frozenset({
+    "audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/opus", "audio/wav", "audio/webm", "audio/x-wav",
+    "video/mp4", "video/ogg", "video/quicktime", "video/webm",
+})
+IM_INLINE_MEDIA_MAX_BYTES = 20 * 1024 * 1024
 # Which size of a chat picture im_media sends up: the thumbnail a bubble draws, or the full size the page asks for when the owner
 # opens the picture (data contract v91). The plugin is told too (``im.media`` ``variant``): a thumbnail need not be the original.
 IM_MEDIA_VARIANTS = ("thumb", "full")
@@ -113,6 +124,21 @@ IM_EDIT_MAX_BYTES = 20 * 1024
 IM_THREAD_PREVIEW_MAX = 2
 IM_THREAD_PREVIEW_TEXT_MAX_CHARS = 200
 IM_SEARCH_HIT_SOURCES = frozenset({"local", "remote"})
+IM_REACTION_USERS_MAX = 20
+IM_TRANSCRIPT_MAX_CHARS = 4000
+IM_COVER_SIDE_MAX = 100_000
+IM_THREAD_ACTIVITY_MAX = 3
+IM_LINK_PREVIEW_MAX = 50
+IM_LINK_URL_MAX_CHARS = 2048
+IM_LINK_PREVIEW_MAX_BYTES = 64 * 1024
+IM_EMOJI_CATALOG_MAX_BYTES = 96 * 1024
+IM_EMOJI_GROUPS_MAX = 32
+IM_EMOJI_CATALOG_KEYS_MAX = 1200
+IM_CHAT_INFO_MAX_BYTES = 32 * 1024
+IM_ANNOUNCEMENT_MAX_CHARS = 4000
+IM_USER_PROFILE_MAX_BYTES = 16 * 1024
+IM_CHAT_STATE_MAX_BYTES = 4 * 1024
+_DOC_TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
 WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
 WORKBENCH_DIRTY_MAX_BYTES = 1024
@@ -144,9 +170,13 @@ IM_READ_ACTIONS = (
     "im_merge_forward",
     "im_emojis",
     "im_read_state",
+    "im_link_preview",
+    "im_emoji_catalog",
+    "im_chat_info",
+    "im_user_profile",
 )
 WORKBENCH_READ_ACTIONS = (*IM_READ_ACTIONS, "workbench_view")
-IM_WRITE_ACTIONS = ("im_send", "im_reply", "im_mark_read", "im_forward", "im_recall", "im_edit")
+IM_WRITE_ACTIONS = ("im_send", "im_reply", "im_mark_read", "im_forward", "im_recall", "im_edit", "im_set_pin", "im_set_mute")
 WORKBENCH_WRITE_ACTIONS = (*IM_WRITE_ACTIONS, "workbench_action")
 
 READ_ACTIONS = (
@@ -208,12 +238,18 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "im_merge_forward": ("im.merge_forward", 20.0, IM_MERGE_FORWARD_MAX_BYTES),
     "im_emojis": ("im.emojis", 30.0, IM_EMOJIS_MAX_BYTES),
     "im_read_state": ("im.read_state", 15.0, IM_READ_STATE_MAX_BYTES),
+    "im_link_preview": ("im.link_preview", 20.0, IM_LINK_PREVIEW_MAX_BYTES),
+    "im_emoji_catalog": ("im.emoji_catalog", 15.0, IM_EMOJI_CATALOG_MAX_BYTES),
+    "im_chat_info": ("im.chat_info", 15.0, IM_CHAT_INFO_MAX_BYTES),
+    "im_user_profile": ("im.user_profile", 15.0, IM_USER_PROFILE_MAX_BYTES),
     "im_send": ("im.send", 20.0, IM_SEND_MAX_BYTES),
     "im_reply": ("im.reply", 20.0, IM_SEND_MAX_BYTES),
     "im_mark_read": ("im.mark_read", 10.0, IM_MARK_READ_MAX_BYTES),
     "im_forward": ("im.forward", 30.0, IM_SEND_MAX_BYTES),
     "im_recall": ("im.recall", 15.0, IM_RECALL_MAX_BYTES),
     "im_edit": ("im.edit", 20.0, IM_EDIT_MAX_BYTES),
+    "im_set_pin": ("im.set_pin", 15.0, IM_CHAT_STATE_MAX_BYTES),
+    "im_set_mute": ("im.set_mute", 15.0, IM_CHAT_STATE_MAX_BYTES),
     "workbench_view": ("workbench.view", 15.0, WORKBENCH_VIEW_MAX_BYTES),
     "workbench_action": ("workbench.action", 20.0, WORKBENCH_ACTION_MAX_BYTES),
 }
@@ -228,7 +264,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.threads": "拉取话题群的话题卡片列表与最新回复预览",
     "im.thread_messages": "拉取单个话题串的主贴与按位次正序排列的回复流",
     "im.members": "拉取群成员列表供 @ 补全与头像展示",
-    "im.media": "按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图）",
+    "im.media": "按消息与资源键下载图片、普通文件、语音或视频到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图）",
     "im.avatars": "批量拉取联系人与群头像（单次最多 20 个键）",
     "im.send": "在工作台聊天页向目标会话发送文本、图片、文件或新话题",
     "im.reply": "在工作台聊天页回复指定消息或话题（可附带图片或文件）",
@@ -239,6 +275,12 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.forward": "把一条或几条消息逐条或合并转发到别的会话（写操作，三态回执）",
     "im.recall": "撤回使用者自己发出的一条消息（写操作）",
     "im.edit": "编辑使用者自己发出的一条文本消息（写操作）",
+    "im.link_preview": "按需把消息里的链接换成标题和预览卡（只读，单次最多 50 条，不在后台批量扫）",
+    "im.emoji_catalog": "拉取表情面板的分组和表情 key、名称（只读，表情图仍走 im.emojis）",
+    "im.chat_info": "拉取一个会话的资料和群公告（只读，文档公告只给链接、不预读）",
+    "im.user_profile": "拉取一个人的资料卡（只读）",
+    "im.set_pin": "置顶或取消置顶一个会话（写操作，改原平台的会话列表，不碰已读）",
+    "im.set_mute": "打开或关闭一个会话的免打扰（写操作，改原平台的会话列表，不碰已读）",
     "workbench.view": "拉取 list_detail 或 dashboard 工作台页面数据",
     "workbench.action": "执行工作台页面触发的动作",
 }
@@ -280,6 +322,12 @@ IM_ACTION_CAPABILITY: dict[str, tuple[str, str]] = {
     "im_forward": ("forward_message", "这个聊天插件不支持转发消息"),
     "im_recall": ("recall_own_message", "这个聊天插件不支持撤回消息"),
     "im_edit": ("edit_own_message", "这个聊天插件不支持编辑消息"),
+    "im_link_preview": ("link_preview", "这个聊天插件不提供链接预览"),
+    "im_emoji_catalog": ("emoji_catalog", "这个聊天插件不提供表情面板"),
+    "im_chat_info": ("chat_info", "这个聊天插件不提供会话资料"),
+    "im_user_profile": ("user_profile", "这个聊天插件不提供资料卡"),
+    "im_set_pin": ("set_chat_pin", "这个聊天插件不支持置顶会话"),
+    "im_set_mute": ("set_chat_mute", "这个聊天插件不支持免打扰"),
 }
 _MANAGED_LIST_FIELD_TYPES = frozenset({"text", "select"})
 _MANAGED_LIST_TONES = frozenset({"ok", "done", "run", "wait", "warn", "fail", "stop"})
@@ -885,7 +933,28 @@ def _normalize_summary_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> di
                 previews.append({"sender": sender.strip(), "text": text.strip()})
         if previews:
             out["previews"] = previews
+    doc_type = raw.get("doc_type")
+    if isinstance(doc_type, str) and _DOC_TYPE_RE.fullmatch(doc_type.strip().lower()):
+        out["doc_type"] = doc_type.strip().lower()
+    for key in ("icon_key", "cover_key"):
+        value = _key_text(raw.get(key), 256)
+        if value:
+            out[key] = value
     return out
+
+
+def _key_text(raw: Any, limit: int) -> str:
+    """An id or a resource key from the plugin: a non-empty string of at most ``limit`` characters, trimmed; else ''."""
+    if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > limit or "\x00" in raw:
+        return ""
+    return raw.strip()
+
+
+def _count(raw: Any, lo: int = 0, hi: int = IM_POS_MAX) -> int | None:
+    """A whole number from the plugin within [lo, hi] (a bool is not one), else None."""
+    if isinstance(raw, int) and not isinstance(raw, bool) and lo <= raw <= hi:
+        return raw
+    return None
 
 
 def _normalize_link_cards(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
@@ -928,7 +997,7 @@ def _normalize_reactions(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[
         raw_users = entry.get("users")
         if isinstance(raw_users, list):
             users: list[str] = []
-            for raw_u in raw_users[:5]:
+            for raw_u in raw_users[:IM_REACTION_USERS_MAX]:  # How many in all is ``count``.
                 uname, _ = _clean_card_text(raw_u, redactor, 40)
                 if uname.strip():
                     users.append(uname.strip())
@@ -962,6 +1031,68 @@ def _normalize_thread_preview(raw: Any, redactor: plugin_logs.PluginLogRing) -> 
             item["created_at"] = created
         elif isinstance(created, str) and created.strip():
             item["created_at"] = _clip_chars(created, 64)
+        out.append(item)
+    return out
+
+
+def _normalize_attachment_media(attachments: Any, raw: Any, redactor: plugin_logs.PluginLogRing) -> None:
+    """Checks, in place on the sanitized ``attachments``, what a voice or video attachment adds (from the plugin's ``raw``):
+    ``transcript`` (the platform's own text of a voice message, clipped at IM_TRANSCRIPT_MAX_CHARS with an ellipsis), and
+    ``cover_key`` with ``cover_width`` / ``cover_height`` (a video's cover picture, fetched as an ``image`` by ``im_media``).
+    A field that does not hold is dropped; ``cover_image_id`` is the Bridge's own (web_plugin_images), never the plugin's."""
+    if not isinstance(attachments, list) or not isinstance(raw, list):
+        return
+    for att, raw_att in zip(attachments, raw):
+        if not isinstance(att, dict) or not isinstance(raw_att, dict):
+            continue
+        for key in ("transcript", "cover_key", "cover_width", "cover_height", "cover_image_id"):
+            att.pop(key, None)
+        transcript, _ = _clean_card_text(raw_att.get("transcript"), redactor, IM_TRANSCRIPT_MAX_CHARS)
+        if transcript.strip():
+            att["transcript"] = transcript.strip()
+        cover = _key_text(raw_att.get("cover_key"), 256)
+        if not cover:
+            continue
+        att["cover_key"] = cover
+        for side in ("cover_width", "cover_height"):
+            value = _count(raw_att.get(side), 1, IM_COVER_SIDE_MAX)
+            if value is not None:
+                att[side] = value
+
+
+def _im_thread_activity(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
+    """``thread_activity`` of a latest ``im_messages`` page: threads with replies newer than the page's newest message that
+    live only inside the thread, newest first. Kept: at most IM_THREAD_ACTIVITY_MAX groups (the plugin sends no more), each
+    with its root, thread (a one-on-one chat's thread is its root's id) and root title; the rest of a group is optional and
+    dropped field by field when it does not hold. An empty list stays empty: the page replaces what it showed with it."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw:
+        if len(out) >= IM_THREAD_ACTIVITY_MAX:
+            break
+        if not isinstance(entry, dict):
+            continue
+        root, thread = _key_text(entry.get("root_msg_id"), 128), _key_text(entry.get("thread_id"), 128)
+        title, _ = _clean_card_text(entry.get("root_title"), redactor, IM_THREAD_PREVIEW_TEXT_MAX_CHARS)
+        if not root or not thread or not title.strip():
+            continue
+        item: dict[str, Any] = {"root_msg_id": root, "thread_id": thread, "root_title": title.strip()}
+        for key in ("latest_msg_id", "sender_id"):
+            value = _key_text(entry.get(key), 128)
+            if value:
+                item[key] = value
+        for key, limit in (("sender_name", 80), ("summary", IM_THREAD_PREVIEW_TEXT_MAX_CHARS)):
+            text, _ = _clean_card_text(entry.get(key), redactor, limit)
+            if text.strip():
+                item[key] = text.strip()
+        created = entry.get("created_at")  # Seconds, a fraction allowed.
+        if isinstance(created, (int, float)) and not isinstance(created, bool) and 0 <= created < 1e11:
+            item["created_at"] = created
+        for key in ("new_reply_count", "reply_count"):
+            value = _count(entry.get(key))
+            if value is not None:
+                item[key] = value
         out.append(item)
     return out
 
@@ -1793,6 +1924,35 @@ def _id_list(raw: Any, label: str, most: int, max_len: int = 128) -> list[str]:
     return out
 
 
+def _link_items(raw: Any) -> list[dict[str, str]]:
+    """The links of ``im_link_preview``: 1..IM_LINK_PREVIEW_MAX ``{url, msg_id?}``, each url http(s) with a host, without
+    blanks, at most IM_LINK_URL_MAX_CHARS; repeats (same url and message) kept once, in order."""
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("im_link_preview 的 items 要是非空列表")
+    if len(raw) > IM_LINK_PREVIEW_MAX:
+        raise ValueError(f"im_link_preview 一次最多 {IM_LINK_PREVIEW_MAX} 条链接")
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) - {"url", "msg_id"}:
+            raise ValueError("im_link_preview 的 items 每项只能有 url 和 msg_id")
+        url = item.get("url").strip() if isinstance(item.get("url"), str) else ""
+        parts = urlsplit(url)
+        if (
+            not url or len(url) > IM_LINK_URL_MAX_CHARS or any(ch.isspace() or ord(ch) < 32 for ch in url)
+            or parts.scheme.lower() not in ("http", "https") or not parts.netloc
+        ):
+            raise ValueError("im_link_preview 里有不合法的链接")
+        row = {"url": url}
+        if item.get("msg_id") is not None:
+            msg_id = _key_text(item["msg_id"], 128)
+            if not msg_id:
+                raise ValueError("im_link_preview 的 msg_id 不合法")
+            row["msg_id"] = msg_id
+        if row not in out:
+            out.append(row)
+    return out
+
+
 def _validate_json_obj(raw: Any, label: str, max_bytes: int) -> dict[str, Any]:
     if raw is None:
         return {}
@@ -1987,7 +2147,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             raise ValueError(f"im_media 缺少 {'、'.join(missing)}")
         kind = str(payload.get("kind") or "image").strip()
         if kind not in IM_MEDIA_KINDS:
-            raise ValueError("im_media 的 kind 只能是 image、sticker 或 file")
+            raise ValueError("im_media 的 kind 只能是 image、sticker、file、audio 或 media")
         out = {
             "action": action,
             "plugin_id": pid,
@@ -2123,6 +2283,49 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
         if _json_bytes(out) > IM_SEND_MAX_BYTES:
             raise ValueError(f"im_edit 请求载荷超过 {IM_SEND_MAX_BYTES // 1024} KB 上限")
         return out
+
+    if action == "im_link_preview":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "items"), action)
+        chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+        if not chat_id:
+            raise ValueError("im_link_preview 的 chat_id 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "chat_id": chat_id,
+            "items": _link_items(payload.get("items")),
+        }
+
+    if action == "im_emoji_catalog":
+        _check_keys(payload, ("action", "plugin_id", "entry_id"), action)
+        return {"action": action, "plugin_id": pid, "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32)}
+
+    if action in ("im_chat_info", "im_user_profile"):
+        keys = ("chat_id",) if action == "im_chat_info" else ("user_id", "chat_id")
+        _check_keys(payload, ("action", "plugin_id", "entry_id", *keys), action)
+        out = {"action": action, "plugin_id": pid, "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32)}
+        for name in keys:
+            out[name] = _opt_str(payload, name, None, name, 128)
+        if not out[keys[0]]:
+            raise ValueError(f"{action} 的 {keys[0]} 不能为空")
+        return out
+
+    if action in ("im_set_pin", "im_set_mute"):
+        flag = "pinned" if action == "im_set_pin" else "muted"
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", flag), action)
+        chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+        if not chat_id:
+            raise ValueError(f"{action} 的 chat_id 不能为空")
+        if not isinstance(payload.get(flag), bool):
+            raise ValueError(f"{action} 的 {flag} 要是 true 或 false")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "chat_id": chat_id,
+            flag: payload[flag],
+        }
 
     if action == "im_members":
         _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "query", "cursor", "limit"), action)
@@ -3555,6 +3758,12 @@ class WebPlugins:
             "im_forward": self._act_im_forward,
             "im_recall": self._act_im_own_message,
             "im_edit": self._act_im_own_message,
+            "im_link_preview": self._act_im_link_preview,
+            "im_emoji_catalog": self._act_im_emoji_catalog,
+            "im_chat_info": self._act_im_chat_info,
+            "im_user_profile": self._act_im_user_profile,
+            "im_set_pin": self._act_im_chat_state,
+            "im_set_mute": self._act_im_chat_state,
             "workbench_view": self._act_workbench_rpc,
             "workbench_action": self._act_workbench_rpc,
             "preview": self._act_preview,
@@ -3923,7 +4132,30 @@ class WebPlugins:
                 sanitized[flag] = True
             else:
                 sanitized.pop(flag, None)
+        # The message's place in its chat, which the page compares with ``effective_read_pos`` and ``at_me_pos``.
+        position = _count(raw_msg.get("position"), 1)
+        if position is not None:
+            sanitized["position"] = position
+        else:
+            sanitized.pop("position", None)
+        _normalize_attachment_media(sanitized.get("attachments"), raw_msg.get("attachments"), redactor)
         return sanitized
+
+    @staticmethod
+    def _im_page_marks(raw: dict[str, Any], sanitized: dict[str, Any], redactor: plugin_logs.PluginLogRing) -> None:
+        """What a page of ``im_messages`` or ``im_thread_messages`` says beside its messages, checked in place:
+        ``thread_activity`` (_im_thread_activity; an empty list stays, it clears what the page showed), and the positions the
+        page draws its 以下为新消息 line and its 有人@我 jump from: ``effective_read_pos`` (where the owner had read up to) and
+        ``at_me_pos`` (the newest unread message mentioning him), each a non-negative whole number or left out."""
+        sanitized.pop("thread_activity", None)
+        if isinstance(raw.get("thread_activity"), list):
+            sanitized["thread_activity"] = _im_thread_activity(raw["thread_activity"], redactor)
+        for key in ("effective_read_pos", "at_me_pos"):
+            value = _count(raw.get(key))
+            if value is not None:
+                sanitized[key] = value
+            else:
+                sanitized.pop(key, None)
 
     def _enforce_workbench_result_budget(self, action: str, result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         if _json_bytes(result) <= max_bytes:
@@ -4101,6 +4333,7 @@ class WebPlugins:
         assert isinstance(sanitized, dict)
         if action == "im_messages":
             sanitized["readonly_preserved"] = True
+            self._im_page_marks(resp, sanitized, redactor)
             if raw_msgs is not None:
                 sanitized["messages"] = [
                     self._sanitize_im_message_item(msg, redactor) if isinstance(msg, dict) else msg
@@ -4135,6 +4368,7 @@ class WebPlugins:
                 sanitized["threads"] = norm_threads
         elif action == "im_thread_messages":
             sanitized["readonly_preserved"] = True
+            self._im_page_marks(resp, sanitized, redactor)
             if raw_root_msg is not None:
                 sanitized["root_message"] = self._sanitize_im_message_item(raw_root_msg, redactor)
             if raw_msgs is not None:
@@ -4153,6 +4387,11 @@ class WebPlugins:
                 summary = _im_chats_summary(sanitized.pop("summary"))
                 if summary:
                     sanitized["summary"] = summary
+            # A chat whose latest message lives only inside a thread: its row says so (the page writes 回复话题： before it).
+            for rows_key in ("chats", "pinned"):
+                for row in sanitized.get(rows_key) if isinstance(sanitized.get(rows_key), list) else ():
+                    if isinstance(row, dict) and row.get("last_message_in_thread") is not True:
+                        row.pop("last_message_in_thread", None)
         if action in ("im_messages", "im_threads", "im_thread_messages"):
             self._attach_known_images(pid, entry, clean, sanitized)
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
@@ -4190,9 +4429,10 @@ class WebPlugins:
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
         _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
         caps = entry.capabilities_dict()
-        if kind == "file":
+        if kind in IM_MEDIA_FILE_KINDS:
             if not caps.get("media_file_read"):
-                data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里下载文件"}
+                words = "这个聊天插件不支持在网页里下载文件" if kind == "file" else "这个聊天插件不支持在网页里播放语音和视频"
+                data = {"ok": False, "error_code": "unsupported", "error_text": words}
                 return data["error_text"], data, False
             if self.put_file is None:
                 raise ValueError("网页文件通道还没准备好，稍后再试")
@@ -4274,7 +4514,10 @@ class WebPlugins:
         return shown
 
     def _im_media_file(self, mgr: PluginManager, pid: str, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
-        """A chat file (im_media kind "file") through the page's chunked uploads."""
+        """A chat file, voice message or video (im_media kind ``file``, ``audio``, ``media``) through the page's chunked
+        uploads. A voice message or video whose type the page plays inline (IM_INLINE_MEDIA_MIMES, at most
+        IM_INLINE_MEDIA_MAX_BYTES) is ``playable``: the page plays it from /api/uploads/:id/download?inline=1; any other is
+        downloaded as a file. A type the plugin does not say is guessed from the file name for those two."""
         rpc_method, _, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
         params = {name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}
         redactor = mgr.supervisor.log_ring(pid)
@@ -4298,15 +4541,23 @@ class WebPlugins:
         raw_name = resp.get("file_name") if isinstance(resp.get("file_name"), str) else ""
         if not raw_name.strip():
             raw_name = Path(str(resp.get("file_path") or "file")).name
-        raw_mime_str = str(resp.get("mime_type") or "application/octet-stream").strip()
+        raw_mime_str = str(resp.get("mime_type") or "").strip()
+        if not raw_mime_str and clean["kind"] != "file":
+            raw_mime_str = mimetypes.guess_type(raw_name)[0] or ""
         raw_mime = raw_mime_str if raw_mime_str and len(raw_mime_str) <= 128 else "application/octet-stream"
         uploaded = self.put_file(raw_bytes, web_files.safe_name(raw_name, raw_mime), raw_mime)
-        return "已取到文件", {
+        out = {
             "file_id": uploaded["id"],
             "name": uploaded["name"],
             "mime": uploaded["mime"],
             "size": uploaded["size"],
-        }, False
+        }
+        if clean["kind"] == "file":
+            return "已取到文件", out, False
+        base_mime = str(uploaded["mime"]).split(";", 1)[0].strip().lower()
+        if base_mime in IM_INLINE_MEDIA_MIMES and 0 < int(uploaded["size"]) <= IM_INLINE_MEDIA_MAX_BYTES:
+            out["playable"] = True
+        return ("已取到语音" if clean["kind"] == "audio" else "已取到视频"), out, False
 
     def _prewarm_picture(self, task: web_plugin_images.Picture) -> None:
         """One picture of a page of messages the page does not have yet (web_plugin_images.Prewarm), fetched and sent up as a
@@ -4638,31 +4889,13 @@ class WebPlugins:
         if entry is None:
             data = self._im_unsupported(action)
             return data["error_text"], data, False
-        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
-        params = {k: v for k, v in clean.items() if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)}
-        if clean.get("entry_id"):
-            params["entry_id"] = entry.id
+        _, _, max_bytes = WORKBENCH_RPC_SPEC[action]
         redactor = mgr.supervisor.log_ring(clean["plugin_id"])
         verb = "撤回" if action == "im_recall" else "编辑"
-        uncertain = {"ok": False, "error_code": "uncertain", "error_text": f"{verb}结果不确定，请到原会话核对后再操作"}
-        try:
-            resp = mgr.supervisor.call(clean["plugin_id"], rpc_method, params, timeout=timeout, is_write=True)
-        except plugin_rpc.PluginRpcError as exc:
-            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
-                data = self._im_unsupported(action)
-            elif exc.code in (
-                plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED, plugin_rpc.ERR_SEND_NOT_SENT,
-            ) or exc.sent == "no":
-                data = {"ok": False, **self._extract_error_fields(exc, redactor)}
-            else:
-                self.runtime.log(f"plugin {clean['plugin_id']} {rpc_method} uncertain: {exc.kind or exc.code}")
-                data = uncertain
-            return data["error_text"], data, False
-        except Exception as exc:  # noqa: BLE001 - a write that may have happened must not read as refused
-            self.runtime.log(f"plugin {clean['plugin_id']} {rpc_method} uncertain: {type(exc).__name__}")
-            return uncertain["error_text"], uncertain, False
-        if not isinstance(resp, dict) or not isinstance(resp.get("ok"), bool):
-            return uncertain["error_text"], uncertain, False
+        resp, failed = self._call_im_ok_write(clean, entry, f"{verb}结果不确定，请到原会话核对后再操作")
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
         out: dict[str, Any] = {"ok": resp["ok"]}
         for key in ("msg_id", "error_code"):
             if isinstance(resp.get(key), str) and resp[key].strip():
@@ -4683,6 +4916,239 @@ class WebPlugins:
         if _json_bytes(out) > max_bytes:
             raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
         return (f"消息已{verb}" if out["ok"] else out["error_text"]), out, False
+
+    def _call_im_ok_write(
+        self, clean: dict[str, Any], entry: plugin_manifest.WorkbenchEntrySpec, unclear: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """The write RPC of ``clean['action']`` that answers ``{ok, ...}`` (recall, edit, pin, mute): ``(answer, None)``, or
+        ``(None, data for the page)``: ``unsupported`` without the method, the plugin's own refusal (no login, no scope, rate
+        limited, not done) as ``ok: false``, and anything that may have gone through (a timeout, a crash, an answer without a
+        boolean ``ok``) as ``error_code: "uncertain"`` saying ``unclear``. Never retried by the Bridge."""
+        action, pid = clean["action"], clean["plugin_id"]
+        rpc_method, timeout, _ = WORKBENCH_RPC_SPEC[action]
+        params = {k: v for k, v in clean.items() if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)}
+        if clean.get("entry_id"):
+            params["entry_id"] = entry.id
+        mgr = self.manager()
+        redactor = mgr.supervisor.log_ring(pid)
+        uncertain = {"ok": False, "error_code": "uncertain", "error_text": unclear}
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, params, timeout=timeout, is_write=True)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
+                return None, self._im_unsupported(action)
+            if exc.code in (
+                plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED, plugin_rpc.ERR_SEND_NOT_SENT,
+            ) or exc.sent == "no":
+                return None, {"ok": False, **self._extract_error_fields(exc, redactor)}
+            self.runtime.log(f"plugin {pid} {rpc_method} uncertain: {exc.kind or exc.code}")
+            return None, uncertain
+        except Exception as exc:  # noqa: BLE001 - a write that may have happened must not read as refused
+            self.runtime.log(f"plugin {pid} {rpc_method} uncertain: {type(exc).__name__}")
+            return None, uncertain
+        if not isinstance(resp, dict) or not isinstance(resp.get("ok"), bool):
+            self.runtime.log(f"plugin {pid} {rpc_method} uncertain: no ok in the answer")
+            return None, uncertain
+        return resp, None
+
+    def _act_im_chat_state(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """Pin or unpin (``im.set_pin``), mute or unmute (``im.set_mute``) one chat in the owner's chat list on the platform:
+        a write the owner asked for that changes his own list only and never anyone's read state. The plugin answers
+        ``{ok, pinned?}`` / ``{ok, muted?}`` (the state now) or ``ok: false`` with why; an unclear result is ``uncertain``."""
+        action = clean["action"]
+        flag = "pinned" if action == "im_set_pin" else "muted"
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(action)
+            return data["error_text"], data, False
+        verb = ("置顶" if clean[flag] else "取消置顶") if flag == "pinned" else ("打开免打扰" if clean[flag] else "关闭免打扰")
+        resp, failed = self._call_im_ok_write(clean, entry, f"{verb}结果不确定，请到原应用里核对后再操作")
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        out: dict[str, Any] = {"ok": resp["ok"], "chat_id": clean["chat_id"]}
+        if resp["ok"]:
+            out[flag] = resp[flag] if isinstance(resp.get(flag), bool) else clean[flag]
+            return f"已{verb}", out, False
+        code = _key_text(resp.get("error_code"), 64)
+        if code:
+            out["error_code"] = code
+        text, _ = _clean_card_text(resp.get("error_text"), redactor, 240)
+        out["error_text"] = text.strip() or f"没有{verb}成功"
+        return out["error_text"], out, False
+
+    def _act_im_link_preview(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """Titles and preview cards of the links in messages the page shows (``im.link_preview``), asked when they come into
+        view, never by a background sweep. The plugin answers ``{previews: [{url, msg_id?, card}]}``; each card is a summary
+        card (variant ``link`` or ``doc``) cleaned as a message's is. Only the links asked for are kept, once; the rest come
+        back in ``missing`` so the page keeps the bare link."""
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(clean["action"])
+            return data["error_text"], data, False
+        resp, failed = self._call_im_read(mgr, clean, entry, {"chat_id": clean["chat_id"], "items": clean["items"]})
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        if not isinstance(resp.get("previews"), list):
+            raise ValueError("im.link_preview 返回格式异常")
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        asked = {(item["url"], item.get("msg_id", "")) for item in clean["items"]}
+        previews: list[dict[str, Any]] = []
+        for row in resp["previews"]:
+            if not isinstance(row, dict) or not isinstance(row.get("url"), str):
+                continue
+            key = (row["url"].strip(), _key_text(row.get("msg_id"), 128))
+            card = _normalize_summary_card(row.get("card"), redactor)
+            if key not in asked or card is None or card["variant"] not in ("link", "doc"):
+                continue
+            asked.discard(key)
+            previews.append({"url": key[0], **({"msg_id": key[1]} if key[1] else {}), "card": card})
+        out: dict[str, Any] = {"previews": previews}
+        max_bytes = WORKBENCH_RPC_SPEC["im_link_preview"][2]
+        while _json_bytes(out) > max_bytes and out["previews"]:
+            dropped = out["previews"].pop()
+            asked.add((dropped["url"], dropped.get("msg_id", "")))
+            out["truncated"] = True  # The page asks for the rest again when they come into view.
+        out["missing"] = [item["url"] for item in clean["items"] if (item["url"], item.get("msg_id", "")) in asked]
+        return f"已换到 {len(out['previews'])} 条链接的预览", out, False
+
+    def _act_im_emoji_catalog(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """The emoji panel's groups (``im.emoji_catalog``): ``{groups: [{id, title, emojis: [{key, label}]}]}``, keys the same
+        as reactions' (their pictures still come one batch at a time from ``im_emojis``). At most IM_EMOJI_GROUPS_MAX groups
+        and IM_EMOJI_CATALOG_KEYS_MAX emoji in all; past either the rest is left out and ``truncated`` says so."""
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(clean["action"])
+            return data["error_text"], data, False
+        resp, failed = self._call_im_read(mgr, clean, entry, {})
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        if not isinstance(resp.get("groups"), list):
+            raise ValueError("im.emoji_catalog 返回格式异常")
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        groups: list[dict[str, Any]] = []
+        total, truncated = 0, False
+        for raw_group in resp["groups"]:
+            if not isinstance(raw_group, dict):
+                continue
+            gid = _key_text(raw_group.get("id"), 64)
+            title, _ = _clean_card_text(raw_group.get("title"), redactor, 40)
+            raw_emojis = raw_group.get("emojis") if isinstance(raw_group.get("emojis"), list) else []
+            emojis: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for raw_emoji in raw_emojis:
+                key = _key_text(raw_emoji.get("key"), 80) if isinstance(raw_emoji, dict) else ""
+                if not key or key in seen:
+                    continue
+                if total >= IM_EMOJI_CATALOG_KEYS_MAX:
+                    truncated = True
+                    break
+                label, _ = _clean_card_text(raw_emoji.get("label"), redactor, IM_EMOJI_LABEL_MAX_CHARS)
+                seen.add(key)
+                emojis.append({"key": key, "label": label.strip() or key})
+                total += 1
+            if not gid or not title.strip() or not emojis:
+                continue
+            if len(groups) >= IM_EMOJI_GROUPS_MAX:
+                truncated = True
+                break
+            groups.append({"id": gid, "title": title.strip(), "emojis": emojis})
+        out: dict[str, Any] = {"groups": groups}
+        if truncated:
+            out["truncated"] = True
+        max_bytes = WORKBENCH_RPC_SPEC["im_emoji_catalog"][2]
+        while _json_bytes(out) > max_bytes and out["groups"]:
+            out["groups"].pop()
+            out["truncated"] = True
+        return f"已取到 {sum(len(g['emojis']) for g in out['groups'])} 个表情", out, False
+
+    def _act_im_chat_info(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """One chat's details (``im.chat_info``): ``{chat: {name?, description?, avatar_key?, member_count?, owner_id?,
+        owner_name?, announcement?}}``. A text announcement comes as ``text`` (clipped at IM_ANNOUNCEMENT_MAX_CHARS with an
+        ellipsis), a document one as its ``url`` only: the plugin must not open the document to read it."""
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(clean["action"])
+            return data["error_text"], data, False
+        resp, failed = self._call_im_read(mgr, clean, entry, {"chat_id": clean["chat_id"]})
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        raw = resp.get("chat")
+        if not isinstance(raw, dict):
+            raise ValueError("im.chat_info 返回格式异常")
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        chat: dict[str, Any] = {"chat_id": clean["chat_id"]}
+        for key, limit in (("name", 120), ("description", 1000), ("owner_name", 80)):
+            text, _ = _clean_card_text(raw.get(key), redactor, limit)
+            if text.strip():
+                chat[key] = text.strip()
+        for key, limit in (("avatar_key", 256), ("owner_id", 128)):
+            value = _key_text(raw.get(key), limit)
+            if value:
+                chat[key] = value
+        members = _count(raw.get("member_count"))
+        if members is not None:
+            chat["member_count"] = members
+        notice = raw.get("announcement")
+        if isinstance(notice, dict):
+            board: dict[str, Any] = {}
+            text, _ = _clean_card_text(notice.get("text"), redactor, IM_ANNOUNCEMENT_MAX_CHARS)
+            if text.strip():
+                board["text"] = text.strip()
+            url = _safe_card_url(notice.get("url"))
+            if url.lower().startswith(("http://", "https://")):
+                board["url"] = url
+            if board:
+                updated = _count(notice.get("updated_at"))
+                if updated is not None:
+                    board["updated_at"] = updated
+                who, _ = _clean_card_text(notice.get("updater_name"), redactor, 80)
+                if who.strip():
+                    board["updater_name"] = who.strip()
+                chat["announcement"] = board
+        if _json_bytes(chat) > WORKBENCH_RPC_SPEC["im_chat_info"][2]:
+            raise ValueError(f"im_chat_info 响应超过 {WORKBENCH_RPC_SPEC['im_chat_info'][2] // 1024} KB 上限")
+        return "已拉取会话资料", {"chat": chat}, False
+
+    def _act_im_user_profile(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """One person's profile card (``im.user_profile``): ``{profile: {name, en_name?, alias?, avatar_key?, department?,
+        job_title?, signature?, status_text?, is_bot?, can_dm?}}``; one without a name is no profile."""
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(clean["action"])
+            return data["error_text"], data, False
+        params = {key: clean[key] for key in ("user_id", "chat_id") if clean.get(key)}
+        resp, failed = self._call_im_read(mgr, clean, entry, params)
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        raw = resp.get("profile")
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        name, _ = _clean_card_text(raw.get("name") if isinstance(raw, dict) else None, redactor, 80)
+        if not isinstance(raw, dict) or not name.strip():
+            raise ValueError("im.user_profile 返回格式异常")
+        profile: dict[str, Any] = {"user_id": clean["user_id"], "name": name.strip()}
+        for key, limit in (("en_name", 80), ("alias", 80), ("department", 200), ("job_title", 120), ("signature", 300),
+                           ("status_text", 120)):
+            text, _ = _clean_card_text(raw.get(key), redactor, limit)
+            if text.strip():
+                profile[key] = text.strip()
+        avatar = _key_text(raw.get("avatar_key"), 256)
+        if avatar:
+            profile["avatar_key"] = avatar
+        for flag in ("is_bot", "can_dm"):
+            if isinstance(raw.get(flag), bool):
+                profile[flag] = raw[flag]
+        return "已拉取资料卡", {"profile": profile}, False
 
     def _sweep_expired_outbound_uploads(self, upload_root: Path) -> None:
         """Remove stale plugin outbound-upload temp folders older than OUTBOUND_UPLOAD_TTL_SECONDS."""

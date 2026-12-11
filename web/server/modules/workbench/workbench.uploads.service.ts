@@ -144,6 +144,16 @@ export class WorkbenchUploadsService {
     return { name: up.name, mime: up.mime, size: Number(up.size), parts: up.parts };
   }
 
+  /** v93：附件各段的字节数，按段号排好，给 Range 分段读算偏移（workbench.download.ts planPartSlices）；没有 bytes 列的旧库按 length(data) 算。
+   *  只在 openDownload 核过附件之后调 */
+  async partSizes(id: string): Promise<{ n: number; bytes: number }[]> {
+    const rows = asRows<{ n: number | string; bytes: number | string | null }>(await this.withColumns(
+      () => this.db.execute(sql`select n, coalesce(bytes, length(data))::bigint as bytes from upload_parts where upload_id = ${id} order by n`),
+      () => this.db.execute(sql`select n, length(data)::bigint as bytes from upload_parts where upload_id = ${id} order by n`),
+    ));
+    return rows.map((r) => ({ n: Number(r.n), bytes: Number(r.bytes ?? 0) }));
+  }
+
   /** 读取已传完附件的第 n 段原始字节（优先对象存储，否则回退 bytea） */
   async readPartBuffer(id: string, n: number): Promise<Buffer> {
     const up: UploadRow = await this.row(id);

@@ -12,6 +12,9 @@ import {
   PLUGIN_IM_FORWARD_MODES,
   PLUGIN_IM_FORWARD_MSGS_MAX,
   PLUGIN_IM_FORWARD_TARGETS_MAX,
+  PLUGIN_IM_LINK_PREVIEW_MAX,
+  PLUGIN_IM_LINK_URL_MAX_CHARS,
+  PLUGIN_IM_MEDIA_KINDS,
   PLUGIN_IM_READ_STATE_MSGS_MAX,
   PLUGIN_OP_ACTIONS,
   PLUGIN_READ_ACTIONS,
@@ -21,6 +24,8 @@ import {
   UPLOAD_MAX_FILES,
   type PluginImChatFilter,
   type PluginImForwardMode,
+  type PluginImLinkPreviewItem,
+  type PluginImMediaKind,
   type PluginImMention,
   type PluginImTarget,
   type PluginOpAction,
@@ -159,6 +164,42 @@ const parseIdList = (raw: unknown, label: string, most: number, maxLen = 128): P
       return { ok: false, error: `${label} 里有不合法的项` };
     }
     if (!out.includes(item.trim())) out.push(item.trim());
+  }
+  return { ok: true, value: out };
+};
+
+/** im_link_preview 的链接：http 或 https 开头，后面紧跟主机名（Bridge 用 urlsplit 要求 netloc 非空，"https:///x" 两边都拒） */
+const LINK_URL_RE = /^https?:\/\/[^/?#]/iu;
+/** 链接里不许有的字：空白和控制字符 */
+const LINK_BAD_CHAR_RE = /[\s\p{Cc}]/u;
+
+/** im_link_preview 的 items：1..PLUGIN_IM_LINK_PREVIEW_MAX 项 {url, msg_id?}，字数按码点数（和 Bridge 的 len 一致）；
+ *  url 和 msg_id 都相同的只留第一条，保持页面给的先后 */
+const parseLinkItems = (raw: unknown): ParseRes<PluginImLinkPreviewItem[]> => {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, error: 'im_link_preview 的 items 要是非空列表' };
+  if (raw.length > PLUGIN_IM_LINK_PREVIEW_MAX) return { ok: false, error: `im_link_preview 一次最多 ${PLUGIN_IM_LINK_PREVIEW_MAX} 条链接` };
+  const out: PluginImLinkPreviewItem[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i];
+    if (!isObj(item)) return { ok: false, error: `items[${i}] 要是对象` };
+    const rec = item as Record<string, unknown>;
+    const extra: string | undefined = Object.keys(rec).find((k: string) => k !== 'url' && k !== 'msg_id');
+    if (extra) return { ok: false, error: `items[${i}] 不认识 ${extra}` };
+    const url: string = typeof rec.url === 'string' ? rec.url.trim() : '';
+    if (!url || Array.from(url).length > PLUGIN_IM_LINK_URL_MAX_CHARS || LINK_BAD_CHAR_RE.test(url) || !LINK_URL_RE.test(url)) {
+      return { ok: false, error: `items[${i}] 的链接不合法：要是 http 或 https 链接，最多 ${PLUGIN_IM_LINK_URL_MAX_CHARS} 字，不带空白` };
+    }
+    let msgId: string | undefined;
+    if (rec.msg_id !== undefined) {
+      const m = optText(rec.msg_id, 128, `items[${i}].msg_id`, true);
+      if (isErr(m)) return { ok: false, error: m.error };
+      msgId = m;
+    }
+    const key: string = JSON.stringify([url, msgId ?? null]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ url, ...(msgId ? { msg_id: msgId } : {}) });
   }
   return { ok: true, value: out };
 };
@@ -777,9 +818,10 @@ export function pluginOpShape(
       const resourceKey = optText(payload.resource_key, 256, 'resource_key');
       if (isErr(resourceKey)) return resourceKey;
       if (!chatId || !msgId || !resourceKey) return { error: 'im_media 需要 chat_id、msg_id 和 resource_key' };
-      const kind = payload.kind === undefined ? 'image' : payload.kind;
-      if (kind !== 'image' && kind !== 'sticker' && kind !== 'file') {
-        return { error: 'im_media 的 kind 只能是 image、sticker 或 file' };
+      // v93：多了 audio（语音）、media（视频），和 file 一样走 /api/uploads
+      const kind: unknown = payload.kind === undefined ? 'image' : payload.kind;
+      if (!(PLUGIN_IM_MEDIA_KINDS as readonly unknown[]).includes(kind)) {
+        return { error: 'im_media 的 kind 只能是 image、sticker、file、audio 或 media' };
       }
       // v91：图片要哪一档（气泡 thumb，打开大图 full；不带的是旧页面，Covey 照旧传缩略图再补原图）；
       // 页面取某个编号拿到 410/404 时带上 stale_image_id，Covey 重新传这张图
@@ -795,11 +837,85 @@ export function pluginOpShape(
         chat_id: chatId,
         msg_id: msgId,
         resource_key: resourceKey,
-        kind,
+        kind: kind as PluginImMediaKind,
         ...(payload.variant === 'thumb' || payload.variant === 'full' ? { variant: payload.variant } : {}),
         ...(stale ? { stale_image_id: stale } : {}),
       };
     }
+
+    case 'im_link_preview': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'items'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const items = parseLinkItems(payload.items);
+      if (!items.ok) return { error: items.error || 'items 不合法' };
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), chat_id: chatId as string, items: items.value as PluginImLinkPreviewItem[] };
+    }
+
+    case 'im_emoji_catalog': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}) };
+    }
+
+    case 'im_chat_info': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), chat_id: chatId as string };
+    }
+
+    case 'im_user_profile': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'user_id', 'chat_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const userId = optText(payload.user_id, 128, 'user_id', true);
+      if (isErr(userId)) return userId;
+      // chat_id 可选：从群里点开的资料卡带上，插件可以按群里的身份取（如群昵称）
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), user_id: userId as string, ...(chatId ? { chat_id: chatId } : {}) };
+    }
+
+    case 'im_set_pin':
+    case 'im_set_mute': {
+      const flag: 'pinned' | 'muted' = action === 'im_set_pin' ? 'pinned' : 'muted';
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', flag], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const on: unknown = payload[flag];
+      if (typeof on !== 'boolean') return { error: `${action} 的 ${flag} 要是 true 或 false` };
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        ...(flag === 'pinned' ? { pinned: on } : { muted: on }),
+      };
+    }
+
     case 'im_merge_forward':
     case 'im_recall': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id'], action);

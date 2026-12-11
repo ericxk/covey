@@ -5,7 +5,8 @@ receipts of a chat's messages, and the pictures it does not have yet are fetched
   by its kind: a chat picture's resource key at the thumbnail or full size, an avatar's key, an emoji's key. Never by message: the
   same picture forwarded into another chat is the same picture.
 - ``found`` and ``attach``: the pictures a page of messages (``im_messages``, ``im_threads``, ``im_thread_messages``) shows, and the
-  ids the page has put on them in place (``image_id`` on a picture or an emoji, ``avatar_image_id`` beside an ``avatar_key``), so the
+  ids the page has put on them in place (``image_id`` on a picture or an emoji, ``cover_image_id`` beside a video's ``cover_key``
+  (v93), ``avatar_image_id`` beside an ``avatar_key``), so the
   page draws them without one ``im_media`` or ``im_avatars`` round trip each (450-650 ms through the page's relay, 2026-12-11).
 - ``Prewarm``: the pictures of such a page the page does not have yet, fetched one at a time behind the owner's own picture fetches
   (``Flights``: the page's fetch of a picture being prewarmed waits for it instead of fetching it a second time)."""
@@ -56,6 +57,12 @@ def _picture_key(node: dict) -> str:
     return key if node.get("type") == "image" or node.get("kind") in PICTURE_KINDS else ""
 
 
+def _cover_key(node: dict, under: str) -> str:
+    """A video attachment's cover picture: fetched and known as an ``image`` of its message, by its own key."""
+    key = node.get("cover_key")
+    return key if under == "attachments" and isinstance(key, str) and key else ""
+
+
 def _emoji_key(node: dict, under: str) -> str:
     """A reaction's key, or a rich text span's emotion key: the same keys (im.emojis)."""
     key = node.get("key")
@@ -91,6 +98,9 @@ def found(messages: Any) -> Found:
         picture = _picture_key(node)
         if picture and msg_id:
             out.pictures.setdefault(picture, (msg_id, node.get("kind") if node.get("kind") in PICTURE_KINDS else "image"))
+        cover = _cover_key(node, under)
+        if cover and msg_id:
+            out.pictures.setdefault(cover, (msg_id, "image"))
         avatar = node.get("avatar_key")
         if isinstance(avatar, str) and avatar:
             out.avatars[avatar] = None
@@ -104,7 +114,8 @@ def found(messages: Any) -> Found:
 
 def attach(messages: Any, pictures: dict[str, dict], avatars: dict[str, dict], emojis: dict[str, dict]) -> int:
     """Put the ids the page has on ``messages`` in place: ``image_id`` on a picture (``pictures``: resource key -> recall's answer)
-    and on an emoji, ``avatar_image_id`` beside an ``avatar_key``. Returns how many were put."""
+    and on an emoji, ``cover_image_id`` beside a video's ``cover_key``, ``avatar_image_id`` beside an ``avatar_key``. Returns
+    how many were put."""
     count = 0
 
     def visit(node: dict, _msg_id: str, under: str) -> None:
@@ -112,6 +123,10 @@ def attach(messages: Any, pictures: dict[str, dict], avatars: dict[str, dict], e
         picture = _picture_key(node)
         if picture and picture in pictures:
             node["image_id"] = pictures[picture]["id"]
+            count += 1
+        cover = _cover_key(node, under)
+        if cover and cover in pictures:
+            node["cover_image_id"] = pictures[cover]["id"]
             count += 1
         avatar = node.get("avatar_key")
         if isinstance(avatar, str) and avatar in avatars:

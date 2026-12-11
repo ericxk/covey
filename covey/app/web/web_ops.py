@@ -83,6 +83,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   gone already says so, ``done``; one Covey is looking at now, or a newer one that replaced it, is ``failed`` and stays.
 - ``schedule_save``, ``schedule_remove`` (data contract v48, the owner's only): a 周期任务 set, changed, turned off or on, or removed
   (app/panels/schedules.py save and remove, as the butler's schedule_set does them); no topic or project with them.
+- ``im_assist`` (data contract v93, the owner's only): the chat area's AI summary or reply draft from the messages the page sends
+  (app/web/web_im_assist.py), read-only, no topic or project; the answer rides the ack's data.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
 a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
 group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
@@ -111,7 +113,8 @@ from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
-from covey.app.web import web_artifacts, web_files, web_memory, web_plugin_images, web_plugins, web_quota, web_turns
+from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, web_plugin_images, web_plugins, web_quota,
+                           web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -241,7 +244,7 @@ class Ops:
         # op_id -> the project ids an operation changed (topic_move, project_rename, project_avatar, launch, reopen, project_stop,
         # project_finish): their items go up with its ack (K5), so the page does not wait for the next quick look to draw the change.
         self._touched_projects = {}
-        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch, im_assist).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
         self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
@@ -398,7 +401,7 @@ class Ops:
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
-                       "artifact_fetch": self.artifact_fetch}.get(kind)
+                       "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1146,6 +1149,25 @@ class Ops:
         if result["complete"]:
             return f"已加载全部 {result['total_steps']} 步"
         return str(result.get("notice") or f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）")
+
+    # -- im_assist (data contract v93) -------------------------------------------------------------------------------------
+
+    def im_assist(self, state, chat, row, payload) -> str:
+        """The chat area's AI summary or reply draft (app/web/web_im_assist.py): read-only, in its own lane (app/web/web_sync.py
+        ``im-assist``) so a model's minute never holds up the chat's reads. The answer rides the ack's data; a model that cannot
+        answer is ``done`` with ``ok: false`` saying why (the page shows it by the button), only a payload that does not hold
+        is ``failed``."""
+        for key in ("topic_key", "project_key"):
+            if row.get(key):
+                raise ValueError("im_assist 不带 topic_key 和 project_key")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能用聊天区的 AI 辅助")
+        req = web_im_assist.request(payload)
+        data = web_im_assist.answer(req, topics=self.env.topics, state_dir=state, log=self.runtime.log)
+        self._set_op_data(str(row.get("op_id") or ""), data)
+        if not data["ok"]:
+            return data["error_text"]
+        return "已写好摘要" if req.mode == "summary" else "已拟好回复草稿"
 
     # -- artifact_fetch ----------------------------------------------------------------------------------------------------
 

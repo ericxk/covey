@@ -6,7 +6,7 @@ import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
 import { isPluginReadAction, isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
-import { artifactFetchResultOf, shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
+import { artifactFetchResultOf, imAssistResultOf, shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
@@ -17,11 +17,11 @@ export const PLUGIN_READ_DEDUPE_WINDOW = 512;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 /**
- * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物）：结果放在回执的一次性 data 里，页面按 op_id 取。
+ * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物、v93 聊天区 AI 辅助）：结果放在回执的一次性 data 里，页面按 op_id 取。
  * 它们不进话题的最近发件（不然页面会冒出回执气泡、还挤占那 20 条），已消费的 _data 十分钟后清掉。
  * 话题发件列表、话题轮次接口和清理任务都用这一份；以前各写一份，新加的 artifact_fetch 就漏在了轮次接口里。
  */
-export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch'] as const;
+export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist'] as const;
 export const ON_DEMAND_KINDS_SQL = sql.raw(`(${ON_DEMAND_KINDS.map((k: string) => `'${k}'`).join(', ')})`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
@@ -66,6 +66,7 @@ export class OutboxStore {
         if (parsedData !== null) {
           if (r.kind === 'share_doc') d = shareDocResultOf(parsedData);
           else if (r.kind === 'artifact_fetch') d = artifactFetchResultOf(parsedData);
+          else if (r.kind === 'im_assist') d = imAssistResultOf(parsedData);
           else if (r.kind === 'note_op') d = noteOpResultOf(parsedData);
           else if (r.kind === 'plugin_op') {
             d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);

@@ -1625,3 +1625,134 @@ test('数据约定 v88（artifact_fetch）：产物只留合法编号、发件�
   // 4. opTrack：只读拉取不触发常规快照、轮次轮询
   assert.deepEqual(K.pullPlan({ kind: 'artifact_fetch', topic_key: 't1', payload: { job_id: '1', key } }, true), { all: [], follow: [] });
 });
+
+test('数据约定 v93（im_assist）：发件不带话题和专项、形状严格、字数按码点数、整体限 64 KiB，回执结果只留认得的字段', async () => {
+  const API = await import('../shared/api.interface.ts');
+  const { imAssistShape, checkOutbox } = await import('../server/modules/workbench/workbench.outbox-check.ts');
+  const { imAssistResultOf } = await import('../server/modules/workbench/workbench.shapes.ts');
+  const { ON_DEMAND_KINDS, OutboxStore } = await import('../server/modules/workbench/workbench.outbox.ts');
+  assert.ok(API.OUTBOX_KINDS.includes('im_assist'));
+  assert.ok(ON_DEMAND_KINDS.includes('im_assist'), '按需回包：不进话题的最近发件，_data 十分钟后清');
+  const msg = (over = {}) => ({ sender: '林屿', text: '周三能上线吗？', ...over });
+  const shape = (payload, topicKey = '', projectKey = '') => imAssistShape(payload, topicKey, projectKey);
+  const bad = (payload, topicKey = '', projectKey = '') => 'error' in shape(payload, topicKey, projectKey);
+
+  // 1. 通过：文字去首尾空白，可选字段原样带上，空的可选文字当没带
+  assert.deepEqual(
+    shape({
+      mode: 'summary',
+      messages: [msg({ sender: ' 林屿 ', text: ' 周三能上线吗？\n', at: 1765400000.5, msg_id: ' m1 ', is_self: false }), msg({ sender: '我', text: '可以', is_self: true })],
+      chat_title: ' 发布群 ',
+      chat_kind: 'group',
+    }),
+    {
+      mode: 'summary',
+      messages: [{ sender: '林屿', text: '周三能上线吗？', at: 1765400000.5, msg_id: 'm1', is_self: false }, { sender: '我', text: '可以', is_self: true }],
+      chat_title: '发布群',
+      chat_kind: 'group',
+    },
+  );
+  assert.deepEqual(
+    shape({ mode: 'draft', messages: [msg({ msg_id: 'm1', at: 0 })], reply_to_msg_id: ' m1 ', intent: ' 委婉推到下周三 ', chat_kind: 'dm' }),
+    { mode: 'draft', messages: [{ sender: '林屿', text: '周三能上线吗？', at: 0, msg_id: 'm1' }], chat_kind: 'dm', reply_to_msg_id: 'm1', intent: '委婉推到下周三' },
+  );
+  assert.deepEqual(shape({ mode: 'draft', messages: [msg()], chat_title: '  ', intent: '' }), { mode: 'draft', messages: [{ sender: '林屿', text: '周三能上线吗？' }] });
+  assert.equal(shape({ mode: 'summary', messages: Array.from({ length: API.IM_ASSIST_MESSAGES_MAX }, (_, i) => msg({ text: `第${i}条` })) }).messages.length, 200);
+
+  // 2. 字数按码点数（emoji 算一个字）：正好到上限的收，多一个不收
+  const emoji = (n) => '😀'.repeat(n);
+  assert.equal(shape({ mode: 'summary', messages: [msg({ text: emoji(API.IM_ASSIST_TEXT_MAX_CHARS) })] }).messages[0].text.length, 4000);
+  assert.ok(bad({ mode: 'summary', messages: [msg({ text: emoji(API.IM_ASSIST_TEXT_MAX_CHARS + 1) })] }));
+  assert.ok(!bad({ mode: 'summary', messages: [msg({ sender: emoji(80) })] }));
+  assert.ok(bad({ mode: 'summary', messages: [msg({ sender: emoji(81) })] }));
+  assert.ok(!bad({ mode: 'summary', messages: [msg()], chat_title: emoji(120) }));
+  assert.ok(bad({ mode: 'summary', messages: [msg()], chat_title: emoji(121) }));
+  assert.ok(!bad({ mode: 'draft', messages: [msg()], intent: emoji(API.IM_ASSIST_INTENT_MAX_CHARS) }));
+  assert.ok(bad({ mode: 'draft', messages: [msg()], intent: emoji(API.IM_ASSIST_INTENT_MAX_CHARS + 1) }));
+  assert.ok(!bad({ mode: 'summary', messages: [msg({ msg_id: 'm'.repeat(128) })] }));
+  assert.ok(bad({ mode: 'summary', messages: [msg({ msg_id: 'm'.repeat(129) })] }));
+
+  // 3. 整个 payload 按 UTF-8 不超过 64 KiB：10 条 2000 个汉字（约 60 KB）收，11 条不收
+  assert.equal(API.IM_ASSIST_PAYLOAD_MAX_BYTES, 64 * 1024);
+  const big = (n) => ({ mode: 'summary', messages: Array.from({ length: n }, () => msg({ text: '中'.repeat(2000) })) });
+  assert.ok(!bad(big(10)));
+  assert.match(shape(big(11)).error, /64 KB/u);
+
+  // 4. 拒收
+  for (const [payload, topicKey, projectKey] of [
+    [{ mode: 'summary', messages: [msg()] }, 't1', ''],
+    [{ mode: 'summary', messages: [msg()] }, '', 'p1'],
+    [{ messages: [msg()] }],
+    [{ mode: 'translate', messages: [msg()] }],
+    [{ mode: 'summary' }],
+    [{ mode: 'summary', messages: [] }],
+    [{ mode: 'summary', messages: 'hi' }],
+    [{ mode: 'summary', messages: Array.from({ length: 201 }, () => msg()) }],
+    [{ mode: 'summary', messages: ['hi'] }],
+    [{ mode: 'summary', messages: [null] }],
+    [{ mode: 'summary', messages: [msg({ avatar: 'k' })] }],
+    [{ mode: 'summary', messages: [{ text: 'hi' }] }],
+    [{ mode: 'summary', messages: [msg({ sender: '  ' })] }],
+    [{ mode: 'summary', messages: [{ sender: '林屿' }] }],
+    [{ mode: 'summary', messages: [msg({ text: ' \n ' })] }],
+    [{ mode: 'summary', messages: [msg({ text: 3 })] }],
+    [{ mode: 'summary', messages: [msg({ text: 'a\u0000b' })] }],
+    [{ mode: 'summary', messages: [msg({ at: -1 })] }],
+    [{ mode: 'summary', messages: [msg({ at: Number.NaN })] }],
+    [{ mode: 'summary', messages: [msg({ at: Number.POSITIVE_INFINITY })] }],
+    [{ mode: 'summary', messages: [msg({ at: '1765400000' })] }],
+    [{ mode: 'summary', messages: [msg({ is_self: 'yes' })] }],
+    [{ mode: 'summary', messages: [msg({ msg_id: '' })] }],
+    [{ mode: 'summary', messages: [msg({ msg_id: 7 })] }],
+    [{ mode: 'summary', messages: [msg()], chat_kind: 'channel' }],
+    [{ mode: 'summary', messages: [msg()], chat_title: 7 }],
+    [{ mode: 'summary', messages: [msg()], intent: '概括一下' }],
+    [{ mode: 'summary', messages: [msg()], intent: '' }],
+    [{ mode: 'summary', messages: [msg()], reply_to_msg_id: 'm1' }],
+    [{ mode: 'draft', messages: [msg()], reply_to_msg_id: '' }],
+    [{ mode: 'draft', messages: [msg()], reply_to_msg_id: 'm'.repeat(129) }],
+    [{ mode: 'draft', messages: [msg()], intent: 3 }],
+    [{ mode: 'summary', messages: [msg()], topic_key: 't1' }],
+  ]) {
+    assert.ok(bad(payload, topicKey, projectKey), `${JSON.stringify(payload).slice(0, 80)} ${topicKey ?? ''}${projectKey ?? ''}`);
+  }
+
+  // 5. checkOutbox：存进发件箱的是理过的 payload，形状不对抛 400
+  const payload = { mode: 'summary', messages: [msg({ text: ' 好 ' })] };
+  checkOutbox('im_assist', payload, { op_id: 'as1', kind: 'im_assist', payload });
+  assert.deepEqual(payload, { mode: 'summary', messages: [{ sender: '林屿', text: '好' }] });
+  assert.throws(() => checkOutbox('im_assist', { mode: 'summary', messages: [msg()] }, { op_id: 'as2', kind: 'im_assist', topic_key: 't1' }), /不带 topic_key/u);
+  assert.throws(() => checkOutbox('im_assist', { mode: 'summary', messages: [msg()], intent: 'x' }, { op_id: 'as3', kind: 'im_assist' }), /draft/u);
+
+  // 6. 回执结果：只留认得的字段（Covey 不回 via，带了也丢掉），可选字段形状不对的单独丢掉
+  assert.deepEqual(
+    imAssistResultOf({ ok: true, mode: 'summary', text: '- 要点：周三上线', via: 'Claude Code', ms: 1234, truncated: true, used: 120, extra: 1 }),
+    { ok: true, mode: 'summary', text: '- 要点：周三上线', ms: 1234, truncated: true, used: 120 },
+  );
+  assert.deepEqual(imAssistResultOf({ ok: false, mode: 'draft', error_code: 'off', error_text: '辅助模型设成了不用模型' }), {
+    ok: false, mode: 'draft', error_code: 'off', error_text: '辅助模型设成了不用模型',
+  });
+  assert.deepEqual(API.IM_ASSIST_ERROR_CODES, ['off', 'failed']);
+  assert.deepEqual(
+    imAssistResultOf({ ok: false, mode: 'summary', error_code: 'weird', error_text: '长'.repeat(241), ms: -1, used: 1.5, truncated: 'yes' }),
+    { ok: false, mode: 'summary' },
+  );
+  assert.equal(imAssistResultOf({ ok: true, mode: 'draft', text: emoji(8000) }).text.length, 16000, '正文按码点数限 8000 字');
+  for (const v of [
+    null, [], 'x', { mode: 'summary', text: 'x' }, { ok: 'true', mode: 'summary', text: 'x' }, { ok: true, mode: 'translate', text: 'x' },
+    { ok: true, mode: 'summary' }, { ok: true, mode: 'summary', text: '  ' }, { ok: true, mode: 'summary', text: emoji(8001) },
+    { ok: false, mode: 'summary', text: 3 },
+  ]) {
+    assert.equal(imAssistResultOf(v), undefined, JSON.stringify(v)?.slice(0, 60));
+  }
+
+  // 7. 页面按 op_id 取回执时，data 过一遍 imAssistResultOf
+  const db = {
+    execute: async () => [{
+      op_id: 'as1', kind: 'im_assist', state: 'done', message: '', created_at: '2026-12-11T00:00:00Z', acked_at: '2026-12-11T00:00:01Z',
+      action: null, patched: null, data: { ok: true, mode: 'summary', text: '要点', via: 'Codex', ms: 900 },
+    }],
+  };
+  const status = await new OutboxStore(db).outboxStatus('as1');
+  assert.deepEqual(status.data, { ok: true, mode: 'summary', text: '要点', ms: 900 });
+});
