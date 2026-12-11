@@ -61,6 +61,8 @@ node scripts/gen-look.mjs --check   # look.gen.ts、look.gen.css、cv/tokens.css
 
 另有 `test:phonewide`：样式表里竖排的 flex 盒子在哪种屏宽下都不会同时允许换列（竖排一换列，每列按最长那一项的整行宽度排，省略号失效、整页被撑宽能左右拖），手机一级页竖着滚的滚动区横向不滚；真浏览器里量页滚动区宽度的是 `scripts/web_shots.py --stability`（见 [测试与验收](../docs/testing.md)）。
 
+另有四组随机测试（`fast-check`，每次换一批随机序列，失败时打印能重放的种子和缩到最短的那串事件）：`test:opcore`：发出去的操作在页面上的阶段（Covey 的结论只认第一次，晚到、重复、乱序的回执不改它）、对账时留不留、多个标签页往 IndexedDB 合并，以 Lean 模型导出的转移表当参照驱动真的 `pendingOps` 薄仓；`test:snapprops`：快照增量按顺序到时和服务端一模一样，晚到、乱序时版本不倒退，已读意图盖不住新一轮的结果；`test:feedwin`：对话末屏窗口在新来组、补更早的、续画、定位、回底裁剪下画着的组只加不减、最新一组一直在，动态组 key 沿用，展开记忆；`test:formal-ops`：`client/src/data/opCore.ts` 对着 `formal/CoveyFormal/WebOps.lean` 导出的用例（`tests/golden/formal/web_ops.json`）逐条核对，不装 npm 包也能跑（见 [formal/README.md](../formal/README.md)）。
+
 另有 `test:phonerules`：手机端静态规则（断点、`@layer`、安全区、裸 `vh`、固定宽、浮标抬高、全局 `svg`、`nowrap`、共用操作清单），每条规则在每个文件里的处数和棘轮基线 `tests/golden/phone-rules.json` 比，只减不增（见 [测试与验收 · 手机端静态规则](../docs/testing.md#手机端静态规则)）。
 
 部署脚本的测试（不连飞书，用假的 lark-cli 和本机 git 仓库），在 covey 仓库根目录（或在 `web/` 里 `npm run check:deploy`，CI 跑的就是它）：

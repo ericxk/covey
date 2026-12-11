@@ -235,7 +235,7 @@ test('发件跟踪接上统一 pendingOps：trackOp 登记意图、失败按 sho
   const so = read('cv/sendOp.ts');
   assert.match(so, /registerPendingOp\(qc, body, 'waiting'\)/u);
   assert.match(so, /if \(shouldUndo\(r\.phase, !!o\.gone\?\.\(\)\)\)/u);
-  assert.match(so, /phase: 'awaiting_confirm'/u);
+  assert.match(so, /pendingOps\.apply\(body\.op_id, 'timeout'\)/u);
   assert.match(so, /export function sendQuiet\(qc: QueryClient, body: OutboxRequest\): void/u);
   for (const f of ['cv/Board.tsx', 'cv/Conversation.tsx']) {
     const src = read(f);

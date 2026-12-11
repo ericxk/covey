@@ -8,6 +8,7 @@ import { loadOlderRoom, loadOlderTurns, turnsKey, type OlderLoadStatus, type Roo
 import { getFeedWin, getScroll, setFeedWin } from '@client/src/lib/conv-store';
 import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
+import { nextWin } from './feedWindow';
 import * as U from './unread';
 import { resolveRoomSeqTarget, type RoomTurn } from './room';
 import {
@@ -174,8 +175,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const [lenWas, setLenWas] = useState<number>(groups.length);
   if (lenWas !== groups.length) {
     setLenWas(groups.length);
-    const d: number = groups.length - lenWas;
-    if (lenWas > 0 && d > 0 && computeFeedStart(groups.length, win, lineIdx) > 0 && !fs.current.follow) setWin(win + d);
+    const grown: number = nextWin(win, { t: 'groups', lenWas, len: groups.length, follow: fs.current.follow, lineIdx });
+    if (grown !== win) setWin(grown);
   }
   const start: number = computeFeedStart(groups.length, win, lineIdx);
   const shown: Group[] = useMemo(() => (start ? groups.slice(start) : groups), [groups, start]);
@@ -269,7 +270,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       ) {
         armGrow(el.scrollHeight - el.scrollTop);
       }
-      setWinState((w: number) => Math.max(w, target));
+      setWinState((w: number) => nextWin(w, { t: 'expand', target }));
     });
     return () => window.cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -288,7 +289,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
       if (el) armGrow(el.scrollHeight - el.scrollTop);
       if (!manual) autoChainRef.current += 1;
-      setWin((w: number) => Math.max(w, groupsLenRef.current - start) + step);
+      setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start, step }));
       return;
     }
     if (!older || fetchingOlderRef.current) return;
@@ -312,7 +313,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       if (status === 'loaded') {
         const e: HTMLDivElement | null = box.current;
         if (e) armGrow(e.scrollHeight - e.scrollTop);
-        setWin((w: number) => Math.max(w, groupsLenRef.current - startRef.current) + step);
+        setWin((w: number) => nextWin(w, { t: 'earlier', len: groupsLenRef.current, start: startRef.current, step }));
       }
     }).finally(() => {
       fetchingOlderRef.current = false;
@@ -483,7 +484,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       });
       if (next === null) return;
       trimStickRef.current = true;
-      setWin(groupsLenRef.current - next);
+      setWin((w: number) => nextWin(w, { t: 'trim', len: groupsLenRef.current, start: next }));
     };
     trimTimerRef.current = window.setTimeout(fire, TRIM_IDLE_MS);
   };
@@ -541,7 +542,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     });
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
     if (act === 'expand') {
-      setWin(groups.length - gi + 2);
+      setWin((w: number) => nextWin(w, { t: 'locate', len: groups.length, gi }));
       return;
     }
     // 取到以后 turns/roomTurns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
@@ -619,7 +620,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     const gi: number = el ? -1 : groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === urlCollab);
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: false });
     if (act === 'expand') {
-      setWin(groups.length - gi + 2);
+      setWin((w: number) => nextWin(w, { t: 'locate', len: groups.length, gi }));
       return;
     }
     if (act === 'none') {

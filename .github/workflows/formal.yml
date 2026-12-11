@@ -1,9 +1,10 @@
 name: Formal models
 
 # The Lean models of formal/ (formal/README.md): their proofs, the axioms they rest on, their bounded explorations and
-# the cases they export for tests/test_formal_*.py. Lean's toolchain is about 3 GB and a cold build a few minutes, so this
-# runs only when a model, its cases, its tests or the code it models changes, not on every pull request (CI runs the
-# Python tests of formal/ on every one anyway). Run it by hand from the Actions tab (workflow_dispatch) any time.
+# the cases they export for tests/test_formal_*.py and web/scripts/formal-web-ops.test.mjs. Lean's toolchain is about
+# 3 GB and a cold build a few minutes, so this runs only when a model, its cases, its tests or the code it models
+# changes, not on every pull request (CI runs the Python tests of formal/ and every web test on every one anyway). Run it
+# by hand from the Actions tab (workflow_dispatch) any time.
 on:
   push:
     branches: [main]
@@ -15,6 +16,9 @@ on:
       - covey/core/inbound_ledger.py
       - covey/core/scheduler.py
       - covey/core/statuses.py
+      - web/client/src/data/opCore.ts
+      - web/client/src/data/topicSeen.ts
+      - web/scripts/formal-web-ops.test.mjs
       - scripts/formal_check.py
       - .github/workflows/formal.yml
   pull_request:
@@ -27,6 +31,9 @@ on:
       - covey/core/inbound_ledger.py
       - covey/core/scheduler.py
       - covey/core/statuses.py
+      - web/client/src/data/opCore.ts
+      - web/client/src/data/topicSeen.ts
+      - web/scripts/formal-web-ops.test.mjs
       - scripts/formal_check.py
       - .github/workflows/formal.yml
   workflow_dispatch:
@@ -80,6 +87,15 @@ jobs:
       - name: The code against the models (tests/test_formal_*.py)
         if: ${{ !cancelled() }}
         run: python -B -m unittest discover -s tests -p "test_formal_*.py" -t tests
+      - uses: actions/setup-node@v7
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 22
+      - name: The web page's code against its model (web/scripts/formal-web-ops.test.mjs)
+        # It reads web/client/src/data/opCore.ts and topicSeen.ts only, which import types alone: no npm install.
+        if: ${{ !cancelled() }}
+        working-directory: web
+        run: node --test scripts/formal-web-ops.test.mjs
       - name: Upload the cases the models export
         # For whoever changed a model without Lean at hand: these are what tests/golden/formal/ should hold
         # (scheduler_dispatch.json compressed with xz -9e, or written by formal_check.py --write).

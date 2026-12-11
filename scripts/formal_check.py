@@ -25,7 +25,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 FORMAL = REPO / "formal"
 GOLDEN = REPO / "tests" / "golden" / "formal"
-EXPORTED = ("inbound_classify.json", "job_transitions.json", "scheduler_dispatch.json")
+EXPORTED = ("inbound_classify.json", "job_transitions.json", "scheduler_dispatch.json", "web_ops.json")
 COMPRESSED = {"scheduler_dispatch.json"}  # Kept as .xz in the repository: it is over 300 KB as text.
 
 

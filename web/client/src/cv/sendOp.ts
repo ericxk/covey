@@ -13,6 +13,7 @@ import {
   toOutboxRequest,
   type PendingOp,
 } from '@client/src/data/pendingOps';
+import { isVerdictPhase } from '@client/src/data/opCore';
 import { clearSeenSent, flushDrafts, getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, opWords, type OpPhase } from './opWords';
@@ -214,10 +215,7 @@ export function registerPendingOp(
 ): PendingOp | null {
   const existing: PendingOp | undefined = pendingOps.get(body.op_id);
   if (existing) {
-    if (existing.phase === 'sending' && phase === 'waiting') {
-      return pendingOps.patch(body.op_id, { phase: 'waiting' }) ?? existing;
-    }
-    return existing;
+    return phase === 'waiting' ? (pendingOps.apply(body.op_id, 'posted') ?? existing) : existing;
   }
   const nowMs: number = Date.now();
   const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
@@ -305,19 +303,19 @@ function finalizeTrackedResult(
       // 残留行才一直认得出是没发出去的（发件箱只带最近几十条，滚过去就认不出了）
       pendingOps.upsert(rejectedSayOf(body, r.message, Date.now()));
     } else {
-      pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
+      pendingOps.apply(body.op_id, 'failed', { message: r.message });
     }
     if (!o.quiet && !o.gone?.() && (body.kind === 'stop' || body.kind === 'answer')) {
       toast.error(opWords('failed', r.message), body.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
     }
   }
   if (r.phase === 'timeout') {
-    // 超时或组件卸载不再静默回滚：转为 awaiting_confirm 保持意图并等待服务端收敛确认
-    pendingOps.patch(body.op_id, { phase: 'awaiting_confirm', settled: false });
+    // 超时或组件卸载不再静默回滚：转为 awaiting_confirm 保持意图并等待服务端收敛确认；等的时候发件箱那一行已经说了办好或拒收的，照它（opCore.nextPhase）
+    pendingOps.apply(body.op_id, 'timeout');
     return { phase: 'timeout', message: '' };
   }
   if (r.phase === 'done') {
-    pendingOps.patch(body.op_id, { phase: 'done', message: r.message, doneAt: Date.now() });
+    pendingOps.apply(body.op_id, 'done', { message: r.message });
   }
   const turnsActive: boolean = !body.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(body.topic_key), type: 'active' });
   const plan = pullPlan(body, turnsActive);
@@ -340,10 +338,7 @@ export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => 
   if (inflight) return inflight;
   const run = async (): Promise<OpResult> => {
     const ctx = depsFor(qc, body);
-    const curOp: PendingOp | null = registerPendingOp(qc, body, 'waiting');
-    if (curOp && curOp.phase === 'sending') {
-      pendingOps.patch(body.op_id, { phase: 'waiting' });
-    }
+    registerPendingOp(qc, body, 'waiting');
     const r = await trackReceipt(ctx.deps, body.op_id, o.quiet
       ? { ms: o.ms ?? QUIET_MS, gone: o.gone, waitSec: QUIET_WAIT_S, gap: quietGap }
       : { ms: o.ms, gone: o.gone });
@@ -368,12 +363,12 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
         ? { ...body, op_id: posted.op_id }
         : body;
       if (trackedBody.op_id !== body.op_id) pendingOps.migrate(body.op_id, trackedBody.op_id);
-      pendingOps.patch(trackedBody.op_id, { phase: 'waiting' });
+      pendingOps.apply(trackedBody.op_id, 'posted');
       void trackOp(qc, trackedBody, { quiet: true });
     },
     (e: unknown) => {
       clearSeenDedupeIfNeeded(op ?? undefined);
-      pendingOps.patch(body.op_id, { phase: 'unsent', error: errorText(e), settled: true });
+      pendingOps.apply(body.op_id, 'lost', { message: errorText(e) });
     },
   );
 }
@@ -390,8 +385,10 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
   } catch (e) {
     const msg: string = errorText(e);
     const status: number | undefined = httpStatusOf(e);
+    const cur: PendingOp | undefined = pendingOps.apply(body.op_id, 'lost', { message: msg });
+    // 网页服务其实收下了、这页的 POST 才报错：发件箱那一行已经说了办好或拒收的，照 Covey 的结论回，不说没发出去
+    if (cur && isVerdictPhase(cur.phase)) return { phase: cur.phase === 'done' ? 'done' : 'failed', message: cur.message };
     clearSeenDedupeIfNeeded(op ?? undefined);
-    pendingOps.patch(body.op_id, { phase: 'unsent', error: msg, settled: true });
     return { phase: 'unsent', message: msg, ...(status !== undefined ? { status } : {}) };
   }
   const trackedBody: OutboxRequest = posted?.op_id && posted.op_id !== body.op_id
@@ -411,7 +408,7 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
     };
     return finalizeTrackedResult(qc, trackedBody, direct, { gone });
   }
-  pendingOps.patch(trackedBody.op_id, { phase: 'waiting' });
+  pendingOps.apply(trackedBody.op_id, 'posted');
   onSent?.();
   return trackOp(qc, trackedBody, { gone, ms });
 }
@@ -432,7 +429,7 @@ export const useSendOutbox = () => {
       if (vars.kind !== 'say') {
         const cur: PendingOp | undefined = pendingOps.get(vars.op_id);
         clearSeenDedupeIfNeeded(cur);
-        pendingOps.patch(vars.op_id, { phase: 'unsent', error: errorText(e), settled: true });
+        pendingOps.apply(vars.op_id, 'lost', { message: errorText(e) });
       }
     },
     onSuccess: (res: OutboxResponse, vars: OutboxRequest) => {
@@ -440,7 +437,7 @@ export const useSendOutbox = () => {
         ? { ...vars, op_id: res.op_id }
         : vars;
       if (trackedBody.op_id !== vars.op_id) pendingOps.migrate(vars.op_id, trackedBody.op_id);
-      pendingOps.patch(trackedBody.op_id, { phase: 'waiting' });
+      pendingOps.apply(trackedBody.op_id, 'posted');
       void trackOp(qc, trackedBody);
     },
   });
@@ -461,7 +458,7 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     const status = await fetchOutboxStatus(op.opId, 0);
     const req: OutboxRequest = toOutboxRequest(op);
     if (status.state === 'done') {
-      pendingOps.patch(op.opId, { phase: 'done', message: status.message ?? '', doneAt: Date.now() });
+      pendingOps.apply(op.opId, 'done', { message: status.message ?? '' });
       const turnsActive: boolean = !req.topic_key || !!qc.getQueryCache().find({ queryKey: turnsKey(req.topic_key), type: 'active' });
       const plan = pullPlan(req, turnsActive);
       const pulls: Pull[] = plan.all.length ? plan.all : [{ t: 'snapshot' }];
@@ -472,29 +469,27 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     if (status.state === 'failed') {
       clearSeenDedupeIfNeeded(op);
       const msg: string = status.message ?? '';
-      pendingOps.patch(op.opId, { phase: 'failed', message: msg, error: msg, settled: true });
+      pendingOps.apply(op.opId, 'failed', { message: msg });
       if (op.kind !== 'seen' && op.kind !== 'say') {
         toast.error(opWords('failed', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
       }
       return;
     }
     // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并接回 trackOp
-    pendingOps.patch(op.opId, { phase: 'waiting' });
+    pendingOps.apply(op.opId, 'queued');
     void trackOp(qc, req, { quiet: op.kind === 'seen' });
   } catch (e) {
     if (httpStatusOf(e) === 404) {
       clearSeenDedupeIfNeeded(op);
       const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';
-      pendingOps.patch(op.opId, { phase: 'unsent', error: msg, settled: true });
+      pendingOps.apply(op.opId, 'lost', { message: msg });
       if (op.kind !== 'seen' && op.kind !== 'say') {
         toast.error(opWords('unsent', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
       }
       return;
     }
-    // 网络暂时不可达：保持在 awaiting_confirm，等联网或切回前台再查
-    if (op.phase === 'sending' || op.phase === 'waiting') {
-      pendingOps.patch(op.opId, { phase: 'awaiting_confirm', settled: false });
-    }
+    // 网络暂时不可达：发送中、等回执的转成 awaiting_confirm，等联网或切回前台再查（按现在的阶段判断，查的时候它可能已经有了结论）
+    pendingOps.apply(op.opId, 'timeout');
   } finally {
     rechecking.delete(op.opId);
   }

@@ -30,15 +30,27 @@ import { createSubscribers } from '@client/src/lib/subscribers';
 import { SNAP_WHO, hash, siteOf } from './snapCache';
 import { isPinned } from './topicPins';
 import { makeSeenIntent, seenable, seenCovers, type SeenTopicLike } from './topicSeen';
+import {
+  DONE_HOLD_MS,
+  PENDING_OP_TTL_MS,
+  enterPhase,
+  isFailedPhase,
+  isOverlayPhase,
+  isUnconfirmedPhase,
+  mergeStoredOps,
+  nextPhase,
+  overlayFresh,
+  overwriteSlot,
+  retainOp,
+  type OpEvent,
+} from './opCore';
+
+export { DONE_HOLD_MS, PENDING_OP_TTL_MS, isFailedPhase, isOverlayPhase, isUnconfirmedPhase };
 
 export const PENDING_OPS_VERSION = 1;
 const OPS_PREFIX = 'covey.ops.';
-/** IndexedDB 中未确认操作的最长保留时长（24 小时），防止陈旧孤儿条目永久滞留 */
-export const PENDING_OP_TTL_MS = 24 * 60 * 60 * 1000;
 /** 被 Covey 拒收的发言气泡和删掉后留下的记号保留多久（7 天）：旧 Covey 写进历史的残留行一直在，记号过期太快它会重新冒出来；删掉的记号从删掉那一刻算 */
 export const FAILED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
-/** 回执已确认（done）但服务端快照尚未对齐时的最长过渡保护时长 */
-export const DONE_HOLD_MS = 60_000;
 /**
  * 待发气泡（普通发话和答题）收到 done 回执后等你那一轮推回来的最长宽限期（毫秒），从回执办好那一刻（doneAt）起算。
  * 回执办好只说明 Covey 收下了，那一轮写进记录、推到网页还要一段：挂载盘慢的时候实测要 50 多秒。
@@ -255,12 +267,6 @@ const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'project_stop',
 ]);
 
-export const isOverlayPhase = (phase: PendingOpPhase): boolean =>
-  phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm' || phase === 'done';
-
-export const isUnconfirmedPhase = (phase: PendingOpPhase): boolean =>
-  phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm';
-
 /** 该条 PendingOp 是否需要在对话区渲染即时待发答题气泡（仅提交回答/补充说明/交给你定；不处理和撤销不画气泡） */
 export const isAnswerBubbleOp = (op: Pick<PendingOp, 'intent'>): boolean =>
   op.intent.type === 'answer'
@@ -269,9 +275,6 @@ export const isAnswerBubbleOp = (op: Pick<PendingOp, 'intent'>): boolean =>
 
 /** 发言或带即时气泡的答题：失败时要留成气泡等你处理 */
 export const isBubbleKind = (op: Pick<PendingOp, 'kind' | 'intent'>): boolean => op.kind === 'say' || isAnswerBubbleOp(op);
-
-/** 失败没处理的气泡：没发到网页服务（unsent）或 Covey 拒收（failed） */
-export const isFailedPhase = (phase: PendingOpPhase): boolean => phase === 'failed' || phase === 'unsent';
 
 /** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化；发言与答题气泡没发出去（unsent）或被 Covey 拒收（failed）的也留到刷新后重试或删掉 */
 export const isDurableOp = (op: Pick<PendingOp, 'kind' | 'phase' | 'intent'>): boolean =>
@@ -694,45 +697,7 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
   };
 }
 
-/** 同一单值元数据或队列编辑槽位的唯一键，用于后发意图覆盖先发未决意图 */
-function overwriteSlot(op: PendingOp): string {
-  const it: PendingIntent = op.intent;
-  if (
-    it.type === 'topic_pin'
-    || it.type === 'topic_rename'
-    || it.type === 'topic_move'
-    || it.type === 'seen'
-    || it.type === 'switch'
-    || it.type === 'recover'
-  ) {
-    return op.topicKey ? `${it.type}:${op.topicKey}` : '';
-  }
-  if (it.type === 'project_rename' || it.type === 'project_avatar') {
-    return op.projectKey ? `${it.type}:${op.projectKey}` : '';
-  }
-  // 重开、收尾和停止改的是同一个状态：后点的盖过先点的（停了又马上继续或收尾）
-  if (it.type === 'project_reopen' || it.type === 'project_finish' || it.type === 'project_stop') {
-    return op.projectKey ? `project_state:${op.projectKey}` : '';
-  }
-  if (it.type === 'answer') {
-    return op.topicKey ? `answer:${op.topicKey}:${it.token}` : '';
-  }
-  if (it.type === 'queue_edit') {
-    return op.topicKey ? `queue_edit:${op.topicKey}:${it.jobId}` : '';
-  }
-  return '';
-}
-
 /* ---------- 视图叠加纯函数（在 topicSelectors 读取之前叠加，零副作用） ---------- */
-
-function opStillFresh(op: PendingOp, nowMs: number): boolean {
-  if (!isOverlayPhase(op.phase)) return false;
-  if (op.phase === 'done') {
-    const doneAt: number = op.doneAt ?? op.updatedAt;
-    return nowMs - doneAt < DONE_HOLD_MS;
-  }
-  return nowMs - op.createdAt < PENDING_OP_TTL_MS;
-}
 
 function switchConfigMatched(
   cfg: SnapshotTopic['config'] | undefined,
@@ -930,7 +895,7 @@ export function overlaySnapshot(
 ): SnapshotResponse | undefined {
   if (!snap) return snap;
   const active: PendingOp[] = opsList
-    .filter((op: PendingOp) => SNAPSHOT_KINDS.has(op.kind) && opStillFresh(op, nowMs))
+    .filter((op: PendingOp) => SNAPSHOT_KINDS.has(op.kind) && overlayFresh(op, nowMs))
     .sort((a: PendingOp, b: PendingOp) => a.createdAt - b.createdAt);
 
   if (!active.length) {
@@ -1038,7 +1003,7 @@ export function overlayTurns<T extends TurnsResponse>(
   if (!data?.topic) return data;
   const key: string = data.topic.key;
   const active: PendingOp[] = opsList
-    .filter((op: PendingOp) => op.topicKey === key && SNAPSHOT_KINDS.has(op.kind) && opStillFresh(op, nowMs))
+    .filter((op: PendingOp) => op.topicKey === key && SNAPSHOT_KINDS.has(op.kind) && overlayFresh(op, nowMs))
     .sort((a: PendingOp, b: PendingOp) => a.createdAt - b.createdAt);
   if (!active.length) return data;
 
@@ -1156,6 +1121,13 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     default:
       return false;
   }
+}
+
+/** 大厅、负责人房间里的待发气泡等到了没有：那一轮推回来了，或回执办好（本页跟到的、发件箱那一行）以后过了宽限期 */
+function isEchoedInRoom(op: PendingOp, data: RoomResponse, nowMs: number): boolean {
+  if (findEchoedTurn(opToPending(op), data.turns, true)) return true;
+  const row: OutboxView | undefined = (data.outbox ?? []).find((o: OutboxView) => o.op_id === op.opId);
+  return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
 }
 
 function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): boolean {
@@ -1426,7 +1398,10 @@ export interface PendingOpsStore {
   activeQueueEditsOf: (topicKey: string) => readonly PendingOp[];
   unconfirmedDurable: () => PendingOp[];
   upsert: (op: PendingOp) => void;
+  /** 改阶段以外的字段（settled、dismissed、意图）；阶段只走 apply */
   patch: (opId: string, patch: Partial<PendingOp>) => PendingOp | undefined;
+  /** 收到一条会改阶段的消息（回执、发件箱那一行、POST 成败、超时）：按 opCore.nextPhase 改，阶段没变就原样返回；没有这条返回 undefined */
+  apply: (opId: string, ev: OpEvent, info?: { message?: string }) => PendingOp | undefined;
   migrate: (oldOpId: string, newOpId: string) => PendingOp | undefined;
   remove: (opId: string) => boolean;
   removeMany: (opIds: readonly string[]) => number;
@@ -1563,28 +1538,7 @@ export function createPendingOpsStore(opts: {
   };
 
   const mergePersistedEnvelope = (prevRaw: unknown, site: string, who: string, localItems: readonly PendingOp[], nowMs: number): PersistedEnvelope | undefined => {
-    const remoteItems: PendingOp[] = parsePersistedOps(prevRaw, site, who, nowMs);
-    const merged = new Map<string, PendingOp>();
-    for (const rop of remoteItems) {
-      if (localRemoved.has(rop.opId)) continue;
-      merged.set(rop.opId, rop);
-    }
-    for (const lop of localItems) {
-      const slot: string = overwriteSlot(lop);
-      if (slot) {
-        for (const [id, existing] of merged.entries()) {
-          if (id !== lop.opId && overwriteSlot(existing) === slot && existing.updatedAt <= lop.updatedAt) {
-            merged.delete(id);
-          }
-        }
-      }
-      const existing: PendingOp | undefined = merged.get(lop.opId);
-      const winner: PendingOp = !existing || lop.updatedAt >= existing.updatedAt ? lop : existing;
-      // 删掉记号粘住：另一个标签页晚一步把同一条重查成 failed 时，不把这边的删掉覆盖回去
-      const dismissed: boolean = winner.phase === 'failed' && (lop.dismissed === true || existing?.dismissed === true);
-      merged.set(lop.opId, dismissed && !winner.dismissed ? { ...winner, dismissed: true } : winner);
-    }
-    const items: PendingOp[] = [...merged.values()].slice(-MAX_PERSISTED_OPS);
+    const items: PendingOp[] = mergeStoredOps(parsePersistedOps(prevRaw, site, who, nowMs), localItems, localRemoved, MAX_PERSISTED_OPS);
     if (!items.length) return undefined;
     return {
       v: PENDING_OPS_VERSION,
@@ -1719,6 +1673,14 @@ export function createPendingOpsStore(opts: {
     return next;
   };
 
+  const apply = (opId: string, ev: OpEvent, info: { message?: string } = {}): PendingOp | undefined => {
+    const prev: PendingOp | undefined = map.get(opId);
+    if (!prev) return undefined;
+    const phase: PendingOpPhase = nextPhase(prev.phase, ev);
+    if (phase === prev.phase) return prev;
+    return patch(opId, enterPhase(phase, info, nowFn()));
+  };
+
   const migrate = (oldOpId: string, newOpId: string): PendingOp | undefined => {
     if (!oldOpId || !newOpId || oldOpId === newOpId) return map.get(oldOpId);
     const prev: PendingOp | undefined = map.get(oldOpId);
@@ -1774,18 +1736,17 @@ export function createPendingOpsStore(opts: {
     return removed.length;
   };
 
+  /** 发件箱里带回来的几行（话题轮次、大厅房间的响应都带）：办好、拒收按 nextPhase 改阶段（unsent 也认：请求报错但网页服务其实收下了）。
+   *  返回这次才变成拒收的几条 */
   const syncOutboxRows = (rows: readonly OutboxView[], nowMs: number): PendingOp[] => {
     const failedOps: PendingOp[] = [];
     for (const row of rows) {
       const cur: PendingOp | undefined = map.get(row.op_id);
-      if (!cur) continue;
-      if (row.state === 'failed' && cur.phase !== 'failed') {
-        const updated = patch(cur.opId, { phase: 'failed', message: row.message || '', error: row.message || '', settled: true, updatedAt: nowMs });
-        if (updated) failedOps.push(updated);
-      } else if (row.state === 'done' && (cur.phase === 'sending' || cur.phase === 'waiting' || cur.phase === 'awaiting_confirm' || cur.phase === 'unsent')) {
-        // unsent 也认：请求报错但网页服务其实收下了、Covey 也办好了，别再画成没发出去
-        patch(cur.opId, { phase: 'done', message: row.message || '', doneAt: nowMs, updatedAt: nowMs });
-      }
+      if (!cur || (row.state !== 'done' && row.state !== 'failed')) continue;
+      const phase: PendingOpPhase = nextPhase(cur.phase, row.state);
+      if (phase === cur.phase) continue;
+      const updated: PendingOp | undefined = patch(cur.opId, enterPhase(phase, { message: row.message || '' }, nowMs));
+      if (updated && phase === 'failed') failedOps.push(updated);
     }
     return failedOps;
   };
@@ -1793,17 +1754,8 @@ export function createPendingOpsStore(opts: {
   const reconcileSnapshot = (snap: SnapshotResponse, nowMs: number = nowFn()): string[] => {
     const gone: string[] = [];
     for (const op of map.values()) {
-      if (!DURABLE_KINDS.has(op.kind)) continue;
-      if (op.phase === 'failed' || op.phase === 'unsent') continue;
-      if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) {
-        gone.push(op.opId);
-        continue;
-      }
-      if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) >= DONE_HOLD_MS) {
-        gone.push(op.opId);
-        continue;
-      }
-      if (isConvergedBySnapshot(op, snap, nowMs)) gone.push(op.opId);
+      if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
+      if (!retainOp(op, nowMs, isConvergedBySnapshot(op, snap, nowMs))) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return gone;
@@ -1814,13 +1766,8 @@ export function createPendingOpsStore(opts: {
     const gone: string[] = [];
     for (const op of map.values()) {
       if (op.topicKey !== topicKey && op.viewKey !== topicKey) continue;
-      if (!DURABLE_KINDS.has(op.kind)) continue;
-      if (op.phase === 'failed' || op.phase === 'unsent') continue;
-      if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) {
-        gone.push(op.opId);
-        continue;
-      }
-      if (isConvergedByTurns(op, data, nowMs)) gone.push(op.opId);
+      if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
+      if (!retainOp(op, nowMs, isConvergedByTurns(op, data, nowMs))) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return { removed: gone, failed };
@@ -1831,20 +1778,9 @@ export function createPendingOpsStore(opts: {
     const keySet: ReadonlySet<string> | null = viewKeys !== undefined ? new Set(viewKeys) : null;
     const gone: string[] = [];
     for (const op of map.values()) {
-      if (!isBubbleOp(op)) continue;
-      if (op.phase === 'failed' || op.phase === 'unsent') continue;
+      if (!isBubbleOp(op) || isFailedPhase(op.phase)) continue;
       if (keySet && !keySet.has(op.viewKey ?? op.topicKey ?? '')) continue;
-      if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) {
-        gone.push(op.opId);
-        continue;
-      }
-      const p: Pending = opToPending(op);
-      if (findEchoedTurn(p, data.turns, true)) {
-        gone.push(op.opId);
-        continue;
-      }
-      const row: OutboxView | undefined = (data.outbox ?? []).find((o: OutboxView) => o.op_id === op.opId);
-      if ((op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS) gone.push(op.opId);
+      if (!retainOp(op, nowMs, isEchoedInRoom(op, data, nowMs))) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return { removed: gone, failed };
@@ -2022,6 +1958,7 @@ export function createPendingOpsStore(opts: {
     },
     upsert,
     patch,
+    apply,
     migrate,
     remove,
     removeMany,

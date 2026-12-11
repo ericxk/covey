@@ -36,6 +36,7 @@ registerHooks({
 // opTrack 的等待用 window.setTimeout
 globalThis.window = { setTimeout, clearTimeout };
 const { sendOp } = await import('../client/src/cv/sendOp.ts');
+const PO = await import('../client/src/data/pendingOps.ts');
 
 afterEach(() => {
   net.posts.length = 0;
@@ -84,4 +85,52 @@ test('不靠结果数据的操作 POST 回了 done 照旧直接收工；failed �
   assert.equal(gone.phase, 'failed');
   assert.equal(gone.message, '文件不在了');
   assert.equal(net.gets.length, 0);
+});
+
+/* 回执从几处同时来、先后不定（opCore.nextPhase）：以前各处各写各的阶段，下面三种先后都会错 */
+
+const turnsWith = (row) => ({ topic: { key: 't9', kind: 'topic', state: '在做' }, turns: [], outbox: [row], question: null });
+const snapOf = (title) => ({ synced_at: 's', butler_key: null, projects: [], topics: [{ key: 't9', kind: 'topic', title, title_custom: false, state: '空闲', updated_at: 1 }], questions: [] });
+
+test('等回执时发件箱那一行先说了拒收，接着页面走开、回执按超时收场：还是拒收，改名不再叠回去（以前改回等 Covey 确认，最长挂 24 小时）', async () => {
+  let left = false;
+  net.post = (body) => ({ seq: 1, op_id: body.op_id, state: 'new' });
+  net.status = (opId) => {
+    PO.pendingOps.reconcileTurns('t9', turnsWith({ op_id: opId, kind: 'topic_rename', state: 'failed', message: '标题太长' }));
+    left = true;
+    return { op_id: opId, kind: 'topic_rename', state: 'new', message: '', created_at: '' };
+  };
+  const res = await sendOp({ op_id: 'rn-late', kind: 'topic_rename', topic_key: 't9', payload: { title: '新名字' } }, new QueryClient(), undefined, () => left);
+  assert.equal(res.phase, 'timeout');
+  assert.equal(PO.pendingOps.get('rn-late').phase, 'failed');
+  assert.equal(PO.overlaySnapshot(snapOf('旧名字'), PO.pendingOps.snapshotOps()).topics[0].title, '旧名字', '拒收的改名不再画上去');
+  PO.pendingOps.remove('rn-late');
+});
+
+test('Covey 已经办好了，这页的 POST 才报错：还是办好，不画成没发出去、也不回 unsent 让你再发一遍', async () => {
+  net.post = (body) => {
+    PO.pendingOps.reconcileTurns('t9', turnsWith({ op_id: body.op_id, kind: 'topic_pin', state: 'done', message: '' }));
+    throw new Error('网络断了一下');
+  };
+  net.status = () => assert.fail('POST 报错了不该再问');
+  const res = await sendOp({ op_id: 'pin-late-error', kind: 'topic_pin', topic_key: 't9', payload: { pinned: true } }, new QueryClient());
+  assert.equal(res.phase, 'done');
+  assert.equal(PO.pendingOps.get('pin-late-error').phase, 'done');
+  PO.pendingOps.remove('pin-late-error');
+});
+
+test('POST 的回包比发件箱那一行晚到：办好以后不再退回等回执', async () => {
+  net.post = (body) => {
+    PO.pendingOps.reconcileTurns('t9', turnsWith({ op_id: body.op_id, kind: 'topic_pin', state: 'done', message: '' }));
+    return { seq: 3, op_id: body.op_id, state: 'new' };
+  };
+  net.status = (opId) => ({ op_id: opId, kind: 'topic_pin', state: 'done', message: '', created_at: '' });
+  const phases = [];
+  const off = PO.pendingOps.subscribeOp('pin-late-reply', () => phases.push(PO.pendingOps.get('pin-late-reply')?.phase));
+  const res = await sendOp({ op_id: 'pin-late-reply', kind: 'topic_pin', topic_key: 't9', payload: { pinned: true } }, new QueryClient());
+  off();
+  assert.equal(res.phase, 'done');
+  assert.ok(phases.includes('done'));
+  assert.deepEqual(phases.slice(phases.indexOf('done')).filter((p) => p !== 'done'), [], `办好以后的阶段：${phases.join(' → ')}`);
+  PO.pendingOps.remove('pin-late-reply');
 });

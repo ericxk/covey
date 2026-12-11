@@ -80,3 +80,12 @@ open Scheduler in
   -- A question that comes up outside the topic's own turns, outside the lock: an interleaving the design allows.
   expect "nothing runs while waiting, a question from outside the topic's turns"
     (qcheck { mixed with outsideAsks := 1 } (fun s => !runsWhileWaiting s) 18) (some 5)
+
+/-! ## The web page's optimistic operations (formal/CoveyFormal/WebOps.lean) -/
+
+open WebOps in
+#eval do
+  expect "a verdict once given stays on the page" (check step) none
+  -- Before every caller went through nextPhase: the outbox row said done, then the POST's late reply set waiting again
+  -- (as short: a rejection read from the outbox, then the receipt's wait ran out and drew it again).
+  expect "a verdict once given stays on the page, each caller writing its own phase" (check stepBefore) (some 2)

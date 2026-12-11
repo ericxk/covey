@@ -238,14 +238,11 @@ export function patchPending(_key: string, id: string, patch: Partial<Pending>):
     if (nextPhase) earlySayPhase.set(id, { phase: nextPhase, ...(patch.error ? { error: patch.error } : {}) });
     return;
   }
-  const delta: Partial<PendingOp> = {};
-  if (nextPhase) {
-    // 已经进入 done / failed / awaiting_confirm 的不退回 waiting
-    if (nextPhase === 'unsent' || cur.phase === 'sending') delta.phase = nextPhase;
-  }
-  if (patch.error !== undefined) delta.error = patch.error;
-  if (patch.awaitingConfirm) delta.phase = 'awaiting_confirm';
-  if (Object.keys(delta).length) pendingOps.patch(id, delta);
+  // 阶段照 opCore.nextPhase 改：POST 报错时 Covey 那边已经办好、拒收的不改回“没发出去”，已经过了发送中的不退回 waiting
+  if (nextPhase === 'unsent') pendingOps.apply(id, 'lost', { message: patch.error });
+  else if (nextPhase === 'waiting') pendingOps.apply(id, 'posted');
+  if (patch.awaitingConfirm) pendingOps.apply(id, 'timeout');
+  if (patch.error !== undefined && !nextPhase) pendingOps.patch(id, { error: patch.error });
 }
 
 /** 收掉几条刚发的话。被 Covey 拒收的发言不真删：留一个删掉的记号（不再画），它在历史里的残留行也跟着一直藏着，刷新后也不冒出来；
