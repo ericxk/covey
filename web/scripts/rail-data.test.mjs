@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deliveryHead, deliveryState, machineRows, meters, quotaGroups, quotaRows, usageLine } from '../client/src/cv/railData.ts';
-import { deliveriesOf } from '../shared/deliveries.ts';
+import { deliveriesOf, deliveryStateOf } from '../shared/deliveries.ts';
 
 // 2026-11-29 10:30（上海）
 const NOW = Date.parse('2026-11-29T10:30:00+08:00') / 1000;
@@ -39,6 +39,22 @@ test('服务端：每个话题一行，列最近 8 个；话题数、已上线�
   assert.equal(d.items[1].commit, 'c1aaaaaaa');
   assert.equal(d.items[0].deployed, true);
   assert.equal(d.items[5].deployed, false);
+});
+
+test('服务端：话题的交付状态（结果收件箱的层）按类型挑字段透传，形状不对就不带', () => {
+  const shipping = {
+    layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'releasing', phase: '自动测试中', detail: '自动上线中：带扩展核心测试',
+    measured: true, held: false, commits: ['abc1234def01', 'nope!', 7], commits_more: 2, extra: 'x',
+  };
+  assert.deepEqual(deliveryStateOf(shipping), {
+    layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'releasing', phase: '自动测试中', detail: '自动上线中：带扩展核心测试',
+    measured: true, commits: ['abc1234def01'], commits_more: 2,
+  });
+  assert.deepEqual(deliveryStateOf({ layer: 'live', label: '已生效可用', kind: 'doc' }), { layer: 'live', label: '已生效可用', kind: 'doc' });
+  assert.equal(deliveryStateOf({ layer: 'shipping', label: '排队上线中', kind: 'code', held: true }).held, true);
+  for (const bad of [null, 'live', [], { label: '待拍板', kind: 'doc' }, { layer: 'decide', label: 7, kind: 'doc' }]) {
+    assert.equal(deliveryStateOf(bad), undefined);
+  }
 });
 
 test('机器：监控那行拆成格，读不到写 null，80% 起算吃紧；没装监控写原因', () => {

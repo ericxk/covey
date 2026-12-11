@@ -27,7 +27,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory, memstore
@@ -1726,6 +1726,9 @@ class Collector:
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send_on else {}
         self._later_ready = True
         self.butler_answers = self.read_butler_answers(state)
+        # Where topics' commits are (结果收件箱的层, core/delivery_state.py): measured in a thread of its own when due; a topic's
+        # ``inputs`` read the last measure, so one whose commits moved is built again.
+        delivery_state.looker(state).look(log=self.log)
 
     def read_butler_answers(self, state) -> dict:
         """Read ``<state>/butler-asks/*.json`` (cached by folder stamp) and derive live handover receipts per topic."""
@@ -1897,6 +1900,7 @@ class Collector:
             self.pinned.get(topic),
             self.look_rev,
             self._scope_rev(chat),
+            self.delivery_print(state, chat, topic, records),
         )
 
     def hot_inputs(self, state, chat, topic, records):
@@ -1949,7 +1953,20 @@ class Collector:
                              self.drafts.get(topic),
                              self._handover_rev(topic),
                              self.pinned.get(topic), self.look_rev,
-                             self._scope_rev(chat)])
+                             self._scope_rev(chat),
+                             self.delivery_print(state, chat, topic, records)])
+
+    def delivery_print(self, state, chat, topic, records) -> tuple | None:
+        """Where the commits of ``topic``'s newest delivery are as its Looker last measured them (core/delivery_state.py), for
+        ``inputs`` and ``hot_inputs``: its item is built again when they move. None for the butler, a lead, and a topic with
+        no commit to follow."""
+        if topic in self.leads or topic == butler_topic_id(chat):
+            return None
+        record, delivery = delivery_state.newest(records)
+        label = self.label_of(state, topic)[0]
+        key = delivery_state.topic_key(record, delivery, int(label[1:]) if label[1:].isdigit() else 0, topic)
+        found = delivery_state.looker(state).stage(key) if key else None
+        return tuple(sorted(found.items())) if found else None
 
     def unchanged(self, topic, inputs, now, sent) -> bool:
         """Whether the pass leaves ``topic`` unbuilt: its ``inputs`` (not None) are those of its last build, that build is not due again
@@ -2268,6 +2285,16 @@ class Collector:
         gist = self.kept_gist(state, topic) if not (butler or project) else None
         if gist:
             body["gist"] = gist
+        if not (butler or project):
+            # 结果收件箱的层 (core/delivery_state.py): beside ``view``, which it leaves as it is, and where its commits are.
+            try:
+                found_delivery = delivery_state.topic_state(delivery_state.looker(state), tone, records, number, topic)
+            except Exception as exc:  # noqa: BLE001 - a record of an odd shape leaves the field out, not the topic
+                found_delivery = None
+                if self.log is not None:
+                    self.log(f"web collect topic delivery_state failed topic={topic[:12]}: {type(exc).__name__}: {exc}")
+            if found_delivery:
+                body["delivery_state"] = found_delivery
         if not (butler or project):  # Data contract v34: what comes back to it at a time it set, and what waits for the owner to send.
             if not self._later_ready or topic in self.later or topic in self.drafts:
                 body.update(self.later_of(state, topic, stamp))

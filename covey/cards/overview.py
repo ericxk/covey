@@ -35,7 +35,7 @@ import time
 from covey.cards import ui
 from covey.cards.elements import CARD_BYTES, CARD_NODES, fits, item, note, notice_card, plain, styled_panel, text_button
 from covey.cards.steer_form import TALK_KIND, TALK_LABEL
-from covey.core import board_read, look
+from covey.core import board_read, delivery_state, look
 from covey.core.text import cut, literal as literal_text
 
 TITLE = "手上的事"
@@ -122,17 +122,43 @@ def ended_kind(row) -> str:
     return "done" if kind == "result" and row.get("seen") else kind
 
 
+def delivery_tag(row):
+    """A result's tag of where the commits of its topic's newest delivery are (``delivery``, app/panels/overview.py tagged;
+    core/delivery_state.py): (its phase, its colour) — 已生效 green, on its way blue, its release stopped red (a stop, as
+    停住了; orange says 等你 and 可能卡住 alone, docs/ui.md 2.2), commits nothing here can follow (已提交待部署) grey; None
+    without one."""
+    found = row.get("delivery")
+    if not found:
+        return None
+    if found.get("held"):
+        return found["phase"], "red"
+    if found["layer"] == delivery_state.LIVE:
+        return found["phase"], "green"
+    return found["phase"], "neutral" if found.get("stage") == delivery_state.COMMITTED else "blue"
+
+
 def ended_row(row, now):
     """A task that ended a moment ago as a 看板 row: its line (``line``, core/board_read.py ended_line: why it stopped,
-    the first line of a result), when, and 已看 for a board result seen within its KEEP_SEEN."""
-    return named_row(row, url=row.get("url") or "", line=row.get("line") or "",
+    the first line of a result), when, and 已看 for a board result seen within its KEEP_SEEN; a result with commits is
+    tagged with where they are (``delivery_tag``)."""
+    return named_row(row, url=row.get("url") or "", line=row.get("line") or "", tag=delivery_tag(row),
                      meta=[when(row["at"], now) if row.get("at") else "", "已看" if row.get("seen") else ""])
 
 
-def heading(word, count, icon):
-    """A group's heading as the 看板 draws one (cards/board.py heading): its word, how many, its icon."""
+def heading(word, count, icon, color="grey"):
+    """A group's heading as the 看板 draws one (cards/board.py heading): its word, how many, its icon (``color``: what
+    asks for the owner has its state's, ``part``)."""
     return {"tag": "markdown", "content": f"**{word}**  <font color='grey'>{count}</font>", "text_size": "normal_v2",
-            "icon": {"tag": "standard_icon", "token": icon, "color": "grey"}}
+            "icon": {"tag": "standard_icon", "token": icon, "color": color}}
+
+
+HR = {"tag": "hr"}
+
+
+def apart(decide, error) -> list:
+    """待拍板 (等你 and the proposals) and 报错停住 (停住了, 可能卡住), a line between them when there are both: what waits for
+    a decision is not read as what broke (docs/ui.md 5.2 置顶「手上的事」)."""
+    return [*decide, *([HR] if decide and error else []), *error]
 
 
 def head_of(row) -> str:
@@ -182,7 +208,7 @@ def rows_part(rows, draw, now, kind, shown=SHOWN):
         else:
             btns = []
         elements.append(ui.topic_row(row_kind, head_of(drawn), drawn.get("line") or "", drawn.get("meta") or (),
-                                     url=url, buttons=btns))
+                                     url=url, buttons=btns, tag=drawn.get("tag")))
     if len(rows) > shown:
         elements.append(note(f"还有 {len(rows) - shown} 件没列出"))
     return elements
@@ -192,7 +218,7 @@ def part(rows, draw, now, key, shown=SHOWN, word=None, kind=None):
     """A heading of state ``key`` (``word`` in place of its word) and its rows (``rows_part``), [] for none."""
     if not rows:
         return []
-    return [heading(word or look.group_word(key), len(rows), look.STATES[key].icon),
+    return [heading(word or look.group_word(key), len(rows), look.STATES[key].icon, ui.ink(key) if key in ACT else "grey"),
             *rows_part(rows, draw, now, kind or (lambda row: key), shown)]
 
 
@@ -213,7 +239,7 @@ def _waiting_part(rows, now, count=None, word=None, shown=SHOWN, proposals=()):
     recent = [row for row in rows if not row.get("since") or now - row["since"] < STALE]
     old = [row for row in rows if row not in recent]
     elements = [heading(word or look.group_word("waiting"), len(rows) + len(proposals) if count is None else count,
-                        look.STATES["waiting"].icon)]
+                        look.STATES["waiting"].icon, ui.ink("waiting"))]
     elements += rows_part(recent, waiting_row, now, lambda row: "waiting", shown)
     elements += proposal_part(list(proposals), shown)
     if old:
@@ -354,13 +380,13 @@ def _board(board, now, shown=SHOWN, empty=None):
     elements = [ui.conclusion_band("要你处理", ui.number(asked, "件事") if asked else empty[0] if empty else "**暂无待处理**", line,
                                    below=ui.seg_bar(sized))]
     unpinned = " · 未 Pin"
-    if board["waiting"] or board.get("proposals"):
-        elements += _waiting_part(board["waiting"], now, word=f"{look.group_word('waiting')}{unpinned}", shown=shown,
-                                  proposals=board.get("proposals") or ())
+    decide = (_waiting_part(board["waiting"], now, word=f"{look.group_word('waiting')}{unpinned}", shown=shown,
+                            proposals=board.get("proposals") or ()) if board["waiting"] or board.get("proposals") else [])
     running = board.get("running") or []
-    elements += part(board.get("stopped") or [], ended_row, now, "stopped", shown, f"{look.word('stopped')}{unpinned}")
-    elements += part([row for row in running if running_kind(row) == "stuck"], running_row, now, "stuck", shown,
-                     f"{look.word('stuck')}{unpinned}")
+    error = [*part(board.get("stopped") or [], ended_row, now, "stopped", shown, f"{look.word('stopped')}{unpinned}"),
+             *part([row for row in running if running_kind(row) == "stuck"], running_row, now, "stuck", shown,
+                   f"{look.word('stuck')}{unpinned}")]
+    elements += apart(decide, error)
     elements += project_part(board.get("projects") or [], shown)
     elements += part([row for row in running if running_kind(row) != "stuck"], running_row, now, "running", shown,
                      f"{look.word('running')}{unpinned}")
@@ -401,10 +427,10 @@ def _drawn(view, now, stamp, where, shown):
         rows = split(view)
         top, counts = band(rows, now, empty)
         elements, found = [top], tags(counts, empty)
-        if rows["waiting"] or rows["proposals"]:
-            elements += _waiting_part(rows["waiting"], now, shown=shown, proposals=rows["proposals"])
-        elements += part(rows["stopped"], ended_row, now, "stopped", shown)
-        elements += part(rows["stuck"], running_row, now, "stuck", shown)
+        decide = (_waiting_part(rows["waiting"], now, shown=shown, proposals=rows["proposals"])
+                  if rows["waiting"] or rows["proposals"] else [])
+        elements += apart(decide, [*part(rows["stopped"], ended_row, now, "stopped", shown),
+                                   *part(rows["stuck"], running_row, now, "stuck", shown)])
         elements += project_part(view.get("projects") or [], shown)
         elements += part(rows["running"], running_row, now, "running", shown)
         if rows["ended"]:

@@ -1503,6 +1503,33 @@ export interface TopicView {
   sort_key: number;
 }
 
+/** 结果收件箱的层（Covey 的 core/delivery_state.py）：decide 待拍板（等你）、error 报错停住（停住了、可能卡住）、
+ * live 已生效可用、shipping 排队上线中 */
+export type DeliveryLayer = 'decide' | 'error' | 'live' | 'shipping';
+/** 话题的交付状态：结果落在收件箱的哪一层，最新一次交付的提交走到哪了。只是展示用的分层，tone、view 和未读数照旧；
+ * 在做、排队、空闲和用户自己停的话题没有它，旧 Covey 不推 */
+export interface DeliveryState {
+  layer: DeliveryLayer | string;
+  /** 这一层的词：待拍板、报错停住、已生效可用、排队上线中 */
+  label: string;
+  /** doc：最新的交付没写提交（报告、分析，做完就能用）；code：写了提交或部署 */
+  kind: 'doc' | 'code' | string;
+  /** code 才有（等你、停住的话题在提交量出来之前没有）：交付进度的阶段（core/delivery_pipeline.py：live、bridge_live、releasing、
+   * queued_release、held、landed、landing、queued_land、unlanded 还没合入），这台机器跟不到的提交按话题自己写的：committed 已提交待部署、claimed 写了部署 */
+  stage?: string;
+  /** 行内短标签：已生效、自动测试中、排队测试、排队合入、网页待审批、待上线、已提交待部署… */
+  phase?: string;
+  /** 一句话：交付进度的原话（自动上线中：带扩展核心测试），或话题写的部署 */
+  detail?: string;
+  /** true：本机文件和本地 git 量出来的；false：照话题自己写的 */
+  measured?: boolean;
+  /** 上线停住了：自动上线暂停或停在某一步、合入没成 */
+  held?: boolean;
+  /** 最新交付的提交（12 位，最多 3 个），没列出的有几个 */
+  commits?: string[];
+  commits_more?: number;
+}
+
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
@@ -1547,6 +1574,8 @@ export interface SnapshotTopic {
   board?: string;
   /** 统一派生视图（Covey 同步层按同一口径产出，服务端与前端直读；旧数据没有时由 shared/topicView.ts 同口径回退派生） */
   view?: TopicView;
+  /** 结果收件箱的层和交付走到哪了（只有普通话题，有才带；shared/deliveries.ts 的 deliveryStateOf 整形） */
+  delivery_state?: DeliveryState;
   /** v13：成员话题什么时候进的专项（秒）。专项报告只算它进来以后结束的轮次，和专项卡的 token 同一个口径；没有就从专项开始算 */
   joined_at?: number;
   /** v20：话题现在的配置（只有 kind=topic、Covey 读得到模型目录时才有）。有它且设置里有 launch 时，输入框下的配置栏能点开换配置。

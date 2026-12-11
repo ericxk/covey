@@ -52,7 +52,7 @@ from covey.cards.overview import DISMISS, DISMISS_MAX, UNDO, clock, lists, overv
 from covey.core.card_sequence import CardHandle, file_card, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import resource_lock
-from covey.core import board_read, file_cache, look, memory_words, projects, turn_words, web_sync
+from covey.core import board_read, delivery_state, file_cache, look, memory_words, projects, turn_words, web_sync
 from covey.core import progress as turn_progress
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
@@ -131,6 +131,7 @@ class Overview:
         self.pin_tried = 0.0
         self.pins = PinnedTopics(runtime, messenger, voice)
         self.links, self.profile = {}, None  # A card (or a topic) -> (its applink, when read); the profile of the last view.
+        self.looker = None  # Where topics' commits are (core/delivery_state.py Looker), the state directory's: set by ``view``.
         self.turn = threading.Lock()  # One tick at a time: the loop's, or one after a click.
         # A card other than this one with the line of old questions (its value's ``from``) -> what it does once a
         # click there is acknowledged: (ctx, the clicked message's id, the topics taken off).
@@ -208,6 +209,9 @@ class Overview:
         # same, under its speaker (board_read.waits, docs/ui.md 5.3).
         read = board_read.read(state, chat, now, keep=kept(state, chat) if board else ())
         self.profile = getattr(ctx, "profile", None)
+        # Where the results' commits are (their tags, ``tagged``): measured in a thread of its own when due, read as last measured.
+        self.looker = delivery_state.looker(state)
+        self.looker.look(log=getattr(self.runtime, "log", None))
         looked = self.pins.look(state, chat, now, read, board=board)
         off = self.pins.dismissed
         # 等用户的账 (app/panels/owner_ledger.py), the one every reader counts from: 等我 (core/board_read.py waits), the latest
@@ -246,8 +250,8 @@ class Overview:
         # A topic that runs again, asks or stopped: its row there says enough.
         busy = {row["topic"] for row in (*running.values(), *waiting, *stopped)}
         view = {"waiting": waiting, "stopped": stopped, "running": list(running.values()),
-                "ended": sorted((row for row in self.ended.values() if row["topic"] not in busy),
-                                key=lambda row: row["at"], reverse=True)}
+                "ended": [self.tagged(row) for row in sorted((row for row in self.ended.values() if row["topic"] not in busy),
+                                                             key=lambda row: row["at"], reverse=True)]}
         proposals = self.proposal_rows(state, asks)
         if proposals:
             view["proposals"] = proposals
@@ -364,7 +368,7 @@ class Overview:
         shown = {str((row.get("record") or {}).get("topic_id") or row["topic"]) for row in rows if row["topic"] in held}
         listed.update(stopped=[row for row in stopped if row.get("project") or row["topic"] not in shown],
                       cancelled=[row for row in results if row["tone"] == "cancelled"],
-                      result=[row for row in results if row["tone"] not in ("stopped", "cancelled")])
+                      result=[self.tagged(row) for row in results if row["tone"] not in ("stopped", "cancelled")])
         tones = [board_row_tone(row, self.pins.unseen) for row in (*rows, *behind) if row["group"] == "result"]
         stuck = sum(row["group"] == "running" and (row.get("record") or {}).get("topic_id") in asks.stuck for row in rows)
         waiting_leads = board_read.waiting_leads(state, chat, found)
@@ -388,6 +392,21 @@ class Overview:
                 "at": row["at"], "seen": row["topic"] not in self.pins.unseen,
                 "tone": board_row_tone(row, self.pins.unseen), "line": board_read.ended_line(record),
                 "url": self.link(state, row["topic"], card)}
+
+    def tagged(self, row):
+        """A result's ``row`` with ``delivery`` ({layer, stage, phase, held?}): where the commits of its topic's newest delivery
+        are (core/delivery_state.py, as the last measure has them: 已生效, 自动测试中, 已提交待部署…; cards/overview.py tags the
+        row with it). As it is for a row that is no result, a topic that delivered no commit (a report: nothing to tag) and
+        commits not measured yet. Its topic's records as this view read them (``history``)."""
+        if row.get("tone") not in delivery_state.RESULT_TONES or not row.get("topic") or self.looker is None:
+            return row
+        label = row.get("label") or ""
+        records = sorted(self.history.get(row["topic"], ()), key=board_read.job_number)
+        found = delivery_state.topic_state(self.looker, row["tone"], records, int(label[1:]) if label[1:].isdigit() else 0,
+                                           row["topic"])
+        if not found or "phase" not in found:
+            return row
+        return {**row, "delivery": {key: found[key] for key in ("layer", "stage", "phase", "held") if key in found}}
 
     def waiting_row(self, state, wait, lead=False):
         """The row of ``wait`` (core/board_read.py Wait): who asks, what (or that it waits for 开始), since when, and

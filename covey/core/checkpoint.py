@@ -569,6 +569,17 @@ def delivery_commits(delivery) -> list:
     return list(dict.fromkeys(words))
 
 
+# A delivery's ``deployed`` that says it was not deployed (an empty one says nothing at all).
+NOT_DEPLOYED = re.compile(r"(?:未|没|没有|不|尚未|暂未|还没有?|待|等[^，。；,;]{0,12})\s*(?:部署|上线|发布)|not (?:yet )?deployed"
+                          r"|^\s*(?:无|none|n/?a|-|—|否|no)\s*$", re.IGNORECASE)
+
+
+def deployed(delivery) -> bool:
+    """Whether a checkpoint's ``delivery`` says its turn deployed something."""
+    words = str((delivery or {}).get("deployed") or "").strip()
+    return bool(words) and not NOT_DEPLOYED.search(words)
+
+
 def shows_change(delivery, files_changed=False) -> bool:
     """Whether a turn's answer card shows its 改动 fold: its
     checkpoint's ``delivery`` names a commit; or, without one, the Bridge saw the turn change files in its workspace

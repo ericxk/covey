@@ -315,17 +315,19 @@ def seg_bar(counts) -> list:
     return [md(bar, size="notation"), md(legend, size="notation")]
 
 
-def topic_row(key, head, line="", figures=(), *, url="", buttons=(), element_id="") -> dict:
+def topic_row(key, head, line="", figures=(), *, url="", buttons=(), element_id="", tag=None) -> dict:
     """One topic (docs/ui.md 4 话题行): ``head`` ("T31 title") with its T number as the topic's badge (``topic_badge``,
-    opening ``url`` too) and the title after ``key``'s dot and word, bold, › when it opens ``url``; a head without a T
-    number (管家, 专项「名」· 负责人) has no badge and is bold whole. Then ``line`` in words and ``figures`` grey;
+    opening ``url`` too) and the title after ``key``'s dot and word, bold, ``tag`` ((text, colour): a result's delivery
+    stage on 手上的事) after it, › when it opens ``url``; a head without a T number (管家, 专项「名」· 负责人) has no badge
+    and is bold whole. Then ``line`` in words and ``figures`` grey;
     ``buttons`` (elements) at the right (under the words when the screen is narrow). The state's word comes before the title (docs/ui.md 8): a long title is what is
     cut. ``element_id``: the row's, for a card that names its elements (the 专项卡)."""
     number, title = split_number(head)
     badge = topic_badge(number, url=url) if number else None
     name = title if badge else " ".join(str(head or "").split())
     # The head and the line in one element (one node less a row: a crowded card keeps more rows, cards/board.py FIT_SHOWN).
-    words = state_word(key) + (f" **{literal(name)}**" if name else "") + (f"　{grey('›')}" if url else "")
+    words = (state_word(key) + (f" **{literal(name)}**" if name else "") + (f" {_tag(*tag)}" if tag else "")
+             + (f"　{grey('›')}" if url else ""))
     left = [md(words + (f"\n{literal(line)}" if line else ""), size="normal_v2")]
     shown = " ｜ ".join(literal(part) for part in figures if part)
     if shown:

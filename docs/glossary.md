@@ -76,6 +76,7 @@ Covey 里每个概念只有一个中文名和一个英文名。界面、提示�
 | 网页工作台里看一个话题在常驻浏览器里的页面、接管和交还的那一页 | 网页签 | web tab（`app/web/web_browser.py`，[browser.md](browser.md#网页签)） | — | 四态写「你在看」「它在操作」「请你接手」「你在操作」。 |
 | 网页签直接连开发机上只听本机回环的 WebSocket，画面一变就到、键鼠直接送过去 | 直连实时通道 | live channel of the resident browser（`service/browser_live.py`） | — | 界面上的档位写「实时」；要一次性令牌和 ssh 端口转发。和「本机实时通道」（任务进程到 Bridge）不是一个东西。 |
 | 网页签连不上直连通道时，经网页工作台的同步链路看画面、送点击和输入 | 看进度 | progress view（`browser_op` 的 `watch`） | — | 画面变了才传、几秒一张。 |
+| 话题的结果落在结果收件箱的哪一层：待拍板（等你）、报错停住（停住了、可能卡住）、已生效可用、排队上线中（带走到哪一步） | 交付状态 | delivery state（`core/delivery_state.py`，网页话题条目的 `delivery_state`） | — | 只是展示的分层，状态词、要你处理和有结果没看的数照旧。已生效可用按本机 git 量：随别的话题顺带上线的提交也算；这台机器跟不到的提交照话题自己写的，没写部署就是“已提交待部署”。 |
 | 产品 | Covey | Covey | — | |
 | 跑在开发机上的服务进程 | Bridge | Bridge | — | 只在内部、日志和文档里用。 |
 | 任务进程写下的记录、执行过程和检查点，经本机的 socket 直接交给 Bridge 的内存，网页和看板不再从网络盘读回来 | 本机实时通道 | live channel（`core/live_channel.py`） | — | `COVEY_LIVE_CHANNEL=1`，要先设本机运行锁；诊断里这样写。见[本机运行锁 · 本机实时通道](runtime-locks.md#本机实时通道)。 |

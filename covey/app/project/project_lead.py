@@ -46,7 +46,7 @@ from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, deliveries, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
 from covey.core import role_rules, turn_source
-from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
+from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
@@ -690,16 +690,7 @@ def live_members(state_dir, record) -> list:
     return [row["label"] for row in member_rows(state_dir, record) if row["live"]]
 
 
-# A delivery's ``deployed`` that says it was not deployed (an empty one says nothing at all).
-NOT_DEPLOYED = re.compile(r"(?:未|没|没有|不|尚未|暂未|还没有?|待|等[^，。；,;]{0,12})\s*(?:部署|上线|发布)|not (?:yet )?deployed"
-                          r"|^\s*(?:无|none|n/?a|-|—|否|no)\s*$", re.IGNORECASE)
 DEPLOY_ROWS = 12  # The 合进待部署 lines a pack shows; the rest counted.
-
-
-def deployed(delivery) -> bool:
-    """Whether a checkpoint's ``delivery`` says its turn deployed something."""
-    words = str((delivery or {}).get("deployed") or "").strip()
-    return bool(words) and not NOT_DEPLOYED.search(words)
 
 
 def waiting_deploys(state_dir, record) -> list:

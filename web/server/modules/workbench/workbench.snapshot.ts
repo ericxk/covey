@@ -45,6 +45,7 @@ import {
   type TurnView,
 } from '@shared/api.interface';
 import { collabOf, turnCollabOf } from '@shared/collab';
+import { deliveryStateOf } from '@shared/deliveries';
 import { countProjectTopics } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
@@ -133,6 +134,8 @@ interface SnapTopicRow {
   queued_total?: number | string | null;
   /** v82：话题精读笔记轻摘要（rev、计数、飞书文档状态） */
   note_meta?: unknown;
+  /** 结果收件箱的层和交付走到哪了（普通话题，Covey 推了才有） */
+  delivery_state?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -258,7 +261,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -367,6 +370,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (ops) out.ops = ops;
     const outside = outsideOf(r.outside);
     if (outside) out.outside = outside;
+    // 结果收件箱的层（待拍板、报错停住、已生效可用、排队上线中）和最新交付的提交走到哪了
+    const delivery = deliveryStateOf(r.delivery_state);
+    if (delivery) out.delivery_state = delivery;
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');

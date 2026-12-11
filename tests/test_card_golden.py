@@ -1263,7 +1263,8 @@ def overview_cards():
                          {"label": "专项「迁库」", "title": "", "topic": "lead", "project": "a1b2c3d4e5f6", "tone": "stopped",
                           "at": FROZEN - 1200, "line": "token 用完了 · 在看板上点「继续」接着做"}],
              "result": [{"label": "T392", "title": "看板", "status": "done", "at": FROZEN - 800, "seen": False,
-                         "tone": "result", "line": "改好了"}],
+                         "tone": "result", "line": "改好了",
+                         "delivery": {"layer": "shipping", "stage": "queued_release", "phase": "排队测试"}}],
              "cancelled": [{"label": "T393", "title": "日志", "status": "cancelled", "at": FROZEN - 900, "seen": True,
                             "tone": "cancelled", "line": "被停止了"}],
              "running": [{"label": "T391", "title": "logid", "harness": "Codex", "workspace": "DataLab",
@@ -1301,6 +1302,14 @@ def overview_cards():
                           {"label": "T399", "title": "写文档", "harness": "Claude Code", "workspace": "covey",
                            "status": "running", "started": FROZEN - 600, "phase": "改 README", "stuck": False}]}
     calm = {**view, "running": asking["running"][1:]}
+    # 待拍板 (等你) and 报错停住 (停住了, 可能卡住) apart, a line between them; a result tagged with where its commits are
+    # (core/delivery_state.py: on their way blue, live green, a stopped release red, a commit nothing here follows grey).
+    decide_and_errors = {**asking, "waiting": butler_waiting["waiting"][1:]}
+    delivered = {**view, "ended": [
+        {**ended["ended"][1], "delivery": {"layer": "shipping", "stage": "releasing", "phase": "自动测试中"}},
+        {**ended["ended"][2], "label": "T393", "delivery": {"layer": "live", "stage": "live", "phase": "已生效"}},
+        {**ended["ended"][2], "label": "T392", "delivery": {"layer": "shipping", "stage": "held", "phase": "自动上线暂停", "held": True}},
+        {**ended["ended"][2], "label": "T391", "delivery": {"layer": "shipping", "stage": "committed", "phase": "已提交待部署"}}]}
     # Every row opens what it is about (T657 B5): a running task's and a result's card too; 整理专项's proposals waiting
     # are 等你, counted and listed as the 看板 lists them (B3); the web page's link on the last line (B9).
     proposals = [{"id": "b84c9a1e00000000", "name": "提示词优化", "goal": "各环节新提示词验证通过",
@@ -1325,7 +1334,9 @@ def overview_cards():
             "overview_first_use": overview_card({**view, "first_use": True}, FROZEN, "14:40"),
             "pinned_board_first_use": overview_card({**view, "board": empty, "first_use": True}, FROZEN, "14:40"),
             "overview_stopped_stuck": overview_card(asking, FROZEN, "14:40"),
-            "overview_running_only": overview_card(calm, FROZEN, "14:40")}
+            "overview_running_only": overview_card(calm, FROZEN, "14:40"),
+            "overview_decide_and_errors": overview_card(decide_and_errors, FROZEN, "14:40"),
+            "overview_delivered": overview_card(delivered, FROZEN, "14:40")}
 
 
 def digest_cards():

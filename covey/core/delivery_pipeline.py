@@ -75,7 +75,14 @@ IDLE, WAITING, DOING, DONE, FAILED, SKIPPED = "idle", "waiting", "doing", "done"
 STEP_STATES = (WAITING, DOING, DONE, FAILED, SKIPPED)
 LIVE, BRIDGE_LIVE, RELEASING, QUEUED_RELEASE, HELD, LANDED, LANDING, QUEUED_LAND = (
     "live", "bridge_live", "releasing", "queued_release", "held", "landed", "landing", "queued_land")
+# A topic's commit a checkout here has that no land and no main line says anything of (``topic_stage``): committed on its
+# branch, not landed yet.
+UNLANDED = "unlanded"
+LAND_FAILED = "合入没成"  # How a land result that did not merge begins its words (QUEUED_LAND).
 MAINTAINER, MEMBER = "maintainer", "member"
+# scripts/land.py name_of: a branch's name in covey-land/ (its queue entry's and its result's file). Kept equal to the
+# script's (tests/test_delivery_state.py).
+LAND_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 # -- reading the files (the boundary: each file's fields cleaned once, trusted after) ------------------------------------
@@ -715,10 +722,66 @@ def commit_stage(src: Sources, ctx: Context, commit) -> dict | None:
         for row in reversed(land["results"]):
             if row["handed"] == sha:
                 if row["state"] != "merged":
-                    return {"stage": QUEUED_LAND, "words": f"合入没成（{row['state']}）"}
+                    return {"stage": QUEUED_LAND, "words": f"{LAND_FAILED}（{row['state']}）"}
                 return landed_stage(src, ctx, row["commit"]) if row["commit"] else None
     tip = next(iter(line.place)) if line is not None else ""
     return landed_stage(src, ctx, sha) if tip and ancestor(core_repo, sha, tip) else None
+
+
+def land_name(branch) -> str:
+    """The name scripts/land.py gives ``branch`` in covey-land/ (its ``name_of``); '' for no branch."""
+    return LAND_NAME.sub("-", str(branch)).strip("-.") if branch else ""
+
+
+RESULTS_KEPT = 512
+_RESULT_KEPT: dict = {}  # covey-land/results/<name>.json -> (its stamp, what ``_land_result`` read)
+
+
+def _land_result(folder: Path, name: str) -> dict | None:
+    """covey-land/results/<name>.json as ``_land`` reads a result ({handed, commit, state}), read again only when its stamp
+    moved; None when there is none. One branch's file, however old: ``_land`` reads only the newest LANDED_SHOWN of them."""
+    path = folder / "results" / f"{name}.json"
+    seen = stamps((path,))
+    kept = _RESULT_KEPT.get(str(path))
+    if kept is not None and kept[0] == seen:
+        return kept[1]
+    row = read_object(path) if seen[0] is not None else {}
+    found = ({"handed": _sha(row.get("handed_in")), "commit": _sha(row.get("commit")),
+              "state": versions.clip(row.get("state") or "", 20)} if row.get("name") else None)
+    _RESULT_KEPT[str(path)] = (seen, found)
+    while len(_RESULT_KEPT) > RESULTS_KEPT:
+        _RESULT_KEPT.pop(next(iter(_RESULT_KEPT)))
+    return found
+
+
+def topic_stage(src: Sources, ctx: Context, commit, name="") -> dict | None:
+    """Where a topic's ``commit`` is ({stage, words}), as ``commit_stage`` tells it and beyond: a commit of the topic's
+    branch (``name``: ``land_name`` of it, core/topic_repos.py branch_name) followed through that branch's own land record
+    when it is not the one land.py was handed or its result is older than the newest few, so work landed days ago as a
+    copy still reads as landed, and live once the live release has the copy. UNLANDED for a commit a checkout here has
+    that nothing says landed; None when neither checkout has it or git cannot tell now."""
+    core_repo, line, land = src.repos["core"], ctx.line, src.land
+    sha = full(core_repo, commit)
+    if sha and name and land is not None and not (line is not None and sha in line.place):
+        # The result before the queue: a branch handed in again has its old result taken away (land.py submit).
+        result = _land_result(land["folder"], name)
+        if result and result["handed"] and ancestor(core_repo, sha, result["handed"]):
+            if result["state"] != "merged":
+                return {"stage": QUEUED_LAND, "words": f"{LAND_FAILED}（{result['state']}）"}
+            return landed_stage(src, ctx, result["commit"]) if result["commit"] else None
+        for row in land["queue"]:
+            if row["name"] == name and row["commit"] and ancestor(core_repo, sha, row["commit"]):
+                driving = land["driver"] is not None and name in land["driver"]["batch"]
+                return {"stage": LANDING if driving else QUEUED_LAND, "words": "合入整批测试中" if driving else "排队等合入"}
+    found = commit_stage(src, ctx, commit)
+    if found is not None:
+        return found
+    unlanded = {"stage": UNLANDED, "words": "已提交，还没合入主干"}
+    if not sha:
+        return unlanded if full(src.repos["ext"], commit) else None
+    # Not on the main line as far as git says (a definite no: a slow disk is no answer, not a branch).
+    tip = next(iter(line.place)) if line is not None else ""
+    return unlanded if tip and ancestor(core_repo, sha, tip) is False else None
 
 
 def _landed_rows(src: Sources, ctx: Context) -> list[dict]:

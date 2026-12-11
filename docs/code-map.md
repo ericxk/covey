@@ -443,6 +443,7 @@
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
 | `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
+| `core/delivery_state.py` | 话题的交付状态: the layer of the 结果收件箱 a topic's result is in, and where the commits of its newest delivery are now |
 | `core/device_access.py` | The device channel (设备通道): what a topic's Harness does from the home on a device of devices.json, in one place |
 | `core/device_cli.py` | `covey device`: the command every Harness runs from its shell to use a device |
 | `core/device_link.py` | DeviceProcess: a Harness process that runs on a device, dressed as the `subprocess.Popen` the backends use |
