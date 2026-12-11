@@ -6950,8 +6950,8 @@
   .cv.m .im-fwd-dialog.is-full {
     width: 100%;
     max-width: 100%;
-    height: 100dvh;
-    max-height: 100dvh;
+    height: var(--app-h, 100dvh);
+    max-height: var(--app-h, 100dvh);
     border-radius: 0;
     border: 0;
   }

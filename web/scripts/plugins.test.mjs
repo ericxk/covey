@@ -1566,6 +1566,29 @@ test('插件市场目录共享缓存（N1 / S-1 / S-2）：停留超 5 分钟重
     assert.deepEqual(afterFail.catalog?.items.map((x) => x.name), ['最新插件'], '重拉失败后仍保留旧列表，不白屏');
     assert.equal(afterFail.loading, false);
     assert.equal(afterFail.error, '网络暂时不通');
+
+    // 5) 裸英文 Axios/网络报错必须转成中文，不能直接把 Request failed with status code 403 露给用户
+    const p403 = mod.fetchPluginCatalog({}, true);
+    pending.shift().resolve({ phase: 'unsent', status: 403, message: 'Request failed with status code 403' });
+    await p403;
+    assert.doesNotMatch(readHook().error, /Request failed|status code|Network Error|timeout of/iu, '市场报错不能裸露英文 Axios 原文');
+    assert.match(readHook().error, /权限|403/u);
+
+    const p502 = mod.fetchPluginCatalog({}, true);
+    pending.shift().resolve({ phase: 'unsent', status: 502, message: 'Request failed with status code 502' });
+    await p502;
+    assert.doesNotMatch(readHook().error, /Request failed|status code/iu);
+    assert.match(readHook().error, /服务|不可用|502/u);
+
+    const pNet = mod.fetchPluginCatalog({}, true);
+    pending.shift().resolve({ phase: 'unsent', message: 'Network Error' });
+    await pNet;
+    assert.doesNotMatch(readHook().error, /Network Error/iu);
+    assert.match(readHook().error, /网络|连不上/u);
+
+    // 6) 托管版 client-toolkit 拦截器会把 HTTP 403 降级为 resolved response，workbench.ts 必须按 status >= 400 显式抛错
+    const wbSrc = readFileSync(new URL('../client/src/api/workbench.ts', import.meta.url), 'utf8');
+    assert.match(wbSrc, /res\.status\s*>=\s*400/u, 'postOutbox / fetchOutboxStatus 须拦截托管版降级兑现的 403 响应');
   } finally {
     delete globalThis.__testCatalogSendOp;
   }

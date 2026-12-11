@@ -109,7 +109,7 @@ test('换占位字真能重画（T952）：TipTap 的 extension.options 每次�
   assert.match(src, /Placeholder\.configure\(\{ placeholder: \(\) => hint\.current \}\)/u);
   assert.match(src, /hint\.current = placeholder;/u);
   assert.doesNotMatch(src, /x\.options\.placeholder = /u);
-  assert.match(src, /editor\.view\.dispatch\(editor\.state\.tr\)/u);
+  assert.match(src, /view\.dispatch\(editor\.state\.tr\)/u);
 });
 
 test('设置和侧栏里文字输入框的回车先判中文输入法组字（T1253）：选字的回车不提交、不跳', () => {

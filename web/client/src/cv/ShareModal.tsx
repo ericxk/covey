@@ -32,7 +32,7 @@ import { renderDocPreview, renderShareDocument, type ShareMeta } from '@shared/s
 import { createShare, deleteShare, fetchShares } from '@client/src/api/workbench';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { copyText } from '@client/src/lib/clipboard';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFullscreenContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { sendOp } from './sendOp';
 import { renderLongImageWithLayout } from './longImage';
@@ -1064,11 +1064,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
           <div className="shm-mfoot">{[...acts].reverse().map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
         </Sheet>
         <Dialog open={pickingRounds} onOpenChange={(next) => { if (!next) setPickingRounds(false); }}>
-          <DialogContent
+          <DialogFullscreenContent
             title="选轮次"
-            hideHeader
-            noPadding
-            size="full"
+            zLayer="modal"
             className="shm-mpick"
             role="dialog"
             aria-label="选轮次"
@@ -1079,7 +1077,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
               <button type="button" className="shm-mpick-done" onClick={() => setPickingRounds(false)}>确定</button>
             </div>
             {picker}
-          </DialogContent>
+          </DialogFullscreenContent>
         </Dialog>
       </>
     );

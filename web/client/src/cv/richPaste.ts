@@ -12,6 +12,8 @@ import type { Transaction } from '@tiptap/pm/state';
 
 export interface PasteEditorLike {
   readonly isEmpty: boolean;
+  readonly isDestroyed?: boolean;
+  readonly isMounted?: boolean;
   readonly state: { readonly doc: PmNode; readonly tr: Transaction; readonly schema?: Schema };
   readonly view: { dispatch: (tr: Transaction) => void };
   readonly commands: {
@@ -248,6 +250,7 @@ export function applyMarkdownPaste(
   parsed: JSONContent,
   plain: string,
 ): MarkdownPasteSnapshot | null {
+  if (ed.isDestroyed || ed.isMounted === false) return null;
   const schema: Schema | undefined = ed.state.schema ?? ed.state.doc.type.schema;
   const sanitized = schema ? sanitizeTiptapDocWithReport(parsed, schema) : { doc: parsed, dropped: false };
   if (sanitized.dropped) return null;
@@ -284,6 +287,7 @@ export function revertMarkdownPasteToPlain(
   ed: PasteEditorLike,
   snap: MarkdownPasteSnapshot,
 ): 'reverted' | 'edited' {
+  if (ed.isDestroyed || ed.isMounted === false) return 'edited';
   if (ed.state.doc !== snap.pastedDoc) return 'edited';
   const plainParas: JSONContent[] = snap.plain.replace(/\r\n?/gu, '\n').split('\n').map((line: string) => ({
     type: 'paragraph',

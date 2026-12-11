@@ -186,3 +186,14 @@ test('键盘收起原子清理与主题同步：退出 kb-open 清 --app-h/--app
   const mount = read('mountApp.tsx');
   assert.doesNotMatch(mount, /<Toaster/u, 'Toaster 已从 body 根移入 .cv 子树');
 });
+
+test('手机 /docs/* 二级文档页隐藏底栏，从话题/专项进入为推入、返回为推回', () => {
+  for (const p of ['/docs/note/topic/abc', '/docs/artifact/abc/j1/a1', '/docs/canvas/abc/k1/0']) {
+    assert.equal(hidePhoneTabs(p), true, `${p} 须隐藏手机底部两标签栏`);
+    assert.equal(motionOf(T, p, false, true), 'push', `从话题进 ${p} 应为推入`);
+    assert.equal(motionOf(p, T, false, true), 'back', `从 ${p} 回话题应为推回`);
+    assert.equal(motionOf(P, p, false, true), 'push', `从专项进 ${p} 应为推入`);
+    assert.equal(motionOf(p, P, false, true), 'back', `从 ${p} 回专项应为推回`);
+  }
+  assert.equal(hidePhoneTabs('/docsify'), false, '不误伤同前缀非 /docs 路由');
+});

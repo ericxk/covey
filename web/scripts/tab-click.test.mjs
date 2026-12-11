@@ -160,4 +160,7 @@ test('轻菜单默认不模态：开着菜单时点工作标签，关菜单和�
   const menu = readClient('components/ui/menu.tsx');
   assert.match(menu, /export function Menu\(\{ modal = false, \.\.\.props \}/u);
   assert.match(menu, /<BaseMenu\.Root \{\.\.\.props\} modal=\{modal\}/u);
+  const select = readClient('components/ui/select.tsx');
+  assert.match(select, /modal = false/u, 'Select 默认也应非模态，避免展开下拉时铺全屏透明罩吞掉外部第一下点击');
+  assert.match(select, /<BaseSelect\.Root<Value, Multiple>[\s\S]*modal=\{modal\}/u);
 });

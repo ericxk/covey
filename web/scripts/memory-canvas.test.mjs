@@ -380,3 +380,30 @@ test('手机「待你确认」：这个专项在用的、负责人记的规矩�
   assert.match(page, /batchOp\(\[\{ action: 'confirm', key: e\.key, base: e\.rev \}\]\)/u, '确认发 confirm，带条目 rev');
   assert.match(page, />确认入规矩<\/button>[\s\S]*?>忽略<\/button>/u);
 });
+
+test('TipTap 视图挂载安全与设置主内容区局部错误边界：不裸摸未挂载 editor.view，单页出错不拖垮整站', () => {
+  const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const readCv = (name) => readFileSync(join(cvDir, name), 'utf8');
+  const uce = readCv('useCanvasEditor.ts');
+  assert.match(uce, /handleDOMEvents\s*:\s*\{[\s\S]*?compositionend/u, 'useCanvasEditor 须经 editorProps.handleDOMEvents 监听 compositionend');
+  assert.doesNotMatch(uce, /editor\.view\.dom/u, 'useCanvasEditor 不得在 useEffect 中直接访问 editor.view.dom');
+
+  for (const name of [
+    'useCanvasEditor.ts',
+    'HomeDoc.tsx',
+    'MemoryCanvas.tsx',
+    'RichText.tsx',
+    'canvasKeys.ts',
+    'useCanvasDrag.ts',
+    'useCanvasMerge.ts',
+    'useCanvasSave.ts',
+    'useCanvasSections.ts',
+  ]) {
+    const src = readCv(name);
+    assert.doesNotMatch(src, /\b(?:editor|ed|this\.editor|edRef\.current)\??\.view\b/u, `${name} 访问编辑器 view 须经统一挂载守卫函数`);
+  }
+
+  const settings = readCv('Settings.tsx');
+  assert.match(settings, /import\s+\{[^}]*ErrorBoundary[^}]*\}\s+from\s+'react-error-boundary'/u, 'Settings.tsx 须引入 ErrorBoundary');
+  assert.match(settings, /<ErrorBoundary\b[\s\S]*resetKeys=/u, '设置页主内容区须外包带 resetKeys 的局部 ErrorBoundary');
+});

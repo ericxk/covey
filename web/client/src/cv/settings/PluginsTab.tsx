@@ -39,7 +39,7 @@ import { sendOp } from '../sendOp';
 import { PluginDetail } from './PluginDetail';
 import { PluginKindIcon } from './PluginKindIcon';
 import { PluginPreviewModal } from './PluginModals';
-import { usePluginCatalog } from './usePluginCatalog';
+import { formatPluginCatalogError, usePluginCatalog } from './usePluginCatalog';
 
 /** 一次性内存集合：安装回执携带 op.next === 'auth' 时自动拉起一次登录弹窗，刷新不重复 */
 const pendingAuthIds = new Set<string>();
@@ -162,7 +162,10 @@ export const PluginsTab: React.FC<{
         25_000,
       );
       if (res.phase !== 'done') {
-        if (!opts?.silent) toast.error(res.message || '刷新市场源没成功');
+        const status: number | undefined = typeof (res as { status?: unknown }).status === 'number'
+          ? (res as { status: number }).status
+          : undefined;
+        if (!opts?.silent) toast.error(formatPluginCatalogError(res.message || '刷新市场源没成功', status));
         return;
       }
       clearCatalogCache();
@@ -481,7 +484,7 @@ export const PluginsTab: React.FC<{
             <p className="plg-empty" role="status">正在看市场里有什么新插件…</p>
           ) : catalogErr && !q ? (
             <div className="plg-banner wait" role="status">
-              <span>市场目录没读到：{catalogErr}</span>
+              <span>市场目录没读到：{formatPluginCatalogError(catalogErr)}</span>
               <button type="button" className="btn sm" onClick={() => void onSyncMarket()}>再试一次</button>
             </div>
           ) : null}

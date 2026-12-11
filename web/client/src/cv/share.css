@@ -34,6 +34,7 @@
   }
 
   .shm-card.shm-wide {
+    width: calc(100vw - 48px);
     max-width: none;
     height: calc(var(--app-h, 100dvh) - 48px);
     max-height: none;
@@ -1426,8 +1427,12 @@
 
   .cv.m .shm-mpick {
     position: fixed;
-    inset: 0;
-    z-index: calc(var(--z-sheet) + 2);
+    top: var(--app-top, 0px);
+    right: 0;
+    bottom: auto;
+    left: 0;
+    height: var(--app-h, 100dvh);
+    z-index: calc(var(--z-modal) + 2);
     display: flex;
     flex-direction: column;
     padding: var(--sa-t) var(--sa-r) var(--sa-b) var(--sa-l);

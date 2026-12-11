@@ -219,11 +219,22 @@ export async function fetchProject(key: string, o: ReqOpts = {}): Promise<Projec
   return res.data as ProjectDetailResponse;
 }
 
+/** 托管版 client-toolkit 拦截器会把 HTTP 403 降级成已兑现的 response；显式抛错，避免 postOutbox / fetchOutboxStatus 误判成功 */
+function throwIfHttpError(res: { status?: number; data?: unknown }): void {
+  if (typeof res?.status === 'number' && res.status >= 400) {
+    throw Object.assign(new Error(`Request failed with status code ${res.status}`), {
+      response: res,
+      status: res.status,
+    });
+  }
+}
+
 export async function postOutbox(body: OutboxRequest, wait = 0): Promise<OutboxResponse> {
   // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）；只读 plugin_op 可带 wait 一跳直返
   const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
   noteServed(res.headers);
   noteDegraded(res.headers);
+  throwIfHttpError(res);
   return res.data as OutboxResponse;
 }
 
@@ -257,6 +268,7 @@ export async function fetchLocate(q: { message_id?: string; question?: string })
 export async function fetchOutboxStatus(opId: string, wait = 0): Promise<OutboxStatusWire> {
   const res = await axiosForBackend({ url: `/api/outbox/${encodeURIComponent(opId)}`, method: 'GET', params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user' } });
   noteDegraded(res.headers);
+  throwIfHttpError(res);
   return res.data as OutboxStatusWire;
 }
 

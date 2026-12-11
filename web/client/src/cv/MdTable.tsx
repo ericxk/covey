@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useRef, useState } from 'react';
 import { BookmarkPlus, Maximize2, X } from 'lucide-react';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { HScroll } from './m/HScroll';
 import { CopyButton } from './RichBody';
@@ -94,11 +94,8 @@ const TableModal: React.FC<{ children?: React.ReactNode; onClose: () => void }> 
     <>
       <RouteCloseGuard open onClose={onClose} />
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-        <DialogContent
+        <DialogFullscreenContent
           title="完整表格"
-          hideHeader
-          noPadding
-          size="full"
           zLayer="viewer"
           className="mdt-panel"
           backdropClassName="mdt-modal-scrim"
@@ -129,7 +126,7 @@ const TableModal: React.FC<{ children?: React.ReactNode; onClose: () => void }> 
               <table ref={modalTable}>{children}</table>
             </HScroll>
           </div>
-        </DialogContent>
+        </DialogFullscreenContent>
       </Dialog>
     </>
   );

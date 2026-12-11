@@ -7,6 +7,7 @@ import * as V from './memoryCanvas';
 import { findSection } from './canvasKeys';
 import { itemNode } from './canvasItem';
 import { itemFrom, secFrom, type SecAttrs, sys } from './canvasBase';
+import { mountedEditorView } from './editorView';
 
 
 const groupOfSid = (sid: string): string => (sid.startsWith('g:') ? 'global' : sid.startsWith('t:') ? 'topics' : sid.slice(0, sid.lastIndexOf(':')));
@@ -107,7 +108,8 @@ export function useCanvasSections({ edRef, groupsRef, poolRef, parked, order, up
   }, []);
   const toggleGroup = useCallback((key: string, open?: boolean): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const tr: Transaction = sys(ed);
     const sids: string[] = [];
     let now = true;
@@ -121,7 +123,7 @@ export function useCanvasSections({ edRef, groupsRef, poolRef, parked, order, up
     const want: boolean = open ?? !now;
     if (want === now && open !== undefined) return;
     for (const sid of sids) setOpen(tr, sid, { g: want });
-    ed.view.dispatch(tr);
+    view.dispatch(tr);
   }, [setOpen]);
   return { ensureSection, setOpen, toggleGroup };
 }

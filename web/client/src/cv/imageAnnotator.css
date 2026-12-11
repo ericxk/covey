@@ -3,7 +3,10 @@
   .cv {
     .ia-mask {
       position: fixed;
-      inset: 0;
+      top: var(--app-top, 0px);
+      right: 0;
+      bottom: auto;
+      left: 0;
       height: var(--app-h, 100dvh);
       z-index: var(--z-annotator);
       background: var(--ia-scrim);

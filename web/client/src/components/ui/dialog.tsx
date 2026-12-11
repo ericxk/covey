@@ -31,13 +31,7 @@ export const DialogClose = BaseDialog.Close;
 export const DialogTitle = BaseDialog.Title;
 export const DialogDescription = BaseDialog.Description;
 
-const SIZE_CLASS = {
-  sm: 'w-[min(400px,calc(100vw-32px))]',
-  md: 'w-[min(480px,calc(100vw-32px))]',
-  lg: 'w-[min(640px,calc(100vw-32px))]',
-  xl: 'w-[min(960px,calc(100vw-32px))]',
-  full: 'w-[calc(100vw-32px)] h-[calc(100dvh-32px)]',
-} as const;
+type DialogSize = 'sm' | 'md' | 'lg' | 'xl' | 'full';
 
 const Z_CLASS = {
   modal: 'z-(--z-modal)',
@@ -54,7 +48,7 @@ export type DialogContentProps = WithClassName<React.ComponentProps<typeof BaseD
   /** 右上角的关闭叉，默认有 */
   closable?: boolean;
   /** 尺寸档位：默认 md (480px) */
-  size?: keyof typeof SIZE_CLASS;
+  size?: DialogSize;
   /** 位置：默认居中，命令面板传 top */
   position?: 'center' | 'top';
   /** 层级：默认 modal，大图/大表传 viewer，命令面板传 command */
@@ -85,7 +79,7 @@ export function DialogContent({
     <BaseDialog.Portal container={cvContainer}>
       <BaseDialog.Backdrop
         className={cn(
-          'fixed inset-0 bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
+          'ui-dialog-backdrop fixed inset-0 bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
           zClass,
           'data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:pointer-events-none motion-reduce:transition-none',
           backdropClassName,
@@ -93,26 +87,17 @@ export function DialogContent({
       />
       <BaseDialog.Popup
         data-slot="dialog"
+        data-pos={position}
+        data-size={size}
+        data-pad={noPadding ? 'none' : 'default'}
         aria-modal="true"
-        className={cn(
-          'fixed left-1/2 -translate-x-1/2 rounded-card bg-surface text-[14px] leading-(--ui-lh-body) text-ink shadow-overlay outline-none',
-          position === 'top'
-            ? 'top-[min(12dvh,88px)] max-h-[calc(100dvh-min(12dvh,88px)-32px)]'
-            : 'top-1/2 -translate-y-1/2 max-h-[calc(100dvh-48px)]',
-          zClass,
-          SIZE_CLASS[size],
-          noPadding ? 'flex flex-col overflow-hidden p-0' : 'overflow-y-auto p-5',
-          'transition-[opacity,scale] duration-(--ui-dur-size) ease-ui',
-          'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:pointer-events-none',
-          'motion-reduce:transition-none',
-          className,
-        )}
+        className={cn('ui-dialog', zClass, 'data-ending-style:pointer-events-none', className)}
         {...props}
       >
         {hideHeader ? (
           <BaseDialog.Title className="sr-only">{title}</BaseDialog.Title>
         ) : (
-          <div className="flex items-start gap-3">
+          <div className={noPadding ? 'flex shrink-0 items-start gap-3 border-b border-line px-5 pt-5 pb-3' : 'flex items-start gap-3'}>
             <div className="min-w-0 flex-1">
               <BaseDialog.Title className="text-[16px] font-semibold leading-6 text-ink">{title}</BaseDialog.Title>
               {description ? <BaseDialog.Description className="mt-1 text-[14px] text-ink-2">{description}</BaseDialog.Description> : null}
@@ -128,7 +113,15 @@ export function DialogContent({
             ) : null}
           </div>
         )}
-        {hideHeader ? children : children ? <div className="mt-4">{children}</div> : null}
+        {hideHeader ? (
+          children
+        ) : children ? (
+          noPadding ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
+          ) : (
+            <div className="mt-4">{children}</div>
+          )
+        ) : null}
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   );
@@ -137,12 +130,12 @@ export function DialogContent({
 export type DialogFullscreenProps = WithClassName<React.ComponentProps<typeof BaseDialog.Popup>> & {
   /** 读屏标题（屏幕外保留，不占灯箱网格或弹性轨道） */
   title: React.ReactNode;
-  /** 层级：看图灯箱用 viewer (70)，图片标注用 annotator (80) */
-  zLayer?: 'viewer' | 'annotator';
+  /** 层级：普通全屏弹层用 modal，看图灯箱用 viewer (70)，图片标注用 annotator (80) */
+  zLayer?: 'modal' | 'viewer' | 'annotator';
   backdropClassName?: string;
 };
 
-/** 全屏无框对话框内容（看图灯箱、头像放大、图片标注用）：不注入卡片工具类，保留业务样式表的全屏定位与网格布局 */
+/** 全屏无框对话框内容（看图灯箱、头像放大、图片标注、手机整屏选页用）：不注入卡片工具类，保留业务样式表的全屏定位与网格布局 */
 export function DialogFullscreenContent({
   className,
   backdropClassName,
@@ -155,7 +148,7 @@ export function DialogFullscreenContent({
   return (
     <BaseDialog.Portal container={cvContainer}>
       <BaseDialog.Backdrop
-        className={cn('fixed inset-0 data-ending-style:pointer-events-none', zClass, backdropClassName)}
+        className={cn('ui-dialog-backdrop fixed inset-0 data-ending-style:pointer-events-none', zClass, backdropClassName)}
       />
       <BaseDialog.Popup
         data-slot="dialog-fullscreen"

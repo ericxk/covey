@@ -4,7 +4,7 @@ import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload, TurnView } from '@shared/api.interface';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogFullscreenContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -428,18 +428,30 @@ const QueuedEditor: React.FC<{
             if (!next) closeExpanded();
           }}
         >
-        <DialogContent
-          title="放大编辑排队消息"
-          hideHeader
-          noPadding
-          size="lg"
-          className="qbe-dialog"
-          backdropClassName="qbe-scrim"
-          aria-label="放大编辑排队消息"
-        >
-          {editorCard}
-        </DialogContent>
-      </Dialog>
+          {desktop ? (
+            <DialogContent
+              title="放大编辑排队消息"
+              hideHeader
+              noPadding
+              size="lg"
+              className="qbe-dialog"
+              backdropClassName="qbe-scrim"
+              aria-label="放大编辑排队消息"
+            >
+              {editorCard}
+            </DialogContent>
+          ) : (
+            <DialogFullscreenContent
+              title="放大编辑排队消息"
+              zLayer="modal"
+              className="qbe-dialog-full"
+              backdropClassName="qbe-scrim"
+              aria-label="放大编辑排队消息"
+            >
+              {editorCard}
+            </DialogFullscreenContent>
+          )}
+        </Dialog>
       </>
     );
   }

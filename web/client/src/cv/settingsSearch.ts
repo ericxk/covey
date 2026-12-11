@@ -97,7 +97,8 @@ export function searchGroups(
           items: rows(timeRows),
         });
       }
-      const behaviorRows: SettingsRow[] = cfg.topic.rows.filter((r: SettingsRow) => !isModelRowKey(r.key));
+      const topicRowsAll: SettingsRow[] = Array.isArray(cfg.topic?.rows) ? cfg.topic.rows : [];
+      const behaviorRows: SettingsRow[] = topicRowsAll.filter((r: SettingsRow) => !isModelRowKey(r.key));
       if (behaviorRows.length) {
         out.push({
           id: 'general:behavior',
@@ -117,8 +118,11 @@ export function searchGroups(
     const add = (id: string, title: string, look: GroupLook, note: string, items: SearchItem[]): void => {
       if (items.length) out.push({ id: `config:${id}`, tab: 'config', tabLabel: cfgLabel, title, look, note, items });
     };
-    const topicRows = genLabel ? cfg.topic.rows.filter((r: SettingsRow) => isModelRowKey(r.key)) : cfg.topic.rows;
-    add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
+    if (cfg.topic) {
+      const topicRowsAll: SettingsRow[] = Array.isArray(cfg.topic.rows) ? cfg.topic.rows : [];
+      const topicRows = genLabel ? topicRowsAll.filter((r: SettingsRow) => isModelRowKey(r.key)) : topicRowsAll;
+      add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
+    }
     if (cfg.main) add('main', cfg.main.title, 'main', cfg.main.note ?? '', rows(cfg.main.rows));
     if (cfg.backup) {
       add(
@@ -152,7 +156,7 @@ export function searchGroups(
       const hay = norm([
         ext.title,
         ext.note ?? '',
-        ...ext.rows.flatMap((r) => [r.label, r.value, r.hint ?? '']),
+        ...(ext.rows ?? []).flatMap((r) => [r.label, r.value, r.hint ?? '']),
         ...(ext.model_rows ?? []).flatMap((r) => [r.label, r.text, isModelValueKey(r.key) ? formatModelName(r.text) : '', r.when ?? '']),
       ].join(' '));
       out.push({
@@ -179,9 +183,11 @@ export function searchGroups(
       note: '开启 关闭',
       items: [{ kind: 'switch', key: 'proxy', on: p.enabled, hay: norm(`代答 ${p.enabled ? '开着 开启' : '关着 关闭'}`) }],
     });
-    if (p.rows.length) out.push({ id: 'proxy:model', tab: 'proxy', tabLabel: pxLabel, title: '代答话题的模型', look: 'proxy', note: '', items: rows(p.rows) });
+    const proxyRows: SettingsRow[] = Array.isArray(p.rows) ? p.rows : [];
+    const proxyContacts: SettingsProxyContact[] = Array.isArray(p.contacts) ? p.contacts : [];
+    if (proxyRows.length) out.push({ id: 'proxy:model', tab: 'proxy', tabLabel: pxLabel, title: '代答话题的模型', look: 'proxy', note: '', items: rows(proxyRows) });
     if (p.reply_check) out.push({ id: 'proxy:reply_check', tab: 'proxy', tabLabel: pxLabel, title: '发前检查', look: 'line', note: '代答 发前检查 拦截 仅记录', items: rows([p.reply_check]) });
-    const people: SearchItem[] = p.contacts.map((c: SettingsProxyContact) => ({
+    const people: SearchItem[] = proxyContacts.map((c: SettingsProxyContact) => ({
       kind: 'contact' as const,
       key: c.key,
       contact: c,
@@ -194,7 +200,7 @@ export function searchGroups(
   const wsLabel: string | null = label('workspace');
   if (wsLabel && !(isPage(data.workspace) && !data.repos)) {
     const items: SearchItem[] = workspaceItems(data);
-    if (cfg?.topic.trusted?.length) {
+    if (cfg?.topic?.trusted?.length) {
       items.push({
         kind: 'link',
         key: 'workspace:trusted',
@@ -244,7 +250,7 @@ export function searchGroups(
       const stLabel: string = PLUGIN_STATUS_META[p.status]?.label ?? p.status;
       const authLabel: string = PLUGIN_AUTH_META[p.auth_state]?.label ?? '';
       const srcLabel: string = PLUGIN_SOURCE_LABEL[p.source] ?? p.source;
-      const capLabels: string[] = p.capabilities.map((c) => PLUGIN_CAP_LABEL[c] ?? c);
+      const capLabels: string[] = (p.capabilities ?? []).map((c) => PLUGIN_CAP_LABEL[c] ?? c);
       const upgradeWord: string = p.upgradable_to ? `可升级 ${p.upgradable_to}` : '';
       const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, p.summary || p.status_note]
         .filter(Boolean)
@@ -326,7 +332,7 @@ export function searchGroups(
   // 旧群聊页签（兼容）
   const grpLabel: string | null = label('groups');
   if (grpLabel && isPage<SettingsGroupsPage>(data.groups)) {
-    const items: SearchItem[] = data.groups.items.map((g: SettingsGroupItem) => ({
+    const items: SearchItem[] = (data.groups.items ?? []).map((g: SettingsGroupItem) => ({
       kind: 'group' as const,
       key: g.key,
       group: g,
@@ -398,15 +404,16 @@ export function workspaceItems(data: Pick<SettingsData, 'home' | 'repos' | 'node
   if (homePath) add('home', '主目录', [homePath, home ? (home.kind === 'seeded' ? 'Covey 新建' : '已有目录') : ''].filter(Boolean).join(' · '), at('home'), 'home 工作目录 workdir 开工 接管');
   if (home) {
     const c = home.config;
-    add('runs', '产物目录', c.configured ? c.runs_template : '未设置，话题的输出放在 Covey 的状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');
-    add('cache', '缓存和临时文件', c.cache_env ? '放在产物目录' : '系统默认', at('home'), 'cache tmp tmpdir 临时 缓存 pip npm uv');
+    add('runs', '产物目录', c?.configured ? c.runs_template : '未设置，话题的输出放在 Covey 的状态目录里', at('home'), 'runs 输出 产物 模板 脚本目录 sessions');
+    add('cache', '缓存和临时文件', c?.cache_env ? '放在产物目录' : '系统默认', at('home'), 'cache tmp tmpdir 临时 缓存 pip npm uv');
     const a = home.agents;
     add('agents', 'AGENTS.md', a ? (a.rules ? `Covey 标准段第 ${a.rules.version} 版 + 自己的约定 ${a.own_lines} 行` : '整份由你维护') : '还没有', at('agents'),
       'claude.md 打理规范 标准段 自己的约定 环境 规范');
     add('rules', '角色规则', '管家、负责人的默认规则（只读）和我的追加；这一轮带多少字', at('rules'),
       '规则 规矩 我的追加 追加 管家 负责人 默认规则 恢复默认 提示词 prompt 字数 这一轮');
     add('ignore', '搜索排除', home.ignore ? `.ignore · ${home.ignore.lines} 行` : '没有 .ignore', at('skills'), '.ignore ignore rg 忽略 排除');
-    add('skills', '技能', home.skills.length ? `.skills/ · ${home.skills.length} 项` : '没有 .skills/', at('skills'), 'skills skill .skills 技能');
+    const skills = Array.isArray(home.skills) ? home.skills : [];
+    add('skills', '技能', skills.length ? `.skills/ · ${skills.length} 项` : '没有 .skills/', at('skills'), 'skills skill .skills 技能');
   }
   if (repos) add('paths', '常用路径', `${repos.items.length} 条`, WS_TO, '仓库 目录 repos 路径 worktree');
   if (nodes) {

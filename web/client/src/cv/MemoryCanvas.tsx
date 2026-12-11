@@ -60,6 +60,7 @@ const ruleSid = (where: string): string => (where === 'global' ? 'g:rule' : wher
 
 import { failWords, useCanvasSave } from './useCanvasSave';
 import { useCanvasSections } from './useCanvasSections';
+import { mountedEditorView } from './editorView';
 import { useCanvasMerge } from './useCanvasMerge';
 import { useCanvasDrag } from './useCanvasDrag';
 import { useCanvasEditor } from './useCanvasEditor';
@@ -107,7 +108,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
   /* ---------- 改属性（存出去的标记、冲突）：不进 ⌘Z ---------- */
   const patchItems = useCallback((f: (it: V.CanvasItem, sid: string) => V.CanvasItem | null): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const tr: Transaction = sys(ed);
     eachItem(ed.state.doc, (x: Found) => {
       const it: V.CanvasItem = itemFrom(x.node);
@@ -115,7 +117,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
       if (next) tr.setNodeMarkup(x.pos, undefined, { it: metaOf(next) });
     });
     for (const [sid, items] of parked.current) parked.current.set(sid, items.map((it) => f(it, sid) ?? it));
-    if (tr.docChanged) ed.view.dispatch(tr);
+    if (tr.docChanged) view.dispatch(tr);
   }, []);
 
   const { report, refresh, post, schedule, saveRef, last, failed, timer, outbox } = useCanvasSave({
@@ -127,12 +129,13 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
 
   const act = useCallback((id: string, what: string, el: HTMLElement): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const f: Found | null = findItem(ed.state.doc, id);
     if (!f) return;
     const it: V.CanvasItem = itemFrom(f.node);
     if (what === 'del') {
-      ed.view.dispatch(ed.state.tr.delete(f.pos, f.pos + f.node.nodeSize));
+      view.dispatch(ed.state.tr.delete(f.pos, f.pos + f.node.nodeSize));
       return;
     }
     if (what === 'move') {
@@ -141,7 +144,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
       return;
     }
     if (what === 'confirm') {
-      ed.view.dispatch(ed.state.tr.setNodeMarkup(f.pos, undefined, { it: metaOf({ ...it, confirm: true }) }));
+      view.dispatch(ed.state.tr.setNodeMarkup(f.pos, undefined, { it: metaOf({ ...it, confirm: true }) }));
       return;
     }
     const e: MemoryEntry | undefined = server.current.get(it.key);
@@ -162,18 +165,19 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
       baseline.current.delete(it.key);
       tr.delete(f.pos, f.pos + f.node.nodeSize);
     } else return;
-    ed.view.dispatch(tr);
+    view.dispatch(tr);
     report();
     schedule();
   }, [report, schedule]);
   const addLine = useCallback((where = 'global'): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const sid: string = ruleSid(where);
     const pre: Transaction = sys(ed);
     if (!ensureSection(pre, sid)) return;
     setOpen(pre, sid, { s: true, g: true });
-    if (pre.docChanged) ed.view.dispatch(pre);
+    if (pre.docChanged) view.dispatch(pre);
     const sec = findSection(ed.state.doc, sid);
     if (!sec) return;
     const a: SecAttrs = secFrom(sec.node);
@@ -191,8 +195,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
       tr.insert(end, itemNode(ed.schema, V.blankItem({ kind: a.kind, place: a.place }, near)));
       tr.setSelection(TextSelection.create(tr.doc, end + 1));
     }
-    ed.view.dispatch(tr.scrollIntoView());
-    ed.view.focus();
+    view.dispatch(tr.scrollIntoView());
+    view.focus();
   }, [ensureSection, setOpen]);
   const restore = useCallback((key: string, el: HTMLElement): void => {
     const e: MemoryEntry | undefined = server.current.get(key) ?? poolRef.current.entries.find((x) => x.key === key);
@@ -216,7 +220,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
     act,
     section: (sid: string, what: 'toggle' | 'add' | 'group') => {
       const ed: Editor | null = edRef.current;
-      if (!ed) return;
+      const view = mountedEditorView(ed);
+      if (!ed || !view) return;
       if (what === 'group') {
         const f = findSection(ed.state.doc, sid);
         if (f) toggleGroup(secFrom(f.node).group);
@@ -227,7 +232,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
       const f = findSection(ed.state.doc, sid);
       if (!f) return;
       setOpen(tr, sid, { s: !secFrom(f.node).open });
-      ed.view.dispatch(tr);
+      view.dispatch(tr);
     },
     restore,
     navigate: (to: string) => navigate(to),
@@ -250,7 +255,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
   useImperativeHandle(ref, () => ({
     reveal: (code: string): boolean => {
       const ed: Editor | null = edRef.current;
-      if (!ed || !code) return false;
+      const view = mountedEditorView(ed);
+      if (!ed || !view || !code) return false;
       const c: string = code.toUpperCase();
       let id = '';
       eachItem(ed.state.doc, (x: Found) => {
@@ -267,7 +273,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
           if (!hit) continue;
           const tr: Transaction = sys(ed);
           setOpen(tr, sid, { s: true, g: true });
-          ed.view.dispatch(tr);
+          view.dispatch(tr);
           id = hit.id;
           break;
         }
@@ -282,7 +288,8 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
     revert: () => {
       // 还原成 Covey 现在的样子：一步（⌘Z 能把你改的找回来）
       const ed: Editor | null = edRef.current;
-      if (!ed) return;
+      const view = mountedEditorView(ed);
+      if (!ed || !view) return;
       const tr: Transaction = ed.state.tr;
       const keep = new Set<string>();
       const dirty: { id: string; it: V.CanvasItem }[] = [];
@@ -323,7 +330,7 @@ export const MemoryCanvas = forwardRef<CanvasHandle, Props>(({ pool: whole, stal
         }));
       }
       failed.current = '';
-      if (tr.docChanged) ed.view.dispatch(tr);
+      if (tr.docChanged) view.dispatch(tr);
       report();
     },
     undo: () => {

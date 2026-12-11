@@ -225,6 +225,22 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
   });
 }
 
+/** 未送达（unsent）发件沿用原 op_id 重试前，重新登记本轮发送并清空旧报错 */
+export function prepareRetryPending(id: string): void {
+  earlySayPhase.delete(id);
+  const cur: PendingOp | undefined = pendingOps.get(id);
+  if (cur && cur.phase === 'unsent') {
+    pendingOps.upsert({
+      ...cur,
+      phase: 'sending',
+      message: '',
+      error: undefined,
+      settled: false,
+      updatedAt: Date.now(),
+    });
+  }
+}
+
 export function patchPending(_key: string, id: string, patch: Partial<Pending>): void {
   const nextPhase: PendingOpPhase | undefined = patch.phase === 'failed'
     ? 'unsent'

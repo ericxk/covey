@@ -51,12 +51,23 @@
   .ui-drawer-backdrop[data-swiping] {
     transition-duration: 0ms;
   }
+  .cv.m .ui-drawer-backdrop,
+  .cv.m .ui-dialog-backdrop {
+    top: var(--app-top, 0px);
+    height: var(--app-h, 100dvh);
+    bottom: auto;
+  }
   .ui-drawer-viewport {
     position: fixed;
     inset: 0;
     z-index: var(--z-modal);
     display: flex;
     pointer-events: none;
+  }
+  .cv.m .ui-drawer-viewport {
+    top: var(--app-top, 0px);
+    height: var(--app-h, 100dvh);
+    bottom: auto;
   }
   .ui-drawer-viewport[data-side="right"] {
     justify-content: flex-end;
@@ -113,6 +124,64 @@
     margin: 8px auto 0;
     border-radius: var(--ui-r-pill);
     background: var(--ui-line-strong);
+  }
+
+  /* ── 对话框（Dialog）：几何定位、尺寸与内边距落在 ui 层，业务样式在同层或 desktop/phone 层即可覆盖 ── */
+  .ui-dialog {
+    position: fixed;
+    left: 50%;
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-size: 14px;
+    line-height: var(--ui-lh-body);
+    box-shadow: var(--ui-shadow-overlay);
+    outline: none;
+    transition: opacity var(--ui-dur-size) var(--ui-ease), scale var(--ui-dur-size) var(--ui-ease);
+  }
+  .ui-dialog[data-pos="center"] {
+    top: calc(var(--app-top, 0px) + var(--app-h, 100dvh) / 2);
+    transform: translate(-50%, -50%);
+    max-height: calc(var(--app-h, 100dvh) - 48px);
+  }
+  .ui-dialog[data-pos="top"] {
+    top: calc(var(--app-top, 0px) + min(calc(var(--app-h, 100dvh) * 0.12), 88px));
+    transform: translateX(-50%);
+    max-height: calc(var(--app-h, 100dvh) - min(calc(var(--app-h, 100dvh) * 0.12), 88px) - 32px);
+  }
+  .ui-dialog[data-size="sm"] {
+    width: min(400px, calc(100vw - 32px));
+  }
+  .ui-dialog[data-size="md"] {
+    width: min(480px, calc(100vw - 32px));
+  }
+  .ui-dialog[data-size="lg"] {
+    width: min(640px, calc(100vw - 32px));
+  }
+  .ui-dialog[data-size="xl"] {
+    width: min(960px, calc(100vw - 32px));
+  }
+  .ui-dialog[data-size="full"] {
+    width: calc(100vw - 32px);
+    height: calc(var(--app-h, 100dvh) - 32px);
+  }
+  .ui-dialog[data-pad="default"] {
+    padding: 20px;
+    overflow-y: auto;
+  }
+  .ui-dialog[data-pad="none"] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+  }
+  .ui-dialog[data-starting-style],
+  .ui-dialog[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+  .ui-dialog[data-ending-style] {
+    pointer-events: none;
   }
 
   /* ── 动效 1 · GlideMenu：一块柔灰底随悬停、焦点在行间滑移，不在各行上各画各的悬停底 ── */
@@ -270,7 +339,8 @@
     .ui-slide,
     .ui-odometer-strip,
     .ui-drawer,
-    .ui-drawer-backdrop {
+    .ui-drawer-backdrop,
+    .ui-dialog {
       transition: none;
     }
     .ui-stagger > *,

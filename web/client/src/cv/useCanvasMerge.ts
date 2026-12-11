@@ -8,6 +8,7 @@ import * as V from './memoryCanvas';
 import { findItem, findSection, type Found } from './canvasKeys';
 import { itemNode } from './canvasItem';
 import { REFRESH, itemFrom, metaOf, secFrom, type ItemMeta, type SecAttrs, sys } from './canvasBase';
+import { mountedEditorView } from './editorView';
 
 
 /**
@@ -29,7 +30,8 @@ export function useCanvasMerge({ edRef, poolRef, server, outbox, baseline, parke
   /* ---------- 并快照 ---------- */
   const merge = useCallback((): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed || ed.isDestroyed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const p: Pool = poolRef.current;
     server.current = new Map(p.entries.map((e) => [e.key, e]));
     const items = allItems();
@@ -48,7 +50,7 @@ export function useCanvasMerge({ edRef, poolRef, server, outbox, baseline, parke
     for (const k of [...away.current]) if (!server.current.has(k)) away.current.delete(k);
     const patches: V.Patch[] = V.mergePlan(items.map((x) => x.it), baseline.current, p.entries, p).filter((pt) => pt.t !== 'insert' || !away.current.has(pt.item.key));
     const tr: Transaction = sys(ed);
-    const composing: string = ed.view.composing ? ((ed.state.selection.$head.parent.attrs.it as ItemMeta | null)?.id ?? '') : '';
+    const composing: string = view.composing ? ((ed.state.selection.$head.parent.attrs.it as ItemMeta | null)?.id ?? '') : '';
     const schema = ed.schema;
     const setParked = (id: string, f: (it: V.CanvasItem) => V.CanvasItem | null): boolean => {
       for (const [sid, list] of parked.current) {
@@ -121,7 +123,7 @@ export function useCanvasMerge({ edRef, poolRef, server, outbox, baseline, parke
       const sig: string = sigOf(a.group);
       if (sig !== a.sig) tr.setNodeMarkup(off, undefined, { ...a, sig });
     });
-    if (tr.docChanged || patches.length) ed.view.dispatch(tr.setMeta(REFRESH, true));
+    if (tr.docChanged || patches.length) view.dispatch(tr.setMeta(REFRESH, true));
     report();
   }, [allItems, ensureSection, report, sigOf]);
   const mergeRef = useRef(merge);

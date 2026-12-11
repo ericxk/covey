@@ -27,10 +27,18 @@ function layerNames(css) {
 
 const NAMES = Object.freeze(layerNames(fs.readFileSync(LAYERS_CSS, 'utf8')));
 
+/** 判断是否为 HTML 内联 <style>（Vite 传入 index.html?html-proxy&inline-css&index=0.css 等）：
+ *  托管构建末段 clean-css 不认 @layer，会把声明与紧跟其后的规则（如 .boot-ph）一并丢弃。 */
+function isHtmlInlineCss(file) {
+  return typeof file === 'string' && (/\.html(?:[?#]|$)/iu.test(file) || /[?&](?:html-proxy|inline-css)\b/iu.test(file));
+}
+
 /** @type {import('postcss').PluginCreator<void>} */
 const layerOrder = () => ({
   postcssPlugin: 'covey-layer-order',
-  OnceExit(root, { AtRule }) {
+  OnceExit(root, { AtRule, result }) {
+    const file = result.opts.from || root.source?.input.file;
+    if (isHtmlInlineCss(file)) return;
     const at = new AtRule({ name: 'layer', params: NAMES.join(', ') });
     const first = root.first;
     if (first && first.type === 'atrule' && first.name === 'charset') first.after(at);
@@ -43,3 +51,4 @@ module.exports = layerOrder;
 module.exports.LAYERS_CSS = LAYERS_CSS;
 module.exports.NAMES = NAMES;
 module.exports.layerNames = layerNames;
+module.exports.isHtmlInlineCss = isHtmlInlineCss;

@@ -99,9 +99,9 @@
 
 /* 放大编辑弹层（居中大屏 / 手机全屏） */
 .cv .qbe-scrim{position:fixed;inset:0;z-index:70;display:grid;place-items:center;padding:24px;overscroll-behavior:contain;
-  background:rgba(0,0,0,.62);backdrop-filter:blur(4px);animation:cv-fade-in .16s ease both}
+  background:rgba(0,0,0,.62);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
 .cv.light .qbe-scrim{background:rgba(15,18,30,.28)}
-.cv .qbe.expanded{width:min(820px,calc(100vw - 48px));height:min(76vh,680px);max-height:calc(100dvh - 48px);padding:16px 20px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);box-shadow:var(--shadow)}
+.cv .qbe.expanded{width:100%;height:min(76vh,680px);max-height:calc(var(--app-h,100dvh) - 48px);padding:16px 20px;border-radius:16px;background:var(--s1);border:1px solid var(--line2);box-shadow:var(--shadow)}
 .cv .qbe.expanded .qbe-hd{padding-bottom:8px;border-bottom:1px solid var(--line)}
 .cv .qbe.expanded .qbe-title{font-size:14px;color:var(--t1)}
 .cv .qbe.expanded .qbe-body{flex:1 1 auto;min-height:0;max-height:none;padding:4px 0}

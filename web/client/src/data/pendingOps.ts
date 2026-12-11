@@ -1736,13 +1736,21 @@ export function createPendingOpsStore(opts: {
     return removed.length;
   };
 
-  /** 发件箱里带回来的几行（话题轮次、大厅房间的响应都带）：办好、拒收按 nextPhase 改阶段（unsent 也认：请求报错但网页服务其实收下了）。
-   *  返回这次才变成拒收的几条 */
+  /** 发件箱里带回来的几行（话题轮次、大厅房间的响应都带）：排队中(new)、办好(done)、拒收(failed) 均按 nextPhase 改阶段
+   *  （unsent/sending 遇到 new 也恢复为 waiting：POST 报错但网页服务其实收下了）。返回这次才变成拒收的几条 */
   const syncOutboxRows = (rows: readonly OutboxView[], nowMs: number): PendingOp[] => {
     const failedOps: PendingOp[] = [];
     for (const row of rows) {
       const cur: PendingOp | undefined = map.get(row.op_id);
-      if (!cur || (row.state !== 'done' && row.state !== 'failed')) continue;
+      if (!cur) continue;
+      if (row.state === 'new') {
+        if (cur.phase !== 'unsent' && cur.phase !== 'sending') continue;
+        const phase: PendingOpPhase = nextPhase(cur.phase, 'queued');
+        if (phase === cur.phase) continue;
+        patch(cur.opId, { ...enterPhase(phase, {}, nowMs), error: undefined, settled: false });
+        continue;
+      }
+      if (row.state !== 'done' && row.state !== 'failed') continue;
       const phase: PendingOpPhase = nextPhase(cur.phase, row.state);
       if (phase === cur.phase) continue;
       const updated: PendingOp | undefined = patch(cur.opId, enterPhase(phase, { message: row.message || '' }, nowMs));

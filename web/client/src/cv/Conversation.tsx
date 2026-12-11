@@ -12,8 +12,8 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
-import { attachQueueDropRecall, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
-import { addPending, dismissFailedSay, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, useFailedSays, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { attachQueueDropRecall, httpStatusOf, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
+import { addPending, dismissFailedSay, getDraft, getLocalImages, getPending, markSeenSent, patchPending, prepareRetryPending, removePending, setDraft, useFailedSays, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { failFix, failedSayIndex, failedTurnsOf, type FailFix, type FailedSay } from './failedSay';
 import { SayFail } from './SayFail';
 import { openSwitch } from './switchOpen';
@@ -931,13 +931,27 @@ export const Conversation: React.FC<{
   const canRestorePending = (p: Pending): boolean => p.kind !== 'answer' || restorePendingDraftText(p).length > 0;
   const resendLabelFor = (p: Pending): string =>
     canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
-  /** 重发失败的这句；返回真的发出去了没有 */
+  /** 重发失败的这句；网络报错未确认时沿用原 op_id 防重复执行，明确被服务端拒收时才换新 op_id；返回真的发出去了没有 */
   const resendPendingAsNew = (p: Pending): boolean => {
     if (readonly) return false;
+    const curOp: PendingOp | undefined = pendingOps.get(p.id);
+    const existingRow: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
+    if (existingRow && !isOutboxDone(existingRow) && !isOutboxFailed(existingRow)) {
+      pendingOps.apply(p.id, 'queued');
+      if (curOp?.error) pendingOps.patch(p.id, { error: undefined, settled: false });
+      return true;
+    }
+    if (isOutboxDone(existingRow)) {
+      pendingOps.apply(p.id, 'done', { message: existingRow?.message ?? '' });
+      return true;
+    }
+    const isServerRejected: boolean = Boolean(p.rejected || curOp?.phase === 'failed' || isOutboxFailed(existingRow));
     if (canRetryAnswer(p) && p.answerPayload) {
       const target: string = (p.targetTopicKey || topicKey).trim();
-      removePending(topicKey, [p.id]);
-      sendOutbox.mutate({ op_id: newOpId(), kind: 'answer', topic_key: target, payload: { ...p.answerPayload } });
+      const id: string = isServerRejected ? newOpId() : p.id;
+      if (isServerRejected) removePending(topicKey, [p.id]);
+      else prepareRetryPending(id);
+      sendOutbox.mutate({ op_id: id, kind: 'answer', topic_key: target, payload: { ...p.answerPayload } });
       return true;
     }
     const plan = resendPlanOf(p);
@@ -945,7 +959,7 @@ export const Conversation: React.FC<{
       removePending(topicKey, [p.id]);
       return false;
     }
-    const id: string = newOpId();
+    const id: string = isServerRejected ? newOpId() : p.id;
     const at: number = Date.now();
     const base: number = maxSeq;
     const shown: PendingFile[] = plan.files.map((f: SayFile) => {
@@ -955,10 +969,17 @@ export const Conversation: React.FC<{
         : {};
       return { id: f.id, name: f.name, mime: f.mime, size: f.size, ...img };
     });
-    removePending(topicKey, [p.id]);
+    if (isServerRejected) removePending(topicKey, [p.id]);
+    else prepareRetryPending(id);
     sendOutbox.mutate(
       { op_id: id, kind: 'say', topic_key: plan.targetTopicKey, payload: { ...plan.payload } },
-      { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
+      {
+        onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }),
+        onError: (e: Error) => {
+          if (httpStatusOf(e) === 409) return;
+          patchPending(topicKey, id, { phase: 'failed', error: errorText(e) });
+        },
+      },
     );
     afterSend(() => addPending(
       topicKey,

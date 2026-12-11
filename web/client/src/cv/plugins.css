@@ -2633,12 +2633,14 @@
     margin-top: var(--sp-2);
   }
 
-  .cv .btn.danger {
+  .cv .plg-root .btn.danger,
+  .cv .plg-menu-ask .btn.danger {
     color: var(--fail);
     border-color: var(--fail);
   }
 
-  .cv .btn.ghost {
+  .cv .plg-root .btn.ghost,
+  .cv .plg-menu-ask .btn.ghost {
     border-color: transparent;
     background: transparent;
     color: var(--ink-2);

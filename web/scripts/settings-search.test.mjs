@@ -197,3 +197,27 @@ test('插件市场目录接入设置搜索（searchGroups 第 4 参数）：未�
   assert.equal(incompat[0].items[0].to, '/settings/plugins?pick=future-agent');
   assert.match(incompat[0].items[0].value, /^暂不兼容/u);
 });
+
+test('缺省字段保护：config.topic、home.config、proxy.rows 或 contacts 缺失时不抛空指针崩溃', () => {
+  const tabs = [
+    { key: 'general', label: '通用' },
+    { key: 'config', label: '模型' },
+    { key: 'proxy', label: '代答' },
+    { key: 'workspace', label: '工作空间' },
+  ];
+  const partialConfig = {
+    tabs,
+    feishu: '',
+    ops: [],
+    config: { more: [], more_note: '' },
+    proxy: { enabled: false },
+    home: { path: '/workspace', kind: 'existing' },
+  };
+  const groups = S.searchGroups(partialConfig, tabs);
+  assert.ok(Array.isArray(groups));
+  assert.ok(groups.some((g) => g.id === 'general:look'), '通用外观与浏览分组仍正常生成');
+  const ws = groups.find((g) => g.id === 'workspace:all');
+  assert.ok(ws, '缺 home.config 时工作空间分组仍正常生成');
+  assert.ok(ws.items.some((it) => it.key === 'workspace:runs' && it.value.includes('未设置')), 'home.config 缺省时回退未设置文案');
+  assert.ok(ws.items.some((it) => it.key === 'workspace:cache' && it.value === '系统默认'), 'home.config 缺省时缓存回退系统默认');
+});

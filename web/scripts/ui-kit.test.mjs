@@ -431,3 +431,47 @@ test('Base UI 浮层底座锁定文档流定位，且全站 PopoverContent/MenuC
   assert.equal(desktopRules.get('.cv:not(.m) .wt-menu.a-hmore-pop')?.get('position'), 'relative', 'TopicHeadMore 的 .wt-menu.a-hmore-pop 须锁定 relative');
   assert.equal(desktopRules.get('.cv:not(.m) .wt-menu.a-hmore-pop')?.get('inset'), 'auto', 'TopicHeadMore 的 .wt-menu.a-hmore-pop 须锁定 inset: auto');
 });
+
+test('弹层键盘锚定、Dialog 下沉 ui 层、退场透传与窄侧栏/输入焦点/插件作用域回归守卫', () => {
+  // 1. 手机底部抽屉视口与遮罩锚定 --app-top / --app-h，且退场期 .ui-drawer 不拦截点击
+  const uiCss = readUi('ui.css');
+  assert.match(uiCss, /\.cv\.m\s+\.ui-drawer-viewport[\s\S]*?top:\s*var\(--app-top,\s*0px\)[\s\S]*?height:\s*var\(--app-h,\s*100dvh\)/u, '手机 .ui-drawer-viewport 须绑定 --app-top 与 --app-h');
+  assert.match(uiCss, /\.ui-drawer\[data-ending-style\][^{]*\{[^}]*pointer-events:\s*none/u, '退场期 .ui-drawer 须设置 pointer-events: none');
+
+  // 2. DialogContent 默认几何与内边距下沉到 @layer ui（.ui-dialog），不用 Tailwind utilities 压死业务覆盖，且锚定 --app-h/--app-top
+  const dialogSrc = readUi('dialog.tsx');
+  assert.match(uiCss, /\.ui-dialog\b/u, 'ui.css 须定义 .ui-dialog 默认几何规则');
+  assert.match(uiCss, /\.ui-dialog\[data-ending-style\][^{]*\{[^}]*pointer-events:\s*none/u, '退场期 .ui-dialog 须设置 pointer-events: none');
+  assert.doesNotMatch(dialogSrc, /const SIZE_CLASS\s*=/u, 'DialogContent 尺寸不再写在 utilities 层的 SIZE_CLASS');
+  assert.doesNotMatch(dialogSrc, /100dvh/u, 'DialogContent 高度不得写死裸 100dvh，须用 --app-h');
+  assert.match(dialogSrc, /data-ending-style:pointer-events-none/u, 'Dialog Popup 退场期须禁止拦截点击');
+  assert.match(readUi('popover.tsx'), /data-ending-style:pointer-events-none/u, 'floatingPopup 退场期须禁止拦截点击');
+
+  // 3. ForwardLeadModal 走 noPadding && !hideHeader 时，头部须留内边距、子内容包裹层走 flex-1 min-h-0 防止短屏裁切底部操作栏
+  assert.match(dialogSrc, /noPadding\s*\?\s*'[^']*px-5[^']*pt-5/u, 'DialogContent noPadding 且保留默认头部时须补头部内边距');
+  assert.match(dialogSrc, /noPadding\s*\?\s*\(\s*<div className="flex min-h-0 flex-1 flex-col overflow-hidden">\{children\}<\/div>/u, 'DialogContent noPadding 且保留默认头部时子容器须可伸缩滚动');
+
+  // 4. 手机选轮次 / 完整表格全屏走 DialogFullscreenContent；排队放大编辑内卡满宽不裁 180px；QuickSwitch 对齐 .qs 类名
+  assert.match(read('client', 'src', 'cv', 'ShareModal.tsx'), /<DialogFullscreenContent[\s\S]*?className="shm-mpick"/u, 'ShareModal 手机选轮次页改用 DialogFullscreenContent');
+  assert.match(read('client', 'src', 'cv', 'MdTable.tsx'), /DialogFullscreenContent/u, 'MdTable 手机完整表格改用 DialogFullscreenContent');
+  const qbCss = read('client', 'src', 'cv', 'queuedBubbles.css');
+  assert.match(qbCss, /\.cv\s+\.qbe\.expanded\{[^}]*width:100%/u, '排队放大编辑内卡 .qbe.expanded 须使用 width:100% 避免撑出弹窗被裁');
+  const chatCss = read('client', 'src', 'cv', 'chat-v4.css');
+  assert.doesNotMatch(chatCss, /\.qs-panel\b/u, 'chat-v4.css 不再保留脱节的死类名 .qs-panel');
+  assert.match(chatCss, /\.cv\.m\s+\.qs\b/u, 'chat-v4.css 手机端对齐 .qs 类名');
+
+  // 5. 窄侧栏搜索钮固定 36x36、手机 textarea.cp-lite 去掉原生白框、plugins.css 不再无作用域覆写 .btn.danger / .btn.ghost
+  const desktopCss = read('client', 'src', 'cv', 'desktop-v4.css');
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\.mini\s+\.search\s*\{[^}]*flex:\s*none;[^}]*width:\s*36px;[^}]*height:\s*36px;/u, '窄侧栏搜索按钮须固定 flex: none; 36x36');
+  const mConvCss = read('client', 'src', 'cv', 'm', 'conversation.css');
+  assert.match(mConvCss, /\.cv\.m\s+\.mcomp\s+\.mcomp-row1\s+\.in\s+textarea[\s\S]*?outline:\s*none/u, '手机输入框 textarea 须设置 outline: none');
+  const plgCss = read('client', 'src', 'cv', 'plugins.css');
+  let barePlgBtn = [];
+  postcss.parse(plgCss).walkRules((r) => {
+    for (const raw of r.selectors) {
+      const sel = raw.replace(/\s+/gu, ' ').trim();
+      if (/^\.cv\s+\.btn\.(?:danger|ghost)$/u.test(sel)) barePlgBtn.push(sel);
+    }
+  });
+  assert.deepEqual(barePlgBtn, [], 'plugins.css 不得无作用域覆写全站 .cv .btn.danger / .cv .btn.ghost');
+});

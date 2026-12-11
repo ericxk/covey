@@ -56,6 +56,34 @@ export function clearPluginCatalogCache(): void {
   if (state.at !== 0) setState({ at: 0 });
 }
 
+/** 把插件市场接口或网络层的英文原话转成中文，已有中文提示照原样返回 */
+export function formatPluginCatalogError(message?: string, status?: number): string {
+  const raw: string = (message ?? '').trim();
+  const codeMatch: RegExpMatchArray | null = /\bstatus code\s+(\d{3})\b/iu.exec(raw);
+  const code: number | undefined = typeof status === 'number' && status >= 100
+    ? status
+    : codeMatch
+      ? Number(codeMatch[1])
+      : undefined;
+  if (code === 401) return '当前登录状态已失效（401），刷新页面重新登录后再试';
+  if (code === 403) return '当前环境无权访问插件市场（403），请联系管理员或稍后再试';
+  if (code === 404) return '插件市场地址不存在（404），请检查市场源配置';
+  if (code === 429) return '请求太频繁（429），稍等片刻再试';
+  if (code !== undefined && code >= 500 && code < 600) {
+    return `插件市场服务不可用（${code}），稍后再试`;
+  }
+  if (/network error|err_network|failed to fetch|load failed/iu.test(raw)) {
+    return '网络连不上插件市场，请检查网络连接后再试';
+  }
+  if (/timeout|econnaborted|etimedout/iu.test(raw)) {
+    return '连接插件市场超时，请稍后再试';
+  }
+  if (!raw || /^request failed\b|^err_[a-z0-9_]+$/iu.test(raw) || !/[\u4e00-\u9fa5]/u.test(raw)) {
+    return '市场目录暂时没拉到，稍后点重试';
+  }
+  return raw;
+}
+
 export function fetchPluginCatalog(qc: QueryClient, force = false): Promise<PluginCatalogResult | null> {
   if (!force && state.data !== null && state.at > 0 && Date.now() - state.at < CATALOG_CACHE_MS) {
     return Promise.resolve(state.data);
@@ -75,7 +103,10 @@ export function fetchPluginCatalog(qc: QueryClient, force = false): Promise<Plug
     .then((res) => {
       if (seq !== reqSeq) return state.data;
       if (res.phase !== 'done' || !res.data) {
-        setState({ loading: false, error: res.message || '市场目录暂时没拉到，稍后点重试' });
+        const status: number | undefined = typeof (res as { status?: unknown }).status === 'number'
+          ? (res as { status: number }).status
+          : undefined;
+        setState({ loading: false, error: formatPluginCatalogError(res.message, status) });
         return null;
       }
       const data = res.data as PluginCatalogResult;

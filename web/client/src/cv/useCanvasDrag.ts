@@ -12,6 +12,7 @@ import { itemNode } from './canvasItem';
 import { REFRESH, itemFrom, secFrom, type SecAttrs, sys } from './canvasBase';
 import { failWords, SENT_STALE_MS } from './useCanvasSave';
 import { scrollBehavior } from './scrollMotion';
+import { mountedEditorView } from './editorView';
 
 
 export interface Menu {
@@ -43,10 +44,13 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
   /* ---------- 一条上的操作 ---------- */
   const flash = useCallback((id: string): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    if (!mountedEditorView(ed)) return;
     window.requestAnimationFrame(() => {
-      const f: Found | null = findItem(ed.state.doc, id);
-      const dom = f ? (ed.view.nodeDOM(f.pos) as HTMLElement | null) : null;
+      const liveEd: Editor | null = edRef.current;
+      const view = mountedEditorView(liveEd);
+      if (!liveEd || !view) return;
+      const f: Found | null = findItem(liveEd.state.doc, id);
+      const dom = f ? (view.nodeDOM(f.pos) as HTMLElement | null) : null;
       if (!dom) return;
       dom.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
       dom.classList.add('flash');
@@ -56,20 +60,22 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
   /** 放回一节末尾（收着的节放进 parked）：挪走没成时用 */
   const putBack = useCallback((sid: string, it: V.CanvasItem): void => {
     const ed: Editor | null = edRef.current;
-    if (!ed || ed.isDestroyed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const tr: Transaction = sys(ed);
     const s = findSection(tr.doc, sid);
     if (!s) return;
     const a: SecAttrs = secFrom(s.node);
     if (!a.open || !a.gopen) parked.current.set(sid, [...(parked.current.get(sid) ?? []), it]);
     else tr.insert(s.pos + 1 + s.node.content.size, itemNode(ed.schema, it));
-    ed.view.dispatch(tr.setMeta(REFRESH, true));
+    view.dispatch(tr.setMeta(REFRESH, true));
   }, []);
   /** 挪到画布外（提到全局、挪到别的专项、挪进专项）：这一处单独存（和画布上别的改动分开），先从画布上拿掉；存成了给一个能撤销的提示，
    *  没成就放回原来那一节 */
   const awayMove = useCallback(async (id: string, dest: V.Dest): Promise<void> => {
     const ed: Editor | null = edRef.current;
-    if (!ed || ed.isDestroyed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const f: Found | null = findItem(ed.state.doc, id);
     if (!f) return;
     const it: V.CanvasItem = itemFrom(f.node);
@@ -80,7 +86,7 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
       return;
     }
     const sid: string = f.sec.sid;
-    ed.view.dispatch(sys(ed).delete(f.pos, f.pos + f.node.nodeSize).setMeta(REFRESH, true));
+    view.dispatch(sys(ed).delete(f.pos, f.pos + f.node.nodeSize).setMeta(REFRESH, true));
     if (it.key) {
       baseline.current.delete(it.key);
       away.current.add(it.key);
@@ -150,12 +156,13 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
       return;
     }
     const ed: Editor | null = edRef.current;
-    if (!ed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     const pre: Transaction = sys(ed);
     const name: string = /专项「(.+?)」/u.exec(dest.label)?.[1] ?? '';
     ensureSection(pre, dest.section, name);
     setOpen(pre, dest.section, { s: true, g: true });
-    if (pre.docChanged) ed.view.dispatch(pre);
+    if (pre.docChanged) view.dispatch(pre);
     const f: Found | null = findItem(ed.state.doc, id);
     const target = findSection(ed.state.doc, dest.section);
     if (!f || !target) return;
@@ -166,7 +173,7 @@ export function useCanvasDrag({ edRef, baseline, parked, away, limit, max, post,
     const t2 = findSection(tr.doc, dest.section);
     if (!t2) return;
     tr.insert(t2.pos + 1 + t2.node.content.size, itemNode(ed.schema, it));
-    ed.view.dispatch(tr);
+    view.dispatch(tr);
     flash(id);
   }, [awayMove, ensureSection, flash, setOpen]);
   return { menu, setMenu, flash, moveTo };

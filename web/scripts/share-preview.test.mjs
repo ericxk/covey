@@ -146,7 +146,7 @@ const STUBS = {
   './m/Sheet': 'export const Sheet = () => null;',
   './SharePicker': 'export const SharePicker = (props) => { globalThis.__shareBox.pick = props.onPick; return null; };',
   './RoleAvatar': 'export const pictureUrl = () => undefined; export const TopicBadge = () => null;',
-  '@/components/ui/dialog': 'export const Dialog = ({ children }) => children; export const DialogContent = ({ children, className }) => ({ type: "div", props: { className, children } });',
+  '@/components/ui/dialog': 'export const Dialog = ({ children }) => children; export const DialogContent = ({ children, className }) => ({ type: "div", props: { className, children } }); export const DialogFullscreenContent = ({ children, className }) => ({ type: "div", props: { className, children } });',
   '@/components/ui/portal': 'export const RouteCloseGuard = () => null; export const cvContainer = () => null; export const usePaneClose = ({ onOpenChange }) => ({ onOpenChange, actionsRef: { current: null } });',
   './share.css': 'export {};',
   './m/board-settings.css': 'export {};',

@@ -15,12 +15,12 @@ import { useLocation, useNavigationType } from 'react-router-dom';
 
 type Motion = 'push' | 'back' | 'fade' | 'none';
 
-/** 二级页：有返回键的话题页、专项详情与应用页（`/apps/<pluginId>/<entryId>`） */
-const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+)/u;
+/** 二级页：有返回键的话题页、专项详情、应用页（`/apps/<pluginId>/<entryId>`）与文档页（`/docs/*`） */
+const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+|docs\/.+)/u;
 
 /** 手机二级全屏页：仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，其余对话（管家、负责人、话题）、
- *  已装应用、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|projects|apps|schedules|search|new)(?=\/|$)/u;
+ *  已装应用、文档页、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|projects|apps|docs|schedules|search|new)(?=\/|$)/u;
 
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {
@@ -30,10 +30,10 @@ function pageOf(path: string, phone: boolean): string {
 
 const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || (phone && PHONE_SECOND.test(path));
 
-/** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/lobby`），1 = 二级纯净页（对话、设置首页、搜索、列表），2 = 三级子页（设置分类页） */
+/** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/lobby`），1 = 二级纯净页（对话、设置首页、搜索、列表），2 = 三级子页（设置分类页、文档页） */
 function phoneDepth(path: string): number {
   if (path === '/' || path === '/lobby') return 0;
-  if (/^\/settings\/[^/]+/u.test(path)) return 2;
+  if (/^\/(?:settings\/[^/]+|docs\/.+)/u.test(path)) return 2;
   return isSecond(path, true) ? 1 : 0;
 }
 

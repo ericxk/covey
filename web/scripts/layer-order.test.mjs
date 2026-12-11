@@ -145,3 +145,21 @@ test('PostCSS 配置里插件先后正确；托管和自托管两份构建配置
     assert.match(src, /plugins: \[[^\]]*layerOrder\(\)[^\]]*\]/u, file);
   }
 });
+
+test('index.html 内联冷启骨架样式不插入 @layer，托管构建 clean-css 压缩后保留 .boot-ph 基础规则', async () => {
+  const CleanCSS = require('clean-css');
+  const indexHtml = read('client/index.html');
+  const styleMatch = /<style>([\s\S]*?)<\/style>/u.exec(indexHtml);
+  assert.ok(styleMatch, 'client/index.html 存在冷启骨架 <style>');
+  const inlineOut = (await postcss([wrapLegacyLayer, wrapVendorLayer, layerOrder]).process(
+    styleMatch[1],
+    { from: join(WEB, 'client', 'index.html?html-proxy&inline-css&index=0.css') },
+  )).css;
+  assert.doesNotMatch(inlineOut, /@layer\b/u, 'HTML 内联 <style> 不得被插入 @layer 声明');
+  const minified = new CleanCSS().minify(inlineOut);
+  assert.match(minified.styles, /\.boot-ph\{[^}]*position:fixed[^}]*display:flex/u, 'clean-css 压缩后必须保留完整的 .boot-ph 基础规则');
+  // layerProblems 也应拦截误插入 @layer 的内联 <style>
+  const badHtml = HTML.replace('<style>.boot-ph{position:fixed}</style>', `<style>${STATEMENT}.boot-ph{position:fixed}</style>`);
+  const probs = layerProblems(DECLARED, badHtml, AFTER);
+  assert.ok(probs.some((m) => m.includes('内联 <style>')), '内联 <style> 含 @layer 时构建门禁必须拦下');
+});

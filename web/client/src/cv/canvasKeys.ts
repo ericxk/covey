@@ -5,6 +5,7 @@ import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type Editor
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 import * as V from './memoryCanvas';
 import { type CanvasBus, SYS, REFRESH, type ItemMeta, type SecAttrs, metaOf, itemFrom, secFrom } from './canvasBase';
+import { mountedEditorView } from './editorView';
 
 /* ---------- 读文档 ---------- */
 export interface Found {
@@ -217,8 +218,8 @@ export const CanvasKeys = Extension.create<{ bus: { current: CanvasBus } | null;
   },
   addKeyboardShortcuts() {
     const run = (f: (s: EditorState, d?: (tr: Transaction) => void) => boolean) => (): boolean => {
-      const view: EditorView = this.editor.view;
-      if (view.composing) return false;
+      const view: EditorView | null = mountedEditorView(this.editor);
+      if (!view || view.composing) return false;
       return f(view.state, view.dispatch);
     };
     return {

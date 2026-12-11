@@ -2918,6 +2918,15 @@
     justify-content: center;
   }
 
+  .cv:not(.m) .a-side.mini .search {
+    flex: none;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+    margin: 0 auto 8px;
+  }
+
   .cv:not(.m) .side.a-side.mini .side-primary-nav {
     align-items: center;
     width: 100%;

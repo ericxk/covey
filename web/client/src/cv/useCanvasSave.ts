@@ -7,6 +7,7 @@ import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import * as V from './memoryCanvas';
 import { REFRESH } from './canvasBase';
+import { mountedEditorView } from './editorView';
 import type { SaveState } from './MemoryCanvas';
 
 
@@ -62,7 +63,8 @@ export function useCanvasSave({ edRef, baseline, server, max, onState, hidden, a
   }, [diffNow, max, onState]);
   const refresh = useCallback((): void => {
     const ed: Editor | null = edRef.current;
-    if (ed && !ed.isDestroyed) ed.view.dispatch(ed.state.tr.setMeta(REFRESH, true).setMeta('addToHistory', false));
+    const view = mountedEditorView(ed);
+    if (ed && view) view.dispatch(ed.state.tr.setMeta(REFRESH, true).setMeta('addToHistory', false));
     report();
   }, [report]);
 
@@ -102,12 +104,13 @@ export function useCanvasSave({ edRef, baseline, server, max, onState, hidden, a
   const save = useCallback(async (manual: boolean): Promise<void> => {
     window.clearTimeout(timer.current);
     const ed: Editor | null = edRef.current;
-    if (!ed || ed.isDestroyed) return;
+    const view = mountedEditorView(ed);
+    if (!ed || !view) return;
     if (inflight.current) {
       inflight.current.again = true;
       return;
     }
-    if (ed.view.composing) return;
+    if (view.composing) return;
     const d: V.Diff = diffNow();
     if (!d.ops.length) return report();
     if (!manual && d.voids >= V.BIG_DELETE) return report();

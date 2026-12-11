@@ -101,7 +101,7 @@ const Tpl: React.FC<{ t: string }> = ({ t }) => (
 
 const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; onChange: () => void }> = ({ home, ops, running, onChange }) => {
   const now: number = useTick(60000);
-  const c = home.config;
+  const c = home.config ?? { configured: false, runs_template: '', sessions_template: '', run_scope: 'topic_day' as const, cache_env: false };
   const [edit, setEdit] = useState<boolean>(false);
   const [d, setD] = useState({ runs: W.templateOut(c.runs_template), sessions: W.templateOut(c.sessions_template), scope: c.run_scope });
   const [copied, setCopied] = useState<boolean>(false);

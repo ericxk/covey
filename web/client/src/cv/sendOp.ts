@@ -426,6 +426,16 @@ export const useSendOutbox = () => {
       if (vars.kind !== 'say') registerPendingOp(qc, vars, 'sending');
     },
     onError: (e: Error, vars: OutboxRequest) => {
+      // 重试沿用原 op_id 遇到 409 说明服务端早已收下该单：转去查回执，不再标成没发出去
+      if (httpStatusOf(e) === 409) {
+        const cur: PendingOp | null = pendingOps.get(vars.op_id) ?? registerPendingOp(qc, vars, 'waiting');
+        if (cur) {
+          pendingOps.apply(vars.op_id, 'queued');
+          if (cur.error) pendingOps.patch(vars.op_id, { error: undefined, settled: false });
+          void recheckSingleOp(qc, pendingOps.get(vars.op_id) ?? cur);
+        }
+        return;
+      }
       if (vars.kind !== 'say') {
         const cur: PendingOp | undefined = pendingOps.get(vars.op_id);
         clearSeenDedupeIfNeeded(cur);
@@ -447,7 +457,7 @@ export const useSendOutbox = () => {
 
 const rechecking = new Set<string>();
 
-function httpStatusOf(e: unknown): number | undefined {
+export function httpStatusOf(e: unknown): number | undefined {
   return (e as { response?: { status?: number } } | null)?.response?.status;
 }
 
@@ -475,8 +485,9 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       }
       return;
     }
-    // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并接回 trackOp
+    // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并清掉旧报错，再接回 trackOp
     pendingOps.apply(op.opId, 'queued');
+    if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
     void trackOp(qc, req, { quiet: op.kind === 'seen' });
   } catch (e) {
     if (httpStatusOf(e) === 404) {

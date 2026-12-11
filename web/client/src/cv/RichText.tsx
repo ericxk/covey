@@ -23,6 +23,7 @@ import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
 import { isMentionListInteracting } from './mentionEnv';
+import { mountedEditorView } from './editorView';
 import './editor-base.css';
 
 export { tidyMarkdown };
@@ -455,9 +456,10 @@ export const RichText = forwardRef<
     editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false });
   }, [editor, value]);
   useEffect(() => {
-    if (!editor || editor.isDestroyed) return;
-    editor.view.dom.setAttribute('aria-label', placeholder);
-    editor.view.dispatch(editor.state.tr); // 让占位字重画
+    const view = mountedEditorView(editor);
+    if (!editor || !view) return;
+    view.dom.setAttribute('aria-label', placeholder);
+    view.dispatch(editor.state.tr); // 让占位字重画
   }, [editor, placeholder]);
   useImperativeHandle(ref, () => ({
     flush: () => serialize(editor),

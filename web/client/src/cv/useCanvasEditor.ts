@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
 import { toast } from 'sonner';
 import { useEditor, type Editor } from '@tiptap/react';
 import { Dropcursor, UndoRedo } from '@tiptap/extensions';
@@ -9,6 +9,7 @@ import { CanvasKeys } from './canvasKeys';
 import { MemDoc, MemSection, MemText, docJSON } from './canvasSection';
 import { MemItem } from './canvasItem';
 import { SYS, type CanvasBus } from './canvasBase';
+import { mountedEditorView } from './editorView';
 import './editor-base.css';
 
 
@@ -46,6 +47,10 @@ export function useCanvasEditor({ groups, pool, baseline, parked, server, sigOf,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const refuseDrop = useCallback((why: string) => toast(why), []);
+  const reportRef = useRef<() => void>(report);
+  reportRef.current = report;
+  const scheduleRef = useRef<() => void>(schedule);
+  scheduleRef.current = schedule;
   const editor: Editor | null = useEditor({
     extensions: [
       MemDoc, MemText, MemSection.configure({ bus }), MemItem.configure({ bus }), CanvasKeys.configure({ bus, refuseDrop }),
@@ -55,12 +60,23 @@ export function useCanvasEditor({ groups, pool, baseline, parked, server, sigOf,
     immediatelyRender: true,
     shouldRerenderOnTransaction: false,
     injectCSS: false, // 基础样式在 editor-base.css（base 层），不让 tiptap 往 head 里插一段没进层的
-    editorProps: { attributes: { class: 'mcv-doc', 'aria-label': '规矩与资料', spellcheck: 'false', 'data-testid': 'memory-canvas' } },
+    editorProps: {
+      attributes: { class: 'mcv-doc', 'aria-label': '规矩与资料', spellcheck: 'false', 'data-testid': 'memory-canvas' },
+      // 组字（中文输入法）结束后再算要不要存：走 ProseMirror 原生 DOM 事件钩子，不提前访问未挂载视图
+      handleDOMEvents: {
+        compositionend: () => {
+          reportRef.current();
+          scheduleRef.current();
+          return false;
+        },
+      },
+    },
     onUpdate: ({ transaction }) => {
       if (transaction.getMeta(SYS)) return;
       failed.current = '';
-      report();
-      if (!edRef.current?.view.composing) schedule();
+      reportRef.current();
+      const view = mountedEditorView(edRef.current);
+      if (!view?.composing) scheduleRef.current();
     },
     onBlur: () => {
       window.clearTimeout(timer.current);
@@ -68,17 +84,5 @@ export function useCanvasEditor({ groups, pool, baseline, parked, server, sigOf,
     },
   });
   edRef.current = editor;
-
-  // 组字（中文输入法）结束后再算要不要存
-  useEffect(() => {
-    if (!editor) return;
-    const dom: HTMLElement = editor.view.dom;
-    const end = (): void => {
-      report();
-      schedule();
-    };
-    dom.addEventListener('compositionend', end);
-    return () => dom.removeEventListener('compositionend', end);
-  }, [editor, report, schedule]);
   return editor;
 }

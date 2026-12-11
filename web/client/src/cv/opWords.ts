@@ -48,13 +48,28 @@ const SENT_TITLE = '已写进发件箱：Covey 在线马上办，不在线时回
  * 回执（办好了）写 Covey 的原话（plainReceipt），不是笼统的“已执行”；超时进入 awaitingConfirm 时温和展示“等 Covey 确认”，不静默回滚。
  * tone：wait 还没回音、ok 办好了、bad 没办成 */
 export function bubbleWords(
-  p: { phase: 'sending' | 'sent' | 'failed'; error?: string; awaitingConfirm?: boolean },
+  p: { phase: 'sending' | 'sent' | 'failed'; error?: string; awaitingConfirm?: boolean; rejected?: boolean },
   row?: { state: string; message?: string | null },
   tracked?: { phase: OpPhase | 'awaiting_confirm'; message?: string | null },
 ): { text: string; tone: 'wait' | 'ok' | 'bad'; faded: boolean; title: string } {
-  if (p.phase === 'failed') return { text: opWords('unsent', p.error), tone: 'bad', faded: false, title: '' };
-  const state: string = row && row.state !== 'new' ? row.state : tracked?.phase === 'done' || tracked?.phase === 'failed' ? tracked.phase : '';
-  const message: string | null | undefined = row && row.state !== 'new' ? row.message : tracked?.message;
+  // 服务端发件箱已有同 op_id 的记录时，优先以服务端状态为准（哪怕本页 POST 曾因断网/502 标成 failed，也不能把已收下的单继续画成没发出去）
+  if (row) {
+    if (row.state === 'failed') return { text: opWords('failed', row.message), tone: 'bad', faded: false, title: '' };
+    if (row.state === 'done') return { text: opWords('done', row.message), tone: 'ok', faded: false, title: '' };
+    if (row.state === 'new') {
+      if (p.awaitingConfirm || tracked?.phase === 'timeout' || tracked?.phase === 'awaiting_confirm') {
+        return { text: AWAITING_CONFIRM_WORD, tone: 'wait', faded: false, title: opWords('timeout') };
+      }
+      return { text: SENT_WORD, tone: 'wait', faded: false, title: SENT_TITLE };
+    }
+  }
+  if (p.phase === 'failed') {
+    if (tracked?.phase === 'done') return { text: opWords('done', tracked.message), tone: 'ok', faded: false, title: '' };
+    if (p.rejected) return { text: opWords('failed', p.error || tracked?.message), tone: 'bad', faded: false, title: '' };
+    return { text: opWords('unsent', p.error), tone: 'bad', faded: false, title: '' };
+  }
+  const state: string = tracked?.phase === 'done' || tracked?.phase === 'failed' ? tracked.phase : '';
+  const message: string | null | undefined = tracked?.message;
   if (state === 'failed') return { text: opWords('failed', message), tone: 'bad', faded: false, title: '' };
   if (state === 'done') return { text: opWords('done', message), tone: 'ok', faded: false, title: '' };
   if (p.awaitingConfirm || tracked?.phase === 'timeout' || tracked?.phase === 'awaiting_confirm') {

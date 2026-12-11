@@ -23,7 +23,7 @@
     .sx-pop { position: fixed; z-index: var(--z-modal); width: 376px; max-width: calc(100vw - 16px); max-height: min(calc(var(--app-h, 100dvh) * 0.8), 560px); overflow-y: auto; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow); text-align: left; white-space: normal; }
 
     /* 手机贴底抽屉：统一读 --app-h 与 --sa-b */
-    .sx-scrim { position: fixed; inset: 0; z-index: var(--z-modal); background: var(--overlay-scrim); display: flex; flex-direction: column; justify-content: flex-end; animation: sx-fade 0.18s ease both; }
+    .sx-scrim { position: fixed; top: var(--app-top, 0px); right: 0; bottom: auto; left: 0; height: var(--app-h, 100dvh); z-index: var(--z-modal); background: var(--overlay-scrim); display: flex; flex-direction: column; justify-content: flex-end; animation: sx-fade 0.18s ease both; }
     .sx-sheet { width: 100%; max-width: 560px; margin: 0 auto; max-height: calc(var(--app-h, 100dvh) * 0.84); overflow-y: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-bottom: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; background: var(--surface); box-shadow: var(--shadow); padding-bottom: calc(12px + var(--sa-b)); animation: sx-sheet-in 0.2s ease both; }
     .sx-grab { width: 36px; height: 4px; border-radius: var(--r-pill); background: var(--line2); margin: 8px auto 0; }
 

@@ -1461,3 +1461,82 @@ test('高频组件接线守卫：QueuedBubbles 解开假乐观、ConfigBar 立�
   const launchSrc = readSrc('cv/launch.ts');
   assert.match(launchSrc, /getQueryCache\(\)\.subscribe/u, 'launch 监听快照缓存更新立跳，免 500ms 步进盲等');
 });
+
+test('发件箱 new 行纳入对账、气泡优先认服务端行、网络报错重试沿用原 op_id 与 409 转查回执', async () => {
+  const O = await import('../client/src/cv/opWords.ts');
+  // 1) bubbleWords：POST 报错标成 failed，但发件箱已有同 op_id 的 new 行时，应显示已发出而非没发出去
+  const queuedBubble = O.bubbleWords({ phase: 'failed', error: 'Network Error' }, { state: 'new' });
+  assert.equal(queuedBubble.text, O.SENT_WORD, '发件箱有 new 行时不得继续显示“没发出去”');
+  assert.equal(queuedBubble.tone, 'wait');
+  const doneBubble = O.bubbleWords({ phase: 'failed', error: 'Network Error' }, { state: 'done', message: '已开下一轮' });
+  assert.equal(doneBubble.text, '已开下一轮');
+  assert.equal(doneBubble.tone, 'ok');
+  const stillUnsent = O.bubbleWords({ phase: 'failed', error: 'Network Error' }, undefined, { phase: 'failed', message: 'Network Error' });
+  assert.equal(stillUnsent.text, '没发出去：Network Error');
+
+  // 2) pendingOps.reconcileTurns & reconcileRoom：unsent 操作在收到发件箱 state='new' 时转回 waiting 并清除报错
+  const clock = 1_760_000_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  store.upsert({
+    opId: 'op-lost-but-queued',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-retry',
+    viewKey: 't-retry',
+    phase: 'unsent',
+    message: '',
+    error: 'Network Error',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: true,
+    intent: { type: 'say', text: '网络抖动但服务端已收下', baseSeq: 1, targetTopicKey: 't-retry' },
+  });
+  store.reconcileTurns('t-retry', {
+    topic: {
+      key: 't-retry',
+      title: '测试重试',
+      updated_at: Math.floor(clock / 1000),
+      state: '空闲',
+      tone: 'idle',
+      kind: 'topic',
+      unseen: false,
+      workspace: '',
+      project_title: null,
+    },
+    turns: [],
+    outbox: [{ seq: 1, op_id: 'op-lost-but-queued', kind: 'say', topic_key: 't-retry', state: 'new', message: '', payload: {} }],
+  }, clock + 1000);
+  const healed = store.get('op-lost-but-queued');
+  assert.equal(healed?.phase, 'waiting', 'reconcileTurns 收到 new 行后应把 unsent 恢复为 waiting');
+  assert.equal(healed?.error, undefined, '恢复为 waiting 后清空旧网络报错');
+  assert.equal(healed?.settled, false);
+
+  // 大厅/负责人房间对账同样接管 new 行
+  store.upsert({
+    opId: 'op-room-lost-queued',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-butler',
+    viewKey: 'room:butler',
+    phase: 'unsent',
+    message: '',
+    error: '502 Bad Gateway',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: true,
+    intent: { type: 'say', text: '管家收件箱测试', baseSeq: 1, targetTopicKey: 't-butler', room: true },
+  });
+  store.reconcileRoom({
+    turns: [],
+    outbox: [{ seq: 2, op_id: 'op-room-lost-queued', kind: 'say', topic_key: 't-butler', state: 'new', message: '', payload: {} }],
+  }, ['room:butler'], clock + 2000);
+  assert.equal(store.get('op-room-lost-queued')?.phase, 'waiting', 'reconcileRoom 收到 new 行后应恢复 waiting');
+
+  // 3) Conversation.tsx 重试未送达消息沿用原 op_id，且 sendOp.ts 收到 409 冲突转去查回执而不是再标 unsent
+  const conv = readSrc('cv/Conversation.tsx');
+  const resendIdx = conv.indexOf('const resendPendingAsNew =');
+  const resendSlice = conv.slice(resendIdx, resendIdx + 2400);
+  assert.match(resendSlice, /isServerRejected[\s\S]*\?\s*newOpId\(\)\s*:\s*p\.id/u, '非服务端拒收的重试必须沿用原 p.id，不生成新 op_id');
+  const sendOpSrc = readSrc('cv/sendOp.ts');
+  assert.match(sendOpSrc, /httpStatusOf\(e\)\s*===\s*409/u, 'useSendOutbox 遇到 409 冲突须识别为服务端已收下并转去查回执');
+});

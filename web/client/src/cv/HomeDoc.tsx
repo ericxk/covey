@@ -15,6 +15,7 @@ import { HOME_FILES_KEY } from '@client/src/hooks/use-workbench';
 import { Md } from './Md';
 import type { Ctx } from './MemoryCenter';
 import * as H from './homeDoc';
+import { mountedEditorView } from './editorView';
 import * as W from './workspace';
 import { homeOp, failWords } from './homeOps';
 import { SideBySide, HistoryPanel } from './HomeHistory';
@@ -109,7 +110,9 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
         },
       },
       onUpdate: ({ editor: ed }: { editor: Editor }) => {
-        if (!ed.view.composing) cb.current.onChange(current(ed));
+        if (ed.isDestroyed) return;
+        const view = mountedEditorView(ed);
+        if (!view?.composing) cb.current.onChange(current(ed));
       },
       onBlur: () => cb.current.onBlur(),
     });
@@ -203,7 +206,7 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
 
     /* ---- 左边的把手：悬停哪块就停在哪块左边，拖它挪整块（手机上没有） ---- */
     const topOf = (t: EventTarget | null): HTMLElement | null => {
-      const root: HTMLElement | undefined = editor?.view.dom;
+      const root: HTMLElement | undefined = mountedEditorView(editor)?.dom;
       let el: HTMLElement | null = t instanceof HTMLElement ? t : null;
       while (el && root && el.parentElement !== root) el = el.parentElement;
       return el && root && el.parentElement === root ? el : null;
@@ -217,8 +220,8 @@ const DocEditor = forwardRef<DocHandle, { placeholder: string; editable: boolean
       setGrip({ top: el.getBoundingClientRect().top - b.getBoundingClientRect().top, el });
     };
     const onDragStart = (e: React.DragEvent): void => {
-      if (!editor || !grip) return;
-      const view = editor.view;
+      const view = mountedEditorView(editor);
+      if (!view || !grip) return;
       let pos: number;
       try {
         pos = view.posAtDOM(grip.el, 0);

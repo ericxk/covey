@@ -1,5 +1,6 @@
 /** 设置页页壳（方案 A）：电脑端单层分组左栏（常规与偏好 / 环境与记忆 / 运行与系统）+ 右侧单列阅读区；手机端同构分组首页。 */
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { ErrorBoundary } from 'react-error-boundary';
 import { Link, Navigate, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Download, FolderTree, Gauge, Info, MessageSquareReply, Plug, Settings2, SlidersHorizontal,
@@ -336,6 +337,15 @@ const SettingsPage: React.FC = () => {
   const contentNode = q.isLoading ? (showSkel ? <SettingsSkeleton /> : null)
     : snap ? (
       <div className="st-body">
+        <ErrorBoundary
+          resetKeys={[loc.pathname, loc.search]}
+          fallbackRender={({ resetErrorBoundary }) => (
+            <ErrorPage
+              error="这一页渲染出错了，点下方按钮重试，或切换到其他设置项"
+              onRetry={resetErrorBoundary}
+            />
+          )}
+        >
         <Suspense fallback={<SettingsSkeleton />}>
           {searching ? (
             <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} nextCtx={nextCtx} onNavigate={clearSearch} />
@@ -387,6 +397,7 @@ const SettingsPage: React.FC = () => {
             </>
           )}
         </Suspense>
+        </ErrorBoundary>
       </div>
     ) : q.isError ? (
       <ErrorPage error="设置没读出来，检查网络后再试试" onRetry={() => void q.refetch()} />

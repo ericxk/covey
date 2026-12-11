@@ -94,12 +94,15 @@ export function wrapSonnerRuntimeCss(code: string, id: string): string | null {
 export function layerProblems(declared: readonly string[], html: string, css: ReadonlyMap<string, string>): string[] {
   const byName = new Map<string, string>([...css].map(([file, text]) => [path.basename(file), text]));
   const order: string[] = [];
+  const problems: string[] = [];
   for (const sheet of headSheets(html)) {
+    if ('css' in sheet && layersIn(sheet.css).length > 0) {
+      problems.push('index.html 内联 <style> 含有 @layer 声明：托管构建 clean-css 压缩时会连带丢弃后续规则（如 .boot-ph）');
+    }
     const text: string | undefined = 'css' in sheet ? sheet.css : byName.get(path.basename(sheet.href.split('?')[0]));
     if (text === undefined) continue;
     for (const n of layersIn(text)) if (!order.includes(n)) order.push(n);
   }
-  const problems: string[] = [];
   if (order.filter((n: string) => declared.includes(n)).join(',') !== declared.join(',')) {
     problems.push(`页面上层的先后是 ${order.join(' → ') || '（没有）'}，layers.css 写的是 ${declared.join(' → ')}`);
   }
