@@ -36,10 +36,11 @@ TEST_CLAIM = re.compile(
     r"(?:测试|用例|单测|全量|test)\S{0,12}?(?:全部|都|全)?(?:通过|过了|全过|没有失败|passed|pass\b|green)"
     r"|(?:通过|过了)\S{0,4}(?:测试|用例|单测)|\d[\d,]*\s*(?:例|个用例|项测试|个测试|tests?)\s*(?:全部|都)?(?:通过|过了|passed|ok)",
     re.I)
+_W = r"(?<![\w-])"  # A command word's start (a word boundary that a hyphenated name does not have).
 TEST_RUN = re.compile(
-    r"pytest|unittest|test_map\.py|land\.py|scripts/test|\bnpm (?:run )?test|\bpnpm (?:run )?test|\byarn test|vitest|jest"
-    r"|\bgo test|\bcargo test|\bmake (?:test|check)|\btox\b|\bctest|\bmvn test|\bgradle test|\bbun test|\bdeno test"
-    r"|npm run (?:lint|check|build)|tsc\b", re.I)
+    rf"pytest|unittest|test_map\.py|land\.py|scripts/test|{_W}(?:p?npm|yarn|bun|deno) (?:run )?test|vitest|jest"
+    rf"|{_W}go test|{_W}cargo test|{_W}make (?:test|check)|{_W}tox(?![\w-])|{_W}ctest|{_W}mvn test|{_W}gradle test"
+    rf"|{_W}p?npm run (?:lint|check|build)|{_W}tsc(?![\w-])", re.I)
 
 
 def _named(reply: str) -> tuple[list[str], list[str]]:
