@@ -24,6 +24,7 @@ import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
+import './autonomy.css';
 
 /* 回答四块在话题页、管家页、专项负责人页完全一致：
    1. 头行（头像、谁、时间）+ 承接锚点（回你 / 自己醒来 / 同步进展）；
@@ -74,6 +75,8 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   const answer: boolean = isAnswer(o);
   const qa: TurnAnswer[] | null = answer ? (o.answers?.length ? o.answers : answers ?? null) : null;
   const label: string | null = answer || (o.by && o.by !== 'owner') || o.via || o.edited ? saidLabel(o, answer) : null;
+  const isAutoTurn: boolean = o.by === 'auto';
+  const isBusyAuto: boolean = isAutoTurn && (o.body || '').includes('忙碌托管自动推进');
   const quote = o.quote?.text ? quotePreview(o.quote.text) : null;
   const quoteRest: number = quote ? Math.max(1, quote.total - Array.from(quote.collapsed).length) : 0;
   // 刚从本页发出的这一行：Covey 的图没到时画本页留下的图；到了沿用本页已有的那张，不再取一遍、不闪
@@ -120,6 +123,11 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
                 {quoteOpen ? '收起' : `展开剩余全文 · 约 ${aboutChars(quoteRest)} 字`}
               </button>
             ) : null}
+          </div>
+        ) : null}
+        {isAutoTurn && !raw ? (
+          <div className="um-auto-note" data-testid="turn-auto-settled-note" data-mode={isBusyAuto ? 'busy' : 'night'}>
+            {isBusyAuto ? '忙碌托管已自动推进' : '夜间已自动推进'} · 不算你本人同意或授权，也不写进长期决定
           </div>
         ) : null}
       </div>

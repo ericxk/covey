@@ -158,10 +158,12 @@ export function quotePreview(text: string, maxChars = 180, maxLines = 4): { coll
 
 /** v7：谁说的那几个字：你、负责人、管家（专项负责人、管家转来你的原话仍是你） */
 const BY_WORD: Record<string, string> = { owner: '你', lead: '负责人', butler: '管家', auto: '夜间自动推进' };
-/** 展开后那一块的标题：你说 / 负责人说 / 管家说；答题的是“你的回答 / 负责人替你答 / 管家替你答 / 夜间自动推进” */
+/** 展开后那一块的标题：你说 / 负责人说 / 管家说；答题的是“你的回答 / 负责人替你答 / 管家替你答 / 夜间自动推进 / 忙碌托管自动推进” */
 export function saidLabel(t: TurnView, answer: boolean): string {
   const by: string = t.by ?? 'owner';
-  if (by === 'auto') return '夜间自动推进';
+  if (by === 'auto') {
+    return (t.body || '').includes('忙碌托管自动推进') ? '忙碌托管自动推进' : '夜间自动推进';
+  }
   // v61：群里同事说的（名字不知道写“群成员”）
   const member: string = (t.by_name || '').trim() || '群成员';
   if (by === 'member') return answer ? `${member}的回答` : `${member}说`;

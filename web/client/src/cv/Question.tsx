@@ -13,6 +13,9 @@ import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
 import { isRecommended, withoutRecommended } from './recommended';
 import { canDelegateQuestion } from './questionDelegate';
+import { useTick } from './ui';
+import { autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
+import './autonomy.css';
 
 export { canDelegateQuestion };
 
@@ -354,6 +357,8 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
     if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
   }, []);
   const question: QuestionView | null = form.question;
+  const hasAutoTimer: boolean = question?.state === 'open' && typeof question.auto_advance_at === 'number';
+  const now: number = useTick(hasAutoTimer ? 15000 : 0);
   const activeToken: string = question?.token ?? '';
   const totalQ: number = question?.questions.length ?? 0;
   const multiQ: boolean = totalQ > 1;
@@ -368,14 +373,12 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
     }
   }, [form.nudged, form, question, showAll, stepIdx, activeToken]);
   if (!question) return null;
-  if (question.state !== 'open') return <AsidePanel form={form} />;
+  if (question.state !== 'open') {
+    if (isAutoSettledQuestion(question)) return <AutoSettledPanel question={question} />;
+    return <AsidePanel form={form} />;
+  }
   const heldHere: boolean = heldToken === question.token;
-  const autoHint: string = heldHere
-    ? '已暂停本题夜间自动推进，会一直等你回复'
-    : question.auto_advance_hint
-      || (typeof question.auto_advance_at === 'number'
-        ? `夜间自动推进：${new Date(question.auto_advance_at * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} 前没人回，就按推荐项继续`
-        : '');
+  const auto = questionAutoAdvance(question, now, heldHere);
   const locked: boolean = form.locked || readonly;
   const can: boolean = form.complete(text) && !locked;
   const peekOpen: boolean = peekToken === question.token;
@@ -590,25 +593,42 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
       {form.nudged && form.missing > 0 ? (
         <div className="t3 q-missing-tip">还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
       ) : null}
-      {autoHint ? (
-        <div className="q-auto-bar" data-testid="question-auto-advance-bar">
-          <span>{autoHint}</span>
-          {question.auto_advance_holdable && !heldHere && !readonly ? (
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="question-hold-auto"
-              disabled={locked || holdMut.isPending}
-              onClick={() => {
-                setHeldToken(question.token);
-                holdMut.mutate(
-                  { op_id: newOpId(), kind: 'answer', topic_key: question.topic_key, payload: { token: question.token, hold_auto: true } },
-                  { onError: () => setHeldToken('') },
-                );
-              }}
-            >
-              先等我
-            </button>
+      {auto ? (
+        <div
+          className={`q-auto-bar is-structured ${auto.kind === 'paused' ? 'is-paused' : `is-${auto.mode}`}`}
+          data-testid="question-auto-advance-bar"
+          data-mode={auto.mode}
+        >
+          <div className="q-auto-top">
+            <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
+              {auto.kind === 'paused' ? '已暂停' : auto.modeLabel}
+            </span>
+            <span className="q-auto-text">{auto.text}</span>
+            {auto.kind === 'countdown' && auto.remainingText ? (
+              <span className="q-auto-rem" data-testid="question-auto-remaining">
+                {auto.due ? auto.remainingText : `剩 ${auto.remainingText}`}
+              </span>
+            ) : null}
+            {auto.kind === 'countdown' && question.auto_advance_holdable && !heldHere && !readonly ? (
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="question-hold-auto"
+                disabled={locked || holdMut.isPending}
+                onClick={() => {
+                  setHeldToken(question.token);
+                  holdMut.mutate(
+                    { op_id: newOpId(), kind: 'answer', topic_key: question.topic_key, payload: { token: question.token, hold_auto: true } },
+                    { onError: () => setHeldToken('') },
+                  );
+                }}
+              >
+                先等我
+              </button>
+            ) : null}
+          </div>
+          {auto.boundary ? (
+            <div className="q-auto-boundary" data-testid="question-auto-boundary">{auto.boundary}</div>
           ) : null}
         </div>
       ) : null}
@@ -693,6 +713,27 @@ const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新'
     : form.act === 'stop' ? '已请求停止，题一并收掉' : '已提交，等待刷新';
   return <div role="status" className="t3 q-phase">{words}</div>;
+};
+
+/** 已由夜间托管或忙碌托管自动推进结算的问题卡：标明推进档位、已选推荐项与边界说明 */
+const AutoSettledPanel: React.FC<{ question: QuestionView }> = ({ question }) => {
+  const s = autoSettledSummary(question);
+  return (
+    <div className="qc qc-muted q-auto-settled" data-testid="question-auto-settled" data-mode={s.mode} aria-label={s.title}>
+      <div className="qh qh-muted">
+        <Check className="qh-ic-ok" aria-hidden="true" />
+        <span>{hm(question.closed_at)}{s.title}</span>
+        <span className={`q-auto-tag short is-${s.mode}`}>{s.modeLabel}</span>
+      </div>
+      {s.answerText ? (
+        <div className="q-auto-settled-ans">
+          <b>按推荐项继续</b>
+          <span>{s.answerText}</span>
+        </div>
+      ) : null}
+      <div className="q-auto-boundary">{s.boundary}</div>
+    </div>
+  );
 };
 
 /** 点了“不处理”、话题下一轮还没带走的题：一行说明和“撤销”（同飞书卡上的撤销） */

@@ -21,7 +21,8 @@
     .plg-pill, .plg-step-pill, .plg-char-cnt, .plg-chip, .plg-countdown, .plg-log-src, .plg-tag-item, .plg-seg-btn, .plg-filter-btn,
     .side-app-badge, .m-app-badge, .m-app-chip,
     .im-ro-pill, .im-time-tag, .im-mini-tag, .im-unread-cnt, .im-sec-cnt, .im-m-pill, .im-tpl-tag, .im-card-tag,
-    .cv-flow-tag, .cv-tbl-badge, .cv-tbl-flt-pill
+    .cv-flow-tag, .cv-tbl-badge, .cv-tbl-flt-pill,
+    .aut-cap-pill, .aut-pop-tag, .q-auto-tag
   ) {
     white-space: nowrap;
     flex-shrink: 0;

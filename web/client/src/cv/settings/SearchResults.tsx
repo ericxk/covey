@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { Search, X } from 'lucide-react';
 import type { SettingsConfigPage, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
 import { Confirm, Receipt, type Ops } from '../settingsOps';
+import { AUTONOMY_ROW_KEYS } from '../autonomy';
 import { sameWhen, whenLine, type SearchGroup, type SearchItem } from '../settingsSearch';
 import {
   TOPIC_LAYOUT, MAIN_LAYOUT, BACKUP_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT,
@@ -109,7 +110,7 @@ const FoundGroup: React.FC<{
     body = (
       <div className="st-list st-card">
         {rows.map((r: SettingsRow) => (
-          r.key === 'night_auto_advance'
+          AUTONOMY_ROW_KEYS.has(r.key)
             ? <LineView key={r.key} row={r} ops={ops} hint={g.note} />
             : <TimeRow key={r.key} row={r} ops={ops} hint={g.note} />
         ))}

@@ -49,6 +49,23 @@ const rowHay = (r: SettingsRow): string => norm([
 const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
+const AUTONOMY_SEARCH_NOTE =
+  '托管模式 严格手动 夜间托管 忙碌托管 忙碌 2 小时 4 小时 到今天结束 忙碌托管等待 单话题上限 自动推进 夜间自动推进 回落 到期 免打扰';
+
+const autonomySearchItems = (aut: NonNullable<SettingsConfigPage['autonomy']>): SearchItem[] => {
+  const extraByKey: Record<string, string> = {
+    autonomy: `托管模式 严格手动 夜间托管 忙碌托管 忙碌 2 小时 4 小时 到今天结束 自动推进 夜间自动推进 回落 到期 ${aut.words ?? ''}`,
+    busy_wait: '忙碌托管 忙碌托管等待 等待分钟数 自动推进 托管模式',
+    auto_cap: '单话题上限 每段上限 次数 自动推进 托管模式',
+  };
+  return (aut.rows ?? []).map((r: SettingsRow) => ({
+    kind: 'row' as const,
+    key: r.key,
+    row: r,
+    hay: norm([rowHay(r), extraByKey[r.key] ?? ''].join(' ')),
+  }));
+};
+
 /** 设置条目里能搜的各段，按页签和页面上的顺序；只看 tabs 里有的页签 */
 export function searchGroups(
   data: SettingsData,
@@ -81,9 +98,21 @@ export function searchGroups(
       ],
     });
     if (cfg) {
+      const hasAutonomy: boolean = Boolean(cfg.autonomy && Array.isArray(cfg.autonomy.rows) && cfg.autonomy.rows.length > 0);
+      if (hasAutonomy && cfg.autonomy) {
+        out.push({
+          id: 'general:autonomy',
+          tab: GENERAL_TAB.key,
+          tabLabel: genLabel,
+          title: '托管模式',
+          look: 'line',
+          note: AUTONOMY_SEARCH_NOTE,
+          items: autonomySearchItems(cfg.autonomy),
+        });
+      }
       const timeRows: SettingsRow[] = [
         ...(cfg.reminders ?? []),
-        ...(cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
+        ...(!hasAutonomy && cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
         ...(cfg.auto_upgrade ? [cfg.auto_upgrade] : []),
       ];
       if (timeRows.length) {
@@ -93,7 +122,9 @@ export function searchGroups(
           tabLabel: genLabel,
           title: '提醒与定时',
           look: 'time',
-          note: '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒 定时自动升级 自动更新',
+          note: hasAutonomy
+            ? '早晚汇总 夜间免打扰 安静时段 提醒 定时自动升级 自动更新'
+            : '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒 定时自动升级 自动更新',
           items: rows(timeRows),
         });
       }
@@ -136,13 +167,23 @@ export function searchGroups(
     if (cfg.lead) add('lead', cfg.lead.title, 'lead', cfg.lead.note ?? '', rows(cfg.lead.rows));
     if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words, formatModelSentence(cfg.assist.words)].join(' '), rows(cfg.assist.rows));
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
-    // 当没有“通用”页签（旧单测仅传 config/proxy）时，提醒仍归 config 下可搜
+    // 当没有“通用”页签（旧单测仅传 config/proxy）时，托管模式与提醒仍归 config 下可搜
+    const hasFallbackAutonomy: boolean = Boolean(cfg.autonomy && Array.isArray(cfg.autonomy.rows) && cfg.autonomy.rows.length > 0);
+    if (!genLabel && hasFallbackAutonomy && cfg.autonomy) {
+      add('autonomy', '托管模式', 'line', AUTONOMY_SEARCH_NOTE, autonomySearchItems(cfg.autonomy));
+    }
     const fallbackReminders: SettingsRow[] = [
       ...(cfg.reminders ?? []),
-      ...(cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
+      ...(!hasFallbackAutonomy && cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
     ];
     if (!genLabel && fallbackReminders.length) {
-      add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒', rows(fallbackReminders));
+      add(
+        'reminders',
+        '提醒与汇总',
+        'time',
+        hasFallbackAutonomy ? '早晚汇总 夜间免打扰 安静时段 提醒' : '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒',
+        rows(fallbackReminders),
+      );
     }
   }
 

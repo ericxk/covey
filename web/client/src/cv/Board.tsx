@@ -23,8 +23,10 @@ import { isLeadTopic, isRunningTurn, openQuestionKeys, openQuestionMap, selectRu
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { sendQuiet, useOutboxOp } from './sendOp';
+import { sendQuiet, useOutboxOp, useSendOutbox } from './sendOp';
 import { OwnerSendBoardPanel } from './OwnerSendCard';
+import { AutonomyCapsule } from './AutonomyCapsule';
+import { questionAutoAdvance } from './autonomy';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
@@ -33,6 +35,7 @@ import { computeMobileBoardCounts } from './mobileLobby';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { topicPath } from './topicsList';
 import './m/board-settings.css';
+import './autonomy.css';
 
 const LazyProcessStream = React.lazy(() => import('./Waterfall').then((m) => ({ default: m.ProcessStream })));
 
@@ -97,9 +100,11 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const desktop: boolean = useIsDesktop();
   // 手机上快速答题先选后交：点选项只是选中，选中后卡底出来「提交所选」，点它才发出去（单手上下滑看板时误碰一下不会直接替你答了）
   const [picked, setPicked] = useState<string | null>(null);
+  const [heldToken, setHeldToken] = useState<string>('');
   const now: number = useTick(30000);
   // 看板上的快速答题（T765 F2）：点了就锁，写“已发出，等 Covey 处理…”，到回执才放开；办好了按钮一直锁着，等快照里这张卡消失
   const quickOp = useOutboxOp();
+  const holdMut = useSendOutbox();
   const board: boolean = useBoardOn();
   const feishu: string = useSettings().data?.data?.feishu ?? '';
   const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
@@ -137,6 +142,37 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
     void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: label }, note: '' } });
   };
   const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
+  const heldHere: boolean = !!q && heldToken === q.token;
+  const auto = tone === 'waiting' && q ? questionAutoAdvance(q, now, heldHere) : null;
+  const autoStrip: React.ReactNode = auto && q ? (
+    <div
+      className={`nb-auto-row${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}
+      data-testid="board-question-auto-bar"
+      data-mode={auto.mode}
+    >
+      <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
+        {auto.kind === 'paused' ? '已暂停' : auto.modeLabel}
+      </span>
+      <span className="nb-auto-txt">{auto.boardText}</span>
+      {auto.kind === 'countdown' && q.auto_advance_holdable && !heldHere && !butler && canAnswer ? (
+        <button
+          type="button"
+          className="btn sm nb-auto-hold"
+          data-testid="board-hold-auto"
+          disabled={quickLocked || holdMut.isPending}
+          onClick={() => {
+            setHeldToken(q.token);
+            holdMut.mutate(
+              { op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, hold_auto: true } },
+              { onError: () => setHeldToken('') },
+            );
+          }}
+        >
+          先等我
+        </button>
+      ) : null}
+    </div>
+  ) : null;
   if (!desktop) {
     // 手机暖石无框扁平条目：清晰展示专项与 12 色无框 T 号、推荐项/操作与「看上下文 ›」直达
     const pickedOpt = item?.options.find((o) => o.label === picked);
@@ -155,6 +191,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
           <GroupTag t={t} />
         </div>
         <p className="nb-clamp2">{line}</p>
+        {autoStrip}
         {quick && q && item ? (
           <>
             <div className="nb-mopts" role="radiogroup" aria-label="选一个">
@@ -242,6 +279,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
       </div>
       <Link to={where} className="nb-actt" title={t.kind === 'topic' && t.number ? `${tno(t)} ${t.title}` : undefined}><Who t={t} p={p} /></Link>
       <p className="nb-clamp2">{line}</p>
+      {autoStrip}
       {quick && q && item ? (
         <div className="nb-opts">
           {recOpt ? (
@@ -921,6 +959,7 @@ const Board: React.FC = () => {
             right={(
               <>
                 <BoardDesktopSync live={live} desktop={desktop} />
+                <AutonomyCapsule />
                 <Link to="/new" className="btn sm pri nb-new-btn" data-testid="board-new-topic-btn">
                   <Plus aria-hidden="true" />
                   <span>新话题</span>
@@ -935,6 +974,7 @@ const Board: React.FC = () => {
               <BoardMobileSync live={live} />
             </div>
             <div className="m-hdr-right">
+              <AutonomyCapsule compact />
               <Link to="/settings" className="m-ico-btn m-settings-btn" aria-label={settingsAria} data-testid="mobile-settings-btn">
                 <Settings aria-hidden="true" />
                 {hasSettingsDot ? (

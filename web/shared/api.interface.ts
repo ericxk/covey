@@ -740,12 +740,16 @@ export interface QuestionView {
   extras?: boolean;
   /** 常规低风险单题（>= 2 个选项且不含五类高危）是否允许一键「交给你定」 */
   delegatable?: boolean;
-  /** 夜间自动推进的倒计时触发时间戳（epoch 秒）；未计划自动推进时为 null/未提供 */
+  /** 自动推进倒计时触发时间戳（epoch 秒）；未计划自动推进时为 null/未提供 */
   auto_advance_at?: number | null;
-  /** 夜间自动推进提示文案（倒计时或已暂停时提供） */
+  /** 盖章时的托管模式（夜间托管或忙碌托管）；旧后端未下发时缺省 */
+  auto_advance_mode?: AutoAdvanceMode;
+  /** 自动推进提示文案（倒计时或已暂停时提供） */
   auto_advance_hint?: string;
-  /** 本题是否正在等待夜间自动推进，可点「先等我」取消 */
+  /** 本题是否正在等待自动推进，可点「先等我」取消 */
   auto_advance_holdable?: boolean;
+  /** 问题关闭方式（owner / night_auto / set_aside / lead 等）；旧后端未下发时缺省 */
+  closed_by?: string;
   /** 点了“不处理”、话题下一轮还没带走：还能撤销（这时 state 不是 open） */
   restorable?: boolean;
   closed_at?: number | null;
@@ -2318,6 +2322,31 @@ export interface SettingsBackupStatus {
 export interface SettingsBackupSection extends SettingsConfigSection {
   status?: SettingsBackupStatus;
 }
+export type AutonomyMode = 'manual' | 'night' | 'busy';
+export type AutoAdvanceMode = 'night' | 'busy';
+
+/** 三档托管模式（严格手动 / 夜间托管 / 忙碌托管）：后端 config.autonomy 下发 */
+export interface SettingsAutonomy {
+  /** 当前生效托管模式（忙碌托管到期后后端已即时按回落档返回） */
+  mode: AutonomyMode;
+  /** 一句话状态摘要（如“严格手动”“夜间托管”“忙碌托管中，到 16:00 回到夜间托管”） */
+  words: string;
+  /** 忙碌托管到期时刻（epoch 秒）；非忙碌托管时为 null */
+  busy_until: number | null;
+  /** 忙碌托管到期后自动回落的档位；非忙碌托管时为 null */
+  busy_return_mode: 'manual' | 'night' | null;
+  /** 夜间托管等待分钟数 */
+  night_minutes: number;
+  /** 忙碌托管等待分钟数 */
+  busy_wait_minutes: number;
+  /** 单话题每段（一晚或一次忙碌托管）最多自动推进次数（1–3） */
+  max_per_topic: number;
+  /** 夜间托管生效的免打扰时段（HH:MM-HH:MM）；未开夜间免打扰时为空串 */
+  window: string;
+  /** 三行后端设置：bridge_main_autonomy_mode / bridge_main_busy_wait / bridge_main_auto_max_per_topic */
+  rows: SettingsRow[];
+}
+
 export interface SettingsConfigPage {
   summary: string;
   topic: SettingsConfigTopic;
@@ -2348,6 +2377,8 @@ export interface SettingsConfigPage {
   auto_upgrade?: SettingsRow;
   /** 夜间自动推进（免打扰时段超时按推荐项继续）：写入 main-thread.json，保存即热生效 */
   night_auto_advance?: SettingsRow & { minutes?: number; window?: string };
+  /** 三档托管模式（严格手动 / 夜间托管 / 忙碌托管）与忙碌等待、单话题上限三行设置 */
+  autonomy?: SettingsAutonomy;
   /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
   model_catalog?: ModelCatalogHarness[];
 }
