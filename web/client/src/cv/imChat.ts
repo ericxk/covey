@@ -16,6 +16,7 @@ import type {
   PluginImMention,
   PluginImSendResult,
   PluginImTarget,
+  PluginOpPayload,
   PluginWorkbenchBadge,
   PluginWorkbenchBadgeTone,
   PluginWorkbenchRpcResult,
@@ -48,6 +49,39 @@ export const IM_MEDIA_PRIO = {
 } as const;
 export type ImMediaPriority = (typeof IM_MEDIA_PRIO)[keyof typeof IM_MEDIA_PRIO];
 export type ImMediaVariant = 'thumb' | 'full';
+/** 数据约定达到此版本后，im_media 显式携带 variant 与 stale_image_id；低于此版本或未知时省略以兼容旧宿主 */
+export const IM_MEDIA_VARIANT_CONTRACT_FROM = 91;
+
+export function supportsImMediaVariant(contract: number | undefined): boolean {
+  return typeof contract === 'number' && Number.isFinite(contract) && contract >= IM_MEDIA_VARIANT_CONTRACT_FROM;
+}
+
+export function buildImMediaPayload(params: {
+  pluginId: string;
+  entryId: string;
+  chatId: string;
+  msgId: string;
+  resourceKey: string;
+  kind: 'image' | 'sticker';
+  variant: ImMediaVariant;
+  staleImageId?: string;
+  contract: number | undefined;
+  variantUnsupported?: boolean;
+}): PluginOpPayload {
+  const allowV91: boolean = !params.variantUnsupported && supportsImMediaVariant(params.contract);
+  const staleId: string = params.staleImageId?.trim() ?? '';
+  return {
+    action: 'im_media',
+    plugin_id: params.pluginId,
+    entry_id: params.entryId,
+    chat_id: params.chatId,
+    msg_id: params.msgId,
+    resource_key: params.resourceKey,
+    kind: params.kind,
+    ...(allowV91 ? { variant: params.variant } : {}),
+    ...(allowV91 && staleId ? { stale_image_id: staleId } : {}),
+  };
+}
 const IM_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/u;
 function asImageId(v: unknown): string | undefined {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -238,6 +272,8 @@ export interface ImChatSummary {
   lastPos?: number;
   localReadPos?: number;
   lastSnippet: string;
+  /** 会话列表最新摘要来自只在话题内显示的回复（不上主时间线） */
+  lastMessageInThread?: boolean;
   lastTs: number | string;
   dirty: boolean;
   openUrl: string | null;
@@ -1056,6 +1092,7 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
   const rawHint = unreadHintOf(o.unread_hint);
   const unreadHint: ImChatSummary['unreadHint'] = rawHint !== 'none' ? rawHint : unreadCount > 0 ? 'count' : 'none';
   const knownAvatarId = asImageId(o.avatar_image_id);
+  const lastMessageInThread: boolean = asBool(o.last_message_in_thread);
   return {
     chatId,
     chatType,
@@ -1081,6 +1118,7 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
     ...(lastPos !== undefined && lastPos >= 0 ? { lastPos: Math.floor(lastPos) } : {}),
     ...(localReadPos !== undefined && localReadPos >= 0 ? { localReadPos: Math.floor(localReadPos) } : {}),
     lastSnippet: asStr(o.last_snippet),
+    ...(lastMessageInThread ? { lastMessageInThread: true } : {}),
     lastTs: asTs(o.last_ts),
     dirty: asBool(o.dirty),
     openUrl: safeHttpsUrl(asStr(o.open_url)),
@@ -2030,6 +2068,76 @@ export function computeVisibleMemberAvatarKeys(
   return out;
 }
 
+/** 最新页附带的话题新回复提示：比当前主时间线最新消息更新、且只在话题内显示的回复（按根合并） */
+export interface ImThreadActivity {
+  rootMsgId: string;
+  threadId: string;
+  rootTitle: string;
+  latestMsgId: string;
+  senderId: string;
+  senderName: string;
+  summary: string;
+  createdAt: number | string;
+  newReplyCount: number;
+  replyCount: number;
+}
+
+function normalizeThreadActivity(raw: unknown): ImThreadActivity[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: ImThreadActivity[] = [];
+  for (const item of raw) {
+    const o = asObj(item);
+    const rootMsgId: string = asStr(o.root_msg_id);
+    const threadId: string = asStr(o.thread_id) || rootMsgId;
+    if (!threadId || seen.has(threadId)) continue;
+    seen.add(threadId);
+    const newReplyCount: number = Math.max(1, Math.floor(asNum(o.new_reply_count) ?? 1));
+    const replyCount: number = Math.max(newReplyCount, Math.floor(asNum(o.reply_count) ?? newReplyCount));
+    out.push({
+      rootMsgId: rootMsgId || threadId,
+      threadId,
+      rootTitle: asStr(o.root_title),
+      latestMsgId: asStr(o.latest_msg_id),
+      senderId: asStr(o.sender_id),
+      senderName: asStr(o.sender_name),
+      summary: asStr(o.summary),
+      createdAt: asTs(o.created_at),
+      newReplyCount,
+      replyCount,
+    });
+  }
+  return out;
+}
+
+export function threadActivityDismissKey(item: ImThreadActivity): string {
+  const tid: string = item.threadId || item.rootMsgId;
+  const marker: string = item.latestMsgId || `${String(item.createdAt)}:${item.replyCount}`;
+  return `${tid}\n${marker}`;
+}
+
+export function filterVisibleThreadActivity(
+  items: readonly ImThreadActivity[],
+  messages: readonly ImMessage[],
+  dismissedKeys?: ReadonlySet<string>,
+): ImThreadActivity[] {
+  if (!items.length) return [];
+  let newestMainSec: number | null = null;
+  for (const m of messages) {
+    if (m.localStatus === 'not_sent') continue;
+    const sec: number | null = tsSeconds(m.createdAt);
+    if (sec !== null && (newestMainSec === null || sec > newestMainSec)) {
+      newestMainSec = sec;
+    }
+  }
+  return items.filter((item: ImThreadActivity) => {
+    if (dismissedKeys?.has(threadActivityDismissKey(item))) return false;
+    const itemSec: number | null = tsSeconds(item.createdAt);
+    if (itemSec !== null && newestMainSec !== null && itemSec <= newestMainSec) return false;
+    return true;
+  });
+}
+
 export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined): {
   chatId: string;
   messages: ImMessage[];
@@ -2040,6 +2148,7 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   anchorMsgId: string;
   hasNewer: boolean;
   readonlyPreserved: boolean;
+  threadActivity?: ImThreadActivity[];
   error: ImRpcErrorInfo | null;
 } {
   const error = extractRpcError(raw);
@@ -2064,6 +2173,7 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   const latestMsgId: string = asStr(raw?.latest_msg_id) || (messages.length ? messages[messages.length - 1].msgId : '');
   const rawAround = asNum(raw?.around_pos);
   const aroundPos: number | undefined = rawAround !== undefined && rawAround > 0 ? Math.floor(rawAround) : undefined;
+  const rawActivity: unknown = (raw as Record<string, unknown> | undefined)?.thread_activity;
   return {
     chatId: asStr(raw?.chat_id),
     messages,
@@ -2074,6 +2184,7 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
     anchorMsgId: asStr(raw?.anchor_msg_id),
     hasNewer: raw?.has_newer === true,
     readonlyPreserved: raw?.readonly_preserved !== false,
+    ...(Array.isArray(rawActivity) ? { threadActivity: normalizeThreadActivity(rawActivity) } : {}),
     error: null,
   };
 }
@@ -2322,6 +2433,7 @@ export function applySentChatSummary(
         muted: existing.muted,
         external: existing.external,
         openUrl: summary.openUrl || existing.openUrl,
+        lastMessageInThread: summary.lastMessageInThread ? true : undefined,
       }
     : summary;
   return [merged, ...chats.filter((c: ImChatSummary) => c.chatId !== summary.chatId)];

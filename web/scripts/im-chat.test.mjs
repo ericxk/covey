@@ -2560,3 +2560,187 @@ test('界面质感与交互一批：预览清洗、围栏代码块拆分、多�
   assert.ok(cssSrc.includes('prefers-reduced-motion: reduce'), '须尊重系统减弱动效偏好');
   assert.ok(cssSrc.includes('--im-self-link'), '深浅色蓝气泡须有高对比度链接变量');
 });
+
+test('数据约定 v91 图片档位与过期重传、单聊话题新回复提示条与左栏前缀', () => {
+  // 1) 数据约定版本门控（>= 91 显式传 variant 与 stale_image_id，< 91 或未知省略）
+  assert.equal(IM.IM_MEDIA_VARIANT_CONTRACT_FROM, 91);
+  assert.equal(IM.supportsImMediaVariant(undefined), false);
+  assert.equal(IM.supportsImMediaVariant(90), false);
+  assert.equal(IM.supportsImMediaVariant(Number.NaN), false);
+  assert.equal(IM.supportsImMediaVariant(91), true);
+  assert.equal(IM.supportsImMediaVariant(95), true);
+
+  const baseMedia = {
+    pluginId: 'demo-im',
+    entryId: 'messages',
+    chatId: 'c1',
+    msgId: 'm1',
+    resourceKey: 'rk_1',
+    kind: 'image',
+  };
+  const pThumb91 = IM.buildImMediaPayload({ ...baseMedia, variant: 'thumb', contract: 91 });
+  assert.equal(pThumb91.variant, 'thumb', '合约 >=91 时聊天气泡须显式带 variant=thumb');
+  assert.equal('stale_image_id' in pThumb91, false);
+
+  const pFull91 = IM.buildImMediaPayload({ ...baseMedia, variant: 'full', contract: 91 });
+  assert.equal(pFull91.variant, 'full', '合约 >=91 时灯箱须带 variant=full');
+
+  const staleId = 'f'.repeat(32);
+  const pStale91 = IM.buildImMediaPayload({ ...baseMedia, variant: 'thumb', staleImageId: staleId, contract: 91 });
+  assert.equal(pStale91.variant, 'thumb');
+  assert.equal(pStale91.stale_image_id, staleId, '合约 >=91 时 410/404 重拉须带 stale_image_id');
+
+  const pLegacy90 = IM.buildImMediaPayload({ ...baseMedia, variant: 'full', staleImageId: staleId, contract: 90 });
+  assert.equal('variant' in pLegacy90, false, '合约 <91 须省略 variant');
+  assert.equal('stale_image_id' in pLegacy90, false, '合约 <91 须省略 stale_image_id');
+
+  const pUnknown = IM.buildImMediaPayload({ ...baseMedia, variant: 'thumb', staleImageId: staleId, contract: undefined });
+  assert.equal('variant' in pUnknown, false);
+  assert.equal('stale_image_id' in pUnknown, false);
+
+  const pDowngraded = IM.buildImMediaPayload({
+    ...baseMedia,
+    variant: 'full',
+    staleImageId: staleId,
+    contract: 91,
+    variantUnsupported: true,
+  });
+  assert.equal('variant' in pDowngraded, false, '运行时拒收降级后须省略新键');
+  assert.equal('stale_image_id' in pDowngraded, false);
+
+  // 2) 左栏 last_message_in_thread 解析、缓存保留与发主线新消息防串状态
+  const parsedChats = IM.parseImChatsResult({
+    chats: [
+      { chat_id: 'dm_1', chat_type: 'dm', title: '助手', last_snippet: '刚抓到两处变化', last_message_in_thread: true },
+      { chat_id: 'dm_2', chat_type: 'dm', title: '同伴', last_snippet: '普通消息' },
+    ],
+    pinned: [
+      { chat_id: 'dm_p', chat_type: 'dm', title: '置顶单聊', last_snippet: '话题内回复', last_message_in_thread: true },
+    ],
+  });
+  assert.equal(parsedChats.chats[0].lastMessageInThread, true);
+  assert.equal(parsedChats.chats[1].lastMessageInThread, undefined);
+  assert.equal(parsedChats.pinned?.[0].lastMessageInThread, true);
+
+  const cachedList = IM.sanitizeImListForCache({
+    chats: parsedChats.chats,
+    folders: [],
+    pinned: parsedChats.pinned ?? [],
+    nextCursor: '',
+    hasMore: false,
+    rev: 'r1',
+  });
+  assert.equal(cachedList.chats[0].lastMessageInThread, true);
+
+  const afterMainSend = IM.applySentChatSummary(parsedChats.chats, {
+    ...parsedChats.chats[0],
+    lastSnippet: '刚发的主线消息',
+    lastMessageInThread: undefined,
+  });
+  assert.equal(afterMainSend[0].lastMessageInThread, undefined, '主时间线发出新消息后不得残留话题回复标记');
+
+  // 3) im_messages 可选字段 thread_activity 解析与收起规则
+  const parsedWithAct = IM.parseImMessagesResult({
+    chat_id: 'dm_1',
+    messages: [{ msg_id: 'm_main', sender: { id: 'u1', name: '林' }, text: '主线消息', created_at: 1_796_300_000 }],
+    thread_activity: [
+      {
+        root_msg_id: 'r_1',
+        thread_id: '',
+        root_title: '查询近期 PR 状态',
+        latest_msg_id: 'rep_2',
+        sender_id: 'bot_1',
+        sender_name: '助手',
+        summary: '刚抓到两处变化',
+        created_at: 1_796_300_120,
+        new_reply_count: 2,
+        reply_count: 13,
+      },
+      {
+        root_msg_id: 'r_1',
+        thread_id: 'r_1',
+        root_title: '重复条目应去重',
+        latest_msg_id: 'rep_1',
+        created_at: 1_796_300_060,
+      },
+      {
+        root_msg_id: 'r_2',
+        thread_id: 'th_2',
+        root_title: '另一话题',
+        latest_msg_id: 'rep_9',
+        summary: '补充进展',
+        created_at: 1_796_300_090,
+        new_reply_count: 1,
+        reply_count: 4,
+      },
+    ],
+  });
+  assert.equal(parsedWithAct.threadActivity?.length, 2, '缺 thread_id 应回落 root_msg_id 并去重');
+  assert.equal(parsedWithAct.threadActivity?.[0].threadId, 'r_1');
+  assert.equal(parsedWithAct.threadActivity?.[0].newReplyCount, 2);
+  assert.equal(parsedWithAct.threadActivity?.[0].replyCount, 13);
+
+  const parsedEmptyAct = IM.parseImMessagesResult({ chat_id: 'dm_1', messages: [], thread_activity: [] });
+  assert.deepEqual(parsedEmptyAct.threadActivity, [], '最新页明确给空数组时须返回 [] 以便整体替换清空');
+
+  const parsedHistory = IM.parseImMessagesResult({ chat_id: 'dm_1', messages: [] });
+  assert.equal(parsedHistory.threadActivity, undefined, '历史页或旧插件省略 thread_activity 时应为 undefined');
+
+  // 点开后收起；同话题来了更新回复重新显示；主线来了更新消息后自动收起
+  const actList = parsedWithAct.threadActivity ?? [];
+  const mainMsgs = parsedWithAct.messages;
+  assert.equal(IM.filterVisibleThreadActivity(actList, mainMsgs).length, 2);
+  const dismissed = new Set([IM.threadActivityDismissKey(actList[0])]);
+  const afterOpen = IM.filterVisibleThreadActivity(actList, mainMsgs, dismissed);
+  assert.deepEqual(afterOpen.map((x) => x.threadId), ['th_2'], '点开对应话题后该条应立即收起');
+
+  const newerInSameThread = [{ ...actList[0], latestMsgId: 'rep_3', createdAt: 1_796_300_180 }];
+  assert.equal(
+    IM.filterVisibleThreadActivity(newerInSameThread, mainMsgs, dismissed).length,
+    1,
+    '同一话题有更新回复时应重新提示',
+  );
+
+  const withNewerMain = [
+    ...mainMsgs,
+    { ...mainMsgs[0], msgId: 'm_newer', createdAt: 1_796_300_200 },
+  ];
+  assert.deepEqual(
+    IM.filterVisibleThreadActivity(actList, withNewerMain),
+    [],
+    '主时间线来了更新消息后应全部收起',
+  );
+  const withFailedLocal = [
+    ...mainMsgs,
+    { ...mainMsgs[0], msgId: 'local_err', createdAt: 1_796_300_200, localStatus: 'not_sent' },
+  ];
+  assert.equal(
+    IM.filterVisibleThreadActivity(actList, withFailedLocal).length,
+    2,
+    '发送失败的本地气泡不应误收起话题提示',
+  );
+
+  // 4) 源码守卫与开源边界
+  const hookSrc = readCv('useImChat.ts');
+  assert.ok(hookSrc.includes('useWebContract'), 'useImChat 须读取 settings.contract 数据约定版本');
+  assert.ok(hookSrc.includes('buildImMediaPayload'), 'useImChat 须经 buildImMediaPayload 构造 im_media 载荷');
+  assert.ok(hookSrc.includes('staleImageId: badImageId'), '410/404 过期恢复须把失效编号传给 stale_image_id');
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes("variant: 'thumb'"), '聊天气泡与灯箱相邻图须显式传 variant=thumb');
+  assert.ok(chatSrc.includes("variant: 'full'"), '灯箱当前图须传 variant=full');
+  assert.ok(chatSrc.includes('data-testid="im-thread-activity"'), '须在底部区域渲染话题新回复提示条');
+  assert.ok(chatSrc.includes('data-testid="im-thread-snip-mark"'), '左栏须渲染话题回复前缀标记');
+  assert.ok(chatSrc.includes('effectiveBlobStatus'), 'ChatImage 须隔离旧 image_id 的过期状态避免误把新图重拉');
+  const lbSrc = readCv('ImLightbox.tsx');
+  assert.ok(lbSrc.includes('effectiveFullStatus'), 'ImLightbox 须隔离旧 fullId 的过期状态避免误把新原图重拉');
+  const cssSrc = readCv('imChat.css');
+  assert.ok(cssSrc.includes('.im-thread-activity-card'));
+  assert.ok(cssSrc.includes('.im-thread-snip-mark'));
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(cssSrc), false, 'imChat.css 不得含裸 hex');
+  assert.equal(cssSrc.includes('var(--accent)'), false, 'imChat.css 不得含 var(--accent)');
+  for (const name of ['imChat.ts', 'useImChat.ts', 'ImLightbox.tsx', 'ImChatApp.tsx', 'imChat.css']) {
+    const src = readCv(name);
+    assert.equal(src.includes('飞书'), false, `${name} 不得含品牌词`);
+    assert.equal(/feishu|lark/iu.test(src), false, `${name} 不得含品牌词`);
+  }
+});

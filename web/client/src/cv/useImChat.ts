@@ -22,7 +22,7 @@ import type {
 } from '@shared/api.interface';
 import { downloadUploadFile, fetchPluginsDirty, getServerDegraded } from '@client/src/api/workbench';
 import { PLUGINS_INDEX_KEY } from '@client/src/hooks/use-plugins';
-import { newOpId } from '@client/src/hooks/use-workbench';
+import { newOpId, useWebContract } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
 import {
   badgeOptimisticFloors,
@@ -38,6 +38,7 @@ import {
   applyMessageRecalled,
   applyReadStatesToMessages,
   applySentChatSummary,
+  buildImMediaPayload,
   clearImChatCache,
   collectMessageEmojiKeys,
   computeImPollIntervals,
@@ -47,6 +48,7 @@ import {
   createImPrefetchBudget,
   createImRefreshCoalescer,
   filterChatsLocal,
+  filterVisibleThreadActivity,
   finalizeSentMessage,
   formatImWriteError,
   hydrateImEmojiMapFromIdb,
@@ -112,6 +114,8 @@ import {
   seedInlineMediaFromChats,
   seedInlineMediaFromMessages,
   selectReadStatePollIds,
+  supportsImMediaVariant,
+  threadActivityDismissKey,
   utf8ByteLength,
   type ImAttachment,
   type ImChatFilter,
@@ -131,6 +135,7 @@ import {
   type ImRpcErrorInfo,
   type ImSearchMessageHit,
   type ImSystemNotice,
+  type ImThreadActivity,
   type ImThreadPreviewReply,
   type ImThreadSummary,
 } from './imChat';
@@ -208,6 +213,8 @@ export interface UseImChatState {
   openContactDm: (contact: ImContact) => Promise<void>;
   clearSelection: () => void;
   messages: ImMessage[];
+  /** 比当前主时间线最新消息更新、且只在话题内显示的回复提示（最新页或增量刷新整体替换，切会话清空） */
+  threadActivity: ImThreadActivity[];
   messagesLoading: boolean;
   loadingOlder: boolean;
   messagesHasMore: boolean;
@@ -306,7 +313,7 @@ export interface UseImChatState {
     chatId: string,
     msgId: string,
     att: ImAttachment,
-    opts?: { variant?: ImMediaVariant; priority?: ImMediaPriority; force?: boolean; pinned?: boolean },
+    opts?: { variant?: ImMediaVariant; staleImageId?: string; priority?: ImMediaPriority; force?: boolean; pinned?: boolean },
   ) => Promise<{ image?: ImMediaImage; reason?: string; cancelled?: boolean }>;
   /** 图片滚入视口时原地提升队列优先级 */
   bumpMediaPriority: (
@@ -323,6 +330,7 @@ export interface UseImChatState {
     att: ImAttachment,
     badImageId: string,
     variant?: ImMediaVariant,
+    opts?: { bypassGuard?: boolean },
   ) => Promise<{ image?: ImMediaImage; reason?: string; skipped?: boolean }>;
   /** 下载聊天里的普通文件（走 im_media kind='file' + /api/uploads/:id/download） */
   downloadMediaFile: (chatId: string, msgId: string, att: { resourceKey?: string; name?: string }) => Promise<{ ok: boolean; reason?: string }>;
@@ -390,6 +398,9 @@ const DIRTY_NEXT_TICK_MS = 150;
 
 export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChatState {
   const qc = useQueryClient();
+  const webContract: number | undefined = useWebContract();
+  const webContractRef = useRef<number | undefined>(webContract);
+  webContractRef.current = webContract;
   const pluginId: string = app.pluginId;
   const entryId: string = app.entryId;
   const authAccount: string = app.authAccount || '';
@@ -461,6 +472,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [draftDm, setDraftDm] = useState<ImOpenDmDraft | null>(null);
 
   const [messages, setMessages] = useState<ImMessage[]>([]);
+  const [rawThreadActivity, setRawThreadActivity] = useState<ImThreadActivity[]>([]);
+  const rawThreadActivityRef = useRef<ImThreadActivity[]>(rawThreadActivity);
+  rawThreadActivityRef.current = rawThreadActivity;
+  const [dismissedActivityKeys, setDismissedActivityKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [messagesLoading, setMessagesLoading] = useState<boolean>(false);
   const [loadingOlder, setLoadingOlder] = useState<boolean>(false);
   const [messagesNextCursor, setMessagesNextCursor] = useState<string>('');
@@ -1587,6 +1602,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       if (parsed.latestMsgId && mode !== 'prepend' && !anchorModeRef.current) {
         latestMsgIdRef.current = parsed.latestMsgId;
       }
+      if (mode !== 'prepend' && parsed.threadActivity !== undefined) {
+        setRawThreadActivity(parsed.threadActivity);
+      }
       if (mode === 'refresh') {
         // 切回缓存会话带 after_msg_id 增量刷新：无新消息保留缓存，增量新消息追加尾部，超页断档才换新页
         const cached = imChatMemory.thread(scopeAtCall, chatId);
@@ -1705,6 +1723,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setMessagesNextCursor(parsed.nextCursor);
       setMessagesHasMore(parsed.hasMore);
       setMessages(parsed.messages);
+      if (inHistoryWindow) {
+        setRawThreadActivity([]);
+      } else if (parsed.threadActivity !== undefined) {
+        setRawThreadActivity(parsed.threadActivity);
+      }
       const resolvedAnchor: string = parsed.anchorMsgId || targetMsgId;
       setAnchorMsgId(resolvedAnchor);
       setAnchorSeq((n: number) => n + 1);
@@ -1727,6 +1750,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   );
   const isTopicModeRef = useRef<boolean>(isTopicMode);
   isTopicModeRef.current = isTopicMode;
+
+  const threadActivity: ImThreadActivity[] = useMemo(
+    () => (isTopicMode || anchorMode ? [] : filterVisibleThreadActivity(rawThreadActivity, messages, dismissedActivityKeys)),
+    [anchorMode, dismissedActivityKeys, isTopicMode, messages, rawThreadActivity],
+  );
 
   const fetchTopicThreads = useCallback(
     async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
@@ -1890,6 +1918,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   // 选中会话变化时：取消旧会话未发出 im_media，再按话题群/普通流走内存+IndexedDB 零闪屏水合
   useEffect(() => {
     mediaSchedulerRef.current.cancelOtherChats(selectedChatId, activeScopeRef.current);
+    setRawThreadActivity([]);
+    setDismissedActivityKeys(new Set());
     setDrawerThread(null);
     setDrawerMessages([]);
     setDrawerReplyCount(0);
@@ -3726,12 +3756,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       chatId: string,
       msgId: string,
       att: ImAttachment,
-      opts: { variant?: ImMediaVariant; priority?: ImMediaPriority; force?: boolean; pinned?: boolean } = {},
+      opts: { variant?: ImMediaVariant; staleImageId?: string; priority?: ImMediaPriority; force?: boolean; pinned?: boolean } = {},
     ): Promise<{ image?: ImMediaImage; reason?: string; cancelled?: boolean }> => {
-      const variant: ImMediaVariant | undefined = opts.variant;
+      const effectiveVariant: ImMediaVariant = opts.variant ?? 'thumb';
+      const staleImageId: string = opts.staleImageId?.trim() ?? '';
       const priority: ImMediaPriority =
-        opts.priority ?? (variant === 'full' ? IM_MEDIA_PRIO.LIGHTBOX : IM_MEDIA_PRIO.NEAR);
-      const key: string = mediaKey(cacheScope, chatId, msgId, att.resourceKey ?? '', variant);
+        opts.priority ?? (effectiveVariant === 'full' ? IM_MEDIA_PRIO.LIGHTBOX : IM_MEDIA_PRIO.NEAR);
+      const key: string = mediaKey(cacheScope, chatId, msgId, att.resourceKey ?? '', effectiveVariant);
       if (!opts.force) {
         const hit: ImMediaImage | undefined = imChatMemory.image(key);
         if (hit) return Promise.resolve({ image: hit });
@@ -3742,7 +3773,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         return going;
       }
       const scopeAtCall = activeScopeRef.current;
-      const pinned = Boolean(opts.pinned ?? variant === 'full');
+      const pinned = Boolean(opts.pinned ?? effectiveVariant === 'full');
       const task = (async (): Promise<{ image?: ImMediaImage; reason?: string; cancelled?: boolean }> => {
         try {
           for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -3763,28 +3794,35 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             let waitSec = 0;
             let rateLimited = false;
             try {
-              const sendWithVariant = Boolean(variant && !mediaVariantUnsupportedRef.current);
-              const makePayload = (withVariant: boolean): PluginOpPayload =>
-                ({
-                  action: 'im_media',
-                  plugin_id: pluginId,
-                  entry_id: entryId,
-                  chat_id: chatId,
-                  msg_id: msgId,
-                  resource_key: att.resourceKey ?? '',
+              const sendV91 = !mediaVariantUnsupportedRef.current && supportsImMediaVariant(webContractRef.current);
+              const makePayload = (allowV91: boolean): PluginOpPayload =>
+                buildImMediaPayload({
+                  pluginId,
+                  entryId,
+                  chatId,
+                  msgId,
+                  resourceKey: att.resourceKey ?? '',
                   kind: att.kind === 'sticker' ? 'sticker' : 'image',
-                  ...(withVariant && variant ? { variant } : {}),
-                }) as PluginOpPayload;
-              let res: OpResult = await runPluginOp(makePayload(sendWithVariant), 40_000);
+                  variant: effectiveVariant,
+                  ...(staleImageId ? { staleImageId } : {}),
+                  contract: allowV91 ? webContractRef.current : undefined,
+                  variantUnsupported: !allowV91,
+                });
+              let res: OpResult = await runPluginOp(makePayload(sendV91), 40_000);
               let parsed = res.phase === 'done' ? parseImMediaResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
-              if (sendWithVariant) {
+              if (sendV91) {
                 const msg = (res.message || '').toLowerCase();
-                const rejectVariant =
+                const rejectV91 =
                   (res.phase === 'failed'
-                    && (msg.includes('variant') || msg.includes('不合法') || msg.includes('多余') || msg.includes('不允许') || msg.includes('unsupported')))
+                    && (msg.includes('variant')
+                      || msg.includes('stale_image_id')
+                      || msg.includes('不合法')
+                      || msg.includes('多余')
+                      || msg.includes('不允许')
+                      || msg.includes('unsupported')))
                   || parsed?.error?.errorCode === 'invalid_params'
                   || parsed?.error?.errorCode === 'unsupported';
-                if (rejectVariant && aliveRef.current && activeScopeRef.current === scopeAtCall) {
+                if (rejectV91 && aliveRef.current && activeScopeRef.current === scopeAtCall) {
                   mediaVariantUnsupportedRef.current = true;
                   res = await runPluginOp(makePayload(false), 40_000);
                   parsed = res.phase === 'done' ? parseImMediaResult(res.data as PluginWorkbenchRpcResult | undefined) : null;
@@ -3827,31 +3865,36 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       att: ImAttachment,
       badImageId: string,
       variant?: ImMediaVariant,
+      opts?: { bypassGuard?: boolean },
     ): Promise<{ image?: ImMediaImage; reason?: string; skipped?: boolean }> => {
       if (!att.resourceKey || !badImageId) return { skipped: true };
-      const guardKey = `${cacheScope}\n${chatId}\n${msgId}\n${att.resourceKey}\n${variant ?? 'thumb'}\n${badImageId}`;
-      const now = Date.now();
-      const prevAt = mediaRecoveryGuardRef.current.get(guardKey) ?? 0;
-      if (now - prevAt < 10 * 60 * 1000) {
-        return { skipped: true };
+      const effectiveVariant: ImMediaVariant = variant ?? 'thumb';
+      const guardKey = `${cacheScope}\n${chatId}\n${msgId}\n${att.resourceKey}\n${effectiveVariant}\n${badImageId}`;
+      if (!opts?.bypassGuard) {
+        const now = Date.now();
+        const prevAt = mediaRecoveryGuardRef.current.get(guardKey) ?? 0;
+        if (now - prevAt < 10 * 60 * 1000) {
+          return { skipped: true };
+        }
+        mediaRecoveryGuardRef.current.set(guardKey, now);
+        if (mediaRecoveryGuardRef.current.size > 200) {
+          const oldest = mediaRecoveryGuardRef.current.keys().next().value;
+          if (oldest !== undefined) mediaRecoveryGuardRef.current.delete(oldest);
+        }
       }
-      mediaRecoveryGuardRef.current.set(guardKey, now);
-      if (mediaRecoveryGuardRef.current.size > 200) {
-        const oldest = mediaRecoveryGuardRef.current.keys().next().value;
-        if (oldest !== undefined) mediaRecoveryGuardRef.current.delete(oldest);
-      }
-      const key = mediaKey(cacheScope, chatId, msgId, att.resourceKey, variant);
+      const key = mediaKey(cacheScope, chatId, msgId, att.resourceKey, effectiveVariant);
       imChatMemory.deleteImage(key);
-      if (!variant || variant === 'thumb') {
+      if (effectiveVariant === 'thumb') {
         imChatMemory.deleteImage(mediaKey(cacheScope, chatId, msgId, att.resourceKey));
       }
       invalidateImBlob(badImageId);
       schedulePersistMediaMap();
       const res = await fetchMedia(chatId, msgId, att, {
-        variant,
+        variant: effectiveVariant,
+        staleImageId: badImageId,
         force: true,
-        priority: variant === 'full' ? IM_MEDIA_PRIO.LIGHTBOX : IM_MEDIA_PRIO.VIEWPORT,
-        pinned: variant === 'full',
+        priority: effectiveVariant === 'full' ? IM_MEDIA_PRIO.LIGHTBOX : IM_MEDIA_PRIO.VIEWPORT,
+        pinned: effectiveVariant === 'full',
       });
       if (res.image?.id) {
         invalidateImBlob(res.image.id);
@@ -4018,6 +4061,17 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const openTopicDrawer = useCallback(
     (target: ImOpenThreadTarget, previewReplies: readonly ImThreadPreviewReply[] = []): void => {
       const scopeAtCall: string = activeScopeRef.current;
+      const matchedKeys: string[] = rawThreadActivityRef.current
+        .filter((item: ImThreadActivity) => item.threadId === target.threadId || (Boolean(target.rootMsgId) && item.rootMsgId === target.rootMsgId))
+        .map(threadActivityDismissKey);
+      if (matchedKeys.length) {
+        setDismissedActivityKeys((prev) => {
+          if (matchedKeys.every((k) => prev.has(k))) return prev;
+          const next = new Set(prev);
+          for (const k of matchedKeys) next.add(k);
+          return next;
+        });
+      }
       setDrawerThread(target);
       setDrawerError('');
       const cached = imChatMemory.threadDetail(scopeAtCall, target.threadId);
@@ -4734,6 +4788,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     openContactDm,
     clearSelection,
     messages,
+    threadActivity,
     messagesLoading,
     loadingOlder,
     messagesHasMore,

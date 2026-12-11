@@ -32,6 +32,7 @@ export interface ImLightboxItem {
   name: string;
   thumbId?: string;
   fullId?: string;
+  fullError?: string;
   width?: number;
   height?: number;
 }
@@ -43,6 +44,7 @@ export interface ImLightboxProps {
   onClose: () => void;
   onLocateMessage?: (msgId: string) => void;
   onExpireImage?: (item: ImLightboxItem, badImageId: string, variant: 'thumb' | 'full') => Promise<boolean>;
+  onRetryFull?: (item: ImLightboxItem) => void;
 }
 
 async function copyBlobUrlAsImage(url: string): Promise<boolean> {
@@ -105,6 +107,7 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
   onClose,
   onLocateMessage,
   onExpireImage,
+  onRetryFull,
 }) => {
   useBackgroundInert(true);
   const safeAt = Math.max(0, Math.min(items.length - 1, at));
@@ -118,14 +121,33 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
 
   const fullBlob = useImImageBlob(cur?.fullId, 'full', reloadNonce);
   const thumbBlob = useImImageBlob(cur?.thumbId, 'thumb', reloadNonce);
-  const activeUrl = fullBlob.url || thumbBlob.url;
-  const activeVariant: 'full' | 'thumb' = fullBlob.url ? 'full' : 'thumb';
-  const isWaitingFull = Boolean(!cur?.fullId || (fullBlob.status === 'loading' && !fullBlob.url));
+  const fullInputKey = `${cur?.fullId ?? ''}:${reloadNonce}`;
+  const thumbInputKey = `${cur?.thumbId ?? ''}:${reloadNonce}`;
+  const prevFullInputKeyRef = useRef<string>(fullInputKey);
+  const prevThumbInputKeyRef = useRef<string>(thumbInputKey);
+  const fullInputChanged: boolean = prevFullInputKeyRef.current !== fullInputKey;
+  const thumbInputChanged: boolean = prevThumbInputKeyRef.current !== thumbInputKey;
+  const effectiveFullStatus = fullInputChanged ? (cur?.fullId ? 'loading' : 'idle') : fullBlob.status;
+  const effectiveThumbStatus = thumbInputChanged ? (cur?.thumbId ? 'loading' : 'idle') : thumbBlob.status;
+  const effectiveFullUrl = fullInputChanged ? null : fullBlob.url;
+  const effectiveThumbUrl = thumbInputChanged ? null : thumbBlob.url;
+  useEffect(() => {
+    prevFullInputKeyRef.current = fullInputKey;
+    prevThumbInputKeyRef.current = thumbInputKey;
+  }, [fullInputKey, thumbInputKey]);
 
-  // 410/404 自动回退重拉一次
+  const activeUrl = effectiveFullUrl || effectiveThumbUrl;
+  const activeVariant: 'full' | 'thumb' = effectiveFullUrl && !fullBlob.fallbackThumb ? 'full' : 'thumb';
+  const isWaitingFull = Boolean(
+    (!cur?.fullId && !cur?.fullError)
+    || (effectiveFullStatus === 'loading' && !effectiveFullUrl)
+    || (!fullInputChanged && fullBlob.fallbackThumb),
+  );
+
+  // 410/404 自动回退重拉一次（切换图片编号或 reloadNonce 首帧不误吃旧 ID 的 expired 状态）
   useEffect(() => {
     if (!cur || !onExpireImage) return;
-    if (cur.fullId && fullBlob.status === 'expired') {
+    if (cur.fullId && effectiveFullStatus === 'expired') {
       const k = `full:${cur.msgId}:${cur.resourceKey}:${cur.fullId}`;
       if (!expiredFiredRef.current.has(k)) {
         expiredFiredRef.current.add(k);
@@ -133,7 +155,7 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
           if (ok) setReloadNonce((n) => n + 1);
         });
       }
-    } else if (!cur.fullId && cur.thumbId && thumbBlob.status === 'expired') {
+    } else if (!cur.fullId && cur.thumbId && effectiveThumbStatus === 'expired') {
       const k = `thumb:${cur.msgId}:${cur.resourceKey}:${cur.thumbId}`;
       if (!expiredFiredRef.current.has(k)) {
         expiredFiredRef.current.add(k);
@@ -142,7 +164,7 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
         });
       }
     }
-  }, [cur, fullBlob.status, onExpireImage, thumbBlob.status]);
+  }, [cur, effectiveFullStatus, effectiveThumbStatus, onExpireImage]);
 
   useEffect(() => {
     setRot(0);
@@ -213,8 +235,9 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
 
   const isFailed =
     !activeUrl
-    && ((cur.fullId && (fullBlob.status === 'error' || fullBlob.status === 'expired'))
-      || (!cur.fullId && cur.thumbId && (thumbBlob.status === 'error' || thumbBlob.status === 'expired')));
+    && (Boolean(cur.fullError)
+      || (cur.fullId && (effectiveFullStatus === 'error' || effectiveFullStatus === 'expired'))
+      || (!cur.fullId && cur.thumbId && (effectiveThumbStatus === 'error' || effectiveThumbStatus === 'expired')));
 
   const node = (
     <div
@@ -287,8 +310,15 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
           {isFailed ? (
             <div className="lbx-gone" data-testid="im-lightbox-error">
               <ImageOff aria-hidden="true" />
-              <span>原图未取到</span>
-              <button type="button" className="lbx-again" onClick={() => setReloadNonce((n) => n + 1)}>
+              <span>{cur.fullError || '原图未取到'}</span>
+              <button
+                type="button"
+                className="lbx-again"
+                onClick={() => {
+                  if ((!cur.fullId || cur.fullError) && onRetryFull) onRetryFull(cur);
+                  setReloadNonce((n) => n + 1);
+                }}
+              >
                 重新加载
               </button>
             </div>

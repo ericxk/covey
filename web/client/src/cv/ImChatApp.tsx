@@ -21,6 +21,7 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  CornerDownRight,
   CornerUpLeft,
   Database,
   Download,
@@ -172,6 +173,7 @@ import {
   type ImSendKeyMode,
   type ImSummaryCard,
   type ImSystemNotice,
+  type ImThreadActivity,
   type ImThreadPreviewReply,
   type ImThreadSummary,
 } from './imChat';
@@ -361,7 +363,7 @@ type ImFetchMediaFn = (
   chatId: string,
   msgId: string,
   att: ImAttachment,
-  opts?: { variant?: ImMediaVariant; priority?: ImMediaPriority; force?: boolean; pinned?: boolean },
+  opts?: { variant?: ImMediaVariant; staleImageId?: string; priority?: ImMediaPriority; force?: boolean; pinned?: boolean },
 ) => Promise<{ image?: ImMediaImage; reason?: string; cancelled?: boolean }>;
 
 type ImBumpMediaPriorityFn = (
@@ -378,6 +380,7 @@ type ImRecoverMediaFn = (
   att: ImAttachment,
   badImageId: string,
   variant?: ImMediaVariant,
+  opts?: { bypassGuard?: boolean },
 ) => Promise<{ image?: ImMediaImage; reason?: string; skipped?: boolean }>;
 
 function makeCodeBlockNode(language: string, code: string) {
@@ -551,6 +554,13 @@ const ChatImage: React.FC<{
   const recoveredIdRef = useRef<string>('');
 
   const blob = useImImageBlob(image?.id, 'thumb', blobReloadNonce);
+  const blobInputKey = `${image?.id ?? ''}:${blobReloadNonce}`;
+  const prevBlobInputKeyRef = useRef<string>(blobInputKey);
+  const blobInputChanged: boolean = prevBlobInputKeyRef.current !== blobInputKey;
+  const effectiveBlobStatus = blobInputChanged ? (image?.id ? 'loading' : 'idle') : blob.status;
+  useEffect(() => {
+    prevBlobInputKeyRef.current = blobInputKey;
+  }, [blobInputKey]);
 
   // 双阶段观察：240px 近区入队、0px 进入视口立即提权
   useEffect(() => {
@@ -596,7 +606,7 @@ const ChatImage: React.FC<{
     let live = true;
     setReason('');
     const priority: ImMediaPriority = inView ? IM_MEDIA_PRIO.VIEWPORT : IM_MEDIA_PRIO.NEAR;
-    void latest.current.fetchMedia(chatId, msgId, latest.current.att, { priority }).then((res) => {
+    void latest.current.fetchMedia(chatId, msgId, latest.current.att, { variant: 'thumb', priority }).then((res) => {
       if (!live) return;
       if (res.cancelled) return;
       if (res.image) setLoaded({ key: cachedKey, image: res.image });
@@ -609,7 +619,7 @@ const ChatImage: React.FC<{
 
   // 410/404 自动清除过期映射并回退重发 im_media（每张图最多自动回退 1 次防循环）
   useEffect(() => {
-    if (!image?.id || blob.status !== 'expired' || !resourceKey || recovering) return;
+    if (!image?.id || effectiveBlobStatus !== 'expired' || !resourceKey || recovering) return;
     if (recoveredIdRef.current === image.id) return;
     const recover = latest.current.recoverExpiredMedia;
     if (!recover) return;
@@ -626,7 +636,7 @@ const ChatImage: React.FC<{
         setReason(res.reason || '图片已过期');
       }
     });
-  }, [blob.status, cachedKey, chatId, image?.id, msgId, recovering, resourceKey]);
+  }, [cachedKey, chatId, effectiveBlobStatus, image?.id, msgId, recovering, resourceKey]);
 
   const box = isSticker
     ? { width: 104, height: 104, wide: false, contain: false, known: true }
@@ -636,7 +646,7 @@ const ChatImage: React.FC<{
         aspectRatio,
       });
 
-  if (image && blob.url) {
+  if (image && !blobInputChanged && blob.url) {
     const imgNote: string | undefined = att.name && att.name !== '[图片]' && att.name !== '图片' ? att.name : undefined;
     const measuredHere = measured && measured.key === cachedKey ? measured : null;
     const knownW: number | undefined = image.w || att.width || measuredHere?.w || undefined;
@@ -676,7 +686,7 @@ const ChatImage: React.FC<{
   }
   const showErr: string =
     reason
-    || (!recovering && image && (blob.status === 'error' || (blob.status === 'expired' && recoveredIdRef.current === image.id))
+    || (!recovering && image && (effectiveBlobStatus === 'error' || (effectiveBlobStatus === 'expired' && recoveredIdRef.current === image.id))
       ? '图片暂未取到'
       : '');
   return (
@@ -688,11 +698,22 @@ const ChatImage: React.FC<{
           onClick={(e) => {
             e.stopPropagation();
             if (image && resourceKey && latest.current.recoverExpiredMedia) {
-              recoveredIdRef.current = '';
+              recoveredIdRef.current = image.id;
               setReason('');
-              setLoaded(null);
+              setRecovering(true);
               setSkipInlineId(image.id);
-              setRound((n: number) => n + 1);
+              void latest.current
+                .recoverExpiredMedia(chatId, msgId, latest.current.att, image.id, 'thumb', { bypassGuard: true })
+                .then((res) => {
+                  setRecovering(false);
+                  if (res.image) {
+                    setLoaded({ key: cachedKey, image: res.image });
+                    setBlobReloadNonce((n) => n + 1);
+                  } else {
+                    setLoaded(null);
+                    setReason(res.reason || '图片没取到');
+                  }
+                });
             } else {
               setRound((n: number) => n + 1);
             }
@@ -1028,6 +1049,7 @@ const ImChatRow: React.FC<{
   const timeText: string = listWhen(c.lastTs);
   const count: number = c.unreadHint === 'count' ? c.unreadCount : 0;
   const snip: string = cleanImPreviewText(chatPreview(c));
+  const showThreadPrefix: boolean = Boolean(c.lastMessageInThread && snip && !snip.startsWith('回复话题：'));
   const cleanDraft: string = draftPreview ? cleanImPreviewText(draftPreview) : '';
   const showDraft: boolean = Boolean(!isSelected && !highlight && cleanDraft);
   return (
@@ -1074,6 +1096,7 @@ const ImChatRow: React.FC<{
             ) : (
               <>
                 {c.mention !== 'none' ? <span className="im-at-mark">{c.mention === 'all' ? '[@所有人]' : '[有人@我]'}</span> : null}
+                {showThreadPrefix ? <span className="im-thread-snip-mark" data-testid="im-thread-snip-mark">回复话题：</span> : null}
                 {highlight && snip ? <HighlightText text={snip} query={highlight} /> : snip}
               </>
             )}
@@ -3291,9 +3314,11 @@ export const ImChatApp: React.FC<{
   }, [im.cacheScope]);
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [newBelowCount, setNewBelowCount] = useState<number>(0);
+  const [threadActivityExpanded, setThreadActivityExpanded] = useState<boolean>(false);
   const [gallery, setGallery] = useState<{ chatId: string; photos: ImGalleryPhotoRef[]; at: number } | null>(null);
   const [galleryResolved, setGalleryResolved] = useState<Record<string, ImMediaImage>>({});
   const [galleryFullResolved, setGalleryFullResolved] = useState<Record<string, ImMediaImage>>({});
+  const [galleryFullError, setGalleryFullError] = useState<Record<string, string>>({});
   const [msgAlign, setMsgAlign] = useState<ImMessageAlign>(() => loadImMessageAlign());
   const [sendKeyMode, setSendKeyMode] = useState<ImSendKeyMode>(() => loadImSendKeyMode());
   const [chatSettingsOpen, setChatSettingsOpen] = useState<boolean>(false);
@@ -3901,6 +3926,7 @@ export const ImChatApp: React.FC<{
       if (loaded) seededThumb[`${msgId}\n${resourceKey}`] = loaded;
       setGalleryResolved(seededThumb);
       setGalleryFullResolved(seededFull);
+      setGalleryFullError({});
       setGallery({ chatId, photos, at: idx });
     },
     [],
@@ -3931,7 +3957,7 @@ export const ImChatApp: React.FC<{
         ...(p.height ? { height: p.height } : {}),
       };
       if (isCurrent) {
-        if (!galleryFullResolved[k]) {
+        if (!galleryFullResolved[k] && !galleryFullError[k]) {
           const fullHit = imChatMemory.image(mediaKey(im.cacheScope, gallery.chatId, p.msgId, p.resourceKey, 'full'));
           if (fullHit) {
             setGalleryFullResolved((prev) => (prev[k] ? prev : { ...prev, [k]: fullHit }));
@@ -3943,9 +3969,13 @@ export const ImChatApp: React.FC<{
                 pinned: true,
               })
               .then((res) => {
-                if (!live || !res.image) return;
-                const gotImg = res.image;
-                setGalleryFullResolved((prev) => (prev[k] ? prev : { ...prev, [k]: gotImg }));
+                if (!live || res.cancelled) return;
+                if (res.image) {
+                  const gotImg = res.image;
+                  setGalleryFullResolved((prev) => (prev[k] ? prev : { ...prev, [k]: gotImg }));
+                } else {
+                  setGalleryFullError((prev) => ({ ...prev, [k]: res.reason || '原图未取到' }));
+                }
               });
           }
         }
@@ -3956,6 +3986,7 @@ export const ImChatApp: React.FC<{
         } else {
           void im
             .fetchMedia(gallery.chatId, p.msgId, att, {
+              variant: 'thumb',
               priority: IM_MEDIA_PRIO.VIEWPORT,
               pinned: true,
             })
@@ -3970,7 +4001,7 @@ export const ImChatApp: React.FC<{
     return () => {
       live = false;
     };
-  }, [gallery, galleryFullResolved, galleryResolved, im]);
+  }, [gallery, galleryFullError, galleryFullResolved, galleryResolved, im]);
 
   const galleryLightboxItems: ImLightboxItem[] = useMemo(() => {
     if (!gallery) return [];
@@ -3989,11 +4020,22 @@ export const ImChatApp: React.FC<{
         name: p.name || '图片',
         thumbId: thumbHit?.id || undefined,
         fullId: fullHit?.id || undefined,
+        ...(galleryFullError[k] ? { fullError: galleryFullError[k] } : {}),
         width: fullHit?.w || thumbHit?.w || p.width,
         height: fullHit?.h || thumbHit?.h || p.height,
       };
     });
-  }, [gallery, galleryFullResolved, galleryResolved, im.cacheScope]);
+  }, [gallery, galleryFullError, galleryFullResolved, galleryResolved, im.cacheScope]);
+
+  const handleLightboxRetryFull = useCallback((item: ImLightboxItem): void => {
+    const k = `${item.msgId}\n${item.resourceKey}`;
+    setGalleryFullError((prev) => {
+      if (!prev[k]) return prev;
+      const next = { ...prev };
+      delete next[k];
+      return next;
+    });
+  }, []);
 
   const handleLightboxExpire = useCallback(
     async (item: ImLightboxItem, badImageId: string, variant: 'thumb' | 'full'): Promise<boolean> => {
@@ -4084,6 +4126,54 @@ export const ImChatApp: React.FC<{
       im.openTopicDrawer(target, previews);
     },
     [im],
+  );
+
+  useEffect(() => {
+    setThreadActivityExpanded(false);
+  }, [im.selectedChatId]);
+
+  useEffect(() => {
+    if (im.threadActivity.length <= 1) setThreadActivityExpanded(false);
+  }, [im.threadActivity.length]);
+
+  const handleOpenThreadActivity = useCallback(
+    (act: ImThreadActivity): void => {
+      const chatId: string = im.selectedChatId;
+      if (!chatId) return;
+      const existingRoot: ImMessage | undefined = im.messages.find(
+        (m: ImMessage) => m.msgId === act.rootMsgId || (Boolean(act.threadId) && m.threadId === act.threadId),
+      );
+      const rootMessage: ImMessage = existingRoot ?? {
+        msgId: act.rootMsgId || act.threadId,
+        sender: { id: '', name: '话题', kind: 'user', isSelf: false, avatarKey: '' },
+        msgType: 'text',
+        text: '',
+        mentions: [],
+        threadId: act.threadId,
+        attachments: [],
+        createdAt: '',
+        deleted: false,
+        openUrl: null,
+      };
+      setThreadActivityExpanded(false);
+      openDrawerFor(
+        {
+          chatId,
+          threadId: act.threadId,
+          rootMsgId: act.rootMsgId || rootMessage.msgId,
+          topicTitle: act.rootTitle,
+          rootMessage,
+          replyCount: Math.max(act.replyCount, existingRoot?.replyCount ?? 0),
+          isNormalGroupThread: !im.isTopicMode,
+        },
+        existingRoot?.threadPreview ?? [],
+      );
+    },
+    [im.isTopicMode, im.messages, im.selectedChatId, openDrawerFor],
+  );
+
+  const showThreadActivityBar: boolean = Boolean(
+    !im.draftDm && !im.isTopicMode && !im.anchorMode && im.threadActivity.length > 0,
   );
 
   const onPaneDragEnter = (e: React.DragEvent<HTMLElement>): void => {
@@ -5630,7 +5720,7 @@ export const ImChatApp: React.FC<{
                   <div className="im-feed-wrap">
                   <div
                     ref={feedRef}
-                    className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}`}
+                    className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}${showThreadActivityBar ? ' has-thread-activity' : ''}`}
                     data-testid="im-msg-feed"
                     onScroll={onFeedScroll}
                   >
@@ -6121,35 +6211,88 @@ export const ImChatApp: React.FC<{
                       </>
                     )}
                   </div>
-                  {(showScrollBottom || im.anchorMode) && !im.draftDm ? (
-                    <button
-                      type="button"
-                      className={`im-scroll-bottom-btn short${im.anchorMode || im.newSinceAnchor > 0 || newBelowCount > 0 ? ' has-new' : ''}`}
-                      data-testid="im-scroll-bottom-btn"
-                      aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
-                      onClick={() => {
-                        setNewBelowCount(0);
-                        if (im.anchorMode) {
-                          void im.jumpToLatest();
-                          return;
-                        }
-                        const el: HTMLDivElement | null = feedRef.current;
-                        if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-                        setShowScrollBottom(false);
-                        im.setReadingAtBottom(true);
-                      }}
-                    >
-                      <ArrowDown aria-hidden="true" />
-                      <span>
-                        {im.newSinceAnchor > 0
-                          ? `${im.newSinceAnchor} 条新消息`
-                          : newBelowCount > 0
-                            ? `${newBelowCount} 条新消息`
-                            : im.anchorMode
-                              ? '回到最新消息'
-                              : '回到底部'}
-                      </span>
-                    </button>
+                  {showThreadActivityBar || ((showScrollBottom || im.anchorMode) && !im.draftDm) ? (
+                    <div className="im-feed-floats">
+                      {showThreadActivityBar ? (
+                        <div className="im-thread-activity-card" role="region" aria-label="话题新回复提示" data-testid="im-thread-activity">
+                          {(threadActivityExpanded ? im.threadActivity : im.threadActivity.slice(0, 1)).map((act: ImThreadActivity, idx: number) => {
+                            const cleanTitle: string = cleanImPreviewText(act.rootTitle);
+                            const cleanSummary: string = cleanImPreviewText(act.summary);
+                            const showSummary: boolean = Boolean(cleanSummary && cleanSummary !== cleanTitle);
+                            const timeText: string = listWhen(act.createdAt);
+                            const extraCount: number = im.threadActivity.length - 1;
+                            return (
+                              <div key={act.threadId} className="im-thread-activity-row" data-testid="im-thread-activity-row">
+                                <button
+                                  type="button"
+                                  className="im-thread-activity-btn"
+                                  data-testid="im-thread-activity-open"
+                                  onClick={() => handleOpenThreadActivity(act)}
+                                >
+                                  <CornerDownRight className="im-thread-activity-ic" aria-hidden="true" />
+                                  <span className="im-thread-activity-text">
+                                    {cleanTitle ? (
+                                      <>
+                                        <span>话题「</span>
+                                        <span className="im-thread-activity-title">{cleanTitle}</span>
+                                        <span>」有新回复</span>
+                                      </>
+                                    ) : (
+                                      <span className="im-thread-activity-title">话题有新回复</span>
+                                    )}
+                                    {act.newReplyCount > 1 ? `（${act.newReplyCount} 条）` : ''}
+                                    {showSummary ? ` · ${cleanSummary}` : ''}
+                                  </span>
+                                  {timeText ? <span className="im-thread-activity-time short">{timeText}</span> : null}
+                                  <ChevronRight className="im-thread-activity-arrow" aria-hidden="true" />
+                                </button>
+                                {idx === 0 && extraCount > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="im-thread-activity-more short"
+                                    data-testid="im-thread-activity-toggle"
+                                    aria-expanded={threadActivityExpanded}
+                                    onClick={() => setThreadActivityExpanded((v) => !v)}
+                                  >
+                                    {threadActivityExpanded ? '收起' : `+${extraCount} 个`}
+                                  </button>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                      {(showScrollBottom || im.anchorMode) && !im.draftDm ? (
+                        <button
+                          type="button"
+                          className={`im-scroll-bottom-btn short${im.anchorMode || im.newSinceAnchor > 0 || newBelowCount > 0 ? ' has-new' : ''}`}
+                          data-testid="im-scroll-bottom-btn"
+                          aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
+                          onClick={() => {
+                            setNewBelowCount(0);
+                            if (im.anchorMode) {
+                              void im.jumpToLatest();
+                              return;
+                            }
+                            const el: HTMLDivElement | null = feedRef.current;
+                            if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                            setShowScrollBottom(false);
+                            im.setReadingAtBottom(true);
+                          }}
+                        >
+                          <ArrowDown aria-hidden="true" />
+                          <span>
+                            {im.newSinceAnchor > 0
+                              ? `${im.newSinceAnchor} 条新消息`
+                              : newBelowCount > 0
+                                ? `${newBelowCount} 条新消息`
+                                : im.anchorMode
+                                  ? '回到最新消息'
+                                  : '回到底部'}
+                          </span>
+                        </button>
+                      ) : null}
+                    </div>
                   ) : null}
                   </div>
 
@@ -6565,7 +6708,11 @@ export const ImChatApp: React.FC<{
                     </button>
                   ) : null}
                   <h3 className="im-drawer-title">话题</h3>
-                  {im.drawerThread.isNormalGroupThread ? <span className="im-drawer-sub">普通群话题串</span> : null}
+                  {im.drawerThread.isNormalGroupThread ? (
+                    <span className="im-drawer-sub">
+                      {im.selectedChat?.chatType === 'dm' ? '单聊话题串' : '普通群话题串'}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="im-drawer-hdr-r">
                   <button
@@ -7120,6 +7267,7 @@ export const ImChatApp: React.FC<{
             jumpToMessage(msgId);
           }}
           onExpireImage={handleLightboxExpire}
+          onRetryFull={handleLightboxRetryFull}
         />
       ) : null}
     </div>
