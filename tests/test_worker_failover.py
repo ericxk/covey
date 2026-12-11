@@ -11,9 +11,10 @@ from unittest import mock
 
 from support.git import commit_all, init_git_repo
 from support.records import write_topic
-from support.world import UnifiedCase
+from support.world import UnifiedCase, wait_for
 
 import test_web_settings as web_base
+from covey.app.binding import STALE_CARD
 from covey.app.launch import switch_handoff
 from covey.app.turns import auto_retry
 from covey.app.turns import worker_failover as moves
@@ -25,7 +26,7 @@ from covey.core import worker_failover as rules
 from covey.core.butler_settings import WorkerFailover, WorkerRoute, WorkerRule
 from covey.core.jobs import find_job_record, job_path, list_job_records, upsert_job_record
 from covey.core.store import invalidate_directory
-from covey.core.topics import read_topic
+from covey.core.topics import read_topic, remember_topic_message
 
 TO_CLAUDE = WorkerRule(WorkerRoute("codex"), WorkerRoute("claude", "claude-model", "high"))
 TO_CODEX = WorkerRule(WorkerRoute("claude"), WorkerRoute("codex", "codex-model", "high"))
@@ -273,6 +274,22 @@ class RefusalAndCardsTest(WorkerFailoverCase):
         self.assertEqual((fail["backup"]["harness"], fail["backup"]["action"]), ("claude", web_turns.BACKUP))
         self.assertNotIn(web_turns.BACKUP, fail["actions"])  # A page that does not know it draws nothing new.
         self.assertNotIn("backup", web_turns.failure_of(record))
+
+    def test_the_click_goes_through_card_routing_and_the_old_card_is_stale_after(self):
+        self.pool(TO_CLAUDE)
+        _, record = self.failed(code="rate_limited")
+        remember_topic_message(self.ctx.state_dir, self.source.topic_id, "chat", "om_card")
+        value = {"kind": BACKUP_KIND, "topic_id": self.source.topic_id, "job_id": 2, "harness_id": "codex",
+                 "binding_revision": record["binding_revision"]}
+        event = {"chat_id": "chat", "event_id": "ev-1", "message_id": "om_card", "operator_id": "owner", "action_value": value}
+        self.app.handle_card_action_event(event, self.ctx)
+        wait_for(self, lambda: self.topic()["harness_id"] == "claude")
+        wait_for(self, lambda: not self.app.runtime.jobs.queue.empty())
+        self.assertEqual([(job.harness_id, job.model) for job in self.queued()], [("claude", "claude-model")])
+        self.app.runtime.jobs.by_id.clear()
+        self.app.handle_card_action_event({**event, "event_id": "ev-2"}, self.ctx)  # The same card, clicked again.
+        wait_for(self, lambda: any(STALE_CARD in text for text in self.said()))
+        self.assertEqual((self.topic()["harness_id"], self.queued()), ("claude", []))
 
     def test_switching_back_puts_the_topic_on_the_model_it_left(self):
         self.pool(TO_CLAUDE)

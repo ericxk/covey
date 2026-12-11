@@ -145,10 +145,14 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
                and str(other.get("merged_into_job_id")) != str(record["job_id"])
                for other in topic_job_records(state, topic_id, chat_id=chat)):
             return None, "本话题已经有了更新的一轮，没有换模型；需要时在最新的任务卡上操作。"
+        record = find_job_record(state, record["key"]) or record  # As it is now: a retry may have taken it since.
+        if record.get("retried_by") or record.get("auto_retry_state") == "submitting":
+            return None, "这一轮已经接着做了，没有换模型；需要时在最新的任务卡上操作。"
         if policy_retry.pending(record):
             return None, "这一轮正在换旧模型重试，没有换备用模型；不想等就先点“不用重试”。"
-        if auto_retry.pending(record):
-            auto_retry.cancel(app, ctx, record, CANCEL_REASON)
+        if auto_retry.pending(record) and not auto_retry.cancel(app, ctx, record, CANCEL_REASON):
+            # The outbox's tick claimed the retry first (it waits for this lock to queue it): that one goes on.
+            return None, "这一轮的自动重试刚开始，没有换模型。"
         form = {"harness_id": topic["harness_id"], "binding_revision": topic.get("binding_revision", 1),
                 "job_id": record["job_id"],
                 "failover": {"reason": reason, "auto": automatic, "job_id": record["job_id"], "check": list(trees)}}
