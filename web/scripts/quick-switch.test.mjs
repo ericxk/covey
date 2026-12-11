@@ -430,4 +430,5 @@ test('筛选胶囊那一行只放胶囊：“@ 切换范围”放进底栏按键
   const css = src('quickswitch.css');
   assert.doesNotMatch(css, /\.qs-scopes-tip/u);
   assert.match(css, /\.cv \.qs-foot \{[^}]*flex-wrap: wrap;/u, '底栏多一条提示也不横向溢出，放不下就换行');
+  assert.match(css, /\.cv \.qs-foot \{[^}]*gap: 4px 12px;/u, '列间距 12px：Windows 文案六段提示在 640px 弹窗里排一行（16px 时线上字体下“@ 切换范围”会掉到第二行）');
 });

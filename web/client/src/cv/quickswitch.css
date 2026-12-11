@@ -367,7 +367,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
+  gap: 4px 12px;
   min-height: 36px;
   padding: 4px 16px;
   border-top: 1px solid var(--line);
