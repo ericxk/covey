@@ -500,10 +500,17 @@ export function buildCommentsFeedbackPrompt(opts: {
   return `${head}\n\n${blocks.join('\n\n')}`;
 }
 
-/** 计算划词浮条在视口中的安全锚点（桌面与手机 390px 边缘不裁切） */
+/** 划词浮条锚在选区上方时自己占的高度（约 36px 再留 4px） */
+const SEL_BAR_ROOM = 40;
+
+/**
+ * 计算划词浮条在视口中的安全锚点（桌面与手机 390px 边缘不裁切）。
+ * viewport.top 是选区所在滚动区的上沿：浮条放在选区上方会越过它时改放到选区下方，
+ * 不然选区顶部压在页头下面时，浮条会盖到页头和顶部工作标签栏上，点标签点到的是浮条
+ */
 export function clampSelectionCoords(
   rect: { left: number; width: number; top: number; bottom?: number },
-  viewport: { width: number; height: number },
+  viewport: { width: number; height: number; top?: number },
   barWidth = 228,
 ): { x: number; y: number } {
   const half: number = Math.ceil(barWidth / 2) + 8;
@@ -512,7 +519,7 @@ export function clampSelectionCoords(
   const rawX: number = rect.left + rect.width / 2;
   const x: number = Math.round(Math.min(Math.max(rawX, minX), maxX));
   const preferredTop: number = rect.top - 8;
-  const y: number = preferredTop >= 48
+  const y: number = preferredTop - SEL_BAR_ROOM >= Math.max(8, viewport.top ?? 0)
     ? Math.round(preferredTop)
     : Math.round(Math.min(viewport.height - 16, (rect.bottom ?? rect.top + 24) + 42));
   return { x, y };

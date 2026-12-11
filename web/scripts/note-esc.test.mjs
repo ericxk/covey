@@ -606,7 +606,7 @@ test('重要-2：多弹层经 popDismiss 共享 LIFO 栈逐层收起（评论叠
 
   // 触发精读划词 -> 打开「让 AI 改这段」弹层 -> 再开外部浮层菜单 -> 先关外部菜单再关 AI 改写弹层
   const readBodyNode = byTestId(bodyComp, 'note-read-body');
-  const fakeReadRoot = { contains: () => true, scrollTop: 0 };
+  const fakeReadRoot = { contains: () => true, scrollTop: 0, getBoundingClientRect: () => ({ top: 120, left: 0, right: 800, bottom: 900, width: 800, height: 780 }) };
   readBodyNode.props.ref.current = fakeReadRoot;
   const prevGetSelection = window.getSelection;
   window.getSelection = () => ({

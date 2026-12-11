@@ -7,6 +7,7 @@ import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
+import { followPointer, type PointerEndReason, type PointerSession } from '@client/src/lib/pointerSession';
 import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
 import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
@@ -53,15 +54,13 @@ import {
   closeSplitPane,
   collectFetchingTopicKeys,
   focusSplitPane,
-  focusedPaneOf,
   isSplittableRoute,
   matchSplitShortcut,
   MIN_SPLIT_VIEWPORT_W,
   moveFocusByDirection,
   moveFocusByDirectionPure,
-  paneTargetHash,
   paneTargetId,
-  paneTargetPath,
+  paneFocusUrl,
   resolveShortcutActiveTabId,
   setSplitMode,
   syncCloseBatchTabsToSplit,
@@ -118,6 +117,7 @@ export const WorkTabBar: React.FC = () => {
   useDocCacheVersion();
   const split: SplitLayoutState = useSplitLayout();
   const { viewportWidth, stageWidth } = useSplitViewport();
+  const barRef = useRef<HTMLDivElement>(null);
   const stripRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const menuPopRef = useRef<HTMLDivElement>(null);
@@ -127,8 +127,11 @@ export const WorkTabBar: React.FC = () => {
   const [drag, setDrag] = useState<DragState | null>(null);
   const [altHeld, setAltHeld] = useState<boolean>(false);
 
-  // 记录拖拽刚结束的瞬间以拦截尾部 click
+  // 拖拽真换了位或拖进了分屏：拦下松手后那一下 click（只是按下时手抖几像素、没换位的照常算点击）
   const suppressClickRef = useRef<boolean>(false);
+  // 正在进行的那次拖拽怎么取消：卸载时收掉，不留 window 监听和停靠浮层
+  const dragCancelRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCancelRef.current?.(), []);
   // 捕获阶段追踪输入法真实组字期（区分正在拼字候选 vs 中文输入法空闲态触发的 keyCode 229）
   const composingRef = useRef<boolean>(false);
   // Option+W 关签后极短窗口内拦截残余 '∑' 的 beforeinput 守护（组件级引用，避免随 tabs 重渲染提前撤销）
@@ -184,23 +187,18 @@ export const WorkTabBar: React.FC = () => {
   }, [inSplitView, visiblePanes, split.focusedPaneId]);
 
   const syncSplitUrl = useCallback((next: SplitLayoutState, replace = false): void => {
-    if (!isSplittableRoute(loc.pathname)) return;
-    const focusedTarget = focusedPaneOf(next).target;
-    const nextUrl: string = paneTargetPath(focusedTarget);
-    const curUrl: string = paneTargetHash(focusedTarget)
-      ? `${loc.pathname}${loc.search}${loc.hash}`
-      : `${loc.pathname}${loc.search}`;
-    if (nextUrl !== curUrl) {
-      void nav(nextUrl, replace ? { replace: true } : undefined);
-    }
+    const nextUrl: string | null = paneFocusUrl({ pathname: loc.pathname, search: loc.search, hash: loc.hash }, next, false);
+    if (nextUrl) void nav(nextUrl, replace ? { replace: true } : undefined);
   }, [loc.pathname, loc.search, loc.hash, nav]);
 
+  // 点在屏的标签：换聚焦格并跟上地址；停在搜索、新话题这类不进分屏的页面时离开这一页（push，后退还能回来）
   const focusInScreenPane = useCallback((paneId: string): void => {
     cancelPendingGo();
     clearIntent();
     const next: SplitLayoutState = focusSplitPane(paneId, { flash: paneId !== split.focusedPaneId });
-    syncSplitUrl(next, true);
-  }, [split.focusedPaneId, syncSplitUrl]);
+    const nextUrl: string | null = paneFocusUrl({ pathname: loc.pathname, search: loc.search, hash: loc.hash }, next, true);
+    if (nextUrl) void nav(nextUrl, isSplittableRoute(loc.pathname) ? { replace: true } : undefined);
+  }, [split.focusedPaneId, loc.pathname, loc.search, loc.hash, nav]);
 
   const closeTabSynced = useCallback((tb: WorkTab): void => {
     if (split.mode !== 'single' || split.panes.length > 1) {
@@ -238,13 +236,17 @@ export const WorkTabBar: React.FC = () => {
 
   const mac: boolean = useMemo(() => isMacPlatform(), []);
 
-  // 按住 Option/Alt 显示 +1..+9 角标：松键、失焦、切标签页或点击立刻清掉，杜绝 Alt+Tab 切窗卡死；Cmd/组字态不显示
+  // 按住 Option/Alt 显示 +1..+9 角标：松键、失焦、切标签页或松开 Option 后的点击立刻清掉，杜绝 Alt+Tab 切窗卡死；Cmd/组字态不显示。
+  // 按着 Option 的点击（Option+点标签分屏打开）不清：角标一收标签就变窄左移，松手落到别的元素上，这一下点击就落空了
   useEffect(() => {
     if (isSettingsPath(loc.pathname) || !tabs.length) {
       setAltHeld(false);
       return undefined;
     }
     const clear = (): void => setAltHeld(false);
+    const clearUnlessAlt = (e: PointerEvent): void => {
+      if (!e.altKey) setAltHeld(false);
+    };
     const onDown = (e: KeyboardEvent): void => {
       if (shouldHealStaleComposing(e, composingRef.current)) composingRef.current = false;
       if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -277,13 +279,13 @@ export const WorkTabBar: React.FC = () => {
     window.addEventListener('keydown', onDown);
     window.addEventListener('keyup', onUp);
     window.addEventListener('blur', clear);
-    window.addEventListener('pointerdown', clear, true);
+    window.addEventListener('pointerdown', clearUnlessAlt, true);
     document.addEventListener('visibilitychange', onVis);
     return () => {
       window.removeEventListener('keydown', onDown);
       window.removeEventListener('keyup', onUp);
       window.removeEventListener('blur', clear);
-      window.removeEventListener('pointerdown', clear, true);
+      window.removeEventListener('pointerdown', clearUnlessAlt, true);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, [loc.pathname, tabs.length]);
@@ -507,7 +509,8 @@ export const WorkTabBar: React.FC = () => {
     closeTabSynced(tb);
   };
 
-  // 类浏览器指针横向拖拽换位 + 下拉出顶栏停靠到分屏边缘热区（6px 阈值防误触，绝不越过最左「看板」）
+  // 类浏览器指针横向拖拽换位 + 下拉出顶栏停靠到分屏边缘热区（6px 阈值防误触，绝不越过最左「看板」）。
+  // 收尾交给 followPointer：松手落在 iframe 上、拖到一半切走窗口也一定收掉，不会留着监听吞下一次点击
   const onTabPointerDown = (tb: WorkTab, tabLabel: string, e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
@@ -522,6 +525,7 @@ export const WorkTabBar: React.FC = () => {
     let dragging: boolean = false;
     let dockSession: ReturnType<typeof startSplitPointerDrag> | null = null;
     let lastSwapAt: number = 0;
+    let session: PointerSession | null = null;
 
     const onMove = (ev: PointerEvent): void => {
       const strip: HTMLDivElement | null = stripRef.current;
@@ -531,7 +535,6 @@ export const WorkTabBar: React.FC = () => {
 
       if (!dragging && !dockSession) {
         if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
-        suppressClickRef.current = true;
         cancelPendingGo();
         clearIntent();
         setMenu(null);
@@ -541,7 +544,10 @@ export const WorkTabBar: React.FC = () => {
       if (ev.clientY > stripRect.bottom + 14) {
         if (!dockSession) {
           dragging = false;
+          suppressClickRef.current = true;
           setDrag(null);
+          // 拖进窗格时把指针抓在标签栏上：经过窗格里的 iframe（文档、应用、笔记）时停靠预览照样跟手，松手也收得到
+          session?.capture(barRef.current);
           dockSession = startSplitPointerDrag({
             target: workTabToTarget(tb),
             label: tabLabel,
@@ -594,6 +600,7 @@ export const WorkTabBar: React.FC = () => {
             if (dragCenter > rightRect.left + rightRect.width * 0.5) targetIdx = curIdx + 1;
           }
           if (targetIdx !== curIdx) {
+            suppressClickRef.current = true;
             reorderWorkTabs(id, targetIdx);
             lastSwapAt = now;
             window.requestAnimationFrame(() => {
@@ -614,25 +621,30 @@ export const WorkTabBar: React.FC = () => {
       setDrag({ id, dx: clampedDx });
     };
 
-    const finish = (ev: PointerEvent): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
+    const finish = (reason: PointerEndReason): void => {
+      // 同一时刻只有一次拖拽活着：新的按下先由 followPointer 把旧的按取消收掉，才轮到这里开新的
+      dragCancelRef.current = null;
       if (dockSession) {
-        dockSession.finish(ev.type === 'pointercancel');
+        dockSession.finish(reason !== 'up');
         dockSession = null;
       }
-      if (dragging || suppressClickRef.current) {
-        setDrag(null);
+      if (dragging) setDrag(null);
+      if (!suppressClickRef.current) return;
+      // 正常松手：拦下紧跟着的那一下 click 再放开；取消（松手没收到、切走窗口、又按了一次）没有尾随的 click，马上放开
+      if (reason === 'up') {
         window.setTimeout(() => {
           suppressClickRef.current = false;
         }, 0);
+      } else {
+        suppressClickRef.current = false;
       }
     };
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    session = followPointer(e.nativeEvent, { move: onMove, end: finish });
+    dragCancelRef.current = (): void => {
+      session?.stop();
+      finish('cancel');
+    };
   };
 
   const onTabLinkClick = (e: React.MouseEvent): void => {
@@ -698,6 +710,7 @@ export const WorkTabBar: React.FC = () => {
 
   return (
     <div
+      ref={barRef}
       className={`wt-bar${drag ? ' is-dragging' : ''}${altHeld ? ' alt-held' : ''}`}
       role="navigation"
       aria-label="工作标签页"

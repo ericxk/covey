@@ -12,6 +12,7 @@ import { Activity, ChevronDown, FileText, Folder, GripVertical, LayoutDashboard,
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
+import { followPointer, type PointerEndReason } from '@client/src/lib/pointerSession';
 import { Dot } from './ui';
 import { pluginsSupported } from './plugins';
 import { findWorkbenchApp, parseAppItemKey, type WorkbenchAppItem } from './workbenchApps';
@@ -282,6 +283,7 @@ export const SplitPaneHeader: React.FC<{
     const startX: number = e.clientX;
     const startY: number = e.clientY;
     let moved = false;
+    const handle: HTMLButtonElement = e.currentTarget;
     const session = startSplitPointerDrag({
       target: pane.target,
       label: meta.code ? `${meta.code} ${meta.title}` : meta.title,
@@ -290,20 +292,18 @@ export const SplitPaneHeader: React.FC<{
       startY,
       onCommitUrl,
     });
-    const onMove = (ev: PointerEvent): void => {
-      if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
-      moved = true;
-      session.move(ev.clientX, ev.clientY);
-    };
-    const cleanup = (ev: PointerEvent): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', cleanup);
-      window.removeEventListener('pointercancel', cleanup);
-      session.finish(ev.type === 'pointercancel');
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', cleanup);
-    window.addEventListener('pointercancel', cleanup);
+    // 松手落在别的窗格的 iframe 上、拖到一半切走窗口也一定收尾（取消不提交停靠），不留监听吞后面的点击
+    const pointer = followPointer(e.nativeEvent, {
+      move: (ev: PointerEvent): void => {
+        if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        if (!moved) pointer.capture(handle);
+        moved = true;
+        session.move(ev.clientX, ev.clientY);
+      },
+      end: (reason: PointerEndReason): void => {
+        session.finish(reason !== 'up');
+      },
+    });
   };
 
   return (
@@ -530,11 +530,6 @@ export const SplitDividers: React.FC<{
     if (rect.width <= 0 || rect.height <= 0) return;
 
     const targetEl: HTMLDivElement = e.currentTarget;
-    try {
-      targetEl.setPointerCapture(e.pointerId);
-    } catch {
-      /* 测试环境可能不支持 pointer capture */
-    }
     stage.dataset.resizing = '1';
 
     let nextCol: number = state.ratios.col;
@@ -574,11 +569,8 @@ export const SplitDividers: React.FC<{
       }
     };
 
-    const onMove = (ev: PointerEvent): void => applyMove(ev.clientX, ev.clientY);
+    // 拖分隔条期间窗格不接指针（data-resizing）：收尾没收到就一直点不动窗格，所以交给 followPointer 保证收尾
     const onEnd = (): void => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
       delete stage.dataset.resizing;
       if (axis === 'col') updateSplitRatios({ col: nextCol });
       else if (axis === 'row') updateSplitRatios({ row: nextRow });
@@ -587,9 +579,11 @@ export const SplitDividers: React.FC<{
       else updateSplitRatios({ cols3: nextCols3 });
     };
 
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
+    const pointer = followPointer(e.nativeEvent, {
+      move: (ev: PointerEvent): void => applyMove(ev.clientX, ev.clientY),
+      end: onEnd,
+    });
+    pointer.capture(targetEl);
   };
 
   const onKeyNudge = (axis: 'col' | 'row' | 'rowR', e: React.KeyboardEvent<HTMLDivElement>): void => {

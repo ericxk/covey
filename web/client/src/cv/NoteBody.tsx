@@ -352,7 +352,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       }
       const pt = clampSelectionCoords(
         rect,
-        { width: window.innerWidth, height: window.innerHeight },
+        { width: window.innerWidth, height: window.innerHeight, top: readScrollRef.current?.getBoundingClientRect().top ?? 0 },
         280,
       );
       setReadSel({ text, x: pt.x, y: pt.y });

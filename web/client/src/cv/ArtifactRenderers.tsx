@@ -374,7 +374,11 @@ export const ArtifactMarkdownView: React.FC<{
         setSel(null);
         return;
       }
-      const pt = clampSelectionCoords(rect, { width: window.innerWidth, height: window.innerHeight }, 240);
+      const pt = clampSelectionCoords(
+        rect,
+        { width: window.innerWidth, height: window.innerHeight, top: scrollRef.current?.getBoundingClientRect().top ?? 0 },
+        240,
+      );
       setSel({ text: picked, x: pt.x, y: pt.y });
     };
     const clearOutside = (e: PointerEvent): void => {

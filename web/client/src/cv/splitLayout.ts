@@ -1567,6 +1567,21 @@ export const targetWorkTabPath = (target: PaneTarget): string => {
 
 export const isSplittableRoute = (pathname: string): boolean => parsePaneTarget(pathname) !== null;
 
+/** 换了聚焦格以后地址该去哪：在分屏页上跟成聚焦格的地址（已经一样就返回 null 不动）。
+ * 停在搜索、新话题、话题列表这类不进分屏的页面时：leave 为真（点在屏的标签、⌥数字切签）就离开这一页去聚焦格，
+ * 否则只换聚焦格、地址不动，用户看到的就是“点了没反应”；leave 为假（关签、改布局）留在原页 */
+export function paneFocusUrl(
+  loc: { pathname: string; search: string; hash: string },
+  next: SplitLayoutState,
+  leave: boolean,
+): string | null {
+  const target: PaneTarget = focusedPaneOf(next).target;
+  const url: string = paneTargetPath(target);
+  if (!isSplittableRoute(loc.pathname)) return leave ? url : null;
+  const cur: string = paneTargetHash(target) ? `${loc.pathname}${loc.search}${loc.hash}` : `${loc.pathname}${loc.search}`;
+  return url === cur ? null : url;
+}
+
 /** 解析快捷键（特别是 Option/Alt+W）当前命中的工作标签 ID：
  *  分屏态优先取事件/焦点所在的可见窗格，其次取 focusedPaneId 对应窗格（看板窗格返回空串不关闭）；
  *  单屏态或非分屏页（/new、/search、/settings）回退到当前路由对应的工作标签。 */

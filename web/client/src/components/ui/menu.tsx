@@ -20,9 +20,13 @@ import { floatingPopup } from './popover';
 import { cvContainer, usePaneClose } from './portal';
 import './ui.css';
 
-export function Menu(props: React.ComponentProps<typeof BaseMenu.Root>): React.ReactElement {
+/**
+ * 默认不做模态（Base UI 的 Menu 默认是模态）：模态时开着菜单会铺一层透明全屏罩，点菜单外面的第一下只关菜单，
+ * 点顶部工作标签、侧栏话题都像“点了没反应”。这里的菜单都是行尾“⋯”这类轻菜单，点外面就关、这一下照常生效。
+ */
+export function Menu({ modal = false, ...props }: React.ComponentProps<typeof BaseMenu.Root>): React.ReactElement {
   const pane = usePaneClose(props);
-  return <BaseMenu.Root {...props} onOpenChange={pane.onOpenChange} actionsRef={pane.actionsRef} />;
+  return <BaseMenu.Root {...props} modal={modal} onOpenChange={pane.onOpenChange} actionsRef={pane.actionsRef} />;
 }
 
 export const MenuTrigger = BaseMenu.Trigger;

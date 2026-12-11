@@ -49,7 +49,7 @@ export function resolveFeedSelection(
   const rect: DOMRect = sel.getRangeAt(0).getBoundingClientRect();
   if (rect.width <= 0 && rect.height <= 0) return null;
 
-  const coords = clampSelectionCoords(rect, viewport);
+  const coords = clampSelectionCoords(rect, { ...viewport, top: feedRoot?.getBoundingClientRect().top ?? 0 });
   const ctx = extractTurnContextFromElement(anchorEl);
   const roomKey: string | undefined = host.getAttribute('data-room-key') || undefined;
   const blockEl: Element | null = anchorEl.closest('p, h1, h2, h3, h4, li, blockquote, td, th');
