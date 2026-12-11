@@ -11,7 +11,7 @@
   去掉包里的 standalone/；包里 bin/*.py 的入口（如扩展自带的运行时脚本）放进 DIR/bin/，盖掉核心里同名的转发脚本。
 - 写 DIR/extensions/enabled：按 --ext 的顺序，每个扩展检出列出它根目录 `enabled` 文件里的包名（一行一个，# 开头是注释，
   必须是这个检出里的包）；检出没有 `enabled` 文件就列出它所有的包。没列的包随 release 带着，但默认不启用、DIR/RELEASE_MANIFEST（每个检出的完整提交号）；
-  最后重写 DIR/AGENTS.md 里的模块表（scripts/code_map.py，和单仓库一样包含扩展的模块）。
+  最后重写 DIR/docs/code-map.md 的模块表（scripts/code_map.py，和单仓库一样包含扩展的模块）。
 - --ext 可重复，--ext-ref 按顺序和它配对（少给的用 HEAD）。--personal（同样可重复，--personal-ref 配对）是数据根
   extensions/ 下的个人扩展检出（covey/service/personal_extensions.py，scripts/deploy_bridge.sh 自己找）：装法和 --ext 一样，
   排在所有 --ext 后面，RELEASE_MANIFEST 里记成 `personal <提交> <包>...`（不是 `extension`，回滚检查只比 --ext 的）。
@@ -159,7 +159,7 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
                     for script in sorted(scripts.glob("*.py")):
                         shutil.copy2(script, out / "bin" / script.name)
             manifest.append(f"{kind} {sha} {' '.join(packages)}")
-        # The code map in AGENTS.md lists the extensions' modules too, as in the single repository.
+        # The module table (docs/code-map.md) lists the extensions' modules too, as in the single repository.
         code_map = out / "scripts" / "code_map.py"
         if code_map.exists():
             done = subprocess.run([sys.executable, "-B", str(code_map), "--write"], cwd=out, timeout=120,

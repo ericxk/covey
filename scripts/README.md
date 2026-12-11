@@ -30,7 +30,7 @@
 | `compat_report.py` | 用线上数据判断标了 `# compat(...)` 的兼容代码能不能删 |
 | `check_shim_compat.py` | 检查 `covey/core/device_shim.py` 只用标准库、能在 Python 3.9 上跑 |
 | `check_doc_links.py` | 检查 Markdown 里的相对链接和锚点是否有效 |
-| `code_map.py` | 从各模块的 docstring 生成 `AGENTS.md` 的模块表；`--check` 只检查 |
+| `code_map.py` | 从各模块的 docstring 生成模块表 `docs/code-map.md`；`--check` 只检查 |
 | `code_taste_check.py` | 增量代码品味静态检查（支持 `--base`、`--staged`、`--strict` 与指定路径），被 `land.py` 与 `test_structure` 复用 |
 | `move_modules.py` | 搬移 `covey/app/` 下模块到子包并同步改写引用；`check` 检查旧路径残留 |
 | `pack_plugin.py` | 将 Covey v1 插件目录打包为可复现 `.tar.gz`（排除根 `tests/` 与 `market-meta.json`）、生成并回环校验 `covey-plugins.json` 静态市场索引（[插件开发](../docs/plugins.md)） |

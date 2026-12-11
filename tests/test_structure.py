@@ -716,7 +716,8 @@ DOC_FILES = [
 # A backticked path whose first part is one of these is the repo's; others (`proxy/web/profile`, `jobs/`,
 # `harnesses.json`) are under a deployer's data root.
 DOC_ROOTS = {"covey", "bin", "docs", "scripts", "tests", "integrations", "skills"}
-# AGENTS.md's code map names paths under covey/ and covey/backends/ without the prefix; these
+# The module table (docs/code-map.md) and AGENTS.md's code map name paths under covey/ and covey/backends/ without
+# the prefix; these
 # also start data-root paths (`cards/.locks`) and model IDs (`claude/claude-opus-5`), so only a file name with a
 # code suffix or a directory with its trailing / counts.
 DOC_SHORT_ROOTS = {"app", "core", "cards", "feishu", "service", "backends", "claude", "codex", "dsh", "gateway"}
@@ -802,7 +803,7 @@ def doc_anchors(path):
 
 class DocReferenceTest(unittest.TestCase):
     """A file the docs name in backticks or link to exists, and a linked heading too, so a moved or deleted
-    module fails here instead of leaving AGENTS.md's code map stale. A backticked name the code does not have
+    module fails here instead of leaving AGENTS.md's code map or docs/code-map.md stale. A backticked name the code does not have
     is only printed: about half of such hits are words from outside (DOC_EXTERNAL_NAMES)."""
 
     def test_every_path_the_docs_name_exists(self):
@@ -857,17 +858,20 @@ class DocReferenceTest(unittest.TestCase):
 
 
 class CodeMapTest(unittest.TestCase):
-    """AGENTS.md's module table is what scripts/code_map.py generates from the modules' docstrings, so every
-    covey module has its row and a moved or deleted one leaves none behind."""
+    """docs/code-map.md's module table is what scripts/code_map.py generates from the modules' docstrings, so every
+    covey module has its row and a moved or deleted one leaves none behind; AGENTS.md points to it and holds no copy."""
 
     def test_the_module_table_matches_the_docstrings(self):
         spec = importlib.util.spec_from_file_location("code_map", REPO / "scripts/code_map.py")
         code_map = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(code_map)
-        text = read(REPO / "AGENTS.md")
+        text = read(REPO / "docs/code-map.md")
         self.assertIn(code_map.BEGIN, text)
         self.assertEqual(code_map.current(text), code_map.generate(),
-                         "AGENTS.md's code map is stale: python3 -B scripts/code_map.py --write")
+                         "docs/code-map.md is stale: python3 -B scripts/code_map.py --write")
+        agents = read(REPO / "AGENTS.md")
+        self.assertNotIn(code_map.BEGIN, agents)
+        self.assertIn("(docs/code-map.md)", agents)
         listed = set(re.findall(r"^\| `([^`]+\.py)` \|", code_map.generate(), re.M))
         modules = {str(p.relative_to(PACKAGE)) for p in PACKAGE.rglob("*.py")
                    if p.name != "__init__.py" and "__pycache__" not in p.parts}

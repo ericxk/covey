@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""AGENTS.md's module table, generated from each covey module's docstring.
+"""The module table (docs/code-map.md), generated from each covey module's docstring.
 
     python3 -B scripts/code_map.py            # print the table
-    python3 -B scripts/code_map.py --write    # rewrite it in AGENTS.md between BEGIN and END
-    python3 -B scripts/code_map.py --check    # exit 1 when AGENTS.md's table differs from the generated one
+    python3 -B scripts/code_map.py --write    # rewrite it in docs/code-map.md between BEGIN and END
+    python3 -B scripts/code_map.py --check    # exit 1 when docs/code-map.md's table differs from the generated one
 
 One table per package (app, cards, core, feishu, service, each of their subpackages such as app/proxy, and each
 backends/<name>), one row per module: its path under covey/ and the first sentence of its docstring, shortened
@@ -12,6 +12,8 @@ Each extension under extensions/<package>/ (core/extensions.py) has its tables t
 subpackages and its scripts, with paths under the repository root.
 bin/ is one line listing its entry points. tests/test_structure.py runs ``--check``'s comparison, so a
 module added, moved or deleted without ``--write`` fails there. To change a row, change the docstring.
+The table has a file of its own: in AGENTS.md, a Harness that reads a repository's rules file whole read some
+70 KB of it before the rules.
 """
 from __future__ import annotations
 
@@ -23,14 +25,15 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 PACKAGE = REPO / "covey"
-AGENTS = REPO / "AGENTS.md"
+MAP = REPO / "docs" / "code-map.md"
 BEGIN = "<!-- code-map:begin (scripts/code_map.py --write) -->"
 END = "<!-- code-map:end -->"
 PACKAGES = ("app", "cards", "core", "feishu", "service")
 LIMIT = 110  # Characters of a summary before it is cut.
 SENTENCE_END = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.;](?=\s|$)")
-# A parenthetical naming a path, a doc or a date says where, not what: dropped from the summary.
-WHERE = re.compile(r"\s*\((?:[^()]*?(?:/|\.py|\.md|\d{4}-\d\d-\d\d)[^()]*)\)")
+# A parenthetical naming a path, a doc, a date or the topic a change came from says where or when, not what: dropped
+# from the summary, one the first sentence cuts short too (docs/code-map.md is a public doc: no topic numbers there).
+WHERE = re.compile(r"\s*\((?:[^()]*?(?:/|\.py|\.md|\d{4}-\d\d-\d\d|(?<![A-Za-z0-9])T\d{3,}(?![0-9]))[^()]*)(?:\)|$)")
 
 
 def summary(docstring: str) -> str:
@@ -98,24 +101,24 @@ def current(text: str) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="rewrite the table in AGENTS.md")
-    mode.add_argument("--check", action="store_true", help="exit 1 when AGENTS.md's table is stale")
+    mode.add_argument("--write", action="store_true", help="rewrite the table in docs/code-map.md")
+    mode.add_argument("--check", action="store_true", help="exit 1 when docs/code-map.md's table is stale")
     args = parser.parse_args(argv)
     generated = generate()
     if not (args.write or args.check):
         sys.stdout.write(generated)
         return 0
-    text = AGENTS.read_text()
+    text = MAP.read_text()
     if BEGIN not in text or END not in text:
-        print(f"AGENTS.md lacks the markers {BEGIN!r} … {END!r}", file=sys.stderr)
+        print(f"docs/code-map.md lacks the markers {BEGIN!r} … {END!r}", file=sys.stderr)
         return 1
     if args.check:
         if current(text) == generated:
             return 0
-        print("AGENTS.md's code map is stale: python3 -B scripts/code_map.py --write", file=sys.stderr)
+        print("docs/code-map.md is stale: python3 -B scripts/code_map.py --write", file=sys.stderr)
         return 1
     start, end = text.index(BEGIN) + len(BEGIN), text.index(END)
-    AGENTS.write_text(text[:start] + "\n" + generated + text[end:])
+    MAP.write_text(text[:start] + "\n" + generated + text[end:])
     return 0
 
 
