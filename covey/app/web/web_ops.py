@@ -111,7 +111,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
-from covey.app.web import web_artifacts, web_files, web_memory, web_plugins, web_quota, web_turns
+from covey.app.web import web_artifacts, web_files, web_memory, web_plugin_images, web_plugins, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -224,7 +224,12 @@ class Ops:
         self.checked = None
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
         self.plugins_changed = None  # Async plugin op finished: app/web/web_sync.py pushes updated plugin:* snapshots.
-        self.image_put = None  # A plugin's chat picture to the page (bytes, mime, async_full=...) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
+        self.image_put = None  # A plugin's chat picture to the page (bytes, mime, full=...) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
+        # What a plugin's pictures are on the page (plugin_id, kind, keys) -> {key: {"id", "w", "h"}}, noting them (plugin_id, kind,
+        # {key: shown}) and a picture the page no longer has (image_id): app/web/web_sync.py.
+        self.image_known = None
+        self.image_note = None
+        self.image_forget = None
         self.image_put_batch = None  # Batch picture upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.image_put_files = None  # Path-cached batch avatar upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.file_put = None  # A plugin's chat file to the page (bytes, name, mime) -> {"id", "name", "mime", "size"}: app/web/web_sync.py.
@@ -301,15 +306,20 @@ class Ops:
                 put_image_files=self.put_image_files,
                 fetch_upload=self.fetch,
                 put_file=self.put_file,
+                plugin_images=web_plugin_images.PluginImages(
+                    known=lambda pid, kind, keys: self.image_known(pid, kind, keys) if self.image_known else {},
+                    note=lambda pid, kind, shown: self.image_note(pid, kind, shown) if self.image_note else None,
+                    forget=lambda ident: bool(self.image_forget and self.image_forget(ident)),
+                ),
             )
         return self._web_plugins
 
-    def put_image(self, data: bytes, mime: str, async_full: bool = False) -> dict:
+    def put_image(self, data: bytes, mime: str, full: bool = True, full_later: bool = False) -> dict:
         if self.image_put is None:
             raise ValueError("网页图片通道还没准备好")
-        if async_full:
-            return self.image_put(data, mime, async_full=True)
-        return self.image_put(data, mime)
+        if full_later:
+            return self.image_put(data, mime, full=False, full_later=True)
+        return self.image_put(data, mime, full=full)
 
     def put_images_batch(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
         if self.image_put_batch is not None:

@@ -20,8 +20,8 @@ from unittest import mock
 
 from covey.app.web import web_images
 from covey.app.web import web_sync as app_web
-from covey.app.web.web_push_client import (CONTROL_BURST, CONTROL_RATE, Client, Gate, MAX_RETRY_AFTER, SmoothPacer, WebError,
-                                            parse_retry_after)
+from covey.app.web.web_push_client import (CONTROL_BURST, CONTROL_RATE, MAX_RETRY_AFTER, MEDIA_RATE, RATE, Client, Gate,
+                                            SmoothPacer, WebError, parse_retry_after)
 from covey.core import http_upstream, web_sync
 from covey.core.serving import LoopbackServer
 from covey.core.state import write_json
@@ -299,6 +299,22 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(caught.exception.status, 429)
         self.client.request("POST", "/sync/upsert", {"items": []})
         self.assertEqual(self.gate.calls, ["take", "take", "cool", "take"])
+
+    def test_a_chat_pictures_requests_take_their_own_share_and_a_429_cools_it_too(self):
+        self.client.media_gate = media = Recorder()
+        self.client.kept = Kept(self.answer({"have": []}), self.answer({"ok": True}), self.answer({"items": []}), (429, b""),
+                                self.answer({"ok": True}))
+        with self.client.urgent(), self.client.media():
+            self.client.request("POST", "/sync/images/have", {"ids": []})
+            self.client.request("POST", "/sync/image", {"id": "a"})
+            self.client.request("GET", "/sync/inbox?after=0")  # The inbox keeps its own floor, even from a picture's thread.
+        self.assertEqual(media.calls, ["take", "take"])
+        self.assertEqual(self.gate.calls, ["take"], "pictures never take the owner's reads' tokens")
+        with self.assertRaises(WebError):
+            self.client.request("POST", "/sync/upsert", {"items": []})  # Any 429: every share holds back.
+        self.assertEqual(media.calls[-1], "cool")
+        self.assertFalse(getattr(self.client.local, "media", False))
+        self.assertLessEqual(MEDIA_RATE + RATE, 9.0, "together below the gateway's ~10 a second")
 
     def test_a_503_does_not_cool_the_gate(self):
         self.client.kept = Kept((503, b""))

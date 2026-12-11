@@ -908,6 +908,17 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v91：聊天图片按需原图、回执带图片编号
+
+- **`im_media` 多两个可选键**：`variant`（`thumb` / `full`）和 `stale_image_id`。新网页每次都带 `variant`：气泡发 `thumb`，Covey 只传缩略图（480 px WebP），不再在后台补传 2048 px 原图；打开大图时发 `full`，Covey 这时才把原图传上来，回执照旧是 `{image_id, w, h, mime}`，再按 `/api/images/:id?v=full` 取（缩略档和原图字节不同时编号也不同，大图用这次回执的编号）。插件 RPC `im.media` 也带上 `variant`，插件可以按它取缩略档（不认的旧插件照旧给原图，结果一样能用）。不带 `variant` 的是旧网页：它的大图按气泡的编号直接取 `v=full`，Covey 照旧向插件要原图、先传缩略图、再在后台补传原图（走图片自己的令牌份额，不再沾点击的优先）。`stale_image_id`：网页按某个编号取图拿到 410 或 404 时带上，Covey 不再当网页有它，重新传这张图。旧 Covey 不认这两个键、整条操作失败，网页按 Covey 推来的数据约定版本（`settings` 的 `contract`）决定带不带。
+- **按资源认图**：Covey 记下插件的每张图在网页上是哪个编号（聊天图按 `resource_key` 和缩略、原图两档，头像按 `avatar_key`，表情按表情 key，不按消息），和 `images.json` 存在一起、重启不丢，网页丢了这张图（过期）就一起忘掉。网页再要一张已知的图，`im_media` 不再调插件、不再传，直接回编号；`im_avatars` 只向插件要还不知道的头像。
+- **回执带图片编号**：`im_messages`、`im_threads`、`im_thread_messages` 的回执里，Covey 知道网页上还有（至少再留一天）的，顺手补上：图片附件、富文本和卡片里的图片块带 `image_id`（缩略图），发送人和话题预览的头像在 `avatar_key` 旁边带 `avatar_image_id`，表情回应和富文本表情带 `image_id`。网页有它就直接取图，不再发 `im_media`、`im_avatars`、`im_emojis`；旧 Covey 不带，旧网页不认，都照旧懒加载。
+- **预热**：这些回执里网页还没有的图片（每页最新的 12 张）和头像（一批 20 个），Covey 在后台一张一张先取好、传上去；网页自己正在取图时让它先走。网页要的那张正在预热时，`im_media` 等它，不再下第二遍。插件说限流或登录过期时，剩下的不再预热，交给网页自己要。
+- **传图不抢消息的路**：取图的上传（`/sync/images/have`、`/sync/image`）走自己的令牌份额（每秒 3 个），不用共享令牌、不用给点击留的 2 个、也不用取件和回执的保底；图片车道 `plugin-media` 从 2 路扩到 4 路，和网页同时取图的 4 路对齐。
+- **标已读不再连锁**：`im_mark_read` 回执前不再同步重建全部插件条目；红点真的变了，回执发出后按 `workbench.dirty` 同一个 0.5 秒节流推一次 `plugin:index`。
+- **网页服务端少查库**：取件给出了发件时，`max_seq` 跟着取件那条查询一起查回来，不再另查一次库；回执里每条带上发件的 `kind`，不是 `artifact_fetch` 的不再查库核对；页面建单后挂着等回执时，第一次不再查库；只读 `plugin_op` 去重只看最近 512 条发件；回执结果清掉 15 分钟后，只读 `plugin_op` 的旧行删掉（写操作的行照旧保留）。
+- **查重顺手延期**：`POST /openapi/sync/images/have` 可带 `expires_at`（秒），已有的这些把过期时间延到它，响应带 `extended: true`。以前 Covey 这边记着延了一周、库里没延，到了原来的过期时间页面取到 410。
+
 ### 数据约定 v90：图解原生宽屏视图
 
 在 v89 的 `turns.data.canvases` 同一通道下扩展结构化原生宽屏视图，网页工作台声明 `contract >= 90`（`CANVAS_NATIVE_FROM = 90`）时，Bridge 同步由 `covey figure render` 校验签发的原生视图规格，与长尾隔离沙箱画布共用同一画布外壳与分屏文档签。
@@ -969,7 +980,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **能力和附件**：`im_chat` 入口在 `capabilities` 里声明 `media_read: true`，消息附件（图片、表情）带上插件自己的 `resource_key`，网页才去换真实图片；没声明或没带的照旧画附件卡。
 - **`im_media`**：网页发 `plugin_op` `{action: "im_media", plugin_id, entry_id?, chat_id, msg_id, resource_key, kind: "image" | "sticker"}`。Bridge 调插件 RPC `im.media`（同样四个参数），插件把图片下载到自己的数据目录里，回 `{file_path, mime_type, size_bytes}`。
 - **路径核验**（`core/plugin_media.py`）：`file_path` 必须是规范的绝对路径、落在这个插件的数据目录里；数据目录以下每一级都用 `O_NOFOLLOW` 从上一级打开，中途有软链、不是普通文件、为空或超过 20 MB、开头字节不是 PNG / JPEG / GIF / WebP、大小和插件报的不一致，都拒绝，回执失败并写明原因。
-- **送到网页**：读出的字节走一轮回复里图片的同一条通道（`app/web/web_images.py` 的 `put_bytes`：按内容哈希当编号，网页已有就不再传，缩略图和大图各传一份，网页保留 7 天），回执 `data` 只有 `{image_id, w, h, mime}`，不带插件给的路径。页面按 `/api/images/:id` 取图，点开放大；拿不到时退回附件卡写一句原因，点一下再试。别的上传正占着图片通道超过 5 秒时回 `rate_limited` 带 `retry_after_seconds`，页面按它再试一次。
+- **送到网页**：读出的字节走一轮回复里图片的同一条通道（`app/web/web_images.py` 的 `put_bytes`：按内容哈希当编号，网页已有就不再传，v91 起只传缩略图、打开大图时再传原图（[数据约定 v91](#数据约定-v91聊天图片按需原图回执带图片编号)），网页保留 7 天），回执 `data` 只有 `{image_id, w, h, mime}`，不带插件给的路径。页面按 `/api/images/:id` 取图，点开放大；拿不到时退回附件卡写一句原因，点一下再试。别的上传正占着图片通道超过 5 秒时回 `rate_limited` 带 `retry_after_seconds`，页面按它再试一次。
 - **车道**：`im_media` 单走 `plugin-media`；聊天页的静默轮询走 `plugin-poll`（同时 2 个，打开的会话的增量拉取不用等列表那一条）；点会话、搜索、翻页这些点击类读仍在 `plugin-read`，不用排在轮询和图片后面；`im_mark_read` 单走 `plugin-mark-read`，不排在带附件、可能要 90 秒的 `im_send` 后面。
 - **兼容**：旧 Bridge 不认 `im_media`，回执失败，页面画附件卡；声明了 `media_read` 的插件装到旧 Covey 上会因为不认识的能力键装不上，插件用 `engines.covey` 卡最低版本。
 
@@ -1076,5 +1087,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v88 | 按需打开产物（[数据约定 v88](#数据约定-v88按需打开产物)）：一轮的产物多 `key` 和本机还没传上的文件的 `size`，发件新增只读 `artifact_fetch`（进 `LEFT_GROUP_OPS`，单走 `artifact-read` 车道），回执 `data` 是 `text` / `image` / `file` / `fallback` 之一；专项资料库的条目多 `id`，`link` 只给网址和交付那一行，不给本机路径 |
 | v89 | 图解交互画布（[数据约定 v89](#数据约定-v89图解交互画布)）：一轮多可选 `canvases`（每轮最多 4 份、单份 ≤48 KiB、总计 ≤64 KiB，须通过 `png_sha256` 校验绑定并拒绝整页标签）；网页工作台在隔离 `iframe` 沙箱里用暖石浅/深色板自适应宽屏展示，支持分屏文档签与宿主按钮驱动的节点摘录/追问，普通跳转自动退回静态 PNG 且标题栏提示勿输入账号密码；飞书卡片与分享长图保持原配色静态图，分享链路同步补齐 `figure` / `ui` / `metrics` 降级 |
 | v90 | 图解原生宽屏视图（[数据约定 v90](#数据约定-v90图解原生宽屏视图)）：同一 `canvases` 通道新增 `kind: "native"` + 结构化 `spec`（`CANVAS_NATIVE_FROM = 90`），在同一画布外壳与分屏文档签下原生渲染交互流程图、按需拆包的 ECharts 6.1 数据图与可排序筛选排查对比表（零 `iframe`、不执行模型代码，支持深浅色与划词摘录进笔记）；飞书卡片与分享长图继续使用确定性静态 PNG，旧网页（`<90`）平滑回落静态图，同时停注旧 `ui` 提示词并保留历史只读展示 |
+| v91 | 聊天图片按需原图、回执带图片编号（[数据约定 v91](#数据约定-v91聊天图片按需原图回执带图片编号)）：`im_media` 多可选 `variant`（气泡 `thumb` 只传缩略图，打开大图 `full` 才传原图，不带的旧网页照旧）和 `stale_image_id`；Covey 按资源记住插件图片的网页编号并在消息回执里补 `image_id`、`avatar_image_id`，网页还没有的图后台预热；取图上传走自己的令牌份额、图片车道 4 路；`im_mark_read` 回执前不再重建插件条目；网页服务端取件、回执、去重少查库，查重可带 `expires_at` 延期 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -175,12 +175,36 @@ export class WorkbenchImagesService {
     return { ok: true, uploaded, ...(rejected.length ? { rejected } : {}) };
   }
 
-  /** 哪些 id 已有（默认两份都有；v='thumb' 时仅检查缩略图，供头像极速通道使用） */
+  /** 哪些 id 已有（默认两份都有；v='thumb' 时仅检查缩略图，供头像极速通道使用）。
+   *  v91：带 expires_at（秒）时，已有的这些顺手把过期时间延到它（取两者较晚的），响应带 extended: true。以前 Covey 这边以为
+   *  延了一周、库里没延，到了原来的过期时间页面就取到 410，看过的图坏掉 */
   async have(body: ImageHaveRequest): Promise<ImageHaveResponse> {
     const ids: string[] = arr<unknown>(body?.ids).map((x: unknown) => str(x)).filter((x: string) => ID.test(x)).slice(0, HAVE_MAX);
     if (!ids.length) return { have: [] };
     const thumbOnly = body?.v === 'thumb';
     const list = sql.join(ids.map((x: string) => sql`${x}`), sql`, `);
+    const until: number = num(body?.expires_at);
+    if (until > 0) {
+      const at: string = new Date(until * 1000).toISOString();
+      const res = await this.withColumns(
+        () => this.db.execute(
+          thumbOnly
+            ? sql`update images set expires_at = greatest(expires_at, ${at}::timestamptz), _updated_at = now()
+                where id in (${list}) and (thumb_data is not null or thumb_path is not null) and expires_at > now() returning id`
+            : sql`update images set expires_at = greatest(expires_at, ${at}::timestamptz), _updated_at = now()
+                where id in (${list}) and (thumb_data is not null or thumb_path is not null)
+                  and (full_data is not null or full_path is not null) and expires_at > now() returning id`,
+        ),
+        () => this.db.execute(
+          thumbOnly
+            ? sql`update images set expires_at = greatest(expires_at, ${at}::timestamptz), _updated_at = now()
+                where id in (${list}) and thumb_data is not null and expires_at > now() returning id`
+            : sql`update images set expires_at = greatest(expires_at, ${at}::timestamptz), _updated_at = now()
+                where id in (${list}) and thumb_data is not null and full_data is not null and expires_at > now() returning id`,
+        ),
+      );
+      return { have: asRows<{ id: string }>(res).map((r: { id: string }) => r.id), extended: true };
+    }
     const res = await this.withColumns(
       () => this.db.execute(
         thumbOnly

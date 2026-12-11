@@ -34,7 +34,7 @@ class FetchCase(WebCase):
         self.work = self.state / "work"
         self.work.mkdir()
         self.pictures = []
-        self.sync.ops.image_put = lambda data, mime: self.pictures.append((data, mime)) or {"id": "a" * 32, "w": 4, "h": 3, "mime": mime}
+        self.sync.ops.image_put = lambda data, mime, full=True: self.pictures.append((data, mime)) or {"id": "a" * 32, "w": 4, "h": 3, "mime": mime}
 
     def write(self, rel, data=b"") -> str:
         path = self.work / rel

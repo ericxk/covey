@@ -857,6 +857,17 @@ test('im_media（v85/v87）：网页服务端只放行 chat_id、msg_id、resour
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', file_path: '/etc/passwd' }, '', ''));
 });
 
+test('im_media（v91）：放行 variant（气泡 thumb、打开大图 full，不带的是旧页面）和取图 410/404 的 stale_image_id', () => {
+  assert.ok(API.CONTRACT_VERSION >= 91);
+  const base = { action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'img_k1' };
+  assert.deepEqual(SP.pluginOpShape({ ...base, variant: 'thumb' }, '', ''), { ...base, kind: 'image', variant: 'thumb' });
+  assert.deepEqual(SP.pluginOpShape({ ...base, variant: 'full' }, '', ''), { ...base, kind: 'image', variant: 'full' });
+  const stale = 'a'.repeat(32);
+  assert.deepEqual(SP.pluginOpShape({ ...base, stale_image_id: stale }, '', ''), { ...base, kind: 'image', stale_image_id: stale });
+  assert.ok('error' in SP.pluginOpShape({ ...base, variant: 'huge' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ ...base, stale_image_id: '../x' }, '', ''));
+});
+
 test('im_send / im_reply（v87）：放行最多 9 个 uploads 附件并允许正文为空，正文和附件不能同时为空', () => {
   const f1 = { id: 'a'.repeat(32), name: 'shot.png', mime: 'image/png', size: 1234 };
   const ok = SP.pluginOpShape({

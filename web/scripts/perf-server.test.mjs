@@ -738,3 +738,35 @@ test('批量传缩略图：32 KiB 以内的一条语句直接进库、不碰文�
   assert.deepEqual(await mapLimit([3, 1, 2], 2, async (n) => { await sleep(n); return n * 10; }), [30, 10, 20]);
   assert.deepEqual(await mapLimit([], 6, async (n) => n), []);
 });
+
+/** drizzle 的 sql 拼成文字（只认它的文字片段，参数写成 ?），给假库按语句分辨 */
+const sqlText = (q) => (q?.queryChunks ?? []).map((c) => (Array.isArray(c?.value) ? c.value.join('') : c?.queryChunks ? sqlText(c) : '?')).join('');
+
+test('v91 建单等回执：只读 plugin_op 去重只看最近一段 seq；刚建的单第一次不查库，被回执叫醒才查', async () => {
+  const { OutboxStore } = await import('../server/modules/workbench/workbench.outbox.ts');
+  const seen = [];
+  let acked = false;
+  const db = {
+    execute(q) {
+      const text = sqlText(q);
+      seen.push(text);
+      if (text.includes('insert into outbox')) return Promise.resolve([{ seq: 7, op_id: 'op-91', state: 'new' }]);
+      if (text.includes('from outbox where op_id in')) {
+        return Promise.resolve([{ op_id: 'op-91', kind: 'plugin_op', state: acked ? 'done' : 'new', message: '', action: 'im_messages' }]);
+      }
+      return Promise.resolve([]);
+    },
+  };
+  const store = new OutboxStore(db);
+  const req = { op_id: 'op-91', kind: 'plugin_op', payload: { action: 'im_messages', plugin_id: 'demo', chat_id: 'c1', limit: 30 } };
+  const pending = store.addOutboxAndWait(req, 2000);
+  await sleep(60);
+  assert.equal(seen.length, 2, `建单只有去重和写入两条：${JSON.stringify(seen)}`);
+  assert.match(seen[0], /seq > \(select coalesce\(max\(seq\), 0\) from outbox\) - \?/u, '去重只看最近一段，不扫整张表');
+  assert.match(seen[1], /insert into outbox/u);
+  acked = true;
+  wake('ack');
+  const got = await pending;
+  assert.equal(got.state, 'done');
+  assert.equal(seen.filter((t) => t.includes('from outbox where op_id in')).length, 1, '被叫醒才查一次');
+});

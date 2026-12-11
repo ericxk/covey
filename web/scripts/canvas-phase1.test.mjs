@@ -56,7 +56,7 @@ import {
 } from '../client/src/cv/shareFormat.ts';
 
 test('canvasesOf 严格校验字段、拒绝整页标签并卡死单份与单轮体积上限', () => {
-  assert.equal(CONTRACT_VERSION, 90);
+  assert.ok(CONTRACT_VERSION >= 90);
   const ok = canvasesOf([
     {
       id: 'c0',

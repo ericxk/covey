@@ -12,6 +12,8 @@ import { wake, waitFor } from './workbench.wake';
 
 /** 挂着等回执时多久查一次库（毫秒） */
 export const OUTBOX_STEP_MS = 100;
+/** 只读 plugin_op 去重只看最近这么多条发件（seq 主键倒着取一小段），不扫整张表：2 秒内的发件远少于这个数 */
+export const PLUGIN_READ_DEDUPE_WINDOW = 512;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 /**
@@ -122,9 +124,11 @@ export class OutboxStore {
     if (req.kind === 'plugin_op' && isPluginReadDedupeAction(payload.action) && payload.force_refresh !== true) {
       const action: string = str(payload.action);
       const pluginId: string = str(payload.plugin_id);
+      // 只看 seq 最大的 PLUGIN_READ_DEDUPE_WINDOW 条：没有命中时（大多数时候）以前要顺序扫完整张发件表（现网 9 千行约 5 ms，随表增长）
       const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
         from outbox
-        where kind = 'plugin_op'
+        where seq > (select coalesce(max(seq), 0) from outbox) - ${PLUGIN_READ_DEDUPE_WINDOW}
+          and kind = 'plugin_op'
           and payload->>'action' = ${action}
           and payload->>'plugin_id' = ${pluginId}
           and (payload - '_patched' - '_data') = ${JSON.stringify(payload)}::jsonb
@@ -195,10 +199,12 @@ export class OutboxStore {
     if (waitMs <= 0 || req?.kind !== 'plugin_op' || !isPluginReadAction(action)) {
       return created;
     }
+    // 刚建（或复用到还在途）的单是 new：第一次查库一定还是 new，直接挂着等 Covey 的回执叫醒，省一次查库和攒批的 15 毫秒
     const status: OutboxStatus = await this.outboxStatus(
       created.op_id,
       created.state === 'new' ? waitMs : 0,
       aborted,
+      created.state === 'new' ? { op_id: created.op_id, state: 'new', message: '' } as OutboxStatus : null,
     );
     return {
       seq: created.seq,
@@ -215,8 +221,15 @@ export class OutboxStore {
    * 一条发件的结果（页面按 op_id 问）。waitMs > 0（?wait=<秒>）：它还是 new 就挂着，每 100 毫秒查一次库
    * （同进程里 Covey 回执会提前叫醒），最多等 waitMs 毫秒，不是 new 了马上返回；没有这条发件仍是 404。不带 wait 和以前一样。
    */
-  async outboxStatus(opId: string, waitMs = 0, aborted: () => boolean = () => false): Promise<OutboxStatus> {
-    let last: OutboxStatus | null = null;
+  async outboxStatus(
+    opId: string,
+    waitMs = 0,
+    aborted: () => boolean = () => false,
+    pending: OutboxStatus | null = null,
+  ): Promise<OutboxStatus> {
+    let last: OutboxStatus | null = pending;
+    // pending：调用方刚知道它还是 new（建单时），第一次不查库，直接挂着等
+    let skip: boolean = pending !== null && waitMs > 0;
     const read = async (): Promise<OutboxStatus> => {
       const row: OutboxStatus | undefined = await this.acks.get(opId);
       if (!row) throw new NotFoundException('没有这条发件');
@@ -228,6 +241,10 @@ export class OutboxStore {
       waitMs,
       OUTBOX_STEP_MS,
       async () => {
+        if (skip) {
+          skip = false;
+          return null;
+        }
         const row: OutboxStatus = await read();
         return row.state === 'new' ? null : row;
       },

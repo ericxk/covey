@@ -42,6 +42,8 @@ const PIN_RE = /^\d{4,12}$/u;
 const ENTRY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
 const CLIENT_ID_RE = /^[A-Za-z0-9_.:-]{1,50}$/u;
 const ACTION_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
+/** 网页图片编号（Covey 传图时按内容哈希取的十六进制） */
+const IMAGE_ID_RE = /^[0-9a-f]{16,64}$/u;
 
 export const PLUGIN_SECRET_MAX_BYTES = 16 * 1024;
 export const PLUGIN_CONFIG_MAX_BYTES = 64 * 1024;
@@ -758,7 +760,11 @@ export function pluginOpShape(
     }
 
     case 'im_media': {
-      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'resource_key', 'kind'], action);
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'resource_key', 'kind', 'variant', 'stale_image_id'],
+        action,
+      );
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
       if (typeof id === 'object') return id;
@@ -775,6 +781,13 @@ export function pluginOpShape(
       if (kind !== 'image' && kind !== 'sticker' && kind !== 'file') {
         return { error: 'im_media 的 kind 只能是 image、sticker 或 file' };
       }
+      // v91：图片要哪一档（气泡 thumb，打开大图 full；不带的是旧页面，Covey 照旧传缩略图再补原图）；
+      // 页面取某个编号拿到 410/404 时带上 stale_image_id，Covey 重新传这张图
+      if (payload.variant !== undefined && payload.variant !== 'thumb' && payload.variant !== 'full') {
+        return { error: 'im_media 的 variant 只能是 thumb 或 full' };
+      }
+      const stale = optId(payload.stale_image_id, IMAGE_ID_RE, 'stale_image_id');
+      if (isErr(stale)) return stale;
       return {
         action,
         plugin_id: id,
@@ -783,6 +796,8 @@ export function pluginOpShape(
         msg_id: msgId,
         resource_key: resourceKey,
         kind,
+        ...(payload.variant === 'thumb' || payload.variant === 'full' ? { variant: payload.variant } : {}),
+        ...(stale ? { stale_image_id: stale } : {}),
       };
     }
     case 'im_merge_forward':

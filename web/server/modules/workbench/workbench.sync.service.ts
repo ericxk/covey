@@ -9,6 +9,7 @@ import {
   ACK_ITEMS_MAX_BYTES,
   isSettingsKey,
   isSyncType,
+  PLUGIN_READ_ACTIONS,
   type AckResult,
   type InboxResponse,
   type SyncAckRequest,
@@ -37,6 +38,9 @@ const INBOX_STEP_MS = 200;
 export const SYNCED_EMPTY_MS = 30_000;
 /** v70/v80：过期按需回包缓存（payload._data）的异步清理节流间隔（毫秒） */
 const STEPS_DATA_CLEAN_MS = 5 * 60_000;
+/** 只读 plugin_op 旧行多久删一次、一次最多删几行 */
+const PLUGIN_READ_CLEAN_MS = 5 * 60_000;
+const PLUGIN_READ_CLEAN_BATCH = 2000;
 /** v80：敏感插件回包（auth_* / secret_set 的 payload._data）60 秒强擦节流间隔（毫秒） */
 const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
@@ -159,6 +163,8 @@ export class WorkbenchSyncService {
   /** v70/v80：上次异步清理过期 _data 的时刻（毫秒）与并发锁 */
   private lastStepsClean = 0;
   private cleaningStepsData = false;
+  private lastPluginReadOutboxClean = 0;
+  private cleaningPluginReadOutbox = false;
   /** v80：上次异步强擦敏感插件 _data（60 秒 TTL）的时刻（毫秒）与并发锁 */
   private lastPluginSensitiveClean = 0;
   private cleaningPluginSensitive = false;
@@ -1304,23 +1310,40 @@ export class WorkbenchSyncService {
     aborted: () => boolean = () => false,
     skip: number[] | null = null,
   ): Promise<InboxResponse> {
-    const got: InboxResponse = await this.inboxRows(after, limit, waitMs, aborted, skip ?? []);
-    // 取完再查最大 seq：它不会比这次给出去的小。Covey 的 after 比它还大说明这个库重建过或从旧备份恢复过，Covey 据此从头取
-    const top = asRows<{ n: string | number | null }>(await this.db.execute(sql`select max(seq) as n from outbox`))[0]?.n;
+    const { top: rowsTop, ...got } = await this.inboxRows(after, limit, waitMs, aborted, skip ?? []);
+    // 取完再给最大 seq：它不会比这次给出去的小。Covey 的 after 比它还大说明这个库重建过或从旧备份恢复过，Covey 据此从头取。
+    // 取到发件时它跟着那条查询一起回来（rowsTop），不再为每次取件多查一次库；什么也没给出（等满了、没有新操作）才另查
+    const top = rowsTop !== undefined
+      ? rowsTop
+      : asRows<{ n: string | number | null }>(await this.db.execute(sql`select max(seq) as n from outbox`))[0]?.n;
     const withTop: InboxResponse = { ...got, max_seq: top === null || top === undefined ? 0 : Number(top) };
     return skip === null ? withTop : { ...withTop, skipping: true };
   }
 
-  private async inboxRows(after: number, limit: number, waitMs: number | null, aborted: () => boolean, skip: number[]): Promise<InboxResponse> {
+  /** 取件那条查询；取到发件时每行顺带表里最大的 seq（top），拿掉后才给 Covey */
+  private async inboxRows(
+    after: number,
+    limit: number,
+    waitMs: number | null,
+    aborted: () => boolean,
+    skip: number[],
+  ): Promise<InboxResponse & { top?: number }> {
     const skipped = skip.length ? sql` and seq not in (${sql.join(skip.map((n: number) => sql`${n}`), sql`, `)})` : sql``;
+    let top: number | undefined;
     const fetchRows = async (): Promise<OutboxRow[]> => {
       const res = await this.db.execute(
-        sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, _created_at as created_at
+        sql`select seq::int as seq, op_id, kind, topic_key, project_key, payload, _created_at as created_at,
+            (select coalesce(max(seq), 0) from outbox)::bigint as top
           from outbox where state = 'new' and seq > ${after}${skipped} order by seq asc limit ${limit}`,
       );
-      return asRows<OutboxRow>(res);
+      const rows = asRows<OutboxRow & { top?: string | number | null }>(res);
+      top = rows.length ? Number(rows[0].top) : undefined;
+      return rows.map(({ top: _top, ...row }) => row as OutboxRow);
     };
-    if (waitMs === null) return { items: await fetchRows() };
+    if (waitMs === null) {
+      const items: OutboxRow[] = await fetchRows();
+      return { items, top };
+    }
     let latest: OutboxRow[] = [];
     const res = await waitForResult<OutboxRow[]>(
       'inbox',
@@ -1333,7 +1356,7 @@ export class WorkbenchSyncService {
       () => latest,
       aborted,
     );
-    return { items: res.value, waited: res.waited };
+    return { items: res.value, waited: res.waited, top: res.value.length ? top : undefined };
   }
 
   /**
@@ -1378,7 +1401,10 @@ export class WorkbenchSyncService {
     let hasData = false;
     if (results.length) {
       // v88：产物内容按页面收的样子先过一遍（文本按 UTF-8 字节限 ARTIFACT_TEXT_MAX_BYTES）；过不了的回执改成 failed 并说明，不给页面一个没内容的 done
-      const withData: string[] = results.filter((r: AckResult) => r.data !== undefined && r.data !== null).map((r: AckResult) => str(r.op_id));
+      // v91：Covey 在每条回执里带上发件的 kind，说了不是 artifact_fetch 的不用再查库核对；旧 Covey 不带，照旧查
+      const withData: string[] = results
+        .filter((r: AckResult) => r.data !== undefined && r.data !== null && (r.kind === undefined || r.kind === 'artifact_fetch'))
+        .map((r: AckResult) => str(r.op_id));
       const artifactOps = new Set<string>(withData.length
         ? asRows<{ op_id: string }>(await this.db.execute(sql`select op_id from outbox where kind = 'artifact_fetch'
             and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string }) => x.op_id)
@@ -1482,6 +1508,7 @@ export class WorkbenchSyncService {
     if (hasData && updated > 0) {
       void this.maybeCleanStepsData();
       void this.maybeCleanPluginSensitiveData();
+      void this.maybeCleanPluginReadOutbox();
     }
     return {
       ok: true,
@@ -1543,6 +1570,33 @@ export class WorkbenchSyncService {
       this.logger.warn(`清理过期删除墓碑失败：${(e as Error)?.message || String(e)}`);
     } finally {
       this.cleaningTombstones = false;
+    }
+  }
+
+  /**
+   * 异步节流删掉只读 plugin_op 的旧行：回执带的结果 10 分钟后已清掉，页面不会再按 op_id 问，留着只会让发件表越来越大。
+   * 写操作（发消息、标已读等）的行照旧保留；一次最多删 PLUGIN_READ_CLEAN_BATCH 行，保留最大 seq 防 max_seq 回退。
+   */
+  private async maybeCleanPluginReadOutbox(): Promise<void> {
+    const now: number = Date.now();
+    if (this.cleaningPluginReadOutbox || now - this.lastPluginReadOutboxClean < PLUGIN_READ_CLEAN_MS) return;
+    this.cleaningPluginReadOutbox = true;
+    this.lastPluginReadOutboxClean = now;
+    const actions = sql.join(PLUGIN_READ_ACTIONS.map((a: string) => sql`${a}`), sql`, `);
+    try {
+      await this.db.execute(sql`delete from outbox where seq in (
+          select seq from outbox
+          where kind = 'plugin_op'
+            and state in ('done', 'failed')
+            and payload->>'action' in (${actions})
+            and payload->'_data' is null
+            and acked_at < now() - interval '15 minutes'
+            and seq < (select coalesce(max(seq), 0) from outbox)
+          limit ${PLUGIN_READ_CLEAN_BATCH})`);
+    } catch (e: unknown) {
+      this.logger.warn(`清理过期只读插件发件行失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.cleaningPluginReadOutbox = false;
     }
   }
 

@@ -147,7 +147,7 @@
 | `im.threads` | `covey/app/web/web_plugins.py` | 拉取话题群的话题卡片列表与最新回复预览 |
 | `im.thread_messages` | `covey/app/web/web_plugins.py` | 拉取单个话题串的主贴与按位次正序排列的回复流 |
 | `im.members` | `covey/app/web/web_plugins.py` | 拉取群成员列表供 @ 补全与头像展示 |
-| `im.media` | `covey/app/web/web_plugins.py` | 按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径 |
+| `im.media` | `covey/app/web/web_plugins.py` | 按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图） |
 | `im.avatars` | `covey/app/web/web_plugins.py` | 批量拉取联系人与群头像（单次最多 20 个键） |
 | `im.send` | `covey/app/web/web_plugins.py` | 在工作台聊天页向目标会话发送文本、图片、文件或新话题 |
 | `im.reply` | `covey/app/web/web_plugins.py` | 在工作台聊天页回复指定消息或话题（可附带图片或文件） |

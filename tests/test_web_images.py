@@ -754,30 +754,32 @@ class CardFallbackDisplayTest(ImagesCase):
         self.assertEqual(reads, [], "hot avatars cached by (path, size, mtime_ns) must skip disk read & hash")
         self.assertEqual(self.web.seen, [], "hot avatars must not hit network again")
 
-        # 4) put_bytes(async_full=True) uploads thumb first and returns immediately, then completes full asynchronously;
-        #    thumb_only state persists across images.json reload.
+        # 4) put_bytes sends the thumbnail alone (no have first, no full size behind it); the full size goes up only when asked,
+        #    without the thumbnail again; thumb_only state persists across images.json reload.
         big = png(self.media / "chat_big.png", size=(800, 600), color=(40, 140, 180))
         raw_big = big.read_bytes()
-        gate = threading.Event()
+        sent = []
         orig_req = self.sync.client.request
 
-        def gated_req(method, path, body=None):
-            if path == "/sync/image" and isinstance(body, dict) and body.get("v") == "full":
-                gate.wait(5.0)
+        def traced(method, path, body=None):
+            sent.append((path, body.get("v") if isinstance(body, dict) else None))
             return orig_req(method, path, body)
 
-        self.web.seen.clear()
-        with mock.patch.object(self.sync.client, "request", side_effect=gated_req):
-            shown = images.put_bytes(self.sync.client, raw_big, "image/png", now=T0, async_full=True)
+        with mock.patch.object(self.sync.client, "request", side_effect=traced):
+            shown = images.put_bytes(self.sync.client, raw_big, "image/png", now=T0)
             ident = shown["id"]
+            self.assertEqual(sent, [("/sync/image", "thumb")])
             self.assertIn((ident, "thumb"), self.web.images)
             self.assertNotIn((ident, "full"), self.web.images)
             self.assertIn(ident, images.thumb_only_ids)
             images.save(T0)
             reloaded = web_images.WebImages(self.state)
             self.assertIn(ident, reloaded.thumb_only_ids)
-            gate.set()
-            images.wait_background(5.0)
+            self.assertEqual(images.put_bytes(self.sync.client, raw_big, "image/png", now=T0 + 60)["id"], ident)
+            self.assertEqual(len(sent), 1, "a thumbnail the page has is not sent again")
+            full = images.put_bytes(self.sync.client, raw_big, "image/png", now=T0 + 60, full=True)
+        self.assertEqual(full["id"], ident)
+        self.assertEqual(sent[1:], [("/sync/image", "full")])
         self.assertIn((ident, "full"), self.web.images)
         self.assertNotIn(ident, images.thumb_only_ids)
 
@@ -862,22 +864,44 @@ class ImageChannelRetryTest(WebCase):
                 raise WebError("http 429", 429, retry_after=0.25)
             return {"have": []} if path == "/sync/images/have" else {"ok": True}
 
-    def test_the_full_size_keeps_the_owners_urgency_and_a_429_is_retried_after_its_retry_after(self):
+    def test_a_chat_picture_goes_up_once_and_a_429_is_retried_after_its_retry_after(self):
         stop = threading.Event()
         images = web_images.WebImages(self.state, stop=stop)
-        client = self.Client(refuse=("/sync/images/have", "/sync/image"))
+        client = self.Client(refuse=("/sync/image",))
         waited = []
         real_wait = stop.wait
         with mock.patch.object(web_images, "encode_bytes", return_value=(8, 8, b"t", b"f", "image/png")), \
                 mock.patch.object(stop, "wait", side_effect=lambda s: waited.append(s) or real_wait(0)):
-            with client.urgent():
-                images._schedule_full_upload(client, "a" * 32, b"png", "image/png", T0 + 3600, web_images.MAX_PART, T0)
-            images.wait_background(5.0)
-        self.assertEqual([path for path, _ in client.calls],
-                         ["/sync/images/have", "/sync/images/have", "/sync/image", "/sync/image"])
-        self.assertTrue(all(urgent for _, urgent in client.calls), "the full size goes as urgent as the click that asked")
-        self.assertEqual(waited, [0.25, 0.25], "each 429 waited the page's Retry-After once")
-        self.assertEqual(images.ids["a" * 32][:2], [8, 8])
+            shown = images.put_bytes(client, b"png", "image/png", now=T0)
+        self.assertEqual([path for path, _ in client.calls], ["/sync/image", "/sync/image"])
+        self.assertEqual(waited, [0.25], "the 429 waited the page's Retry-After once")
+        self.assertEqual(images.ids[shown["id"]][:2], [8, 8])
+
+    def test_plugin_pictures_are_remembered_by_what_they_are_until_the_page_drops_them(self):
+        images = web_images.WebImages(self.state)
+        client = self.Client(refuse=())
+        with mock.patch.object(web_images, "encode_bytes", return_value=(8, 6, b"t", b"f", "image/png")):
+            shown = images.put_bytes(client, b"picture", "image/png", now=T0)
+        ident = shown["id"]
+        images.remember("demo-im", "thumb", {"img_key": shown})
+        images.remember("demo-im", "avatar", {"av_key": {"id": ident}})
+        images.remember("demo-im", "bogus", {"x": {"id": ident}})  # Not a kind: nothing kept.
+        self.assertEqual(images.recall("demo-im", "thumb", ["img_key", "other"], now=T0), {"img_key": {"id": ident, "w": 8, "h": 6}})
+        self.assertEqual(images.recall("demo-im", "full", ["img_key"], now=T0), {}, "a thumbnail is not the full size")
+        self.assertEqual(images.recall("other-im", "thumb", ["img_key"], now=T0), {}, "another plugin's key is another picture")
+        self.assertEqual(images.recall("demo-im", "avatar", ["av_key"], now=T0)["av_key"]["id"], ident)
+        # Kept across a restart; not handed out once less than a day of it is left on the page.
+        images.save(T0)
+        reloaded = web_images.WebImages(self.state)
+        self.assertEqual(reloaded.recall("demo-im", "thumb", ["img_key"], now=T0)["img_key"]["id"], ident)
+        late = T0 + web_images.PLUGIN_KEEP_DAYS * 86400 - 3600
+        self.assertEqual(reloaded.recall("demo-im", "thumb", ["img_key"], now=late), {})
+        # The page said it no longer has it (410/404): forgotten, the next put sends it again, and the resources go with the id.
+        self.assertTrue(reloaded.forget(ident))
+        self.assertFalse(reloaded.forget(ident))
+        self.assertEqual(reloaded.recall("demo-im", "thumb", ["img_key"], now=T0), {})
+        reloaded.save(T0)
+        self.assertEqual(web_images.WebImages(self.state).resources, {})
 
     def test_a_429_is_not_retried_once_the_bridge_is_stopping(self):
         stop = threading.Event()

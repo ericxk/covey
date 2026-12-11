@@ -16,7 +16,9 @@ words and the ones a task showed him (its checkpoint's ``show_images``), sent up
   never asked for an image it no longer has while its message is younger than KEEP_DAYS.
 - Never on the page: a local path. ``scrub`` takes them out of the words (the attachment blocks become their "附件：…" line).
 - ``<state>/web/images.json``: the ids the page has (with their size and expiry) and which file was which id, so a restart neither
-  sends nor hashes them again."""
+  sends nor hashes them again; and which id a chat plugin's picture is on the page (``resources``: a chat picture by its resource key
+  and size, an avatar, an emoji, never by message), so the receipts of a chat's messages carry the ids the page can draw at once
+  (app/web/web_plugins.py) and a picture forwarded into another chat is not fetched again."""
 from __future__ import annotations
 
 import base64
@@ -62,10 +64,12 @@ BATCH_UNSUPPORTED_COOLDOWN = 600.0  # Cooldown after 400/403/404 from an older s
 BATCH_429_RETRY_WAIT = 1.6  # Wait for gateway cooldown before one retry on HTTP 429 during batch/fallback image uploads.
 FALLBACK_SINGLE_WORKERS = 2  # Bounded concurrency for single-image fallback so remote gateways are not flooded.
 FALLBACK_SINGLE_GAP = 0.16  # Minimum spacing (seconds) between fallback single-image uploads to a remote HTTPS gateway.
-FULL_BG_WORKERS = 2  # Background workers completing full-resolution image uploads after thumb-first ack.
-FULL_BG_MAX_INFLIGHT = 16  # Bound queued full-size raw buffers in memory.
 SAVE_INTERVAL_SECONDS = 12.0  # Coalesce single-image images.json writes to at most once per 12 s on disk.
 PLUGIN_KEEP_DAYS = 7  # A plugin's chat picture is asked for again after this: the plugin still has it.
+FULL_LATER_MAX = 8  # Full sizes waiting to go up behind their thumbnails for a page that does not say which size (put_bytes).
+RECALL_SLACK = 86400  # Seconds a plugin picture's id must still last on the page to be handed out without asking (WebImages.recall).
+RESOURCE_KINDS = ("thumb", "full", "avatar", "emoji")  # What a plugin picture's resource is (WebImages.remember).
+RESOURCES_KEPT = 20000
 FILES_KEPT = 20000
 BAD_KEPT = 2000
 MEDIA = "incoming_media"
@@ -330,6 +334,17 @@ def _upload_parts(
     return width, height
 
 
+def _callers_share(client) -> Callable:
+    """The share of the gateway's tokens this thread's requests take (app/web/web_push_client.py: a chat picture's own,
+    ``Client.media``, or the owner's operation's, ``Client.urgent``), for the worker threads it hands uploads to: a thread
+    does not inherit it."""
+    local = getattr(client, "local", None)
+    for name in ("media", "urgent"):
+        if getattr(local, name, False) and callable(getattr(client, name, None)):
+            return getattr(client, name)
+    return contextlib.nullcontext
+
+
 def file_id(path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as stream:
@@ -401,9 +416,9 @@ class WebImages:
         self._last_save_mono = 0.0
         self._batch_unsupported_until = 0.0
         self._fallback_pacer = SmoothPacer(FALLBACK_SINGLE_GAP)
-        self._full_pool: ThreadPoolExecutor | None = None
-        self._full_inflight: set[str] = set()
-        self._full_futures: set[Future] = set()
+        self.resources = {}  # "<plugin>\n<kind>\n<key>" -> [id, width, height]: a plugin's picture on the page (``remember``).
+        self._later_pool: ThreadPoolExecutor | None = None  # One thread sending full sizes behind thumbnails (put_bytes full_later).
+        self._later: dict[str, Future] = {}
         self.load()
 
     # -- the ledger -----------------------------------------------------------------------------------------------------
@@ -426,6 +441,9 @@ class WebImages:
         else:
             self.thumb_only_ids = set()
         self.backfilled = data.get("backfilled") if isinstance(data.get("backfilled"), (int, float)) else 0.0
+        resources = data.get("resources")
+        self.resources = {key: value for key, value in (resources if isinstance(resources, dict) else {}).items()
+                          if isinstance(value, list) and len(value) == 3 and isinstance(value[0], str)}
 
     def _snapshot_for_save(self, now=None) -> dict | None:
         with self.lock:
@@ -438,11 +456,16 @@ class WebImages:
                 self.files = dict(list(self.files.items())[-FILES_KEPT:])
             if len(self.bad) > BAD_KEPT:
                 self.bad = dict(list(self.bad.items())[-BAD_KEPT:])
+            # A resource goes with its id: once the page no longer has the picture, the next look sends it again.
+            self.resources = {key: value for key, value in self.resources.items() if value[0] in self.ids}
+            if len(self.resources) > RESOURCES_KEPT:
+                self.resources = dict(list(self.resources.items())[-RESOURCES_KEPT:])
             payload: dict = {
                 "ids": dict(self.ids),
                 "files": dict(self.files),
                 "bad": dict(self.bad),
                 "backfilled": self.backfilled,
+                "resources": dict(self.resources),
             }
             if self.thumb_only_ids:
                 payload["thumb_only"] = sorted(self.thumb_only_ids)
@@ -513,22 +536,14 @@ class WebImages:
                 timer.start()
 
     def wait_background(self, timeout: float = 5.0) -> None:
-        """Drain background full-image uploads and pending async images.json flushes (for shutdown and tests)."""
+        """Drain the full sizes still going up behind their thumbnails and a pending async images.json flush (for shutdown and
+        tests)."""
         deadline = time.monotonic() + max(0.0, float(timeout))
-        while True:
-            with self.lock:
-                pending_futs = [f for f in self._full_futures if not f.done()]
-            if not pending_futs:
-                break
-            left = deadline - time.monotonic()
-            if left <= 0:
-                break
-            for fut in pending_futs:
-                try:
-                    fut.result(timeout=max(0.01, deadline - time.monotonic()))
-                except Exception as exc:  # noqa: BLE001 - background worker already logged
-                    if self.log:
-                        self.log(f"web image background wait noted: {type(exc).__name__}")
+        with self.lock:
+            later = list(self._later.values())
+        for fut in later:
+            with contextlib.suppress(Exception):  # Its worker logged what went wrong.
+                fut.result(timeout=max(0.01, deadline - time.monotonic()))
         with self.lock:
             timer = self._save_timer
             self._save_timer = None
@@ -699,57 +714,6 @@ class WebImages:
                 thumb_only_ids.discard(ident)
         self.changed = True
 
-    def _schedule_full_upload(
-        self,
-        client,
-        ident: str,
-        data: bytes,
-        mime: str,
-        expires: float,
-        max_part: int,
-        now: float,
-    ) -> None:
-        """Complete full-resolution upload asynchronously off the interactive request path. It keeps the caller's urgency: the
-        full size of a picture the owner just opened was sent as background, waited behind the pass and the avatars, and the page
-        gave up waiting for it and showed the thumbnail."""
-        caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
-        urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
-        with self.lock:
-            if ident in self._full_inflight or len(self._full_inflight) >= FULL_BG_MAX_INFLIGHT:
-                return
-            self._full_inflight.add(ident)
-            if self._full_pool is None:
-                self._full_pool = ThreadPoolExecutor(max_workers=FULL_BG_WORKERS, thread_name_prefix="web-img-full")
-            pool = self._full_pool
-
-        def _run_full() -> None:
-            ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
-            try:
-                with ctx:
-                    answer = _request_429(client, "POST", "/sync/images/have", {"ids": [ident]}, self.stop)
-                    server_has_both = ident in {str(each) for each in answer.get("have") or []}
-                    dims: tuple[int, int] = (0, 0)
-                    if not server_has_both:
-                        encoded = encode_bytes(data, mime, max_part, full_only=True)
-                        dims = _upload_parts(client, ident, expires, encoded, None, full_only=True, stop=self.stop)
-                if self.lock.acquire(timeout=PUT_WAIT):
-                    try:
-                        self._record_uploaded(ident, dims[0], dims[1], expires, thumb_only=False)
-                    finally:
-                        self.lock.release()
-                self._schedule_save(now)
-            except Exception as exc:  # noqa: BLE001 - background full upload failure keeps thumb usable
-                if self.log:
-                    self.log(f"web image async full {ident[:8]} failed: {type(exc).__name__}: {exc}")
-            finally:
-                with self.lock:
-                    self._full_inflight.discard(ident)
-
-        fut = pool.submit(_run_full)
-        with self.lock:
-            self._full_futures.add(fut)
-        fut.add_done_callback(lambda done: self._full_futures.discard(done))
-
     def _upload_thumbs_batch(
         self,
         client,
@@ -765,15 +729,14 @@ class WebImages:
         if not encoded_items:
             return uploaded, bad_updates
 
-        caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
-        urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
+        share = _callers_share(client)
         is_remote_fn = getattr(client, "is_remote", None)
         pace_remote = bool(is_remote_fn()) if callable(is_remote_fn) else False
 
         def _fallback_single(items_to_send: list[tuple[str, tuple]]) -> None:
             def _send_one(pair: tuple[str, tuple]) -> tuple[str, tuple[int, int] | None, str | None]:
                 ident, encoded = pair
-                ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
+                ctx = share()
                 with ctx:
                     if pace_remote:
                         self._fallback_pacer.wait()
@@ -880,26 +843,25 @@ class WebImages:
             _fallback_single(fallback_items)
         return uploaded, bad_updates
 
-    def put_bytes(
-        self,
-        client,
-        data: bytes,
-        mime: str,
-        now=None,
-        *,
-        thumb_only: bool = False,
-        async_full: bool = False,
-    ) -> dict:
-        """A picture held in memory (a plugin's chat picture, app/web/web_plugins.py im_media) on the page now, kept there
-        PLUGIN_KEEP_DAYS: {"id", "w", "h", "mime"}. Its id is its bytes' digest, so the same picture goes up once. Network I/O
-        and WebP encoding run outside ``self.lock`` so interactive uploads do not block on background pushes; when ``async_full`` is
-        True, encodes and uploads the 480px thumbnail first and returns immediately while uploading full resolution asynchronously."""
+    def put_bytes(self, client, data: bytes, mime: str, now=None, *, full: bool = False, full_later: bool = False) -> dict:
+        """A picture held in memory (a plugin's chat picture, app/web/web_plugins.py im_media; an artifact's) on the page now, kept
+        there PLUGIN_KEEP_DAYS: {"id", "w", "h", "mime"}. Its id is its bytes' digest, so the same picture goes up once.
+
+        The thumbnail alone unless ``full``: a chat bubble draws the thumbnail and the page asks for the full size when the owner
+        opens the picture (im_media ``variant`` "full"). The full size used to go up behind every thumbnail, two more requests
+        each on the gateway (2026-12-11). What the ledger says the page has is not sent again; what it does not is sent without
+        asking the page first: ``/sync/images/have`` cost a request on every cold picture to spare a few KB on the rare one the
+        page had, and the page keeps the later expiry of the two (its upsert), so a picture seen again a day later lasts again.
+        Network I/O and WebP encoding run outside ``self.lock``.
+
+        ``full_later``: the thumbnail now and the full size behind it on one background thread (in the caller's share of the
+        gateway's tokens, at most FULL_LATER_MAX waiting), for a page that does not say which size it wants and opens the full
+        size by its id alone."""
         ident = hashlib.sha256(data).hexdigest()[:ID_CHARS]
         now = time.time() if now is None else now
         expires = now + PLUGIN_KEEP_DAYS * 86400
         most = getattr(client, "image_bytes", None)
         max_part = most() if callable(most) else MAX_PART
-        progressive = bool(async_full and not thumb_only)
         if not self.lock.acquire(timeout=PUT_WAIT):
             raise TimeoutError("images busy")
         try:
@@ -907,55 +869,118 @@ class WebImages:
                 self.load()
             if ident in self.bad:
                 raise BadImage(self.bad[ident])
-            if self._has_fresh(ident, expires, now, thumb_only=thumb_only):
+            if self._has_fresh(ident, expires, now, thumb_only=not full):
                 width, height, _ = self.ids[ident]
+                if full_later and not full:
+                    self._full_later(client, ident, data, mime, expires, max_part, now)
                 return {"id": ident, "w": width, "h": height, "mime": mime}
-            if progressive and self._has_fresh(ident, expires, now, thumb_only=True):
-                width, height, _ = self.ids[ident]
-                need_bg = True
-            else:
-                width, height, need_bg = 0, 0, False
+            full_only = full and self._has_fresh(ident, expires, now, thumb_only=True)
         finally:
             self.lock.release()
 
-        if need_bg:
-            self._schedule_full_upload(client, ident, data, mime, expires, max_part, now)
-            return {"id": ident, "w": width, "h": height, "mime": mime}
-
-        first_thumb_only = thumb_only or progressive
-        have_body = {"ids": [ident], **({"v": "thumb"} if first_thumb_only else {})}
-        answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
-        server_has = ident in {str(each) for each in answer.get("have") or []}
-        uploaded_dims: tuple[int, int] | None = None
-        if not server_has:
-            try:
-                encoded = encode_bytes(data, mime, max_part, thumb_only=first_thumb_only)
-                uploaded_dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=first_thumb_only, stop=self.stop)
-            except BadImage as exc:
-                if self.lock.acquire(timeout=PUT_WAIT):
-                    try:
-                        self.bad[ident] = str(exc)
-                        self.changed = True
-                    finally:
-                        self.lock.release()
-                    self._schedule_save(now)
-                raise
+        thumb_only = not full
+        try:
+            encoded = encode_bytes(data, mime, max_part, thumb_only=thumb_only, full_only=full_only)
+            width, height = _upload_parts(client, ident, expires, encoded, None, thumb_only=thumb_only, full_only=full_only,
+                                          stop=self.stop)
+        except BadImage as exc:
+            if self.lock.acquire(timeout=PUT_WAIT):
+                try:
+                    self.bad[ident] = str(exc)
+                    self.changed = True
+                finally:
+                    self.lock.release()
+                self._schedule_save(now)
+            raise
 
         if not self.lock.acquire(timeout=PUT_WAIT):
             raise TimeoutError("images busy")
         try:
-            if uploaded_dims is not None:
-                self._record_uploaded(ident, uploaded_dims[0], uploaded_dims[1], expires, thumb_only=first_thumb_only)
-            elif server_has and not self._has_fresh(ident, expires, now, thumb_only=first_thumb_only):
-                self._record_uploaded(ident, 0, 0, expires, thumb_only=first_thumb_only)
+            self._record_uploaded(ident, width, height, expires, thumb_only=thumb_only)
             width, height, _ = self.ids[ident]
         finally:
             self.lock.release()
-
         self._schedule_save(now)
-        if progressive:
-            self._schedule_full_upload(client, ident, data, mime, expires, max_part, now)
+        if full_later and not full:
+            self._full_later(client, ident, data, mime, expires, max_part, now)
         return {"id": ident, "w": width, "h": height, "mime": mime}
+
+    # compat: pages of data contract < 91 (no im_media ``variant``) until every page in use says 91 or newer.
+    def _full_later(self, client, ident: str, data: bytes, mime: str, expires: float, max_part: int, now: float) -> None:
+        """The full size of ``ident`` after its thumbnail, on one background thread in the caller's share of the gateway's
+        tokens (put_bytes ``full_later``). Skipped when it is already on the page, waiting, or FULL_LATER_MAX are."""
+        share = _callers_share(client)
+        with self.lock:
+            if ident in self._later or len(self._later) >= FULL_LATER_MAX or self._has_fresh(ident, expires, now, thumb_only=False):
+                return
+            if self._later_pool is None:
+                self._later_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="web-img-full")
+            pool = self._later_pool
+
+            def run() -> None:
+                try:
+                    with share():
+                        encoded = encode_bytes(data, mime, max_part, full_only=True)
+                        width, height = _upload_parts(client, ident, expires, encoded, None, full_only=True, stop=self.stop)
+                    with self.lock:
+                        self._record_uploaded(ident, width, height, expires, thumb_only=False)
+                    self._schedule_save(now)
+                except Exception as exc:  # noqa: BLE001 - the thumbnail is on the page; the full size is asked for again on open
+                    if self.log:
+                        self.log(f"web image full size {ident[:8]} not sent: {type(exc).__name__}: {exc}")
+                finally:
+                    with self.lock:
+                        self._later.pop(ident, None)
+
+            self._later[ident] = pool.submit(run)
+
+    # -- a plugin's pictures by what they are ---------------------------------------------------------------------------
+
+    def remember(self, plugin_id: str, kind: str, shown: dict[str, dict]) -> None:
+        """What each of a plugin's pictures (``shown``: key -> put_bytes' answer, or {"id"} alone for an avatar or an emoji) is on
+        the page, by its ``kind`` (RESOURCE_KINDS: a chat picture's resource key at the thumbnail or full size, an avatar's key, an
+        emoji's key). Kept in images.json as long as the page keeps the id."""
+        if kind not in RESOURCE_KINDS or not shown:
+            return
+        with self.lock:
+            for key, image in shown.items():
+                ident = str(image.get("id") or "")
+                if not key or not ident:
+                    continue
+                entry = f"{plugin_id}\n{kind}\n{key}"
+                self.resources.pop(entry, None)  # Moved to the end: the oldest go first past RESOURCES_KEPT.
+                self.resources[entry] = [ident, int(image.get("w") or 0), int(image.get("h") or 0)]
+            self.changed = True
+        self._schedule_save()
+
+    def recall(self, plugin_id: str, kind: str, keys, now=None) -> dict[str, dict]:
+        """key -> {"id", "w", "h"} for those of ``keys`` the page has as ``kind`` for RECALL_SLACK more at least (the full size of a
+        "full" one too). A key the page has dropped, or never had, is not in the answer: the page asks for it as before."""
+        now = time.time() if now is None else now
+        out: dict[str, dict] = {}
+        with self.lock:
+            for key in keys:
+                row = self.resources.get(f"{plugin_id}\n{kind}\n{key}")
+                if row is None:
+                    continue
+                have = self.ids.get(row[0])
+                if have is None or row[0] in self.bad or (have[2] and have[2] < now + RECALL_SLACK):
+                    continue
+                if kind == "full" and row[0] in self.thumb_only_ids:
+                    continue
+                out[key] = {"id": row[0], "w": row[1] or have[0], "h": row[2] or have[1]}
+        return out
+
+    def forget(self, ident: str) -> bool:
+        """The page said it no longer has ``ident`` (it answered 410 or 404 for it): the ledger stops saying it does, so the next
+        put sends it again. False when the ledger did not have it."""
+        with self.lock:
+            if self.ids.pop(ident, None) is None:
+                return False
+            self.thumb_only_ids.discard(ident)
+            self.changed = True
+        self._schedule_save()
+        return True
 
     def put_batch(
         self,
@@ -999,7 +1024,9 @@ class WebImages:
 
         have_hits: set[str] = set()
         if need_ids:
-            have_body = {"ids": need_ids, **({"v": "thumb"} if thumb_only else {})}
+            # The page keeps the ones it has until ``expires`` from now on (it did not before: the ledger said a week more, the page
+            # dropped the picture on its first expiry and the chat showed it broken).
+            have_body = {"ids": need_ids, "expires_at": int(expires), **({"v": "thumb"} if thumb_only else {})}
             answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
             have_hits = {str(each) for each in answer.get("have") or []} & set(need_ids)
 
@@ -1034,12 +1061,11 @@ class WebImages:
                 uploaded.update(up_batch)
                 bad_updates.update(batch_bad)
             else:
-                caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
-                urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
+                share = _callers_share(client)
 
                 def _upload_one(ident: str) -> tuple[str, tuple[int, int] | None, str | None]:
                     raw_bytes, raw_mime = unique[ident]
-                    ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
+                    ctx = share()
                     with ctx:
                         try:
                             encoded = encode_bytes(raw_bytes, raw_mime, max_part, thumb_only=False)
@@ -1169,7 +1195,9 @@ class WebImages:
         need_ids = list(dict.fromkeys(need_ids_set))
         have_hits: set[str] = set()
         if need_ids:
-            have_body = {"ids": need_ids, **({"v": "thumb"} if thumb_only else {})}
+            # The page keeps the ones it has until ``expires`` from now on (it did not before: the ledger said a week more, the page
+            # dropped the picture on its first expiry and the chat showed it broken).
+            have_body = {"ids": need_ids, "expires_at": int(expires), **({"v": "thumb"} if thumb_only else {})}
             answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
             have_hits = {str(each) for each in answer.get("have") or []} & set(need_ids)
 

@@ -24,7 +24,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.launch import home_switch
 from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
-from covey.app.web import web_files
+from covey.app.web import web_files, web_plugin_images
 from covey.core import (
     extensions,
     paths as cpaths,
@@ -78,6 +78,10 @@ IM_SEND_WITH_FILES_TIMEOUT = 90.0
 IM_MEDIA_MAX_BYTES = 2 * 1024
 IM_MEDIA_FILE_TIMEOUT = 60.0
 IM_MEDIA_KINDS = ("image", "sticker", "file")
+# Which size of a chat picture im_media sends up: the thumbnail a bubble draws, or the full size the page asks for when the owner
+# opens the picture (data contract v91). The plugin is told too (``im.media`` ``variant``): a thumbnail need not be the original.
+IM_MEDIA_VARIANTS = ("thumb", "full")
+_IMAGE_ID_RE = re.compile(r"^[0-9a-f]{16,64}$")
 OUTBOUND_UPLOAD_DIR = "outbound-uploads"
 OUTBOUND_UPLOAD_TTL_SECONDS = 3600.0
 IM_CARD_TONES = frozenset({
@@ -224,7 +228,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.threads": "拉取话题群的话题卡片列表与最新回复预览",
     "im.thread_messages": "拉取单个话题串的主贴与按位次正序排列的回复流",
     "im.members": "拉取群成员列表供 @ 补全与头像展示",
-    "im.media": "按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径",
+    "im.media": "按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图）",
     "im.avatars": "批量拉取联系人与群头像（单次最多 20 个键）",
     "im.send": "在工作台聊天页向目标会话发送文本、图片、文件或新话题",
     "im.reply": "在工作台聊天页回复指定消息或话题（可附带图片或文件）",
@@ -1974,7 +1978,8 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
         return out
 
     if action == "im_media":
-        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "msg_id", "resource_key", "kind"), action)
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "msg_id", "resource_key", "kind", "variant",
+                              "stale_image_id"), action)
         fields = {name: _opt_str(payload, name, None, name, 256 if name == "resource_key" else 128)
                   for name in ("chat_id", "msg_id", "resource_key")}
         missing = [name for name, value in fields.items() if not value]
@@ -1983,13 +1988,22 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
         kind = str(payload.get("kind") or "image").strip()
         if kind not in IM_MEDIA_KINDS:
             raise ValueError("im_media 的 kind 只能是 image、sticker 或 file")
-        return {
+        out = {
             "action": action,
             "plugin_id": pid,
             "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
             **fields,
             "kind": kind,
         }
+        if payload.get("variant") is not None:
+            variant = str(payload.get("variant") or "").strip()
+            if variant not in IM_MEDIA_VARIANTS:
+                raise ValueError("im_media 的 variant 只能是 thumb 或 full")
+            out["variant"] = variant
+        stale = _opt_str(payload, "stale_image_id", _IMAGE_ID_RE, "stale_image_id", 64)
+        if stale:
+            out["stale_image_id"] = stale
+        return out
 
     if action == "im_avatars":
         _check_keys(payload, ("action", "plugin_id", "entry_id", "keys"), action)
@@ -2485,6 +2499,7 @@ class WebPlugins:
         put_file=None,
         put_images_batch=None,
         put_image_files=None,
+        plugin_images: web_plugin_images.PluginImages = web_plugin_images.NONE,
     ) -> None:
         self.env = env
         self.on_changed = on_changed
@@ -2496,6 +2511,14 @@ class WebPlugins:
         self.put_image_files = put_image_files
         self.fetch_upload = fetch_upload
         self.put_file = put_file
+        # What chat plugins' pictures are on the page (app/web/web_plugin_images.py): the receipts of a chat's messages carry
+        # the ids the page has, im_media answers a known picture without the plugin, and the rest are prewarmed.
+        self.images = plugin_images
+        self.flights = web_plugin_images.Flights()
+        self._media_busy = 0  # The page's own picture fetches running now: the prewarm waits for them.
+        self.prewarm = web_plugin_images.Prewarm(self._prewarm_picture, self._prewarm_avatars, lambda: self._media_busy > 0,
+                                                 lambda line: self.runtime.log(line),
+                                                 getattr(getattr(env, "runtime", None), "shutdown", None))
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
         self._lock = threading.RLock()
         self._fallback_manager: PluginManager | None = None
@@ -2707,24 +2730,25 @@ class WebPlugins:
             cur["dirty_log"] = log_entries
             self._workbench_state[key] = cur
             self._bump += 1
-            now_mono = time.monotonic()
-            elapsed = now_mono - self._dirty_last_push
-            wait = max(0.0, WORKBENCH_DIRTY_THROTTLE_SECONDS - elapsed)
-            if self._dirty_timer is None:
-                if wait <= 0.0:
-                    self._dirty_last_push = now_mono
-                    should_flush_now = True
-                else:
-                    should_flush_now = False
-                    timer = threading.Timer(wait, self._flush_dirty_push)
-                    timer.daemon = True
-                    self._dirty_timer = timer
-                    timer.start()
-            else:
-                should_flush_now = False
-        if should_flush_now:
-            self._spawn_worker(f"wb-dirty-{plugin_id[:16]}", self._notify_changed)
+        self._push_live_soon(plugin_id)
         return True
+
+    def _push_live_soon(self, plugin_id: str) -> None:
+        """Push plugin:index (the live fields: badge, dirty_rev, dirty_log) off the caller's thread, at most once every
+        WORKBENCH_DIRTY_THROTTLE_SECONDS: a burst of workbench.dirty and read cursors becomes one push."""
+        with self._lock:
+            now_mono = time.monotonic()
+            wait = max(0.0, WORKBENCH_DIRTY_THROTTLE_SECONDS - (now_mono - self._dirty_last_push))
+            if self._dirty_timer is not None:
+                return
+            if wait > 0.0:
+                timer = threading.Timer(wait, self._flush_dirty_push)
+                timer.daemon = True
+                self._dirty_timer = timer
+                timer.start()
+                return
+            self._dirty_last_push = now_mono
+        self._spawn_worker(f"wb-dirty-{plugin_id[:16]}", self._notify_changed)
 
     def _flush_dirty_push(self) -> None:
         with self._lock:
@@ -4129,13 +4153,37 @@ class WebPlugins:
                 summary = _im_chats_summary(sanitized.pop("summary"))
                 if summary:
                     sanitized["summary"] = summary
+        if action in ("im_messages", "im_threads", "im_thread_messages"):
+            self._attach_known_images(pid, entry, clean, sanitized)
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         return f"已拉取 {action}", bounded, False
+
+    def _attach_known_images(self, pid: str, entry, clean: dict[str, Any], sanitized: dict[str, Any]) -> None:
+        """The ids the page already has for the pictures, avatars and emoji of a page of messages, put on them in place
+        (web_plugin_images.attach); the pictures and avatars it does not have yet are prewarmed, the newest first."""
+        shown = [sanitized.get(key) for key in ("messages", "threads", "root_message") if sanitized.get(key)]
+        seen = web_plugin_images.found(shown)
+        caps = entry.capabilities_dict()
+        pictures = self.images.known(pid, "thumb", seen.pictures) if caps.get("media_read") and seen.pictures else {}
+        avatars = self.images.known(pid, "avatar", seen.avatars) if caps.get("avatars") and seen.avatars else {}
+        emojis = self.images.known(pid, "emoji", seen.emojis) if caps.get("emoji_assets") and seen.emojis else {}
+        web_plugin_images.attach(shown, pictures, avatars, emojis)
+        cold = {key: where for key, where in seen.pictures.items() if key not in pictures} if caps.get("media_read") else {}
+        faces = [key for key in seen.avatars if key not in avatars][:IM_AVATAR_KEYS_MAX] if caps.get("avatars") else []
+        chat_id = clean.get("chat_id") or ""
+        if (cold or faces) and chat_id and self.put_image is not None:
+            self.prewarm.want(pid, clean.get("entry_id") or "", chat_id, cold, faces)
 
     def _act_im_media(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         """A chat picture or file on the web page: the plugin saves it in its own data directory (``im.media``), the Bridge
         reads it there without trusting the path (core/plugin_media.py) and pushes it to the page's image or chunked-upload
-        channel; the receipt carries only the web id and metadata, never the plugin's local path."""
+        channel; the receipt carries only the web id and metadata, never the plugin's local path.
+
+        A picture goes up at the size the page asks for (``variant``: ``thumb`` for a bubble, ``full`` when the owner opens it).
+        One the page already has as that size (web_plugin_images: by its resource key, not its message) is answered without the
+        plugin; one being fetched now (the prewarm) is waited for. ``stale_image_id``: the page could not get that id (410 or 404),
+        so the ledger forgets it and the picture goes up again. A page that does not say a size (data contract < 91) opens the
+        full size by the bubble's id: it gets the original's thumbnail now and its full size behind it, as before."""
         mgr = self.manager()
         pid = clean["plugin_id"]
         kind = clean["kind"]
@@ -4148,45 +4196,62 @@ class WebPlugins:
                 return data["error_text"], data, False
             if self.put_file is None:
                 raise ValueError("网页文件通道还没准备好，稍后再试")
-            timeout = IM_MEDIA_FILE_TIMEOUT
-        else:
-            if not caps.get("media_read"):
-                data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里看图"}
-                return data["error_text"], data, False
-            if self.put_image is None:
-                raise ValueError("网页图片通道还没准备好，稍后再试")
-        params = {name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}
-        redactor = mgr.supervisor.log_ring(pid)
+            return self._im_media_file(mgr, pid, clean)
+        if not caps.get("media_read"):
+            data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里看图"}
+            return data["error_text"], data, False
+        if self.put_image is None:
+            raise ValueError("网页图片通道还没准备好，稍后再试")
+        rkey = clean["resource_key"]
+        # compat: pages of data contract < 91 say no variant: the original, its thumbnail now and the full size behind it.
+        legacy = "variant" not in clean
+        variant = "full" if legacy else clean["variant"]
+        stale = clean.get("stale_image_id", "")
+        if stale:
+            self.images.forget(stale)
+        flight = (pid, variant, rkey)
+        with self._lock:
+            self._media_busy += 1
+        mine = None
         try:
-            resp = mgr.supervisor.call(pid, rpc_method, params, timeout=timeout, is_write=False)
-        except plugin_rpc.PluginRpcError as exc:
-            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
-                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
-                return err_data["error_text"], err_data, False
-            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
-        if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
-            raise ValueError(f"{rpc_method} 返回格式异常")
-        if kind == "file":
+            if not stale:
+                known = self.images.known(pid, variant, [rkey]).get(rkey)
+                if known is None:
+                    mine = self.flights.claim(flight)
+                    if mine is None:  # The prewarm is fetching it: its answer, not a second download.
+                        self.flights.wait(flight, web_plugin_images.FLIGHT_WAIT_SECONDS)
+                        known = self.images.known(pid, variant, [rkey]).get(rkey)
+                if known is not None:
+                    return "已取到图片", {"image_id": known["id"], "w": known["w"], "h": known["h"]}, False
+            params = {**{name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}, "variant": variant}
+            redactor = mgr.supervisor.log_ring(pid)
             try:
-                raw_bytes = plugin_media.read_file(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
-            except plugin_media.MediaRefused as exc:
-                self.runtime.log(f"plugin {pid} im.media file refused: {exc}")
-                raise ValueError(f"文件没取到：{exc}") from None
-            claimed = resp.get("size_bytes")
-            if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(raw_bytes):
-                raise ValueError("文件大小和插件说的不一致")
-            raw_name = resp.get("file_name") if isinstance(resp.get("file_name"), str) else ""
-            if not raw_name.strip():
-                raw_name = Path(str(resp.get("file_path") or "file")).name
-            raw_mime_str = str(resp.get("mime_type") or "application/octet-stream").strip()
-            raw_mime = raw_mime_str if raw_mime_str and len(raw_mime_str) <= 128 else "application/octet-stream"
-            uploaded = self.put_file(raw_bytes, web_files.safe_name(raw_name, raw_mime), raw_mime)
-            return "已取到文件", {
-                "file_id": uploaded["id"],
-                "name": uploaded["name"],
-                "mime": uploaded["mime"],
-                "size": uploaded["size"],
-            }, False
+                resp = mgr.supervisor.call(pid, rpc_method, params, timeout=timeout, is_write=False)
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                    err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                    return err_data["error_text"], err_data, False
+                raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+            if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
+                raise ValueError(f"{rpc_method} 返回格式异常")
+            try:
+                shown = self._show_picture(mgr, pid, rkey, variant, resp, full_later=legacy)
+            except TimeoutError:
+                data = {"ok": False, "error_code": "rate_limited", "error_text": "图片正在排队上传，稍后再看", "retry_after_seconds": 3}
+                return data["error_text"], data, False
+            return "已取到图片", {"image_id": shown["id"], "w": shown["w"], "h": shown["h"], "mime": shown["mime"]}, False
+        finally:
+            if mine is not None:
+                self.flights.release(flight, mine)
+            with self._lock:
+                self._media_busy -= 1
+
+    def _show_picture(
+        self, mgr: PluginManager, pid: str, rkey: str, variant: str, resp: dict[str, Any], full_later: bool = False
+    ) -> dict[str, Any]:
+        """The picture an ``im.media`` answer (``resp``) saved, read from the plugin's data directory and put on the page at
+        ``variant`` size (``full_later``: its thumbnail now, the full size behind it), noted as that resource's: put_bytes'
+        answer. ValueError when it cannot be shown, TimeoutError while another upload holds the images."""
         try:
             picture, mime = plugin_media.read_picture(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
         except plugin_media.MediaRefused as exc:
@@ -4196,14 +4261,89 @@ class WebPlugins:
         if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(picture):
             raise ValueError("图片大小和插件说的不一致")
         try:
-            shown = self.put_image(picture, mime, async_full=True)
-        except TimeoutError:
-            data = {"ok": False, "error_code": "rate_limited", "error_text": "图片正在排队上传，稍后再看", "retry_after_seconds": 3}
-            return data["error_text"], data, False
+            if full_later:
+                shown = self.put_image(picture, mime, full=False, full_later=True)
+            else:
+                shown = self.put_image(picture, mime, full=variant == "full")
         except ValueError as exc:
             self.runtime.log(f"plugin {pid} im.media picture not shown: {exc}")
             raise ValueError("这张图网页上显示不了，到原应用里看") from None
-        return "已取到图片", {"image_id": shown["id"], "w": shown["w"], "h": shown["h"], "mime": shown["mime"] or mime}, False
+        shown = {**shown, "mime": shown.get("mime") or mime}
+        for size in (("thumb", "full") if full_later else (variant,)):  # The full size is the original's, on the page soon.
+            self.images.note(pid, size, {rkey: shown})
+        return shown
+
+    def _im_media_file(self, mgr: PluginManager, pid: str, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """A chat file (im_media kind "file") through the page's chunked uploads."""
+        rpc_method, _, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
+        params = {name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, params, timeout=IM_MEDIA_FILE_TIMEOUT, is_write=False)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        try:
+            raw_bytes = plugin_media.read_file(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
+        except plugin_media.MediaRefused as exc:
+            self.runtime.log(f"plugin {pid} im.media file refused: {exc}")
+            raise ValueError(f"文件没取到：{exc}") from None
+        claimed = resp.get("size_bytes")
+        if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(raw_bytes):
+            raise ValueError("文件大小和插件说的不一致")
+        raw_name = resp.get("file_name") if isinstance(resp.get("file_name"), str) else ""
+        if not raw_name.strip():
+            raw_name = Path(str(resp.get("file_path") or "file")).name
+        raw_mime_str = str(resp.get("mime_type") or "application/octet-stream").strip()
+        raw_mime = raw_mime_str if raw_mime_str and len(raw_mime_str) <= 128 else "application/octet-stream"
+        uploaded = self.put_file(raw_bytes, web_files.safe_name(raw_name, raw_mime), raw_mime)
+        return "已取到文件", {
+            "file_id": uploaded["id"],
+            "name": uploaded["name"],
+            "mime": uploaded["mime"],
+            "size": uploaded["size"],
+        }, False
+
+    def _prewarm_picture(self, task: web_plugin_images.Picture) -> None:
+        """One picture of a page of messages the page does not have yet (web_plugin_images.Prewarm), fetched and sent up as a
+        thumbnail before the page asks; the page's own fetch of it meanwhile waits for this one (``flights``)."""
+        flight = (task.plugin_id, "thumb", task.resource_key)
+        if self.images.known(task.plugin_id, "thumb", [task.resource_key]):
+            return
+        mine = self.flights.claim(flight)
+        if mine is None:
+            return
+        try:
+            mgr = self.manager()
+            _, entry = self._resolve_workbench_entry(mgr, task.plugin_id, entry_id=task.entry_id, template="im_chat")
+            if not entry.capabilities_dict().get("media_read") or self.put_image is None:
+                return
+            params = {"chat_id": task.chat_id, "msg_id": task.msg_id, "resource_key": task.resource_key, "kind": task.kind,
+                      "variant": "thumb"}
+            rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
+            try:
+                resp = mgr.supervisor.call(task.plugin_id, rpc_method, params, timeout=timeout, is_write=False)
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                    gone = self.prewarm.drop_plugin(task.plugin_id)  # It said wait: the page asks itself later, as before.
+                    self.runtime.log(f"plugin {task.plugin_id} prewarm stopped ({exc.kind or exc.code}), {gone} left to the page")
+                    return
+                raise
+            if isinstance(resp, dict) and _json_bytes(resp) <= max_bytes:
+                self._show_picture(mgr, task.plugin_id, task.resource_key, "thumb", resp)
+        finally:
+            self.flights.release(flight, mine)
+
+    def _prewarm_avatars(self, task: web_plugin_images.Avatars) -> None:
+        """The avatars of a page of messages the page does not have yet, one ``im.avatars`` batch before the page asks."""
+        wanted = [key for key in task.keys if key not in self.images.known(task.plugin_id, "avatar", task.keys)]
+        if wanted:
+            self._act_im_avatars({"action": "im_avatars", "plugin_id": task.plugin_id, "entry_id": task.entry_id,
+                                  "keys": wanted[:IM_AVATAR_KEYS_MAX]})
 
     def _act_im_avatars(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         """Avatars on the chat page, a batch at a time: the plugin saves each picture in its own data directory (``im.avatars``
@@ -4220,20 +4360,26 @@ class WebPlugins:
         if self.put_image is None:
             raise ValueError("网页图片通道还没准备好，稍后再试")
         wanted: list[str] = list(clean["keys"])
-        redactor = mgr.supervisor.log_ring(pid)
-        try:
-            resp = mgr.supervisor.call(pid, rpc_method, {"keys": wanted}, timeout=timeout, is_write=False)
-        except plugin_rpc.PluginRpcError as exc:
-            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
-                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
-                return err_data["error_text"], err_data, False
-            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
-        rows = resp.get("avatars") if isinstance(resp, dict) and _json_bytes(resp) <= max_bytes else None
-        if not isinstance(rows, list):
-            raise ValueError(f"{rpc_method} 返回格式异常")
-        shown = self._show_plugin_thumbs(mgr, pid, rpc_method, rows, wanted)
+        # The avatars the page already has (by key) are not asked of the plugin again, nor sent up again.
+        shown: dict[str, str] = {key: hit["id"] for key, hit in self.images.known(pid, "avatar", wanted).items()}
+        asked = [key for key in wanted if key not in shown]
+        if asked:
+            redactor = mgr.supervisor.log_ring(pid)
+            try:
+                resp = mgr.supervisor.call(pid, rpc_method, {"keys": asked}, timeout=timeout, is_write=False)
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                    err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                    return err_data["error_text"], err_data, False
+                raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+            rows = resp.get("avatars") if isinstance(resp, dict) and _json_bytes(resp) <= max_bytes else None
+            if not isinstance(rows, list):
+                raise ValueError(f"{rpc_method} 返回格式异常")
+            got = self._show_plugin_thumbs(mgr, pid, rpc_method, rows, asked)
+            self.images.note(pid, "avatar", {key: {"id": image_id} for key, image_id in got.items()})
+            shown.update(got)
         missing = [key for key in wanted if key not in shown]
-        avatars = [{"key": key, "image_id": image_id} for key, image_id in shown.items()]
+        avatars = [{"key": key, "image_id": shown[key]} for key in wanted if key in shown]
         return f"已取到 {len(shown)} 个头像", {"avatars": avatars, "missing": missing}, False
 
     def _show_plugin_thumbs(
@@ -4402,6 +4548,7 @@ class WebPlugins:
             if isinstance(row, dict) and row.get("key") in wanted and isinstance(row.get("label"), str) and row["label"].strip():
                 labels.setdefault(row["key"], _clip_chars(redactor.sanitize(row["label"]).replace(plugin_logs.REDACTED, "***"), IM_EMOJI_LABEL_MAX_CHARS))
         shown = self._show_plugin_thumbs(mgr, pid, rpc_method, rows, wanted)
+        self.images.note(pid, "emoji", {key: {"id": image_id} for key, image_id in shown.items()})
         emojis = [
             {"key": key, "image_id": image_id, **({"label": labels[key]} if key in labels else {})}
             for key, image_id in shown.items()
@@ -4796,7 +4943,9 @@ class WebPlugins:
         return msg, out, False
 
     def _act_im_mark_read(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
-        """Lightweight local-only read cursor update: never touches upstream read state, refreshes sidebar badge via push."""
+        """Lightweight local-only read cursor update: never touches upstream read state. The sidebar badge goes up by the next
+        throttled push of plugin:index once the ack is out, and only when it changed: the push before the ack rebuilt every plugin's
+        items and rode on it, the slowest ack of the chat page (392 ms at p50 against about 200, 2026-12-11)."""
         mgr = self.manager()
         pid = clean["plugin_id"]
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_mark_read"]
@@ -4834,6 +4983,7 @@ class WebPlugins:
         if sanitized.get("ok") is False:
             return str(sanitized.get("error_text") or "本地已读更新未完成"), sanitized, False
         total = sanitized.get("total_unmuted_unread")
+        moved = False
         if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
             with self._lock:
                 # Only the badge of this entry's own key: build_all merges it with a ("default") key by rev, so copying the dirty
@@ -4849,9 +4999,12 @@ class WebPlugins:
                 if shown.get("badge") != badge:
                     self._badge_seq += 1
                     cur["badge_rev"] = self._badge_seq
+                    moved = True
                 self._workbench_state[key] = cur
         self._bump_change()
-        return "已更新本地已读状态", sanitized, True
+        if moved:
+            self._push_live_soon(pid)
+        return "已更新本地已读状态", sanitized, False
 
     def _act_workbench_rpc(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

@@ -975,22 +975,54 @@ class WebPluginImOpsTest(WebCase):
 
     def test_im_media_reads_only_inside_the_plugin_data_dir_and_sends_through_the_image_channel(self):
         self.sync.inbox_once()
-        base = {"action": "im_media", "plugin_id": "demo-im", "chat_id": "c_group_1", "msg_id": "m1", "kind": "image"}
+        base = {"action": "im_media", "plugin_id": "demo-im", "chat_id": "c_group_1", "msg_id": "m1", "kind": "image",
+                "variant": "thumb"}
+        spy = mock.patch.object(self.mgr.supervisor, "call", wraps=self.mgr.supervisor.call).start()
+        sent = mock.patch.object(self.sync.client, "request", wraps=self.sync.client.request).start()
+        self.addCleanup(mock.patch.stopall)
+        self.plugin_calls = lambda method: [c.args[2] for c in spy.call_args_list if c.args[1] == method]
         ok = self._run_op(**base, resource_key="ok")
         self.assertEqual(ok["state"], "done")
         self.assertRegex(ok["data"]["image_id"], r"^[0-9a-f]{32}$")
         self.assertEqual((ok["data"]["w"], ok["data"]["h"]), (1, 1))
         self.assertNotIn("file_path", ok["data"])
-        posted = [path for method, path, _ in self.web.seen if method == "POST" and path.startswith("/sync/image")]
-        # im.media 缩略图先行上传即刻返回，后台异步补传原图
-        self.assertGreaterEqual(len([p for p in posted if p == "/sync/image"]), 1)
-        if self.sync.images is not None:
-            self.sync.images.wait_background(5.0)
-        posted_after = [path for method, path, _ in self.web.seen if method == "POST" and path.startswith("/sync/image")]
-        self.assertEqual(len([p for p in posted_after if p == "/sync/image"]), 2)  # 缩略图和大图各一份
-        again = self._run_op(**base, resource_key="ok")
+        def image_posts() -> list[str]:
+            return [c.args[2].get("v") for c in sent.call_args_list if c.args[:2] == ("POST", "/sync/image")]
+
+        # 气泡只要缩略图：只传一份，不先问 have，也不在后台补传原图
+        self.assertEqual(image_posts(), ["thumb"])
+        self.assertNotIn("/sync/images/have", [c.args[1] for c in sent.call_args_list])
+        calls = self.plugin_calls("im.media")
+        self.assertEqual(calls[-1]["variant"], "thumb")  # 插件也知道只要缩略档
+        again = self._run_op(**{**base, "msg_id": "m2"}, resource_key="ok")  # 转发到别处的同一张图：按资源认，不调插件也不再传
         self.assertEqual(again["data"]["image_id"], ok["data"]["image_id"])
-        self.assertEqual(len([path for method, path, _ in self.web.seen if path == "/sync/image"]), 2)  # 同一张图只传一次
+        self.assertEqual(len(self.plugin_calls("im.media")), len(calls))
+        self.assertEqual(image_posts(), ["thumb"])
+
+        # 打开大图：要原图时才传原图，同一个编号（这个插件两档给的是同一份字节）
+        full = self._run_op(**{**base, "variant": "full"}, resource_key="ok")
+        self.assertEqual(full["data"]["image_id"], ok["data"]["image_id"])
+        self.assertEqual(self.plugin_calls("im.media")[-1]["variant"], "full")
+        self.assertEqual(image_posts(), ["thumb", "full"])
+        self.assertEqual(self._run_op(**{**base, "variant": "full"}, resource_key="ok")["data"]["image_id"], ok["data"]["image_id"])
+        self.assertEqual(image_posts(), ["thumb", "full"])
+
+
+        # 网页取这个编号拿到 410/404：带上它，Covey 忘掉这张图、重新传
+        stale = self._run_op(**base, resource_key="ok", stale_image_id=ok["data"]["image_id"])
+        self.assertEqual(stale["data"]["image_id"], ok["data"]["image_id"])
+        self.assertEqual(image_posts(), ["thumb", "full", "thumb"])
+        for bad in ({"variant": "huge"}, {"stale_image_id": "not-an-id"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self._run_op(**{**base, **bad}, resource_key="ok")["state"], "failed")
+
+        # 不带 variant 的旧网页：大图按气泡的编号取，Covey 照旧要原图，缩略图已在就只在后台补传原图
+        legacy = {name: value for name, value in base.items() if name != "variant"}
+        old_page = self._run_op(**{**legacy, "msg_id": "m3"}, resource_key="ok_legacy")
+        self.assertEqual(old_page["data"]["image_id"], ok["data"]["image_id"])
+        self.assertEqual(self.plugin_calls("im.media")[-1]["variant"], "full")
+        self.sync.images.wait_background(5.0)
+        self.assertEqual(image_posts(), ["thumb", "full", "thumb", "full"])
 
         for key, words in (("outside", "不在插件自己的数据目录里"), ("link", "软链"), ("fake", "不是能显示的图片格式"),
                            ("mismatch", "大小和插件说的不一致")):
@@ -1011,6 +1043,31 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_chats", "since_rev": "r1"}}), "plugin-poll")
         self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_messages", "chat_id": "c1"}}), "plugin-read")
 
+    def test_a_page_of_messages_carries_the_ids_the_page_has_and_prewarms_the_rest(self):
+        self.sync.inbox_once()
+        spy = mock.patch.object(self.mgr.supervisor, "call", wraps=self.mgr.supervisor.call).start()
+        self.addCleanup(mock.patch.stopall)
+        media_calls = lambda: [c.args[2] for c in spy.call_args_list if c.args[1] == "im.media"]  # noqa: E731
+        first = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_rich", limit=30)
+        self.assertEqual(first["state"], "done")
+        block = first["data"]["messages"][0]["rich_blocks"][-1]
+        self.assertEqual(block["resource_key"], "img_inline_1")
+        self.assertNotIn("image_id", block, "a picture the page does not have yet comes without an id")
+        deadline = time.monotonic() + 10.0  # Prewarmed in the background: the page does not ask for it.
+        while time.monotonic() < deadline and not self.sync.known_plugin_images("demo-im", "thumb", ["img_inline_1"]):
+            time.sleep(0.05)
+        known = self.sync.known_plugin_images("demo-im", "thumb", ["img_inline_1"])
+        self.assertIn("img_inline_1", known)
+        self.assertEqual([call["resource_key"] for call in media_calls()], ["img_inline_1"])
+        self.assertEqual(media_calls()[0]["variant"], "thumb")
+
+        again = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_rich", limit=30)
+        self.assertEqual(again["data"]["messages"][0]["rich_blocks"][-1]["image_id"], known["img_inline_1"]["id"])
+        shown = self._run_op(action="im_media", plugin_id="demo-im", chat_id="c_rich", msg_id="m_rich_1",
+                             resource_key="img_inline_1", kind="image", variant="thumb")
+        self.assertEqual(shown["data"]["image_id"], known["img_inline_1"]["id"])
+        self.assertEqual(len(media_calls()), 1, "a picture the page has is answered without the plugin")
+
     def test_im_avatars_batch_reads_inside_the_plugin_data_dir_and_maps_keys_to_page_images(self):
         self.sync.inbox_once()
         base = {"action": "im_avatars", "plugin_id": "demo-im"}
@@ -1021,6 +1078,11 @@ class WebPluginImOpsTest(WebCase):
         self.assertRegex(shown["av_ok"], r"^[0-9a-f]{32}$")
         self.assertEqual(got["data"]["missing"], ["av_out", "av_fake", "av_none"])
         self.assertNotIn("file_path", json.dumps(got["data"]))
+
+        with mock.patch.object(self.mgr.supervisor, "call", wraps=self.mgr.supervisor.call) as spy:
+            known = self._run_op(**base, keys=["av_ok"])  # The page has it: neither the plugin nor the page is asked again.
+        self.assertEqual(known["data"]["avatars"], [{"key": "av_ok", "image_id": shown["av_ok"]}])
+        self.assertEqual([c for c in spy.call_args_list if c.args[1] == "im.avatars"], [])
 
         plain = self._run_op(**{**base, "plugin_id": "readonly-im"}, keys=["av_ok"])
         self.assertEqual(plain["data"]["error_code"], "unsupported")
@@ -1524,7 +1586,7 @@ class WebPluginImOpsTest(WebCase):
         self.assertNotIn("message", r_huge["data"])
         self.assertNotIn("chat_summary", r_huge["data"])
 
-    def test_im_avatars_batch_thumb_only_off_lock_and_urgent(self):
+    def test_im_avatars_batch_thumb_only_off_lock_and_media_share(self):
         import struct
         import zlib
         from covey.app.web import web_images
@@ -1551,7 +1613,7 @@ class WebPluginImOpsTest(WebCase):
 
         def traced_request(method, path, body=None):
             seen_calls.append((method, path, body))
-            urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
+            urgent_flags.append(bool(getattr(self.sync.client.local, "media", False)))
             if path in ("/sync/image", "/sync/images/batch"):
                 got_lock = images.lock.acquire(blocking=False)
                 lock_free_during_upload.append(got_lock)
@@ -1576,7 +1638,7 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(len(batch_calls[0]["items"]), 4)
         self.assertTrue(all(row["v"] == "thumb" for row in batch_calls[0]["items"]))
         self.assertEqual(len(img_calls), 0)
-        self.assertTrue(all(urgent_flags), "all batch image calls must run under urgent()")
+        self.assertTrue(all(urgent_flags), "all batch image calls must take the pictures' own share (media())")
         self.assertTrue(all(lock_free_during_upload), "network image upload must not hold WebImages.lock")
         self.assertEqual(mock_write.call_count, 1, "batch should flush images.json only once at the end")
 
@@ -1588,7 +1650,7 @@ class WebPluginImOpsTest(WebCase):
 
         def traced_403(method, path, body=None):
             seen_calls.append((method, path, body))
-            urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
+            urgent_flags.append(bool(getattr(self.sync.client.local, "media", False)))
             is_batch = path == "/sync/image" and isinstance(body, dict) and isinstance(body.get("items"), list)
             if is_batch:
                 raise app_web.WebError("http 403", 403)
@@ -1613,7 +1675,7 @@ class WebPluginImOpsTest(WebCase):
         # Subsequent full upload for the same bytes upgrades from thumb_only to full.
         seen_calls.clear()
         with mock.patch.object(self.sync.client, "request", side_effect=traced_request):
-            full_res = self.sync.put_plugin_image(items[0][0], "image/png", thumb_only=False)
+            full_res = self.sync.put_plugin_image(items[0][0], "image/png", full=True)
             images.wait_background(5.0)
         self.assertEqual(full_res["id"], uploaded[0]["id"])
         full_parts = [body["v"] for _, path, body in seen_calls if path == "/sync/image"]
@@ -1744,22 +1806,34 @@ class WebPluginImOpsTest(WebCase):
         r_unsup_m = self._run_op(action="im_mark_read", plugin_id="readonly-im", chat_id="c_topic_1", read_pos=10)
         self.assertEqual(r_unsup_m["data"]["error_code"], "unsupported")
 
-        # 2) im_mark_read updates sidebar badge, triggers plugin:index push, and never fails valid payloads.
+        # 2) im_mark_read updates sidebar badge and pushes plugin:index after its ack (not before it, and only when the badge
+        # moved), and never fails valid payloads.
+        def badge_pushed(before: int, want) -> dict:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if len(self.web.upserts) > before:
+                    idx = self._latest_index()
+                    demo = next(item for item in idx["items"] if item["id"] == "demo-im")
+                    if demo["workbench"][0].get("badge") == want:
+                        return idx
+                time.sleep(0.05)
+            self.fail(f"plugin:index with badge {want!r} not pushed after im_mark_read")
+
         upserts_before = len(self.web.upserts)
-        r_mark = self._run_op(action="im_mark_read", plugin_id="demo-im", entry_id="messages", chat_id="c_topic_1", read_pos=120)
+        with mock.patch.object(self.sync, "before_ack", wraps=self.sync.before_ack) as spy_before_ack:
+            r_mark = self._run_op(action="im_mark_read", plugin_id="demo-im", entry_id="messages", chat_id="c_topic_1", read_pos=120)
+        spy_before_ack.assert_not_called()  # No rebuild of every plugin's items before the ack.
         self.assertEqual(r_mark["state"], "done")
         self.assertTrue(r_mark["data"]["ok"])
         self.assertEqual(r_mark["data"]["local_read_pos"], 120)
         self.assertEqual(r_mark["data"]["total_unmuted_unread"], 2)
-        self.assertGreater(len(self.web.upserts), upserts_before, "im_mark_read must bump change and push sidebar badge")
-        idx1 = self._latest_index()
-        demo1 = next(item for item in idx1["items"] if item["id"] == "demo-im")
-        self.assertEqual(demo1["workbench"][0]["badge"], {"text": "2", "tone": "fail"})
+        badge_pushed(upserts_before, {"text": "2", "tone": "fail"})
 
+        upserts_before = len(self.web.upserts)
         r_mark_zero = self._run_op(action="im_mark_read", plugin_id="demo-im", entry_id="messages", chat_id="c_topic_1", read_pos=999)
         self.assertEqual(r_mark_zero["state"], "done")
         self.assertEqual(r_mark_zero["data"]["total_unmuted_unread"], 0)
-        idx2 = self._latest_index()
+        idx2 = badge_pushed(upserts_before, None)
         demo2 = next(item for item in idx2["items"] if item["id"] == "demo-im")
         self.assertIsNone(demo2["workbench"][0].get("badge"))
 

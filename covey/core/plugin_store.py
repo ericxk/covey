@@ -227,9 +227,12 @@ def installed_manifest(version_dir: Path) -> Manifest | None:
 
 
 def get_installed(paths: PluginPaths, plugin_id: str) -> dict[str, Any] | None:
+    """One installed plugin's record (a copy of it alone: every plugin operation reads its record, and copying the whole
+    registry for each was most of what reading it cost)."""
     _require_id(plugin_id)
-    entry = read_registry(paths).get(plugin_id)
-    return dict(entry) if isinstance(entry, dict) else None
+    plugins = _kept_object(paths.registry_file).get("plugins")
+    entry = plugins.get(plugin_id) if isinstance(plugins, dict) else None
+    return copy.deepcopy(entry) if isinstance(entry, dict) else None
 
 
 def resolve_local_origin(

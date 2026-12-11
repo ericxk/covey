@@ -3432,6 +3432,16 @@ test('插件提速接口：/openapi/sync/images/have 支持 v=thumb 查重，/ap
   assert.equal(haveBoth.status < 300, true);
   assert.deepEqual((await haveBoth.json()).have, []);
 
+  // v91：查重带 expires_at 时已有的顺手延期，响应带 extended；没有的照旧不在 have 里
+  const haveExtend = await open('images/have', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { ids: [avatarId, 'f'.repeat(32)], v: 'thumb', expires_at: Math.floor(Date.now() / 1000) + 7 * 86400 },
+  });
+  assert.equal(haveExtend.status < 300, true);
+  const extended = await haveExtend.json();
+  assert.deepEqual([extended.have, extended.extended], [[avatarId], true]);
+
   const imgRes = await api(`/api/images/${avatarId}?v=full`, { cookie });
   assert.equal(imgRes.status, 200);
   assert.deepEqual(Buffer.from(await imgRes.arrayBuffer()), tinyWebp);

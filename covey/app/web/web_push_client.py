@@ -15,6 +15,10 @@ behind when it is stuck, is core/loops.py ``Worker``. No records are read here.
   else one of their own small bucket (CONTROL_RATE a second, CONTROL_BURST at once), charged to the shared bucket as debt so the
   rate to the gateway stays RATE. Urgent pushes (a plugin's workbench.dirty, a batch of avatars) drained the shared bucket and
   the next operation waited up to 1.8 s to be fetched and 2.3 s for its ack (2026-12-11).
+  A chat plugin's pictures going up (``Client.media``: their ``/sync/images/have`` and ``/sync/image``) take MEDIA_RATE tokens a
+  second of their own and never the shared bucket's, the urgent ones' reserve or the inbox's and ack's floor: a read that met a
+  picture upload took 2.2 s at p90 to be fetched and acknowledged, 0.7 s otherwise (2026-12-11). RATE + MEDIA_RATE stays under the
+  gateway's ceiling.
 - How fast the way to the page carries a request is measured on each one of RATE_MIN_BYTES or more (``Client.rate``, an average that
   follows the last few), and a batch or an image is no larger than a few seconds of it (core/web_sync.py ``batch_bytes``): through the
   dev machine's proxy 5 MB took 52 s and the quick look took it for stuck (2026-11-27 T876). The config's ``direct`` reaches the page
@@ -44,6 +48,7 @@ WAIT_MOST = 2.0  # Urgent requests wait at most this long; background requests r
 RESERVE = 2.0  # Tokens a background request leaves in the bucket for the urgent ones (Gate.take ``urgent``).
 CONTROL_RATE, CONTROL_BURST = 2.0, 2.0  # The inbox's and the ack's own floor (Client.take_control).
 CONTROL_PATHS = ("/sync/inbox", "/sync/ack")
+MEDIA_RATE, MEDIA_BURST = 3.0, 3.0  # Chat pictures' own share (Client.media), beside RATE: together below the ~10 req/s ceiling.
 RATE_MIN_BYTES = 200_000  # A request this large or larger tells how fast the way to the page carries one (Client.rate).
 RATE_WEIGHT = 0.5  # Of each new measurement in the average.
 _GATE_EPS = 1e-9  # Float tolerance in Gate token/cooldown comparisons to avoid sub-ULP spin loops.
@@ -195,6 +200,7 @@ class Client:
         self.loaded, self.config, self.stamp = 0.0, None, None
         self.gate = gate or Gate()  # https:// requests only.
         self.control = Gate(CONTROL_RATE, CONTROL_BURST, reserve=0.0)  # The inbox's and the ack's own floor (take_control).
+        self.media_gate = Gate(MEDIA_RATE, MEDIA_BURST, reserve=0.0)  # Chat pictures' own share (``media``).
         self.limits_lock, self.limits = threading.Lock(), None  # What the page last said it takes (web_sync.limits_of); None: nothing.
         self.rate = None  # Bytes a second a large request to the page went at (RATE_MIN_BYTES); None: not measured yet.
         self.local = threading.local()  # ``urgent``: this thread's requests are the owner's operation's (``urgent``).
@@ -209,6 +215,17 @@ class Client:
             yield
         finally:
             self.local.urgent = before
+
+    @contextlib.contextmanager
+    def media(self):
+        """Inside this block this thread's requests send a chat plugin's pictures up: they wait for a token of their own share
+        (MEDIA_RATE a second, never in debt) instead of taking the owner's reads' tokens. The inbox and the ack keep their floor."""
+        before = getattr(self.local, "media", False)
+        self.local.media = True
+        try:
+            yield
+        finally:
+            self.local.media = before
 
     def take_control(self) -> float:
         """A token for the inbox or an ack: the shared bucket's when one is there at once, else the floor of their own (waits at most
@@ -281,6 +298,8 @@ class Client:
         if url.startswith("https://"):
             if path.startswith(CONTROL_PATHS):
                 self.take_control()
+            elif getattr(self.local, "media", False):
+                self.media_gate.take()
             elif getattr(self.local, "urgent", False):
                 self.gate.take(urgent=True)
             else:
@@ -305,7 +324,7 @@ class Client:
             self.measured(len(data), time.monotonic() - began)
         retry_after = parse_retry_after(retry_after_raw) if status == 429 else None
         if status == 429 and url.startswith("https://"):
-            for gate in (self.gate, self.control):  # Every thread of this client holds back a moment; the caller retries once or backs off.
+            for gate in (self.gate, self.control, self.media_gate):  # Every thread of this client holds back a moment; the caller retries once or backs off.
                 if retry_after is not None:
                     gate.cool(retry_after)
                 else:

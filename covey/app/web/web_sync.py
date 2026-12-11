@@ -201,7 +201,9 @@ class Pace:
 
 PLUGIN_LANE_CONCURRENCY = {
     "plugin-read": 4,
-    "plugin-media": 2,
+    # As many pictures at once as the page asks for (4): with 2, the fifth cold picture of a chat waited two whole fetches. Their
+    # uploads take a share of the gateway's tokens of their own (web_push_client.Client.media), not the reads'.
+    "plugin-media": 4,
     "plugin-avatar": 2,
     # Two quiet refreshes at once: an open chat's incremental pull does not wait behind the chat list's (each is a few ms in the
     # plugin; one lane made the second wait the whole round trip of the first).
@@ -327,6 +329,9 @@ class WebSync:
         self.ops.image_put = self.put_plugin_image
         self.ops.image_put_batch = self.put_plugin_images
         self.ops.image_put_files = self.put_plugin_image_files
+        self.ops.image_known = self.known_plugin_images
+        self.ops.image_note = self.note_plugin_images
+        self.ops.image_forget = self.forget_plugin_image
         self.ops.file_put = self.put_plugin_file
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
@@ -1490,29 +1495,47 @@ class WebSync:
         self.collector.images = self.passer.images = self.toucher.images = self.rereader.images = self.images
         self.passer.backfill = not self.images.backfilled
 
-    def put_plugin_image(self, data: bytes, mime: str, thumb_only: bool = False, async_full: bool = False) -> dict:
-        """A chat plugin's picture (app/web/web_plugins.py im_media) on the page now, through the urgent image channel."""
+    def put_plugin_image(self, data: bytes, mime: str, full: bool = True, full_later: bool = False) -> dict:
+        """A chat plugin's picture (app/web/web_plugins.py im_media; an artifact's) on the page now, its thumbnail alone unless
+        ``full`` (or with the full size behind it, ``full_later``), through the pictures' own share of the gateway's tokens
+        (web_push_client.Client.media)."""
         self.images_ready()
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
-        with self.client.urgent():
-            return self.images.put_bytes(self.client, data, mime, thumb_only=thumb_only, async_full=async_full)
+        with self.client.media():
+            return self.images.put_bytes(self.client, data, mime, full=full, full_later=full_later)
 
     def put_plugin_images(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
-        """Batch upload of a chat plugin's pictures (e.g. avatar batches) through the urgent image channel."""
+        """Batch upload of a chat plugin's pictures (e.g. avatar batches) through the pictures' own share of tokens."""
         self.images_ready()
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
-        with self.client.urgent():
+        with self.client.media():
             return self.images.put_batch(self.client, items, thumb_only=thumb_only)
 
     def put_plugin_image_files(self, items, thumb_only: bool = True) -> list[dict | None]:
-        """Path-cached batch upload of plugin avatar files through the urgent image channel."""
+        """Path-cached batch upload of plugin avatar files through the pictures' own share of tokens."""
         self.images_ready()
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
-        with self.client.urgent():
+        with self.client.media():
             return self.images.put_batch_files(self.client, items, thumb_only=thumb_only)
+
+    def known_plugin_images(self, plugin_id: str, kind: str, keys) -> dict[str, dict]:
+        """What of a chat plugin's pictures the page has (web_images.WebImages.recall); {} before the images are ready."""
+        self.images_ready()
+        return {} if self.images is None else self.images.recall(plugin_id, kind, keys)
+
+    def note_plugin_images(self, plugin_id: str, kind: str, shown: dict[str, dict]) -> None:
+        """Remember what a chat plugin's pictures are on the page (web_images.WebImages.remember)."""
+        self.images_ready()
+        if self.images is not None:
+            self.images.remember(plugin_id, kind, shown)
+
+    def forget_plugin_image(self, image_id: str) -> bool:
+        """The page could not get ``image_id`` (410 or 404): send it again on the next put (web_images.WebImages.forget)."""
+        self.images_ready()
+        return self.images is not None and self.images.forget(image_id)
 
     def put_plugin_file(self, data: bytes, name: str, mime: str) -> dict:
         """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through urgent chunked uploads."""
@@ -2410,7 +2433,7 @@ class WebSync:
             if known.get("state") == "received":
                 ledger.finish(op_id, "failed", "这条执行到一半没有结果（Covey 重启或卡住了），结果不确定，没有重发")
             saved = ledger.get(op_id)
-            entry = {"seq": seq, "op_id": op_id, "state": saved["state"], "message": saved["message"]}
+            entry = {"seq": seq, "op_id": op_id, "state": saved["state"], "message": saved["message"], "kind": str(row.get("kind") or "")}
             if row.get("kind") == "steps_fetch" and saved["state"] == "done":
                 if ledger.replay_failures(op_id) >= LATE_STEPS_MAX_RETRIES:
                     entry["state"] = "failed"
@@ -2712,7 +2735,8 @@ class WebSync:
                          if self.sent.get((each["type"], each["key"])) == each["rev"]
                          and (not each.get("ver") or each["ver"] >= self.sent_ver.get((each["type"], each["key"]), 0))]
         ack_message = message if skip_ledger else ledger.get(op_id)["message"]
-        entry = {"seq": seq, "op_id": op_id, "state": state, "message": ack_message}
+        # ``kind``: the page checks an artifact's content only on an artifact_fetch's ack, without asking its database which (v91).
+        entry = {"seq": seq, "op_id": op_id, "state": state, "message": ack_message, "kind": kind}
         if data is not None:
             entry["data"] = data
         body = {"results": [entry], **({"items": items} if items else {})}
