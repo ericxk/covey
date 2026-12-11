@@ -86,7 +86,7 @@ export function DialogContent({
         className={cn(
           'fixed inset-0 bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
           zClass,
-          'data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none',
+          'data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:pointer-events-none motion-reduce:transition-none',
           backdropClassName,
         )}
       />

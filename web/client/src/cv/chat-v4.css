@@ -43,6 +43,25 @@
     flex-direction: column;
   }
 
+  /* 回到最新浮钮：绝对定位于滚动区底边居中，绝不进入文档流改变滚动区高度（守护 T1949） */
+  .cv .to-latest {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 2;
+    height: 32px;
+    padding: 0 12px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    box-shadow: var(--ui-shadow-overlay);
+  }
+
+  .cv .to-latest:hover {
+    background: var(--ui-inset);
+  }
+
   .cv .feed {
     flex: 1;
     min-height: 0;
@@ -346,6 +365,33 @@
     flex-wrap: wrap;
   }
 
+  .cv .afoot {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .afoot-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 0 8px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 12px;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .afoot-row > b {
+    flex: none;
+    font-weight: 500;
+    color: var(--ui-ink-2);
+  }
+
   .cv .afoot-bits {
     display: inline-flex;
     flex-wrap: wrap;
@@ -389,8 +435,45 @@
     color: var(--ui-ink-2);
   }
 
+  /* 全部动态原房已读条本身带 opacity:0.68，尾栏弱灰项改用主字色以免叠乘后对比度跌破 4.5:1 */
+  .cv .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc) {
+    color: var(--ui-ink);
+  }
+
   .cv .afoot-menu-btn {
     padding: 0 6px;
+  }
+
+  /* 网页只读群话题底条与只读问题卡（补回原 groups.css:21-26） */
+  .cv .g-ro {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 16px 12px;
+    padding: 12px;
+    border: 1px dashed var(--ui-line-strong);
+    border-radius: var(--ui-r-card);
+    color: var(--ui-ink-2);
+    font-size: 13px;
+    line-height: 20px;
+  }
+
+  .cv .g-ro > span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cv .q-ro :is(.opt, .btn) {
+    opacity: 0.5;
+    pointer-events: none;
+  }
+
+  .cv .q-ro .qh > span:first-of-type::before {
+    content: "（在群里回答）";
+    margin-left: 6px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ui-ink-3);
   }
 
   .cv .afiles-fi {
@@ -2055,9 +2138,21 @@
     gap: 2px;
   }
 
+  .cv.m .to-latest {
+    height: 40px;
+    padding: 0 16px;
+    border-radius: var(--ui-r-pill);
+    font-size: 13px;
+  }
+
+  .cv.m .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc) {
+    color: var(--ui-ink);
+  }
+
   .cv.m .ps-srow {
     grid-template-columns: 18px minmax(0, 1fr) 36px minmax(48px, max-content);
     gap: 6px;
+    contain-intrinsic-size: auto 44px;
   }
 
   .cv.m .ps-sdet {

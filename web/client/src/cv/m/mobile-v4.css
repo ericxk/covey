@@ -414,7 +414,7 @@
   }
 
   .cv.m .m-flt {
-    min-height: 36px;
+    min-height: var(--hit);
     padding: 0 12px;
     border: 0;
     border-radius: var(--ui-r-pill);
@@ -495,6 +495,23 @@
   .cv.m .m-lobby-notice-go svg {
     width: 14px;
     height: 14px;
+  }
+
+  /* 手机大厅分区小标题（活跃专项 / 历史专项，补回原 mobile-v3.css:481） */
+  .cv.m .m-sec-hd {
+    padding: 12px 16px 4px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ui-ink-3);
+  }
+
+  .cv.m .m-sec-hd svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
   }
 
   /* 置顶区默认可折叠一条，腾出首屏给会话流 */
@@ -854,7 +871,11 @@
   .cv.m .m-kpi.is-zero {
     background: transparent;
     box-shadow: var(--ui-shadow-hairline);
-    opacity: 0.65;
+  }
+
+  .cv.m .m-kpi.is-zero .m-kpi-num,
+  .cv.m .m-kpi.is-zero .m-kpi-lbl {
+    color: var(--ui-ink-3);
   }
 
   .cv.m .m-kpi-num {

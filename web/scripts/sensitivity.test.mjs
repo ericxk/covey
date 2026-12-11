@@ -442,13 +442,13 @@ test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、�
   assert.match(css, /\.cv\s+\.kp\.kp-off\s*\{\s*display:\s*none;/u);
 });
 
-test('切深浅色不起过渡风暴（T1081 三期）：高频列表行不挂过渡，按钮仅在悬停/焦点态过渡；保留浅色的字体平滑（T753）', () => {
+test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签、主题钮的颜色过渡只挂悬停和键盘焦点，高频列表行不挂；保留浅色的字体平滑（T753）', () => {
   const css = read('cv/base-shell.css');
-  assert.match(css, /\.cv\s+\.btn\s*\{[^}]*transition-property:\s*none/u);
-  assert.match(css, /\.cv\s+\.btn:is\(:hover,\s*:focus-visible\):not\(:disabled\)\s*\{[^}]*transition-property:\s*color,\s*background-color,\s*border-color,\s*opacity/u);
+  assert.match(css, /\.cv\s+\.btn,\s*\.cv\s+\.chip,\s*\.cv\s+\.tabs a,\s*\.cv\s+\.theme-tg\s*\{\s*transition-property:\s*none;/u);
+  assert.match(css, /\.cv\s+:is\(\.btn,\s*\.chip,\s*\.tabs a,\s*\.theme-tg\):is\(:hover,\s*:focus-visible\):not\(:disabled\)\s*\{[^}]*transition-property:\s*color,\s*background-color,\s*border-color,\s*opacity/u);
   assert.match(css, /\.cv\s+:is\(\.row,\s*\.a-tp,\s*\.nb-row,\s*\.nb-trow,\s*\.mi,\s*\.mcv-item\)\s*\{\s*transition:\s*none;/u);
   assert.match(css, /:active\s*\{\s*transition-duration:\s*0s;/u, '按下那一刻照旧当场变');
-  const hover = css.indexOf(':is(:hover, :focus-visible)');
+  const hover = css.indexOf(':is(.btn, .chip, .tabs a, .theme-tg):is(:hover, :focus-visible)');
   const active = css.indexOf('transition-duration: 0s');
   assert.ok(hover > 0 && active > hover, '按下的 0s 排在悬停后面，同权重时它赢');
   assert.match(css, /\.cv\.light\s*\{[^}]*-webkit-font-smoothing:\s*auto;\s*-moz-osx-font-smoothing:\s*auto;/u, '浅色常规字体平滑保留（主人 T753 定的）');
@@ -763,6 +763,7 @@ test('滑动跳动 4：运行胶囊浮在对话区底边，显隐不改滚动区
   };
   assert.equal(decl('cv/composer.css', '.cv .feedwrap > .livepill', 'position'), 'absolute', '电脑端胶囊不占文档流');
   assert.equal(decl('cv/m/conversation.css', '.cv.m .livepill', 'position'), 'absolute', '手机端胶囊不占文档流');
+  assert.equal(decl('cv/chat-v4.css', '.cv .to-latest', 'position'), 'absolute', '回到最新浮钮绝对定位于滚动区底边，不占文档流');
   // 续载条：可点那种是按钮（细指针 24px、触屏 44px）加分隔线上下边距；其余两种状态的条要和它一样高
   const baseCss = read('cv/base-shell.css');
   let daysepMargin = null;
@@ -924,7 +925,8 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(read('cv/Board.tsx'), /data-testid="board-grid"/u, '桌面看板走容器查询双栏/单栏网格');
   assert.match(read('cv/board-v4.css'), /@container main \(min-width: 940px\)/u, '940px 以上双栏、以下单栏');
   assert.match(read('cv/Board.tsx'), /<div className="nb-mrail">\{rail\}<\/div>/u, '手机右栏留在主栏下面');
-  assert.match(read('cv/board-v4.css'), /\.cv\s+\.nb-actgrid,/u, '看板待办区采用独立浮胶囊任务行');
+  assert.match(read('cv/board-v4.css'), /\.cv\s+\.nb-actgrid,\s*\.cv\s+\.nb-rows\s*\{\s*display:\s*flex;\s*flex-direction:\s*column;/u, '看板待办区满宽单列浮胶囊，不留空列');
+  assert.match(read('cv/board-v4.css'), /@container\s*\(max-width:\s*600px\)\s*\{[\s\S]*?\.cv\s+\.nb-left\s*\{\s*flex:\s*none;/u, '窄窗/分屏纵向排版时 .nb-left 取消 280px 纵向伸缩基准');
   assert.doesNotMatch(read('cv/TopicOverview.tsx'), /ov2-band/u, '话题页顶部不再渲染重复截断的大框总览卡');
   assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-wait-strip"/u, '有活跃长命令/回看/代发草稿时露轻巧无框提示带');
   assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-drawer-goal"/u, '目标收进右侧进度与产物抽屉顶部');

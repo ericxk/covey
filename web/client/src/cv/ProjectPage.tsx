@@ -72,20 +72,25 @@ type View = 'chat' | 'brief' | 'memory';
 const ProjectBriefOne = lazyPage(() => import('./ProjectBriefOne'));
 const ProjectMemory = lazyPage(() => import('./ProjectMemory'));
 
-/** 电脑单层 44px 页头内联三分段页签：对话 | 简报 | 记忆 */
+/** 电脑单层 44px 页头内联三分段页签：对话 | 简报 | 记忆（窄档自动收成图标以保标题与右侧菜单） */
 const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => {
   const items: [View, string, string][] = [
     ['chat', '', '对话'],
     ['brief', '/brief', '简报'],
     ['memory', '/memory', '记忆'],
   ];
+  const icons: Record<View, React.ReactNode> = {
+    chat: <MessageSquare className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
+    brief: <FileText className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
+    memory: <Brain className="pj-tab-ic" strokeWidth={1.7} aria-hidden="true" />,
+  };
   const on = (v: View): string => (view === v ? 'on' : '');
   const warm = (v: View): void => {
     if (v === 'brief') void ProjectBriefOne.preload().catch(() => undefined);
     else if (v === 'memory') void ProjectMemory.preload().catch(() => undefined);
   };
   return (
-    <div className="tabs" role="tablist" aria-label="专项视图">
+    <div className="tabs pj-tabs" role="tablist" aria-label="专项视图">
       {items.map(([v, path, label]) => (
         <Link
           key={v}
@@ -93,11 +98,14 @@ const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => 
           className={on(v)}
           role="tab"
           aria-selected={view === v}
+          aria-label={label}
+          title={label}
           data-testid={`project-tab-${v}`}
           onMouseEnter={() => warm(v)}
           onFocus={() => warm(v)}
         >
-          {label}
+          {icons[v]}
+          <span className="pj-tab-tx">{label}</span>
         </Link>
       ))}
     </div>
@@ -564,8 +572,9 @@ const ProjectPage: React.FC = () => {
           </span>
         </>
       );
+  const railOpen: boolean = desktop && globalNote.open;
   return (
-    <>
+    <div className={`pj-page${railOpen ? ' rail-open' : ''}`} data-testid="project-page">
       <Head
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
         mSub={mobileSub}
@@ -606,11 +615,15 @@ const ProjectPage: React.FC = () => {
                   {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
                 </button>
               ) : null}
-              {lead ? <SessionChip topic={lead} /> : null}
+              {lead ? (
+                <span className="pj-hfold" data-pj-fold="sess">
+                  <SessionChip topic={lead} />
+                </span>
+              ) : null}
               {canNewHere ? (
-                <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
+                <Link to={newTo} className="btn sm pj-new-btn" title={`在「${p.title}」下直接开新话题`} aria-label="新话题" data-testid="project-new-topic-btn">
                   <Plus aria-hidden="true" />
-                  <span>新话题</span>
+                  <span className="pj-new-tx">新话题</span>
                 </Link>
               ) : null}
               {halted ? null : <ProjectMenu key={p.key} p={p} onRename={startRename} />}
@@ -695,7 +708,7 @@ const ProjectPage: React.FC = () => {
           )}
         </Suspense>
       </div>
-    </>
+    </div>
   );
 };
 export default ProjectPage;

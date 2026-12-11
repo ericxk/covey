@@ -385,7 +385,7 @@ test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入�
   for (const [label, tk] of [['深色', dark], ['浅色', light]]) {
     for (const k of ['--owner-bubble', '--room-um-bg', '--d-um-bg']) {
       const rgb = hexRgb(tk[k]);
-      for (const fgKey of ['--ink', '--t2', '--accent-t', '--fail']) {
+      for (const fgKey of ['--ink', '--t2', '--t3', '--accent-t', '--fail']) {
         const cr = ratio(hexRgb(tk[fgKey]), rgb);
         assert.ok(cr >= 4.5, `${label} ${k} 上 ${fgKey} 对比度仅 ${cr.toFixed(2)} < 4.5`);
       }

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react';
-import { AUTO_FOLD_MS } from '@/components/ui/logic';
+import { AUTO_FOLD_MS, prefersReducedMotion } from '@/components/ui/logic';
 import { Fold } from '@/components/ui/motion';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
 import { useFold } from './foldMemory';
@@ -201,14 +202,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   readOnly?: boolean;
 }) {
   const ops = useWebOps();
+  const desktop: boolean = useIsDesktop();
   const snapLive: boolean = useSnapshotLive();
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 0);
   // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
   const [open, setOpen] = useFold(`proc|${turn.key}`, false);
   const [whole, setWhole] = useFold(`whole|${turn.key}`, false);
-  // 跑完约 2.6 秒自动平滑收成一行（仅对本会话亲眼见证从 running 变完成的轮次生效；历史已完成轮次与用户手动展开的完全听 foldMemory）
+  // 只有运行中本身已展开的过程卡，跑完约 2.6 秒才平滑收成一行；原本收着的不在完成时打开，手机与减弱动效直接落收起态
   const wasLiveRef = useRef<boolean>(live);
+  const liveCardOpenRef = useRef<boolean>(false);
   const userToggledProcRef = useRef<boolean>(false);
   const [autoFoldOpen, setAutoFoldOpen] = useState<boolean>(false);
   const [everShownProc, setEverShownProc] = useState<boolean>(open);
@@ -220,14 +223,19 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     }
     if (!wasLiveRef.current) return undefined;
     wasLiveRef.current = false;
-    if (userToggledProcRef.current) return undefined;
+    const wasExpanded: boolean = liveCardOpenRef.current;
+    liveCardOpenRef.current = false;
+    if (!wasExpanded || userToggledProcRef.current || !desktop || prefersReducedMotion()) {
+      setAutoFoldOpen(false);
+      return undefined;
+    }
     setAutoFoldOpen(true);
     setEverShownProc(true);
     const id: number = window.setTimeout(() => {
       setAutoFoldOpen(false);
     }, AUTO_FOLD_MS);
     return () => window.clearTimeout(id);
-  }, [live]);
+  }, [live, desktop]);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   useEffect(() => {
     setLoadedMeta(null);
@@ -297,8 +305,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         : canLoadOlderSteps
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
+  const handleLiveCardOpenChange = useCallback((isOpen: boolean): void => {
+    liveCardOpenRef.current = isOpen;
+  }, []);
   const handleLiveCardToggle = useCallback((next: boolean): void => {
     userToggledProcRef.current = true;
+    liveCardOpenRef.current = next;
     setAutoFoldOpen(false);
     setOpen(next);
   }, [setOpen]);
@@ -453,6 +465,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           liveEtaTip={liveEta?.tip || undefined}
           stuck={!!liveNote?.stuck}
           collapsible={true}
+          onCardOpenChange={handleLiveCardOpenChange}
           onCardToggle={handleLiveCardToggle}
         />
       ) : null}

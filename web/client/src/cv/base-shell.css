@@ -460,12 +460,16 @@
     font-size: 13px;
     font-weight: 500;
     line-height: 1;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     flex: none;
     cursor: pointer;
     transition-property: none;
+  }
+
+  .cv .btn > span {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .cv .btn:is(:hover, :focus-visible):not(:disabled) {
@@ -853,11 +857,15 @@
 
   .cv .a-lnk {
     font-size: 12px;
+    cursor: pointer;
+    margin-left: 6px;
+  }
+
+  .cv .a-lnk > span {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    cursor: pointer;
-    margin-left: 6px;
   }
 
   .cv .a-lnk:hover,
@@ -957,12 +965,25 @@
     resize: none;
   }
 
+  /* 切深浅色不起过渡风暴：四类交互控件常态零过渡，仅悬停与键盘焦点过渡，按下瞬间 0s */
+  .cv .btn,
+  .cv .chip,
+  .cv .tabs a,
+  .cv .theme-tg {
+    transition-property: none;
+  }
+
+  .cv :is(.btn, .chip, .tabs a, .theme-tg):is(:hover, :focus-visible):not(:disabled) {
+    transition-property: color, background-color, border-color, opacity;
+    transition-duration: var(--ui-dur-color);
+  }
+
   /* 高频列表行切主题不触发过渡 */
   .cv :is(.row, .a-tp, .nb-row, .nb-trow, .mi, .mcv-item) {
     transition: none;
   }
 
-  .cv :is(a, button, [role="button"], summary, .btn, .chip, .tabs a, .pj-mbtn, .st-opt):active {
+  .cv :is(a, button, [role="button"], summary, .btn, .chip, .tabs a, .theme-tg, .pj-mbtn, .st-opt):active {
     transition-duration: 0s;
   }
 

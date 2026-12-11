@@ -254,6 +254,8 @@ export interface ProcessStreamProps {
   collapsible?: boolean;
   /** 旧轮次按需加载完步骤后回传摘要，供外层折叠钮即时刷新步数与耗时 */
   onStepsLoaded?: (summary: { totalSteps: number; toolSec: number }) => void;
+  /** 运行中过程卡展开状态同步给外层（含叙事流自动展开），供完成时决定是否执行 2.6 秒收起过渡 */
+  onCardOpenChange?: (open: boolean) => void;
   /** 你手动点开、收起运行中的过程卡时回传：这一轮跑完换成做完的过程块时照你最后的选择开着或收着 */
   onCardToggle?: (open: boolean) => void;
   footer?: React.ReactNode;
@@ -285,6 +287,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   stuck,
   collapsible = false,
   onStepsLoaded,
+  onCardOpenChange,
   onCardToggle,
   footer,
 }) => {
@@ -413,7 +416,8 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const [everExpanded, setEverExpanded] = useState<boolean>(() => !collapsible || hasNarrative);
   useEffect(() => {
     if (cardOpen) setEverExpanded(true);
-  }, [cardOpen]);
+    if (live) onCardOpenChange?.(cardOpen);
+  }, [cardOpen, live, onCardOpenChange]);
   const [userToggledCard, setUserToggledCard] = useState<boolean>(false);
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [chapterLimit, setChapterLimit] = useState<number>(CHAPTERS_PAGE_SIZE);
@@ -549,10 +553,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     });
   }, [turnKey, stepsOmitted, fetched, topicKey, jobId, cacheKey, ops, qc, live, notifyExpandUnfollow, captureViewportAnchor]);
 
-  // 大厅已完成轮次默认剥离 steps 明细：用户点开过程流时自动直查 /api/turns/:key/steps 补齐
+  // 大厅已完成轮次默认剥离 steps 明细：自动挂载路径走 silent 直查 /api/turns/:key/steps 补齐，不发 unfollow 打断贴底跟随
   useEffect(() => {
     if (live || !stepsOmitted || !turnKey || fetched || steps?.length || fetchState.status !== 'idle') return;
-    void triggerFetchFull();
+    void triggerFetchFull({ silent: true });
   }, [live, stepsOmitted, turnKey, fetched, steps, fetchState.status, triggerFetchFull]);
 
   // 运行中任务推进超 80 步出现中间断层时，自动静默补拉最新全量以保持 1..N 连续无断层

@@ -143,6 +143,11 @@
       flex-wrap: nowrap;
       align-items: flex-start;
     }
+
+    .cv .nb-left {
+      flex: none;
+      width: 100%;
+    }
   }
 
   .cv .nb-l3,
@@ -197,7 +202,6 @@
   .cv .nb-counts .zero {
     background: transparent;
     box-shadow: var(--ui-shadow-hairline);
-    opacity: 0.65;
   }
 
   .cv .nb-counts .zero b,

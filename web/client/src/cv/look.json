@@ -42,7 +42,7 @@
       "group": "back",
       "color": "blue",
       "tint": "blue-50",
-      "web": "#5BA0FF",
+      "web": "#6CAEFF",
       "icon": "loading_outlined",
       "heading": "在做"
     },
@@ -88,7 +88,7 @@
     "group": "back",
     "color": "violet",
     "tint": "violet-50",
-    "web": "#8D929C",
+    "web": "#9CA1AC",
     "icon": "folder_outlined"
   },
   "pressing": [
@@ -311,7 +311,7 @@
             "--secondary": "#1E1F23",
             "--secondary-foreground": "#F3F4F6",
             "--muted": "#1E1F23",
-            "--muted-foreground": "#8D929C",
+            "--muted-foreground": "#9CA1AC",
             "--accent": "#292B30",
             "--accent-foreground": "#F3F4F6",
             "--info": "#5BA0FF",
@@ -450,11 +450,11 @@
           "values": {
             "--ink": "#F3F4F6",
             "--ink-2": "#A8ACB4",
-            "--ink-3": "#8D929C",
+            "--ink-3": "#9CA1AC",
             "--t1": "#F3F4F6",
             "--t2": "#A8ACB4",
-            "--t3": "#8D929C",
-            "--t4": "#8D929C",
+            "--t3": "#9CA1AC",
+            "--t4": "#9CA1AC",
             "--input-placeholder": "#7E848E",
             "--read": "var(--lk-read)"
           }
@@ -482,7 +482,7 @@
             "--wait-bg": "rgba(240, 156, 46, 0.16)",
             "--wait-tint": "rgba(240, 156, 46, 0.12)",
             "--warn-soft": "rgba(240, 156, 46, 0.16)",
-            "--run": "#5BA0FF",
+            "--run": "#6CAEFF",
             "--run-bg": "rgba(20, 110, 230, 0.18)",
             "--run-soft": "rgba(20, 110, 230, 0.18)",
             "--done": "#58D68D",
@@ -512,7 +512,7 @@
           "values": {
             "--st-waiting": "#F09C2E",
             "--st-stuck": "#F09C2E",
-            "--st-running": "#5BA0FF",
+            "--st-running": "#6CAEFF",
             "--st-result": "#58D68D",
             "--st-stopped": "#FB898E",
             "--st-queued": "#8D929C",
@@ -525,7 +525,7 @@
         {
           "note": "兼容旧组件的 --lk-* 语义映射",
           "values": {
-            "--lk-brand": "#5BA0FF",
+            "--lk-brand": "#6CAEFF",
             "--lk-surface": "#1B1C1F",
             "--lk-panel": "#232428",
             "--lk-raised": "#2C2D32",
@@ -533,8 +533,8 @@
             "--lk-line2": "#3C3F46",
             "--lk-text": "#F3F4F6",
             "--lk-sub": "#A8ACB4",
-            "--lk-muted": "#8D929C",
-            "--lk-faint": "#8D929C"
+            "--lk-muted": "#9CA1AC",
+            "--lk-faint": "#9CA1AC"
           }
         },
         {
@@ -1079,8 +1079,8 @@
           "values": {
             "--ui-ink": "#F3F4F6",
             "--ui-ink-2": "#A8ACB4",
-            "--ui-ink-3": "#8D929C",
-            "--ui-placeholder": "#9A9FA9"
+            "--ui-ink-3": "#9CA1AC",
+            "--ui-placeholder": "#9CA1AC"
           }
         },
         {
@@ -1090,8 +1090,8 @@
             "--ui-brand-hover": "#257CF0",
             "--ui-brand-fg": "#FFFFFF",
             "--ui-brand-tint": "rgba(20, 110, 230, 0.18)",
-            "--ui-brand-ink": "#5BA0FF",
-            "--ui-ring": "#5BA0FF",
+            "--ui-brand-ink": "#6CAEFF",
+            "--ui-ring": "#6CAEFF",
             "--ui-owner-bg": "rgba(20, 110, 230, 0.16)",
             "--ui-owner-line": "rgba(91, 160, 255, 0.22)"
           }

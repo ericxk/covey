@@ -14,7 +14,7 @@ export const STATES: Record<ToneKey, StateLook> = {
   stopped: { word: "停住了", heading: "停住了", group: 'act', web: '#FB898E' },
   stuck: { word: "可能卡住", heading: "可能卡住", group: 'act', web: '#F09C2E' },
   result: { word: "有结果", heading: "有结果没看", group: 'tell', web: '#58D68D' },
-  running: { word: "在做", heading: "在做", group: 'back', web: '#5BA0FF' },
+  running: { word: "在做", heading: "在做", group: 'back', web: '#6CAEFF' },
   queued: { word: "排队", heading: "排队", group: 'back', web: '#8D929C' },
   done: { word: "做完", heading: "做完", group: 'back', web: '#8D929C' },
   cancelled: { word: "已停止", heading: "已停止", group: 'back', web: '#8D929C' },

@@ -63,9 +63,10 @@ export function usePaneClose<D, A extends CloseActions>({ open, defaultOpen = fa
   return { onOpenChange: change, actionsRef: ref };
 }
 
-/** 仅在 Router 内观察 pathname 变化，用于壳层弹层或同实例路由切换时自动关闭 */
+/** 仅在 Router 内观察 pathname + search 变化，用于壳层弹层或同实例路由/参数切换时自动关闭 */
 function RouteCloseWatcher({ open, onClose }: { open: boolean; onClose: () => void }): null {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const routeKey: string = `${pathname}${search}`;
   const openedAt = useRef<string | null>(null);
   const closeRef = useRef<() => void>(onClose);
   closeRef.current = onClose;
@@ -75,14 +76,14 @@ function RouteCloseWatcher({ open, onClose }: { open: boolean; onClose: () => vo
       return;
     }
     if (openedAt.current === null) {
-      openedAt.current = pathname;
+      openedAt.current = routeKey;
       return;
     }
-    if (openedAt.current !== pathname) {
-      openedAt.current = pathname;
+    if (openedAt.current !== routeKey) {
+      openedAt.current = routeKey;
       closeRef.current();
     }
-  }, [open, pathname]);
+  }, [open, routeKey]);
   return null;
 }
 

@@ -1069,6 +1069,11 @@
     opacity: 0.55;
   }
 
+  .cv .rtl-tick.live {
+    opacity: 1;
+    box-shadow: 0 0 6px var(--a1);
+  }
+
   .cv .rtl-sm {
     text-align: right;
     font-size: 12px;
