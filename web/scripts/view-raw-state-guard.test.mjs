@@ -42,7 +42,7 @@ test('全部 17 个受保护视图层文件通过 covey-view/no-raw-view-state �
     'client/src/cv/TopicPage.tsx',
     'client/src/cv/TopicOverview.tsx',
     'client/src/cv/ProjectPage.tsx',
-    'client/src/cv/WorkTabBar.tsx',
+    'client/src/cv/PaneTabBar.tsx',
     'client/src/cv/Conversation.tsx',
     'client/src/cv/briefOne.ts',
   ]) {

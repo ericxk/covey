@@ -21,8 +21,7 @@ import { richBlocks, type RichBlock } from './richBlocks';
 import { SandboxCanvas } from './SandboxCanvas';
 import { resolveFeedSelection, SelectionToolbar, type SelectionPopoverState } from './SelectionToolbar';
 import { Head } from './Shell';
-import { MIN_SPLIT_VIEWPORT_W, useSplitViewport } from './splitLayout';
-import { setWorkTabTitle } from './workTabs';
+import { MIN_SPLIT_VIEWPORT_W, setWorkTabTitle, useSplitViewport } from './splitLayout';
 
 export interface CanvasDocViewProps {
   topicKey: string;

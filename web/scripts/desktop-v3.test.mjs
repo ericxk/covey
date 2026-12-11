@@ -8,6 +8,7 @@ import postcss from 'postcss';
 import * as FP from '../client/src/data/feedPage.ts';
 import * as R from '../client/src/cv/room.ts';
 import * as WT from '../client/src/cv/workTabs.ts';
+import * as SL from '../client/src/cv/splitLayout.ts';
 import * as HF from '../client/src/cv/headFold.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
@@ -169,11 +170,15 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.deepEqual(promoted, [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't3' }]);
   assert.equal(WT.promotePreviewTab(promoted, t3), promoted, '已常驻签返回原引用');
 
-  // 预览签与常驻签关闭均直接移除标签并切到相邻签或看板
-  const closedPreview = WT.removeTab(tabs, { type: 'topic', key: 't3', preview: true }, '/topics/t3');
-  assert.deepEqual(closedPreview, { tabs: [{ type: 'topic', key: 't1' }], nextPath: '/topics/t1' });
-  const closedPermanent = WT.removeTab(promoted, t1, '/topics/t1');
-  assert.deepEqual(closedPermanent, { tabs: [{ type: 'topic', key: 't3' }], nextPath: '/topics/t3' });
+  // 预览签与常驻签关闭均直接从所在分组移除，当前签被关时切到相邻签；关光回看板
+  const group = (list, active) => ({ version: 2, root: { type: 'leaf', id: 'g1', tabs: list, activeTabId: active }, focusedGroupId: 'g1', maximizedGroupId: null, flashGroupId: null, flashSeq: 0 });
+  const closedPreview = SL.closeTabPure(group(tabs, 'topic:t3'), 'topic:t3');
+  assert.deepEqual(closedPreview.root.tabs, [{ type: 'topic', key: 't1' }]);
+  assert.equal(SL.paneTargetPath(SL.focusedPaneOf(closedPreview).target), '/topics/t1');
+  const closedPermanent = SL.closeTabPure(group(promoted, 'topic:t1'), 'topic:t1');
+  assert.deepEqual(closedPermanent.root.tabs, [{ type: 'topic', key: 't3' }]);
+  assert.equal(SL.paneTargetPath(SL.focusedPaneOf(closedPermanent).target), '/topics/t3');
+  assert.equal(SL.paneTargetPath(SL.focusedPaneOf(SL.closeTabPure(closedPermanent, 'topic:t3')).target), '/', '关光全站最后一个标签回看板');
 
   // Option/Alt + W：非组字态无论焦点是否在输入框都关闭当前工作签；其余 Option 组合与组字态/看板页保持豁免
   const optW = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
@@ -189,19 +194,16 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.equal(WT.matchTabShortcut({ key: 'w', code: 'KeyW', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false }, promoted, 'topic:t3', false, false), null, '非 macOS 的 Ctrl+W 放行给浏览器原生关标签');
   assert.equal(WT.matchTabShortcut(optW, promoted, '', true, false), null, '停在看板页时 Option+W 不关闭任何工作签');
 
-  // 顶栏双击预览签和常驻签均直接关闭；删除常驻提示字；Shell 保持监听滚动 >40px / 点击 / 输入自动转正
-  const bar = read('cv/WorkTabBar.tsx');
+  // 窗格标签栏双击标签与 VS Code 一致：预览签转为常驻签，不再双击关闭（关闭走 ×、中键、右键菜单或 ⌥W）；Shell 保持监听滚动 >40px / 点击 / 输入自动转正
+  const bar = read('cv/PaneTabBar.tsx');
   const dblMatch = bar.match(/const onDoubleClickTab = \(tb: WorkTab, e: React\.MouseEvent\): void => \{[\s\S]*?\n\s*\};/u);
-  assert.ok(dblMatch, 'WorkTabBar 应定义 onDoubleClickTab');
+  assert.ok(dblMatch, 'PaneTabBar 应定义 onDoubleClickTab');
   assert.match(dblMatch[0], /e\.preventDefault\(\);/u);
   assert.match(dblMatch[0], /e\.stopPropagation\(\);/u);
-  assert.match(dblMatch[0], /cancelPendingGo\(\);/u);
-  assert.match(dblMatch[0], /clearIntent\(\);/u);
-  assert.match(dblMatch[0], /closeTabSynced\(tb\);/u);
-  assert.doesNotMatch(dblMatch[0], /tb\.preview|promoteWorkTab/u, '双击顶栏工作标签不再区分预览签与常驻签');
-  assert.doesNotMatch(bar, /promoteWorkTab/u, 'WorkTabBar 不再在双击路径转正预览签');
-  assert.doesNotMatch(bar, /双击保留/u, '顶栏悬停提示不应再误写为双击保留');
-  assert.match(bar, /预览签 · 双击关闭/u);
+  assert.match(dblMatch[0], /promoteWorkTab\(tb\);/u, '双击标签转正');
+  assert.doesNotMatch(dblMatch[0], /closeTabSynced|closePaneTab/u, '双击标签不得关闭标签');
+  assert.doesNotMatch(bar, /双击关闭|双击保留/u, '顶栏悬停提示不得再写双击关闭');
+  assert.match(bar, /预览签 · 双击固定/u);
   assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
   const sh = read('cv/Shell.tsx');
   assert.match(sh, /createPreviewScrollTracker\(40, 800\)/u);
@@ -294,15 +296,13 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
       '--wt-tab-idle-ink',
       '--wt-tab-hover-bg',
       '--wt-sep',
-      '--wt-sw-bg',
       '--seg-track-bg',
       '--seg-on-line',
-      '--pane-head-focus',
-      '--pane-head-idle',
-      '--pane-head-idle-ink',
     ]) {
       assert.ok(tk[key], `${label}主题缺少令牌 ${key}`);
     }
+    assert.equal(tk['--wt-sw-bg'], undefined, `${label}主题不得保留废弃的 --wt-sw-bg 令牌`);
+    assert.equal(tk['--pane-idx-bg'], undefined, `${label}主题不得保留废弃的 --pane-idx-bg 令牌`);
 
     const shellRgb = hexRgb(tk['--d-shell-bg']);
     const paperRgb = hexRgb(tk['--d-paper-bg']);
@@ -310,12 +310,8 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
     const barRgb = hexRgb(tk['--wt-bar-bg']);
     const paneTabRgb = hexRgb(tk['--wt-tab-pane-bg']);
     const onTabRgb = hexRgb(tk['--wt-tab-on-bg']);
-    const headFocusRgb = hexRgb(tk['--pane-head-focus']);
-    const headIdleRgb = hexRgb(tk['--pane-head-idle']);
 
     assert.equal(tk['--wt-bar-bg'], tk['--d-shell-bg'], `${label}顶栏与外托盘应同底消补丁`);
-    assert.equal(tk['--pane-head-focus'], tk['--d-paper-bg'], `${label}聚焦窗格头应与大通纸同底`);
-    assert.equal(tk['--pane-head-idle'], tk['--d-paper-bg'], `${label}副窗格头应与大通纸同底，不再涂灰打补丁`);
     assert.ok(lum(paperRgb) > lum(shellRgb) && lum(compRgb) >= lum(paperRgb), `${label}桌面表面应按 L0 托盘 < L1 通纸 <= L2 输入浮卡单调递进`);
     assert.ok(lum(onTabRgb) >= lum(paneTabRgb) && lum(paneTabRgb) > lum(barRgb), `${label}顶栏标签应按 激活签 >= 副窗格签 > 托盘底 逐级抬升`);
 
@@ -324,15 +320,12 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
     assert.ok(ratio(hexRgb(tk['--ink']), onTabRgb) >= 7, `${label}激活签文字对比度不足`);
     assert.ok(ratio(hexRgb(tk['--wt-tab-pane-ink']), paneTabRgb) >= 7, `${label}在屏副窗格签文字对比度不足`);
     assert.ok(ratio(hexRgb(tk['--wt-tab-idle-ink']), barRgb) >= 4.5, `${label}后台签文字相对托盘底对比度不足 AA`);
-    assert.ok(ratio(hexRgb(tk['--ink']), headFocusRgb) >= 7, `${label}聚焦窗格头文字对比度不足`);
-    assert.ok(ratio(hexRgb(tk['--pane-head-idle-ink']), headIdleRgb) >= 4.5, `${label}未聚焦窗格头文字对比度不足 AA`);
   }
 
   const dcss = read('cv/desktop-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   const ccss = read('cv/chat-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.match(dcss, /\.wt-bar\s*\{[^}]*background:\s*var\(--ui-page\)/u);
+  assert.match(dcss, /\.ptb\s*\{[^}]*background:\s*var\(--ui-page\)/u);
   assert.match(dcss, /\.wt-tab\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
-  assert.match(dcss, /\.wt-home\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
   assert.match(dcss, /\.tabs a\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
   assert.match(ccss, /\.d-comp-dock \.composer\s*\{[^}]*border-radius:\s*var\(--ui-r-capsule\)[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-card\)/u, '桌面输入卡须为大圆角柔影浮卡');
   assert.match(ccss, /\.d-comp-dock \.composer:focus-within\s*\{[^}]*box-shadow:\s*var\(--ui-shadow-raised\)/u, '聚焦输入卡须带清晰抬升阴影');
@@ -447,19 +440,18 @@ test('跨层话题配色守卫（方案 A v2 降饱和轻彩 --ui-tid-* + 12 色
   assert.match(dcss, /\.a-side\s+\.a-tlogo\s+\.a-tbadge\s*\{[^}]*height:\s*18px/u, '全宽侧栏轻彩 T 号胶囊须保持 18px 紧凑尺寸');
   assert.doesNotMatch(dcss, /\.a-side\s+\.a-tlogo\s+\.a-tbadge\s*\{[^}]*(?:color|background)\s*:/u, '侧栏轻彩 T 号胶囊不得覆写 badge.css 的降饱和轻彩底字');
 
-  const wtBar = read('cv/WorkTabBar.tsx');
-  assert.match(wtBar, /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, '顶部工作标签栏话题签须复用 TopicBadge 降饱和轻彩 T 号');
-  assert.doesNotMatch(wtBar, /<span\s+className="wt-code">/u, '顶部工作标签栏不得退回纯灰字 span.wt-code');
+  const wtBar = read('cv/PaneTabBar.tsx');
+  assert.match(wtBar, /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, '窗格标签栏话题签须复用 TopicBadge 降饱和轻彩 T 号');
+  assert.doesNotMatch(wtBar, /<span\s+className="wt-code">/u, '窗格标签栏不得退回纯灰字 span.wt-code');
   const wtCodeRule = dcss.match(/\.cv:not\(\.m\)\s+\.wt-code\s*\{[^}]*\}/u);
   assert.ok(wtCodeRule, 'desktop-v4.css 须保留 .wt-code 紧凑尺寸规则');
-  assert.match(wtCodeRule[0], /height:\s*18px/u, '顶签栏轻彩 T 号胶囊高度须紧凑控制在 18px');
-  assert.doesNotMatch(wtCodeRule[0], /(?:color|background)\s*:/u, '顶签栏 .wt-code 不得把轻彩 T 号覆写成纯灰字或洗底');
+  assert.match(wtCodeRule[0], /height:\s*18px/u, '标签栏轻彩 T 号胶囊高度须紧凑控制在 18px');
+  assert.doesNotMatch(wtCodeRule[0], /(?:color|background)\s*:/u, '标签栏 .wt-code 不得把轻彩 T 号覆写成纯灰字或洗底');
 
   const splitCss = read('cv/split-pane.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.doesNotMatch(splitCss, /\.wt-tab\.in-pane:not\(\.on\)\s+\.wt-code\s*\{[^}]*color\s*:/u, '分屏在屏副签不得把轻彩 T 号覆写成纯灰字');
+  assert.doesNotMatch(splitCss, /\.sp-hd\b|\.wt-pidx\b|\.sp-idx\b|\.side-pane-idx\b|\.sp-sw\b/u, 'split-pane.css 不得残留旧窗格头、1..4 序号或四格切换器规则');
   const splitChrome = read('cv/SplitChrome.tsx');
-  assert.match(splitChrome, /<TopicBadge\s+number=\{meta\.topicNumber\}\s+className="sp-code"\s*\/>/u, '分屏话题窗格头须复用同源 TopicBadge 轻彩 T 号');
-  assert.doesNotMatch(splitCss, /\.sp-code(?!:not\(\.a-tbadge\))\s*\{[^}]*color\s*:/u, '分屏窗格头 .sp-code 灰字规则不得覆盖 .a-tbadge 轻彩胶囊');
+  assert.doesNotMatch(splitChrome, /SplitPaneHeader/u, 'SplitChrome.tsx 不得残留旧 36px SplitPaneHeader');
   const chatCss = read('cv/chat-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.doesNotMatch(chatCss, /\.cv\s+\.msg\s+\.who\s+span\s*\{/u, '消息头次文字样式不得用宽泛 span 覆写发言人 .a-tbadge 字色');
   assert.match(side, /data-testid="side-pin-mark"/u, '已置顶话题行须在时间左侧渲染柔和置顶微标');

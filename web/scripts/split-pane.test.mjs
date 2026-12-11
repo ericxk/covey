@@ -4,50 +4,79 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import * as SL from '../client/src/cv/splitLayout.ts';
 import {
   AUTO_MINI_SIDE_MAX_W,
+  BOARD_TAB_ID,
+  MAX_PANE_GROUPS,
   MIN_PANE_H,
   MIN_PANE_W,
   MIN_SPLIT_VIEWPORT_W,
-  canUseMode,
-  clampCols3,
+  PANE_LAYOUT_KEY,
+  RATIO_MAX,
+  RATIO_MIN,
+  SPLIT_SESSION_V1_KEY,
+  allTabsOf,
+  bottomRightGroupIdOf,
+  canSplitActive,
+  canSplitTo,
   clampSplitRatio,
-  closeBatchTabsAcrossPanesPure,
-  closePanePure,
-  closeTabAcrossPanesPure,
+  closeGroupPure,
+  closeTabPure,
+  closeTabsPure,
   collectFetchingTopicKeys,
-  createInitialSplitState,
-  dockTargetToPanePure,
-  effectiveModeForViewport,
+  cornerOfGroup,
+  createInitialPaneLayout,
+  dropOnGroupPure,
+  dropOnTabBarPure,
+  findLeaf,
+  focusGroupPure,
+  focusedPaneOf,
+  leafTargetOf,
+  leavesOf,
+  loadPaneLayout,
   matchSplitShortcut,
+  mergeGroupPure,
+  migratePaneLayoutV1,
   moveFocusByDirectionPure,
+  moveTabPure,
+  neighborGroupId,
   nextMenuFocusIndex,
-  openInNewSplitPure,
-  openInPanePure,
-  paneCornerOf,
-  paneGridPlacement,
+  openBesidePure,
+  openBoardPure,
+  openTabPure,
+  openTargetPure,
+  paneGeometry,
   paneMoreCapabilities,
   paneSlotKey,
   paneTargetHash,
   paneTargetId,
   paneTargetPath,
   paneTargetSearch,
+  paneViewOf,
+  parsePaneLayout,
   parsePaneTarget,
-  parseStoredSplitPref,
-  parseStoredSplitState,
   parseTargetObj,
-  pruneSplitPanesPure,
-  resetRatiosPure,
+  promoteTabPure,
+  pruneGroupTabsPure,
+  resetSplitRatioPure,
+  resolveDropPure,
   resolveDropZone,
   resolvePaneLocation,
   resolveShortcutActiveTabId,
-  setSplitModePure,
+  rootSplitDirOf,
+  serializePaneLayout,
+  setSplitRatioPure,
   shouldAutoMiniSideForSplit,
-  smartFillTargets,
-  smartRefillOtherPanesPure,
-  toggleMaximizePanePure,
+  splitActiveRightPure,
+  splitRatioVar,
+  targetToWorkTab,
+  toggleMaximizeGroupPure,
+  visibleGroupsOf,
+  visiblePanesOf,
+  workTabToTarget,
 } from '../client/src/cv/splitLayout.ts';
-import { createPreviewScrollTracker, isInModalOverlay, matchTabShortcut, pruneTabs } from '../client/src/cv/workTabs.ts';
+import { WORK_TABS_KEY, createPreviewScrollTracker, isInModalOverlay, matchTabShortcut, mightBeWorkBarShortcut, parseStoredTabs, parseWorkRoute, pruneTabs, tabId, tabPath } from '../client/src/cv/workTabs.ts';
 import { stripOneShotSearchParams } from '../client/src/cv/topicSlot.ts';
 import { shouldAdvanceReadCursor, shouldAutoFollowPull } from '../client/src/cv/scrollFollow.ts';
 import {
@@ -107,7 +136,92 @@ function makeSnap(overrides = {}) {
   };
 }
 
-test('路由解析与规范标识：覆盖看板、管家、话题（含 query）与专项子视图', () => {
+/* ---------- 窗格分组二叉树状态机：用例里常用的小工具 ---------- */
+
+const T = (key, extra = {}) => ({ type: 'topic', key, ...extra });
+const leaf = (id, tabs, active) => ({ type: 'leaf', id, tabs, activeTabId: active ?? (tabs.length ? tabId(tabs[0]) : BOARD_TAB_ID) });
+const split = (id, dir, a, b, ratio = 0.5) => ({ type: 'split', id, dir, ratio, a, b });
+const layout = (root, focusedGroupId = leavesOf(root)[0].id, extra = {}) => ({ version: 2, root, focusedGroupId, maximizedGroupId: null, flashGroupId: null, flashSeq: 0, ...extra });
+const shape = (st) => leavesOf(st.root).map((l) => [l.id, l.tabs.map(tabId), l.activeTabId]);
+const urlOf = (st) => paneTargetPath(focusedPaneOf(st).target);
+const EDGES = ['left', 'right', 'top', 'bottom'];
+
+/** 状态机不变量：每一步操作之后都必须成立 */
+function assertInvariants(st, msg = '') {
+  const leaves = leavesOf(st.root);
+  assert.ok(leaves.length >= 1 && leaves.length <= MAX_PANE_GROUPS, `${msg} 分组数须在 1..4，实际 ${leaves.length}`);
+  const nodeIdSeen = new Set();
+  const walk = (n) => {
+    assert.ok(!nodeIdSeen.has(n.id), `${msg} 节点 id 重复：${n.id}`);
+    nodeIdSeen.add(n.id);
+    if (n.type === 'split') {
+      assert.ok(n.ratio >= RATIO_MIN - 1e-9 && n.ratio <= RATIO_MAX + 1e-9, `${msg} 比例越界 ${n.ratio}`);
+      assert.ok(n.dir === 'row' || n.dir === 'col');
+      walk(n.a);
+      walk(n.b);
+    }
+  };
+  walk(st.root);
+  const tabSeen = new Set();
+  let boards = 0;
+  for (const l of leaves) {
+    assert.ok(l.tabs.length <= 12, `${msg} 单组标签超上限`);
+    assert.ok(l.tabs.filter((t) => t.preview).length <= 1, `${msg} 分组 ${l.id} 出现两个预览签`);
+    for (const t of l.tabs) {
+      assert.ok(!tabSeen.has(tabId(t)), `${msg} 标签 ${tabId(t)} 同时出现在两个分组`);
+      tabSeen.add(tabId(t));
+    }
+    if (l.activeTabId === BOARD_TAB_ID) boards += 1;
+    else assert.ok(l.tabs.some((t) => tabId(t) === l.activeTabId), `${msg} 分组 ${l.id} 的当前标签不在它自己的标签里`);
+    if (leaves.length > 1) assert.ok(l.tabs.length > 0 || l.activeTabId === BOARD_TAB_ID, `${msg} 多分组时出现空格 ${l.id}`);
+  }
+  assert.ok(boards <= 1, `${msg} 看板同时出现在 ${boards} 格`);
+  assert.ok(leaves.some((l) => l.id === st.focusedGroupId), `${msg} 聚焦分组不存在`);
+  if (st.maximizedGroupId !== null) {
+    assert.ok(leaves.length > 1 && leaves.some((l) => l.id === st.maximizedGroupId), `${msg} 最大化分组无效`);
+  }
+  // 几何：各分组铺满舞台、互不重叠
+  const geo = paneGeometry(st.root);
+  const area = geo.leaves.reduce((acc, g) => acc + g.rect.w * g.rect.h, 0);
+  assert.ok(Math.abs(area - 1) < 1e-9, `${msg} 分组面积之和须为 1，实际 ${area}`);
+  for (const g of geo.leaves) {
+    assert.ok(g.rect.x >= -1e-9 && g.rect.y >= -1e-9 && g.rect.x + g.rect.w <= 1 + 1e-9 && g.rect.y + g.rect.h <= 1 + 1e-9, `${msg} 分组越出舞台`);
+  }
+  for (let i = 0; i < geo.leaves.length; i += 1) {
+    for (let j = i + 1; j < geo.leaves.length; j += 1) {
+      const a = geo.leaves[i].rect;
+      const b = geo.leaves[j].rect;
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+      const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+      assert.ok(ox <= 1e-9 || oy <= 1e-9, `${msg} 分组 ${geo.leaves[i].id} 与 ${geo.leaves[j].id} 重叠`);
+    }
+  }
+  assert.equal(geo.sashes.length, leaves.length - 1, `${msg} 分割线数须等于劈分次数`);
+  // 托管水印：任何视口下可见分组里恰好一格贴右下角，且它的几何确实碰到右下角
+  for (const vw of [1440, 800]) {
+    const vis = visibleGroupsOf(st, vw);
+    const corners = vis.filter((l) => cornerOfGroup(st, l.id, vw) === 'bottom-right');
+    assert.equal(corners.length, 1, `${msg} 视口 ${vw} 下右下角分组须唯一`);
+    if (paneViewOf(st, vw) === 'split') {
+      const r = geo.leaves.find((g) => g.id === corners[0].id).rect;
+      assert.ok(Math.abs(r.x + r.w - 1) < 1e-9 && Math.abs(r.y + r.h - 1) < 1e-9, `${msg} 右下角分组几何不在右下角`);
+    }
+  }
+}
+
+/** 可复现的伪随机数（mulberry32） */
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('路由解析与规范标识：看板、管家、话题（含 query）、专项子视图与预留的内置网页标签', () => {
   assert.deepEqual(parsePaneTarget('/'), { kind: 'board' });
   assert.deepEqual(parsePaneTarget('/butler'), { kind: 'butler' });
   assert.deepEqual(parsePaneTarget('/topics/t-1', '?seq=3'), { kind: 'topic', key: 't-1', search: '?seq=3' });
@@ -121,263 +235,536 @@ test('路由解析与规范标识：覆盖看板、管家、话题（含 query�
   assert.equal(paneSlotKey({ kind: 'butler' }), '/butler');
   assert.equal(paneSlotKey({ kind: 'topic', key: 't-1' }), 'dyn:topic:t-1');
   assert.equal(paneSlotKey({ kind: 'project', key: 'p1', sub: '/brief' }), 'dyn:project:p1');
+
+  // 内置网页 / CUA 标签：类型层与路由、保活槽位、持久化都已就位，网址与操作方记在标签上
+  const web = { kind: 'browser', key: 'w-1', url: 'https://example.invalid/a', controlMode: 'cua', boundTopicKey: 't-1' };
+  assert.equal(paneTargetPath(web), '/browser/w-1');
+  assert.equal(paneTargetId(web), 'browser:w-1');
+  assert.equal(paneSlotKey(web), 'dyn:browser:w-1');
+  assert.deepEqual(parsePaneTarget('/browser/w-1'), { kind: 'browser', key: 'w-1', url: '', controlMode: 'human' });
+  const webTab = targetToWorkTab(web);
+  assert.deepEqual(webTab, { type: 'browser', key: 'w-1', browser: { url: 'https://example.invalid/a', controlMode: 'cua', boundTopicKey: 't-1' } });
+  assert.deepEqual(workTabToTarget(webTab), web);
+  assert.equal(tabPath(webTab), '/browser/w-1');
+  assert.deepEqual(parseWorkRoute('/browser/w-1'), { type: 'browser', key: 'w-1' });
+  assert.deepEqual(parseTargetObj(web), web);
+  assert.deepEqual(parseStoredTabs(JSON.stringify([{ type: 'browser', key: 'w-1', browser: { url: 'https://example.invalid/a', controlMode: 'bogus' } }])),
+    [{ type: 'browser', key: 'w-1', browser: { url: 'https://example.invalid/a', controlMode: 'human' } }], '操作方不认识时按人自己操作');
+  // 地址栏只认出是哪一页网页会话：已开着的网页签沿用标签上记着的网址
+  const opened = openTabPure(createInitialPaneLayout(), webTab).state;
+  const again = openTargetPure(opened, parsePaneTarget('/browser/w-1')).state;
+  assert.equal(focusedPaneOf(again).target.url, 'https://example.invalid/a');
+  assert.equal(focusedPaneOf(again).target.controlMode, 'cua');
 });
 
-test('模式切换与空槽智能填充：单/双/三(主次1+2)/三列/四开去重，优先级严格遵循未上屏标签→看板→活跃话题→管家→专项', () => {
-  const snap = makeSnap();
-  const tabs = [
-    { type: 'topic', key: 't-idle' },
-    { type: 'topic', key: 't-done', preview: true },
-  ];
-  const s1 = createInitialSplitState({ kind: 'topic', key: 't-idle' });
+test('打开标签：已开的不复制第二份、在别组就切过去轻闪；每组只有一个预览签，别组的预览签不受影响', () => {
+  let st = createInitialPaneLayout();
+  assert.equal(urlOf(st), '/', '没有标签时看看板');
+  st = openTabPure(st, T('a')).state;
+  st = openTabPure(st, T('b'), { preview: true }).state;
+  st = openTabPure(st, T('c'), { preview: true }).state;
+  assert.deepEqual(shape(st), [['g1', ['topic:a', 'topic:c'], 'topic:c']], '预览签原地顶替这一组唯一的预览签');
+  assert.equal(allTabsOf(st)[1].preview, true);
 
-  // 单→双：优先补未上屏工作标签 t-done
-  const s2 = setSplitModePure(s1, 'split-2', tabs, snap);
-  assert.equal(s2.mode, 'split-2');
-  assert.equal(s2.panes.length, 2);
-  assert.equal(paneTargetId(s2.panes[1].target), 'topic:t-done');
+  // 从地址栏回到已有的预览签不会顺手转正（保持原样）；明确要常驻（双击侧栏）才转正
+  const kept = openTabPure(st, T('c')).state;
+  assert.equal(allTabsOf(kept)[1].preview, true);
+  const promoted = openTabPure(st, T('c'), { preview: false }).state;
+  assert.equal(allTabsOf(promoted)[1].preview, undefined);
+  assert.equal(promoteTabPure(st, 'topic:c').root.tabs[1].preview, undefined, '双击标签、正文交互转正');
+  assert.equal(promoteTabPure(promoted, 'topic:c'), promoted, '已是常驻签原样返回');
 
-  // 双→三（主次 1+2）：默认左列 0.52，补看板
-  const s3 = setSplitModePure(s2, 'split-3', tabs, snap);
-  assert.equal(s3.mode, 'split-3');
-  assert.equal(s3.panes.length, 3);
-  assert.equal(s3.ratios.col, 0.52);
-  assert.equal(paneTargetId(s3.panes[2].target), 'board');
+  // 两组各自有预览签：在 g2 再开预览签只顶替 g2 自己的
+  let two = layout(split('s1', 'row', leaf('g1', [T('a'), T('p1', { preview: true })], 'topic:p1'), leaf('g2', [T('b'), T('p2', { preview: true })], 'topic:p2')), 'g2');
+  two = openTabPure(two, T('p3'), { preview: true }).state;
+  assert.deepEqual(shape(two), [['g1', ['topic:a', 'topic:p1'], 'topic:p1'], ['g2', ['topic:b', 'topic:p3'], 'topic:p3']]);
 
-  // 三→四（2×2）：补最紧急话题 t-wait（等你优先于在做）
-  const s4 = setSplitModePure(s3, 'split-4', tabs, snap);
-  assert.equal(s4.mode, 'split-4');
-  assert.equal(s4.panes.length, 4);
-  assert.equal(paneTargetId(s4.panes[3].target), 'topic:t-wait');
-  const uniqueIds = new Set(s4.panes.map((p) => paneTargetId(p.target)));
-  assert.equal(uniqueIds.size, 4, '四开各格目标互不重复');
+  // 已在别组打开：不复制，切焦过去并轻闪
+  const res = openTabPure(two, T('a'));
+  assert.equal(res.focusedExisting, true);
+  assert.equal(res.state.focusedGroupId, 'g1');
+  assert.equal(res.state.flashGroupId, 'g1');
+  assert.equal(res.state.flashSeq, two.flashSeq + 1);
+  assert.equal(allTabsOf(res.state).length, allTabsOf(two).length);
 
-  // 聚焦第 4 格时缩回双开：优先保留聚焦格
-  const focused4 = { ...s4, focusedPaneId: s4.panes[3].id };
-  const back2 = setSplitModePure(focused4, 'split-2', tabs, snap);
-  assert.equal(back2.panes.length, 2);
-  assert.ok(back2.panes.some((p) => p.id === s4.panes[3].id), '减格时必须保留当前聚焦格');
+  // 看板全站只出现在一格：别格已在看看板时回看板 = 切过去
+  const withBoard = layout(split('s1', 'row', leaf('g1', [], BOARD_TAB_ID), leaf('g2', [T('x')])), 'g2');
+  const toBoard = openBoardPure(withBoard);
+  assert.equal(toBoard.focusedExisting, true);
+  assert.equal(toBoard.state.focusedGroupId, 'g1');
+  // 非聚焦格自动跳回看板（它那页已失效）而看板已在别格：直接关掉那一页，不抢焦点也不出第二个看板
+  const silentBoard = openBoardPure(layout(split('s1', 'row', leaf('g1', [], BOARD_TAB_ID), leaf('g2', [T('gone')])), 'g1'), { groupId: 'g2', preserveFocus: true });
+  assert.deepEqual(shape(silentBoard.state), [['g1', [], BOARD_TAB_ID]]);
+  assert.equal(silentBoard.state.focusedGroupId, 'g1');
 
-  // 智能填充其余格
-  const refilled = smartRefillOtherPanesPure(s2, [], snap);
-  assert.equal(paneTargetId(refilled.panes[0].target), 'topic:t-idle');
-  assert.equal(paneTargetId(refilled.panes[1].target), 'board');
+  // 标签带停留位置：专项子视图切走再切回回到原处，地址栏以这次为准
+  let proj = openTargetPure(createInitialPaneLayout(), parsePaneTarget('/projects/p1/brief')).state;
+  assert.equal(urlOf(proj), '/projects/p1/brief');
+  proj = openTargetPure(proj, { kind: 'topic', key: 'z' }).state;
+  assert.equal(paneTargetPath(workTabToTarget(allTabsOf(proj)[0])), '/projects/p1/brief');
+  proj = openTargetPure(proj, parsePaneTarget('/projects/p1')).state;
+  assert.equal(urlOf(proj), '/projects/p1', '从地址栏进来以地址栏为准');
 
-  // smartFillTargets 独立顺序验证
-  const fills = smartFillTargets(new Set(['topic:t-idle']), 4, [], snap);
-  assert.deepEqual(fills.map(paneTargetId), ['board', 'topic:t-wait', 'topic:t-run', 'topic:t-done']);
+  // 每组标签上限 12，超出挤掉最早打开、且不是当前的那张
+  let many = createInitialPaneLayout();
+  for (let i = 1; i <= 15; i += 1) many = openTabPure(many, T(`m${i}`)).state;
+  assert.equal(allTabsOf(many).length, 12);
+  assert.equal(allTabsOf(many)[0].key, 'm4');
+  assertInvariants(many);
 });
 
-test('右下角唯一叶子窗格判定（托管水印避让依据）与平铺 CSS Grid 定位', () => {
-  // single
-  assert.equal(paneCornerOf('single', 'row', 0, null, 'p1'), 'bottom-right');
-  // split-2 row & col：仅索引 1 为 bottom-right
-  assert.equal(paneCornerOf('split-2', 'row', 0, null, 'p1'), 'other');
-  assert.equal(paneCornerOf('split-2', 'row', 1, null, 'p2'), 'bottom-right');
-  assert.equal(paneCornerOf('split-2', 'col', 0, null, 'p1'), 'other');
-  assert.equal(paneCornerOf('split-2', 'col', 1, null, 'p2'), 'bottom-right');
-  // split-3 (1+2)：仅右下格（索引 2）为 bottom-right
-  assert.deepEqual([0, 1, 2].map((i) => paneCornerOf('split-3', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'bottom-right']);
-  // split-3-cols：仅最右列（索引 2）为 bottom-right
-  assert.deepEqual([0, 1, 2].map((i) => paneCornerOf('split-3-cols', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'bottom-right']);
-  // split-4 (2×2)：仅右下格（索引 3）为 bottom-right
-  assert.deepEqual([0, 1, 2, 3].map((i) => paneCornerOf('split-4', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'other', 'bottom-right']);
-  // 临时最大化：只有最大化那一格是 bottom-right
-  assert.equal(paneCornerOf('split-4', 'row', 0, 'p1', 'p1'), 'bottom-right');
-  assert.equal(paneCornerOf('split-4', 'row', 3, 'p1', 'p4'), 'other');
+test('单标签约束：只剩 1 张时不拆空格、拖到自己边缘不给落位预览；从侧栏拖入另一项才劈出第二格', () => {
+  const one = openTabPure(createInitialPaneLayout(), T('a')).state;
+  assert.equal(canSplitActive(one), false, '仅 1 张时不显示「向右拆分」');
+  assert.equal(splitActiveRightPure(one), one, '⌥\\ 原样返回，不凑数');
+  for (const zone of EDGES) {
+    assert.equal(canSplitTo(one, T('a'), 'g1'), false);
+    assert.equal(resolveDropPure(one, T('a'), 'g1', zone), null, `拖唯一标签到自己 ${zone} 边缘不亮落位框`);
+    assert.equal(dropOnGroupPure(one, T('a'), 'g1', zone), one, '松手无副作用');
+  }
+  assert.equal(resolveDropPure(one, T('a'), 'g1', 'center'), null, '拖回自己中央也不亮框');
+  assert.equal(resolveDropPure(one, null, 'g1', 'right'), null, '看板不是标签，拖不动');
 
-  // 平铺 CSS Grid 定位验证（三开左主跨两行）
-  assert.deepEqual(paneGridPlacement('split-3', 'row', 0, false), { gridColumn: '1', gridRow: '1 / 3' });
-  assert.deepEqual(paneGridPlacement('split-3', 'row', 1, false), { gridColumn: '2', gridRow: '1' });
-  assert.deepEqual(paneGridPlacement('split-3', 'row', 2, false), { gridColumn: '2', gridRow: '2' });
-  assert.deepEqual(paneGridPlacement('split-4', 'row', 3, false), { gridColumn: '2', gridRow: '2' });
+  // 侧栏拖入另一项到右边缘：劈出第二格并聚焦新格
+  assert.deepEqual(resolveDropPure(one, T('b'), 'g1', 'right'), { kind: 'split', zone: 'right' });
+  const two = dropOnGroupPure(one, T('b'), 'g1', 'right');
+  assert.deepEqual(shape(two), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b'], 'topic:b']]);
+  assert.equal(two.focusedGroupId, 'g2');
+  assert.equal(two.root.dir, 'row');
+
+  // 拖到上边缘：上下劈分，新格在上
+  const top = dropOnGroupPure(one, T('b'), 'g1', 'top');
+  assert.equal(top.root.dir, 'col');
+  assert.equal(top.root.a.tabs[0].key, 'b');
+
+  // 0 标签（只看看板）也能从侧栏拖入劈出第二格：左看板、右新页
+  const board = dropOnGroupPure(createInitialPaneLayout(), T('b'), 'g1', 'right');
+  assert.deepEqual(shape(board), [['g1', [], BOARD_TAB_ID], ['g2', ['topic:b'], 'topic:b']]);
+  assertInvariants(board);
+
+  // 至少 2 张时 ⌥\ 把当前标签拆到右边，原组保留其余标签
+  const pair = openTabPure(one, T('b')).state;
+  assert.equal(canSplitActive(pair), true);
+  const right = splitActiveRightPure(pair);
+  assert.deepEqual(shape(right), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b'], 'topic:b']]);
 });
 
-test('分割比例夹紧（30%-70% 且 >=360x300px）、1024 自动 52px 图标轨与 <880 软退单屏保状态', () => {
+test('关标签与合拢：关掉某组最后一张就剪掉那一格、兄弟撑满，焦点落到顶替它的分组；全站关光回看板', () => {
+  // 左 a | 右（上 b,c / 下 d）
+  const st = layout(split('s1', 'row', leaf('g1', [T('a')]), split('s2', 'col', leaf('g2', [T('b'), T('c')], 'topic:c'), leaf('g3', [T('d')]))), 'g3');
+  assertInvariants(st);
+  // 关当前标签切到右邻，再到左邻
+  const c1 = closeTabPure(st, 'topic:c');
+  assert.deepEqual(shape(c1)[1], ['g2', ['topic:b'], 'topic:b']);
+  // 关掉 g3 最后一张：g3 剪掉，g2 撑满右列，焦点落到 g2
+  const c2 = closeTabPure(st, 'topic:d');
+  assert.deepEqual(shape(c2), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b', 'topic:c'], 'topic:c']]);
+  assert.equal(c2.focusedGroupId, 'g2');
+  assert.equal(c2.root.type, 'split');
+  assert.equal(c2.root.b.id, 'g2', '兄弟顶替被剪掉的那片叶子的父节点位置');
+  // 关掉左边唯一一张：剩下右边两组变成新的根
+  const c3 = closeTabPure(st, 'topic:a');
+  assert.equal(c3.root.type, 'split');
+  assert.equal(c3.root.dir, 'col');
+  // 全部关光：回看板
+  const all = closeTabsPure(st, ['topic:a', 'topic:b', 'topic:c', 'topic:d']);
+  assert.deepEqual(shape(all), [[all.root.id, [], BOARD_TAB_ID]]);
+  assert.equal(urlOf(all), '/');
+  assert.equal(all.maximizedGroupId, null);
+
+  // 这组正在看看板时关掉它的最后一张后台标签：保留只看看板的这一格，不剪掉用户正在看的看板
+  const boardBg = layout(split('s1', 'row', leaf('g1', [T('a')], BOARD_TAB_ID), leaf('g2', [T('b')])), 'g1');
+  assert.deepEqual(shape(closeTabPure(boardBg, 'topic:a')), [['g1', [], BOARD_TAB_ID], ['g2', ['topic:b'], 'topic:b']]);
+  // 关掉这一格的看板视图：没有标签可切时剪掉这一格
+  assert.deepEqual(shape(closeTabPure(closeTabPure(boardBg, 'topic:a'), BOARD_TAB_ID, 'g1')), [['g2', ['topic:b'], 'topic:b']]);
+
+  // 关整组（⌥⇧W）：连同标签一起关；合并分组：标签一张不丢挪到相邻组
+  const closedGroup = closeGroupPure(st, 'g2');
+  assert.deepEqual(allTabsOf(closedGroup).map(tabId), ['topic:a', 'topic:d']);
+  const merged = mergeGroupPure(layout(split('s1', 'row', leaf('g1', [T('a'), T('p', { preview: true })], 'topic:p'), leaf('g2', [T('b'), T('q', { preview: true })])), 'g2'), 'g2');
+  assert.deepEqual(shape(merged), [['g1', ['topic:a', 'topic:p', 'topic:b', 'topic:q'], 'topic:b']]);
+  assert.equal(merged.root.tabs.filter((t) => t.preview).length, 1, '并入后一组仍只有一个预览签');
+  assert.equal(mergeGroupPure(createInitialPaneLayout(T('a')), 'g1').root.id, 'g1', '只有一组时没有可并的相邻组');
+
+  // 最大化的那组被剪掉时最大化自动解除
+  const maxed = { ...st, maximizedGroupId: 'g3' };
+  assert.equal(closeTabPure(maxed, 'topic:d').maximizedGroupId, null);
+});
+
+test('挪动与拖放：同组换位、跨组移签（拖动即转正，原组拿空就合拢）、四周 28% 边缘劈分、满 4 格退为并入', () => {
+  const st = layout(split('s1', 'row', leaf('g1', [T('a'), T('b'), T('c')]), leaf('g2', [T('d', { preview: true })])), 'g1');
+  // 同组换位
+  const re = moveTabPure(st, 'topic:c', 'g1', 0);
+  assert.deepEqual(shape(re)[0][1], ['topic:c', 'topic:a', 'topic:b']);
+  assert.equal(moveTabPure(st, 'topic:a', 'g1', 0), st, '位置不变原样返回');
+  // 跨组移签：插到指定位置、转正、切焦过去
+  const across = moveTabPure(st, 'topic:b', 'g2', 0);
+  assert.deepEqual(shape(across), [['g1', ['topic:a', 'topic:c'], 'topic:a'], ['g2', ['topic:b', 'topic:d'], 'topic:b']]);
+  assert.equal(across.focusedGroupId, 'g2');
+  assert.equal(allTabsOf(across).find((t) => t.key === 'b').preview, undefined);
+  // 把 g2 唯一的预览签拖进 g1 中央：转正并入，g2 合拢
+  assert.deepEqual(resolveDropPure(st, T('d'), 'g1', 'center'), { kind: 'into' });
+  const into = dropOnGroupPure(st, T('d', { preview: true }), 'g1', 'center');
+  assert.deepEqual(shape(into), [['g1', ['topic:a', 'topic:b', 'topic:c', 'topic:d'], 'topic:d']]);
+  assert.equal(into.root.tabs[3].preview, undefined, '拖动即转正');
+  // 把 g1 的 b 拖到 g2 下边缘：劈出新格
+  const below = dropOnGroupPure(st, T('b'), 'g2', 'bottom');
+  assert.equal(leavesOf(below.root).length, 3);
+  assert.equal(below.root.b.type, 'split');
+  assert.equal(below.root.b.dir, 'col');
+  assert.equal(leavesOf(below.root)[2].tabs[0].key, 'b');
+  // g2 唯一的 d 拖到 g1 右边缘：g2 拿空剪掉、在 g1 右边劈出新格，总格数不变
+  const moved = dropOnGroupPure(st, T('d'), 'g1', 'right');
+  assert.equal(leavesOf(moved.root).length, 2);
+  assert.deepEqual(leavesOf(moved.root).map((l) => l.tabs.map(tabId)), [['topic:a', 'topic:b', 'topic:c'], ['topic:d']]);
+
+  // 4 格已满：边缘拖入不再劈分，退为并入目标组（落位框显示「移入此窗格」）；已满时把某组唯一的标签拆到别处仍可（净增为 0）
+  const four = layout(split('s1', 'row', split('s2', 'col', leaf('g1', [T('a'), T('a2')]), leaf('g3', [T('c')])), split('s3', 'col', leaf('g2', [T('b')]), leaf('g4', [T('d')]))), 'g1');
+  assertInvariants(four);
+  assert.equal(canSplitTo(four, T('new'), 'g2'), false);
+  assert.deepEqual(resolveDropPure(four, T('new'), 'g2', 'right'), { kind: 'into' });
+  assert.equal(leavesOf(dropOnGroupPure(four, T('new'), 'g2', 'right').root).length, 4);
+  assert.equal(canSplitTo(four, T('d'), 'g1'), true, 'g4 唯一的标签挪走后 g4 合拢，净增为 0');
+  assert.equal(leavesOf(dropOnGroupPure(four, T('d'), 'g1', 'left').root).length, 4);
+  assert.equal(canSplitTo(four, T('a2'), 'g1'), false, '从 g1 自己拆出会变成 5 格');
+  assert.equal(resolveDropPure(four, T('a2'), 'g1', 'right'), null, '自己这组且拆不了时不亮框');
+});
+
+test('在旁边打开（⌥ 点击 / ⌘K ⌥回车）：已开就切过去，已分组就开在相邻组，只有一组就在右边劈出', () => {
+  const one = openTabPure(createInitialPaneLayout(), T('a')).state;
+  const s2 = openBesidePure(one, { kind: 'topic', key: 'b' });
+  assert.deepEqual(shape(s2), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b'], 'topic:b']]);
+  assert.equal(s2.focusedGroupId, 'g2');
+  // 已分组：从左组 ⌥ 点开新页，开在右边相邻组
+  const fromLeft = openBesidePure({ ...s2, focusedGroupId: 'g1' }, { kind: 'topic', key: 'c' });
+  assert.deepEqual(shape(fromLeft), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b', 'topic:c'], 'topic:c']]);
+  assert.equal(fromLeft.focusedGroupId, 'g2');
+  // 已在别组打开：切过去并轻闪，不复制
+  const existing = openBesidePure(s2, { kind: 'topic', key: 'a' });
+  assert.equal(existing.focusedGroupId, 'g1');
+  assert.equal(existing.flashGroupId, 'g1');
+  assert.equal(allTabsOf(existing).length, 2);
+  // 看着看板时 ⌥ 点开：左看板、右新页
+  const fromBoard = openBesidePure(createInitialPaneLayout(), { kind: 'topic', key: 'x' });
+  assert.deepEqual(shape(fromBoard), [['g1', [], BOARD_TAB_ID], ['g2', ['topic:x'], 'topic:x']]);
+  // 看板 ⌥ 点开到旁边：单组时劈出只看看板的一格
+  const boardBeside = openBesidePure(one, { kind: 'board' });
+  assert.deepEqual(shape(boardBeside), [['g1', ['topic:a'], 'topic:a'], ['g2', [], BOARD_TAB_ID]]);
+  assertInvariants(boardBeside);
+});
+
+test('几何与托管水印：任意拓扑下二叉树最右最下的叶子唯一挂 bottom-right；窄屏、最大化时随可见那格走', () => {
+  // 左 a | 右（上 b / 下 c）
+  const tri = layout(split('s1', 'row', leaf('g1', [T('a')]), split('s2', 'col', leaf('g2', [T('b')]), leaf('g3', [T('c')]), 0.4), 0.6));
+  const geo = paneGeometry(tri.root);
+  const near = (r, x, y, w, h) => [r.x - x, r.y - y, r.w - w, r.h - h].every((d) => Math.abs(d) < 1e-9);
+  const rectOf = (id) => geo.leaves.find((g) => g.id === id).rect;
+  assert.ok(near(rectOf('g1'), 0, 0, 0.6, 1));
+  assert.ok(near(rectOf('g2'), 0.6, 0, 0.4, 0.4));
+  assert.ok(near(rectOf('g3'), 0.6, 0.4, 0.4, 0.6));
+  // 平铺定位用劈分比例变量表达：拖分割线只改变量，不重画
+  assert.equal(geo.leaves[0].css.width, `calc(var(${splitRatioVar('s1')}, 0.6) * 100%)`);
+  assert.match(geo.leaves[2].css.top, /var\(--sr-s2, 0\.4\)/u);
+  assert.deepEqual(geo.sashes.map((s) => [s.id, s.dir]), [['s1', 'row'], ['s2', 'col']]);
+  assert.equal(bottomRightGroupIdOf(tri.root), 'g3');
+  assert.deepEqual(['g1', 'g2', 'g3'].map((id) => cornerOfGroup(tri, id, 1440)), ['other', 'other', 'bottom-right']);
+  // 左（上 a / 下 b）| 右 c：右边通高那格是右下角
+  const tri2 = layout(split('s1', 'row', split('s2', 'col', leaf('g1', [T('a')]), leaf('g2', [T('b')])), leaf('g3', [T('c')])), 'g1');
+  assert.equal(bottomRightGroupIdOf(tri2.root), 'g3');
+  // 最大化时只有最大化那格；窄屏软退时只有聚焦那格
+  assert.equal(cornerOfGroup({ ...tri, maximizedGroupId: 'g1' }, 'g1', 1440), 'bottom-right');
+  assert.equal(cornerOfGroup({ ...tri, maximizedGroupId: 'g1' }, 'g3', 1440), 'other');
+  assert.equal(cornerOfGroup({ ...tri, focusedGroupId: 'g2' }, 'g2', 800), 'bottom-right');
+  assert.deepEqual(visibleGroupsOf({ ...tri, focusedGroupId: 'g2' }, 800).map((l) => l.id), ['g2'], `<${MIN_SPLIT_VIEWPORT_W}px 软退单屏只露聚焦那格`);
+  assert.deepEqual(visibleGroupsOf(tri, 1024).map((l) => l.id), ['g1', 'g2', 'g3'], '拉宽后无损恢复');
+  assert.equal(paneViewOf(tri, 800), 'single');
+  assert.equal(paneViewOf({ ...tri, maximizedGroupId: 'g2' }, 1440), 'maximized');
+  assert.equal(rootSplitDirOf(tri.root), 'row');
+
+  // 1024 档分屏自动收 52px 图标轨；单屏与 1200+ 不收
+  assert.equal(shouldAutoMiniSideForSplit(tri, 1024), true);
+  assert.equal(shouldAutoMiniSideForSplit(tri, AUTO_MINI_SIDE_MAX_W + 1), false);
+  assert.equal(shouldAutoMiniSideForSplit(createInitialPaneLayout(T('a')), 1024), false);
+  assert.equal(shouldAutoMiniSideForSplit({ ...tri, maximizedGroupId: 'g1' }, 1024), false);
+});
+
+test('方向切焦按屏幕几何找相邻分组、临时最大化不卸载、分割线比例夹紧与双击复位 50/50', () => {
+  // 2×2：左列（g1 上 / g3 下），右列（g2 上 / g4 下）
+  const four = layout(split('s1', 'row', split('s2', 'col', leaf('g1', [T('a')]), leaf('g3', [T('c')])), split('s3', 'col', leaf('g2', [T('b')]), leaf('g4', [T('d')]))), 'g1');
+  const right = moveFocusByDirectionPure(four, 'right');
+  assert.equal(right.focusedGroupId, 'g2');
+  const down = moveFocusByDirectionPure(right, 'down');
+  assert.equal(down.focusedGroupId, 'g4');
+  const left = moveFocusByDirectionPure(down, 'left');
+  assert.equal(left.focusedGroupId, 'g3');
+  assert.equal(moveFocusByDirectionPure(left, 'left'), left, '那个方向没有分组时原样返回');
+  // 左通高 | 右（上 / 下）：从右下往左回到通高那格，从左往右落到中心最对齐的那格
+  const tri = layout(split('s1', 'row', leaf('g1', [T('a')]), split('s2', 'col', leaf('g2', [T('b')]), leaf('g3', [T('c')]), 0.3)), 'g3');
+  assert.equal(moveFocusByDirectionPure(tri, 'left').focusedGroupId, 'g1');
+  assert.equal(neighborGroupId(tri.root, 'g1', 'right'), 'g3', '右侧下格占的高度多，中心更对齐');
+  assert.equal(moveFocusByDirectionPure({ ...four, maximizedGroupId: 'g1' }, 'right').focusedGroupId, 'g1', '最大化时不切焦');
+
+  // 最大化 / 还原：只改 maximizedGroupId 与焦点，树不动（窗格零卸载）
+  const maxed = toggleMaximizeGroupPure(four, 'g3');
+  assert.equal(maxed.maximizedGroupId, 'g3');
+  assert.equal(maxed.focusedGroupId, 'g3');
+  assert.equal(maxed.root, four.root);
+  assert.equal(toggleMaximizeGroupPure(maxed, 'g3').maximizedGroupId, null);
+  assert.equal(toggleMaximizeGroupPure(createInitialPaneLayout(T('a'))).maximizedGroupId, null, '单组不能最大化');
+  assert.equal(focusGroupPure(maxed, 'g1').maximizedGroupId, null, '切到别的分组时还原最大化');
+
+  // 比例：落盘夹紧 30%–70%；拖动时按像素再夹紧 >=360x300；双击复位 50/50
+  assert.equal(setSplitRatioPure(four, 's1', 0.05).root.ratio, RATIO_MIN);
+  assert.equal(setSplitRatioPure(four, 's1', 0.99).root.ratio, RATIO_MAX);
+  assert.equal(setSplitRatioPure(four, 's1', 0.5), four, '比例没变原样返回');
+  const skewed = setSplitRatioPure(setSplitRatioPure(four, 's2', 0.62), 's1', 0.4);
+  assert.equal(resetSplitRatioPure(skewed, 's2').root.a.ratio, 0.5);
+  assert.equal(resetSplitRatioPure(skewed, 's2').root.ratio, 0.4, '只复位双击的那一条');
+  assert.equal(resetSplitRatioPure(skewed).root.ratio, 0.5);
   assert.equal(clampSplitRatio(0.1, 1200, MIN_PANE_W), 0.3);
   assert.equal(clampSplitRatio(0.95, 1200, MIN_PANE_W), 0.7);
-  // 窄舞台 800px 下，360/800 = 0.45，夹紧范围收窄到 [0.45, 0.55]
   assert.equal(clampSplitRatio(0.32, 800, MIN_PANE_W), 0.45);
   assert.equal(clampSplitRatio(0.68, 800, MIN_PANE_W), 0.55);
-  // 纵向 700px 下，300/700 ≈ 0.4286
   assert.ok(clampSplitRatio(0.31, 700, MIN_PANE_H) >= 300 / 700 - 1e-6);
 
-  const [c1, c2] = clampCols3(0.05, 0.8, 1200);
-  assert.ok(c1 >= 360 / 1200 - 1e-6);
-  assert.ok(1 - c1 - c2 >= 360 / 1200 - 1e-6);
-
-  assert.equal(canUseMode('split-3-cols', 1000, 800), false);
-  assert.equal(canUseMode('split-3-cols', 1100, 800), true);
-  assert.equal(canUseMode('split-4', 900, 620), true);
-  assert.equal(canUseMode('split-4', 900, 560), false);
-
-  const s2 = setSplitModePure(createInitialSplitState({ kind: 'board' }), 'split-2', [], makeSnap());
-  assert.equal(effectiveModeForViewport(s2, 800), 'single', `<${MIN_SPLIT_VIEWPORT_W}px 软退单屏`);
-  assert.equal(s2.mode, 'split-2', '软退不破坏底层分屏状态');
-  assert.equal(effectiveModeForViewport(s2, 1024), 'split-2', '拉宽后自动恢复双开');
-  assert.equal(shouldAutoMiniSideForSplit(s2, 1024), true, '1024 分屏自动收 52px 图标轨');
-  assert.equal(shouldAutoMiniSideForSplit(s2, AUTO_MINI_SIDE_MAX_W + 1), false, '1200+ 保留正常侧栏');
-  assert.equal(shouldAutoMiniSideForSplit(createInitialSplitState(), 1024), false, '1024 单屏不强制折叠侧栏');
-});
-
-test('去重切焦轻闪、Option+点击新开分屏与 28% 边缘拖拽停靠', () => {
-  const s2 = openInNewSplitPure(createInitialSplitState({ kind: 'board' }), { kind: 'topic', key: 't1' });
-  assert.equal(s2.mode, 'split-2');
-  assert.equal(s2.focusedPaneId, 'p2');
-
-  // 侧栏点中已在别格（p1）打开的看板 → 直接切焦并触发轻闪，绝不双开
-  const res = openInPanePure(s2, { kind: 'board' });
-  assert.equal(res.focusedExisting, true);
-  assert.equal(res.state.focusedPaneId, 'p1');
-  assert.equal(res.state.flashPaneId, 'p1');
-  assert.equal(res.state.flashSeq, 1);
-  assert.equal(res.state.panes.length, 2);
-
-  // 28% 边缘热区与 44% 中央判定
+  // 28% 边缘热区与中央判定
   const box = { left: 100, top: 100, width: 500, height: 400 };
   assert.equal(resolveDropZone(120, 300, box), 'left');
   assert.equal(resolveDropZone(580, 300, box), 'right');
   assert.equal(resolveDropZone(350, 120, box), 'top');
   assert.equal(resolveDropZone(350, 480, box), 'bottom');
   assert.equal(resolveDropZone(350, 300, box), 'center');
-
-  // 单屏拖到上边缘 → 上下双开；双开拖到中央互换位置
-  const dockTop = dockTargetToPanePure(createInitialSplitState({ kind: 'board' }), { target: { kind: 'topic', key: 't2' } }, 'p1', 'top');
-  assert.equal(dockTop.mode, 'split-2');
-  assert.equal(dockTop.split2Dir, 'col');
-  assert.equal(paneTargetId(dockTop.panes[0].target), 'topic:t2');
-
-  const swapped = dockTargetToPanePure(dockTop, { target: { kind: 'topic', key: 't2' }, fromPaneId: dockTop.panes[0].id }, dockTop.panes[1].id, 'center');
-  assert.equal(paneTargetId(swapped.panes[0].target), 'board');
-  assert.equal(paneTargetId(swapped.panes[1].target), 'topic:t2');
 });
 
-test('Option+W 顺补未上屏标签、无候补收缩 4→3→2→1、固定看板不关、输入框聚焦关闭与分屏聚焦解析', () => {
-  const tabs = [
-    { type: 'topic', key: 't1' },
-    { type: 'topic', key: 't2' },
-    { type: 'topic', key: 't3' },
-    { type: 'topic', key: 't4' },
-    { type: 'topic', key: 't5' },
-  ];
-  let st = {
-    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
-    mode: 'split-4',
-    panes: [
-      { id: 'p1', target: { kind: 'topic', key: 't1' } },
-      { id: 'p2', target: { kind: 'topic', key: 't2' } },
-      { id: 'p3', target: { kind: 'topic', key: 't3' } },
-      { id: 'p4', target: { kind: 'topic', key: 't4' } },
-    ],
-    focusedPaneId: 'p2',
-  };
+test('快捷键：⌥⇧1..4 四格模板键下线，⌥\\ 拆到右边、⌥ 方向键切焦、⌥⇧回车最大化、⌥⇧W 关整组；输入框与组字期豁免', () => {
+  const base = { key: '', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false };
+  for (const code of ['Digit1', 'Digit2', 'Digit3', 'Digit4']) {
+    assert.equal(matchSplitShortcut({ ...base, shiftKey: true, code }), null, `⌥⇧${code.slice(5)} 已下线`);
+    assert.equal(mightBeWorkBarShortcut({ ...base, shiftKey: true, code }, true), false, `⌥⇧${code.slice(5)} 不再被快筛当作快捷键`);
+  }
+  assert.deepEqual(matchSplitShortcut({ ...base, code: 'Backslash' }), { type: 'split-right' });
+  assert.deepEqual(matchSplitShortcut({ ...base, code: 'ArrowRight' }), { type: 'focus-dir', dir: 'right' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Enter' }), { type: 'toggle-maximize' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'KeyW' }), { type: 'close-group' });
+  assert.equal(matchSplitShortcut({ ...base, code: 'Backslash' }, true), null, '编辑态豁免');
+  assert.equal(matchSplitShortcut({ ...base, code: 'Backslash', isComposing: true }, false), null, '组字态豁免');
+  assert.equal(matchSplitShortcut({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, true), null, '输入框内 Option+方向键跳词保持豁免');
 
-  // 关 t2 时有未上屏相邻签 t5 → 自动顺补进 p2，保持四开
-  let step = closeTabAcrossPanesPure(st, tabs, { type: 'topic', key: 't2' });
-  assert.equal(step.state.mode, 'split-4');
-  assert.equal(paneTargetId(step.state.panes[1].target), 'topic:t5');
-  assert.equal(step.nextTabs.length, 4);
-
-  // 继续关 t5：此时已无未上屏候补 → 自动收缩 4→3
-  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't5' });
-  assert.equal(step.state.mode, 'split-3');
-  assert.equal(step.state.panes.length, 3);
-
-  // 继续关 t3 → 3→2；再关 t4 → 2→1；最后关 t1 → 单屏回看板
-  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't3' });
-  assert.equal(step.state.mode, 'split-2');
-  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't4' });
-  assert.equal(step.state.mode, 'single');
-  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't1' });
-  assert.equal(step.state.mode, 'single');
-  assert.equal(paneTargetId(step.state.panes[0].target), 'board');
-
-  // 固定看板（activeId=''）按 Option+W 不触发关闭；输入框编辑态按 Option+W 直接关闭当前签，Option+方向键仍严格豁免
+  // 固定看板（activeId=''）按 Option+W 不触发关闭；输入框编辑态按 Option+W 直接关闭当前签
+  const tabs = [T('t1'), T('t2')];
   const wEvt = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
   assert.equal(matchTabShortcut(wEvt, tabs, '', true, false), null, '看板不被 Option+W 关闭');
-  assert.deepEqual(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true), { type: 'close', tab: { type: 'topic', key: 't1' } }, '输入框聚焦时 Option+W 关闭当前签');
+  assert.deepEqual(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true), { type: 'close', tab: T('t1') }, '输入框聚焦时 Option+W 关闭当前签');
   assert.equal(matchTabShortcut({ ...wEvt, isComposing: true }, tabs, 'topic:t1', true, true), null, '输入法组字期豁免');
-  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, false)?.type, 'close');
-  assert.equal(matchSplitShortcut({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, true), null, '输入框内 Option+方向键跳词保持豁免');
 
   // 单屏 / 分屏（含副窗格焦点、看板窗格）与专项子页的激活工作签解析
   const twoPanes = [
-    { id: 'p1', target: { kind: 'topic', key: 't1' } },
-    { id: 'p2', target: { kind: 'project', key: 'proj1', sub: '/brief' } },
+    { id: 'g1', target: { kind: 'topic', key: 't1' } },
+    { id: 'g2', target: { kind: 'project', key: 'proj1', sub: '/brief' } },
   ];
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), 'topic:t1');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/projects/proj1/brief', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), 'project:proj1');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), '');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/settings/general', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), '');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'p2' }), 'project:proj1');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'p1', targetPaneId: 'p2' }), 'project:proj1', '焦点落在副窗格输入框时按副窗格关闭');
-  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: [{ id: 'p1', target: { kind: 'board' } }, { id: 'p2', target: { kind: 'topic', key: 't1' } }], focusedPaneId: 'p1' }), '', '分屏聚焦看板窗格时不误关其他工作签');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: false, visiblePanes: [], focusedPaneId: 'g1' }), 'topic:t1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/projects/proj1/brief', inSplitView: false, visiblePanes: [], focusedPaneId: 'g1' }), 'project:proj1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/', inSplitView: false, visiblePanes: [], focusedPaneId: 'g1' }), '');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/settings/general', inSplitView: false, visiblePanes: [], focusedPaneId: 'g1' }), '');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'g2' }), 'project:proj1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'g1', targetPaneId: 'g2' }), 'project:proj1', '焦点落在副窗格输入框时按副窗格关闭');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: [{ id: 'g1', target: { kind: 'board' } }, twoPanes[0]], focusedPaneId: 'g1' }), '', '分屏聚焦看板窗格时不误关其他工作签');
 
-  const barSrc = read('cv/WorkTabBar.tsx');
-  assert.match(barSrc, /window\.addEventListener\('keydown',\s*onKey,\s*true\)/u, 'WorkTabBar 必须在捕获阶段拦截 Option+W，防止输入框敲出 ∑');
+  const barSrc = read('cv/PaneTabBar.tsx');
+  assert.match(barSrc, /window\.addEventListener\('keydown',\s*onKey,\s*true\)/u, 'PaneShortcuts 必须在捕获阶段拦截 Option+W，防止输入框敲出 ∑');
   assert.match(barSrc, /if\s*\(act\.type === 'close' && editing\)\s*e\.stopPropagation\(\)/u, '输入框聚焦触发关闭时应阻止事件继续落进编辑区');
+  assert.match(barSrc, /matchTabShortcut\(e, leafTabs,/u, 'Ctrl+Tab / ⌥1..9 只在事件所在（或聚焦）分组自己的标签里转');
+  assert.match(barSrc, /splitAct\.type === 'split-right'[\s\S]*?splitActiveGroupRight\(\)/u);
 });
 
-test('分屏快捷键全集、几何切焦、最大化、复位与持久化容错', () => {
-  const base = { key: '', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false };
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit1' }), { type: 'mode', mode: 'single' });
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit2' }), { type: 'mode', mode: 'split-2' });
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit3' }), { type: 'mode', mode: 'split-3' });
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit4' }), { type: 'mode', mode: 'split-4' });
-  assert.deepEqual(matchSplitShortcut({ ...base, code: 'Backslash' }), { type: 'toggle-split-2' });
-  assert.deepEqual(matchSplitShortcut({ ...base, code: 'ArrowRight' }), { type: 'focus-dir', dir: 'right' });
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Enter' }), { type: 'toggle-maximize' });
-  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'KeyW' }), { type: 'close-pane' });
-  assert.equal(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit2' }, true), null, '编辑态豁免分屏快捷键');
-  assert.equal(matchSplitShortcut({ ...base, code: 'Backslash', isComposing: true }, false), null, '组字态豁免');
+test('强塞凑数、四格模板与旧全局顶栏/36px窗格头/1..4数字角标彻底下线', () => {
+  for (const gone of ['smartFillTargets', 'smartRefillOtherPanes', 'smartRefillOtherPanesPure', 'setSplitModePure', 'setSplitMode', 'modePaneCount', 'paneGridPlacement', 'canUseMode', 'closeTabAcrossPanesPure', 'dockTargetToPanePure', 'createInitialSplitState', 'reorderWorkTabs']) {
+    assert.equal(gone in SL, false, `splitLayout 不得再导出 ${gone}`);
+  }
+  for (const rel of ['cv/splitLayout.ts', 'cv/Shell.tsx', 'cv/SplitChrome.tsx', 'cv/PaneTabBar.tsx', 'cv/Sidebar.tsx']) {
+    const src = read(rel);
+    assert.doesNotMatch(src, /smartFill|smartRefill|SplitSwitcher|split-btn-|setSplitMode|SplitPaneHeader|wt-pidx|sp-idx|side-pane-idx/u, `${rel} 不得残留强塞凑数、四格模板、36px 窗格头或 1..4 数字角标`);
+  }
+  const shell = read('cv/Shell.tsx');
+  assert.doesNotMatch(shell, /for \(const p of [a-zA-Z.]*panes\)[\s\S]{0,200}openWorkTabPermanent/u, 'Shell 不再把窗格内容反向写进常驻签');
+  assert.doesNotMatch(shell, /mode-\$\{|paneGridPlacement|paneCornerOf|WorkTabBar|ConnectedSplitPaneHeader/u, '舞台不再套固定网格模板或旧全局顶栏/窗格头');
+  assert.match(shell, /cornerOfGroup\(paneState, pane\.id, viewportWidth\)/u, '水印角由二叉树几何决定');
+  assert.match(shell, /paneGeometry\(paneState\.root\)/u, '各分组按二叉树几何绝对定位');
+  assert.match(shell, /<PaneTabBar/u, '每分组渲染独立 38px PaneTabBar');
+  assert.match(shell, /<PaneShortcuts \/>/u, 'Shell 统一挂载一次快捷键');
+  assert.match(shell, /<SplitSashes root=\{paneState\.root\}/u);
+  const css = read('cv/split-pane.css');
+  assert.doesNotMatch(css, /\.sp-stage\.mode-split|\.sp-sw\b|\.sp-hd\b|\.wt-pidx\b|\.sp-idx\b|\.side-pane-idx\b|\.sp-div-c1|\.sp-div-c2|\.sp-div-hr|\.sp-div-cross|--wt-sw-bg/u, '样式不再残留模板网格、四格切换器、旧窗格头与废弃令牌');
+  assert.match(css, /--ptb-h:\s*38px;/u, '每窗格标签栏统一高度变量 38px');
+  assert.match(css, /\.sp-stage\.is-split > \.kp\[data-sp="1"\]\s*\{[^}]*position:\s*absolute;[^}]*padding-top:\s*var\(--ptb-h\);/u);
+});
 
-  // 2×2 四开几何切焦
-  const s4 = {
-    ...createInitialSplitState(),
-    mode: 'split-4',
-    panes: [
-      { id: 'p1', target: { kind: 'board' } },
-      { id: 'p2', target: { kind: 'butler' } },
-      { id: 'p3', target: { kind: 'topic', key: 'a' } },
-      { id: 'p4', target: { kind: 'topic', key: 'b' } },
-    ],
-    focusedPaneId: 'p1',
-  };
-  const right = moveFocusByDirectionPure(s4, 'right');
-  assert.equal(right.focusedPaneId, 'p2');
-  const down = moveFocusByDirectionPure(right, 'down');
-  assert.equal(down.focusedPaneId, 'p4');
-  const left = moveFocusByDirectionPure(down, 'left');
-  assert.equal(left.focusedPaneId, 'p3');
+test('保活池零卸载：分组只换位置不换父节点，标签换组时同一份 DOM 原地挪过去', () => {
+  const ka = read('lib/keepAlive.tsx');
+  assert.match(ka, /key=\{s\.path\}/u, '静态槽位按路径作 key');
+  assert.match(ka, /key=\{`dyn:\$\{slotKey\}`\}/u, '动态槽位按标签作 key，不按分组');
+  assert.match(ka, /data-corner=\{slot \? slot\.corner : undefined\}/u, '托管态水印避让读 data-corner');
+  assert.match(ka, /style=\{active \? slot\?\.style : undefined\}/u, '位置只经行内样式给到窗格');
+  // 同一个标签在劈分、挪组、最大化前后保活槽位 key 不变
+  const one = openTabPure(openTabPure(createInitialPaneLayout(), T('a')).state, T('b')).state;
+  const slotOf = (st, key) => visiblePanesOf(st, 1440).map((p) => paneSlotKey(p.target)).find((k) => k.endsWith(key));
+  const before = slotOf(one, ':b');
+  const splitOut = splitActiveRightPure(one);
+  assert.equal(slotOf(splitOut, ':b'), before);
+  const movedBack = moveTabPure(splitOut, 'topic:b', 'g1');
+  assert.equal(slotOf(movedBack, ':b'), before);
+  const shell = read('cv/Shell.tsx');
+  assert.match(shell, /slotKey: paneSlotKey\(pane\.target\)/u);
+  assert.match(shell, /style: view === 'split' \? boxOf\.get\(pane\.id\) : view === 'maximized' \? FULL_BOX : undefined/u);
+});
 
-  // 最大化与复位比例、关格与快照裁剪
-  const maxed = toggleMaximizePanePure(s4, 'p3');
-  assert.equal(maxed.maximizedPaneId, 'p3');
-  assert.equal(toggleMaximizePanePure(maxed, 'p3').maximizedPaneId, null);
-  assert.equal(resetRatiosPure({ ...s4, ratios: { col: 0.65, row: 0.35, rowR: 0.4, cols3: [0.4, 0.3] } }).ratios.col, 0.5);
-  assert.equal(closePanePure(s4, 'p2').mode, 'split-3');
+test('v1 → v2 持久化迁移：五种旧模板换成等价二叉树，旧标签一张不丢；坏数据、空存储不抛异常', () => {
+  const tabsV1 = JSON.stringify([T('a'), T('b', { preview: true }), { type: 'project', key: 'p' }, T('c'), { type: 'bad', key: 'x' }]);
+  // 只有旧标签、没有分屏会话：全部归进一组，看看板（地址栏随后会把当前页同步进来）
+  const onlyTabs = migratePaneLayoutV1(tabsV1, null);
+  assert.deepEqual(shape(onlyTabs), [['g1', ['topic:a', 'topic:b', 'project:p', 'topic:c'], BOARD_TAB_ID]]);
+  assert.equal(onlyTabs.root.tabs[1].preview, true, '预览态照搬');
+  assertInvariants(onlyTabs);
 
-  const pruned = pruneSplitPanesPure(s4, new Set(['a']), new Set(), undefined, true);
-  assert.equal(pruned.panes.length, 3);
-  assert.equal(pruned.mode, 'split-3');
+  const sess = (mode, panes, extra = {}) => JSON.stringify({ mode, split2Dir: extra.split2Dir ?? 'row', panes, focusedPaneId: extra.focused ?? panes[0].id, maximizedPaneId: extra.max ?? null, ratios: extra.ratios ?? { col: 0.5, row: 0.5, rowR: 0.5, cols3: [1 / 3, 1 / 3] } });
+  const P = (id, target) => ({ id, target });
 
-  // 持久化反序列化去重与容错
-  const restored = parseStoredSplitState(JSON.stringify({
-    mode: 'split-2',
-    split2Dir: 'col',
-    panes: [
-      { id: 'p1', target: { kind: 'board' } },
-      { id: 'p2', target: { kind: 'board' } }, // 重复目标应被去重
-      { id: 'p3', target: { kind: 'topic', key: 'a' } },
-    ],
-    focusedPaneId: 'p3',
-    ratios: { col: 0.99, row: 0.12, rowR: 0.5, cols3: [0.33, 0.33] },
-  }));
-  assert.ok(restored);
-  assert.equal(restored.panes.length, 2);
-  assert.equal(restored.ratios.col, 0.7);
-  assert.equal(restored.ratios.row, 0.3);
-  assert.equal(parseStoredSplitPref(JSON.stringify({ lastSplitMode: 'split-3', split2Dir: 'row', ratios: { col: 0.55 } }))?.lastSplitMode, 'split-3');
+  // 双开左右
+  const two = migratePaneLayoutV1(tabsV1, sess('split-2', [P('p1', { kind: 'topic', key: 'a' }), P('p2', { kind: 'topic', key: 'c', search: '?seq=4' })], { focused: 'p2', ratios: { col: 0.6, row: 0.5, rowR: 0.5, cols3: [0.33, 0.33] } }));
+  assert.equal(two.root.dir, 'row');
+  assert.equal(two.root.ratio, 0.6);
+  assert.deepEqual(shape(two), [['g1', ['topic:a'], 'topic:a'], ['g2', ['topic:b', 'project:p', 'topic:c'], 'topic:c']], '没上屏的旧标签归进旧版聚焦的那一格');
+  assert.equal(two.focusedGroupId, 'g2');
+  assert.equal(urlOf(two), '/topics/c?seq=4', '每格停在哪一页（含查询参数）照搬');
+  assert.deepEqual(new Set(allTabsOf(two).map(tabId)), new Set(['topic:a', 'topic:b', 'project:p', 'topic:c']), '不丢已开标签');
+  // 双开上下
+  const col = migratePaneLayoutV1(null, sess('split-2', [P('p1', { kind: 'board' }), P('p2', { kind: 'topic', key: 'z' })], { split2Dir: 'col' }));
+  assert.equal(col.root.dir, 'col');
+  assert.deepEqual(shape(col), [['g1', [], BOARD_TAB_ID], ['g2', ['topic:z'], 'topic:z']], '看板格变成只看看板的一组；旧会话里上屏的页即使不在标签栏也补成标签');
+  // 主次 1+2：左通高，右侧上下
+  const tri = migratePaneLayoutV1(tabsV1, sess('split-3', [P('p1', { kind: 'topic', key: 'a' }), P('p2', { kind: 'board' }), P('p3', { kind: 'project', key: 'p', sub: '/brief' })], { ratios: { col: 0.52, row: 0.5, rowR: 0.4, cols3: [0.33, 0.33] } }));
+  assert.equal(tri.root.dir, 'row');
+  assert.equal(tri.root.b.dir, 'col');
+  assert.equal(tri.root.b.ratio, 0.4);
+  assert.equal(paneTargetPath(leafTargetOf(leavesOf(tri.root)[2])), '/projects/p/brief');
+  assert.equal(bottomRightGroupIdOf(tri.root), 'g3', '旧版右下格仍是右下角');
+  // 三列：第一列 c1，后两列在剩下宽度里按 c2 分
+  const cols = migratePaneLayoutV1(null, sess('split-3-cols', [P('p1', { kind: 'topic', key: 'a' }), P('p2', { kind: 'topic', key: 'b' }), P('p3', { kind: 'topic', key: 'c' })], { ratios: { col: 0.5, row: 0.5, rowR: 0.5, cols3: [0.34, 0.33] } }));
+  const colGeo = paneGeometry(cols.root).leaves.map((g) => g.rect);
+  assert.ok(Math.abs(colGeo[0].w - 0.34) < 1e-6 && Math.abs(colGeo[1].w - 0.33) < 1e-3, '三列宽度照搬');
+  // 2×2：旧索引 0 左上、1 右上、2 左下、3 右下
+  const four = migratePaneLayoutV1(null, sess('split-4', ['a', 'b', 'c', 'd'].map((k, i) => P(`p${i + 1}`, { kind: 'topic', key: k })), { max: 'p2', focused: 'p2' }));
+  const fourGeo = Object.fromEntries(paneGeometry(four.root).leaves.map((g) => [g.id, g.rect]));
+  assert.deepEqual([fourGeo.g1.x, fourGeo.g1.y, fourGeo.g2.x, fourGeo.g2.y, fourGeo.g3.x, fourGeo.g3.y, fourGeo.g4.x, fourGeo.g4.y], [0, 0, 0.5, 0, 0, 0.5, 0.5, 0.5]);
+  assert.equal(four.maximizedGroupId, 'g2');
+  assert.equal(bottomRightGroupIdOf(four.root), 'g4');
+  for (const st of [two, col, tri, cols, four]) assertInvariants(st, '迁移结果');
+
+  // 坏数据与空存储：不抛异常
+  assert.equal(migratePaneLayoutV1(null, null), null);
+  assert.equal(migratePaneLayoutV1('not json', '{bad'), null);
+  assert.equal(migratePaneLayoutV1('[]', JSON.stringify({ mode: 'split-2', panes: [] })), null);
+  assert.deepEqual(shape(migratePaneLayoutV1(tabsV1, '{bad')), shape(onlyTabs), '分屏会话坏了照样迁移标签');
+  const dupTargets = migratePaneLayoutV1(null, sess('split-2', [P('p1', { kind: 'board' }), P('p2', { kind: 'board' })]));
+  assert.deepEqual(shape(dupTargets), [['g1', [], BOARD_TAB_ID]], '旧会话里重复的看板只留一格');
+});
+
+test('v2 持久化：读取顺序（会话存档 → 本地存档 → v1 升级 → 空白看板）、往返无损与坏数据收口', () => {
+  const st = layout(split('s1', 'row', leaf('g1', [T('a'), T('b', { preview: true, title: '临时', route: { search: '?fetch=1' } })], 'topic:b'), leaf('g2', [{ type: 'browser', key: 'w', browser: { url: 'https://example.invalid', controlMode: 'cua' } }])), 'g2', { maximizedGroupId: 'g2' });
+  const raw = serializePaneLayout(st);
+  const back = parsePaneLayout(raw);
+  assert.deepEqual(back, { ...st, flashGroupId: null, flashSeq: 0 });
+
+  const store = (session, local) => ({ session: (k) => session[k] ?? null, local: (k) => local[k] ?? null });
+  const v1Tabs = JSON.stringify([T('old')]);
+  assert.deepEqual(loadPaneLayout(store({ [PANE_LAYOUT_KEY]: raw }, { [PANE_LAYOUT_KEY]: serializePaneLayout(createInitialPaneLayout(T('other'))) })).state.root, st.root, '本浏览器标签页的会话存档优先');
+  const fromLocal = loadPaneLayout(store({}, { [PANE_LAYOUT_KEY]: raw, [WORK_TABS_KEY]: v1Tabs }));
+  assert.deepEqual(fromLocal.state.root, st.root, '新开的浏览器标签页沿用本地存档');
+  assert.equal(fromLocal.state.maximizedGroupId, null, '新开的浏览器标签页不带最大化');
+  const migrated = loadPaneLayout(store({ [SPLIT_SESSION_V1_KEY]: JSON.stringify({ mode: 'single', panes: [{ id: 'p1', target: { kind: 'topic', key: 'old' } }] }) }, { [WORK_TABS_KEY]: v1Tabs }));
+  assert.equal(migrated.migrated, true, '只有旧版存储时升级，并标记需要落盘');
+  assert.deepEqual(shape(migrated.state), [['g1', ['topic:old'], 'topic:old']]);
+  assert.deepEqual(loadPaneLayout(store({}, {})), { state: createInitialPaneLayout(), migrated: false });
+  assert.deepEqual(loadPaneLayout(store({ [PANE_LAYOUT_KEY]: '{oops' }, { [PANE_LAYOUT_KEY]: 'null' })).state, createInitialPaneLayout(), '坏数据退回空白看板');
+
+  // 坏掉的 v2：超过 4 格丢多出的，重复标签只留第一次，看板只留一格，空格剪掉，节点 id 坏了重新编号
+  const messy = JSON.stringify({
+    version: 2,
+    root: split('s1', 'row',
+      split('s2', 'col', leaf('g1', [T('a')], BOARD_TAB_ID), leaf('g2', [T('a'), T('b')])),
+      split('s2', 'col', leaf('g3', [], BOARD_TAB_ID), split('s4', 'row', leaf('g4', [T('c')]), leaf('g5', [T('d')])))),
+    focusedGroupId: 'g9',
+    maximizedGroupId: 'g9',
+  });
+  const fixed = parsePaneLayout(messy);
+  assertInvariants(fixed, '修过的坏存档');
+  assert.ok(leavesOf(fixed.root).length <= 4);
+  assert.equal(allTabsOf(fixed).filter((t) => t.key === 'a').length, 1);
+  assert.equal(fixed.maximizedGroupId, null);
+  assert.equal(parsePaneLayout(JSON.stringify({ version: 1, root: leaf('g1', []) })), null, '不认识的版本返回 null');
+  assert.equal(parsePaneLayout(JSON.stringify({ version: 2, root: { type: 'weird' } })), null);
+  assert.equal(parsePaneLayout(null), null);
+});
+
+test('随机操作序列：每一步后不变量都成立（分组 1..4、标签不重不丢、单签不拆、右下角唯一、几何铺满），存档往返无损', () => {
+  const KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const ZONES = ['left', 'right', 'top', 'bottom', 'center'];
+  const DIRS = ['left', 'right', 'up', 'down'];
+  let ops = 0;
+  for (let seed = 1; seed <= 300; seed += 1) {
+    const r = rng(seed);
+    const pick = (arr) => arr[Math.floor(r() * arr.length)];
+    let st = createInitialPaneLayout();
+    for (let step = 0; step < 60; step += 1) {
+      const leaves = leavesOf(st.root);
+      const g = pick(leaves).id;
+      const k = pick(KEYS);
+      const before = new Set(allTabsOf(st).map(tabId));
+      const op = Math.floor(r() * 16);
+      let next = st;
+      let keepsTabs = false;
+      switch (op) {
+        case 0: next = openTabPure(st, T(k), { preview: r() < 0.5 ? true : undefined }).state; break;
+        case 1: next = openTabPure(st, T(k), { groupId: g, preview: false }).state; break;
+        case 2: next = closeTabPure(st, `topic:${k}`); break;
+        case 3: next = dropOnGroupPure(st, T(k), g, pick(ZONES)); keepsTabs = before.has(`topic:${k}`); break;
+        case 4: next = moveTabPure(st, `topic:${k}`, g, Math.floor(r() * 4)); keepsTabs = true; break;
+        case 5: next = splitActiveRightPure(st); keepsTabs = true; break;
+        case 6: next = openBesidePure(st, r() < 0.15 ? { kind: 'board' } : { kind: 'topic', key: k }); break;
+        case 7: next = mergeGroupPure(st, g); keepsTabs = true; break;
+        case 8: next = closeGroupPure(st, g); break;
+        case 9: next = moveFocusByDirectionPure(st, pick(DIRS)); keepsTabs = true; break;
+        case 10: next = toggleMaximizeGroupPure(st, g); keepsTabs = true; break;
+        case 11: next = st.root.type === 'split' ? setSplitRatioPure(st, st.root.id, r()) : st; keepsTabs = true; break;
+        case 12: next = openBoardPure(st, { groupId: g, preserveFocus: r() < 0.3 }).state; break;
+        case 13: next = pruneGroupTabsPure(st, new Set(KEYS.filter(() => r() < 0.8)), new Set()); break;
+        case 14: next = promoteTabPure(st, `topic:${k}`); keepsTabs = true; break;
+        default: next = closeTabPure(st, BOARD_TAB_ID, g); keepsTabs = true; break;
+      }
+      ops += 1;
+      const msg = `seed=${seed} step=${step} op=${op}`;
+      assertInvariants(next, msg);
+      if (keepsTabs) {
+        assert.deepEqual(new Set(allTabsOf(next).map(tabId)), before, `${msg} 挪动类操作不得丢标签或多出标签`);
+      }
+      // 单签约束：任何只剩 1 张标签的分组，把它拖到自己边缘都不给落位
+      for (const l of leavesOf(next.root)) {
+        if (l.tabs.length !== 1) continue;
+        for (const zone of EDGES) assert.equal(resolveDropPure(next, l.tabs[0], l.id, zone), null, `${msg} 单签 ${l.id} 不得自拆`);
+      }
+      // 落位预览与真正落下是同一份判断：不亮框的地方松手原样返回
+      const probe = T(pick(KEYS));
+      const zone = pick(ZONES);
+      if (!resolveDropPure(next, probe, g, zone) && findLeaf(next.root, g)) {
+        assert.equal(dropOnGroupPure(next, probe, g, zone), next, `${msg} 不能放的地方松手必须原样返回`);
+      }
+      const roundTrip = parsePaneLayout(serializePaneLayout(next));
+      assert.deepEqual(roundTrip.root, next.root, `${msg} 存档往返`);
+      assert.equal(roundTrip.focusedGroupId, next.focusedGroupId);
+      st = next;
+    }
+  }
+  assert.equal(ops, 300 * 60);
 });
 
 test('mentionEnv 按 paneId 严格隔离：卸载或广播互不串扰', () => {
@@ -462,6 +849,7 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
 
   const qs = read('cv/QuickSwitch.tsx');
   assert.match(qs, /data-testid="qs-split-btn"/u);
+  assert.match(qs, /旁边打开/u, 'QuickSwitch 行尾按钮与底栏提示应改用「旁边打开」文案');
   assert.match(qs, /e\.altKey && !e\.metaKey/u);
 
   const css = read('cv/split-pane.css');
@@ -472,16 +860,13 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
   assert.match(css, /\[data-corner="bottom-right"\][\s\S]*padding-right:\s*var\(--wm-clear\)/u);
   assert.match(css, /\[data-corner="other"\][\s\S]*padding-right:\s*0/u);
   assert.match(css, /\.side\.a-side\.mini\.split-mini[\s\S]*width:\s*52px/u);
-  assert.match(css, /\.wt-tab\.in-pane:not\(\.on\)[\s\S]*background:\s*var\(--wt-tab-pane-bg\)[\s\S]*color:\s*var\(--wt-tab-pane-ink\)[\s\S]*font-weight:\s*var\(--fw-medium\)/u);
-  assert.doesNotMatch(css, /\.wt-tab\.in-pane:not\(\.on\)\s*\{\s*color:\s*var\(--t1\)/u, '在屏未聚焦副窗格签不应与激活签同为 --t1');
-  assert.match(css, /\.sp-hd\s*\{[^}]*background:\s*var\(--pane-head-idle\)[^}]*color:\s*var\(--pane-head-idle-ink\)/u);
-  assert.match(css, /\.sp-hd\.is-focused\s*\{[^}]*background:\s*var\(--pane-head-focus\)/u);
-  assert.match(css, /@container pane \(min-width:\s*500px\)/u, '分屏专项 3 签从 500px 起内联显示');
-  assert.match(css, /\.sp-pdrop-wrap/u, '分屏窄于 500px 折叠为下拉菜单');
-  const chrome = read('cv/SplitChrome.tsx');
-  assert.match(chrome, /id: 'chat', sub: '', label: '对话'[\s\S]*id: 'brief', sub: '\/brief', label: '简报'[\s\S]*id: 'memory', sub: '\/memory', label: '记忆'/u);
-  assert.doesNotMatch(chrome, /id: 'rail'/u, '分屏头统一为 3 页签，不再保留独立 rail 页签');
-  assert.match(chrome, /data-testid=\{`split-pane-tab-drop-\$\{pane\.id\}`\}/u);
+  assert.match(css, /\.ptb\.is-multi:not\(\.is-focused\)\s*\{[^}]*background:\s*var\(--ui-inset\)/u, '非聚焦窗格标签栏应退至 --ui-inset');
+  assert.match(css, /\.ptb\.is-multi\.is-focused::before\s*\{[^}]*height:\s*2px;[^}]*background:\s*var\(--ui-brand\)/u, '聚焦窗格标签栏顶沿应轻描 2px --ui-brand 细线');
+  assert.match(css, /\.wt-tab\.drop-before::before[\s\S]*background:\s*var\(--ui-brand\)/u, '标签栏内应渲染 2px 品牌插入线');
+  assert.match(css, /\.wt-tab\.drop-after::before[\s\S]*background:\s*var\(--ui-brand\)/u);
+  const moreMenu = read('cv/SplitPaneMoreMenu.tsx');
+  assert.match(moreMenu, /id: 'chat', sub: '', label: '对话'[\s\S]*id: 'brief', sub: '\/brief', label: '简报'[\s\S]*id: 'memory', sub: '\/memory', label: '记忆'/u);
+  assert.doesNotMatch(moreMenu, /id: 'rail'/u, '专项视图统一为 3 页签，不再保留独立 rail 页签');
 });
 
 test('分屏窗格路由 1 帧过渡隔离：切焦或点顶栏标签时绝不把错配顶层 loc 传进另一页', async () => {
@@ -523,10 +908,10 @@ test('分屏窗格路由 1 帧过渡隔离：切焦或点顶栏标签时绝不�
   assert.notEqual(nonFocusedLoc, matchedBriefLoc);
   assert.equal(nonFocusedLoc.pathname, '/projects/p-alpha/brief');
 
-  // Shell.tsx 必须接入 resolvePaneLocation，不能仅凭 pane.id === splitState.focusedPaneId 透传 loc
+  // Shell.tsx 必须接入 resolvePaneLocation，不能仅凭 pane.id === paneState.focusedGroupId 透传 loc
   const shell = read('cv/Shell.tsx');
-  assert.doesNotMatch(shell, /if\s*\(\s*pane\.id\s*===\s*splitState\.focusedPaneId\s*\)\s*return\s+loc\s*;/u);
-  assert.match(shell, /resolvePaneLocation\s*\(\s*pane,\s*splitState\.focusedPaneId,\s*loc,\s*paneLocCache\.current\s*\)/u);
+  assert.doesNotMatch(shell, /if\s*\(\s*pane\.id\s*===\s*paneState\.focusedGroupId\s*\)\s*return\s+loc\s*;/u);
+  assert.match(shell, /resolvePaneLocation\s*\(\s*pane,\s*paneState\.focusedGroupId,\s*loc,\s*paneLocCache\.current\s*\)/u);
 });
 
 test('ProjectPage 与 TopicPage 跨路由防御：非本页路径绝不误触发跳回看板 /', async () => {
@@ -571,60 +956,56 @@ test('ProjectPage 与 TopicPage 跨路由防御：非本页路径绝不误触发
   assert.match(topicSrc, /if\s*\(\s*!key\s*\)\s*return\s+null\s*;/u);
 });
 
-test('WorkTabBar 分屏态点已在屏标签（含看板）直接切焦并同步地址栏，不绕路延迟导航', () => {
-  const barSrc = read('cv/WorkTabBar.tsx');
-  assert.match(barSrc, /focusSplitPane\s*\(/u, 'WorkTabBar 必须直接调用 focusSplitPane 切焦已在屏窗格');
-  assert.match(barSrc, /paneId:\s*p\.id/u, 'paneBadgeMap 必须记录对应窗格 paneId');
-  assert.match(barSrc, /data-target-pane=\{boardPaneBadge\?\.paneId\}/u, '顶栏看板按钮在分屏态也必须直切对应窗格焦点');
-  assert.match(barSrc, /e\.currentTarget\.getAttribute\('data-target-pane'\)/u, '点击已在屏标签通过 data-target-pane 直接切焦');
+test('PaneTabBar 切签、单签隐藏拆分钮、Base UI 右键菜单、browser 标签预留与标签栏插入线拖拽', () => {
+  const barSrc = read('cv/PaneTabBar.tsx');
+  assert.match(barSrc, /openTargetInGroup\(target, \{ groupId: leaf\.id/u, '点击本组标签应直接切到该组目标并同步聚焦');
+  assert.match(barSrc, /focusPaneGroup\(leaf\.id\)/u, '点击非聚焦窗格标签栏空位直接切焦');
+  assert.match(barSrc, /canSplitGroup && activeTab \?/u, '单签或满 4 格时隐藏右端向右拆分图标');
+  assert.match(barSrc, /data-testid="pane-tab-ctx-menu"/u, '标签右键菜单使用 Base UI Menu');
+  assert.match(barSrc, /tb\.type === 'browser'/u, '标签栏须支持 browser 预留类型渲染');
+  assert.match(barSrc, /wt-kind-pill/u, 'browser 标签须带 CUA / 网页模式胶囊');
+
+  // dropOnTabBarPure：同组精确换位、原地相邻不触发、跨组按缝隙插入、侧栏新项按缝隙常驻插入
+  const s0 = layout(split('s1', 'row', leaf('g1', [T('a'), T('b'), T('c')], 'topic:a'), leaf('g2', [T('d')], 'topic:d')), 'g1');
+  assert.equal(dropOnTabBarPure(s0, T('a'), 'g1', 0), s0, '拖到自己左侧缝隙无操作');
+  assert.equal(dropOnTabBarPure(s0, T('a'), 'g1', 1), s0, '拖到自己右侧缝隙无操作');
+  const reordered = dropOnTabBarPure(s0, T('a'), 'g1', 2);
+  assert.deepEqual(findLeaf(reordered.root, 'g1').tabs.map(tabId), ['topic:b', 'topic:a', 'topic:c'], 'a 拖到 b 后落到索引 1');
+  const movedEnd = dropOnTabBarPure(s0, T('c'), 'g1', 0);
+  assert.deepEqual(findLeaf(movedEnd.root, 'g1').tabs.map(tabId), ['topic:c', 'topic:a', 'topic:b'], 'c 拖到最前落到索引 0');
+  const across = dropOnTabBarPure(s0, T('b', { preview: true }), 'g2', 0);
+  assert.deepEqual(findLeaf(across.root, 'g1').tabs.map(tabId), ['topic:a', 'topic:c']);
+  assert.deepEqual(findLeaf(across.root, 'g2').tabs.map(tabId), ['topic:b', 'topic:d']);
+  assert.equal(findLeaf(across.root, 'g2').tabs[0].preview, undefined, '跨组移入自动转正');
+  assert.equal(across.focusedGroupId, 'g2');
+  const fromSide = dropOnTabBarPure(s0, T('e'), 'g2', 0);
+  assert.deepEqual(findLeaf(fromSide.root, 'g2').tabs.map(tabId), ['topic:e', 'topic:d'], '侧栏新项可插到目标组标签栏开头');
+  assertInvariants(reordered);
+  assertInvariants(across);
+  assertInvariants(fromSide);
 });
 
-test('分屏态双击关闭预览签与常驻签均走 closeTabSynced 自动补位或缩格', () => {
-  const perm1 = { type: 'topic', key: 't1' };
-  const preview2 = { type: 'topic', key: 't2', preview: true };
-  const perm3 = { type: 'topic', key: 't3' };
-  const split2 = {
-    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
-    mode: 'split-2',
-    panes: [
-      { id: 'p1', target: { kind: 'topic', key: 't1' } },
-      { id: 'p2', target: { kind: 'topic', key: 't2' } },
-    ],
-    focusedPaneId: 'p2',
-  };
+test('分屏态关签在所在分组内收尾（不再从别处顺补无关页），双击标签只转正不关闭', () => {
+  const st = layout(split('s1', 'row', leaf('g1', [T('t1')]), leaf('g2', [T('t2', { preview: true }), T('t3')], 'topic:t2')), 'g2');
+  // 关掉 g2 的当前预览签：g2 切到组内相邻的 t3，双开保持
+  const filled = closeTabPure(st, 'topic:t2');
+  assert.deepEqual(shape(filled), [['g1', ['topic:t1'], 'topic:t1'], ['g2', ['topic:t3'], 'topic:t3']]);
+  // 再关 t3：g2 拿空合拢回单屏，绝不从别处挑页面补进来
+  const shrunk = closeTabPure(filled, 'topic:t3');
+  assert.deepEqual(shape(shrunk), [['g1', ['topic:t1'], 'topic:t1']]);
+  assert.equal(shrunk.focusedGroupId, 'g1');
+  // 关掉另一组不在屏的后台标签：只动那一组，焦点与布局不变
+  const bg = closeTabPure(st, 'topic:t3');
+  assert.equal(bg.focusedGroupId, 'g2');
+  assert.equal(leavesOf(bg.root).length, 2);
 
-  // 关闭在屏预览签且有未上屏相邻签 t3：移除预览签并自动顺补进 p2，保持双开
-  const filled = closeTabAcrossPanesPure(split2, [perm1, preview2, perm3], preview2);
-  assert.equal(filled.state.mode, 'split-2');
-  assert.equal(paneTargetId(filled.state.panes[1].target), 'topic:t3');
-  assert.deepEqual(filled.nextTabs, [perm1, perm3]);
-
-  // 关闭在屏预览签且无未上屏候补：移除预览签并自动从双开收缩为单屏
-  const shrunkPreview = closeTabAcrossPanesPure(split2, [perm1, preview2], preview2);
-  assert.equal(shrunkPreview.state.mode, 'single');
-  assert.equal(shrunkPreview.state.panes.length, 1);
-  assert.equal(paneTargetId(shrunkPreview.state.panes[0].target), 'topic:t1');
-  assert.deepEqual(shrunkPreview.nextTabs, [perm1]);
-
-  // 关闭在屏常驻签且无未上屏候补：移除常驻签并自动收缩为单屏，保留另一格预览签
-  const shrunkPerm = closeTabAcrossPanesPure(split2, [perm1, preview2], perm1);
-  assert.equal(shrunkPerm.state.mode, 'single');
-  assert.equal(shrunkPerm.state.panes.length, 1);
-  assert.equal(paneTargetId(shrunkPerm.state.panes[0].target), 'topic:t2');
-  assert.deepEqual(shrunkPerm.nextTabs, [preview2]);
-
-  // 关闭未上屏预览签：只移出标签栏，分屏窗格原样不变
-  const offscreenPreview = { type: 'topic', key: 't4', preview: true };
-  const untouched = closeTabAcrossPanesPure(split2, [perm1, { type: 'topic', key: 't2' }, offscreenPreview], offscreenPreview);
-  assert.equal(untouched.state, split2);
-  assert.deepEqual(untouched.nextTabs, [perm1, { type: 'topic', key: 't2' }]);
-
-  // 源码守卫：双击回调无 preview 分支，直接调用 closeTabSynced
-  const barSrc = read('cv/WorkTabBar.tsx');
+  // 源码守卫：双击回调只转正，不再关闭
+  const barSrc = read('cv/PaneTabBar.tsx');
   const dbl = barSrc.match(/const onDoubleClickTab = \(tb: WorkTab, e: React\.MouseEvent\): void => \{[\s\S]*?\n\s*\};/u);
-  assert.ok(dbl, 'WorkTabBar 应保留 onDoubleClickTab');
-  assert.match(dbl[0], /closeTabSynced\(tb\);/u);
-  assert.doesNotMatch(dbl[0], /tb\.preview|promoteWorkTab/u);
+  assert.ok(dbl, 'PaneTabBar 应保留 onDoubleClickTab');
+  assert.match(dbl[0], /promoteWorkTab\(tb\);/u);
+  assert.doesNotMatch(dbl[0], /closeTabSynced|closePaneTab/u);
+  assert.match(barSrc, /const closeTabSynced = useCallback\(\(id: string\): void => \{\s*syncSplitUrl\(closePaneTab\(id, leaf\.id\), multiGroup\);/u, '关签交给分组状态机、地址栏跟聚焦分组走');
 });
 
 test('非焦点底贴分屏自动跟随（S8）：在屏停底继续跟新输出，已读游标严格只归聚焦格', () => {
@@ -662,102 +1043,49 @@ test('分屏路由保留 query 与 hash（#13）：管家、专项与话题往�
 });
 
 test('分屏非焦点静默替换（#14）与归档保活豁免（#15）：不抢焦点、不误删后台取回中的归档话题', () => {
-  const split2 = {
-    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
-    mode: 'split-2',
-    panes: [
-      { id: 'p1', target: { kind: 'topic', key: 't1' } },
-      { id: 'p2', target: { kind: 'topic', key: 't-old', search: '?fetch=1' } },
-    ],
-    focusedPaneId: 'p1',
-  };
+  const st = layout(split('s1', 'row', leaf('g1', [T('t1')]), leaf('g2', [T('t-old', { route: { search: '?fetch=1' } })])), 'g1');
 
-  // #15：顶层在 t1（无 fetch），非聚焦格 p2 正在 ?fetch=1 取回 t-old，另有一个后台请求 t-bg
-  const keep = collectFetchingTopicKeys('/topics/t1', '', split2.panes, new Set(['t-bg']));
+  // #15：顶层在 t1（无 fetch），非聚焦组 g2 正在 ?fetch=1 取回 t-old，另有一个后台请求 t-bg
+  const keep = collectFetchingTopicKeys('/topics/t1', '', allTabsOf(st), new Set(['t-bg']));
   assert.ok(keep?.has('t-old') && keep?.has('t-bg'));
-  const prunedPanes = pruneSplitPanesPure(split2, new Set(['t1']), new Set(), keep, true);
-  assert.equal(prunedPanes.panes.length, 2, '非聚焦格正在取回的归档话题不得被快照裁剪');
-  const prunedTabs = pruneTabs(
-    [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't-old' }, { type: 'topic', key: 't-gone' }],
-    new Set(['t1']),
-    new Set(),
-    keep,
-    true,
-  );
+  const pruned = pruneGroupTabsPure(st, new Set(['t1']), new Set(), keep, true);
+  assert.equal(pruned, st, '非聚焦组正在取回的归档话题不得被快照裁剪');
+  const prunedTabs = pruneTabs([T('t1'), T('t-old'), T('t-gone')], new Set(['t1']), new Set(), keep, true);
   assert.deepEqual(prunedTabs.map((t) => t.key), ['t1', 't-old']);
 
-  // #14：非聚焦格 p2 取回完毕去掉 ?fetch=1，preserveFocus=true 原地更新 p2 且不抢 p1 焦点
-  const silent = openInPanePure(split2, { kind: 'topic', key: 't-old' }, { paneId: 'p2', preserveFocus: true, flashIfAlreadyOpen: false });
-  assert.equal(silent.state.focusedPaneId, 'p1', '非聚焦格静默替换绝不抢焦点');
-  assert.equal(paneTargetSearch(silent.state.panes[1].target), '');
+  // #14：非聚焦组 g2 取回完毕去掉 ?fetch=1，preserveFocus=true 原地更新 g2 且不抢 g1 焦点
+  const silent = openTargetPure(st, { kind: 'topic', key: 't-old' }, { groupId: 'g2', preserveFocus: true, flash: false }).state;
+  assert.equal(silent.focusedGroupId, 'g1', '非聚焦组静默替换绝不抢焦点');
+  assert.equal(paneTargetSearch(leafTargetOf(findLeaf(silent.root, 'g2'))), '');
 
-  // #14：p1 已是看板，非聚焦格 p2 缺失话题静默回退 '/' 时直接关掉 p2 而不产生双看板或抢焦点
-  const boardAndGone = {
-    ...createInitialSplitState({ kind: 'board' }),
-    mode: 'split-2',
-    panes: [
-      { id: 'p1', target: { kind: 'board' } },
-      { id: 'p2', target: { kind: 'topic', key: 't-gone' } },
-    ],
-    focusedPaneId: 'p1',
-  };
-  const fallback = openInPanePure(boardAndGone, { kind: 'board' }, { paneId: 'p2', preserveFocus: true, flashIfAlreadyOpen: false });
-  assert.equal(fallback.state.mode, 'single');
-  assert.equal(fallback.state.panes.length, 1);
-  assert.equal(fallback.state.focusedPaneId, 'p1');
+  // #14：g1 已是看板，非聚焦组 g2 缺失话题静默回退 '/' 时直接关掉那一页（g2 合拢），不产生双看板或抢焦点
+  const boardAndGone = layout(split('s1', 'row', leaf('g1', [], BOARD_TAB_ID), leaf('g2', [T('t-gone')])), 'g1');
+  const fallback = openTargetPure(boardAndGone, { kind: 'board' }, { groupId: 'g2', preserveFocus: true, flash: false }).state;
+  assert.deepEqual(shape(fallback), [['g1', [], BOARD_TAB_ID]]);
+  assert.equal(fallback.focusedGroupId, 'g1');
 });
 
-test('批量关闭标签同步分屏（#16）与单屏最大化防卡死（#18）', () => {
-  const tabs = [
-    { type: 'topic', key: 't1' },
-    { type: 'topic', key: 't2' },
-    { type: 'topic', key: 't3' },
-    { type: 'topic', key: 't4' },
-  ];
-  const split3 = {
-    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
-    mode: 'split-3',
-    panes: [
-      { id: 'p1', target: { kind: 'topic', key: 't1' } },
-      { id: 'p2', target: { kind: 'topic', key: 't2' } },
-      { id: 'p3', target: { kind: 'topic', key: 't3' } },
-    ],
-    focusedPaneId: 'p2',
-    maximizedPaneId: 'p1',
-  };
+test('批量关闭标签同步分组（#16）与单屏最大化防卡死（#18）', () => {
+  const st = layout(split('s1', 'row', leaf('g1', [T('t1'), T('t4')]), split('s2', 'col', leaf('g2', [T('t2')]), leaf('g3', [T('t3')]))), 'g2', { maximizedGroupId: 'g1' });
+  // 关闭其他（只留 t1）：g2、g3 拿空合拢回单屏，maximizedGroupId 归零不死锁
+  const closeOthers = closeTabsPure(st, ['topic:t2', 'topic:t3', 'topic:t4']);
+  assert.deepEqual(shape(closeOthers), [['g1', ['topic:t1'], 'topic:t1']]);
+  assert.equal(closeOthers.maximizedGroupId, null, '收缩回单屏必须清空 maximizedGroupId');
+  // 关闭右侧（关掉 t3、t4）：g3 合拢，剩双开
+  const closeRight = closeTabsPure(st, ['topic:t3', 'topic:t4']);
+  assert.deepEqual(shape(closeRight), [['g1', ['topic:t1'], 'topic:t1'], ['g2', ['topic:t2'], 'topic:t2']]);
+  // 关闭全部：退回单屏看板
+  const closeAll = closeTabsPure(st, ['topic:t1', 'topic:t2', 'topic:t3', 'topic:t4']);
+  assert.equal(urlOf(closeAll), '/');
+  assert.equal(closeAll.maximizedGroupId, null);
+  assert.equal(allTabsOf(closeAll).length, 0);
 
-  // 关闭其他标签（只留 t1）：p2、p3 被清理收缩回单屏，且 maximizedPaneId 归零不死锁
-  const closeOthers = closeBatchTabsAcrossPanesPure(split3, tabs, new Set(['topic:t2', 'topic:t3', 'topic:t4']));
-  assert.equal(closeOthers.state.mode, 'single');
-  assert.equal(closeOthers.state.panes.length, 1);
-  assert.equal(paneTargetId(closeOthers.state.panes[0].target), 'topic:t1');
-  assert.equal(closeOthers.state.maximizedPaneId, null, '收缩回单屏必须清空 maximizedPaneId');
-  assert.deepEqual(closeOthers.nextTabs.map((t) => t.key), ['t1']);
-
-  // 关闭右侧标签（保留 t1、t2，关掉 t3、t4）：无候补可填 p3，三开收缩为双开
-  const closeRight = closeBatchTabsAcrossPanesPure(split3, tabs, new Set(['topic:t3', 'topic:t4']));
-  assert.equal(closeRight.state.mode, 'split-2');
-  assert.deepEqual(closeRight.state.panes.map((p) => paneTargetId(p.target)), ['topic:t1', 'topic:t2']);
-
-  // 关闭全部标签：全部退回单屏看板，标签清空
-  const closeAll = closeBatchTabsAcrossPanesPure(split3, tabs, new Set(['topic:t1', 'topic:t2', 'topic:t3', 'topic:t4']));
-  assert.equal(closeAll.state.mode, 'single');
-  assert.equal(closeAll.state.panes[0].target.kind, 'board');
-  assert.equal(closeAll.state.maximizedPaneId, null);
-  assert.equal(closeAll.nextTabs.length, 0);
-
-  // #18：pruneSplitPanesPure 与 parseStoredSplitState 收缩为单屏时必须清除 maximizedPaneId
-  const pruned = pruneSplitPanesPure(split3, new Set(['t1']), new Set(), undefined, true);
-  assert.equal(pruned.mode, 'single');
-  assert.equal(pruned.maximizedPaneId, null, '裁剪回单屏绝不残留 maximizedPaneId');
-  const restoredSingle = parseStoredSplitState(JSON.stringify({
-    mode: 'single',
-    split2Dir: 'row',
-    panes: [{ id: 'p1', target: { kind: 'topic', key: 't1' } }],
-    focusedPaneId: 'p1',
-    maximizedPaneId: 'p1',
-  }));
-  assert.equal(restoredSingle?.maximizedPaneId, null, '反序列化单屏状态绝不带入 maximizedPaneId');
+  // #18：快照清理与反序列化收缩为单屏时必须清除 maximizedGroupId
+  const pruned = pruneGroupTabsPure(st, new Set(['t1']), new Set(), undefined, true);
+  assert.equal(leavesOf(pruned.root).length, 1);
+  assert.equal(pruned.maximizedGroupId, null, '裁剪回单屏绝不残留 maximizedGroupId');
+  const restoredSingle = parsePaneLayout(JSON.stringify({ version: 2, root: leaf('g1', [T('t1')]), focusedGroupId: 'g1', maximizedGroupId: 'g1' }));
+  assert.equal(restoredSingle?.maximizedGroupId, null, '反序列化单组状态绝不带入 maximizedGroupId');
 });
 
 test('跨平台 Alt+方向键防劫持（#17）与程序滚动不误转正预览签（#19）', () => {
@@ -849,37 +1177,29 @@ test('一次性深链参数（?seq/?turn/?switch/?collab）消费后静默清理
   assert.equal(stripOneShotSearchParams({ pathname: '/topics/t1', search: '?rail=files', hash: '' }, ['seq', 'turn']), null);
   assert.equal(stripOneShotSearchParams({ pathname: '/topics/t1', search: '', hash: '' }, ['switch']), null);
 
-  // 分屏双开演练：p1 带 ?seq=12&switch=1 打开，消费并静默 replace 清理后，切焦 p2 再切回 p1 时 location.search 为空
-  const s0 = {
-    ...createInitialSplitState({ kind: 'topic', key: 't1', search: '?seq=12&switch=1' }),
-    mode: 'split-2',
-    panes: [
-      { id: 'p1', target: { kind: 'topic', key: 't1', search: '?seq=12&switch=1' } },
-      { id: 'p2', target: { kind: 'topic', key: 't2' } },
-    ],
-    focusedPaneId: 'p1',
-  };
+  // 分屏双开演练：g1 带 ?seq=12&switch=1 打开，消费并静默 replace 清理后，切焦 g2 再切回 g1 时 location.search 为空
+  const s0 = layout(split('s1', 'row', leaf('g1', [T('t1', { route: { search: '?seq=12&switch=1' } })]), leaf('g2', [T('t2')])), 'g1');
   const cache = new Map();
   const topLoc1 = { pathname: '/topics/t1', search: '?seq=12&switch=1', hash: '', state: null, key: 'k-1' };
-  const p1InitialLoc = resolvePaneLocation(s0.panes[0], 'p1', topLoc1, cache);
+  const p1InitialLoc = resolvePaneLocation(visiblePanesOf(s0)[0], 'g1', topLoc1, cache);
   const afterSeq = stripOneShotSearchParams(p1InitialLoc, ['seq', 'turn']);
   assert.equal(afterSeq, '/topics/t1?switch=1');
   const tAfterSeq = parsePaneTarget('/topics/t1', '?switch=1');
   assert.ok(tAfterSeq);
-  const s1 = openInPanePure(s0, tAfterSeq, { paneId: 'p1', preserveFocus: true, flashIfAlreadyOpen: false }).state;
-  const afterSwitch = stripOneShotSearchParams({ pathname: '/topics/t1', search: paneTargetSearch(s1.panes[0].target), hash: '' }, ['switch']);
+  const s1 = openTargetPure(s0, tAfterSeq, { groupId: 'g1', preserveFocus: true, flash: false }).state;
+  const afterSwitch = stripOneShotSearchParams({ pathname: '/topics/t1', search: paneTargetSearch(visiblePanesOf(s1)[0].target), hash: '' }, ['switch']);
   assert.equal(afterSwitch, '/topics/t1');
   const tClean = parsePaneTarget('/topics/t1');
   assert.ok(tClean);
-  const s2 = openInPanePure(s1, tClean, { paneId: 'p1', preserveFocus: true, flashIfAlreadyOpen: false }).state;
+  const s2 = openTargetPure(s1, tClean, { groupId: 'g1', preserveFocus: true, flash: false }).state;
 
-  // 切焦到 p2 再切回 p1，p1 不再携带 ?seq 或 ?switch
-  const focusedP2 = openInPanePure(s2, { kind: 'topic', key: 't2' }).state;
-  assert.equal(focusedP2.focusedPaneId, 'p2');
-  const backP1 = openInPanePure(focusedP2, { kind: 'topic', key: 't1' }).state;
-  assert.equal(backP1.focusedPaneId, 'p1');
-  assert.equal(paneTargetSearch(backP1.panes[0].target), '');
-  const backLoc = resolvePaneLocation(backP1.panes[0], 'p1', { pathname: '/topics/t1', search: '', hash: '', state: null, key: 'k-back' }, cache);
+  // 切焦到 g2 再切回 g1，g1 不再携带 ?seq 或 ?switch
+  const focusedP2 = openTargetPure(s2, { kind: 'topic', key: 't2' }).state;
+  assert.equal(focusedP2.focusedGroupId, 'g2');
+  const backP1 = openTargetPure(focusedP2, { kind: 'topic', key: 't1' }).state;
+  assert.equal(backP1.focusedGroupId, 'g1');
+  assert.equal(paneTargetSearch(visiblePanesOf(backP1)[0].target), '');
+  const backLoc = resolvePaneLocation(visiblePanesOf(backP1)[0], 'g1', { pathname: '/topics/t1', search: '', hash: '', state: null, key: 'k-back' }, cache);
   assert.equal(backLoc.search, '');
 
   // 接线与预览签不误转正守卫
@@ -907,7 +1227,7 @@ test('SplitPaneMoreMenu 键盘漫游、焦点回落与菜单区防穿透双击�
   assert.equal(nextMenuFocusIndex(1, 4, 'Enter'), null);
   assert.equal(nextMenuFocusIndex(0, 0, 'ArrowDown'), null);
 
-  // SplitPaneMoreMenu 与 SplitChrome 下拉 Portal 接线守卫
+  // SplitPaneMoreMenu 键盘漫游、专项视图切换与防穿透守卫
   const menu = read('cv/SplitPaneMoreMenu.tsx');
   assert.match(menu, /nextMenuFocusIndex\(/u, '菜单必须用 nextMenuFocusIndex 驱动上下键与 Home/End 漫游');
   assert.match(menu, /onKeyDown=\{onPopKeyDown\}/u, '菜单容器绑定键盘漫游监听');
@@ -915,12 +1235,8 @@ test('SplitPaneMoreMenu 键盘漫游、焦点回落与菜单区防穿透双击�
   assert.match(menu, /if \(e\.key === 'Tab'\)[\s\S]{0,120}close\(\{\s*restoreFocus:\s*true\s*\}\)/u, 'Tab 关闭菜单并将焦点交回触发按钮');
   assert.match(menu, /openRef\.current = false;/u, '外部点击同步置位避免 blur 抢焦');
   assert.match(menu, /onDoubleClick=\{\(e: React\.MouseEvent\) => e\.stopPropagation\(\)\}/u, '触发钮与菜单根容器均阻断双击冒泡防窗格最大化');
-
-  const chrome = read('cv/SplitChrome.tsx');
-  const pdropStart = chrome.indexOf('className="wt-menu sp-pdrop-menu"');
-  const pdropEnd = chrome.indexOf('{PROJ_SUB_TABS.map', pdropStart);
-  assert.ok(pdropStart > 0 && pdropEnd > pdropStart);
-  assert.match(chrome.slice(pdropStart, pdropEnd), /onDoubleClick=\{\(e: React\.MouseEvent\) => e\.stopPropagation\(\)\}/u, '窄窗格专项下拉菜单阻断双击冒泡');
+  assert.match(menu, /className="sp-more-subtabs"/u, '分屏更多菜单应内置专项三视图切换');
+  assert.match(menu, /data-testid="split-more-merge-group"/u, '分屏更多菜单应提供合并到相邻窗格');
 });
 
 test('弹层与模态框内聚焦输入框按 Option+W 不误关底层工作签，正文输入框仍正常响应', () => {
@@ -954,11 +1270,11 @@ test('弹层与模态框内聚焦输入框按 Option+W 不误关底层工作签�
     { type: 'close', tab: { type: 'topic', key: 't1' } },
   );
 
-  // WorkTabBar 接线守卫
-  const bar = read('cv/WorkTabBar.tsx');
+  // PaneShortcuts 接线守卫
+  const bar = read('cv/PaneTabBar.tsx');
   assert.match(bar, /const inOverlay:\s*boolean\s*=\s*isInModalOverlay\(e\.target,\s*document\)\s*\|\|\s*isInModalOverlay\(document\.activeElement\);/u);
   assert.match(bar, /if \(inOverlay\) return;/u, '弹层打开或聚焦其中时提前拦截分屏与标签快捷键');
-  assert.match(bar, /matchTabShortcut\(e,\s*tabs,\s*shortcutActiveId,\s*mac,\s*editing,\s*inOverlay\)/u);
+  assert.match(bar, /matchTabShortcut\(e,\s*leafTabs,\s*shortcutActiveId,\s*mac,\s*editing,\s*inOverlay\)/u);
 });
 
 test('保活隐藏页与 inert/aria-hidden 内的确认框或抽屉不锁死当前页快捷键，当前可见模态弹层仍拦截 Option+W', () => {
@@ -1093,7 +1409,7 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
   assert.deepEqual(wt.matchTabShortcut(imeIdleOptW, tabs, 'topic:t1', true, true, false), { type: 'close', tab: tabs[0] }, '中文输入法空闲态输入框内 Option+W 必须关闭当前工作签');
   assert.deepEqual(wt.matchTabShortcut(imeIdleCtrlW, tabs, 'topic:t1', true, true, false), { type: 'close', tab: tabs[0] }, '中文输入法空闲态输入框内 Control+W 必须关闭当前工作签');
   assert.deepEqual(wt.matchTabShortcut(imeIdleOpt2, tabs, 'topic:t1', true, false, false), { type: 'switch', tab: tabs[1] }, '中文输入法空闲态 Option+2 必须切签');
-  assert.deepEqual(matchSplitShortcut(imeIdleSplit, false, true), { type: 'toggle-split-2' }, '中文输入法空闲态 Option+\\ 必须切换分屏');
+  assert.deepEqual(matchSplitShortcut(imeIdleSplit, false, true), { type: 'split-right' }, '中文输入法空闲态 Option+\\ 必须能把当前标签拆到右边');
   assert.equal(wt.isTabHintTrigger(imeIdleAltHint, false), true, '中文输入法空闲态按住 Option 应正常显示编号角标');
 
   // 真正正在组字中（isComposing=true 或无物理键码）一律放行，不打断输入法候选
@@ -1179,11 +1495,11 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
   });
   assert.equal(isInModalOverlay(activeTarget, docWith(zeroWrapperWithChild)), true, '0×0 外壳内包含可见子弹窗时仍必须拦截快捷键');
 
-  // 4. WorkTabBar 源码接线守卫：不再用裸 e.keyCode === 229 一刀切拦截，追踪 compositionstart/compositionend，且保留捕获阶段 preventDefault/stopPropagation
-  const bar = read('cv/WorkTabBar.tsx');
-  assert.doesNotMatch(bar, /e\.keyCode\s*===\s*229/u, 'WorkTabBar 不得用 e.keyCode === 229 一刀切拦截中文输入法空闲态快捷键');
-  assert.match(bar, /compositionstart/u, 'WorkTabBar 应追踪真实 compositionstart/compositionend 组字态');
-  assert.match(bar, /isShortcutBlockedByIme/u, 'WorkTabBar 应统一调用 isShortcutBlockedByIme 区分真实组字与中文输入法空闲态');
+  // 4. PaneShortcuts 源码接线守卫：不再用裸 e.keyCode === 229 一刀切拦截，追踪 compositionstart/compositionend，且保留捕获阶段 preventDefault/stopPropagation
+  const bar = read('cv/PaneTabBar.tsx');
+  assert.doesNotMatch(bar, /e\.keyCode\s*===\s*229/u, 'PaneTabBar 不得用 e.keyCode === 229 一刀切拦截中文输入法空闲态快捷键');
+  assert.match(bar, /compositionstart/u, 'PaneTabBar 应追踪真实 compositionstart/compositionend 组字态');
+  assert.match(bar, /isShortcutBlockedByIme/u, 'PaneTabBar 应统一调用 isShortcutBlockedByIme 区分真实组字与中文输入法空闲态');
 
   // 5. composingRef 残留自愈与非快捷键跳过弹窗重排
   const mkKey = (extra = {}) => ({
@@ -1218,7 +1534,6 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
     [mkKey({ key: '1', code: 'Digit1', metaKey: true }), true],
     [mkKey({ key: '¡', code: 'Digit1', altKey: true }), true],
     [mkKey({ key: '«', code: 'Backslash', altKey: true }), true],
-    [mkKey({ key: '!', code: 'Digit2', altKey: true, shiftKey: true }), true],
     [mkKey({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }), true],
     [mkKey({ key: 'ArrowRight', code: 'ArrowRight', altKey: true, shiftKey: true }), false],
     [mkKey({ key: 'Enter', code: 'Enter', altKey: true, shiftKey: true }), true],
@@ -1226,6 +1541,7 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
     assert.equal(wt.mightBeWorkBarShortcut(ev, mac), true, `有效快捷键必须放行进入匹配：${JSON.stringify(ev)}`);
   }
   assert.equal(wt.mightBeWorkBarShortcut(mkKey({ key: 'w', code: 'KeyW', ctrlKey: true }), false), false, '非 macOS Ctrl+W 不应走工作签逻辑');
+  assert.equal(wt.mightBeWorkBarShortcut(mkKey({ key: '!', code: 'Digit2', altKey: true, shiftKey: true }), true), false, '⌥⇧1..4 四格模板键已下线，不再进入匹配');
 
   // WorkTabBar 接线守卫：onKey 与 onDown 均须在调用 isInModalOverlay 前先做快筛并自愈 composingRef
   assert.match(bar, /if \(shouldHealStaleComposing\(e, composingRef\.current\)\) composingRef\.current = false;/u);

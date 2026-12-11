@@ -9,6 +9,7 @@ import * as DocRoute from '../client/src/cv/docRoute.ts';
 import * as DocCache from '../client/src/cv/docCache.ts';
 import * as Model from '../client/src/cv/artifactModel.ts';
 import * as WT from '../client/src/cv/workTabs.ts';
+import * as SL from '../client/src/cv/splitLayout.ts';
 
 // 在导入 artifactStore 之前注册模块级 mock 钩子，隔离网络依赖且不在生产代码里塞测试钩子
 const mockControl = {
@@ -194,19 +195,19 @@ test('大文件降载：大 Markdown 默认源码阈值、线性标题目录解�
   assert.equal(capped.headings.length, Model.ARTIFACT_TOC_MAX_HEADINGS);
 
   // 替换临时预览签：产物签原地替换时发出淘汰批次释放保活窗格，话题签原地替换保持不淘汰
-  const seq0 = WT.getClosedWorkTabs().seq;
+  const seq0 = SL.getClosedWorkTabs().seq;
   const k1 = DocRoute.artifactDocKey('t1', '10', HEX_A);
   const k2 = DocRoute.artifactDocKey('t1', '10', HEX_B);
-  WT.markPendingPreview({ type: 'doc', key: k1, title: 'big0.md' });
-  WT.syncRouteToWorkTabs(DocRoute.artifactDocPath('t1', '10', HEX_A));
-  WT.markPendingPreview({ type: 'doc', key: k2, title: 'big1.md' });
-  WT.syncRouteToWorkTabs(DocRoute.artifactDocPath('t1', '10', HEX_B));
-  const evicted = WT.getClosedWorkTabs();
+  SL.markPendingPreview({ type: 'doc', key: k1, title: 'big0.md' });
+  SL.syncRouteToPanes(DocRoute.artifactDocPath('t1', '10', HEX_A));
+  SL.markPendingPreview({ type: 'doc', key: k2, title: 'big1.md' });
+  SL.syncRouteToPanes(DocRoute.artifactDocPath('t1', '10', HEX_B));
+  const evicted = SL.getClosedWorkTabs();
   assert.equal(evicted.seq, seq0 + 1, '替换产物临时预览签必须同步释放被替换路由的保活窗格');
   assert.deepEqual(evicted.ids, [`doc:${k1}`]);
 
   // 清理测试签
-  WT.closeWorkTab({ type: 'doc', key: k2 }, '/');
+  SL.closePaneTab(WT.tabId({ type: 'doc', key: k2 }));
 });
 
 test('fetchArtifact 拉取与刷新行为（缓存命中、刷新清切片、下载直发不缓存、并发序号防覆盖、4xx/离线/gone/硬 15s 超时与 Blob octet-stream）', async () => {
@@ -363,9 +364,9 @@ test('fetchArtifact 拉取与刷新行为（缓存命中、刷新清切片、下
   }
 
   // 6C. openArtifactPreview 打开产物前先转正来源话题临时签，避免键盘回车打开产物覆盖来源话题签
-  WT.markPendingPreview({ type: 'topic', key: 'topic-src-1' });
-  WT.syncRouteToWorkTabs('/topics/topic-src-1');
-  assert.equal(WT.isWorkTabPreview({ type: 'topic', key: 'topic-src-1' }), true);
+  SL.markPendingPreview({ type: 'topic', key: 'topic-src-1' });
+  SL.syncRouteToPanes('/topics/topic-src-1');
+  assert.equal(SL.isWorkTabPreview({ type: 'topic', key: 'topic-src-1' }), true);
   let navTo = '';
   Store.openArtifactPreview({
     topicKey: 'topic-src-1',
@@ -375,10 +376,10 @@ test('fetchArtifact 拉取与刷新行为（缓存命中、刷新清切片、下
     viewportWidth: 1440,
     navigate: (to) => { navTo = String(to); },
   });
-  assert.equal(WT.isWorkTabPreview({ type: 'topic', key: 'topic-src-1' }), false, '打开产物前须将来源话题临时签转正');
-  WT.syncRouteToWorkTabs(navTo);
-  WT.closeWorkTab({ type: 'doc', key: DocRoute.artifactDocKey('topic-src-1', '99', HEX_A) }, '/');
-  WT.closeWorkTab({ type: 'topic', key: 'topic-src-1' }, '/');
+  assert.equal(SL.isWorkTabPreview({ type: 'topic', key: 'topic-src-1' }), false, '打开产物前须将来源话题临时签转正');
+  SL.syncRouteToPanes(navTo);
+  SL.closePaneTab(WT.tabId({ type: 'doc', key: DocRoute.artifactDocKey('topic-src-1', '99', HEX_A) }));
+  SL.closePaneTab(WT.tabId({ type: 'topic', key: 'topic-src-1' }));
 
   // 6D. 冷刷新在途请求跨越 default -> 真实作用域必须正常落库，但跨真实账号切换必须丢弃防串台
   DocCache.setNoteDocCacheScope('default');

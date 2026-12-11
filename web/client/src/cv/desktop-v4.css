@@ -935,8 +935,8 @@
     color: var(--ui-ink-2);
   }
 
-  /* ---------------- 2. 工作标签栏（WorkTabBar） ---------------- */
-  .cv:not(.m) .wt-bar {
+  /* ---------------- 2. 每窗格 38px 标签栏（PaneTabBar） ---------------- */
+  .cv:not(.m) .ptb {
     height: 38px;
     min-height: 38px;
     flex: none;
@@ -948,41 +948,7 @@
     border-bottom: 1px solid var(--ui-line);
     min-width: 0;
     position: relative;
-  }
-
-  .cv:not(.m) .wt-home {
-    height: 28px;
-    padding: 0 12px;
-    border: 0;
-    border-radius: var(--ui-r-ctl);
-    background: transparent;
-    color: var(--ui-ink-2);
-    font-size: 12px;
-    font-weight: 400;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex: none;
-    cursor: pointer;
-    text-decoration: none;
-  }
-
-  .cv:not(.m) .wt-home svg {
-    width: 14px;
-    height: 14px;
-    flex: none;
-  }
-
-  .cv:not(.m) .wt-home:hover {
-    background: var(--ui-hover);
-    color: var(--ui-ink);
-  }
-
-  .cv:not(.m) .wt-home.on {
-    background: var(--ui-surface);
-    color: var(--ui-ink);
-    font-weight: 600;
-    box-shadow: var(--ui-shadow-btn);
+    user-select: none;
   }
 
   .cv:not(.m) .wt-strip-wrap {
@@ -1029,6 +995,7 @@
     gap: 4px;
     overflow-x: auto;
     scrollbar-width: none;
+    padding: 2px 0;
   }
 
   .cv:not(.m) .wt-strip::-webkit-scrollbar {
@@ -1039,7 +1006,7 @@
     position: relative;
     height: 28px;
     max-width: 210px;
-    min-width: 84px;
+    min-width: 76px;
     padding: 0 6px 0 8px;
     border: 0;
     border-radius: var(--ui-r-ctl);
@@ -1053,7 +1020,7 @@
     flex: 0 1 auto;
   }
 
-  .cv:not(.m) .wt-tab:not(.on):not(.in-pane):not(:hover) + .wt-tab:not(.on):not(.in-pane):not(:hover)::before {
+  .cv:not(.m) .wt-tab:not(.on):not(:hover) + .wt-tab:not(.on):not(:hover):not(.drop-before):not(.drop-after)::before {
     content: "";
     display: block;
     position: absolute;
@@ -1066,7 +1033,7 @@
     pointer-events: none;
   }
 
-  .cv:not(.m) .wt-bar.is-dragging .wt-tab::before {
+  .cv:not(.m) .ptb.is-dragging .wt-tab:not(.drop-before):not(.drop-after)::before {
     display: none;
   }
 
@@ -1086,6 +1053,11 @@
     background: var(--ui-surface);
     color: var(--ui-ink);
     box-shadow: var(--ui-shadow-overlay);
+    opacity: 0.72;
+  }
+
+  .cv:not(.m) .wt-tab.is-preview .wt-lbl {
+    font-style: italic;
   }
 
   .cv:not(.m) .wt-tab.is-preview::after {
@@ -1144,6 +1116,27 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .cv:not(.m) .wt-kind-pill {
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--ui-r-pill);
+    font-size: 11px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+
+  .cv:not(.m) .wt-kind-pill.cua {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv:not(.m) .wt-kind-pill.human {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
   }
 
   .cv:not(.m) .wt-sbadge {
@@ -1215,32 +1208,6 @@
     font-size: 12px;
     color: var(--ui-ink-3);
     flex: none;
-  }
-
-  .cv:not(.m) .wt-more {
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--ui-r-ctl);
-    background: transparent;
-    color: var(--ui-ink-3);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    flex: none;
-  }
-
-  .cv:not(.m) .wt-more svg {
-    width: 14px;
-    height: 14px;
-  }
-
-  .cv:not(.m) .wt-more:hover,
-  .cv:not(.m) .wt-more.on {
-    background: var(--ui-hover);
-    color: var(--ui-ink);
   }
 
   .cv:not(.m) .wt-menu {

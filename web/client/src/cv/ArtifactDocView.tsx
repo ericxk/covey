@@ -78,7 +78,8 @@ import { topicAllows } from './groups';
 import { Head } from './Shell';
 import { useSplitViewport } from './splitLayout';
 import { canDo } from './webOps';
-import { setWorkTabTitle, useWorkTabs, type WorkTab } from './workTabs';
+import { setWorkTabTitle, useWorkTabs } from './splitLayout';
+import type { WorkTab } from './workTabs';
 import './artifacts.css';
 
 const SKELETON_DELAY_MS = 180;

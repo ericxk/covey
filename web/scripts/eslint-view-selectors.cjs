@@ -22,7 +22,7 @@ const GUARDED_VIEW_FILES = [
   'client/src/cv/TopicPage.tsx',
   'client/src/cv/TopicOverview.tsx',
   'client/src/cv/ProjectPage.tsx',
-  'client/src/cv/WorkTabBar.tsx',
+  'client/src/cv/PaneTabBar.tsx',
   'client/src/cv/Conversation.tsx',
   'client/src/cv/briefOne.ts',
 ];

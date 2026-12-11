@@ -219,7 +219,7 @@ test('工作签、分屏、手机动效、快照节拍与 ⌘K 完整接入 /app
   assert.deepEqual(pt, { kind: 'app', key: 'team-chat/chat', search: '?x=1' });
   assert.equal(SL.paneTargetPathname(pt), '/apps/team-chat/chat');
   assert.equal(SL.paneSlotKey(pt), 'dyn:app:team-chat/chat');
-  assert.deepEqual(SL.targetToWorkTab(pt), { type: 'app', key: 'team-chat/chat' });
+  assert.deepEqual(SL.targetToWorkTab(pt), { type: 'app', key: 'team-chat/chat', route: { search: '?x=1' } }, '标签记住自己停在哪（查询参数）');
   assert.deepEqual(SL.workTabToTarget(tab), { kind: 'app', key: 'team-chat/chat' });
   assert.deepEqual(SL.paneMoreCapabilities({ kind: 'app', canCopyLink: true }), {
     showButton: true,

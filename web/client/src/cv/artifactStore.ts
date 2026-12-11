@@ -35,22 +35,16 @@ import { artifactDocKey, artifactDocPath, artifactRefKey, parseArtifactRef } fro
 import { sendOp, type OpResult } from './sendOp';
 import {
   focusedPaneOf,
-  getSplitState,
-  MIN_SPLIT_VIEWPORT_W,
-  openTargetInNewSplit,
-  openTargetInPane,
-  paneTargetId,
-  paneTargetPath,
-  visiblePanesOf,
-  type PaneTarget,
-} from './splitLayout';
-import {
   markPendingPreview,
+  MIN_SPLIT_VIEWPORT_W,
+  openTargetBeside,
+  openTargetInGroup,
   openWorkTabPermanent,
-  promoteOtherVisiblePreviews,
+  paneTargetPath,
   promoteWorkTab,
   setWorkTabTitle,
-} from './workTabs';
+  type PaneTarget,
+} from './splitLayout';
 
 export interface ArtifactRuntimeState {
   loading: boolean;
@@ -349,18 +343,7 @@ export async function saveUploadedArtifact(file: Pick<ArtifactFetchFile, 'file_i
 
 /* ---------- 统一产物导航入口（顶部临时预览签 / 右侧分屏对照） ---------- */
 
-function protectOtherPanePreviews(viewportWidth: number): void {
-  const split = getSplitState();
-  const visible = visiblePanesOf(split, viewportWidth);
-  if (visible.length <= 1) return;
-  const otherIds = new Set<string>();
-  for (const p of visible) {
-    if (p.id !== split.focusedPaneId) otherIds.add(paneTargetId(p.target));
-  }
-  promoteOtherVisiblePreviews(otherIds);
-}
-
-/** 单击产物行：桌面端先转正来源话题临时签，再以顶栏虚线临时预览签打开（连点多份原地复用），手机端直达产物阅读页 */
+/** 单击产物行：桌面端先转正来源话题临时签，再在当前聚焦分组以虚线临时预览签打开（连点多份原地复用；别的分组的预览签不受影响），手机端直达产物阅读页 */
 export function openArtifactPreview(opts: {
   topicKey: string;
   jobId: string;
@@ -381,7 +364,6 @@ export function openArtifactPreview(opts: {
   if (opts.desktop) {
     // 键盘回车等无指针交互从来源话题临时签打开产物时，先把来源话题签转正，避免来源话题签被替换掉
     promoteWorkTab({ type: 'topic', key: opts.topicKey });
-    protectOtherPanePreviews(opts.viewportWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1440));
     markPendingPreview({ type: 'doc', key: docKey, title: opts.item.name });
   }
   void opts.navigate(path);
@@ -414,11 +396,11 @@ export function openArtifactInSplit(opts: {
   openWorkTabPermanent({ type: 'doc', key: docKey, title: opts.item.name });
   const vw: number = opts.viewportWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1440);
   if (vw > 0 && vw < MIN_SPLIT_VIEWPORT_W) {
-    const res = openTargetInPane(target);
+    const res = openTargetInGroup(target);
     void opts.navigate(paneTargetPath(focusedPaneOf(res.state).target));
     return path;
   }
-  const next = openTargetInNewSplit(target);
+  const next = openTargetBeside(target);
   void opts.navigate(paneTargetPath(focusedPaneOf(next).target));
   return path;
 }
@@ -437,7 +419,7 @@ export function openArtifactBesideTopic(opts: {
   if (vw > 0 && vw < MIN_SPLIT_VIEWPORT_W) return;
   openWorkTabPermanent({ type: 'topic', key: opts.topicKey });
   openWorkTabPermanent({ type: 'doc', key: docKey, ...(opts.title ? { title: opts.title } : {}) });
-  openTargetInPane({ kind: 'topic', key: opts.topicKey });
-  const next = openTargetInNewSplit({ kind: 'doc', key: docKey });
+  openTargetInGroup({ kind: 'topic', key: opts.topicKey });
+  const next = openTargetBeside({ kind: 'doc', key: docKey });
   void opts.navigate(paneTargetPath(focusedPaneOf(next).target));
 }

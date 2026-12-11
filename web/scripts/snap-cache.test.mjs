@@ -254,8 +254,8 @@ test('裁剪优先保留按 tone 判定的停住了、可能卡住、在做、�
 test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自动跳转与缓存态时间告警', () => {
   const snapHook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8');
   assert.match(snapHook, /export const useSnapshotLive = \(\): boolean => useSyncExternalStore/u);
-  const tabBar = readFileSync(join(CV, 'cv', 'WorkTabBar.tsx'), 'utf8');
-  assert.match(tabBar, /if \(!live \|\| !snap \|\| \(!snap\.topics\.length && !snap\.projects\.length\)\) return;/u);
+  const shell = readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8');
+  assert.match(shell, /if \(!fetched \|\| !data \|\| \(!data\.topics\.length && !data\.projects\.length\)\) return;/u);
   const proj = readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8');
   assert.match(proj, /if \(!rawProj\) return live \? \(inSplit \? <PaneRedirect to="\/" replace \/> : <Navigate to="\/" replace \/>\) : <SyncingPage \/>;/u);
   const lobby = readFileSync(join(CV, 'cv', 'mobileLobby.ts'), 'utf8');
@@ -291,7 +291,7 @@ test('数据等级（boot / live）：useSnapshotTier 导出、bootSafeTone 压�
   assert.match(snapHook, /export const useSnapshotTier =/u);
   assert.match(readFileSync(join(CV, 'cv', 'Shell.tsx'), 'utf8'), /const snapTier: SnapshotTier = useSnapshotTier\(\);/u);
   assert.match(readFileSync(join(CV, 'cv', 'OfflineBar.tsx'), 'utf8'), /data-testid="boot-sync-bar"/u);
-  assert.match(readFileSync(join(CV, 'cv', 'WorkTabBar.tsx'), 'utf8'), /data-testid="work-tab-syncing"/u);
+  assert.match(readFileSync(join(CV, 'cv', 'PaneTabBar.tsx'), 'utf8'), /data-testid="work-tab-syncing"/u);
   assert.match(readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8'), /selectTopicView\(x, \{ qKeys, live \}\)/u);
   assert.match(readFileSync(join(CV, 'cv', 'Sidebar.tsx'), 'utf8'), /\{snapLive \? <SyncDot \/> : null\}/u);
   assert.match(readFileSync(join(CV, 'cv', 'ProjectBriefOne.tsx'), 'utf8'), /liveProgressNote\(/u);

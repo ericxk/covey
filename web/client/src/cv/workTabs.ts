@@ -1,8 +1,31 @@
-/** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
+/**
+ * 工作标签的类型与纯函数，外加手机冷启恢复用的「上次停留路径」。
+ *
+ * 标签本身归窗格分组所有：每个分组自带一组标签与当前标签，运行时状态、持久化与迁移都在 splitLayout.ts。
+ * 这里只放与分组无关的东西：标签长什么样、路径怎么互转、单个分组内一列标签怎么增删转正，以及键盘快捷键判定。
+ */
 import { useSyncExternalStore } from 'react';
 import { docRoutePath, isDocKeyValid, parseDocKey, parseDocRoute } from './docRoute';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc';
+export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc' | 'browser';
+
+/** 内置网页标签由谁在操作：人自己点，或 Harness 的 CUA 在跑（界面上要能看见、停得下、接得过来） */
+export type BrowserControlMode = 'human' | 'cua';
+
+/** 内置网页标签的附加信息；标签 key 是这页网页会话的稳定标识，url 会随浏览变化 */
+export interface BrowserTabMeta {
+  url: string;
+  controlMode: BrowserControlMode;
+  /** 这页网页替哪个话题跑（CUA 验收页等）；人自己开的网页可以不绑 */
+  boundTopicKey?: string;
+}
+
+/** 标签当前停在页面里的哪一处：专项子视图、查询参数与锚点。同一标签切走再切回时回到原处 */
+export interface TabRoute {
+  sub?: string;
+  search?: string;
+  hash?: string;
+}
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -10,34 +33,89 @@ export interface WorkTab {
   preview?: boolean;
   /** 可选持久化展示标题（供产物签等冷刷新后在内存缓存清空时仍显示真实文件名） */
   title?: string;
+  route?: TabRoute;
+  browser?: BrowserTabMeta;
 }
 
-function cleanTabTitle(raw: unknown): string | undefined {
+const TAB_KINDS: ReadonlySet<string> = new Set<WorkTabKind>(['topic', 'project', 'butler', 'activity', 'app', 'doc', 'browser']);
+
+export function cleanTabTitle(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed: string = raw.trim().slice(0, 200);
   return trimmed || undefined;
 }
 
-function makeWorkTab(type: WorkTabKind, key: string, opts?: { preview?: boolean; title?: string }): WorkTab {
+function normalizeSearch(raw: string): string {
+  if (!raw || raw === '?') return '';
+  return raw.startsWith('?') ? raw : `?${raw}`;
+}
+
+function normalizeHash(raw: string): string {
+  if (!raw || raw === '#') return '';
+  return raw.startsWith('#') ? raw : `#${raw}`;
+}
+
+/** 整理标签停留位置：空字段去掉，全空返回 undefined（标签上不留空壳） */
+export function cleanTabRoute(raw: unknown): TabRoute | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const sub: string = typeof o.sub === 'string' && o.sub.startsWith('/') && o.sub !== '/' ? o.sub : '';
+  const search: string = typeof o.search === 'string' ? normalizeSearch(o.search) : '';
+  const hash: string = typeof o.hash === 'string' ? normalizeHash(o.hash) : '';
+  if (!sub && !search && !hash) return undefined;
+  return { ...(sub ? { sub } : {}), ...(search ? { search } : {}), ...(hash ? { hash } : {}) };
+}
+
+/** 整理内置网页标签的附加信息（存储里读回来的不可信，一次校验） */
+export function cleanBrowserMeta(raw: unknown): BrowserTabMeta | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const o = raw as Record<string, unknown>;
+  const url: string = typeof o.url === 'string' ? o.url.slice(0, 4000) : '';
+  const controlMode: BrowserControlMode = o.controlMode === 'cua' ? 'cua' : 'human';
+  const bound: string = typeof o.boundTopicKey === 'string' ? o.boundTopicKey : '';
+  return { url, controlMode, ...(bound ? { boundTopicKey: bound } : {}) };
+}
+
+export function makeWorkTab(
+  type: WorkTabKind,
+  key: string,
+  opts?: { preview?: boolean; title?: string; route?: TabRoute; browser?: BrowserTabMeta },
+): WorkTab {
   const title: string | undefined = cleanTabTitle(opts?.title);
+  const route: TabRoute | undefined = cleanTabRoute(opts?.route);
+  const browser: BrowserTabMeta | undefined = type === 'browser' ? (cleanBrowserMeta(opts?.browser) ?? { url: '', controlMode: 'human' }) : undefined;
   return {
     type,
     key,
     ...(opts?.preview ? { preview: true } : {}),
     ...(title ? { title } : {}),
+    ...(route ? { route } : {}),
+    ...(browser ? { browser } : {}),
   };
+}
+
+/** 同一张标签换上新的属性（预览态、标题、停留位置、网页信息），没给的沿用原值 */
+function retab(prev: WorkTab, patch: { preview?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta }): WorkTab {
+  return makeWorkTab(prev.type, prev.key, {
+    preview: patch.preview ?? prev.preview,
+    title: patch.title ?? prev.title,
+    route: patch.route === null ? undefined : (patch.route ?? prev.route),
+    browser: patch.browser ?? prev.browser,
+  });
 }
 
 export const WORK_TABS_KEY = 'covey.workTabs.v1';
 export const LAST_WORK_KEY = 'covey.lastWorkPath.v1';
+/** 每个窗格分组最多挂几个标签（超出时挤掉最早打开的那个） */
 export const MAX_WORK_TABS = 12;
 
-export const tabId = (t: WorkTab): string => `${t.type}:${t.key}`;
+export const tabId = (t: Pick<WorkTab, 'type' | 'key'>): string => `${t.type}:${t.key}`;
 
-export const tabPath = (t: WorkTab): string => {
+export const tabPath = (t: Pick<WorkTab, 'type' | 'key'>): string => {
   if (t.type === 'butler') return '/butler';
   if (t.type === 'activity') return '/activity';
   if (t.type === 'project') return `/projects/${encodeURIComponent(t.key)}`;
+  if (t.type === 'browser') return `/browser/${encodeURIComponent(t.key)}`;
   if (t.type === 'app') {
     const slash: number = t.key.indexOf('/');
     if (slash > 0 && slash < t.key.length - 1) {
@@ -49,41 +127,43 @@ export const tabPath = (t: WorkTab): string => {
   return `/topics/${encodeURIComponent(t.key)}`;
 };
 
-/** 把路径解析成可挂进工作标签栏的项（话题页、专项页、管家页、全部动态页或工作台应用页）；看板、设置等不是工作标签 */
+function decodeSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 把路径解析成可挂进工作标签的项（话题页、专项页、管家页、全部动态页、工作台应用页、文档页或内置网页）；看板、设置等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
   if (pathname === '/butler') return { type: 'butler', key: 'butler' };
   if (pathname === '/activity') return { type: 'activity', key: 'activity' };
   const am: RegExpMatchArray | null = /^\/apps\/([^/]+)\/([^/]+)(?:\/|$)/u.exec(pathname);
   if (am) {
-    try {
-      const pluginId: string = decodeURIComponent(am[1]);
-      const entryId: string = decodeURIComponent(am[2]);
-      if (pluginId && entryId && !pluginId.includes('/') && !entryId.includes('/')) {
-        return { type: 'app', key: `${pluginId}/${entryId}` };
-      }
-    } catch {
-      return null;
+    const pluginId: string | null = decodeSegment(am[1]);
+    const entryId: string | null = decodeSegment(am[2]);
+    if (!pluginId || !entryId) return null;
+    if (!pluginId.includes('/') && !entryId.includes('/')) {
+      return { type: 'app', key: `${pluginId}/${entryId}` };
     }
   }
   const dm = parseDocRoute(pathname);
   if (dm) return { type: 'doc', key: dm.key };
+  const bm: RegExpMatchArray | null = /^\/browser\/([^/]+)$/u.exec(pathname);
+  if (bm) {
+    const key: string | null = decodeSegment(bm[1]);
+    return key ? { type: 'browser', key } : null;
+  }
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (tm) {
-    try {
-      const key: string = decodeURIComponent(tm[1]);
-      return key ? { type: 'topic', key } : null;
-    } catch {
-      return null;
-    }
+    const key: string | null = decodeSegment(tm[1]);
+    return key ? { type: 'topic', key } : null;
   }
   const pm: RegExpMatchArray | null = /^\/projects\/([^/]+)(?:\/|$)/u.exec(pathname);
   if (pm) {
-    try {
-      const key: string = decodeURIComponent(pm[1]);
-      return key ? { type: 'project', key } : null;
-    } catch {
-      return null;
-    }
+    const key: string | null = decodeSegment(pm[1]);
+    return key ? { type: 'project', key } : null;
   }
   return null;
 }
@@ -109,22 +189,9 @@ export function resolvePhoneBootRoute(pathname: string, search: string, hash: st
   return '/lobby';
 }
 
-/** 读取本设备持久化保存的上次停留工作路径；首次打开返回 null */
-export function readSavedWorkPath(): string | null {
-  if (lastWorkDirty) {
-    return isRestorableWorkPath(lastWorkPathState) ? lastWorkPathState : '/';
-  }
-  try {
-    if (typeof window === 'undefined') return null;
-    const raw: string | null = window.localStorage.getItem(LAST_WORK_KEY);
-    if (raw === null) return null;
-    return isRestorableWorkPath(raw) ? raw : '/';
-  } catch {
-    return null;
-  }
-}
+/* ---------- 单个分组内一列标签的纯函数 ---------- */
 
-/** 往标签列表里加入一项：已存在则保持原位置不变（若提供了新标题则顺带补全），超出上限则移除最早打开且非当前的那一项 */
+/** 往标签列表里加入一项：已存在则保持原位置与预览态不变（若提供了新标题则顺带补全），超出上限则移除最早打开的那一项 */
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
   const incomingTitle: string | undefined = cleanTabTitle(item.title);
@@ -133,10 +200,10 @@ export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MA
     const prev: WorkTab = tabs[existIdx];
     if (!incomingTitle || prev.title === incomingTitle) return [...tabs];
     const next: WorkTab[] = [...tabs];
-    next[existIdx] = makeWorkTab(prev.type, prev.key, { preview: prev.preview, title: incomingTitle });
+    next[existIdx] = retab(prev, { title: incomingTitle });
     return next;
   }
-  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle })];
+  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
   while (next.length > max) next.shift();
   return next;
 }
@@ -150,12 +217,12 @@ export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: num
     const prev: WorkTab = tabs[existIdx];
     if (!incomingTitle || prev.title === incomingTitle) return [...tabs];
     const next: WorkTab[] = [...tabs];
-    next[existIdx] = makeWorkTab(prev.type, prev.key, { preview: prev.preview, title: incomingTitle });
+    next[existIdx] = retab(prev, { title: incomingTitle });
     return next;
   }
   const next: WorkTab[] = [...tabs];
   const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview));
-  const entry: WorkTab = makeWorkTab(item.type, item.key, { preview: true, title: incomingTitle });
+  const entry: WorkTab = makeWorkTab(item.type, item.key, { preview: true, title: incomingTitle, route: item.route, browser: item.browser });
   if (prevIdx >= 0) {
     next[prevIdx] = entry;
     return next;
@@ -178,10 +245,10 @@ export function openPermanentTab(tabs: readonly WorkTab[], item: WorkTab, max: n
     const nextTitle: string | undefined = incomingTitle ?? prev.title;
     if (!prev.preview && nextTitle === prev.title) return [...tabs];
     const next: WorkTab[] = [...tabs];
-    next[idx] = makeWorkTab(prev.type, prev.key, { title: nextTitle });
+    next[idx] = retab(prev, { preview: false, title: nextTitle });
     return next;
   }
-  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle })];
+  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
   while (next.length > max) next.shift();
   return next;
 }
@@ -192,68 +259,37 @@ export function promotePreviewTab(tabs: readonly WorkTab[], target: WorkTab | st
   const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id && Boolean(x.preview));
   if (idx < 0) return tabs as WorkTab[];
   const next: WorkTab[] = [...tabs];
-  next[idx] = makeWorkTab(next[idx].type, next[idx].key, { title: next[idx].title });
+  next[idx] = retab(next[idx], { preview: false });
   return next;
 }
 
-/** 关闭一个标签；若关的是当前所在页，返回应切换到的相邻标签路径（没有标签了则回看板 /） */
-export function removeTab(
+/** 更新列表里某张标签的属性（停留位置以传入为准：传 null 清掉；标题、网页信息没给的沿用原值）；没变化返回原数组引用 */
+export function patchTab(
   tabs: readonly WorkTab[],
-  target: WorkTab,
-  currentPath: string,
-): { tabs: WorkTab[]; nextPath: string | null } {
-  const id: string = tabId(target);
+  id: string,
+  patch: { preview?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta },
+): WorkTab[] {
   const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
-  if (idx < 0) return { tabs: [...tabs], nextPath: null };
-  const next: WorkTab[] = tabs.filter((x: WorkTab) => tabId(x) !== id);
-  const cur: WorkTab | null = parseWorkRoute(currentPath);
-  const closingActive: boolean = !!cur && tabId(cur) === id;
-  if (!closingActive) return { tabs: next, nextPath: null };
-  if (!next.length) return { tabs: next, nextPath: '/' };
-  const pick: WorkTab = next[Math.min(idx, next.length - 1)];
-  return { tabs: next, nextPath: tabPath(pick) };
+  if (idx < 0) return tabs as WorkTab[];
+  const prev: WorkTab = tabs[idx];
+  const nextTab: WorkTab = retab(prev, patch);
+  if (sameTab(prev, nextTab)) return tabs as WorkTab[];
+  const next: WorkTab[] = [...tabs];
+  next[idx] = nextTab;
+  return next;
 }
 
-/** 仅保留指定标签（或为空）；若当前页在被关掉的标签里，切回保留的那个标签（全清时回看板 /） */
-export function removeOtherTabs(
-  tabs: readonly WorkTab[],
-  keep: WorkTab | null,
-  currentPath: string,
-): { tabs: WorkTab[]; nextPath: string | null } {
-  const cur: WorkTab | null = parseWorkRoute(currentPath);
-  if (!keep) {
-    return { tabs: [], nextPath: cur ? '/' : null };
-  }
-  const keepId: string = tabId(keep);
-  const found: WorkTab | undefined = tabs.find((x: WorkTab) => tabId(x) === keepId);
-  if (!found) return { tabs: [...tabs], nextPath: null };
-  const next: WorkTab[] = [found];
-  const needNav: boolean = !!cur && tabId(cur) !== keepId;
-  return { tabs: next, nextPath: needNav ? tabPath(found) : null };
-}
-
-/** 关闭指定标签右侧的全部标签；若当前所在页被关闭，切回指定标签 */
-export function removeRightTabs(
-  tabs: readonly WorkTab[],
-  target: WorkTab,
-  currentPath: string,
-): { tabs: WorkTab[]; nextPath: string | null } {
-  const id: string = tabId(target);
-  const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
-  if (idx < 0 || idx >= tabs.length - 1) return { tabs: [...tabs], nextPath: null };
-  const next: WorkTab[] = tabs.slice(0, idx + 1);
-  const cur: WorkTab | null = parseWorkRoute(currentPath);
-  const curIdx: number = cur ? tabs.findIndex((x: WorkTab) => tabId(x) === tabId(cur)) : -1;
-  return { tabs: next, nextPath: curIdx > idx ? tabPath(target) : null };
-}
-
-/** 关闭全部工作标签；若当前正停在某个工作标签页，返回看板 / */
-export function removeAllTabs(
-  tabs: readonly WorkTab[],
-  currentPath: string,
-): { tabs: WorkTab[]; nextPath: string | null } {
-  if (!tabs.length) return { tabs: [], nextPath: null };
-  return { tabs: [], nextPath: parseWorkRoute(currentPath) ? '/' : null };
+/** 两张标签的全部可见属性是否一致（持久化与订阅据此判定有没有变化） */
+export function sameTab(a: WorkTab, b: WorkTab): boolean {
+  return tabId(a) === tabId(b)
+    && Boolean(a.preview) === Boolean(b.preview)
+    && (a.title ?? '') === (b.title ?? '')
+    && (a.route?.sub ?? '') === (b.route?.sub ?? '')
+    && (a.route?.search ?? '') === (b.route?.search ?? '')
+    && (a.route?.hash ?? '') === (b.route?.hash ?? '')
+    && (a.browser?.url ?? '') === (b.browser?.url ?? '')
+    && (a.browser?.controlMode ?? '') === (b.browser?.controlMode ?? '')
+    && (a.browser?.boundTopicKey ?? '') === (b.browser?.boundTopicKey ?? '');
 }
 
 /** 拖拽重排标签顺序（不越界、无变化时保持原数组引用） */
@@ -279,13 +315,27 @@ export function isWorkPathValid(
 ): boolean {
   const pathname: string = path.split(/[?#]/u)[0] || '/';
   const tab: WorkTab | null = parseWorkRoute(pathname);
-  if (!tab) return true;
-  if (tab.type === 'butler') return hasButler;
-  if (tab.type === 'activity') return true;
-  if (tab.type === 'app') return appKeys ? appKeys.has(tab.key) : true;
-  if (tab.type === 'doc') return isDocKeyValid(tab.key, topicKeys, projectKeys, keepTopicKeys);
-  if (tab.type === 'topic') return topicKeys.has(tab.key) || !!keepTopicKeys?.has(tab.key);
-  return projectKeys.has(tab.key);
+  return tab ? isTabValid(tab, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys) : true;
+}
+
+/** 单张标签在最新快照下是否还有效：话题、专项、管家与已启用应用以服务端为准，内置网页与全部动态不依赖快照 */
+export function isTabValid(
+  t: Pick<WorkTab, 'type' | 'key'>,
+  topicKeys: ReadonlySet<string>,
+  projectKeys: ReadonlySet<string>,
+  keepTopicKeys?: ReadonlySet<string>,
+  hasButler = true,
+  appKeys?: ReadonlySet<string>,
+): boolean {
+  switch (t.type) {
+    case 'butler': return hasButler;
+    case 'activity':
+    case 'browser': return true;
+    case 'app': return appKeys ? appKeys.has(t.key) : true;
+    case 'doc': return isDocKeyValid(t.key, topicKeys, projectKeys, keepTopicKeys);
+    case 'topic': return topicKeys.has(t.key) || Boolean(keepTopicKeys?.has(t.key));
+    case 'project': return projectKeys.has(t.key);
+  }
 }
 
 /** 快照加载后清理已不存在的话题、专项、管家或已停用应用标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
@@ -297,63 +347,51 @@ export function pruneTabs(
   hasButler = true,
   appKeys?: ReadonlySet<string>,
 ): WorkTab[] {
-  const next: WorkTab[] = tabs.filter((t: WorkTab) => (
-    t.type === 'butler'
-      ? hasButler
-      : t.type === 'activity'
-        ? true
-        : t.type === 'app'
-          ? (appKeys ? appKeys.has(t.key) : true)
-          : t.type === 'doc'
-            ? isDocKeyValid(t.key, topicKeys, projectKeys, keepTopicKeys)
-            : t.type === 'topic'
-              ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
-              : projectKeys.has(t.key)
-  ));
+  const next: WorkTab[] = tabs.filter((t: WorkTab) => isTabValid(t, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
 
-/** 校验并还原本地持久化的标签数组 */
+/** 校验并还原一列持久化标签：类型不认识、key 为空、重复的丢掉，最多保留一个预览签 */
+export function parseTabList(raw: unknown, max: number = MAX_WORK_TABS): WorkTab[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: WorkTab[] = [];
+  let hasPreview = false;
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const o = item as Record<string, unknown>;
+    const type = o.type;
+    const key = o.key;
+    if (typeof type !== 'string' || !TAB_KINDS.has(type) || typeof key !== 'string' || !key) continue;
+    if (type === 'doc' && !parseDocKey(key)) continue;
+    const preview: boolean = Boolean(o.preview) && !hasPreview;
+    if (preview) hasPreview = true;
+    const t: WorkTab = makeWorkTab(type as WorkTabKind, key, {
+      preview,
+      title: cleanTabTitle(o.title),
+      route: cleanTabRoute(o.route),
+      browser: cleanBrowserMeta(o.browser),
+    });
+    const id: string = tabId(t);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** 校验并还原本地持久化的标签数组（旧版 covey.workTabs.v1 的格式） */
 export function parseStoredTabs(raw: string | null): WorkTab[] {
   if (!raw) return [];
   try {
-    const arr: unknown = JSON.parse(raw);
-    if (!Array.isArray(arr)) return [];
-    const seen = new Set<string>();
-    const out: WorkTab[] = [];
-    let hasPreview = false;
-    for (const item of arr) {
-      if (!item || typeof item !== 'object') continue;
-      const type = (item as { type?: unknown }).type;
-      const key = (item as { key?: unknown }).key;
-      const rawPreview = (item as { preview?: unknown }).preview;
-      const title: string | undefined = cleanTabTitle((item as { title?: unknown }).title);
-      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'activity' && type !== 'app' && type !== 'doc') || typeof key !== 'string' || !key) continue;
-      if (type === 'doc' && !parseDocKey(key)) continue;
-      const preview: boolean = Boolean(rawPreview) && !hasPreview;
-      if (preview) hasPreview = true;
-      const t: WorkTab = makeWorkTab(type, key, { preview, title });
-      const id: string = tabId(t);
-      if (seen.has(id)) continue;
-      seen.add(id);
-      out.push(t);
-      if (out.length >= MAX_WORK_TABS) break;
-    }
-    return out;
+    return parseTabList(JSON.parse(raw));
   } catch {
     return [];
   }
 }
 
-/* ---------- 运行时 store ---------- */
-
-let tabsState: WorkTab[] = (() => {
-  try {
-    return typeof window === 'undefined' ? [] : parseStoredTabs(window.localStorage.getItem(WORK_TABS_KEY));
-  } catch {
-    return [];
-  }
-})();
+/* ---------- 上次停留路径（手机冷启恢复与设置页「回到刚才」） ---------- */
 
 let lastWorkPathState: string = (() => {
   try {
@@ -372,51 +410,29 @@ let lastWorkPersisted: boolean = (() => {
   }
 })();
 
-const tabListeners = new Set<() => void>();
 const workPathListeners = new Set<() => void>();
-let pendingPreview: { id: string; at: number; title?: string } | null = null;
-
-/** 显式关闭、快照清理或文档/产物临时签被替换产出的淘汰批次：话题临时签替换不淘汰以留给 LRU 快切，大体积文档/产物临时签被替换时同步释放保活窗格 */
-export interface TabEvictionBatch {
-  seq: number;
-  ids: readonly string[];
-}
-
-let closedBatch: TabEvictionBatch = { seq: 0, ids: [] };
-const closedListeners = new Set<() => void>();
-
-function emitClosedTabs(prev: readonly WorkTab[], next: readonly WorkTab[]): void {
-  const keep = new Set<string>(next.map(tabId));
-  const removed: string[] = [];
-  for (const t of prev) {
-    const id: string = tabId(t);
-    if (!keep.has(id)) removed.push(id);
-  }
-  if (!removed.length) return;
-  closedBatch = { seq: closedBatch.seq + 1, ids: removed };
-  closedListeners.forEach((fn: () => void) => fn());
-}
-
-export const getClosedWorkTabs = (): TabEvictionBatch => closedBatch;
-
-export function useClosedWorkTabs(): TabEvictionBatch {
-  return useSyncExternalStore(
-    (cb: () => void) => {
-      closedListeners.add(cb);
-      return () => closedListeners.delete(cb);
-    },
-    () => closedBatch,
-  );
-}
-
 const STORAGE_FLUSH_MS = 120;
-let tabsDirty = false;
 let lastWorkDirty = false;
 let storageFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let storageFlushUnloadBound = false;
 
-/** 立即将挂起的工作签与上次停留路径写入 localStorage（页面隐藏/卸载与单测调用） */
-export function flushWorkTabsStorage(): void {
+/** 读取本设备持久化保存的上次停留工作路径；首次打开返回 null */
+export function readSavedWorkPath(): string | null {
+  if (lastWorkDirty) {
+    return isRestorableWorkPath(lastWorkPathState) ? lastWorkPathState : '/';
+  }
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw: string | null = window.localStorage.getItem(LAST_WORK_KEY);
+    if (raw === null) return null;
+    return isRestorableWorkPath(raw) ? raw : '/';
+  } catch {
+    return null;
+  }
+}
+
+/** 立即将挂起的上次停留路径写入 localStorage（页面隐藏/卸载与单测调用） */
+export function flushLastWorkPath(): void {
   if (storageFlushTimer !== null) {
     if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
       window.clearTimeout(storageFlushTimer as unknown as number);
@@ -425,48 +441,29 @@ export function flushWorkTabsStorage(): void {
     }
     storageFlushTimer = null;
   }
-  if (!tabsDirty && !lastWorkDirty) return;
-  const writeTabs: boolean = tabsDirty;
-  const writeLastWork: boolean = lastWorkDirty;
-  tabsDirty = false;
+  if (!lastWorkDirty) return;
   lastWorkDirty = false;
   if (typeof window === 'undefined') return;
   try {
-    if (writeTabs) window.localStorage.setItem(WORK_TABS_KEY, JSON.stringify(tabsState));
-    if (writeLastWork) window.localStorage.setItem(LAST_WORK_KEY, lastWorkPathState);
+    window.localStorage.setItem(LAST_WORK_KEY, lastWorkPathState);
   } catch {
-    /* 静默降级 */
+    // 隐私模式或存储配额满：这次不落盘，下次停留再试
   }
 }
 
-function scheduleWorkTabsFlush(): void {
+function scheduleLastWorkFlush(): void {
   if (typeof window === 'undefined') return;
   if (!storageFlushUnloadBound && typeof window.addEventListener === 'function') {
     storageFlushUnloadBound = true;
-    window.addEventListener('pagehide', flushWorkTabsStorage);
+    window.addEventListener('pagehide', flushLastWorkPath);
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') flushWorkTabsStorage();
+        if (document.visibilityState === 'hidden') flushLastWorkPath();
       });
     }
   }
   if (storageFlushTimer !== null) return;
-  storageFlushTimer = window.setTimeout(flushWorkTabsStorage, STORAGE_FLUSH_MS) as unknown as ReturnType<typeof setTimeout>;
-}
-
-function saveTabs(next: WorkTab[]): void {
-  if (
-    next.length === tabsState.length
-    && next.every((t: WorkTab, i: number) => (
-      tabId(t) === tabId(tabsState[i])
-      && Boolean(t.preview) === Boolean(tabsState[i].preview)
-      && (t.title ?? '') === (tabsState[i].title ?? '')
-    ))
-  ) return;
-  tabsState = next;
-  tabsDirty = true;
-  scheduleWorkTabsFlush();
-  tabListeners.forEach((fn: () => void) => fn());
+  storageFlushTimer = window.setTimeout(flushLastWorkPath, STORAGE_FLUSH_MS) as unknown as ReturnType<typeof setTimeout>;
 }
 
 function saveLastWorkPath(path: string): void {
@@ -475,156 +472,23 @@ function saveLastWorkPath(path: string): void {
   lastWorkPathState = path;
   lastWorkPersisted = true;
   lastWorkDirty = true;
-  scheduleWorkTabsFlush();
+  scheduleLastWorkFlush();
   workPathListeners.forEach((fn: () => void) => fn());
 }
 
-/** 直接写入更新后的工作标签数组（供分屏关闭标签并顺补相邻签时原子同步） */
-export function replaceWorkTabs(next: WorkTab[]): void {
-  const prev: WorkTab[] = tabsState;
-  saveTabs(next);
-  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
+/** 记下这次停留的路径（设置页不算） */
+export function rememberWorkPath(pathname: string, search = ''): void {
+  if (!isSettingsPath(pathname)) saveLastWorkPath(`${pathname}${search}`);
 }
 
-/** 将非聚焦可见窗格中正展示的预览签原地转正，避免聚焦格打开新预览签时把别格正在看的标签替换掉 */
-export function promoteOtherVisiblePreviews(protectedIds: ReadonlySet<string>): void {
-  if (!protectedIds.size) return;
-  let changed = false;
-  const next: WorkTab[] = tabsState.map((t: WorkTab) => {
-    if (t.preview && protectedIds.has(tabId(t))) {
-      changed = true;
-      return makeWorkTab(t.type, t.key, { title: t.title });
-    }
-    return t;
-  });
-  if (changed) saveTabs(next);
-}
-
-/** 标记即将通过单击侧栏或产物行进入的目标页应以临时预览签打开 */
-export function markPendingPreview(item: WorkTab): void {
-  pendingPreview = { id: tabId(item), at: Date.now(), ...(cleanTabTitle(item.title) ? { title: cleanTabTitle(item.title) } : {}) };
-}
-
-/** 为已打开的工作签补全或更新持久化标题（用于产物签在拉取回执或轮次到位后固化真实文件名） */
-export function setWorkTabTitle(target: WorkTab | string, title: string): void {
-  const clean: string | undefined = cleanTabTitle(title);
-  if (!clean) return;
-  const id: string = typeof target === 'string' ? target : tabId(target);
-  const idx: number = tabsState.findIndex((t: WorkTab) => tabId(t) === id);
-  if (idx < 0 || tabsState[idx].title === clean) return;
-  const next: WorkTab[] = [...tabsState];
-  next[idx] = makeWorkTab(next[idx].type, next[idx].key, { preview: next[idx].preview, title: clean });
-  saveTabs(next);
-}
-
-/** 立即将目标页以常驻签打开或原地转正（侧栏双击等） */
-export function openWorkTabPermanent(item: WorkTab): void {
-  const id: string = tabId(item);
-  if (pendingPreview?.id === id) pendingPreview = null;
-  saveTabs(openPermanentTab(tabsState, item));
-}
-
-/** 将指定预览签原地转为常驻签 */
-export function promoteWorkTab(target: WorkTab | string): void {
-  const next: WorkTab[] = promotePreviewTab(tabsState, target);
-  if (next !== tabsState) saveTabs(next);
-}
-
-/** 若当前路由对应一个临时预览签，则原地转为常驻签 */
-export function promoteActivePreview(pathname: string): void {
-  const parsed: WorkTab | null = parseWorkRoute(pathname);
-  if (!parsed) return;
-  promoteWorkTab(parsed);
-}
-
-/** 判断指定项当前在标签栏中是否处于预览态 */
-export function isWorkTabPreview(target: WorkTab | string): boolean {
-  const id: string = typeof target === 'string' ? target : tabId(target);
-  return tabsState.some((t: WorkTab) => tabId(t) === id && Boolean(t.preview));
-}
-
-export function syncRouteToWorkTabs(pathname: string, search = ''): void {
-  if (!isSettingsPath(pathname)) {
-    saveLastWorkPath(`${pathname}${search}`);
-  }
-  const parsed: WorkTab | null = parseWorkRoute(pathname);
-  if (!parsed) return;
-  const id: string = tabId(parsed);
-  if (pendingPreview && pendingPreview.id === id && Date.now() - pendingPreview.at < 2000) {
-    const title: string | undefined = pendingPreview.title;
-    pendingPreview = null;
-    const prev: WorkTab[] = tabsState;
-    const withTitle: WorkTab = title ? { ...parsed, title } : parsed;
-    const next: WorkTab[] = openPreviewTab(prev, withTitle);
-    saveTabs(next);
-    // 文档/产物临时预览签被新预览签原地替换时，同步释放被替换路由的保活窗格，防止大文件 DOM 堆在内存里不退
-    const replacedDocs: WorkTab[] = prev.filter((t: WorkTab) => (
-      t.preview
-      && t.type === 'doc'
-      && !next.some((x: WorkTab) => tabId(x) === tabId(t))
-    ));
-    if (replacedDocs.length > 0) {
-      emitClosedTabs(replacedDocs, next);
-    }
-    return;
-  }
-  pendingPreview = null;
-  saveTabs(addTab(tabsState, parsed));
-}
-
-export function closeWorkTab(target: WorkTab, currentPath: string): string | null {
-  const prev: WorkTab[] = tabsState;
-  const res = removeTab(prev, target, currentPath);
-  saveTabs(res.tabs);
-  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
-  return res.nextPath;
-}
-
-export function closeOtherWorkTabs(currentPath: string, keep?: WorkTab | null): string | null {
-  const prev: WorkTab[] = tabsState;
-  const anchor: WorkTab | null = keep !== undefined ? keep : parseWorkRoute(currentPath);
-  const res = removeOtherTabs(prev, anchor, currentPath);
-  saveTabs(res.tabs);
-  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
-  return res.nextPath;
-}
-
-export function closeRightWorkTabs(target: WorkTab, currentPath: string): string | null {
-  const prev: WorkTab[] = tabsState;
-  const res = removeRightTabs(prev, target, currentPath);
-  saveTabs(res.tabs);
-  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
-  return res.nextPath;
-}
-
-export function closeAllWorkTabs(currentPath: string): string | null {
-  const prev: WorkTab[] = tabsState;
-  const res = removeAllTabs(prev, currentPath);
-  saveTabs(res.tabs);
-  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
-  return res.nextPath;
-}
-
-export function reorderWorkTabs(fromId: string, toIdx: number): void {
-  const next: WorkTab[] = reorderTabs(tabsState, fromId, toIdx);
-  if (next !== tabsState) saveTabs(next);
-}
-
-export function pruneWorkTabs(
+/** 快照到达后，上次停留路径已失效（话题、专项被删）时退回看板，避免下次冷启落进死页 */
+export function pruneLastWorkPath(
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
 ): void {
-  if (tabsState.length) {
-    const prev: WorkTab[] = tabsState;
-    const next: WorkTab[] = pruneTabs(prev, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys);
-    if (next !== prev) {
-      saveTabs(next);
-      emitClosedTabs(prev, next);
-    }
-  }
   if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys)) {
     saveLastWorkPath('/');
   }
@@ -638,16 +502,6 @@ export function clearInvalidLastWorkPath(pathname: string): void {
 
 export const getLastWorkPath = (): string => lastWorkPathState;
 
-export function useWorkTabs(): readonly WorkTab[] {
-  return useSyncExternalStore(
-    (cb: () => void) => {
-      tabListeners.add(cb);
-      return () => tabListeners.delete(cb);
-    },
-    () => tabsState,
-  );
-}
-
 export function useLastWorkPath(): string {
   return useSyncExternalStore(
     (cb: () => void) => {
@@ -658,7 +512,7 @@ export function useLastWorkPath(): string {
   );
 }
 
-/* ---------- 顶部工作标签页快捷键（参考浏览器体验） ---------- */
+/* ---------- 工作标签页快捷键（参考浏览器体验；切签只在当前聚焦窗格分组自己的标签里转） ---------- */
 
 export interface TabShortcutKeyEvent {
   key: string;
@@ -724,7 +578,7 @@ export function mightBeWorkBarShortcut(e: TabShortcutKeyEvent, mac: boolean): bo
   }
   if (e.altKey && !e.ctrlKey && !e.metaKey) {
     if (e.shiftKey) {
-      if (/^Digit[1-4]$/u.test(code) || code === 'Enter' || code === 'NumpadEnter' || code === 'KeyW') return true;
+      if (code === 'Enter' || code === 'NumpadEnter' || code === 'KeyW') return true;
       return !mac && (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown');
     }
     if (

@@ -50,50 +50,59 @@ import { collectWorkbenchApps } from './workbenchApps';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
-import { WorkTabBar } from './WorkTabBar';
+import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
 import { fetchWanted, getFetchingTopicKeys } from './ArchiveFetch';
 import { keyDir } from './scrollFollow';
-import { createPreviewScrollTracker, isEditableElement, isSettingsPath, isWorkTabPreview, openWorkTabPermanent, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useClosedWorkTabs, useWorkTabs, type WorkTab } from './workTabs';
+import { createPreviewScrollTracker, isEditableElement, isSettingsPath, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
 import {
-  closeSplitPane,
   collectFetchingTopicKeys,
-  dockTargetToPane,
-  effectiveModeForViewport,
+  cornerOfGroup,
+  dragHoverAt,
+  dropOnPaneGroup,
+  dropOnTabBar,
+  focusedLeafOf,
   focusedPaneOf,
-  focusSplitPane,
+  focusPaneGroup,
+  getPaneLayout,
   getPendingHtmlDrag,
-  getSplitState,
-  hitTestSplitPane,
+  getWorkTabs,
   isSplittableRoute,
+  isWorkTabPreview,
   MIN_SPLIT_VIEWPORT_W,
-  openTargetInNewSplit,
-  openTargetInPane,
-  paneCornerOf,
-  paneGridPlacement,
+  openTargetBeside,
+  openTargetInGroup,
+  openWorkTabPermanent,
+  paneGeometry,
   paneSlotKey,
   paneTargetHash,
   paneTargetId,
   paneTargetPath,
   paneTargetPathname,
+  paneViewOf,
   parsePaneTarget,
   parseTargetObj,
-  pruneSplitPanes,
+  promoteActivePreview,
+  prunePaneTabs,
   resolvePaneLocation,
   setPendingHtmlDrag,
   setSplitDrag,
   setSplitViewport,
-  syncExternalUrlToSplit,
+  splitRatioVar,
+  syncRouteToPanes,
   targetToWorkTab,
-  toggleMaximizeSplitPane,
-  useSplitLayout,
+  useClosedWorkTabs,
+  usePaneLayout,
   useSplitViewport,
+  useWorkTabs,
+  visibleGroupsOf,
   visiblePanesOf,
+  type PaneBoxCss,
+  type PaneLayoutStateV2,
+  type PaneLeaf,
   type PaneSlot,
   type PaneTarget,
-  type SplitLayoutState,
-  type SplitMode,
 } from './splitLayout';
-import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
+import { SplitDragGhost, SplitDropOverlay, SplitSashes } from './SplitChrome';
 import { GlobalNoteRail } from './GlobalNoteRail';
 // 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
 import './plugins.css';
@@ -127,21 +136,13 @@ const dynamicSlotOf = (pathname: string): string | null => {
   return parsed && parsed.type !== 'butler' && parsed.type !== 'activity' ? tabId(parsed) : null;
 };
 
-const renderDynamicSlot = (slotKey: string): React.ReactNode => (
-  slotKey.startsWith('project:')
-    ? <ProjectPage />
-    : slotKey.startsWith('app:')
-      ? <WorkbenchAppPage />
-      : slotKey.startsWith('doc:')
-        ? <DocTabPage />
-        : <TopicPage />
-);
-
-const ConnectedSplitPaneHeader: React.FC<Omit<React.ComponentProps<typeof SplitPaneHeader>, 'snap' | 'live'>> = (props) => {
-  const { data: snap } = useSnapshot();
-  const snapTier: SnapshotTier = useSnapshotTier();
-  const live: boolean = !!snap && snapTier === 'live';
-  return <SplitPaneHeader {...props} snap={snap} live={live} />;
+const renderDynamicSlot = (slotKey: string): React.ReactNode => {
+  if (slotKey.startsWith('project:')) return <ProjectPage />;
+  if (slotKey.startsWith('app:')) return <WorkbenchAppPage />;
+  if (slotKey.startsWith('doc:')) return <DocTabPage />;
+  // 内置网页 / CUA 标签的类型、分组与路由已经接通，页面本身随内置网页功能一起上：在那之前这一格留空，不误画成话题页
+  if (slotKey.startsWith('browser:')) return null;
+  return <TopicPage />;
 };
 
 const loadPhoneAction = () => import('./m/PhoneActionSheet').then((m) => ({ default: m.PhoneActionSheet }));
@@ -263,6 +264,9 @@ const KEEP_DESKTOP: readonly KeepSpec[] = [
   { path: '/butler', match: (p: string) => p === '/butler', render: () => <ButlerPage /> },
   { path: '/activity', match: (p: string) => p === '/activity', render: () => <ActivityPage /> },
 ];
+/** 临时最大化时那一格铺满舞台 */
+const FULL_BOX: PaneBoxCss = { left: '0%', top: '0%', width: '100%', height: '100%' };
+
 const KEEP_PHONE: readonly KeepSpec[] = [
   { path: '/lobby', match: (p: string) => p === '/lobby', render: () => <MobileLobbyPage /> },
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
@@ -290,7 +294,7 @@ const Shell: React.FC = () => {
   useStaleReload();
   // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
   const navigate = useNavigate();
-  const splitState: SplitLayoutState = useSplitLayout();
+  const paneState: PaneLayoutStateV2 = usePaneLayout();
   const { viewportWidth } = useSplitViewport();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const paneLocCache = useRef<Map<string, Location>>(new Map());
@@ -302,11 +306,10 @@ const Shell: React.FC = () => {
   useEffect(() => {
     preloadRoute(loc.pathname);
   }, [loc.pathname]);
-  // 外部路由、深链或浏览器前进后退在同一 layout 阶段合并同步分屏聚焦格与工作标签栏，避免多轮级联重渲染
+  // 外部路由、深链或浏览器前进后退在 layout 阶段一次同步进聚焦分组（标签与窗格同一份状态，不再两边各同步一遍）
   useLayoutEffect(() => {
     if (!desktop || isSettingsPath(loc.pathname)) return;
-    syncExternalUrlToSplit(loc.pathname, loc.search, loc.hash);
-    syncRouteToWorkTabs(loc.pathname, loc.search);
+    syncRouteToPanes(loc.pathname, loc.search, loc.hash);
   }, [desktop, loc.pathname, loc.search, loc.hash]);
   // 外层不滚、不回弹、不缩放（feel.css）只在工作台在时生效：给 <html> 挂 cv-on，卸下时摘掉（登录页没有它，照常能滚）。
   useLayoutEffect(() => {
@@ -325,8 +328,8 @@ const Shell: React.FC = () => {
   }, [desktop, loc.key, loc.pathname, how]);
   // 多窗格在屏时按全部可见窗格的最紧急节拍驱动快照轮询
   const visibleSplitPanes: PaneSlot[] = useMemo(
-    () => (desktop && !isSettingsPath(loc.pathname) && isSplittableRoute(loc.pathname) ? visiblePanesOf(splitState, viewportWidth) : []),
-    [desktop, loc.pathname, splitState, viewportWidth],
+    () => (desktop && !isSettingsPath(loc.pathname) && isSplittableRoute(loc.pathname) ? visiblePanesOf(paneState, viewportWidth) : []),
+    [desktop, loc.pathname, paneState, viewportWidth],
   );
   useLayoutEffect(() => {
     if (!desktop || !visibleSplitPanes.length) return;
@@ -364,7 +367,7 @@ const Shell: React.FC = () => {
     const t: number = window.setTimeout(end, bootQuietLeft(fetched, bootAt.current, Date.now()));
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
-  useScrollMemory(splitState.focusedPaneId);
+  useScrollMemory(paneState.focusedGroupId);
   // 手机冷启动：新设备首次打开根路径 `/` 默认进入消息大厅 `/lobby`（上次明确停在看板 `/` 则留在 `/`）；
   // 须用 useEffect（晚于父级 BrowserRouter 的 useLayoutEffect 注册 history.listen），避免地址变 `/lobby` 而路由状态滞留 `/`
   const initDesktop = useRef<boolean>(desktop);
@@ -378,27 +381,23 @@ const Shell: React.FC = () => {
       void navigate(target, { replace: true });
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
-  // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径（覆盖顶层与全部非聚焦分屏格里正在取回的 ?fetch=1 归档话题）
+  // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径（全部分组里正在取回的 ?fetch=1 归档话题豁免）；拿空的分组照常合拢
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
-    const before: SplitLayoutState = getSplitState();
+    const before: PaneLayoutStateV2 = getPaneLayout();
     const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
       loc.pathname,
       loc.search,
-      before.panes,
+      getWorkTabs(),
       getFetchingTopicKeys(),
     );
     const topicKeys = new Set<string>(data.topics.map((t) => t.key));
     const projectKeys = new Set<string>(data.projects.map((p) => p.key));
-    const hasButler: boolean = Boolean(data.butler_key);
-    pruneWorkTabs(topicKeys, projectKeys, keep, hasButler, appKeys);
-    if (desktop) {
-      const after: SplitLayoutState = pruneSplitPanes(topicKeys, projectKeys, keep, hasButler, appKeys);
-      if (after !== before && isSplittableRoute(loc.pathname)) {
-        const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
-        if (nextUrl !== `${loc.pathname}${loc.search}`) {
-          void navigate(nextUrl, { replace: true });
-        }
+    const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys);
+    if (desktop && after !== before && isSplittableRoute(loc.pathname)) {
+      const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
+      if (nextUrl !== `${loc.pathname}${loc.search}`) {
+        void navigate(nextUrl, { replace: true });
       }
     }
   }, [desktop, fetched, data, appKeys, loc.pathname, loc.search, navigate]);
@@ -411,8 +410,8 @@ const Shell: React.FC = () => {
     if (fetched && data && parsed?.type === 'topic' && !fetchWanted(loc.search) && !data.topics.some((t) => t.key === parsed.key)) {
       return;
     }
-    syncRouteToWorkTabs(loc.pathname, loc.search);
-  }, [desktop, fetched, data, loc.pathname, loc.search]);
+    syncRouteToPanes(loc.pathname, loc.search, loc.hash);
+  }, [desktop, fetched, data, loc.pathname, loc.search, loc.hash]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   // 监听桌面视口与主区舞台净宽（供 1024 自动 52px 图标轨与 <880 软退单屏使用，不增违规 matchMedia 断点）
@@ -444,7 +443,7 @@ const Shell: React.FC = () => {
     if (!mainEl) return undefined;
     const tracker = createPreviewScrollTracker(40, 800);
     const inTabBar = (target: EventTarget | null): boolean =>
-      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross, .gnr-rail, [data-preview-stay="1"]'));
+      target instanceof Element && Boolean(target.closest('.ptb, .sp-div, .gnr-rail, [data-preview-stay="1"]'));
     const inUnfocusedPane = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
       const paneEl: HTMLElement | null = target.closest<HTMLElement>('.sp-stage.is-split > .kp[data-pane-id]');
@@ -527,16 +526,6 @@ const Shell: React.FC = () => {
   // 平台浮标在页面右下角时挂 has-plat-badge（platformBadge.ts）：贴在右下角的按钮在自己那一行里往左让，不为它抬高任何东西
   const badgeOn: boolean = useBadgeOn();
   const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}${isKeyboardOpen() ? ' kb-open' : ''}`;
-  // 分屏智能填充进来的话题/专项/管家同步挂入共享顶签池，便于显示 1/2/3/4 微标与保活
-  useEffect(() => {
-    if (!desktop || splitState.mode === 'single') return;
-    for (const p of splitState.panes) {
-      const wt: WorkTab | null = targetToWorkTab(p.target);
-      if (wt && !workTabs.some((t: WorkTab) => tabId(t) === tabId(wt))) {
-        openWorkTabPermanent(wt);
-      }
-    }
-  }, [desktop, splitState.mode, splitState.panes, workTabs]);
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
     return {
@@ -547,7 +536,7 @@ const Shell: React.FC = () => {
     };
   }, [desktop, closedWorkTabs]);
 
-  const syncUrlFromSplit = useCallback((next: SplitLayoutState, replace = false): void => {
+  const syncUrlFromSplit = useCallback((next: PaneLayoutStateV2, replace = false): void => {
     const focusedTarget: PaneTarget = focusedPaneOf(next).target;
     const nextUrl: string = paneTargetPath(focusedTarget);
     const curUrl: string = paneTargetHash(focusedTarget)
@@ -562,12 +551,11 @@ const Shell: React.FC = () => {
     const wt: WorkTab | null = targetToWorkTab(target);
     if (wt) openWorkTabPermanent(wt);
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
-      const res = openTargetInPane(target);
+      const res = openTargetInGroup(target);
       syncUrlFromSplit(res.state);
       return;
     }
-    const next: SplitLayoutState = openTargetInNewSplit(target);
-    syncUrlFromSplit(next);
+    syncUrlFromSplit(openTargetBeside(target));
   }, [syncUrlFromSplit, viewportWidth]);
 
   // 全局 Option/Alt + 点击任何站内工作链接直接分屏打开（侧栏、看板、问题卡上下文、对话内 T 号链接通用）
@@ -586,18 +574,16 @@ const Shell: React.FC = () => {
     onOpenInSplit(target);
   }, [desktop, onOpenInSplit]);
 
-  // 为桌面端构造多槽可见列表与平铺 CSS Grid 舞台；手机端完全传 undefined 保持零改动
+  // 为桌面端构造可见分组的槽位列表与平铺舞台（每个分组按二叉树几何绝对定位，切换布局只换位置不换父节点）；手机端完全传 undefined 保持零改动
   const splitStageBundle = useMemo<{ visibleSlots?: VisiblePaneSlot[]; stage?: KeepStageProps }>(() => {
     if (!desktop) return {};
     const useSplitStage: boolean = !inSettings && isSplittableRoute(loc.pathname);
-    const effectiveMode: SplitMode = useSplitStage ? effectiveModeForViewport(splitState, viewportWidth) : 'single';
-    const isMaximizedView: boolean = useSplitStage
-      && splitState.mode !== 'single'
-      && splitState.panes.length > 1
-      && Boolean(splitState.maximizedPaneId)
-      && viewportWidth >= MIN_SPLIT_VIEWPORT_W;
-    const inSplitVisual: boolean = useSplitStage && (effectiveMode !== 'single' || isMaximizedView);
-    const visPanes: PaneSlot[] = useSplitStage ? visiblePanesOf(splitState, viewportWidth) : [];
+    const view = useSplitStage ? paneViewOf(paneState, viewportWidth) : 'single';
+    const inSplitVisual: boolean = view !== 'single';
+    const visGroups: PaneLeaf[] = useSplitStage ? visibleGroupsOf(paneState, viewportWidth) : [];
+    const visPanes: PaneSlot[] = useSplitStage ? visiblePanesOf(paneState, viewportWidth) : [];
+    const geometry = view === 'split' ? paneGeometry(paneState.root) : null;
+    const boxOf = new Map<string, PaneBoxCss>(geometry ? geometry.leaves.map((l) => [l.id, l.css]) : []);
 
     const makePaneNav = (pane: PaneSlot) => (to: To | number, options?: NavigateOptions): void => {
       if (typeof to === 'number') {
@@ -618,10 +604,10 @@ const Shell: React.FC = () => {
       const wt: WorkTab | null = targetToWorkTab(target);
       const samePaneTarget: boolean = paneTargetId(target) === paneTargetId(pane.target);
       if (wt && !(samePaneTarget && options?.replace)) openWorkTabPermanent(wt);
-      const silentUnfocused: boolean = pane.id !== splitState.focusedPaneId && Boolean(options?.replace);
-      const res = openTargetInPane(target, {
-        paneId: pane.id,
-        flashIfAlreadyOpen: !silentUnfocused,
+      const silentUnfocused: boolean = pane.id !== paneState.focusedGroupId && Boolean(options?.replace);
+      const res = openTargetInGroup(target, {
+        groupId: pane.id,
+        flash: !silentUnfocused,
         preserveFocus: silentUnfocused,
       });
       if (!silentUnfocused) {
@@ -629,17 +615,19 @@ const Shell: React.FC = () => {
       }
     };
 
+    const navByGroupId = new Map<string, (to: To | number, options?: NavigateOptions) => void>();
+    const paneByGroupId = new Map<string, PaneSlot>();
+    for (const pane of visPanes) {
+      paneByGroupId.set(pane.id, pane);
+      navByGroupId.set(pane.id, makePaneNav(pane));
+    }
+
     const slots: VisiblePaneSlot[] | undefined = useSplitStage
       ? visPanes.map((pane: PaneSlot, idx: number): VisiblePaneSlot => {
-          const isFocused: boolean = pane.id === splitState.focusedPaneId;
-          const corner = paneCornerOf(effectiveMode, splitState.split2Dir, idx, isMaximizedView ? splitState.maximizedPaneId : null, pane.id);
-          const placement = inSplitVisual
-            ? paneGridPlacement(effectiveMode, splitState.split2Dir, idx, isMaximizedView)
-            : undefined;
+          const isFocused: boolean = pane.id === paneState.focusedGroupId;
           const onFocusPane = (): void => {
-            if (!inSplitVisual || pane.id === splitState.focusedPaneId) return;
-            const next: SplitLayoutState = focusSplitPane(pane.id);
-            syncUrlFromSplit(next, true);
+            if (!inSplitVisual || pane.id === paneState.focusedGroupId) return;
+            syncUrlFromSplit(focusPaneGroup(pane.id), true);
           };
           return {
             slotKey: paneSlotKey(pane.target),
@@ -647,68 +635,79 @@ const Shell: React.FC = () => {
             paneIndex: idx + 1,
             inSplit: inSplitVisual,
             focused: isFocused,
-            corner,
-            flashSeq: splitState.flashPaneId === pane.id ? splitState.flashSeq : undefined,
-            location: resolvePaneLocation(pane, splitState.focusedPaneId, loc, paneLocCache.current),
+            corner: cornerOfGroup(paneState, pane.id, viewportWidth),
+            flashSeq: paneState.flashGroupId === pane.id ? paneState.flashSeq : undefined,
+            location: resolvePaneLocation(pane, paneState.focusedGroupId, loc, paneLocCache.current),
             how,
-            style: placement,
+            style: view === 'split' ? boxOf.get(pane.id) : view === 'maximized' ? FULL_BOX : undefined,
             onFocus: onFocusPane,
-            navigateInPane: makePaneNav(pane),
+            navigateInPane: navByGroupId.get(pane.id),
             openInSplit: onOpenInSplit,
-            header: inSplitVisual ? (
-              <ConnectedSplitPaneHeader
-                pane={pane}
-                paneIndex={idx + 1}
-                focused={isFocused}
-                maximized={isMaximizedView}
-                onFocus={onFocusPane}
-                onToggleMaximize={() => {
-                  const next: SplitLayoutState = toggleMaximizeSplitPane(pane.id);
-                  syncUrlFromSplit(next, true);
-                }}
-                onClosePane={() => {
-                  const next: SplitLayoutState = closeSplitPane(pane.id);
-                  syncUrlFromSplit(next, true);
-                }}
-                onSwitchProjectSub={(sub: string) => {
-                  if (pane.target.kind !== 'project') return;
-                  const updated: PaneTarget = sub ? { kind: 'project', key: pane.target.key, sub } : { kind: 'project', key: pane.target.key };
-                  const res = openTargetInPane(updated, { paneId: pane.id, flashIfAlreadyOpen: false });
-                  syncUrlFromSplit(res.state);
-                }}
-                onCommitUrl={(u: string) => { void navigate(u); }}
-              />
-            ) : undefined,
-            overlay: <SplitDropOverlay paneId={pane.id} paneTarget={pane.target} />,
+            overlay: <SplitDropOverlay paneId={pane.id} />,
           };
         })
       : undefined;
 
-    const stageStyle: React.CSSProperties | undefined = effectiveMode !== 'single'
-      ? ({
-          '--sp-col': `${(splitState.ratios.col * 100).toFixed(3)}%`,
-          '--sp-row': `${(splitState.ratios.row * 100).toFixed(3)}%`,
-          '--sp-row-r': `${(splitState.ratios.rowR * 100).toFixed(3)}%`,
-          '--sp-c1': `${(splitState.ratios.cols3[0] * 100).toFixed(3)}%`,
-          '--sp-c2': `${(splitState.ratios.cols3[1] * 100).toFixed(3)}%`,
-        } as React.CSSProperties)
+    // 每窗格独立 38px 标签栏：单屏（含 /new、/search 等非分屏页）在舞台顶占 38px，多屏按二叉树几何与各自窗格同变量绝对定位
+    const stageTabs: React.ReactNode = inSettings
+      ? null
+      : useSplitStage
+        ? visGroups.map((leaf: PaneLeaf) => {
+            const box: PaneBoxCss | undefined = view === 'split' ? boxOf.get(leaf.id) : view === 'maximized' ? FULL_BOX : undefined;
+            const barStyle: React.CSSProperties | undefined = box
+              ? { left: box.left, top: box.top, width: box.width }
+              : undefined;
+            const pane: PaneSlot | undefined = paneByGroupId.get(leaf.id);
+            return (
+              <PaneTabBar
+                key={leaf.id}
+                leaf={leaf}
+                focused={leaf.id === paneState.focusedGroupId}
+                multiGroup={inSplitVisual}
+                maximized={view === 'maximized'}
+                flashSeq={paneState.flashGroupId === leaf.id ? paneState.flashSeq : undefined}
+                style={barStyle}
+                paneNav={navByGroupId.get(leaf.id)}
+                onSwitchProjectSub={pane?.target.kind === 'project' ? (sub: string) => {
+                  if (pane.target.kind !== 'project') return;
+                  const updated: PaneTarget = sub ? { kind: 'project', key: pane.target.key, sub } : { kind: 'project', key: pane.target.key };
+                  const res = openTargetInGroup(updated, { groupId: pane.id, flash: false });
+                  syncUrlFromSplit(res.state);
+                } : undefined}
+              />
+            );
+          })
+        : (
+          <PaneTabBar
+            key={focusedLeafOf(paneState).id}
+            leaf={focusedLeafOf(paneState)}
+            focused
+            multiGroup={false}
+            maximized={false}
+            nonSplitPage
+          />
+        );
+
+    // 每次劈分的比例挂成舞台上的 CSS 变量，各分组的位置用它们算；拖分割线时只改变量，不重画
+    const stageStyle: React.CSSProperties | undefined = geometry
+      ? (Object.fromEntries(geometry.sashes.map((sh) => [splitRatioVar(sh.id), String(sh.ratio)])) as React.CSSProperties)
       : undefined;
 
-    const stageClass: string = effectiveMode !== 'single'
-      ? `sp-stage is-split mode-${effectiveMode}${effectiveMode === 'split-2' ? ` dir-${splitState.split2Dir}` : ''}`
-      : 'sp-stage is-single';
+    const stageClass: string = view === 'split'
+      ? 'sp-stage is-split'
+      : view === 'maximized'
+        ? 'sp-stage is-split is-max'
+        : 'sp-stage is-single';
 
     const onStageDragOver: React.DragEventHandler<HTMLDivElement> = (e) => {
       const pending = getPendingHtmlDrag();
       if (!pending) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = 'copy';
-      const hit = hitTestSplitPane(e.clientX, e.clientY);
       setSplitDrag({
         target: pending.target,
         label: pending.label,
-        hoverPaneId: hit?.paneId ?? null,
-        hoverZone: hit?.zone ?? null,
+        ...dragHoverAt(pending.target, e.clientX, e.clientY),
         clientX: e.clientX,
         clientY: e.clientY,
       });
@@ -737,14 +736,17 @@ const Shell: React.FC = () => {
       setPendingHtmlDrag(null);
       setSplitDrag(null);
       if (!target) return;
-      const hit = hitTestSplitPane(e.clientX, e.clientY);
-      if (!hit) return;
+      const hover = dragHoverAt(target, e.clientX, e.clientY);
+      if (hover.tabInsert) {
+        e.preventDefault();
+        e.stopPropagation();
+        syncUrlFromSplit(dropOnTabBar(target, hover.tabInsert.groupId, hover.tabInsert.index));
+        return;
+      }
+      if (!hover.hoverGroupId || !hover.hoverZone || !hover.plan) return;
       e.preventDefault();
       e.stopPropagation();
-      const wt: WorkTab | null = targetToWorkTab(target);
-      if (wt) openWorkTabPermanent(wt);
-      const next: SplitLayoutState = dockTargetToPane({ target }, hit.paneId, hit.zone);
-      syncUrlFromSplit(next);
+      syncUrlFromSplit(dropOnPaneGroup(target, hover.hoverGroupId, hover.hoverZone));
     };
 
     return {
@@ -753,13 +755,14 @@ const Shell: React.FC = () => {
         className: stageClass,
         style: stageStyle,
         stageRef,
-        extras: effectiveMode !== 'single' ? <SplitDividers state={splitState} effectiveMode={effectiveMode} stageRef={stageRef} /> : null,
+        tabs: stageTabs,
+        extras: view === 'split' ? <SplitSashes root={paneState.root} stageRef={stageRef} /> : null,
         onDragOver: onStageDragOver,
         onDragLeave: onStageDragLeave,
         onDrop: onStageDrop,
       },
     };
-  }, [desktop, inSettings, loc, how, splitState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit]);
+  }, [desktop, inSettings, loc, how, paneState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit]);
   if (isLoading && !isDirectApp) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
@@ -774,7 +777,7 @@ const Shell: React.FC = () => {
             </div>
           ) : null}
           <main className="main">
-            {showSide ? <div className="wt-bar" aria-hidden="true" /> : null}
+            {showSide ? <div className="ptb" aria-hidden="true" /> : null}
             <div className={desktop ? 'hd' : 'mtop'}>
               <Skeleton className="h-5 w-24 animate-none" />
             </div>
@@ -809,7 +812,7 @@ const Shell: React.FC = () => {
       <div className="app">
         {showSide ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
-          {showSide ? <WorkTabBar /> : null}
+          {showSide ? <PaneShortcuts /> : null}
           <NavProgress />
           <OfflineBar />
           <div className={`ws-body${inSettings ? ' is-settings' : ''}`} data-testid="workspace-body">

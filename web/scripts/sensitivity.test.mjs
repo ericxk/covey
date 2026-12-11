@@ -1061,9 +1061,9 @@ test('保活解耦与防抖落盘：预览签原地替换不发淘汰事件，�
   const SL = await import('../client/src/cv/splitLayout.ts');
   const BI = await import('../client/src/cv/bgInert.ts');
 
-  assert.equal(typeof WT.getClosedWorkTabs, 'function', 'workTabs 需导出 getClosedWorkTabs');
-  assert.equal(typeof WT.flushWorkTabsStorage, 'function', 'workTabs 需导出 flushWorkTabsStorage');
-  assert.equal(typeof SL.flushSplitStorage, 'function', 'splitLayout 需导出 flushSplitStorage');
+  assert.equal(typeof SL.getClosedWorkTabs, 'function', 'splitLayout 需导出 getClosedWorkTabs');
+  assert.equal(typeof SL.flushPaneLayoutStorage, 'function', 'splitLayout 需导出 flushPaneLayoutStorage');
+  assert.equal(typeof WT.flushLastWorkPath, 'function', 'workTabs 需导出 flushLastWorkPath');
 
   // 模拟 localStorage / sessionStorage，验证切页时不立刻同步写盘，显式 flush 后落盘
   const localMap = new Map();
@@ -1088,27 +1088,25 @@ test('保活解耦与防抖落盘：预览签原地替换不发淘汰事件，�
     removeEventListener: () => {},
   };
   try {
-    const seq0 = WT.getClosedWorkTabs().seq;
-    WT.markPendingPreview({ type: 'topic', key: 't-prev-1' });
-    WT.syncRouteToWorkTabs('/topics/t-prev-1');
-    WT.markPendingPreview({ type: 'topic', key: 't-prev-2' });
-    WT.syncRouteToWorkTabs('/topics/t-prev-2');
-    assert.equal(WT.getClosedWorkTabs().seq, seq0, '预览签原地替换不得把旧话题记为显式关闭淘汰');
+    const seq0 = SL.getClosedWorkTabs().seq;
+    SL.markPendingPreview({ type: 'topic', key: 't-prev-1' });
+    SL.syncRouteToPanes('/topics/t-prev-1');
+    SL.markPendingPreview({ type: 'topic', key: 't-prev-2' });
+    SL.syncRouteToPanes('/topics/t-prev-2');
+    assert.equal(SL.getClosedWorkTabs().seq, seq0, '预览签原地替换不得把旧话题记为显式关闭淘汰');
     assert.equal(localWrites, 0, '切页热路径不触发同步 localStorage.setItem');
-    WT.flushWorkTabsStorage();
-    assert.ok(localWrites > 0, 'flushWorkTabsStorage 立即将挂起变更写入 localStorage');
+    assert.equal(sessionWrites, 0, '切页热路径不触发同步 sessionStorage.setItem');
+    SL.flushPaneLayoutStorage();
+    assert.ok(sessionWrites > 0, 'flushPaneLayoutStorage 立即将窗格布局写入 sessionStorage');
+    assert.ok(localWrites > 0, 'flushPaneLayoutStorage 同时给新开的浏览器标签页留一份 localStorage 起点');
+    assert.ok(sessionMap.get(SL.PANE_LAYOUT_KEY)?.includes('t-prev-2'), '落盘内容是 v2 布局');
 
-    WT.closeWorkTab({ type: 'topic', key: 't-prev-2' }, '/topics/t-prev-2');
-    assert.equal(WT.getClosedWorkTabs().seq, seq0 + 1, '显式关闭标签必须发出淘汰批次');
-    assert.deepEqual(WT.getClosedWorkTabs().ids, ['topic:t-prev-2']);
-
-    SL.syncExternalUrlToSplit('/topics/t-split-a');
-    assert.equal(sessionWrites, 0, '分屏状态变更热路径不触发同步 sessionStorage.setItem');
-    SL.flushSplitStorage();
-    assert.ok(sessionWrites > 0, 'flushSplitStorage 立即将分屏状态写入 sessionStorage');
+    SL.closePaneTab('topic:t-prev-2');
+    assert.equal(SL.getClosedWorkTabs().seq, seq0 + 1, '显式关闭标签必须发出淘汰批次');
+    assert.deepEqual(SL.getClosedWorkTabs().ids, ['topic:t-prev-2']);
   } finally {
-    WT.flushWorkTabsStorage();
-    SL.flushSplitStorage();
+    WT.flushLastWorkPath();
+    SL.flushPaneLayoutStorage();
     if (prevWindow === undefined) delete globalThis.window;
     else globalThis.window = prevWindow;
   }
@@ -1146,14 +1144,15 @@ test('保活真冻结、隐藏停轮询、活动房退避与切页首屏拆包�
   const bundleDeps = shell.match(/\}, \[([^\]]*viewportWidth[^\]]*)\]\);/u);
   assert.ok(bundleDeps, 'splitStageBundle 依赖数组存在');
   assert.doesNotMatch(bundleDeps[1], /\bdata\b|\bfetched\b/u, 'splitStageBundle 不依赖 data/fetched，避免快照刷新重建全部槽位');
-  assert.match(shell, /syncExternalUrlToSplit\(loc\.pathname, loc\.search, loc\.hash\);\s*syncRouteToWorkTabs\(loc\.pathname, loc\.search\);/u, 'Shell 在同一 layoutEffect 合并分屏与工作签同步');
+  assert.match(shell, /syncRouteToPanes\(loc\.pathname, loc\.search, loc\.hash\);/u, 'Shell 在同一 layoutEffect 一次同步路由进聚焦分组');
+  assert.doesNotMatch(shell, /syncExternalUrlToSplit|syncRouteToWorkTabs/u, '标签与窗格同一份状态，不再两边各同步一遍');
   assert.match(shell, /isWorkTabPreview\(/u, '滚轮预览监听在非预览态首行短路');
   assert.match(shell, /preloadRoute\(loc\.pathname\)/u, '冷启深链与快照并行预加载目标页分包');
   assert.match(shell, /React\.lazy\(\(\) => import\('\.\/QuickSwitch'\)/u, 'Shell 懒加载隐藏弹层 QuickSwitch');
   assert.match(shell, /React\.lazy\(\(\) => import\('\.\/AvatarLightbox'\)/u, 'Shell 懒加载隐藏弹层 AvatarLightbox');
   assert.match(shell, /React\.lazy\(\(\) => import\('\.\/ProjectAvatarPicker'\)/u, 'Shell 懒加载隐藏弹层 ProjectAvatarPicker');
-  const tabBar = read('cv/WorkTabBar.tsx');
-  assert.doesNotMatch(tabBar, /syncRouteToWorkTabs\(/u, 'WorkTabBar 删除重复的路由同步，交由 Shell 合并为单次渲染');
+  const tabBar = read('cv/PaneTabBar.tsx');
+  assert.doesNotMatch(tabBar, /syncRouteToPanes\(|syncRouteToWorkTabs\(/u, 'PaneTabBar 删除重复的路由同步，交由 Shell 合并为单次渲染');
 
   // 3. Board.tsx & BoardRail.tsx：懒加载 ProcessStream、拆分同步时钟并按 paneActive 控 useFlip、取消 BoardRail 整块等待
   const board = read('cv/Board.tsx');

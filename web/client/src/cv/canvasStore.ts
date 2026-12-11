@@ -9,12 +9,12 @@ import { canvasDocKey, canvasDocPath } from './docRoute';
 import {
   focusedPaneOf,
   MIN_SPLIT_VIEWPORT_W,
-  openTargetInNewSplit,
-  openTargetInPane,
+  openTargetBeside,
+  openTargetInGroup,
+  openWorkTabPermanent,
   paneTargetPath,
   type PaneTarget,
 } from './splitLayout';
-import { openWorkTabPermanent } from './workTabs';
 
 export interface CanvasDocMeta {
   caption: string;
@@ -122,11 +122,11 @@ export function openCanvasInSplit(opts: {
   openWorkTabPermanent({ type: 'doc', key: docKey, title });
   const vw: number = opts.viewportWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1440);
   if (vw > 0 && vw < MIN_SPLIT_VIEWPORT_W) {
-    const res = openTargetInPane(target);
+    const res = openTargetInGroup(target);
     void opts.navigate(paneTargetPath(focusedPaneOf(res.state).target));
     return path;
   }
-  const next = openTargetInNewSplit(target);
+  const next = openTargetBeside(target);
   void opts.navigate(paneTargetPath(focusedPaneOf(next).target));
   return path;
 }
@@ -145,7 +145,7 @@ export function openCanvasBesideTopic(opts: {
   if (vw > 0 && vw < MIN_SPLIT_VIEWPORT_W) return;
   openWorkTabPermanent({ type: 'topic', key: opts.topicKey });
   openWorkTabPermanent({ type: 'doc', key: docKey, ...(opts.title ? { title: opts.title } : {}) });
-  openTargetInPane({ kind: 'topic', key: opts.topicKey });
-  const next = openTargetInNewSplit({ kind: 'doc', key: docKey });
+  openTargetInGroup({ kind: 'topic', key: opts.topicKey });
+  const next = openTargetBeside({ kind: 'doc', key: docKey });
   void opts.navigate(paneTargetPath(focusedPaneOf(next).target));
 }

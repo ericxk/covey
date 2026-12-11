@@ -10,9 +10,11 @@ import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   ChevronRight,
+  Columns2,
   ExternalLink,
   ImageIcon,
   Link2,
+  Merge,
   MoreHorizontal,
   NotebookPen,
   PanelRight,
@@ -20,13 +22,15 @@ import {
   Pin,
   Play,
   Plus,
+  Rows2,
   Share2,
   UserPlus,
   Users,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import {
   activityHref,
@@ -116,12 +120,35 @@ const ProjectOpsSection: React.FC<{
   );
 };
 
+export interface PaneGroupMenuActions {
+  canSplit: boolean;
+  onSplitRight: () => void;
+  onSplitBottom: () => void;
+  canMerge: boolean;
+  onMergeGroup: () => void;
+  canCloseOthers: boolean;
+  onCloseOthers: () => void;
+  onCloseGroup: () => void;
+}
+
+const PROJ_SUB_TABS: readonly { id: 'chat' | 'brief' | 'memory'; sub: string; label: string }[] = [
+  { id: 'chat', sub: '', label: '对话' },
+  { id: 'brief', sub: '/brief', label: '简报' },
+  { id: 'memory', sub: '/memory', label: '记忆' },
+];
+
 export const SplitPaneMoreMenu: React.FC<{
   pane: PaneSlot;
   snap: SnapshotResponse | undefined;
-}> = ({ pane, snap }) => {
-  const paneId: string = usePaneId();
-  const paneNav = usePaneNavigate();
+  paneId?: string;
+  paneNav?: (to: To | number, options?: NavigateOptions) => void;
+  onSwitchProjectSub?: (sub: string) => void;
+  groupActions?: PaneGroupMenuActions;
+}> = ({ pane, snap, paneId: paneIdProp, paneNav: paneNavProp, onSwitchProjectSub, groupActions }) => {
+  const ctxPaneId: string = usePaneId();
+  const ctxPaneNav = usePaneNavigate();
+  const paneId: string = paneIdProp ?? ctxPaneId;
+  const paneNav = paneNavProp ?? ctxPaneNav;
   const topNav = useNavigate();
   const loc = useLocation();
   const caps: ActionCaps = useActionCaps();
@@ -276,7 +303,15 @@ export const SplitPaneMoreMenu: React.FC<{
     ),
   });
 
-  if (!menuCaps.showButton) return null;
+  const hasPageActions: boolean = menuCaps.showButton;
+  if (!hasPageActions && !groupActions) return null;
+
+  const projSub: string = pane.target.kind === 'project' ? (pane.target.sub ?? '') : '';
+  const activeProjTab: 'chat' | 'brief' | 'memory' = projSub.startsWith('/brief') || projSub.startsWith('/rail')
+    ? 'brief'
+    : projSub.startsWith('/memory')
+      ? 'memory'
+      : 'chat';
 
   const popWidth: number = view === 'session' ? 360 : view === 'members' ? 320 : view === 'rename' ? 280 : 232;
   const popEstHeight: number = view === 'session' ? 380 : view === 'members' ? 380 : view === 'rename' ? 96 : 290;
@@ -570,6 +605,29 @@ export const SplitPaneMoreMenu: React.FC<{
                 </>
               ) : pane.target.kind === 'project' && project && pFlags ? (
                 <>
+                  {onSwitchProjectSub ? (
+                    <>
+                      <div className="sp-more-subtabs" role="group" aria-label="专项视图">
+                        {PROJ_SUB_TABS.map((tb) => (
+                          <button
+                            key={tb.id}
+                            type="button"
+                            role="menuitem"
+                            className={`sp-more-subtab${activeProjTab === tb.id ? ' on' : ''}`}
+                            aria-current={activeProjTab === tb.id ? 'page' : undefined}
+                            data-testid={`split-pane-tab-opt-${tb.id}`}
+                            onClick={() => {
+                              close();
+                              onSwitchProjectSub(tb.sub);
+                            }}
+                          >
+                            {tb.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="wt-msep" role="separator" />
+                    </>
+                  ) : null}
                   {noteSupported ? (
                     <button
                       type="button"
@@ -777,6 +835,80 @@ export const SplitPaneMoreMenu: React.FC<{
                   >
                     <Link2 className="sp-more-ic" aria-hidden="true" />
                     <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
+              ) : null}
+              {view === 'menu' && groupActions ? (
+                <>
+                  {hasPageActions ? <div className="wt-msep" role="separator" /> : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-split-right"
+                    disabled={!groupActions.canSplit}
+                    onClick={() => {
+                      close();
+                      groupActions.onSplitRight();
+                    }}
+                  >
+                    <Columns2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">向右拆分</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-split-bottom"
+                    disabled={!groupActions.canSplit}
+                    onClick={() => {
+                      close();
+                      groupActions.onSplitBottom();
+                    }}
+                  >
+                    <Rows2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">向下拆分</span>
+                  </button>
+                  {groupActions.canMerge ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-merge-group"
+                      onClick={() => {
+                        close();
+                        groupActions.onMergeGroup();
+                      }}
+                    >
+                      <Merge className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">合并到相邻窗格</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-close-others"
+                    disabled={!groupActions.canCloseOthers}
+                    onClick={() => {
+                      close();
+                      groupActions.onCloseOthers();
+                    }}
+                  >
+                    <span className="sp-more-tx">关闭本组其他标签</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item danger"
+                    data-testid="split-more-close-group"
+                    onClick={() => {
+                      close();
+                      groupActions.onCloseGroup();
+                    }}
+                  >
+                    <X className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">关闭此窗格</span>
                   </button>
                 </>
               ) : null}

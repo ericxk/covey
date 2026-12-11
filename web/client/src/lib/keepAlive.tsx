@@ -4,7 +4,8 @@
  * - 冻结挡板（FreezeGate）：藏着时外面怎么重画都不往里传；里面的取数和计时看 usePaneActive() / usePaneTier()，藏着时停，非聚焦可见时降频；
  * - 两帧解冻：露出来那一帧只换 class，下一帧（rAF + startTransition）才放开数据；
  * - 露出来那一帧把重播的入场动画直接放到终点（display:none 再露出，浏览器会把 CSS 动画从头再播）；
- * - 多窗格模式（visibleSlots）：所有可见静态/动态槽位保持为同一平铺容器的直接子节点，单/双/三/四开与临时最大化切换零卸载、不丢滚动位与草稿。 */
+ * - 多窗格模式（visibleSlots）：所有可见静态/动态槽位保持为同一平铺容器的直接子节点，各窗格分组只靠行内绝对定位摆位置；
+ *   劈分、合拢、标签跨组挪动、切焦与临时最大化都只改位置和显隐，不换父节点、零卸载，不丢滚动位与草稿。 */
 import React, { createContext, startTransition, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { UNSAFE_LocationContext, type Location, type NavigateOptions, type NavigationType, type To } from 'react-router-dom';
 import { PaneContext, type PaneContextValue } from '@client/src/cv/PaneContext';
@@ -56,7 +57,8 @@ export interface KeepSpec {
 }
 
 export interface VisiblePaneSlot {
-  /** 对应静态 path（如 '/' / '/butler'）或动态槽位（'dyn:topic:<key>' / 'dyn:project:<key>'） */
+  /** 对应静态 path（如 '/' / '/butler'）或动态槽位（'dyn:topic:<key>' / 'dyn:project:<key>' / 'dyn:browser:<key>'）：
+   *  槽位跟着标签走而不是跟着分组走，标签换组时同一份 DOM 原地挪过去 */
   slotKey: string;
   paneId: string;
   paneIndex: number;
@@ -67,7 +69,6 @@ export interface VisiblePaneSlot {
   location: Location;
   how: NavigationType;
   style?: React.CSSProperties;
-  header?: React.ReactNode;
   overlay?: React.ReactNode;
   onFocus?: () => void;
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
@@ -166,7 +167,6 @@ const Pane = React.memo(function Pane({
       inert={!active || undefined}
       onPointerDownCapture={slot?.onFocus}
     >
-      {active && slot?.header ? <PaneContext.Provider value={paneCtx}>{slot.header}</PaneContext.Provider> : null}
       <div className="kp-body">
         <PaneTierContext.Provider value={tier}>
           <PaneActiveContext.Provider value={live}>
@@ -199,6 +199,7 @@ export interface KeepStageProps {
   className: string;
   style?: React.CSSProperties;
   stageRef?: React.RefObject<HTMLDivElement | null>;
+  tabs?: React.ReactNode;
   extras?: React.ReactNode;
   onDragOver?: React.DragEventHandler<HTMLDivElement>;
   onDragLeave?: React.DragEventHandler<HTMLDivElement>;
@@ -208,7 +209,7 @@ export interface KeepStageProps {
 /**
  * 保活池：
  * - 单路由模式（未传 visibleSlots）：按 location 命中静态池或动态 LRU 槽位，其余藏起冻结；
- * - 多窗格模式（传 visibleSlots）：可同时露出 1..4 个静态/动态槽位，共享平铺容器零卸载切换。
+ * - 多窗格模式（传 visibleSlots）：可同时露出 1..4 个窗格分组各自的当前槽位，共享平铺容器零卸载切换。
  */
 export function KeepAlivePool({
   specs,
@@ -359,6 +360,7 @@ export function KeepAlivePool({
 
   const content = (
     <>
+      {stage?.tabs ?? null}
       {specs.map((s: KeepSpec) => {
         const at = seen.get(s.path);
         if (!at) return null;

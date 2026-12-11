@@ -1,8 +1,9 @@
 /**
- * 分屏窗格上下文与隔离路由 / 导航 Hook：
- * - 单屏与手机端默认使用 fallback（聚焦态 = true，直通 react-router）；
- * - 分屏态由 KeepAlivePool 为每个窗格注入独立 paneId、聚焦状态、位置与窗格内导航，
+ * 窗格分组上下文与隔离路由 / 导航 Hook：
+ * - 手机端与非分屏页默认使用 fallback（聚焦态 = true，直通 react-router）；
+ * - 桌面端由 KeepAlivePool 为每个可见窗格分组注入它的分组 id、聚焦状态、位置与组内导航，
  *   并在当前窗格根节点作用域内执行滚动定位与元素查询，彻底消除全局 DOM 单例冲突。
+ *   页面在组内导航到别的页，会在同一组里开一张新标签（已在别组打开的就切过去）。
  */
 import React, { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, type Location, type NavigateOptions, type To } from 'react-router-dom';
@@ -10,23 +11,23 @@ import type { PaneCorner, PaneTarget } from './splitLayout';
 import { scrollBehavior } from './scrollMotion';
 
 export interface PaneContextValue {
-  /** 窗格稳定标识（单屏默认 'main'，分屏为 'p1'..'p4'） */
+  /** 所在窗格分组的稳定 id（手机端与非分屏页为 'main'，桌面为 splitLayout 里的分组 id，如 'g1'） */
   paneId: string;
-  /** 窗格在当前可见分屏中的 1-based 序号（单屏为 1） */
+  /** 分组在可见分组里按阅读顺序（左到右、上到下）的 1-based 序号（单屏为 1） */
   paneIndex: number;
-  /** 当前窗格是否处于多窗格分屏模式 */
+  /** 当前是否几个分组并排（含临时最大化其中一格） */
   inSplit: boolean;
   /** 是否为当前聚焦窗格（非聚焦可见窗格为 false，屏蔽 Esc / 自动已读 / 强抢滚动） */
   isFocused: boolean;
   /** 是否在当前屏幕中可见（与 KeepAlivePool 保活显隐一致） */
   isVisible: boolean;
-  /** 是否为当前屏幕唯一的右下角叶子窗格（托管态水印避让依据） */
+  /** 是否为二叉树里唯一贴着舞台右下角的分组（托管态水印避让依据） */
   corner: PaneCorner;
   /** 当前窗格根节点 DOM 引用（供 data-question-anchor 等窗格内查询） */
   paneRootRef: React.RefObject<HTMLDivElement | null>;
   /** 在本窗格内导航（若提供，切路由仅更新本窗格并在聚焦时同步地址栏） */
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
-  /** 将目标直接送到分屏（Option+点击 / ⌘K 送分屏） */
+  /** 在旁边打开（Option+点击 / ⌘K 送分屏）：已在某组就切过去，已分几组就开在相邻那组，只有一组就在右边劈出新组 */
   openInSplit?: (target: PaneTarget) => void;
 }
 

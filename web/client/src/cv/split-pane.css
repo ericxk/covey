@@ -1,4 +1,4 @@
-/* 桌面端暖石选项卡分屏样式：全量声明在 @layer ui / desktop / state 内，零裸 hex、零违规媒体查询断点，严守移动端零影响。 */
+/* 桌面端每窗格标签栏与二叉树分屏样式：全量声明在 @layer ui / desktop 内，零裸 hex、零违规媒体查询断点，严守移动端零影响。 */
 
 @keyframes sp-focus-flash {
   0% {
@@ -57,130 +57,7 @@
     width: 44px;
   }
 
-  /* 1. 共享 36px 顶签栏：在屏 1/2/3/4 序号微标 + 右端 4 键分屏切器 */
-  .cv:not(.m) .wt-pidx {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    background: var(--pane-idx-bg);
-    color: var(--pane-idx-fg);
-    flex: none;
-  }
-
-  .cv:not(.m) .wt-tab.in-pane-focus .wt-pidx,
-  .cv:not(.m) .wt-home.in-pane-focus .wt-pidx {
-    background: var(--pane-idx-focus-bg);
-    color: var(--pane-idx-focus-fg);
-  }
-
-  .cv:not(.m) .wt-tab.in-pane:not(.on),
-  .cv:not(.m) .wt-home.in-pane:not(.on) {
-    background: var(--wt-tab-pane-bg);
-    border-color: var(--wt-tab-pane-line);
-    color: var(--wt-tab-pane-ink);
-    font-weight: var(--fw-medium);
-  }
-
-  .cv:not(.m) .wt-tab.in-pane:not(.on) .wt-x {
-    color: var(--ink-3);
-  }
-
-  .cv:not(.m) .wt-tab.is-preview.in-pane:not(.on),
-  .cv:not(.m) .wt-tab.is-preview.in-pane:not(.on) .wt-link,
-  .cv:not(.m) .wt-tab.is-preview.in-pane:not(.on) .wt-lbl {
-    color: var(--wt-tab-pane-ink);
-    font-weight: var(--fw-medium);
-  }
-
-  .cv:not(.m) .wt-tab.in-pane:not(.on):hover,
-  .cv:not(.m) .wt-home.in-pane:not(.on):hover {
-    background: var(--wt-tab-pane-bg);
-    border-color: var(--wt-tab-on-line);
-    color: var(--ink);
-  }
-
-  .cv:not(.m) .sp-sw {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    margin-left: 6px;
-    border-radius: 8px;
-    background: var(--wt-sw-bg);
-    border: 1px solid var(--d-paper-line);
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-sw-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--wt-tab-idle-ink);
-    cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease;
-  }
-
-  .cv:not(.m) .sp-sw-btn:hover:not(:disabled) {
-    color: var(--t1);
-    background: var(--wt-tab-hover-bg);
-  }
-
-  .cv:not(.m) .sp-sw-btn.on {
-    background: var(--wt-tab-on-bg);
-    color: var(--t1);
-    box-shadow: var(--wt-tab-on-shadow), inset 0 0 0 1px var(--wt-tab-on-line);
-  }
-
-  .cv:not(.m) .sp-sw-btn:disabled {
-    opacity: 0.38;
-    cursor: not-allowed;
-  }
-
-  .cv:not(.m) .sp-sw-ic {
-    width: 14px;
-    height: 14px;
-    display: block;
-  }
-
-  /* 侧栏在屏微标 */
-  .cv:not(.m) .side-pane-idx {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 15px;
-    height: 15px;
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    background: var(--pane-idx-bg);
-    color: var(--pane-idx-fg);
-    flex: none;
-    margin-left: 4px;
-  }
-
-  .cv:not(.m) .side-pane-idx.on {
-    background: var(--pane-idx-focus-bg);
-    color: var(--pane-idx-focus-fg);
-  }
-
-  /* ⌘K 行尾分屏按钮 */
+  /* ⌘K 行尾「旁边打开」按钮 */
   .cv:not(.m) .qs-split-btn {
     display: inline-flex;
     align-items: center;
@@ -210,11 +87,11 @@
     height: 14px;
   }
 
-  /* 2. 极简通纸 12px 圆角主舞台（单屏/分屏共享同一张纯白/暖炭大通纸，嵌在 L0 暖石外槽内） */
+  /* 1. 极简通纸 12px 圆角主舞台（取消全局顶栏后顶部补 8px 外槽留白，单屏/多屏共享同一通纸容器） */
   .cv:not(.m) .ws-body {
     flex-direction: row;
     gap: var(--sp-2);
-    padding: 0 var(--sp-2) var(--sp-2) 0;
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
   }
 
   .cv:not(.m) .ws-body.is-settings {
@@ -224,6 +101,7 @@
 
   .cv:not(.m) .sp-stage {
     --bg: var(--d-paper-bg);
+    --ptb-h: 38px;
     position: relative;
     flex: 1;
     min-height: 0;
@@ -242,43 +120,35 @@
     margin: 0;
   }
 
+  /* 并排（含临时最大化）时每个窗格分组与它专属的 38px 标签栏按同一套 --sr-<id> 比例变量绝对定位，拖分割线零重绘、零卸载 */
   .cv:not(.m) .sp-stage.is-split {
-    display: grid;
-    gap: 0;
+    display: block;
   }
 
-  .cv:not(.m) .sp-stage.mode-split-2.dir-row {
-    grid-template-columns: minmax(0, var(--sp-col, 50%)) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
+  .cv:not(.m) .sp-stage.is-split > .ptb {
+    position: absolute;
+    z-index: 5;
+    box-sizing: border-box;
   }
 
-  .cv:not(.m) .sp-stage.mode-split-2.dir-col {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, var(--sp-row, 50%)) minmax(0, 1fr);
+  .cv:not(.m) .sp-stage.is-split > .kp[data-sp="1"] {
+    position: absolute;
+    padding-top: var(--ptb-h);
+    box-sizing: border-box;
   }
 
-  .cv:not(.m) .sp-stage.mode-split-3 {
-    grid-template-columns: minmax(0, var(--sp-col, 52%)) minmax(0, 1fr);
-    grid-template-rows: minmax(0, var(--sp-row-r, 50%)) minmax(0, 1fr);
-  }
-
-  .cv:not(.m) .sp-stage.mode-split-3-cols {
-    grid-template-columns: minmax(0, var(--sp-c1, 33.333%)) minmax(0, var(--sp-c2, 33.333%)) minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-  }
-
-  .cv:not(.m) .sp-stage.mode-split-4 {
-    grid-template-columns: minmax(0, var(--sp-col, 50%)) minmax(0, 1fr);
-    grid-template-rows: minmax(0, var(--sp-row, 50%)) minmax(0, 1fr);
-  }
-
-  /* 拖拽分割线期间屏蔽子窗格指针命中，避免 iframe/选中文字掉帧 */
-  .cv:not(.m) .sp-stage[data-resizing="1"] > .kp {
+  /* 拖拽分割线期间屏蔽子窗格与标签栏指针命中，避免 iframe / 选中文字掉帧 */
+  .cv:not(.m) .sp-stage[data-resizing="1"] > .kp,
+  .cv:not(.m) .sp-stage[data-resizing="1"] > .ptb {
     user-select: none;
     pointer-events: none;
   }
 
-  /* 3. 分屏窗格：全域极简通纸，取消生硬常驻顶蓝直线，仅保留去重切焦轻闪与独立容器查询 */
+  /* 2. 分屏窗格容器查询与单层页头守卫（单屏态 .kp 也建立定位上下文，确保 .sp-drop 落位框不盖住顶上 38px 标签栏） */
+  .cv:not(.m) .sp-stage > .kp {
+    position: relative;
+  }
+
   .cv:not(.m) .sp-stage > .kp[data-sp="1"] {
     position: relative;
     overflow: hidden;
@@ -287,160 +157,73 @@
     container-name: pane;
   }
 
-  .cv:not(.m) .sp-stage > .kp[data-sp="1"]::before {
+  /* 多窗格态每格只留 38px 独立标签栏，隐藏页面内部 44px .hd（单屏时页面 .hd 照常展示） */
+  .cv:not(.m) .sp-stage > .kp[data-sp="1"] .kp-body .hd {
+    display: none;
+  }
+
+  /* 3. 每窗格 38px 标签栏多窗格态：聚焦顶沿 2px 品牌细线、非聚焦退 --ui-inset、标签栏内插入线与按需动作按钮 */
+  .cv:not(.m) .ptb.is-multi:not(.is-focused) {
+    background: var(--ui-inset);
+  }
+
+  .cv:not(.m) .ptb.is-multi:not(.is-focused) .wt-strip-wrap::before {
+    background: linear-gradient(to right, var(--ui-inset) 15%, transparent);
+  }
+
+  .cv:not(.m) .ptb.is-multi:not(.is-focused) .wt-strip-wrap::after {
+    background: linear-gradient(to left, var(--ui-inset) 15%, transparent);
+  }
+
+  .cv:not(.m) .ptb.is-multi:not(.is-focused) .wt-tab.on {
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    font-weight: 500;
+  }
+
+  .cv:not(.m) .ptb.is-multi.is-focused::before {
     content: "";
     position: absolute;
     top: 0;
     left: 0;
     right: 0;
     height: 2px;
-    background: transparent;
+    background: var(--ui-brand);
     z-index: 6;
     pointer-events: none;
-    transition: background-color 140ms ease;
   }
 
-  .cv:not(.m) .sp-stage > .kp[data-sp="1"][data-pane-focused="1"]::before {
-    background: transparent;
-  }
-
-  .cv:not(.m) .sp-stage > .kp[data-sp="1"][data-pane-flash]::before {
-    background: var(--pane-focus-bar);
+  .cv:not(.m) .ptb.is-multi[data-pane-flash]::before {
     animation: sp-focus-flash 380ms ease-out;
   }
 
-  /* 分屏态由单层 36px 窗格头替代页面内部 44px .hd，绝不出现双层页头 */
-  .cv:not(.m) .sp-stage > .kp[data-sp="1"] .kp-body .hd {
-    display: none;
-  }
-
-  /* 4. 单层 38px 极简通纸窗格头（聚焦与副窗格同底零补丁，右侧 .sp-hd-r 保持弹性扩展空间） */
-  .cv:not(.m) .sp-hd {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    height: 38px;
-    min-height: 38px;
-    padding: 0 12px;
-    background: var(--pane-head-idle);
-    border-bottom: 1px solid var(--d-paper-line);
-    color: var(--pane-head-idle-ink);
-    flex: none;
-    user-select: none;
-    transition: background-color 140ms ease, color 140ms ease;
-  }
-
-  .cv:not(.m) .sp-hd.is-focused {
-    background: var(--pane-head-focus);
-    border-bottom-color: var(--d-paper-line);
-    color: var(--t1);
-  }
-
-  .cv:not(.m) .sp-hd-l {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .cv:not(.m) .sp-hd-r {
-    display: flex;
+  .cv:not(.m) .ptb-acts {
+    display: inline-flex;
     align-items: center;
     gap: 2px;
     flex: none;
+    margin-left: 4px;
   }
 
-  .cv:not(.m) .sp-grip {
+  .cv:not(.m) .ptb-act,
+  .cv:not(.m) .sp-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 18px;
-    height: 24px;
+    width: 26px;
+    height: 26px;
     padding: 0;
     border: 0;
-    border-radius: 4px;
+    border-radius: 7px;
     background: transparent;
-    color: var(--t3);
-    cursor: grab;
+    color: var(--ui-ink-3);
+    cursor: pointer;
     flex: none;
+    transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .cv:not(.m) .sp-grip:hover {
-    color: var(--t1);
-    background: var(--bg-hover);
-  }
-
-  .cv:not(.m) .sp-grip:active {
-    cursor: grabbing;
-  }
-
-  .cv:not(.m) .sp-idx {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: 4px;
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    background: var(--pane-idx-bg);
-    color: var(--pane-idx-fg);
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-hd.is-focused .sp-idx {
-    background: var(--pane-idx-focus-bg);
-    color: var(--pane-idx-focus-fg);
-  }
-
-  .cv:not(.m) .sp-kind {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    color: var(--t3);
-  }
-
-  .cv:not(.m) .sp-code:not(.a-tbadge) {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--pane-head-idle-ink);
-    font-variant-numeric: tabular-nums;
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-hd.is-focused .sp-code:not(.a-tbadge) {
-    font-weight: 600;
-    color: var(--t2);
-  }
-
-  .cv:not(.m) .sp-code.a-tbadge {
-    height: 18px;
-    min-width: 0;
-    padding: 0 4px;
-    font-size: 11px;
-    letter-spacing: -0.02em;
-  }
-
-  .cv:not(.m) .sp-ttl {
-    font-size: 13px;
-    font-weight: 500;
-    color: inherit;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    min-width: 0;
-  }
-
-  .cv:not(.m) .sp-hd.is-focused .sp-ttl {
-    font-weight: 600;
-  }
-
+  .cv:not(.m) .ptb-act > svg,
+  .cv:not(.m) .sp-btn > svg,
   .cv:not(.m) .sp-ic {
     width: 14px;
     height: 14px;
@@ -448,29 +231,59 @@
     flex: none;
   }
 
-  .cv:not(.m) .sp-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--t3);
-    cursor: pointer;
-    flex: none;
-    transition: background-color 120ms ease, color 120ms ease;
-  }
-
+  .cv:not(.m) .ptb-act:hover:not(:disabled),
   .cv:not(.m) .sp-btn:hover,
   .cv:not(.m) .sp-btn.on {
-    background: var(--bg-hover);
-    color: var(--t1);
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
-  /* 窗格头「⋯」更多菜单浮层（Portal 到 .cv，单行清爽不撑高 36px 顶栏） */
+  .cv:not(.m) .ptb-act.is-on {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  /* 标签栏内拖拽插入线（同组换位与跨组移签） */
+  .cv:not(.m) .wt-tab.drop-before::before {
+    content: "";
+    display: block;
+    position: absolute;
+    left: -3px;
+    top: 4px;
+    bottom: 4px;
+    width: 2px;
+    height: auto;
+    transform: none;
+    border-radius: 2px;
+    background: var(--ui-brand);
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .wt-tab.drop-after::before {
+    content: "";
+    display: block;
+    position: absolute;
+    left: auto;
+    right: -3px;
+    top: 4px;
+    bottom: 4px;
+    width: 2px;
+    height: auto;
+    transform: none;
+    border-radius: 2px;
+    background: var(--ui-brand);
+    z-index: 4;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .wt-strip.is-empty-drop {
+    background: var(--ui-brand-tint);
+    box-shadow: inset 0 0 0 1.5px var(--ui-brand);
+    border-radius: var(--ui-r-ctl);
+  }
+
+  /* 4. 分屏「⋯」更多菜单浮层（含专项 对话/简报/记忆 切换与窗格操作） */
   .cv:not(.m) .sp-more-pop {
     padding: 4px;
     max-height: min(460px, 78dvh);
@@ -478,12 +291,43 @@
   }
 
   .cv:not(.m) .sp-more-pop.is-members,
-  .cv:not(.m) .sp-more-pop.is-session {
+  .cv:not(.m) .sp-more-pop.is-session,
+  .cv:not(.m) .sp-more-pop.is-rename {
     padding: 8px;
   }
 
-  .cv:not(.m) .sp-more-pop.is-rename {
-    padding: 8px;
+  .cv:not(.m) .sp-more-subtabs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+    padding: 2px;
+    margin: 2px;
+    border-radius: 8px;
+    background: var(--ui-field);
+  }
+
+  .cv:not(.m) .sp-more-subtab {
+    height: 26px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ui-ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .cv:not(.m) .sp-more-subtab:hover {
+    color: var(--ui-ink);
+  }
+
+  .cv:not(.m) .sp-more-subtab.on {
+    background: var(--ui-surface);
+    color: var(--ui-ink);
+    font-weight: 600;
+    box-shadow: var(--ui-shadow-btn);
   }
 
   .cv:not(.m) .sp-more-item {
@@ -591,97 +435,6 @@
     overflow-y: auto;
   }
 
-  /* 宽窗格内联专项 3 分段页签：>=500px 显示，更窄折叠为下拉菜单 */
-  .cv:not(.m) .sp-ptabs {
-    display: none;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
-    background: var(--seg-track-bg);
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-ptab {
-    border: 0;
-    background: transparent;
-    color: var(--t3);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1;
-    padding: 4px 8px;
-    border-radius: 6px;
-    cursor: pointer;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .cv:not(.m) .sp-ptab:hover {
-    color: var(--t1);
-  }
-
-  .cv:not(.m) .sp-ptab.on {
-    background: var(--wt-tab-on-bg);
-    color: var(--t1);
-    font-weight: 600;
-    box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--seg-on-line);
-  }
-
-  .cv:not(.m) .sp-pdrop-wrap {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-pdrop-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 24px;
-    padding: 0 8px;
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    background: var(--seg-track-bg);
-    color: var(--t1);
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1;
-    cursor: pointer;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .cv:not(.m) .sp-pdrop-btn:hover,
-  .cv:not(.m) .sp-pdrop-btn.on {
-    background: var(--wt-tab-on-bg);
-    border-color: var(--seg-on-line);
-  }
-
-  .cv:not(.m) .sp-pdrop-ic {
-    width: 12px;
-    height: 12px;
-    color: var(--t3);
-    flex: none;
-  }
-
-  .cv:not(.m) .sp-pdrop-menu .wt-mi.on {
-    font-weight: 600;
-    color: var(--accent-t);
-  }
-
-  @container pane (min-width: 500px) {
-    .cv:not(.m) .sp-ptabs {
-      display: inline-flex;
-    }
-
-    .cv:not(.m) .sp-pdrop-wrap {
-      display: none;
-    }
-  }
-
   /* 分屏窗格内看板与对话宽度自适应（按各自窗格净宽而非全局 .main 宽度） */
   @container pane (max-width: 879px) {
     .cv:not(.m) .sp-stage > .kp[data-sp="1"] .nb-grid {
@@ -707,7 +460,7 @@
     }
   }
 
-  /* 5. 1px 暖石发丝线 + 8px 透明拖拽热区 */
+  /* 5. 1px 发丝分割线 + 8px 透明拖拽热区（每次劈分一条，位置由外壳按二叉树几何写在行内） */
   .cv:not(.m) .sp-div {
     position: absolute;
     z-index: 8;
@@ -740,14 +493,6 @@
     width: 1px;
   }
 
-  .cv:not(.m) .sp-div-v.sp-div-c1 {
-    left: var(--sp-c1, 33.333%);
-  }
-
-  .cv:not(.m) .sp-div-v.sp-div-c2 {
-    left: calc(var(--sp-c1, 33.333%) + var(--sp-c2, 33.333%));
-  }
-
   .cv:not(.m) .sp-div-h {
     left: 0;
     right: 0;
@@ -762,11 +507,6 @@
     right: 0;
     top: 50%;
     height: 1px;
-  }
-
-  .cv:not(.m) .sp-div-h.sp-div-hr {
-    left: var(--sp-col, 52%);
-    top: var(--sp-row-r, 50%);
   }
 
   .cv:not(.m) .sp-div-grip {
@@ -798,32 +538,16 @@
     background: var(--pane-focus-bar);
   }
 
-  .cv:not(.m) .sp-div-cross {
-    position: absolute;
-    left: var(--sp-col, 50%);
-    top: var(--sp-row, 50%);
-    width: 16px;
-    height: 16px;
-    margin-left: -8px;
-    margin-top: -8px;
-    border-radius: 999px;
-    z-index: 9;
-    cursor: move;
-    background: transparent;
-    transition: background-color 140ms ease;
-  }
-
-  .cv:not(.m) .sp-div-cross:hover,
-  .cv:not(.m) .sp-div-cross:focus-visible {
-    background: var(--pane-focus-bar);
-  }
-
-  /* 6. 28% 边缘拖拽停靠与中央替换半透明预览层 */
+  /* 6. 28% 边缘拖拽停靠与中央移入半透明预览层（多窗格下避开顶部 38px 标签栏） */
   .cv:not(.m) .sp-drop {
     position: absolute;
     inset: 0;
     z-index: 12;
     pointer-events: none;
+  }
+
+  .cv:not(.m) .sp-stage.is-split > .kp[data-sp="1"] .sp-drop {
+    top: var(--ptb-h);
   }
 
   .cv:not(.m) .sp-drop-box {
@@ -888,7 +612,10 @@
     left: 0;
     z-index: 90;
     pointer-events: none;
-    max-width: 240px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 300px;
     padding: 4px 10px;
     border-radius: 8px;
     font-size: 12px;
@@ -900,6 +627,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .cv:not(.m) .sp-drag-hint {
+    color: var(--ui-ink-3);
+    font-weight: 400;
   }
 
   /* 7. 托管水印局部避让（严守零 badge-lift）：仅右下角唯一叶子窗格让出 118px，其余分屏格零偏移 */

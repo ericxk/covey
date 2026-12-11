@@ -608,7 +608,6 @@
             "--wt-tab-idle-ink": "#9CA1AC",
             "--wt-tab-hover-bg": "#292B30",
             "--wt-sep": "#2E3035",
-            "--wt-sw-bg": "#1E1F23",
             "--seg-track-bg": "#2C2D32",
             "--seg-on-line": "rgba(255, 255, 255, 0.10)"
           }
@@ -616,16 +615,9 @@
         {
           "note": "桌面多窗格分屏语义色（方案 A v2 · 深色）",
           "values": {
-            "--pane-head-focus": "#1B1C1F",
-            "--pane-head-idle": "#1B1C1F",
-            "--pane-head-idle-ink": "#9CA1AC",
             "--pane-divider": "#2E3035",
             "--pane-grip": "#3C3F46",
             "--pane-focus-bar": "#6CAEFF",
-            "--pane-idx-bg": "rgba(255, 255, 255, 0.12)",
-            "--pane-idx-fg": "#BCC0C8",
-            "--pane-idx-focus-bg": "#6CAEFF",
-            "--pane-idx-focus-fg": "#17181A",
             "--drop-bg": "rgba(108, 174, 255, 0.14)",
             "--drop-line": "rgba(108, 174, 255, 0.62)",
             "--drop-pill-bg": "#1C2B42",
@@ -930,7 +922,6 @@
             "--wt-tab-idle-ink": "#646973",
             "--wt-tab-hover-bg": "#F5F6F8",
             "--wt-sep": "#DFE2E7",
-            "--wt-sw-bg": "#F1F2F5",
             "--seg-track-bg": "#F1F2F5",
             "--seg-on-line": "#ECEEEF"
           }
@@ -938,16 +929,9 @@
         {
           "note": "桌面多窗格分屏语义色（方案 A v2 · 浅色）",
           "values": {
-            "--pane-head-focus": "#FFFFFF",
-            "--pane-head-idle": "#FFFFFF",
-            "--pane-head-idle-ink": "#646973",
             "--pane-divider": "#ECEEEF",
             "--pane-grip": "#DFE2E7",
             "--pane-focus-bar": "#0C6EF2",
-            "--pane-idx-bg": "#EAECEF",
-            "--pane-idx-fg": "#52565F",
-            "--pane-idx-focus-bg": "#0C6EF2",
-            "--pane-idx-focus-fg": "#FFFFFF",
             "--drop-bg": "rgba(12, 110, 242, 0.10)",
             "--drop-line": "rgba(12, 110, 242, 0.54)",
             "--drop-pill-bg": "#0C6EF2",

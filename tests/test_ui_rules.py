@@ -1437,8 +1437,9 @@ class PinnedSidebarTest(unittest.TestCase):
         self.assertNotIn("settings-project-default-view", settings)
         self.assertNotIn("简报优先", settings)
         app_shell = shell_tsx()
-        self.assertIn("import { WorkTabBar } from './WorkTabBar';", app_shell)
-        self.assertIn("<WorkTabBar />", app_shell)
+        self.assertIn("import { PaneShortcuts, PaneTabBar } from './PaneTabBar';", app_shell)
+        self.assertIn("<PaneTabBar", app_shell)
+        self.assertIn("<PaneShortcuts />", app_shell)
 
 
 class RenameTest(unittest.TestCase):
@@ -1682,16 +1683,15 @@ class ProjectBriefSchemeATest(unittest.TestCase):
         self.assertNotIn("ProjectRail", project)
         self.assertFalse((self.WEB_CV / "ProjectRail.tsx").exists())
 
-        chrome = self.read("SplitChrome.tsx")
-        self.assertIn("id: 'chat', sub: '', label: '对话'", chrome)
-        self.assertIn("id: 'brief', sub: '/brief', label: '简报'", chrome)
-        self.assertIn("id: 'memory', sub: '/memory', label: '记忆'", chrome)
-        self.assertNotIn("id: 'rail'", chrome)
-        self.assertIn("split-pane-tab-drop-", chrome)
+        more_menu = self.read("SplitPaneMoreMenu.tsx")
+        self.assertIn("id: 'chat', sub: '', label: '对话'", more_menu)
+        self.assertIn("id: 'brief', sub: '/brief', label: '简报'", more_menu)
+        self.assertIn("id: 'memory', sub: '/memory', label: '记忆'", more_menu)
+        self.assertNotIn("id: 'rail'", more_menu)
+        self.assertIn("split-pane-tab-opt-", more_menu)
 
         split_css = self.read("split-pane.css")
-        self.assertIn("@container pane (min-width: 500px)", split_css)
-        self.assertIn(".sp-pdrop-wrap", split_css)
+        self.assertIn(".sp-more-subtabs", split_css)
 
     def test_brief_scheme_a_layout_and_style_layers(self):
         brief = self.read("ProjectBriefOne.tsx")
@@ -1992,7 +1992,7 @@ class WorkbenchAppsChatTest(unittest.TestCase):
         # 顶栏工作签、分屏、快切、保活与页面动效均接入 app 路由
         self.assertIn("'app'", self.read("workTabs.ts"))
         self.assertIn("kind: 'app'", self.read("splitLayout.ts"))
-        self.assertIn("tb.type === 'app'", self.read("WorkTabBar.tsx"))
+        self.assertIn("tb.type === 'app'", self.read("PaneTabBar.tsx"))
         self.assertIn("slotKey.startsWith('app:')", self.read("Shell.tsx"))
         self.assertIn("apps\\/", self.read("pageMotion.ts"))
         self.assertIn("matchWorkbenchApps", self.read("quickSwitch.ts"))

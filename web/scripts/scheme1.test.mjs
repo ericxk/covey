@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as WT from '../client/src/cv/workTabs.ts';
+import * as SL from '../client/src/cv/splitLayout.ts';
 import { dateDividerLabel } from '../client/src/cv/format.ts';
 import * as K from '../client/src/cv/opTrack.ts';
 import * as U from '../client/src/cv/upgrade.ts';
@@ -32,16 +33,19 @@ test('工作标签栏：解析路由、增删标签、关闭激活标签回落�
   tabs = WT.addTab(tabs, { type: 'topic', key: 't2' });
   // 重复加入不改原顺序
   assert.deepEqual(WT.addTab(tabs, { type: 'project', key: 'p1' }), tabs);
-  // 关闭非当前标签不跳页
-  const r1 = WT.removeTab(tabs, { type: 'project', key: 'p1' }, '/topics/t2');
-  assert.equal(r1.nextPath, null);
-  assert.deepEqual(r1.tabs.map(WT.tabId), ['topic:t1', 'topic:t2']);
-  // 关闭当前标签切到相邻项，全关后回看板 /
-  const r2 = WT.removeTab(r1.tabs, { type: 'topic', key: 't2' }, '/topics/t2');
-  assert.equal(r2.nextPath, '/topics/t1');
-  const r3 = WT.removeTab(r2.tabs, { type: 'topic', key: 't1' }, '/topics/t1');
-  assert.equal(r3.nextPath, '/');
-  assert.deepEqual(r3.tabs, []);
+  // 关标签走窗格分组状态机：关闭非当前标签不切页，关闭当前标签切到相邻项，全关后回看板 /
+  let st = SL.createInitialPaneLayout();
+  for (const t of tabs) st = SL.openTabPure(st, t).state;
+  const at = (state) => SL.paneTargetPath(SL.focusedPaneOf(state).target);
+  assert.equal(at(st), '/topics/t2');
+  const r1 = SL.closeTabPure(st, 'project:p1');
+  assert.equal(at(r1), '/topics/t2');
+  assert.deepEqual(SL.allTabsOf(r1).map(WT.tabId), ['topic:t1', 'topic:t2']);
+  const r2 = SL.closeTabPure(r1, 'topic:t2');
+  assert.equal(at(r2), '/topics/t1');
+  const r3 = SL.closeTabPure(r2, 'topic:t1');
+  assert.equal(at(r3), '/');
+  assert.deepEqual(SL.allTabsOf(r3), []);
   // 上限裁剪
   let many = [];
   for (let i = 1; i <= 15; i += 1) many = WT.addTab(many, { type: 'topic', key: `t${i}` }, 12);
@@ -312,7 +316,7 @@ test('方案 A v2 全站降饱和轻彩 Txxx 胶囊由 badge.css + tokens.css �
   assert.doesNotMatch(readCv('chat-v4.css'), /\.qs-row\.on[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
   assert.doesNotMatch(readCv('chat-v4.css'), /\.cv\s+\.msg\s+\.who\s+span\s*\{/u, 'chat-v4.css 不得用宽泛 span 覆写对话消息头 .a-tbadge 字色');
   assert.match(readCv('Sidebar.tsx'), /<TopicBadge\s+number=\{n\}\s*\/>/u, 'Sidebar.tsx 全宽与收起侧栏均须复用 TopicBadge');
-  assert.match(readCv('WorkTabBar.tsx'), /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, 'WorkTabBar.tsx 话题签须复用 TopicBadge');
+  assert.match(readCv('PaneTabBar.tsx'), /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, 'PaneTabBar.tsx 话题签须复用 TopicBadge');
   assert.doesNotMatch(readCv('desktop-v4.css'), /\.cv:not\(\.m\)\s+\.wt-code\s*\{[^}]*color:/u, 'desktop-v4.css 不得把 .wt-code 写死为灰字');
 });
 
@@ -332,29 +336,30 @@ test('工作标签栏菜单操作与拖拽排序纯函数（关闭其他/右侧/
   const hit1 = WT.matchTabShortcut({ key: '1', code: 'Digit1', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false }, moved, 'topic:t1', true);
   assert.deepEqual(hit1, { type: 'switch', tab: { type: 'topic', key: 't3' } });
 
-  // 关闭其他标签：右键非当前标签时自动切去保留的那一个
-  const o1 = WT.removeOtherTabs(base, { type: 'project', key: 'p1' }, '/topics/t3');
-  assert.deepEqual(o1.tabs.map(WT.tabId), ['project:p1']);
-  assert.equal(o1.nextPath, '/projects/p1');
-  const o2 = WT.removeOtherTabs(base, { type: 'topic', key: 't1' }, '/topics/t1');
-  assert.equal(o2.nextPath, null);
+  // 菜单的关闭其他 / 右侧 / 全部按分组算：当前页被关时切到保留的标签，全关回看板
+  const group = (active) => ({ version: 2, root: { type: 'leaf', id: 'g1', tabs: base, activeTabId: active }, focusedGroupId: 'g1', maximizedGroupId: null, flashGroupId: null, flashSeq: 0 });
+  const at = (state) => SL.paneTargetPath(SL.focusedPaneOf(state).target);
+  const o1 = SL.closeOtherTabsInGroupPure(group('topic:t3'), 'g1', 'project:p1');
+  assert.deepEqual(SL.allTabsOf(o1).map(WT.tabId), ['project:p1']);
+  assert.equal(at(o1), '/projects/p1');
+  const o2 = SL.closeOtherTabsInGroupPure(group('topic:t1'), 'g1', 'topic:t1');
+  assert.equal(at(o2), '/topics/t1');
 
-  // 关闭右侧标签：当前页在右侧时切回目标标签；已在末尾时无变化
-  const r1 = WT.removeRightTabs(base, { type: 'project', key: 'p1' }, '/topics/t3');
-  assert.deepEqual(r1.tabs.map(WT.tabId), ['topic:t1', 'project:p1']);
-  assert.equal(r1.nextPath, '/projects/p1');
-  const r2 = WT.removeRightTabs(base, { type: 'topic', key: 't3' }, '/topics/t3');
-  assert.deepEqual(r2.tabs.map(WT.tabId), base.map(WT.tabId));
-  assert.equal(r2.nextPath, null);
+  const r1 = SL.closeTabsToRightInGroupPure(group('topic:t3'), 'g1', 'project:p1');
+  assert.deepEqual(SL.allTabsOf(r1).map(WT.tabId), ['topic:t1', 'project:p1']);
+  assert.equal(at(r1), '/projects/p1');
+  const unchanged = group('topic:t3');
+  assert.equal(SL.closeTabsToRightInGroupPure(unchanged, 'g1', 'topic:t3'), unchanged, '已在末尾时原样返回');
 
-  // 关闭全部标签：在工作标签页回看板，已在看板不跳
-  assert.deepEqual(WT.removeAllTabs(base, '/topics/t2'), { tabs: [], nextPath: '/' });
-  assert.deepEqual(WT.removeAllTabs(base, '/'), { tabs: [], nextPath: null });
+  const all = SL.closeTabsPure(group('topic:t2'), base.map(WT.tabId));
+  assert.deepEqual(SL.allTabsOf(all), []);
+  assert.equal(at(all), '/');
 
-  // 组件与样式防回归：去掉裸字“清其余”，换成图标菜单 + 右键菜单 + 双击关闭 + 滚轮横滑
-  const bar = readCv('WorkTabBar.tsx');
+  // 组件与样式防回归：去掉裸字“清其余”，换成 Base UI 图标菜单 + 右键菜单 + 双击固定 + 滚轮横滑
+  const bar = readCv('PaneTabBar.tsx');
   assert.doesNotMatch(bar, /清其余/u);
-  assert.match(bar, /data-testid="work-tab-menu-btn"/u);
+  assert.match(bar, /data-testid="work-tab-more"/u);
+  assert.match(bar, /data-testid="pane-tab-ctx-menu"/u);
   assert.match(bar, /onContextMenu/u);
   assert.match(bar, /onDoubleClick/u);
   assert.match(bar, /addEventListener\('wheel'/u);
@@ -530,12 +535,12 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   );
   assert.deepEqual(pruned.map((t) => t.key), ['live1', 'old99']);
 
-  // 3. WorkTabBar 源码守卫：intentProps 在前不覆盖 onTabLinkClick；双击取消排队跳转并直接关闭；失焦/切页清角标；常驻顶栏不按 !tabs.length 隐藏
-  const bar = readCv('WorkTabBar.tsx');
-  assert.match(bar, /\{\.\.\.ip\}\s*onClick=\{\(e: React\.MouseEvent\) => \{\s*onTabLinkClick\(e\);\s*ip\.onClick\(e\);/u);
-  assert.match(bar, /onDoubleClickTab[\s\S]*?cancelPendingGo\(\);[\s\S]*?clearIntent\(\);[\s\S]*?closeTabSynced\(tb\);/u);
-  assert.equal((bar.match(/onDoubleClick=\{\(e: React\.MouseEvent\) => onDoubleClickTab\(tb, e\)\}/gu) ?? []).length, 6, '全部动态、管家、专项、应用、文档与话题六类工作标签均应绑定双击关闭');
-  assert.match(bar, /collectFetchingTopicKeys\(/u);
+  // 3. PaneTabBar 源码守卫：intentProps 在前不覆盖 onTabLinkClick；双击把预览签转正（不再关闭）；失焦/切页清角标；单窗格 0 签仍留标签栏
+  const bar = readCv('PaneTabBar.tsx');
+  assert.match(bar, /\{\.\.\.ip\}\s*onClick=\{\(e: React\.MouseEvent<HTMLAnchorElement>\) => \{\s*onTabLinkClick\(target, e\);/u);
+  assert.match(bar, /const onDoubleClickTab = [\s\S]*?promoteWorkTab\(tb\);\s*\};/u);
+  assert.match(bar, /onDoubleClick=\{\(e: React\.MouseEvent\) => onDoubleClickTab\(tb, e\)\}/u, '全部工作标签通过统一渲染绑定双击固定');
+  assert.match(readCv('Shell.tsx'), /collectFetchingTopicKeys\(/u);
   assert.match(bar, /window\.addEventListener\('blur', clear\)/u);
   assert.match(bar, /document\.addEventListener\('visibilitychange', onVis\)/u);
   assert.match(bar, /data-testid="wt-shortcut-badge"/u);
@@ -1095,7 +1100,7 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\(p\.key\)\}/u);
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\('butler'\)\}/u);
   assert.match(side, /data-testid="side-group-hide-calm"/u);
-  assert.match(readCv('WorkTabBar.tsx'), /isQuickSwitchOpen\(\)/u);
+  assert.match(readCv('PaneTabBar.tsx'), /isQuickSwitchOpen\(\)/u);
   assert.doesNotMatch(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);
   assert.doesNotMatch(readCv('ButlerPage.tsx'), /launch=\{/u);
   assert.match(readCv('NewTopic.tsx'), /data-testid="new-topic-target"/u);

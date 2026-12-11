@@ -37,8 +37,8 @@ import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot } from './ui';
 import { preloadRoute } from './pages';
-import { isMacPlatform, openWorkTabPermanent } from './workTabs';
-import { focusedPaneOf, MIN_SPLIT_VIEWPORT_W, openTargetInNewSplit, openTargetInPane, paneTargetPath, parsePaneTarget, targetToWorkTab, useSplitViewport } from './splitLayout';
+import { isMacPlatform } from './workTabs';
+import { focusedPaneOf, MIN_SPLIT_VIEWPORT_W, openTargetBeside, openTargetInGroup, openWorkTabPermanent, paneTargetPath, parsePaneTarget, targetToWorkTab, useSplitViewport } from './splitLayout';
 
 /* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它；支持可选初始作用域 */
 let opened = false;
@@ -308,8 +308,8 @@ const QuickRow = React.memo<QuickRowProps>(function QuickRow({
           type="button"
           className="qs-split-btn"
           data-testid="qs-split-btn"
-          aria-label={`分屏打开 ${it.title}`}
-          title={`在分屏中打开（${mac ? '⌥回车' : 'Alt+回车'}）`}
+          aria-label={`在旁边打开 ${it.title}`}
+          title={`在旁边打开（${mac ? '⌥回车' : 'Alt+回车'}）`}
           onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
           onClick={(e: React.MouseEvent) => {
             e.preventDefault();
@@ -392,7 +392,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       if (target) {
         const wt = targetToWorkTab(target);
         if (wt) openWorkTabPermanent(wt);
-        const { state: nextState } = openTargetInPane(target);
+        const { state: nextState } = openTargetInGroup(target);
         void nav(paneTargetPath(focusedPaneOf(nextState).target));
         return;
       }
@@ -415,7 +415,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     preloadRoute(it.to);
     const wt = targetToWorkTab(target);
     if (wt) openWorkTabPermanent(wt);
-    const nextState = openTargetInNewSplit(target);
+    const nextState = openTargetBeside(target);
     void nav(paneTargetPath(focusedPaneOf(nextState).target));
   }, [desktop, viewportWidth, go, nav, onClose]);
 
@@ -609,7 +609,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       <div className="qs-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
         <span><kbd>回车</kbd> 打开</span>
-        {desktop ? <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>回车</kbd> 分屏</span> : null}
+        {desktop ? <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>回车</kbd> 旁边打开</span> : null}
         <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>1–9</kbd> 直达</span>
         <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
         {/* “@ 切换范围”和其它按键提示放在底栏：放在胶囊那一行右端时，横向滚动的最后一个胶囊被裁在它旁边，像被它盖住了半截 */}

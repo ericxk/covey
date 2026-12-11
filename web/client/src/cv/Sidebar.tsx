@@ -12,8 +12,8 @@ import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnap
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
-import { isMacPlatform, isSettingsPath, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
-import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import { isMacPlatform, isSettingsPath } from './workTabs';
+import { markPendingPreview, openWorkTabPermanent, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
 import { computeGlobalNoteRailLayout } from './noteModel';
 import { useGlobalNoteRailState } from './noteStore';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
@@ -2747,17 +2747,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     && !chats.some(showChatInTree)
     && visibleLooseNoButler.length === 0;
 
-  const onAsideClickCapture = (e: React.MouseEvent<HTMLElement>): void => {
-    const a: HTMLAnchorElement | null = (e.target as Element | null)?.closest<HTMLAnchorElement>('a[href]') ?? null;
-    if (!a || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
-    const st = getSplitState();
-    if (st.mode === 'single' || st.panes.length <= 1) return;
-    const otherIds = new Set<string>(
-      st.panes.filter((p) => p.id !== st.focusedPaneId).map((p) => paneTargetId(p.target)),
-    );
-    if (otherIds.size) promoteOtherVisiblePreviews(otherIds);
-  };
-
   const onAsideDragStart = (e: React.DragEvent<HTMLElement>): void => {
     const srcEl = e.target as Element | null;
     const a: HTMLAnchorElement | null = srcEl?.closest<HTMLAnchorElement>('a[href]')
@@ -2766,7 +2755,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     if (!a) return;
     try {
       const u = new URL(a.href, window.location.href);
-      const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+      const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|browser\/[^/]+|butler|activity))$/u.exec(u.pathname);
       const pathname: string = m ? m[1] : (u.pathname === '/' ? '/' : u.pathname);
       const target = parsePaneTarget(pathname, u.search);
       if (!target) return;
@@ -2805,7 +2794,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       data-note-auto-mini={noteAutoMini ? '1' : undefined}
       {...hold.bind}
       style={{ '--tw': logoChars } as React.CSSProperties}
-      onClickCapture={onAsideClickCapture}
       onDragStart={onAsideDragStart}
       onDragOver={onAsideDragOver}
       onDragLeave={onAsideDragLeave}
@@ -3278,7 +3266,7 @@ export const SideArea: React.FC = () => {
   const userCollapsed: boolean = useCollapsed();
   const wide: boolean = useIsWide();
   const loc = useLocation();
-  const split = useSplitLayout();
+  const split = usePaneLayout();
   const { viewportWidth } = useSplitViewport();
   const noteRail = useGlobalNoteRailState();
   const inSettings: boolean = isSettingsPath(loc.pathname);
@@ -3292,7 +3280,7 @@ export const SideArea: React.FC = () => {
     return computeGlobalNoteRailLayout({
       viewportWidth,
       visiblePaneCount: visCount,
-      split2Dir: split.split2Dir,
+      split2Dir: rootSplitDirOf(split.root),
       widthPreset: noteRail.widthPreset,
       userSideCollapsed: userCollapsed,
     }).autoCollapseSide;

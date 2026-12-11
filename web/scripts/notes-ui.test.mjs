@@ -39,7 +39,7 @@ import {
   paneTargetPathname,
   parsePaneTarget,
   parseTargetObj,
-  pruneSplitPanesPure,
+  pruneGroupTabsPure,
   targetToWorkTab,
   workTabToTarget,
 } from '../client/src/cv/splitLayout.ts';
@@ -164,27 +164,23 @@ test('统一 WorkTabKind=doc 路由、存储白名单与分屏修剪契约', () 
   assert.equal(parseTargetObj({ kind: 'doc', key: 'bad' }), null);
   assert.deepEqual(workTabToTarget(targetToWorkTab(target)), target);
 
-  const prunedSplit = pruneSplitPanesPure(
-    {
-      mode: 'split-2',
-      split2Dir: 'row',
-      ratios: { col: 0.5, row: 0.5, rowR: 0.5, cols3: [0.33, 0.33] },
-      panes: [
-        { id: 'p1', target },
-        { id: 'p2', target: { kind: 'doc', key: noteDocKey('project', 'deleted-proj') } },
-      ],
-      focusedPaneId: 'p1',
-      maximizedPaneId: null,
-      flashPaneId: null,
-      flashSeq: 0,
+  // 失效的笔记签被清理后，它所在的分组拿空合拢，剩下的那组撑满
+  const twoGroups = {
+    version: 2,
+    root: {
+      type: 'split', id: 's1', dir: 'row', ratio: 0.5,
+      a: { type: 'leaf', id: 'g1', tabs: [{ type: 'doc', key: nKey }], activeTabId: `doc:${nKey}` },
+      b: { type: 'leaf', id: 'g2', tabs: [{ type: 'doc', key: noteDocKey('project', 'deleted-proj') }], activeTabId: `doc:${noteDocKey('project', 'deleted-proj')}` },
     },
-    new Set([TOPIC_KEY]),
-    new Set([PROJECT_KEY]),
-    new Set(),
-    true,
-  );
-  assert.equal(prunedSplit.panes.length, 1);
-  assert.equal(prunedSplit.panes[0].target.kind, 'doc');
+    focusedGroupId: 'g2',
+    maximizedGroupId: null,
+    flashGroupId: null,
+    flashSeq: 0,
+  };
+  const prunedSplit = pruneGroupTabsPure(twoGroups, new Set([TOPIC_KEY]), new Set([PROJECT_KEY]), new Set(), true);
+  assert.equal(prunedSplit.root.type, 'leaf');
+  assert.equal(prunedSplit.root.tabs[0].type, 'doc');
+  assert.equal(prunedSplit.focusedGroupId, 'g1', '被清掉的那组正聚焦时，焦点落到顶替它的分组');
 
   // paneMoreCapabilities：doc 与 project 能力
   const docCaps = paneMoreCapabilities({ kind: 'doc', hasTarget: true, hasFeishuUrl: true, canCopyLink: true });
@@ -844,14 +840,14 @@ test('架构与边界源码守卫：四处 else 补齐、TipTap 彻底退役、P
   assert.match(appSrc, /docs\/artifact\/:topicKey\/:jobId\/:artifactKey/u, 'app.tsx 须预留 /docs/artifact 路由');
 
   // 1. 四处 else 分支显式处理 doc
-  const wtSrc = readCv('WorkTabBar.tsx');
-  assert.match(wtSrc, /tb\.type === 'doc'/u, 'WorkTabBar 须显式处理 doc 标签');
+  const wtSrc = readCv('PaneTabBar.tsx');
+  assert.match(wtSrc, /tb\.type === 'doc'/u, 'PaneTabBar 须显式处理 doc 标签');
   const shellSrc = readCv('Shell.tsx');
-  assert.match(shellSrc, /slotKey\.startsWith\('doc:'\)\s*\?\s*<DocTabPage/u, 'Shell dynamicKeep 须显式分流 doc:');
+  assert.match(shellSrc, /if \(slotKey\.startsWith\('doc:'\)\) return <DocTabPage \/>;/u, 'Shell dynamicKeep 须显式分流 doc:');
+  assert.match(shellSrc, /if \(slotKey\.startsWith\('browser:'\)\) return null;/u, 'Shell dynamicKeep 内置网页槽位不得落到话题页');
   assert.match(shellSrc, /<GlobalNoteRail/u, 'Shell 须在 .ws-body 内挂载 GlobalNoteRail');
-  const spSrc = readCv('SplitChrome.tsx');
-  assert.match(spSrc, /target\.kind === 'doc'/u, 'SplitChrome paneMetaOf 须显式处理 doc');
-  assert.match(spSrc, /pane\.target\.kind === 'doc'/u, 'SplitPaneHeader 图标须显式处理 doc');
+  const moreSrc = readCv('SplitPaneMoreMenu.tsx');
+  assert.match(moreSrc, /pane\.target\.kind === 'doc'/u, 'SplitPaneMoreMenu 须显式处理 doc');
   assert.equal(fs.existsSync(path.join(CV, 'm', 'SwitcherSheet.tsx')), false, '孤儿 SwitcherSheet.tsx 已清退');
 
   // 2. Sidebar 自动收起与复原接线

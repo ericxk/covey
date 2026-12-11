@@ -34,12 +34,30 @@ export const MenuGroup = BaseMenu.Group;
 export const MenuRadioGroup = BaseMenu.RadioGroup;
 
 export type MenuContentProps = WithClassName<React.ComponentProps<typeof BaseMenu.Popup>> &
-  Pick<React.ComponentProps<typeof BaseMenu.Positioner>, 'side' | 'align' | 'sideOffset' | 'alignOffset'>;
+  Pick<React.ComponentProps<typeof BaseMenu.Positioner>, 'side' | 'align' | 'sideOffset' | 'alignOffset' | 'anchor' | 'positionMethod'>;
 
-export function MenuContent({ className, side = 'bottom', align = 'start', sideOffset = 6, alignOffset, ...props }: MenuContentProps): React.ReactElement {
+export function MenuContent({
+  className,
+  side = 'bottom',
+  align = 'start',
+  sideOffset = 6,
+  alignOffset,
+  anchor,
+  positionMethod,
+  ...props
+}: MenuContentProps): React.ReactElement {
   return (
     <BaseMenu.Portal container={cvContainer}>
-      <BaseMenu.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={8} className="z-(--z-popover) outline-none">
+      <BaseMenu.Positioner
+        side={side}
+        align={align}
+        sideOffset={sideOffset}
+        alignOffset={alignOffset}
+        anchor={anchor}
+        positionMethod={positionMethod}
+        collisionPadding={8}
+        className="z-(--z-popover) outline-none"
+      >
         <BaseMenu.Popup data-slot="menu" className={cn(floatingPopup, 'min-w-40 max-w-[calc(100vw-16px)] p-1', className, 'relative inset-auto')} {...props} />
       </BaseMenu.Positioner>
     </BaseMenu.Portal>

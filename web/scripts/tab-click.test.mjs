@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { followPointer, pointerStep } from '../client/src/lib/pointerSession.ts';
-import { createInitialSplitState, openInNewSplitPure, paneFocusUrl } from '../client/src/cv/splitLayout.ts';
+import { createInitialPaneLayout, openBesidePure, paneFocusUrl } from '../client/src/cv/splitLayout.ts';
 import { clampSelectionCoords } from '../client/src/cv/noteModel.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -98,26 +98,25 @@ test('followPointer：正常松手收一次；capture 抓到的指针收尾时�
   });
 });
 
-test('拖拽代码不再自己在 window 上等 pointerup：标签换位、窗格头、分隔条都经 followPointer 收尾', () => {
-  for (const name of ['WorkTabBar.tsx', 'SplitChrome.tsx']) {
+test('拖拽代码不再自己在 window 上等 pointerup：标签换位、跨组移签与分隔条都经 followPointer 收尾', () => {
+  for (const name of ['PaneTabBar.tsx', 'SplitChrome.tsx']) {
     const src = readCv(name);
     assert.doesNotMatch(src, /addEventListener\('pointer(up|cancel|move)'/u, `${name} 不能再挂裸 window 指针监听`);
     assert.match(src, /followPointer\(e\.nativeEvent/u, `${name} 的拖拽要从 followPointer 开始`);
   }
-  const bar = readCv('WorkTabBar.tsx');
-  // 手抖过 6px 不算拖拽：只在真换了位、真拖进分屏时才拦松手后的 click
-  const threshold = bar.match(/if \(Math\.hypot\(ev\.clientX - startX, ev\.clientY - startY\) < DRAG_THRESHOLD\) return;([\s\S]*?)\n\s*\}/u);
-  assert.ok(threshold, '应保留 6px 起拖阈值');
+  const bar = readCv('PaneTabBar.tsx');
+  // 手抖过 6px 不算拖拽：只在真进入插入位或拖出标签栏进分屏时才拦松手后的 click
+  const threshold = bar.match(/if \(Math\.hypot\(ev\.clientX - startX, ev\.clientY - startY\) < DRAG_THRESHOLD\) return;([\s\S]*?)if \(!outsideBar && !probe\.tabInsert\) return;/u);
+  assert.ok(threshold, '应保留 6px 起拖阈值且未出栏未命中插入位时不启动拖拽');
   assert.doesNotMatch(threshold[1], /suppressClickRef\.current = true/u, '过阈值不能直接吞点击');
-  assert.match(bar, /suppressClickRef\.current = true;\n\s*reorderWorkTabs\(id, targetIdx\);/u, '换位时才拦点击');
-  assert.match(bar, /suppressClickRef\.current = true;[\s\S]{0,200}session\?\.capture\(barRef\.current\);[\s\S]{0,40}dockSession = startSplitPointerDrag/u, '拖进分屏时拦点击并把指针抓在标签栏上');
+  assert.match(bar, /suppressClickRef\.current = true;[\s\S]{0,200}session\?\.capture\(barRef\.current\);[\s\S]{0,40}dockSession = startSplitPointerDrag/u, '进入拖拽时拦点击并把指针抓在标签栏上');
   assert.match(bar, /dockSession\.finish\(reason !== 'up'\)/u, '取消收尾不提交停靠');
 });
 
-test('分屏开着、停在搜索或新话题这类不进分屏的页面：点在屏的签要离开这一页回到那一格', () => {
-  const split = openInNewSplitPure(createInitialSplitState({ kind: 'board' }), { kind: 'topic', key: 't1' });
+test('分屏开着、停在搜索或新话题这类不进分屏的页面：点标签要离开这一页回到那一格', () => {
+  const split = openBesidePure(createInitialPaneLayout(), { kind: 'topic', key: 't1' });
   const loc = (pathname, search = '', hash = '') => ({ pathname, search, hash });
-  assert.equal(paneFocusUrl(loc('/new'), split, true), '/topics/t1', '/new 上点在屏的签：去那一格');
+  assert.equal(paneFocusUrl(loc('/new'), split, true), '/topics/t1', '/new 上点标签：去那一格');
   assert.equal(paneFocusUrl(loc('/search', '?q=x'), split, true), '/topics/t1');
   assert.equal(paneFocusUrl(loc('/topics'), split, true), '/topics/t1');
   assert.equal(paneFocusUrl(loc('/schedules'), split, true), '/topics/t1');
@@ -125,10 +124,10 @@ test('分屏开着、停在搜索或新话题这类不进分屏的页面：点�
   assert.equal(paneFocusUrl(loc('/'), split, true), '/topics/t1', '分屏页上跟成聚焦格的地址');
   assert.equal(paneFocusUrl(loc('/topics/t1'), split, true), null, '已经在那一格就不动');
 
-  const bar = readCv('WorkTabBar.tsx');
-  const focus = bar.match(/const focusInScreenPane = useCallback\([\s\S]*?\n\s*\}, \[/u);
-  assert.ok(focus, 'WorkTabBar 应有 focusInScreenPane');
-  assert.match(focus[0], /paneFocusUrl\([^)]*, next, true\)/u, '点在屏标签要按 leave=true 取地址');
+  const bar = readCv('PaneTabBar.tsx');
+  const focus = bar.match(/const activateTab = useCallback\([\s\S]*?\n\s*\}, \[/u);
+  assert.ok(focus, 'PaneTabBar 应有 activateTab');
+  assert.match(focus[0], /paneFocusUrl\([^)]*, res\.state, true\)/u, '点标签要按 leave=true 取地址');
   assert.match(focus[0], /void nav\(nextUrl/u);
 });
 
@@ -150,8 +149,8 @@ test('划词浮条不越过滚动区上沿：选区顶部压在页头下面时�
 });
 
 test('按着 Option 点标签：按下时不收 +1..+9 角标（一收标签就挪位，点击落空）', () => {
-  const bar = readCv('WorkTabBar.tsx');
-  assert.match(bar, /const clearUnlessAlt = \(e: PointerEvent\): void => \{\n\s*if \(!e\.altKey\) setAltHeld\(false\);/u);
+  const bar = readCv('PaneTabBar.tsx');
+  assert.match(bar, /const clearUnlessAlt = \(e: PointerEvent\): void => \{\n\s*if \(!e\.altKey\) setAltHeldGlobal\(false\);/u);
   assert.match(bar, /window\.addEventListener\('pointerdown', clearUnlessAlt, true\);/u);
   assert.doesNotMatch(bar, /window\.addEventListener\('pointerdown', clear, true\);/u);
 });

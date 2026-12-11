@@ -16,18 +16,19 @@ import { isLeftGroup, topicAllows } from './groups';
 import { watchEscapeDismiss } from './popDismiss';
 import { useCollapsed } from './store';
 import { noteDocKey, parseDocKey } from './docRoute';
-import { openWorkTabPermanent } from './workTabs';
 import { ProgressRail } from './TopicOverview';
 import { TopicBadge } from './RoleAvatar';
 import { selectTopicView } from './topicSelectors';
 import {
   focusedPaneOf,
   MIN_SPLIT_VIEWPORT_W,
-  openTargetInNewSplit,
-  openTargetInPane,
+  openTargetBeside,
+  openTargetInGroup,
+  openWorkTabPermanent,
   paneTargetPath,
   parsePaneTarget,
-  useSplitLayout,
+  rootSplitDirOf,
+  usePaneLayout,
   useSplitViewport,
   visiblePanesOf,
   type PaneTarget,
@@ -154,7 +155,7 @@ const ProjectProgressSummary: React.FC<{ project: SnapshotProject; snap: Snapsho
 
 export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false }) => {
   const { open, railTab, followMode, activeTarget, widthPreset } = useGlobalNoteRailState();
-  const split = useSplitLayout();
+  const split = usePaneLayout();
   const { viewportWidth } = useSplitViewport();
   const userSideCollapsed: boolean = useCollapsed();
   const loc = useLocation();
@@ -194,11 +195,11 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     () => computeGlobalNoteRailLayout({
       viewportWidth,
       visiblePaneCount: visiblePanes.length,
-      split2Dir: split.split2Dir,
+      split2Dir: rootSplitDirOf(split.root),
       widthPreset,
       userSideCollapsed,
     }),
-    [viewportWidth, visiblePanes.length, split.split2Dir, widthPreset, userSideCollapsed],
+    [viewportWidth, visiblePanes.length, split.root, widthPreset, userSideCollapsed],
   );
 
   // 停靠态按 Esc 不关；仅工作区浮层降级态（<1308px 或三四分屏）经 popDismiss 共享栈逐层关闭并阻断冒泡到 window
@@ -251,11 +252,11 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     setGlobalNoteRailOpen(false);
     openWorkTabPermanent({ type: 'doc', key: docKey });
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
-      const res = openTargetInPane(target);
+      const res = openTargetInGroup(target);
       void nav(paneTargetPath(focusedPaneOf(res.state).target));
       return;
     }
-    const next = openTargetInNewSplit(target);
+    const next = openTargetBeside(target);
     void nav(paneTargetPath(focusedPaneOf(next).target));
   };
 
