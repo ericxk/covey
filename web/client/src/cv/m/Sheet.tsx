@@ -82,6 +82,7 @@ export const Sheet: React.FC<{
               ref={popupRef}
               data-slot="drawer"
               data-side="bottom"
+              aria-modal="true"
               className={`ui-drawer m-sheet${className ? ` ${className}` : ''}`}
               finalFocus={handleFinalFocus}
             >

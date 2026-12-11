@@ -45,6 +45,9 @@
   .ui-drawer-backdrop[data-ending-style] {
     opacity: 0;
   }
+  .ui-drawer-backdrop[data-ending-style] {
+    pointer-events: none;
+  }
   .ui-drawer-backdrop[data-swiping] {
     transition-duration: 0ms;
   }

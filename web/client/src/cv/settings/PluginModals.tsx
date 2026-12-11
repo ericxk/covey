@@ -6,7 +6,6 @@
  * 3. PluginSecretModal：写后不回显密钥弹窗（恒空输入 + 两步清除）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -31,8 +30,10 @@ import type {
   PluginSecretMeta,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId } from '@client/src/hooks/use-workbench';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
 import { toast } from 'sonner';
 import {
   formatPluginPublisher,
@@ -45,7 +46,6 @@ import {
 } from '../plugins';
 import { PluginAuthSession, type AuthProblem, type AuthSend, type AuthStep, type AuthView } from '../pluginAuth';
 import { sendOp } from '../sendOp';
-import { portalRoot } from '../useFloatingPop';
 
 function formatCountdown(sec: number): string {
   const s: number = Math.max(0, Math.floor(sec));
@@ -149,7 +149,6 @@ export const PluginPreviewModal: React.FC<{
     handledRunRef.current = '';
     void runPreview();
   }, [open, runPreview]);
-  useEscapeClose(open, onClose, submitting);
 
   useEffect(() => {
     if (!open || stage !== 'confirm' || !preview?.expires_at) return undefined;
@@ -245,166 +244,188 @@ export const PluginPreviewModal: React.FC<{
   const doneCount: number = progressSteps.filter((s) => s.state === 'done' || s.state === 'skipped').length;
   const pct: number = Math.round((doneCount / Math.max(1, progressSteps.length)) * 100);
 
-  const modal = (
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget && !submitting) cancelAndClose();
-      }}
-    >
-      <section
-        className={desktop ? 'plg-modal' : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={mode === 'upgrade' ? `升级 ${pluginName}` : `安装 ${pluginName}`}
-        data-testid="plugin-preview-modal"
-      >
-        <header className="plg-modal-hd">
-          <div>
-            <h3>{mode === 'upgrade' ? `更新${pluginName}` : `安装${pluginName}`}</h3>
-            <p>{[preview?.publisher ? formatPluginPublisher(preview.publisher) : preview?.source_name, versionLine].filter(Boolean).join(' · ')}</p>
-          </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭" onClick={cancelAndClose}>
-            <X aria-hidden="true" />
-          </button>
-        </header>
-
-        <div className="plg-modal-bd">
-          {stage === 'loading' ? (
-            <div className="plg-center-box" role="status">
-              <Loader2 className="plg-spin" aria-hidden="true" />
-              <span>正在准备…</span>
-            </div>
-          ) : stage === 'error' ? (
-            <div className="plg-notice fail" role="alert">
+  const previewTitle: string = mode === 'upgrade' ? `更新${pluginName}` : `安装${pluginName}`;
+  const previewSub: string = [preview?.publisher ? formatPluginPublisher(preview.publisher) : preview?.source_name, versionLine].filter(Boolean).join(' · ');
+  const previewBody = (
+    <div className="plg-modal-bd">
+      {stage === 'loading' ? (
+        <div className="plg-center-box" role="status">
+          <Loader2 className="plg-spin" aria-hidden="true" />
+          <span>正在准备…</span>
+        </div>
+      ) : stage === 'error' ? (
+        <div className="plg-notice fail" role="alert">
+          <AlertTriangle aria-hidden="true" />
+          <span>{err}</span>
+        </div>
+      ) : stage === 'confirm' && preview ? (
+        <>
+          {preview.rename_from ? (
+            <div className="plg-notice warn" data-testid="preview-rename-warn">
               <AlertTriangle aria-hidden="true" />
+              <span>插件改了标识：<code className="mono">{preview.rename_from}</code> → <code className="mono">{pluginId}</code>，确认来源可信再装。</span>
+            </div>
+          ) : null}
+
+          {hasAddedPerms ? (
+            <div className="plg-warn-card" data-testid="preview-added-perms">
+              <div className="plg-warn-card-h">新版本要多给这些权限</div>
+              <ul className="plg-plain-list">
+                {(preview.added_permissions ?? []).map((p) => <li key={p.key}>{p.title}：{p.detail}</li>)}
+              </ul>
+            </div>
+          ) : null}
+
+          {(() => {
+            const plain = plainPermissionLines(preview.permissions);
+            return (
+              <div data-testid="preview-permissions">
+                {plain.lines.length ? (
+                  <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul>
+                ) : (
+                  <p className="plg-plain-note">{preview.manifest_summary || '不用额外的网络或系统权限'}</p>
+                )}
+                {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
+              </div>
+            );
+          })()}
+
+          {preview.unofficial_risk ? (
+            <div className="plg-risk-card" data-testid="preview-unofficial-risk">
+              <p>{preview.unofficial_risk}</p>
+              <label className="plg-check-row">
+                <input
+                  type="checkbox"
+                  checked={riskChecked}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRiskChecked(e.target.checked)}
+                />
+                <span>我知道了</span>
+              </label>
+            </div>
+          ) : null}
+
+          {preview.warnings?.length ? <p className="plg-plain-note">{preview.warnings.join('；')}</p> : null}
+
+          {expired ? (
+            <div className="plg-notice neutral" role="status">
+              <span>等得有点久，重新检查一下再装</span>
+            </div>
+          ) : null}
+
+          {err ? (
+            <div className="plg-notice fail" role="alert">
               <span>{err}</span>
             </div>
-          ) : stage === 'confirm' && preview ? (
-            <>
-              {preview.rename_from ? (
-                <div className="plg-notice warn" data-testid="preview-rename-warn">
-                  <AlertTriangle aria-hidden="true" />
-                  <span>插件改了标识：<code className="mono">{preview.rename_from}</code> → <code className="mono">{pluginId}</code>，确认来源可信再装。</span>
-                </div>
-              ) : null}
-
-              {hasAddedPerms ? (
-                <div className="plg-warn-card" data-testid="preview-added-perms">
-                  <div className="plg-warn-card-h">新版本要多给这些权限</div>
-                  <ul className="plg-plain-list">
-                    {(preview.added_permissions ?? []).map((p) => <li key={p.key}>{p.title}：{p.detail}</li>)}
-                  </ul>
-                </div>
-              ) : null}
-
-              {(() => {
-                const plain = plainPermissionLines(preview.permissions);
-                return (
-                  <div data-testid="preview-permissions">
-                    {plain.lines.length ? (
-                      <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul>
-                    ) : (
-                      <p className="plg-plain-note">{preview.manifest_summary || '不用额外的网络或系统权限'}</p>
-                    )}
-                    {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
-                  </div>
-                );
-              })()}
-
-              {preview.unofficial_risk ? (
-                <div className="plg-risk-card" data-testid="preview-unofficial-risk">
-                  <p>{preview.unofficial_risk}</p>
-                  <label className="plg-check-row">
-                    <input
-                      type="checkbox"
-                      checked={riskChecked}
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRiskChecked(e.target.checked)}
-                    />
-                    <span>我知道了</span>
-                  </label>
-                </div>
-              ) : null}
-
-              {preview.warnings?.length ? <p className="plg-plain-note">{preview.warnings.join('；')}</p> : null}
-
-              {expired ? (
-                <div className="plg-notice neutral" role="status">
-                  <span>等得有点久，重新检查一下再装</span>
-                </div>
-              ) : null}
-
-              {err ? (
-                <div className="plg-notice fail" role="alert">
-                  <span>{err}</span>
-                </div>
-              ) : null}
-            </>
+          ) : null}
+        </>
+      ) : (
+        <div data-testid="plugin-install-progress" className="plg-op-line">
+          {liveOp?.state === 'failed' ? (
+            <span className="plg-op-fail">没装上：{progressSteps.find((st) => st.state === 'failed')?.error || '中途出错了'}。什么都没改，可以重试</span>
+          ) : liveOp?.state === 'canceled' ? (
+            <span>已取消</span>
           ) : (
-            <div data-testid="plugin-install-progress" className="plg-op-line">
-              {liveOp?.state === 'failed' ? (
-                <span className="plg-op-fail">没装上：{progressSteps.find((st) => st.state === 'failed')?.error || '中途出错了'}。什么都没改，可以重试</span>
-              ) : liveOp?.state === 'canceled' ? (
-                <span>已取消</span>
-              ) : (
-                <>
-                  <Loader2 className="plg-spin" aria-hidden="true" />
-                  <span>{mode === 'upgrade' ? '更新中…' : '安装中…'}</span>
-                  <span className="plg-op-bar"><i style={{ width: `${pct}%` }} /></span>
-                </>
-              )}
-            </div>
+            <>
+              <Loader2 className="plg-spin" aria-hidden="true" />
+              <span>{mode === 'upgrade' ? '更新中…' : '安装中…'}</span>
+              <span className="plg-op-bar"><i style={{ width: `${pct}%` }} /></span>
+            </>
           )}
         </div>
-
-        <footer className="plg-modal-ft pri-first">
-          {stage === 'error' ? (
-            <>
-              <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
-              <button type="button" className="btn" onClick={onClose}>关闭</button>
-            </>
-          ) : stage === 'confirm' ? (
-            <>
-              {expired ? (
-                <button type="button" className="btn pri" onClick={() => void runPreview()}>重新检查</button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn pri"
-                  disabled={submitting || (needsRiskAck && !riskChecked)}
-                  data-testid="plugin-preview-confirm"
-                  onClick={() => void commitInstall()}
-                >
-                  {submitting
-                    ? (mode === 'upgrade' ? '更新中…' : '安装中…')
-                    : mode === 'upgrade' && hasAddedPerms
-                      ? '同意并更新'
-                      : mode === 'upgrade'
-                        ? '更新'
-                        : '安装'}
-                </button>
-              )}
-              <button type="button" className="btn" disabled={submitting} onClick={cancelAndClose}>取消</button>
-            </>
-          ) : stage === 'progress' ? (
-            liveOp?.state === 'failed' ? (
-              <>
-                <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
-                <button type="button" className="btn" onClick={onClose}>关闭</button>
-              </>
-            ) : (
-              <button type="button" className="btn" onClick={onClose}>后台继续</button>
-            )
-          ) : (
-            <button type="button" className="btn" onClick={onClose}>取消</button>
-          )}
-        </footer>
-      </section>
+      )}
     </div>
   );
+  const previewFooter = (
+    <footer className="plg-modal-ft pri-first">
+      {stage === 'error' ? (
+        <>
+          <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
+          <button type="button" className="btn" onClick={onClose}>关闭</button>
+        </>
+      ) : stage === 'confirm' ? (
+        <>
+          {expired ? (
+            <button type="button" className="btn pri" onClick={() => void runPreview()}>重新检查</button>
+          ) : (
+            <button
+              type="button"
+              className="btn pri"
+              disabled={submitting || (needsRiskAck && !riskChecked)}
+              data-testid="plugin-preview-confirm"
+              onClick={() => void commitInstall()}
+            >
+              {submitting
+                ? (mode === 'upgrade' ? '更新中…' : '安装中…')
+                : mode === 'upgrade' && hasAddedPerms
+                  ? '同意并更新'
+                  : mode === 'upgrade'
+                    ? '更新'
+                    : '安装'}
+            </button>
+          )}
+          <button type="button" className="btn" disabled={submitting} onClick={cancelAndClose}>取消</button>
+        </>
+      ) : stage === 'progress' ? (
+        liveOp?.state === 'failed' ? (
+          <>
+            <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
+            <button type="button" className="btn" onClick={onClose}>关闭</button>
+          </>
+        ) : (
+          <button type="button" className="btn" onClick={onClose}>后台继续</button>
+        )
+      ) : (
+        <button type="button" className="btn" onClick={onClose}>取消</button>
+      )}
+    </footer>
+  );
 
-  return createPortal(modal, portalRoot());
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={cancelAndClose} />
+        <Dialog
+          open={open}
+          disablePointerDismissal={submitting}
+          onOpenChange={(next: boolean) => {
+            if (!next && !submitting) cancelAndClose();
+          }}
+        >
+          <DialogContent
+            hideHeader
+            noPadding
+            size="md"
+            title={previewTitle}
+            aria-label={mode === 'upgrade' ? `升级 ${pluginName}` : `安装 ${pluginName}`}
+            data-testid="plugin-preview-modal"
+            className="plg-modal"
+          >
+            <header className="plg-modal-hd">
+              <div>
+                <h3>{previewTitle}</h3>
+                <p>{previewSub}</p>
+              </div>
+              <button type="button" className="plg-ico-close" aria-label="关闭" onClick={cancelAndClose}>
+                <X aria-hidden="true" />
+              </button>
+            </header>
+            {previewBody}
+            {previewFooter}
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open={open} onClose={() => { if (!submitting) cancelAndClose(); }} closeOnEscape={!submitting} title={previewTitle} className="plg-sheet">
+      <div className="plg-sheet-inner" data-testid="plugin-preview-modal">
+        {previewSub ? <p className="plg-sheet-sub">{previewSub}</p> : null}
+        {previewBody}
+        {previewFooter}
+      </div>
+    </Sheet>
+  );
 };
 
 /* ==================== 2. 统一登录弹窗：扫码 / 数字验证码 / 设备授权 / 外部校验，几份凭证一次走完 ==================== */
@@ -457,12 +478,7 @@ export const PluginAuthDialog: React.FC<{
     setPinDigits(['', '', '', '', '', '']);
     setFieldVals({});
     session.start();
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') latest.current.onClose();
-    };
-    document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('keydown', onKey);
       session.close();
       sessionRef.current = null;
       setView(null);
@@ -805,56 +821,68 @@ export const PluginAuthDialog: React.FC<{
     footer = <button type="button" className="btn" onClick={onClose}>取消</button>;
   }
 
-  const modal = (
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <section
-        className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${pluginName} 登录`}
-        data-testid="plugin-auth-dialog"
-        data-phase={phase}
-      >
-        <header className="plg-modal-hd">
-          <div>
-            <h3>{`${pluginName} · 登录`}</h3>
-            <p data-testid="auth-subtitle">{subtitle}</p>
+  const authContent = (
+    <>
+      <div className="plg-modal-bd">
+        {showPinStepper ? (
+          <div className="plg-stepper" aria-label="登录步骤">
+            <span className={`plg-step-pill short${isPinStep ? ' done' : ' active'}`}>
+              {isPinStep ? <Check aria-hidden="true" /> : <span>1</span>}
+              <span>扫码授权</span>
+            </span>
+            <span className="plg-step-sep" aria-hidden="true">›</span>
+            <span className={`plg-step-pill short${isPinStep ? ' active' : ''}`}>
+              <span>2</span>
+              <span>安全确认</span>
+            </span>
           </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭登录弹窗" onClick={onClose}>
-            <X aria-hidden="true" />
-          </button>
-        </header>
-
-        <div className="plg-modal-bd">
-          {showPinStepper ? (
-            <div className="plg-stepper" aria-label="登录步骤">
-              <span className={`plg-step-pill short${isPinStep ? ' done' : ' active'}`}>
-                {isPinStep ? <Check aria-hidden="true" /> : <span>1</span>}
-                <span>扫码授权</span>
-              </span>
-              <span className="plg-step-sep" aria-hidden="true">›</span>
-              <span className={`plg-step-pill short${isPinStep ? ' active' : ''}`}>
-                <span>2</span>
-                <span>安全确认</span>
-              </span>
-            </div>
-          ) : null}
-          {body}
-          {view?.jitter && phase === 'active' ? <p className="plg-jitter-note" role="status">网络波动，正在自动重试…</p> : null}
-        </div>
-
-        <footer className="plg-modal-ft">{footer}</footer>
-      </section>
-    </div>
+        ) : null}
+        {body}
+        {view?.jitter && phase === 'active' ? <p className="plg-jitter-note" role="status">网络波动，正在自动重试…</p> : null}
+      </div>
+      <footer className="plg-modal-ft">{footer}</footer>
+    </>
   );
 
-  return createPortal(modal, portalRoot());
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={onClose} />
+        <Dialog open={open} onOpenChange={(next: boolean) => { if (!next) onClose(); }}>
+          <DialogContent
+            hideHeader
+            noPadding
+            size="sm"
+            title={`${pluginName} · 登录`}
+            aria-label={`${pluginName} 登录`}
+            data-testid="plugin-auth-dialog"
+            data-phase={phase}
+            className="plg-modal sm"
+          >
+            <header className="plg-modal-hd">
+              <div>
+                <h3>{`${pluginName} · 登录`}</h3>
+                <p data-testid="auth-subtitle">{subtitle}</p>
+              </div>
+              <button type="button" className="plg-ico-close" aria-label="关闭登录弹窗" onClick={onClose}>
+                <X aria-hidden="true" />
+              </button>
+            </header>
+            {authContent}
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open={open} onClose={onClose} title={`${pluginName} · 登录`} className="plg-sheet">
+      <div className="plg-sheet-inner" data-testid="plugin-auth-dialog" data-phase={phase}>
+        <p className="plg-sheet-sub" data-testid="auth-subtitle">{subtitle}</p>
+        {authContent}
+      </div>
+    </Sheet>
+  );
 };
 
 /* ==================== 3. Write-Only 密钥弹窗（写后永不回显） ==================== */
@@ -881,7 +909,6 @@ export const PluginSecretModal: React.FC<{
     setConfirmClear(false);
     setErr('');
   }, [open, secret?.name]);
-  useEscapeClose(open, onClose, busy);
 
   if (!open || !secret) return null;
 
@@ -934,97 +961,116 @@ export const PluginSecretModal: React.FC<{
     onClose();
   };
 
-  const modal = (
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`设置密钥 ${secret.title}`}
-        data-testid="plugin-secret-modal"
-      >
-        <header className="plg-modal-hd">
-          <div>
-            <h3>{secret.set ? `修改密钥 · ${secret.title}` : `设置密钥 · ${secret.title}`}</h3>
-            <p>{secret.description || '密钥写入本机 0600 加密存储，保存后不再回显原文'}</p>
+  const secretTitle: string = secret.set ? `修改密钥 · ${secret.title}` : `设置密钥 · ${secret.title}`;
+  const secretSub: string = secret.description || '密钥写入本机 0600 加密存储，保存后不再回显原文';
+  const secretForm = (
+    <form onSubmit={(e) => void saveSecret(e)}>
+      <div className="plg-modal-bd">
+        <div className="plg-notice neutral">
+          <KeyRound aria-hidden="true" />
+          <span>
+            {secret.set
+              ? `当前已设置${secret.hint ? `（末 4 位 ${secret.hint}）` : ''}。留空点取消会保持原密钥不变。`
+              : '当前未设置，填写后以加密方式写入本机，网页与云端不保留明文。'}
+          </span>
+        </div>
+        <label className="plg-field-lbl">
+          <span>新密钥</span>
+          <div className="plg-secret-inw">
+            <input
+              type={show ? 'text' : 'password'}
+              className="plg-input full mono"
+              autoComplete="new-password"
+              placeholder="输入新的密钥值…"
+              data-testid="plugin-secret-input"
+              value={val}
+              disabled={busy}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setVal(e.target.value)}
+            />
+            <button
+              type="button"
+              className="plg-secret-eye"
+              aria-label={show ? '隐藏密钥' : '显示密钥'}
+              onClick={() => setShow((v: boolean) => !v)}
+            >
+              {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+            </button>
           </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭密钥弹窗" onClick={onClose}>
-            <X aria-hidden="true" />
+        </label>
+        {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
+      </div>
+
+      <footer className="plg-modal-ft between">
+        <div>
+          {secret.set ? (
+            <button
+              type="button"
+              className={confirmClear ? 'btn plg-btn-danger' : 'btn plg-btn-danger-ghost'}
+              disabled={busy}
+              data-testid="plugin-secret-clear"
+              onClick={() => void clearSecret()}
+            >
+              {confirmClear ? '确认彻底清除' : '清除密钥'}
+            </button>
+          ) : null}
+        </div>
+        <div className="plg-modal-ft-r">
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
+          <button
+            type="submit"
+            className="btn pri"
+            disabled={busy || !val.trim()}
+            data-testid="plugin-secret-save"
+          >
+            {busy ? '保存中…' : '保存密钥'}
           </button>
-        </header>
-
-        <form onSubmit={(e) => void saveSecret(e)}>
-          <div className="plg-modal-bd">
-            <div className="plg-notice neutral">
-              <KeyRound aria-hidden="true" />
-              <span>
-                {secret.set
-                  ? `当前已设置${secret.hint ? `（末 4 位 ${secret.hint}）` : ''}。留空点取消会保持原密钥不变。`
-                  : '当前未设置，填写后以加密方式写入本机，网页与云端不保留明文。'}
-              </span>
-            </div>
-            <label className="plg-field-lbl">
-              <span>新密钥</span>
-              <div className="plg-secret-inw">
-                <input
-                  type={show ? 'text' : 'password'}
-                  className="plg-input full mono"
-                  autoComplete="new-password"
-                  placeholder="输入新的密钥值…"
-                  data-testid="plugin-secret-input"
-                  value={val}
-                  disabled={busy}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setVal(e.target.value)}
-                />
-                <button
-                  type="button"
-                  className="plg-secret-eye"
-                  aria-label={show ? '隐藏密钥' : '显示密钥'}
-                  onClick={() => setShow((v: boolean) => !v)}
-                >
-                  {show ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
-                </button>
-              </div>
-            </label>
-            {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
-          </div>
-
-          <footer className="plg-modal-ft between">
-            <div>
-              {secret.set ? (
-                <button
-                  type="button"
-                  className={confirmClear ? 'btn plg-btn-danger' : 'btn plg-btn-danger-ghost'}
-                  disabled={busy}
-                  data-testid="plugin-secret-clear"
-                  onClick={() => void clearSecret()}
-                >
-                  {confirmClear ? '确认彻底清除' : '清除密钥'}
-                </button>
-              ) : null}
-            </div>
-            <div className="plg-modal-ft-r">
-              <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-              <button
-                type="submit"
-                className="btn pri"
-                disabled={busy || !val.trim()}
-                data-testid="plugin-secret-save"
-              >
-                {busy ? '保存中…' : '保存密钥'}
-              </button>
-            </div>
-          </footer>
-        </form>
-      </section>
-    </div>
+        </div>
+      </footer>
+    </form>
   );
 
-  return createPortal(modal, portalRoot());
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={() => { if (!busy) onClose(); }} />
+        <Dialog
+          open={open}
+          disablePointerDismissal={busy}
+          onOpenChange={(next: boolean) => {
+            if (!next && !busy) onClose();
+          }}
+        >
+          <DialogContent
+            hideHeader
+            noPadding
+            size="sm"
+            title={secretTitle}
+            aria-label={`设置密钥 ${secret.title}`}
+            data-testid="plugin-secret-modal"
+            className="plg-modal sm"
+          >
+            <header className="plg-modal-hd">
+              <div>
+                <h3>{secretTitle}</h3>
+                <p>{secretSub}</p>
+              </div>
+              <button type="button" className="plg-ico-close" aria-label="关闭密钥弹窗" onClick={onClose}>
+                <X aria-hidden="true" />
+              </button>
+            </header>
+            {secretForm}
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open={open} onClose={() => { if (!busy) onClose(); }} closeOnEscape={!busy} title={secretTitle} className="plg-sheet">
+      <div className="plg-sheet-inner" data-testid="plugin-secret-modal">
+        <p className="plg-sheet-sub">{secretSub}</p>
+        {secretForm}
+      </div>
+    </Sheet>
+  );
 };

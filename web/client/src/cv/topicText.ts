@@ -45,6 +45,23 @@ export function groupRounds(turns: TurnView[], totalRounds: number): Round[] {
 const MD_NOISE = /[*`~>#|]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu;
 const flat = (s: string): string => s.replace(/\s+/gu, ' ').trim();
 
+/** 剥离行内/多行 Markdown 记号，供单行摘要、协作事件行与预览使用 */
+export function stripMarkdownInline(md: string, max?: number): string {
+  const cleaned: string = (md || '')
+    .replace(/\r\n/gu, '\n')
+    .replace(/```[\s\S]*?(```|$)/gu, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .split('\n')
+    .map((line: string) => line.trim().replace(/^#{1,6}\s+/u, '').replace(/^[-+•]\s+/u, '').replace(/^\d+[.)]\s+/u, ''))
+    .filter(Boolean)
+    .join(' ')
+    .replace(MD_NOISE, ' ');
+  const s: string = flat(cleaned);
+  if (max && s.length > max) return `${s.slice(0, max)}…`;
+  return s;
+}
+
 /** Markdown 的第一段正文：跳过标题、代码块、表格、分隔线，去掉记号 */
 export function firstParagraph(md: string, max = 220): string {
   const text: string = (md || '').replace(/\r\n/gu, '\n').replace(/```[\s\S]*?(```|$)/gu, '\n\n');
@@ -52,8 +69,10 @@ export function firstParagraph(md: string, max = 220): string {
     const lines: string[] = block.split('\n').map((l: string) => l.trim()).filter(Boolean);
     if (!lines.length) continue;
     if (lines.every((l: string) => /^(#{1,6}\s|\|.*\||[-*_]{3,}$)/u.test(l))) continue;
-    const body: string[] = lines.filter((l: string) => !/^#{1,6}\s/u.test(l) && !/^\|.*\|$/u.test(l));
-    const s: string = flat(body.join(' ').replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1').replace(MD_NOISE, ' ').replace(/^\s*[-+]\s+/u, ''));
+    const body: string[] = lines
+      .filter((l: string) => !/^#{1,6}\s/u.test(l) && !/^\|.*\|$/u.test(l))
+      .map((l: string) => l.replace(/^[-+•]\s+/u, '').replace(/^\d+[.)]\s+/u, ''));
+    const s: string = flat(body.join(' ').replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1').replace(MD_NOISE, ' '));
     if (!s) continue;
     return s.length > max ? `${s.slice(0, max)}…` : s;
   }

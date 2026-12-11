@@ -12,6 +12,7 @@ import { askLines, collabHead, collabHref, mentionInfo, participantOf, nameOf, t
 import { Who } from './RoomBits';
 import { useSendAndWait } from './sendOp';
 import { STOPPING_WORD } from './opWords';
+import { stripMarkdownInline } from './topicText';
 import './collab.css';
 
 /* 协作往返（汇总方的话题页、大厅）和协助方的回执（协助方的话题页），包 E，docs/web.md 协作与三层记忆 */
@@ -65,9 +66,14 @@ const AskRow: React.FC<{
           </button>
         ) : null}
       </div>
-      {l.text ? <div className="cb-q">{l.text}</div> : null}
+      {l.text ? <div className="cb-q"><Md body={l.text} dim={false} /></div> : null}
       {l.ask.reason && !reply ? <div className="cb-why" data-testid="ask-reason">原因：{l.ask.reason}</div> : null}
-      {l.ask.late ? <div className="cb-late">超时后到达的答复（仅记录，不触发新回复）：{l.ask.late.text}</div> : null}
+      {l.ask.late ? (
+        <div className="cb-late">
+          <div className="cb-late-h">超时后到达的答复（仅记录，不触发新回复）：</div>
+          <Md body={l.ask.late.text} dim={false} />
+        </div>
+      ) : null}
       {reply ? (
         <div className="cb-reply">
           <div className="cb-rwho"><WhoKey k={l.toKey} snap={snap} butler={butler} /> 答 <WhoKey k={l.fromKey} snap={snap} butler={butler} /></div>
@@ -187,7 +193,7 @@ export const CollabReceipt: React.FC<{
   onReply: () => void;
 }> = ({ r, rows, topicKey, c, snap, butler, onReply }) => {
   const [open, setOpen] = useState<boolean>(false);
-  const said: string = rows.find((t: TurnView) => t.role === 'event')?.body ?? '';
+  const said: string = stripMarkdownInline(rows.find((t: TurnView) => t.role === 'event')?.body ?? '');
   const title: React.ReactNode = r.name && r.integrator
     ? <>{PHASE_WORD[r.phase]} <WhoKey k={r.integrator} snap={snap} butler={butler} /></>
     : r.name ? `${PHASE_WORD[r.phase]} ${r.name}` : said || PHASE_WORD[r.phase];
@@ -211,7 +217,12 @@ export const CollabReceipt: React.FC<{
       </div>
       {open ? (
         <div className="cb-rbody">
-          {r.asked ? <div className="cb-q"><b>{r.name || '汇总方'} 问：</b>{r.asked}</div> : null}
+          {r.asked ? (
+            <div className="cb-q">
+              <div className="cb-q-h"><b>{r.name || '汇总方'} 问：</b></div>
+              <Md body={r.asked} dim={false} />
+            </div>
+          ) : null}
           {r.answer ? <Md body={r.answer} dim={false} /> : <p className="t3">还没有答复。</p>}
         </div>
       ) : null}

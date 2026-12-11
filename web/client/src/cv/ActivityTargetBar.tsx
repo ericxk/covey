@@ -1,11 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { leadName } from './room';
 import { mentionInfo } from './collab';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { selectProjectStatus } from './topicSelectors';
 
 export interface ActivityTargetOption {
@@ -86,19 +86,7 @@ export const ActivityTargetBar: React.FC<{
   onSelect: (key: string) => void;
 }> = ({ snap, butlerKey, targetKey, onSelect }) => {
   const [open, setOpen] = useState<boolean>(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const popStyle = useFloatingPop({
-    open,
-    triggerRef: btnRef,
-    popRef,
-    width: 264,
-    estHeight: 300,
-    align: 'left',
-    prefer: 'above',
-    gap: 6,
-    onClose: () => setOpen(false),
-  });
+  const close = useCallback((): void => setOpen(false), []);
   const { quick, all } = useMemo(() => buildActivityTargetOptions(snap, butlerKey), [snap, butlerKey]);
   const current: ActivityTargetOption | undefined = useMemo(() => {
     const found: ActivityTargetOption | undefined = all.find((x: ActivityTargetOption) => x.key === targetKey);
@@ -139,25 +127,63 @@ export const ActivityTargetBar: React.FC<{
 
   return (
     <div className="act-target-bar" data-testid="activity-target-bar">
+      <RouteCloseGuard open={open} onClose={close} />
       <span className="act-target-lead short">发给：</span>
-      <button
-        ref={btnRef}
-        type="button"
-        className="act-target-pick"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid="activity-target-pick"
-        title={`当前发给：@${current.label}（点击切换）`}
-        onClick={() => setOpen((v: boolean) => !v)}
-      >
-        {current.kind === 'topic' ? (
-          <TopicBadge number={current.number} />
-        ) : (
-          <RoleAvatar name={current.kind === 'butler' ? 'butler' : current.avatar} size={16} />
-        )}
-        <span className="act-target-pick-name">@{current.shortLabel}</span>
-        <ChevronDown aria-hidden="true" />
-      </button>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={(
+            <button
+              type="button"
+              className="act-target-pick"
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-testid="activity-target-pick"
+              title={`当前发给：@${current.label}（点击切换）`}
+            />
+          )}
+        >
+          {current.kind === 'topic' ? (
+            <TopicBadge number={current.number} />
+          ) : (
+            <RoleAvatar name={current.kind === 'butler' ? 'butler' : current.avatar} size={16} />
+          )}
+          <span className="act-target-pick-name">@{current.shortLabel}</span>
+          <ChevronDown aria-hidden="true" />
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          align="start"
+          sideOffset={6}
+          className="act-flt-menu w-[264px] p-1"
+          role="menu"
+          aria-label="选择发话对象"
+          data-testid="activity-target-menu"
+        >
+          {butlerOpts.map((opt: ActivityTargetOption) => (
+            <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
+              <RoleAvatar name="butler" size={18} />
+              <span className="act-flt-opt-name">@{opt.label}</span>
+              {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
+            </button>
+          ))}
+          {leadOpts.length ? <div className="act-flt-sec">专项负责人</div> : null}
+          {leadOpts.map((opt: ActivityTargetOption) => (
+            <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
+              <RoleAvatar name={opt.avatar} size={18} />
+              <span className="act-flt-opt-name">@{opt.label}</span>
+              {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
+            </button>
+          ))}
+          {topicOpts.length ? <div className="act-flt-sec">最近话题</div> : null}
+          {topicOpts.map((opt: ActivityTargetOption) => (
+            <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
+              <TopicBadge number={opt.number} />
+              <span className="act-flt-opt-name">{opt.label}</span>
+              {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
+            </button>
+          ))}
+        </PopoverContent>
+      </Popover>
       <div className="act-target-chips" data-hscroll="">
         {chips.map((opt: ActivityTargetOption) => (
           <button
@@ -173,43 +199,6 @@ export const ActivityTargetBar: React.FC<{
         ))}
       </div>
       <span className="act-target-note">发后按目标房间落位，不混入纯管家</span>
-      {open
-        ? createPortal(
-            <div
-              ref={popRef}
-              className="act-flt-menu"
-              role="menu"
-              aria-label="选择发话对象"
-              data-testid="activity-target-menu"
-              style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 264, zIndex: 70, visibility: 'hidden' }}
-            >
-              {butlerOpts.map((opt: ActivityTargetOption) => (
-                <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
-                  <RoleAvatar name="butler" size={18} />
-                  <span className="act-flt-opt-name">@{opt.label}</span>
-                  {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
-                </button>
-              ))}
-              {leadOpts.length ? <div className="act-flt-sec">专项负责人</div> : null}
-              {leadOpts.map((opt: ActivityTargetOption) => (
-                <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
-                  <RoleAvatar name={opt.avatar} size={18} />
-                  <span className="act-flt-opt-name">@{opt.label}</span>
-                  {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
-                </button>
-              ))}
-              {topicOpts.length ? <div className="act-flt-sec">最近话题</div> : null}
-              {topicOpts.map((opt: ActivityTargetOption) => (
-                <button key={opt.key} type="button" role="menuitem" className={`act-flt-opt${opt.key === current.key ? ' is-on' : ''}`} onClick={() => pick(opt.key)}>
-                  <TopicBadge number={opt.number} />
-                  <span className="act-flt-opt-name">{opt.label}</span>
-                  {opt.key === current.key ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
-                </button>
-              ))}
-            </div>,
-            portalRoot(),
-          )
-        : null}
     </div>
   );
 };

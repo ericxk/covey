@@ -391,7 +391,7 @@ test('v84 来源自己附带的提醒：warning 灰字一行；降级没说什�
   const panel = read('Quota.tsx');
   assert.match(panel, /<small className="mq-warn" data-testid="quota-notice">\{notice\}<\/small>/u);
   assert.match(panel, /<p className="mq-pnote mq-pwarn" data-testid="quota-notice">\{notice\}<\/p>/u);
-  assert.match(read('quota.css'), /small\.mq-warn\{flex-basis:100%;margin-left:20px;color:var\(--t2\);font-size:12px;white-space:normal;overflow-wrap:anywhere\}/u);
+  assert.match(read('quota.css'), /small\.mq-warn\{flex-basis:100%;margin-left:20px;color:var\(--ui-ink-2\);font-size:12px;white-space:normal;overflow-wrap:anywhere\}/u);
   assert.match(read('m/board-settings.css'), /\.mq-pwarn\{margin:var\(--sp-1\) 0 0;color:var\(--t2\);overflow-wrap:anywhere\}/u);
 });
 
@@ -404,7 +404,7 @@ test('页面接线：格子传号进去（用不了的号才灰）、组名下�
   assert.deepEqual(Q.COL_HEAD, { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' });
   assert.match(panel, /q\.isError \? '加载额度失败，30 秒后自动重试'/u);
   assert.match(read('Settings.tsx'), /tab === QUOTA_TAB\.key && quotable && \(qt\.isLoading \|\| \(qt\.isError && !qt\.data\)\)/u);
-  assert.match(read('quota.css'), /\.cv \.mq-c\.off \.n\{color:var\(--t3\)/u);
+  assert.match(read('quota.css'), /\.cv \.mq-c\.off \.n\{color:var\(--ui-ink-3\)/u);
 });
 
 test('日窗口（每个模型一份每日额度）：一格照样写剩余、细条、几点重置；用完写“用完”和恢复时刻，悬停说“今日额度用完”', () => {

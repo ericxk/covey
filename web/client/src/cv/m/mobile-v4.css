@@ -40,7 +40,7 @@
   }
 
   .cv.m.has-plat-badge .m-tabbar {
-    padding-right: 124px;
+    padding-right: var(--wm-clear);
   }
 
   .cv.m .m-tabbar-inner {
@@ -1072,7 +1072,7 @@
   }
 
   .cv.m.has-plat-badge .pj-ended-bar .pj-ended-acts {
-    padding-right: 120px;
+    padding-right: var(--wm-clear);
   }
 
   .cv.m .pj-reopen-btn {

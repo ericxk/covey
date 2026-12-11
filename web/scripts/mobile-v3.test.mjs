@@ -124,7 +124,7 @@ test('手机输入栏与二级页关键边界：负责人零 @、16px 两行无�
   assert.match(convRoute, /const canPick: boolean = room \? !fixedLead :/u, '负责人页不提供 @ 路由触发');
 
   const convCss = readCv('m/conversation.css');
-  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*108px/u, '托管水印仅在次行右端避让');
+  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u, '托管水印仅在次行右端统一走 --wm-clear 避让');
   assert.match(convCss, /\.cv\.m \.stopped-slim-toggle,\s*\.cv\.m \.stopped-resend,\s*\.cv\.m \.um-fail-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u, '已停止瘦身行与失败恢复按钮在手机端保 44px 热区');
   assert.match(convCss, /\.cv\.m \.qb-bubble\s*\{[^}]*border-left:\s*2px dashed var\(--accent-t\)/u, '排队气泡改左虚线无四边套框');
 
@@ -132,8 +132,8 @@ test('手机输入栏与二级页关键边界：负责人零 @、16px 两行无�
   assert.match(v4Css, /\.cv\.m \.app\s*\{[^}]*flex-direction:\s*column/u, '手机 .app 须为纵排，防止底栏挤占主区右侧');
   assert.match(v4Css, /\.cv\.m\.light\s*\{[^}]*-webkit-font-smoothing:\s*auto/u, '浅色模式关闭 antialiased 防发虚');
   assert.match(v4Css, /\.cv\.m \.m-tab-badge\s*\{[^}]*background:\s*var\(--badge-wait-bg\);[^}]*color:\s*var\(--badge-wait-fg\)/u, '角标采用高对比度令牌');
-  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.m-tabbar\s*\{[^}]*padding-right:\s*124px/u, '两标签底栏局部避让水印');
-  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.pj-ended-bar \.pj-ended-acts\s*\{[^}]*padding-right:\s*120px/u, '已结束专项只读条局部避让水印');
+  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.m-tabbar\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u, '两标签底栏局部避让水印');
+  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.pj-ended-bar \.pj-ended-acts\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u, '已结束专项只读条局部避让水印');
   assert.match(v4Css, /\.cv\.m\.kb-open \.mtop\.m-hdr-conv\s*\{[^}]*height:\s*var\(--hit\)/u, '键盘态二级页头收矮至 44px');
   const shellTsx = readCv('Shell.tsx');
   assert.match(shellTsx, /useEffect\(\(\) => \{\s*if \(desktop \|\| initDesktop\.current \|\| phoneBootDone\) return;[\s\S]*resolvePhoneBootRoute\(/u, '手机冷启重定向必须在 useEffect 执行，避免早于 BrowserRouter 注册 history.listen');

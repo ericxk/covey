@@ -5,12 +5,12 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    height: 28px;
+    height: var(--ui-ctl-sm);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-md);
-    background: var(--bg-subtle);
-    color: var(--ink-2);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     text-decoration: none;
@@ -25,8 +25,8 @@
   }
 
   .cv .butler-new-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink);
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
   .cv .butler-ho-card {
@@ -36,15 +36,15 @@
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-md);
-    background: var(--bg-subtle);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-inset);
   }
 
   .cv .butler-ho-label {
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
   }
 
   .cv .butler-ho-link {
@@ -53,22 +53,22 @@
     gap: var(--sp-1);
     min-height: 24px;
     padding: 0 var(--sp-2);
-    border-radius: var(--r-sm);
-    background: var(--bg);
-    border: 1px solid var(--hairline);
-    color: var(--ink);
+    border-radius: var(--ui-r-chip);
+    background: var(--ui-surface);
+    border: 1px solid var(--ui-line);
+    color: var(--ui-ink);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     text-decoration: none;
   }
 
   .cv .butler-ho-link:hover {
-    border-color: var(--accent-t);
-    color: var(--accent-t);
+    border-color: var(--ui-brand-ink);
+    color: var(--ui-brand-ink);
   }
 
   .cv .butler-ho-go {
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
   }
 
   /* ---------------- 全部动态页：页头分段、成员筛选与全部标已读 ---------------- */
@@ -82,9 +82,9 @@
   .cv .act-hd-ico {
     width: 24px;
     height: 24px;
-    border-radius: var(--r-md);
-    background: var(--bg-subtle);
-    color: var(--ink-2);
+    border-radius: var(--ui-r-chip);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -100,8 +100,8 @@
     display: inline-flex;
     align-items: center;
     padding: 2px;
-    border-radius: var(--r-md);
-    background: var(--bg-subtle);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-field);
     gap: 2px;
     flex: none;
   }
@@ -113,30 +113,30 @@
     height: 24px;
     padding: 0 var(--sp-2);
     border: 0;
-    border-radius: var(--r-sm);
+    border-radius: var(--ui-r-chip);
     background: transparent;
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
   }
 
   .cv .act-seg-btn:hover {
-    color: var(--ink);
+    color: var(--ui-ink);
   }
 
   .cv .act-seg-btn.is-on {
-    background: var(--bg);
-    color: var(--ink);
+    background: var(--ui-surface);
+    color: var(--ui-ink);
     font-weight: var(--fw-semibold);
-    box-shadow: var(--shadow-sm);
+    box-shadow: var(--ui-shadow-btn);
   }
 
   .cv .act-seg-num {
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
     font-size: var(--fs-badge);
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
   }
 
   .cv .act-flt-wrap {
@@ -150,12 +150,12 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    height: 28px;
+    height: var(--ui-ctl-sm);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-md);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--ui-ink-2);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
@@ -171,14 +171,14 @@
 
   .cv .act-flt-btn:hover,
   .cv .act-read-btn:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--ink);
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
   .cv .act-flt-btn.is-active {
-    border-color: var(--accent-t);
-    color: var(--accent-t);
-    background: color-mix(in srgb, var(--accent-t) 10%, transparent);
+    border-color: var(--ui-brand-ink);
+    color: var(--ui-brand-ink);
+    background: var(--ui-brand-tint);
   }
 
   .cv .act-read-btn:disabled {
@@ -190,10 +190,10 @@
     display: flex;
     flex-direction: column;
     padding: var(--sp-1);
-    border: 1px solid var(--hairline-strong);
-    border-radius: var(--r-lg);
-    background: var(--surface);
-    box-shadow: var(--elev-shadow);
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-overlay);
     max-height: 360px;
     overflow-y: auto;
   }
@@ -205,8 +205,8 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-4);
-    border-bottom: 1px solid var(--hairline);
-    background: var(--bg);
+    border-bottom: 1px solid var(--ui-line);
+    background: var(--ui-surface);
     flex: none;
   }
 
@@ -221,7 +221,7 @@
     padding: var(--sp-1) var(--sp-2);
     font-size: var(--fs-badge);
     font-weight: var(--fw-medium);
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
   }
 
   .cv .act-flt-opt {
@@ -229,23 +229,23 @@
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
-    min-height: 32px;
+    min-height: var(--ui-ctl-md);
     padding: var(--sp-1) var(--sp-2);
     border: 0;
-    border-radius: var(--r-md);
+    border-radius: var(--ui-r-ctl);
     background: transparent;
-    color: var(--ink);
+    color: var(--ui-ink);
     font-size: var(--fs-xs);
     text-align: left;
     cursor: pointer;
   }
 
   .cv .act-flt-opt:hover {
-    background: var(--bg-hover);
+    background: var(--ui-hover);
   }
 
   .cv .act-flt-opt.is-on {
-    background: var(--sel);
+    background: var(--ui-hover-2);
     font-weight: var(--fw-semibold);
   }
 
@@ -260,25 +260,24 @@
   .cv .act-flt-opt-check {
     width: 14px;
     height: 14px;
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
     flex: none;
   }
 
-  /* ---------------- 全部动态时间线：原房已读视觉退让 & 单条「回这句」轻钮 ---------------- */
-  .cv .msg.is-home-read,
-  .cv .act.is-home-read {
-    opacity: 0.68;
-    transition: opacity 0.15s ease;
+  /* ---------------- 全部动态时间线：原房已读轻退让（保持文字与页脚动作全过 AA，不再叠 opacity 压暗） ---------------- */
+  .cv .msg.is-home-read > .who b,
+  .cv .act.is-home-read .act-who {
+    font-weight: var(--fw-normal);
+    color: var(--ui-ink-2);
   }
 
-  .cv .msg.is-home-read:hover,
-  .cv .act.is-home-read:hover {
-    opacity: 1;
+  .cv .msg.is-home-read > .md {
+    color: var(--ui-ink-2);
   }
 
   .cv .act-home-read-mark {
     font-size: var(--fs-badge);
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
     margin-left: var(--sp-1);
   }
 
@@ -297,10 +296,10 @@
     gap: var(--sp-1);
     height: 24px;
     padding: 0 var(--sp-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-sm);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-chip);
     background: transparent;
-    color: var(--ink-3);
+    color: var(--ui-ink-2);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
@@ -318,9 +317,9 @@
   }
 
   .cv .act-reply-btn:hover {
-    background: var(--bg-hover);
-    color: var(--accent-t);
-    border-color: color-mix(in srgb, var(--accent-t) 40%, var(--hairline));
+    background: var(--ui-hover);
+    color: var(--ui-brand-ink);
+    border-color: color-mix(in srgb, var(--ui-brand-ink) 40%, var(--ui-line));
   }
 
   /* ---------------- 全部动态底栏：显式「发给：@对象」快捷切换条 ---------------- */
@@ -329,14 +328,14 @@
     align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
-    border-bottom: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--ui-line);
     min-width: 0;
     container-type: inline-size;
   }
 
   .cv .act-target-lead {
     font-size: var(--fs-xs);
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
     flex: none;
   }
 
@@ -346,10 +345,10 @@
     gap: var(--sp-1);
     height: 26px;
     padding: 0 var(--sp-2);
-    border: 1px solid color-mix(in srgb, var(--accent-t) 36%, var(--hairline));
-    border-radius: var(--r-pill);
-    background: color-mix(in srgb, var(--accent-t) 10%, transparent);
-    color: var(--accent-t);
+    border: 1px solid color-mix(in srgb, var(--ui-brand-ink) 36%, var(--ui-line));
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
     cursor: pointer;
@@ -366,19 +365,19 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    height: 32px;
+    height: var(--ui-ctl-md);
     padding: 0 var(--sp-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-md);
-    background: var(--bg-subtle);
-    color: var(--ink);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-inset);
+    color: var(--ui-ink);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
   }
 
   .cv .act-empty-btn:hover {
-    background: var(--bg-hover);
+    background: var(--ui-hover);
   }
 
   .cv .act-target-pick-name {
@@ -414,10 +413,10 @@
     gap: var(--sp-1);
     height: 24px;
     padding: 0 var(--sp-2);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-pill);
-    background: var(--bg-subtle);
-    color: var(--ink-2);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
     font-size: var(--fs-xs);
     font-weight: var(--fw-normal);
     cursor: pointer;
@@ -425,21 +424,21 @@
   }
 
   .cv .act-target-chip:hover {
-    background: var(--bg-hover);
-    color: var(--ink);
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
   .cv .act-target-chip.is-on {
-    border-color: var(--accent-t);
-    background: color-mix(in srgb, var(--accent-t) 12%, transparent);
-    color: var(--accent-t);
+    border-color: var(--ui-brand-ink);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
     font-weight: var(--fw-medium);
   }
 
   .cv .act-target-note {
     margin-left: auto;
     font-size: var(--fs-badge);
-    color: var(--ink-3);
+    color: var(--ui-ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -460,8 +459,8 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: var(--sp-1) var(--sp-3);
-    border-bottom: 1px solid var(--hairline);
-    background: var(--bg);
+    border-bottom: 1px solid var(--ui-line);
+    background: var(--ui-surface);
     flex: none;
   }
 

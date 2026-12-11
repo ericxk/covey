@@ -11,7 +11,7 @@
 
   .cv .act.hl,
   .cv .act-cl.hl {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-brand) 70%, transparent);
     border-radius: var(--r-sm);
   }
 
@@ -33,7 +33,7 @@
     border: 0;
     border-radius: var(--r-xs);
     background: transparent;
-    color: var(--t2);
+    color: var(--ui-ink-2);
     font: inherit;
     font-size: var(--fs-note);
     line-height: var(--lh-note);
@@ -44,19 +44,19 @@
 
   .cv .act-head.is-static {
     cursor: default;
-    color: var(--t3);
+    color: var(--ui-ink-3);
   }
 
   .cv button.act-head:hover,
   .cv .act-cl-head:hover {
-    background: var(--hover);
-    color: var(--t1);
+    background: var(--ui-hover);
+    color: var(--ui-ink);
   }
 
   .cv .act-chev {
     width: 13px;
     height: 13px;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     flex: none;
   }
 
@@ -65,7 +65,7 @@
     height: 6px;
     margin: 0 4px;
     border-radius: var(--r-pill);
-    background: var(--line2);
+    background: var(--ui-line-strong);
     flex: none;
   }
 
@@ -93,7 +93,7 @@
 
   .cv .act-who {
     font-weight: var(--fw-medium);
-    color: var(--t1);
+    color: var(--ui-ink);
     flex: none;
     max-width: 36%;
     overflow: hidden;
@@ -103,30 +103,30 @@
 
   .cv .act-lbl {
     padding: 1px 6px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--ui-line);
     border-radius: var(--r-xs);
-    background: var(--s2);
-    color: var(--t3);
+    background: var(--ui-inset);
+    color: var(--ui-ink-3);
     font-size: 11px;
     line-height: 16px;
   }
 
   .cv .act-st {
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font-size: var(--fs-note);
     font-weight: var(--fw-medium);
   }
 
   .cv .act-st.is-bad {
-    color: var(--st-stopped);
+    color: var(--ui-err-ink);
   }
 
   .cv .act-st.is-run {
-    color: var(--st-running);
+    color: var(--ui-brand-ink);
   }
 
   .cv .act-wait {
-    color: var(--st-waiting);
+    color: var(--ui-warn-ink);
     font-size: var(--fs-note);
     font-weight: var(--fw-semibold);
   }
@@ -134,26 +134,26 @@
   .cv .act-first {
     flex: 1 1 auto;
     min-width: 0;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .cv .act-ask .act-first {
-    color: var(--t2);
+    color: var(--ui-ink-2);
   }
 
   .cv .act-at {
     font-family: var(--mono);
     font-size: 11px;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font-variant-numeric: tabular-nums;
     margin-left: auto;
   }
 
   .cv .act-muted {
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font-size: var(--fs-note);
   }
 
@@ -167,13 +167,13 @@
     align-items: center;
     gap: 2px;
     padding-left: var(--sp-5);
-    background: linear-gradient(90deg, transparent, var(--bg) 20px);
+    background: linear-gradient(90deg, transparent, var(--ui-canvas) 20px);
     opacity: 0;
     transition: opacity 0.12s ease;
   }
 
   .cv .conv.conv-room .act-acts {
-    background: linear-gradient(90deg, transparent, var(--s2) 20px);
+    background: linear-gradient(90deg, transparent, var(--ui-inset) 20px);
   }
 
   .cv .act-turn:hover .act-acts,
@@ -191,7 +191,7 @@
     border: 0;
     border-radius: var(--r-xs);
     background: transparent;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font: inherit;
     font-size: var(--fs-note);
     cursor: pointer;
@@ -199,14 +199,14 @@
   }
 
   .cv .act-go {
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
     font-weight: var(--fw-medium);
   }
 
   .cv .act-btn:hover,
   .cv .act-go:hover {
-    color: var(--accent-t);
-    background: var(--hover);
+    color: var(--ui-brand-ink);
+    background: var(--ui-hover);
   }
 
   .cv .act-btn svg {
@@ -219,8 +219,8 @@
   .cv .act-body {
     margin: var(--sp-1) 0 var(--sp-2) var(--sp-5);
     padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
-    border-left: 2px solid var(--line);
-    color: var(--read);
+    border-left: 2px solid var(--ui-line);
+    color: var(--ui-ink);
     font-size: var(--fs-sub);
     line-height: 1.55;
     min-width: 0;
@@ -228,7 +228,7 @@
 
   .cv .act-why {
     margin: 0 0 6px;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font-size: var(--fs-note);
     line-height: var(--lh-note);
   }
@@ -248,9 +248,9 @@
     gap: var(--sp-2);
     margin: var(--sp-2) 0;
     padding: 6px 10px;
-    border: 1px solid color-mix(in srgb, var(--wait) 35%, var(--line));
+    border: 1px solid color-mix(in srgb, var(--ui-warn-ink) 35%, var(--ui-line));
     border-radius: var(--r-sm);
-    background: var(--s1);
+    background: var(--ui-surface);
     font-size: var(--fs-sub);
     min-width: 0;
   }
@@ -259,10 +259,10 @@
   .cv .act-ho {
     margin: var(--sp-2) 0;
     padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--line);
+    border: 1px solid var(--ui-line);
     border-radius: var(--r-sm);
-    background: var(--s2);
-    color: var(--t2);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
     font-size: var(--fs-sub);
     line-height: 1.55;
   }
@@ -286,27 +286,27 @@
   }
 
   .cv .act-ho-done .act-ho-label {
-    background: var(--ok-bg);
-    color: var(--done);
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
   }
 
   .cv .act-ho-wait .act-ho-label {
-    background: var(--wait-bg);
-    color: var(--wait);
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
   }
 
   .cv .act-ho-run .act-ho-label {
-    background: var(--run-bg);
-    color: var(--run);
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
   }
 
   .cv .act-ho-fail .act-ho-label {
-    background: var(--stop-bg);
-    color: var(--fail);
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
   }
 
   .cv .act-ho-body {
-    color: var(--read);
+    color: var(--ui-ink);
     font-size: var(--fs-sub);
     line-height: 1.55;
     word-break: break-word;
@@ -337,7 +337,7 @@
   }
 
   .cv .act-ho-go-s {
-    color: var(--t3);
+    color: var(--ui-ink-3);
   }
 
   .cv .act-ho-go .chip.run .act-ho-go-s,
@@ -347,7 +347,7 @@
 
   /* 动态组：单行可展开摘要 + 细线列表 */
   .cv .act-cl-head {
-    color: var(--t3);
+    color: var(--ui-ink-3);
   }
 
   .cv .act-cl-sum {
@@ -361,7 +361,7 @@
   .cv .act-cl-list {
     margin: var(--sp-1) 0 var(--sp-2) var(--sp-3);
     padding-left: var(--sp-2);
-    border-left: 1px solid var(--line);
+    border-left: 1px solid var(--ui-line);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -400,10 +400,10 @@
     min-height: 26px;
     max-width: 100%;
     padding: 2px var(--sp-2);
-    border: 1px solid var(--line);
+    border: 1px solid var(--ui-line);
     border-radius: var(--r-xs);
-    background: var(--s2);
-    color: var(--t2);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
     font: inherit;
     font-size: var(--fs-note);
     line-height: var(--lh-note);
@@ -413,29 +413,29 @@
   }
 
   .cv .att-chip:hover {
-    border-color: color-mix(in srgb, var(--a1) 40%, var(--line));
-    color: var(--t1);
+    border-color: color-mix(in srgb, var(--ui-brand) 40%, var(--ui-line));
+    color: var(--ui-ink);
   }
 
   .cv .att-chip.on {
-    border-color: color-mix(in srgb, var(--a1) 45%, var(--line));
-    background: var(--accent-bg);
-    color: var(--accent-t);
+    border-color: color-mix(in srgb, var(--ui-brand) 45%, var(--ui-line));
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
   }
 
   .cv .att-chip.is-warn {
-    border-color: color-mix(in srgb, var(--wait) 40%, var(--line));
-    color: var(--wait);
+    border-color: color-mix(in srgb, var(--ui-warn-ink) 40%, var(--ui-line));
+    color: var(--ui-warn-ink);
   }
 
   .cv .att-chip.run {
-    border-color: color-mix(in srgb, var(--run) 38%, var(--line));
-    color: var(--run);
+    border-color: color-mix(in srgb, var(--ui-brand-ink) 38%, var(--ui-line));
+    color: var(--ui-brand-ink);
   }
 
   .cv .att-chip.wait {
-    border-color: color-mix(in srgb, var(--wait) 40%, var(--line));
-    color: var(--wait);
+    border-color: color-mix(in srgb, var(--ui-warn-ink) 40%, var(--ui-line));
+    color: var(--ui-warn-ink);
   }
 
   .cv .att-chip svg {
@@ -452,15 +452,15 @@
   }
 
   .cv .att-chip-bad {
-    color: var(--fail);
+    color: var(--ui-err-ink);
   }
 
   .cv .att-panel {
     padding: var(--sp-2) var(--sp-3);
-    border-left: 2px solid var(--line);
+    border-left: 2px solid var(--ui-line);
     font-size: var(--fs-note);
     line-height: var(--lh-note);
-    color: var(--t2);
+    color: var(--ui-ink-2);
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
@@ -482,22 +482,22 @@
   }
 
   .cv .att-panel-k {
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font-weight: var(--fw-medium);
   }
 
   .cv .att-panel-v {
-    color: var(--t2);
+    color: var(--ui-ink-2);
     overflow-wrap: anywhere;
   }
 
   .cv .att-crit-st {
-    color: var(--t3);
+    color: var(--ui-ink-3);
     margin-right: 6px;
   }
 
   .cv .att-crit-st.no {
-    color: var(--wait);
+    color: var(--ui-warn-ink);
     font-weight: var(--fw-medium);
   }
 
@@ -536,7 +536,7 @@
     border: 0;
     border-radius: var(--r-xs);
     background: transparent;
-    color: var(--t3);
+    color: var(--ui-ink-3);
     font: inherit;
     font-size: var(--fs-note);
     cursor: pointer;
@@ -545,8 +545,8 @@
 
   .cv .afoot-proc:hover,
   .cv .afoot-proc.on {
-    color: var(--accent-t);
-    background: var(--hover);
+    color: var(--ui-brand-ink);
+    background: var(--ui-hover);
   }
 
   .cv .afoot-proc svg {
@@ -571,7 +571,7 @@
     margin-top: var(--sp-1);
     font-size: var(--fs-note);
     line-height: var(--lh-note);
-    color: var(--t3);
+    color: var(--ui-ink-3);
   }
 
   .cv .um-ops-lone {
@@ -580,7 +580,7 @@
   }
 
   .cv .um-op.bad {
-    color: var(--fail);
+    color: var(--ui-err-ink);
   }
 
   /* 统一气泡内引用展开按钮样式：Lucide 箭头在前 + 品牌蓝，和 brief-more 一致 */
@@ -592,7 +592,7 @@
     padding: 2px 0;
     border: 0;
     background: transparent;
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
     font-size: var(--fs-note);
     font-weight: var(--fw-medium);
     cursor: pointer;
@@ -683,31 +683,31 @@
     height: 28px;
     max-width: 100%;
     padding: 0 var(--sp-2);
-    border: 1px solid var(--line);
+    border: 1px solid var(--ui-line);
     border-radius: var(--r-xs);
-    background: var(--s2);
+    background: var(--ui-inset);
     min-width: 0;
   }
 
   .cv.m .att-chip.on .att-chip-in {
-    border-color: color-mix(in srgb, var(--a1) 45%, var(--line));
-    background: var(--accent-bg);
-    color: var(--accent-t);
+    border-color: color-mix(in srgb, var(--ui-brand) 45%, var(--ui-line));
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
   }
 
   .cv.m .att-chip.is-warn .att-chip-in {
-    border-color: color-mix(in srgb, var(--wait) 40%, var(--line));
-    color: var(--wait);
+    border-color: color-mix(in srgb, var(--ui-warn-ink) 40%, var(--ui-line));
+    color: var(--ui-warn-ink);
   }
 
   .cv.m .att-chip.run .att-chip-in {
-    border-color: color-mix(in srgb, var(--run) 38%, var(--line));
-    color: var(--run);
+    border-color: color-mix(in srgb, var(--ui-brand-ink) 38%, var(--ui-line));
+    color: var(--ui-brand-ink);
   }
 
   .cv.m .att-chip.wait .att-chip-in {
-    border-color: color-mix(in srgb, var(--wait) 40%, var(--line));
-    color: var(--wait);
+    border-color: color-mix(in srgb, var(--ui-warn-ink) 40%, var(--ui-line));
+    color: var(--ui-warn-ink);
   }
 
   /* 手机尾行：左侧过程入口（44px 真实高），右侧只留复制与 ⋯（零溢出） */
@@ -739,13 +739,13 @@
   /* 桌面方案 B · 极简通纸：待办条改为淡暖琥珀微底轻胶囊，悬停渐隐对齐纯白/暖炭大通纸 */
   .cv:not(.m) .act-ask {
     padding: var(--sp-2) var(--sp-3);
-    background: var(--d-ask-bg);
-    border: 1px solid var(--d-ask-line);
+    background: var(--ui-warn-tint);
+    border: 1px solid color-mix(in srgb, var(--ui-warn) 32%, var(--ui-line));
     border-radius: 10px;
   }
 
   .cv:not(.m) .act-acts,
   .cv:not(.m) .conv.conv-room .act-acts {
-    background: linear-gradient(90deg, transparent, var(--d-paper-bg) 20px);
+    background: linear-gradient(90deg, transparent, var(--ui-surface) 20px);
   }
 }

@@ -6,7 +6,6 @@
  * - 页脚一行：版本 · 发布方 · 权限与说明（点开几句人话）。回滚、自动升级开关、检查更新、插件 ID 和运行方式不上页面。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -32,9 +31,13 @@ import type {
   SettingsConfigPage,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginDetail } from '@client/src/hooks/use-plugins';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Switch } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
 import { toast } from 'sonner';
 import { clearImChatCache } from '../imChat';
 import { accountSummaryOf, type AuthStep } from '../pluginAuth';
@@ -59,7 +62,6 @@ import {
   type PluginKind,
 } from '../plugins';
 import { sendOp } from '../sendOp';
-import { portalRoot } from '../useFloatingPop';
 import { PluginKindIcon } from './PluginKindIcon';
 import { PluginLogsDrawer } from './PluginLogsDrawer';
 import { ConfirmOffSwitch, PluginModelBindingPicker } from './PluginSettingsControls';
@@ -234,17 +236,12 @@ const SchemaFieldRow: React.FC<{
           {field.description ? <div className="st-item-d">{field.description}</div> : null}
           {error ? <div className="plg-field-err">{error}</div> : null}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={on}
+        <Switch
+          checked={on}
           aria-label={field.title}
-          className={`st-switch${on ? ' on' : ''}`}
           disabled={locked}
-          onClick={() => onChange(!on)}
-        >
-          <i />
-        </button>
+          onCheckedChange={(next: boolean) => onChange(next)}
+        />
       </div>
     );
   }
@@ -436,39 +433,60 @@ function savesLater(field: PluginConfigFieldSchema | undefined): boolean {
 /** 权限与说明：几句人话、联网、本机目录、插件 ID 和说明主页；从页脚点开 */
 const PluginPermsDialog: React.FC<{ detail: PluginDetailData; name: string; onClose: () => void }> = ({ detail, name, onClose }) => {
   const desktop: boolean = useIsDesktop();
-  useEscapeClose(true, onClose);
   const plain = plainPermissionLines(detail.meta.permissions);
   const home: string | null = safeHttpsUrl(detail.meta.homepage);
   const risk: string = detail.meta.unofficial_protocol && detail.meta.risk_summary ? detail.meta.risk_summary : '';
-  return createPortal(
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <section className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'} role="dialog" aria-modal="true" aria-label="权限与说明" data-testid="plugin-perms-dialog">
-        <header className="plg-modal-hd">
-          <div>
-            <h3>权限与说明</h3>
-            <p>{[name, formatPluginVersion(detail.meta.version), formatPluginPublisher(detail.meta.publisher, detail.meta.source)].filter(Boolean).join(' · ')}</p>
-          </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭" onClick={onClose}>
-            <X aria-hidden="true" />
-          </button>
-        </header>
-        <div className="plg-modal-bd">
-          {plain.lines.length ? <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul> : null}
-          {risk ? <div className="plg-risk-card"><p>{risk}</p></div> : null}
-          {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
-          {plain.dirs.map((d: string) => <p key={d} className="plg-plain-note">用到本机目录：{d}</p>)}
-          <p className="plg-plain-note">
-            插件 ID：<span className="mono">{detail.id}</span>
-            {home ? <> · <a className="st-inline-link" href={home} target="_blank" rel="noopener noreferrer">说明主页</a></> : null}
-          </p>
-        </div>
-      </section>
-    </div>,
-    portalRoot(),
+  const metaLine: string = [name, formatPluginVersion(detail.meta.version), formatPluginPublisher(detail.meta.publisher, detail.meta.source)].filter(Boolean).join(' · ');
+  const body = (
+    <>
+      {plain.lines.length ? <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul> : null}
+      {risk ? <div className="plg-risk-card"><p>{risk}</p></div> : null}
+      {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
+      {plain.dirs.map((d: string) => <p key={d} className="plg-plain-note">用到本机目录：{d}</p>)}
+      <p className="plg-plain-note">
+        插件 ID：<span className="mono">{detail.id}</span>
+        {home ? <> · <a className="st-inline-link" href={home} target="_blank" rel="noopener noreferrer">说明主页</a></> : null}
+      </p>
+    </>
+  );
+
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open onClose={onClose} />
+        <Dialog open onOpenChange={(next: boolean) => { if (!next) onClose(); }}>
+          <DialogContent
+            hideHeader
+            noPadding
+            size="sm"
+            title="权限与说明"
+            aria-label="权限与说明"
+            data-testid="plugin-perms-dialog"
+            className="plg-modal sm"
+          >
+            <header className="plg-modal-hd">
+              <div>
+                <h3>权限与说明</h3>
+                <p>{metaLine}</p>
+              </div>
+              <button type="button" className="plg-ico-close" aria-label="关闭" onClick={onClose}>
+                <X aria-hidden="true" />
+              </button>
+            </header>
+            <div className="plg-modal-bd">{body}</div>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open onClose={onClose} title="权限与说明" className="plg-sheet">
+      <div className="plg-modal-bd" data-testid="plugin-perms-dialog">
+        {metaLine ? <p className="plg-plain-note" style={{ marginTop: 0, marginBottom: 8 }}>{metaLine}</p> : null}
+        {body}
+      </div>
+    </Sheet>
   );
 };
 
@@ -494,6 +512,7 @@ export const PluginDetail: React.FC<{
   autoOpenLogs = false,
   onConsumeAutoAuth,
 }) => {
+  const desktop: boolean = useIsDesktop();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const settingsQ = useSettings();
@@ -572,7 +591,11 @@ export const PluginDetail: React.FC<{
     });
   }, [pageId, detail?.id]);
 
-  useEscapeClose(menuOpen, () => { setMenuOpen(false); setAskUninstall(false); }, uninstallBusy);
+  const closeMenu = useCallback(() => {
+    if (uninstallBusy) return;
+    setMenuOpen(false);
+    setAskUninstall(false);
+  }, [uninstallBusy]);
 
   const rawCfg = settingsQ.data?.data?.config;
   const settingsCfg: SettingsConfigPage | undefined = rawCfg && !('error' in rawCfg) ? rawCfg : undefined;
@@ -944,38 +967,62 @@ export const PluginDetail: React.FC<{
         </div>
         <div className="plg-dh-acts">
           {detail.can_toggle ? (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={effectiveEnabled}
+            <Switch
+              checked={effectiveEnabled}
               aria-label={effectiveEnabled ? `停用${pluginName}` : `开启${pluginName}`}
-              className={`st-switch${effectiveEnabled ? ' on' : ''}`}
               disabled={offline || toggleBusy}
               data-testid="plugin-enable-switch"
-              onClick={() => void setEnabled(!effectiveEnabled)}
-            >
-              <i />
-            </button>
+              onCheckedChange={(next: boolean) => void setEnabled(next)}
+            />
           ) : null}
           {hasMenu ? (
-            <div className="plg-menu-wrap">
-              <button
-                type="button"
-                className="plg-more-btn"
-                aria-label="更多"
-                aria-expanded={menuOpen}
-                data-testid="plugin-more-btn"
-                onClick={() => { setMenuOpen((v: boolean) => !v); setAskUninstall(false); }}
-              >
-                <MoreHorizontal aria-hidden="true" />
-              </button>
-              {menuOpen ? (
-                <>
-                  <div className="plg-menu-scrim" role="presentation" onClick={() => { if (!uninstallBusy) { setMenuOpen(false); setAskUninstall(false); } }} />
-                  <div className="plg-menu" role="menu" data-testid="plugin-more-menu">{menuItems}</div>
-                </>
-              ) : null}
-            </div>
+            desktop ? (
+              <div className="plg-menu-wrap">
+                <RouteCloseGuard open={menuOpen} onClose={closeMenu} />
+                <Popover
+                  open={menuOpen}
+                  onOpenChange={(next: boolean) => {
+                    if (!next && uninstallBusy) return;
+                    setMenuOpen(next);
+                    if (!next) setAskUninstall(false);
+                  }}
+                >
+                  <PopoverTrigger
+                    render={
+                      <button type="button" className="plg-more-btn" aria-label="更多" data-testid="plugin-more-btn">
+                        <MoreHorizontal aria-hidden="true" />
+                      </button>
+                    }
+                  />
+                  <PopoverContent
+                    side="bottom"
+                    align="end"
+                    sideOffset={4}
+                    role="menu"
+                    data-testid="plugin-more-menu"
+                    className="plg-menu plg-menu-base"
+                  >
+                    {menuItems}
+                  </PopoverContent>
+                </Popover>
+              </div>
+            ) : (
+              <div className="plg-menu-wrap">
+                <button
+                  type="button"
+                  className="plg-more-btn"
+                  aria-label="更多"
+                  aria-expanded={menuOpen}
+                  data-testid="plugin-more-btn"
+                  onClick={() => { setMenuOpen(true); setAskUninstall(false); }}
+                >
+                  <MoreHorizontal aria-hidden="true" />
+                </button>
+                <Sheet open={menuOpen} onClose={closeMenu} closeOnEscape={!uninstallBusy} title="更多操作" className="plg-menu-sheet">
+                  <div role="menu" data-testid="plugin-more-menu">{menuItems}</div>
+                </Sheet>
+              </div>
+            )
           ) : null}
         </div>
       </header>

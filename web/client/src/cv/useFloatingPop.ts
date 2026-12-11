@@ -1,5 +1,6 @@
 /** 统一浮层定位与挂载：通过 Portal 挂到 .cv，用 fixed 坐标并按 .main / 视口安全区自适应对齐与夹紧，防止被侧栏或屏幕边缘裁切。 */
-import { useEffect, useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { anchorPop, type AnchorPopBox } from './popPlace';
 import { watchPopDismiss } from './popDismiss';
 import { usePaneFocused } from './PaneContext';
@@ -107,10 +108,28 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
   }, [open, enabled, triggerRef, popRef, width, estHeight, align, prefer, gap, edge]);
 
   const paneFocused: boolean = usePaneFocused();
+  const paneActive: boolean = usePaneActive();
+  const onCloseRef = useRef<(() => void) | undefined>(onClose);
   useEffect(() => {
-    if (!open || !enabled || !onClose) return undefined;
-    return watchPopDismiss({ triggerRef, popRef, onClose, paneFocused });
-  }, [open, enabled, onClose, triggerRef, popRef, paneFocused]);
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  const hasOnClose: boolean = Boolean(onClose);
+
+  useEffect(() => {
+    if (!open || !enabled || !hasOnClose) return undefined;
+    return watchPopDismiss({
+      triggerRef,
+      popRef,
+      onClose: () => onCloseRef.current?.(),
+      paneFocused,
+    });
+  }, [open, enabled, hasOnClose, triggerRef, popRef, paneFocused]);
+
+  useEffect(() => {
+    if (open && enabled && !paneActive) {
+      onCloseRef.current?.();
+    }
+  }, [open, enabled, paneActive]);
 
   if (!open || !enabled || !box) return undefined;
   return {

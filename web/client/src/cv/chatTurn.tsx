@@ -209,33 +209,44 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
   const [open, setOpen] = useFold(`proc|${turn.key}`, false);
   const [whole, setWhole] = useFold(`whole|${turn.key}`, false);
-  // 只有运行中本身已展开的过程卡，跑完约 2.6 秒才平滑收成一行；原本收着的不在完成时打开，手机与减弱动效直接落收起态
-  const wasLiveRef = useRef<boolean>(live);
-  const liveCardOpenRef = useRef<boolean>(false);
-  const userToggledProcRef = useRef<boolean>(false);
+  // 只有运行中本身已展开的过程卡，跑完约 2.6 秒才平滑收成一行；原本收着的不在完成时打开，手机与减弱动效直接落收起态。
+  // live 变 false 的当帧同步派生 autoFoldOpen，避免完成首帧先以 0fr 贴底、下一帧再撑开导致「回到最新」闪现。
+  const [prevLive, setPrevLive] = useState<boolean>(live);
+  const [liveCardOpen, setLiveCardOpen] = useState<boolean>(false);
+  const [userToggledProc, setUserToggledProc] = useState<boolean>(false);
   const [autoFoldOpen, setAutoFoldOpen] = useState<boolean>(false);
   const [everShownProc, setEverShownProc] = useState<boolean>(open);
-  useEffect(() => {
+  const hasLocalAutoFoldContent: boolean =
+    !!turn.steps?.length
+    || !!(turn.usage || turn.speed || turn.context)
+    || (turn.progress_notes?.length ?? 0) > 0;
+  if (prevLive !== live) {
+    setPrevLive(live);
     if (live) {
-      wasLiveRef.current = true;
       setAutoFoldOpen(false);
-      return undefined;
+      setUserToggledProc(false);
+    } else {
+      const canAutoFold: boolean =
+        liveCardOpen
+        && !userToggledProc
+        && desktop
+        && !prefersReducedMotion()
+        && hasLocalAutoFoldContent;
+      setLiveCardOpen(false);
+      setAutoFoldOpen(canAutoFold);
+      if (canAutoFold) setEverShownProc(true);
     }
-    if (!wasLiveRef.current) return undefined;
-    wasLiveRef.current = false;
-    const wasExpanded: boolean = liveCardOpenRef.current;
-    liveCardOpenRef.current = false;
-    if (!wasExpanded || userToggledProcRef.current || !desktop || prefersReducedMotion()) {
-      setAutoFoldOpen(false);
-      return undefined;
-    }
-    setAutoFoldOpen(true);
-    setEverShownProc(true);
+  }
+  if (!desktop && autoFoldOpen) {
+    setAutoFoldOpen(false);
+  }
+  useEffect(() => {
+    if (!autoFoldOpen) return undefined;
     const id: number = window.setTimeout(() => {
       setAutoFoldOpen(false);
     }, AUTO_FOLD_MS);
     return () => window.clearTimeout(id);
-  }, [live, desktop]);
+  }, [autoFoldOpen]);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   useEffect(() => {
     setLoadedMeta(null);
@@ -306,16 +317,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
   const handleLiveCardOpenChange = useCallback((isOpen: boolean): void => {
-    liveCardOpenRef.current = isOpen;
+    setLiveCardOpen(isOpen);
   }, []);
   const handleLiveCardToggle = useCallback((next: boolean): void => {
-    userToggledProcRef.current = true;
-    liveCardOpenRef.current = next;
+    setUserToggledProc(true);
+    setLiveCardOpen(next);
     setAutoFoldOpen(false);
     setOpen(next);
   }, [setOpen]);
   const toggleProcess = useCallback((): void => {
-    userToggledProcRef.current = true;
+    setUserToggledProc(true);
     if (autoFoldOpen && !open) {
       setAutoFoldOpen(false);
       return;
@@ -515,7 +526,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         <Fold open={showProcess} rail className="ps-done-fold">
           <ProcessStream
             turnKey={turn.key}
-            stepsOmitted={stepsOmitted}
+            stepsOmitted={stepsOmitted && open}
             topicKey={effectiveTopicKey}
             jobId={turn.job_id}
             steps={turn.steps}

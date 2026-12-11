@@ -101,7 +101,7 @@ test('设置搜索覆盖通用、扩展（任意会话 /agent）、记住的工�
   assert.ok(S.filterGroups(groups, '长回答').some((g) => g.tab === 'general'));
   assert.ok(S.filterGroups(groups, '/agent').some((g) => g.tab === 'proxy' && g.look === 'ext'));
   assert.ok(S.filterGroups(groups, '已授权目录').some((g) => g.tab === 'workspace'));
-  const aboutHit = S.filterGroups(groups, '能做什么').find((g) => g.id === 'about:all');
+  const aboutHit = S.filterGroups(groups, '关于本机').find((g) => g.id === 'about:all');
   assert.ok(aboutHit);
   assert.equal(aboutHit.tab, 'upgrade');
   assert.equal(aboutHit.items[0].to, '/settings/upgrade?at=about');

@@ -55,7 +55,6 @@ from covey.app.harnesses import components
 from covey.app.launch import switch_handoff
 from covey.app.launch.rewind import Rewinds
 from covey.app.launch_models import available_models
-from covey.app.panels import about_panel
 from covey.app.project import lead_harness
 from covey.app.steer.steering import Steering
 from covey.app.submission import queue_hint
@@ -128,7 +127,6 @@ HOME_KEPT = "隔离 HOME · 跑完真实 HOME 不变，私有目录清掉"
 HOME_APART = "隔离 HOME · 两个话题不共用会话指针和私有目录"
 CARD_STEER = "双端 · 卡片上的补充按钮"
 CARD_REWIND = "双端 · 卡片上的回退按钮"
-ABOUT_REWIND = "双端 · 设置卡「能做什么」的回退"
 WEB_KNOWS = "双端 · 网页知道这个 Harness 能做什么"
 # Data contract v62: a topic item carries what the gate table allows its Harness (``actions``) and the spec's title
 # (``harness_title``), as the cards read them (app/web/web_switch.py harness_fields).
@@ -1014,14 +1012,6 @@ def check_card_buttons(case, names, cells=CELLS):
                 cells.check(case, CARD_REWIND, name, ("rewind_action" in panel) == caps.rewind)
 
 
-def check_about_rewind(case, names, cells=CELLS):
-    """Layer 1: 能做什么's 回退 line (app/panels/about_panel.py) is on with a Harness that declares rewind."""
-    for name in names:
-        with case.subTest(name):
-            on = about_panel._rewind(SimpleNamespace(apps={name: case.app.apps[name]}))[0]
-            cells.check(case, ABOUT_REWIND, name, on == capabilities(name).rewind)
-
-
 def check_titles(case, names, cells=CELLS):
     """Layer 1: the launch card's models (app/launch_models.py available_models) and the web page's launch catalog
     (app/web/web_launch.py) name each Harness by spec.title; WEB_KNOWS: the catalog tells the page what the Harness can do
@@ -1065,9 +1055,6 @@ def check_card_from_run(case, names, cells=CELLS):
 class SurfaceScenarioTest(ScenarioCase):
     def test_the_card_offers_a_supplement_and_a_rewind_exactly_where_the_harness_can(self):
         check_card_buttons(self, CORE)
-
-    def test_the_settings_card_says_rewind_where_an_enabled_harness_can(self):
-        check_about_rewind(self, CORE)
 
     def test_both_surfaces_name_a_harness_by_its_title_and_the_web_knows_what_it_can_do(self):
         check_titles(self, CORE)

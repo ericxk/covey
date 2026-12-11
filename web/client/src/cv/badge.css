@@ -27,6 +27,15 @@
     color: var(--ui-ink-3);
   }
 
+  /* 群聊/对话消息头发言人 T 号保持 24px 与 28px 头像齐平，避免被通用 20px 压扁 */
+  .cv .msg > .who .a-tbadge {
+    height: 24px;
+    min-width: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 12px;
+  }
+
   .cv .a-avatar {
     flex: none;
     display: block;

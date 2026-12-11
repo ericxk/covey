@@ -22,7 +22,7 @@ import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
 import { isFailedTurn, isRunningTurn } from './topicSelectors';
-import { firstParagraph } from './topicText';
+import { firstParagraph, stripMarkdownInline } from './topicText';
 import { StartedChips } from './turnBits';
 import type { HlTarget } from './useFeedWindow';
 import { ProcessStream } from './Waterfall';
@@ -49,7 +49,7 @@ function systemTagAndText(t: RoomTurn): { label: string; summary: string; hasMor
     summary = first.replace(/^叫醒负责人[：:\s]*/u, '').trim() || first;
   }
   const hasMore: boolean = raw.includes('\n') && raw.length > first.length + 4;
-  return { label, summary, hasMore };
+  return { label, summary: stripMarkdownInline(summary, 160) || summary, hasMore };
 }
 
 export interface ActRowProps {
@@ -213,7 +213,7 @@ export const ActRow = React.memo(function ActRow({
         </span>
         {isButler ? <b className="act-who">管家</b> : topic?.number ? null : <b className="act-who">话题</b>}
         <span className="act-wait short">等你</span>
-        <span className="act-first">问你：{t.body}</span>
+        <span className="act-first">问你：{stripMarkdownInline(t.body, 160)}</span>
         <span className="act-at short">{atText}</span>
         {isButler ? (
           <span className="act-muted short">去飞书答</span>
@@ -228,7 +228,7 @@ export const ActRow = React.memo(function ActRow({
 
   // 负责人自动唤醒调度行：默认折叠，点开看调度记录与派出的话题
   if (item.actKind === 'wake') {
-    const line: string = t.body.replace(/^负责人调度：/u, '');
+    const line: string = stripMarkdownInline(t.body.replace(/^负责人调度：/u, ''), 160);
     const why: string = (t.wake?.why ?? '').trim();
     return (
       <div
@@ -295,8 +295,7 @@ export const ActRow = React.memo(function ActRow({
     const processEntry = hasProcess
       ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen(!procOpen) }
       : undefined;
-    const livePreview: string = liveTopic?.running?.step_label
-      || liveTopic?.progress?.phase
+    const livePreview: string = stripMarkdownInline(liveTopic?.running?.step_label || liveTopic?.progress?.phase || '', 120)
       || firstParagraph(t.body, 120)
       || '正在推进中，点开查看实时过程';
     return (
@@ -454,7 +453,7 @@ export const ActRow = React.memo(function ActRow({
     >
       <div className="act-head is-static">
         <span className="act-dot" aria-hidden="true" />
-        <span className="act-first">{t.body}</span>
+        <span className="act-first">{stripMarkdownInline(t.body, 160)}</span>
         <span className="act-at short">{atText}</span>
       </div>
     </div>

@@ -1,40 +1,41 @@
-/* 常用设备的监控图（DeviceMonitor.tsx，类名前缀 dm-）：设备行下面一排三张小图，占满整行（rp-row 的两列都跨）。
-   颜色只用 token、深浅色一套：曲线平时是中性灰（docs/ui.md 第 1 节：颜色只表示状态），到 80%（看板右栏「机器」标橙同一条线）那张换成橙色，
-   旁边“很忙”“紧张”“快满”是 pill；失联的整排变淡。小图之间靠留白分开，底色只比行深一点点，不画边框（不框套框）。
-   手机上照样一排三张（一台一眼看完，不用往下翻三屏），字小一号，内存的“ / 上限”收起。 */
-.cv .dm{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px;min-width:0}
-.cv .dm.stale{opacity:.55}
-.cv .dm-tile{display:flex;flex-direction:column;min-width:0;padding:8px 10px 6px;border-radius:10px;background:var(--hover);
-  --dm-ink:var(--t2)}
-.cv .dm-tile.tight{--dm-ink:var(--wait)}
-.cv .dm-hd{display:flex;align-items:center;gap:6px;min-width:0;height:20px}
-.cv .dm-k{font-size:12px;line-height:20px;color:var(--t2);white-space:nowrap}
-.cv .dm-lv{flex:none}
-.cv .dm-when{margin-left:auto;font:400 12px/20px var(--mono);color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.cv .dm-v{font:500 20px/26px var(--mono);color:var(--t1);letter-spacing:-.01em}
-.cv .dm-v.none{color:var(--t3)}
-.cv .dm-sub{min-height:18px;font-size:12px;line-height:18px;color:var(--t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 常用设备的监控图（DeviceMonitor.tsx，类名前缀 dm-）：全量 @layer ui / @layer phone 与 --ui-* 令牌 */
+@layer ui {
+  .cv .dm{grid-column:1/-1;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px;min-width:0}
+  /* 失联态只把曲线 SVG 变淡，文字保持满对比度可读 */
+  .cv .dm.stale{opacity:1}
+  .cv .dm.stale svg{opacity:.55}
+  .cv .dm-tile{display:flex;flex-direction:column;min-width:0;padding:8px 10px 6px;border-radius:var(--ui-r-ctl);background:var(--ui-tray);--dm-ink:var(--ui-ink-2)}
+  .cv .dm-tile.tight{--dm-ink:var(--ui-warn)}
+  .cv .dm-hd{display:flex;align-items:center;gap:6px;min-width:0;height:20px}
+  .cv .dm-k{font-size:12px;line-height:20px;color:var(--ui-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cv .dm-lv{flex:none}
+  .cv .dm-when{margin-left:auto;font:400 12px/20px var(--mono);color:var(--ui-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .cv .dm-v{font:500 20px/26px var(--mono);color:var(--ui-ink);letter-spacing:-.01em}
+  .cv .dm-v.none{color:var(--ui-ink-3)}
+  .cv .dm-sub{min-height:18px;font-size:12px;line-height:18px;color:var(--ui-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* 曲线 */
-.cv .dm-spark{position:relative;height:40px;margin-top:4px;min-width:0}
-/* 全局有 svg{width:16px;height:16px;stroke:currentColor} 给图标用（covey.css）：曲线的尺寸写在元素上（DeviceMonitor.tsx 的 style），描边一律清掉、各元素自己给 */
-.cv .dm-spark svg{display:block;max-width:none;overflow:visible;outline:none;touch-action:pan-y;fill:none;stroke:none;stroke-width:1}
-.cv .dm-spark svg:focus-visible{outline:2px solid var(--a1);outline-offset:2px;border-radius:4px}
-.cv .dm-grid{stroke:var(--line);stroke-width:1}
-.cv .dm-base{stroke:var(--line2);stroke-width:1}
-.cv .dm-area{fill:var(--dm-ink);fill-opacity:.07;stroke:none}
-.cv .dm-line{fill:none;stroke:var(--dm-ink);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
-.cv .dm-one{fill:var(--dm-ink)}
-.cv .dm-cross{stroke:var(--t3);stroke-width:1}
-.cv .dm-cross.gap{stroke-dasharray:3 3}
-.cv .dm-pick{fill:var(--dm-ink);stroke:var(--s1);stroke-width:2}
-.cv .dm-hit{fill:transparent;cursor:crosshair}
-.cv .dm-none{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--t3);pointer-events:none}
+  /* 曲线 */
+  .cv .dm-spark{position:relative;height:40px;margin-top:4px;min-width:0}
+  .cv .dm-spark svg{display:block;max-width:none;overflow:visible;outline:none;touch-action:pan-y;fill:none;stroke:none;stroke-width:1}
+  .cv .dm-spark svg:focus-visible{outline:2px solid var(--ui-ring);outline-offset:2px;border-radius:4px}
+  .cv .dm-grid{stroke:var(--ui-line);stroke-width:1}
+  .cv .dm-base{stroke:var(--ui-line-strong);stroke-width:1}
+  .cv .dm-area{fill:var(--dm-ink);fill-opacity:.07;stroke:none}
+  .cv .dm-line{fill:none;stroke:var(--dm-ink);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
+  .cv .dm-one{fill:var(--dm-ink)}
+  .cv .dm-cross{stroke:var(--ui-ink-3);stroke-width:1}
+  .cv .dm-cross.gap{stroke-dasharray:3 3}
+  .cv .dm-pick{fill:var(--dm-ink);stroke:var(--ui-surface);stroke-width:2}
+  .cv .dm-hit{fill:transparent;cursor:crosshair}
+  .cv .dm-none{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--ui-ink-3);pointer-events:none}
+}
 
-@media (max-width:767px){
-  .cv .dm{gap:6px}
-  .cv .dm-tile{padding:6px 8px 4px}
-  .cv .dm-v{font-size:18px;line-height:22px}
-  .cv .dm-more{display:none}
-  .cv .dm-lv{padding:0 4px}
+@layer phone {
+  @media (max-width:767px){
+    .cv .dm{gap:6px}
+    .cv .dm-tile{padding:6px 8px 4px}
+    .cv .dm-v{font-size:18px;line-height:22px}
+    .cv .dm-more{display:none}
+    .cv .dm-lv{padding:0 4px}
+  }
 }

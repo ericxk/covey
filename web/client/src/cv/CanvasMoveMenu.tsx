@@ -1,15 +1,17 @@
-import React, { useEffect, useMemo } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useMemo } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { MemoryIndex } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Popover, PopoverContent } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from './m/Sheet';
 import type { Pool } from './memoryCenter';
 import * as V from './memoryCanvas';
 import { findItem, type Found } from './canvasKeys';
 import { itemFrom } from './canvasBase';
 import type { Menu } from './useCanvasDrag';
 
-
-/** 记忆画布的「挪到…」菜单（从 MemoryCanvas.tsx 搬出来，T1171）：点一条的把手浮出，挂在 .cv 上 */
+/** 记忆画布的「挪到…」菜单（Base UI Popover / Sheet）：桌面按把手坐标锚定在 .cv 内，手机收进底部抽屉 */
 export const CanvasMoveMenu: React.FC<{
   menu: Menu | null;
   setMenu: (m: Menu | null) => void;
@@ -21,6 +23,9 @@ export const CanvasMoveMenu: React.FC<{
   scope: V.CanvasScope;
   moveTo: (id: string, dest: V.Dest) => void;
 }> = ({ menu, setMenu, editor, groups, index, projects, pool, scope, moveTo }) => {
+  const desktop: boolean = useIsDesktop();
+  const close = useCallback(() => setMenu(null), [setMenu]);
+
   /* ---------- 挪到… ---------- */
   const menuItem: V.CanvasItem | null = useMemo(() => {
     if (!menu || !editor) return null;
@@ -31,40 +36,36 @@ export const CanvasMoveMenu: React.FC<{
   const dests: V.Dest[] = useMemo(() => V.destinations(groups, scopes, pool, { scope, kind: menuItem?.kind }), [groups, scopes, pool, scope, menuItem?.kind]);
   const top: V.Dest[] = dests.filter((d) => !d.sub);
   const subs: V.Dest[] = dests.filter((d) => d.sub);
-  useEffect(() => {
-    if (!menu) return;
-    const close = (e: Event): void => {
-      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
-      if ((e.type === 'mousedown' || e.type === 'scroll') && (e.target as HTMLElement).closest?.('.mcv-menu')) return;
-      setMenu(null);
-    };
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', close);
-    window.addEventListener('scroll', close, true);
-    return () => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', close);
-      window.removeEventListener('scroll', close, true);
-    };
-  }, [menu]);
+  const anchor = useMemo(
+    () => (menu ? { getBoundingClientRect: () => DOMRect.fromRect({ x: menu.x, y: menu.y, width: 0, height: 0 }) } : null),
+    [menu],
+  );
   const here: string = menuItem ? V.sectionOf({ scope: menuItem.place.scope, project_key: menuItem.place.project_key, kind: menuItem.kind, said: menuItem.said }) : '';
-  if (!menu || !menuItem) return null;
-  return createPortal(
-    <div className="mcv-menu" role="menu" style={{ left: Math.max(8, Math.min(menu.x, window.innerWidth - 300)), top: Math.min(menu.y, window.innerHeight - 320) }} data-testid="memory-move-menu">
+  const open: boolean = Boolean(menu && menuItem);
+  if (!open || !menu || !menuItem) return null;
+
+  const list = (
+    <>
       {menu.sub ? (
         <>
           <button type="button" className="mcv-menu-back" onClick={() => setMenu({ ...menu, sub: false })} data-testid="memory-move-back">‹ {V.subWord(scope)}</button>
           {subs.length ? null : <div className="mcv-menu-h">还没有别的专项</div>}
         </>
-      ) : <div className="mcv-menu-h">挪到…</div>}
+      ) : desktop ? <div className="mcv-menu-h">挪到…</div> : null}
       {(menu.sub ? subs : top).map((d: V.Dest) => {
         const on: boolean = d.section === here && (!d.place || V.placeKey(d.place) === V.placeKey(menuItem.place));
         return (
-          <button key={`${d.section}:${V.placeKey(d.place)}`} type="button" role="menuitem" className={on ? 'on' : ''} disabled={on}
+          <button
+            key={`${d.section}:${V.placeKey(d.place)}`}
+            type="button"
+            role="menuitem"
+            className={on ? 'on' : ''}
+            disabled={on}
             onClick={() => {
               setMenu(null);
               moveTo(menu.id, d);
-            }}>
+            }}
+          >
             {d.label}
           </button>
         );
@@ -74,7 +75,36 @@ export const CanvasMoveMenu: React.FC<{
           {V.subWord(scope)}<span aria-hidden="true">›</span>
         </button>
       ) : null}
-    </div>,
-    document.querySelector('.cv') ?? document.body,
+    </>
+  );
+
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={close} />
+        <Popover open={open} onOpenChange={(next: boolean) => { if (!next) setMenu(null); }}>
+          <PopoverContent
+            anchor={anchor}
+            side="bottom"
+            align="start"
+            sideOffset={4}
+            role="menu"
+            aria-label="挪到"
+            data-testid="memory-move-menu"
+            className="mcv-menu mcv-menu-base"
+          >
+            {list}
+          </PopoverContent>
+        </Popover>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open={open} onClose={close} title={menu.sub ? V.subWord(scope) : '挪到…'} className="mcv-menu-sheet">
+      <div className="mcv-menu mcv-menu-in-sheet" role="menu" data-testid="memory-move-menu">
+        {list}
+      </div>
+    </Sheet>
   );
 };

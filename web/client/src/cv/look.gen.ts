@@ -15,15 +15,15 @@ export const STATES: Record<ToneKey, StateLook> = {
   stuck: { word: "可能卡住", heading: "可能卡住", group: 'act', web: '#F09C2E' },
   result: { word: "有结果", heading: "有结果没看", group: 'tell', web: '#58D68D' },
   running: { word: "在做", heading: "在做", group: 'back', web: '#6CAEFF' },
-  queued: { word: "排队", heading: "排队", group: 'back', web: '#8D929C' },
-  done: { word: "做完", heading: "做完", group: 'back', web: '#8D929C' },
-  cancelled: { word: "已停止", heading: "已停止", group: 'back', web: '#8D929C' },
-  idle: { word: "空闲", heading: "空闲", group: 'back', web: '#8D929C' },
+  queued: { word: "排队", heading: "排队", group: 'back', web: '#9CA1AC' },
+  done: { word: "做完", heading: "做完", group: 'back', web: '#9CA1AC' },
+  cancelled: { word: "已停止", heading: "已停止", group: 'back', web: '#9CA1AC' },
+  idle: { word: "空闲", heading: "空闲", group: 'back', web: '#9CA1AC' },
 };
 export const TONE_KEYS: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'result', 'running', 'queued', 'done', 'cancelled', 'idle'];
 /** 最急的那件在前：结论带先说它 */
 export const PRESSING: readonly ToneKey[] = ['waiting', 'stopped', 'stuck', 'result', 'running'];
-export const BRAND: string = '#5BA0FF';
+export const BRAND: string = '#6CAEFF';
 /** 话题的身份色（core/look.py TOPIC_COLORS）：T 号头像的底色，深浅模式同一个，上面是白字；只分清是哪个话题，不说状态 */
 export const TOPIC_COLORS: readonly string[] = ['#BE185D', '#C2410C', '#A16207', '#4D7C0F', '#15803D', '#0F766E', '#0369A1', '#1D4ED8', '#4F46E5', '#6D28D9', '#A21CAF', '#475569'];
 /** 号码 × TOPIC_STEP 模颜色数取色：相邻的号码颜色一定不同（core/look.py topic_color） */

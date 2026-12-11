@@ -498,7 +498,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 备用调度模型, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
-        self.assertIn("border-radius:8px;background:var(--bg-canvas)", self.css)
+        self.assertIn("border-radius:8px;background:var(--ui-ground)", self.css)
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
@@ -513,7 +513,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn("<ContactAdd ops={ops} />", proxy)
         self.assertIn("<ExtensionCard", proxy)
         self.assertNotIn("代答卡上做", self.tsx)
-        self.assertIn('role="switch"', self.tsx)
+        self.assertIn("<Switch", self.tsx)
         self.assertIn("op: 'add', query", self.tsx)
 
 
@@ -930,8 +930,11 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("return text ? `${t}：${text}` : t;", logic)  # 标题：正文 when the title says what the words do not.
         self.assertIn("if (it.said !== 'owner' && sec?.said !== 'summary') out.push(", logic)  # Only others' lines bear a tag.
         css = (self.WEB_CV / "memorycanvas.css").read_text(encoding="utf-8")
-        self.assertRegex(css, r"\.cv \.mcv-text\{[^}]*white-space:pre-wrap")
-        self.assertNotIn("text-overflow:ellipsis", css)
+        mcv_text = re.search(r"\.cv \.mcv-text\{([^}]*)\}", css)
+        self.assertIsNotNone(mcv_text)
+        self.assertIn("white-space:pre-wrap", mcv_text.group(1))
+        self.assertIn("overflow-wrap:anywhere", mcv_text.group(1))
+        self.assertNotIn("text-overflow:ellipsis", mcv_text.group(1))
         self.assertRegex(css, r"\.cv \.mcv-tag\{flex-shrink:0;white-space:nowrap")
         self.assertRegex(css, r"@media \(max-width:767px\)\{[^@]*\.cv \.mcv-mini\{height:40px")
 
@@ -1165,15 +1168,15 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn('data-testid={`settings-home-group-${grp.key}`}', home)
         self.assertIn('data-testid="settings-home-schedules"', home)
         self.assertIn('data-testid="settings-plugins-pending"', home)
-        self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
-        self.assertRegex(self.read("secondary-compat.css"), r"\.cv\.m\s+\.st-popx\s*\{\s*left:\s*0;\s*right:\s*0;\s*bottom:\s*0;")
+        self.assertIn('<Sheet open={open} onClose={close} title={title} className="st-pick-sheet">', tsx)
+        self.assertIn(".cv .st-pick-sheet .st-list", self.read("settings.css"))
 
     def test_the_switch_is_a_bottom_sheet(self):
         bar = self.read("ConfigBar.tsx")
         self.assertIn("wrap.current?.closest('.mdock')", bar)
         self.assertIn('<div className="cfg-scrim" aria-hidden="true"', bar)
         self.assertIn(".cv .cfg-pop.sheet{position:fixed;left:0;right:0;bottom:0;", self.read("composer.css"))
-        self.assertIn("@container (max-width:519px){\n  .cv .st-gr.cfg{grid-template-columns:minmax(0,1fr)}", self.read("settings.css"))
+        self.assertRegex(self.read("settings.css"), r"@container \(max-width:519px\)\{\s*\.cv \.st-gr\.cfg\{grid-template-columns:minmax\(0,1fr\)\}")
 
     def test_the_composer_is_one_dock(self):
         comp = self.read("Composer.tsx")
@@ -1560,7 +1563,7 @@ class WebColourRulesTest(unittest.TestCase):
 
     def test_danger_button_uses_white_text_on_red_background(self):
         css = (self.WEB_CV / "mainmemory.css").read_text(encoding="utf-8")
-        self.assertIn(".cv .mm2-btn.danger{background:var(--fail);border-color:var(--fail);color:#fff}", css)
+        self.assertIn(".cv .mm2-btn.danger{background:var(--ui-err);border-color:var(--ui-err);color:var(--ui-brand-fg)}", css)
 
 
 class ButlerQuickLaunchTest(unittest.TestCase):
@@ -1748,7 +1751,7 @@ class PluginsPageTest(unittest.TestCase):
     def test_one_list_plain_rows_and_no_builtin_section(self):
         tab = self.read("settings/PluginsTab.tsx")
         for marker in ('data-testid="plugins-installed-section"', 'data-testid="plugins-market-list"', "已安装 · ",
-                       "可安装 · ", "pluginRowWord(item)", "!isBuiltinExtension(it)", 'role="switch"',
+                       "可安装 · ", "pluginRowWord(item)", "!isBuiltinExtension(it)", "<Switch",
                        "shouldAutoSyncEmptyMarket("):
             with self.subTest(marker=marker):
                 self.assertIn(marker, tab)
@@ -1913,12 +1916,14 @@ class PluginKindIconsTest(unittest.TestCase):
         self.assertIn("extension: '系统扩展'", logic)
 
     def test_soft_tint_css_without_status_tones(self):
+        # 方案 A v2：插件图标收拢为单色线性图标，中性浅灰底色 + 次墨色线条，不叠加花哨类别色或运行状态色
+        icon = self.read("settings/PluginKindIcon.tsx")
+        self.assertIn("strokeWidth={1.65}", icon)
+        self.assertNotIn("'--pc'", icon)
         css = self.read("plugins.css")
-        self.assertIn('.cv .plg-ico[data-kind]:not([data-kind="extension"])', css)
-        self.assertIn("color-mix(in srgb, var(--pc) 20%, transparent)", css)
-        self.assertIn("color-mix(in srgb, var(--pc) 42%, var(--ink))", css)
-        self.assertIn("color-mix(in srgb, var(--pc) 12%, transparent)", css)
-        self.assertIn("color-mix(in srgb, var(--pc) 76%, var(--ink))", css)
+        self.assertIn("background: var(--ui-field);", css)
+        self.assertIn("color: var(--ui-ink-2);", css)
+        self.assertNotIn("var(--pc)", css)
         for tone in ("done", "run", "wait", "fail", "stop"):
             with self.subTest(tone=tone):
                 self.assertNotIn(f".cv .plg-ico.{tone}", css)

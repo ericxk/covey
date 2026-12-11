@@ -1,5 +1,6 @@
 /* 设置页的搜索（方案 A）：按设置名字、说明、当前值和生效时机过滤，覆盖通用、模型、代答、扩展、工作空间、记忆、用量、账号额度与更新关于。纯函数，单测 npm run test:settings-search。 */
 import type {
+  PluginCatalogItem,
   PluginIndexData,
   SettingsConfigPage, SettingsData, SettingsError, SettingsExtensionSection, SettingsGroupItem, SettingsGroupsPage,
   SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage, SettingsReposPage, SettingsRow,
@@ -53,6 +54,7 @@ export function searchGroups(
   data: SettingsData,
   tabs: ReadonlyArray<{ key: string; label: string }>,
   pluginsIndex?: PluginIndexData | null,
+  pluginsCatalog?: readonly PluginCatalogItem[] | null,
 ): SearchGroup[] {
   const label = (key: string): string | null => tabs.find((t) => t.key === key)?.label ?? null;
   const out: SearchGroup[] = [];
@@ -236,7 +238,9 @@ export function searchGroups(
   const plgLabel: string | null = label(PLUGINS_TAB.key);
   if (plgLabel) {
     const items: SearchItem[] = [];
+    const installedIds = new Set<string>();
     for (const p of pluginsIndex?.items ?? []) {
+      installedIds.add(p.id);
       const stLabel: string = PLUGIN_STATUS_META[p.status]?.label ?? p.status;
       const authLabel: string = PLUGIN_AUTH_META[p.auth_state]?.label ?? '';
       const srcLabel: string = PLUGIN_SOURCE_LABEL[p.source] ?? p.source;
@@ -252,6 +256,18 @@ export function searchGroups(
         value,
         to: `${PLUGINS_TO}/${encodeURIComponent(p.id)}`,
         hay: norm([p.id, p.name, p.summary, p.status_note ?? '', stLabel, authLabel, srcLabel, ...capLabels, upgradeWord].join(' ')),
+      });
+    }
+    for (const m of pluginsCatalog ?? []) {
+      if (installedIds.has(m.id) || m.managed_elsewhere) continue;
+      const capLabels: string[] = (m.capabilities ?? []).map((c) => PLUGIN_CAP_LABEL[c] ?? c);
+      items.push({
+        kind: 'link',
+        key: `plugin-market:${m.market_id}:${m.id}`,
+        label: m.name,
+        value: ['可安装', m.summary].filter(Boolean).join(' · '),
+        to: PLUGINS_TO,
+        hay: norm([m.id, m.name, m.summary, m.market_name ?? '', ...capLabels, '可安装 市场'].join(' ')),
       });
     }
     items.push({
@@ -346,18 +362,19 @@ export function searchGroups(
     const add = (key: string, lab: string, value: string): void => {
       items.push({ kind: 'link', key: `about:${key}`, label: lab, value, to: targetTo, hay: norm([lab, value].join(' ')) });
     };
-    add('harnesses', '可用运行环境', about.harnesses.join('、'));
+    if (about.host) add('host', '主机名', about.host);
+    add('harnesses', '可用运行环境', about.harnesses.join('、') || '一个都没启用');
     for (const [name, why] of about.down) add(`down:${name}`, name, `用不了：${why}`);
-    for (const f of about.features) add(`f:${f.name}`, f.name, `${f.on ? '开着' : '没开'}${f.good ? ` · ${f.good}` : ''}`);
-    if (about.extensions.length) add('extensions', '扩展', about.extensions.join('、'));
+    if (about.hosting) add('hosting', '运行环境托管', [about.hosting.summary, about.hosting.next].filter(Boolean).join('；'));
+    if (about.extensions.length) add('extensions', '已启用扩展', about.extensions.join('、'));
     out.push({
       id: 'about:all',
       tab: aboutHostTab,
       tabLabel: aboutHostLabel,
-      title: '关于与能力',
+      title: '关于本机',
       look: 'links',
       go: '看详情',
-      note: '能做什么 关于 功能 能力 扩展 Harness 这台机器',
+      note: '关于本机 关于 主机 运行环境 托管 扩展 Harness 这台机器',
       items,
     });
   }

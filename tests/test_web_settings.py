@@ -73,11 +73,14 @@ class WebSettingsTest(SettingsCase):
     def test_the_item_carries_about_the_cards_facts_with_the_state_dir_as_its_tail(self):
         about = self.snap()["about"]
         self.assertEqual(set(about), {"host", "harnesses", "down", "groups", "features", "extensions", "state_dir", "hosting"})
-        self.assertEqual({tuple(group) for group in about["groups"]}, {("work", "交给它办事"), ("safe", "不断、不丢"), ("see", "看得全、记得住")})
-        self.assertTrue(about["features"])
-        for feature in about["features"]:
-            self.assertEqual(set(feature), {"name", "group", "good", "on", "line", "switch"})
-        self.assertIn("管家", [feature["name"] for feature in about["features"]])
+        self.assertIsInstance(about["host"], str)
+        self.assertIsInstance(about["harnesses"], list)
+        self.assertIsInstance(about["down"], list)
+        self.assertIsInstance(about["extensions"], list)
+        self.assertIn("summary", about["hosting"])
+        # 22 条默认能力清单已退役，仅保留空数组保持老前端兼容
+        self.assertEqual(about["groups"], [])
+        self.assertEqual(about["features"], [])
         self.assertEqual(about["state_dir"], web_settings.tail(str(self.ctx.state_dir), web_settings.PATH_SIZE))  # The tail, as 常用路径's paths.
         self.assertNotIn("about", [tab["key"] for tab in self.snap()["tabs"]])  # A part of the item, no page of the card's.
 

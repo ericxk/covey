@@ -1,11 +1,11 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { BookmarkPlus, ChevronLeft, ChevronRight, Download, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
+import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { isDialogCoveredByHigherModal } from './avatarPicker';
 import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult, type ImageLease } from './imageGot';
-import { useBackgroundInert } from './bgInert';
-import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { singleSentImageSpec, stripSentImageLine, ULTRA_WIDE_IMAGE_RATIO } from './recallState';
 import { extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
@@ -419,7 +419,7 @@ export const Lightbox: React.FC<{
   const safeAt: number = images.length ? Math.max(0, Math.min(at, images.length - 1)) : 0;
   const img: DrawnImage | undefined = images[safeAt];
   const n: number = images.length;
-  useBackgroundInert(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [fetched, again] = useImage(img && !img.gone && !img.src && img.id ? img.id : undefined, 'full', Boolean(img && !img.src && img.id));
   const [thumbFallback] = useImage(img && !img.gone && !img.src && img.id ? img.id : undefined, 'thumb', Boolean(img && !img.src && img.id && !fetched));
   const got: Got | null = !img
@@ -457,8 +457,8 @@ export const Lightbox: React.FC<{
   }, [safeAt, n]);
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-      else if (e.key === 'ArrowLeft' && n > 1) go(-1);
+      if (e.defaultPrevented || isDialogCoveredByHigherModal(dialogRef.current)) return;
+      if (e.key === 'ArrowLeft' && n > 1) go(-1);
       else if (e.key === 'ArrowRight' && n > 1) go(1);
       else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
       else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
@@ -466,20 +466,36 @@ export const Lightbox: React.FC<{
       else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey) rotateCw();
     };
     window.addEventListener('keydown', key);
-    const overflow: string = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', key);
-      document.body.style.overflow = overflow;
-    };
-  }, [go, n, onClose, resetView, rotateCw]);
+    return () => window.removeEventListener('keydown', key);
+  }, [go, n, resetView, rotateCw]);
   if (!img) return null;
   const hasBlob = Boolean(got && typeof got === 'object');
   const blobUrl = got && typeof got === 'object' ? got.url : '';
   const downloadName = lightboxDownloadName(img);
   const canReset = big || rotation !== 0;
-  return createPortal(
-    <div className={n > 1 ? 'lbx has-strip' : 'lbx'} role="dialog" aria-modal="true" aria-label="看大图" data-testid="image-lightbox" onClick={() => { if (!big) onClose(); }}>
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (details.reason === 'escape-key' && isDialogCoveredByHigherModal(dialogRef.current)) {
+            details.cancel();
+            return;
+          }
+          onClose();
+        }}
+      >
+        <DialogFullscreenContent
+          ref={dialogRef}
+          title="看大图"
+          zLayer="viewer"
+          className={n > 1 ? 'lbx has-strip' : 'lbx'}
+          aria-label="看大图"
+          data-testid="image-lightbox"
+          onClick={() => { if (!big) onClose(); }}
+        >
       <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <span className="lbx-n" data-testid="lbx-counter">{n > 1 ? `${safeAt + 1} / ${n}` : ''}</span>
         <span className="lbx-note">{img.note || (img.w && img.h ? `${img.w} × ${img.h}` : '')}</span>
@@ -592,8 +608,9 @@ export const Lightbox: React.FC<{
           </div>
         ) : null}
       </div>
-    </div>,
-    portalRoot(),
+        </DialogFullscreenContent>
+      </Dialog>
+    </>
   );
 };
 

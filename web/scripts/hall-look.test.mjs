@@ -137,7 +137,7 @@ test('对话区消息头头像不被协作小头像误伤，且运行转圈清�
   const find = (css, selector) => {
     const out = {};
     css.walkRules((r) => {
-      if (r.parent?.type === 'atrule') return;
+      if (r.parent?.type === 'atrule' && r.parent.name !== 'layer') return;
       if (r.selector.split(',').map((s) => s.trim()).includes(selector)) {
         r.walkDecls((d) => { out[d.prop] = d.value; });
       }

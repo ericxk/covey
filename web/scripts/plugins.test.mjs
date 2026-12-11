@@ -841,8 +841,14 @@ test('插件弹窗：父页轮询重渲染和点“确认安装”都不重新�
       }
     }
   }
-  assert.ok(read('PluginModals.tsx').includes('useEscapeClose(open, onClose, submitting)'));
-  assert.ok(read('PluginLogsDrawer.tsx').includes('useEscapeClose(open, onClose)'));
+  // 弹窗与日志抽屉已统一迁至 Base UI Dialog/Drawer/Sheet 接管 Esc 与焦点，不再手写裸 createPortal 或 useEscapeClose
+  assert.match(modals, /<Dialog[\s\S]*disablePointerDismissal=\{submitting\}/u);
+  assert.match(modals, /<RouteCloseGuard /u);
+  assert.doesNotMatch(modals, /createPortal/u);
+  const logsDrawer = read('PluginLogsDrawer.tsx');
+  assert.match(logsDrawer, /<Drawer open=\{open\}/u);
+  assert.match(logsDrawer, /<RouteCloseGuard /u);
+  assert.doesNotMatch(logsDrawer, /createPortal/u);
 });
 
 test('im_media（v85/v87）：网页服务端只放行 chat_id、msg_id、resource_key 齐全且 kind 为 image/sticker/file 的请求', () => {

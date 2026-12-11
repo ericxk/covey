@@ -43,6 +43,7 @@ const Z_CLASS = {
   modal: 'z-(--z-modal)',
   viewer: 'z-(--z-viewer)',
   command: 'z-(--z-command)',
+  annotator: 'z-(--z-annotator)',
 } as const;
 
 export type DialogContentProps = WithClassName<React.ComponentProps<typeof BaseDialog.Popup>> & {
@@ -92,6 +93,7 @@ export function DialogContent({
       />
       <BaseDialog.Popup
         data-slot="dialog"
+        aria-modal="true"
         className={cn(
           'fixed left-1/2 -translate-x-1/2 rounded-card bg-surface text-[14px] leading-(--ui-lh-body) text-ink shadow-overlay outline-none',
           position === 'top'
@@ -127,6 +129,42 @@ export function DialogContent({
           </div>
         )}
         {hideHeader ? children : children ? <div className="mt-4">{children}</div> : null}
+      </BaseDialog.Popup>
+    </BaseDialog.Portal>
+  );
+}
+
+export type DialogFullscreenProps = WithClassName<React.ComponentProps<typeof BaseDialog.Popup>> & {
+  /** 读屏标题（屏幕外保留，不占灯箱网格或弹性轨道） */
+  title: React.ReactNode;
+  /** 层级：看图灯箱用 viewer (70)，图片标注用 annotator (80) */
+  zLayer?: 'viewer' | 'annotator';
+  backdropClassName?: string;
+};
+
+/** 全屏无框对话框内容（看图灯箱、头像放大、图片标注用）：不注入卡片工具类，保留业务样式表的全屏定位与网格布局 */
+export function DialogFullscreenContent({
+  className,
+  backdropClassName,
+  title,
+  zLayer = 'viewer',
+  children,
+  ...props
+}: DialogFullscreenProps): React.ReactElement {
+  const zClass = Z_CLASS[zLayer];
+  return (
+    <BaseDialog.Portal container={cvContainer}>
+      <BaseDialog.Backdrop
+        className={cn('fixed inset-0 data-ending-style:pointer-events-none', zClass, backdropClassName)}
+      />
+      <BaseDialog.Popup
+        data-slot="dialog-fullscreen"
+        aria-modal="true"
+        className={className}
+        {...props}
+      >
+        <BaseDialog.Title className="sr-only">{title}</BaseDialog.Title>
+        {children}
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   );

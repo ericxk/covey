@@ -5,39 +5,26 @@
   "layer": {},
   "safe-area": {},
   "vh": {
-   "cv/collab.css": 2,
    "cv/composer.css": 8,
    "cv/launch.css": 1,
-   "cv/memorycanvas.css": 1,
-   "cv/queuedBubbles.css": 1,
-   "cv/settings.css": 1
+   "cv/queuedBubbles.css": 1
   },
   "fixed-width": {
-   "cv/SessionChip.tsx": 2,
-   "cv/settings/ModelPicker.tsx": 2
+   "cv/SessionChip.tsx": 2
   },
   "badge-lift": {},
   "global-svg": {},
   "nowrap": {
    "cv/boardrail.css": 5,
-   "cv/collab.css": 7,
    "cv/composer.css": 4,
-   "cv/devicemonitor.css": 1,
    "cv/launch.css": 2,
-   "cv/mainmemory.css": 4,
-   "cv/memorycanvas.css": 9,
-   "cv/memorycenter.css": 10,
    "cv/queuedBubbles.css": 7,
-   "cv/quota.css": 3,
    "cv/rich.css": 1,
    "cv/room.css": 1,
    "cv/search.css": 2,
    "cv/session.css": 9,
-   "cv/settings.css": 2,
    "cv/unread.css": 2,
-   "cv/usage.css": 3,
-   "cv/webops.css": 1,
-   "cv/workspace.css": 4
+   "cv/webops.css": 1
   },
   "actions": {},
   "tokens": {},

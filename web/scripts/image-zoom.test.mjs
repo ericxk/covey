@@ -366,7 +366,10 @@ test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加�
   assert.match(turnImages, /onClick=\{\(\) => \{ if \(!big\) onClose\(\); \}\}/u, '放大态点击安全区留白不得绕过 ZoomStage 误关灯箱');
   assert.match(draftLightbox, /ZoomHandle/u, 'DraftLightbox 须与 TurnImages 一致支持放大/复位控制');
   assert.match(draftLightbox, /onClick=\{\(\) => \{ if \(!big\) onClose\(\); \}\}/u, 'DraftLightbox 放大态点击安全区留白同样不得误关灯箱');
-  assert.match(draftLightbox, /document\.body\.style\.overflow/u, 'DraftLightbox 打开时须锁定背景滚动');
+  assert.match(draftLightbox, /from '@\/components\/ui\/dialog'/u, 'DraftLightbox 须迁到 Base UI Dialog（内置滚动锁定、背景锁定与失活关闭）');
+  assert.match(draftLightbox, /<RouteCloseGuard\b/u, 'DraftLightbox 须接入切路由自动关闭');
+  assert.match(turnImages, /from '@\/components\/ui\/dialog'/u, 'TurnImages Lightbox 须迁到 Base UI Dialog');
+  assert.match(turnImages, /<RouteCloseGuard\b/u, 'TurnImages Lightbox 须接入切路由自动关闭');
 });
 
 test('AvatarLightbox、79 高清头像池与默认不拦截导航契约：全量 480px、全员默认不放大、非导航显式开启、灯箱焦点与 Esc 避让 ⌘K', async () => {
@@ -388,13 +391,13 @@ test('AvatarLightbox、79 高清头像池与默认不拦截导航契约：全量
 
   const avLightbox = fs.readFileSync(path.join(CV_DIR, 'AvatarLightbox.tsx'), 'utf8');
   assert.match(avLightbox, /import\s+['"]\.\/lightbox\.css['"];/u, 'AvatarLightbox 必须引入 lightbox.css');
-  assert.match(avLightbox, /useBackgroundInert\(!!cur\)/u, 'AvatarLightbox 仅在打开时锁定背景交互');
+  assert.match(avLightbox, /from '@\/components\/ui\/dialog'/u, 'AvatarLightbox 须迁到 Base UI Dialog（内置焦点陷阱、背景与滚动锁定）');
+  assert.match(avLightbox, /<RouteCloseGuard\b/u, 'AvatarLightbox 挂在 Shell 顶层须接入切路由自动关闭');
   assert.match(avLightbox, /data-testid="avatar-lightbox"/u);
   assert.match(avLightbox, /data-testid="avatar-lightbox-change"/u);
   assert.match(avLightbox, /<ZoomStage\b/u);
-  assert.match(avLightbox, /tabIndex=\{-1\}/u, 'AvatarLightbox 打开后须能将焦点移入对话容器');
-  assert.match(avLightbox, /nextTrapFocusIndex\(/u, 'AvatarLightbox 须在打开期间启用 Tab 焦点陷阱');
-  assert.match(avLightbox, /prevFocus\.focus\(/u, 'AvatarLightbox 关闭后须将焦点归还触发元素');
+  assert.match(avLightbox, /initialFocus=\{dialogRef\}/u, 'AvatarLightbox 打开后须能将焦点移入对话容器');
+  assert.match(avLightbox, /finalFocus=\{handleFinalFocus\}/u, 'AvatarLightbox 关闭后仅在焦点未切走时归还触发元素');
   assert.match(avLightbox, /isDialogCoveredByHigherModal\(/u, 'AvatarLightbox 须避让更高层模态框（如 ⌘K）');
   assert.match(avLightbox, /window\.addEventListener\('keydown', key\);/u, 'AvatarLightbox 须在冒泡阶段监听按键，不得用捕获阶段截胡 ⌘K 的 Esc');
   assert.doesNotMatch(avLightbox, /window\.addEventListener\('keydown', key, true\)/u);

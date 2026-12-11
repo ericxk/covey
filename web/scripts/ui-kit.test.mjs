@@ -231,3 +231,26 @@ test('依赖：装了官方 Base UI，去掉没人用的 next-themes 和 echarts
   assert.equal(all['echarts-for-react'], undefined);
   assert.ok(all.echarts, 'echarts 留着');
 });
+
+test('StatusBadge 只在挂载后状态真实变化时触发 .ui-pop，初挂/重挂不跳动，播完即清理', () => {
+  const src = readUi('badge.tsx');
+  assert.match(src, /const \[popping, setPopping\] = React\.useState<boolean>\(false\)/u, '初挂默认不带 .ui-pop');
+  assert.match(src, /if \(prevStatus !== status\)/u, '只在状态变化时触发');
+  assert.match(src, /if \(!prefersReducedMotion\(\)\)/u, '减弱动效时不触发');
+  assert.match(src, /key=\{popSeq\}/u, '用变化序号作为 key，避免初挂跳动');
+  assert.match(src, /onAnimationEnd=\{\(\) => setPopping\(false\)\}/u, '动画播完立即摘掉 .ui-pop');
+  assert.match(src, /window\.setTimeout\(\(\) => setPopping\(false\), 360\)/u, '超时兜底清理 .ui-pop');
+});
+
+test('四个既有全屏灯箱统一迁移到 Base UI Dialog 并挂进 .cv，不直挂 document.body', () => {
+  const dialog = readUi('dialog.tsx');
+  assert.match(dialog, /export function DialogFullscreenContent/u);
+  assert.match(dialog, /aria-modal="true"/u);
+  for (const name of ['AvatarLightbox.tsx', 'DraftLightbox.tsx', 'ImageAnnotator.tsx', 'TurnImages.tsx']) {
+    const src = read('client', 'src', 'cv', name);
+    assert.match(src, /<Dialog\b/u, `${name} 使用 Base UI Dialog`);
+    assert.match(src, /<DialogFullscreenContent\b/u, `${name} 使用 DialogFullscreenContent`);
+    assert.doesNotMatch(src, /createPortal\s*\(/u, `${name} 不再手写 createPortal`);
+    assert.doesNotMatch(src, /container=\{document\.body\}/u, `${name} 不直挂 document.body`);
+  }
+});

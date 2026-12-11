@@ -1,7 +1,8 @@
 /** 专项的「收尾」「停止」「继续」：一行按钮和专项页标题栏的 ⋯ 菜单（T1171 从 V34Bits.tsx 拆出）。新按钮只在 Covey 认这个操作（settings.ops）时画：
  *  旧 Covey 照旧只读，不会点了才说“不认识的操作”。 */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { MoreHorizontal, Pencil, Play } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, MoreHorizontal, Pencil, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import type { OutboxRequest, SnapshotProject } from '@shared/api.interface';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
@@ -161,10 +162,24 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
   return wrap ? <div className="pj-opsbar">{body}</div> : body;
 };
 
-/** 专项页标题栏的 ⋯（用户 11-29 定：收尾、停止不再单独占一整行）：点开是个小菜单，里面就是 ProjectOps 那几颗（你自己停的专项还有继续），
+export interface ProjectMenuView {
+  key: string;
+  to: string;
+  label: string;
+  icon?: React.ReactNode;
+  active: boolean;
+  onWarm?: () => void;
+}
+
+/** 专项页标题栏的 ⋯（收尾、停止不再单独占一整行）：点开是个小菜单，窄桌面页签收起时并入视图切换入口。
  * 能不能点、停止前的确认、回执都和它一样（同一个 useProjectOps）。点菜单外面、按 Esc 收起；菜单收着时办完的，回执另用 toast 说。
- * 一颗都不能点、也没有回执时不画 ⋯ */
-export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }> = ({ p, onRename }) => {
+ * 既没有能点的操作、也没有视图入口时不画 ⋯ */
+export const ProjectMenu: React.FC<{
+  p: SnapshotProject;
+  onRename?: () => void;
+  views?: ProjectMenuView[];
+  hideOps?: boolean;
+}> = ({ p, onRename, views, hideOps = false }) => {
   const o: ProjectOpsState = useProjectOps(p, false, false);
   const [open, setOpen] = useState<boolean>(false);
   const openNow = useRef<boolean>(false);
@@ -177,7 +192,9 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
   useEffect(() => {
     close();
   }, [p.key, close]);
-  if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said && !onRename) return null;
+  const hasViews: boolean = Boolean(views?.length);
+  const hasOps: boolean = !hideOps && (o.mayFinish || o.mayStop || o.mayAgain || Boolean(o.said) || Boolean(onRename));
+  if (!hasOps && !hasViews) return null;
   const run = async (k: ProjectKind): Promise<void> => {
     const r: OpResult = await o.act(k);
     if (openNow.current) return;
@@ -186,7 +203,12 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
     else if (r.phase === 'timeout') toast(line);
     else toast.error(line);
   };
-  const items: number = Number(!!onRename) + Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
+  const items: number = hideOps
+    ? 0
+    : Number(!!onRename) + Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
+  const menuTitle: string = hasViews
+    ? (hasOps ? '切换视图、专项操作' : '切换专项视图')
+    : (onRename ? '改名、收尾、停止' : '收尾、停止');
   return (
     <span className="pj-menu">
       <RouteCloseGuard open={open} onClose={close} />
@@ -202,8 +224,8 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
             <button
               type="button"
               className={`pj-mbtn${open ? ' on' : ''}`}
-              aria-label={onRename ? '专项操作：改名、收尾、停止' : '专项操作：收尾、停止'}
-              title={onRename ? '改名、收尾、停止' : '收尾、停止'}
+              aria-label={`专项操作：${menuTitle}`}
+              title={menuTitle}
               aria-haspopup="menu"
               aria-expanded={open}
               data-testid="project-menu-btn"
@@ -225,7 +247,37 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
             <StopConfirm p={p} o={o} />
           ) : (
             <>
-              {onRename ? (
+              {hasViews ? (
+                <div className="pj-mviews" role="group" aria-label="专项视图">
+                  {views!.map((v: ProjectMenuView) => (
+                    <Link
+                      key={v.key}
+                      to={v.to}
+                      role="menuitemradio"
+                      aria-checked={v.active}
+                      aria-current={v.active ? 'page' : undefined}
+                      className={`pj-mi pj-mv${v.active ? ' on' : ''}`}
+                      data-testid={`project-menu-view-${v.key}`}
+                      onClick={close}
+                      onMouseEnter={v.onWarm}
+                      onFocus={v.onWarm}
+                    >
+                      <span className="pj-mv-l">
+                        {v.icon}
+                        <b>{v.label}</b>
+                      </span>
+                      {v.active ? (
+                        <span className="pj-mv-cur">
+                          <Check aria-hidden="true" />
+                          <span>当前</span>
+                        </span>
+                      ) : null}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+              {hasViews && hasOps ? <div className="pj-msep" role="separator" /> : null}
+              {!hideOps && onRename ? (
                 <button
                   type="button"
                   role="menuitem"
@@ -240,28 +292,28 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
                   <span>修改这个专项的名称</span>
                 </button>
               ) : null}
-              {o.mayAgain && o.shown('again') ? (
+              {!hideOps && o.mayAgain && o.shown('again') ? (
                 <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
                   <b><Play /> 继续</b>
                   <span>恢复专项并继续推进</span>
                 </button>
               ) : null}
-              {o.mayFinish && o.shown('finish') ? (
+              {!hideOps && o.mayFinish && o.shown('finish') ? (
                 <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('finish')}>
                   <b>收尾</b>
                   <span>由负责人总结进展与遗留项后结束专项</span>
                 </button>
               ) : null}
-              {o.mayStop && o.shown('stop') ? (
+              {!hideOps && o.mayStop && o.shown('stop') ? (
                 <button type="button" role="menuitem" className="pj-mi stop" disabled={o.busy} onClick={() => o.setAsking(true)}>
                   <b>停止</b>
                   <span>停止专项及运行中的任务</span>
                 </button>
               ) : null}
-              {!items && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
+              {!items && !hasViews && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
             </>
           )}
-          {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
+          {!hideOps && o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
         </PopoverContent>
       </Popover>
     </span>

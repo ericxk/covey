@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { UsageDetailDay, UsageDetailResponse, UsageResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useUsage, useUsageDetail } from '@client/src/hooks/use-workbench';
-import { portalRoot, useFloatingPop } from './useFloatingPop';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { Sheet } from './m/Sheet';
 import './m/board-settings.css';
 import { pref, setPref } from './lib';
@@ -78,18 +78,18 @@ const MonthGrid: React.FC<{ b: Bounds; c: ReturnType<typeof useCalPick> }> = ({ 
   );
 };
 
-/** 电脑上的月历浮层：「用这段日期」才换 */
-const Calendar: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void; popRef?: React.RefObject<HTMLDivElement | null>; style?: React.CSSProperties }> = ({ b, r, onDone, onClose, popRef, style }) => {
+/** 电脑上的月历浮层内容：「用这段日期」才换 */
+const CalendarBody: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void; onClose: () => void }> = ({ b, r, onDone, onClose }) => {
   const c = useCalPick(r);
   return (
-    <div ref={popRef} className="us-cal" role="dialog" aria-label="选日期" style={style}>
+    <>
       <MonthGrid b={b} c={c} />
       <div className="us-cal-f">
         <span>{pickWords(c.lo, c.hi)}</span>
         <button type="button" className="btn sm txt" onClick={onClose}>取消</button>
         <button type="button" className="btn sm pri" onClick={() => { const next = customRange(c.lo, c.hi, b); if (next) onDone(next); }}>用这段日期</button>
       </div>
-    </div>
+    </>
   );
 };
 
@@ -117,46 +117,47 @@ const CalendarSheet: React.FC<{ b: Bounds; r: Range; onDone: (r: Range) => void;
 const RangeBar: React.FC<{ r: Range; b: Bounds; asOf: string; onChange: (r: Range) => void }> = ({ r, b, asOf, onChange }) => {
   const [open, setOpen] = useState<boolean>(false);
   const desktop: boolean = useIsDesktop();
-  const box = useRef<HTMLDivElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
-  const popStyle = useFloatingPop({
-    open,
-    enabled: desktop,
-    triggerRef: box,
-    popRef: pop,
-    width: 304,
-    estHeight: 320,
-    align: 'left',
-    onClose: close,
-  });
   const custom: boolean = r.preset === null;
   const prev: Range | null = isOneDay(r) ? stepDay(r, -1, b) : null;
   const next: Range | null = isOneDay(r) ? stepDay(r, 1, b) : null;
+  const pickBtn = (
+    <button
+      type="button"
+      className="us-pick"
+      aria-pressed={custom}
+      aria-expanded={open}
+      aria-label="选日期"
+      onClick={!desktop ? () => setOpen(!open) : undefined}
+    >
+      <CalendarDays size={14} />{custom ? <span>{isOneDay(r) ? mmdd(r.from) : `${mmdd(r.from)} – ${mmdd(r.to)}`}</span> : null}
+    </button>
+  );
   return (
     <div className="us-ranges">
-      <div className="us-seg" role="group" aria-label="看哪几天" ref={box}>
+      <RouteCloseGuard open={open} onClose={close} />
+      <div className="us-seg" role="group" aria-label="看哪几天">
         {PRESETS.map((p: Preset) => (
           <button key={String(p)} type="button" aria-pressed={r.preset === p} onClick={() => { setOpen(false); onChange(presetRange(p, b)); }}>{presetWord(p)}</button>
         ))}
-        <button type="button" className="us-pick" aria-pressed={custom} aria-expanded={open} aria-label="选日期" onClick={() => setOpen(!open)}>
-          <CalendarDays size={14} />{custom ? <span>{isOneDay(r) ? mmdd(r.from) : `${mmdd(r.from)} – ${mmdd(r.to)}`}</span> : null}
-        </button>
-        {open
-          ? desktop
-            ? createPortal(
-                <Calendar
-                  b={b}
-                  r={r}
-                  popRef={pop}
-                  style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 304, zIndex: 70, visibility: 'hidden' }}
-                  onClose={() => setOpen(false)}
-                  onDone={(x: Range) => { setOpen(false); onChange(x); }}
-                />,
-                portalRoot(),
-              )
-            : <CalendarSheet b={b} r={r} onClose={close} onDone={(x: Range) => { setOpen(false); onChange(x); }} />
-          : null}
+        {desktop ? (
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger render={pickBtn} />
+            <PopoverContent side="bottom" align="start" sideOffset={8} className="us-cal w-[304px] p-3" aria-label="选日期">
+              <CalendarBody
+                b={b}
+                r={r}
+                onClose={close}
+                onDone={(x: Range) => { setOpen(false); onChange(x); }}
+              />
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <>
+            {pickBtn}
+            {open ? <CalendarSheet b={b} r={r} onClose={close} onDone={(x: Range) => { setOpen(false); onChange(x); }} /> : null}
+          </>
+        )}
       </div>
       <span className="us-when" title={asOf ? `更新于 ${asOf}` : undefined}>
         {isOneDay(r) ? (

@@ -2,9 +2,13 @@
 // 网页的点名、汇总方、发出去的 payload、协作往返和回执放在哪。跑：npm run test:collab
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as K from '../shared/collab.ts';
 import * as C from '../client/src/cv/collab.ts';
 import * as R from '../client/src/cv/room.ts';
+import { firstParagraph, stripMarkdownInline } from '../client/src/cv/topicText.ts';
 import { mergeCollabs } from '../client/src/data/feedPage.ts';
 
 const { BUTLER, LEAD, TOPIC, ROOM, IN_TOPIC, DESK, DIRECT, COLLAB, ROUTER, REFUSED, route } = K;
@@ -456,4 +460,20 @@ test('Covey 自己起的那一行（v78 source，或旧行按开头认）画成�
   assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { source: 'answer' })])[0].owner.length, 1);
   assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { source: 'relay', by: 'butler' })])[0].owner.length, 1);
   assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { body: '⏰ 周期任务「晨会」到点了（工作日 09:00）：看看昨天的进展' })])[0].agent?.role, 'event');
+});
+
+test('全部动态与协作行不裸露原始 Markdown 记号：摘要剥离记号、协作正文走 Md 渲染', () => {
+  assert.equal(
+    stripMarkdownInline('### 结论\n- **核心修复**：更新 `settings.css` 与 [说明](https://example.com)（保留 snake_case）'),
+    '结论 核心修复 ：更新 settings.css 与 说明（保留 snake_case）',
+  );
+  assert.equal(stripMarkdownInline('```ts\nconst x = 1;\n```\n> *斜体*与~~删除~~'), '斜体 与 删除');
+  assert.equal(firstParagraph('## 标题\n\n- **第一项**：改完 `quota.css` 样式'), '第一项 ：改完 quota.css 样式');
+  const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const collabBits = readFileSync(join(cvDir, 'CollabBits.tsx'), 'utf8');
+  assert.match(collabBits, /<Md body=\{l\.text\}/u, '协作问句用 Md 渲染');
+  assert.match(collabBits, /<Md body=\{l\.ask\.late\.text\}/u, '协作补充说明用 Md 渲染');
+  assert.match(collabBits, /<Md body=\{r\.asked\}/u, '协助方回执问句用 Md 渲染');
+  const actRow = readFileSync(join(cvDir, 'ActRow.tsx'), 'utf8');
+  assert.match(actRow, /stripMarkdownInline\(/u, '全部动态行摘要与预览剥离原始 Markdown 记号');
 });

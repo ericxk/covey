@@ -344,7 +344,7 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
   assert.match(convcss, /\.cv:not\(\.m\)\s+\.conv\.conv-room\s+\.feed\s+\.msg\s*\{[^}]*background:\s*transparent/u, '桌面房间消息流须采用去外框极简通纸排版');
 
   const actcss = read('cv/act.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.match(actcss, /\.cv:not\(\.m\)\s+\.act-ask\s*\{[^}]*background:\s*var\(--d-ask-bg\)/u, '桌面待办条须使用淡暖琥珀轻胶囊底色');
+  assert.match(actcss, /\.cv:not\(\.m\)\s+\.act-ask\s*\{[^}]*background:\s*var\(--ui-warn-tint\)/u, '桌面待办条须使用淡暖琥珀轻胶囊底色');
 });
 
 test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去大卡轻提示带守卫', async () => {

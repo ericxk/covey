@@ -1,56 +1,74 @@
-/* 「版本与更新」（Upgrade.tsx）和侧栏、手机底栏「设置」旁的“有新版本”小标记。版式沿用设置页的 st-*，这里只补这一页自己的几块 */
-/* .st-r.up-head：盖过设置页 .st-r 的两栏（128px 那栏放不下 release 号），桌面和手机都是一句话在上、按钮在下 */
-.cv .st-r.up-head{display:flex;flex-direction:column;align-items:stretch;gap:12px;grid-template-columns:none}
-.cv .up-hl{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
-.cv .up-big{font-size:16px;font-weight:600;color:var(--t1)}
-.cv .up-big.on{color:var(--accent-t)}
-.cv .up-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.cv .up-confirm{display:flex;flex-direction:column;gap:8px}
-.cv .up-cq{font-size:13px;line-height:1.55;color:var(--t2)}
-.cv .up-v{display:flex;flex-direction:column;gap:4px;min-width:0;padding-top:4px}
-.cv .up-bad{font-size:12px;line-height:1.5;color:var(--fail)}
-.cv .up-tail .st-link svg{width:14px;height:14px}
-.cv .up-pre{margin:8px 0 0;padding:8px 12px;border-radius:6px;background:var(--bg-subtle);font-size:12px;line-height:1.5;color:var(--t2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
-.cv .up-list{list-style:none;margin:0;padding:0}
-.cv .up-ch{display:flex;align-items:baseline;gap:12px;padding:8px 16px;border-top:1px solid var(--line);font-size:13px;line-height:1.5}
-.cv .up-ch:first-child{border-top:0}
-.cv .up-sha{font-family:var(--mono,ui-monospace,monospace);font-size:12px;color:var(--t3)}
-.cv .up-subj{flex:1;min-width:0;color:var(--t1);overflow-wrap:anywhere}
-.cv .up-meta{font-size:12px;color:var(--t3)}
-.cv .up-about{margin-top:20px}
-.cv .up-about-body{padding-top:8px}
-@media (max-width:767px){
-  .cv .up-ch{flex-wrap:wrap;gap:4px 8px}
-  .cv .up-subj{flex-basis:100%;order:3}
+/* 「版本与更新」（Upgrade.tsx）和侧栏、手机底栏「设置」旁的“有新版本”小标记。全量 @layer ui / @layer phone 与 --ui-* 令牌 */
+@layer ui {
+  /* .st-r.up-head：盖过设置页 .st-r 的两栏（128px 那栏放不下 release 号），桌面和手机都是一句话在上、按钮在下 */
+  .cv .st-r.up-head{display:flex;flex-direction:column;align-items:stretch;gap:12px;grid-template-columns:none}
+  .cv .up-hl{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+  .cv .up-big{font-size:16px;font-weight:600;color:var(--ui-ink)}
+  .cv .up-big.on{color:var(--ui-brand-ink)}
+  .cv .up-acts{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .cv .up-confirm{display:flex;flex-direction:column;gap:8px}
+  .cv .up-cq{font-size:13px;line-height:1.55;color:var(--ui-ink-2)}
+  .cv .up-v{display:flex;flex-direction:column;gap:4px;min-width:0;padding-top:4px}
+  .cv .up-bad{font-size:12px;line-height:1.5;color:var(--ui-err-ink)}
+  .cv .up-tail .st-link svg{width:14px;height:14px}
+  .cv .up-pre{margin:8px 0 0;padding:8px 12px;border-radius:var(--ui-r-ctl);background:var(--ui-field);font-size:12px;line-height:1.5;color:var(--ui-ink-2);white-space:pre-wrap;overflow-wrap:anywhere;max-height:260px;overflow:auto}
+  .cv .up-list{list-style:none;margin:0;padding:0}
+  .cv .up-ch{display:flex;align-items:baseline;gap:12px;padding:8px 16px;border-top:1px solid var(--ui-line);font-size:13px;line-height:1.5}
+  .cv .up-ch:first-child{border-top:0}
+  .cv .up-sha{font-family:var(--mono,ui-monospace,monospace);font-size:12px;color:var(--ui-ink-3)}
+  .cv .up-subj{flex:1;min-width:0;color:var(--ui-ink);overflow-wrap:anywhere}
+  .cv .up-meta{font-size:12px;color:var(--ui-ink-3)}
+  .cv .up-about{margin-top:20px}
+  .cv .up-about-body{padding-top:8px}
+
+  /* 组件状态双卡、运行环境托管摘要行、告警与原始提交汇总条 */
+  .cv .up-comps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0}
+  .cv .up-comp{border:1px solid var(--ui-line);border-radius:var(--ui-r-card);background:var(--ui-surface);padding:12px 16px;display:flex;flex-direction:column;gap:4px}
+  .cv .up-comp-h{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;font-weight:600;color:var(--ui-ink)}
+  .cv .up-comp-v{font-family:var(--mono);font-size:12px;color:var(--ui-ink-2);overflow-wrap:anywhere}
+  .cv .up-comp-s{font-size:12px;color:var(--ui-ink-3)}
+  .cv .up-host{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin:-4px 0 12px;font-size:12px}
+  .cv .up-host-l{font-weight:600;color:var(--ui-ink)}
+  .cv .up-host-s{color:var(--ui-ink-3);min-width:0;overflow-wrap:anywhere}
+  .cv .up-warn{margin-top:8px;padding:8px 12px;border-radius:var(--ui-r-ctl);background:var(--ui-warn-tint);color:var(--ui-warn-ink);font-size:12px;line-height:1.5}
+  .cv .up-summary{margin:12px 0 8px;padding:12px 16px;border:1px solid var(--ui-line);border-radius:var(--ui-r-card);background:var(--ui-tray);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  .cv .up-summary-t{font-size:13px;color:var(--ui-ink)}
+
+  /* 侧栏底部「设置」旁：有新版本时一小块品牌色字（不是橙色：不是在等你），点它直接进「更新」页签 */
+  .cv .up-new{font-size:12px;font-weight:500;color:var(--ui-brand-ink);padding:2px 8px;border-radius:var(--ui-r-pill);border:1px solid color-mix(in srgb,var(--ui-brand) 40%,transparent)}
+  .cv .up-new:hover{color:var(--ui-ink)}
+  /* 收窄的侧栏、手机底栏：「设置」图标右上角一个小圆点 */
+  .cv .sidelink{position:relative}
+  .cv .up-dot{position:absolute;top:6px;left:calc(50% + 6px);width:7px;height:7px;border-radius:50%;background:var(--ui-brand)}
+  /* 设置页签「更新」字后面的小圆点 */
+  .cv .up-tabdot{display:inline-block;width:6px;height:6px;margin-left:4px;vertical-align:super;border-radius:50%;background:var(--ui-brand)}
+  .cv .sidelink .up-dot{top:14px;left:calc(50% + 4px)}
+  /* 记忆待审核：橙色，等你定的 */
+  .cv .sidelink .a-badge{margin-left:2px}
+  .cv .mem-dot{position:absolute;top:14px;left:calc(50% - 11px);width:7px;height:7px;border-radius:50%;background:var(--ui-warn)}
+  .cv .nb-tabs .up-dot.l{left:auto;right:calc(50% + 6px)}
+
+  /* v71：版本发布说明区块 */
+  .cv .up-rels{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+  .cv .up-rel{padding:12px 16px;border:1px solid var(--ui-line);border-radius:var(--ui-r-card);background:var(--ui-surface)}
+  .cv .up-rel-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
+  .cv .up-rel-t{font-size:13px;font-weight:600;color:var(--ui-ink)}
+  .cv .up-rel-ul{margin:4px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.55;color:var(--ui-ink-2)}
+  .cv .up-rel-brk{margin-top:8px;padding:6px 10px;border-radius:var(--ui-r-ctl);background:var(--ui-warn-tint);font-size:12px;line-height:1.5;color:var(--ui-ink-2)}
+  .cv .up-rel-bl{font-weight:600;color:var(--ui-warn-ink)}
+
+  /* 结构化拦下原因清单：与设置页色调一致，逐条展示原因与处理建议 */
+  .cv .up-blockers{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+  .cv .up-blocker{padding:8px 12px;border-radius:var(--ui-r-card);border:1px solid color-mix(in srgb,var(--ui-err) 24%,var(--ui-line));background:var(--ui-err-tint);display:flex;flex-direction:column;gap:2px}
+  .cv .up-blocker-t{font-size:13px;font-weight:600;line-height:1.45;color:var(--ui-ink)}
+  .cv .up-blocker-d{font-size:12px;line-height:1.5;color:var(--ui-ink-2);overflow-wrap:anywhere}
+  .cv .up-blocker-a{font-size:12px;line-height:1.5;color:var(--ui-ink-3)}
 }
 
-/* 侧栏底部「设置」旁：有新版本时一小块品牌色字（不是橙色：不是在等你），点它直接进「更新」页签 */
-.cv .up-new{font-size:12px;font-weight:500;color:var(--accent-t);padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--accent-t) 40%,transparent)}
-.cv .up-new:hover{color:var(--t1)}
-/* 收窄的侧栏、手机底栏：「设置」图标右上角一个小圆点 */
-.cv .sidelink{position:relative}
-.cv .up-dot{position:absolute;top:6px;left:calc(50% + 6px);width:7px;height:7px;border-radius:50%;background:var(--accent-t)}
-/* 设置页签「更新」字后面的小圆点 */
-.cv .up-tabdot{display:inline-block;width:6px;height:6px;margin-left:4px;vertical-align:super;border-radius:50%;background:var(--accent-t)}
-.cv .sidelink .up-dot{top:14px;left:calc(50% + 4px)}
-/* 记忆待审核（T985：「记忆」收进设置目录后挂在「设置」上）：橙色，等你定的；展开的侧栏是字后面的小数字，收窄的侧栏是图标左上角的小圆点
-   （更新的圆点在右上，两样同时有也不叠），手机底栏是右上角的数字，同时有新版本时更新的圆点挪到左上 */
-.cv .sidelink .a-badge{margin-left:2px}
-.cv .mem-dot{position:absolute;top:14px;left:calc(50% - 11px);width:7px;height:7px;border-radius:50%;background:var(--wait)}
-.cv .nb-tabs .up-dot.l{left:auto;right:calc(50% + 6px)}
-
-/* v71：版本发布说明区块 */
-.cv .up-rels{display:flex;flex-direction:column;gap:10px;margin:12px 0}
-.cv .up-rel{padding:12px 16px;border:1px solid var(--line);border-radius:10px;background:var(--s1,transparent)}
-.cv .up-rel-h{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:6px}
-.cv .up-rel-t{font-size:13px;font-weight:600;color:var(--t1)}
-.cv .up-rel-ul{margin:4px 0 0;padding-left:16px;display:flex;flex-direction:column;gap:4px;font-size:13px;line-height:1.55;color:var(--t2)}
-.cv .up-rel-brk{margin-top:8px;padding:6px 10px;border-radius:6px;background:var(--s2,rgba(127,127,127,.08));font-size:12px;line-height:1.5;color:var(--t2)}
-.cv .up-rel-bl{font-weight:600;color:var(--wait)}
-
-/* 结构化拦下原因清单：与设置页色调一致，逐条展示原因与处理建议 */
-.cv .up-blockers{list-style:none;margin:4px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
-.cv .up-blocker{padding:8px 12px;border-radius:8px;border:1px solid color-mix(in srgb,var(--fail) 24%,var(--line));background:color-mix(in srgb,var(--fail) 6%,transparent);display:flex;flex-direction:column;gap:2px}
-.cv .up-blocker-t{font-size:13px;font-weight:600;line-height:1.45;color:var(--t1)}
-.cv .up-blocker-d{font-size:12px;line-height:1.5;color:var(--t2);overflow-wrap:anywhere}
-.cv .up-blocker-a{font-size:12px;line-height:1.5;color:var(--t3)}
+@layer phone {
+  @media (max-width:767px){
+    .cv .up-ch{flex-wrap:wrap;gap:4px 8px}
+    .cv .up-subj{flex-basis:100%;order:3}
+    .cv .up-comps{grid-template-columns:minmax(0,1fr)}
+  }
+}

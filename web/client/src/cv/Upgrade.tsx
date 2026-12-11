@@ -162,8 +162,8 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
         data-testid="upgrade-about-toggle"
       >
         {aboutOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-        <span>关于与能力</span>
-        <span className="ws-adv-sub">这台机器 · 开了哪些功能 · 扩展</span>
+        <span>关于本机</span>
+        <span className="ws-adv-sub">主机 · 运行环境 · 托管 · 扩展</span>
       </button>
       {aboutOpen ? (
         <div className="up-about-body">

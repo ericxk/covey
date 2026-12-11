@@ -1,16 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, Info, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { HomeCheck, SettingsHomePage, SettingsResponse, SettingsOp, HomeCheckPayload, HomeConfigPayload, HomeSetPayload } from '@shared/api.interface';
 import { newOpId, SETTINGS_KEY } from '@client/src/hooks/use-workbench';
+import { Drawer, DrawerContent, DrawerTitle } from '@/components/ui/drawer';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { sendOp, type OpResult } from './sendOp';
 import { opWords } from './opWords';
 import { useTick } from './ui';
 import * as W from './workspace';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Sheet } from './m/Sheet';
-import { useBackgroundInert } from './bgInert';
 import './m/board-settings.css';
 
 /* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px；手机上是统一的底部弹层（m/Sheet.tsx），
@@ -34,8 +34,6 @@ const CheckIcon: React.FC<{ tone: W.CheckRow['tone'] }> = ({ tone }) =>
 export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; start: string; onClose: () => void }> = ({ home, running, start, onClose }) => {
   const qc = useQueryClient();
   const now: number = useTick(1000);
-  const desktopInert: boolean = useIsDesktop();
-  useBackgroundInert(desktopInert);
   const [input, setInput] = useState<string>(start);
   const [checking, setChecking] = useState<boolean>(false);
   const [res, setRes] = useState<Result | null>(null);
@@ -48,17 +46,6 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
   const latest = useRef<string>('');
   const box = useRef<HTMLInputElement | null>(null);
   const desktop: boolean = useIsDesktop();
-
-  // 底部弹层自己管 Esc 和聚焦；电脑上的抽屉在这里管
-  useEffect(() => {
-    if (!desktop) return undefined;
-    box.current?.focus();
-    const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [onClose, desktop]);
 
   // 停笔 400ms 查一次；后来又改了的，之前那次的结果不要
   useEffect(() => {
@@ -199,23 +186,32 @@ export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; sta
       </Sheet>
     );
   }
-  const ui = (
+  return (
     <>
-      <div className="ws-scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="ws-drawer" role="dialog" aria-modal="true" aria-label="更改主目录" data-testid="home-drawer">
-        <div className="ws-dh">
-          <h3>更改主目录</h3>
-          <button type="button" className="x" onClick={onClose} aria-label="关闭"><X /></button>
-        </div>
-        <div className="ws-db">{fields}</div>
-        {warn}
-        <div className="ws-df">
-          <span className={`n${bad ? ' bad' : ''}`} data-testid="home-drawer-foot">{foot}</span>
-          <button type="button" className="btn" onClick={onClose}>取消</button>
-          <button type="button" className="btn pri" disabled={!ok} onClick={() => void save()} data-testid="home-drawer-save">{sending ? '保存中…' : '保存并重启 Covey'}</button>
-        </div>
-      </aside>
+      <RouteCloseGuard open onClose={onClose} />
+      <Drawer open onOpenChange={(next: boolean) => { if (!next) onClose(); }} side="right">
+        <DrawerContent
+          closable={false}
+          noPadding
+          initialFocus={box}
+          aria-label="更改主目录"
+          data-testid="home-drawer"
+          className="ws-drawer"
+        >
+          <DrawerTitle className="sr-only">更改主目录</DrawerTitle>
+          <div className="ws-dh">
+            <h3>更改主目录</h3>
+            <button type="button" className="x" onClick={onClose} aria-label="关闭"><X /></button>
+          </div>
+          <div className="ws-db">{fields}</div>
+          {warn}
+          <div className="ws-df">
+            <span className={`n${bad ? ' bad' : ''}`} data-testid="home-drawer-foot">{foot}</span>
+            <button type="button" className="btn" onClick={onClose}>取消</button>
+            <button type="button" className="btn pri" disabled={!ok} onClick={() => void save()} data-testid="home-drawer-save">{sending ? '保存中…' : '保存并重启 Covey'}</button>
+          </div>
+        </DrawerContent>
+      </Drawer>
     </>
   );
-  return createPortal(ui, document.querySelector('.cv') ?? document.body);
 };

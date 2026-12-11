@@ -19,16 +19,16 @@ const SRC = path.resolve(__dirname, '..', 'client', 'src');
 
 /** 包进 legacy 的旧样式表（相对 client/src） */
 const LEGACY = Object.freeze([
-  'cv/boardrail.css', 'cv/brief.css', 'cv/collab.css',
-  'cv/composer.css', 'cv/devicemonitor.css',
-  'cv/images.css', 'cv/jumprail.css', 'cv/launch.css', 'cv/look.gen.css', 'cv/mainmemory.css',
-  'cv/memory.css', 'cv/memorycanvas.css', 'cv/memorycenter.css', 'cv/mproj.css',
+  'cv/boardrail.css', 'cv/brief.css',
+  'cv/composer.css',
+  'cv/images.css', 'cv/jumprail.css', 'cv/launch.css', 'cv/look.gen.css',
+  'cv/mproj.css',
   'cv/panes.css', 'cv/projectmenu.css', 'cv/projects.css', 'cv/queuedBubbles.css',
-  'cv/quota.css', 'cv/rail.css', 'cv/recover.css', 'cv/repos.css', 'cv/rich.css',
-  'cv/room.css', 'cv/schedules.css', 'cv/search.css', 'cv/settings.css',
+  'cv/rail.css', 'cv/recover.css', 'cv/rich.css',
+  'cv/room.css', 'cv/schedules.css', 'cv/search.css',
   'cv/table.css',
-  'cv/unread.css', 'cv/upgrade.css', 'cv/usage.css',
-  'cv/webops.css', 'cv/workspace.css',
+  'cv/unread.css',
+  'cv/webops.css',
 ]);
 const LEGACY_SET = new Set(LEGACY);
 const OUTSIDE = new Set(['charset', 'import', 'namespace']);

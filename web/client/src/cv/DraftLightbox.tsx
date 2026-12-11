@@ -1,10 +1,10 @@
-/** 输入框草稿里的附件图点开看大图（从 Composer.tsx 搬出来，T1171）。 */
+/** 输入框草稿里的附件图点开看大图（基于 Base UI Dialog 全屏灯箱）。 */
 import React, { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ExternalLink, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { blobOf, type Attachment } from './attachments';
-import { useBackgroundInert } from './bgInert';
-import { portalRoot } from './useFloatingPop';
+import { isDialogCoveredByHigherModal } from './avatarPicker';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import './lightbox.css';
 
@@ -12,10 +12,10 @@ import './lightbox.css';
 export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ items, at, onAt, onClose }) => {
   const a: Attachment = items[at];
   const n: number = items.length;
+  const dialogRef = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState<string>('');
   const zoom = useRef<ZoomHandle>(null);
   const [big, setBig] = useState<boolean>(false);
-  useBackgroundInert(true);
   useEffect(() => setBig(false), [at]);
   useEffect(() => {
     const f: File | undefined = blobOf(a.key);
@@ -29,44 +29,59 @@ export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i
   }, [a.key, a.thumb]);
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      } else if (e.key === 'ArrowLeft' && n > 1) onAt((at - 1 + n) % n);
+      if (e.defaultPrevented || isDialogCoveredByHigherModal(dialogRef.current)) return;
+      if (e.key === 'ArrowLeft' && n > 1) onAt((at - 1 + n) % n);
       else if (e.key === 'ArrowRight' && n > 1) onAt((at + 1) % n);
       else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
       else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
       else if (e.key === '0' && !e.ctrlKey && !e.metaKey) zoom.current?.reset();
     };
-    window.addEventListener('keydown', key, true);
-    const overflow: string = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      window.removeEventListener('keydown', key, true);
-      document.body.style.overflow = overflow;
-    };
-  }, [at, n, onAt, onClose]);
-  return createPortal(
-    <div className="lbx" role="dialog" aria-modal="true" aria-label="看大图" onClick={() => { if (!big) onClose(); }}>
-      <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
-        <span className="lbx-note">{a.name}{blobOf(a.key) ? '' : '（刷新过页面，只剩小图）'}</span>
-        {url ? (
-          <button type="button" className="lbx-btn" onClick={() => zoom.current?.toggle()} title={big ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'} aria-label={big ? '回原样' : '放大'}>
-            {big ? <ZoomOut /> : <ZoomIn />}
-          </button>
-        ) : null}
-        {url && blobOf(a.key) ? (
-          <a className="lbx-btn" href={url} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开"><ExternalLink /></a>
-        ) : null}
-        <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭"><X /></button>
-      </div>
-      {url ? (
-        <ZoomStage ref={zoom} src={url} alt={a.name} resetKey={`${a.key}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? (d: -1 | 1) => onAt((at + d + n) % n) : undefined} onZoomed={setBig} />
-      ) : (
-        <div className="lbx-stage"><span className="lbx-gone">没有预览</span></div>
-      )}
-    </div>,
-    portalRoot(),
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [at, n, onAt]);
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (details.reason === 'escape-key' && isDialogCoveredByHigherModal(dialogRef.current)) {
+            details.cancel();
+            return;
+          }
+          onClose();
+        }}
+      >
+        <DialogFullscreenContent
+          ref={dialogRef}
+          title="看大图"
+          zLayer="viewer"
+          className="lbx"
+          aria-label="看大图"
+          data-testid="draft-lightbox"
+          onClick={() => { if (!big) onClose(); }}
+        >
+          <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+            <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
+            <span className="lbx-note">{a.name}{blobOf(a.key) ? '' : '（刷新过页面，只剩小图）'}</span>
+            {url ? (
+              <button type="button" className="lbx-btn" onClick={() => zoom.current?.toggle()} title={big ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'} aria-label={big ? '回原样' : '放大'}>
+                {big ? <ZoomOut /> : <ZoomIn />}
+              </button>
+            ) : null}
+            {url && blobOf(a.key) ? (
+              <a className="lbx-btn" href={url} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开"><ExternalLink /></a>
+            ) : null}
+            <button type="button" className="lbx-btn" onClick={onClose} title="关闭（Esc）" aria-label="关闭"><X /></button>
+          </div>
+          {url ? (
+            <ZoomStage ref={zoom} src={url} alt={a.name} resetKey={`${a.key}-${at}`} onBackdrop={onClose} onSwipe={n > 1 ? (d: -1 | 1) => onAt((at + d + n) % n) : undefined} onZoomed={setBig} />
+          ) : (
+            <div className="lbx-stage"><span className="lbx-gone">没有预览</span></div>
+          )}
+        </DialogFullscreenContent>
+      </Dialog>
+    </>
   );
 };

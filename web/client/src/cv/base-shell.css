@@ -460,6 +460,8 @@
     font-size: 13px;
     font-weight: 500;
     line-height: 1;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     flex: none;
     cursor: pointer;
     transition-property: none;
@@ -467,7 +469,6 @@
 
   .cv .btn > span {
     min-width: 0;
-    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }

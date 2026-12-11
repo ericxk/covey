@@ -5,18 +5,18 @@
  * - 距底 24px 内自动跟随新行，翻看历史不抢滚；纯浏览器端复制与 .log 导出。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Copy, Download, Maximize2, Minimize2, Pause, Play, RefreshCw, ShieldAlert, X } from 'lucide-react';
 import type { PluginLogLine, PluginLogsResult } from '@shared/api.interface';
 import { getServerDegraded } from '@client/src/api/workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId } from '@client/src/hooks/use-workbench';
+import { Drawer, DrawerContent, DrawerTitle } from '@/components/ui/drawer';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
 import { toast } from 'sonner';
 import { formatLogClock, splitRedactedText } from '../plugins';
 import { sendOp } from '../sendOp';
-import { portalRoot } from '../useFloatingPop';
 
 const AUTO_REFRESH_MS = 3000;
 const AUTO_REFRESH_MAX_MS = 3 * 60 * 1000;
@@ -109,7 +109,6 @@ export const PluginLogsDrawer: React.FC<{
     stickBottomRef.current = true;
     void fetchLogs(false);
   }, [open, pluginId, src, query, fetchLogs]);
-  useEscapeClose(open, onClose);
 
   // 关闭时停止自动刷新
   useEffect(() => {
@@ -215,133 +214,140 @@ export const PluginLogsDrawer: React.FC<{
 
   if (!open) return null;
 
-  const content = (
-    <div
-      className={desktop ? 'plg-drawer-scrim top-drawer' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <section
-        className={desktop ? `plg-drawer${wide ? ' plg-drawer-wide' : ''}` : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${pluginName} 脱敏日志`}
-        data-testid="plugin-logs-drawer"
-      >
-        <header className="plg-drawer-hd">
-          <div className="plg-drawer-hdt">
-            <h3>{pluginName} · 脱敏日志</h3>
-            <span className="plg-drawer-sub">
-              {kept > 0 ? `当前内存留存 ${kept} 行` : '按需从本机 Bridge 拉取'}
-              {truncated ? ' · 更早日志已轮转' : ''}
-            </span>
-          </div>
-          <div className="plg-drawer-acts">
-            {desktop ? (
-              <button
-                type="button"
-                className="plg-ico-close"
-                aria-label={wide ? '恢复默认宽度' : '扩宽查看'}
-                title={wide ? '恢复默认宽度' : '扩宽查看'}
-                onClick={() => setWide((v: boolean) => !v)}
-              >
-                {wide ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
-              </button>
-            ) : null}
-            <button type="button" className="plg-ico-close" aria-label="关闭日志抽屉" onClick={onClose}>
-              <X aria-hidden="true" />
-            </button>
-          </div>
-        </header>
-        <div className="plg-drawer-bd">
-          <div className="plg-notice neutral" data-testid="logs-redaction-banner">
-            <ShieldAlert aria-hidden="true" />
-            <span>最多保留近 2000 行（重启清空），敏感凭据入环前已脱敏为 ***</span>
-          </div>
-          <div className="plg-log-tools">
-            <div className="st-seg" role="group" aria-label="日志来源筛选">
-              {([
-                ['all', '全部'],
-                ['program', '插件进程'],
-                ['hub', '宿主事件'],
-              ] as const).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={src === k ? 'on' : ''}
-                  aria-pressed={src === k}
-                  onClick={() => setSrc(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <input
-              type="search"
-              className="plg-input plg-log-search"
-              value={queryInput}
-              placeholder="过滤关键词…"
-              aria-label="过滤日志关键词"
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQueryInput(e.target.value)}
-            />
-          </div>
-          <div className="plg-log-actions">
-            <button type="button" className="btn sm" disabled={loading} onClick={() => void fetchLogs(false)}>
-              <RefreshCw className={loading ? 'plg-spin' : undefined} aria-hidden="true" />
-              <span>刷新</span>
-            </button>
+  const subText = `${kept > 0 ? `当前内存留存 ${kept} 行` : '按需从本机 Bridge 拉取'}${truncated ? ' · 更早日志已轮转' : ''}`;
+  const drawerBody = (
+    <div className="plg-drawer-bd">
+      <div className="plg-notice neutral" data-testid="logs-redaction-banner">
+        <ShieldAlert aria-hidden="true" />
+        <span>最多保留近 2000 行（重启清空），敏感凭据入环前已脱敏为 ***</span>
+      </div>
+      <div className="plg-log-tools">
+        <div className="st-seg" role="group" aria-label="日志来源筛选">
+          {([
+            ['all', '全部'],
+            ['program', '插件进程'],
+            ['hub', '宿主事件'],
+          ] as const).map(([k, label]) => (
             <button
+              key={k}
               type="button"
-              className={`btn sm${autoOn ? ' pri' : ''}`}
-              aria-pressed={autoOn}
-              onClick={toggleAuto}
+              className={src === k ? 'on' : ''}
+              aria-pressed={src === k}
+              onClick={() => setSrc(k)}
             >
-              {autoOn ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-              <span>{autoOn ? '停止自动刷新' : '自动刷新（3 秒）'}</span>
+              {label}
             </button>
-            <span className="plg-flex-spacer" />
-            <button type="button" className="btn sm" disabled={!visibleLines.length} onClick={() => void copyLogs()}>
-              <Copy aria-hidden="true" />
-              <span>复制当前日志</span>
-            </button>
-            <button type="button" className="btn sm" disabled={!visibleLines.length} onClick={exportLogs}>
-              <Download aria-hidden="true" />
-              <span>导出 .log</span>
-            </button>
-          </div>
-          {autoPausedNote ? <p className="plg-log-note">{autoPausedNote}</p> : null}
-          {err ? (
-            <div className="plg-notice fail" role="alert">
-              <span>{err}</span>
-            </div>
-          ) : null}
-          <div ref={boxRef} className="plg-log-box" onScroll={onScroll} data-testid="plugin-logs-viewport">
-            {loading && !visibleLines.length ? (
-              <div className="plg-log-empty">正在读取脱敏日志…</div>
-            ) : !visibleLines.length ? (
-              <div className="plg-log-empty">还没有匹配的日志记录</div>
-            ) : (
-              visibleLines.map((line: PluginLogLine) => (
-                <div key={line.seq} className="plg-log-line">
-                  <span className="plg-log-ts">{formatLogClock(line.at)}</span>
-                  <span className={`plg-log-src short ${line.src}`}>{line.src === 'hub' ? '宿主' : '插件'}</span>
-                  <span className="plg-log-txt">
-                    {splitRedactedText(line.text).map((seg, i: number) =>
-                      seg.redacted
-                        ? <mark key={i} className="plg-log-redacted">{seg.text}</mark>
-                        : <React.Fragment key={i}>{seg.text}</React.Fragment>,
-                    )}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
+          ))}
         </div>
-      </section>
+        <input
+          type="search"
+          className="plg-input plg-log-search"
+          value={queryInput}
+          placeholder="过滤关键词…"
+          aria-label="过滤日志关键词"
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQueryInput(e.target.value)}
+        />
+      </div>
+      <div className="plg-log-actions">
+        <button type="button" className="btn sm" disabled={loading} onClick={() => void fetchLogs(false)}>
+          <RefreshCw className={loading ? 'plg-spin' : undefined} aria-hidden="true" />
+          <span>刷新</span>
+        </button>
+        <button
+          type="button"
+          className={`btn sm${autoOn ? ' pri' : ''}`}
+          aria-pressed={autoOn}
+          onClick={toggleAuto}
+        >
+          {autoOn ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+          <span>{autoOn ? '停止自动刷新' : '自动刷新（3 秒）'}</span>
+        </button>
+        <span className="plg-flex-spacer" />
+        <button type="button" className="btn sm" disabled={!visibleLines.length} onClick={() => void copyLogs()}>
+          <Copy aria-hidden="true" />
+          <span>复制当前日志</span>
+        </button>
+        <button type="button" className="btn sm" disabled={!visibleLines.length} onClick={exportLogs}>
+          <Download aria-hidden="true" />
+          <span>导出 .log</span>
+        </button>
+      </div>
+      {autoPausedNote ? <p className="plg-log-note">{autoPausedNote}</p> : null}
+      {err ? (
+        <div className="plg-notice fail" role="alert">
+          <span>{err}</span>
+        </div>
+      ) : null}
+      <div ref={boxRef} className="plg-log-box" onScroll={onScroll} data-testid="plugin-logs-viewport">
+        {loading && !visibleLines.length ? (
+          <div className="plg-log-empty">正在读取脱敏日志…</div>
+        ) : !visibleLines.length ? (
+          <div className="plg-log-empty">还没有匹配的日志记录</div>
+        ) : (
+          visibleLines.map((line: PluginLogLine) => (
+            <div key={line.seq} className="plg-log-line">
+              <span className="plg-log-ts">{formatLogClock(line.at)}</span>
+              <span className={`plg-log-src short ${line.src}`}>{line.src === 'hub' ? '宿主' : '插件'}</span>
+              <span className="plg-log-txt">
+                {splitRedactedText(line.text).map((seg, i: number) =>
+                  seg.redacted
+                    ? <mark key={i} className="plg-log-redacted">{seg.text}</mark>
+                    : <React.Fragment key={i}>{seg.text}</React.Fragment>,
+                )}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
     </div>
   );
 
-  return createPortal(content, portalRoot());
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={onClose} />
+        <Drawer open={open} onOpenChange={(next: boolean) => { if (!next) onClose(); }} side="right">
+          <DrawerContent
+            closable={false}
+            noPadding
+            aria-label={`${pluginName} 脱敏日志`}
+            data-testid="plugin-logs-drawer"
+            className={`plg-drawer plg-drawer-base${wide ? ' plg-drawer-wide' : ''}`}
+          >
+            <DrawerTitle className="sr-only">{pluginName} · 脱敏日志</DrawerTitle>
+            <header className="plg-drawer-hd">
+              <div className="plg-drawer-hdt">
+                <h3>{pluginName} · 脱敏日志</h3>
+                <span className="plg-drawer-sub">{subText}</span>
+              </div>
+              <div className="plg-drawer-acts">
+                <button
+                  type="button"
+                  className="plg-ico-close"
+                  aria-label={wide ? '恢复默认宽度' : '扩宽查看'}
+                  title={wide ? '恢复默认宽度' : '扩宽查看'}
+                  onClick={() => setWide((v: boolean) => !v)}
+                >
+                  {wide ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+                </button>
+                <button type="button" className="plg-ico-close" aria-label="关闭日志抽屉" onClick={onClose}>
+                  <X aria-hidden="true" />
+                </button>
+              </div>
+            </header>
+            {drawerBody}
+          </DrawerContent>
+        </Drawer>
+      </>
+    );
+  }
+
+  return (
+    <Sheet open={open} onClose={onClose} title={`${pluginName} · 脱敏日志`} className="plg-sheet">
+      <div className="plg-sheet-inner" data-testid="plugin-logs-drawer">
+        <p className="plg-sheet-sub">{subText}</p>
+        {drawerBody}
+      </div>
+    </Sheet>
+  );
 };

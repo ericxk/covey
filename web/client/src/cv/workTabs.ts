@@ -771,7 +771,7 @@ export function isEditableElement(target: EventTarget | null): boolean {
 
 const MODAL_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [data-radix-popper-content-wrapper], .sp-more-pop, .lb';
 const ACTIVE_MODAL_SELECTOR = '[aria-modal="true"]';
-const HIDDEN_OVERLAY_SELECTOR = '.kp-off, [inert], [aria-hidden="true"], [hidden], [data-state="closed"]';
+const HIDDEN_OVERLAY_SELECTOR = '.kp-off, [inert], [aria-hidden="true"], [hidden], [data-state="closed"], [data-closed], [data-ending-style]';
 
 type RectLike = { width: number; height: number };
 
@@ -810,6 +810,8 @@ function isHiddenOverlayNode(node: OverlayNodeLike | null | undefined): boolean 
     node.getAttribute?.('aria-hidden') === 'true'
     || node.getAttribute?.('inert') != null
     || node.getAttribute?.('data-state') === 'closed'
+    || node.getAttribute?.('data-closed') != null
+    || node.getAttribute?.('data-ending-style') != null
   ) {
     return true;
   }

@@ -32,7 +32,7 @@ export const floatingPopup = cn(
 );
 
 export type PopoverContentProps = WithClassName<React.ComponentProps<typeof BasePopover.Popup>> &
-  Pick<React.ComponentProps<typeof BasePopover.Positioner>, 'side' | 'align' | 'sideOffset' | 'alignOffset'> & {
+  Pick<React.ComponentProps<typeof BasePopover.Positioner>, 'side' | 'align' | 'sideOffset' | 'alignOffset' | 'anchor'> & {
     /** 标题（读屏读它；不要可以不传） */
     title?: React.ReactNode;
   };
@@ -43,13 +43,14 @@ export function PopoverContent({
   align = 'center',
   sideOffset = 6,
   alignOffset,
+  anchor,
   title,
   children,
   ...props
 }: PopoverContentProps): React.ReactElement {
   return (
     <BasePopover.Portal container={cvContainer}>
-      <BasePopover.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={8} className="z-(--z-popover) outline-none">
+      <BasePopover.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} anchor={anchor} collisionPadding={8} className="z-(--z-popover) outline-none">
         <BasePopover.Popup data-slot="popover" className={cn(floatingPopup, 'max-w-[calc(100vw-16px)] p-3', className)} {...props}>
           {title ? <BasePopover.Title className="mb-2 text-[14px] font-semibold text-ink">{title}</BasePopover.Title> : null}
           {children}

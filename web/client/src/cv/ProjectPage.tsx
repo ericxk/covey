@@ -22,7 +22,7 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, proj
 import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
-import { ProjectMenu, ProjectOps, reopenProject } from './ProjectOps';
+import { ProjectMenu, ProjectOps, reopenProject, type ProjectMenuView } from './ProjectOps';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
 import { ProjectTitleEdit } from './TitleEdit';
@@ -436,6 +436,24 @@ const ProjectPage: React.FC = () => {
     void ProjectBriefOne.preload().catch(() => undefined);
   }, 1500), []);
 
+  const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null);
+  const [narrowTabs, setNarrowTabs] = useState<boolean>(false);
+  useEffect(() => {
+    if (!desktop || !pageEl) {
+      setNarrowTabs(false);
+      return undefined;
+    }
+    const sync = (): void => {
+      const w: number = pageEl.getBoundingClientRect().width;
+      if (w > 0) setNarrowTabs(w <= 360);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(sync);
+    ro.observe(pageEl);
+    return () => ro.disconnect();
+  }, [desktop, pageEl]);
+
   if (!snap) return desktop ? null : (
     <>
       <Head title="专项" back="/lobby" />
@@ -573,8 +591,27 @@ const ProjectPage: React.FC = () => {
         </>
       );
   const railOpen: boolean = desktop && globalNote.open;
+  const menuViews: ProjectMenuView[] | undefined = desktop && narrowTabs ? [
+    { key: 'chat', to: base, label: '对话', icon: <MessageSquare strokeWidth={1.7} aria-hidden="true" />, active: view === 'chat' },
+    {
+      key: 'brief',
+      to: `${base}/brief`,
+      label: '简报',
+      icon: <FileText strokeWidth={1.7} aria-hidden="true" />,
+      active: view === 'brief',
+      onWarm: () => void ProjectBriefOne.preload().catch(() => undefined),
+    },
+    {
+      key: 'memory',
+      to: `${base}/memory`,
+      label: '记忆',
+      icon: <Brain strokeWidth={1.7} aria-hidden="true" />,
+      active: view === 'memory',
+      onWarm: () => void ProjectMemory.preload().catch(() => undefined),
+    },
+  ] : undefined;
   return (
-    <div className={`pj-page${railOpen ? ' rail-open' : ''}`} data-testid="project-page">
+    <div ref={setPageEl} className={`pj-page${railOpen ? ' rail-open' : ''}`} data-testid="project-page">
       <Head
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
         mSub={mobileSub}
@@ -626,7 +663,15 @@ const ProjectPage: React.FC = () => {
                   <span className="pj-new-tx">新话题</span>
                 </Link>
               ) : null}
-              {halted ? null : <ProjectMenu key={p.key} p={p} onRename={startRename} />}
+              {halted && !narrowTabs ? null : (
+                <ProjectMenu
+                  key={p.key}
+                  p={p}
+                  onRename={halted ? undefined : startRename}
+                  views={menuViews}
+                  hideOps={halted}
+                />
+              )}
             </>
           ) : phoneRight
         }

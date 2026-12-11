@@ -4,8 +4,7 @@
  * - PluginModelBindingPicker：4 级联动模型选择器（Harness → 供应商 → 模型 → 思考预算，守 U5 无模糊推荐项）；
  * - PluginRemoteList：远程搜索 + 可选批量项 + 白名单列表（暂停/恢复/原地确认移除）。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, Plus, Search, X } from 'lucide-react';
 import type {
   ModelCatalogHarness,
@@ -18,7 +17,10 @@ import type {
   PluginRemoteListItem,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { portalRoot } from '../useFloatingPop';
+import { Switch } from '@/components/ui/input';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
 import { Confirm } from '../settingsOps';
 import { formatModelBindingLabel, normalizeModelBinding } from '../plugins';
 
@@ -85,17 +87,12 @@ export const ConfirmOffSwitch: React.FC<{
           </div>
         ) : null}
       </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
+      <Switch
+        checked={checked}
         aria-label={label}
-        className={`st-switch${checked ? ' on' : ''}`}
         disabled={Boolean(disabled || busy)}
-        onClick={handleToggle}
-      >
-        <i />
-      </button>
+        onCheckedChange={handleToggle}
+      />
     </div>
   );
 };
@@ -162,9 +159,7 @@ export const PluginModelBindingPicker: React.FC<{
 }) => {
   const desktop: boolean = useIsDesktop();
   const [open, setOpen] = useState<boolean>(false);
-  const [pos, setPos] = useState<{ top: number; left: number; w: number }>({ top: 0, left: 0, w: 320 });
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
+  const close = useCallback(() => setOpen(false), []);
 
   const curBinding = useMemo(() => pickInitialBinding(value, catalog), [value, catalog]);
   const [draft, setDraft] = useState<PluginModelBinding>(curBinding);
@@ -172,48 +167,6 @@ export const PluginModelBindingPicker: React.FC<{
   useEffect(() => {
     if (open) setDraft(pickInitialBinding(value, catalog));
   }, [open, value, catalog]);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    const onDown = (e: MouseEvent): void => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (btnRef.current?.contains(target) || popRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    document.addEventListener('keydown', onKey);
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, [open]);
-
-  const place = (): void => {
-    const r = btnRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const w: number = Math.min(340, window.innerWidth - 24);
-    const estH = 340;
-    const below: number = window.innerHeight - r.bottom - 12;
-    const top: number = below >= estH || below >= r.top
-      ? Math.min(r.bottom + 6, Math.max(12, window.innerHeight - estH - 12))
-      : Math.max(12, r.top - estH - 6);
-    setPos({ top, left: Math.max(12, Math.min(r.right - w, window.innerWidth - w - 12)), w });
-  };
-
-  useEffect(() => {
-    if (!open || !desktop) return undefined;
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
-    };
-  }, [open, desktop]);
 
   // 旧 Bridge 尚未推送 model_catalog 时优雅降级为扁平下拉
   if (!catalog.length) {
@@ -391,10 +344,49 @@ export const PluginModelBindingPicker: React.FC<{
     </div>
   );
 
+  if (desktop) {
+    return (
+      <>
+        <RouteCloseGuard open={open} onClose={close} />
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button
+                type="button"
+                className={`st-mp plg-mb-btn${open ? ' open' : ''}${hasErr ? ' err' : ''}`}
+                aria-label={title}
+                disabled={disabled}
+                data-testid={testId || 'plugin-model-binding-btn'}
+              >
+                <span className="st-mp-v">{summaryLabel}</span>
+                <ChevronDown className="plg-mb-ico" aria-hidden="true" />
+              </button>
+            }
+          />
+          <PopoverContent
+            side="bottom"
+            align="end"
+            sideOffset={6}
+            aria-label={title}
+            data-testid="plugin-model-binding-pop"
+            className="plg-mb-pop plg-mb-pop-base"
+          >
+            <div className="plg-mb-hd">
+              <span className="plg-mb-t">{title}</span>
+              <button type="button" className="plg-mb-x" aria-label="关闭" onClick={close}>
+                <X aria-hidden="true" />
+              </button>
+            </div>
+            {body}
+          </PopoverContent>
+        </Popover>
+      </>
+    );
+  }
+
   return (
     <>
       <button
-        ref={btnRef}
         type="button"
         className={`st-mp plg-mb-btn${open ? ' open' : ''}${hasErr ? ' err' : ''}`}
         aria-haspopup="dialog"
@@ -407,44 +399,9 @@ export const PluginModelBindingPicker: React.FC<{
         <span className="st-mp-v">{summaryLabel}</span>
         <ChevronDown className="plg-mb-ico" aria-hidden="true" />
       </button>
-      {open ? createPortal(
-        desktop ? (
-          <div
-            ref={popRef}
-            className="plg-mb-pop"
-            role="dialog"
-            aria-label={title}
-            data-testid="plugin-model-binding-pop"
-            style={{ top: pos.top, left: pos.left, width: pos.w }}
-          >
-            <div className="plg-mb-hd">
-              <span className="plg-mb-t">{title}</span>
-              <button type="button" className="plg-mb-x" aria-label="关闭" onClick={() => setOpen(false)}>
-                <X aria-hidden="true" />
-              </button>
-            </div>
-            {body}
-          </div>
-        ) : (
-          <div
-            className="plg-sheet-scrim"
-            onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-              if (e.target === e.currentTarget) setOpen(false);
-            }}
-          >
-            <div ref={popRef} className="plg-mb-pop plg-mb-sheet" role="dialog" aria-label={title} data-testid="plugin-model-binding-pop">
-              <div className="plg-mb-hd">
-                <span className="plg-mb-t">{title}</span>
-                <button type="button" className="plg-mb-x" aria-label="关闭" onClick={() => setOpen(false)}>
-                  <X aria-hidden="true" />
-                </button>
-              </div>
-              {body}
-            </div>
-          </div>
-        ),
-        portalRoot(),
-      ) : null}
+      <Sheet open={open} onClose={close} title={title} className="plg-mb-sheet">
+        <div data-testid="plugin-model-binding-pop">{body}</div>
+      </Sheet>
     </>
   );
 };

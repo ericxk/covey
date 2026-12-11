@@ -1,11 +1,12 @@
 /** 设置页的模型按钮（从 Settings.tsx 搬出来，T1171）：一行一颗按钮，点开弹层里是联动的格子。 */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { SettingsRow } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { Sheet } from '../m/Sheet';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
-import { portalRoot, useFloatingPop } from '../useFloatingPop';
 import { formatFollowRow, formatModelRow, pickerLine, providerNameOf } from '../modelName';
 import { role, Grid, Eff } from './parts';
 
@@ -28,27 +29,7 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
     setAhead(found ? { key: row.key, option, rows: found } : null);
   };
   const desktop: boolean = useIsDesktop();
-  const box = useRef<HTMLDivElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
-  const popStyle = useFloatingPop({
-    open,
-    enabled: desktop,
-    triggerRef: box,
-    popRef: pop,
-    width: 440,
-    estHeight: 340,
-    align: 'right',
-    onClose: close,
-  });
-  useEffect(() => {
-    if (!open || desktop) return undefined;
-    const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('keydown', esc);
-    return () => document.removeEventListener('keydown', esc);
-  }, [open, desktop]);
   const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
   const harnessRow: SettingsRow | undefined = of('harness') ?? rows[0];
   const providerRow: SettingsRow | undefined = of('provider');
@@ -61,40 +42,56 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
   const rest: string[] = [...line, compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
   const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
   const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
+  const triggerLabel: string = `${title}：${[head, ...rest].join('，')}`;
+  const triggerContent = (
+    <>
+      <b>{head}</b>
+      {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
+      {saving ? <em className="st-pick-s">保存中</em> : null}
+    </>
+  );
+
+  if (desktop) {
+    return (
+      <div className="st-pickw">
+        <RouteCloseGuard open={open} onClose={close} />
+        <Popover open={open} onOpenChange={setOpen}>
+          <PopoverTrigger
+            render={
+              <button type="button" className={`st-pick${open ? ' on' : ''}`} aria-label={triggerLabel}>
+                {triggerContent}
+              </button>
+            }
+          />
+          <PopoverContent
+            side="bottom"
+            align="end"
+            sideOffset={8}
+            aria-label={title}
+            data-testid="model-picker-pop"
+            className="st-popx st-popx-base"
+          >
+            <div className="st-popx-h">{title}</div>
+            <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+            <Eff text={eff ?? ''} />
+          </PopoverContent>
+        </Popover>
+        {!open && bad ? <Receipt s={bad} cell /> : null}
+      </div>
+    );
+  }
+
   return (
-    <div className="st-pickw" ref={box}>
-      <button type="button" className={`st-pick${open ? ' on' : ''}`} aria-expanded={open} aria-label={`${title}：${[head, ...rest].join('，')}`} onClick={() => setOpen(!open)}>
-        <b>{head}</b>
-        {rest.map((t: string, i: number) => <span key={`${i}-${t}`} className="st-pick-r"><i>·</i>{t}</span>)}
-        {saving ? <em className="st-pick-s">保存中</em> : null}
+    <div className="st-pickw">
+      <button type="button" className={`st-pick${open ? ' on' : ''}`} aria-expanded={open} aria-label={triggerLabel} onClick={() => setOpen(!open)}>
+        {triggerContent}
       </button>
-      {/* 手机上弹层是贴底的一张卡（T1022），电脑上通过 Portal 挂在 .cv 顶层并做安全边界防裁切 */}
-      {open && !desktop ? <div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} /> : null}
-      {open
-        ? desktop
-          ? createPortal(
-              <div
-                ref={pop}
-                className="st-popx st-popx-portal"
-                role="dialog"
-                aria-label={title}
-                data-testid="model-picker-pop"
-                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 440, zIndex: 70, visibility: 'hidden' }}
-              >
-                <div className="st-popx-h">{title}</div>
-                <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
-                <Eff text={eff ?? ''} />
-              </div>,
-              portalRoot(),
-            )
-          : (
-            <div className="st-popx" role="dialog" aria-label={title} data-testid="model-picker-pop">
-              <div className="st-popx-h">{title}</div>
-              <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
-              <Eff text={eff ?? ''} />
-            </div>
-          )
-        : null}
+      <Sheet open={open} onClose={close} title={title} className="st-pick-sheet">
+        <div className="st-popx-sheet" data-testid="model-picker-pop">
+          <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+          <Eff text={eff ?? ''} />
+        </div>
+      </Sheet>
       {!open && bad ? <Receipt s={bad} cell /> : null}
     </div>
   );

@@ -19,6 +19,8 @@ import type {
   SettingsAbout,
 } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Switch } from '@/components/ui/input';
 import { toast } from 'sonner';
 import {
   PLUGINS_TAB,
@@ -55,7 +57,9 @@ export const PluginsTab: React.FC<{
   indexError: boolean;
   about: SettingsAbout | null;
   onRetryIndex: () => void;
-}> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex }) => {
+  onCatalogChange?: (items: readonly PluginCatalogItem[]) => void;
+}> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex, onCatalogChange }) => {
+  const desktop: boolean = useIsDesktop();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
@@ -127,6 +131,10 @@ export const PluginsTab: React.FC<{
     catalogCache = { at: Date.now(), data };
     setCatalog(data);
   }, [supported, qc]);
+
+  useEffect(() => {
+    if (catalog?.items) onCatalogChange?.(catalog.items);
+  }, [catalog, onCatalogChange]);
 
   useEffect(() => {
     if (!supported || sub) return;
@@ -354,21 +362,15 @@ export const PluginsTab: React.FC<{
           </span>
           {item.summary ? <span className="plg-li-desc">{item.summary}</span> : null}
         </span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={item.enabled}
+        <Switch
+          checked={item.enabled}
           aria-label={item.enabled ? `停用${item.name}` : `开启${item.name}`}
-          className={`st-switch plg-li-sw${item.enabled ? ' on' : ''}`}
+          className="plg-li-sw"
           disabled={offline || toggleBusy.has(item.id)}
           data-testid={`plugin-row-switch-${item.id}`}
-          onClick={(e: React.MouseEvent) => {
-            e.stopPropagation();
-            void setEnabled(item, !item.enabled);
-          }}
-        >
-          <i />
-        </button>
+          onClick={(e: React.MouseEvent) => e.stopPropagation()}
+          onCheckedChange={(next: boolean) => void setEnabled(item, next)}
+        />
       </div>
     );
   };
@@ -412,22 +414,25 @@ export const PluginsTab: React.FC<{
     <div className="plg-root plg-list" data-testid="plugins-page">
       <div className="plg-head-row">
         <h2 className="st-ph">{PLUGINS_TAB.label}</h2>
-        <label className="plg-find">
-          <Search aria-hidden="true" />
-          <input
-            type="search"
-            value={searchInput}
-            placeholder="搜索插件"
-            aria-label="搜索插件"
-            data-testid="plugins-search-input"
-            onChange={(e: React.ChangeEvent<HTMLInputElement>) => onSearchChange(e.target.value)}
-          />
-          {searchInput ? (
-            <button type="button" className="plg-find-x" aria-label="清空搜索" onClick={() => onSearchChange('')}>
-              <X aria-hidden="true" />
-            </button>
-          ) : null}
-        </label>
+        {/* 电脑端已由设置左栏唯一搜索框统一检索设置与已安装/市场插件，手机端无左栏才在本页留一只搜索框 */}
+        {!desktop ? (
+          <label className="plg-find">
+            <Search aria-hidden="true" />
+            <input
+              type="search"
+              value={searchInput}
+              placeholder="搜索插件"
+              aria-label="搜索插件"
+              data-testid="plugins-search-input"
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => onSearchChange(e.target.value)}
+            />
+            {searchInput ? (
+              <button type="button" className="plg-find-x" aria-label="清空搜索" onClick={() => onSearchChange('')}>
+                <X aria-hidden="true" />
+              </button>
+            ) : null}
+          </label>
+        ) : null}
       </div>
 
       {offline ? (

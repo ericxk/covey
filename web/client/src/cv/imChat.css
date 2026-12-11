@@ -3485,7 +3485,7 @@
 
   /* 托管壳右下角浮标出现时，发送按钮行和并排右抽屉局部让位 */
   .cv.has-plat-badge .im-composer-bar {
-    padding-right: 108px;
+    padding-right: var(--wm-clear);
   }
 
   .cv:not(.m).has-plat-badge .im-chat-search-body,
@@ -6899,7 +6899,7 @@
   }
 
   .cv.m.has-plat-badge .im-readonly-dock {
-    padding-right: 108px;
+    padding-right: var(--wm-clear);
   }
 
   .cv.m .im-msg-item {
@@ -7087,7 +7087,7 @@
   }
 
   .cv.m.has-plat-badge .im-new-topic-btn {
-    width: calc(100% - 108px);
+    width: calc(100% - var(--wm-clear));
   }
 
   .cv.m .im-topic-title-input {

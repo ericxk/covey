@@ -380,9 +380,9 @@ test('@layer：层外的每条样式规则都算，层里的、@keyframes 里的
 
 test('旧样式表名单里的文件按构建的样子先包进 legacy：它们层外的规则不算，名单外的新文件照算；名单里的自己写 @layer 报错', () => {
   const css = '.cv .a{color:red}\n@media (max-width:767px){.cv .b{color:red}}';
-  assert.equal(cssFindings([['cv/settings.css', css]]).filter((f) => f.rule === 'layer').length, 0);
+  assert.equal(cssFindings([['cv/table.css', css]]).filter((f) => f.rule === 'layer').length, 0);
   assert.deepEqual(cssFindings([['cv/m/x.css', css]]).filter((f) => f.rule === 'layer').map((f) => f.line), [1, 2]);
-  assert.throws(() => cssFindings([['cv/usage.css', '@layer phone{.cv .a{color:red}}']]), /不能自己写 @layer/u);
+  assert.throws(() => cssFindings([['cv/table.css', '@layer phone{.cv .a{color:red}}']]), /不能自己写 @layer/u);
 });
 
 test('令牌只在 tokens.css 定义：别处同处重定义以及在 .cv* 根上重定义 :root 令牌都算，后代局部改与 :root 兜底色不算', () => {
@@ -402,7 +402,7 @@ test('新进层样式表禁写裸十六进制色值：tokens.css 与 legacy 名�
   const tokens = '@layer theme{.cv{--s1:#14161a;--t1:#f3f4f6}}';
   const layered = '@layer ui{.cv .a{background:#f2f4f7;border:1px solid #e3e7ee;color:var(--t1);background-image:url(#grad)}}';
   const legacy = '.cv .old{background:#123456}';
-  const found = cssFindings([['cv/tokens.css', tokens], ['cv/m/demo.css', layered], ['cv/settings.css', legacy]]).filter((f) => f.rule === 'raw-hex');
+  const found = cssFindings([['cv/tokens.css', tokens], ['cv/m/demo.css', layered], ['cv/table.css', legacy]]).filter((f) => f.rule === 'raw-hex');
   assert.deepEqual(found.map((f) => [f.file, f.what]), [
     ['cv/m/demo.css', 'background: #f2f4f7（#f2f4f7）'],
     ['cv/m/demo.css', 'border: 1px solid #e3e7ee（#e3e7ee）'],
@@ -474,16 +474,16 @@ test('竖排对齐：把行竖过来的那条规则没定横向对齐，更早�
     '<div className="nb-trow nb-mrun">', '<a className="nb-row">', '<div className="nb-trow ok1">', '<div className="nb-trow ok2">',
     '<div className={`card ${on ? "on" : ""}`}>', '<button className="mb">', '<button className="mb2">', '<div className="nb-mrun"><b className="x">',
   ].join('\n');
-  const found = columnAlignFindings([['cv/settings.css', legacy], ['cv/m/x.css', phone]], [['cv/X.tsx', code]]);
+  const found = columnAlignFindings([['cv/table.css', legacy], ['cv/m/x.css', phone]], [['cv/X.tsx', code]]);
   assert.deepEqual(found.map((f) => [f.line, f.what.replace(/^.*?：竖排 [^，]*，/u, '')]), [
-    [1, 'align-items:center 来自更早的 cv/settings.css: .nb-trow'],
-    [2, 'align-items:center 来自更早的 cv/settings.css: .nb-row'],
-    [5, 'text-align:center 来自更早的 cv/settings.css: .card'],
+    [1, 'align-items:center 来自更早的 cv/table.css: .nb-trow'],
+    [2, 'align-items:center 来自更早的 cv/table.css: .nb-row'],
+    [5, 'text-align:center 来自更早的 cv/table.css: .card'],
     [6, '按钮没写 text-align，字默认居中'],
   ], '同一个类的旧横排写法也算；竖过来的那条自己写了 align-items 或 text-align 的不算；只挂了 nb-mrun 的那一行没有旧类，不算');
   // 只在宽屏生效、写明 :not(.m) 的竖排不管
   const wide = '@layer desktop{@media (min-width:1024px){.cv .w{display:flex;flex-direction:column}}.cv:not(.m) .v{display:flex;flex-direction:column}}';
-  assert.deepEqual(columnAlignFindings([['cv/settings.css', '.w,.v{align-items:center}'], ['cv/m/y.css', wide]], [['cv/Y.tsx', '<div className="w v">']]), []);
+  assert.deepEqual(columnAlignFindings([['cv/table.css', '.w,.v{align-items:center}'], ['cv/m/y.css', wide]], [['cv/Y.tsx', '<div className="w v">']]), []);
 });
 
 test('actions.ts：每个动作写 phone 或 desktopOnly；文件还没有时不算', () => {
@@ -546,7 +546,7 @@ test('手机两行满宽无字纯图标输入栏、托管水印次行局部避�
   assert.match(composerTsx, /className="mcomp-row1"/u, '手机输入栏首行须为满宽输入行 mcomp-row1');
   assert.match(composerTsx, /className="mcomp-row2"/u, '手机输入栏次行须为工具与纯图标动作行 mcomp-row2');
   assert.doesNotMatch(composerTsx, /className="mcomp-runbar"/u, '不再使用底部额外托槽 mcomp-runbar');
-  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*108px/u, '托管态仅次行右端局部避让水印，首行满宽');
+  assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u, '托管态仅次行右端局部避让水印，首行满宽');
   assert.match(shellCss, /\.cv\.m \.lx-scope-sel\s*\{[^}]*min-height:\s*var\(--hit\)[^}]*font-size:\s*var\(--fs-input\)/u, '新话题归属下拉须保 44px 热区与 16px 字号');
   assert.match(shellCss, /\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal\s*\{[^}]*flex:\s*1 999 0px/u, '桌面专项页头副文须优先收缩，不压死 h1');
   assert.match(shellCss, /@container \(max-width:\s*960px\)\s*\{[\s\S]*?\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal[\s\S]*?display:\s*none/u, '窄桌面专项页头按容器宽度隐藏次要副文保住标题净宽');

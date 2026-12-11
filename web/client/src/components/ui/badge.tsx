@@ -14,7 +14,7 @@ import { Check, Loader2, RotateCw, X } from 'lucide-react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { topicIndex } from '@client/src/cv/look.gen';
 import { cn } from './cn';
-import { countText } from './logic';
+import { countText, prefersReducedMotion } from './logic';
 import './ui.css';
 
 export const badgeVariants = cva(
@@ -61,19 +61,38 @@ export interface StatusBadgeProps {
   className?: string;
 }
 
-/** 22px 圆徽标：status 变了才重新弹一次（key 跟着 status 换），行高不跳 */
+/** 22px 圆徽标：只在挂载后 status 真正变了才轻弹一次，初挂、重挂和保活页切回都不跳动，播完即摘掉 .ui-pop */
 export function StatusBadge({ status, onRetry, label, className }: StatusBadgeProps): React.ReactElement {
-  const [retrying, setRetrying] = React.useState(false);
-  React.useEffect(() => setRetrying(false), [status]);
+  const [prevStatus, setPrevStatus] = React.useState<Status>(status);
+  const [popSeq, setPopSeq] = React.useState<number>(0);
+  const [popping, setPopping] = React.useState<boolean>(false);
+  const [retrying, setRetrying] = React.useState<boolean>(false);
+  if (prevStatus !== status) {
+    setPrevStatus(status);
+    setRetrying(false);
+    if (!prefersReducedMotion()) {
+      setPopSeq((n: number) => n + 1);
+      setPopping(true);
+    }
+  }
+  React.useEffect(() => {
+    if (!popping) return undefined;
+    const id: number = window.setTimeout(() => setPopping(false), 360);
+    return () => window.clearTimeout(id);
+  }, [popping, popSeq]);
   const word: string = label ?? STATUS_WORD[status];
-  const shell = 'ui-pop inline-flex size-[22px] shrink-0 items-center justify-center rounded-full [&_svg]:size-3.5';
+  const shell = cn(
+    popping && 'ui-pop',
+    'inline-flex size-[22px] shrink-0 items-center justify-center rounded-full [&_svg]:size-3.5',
+  );
   if (status === 'failed' && onRetry) {
     return (
       <button
-        key={status}
+        key={popSeq}
         type="button"
         aria-label={retrying ? '正在重试' : `${word}，点一下重试`}
         disabled={retrying}
+        onAnimationEnd={() => setPopping(false)}
         onClick={() => {
           setRetrying(true);
           onRetry();
@@ -92,7 +111,13 @@ export function StatusBadge({ status, onRetry, label, className }: StatusBadgePr
     idle: 'bg-hover-2 text-ink-3',
   };
   return (
-    <span key={status} role="img" aria-label={word} className={cn(shell, look[status], className)}>
+    <span
+      key={popSeq}
+      role="img"
+      aria-label={word}
+      onAnimationEnd={() => setPopping(false)}
+      className={cn(shell, look[status], className)}
+    >
       {status === 'done' ? <Check strokeWidth={2.5} /> : null}
       {status === 'failed' ? <X strokeWidth={2.5} /> : null}
       {status === 'running' ? <Loader2 className="ui-spin" /> : null}

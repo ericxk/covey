@@ -1035,7 +1035,7 @@
     text-align: left;
     cursor: pointer;
     content-visibility: auto;
-    contain-intrinsic-size: auto 44px;
+    contain-intrinsic-size: auto 30px;
   }
 
   .cv .ps-srow:hover {

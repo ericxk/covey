@@ -5,9 +5,10 @@
  * - 支持 Ctrl/⌘+Z 撤销、重置、Esc 取消、Enter 保存标注并替换附件
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { ArrowUpRight, Check, Crop, Grid3x3, Pencil, RotateCcw, Square, Type, Undo2, X } from 'lucide-react';
 import { UPLOAD_MAX_BYTES } from '@shared/api.interface';
+import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import {
   ANNOTATE_COLORS,
   ANNOTATE_SIZES,
@@ -27,8 +28,6 @@ import {
   type Rect,
   type ResizeHandle,
 } from './imageAnnotator';
-import { useBackgroundInert } from './bgInert';
-import { portalRoot } from './useFloatingPop';
 import './imageAnnotator.css';
 
 export interface ImageAnnotatorProps {
@@ -73,8 +72,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
   onConfirm,
   onCancel,
 }) => {
-  useBackgroundInert(true);
-  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
@@ -111,22 +109,21 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
 
   // 实时跟踪画布舞台尺寸，确保竖图或窄屏工具栏折行时不裁切、不偏移
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return undefined;
+    if (!stageEl) return undefined;
     const measure = (): void => {
-      const w = el.clientWidth;
-      const h = el.clientHeight;
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
       setStageSize((cur) => (cur.w === w && cur.h === h ? cur : { w, h }));
     };
     measure();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    ro?.observe(el);
+    ro?.observe(stageEl);
     window.addEventListener('resize', measure);
     return () => {
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, []);
+  }, [stageEl]);
 
   // 加载底图并缓存原始像素（马赛克采样用），默认整图 + 画框模式
   useEffect(() => {
@@ -504,9 +501,30 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
 
   const showStyleRow = tool === 'rect' || tool === 'arrow' || tool === 'pen' || tool === 'text';
 
-  return createPortal(
-    <div className="ia-mask" role="dialog" aria-modal="true" aria-label="图片标注" data-testid="image-annotator">
-      <div className="ia-stage" ref={stageRef}>
+  return (
+    <>
+      <RouteCloseGuard open onClose={onCancel} />
+      <Dialog
+        open
+        disablePointerDismissal
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (details.reason === 'escape-key' && (textDraftRef.current || composingRef.current)) {
+            details.cancel();
+            if (textDraftRef.current && !composingRef.current) updateTextDraft(null);
+            return;
+          }
+          onCancel();
+        }}
+      >
+        <DialogFullscreenContent
+          title="图片标注"
+          zLayer="annotator"
+          className="ia-mask"
+          aria-label="图片标注"
+          data-testid="image-annotator"
+        >
+          <div className="ia-stage" ref={setStageEl}>
         {loadError ? (
           <div className="ia-err" role="alert">{loadError}</div>
         ) : (
@@ -661,7 +679,8 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
           </button>
         </div>
       </div>
-    </div>,
-    portalRoot(),
+        </DialogFullscreenContent>
+      </Dialog>
+    </>
   );
 };

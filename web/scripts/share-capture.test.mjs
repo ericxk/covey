@@ -467,8 +467,9 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   assert.match(share, /RouteCloseGuard/u, 'ShareModal 须接入切路由自动关闭');
 
   const ia = readCv('ImageAnnotator.tsx');
-  assert.match(ia, /useBackgroundInert\(true\)/u);
-  assert.match(ia, /portalRoot\(\)/u);
+  assert.match(ia, /from '@\/components\/ui\/dialog'/u, '标注弹层须迁到 Base UI Dialog（内置 .cv Portal、背景锁定与失活关闭）');
+  assert.match(ia, /RouteCloseGuard/u, '标注弹层须接入切路由自动关闭');
+  assert.match(ia, /zLayer="annotator"/u, '标注弹层须保持 --z-annotator 顶层层级');
   assert.doesNotMatch(ia, /document\.body/u, '标注弹层不再挂在 document.body');
 
   const sx = readCv('SessionChip.tsx');

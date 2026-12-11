@@ -169,8 +169,8 @@ SHADCN_DARK = (
         "--muted-foreground": "#9CA1AC",
         "--accent": "#292B30",
         "--accent-foreground": "#F3F4F6",
-        "--info": "#5BA0FF",
-        "--info-foreground": "#F3F4F6",
+        "--info": "#6CAEFF",
+        "--info-foreground": "#17181A",
         "--destructive": "#CC292E",
         "--destructive-foreground": "#FFFFFF",
         "--success": "#2EB86B",
@@ -179,20 +179,20 @@ SHADCN_DARK = (
         "--warning-foreground": "#17181A",
         "--border": "#2E3035",
         "--input": "#3C3F46",
-        "--ring": "#5BA0FF",
-        "--chart-1": "#5BA0FF",
+        "--ring": "#6CAEFF",
+        "--chart-1": "#6CAEFF",
         "--chart-2": "#2EB86B",
         "--chart-3": "#F09C2E",
         "--chart-4": "#EA595E",
-        "--chart-5": "#8D929C",
+        "--chart-5": "#9CA1AC",
         "--sidebar": "#17181A",
         "--sidebar-foreground": "#F3F4F6",
         "--sidebar-primary": "#146EE6",
         "--sidebar-primary-foreground": "#FFFFFF",
         "--sidebar-accent": "rgba(20, 110, 230, 0.18)",
-        "--sidebar-accent-foreground": "#5BA0FF",
+        "--sidebar-accent-foreground": "#6CAEFF",
         "--sidebar-border": "#2E3035",
-        "--sidebar-ring": "#5BA0FF",
+        "--sidebar-ring": "#6CAEFF",
         "--button-outline": "rgba(255, 255, 255, 0.10)",
         "--badge-outline": "rgba(255, 255, 255, 0.08)",
         "--elevate-1": "rgba(255, 255, 255, 0.04)",
@@ -283,20 +283,20 @@ LEGACY_DARK = (
     }),
     ("字：主字、次字、说明、最淡与正文阅读色", {
         "--ink": "#F3F4F6",
-        "--ink-2": "#A8ACB4",
+        "--ink-2": "#BCC0C8",
         "--ink-3": "#9CA1AC",
         "--t1": "#F3F4F6",
-        "--t2": "#A8ACB4",
+        "--t2": "#BCC0C8",
         "--t3": "#9CA1AC",
         "--t4": "#9CA1AC",
-        "--input-placeholder": "#7E848E",
+        "--input-placeholder": "#9CA1AC",
         "--read": "var(--lk-read)",
     }),
     ("品牌与主按钮（不覆写 shadcn 中性 --accent，避免骨架屏与排版代码块变蓝）", {
         "--accent-soft": "rgba(20, 110, 230, 0.18)",
-        "--a1": "#5BA0FF",
-        "--a2": "#5BA0FF",
-        "--accent-t": "#5BA0FF",
+        "--a1": "#6CAEFF",
+        "--a2": "#6CAEFF",
+        "--accent-t": "#6CAEFF",
         "--accent-bg": "rgba(20, 110, 230, 0.18)",
         "--btn-bg": "#146EE6",
         "--btn-bg-hover": "#1B7BF8",
@@ -320,9 +320,9 @@ LEGACY_DARK = (
         "--fail-t": "#FB898E",
         "--stop-bg": "rgba(234, 89, 94, 0.16)",
         "--stop-soft": "rgba(234, 89, 94, 0.16)",
-        "--stop": "#8D929C",
+        "--stop": "#9CA1AC",
         "--mute-bg": "rgba(255, 255, 255, 0.06)",
-        "--step-done": "#8D929C",
+        "--step-done": "#9CA1AC",
     }),
     ("深色琥珀角标配深墨字（实测对比度 >= 8:1）", {
         "--badge-bg": "#F09C2E",
@@ -337,10 +337,10 @@ LEGACY_DARK = (
         "--st-running": "#6CAEFF",
         "--st-result": "#58D68D",
         "--st-stopped": "#FB898E",
-        "--st-queued": "#8D929C",
-        "--st-done": "#8D929C",
-        "--st-cancelled": "#8D929C",
-        "--st-idle": "#8D929C",
+        "--st-queued": "#9CA1AC",
+        "--st-done": "#9CA1AC",
+        "--st-cancelled": "#9CA1AC",
+        "--st-idle": "#9CA1AC",
         "--st-project": "var(--t3)",
     }),
     ("兼容旧组件的 --lk-* 语义映射", {
@@ -351,7 +351,7 @@ LEGACY_DARK = (
         "--lk-line": "#2E3035",
         "--lk-line2": "#3C3F46",
         "--lk-text": "#F3F4F6",
-        "--lk-sub": "#A8ACB4",
+        "--lk-sub": "#BCC0C8",
         "--lk-muted": "#9CA1AC",
         "--lk-faint": "#9CA1AC",
     }),
@@ -389,7 +389,7 @@ LEGACY_DARK = (
         "--mcomp-btn-bg": "#2C2D32",
     }),
     ("会话体检构成条冷色刻度与图片标注暗画布衬底", {
-        "--sx-tools": "#5BA0FF",
+        "--sx-tools": "#6CAEFF",
         "--sx-chat": "#2DD4BF",
         "--sx-sys": "#94A3B8",
         "--sx-rules": "#818CF8",
@@ -408,8 +408,8 @@ LEGACY_DARK = (
         "--wt-tab-on-shadow": "0 1px 2px rgba(0, 0, 0, 0.36)",
         "--wt-tab-pane-bg": "#1E1F23",
         "--wt-tab-pane-line": "rgba(255, 255, 255, 0.08)",
-        "--wt-tab-pane-ink": "#A8ACB4",
-        "--wt-tab-idle-ink": "#8D929C",
+        "--wt-tab-pane-ink": "#BCC0C8",
+        "--wt-tab-idle-ink": "#9CA1AC",
         "--wt-tab-hover-bg": "#292B30",
         "--wt-sep": "#2E3035",
         "--wt-sw-bg": "#1E1F23",
@@ -419,16 +419,16 @@ LEGACY_DARK = (
     ("桌面多窗格分屏语义色（方案 A v2 · 深色）", {
         "--pane-head-focus": "#1B1C1F",
         "--pane-head-idle": "#1B1C1F",
-        "--pane-head-idle-ink": "#8D929C",
+        "--pane-head-idle-ink": "#9CA1AC",
         "--pane-divider": "#2E3035",
         "--pane-grip": "#3C3F46",
-        "--pane-focus-bar": "#5BA0FF",
+        "--pane-focus-bar": "#6CAEFF",
         "--pane-idx-bg": "rgba(255, 255, 255, 0.12)",
-        "--pane-idx-fg": "#A8ACB4",
-        "--pane-idx-focus-bg": "#5BA0FF",
+        "--pane-idx-fg": "#BCC0C8",
+        "--pane-idx-focus-bg": "#6CAEFF",
         "--pane-idx-focus-fg": "#17181A",
-        "--drop-bg": "rgba(91, 160, 255, 0.14)",
-        "--drop-line": "rgba(91, 160, 255, 0.62)",
+        "--drop-bg": "rgba(108, 174, 255, 0.14)",
+        "--drop-line": "rgba(108, 174, 255, 0.62)",
         "--drop-pill-bg": "#1C2B42",
         "--drop-pill-fg": "#D6E6FF",
     }),
@@ -440,9 +440,9 @@ LEGACY_DARK = (
         "--d-dock-bg": "#1B1C1F",
         "--d-comp-bg": "#232428",
         "--d-comp-line": "rgba(255, 255, 255, 0.12)",
-        "--d-comp-focus-line": "rgba(91, 160, 255, 0.55)",
+        "--d-comp-focus-line": "rgba(108, 174, 255, 0.55)",
         "--d-comp-shadow": "0 0 0 1px rgba(255, 255, 255, 0.10), 0 8px 24px rgba(0, 0, 0, 0.32)",
-        "--d-comp-focus-shadow": "0 0 0 1px rgba(91, 160, 255, 0.55), 0 12px 30px rgba(0, 0, 0, 0.42)",
+        "--d-comp-focus-shadow": "0 0 0 1px rgba(108, 174, 255, 0.55), 0 12px 30px rgba(0, 0, 0, 0.42)",
         "--d-ask-bg": "#232428",
         "--d-ask-line": "rgba(255, 255, 255, 0.12)",
         "--d-chip-bg": "#2C2D32",
@@ -459,12 +459,12 @@ LEGACY_DARK = (
         "--im-card-line": "#2E3035",
         "--im-card-code-bg": "#1E1F23",
         "--im-card-panel-bg": "#1E1F23",
-        "--im-bullet": "#5BA0FF",
+        "--im-bullet": "#6CAEFF",
         "--im-hover-row": "#292B30",
-        "--im-highlight-flash": "rgba(91, 160, 255, 0.22)",
+        "--im-highlight-flash": "rgba(108, 174, 255, 0.22)",
         "--im-tone-default-bg": "rgba(255, 255, 255, 0.06)",
         "--im-tone-default-fg": "#D0D4DC",
-        "--im-tone-blue-bg": "rgba(91, 160, 255, 0.16)",
+        "--im-tone-blue-bg": "rgba(108, 174, 255, 0.16)",
         "--im-tone-blue-fg": "#7DB0FF",
         "--im-tone-cyan-bg": "rgba(45, 212, 191, 0.16)",
         "--im-tone-cyan-fg": "#4DE0CE",
@@ -483,22 +483,22 @@ LEGACY_DARK = (
         "--im-tone-indigo-bg": "#5B53D6",
         "--im-tone-indigo-fg": "#FFFFFF",
         "--im-tone-grey-bg": "rgba(255, 255, 255, 0.08)",
-        "--im-tone-grey-fg": "#A8ACB4",
+        "--im-tone-grey-fg": "#BCC0C8",
     }),
     ("原生宽屏图解与 ECharts 中性深色板（6 色高区分，供图表、流程图与排查对比表共用）", {
-        "--cv-chart-1": "#5BA0FF",
+        "--cv-chart-1": "#6CAEFF",
         "--cv-chart-2": "#58D68D",
         "--cv-chart-3": "#F8B84E",
         "--cv-chart-4": "#FB898E",
         "--cv-chart-5": "#A78BFA",
         "--cv-chart-6": "#94A3B8",
         "--cv-chart-grid": "#2E3035",
-        "--cv-chart-axis": "#8D929C",
+        "--cv-chart-axis": "#9CA1AC",
         "--cv-chart-tip-bg": "#232428",
         "--cv-chart-tip-line": "#3C3F46",
-        "--cv-tone-blue-bg": "rgba(91, 160, 255, 0.15)",
+        "--cv-tone-blue-bg": "rgba(108, 174, 255, 0.15)",
         "--cv-tone-blue-fg": "#7EB3FF",
-        "--cv-tone-blue-line": "rgba(91, 160, 255, 0.42)",
+        "--cv-tone-blue-line": "rgba(108, 174, 255, 0.42)",
         "--cv-tone-ok-bg": "rgba(46, 184, 107, 0.14)",
         "--cv-tone-ok-fg": "#58D68D",
         "--cv-tone-ok-line": "rgba(46, 184, 107, 0.40)",
@@ -516,7 +516,7 @@ LEGACY_DARK_ONLY = (
     ("", {
         "--lk-ink": "#F3F4F6",
         "--lk-read": "#E5E7EB",
-        "--lk-body": "#A8ACB4",
+        "--lk-body": "#BCC0C8",
     }),
 )
 
@@ -554,7 +554,7 @@ LEGACY_LIGHT = (
         "--t2": "#52565F",
         "--t3": "#646973",
         "--t4": "#646973",
-        "--input-placeholder": "#6B707A",
+        "--input-placeholder": "#646973",
         "--read": "#1F2124",
     }),
     ("品牌与主按钮（不覆写 shadcn 中性 --accent，避免骨架屏与排版代码块变蓝）", {
@@ -798,7 +798,7 @@ UI = (
     }),
     ("字三档与占位字", {
         "--ui-ink": ("#1F2124", "#F3F4F6"),
-        "--ui-ink-2": ("#52565F", "#A8ACB4"),
+        "--ui-ink-2": ("#52565F", "#BCC0C8"),
         "--ui-ink-3": ("#646973", "#9CA1AC"),
         "--ui-placeholder": ("#646973", "#9CA1AC"),
     }),
@@ -810,7 +810,7 @@ UI = (
         "--ui-brand-ink": ("#0A5ED2", "#6CAEFF"),
         "--ui-ring": ("#0C6EF2", "#6CAEFF"),
         "--ui-owner-bg": ("#EFF5FF", "rgba(20, 110, 230, 0.16)"),
-        "--ui-owner-line": ("#D9E8FF", "rgba(91, 160, 255, 0.22)"),
+        "--ui-owner-line": ("#D9E8FF", "rgba(108, 174, 255, 0.22)"),
     }),
     ("实心主钮（墨色）与危险钮", {
         "--ui-pri-bg": ("#1F2124", "#F3F4F6"),
@@ -956,3 +956,37 @@ def sheet() -> list[dict]:
         _block("state", 'html[data-kb="1"], .cv.kb-open', "软键盘弹起时归零底部安全区：系统键盘已盖住 Home 条，避免输入栏上方多出空带",
                KEYBOARD),
     ]
+
+
+def check_contrast() -> list[str]:
+    """Verify every WCAG AA pair of ``UI`` and all 12 topic tints in both light and dark themes."""
+    table = {key: value for _, row in ui_groups() for key, value in row.items()}
+    pairs = [(ink, ground) for ink in ("--ui-ink", "--ui-ink-2", "--ui-ink-3", "--ui-brand-ink")
+             for ground in ("--ui-page", "--ui-canvas", "--ui-surface", "--ui-inset")]
+    pairs += [("--ui-placeholder", "--ui-field"), ("--ui-placeholder", "--ui-surface"),
+              ("--ui-brand-fg", "--ui-brand"), ("--ui-danger-fg", "--ui-danger-bg"), ("--ui-pri-fg", "--ui-pri-bg")]
+    pairs += [(f"--ui-{tone}-ink", ground) for tone in ("ok", "warn", "err")
+              for ground in (f"--ui-{tone}-tint", "--ui-surface")]
+    pairs += [(f"--ui-tid-{i}-fg", f"--ui-tid-{i}-bg") for i in range(len(TOPIC_COLORS))]
+    failures: list[str] = []
+    for ink, ground in pairs:
+        for side, theme in ((0, "light"), (1, "dark")):
+            ratio = contrast(table[ink][side], table[ground][side])
+            if ratio < AA:
+                failures.append(f"{theme} {ink} ({table[ink][side]}) on {ground} ({table[ground][side]}): {ratio:.2f} < {AA}")
+    return failures
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Validate Covey single-source web design tokens.")
+    parser.add_argument("--check", action="store_true", help="verify light/dark WCAG AA contrast pairs")
+    args = parser.parse_args()
+    if args.check:
+        bad = check_contrast()
+        if bad:
+            sys.stderr.write("\n".join(bad) + "\n")
+            raise SystemExit(1)
+        sys.stdout.write("tokens ok\n")

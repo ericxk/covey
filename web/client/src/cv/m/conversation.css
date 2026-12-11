@@ -386,9 +386,9 @@
   }
   /* 托管态仅次行右端局部避让妙搭水印，首行输入永远保持 100% 满宽 */
   .cv.m.has-plat-badge .mcomp .mcomp-row2 {
-    padding-right: 108px;
+    padding-right: var(--wm-clear);
   }
-  /* 新开话题页输入框居中展示而非贴底，不与右下角托管水印重叠，不吃 108px 右边距 */
+  /* 新开话题页输入框居中展示而非贴底，不与右下角托管水印重叠，不吃右侧避让边距 */
   .cv.m.has-plat-badge .lx-newbox .mcomp .mcomp-row2 {
     padding-right: 0;
   }

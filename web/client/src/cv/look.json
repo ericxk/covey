@@ -51,7 +51,7 @@
       "group": "back",
       "color": "neutral",
       "tint": "grey-50",
-      "web": "#8D929C",
+      "web": "#9CA1AC",
       "icon": "",
       "heading": "排队"
     },
@@ -60,7 +60,7 @@
       "group": "back",
       "color": "neutral",
       "tint": "grey-50",
-      "web": "#8D929C",
+      "web": "#9CA1AC",
       "icon": "yes_outlined",
       "heading": "做完"
     },
@@ -69,7 +69,7 @@
       "group": "back",
       "color": "neutral",
       "tint": "grey-50",
-      "web": "#8D929C",
+      "web": "#9CA1AC",
       "icon": "",
       "heading": "已停止"
     },
@@ -78,7 +78,7 @@
       "group": "back",
       "color": "neutral",
       "tint": "grey-50",
-      "web": "#8D929C",
+      "web": "#9CA1AC",
       "icon": "",
       "heading": "空闲"
     }
@@ -100,7 +100,7 @@
   ],
   "brand": {
     "color": "indigo",
-    "web": "#5BA0FF"
+    "web": "#6CAEFF"
   },
   "band": {
     "rgb": [
@@ -314,8 +314,8 @@
             "--muted-foreground": "#9CA1AC",
             "--accent": "#292B30",
             "--accent-foreground": "#F3F4F6",
-            "--info": "#5BA0FF",
-            "--info-foreground": "#F3F4F6",
+            "--info": "#6CAEFF",
+            "--info-foreground": "#17181A",
             "--destructive": "#CC292E",
             "--destructive-foreground": "#FFFFFF",
             "--success": "#2EB86B",
@@ -324,20 +324,20 @@
             "--warning-foreground": "#17181A",
             "--border": "#2E3035",
             "--input": "#3C3F46",
-            "--ring": "#5BA0FF",
-            "--chart-1": "#5BA0FF",
+            "--ring": "#6CAEFF",
+            "--chart-1": "#6CAEFF",
             "--chart-2": "#2EB86B",
             "--chart-3": "#F09C2E",
             "--chart-4": "#EA595E",
-            "--chart-5": "#8D929C",
+            "--chart-5": "#9CA1AC",
             "--sidebar": "#17181A",
             "--sidebar-foreground": "#F3F4F6",
             "--sidebar-primary": "#146EE6",
             "--sidebar-primary-foreground": "#FFFFFF",
             "--sidebar-accent": "rgba(20, 110, 230, 0.18)",
-            "--sidebar-accent-foreground": "#5BA0FF",
+            "--sidebar-accent-foreground": "#6CAEFF",
             "--sidebar-border": "#2E3035",
-            "--sidebar-ring": "#5BA0FF",
+            "--sidebar-ring": "#6CAEFF",
             "--button-outline": "rgba(255, 255, 255, 0.10)",
             "--badge-outline": "rgba(255, 255, 255, 0.08)",
             "--elevate-1": "rgba(255, 255, 255, 0.04)",
@@ -449,13 +449,13 @@
           "note": "字：主字、次字、说明、最淡与正文阅读色",
           "values": {
             "--ink": "#F3F4F6",
-            "--ink-2": "#A8ACB4",
+            "--ink-2": "#BCC0C8",
             "--ink-3": "#9CA1AC",
             "--t1": "#F3F4F6",
-            "--t2": "#A8ACB4",
+            "--t2": "#BCC0C8",
             "--t3": "#9CA1AC",
             "--t4": "#9CA1AC",
-            "--input-placeholder": "#7E848E",
+            "--input-placeholder": "#9CA1AC",
             "--read": "var(--lk-read)"
           }
         },
@@ -463,9 +463,9 @@
           "note": "品牌与主按钮（不覆写 shadcn 中性 --accent，避免骨架屏与排版代码块变蓝）",
           "values": {
             "--accent-soft": "rgba(20, 110, 230, 0.18)",
-            "--a1": "#5BA0FF",
-            "--a2": "#5BA0FF",
-            "--accent-t": "#5BA0FF",
+            "--a1": "#6CAEFF",
+            "--a2": "#6CAEFF",
+            "--accent-t": "#6CAEFF",
             "--accent-bg": "rgba(20, 110, 230, 0.18)",
             "--btn-bg": "#146EE6",
             "--btn-bg-hover": "#1B7BF8",
@@ -492,9 +492,9 @@
             "--fail-t": "#FB898E",
             "--stop-bg": "rgba(234, 89, 94, 0.16)",
             "--stop-soft": "rgba(234, 89, 94, 0.16)",
-            "--stop": "#8D929C",
+            "--stop": "#9CA1AC",
             "--mute-bg": "rgba(255, 255, 255, 0.06)",
-            "--step-done": "#8D929C"
+            "--step-done": "#9CA1AC"
           }
         },
         {
@@ -515,10 +515,10 @@
             "--st-running": "#6CAEFF",
             "--st-result": "#58D68D",
             "--st-stopped": "#FB898E",
-            "--st-queued": "#8D929C",
-            "--st-done": "#8D929C",
-            "--st-cancelled": "#8D929C",
-            "--st-idle": "#8D929C",
+            "--st-queued": "#9CA1AC",
+            "--st-done": "#9CA1AC",
+            "--st-cancelled": "#9CA1AC",
+            "--st-idle": "#9CA1AC",
             "--st-project": "var(--t3)"
           }
         },
@@ -532,7 +532,7 @@
             "--lk-line": "#2E3035",
             "--lk-line2": "#3C3F46",
             "--lk-text": "#F3F4F6",
-            "--lk-sub": "#A8ACB4",
+            "--lk-sub": "#BCC0C8",
             "--lk-muted": "#9CA1AC",
             "--lk-faint": "#9CA1AC"
           }
@@ -582,7 +582,7 @@
         {
           "note": "会话体检构成条冷色刻度与图片标注暗画布衬底",
           "values": {
-            "--sx-tools": "#5BA0FF",
+            "--sx-tools": "#6CAEFF",
             "--sx-chat": "#2DD4BF",
             "--sx-sys": "#94A3B8",
             "--sx-rules": "#818CF8",
@@ -604,8 +604,8 @@
             "--wt-tab-on-shadow": "0 1px 2px rgba(0, 0, 0, 0.36)",
             "--wt-tab-pane-bg": "#1E1F23",
             "--wt-tab-pane-line": "rgba(255, 255, 255, 0.08)",
-            "--wt-tab-pane-ink": "#A8ACB4",
-            "--wt-tab-idle-ink": "#8D929C",
+            "--wt-tab-pane-ink": "#BCC0C8",
+            "--wt-tab-idle-ink": "#9CA1AC",
             "--wt-tab-hover-bg": "#292B30",
             "--wt-sep": "#2E3035",
             "--wt-sw-bg": "#1E1F23",
@@ -618,16 +618,16 @@
           "values": {
             "--pane-head-focus": "#1B1C1F",
             "--pane-head-idle": "#1B1C1F",
-            "--pane-head-idle-ink": "#8D929C",
+            "--pane-head-idle-ink": "#9CA1AC",
             "--pane-divider": "#2E3035",
             "--pane-grip": "#3C3F46",
-            "--pane-focus-bar": "#5BA0FF",
+            "--pane-focus-bar": "#6CAEFF",
             "--pane-idx-bg": "rgba(255, 255, 255, 0.12)",
-            "--pane-idx-fg": "#A8ACB4",
-            "--pane-idx-focus-bg": "#5BA0FF",
+            "--pane-idx-fg": "#BCC0C8",
+            "--pane-idx-focus-bg": "#6CAEFF",
             "--pane-idx-focus-fg": "#17181A",
-            "--drop-bg": "rgba(91, 160, 255, 0.14)",
-            "--drop-line": "rgba(91, 160, 255, 0.62)",
+            "--drop-bg": "rgba(108, 174, 255, 0.14)",
+            "--drop-line": "rgba(108, 174, 255, 0.62)",
             "--drop-pill-bg": "#1C2B42",
             "--drop-pill-fg": "#D6E6FF"
           }
@@ -642,9 +642,9 @@
             "--d-dock-bg": "#1B1C1F",
             "--d-comp-bg": "#232428",
             "--d-comp-line": "rgba(255, 255, 255, 0.12)",
-            "--d-comp-focus-line": "rgba(91, 160, 255, 0.55)",
+            "--d-comp-focus-line": "rgba(108, 174, 255, 0.55)",
             "--d-comp-shadow": "0 0 0 1px rgba(255, 255, 255, 0.10), 0 8px 24px rgba(0, 0, 0, 0.32)",
-            "--d-comp-focus-shadow": "0 0 0 1px rgba(91, 160, 255, 0.55), 0 12px 30px rgba(0, 0, 0, 0.42)",
+            "--d-comp-focus-shadow": "0 0 0 1px rgba(108, 174, 255, 0.55), 0 12px 30px rgba(0, 0, 0, 0.42)",
             "--d-ask-bg": "#232428",
             "--d-ask-line": "rgba(255, 255, 255, 0.12)",
             "--d-chip-bg": "#2C2D32",
@@ -664,12 +664,12 @@
             "--im-card-line": "#2E3035",
             "--im-card-code-bg": "#1E1F23",
             "--im-card-panel-bg": "#1E1F23",
-            "--im-bullet": "#5BA0FF",
+            "--im-bullet": "#6CAEFF",
             "--im-hover-row": "#292B30",
-            "--im-highlight-flash": "rgba(91, 160, 255, 0.22)",
+            "--im-highlight-flash": "rgba(108, 174, 255, 0.22)",
             "--im-tone-default-bg": "rgba(255, 255, 255, 0.06)",
             "--im-tone-default-fg": "#D0D4DC",
-            "--im-tone-blue-bg": "rgba(91, 160, 255, 0.16)",
+            "--im-tone-blue-bg": "rgba(108, 174, 255, 0.16)",
             "--im-tone-blue-fg": "#7DB0FF",
             "--im-tone-cyan-bg": "rgba(45, 212, 191, 0.16)",
             "--im-tone-cyan-fg": "#4DE0CE",
@@ -688,25 +688,25 @@
             "--im-tone-indigo-bg": "#5B53D6",
             "--im-tone-indigo-fg": "#FFFFFF",
             "--im-tone-grey-bg": "rgba(255, 255, 255, 0.08)",
-            "--im-tone-grey-fg": "#A8ACB4"
+            "--im-tone-grey-fg": "#BCC0C8"
           }
         },
         {
           "note": "原生宽屏图解与 ECharts 中性深色板（6 色高区分，供图表、流程图与排查对比表共用）",
           "values": {
-            "--cv-chart-1": "#5BA0FF",
+            "--cv-chart-1": "#6CAEFF",
             "--cv-chart-2": "#58D68D",
             "--cv-chart-3": "#F8B84E",
             "--cv-chart-4": "#FB898E",
             "--cv-chart-5": "#A78BFA",
             "--cv-chart-6": "#94A3B8",
             "--cv-chart-grid": "#2E3035",
-            "--cv-chart-axis": "#8D929C",
+            "--cv-chart-axis": "#9CA1AC",
             "--cv-chart-tip-bg": "#232428",
             "--cv-chart-tip-line": "#3C3F46",
-            "--cv-tone-blue-bg": "rgba(91, 160, 255, 0.15)",
+            "--cv-tone-blue-bg": "rgba(108, 174, 255, 0.15)",
             "--cv-tone-blue-fg": "#7EB3FF",
-            "--cv-tone-blue-line": "rgba(91, 160, 255, 0.42)",
+            "--cv-tone-blue-line": "rgba(108, 174, 255, 0.42)",
             "--cv-tone-ok-bg": "rgba(46, 184, 107, 0.14)",
             "--cv-tone-ok-fg": "#58D68D",
             "--cv-tone-ok-line": "rgba(46, 184, 107, 0.40)",
@@ -730,7 +730,7 @@
           "values": {
             "--lk-ink": "#F3F4F6",
             "--lk-read": "#E5E7EB",
-            "--lk-body": "#A8ACB4"
+            "--lk-body": "#BCC0C8"
           }
         }
       ]
@@ -780,7 +780,7 @@
             "--t2": "#52565F",
             "--t3": "#646973",
             "--t4": "#646973",
-            "--input-placeholder": "#6B707A",
+            "--input-placeholder": "#646973",
             "--read": "#1F2124"
           }
         },
@@ -1078,7 +1078,7 @@
           "note": "字三档与占位字",
           "values": {
             "--ui-ink": "#F3F4F6",
-            "--ui-ink-2": "#A8ACB4",
+            "--ui-ink-2": "#BCC0C8",
             "--ui-ink-3": "#9CA1AC",
             "--ui-placeholder": "#9CA1AC"
           }
@@ -1093,7 +1093,7 @@
             "--ui-brand-ink": "#6CAEFF",
             "--ui-ring": "#6CAEFF",
             "--ui-owner-bg": "rgba(20, 110, 230, 0.16)",
-            "--ui-owner-line": "rgba(91, 160, 255, 0.22)"
+            "--ui-owner-line": "rgba(108, 174, 255, 0.22)"
           }
         },
         {

@@ -192,33 +192,22 @@
     to { transform: rotate(360deg); }
   }
 
-  /* 图标块 */
+  /* 图标块（统一中性单色线性图标，不带彩色底块） */
   .cv .plg-ico {
     width: 36px;
     height: 36px;
-    border-radius: var(--r-md);
+    border-radius: var(--ui-r-ctl);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    background: var(--bg-subtle);
-    color: var(--ink-2);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
   }
 
   .cv .plg-ico > svg {
     width: 18px;
     height: 18px;
-  }
-
-  /* 类别图标：柔底彩色图形，配比同话题 T 号的柔底彩字（深浅色都过 WCAG AA）；--pc 由 PluginKindIcon 按类别给，系统扩展不给保持灰底 */
-  .cv .plg-ico[data-kind]:not([data-kind="extension"]) {
-    background: color-mix(in srgb, var(--pc) 20%, transparent);
-    color: color-mix(in srgb, var(--pc) 42%, var(--ink));
-  }
-
-  .cv.light .plg-ico[data-kind]:not([data-kind="extension"]) {
-    background: color-mix(in srgb, var(--pc) 12%, transparent);
-    color: color-mix(in srgb, var(--pc) 76%, var(--ink));
   }
 
   /* 状态胶囊（white-space / flex-shrink 由 tags.css 统一提供；用 inline-block 让纯文本省略号真正生效） */
@@ -1005,12 +994,12 @@
   }
 
   .cv .plg-mb-pop {
-    position: fixed;
-    z-index: var(--z-modal);
-    border: 1px solid var(--hairline-strong);
-    border-radius: var(--r-lg);
-    background: var(--surface);
-    box-shadow: var(--shadow);
+    width: min(340px, calc(100vw - 24px));
+    padding: 0;
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-overlay);
     overflow: hidden;
   }
 
@@ -1619,13 +1608,12 @@
   }
 
   .cv .plg-modal {
-    width: 500px;
-    max-width: 100%;
+    width: min(500px, calc(100vw - 32px));
     max-height: 88dvh;
-    border: 1px solid var(--hairline-strong);
-    border-radius: var(--r-lg);
-    background: var(--surface);
-    box-shadow: var(--elev-shadow);
+    border: 1px solid var(--ui-line-strong);
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-overlay);
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -1633,8 +1621,19 @@
   }
 
   .cv .plg-modal.sm {
-    width: 440px;
-    max-width: 100%;
+    width: min(440px, calc(100vw - 32px));
+  }
+
+  .cv .plg-sheet-inner {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .cv .plg-sheet-sub {
+    margin: 0 0 var(--sp-2);
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-3);
   }
 
   .cv .plg-modal-hd,
@@ -1728,26 +1727,29 @@
     z-index: var(--z-modal);
   }
 
-  .cv .plg-drawer {
-    width: 560px;
-    max-width: 100%;
+  .cv .plg-drawer,
+  .cv .ui-drawer.plg-drawer {
+    width: min(560px, 100vw);
+    max-width: 100vw;
     height: 100%;
-    background: var(--surface);
-    border-left: 1px solid var(--hairline-strong);
-    box-shadow: var(--elev-shadow);
+    background: var(--ui-surface);
+    border-left: 1px solid var(--ui-line-strong);
+    box-shadow: var(--ui-shadow-overlay);
     display: flex;
     flex-direction: column;
     align-items: stretch;
   }
 
-  .cv .plg-drawer.narrow {
-    width: 420px;
-    max-width: 100%;
+  .cv .plg-drawer.narrow,
+  .cv .ui-drawer.plg-drawer.narrow {
+    width: min(420px, 100vw);
+    max-width: 100vw;
   }
 
-  .cv .plg-drawer.plg-drawer-wide {
-    width: 720px;
-    max-width: 100%;
+  .cv .plg-drawer.plg-drawer-wide,
+  .cv .ui-drawer.plg-drawer.plg-drawer-wide {
+    width: min(720px, 100vw);
+    max-width: 100vw;
   }
 
   .cv .plg-drawer-hdt {
@@ -2424,7 +2426,8 @@
   }
 
   .cv .plg-li > .btn,
-  .cv .plg-li > .st-switch {
+  .cv .plg-li > .st-switch,
+  .cv .plg-li > [data-slot="switch"] {
     flex: none;
   }
 
@@ -2551,16 +2554,12 @@
   }
 
   .cv .plg-menu {
-    position: absolute;
-    top: calc(100% + var(--sp-1));
-    right: 0;
-    z-index: calc(var(--z-modal) + 1);
     min-width: 168px;
     padding: var(--sp-1);
-    border-radius: var(--r-md);
-    border: 1px solid var(--hairline-strong);
-    background: var(--surface);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+    border-radius: var(--ui-r-card);
+    border: 1px solid var(--ui-line-strong);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-overlay);
   }
 
   .cv .plg-mi {

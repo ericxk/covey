@@ -1,5 +1,4 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Activity, Check, CheckCheck, ChevronDown, Users } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -7,6 +6,8 @@ import type { RoomRoleFilter, SnapshotProject } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { putRoomRead } from '@client/src/api/workbench';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { usePaneInSplit } from './PaneContext';
@@ -15,7 +16,6 @@ import { Sheet } from './m/Sheet';
 import { leadName } from './room';
 import { selectProjectStatus } from './topicSelectors';
 import * as U from './unread';
-import { portalRoot, useFloatingPop } from './useFloatingPop';
 
 interface MemberFilterOption {
   id: string;
@@ -35,19 +35,7 @@ const ActivityPage: React.FC = () => {
   const [memberOpen, setMemberOpen] = useState<boolean>(false);
   const [liveUnread, setLiveUnread] = useState<number | null>(null);
   const markAllReadRef = useRef<((cb?: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'>) => void) | null>(null);
-  const memberBtnRef = useRef<HTMLButtonElement>(null);
-  const memberPopRef = useRef<HTMLDivElement>(null);
-  const popStyle = useFloatingPop({
-    open: desktop && memberOpen,
-    triggerRef: memberBtnRef,
-    popRef: memberPopRef,
-    width: 248,
-    estHeight: 320,
-    align: 'right',
-    prefer: 'below',
-    gap: 6,
-    onClose: () => setMemberOpen(false),
-  });
+  const closeMember = useCallback((): void => setMemberOpen(false), []);
 
   const memberOptions: MemberFilterOption[] = useMemo(() => {
     const list: MemberFilterOption[] = [
@@ -114,6 +102,11 @@ const ActivityPage: React.FC = () => {
     onUnreadCount: setLiveUnread,
   }), [activeMember.role, activeMember.memberKey, unreadOnly]);
 
+  const pickMember = (id: string): void => {
+    setMemberId(id);
+    setMemberOpen(false);
+  };
+
   const segControl = (
     <div className="act-seg" role="tablist" aria-label="动态筛选">
       <button
@@ -140,22 +133,57 @@ const ActivityPage: React.FC = () => {
     </div>
   );
 
-  const memberBtn = (
+  const memberTrigger = (
+    <button
+      type="button"
+      className={`act-flt-btn short${activeMember.id !== 'all' ? ' is-active' : ''}`}
+      aria-haspopup="menu"
+      aria-expanded={memberOpen}
+      data-testid="activity-member-filter"
+      onClick={!desktop ? () => setMemberOpen((v: boolean) => !v) : undefined}
+    >
+      <Users aria-hidden="true" />
+      <span>{activeMember.id === 'all' ? `成员 ${memberCount || ''}`.trim() : activeMember.label}</span>
+      <ChevronDown aria-hidden="true" />
+    </button>
+  );
+
+  const renderDesktopMemberControl = (): React.ReactElement => (
     <span className="act-flt-wrap">
-      <button
-        ref={memberBtnRef}
-        type="button"
-        className={`act-flt-btn short${activeMember.id !== 'all' ? ' is-active' : ''}`}
-        aria-haspopup="menu"
-        aria-expanded={memberOpen}
-        data-testid="activity-member-filter"
-        onClick={() => setMemberOpen((v: boolean) => !v)}
-      >
-        <Users aria-hidden="true" />
-        <span>{activeMember.id === 'all' ? `成员 ${memberCount || ''}`.trim() : activeMember.label}</span>
-        <ChevronDown aria-hidden="true" />
-      </button>
+      <RouteCloseGuard open={memberOpen} onClose={closeMember} />
+      <Popover open={memberOpen} onOpenChange={setMemberOpen}>
+        <PopoverTrigger render={memberTrigger} />
+        <PopoverContent
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="act-flt-menu w-[248px] p-1"
+          role="menu"
+          aria-label="按成员筛选全部动态"
+          data-testid="activity-member-menu"
+        >
+          {memberOptions.map((opt: MemberFilterOption) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={opt.id === activeMember.id}
+              className={`act-flt-opt${opt.id === activeMember.id ? ' is-on' : ''}`}
+              data-testid={`activity-member-opt-${opt.id}`}
+              onClick={() => pickMember(opt.id)}
+            >
+              {opt.avatar ? <RoleAvatar name={opt.avatar} size={18} /> : null}
+              <span className="act-flt-opt-name">{opt.label}</span>
+              {opt.id === activeMember.id ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
+            </button>
+          ))}
+        </PopoverContent>
+      </Popover>
     </span>
+  );
+
+  const memberBtn = desktop ? renderDesktopMemberControl() : (
+    <span className="act-flt-wrap">{memberTrigger}</span>
   );
 
   const markReadBtn = (
@@ -171,11 +199,6 @@ const ActivityPage: React.FC = () => {
     </button>
   );
 
-  const pickMember = (id: string): void => {
-    setMemberId(id);
-    setMemberOpen(false);
-  };
-
   return (
     <div className="act-page" data-testid="activity-page">
       <Head
@@ -184,7 +207,7 @@ const ActivityPage: React.FC = () => {
         tags={<span className="act-hd-ico" aria-hidden="true"><Activity /></span>}
         badge={desktop ? segControl : undefined}
         mSub={!desktop ? <span className="short">管家、负责人与话题全员时间线</span> : undefined}
-        right={desktop ? (
+        right={desktop && !inSplit ? (
           <>
             {memberBtn}
             {markReadBtn}
@@ -204,38 +227,8 @@ const ActivityPage: React.FC = () => {
         </div>
       ) : null}
 
-      {desktop && memberOpen
-        ? createPortal(
-            <div
-              ref={memberPopRef}
-              className="act-flt-menu"
-              role="menu"
-              aria-label="按成员筛选全部动态"
-              data-testid="activity-member-menu"
-              style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 248, zIndex: 70, visibility: 'hidden' }}
-            >
-              {memberOptions.map((opt: MemberFilterOption) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={opt.id === activeMember.id}
-                  className={`act-flt-opt${opt.id === activeMember.id ? ' is-on' : ''}`}
-                  data-testid={`activity-member-opt-${opt.id}`}
-                  onClick={() => pickMember(opt.id)}
-                >
-                  {opt.avatar ? <RoleAvatar name={opt.avatar} size={18} /> : null}
-                  <span className="act-flt-opt-name">{opt.label}</span>
-                  {opt.id === activeMember.id ? <Check className="act-flt-opt-check" aria-hidden="true" /> : null}
-                </button>
-              ))}
-            </div>,
-            portalRoot(),
-          )
-        : null}
-
       {!desktop ? (
-        <Sheet open={memberOpen} onClose={() => setMemberOpen(false)} title="按成员筛选">
+        <Sheet open={memberOpen} onClose={closeMember} title="按成员筛选">
           <div className="tm-list">
             {memberOptions.map((opt: MemberFilterOption) => (
               <button

@@ -43,16 +43,18 @@ export type DrawerContentProps = WithClassName<React.ComponentProps<typeof BaseD
   title?: React.ReactNode;
   /** 头部右侧的关闭叉（手机底部抽屉默认没有，靠下滑和遮罩关） */
   closable?: boolean;
+  /** 去掉默认内边距与外层滚动，由调用方自绘粘性顶栏与内容区 */
+  noPadding?: boolean;
 };
 
-export function DrawerContent({ className, title, closable, children, ...props }: DrawerContentProps): React.ReactElement {
+export function DrawerContent({ className, title, closable, noPadding = false, children, ...props }: DrawerContentProps): React.ReactElement {
   const side: DrawerSide = React.useContext(SideContext);
   const showClose: boolean = closable ?? side === 'right';
   return (
     <BaseDrawer.Portal container={cvContainer}>
       <BaseDrawer.Backdrop className="ui-drawer-backdrop" />
       <BaseDrawer.Viewport className="ui-drawer-viewport" data-side={side}>
-        <BaseDrawer.Popup data-slot="drawer" data-side={side} className={cn('ui-drawer', className)} {...props}>
+        <BaseDrawer.Popup data-slot="drawer" data-side={side} aria-modal="true" className={cn('ui-drawer', className)} {...props}>
           {side === 'bottom' ? <div className="ui-drawer-grip" aria-hidden="true" /> : null}
           {title || showClose ? (
             <div className="flex min-h-12 shrink-0 items-center gap-2 px-4 pt-2">
@@ -68,7 +70,16 @@ export function DrawerContent({ className, title, closable, children, ...props }
               ) : null}
             </div>
           ) : null}
-          <BaseDrawer.Content className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4 text-[14px] leading-(--ui-lh-body)">{children}</BaseDrawer.Content>
+          <BaseDrawer.Content
+            className={cn(
+              'min-h-0 flex-1',
+              noPadding
+                ? 'flex flex-col overflow-hidden p-0'
+                : 'overflow-y-auto overscroll-contain px-4 pb-4 text-[14px] leading-(--ui-lh-body)',
+            )}
+          >
+            {children}
+          </BaseDrawer.Content>
         </BaseDrawer.Popup>
       </BaseDrawer.Viewport>
     </BaseDrawer.Portal>

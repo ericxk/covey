@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { SettingsExtensionSection, SettingsProxyContact, SettingsProxyPage, SettingsRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { Switch } from '@/components/ui/input';
 import { useTick } from '../ui';
 import { Confirm, Receipt, type Ops, type Phase } from '../settingsOps';
 import { whenLine } from '../settingsSearch';
@@ -55,18 +56,20 @@ export const ProxyToggle: React.FC<{ enabled: boolean; ops: Ops; onAskDisable?: 
     return <Confirm text="关掉后新消息不再代答，白名单保留" ok="关闭代答" busy={s?.phase === 'saving'} onOk={() => send(false)} onNo={() => setInlineAsk(false)} />;
   }
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={enabled}
+    <Switch
+      checked={enabled}
       aria-label={enabled ? '关闭代答' : '开启代答'}
       title={enabled ? '关闭代答' : '开启代答'}
-      className={`st-switch${enabled ? ' on' : ''}`}
       disabled={s?.phase === 'saving'}
-      onClick={() => (enabled ? (onAskDisable ? onAskDisable() : setInlineAsk(true)) : send(true))}
-    >
-      <i aria-hidden="true" />
-    </button>
+      onCheckedChange={(next: boolean) => {
+        if (!next) {
+          if (onAskDisable) onAskDisable();
+          else setInlineAsk(true);
+        } else {
+          send(true);
+        }
+      }}
+    />
   );
 };
 

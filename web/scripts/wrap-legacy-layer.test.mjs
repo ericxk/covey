@@ -21,7 +21,7 @@ const run = async (css, from, plugins = [wrapLegacyLayer]) => squash((await post
 test('名单里的文件整个包进 @layer legacy：@media、嵌套、@keyframes、@font-face 和先后都原样', async () => {
   const css = ['/* 头注释 */', '@font-face{font-family:"X";src:url(./x.woff2)}', '.cv{ --a:1px; & .b{color:red} }',
     '@media (max-width:767px){.cv .c{padding:0}}', '@keyframes k{from{opacity:0}to{opacity:1}}', '.cv .d{animation:k .2s}'].join('\n');
-  assert.equal(await run(css, at('cv/settings.css')), squash(`@layer legacy{${css}}`));
+  assert.equal(await run(css, at('cv/table.css')), squash(`@layer legacy{${css}}`));
 });
 
 test('不在名单里的样式表不动：新样式表、cv/m/ 下的、入口 index.css、没有来源的', async () => {
@@ -47,12 +47,12 @@ test('@charset、@import 只能在最外层：留在外面，其余包进去；�
 });
 
 test('名单里的文件自己写了 @layer 就报错：包进去会变成 legacy 下面的子层', async () => {
-  await assert.rejects(postcss([wrapLegacyLayer]).process('@layer phone{.a{color:red}}', { from: at('cv/usage.css') }).async(),
-    /cv\/usage\.css.*不能自己写 @layer/u);
+  await assert.rejects(postcss([wrapLegacyLayer]).process('@layer phone{.a{color:red}}', { from: at('cv/table.css') }).async(),
+    /cv\/table\.css.*不能自己写 @layer/u);
 });
 
 test('和悬停插件一起按 postcss.config.js 的先后跑：包进 hover:hover 的规则也在 legacy 里', async () => {
-  const out = await run('.row:hover{background:red}\n.row{color:blue}', at('cv/workspace.css'), [hoverOnly, wrapLegacyLayer]);
+  const out = await run('.row:hover{background:red}\n.row{color:blue}', at('cv/table.css'), [hoverOnly, wrapLegacyLayer]);
   assert.equal(out, squash('@layer legacy{ @media (hover:hover){ .row:hover{background:red} } .row{color:blue} }'));
   const config = fs.readFileSync(path.resolve(HERE, '..', 'postcss.config.js'), 'utf8');
   const order = [...config.matchAll(/require\('([^']+)'\)/gu)].map((m) => m[1]);
