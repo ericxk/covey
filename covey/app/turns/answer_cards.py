@@ -29,7 +29,7 @@ from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, accepta
                                      input_parts, output_parts, repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
-from covey.core import collab, criteria, repo_check
+from covey.core import collab, criteria, repo_check, turn_source
 from covey.core.checkpoint import (checkpoint_acceptance, checkpoint_delivery, delivery_commits, read_checkpoint,
                                    shows_change)
 from covey.core.diff import missing_in_repos
@@ -366,13 +366,18 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
         url = ""
     added = str(get("asked_text") or "").strip()
     parts = [*parts, *([("heading", "另外说的"), ("note", added)] if added and answer else [])]
+    # 夜间自动推进's answer (app/answers.py continuation_source: answer_for, asserted by the Bridge) was not the owner's.
+    source = turn_source.of(record)
+    auto = (answer and isinstance(source, dict) and source.get("kind") == turn_source.ANSWER_FOR
+            and source.get("asserted_by") == turn_source.PARTY_BRIDGE)
+    verb = "夜间自动推进" if auto else "你答" if answer else "你问"
     if answer and not url and not who:  # Nowhere to open and no row to carry it: the block folds out the answer.
         from covey.cards.answer_card import answer_block
 
-        return answer_block(parts, words, at=when)
+        return answer_block(parts, words, verb=verb, at=when)
     from covey.cards.ui import alongside_words
 
-    return ask_block(words, verb="你答" if answer else "你问", at=when, url=url, who=who, doing=doing, avatar=picture,
+    return ask_block(words, verb=verb, at=when, url=url, who=who, doing=doing, avatar=picture,
                      full=full, parts=parts, alongside=alongside_words(get("parallel_with")))
 
 

@@ -35,7 +35,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
+from covey.core import agy_tools, butler_settings, context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -353,9 +353,11 @@ class Runs:
             # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
             # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
             return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled())
+        # 夜间自动推进 on (core/night_auto_advance.py): the turn is told how a question may say it can go on by itself.
+        night_auto = bool(butler_settings.load(ctx.state_dir).night_auto_advance)
         if not resumed or job is None:
-            return checkpoint_rules(topic_first=topic_first.enabled())
-        return checkpoint_rules(images=False, topic_first=topic_first.enabled())
+            return checkpoint_rules(topic_first=topic_first.enabled(), night_auto=night_auto)
+        return checkpoint_rules(images=False, topic_first=topic_first.enabled(), night_auto=night_auto)
 
     def principles(self, ctx: BridgeContext, job: ReplyJob | None) -> str:
         """The owner's principles block for ``job``'s turn (core/principles.py): ctx's workspace's always (the

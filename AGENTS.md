@@ -59,6 +59,7 @@
 | 直答话题（`/agent`）：不经管家单开话题、不出启动卡和任务卡，表情加 Markdown 答案，话题串里 `/stop` | `app/clicks/agent_command.py`（`AgentCommand.take`，接入点 `app/clicks/card_routing.py`）、`core/agent_command.py`、`core/placement.py` 的 `ANSWER_ROLE`、`aside`、`Row.plain`，`app/turns/saved_send.py` 的 `plan`（`plain`）、`app/butler/quiet_delivery.py`、`app/submission.py`（直接开工、不收补充） | [直答话题](docs/usage.md#直答话题)、[放置表](docs/butler-internals.md#放置表) |
 | 任务卡与执行过程 | `app/clicks/cards.py`、`app/clicks/task_card.py`、`core/trace.py`、`cards/streaming.py` | [cards.md](docs/cards.md)、[执行指标口径](docs/architecture.md#执行指标口径) |
 | 问题卡与回答；什么时候问（按代价分三档：一档五类高危与用户明说照常问，二档高代价开工前合成一卡问清，三档低代价按推荐直接做；方案先交完整的） | `app/questions/questions.py`、`app/questions/native_questions.py`、`app/questions/checkpoint_questions.py`、`app/answers.py`（提交回答 `with_note`）、`cards/question_cards.py`；问不问 `core/checkpoint.py` 的 `ASK_RULE`、`ASK_TIERS`、`PLAN_RULE`，派活那头 `core/butler_tool_specs.py` 的 `ASK_NOTE`、`app/butler/butler_handoff.py` 的 `lead_note`，交回用户决策 `core/project_gates.py` 的 `left_to_owner`；问得多不多 `scripts/question_stats.py` | [问题与回答](docs/architecture.md#问题与回答)、[问题卡问得多不多](docs/operations.md#问题卡问得多不多) |
+| 夜间自动推进（默认关，网页设置里开；夜间免打扰时段里，题目写明允许的问题卡过了等待时间按推荐项继续） | 判定与盖时间 `core/night_auto_advance.py`（`refusal` 允许名单、`stamp`、`on_show`、`verdict`），后台线程 `app/panels/night_auto_advance.py`，盖时间在 `app/questions/native_questions.py` 的 `register`，提交 `app/answers.py` 的 `submitted_answer`（`FIELD`），提示词 `core/checkpoint.py` 的 `NIGHT_AUTO_RULE`，设置行 `cards/settings_rows.py` 的 `NIGHT_AUTO_ADVANCE` | [夜间自动推进](docs/usage.md#夜间自动推进) |
 | 改外观先选样张、UI 拍板记录（改卡片和网页的样子之前先出 2~3 版让用户点选；定下的规则逐条机检） | `core/ui_samples.py`（选项的 `sample`：登记时读一次、清成点不动的）、`cards/question_cards.py` 的 `sample_blocks`、`fitted`、`scripts/ui_samples.py`（`golden` 取现在的样子、`check` 照 Bridge 的读法查）、`tests/test_ui_rules.py`（`MATRIX`：每条规则 × 管家、负责人、话题、专项的话题、网页开的话题） | [UI 规范 · 改外观先选样张](docs/ui.md#12-改外观先选样张)、[拍板记录](docs/ui.md#13-拍板记录) |
 | 补充 | `app/steer/steering.py`、`core/deliveries.py`、`core/steer.py` | [补充投递](docs/architecture.md#补充投递) |
 | 用户撤回或编辑消息 | `app/steer/source_watch.py`（读回、停止、补充）、`core/source_book.py`（登记的消息）、`cards/source_note.py` | [撤回与编辑](docs/architecture.md#撤回与编辑) |
@@ -257,6 +258,7 @@
 | `app/panels/group_context.py` | 群里前面的消息 (COVEY_GROUP_CONTEXT, default on) |
 | `app/panels/group_menu.py` | The menu card of a personal group |
 | `app/panels/memguard_alerts.py` | The memory watchdog's alerts, sent by the Bridge |
+| `app/panels/night_auto_advance.py` | 夜间自动推进 at the Bridge |
 | `app/panels/overview.py` | 手上的事: one card in the owner's private chat with the bot, pinned (Pin 消息), that lists what waits for the owner … |
 | `app/panels/owner_ledger.py` | 等用户的账 at the Bridge (docs/architecture.md 等用户的账 |
 | `app/panels/pins.py` | The pinned board: the owner's private chat's topics pinned (Pin 消息) in the order the Bridge keeps, under … |
@@ -595,6 +597,7 @@
 | `core/model_names.py` | How model ids read: a readable name from an id, the budget a preset id ends with and where a budget ranks |
 | `core/model_policy.py` | Bounded model safety metadata and user-facing stop reasons |
 | `core/model_settings.py` | Persisted model defaults with per-job configuration snapshots |
+| `core/night_auto_advance.py` | 夜间自动推进: a topic's question card nobody answers in the quiet hours goes on with its recommended options once … |
 | `core/node_agent.py` | The Node: the program that stays on a device (and on the hub itself) and keeps one connection to its hub |
 | `core/node_rules.py` | The rules that turn a node's samples into alerts, as pure functions |
 | `core/nodes.py` | Nodes (节点): the machines that keep a connection to this hub, the hub itself included, and what they report |

@@ -390,6 +390,17 @@ def question_cards():
     cards["card_multi_select"] = question_card(question_record(
         questions=[{"id": "q", "header": "选择", "question": "选哪个？", "multiSelect": True,
                     "options": [{"label": "甲（推荐）"}, {"label": "乙"}]}], answers={}))
+    # 夜间自动推进 (core/night_auto_advance.py): a card the asking turn allowed to go on, stamped in the quiet hours, says when in one
+    # grey line, on its own card and on the task card; answered by itself, it says so where an answer would say 已回答.
+    night = {"id": "fmt", "header": "格式", "question": "导出用哪种格式？", "night_auto": True,
+             "options": [{"label": "CSV（推荐）", "description": "表格软件直接打开"}, {"label": "JSON", "description": "给程序读"}]}
+    plan = {"auto_advance": {"at": FROZEN + 8 * 3600 + 600, "wait": 600, "until": FROZEN + 14 * 3600}}
+    cards["card_night_auto_pending"] = question_card(question_record(questions=[night], answers={}, **plan), "T70", "导出报表")
+    cards["element_night_auto_on_task_card"] = question_element(question_record(questions=[night], answers={}, **plan),
+                                                                "tag", headed=True)
+    cards["card_night_auto_answered"] = question_card(question_record(
+        "answered", questions=[night], answers={"fmt": {"answers": ["CSV（推荐）"]}}, response_kind="night_auto",
+        answer_by={"party": "bridge", "channel": "auto"}, continuation_job_id=432, **plan), "T70", "导出报表")
     cards["element_on_task_card"] = question_element(question_record(), "tag", headed=True)
     # On a task card as the Bridge puts it there (app/clicks/cards.py set_task_element): no row above it, its first line says it.
     cards["element_on_task_card_plain"] = question_element(question_record(answers={}))

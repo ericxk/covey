@@ -447,7 +447,7 @@ class LeadCheckpointTest(unittest.TestCase):
         self.assertEqual(rules, LEAD_RULE)
         for word in ("本任务检查点文件", "requires_user", "\"phase\""):
             self.assertNotIn(word, rules)
-        topic = SimpleNamespace(options={}, topic_id="t" * 64)
+        topic = SimpleNamespace(options={}, topic_id="t" * 64, state_dir="/absolute/none")
         with mock.patch("covey.app.turns.runs.is_lead", return_value=False), mock.patch.object(Runs, "slim", return_value=False):
             self.assertIn("requires_user", Runs.checkpoint_rules(runs, topic, None))
 

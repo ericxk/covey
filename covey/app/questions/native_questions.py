@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import memory_words
+from covey.core import butler, butler_settings, memory_words, night_auto_advance
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
@@ -186,6 +186,10 @@ class NativeQuestions:
             **({"origin": data["origin"]} if isinstance(data.get("origin"), str) and data["origin"] else {}),
             **(marks or {}),
         }
+        if (any(isinstance(q, dict) and q.get(night_auto_advance.FLAG) is True for q in record["questions"])
+                and not butler.is_butler_topic(job.topic_id, job.chat_id)):
+            # 夜间自动推进: the settings read only for a card the asking turn allowed to go on by itself.
+            record.update(night_auto_advance.stamp(record, butler_settings.load(ctx.state_dir), record["created_at"]))
         pause_question = (not defer_question and record["blocking"] and rpc is not None
             and not getattr(rpc, "native_blocking_questions", False)
             and bool(job.bridge_run_id))

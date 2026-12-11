@@ -1391,7 +1391,7 @@ class TurnSourceStampTest(unittest.TestCase):
     STAMPED = {  # "<file>::<enclosing def>::<kind>": calls (W1-B, W1-A).
         # W1-B: the continuations of answers (app/questions/questions.py _queue_continuation queues them so).
         "covey/app/answers.py::continuation_source::answer": 1,
-        "covey/app/answers.py::continuation_source::answer_for": 1,
+        "covey/app/answers.py::continuation_source::answer_for": 2,  # A lead's answer, and 夜间自动推进's (the Bridge's).
         # W1-B: the butler's hand-on to a project's lead (project_send's work, ``_send`` since W2-B's once-a-turn), and to a
         # topic (topic_start, topic_send, topic_fork; a lead's too).
         "covey/app/butler/butler_projects.py::_send::relay": 2,

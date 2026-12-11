@@ -76,7 +76,7 @@ from covey.app.web import web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import budgets, butler, butler_settings, file_cache, home as homes, home_files, projects, repomap, web_sync
+from covey.core import budgets, butler, butler_settings, file_cache, home as homes, home_files, projects, quiet_hours, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
@@ -99,6 +99,7 @@ NOTE_LENGTH = settings_rows.NOTE_LENGTH
 EDITABLE = frozenset({settings_rows.TOPIC_HARNESS, settings_rows.TOPIC_PROVIDER, settings_rows.TOPIC_MODEL, settings_rows.TOPIC_EFFORT,
                       settings_rows.SUBAGENTS, settings_rows.REPLY_DOC,
                       settings_rows.DIGEST_TIMES, settings_rows.QUIET_HOURS, settings_rows.AUTO_UPGRADE,
+                      settings_rows.NIGHT_AUTO_ADVANCE,
                       settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT, settings_rows.COMPACT,
                       settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT,
                       settings_rows.BACKUP_RESTORE,
@@ -1199,10 +1200,17 @@ class WebSettings:
         reminders = rows_of([settings_rows.digest_times_setting(settings), settings_rows.quiet_hours_setting(settings)])
         auto_upgrade = {**row(settings_rows.auto_upgrade_setting(settings), True),
                         "when": web_rules.takes_effect(settings_rows.AUTO_UPGRADE)}
+        # 夜间自动推进 (core/night_auto_advance.py): its row, and the 夜间免打扰 hours it works in ("" when they are off: it never
+        # goes on then). Its own key, beside the reminders: a page that does not know it leaves it out.
+        hours = quiet_hours.window(settings=settings)
+        night_auto = {**row(settings_rows.night_auto_advance_setting(settings), True),
+                      "when": web_rules.takes_effect(settings_rows.NIGHT_AUTO_ADVANCE),
+                      "minutes": settings.night_auto_advance or 0,
+                      "window": f"{hours[0] // 60:02d}:{hours[0] % 60:02d}-{hours[1] // 60:02d}:{hours[1] % 60:02d}" if hours else ""}
         catalog = build_model_catalog(choices)
         return {**found, "more": rows_of([settings_rows.subagent_setting(settings)]) if sub else [],
                 "more_note": settings_rows.SUBAGENT_NOTE if sub else "", "locked": settings_rows.LOCKED if on else "",
-                "reminders": reminders, "auto_upgrade": auto_upgrade,
+                "reminders": reminders, "auto_upgrade": auto_upgrade, "night_auto_advance": night_auto,
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
@@ -1434,6 +1442,8 @@ class WebSettings:
             raise ValueError("时段格式不对，请填起止时间（如 23:00-08:30）、留空跟随早晚汇总，或填 off")
         if kind == settings_rows.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
             raise ValueError("时间格式不对，请填 24 小时制时间（如 05:00）或留空关闭")
+        if kind == settings_rows.NIGHT_AUTO_ADVANCE and butler_settings.parse_night_auto_advance(option) is None:
+            raise ValueError(f"请填 off 关闭，或 1 到 {butler_settings.NIGHT_AUTO_MAX} 之间的分钟数")
         scheduler_kinds = (settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT,
                            settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT)
         was_failover = kind in scheduler_kinds and core_failover.read(ctx.state_dir).get("active") is True

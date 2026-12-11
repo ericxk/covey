@@ -20,7 +20,7 @@ from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL,
                                         SUPPLEMENT, single_choice)
 from covey.cards.review import compact_text
-from covey.core import ask_kinds, look
+from covey.core import ask_kinds, look, night_auto_advance
 
 
 class AnswerIncomplete(ValueError):
@@ -32,14 +32,14 @@ class AnswerBy:
     """Who answered a question, and how (WAVE12 C2). app/questions/questions.py submit_answer takes one or, as before, the open_id
     of who clicked (a string; a task runner of an older release sends that), and reads its ``open_id`` (``open_id_of``)."""
 
-    party: str  # core/turn_source.py PARTY_OWNER / PARTY_BUTLER / PARTY_LEAD
-    channel: str  # "card" | "message" | "web" | "tool"
+    party: str  # core/turn_source.py PARTY_OWNER / PARTY_BUTLER / PARTY_LEAD / PARTY_BRIDGE (夜间自动推进)
+    channel: str  # "card" | "message" | "web" | "tool" | "auto" (夜间自动推进, core/night_auto_advance.py)
     open_id: str = ""  # Who clicked (a card's).
     message_id: str = ""  # The owner's message: his own (message), the one the butler answers by (tool), the page's op (web).
 
 
-CARD, MESSAGE, WEB, TOOL = "card", "message", "web", "tool"  # AnswerBy.channel
-CHANNELS = frozenset({CARD, MESSAGE, WEB, TOOL})
+CARD, MESSAGE, WEB, TOOL, AUTO = "card", "message", "web", "tool", night_auto_advance.CHANNEL  # AnswerBy.channel
+CHANNELS = frozenset({CARD, MESSAGE, WEB, TOOL, AUTO})
 BY_KEYS = ("party", "channel", "message_id")  # What a question record (``answer_by``) and a runner's inbox keep of an AnswerBy.
 
 
@@ -95,13 +95,16 @@ def via_of(by) -> str:
 
 def continuation_source(record):
     """The 轮次来源 of the turn that carries the answer of question ``record`` on (core/turn_source.py ``stamp``): ``answer_for``
-    for a lead's answer in the owner's place, ``answer`` for the owner's own (his click, his message, the web page) or the
-    butler's on a message of his (``answer_by``'s ``message_id``), each with the question's token in its origin and the
-    message where there is one; None (LEGACY, as before) for an answer of no known party (an open_id alone, none)."""
+    for a lead's answer in the owner's place and for 夜间自动推进's (asserted by the Bridge), ``answer`` for the owner's own
+    (his click, his message, the web page) or the butler's on a message of his (``answer_by``'s ``message_id``), each with the
+    question's token in its origin and the message where there is one; None (LEGACY, as before) for an answer of no known
+    party (an open_id alone, none)."""
     from covey.core import turn_source
 
     by = record.get("answer_by") if isinstance(record.get("answer_by"), dict) else {}
     party, token = by.get("party"), str(record.get("token") or "")
+    if token and party == turn_source.PARTY_BRIDGE and by.get("channel") == AUTO:
+        return turn_source.stamp(turn_source.ANSWER_FOR, asserted_by=turn_source.PARTY_BRIDGE, origin={"question": token})
     if not token or party not in (turn_source.PARTY_OWNER, turn_source.PARTY_BUTLER, turn_source.PARTY_LEAD):
         return None
     if party == turn_source.PARTY_BUTLER and not by.get("message_id"):
@@ -248,6 +251,16 @@ def submitted_answer(record, fields):
     for every answer; an answer resubmitted after reconciliation keeps what was saved."""
     feedback = fields.get("_question_feedback")
     attachments = str(fields.get(ATTACHMENTS) or "").strip()
+    if fields.get(night_auto_advance.FIELD) is True:
+        # 夜间自动推进's (app/panels/night_auto_advance.py): the card's recommended options, whatever else the form says, and only
+        # on a card it may answer; its 补充说明 says who answered.
+        refusal = night_auto_advance.refusal(record)
+        if refusal:
+            raise ValueError(f"这张问题卡不能夜间自动推进：{refusal}")
+        if record.get("reconcile_saved"):
+            return record["answers"], {"response_kind": night_auto_advance.KIND, "supplement": record.get("supplement", "")}
+        answers = form_answers(record["questions"], night_auto_advance.picks(record))
+        return answers, {"response_kind": night_auto_advance.KIND, "supplement": night_auto_advance.note(record)}
     if fields.get(DELEGATE_FIELD) is True:
         refusal = ask_kinds.delegate_refusal(record.get("questions"), record.get("extra_questions"))
         if refusal:
@@ -325,6 +338,9 @@ def answer_title(record, answers, feedback=""):
     The whole answer is in 本轮请求 and in the prompt."""
     if feedback:
         return compact_text("问题反馈：" + feedback, TITLE_CHARS)
+    if night_auto_advance.auto_answered(record):
+        return compact_text("夜间自动推进：" + "；".join(
+            f"{question_label(q)} → {'；'.join(answers[q['id']]['answers'])}" for q in record["questions"]), TITLE_CHARS)
     supplement = compact_text(record.get("supplement") or "", TITLE_CHARS)
     parts, labelled, answered = [], False, False
     for q in record["questions"]:

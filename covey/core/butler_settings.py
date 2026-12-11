@@ -36,6 +36,10 @@ SUBAGENTS = ("light", "same")
 REPLY_DOCS = ("card", "doc")
 DIGEST_DEFAULT = "09:30,21:30"
 DIGEST_MAX = 6
+# 夜间自动推进 (core/night_auto_advance.py): how many minutes a question card waits in the quiet hours before it goes on with
+# its recommended options. Off unless the owner turns it on in web settings; one of these, or a value a newer release wrote.
+NIGHT_AUTO_MINUTES = (5, 10, 20, 30)
+NIGHT_AUTO_MAX = 120
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 OFF_VALUES = frozenset({"off", "0", "no", "none", "false"})
 
@@ -83,6 +87,21 @@ def parse_quiet_hours(raw) -> str | None:
     if first == last:
         return None
     return f"{first // 60:02d}:{first % 60:02d}-{last // 60:02d}:{last % 60:02d}"
+
+
+def parse_night_auto_advance(raw) -> int | None:
+    """夜间自动推进's wait: 0 (off: 'off', '0', False) or whole minutes 1..NIGHT_AUTO_MAX (an int or its digits); None when
+    invalid."""
+    if raw is False:
+        return 0
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in OFF_VALUES:
+            return 0
+        raw = int(text) if text.isdigit() else None
+    if type(raw) is not int or not 0 <= raw <= NIGHT_AUTO_MAX:
+        return None
+    return raw
 
 
 def parse_auto_upgrade(raw) -> str | None:
@@ -154,6 +173,10 @@ class Settings:
     digest_times: str = DIGEST_DEFAULT  # 早晚汇总时间（HH:MM 逗号分隔，或 "off"）
     quiet_hours: str = ""  # 夜间免打扰时段（"" 跟随早晚汇总、"off" 关闭、或 "HH:MM-HH:MM"）
     auto_upgrade: str = ""  # 定时自动升级时间（"" 关闭，或 "HH:MM"）
+    # 夜间自动推进 (core/night_auto_advance.py): minutes a question card that allows it waits in the quiet hours before it goes on
+    # with its recommended options; 0 the owner turned it off, None never set (off, and not written: a later default reaches
+    # him, ``to_json``).
+    night_auto_advance: int | None = None
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
     #  opens is a 话题区; a file that says true gets one warning line at the Bridge's start
@@ -195,6 +218,7 @@ def from_json(data) -> Settings:
     digest = parse_digest_times(data.get("digest_times"))
     quiet = parse_quiet_hours(data.get("quiet_hours"))
     auto = parse_auto_upgrade(data.get("auto_upgrade"))
+    night = parse_night_auto_advance(data.get("night_auto_advance")) if "night_auto_advance" in data else None
     return Settings(
         harness=harness, model=model, effort=effort, model_harness=_text(data.get("model_harness")) if model else "",
         workspace=_text(data.get("workspace")),
@@ -215,7 +239,8 @@ def from_json(data) -> Settings:
                                 effort=fb_effort if fb_harness else ""),
         digest_times=digest if digest is not None else base.digest_times,
         quiet_hours=quiet if quiet is not None else base.quiet_hours,
-        auto_upgrade=auto if auto is not None else base.auto_upgrade)
+        auto_upgrade=auto if auto is not None else base.auto_upgrade,
+        night_auto_advance=night)
 
 
 def to_json(settings: Settings) -> dict:
@@ -225,6 +250,8 @@ def to_json(settings: Settings) -> dict:
         data.pop("model_harness", None)  # Written only when it says something: a file stays as an older release wrote it.
     if not settings.fallback.harness:
         data.pop("fallback", None)  # Omitted when disabled so existing configs stay unchanged.
+    if settings.night_auto_advance is None:
+        data.pop("night_auto_advance", None)  # Never set: the file keeps no default of its own (off now).
     return data
 
 

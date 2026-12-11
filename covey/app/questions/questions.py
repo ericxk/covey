@@ -27,7 +27,7 @@ from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
                              transition_job_record, upsert_job_record)
-from covey.core import background, project_checklist, topic_first, triage, turn_source, waiting
+from covey.core import background, night_auto_advance, project_checklist, topic_first, triage, turn_source, waiting
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
@@ -37,7 +37,7 @@ from covey.cards.question_cards import (DELEGATE, FIELD_PREFIXES, FOLDED, FORM_F
 from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, WEB, answer_by, answer_message, answer_title, by_fields,
                                chose_recommended, continuation_source, from_fields, open_id_of, question_feedback_fields,
                                set_aside_answers, set_aside_message, submitted_answer, via_of)
-from covey.core.turn_source import PARTY_BUTLER, PARTY_LEAD, PARTY_OWNER
+from covey.core.turn_source import PARTY_BRIDGE, PARTY_BUTLER, PARTY_LEAD, PARTY_OWNER
 from covey.app.questions.checkpoint_questions import CheckpointQuestions
 from covey.app.questions.held_notes import HeldNotes
 from covey.app.questions.native_questions import NativeQuestions, turn_output
@@ -354,6 +354,8 @@ class Questions:
 
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
+        if fields.get(night_auto_advance.FIELD) is True and (by is None or by.party != PARTY_BRIDGE):
+            raise ValueError("夜间自动推进只能由 Bridge 提交")
         member = self.member_id(by)  # A group member's answer: his open_id (``answer_by`` keeps none of him).
         # Fast-reject already settled/submitting clicks under the record lock alone so an in-flight card repaint
         # holding question_card_lock across Feishu I/O never stalls repeat clicks' ack.
@@ -378,8 +380,8 @@ class Questions:
             # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
             # Only with 话题优先 on (core/topic_first.py): off, the record is written as before.
             picks = (chose_recommended(record["questions"], answers)
-                     if topic_first.enabled() and given_by.get("party") != PARTY_LEAD
-                     and response.get("response_kind") != DELEGATE else {})
+                     if topic_first.enabled() and given_by.get("party") not in (PARTY_LEAD, PARTY_BRIDGE)
+                     and response.get("response_kind") not in (DELEGATE, night_auto_advance.KIND) else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
                                          answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
                                          **({"answer_by": given_by} if given_by else {}),

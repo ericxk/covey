@@ -176,8 +176,12 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 - 数据从记录读（`questions/`、`jobs/` 的索引），不持记录锁、不调模型，管家话题不列。
 - 一天里最后一个时间点是晚间汇总（`last_of_day`），私聊那张多“本周找你 N 次”（`app/panels/weekly_usage.py` 的 `reached`）和有代答发送器时的“今天代答发出 N 条”（`proxy_view`）；当天整理记忆收起了东西时再多“整理记忆”，另有一行“记忆：待审核 N 条”，见下文。群里的汇总没有这几样。
 - 菜单「看板」（事件 key `digest_board`）每个部署都有：发同一张卡、按现在取数，不改 `last_slot`；汇总关了时“做完”列最近一天的。卡的记录在 `<state>/digest-boards/`。开发者后台的机器人菜单、`/p` 固定命令与前 10 个专项（活跃与停住优先于近 14 天刚收尾、组内按最近真实活动倒序）的 `/p<id4>` 短码直达命令会自动同步并随排序变化节流对齐（旧菜单斜杠命令已统一清掉，见[机器人菜单](usage.md#机器人菜单)）。
-- 两个时间同时作为[夜里不打扰](usage.md#早晚汇总)的默认时段（网页设置里没单独设 `quiet_hours` 时），整理专项的定时也按它们。
+- 两个时间同时作为[夜里不打扰](usage.md#早晚汇总)的默认时段（网页设置里没单独设 `quiet_hours` 时），整理专项的定时也按它们。[夜间自动推进](usage.md#夜间自动推进)也用这个时段，不另设一套。
 - 日志：`digest sent slot=HH:MM`、`digest not sent: nothing to list`、`digest not sent try=N`、`digest not sent after N tries; given up`、`digest card redrawn message=… cleared=N`、`digest board sent`。
+
+### 夜间自动推进
+
+默认关，是每个人在网页设置里自己开的个人偏好，不是环境变量（用户看到什么见[夜间自动推进](usage.md#夜间自动推进)，规则见[使用参考](reference.md#夜间自动推进的规则)）。存在 `main-thread.json` 的 `night_auto_advance`：等待的分钟数（1–120），`0` 是关掉；没设过时不写这个键，读出来是关，以后默认值变了也不会被旧文件钉住。只在[夜间免打扰](usage.md#早晚汇总)时段里起作用；免打扰设成 `off` 时不会自动推进。开着时话题每一轮的规则里多一段说明，告诉模型哪些题可以标 `night_auto`；关着时这段不给。
 
 ### 整理专项
 

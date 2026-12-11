@@ -40,7 +40,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.butler import is_butler_topic
 from covey.cards.question_cards import triage_element
 from covey.core import memory as core_memory
-from covey.core import ask_kinds, limits, memory_words, project_gates, project_memory, projects, triage, turn_source
+from covey.core import ask_kinds, limits, memory_words, night_auto_advance, project_gates, project_memory, projects, triage, turn_source
 from covey.core.jobs import find_job_record, saved_job, upsert_job_record
 from covey.core.state import keyed_json_path, read_object
 from covey.core.store import directory_store, update_question
@@ -212,9 +212,11 @@ def escalate(env, record, why, *, by="lead", context="", recommend="", if_not=""
         # turn); only that answer's own failure (``error``) hands it on then. One of the two, never both.
         if not triage.held(row) or (by != "error" and answering(row, now)):
             return None
-        return {**triage.moved(row, triage.ESCALATED, why=cut(why, 120), by=by, at=now,
-                               **{k: cut(v, 120) for k, v in (("context", context), ("recommend", recommend), ("if_not", if_not)) if v}),
-                "display_pending": True}
+        # A card 夜间自动推进 may answer gets its whole wait from now, when the owner first sees it (core/night_auto_advance.py).
+        return night_auto_advance.on_show({
+            **triage.moved(row, triage.ESCALATED, why=cut(why, 120), by=by, at=now,
+                           **{k: cut(v, 120) for k, v in (("context", context), ("recommend", recommend), ("if_not", if_not)) if v}),
+            "display_pending": True}, now)
     moved = update_question(path, hand_on)
     if moved is None:
         return False

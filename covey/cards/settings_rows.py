@@ -2,7 +2,7 @@
 (core/butler_settings.py) is called, what it offers and what it shows chosen. The sections are 新话题 (what every new topic is
 preselected with, the launch card's and the topics the butler opens alike: Harness, 供应商, 模型, 思考预算), 管家 (the same four
 and when to compact; titled 管家和负责人 with COVEY_PROJECTS=1: a project's lead runs on the same, app/project/lead_harness.py),
-辅助模型, 备用调度模型 and the bot-wide rows (子 Agent, 长回答, 早晚汇总, 夜间免打扰, 定时自动升级). The Harness, 供应商, 模型 and 思考预算
+辅助模型, 备用调度模型 and the bot-wide rows (子 Agent, 长回答, 早晚汇总, 夜间免打扰, 夜间自动推进, 定时自动升级). The Harness, 供应商, 模型 and 思考预算
 rows offer what the launch card's do (core/menu_choice.py tiers, budget_options), so they are cards/launch_config.py Settings.
 
 Each row's ``kind`` is how the page names the row it changes (app/web/web_settings.py ``change_row``): the names the Feishu 设置
@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from covey.cards.launch_config import DEFAULT, Setting, harness_setting, known, tier_rows
 from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
-from covey.core.butler_settings import REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
+from covey.core.butler_settings import NIGHT_AUTO_MINUTES, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 
 ENABLE = 'bridge_main_enable'  # Retired (MODE_KINDS): an older card's 开启/关闭 of the butler and the mode's 确定改.
 MODEL = 'bridge_main_model'
@@ -32,6 +32,7 @@ REPLY_DOC = 'bridge_main_reply_doc'  # 长回答 (core/butler_settings.py REPLY_
 DIGEST_TIMES = 'bridge_main_digest_times'
 QUIET_HOURS = 'bridge_main_quiet_hours'
 AUTO_UPGRADE = 'bridge_main_auto_upgrade'
+NIGHT_AUTO_ADVANCE = 'bridge_main_night_auto_advance'  # 夜间自动推进 (core/night_auto_advance.py): 'off' or its minutes.
 # Optional backup scheduler model for butler and project leads (default off).
 BACKUP_HARNESS = 'bridge_main_backup_harness'
 BACKUP_PROVIDER = 'bridge_main_backup_provider'
@@ -191,6 +192,18 @@ def quiet_hours_setting(settings):
     current = settings.quiet_hours
     label = f"自定义（{current.replace('-', '–')}）" if current not in ('', 'off') else current
     return Setting('quiet_hours', '夜间免打扰', QUIET_HOURS, current, known(list(QUIET_CHOICES), current, label))
+
+
+NIGHT_AUTO_CHOICES = (('off', '关闭（默认）'), *((str(n), f'{n} 分钟没人回就按推荐项继续') for n in NIGHT_AUTO_MINUTES))
+
+
+def night_auto_advance_setting(settings):
+    """夜间自动推进 row for web settings: off, or how many minutes a question card that allows it waits in the 夜间免打扰 hours;
+    a value a newer release or a hand edit wrote is kept."""
+    minutes = settings.night_auto_advance or 0
+    current = str(minutes) if minutes else 'off'
+    return Setting('night_auto_advance', '夜间自动推进', NIGHT_AUTO_ADVANCE, current,
+                   known(list(NIGHT_AUTO_CHOICES), current, f'{minutes} 分钟没人回就按推荐项继续'))
 
 
 def auto_upgrade_setting(settings):

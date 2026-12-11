@@ -11,7 +11,7 @@ from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
 from covey.app.answers import SKIPPED
 from covey.cards.question_cards import DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered, question_context
-from covey.core import board_read, triage, web_sync
+from covey.core import board_read, night_auto_advance, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
@@ -436,9 +436,12 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
     if state == "open" and triage.held(row):
         state = "held"  # The lead has it first (COVEY_PROJECT_TRIAGE): not the owner's to answer, so not 等你 on the page.
     closed_at, closed_by = closed(row, state, records, rows)
+    # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
+    plan = night_auto_advance.plan(row) if state == "open" else None
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
             "state": state, "answer": said, "asked_at": moment(row.get("created_at")),
             "answered_at": closed_at if state == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
+            "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number, **lesser(row, state, closed_by)}
 
 
@@ -453,7 +456,8 @@ def lesser(row, state, closed_by) -> dict:
 def closed(row, state, records=(), rows=()) -> tuple:
     """(closed_at, closed_by) of a question record whose web ``state`` is ``state`` (data contract v9): when it stopped waiting
     (epoch seconds, None when not known) and how. ``closed_by``: owner (answered), feedback (a 补充说明 alone or feedback on the
-    questions), skipped (每题都选了不回答), lead (the project's lead answered it, COVEY_PROJECT_TRIAGE), superseded (a later
+    questions), skipped (每题都选了不回答), lead (the project's lead answered it, COVEY_PROJECT_TRIAGE), night_auto (夜间自动推进
+    answered it with its recommended options, core/night_auto_advance.py), superseded (a later
     question of the topic folded it), stale (daily maintenance closed it), switched, rewound, lead_stop, web_stop or cancelled;
     "" while it is open or held. The time is the record's own (core/store.py SETTLED_STAMPS); a record from before it has none,
     so: an answer's follow-up task (``answer-<token>``) was created then, the lead's triage move, the newer question that folded
@@ -466,6 +470,8 @@ def closed(row, state, records=(), rows=()) -> tuple:
     if state == "answered":
         if found.get("state") == triage.ANSWERED:
             how = "lead"
+        elif night_auto_advance.auto_answered(row):
+            how = "night_auto"
         elif row.get("response_kind") == "feedback":
             how = "feedback"
         else:
@@ -515,6 +521,7 @@ SETTLED_WORDS = {
     "skipped": "此题你已{where}选择不回答（{at}）。如需继续，请直接在本话题发送消息。",
     "set_aside": "这组问题你已{where}选择暂不处理（{at}）。如需回答，请先点击撤销，或直接在本话题发送消息。",
     "lead": "专项负责人已代答（{at}）：{answer}。如需修改，请直接在本话题发送消息。",
+    "night_auto": "此题夜里没人回，已在 {at} 按推荐项自动推进：{answer}。这不算你同意；如需调整，请直接在本话题发送消息。",
     "superseded": "这组问题已收起：话题已提出新问题（{at}），请回答最新一组。",
     "stale": "此题已超时自动关闭（{at}）。如需继续，请直接在本话题发送消息。",
     "switched": "话题已更换配置，此题已作废（{at}）。请直接在本话题向新模型发送消息。",

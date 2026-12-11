@@ -658,7 +658,7 @@ def approval(turn: Turn, given) -> dict:
         if record.get("status") != "answered":
             why = why or f"「{given}」用户还没答（问题现在是 {record.get('status') or '未知'}），不能放行"
         elif by.get("party") != OWNER_PARTY:
-            who = {"butler": "管家", "lead": "负责人"}.get(str(by.get("party") or ""), "不是用户的人")
+            who = {"butler": "管家", "lead": "负责人", "bridge": "夜间自动推进"}.get(str(by.get("party") or ""), "不是用户的人")
             why = why or f"「{given}」不是用户本人答的（{who}答的），不能放行；要用户自己答"
         elif record.get("response_kind") in ("feedback", "set_aside"):
             why = why or f"用户没有答「{given}」（只写了补充说明或点了不处理），不能放行"

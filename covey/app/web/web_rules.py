@@ -20,7 +20,7 @@ from covey.core.menu_choice import (budget_effort, butler_harnesses, default_ent
 from covey.app.butler.butler_model_choice import resolve
 from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE,
                                        BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_OFF, BACKUP_PROVIDER,
-                                       COMPACT, DIGEST_TIMES, EFFORT, HARNESS, MODE_KINDS, MODEL,
+                                       COMPACT, DIGEST_TIMES, EFFORT, HARNESS, MODE_KINDS, MODEL, NIGHT_AUTO_ADVANCE,
                                        MODEL_FOLLOW, NOTE_LENGTH, PROVIDER, QUIET_HOURS,
                                        REPLY_DOC, RETIRED_KINDS, SUBAGENTS,
                                        TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
@@ -63,6 +63,9 @@ SAVED_DIGEST_TIMES = '已保存：早晚汇总时间已更新，立即生效。'
 WHEN_QUIET_HOURS = '立即生效，夜间非紧急提醒会攒到白天再发'
 SAVED_QUIET_HOURS = '已保存：夜间免打扰时段已更新，立即生效。'
 WHEN_AUTO_UPGRADE = '立即生效，按北京时间每天空闲时检查并自动升级'
+# 夜间自动推进 (core/night_auto_advance.py): only cards asked after the change are stamped; turned off, the stamped ones stop too.
+WHEN_NIGHT_AUTO = '之后夜间免打扰时段里新发的问题卡生效；关掉立即生效'
+SAVED_NIGHT_AUTO = '已保存：夜间自动推进已更新，之后夜里新发的问题卡照这个来。'
 SAVED_AUTO_UPGRADE = '已保存：定时自动升级时间已更新，立即生效。'
 WHEN_SUBAGENTS_ROLES = '用 Claude Code 的话题、管家和负责人下一轮起生效'
 SAVED_SUBAGENTS = '已保存：用 Claude Code 的话题和管家下一轮起照这个来。'
@@ -180,6 +183,8 @@ def takes_effect(kind):
         return WHEN_QUIET_HOURS
     if kind == AUTO_UPGRADE:
         return WHEN_AUTO_UPGRADE
+    if kind == NIGHT_AUTO_ADVANCE:
+        return WHEN_NIGHT_AUTO
     if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
         return WHEN_ASSIST
     if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
@@ -206,6 +211,8 @@ def saved_notice(kind):
         return SAVED_QUIET_HOURS
     if kind == AUTO_UPGRADE:
         return SAVED_AUTO_UPGRADE
+    if kind == NIGHT_AUTO_ADVANCE:
+        return SAVED_NIGHT_AUTO
     if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
         return SAVED_BACKUP
     scope = ROW_CHANGES.get(kind, (None,))[0]
@@ -236,6 +243,8 @@ ROW_CHANGES = {
         {'quiet_hours': val} if (val := butler_settings.parse_quiet_hours(option)) is not None else None)),
     AUTO_UPGRADE: (TOPIC, lambda rows, choices, option, state_dir: (
         {'auto_upgrade': val} if (val := butler_settings.parse_auto_upgrade(option)) is not None else None)),
+    NIGHT_AUTO_ADVANCE: (TOPIC, lambda rows, choices, option, state_dir: (
+        {'night_auto_advance': val} if (val := butler_settings.parse_night_auto_advance(option)) is not None else None)),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
     BACKUP_PROVIDER: (BACKUP_SCOPE, pick_provider), BACKUP_MODEL: (BACKUP_SCOPE, pick_model),

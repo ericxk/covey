@@ -386,15 +386,26 @@ TOPIC_FIRST_RULES = CHECKPOINT_RULES.replace(ASK_RULE, "\n".join((PARALLEL_RULE,
     PLAN_RULE, PLAN_TIERS)
 assert ASK_TIERS in TOPIC_FIRST_RULES and PLAN_TIERS in TOPIC_FIRST_RULES and ASK_RULE not in TOPIC_FIRST_RULES
 
+# 夜间自动推进 (core/night_auto_advance.py): a topic's turn has it while the owner has the setting on (app/turns/runs.py
+# checkpoint_rules); only a question marked so may go on by itself, and only one with a single 推荐 option outside the five kinds.
+NIGHT_AUTO_RULE = (
+    "- 夜间自动推进（用户在设置里开了）：夜间免打扰时段里发出的问题卡，过了用户设的时间没人回，Bridge 会按推荐项替用户选了往下走。"
+    '只有选错了也能撤回、按推荐项往下做用户也能接受的题，才在那道题上加 "night_auto":true，这道题还得有唯一一个标“（推荐）”的选项；'
+    f"{ASK_SHORT}、用户明说要他定的、卡住才问的、要授权或要密钥的题都不要加，加了也不生效。"
+    "自动选的不算用户同意或授权，也不写进长期决定；后面碰到要用户定的事照常问。"
+)
+
 # A lead's turn keeps no checkpoint (WAVE12 C4): this line stands where a turn's checkpoint contract would (app/turns/runs.py).
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问用户：要用户定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
-def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False) -> str:
-    """CHECKPOINT_RULES and, as asked, the parts only some turns use (STEPS_RULE, DELIVERY_RULE with ACCEPTANCE_RULE,
-    IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it by default, as a topic's turn
-    has it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES' place)."""
-    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((STEPS_RULE,) if steps else ()),
+def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False, night_auto=False) -> str:
+    """CHECKPOINT_RULES and, as asked, the parts only some turns use (NIGHT_AUTO_RULE, STEPS_RULE, DELIVERY_RULE with
+    ACCEPTANCE_RULE, IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it but NIGHT_AUTO_RULE by
+    default, as a topic's turn has it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES'
+    place); ``night_auto``: the owner has 夜间自动推进 on."""
+    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES, *((NIGHT_AUTO_RULE,) if night_auto else ()),
+                      *((STEPS_RULE,) if steps else ()),
                       *((DELIVERY_PART,) if delivery else ()), *((IMAGES_RULE,) if images else ())))
 
 

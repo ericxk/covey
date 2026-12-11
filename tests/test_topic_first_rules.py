@@ -51,7 +51,8 @@ def off():
 def topic_rules(*, resumed=False, lead=False, butler_turn=False, consult=False):
     """What app/turns/runs.py Runs.checkpoint_rules gives a topic's turn (or the lead's, the butler's, a consult's)."""
     runs = Runs.__new__(Runs)
-    ctx = SimpleNamespace(options={TOOL_LIMIT: CONSULT} if consult else {}, topic_id="ab" * 16)
+    # No settings file there: 夜间自动推进 off, as a new deployment has it.
+    ctx = SimpleNamespace(options={TOOL_LIMIT: CONSULT} if consult else {}, topic_id="ab" * 16, state_dir="/absolute/none")
     job = SimpleNamespace(topic_id="ab" * 16, chat_id="oc")
     with mock.patch("covey.app.turns.runs.is_lead", return_value=lead), \
             mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=butler_turn)):

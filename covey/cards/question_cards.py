@@ -9,7 +9,7 @@ from covey.cards.elements import (BUTTON_SPACING, button_look, button_row, callb
                                   shown_width, text_button, topic_button)
 from covey.cards.review import compact_text, opening
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, problem_line, receipt, speaker_row, split_ask
-from covey.core import ask_kinds, card_limits, look, triage, turn_words, ui_samples
+from covey.core import ask_kinds, card_limits, look, night_auto_advance, triage, turn_words, ui_samples
 from covey.core.stale import STALE_NOTE
 from covey.core.text import cut, literal
 
@@ -232,6 +232,8 @@ def settled_title(record):
         return title + f" · {answer}已保存，送达未确认，请先核查，不会自动重复发送"
     if record.get("response_kind") == DELEGATE:
         title += f" · {you}选了“{DELEGATE_LABEL}”"
+    elif night_auto_advance.auto_answered(record):
+        title += " · " + night_auto_advance.SETTLED
     else:
         title += f" · {you}提了反馈" if answer == "反馈" else " · 已回答"
     if delivery in FOLLOW_UP:
@@ -270,6 +272,11 @@ def settled_summary(record):
         how = {SET_ASIDE: f"从“等你”里撤下了，话题下一轮开始时告诉模型；在那之前点“{RESTORE_LABEL}”，这张卡回到能答的样子。",
                "answered": "已随话题的下一轮告诉模型。"}.get(record["status"], "")
         return f"原问题：\n{asked}\n\n{_you(record)}选了不处理：每题记为不回答（不表示同意或授权）。{how}"
+    if night_auto_advance.auto_answered(record):  # Its 补充说明 is for the model (night_auto_advance.NOTE): the owner reads this.
+        parts = ["\n".join(filter(None, [question_lead(i, count, q), q.get("question") or "",
+                                         "答：" + "；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", []))]))
+                 for i, q in enumerate(record["questions"])]
+        return "\n\n".join(parts) + f"\n\n{night_auto_advance.settled_words(record)}。要改就在话题里直接说。"
     if record.get("response_kind") == DELEGATE:
         parts = ["\n".join(filter(None, [question_lead(i, count, q), q.get("question") or "", f"答：{DELEGATE_LABEL}"]))
                  for i, q in enumerate(record["questions"])]
@@ -543,6 +550,8 @@ def _question_form(record, token, tags="", headed=False, compact=0):
         elements.append(note(resent_words(record[RESENT])))
     if triage.state(record) == triage.ESCALATED and triage.of(record).get("why"):
         elements.extend(lead_notes(record))
+    if night_auto_advance.hint(record):  # From the record alone: a repaint reads no file for it.
+        elements.append(note(night_auto_advance.hint(record)))
     draft = {**(record.get(FORM_FIELDS) if isinstance(record.get(FORM_FIELDS), dict) else {}),
              **(record.get(DRAFT) if isinstance(record.get(DRAFT), dict) else {})}
     if pages > 1:
@@ -1082,6 +1091,10 @@ def settled_line(record):
             answer = f"{_you(record)}提了反馈，原问题没有回答"
         elif record.get("response_kind") == DELEGATE:
             answer = f"{_you(record)}选了「{DELEGATE_LABEL}」"
+        elif night_auto_advance.auto_answered(record):
+            given = " / ".join(" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
+                               for q in record["questions"])
+            answer = f"{night_auto_advance.SETTLED}：选了「{compact_text(given, ANSWER_LINE_CHARS)}」"
         else:
             given = [" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                      for q in record["questions"]]
@@ -1110,7 +1123,7 @@ def settled_peek(record):
     head, rest = opening(first.get("question") or "", QUESTION_WIDTH - 2 * len(header) - 2)
     head = head or compact_text(first.get("question") or "", 40)
     plain = (count == 1 and record.get("status") == "answered"
-             and record.get("response_kind") not in ("feedback", SET_ASIDE, DELEGATE))
+             and record.get("response_kind") not in ("feedback", SET_ASIDE, DELEGATE, night_auto_advance.KIND))
     body = ""
     if plain:  # The rest goes on from the opening, then the answer as the fold said it.
         answer = "；".join((record.get("answers", {}).get(first["id"]) or {}).get("answers", []))

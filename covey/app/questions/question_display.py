@@ -39,7 +39,7 @@ from covey.core.locks import resource_lock
 from covey.cards.pages import fits
 from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, answer_notice_card, mirror_fit, output_pages,
                                         question_card, question_element, triage_element)
-from covey.core import butler, by_line, memory_words, placement, triage, web_sync
+from covey.core import butler, by_line, memory_words, night_auto_advance, placement, triage, web_sync
 from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
@@ -175,10 +175,20 @@ class QuestionDisplay:
 
     def commit_display(self, ctx, path, shown, **fields):
         """Record whether the form went out. A question cancelled or answered while it was being
-        sent skipped its repaint (the form was not shown yet), so it is repainted now."""
-        record = update_question(path, lambda current: {**current, "display_pending": not shown,
-                                                        **(fields if shown else {})})
-        if shown and record.get("status") != "pending":
+        sent skipped its repaint (the form was not shown yet), so it is repainted now. A card 夜间自动推进 may answer that went
+        out well after it was asked gets its whole wait from now (core/night_auto_advance.py on_show): repainted to say so."""
+        now, moved = time.time(), False
+
+        def committed(current):
+            nonlocal moved
+            after = {**current, "display_pending": not shown, **(fields if shown else {})}
+            if not shown:
+                return after
+            told = night_auto_advance.on_show(after, now)
+            moved = told is not after
+            return told
+        record = update_question(path, committed)
+        if shown and (record.get("status") != "pending" or moved):
             self.questions.paint_question_state(ctx, record)
         return record
 
