@@ -9,7 +9,7 @@ import threading
 import time
 
 from covey.backends.agy.words import BETWEEN_RESUMED, RESUMED
-from covey.core.process import GRACE, IdleWatch, descendants, stop_group, stop_left
+from covey.core.process import GRACE, IdleWatch, descendants, kill_leftovers, stop_group, stop_left
 from covey.core.steer import SteerRefused, keeps_running, refuse_steer, steer_text
 
 STOP_SECONDS = GRACE  # How long the commands a stopped turn left running get to exit before they are killed.
@@ -191,8 +191,10 @@ class AgyControl:
         with self.lock:
             self.closing, self.ready = True, False
             process = self.process
-        if process is not None and process.poll() is None:
+        if process is not None:
+            # Its commands too, when agy has exited and one holds its output open: the turn waits on that, not agy.
             stop_group(process, STOP_SECONDS)
+            kill_leftovers(process)
 
 
 class StallWatch(IdleWatch):

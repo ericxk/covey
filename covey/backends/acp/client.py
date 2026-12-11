@@ -14,9 +14,7 @@ from __future__ import annotations
 import contextlib
 import queue
 import re
-import signal
 
-from covey.core.process import signal_group
 from covey.core.stdio_process import JsonRpcProcess
 
 POLL = 0.2
@@ -111,7 +109,6 @@ class Connection(JsonRpcProcess):
         """End the process: its input closed, a few seconds to leave by itself, then its whole group stopped and anything a
         command of it left in the group killed. Whether the process is gone."""
         gone = self.end(3)
-        signal_group(self.process, signal.SIGKILL)
         self.join_readers()
         for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
             with contextlib.suppress(OSError, ValueError):

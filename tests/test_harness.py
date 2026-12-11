@@ -175,6 +175,34 @@ class HarnessSubprocessTest(unittest.TestCase):
             self.assertTrue(wait_gone(pid_file))  # Killed with the group, before it could finish.
             self.assertFalse(marker.exists())
 
+    def test_a_stop_or_a_timeout_ends_a_command_left_holding_the_output_after_its_cli_exited(self) -> None:
+        # agy and dsh exit while a command they started keeps their stdout: a stop and a timeout waited on the leader,
+        # so neither came until that command ended (a 2 s stop took 25 s, a 3 s timeout returned 0 at 25 s).
+        with tempfile.TemporaryDirectory() as tmp:
+            for case in ("stop", "timeout"):
+                pid_file = Path(tmp) / f"{case}-pid"
+                child_code = (f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+                              "time.sleep(30)")
+                parent_code = (  # The grandchild inherits stdout; the CLI says a line and exits at once.
+                    "import pathlib, subprocess, sys, time\n"
+                    f"subprocess.Popen([sys.executable, '-c', {child_code!r}])\n"
+                    f"f=pathlib.Path({str(pid_file)!r})\n"
+                    "while not (f.exists() and f.read_text()): time.sleep(.01)\n"
+                    "print('started', flush=True)"
+                )
+                cancel = threading.Event()
+
+                def on_line(_line: str) -> None:
+                    if case == "stop":
+                        threading.Timer(0.5, cancel.set).start()
+
+                started = time.monotonic()
+                with self.assertRaises(JobCancelled if case == "stop" else subprocess.TimeoutExpired):
+                    stream_subprocess_lines([sys.executable, "-c", parent_code], stdin_text=None,
+                                            timeout=0 if case == "stop" else 2, on_line=on_line, cancel_event=cancel)
+                self.assertLess(time.monotonic() - started, 15, case)
+                self.assertTrue(wait_gone(pid_file), case)
+
     def test_a_raising_line_handler_stops_the_command_group(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             marker, pid_file = Path(tmp) / "child-finished", Path(tmp) / "child-pid"

@@ -543,10 +543,12 @@ class CodexVerifiedReplyTests(CodexRunCase):
         reader = mock.Mock()
         reader.is_alive.return_value = False
         rpc.readers = [reader]
-        self.assertTrue(rpc.close())
-        self.assertFalse(rpc.accepting_input)
-        reader.is_alive.return_value = True
-        self.assertFalse(rpc.close())
+        with mock.patch("covey.core.stdio_process.kill_leftovers") as leftovers:  # A stand-in process: no group.
+            self.assertTrue(rpc.close())
+            self.assertFalse(rpc.accepting_input)
+            reader.is_alive.return_value = True
+            self.assertFalse(rpc.close())
+        leftovers.assert_called_with(rpc.process)  # What the app server's commands left goes with it.
 
     def test_unconfirmed_steer_invalidates_without_replaying(self):
         rpc = FakeRpc([finished()])

@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from support import REPO
 
@@ -135,10 +136,12 @@ class StdioProcessTest(unittest.TestCase):
             peer.send({"id": 1})
         self.assertIsInstance(caught.exception.__cause__, BrokenPipeError)
 
-    def test_an_exited_process_is_left_alone(self):
+    def test_an_exited_process_is_not_waited_on_but_what_it_left_in_its_group_goes(self):
         stdio = StdioProcess()
         stdio.process = SimpleNamespace(poll=lambda: 0)  # No stdin, no wait: neither is touched.
-        self.assertTrue(stdio.end(5))
+        with mock.patch("covey.core.stdio_process.kill_leftovers") as leftovers:  # A stand-in: no group to signal.
+            self.assertTrue(stdio.end(5))
+        leftovers.assert_called_once_with(stdio.process)
 
 
 class Code:

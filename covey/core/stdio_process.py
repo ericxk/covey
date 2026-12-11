@@ -15,7 +15,7 @@ import json
 import subprocess
 import threading
 
-from covey.core.process import GRACE, device_of, spawn_process, stop_group
+from covey.core.process import GRACE, device_of, kill_leftovers, spawn_process, stop_group
 
 
 def keep_lines(lines, ring, keep):
@@ -65,15 +65,17 @@ class StdioProcess:
 
     def end(self, wait, grace=GRACE):
         """End the process: its input closed and ``wait`` seconds to leave by itself, then its whole group stopped
-        (core/process.py stop_group with ``grace``). Whether it is gone. A process that has exited already is left as
-        it is."""
+        (core/process.py stop_group with ``grace``), and what a command of it left in the group killed whether it left by
+        itself or not (kill_leftovers): once it has exited, stop_group alone signals nothing. Whether it is gone."""
         if self.process.poll() is None:
             try:
                 self.process.stdin.close()
                 self.process.wait(timeout=wait)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
-        return self.process.poll() is not None or stop_group(self.process, grace)
+        gone = self.process.poll() is not None or stop_group(self.process, grace)
+        kill_leftovers(self.process)
+        return gone
 
     def join_readers(self, timeout=1):
         """Wait up to ``timeout`` seconds for each reader; whether none is still reading."""

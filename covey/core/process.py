@@ -235,6 +235,15 @@ def kill_group(pid):
         os.killpg(pid, signal.SIGKILL)
 
 
+def kill_leftovers(process):
+    """SIGKILL to what is left of the group ``process`` led, its leader gone or not: a command it started (a build, a
+    daemon) keeps the group, often with the output pipe a reader waits on, for as long as it runs, while signal_group and
+    stop_group do nothing once the leader has exited. The group's id stays the leader's pid while a member lives, so it
+    names no other group. A device's process (its class has its own signal_group) is the device's to clean up."""
+    if getattr(type(process), "signal_group", None) is None:
+        kill_group(process.pid)
+
+
 def terminate_owned(identity, timeout=15):
     if not is_owned(identity):
         return
@@ -448,6 +457,7 @@ def stream_subprocess_lines(
     timed_out = threading.Event()
     cancelled = threading.Event()
     finished = threading.Event()
+    drained = threading.Event()  # Its output ended: what a timeout comes too late for.
     if device_of(ctx):
         # On a device the input is always the link's (its end is said, never inherited), and the stderr pipe ends empty
         # when the process does.
@@ -465,7 +475,7 @@ def stream_subprocess_lines(
             start_new_session=True,
         )
     stderr_thread, timer, cancel_thread = _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event,
-                                                         cancelled, finished)
+                                                         cancelled, finished, drained)
     try:
         if process_observer is not None:
             process_observer(proc)
@@ -480,6 +490,7 @@ def stream_subprocess_lines(
             line = line.strip()
             if line:
                 on_line(line)
+        drained.set()
         rc = proc.wait()
         stderr_thread.join(timeout=1)
         if cancelled.is_set():
@@ -491,9 +502,11 @@ def stream_subprocess_lines(
         _reap_process(proc, finished, timer, cancel_thread, stderr_thread)
 
 
-def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancelled, finished):
+def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancelled, finished, drained):
     """Start the stderr reader, the timeout killer (``timeout`` > 0) and the cancel watcher
-    (with ``cancel_event``); return (stderr_thread, timer, cancel_thread)."""
+    (with ``cancel_event``); return (stderr_thread, timer, cancel_thread). Both end the command's whole group, its
+    leader gone or not (kill_leftovers): a CLI that exited while a command it started holds its output open
+    (agy's, dsh's) was neither stopped nor timed out until that command ended."""
     def collect_stderr() -> None:
         assert proc.stderr is not None
         for line in proc.stderr:
@@ -504,9 +517,11 @@ def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancell
     timer: threading.Timer | None = None
     if timeout > 0:
         def kill_for_timeout() -> None:
-            if proc.poll() is None:
-                timed_out.set()
-                signal_group(proc, signal.SIGKILL)
+            if drained.is_set() and proc.poll() is not None:
+                return  # Ended in time.
+            timed_out.set()
+            signal_group(proc, signal.SIGKILL)
+            kill_leftovers(proc)
 
         timer = threading.Timer(timeout, kill_for_timeout)
         timer.daemon = True
@@ -519,6 +534,7 @@ def _watch_process(proc, stderr_parts, timeout, timed_out, cancel_event, cancell
                     continue
                 cancelled.set()
                 stop_group(proc)
+                kill_leftovers(proc)
                 return
 
         cancel_thread = threading.Thread(target=terminate_for_cancel, daemon=True)

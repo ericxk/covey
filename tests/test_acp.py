@@ -18,7 +18,7 @@ from covey.app import availability
 from covey.app.harnesses import enabled_names
 from covey.app.unified import UnifiedBridgeApp
 from covey.app.questions.native_questions import NativeQuestions
-from covey.backends.acp import bridge, control as acp_control, errors, offer as offers
+from covey.backends.acp import bridge, client, control as acp_control, errors, offer as offers
 from covey.backends.acp.bridge import AcpBackend, ERROR_REPLY, permission_outcome
 from covey.backends.acp.events import AcpEventAdapter
 from covey.core import acp_agents, providers
@@ -68,6 +68,26 @@ class AcpCase(unittest.TestCase):
 
     def requests(self, method):
         return [row for row in self.record() if row.get("method") == method]
+
+
+class ConnectionCloseTests(unittest.TestCase):
+    def test_closing_an_agent_that_exited_still_kills_what_its_commands_left_in_its_group(self):
+        # end() returned at once for an agent that had exited, and the SIGKILL to its group after it signalled
+        # nothing (signal_group does nothing once the leader is gone): a daemon or build it started stayed for good.
+        from support.processes import wait_gone
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "left-pid"
+            child_code = (f"import os, pathlib, time; pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+                          "time.sleep(60)")
+            agent_code = ("import pathlib, subprocess, sys, time\n"
+                          f"subprocess.Popen([sys.executable, '-c', {child_code!r}], stdin=subprocess.DEVNULL, "
+                          "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                          f"f=pathlib.Path({str(pid_file)!r})\n"
+                          "while not (f.exists() and f.read_text()): time.sleep(.01)\n")
+            connection = client.Connection([sys.executable, "-c", agent_code], cwd=tmp, env=dict(os.environ))
+            connection.process.wait(timeout=10)  # The agent itself is gone; what it started is not.
+            self.assertTrue(connection.close())
+            self.assertTrue(wait_gone(pid_file, timeout=5))
 
 
 class ConfigTests(unittest.TestCase):
