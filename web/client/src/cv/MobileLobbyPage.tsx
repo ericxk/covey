@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Link2, MoreHorizontal, Pin, Plus, Search, Settings } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,7 @@ import { Sheet } from './m/Sheet';
 import * as U from './unread';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
-import { buildMobileLobby, LOBBY_FILTERS, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
+import { buildMobileLobby, LOBBY_FILTERS, lobbyRowsShown, sameLobbyRow, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
 import { pluginsSupported } from './plugins';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ThemeToggle } from './ThemeToggle';
@@ -34,6 +34,17 @@ import './m/lobby-history.css';
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
+
+/** 这一档筛选的整张列表放开了没有：刚换档、刚挂上时先画前一段（lobbyRowsShown），下一帧在 startTransition 里放开全部 */
+function useAllRowsShown(filter: LobbyFilter): boolean {
+  const [shownFor, setShownFor] = useState<LobbyFilter | null>(null);
+  useEffect(() => {
+    if (shownFor === filter) return undefined;
+    const id: number = window.requestAnimationFrame(() => startTransition(() => setShownFor(filter)));
+    return () => window.cancelAnimationFrame(id);
+  }, [filter, shownFor]);
+  return shownFor === filter;
+}
 
 /** 长按 500ms 唤起手机公共操作面板（与桌面右键菜单共享 cv/actions.ts） */
 function useRowLongPress(onFire: (() => void) | null) {
@@ -77,7 +88,8 @@ function useRowLongPress(onFire: (() => void) | null) {
   };
 }
 
-const PinnedRow: React.FC<{ item: LobbyPinnedItem }> = ({ item }) => {
+// 行都包 memo（sameLobbyRow）：大厅在保活池里藏起、露出（PaneActiveContext 变了）、外壳重画、快照刷新时，这一行没变就不跟着重画
+const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedItem }) {
   const press = useRowLongPress(() => openPhoneAction({ kind: 'topic', topic: item.topic }));
   return (
     <Link
@@ -91,9 +103,9 @@ const PinnedRow: React.FC<{ item: LobbyPinnedItem }> = ({ item }) => {
       <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
     </Link>
   );
-};
+}, sameLobbyRow);
 
-const FeedRow: React.FC<{ item: LobbyFeedItem; now: number; onActivityAction?: () => void }> = ({ item, now, onActivityAction }) => {
+const FeedRow = React.memo(function FeedRow({ item, now, onActivityAction }: { item: LobbyFeedItem; now: number; onActivityAction?: () => void }) {
   const openAction: (() => void) | null = item.kind === 'butler'
     ? () => openPhoneAction({ kind: 'butler' })
     : item.kind === 'activity' && onActivityAction
@@ -165,7 +177,7 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number; onActivityAction?: (
       ) : null}
     </div>
   );
-};
+}, sameLobbyRow);
 
 /** 手机「消息」大厅顶部横向「已装应用」胶囊条（样张 A：不动 U47 底部两标签；前 3 +「全部 N」贴底抽屉） */
 const MobileAppsStrip: React.FC = () => {
@@ -352,6 +364,8 @@ const MobileLobbyPage: React.FC = () => {
     () => (snap ? buildMobileLobby(snap, now, live, filter, undefined, tidy) : null),
     [snap, now, live, filter, tidy],
   );
+  const allRows: boolean = useAllRowsShown(filter);
+  const openActivitySheet = useCallback((): void => setActivitySheetOpen(true), []);
 
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
@@ -381,8 +395,7 @@ const MobileLobbyPage: React.FC = () => {
     if (k === 'result') return filterCounts.result;
     return 0;
   };
-  const headFeed: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind !== 'topic') : [];
-  const topicFeed: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind === 'topic') : [];
+  const { allHead, headFeed, topicFeed, shownFeed, truncated } = lobbyRowsShown(view, filter, allRows);
 
   return (
     <div className="m-lobby-page" data-screen="mobile-lobby" data-testid="mobile-lobby">
@@ -493,10 +506,10 @@ const MobileLobbyPage: React.FC = () => {
                     <span>活跃专项</span>
                     <span>{feed.length}</span>
                   </div>
-                  {feed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                  {shownFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
                 </>
               ) : null}
-              {earlierProjects.length > 0 ? (
+              {!truncated && earlierProjects.length > 0 ? (
                 <section className="m-proj-hist m-proj-hist-open" aria-label="历史专项" data-testid="lobby-earlier-projects">
                   <div className="m-sec-hd">
                     <span>历史专项</span>
@@ -520,10 +533,10 @@ const MobileLobbyPage: React.FC = () => {
                 key={item.key}
                 item={item}
                 now={now}
-                onActivityAction={item.kind === 'activity' ? () => setActivitySheetOpen(true) : undefined}
+                onActivityAction={item.kind === 'activity' ? openActivitySheet : undefined}
               />
             ))}
-            {earlierProjects.length > 0 ? (
+            {earlierProjects.length > 0 && headFeed.length === allHead.length ? (
               <div className="m-proj-hist" data-testid="lobby-earlier-projects">
                 <div className="m-proj-hist-bar">
                   <button
@@ -560,7 +573,7 @@ const MobileLobbyPage: React.FC = () => {
         ) : (
           <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
             {feed.length > 0 ? (
-              feed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)
+              shownFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)
             ) : (
               <div className="m-lobby-empty">
                 <b>当前筛选下没有会话</b>
@@ -570,7 +583,7 @@ const MobileLobbyPage: React.FC = () => {
           </section>
         )}
 
-        {filter === 'all' && groups.length > 0 ? (
+        {!truncated && filter === 'all' && groups.length > 0 ? (
           <section className="m-fold-sec" aria-label="群聊" data-testid="lobby-groups">
             <button
               type="button"
@@ -596,7 +609,7 @@ const MobileLobbyPage: React.FC = () => {
           </section>
         ) : null}
 
-        {filter === 'result' && counts.unreadResults > 0 ? (
+        {!truncated && filter === 'result' && counts.unreadResults > 0 ? (
           <div className="m-lobby-foot-link">
             <Link to={topicPath(counts.unread[0])} className="m-foot-go">打开最新有结果话题 ›</Link>
           </div>

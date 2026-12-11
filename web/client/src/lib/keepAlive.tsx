@@ -3,11 +3,13 @@
  * - 藏起来通过 display:none + inert 彻底移出布局流与无障碍命中树，避免隐藏壳位移或被误命中；
  * - 冻结挡板（FreezeGate）：藏着时外面怎么重画都不往里传；里面的取数和计时看 usePaneActive() / usePaneTier()，藏着时停，非聚焦可见时降频；
  * - 两帧解冻：露出来那一帧只换 class，下一帧（rAF + startTransition）才放开数据；
+ * - 露出来那一帧把重播的入场动画直接放到终点（display:none 再露出，浏览器会把 CSS 动画从头再播）；
  * - 多窗格模式（visibleSlots）：所有可见静态/动态槽位保持为同一平铺容器的直接子节点，单/双/三/四开与临时最大化切换零卸载、不丢滚动位与草稿。 */
 import React, { createContext, startTransition, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { UNSAFE_LocationContext, type Location, type NavigateOptions, type NavigationType, type To } from 'react-router-dom';
 import { PaneContext, type PaneContextValue } from '@client/src/cv/PaneContext';
 import type { PaneCorner, PaneTarget } from '@client/src/cv/splitLayout';
+import { finishReplayedAnimations } from './revealAnimations';
 
 /** 窗格三级活跃度：聚焦全速、可见非聚焦降频静默、隐藏冻结停轮询 */
 export type PaneTier = 'focused' | 'visible' | 'hidden';
@@ -100,6 +102,14 @@ const Pane = React.memo(function Pane({
   const [liveState, setLive] = useState<boolean>(active);
   const live: boolean = active && liveState;
   const paneRootRef = useRef<HTMLDivElement | null>(null);
+  const wasActiveRef = useRef<boolean>(active);
+  useLayoutEffect(() => {
+    const was: boolean = wasActiveRef.current;
+    wasActiveRef.current = active;
+    const root: HTMLDivElement | null = paneRootRef.current;
+    // 藏着再露出来（不是第一次挂上）：重播的入场动画放到终点
+    if (active && !was && root && typeof root.getAnimations === 'function') finishReplayedAnimations(root);
+  }, [active]);
   useLayoutEffect(() => {
     if (!active) {
       setLive(false);

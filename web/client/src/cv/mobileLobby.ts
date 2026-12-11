@@ -148,6 +148,53 @@ export interface MobileLobbyView {
   groups: SideGroup[];
 }
 
+/** 换筛选或刚挂上时先画这么多行（约两屏），其余等这一帧画出来后在可打断的过渡里补齐：几百行一次全画要占住主线程几百毫秒 */
+export const LOBBY_FIRST_ROWS = 24;
+
+export interface LobbyRowsShown {
+  /** 「全部」里排在话题前面的管家、全部动态、专项行（没截过的全量） */
+  allHead: LobbyFeedItem[];
+  headFeed: LobbyFeedItem[];
+  topicFeed: LobbyFeedItem[];
+  /** 其余筛选画的行 */
+  shownFeed: LobbyFeedItem[];
+  /** 只画了前一段：排在长列表后面的几节（历史专项、群聊、底部链接）等补齐了再出 */
+  truncated: boolean;
+}
+
+/** 这一档筛选这一帧画哪些行：allRows（整张列表已放开）之前只画前 LOBBY_FIRST_ROWS 行 */
+export function lobbyRowsShown(view: Pick<MobileLobbyView, 'feed' | 'earlierProjects'>, filter: LobbyFilter, allRows: boolean): LobbyRowsShown {
+  const { feed, earlierProjects } = view;
+  const allHead: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind !== 'topic') : [];
+  const allTopics: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind === 'topic') : [];
+  const total: number = feed.length + (filter === 'projects' ? earlierProjects.length : 0);
+  const truncated: boolean = !allRows && total > LOBBY_FIRST_ROWS;
+  const cap: number = truncated ? LOBBY_FIRST_ROWS : Number.POSITIVE_INFINITY;
+  return {
+    allHead,
+    headFeed: allHead.slice(0, cap),
+    topicFeed: allTopics.slice(0, Math.max(0, cap - allHead.length)),
+    shownFeed: feed.slice(0, cap),
+    truncated,
+  };
+}
+
+/** 大厅行（React.memo）的比较：除 item 外的入参逐个 ===，item 按字段浅比较。快照刷新后 buildMobileLobby 给每行新建对象，
+ *  只要这一行的字段（话题、专项沿用快照里没变的同一个对象）都没变就不重画 */
+export function sameLobbyRow<P extends { item: object }>(a: P, b: P): boolean {
+  const ka: string[] = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  const ra = a as Record<string, unknown>;
+  const rb = b as Record<string, unknown>;
+  for (const k of ka) if (k !== 'item' && ra[k] !== rb[k]) return false;
+  const ia = a.item as Record<string, unknown>;
+  const ib = b.item as Record<string, unknown>;
+  const ki: string[] = Object.keys(ia);
+  if (ki.length !== Object.keys(ib).length) return false;
+  for (const k of ki) if (ia[k] !== ib[k]) return false;
+  return true;
+}
+
 /** computeMobileBoardCounts 数进去的事，按筛选分三组：要处理（等你、停住了、可能卡住、护栏停住的专项 `project:<key>`、
  *  整理建议 `proposal:<id>`）、在做、有结果。 */
 interface LobbyCounted {

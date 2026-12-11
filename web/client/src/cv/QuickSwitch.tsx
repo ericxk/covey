@@ -639,9 +639,20 @@ export const QuickSwitch: React.FC = () => {
     restore.current = again;
     setOpened(false);
   }, []);
+  // 选中一项跳走（路由变了才关）：面板和遮罩当场消失，不在新页面上再淡出 250ms；Esc、点遮罩关照常淡出
+  const [jumping, setJumping] = useState<boolean>(false);
+  useEffect(() => {
+    if (open) setJumping(false);
+  }, [open]);
   return (
     <>
-      <RouteCloseGuard open={open} onClose={() => close(false)} />
+      <RouteCloseGuard
+        open={open}
+        onClose={() => {
+          setJumping(true);
+          close(false);
+        }}
+      />
       <Dialog open={open} onOpenChange={(next) => { if (!next) close(true); }}>
         <DialogContent
           title="快速切换"
@@ -650,8 +661,8 @@ export const QuickSwitch: React.FC = () => {
           position="top"
           zLayer="command"
           size="lg"
-          className="qs"
-          backdropClassName="qs-scrim"
+          className={jumping ? 'qs transition-none' : 'qs'}
+          backdropClassName={jumping ? 'qs-scrim transition-none' : 'qs-scrim'}
           data-testid="quick-switch"
           aria-label="快速切换"
           finalFocus={() => {

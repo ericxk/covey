@@ -34,15 +34,26 @@ interface GlideBox {
 export function GlideMenu({ className, markClassName, children, onPointerOver, onPointerLeave, onFocus, onBlur, ...props }: GlideMenuProps): React.ReactElement {
   const box = React.useRef<HTMLDivElement | null>(null);
   const [mark, setMark] = React.useState<GlideBox>({ y: 0, h: 0, on: false, jump: true });
+  // 底块现在停在哪一行：pointerover 在行里每跨过一个子元素（图标、标题、徽标）都会冒上来一次，同一行不再量位置、不再重画
+  const atRow = React.useRef<HTMLElement | null>(null);
   const moveTo = (target: EventTarget | null): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el || !(target instanceof Element)) return;
     const row: HTMLElement | null = target.closest<HTMLElement>('[data-glide-row]');
-    if (!row || !el.contains(row) || row.matches('[data-disabled],[aria-disabled="true"]')) return;
+    if (!row || row === atRow.current || !el.contains(row) || row.matches('[data-disabled],[aria-disabled="true"]')) return;
+    atRow.current = row;
     const top: number = glideOffset(row.getBoundingClientRect().top, el.getBoundingClientRect().top, el.scrollTop);
-    setMark((was) => ({ y: top, h: row.offsetHeight, on: true, jump: !was.on }));
+    const h: number = row.offsetHeight;
+    setMark((was) => (was.on && was.y === top && was.h === h ? was : { y: top, h, on: true, jump: !was.on }));
   };
-  const hide = (): void => setMark((was) => (was.on ? { ...was, on: false } : was));
+  const hide = (): void => {
+    atRow.current = null;
+    setMark((was) => (was.on ? { ...was, on: false } : was));
+  };
+  // 外面重画过（行可能换了顺序、高度）：下一次悬停照常重新量
+  React.useEffect(() => {
+    atRow.current = null;
+  }, [children]);
   React.useEffect(() => {
     if (!mark.jump || !mark.on) return undefined;
     // 第一次出现那一帧不带滑动，下一帧起再滑

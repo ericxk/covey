@@ -8,6 +8,7 @@ import { fetchTurnSteps } from '@client/src/api/workbench';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { STEP_CLS } from './lib';
+import { firstStagger, type FirstStagger } from './firstStagger';
 import { fmtDur, shortWhen } from './format';
 import { Md } from './Md';
 import { plainReceipt } from './opWords';
@@ -297,6 +298,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const now: number = useTick(live ? 1000 : 0);
   const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : (turnKey ? `turn:${turnKey}` : '');
   const prevStepItemsRef = useRef<Map<string, ProcessStepItem>>(new Map());
+  // 逐条错开上浮只给第一次画出来时就在的那批步骤，后到的新步骤不按下标等（firstStagger.ts）
+  const [stagger] = useState<FirstStagger>(firstStagger);
+  useEffect(() => stagger.seal(), [stagger]);
 
   const [fetched, setFetched] = useState<StepsFetchResult | null>(() => readCachedSteps(cacheKey, live));
   const [fetchState, setFetchState] = useState<FetchState>(() => {
@@ -1061,7 +1065,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                     totalSteps={model.totalSteps}
                                     maxDur={model.maxStepDur}
                                     expanded={openStepKey === item.key}
-                                    staggerIndex={live && chSteps.shown.length <= 8 ? idx : undefined}
+                                    staggerIndex={live && chSteps.shown.length <= 8 ? stagger.at(item.key, idx) : undefined}
                                     onToggle={toggleStep}
                                   />
                                 ))}
@@ -1149,7 +1153,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                     totalSteps={model.totalSteps}
                     maxDur={model.maxStepDur}
                     expanded={openStepKey === item.key}
-                    staggerIndex={live && plainSlice.shown.length <= 8 ? idx : undefined}
+                    staggerIndex={live && plainSlice.shown.length <= 8 ? stagger.at(item.key, idx) : undefined}
                     onToggle={toggleStep}
                   />
                 ))}

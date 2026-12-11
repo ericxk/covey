@@ -2407,6 +2407,13 @@
     text-decoration: none;
   }
 
+  /* 侧栏几百个话题行：屏幕外的行跳过样式、布局和绘制（进出设置页侧栏整棵重建、快照刷新改了行时只算看得见的那段） */
+  .cv:not(.m) .a-side .a-grpb > .a-tpw,
+  .cv:not(.m) .a-side .a-grpb > .a-tp {
+    content-visibility: auto;
+    contain-intrinsic-height: auto 32px;
+  }
+
   .cv:not(.m) .a-side .a-tp .a-tt {
     flex: 1;
     min-width: 0;
