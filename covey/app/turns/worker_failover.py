@@ -21,18 +21,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from covey.app import availability
-from covey.app.binding import STALE_CARD, stale_job_card, switch_topic
+from covey.app.binding import STALE_CARD, switch_topic
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.app.turns import auto_retry, policy_retry, quota_failure
 from covey.app.turns.scheduler_failover import backup_usable
 from covey.cards.recovery import result_note
-from covey.core import butler, butler_settings, devices, failure, file_cache, turn_source
+from covey.core import butler_settings, failure, file_cache
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, topic_job_records, update_job_record_if, upsert_job_record
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
-from covey.core.store import invalidate_directory
 from covey.core.topics import topic_file
 
 CANCEL_REASON = "worker_failover"  # app/turns/auto_retry.py CANCELLED: the pending retry on the old route.
@@ -47,26 +46,6 @@ TROUBLE = {"backup_harness_off": "备用模型的 Harness 现在没启用",
            "backup_resting": "备用模型的线路刚报过限流或故障，还在冷却",
            "backup_unavailable": "备用模型的 Harness 现在用不了（刚报过限流、额度用完或没登录）",
            "backup_quota_held": "备用模型所在网关的额度用完了"}
-
-
-def unfit(record, topic) -> str:
-    """Why ``record``'s topic (its topic.json, ``topic``) is none the 备用池 moves; '' when it is an ordinary topic still on
-    the binding the turn ran on. The butler, a project's lead (their backup is the 备用调度模型, app/turns/scheduler_failover.py),
-    a 咨询通道, a 代答 topic, one on a device (its Harness is the device's) and a 协作 ask's turn are not."""
-    if butler.traits(record.get("topic_id"), record.get("chat_id")) is not butler.TOPIC:
-        return "not an ordinary topic"
-    if not turn_source.behavior(record).own_delivery:
-        return "a collaboration ask"
-    if topic.get("proxy"):
-        return "a proxy topic"
-    if topic.get("retired"):
-        return "a retired topic"
-    if devices.is_device_value(str(topic.get("workdir") or "")):
-        return "on a device"
-    if (topic.get("harness_id") != record.get("backend") or stale_job_card(topic, record)
-            or int(topic.get("binding_revision") or 1) != int(record.get("binding_revision") or 0)):
-        return "switched since"
-    return ""
 
 
 def trouble(topics, state_dir, record, target, now=None) -> str:
@@ -116,7 +95,6 @@ def _tell_page(topics, state_dir, topic_id, sync=None) -> None:
     """The web page reads the topic's binding again (its bar says whether it is on a backup model): ``sync``, the Bridge's
     web sync (app/web/web_sync.py) when the caller has it; without it the page catches up on its next pass."""
     file_cache.drop(topic_file(state_dir, topic_id))
-    invalidate_directory(Path(state_dir) / "jobs")
     if callable(getattr(sync, "task_ended", None)):
         try:
             sync.task_ended(topic_id)
@@ -126,16 +104,23 @@ def _tell_page(topics, state_dir, topic_id, sync=None) -> None:
 
 def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), operator_id="", sync=None) -> tuple:
     """Move ``record``'s topic to ``target`` and queue its turn again there; (the new job's number, what it says) or (None,
-    why not: the topic is gone, switched since, busy or has a newer turn, or the switch refused). ``automatic``: by itself
-    (``after_turn``), else a click; ``reason``: the failure's code, which the handoff and the new card name; ``trees``: the
-    uncommitted changes the handoff tells the new model to check; ``sync``: the web sync told of it (``_tell_page``)."""
+    why not: the topic is gone, none the pool moves (core/worker_failover.py unfit), busy, has a newer turn or a retry that
+    took this one, or the switch refused). ``automatic``: by itself (``after_turn``), else a click; ``reason``: the failure's
+    code, which the handoff and the new card name; ``trees``: the uncommitted changes the handoff tells the new model to
+    check; ``sync``: the web sync told of it (``_tell_page``).
+
+    In this order, under the topic's lock: the switch first (a refused one leaves everything as it was, its pending automatic
+    retry too), the round's move on record, the retry on the old route cancelled (its card's words are true now; one the
+    outbox's tick claimed meanwhile is refused by the queued turn), then the turn queued on the backup model with a chain of
+    retries of its own (TaskControls.requeue ``model_override``)."""
     state, chat, topic_id = Path(state_dir), str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
     found = topics.target(state, topic_id, chat)
     if found is None:
         return None, "这个话题现在找不到了，没有换模型。"
     app, ctx, topic = found
-    if unfit(record, topic) == "switched since":
-        return None, STALE_CARD
+    why = pool_rules.unfit(record, topic)
+    if why:
+        return None, STALE_CARD if why == pool_rules.STALE else NO_OFFER
     name = pool_rules.route_words(target.harness, target.model)
     note = QUEUED.format(why=pool_rules.REASONS.get(reason, "受限"), name=name)
     with topic_lock(ctx):  # As 检查并继续: one retry at a time in the topic, nothing in between the switch and the queue.
@@ -150,32 +135,34 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
             return None, "这一轮已经接着做了，没有换模型；需要时在最新的任务卡上操作。"
         if policy_retry.pending(record):
             return None, "这一轮正在换旧模型重试，没有换备用模型；不想等就先点“不用重试”。"
-        if auto_retry.pending(record) and not auto_retry.cancel(app, ctx, record, CANCEL_REASON):
-            # The outbox's tick claimed the retry first (it waits for this lock to queue it): that one goes on.
-            return None, "这一轮的自动重试刚开始，没有换模型。"
+        # The same Harness keeps the topic's work mode; another one's means nothing there.
+        mode = str(topic.get("work_mode") or "") if target.harness == topic["harness_id"] else ""
         form = {"harness_id": topic["harness_id"], "binding_revision": topic.get("binding_revision", 1),
                 "job_id": record["job_id"],
                 "failover": {"reason": reason, "auto": automatic, "job_id": record["job_id"], "check": list(trees)}}
         try:
-            switch_topic(topics, ctx, chat, form, target.harness, target.model, target.effort)
+            switch_topic(topics, ctx, chat, form, target.harness, target.model, target.effort, mode)
         except ValueError as exc:
             return None, f"没有换模型：{exc}"
+        upsert_job_record(state, record["key"], **{pool_rules.STATE: pool_rules.SWITCHED, pool_rules.NOTE: name})
+        if auto_retry.pending(record):
+            auto_retry.cancel(app, ctx, record, CANCEL_REASON)
         moved = topics.target(state, topic_id, chat)
-        if moved is None:
-            return None, NOT_QUEUED.format(name=name)
-        new_app, new_ctx, _ = moved
-        try:
-            new_app.controls.requeue(new_ctx, chat, f"{record['message_id']}-backup", record,
-                                     automatic=1 if automatic else 0, operator_id=operator_id,
-                                     model_override=(target.model, target.effort), queued_note=note, moved_note=MOVED)
-        except Exception as exc:  # noqa: BLE001 - the switch is done: the next message goes on on the backup model
-            topics.runtime.log(f"worker failover requeue failed job=#{record['job_id']}: {type(exc).__name__}")
-            return None, NOT_QUEUED.format(name=name)
-    upsert_job_record(state, record["key"], **{pool_rules.STATE: pool_rules.SWITCHED, pool_rules.NOTE: name})
+        said = ""
+        if moved is not None:
+            new_app, new_ctx, _ = moved
+            try:
+                said = new_app.controls.requeue(new_ctx, chat, f"{record['message_id']}-backup", record,
+                                                operator_id=operator_id, model_override=(target.model, target.effort),
+                                                queued_note=note, moved_note=MOVED)
+            except Exception as exc:  # noqa: BLE001 - the switch is done: the next message goes on on the backup model
+                topics.runtime.log(f"worker failover requeue failed job=#{record['job_id']}: {type(exc).__name__}")
     _tell_page(topics, state, topic_id, sync)
     went = str((find_job_record(state, record["key"]) or {}).get("retried_by") or "")
     job = find_job_record(state, went) if went else None
     if not isinstance(job, dict):
+        topics.runtime.log(f"worker failover switched topic={topic_id[:12]} job=#{record['job_id']} but queued nothing: "
+                           f"{said or 'no route'}")
         return None, NOT_QUEUED.format(name=name)
     topics.runtime.log(f"worker failover topic={topic_id[:12]} job=#{record['job_id']} -> #{job.get('job_id')} "
                        f"{record.get('backend')}:{record.get('model')} -> {target.harness}:{target.model} "
@@ -185,11 +172,20 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
 
 def after_turn(gateway, app, job, ctx, *, now=None) -> bool:
     """Move ``job``'s topic to its backup model when the 备用池 says so (module docstring): True when its turn went on there.
-    Every reason it does not is logged, except that the pool is off or the turn did not fail on a limit or a refusal."""
+    Every reason it does not is logged, except that the pool is off, the turn did not fail on a limit or a refusal, or the
+    topic is the butler's or a lead's. Never raises: the steps of app/turns/detached.py after_job after it still run."""
     runtime, topics = getattr(gateway, "runtime", None), getattr(gateway, "topics", None)
     if runtime is None or topics is None or getattr(runtime, "in_runner", False):
         return False
-    state = Path(ctx.state_dir)
+    try:
+        return _after_turn(gateway, app, job, ctx, now)
+    except Exception as exc:  # noqa: BLE001 - logged; the turn's failure card stays as it is
+        runtime.log(f"worker failover after turn failed job=#{getattr(job, 'job_id', '?')}: {type(exc).__name__}: {exc}")
+        return False
+
+
+def _after_turn(gateway, app, job, ctx, now):
+    runtime, topics, state = gateway.runtime, gateway.topics, Path(ctx.state_dir)
     pool = butler_settings.load(state).worker_failover
     record = find_job_record(state, job.message_id) if pool.enabled else None
     if not isinstance(record, dict) or record.get(pool_rules.STATE):
@@ -202,7 +198,10 @@ def after_turn(gateway, app, job, ctx, *, now=None) -> bool:
     if refusal and record.get("policy_retry_state") in ("pending", "submitting", "queued"):
         return False  # The built-in retry on an older model goes first (app/turns/policy_retry.py); its own refusal may move.
     topic = read_object(topic_file(state, record["topic_id"]))
-    why = unfit(record, topic) or ("moved already this round" if pool_rules.switched_in_round(state, record) else "")
+    why = pool_rules.unfit(record, topic)
+    if why == "not an ordinary topic":
+        return False  # The butler's and a lead's backup is the 备用调度模型 (app/turns/scheduler_failover.py).
+    why = why or ("moved already this round" if pool_rules.switched_in_round(state, record) else "")
     if why:
         stamp(state, record, pool_rules.SKIPPED, why)
         runtime.log(f"worker failover skipped job=#{record.get('job_id')}: {why}")
@@ -234,9 +233,15 @@ def after_turn(gateway, app, job, ctx, *, now=None) -> bool:
         return False
     went, said = go_on(topics, state, record, target, automatic=True, reason=code, trees=trees,
                        sync=getattr(gateway, "web_sync", None))
-    if went is None:
-        runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")
-    return went is not None
+    if went is not None:
+        return True
+    runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")
+    moved = topics.target(state, record["topic_id"], str(record.get("chat_id") or ""))
+    if moved is not None and pool_rules.status(moved[2]) is not None:
+        # Switched by itself and nothing queued: the topic says so, as a click's answer would (``WorkerFailover.carry``).
+        moved[0].messenger.reply(moved[1], record["chat_id"], said, moved[0].key("worker-backup", record["key"]),
+                                 voice=moved[0].voice)
+    return False
 
 
 def restore(topics, state_dir, topic_id, chat, sync=None) -> str:
@@ -254,7 +259,7 @@ def restore(topics, state_dir, topic_id, chat, sync=None) -> str:
     if origin["harness"] not in topics.apps:
         raise ValueError("原模型的 Harness 现在没启用，切不回去；可以在换配置里选别的模型。")
     form = {"harness_id": topic["harness_id"], "binding_revision": topic.get("binding_revision", 1), "job_id": None}
-    switch_topic(topics, ctx, chat, form, origin["harness"], origin["model"], origin["effort"])
+    switch_topic(topics, ctx, chat, form, origin["harness"], origin["model"], origin["effort"], origin.get("work_mode", ""))
     _tell_page(topics, state, topic_id, sync)
     until = pool_rules.resting(state, origin["harness"], origin["model"])
     rests = f"；它可能还在冷却，预计 {failure.clock(until)} 恢复" if until else ""

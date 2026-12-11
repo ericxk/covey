@@ -163,6 +163,50 @@ class AutomaticMoveTest(WorkerFailoverCase):
         self.assertTrue(self.after(job))
         after = find_job_record(self.ctx.state_dir, record["key"])
         self.assertEqual((after["auto_retry_state"], after["auto_retry_note"]), ("cancelled", moves.CANCEL_REASON))
+        [went] = self.queued()  # Its own chain of retries on the backup's route, counted from none.
+        self.assertEqual((went.auto_retry, went.auto_fault, went.auto_total), (0, 0, 0))
+
+    def test_a_refused_switch_leaves_the_pending_retry_and_the_topic_as_they_were(self):
+        self.pool(TO_CLAUDE)
+        job, record = self.failed(code="rate_limited", auto_retry=1, auto_retry_state="pending",
+                                  auto_retry_at=time.time() + 600, auto_retry_attempt=2, auto_retry_kind="rate_limited")
+        with mock.patch.object(moves, "switch_topic", side_effect=ValueError("本话题有回答正在提交或送达未确认")):
+            self.assertFalse(self.after(job))
+        after = find_job_record(self.ctx.state_dir, record["key"])
+        self.assertEqual(after["auto_retry_state"], "pending")  # Still goes on by itself on the old route.
+        self.assertNotEqual(after.get(rules.STATE), rules.SWITCHED)
+        self.assertEqual((self.topic()["harness_id"], self.queued()), ("codex", []))
+
+    def test_switched_with_nothing_queued_says_so_in_the_topic(self):
+        self.pool(TO_CLAUDE)
+        job, record = self.failed(code="quota_exhausted")
+        with mock.patch.object(self.app.apps["claude"].controls, "requeue", side_effect=OSError("disk")):
+            self.assertFalse(self.after(job))
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        self.assertEqual(find_job_record(self.ctx.state_dir, record["key"])[rules.STATE], rules.SWITCHED)
+        self.assertTrue(any("没能重新排上" in text for text in self.said()), self.said())
+
+    def test_a_failure_inside_never_stops_the_steps_after_it(self):
+        self.pool(TO_CLAUDE)
+        job, _ = self.failed(code="quota_exhausted")
+        with mock.patch.object(rules, "decide", side_effect=OSError("nfs")):
+            self.assertFalse(self.after(job))
+        self.assertTrue(any("worker failover after turn failed" in line for line in self.logs), self.logs[-3:])
+
+    def test_proxy_and_device_topics_are_offered_nothing_anywhere(self):
+        self.pool(TO_CLAUDE)
+        for fields in ({"proxy": {"contact": "someone"}}, {"workdir": "devbox:/absolute/work"}):
+            data = self.topic()
+            write_topic(self.source, {**data, **fields})
+            job, record = self.failed(code="quota_exhausted")
+            self.assertEqual(auto_retry.backup_name(self.ctx.state_dir, record), "", fields)
+            self.assertNotIn("backup", web_turns.failure_of(record, self.ctx.state_dir))
+            went, said = moves.go_on(self.app.topics, self.ctx.state_dir, record, TO_CLAUDE.target, automatic=False,
+                                     reason="quota_exhausted")
+            self.assertIsNone(went)
+            self.assertFalse(self.after(job))
+            self.assertEqual(self.topic()["harness_id"], "codex")
+            write_topic(self.source, data)
 
     def test_a_round_moves_once_so_the_topic_never_goes_back_and_forth(self):
         self.pool(TO_CLAUDE, TO_CODEX)
@@ -230,6 +274,8 @@ class UncommittedChangesTest(WorkerFailoverCase):
 
     def test_the_same_engine_moves_over_uncommitted_changes_with_the_check(self):
         self.dirty_repo()
+        data = self.topic()
+        write_topic(self.source, {**data, "work_mode": "adaptive"})
         self.pool(SAME_ENGINE)
         job, _ = self.failed(code="quota_exhausted")
         # The fixture's menu has one model per Harness, both in one pool here: the rule's own checks are tested above.
@@ -237,8 +283,15 @@ class UncommittedChangesTest(WorkerFailoverCase):
                 mock.patch.object(rules, "decide", return_value=(True, "quota_exhausted")):
             self.assertTrue(self.after(job))
         switch = self.topic()["switches"][-1]
-        self.assertEqual(self.topic()["model"], "flux/codex-model")
+        self.assertEqual((self.topic()["model"], self.topic()["work_mode"]), ("flux/codex-model", "adaptive"))
         self.assertIn("git status", switch_handoff.failover_lines(switch))
+        self.assertEqual(self.topic()[rules.FIELD]["from"]["work_mode"], "adaptive")
+        self.queued()
+        self.app.runtime.jobs.by_id.clear()
+        for record in list_job_records(self.ctx.state_dir, limit=0):
+            upsert_job_record(self.ctx.state_dir, record["key"], status="done")
+        moves.restore(self.app.topics, self.ctx.state_dir, self.source.topic_id, "chat")
+        self.assertEqual((self.topic()["model"], self.topic()["work_mode"]), ("codex-model", "adaptive"))
 
 
 class RefusalAndCardsTest(WorkerFailoverCase):

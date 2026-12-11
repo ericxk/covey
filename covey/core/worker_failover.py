@@ -18,17 +18,21 @@ app/turns/worker_failover.py.
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import subprocess
 import time
 from pathlib import Path
 
-from covey.core import butler_settings, failure, scheduler_failover
+from covey.core import butler, butler_settings, devices, failure, scheduler_failover, turn_source
 from covey.core.butler_settings import WorkerFailover, WorkerRoute, WorkerRule
 from covey.core.jobs import find_job_record
 from covey.core.locks import resource_lock
 from covey.core.model_names import model_name
+from covey.core.process import kill_group
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topic_repos import of_topic
+from covey.core.topics import topic_file
 
 FILE = "worker-failover.json"
 LOCK_NAME = "worker-failover"
@@ -74,6 +78,32 @@ def offer(pool: WorkerFailover, record) -> WorkerRoute | None:
         return None
     rule = rule_for(pool, str(record["backend"]), str(record.get("model") or ""))
     return rule.target if rule else None
+
+
+STALE = "switched since"  # ``unfit``: the topic changed its binding after the turn ran (its card is stale).
+
+
+def unfit(record, topic) -> str:
+    """Why ``record``'s topic (its topic.json, ``topic``) is none the 备用池 moves; '' when it is an ordinary topic still on
+    the binding the turn ran on. The butler, a project's lead (their backup is the 备用调度模型, app/turns/scheduler_failover.py),
+    a 咨询通道, a 代答 topic (its model is the 代答 setting's), one on a device (its Harnesses are the device's), a frozen one and a
+    协作 ask's turn are not; nor a topic switched since (STALE)."""
+    if butler.traits(record.get("topic_id"), record.get("chat_id")) is not butler.TOPIC:
+        return "not an ordinary topic"
+    if not turn_source.behavior(record).own_delivery:
+        return "a collaboration ask"
+    if not topic:
+        return "no topic"
+    if topic.get("proxy"):
+        return "a proxy topic"
+    if topic.get("retired"):
+        return "a retired topic"
+    if devices.device_shaped(str(topic.get("workdir") or "")):  # Whether the device switch is on now or not.
+        return "on a device"
+    if (topic.get("harness_id") != record.get("backend")
+            or int(topic.get("binding_revision") or 1) != int(record.get("binding_revision") or 0)):
+        return STALE
+    return ""
 
 
 def chain(state_dir, record) -> list:
@@ -153,13 +183,24 @@ def resting(state_dir, harness: str, model: str, now=None) -> float:
 
 
 def _changes(directory: str) -> int:
-    """How many uncommitted changes ``git status --porcelain`` lists in ``directory``; -1 when git could not tell."""
+    """How many uncommitted changes ``git status --porcelain`` lists in ``directory``; -1 when git could not tell. It takes
+    no lock (``--no-optional-locks``: the directory may be a checkout another topic is committing in), and at STATUS_SECONDS
+    its whole process group is stopped."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        proc = subprocess.run(["git", "-C", directory, "status", "--porcelain"], capture_output=True, text=True,
-                              timeout=STATUS_SECONDS, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.Popen(["git", "--no-optional-locks", "-C", directory, "status", "--porcelain"],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                env=env, start_new_session=True)
+    except OSError:
         return -1
-    return len(proc.stdout.splitlines()) if proc.returncode == 0 else -1
+    try:
+        out, _ = proc.communicate(timeout=STATUS_SECONDS)
+    except subprocess.TimeoutExpired:
+        kill_group(proc.pid)
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            proc.communicate(timeout=5)
+        return -1
+    return len((out or "").splitlines()) if proc.returncode == 0 else -1
 
 
 def unsaved(topic) -> list:
@@ -194,12 +235,14 @@ def check_line(trees) -> str:
             "核对哪些是做完的、哪些是做到一半的：做完的不要重做，半截的接着改完，不要整个回滚或覆盖。\n")
 
 
+BINDING = (("harness", "harness_id"), ("model", "model"), ("effort", "effort"), ("work_mode", "work_mode"))
+
+
 def mark(outgoing: dict, incoming: dict, code: str, *, automatic: bool, job_id, now=None) -> dict:
-    """The topic.json FIELD of a move from the binding ``outgoing`` to ``incoming`` (app/binding.py switch_topic's)."""
-    return {"from": {key: str(outgoing.get(name) or "") for key, name in (("harness", "harness_id"), ("model", "model"),
-                                                                          ("effort", "effort"))},
-            "to": {key: str(incoming.get(name) or "") for key, name in (("harness", "harness_id"), ("model", "model"),
-                                                                        ("effort", "effort"))},
+    """The topic.json FIELD of a move from the binding ``outgoing`` to ``incoming`` (app/binding.py switch_topic's), each
+    side's work mode too, so 切回原模型 puts back the mode it left."""
+    return {"from": {key: str(outgoing.get(name) or "") for key, name in BINDING},
+            "to": {key: str(incoming.get(name) or "") for key, name in BINDING},
             "reason": code, "auto": bool(automatic), "job_id": job_id, "at": time.time() if now is None else now}
 
 
@@ -224,5 +267,9 @@ def route_words(harness: str, model: str) -> str:
 
 
 def offered(state_dir, record) -> WorkerRoute | None:
-    """``offer`` by the 备用池 as main-thread.json says it now."""
-    return offer(butler_settings.load(state_dir).worker_failover, record)
+    """``offer`` by the 备用池 as main-thread.json says it now, to a topic it may move (``unfit``, its topic.json read only
+    once a rule matches): what every way to the move asks, the cards' button, the page's and the click itself."""
+    found = offer(butler_settings.load(state_dir).worker_failover, record)
+    if found is None or unfit(record, read_object(topic_file(state_dir, record["topic_id"]))):
+        return None
+    return found

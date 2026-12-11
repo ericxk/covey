@@ -861,7 +861,8 @@ class TaskControls(Redelivery):
         self.runtime.refuse_new_job()  # Not in a task runner (its retries are bot_only): before anything is written.
         history = recent_history(ctx.history_path)
         kind = auto_retry.kind_of(record) if automatic else ""
-        counts = auto_retry.chain_counts(record, automatic)
+        # A turn moved to a backup model starts a chain of automatic retries of its own (its route's limits are its own).
+        counts = auto_retry.chain_counts(record, 0 if model_override is not None else automatic)
         try:
             if model_override is not None:
                 model, effort = str(model_override[0] or ""), str(model_override[1] or "")

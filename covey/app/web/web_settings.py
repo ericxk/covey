@@ -1211,7 +1211,10 @@ class WebSettings:
             found["main"] = {"title": settings_rows.section_title(settings_rows.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
                              **({"note": settings_rows.ROLES_NOTE} if leads else {})}
             found["backup"] = self.backup(ctx, settings, choices)
-        found["worker_failover"] = self.worker_failover(ctx, settings)  # Whether the butler is on or not: topics' own.
+        try:  # 干活话题备用池: whether the butler is on or not (it is topics' own).
+            found["worker_failover"] = self.worker_failover(ctx, settings)
+        except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
+            self.env.runtime.log(f"web settings worker failover unreadable: {type(exc).__name__}")
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
             found["assist"] = self.assist(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
