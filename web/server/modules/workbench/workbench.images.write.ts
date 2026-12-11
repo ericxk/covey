@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import type { Executes } from './workbench.guard';
 import { type BlobPlace, imagePath, missingColumn } from './workbench.blobs';
 import type { ThumbLruCache } from './workbench.thumb-cache';
+import { asRows } from './workbench.util';
 
 /** 不超过这么大的缩略图（头像大多 2–8 KiB）直接存进库里的 thumb_data，不传文件存储。
  *  以前一批 20 张头像逐张串行传文件存储，一批要 5–11 秒；页面冷读这类小图也不用再回源文件存储（单张 0.4–1.2 秒） */
@@ -50,7 +51,14 @@ export async function storeBlob(blobs: BlobPlace, id: string, v: 'thumb' | 'full
   }
 }
 
-/** 路径写进库；这一份原来的 bytea 清掉（同一份的新字节在文件存储里）。库还没有路径列回 false */
+/** 新路径顶掉的旧对象（每次写的路径都不同，见 imagePath）删掉；删不掉只多留一份没人引用的文件，记一行 */
+async function dropReplaced(blobs: BlobPlace, rows: unknown, written: ReadonlySet<string>): Promise<void> {
+  const old: string[] = asRows<{ old: string | null }>(rows).map((r) => r.old).filter((p): p is string => !!p && !written.has(p));
+  if (!old.length || !blobs.store) return;
+  await blobs.store.remove(old).catch((e: unknown) => blobs.failed('清旧图', e));
+}
+
+/** 路径写进库；这一份原来的 bytea 清掉（同一份的新字节在文件存储里），原来的那份对象删掉。库还没有路径列回 false */
 export async function writePath(
   db: Executes,
   blobs: BlobPlace,
@@ -59,16 +67,21 @@ export async function writePath(
   path: string,
 ): Promise<boolean> {
   try {
-    if (v === 'thumb') {
-      await db.execute(sql`insert into images(id, mime, w, h, thumb_path, expires_at) values (${it.id}, ${it.mime}, ${it.w}, ${it.h}, ${path}, ${it.at})
+    // prev 是这一句开始时库里的旧路径（同一句里的快照，写完以后也读得到）。两路同时传同一张图，最坏是先写的那份没人删、多占一份空间，
+    // 不会删到行正引用着的：删的只是这一句开始时引用的、已被新路径顶掉的那份
+    const rows = v === 'thumb'
+      ? await db.execute(sql`with prev as (select thumb_path as old from images where id = ${it.id})
+        insert into images(id, mime, w, h, thumb_path, expires_at) values (${it.id}, ${it.mime}, ${it.w}, ${it.h}, ${path}, ${it.at})
         on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_path = excluded.thumb_path, thumb_data = null,
-          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
-    } else {
-      await db.execute(sql`insert into images(id, mime, w, h, full_path, expires_at) values (${it.id}, ${it.mime}, ${it.w}, ${it.h}, ${path}, ${it.at})
+          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()
+        returning (select old from prev) as old`)
+      : await db.execute(sql`with prev as (select full_path as old from images where id = ${it.id})
+        insert into images(id, mime, w, h, full_path, expires_at) values (${it.id}, ${it.mime}, ${it.w}, ${it.h}, ${path}, ${it.at})
         on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, full_path = excluded.full_path, full_data = null,
-          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
-    }
+          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()
+        returning (select old from prev) as old`);
     blobs.columns = true;
+    await dropReplaced(blobs, rows, new Set([path]));
     return true;
   } catch (e) {
     if (!missingColumn(e)) throw e;
@@ -124,14 +137,18 @@ export async function writeThumbs(db: Executes, blobs: BlobPlace, cache: ThumbLr
       const rowsJson: string = JSON.stringify(
         stored.map((it) => ({ id: it.id, mime: it.mime, w: it.w, h: it.h, path: it.path, expires_at: it.at })),
       );
-      await db.execute(sql`insert into images(id, mime, w, h, thumb_path, expires_at)
-        select r.id, r.mime, r.w, r.h, r.path, r.expires_at::timestamptz
-        from jsonb_to_recordset(${rowsJson}::jsonb) as r(id varchar(64), mime varchar(32), w integer, h integer, path text, expires_at text)
+      const rows = await db.execute(sql`with r as (
+          select * from jsonb_to_recordset(${rowsJson}::jsonb) as r(id varchar(64), mime varchar(32), w integer, h integer, path text, expires_at text)),
+        prev as (select images.id, images.thumb_path as old from images join r on r.id = images.id)
+        insert into images(id, mime, w, h, thumb_path, expires_at)
+        select r.id, r.mime, r.w, r.h, r.path, r.expires_at::timestamptz from r
         on conflict (id) do update set mime = excluded.mime, w = excluded.w, h = excluded.h, thumb_path = excluded.thumb_path, thumb_data = null,
-          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()`);
+          expires_at = greatest(images.expires_at, excluded.expires_at), _updated_at = now()
+        returning (select old from prev where prev.id = images.id) as old`);
       blobs.columns = true;
       bulkOk = true;
       for (const it of stored) done.add(it.id);
+      await dropReplaced(blobs, rows, new Set(stored.map((it) => it.path)));
     } catch (e) {
       if (missingColumn(e)) {
         blobs.noColumns();
@@ -160,4 +177,29 @@ export async function keepThumbInDb(db: Executes, id: string, data: Buffer): Pro
   if (data.length > INLINE_THUMB_MAX_BYTES) return;
   await db.execute(sql`update images set thumb_data = decode(${data.toString('base64')}, 'base64')
     where id = ${id} and thumb_data is null and thumb_path is not null`);
+}
+
+/** 过期的图片删掉（WorkbenchImagesService 每小时最多跑一次）。先删行、再删这些行引用的文件：删行那一句再核一次过期，
+ *  这期间被重传续了期的行留着、它的文件也不删；重传写的是新路径（imagePath），删掉的文件不会再被哪一行引用。
+ *  以前先删文件再删行，同一张图这时重传，行续期留下了、文件却被删掉，这张图一直 404。
+ *  文件删不掉的记一行、留下没人引用的文件（只占空间），不回头恢复行 */
+export async function sweepExpired(db: Executes, blobs: BlobPlace): Promise<void> {
+  if (blobs.store && blobs.columns !== false) {
+    try {
+      const gone = asRows<{ tp: string | null; fp: string | null }>(await db.execute(sql`delete from images
+        where expires_at < now() and id in (
+          select id from images where expires_at < now() and (thumb_path is not null or full_path is not null) limit 500)
+        returning thumb_path as tp, full_path as fp`));
+      blobs.columns = true;
+      const paths: string[] = gone.flatMap((r) => [r.tp, r.fp]).filter((p): p is string => !!p);
+      if (paths.length) await blobs.store.remove(paths).catch((e: unknown) => blobs.failed('清过期图', e));
+      // 有路径的这一轮没轮到的留到下一轮：一起删了行，就没人记得它们的文件了
+      await db.execute(sql`delete from images where expires_at < now() and thumb_path is null and full_path is null`);
+      return;
+    } catch (e) {
+      if (!missingColumn(e)) throw e;
+      blobs.noColumns();
+    }
+  }
+  await db.execute(sql`delete from images where expires_at < now()`);
 }

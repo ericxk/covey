@@ -324,6 +324,22 @@ class RelayTests(unittest.TestCase):
                 self.assertEqual(post(relay.base_url)[0], other[0])
             self.assertEqual(len(upstream.seen), 1)
 
+    @NO_WAIT
+    def test_a_compressed_stream_is_asked_for_as_it_is_and_never_sent_again_for_looking_empty(self):
+        # The client asks for gzip; the relay asks the upstream for the answer as it is. An upstream that compresses
+        # a short stream anyway has its answer passed on once, not read as an empty stream and sent three times.
+        import gzip
+        packed = gzip.compress(ANSWER)
+        upstream = self.upstream([(200, {**SSE, "Content-Encoding": "gzip"}, packed)],
+                                 then=(200, {**SSE, "Content-Encoding": "gzip"}, packed))
+        logs = []
+        with relay_for(upstream.url, log=logs.append) as relay:
+            status, headers, body = post(relay.base_url, headers={"Accept-Encoding": "gzip, br"})
+        self.assertEqual((status, headers["Content-Encoding"], gzip.decompress(body)), (200, "gzip", ANSWER))
+        self.assertEqual(len(upstream.seen), 1, logs)
+        self.assertEqual(upstream.seen[0][1]["Accept-Encoding"], "identity")
+        self.assertEqual(logs, [])
+
     def test_a_content_block_before_the_first_byte_is_an_invalid_request_sent_once(self):
         logs = []
         for reply in [(500, {}, BLOCKED_500), (200, SSE, CREATED + BLOCKED_EVENT)]:

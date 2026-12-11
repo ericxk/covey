@@ -650,7 +650,10 @@ class BusyTransport:
                     continue
                 return UpstreamOutcome("error", status=502, message=type(exc).__name__)
             held, first, empty = b"", None, False
-            if check_stream and status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or ""):
+            # Only a stream as it is can be read for its opening: a compressed one has no plain "data:" to find and
+            # would always read as empty, so it would be sent again (and billed) for nothing.
+            if check_stream and status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") \
+                    and (response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity":
                 held, first, empty = stream_opening(response)
             failed = stream_error(first) if first is not None else None
             blocked = event_blocked(first) if first is not None and failed is None else ""
@@ -758,10 +761,14 @@ class BusyRelay(BusyTransport):
 
     def forward(self, handler, body):
         drop_auth = self.token_loader is not None
+        # The answer comes back as it is (Accept-Encoding: identity), as bridges.py and turn_relay.py ask for theirs: the
+        # opening check and StreamGuard read a stream's events, which a compressed stream hides from them.
         headers = {
             k: v for k, v in handler.headers.items()
-            if k.lower() not in HOP and (not drop_auth or k.lower() not in AUTH_HEADERS)
+            if k.lower() not in HOP and k.lower() != "accept-encoding"
+            and (not drop_auth or k.lower() not in AUTH_HEADERS)
         }
+        headers["Accept-Encoding"] = "identity"
         if self.extra_headers:
             override = {k.lower() for k in self.extra_headers}
             headers = {k: v for k, v in headers.items() if k.lower() not in override}

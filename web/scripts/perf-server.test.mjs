@@ -273,7 +273,8 @@ test('退回 bytea：没有文件存储、库没有路径列、连着失败几�
   assert.equal(missingColumn({ code: '42703' }), true);
   assert.equal(missingColumn({ cause: { code: '42703' } }), true);
   assert.equal(missingColumn({ code: '42P01' }), false);
-  assert.match(imagePath('ab'.repeat(16), 'thumb', 'image/webp'), /^covey\/images\/[0-9a-f]{32}-thumb\.webp$/u);
+  assert.match(imagePath('ab'.repeat(16), 'thumb', 'image/webp'), /^covey\/images\/[0-9a-f]{32}-[0-9a-f]{12}-thumb\.webp$/u);
+  assert.notEqual(imagePath('ab'.repeat(16), 'full', 'image/png'), imagePath('ab'.repeat(16), 'full', 'image/png'), '同一张图每次写都是新对象');
   assert.equal(partPath('c'.repeat(32), 3), `covey/uploads/${'c'.repeat(32)}/3.part`);
 });
 
@@ -856,6 +857,79 @@ test('批量传缩略图：32 KiB 以内的一条语句直接进库、不碰文�
   // mapLimit：结果和输入一一对应
   assert.deepEqual(await mapLimit([3, 1, 2], 2, async (n) => { await sleep(n); return n * 10; }), [30, 10, 20]);
   assert.deepEqual(await mapLimit([], 6, async (n) => n), []);
+});
+
+test('过期图片先删行再删文件：清理删文件时同一张图重传，新行引用的对象都在；新路径顶掉的旧对象删掉', async () => {
+  const { storeBlob, writePath, writeThumbs, sweepExpired, INLINE_THUMB_MAX_BYTES } = await import('../server/modules/workbench/workbench.images.write.ts');
+  const { ThumbLruCache } = await import('../server/modules/workbench/workbench.thumb-cache.ts');
+  const { SCHEMA } = await import('../server/selfhost/schema.ts');
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    // 妙搭的库：自托管的表加上文件存储的路径列（web/deploy/miaoda/migrations/20261127-t876-blobs.sql）
+    await pg.exec(`${SCHEMA.join(';\n')};\nalter table images add column thumb_path text;\nalter table images add column full_path text;`);
+    const dialect = new PgDialect();
+    const db = { execute: (q) => { const { sql: text, params } = dialect.sqlToQuery(q); return pg.query(text, params); } };
+    const objects = new Set();
+    let whileRemoving = null; // 文件存储删文件那一刻插进来的事
+    const store = {
+      async put(path) { objects.add(path); return path; },
+      async get(path) { return objects.has(path) ? Buffer.from('x') : null; },
+      async remove(paths) {
+        const run = whileRemoving;
+        whileRemoving = null;
+        if (run) await run();
+        for (const p of paths) objects.delete(p);
+      },
+    };
+    const blobs = new BlobPlace(store);
+    const id = 'ab'.repeat(16);
+    const past = new Date(Date.now() - 3600_000).toISOString();
+    const later = new Date(Date.now() + 3600_000).toISOString();
+    const upload = async (v, at, data = Buffer.from(v)) => {
+      const path = await storeBlob(blobs, id, v, 'image/webp', data);
+      assert.ok(await writePath(db, blobs, { id, mime: 'image/webp', w: 1, h: 1, at }, v, path));
+      return path;
+    };
+    const row = async () => (await pg.query('select thumb_path, full_path, expires_at > now() as live from images where id = $1', [id])).rows[0];
+    const intact = async () => {
+      const r = await row();
+      return !!r && [r.thumb_path, r.full_path].filter(Boolean).every((p) => objects.has(p));
+    };
+
+    // 一张已过期的图，清理删它的文件时又整张传上来
+    const oldThumb = await upload('thumb', past);
+    const oldFull = await upload('full', past);
+    whileRemoving = async () => { await upload('thumb', later); await upload('full', later); };
+    await sweepExpired(db, blobs);
+    assert.equal((await row())?.live, true, '重传的那张留着');
+    assert.ok(await intact(), '库里这一行引用的对象都在（以前路径固定，这里删掉的正是重传的，一直 404）');
+    assert.ok(!objects.has(oldThumb) && !objects.has(oldFull), '过期那一代的对象删掉了');
+    assert.equal(objects.size, 2);
+
+    // 过期后先重传缩略图、再清理：行续了期就不删，原图那份还被它引用、不删；被顶掉的旧缩略图删掉
+    await pg.query('update images set expires_at = $1 where id = $2', [past, id]);
+    const { thumb_path: before } = await row();
+    await upload('thumb', later);
+    await sweepExpired(db, blobs);
+    assert.ok(await intact());
+    assert.ok(!objects.has(before), '顶掉的旧缩略图删掉，不留没人引用的对象');
+    assert.equal(objects.size, 2);
+
+    // 一批大缩略图（进文件存储）再传一遍：一条语句写路径，顶掉的旧对象一并删掉
+    const big = (n) => ({ id: n.toString(16).padStart(32, '0'), mime: 'image/webp', w: 1, h: 1, data: Buffer.alloc(INLINE_THUMB_MAX_BYTES + 1, n), at: later, expiresAtMs: Date.now() + 3600_000 });
+    const batch = [big(1), big(2)];
+    assert.deepEqual(await writeThumbs(db, blobs, new ThumbLruCache(), batch), batch.map((it) => it.id));
+    assert.equal(objects.size, 4);
+    assert.deepEqual(await writeThumbs(db, blobs, new ThumbLruCache(), batch), batch.map((it) => it.id));
+    assert.equal(objects.size, 4, '旧的两份删掉了');
+    const paths = (await pg.query('select thumb_path from images where id = any($1)', [batch.map((it) => it.id)])).rows.map((r) => r.thumb_path);
+    assert.ok(paths.every((p) => objects.has(p)));
+  } finally {
+    await pg.close();
+  }
 });
 
 /** drizzle 的 sql 拼成文字（只认它的文字片段，参数写成 ?），给假库按语句分辨 */

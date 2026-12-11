@@ -10,7 +10,7 @@ import type {
 } from '@shared/api.interface';
 import { arr, asRows, num, str } from './workbench.util';
 import { BlobPlace, imagePath, missingColumn } from './workbench.blobs';
-import { INLINE_THUMB_MAX_BYTES, type ThumbIn, keepThumbInDb, storeBlob, writePath, writeThumbBytea, writeThumbs } from './workbench.images.write';
+import { INLINE_THUMB_MAX_BYTES, type ThumbIn, keepThumbInDb, storeBlob, sweepExpired, writePath, writeThumbBytea, writeThumbs } from './workbench.images.write';
 import { memory } from './workbench.guard';
 import { imageBytes } from './workbench.limits';
 import { IMAGE_BLOBS, WB_DB } from './workbench.tokens';
@@ -433,32 +433,12 @@ export class WorkbenchImagesService {
     }
   }
 
-  /** 过期的删掉：每小时最多一次，跟着上传做。文件存储里的先删（删不掉的下次再删），再删行 */
+  /** 过期的删掉：每小时最多一次，跟着上传做（sweepExpired） */
   private async sweep(): Promise<void> {
     const now: number = Date.now();
     if (now - this.swept < SWEEP_MS) return;
     this.swept = now;
-    if (this.blobs.store && this.blobs.columns !== false) {
-      const gone = asRows<{ id: string; tp: string | null; fp: string | null }>(await this.withColumns(
-        () => this.db.execute(sql`select id, thumb_path as tp, full_path as fp from images where expires_at < now() and (thumb_path is not null or full_path is not null) limit 500`),
-        () => Promise.resolve([]),
-      ));
-      const paths: string[] = gone.flatMap((r) => [r.tp, r.fp]).filter((p): p is string => !!p);
-      let removed: string[] = [];
-      if (paths.length) {
-        try {
-          await this.blobs.store.remove(paths);
-          removed = gone.map((r) => r.id);
-        } catch (e) {
-          this.blobs.failed('清过期图', e);
-        }
-      }
-      // 只删没有文件的行和文件已删掉的行；文件没删掉的（或这一轮没轮到的）留到下一轮，不留下没人引用的文件
-      const ids = removed.length ? sql` or id in (${sql.join(removed.map((x: string) => sql`${x}`), sql`, `)})` : sql``;
-      await this.db.execute(sql`delete from images where expires_at < now() and ((thumb_path is null and full_path is null)${ids})`);
-      return;
-    }
-    await this.db.execute(sql`delete from images where expires_at < now()`);
+    await sweepExpired(this.db, this.blobs);
   }
 }
 
