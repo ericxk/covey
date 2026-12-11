@@ -248,8 +248,9 @@ class AntigravityBackend(BackendRuntime):
         (app/turns/runs.py): a removed provider's prefix, its group's quota held (accounts.holding, a spent one's reset
         said by an earlier turn; with the accounts on, accounts.refusal: every account still held out of the group a
         turn found none left in — skipped for prefixed extension providers), or a model the saved list
-        (``model_catalog``) no longer has. None otherwise, for agy's own default, on a device, and on any doubt: the
-        turn then starts and fails as it would."""
+        (``model_catalog``) no longer has (a gateway-only list with no native entries never blocks a native model).
+        None otherwise, for agy's own default, on a device, and on any doubt: the turn then starts and fails as it
+        would."""
         if not ctx.model or device_of(ctx):
             return None
         removed = retired_provider(ctx.model)
@@ -269,6 +270,8 @@ class AntigravityBackend(BackendRuntime):
                                 float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:
+                if _is_native_model(ctx.model) and not any(_is_native_model(slug) for slug in catalog):
+                    return None
                 return ("model_unavailable", f"Antigravity 的模型列表里已经没有 {ctx.model}（账号没有它的权限，或它已下线），"
                         "这一轮没有开始；换个模型接着做", 0.0)
         except Exception:  # noqa: BLE001 - a check that fails never stops a turn
@@ -288,27 +291,38 @@ class AntigravityBackend(BackendRuntime):
             logging.getLogger(__name__).warning("agy session check failed", exc_info=True)
             return ""
 
-    def model_catalog(self, ctx):
+    def _saved_catalog(self, ctx):
         path = Path(ctx.state_dir) / "launch-models" / "agy.json"
         try:
             saved = json.loads(path.read_text()).get("models") or {}
         except (OSError, ValueError, AttributeError):
-            saved = {}
-        catalog = {model: {"display_name": row.get("display_name") or model,
-                           "supported_reasoning_levels": [{"effort": e} for e in row.get("levels") or ()],
-                           **({"default_reasoning_level": row["default"]} if row.get("default") else {})}
-                   for model, row in saved.items() if isinstance(row, dict)}
+            return {}
+        if not isinstance(saved, dict):
+            return {}
+        return {model: {"display_name": row.get("display_name") or model,
+                        "supported_reasoning_levels": [{"effort": e} for e in row.get("levels") or ()],
+                        **({"default_reasoning_level": row["default"]} if row.get("default") else {})}
+                for model, row in saved.items() if isinstance(row, dict)}
+
+    def model_catalog(self, ctx):
+        catalog = self._saved_catalog(ctx)
         for slug, row in gateway_models(ctx, refresh=False).items():
             catalog.setdefault(slug, row)
         return with_extension_models(catalog)
 
     def refresh_model_catalog(self, ctx):
         """The models ``agy models`` lists for the signed-in account joined with unified gateways and extensions'
-        ``agy_models``; none (not signed in, not installed, and no gateway/extension models) raises. In a scratch HOME
-        (core/agy_home.py ``ScratchHome``: the login, no conversations), as each agy that is no topic's turn: through
-        an LLM gateway even ``agy models`` goes on, as it starts, with the conversations it finds (backends/agy/home.py)."""
+        ``agy_models``; none (not signed in, not installed, and no gateway/extension models) raises. When ``agy models``
+        times out or exits non-zero for a reason other than the login while gateway or extension models are on, the
+        native models the last saved list (``launch-models/agy.json``) had are kept beside them, with a warning:
+        written back without them, the launch card would lose every native model and ``start_refusal`` would turn
+        them away until the next listing came through. Not signed in, agy missing or a listing with no models drops
+        them as before. In a scratch HOME (core/agy_home.py ``ScratchHome``: the login, no conversations), as each
+        agy that is no topic's turn: through an LLM gateway even ``agy models`` goes on, as it starts, with the
+        conversations it finds (backends/agy/home.py)."""
         env = self.environment(ctx)
         error = None
+        keep_native = False
         catalog = {}
         try:
             with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
@@ -316,13 +330,16 @@ class AntigravityBackend(BackendRuntime):
                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
                                       start_new_session=True, check=False)
             if done.returncode != 0:
-                error = ValueError(NOT_LOGGED_IN if AUTH_RE.search(done.stderr + done.stdout) else
+                signed_out = bool(AUTH_RE.search(done.stderr + done.stdout))
+                keep_native = not signed_out
+                error = ValueError(NOT_LOGGED_IN if signed_out else
                                    f"Antigravity（agy models）失败（退出码 {done.returncode}）")
             else:
                 catalog = models_from_listing(done.stdout)
                 if not catalog:
                     error = ValueError("Antigravity（agy models）没有列出模型")
         except subprocess.TimeoutExpired:
+            keep_native = True
             error = RuntimeError("Antigravity（agy models）没有回应")
         except OSError as exc:
             error = ValueError(f"Antigravity（agy）不能运行：{exc.strerror or exc}")
@@ -334,7 +351,13 @@ class AntigravityBackend(BackendRuntime):
                 ext_extra = {}
             combined = {**gw_extra, **{slug: row for slug, row in ext_extra.items() if slug not in gw_extra}}
             if combined:
-                return combined
+                cached_native = ({slug: row for slug, row in self._saved_catalog(ctx).items() if _is_native_model(slug)}
+                                 if keep_native else {})
+                logging.getLogger(__name__).warning(
+                    "agy models refresh failed (%s); listing %d saved native and %d gateway/extension models",
+                    error, len(cached_native), len(combined),
+                )
+                return {**cached_native, **combined}
             raise error
         merged = dict(catalog)
         for slug, row in gw_extra.items():
@@ -443,6 +466,11 @@ def _external_provider(model) -> bool:
     """Whether ``model`` carries a non-empty provider prefix declared for agy (not Google's own login)."""
     provider = provider_of("agy", model) if model else None
     return provider is not None and bool(provider.prefix)
+
+
+def _is_native_model(model) -> bool:
+    """Whether ``model`` is an unprefixed Antigravity native model (not a gateway or extension provider slug)."""
+    return bool(model) and "/" not in str(model) and not _external_provider(model)
 
 
 def _unpack_turn(ctx, found):

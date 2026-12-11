@@ -579,6 +579,88 @@ class AntigravityTests(unittest.TestCase):
         (folder / "agy.json").write_text(json.dumps({"models": {}}))
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
 
+    def test_gateway_only_catalog_never_refuses_native_model_before_start(self):
+        """A cache holding only slash-prefixed gateway/extension models means native probing has no entries; never
+        block a native model with model_unavailable, while still refusing a missing gateway model or a native model
+        absent from a populated native list."""
+        folder = Path(self.ctx.state_dir) / "launch-models"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "agy.json").write_text(json.dumps({"models": {
+            "acme/gemini-4-pro": {"display_name": "Gemini 4 Pro", "levels": ["high"]},
+        }}))
+        # Native model passes through to agy when the cache has no native entries at all.
+        self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
+        # Missing gateway model is still refused when gateway catalog entries exist.
+        code, _words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="acme/removed-model"))
+        self.assertEqual((code, reset), ("model_unavailable", 0.0))
+        # Once native entries are present, an unlisted native model is refused as before.
+        (folder / "agy.json").write_text(json.dumps({"models": {
+            "gemini-4-hydrogen": {"display_name": "Gemini 4 Hydrogen", "levels": ["high"]},
+            "acme/gemini-4-pro": {"display_name": "Gemini 4 Pro", "levels": ["high"]},
+        }}))
+        code, _words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon"))
+        self.assertEqual((code, reset), ("model_unavailable", 0.0))
+
+    def test_refresh_model_catalog_keeps_cached_native_models_and_logs_on_transient_failure(self):
+        """When ``agy models`` fails transiently while gateway models are available, keep cached native models from
+        launch-models/agy.json and emit a warning log instead of wiping native models; explicit auth failures still
+        drop native models."""
+        from types import SimpleNamespace
+        from covey.backends.agy import bridge as agy_bridge
+
+        folder = Path(self.ctx.state_dir) / "launch-models"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "agy.json").write_text(json.dumps({"models": {
+            "gemini-4-neon": {"display_name": "Gemini 4 Neon", "levels": ["low", "high"], "default": "high"},
+            "stale-gw/old": {"display_name": "Old GW", "levels": ["high"]},
+        }}))
+        gw_rows = {
+            "acme/gemini-4-pro": {"display_name": "Gemini 4 Pro (Acme)",
+                                  "supported_reasoning_levels": [{"effort": "high"}]},
+        }
+        # Transient timeout: preserves cached native models (not stale gateway entries) alongside fresh gateway rows.
+        with mock.patch.object(agy_bridge.subprocess, "run", side_effect=subprocess.TimeoutExpired(["agy", "models"], 60)), \
+                mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                mock.patch.object(agy_bridge, "extension_models", return_value={}), \
+                self.assertLogs("covey.backends.agy.bridge", level="WARNING") as logs:
+            refreshed = self.backend.refresh_model_catalog(self.ctx)
+        self.assertEqual(set(refreshed), {"gemini-4-neon", "acme/gemini-4-pro"})
+        self.assertEqual(refreshed["gemini-4-neon"], {
+            "display_name": "Gemini 4 Neon",
+            "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}],
+            "default_reasoning_level": "high",
+        })
+        self.assertIn("1 saved native", "\n".join(logs.output))
+
+        # Non-auth non-zero exit also preserves cached native models with a warning log.
+        transient_fail = SimpleNamespace(returncode=1, stdout="", stderr="rpc service temporarily unavailable")
+        with mock.patch.object(agy_bridge.subprocess, "run", return_value=transient_fail), \
+                mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                mock.patch.object(agy_bridge, "extension_models", return_value={}), \
+                self.assertLogs("covey.backends.agy.bridge", level="WARNING") as logs:
+            refreshed_err = self.backend.refresh_model_catalog(self.ctx)
+        self.assertEqual(set(refreshed_err), {"gemini-4-neon", "acme/gemini-4-pro"})
+        self.assertIn("退出码 1", "\n".join(logs.output))
+
+        # Explicit auth failure drops cached native models and logs a warning while keeping gateway models.
+        auth_fail = SimpleNamespace(returncode=1, stdout="", stderr="401 unauthorized: not signed in")
+        with mock.patch.object(agy_bridge.subprocess, "run", return_value=auth_fail), \
+                mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                mock.patch.object(agy_bridge, "extension_models", return_value={}), \
+                self.assertLogs("covey.backends.agy.bridge", level="WARNING") as logs:
+            refreshed_auth = self.backend.refresh_model_catalog(self.ctx)
+        self.assertEqual(set(refreshed_auth), {"acme/gemini-4-pro"})
+        self.assertIn("0 saved native", "\n".join(logs.output))
+
+        # agy that cannot run at all, or a listing that answered with no models, drops them too.
+        empty = SimpleNamespace(returncode=0, stdout="", stderr="")
+        for outcome in ({"side_effect": FileNotFoundError(2, "No such file or directory")}, {"return_value": empty}):
+            with mock.patch.object(agy_bridge.subprocess, "run", **outcome), \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}), \
+                    self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
+                self.assertEqual(set(self.backend.refresh_model_catalog(self.ctx)), {"acme/gemini-4-pro"})
+
     def test_a_stopped_turn_is_never_a_limit_or_a_fault(self):
         """The stop's own end (agy cut off mid-stream) says cancelled, never what app/turns/auto_retry.py would retry."""
         from types import SimpleNamespace
