@@ -24,7 +24,7 @@ import { usePaneActive } from '@client/src/lib/keepAlive';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { lightboxDownloadName } from './TurnImages';
-import { useImImageBlob } from './imMediaBlob';
+import { IM_BLOB_PRIO, prefetchImBlob, useImImageBlob } from './imMediaBlob';
 import './lightbox.css';
 
 export interface ImLightboxItem {
@@ -88,12 +88,20 @@ const ImLightboxThumb: React.FC<{
   active: boolean;
   onPick: () => void;
 }> = React.memo(({ item, active, onPick }) => {
-  const thumb = useImImageBlob(item.thumbId || item.fullId, 'thumb');
+  const thumb = useImImageBlob(item.thumbId || item.fullId, 'thumb', 0, {
+    priority: IM_BLOB_PRIO.LIST,
+    intent: 'poll',
+  });
   return (
     <button
       type="button"
       className={active ? 'on' : undefined}
       onClick={onPick}
+      onMouseEnter={() => {
+        // 悬停灯箱底栏缩略图时以低优带 wait 预取原图
+        const targetId = item.fullId || item.thumbId;
+        if (!active && targetId) prefetchImBlob(targetId, 'full', { mode: 'hover' });
+      }}
       aria-label={item.name || '预览图'}
     >
       {thumb.url ? <img src={thumb.url} alt="" /> : <span className="lbx-thumb-skel" />}
@@ -126,8 +134,37 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
   const [reloadNonce, setReloadNonce] = useState(0);
   const expiredFiredRef = useRef<Set<string>>(new Set());
 
-  const fullBlob = useImImageBlob(cur?.fullId, 'full', reloadNonce);
-  const thumbBlob = useImImageBlob(cur?.thumbId, 'thumb', reloadNonce);
+  const fullBlob = useImImageBlob(cur?.fullId, 'full', reloadNonce, {
+    priority: IM_BLOB_PRIO.LIGHTBOX,
+    intent: 'user',
+  });
+  const thumbBlob = useImImageBlob(cur?.thumbId, 'thumb', reloadNonce, {
+    priority: IM_BLOB_PRIO.LIGHTBOX,
+    intent: 'user',
+  });
+
+  // 灯箱空闲低优预取相邻两张原图（带 X-Covey-Intent: prefetch 且不带长 wait，绝不抢占原图等待通道）
+  useEffect(() => {
+    if (!paneActive || items.length <= 1) return undefined;
+    const neighbors = [items[safeAt + 1], items[safeAt - 1]].filter((x): x is ImLightboxItem => Boolean(x));
+    if (!neighbors.length) return undefined;
+    const run = (): void => {
+      for (const n of neighbors) {
+        const targetId = n.fullId || n.thumbId;
+        if (targetId) prefetchImBlob(targetId, 'full', { mode: 'idle' });
+      }
+    };
+    const w = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      const id = w.requestIdleCallback(run, { timeout: 900 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(run, 300);
+    return () => window.clearTimeout(t);
+  }, [items, paneActive, safeAt]);
   const fullInputKey = `${cur?.fullId ?? ''}:${reloadNonce}`;
   const thumbInputKey = `${cur?.thumbId ?? ''}:${reloadNonce}`;
   const prevFullInputKeyRef = useRef<string>(fullInputKey);

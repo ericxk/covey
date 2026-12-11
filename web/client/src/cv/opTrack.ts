@@ -109,6 +109,11 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'im_avatars',
   'im_merge_forward',
   'im_emojis',
+  'im_emoji_catalog',
+  'im_link_preview',
+  'im_chat_info',
+  'im_user_profile',
+  'im_chat_resources',
   'im_read_state',
   'workbench_view',
   'im_send',
@@ -117,6 +122,8 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'im_forward',
   'im_recall',
   'im_edit',
+  'im_set_pin',
+  'im_set_mute',
   'workbench_action',
 ]);
 

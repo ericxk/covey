@@ -1,24 +1,33 @@
 /**
  * 通用聊天结构化卡片与摘要卡渲染组件（平台中立、零裸色、复用 Md.tsx 与暖石色板）：
- * - ImCardView：宽幅左对齐卡片，支持色带标题、标签、Markdown、两列短字段、权重多列、可点折叠面板、
- *   10 行分页表格、卡片内图片/文件、外链按钮与禁用回调提示；
- * - ImSummaryCardView：链接、文档、名片、合并转发摘要卡（合并转发支持原地展开预览条）。
+ * - ImCardView：支持色带标题、标签、Markdown、rich 富文本（文字色调与行内彩色标签）、两列短字段、
+ *   按 width（auto/权重/像素）与 align/valign 排版的分栏、行内 Markdown 折叠面板/表格/注释、
+ *   缺图可读占位、轻量化 text 按钮与无真实可点交互时隐藏原应用底栏；
+ * - ImSummaryCardView：链接、细分文档、名片与合并转发摘要卡（支持封面图与原地展开/详情弹窗）。
  */
 import React, { useState } from 'react';
 import {
+  BookOpen,
   ChevronDown,
   ChevronRight,
   ExternalLink,
+  FileSpreadsheet,
   FileText,
+  GitBranch,
   Image as ImageIcon,
   Link2,
+  Presentation,
+  Table2,
   UserRound,
   Users,
 } from 'lucide-react';
 import { Md } from './Md';
 import { cleanImPreviewText } from './imTextClean';
+import { IM_BLOB_PRIO, useImImageBlob } from './imMediaBlob';
 import {
+  buildCardColumnsTemplate,
   formatAttachmentSize,
+  shouldShowCardSourceAppNote,
   type ImCard,
   type ImCardAction,
   type ImCardBlock,
@@ -26,6 +35,8 @@ import {
   type ImCardTable,
   type ImCardTag,
   type ImCardTone,
+  type ImRichBlock,
+  type ImRichSpan,
   type ImSummaryCard,
 } from './imChat';
 
@@ -45,7 +56,11 @@ const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
           <thead>
             <tr>
               {table.columns.map((col: string, cIdx: number) => (
-                <th key={cIdx}>{col}</th>
+                <th key={cIdx}>
+                  <div className="im-card-cell-md">
+                    <Md body={col} breaks />
+                  </div>
+                </th>
               ))}
             </tr>
           </thead>
@@ -53,7 +68,11 @@ const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
             {shown.map((row: string[], rIdx: number) => (
               <tr key={rIdx}>
                 {table.columns.map((_, cIdx: number) => (
-                  <td key={cIdx}>{row[cIdx] ?? ''}</td>
+                  <td key={cIdx}>
+                    <div className="im-card-cell-md">
+                      <Md body={row[cIdx] ?? ''} breaks />
+                    </div>
+                  </td>
                 ))}
               </tr>
             ))}
@@ -92,7 +111,6 @@ function splitFieldLabelValue(raw: string): { label: string; value: string } | n
     const label: string = boldMatch[1].trim().replace(/[:：]$/u, '');
     return label ? { label, value: rest } : null;
   }
-  // 标题、列表、代码块或链接不拆为字段标签
   if (/^(?:[#>`\-+]|\*\s|\d+\.\s)/u.test(firstLine) || firstLine.includes('](')) return null;
   const plainLabel: string = firstLine.replace(/[:：]$/u, '').trim();
   if (plainLabel.length >= 1 && plainLabel.length <= 20 && !/[`*_~[\]<>]/u.test(plainLabel)) {
@@ -142,9 +160,112 @@ const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items })
   );
 };
 
+/** 独立回退渲染卡片内 rich 块（文字 tone 色调与行内彩色 tag 标签）；主消息流可注入完整渲染器以复用图片与官方小表情 */
+function renderFallbackRichSpans(spans: readonly ImRichSpan[]): React.ReactNode {
+  return spans.map((sp: ImRichSpan, idx: number) => {
+    if (sp.type === 'tag') {
+      return (
+        <span key={idx} className={`im-card-tag short is-inline ${toneClass(sp.tone)}`} data-testid="im-rich-tag">
+          {sp.text}
+        </span>
+      );
+    }
+    if (sp.type === 'at') {
+      return (
+        <span key={idx} className={`im-at-chip${sp.isAll || sp.isSelf ? ' is-me' : ' is-other'}`}>
+          {sp.isAll ? '@所有人' : `@${sp.name}`}
+        </span>
+      );
+    }
+    if (sp.type === 'link') {
+      const label: string = sp.docTitle || sp.text || sp.href || '';
+      return sp.href ? (
+        <a
+          key={idx}
+          href={sp.href}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="im-msg-link"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {label}
+        </a>
+      ) : (
+        <React.Fragment key={idx}>{label}</React.Fragment>
+      );
+    }
+    if (sp.type === 'emotion') {
+      const tip: string = sp.label || sp.key;
+      return (
+        <span key={idx} className={sp.emoji ? 'im-rich-emo' : 'im-rich-emo is-txt short'} title={tip}>
+          {sp.emoji || `[${tip}]`}
+        </span>
+      );
+    }
+    let node: React.ReactNode = sp.text;
+    const marks = sp.marks;
+    if (marks && marks.length > 0) {
+      if (marks.includes('code')) node = <code className="im-rich-code">{node}</code>;
+      if (marks.includes('strikethrough')) node = <s>{node}</s>;
+      if (marks.includes('underline')) node = <u>{node}</u>;
+      if (marks.includes('italic')) node = <em>{node}</em>;
+      if (marks.includes('bold')) node = <strong>{node}</strong>;
+    }
+    if (sp.tone && sp.tone !== 'default') {
+      return (
+        <span key={idx} className={`im-rich-tone ${toneClass(sp.tone)}`} data-testid="im-rich-tone">
+          {node}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{node}</React.Fragment>;
+  });
+}
+
+const FallbackRichBlocks: React.FC<{ blocks: readonly ImRichBlock[] }> = ({ blocks }) => (
+  <div className="im-rich-blocks" data-testid="im-card-rich-blocks">
+    {blocks.map((b: ImRichBlock, idx: number) => {
+      if (b.type === 'paragraph') {
+        return <p key={idx} className="im-rich-p">{renderFallbackRichSpans(b.spans)}</p>;
+      }
+      if (b.type === 'heading') {
+        const lvl = Math.min(4, Math.max(1, b.level || 3));
+        return <div key={idx} className={`im-rich-h is-h${lvl}`}>{renderFallbackRichSpans(b.spans)}</div>;
+      }
+      if (b.type === 'quote') {
+        return <blockquote key={idx} className="im-rich-quote">{renderFallbackRichSpans(b.spans)}</blockquote>;
+      }
+      if (b.type === 'list_item') {
+        return (
+          <div key={idx} className="im-rich-li">
+            <span className="im-rich-li-m" aria-hidden="true">{b.ordered ? `${b.index ?? 1}.` : '•'}</span>
+            <span className="im-rich-li-b">{renderFallbackRichSpans(b.spans)}</span>
+          </div>
+        );
+      }
+      if (b.type === 'code_block') {
+        return <pre key={idx} className="im-card-code-fb"><code>{b.code}</code></pre>;
+      }
+      if (b.type === 'divider') {
+        return <hr key={idx} className="im-card-div" />;
+      }
+      if (b.type === 'image') {
+        return (
+          <div key={idx} className="im-card-media-stub" data-testid="im-card-image-placeholder">
+            <ImageIcon aria-hidden="true" />
+            <span>卡片图片</span>
+          </div>
+        );
+      }
+      return null;
+    })}
+  </div>
+);
+
 interface BlockRenderContext {
   renderImage?: (block: Extract<ImCardBlock, { type: 'image' }>) => React.ReactNode;
   renderFile?: (block: Extract<ImCardBlock, { type: 'file' }>) => React.ReactNode;
+  renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
 }
 
 const CardBlocks: React.FC<{
@@ -160,25 +281,40 @@ const CardBlocks: React.FC<{
               <Md body={b.content} breaks />
             </div>
           );
+        case 'rich':
+          return (
+            <div key={idx} className="im-card-rich" data-testid="im-card-rich">
+              {ctx.renderRich ? ctx.renderRich(b.blocks) : <FallbackRichBlocks blocks={b.blocks} />}
+            </div>
+          );
         case 'divider':
           return <hr key={idx} className="im-card-div" />;
         case 'fields':
           return <CardFieldsBlock key={idx} items={b.items} />;
         case 'columns': {
-          const tpl: string = b.columns
-            .map((col) => `minmax(0, ${Math.max(1, Math.min(12, col.weight ?? 1))}fr)`)
-            .join(' ');
+          const tpl: string = buildCardColumnsTemplate(b.columns);
           return (
             <div
               key={idx}
               className="im-card-cols"
+              data-testid="im-card-cols"
               style={{ ['--im-card-cols' as string]: tpl } as React.CSSProperties}
             >
-              {b.columns.map((col, cIdx) => (
-                <div key={cIdx} className={`im-card-col${col.tone ? ` ${toneClass(col.tone)}` : ''}`}>
-                  <CardBlocks blocks={col.blocks} ctx={ctx} />
-                </div>
-              ))}
+              {b.columns.map((col, cIdx) => {
+                const cls = [
+                  'im-card-col',
+                  col.tone ? toneClass(col.tone) : '',
+                  col.align ? `is-align-${col.align}` : '',
+                  col.valign ? `is-valign-${col.valign}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return (
+                  <div key={cIdx} className={cls}>
+                    <CardBlocks blocks={col.blocks} ctx={ctx} />
+                  </div>
+                );
+              })}
             </div>
           );
         }
@@ -192,7 +328,9 @@ const CardBlocks: React.FC<{
             >
               <summary className="im-card-panel-sum">
                 <ChevronDown className="im-card-panel-chev" aria-hidden="true" />
-                <span>{cleanImPreviewText(b.title) || b.title}</span>
+                <span className="im-card-panel-title-md">
+                  <Md body={b.title} />
+                </span>
               </summary>
               <div className="im-card-panel-body">
                 <CardBlocks blocks={b.blocks} ctx={ctx} />
@@ -201,20 +339,22 @@ const CardBlocks: React.FC<{
           );
         case 'table':
           return <CardTableBlock key={idx} table={b.table} />;
-        case 'image':
-          if (ctx.renderImage) {
+        case 'image': {
+          const customNode = ctx.renderImage ? ctx.renderImage(b) : null;
+          if (customNode) {
             return (
               <div key={idx} className="im-card-media" data-testid="im-card-media">
-                {ctx.renderImage(b)}
+                {customNode}
               </div>
             );
           }
           return (
-            <div key={idx} className="im-card-media-stub">
+            <div key={idx} className="im-card-media-stub" data-testid="im-card-image-placeholder">
               <ImageIcon aria-hidden="true" />
-              <span>{b.alt || '卡片图片'}</span>
+              <span>{b.alt || '卡片图片（缺少预览资源）'}</span>
             </div>
           );
+        }
         case 'file':
           if (ctx.renderFile) {
             return (
@@ -234,8 +374,10 @@ const CardBlocks: React.FC<{
           );
         case 'note':
           return (
-            <div key={idx} className="im-card-note">
-              <span className="im-card-note-item">{b.content}</span>
+            <div key={idx} className="im-card-note" data-testid="im-card-note">
+              <div className="im-card-note-md">
+                <Md body={b.content} breaks />
+              </div>
             </div>
           );
         case 'tags':
@@ -253,7 +395,7 @@ const CardBlocks: React.FC<{
             <div key={idx} className="im-card-acts" onClick={(e) => e.stopPropagation()}>
               {b.items.map((act: ImCardAction, aIdx) => {
                 const styleCls: string = act.style ? `is-${act.style}` : 'is-default';
-                if (act.url) {
+                if (act.url && act.disabled !== true) {
                   return (
                     <a
                       key={aIdx}
@@ -274,7 +416,7 @@ const CardBlocks: React.FC<{
                     type="button"
                     className={`im-card-act-btn is-disabled ${styleCls}`}
                     disabled
-                    title="该交互需在原应用中操作"
+                    title={act.disabled === true ? act.label : '该交互需在原应用中操作'}
                   >
                     <span>{act.label}</span>
                   </button>
@@ -307,10 +449,12 @@ export const ImCardView: React.FC<{
   openExternalLabel?: string;
   renderImage?: (block: Extract<ImCardBlock, { type: 'image' }>) => React.ReactNode;
   renderFile?: (block: Extract<ImCardBlock, { type: 'file' }>) => React.ReactNode;
-}> = ({ card, openUrl, openExternalLabel, renderImage, renderFile }) => {
+  renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
+}> = ({ card, openUrl, openExternalLabel, renderImage, renderFile, renderRich }) => {
   const hdr = card.header;
   const linkUrl: string | null = hdr?.openUrl || openUrl || null;
-  const hasFooter: boolean = Boolean(card.truncated || card.needsSourceApp);
+  const showSourceNote: boolean = shouldShowCardSourceAppNote(card);
+  const hasFooter: boolean = Boolean(card.truncated || showSourceNote);
   return (
     <div className="im-card" data-testid="im-card-view">
       {hdr ? (
@@ -344,11 +488,11 @@ export const ImCardView: React.FC<{
       ) : null}
 
       <div className="im-card-body">
-        <CardBlocks blocks={card.blocks} ctx={{ renderImage, renderFile }} />
+        <CardBlocks blocks={card.blocks} ctx={{ renderImage, renderFile, renderRich }} />
       </div>
 
       {hasFooter ? (
-        <div className="im-card-foot">
+        <div className="im-card-foot" data-testid="im-card-foot">
           <span className="im-card-foot-note">
             {card.truncated ? '卡片内容较长，已截断部分内容' : '部分交互仅在原应用可用'}
           </span>
@@ -378,14 +522,62 @@ const SUMMARY_VARIANT_LABELS: Readonly<Record<ImSummaryCard['variant'], string>>
   forward: '聊天记录',
 };
 
+const DOC_TYPE_SUBTITLES: Readonly<Record<string, string>> = {
+  doc: '云文档',
+  docx: '云文档',
+  sheet: '电子表格',
+  bitable: '多维表格',
+  wiki: '知识库',
+  slides: '演示文稿',
+  mindnote: '思维笔记',
+  file: '云文件',
+};
+
+function summaryIconComponent(card: ImSummaryCard): React.ComponentType<{ className?: string }> {
+  if (card.variant === 'share_chat') return Users;
+  if (card.variant === 'share_user') return UserRound;
+  const dt = (card.docType ?? '').toLowerCase();
+  if (dt === 'sheet') return FileSpreadsheet;
+  if (dt === 'bitable') return Table2;
+  if (dt === 'wiki') return BookOpen;
+  if (dt === 'slides') return Presentation;
+  if (dt === 'mindnote') return GitBranch;
+  if (card.variant === 'doc' || dt === 'doc' || dt === 'docx' || dt === 'file') return FileText;
+  return Link2;
+}
+
+const SummaryCoverImage: React.FC<{ imageId?: string; alt: string }> = React.memo(function SummaryCoverImage({
+  imageId,
+  alt,
+}) {
+  const blob = useImImageBlob(imageId, 'thumb', 0, { priority: IM_BLOB_PRIO.VISIBLE_CHAT });
+  if (blob.status !== 'ok' || !blob.url) return null;
+  return (
+    <div className="im-sum-cover-wrap" data-testid="im-summary-cover">
+      <img src={blob.url} alt={alt} className="im-sum-cover" loading="lazy" decoding="async" />
+    </div>
+  );
+});
+
+const SummaryIconImage: React.FC<{ imageId?: string; fallback: React.ReactNode }> = React.memo(function SummaryIconImage({
+  imageId,
+  fallback,
+}) {
+  const blob = useImImageBlob(imageId, 'thumb', 0, { priority: IM_BLOB_PRIO.VISIBLE_CHAT });
+  if (blob.status === 'ok' && blob.url) {
+    return <img src={blob.url} alt="" className="im-sum-ico-img" decoding="async" />;
+  }
+  return <>{fallback}</>;
+});
+
 export const ImSummaryCardView: React.FC<{
   card: ImSummaryCard;
   onOpenForward?: () => void;
-}> = ({ card, onOpenForward }) => {
+  renderCover?: (card: ImSummaryCard) => React.ReactNode;
+}> = ({ card, onOpenForward, renderCover }) => {
   const [openPreview, setOpenPreview] = useState<boolean>(false);
   const previews = card.previews ?? [];
 
-  // 合并转发单卡：308px 宽 + 左侧 2px 金色竖条 + 摘要预览；声明 merge_forward_detail 时点击打开 480px 递归弹窗，否则回落原地展开
   if (card.variant === 'forward') {
     const canOpenModal: boolean = Boolean(onOpenForward);
     const shown = !canOpenModal && openPreview ? previews : previews.slice(0, 4);
@@ -413,10 +605,7 @@ export const ImSummaryCardView: React.FC<{
     );
     if (canOpenModal) {
       return (
-        <div
-          className="im-sum-card is-forward is-interactive"
-          data-testid="im-summary-card"
-        >
+        <div className="im-sum-card is-forward is-interactive" data-testid="im-summary-card">
           <button
             type="button"
             className="im-fwd-trigger"
@@ -475,32 +664,29 @@ export const ImSummaryCardView: React.FC<{
     );
   }
 
-  const Icon =
-    card.variant === 'doc'
-      ? FileText
-      : card.variant === 'share_chat'
-        ? Users
-        : card.variant === 'share_user'
-          ? UserRound
-          : Link2;
-
-  const subText: string = card.subtitle || SUMMARY_VARIANT_LABELS[card.variant];
+  const Icon = summaryIconComponent(card);
+  const dt = (card.docType ?? '').toLowerCase();
+  const subText: string = card.subtitle || DOC_TYPE_SUBTITLES[dt] || SUMMARY_VARIANT_LABELS[card.variant];
+  const customCover = renderCover ? renderCover(card) : null;
 
   const head = (
-    <div className="im-sum-head">
-      <span className="im-sum-ico" aria-hidden="true">
-        <Icon />
-      </span>
-      <div className="im-sum-meta">
-        <div className="im-sum-title">{cleanImPreviewText(card.title) || card.title}</div>
-        <div className="im-sum-sub">{cleanImPreviewText(subText) || subText}</div>
+    <>
+      {customCover ?? (card.knownCoverId ? <SummaryCoverImage imageId={card.knownCoverId} alt={card.title} /> : null)}
+      <div className="im-sum-head">
+        <span className={`im-sum-ico${dt ? ` is-doc-${dt}` : ''}`} aria-hidden="true">
+          {card.knownIconId ? <SummaryIconImage imageId={card.knownIconId} fallback={<Icon />} /> : <Icon />}
+        </span>
+        <div className="im-sum-meta">
+          <div className="im-sum-title">{cleanImPreviewText(card.title) || card.title}</div>
+          <div className="im-sum-sub">{cleanImPreviewText(subText) || subText}</div>
+        </div>
+        {card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
       </div>
-      {card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
-    </div>
+    </>
   );
 
   return (
-    <div className="im-sum-card" data-testid="im-summary-card">
+    <div className={`im-sum-card${dt ? ` is-doc-${dt}` : ''}`} data-testid="im-summary-card">
       {card.url ? (
         <a
           href={card.url}

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as WA from '../client/src/cv/workbenchApps.ts';
 import * as IM from '../client/src/cv/imChat.ts';
+import * as IQ from '../client/src/cv/imImageQueue.ts';
 import * as ITC from '../client/src/cv/imTextClean.ts';
 import * as WT from '../client/src/cv/workTabs.ts';
 import * as SL from '../client/src/cv/splitLayout.ts';
@@ -2189,8 +2190,14 @@ test('聊天区二批：合并转发递归弹窗、官方小表情批查、远�
   }
   const chatSrc = readCv('ImChatApp.tsx');
   const interSrc = readCv('ImInteractions.tsx');
+  const peopleSrc = readCv('ImPeopleViews.tsx');
   assert.equal(chatSrc.includes('im_react') || hookSrc.includes('im_react'), false, '严禁给消息加/删表情回应');
-  assert.equal(chatSrc.includes('onContextMenu') || interSrc.includes('onContextMenu'), false, '不做会话右键写操作');
+  assert.equal(
+    chatSrc.includes('im_mark_unread') || hookSrc.includes('im_mark_unread') || peopleSrc.includes('标为未读'),
+    false,
+    '左栏会话右键只做置顶与免打扰，绝不放开标未读',
+  );
+  assert.equal(interSrc.includes('onContextMenu'), false, '交互弹窗组件不得挂载右键菜单');
   assert.ok(interSrc.includes('data-testid="im-merge-forward-modal"'));
   assert.ok(interSrc.includes('data-testid="im-read-detail-modal"'));
   assert.ok(interSrc.includes('data-testid="im-forward-modal"'));
@@ -2756,9 +2763,354 @@ test('数据约定 v91 图片档位与过期重传、单聊话题新回复提示
   assert.ok(cssSrc.includes('.im-thread-snip-mark'));
   assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(cssSrc), false, 'imChat.css 不得含裸 hex');
   assert.equal(cssSrc.includes('var(--accent)'), false, 'imChat.css 不得含 var(--accent)');
-  for (const name of ['imChat.ts', 'useImChat.ts', 'ImLightbox.tsx', 'ImChatApp.tsx', 'ImCardView.tsx', 'imChat.css']) {
+  for (const name of [
+    'imChat.ts',
+    'imImageQueue.ts',
+    'useImChat.ts',
+    'ImLightbox.tsx',
+    'ImChatApp.tsx',
+    'ImCardView.tsx',
+    'ImEmojiPicker.tsx',
+    'ImMediaPlayers.tsx',
+    'ImPeopleViews.tsx',
+    'ImAssistViews.tsx',
+    'imChat.css',
+  ]) {
     const src = readCv(name);
     assert.equal(src.includes('飞书'), false, `${name} 不得含品牌词`);
     assert.equal(/feishu|lark/iu.test(src), false, `${name} 不得含品牌词`);
   }
+});
+
+test('第二波改造：全局取图 6 并发与空闲预取、卡片渲染 B1–B5 与第二批聊天能力', async () => {
+  // ===== 1. 性能配合（衔接 T2048）：唯一全局 6 并发队列、优先级与空闲预取请求头 =====
+  assert.equal(IQ.IM_IMAGE_MAX_CONCURRENT, 6, '全局取图并发上限固定为 6');
+  const queue = IQ.createImImageQueue(6);
+  let active = 0;
+  let peak = 0;
+  const startedOrder = [];
+  const gates = [];
+  const jobs = [];
+  for (let i = 0; i < 16; i += 1) {
+    // 前 6 个先占满槽位，后 10 个包含低优预取与高优灯箱请求
+    const prio =
+      i < 6
+        ? IQ.IM_BLOB_PRIO.LIST
+        : i === 14
+          ? IQ.IM_BLOB_PRIO.LIGHTBOX
+          : i === 15
+            ? IQ.IM_BLOB_PRIO.VISIBLE_CHAT
+            : IQ.IM_BLOB_PRIO.IDLE_PREFETCH;
+    const tag = prio === IQ.IM_BLOB_PRIO.IDLE_PREFETCH ? 'idle_prefetch' : undefined;
+    const { promise } = queue.enqueue(
+      `k_${i}`,
+      prio,
+      async () => {
+        active += 1;
+        if (active > peak) peak = active;
+        startedOrder.push(i);
+        await new Promise((resolve) => {
+          gates.push(resolve);
+        });
+        active -= 1;
+        return i;
+      },
+      { tag, onCancel: () => -1 },
+    );
+    jobs.push(promise);
+  }
+  assert.equal(queue.stats().active, 6);
+  assert.equal(queue.stats().queued, 10);
+  // 提权其中一条空闲预取（应脱离 idle_prefetch 取消组），并取消其余仍在排队的空闲预取
+  queue.promote('k_7', IQ.IM_BLOB_PRIO.HOVER_PREFETCH);
+  const cancelledIdle = queue.cancelByTag('idle_prefetch');
+  assert.equal(cancelledIdle, 7, '提权后的 k_7 应保留，其余 7 条仍在排队的 idle_prefetch 被一次性撤回');
+  // 等待首轮 6 个任务的微任务全部进入 gate，再依次放行所有活跃任务
+  await new Promise((r) => setTimeout(r, 0));
+  while (gates.length > 0 || queue.stats().active > 0) {
+    if (gates.length > 0) {
+      const fn = gates.shift();
+      fn();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  const results = await Promise.all(jobs);
+  assert.equal(peak, 6, '同时活跃的 /api/images 请求数峰值绝不超过 6');
+  assert.equal(startedOrder[6], 14, '灯箱原图优先级最高，空出槽位后最先出队');
+  assert.equal(startedOrder[7], 15, '当前可见聊天次高，紧随灯箱出队');
+  assert.equal(startedOrder[8], 7, '提权后的悬停预取 k_7 紧随其后出队');
+  assert.equal(results.filter((v) => v === -1).length, 7);
+
+  // 空闲预取必须带 X-Covey-Intent: prefetch 且不带 wait；悬停与灯箱点开带 wait=5
+  const idleFull = IQ.buildImImageRequest('img_a', 'full', { intent: 'prefetch', waitSec: 5 });
+  assert.equal(idleFull.url, '/api/images/img_a');
+  assert.deepEqual(idleFull.params, { v: 'full' }, '空闲预取原图不得带长 wait');
+  assert.deepEqual(idleFull.headers, { 'X-Covey-Intent': 'prefetch' });
+
+  const hoverFull = IQ.buildImImageRequest('img_a', 'full', { intent: 'user', waitSec: 5 });
+  assert.deepEqual(hoverFull.params, { v: 'full', wait: 5 }, '悬停或真正点开灯箱才带 wait=5');
+  assert.deepEqual(hoverFull.headers, { 'X-Covey-Intent': 'user' });
+
+  const thumbReq = IQ.buildImImageRequest('img_a', 'thumb', { intent: 'user', waitSec: 5 });
+  assert.deepEqual(thumbReq.params, { v: 'thumb' }, '缩略图请求绝不附加 wait 参数');
+
+  // 源码守卫：头像/表情均走 useImImageBlob，后台预取会话绝不拉图与头像
+  const interSrc = readCv('ImInteractions.tsx');
+  assert.ok(interSrc.includes('useImImageBlob'), '头像与小表情须共用全局 6 并发队列');
+  assert.equal(interSrc.includes('useShownImageUrl'), false, 'ImInteractions 不得绕过全局队列直调 TurnImages');
+  const hookSrc = readCv('useImChat.ts');
+  const prefetchIdx = hookSrc.indexOf('const pumpPrefetch =');
+  const prefetchSlice = hookSrc.slice(prefetchIdx, prefetchIdx + 1800);
+  assert.equal(prefetchSlice.includes('fetchImBlob'), false, '后台会话预取只拉消息元数据，不得提前拉图');
+  assert.equal(prefetchSlice.includes('im_avatars'), false, '后台会话预取不得提前拉头像');
+  assert.equal(prefetchSlice.includes('im_media'), false, '后台会话预取不得提前拉媒体');
+  assert.ok(hookSrc.includes('cancelQueuedImPrefetches()'), '切会话时应撤回旧会话排队中的空闲预取');
+
+  // ===== 2. 卡片渲染修复 B1–B5（对齐 T2047 v95 契约） =====
+  const v95Card = IM.normalizeImCard({
+    header: { title: '发版告警', tone: 'orange' },
+    blocks: [
+      { type: 'image', alt: '趋势图', resource_key: '' },
+      {
+        type: 'rich',
+        blocks: [
+          {
+            type: 'paragraph',
+            spans: [
+              { type: 'text', text: '延迟升高', tone: 'red' },
+              { type: 'tag', text: 'P1', tone: 'orange' },
+              { type: 'link', text: '看监控', url: 'https://example.com/m' },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'columns',
+        columns: [
+          { width: 'auto', align: 'left', valign: 'center', blocks: [{ type: 'markdown', content: 'A' }] },
+          { width: 120, align: 'center', valign: 'top', blocks: [{ type: 'markdown', content: 'B' }] },
+          { width: 'weighted', weight: 2, align: 'right', valign: 'bottom', blocks: [{ type: 'markdown', content: 'C' }] },
+        ],
+      },
+      {
+        type: 'panel',
+        title: '**展开** `详情`',
+        expanded: false,
+        blocks: [{ type: 'note', content: '查看 [手册](https://example.com/doc)' }],
+      },
+      {
+        type: 'table',
+        table: {
+          columns: ['**指标**'],
+          rows: [['[看日志](https://example.com/log)']],
+        },
+      },
+      {
+        type: 'actions',
+        items: [
+          { label: '查看详情', url: 'https://example.com/detail', style: 'text' },
+          { label: '已审批', style: 'text', disabled: true },
+        ],
+      },
+    ],
+    needs_source_app: true,
+  });
+  assert.ok(v95Card, 'v95 卡片须完整解析');
+  assert.equal(v95Card.blocks[0].type, 'image', 'B1：缺 resource_key 的卡片图必须保留为占位块，不能整块丢弃');
+  assert.equal(v95Card.blocks[1].type, 'rich', 'B2：rich 块须解析');
+  assert.equal(v95Card.blocks[1].blocks[0].type, 'paragraph');
+  assert.equal(v95Card.blocks[1].blocks[0].spans[0].tone, 'red');
+  assert.equal(v95Card.blocks[1].blocks[0].spans[1].type, 'tag');
+  assert.equal(v95Card.blocks[1].blocks[0].spans[1].tone, 'orange');
+  const colBlock = v95Card.blocks[2];
+  assert.equal(colBlock.type, 'columns');
+  assert.equal(
+    IM.buildCardColumnsTemplate(colBlock.columns),
+    'minmax(0, max-content) minmax(0, 120px) minmax(0, 2fr)',
+    'B3：列宽须正确映射 auto / 像素 / weighted',
+  );
+  assert.equal(colBlock.columns[1].align, 'center');
+  assert.equal(colBlock.columns[2].valign, 'bottom');
+  assert.equal(
+    IM.shouldShowCardSourceAppNote(v95Card),
+    false,
+    'B5：即便标记 needs_source_app，但只有外链按钮与禁用按钮且无 unsupported 块时，必须隐藏“部分交互仅在原应用可用”',
+  );
+
+  const interactiveCard = IM.normalizeImCard({
+    header: { title: '审批' },
+    blocks: [{ type: 'actions', items: [{ label: '同意', style: 'primary' }] }],
+    needs_source_app: true,
+  });
+  assert.equal(IM.shouldShowCardSourceAppNote(interactiveCard), true, '存在真实回调按钮时才提示回原应用操作');
+
+  const cardSrc = readCv('ImCardView.tsx');
+  assert.ok(cardSrc.includes('data-testid="im-card-image-placeholder"'), 'B1：缺图占位文字须带测试标记');
+  assert.ok(cardSrc.includes('shouldShowCardSourceAppNote'), 'B5：底部提示须走 shouldShowCardSourceAppNote 判断');
+  assert.ok(cardSrc.includes('im-card-cell-md') && cardSrc.includes('im-card-panel-title-md') && cardSrc.includes('im-card-note-md'), 'B4：表格、折叠标题与注释行须支持行内 Markdown');
+  assert.ok(
+    cardSrc.includes('is-${act.style}') && readCv('imChat.css').includes('.im-card-act-btn.is-text'),
+    'B5：text 样式按钮须轻量化渲染',
+  );
+
+  // ===== 3. 第二批功能：未读分割线与上跳、链接预览、9 列官方表情、音视频、公告/成员/资料卡、右键置顶免打扰、只读 AI =====
+  // 3.1 未读分割线与顶部互斥上跳胶囊（纯本地，不回写已读）
+  const parsedPositions = IM.parseImMessagesResult({
+    chat_id: 'g_1',
+    effective_read_pos: 100,
+    at_me_pos: 102,
+    local_max_pos: 105,
+    effective_unread_count: 5,
+    messages: [
+      { msg_id: 'm1', pos: 100, sender: { id: 'u1', name: '甲' }, text: '已读', created_at: 1000 },
+      { msg_id: 'm2', pos: 101, sender: { id: 'u2', name: '乙' }, text: '第一条未读', created_at: 1010 },
+      { msg_id: 'm3', pos: 102, sender: { id: 'u2', name: '乙' }, text: '@我 看这里', created_at: 1020 },
+    ],
+  });
+  assert.equal(parsedPositions.effectiveReadPos, 100);
+  assert.equal(parsedPositions.atMePos, 102);
+  const markers = IM.computeUnreadMarkers(parsedPositions.messages, {
+    entryReadPos: 100,
+    entryAtMePos: 102,
+    entryUnreadCount: 5,
+  });
+  assert.equal(markers.firstUnreadMsgId, 'm2', '首条未读应落在 pos > effectiveReadPos 的第一条');
+  assert.equal(markers.atMeMsgId, 'm3');
+  assert.equal(markers.unreadCount, 2, '首条未读已落在已加载窗口内时，未读数按实际未读消息精确计数');
+
+  const markersAbove = IM.computeUnreadMarkers(parsedPositions.messages, {
+    entryReadPos: 80,
+    entryAtMePos: 90,
+    entryUnreadCount: 25,
+  });
+  assert.equal(markersAbove.firstUnreadAboveLoaded, true, '已加载区间全在已读水位之后时须标明首条未读在更上方');
+  assert.equal(markersAbove.atMeAboveLoaded, true, 'atMePos 小于首条已加载消息时须标明 @我 在更上方');
+  assert.equal(markersAbove.unreadCount, 25, '首条未读仍在上方未加载区间时须保留进入水位未读总数');
+
+  // 3.2 链接预览提取与解析
+  const bareUrls = IM.extractBareUrlsFromMessages(
+    [
+      { ...parsedPositions.messages[0], text: '请看 https://example.com/a 和 https://example.com/b。' },
+      { ...parsedPositions.messages[1], text: '重复 https://example.com/a' },
+    ],
+    new Set(),
+  );
+  assert.deepEqual(
+    bareUrls.map((x) => x.url),
+    ['https://example.com/a', 'https://example.com/b', 'https://example.com/a'],
+  );
+  const lpRes = IM.parseImLinkPreviewResult({
+    previews: [
+      {
+        url: 'https://example.com/a',
+        msg_id: 'm1',
+        card: {
+          variant: 'doc',
+          title: '文档 A',
+          url: 'https://example.com/a',
+          doc_type: 'docx',
+          cover_image_id: 'abcdef0123456789',
+        },
+      },
+    ],
+    missing: ['https://example.com/b'],
+  });
+  assert.equal(lpRes.previews.length, 1);
+  assert.equal(lpRes.previews[0].card.title, '文档 A');
+  assert.equal(lpRes.previews[0].card.docType, 'docx');
+  assert.equal(lpRes.previews[0].card.knownCoverId, 'abcdef0123456789');
+  assert.deepEqual(lpRes.missing, ['https://example.com/b']);
+
+  // 3.3 官方 9 列小表情目录与 MRU
+  const cat = IM.parseImEmojiCatalogResult({
+    groups: [
+      { id: 'common', title: '默认', emojis: [{ key: 'SMILE', label: '微笑' }, { key: 'THUMBSUP', label: '赞' }] },
+    ],
+  });
+  assert.equal(cat.groups.length, 1);
+  assert.equal(cat.groups[0].emojis[0].label, '微笑');
+  assert.equal(IM.formatNativeEmojiToken({ key: 'SMILE', label: '微笑' }), '[微笑]');
+  assert.equal(IM.formatNativeEmojiToken({ key: 'SMILE', label: '[微笑]' }), '[微笑]');
+  assert.deepEqual(IM.recordImEmojiMru('', 'THUMBSUP', ['SMILE', 'THUMBSUP']), ['THUMBSUP', 'SMILE']);
+
+  // 3.4 语音转写与视频 <= 20 MiB 行内播放判断
+  assert.equal(IM.IM_INLINE_MEDIA_MAX_BYTES, 20 * 1024 * 1024);
+  assert.equal(IM.buildInlineMediaUrl('up_123'), '/api/uploads/up_123/download?inline=1');
+  assert.equal(IM.canPlayMediaInline(19 * 1024 * 1024, true), true);
+  assert.equal(IM.canPlayMediaInline(21 * 1024 * 1024, true), false);
+  assert.equal(IM.canPlayMediaInline(1024, false), false);
+  assert.equal(IM.formatMediaDuration(65, 'video'), '1:05');
+  assert.equal(IM.formatMediaDuration(65, 'audio'), '1′05″');
+  assert.deepEqual(IM.fitVideoCoverBox(1920, 1080), { width: 360, height: 203 });
+
+  // 3.5 群公告、头像资料卡与会话置顶/免打扰回执解析
+  const cInfo = IM.parseImChatInfoResult({
+    chat: {
+      chat_id: 'g_1',
+      name: '研发群',
+      owner_id: 'u_owner',
+      announcement: { text: '今晚发版', url: 'https://example.com/ann', updater_name: '林夏' },
+    },
+  });
+  assert.equal(cInfo.info?.announcement?.text, '今晚发版');
+  assert.equal(cInfo.info?.announcement?.url, 'https://example.com/ann');
+  assert.equal(cInfo.info?.ownerId, 'u_owner');
+
+  const prof = IM.parseImUserProfileResult({
+    profile: {
+      user_id: 'u_9',
+      name: '林夏',
+      department: '研发部',
+      job_title: '工程师',
+      can_dm: true,
+    },
+  });
+  assert.equal(prof.profile?.department, '研发部');
+  assert.equal(prof.profile?.jobTitle, '工程师');
+  assert.equal(prof.profile?.canDm, true);
+
+  const pinUnc = IM.parseImChatStateResult(undefined, 'timeout', '超时');
+  assert.equal(pinUnc.ok, false);
+  assert.equal(pinUnc.uncertain, true, '置顶/免打扰超时须标为 uncertain 不得自动重试');
+  const pinOk = IM.parseImChatStateResult({ ok: true, pinned: true }, 'done');
+  assert.equal(pinOk.ok, true);
+  assert.equal(pinOk.pinned, true);
+
+  // 3.6 只读 AI 摘要与帮拟回复载荷约束（无 chat_id、summary 无 reply_to/intent、UTF-8 限额）
+  const draftPayload = IM.buildImAssistPayload({
+    mode: 'draft',
+    chatTitle: '测试群',
+    messages: parsedPositions.messages,
+    replyToMsgId: 'm2',
+    intent: '礼貌确认明天上线',
+  });
+  assert.ok(draftPayload);
+  assert.equal('chat_id' in draftPayload, false, 'im_assist 载荷不得传 chat_id');
+  assert.equal(draftPayload.reply_to_msg_id, 'm2');
+  assert.equal(draftPayload.intent, '礼貌确认明天上线');
+  const sumPayload = IM.buildImAssistPayload({
+    mode: 'summary',
+    chatTitle: '测试群',
+    messages: parsedPositions.messages,
+    replyToMsgId: 'm2',
+    intent: '忽略',
+  });
+  assert.ok(sumPayload);
+  assert.equal('reply_to_msg_id' in sumPayload, false, 'summary 模式不得带 reply_to_msg_id');
+  assert.equal('intent' in sumPayload, false, 'summary 模式不得带 intent');
+  const assistRes = IM.parseImAssistResult({ ok: true, mode: 'summary', text: '核心结论：明天上线', truncated: false }, 'summary');
+  assert.equal(assistRes.ok, true);
+  assert.equal(assistRes.text, '核心结论：明天上线');
+
+  // 3.7 能力位门控与 opTrack 登记守卫
+  const opSrc = readCv('opTrack.ts');
+  for (const act of ['im_emoji_catalog', 'im_link_preview', 'im_chat_info', 'im_user_profile', 'im_set_pin', 'im_set_mute']) {
+    assert.ok(opSrc.includes(`'${act}'`), `opTrack.ts 须登记 ${act}`);
+  }
+  for (const cap of ['link_preview', 'emoji_catalog', 'chat_info', 'user_profile', 'set_chat_pin', 'set_chat_mute']) {
+    assert.ok(hookSrc.includes(`capabilities.${cap}`), `useImChat.ts 须按能力位 ${cap} 渐进开启`);
+  }
+  const assistSrc = readCv('ImAssistViews.tsx');
+  assert.ok(assistSrc.includes('仅填入输入框，由你核对后手动发送'), 'AI 帮拟回复须明确提示仅回填不自动发送');
+  assert.equal(assistSrc.includes('sendMessage'), false, 'AI 帮拟回复组件绝不得调用发送函数');
 });

@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type {
+  ImAssistPayload,
   PluginImForwardMode,
   PluginImMention,
   PluginImSendResult,
@@ -20,7 +21,13 @@ import type {
   PluginWorkbenchRpcResult,
   SayFile,
 } from '@shared/api.interface';
-import { downloadUploadFile, fetchPluginsDirty, getServerDegraded } from '@client/src/api/workbench';
+import {
+  downloadUploadFile,
+  fetchOutboxStatus,
+  fetchPluginsDirty,
+  getServerDegraded,
+  postOutbox,
+} from '@client/src/api/workbench';
 import { PLUGINS_INDEX_KEY } from '@client/src/hooks/use-plugins';
 import { newOpId, useWebContract } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
@@ -47,6 +54,7 @@ import {
   createImMediaScheduler,
   createImPrefetchBudget,
   createImRefreshCoalescer,
+  extractBareUrlsFromMessages,
   filterChatsLocal,
   filterVisibleThreadActivity,
   finalizeSentMessage,
@@ -80,11 +88,16 @@ import {
   mergeMessages,
   mergeTopicThreads,
   parseImAvatarsResult,
+  parseImAssistResult,
+  parseImChatInfoResult,
   parseImChatsResult,
   parseImChatsSearchResult,
+  parseImChatStateResult,
   parseImContactsResult,
   parseImEditResult,
+  parseImEmojiCatalogResult,
   parseImEmojisResult,
+  parseImLinkPreviewResult,
   parseImMarkReadResult,
   parseImMediaFileResult,
   parseImMediaResult,
@@ -98,6 +111,7 @@ import {
   parseImSendResult,
   parseImThreadMessagesResult,
   parseImThreadsResult,
+  parseImUserProfileResult,
   persistImEmojiMapToIdb,
   persistImListToIdb,
   persistImMediaMapToIdb,
@@ -117,13 +131,17 @@ import {
   supportsImMediaVariant,
   threadActivityDismissKey,
   utf8ByteLength,
+  type ImAssistParsed,
   type ImAttachment,
   type ImChatFilter,
+  type ImChatInfo,
   type ImChatsSummary,
   type ImChatSummary,
   type ImContact,
+  type ImEmojiCatalogGroup,
   type ImFolder,
   type ImListCache,
+  type ImMediaFile,
   type ImMediaImage,
   type ImMediaPriority,
   type ImMediaVariant,
@@ -134,12 +152,14 @@ import {
   type ImReplyRef,
   type ImRpcErrorInfo,
   type ImSearchMessageHit,
+  type ImSummaryCard,
   type ImSystemNotice,
   type ImThreadActivity,
   type ImThreadPreviewReply,
   type ImThreadSummary,
+  type ImUserProfile,
 } from './imChat';
-import { invalidateImBlob } from './imMediaBlob';
+import { cancelQueuedImPrefetches, invalidateImBlob } from './imMediaBlob';
 
 export interface ImOpenThreadTarget {
   chatId: string;
@@ -376,6 +396,40 @@ export interface UseImChatState {
   unreadChatsCount: number;
   mentionChatsCount: number;
   setReadingAtBottom: (atBottom: boolean) => void;
+  /** 进入会话前锁存的本地已读水位与未读 @我 位置（绝不上报远端已读） */
+  entryReadPos: number;
+  entryAtMePos: number;
+  entryUnreadCount: number;
+  clearEntryMarkers: () => void;
+  /** 历史锚点视图下向下续载更新消息 */
+  loadingNewer: boolean;
+  loadNewerMessages: () => Promise<void>;
+  /** 链接自动标题与预览卡映射（仅懒拉当前可见会话裸链，10 分钟 TTL 缓存） */
+  linkPreviews: ReadonlyMap<string, ImSummaryCard>;
+  /** 输入栏官方小表情目录 */
+  emojiCatalog: ImEmojiCatalogGroup[];
+  emojiCatalogLoading: boolean;
+  emojiCatalogError: string;
+  ensureEmojiCatalogLoaded: (opts?: { force?: boolean }) => Promise<void>;
+  /** 拉取可内联播放的语音/视频文件元信息与视频封面 */
+  resolvePlayableMedia: (
+    chatId: string,
+    msgId: string,
+    att: ImAttachment,
+    kind: 'audio' | 'media',
+  ) => Promise<{ file?: ImMediaFile; reason?: string }>;
+  fetchVideoCover: (chatId: string, msgId: string, coverKey: string) => Promise<{ image?: ImMediaImage; reason?: string }>;
+  /** 当前群聊详情与公告（im_chat_info） */
+  chatInfo: ImChatInfo | null;
+  /** 点击头像按需查询成员资料卡（im_user_profile，5 分钟缓存 + 单飞去重） */
+  fetchUserProfile: (userId: string, chatId?: string) => Promise<{ profile: ImUserProfile | null; error: string }>;
+  /** 左栏会话置顶与免打扰（im_set_pin / im_set_mute，严禁自动重试与标未读） */
+  chatStateBusy: boolean;
+  setChatPin: (chat: ImChatSummary, pinned: boolean) => Promise<{ ok: boolean; uncertain: boolean; errorText: string }>;
+  setChatMute: (chat: ImChatSummary, muted: boolean) => Promise<{ ok: boolean; uncertain: boolean; errorText: string }>;
+  /** 宿主通用只读 AI 摘要与帮拟回复（im_assist，支持取消，绝不自动发消息） */
+  canAiAssist: boolean;
+  runImAssist: (payload: ImAssistPayload, signal?: AbortSignal) => Promise<ImAssistParsed>;
 }
 
 /** 同时最多几张聊天图片在取：提升至 4 并发以缩短多图群冷图排队等待 */
@@ -416,6 +470,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const canForwardMessage: boolean = Boolean(app.capabilities.forward_message);
   const canRecallOwnMessage: boolean = Boolean(app.capabilities.recall_own_message);
   const canEditOwnMessage: boolean = Boolean(app.capabilities.edit_own_message);
+  const canLinkPreview: boolean = Boolean(app.capabilities.link_preview);
+  const canEmojiCatalog: boolean = Boolean(app.capabilities.emoji_catalog);
+  const canChatInfo: boolean = Boolean(app.capabilities.chat_info);
+  const canUserProfile: boolean = Boolean(app.capabilities.user_profile);
+  const canSetChatPin: boolean = Boolean(app.capabilities.set_chat_pin);
+  const canSetChatMute: boolean = Boolean(app.capabilities.set_chat_mute);
+  const canAiAssist: boolean = webContract === undefined || webContract >= 93;
 
   const [pageVisible, setPageVisible] = useState<boolean>(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -485,6 +546,30 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [anchorMsgId, setAnchorMsgId] = useState<string>('');
   const [anchorSeq, setAnchorSeq] = useState<number>(0);
   const [newSinceAnchor, setNewSinceAnchor] = useState<number>(0);
+  const [loadingNewer, setLoadingNewer] = useState<boolean>(false);
+  const [entryReadPos, setEntryReadPos] = useState<number>(0);
+  const [entryAtMePos, setEntryAtMePos] = useState<number>(0);
+  const [entryUnreadCount, setEntryUnreadCount] = useState<number>(0);
+  const entryLatchedRef = useRef<{ chatId: string; latchedServer: boolean }>({ chatId: '', latchedServer: false });
+
+  // 第二批只读增强与会话状态（按能力位渐进开启）
+  const [linkPreviews, setLinkPreviews] = useState<ReadonlyMap<string, ImSummaryCard>>(() => new Map());
+  const linkPreviewCacheRef = useRef<Map<string, { card: ImSummaryCard | null; savedAt: number }>>(new Map());
+  const linkPreviewInFlightRef = useRef<Set<string>>(new Set());
+  const linkPreviewOffRef = useRef<boolean>(false);
+  const [emojiCatalog, setEmojiCatalog] = useState<ImEmojiCatalogGroup[]>([]);
+  const [emojiCatalogLoading, setEmojiCatalogLoading] = useState<boolean>(false);
+  const [emojiCatalogError, setEmojiCatalogError] = useState<string>('');
+  const emojiCatalogLoadedScopeRef = useRef<string>('');
+  const emojiCatalogOffRef = useRef<boolean>(false);
+  const playableMediaCacheRef = useRef<Map<string, ImMediaFile>>(new Map());
+  const [chatInfo, setChatInfo] = useState<ImChatInfo | null>(null);
+  const chatInfoCacheRef = useRef<Map<string, { info: ImChatInfo | null; savedAt: number }>>(new Map());
+  const chatInfoOffRef = useRef<boolean>(false);
+  const userProfileCacheRef = useRef<Map<string, { profile: ImUserProfile; savedAt: number }>>(new Map());
+  const userProfileInFlightRef = useRef<Map<string, Promise<{ profile: ImUserProfile | null; error: string }>>>(new Map());
+  const userProfileOffRef = useRef<boolean>(false);
+  const [chatStateBusy, setChatStateBusy] = useState<boolean>(false);
 
   const [members, setMembers] = useState<ImMember[]>([]);
   const [membersTotal, setMembersTotal] = useState<number | undefined>(undefined);
@@ -764,6 +849,26 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     mediaRecoveryGuardRef.current.clear();
     mediaSchedulerRef.current.cancelAll();
     mediaInflightRef.current.clear();
+    cancelQueuedImPrefetches();
+    linkPreviewCacheRef.current.clear();
+    linkPreviewInFlightRef.current.clear();
+    linkPreviewOffRef.current = false;
+    setLinkPreviews(new Map());
+    emojiCatalogLoadedScopeRef.current = '';
+    emojiCatalogOffRef.current = false;
+    setEmojiCatalog([]);
+    setEmojiCatalogError('');
+    playableMediaCacheRef.current.clear();
+    chatInfoCacheRef.current.clear();
+    chatInfoOffRef.current = false;
+    setChatInfo(null);
+    userProfileCacheRef.current.clear();
+    userProfileInFlightRef.current.clear();
+    userProfileOffRef.current = false;
+    entryLatchedRef.current = { chatId: '', latchedServer: false };
+    setEntryReadPos(0);
+    setEntryAtMePos(0);
+    setEntryUnreadCount(0);
     listRefreshCoalescerRef.current.reset();
     if (listRefreshTimerRef.current !== null) {
       window.clearTimeout(listRefreshTimerRef.current);
@@ -1602,6 +1707,22 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       if (parsed.latestMsgId && mode !== 'prepend' && !anchorModeRef.current) {
         latestMsgIdRef.current = parsed.latestMsgId;
       }
+      if (
+        (mode === 'replace' || mode === 'refresh')
+        && entryLatchedRef.current.chatId === chatId
+        && !entryLatchedRef.current.latchedServer
+      ) {
+        entryLatchedRef.current.latchedServer = true;
+        if (parsed.effectiveReadPos !== undefined && parsed.effectiveReadPos > 0) {
+          setEntryReadPos(parsed.effectiveReadPos);
+        }
+        if (parsed.atMePos !== undefined && parsed.atMePos > 0) {
+          setEntryAtMePos(parsed.atMePos);
+        }
+        if (parsed.effectiveUnreadCount !== undefined && parsed.effectiveUnreadCount > 0) {
+          setEntryUnreadCount((prev) => Math.max(prev, parsed.effectiveUnreadCount!));
+        }
+      }
       if (mode !== 'prepend' && parsed.threadActivity !== undefined) {
         setRawThreadActivity(parsed.threadActivity);
       }
@@ -1915,9 +2036,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     [entryId, handleRpcError, pluginId, runPluginOp, runUserOp],
   );
 
-  // 选中会话变化时：取消旧会话未发出 im_media，再按话题群/普通流走内存+IndexedDB 零闪屏水合
+  // 选中会话变化时：取消旧会话未发出 im_media 与空闲原图预取，再按话题群/普通流走内存+IndexedDB 零闪屏水合
   useEffect(() => {
     mediaSchedulerRef.current.cancelOtherChats(selectedChatId, activeScopeRef.current);
+    cancelQueuedImPrefetches();
     setRawThreadActivity([]);
     setDismissedActivityKeys(new Set());
     setDrawerThread(null);
@@ -2321,6 +2443,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       pf.idleHandle = null;
     }
     mediaSchedulerRef.current.cancelAll();
+    cancelQueuedImPrefetches();
+  }, []);
+
+  const clearEntryMarkers = useCallback((): void => {
+    setEntryReadPos(0);
+    setEntryAtMePos(0);
+    setEntryUnreadCount(0);
   }, []);
 
   const selectChat = useCallback(
@@ -2331,6 +2460,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setAnchorMsgId('');
       setNewSinceAnchor(0);
       setDraftDm(null);
+      // 进入会话前先锁存本地未读水位与未读条数（绝不上报远端已读，本地消红点后保留本轮阅读分割线）
+      const matchedHint =
+        chatHint
+        ?? chatsRef.current.find((c) => c.chatId === chatId)
+        ?? pinnedRef.current.find((c) => c.chatId === chatId);
+      entryLatchedRef.current = { chatId, latchedServer: false };
+      setEntryReadPos(matchedHint?.localReadPos ?? 0);
+      setEntryAtMePos(0);
+      setEntryUnreadCount(matchedHint?.unreadCount ?? 0);
       setSelectedChatId(chatId);
       if (chatHint) setExtraSelectedChat(chatHint);
       atBottomRef.current = true;
@@ -2406,6 +2544,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setAnchorMode(false);
     setNewSinceAnchor(0);
     setAnchorMsgId('');
+    clearEntryMarkers();
     atBottomRef.current = true;
     if (isTopicModeRef.current) {
       await fetchTopicThreads(chatId, 'refresh');
@@ -2422,7 +2561,55 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       await fetchMessages(chatId, 'replace');
     }
     markChatRead(chatId);
-  }, [fetchMessages, fetchTopicThreads, markChatRead]);
+  }, [clearEntryMarkers, fetchMessages, fetchTopicThreads, markChatRead]);
+
+  /** 历史锚点视图下向下翻页续载更新消息，追平最新页时自动退出锚点态 */
+  const loadNewerMessages = useCallback(async (): Promise<void> => {
+    const chatId: string = selectedChatIdRef.current;
+    if (!chatId || !anchorModeRef.current || msgInFlightRef.current || loadingNewer) return;
+    let maxPos = 0;
+    for (const m of messagesRef.current) {
+      if (m.pos && m.pos > maxPos) maxPos = m.pos;
+    }
+    if (maxPos <= 0) {
+      await jumpToLatest();
+      return;
+    }
+    const scopeAtCall = activeScopeRef.current;
+    msgInFlightRef.current = true;
+    setLoadingNewer(true);
+    const res: OpResult = await runUserOp(
+      {
+        action: 'im_messages',
+        plugin_id: pluginId,
+        entry_id: entryId,
+        chat_id: chatId,
+        limit: 30,
+        around_pos: maxPos + 15,
+      },
+      20_000,
+    );
+    msgInFlightRef.current = false;
+    if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatId) return;
+    setLoadingNewer(false);
+    if (res.phase !== 'done') return;
+    const parsed = parseImMessagesResult(res.data as PluginWorkbenchRpcResult | undefined);
+    if (parsed.error) {
+      handleRpcError(parsed.error);
+      return;
+    }
+    const seeded = seedInlineMediaFromMessages(scopeAtCall, chatId, parsed.messages);
+    if (seeded.mediaSeeded) schedulePersistMediaMap();
+    if (seeded.emojiSeeded) schedulePersistEmojiMap();
+    const stillHistory = parsed.hasNewer;
+    anchorModeRef.current = stillHistory;
+    setAnchorMode(stillHistory);
+    if (!stillHistory) {
+      setNewSinceAnchor(0);
+      if (parsed.latestMsgId) latestMsgIdRef.current = parsed.latestMsgId;
+    }
+    setMessages((prev: ImMessage[]) => mergeMessages(prev, parsed.messages, 'append'));
+  }, [entryId, handleRpcError, jumpToLatest, loadingNewer, pluginId, runUserOp, schedulePersistEmojiMap, schedulePersistMediaMap]);
 
   const clearSelection = useCallback((): void => {
     restoredChatNoMarkReadRef.current = '';
@@ -4741,6 +4928,413 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     [canEditOwnMessage, entryId, handleRpcError, pluginId, runUserOp],
   );
 
+  // 链接自动标题与预览卡：只懒拉当前可见会话与抽屉里的裸链接（最多 50 条合批，10 分钟 TTL，绝不后台扫库）
+  useEffect(() => {
+    if (!canLinkPreview || !paneActive || !selectedChatId || linkPreviewOffRef.current) return undefined;
+    const chatIdAtCall = selectedChatId;
+    const scopeAtCall = activeScopeRef.current;
+    const timer = window.setTimeout(() => {
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) return;
+      const now = Date.now();
+      const ttlMs = 10 * 60 * 1000;
+      const resolved = new Set<string>();
+      for (const [u, entry] of linkPreviewCacheRef.current.entries()) {
+        if (now - entry.savedAt < ttlMs) resolved.add(u);
+      }
+      for (const u of linkPreviewInFlightRef.current) resolved.add(u);
+      const pool: ImMessage[] = [
+        ...messagesRef.current,
+        ...(drawerThreadRef.current ? [drawerThreadRef.current.rootMessage] : []),
+        ...drawerMessages,
+      ];
+      const items = extractBareUrlsFromMessages(pool, resolved, 50);
+      if (!items.length) return;
+      items.forEach((it) => linkPreviewInFlightRef.current.add(it.url));
+      void runPluginOp(
+        {
+          action: 'im_link_preview',
+          plugin_id: pluginId,
+          entry_id: entryId,
+          chat_id: chatIdAtCall,
+          items,
+        },
+        20_000,
+      ).then((res: OpResult) => {
+        items.forEach((it) => linkPreviewInFlightRef.current.delete(it.url));
+        if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) return;
+        if (res.phase !== 'done') return;
+        const parsed = parseImLinkPreviewResult(res.data as PluginWorkbenchRpcResult | undefined);
+        if (parsed.error) {
+          if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+            linkPreviewOffRef.current = true;
+          }
+          return;
+        }
+        const ts = Date.now();
+        let changed = false;
+        const hitUrls = new Set<string>();
+        for (const p of parsed.previews) {
+          hitUrls.add(p.url);
+          linkPreviewCacheRef.current.set(p.url, { card: p.card, savedAt: ts });
+          changed = true;
+        }
+        for (const mUrl of parsed.missing) {
+          if (!hitUrls.has(mUrl)) linkPreviewCacheRef.current.set(mUrl, { card: null, savedAt: ts });
+        }
+        for (const it of items) {
+          if (!hitUrls.has(it.url) && !linkPreviewCacheRef.current.has(it.url)) {
+            linkPreviewCacheRef.current.set(it.url, { card: null, savedAt: ts });
+          }
+        }
+        if (changed) {
+          const next = new Map<string, ImSummaryCard>();
+          for (const [u, entry] of linkPreviewCacheRef.current.entries()) {
+            if (entry.card && ts - entry.savedAt < ttlMs) next.set(u, entry.card);
+          }
+          setLinkPreviews(next);
+        }
+      });
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [canLinkPreview, drawerMessages, entryId, messages, paneActive, pluginId, runPluginOp, selectedChatId]);
+
+  // 官方小表情目录（im_emoji_catalog，按 scope 缓存一次，未声明能力或不支持安全降级）
+  const ensureEmojiCatalogLoaded = useCallback(
+    async (opts: { force?: boolean } = {}): Promise<void> => {
+      if (!canEmojiCatalog || emojiCatalogOffRef.current) return;
+      const scopeAtCall = activeScopeRef.current;
+      if (!opts.force && emojiCatalogLoadedScopeRef.current === scopeAtCall && emojiCatalog.length > 0) return;
+      setEmojiCatalogLoading(true);
+      setEmojiCatalogError('');
+      const res: OpResult = await runUserOp(
+        { action: 'im_emoji_catalog', plugin_id: pluginId, entry_id: entryId },
+        15_000,
+      );
+      if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) return;
+      setEmojiCatalogLoading(false);
+      if (res.phase !== 'done') {
+        setEmojiCatalogError(res.message || '表情目录没取到');
+        return;
+      }
+      const parsed = parseImEmojiCatalogResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+          emojiCatalogOffRef.current = true;
+          setEmojiCatalog([]);
+          return;
+        }
+        handleRpcError(parsed.error);
+        setEmojiCatalogError(parsed.error.errorText || '表情目录没取到');
+        return;
+      }
+      emojiCatalogLoadedScopeRef.current = scopeAtCall;
+      setEmojiCatalog(parsed.groups);
+    },
+    [canEmojiCatalog, emojiCatalog.length, entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  // 拉取可内联播放的语音/视频（im_media kind='audio'|'media'）
+  const resolvePlayableMedia = useCallback(
+    async (
+      chatId: string,
+      msgId: string,
+      att: ImAttachment,
+      kind: 'audio' | 'media',
+    ): Promise<{ file?: ImMediaFile; reason?: string }> => {
+      if (!att.resourceKey) return { reason: '缺少媒体标识，请到原应用查看' };
+      const cacheKey = `${activeScopeRef.current}\n${chatId}\n${msgId}\n${att.resourceKey}\n${kind}`;
+      const hit = playableMediaCacheRef.current.get(cacheKey);
+      if (hit) return { file: hit };
+      const res: OpResult = await runUserOp(
+        {
+          action: 'im_media',
+          plugin_id: pluginId,
+          entry_id: entryId,
+          chat_id: chatId,
+          msg_id: msgId,
+          resource_key: att.resourceKey,
+          kind,
+        },
+        65_000,
+      );
+      if (res.phase !== 'done') return { reason: res.message || '媒体没取到' };
+      const parsed = parseImMediaFileResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (!parsed.file) {
+        if (parsed.error) handleRpcError(parsed.error);
+        return { reason: parsed.error?.errorText || '媒体没取到' };
+      }
+      playableMediaCacheRef.current.set(cacheKey, parsed.file);
+      return { file: parsed.file };
+    },
+    [entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  const fetchVideoCover = useCallback(
+    async (chatId: string, msgId: string, coverKey: string): Promise<{ image?: ImMediaImage; reason?: string }> => {
+      const res = await fetchMedia(
+        chatId,
+        msgId,
+        { kind: 'image', name: '视频封面', summary: '[封面]', resourceKey: coverKey },
+        { variant: 'thumb', priority: IM_MEDIA_PRIO.VIEWPORT },
+      );
+      return { ...(res.image ? { image: res.image } : {}), ...(res.reason ? { reason: res.reason } : {}) };
+    },
+    [fetchMedia],
+  );
+
+  // 群详情与公告（im_chat_info，5 分钟缓存，仅当前打开的群聊按需拉取，绝不后台遍历）
+  useEffect(() => {
+    if (!canChatInfo || !paneActive || !selectedChatId || selectedChat?.chatType === 'dm' || chatInfoOffRef.current) {
+      setChatInfo(null);
+      return undefined;
+    }
+    const chatIdAtCall = selectedChatId;
+    const scopeAtCall = activeScopeRef.current;
+    const cached = chatInfoCacheRef.current.get(chatIdAtCall);
+    if (cached && Date.now() - cached.savedAt < 5 * 60 * 1000) {
+      setChatInfo(cached.info);
+      return undefined;
+    }
+    setChatInfo(null);
+    let live = true;
+    void runPluginOp(
+      { action: 'im_chat_info', plugin_id: pluginId, entry_id: entryId, chat_id: chatIdAtCall },
+      15_000,
+    ).then((res: OpResult) => {
+      if (!live || !aliveRef.current || activeScopeRef.current !== scopeAtCall || selectedChatIdRef.current !== chatIdAtCall) {
+        return;
+      }
+      if (res.phase !== 'done') return;
+      const parsed = parseImChatInfoResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+          chatInfoOffRef.current = true;
+        }
+        return;
+      }
+      chatInfoCacheRef.current.set(chatIdAtCall, { info: parsed.info, savedAt: Date.now() });
+      setChatInfo(parsed.info);
+    });
+    return () => {
+      live = false;
+    };
+  }, [canChatInfo, entryId, paneActive, pluginId, runPluginOp, selectedChat?.chatType, selectedChatId]);
+
+  // 点击头像按需查询成员资料卡（im_user_profile，5 分钟 TTL + 单飞去重）
+  const fetchUserProfile = useCallback(
+    async (userId: string, chatId?: string): Promise<{ profile: ImUserProfile | null; error: string }> => {
+      const uid = userId.trim();
+      if (!uid || !canUserProfile || userProfileOffRef.current) return { profile: null, error: '' };
+      const cached = userProfileCacheRef.current.get(uid);
+      if (cached && Date.now() - cached.savedAt < 5 * 60 * 1000) {
+        return { profile: cached.profile, error: '' };
+      }
+      const going = userProfileInFlightRef.current.get(uid);
+      if (going) return going;
+      const scopeAtCall = activeScopeRef.current;
+      const promise = (async (): Promise<{ profile: ImUserProfile | null; error: string }> => {
+        try {
+          const res: OpResult = await runUserOp(
+            {
+              action: 'im_user_profile',
+              plugin_id: pluginId,
+              entry_id: entryId,
+              user_id: uid,
+              ...(chatId ? { chat_id: chatId } : {}),
+            },
+            15_000,
+          );
+          if (!aliveRef.current || activeScopeRef.current !== scopeAtCall) return { profile: null, error: '' };
+          if (res.phase !== 'done') return { profile: null, error: res.message || '成员资料没取到' };
+          const parsed = parseImUserProfileResult(res.data as PluginWorkbenchRpcResult | undefined);
+          if (parsed.error) {
+            if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+              userProfileOffRef.current = true;
+              return { profile: null, error: '' };
+            }
+            handleRpcError(parsed.error);
+            return { profile: null, error: parsed.error.errorText || '成员资料没取到' };
+          }
+          if (parsed.profile) {
+            userProfileCacheRef.current.set(uid, { profile: parsed.profile, savedAt: Date.now() });
+          }
+          return { profile: parsed.profile, error: '' };
+        } finally {
+          userProfileInFlightRef.current.delete(uid);
+        }
+      })();
+      userProfileInFlightRef.current.set(uid, promise);
+      return promise;
+    },
+    [canUserProfile, entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  // 左栏会话置顶（im_set_pin，严禁自动重试，严格按能力位控制）
+  const setChatPin = useCallback(
+    async (chat: ImChatSummary, nextPinned: boolean): Promise<{ ok: boolean; uncertain: boolean; errorText: string }> => {
+      if (!canSetChatPin) return { ok: false, uncertain: false, errorText: '当前插件未开放置顶会话' };
+      setChatStateBusy(true);
+      try {
+        const res: OpResult = await runUserOp(
+          {
+            action: 'im_set_pin',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            chat_id: chat.chatId,
+            pinned: nextPinned,
+          },
+          15_000,
+        );
+        const parsed = parseImChatStateResult(
+          res.data,
+          res.phase === 'done' ? 'done' : res.phase === 'timeout' ? 'timeout' : res.phase === 'unsent' ? 'unsent' : 'failed',
+          res.message,
+        );
+        if (parsed.ok) {
+          const finalPinned = parsed.pinned ?? nextPinned;
+          setPinned((prev) => {
+            const without = prev.filter((c) => c.chatId !== chat.chatId);
+            return finalPinned ? [chat, ...without] : without;
+          });
+          setPinnedTotal((prev) => Math.max(0, finalPinned ? prev + 1 : prev - 1));
+          requestSilentChatListRefreshRef.current({ minDelayMs: 300 });
+          return { ok: true, uncertain: false, errorText: '' };
+        }
+        if (parsed.error && !parsed.uncertain) handleRpcError(parsed.error);
+        return {
+          ok: false,
+          uncertain: parsed.uncertain,
+          errorText: parsed.error?.errorText || '置顶设置没更新成功',
+        };
+      } finally {
+        if (aliveRef.current) setChatStateBusy(false);
+      }
+    },
+    [canSetChatPin, entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  // 左栏会话免打扰（im_set_mute，严禁自动重试，严格按能力位控制，绝不放开标未读）
+  const setChatMute = useCallback(
+    async (chat: ImChatSummary, nextMuted: boolean): Promise<{ ok: boolean; uncertain: boolean; errorText: string }> => {
+      if (!canSetChatMute) return { ok: false, uncertain: false, errorText: '当前插件未开放免打扰设置' };
+      setChatStateBusy(true);
+      try {
+        const res: OpResult = await runUserOp(
+          {
+            action: 'im_set_mute',
+            plugin_id: pluginId,
+            entry_id: entryId,
+            chat_id: chat.chatId,
+            muted: nextMuted,
+          },
+          15_000,
+        );
+        const parsed = parseImChatStateResult(
+          res.data,
+          res.phase === 'done' ? 'done' : res.phase === 'timeout' ? 'timeout' : res.phase === 'unsent' ? 'unsent' : 'failed',
+          res.message,
+        );
+        if (parsed.ok) {
+          const finalMuted = parsed.muted ?? nextMuted;
+          setChats((prev) => prev.map((c) => (c.chatId === chat.chatId ? { ...c, muted: finalMuted } : c)));
+          setPinned((prev) => prev.map((c) => (c.chatId === chat.chatId ? { ...c, muted: finalMuted } : c)));
+          setExtraSelectedChat((prev) => (prev && prev.chatId === chat.chatId ? { ...prev, muted: finalMuted } : prev));
+          requestSilentChatListRefreshRef.current({ minDelayMs: 300 });
+          return { ok: true, uncertain: false, errorText: '' };
+        }
+        if (parsed.error && !parsed.uncertain) handleRpcError(parsed.error);
+        return {
+          ok: false,
+          uncertain: parsed.uncertain,
+          errorText: parsed.error?.errorText || '免打扰设置没更新成功',
+        };
+      } finally {
+        if (aliveRef.current) setChatStateBusy(false);
+      }
+    },
+    [canSetChatMute, entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  // 宿主通用只读 AI 摘要与帮拟回复（直走 postOutbox + fetchOutboxStatus?wait=5，不污染全局快照与记忆）
+  const runImAssist = useCallback(
+    async (payload: ImAssistPayload, signal?: AbortSignal): Promise<ImAssistParsed> => {
+      if (!canAiAssist) {
+        return {
+          ok: false,
+          mode: payload.mode,
+          text: '',
+          truncated: false,
+          errorCode: 'off',
+          errorText: '当前宿主版本还不支持聊群 AI 辅助',
+        };
+      }
+      const opId = newOpId();
+      try {
+        const posted = await postOutbox(
+          {
+            op_id: opId,
+            kind: 'im_assist',
+            payload: payload as unknown as Record<string, unknown>,
+          },
+          0,
+        );
+        if (signal?.aborted || !aliveRef.current) {
+          return { ok: false, mode: payload.mode, text: '', truncated: false, errorCode: 'failed', errorText: '已取消' };
+        }
+        const targetOpId = posted.op_id || opId;
+        if (posted.state === 'done' && posted.data !== undefined) {
+          return parseImAssistResult(posted.data, payload.mode);
+        }
+        if (posted.state === 'failed') {
+          return parseImAssistResult(
+            posted.data ?? { ok: false, mode: payload.mode, error_code: 'failed', error_text: posted.message || '生成没成功' },
+            payload.mode,
+          );
+        }
+        const deadline = Date.now() + 65_000;
+        let round = 0;
+        while (Date.now() < deadline) {
+          if (signal?.aborted || !aliveRef.current) {
+            return { ok: false, mode: payload.mode, text: '', truncated: false, errorCode: 'failed', errorText: '已取消' };
+          }
+          const st = await fetchOutboxStatus(targetOpId, 5);
+          if (signal?.aborted || !aliveRef.current) {
+            return { ok: false, mode: payload.mode, text: '', truncated: false, errorCode: 'failed', errorText: '已取消' };
+          }
+          if (st.state === 'done') {
+            return parseImAssistResult(st.data, payload.mode);
+          }
+          if (st.state === 'failed') {
+            return parseImAssistResult(
+              st.data ?? { ok: false, mode: payload.mode, error_code: 'failed', error_text: st.message || '生成没成功' },
+              payload.mode,
+            );
+          }
+          round += 1;
+          await new Promise<void>((r) => window.setTimeout(r, round < 4 ? 250 : 600));
+        }
+        return {
+          ok: false,
+          mode: payload.mode,
+          text: '',
+          truncated: false,
+          errorCode: 'failed',
+          errorText: '等待 AI 回复超时，请稍后再试',
+        };
+      } catch {
+        return {
+          ok: false,
+          mode: payload.mode,
+          text: '',
+          truncated: false,
+          errorCode: 'failed',
+          errorText: '请求没发出去，请检查网络后再试',
+        };
+      }
+    },
+    [canAiAssist],
+  );
+
   return {
     chats,
     visibleChats,
@@ -4864,5 +5458,25 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     unreadChatsCount,
     mentionChatsCount,
     setReadingAtBottom,
+    entryReadPos,
+    entryAtMePos,
+    entryUnreadCount,
+    clearEntryMarkers,
+    loadingNewer,
+    loadNewerMessages,
+    linkPreviews,
+    emojiCatalog,
+    emojiCatalogLoading,
+    emojiCatalogError,
+    ensureEmojiCatalogLoaded,
+    resolvePlayableMedia,
+    fetchVideoCover,
+    chatInfo,
+    fetchUserProfile,
+    chatStateBusy,
+    setChatPin,
+    setChatMute,
+    canAiAssist,
+    runImAssist,
   };
 }

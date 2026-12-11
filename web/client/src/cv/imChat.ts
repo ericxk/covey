@@ -10,6 +10,9 @@
  * - 转给管家 / 开新话题草稿格式化（仅预填草稿，绝不自动发送）。
  */
 import type {
+  ImAssistMessage,
+  ImAssistPayload,
+  ImAssistResult,
   ImCardWire,
   ImSummaryCardWire,
   PluginImChatFilter,
@@ -22,6 +25,7 @@ import type {
   PluginWorkbenchRpcResult,
   SayFile,
 } from '@shared/api.interface';
+import { INLINE_MEDIA_MAX_BYTES } from '@shared/api.interface';
 import { dayKey, shortWhen } from './format';
 import { safeHttpsUrl } from './plugins';
 
@@ -155,8 +159,15 @@ export interface ImCardField {
   short?: boolean;
 }
 
+export type ImCardColumnWidth = 'auto' | 'weighted' | number;
+export type ImCardColumnAlign = 'left' | 'center' | 'right';
+export type ImCardColumnValign = 'top' | 'center' | 'bottom';
+
 export interface ImCardColumn {
   weight?: number;
+  width?: ImCardColumnWidth;
+  align?: ImCardColumnAlign;
+  valign?: ImCardColumnValign;
   tone?: ImCardTone;
   blocks: ImCardBlock[];
 }
@@ -177,6 +188,7 @@ export interface ImCardAction {
 
 export type ImCardBlock =
   | { type: 'markdown'; content: string }
+  | { type: 'rich'; blocks: ImRichBlock[] }
   | { type: 'divider' }
   | { type: 'fields'; items: ImCardField[] }
   | { type: 'columns'; columns: ImCardColumn[] }
@@ -205,6 +217,11 @@ export interface ImSummaryCard {
   url?: string | null;
   count?: number;
   previews?: Array<{ sender: string; text: string }>;
+  docType?: string;
+  iconKey?: string;
+  coverKey?: string;
+  knownIconId?: string;
+  knownCoverId?: string;
 }
 
 export interface ImReaction {
@@ -220,7 +237,8 @@ export interface ImReaction {
 export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code';
 
 export type ImRichSpan =
-  | { type: 'text'; text: string; marks?: ImRichTextMark[] }
+  | { type: 'text'; text: string; marks?: ImRichTextMark[]; tone?: ImCardTone }
+  | { type: 'tag'; text: string; tone?: ImCardTone }
   | { type: 'at'; id: string; name: string; isAll?: boolean; isSelf?: boolean }
   | { type: 'link'; text: string; href: string; docTitle?: string; docType?: string }
   | { type: 'emotion'; key: string; emoji: string; label: string; knownImageId?: string };
@@ -350,6 +368,14 @@ export interface ImAttachment {
   resourceKey?: string;
   /** 回执已知的网页图片编号（命中时跳过 im_media 直出缩略图） */
   knownImageId?: string;
+  /** 语音消息平台自带转写文字（只读，不主动触发转写写接口） */
+  transcript?: string;
+  /** 视频封面资源键与尺寸 */
+  coverKey?: string;
+  coverWidth?: number;
+  coverHeight?: number;
+  /** 宿主按 coverKey 补齐的视频封面网页图片编号 */
+  coverImageId?: string;
 }
 
 export interface ImReplyRef {
@@ -598,6 +624,9 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
     if (kind === 'markdown') {
       const content: string = typeof o.content === 'string' ? o.content : '';
       if (content.trim()) out.push({ type: 'markdown', content });
+    } else if (kind === 'rich') {
+      const blocks = normalizeRichBlocks(o.blocks);
+      if (blocks.length) out.push({ type: 'rich', blocks });
     } else if (kind === 'divider') {
       out.push({ type: 'divider' });
     } else if (kind === 'fields') {
@@ -617,10 +646,26 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
       for (const ci of Array.isArray(o.columns) ? o.columns : []) {
         const co = asObj(ci);
         const weight = asNum(co.weight);
+        const rawW = co.width;
+        let width: ImCardColumnWidth | undefined;
+        if (rawW === 'auto' || rawW === 'weighted') {
+          width = rawW;
+        } else if (typeof rawW === 'number' && Number.isFinite(rawW) && rawW >= 16 && rawW <= 600) {
+          width = Math.round(rawW);
+        }
+        const rawAlign = asStr(co.align);
+        const align: ImCardColumnAlign | undefined =
+          rawAlign === 'left' || rawAlign === 'center' || rawAlign === 'right' ? rawAlign : undefined;
+        const rawValign = asStr(co.valign);
+        const valign: ImCardColumnValign | undefined =
+          rawValign === 'top' || rawValign === 'center' || rawValign === 'bottom' ? rawValign : undefined;
         const tone = asTone(co.tone);
         const blocks = normalizeCardBlocks(co.blocks, depth + 1);
         cols.push({
           ...(weight && weight > 0 ? { weight } : {}),
+          ...(width !== undefined ? { width } : {}),
+          ...(align ? { align } : {}),
+          ...(valign ? { valign } : {}),
           ...(tone ? { tone } : {}),
           blocks,
         });
@@ -659,7 +704,6 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
       const alt: string = asStr(o.alt);
       const aspectRatio = asNum(o.aspect_ratio);
       const knownImageId = asImageId(o.image_id);
-      if (!resourceKey && !alt) continue;
       out.push({
         type: 'image',
         ...(resourceKey ? { resourceKey } : {}),
@@ -780,6 +824,11 @@ export function normalizeSummaryCard(raw: ImSummaryCardWire | unknown): ImSummar
     const text: string = asStr(po.text);
     if (sender || text) previews.push({ sender, text });
   }
+  const docType: string = asStr(o.doc_type).toLowerCase();
+  const iconKey: string = asStr(o.icon_key);
+  const coverKey: string = asStr(o.cover_key);
+  const knownIconId = asImageId(o.icon_image_id);
+  const knownCoverId = asImageId(o.cover_image_id);
   return {
     variant,
     title,
@@ -787,6 +836,11 @@ export function normalizeSummaryCard(raw: ImSummaryCardWire | unknown): ImSummar
     ...(url ? { url } : {}),
     ...(count !== undefined && count >= 0 ? { count: Math.floor(count) } : {}),
     ...(previews.length ? { previews } : {}),
+    ...(docType ? { docType } : {}),
+    ...(iconKey ? { iconKey } : {}),
+    ...(coverKey ? { coverKey } : {}),
+    ...(knownIconId ? { knownIconId } : {}),
+    ...(knownCoverId ? { knownCoverId } : {}),
   };
 }
 
@@ -867,7 +921,14 @@ function normalizeRichSpans(raw: unknown): ImRichSpan[] {
             ),
           )
         : [];
-      out.push({ type: 'text', text, ...(marks.length ? { marks } : {}) });
+      const rawTone = asTone(o.tone);
+      const tone: ImCardTone | undefined = rawTone && rawTone !== 'default' ? rawTone : undefined;
+      out.push({ type: 'text', text, ...(marks.length ? { marks } : {}), ...(tone ? { tone } : {}) });
+    } else if (stype === 'tag') {
+      const text: string = asStr(o.text);
+      if (!text) continue;
+      const tone = asTone(o.tone);
+      out.push({ type: 'tag', text, ...(tone ? { tone } : {}) });
     } else if (stype === 'at') {
       const name: string = asStr(o.name);
       if (!name) continue;
@@ -1341,6 +1402,11 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
     const mime: string = asStr(o.mime) || asStr(o.mime_type);
     const resourceKey: string = asStr(o.resource_key);
     const knownImageId = asImageId(o.image_id);
+    const transcript: string = typeof o.transcript === 'string' ? o.transcript.trim() : '';
+    const coverKey: string = asStr(o.cover_key);
+    const coverWidth: number | undefined = asNum(o.cover_width);
+    const coverHeight: number | undefined = asNum(o.cover_height);
+    const coverImageId = asImageId(o.cover_image_id);
     out.push({
       kind,
       name: name || summary,
@@ -1352,6 +1418,11 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
       summary,
       ...(resourceKey ? { resourceKey } : {}),
       ...(knownImageId ? { knownImageId } : {}),
+      ...(transcript ? { transcript } : {}),
+      ...(coverKey ? { coverKey } : {}),
+      ...(coverWidth && coverWidth > 0 ? { coverWidth: Math.floor(coverWidth) } : {}),
+      ...(coverHeight && coverHeight > 0 ? { coverHeight: Math.floor(coverHeight) } : {}),
+      ...(coverImageId ? { coverImageId } : {}),
     });
   }
   return out;
@@ -2147,6 +2218,11 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   aroundPos?: number;
   anchorMsgId: string;
   hasNewer: boolean;
+  effectiveReadPos?: number;
+  atMePos?: number;
+  localMaxPos?: number;
+  localReadPos?: number;
+  effectiveUnreadCount?: number;
   readonlyPreserved: boolean;
   threadActivity?: ImThreadActivity[];
   error: ImRpcErrorInfo | null;
@@ -2173,7 +2249,17 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   const latestMsgId: string = asStr(raw?.latest_msg_id) || (messages.length ? messages[messages.length - 1].msgId : '');
   const rawAround = asNum(raw?.around_pos);
   const aroundPos: number | undefined = rawAround !== undefined && rawAround > 0 ? Math.floor(rawAround) : undefined;
-  const rawActivity: unknown = (raw as Record<string, unknown> | undefined)?.thread_activity;
+  const rawObj = asObj(raw);
+  const nonNegInt = (v: unknown): number | undefined => {
+    const n = asNum(v);
+    return n !== undefined && n >= 0 ? Math.floor(n) : undefined;
+  };
+  const effectiveReadPos = nonNegInt(rawObj.effective_read_pos);
+  const atMePos = nonNegInt(rawObj.at_me_pos);
+  const localMaxPos = nonNegInt(rawObj.local_max_pos);
+  const localReadPos = nonNegInt(rawObj.local_read_pos);
+  const effectiveUnreadCount = nonNegInt(rawObj.effective_unread_count);
+  const rawActivity: unknown = rawObj.thread_activity;
   return {
     chatId: asStr(raw?.chat_id),
     messages,
@@ -2183,6 +2269,11 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
     ...(aroundPos !== undefined ? { aroundPos } : {}),
     anchorMsgId: asStr(raw?.anchor_msg_id),
     hasNewer: raw?.has_newer === true,
+    ...(effectiveReadPos !== undefined ? { effectiveReadPos } : {}),
+    ...(atMePos !== undefined ? { atMePos } : {}),
+    ...(localMaxPos !== undefined ? { localMaxPos } : {}),
+    ...(localReadPos !== undefined ? { localReadPos } : {}),
+    ...(effectiveUnreadCount !== undefined ? { effectiveUnreadCount } : {}),
     readonlyPreserved: raw?.readonly_preserved !== false,
     ...(Array.isArray(rawActivity) ? { threadActivity: normalizeThreadActivity(rawActivity) } : {}),
     error: null,
@@ -2665,12 +2756,13 @@ export interface ImMediaImage {
   savedAt?: number;
 }
 
-/** 聊天普通文件送上网页后的编号与元信息（按 /api/uploads/:id/download 下载） */
+/** 聊天普通文件/音视频送上网页后的编号与元信息（按 /api/uploads/:id/download 下载或 ?inline=1 行内播放） */
 export interface ImMediaFile {
   fileId: string;
   name: string;
   mime: string;
   size: number;
+  playable?: boolean;
 }
 
 export function parseImMediaFileResult(raw: PluginWorkbenchRpcResult | undefined): {
@@ -2686,12 +2778,14 @@ export function parseImMediaFileResult(raw: PluginWorkbenchRpcResult | undefined
       error: { errorCode: 'bad_result', errorText: '文件没取到', missingScopes: [], reauthHint: '', isPermissionOrAuth: false },
     };
   }
+  const rawObj = asObj(raw);
   return {
     file: {
       fileId,
       name: asStr(raw?.name) || '文件',
       mime: asStr(raw?.mime) || 'application/octet-stream',
       size: Math.max(0, Math.floor(asNum(raw?.size) ?? 0)),
+      ...(rawObj.playable === true ? { playable: true } : {}),
     },
     error: null,
   };
@@ -5102,12 +5196,22 @@ function collectCardImages(
   out: Array<{ resourceKey: string; name: string; knownImageId?: string }>,
 ): void {
   for (const b of blocks) {
-    if (b.type === 'image' && b.resourceKey) {
+    if (b.type === 'image' && (b.resourceKey || b.knownImageId)) {
       out.push({
-        resourceKey: b.resourceKey,
+        resourceKey: b.resourceKey || `img:${b.knownImageId}`,
         name: b.alt || '图片',
         ...(b.knownImageId ? { knownImageId: b.knownImageId } : {}),
       });
+    } else if (b.type === 'rich') {
+      for (const rb of b.blocks) {
+        if (rb.type === 'image' && (rb.resourceKey || rb.knownImageId)) {
+          out.push({
+            resourceKey: rb.resourceKey || `img:${rb.knownImageId}`,
+            name: '图片',
+            ...(rb.knownImageId ? { knownImageId: rb.knownImageId } : {}),
+          });
+        }
+      }
     } else if (b.type === 'columns') {
       for (const col of b.columns) collectCardImages(col.blocks, out);
     } else if (b.type === 'panel' || b.type === 'container') {
@@ -5170,7 +5274,25 @@ export function collectMessagesImageRefs(messages: readonly ImMessage[]): ImGall
   return out;
 }
 
-/** 收集一组消息中全部表情回应 key 与富文本 emotion 片段 key（去重保序，过滤空串与超长键） */
+function collectCardBlockEmojiKeys(blocks: readonly ImCardBlock[], add: (k: string | undefined) => void): void {
+  for (const b of blocks) {
+    if (b.type === 'rich') {
+      for (const rb of b.blocks) {
+        if ('spans' in rb && Array.isArray(rb.spans)) {
+          for (const sp of rb.spans) {
+            if (sp.type === 'emotion') add(sp.key);
+          }
+        }
+      }
+    } else if (b.type === 'columns') {
+      for (const col of b.columns) collectCardBlockEmojiKeys(col.blocks, add);
+    } else if (b.type === 'panel' || b.type === 'container') {
+      collectCardBlockEmojiKeys(b.blocks, add);
+    }
+  }
+}
+
+/** 收集一组消息中全部表情回应 key 与富文本 emotion 片段 key（覆盖卡片内 rich 块，去重保序） */
 export function collectMessageEmojiKeys(messages: readonly ImMessage[]): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -5193,6 +5315,9 @@ export function collectMessageEmojiKeys(messages: readonly ImMessage[]): string[
           }
         }
       }
+    }
+    if (m.card) {
+      collectCardBlockEmojiKeys(m.card.blocks, add);
     }
   }
   return out;
@@ -5650,6 +5775,28 @@ function seedCardBlockImages(
       if (imChatMemory.image(k, nowMs)?.id !== b.knownImageId) {
         imChatMemory.putImage(k, { id: b.knownImageId, w: 0, h: 0, savedAt: nowMs }, nowMs);
         seeded = true;
+      }
+    } else if (b.type === 'rich') {
+      for (const rb of b.blocks) {
+        if (rb.type === 'image' && rb.resourceKey && rb.knownImageId && IM_IMAGE_ID_RE.test(rb.knownImageId)) {
+          const k = mediaKey(scopeKey, chatId, msgId, rb.resourceKey);
+          if (imChatMemory.image(k, nowMs)?.id !== rb.knownImageId) {
+            imChatMemory.putImage(k, { id: rb.knownImageId, w: rb.width ?? 0, h: rb.height ?? 0, savedAt: nowMs }, nowMs);
+            seeded = true;
+          }
+        } else if ('spans' in rb && Array.isArray(rb.spans)) {
+          for (const sp of rb.spans) {
+            if (sp.type === 'emotion' && sp.key && sp.knownImageId && IM_IMAGE_ID_RE.test(sp.knownImageId)) {
+              if (imChatMemory.emoji(scopeKey, sp.key, nowMs)?.imageId !== sp.knownImageId) {
+                imChatMemory.putEmoji(
+                  scopeKey,
+                  { key: sp.key, imageId: sp.knownImageId, ...(sp.label ? { label: sp.label } : {}), savedAt: nowMs },
+                  nowMs,
+                );
+              }
+            }
+          }
+        }
       }
     } else if (b.type === 'columns') {
       for (const col of b.columns) {
@@ -6210,4 +6357,601 @@ export function findAdjacentChat(
   if (curIdx < 0) return delta > 0 ? deduped[0] : deduped[deduped.length - 1];
   const nextIdx = (curIdx + delta + deduped.length) % deduped.length;
   return deduped[nextIdx] ?? null;
+}
+
+/* ============================================================================
+ * 卡片版式计算、第二批能力纯逻辑（未读分割与上跳、链接预览、官方表情目录与常用、
+ * 音视频内联播放、群公告/资料卡、会话置顶/免打扰与只读 AI 摘要/拟回复）
+ * ============================================================================ */
+
+/** 按分栏列宽契约（auto / 像素 / weight）生成 CSS Grid 轨道模板字符串 */
+export function buildCardColumnsTemplate(columns: readonly ImCardColumn[]): string {
+  if (!columns.length) return 'minmax(0, 1fr)';
+  return columns
+    .map((col: ImCardColumn) => {
+      if (col.width === 'auto') return 'minmax(0, max-content)';
+      if (typeof col.width === 'number' && Number.isFinite(col.width) && col.width >= 16 && col.width <= 600) {
+        return `minmax(0, ${Math.round(col.width)}px)`;
+      }
+      const w = Math.max(1, Math.min(12, col.weight ?? 1));
+      return `minmax(0, ${w}fr)`;
+    })
+    .join(' ');
+}
+
+function hasCardSourceOnlyInteraction(blocks: readonly ImCardBlock[]): boolean {
+  for (const b of blocks) {
+    if (b.type === 'actions') {
+      if (b.items.some((act: ImCardAction) => !act.url && act.disabled !== true)) return true;
+    } else if (b.type === 'unsupported') {
+      return true;
+    } else if (b.type === 'columns') {
+      for (const col of b.columns) {
+        if (hasCardSourceOnlyInteraction(col.blocks)) return true;
+      }
+    } else if (b.type === 'panel' || b.type === 'container') {
+      if (hasCardSourceOnlyInteraction(b.blocks)) return true;
+    }
+  }
+  return false;
+}
+
+/** 只有卡片明确标记 needsSourceApp 且包含真实未禁用回调按钮或未支持交互块时才展示「部分交互仅在原应用可用」 */
+export function shouldShowCardSourceAppNote(card: ImCard): boolean {
+  if (!card.needsSourceApp) return false;
+  return hasCardSourceOnlyInteraction(card.blocks);
+}
+
+export interface ImUnreadMarkerState {
+  firstUnreadMsgId: string;
+  firstUnreadPos: number;
+  unreadCount: number;
+  firstUnreadAboveLoaded: boolean;
+  atMePos: number;
+  atMeMsgId: string;
+  atMeSenderName: string;
+  atMeAboveLoaded: boolean;
+}
+
+/** 计算当前进入会话后的新消息分割线位置与顶部未读/@我跳跃目标（只用本地进入水位，绝不改远端已读） */
+export function computeUnreadMarkers(
+  messages: readonly ImMessage[],
+  entry: { entryReadPos?: number; entryAtMePos?: number; entryUnreadCount?: number },
+): ImUnreadMarkerState {
+  const readPos: number =
+    typeof entry.entryReadPos === 'number' && Number.isFinite(entry.entryReadPos) && entry.entryReadPos > 0
+      ? Math.floor(entry.entryReadPos)
+      : 0;
+  const atMePos: number =
+    typeof entry.entryAtMePos === 'number' && Number.isFinite(entry.entryAtMePos) && entry.entryAtMePos > 0
+      ? Math.floor(entry.entryAtMePos)
+      : 0;
+  const entryUnread: number =
+    typeof entry.entryUnreadCount === 'number' && Number.isFinite(entry.entryUnreadCount) && entry.entryUnreadCount > 0
+      ? Math.floor(entry.entryUnreadCount)
+      : 0;
+
+  let firstUnreadMsgId = '';
+  let firstUnreadPos = 0;
+  let loadedUnreadCount = 0;
+  let minLoadedPos = Number.POSITIVE_INFINITY;
+  let atMeMsgId = '';
+  let atMeSenderName = '';
+
+  for (const m of messages) {
+    if (m.pos && m.pos > 0 && m.pos < minLoadedPos) minLoadedPos = m.pos;
+    if (atMePos > 0 && m.pos === atMePos && !m.deleted) {
+      atMeMsgId = m.msgId;
+      atMeSenderName = m.sender.name;
+    }
+    if (readPos > 0 && !m.deleted && !m.sender.isSelf && m.pos && m.pos > readPos) {
+      loadedUnreadCount += 1;
+      if (!firstUnreadMsgId) {
+        firstUnreadMsgId = m.msgId;
+        firstUnreadPos = m.pos;
+      }
+    }
+  }
+
+  const hasLoadedPos = Number.isFinite(minLoadedPos);
+  const firstUnreadAboveLoaded = Boolean(
+    readPos > 0 && hasLoadedPos && minLoadedPos > readPos + 1 && (entryUnread > 0 || loadedUnreadCount > 0),
+  );
+  const atMeAboveLoaded = Boolean(atMePos > 0 && !atMeMsgId && (!hasLoadedPos || atMePos < minLoadedPos));
+  const unreadCount = Math.max(loadedUnreadCount, firstUnreadAboveLoaded ? entryUnread : 0);
+
+  return {
+    firstUnreadMsgId: firstUnreadAboveLoaded ? '' : firstUnreadMsgId,
+    firstUnreadPos: firstUnreadAboveLoaded ? readPos + 1 : firstUnreadPos,
+    unreadCount,
+    firstUnreadAboveLoaded,
+    atMePos,
+    atMeMsgId,
+    atMeSenderName,
+    atMeAboveLoaded,
+  };
+}
+
+export interface ImLinkPreviewEntry {
+  url: string;
+  msgId?: string;
+  card: ImSummaryCard;
+}
+
+export const IM_LINK_PREVIEW_MAX_ITEMS = 50;
+const BARE_URL_RE = /https?:\/\/[^\s<>"'()[\]{}\u3000-\u303f\uff00-\uffef]+/gu;
+
+function trimTrailingUrlPunct(raw: string): string {
+  return raw.replace(/[.,;:!?。，；：！？、]+$/u, '');
+}
+
+/** 提取当前可见消息里的裸链接（不扫描后台预取会话），按 (url, msgId) 去重保序，最多 50 条 */
+export function extractBareUrlsFromMessages(
+  messages: readonly ImMessage[],
+  alreadyResolved: ReadonlySet<string>,
+  limit: number = IM_LINK_PREVIEW_MAX_ITEMS,
+): Array<{ url: string; msg_id?: string }> {
+  const out: Array<{ url: string; msg_id?: string }> = [];
+  const seen = new Set<string>();
+  const addUrl = (rawUrl: string, msgId: string): void => {
+    if (out.length >= limit) return;
+    const clean = safeHttpsUrl(trimTrailingUrlPunct(rawUrl)) ?? safeCardUrl(trimTrailingUrlPunct(rawUrl));
+    if (!clean || (!clean.startsWith('http://') && !clean.startsWith('https://'))) return;
+    if (clean.length > 2048 || alreadyResolved.has(clean)) return;
+    const dedupeKey = `${clean}\n${msgId}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    out.push({ url: clean, ...(msgId ? { msg_id: msgId } : {}) });
+  };
+
+  for (const m of messages) {
+    if (out.length >= limit) break;
+    if (m.deleted || m.card) continue;
+    const existingUrls = new Set<string>();
+    if (m.summaryCard?.url) existingUrls.add(m.summaryCard.url);
+    for (const lc of m.linkCards ?? []) {
+      if (lc.url) existingUrls.add(lc.url);
+    }
+    if (m.richBlocks?.length) {
+      for (const blk of m.richBlocks) {
+        if (!('spans' in blk) || !Array.isArray(blk.spans)) continue;
+        for (const sp of blk.spans) {
+          if (sp.type === 'link' && sp.href && !sp.docTitle && !existingUrls.has(sp.href)) {
+            if (!sp.text || sp.text.trim() === sp.href.trim()) {
+              addUrl(sp.href, m.msgId);
+            }
+          }
+        }
+      }
+    } else if (m.text && m.text.includes('http')) {
+      for (const match of m.text.matchAll(BARE_URL_RE)) {
+        const u = trimTrailingUrlPunct(match[0]);
+        if (u && !existingUrls.has(u)) addUrl(u, m.msgId);
+      }
+    }
+  }
+  return out;
+}
+
+export function parseImLinkPreviewResult(raw: PluginWorkbenchRpcResult | undefined): {
+  previews: ImLinkPreviewEntry[];
+  missing: string[];
+  truncated: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { previews: [], missing: [], truncated: false, error };
+  const o = asObj(raw);
+  const previews: ImLinkPreviewEntry[] = [];
+  for (const item of Array.isArray(o.previews) ? o.previews : []) {
+    const row = asObj(item);
+    const url = safeCardUrl(asStr(row.url));
+    const card = normalizeSummaryCard(row.card);
+    if (!url || !card || (card.variant !== 'link' && card.variant !== 'doc')) continue;
+    const msgId = asStr(row.msg_id);
+    previews.push({ url, ...(msgId ? { msgId } : {}), card });
+  }
+  const missing: string[] = (Array.isArray(o.missing) ? o.missing : [])
+    .filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
+    .map((u: string) => u.trim());
+  return { previews, missing, truncated: o.truncated === true, error: null };
+}
+
+export interface ImEmojiCatalogItem {
+  key: string;
+  label: string;
+}
+
+export interface ImEmojiCatalogGroup {
+  id: string;
+  title: string;
+  emojis: ImEmojiCatalogItem[];
+}
+
+export const IM_EMOJI_MRU_MAX = 18;
+const EMOJI_MRU_STORAGE_PREFIX = 'covey:im:emoji-mru:';
+
+export function parseImEmojiCatalogResult(raw: PluginWorkbenchRpcResult | undefined): {
+  groups: ImEmojiCatalogGroup[];
+  truncated: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { groups: [], truncated: false, error };
+  const o = asObj(raw);
+  const groups: ImEmojiCatalogGroup[] = [];
+  for (const g of Array.isArray(o.groups) ? o.groups.slice(0, 32) : []) {
+    const go = asObj(g);
+    const id = asStr(go.id) || `group-${groups.length}`;
+    const title = asStr(go.title) || '默认表情';
+    const emojis: ImEmojiCatalogItem[] = [];
+    const seen = new Set<string>();
+    for (const e of Array.isArray(go.emojis) ? go.emojis : []) {
+      const eo = asObj(e);
+      const key = asStr(eo.key);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      emojis.push({ key, label: asStr(eo.label) || key });
+    }
+    if (emojis.length) groups.push({ id, title, emojis });
+  }
+  return { groups, truncated: o.truncated === true, error: null };
+}
+
+export function loadImEmojiMru(scope: string): string[] {
+  if (!scope || typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(`${EMOJI_MRU_STORAGE_PREFIX}${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+      .map((k: string) => k.trim())
+      .slice(0, IM_EMOJI_MRU_MAX);
+  } catch {
+    return [];
+  }
+}
+
+export function recordImEmojiMru(scope: string, key: string, prev: readonly string[]): string[] {
+  const clean = key.trim();
+  if (!clean) return [...prev];
+  const next = [clean, ...prev.filter((k) => k !== clean)].slice(0, IM_EMOJI_MRU_MAX);
+  if (scope && typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(`${EMOJI_MRU_STORAGE_PREFIX}${scope}`, JSON.stringify(next));
+    } catch {
+      // 忽略存储配额限制
+    }
+  }
+  return next;
+}
+
+/** 构造输入框原生小表情插入文本（与插件和平台原生解析格式对齐） */
+export function formatNativeEmojiToken(item: { key: string; label?: string }): string {
+  const label = (item.label ?? '').trim();
+  if (label) {
+    if (label.startsWith('[') && label.endsWith(']') && label.length >= 3) return label;
+    return `[${label}]`;
+  }
+  return `[${item.key.trim()}]`;
+}
+
+export const IM_INLINE_MEDIA_MAX_BYTES = INLINE_MEDIA_MAX_BYTES;
+
+/** 构造支持 HTTP 206 Range 的行内播放地址 */
+export function buildInlineMediaUrl(fileId: string): string {
+  return `/api/uploads/${encodeURIComponent(fileId)}/download?inline=1`;
+}
+
+/** 判断音视频文件是否满足 ≤ 20 MiB 且服务端标记可安全行内播放 */
+export function canPlayMediaInline(sizeBytes?: number, playable?: boolean): boolean {
+  if (playable === false) return false;
+  if (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes > IM_INLINE_MEDIA_MAX_BYTES) {
+    return false;
+  }
+  return true;
+}
+
+/** 将秒数格式化为紧凑音频/视频时长（音频 12″ / 1′05″；视频 0:12 / 1:05） */
+export function formatMediaDuration(sec: number | undefined, style: 'audio' | 'video' = 'audio'): string {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return '';
+  const total = Math.max(1, Math.round(sec));
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  if (style === 'video') {
+    return `${mins}:${String(rem).padStart(2, '0')}`;
+  }
+  if (mins <= 0) return `${rem}″`;
+  return `${mins}′${String(rem).padStart(2, '0')}″`;
+}
+
+/** 计算视频封面安全展示盒尺寸（不超 360×240，缺尺寸给 280×168） */
+export function fitVideoCoverBox(w?: number, h?: number): { width: number; height: number } {
+  if (!w || !h || w <= 0 || h <= 0) return { width: 280, height: 168 };
+  const maxW = 360;
+  const maxH = 240;
+  const scale = Math.min(1, maxW / w, maxH / h);
+  return {
+    width: Math.max(160, Math.round(w * scale)),
+    height: Math.max(108, Math.round(h * scale)),
+  };
+}
+
+export interface ImChatAnnouncement {
+  text?: string;
+  url?: string | null;
+  updatedAt?: number | string;
+  updaterName?: string;
+}
+
+export interface ImChatInfo {
+  chatId: string;
+  name?: string;
+  description?: string;
+  avatarKey?: string;
+  memberCount?: number;
+  ownerId?: string;
+  ownerName?: string;
+  announcement?: ImChatAnnouncement;
+}
+
+export function parseImChatInfoResult(raw: PluginWorkbenchRpcResult | undefined): {
+  info: ImChatInfo | null;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { info: null, error };
+  const o = asObj(raw);
+  const c = asObj(o.chat);
+  const chatId = asStr(c.chat_id);
+  if (!chatId) return { info: null, error: null };
+  const annObj = asObj(c.announcement);
+  const annText = typeof annObj.text === 'string' ? annObj.text.trim() : '';
+  const annUrl = safeHttpsUrl(asStr(annObj.url)) ?? safeCardUrl(asStr(annObj.url));
+  const annUpdatedAt = asTs(annObj.updated_at);
+  const annUpdater = asStr(annObj.updater_name);
+  const announcement: ImChatAnnouncement | undefined =
+    annText || annUrl
+      ? {
+          ...(annText ? { text: annText } : {}),
+          ...(annUrl ? { url: annUrl } : {}),
+          ...(annUpdatedAt ? { updatedAt: annUpdatedAt } : {}),
+          ...(annUpdater ? { updaterName: annUpdater } : {}),
+        }
+      : undefined;
+  const memberCount = asNum(c.member_count);
+  return {
+    info: {
+      chatId,
+      ...(asStr(c.name) ? { name: asStr(c.name) } : {}),
+      ...(asStr(c.description) ? { description: asStr(c.description) } : {}),
+      ...(asStr(c.avatar_key) ? { avatarKey: asStr(c.avatar_key) } : {}),
+      ...(memberCount !== undefined && memberCount >= 0 ? { memberCount: Math.floor(memberCount) } : {}),
+      ...(asStr(c.owner_id) ? { ownerId: asStr(c.owner_id) } : {}),
+      ...(asStr(c.owner_name) ? { ownerName: asStr(c.owner_name) } : {}),
+      ...(announcement ? { announcement } : {}),
+    },
+    error: null,
+  };
+}
+
+export interface ImUserProfile {
+  userId: string;
+  name: string;
+  enName?: string;
+  alias?: string;
+  avatarKey?: string;
+  department?: string;
+  jobTitle?: string;
+  signature?: string;
+  statusText?: string;
+  isBot?: boolean;
+  canDm?: boolean;
+}
+
+export function parseImUserProfileResult(raw: PluginWorkbenchRpcResult | undefined): {
+  profile: ImUserProfile | null;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { profile: null, error };
+  const o = asObj(raw);
+  const p = asObj(o.profile);
+  const userId = asStr(p.user_id);
+  const name = asStr(p.name);
+  if (!userId || !name) return { profile: null, error: null };
+  return {
+    profile: {
+      userId,
+      name,
+      ...(asStr(p.en_name) ? { enName: asStr(p.en_name) } : {}),
+      ...(asStr(p.alias) ? { alias: asStr(p.alias) } : {}),
+      ...(asStr(p.avatar_key) ? { avatarKey: asStr(p.avatar_key) } : {}),
+      ...(asStr(p.department) ? { department: asStr(p.department) } : {}),
+      ...(asStr(p.job_title) ? { jobTitle: asStr(p.job_title) } : {}),
+      ...(asStr(p.signature) ? { signature: asStr(p.signature) } : {}),
+      ...(asStr(p.status_text) ? { statusText: asStr(p.status_text) } : {}),
+      ...(p.is_bot === true ? { isBot: true } : {}),
+      ...(typeof p.can_dm === 'boolean' ? { canDm: p.can_dm } : {}),
+    },
+    error: null,
+  };
+}
+
+/** 解析会话置顶/免打扰写操作回执（严守不自动重试，超时/缺布尔 ok 判为 uncertain） */
+export function parseImChatStateResult(
+  raw: unknown,
+  phase: 'done' | 'failed' | 'unsent' | 'timeout',
+  fallbackMessage = '',
+): {
+  ok: boolean;
+  uncertain: boolean;
+  pinned?: boolean;
+  muted?: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  if (phase === 'unsent') {
+    return {
+      ok: false,
+      uncertain: false,
+      error: {
+        errorCode: 'network_unsent',
+        errorText: fallbackMessage || '请求没发出去，请检查网络后再试',
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  const o = asObj(raw);
+  if (phase === 'timeout' || !Object.keys(o).length || typeof o.ok !== 'boolean') {
+    return {
+      ok: false,
+      uncertain: true,
+      error: {
+        errorCode: 'uncertain',
+        errorText: asStr(o.error_text) || fallbackMessage || '操作结果不确定，请去原应用核对后再操作',
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  const err = extractRpcError(o as PluginWorkbenchRpcResult);
+  if (o.ok === true && !err) {
+    return {
+      ok: true,
+      uncertain: false,
+      ...(typeof o.pinned === 'boolean' ? { pinned: o.pinned } : {}),
+      ...(typeof o.muted === 'boolean' ? { muted: o.muted } : {}),
+      error: null,
+    };
+  }
+  const code = err?.errorCode || asStr(o.error_code) || 'rpc_error';
+  return {
+    ok: false,
+    uncertain: code === 'uncertain',
+    error: err ?? {
+      errorCode: code,
+      errorText: asStr(o.error_text) || fallbackMessage || '会话设置更新没成功',
+      missingScopes: [],
+      reauthHint: '',
+      isPermissionOrAuth: false,
+    },
+  };
+}
+
+/** 构造只读 AI 摘要/拟回复的精简消息列表（严格控制在 60 KiB 以内，绝不带入已撤回消息） */
+export function buildImAssistMessages(
+  messages: readonly ImMessage[],
+  maxCount = 60,
+): ImAssistMessage[] {
+  const candidates: ImAssistMessage[] = [];
+  for (const m of messages) {
+    if (m.deleted || m.sender.kind === 'system') continue;
+    const parts: string[] = [];
+    if (m.card?.header?.title) parts.push(`[卡片] ${m.card.header.title}`);
+    if (m.text.trim()) parts.push(m.text.trim());
+    else if (m.summaryCard?.title) parts.push(`[${m.summaryCard.variant === 'forward' ? '聊天记录' : '链接'}] ${m.summaryCard.title}`);
+    else if (m.attachments.length) {
+      const attTexts = m.attachments.map((a) => (a.transcript ? `[语音转写] ${a.transcript}` : a.summary || a.name));
+      parts.push(attTexts.join(' '));
+    }
+    const body = parts.join('\n').trim();
+    if (!body) continue;
+    const sender = (m.sender.name || (m.sender.isSelf ? '我' : '成员')).slice(0, 80);
+    const text = body.length > 1800 ? `${body.slice(0, 1799)}…` : body;
+    let at: number | undefined;
+    if (typeof m.createdAt === 'number' && Number.isFinite(m.createdAt) && m.createdAt > 0) {
+      at = m.createdAt > 1e11 ? Math.floor(m.createdAt / 1000) : Math.floor(m.createdAt);
+    } else if (typeof m.createdAt === 'string' && m.createdAt.trim()) {
+      const parsed = Date.parse(m.createdAt);
+      if (Number.isFinite(parsed) && parsed > 0) at = Math.floor(parsed / 1000);
+    }
+    candidates.push({
+      sender,
+      text,
+      ...(at !== undefined && at >= 0 && at < 1e11 ? { at } : {}),
+      ...(m.msgId && m.msgId.length <= 128 ? { msg_id: m.msgId } : {}),
+      ...(m.sender.isSelf ? { is_self: true } : {}),
+    });
+  }
+  const sliced = candidates.slice(-Math.max(1, Math.min(200, maxCount)));
+  // 留出 4 KiB 头部余量，从最旧的消息向前裁剪确保整包 UTF-8 <= 60 KiB
+  const out: ImAssistMessage[] = [];
+  let bytes = 0;
+  for (let i = sliced.length - 1; i >= 0; i -= 1) {
+    const item = sliced[i];
+    const itemBytes = utf8ByteLength(JSON.stringify(item)) + 2;
+    if (bytes + itemBytes > 58_000 && out.length > 0) break;
+    bytes += itemBytes;
+    out.unshift(item);
+  }
+  return out;
+}
+
+/** 构造 im_assist 严格契约载荷（summary 绝不携带 reply_to_msg_id / intent） */
+export function buildImAssistPayload(opts: {
+  mode: 'summary' | 'draft';
+  messages: readonly ImMessage[];
+  chatTitle?: string;
+  chatKind?: 'dm' | 'group' | 'topic';
+  replyToMsgId?: string;
+  intent?: string;
+}): ImAssistPayload | null {
+  const msgs = buildImAssistMessages(opts.messages);
+  if (!msgs.length) return null;
+  const title = (opts.chatTitle ?? '').trim().slice(0, 120);
+  const base: ImAssistPayload = {
+    mode: opts.mode,
+    messages: msgs,
+    ...(title ? { chat_title: title } : {}),
+    ...(opts.chatKind ? { chat_kind: opts.chatKind } : {}),
+  };
+  if (opts.mode === 'draft') {
+    const rid = (opts.replyToMsgId ?? '').trim().slice(0, 128);
+    const intent = (opts.intent ?? '').trim().slice(0, 200);
+    return {
+      ...base,
+      ...(rid ? { reply_to_msg_id: rid } : {}),
+      ...(intent ? { intent } : {}),
+    };
+  }
+  return base;
+}
+
+export interface ImAssistParsed {
+  ok: boolean;
+  mode: 'summary' | 'draft';
+  text: string;
+  ms?: number;
+  truncated: boolean;
+  used?: number;
+  errorCode?: 'off' | 'failed';
+  errorText: string;
+}
+
+export function parseImAssistResult(raw: unknown, fallbackMode: 'summary' | 'draft'): ImAssistParsed {
+  const o = asObj(raw) as Partial<ImAssistResult>;
+  const mode: 'summary' | 'draft' = o.mode === 'draft' || o.mode === 'summary' ? o.mode : fallbackMode;
+  const ok = o.ok === true && typeof o.text === 'string' && o.text.trim().length > 0;
+  const errorCode: 'off' | 'failed' | undefined =
+    o.error_code === 'off' ? 'off' : o.error_code === 'failed' ? 'failed' : ok ? undefined : 'failed';
+  return {
+    ok,
+    mode,
+    text: typeof o.text === 'string' ? o.text.trim() : '',
+    ...(typeof o.ms === 'number' && Number.isFinite(o.ms) ? { ms: Math.round(o.ms) } : {}),
+    truncated: o.truncated === true,
+    ...(typeof o.used === 'number' && Number.isFinite(o.used) ? { used: Math.floor(o.used) } : {}),
+    ...(errorCode ? { errorCode } : {}),
+    errorText:
+      typeof o.error_text === 'string' && o.error_text.trim()
+        ? o.error_text.trim()
+        : errorCode === 'off'
+          ? '当前未开启辅助模型，可在设置「模型」页开启'
+          : '生成没成功，请稍后再试',
+  };
 }

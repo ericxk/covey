@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PluginImForwardMode } from '@shared/api.interface';
-import { useShownImageUrl } from './TurnImages';
+import { IM_BLOB_PRIO, useImImageBlob, type ImBlobPriority } from './imMediaBlob';
 import {
   avatarToneIndex,
   classifyReadState,
@@ -40,14 +40,15 @@ import {
 
 const NOOP_SUB = (): (() => void) => () => undefined;
 
-/** 官方小表情贴图：订阅内存缓存，拿到 imageId 走 /api/images/:id，未命中或加载失败平滑回落 emoji / [label] */
+/** 官方小表情贴图：订阅内存缓存，拿到 imageId 共用全局 6 并发 /api/images 队列，未命中或加载失败平滑回落 emoji / [label] */
 export const ImEmojiImg: React.FC<{
   scope?: string;
   emojiKey: string;
   emoji?: string;
   label?: string;
-  size: 'react' | 'inline';
-}> = React.memo(function ImEmojiImg({ scope, emojiKey, emoji, label, size }) {
+  size: 'react' | 'inline' | 'picker';
+  priority?: ImBlobPriority;
+}> = React.memo(function ImEmojiImg({ scope, emojiKey, emoji, label, size, priority = IM_BLOB_PRIO.VISIBLE_CHAT }) {
   const subscribe = useCallback(
     (onChange: () => void) => (scope && emojiKey ? imChatMemory.subscribeEmoji(scope, emojiKey, onChange) : NOOP_SUB()),
     [scope, emojiKey],
@@ -57,21 +58,23 @@ export const ImEmojiImg: React.FC<{
     [scope, emojiKey],
   );
   const asset = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [url, onBroken] = useShownImageUrl(asset?.imageId);
+  const blob = useImImageBlob(asset?.imageId, 'thumb', 0, { priority });
+  const url = blob.status === 'ok' ? blob.url : null;
   const tip: string = asset?.label || label || emojiKey;
 
   if (url) {
+    const imgCls =
+      size === 'react' ? 'im-react-emo-img' : size === 'picker' ? 'im-emoji-pick-img' : 'im-rich-emo-img';
     return (
       <img
         src={url}
         alt={tip}
         title={tip}
-        className={size === 'react' ? 'im-react-emo-img' : 'im-rich-emo-img'}
-        data-testid={size === 'react' ? 'im-react-emo-img' : 'im-rich-emo-img'}
+        className={imgCls}
+        data-testid={size === 'react' ? 'im-react-emo-img' : size === 'picker' ? 'im-emoji-pick-img' : 'im-rich-emo-img'}
         data-emoji-key={emojiKey}
         decoding="async"
         draggable={false}
-        onError={onBroken}
       />
     );
   }
@@ -82,6 +85,13 @@ export const ImEmojiImg: React.FC<{
       <span className="im-react-lbl">{tip}</span>
     );
   }
+  if (size === 'picker') {
+    return (
+      <span className="im-emoji-pick-fb" title={tip}>
+        {emoji || Array.from(tip)[0] || '?'}
+      </span>
+    );
+  }
   return (
     <span className={emoji ? 'im-rich-emo' : 'im-rich-emo is-txt short'} title={tip}>
       {emoji || `[${tip}]`}
@@ -89,7 +99,7 @@ export const ImEmojiImg: React.FC<{
   );
 });
 
-/** 轻头像（供群已读、转发弹窗、合并转发弹窗复用，避免循环依赖） */
+/** 轻头像（供群已读、转发弹窗、合并转发弹窗复用，共用全局 6 并发取图队列） */
 const SmallAvatar: React.FC<{
   scope: string;
   avatarKey?: string;
@@ -106,10 +116,11 @@ const SmallAvatar: React.FC<{
     [scope, avatarKey],
   );
   const id = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [url, onBroken] = useShownImageUrl(id);
+  const blob = useImImageBlob(id, 'thumb', 0, { priority: IM_BLOB_PRIO.VISIBLE_CHAT });
+  const url = blob.status === 'ok' ? blob.url : null;
   return (
     <span className={`im-av round tone-${tone} ${size}${url ? ' has-img' : ''}`} aria-hidden="true">
-      {url ? <img src={url} alt="" className="im-av-img" decoding="async" draggable={false} onError={onBroken} /> : <span>{fallback}</span>}
+      {url ? <img src={url} alt="" className="im-av-img" decoding="async" draggable={false} /> : <span>{fallback}</span>}
     </span>
   );
 });
