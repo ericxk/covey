@@ -44,6 +44,7 @@ import {
   computeImTabCounts,
   createClientMsgId,
   filterChatsLocal,
+  finalizeSentMessage,
   formatImWriteError,
   hydrateImListFromIdb,
   hydrateImMediaMapFromIdb,
@@ -94,6 +95,7 @@ import {
   persistImTopicsToIdb,
   previewRepliesToMessages,
   pruneUnusedMentions,
+  resolveOptimisticSelfSender,
   searchLocalCachedMessages,
   searchLocalChatMessages,
   searchLocalSnapshot,
@@ -2035,6 +2037,32 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     }
   }, [cacheScope, canAvatars, chats, drawerMessages, drawerThread, extraSelectedChat, flushAvatars, folders, messages, paneActive, pinned, searchChats, searchContacts, searchRemoteMessages, selectedChatId, topicThreads]);
 
+  useEffect(() => {
+    const syncSelf = (list: readonly ImMessage[]): void => {
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const s = list[i]?.sender;
+        if (!s?.isSelf) continue;
+        if (s.avatarKey || (s.name && s.name !== '我') || (s.id && s.id !== 'self')) {
+          imChatMemory.putSelfProfile(cacheScope, { id: s.id, name: s.name, avatarKey: s.avatarKey });
+          break;
+        }
+      }
+    };
+    syncSelf(messages);
+    syncSelf(drawerMessages);
+    for (let i = topicThreads.length - 1; i >= 0; i -= 1) {
+      const root = topicThreads[i]?.rootMessage;
+      if (root?.sender.isSelf && (root.sender.avatarKey || (root.sender.name && root.sender.name !== '我'))) {
+        imChatMemory.putSelfProfile(cacheScope, {
+          id: root.sender.id,
+          name: root.sender.name,
+          avatarKey: root.sender.avatarKey,
+        });
+        break;
+      }
+    }
+  }, [cacheScope, drawerMessages, messages, topicThreads]);
+
   useEffect(() => () => {
     const q = avatarQueueRef.current;
     if (q.timer !== null) window.clearTimeout(q.timer);
@@ -2935,6 +2963,21 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       const clientMsgId: string = createClientMsgId();
       const mentions: PluginImMention[] = pruneUnusedMentions(text, rawMentions);
       const optimisticId = `local_${clientMsgId}`;
+      let cachedSelf = imChatMemory.selfProfile(scopeAtCall);
+      if (!cachedSelf?.avatarKey) {
+        const allThreads = imChatMemory.allThreads(scopeAtCall);
+        if (allThreads) {
+          for (const entry of allThreads.values()) {
+            const candidate = resolveOptimisticSelfSender(entry.messages, cachedSelf);
+            if (candidate.avatarKey) {
+              cachedSelf = { id: candidate.id, name: candidate.name, avatarKey: candidate.avatarKey };
+              imChatMemory.putSelfProfile(scopeAtCall, cachedSelf);
+              break;
+            }
+          }
+        }
+      }
+      const optimisticSender = resolveOptimisticSelfSender(messagesRef.current, cachedSelf);
       const optimisticAtts: ImAttachment[] = sendFiles.map((f: SayFile) => ({
         kind: f.mime.startsWith('image/') ? 'image' : 'file',
         name: f.name,
@@ -2944,7 +2987,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       }));
       const optimistic: ImMessage = {
         msgId: optimisticId,
-        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        sender: optimisticSender,
         msgType: sendFiles.length && !text ? (optimisticAtts.every((a) => a.kind === 'image') ? 'image' : 'file') : 'text',
         text,
         mentions,
@@ -3053,38 +3096,20 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             if (!resolvedChatId && parsed.chatId && draftContactId) {
               resolvedDraftChatsRef.current.set(draftContactId, parsed.chatId);
             }
-            const finalId: string = parsed.msgId || optimisticId;
             const lastReturnedId: string = parsed.msgIds?.length ? parsed.msgIds[parsed.msgIds.length - 1] : parsed.msgId;
             if (lastReturnedId && selectedChatIdRef.current === effectiveChatId) {
               latestMsgIdRef.current = lastReturnedId;
             }
-            const note: string =
-              parsed.failedCount && parsed.failedCount > 0
-                ? `已发出 ${parsed.sentCount ?? 1} 项，${parsed.failedCount} 项未发出`
-                : '已发出';
+            const selfHint = imChatMemory.selfProfile(scopeAtCall);
+            if (parsed.message?.sender.isSelf && (parsed.message.sender.avatarKey || (parsed.message.sender.name && parsed.message.sender.name !== '我'))) {
+              imChatMemory.putSelfProfile(scopeAtCall, {
+                id: parsed.message.sender.id,
+                name: parsed.message.sender.name,
+                avatarKey: parsed.message.sender.avatarKey,
+              });
+            }
 
-            updateBubble(resolvedChatId, (m: ImMessage) => {
-              if (parsed.message) {
-                return {
-                  ...parsed.message,
-                  msgId: parsed.message.msgId || finalId,
-                  sender: { ...parsed.message.sender, isSelf: true },
-                  createdAt: parsed.message.createdAt || parsed.createdAt || m.createdAt,
-                  localStatus: 'sent',
-                  clientMsgId,
-                  replayed: parsed.replayed,
-                  statusNote: note,
-                };
-              }
-              return {
-                ...m,
-                msgId: finalId,
-                createdAt: parsed.createdAt || m.createdAt,
-                localStatus: 'sent',
-                replayed: parsed.replayed,
-                statusNote: note,
-              };
-            });
+            updateBubble(resolvedChatId, (m: ImMessage) => finalizeSentMessage(m, parsed, selfHint));
 
             // 新建私聊发出首条后平滑切入正式会话
             if (!resolvedChatId && parsed.chatId && draftSnapshot) {
@@ -3332,7 +3357,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       }));
       const optimisticRoot: ImMessage = {
         msgId: `local_${clientMsgId}`,
-        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        sender: resolveOptimisticSelfSender(messagesRef.current, imChatMemory.selfProfile(scopeAtCall)),
         msgType: sendFiles.length && !text && !topicTitle ? 'image' : 'text',
         text: text || topicTitle,
         mentions,
@@ -3536,7 +3561,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       }));
       const optimistic: ImMessage = {
         msgId: optimisticId,
-        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        sender: resolveOptimisticSelfSender(messagesRef.current, imChatMemory.selfProfile(scopeAtCall)),
         msgType: sendFiles.length && !text ? (optimisticAtts.every((a) => a.kind === 'image') ? 'image' : 'file') : 'text',
         text,
         mentions,
@@ -3583,24 +3608,8 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           }
           const parsed = parseImSendResult(res.data as PluginImSendResult | undefined, res.phase, res.message);
           if (parsed.outcome === 'SENT') {
-            const finalId = parsed.msgId || optimisticId;
-            const finalMsg: ImMessage = parsed.message
-              ? {
-                  ...parsed.message,
-                  msgId: parsed.message.msgId || finalId,
-                  sender: { ...parsed.message.sender, isSelf: true },
-                  createdAt: parsed.message.createdAt || parsed.createdAt || nowSec,
-                  localStatus: 'sent',
-                  clientMsgId,
-                  statusNote: '已发出',
-                }
-              : {
-                  ...optimistic,
-                  msgId: finalId,
-                  createdAt: parsed.createdAt || nowSec,
-                  localStatus: 'sent',
-                  statusNote: '已发出',
-                };
+            const selfHint = imChatMemory.selfProfile(scopeAtCall);
+            const finalMsg: ImMessage = finalizeSentMessage(optimistic, parsed, selfHint);
             updateDrawerBubble(() => finalMsg);
             setDrawerReplyCount((prev) => Math.max(prev + 1, parsed.replyCount ?? 0));
             // 同步更新话题群卡片上的回复数与最新 5 条预览

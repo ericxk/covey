@@ -45,6 +45,13 @@ export const IM_FORWARD_MSGS_MAX = 50;
 export const IM_FORWARD_TARGETS_MAX = 10;
 export const IM_FORWARD_COMMENT_MAX_CHARS = 1000;
 export const IM_EDIT_TEXT_MAX_BYTES = 12 * 1024;
+export const IM_BARE_IMAGE_MAX_W = 350;
+export const IM_BARE_IMAGE_MAX_H = 320;
+export const IM_BARE_IMAGE_MIN_W = 80;
+export const IM_BARE_IMAGE_MIN_H = 64;
+export const IM_BARE_IMAGE_FALLBACK_W = 240;
+export const IM_BARE_IMAGE_FALLBACK_H = 180;
+export const IM_SEARCH_CHAT_PREVIEW_LIMIT = 5;
 
 export const CLIENT_MSG_ID_RE = /^cvm_[0-9a-f]{24}$/u;
 
@@ -2935,6 +2942,7 @@ export class ImChatMemory {
   private readonly avatarListeners = new Map<string, Set<() => void>>();
   private readonly emojis = new Map<string, ImEmojiAsset>();
   private readonly emojiListeners = new Map<string, Set<() => void>>();
+  private readonly selfProfiles = new Map<string, ImSelfProfile>();
 
   private emitAvatar(fullKey: string): void {
     const subs = this.avatarListeners.get(fullKey);
@@ -3080,6 +3088,21 @@ export class ImChatMemory {
     return this.emojis.get(`${scopeKey}\n${emojiKey}`);
   }
 
+  /** 按应用隔离键读取最近同步到的本人身份与头像，供乐观发送气泡直接复用真实头像 */
+  selfProfile(scopeKey: string): ImSelfProfile | undefined {
+    return this.selfProfiles.get(scopeKey);
+  }
+
+  putSelfProfile(scopeKey: string, profile: ImSelfProfile): void {
+    if (!scopeKey) return;
+    const prev = this.selfProfiles.get(scopeKey);
+    const id: string = profile.id && profile.id !== 'self' ? profile.id : (prev?.id ?? '');
+    const name: string = profile.name && profile.name !== '我' ? profile.name : (prev?.name ?? '');
+    const avatarKey: string = profile.avatarKey || prev?.avatarKey || '';
+    if (!id && !name && !avatarKey) return;
+    this.selfProfiles.set(scopeKey, { id, name, avatarKey });
+  }
+
   putEmoji(scopeKey: string, asset: ImEmojiAsset): void {
     const key = `${scopeKey}\n${asset.key}`;
     const prev = this.emojis.get(key);
@@ -3188,6 +3211,7 @@ export class ImChatMemory {
       const prevEmojis = Array.from(this.emojis.keys());
       this.emojis.clear();
       for (const k of prevEmojis) this.emitEmoji(k);
+      this.selfProfiles.clear();
       return;
     }
     const marker = `${opts.pluginId}/`;
@@ -3218,6 +3242,9 @@ export class ImChatMemory {
         this.emojis.delete(k);
         this.emitEmoji(k);
       }
+    }
+    for (const k of Array.from(this.selfProfiles.keys())) {
+      if (matchKey(k)) this.selfProfiles.delete(k);
     }
   }
 }
@@ -4781,25 +4808,239 @@ export function classifyReadState(state: ImReadState | undefined): ImReadRingInf
   return { kind: 'partial', readCount, unreadCount, totalCount, ratio };
 }
 
-/** 判断某条本人消息是否允许展示「撤回」入口：绝不对他人消息、已撤回或本地未落定消息露出 */
+export interface ImSelfProfile {
+  id: string;
+  name: string;
+  avatarKey: string;
+}
+
+export interface ImImageBoxSpec {
+  width: number;
+  height: number;
+  wide: boolean;
+  contain: boolean;
+  known: boolean;
+}
+
+/**
+ * 计算聊天单图的确定像素盒（落在 maxWidth × maxHeight 内）：
+ * - 已知原始宽高时按原比例等比缩放，避免 shrink-to-fit 容器内百分比宽塌成 2×2 或外框撑宽留白；
+ * - 极窄超宽图给最小高度保护并切 contain 展示完整主体；
+ * - 尺寸未知时给稳定骨架宽高，待加载解码后由自然尺寸刷新。
+ */
+export function computeChatImageBox(input: {
+  w?: number;
+  h?: number;
+  aspectRatio?: number;
+  maxWidth?: number;
+  maxHeight?: number;
+  gone?: boolean;
+}): ImImageBoxSpec {
+  if (input.gone) {
+    return { width: 160, height: 96, wide: false, contain: false, known: false };
+  }
+  const maxW: number = Math.max(IM_BARE_IMAGE_MIN_W, Math.floor(input.maxWidth ?? IM_BARE_IMAGE_MAX_W));
+  const maxH: number = Math.max(IM_BARE_IMAGE_MIN_H, Math.floor(input.maxHeight ?? IM_BARE_IMAGE_MAX_H));
+  const rawW: number = typeof input.w === 'number' && Number.isFinite(input.w) && input.w > 0 ? input.w : 0;
+  const rawH: number = typeof input.h === 'number' && Number.isFinite(input.h) && input.h > 0 ? input.h : 0;
+
+  if (rawW > 0 && rawH > 0) {
+    const ratio: number = rawW / rawH;
+    const wide: boolean = ratio > 2.4;
+    const scale: number = Math.min(1, maxW / rawW, maxH / rawH);
+    let width: number = Math.round(rawW * scale);
+    let height: number = Math.round(rawH * scale);
+    let contain: boolean = wide;
+    if (width < IM_BARE_IMAGE_MIN_W) {
+      width = Math.min(maxW, IM_BARE_IMAGE_MIN_W);
+      if (rawW < IM_BARE_IMAGE_MIN_W) contain = true;
+    }
+    if (height < IM_BARE_IMAGE_MIN_H) {
+      height = Math.min(maxH, IM_BARE_IMAGE_MIN_H);
+      contain = true;
+    }
+    return {
+      width: Math.max(IM_BARE_IMAGE_MIN_W, Math.min(maxW, width)),
+      height: Math.max(IM_BARE_IMAGE_MIN_H, Math.min(maxH, height)),
+      wide,
+      contain,
+      known: true,
+    };
+  }
+
+  const ar: number = typeof input.aspectRatio === 'number' && Number.isFinite(input.aspectRatio) && input.aspectRatio > 0
+    ? input.aspectRatio
+    : 0;
+  if (ar > 0) {
+    const clamped: number = Math.max(0.55, Math.min(2.4, ar));
+    if (clamped >= 1) {
+      const width: number = Math.min(maxW, IM_BARE_IMAGE_FALLBACK_W);
+      const height: number = Math.max(IM_BARE_IMAGE_MIN_H, Math.min(maxH, Math.round(width / clamped)));
+      return { width, height, wide: ar > 2.4, contain: ar > 2.4, known: false };
+    }
+    const height: number = Math.min(maxH, 220);
+    const width: number = Math.max(IM_BARE_IMAGE_MIN_W, Math.min(maxW, Math.round(height * clamped)));
+    return { width, height, wide: false, contain: false, known: false };
+  }
+
+  return {
+    width: Math.min(maxW, IM_BARE_IMAGE_FALLBACK_W),
+    height: Math.min(maxH, IM_BARE_IMAGE_FALLBACK_H),
+    wide: false,
+    contain: false,
+    known: false,
+  };
+}
+
+/** 判断消息是否已拿到真实服务端 msgId（未挂发送中/失败/不确定态），用于放行操作栏、编辑、撤回与已读查询 */
+export function isConfirmedImMessage(m: Pick<ImMessage, 'localStatus'> & { msgId?: string }): boolean {
+  if (!m.localStatus) return true;
+  if (m.localStatus !== 'sent') return false;
+  const id: string = (m.msgId ?? '').trim();
+  return Boolean(id) && !id.startsWith('local_');
+}
+
+/** 从当前会话消息流与跨会话缓存中解析本人真实头像与姓名，避免刚发出的乐观气泡闪出默认占位头像 */
+export function resolveOptimisticSelfSender(
+  messages: readonly ImMessage[],
+  cached?: ImSelfProfile | null,
+): ImMessage['sender'] {
+  let id: string = cached?.id && cached.id !== 'self' ? cached.id : '';
+  let name: string = cached?.name && cached.name !== '我' ? cached.name : '';
+  let avatarKey: string = cached?.avatarKey ?? '';
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const s = messages[i]?.sender;
+    if (!s?.isSelf) continue;
+    if (!id && s.id && s.id !== 'self') id = s.id;
+    if (!name && s.name && s.name !== '我') name = s.name;
+    if (!avatarKey && s.avatarKey) avatarKey = s.avatarKey;
+    if (id && name && avatarKey) break;
+  }
+  return {
+    id: id || 'self',
+    name: name || '我',
+    kind: 'user',
+    isSelf: true,
+    avatarKey,
+  };
+}
+
+/** 发送确认后更新乐观气泡：拿到真实服务端 msgId 时清除发送中阻塞态、补齐默认可编辑/撤回与本人真实头像 */
+export function finalizeSentMessage(
+  optimistic: ImMessage,
+  parsed: {
+    msgId?: string;
+    createdAt?: number | string;
+    replayed?: boolean;
+    sentCount?: number;
+    failedCount?: number;
+    message?: ImMessage;
+  },
+  fallbackSelf?: ImSelfProfile | null,
+): ImMessage {
+  const realId: string = (parsed.message?.msgId || parsed.msgId || '').trim();
+  const hasServerId: boolean = Boolean(realId) && !realId.startsWith('local_');
+  const finalId: string = realId || optimistic.msgId;
+  const hasPartialFail: boolean = Boolean(parsed.failedCount && parsed.failedCount > 0);
+  const note: string = hasPartialFail
+    ? `已发出 ${parsed.sentCount ?? 1} 项，${parsed.failedCount} 项未发出`
+    : '已发出';
+
+  const base: ImMessage = parsed.message
+    ? {
+        ...parsed.message,
+        msgId: finalId,
+        sender: {
+          ...parsed.message.sender,
+          id: parsed.message.sender.id && parsed.message.sender.id !== 'self'
+            ? parsed.message.sender.id
+            : (optimistic.sender.id !== 'self' ? optimistic.sender.id : (fallbackSelf?.id || 'self')),
+          name: parsed.message.sender.name && parsed.message.sender.name !== '我'
+            ? parsed.message.sender.name
+            : (optimistic.sender.name !== '我' ? optimistic.sender.name : (fallbackSelf?.name || '我')),
+          avatarKey: parsed.message.sender.avatarKey || optimistic.sender.avatarKey || fallbackSelf?.avatarKey || '',
+          isSelf: true,
+        },
+        createdAt: parsed.message.createdAt || parsed.createdAt || optimistic.createdAt,
+        clientMsgId: parsed.message.clientMsgId || optimistic.clientMsgId,
+        replayed: parsed.replayed,
+        ...(optimistic.localFiles?.length ? { localFiles: optimistic.localFiles } : {}),
+      }
+    : {
+        ...optimistic,
+        msgId: finalId,
+        createdAt: parsed.createdAt || optimistic.createdAt,
+        replayed: parsed.replayed,
+      };
+
+  const hasLocalImgFiles: boolean = Boolean(optimistic.localFiles?.some((f) => f.mime.startsWith('image/')));
+  const serverHasImgKey: boolean = Boolean(
+    base.attachments.some((a) => (a.kind === 'image' || a.kind === 'sticker') && Boolean(a.resourceKey)),
+  );
+  const needsLocalPreview: boolean = hasLocalImgFiles && !serverHasImgKey;
+  const canDefaultEdit: boolean = !base.card && !base.summaryCard && Boolean(base.text.trim() || base.richBlocks?.length);
+
+  if (hasServerId) {
+    const keepSentBadge: boolean = needsLocalPreview || hasPartialFail;
+    return {
+      ...base,
+      canRecall: base.canRecall ?? true,
+      ...(base.canEdit !== undefined ? { canEdit: base.canEdit } : canDefaultEdit ? { canEdit: true } : {}),
+      localStatus: keepSentBadge ? 'sent' : undefined,
+      statusNote: keepSentBadge ? note : undefined,
+      ...(keepSentBadge ? {} : { localFiles: undefined }),
+    };
+  }
+
+  return {
+    ...base,
+    localStatus: 'sent',
+    statusNote: note,
+  };
+}
+
+export interface ImSearchSectionSlice<T> {
+  visible: T[];
+  hiddenCount: number;
+  canExpand: boolean;
+}
+
+/** 全局搜索会话区默认展示前 limit 条，避免会话命中挤出首屏挡住下方远端聊天记录 */
+export function sliceSearchSection<T>(
+  items: readonly T[],
+  expanded: boolean,
+  limit: number = IM_SEARCH_CHAT_PREVIEW_LIMIT,
+): ImSearchSectionSlice<T> {
+  const cap: number = Math.max(1, Math.floor(limit));
+  if (expanded || items.length <= cap) {
+    return { visible: [...items], hiddenCount: 0, canExpand: false };
+  }
+  return {
+    visible: items.slice(0, cap),
+    hiddenCount: items.length - cap,
+    canExpand: true,
+  };
+}
+
+/** 判断某条本人消息是否允许展示「撤回」入口：绝不对他人消息、已撤回或未拿回服务端 ID 的本地消息露出 */
 export function canRecallOwnMessage(
-  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canRecall'>,
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canRecall'> & { msgId?: string },
   capEnabled: boolean,
   hasExplicitFlags = false,
 ): boolean {
-  if (!capEnabled || !m.sender.isSelf || m.deleted || m.localStatus) return false;
+  if (!capEnabled || !m.sender.isSelf || m.deleted || !isConfirmedImMessage(m)) return false;
   if (m.canRecall === false) return false;
   if (m.canRecall === true) return true;
   return !hasExplicitFlags;
 }
 
-/** 判断某条本人消息是否允许展示「编辑」入口：绝不对他人消息、卡片、合并转发、已撤回或本地未落定消息露出 */
+/** 判断某条本人消息是否允许展示「编辑」入口：绝不对他人消息、卡片、合并转发、已撤回或未拿回服务端 ID 的本地消息露出 */
 export function canEditOwnMessage(
-  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canEdit' | 'card' | 'summaryCard' | 'text' | 'richBlocks'>,
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canEdit' | 'card' | 'summaryCard' | 'text' | 'richBlocks'> & { msgId?: string },
   capEnabled: boolean,
   hasExplicitFlags = false,
 ): boolean {
-  if (!capEnabled || !m.sender.isSelf || m.deleted || m.localStatus) return false;
+  if (!capEnabled || !m.sender.isSelf || m.deleted || !isConfirmedImMessage(m)) return false;
   if (m.canEdit === false) return false;
   if (m.card || m.summaryCard) return false;
   if (m.canEdit === true) return true;
@@ -4848,6 +5089,8 @@ export function applyMessageRecalled(messages: readonly ImMessage[], msgId: stri
       reactions: undefined,
       canEdit: false,
       canRecall: false,
+      localStatus: undefined,
+      statusNote: undefined,
     };
   });
   return changed ? next : [...messages];
@@ -4869,6 +5112,8 @@ export function applyMessageEdited(
       return {
         ...serverMsg,
         isEdited: true,
+        localStatus: undefined,
+        statusNote: undefined,
         ...(serverMsg.pos === undefined && m.pos !== undefined ? { pos: m.pos } : {}),
         ...(serverMsg.readState === undefined && m.readState !== undefined ? { readState: m.readState } : {}),
       };
@@ -4879,6 +5124,8 @@ export function applyMessageEdited(
       mentions: [...mentions],
       richBlocks: undefined,
       isEdited: true,
+      localStatus: undefined,
+      statusNote: undefined,
     };
   });
   return changed ? next : [...messages];
@@ -4928,7 +5175,7 @@ export function selectReadStatePollIds(
   const out: string[] = [];
   for (let i = messages.length - 1; i >= 0 && out.length < cap; i -= 1) {
     const m = messages[i];
-    if (!m.sender.isSelf || m.deleted || m.localStatus || isSystemMessage(m)) continue;
+    if (!m.sender.isSelf || m.deleted || !isConfirmedImMessage(m) || isSystemMessage(m)) continue;
     const ring = classifyReadState(m.readState);
     if (ring?.kind === 'all') continue;
     out.push(m.msgId);

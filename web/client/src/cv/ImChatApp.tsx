@@ -77,6 +77,7 @@ import {
   classifyBareMedia,
   collectMessagesImageRefs,
   computeActionToolbarPlacement,
+  computeChatImageBox,
   computeMessageGroupFlags,
   computePinnedCollapse,
   computeVisibleMemberAvatarKeys,
@@ -95,10 +96,12 @@ import {
   IM_EDIT_TEXT_MAX_BYTES,
   IM_FORWARD_MSGS_MAX,
   IM_MEMBER_VISIBLE_AVATARS,
+  IM_SEARCH_CHAT_PREVIEW_LIMIT,
   imChatMemory,
   groupDisplayMessages,
   highlightQuerySegments,
   isAttachmentPlaceholder,
+  isConfirmedImMessage,
   isMentionSelfOrAll,
   isTopicRootMessage,
   listWhen,
@@ -108,6 +111,7 @@ import {
   messageDayKey,
   saveImDraft,
   saveImMessageAlign,
+  sliceSearchSection,
   splitMessageSegments,
   utf8ByteLength,
   type ImActionToolbarPlacement,
@@ -247,23 +251,6 @@ const ATTACHMENT_WORDS: Readonly<Record<string, string>> = {
 
 const isImageKind = (att: ImAttachment): boolean => att.kind === 'image' || att.kind === 'sticker';
 
-function skeletonSizeOf(w?: number, h?: number, aspectRatio?: number): { width: number; height: number } {
-  const maxW = 240;
-  const maxH = 200;
-  let ratio = 220 / 140;
-  if (w && h && w > 0 && h > 0) ratio = w / h;
-  else if (aspectRatio && aspectRatio > 0) ratio = aspectRatio;
-  const clamped = Math.max(0.55, Math.min(2.4, ratio));
-  if (clamped >= 1) {
-    const width = maxW;
-    const height = Math.max(96, Math.round(width / clamped));
-    return { width, height: Math.min(maxH, height) };
-  }
-  const height = maxH;
-  const width = Math.max(120, Math.round(height * clamped));
-  return { width: Math.min(maxW, width), height };
-}
-
 /** 附件卡：支持在插件声明 media_file_read 时直接点击下载普通文件 */
 const AttachmentCard: React.FC<{
   att: ImAttachment;
@@ -324,9 +311,10 @@ const ChatImage: React.FC<{
   msgId: string;
   aspectRatio?: number;
   sticker?: boolean;
+  inMulti?: boolean;
   fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
   onOpenLightbox?: (msgId: string, resourceKey: string, loaded?: ImMediaImage) => void;
-}> = React.memo(function ChatImage({ cacheScope, att, chatId, msgId, aspectRatio, sticker, fetchMedia, onOpenLightbox }) {
+}> = React.memo(function ChatImage({ cacheScope, att, chatId, msgId, aspectRatio, sticker, inMulti, fetchMedia, onOpenLightbox }) {
   const latest = useRef({ att, fetchMedia });
   latest.current = { att, fetchMedia };
   const isSticker: boolean = Boolean(sticker || att.kind === 'sticker');
@@ -339,6 +327,7 @@ const ChatImage: React.FC<{
     const hit = cachedKey ? imChatMemory.image(cachedKey) : undefined;
     return hit ? { key: cachedKey, image: hit } : null;
   });
+  const [measured, setMeasured] = useState<{ key: string; w: number; h: number } | null>(null);
   const image: ImMediaImage | null =
     (loaded && loaded.key === cachedKey ? loaded.image : null)
     ?? (cachedKey ? (imChatMemory.image(cachedKey) ?? null) : null);
@@ -377,14 +366,35 @@ const ChatImage: React.FC<{
 
   if (image) {
     const imgNote: string | undefined = att.name && att.name !== '[图片]' && att.name !== '图片' ? att.name : undefined;
-    const item = { id: image.id, w: image.w || undefined, h: image.h || undefined, kind: 'sent' as const, ...(imgNote ? { note: imgNote } : {}) };
+    const measuredHere = measured && measured.key === cachedKey ? measured : null;
+    const knownW: number | undefined = image.w || att.width || measuredHere?.w || undefined;
+    const knownH: number | undefined = image.h || att.height || measuredHere?.h || undefined;
+    const item = { id: image.id, w: knownW, h: knownH, kind: 'sent' as const, ...(imgNote ? { note: imgNote } : {}) };
+    const fixedBox = isSticker || inMulti
+      ? undefined
+      : computeChatImageBox({ w: knownW, h: knownH, aspectRatio });
     return (
       <div className={isSticker ? 'im-sticker-wrap' : 'im-chat-img-wrap'}>
-        <SentImages images={[item]} onOpen={onOpenLightbox && resourceKey ? () => onOpenLightbox(msgId, resourceKey, image) : undefined} />
+        <SentImages images={[item]} fixedBox={fixedBox}
+          onNaturalMeasure={
+            !isSticker && !inMulti && !(image.w && image.h)
+              ? (nw: number, nh: number) => {
+                  if (nw > 0 && nh > 0) {
+                    setMeasured((prev) =>
+                      prev && prev.key === cachedKey && prev.w === nw && prev.h === nh
+                        ? prev
+                        : { key: cachedKey, w: nw, h: nh },
+                    );
+                  }
+                }
+              : undefined
+          }
+          onOpen={onOpenLightbox && resourceKey ? () => onOpenLightbox(msgId, resourceKey, image) : undefined}
+        />
       </div>
     );
   }
-  const box = isSticker ? { width: 104, height: 104 } : skeletonSizeOf(att.width, att.height, aspectRatio);
+  const box = isSticker ? { width: 104, height: 104 } : computeChatImageBox({ w: att.width, h: att.height, aspectRatio });
   return (
     <div ref={boxRef} className={isSticker ? 'im-att-img-wait is-sticker' : 'im-att-img-wait'} data-testid="im-att-image">
       {reason ? (
@@ -402,7 +412,7 @@ const ChatImage: React.FC<{
       ) : (
         <div
           className={isSticker ? 'im-att-img-skeleton is-sticker' : 'im-att-img-skeleton'}
-          style={{ width: `${box.width}px`, height: `${box.height}px` }}
+          style={{ width: `${box.width}px`, aspectRatio: `${box.width} / ${box.height}` }}
           role="status"
           aria-label="图片加载中"
         >
@@ -1186,9 +1196,10 @@ const ImMessageRow: React.FC<{
     isEditing ? 'is-editing-bubble' : '',
   ].filter(Boolean).join(' ');
 
-  const selectable: boolean = Boolean(selectMode && !m.deleted && !m.localStatus);
+  const confirmed: boolean = isConfirmedImMessage(m);
+  const selectable: boolean = Boolean(selectMode && !m.deleted && confirmed);
   const showReadRing: boolean = Boolean(
-    canMessageReadState && m.sender.isSelf && !m.deleted && !m.localStatus && !isEditing && m.readState,
+    canMessageReadState && m.sender.isSelf && !m.deleted && confirmed && !isEditing && m.readState,
   );
   const editBytes: number = isEditing ? utf8ByteLength(editDraft.trim()) : 0;
   const editTooLarge: boolean = editBytes > IM_EDIT_TEXT_MAX_BYTES;
@@ -1273,9 +1284,7 @@ const ImMessageRow: React.FC<{
           </button>
         ) : null}
         {!isGroupStart ? (
-          <span className="im-msg-av-slot" aria-hidden="true">
-            {when ? <span className="im-msg-hover-time">{when}</span> : null}
-          </span>
+          <span className="im-msg-av-slot" aria-hidden="true" />
         ) : (
           <div className="im-msg-av-col">
             <ImAvatar
@@ -1285,9 +1294,6 @@ const ImMessageRow: React.FC<{
               tone={avatarToneIndex(m.sender.id || m.sender.name)}
               size="sm"
             />
-            {!isGroupChat && when ? (
-              <span className="im-msg-dm-time short" aria-hidden="true">{when}</span>
-            ) : null}
           </div>
         )}
 
@@ -1557,6 +1563,7 @@ const ImMessageRow: React.FC<{
                               chatId={selectedChatId}
                               msgId={m.msgId}
                               sticker={att.kind === 'sticker'}
+                              inMulti={imageAtts.length > 1}
                               fetchMedia={fetchMedia}
                               onOpenLightbox={onOpenLightbox}
                             />
@@ -1611,7 +1618,16 @@ const ImMessageRow: React.FC<{
                   onOpenDetail={isGroupChat && onOpenReadDetail ? () => onOpenReadDetail(m) : undefined}
                 />
               ) : null}
+
+              {/* 无发送人元信息行（单聊与连续消息）时，在气泡旁单行悬停展示时间，避免 32px 窄列折成多行 */}
+              {!showSenderLine && when && !isEditing ? (
+                <span className="im-msg-time short" data-testid="im-msg-time">{when}</span>
+              ) : null}
             </div>
+          ) : null}
+
+          {!showBubble && !showSenderLine && when && !isEditing ? (
+            <span className="im-msg-time is-below short" data-testid="im-msg-time">{when}</span>
           ) : null}
 
           {extraLinkCards.length > 0 ? (
@@ -1703,7 +1719,7 @@ const ImMessageRow: React.FC<{
         </div>
 
         {/* 紧凑 26px 悬停快捷操作栏：挂在行根按 3 级防裁切定位紧贴气泡边缘；多选或编辑态隐藏 */}
-        {!m.deleted && !m.localStatus && !selectMode && !isEditing ? (
+        {!m.deleted && confirmed && !selectMode && !isEditing ? (
           <div
             ref={actsRef}
             className="im-msg-acts"
@@ -2802,6 +2818,8 @@ export const ImChatApp: React.FC<{
   const [actsMsgId, setActsMsgId] = useState<string>('');
   const [flashMsgId, setFlashMsgId] = useState<string>('');
   const [searchActiveIdx, setSearchActiveIdx] = useState<number>(0);
+  const [searchContactsExpanded, setSearchContactsExpanded] = useState<boolean>(false);
+  const [searchChatsExpanded, setSearchChatsExpanded] = useState<boolean>(false);
   const [downloadingKey, setDownloadingKey] = useState<string>('');
   const [dragActive, setDragActive] = useState<boolean>(false);
   const [draftPreviews, setDraftPreviews] = useState<Map<string, string>>(() => extractChatDraftPreviews(loadImDrafts(im.cacheScope)));
@@ -3445,13 +3463,13 @@ export const ImChatApp: React.FC<{
   }, []);
 
   const handleForwardSingle = useCallback((m: ImMessage): void => {
-    if (!imStateRef.current.selectedChatId || m.deleted || m.localStatus) return;
+    if (!imStateRef.current.selectedChatId || m.deleted || !isConfirmedImMessage(m)) return;
     setActsMsgId('');
     setForwardModal({ messages: [m], initialMode: 'single' });
   }, []);
 
   const handleEnterSelectMode = useCallback((m: ImMessage): void => {
-    if (m.deleted || m.localStatus) return;
+    if (m.deleted || !isConfirmedImMessage(m)) return;
     setActsMsgId('');
     setEditingMsgId('');
     setSelectMode(true);
@@ -3550,25 +3568,36 @@ export const ImChatApp: React.FC<{
   }, []);
 
   const isSearching: boolean = im.searchQuery.trim().length > 0;
-  const extraSearchChats: ImChatSummary[] = useMemo(() => {
+  const mergedSearchChats: ImChatSummary[] = useMemo(() => {
     if (!isSearching) return [];
-    const localIds = new Set<string>(im.localSearchChats.map((c: ImChatSummary) => c.chatId));
-    return im.searchChats.filter((c: ImChatSummary) => !localIds.has(c.chatId));
+    const seen = new Set<string>(im.localSearchChats.map((c: ImChatSummary) => c.chatId));
+    const extra = im.searchChats.filter((c: ImChatSummary) => !seen.has(c.chatId));
+    return [...im.localSearchChats, ...extra];
   }, [im.localSearchChats, im.searchChats, isSearching]);
+
+  const searchContactSlice = useMemo(
+    () => sliceSearchSection(im.searchContacts, searchContactsExpanded, IM_SEARCH_CHAT_PREVIEW_LIMIT),
+    [im.searchContacts, searchContactsExpanded],
+  );
+  const searchChatSlice = useMemo(
+    () => sliceSearchSection(mergedSearchChats, searchChatsExpanded, IM_SEARCH_CHAT_PREVIEW_LIMIT),
+    [mergedSearchChats, searchChatsExpanded],
+  );
 
   const searchNavItems: SearchNavItem[] = useMemo(() => {
     if (!isSearching) return [];
     const items: SearchNavItem[] = [];
-    for (const c of im.localSearchChats) items.push({ kind: 'chat', key: `local:${c.chatId}`, chat: c });
-    for (const ct of im.searchContacts) items.push({ kind: 'contact', key: `contact:${ct.contactId}`, contact: ct });
-    for (const c of extraSearchChats) items.push({ kind: 'chat', key: `chat:${c.chatId}`, chat: c });
+    for (const ct of searchContactSlice.visible) items.push({ kind: 'contact', key: `contact:${ct.contactId}`, contact: ct });
+    for (const c of searchChatSlice.visible) items.push({ kind: 'chat', key: `chat:${c.chatId}`, chat: c });
     for (const hit of im.searchMessages) items.push({ kind: 'message', key: `msg:${hit.chatId}:${hit.msgId}`, hit });
     return items;
-  }, [extraSearchChats, im.localSearchChats, im.searchContacts, im.searchMessages, isSearching]);
+  }, [im.searchMessages, isSearching, searchChatSlice.visible, searchContactSlice.visible]);
 
-  // 每次关键词变化重置选中行，确保回车不会误打开上一个词的旧条目
+  // 每次关键词变化重置选中行与分组折叠态，确保回车不会误开旧条目且首屏直接露出远端消息命中
   useEffect(() => {
     setSearchActiveIdx(0);
+    setSearchContactsExpanded(false);
+    setSearchChatsExpanded(false);
   }, [im.searchQuery]);
 
   const openSearchNavItem = useCallback(
@@ -3983,10 +4012,9 @@ export const ImChatApp: React.FC<{
   const showPinned: boolean = !im.openFolder && im.filter === 'all' && im.pinned.length > 0;
   const filterTabs = FILTER_TABS.filter((tb) => !tb.cap || app.capabilities[tb.cap]);
 
-  const localNavBase = 0;
-  const contactNavBase: number = im.localSearchChats.length;
-  const extraChatNavBase: number = contactNavBase + im.searchContacts.length;
-  const messageNavBase: number = extraChatNavBase + extraSearchChats.length;
+  const contactNavBase = 0;
+  const searchChatNavBase: number = contactNavBase + searchContactSlice.visible.length;
+  const messageNavBase: number = searchChatNavBase + searchChatSlice.visible.length;
 
   return (
     <div
@@ -4122,65 +4150,70 @@ export const ImChatApp: React.FC<{
           <div ref={listScrollRef} className="im-list-scroll" data-testid="im-list-scroll">
             {isSearching ? (
               <>
-                {im.localSearchChats.length > 0 ? (
-                  <>
-                    <div className="im-sec-label">
-                      <span>已有会话</span>
-                      <span className="im-sec-cnt short">{im.localSearchChats.length}</span>
-                    </div>
-                    {im.localSearchChats.map((c: ImChatSummary, idx: number) =>
-                      renderChatRow(c, {
-                        highlight: im.searchQuery,
-                        activeNav: searchActiveIdx === localNavBase + idx,
-                        navIdx: localNavBase + idx,
-                        fromSearch: true,
-                      }),
-                    )}
-                  </>
-                ) : null}
-
                 <div className="im-sec-label">
                   <span>联系人（发起私聊）</span>
                   <span className="im-sec-cnt short">{im.searchLoading ? '搜索中…' : im.searchContacts.length}</span>
                 </div>
                 {im.searchContacts.length > 0 ? (
-                  im.searchContacts.map((ct: ImContact, idx: number) => {
-                    const navIdx: number = contactNavBase + idx;
-                    return (
+                  <>
+                    {searchContactSlice.visible.map((ct: ImContact, idx: number) => {
+                      const navIdx: number = contactNavBase + idx;
+                      return (
+                        <button
+                          key={ct.contactId}
+                          type="button"
+                          className={`im-chat-row${searchActiveIdx === navIdx ? ' is-nav-active' : ''}`}
+                          data-testid={`im-contact-row-${ct.contactId}`}
+                          data-search-idx={navIdx}
+                          onMouseEnter={() => setSearchActiveIdx(navIdx)}
+                          onClick={() => {
+                            void im.openContactDm(ct);
+                            im.clearSearch();
+                          }}
+                        >
+                          <ImAvatar scope={im.cacheScope} avatarKey={ct.avatarKey} fallback={ct.avatarFallback} tone={avatarToneIndex(ct.contactId)} />
+                          <div className="im-chat-meta">
+                            <div className="im-chat-top">
+                              <span className="im-chat-name">
+                                <HighlightText text={ct.name} query={im.searchQuery} />
+                              </span>
+                              <span className={`im-mini-tag short${ct.hasChatted ? '' : ' is-accent'}`}>
+                                {ct.hasChatted ? '已聊过' : '发起私聊'}
+                              </span>
+                            </div>
+                            <div className="im-chat-sub">
+                              <span className="im-chat-snip">
+                                <HighlightText
+                                  text={ct.subtitle || (ct.kind === 'bot' ? '机器人 / 应用' : '联系人')}
+                                  query={im.searchQuery}
+                                />
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {im.searchContacts.length > IM_SEARCH_CHAT_PREVIEW_LIMIT ? (
                       <button
-                        key={ct.contactId}
                         type="button"
-                        className={`im-chat-row${searchActiveIdx === navIdx ? ' is-nav-active' : ''}`}
-                        data-testid={`im-contact-row-${ct.contactId}`}
-                        data-search-idx={navIdx}
-                        onMouseEnter={() => setSearchActiveIdx(navIdx)}
-                        onClick={() => {
-                          void im.openContactDm(ct);
-                          im.clearSearch();
-                        }}
+                        className="im-search-more-btn"
+                        data-testid="im-search-contacts-expand"
+                        onClick={() => setSearchContactsExpanded((v: boolean) => !v)}
                       >
-                        <ImAvatar scope={im.cacheScope} avatarKey={ct.avatarKey} fallback={ct.avatarFallback} tone={avatarToneIndex(ct.contactId)} />
-                        <div className="im-chat-meta">
-                          <div className="im-chat-top">
-                            <span className="im-chat-name">
-                              <HighlightText text={ct.name} query={im.searchQuery} />
-                            </span>
-                            <span className={`im-mini-tag short${ct.hasChatted ? '' : ' is-accent'}`}>
-                              {ct.hasChatted ? '已聊过' : '发起私聊'}
-                            </span>
-                          </div>
-                          <div className="im-chat-sub">
-                            <span className="im-chat-snip">
-                              <HighlightText
-                                text={ct.subtitle || (ct.kind === 'bot' ? '机器人 / 应用' : '联系人')}
-                                query={im.searchQuery}
-                              />
-                            </span>
-                          </div>
-                        </div>
+                        {searchContactsExpanded ? (
+                          <>
+                            <ChevronUp aria-hidden="true" />
+                            <span>收起多余联系人</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown aria-hidden="true" />
+                            <span>展开其余 {searchContactSlice.hiddenCount} 位联系人</span>
+                          </>
+                        )}
                       </button>
-                    );
-                  })
+                    ) : null}
+                  </>
                 ) : (
                   <p className="im-list-hint">
                     {im.searchLoading ? '正在检索联系人…' : '没找到这个人，换个关键词或按回车再搜一次'}
@@ -4188,25 +4221,47 @@ export const ImChatApp: React.FC<{
                 )}
 
                 <div className="im-sec-label">
-                  <span>更多群聊与会话</span>
-                  <span className="im-sec-cnt short">{im.searchLoading ? '搜索中…' : extraSearchChats.length}</span>
+                  <span>群聊与会话</span>
+                  <span className="im-sec-cnt short">
+                    {im.searchLoading && mergedSearchChats.length === 0 ? '搜索中…' : mergedSearchChats.length}
+                  </span>
                 </div>
-                {extraSearchChats.length > 0 ? (
-                  extraSearchChats.map((c: ImChatSummary, idx: number) =>
-                    renderChatRow(c, {
-                      highlight: im.searchQuery,
-                      activeNav: searchActiveIdx === extraChatNavBase + idx,
-                      navIdx: extraChatNavBase + idx,
-                      fromSearch: true,
-                    }),
-                  )
+                {mergedSearchChats.length > 0 ? (
+                  <>
+                    {searchChatSlice.visible.map((c: ImChatSummary, idx: number) =>
+                      renderChatRow(c, {
+                        highlight: im.searchQuery,
+                        activeNav: searchActiveIdx === searchChatNavBase + idx,
+                        navIdx: searchChatNavBase + idx,
+                        fromSearch: true,
+                      }),
+                    )}
+                    {mergedSearchChats.length > IM_SEARCH_CHAT_PREVIEW_LIMIT ? (
+                      <button
+                        type="button"
+                        className="im-search-more-btn"
+                        data-testid="im-search-chats-expand"
+                        onClick={() => setSearchChatsExpanded((v: boolean) => !v)}
+                      >
+                        {searchChatsExpanded ? (
+                          <>
+                            <ChevronUp aria-hidden="true" />
+                            <span>收起多余会话</span>
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown aria-hidden="true" />
+                            <span>展开其余 {searchChatSlice.hiddenCount} 条会话</span>
+                          </>
+                        )}
+                      </button>
+                    ) : null}
+                  </>
                 ) : (
                   <p className="im-list-hint">
                     {im.searchLoading
-                      ? '正在检索更多群聊…'
-                      : im.localSearchChats.length > 0
-                        ? '没有更多匹配结果'
-                        : '没有找到匹配的群聊，换个关键词或按回车再试'}
+                      ? '正在检索群聊与会话…'
+                      : '没有找到匹配的群聊，换个关键词或按回车再试'}
                   </p>
                 )}
 
@@ -4933,7 +4988,7 @@ export const ImChatApp: React.FC<{
                               ? m.threadPreview
                               : threadInlineMap.get(m.msgId);
                             const rowExtraActions: ImMessageExtraAction[] = [];
-                            if (canForwardMessage && im.selectedChatId && !m.deleted && !m.localStatus) {
+                            if (canForwardMessage && im.selectedChatId && !m.deleted && isConfirmedImMessage(m)) {
                               rowExtraActions.push({
                                 id: 'select',
                                 label: '多选转发',

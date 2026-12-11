@@ -2180,3 +2180,168 @@ test('聊天区二批：合并转发递归弹窗、官方小表情批查、远�
   assert.ok(interSrc.includes('data-testid="im-recall-modal"'));
   assert.ok(interSrc.includes('data-testid="im-read-ring"'));
 });
+
+test('真机复验四项修复：纯图确定像素盒防留白塌陷、刚发消息立即可编撤与真头像、跨日时间不折行、全局搜索会话默认折叠 5 条', () => {
+  // 1) 纯图片确定像素尺寸计算与未知尺寸稳定占位（防止 fit-content 容器塌成 2×2 或外框撑宽留白）
+  const wideShot = IM.computeChatImageBox({ w: 1600, h: 1000 });
+  assert.deepEqual(wideShot, { width: 350, height: 219, wide: false, contain: false, known: true });
+
+  const squareLike = IM.computeChatImageBox({ w: 1000, h: 800 });
+  assert.deepEqual(squareLike, { width: 350, height: 280, wide: false, contain: false, known: true });
+
+  const portrait = IM.computeChatImageBox({ w: 750, h: 1600 });
+  assert.deepEqual(portrait, { width: 150, height: 320, wide: false, contain: false, known: true });
+
+  const smallNative = IM.computeChatImageBox({ w: 180, h: 120 });
+  assert.deepEqual(smallNative, { width: 180, height: 120, wide: false, contain: false, known: true });
+
+  const ultraWide = IM.computeChatImageBox({ w: 1600, h: 150 });
+  assert.equal(ultraWide.width, 350);
+  assert.equal(ultraWide.height, 64, '超宽条须有最小高度保护避免压扁难点击');
+  assert.equal(ultraWide.wide, true);
+  assert.equal(ultraWide.contain, true);
+
+  const ultraTall = IM.computeChatImageBox({ w: 300, h: 3000 });
+  assert.equal(ultraTall.width, 80, '极窄长图须有最小宽度保护');
+  assert.equal(ultraTall.height, 320);
+
+  const unknownBox = IM.computeChatImageBox({});
+  assert.equal(unknownBox.width, IM.IM_BARE_IMAGE_FALLBACK_W);
+  assert.equal(unknownBox.height, IM.IM_BARE_IMAGE_FALLBACK_H);
+  assert.equal(unknownBox.known, false);
+  assert.ok(unknownBox.width >= 160 && unknownBox.height >= 120, '尺寸未知时须给稳定占位尺寸绝不塌成 2×2');
+
+  const ratioOnly = IM.computeChatImageBox({ aspectRatio: 1.5 });
+  assert.deepEqual(ratioOnly, { width: 240, height: 160, wide: false, contain: false, known: false });
+
+  const goneBox = IM.computeChatImageBox({ w: 1200, h: 800, gone: true });
+  assert.deepEqual(goneBox, { width: 160, height: 96, wide: false, contain: false, known: false });
+
+  // 2) 刚发出消息：优先复用本人真实头像，拿到真实服务端 msgId 后清除阻塞态并立即可编辑/撤回/查已读
+  const mem = new IM.ImChatMemory();
+  const scope = IM.imCacheScope('acct_self', 'demo-im/messages');
+  mem.putSelfProfile(scope, { id: 'u_me', name: '陈川', avatarKey: 'av_me_real' });
+  assert.deepEqual(mem.selfProfile(scope), { id: 'u_me', name: '陈川', avatarKey: 'av_me_real' });
+
+  const optimisticSender = IM.resolveOptimisticSelfSender([], mem.selfProfile(scope));
+  assert.equal(optimisticSender.id, 'u_me');
+  assert.equal(optimisticSender.name, '陈川');
+  assert.equal(optimisticSender.avatarKey, 'av_me_real', '无历史消息的新私聊也应从跨会话缓存复用真实头像');
+
+  const fromChatHistory = IM.resolveOptimisticSelfSender(
+    [
+      {
+        msgId: 'hist_1',
+        sender: { id: 'u_me_2', name: '林屿', kind: 'user', isSelf: true, avatarKey: 'av_hist_real' },
+        msgType: 'text',
+        text: '上一条',
+        mentions: [],
+        threadId: '',
+        attachments: [],
+        createdAt: 1_796_300_000,
+        deleted: false,
+        openUrl: null,
+      },
+    ],
+    null,
+  );
+  assert.equal(fromChatHistory.avatarKey, 'av_hist_real');
+  assert.equal(fromChatHistory.name, '林屿');
+
+  const optimisticText = {
+    msgId: 'local_cvm_111111111111111111111111',
+    sender: optimisticSender,
+    msgType: 'text',
+    text: '刚发出测试消息',
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: 1_796_300_100,
+    deleted: false,
+    openUrl: null,
+    localStatus: 'sending',
+    clientMsgId: 'cvm_111111111111111111111111',
+    statusNote: '发送中',
+  };
+  assert.equal(IM.isConfirmedImMessage(optimisticText), false, 'sending 态不得放行操作栏');
+  assert.equal(IM.canEditOwnMessage(optimisticText, true, true), false);
+  assert.equal(IM.canRecallOwnMessage(optimisticText, true, true), false);
+
+  const confirmedText = IM.finalizeSentMessage(
+    optimisticText,
+    { msgId: 'srv_msg_1001', createdAt: 1_796_300_101 },
+    mem.selfProfile(scope),
+  );
+  assert.equal(confirmedText.msgId, 'srv_msg_1001');
+  assert.equal(confirmedText.localStatus, undefined, '纯文本拿回真实服务端 ID 后直接清除 localStatus');
+  assert.equal(confirmedText.canEdit, true, '刚发成功的文本消息默认可编辑');
+  assert.equal(confirmedText.canRecall, true, '刚发成功的消息默认可撤回');
+  assert.equal(confirmedText.sender.avatarKey, 'av_me_real', '确认态保持真实头像不退化');
+  assert.equal(IM.isConfirmedImMessage(confirmedText), true);
+  assert.equal(IM.canEditOwnMessage(confirmedText, true, true), true, '即使会话存在显式标记，刚发消息也立即可编辑');
+  assert.equal(IM.canRecallOwnMessage(confirmedText, true, true), true, '即使会话存在显式标记，刚发消息也立即可撤回');
+  assert.deepEqual(IM.selectReadStatePollIds([confirmedText]), ['srv_msg_1001']);
+
+  // 图片过渡态保留 sent 标记防本地预览闪空，但因已持真实服务端 ID 仍放行撤回与操作栏
+  const optimisticImg = {
+    ...optimisticText,
+    msgType: 'image',
+    text: '',
+    attachments: [{ kind: 'image', name: 'shot.png', summary: '[图片]' }],
+    localFiles: [{ id: 'f1', name: 'shot.png', mime: 'image/png', size: 1024 }],
+  };
+  const confirmedImg = IM.finalizeSentMessage(
+    optimisticImg,
+    { msgId: 'srv_img_1002', createdAt: 1_796_300_102 },
+    mem.selfProfile(scope),
+  );
+  assert.equal(confirmedImg.localStatus, 'sent');
+  assert.equal(IM.isConfirmedImMessage(confirmedImg), true);
+  assert.equal(IM.canRecallOwnMessage(confirmedImg, true, true), true);
+  assert.equal(IM.canEditOwnMessage(confirmedImg, true, true), false, '纯图消息不默认放开文本编辑');
+
+  // 旧插件未回传真实 msgId 时仍保持未确认态，绝不放行编辑撤回
+  const noServerId = IM.finalizeSentMessage(optimisticText, { createdAt: 1_796_300_103 }, mem.selfProfile(scope));
+  assert.equal(noServerId.localStatus, 'sent');
+  assert.equal(IM.isConfirmedImMessage(noServerId), false);
+  assert.equal(IM.canRecallOwnMessage(noServerId, true, false), false);
+
+  mem.clear({ pluginId: 'demo-im' });
+  assert.equal(mem.selfProfile(scope), undefined, '清空插件缓存时同步清理本人头像档案');
+
+  // 3) 全局搜索会话区默认折叠展示前 5 条，让下方聊天记录（含远端）首屏直接露出
+  const twentyChats = Array.from({ length: 20 }, (_, i) => ({ chatId: `c_${i + 1}` }));
+  const collapsed = IM.sliceSearchSection(twentyChats, false);
+  assert.equal(collapsed.visible.length, 5);
+  assert.equal(collapsed.hiddenCount, 15);
+  assert.equal(collapsed.canExpand, true);
+  assert.deepEqual(collapsed.visible.map((c) => c.chatId), ['c_1', 'c_2', 'c_3', 'c_4', 'c_5']);
+
+  const expanded = IM.sliceSearchSection(twentyChats, true);
+  assert.equal(expanded.visible.length, 20);
+  assert.equal(expanded.hiddenCount, 0);
+  assert.equal(expanded.canExpand, false);
+
+  const exactFive = IM.sliceSearchSection(twentyChats.slice(0, 5), false);
+  assert.equal(exactFive.visible.length, 5);
+  assert.equal(exactFive.hiddenCount, 0);
+  assert.equal(exactFive.canExpand, false);
+
+  // 4) 源码与样式守卫：固定像素单图、跨日单行时间不放进 32px 窄列、双会话区折叠按钮
+  const turnImgSrc = readCv('TurnImages.tsx');
+  assert.ok(turnImgSrc.includes('fixedBox'), 'SentImages 须支持固定像素盒消除留白与加载前塌陷');
+  assert.ok(turnImgSrc.includes('is-loading'), 'Tile 须标记加载中状态避免透明塌陷');
+
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('computeChatImageBox'), 'ChatImage 须统一按比例计算确定像素盒');
+  assert.ok(chatSrc.includes('isConfirmedImMessage'), '操作栏与写入口须放行已获真实 ID 的刚发消息');
+  assert.ok(chatSrc.includes('data-testid="im-msg-time"'), '单聊与连续消息悬停时间须脱离 32px 窄列单行展示');
+  assert.equal(chatSrc.includes('im-msg-hover-time'), false, '不得再把悬停时间塞进 32px 窄头像占位列');
+  assert.ok(chatSrc.includes('data-testid="im-search-chats-expand"'), '全局搜索「群聊与会话」须合并本地与远端匹配并提供展开其余会话按钮');
+  assert.ok(chatSrc.includes('data-testid="im-search-contacts-expand"'), '全局搜索联系人区须共用同一套前 5 条折叠展开规则');
+
+  const cssSrc = readCv('imChat.css');
+  assert.ok(cssSrc.includes('.im-chat-img-wrap .ti.one.is-fixed img'), '固定像素单图内部 img 须绝对填满防反向撑宽');
+  assert.match(cssSrc, /\.cv \.im-msg-time\s*\{[\s\S]*?white-space:\s*nowrap/u, '跨日悬停时间必须禁止折行');
+  assert.ok(cssSrc.includes('.im-search-more-btn'), '全局搜索折叠按钮须有统一轻量样式');
+});

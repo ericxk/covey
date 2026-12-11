@@ -553,6 +553,33 @@
     font-weight: var(--fw-semibold);
   }
 
+  .cv .im-search-more-btn {
+    width: 100%;
+    min-height: 30px;
+    margin: var(--sp-1) 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--bg-subtle);
+    color: var(--ink-3);
+    font-family: var(--font);
+    font-size: var(--fs-badge);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    cursor: pointer;
+  }
+
+  .cv .im-search-more-btn:hover {
+    background: var(--im-hover-row);
+    color: var(--ink);
+  }
+
+  .cv .im-search-more-btn svg {
+    width: 13px;
+    height: 13px;
+  }
+
   .cv .im-search-foot {
     padding: var(--sp-2) 10px;
     margin-top: var(--sp-2);
@@ -1376,41 +1403,36 @@
     border: 0;
   }
 
-  .cv .im-msg-dm-time {
-    font-size: var(--fs-badge);
-    font-family: var(--font);
-    font-variant-numeric: tabular-nums;
-    color: var(--im-text-muted);
-    line-height: 1.2;
-    opacity: 0;
-    transition: opacity 100ms linear;
-  }
-
-  .cv .im-msg-item:hover .im-msg-dm-time,
-  .cv .im-msg-item:focus-within .im-msg-dm-time {
-    opacity: 1;
-  }
-
   .cv .im-msg-av-slot {
     width: 32px;
     flex: none;
-    display: inline-flex;
-    align-items: flex-start;
-    justify-content: center;
-    padding-top: 10px;
   }
 
-  .cv .im-msg-hover-time {
+  /* 气泡旁/下方单行悬停时间：脱离 32px 窄头像列避免跨日时间折成 3 行 */
+  .cv .im-msg-time {
     font-size: var(--fs-badge);
     font-family: var(--font);
     font-variant-numeric: tabular-nums;
     color: var(--im-text-muted);
+    line-height: 14px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: none;
+    margin-bottom: 1px;
     opacity: 0;
     transition: opacity 100ms linear;
   }
 
-  .cv .im-msg-item:hover .im-msg-hover-time,
-  .cv .im-msg-item:focus-within .im-msg-hover-time {
+  .cv .im-msg-time.is-below {
+    margin-top: var(--sp-1);
+    margin-bottom: 0;
+  }
+
+  .cv .im-msg-item:hover .im-msg-time,
+  .cv .im-msg-item:focus-within .im-msg-time,
+  .cv .im-msg-item.acts-on .im-msg-time {
     opacity: 1;
   }
 
@@ -1483,12 +1505,12 @@
     opacity: 1;
   }
 
-  /* 无硬描边柔和气泡：气泡与右侧 14px 已读环组成舞台，单行贴近 40–42px，最大宽 720px */
+  /* 无硬描边柔和气泡：气泡与右侧 14px 已读环、单行悬停时间组成舞台，气泡本体最大宽 720px */
   .cv .im-bubble-stage {
     display: inline-flex;
     align-items: flex-end;
     gap: 4px;
-    max-width: min(738px, calc(100% - 30px));
+    max-width: min(820px, 100%);
     min-width: 0;
   }
 
@@ -1515,7 +1537,7 @@
     color: var(--im-text-main);
     font-size: var(--fs-sm);
     line-height: 1.5;
-    max-width: 100%;
+    max-width: min(720px, 100%);
     min-width: 0;
     flex: 0 1 auto;
     word-break: break-word;
@@ -1614,10 +1636,21 @@
   .cv .im-msg-bubble.is-bare-image .im-att-list,
   .cv .im-msg-bubble.is-bare-sticker .im-att-list {
     margin-top: 0;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .cv .im-msg-bubble.is-bare-image .im-att-imgs,
+  .cv .im-msg-bubble.is-bare-image .im-chat-img-wrap,
+  .cv .im-msg-bubble.is-bare-image .im-att-img-wait {
+    max-width: 100%;
+    min-width: 0;
   }
 
   .cv .im-msg-bubble.is-bare-image .tis {
     margin-top: 0;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .cv .im-msg-bubble.is-bare-image .ti {
@@ -1626,14 +1659,55 @@
     background: transparent;
   }
 
+  .cv .im-msg-bubble.is-bare-image .ti.is-loading {
+    background: var(--s2);
+  }
+
   .cv .im-msg-bubble.is-bare-image .ti.one {
     max-width: min(100%, 350px);
     max-height: 320px;
   }
 
+  /* 聊天单图固定像素盒：外框与内图宽度严丝合缝，<img> 绝对填充绝不反向撑宽，加载前也不塌陷 */
+  .cv .im-chat-img-wrap,
+  .cv .im-chat-img-wrap .tis {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .cv .im-chat-img-wrap .ti.one.is-fixed {
+    display: block;
+    height: auto;
+    max-width: 100%;
+    max-height: 320px;
+    min-height: 64px;
+    flex: 0 1 auto;
+  }
+
+  .cv .im-chat-img-wrap .ti.one.is-fixed.is-loading {
+    background: var(--s2);
+  }
+
+  .cv .im-chat-img-wrap .ti.one.is-fixed img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: top center;
+  }
+
+  .cv .im-chat-img-wrap .ti.one.is-fixed.is-contain img,
+  .cv .im-chat-img-wrap .ti.one.is-fixed.wide img {
+    object-fit: contain;
+    object-position: center;
+  }
+
   .cv .im-msg-bubble.is-bare-image .im-att-img-skeleton {
     border: 0;
     border-radius: 0;
+    max-width: 100%;
+    height: auto;
   }
 
   .cv .im-msg-bubble.is-bare-sticker {
@@ -2080,6 +2154,15 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
     max-width: 420px;
+  }
+
+  .cv .im-att-img-wait {
+    max-width: 100%;
+  }
+
+  .cv .im-att-img-skeleton {
+    max-width: 100%;
+    height: auto;
   }
 
   .cv .im-att-imgs.is-multi .tis.tis-a .ti.one {
@@ -6210,9 +6293,36 @@
     max-width: calc(100vw - 32px);
   }
 
-  .cv.m .im-msg-who .im-msg-meta-time,
-  .cv.m .im-msg-dm-time {
+  .cv.m .im-msg-who .im-msg-meta-time {
     opacity: 0.78;
+  }
+
+  /* 窄屏与手机端：不让悬停时间挤窄气泡水平宽度，单聊首条与展开操作条时折到气泡下方单行轻显 */
+  .cv .im-shell.is-narrow .im-bubble-stage,
+  .cv.m .im-bubble-stage {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .cv.m .im-msg-time {
+    display: none;
+    flex-basis: 100%;
+    margin-top: 2px;
+    margin-bottom: 0;
+    opacity: 0.78;
+  }
+
+  .cv.m .im-msg-item.is-dm.is-group-start .im-msg-time,
+  .cv.m .im-msg-item.acts-on .im-msg-time {
+    display: block;
+  }
+
+  .cv.m .im-shell[data-msg-align="between"] .im-msg-item.is-self .im-msg-time {
+    text-align: right;
+  }
+
+  .cv.m .im-search-more-btn {
+    min-height: var(--hit);
   }
 
   .cv.m .im-msg-bubble.is-forward-bubble,

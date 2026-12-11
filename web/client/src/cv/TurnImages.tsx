@@ -174,12 +174,13 @@ const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties
   const [fetched, again, onBroken] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
+  const loading: boolean = !gone && !notLoaded(got) && !(got && typeof got === 'object');
   const open = (): void => {
     if (notLoaded(got)) again(); // 小图没取到：点开大图的同时小图也再取一次
     onOpen();
   };
   return (
-    <button ref={ref} type="button" className={`ti ${cls}${gone ? ' gone' : ''}`} style={style} onClick={open} aria-label={gone ? '图片已过期' : img.note || '看大图'}
+    <button ref={ref} type="button" className={`ti ${cls}${gone ? ' gone' : ''}${loading ? ' is-loading' : ''}`} style={style} onClick={open} aria-label={gone ? '图片已过期' : img.note || '看大图'}
       title={gone ? '网页上只留 90 天，飞书里还能看' : notLoaded(got) ? '没加载出来，点开再试' : undefined}>
       {gone ? <Gone /> : notLoaded(got) ? (
         <span className="ti-gone"><ImageOff />没加载出来</span>
@@ -225,9 +226,21 @@ export function lightboxDownloadName(img: DrawnImage): string {
   return /\.(?:png|jpe?g|webp|gif|bmp|avif)$/iu.test(stem) ? stem : `${stem}.png`;
 }
 
+export interface SentImageFixedBox {
+  width: number;
+  height: number;
+  wide?: boolean;
+  contain?: boolean;
+}
+
 /** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（常规横图最宽 360、竖图最宽 200；超宽横图最宽 420 且完整 contain 展示防裁白）；2、4 张两列方块；
- *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到；支持传入 onOpen 接入外部多图相册灯箱 */
-export const SentImages: React.FC<{ images: DrawnImage[]; onOpen?: (index: number) => void }> = ({ images, onOpen }) => {
+ *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到；支持传入 onOpen 接入外部多图相册灯箱，或传入 fixedBox 用确定像素盒消除 fit-content 容器留白与加载前塌陷 */
+export const SentImages: React.FC<{
+  images: DrawnImage[];
+  onOpen?: (index: number) => void;
+  fixedBox?: SentImageFixedBox;
+  onNaturalMeasure?: (w: number, h: number) => void;
+}> = ({ images, onOpen, fixedBox, onNaturalMeasure }) => {
   const [at, setAt] = useState<number | null>(null);
   const [naturalWide, setNaturalWide] = useState<boolean>(false);
   const firstKey: string = images.length === 1 ? `${images[0].id}:${images[0].src ?? ''}` : '';
@@ -244,23 +257,50 @@ export const SentImages: React.FC<{ images: DrawnImage[]; onOpen?: (index: numbe
   let body: React.ReactNode;
   if (images.length === 1) {
     const one: DrawnImage = images[0];
-    const spec = singleSentImageSpec(one, naturalWide);
-    body = (
-      <div className="tis tis-a">
-        <Tile
-          img={one}
-          cls={spec.wide ? 'one wide' : 'one'}
-          style={{
-            ...(spec.aspectRatio ? { aspectRatio: spec.aspectRatio } : {}),
-            width: spec.width,
-          }}
-          onMeasure={(w: number, h: number) => {
-            if (w / h > ULTRA_WIDE_IMAGE_RATIO) setNaturalWide(true);
-          }}
-          onOpen={() => openIdx(0)}
-        />
-      </div>
-    );
+    if (fixedBox) {
+      const boxCls: string = [
+        'one',
+        'is-fixed',
+        fixedBox.wide || naturalWide ? 'wide' : '',
+        fixedBox.contain ? 'is-contain' : '',
+      ].filter(Boolean).join(' ');
+      body = (
+        <div className="tis tis-a">
+          <Tile
+            img={one}
+            cls={boxCls}
+            style={{
+              width: `${fixedBox.width}px`,
+              aspectRatio: `${fixedBox.width} / ${fixedBox.height}`,
+            }}
+            onMeasure={(w: number, h: number) => {
+              if (w / h > ULTRA_WIDE_IMAGE_RATIO) setNaturalWide(true);
+              onNaturalMeasure?.(w, h);
+            }}
+            onOpen={() => openIdx(0)}
+          />
+        </div>
+      );
+    } else {
+      const spec = singleSentImageSpec(one, naturalWide);
+      body = (
+        <div className="tis tis-a">
+          <Tile
+            img={one}
+            cls={spec.wide ? 'one wide' : 'one'}
+            style={{
+              ...(spec.aspectRatio ? { aspectRatio: spec.aspectRatio } : {}),
+              width: spec.width,
+            }}
+            onMeasure={(w: number, h: number) => {
+              if (w / h > ULTRA_WIDE_IMAGE_RATIO) setNaturalWide(true);
+              onNaturalMeasure?.(w, h);
+            }}
+            onOpen={() => openIdx(0)}
+          />
+        </div>
+      );
+    }
   } else {
     const shown: DrawnImage[] = images.slice(0, 6);
     body = (
