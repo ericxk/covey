@@ -491,3 +491,44 @@ test('灯箱旋转 90°、边界缩放、底部工具栏（缩小/放大/1:1/旋
   assert.ok(lbxCss.includes('.lbx-thumb-skel'), 'lightbox.css 须提供远距缩略图柔和骨架占位样式');
   assert.match(lbxCss, /prefers-reduced-motion:\s*reduce[\s\S]*?\.lbx-thumb-skel/u, '骨架动画须尊重 prefers-reduced-motion');
 });
+
+test('灯箱捕获阶段方向键与 Esc 防穿透、标注器初始与取消文字草稿后恢复弹层焦点（B1 / S1 / S11）', () => {
+  const turnImages = fs.readFileSync(path.join(CV_DIR, 'TurnImages.tsx'), 'utf8');
+  const draftLightbox = fs.readFileSync(path.join(CV_DIR, 'DraftLightbox.tsx'), 'utf8');
+  const annotator = fs.readFileSync(path.join(CV_DIR, 'ImageAnnotator.tsx'), 'utf8');
+
+  // Base UI DialogPopup 在冒泡阶段对 ArrowLeft/ArrowRight 调 stopPropagation，两处图片灯箱须在捕获阶段拦截方向键
+  for (const [name, src] of [['TurnImages.tsx', turnImages], ['DraftLightbox.tsx', draftLightbox]]) {
+    assert.match(src, /window\.addEventListener\('keydown', key, true\);/u, `${name} 须在捕获阶段监听方向键以绕过 DialogPopup 冒泡拦截`);
+    assert.match(src, /window\.removeEventListener\('keydown', key, true\);/u, `${name} 须在卸载时解绑捕获阶段监听`);
+    assert.match(src, /e\.key === 'ArrowRight'[\s\S]{0,120}e\.preventDefault\(\);[\s\S]{0,80}e\.stopPropagation\(\);/u, `${name} 处理 ArrowRight 时须 preventDefault + stopPropagation`);
+    assert.match(src, /e\.key === 'Escape'[\s\S]{0,120}e\.preventDefault\(\);[\s\S]{0,80}e\.stopPropagation\(\);[\s\S]{0,80}onClose\(\);/u, `${name} 须在捕获阶段拦截 Esc 防穿透到放大输入框`);
+    assert.match(src, /initialFocus=\{dialogRef\}/u, `${name} 打开时须聚焦弹层自身`);
+  }
+
+  // 验证冒泡拦截不会阻断捕获阶段翻图（模拟 Base UI DialogPopup 的 COMPOSITE_KEYS stopPropagation）
+  let pageIdx = 0;
+  const total = 2;
+  const target = new EventTarget();
+  const onCapture = (e) => {
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      e.stopPropagation();
+      pageIdx = (pageIdx + 1) % total;
+    }
+  };
+  const onBubbleSwallow = (e) => {
+    if (e.key === 'ArrowRight') e.stopPropagation();
+  };
+  target.addEventListener('keydown', onCapture, true);
+  target.addEventListener('keydown', onBubbleSwallow, false);
+  const ev = new Event('keydown', { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, 'key', { value: 'ArrowRight' });
+  target.dispatchEvent(ev);
+  assert.equal(pageIdx, 1, '两张图按 → 须翻到第 2 张（2 / 2）');
+
+  // ImageAnnotator：打开时初始焦点落在弹层容器（Enter 直接保存而非误点首色块），取消文字草稿后恢复焦点到弹层
+  assert.match(annotator, /const dialogRef = useRef<HTMLDivElement \| null>\(null\);/u);
+  assert.match(annotator, /ref=\{dialogRef\}[\s\S]{0,80}initialFocus=\{dialogRef\}/u);
+  assert.match(annotator, /dialogRef\.current\?\.focus\(\{ preventScroll: true \}\)/u);
+});

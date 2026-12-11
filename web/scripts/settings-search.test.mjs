@@ -97,3 +97,103 @@ test('工作空间（B1）：主目录、产物目录、缓存和临时文件、
   // 不在页签里（没推工作空间）不搜
   assert.equal(S.searchGroups(data, TABS).some((x) => x.tab === 'workspace'), false);
 });
+
+test('插件市场目录接入设置搜索（searchGroups 第 4 参数）：未装可定位 ?pick=、已装与别处托管跳过、暂不兼容写清原因', () => {
+  const tabs = [...TABS, { key: 'plugins', label: '插件' }];
+  const index = {
+    v: 80,
+    attention_count: 0,
+    global_auto_upgrade: true,
+    items: [
+      {
+        id: 'feishu-personal',
+        name: '飞书个人消息',
+        summary: '已装的个人飞书渠道',
+        version: '1.0.0',
+        source: 'private',
+        capabilities: ['channel'],
+        enabled: true,
+        status: 'running',
+        auth_state: 'signed_in',
+        attention: false,
+        updated_at: 1,
+      },
+    ],
+    markets: [],
+    active_ops: [],
+    rev: 'r1',
+  };
+  const catalog = [
+    {
+      id: 'feishu-personal',
+      name: '飞书个人消息',
+      summary: '市场同名已装插件应去重',
+      version: '1.0.0',
+      source: 'private',
+      market_id: 'team',
+      market_name: '私有源',
+      publisher: 'Covey Internal',
+      category: 'channel',
+      capabilities: ['channel'],
+    },
+    {
+      id: 'call-pilot',
+      name: '外呼小助手',
+      summary: '自动外呼电话通知',
+      version: '0.5.0',
+      source: 'private',
+      market_id: 'team',
+      market_name: '私有源',
+      publisher: 'Covey Internal',
+      category: 'tool',
+      capabilities: ['declarative'],
+    },
+    {
+      id: 'legacy-ext',
+      name: '别处托管插件',
+      summary: '不应重复出现在可安装结果里',
+      version: '1.0.0',
+      source: 'official',
+      market_id: 'official',
+      market_name: '官方开源',
+      publisher: 'Covey',
+      category: 'connector',
+      capabilities: ['connector'],
+      managed_elsewhere: true,
+    },
+    {
+      id: 'future-agent',
+      name: '新版引擎桥接',
+      summary: '需要更高内核版本',
+      version: '2.0.0',
+      source: 'official',
+      market_id: 'official',
+      market_name: '官方开源',
+      publisher: 'Covey',
+      category: 'agent',
+      capabilities: ['acp_agent'],
+      incompatible_reason: '需要更新 Covey',
+    },
+  ];
+  const groups = S.searchGroups(DATA, tabs, index, catalog);
+  const plgGroup = groups.find((g) => g.id === 'plugins:all');
+  assert.ok(plgGroup, '应生成 plugins:all 分组');
+  const keys = plgGroup.items.map((it) => it.key);
+  assert.ok(keys.includes('plugin:feishu-personal'), '已安装插件保留');
+  assert.ok(!keys.includes('plugin-market:team:feishu-personal'), '已安装插件不重复列入市场条目');
+  assert.ok(!keys.includes('plugin-market:official:legacy-ext'), 'managed_elsewhere 跳过');
+  assert.ok(keys.includes('plugin-market:team:call-pilot'), '未装市场插件纳入搜索');
+
+  const hit = S.filterGroups(groups, '外呼');
+  assert.equal(hit.length, 1);
+  assert.equal(hit[0].tab, 'plugins');
+  assert.equal(hit[0].items.length, 1);
+  assert.equal(hit[0].items[0].label, '外呼小助手');
+  assert.equal(hit[0].items[0].to, '/settings/plugins?pick=call-pilot');
+  assert.match(hit[0].items[0].value, /^可安装/u);
+
+  const incompat = S.filterGroups(groups, '新版引擎');
+  assert.equal(incompat.length, 1);
+  assert.equal(incompat[0].items[0].to, '/settings/plugins?pick=future-agent');
+  assert.match(incompat[0].items[0].value, /^暂不兼容/u);
+});

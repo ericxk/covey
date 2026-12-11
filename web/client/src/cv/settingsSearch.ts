@@ -261,13 +261,14 @@ export function searchGroups(
     for (const m of pluginsCatalog ?? []) {
       if (installedIds.has(m.id) || m.managed_elsewhere) continue;
       const capLabels: string[] = (m.capabilities ?? []).map((c) => PLUGIN_CAP_LABEL[c] ?? c);
+      const stateLabel: string = m.incompatible_reason ? '暂不兼容' : '可安装';
       items.push({
         kind: 'link',
         key: `plugin-market:${m.market_id}:${m.id}`,
         label: m.name,
-        value: ['可安装', m.summary].filter(Boolean).join(' · '),
-        to: PLUGINS_TO,
-        hay: norm([m.id, m.name, m.summary, m.market_name ?? '', ...capLabels, '可安装 市场'].join(' ')),
+        value: [stateLabel, m.summary].filter(Boolean).join(' · '),
+        to: `${PLUGINS_TO}?pick=${encodeURIComponent(m.id)}`,
+        hay: norm([m.id, m.name, m.summary, m.market_name ?? '', ...capLabels, stateLabel, '可安装 市场'].join(' ')),
       });
     }
     items.push({

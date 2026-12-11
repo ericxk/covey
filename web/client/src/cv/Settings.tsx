@@ -5,7 +5,6 @@ import {
   ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Download, FolderTree, Gauge, Info, MessageSquareReply, Plug, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type {
-  PluginCatalogItem,
   SettingsConfigPage,
   SettingsData,
   SettingsError,
@@ -34,6 +33,7 @@ import { useSettingsOps, type Ops } from './settingsOps';
 import { countByTab, filterGroups, searchGroups, type SearchGroup } from './settingsSearch';
 import './settings.css';
 import { SearchResults, SearchBox } from './settings/SearchResults';
+import { usePluginCatalog } from './settings/usePluginCatalog';
 import { PLUGINS_TAB, PLUGINS_TO, findProxyPluginPage, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
 import './settings-paper.css';
 
@@ -193,7 +193,6 @@ const SettingsPage: React.FC = () => {
   const quotaShown: boolean = staticNav.quota;
   const pluginsOn: boolean = pluginsSupported(snap?.data.ops);
   const pluginsQ = usePluginsIndex(pluginsOn, tab === PLUGINS_TAB.key);
-  const [pluginsCatalog, setPluginsCatalog] = useState<readonly PluginCatalogItem[] | null>(null);
   const pluginsPending: number = pluginsOn ? pluginsAttentionCount(pluginsQ.data?.data) : 0;
   const about = aboutOf(snap?.data);
   const proxyPluginPage = useMemo(
@@ -240,11 +239,12 @@ const SettingsPage: React.FC = () => {
 
   const schedQ = useSchedules(staticNav.schedules);
   const schedOn: boolean = staticNav.schedules && schedulesOn(snap?.data.ops, schedQ.data);
-  const searchable: SearchGroup[] = useMemo(
-    () => (snap ? searchGroups(snap.data, tabs, pluginsOn ? pluginsQ.data?.data : null, pluginsCatalog) : []),
-    [snap, tabs, pluginsOn, pluginsQ.data?.data, pluginsCatalog],
-  );
   const searching: boolean = query.trim().length > 0 && (desktop || !tab);
+  const { catalog: pluginsCatalogData } = usePluginCatalog(pluginsOn, searching || (tab === PLUGINS_TAB.key && !sub));
+  const searchable: SearchGroup[] = useMemo(
+    () => (snap ? searchGroups(snap.data, tabs, pluginsOn ? pluginsQ.data?.data : null, pluginsCatalogData?.items ?? null) : []),
+    [snap, tabs, pluginsOn, pluginsQ.data?.data, pluginsCatalogData?.items],
+  );
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
   const counts: Record<string, number> = countByTab(found);
   const cfg = snap && isConfigPage(snap.data.config) ? snap.data.config : undefined;
@@ -359,7 +359,6 @@ const SettingsPage: React.FC = () => {
               indexError={pluginsQ.isError}
               about={about}
               onRetryIndex={() => void pluginsQ.refetch()}
-              onCatalogChange={setPluginsCatalog}
             />
           ) : tab === USAGE_TAB.key ? (
             <>

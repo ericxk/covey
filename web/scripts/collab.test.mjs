@@ -462,13 +462,20 @@ test('Covey 自己起的那一行（v78 source，或旧行按开头认）画成�
   assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { body: '⏰ 周期任务「晨会」到点了（工作日 09:00）：看看昨天的进展' })])[0].agent?.role, 'event');
 });
 
-test('全部动态与协作行不裸露原始 Markdown 记号：摘要剥离记号、协作正文走 Md 渲染', () => {
+test('全部动态与协作行不裸露原始 Markdown 记号：仅剥成对记号、保留技术符号、剥空回退原文、协作正文走 Md 渲染', () => {
   assert.equal(
     stripMarkdownInline('### 结论\n- **核心修复**：更新 `settings.css` 与 [说明](https://example.com)（保留 snake_case）'),
-    '结论 核心修复 ：更新 settings.css 与 说明（保留 snake_case）',
+    '结论 核心修复：更新 settings.css 与 说明（保留 snake_case）',
   );
-  assert.equal(stripMarkdownInline('```ts\nconst x = 1;\n```\n> *斜体*与~~删除~~'), '斜体 与 删除');
-  assert.equal(firstParagraph('## 标题\n\n- **第一项**：改完 `quota.css` 样式'), '第一项 ：改完 quota.css 样式');
+  assert.equal(stripMarkdownInline('```ts\nconst x = 1;\n```\n> *斜体*与~~删除~~'), '斜体与删除');
+  assert.equal(firstParagraph('## 标题\n\n- **第一项**：改完 `quota.css` 样式'), '第一项：改完 quota.css 样式');
+  // S2：非成对技术符号与行内代码内容必须原样保留，不能误伤
+  assert.equal(stripMarkdownInline('满足 a > b 且 2*3 = 6，检查 *.test.mjs'), '满足 a > b 且 2*3 = 6，检查 *.test.mjs');
+  assert.equal(stripMarkdownInline('修改 __init__.py 与 _private_helper，支持 C# 和 #123'), '修改 __init__.py 与 _private_helper，支持 C# 和 #123');
+  assert.equal(stripMarkdownInline('路径 ~/data 走 A -> B 或 A | B，保留 `a > b && c*d`'), '路径 ~/data 走 A -> B 或 A | B，保留 a > b && c*d');
+  assert.equal(stripMarkdownInline('排查 d*e*f.py 路径'), '排查 d*e*f.py 路径');
+  // 只有代码块时不能剥成空串，应回退原文正文
+  assert.equal(stripMarkdownInline('```ts\nconst x = 1;\n```'), 'const x = 1;');
   const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const collabBits = readFileSync(join(cvDir, 'CollabBits.tsx'), 'utf8');
   assert.match(collabBits, /<Md body=\{l\.text\}/u, '协作问句用 Md 渲染');

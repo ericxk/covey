@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Editor } from '@tiptap/react';
 import type { MemoryIndex } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -25,6 +25,7 @@ export const CanvasMoveMenu: React.FC<{
 }> = ({ menu, setMenu, editor, groups, index, projects, pool, scope, moveTo }) => {
   const desktop: boolean = useIsDesktop();
   const close = useCallback(() => setMenu(null), [setMenu]);
+  const popRef = useRef<HTMLDivElement>(null);
 
   /* ---------- 挪到… ---------- */
   const menuItem: V.CanvasItem | null = useMemo(() => {
@@ -42,6 +43,18 @@ export const CanvasMoveMenu: React.FC<{
   );
   const here: string = menuItem ? V.sectionOf({ scope: menuItem.place.scope, project_key: menuItem.place.project_key, kind: menuItem.kind, said: menuItem.said }) : '';
   const open: boolean = Boolean(menu && menuItem);
+
+  // 画布或外层容器滚动时收起虚拟锚点菜单，防止浮层脱离原行悬在半空
+  useEffect(() => {
+    if (!open || !desktop) return undefined;
+    const onScroll = (e: Event): void => {
+      if (popRef.current && e.target instanceof Node && popRef.current.contains(e.target)) return;
+      close();
+    };
+    window.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    return () => window.removeEventListener('scroll', onScroll, { capture: true });
+  }, [open, desktop, close]);
+
   if (!open || !menu || !menuItem) return null;
 
   const list = (
@@ -84,6 +97,7 @@ export const CanvasMoveMenu: React.FC<{
         <RouteCloseGuard open={open} onClose={close} />
         <Popover open={open} onOpenChange={(next: boolean) => { if (!next) setMenu(null); }}>
           <PopoverContent
+            ref={popRef}
             anchor={anchor}
             side="bottom"
             align="start"
@@ -91,7 +105,7 @@ export const CanvasMoveMenu: React.FC<{
             role="menu"
             aria-label="挪到"
             data-testid="memory-move-menu"
-            className="mcv-menu mcv-menu-base"
+            className="mcv-menu mcv-menu-base p-1"
           >
             {list}
           </PopoverContent>

@@ -72,6 +72,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,6 +106,12 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
   const updateTextDraft = useCallback((next: TextDraft | null): void => {
     textDraftRef.current = next;
     setTextDraft(next);
+  }, []);
+
+  const restoreDialogFocus = useCallback((): void => {
+    requestAnimationFrame(() => {
+      dialogRef.current?.focus({ preventScroll: true });
+    });
   }, []);
 
   // 实时跟踪画布舞台尺寸，确保竖图或窄屏工具栏折行时不裁切、不偏移
@@ -334,6 +341,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
         e.stopPropagation();
         if (textDraftRef.current) {
           updateTextDraft(null);
+          restoreDialogFocus();
           return;
         }
         onCancel();
@@ -352,7 +360,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onCancel, handleConfirm, updateTextDraft]);
+  }, [onCancel, handleConfirm, updateTextDraft, restoreDialogFocus]);
 
   useEffect(() => {
     if (textDraft) textInputRef.current?.focus();
@@ -511,13 +519,18 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
           if (next) return;
           if (details.reason === 'escape-key' && (textDraftRef.current || composingRef.current)) {
             details.cancel();
-            if (textDraftRef.current && !composingRef.current) updateTextDraft(null);
+            if (textDraftRef.current && !composingRef.current) {
+              updateTextDraft(null);
+              restoreDialogFocus();
+            }
             return;
           }
           onCancel();
         }}
       >
         <DialogFullscreenContent
+          ref={dialogRef}
+          initialFocus={dialogRef}
           title="图片标注"
           zLayer="annotator"
           className="ia-mask"
@@ -569,10 +582,12 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
                     e.preventDefault();
                     e.stopPropagation();
                     commitTextDraft(textDraft.id);
+                    restoreDialogFocus();
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
                     updateTextDraft(null);
+                    restoreDialogFocus();
                   }
                 }}
                 onBlur={() => commitTextDraft(textDraft.id)}

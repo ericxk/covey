@@ -55,7 +55,7 @@
   .cv .mcv-drop{background:var(--ui-brand)}
 
   /* 悬停时行尾的微操作 */
-  .cv .mcv-hov{position:absolute;right:4px;top:3px;display:none;align-items:center;gap:4px;padding:1px 2px 1px 10px;border-radius:var(--ui-r-ctl);background:linear-gradient(90deg,transparent,var(--ui-ground) 10px);user-select:none}
+  .cv .mcv-hov{position:absolute;right:4px;top:3px;display:none;align-items:center;gap:4px;padding:1px 2px 1px 10px;border-radius:var(--ui-r-ctl);background:linear-gradient(90deg,transparent,var(--ui-surface) 10px);user-select:none}
   .cv .ProseMirror-focused .mcv-item.cur .mcv-hov{display:flex;position:static;justify-content:flex-end;padding:2px 0 0;background:none}
   @media (hover:hover){
     .cv .mcv-item:hover .mcv-grip{opacity:.9}

@@ -1,96 +1,10 @@
 /* 设置页与工作空间 · 方案 A v2 极简通纸样式层（@layer ui / desktop / phone）：
- * - 零裸 hex，全部色值走 tokens.css 单源 --ui-* 语义令牌；
- * - 保障设置左栏顶部返回按钮 .st-back 避让 0–28px 宿主/窗口拖拽区，并对齐右侧通纸标题基线；
- * - 拆除通纸上的多余套框与重复边框，收敛分段开关、路径标签、无监控行与删除按钮的视觉噪音；
- * - 扩宽桌面设置正文列宽以解除 quota.css 容器查询恒折叠，并修复手机端设备监控 3 列挤压与 44px 触控热区。 */
+ * - 零裸 hex，全部色值走 tokens.css 已定义的 --ui-* 语义令牌；
+ * - 设置基础 .st-* 规则已统一合并回 settings.css，此处仅保留工作空间/额度/更新通纸规则、
+ *   @layer desktop 左栏避让与选态、以及 @layer phone 专属触控与设备监控单列排布，彻底消除与 settings.css 的分块加载顺序竞争。 */
 
 @layer ui {
-  /* ---------- 通用通纸排版与分段骨架 ---------- */
-  .cv .st-ph {
-    margin: 0 0 var(--sp-5);
-    font-size: var(--fs-lg);
-    font-weight: var(--fw-semibold);
-    line-height: var(--lh-title);
-    letter-spacing: -0.01em;
-    color: var(--ui-ink);
-  }
-
-  .cv .st-h {
-    margin: var(--sp-6) 0 var(--sp-2);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-semibold);
-    line-height: var(--lh-note);
-    color: var(--ui-ink-3);
-    letter-spacing: 0.01em;
-  }
-
-  .cv .st-sec:first-child > .st-h {
-    margin-top: 0;
-  }
-
-  .cv .st-lead {
-    margin: -4px 0 var(--sp-2);
-    font-size: var(--fs-xs);
-    line-height: 1.55;
-    color: var(--ui-ink-3);
-  }
-
-  .cv .st-note {
-    margin: var(--sp-3) 0 0;
-    font-size: var(--fs-xs);
-    line-height: 1.6;
-    color: var(--ui-ink-3);
-  }
-
-  /* 拆除套框：把设置分组收束为通纸上的细发丝线行列表 */
-  .cv .st-list,
-  .cv .st-list.st-card,
-  .cv .st-flat .st-list.st-card {
-    border: 0;
-    border-top: 1px solid var(--ui-line);
-    border-bottom: 1px solid var(--ui-line);
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .cv .st-popx .st-list,
-  .cv .st-pick-sheet .st-list {
-    border: 0;
-    border-radius: 0;
-    background: none;
-    overflow: visible;
-  }
-
-  .cv .st-item {
-    padding: var(--sp-3) 0;
-    gap: var(--sp-5);
-    border-top: 1px solid var(--ui-line);
-  }
-
-  .cv .st-card > .st-item:first-child,
-  .cv .st-card > :first-child .st-item:first-child {
-    border-top: 0;
-  }
-
-  .cv .st-item-l {
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-medium);
-    color: var(--ui-ink);
-  }
-
-  .cv .st-item-d {
-    margin-top: 2px;
-    font-size: var(--fs-xs);
-    line-height: 1.5;
-    color: var(--ui-ink-3);
-  }
-
-  .cv .st-item-d.st-now {
-    color: var(--ui-ink-2);
-  }
-
-  /* 账号额度表：冷却/耗尽窗口的剩余恢复时长（桌面折行紧跟恢复时刻下方，手机内联） */
+  /* 账号额度表：冷却/耗尽窗口的剩余恢复时长 */
   .cv .mq-c .mq-left {
     display: block;
     margin-top: 2px;
@@ -103,108 +17,6 @@
   .cv .mq-m .mq-left {
     color: var(--ui-ink-3);
     font-variant-numeric: tabular-nums;
-  }
-
-  .cv .st-r {
-    padding: var(--sp-3) 0;
-    border-top: 1px solid var(--ui-line);
-  }
-
-  .cv .st-ws {
-    padding: var(--sp-3) 0;
-    border-top: 1px solid var(--ui-line);
-  }
-
-  .cv .st-addc {
-    padding: var(--sp-3) 0;
-  }
-
-  .cv .st-addr {
-    padding: var(--sp-3) 0;
-    border-top: 1px solid var(--ui-line);
-  }
-
-  .cv .st-qr {
-    padding: 0 0 var(--sp-4);
-  }
-
-  .cv .st-confirm-row {
-    margin: var(--sp-2) 0;
-    padding: var(--sp-3) var(--sp-4);
-    border: 0;
-    border-radius: var(--ui-r-ctl);
-    background: var(--ui-tray);
-  }
-
-  .cv .st-runs {
-    margin: 0 0 var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--ui-r-ctl);
-    background: var(--ui-tray);
-    gap: 6px var(--sp-4);
-  }
-
-  .cv .st-empty {
-    border: 0;
-    border-radius: var(--ui-r-card);
-    background: var(--ui-tray);
-    color: var(--ui-ink-2);
-  }
-
-  .cv .st-skel-card {
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-card);
-    background: transparent;
-  }
-
-  /* 控件统一为单源边框与紧凑分段胶囊 */
-  .cv .st-selc .st-sel,
-  .cv .st-pick,
-  .cv .st-in-t {
-    border-color: var(--ui-line-strong);
-    border-radius: var(--ui-r-ctl);
-    background-color: var(--ui-surface);
-    color: var(--ui-ink);
-  }
-
-  .cv .st-selc .st-sel:hover:not(:disabled),
-  .cv .st-pick:hover {
-    border-color: var(--ui-brand);
-  }
-
-  .cv .st-switch > i {
-    background: var(--ui-brand-fg);
-  }
-
-  .cv .st-seg {
-    height: 32px;
-    padding: 2px;
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-ctl);
-    background: var(--ui-field);
-    gap: 2px;
-  }
-
-  .cv .st-seg button {
-    height: 26px;
-    padding: 0 var(--sp-3);
-    border: 1px solid transparent;
-    border-radius: var(--ui-r-chip);
-    color: var(--ui-ink-3);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-  }
-
-  .cv .st-seg button:hover {
-    color: var(--ui-ink);
-  }
-
-  .cv .st-seg button.on {
-    background: var(--ui-surface);
-    border-color: var(--ui-line);
-    color: var(--ui-ink);
-    font-weight: var(--fw-semibold);
-    box-shadow: var(--ui-shadow-btn);
   }
 
   /* 紧凑分段选项组（缓存策略、只读/可写、监控时间范围、角色切换） */
@@ -250,41 +62,7 @@
     box-shadow: var(--ui-shadow-btn);
   }
 
-  .cv .st-popx {
-    border: 1px solid var(--ui-line-strong);
-    border-radius: var(--ui-r-card);
-    background: var(--ui-surface);
-    box-shadow: var(--ui-shadow-overlay);
-  }
-
-  .cv .st-popx .st-gr.cfg > .st-cell,
-  .cv .st-pick-sheet .st-gr.cfg > .st-cell {
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-ctl);
-    background: var(--ui-field);
-  }
-
-  .cv .st-selc .st-pop,
-  .cv .st-pickw .st-pop,
-  .cv .st-cell .st-pop,
-  .cv .st-line .st-pop {
-    box-shadow: var(--ui-shadow-btn);
-    background: var(--ui-surface);
-  }
-
-  /* ---------- 工作空间：通纸排版、理顺主次层次 ---------- */
-  .cv .ws {
-    gap: var(--sp-6);
-    padding-bottom: 48px;
-  }
-
-  .cv .ws .mc-intro {
-    margin: -8px 0 0;
-    font-size: var(--fs-sm);
-    line-height: 1.6;
-    color: var(--ui-ink-3);
-  }
-
+  /* ---------- 工作空间：通纸排版、理顺主次层次（限定 .cv .ws，不与基础设置规则冲突） ---------- */
   .cv .ws .pd-sec {
     border-top: 0;
     padding-top: 0;
@@ -421,7 +199,7 @@
     padding: 2px var(--sp-2);
     border: 0;
     border-radius: var(--ui-r-chip);
-    background: var(--ui-tray);
+    background: var(--ui-inset);
     font-size: var(--fs-xs);
     font-variant-numeric: tabular-nums;
     color: var(--ui-ink-2);
@@ -453,7 +231,7 @@
   .cv .ws .dm-tile {
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-r-ctl);
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 
   /* 无监控节点行：改成安静的发丝线行 */
@@ -470,7 +248,7 @@
   .cv .ws .ws-ph {
     padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--ui-line);
-    background: var(--ui-tray);
+    background: var(--ui-inset);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     color: var(--ui-ink-3);
@@ -483,7 +261,7 @@
   }
 
   .cv .ws .ws-mach .rp-row:hover {
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 
   .cv .ws .ws-mach .ws-ph + .rp-row {
@@ -547,7 +325,7 @@
     border: 0;
     border-bottom: 1px solid var(--ui-line);
     border-radius: 0;
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 
   .cv .ws .ws-ed {
@@ -559,20 +337,6 @@
     padding: var(--sp-2) var(--sp-4);
     border-top: 1px solid var(--ui-line);
     background: transparent;
-  }
-
-  .cv .ws-adv-toggle {
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-card);
-    background: transparent;
-    padding: var(--sp-3) var(--sp-4);
-    box-shadow: none;
-    transition: background-color 0.15s, border-color 0.15s;
-  }
-
-  .cv .ws-adv-toggle:hover {
-    background: var(--ui-tray);
-    border-color: var(--ui-line-strong);
   }
 
   .cv .ws .ws-turns {
@@ -592,13 +356,6 @@
     border-radius: var(--ui-r-card);
     background: transparent;
     padding: 0 0 var(--sp-3);
-  }
-
-  .cv .ws .ws-drawer,
-  .cv .ws-drawer {
-    background: var(--ui-surface);
-    border-left: 1px solid var(--ui-line-strong);
-    box-shadow: var(--ui-shadow-overlay);
   }
 
   /* 更新页与账号额度页同步通纸化 */
@@ -624,7 +381,7 @@
 
   .cv .mq-head,
   .cv .mq-grp {
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 }
 
@@ -695,7 +452,7 @@
 
   .cv:not(.m) .st-rail-search .st-search:focus-within {
     border-color: var(--ui-line-strong);
-    background: var(--ui-ground);
+    background: var(--ui-surface);
   }
 
   .cv:not(.m) .st-gnav {
@@ -734,7 +491,7 @@
 
   .cv:not(.m) .st-gitem.on {
     border: 0;
-    background: var(--ui-selected);
+    background: var(--ui-hover-2);
     color: var(--ui-ink);
     font-weight: var(--fw-semibold);
     box-shadow: none;
@@ -754,13 +511,13 @@
   .cv:not(.m) .st-selc .st-sel,
   .cv:not(.m) .st-pick,
   .cv:not(.m) .st-in-t {
-    background-color: var(--ui-ground);
+    background-color: var(--ui-surface);
   }
 
   .cv:not(.m) .st-seg button.on,
   .cv:not(.m) .ws .st-opt.on,
   .cv:not(.m) .ws-drawer .st-opt.on {
-    background: var(--ui-ground);
+    background: var(--ui-surface);
   }
 
   /* 桌面行内删除按钮平时静默中性灰，悬停或聚焦时显红，消除满屏红字噪音 */
@@ -797,18 +554,7 @@
 }
 
 @layer phone {
-  /* ---------- 手机端设置与工作空间：补齐 44px 热区、解开监控图 3 列挤压 ---------- */
-  .cv.m .st-in,
-  .cv.m .st-in.st-flat {
-    padding: var(--sp-3) var(--sp-4) 96px;
-  }
-
-  .cv.m .shome-list {
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-card);
-    background: var(--ui-surface);
-  }
-
+  /* ---------- 手机端工作空间与设备监控：补齐 44px 热区、解开监控图 3 列挤压 ---------- */
   .cv.m .ws .ws-mach,
   .cv.m .ws .ws-doc,
   .cv.m .ws-adv-toggle,
@@ -823,11 +569,6 @@
   .cv.m .ws .st-opts,
   .cv.m .ws-drawer .st-opts {
     width: 100%;
-  }
-
-  .cv.m .st-seg {
-    height: auto;
-    min-height: 36px;
   }
 
   .cv.m .ws .st-opt,

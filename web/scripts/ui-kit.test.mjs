@@ -242,6 +242,31 @@ test('StatusBadge 只在挂载后状态真实变化时触发 .ui-pop，初挂/�
   assert.match(src, /window\.setTimeout\(\(\) => setPopping\(false\), 360\)/u, '超时兜底清理 .ui-pop');
 });
 
+test('全站所有样式表引用的 --ui-* 变量必须在 tokens.css 中定义（深浅两套齐全，零未定义令牌）', () => {
+  const tokens = read('client', 'src', 'cv', 'tokens.css');
+  const root = tokensOn(tokens, ':root');
+  const dark = tokensOn(tokens, '.cv');
+  const light = tokensOn(tokens, '.cv.light');
+  const defined = new Set([...root.keys()]);
+  for (const k of dark.keys()) {
+    if (light.has(k)) defined.add(k);
+  }
+  const srcDir = join(WEB, 'client', 'src');
+  const cssFiles = readdirSync(srcDir, { recursive: true })
+    .filter((f) => typeof f === 'string' && f.endsWith('.css'))
+    .sort();
+  const missing = [];
+  for (const rel of cssFiles) {
+    const css = readFileSync(join(srcDir, rel), 'utf8');
+    postcss.parse(css).walkDecls((d) => {
+      for (const m of d.value.matchAll(/var\(\s*(--ui-[\w-]+)\b/gu)) {
+        if (!defined.has(m[1])) missing.push(`${rel}: ${m[1]} (${d.prop})`);
+      }
+    });
+  }
+  assert.deepEqual(missing, [], `存在未定义的 --ui-* 令牌引用：\n${missing.join('\n')}`);
+});
+
 test('四个既有全屏灯箱统一迁移到 Base UI Dialog 并挂进 .cv，不直挂 document.body', () => {
   const dialog = readUi('dialog.tsx');
   assert.match(dialog, /export function DialogFullscreenContent/u);

@@ -2427,8 +2427,33 @@
 
   .cv .plg-li > .btn,
   .cv .plg-li > .st-switch,
+  .cv .plg-li > .plg-li-sw-wrap,
   .cv .plg-li > [data-slot="switch"] {
     flex: none;
+  }
+
+  .cv .plg-li-sw-wrap {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .cv .plg-li.plg-picked {
+    background: var(--ui-brand-tint);
+    border-radius: var(--ui-r-ctl);
+  }
+
+  .cv .plg-pick-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--ui-r-ctl);
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
+    font-size: var(--fs-xs);
+    line-height: 18px;
   }
 
   .cv .plg-empty {

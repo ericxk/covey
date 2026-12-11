@@ -498,7 +498,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 备用调度模型, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
-        self.assertIn("border-radius:8px;background:var(--ui-ground)", self.css)
+        self.assertIn("border-top:1px solid var(--ui-line);border-bottom:1px solid var(--ui-line);border-radius:0;background:transparent", self.css)
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
@@ -1880,9 +1880,9 @@ class PluginAccountAndLoginTest(unittest.TestCase):
 
 
 class PluginKindIconsTest(unittest.TestCase):
-    """U54: 插件中心的市场卡片、已安装列表和详情页头按类别画图标（样张 B 类别浅色底）：消息渠道、连接器、工具与技能、
-    模型与 Agent 四类加环境守护和系统扩展共六类，各一个 lucide 线条图形；底色借话题身份色、避开状态的绿橙红，
-    配比同 T 号柔底彩字，系统扩展保持灰底；图标不再跟着运行状态变色，状态只看状态胶囊。"""
+    """U54: 插件中心的市场卡片、已安装列表和详情页头按类别画单色线性图标（方案 A v2）：消息渠道、连接器、工具与技能、
+    模型与 Agent 四类加环境守护和系统扩展共六类，各一个 lucide 线条图形；容器统一使用 --ui-field 与 --ui-ink-2，
+    不再叠加彩色类别底块或运行状态色，状态只看名字后的状态词。"""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 

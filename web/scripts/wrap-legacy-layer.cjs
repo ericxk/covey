@@ -25,7 +25,7 @@ const LEGACY = Object.freeze([
   'cv/mproj.css',
   'cv/panes.css', 'cv/projectmenu.css', 'cv/projects.css', 'cv/queuedBubbles.css',
   'cv/rail.css', 'cv/recover.css', 'cv/rich.css',
-  'cv/room.css', 'cv/schedules.css', 'cv/search.css',
+  'cv/room.css', 'cv/search.css',
   'cv/table.css',
   'cv/unread.css',
   'cv/webops.css',

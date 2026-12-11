@@ -458,16 +458,35 @@ export const Lightbox: React.FC<{
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isDialogCoveredByHigherModal(dialogRef.current)) return;
-      if (e.key === 'ArrowLeft' && n > 1) go(-1);
-      else if (e.key === 'ArrowRight' && n > 1) go(1);
-      else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
-      else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
-      else if (e.key === '0' && !e.ctrlKey && !e.metaKey) resetView();
-      else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey) rotateCw();
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === 'ArrowLeft' && n > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        go(-1);
+      } else if (e.key === 'ArrowRight' && n > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        go(1);
+      } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        zoom.current?.zoomBy(1.5);
+      } else if (e.key === '-' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        zoom.current?.zoomBy(1 / 1.5);
+      } else if (e.key === '0' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        resetView();
+      } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        rotateCw();
+      }
     };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [go, n, resetView, rotateCw]);
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [go, n, onClose, resetView, rotateCw]);
   if (!img) return null;
   const hasBlob = Boolean(got && typeof got === 'object');
   const blobUrl = got && typeof got === 'object' ? got.url : '';
@@ -489,6 +508,7 @@ export const Lightbox: React.FC<{
       >
         <DialogFullscreenContent
           ref={dialogRef}
+          initialFocus={dialogRef}
           title="看大图"
           zLayer="viewer"
           className={n > 1 ? 'lbx has-strip' : 'lbx'}

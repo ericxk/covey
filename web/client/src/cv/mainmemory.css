@@ -1,7 +1,7 @@
 /* 设置页「记忆」（v37 兜底，MainMemory.tsx）：全量 @layer ui / @layer phone 与 --ui-* 令牌，零裸 hex */
 @layer ui {
   .cv .mm2{display:flex;flex-direction:column;gap:12px;padding-bottom:40px}
-  .cv .mm2-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;background:var(--ui-ground)}
+  .cv .mm2-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 0;background:var(--ui-surface)}
   .cv .mm2-search{display:flex;align-items:center;gap:8px;flex:1 1 260px;min-width:0;height:34px;padding:0 10px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-surface)}
   .cv .mm2-search:focus-within{border-color:var(--ui-brand);box-shadow:0 0 0 3px var(--ui-brand-tint)}
   .cv .mm2-search svg{width:15px;height:15px;color:var(--ui-ink-3);flex:none}
@@ -49,7 +49,7 @@
   .cv .room-near .mm2-bar i{background:var(--ui-ink-2)}
   .cv :is(.room-full,.room-over) .mm2-bar i{background:var(--ui-warn)}
   .cv .mm2-rn{font:12px var(--mono);color:var(--ui-ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .cv .mm2-roomline{margin:0;padding:8px 16px;font-size:12px;line-height:1.6;color:var(--ui-ink-2);background:var(--ui-tray);border-bottom:1px solid var(--ui-line)}
+  .cv .mm2-roomline{margin:0;padding:8px 16px;font-size:12px;line-height:1.6;color:var(--ui-ink-2);background:var(--ui-inset);border-bottom:1px solid var(--ui-line)}
   .cv .mm2-roomline.full,.cv .mm2-roomline.over{color:var(--ui-warn-ink)}
   .cv .mm2-empty{margin:0;padding:12px 16px;font-size:12px;color:var(--ui-ink-3)}
   .cv .mm2-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ui-warn)}
@@ -59,7 +59,7 @@
   .cv .mm2-row{display:flex;align-items:flex-start;gap:10px;padding:12px 12px 12px 16px;border-top:1px solid var(--ui-line)}
   .cv .mm2-row:first-child{border-top:0}
   .cv .mm2-row:hover{background:var(--ui-hover)}
-  .cv .mm2-row.editing{display:block;background:var(--ui-tray)}
+  .cv .mm2-row.editing{display:block;background:var(--ui-inset)}
   .cv .mm2-row.out .mm2-text{color:var(--ui-ink-3)}
   .cv .mm2-main{flex:1;min-width:0}
   .cv .mm2-tags{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:4px}
@@ -117,7 +117,7 @@
   .cv .mm2-pv-sum{display:flex;align-items:center;gap:10px;margin:0;padding:10px 16px 0;font-size:12px;color:var(--ui-ink-2)}
   .cv .mm2-pv-sum .warn{color:var(--ui-warn-ink);font-weight:500}
   .cv .mm2-pv-sum button{margin-left:auto}
-  .cv .mm2-pv{margin:10px 16px 16px;max-height:320px;overflow:auto;padding:12px 12px;border-radius:var(--ui-r-ctl);background:var(--ui-tray);border:1px solid var(--ui-line);color:var(--ui-ink-2);font:13px/1.75 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
+  .cv .mm2-pv{margin:10px 16px 16px;max-height:320px;overflow:auto;padding:12px 12px;border-radius:var(--ui-r-ctl);background:var(--ui-inset);border:1px solid var(--ui-line);color:var(--ui-ink-2);font:13px/1.75 var(--font);white-space:pre-wrap;overflow-wrap:anywhere}
 }
 
 @layer phone {

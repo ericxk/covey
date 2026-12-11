@@ -222,16 +222,19 @@
     word-break: break-word;
   }
 
-  .cb-q .md {
+  .cb-q .mdans,
+  .cb-q .mdans .prose,
+  .cb-q .mdans :is(p, li) {
     font-size: inherit;
     color: inherit;
+    line-height: 1.55;
   }
 
-  .cb-q .md > :first-child {
+  .cb-q .mdans .prose > :first-child {
     margin-top: 0;
   }
 
-  .cb-q .md > :last-child {
+  .cb-q .mdans .prose > :last-child {
     margin-bottom: 0;
   }
 
@@ -363,16 +366,19 @@
     margin-bottom: 2px;
   }
 
-  .cb-late .md {
+  .cb-late .mdans,
+  .cb-late .mdans .prose,
+  .cb-late .mdans :is(p, li) {
     font-size: inherit;
     color: inherit;
+    line-height: 1.55;
   }
 
-  .cb-late .md > :first-child {
+  .cb-late .mdans .prose > :first-child {
     margin-top: 0;
   }
 
-  .cb-late .md > :last-child {
+  .cb-late .mdans .prose > :last-child {
     margin-bottom: 0;
   }
 
@@ -616,6 +622,10 @@
     flex: 0 1 auto;
     min-width: 0;
     display: inline-flex;
+  }
+
+  .cv .cp-chip:empty {
+    display: none;
   }
 
   .rc-wrap {
@@ -917,16 +927,5 @@
     top: 58px;
     width: auto;
     max-height: 70dvh;
-  }
-
-  .cv.m .feed .um {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
-
-  .cv.m .feed .um .tm {
-    min-width: 0;
-    flex-basis: 100%;
-    text-align: right;
   }
 }

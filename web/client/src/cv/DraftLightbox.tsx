@@ -30,15 +30,32 @@ export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isDialogCoveredByHigherModal(dialogRef.current)) return;
-      if (e.key === 'ArrowLeft' && n > 1) onAt((at - 1 + n) % n);
-      else if (e.key === 'ArrowRight' && n > 1) onAt((at + 1) % n);
-      else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1.5);
-      else if (e.key === '-' && !e.ctrlKey && !e.metaKey) zoom.current?.zoomBy(1 / 1.5);
-      else if (e.key === '0' && !e.ctrlKey && !e.metaKey) zoom.current?.reset();
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      } else if (e.key === 'ArrowLeft' && n > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        onAt((at - 1 + n) % n);
+      } else if (e.key === 'ArrowRight' && n > 1) {
+        e.preventDefault();
+        e.stopPropagation();
+        onAt((at + 1) % n);
+      } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        zoom.current?.zoomBy(1.5);
+      } else if (e.key === '-' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        zoom.current?.zoomBy(1 / 1.5);
+      } else if (e.key === '0' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        zoom.current?.reset();
+      }
     };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
-  }, [at, n, onAt]);
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [at, n, onAt, onClose]);
   return (
     <>
       <RouteCloseGuard open onClose={onClose} />
@@ -55,6 +72,7 @@ export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i
       >
         <DialogFullscreenContent
           ref={dialogRef}
+          initialFocus={dialogRef}
           title="看大图"
           zLayer="viewer"
           className="lbx"

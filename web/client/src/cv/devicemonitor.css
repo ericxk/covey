@@ -4,7 +4,7 @@
   /* 失联态只把曲线 SVG 变淡，文字保持满对比度可读 */
   .cv .dm.stale{opacity:1}
   .cv .dm.stale svg{opacity:.55}
-  .cv .dm-tile{display:flex;flex-direction:column;min-width:0;padding:8px 10px 6px;border-radius:var(--ui-r-ctl);background:var(--ui-tray);--dm-ink:var(--ui-ink-2)}
+  .cv .dm-tile{display:flex;flex-direction:column;min-width:0;padding:8px 10px 6px;border-radius:var(--ui-r-ctl);background:var(--ui-inset);--dm-ink:var(--ui-ink-2)}
   .cv .dm-tile.tight{--dm-ink:var(--ui-warn)}
   .cv .dm-hd{display:flex;align-items:center;gap:6px;min-width:0;height:20px}
   .cv .dm-k{font-size:12px;line-height:20px;color:var(--ui-ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

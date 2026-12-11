@@ -11,7 +11,7 @@
   /* 搜索结果分两组时的小标题 */
   .cv .mc-rh{padding:10px 2px 2px;color:var(--ui-ink-2);font-weight:500}
   /* 顶栏：搜索、记一条 */
-  .cv .mc-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0 6px;background:var(--ui-ground)}
+  .cv .mc-top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 0 6px;background:var(--ui-surface)}
   .cv .mc-sel{height:32px;max-width:220px;min-width:0;padding:0 8px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-surface);color:var(--ui-ink);font-size:13px;text-overflow:ellipsis}
   .cv .mc-search{display:flex;align-items:center;gap:6px;flex:1 1 240px;min-width:0;height:32px;padding:0 10px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-surface)}
   .cv .mc-search:focus-within{border-color:var(--ui-brand)}
@@ -35,7 +35,7 @@
   .cv .mc-link svg.rot{transform:rotate(90deg)}
   .cv :is(.mc-btn,.mc-link,.mc-ic,.mc-act,.mc-main,.mc-gh):focus-visible{outline:2px solid var(--ui-ring);outline-offset:1px}
 
-  .cv .mc-focus,.cv .mc-notice{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--ui-r-ctl);background:var(--ui-tray);font-size:12px;color:var(--ui-ink)}
+  .cv .mc-focus,.cv .mc-notice{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:var(--ui-r-ctl);background:var(--ui-inset);font-size:12px;color:var(--ui-ink)}
   .cv .mc-notice svg{width:14px;height:14px;color:var(--ui-ok-ink)}
   .cv .mc-notice span:first-of-type,.cv .mc-focus span{flex:1;min-width:0}
 
@@ -98,7 +98,7 @@
   /* 编辑框 */
   .cv .mc-ed{display:flex;flex-direction:column;gap:8px;padding:10px;margin:4px 0 8px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-card);background:var(--ui-surface)}
   .cv .mc-field{position:relative;display:flex;align-items:center;gap:6px;min-width:0}
-  .cv .mc-field input,.cv .mc-field textarea{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-ground);color:var(--ui-ink);font:inherit;font-size:14px;line-height:1.6;outline:0}
+  .cv .mc-field input,.cv .mc-field textarea{flex:1;min-width:0;padding:8px 10px;border:1px solid var(--ui-line-strong);border-radius:var(--ui-r-ctl);background:var(--ui-surface);color:var(--ui-ink);font:inherit;font-size:14px;line-height:1.6;outline:0}
   .cv .mc-field textarea{resize:vertical;min-height:72px}
   .cv .mc-field.area{align-items:flex-end}
   .cv .mc-field :is(input,textarea):focus{border-color:var(--ui-brand)}

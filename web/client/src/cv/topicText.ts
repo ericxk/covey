@@ -41,28 +41,57 @@ export function groupRounds(turns: TurnView[], totalRounds: number): Round[] {
   return out;
 }
 
-// 词里的下划线（frontier_llm、toolu_01…）不是记号，留着
-const MD_NOISE = /[*`~>#|]+|(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu;
 const flat = (s: string): string => s.replace(/\s+/gu, ' ').trim();
 
-/** 剥离行内/多行 Markdown 记号，供单行摘要、协作事件行与预览使用 */
-export function stripMarkdownInline(md: string, max?: number): string {
-  const cleaned: string = (md || '')
-    .replace(/\r\n/gu, '\n')
-    .replace(/```[\s\S]*?(```|$)/gu, ' ')
+/** 仅剥离成对行内 Markdown 记号，保护行内代码、不等号、通配符、双下划线标识符与路径符号 */
+function stripInlinePairs(text: string): string {
+  const codeSpans: string[] = [];
+  let s: string = text.replace(/`([^`\n]+)`/gu, (_m: string, inner: string) => {
+    const idx: number = codeSpans.length;
+    codeSpans.push(inner);
+    return `\uE000${idx}\uE001`;
+  });
+  s = s
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
-    .replace(/\[([^\]]*)\]\([^)]*\)/gu, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
+    .replace(/\*\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*\*/gu, '$1')
+    .replace(/\*\*([^\s*](?:[^*]*?[^\s*])?)\*\*/gu, '$1')
+    .replace(
+      /(?<![\p{L}\p{N}_./])__([^\s_](?:[^_]*?[^\s_])?)__(?![\p{L}\p{N}_./(])/gu,
+      (m: string, inner: string) => (/^[a-z][a-z0-9_]*$/u.test(inner) ? m : inner),
+    )
+    .replace(/~~([^\s~](?:[^~]*?[^\s~])?)~~/gu, '$1')
+    .replace(/(?<![A-Za-z0-9_])\*([^\s*](?:[^*]*?[^\s*])?)\*(?![A-Za-z0-9_])/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_])_([^\s_](?:[^_]*?[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1');
+  if (codeSpans.length) {
+    s = s.replace(/\uE000(\d+)\uE001/gu, (_m: string, idx: string) => codeSpans[Number(idx)] ?? '');
+  }
+  return s;
+}
+
+/** 剥离行内/多行 Markdown 记号（仅去行首块前缀与成对格式记号，剥空时回退原文），供单行摘要与预览使用 */
+export function stripMarkdownInline(md: string, max?: number): string {
+  const raw: string = (md || '').replace(/\r\n/gu, '\n');
+  if (!raw.trim()) return '';
+  const withoutFences: string = raw.replace(/```[\s\S]*?(```|$)/gu, ' ');
+  const lines: string = withoutFences
     .split('\n')
-    .map((line: string) => line.trim().replace(/^#{1,6}\s+/u, '').replace(/^[-+•]\s+/u, '').replace(/^\d+[.)]\s+/u, ''))
+    .map((line: string) => line.trim()
+      .replace(/^#{1,6}\s+/u, '')
+      .replace(/^(?:>\s*)+/u, '')
+      .replace(/^[-+*•]\s+/u, '')
+      .replace(/^\d+[.)]\s+/u, ''))
     .filter(Boolean)
-    .join(' ')
-    .replace(MD_NOISE, ' ');
-  const s: string = flat(cleaned);
+    .join(' ');
+  let s: string = flat(stripInlinePairs(lines));
+  if (!s) {
+    s = flat(raw.replace(/^```[^\n]*\n?/gmu, '').replace(/```$/gmu, '')) || flat(raw);
+  }
   if (max && s.length > max) return `${s.slice(0, max)}…`;
   return s;
 }
 
-/** Markdown 的第一段正文：跳过标题、代码块、表格、分隔线，去掉记号 */
+/** Markdown 的第一段正文：跳过标题、代码块、表格、分隔线，仅去成对记号 */
 export function firstParagraph(md: string, max = 220): string {
   const text: string = (md || '').replace(/\r\n/gu, '\n').replace(/```[\s\S]*?(```|$)/gu, '\n\n');
   for (const block of text.split(/\n\s*\n/u)) {
@@ -71,8 +100,8 @@ export function firstParagraph(md: string, max = 220): string {
     if (lines.every((l: string) => /^(#{1,6}\s|\|.*\||[-*_]{3,}$)/u.test(l))) continue;
     const body: string[] = lines
       .filter((l: string) => !/^#{1,6}\s/u.test(l) && !/^\|.*\|$/u.test(l))
-      .map((l: string) => l.replace(/^[-+•]\s+/u, '').replace(/^\d+[.)]\s+/u, ''));
-    const s: string = flat(body.join(' ').replace(/!?\[([^\]]*)\]\([^)]*\)/gu, '$1').replace(MD_NOISE, ' '));
+      .map((l: string) => l.replace(/^(?:>\s*)+/u, '').replace(/^[-+*•]\s+/u, '').replace(/^\d+[.)]\s+/u, ''));
+    const s: string = flat(stripInlinePairs(body.join(' ')));
     if (!s) continue;
     return s.length > max ? `${s.slice(0, max)}…` : s;
   }

@@ -12,7 +12,6 @@ import { AlertTriangle, Plug, Search, X } from 'lucide-react';
 import type {
   PluginActiveOp,
   PluginCatalogItem,
-  PluginCatalogResult,
   PluginIndexData,
   PluginIndexItem,
   PluginMarketSourceMeta,
@@ -40,13 +39,10 @@ import { sendOp } from '../sendOp';
 import { PluginDetail } from './PluginDetail';
 import { PluginKindIcon } from './PluginKindIcon';
 import { PluginPreviewModal } from './PluginModals';
+import { usePluginCatalog } from './usePluginCatalog';
 
 /** 一次性内存集合：安装回执携带 op.next === 'auth' 时自动拉起一次登录弹窗，刷新不重复 */
 const pendingAuthIds = new Set<string>();
-
-/** 市场全量目录 5 分钟内存缓存（不轮询，避免挤占容器配额） */
-const CATALOG_CACHE_MS = 5 * 60 * 1000;
-let catalogCache: { at: number; data: PluginCatalogResult } | null = null;
 
 export const PluginsTab: React.FC<{
   supported: boolean;
@@ -57,20 +53,22 @@ export const PluginsTab: React.FC<{
   indexError: boolean;
   about: SettingsAbout | null;
   onRetryIndex: () => void;
-  onCatalogChange?: (items: readonly PluginCatalogItem[]) => void;
-}> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex, onCatalogChange }) => {
+}> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex }) => {
   const desktop: boolean = useIsDesktop();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
   const qState = useMemo(() => parsePluginsQuery(sp), [sp]);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  // 市场目录状态
-  const [catalog, setCatalog] = useState<PluginCatalogResult | null>(() =>
-    catalogCache && Date.now() - catalogCache.at < CATALOG_CACHE_MS ? catalogCache.data : null,
-  );
-  const [catalogLoading, setCatalogLoading] = useState<boolean>(false);
-  const [catalogErr, setCatalogErr] = useState<string>('');
+  // 市场目录状态（与 Settings 左栏全局搜索共用 5 分钟内存缓存与在途去重）
+  const {
+    catalog,
+    loading: catalogLoading,
+    error: catalogErr,
+    fetchCatalog,
+    clearCache: clearCatalogCache,
+  } = usePluginCatalog(supported, !sub);
   const [searchInput, setSearchInput] = useState<string>('');
   const [debouncedQ, setDebouncedQ] = useState<string>('');
   const [toggleBusy, setToggleBusy] = useState<ReadonlySet<string>>(() => new Set());
@@ -98,6 +96,14 @@ export const PluginsTab: React.FC<{
     if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
   }, []);
 
+  // 切回桌面端时本页搜索框会隐藏，自动清空残留本地搜索词避免列表仍停在筛选态
+  useEffect(() => {
+    if (!desktop) return;
+    if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
+    setSearchInput('');
+    setDebouncedQ('');
+  }, [desktop]);
+
   const updateQuery = useCallback((patch: Record<string, string | null>): void => {
     const next = new URLSearchParams(sp);
     for (const [k, v] of Object.entries(patch)) {
@@ -106,40 +112,6 @@ export const PluginsTab: React.FC<{
     }
     setSp(next, { replace: true });
   }, [sp, setSp]);
-
-  const fetchCatalog = useCallback(async (force: boolean): Promise<void> => {
-    if (!supported) return;
-    if (!force && catalogCache && Date.now() - catalogCache.at < CATALOG_CACHE_MS) {
-      setCatalog(catalogCache.data);
-      return;
-    }
-    setCatalogLoading(true);
-    setCatalogErr('');
-    const res = await sendOp(
-      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'catalog_fetch' } },
-      qc,
-      undefined,
-      undefined,
-      25_000,
-    );
-    setCatalogLoading(false);
-    if (res.phase !== 'done' || !res.data) {
-      setCatalogErr(res.message || '市场目录暂时没拉到，稍后点重试');
-      return;
-    }
-    const data = res.data as PluginCatalogResult;
-    catalogCache = { at: Date.now(), data };
-    setCatalog(data);
-  }, [supported, qc]);
-
-  useEffect(() => {
-    if (catalog?.items) onCatalogChange?.(catalog.items);
-  }, [catalog, onCatalogChange]);
-
-  useEffect(() => {
-    if (!supported || sub) return;
-    void fetchCatalog(false);
-  }, [supported, sub, fetchCatalog]);
 
   const allInstalledItems: PluginIndexItem[] = useMemo(() => sortInstalledPlugins(index?.items ?? []), [index?.items]);
   // 系统内置扩展不在插件中心露面：要在这里管的做成市场插件
@@ -193,13 +165,13 @@ export const PluginsTab: React.FC<{
         if (!opts?.silent) toast.error(res.message || '刷新市场源没成功');
         return;
       }
-      catalogCache = null;
+      clearCatalogCache();
       await fetchCatalog(true);
       if (!opts?.silent) toast.success('已刷新市场索引');
     } finally {
       setSyncMarketBusy(false);
     }
-  }, [syncMarketBusy, offline, qc, fetchCatalog]);
+  }, [syncMarketBusy, offline, qc, clearCatalogCache, fetchCatalog]);
 
   // 空缓存且无筛选进入商店时自动同步一次市场目录，避免首屏误报“没有找到匹配的插件”
   useEffect(() => {
@@ -220,6 +192,28 @@ export const PluginsTab: React.FC<{
     autoSyncAttemptedRef.current = true;
     void onSyncMarket(undefined, { silent: true });
   }, [supported, sub, offline, catalog, catalogLoading, catalogErr, hasMarketFilter, syncMarketBusy, onSyncMarket]);
+
+  const pickedId: string = qState.pick.trim();
+  const q: string = debouncedQ.trim().toLowerCase();
+  const shownInstalled: PluginIndexItem[] = pickedId
+    ? installedPlugins.filter((it: PluginIndexItem) => it.id === pickedId)
+    : q
+      ? installedPlugins.filter((it: PluginIndexItem) => `${it.name} ${it.summary} ${it.id}`.toLowerCase().includes(q))
+      : installedPlugins;
+  // 可安装：市场里还没装的；装过的在上面一组，不在这里再列一遍
+  const allAvailable: PluginCatalogItem[] = filteredMarket.filter(
+    (item: PluginCatalogItem) => !installedById.has(item.id) && !item.managed_elsewhere,
+  );
+  const available: PluginCatalogItem[] = pickedId
+    ? allAvailable.filter((item: PluginCatalogItem) => item.id === pickedId)
+    : allAvailable;
+  const pickedName: string = shownInstalled[0]?.name ?? available[0]?.name ?? '';
+
+  useEffect(() => {
+    if (!supported || sub || !pickedId) return;
+    const el: HTMLElement | null = rootRef.current?.querySelector<HTMLElement>('[data-picked="1"]') ?? null;
+    el?.scrollIntoView({ block: 'center' });
+  }, [supported, sub, pickedId, shownInstalled.length, available.length]);
 
   // 旧 Bridge 兼容态：不发任何 plugin_op / /api/plugins/* 请求，零红字报错
   if (!supported) {
@@ -294,7 +288,7 @@ export const PluginsTab: React.FC<{
 
   const onInstallCommittedDone = ({ pluginId, openAuth }: { pluginId: string; openAuth: boolean }): void => {
     setPreviewReq(null);
-    catalogCache = null;
+    clearCatalogCache();
     if (openAuth) pendingAuthIds.add(pluginId);
     void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`);
   };
@@ -319,15 +313,6 @@ export const PluginsTab: React.FC<{
     else toast.success(`已停用${item.name}`, { action: { label: '撤销', onClick: () => void setEnabled({ ...item, enabled: false }, true) } });
   };
 
-  const q: string = debouncedQ.trim().toLowerCase();
-  const shownInstalled: PluginIndexItem[] = q
-    ? installedPlugins.filter((it: PluginIndexItem) => `${it.name} ${it.summary} ${it.id}`.toLowerCase().includes(q))
-    : installedPlugins;
-  // 可安装：市场里还没装的；装过的在上面一组，不在这里再列一遍
-  const available: PluginCatalogItem[] = filteredMarket.filter(
-    (item: PluginCatalogItem) => !installedById.has(item.id) && !item.managed_elsewhere,
-  );
-
   const pendingAutoSync: boolean = shouldAutoSyncEmptyMarket({
     supported: supported && !sub,
     offline,
@@ -342,12 +327,14 @@ export const PluginsTab: React.FC<{
 
   const renderInstalledRow = (item: PluginIndexItem): React.ReactNode => {
     const word = pluginRowWord(item);
+    const picked: boolean = Boolean(pickedId && item.id === pickedId);
     return (
       <div
         key={item.id}
         role="button"
         tabIndex={0}
-        className="plg-li"
+        className={picked ? 'plg-li plg-picked' : 'plg-li'}
+        data-picked={picked ? '1' : undefined}
         data-testid={`plugin-row-${item.id}`}
         onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
         onKeyDown={(e: React.KeyboardEvent) => {
@@ -362,15 +349,21 @@ export const PluginsTab: React.FC<{
           </span>
           {item.summary ? <span className="plg-li-desc">{item.summary}</span> : null}
         </span>
-        <Switch
-          checked={item.enabled}
-          aria-label={item.enabled ? `停用${item.name}` : `开启${item.name}`}
-          className="plg-li-sw"
-          disabled={offline || toggleBusy.has(item.id)}
-          data-testid={`plugin-row-switch-${item.id}`}
+        {/* 外层包裹拦住点击冒泡，避免开关禁用态（pointer-events: none）时点击穿透触发整行跳转 */}
+        <span
+          className="plg-li-sw-wrap"
           onClick={(e: React.MouseEvent) => e.stopPropagation()}
-          onCheckedChange={(next: boolean) => void setEnabled(item, next)}
-        />
+          onKeyDown={(e: React.KeyboardEvent) => e.stopPropagation()}
+        >
+          <Switch
+            checked={item.enabled}
+            aria-label={item.enabled ? `停用${item.name}` : `开启${item.name}`}
+            className="plg-li-sw"
+            disabled={offline || toggleBusy.has(item.id)}
+            data-testid={`plugin-row-switch-${item.id}`}
+            onCheckedChange={(next: boolean) => void setEnabled(item, next)}
+          />
+        </span>
       </div>
     );
   };
@@ -378,8 +371,14 @@ export const PluginsTab: React.FC<{
   const renderMarketRow = (item: PluginCatalogItem): React.ReactNode => {
     const locked: boolean = quarantinedMarketIds.has(item.market_id);
     const cardSt = marketCardState(item, undefined);
+    const picked: boolean = Boolean(pickedId && item.id === pickedId);
     return (
-      <div key={`${item.market_id}:${item.id}`} className="plg-li" data-testid={`market-item-${item.id}`}>
+      <div
+        key={`${item.market_id}:${item.id}`}
+        className={picked ? 'plg-li plg-picked' : 'plg-li'}
+        data-picked={picked ? '1' : undefined}
+        data-testid={`market-item-${item.id}`}
+      >
         <PluginKindIcon kind={pluginKindOf(item)} />
         <span className="plg-li-body">
           <span className="plg-li-top">
@@ -411,7 +410,7 @@ export const PluginsTab: React.FC<{
   };
 
   return (
-    <div className="plg-root plg-list" data-testid="plugins-page">
+    <div ref={rootRef} className="plg-root plg-list" data-testid="plugins-page">
       <div className="plg-head-row">
         <h2 className="st-ph">{PLUGINS_TAB.label}</h2>
         {/* 电脑端已由设置左栏唯一搜索框统一检索设置与已安装/市场插件，手机端无左栏才在本页留一只搜索框 */}
@@ -442,6 +441,15 @@ export const PluginsTab: React.FC<{
         </div>
       ) : null}
 
+      {pickedId ? (
+        <div className="plg-pick-bar" role="status" data-testid="plugins-pick-bar">
+          <span>{pickedName ? `已定位到「${pickedName}」` : marketBusy ? '正在市场里查找这个插件…' : `列表里没找到「${pickedId}」`}</span>
+          <button type="button" className="plg-foot-link" data-testid="plugins-pick-clear" onClick={() => updateQuery({ pick: null })}>
+            查看全部
+          </button>
+        </div>
+      ) : null}
+
       {indexLoading && !index ? (
         <div className="st-skel" aria-busy="true">
           <div className="st-skel-row" />
@@ -460,7 +468,7 @@ export const PluginsTab: React.FC<{
               <h3 className="plg-gl">已安装 · {shownInstalled.length}</h3>
               <div className="plg-rows" data-testid="plugins-installed-list">{shownInstalled.map(renderInstalledRow)}</div>
             </section>
-          ) : !q ? (
+          ) : !q && !pickedId ? (
             <p className="plg-empty" data-testid="plugins-empty-state">还没装插件，下面挑一个装上</p>
           ) : null}
 

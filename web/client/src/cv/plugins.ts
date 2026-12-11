@@ -765,6 +765,7 @@ export interface PluginsQueryState {
   source: string;
   cat: string;
   q: string;
+  pick: string;
   action: string;
   /** 只走登录的某一步（凭证 id），空则按缺的顺序全走 */
   track: string;
@@ -777,6 +778,7 @@ export function parsePluginsQuery(sp: URLSearchParams): PluginsQueryState {
     source: sp.get('source') ?? 'all',
     cat: sp.get('cat') ?? 'all',
     q: sp.get('q') ?? '',
+    pick: sp.get('pick') ?? '',
     action: sp.get('action') ?? '',
     track: sp.get('track') ?? '',
     drawer: sp.get('drawer') ?? '',

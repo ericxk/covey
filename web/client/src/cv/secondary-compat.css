@@ -574,7 +574,7 @@
   }
 
   .cv .rtl-ax .nowt {
-    color: var(--ui-run-ink);
+    color: var(--ui-brand-ink);
     top: -8px;
   }
 
@@ -632,7 +632,7 @@
   }
 
   .cv .rtl-bar.live {
-    background: var(--ui-run);
+    background: var(--ui-brand);
   }
 
   .cv .rtl-bar.fail {
@@ -781,7 +781,7 @@
     top: 0;
     bottom: 0;
     width: 1px;
-    background: var(--ui-run);
+    background: var(--ui-brand);
     opacity: 0.8;
   }
 
@@ -864,7 +864,7 @@
   .cv .rpt-tb tr.sub td {
     font-size: 12px;
     padding-left: 28px;
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 
   .cv .rpt-tb tr.more-row td {
@@ -884,7 +884,7 @@
     position: relative;
     height: 8px;
     border-radius: 3px;
-    background: var(--ui-tray);
+    background: var(--ui-inset);
   }
 
   .cv .rpt-bar i {
@@ -903,7 +903,7 @@
     border: 1px solid var(--ui-line);
     border-radius: 10px;
     padding: 8px 12px;
-    background: var(--ui-tray);
+    background: var(--ui-inset);
     margin-bottom: 8px;
   }
 
