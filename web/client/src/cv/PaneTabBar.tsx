@@ -411,9 +411,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   // 正在进行的拖拽收尾函数：卸载时立即取消，不留 window 监听和停靠浮层
   const dragCancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCancelRef.current?.(), []);
-  // 拖放等异步回调里始终对齐最新路由，避免闭包读到拖拽开始前的旧地址重复导航
+  // 拖放等异步回调里始终对齐最新路由与快照，避免闭包读到拖拽开始前的旧地址或旧标题
   const locRef = useRef(loc);
   locRef.current = loc;
+  const snapRef = useRef(snap);
+  snapRef.current = snap;
 
   const topicMap = useMemo(() => {
     const m = new Map<string, SnapshotTopic>();
@@ -557,7 +559,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     if (targetEl?.closest('.wt-x')) return;
     const id: string = tabId(tb);
     const paneTarget: PaneTarget = workTabToTarget(tb);
-    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+    // 仅鼠标和触控笔在按下时即切签，触屏仍等点击（避免横滑标签条找签时误切）
+    if (e.pointerType !== 'touch' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
       pointerActivatedRef.current = id;
       if (id !== activeTabId || !focused || nonSplitPage) {
         activateTab(paneTarget);
@@ -580,6 +583,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         label: tabLabel,
         startX,
         startY,
+        getSnap: () => snapRef.current,
         onCommitState: (next: PaneLayoutStateV2) => syncSplitUrl(next, false, true),
       });
     };
@@ -841,7 +845,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               aria-selected={activeTabId === BOARD_TAB_ID}
               className={`wt-tab wt-tab-board${activeTabId === BOARD_TAB_ID ? ' on' : ''}`}
               onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
-                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if (e.button !== 0 || e.pointerType === 'touch' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 if ((e.target as HTMLElement | null)?.closest('.wt-x')) return;
                 pointerActivatedRef.current = BOARD_TAB_ID;
                 if (activeTabId !== BOARD_TAB_ID || !focused || nonSplitPage) {

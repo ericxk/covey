@@ -11,7 +11,6 @@ import { toast } from 'sonner';
 import { followPointer } from '@client/src/lib/pointerSession';
 import { portalRoot } from './useFloatingPop';
 import {
-  MAX_WORK_TABS,
   MIN_PANE_H,
   MIN_PANE_W,
   clampSplitRatio,
@@ -20,6 +19,7 @@ import {
   dropOnTabBar,
   evictedTabsBetween,
   focusedPaneOf,
+  formatEvictedToast,
   getPaneLayout,
   paneGeometry,
   paneTargetPath,
@@ -30,6 +30,7 @@ import {
   useSplitDrag,
   type DropPlan,
   type EdgeZone,
+  type EvictedNameSource,
   type PaneLayoutStateV2,
   type PaneNode,
   type PaneTarget,
@@ -38,12 +39,13 @@ import {
   type TabInsertTarget,
 } from './splitLayout';
 
-export function notifyEvictedTabs(before: PaneLayoutStateV2, after: PaneLayoutStateV2): void {
-  const evicted = evictedTabsBetween(before, after);
-  if (!evicted.length) return;
-  const name: string = evicted[0].title?.trim() || evicted[0].key;
-  const suffix: string = evicted.length > 1 ? ` 等 ${evicted.length} 张` : '';
-  toast.info(`目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的「${name}」${suffix}`);
+export function notifyEvictedTabs(
+  before: PaneLayoutStateV2,
+  after: PaneLayoutStateV2,
+  snap?: EvictedNameSource | null,
+): void {
+  const msg: string | null = formatEvictedToast(evictedTabsBetween(before, after), snap);
+  if (msg) toast.info(msg);
 }
 
 /** 启动一次标签 / 侧栏指针拖拽停靠会话：先判标签栏插入线，再判窗格 28% 边缘与中央，松手照同一份判断落下 */
@@ -52,6 +54,7 @@ export function startSplitPointerDrag(opts: {
   label: string;
   startX: number;
   startY: number;
+  getSnap?: () => EvictedNameSource | null | undefined;
   onCommitState?: (next: PaneLayoutStateV2) => void;
   onCommitUrl?: (url: string) => void;
 }): {
@@ -71,7 +74,7 @@ export function startSplitPointerDrag(opts: {
   };
 
   const commitNav = (before: PaneLayoutStateV2, next: PaneLayoutStateV2): void => {
-    notifyEvictedTabs(before, next);
+    notifyEvictedTabs(before, next, opts.getSnap?.());
     if (opts.onCommitState) {
       opts.onCommitState(next);
     } else if (opts.onCommitUrl) {

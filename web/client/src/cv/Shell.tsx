@@ -281,6 +281,8 @@ const Shell: React.FC = () => {
   // 首屏骨架的侧栏和成品一样宽：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
   const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
+  const snapDataRef = useRef(data);
+  snapDataRef.current = data;
   const ops = useSettings().data?.data?.ops;
   const pluginsReady: boolean = ops !== undefined ? pluginsSupported(ops) : (isDirectApp || Boolean(readCachedPluginsIndex()));
   const pluginsIdx = usePluginsIndex(pluginsReady, false);
@@ -742,14 +744,14 @@ const Shell: React.FC = () => {
       if (hover.tabInsert) {
         const before = getPaneLayout();
         const next = dropOnTabBar(target, hover.tabInsert.groupId, hover.tabInsert.index);
-        notifyEvictedTabs(before, next);
+        notifyEvictedTabs(before, next, snapDataRef.current);
         syncUrlFromSplit(next);
         return;
       }
       if (!hover.hoverGroupId || !hover.hoverZone || !hover.plan) return;
       const before = getPaneLayout();
       const next = dropOnPaneGroup(target, hover.hoverGroupId, hover.hoverZone);
-      notifyEvictedTabs(before, next);
+      notifyEvictedTabs(before, next, snapDataRef.current);
       syncUrlFromSplit(next);
     };
 

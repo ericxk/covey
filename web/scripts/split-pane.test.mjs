@@ -37,6 +37,7 @@ import {
   findLeaf,
   focusGroupPure,
   focusedPaneOf,
+  formatEvictedToast,
   hitTestTabBar,
   leafTargetOf,
   leavesOf,
@@ -1704,9 +1705,39 @@ test('B1–B8、B12、B14 回归：迁移保焦、同组拖转正、满栏插缝
   assert.match(moreSrc, /maxHeight:\s*popBox\.maxHeight/u, 'B1 必须把 anchorPop 算出的 maxHeight 挂上浮层');
   assert.match(moreSrc, /prefer:\s*'below'\s*\|\s*'above'/u, 'B1 下方放不下时优先向上翻');
   assert.match(barSrc, /pointerActivatedRef\.current = id;[\s\S]{0,120}activateTab\(paneTarget\)/u, 'B4 左键按下即切签防丢点击');
+  assert.match(barSrc, /e\.pointerType !== 'touch'/u, '按下即切签仅限鼠标与触控笔，触屏仍等点击');
+  assert.match(barSrc, /e\.pointerType === 'touch'/u, '看板伪标签同样跳过触屏按下切签');
   assert.match(barSrc, /!nonSplitPage && activeTab && viewportAllowsSplit/u, 'B7 非分屏页隐藏/禁用拆分');
   assert.match(barSrc, /!nonSplitPage && ctxTab && viewportAllowsSplit/u, 'B7 非分屏页右键菜单禁用拆分');
   assert.match(chromeSrc, /只有这一张，不能再拆/u, 'B12 拖影提示改用大白话');
   assert.doesNotMatch(barSrc, /关闭本组/u, 'B14 统一去掉「关闭本组」旧叫法');
   assert.doesNotMatch(moreSrc, /关闭本组/u, 'B14 统一去掉「关闭本组」旧叫法');
+
+  // 满 12 张挤签中文提示解析：话题/专项走快照标题，管家与全部动态用固定中文名，解析不到退回“已收起最早的一张”，绝不露 32 位 key 或 butler
+  const fakeKey = '7'.repeat(32);
+  const snap = { topics: [{ key: fakeKey, title: '给 demo-app 加登录页' }], projects: [{ key: 'p-1', title: '账号体系' }] };
+  assert.equal(formatEvictedToast([], snap), null);
+  assert.equal(
+    formatEvictedToast([{ type: 'topic', key: fakeKey }], snap),
+    '目标窗格已满 12 张，已收起最早的「给 demo-app 加登录页」',
+  );
+  assert.equal(
+    formatEvictedToast([{ type: 'butler', key: 'butler' }], null),
+    '目标窗格已满 12 张，已收起最早的「管家」',
+  );
+  assert.equal(
+    formatEvictedToast([{ type: 'activity', key: 'activity' }], null),
+    '目标窗格已满 12 张，已收起最早的「全部动态」',
+  );
+  assert.equal(
+    formatEvictedToast([{ type: 'project', key: 'p-1' }], snap),
+    '目标窗格已满 12 张，已收起最早的「账号体系」',
+  );
+  const unresolved = formatEvictedToast([{ type: 'topic', key: fakeKey }], null);
+  assert.equal(unresolved, '目标窗格已满 12 张，已收起最早的一张');
+  assert.ok(!unresolved.includes(fakeKey), '解析不到标题时绝不把 32 位 key 露给用户');
+  assert.equal(
+    formatEvictedToast([{ type: 'topic', key: 'missing' }, { type: 'doc', key: 'artifact:x' }], null),
+    '目标窗格已满 12 张，已收起最早的 2 张',
+  );
 });

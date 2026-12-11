@@ -910,6 +910,42 @@ export function evictedTabsBetween(before: PaneLayoutStateV2, after: PaneLayoutS
   return allTabsOf(before).filter((t: WorkTab) => !afterIds.has(tabId(t)));
 }
 
+export interface EvictedNameSource {
+  topics?: readonly { key: string; title?: string }[];
+  projects?: readonly { key: string; title?: string }[];
+}
+
+/** 把被挤掉的标签解析成可读中文名（绝不把 32 位话题 key 或 butler 英文标识直接露给用户） */
+export function resolveEvictedTabLabel(tab: WorkTab, snap?: EvictedNameSource | null): string | null {
+  if (tab.type === 'butler') return '管家';
+  if (tab.type === 'activity') return '全部动态';
+  if (tab.type === 'topic') {
+    const fromSnap: string | undefined = snap?.topics?.find((t) => t.key === tab.key)?.title?.trim();
+    return fromSnap || tab.title?.trim() || null;
+  }
+  if (tab.type === 'project') {
+    const fromSnap: string | undefined = snap?.projects?.find((p) => p.key === tab.key)?.title?.trim();
+    return fromSnap || tab.title?.trim() || null;
+  }
+  if (tab.type === 'browser') {
+    return tab.title?.trim() || tab.browser?.url?.trim() || '内置网页';
+  }
+  return tab.title?.trim() || null;
+}
+
+/** 构造满 12 张挤签轻提示：拿得到中文名就写具体名称，拿不到退回“已收起最早的一张” */
+export function formatEvictedToast(evicted: readonly WorkTab[], snap?: EvictedNameSource | null): string | null {
+  if (!evicted.length) return null;
+  const name: string | null = resolveEvictedTabLabel(evicted[0], snap);
+  if (!name) {
+    return evicted.length > 1
+      ? `目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的 ${evicted.length} 张`
+      : `目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的一张`;
+  }
+  const suffix: string = evicted.length > 1 ? ` 等 ${evicted.length} 张` : '';
+  return `目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的「${name}」${suffix}`;
+}
+
 /** 把一个分组并进相邻分组：两组合计超 12 张时原样返回不丢签；未超限时标签一张不丢地挪过去（预览签转正），这一格合拢 */
 export function mergeGroupPure(state: PaneLayoutStateV2, groupId: string): PaneLayoutStateV2 {
   const leaf: PaneLeaf | undefined = findLeaf(state.root, groupId);
