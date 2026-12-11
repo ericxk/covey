@@ -4,6 +4,8 @@ full run only, a file STALE makes a full run refuse until `build` rewrote the ma
 
 import fcntl
 import importlib.util
+import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -129,6 +131,32 @@ class LandTest(unittest.TestCase):
         self.assertEqual(land.queued(land.home(self.clone)), [])
         self.commit(where, "fixed", **{"tests__test_glossary.py": "import unittest\n"})
         self.hand_in(where)
+
+    def test_with_an_internal_word_list_the_gate_checks_what_the_branch_changed(self):
+        # The real checker on main, with a word main already carries: only the branch's own files are its business.
+        for rel in ("scripts/privacy_check.py", "covey/core/privacy_rules.py"):
+            (self.clone / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / rel, self.clone / rel)
+        self.commit(self.clone, "the checker", **{"covey____init__.py": "", "covey__core____init__.py": "",
+                                                   "docs__old.md": "acmecorp, from before the list\n"})
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        words = self.root / "words.txt"
+        words.write_text("# the deployment's internal words\nacmecorp\n")
+        where = self.topic("leak", **{"tests__test_sample.py": "SAMPLE = 'https://acmecorp.example.com/x'\n"})
+        with mock.patch.dict(os.environ):
+            os.environ.pop("COVEY_PRIVACY_DENYLIST", None)
+            run("config", "covey.privacy-denylist", str(self.root / "moved.txt"), cwd=self.clone)
+            with self.assertRaisesRegex(land.LandError, "moved.txt.*is not a file"):
+                land.submit("why", 0, cwd=where, spawn=False)
+            run("config", "covey.privacy-denylist", str(words), cwd=self.clone)
+            with self.assertRaises(land.LandError) as caught:
+                land.submit("why", 0, cwd=where, spawn=False)
+            self.assertIn("privacy_check: tests/test_sample.py:1: 内部名词 acmecorp", str(caught.exception))
+            self.assertIn("scripts/privacy_check.py --since origin/main", str(caught.exception))
+            self.assertNotIn("docs/old.md", str(caught.exception))
+            self.assertEqual(land.queued(land.home(self.clone)), [])
+            self.commit(where, "a neutral sample", **{"tests__test_sample.py": "SAMPLE = 'https://example.com/x'\n"})
+            self.hand_in(where)
 
     def test_a_hook_that_cannot_start_leaves_the_batch_landed(self):
         run("config", land.HOOK, "/nonexistent/hook {commit}", cwd=self.clone)

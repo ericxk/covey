@@ -25,7 +25,9 @@ What it does (docs/testing.md 批量合入):
   only the failed modules on longer prefixes of the batch (bisection), sends back the first branch that brings a
   failure in, with the tests it breaks, and starts the batch again without it. A failure that does not come back
   where the full run had it is a loaded machine's chance (named as ``flaky``; the batch lands).
-- Before a branch is queued, GATE's seconds-long modules run in its worktree (``gate``): one failing, nothing is queued.
+- Before a branch is queued, GATE's seconds-long modules run in its worktree (``gate``), and, when the clone names the
+  deployment's internal-word list (PRIVACY_LIST), privacy_check.py on the files the branch changed: one failing, nothing
+  is queued.
 - Landed: the command ``git config covey.land-hook`` names, if any, starts detached (HOOK, ``fire_hook``): the owner's
   machine has its release follow main with it (docs/testing.md 批量合入).
 """
@@ -60,6 +62,12 @@ HOOK = "covey.land-hook"
 # by these (a topic number or a date in a public doc, a path or an address the privacy check knows), each after a whole
 # batch's full run (T1174). A clone without them (a test's) skips the gate.
 GATE = ("test_glossary", "test_privacy_check", "test_copy")
+# The deployment's internal-word list (docs/testing.md 隐私检查), as `git config covey.privacy-denylist <file>` in the
+# clone or COVEY_PRIVACY_DENYLIST names it: the gate checks the files the branch changed against it, so a company word in
+# a test sample or a doc goes back at hand-in instead of failing the extension's check after the batch landed.
+PRIVACY_LIST = "covey.privacy-denylist"
+PRIVACY_ENV = "COVEY_PRIVACY_DENYLIST"
+PRIVACY_SHOWN = 8  # Hits named in the hand-in error; the rest counted.
 WEB_CORE_TESTS = (
     "sensitivity.test.mjs",
     "short-tags.test.mjs",
@@ -463,6 +471,29 @@ def run_taste_check(root: Path, base: str, env: dict[str, str]) -> tuple[bool, s
     out = taste.stdout + taste.stderr
     lines = [line for line in out.splitlines() if line.strip()]
     return True, "; ".join(lines[:5]) or f"exit code {taste.returncode}", "\n".join(lines[-30:])
+
+
+def run_privacy_words(root: Path, base: str, env: dict[str, str], denylist: str) -> tuple[bool, str, str]:
+    """(ran, the hits or why it could not check, the command that reproduces it): the files the branch changed since
+    ``base``, checked against the deployment's internal-word list (PRIVACY_LIST) when the clone names one."""
+    script = root / "scripts" / "privacy_check.py"
+    if not denylist or not script.is_file():
+        return False, "", ""
+    repro = f"{PRIVACY_ENV}={shlex.quote(denylist)} python3 -B scripts/privacy_check.py --since {base}"
+    if not Path(denylist).is_file():
+        return True, (f"the internal-word list {denylist} ({PRIVACY_ENV} or git config {PRIVACY_LIST}) is not a file: "
+                      f"point it at the list, or `git config --unset {PRIVACY_LIST}`"), repro
+    try:
+        done = subprocess.run([sys.executable, "-B", str(script), "--since", base], cwd=root,
+                              env={**env, PRIVACY_ENV: denylist}, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=GATE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return True, f"no result in {GATE_SECONDS} s", repro
+    if done.returncode == 0:
+        return True, "", repro
+    hits = done.stdout.strip().splitlines() or done.stderr.strip().splitlines()[-3:]
+    more = f" …and {len(hits) - PRIVACY_SHOWN} more" if len(hits) > PRIVACY_SHOWN else ""
+    return True, "; ".join(hits[:PRIVACY_SHOWN]) + more, repro
 
 
 def discover_web_tests(web_dir: Path, pkg: dict | None) -> list[str]:
@@ -1059,14 +1090,17 @@ def start_driver(state: Path, cwd=None) -> None:
 
 
 def gate(cwd=None) -> None:
-    """Run GATE's modules, code_taste_check --strict, and conditional web/ checks in the branch's worktree."""
+    """Run GATE's modules, the internal-word check of the changed files, code_taste_check --strict, and conditional web/
+    checks in the branch's worktree."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
     taste_script = root / "scripts" / "code_taste_check.py"
+    denylist = os.environ.get(PRIVACY_ENV) or git("config", "--get", PRIVACY_LIST, cwd=root, check=False).strip()
     web_dir = root / "web"
     base_ref = f"{REMOTE}/{MAIN}"
     web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
-    if not names and not taste_script.is_file() and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir()):
+    if (not names and not taste_script.is_file() and not (denylist and (root / "scripts" / "privacy_check.py").is_file())
+            and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir())):
         return
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
@@ -1075,6 +1109,13 @@ def gate(cwd=None) -> None:
     failed: list[str] = []
     failed_py: list[str] = []
     repro_cmds: list[str] = []
+    ran_names = list(names)
+    ran_privacy, privacy_err, privacy_repro = run_privacy_words(root, base_ref, env, denylist)
+    if ran_privacy:
+        ran_names.append("privacy_check --since")
+        if privacy_err:
+            failed.append(f"privacy_check: {privacy_err}")
+            repro_cmds.append(privacy_repro)
     for name, run in zip(names, runs):
         try:
             out, _ = run.communicate(timeout=GATE_SECONDS)
@@ -1091,7 +1132,6 @@ def gate(cwd=None) -> None:
     if failed_py:
         repro_cmds.append("python3 -B scripts/test_map.py run --why ... " + " ".join(f"tests/{n}.py" for n in failed_py))
 
-    ran_names = list(names)
     ran_taste, taste_err, _ = run_taste_check(root, base_ref, env)
     if ran_taste:
         ran_names.append("code_taste_check")

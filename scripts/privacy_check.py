@@ -2,8 +2,11 @@
 """隐私检查：扫描要公开的文件里的个人、公司信息，有命中就退出码 1。
 
 用法：python3 scripts/privacy_check.py [路径 ...]
+      python3 scripts/privacy_check.py --since origin/main
 不给路径时扫核心集合 CORE（不含 extensions/、docs/history/）；
 tests/test_map.json 是生成的测试地图，不扫。
+--since <提交>：只扫当前检出相对它和 HEAD 的分叉点改过、仍在核心集合里的文件（批量合入交卷时用，
+几秒就完；main 上别处的旧命中不拦这条分支）。
 
 通用规则（写在本脚本里，对所有部署成立）：
   open_id / union_id / chat_id / app_id / message_id 的实值形状、飞书 cli_ 开头的 App ID、
@@ -23,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -117,13 +121,30 @@ def run(paths, denylist_path: str | None, root: Path = ROOT, explicit: bool = Fa
     return out
 
 
+def changed_since(ref: str, root: Path = ROOT) -> list[str]:
+    """The core set's files the checkout changed or added since ``ref``'s fork point with HEAD (deleted ones left out)."""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+    fork = git("merge-base", ref, "HEAD").strip()
+    names = git("diff", "--name-only", "--diff-filter=d", "-z", fork).split("\0")
+    names += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")
+    return [name for name in dict.fromkeys(names) if name and (name in CORE or name.split("/", 1)[0] in CORE)]
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
-    explicit = bool(args)
     denylist = os.environ.get(DENYLIST_ENV) or None
     if denylist and not Path(denylist).is_absolute():
         denylist = str(ROOT / denylist) if (ROOT / denylist).exists() else denylist
-    problems = run(args or CORE, denylist, explicit=explicit)
+    if args[:1] == ["--since"]:
+        if len(args) != 2:
+            print("用法：privacy_check.py --since <提交>", file=sys.stderr)
+            return 2
+        paths, explicit = changed_since(args[1]), False
+    else:
+        paths, explicit = args or list(CORE), bool(args)
+    problems = run(paths, denylist, explicit=explicit)
     for line in problems:
         print(line)
     if not denylist:

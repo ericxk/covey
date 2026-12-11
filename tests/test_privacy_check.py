@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -114,6 +115,44 @@ class DenylistTest(unittest.TestCase):
             deny = self.write("acmecorp\n")
             self.assertEqual(check.run(["a.md", "docs"], deny, Path(root)), ["a.md:2: 内部名词 acmecorp"])
             self.assertEqual(check.run(["a.md"], None, Path(root)), [])
+
+
+class SinceTest(unittest.TestCase):
+    """--since: the files a branch changed, so a hand-in is checked in seconds and main's old hits do not hold it."""
+
+    def test_only_the_core_files_changed_since_the_fork_point_are_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*args):
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True)
+
+            git("init", "-q", "-b", "main")
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@example.com")
+            for rel, text in (("docs/old.md", "acmecorp on main already\n"), ("docs/kept.md", "ok\n"),
+                              ("tests/gone.py", "x = 1\n")):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            git("checkout", "-q", "-b", "topic")
+            (root / "docs/kept.md").write_text("ok\nsee acmecorp\n")
+            (root / "docs/history").mkdir()
+            (root / "docs/history/h.md").write_text("acmecorp\n")
+            (root / "formal").mkdir()
+            (root / "formal/f.lean").write_text("acmecorp\n")
+            (root / "tests/gone.py").unlink()
+            git("add", "-A")
+            git("commit", "-q", "-m", "change")
+            (root / "tests/new_sample.py").write_text("SAMPLE = 'acmecorp'\n")  # Not committed yet: still checked.
+
+            changed = check.changed_since("main", root)
+            self.assertEqual(sorted(changed), ["docs/history/h.md", "docs/kept.md", "tests/new_sample.py"])
+            deny = Path(tmp) / ".git" / "words.txt"
+            deny.write_text("acmecorp\n")
+            self.assertEqual(sorted(check.run(changed, str(deny), root)),
+                             ["docs/kept.md:2: 内部名词 acmecorp", "tests/new_sample.py:1: 内部名词 acmecorp"])
 
 
 class CoreTest(unittest.TestCase):

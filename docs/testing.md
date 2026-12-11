@@ -50,7 +50,7 @@ python3 -B scripts/land.py wait [名字]             # 没等到就接着等（�
 python3 -B scripts/land.py status                  # 队列、正在跑的一批、最近的结果
 ```
 
-- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范），接着跑 `scripts/code_taste_check.py --strict` 增量代码品味门禁；若本次分支改动了 `web/` 下的文件，还会自动追加前端核心门禁（`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下；缺失本地 `web/node_modules` 时按 `package-lock.json` 哈希自动临时软链复用共享 `node_modules` 并在结束时清理，确实找不到时直接报错给出 `npm ci` 命令，不再静默降级跳过）。`drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批重跑 `code_taste_check --strict` 与条件前端门禁，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
+- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范）；克隆配了内部名词清单（`git config covey.privacy-denylist <清单文件>`，或环境变量 `COVEY_PRIVACY_DENYLIST`，见[隐私检查](#隐私检查)）时，同时用 `privacy_check.py --since origin/main` 按清单查这条分支改过的文件，测试样例或文档里写进公司名词在交卷时就打回，不再等合入后扩展的检查才红；接着跑 `scripts/code_taste_check.py --strict` 增量代码品味门禁；若本次分支改动了 `web/` 下的文件，还会自动追加前端核心门禁（`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下；缺失本地 `web/node_modules` 时按 `package-lock.json` 哈希自动临时软链复用共享 `node_modules` 并在结束时清理，确实找不到时直接报错给出 `npm ci` 命令，不再静默降级跳过）。`drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批重跑 `code_taste_check --strict` 与条件前端门禁，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
@@ -365,6 +365,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 - 公司域名和内部名词的清单不进核心：`COVEY_PRIVACY_DENYLIST` 指向清单文件（每行一个词，不分大小写、按单词边界匹配；`词 | skip=tests/` 表示这些路径前缀下不查），公司扩展里放着一份 `privacy-denylist.txt`。没设置时只跑通用规则。
 - 豁免：同一行写 `privacy: allow <原因>`；整个文件免查内部名词在单独一行注释里写 `privacy: allow-file <原因>`（通用规则照查；正文里提到这个写法不算）。原因必须写。
 - 用法：`COVEY_PRIVACY_DENYLIST=/absolute/path/to/privacy-denylist.txt python3 -B scripts/privacy_check.py` 应当干净；`tests/test_privacy_check.py` 在清单存在时对核心集合跑一遍。
+- 只查一条分支：`--since <提交>` 只扫相对它和 `HEAD` 的分叉点改过或新加（含未提交）、仍在核心集合里的文件，几秒就完，`main` 上别处的旧命中不算这条分支的。批量合入交卷时按 `git config covey.privacy-denylist /absolute/path/to/privacy-denylist.txt`（存在克隆共用的 `.git/config` 里，各 worktree 都生效；`COVEY_PRIVACY_DENYLIST` 优先）跑它；指向的文件不存在时交卷直接报错，`git config --unset covey.privacy-denylist` 关掉。
 
 ### 耗时与偶发
 
