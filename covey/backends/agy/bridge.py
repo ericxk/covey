@@ -108,6 +108,11 @@ _NATIVE_STRIP_ENV = (
 # agy CLI enforces a ~192 KB per-user-message truncation cutoff when rendering USER_REQUEST to the model; warn loudly
 # before approaching it so any future overflow is visible in logs instead of being silently clipped at the tail.
 AGY_PROMPT_WARN_BYTES = 180 * 1024
+# agy ends a subagent whose model request Google answers NOT_FOUND (code 404) and tells the root "encountered an error and has
+# either stopped or failed to start execution" (2026-12-11, a read-only research subagent): it does not send it again, and
+# the root went on without that research. Sent once more, such a request goes through (backends/agy/runtime.py MAX_LOST).
+SUBAGENT_LOST = ("子代理因 NOT_FOUND（code 404）中止，是服务端偶发丢了一次请求：把同一个任务原样重新派一次；"
+                 "再失败就自己接着做，并在结论里说明少了哪部分结果。")
 NOT_LOGGED_IN = ("Antigravity 还没有登录：在运行机器人的账号下执行一次 agy，选 Google OAuth 登录"
                  "（远程机器上打开它给的链接、把授权码贴回终端），再重试本轮。")
 
@@ -494,9 +499,9 @@ class AntigravityBackend(BackendRuntime):
         if topic_wake.bg_hint_allowed(ctx):
             return ("只读并行调研照用 invoke_subagent，派发后不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
                     "几分钟以上的本机长命令用 covey bg start，不要用 run_command 异步后台或 schedule 工具；"
-                    "等外部任务写检查点 revisit。",)
+                    "等外部任务写检查点 revisit。" + SUBAGENT_LOST,)
         return ("调 invoke_subagent 派发只读子代理后，不要循环调 manage_subagents 忙轮询，等系统异步唤醒交回结果；"
-                "不要调用原生 schedule 工具。",)
+                "不要调用原生 schedule 工具。" + SUBAGENT_LOST,)
 
     def startup_lines(self, ctx):
         return [f"agy_cmd={ctx.backend_cmd} model={ctx.model or '(agy default)'} effort={ctx.effort or '(default)'} "

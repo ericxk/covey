@@ -779,6 +779,41 @@ class AntigravityTests(unittest.TestCase):
         # Another error the turn did not name stays as it was.
         other = "error: INVALID_ARGUMENT (code 400): bad request"
         self.assertEqual(outcome(midway, 3, other, running), ("failed", "root_failed"))
+        # The failed request's step in AGY_ERROR's error_id is no status code: step 401 is not a login, 429 not a limit.
+        for step in ("401", "429"):
+            with self.subTest(step=step):
+                named = stderr.replace('"retryable":false}', f'"retryable":false,"error_id":"5b2fbc50-9a0e-4c1d-8b5e-1f2a3b4c5d6e-{step}"}}')
+                self.assertEqual(outcome(midway, 3, named, running), ("failed", "server_fault"))
+                self.assertEqual(outcome(unstarted, 3, named, running), ("failed", "process_exit"))
+
+    def test_a_request_lost_midway_goes_on_once_in_the_same_conversation(self):
+        """A NOT_FOUND that lost one model request of the conversation (9 turns of 12-09 to 12-10 failed on it, each one
+        run again went through): the same conversation goes on once, the model told why and to write its last reply
+        again; a second one ends the turn as a server fault for app/turns/auto_retry.py."""
+        result, events, runs = self.run_watched("lost")
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual((result.text, result.session_id), ("完成", SID))
+        self.assertEqual(len(runs), 2)
+        self.assertEqual(runs[1]["argv"][runs[1]["argv"].index("--conversation") + 1], SID)
+        message = json.loads(runs[1]["stdin"])["message"]["content"]
+        self.assertTrue(message.startswith("（刚才那次模型请求被 Antigravity 的服务端回了 NOT_FOUND（404）"), message)
+        self.assertIn("把它完整地再写一遍", message)
+        notes = [d["text"] for k, d in events if k == "progress_note" and d.get("id") == "agy-lost-1"]
+        self.assertEqual(notes, ["Antigravity 服务端对一次模型请求回了 NOT_FOUND（404），在同一个会话里接着做"])
+        (self.root / "record.json.all").unlink()
+        result, _events, runs = self.run_watched("lost-always")
+        self.assertEqual(len(runs), 2)
+        self.assertEqual((result.is_error, result.outcome.error_code), (True, "server_fault"))
+        self.assertIn("NOT_FOUND", result.backend_said)
+
+    def test_a_subagent_lost_to_not_found_is_sent_again_once(self):
+        """agy ends a subagent whose request comes back NOT_FOUND and never sends it again (2026-12-11): the turn's rules
+        say to send the same task once more, then go on without it and say so."""
+        from covey.backends.agy.bridge import SUBAGENT_LOST
+        note, = self.backend.prompt_notes(self.ctx)
+        self.assertTrue(note.endswith(SUBAGENT_LOST), note)
+        self.assertIn("NOT_FOUND（code 404）", SUBAGENT_LOST)
+        self.assertIn("原样重新派一次", SUBAGENT_LOST)
 
     def test_stop_ends_the_process_and_is_not_resumable(self):
         cancel = threading.Event()

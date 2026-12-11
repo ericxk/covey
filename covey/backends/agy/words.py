@@ -1,6 +1,7 @@
 """The words and argv a turn's next agy process goes on with: after a supplement (RESUMED, BETWEEN_RESUMED), in
-another environment (SWITCH_RESUMED, ``next_words``) or after a hung model request (STALL_RESUMED, ``stall_words``), and
-what the task card and the failure card say of a hung one."""
+another environment (SWITCH_RESUMED, ``next_words``), after a model request lost to a NOT_FOUND (LOST_RESUMED,
+``next_words``) or after a hung model request (STALL_RESUMED, ``stall_words``), and what the task card and the failure
+card say of a hung one."""
 from __future__ import annotations
 
 import json
@@ -14,6 +15,11 @@ BETWEEN_RESUMED = ("用户补充（上一步做完后停下来读这条补充，
                    f"先看补充，再决定怎么接着做。{WHOLE_REPLY}）：\n")
 SWITCH_RESUMED = f"（刚才的执行因为模型额度或登录的问题停下了，已经做完的仍然有效；接着完成上面的要求。{WHOLE_REPLY}）"
 SWITCH_NOTE = "换个环境接着做"  # The line in 执行过程 when the hook gives none.
+# One model request of the conversation answered NOT_FOUND (code 404) by Antigravity's server (backends/agy/errors.py
+# lost_midway): the conversation and its steps are whole, so it goes on once in the same conversation.
+LOST_RESUMED = ("（刚才那次模型请求被 Antigravity 的服务端回了 NOT_FOUND（404），只丢了这一次请求，Bridge 在同一个会话里接着做："
+                f"已经做完的仍然有效，没有命令被打断；上一条回复如果已经写完，把它完整地再写一遍。{WHOLE_REPLY}）")
+LOST_NOTE = "Antigravity 服务端对一次模型请求回了 NOT_FOUND（404），在同一个会话里接着做"
 STALL_RESUMED = ("（刚才那次模型请求{quiet}没有任何回应，Bridge 停下了它，在同一个会话里接着做：已经做完的仍然有效，"
                  "没有命令被打断。{subagents}上一条回复如果已经写完，把它完整地再写一遍。最后的回复要写完整的结论。）")
 # A subagent sent off in the background was stopped with its process (StreamRows.subagents_out).
@@ -53,11 +59,12 @@ def user_line(text):
     return json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
 
 
-def next_words(rows, argv, stdin):
+def next_words(rows, argv, stdin, resumed=SWITCH_RESUMED):
     """The argv and words of the process that goes on after ``rows``' one failed: in its conversation when it said
-    one; SWITCH_RESUMED when agy had taken its words in (its ``user_input`` step), else the same words again."""
+    one; ``resumed`` (SWITCH_RESUMED, LOST_RESUMED) when agy had taken its words in (its ``user_input`` step), else the
+    same words again."""
     if rows.sid is not None:
         argv = resume_argv(argv, rows.sid)
     if "user_input" in rows.kinds.values():
-        return argv, user_line(SWITCH_RESUMED)
+        return argv, user_line(resumed)
     return argv, stdin

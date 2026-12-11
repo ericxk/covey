@@ -271,6 +271,24 @@ class CardTest(unittest.TestCase):
         turn.outcome = SimpleNamespace(error_code="policy_refusal", policy_event=POLICY)
         self.assertEqual(TurnDelivery.card_text(delivery, "本轮已停止：……"), "本轮已停止：……")
 
+    def test_a_turn_that_failed_after_its_reply_went_out_still_names_its_code(self):
+        """Three turns of 12-09 to 12-11 ended failed after their verified reply was saved (a transport that closed as
+        the turn ended) and their records said failed with no code; an unknown one is root_failed. Their cards still
+        go by the saved reply (failure_code ""), and an owner's policy stop after a reply stays without one."""
+        from covey.app.turns.turn_delivery import TurnDelivery
+        turn = SimpleNamespace(status="failed", verified_delivery=object(), failure_detail="", failure_said="",
+                               outcome=SimpleNamespace(error_code="transport_error", policy_event=None))
+        delivery = SimpleNamespace(turn=turn)
+        self.assertEqual(TurnDelivery.failure_fields(delivery)["failure_code"], "transport_error")
+        turn.outcome = None
+        self.assertEqual(TurnDelivery.failure_fields(delivery)["failure_code"], "root_failed")
+        record = failed(failure_code="transport_error", result_retry_policy="saved_delivery_only",
+                        verified_reply_authorized=True, verified_reply_state="authorized", delivery_ok=True)
+        self.assertEqual(failure.failure_code(record), "")
+        self.assertIsNone(failure.failure_view(record))
+        turn.status, turn.outcome = "cancelled", SimpleNamespace(error_code="policy_refusal", policy_event=POLICY)
+        self.assertEqual(TurnDelivery.failure_fields(delivery), {})
+
     def test_a_click_queues_the_follow_up_once_the_topic_is_idle(self):
         from covey.app.submission import Submission
         record = failed(failure_code="timeout")

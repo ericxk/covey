@@ -242,11 +242,14 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             self.ledger(self, delivered, execution_status)
 
     def failure_fields(self):
-        """Why the turn did not succeed, for its record (core/failure.py failure_view reads them); {} when it did."""
+        """Why the turn did not succeed, for its record (core/failure.py failure_view reads them); {} when it did. A turn
+        that failed after its verified reply was saved says why too (a transport that closed as it ended): its card and
+        core/failure.py failure_code go by the saved reply first, but a record that says failed always names its code,
+        root_failed when nothing more is known."""
         turn = self.turn
         outcome = getattr(turn, "outcome", None)
         policy = getattr(outcome, "policy_event", None) is not None
-        if not (turn.status == "failed" or (turn.status == "cancelled" and policy)) or turn.verified_delivery is not None:
+        if not (turn.status == "failed" or (turn.status == "cancelled" and policy and turn.verified_delivery is None)):
             return {}  # Done, or stopped by the owner: no reason to give.
         code = str(getattr(outcome, "error_code", "") or "root_failed") if outcome is not None else "root_failed"
         return {"failure_code": code, "failure_detail": str(getattr(turn, "failure_detail", "") or ""),

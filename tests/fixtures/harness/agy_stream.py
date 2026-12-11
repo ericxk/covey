@@ -37,8 +37,8 @@ if scenario == "model-gone":
           'model "gemini-4-neon" PRIVATE_DETAIL', file=sys.stderr); sys.exit(1)
 if scenario == "crash":
     print("panic: runtime error: index out of range [3] with length 3", file=sys.stderr); sys.exit(2)
-if scenario in ("steer", "steer-between", "hang") and "--conversation" in args:
-    scenario = "ok"  # The process after the supplement (or after the hung request): the turn goes on and ends.
+if scenario in ("steer", "steer-between", "hang", "lost") and "--conversation" in args:
+    scenario = "ok"  # The process after the supplement (or after the hung or lost request): the turn goes on and ends.
 if scenario in ("steer", "steer-between", "hang", "hang-always"):
     import signal
 
@@ -192,6 +192,14 @@ if scenario == "steer-between":
 emit({"event": "step_update", "step_update": {"conversation_id": "99999999-2222-4333-8444-555555555555",
                                               "step_index": 0, "state": "DONE", "step_type": "agent_response",
                                               "text_delta": "PRIVATE_SUBAGENT"}})
+if scenario in ("lost", "lost-always"):
+    # agy 1.5.27 (2026-12-09): a model request of the root's conversation answered NOT_FOUND, not retried by agy; its
+    # AGY_ERROR's error_id is the trajectory and the step, here step 401.
+    print("error: NOT_FOUND (code 404): Requested entity was not found.", file=sys.stderr)
+    print('AGY_ERROR: {"short_error":"NOT_FOUND (code 404): Requested entity was not found.","status":"NOT_FOUND",'
+          '"error_code":404,"code_kind":"http","retryable":false,"error_id":"5b2fbc50-0000-4000-8000-000000000000-401"}',
+          file=sys.stderr)
+    result("ERROR", error=""); sys.exit(3)
 if spent == "after-steps":
     result("ERROR", error="You have exhausted your quota on this model. PRIVATE_DETAIL"); sys.exit(1)
 if scenario == "busy":

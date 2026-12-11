@@ -45,6 +45,10 @@ POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bs
 # through): a passing fault of its server, retried as one (``outcome``). Before the conversation began it may be the account's
 # or the model's, and stays what the turn said.
 LOST_MIDWAY_RE = re.compile(r"\bNOT_FOUND\b|\(code 404\)")
+# agy's AGY_ERROR line names the request that failed ("error_id":"<trajectory>-<step>"): its step number is no status code.
+# A NOT_FOUND at step 401 read as a login (AUTH_RE's 401) stayed root_failed and was never retried (2026-12-09); one at step
+# 429 would read as a limit. What the error says is read without it (``error_words``, ``auth_failure``).
+ERROR_ID_RE = re.compile(r'"error_id"\s*:\s*"[^"]*"')
 # The model is not the account's, not with this budget, or no longer anyone's (agy 1.5.18: 'invalid model selection
 # (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for model …' once its list lost the model;
 # 'unknown model key MODEL_PLACEHOLDER_M535: model not found' resuming a conversation of a model gone). T872.
@@ -120,13 +124,22 @@ def stderr_lines(stderr):
 
 def auth_failure(stderr):
     """Whether agy stopped before its turn for want of a login (it prints its sign-in URL on stderr)."""
-    return bool(AUTH_RE.search(stderr or ""))
+    return bool(AUTH_RE.search(ERROR_ID_RE.sub("", stderr or "")))
 
 
 def error_words(rows, stderr) -> str:
-    """What agy said of a failure: its result's ``error`` and the error lines of its stderr (``AGY_ERROR``, ``error:``)."""
-    lines = [line for line in str(stderr or "").splitlines() if re.match(r"\s*(?:AGY_ERROR|error)\b", line, re.I)]
+    """What agy said of a failure: its result's ``error`` and the error lines of its stderr (``AGY_ERROR``, ``error:``),
+    an AGY_ERROR's ``error_id`` left out (ERROR_ID_RE)."""
+    lines = [ERROR_ID_RE.sub("", line) for line in str(stderr or "").splitlines()
+             if re.match(r"\s*(?:AGY_ERROR|error)\b", line, re.I)]
     return "\n".join([str((rows.result or {}).get("error") or ""), *lines[-STDERR_LINES:]]).strip()
+
+
+def lost_midway(rows, stderr) -> bool:
+    """Whether a failed process lost one model request of its conversation under way to a NOT_FOUND of Google's
+    (LOST_MIDWAY_RE): the steps before it are done and kept, so backends/agy/runtime.py goes on in the same conversation
+    once before the turn fails as a server fault."""
+    return rows.sid is not None and bool(LOST_MIDWAY_RE.search(error_words(rows, stderr)))
 
 
 def outcome(rows, rc, stderr, cancel_event):
