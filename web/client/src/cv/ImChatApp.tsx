@@ -59,6 +59,7 @@ import {
   chatPreview,
   collectMessagesImageRefs,
   computePinnedCollapse,
+  computeVisibleMemberAvatarKeys,
   dateDividerLabel,
   dedupeLinkCards,
   detectAtTrigger,
@@ -69,6 +70,7 @@ import {
   formatDuration,
   formatGroupMemberSummary,
   formatImMessageDraft,
+  IM_MEMBER_VISIBLE_AVATARS,
   imChatMemory,
   groupDisplayMessages,
   highlightQuerySegments,
@@ -285,27 +287,38 @@ const AttachmentCard: React.FC<{
   );
 };
 
-/** 聊天里的一张图：固定比例骨架不塌成细竖条，滚到眼前换图，点击接入同消息/同会话多图灯箱，拿不到退回可重试附件卡 */
+/** 聊天里的一张图：首帧同步读内存缓存去闪烁，未命中再按固定比例骨架滚到眼前换图，拿不到退回可重试附件卡 */
 const ChatImage: React.FC<{
+  cacheScope: string;
   att: ImAttachment;
   chatId: string;
   msgId: string;
   aspectRatio?: number;
   fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
   onOpenLightbox?: (msgId: string, resourceKey: string, loaded?: ImMediaImage) => void;
-}> = React.memo(function ChatImage({ att, chatId, msgId, aspectRatio, fetchMedia, onOpenLightbox }) {
+}> = React.memo(function ChatImage({ cacheScope, att, chatId, msgId, aspectRatio, fetchMedia, onOpenLightbox }) {
   const latest = useRef({ att, fetchMedia });
   latest.current = { att, fetchMedia };
   const resourceKey: string = att.resourceKey ?? '';
+  const cachedKey: string = cacheScope && chatId && msgId && resourceKey
+    ? mediaKey(cacheScope, chatId, msgId, resourceKey)
+    : '';
   const boxRef = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState<boolean>(false);
-  const [image, setImage] = useState<ImMediaImage | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; image: ImMediaImage } | null>(() => {
+    const hit = cachedKey ? imChatMemory.image(cachedKey) : undefined;
+    return hit ? { key: cachedKey, image: hit } : null;
+  });
+  const image: ImMediaImage | null =
+    (loaded && loaded.key === cachedKey ? loaded.image : null)
+    ?? (cachedKey ? (imChatMemory.image(cachedKey) ?? null) : null);
+  const [near, setNear] = useState<boolean>(() => Boolean(image));
   const [reason, setReason] = useState<string>('');
   const [round, setRound] = useState<number>(0);
 
   useEffect(() => {
+    if (image || near) return undefined;
     const el: HTMLDivElement | null = boxRef.current;
-    if (!el || near) return undefined;
+    if (!el) return undefined;
     if (typeof IntersectionObserver === 'undefined') {
       setNear(true);
       return undefined;
@@ -315,21 +328,21 @@ const ChatImage: React.FC<{
     }, { rootMargin: '240px 0px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [near]);
+  }, [image, near]);
 
   useEffect(() => {
-    if (!near) return undefined;
+    if (!near || image) return undefined;
     let live = true;
     setReason('');
     void latest.current.fetchMedia(chatId, msgId, latest.current.att).then((res) => {
       if (!live) return;
-      if (res.image) setImage(res.image);
+      if (res.image) setLoaded({ key: cachedKey, image: res.image });
       else setReason(res.reason || '图片没取到');
     });
     return () => {
       live = false;
     };
-  }, [near, chatId, msgId, resourceKey, round]);
+  }, [near, image, cachedKey, chatId, msgId, resourceKey, round]);
 
   if (image) {
     const imgNote: string | undefined = att.name && att.name !== '[图片]' && att.name !== '图片' ? att.name : undefined;
@@ -419,6 +432,7 @@ function renderRichSpans(spans: readonly ImRichSpan[]): React.ReactNode {
 
 /** 富文本消息块视图：保留加粗/斜体/代码/代码块/列表/引用/链接及图文原始穿插顺序 */
 const ImRichBlocksView: React.FC<{
+  cacheScope: string;
   blocks: readonly ImRichBlock[];
   chatId: string;
   msgId: string;
@@ -428,6 +442,7 @@ const ImRichBlocksView: React.FC<{
   clamped?: boolean;
   isEdited?: boolean;
 }> = React.memo(function ImRichBlocksView({
+  cacheScope,
   blocks,
   chatId,
   msgId,
@@ -504,6 +519,7 @@ const ImRichBlocksView: React.FC<{
             <div key={idx} className="im-rich-img">
               {canSeeImages && chatId ? (
                 <ChatImage
+                  cacheScope={cacheScope}
                   att={att}
                   chatId={chatId}
                   msgId={msgId}
@@ -829,6 +845,7 @@ const ImMessageRow: React.FC<{
                   ? (blk: Extract<ImCardBlock, { type: 'image' }>) =>
                       blk.resourceKey ? (
                         <ChatImage
+                          cacheScope={cacheScope}
                           att={{
                             kind: 'image',
                             name: blk.alt || '图片',
@@ -893,6 +910,7 @@ const ImMessageRow: React.FC<{
                 <p className="im-msg-text">（该消息已撤回或删除）</p>
               ) : hasRichBlocks && m.richBlocks ? (
                 <ImRichBlocksView
+                  cacheScope={cacheScope}
                   blocks={m.richBlocks}
                   chatId={selectedChatId}
                   msgId={m.msgId}
@@ -955,6 +973,7 @@ const ImMessageRow: React.FC<{
                         canSeeImages && selectedChatId ? (
                           <ChatImage
                             key={`${att.resourceKey}-${aIdx}`}
+                            cacheScope={cacheScope}
                             att={att}
                             chatId={selectedChatId}
                             msgId={m.msgId}
@@ -1194,6 +1213,7 @@ interface ImComposerProps {
   membersTruncated: boolean;
   membersTruncatedNotice: string;
   ensureMembersLoaded: (chatId: string) => Promise<void>;
+  requestAvatars: (keys: readonly string[], opts?: { priority?: boolean }) => void;
   onSendMessage: (text: string, mentions: readonly PluginImMention[], files?: readonly SayFile[]) => Promise<unknown>;
   onCreateTopic: (title: string, text: string, mentions: readonly PluginImMention[], files?: readonly SayFile[]) => Promise<unknown>;
   onDraftPreviewsChange: (previews: Map<string, string>) => void;
@@ -1231,6 +1251,7 @@ const ImComposer = React.memo(
       membersTruncated,
       membersTruncatedNotice,
       ensureMembersLoaded,
+      requestAvatars,
       onSendMessage,
       onCreateTopic,
       onDraftPreviewsChange,
@@ -1244,6 +1265,7 @@ const ImComposer = React.memo(
     const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
     const [mentionForceOpen, setMentionForceOpen] = useState<boolean>(false);
     const [mentionIdx, setMentionIdx] = useState<number>(0);
+    const [mentionScrollStart, setMentionScrollStart] = useState<number>(0);
 
     const composerRef = useRef<HTMLTextAreaElement>(null);
     const topicTitleRef = useRef<HTMLInputElement>(null);
@@ -1367,7 +1389,19 @@ const ImComposer = React.memo(
 
     useEffect(() => {
       setMentionIdx(0);
+      setMentionScrollStart(0);
     }, [mentionTrigger?.query, mentionOpen]);
+
+    // 仅在打开 @ 选人框时为视口可见的约 12 名群成员按需请求头像，绝不触发全量成员头像风暴
+    useEffect(() => {
+      if (!mentionOpen || !filteredMembers.length) return;
+      const start: number =
+        mentionIdx >= mentionScrollStart && mentionIdx < mentionScrollStart + IM_MEMBER_VISIBLE_AVATARS
+          ? mentionScrollStart
+          : Math.max(0, mentionIdx - 2);
+      const keys: string[] = computeVisibleMemberAvatarKeys(filteredMembers, start, IM_MEMBER_VISIBLE_AVATARS);
+      if (keys.length) requestAvatars(keys, { priority: true });
+    }, [filteredMembers, mentionIdx, mentionOpen, mentionScrollStart, requestAvatars]);
 
     const closeMentionPopup = useCallback((): void => {
       setMentionTrigger(null);
@@ -1622,6 +1656,10 @@ const ImComposer = React.memo(
             role="listbox"
             aria-label="选择要提及的群成员"
             data-testid="im-mention-pop"
+            onScroll={(e: React.UIEvent<HTMLDivElement>) => {
+              const estStart: number = Math.max(0, Math.floor(e.currentTarget.scrollTop / 36) - 1);
+              if (estStart !== mentionScrollStart) setMentionScrollStart(estStart);
+            }}
           >
             <div className="im-mention-hd">
               <span>选择要 @ 的人</span>
@@ -2119,11 +2157,7 @@ export const ImChatApp: React.FC<{
       : 'none';
   const drawerAtts = useAttachments(`im:${app.key}:drawer:${im.drawerThread?.threadId || 'none'}`);
 
-  // 仅在宽屏双栏时自动选中首条；手机端与 <= 639px 窄分屏停在会话列表，点返回不弹回
-  useEffect(() => {
-    if (singlePane || im.selectedChatId || im.draftDm || !im.chats.length) return;
-    im.selectChat(im.chats[0].chatId, im.chats[0]);
-  }, [singlePane, im.chats, im.draftDm, im.selectChat, im.selectedChatId]);
+  // 桌面与手机首开消息页均停在空态，不自动选中首条会话，避免未经点击就清除未读红点与抢拉消息流
 
   useEffect(() => {
     setActsMsgId('');
@@ -2743,6 +2777,7 @@ export const ImChatApp: React.FC<{
                 ? (blk: Extract<ImCardBlock, { type: 'image' }>) =>
                     blk.resourceKey ? (
                       <ChatImage
+                        cacheScope={im.cacheScope}
                         att={{
                           kind: 'image',
                           name: blk.alt || '图片',
@@ -2789,6 +2824,7 @@ export const ImChatApp: React.FC<{
         ) : hasRichBlocks && m.richBlocks ? (
           <>
             <ImRichBlocksView
+              cacheScope={im.cacheScope}
               blocks={m.richBlocks}
               chatId={im.selectedChatId}
               msgId={m.msgId}
@@ -2879,6 +2915,7 @@ export const ImChatApp: React.FC<{
                 return (
                   <ChatImage
                     key={`${att.resourceKey}-${aIdx}`}
+                    cacheScope={im.cacheScope}
                     att={att}
                     chatId={im.selectedChatId}
                     msgId={m.msgId}
@@ -3334,8 +3371,12 @@ export const ImChatApp: React.FC<{
               ) : null}
 
               {!hasActivePane ? (
-                <div className="im-empty-pane">
+                <div className="im-empty-pane" data-testid="im-empty-pane">
+                  <span className="im-empty-pane-ico" aria-hidden="true">
+                    <MessageCircle />
+                  </span>
                   <p className="im-empty-pane-title">选一个会话看消息</p>
+                  <p className="im-empty-pane-sub">点击左侧会话后再加载正文并清除本页未读红点</p>
                 </div>
               ) : (
                 <>
@@ -3954,6 +3995,7 @@ export const ImChatApp: React.FC<{
                     membersTruncated={im.membersTruncated}
                     membersTruncatedNotice={im.membersTruncatedNotice}
                     ensureMembersLoaded={im.ensureMembersLoaded}
+                    requestAvatars={im.requestAvatars}
                     onSendMessage={im.sendMessage}
                     onCreateTopic={im.createTopic}
                     onDraftPreviewsChange={setDraftPreviews}

@@ -22,7 +22,7 @@ export const AppBody: React.FC<{ ErrorRender: ErrorRenderer }> = ({ ErrorRender 
   </ErrorBoundary>
 );
 
-/** 首行并行预取快照，并同时读本地快照与未确认操作（IndexedDB，最多等 150 毫秒）再画：冷启第一帧就有上次的看板、大厅、最近话题及待确认发件 */
+/** 首行并行预取快照（直达 /apps/ 应用页时自动跳过，避免抢占应用首屏带宽），并同时读本地快照与未确认操作（IndexedDB，最多等 150 毫秒）再画 */
 export function mountApp(app: React.ReactElement): void {
   prefetchBootSnapshot();
   const opsReady: Promise<number> = primePendingOps();

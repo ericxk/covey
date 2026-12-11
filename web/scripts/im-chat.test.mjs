@@ -224,11 +224,12 @@ test('工作签、分屏、手机动效、快照节拍与 ⌘K 完整接入 /app
     items: ['copyLink'],
   });
 
-  // 手机二级全屏隐藏底栏 + 推入动效 + 快照安静节拍
+  // 手机二级全屏隐藏底栏 + 推入动效 + 应用页快照降频至 60 秒
   assert.equal(PM.hidePhoneTabs('/apps/team-chat/chat'), true);
   assert.equal(PM.motionOf('/lobby', '/apps/team-chat/chat', false, true), 'push');
   assert.equal(PM.motionOf('/apps/team-chat/chat', '/lobby', true, true), 'back');
-  assert.equal(SM.pollPage('/apps/team-chat/chat'), 'quiet');
+  assert.equal(SM.pollPage('/apps/team-chat/chat'), 'app');
+  assert.equal(SM.pagePollMs(SM.calibStart(), 'app', 1000, true), SM.APP_SNAPSHOT_POLL_MS);
 
   // ⌘K 接入应用（未传 apps 时不增加空分组，传入 apps 时命中折叠应用）
   const apps = WA.collectWorkbenchApps(samplePluginIndex());
@@ -1433,4 +1434,264 @@ test('中文行内艾特、localStorage 草稿持久化与 [草稿] 摘要、分
   assert.ok(chatSrc.includes('仅回话题'), '话题抽屉提示文案应紧凑为「仅回话题」防 360/390 截断');
   assert.equal(chatSrc.includes('仅回复当前话题'), false, '不再使用在 360px/390px 会截断成仅回…的长文案');
   assert.ok(chatSrc.includes('truncated: !hasChatOwnSplit && im.membersTruncated'), '群头栏人数须把成员截断标记传给 formatGroupMemberSummary');
+});
+
+test('直达应用页快照止血：跳过首屏预取、识别托管子路径前缀、降频至 60 秒且交互不触发 2 秒补拉', () => {
+  assert.equal(SM.APP_SNAPSHOT_POLL_MS, 60_000);
+  assert.equal(SM.appRelativePathname('/app/app_demo/apps/team-chat/messages'), '/apps/team-chat/messages');
+  assert.equal(SM.appRelativePathname('/app/app_demo'), '/');
+  assert.equal(SM.appRelativePathname('/apps/team-chat/messages'), '/apps/team-chat/messages');
+
+  assert.equal(SM.isAppsPathname('/apps/team-chat/messages'), true);
+  assert.equal(SM.isAppsPathname('/app/app_demo/apps/team-chat/messages'), true);
+  assert.equal(SM.isAppsPathname('/'), false);
+  assert.equal(SM.isAppsPathname('/app/app_demo/'), false);
+
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/apps/team-chat/messages'), true);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/app/app_demo/apps/team-chat/messages'), true);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/pair'), true);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/app/app_demo/pair'), true);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/'), false);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/butler'), false);
+  assert.equal(SM.shouldSkipBootSnapshotPrefetch('/app/app_demo/topics/t1'), false);
+
+  assert.equal(SM.pollPage('/app/app_demo/apps/team-chat/messages'), 'app');
+  assert.equal(SM.pickPollPage(['/apps/team-chat/messages']), 'app');
+  assert.equal(SM.pickPollPage(['/apps/team-chat/messages', '/settings']), 'quiet');
+  assert.equal(SM.pickPollPage(['/apps/team-chat/messages', '/butler']), 'conv');
+  assert.equal(SM.pickPollPage(['/apps/team-chat/messages', '/']), 'board');
+
+  const c = SM.calibStart();
+  assert.equal(SM.pagePollMs(c, 'app', 500, true), 60_000);
+  assert.equal(SM.pagePollMs(SM.calibFailed(c, 0), 'app', 500, true), 60_000);
+
+  const snapHookSrc = readFileSync(new URL('../client/src/hooks/use-snapshot.ts', import.meta.url), 'utf8');
+  assert.ok(snapHookSrc.includes('if (shouldSkipBootSnapshotPrefetch(window.location.pathname)) return;'), 'prefetchBootSnapshot 必须跳过 /apps/ 与 /pair');
+  assert.ok(snapHookSrc.includes("if (page === 'app') return;"), '停留在应用页时 onTouch 不得触发 2 秒补拉');
+  assert.ok(snapHookSrc.includes('isAppsPathname(window.location.pathname)'), '直达应用页判定必须兼容托管子路径前缀');
+});
+
+test('切群按需拉成员头像、合并脏通知防连发、长轮询不断链、看图 4 并发去闪烁与三线协议字段', () => {
+  // 1) 视口可见成员头像裁剪（最多 12 人、去重、支持滚动窗口）
+  const manyMembers = Array.from({ length: 40 }, (_, i) => ({
+    id: `u_${i}`,
+    name: `成员${i}`,
+    kind: 'user',
+    subtitle: '',
+    avatarKey: i % 5 === 0 ? '' : `av_${i === 2 ? 1 : i}`,
+  }));
+  const firstWin = IM.computeVisibleMemberAvatarKeys(manyMembers, 0);
+  assert.equal(IM.IM_MEMBER_VISIBLE_AVATARS, 12);
+  assert.ok(firstWin.length <= 12 && firstWin.length > 0);
+  assert.equal(new Set(firstWin).size, firstWin.length);
+  const scrolledWin = IM.computeVisibleMemberAvatarKeys(manyMembers, 20, 12);
+  assert.ok(scrolledWin.every((k) => Number(k.slice(3)) >= 20 && Number(k.slice(3)) < 32));
+
+  // 2) 长轮询健康时列表轮询退让到 45 秒
+  assert.equal(IM.IM_CHAT_LIST_POLL_LONGPOLL_MS, 45_000);
+  assert.deepEqual(
+    IM.computeImPollIntervals({ visible: true, active: true, hasSelectedChat: true, dirtyHintRealtime: true, dirtyLongPollOk: true }),
+    { msgMs: 12_000, listMs: 45_000 },
+  );
+
+  // 3) 切回缓存会话 after_msg_id 增量合并：空返回保缓存、少量无重叠追加、重叠保留更早历史、满页断档换新
+  const mk = (id, ts) => ({
+    msgId: id,
+    sender: { id: 'u', name: '甲', kind: 'user', isSelf: false, avatarKey: '' },
+    msgType: 'text',
+    text: id,
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: ts,
+    deleted: false,
+    openUrl: null,
+  });
+  const cached = [mk('m1', 1), mk('m2', 2), mk('m3', 3)];
+  assert.deepEqual(IM.mergeIncrementalRefresh(cached, [], 30).messages.map((x) => x.msgId), ['m1', 'm2', 'm3']);
+  const inc = IM.mergeIncrementalRefresh(cached, [mk('m4', 4), mk('m5', 5)], 30);
+  assert.equal(inc.keptOlder, true);
+  assert.deepEqual(inc.messages.map((x) => x.msgId), ['m1', 'm2', 'm3', 'm4', 'm5']);
+  const fullGap = IM.mergeIncrementalRefresh(
+    cached,
+    Array.from({ length: 30 }, (_, i) => mk(`n${i}`, 100 + i)),
+    30,
+  );
+  assert.equal(fullGap.keptOlder, false);
+  assert.equal(fullGap.messages.length, 30);
+
+  // 4) useImChat / ImChatApp / api.interface 源码守卫
+  const hookSrc = readCv('useImChat.ts');
+  assert.ok(hookSrc.includes('const MEDIA_CONCURRENCY = 4;'), '看图并发应提升到 4');
+  assert.equal(hookSrc.includes('ensureMembersLoaded(selectedChatId, { silent: true })'), false, '切群不得 450ms 自动拉成员');
+  assert.ok(hookSrc.includes('membersInFlightRef'), 'im_members 须按 chatId 单飞去重');
+  assert.equal(hookSrc.includes('...members.map('), false, '群成员头像不得全量后台入队');
+  assert.ok(hookSrc.includes('drawerNextCursorRef.current') && hookSrc.includes('drawerHasMoreRef.current'), 'fetchDrawerMessages 须通过 ref 读游标');
+  assert.ok(hookSrc.includes('dirtyLongPollOkRef.current'), '长轮询健康时须屏蔽 dirtyRev 重复触发 im_chats');
+  assert.ok(hookSrc.includes('force_refresh: true') && hookSrc.includes('forceRefreshUnsupportedRef'), '手动刷新须传 force_refresh 并兼容老服务端回退');
+  assert.ok(hookSrc.includes("(mode === 'append' || incrementalRefresh) && latestMsgIdRef.current"), '切回缓存普通会话须传 after_msg_id');
+  assert.ok(hookSrc.includes("(mode === 'append' || incrementalRefresh) && latestThreadPosRef.current > 0"), '切回缓存话题群须传 after_thread_pos');
+
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('imChatMemory.image(cachedKey)'), 'ChatImage 首帧须同步读内存缓存去闪烁');
+  assert.ok(chatSrc.includes('data-testid="im-empty-pane"'), '桌面首开须展示空态右栏，不自动选中首条会话');
+  assert.equal(chatSrc.includes('im.selectChat(im.chats[0].chatId)'), false, '桌面首开不得自动选中首条未读会话');
+  assert.ok(chatSrc.includes('computeVisibleMemberAvatarKeys') && chatSrc.includes('requestAvatars'), '@ 选人框须按视口约 12 人按需拉头像');
+
+  const apiSrc = readFileSync(new URL('../shared/api.interface.ts', import.meta.url), 'utf8');
+  assert.ok(apiSrc.includes('force_refresh?: boolean;'));
+  assert.ok(apiSrc.includes('PluginImChatsSummary'));
+  assert.ok(apiSrc.includes('summary?: PluginImChatsSummary;'));
+});
+
+test('四处未读缺陷修复：活跃会话已读合并、页内 Tab 恒定计数、侧栏低频保活与并发乐观地板防闪回', () => {
+  const row = (id, over = {}) => ({
+    chatId: id,
+    chatType: 'group',
+    title: id,
+    subtitle: '',
+    avatarFallback: '群',
+    avatarKey: '',
+    mention: 'none',
+    lastSenderName: '',
+    peerId: '',
+    peerKind: '',
+    muted: false,
+    external: false,
+    unreadHint: 'none',
+    unreadCount: 0,
+    lastSnippet: '',
+    lastTs: '',
+    dirty: false,
+    openUrl: null,
+    ...over,
+  });
+
+  // 1) mergeMarkReadSource：列表已先被本地乐观清零时，仍按调用方 hint 识别新未读并推进游标
+  const clearedInList = row('c1', { unreadCount: 0, unreadHint: 'none', lastPos: 150, localReadPos: 150 });
+  const freshHint = row('c1', { unreadCount: 2, unreadHint: 'count', lastPos: 150, localReadPos: 148, mention: 'me' });
+  const merged = IM.mergeMarkReadSource(clearedInList, freshHint);
+  assert.equal(merged.hasUnread, true);
+  assert.equal(merged.prevUnread, 2);
+  assert.equal(merged.prevMention, 'me');
+  assert.equal(merged.prevLocalReadPos, 148);
+  assert.equal(merged.targetReadPos, 150);
+
+  const alreadyRead = IM.mergeMarkReadSource(
+    row('c2', { unreadCount: 0, lastPos: 100, localReadPos: 100 }),
+    row('c2', { unreadCount: 0, lastPos: 100, localReadPos: 100 }),
+  );
+  assert.equal(alreadyRead.hasUnread, false);
+
+  // 2) im.chats summary 解析 + im.mark_read badge 解析
+  const parsedList = IM.parseImChatsResult({
+    chats: [],
+    summary: {
+      unread_unmuted_chats: 18,
+      unread_all_chats: 40,
+      mention_unmuted_chats: 3,
+      mention_all_chats: 7,
+      total_unmuted_unread: 52,
+    },
+  });
+  assert.deepEqual(parsedList.summary, {
+    unreadUnmutedChats: 18,
+    unreadAllChats: 40,
+    mentionUnmutedChats: 3,
+    mentionAllChats: 7,
+    totalUnmutedUnread: 52,
+  });
+  const markWithBadge = IM.parseImMarkReadResult({ ok: true, chat_id: 'c1', total_unmuted_unread: 0, badge: { tone: 'fail' } });
+  assert.equal(markWithBadge.hasBadge, true);
+  assert.deepEqual(markWithBadge.badge, { tone: 'fail' });
+  const markNullBadge = IM.parseImMarkReadResult({ ok: true, chat_id: 'c1', total_unmuted_unread: 0, badge: null });
+  assert.equal(markNullBadge.hasBadge, true);
+  assert.equal(markNullBadge.badge, null);
+  const markOldServer = IM.parseImMarkReadResult({ ok: true, chat_id: 'c1', total_unmuted_unread: 5 });
+  assert.equal(markOldServer.hasBadge, false);
+
+  // 3) 页内「未读」「@我」Tab 计数：优先后端 summary，切 Tab 绝不从 18 跳 40；旧后端回退按全部基线且剔除静音
+  const tabWithSummary = IM.computeImTabCounts({
+    summary: parsedList.summary,
+    chats: Array.from({ length: 40 }, (_, i) => row(`u${i}`, { unreadCount: 1, unreadHint: 'count', muted: i >= 18 })),
+    pinned: [],
+    localClearedUnmutedIds: new Set(['u0']),
+    localClearedMentionIds: new Set(['u0']),
+  });
+  assert.deepEqual(tabWithSummary, { unreadChatsCount: 17, mentionChatsCount: 2 });
+
+  const allBaseline = [
+    row('a1', { unreadCount: 3, unreadHint: 'count', muted: false, mention: 'me' }),
+    row('a2', { unreadCount: 9, unreadHint: 'count', muted: true, mention: 'me' }),
+  ];
+  const unreadTabSubset = [
+    ...allBaseline,
+    ...Array.from({ length: 20 }, (_, i) => row(`m${i}`, { unreadCount: 5, unreadHint: 'count', muted: true })),
+  ];
+  assert.deepEqual(
+    IM.computeImTabCounts({ summary: undefined, chats: unreadTabSubset, pinned: [], allChats: allBaseline, allPinned: [] }),
+    { unreadChatsCount: 1, mentionChatsCount: 1 },
+    '旧后端切到未读 Tab 时以全部视图非静音基线为准，静音群不抬高计数',
+  );
+
+  // 4) 侧栏红点乐观地板：15s 防旧快照闪回、新 dirty_rev 释放、并发失败局部回滚、不误删纯红点、99+ 不暴跌
+  const store = new Map();
+  const baseIndex = (badge, dirtyRev = 10) => ({
+    items: [
+      {
+        id: 'team-chat',
+        name: '团队聊天',
+        version: '1.0.0',
+        enabled: true,
+        status: 'running',
+        auth_state: 'ready',
+        attention: false,
+        workbench: [
+          { entry_id: 'chat', title: '消息', template: 'im_chat', badge, dirty_rev: dirtyRev },
+        ],
+      },
+    ],
+    summary: { total: 1, enabled: 1, running: 1, need_attention: 0 },
+  });
+
+  // 并发 A（扣 3）与 B（扣 2）
+  const p1 = WA.patchWorkbenchEntryBadge(baseIndex({ text: '10', tone: 'fail' }).items[0].workbench[0], { deltaUnmuted: 3 });
+  assert.equal(p1.entry.badge?.text, '7');
+  assert.equal(p1.appliedNumericDelta, 3);
+  WA.registerBadgeOptimisticDelta(store, 'team-chat/chat', { opId: 'opA', deltaUnmuted: 3, appliedNumericDelta: 3, baseDirtyRev: 10 }, 1000);
+  WA.registerBadgeOptimisticDelta(store, 'team-chat/chat', { opId: 'opB', deltaUnmuted: 2, appliedNumericDelta: 2, baseDirtyRev: 10 }, 1050);
+
+  // 在途期间旧快照（仍是 10）拉回时被地板压到 5，不闪回 10
+  const flooredInFlight = WA.applyBadgeOptimisticFloors(baseIndex({ text: '10', tone: 'fail' }, 10), store, 2000);
+  assert.equal(flooredInFlight.items[0].workbench[0].badge?.text, '5');
+
+  // A 失败局部回滚，仅退回 3；B 仍保留在途扣减 2
+  assert.equal(WA.rollbackBadgeOptimisticOp(store, 'team-chat/chat', 'opA', 2100), 3);
+  const afterRollbackA = WA.applyBadgeOptimisticFloors(baseIndex({ text: '10', tone: 'fail' }, 10), store, 2200);
+  assert.equal(afterRollbackA.items[0].workbench[0].badge?.text, '8');
+
+  // B 成功确认总数为 8，短窗口内旧快照 10 仍被压在 8，新 dirty_rev=11 到达后放行新红点 12
+  WA.confirmBadgeOptimisticOp(store, 'team-chat/chat', 'opB', { exactTotal: 8, baseDirtyRev: 10 }, 2300);
+  assert.equal(WA.applyBadgeOptimisticFloors(baseIndex({ text: '10', tone: 'fail' }, 10), store, 5000).items[0].workbench[0].badge?.text, '8');
+  assert.equal(WA.applyBadgeOptimisticFloors(baseIndex({ text: '12', tone: 'fail' }, 11), store, 6000).items[0].workbench[0].badge?.text, '12');
+
+  // 纯红点不因 exactTotal=0 被误删，仅在显式 hasBadge + badge: null 时清掉
+  const dotEntry = baseIndex({ tone: 'fail' }).items[0].workbench[0];
+  assert.equal(WA.patchWorkbenchEntryBadge(dotEntry, { exactTotal: 0 }).changed, false);
+  assert.equal(WA.patchWorkbenchEntryBadge(dotEntry, { hasBadge: true, badge: null }).entry.badge, undefined);
+
+  // 99+ 无全量总数时乐观扣减保持 99+ 不暴跌
+  const capEntry = baseIndex({ text: '99+', tone: 'fail' }).items[0].workbench[0];
+  assert.equal(WA.patchWorkbenchEntryBadge(capEntry, { deltaUnmuted: 2 }).entry.badge?.text, '99+');
+  assert.equal(WA.patchWorkbenchEntryBadge(capEntry, { deltaUnmuted: 2, knownExactTotal: 100 }).entry.badge?.text, '98');
+
+  // 5) 非应用页侧栏低频保活源码守卫
+  const sideSrc = readCv('Sidebar.tsx');
+  const mobSrc = readCv('MobileLobbyPage.tsx');
+  const plugHookSrc = readFileSync(new URL('../client/src/hooks/use-plugins.ts', import.meta.url), 'utf8');
+  assert.ok(sideSrc.includes("usePluginsIndex(supported, 'ambient')"), '桌面侧栏须启用低频插件索引刷新');
+  assert.ok(mobSrc.includes("usePluginsIndex(supported, 'ambient')"), '手机首页应用条须启用低频插件索引刷新');
+  assert.ok(plugHookSrc.includes('PLUGINS_INDEX_AMBIENT_POLL_MS = 30_000'));
+  assert.ok(plugHookSrc.includes('refetchOnWindowFocus: poll === true || (ambient && active)'));
+  assert.ok(plugHookSrc.includes('applyBadgeOptimisticFloors(raw.data, badgeOptimisticFloors)'));
 });

@@ -375,7 +375,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
   const loc = useLocation();
   const ops = useSettings().data?.data?.ops;
   const supported: boolean = pluginsSupported(ops);
-  const idx = usePluginsIndex(supported, false);
+  const idx = usePluginsIndex(supported, 'ambient');
   const prefs = useWorkbenchAppsPrefs();
   const [arranging, setArranging] = useState<boolean>(false);
 

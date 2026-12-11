@@ -16,6 +16,8 @@ import type {
   PluginImMention,
   PluginImSendResult,
   PluginImTarget,
+  PluginWorkbenchBadge,
+  PluginWorkbenchBadgeTone,
   PluginWorkbenchRpcResult,
   SayFile,
 } from '@shared/api.interface';
@@ -27,6 +29,8 @@ export type ImChatFilter = PluginImChatFilter;
 export const IM_MSG_POLL_ACTIVE_MS = 3_000;
 export const IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000;
 export const IM_CHAT_LIST_POLL_MS = 10_000;
+export const IM_CHAT_LIST_POLL_LONGPOLL_MS = 45_000;
+export const IM_MEMBER_VISIBLE_AVATARS = 12;
 export const IM_DIRTY_DEBOUNCE_MS = 250;
 export const IM_MUTED_DIRTY_MERGE_MS = 2_500;
 export const IM_SEARCH_LOCAL_DEBOUNCE_MS = 0;
@@ -201,6 +205,15 @@ export interface ImChatSummary {
   dirty: boolean;
   openUrl: string | null;
   matchSource?: 'local' | 'remote';
+}
+
+/** 后端 im.chats 响应可选携带的全量未读分组汇总，供页内 Tab 角标跨视图保持稳定 */
+export interface ImChatsSummary {
+  unreadUnmutedChats?: number;
+  unreadAllChats?: number;
+  mentionUnmutedChats?: number;
+  mentionAllChats?: number;
+  totalUnmutedUnread?: number;
 }
 
 /** 文件夹行：插件把一批会话收进去（如“折叠的会话”），列表里只占一行，点进去在左栏原地看里面的会话 */
@@ -1001,9 +1014,39 @@ function normalizeFolder(o: Record<string, unknown>, afterChatId: string): ImFol
   };
 }
 
+function normalizeChatsSummary(raw: unknown): ImChatsSummary | undefined {
+  const o = asObj(raw);
+  if (!Object.keys(o).length) return undefined;
+  const nonNeg = (v: unknown): number | undefined => {
+    const n = asNum(v);
+    return n !== undefined && n >= 0 ? Math.floor(n) : undefined;
+  };
+  const unreadUnmutedChats = nonNeg(o.unread_unmuted_chats);
+  const unreadAllChats = nonNeg(o.unread_all_chats);
+  const mentionUnmutedChats = nonNeg(o.mention_unmuted_chats);
+  const mentionAllChats = nonNeg(o.mention_all_chats);
+  const totalUnmutedUnread = nonNeg(o.total_unmuted_unread);
+  if (
+    unreadUnmutedChats === undefined
+    && unreadAllChats === undefined
+    && mentionUnmutedChats === undefined
+    && mentionAllChats === undefined
+    && totalUnmutedUnread === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(unreadUnmutedChats !== undefined ? { unreadUnmutedChats } : {}),
+    ...(unreadAllChats !== undefined ? { unreadAllChats } : {}),
+    ...(mentionUnmutedChats !== undefined ? { mentionUnmutedChats } : {}),
+    ...(mentionAllChats !== undefined ? { mentionAllChats } : {}),
+    ...(totalUnmutedUnread !== undefined ? { totalUnmutedUnread } : {}),
+  };
+}
+
 /**
  * 会话列表回包：`chats` 里按插件给的顺序混着会话行和文件夹行（`row_kind: "folder"`），文件夹记下它排在哪个会话后面；
- * 首页可带 `pinned`（置顶的会话行，按置顶顺序）。旧页面不认文件夹行（没有 chat_id）会自然跳过。
+ * 首页可带 `pinned`（置顶的会话行，按置顶顺序）以及全量聚合 `summary`。旧页面不认文件夹行（没有 chat_id）会自然跳过。
  */
 export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
   notModified: boolean;
@@ -1011,6 +1054,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
   folders: ImFolder[];
   pinned: ImChatSummary[] | null;
   pinnedTotal?: number;
+  summary?: ImChatsSummary;
   nextCursor: string;
   hasMore: boolean;
   rev: string;
@@ -1034,6 +1078,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
   }
   const rawPinned: unknown = (raw as Record<string, unknown> | undefined)?.pinned;
   const rawPinnedTotal: number | undefined = asNum((raw as Record<string, unknown> | undefined)?.pinned_total);
+  const summary: ImChatsSummary | undefined = normalizeChatsSummary((raw as Record<string, unknown> | undefined)?.summary);
   return {
     notModified: raw?.not_modified === true,
     chats,
@@ -1042,6 +1087,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
       ? rawPinned.map(normalizeChat).filter((c): c is ImChatSummary => c !== null)
       : null,
     ...(rawPinnedTotal !== undefined && rawPinnedTotal >= 0 ? { pinnedTotal: Math.floor(rawPinnedTotal) } : {}),
+    ...(summary ? { summary } : {}),
     nextCursor: asStr(raw?.next_cursor),
     hasMore: raw?.has_more === true,
     rev: asStr(raw?.rev),
@@ -1559,21 +1605,38 @@ export function parseImThreadMessagesResult(raw: PluginWorkbenchRpcResult | unde
   };
 }
 
+function normalizeOptionalRpcBadge(raw: unknown): PluginWorkbenchBadge | null | undefined {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const text: string = typeof o.text === 'string' ? o.text.trim().slice(0, 8) : '';
+  const tone: PluginWorkbenchBadgeTone | undefined =
+    o.tone === 'fail' || o.tone === 'wait' || o.tone === 'accent' || o.tone === 'neutral'
+      ? o.tone
+      : undefined;
+  if (!text && !tone) return null;
+  return { ...(text ? { text } : {}), ...(tone ? { tone } : {}) };
+}
+
 export function parseImMarkReadResult(raw: PluginWorkbenchRpcResult | undefined): {
   ok: boolean;
   chatId: string;
   localReadPos?: number;
   effectiveUnreadCount?: number;
   totalUnmutedUnread?: number;
+  hasBadge: boolean;
+  badge?: PluginWorkbenchBadge | null;
   error: ImRpcErrorInfo | null;
 } {
   const error = extractRpcError(raw);
   if (error) {
-    return { ok: false, chatId: '', error };
+    return { ok: false, chatId: '', hasBadge: false, error };
   }
   const localReadPos = asNum(raw?.local_read_pos);
   const effectiveUnreadCount = asNum(raw?.effective_unread_count);
   const totalUnmutedUnread = asNum(raw?.total_unmuted_unread);
+  const hasBadgeKey: boolean = Boolean(raw && typeof raw === 'object' && 'badge' in raw);
+  const badge = hasBadgeKey ? normalizeOptionalRpcBadge((raw as Record<string, unknown>).badge) : undefined;
   return {
     ok: raw?.ok !== false,
     chatId: asStr(raw?.chat_id),
@@ -1584,6 +1647,8 @@ export function parseImMarkReadResult(raw: PluginWorkbenchRpcResult | undefined)
     ...(totalUnmutedUnread !== undefined && totalUnmutedUnread >= 0
       ? { totalUnmutedUnread: Math.floor(totalUnmutedUnread) }
       : {}),
+    hasBadge: hasBadgeKey && badge !== undefined,
+    ...(hasBadgeKey && badge !== undefined ? { badge } : {}),
     error: null,
   };
 }
@@ -1655,6 +1720,161 @@ export function computeUnmutedUnreadTotal(
     else if (c.unreadHint === 'dot') total += 1;
   }
   return total;
+}
+
+/**
+ * 合并 markChatRead 的行快照来源：优先采用调用方传入的最新行（hint），并与当前列表行（stored）取较大未读数与消息位置。
+ * 解决活跃会话收到新消息时，列表先被 applyReadFloors 乐观清零导致后续微任务 markChatRead 误判 hasUnread=false 的问题。
+ */
+export function mergeMarkReadSource(
+  stored: ImChatSummary | undefined,
+  hint: ImChatSummary | undefined,
+): {
+  hasUnread: boolean;
+  prevUnread: number;
+  prevUnreadAt?: number;
+  prevHint: ImChatSummary['unreadHint'];
+  prevMention: ImChatSummary['mention'];
+  prevDirty: boolean;
+  prevMuted: boolean;
+  prevLocalReadPos: number;
+  targetReadPos: number;
+} {
+  if (!stored && !hint) {
+    return {
+      hasUnread: false,
+      prevUnread: 0,
+      prevHint: 'none',
+      prevMention: 'none',
+      prevDirty: false,
+      prevMuted: false,
+      prevLocalReadPos: 0,
+      targetReadPos: 0,
+    };
+  }
+  const s = stored;
+  const h = hint;
+  const prevUnread: number = Math.max(s?.unreadCount ?? 0, h?.unreadCount ?? 0);
+  const prevUnreadAt: number | undefined =
+    h?.unreadAtCount !== undefined || s?.unreadAtCount !== undefined
+      ? Math.max(s?.unreadAtCount ?? 0, h?.unreadAtCount ?? 0)
+      : undefined;
+  const prevHint: ImChatSummary['unreadHint'] =
+    h?.unreadHint === 'count' || s?.unreadHint === 'count'
+      ? 'count'
+      : h?.unreadHint === 'dot' || s?.unreadHint === 'dot'
+        ? 'dot'
+        : 'none';
+  const prevMention: ImChatSummary['mention'] =
+    h?.mention === 'me' || s?.mention === 'me'
+      ? 'me'
+      : h?.mention === 'all' || s?.mention === 'all'
+        ? 'all'
+        : 'none';
+  const prevDirty: boolean = Boolean(s?.dirty || h?.dirty);
+  const prevMuted: boolean = h ? h.muted : Boolean(s?.muted);
+  const hintHasUnread: boolean = Boolean(
+    h && (h.unreadCount > 0 || h.unreadHint !== 'none' || h.dirty || h.mention !== 'none'),
+  );
+  // 若 hint 明确来自刚拉回的未读行，以 hint 的 localReadPos 为基准，避免已被本地乐观清零的 stored.localReadPos 盖住游标推进
+  const prevLocalReadPos: number = hintHasUnread
+    ? (h?.localReadPos ?? 0)
+    : (h?.localReadPos ?? s?.localReadPos ?? 0);
+  const maxLastPos: number = Math.max(s?.lastPos ?? 0, h?.lastPos ?? 0);
+  const targetReadPos: number = Math.max(maxLastPos, prevLocalReadPos);
+  const hasUnread: boolean =
+    prevUnread > 0
+    || prevHint !== 'none'
+    || prevDirty
+    || prevMention !== 'none'
+    || (targetReadPos > 0 && targetReadPos > prevLocalReadPos);
+  return {
+    hasUnread,
+    prevUnread,
+    ...(prevUnreadAt !== undefined ? { prevUnreadAt } : {}),
+    prevHint,
+    prevMention,
+    prevDirty,
+    prevMuted,
+    prevLocalReadPos,
+    targetReadPos,
+  };
+}
+
+/**
+ * 计算页内「未读」「@我」Tab 的稳定角标计数：
+ * - 优先读取后端 im.chats 响应的全量聚合 summary（默认只算非静音，跨 Tab 切换恒定不跳变）；
+ * - 兼容旧后端回退：优先以「全部」视图快照为基线且过滤静音会话，不再按当前 Tab 分页子集现数。
+ */
+export function computeImTabCounts(opts: {
+  summary?: ImChatsSummary | null;
+  chats: readonly ImChatSummary[];
+  pinned: readonly ImChatSummary[];
+  allChats?: readonly ImChatSummary[];
+  allPinned?: readonly ImChatSummary[];
+  localClearedUnmutedIds?: ReadonlySet<string>;
+  localClearedMentionIds?: ReadonlySet<string>;
+}): { unreadChatsCount: number; mentionChatsCount: number } {
+  const summary = opts.summary;
+  const clearedUnread: number = opts.localClearedUnmutedIds?.size ?? 0;
+  const clearedMention: number = opts.localClearedMentionIds?.size ?? 0;
+
+  let unreadChatsCount: number;
+  if (typeof summary?.unreadUnmutedChats === 'number') {
+    unreadChatsCount = Math.max(0, summary.unreadUnmutedChats - clearedUnread);
+  } else {
+    const baseChats = opts.allChats && opts.allChats.length > 0 ? opts.allChats : opts.chats;
+    const basePinned = opts.allPinned && opts.allPinned.length > 0 ? opts.allPinned : opts.pinned;
+    const seen = new Set<string>();
+    let n = 0;
+    for (const c of [...basePinned, ...baseChats]) {
+      if (seen.has(c.chatId)) continue;
+      seen.add(c.chatId);
+      if (c.muted) continue;
+      if (c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty) n += 1;
+    }
+    unreadChatsCount = n;
+  }
+
+  let mentionChatsCount: number;
+  if (typeof summary?.mentionUnmutedChats === 'number') {
+    mentionChatsCount = Math.max(0, summary.mentionUnmutedChats - clearedMention);
+  } else {
+    const baseChats = opts.allChats && opts.allChats.length > 0 ? opts.allChats : opts.chats;
+    const basePinned = opts.allPinned && opts.allPinned.length > 0 ? opts.allPinned : opts.pinned;
+    const seen = new Set<string>();
+    let n = 0;
+    for (const c of [...basePinned, ...baseChats]) {
+      if (seen.has(c.chatId)) continue;
+      seen.add(c.chatId);
+      if (c.muted) continue;
+      if (c.mention !== 'none') n += 1;
+    }
+    mentionChatsCount = n;
+  }
+
+  return { unreadChatsCount, mentionChatsCount };
+}
+
+/** 仅提取群成员列表中当前视口可见窗口（默认约 12 人）的非空去重头像 key */
+export function computeVisibleMemberAvatarKeys(
+  members: readonly ImMember[],
+  startIndex = 0,
+  windowSize: number = IM_MEMBER_VISIBLE_AVATARS,
+): string[] {
+  if (!members.length) return [];
+  const safeStart: number = Math.max(0, Math.min(members.length, Math.floor(startIndex)));
+  const safeSize: number = Math.max(1, Math.floor(windowSize));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const end: number = Math.min(members.length, safeStart + safeSize);
+  for (let i = safeStart; i < end; i += 1) {
+    const k: string = members[i].avatarKey;
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push(k);
+  }
+  return out;
 }
 
 export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined): {
@@ -2050,6 +2270,28 @@ export function mergeRefresh(
 }
 
 /**
+ * 切回有缓存会话并携带 after_msg_id 增量拉取时的合并：
+ * - 返回空数组：无新消息，保留全部缓存；
+ * - 与缓存有重叠（旧插件忽略 after_msg_id 返回整页，或有消息编辑）：复用 mergeRefresh 保留更早历史；
+ * - 无重叠且条数小于单页上限：纯增量新消息，直接追加到缓存尾部并保留更早历史；
+ * - 无重叠且达到单页上限：离开期间消息超出一整页，视为断档换新页。
+ */
+export function mergeIncrementalRefresh(
+  cached: readonly ImMessage[],
+  incoming: readonly ImMessage[],
+  pageLimit = 30,
+): { messages: ImMessage[]; keptOlder: boolean } {
+  if (!incoming.length) return { messages: [...cached], keptOlder: true };
+  const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
+  const hasOverlap: boolean = cached.some((m: ImMessage) => !m.localStatus && incomingIds.has(m.msgId));
+  if (hasOverlap) return mergeRefresh(cached, incoming);
+  if (incoming.length < pageLimit) {
+    return { messages: mergeMessages(cached, incoming, 'append'), keptOlder: true };
+  }
+  return mergeRefresh(cached, incoming);
+}
+
+/**
  * 消息按发出时间从旧到新稳定排序：同一时刻保持原来的先后，没有时间的跟在它前一条后面；本页刚发的临时气泡始终在最后。
  * 插件一页给的是从新到旧还是从旧到新都一样画对。
  */
@@ -2107,6 +2349,7 @@ export interface ImListCache {
   folders: ImFolder[];
   pinned: ImChatSummary[];
   pinnedTotal?: number;
+  summary?: ImChatsSummary;
   nextCursor: string;
   hasMore: boolean;
   rev: string;
@@ -2544,6 +2787,7 @@ export function sanitizeImListForCache(entry: ImListCache): ImListCache {
     folders: entry.folders.slice(0, 20),
     pinned: entry.pinned.slice(0, 40).map(trimChat),
     ...(entry.pinnedTotal !== undefined ? { pinnedTotal: entry.pinnedTotal } : {}),
+    ...(entry.summary ? { summary: entry.summary } : {}),
     nextCursor: entry.nextCursor,
     hasMore: entry.hasMore,
     rev: entry.rev,
@@ -3097,20 +3341,22 @@ export function searchLocalCachedMessages(
   return hits.slice(0, limit).map((x) => x.hit);
 }
 
-/** 计算活跃轮询周期：切走或切后台立即停定时器（0 QPS）；开启脏提示静默退让至 12 秒 */
+/** 计算活跃轮询周期：切走或切后台立即停定时器（0 QPS）；开启脏提示退让至 12 秒；长轮询健康时列表退让至 45 秒 */
 export function computeImPollIntervals(opts: {
   active: boolean;
   visible: boolean;
   hasSelectedChat: boolean;
   dirtyHintRealtime: boolean;
+  dirtyLongPollOk?: boolean;
   degraded?: 'ok' | 'high' | 'critical';
 }): ImPollIntervals {
   if (!opts.active || !opts.visible) return { msgMs: null, listMs: null };
   const factor: number = opts.degraded === 'critical' ? 2 : opts.degraded === 'high' ? 1.5 : 1;
   const baseMsg: number = opts.dirtyHintRealtime ? IM_MSG_POLL_DIRTY_BACKOFF_MS : IM_MSG_POLL_ACTIVE_MS;
+  const baseList: number = opts.dirtyLongPollOk ? IM_CHAT_LIST_POLL_LONGPOLL_MS : IM_CHAT_LIST_POLL_MS;
   return {
     msgMs: opts.hasSelectedChat ? Math.round(baseMsg * factor) : null,
-    listMs: Math.round(IM_CHAT_LIST_POLL_MS * factor),
+    listMs: Math.round(baseList * factor),
   };
 }
 

@@ -4320,6 +4320,8 @@ export interface PluginOpPayload {
   cursor?: string;
   filter?: PluginImChatFilter;
   since_rev?: string;
+  /** 手动刷新会话列表时置为 true，绕过短期读去重与插件内存缓存 */
+  force_refresh?: boolean;
   /** v86 im_chats：只拉这个文件夹里的会话（文件夹行的 folder_id） */
   folder?: string;
   /** v86 im_avatars：要换成网页图片的头像 key */
@@ -4516,11 +4518,21 @@ export interface PluginImSendResult {
   chat_summary?: Record<string, unknown>;
 }
 
+export interface PluginImChatsSummary {
+  unread_unmuted_chats?: number;
+  unread_all_chats?: number;
+  mention_unmuted_chats?: number;
+  mention_all_chats?: number;
+  total_unmuted_unread?: number;
+}
+
 export interface PluginWorkbenchRpcResult {
   ok?: boolean;
   chats?: Record<string, unknown>[];
   pinned?: Record<string, unknown>[];
   pinned_total?: number;
+  summary?: PluginImChatsSummary;
+  badge?: PluginWorkbenchBadge | null;
   contacts?: Record<string, unknown>[];
   messages?: Record<string, unknown>[];
   threads?: Record<string, unknown>[];

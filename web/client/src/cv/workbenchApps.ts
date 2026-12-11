@@ -391,6 +391,310 @@ export function setWorkbenchAppsSectionOpen(open: boolean): void {
   commitPrefs({ ...prefsState, sectionOpen: open });
 }
 
+/** 侧栏红点乐观消零的短窗口保护时长（毫秒）：覆盖插件与页面快照同步空窗，防定时轮询把刚消红点闪回旧数 */
+export const BADGE_OPTIMISTIC_FLOOR_MS = 15_000;
+
+export interface BadgeOptimisticPendingOp {
+  opId: string;
+  deltaUnmuted: number;
+  appliedNumericDelta: number;
+  baseDirtyRev: number;
+  createdAt: number;
+}
+
+export interface BadgeOptimisticConfirmed {
+  total: number;
+  hasBadge: boolean;
+  badge?: PluginWorkbenchBadge | null;
+  baseDirtyRev: number;
+  confirmedAt: number;
+  expiresAt: number;
+}
+
+export interface BadgeOptimisticEntry {
+  pendingOps: Map<string, BadgeOptimisticPendingOp>;
+  confirmed?: BadgeOptimisticConfirmed;
+}
+
+export type BadgeOptimisticStore = Map<string, BadgeOptimisticEntry>;
+
+/** 判断角标是否为无数字的纯圆点（如仅红点提醒），本地数字归零时不得误删 */
+export function isDotOnlyBadge(badge: PluginWorkbenchBadge | undefined | null): boolean {
+  if (!badge) return false;
+  return !(badge.text ?? '').trim() && Boolean(badge.tone);
+}
+
+/** 按精确总数、显式 badge 或增量差值更新单个工作台入口角标（不误删纯红点、不让 99+ 用分页子集暴跌） */
+export function patchWorkbenchEntryBadge(
+  wbEntry: PluginWorkbenchEntry,
+  opts: {
+    exactTotal?: number;
+    hasBadge?: boolean;
+    badge?: PluginWorkbenchBadge | null;
+    deltaUnmuted?: number;
+    restoreDelta?: number;
+    knownExactTotal?: number;
+  },
+): { entry: PluginWorkbenchEntry; changed: boolean; appliedNumericDelta: number } {
+  const curBadge = wbEntry.badge;
+  const curText: string = (curBadge?.text ?? '').trim();
+  const curIsNum: boolean = /^\d+$/u.test(curText);
+  const curIsDot: boolean = isDotOnlyBadge(curBadge);
+
+  if (opts.hasBadge) {
+    if (!opts.badge) {
+      if (!curBadge) return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+      const { badge: _dropped, ...rest } = wbEntry;
+      return { entry: rest, changed: true, appliedNumericDelta: 0 };
+    }
+    const nextBadge = normalizeBadge(opts.badge);
+    if (!nextBadge) {
+      if (!curBadge) return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+      const { badge: _dropped, ...rest } = wbEntry;
+      return { entry: rest, changed: true, appliedNumericDelta: 0 };
+    }
+    if (curBadge?.text === nextBadge.text && curBadge?.tone === nextBadge.tone) {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    return { entry: { ...wbEntry, badge: nextBadge }, changed: true, appliedNumericDelta: 0 };
+  }
+
+  if (typeof opts.exactTotal === 'number' && Number.isFinite(opts.exactTotal)) {
+    const nextTotal: number = Math.max(0, Math.floor(opts.exactTotal));
+    if (nextTotal <= 0) {
+      // 后端原本是纯红点且未显式返回 badge: null 时，不误删纯红点
+      if (curIsDot || !curBadge) {
+        return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+      }
+      const { badge: _dropped, ...rest } = wbEntry;
+      return { entry: rest, changed: true, appliedNumericDelta: 0 };
+    }
+    const nextText: string = nextTotal > 99 ? '99+' : String(nextTotal);
+    const nextTone: PluginWorkbenchBadgeTone = curBadge?.tone ?? 'fail';
+    if (curBadge?.text === nextText && curBadge?.tone === nextTone) {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    return {
+      entry: { ...wbEntry, badge: { text: nextText, tone: nextTone } },
+      changed: true,
+      appliedNumericDelta: 0,
+    };
+  }
+
+  if (typeof opts.deltaUnmuted === 'number' && opts.deltaUnmuted > 0) {
+    const delta: number = Math.floor(opts.deltaUnmuted);
+    if (curIsDot) {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    let baseNum: number | null = null;
+    if (curIsNum) {
+      baseNum = Number(curText);
+    } else if (typeof opts.knownExactTotal === 'number' && Number.isFinite(opts.knownExactTotal) && opts.knownExactTotal > 0) {
+      baseNum = Math.floor(opts.knownExactTotal);
+    }
+    // 当前为 99+ 且没有全量准确总数时保持 99+ 不变，绝不用局部列表子集重算导致暴跌闪烁
+    if (baseNum === null) {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    const nextTotal: number = Math.max(0, baseNum - delta);
+    const applied: number = Math.max(0, baseNum - nextTotal);
+    if (nextTotal <= 0) {
+      const { badge: _dropped, ...rest } = wbEntry;
+      return { entry: rest, changed: Boolean(curBadge), appliedNumericDelta: applied };
+    }
+    const nextText: string = nextTotal > 99 ? '99+' : String(nextTotal);
+    const nextTone: PluginWorkbenchBadgeTone = curBadge?.tone ?? 'fail';
+    return {
+      entry: { ...wbEntry, badge: { text: nextText, tone: nextTone } },
+      changed: curBadge?.text !== nextText || curBadge?.tone !== nextTone,
+      appliedNumericDelta: applied,
+    };
+  }
+
+  if (typeof opts.restoreDelta === 'number' && opts.restoreDelta > 0) {
+    const add: number = Math.floor(opts.restoreDelta);
+    if (curText === '99+') {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    if (curIsDot) {
+      return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+    }
+    const baseNum: number = curIsNum ? Number(curText) : 0;
+    const nextTotal: number = baseNum + add;
+    const nextText: string = nextTotal > 99 ? '99+' : String(nextTotal);
+    const nextTone: PluginWorkbenchBadgeTone = curBadge?.tone ?? 'fail';
+    return {
+      entry: { ...wbEntry, badge: { text: nextText, tone: nextTone } },
+      changed: true,
+      appliedNumericDelta: 0,
+    };
+  }
+
+  return { entry: wbEntry, changed: false, appliedNumericDelta: 0 };
+}
+
+function pruneBadgeFloorEntry(entry: BadgeOptimisticEntry, nowMs: number): boolean {
+  for (const [id, op] of entry.pendingOps.entries()) {
+    if (nowMs - op.createdAt > BADGE_OPTIMISTIC_FLOOR_MS) {
+      entry.pendingOps.delete(id);
+    }
+  }
+  if (entry.confirmed && entry.confirmed.expiresAt <= nowMs) {
+    entry.confirmed = undefined;
+  }
+  return entry.pendingOps.size > 0 || entry.confirmed !== undefined;
+}
+
+/** 登记一次在途消红点乐观扣减（按 opId 独立跟踪，支持多会话并发） */
+export function registerBadgeOptimisticDelta(
+  store: BadgeOptimisticStore,
+  appKey: string,
+  op: Omit<BadgeOptimisticPendingOp, 'createdAt'>,
+  nowMs: number = Date.now(),
+): void {
+  let entry = store.get(appKey);
+  if (!entry) {
+    entry = { pendingOps: new Map() };
+    store.set(appKey, entry);
+  }
+  pruneBadgeFloorEntry(entry, nowMs);
+  entry.pendingOps.set(op.opId, { ...op, createdAt: nowMs });
+}
+
+/** 确认某次消红点操作成功并建立短窗口确认上限，同时保留其余仍在途的并发会话扣减 */
+export function confirmBadgeOptimisticOp(
+  store: BadgeOptimisticStore,
+  appKey: string,
+  opId: string,
+  opts: {
+    exactTotal?: number;
+    hasBadge?: boolean;
+    badge?: PluginWorkbenchBadge | null;
+    baseDirtyRev: number;
+  },
+  nowMs: number = Date.now(),
+): { otherPendingDelta: number } {
+  let entry = store.get(appKey);
+  if (!entry) {
+    entry = { pendingOps: new Map() };
+    store.set(appKey, entry);
+  }
+  entry.pendingOps.delete(opId);
+  pruneBadgeFloorEntry(entry, nowMs);
+  let otherPendingDelta = 0;
+  for (const op of entry.pendingOps.values()) {
+    otherPendingDelta += Math.max(0, op.deltaUnmuted);
+  }
+  if (opts.hasBadge || (typeof opts.exactTotal === 'number' && Number.isFinite(opts.exactTotal))) {
+    entry.confirmed = {
+      total: typeof opts.exactTotal === 'number' && Number.isFinite(opts.exactTotal) ? Math.max(0, Math.floor(opts.exactTotal)) : 0,
+      hasBadge: Boolean(opts.hasBadge),
+      ...(opts.hasBadge ? { badge: opts.badge ?? null } : {}),
+      baseDirtyRev: opts.baseDirtyRev,
+      confirmedAt: nowMs,
+      expiresAt: nowMs + BADGE_OPTIMISTIC_FLOOR_MS,
+    };
+  } else if (!pruneBadgeFloorEntry(entry, nowMs)) {
+    store.delete(appKey);
+  }
+  return { otherPendingDelta };
+}
+
+/** 撤销单次失败的消红点操作，只返回这一条实际扣减过的数字差值，不影响同应用并发成功的其他会话 */
+export function rollbackBadgeOptimisticOp(
+  store: BadgeOptimisticStore,
+  appKey: string,
+  opId: string,
+  nowMs: number = Date.now(),
+): number {
+  const entry = store.get(appKey);
+  if (!entry) return 0;
+  const hit = entry.pendingOps.get(opId);
+  entry.pendingOps.delete(opId);
+  if (!pruneBadgeFloorEntry(entry, nowMs)) {
+    store.delete(appKey);
+  }
+  return hit ? hit.appliedNumericDelta : 0;
+}
+
+/** 对拉回的 plugin:index 数据应用短窗口侧栏红点乐观地板，防止旧快照轮询把刚消红点闪回 */
+export function applyBadgeOptimisticFloors(
+  index: PluginIndexData,
+  store: BadgeOptimisticStore,
+  nowMs: number = Date.now(),
+): PluginIndexData {
+  if (!store.size || !Array.isArray(index.items) || !index.items.length) return index;
+  let anyChanged = false;
+  const nextItems = index.items.map((item: PluginIndexItem) => {
+    if (!Array.isArray(item.workbench) || !item.workbench.length) return item;
+    let itemChanged = false;
+    const nextWb = item.workbench.map((wbEntry: PluginWorkbenchEntry) => {
+      const key: string = appItemKey(item.id, wbEntry.entry_id);
+      const floor = store.get(key);
+      if (!floor) return wbEntry;
+      if (!pruneBadgeFloorEntry(floor, nowMs)) {
+        store.delete(key);
+        return wbEntry;
+      }
+      let curEntry: PluginWorkbenchEntry = wbEntry;
+      const serverDirtyRev: number = typeof wbEntry.dirty_rev === 'number' && Number.isFinite(wbEntry.dirty_rev) ? wbEntry.dirty_rev : 0;
+      const serverText: string = (wbEntry.badge?.text ?? '').trim();
+      const serverNum: number | null = /^\d+$/u.test(serverText) ? Number(serverText) : null;
+
+      let confirmedAppliedAt = 0;
+      if (floor.confirmed) {
+        if (serverDirtyRev > floor.confirmed.baseDirtyRev) {
+          // 服务端已推来更新版本（新消息或最新对账），释放旧确认上限
+          floor.confirmed = undefined;
+        } else if (floor.confirmed.hasBadge) {
+          const patched = patchWorkbenchEntryBadge(curEntry, { hasBadge: true, badge: floor.confirmed.badge ?? null });
+          curEntry = patched.entry;
+          if (patched.changed) itemChanged = true;
+          confirmedAppliedAt = floor.confirmed.confirmedAt;
+        } else {
+          const serverCaughtUp: boolean =
+            (serverNum !== null && serverNum <= floor.confirmed.total)
+            || (!wbEntry.badge && floor.confirmed.total === 0);
+          if (serverCaughtUp) {
+            floor.confirmed = undefined;
+          } else if (
+            !isDotOnlyBadge(wbEntry.badge)
+            && ((serverNum !== null && serverNum > floor.confirmed.total) || (serverText === '99+' && floor.confirmed.total <= 99))
+          ) {
+            const patched = patchWorkbenchEntryBadge(curEntry, { exactTotal: floor.confirmed.total });
+            curEntry = patched.entry;
+            if (patched.changed) itemChanged = true;
+            confirmedAppliedAt = floor.confirmed.confirmedAt;
+          }
+        }
+      }
+
+      let pendingDelta = 0;
+      for (const op of floor.pendingOps.values()) {
+        if (confirmedAppliedAt > 0 && op.createdAt <= confirmedAppliedAt) continue;
+        pendingDelta += Math.max(0, op.deltaUnmuted);
+      }
+      if (pendingDelta > 0) {
+        const patched = patchWorkbenchEntryBadge(curEntry, { deltaUnmuted: pendingDelta });
+        curEntry = patched.entry;
+        if (patched.changed) itemChanged = true;
+      }
+
+      if (!floor.confirmed && floor.pendingOps.size === 0) {
+        store.delete(key);
+      }
+      return curEntry;
+    });
+    if (!itemChanged) return item;
+    anyChanged = true;
+    return { ...item, workbench: nextWb };
+  });
+  return anyChanged ? { ...index, items: nextItems } : index;
+}
+
+/** 共享的进程内侧栏角标乐观地板表（供 useImChat 与 usePluginsIndex 协同防闪回） */
+export const badgeOptimisticFloors: BadgeOptimisticStore = new Map();
+
 export function useWorkbenchAppsPrefs(): WorkbenchAppsPrefs {
   return useSyncExternalStore(
     (cb: () => void) => {

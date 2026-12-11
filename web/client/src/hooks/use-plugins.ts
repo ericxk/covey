@@ -1,16 +1,21 @@
 /**
  * 插件中心数据钩子（独立文件，与 use-settings-data 分开维护）：
- * 仅在 Bridge 声明 plugin_op 时启用；静止 10 秒轮询，有安装/升级/回滚/卸载操作时 2.5 秒轮询，
- * 服务端回报内存水位降级（X-Covey-Degraded）时退避到 4 秒。
+ * 仅在 Bridge 声明 plugin_op 时启用；
+ * - poll=true（插件设置页 / 停留应用页）：静止 10 秒轮询，有安装/升级/回滚/卸载操作时 2.5 秒轮询；
+ * - poll='ambient'（桌面侧栏 / 手机大厅等离开应用页后的常驻入口）：30 秒低频刷新 + 窗口聚焦刷新，切后台 0 QPS；
+ * - 服务端回报内存水位降级（X-Covey-Degraded）时自动退避。
  */
 import { useQuery } from '@tanstack/react-query';
 import type { PluginDetailResponse, PluginIndexResponse } from '@shared/api.interface';
 import { fetchPluginDetail, fetchPluginsIndex, getServerDegraded } from '@client/src/api/workbench';
+import { applyBadgeOptimisticFloors, badgeOptimisticFloors } from '@client/src/cv/workbenchApps';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
 
 export const PLUGINS_INDEX_KEY = ['plugins', 'index'] as const;
 export const pluginDetailKey = (id: string) => ['plugins', 'item', id] as const;
+export const PLUGINS_INDEX_AMBIENT_POLL_MS = 30_000;
+export type PluginsIndexPollMode = boolean | 'ambient';
 
 const PLUGINS_INDEX_CACHE_PREFIX = 'covey.plugins.index.v1.';
 const PLUGINS_INDEX_CACHE_MAX_CHARS = 256 * 1024;
@@ -52,28 +57,42 @@ export function writeCachedPluginsIndex(value: PluginIndexResponse | null): void
   }
 }
 
-export const usePluginsIndex = (enabled = true, poll = true) => {
+export const usePluginsIndex = (enabled = true, poll: PluginsIndexPollMode = true) => {
   const active: boolean = usePaneActive();
+  const ambient: boolean = poll === 'ambient';
   return useQuery<PluginIndexResponse | null>({
     queryKey: PLUGINS_INDEX_KEY,
     queryFn: async () => {
-      const res = await fetchPluginsIndex();
-      if (res) writeCachedPluginsIndex(res);
+      const raw = await fetchPluginsIndex();
+      if (!raw) return null;
+      const guardedData = applyBadgeOptimisticFloors(raw.data, badgeOptimisticFloors);
+      const res: PluginIndexResponse = guardedData === raw.data ? raw : { ...raw, data: guardedData };
+      writeCachedPluginsIndex(res);
       return res;
     },
     enabled,
     initialData: () => readCachedPluginsIndex(),
     initialDataUpdatedAt: 0,
-    staleTime: poll ? 10_000 : 60_000,
-    refetchOnWindowFocus: false,
+    staleTime: poll === true ? 10_000 : ambient ? 20_000 : 60_000,
+    refetchOnWindowFocus: poll === true || (ambient && active),
     ...quietWhenHidden(active),
-    refetchInterval: poll
-      ? (q): number => {
-          const running: boolean = (q.state.data?.data.active_ops ?? []).some((op) => op.state === 'running');
-          if (running) return getServerDegraded() === 'ok' ? 2500 : 4000;
-          return 10_000;
-        }
-      : false,
+    refetchInterval:
+      poll === true
+        ? (q): number => {
+            const running: boolean = (q.state.data?.data.active_ops ?? []).some((op) => op.state === 'running');
+            if (running) return getServerDegraded() === 'ok' ? 2500 : 4000;
+            return 10_000;
+          }
+        : ambient && active
+          ? (q): number => {
+              const running: boolean = (q.state.data?.data.active_ops ?? []).some((op) => op.state === 'running');
+              const deg = getServerDegraded();
+              if (running) return deg === 'ok' ? 2500 : 4000;
+              if (deg === 'critical') return PLUGINS_INDEX_AMBIENT_POLL_MS * 2;
+              if (deg === 'high') return Math.round(PLUGINS_INDEX_AMBIENT_POLL_MS * 1.5);
+              return PLUGINS_INDEX_AMBIENT_POLL_MS;
+            }
+          : false,
     gcTime: KEEP_MS,
     retry: 1,
   });

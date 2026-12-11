@@ -162,7 +162,7 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number; onActivityAction?: (
 const MobileAppsStrip: React.FC = () => {
   const ops = useSettings().data?.data?.ops;
   const supported: boolean = pluginsSupported(ops);
-  const idx = usePluginsIndex(supported, false);
+  const idx = usePluginsIndex(supported, 'ambient');
   const prefs = useWorkbenchAppsPrefs();
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
 

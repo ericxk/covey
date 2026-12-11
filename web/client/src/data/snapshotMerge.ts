@@ -96,33 +96,55 @@ export function pollMs(c: Calib, idle: boolean, base = 1000): number {
   return idle ? Math.max(base, IDLE_POLL_MS) : base;
 }
 
-/** 现在在哪类页（快照分级节拍用）：conv 话题页、大厅、专项对话（对话自己另取，快照只管侧栏角标）；quiet 设置、记忆、搜索这类；其余 board */
-export type PollPage = 'conv' | 'board' | 'quiet';
+/** 剥离托管子路径前缀（如 `/app/<appId>`），返回站内相对路径 */
+export function appRelativePathname(pathname: string): string {
+  const stripped: string = pathname.replace(/^\/app\/[^/]+(?=\/|$)/iu, '');
+  return stripped || '/';
+}
+
+/** 当前路径是否直达工作台插件应用页（兼容自托管 `/apps/...` 与托管子路径 `/app/<id>/apps/...`） */
+export function isAppsPathname(pathname: string): boolean {
+  return /^\/apps(?:\/|$)/iu.test(appRelativePathname(pathname));
+}
+
+/** 入口首行快照预取需跳过的路径：配对登录页与直达插件应用页，避免冷启首屏抢占带宽和数据库闸门 */
+export function shouldSkipBootSnapshotPrefetch(pathname: string): boolean {
+  return /^\/(?:pair|apps)(?:\/|$)/iu.test(appRelativePathname(pathname));
+}
+
+/** 现在在哪类页（快照分级节拍用）：conv 话题页、大厅、专项对话（对话自己另取，快照只管侧栏角标）；quiet 设置、记忆、搜索这类；app 工作台插件应用页（降频至 60 秒）；其余 board */
+export type PollPage = 'conv' | 'board' | 'quiet' | 'app';
+export const APP_SNAPSHOT_POLL_MS = 60_000;
 export function pollPage(pathname: string): PollPage {
-  if (/^\/(butler|activity|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(pathname)) return 'conv';
-  if (/^\/(settings|memory|search|usage|schedules|new|apps)(\/|$)/u.test(pathname)) return 'quiet';
+  const rel: string = appRelativePathname(pathname);
+  if (/^\/(butler|activity|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(rel)) return 'conv';
+  if (/^\/apps(\/|$)/u.test(rel)) return 'app';
+  if (/^\/(settings|memory|search|usage|schedules|new)(\/|$)/u.test(rel)) return 'quiet';
   return 'board';
 }
 
-/** 多窗格在屏时取所有可见窗格里最紧急的快照节拍：任一格是看板/列表即按 board，否则有对话按 conv，最后 quiet */
+/** 多窗格在屏时取所有可见窗格里最紧急的快照节拍：board > conv > quiet > app */
 export function pickPollPage(pathnames: readonly string[]): PollPage {
   if (!pathnames.length) return 'board';
-  let best: PollPage = 'quiet';
+  let best: PollPage = 'app';
   for (const p of pathnames) {
     const cur: PollPage = pollPage(p);
     if (cur === 'board') return 'board';
     if (cur === 'conv') best = 'conv';
+    else if (cur === 'quiet' && best === 'app') best = 'quiet';
   }
   return best;
 }
 
 /**
- * 快照隔多久取一次（T1081 二期，按页分级）：失败了照旧退避；对话页（大厅、话题）快照只管侧栏角标：碰过 20 秒内 2.5 秒、之后 4 秒；
+ * 快照隔多久取一次（按页分级）：失败了照旧退避；应用页（/apps/...）降频至 60 秒，不与插件消息/列表抢带宽与 DB 闸门；
+ * 对话页（大厅、话题）快照只管侧栏角标：碰过 20 秒内 2.5 秒、之后 4 秒；
  * 设置、记忆、搜索：碰过 10 秒内 2.5 秒、之后 5 秒；看板、专项简报、话题列表：碰过 10 秒内 1.5 秒，30 秒内有在跑的 1.5 秒、没有 2.5 秒，
- * 再往后有在跑的 3.5 秒、全站都没在跑 5 秒。一碰页面、离上次取过 2 秒以上就马上补取一次（use-workbench.ts watchPage）
+ * 再往后有在跑的 3.5 秒、全站都没在跑 5 秒。一碰页面、离上次取过 2 秒以上就马上补取一次（use-workbench.ts watchPage，应用页除外）
  */
 export function pagePollMs(c: Calib, page: PollPage, touchedAgo: number, running: boolean): number {
-  if (c.fails > 0) return pollMs(c, false);
+  if (c.fails > 0) return page === 'app' ? Math.max(APP_SNAPSHOT_POLL_MS, pollMs(c, false)) : pollMs(c, false);
+  if (page === 'app') return APP_SNAPSHOT_POLL_MS;
   if (page === 'conv') return touchedAgo < 20_000 ? 2500 : 4000;
   if (page === 'quiet') return touchedAgo < 10_000 ? 2500 : 5000;
   if (touchedAgo < 10_000) return 1500;

@@ -5,7 +5,7 @@ import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fet
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
 import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, waitLateBoot, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
-  FOREGROUND_STAGGER_MS, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict,
+  APP_SNAPSHOT_POLL_MS, FOREGROUND_STAGGER_MS, appRelativePathname, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isAppsPathname, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict, shouldSkipBootSnapshotPrefetch,
   type Calib, type PollPage,
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
@@ -16,7 +16,7 @@ import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
 import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, ACTIVITY_ROOM_KEY, projectKey, roomKey, turnsKey } from './query-shared';
 
-export { FOREGROUND_STAGGER_MS, planStaggeredRefetch };
+export { FOREGROUND_STAGGER_MS, appRelativePathname, isAppsPathname, planStaggeredRefetch, shouldSkipBootSnapshotPrefetch };
 
 /** 当前登录的人（头像用）；取不到就是 null，页面画中性图标 */
 export const useMe = () =>
@@ -133,7 +133,7 @@ let bootUnloadHooked = false;
 /** 入口首行与 primeBoot 并行起跑：同步读 localStorage 轻游标立即发出首份快照请求，消除等 IndexedDB 与 React 挂载的串行空窗 */
 export function prefetchBootSnapshot(): void {
   if (bootPrefetch || snapFetched || typeof window === 'undefined') return;
-  if (/^\/pair(?:\/|$)/iu.test(window.location.pathname)) return;
+  if (shouldSkipBootSnapshotPrefetch(window.location.pathname)) return;
   const store = storeNow();
   let who: string | null = null;
   try {
@@ -309,7 +309,10 @@ let unwatch: (() => void) | null = null;
 let touchedAt: number = Date.now();
 
 /** 现在在哪类页（Shell 在路由/分屏变化时告诉这里，快照按最紧急窗格分级节拍） */
-let page: PollPage = 'board';
+let page: PollPage =
+  typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && isAppsPathname(window.location.pathname)
+    ? 'app'
+    : 'board';
 
 export const setPollPages = (visiblePages: readonly string[]): void => {
   page = pickPollPage(visiblePages);
@@ -333,7 +336,8 @@ export function watchPage(qc: QueryClient): () => void {
     };
     const pull = (): void => {
       clearStagger();
-      void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
+      const skipAppSnap: boolean = page === 'app' && snapFetched && Date.now() - lastSnapAt < APP_SNAPSHOT_POLL_MS;
+      if (!skipAppSnap) void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
       const cache = typeof qc.getQueryCache === 'function' ? qc.getQueryCache() : null;
       const activeConvQueries = cache
         ? [
@@ -382,6 +386,8 @@ export function watchPage(qc: QueryClient): () => void {
     const onTouch = (): void => {
       pageUnloading = false;
       touchedAt = Date.now();
+      // 停留在工作台插件应用页（/apps/...）时快照降频至 60 秒，交互操作不触发 2 秒补拉
+      if (page === 'app') return;
       // 放慢以后一碰页面、离上次取到超过 2 秒就马上补取一次（不等那一拍）
       if (touchedAt - lastSnapAt > 2000) void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
     };
@@ -434,7 +440,7 @@ export const useSnapshotOps = (): readonly PendingOp[] =>
 export const DIRECT_APP_SNAPSHOT_DEFER_MS = 1200;
 
 let directAppDeferred: boolean =
-  typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && window.location.pathname.startsWith('/apps/');
+  typeof window !== 'undefined' && typeof window.location?.pathname === 'string' && isAppsPathname(window.location.pathname);
 let directAppTimer: ReturnType<typeof setTimeout> | null = null;
 const directAppListeners = new Set<() => void>();
 
