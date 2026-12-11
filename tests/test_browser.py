@@ -21,7 +21,7 @@ from covey.app.turns.runs import Runs
 from covey.backends.agy import home as agy_home
 from covey.backends.claude import argv as claude_argv
 from covey.backends.codex import appserver
-from covey.core import browser_client, browser_drive, browser_mcp, browser_env, plugin_inject
+from covey.core import browser_client, browser_drive, browser_mcp, plugin_inject
 from covey.core.browser_drive import APPROVE, CONFIRM, DENY, DONE, FREE, HANDOFF, HARNESS, HUMAN, Drive
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core.state import write_json
@@ -240,8 +240,8 @@ class TurnToolsTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        patch = mock.patch.object(browser_env, "playwright_python", return_value="/bin/true")
-        patch.start()
+        patch = mock.patch.object(browser_client, "ping", return_value={"ok": True})
+        self.ping = patch.start()
         self.addCleanup(patch.stop)
 
     def ctx(self, **overrides):
@@ -258,8 +258,13 @@ class TurnToolsTest(unittest.TestCase):
             self.assertIsNone(browser_client.mcp_server(self.ctx(options={TOOL_LIMIT: limit})), limit)
         self.assertIsNone(browser_client.mcp_server(self.ctx(device="mac")))
         self.assertIsNone(browser_client.mcp_server(self.ctx(topic_id="")))
-        with mock.patch.object(browser_env, "playwright_python", return_value=None):
-            self.assertIsNone(browser_client.mcp_server(self.ctx()))
+
+    def test_only_while_the_service_runs(self):
+        self.ping.side_effect = browser_client.Unreachable("no socket")  # Not running: an old Manager never starts it.
+        self.assertIsNone(browser_client.mcp_server(self.ctx()))
+        self.ping.side_effect = TimeoutError("slow")  # Took the ping, answers slowly: it runs.
+        self.assertIsNotNone(browser_client.mcp_server(self.ctx()))
+        self.assertEqual(self.ping.call_args.kwargs["timeout"], browser_client.PING_SECONDS)
 
     def test_runs_put_them_after_the_bridges_own_and_before_a_plugins(self):
         fake = mock.Mock(slim=mock.Mock(return_value=False))

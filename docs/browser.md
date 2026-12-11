@@ -56,7 +56,7 @@ Harness 只能请求，不能抢：
 
 ## 浏览器工具
 
-话题在本机的每一轮都带 MCP 服务 `bridge_browser`（Claude Code 里叫 `mcp__bridge_browser__<工具>`），三家 Harness 一样。管家、负责人、协作咨询、代答、只读轮和设备上的轮不带；数据根里没有装 Playwright 的 Python 时也不带。它排在 Bridge 自己的 `bridge`、`bridge_workspace` 后面、插件的 MCP 前面；Claude Code 里和懒加载的插件一样经工具搜索找到，不让整轮的工具都改成一开始全加载。
+话题在本机的每一轮都带 MCP 服务 `bridge_browser`（Claude Code 里叫 `mcp__bridge_browser__<工具>`），三家 Harness 一样。管家、负责人、协作咨询、代答、只读轮和设备上的轮不带；常驻浏览器没在运行时也不带（每轮开始前经 socket 问一声，最多等 1 秒）。它排在 Bridge 自己的 `bridge`、`bridge_workspace` 后面、插件的 MCP 前面；Claude Code 里和懒加载的插件一样经工具搜索找到，不让整轮的工具都改成一开始全加载。
 
 | 工具 | 做什么 |
 | --- | --- |
@@ -104,3 +104,5 @@ python3 -B bin/covey_browser.py stop     # 停掉；Manager 下一轮再起
 ```
 
 日志在 `<数据根>/web-browser/service/service.log`，Manager 起停它记在 `manager.log`。
+
+常驻浏览器由 Manager 起，而部署只换 Bridge、不换 Manager：从没有常驻浏览器的版本升上来的机器，要照[部署 · 需要时升级 Manager](deploy.md#部署新版本)升级一次 Manager，之后 `manager.log` 里才有 `browser started`。在那之前话题不带浏览器工具，扩展的一次性浏览照旧自己开浏览器。

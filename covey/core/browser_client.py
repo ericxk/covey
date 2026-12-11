@@ -16,7 +16,7 @@ import socket
 import sys
 from pathlib import Path
 
-from covey.core import browser_env, paths
+from covey.core import paths
 from covey.core.tool_limits_map import CONSULT, LEAD, PROXY, READ, limit as tool_limit
 
 HOME = "web-browser"
@@ -26,6 +26,7 @@ SERVICE = "service"
 SOCKET = "browser.sock"
 MCP_SERVER = "bridge_browser"  # The turn's MCP server of the browser tools: mcp__bridge_browser__<tool> in Claude Code.
 NO_BROWSER_LIMITS = frozenset({CONSULT, PROXY, READ, LEAD})
+PING_SECONDS = 1  # A turn's start waits at most this long on a service that took the ping but has not answered.
 
 
 class Unreachable(OSError):
@@ -96,11 +97,16 @@ def ping(home_dir: Path, timeout: float = 3) -> dict:
 def mcp_server(ctx) -> dict | None:
     """The browser tools of a turn (``{command, args, env}`` of bin/covey_browser_mcp.py for its topic), or None: only a
     topic's turn on this machine that may change things (not a 协作 ask, 代答, a read-only or a lead's turn), and only
-    where the browser can run (an interpreter with Playwright, core/browser_env.py)."""
+    while the service runs. A Manager started from a release without it (deploys do not replace the Manager,
+    docs/deploy.md) never starts one: its turns get no tools that could only fail. A service that answers slowly runs."""
     if getattr(ctx, "device", "") or not getattr(ctx, "topic_id", "") or tool_limit(ctx) in NO_BROWSER_LIMITS:
         return None
-    if browser_env.playwright_python() is None:
+    try:
+        ping(home(), timeout=PING_SECONDS)
+    except Unreachable:
         return None
+    except OSError:
+        pass
     return {"command": sys.executable,
             "args": ["-B", str(paths.entry_script("covey_browser_mcp.py")), "--home", str(home()), "--topic", ctx.topic_id],
             "env": {}}
