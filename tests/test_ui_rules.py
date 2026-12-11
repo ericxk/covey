@@ -2033,7 +2033,7 @@ class WorkbenchAppsChatTest(unittest.TestCase):
             self.assertIn(marker, chat)
         self.assertIn("请勿盲目重发", im_ts)
         # U57：会话行照常见聊天软件排，页面上不再写“看消息不标已读”这类说明
-        for marker in ("im-av-num", "im-at-mark", "BellOff", "renderFolderRow", "useShownImageUrl"):
+        for marker in ("im-av-num", "im-at-mark", "BellOff", "renderFolderRow", "useImImageBlob"):
             self.assertIn(marker, chat)
         for gone in ("im-readonly-pill", "看消息不标已读", "不会标成已读"):
             self.assertNotIn(gone, chat + hook)
