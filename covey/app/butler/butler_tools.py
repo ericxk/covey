@@ -42,7 +42,7 @@ from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
 from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
-from covey.core import topics
+from covey.core import occupancy, topics
 from covey.core.butler import butler_topic_id
 from covey.core import limits
 from covey.core.butler_opened import done, record_path
@@ -1013,6 +1013,9 @@ def repos_list(env, request):
     lines = [*head, *map(repo_line, rows)]
     if extra:
         lines += ["本话题还用到（常用路径里没有）：", *map(repo_line, extra)]
+    occupied = occupancy.summary_of(env.state_dir)  # Before a topic_start names its repos.
+    if occupied:
+        lines.append(occupied)
     return reply(True, "\n".join(lines), **found)
 
 

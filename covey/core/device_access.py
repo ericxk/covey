@@ -37,6 +37,12 @@ ssh keys only (docs/architecture.md 设备通道). The guards are written here a
   ``settle_devices``) reaps the marks of the runs that never answered; a device that cannot be reached then gets an
   entry in ``pending-reap.json`` (core/device_reap.py), which the devices thread replays.
 
+- **G8 一台设备同一时间只一个话题改** (``change``, ``Channel.concurrent``): a ``run`` or ``job start`` that changes the
+  whole device (what ``danger`` names, installing or upgrading, starting a service, an install, deploy or restart
+  script, ``git pull``) is refused while another running topic's audit has a change on the same device within
+  core/occupancy.py DEVICE_WINDOW, naming that topic; read-only commands are never held, nor one that touches files of
+  its own. The audit line of a change carries ``change``: what the next topic reads.
+
 ``job`` (用户 DSAZJ): a command the device program supervises (its ``spawn``: double fork, its own process group, output
 in the task's journal), so it outlives the call, the ssh connection and the turn. ``job log`` reads the journal from a byte
 offset and says the next one; ``job stop`` stops the group. A turn the owner stopped stops the jobs it started
@@ -446,6 +452,28 @@ def danger(argv, depth=0) -> str:
     --hard``, ``git clean -f``, ``git branch -D``, uninstalling or reinstalling a package. Wrappers (sudo, env, timeout,
     xargs, nohup, …), shells (``sh -c``, ``bash -lc``), ``eval``, ``watch``, ``find -exec`` and ssh are looked through.
     Only the words are read, nothing runs; a command a script builds at run time (``$cmd``) is not seen."""
+    return _look(argv, depth, _plain_danger)
+
+
+def change(argv) -> str:
+    """What makes ``argv`` a change of the whole device two topics must not make at once (``Channel.concurrent``), ''
+    for one that does not: whatever ``danger`` names (a deleted tree, killed processes, a stopped or restarted service,
+    an uninstalled package …), and installing or upgrading packages, starting or reloading a service, a script named
+    for installing, upgrading, deploying, starting, stopping or restarting (``./install upgrade``, ``bash restart.sh``,
+    ``python3 scripts/deploy.py``), ``make install``, ``git pull``, ``merge``, ``rebase``, ``switch`` or a branch
+    ``checkout``, a process manager's restart (``supervisorctl``, ``pm2``), ``docker compose up``, ``kubectl apply``.
+    Looked through as ``danger`` looks, and a shell or Python running a script file is read by that file's name. A
+    read-only command (``read_only_refusal``) never is; nor one that says what it would do (``--dry-run``), nor one that
+    only touches files of its own (a single ``rm``, ``git checkout -- file``): those hold no one up."""
+    words = [str(word) for word in argv or ()]
+    if not words or not read_only_refusal(words):
+        return ""
+    return _look(words, 0, _plain_change)
+
+
+def _look(argv, depth, plain) -> str:
+    """``plain``'s words for ``argv`` (``_plain_danger`` or ``_plain_change``), the wrappers, shells and ssh it runs
+    through looked through."""
     words = [str(word) for word in argv or ()]
     while len(words) > 1 and ASSIGNMENT.fullmatch(words[0]):
         words = words[1:]  # ``FOO=1 rm -rf x``
@@ -466,27 +494,34 @@ def danger(argv, depth=0) -> str:
                 head = rest[split]
                 script = [head.split("=", 1)[1] if head.startswith("--split-string=") else head[2:]] if head not in (
                     "-S", "--split-string") else []
-                return _script_danger(" ".join([*script, *rest[split + 1:]]), depth + 1)
+                return _script_look(" ".join([*script, *rest[split + 1:]]), depth + 1, plain)
         valued, positional = WRAPPERS[name]
-        return danger(_skip_options(rest, valued, positional), depth + 1)
+        return _look(_skip_options(rest, valued, positional), depth + 1, plain)
     if name in SHELLS:
         script = _shell_script(rest)
-        return _script_danger(script, depth + 1) if script is not None else ""
+        if script is not None:
+            return _script_look(script, depth + 1, plain)
+        if plain is _plain_change:  # ``bash scripts/upgrade.sh``: the file's name says what it is.
+            found = _skip_options(rest, frozenset({"--rcfile", "--init-file", "-o", "-O", "+O", "+o"}))
+            return plain(_program(found[0]), found[1:], depth + 1) if found else ""
+        return ""
+    if plain is _plain_change and name.startswith("python") and rest[:1] and not rest[0].startswith("-"):
+        return plain(_program(rest[0]), rest[1:], depth + 1)  # ``python3 scripts/deploy.py``: the same.
     if name == "eval":
-        return _script_danger(" ".join(rest), depth + 1)
+        return _script_look(" ".join(rest), depth + 1, plain)
     if name == "watch":
-        return _script_danger(" ".join(_skip_options(rest, frozenset({"-n", "--interval"}))), depth + 1)
+        return _script_look(" ".join(_skip_options(rest, frozenset({"-n", "--interval"}))), depth + 1, plain)
     if name in ("ssh", "autossh"):
         found = _skip_options(rest, SSH_VALUED)
-        return _script_danger(" ".join(found[1:]), depth + 1) if len(found) > 1 else ""
+        return _script_look(" ".join(found[1:]), depth + 1, plain) if len(found) > 1 else ""
     if name.startswith("python") and rest[:2] == ["-m", "pip"]:
         name, rest = "pip", rest[2:]
-    return _plain_danger(name, rest, depth)
+    return plain(name, rest, depth)
 
 
-def _script_danger(script, depth) -> str:
+def _script_look(script, depth, plain) -> str:
     for command in _split_script(script):
-        found = danger(command, depth)
+        found = _look(command, depth, plain)
         if found:
             return found
     return ""
@@ -593,6 +628,79 @@ def _git_danger(rest) -> str:
     if sub == "branch" and any(word.startswith("-") and not word.startswith("--") and "D" in word for word in args):
         return "git branch -D（强删分支）"
     return ""
+
+
+# What else changes a device (``change``): installing or upgrading packages (program -> its subcommands that do), scripts
+# that install, upgrade, deploy, start or stop, a deployed checkout's code moving, services started or reloaded.
+INSTALLS = {
+    "apt": {"install", "upgrade", "full-upgrade", "dist-upgrade"},
+    "apt-get": {"install", "upgrade", "dist-upgrade"}, "aptitude": {"install", "upgrade", "safe-upgrade", "full-upgrade"},
+    "yum": {"install", "update", "upgrade"}, "dnf": {"install", "update", "upgrade"}, "microdnf": {"install", "update", "upgrade"},
+    "zypper": {"install", "in", "update", "up", "dist-upgrade", "dup"}, "apk": {"add", "upgrade"},
+    "snap": {"install", "refresh"}, "brew": {"install", "upgrade"}, "port": {"install", "upgrade"},
+    "pip": {"install"}, "pip3": {"install"}, "pipx": {"install", "upgrade", "upgrade-all"},
+    "conda": {"install", "update", "upgrade"}, "mamba": {"install", "update", "upgrade"},
+    "micromamba": {"install", "update"},
+}
+GIT_MOVES = frozenset({"pull", "merge", "rebase", "switch", "checkout"})
+SERVICE_STARTS = {"systemctl": {"start", "enable", "reload", "daemon-reload", "daemon-reexec"},
+                  "service": {"start", "reload"}, "launchctl": {"load", "bootstrap", "kickstart", "start", "enable"}}
+PROCESS_MANAGERS = {"supervisorctl": {"restart", "stop", "start", "reload", "update", "remove", "shutdown"},
+                    "pm2": {"restart", "stop", "start", "reload", "delete", "kill"},
+                    "kubectl": {"apply", "rollout", "scale", "replace", "patch", "set", "cordon", "uncordon"}}
+SCRIPT_WORDS = re.compile(r"(?:^|[-_.])(install|upgrade|deploy|update|restart|start|stop|reload|rollout)(?:[-_.]|$)", re.I)
+MAKE_TARGETS = frozenset({"install", "uninstall", "deploy", "upgrade", "restart", "start", "stop", "release"})
+ONLY_SAYS = frozenset({"--check-only", "--dry-run", "--status", "--help", "-h", "--simulate", "--just-print", "--no-act",
+                       "--what-if"})
+
+
+def _plain_change(name, rest, depth) -> str:
+    found = _plain_danger(name, rest, depth)
+    if found:
+        return found
+    if any(word in ONLY_SAYS for word in rest) or (name in ("apt", "apt-get") and any(word == "-s" for word in rest)):
+        return ""  # Says what it would do, does nothing.
+    sub, after = _sub(rest)
+    if name in INSTALLS:
+        if name in ("conda", "mamba", "micromamba") and sub == "env":
+            sub, _ = _sub(after)
+        return f"{name} {sub}（装或升级包）" if sub in INSTALLS[name] else ""
+    if name == "uv":
+        return f"uv {sub} install（装包）" if sub in ("pip", "tool") and _sub(after)[0] == "install" else ""
+    if name in NODE_UNINSTALLS and sub in ("install", "i", "add", "update", "upgrade", "up") and any(
+            word in ("-g", "--global") for word in rest):
+        return f"{name} {sub} -g（装或升级全局包）"
+    if name == "git":
+        sub, after = _sub(rest, frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace"}))
+        moved = sub in GIT_MOVES and not (sub == "checkout" and "--" in after)
+        return f"git {sub}（更新或切换代码）" if moved else ""
+    if name in SERVICE_STARTS:
+        sub, _ = _sub(rest, SYSTEMCTL_VALUED if name == "systemctl" else frozenset())
+        if name == "service" and len(rest) > 1:
+            sub = rest[1]
+        return f"{name} {sub}（启动或重载服务）" if sub in SERVICE_STARTS[name] else ""
+    if name in PROCESS_MANAGERS:
+        return f"{name} {sub}（启停、重启或发布服务）" if sub in PROCESS_MANAGERS[name] else ""
+    if name in CONTAINERS or name == "docker-compose":
+        second = _sub(after, CONTAINER_VALUED)[0] if sub == "compose" else sub
+        return f"{name} {'compose ' if sub == 'compose' else ''}{second}（起停容器）" if second in ("up", "start", "restart") else ""
+    if name == "nginx" and "-s" in rest:
+        return "nginx -s（重载或停服务）"
+    if name in ("make", "gmake"):
+        target = next((word for word in rest if word in MAKE_TARGETS), "")
+        return f"make {target}（安装、部署或启停）" if target else ""
+    script = posixpath.splitext(name)[0]
+    if SCRIPT_WORDS.search(script) and (name.endswith((".sh", ".py")) or sub in UPGRADE_WORDS or script == name):
+        return f"{name}{' ' + sub if sub in UPGRADE_WORDS else ''}（安装、升级、部署或启停）"
+    if name in SAYERS:
+        return ""
+    # Another program: its subcommand, or the one under it (``covey service restart``).
+    word = next((item for item in [word for word in rest if not word.startswith("-")][:2] if item in UPGRADE_WORDS), "")
+    return f"{name} {word}（升级或重启）" if word else ""
+
+
+UPGRADE_WORDS = frozenset({"upgrade", "restart", "reinstall"})
+SAYERS = frozenset({"echo", "printf", "grep", "egrep", "fgrep", "test", "[", "true", "false", "expr", "read", "man"})
 
 
 # The approval of a dangerous command (G4): an answer the owner himself gave to a question of this very topic.
@@ -802,6 +910,29 @@ class Channel:
                      **({"approved": str(given)[:80]} if given else {}))
         raise Refused(reason)
 
+    # -- one change of a device at a time
+    def concurrent(self, alias, op, argv) -> str:
+        """What makes ``argv`` a change of the device (``change``), '' for none, once no other running topic changed
+        ``alias`` within core/occupancy.py DEVICE_WINDOW. When one did: ``Refused`` (and a refused line) naming it and what
+        it did, whatever the owner approved (G4 is asked after this): two topics restarting, upgrading or deleting on one
+        machine at once break each other's work, and the owner's yes was for this command, not for the clash. A person
+        at the hub's terminal (no task) is not held."""
+        what = change(argv)
+        if not what or self.turn.task_dir is None:
+            return what
+        from covey.core import occupancy
+        others = occupancy.device_changes(self.turn.state_dir, alias, mine=self.turn.topic)
+        if not others:
+            return what
+        who = "、".join(f"{item.named}（{occupancy.ago(item.at)}：{item.what.split('（')[0]}）" for item in others[:3]) + (
+            f" 等 {len(others)} 个话题" if len(others) > 3 else "")
+        reason = (f"设备 {alias} 上 {who} 刚做过改动，它这一轮还没结束：同一台设备上两个话题不同时做重启、升级、删文件这类改动，"
+                  f"免得互相打断。这条（{what}）没有跑；等它这一轮结束、或它 {occupancy.DEVICE_WINDOW // 60} 分钟内不再改动后再跑，"
+                  "急的话问用户要不要先停掉它。只读命令照常能跑。")
+        self.refused(alias, op, reason, command=shown(argv), change=what,
+                     conflict=[item.label or item.topic for item in others])
+        raise Refused(reason)
+
     def link(self, alias):
         if alias not in self.links:
             self.links[alias] = self.connect(self.config, alias, self.turn.state_dir)
@@ -843,11 +974,13 @@ class Channel:
                 reason = f"{self.read_only_words(device, 'run 这条命令')}：{reason}"
                 self.refused(alias, "run", reason)
                 raise Refused(reason)
+        what = self.concurrent(alias, "run", argv)
         basis = self.approved(alias, "run", argv, approved)  # G4
         timeout = max(1.0, min(RUN_MAX, float(timeout or RUN_SECONDS)))
         call = secrets.token_hex(4)
         mark = mark_of(self.turn)
         row = {"device": alias, "op": "run", "call": call, "command": shown(argv), "dir": str(cwd or "~"), "mark": mark,
+               **({"change": what} if what else {}),
                **({"approved": basis} if basis else {"approved": str(approved)} if approved else {})}
         audit(self.turn, {**row, "phase": "start"})
         started = self.clock()
@@ -1006,12 +1139,13 @@ class Channel:
             wrapped = ["/bin/sh", "-c", 'exec "$@" </dev/null 2>&1', "covey-job", *argv]
         if not argv:
             raise Refused("没有要跑的命令：covey device job start <设备> -- <命令…>")
+        what = self.concurrent(alias, "job start", argv)
         basis = self.approved(alias, "job start", argv, approved)  # G4
         job = "job-%s" % secrets.token_hex(5)
         env = device_env(device, devices.read_profile(self.turn.state_dir, alias))
         answer = self.link(alias).call("spawn", task=job, argv=wrapped, cwd=cwd or "~", env=env, patience=40.0)
         audit(self.turn, {"device": alias, "op": "job start", "job": job, "command": shown(argv), "dir": str(cwd or "~"),
-                          "pgid": answer.get("pgid"),
+                          "pgid": answer.get("pgid"), **({"change": what} if what else {}),
                           **({"approved": basis} if basis else {"approved": str(approved)} if approved else {})})
         return {"job": job, "pgid": answer.get("pgid"), "dir": str(cwd or "~")}
 

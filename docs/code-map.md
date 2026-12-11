@@ -526,6 +526,7 @@
 | `core/node_rules.py` | The rules that turn a node's samples into alerts, as pure functions |
 | `core/nodes.py` | Nodes (节点): the machines that keep a connection to this hub, the hub itself included, and what they report |
 | `core/notes.py` | Local Markdown note storage for topics and projects (zero network calls) |
+| `core/occupancy.py` | Who is changing what right now (活跃写仓与远端占用) |
 | `core/one_shot.py` | One question to a Harness CLI and nothing else |
 | `core/owner_identity.py` | Logical owner identity and primary space, backwards-compatible with legacy Feishu files |
 | `core/owner_ledger.py` | 等用户的账: what waits for the owner in a chat, one entry a thing with the card it is opened on, and the record of … |

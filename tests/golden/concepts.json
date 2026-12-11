@@ -51,6 +51,7 @@
    "--extra-root",
    "--fix",
    "--force",
+   "--force-concurrent",
    "--group-kill-mib",
    "--group-protect",
    "--groups",

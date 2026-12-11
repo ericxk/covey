@@ -45,7 +45,7 @@ from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, proj
 from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, deliveries, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
-from covey.core import role_rules, turn_source
+from covey.core import occupancy, role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
@@ -1565,6 +1565,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         attention.update(str(gap.get("thread") or "") for gap in open_gaps if gap.get("thread"))
     brief_text = brief_block(state_dir, record, rows, full=full) if collab_on else ""
     waiting = deploy_block(state_dir, record)
+    # Which repositories and devices running topics write now (core/occupancy.py): read before a new topic is opened, so
+    # the same work is not started twice and a clash is seen; one line, every turn (it changes between turns).
+    occupied = occupancy.summary_of(state_dir)
     granted = project_approvals.active_lines(record)
     approvals_text = ("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted)) if granted else ""
 
@@ -1638,6 +1641,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
             blocks.append(("checklist", checklist_block(
                 state_dir, record, rows, full=full, met_limit=met_limit if full else None,
                 compact_met=compact_met, open_gaps=open_gaps)))
+        if occupied:
+            blocks.append(("occupancy", occupied + "（开新话题前看一眼：同一件事别再开一条，同仓同文件的先对齐）"))
         if waiting:
             blocks.append(("deploy", waiting))
         if approvals_text:

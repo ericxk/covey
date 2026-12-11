@@ -210,7 +210,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 
 旧会话里的工具名照样能调：`workspaces_list` 当 `repos_list`，`principle_save`、`knowledge_save` 当 `memory_save`，`principle_delete`、`knowledge_update`、`knowledge_drop` 当 `memory_revise`，`principles_list`、`knowledge_search` 当 `memory_search`，参数按旧的写法收（`core/butler_tool_specs.py` 的 `RENAMED_TOOLS`）。这几个旧名不再列给模型。记忆工具在 `app/butler/butler_knowledge.py` 有了自己的处理之前，规矩记成原则、资料和决定记成知识条目（`app/butler/butler_tools.py`）。
 
-`topic_start` 开出的话题和同一个仓库里 30 分钟内还在做的话题标题相近时，回复末尾加“可能重复：T12《…》 也在同一个仓库做相近的事”，只提示，照常开（`app/launch/repo_peers.py` 的 `duplicates`）。
+`topic_start` 开出的话题和同一个仓库里 30 分钟内还在做的话题标题相近时，回复末尾加“可能重复：T12《…》 也在同一个仓库做相近的事”，只提示，照常开（`app/launch/repo_peers.py` 的 `duplicates`）；新话题没点名仓库（从主目录启动、没带 `repos`）时，和所有正在写仓库的话题比标题，写成“T12《…》（在改 covey）”。点名要改的仓库正被别的话题写时，回复里另有一句“同仓在写：T12《…》（covey）”。`repos_list` 和负责人的专项状态末尾有一行“活跃写仓与远端占用（运行中的话题）：covey ← T12、T13；设备 gpu1 ← T14（…）”（`core/occupancy.py` 的 `summary`），开新话题前看一眼，同一件事别再开一条。
 
 开了专项时 `topic_start`、`topic_send` 各多一个可选的 `project`（开专项、把话题转成专项）。开了专项时普通话题和专项负责人都能把只有管家能办的事交过来（周期任务开着时也包括建、改、停周期任务）：私聊顶层一条“↪ T12 转给管家”或“↪ 专项「名称」负责人 转给管家”，管家在它上面排一轮、按用户的原话办（负责人转出的衍生需求不弹回原专项，见[在话题里说开专项](projects.md#在话题里说开专项)）。查询类工具只读记录、不持记录锁；`question_answer` 和卡上点“提交回答”走同一条路。各工具的规则见[实现细节 · 工具的细节](butler-internals.md#工具的细节)。
 

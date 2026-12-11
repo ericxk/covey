@@ -1246,6 +1246,11 @@ def _open(env, request, path, record, chat, prompt, args):
             + ("（运行方式是独立 worktree，由启动卡创建）" if plan["run_mode"] == "worktree" else "")
             + ("（设备上的工作区只能用原目录运行，设置里的独立 worktree 用不了，启动卡预选了原目录）"
                if plan.get("worktree_wanted") else ""))
+    busy = [said for named, said in repo_peers.writing(env.state_dir, record["topic_id"], plan.get("workdir"))
+            if named not in twins]
+    if busy:  # The repositories it names are being written now (core/occupancy.py): said, never refused.
+        text += (f"。同仓在写：{'、'.join(busy[:repo_peers.SHOWN])}" + (f" 等 {len(busy)} 个" if len(busy) > repo_peers.SHOWN else "")
+                 + "（不同目标照常并行；是同一件事就别重开）")
     if twins:
         if lead_of(env, request) is not None:
             text += f"。提示：{'、'.join(twins)} 也在同一个仓库（不同目标允许并行，注意后续合并分支）"

@@ -121,7 +121,7 @@ class NoteTest(Case):
         self.job("other", self.repo)
         self.assertEqual(self.note(self.root / "plain"), "")
         self.assertEqual(repo_peers.note(self.ctx(self.repo, ), SimpleNamespace(topic_id="mine", chat_id="x", read_only=True), self.now), "")
-        with mock.patch.object(repo_peers, "others", side_effect=OSError("nas")):
+        with mock.patch.object(repo_peers.occupancy, "snapshot", side_effect=OSError("nas")):
             self.assertEqual(self.note(), "")
         ctx = self.ctx(self.repo)
         ctx.device = "box"
@@ -191,7 +191,9 @@ class DuplicatesTest(Case):
         self.job("b", self.repo)
         found = repo_peers.duplicates(self.state, "mine", self.repo, "查失败日志", self.now)
         self.assertEqual(found, ["T12《查昨晚的失败日志》"])
-        self.assertEqual(repo_peers.duplicates(self.state, "mine", self.root / "plain", "查失败日志", self.now), [])
+        # Started where there is no repository (the home) and naming none: compared with every topic writing one now.
+        self.assertEqual(repo_peers.duplicates(self.state, "mine", self.root / "plain", "查失败日志", self.now),
+                         ["T12《查昨晚的失败日志》（在改 repo）"])
         self.assertEqual(repo_peers.duplicates(self.state, "a", self.repo, "查失败日志", self.now), [])  # Not itself.
         self.assertGreater(repo_peers.similar("查失败日志", "查昨晚的失败日志"), repo_peers.SIMILAR)
         self.assertEqual(repo_peers.similar("", "x"), 0.0)

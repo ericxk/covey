@@ -459,6 +459,15 @@ def update(change, *, path=None, environ=None):
 DEVICE_VALUE = re.compile(r"([a-z][a-z0-9-]{0,23}):(|/[^\0\n]*|~(?:/[^\0\n]*)?)\Z")
 
 
+def device_path(path) -> tuple[str, str]:
+    """(alias, the absolute path on it) of a device's entry path ``<别名>:/abs/path`` (the repo map's, core/repomap.py);
+    ('', '') for any other path."""
+    found = DEVICE_VALUE.match(str(path or "").strip())
+    if not found or not found.group(2).startswith("/"):
+        return "", ""
+    return found.group(1), normalize_remote(found.group(2))
+
+
 @dataclasses.dataclass(frozen=True)
 class Binding:
     """A workspace value decoded: ``workdir`` is a hub path (for a device, the stand-in that never exists),

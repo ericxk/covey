@@ -89,12 +89,7 @@ class Repo:
 UNREAD_VALUES = {"status": STATUSES, "write_mode": WRITE_MODES, "kind": KINDS}
 
 
-def device_path(path) -> tuple[str, str]:
-    """(alias, the absolute path on it) of a device's entry path ``<别名>:/abs/path``; ('', '') for any other path."""
-    found = device_list.DEVICE_VALUE.match(str(path or "").strip())
-    if not found or not found.group(2).startswith("/"):
-        return "", ""
-    return found.group(1), device_list.normalize_remote(found.group(2))
+device_path = device_list.device_path  # Named here as its callers always did; core/occupancy.py reads it from core/devices.py.
 
 
 def _readable(item) -> bool:
@@ -809,8 +804,11 @@ def _undo(repo: Repo, dest: Path, branch: str, had: bool, existed: bool) -> None
     _git(["worktree", "prune"], repo.path)
 
 
-def use(context, key, *, write=False, now=None) -> dict:
-    """``covey repo use``: what it prints, as data. Raises RepoError."""
+def use(context, key, *, write=False, now=None, force_concurrent=False) -> dict:
+    """``covey repo use``: what it prints, as data. Raises RepoError. ``--write`` of a repository written in place (a
+    directory, a device's path, ``inplace``) is refused while another running topic writes it in place
+    (``_in_place_refusal``) unless ``force_concurrent``; of a worktree repository it lists the other topics writing it and
+    their unmerged branches (``_neighbours``: soft, never refused)."""
     now = time.time() if now is None else now
     state, topic = context.get("state", ""), context.get("topic", "")
     repos = read(state) if state else []
@@ -823,6 +821,8 @@ def use(context, key, *, write=False, now=None) -> dict:
            "kind": repo.kind, "device": repo.device}
     if write and repo.status != "active":
         raise RepoError(f"{KIND_WORDS.get(repo.kind, '仓库')} {repo.name} {STATUS_WORDS.get(repo.status, repo.status)}，不能改。", code=3)
+    if write and (repo.device or repo.write_mode == "inplace") and state:
+        out["concurrent"] = _in_place_refusal(state, topic, repo, force_concurrent, now)
     if repo.device:
         return _use_device(state, repo, out, write, now)
     directory = repo.path
@@ -864,6 +864,12 @@ def use(context, key, *, write=False, now=None) -> dict:
             out.update({key: made[key] for key in ("worktree", "branch", "base", "base_oid")})
             out["created"] = made["created"]
             directory = made["worktree"]
+            if state:
+                try:  # A hint: whatever goes wrong reading the others, the worktree is made and the request recorded.
+                    out["peers"] = _neighbours(state, topic, repo, out["worktree"],
+                                               out["base"] or (known.base if known else ""), now)
+                except Exception as exc:  # noqa: BLE001 - said in the output, never a failed command
+                    out["peers_note"] = f"没读到同仓别的话题在写什么（{type(exc).__name__}），不影响这次登记。"
     name, text, cut = rules_head(directory, repo.rules)
     out["rules"] = {"file": name, "text": text, "cut": cut}
     task_dir = topic_repos.task_dir_of(state) if state else None
@@ -874,6 +880,60 @@ def use(context, key, *, write=False, now=None) -> dict:
             "pending": write and bool(out["note"]), "created": bool(out.get("created")),
             **({"base_at": out["base_at"]} if out.get("base_at") else {}), **({"stale": 1} if out.get("stale") else {})})
     return out
+
+
+CONFLICT = 4  # ``covey repo use --write``'s exit status when another running topic writes the directory in place.
+
+
+def _in_place_refusal(state, topic, repo: Repo, force, now) -> str:
+    """'' when no other running topic writes ``repo`` in place now (core/occupancy.py ``in_place``). When one does:
+    RepoError (CONFLICT) naming it, or with ``force`` (``--force-concurrent``) the words saying it was opened anyway.
+    Two topics editing one checkout overwrite each other's files and commit each other's changes: unlike a worktree
+    repository's soft list (``_neighbours``), this is refused by default."""
+    from covey.core import occupancy
+    others = occupancy.in_place(state, occupancy.place_of(repo.path, repo.device), mine=topic, now=now)
+    if not others:
+        return ""
+    word = KIND_WORDS.get(repo.kind, "仓库")
+    who = "、".join(f"{write.named}（{occupancy.ago(write.at, now)}还在动）" for write in others[:3]) + (
+        f" 等 {len(others)} 个话题" if len(others) > 3 else "")
+    if not force:
+        raise RepoError(f"{who} 正在原地改{word} {repo.name}：两个话题同时原地改同一个目录会互相覆盖、把对方的改动一起提交，"
+                        f"这次没有登记写。先等它这一轮结束再来；确实要并行（各改各的文件），问过用户后加 --force-concurrent 重跑。",
+                        code=CONFLICT)
+    return (f"已按 --force-concurrent 强开：{who} 也在原地改这个{word}。只动自己的文件，"
+            "提交前看 git status，别把它的改动带上。")
+
+
+def _neighbours(state, topic, repo: Repo, worktree, base, now) -> list:
+    """The other topics writing ``repo`` now and its unmerged topic branches (core/occupancy.py ``neighbours``), as
+    ``use`` prints them: each {label, named, status, worktree, files (the first FILES_SHOWN), total (None: not known),
+    overlap (the files this topic's worktree changes too)}."""
+    from covey.core import occupancy
+    place = occupancy.place_of(repo.path)
+    rows, _ = occupancy.neighbours(state, {place: (repo.name, repo.path)}, mine=topic, own={worktree: base} if worktree else {},
+                                   now=now, wait=occupancy.COMMAND_WAIT)
+    return [{"label": row.write.label, "named": row.write.named, "status": row.write.status, "worktree": row.write.worktree,
+             "files": list(row.changed.files[:occupancy.FILES_SHOWN]) if row.changed else [],
+             "total": row.changed.total if row.changed else None, "overlap": list(row.overlap)} for row in rows]
+
+
+def _show_peers(rows) -> list:
+    """``use``'s lines about the other topics writing the repository (``_neighbours``), [] for none."""
+    if not rows:
+        return []
+    lines = ["", "同仓还有话题在改（只提醒，不拦；不同目标照常并行）："]
+    for row in rows:
+        state = "还没合进主干" if row["status"] == "unmerged" else "运行中" if row["status"] != "queued" else "排队中"
+        files = ("改了 " + "、".join(row["files"]) + (f" 等 {row['total']} 个文件" if row["total"] > len(row["files"]) else "")
+                 if row["total"] else "改动文件没读到" if row["total"] is None else "还没有改动")
+        lines.append(f"- {row['named']} · {state} · {files}")
+    hits = [f"{row['label'] or row['named']}（{'、'.join(row['overlap'][:5])}{' 等' if len(row['overlap']) > 5 else ''}）"
+            for row in rows if row["overlap"]]
+    if hits:
+        lines.append("【撞文件】你这边改的文件别的话题也在改：" + "；".join(hits)
+                     + "。先看它合进主干没有，改到同一处先和它对齐，别各改各的。")
+    return lines
 
 
 DEVICE_HINT = "这条路径在设备 {title}上，本机读不到；设备上的读写命令还没有开通，现在只能登记它、看它的规范开头。"
@@ -922,7 +982,7 @@ def _show_use(out) -> str:
     word = KIND_WORDS.get(out.get("kind") or "git", "仓库")
     if out.get("device"):
         lines = [f"{word} {out['name']}（{'写' if out['mode'] == 'write' else '读'}，设备 {out['device']}）",
-                 f"设备上的路径：{out.get('remote_path') or out['path']}", out.get("note") or ""]
+                 f"设备上的路径：{out.get('remote_path') or out['path']}", out.get("note") or "", out.get("concurrent") or ""]
         if out.get("rules_note"):
             lines.append(out["rules_note"])
         rules = out.get("rules") or {}
@@ -945,6 +1005,11 @@ def _show_use(out) -> str:
         lines.append(f"这个{word}原地改：直接在{word}目录里改。")
     if out.get("note"):
         lines.append(out["note"])
+    if out.get("concurrent"):
+        lines.append(out["concurrent"])
+    lines += _show_peers(out.get("peers"))
+    if out.get("peers_note"):
+        lines.append(out["peers_note"])
     rules = out.get("rules") or {}
     if rules.get("file"):
         lines += ["", f"先照这个{word}的规范做（{rules['file']} 开头{'，后面还有，要用时读全文' if rules.get('cut') else ''}）：",
@@ -1148,6 +1213,8 @@ def main(argv=None) -> int:
     use_parser = sub.add_parser("use", help="声明本话题用到一个仓库")
     use_parser.add_argument("repo")
     use_parser.add_argument("--write", action="store_true", help="要改：建或复用本话题的 worktree")
+    use_parser.add_argument("--force-concurrent", action="store_true",
+                            help="原地改的目录另一个运行中的话题也在原地改时，问过用户后照样登记写")
     sub.add_parser("status", help="本话题用到的仓库")
     add_parser = sub.add_parser("add", help="用户要记住的路径：一轮结束时记进常用路径")
     add_parser.add_argument("path")
@@ -1179,7 +1246,7 @@ def main(argv=None) -> int:
         return 0
     if args.action == "use":
         try:
-            out = use(context, args.repo, write=args.write)
+            out = use(context, args.repo, write=args.write, force_concurrent=args.force_concurrent)
         except RepoError as exc:
             print(json.dumps({"error": str(exc)}, ensure_ascii=False) if args.json else str(exc),
                   file=sys.stdout if args.json else sys.stderr)
