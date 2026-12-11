@@ -486,3 +486,22 @@ test('switch / recover / project_finish 的收敛预期与长窗口：看板与�
   assert.equal(pfExp({ snap: { projects: [{ key: 'p1', status: '停住', status_reason: 'token 用完了' }], topics: [], questions: [] } }), false);
   assert.equal(pfExp({ snap: { projects: [{ key: 'p1', status: '在做', status_reason: '' }], topics: [], questions: [] } }), true);
 });
+
+test('夜间自动推进「先等我」（hold_auto）：不删题不改话题态不锁表单，收到 holdable 清除即收敛', () => {
+  const body = { op_id: 'ha1', kind: 'answer', topic_key: 't1', payload: { token: 'tok1', hold_auto: true } };
+  assert.equal(K.settleMs('answer', body.payload), K.SETTLE_MS);
+  assert.equal(K.answerAct(body), 'hold_auto');
+  assert.equal(K.priorAnswer([{ op_id: 'ha1', seq: 1, kind: 'answer', state: 'done', payload: body.payload }], 'tok1'), null);
+
+  const snap = {
+    topics: [{ key: 't1', state: '等你', tone: 'waiting' }],
+    projects: [],
+    questions: [{ token: 'tok1', topic_key: 't1', state: 'open', auto_advance_holdable: true }],
+  };
+  assert.equal(K.applyOptimistic(snap, body), null, 'hold_auto 不应把待答题从快照移除或改成在做');
+
+  const exp = K.expectation(body, new Set());
+  assert.ok(exp);
+  assert.equal(exp({ turns: { topic: { key: 't1' }, turns: [], question: { token: 'tok1', state: 'open', auto_advance_holdable: true } } }), false);
+  assert.equal(exp({ turns: { topic: { key: 't1' }, turns: [], question: { token: 'tok1', state: 'open' } } }), true);
+});

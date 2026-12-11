@@ -13,11 +13,13 @@ from unittest import mock
 
 from covey.app import answers
 from covey.app.answers import AUTO, AnswerBy, answer_message, continuation_source, submitted_answer
+from covey.app.panels import digest as digest_panel
 from covey.app.panels.night_auto_advance import NightAutoAdvance
-from covey.app.web import web_pairing
-from covey.cards import settings_rows
-from covey.cards.question_cards import question_card, question_element, settled_line, settled_summary, settled_title
-from covey.core import butler_settings, checkpoint, night_auto_advance as night, quiet_hours, turn_source
+from covey.app.web import web_pairing, web_said
+from covey.cards import digest as digest_cards, settings_rows
+from covey.cards.question_cards import (HOLD_AUTO_KIND, OVERRIDE_AUTO_KIND, STOP_AUTO_KIND, question_card,
+                                        question_element, settled_buttons, settled_line, settled_summary, settled_title)
+from covey.core import ask_kinds, butler_settings, checkpoint, night_auto_advance as night, quiet_hours, turn_source
 from covey.core.state import write_json
 from test_questions import QuestionFixture, text_of
 from test_web_settings import SettingsCase
@@ -296,6 +298,136 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="off")[0], "done")
         self.assertEqual(json.loads((self.ctx.state_dir / butler_settings.FILE).read_text())["night_auto_advance"], 0)
         self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="abc")[0], "failed")
+
+
+class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
+    def save(self, token=None, **extra):
+        tok = token or self.token
+        saved = {**self.record, "token": tok, "questions": [allowed()], "created_at": NIGHT,
+                 **night.stamp(record(), ON, NIGHT), "question_message_id": "om_q", **extra}
+        path = self.ctx_topic.state_dir / "questions" / f"{tok}.json"
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        return path, saved
+
+    def test_extra_ask_kinds_and_unattended_guardrails(self):
+        self.assertEqual(ask_kinds.question_kind(allowed(question="要不要现在跑全量跑批？")), "occupy")
+        self.assertEqual(ask_kinds.question_kind(allowed(question="Run full eval now?")), "occupy")
+        self.assertEqual(ask_kinds.question_kind(allowed(question="是否立即创建 PR？")), "send")
+        self.assertEqual(ask_kinds.question_kind(allowed(question="Should we open PR on GitHub?")), "send")
+        self.assertEqual(ask_kinds.question_kind(allowed(question="验证完合进主干吗？")), "other")
+        for label, q in (
+            ("全量跑批", allowed(question="要不要跑全量跑批？")),
+            ("创建 PR", allowed(question="要不要创建 PR？")),
+            ("合入主干", allowed(question="测完直接合入主干吗？")),
+            ("推到远端", allowed(question="把分支推到远端吗？")),
+            ("批量换配置", allowed(question="要不要批量换配置？")),
+            ("covey device", allowed(question="在远端用 covey device 重启吗？")),
+            ("topics_switch", allowed(question="要不要调 topics_switch 切模型？")),
+        ):
+            with self.subTest(label):
+                self.assertTrue(night.refusal(record(q)))
+
+    def test_quiet_hours_bounds_and_single_topic_per_window_cap(self):
+        bounds = quiet_hours.bounds(NIGHT, settings=ON)
+        self.assertIsNotNone(bounds)
+        self.assertEqual(bounds[1], END)
+        self.assertLess(bounds[0], NIGHT)
+        self.assertIsNone(quiet_hours.bounds(DAY, settings=ON))
+        self.assertIsNone(quiet_hours.bounds(NIGHT, settings=butler_settings.Settings(quiet_hours="off")))
+        day_win = quiet_hours.bounds(
+            datetime.datetime(2026, 12, 11, 3, 0, tzinfo=ZONE).timestamp(),
+            settings=butler_settings.Settings(quiet_hours="01:00-06:00"),
+        )
+        self.assertIsNotNone(day_win)
+        self.assertEqual(day_win[1] - day_win[0], 5 * 3600)
+        self.assertEqual(night.stamp(record(), ON, NIGHT, window_count=1), {})
+
+    def test_watcher_enforces_one_auto_advance_per_topic_per_night(self):
+        p1, _ = self.save("a" * 16)
+        p2, _ = self.save("c" * 16)
+        write_json(self.ctx_topic.state_dir / butler_settings.FILE, {"quiet_hours": "22:00-09:00", "night_auto_advance": 10})
+        topics = SimpleNamespace(target=lambda state, topic, chat: (self.app, self.ctx_topic, {"chat_id": chat}))
+        watcher = NightAutoAdvance(self.app.runtime, topics)
+        acted = watcher.tick(SimpleNamespace(state_dir=self.ctx_topic.state_dir), now=NIGHT + 600)
+        self.assertEqual(len(acted), 1)
+        r1 = json.loads(p1.read_text(encoding="utf-8"))
+        r2 = json.loads(p2.read_text(encoding="utf-8"))
+        statuses = {r1["status"], r2["status"]}
+        self.assertEqual(statuses, {"answered", "pending"})
+        pending_rec = r1 if r1["status"] == "pending" else r2
+        self.assertNotIn("auto_advance", pending_rec)
+
+    def test_hold_stop_and_override_lifecycle(self):
+        path, stamped = self.save()
+        card_json = json.dumps(question_card(stamped, "T70"), ensure_ascii=False)
+        self.assertIn(HOLD_AUTO_KIND, card_json)
+        self.assertTrue(self.app.questions.hold_night_auto(self.ctx_topic, "oc_chat", self.token, "ev-hold-1"))
+        self.assertFalse(self.app.questions.hold_night_auto(self.ctx_topic, "oc_chat", self.token, "ev-hold-2"))
+        held = json.loads(path.read_text(encoding="utf-8"))
+        self.assertTrue(held[night.HELD])
+        self.assertNotIn("auto_advance", held)
+        self.assertIn("已暂停本题夜间自动推进", night.hint(held))
+        self.assertNotIn(HOLD_AUTO_KIND, json.dumps(question_card(held, "T70"), ensure_ascii=False))
+        item = web_pairing.question(held, self.ctx_topic.topic_id, 1)
+        self.assertIn("已暂停本题夜间自动推进", item["auto_advance_hint"])
+        self.assertNotIn("auto_advance_holdable", item)
+
+        # Auto-answered card offers 停下来 + 改选, and supports both controls cleanly.
+        path2, stamped2 = self.save("d" * 16)
+        done = {**stamped2, "status": "answered", "response_kind": night.KIND,
+                "answers": {"fmt": {"answers": ["CSV（推荐）"]}},
+                "answer_by": {"party": "bridge", "channel": "auto"},
+                "answered_at": NIGHT + 600, "continuation_job_id": 8, "delivery_state": "running"}
+        path2.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+        btn_kinds = [b["behaviors"][0]["value"]["kind"] for b in settled_buttons(done)]
+        self.assertEqual(btn_kinds, [STOP_AUTO_KIND, OVERRIDE_AUTO_KIND])
+
+        stopped = self.app.questions.mark_night_auto_stopped(self.ctx_topic, "oc_chat", "d" * 16, "ev-stop-1")
+        self.assertIn("已停掉夜间自动推进", settled_title(stopped))
+        self.assertIn("已停掉夜间自动推进", settled_line(stopped)["content"])
+        self.assertEqual([b["behaviors"][0]["value"]["kind"] for b in settled_buttons(stopped)], [OVERRIDE_AUTO_KIND])
+
+        old_rec, new_rec = self.app.questions.open_night_auto_override(self.ctx_topic, "oc_chat", "d" * 16, "ev-ov-1")
+        self.assertIsNotNone(new_rec)
+        self.assertTrue(old_rec[night.CONTROL]["overridden_at"])
+        self.assertEqual(settled_buttons(old_rec), [])
+        self.assertTrue(new_rec[night.HELD])
+        self.assertEqual(new_rec[night.OVERRIDE_OF], "d" * 16)
+        self.assertNotIn("auto_advance", new_rec)
+        shown, prompt_text, _ = answer_message(new_rec, {"fmt": {"answers": ["JSON"]}}, "", [])
+        self.assertTrue(prompt_text.startswith(night.override_notice()))
+        self.assertFalse(shown.startswith(night.override_notice()))
+        parsed_ov = web_said.said({"content": prompt_text}, new_rec)
+        self.assertEqual(parsed_ov["by"], "owner")
+        self.assertIn("JSON", parsed_ov["display"])
+        matched = web_said.answer_record({"content": prompt_text, "time": NIGHT + 900},
+                                         [{**new_rec, "answers": {"fmt": {"answers": ["JSON"]}}}])
+        self.assertEqual(matched["token"], new_rec["token"])
+
+    def test_web_said_and_morning_digest_audit(self):
+        _, stamped = self.save("e" * 16)
+        done = {**stamped, "status": "answered", "response_kind": night.KIND,
+                "answers": {"fmt": {"answers": ["CSV（推荐）"]}},
+                "answer_by": {"party": "bridge", "channel": "auto"},
+                "supplement": night.note(stamped), "answered_at": NIGHT + 600}
+        (self.ctx_topic.state_dir / "questions" / f"{'e' * 16}.json").write_text(
+            json.dumps(done, ensure_ascii=False), encoding="utf-8"
+        )
+        _, text, _ = answer_message(done, done["answers"], "", [])
+        view = web_said.said({"content": text}, done)
+        self.assertEqual(view["by"], "auto")
+        self.assertNotIn("note", view)  # Model-only instruction stays off the user bubble.
+
+        open_item = web_pairing.question(stamped, self.ctx_topic.topic_id, 1)
+        self.assertTrue(open_item["auto_advance_holdable"])
+        self.assertIn("02:10", open_item["auto_advance_hint"])
+
+        collected = digest_panel.collect(self.ctx_topic.state_dir, "oc_chat", END + 1800, NIGHT - 3600, END + 1800)
+        self.assertEqual(len(collected.get("auto_advanced") or []), 1)
+        self.assertEqual(collected["auto_advanced"][0]["pick"], "CSV（推荐）")
+        card = digest_cards.digest_card(collected)
+        self.assertIn("夜间自动推进", json.dumps(card, ensure_ascii=False))
+        self.assertIn("CSV（推荐）", digest_cards.digest_text(collected))
 
 
 if __name__ == "__main__":

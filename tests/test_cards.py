@@ -1317,6 +1317,7 @@ class CardActionTableTest(unittest.TestCase):
         # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions/questions.py).
         self.assertEqual(BOT_ONLY - set(extensions.card_kinds()), {"bridge_job_retry", "bridge_fork", "bridge_compact", "bridge_steer_requeue",
                                     "bridge_note", "bridge_job_retry_cancel", "bridge_question_skip", "bridge_question_ask",
+                                    "bridge_question_hold_auto", "bridge_question_stop_auto", "bridge_question_override_auto",
                                     "bridge_turn_export",
                                     "bridge_project_triage_fix", "bridge_project_triage_wrong", "bridge_revisit_hint",
                                     "bridge_board_seen", "bridge_board_revisit_cancel", "bridge_project_ask_continue", "bridge_project_ask_finish",

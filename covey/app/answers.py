@@ -442,6 +442,10 @@ def answer_message(record, answers, feedback, notes):
         shown = "用户补充回答：\n" + "\n".join(
             q["question"] + "\n" + "；".join(answers[q["id"]]["answers"]) for q in record["questions"])
     text = shown + ("\n" + attachments if attachments else "")
+    if record.get(night_auto_advance.OVERRIDE_OF) and not feedback:
+        notice = night_auto_advance.override_notice()
+        text = notice + "\n\n" + text
+        riders.insert(0, notice)
     if record.get("supplement") and not feedback:
         # Every question skipped (only a 补充说明 submitted): the note may say the questions do not fit or ask about them,
         # as 问题不合适 / 修改要求 and 先问一句 did in older releases, so the model is told to reconsider them with it.

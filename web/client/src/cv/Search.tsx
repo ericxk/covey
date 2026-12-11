@@ -21,7 +21,7 @@ import './search.css';
 import './m/board-settings.css';
 
 /** 一轮是谁说的：你、负责人或管家替你说的；Agent 的回答不写 */
-const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你');
+const whoSaid = (h: SearchTurnHit): string => (h.role !== 'owner' ? '' : h.by === 'auto' ? '夜间自动推进' : h.by === 'lead' ? '负责人' : h.by === 'butler' ? '管家' : '你');
 
 const FIELD_WORD: Record<string, string> = { number: '号', title: '标题', gist: '要点', project: '专项名', chat: '群名' };
 

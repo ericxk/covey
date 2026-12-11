@@ -740,6 +740,12 @@ export interface QuestionView {
   extras?: boolean;
   /** 常规低风险单题（>= 2 个选项且不含五类高危）是否允许一键「交给你定」 */
   delegatable?: boolean;
+  /** 夜间自动推进的倒计时触发时间戳（epoch 秒）；未计划自动推进时为 null/未提供 */
+  auto_advance_at?: number | null;
+  /** 夜间自动推进提示文案（倒计时或已暂停时提供） */
+  auto_advance_hint?: string;
+  /** 本题是否正在等待夜间自动推进，可点「先等我」取消 */
+  auto_advance_holdable?: boolean;
   /** 点了“不处理”、话题下一轮还没带走：还能撤销（这时 state 不是 open） */
   restorable?: boolean;
   closed_at?: number | null;
@@ -1102,8 +1108,8 @@ export interface CollabView {
   asks: CollabAsk[];
 }
 
-/** v7：用户那一轮是谁说的（你、专项负责人、管家）；v61：群里的话题里同事说的是 member，名字在 by_name */
-export type TurnBy = 'owner' | 'lead' | 'butler' | 'member';
+/** v7：用户那一轮是谁说的（你、专项负责人、管家）；v61：群里的话题里同事说的是 member，名字在 by_name；夜间自动推进是 auto */
+export type TurnBy = 'owner' | 'lead' | 'butler' | 'member' | 'auto';
 /** v19：一轮带的一张图。id 是内容哈希，图从 /api/images/:id 取（要登录、只有用户）；sent 用户发的，shown 任务推给用户看的（show_images，带 note）；gone 是网页上已过期 */
 export interface TurnImage {
   id: string;
@@ -2274,6 +2280,8 @@ export interface SettingsConfigPage {
   reminders?: SettingsRow[];
   /** 定时自动升级（每天几点检查并更新）：写入 main-thread.json，由「更新」页签渲染 */
   auto_upgrade?: SettingsRow;
+  /** 夜间自动推进（免打扰时段超时按推荐项继续）：写入 main-thread.json，保存即热生效 */
+  night_auto_advance?: SettingsRow & { minutes?: number; window?: string };
   /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
   model_catalog?: ModelCatalogHarness[];
 }

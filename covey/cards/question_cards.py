@@ -40,6 +40,12 @@ RESTORE_LABEL = "撤销"
 DELEGATE = "delegate"
 DELEGATE_KIND = "bridge_question_delegate"
 DELEGATE_LABEL = "交给你定"
+HOLD_AUTO_KIND = "bridge_question_hold_auto"
+HOLD_AUTO_LABEL = "先等我"
+STOP_AUTO_KIND = "bridge_question_stop_auto"
+STOP_AUTO_LABEL = "停下来"
+OVERRIDE_AUTO_KIND = "bridge_question_override_auto"
+OVERRIDE_AUTO_LABEL = "改选"
 _DELEGATE_OPTION_WORDS = frozenset({"交给你定", "你看着办", "由你决定", "由你来定", "your call"})
 SET_ASIDE_SETTLED = "这组问题已处理或关闭，无需撤下"
 SET_ASIDE_HELD = f"任务正在等待此题回复，无法撤下：请直接回答，或填写补充说明后点击「{SUBMIT_LABEL}」"
@@ -233,12 +239,15 @@ def settled_title(record):
     if record.get("response_kind") == DELEGATE:
         title += f" · {you}选了“{DELEGATE_LABEL}”"
     elif night_auto_advance.auto_answered(record):
-        title += " · " + night_auto_advance.SETTLED
+        title += " · " + night_auto_advance.settled_title_phrase(record)
     else:
         title += f" · {you}提了反馈" if answer == "反馈" else " · 已回答"
-    if delivery in FOLLOW_UP:
+    ctrl = night_auto_advance.control(record)
+    if delivery in FOLLOW_UP and not any(ctrl.get(k) for k in ("overridden_at", "stopped_at")):
         follow_up = f"#{record['continuation_job_id']}" if record.get("continuation_job_id") else "后续任务"
         return title + f" → {follow_up} {FOLLOW_UP[delivery]}"
+    if any(ctrl.get(k) for k in ("overridden_at", "stopped_at")):
+        return title
     return title + {"awaiting_ack": "，等待模型确认收到", "queued": "，等待继续执行"}.get(delivery, "")
 
 
@@ -303,6 +312,12 @@ def settled_buttons(record):
         labels.append((RESUME_LABEL, "bridge_question_resume"))
     if status == SET_ASIDE:  # 不处理 taken back while the topic's next turn has not taken it.
         labels.append((RESTORE_LABEL, RESTORE_KIND))
+    if status == "answered" and night_auto_advance.auto_answered(record):
+        ctrl = night_auto_advance.control(record)
+        if not ctrl.get("overridden_at"):
+            if not ctrl.get("stopped_at"):
+                labels.append((STOP_AUTO_LABEL, STOP_AUTO_KIND))
+            labels.append((OVERRIDE_AUTO_LABEL, OVERRIDE_AUTO_KIND))
     return [topic_button(label, behaviors=callback({"kind": kind, **value})) for label, kind in labels]
 
 
@@ -550,6 +565,8 @@ def _question_form(record, token, tags="", headed=False, compact=0):
         elements.append(note(resent_words(record[RESENT])))
     if triage.state(record) == triage.ESCALATED and triage.of(record).get("why"):
         elements.extend(lead_notes(record))
+    if record.get(night_auto_advance.OVERRIDE_OF):
+        elements.append(note("原夜间自动推进已撤回，请重新选择；提交后将先核查已做改动再继续"))
     if night_auto_advance.hint(record):  # From the record alone: a repaint reads no file for it.
         elements.append(note(night_auto_advance.hint(record)))
     draft = {**(record.get(FORM_FIELDS) if isinstance(record.get(FORM_FIELDS), dict) else {}),
@@ -591,6 +608,9 @@ def _send_row(record, token, page=0, pages=1):
     if aside_offered(record):
         buttons.append({"tag": "button", "text": plain(SET_ASIDE_LABEL), "type": "default", "width": "fill",
                         "name": "set_aside", "behaviors": callback({"kind": SET_ASIDE_KIND, **value})})
+    if night_auto_advance.plan(record) is not None and len(buttons) < 3:
+        buttons.append({"tag": "button", "text": plain(HOLD_AUTO_LABEL), "type": "default", "width": "fill",
+                        "name": "hold_auto", "behaviors": callback({"kind": HOLD_AUTO_KIND, **value})})
     if len(buttons) == 1:
         return buttons[0]
     return {"tag": "column_set", "flex_mode": "none", "horizontal_spacing": "8px", "columns": [
@@ -1092,9 +1112,15 @@ def settled_line(record):
         elif record.get("response_kind") == DELEGATE:
             answer = f"{_you(record)}选了「{DELEGATE_LABEL}」"
         elif night_auto_advance.auto_answered(record):
-            given = " / ".join(" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
-                               for q in record["questions"])
-            answer = f"{night_auto_advance.SETTLED}：选了「{compact_text(given, ANSWER_LINE_CHARS)}」"
+            ctrl = night_auto_advance.control(record)
+            if ctrl.get("overridden_at"):
+                answer = "原夜间自动推进已撤回，已发新卡改选"
+            elif ctrl.get("stopped_at"):
+                answer = "已停掉夜间自动推进"
+            else:
+                given = " / ".join(" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
+                                   for q in record["questions"])
+                answer = f"{night_auto_advance.SETTLED}：选了「{compact_text(given, ANSWER_LINE_CHARS)}」"
         else:
             given = [" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                      for q in record["questions"]]

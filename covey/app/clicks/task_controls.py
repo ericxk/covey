@@ -602,6 +602,54 @@ class TaskControls(Redelivery):
         from covey.app.memory import memory_collect
         return memory_collect.undo(self, ctx, event)
 
+    def _stop_auto_continuation(self, ctx, chat, record, mid, operator):
+        """Best-effort stop of a running or queued continuation job spawned by night auto-advance."""
+        from covey.app import runner_ipc
+        from covey.cards.task_card import JOB_STOP_ACTION_KIND
+
+        job_id = record.get("continuation_job_id")
+        if not job_id:
+            return False
+        token = str(record.get("token") or "")
+        stop_value = {"kind": JOB_STOP_ACTION_KIND, "topic_id": ctx.topic_id, "job_id": str(job_id)}
+        runner = runner_ipc.runner_for(self.runtime, ctx.state_dir, job_id=job_id, key=f"answer-{token}")
+        if runner is not None:
+            try:
+                runner_ipc.send_inbox(
+                    ctx.state_dir, runner,
+                    {"kind": "card_action", "event": {"chat_id": chat, "message_id": mid, "event_id": mid,
+                                                      "operator_id": operator}, "value": stop_value},
+                    mid or f"stop-auto-{token}",
+                )
+                return True
+            except OSError as exc:
+                self.runtime.log(f"night auto-advance stop forward failed job=#{job_id}: {exc}")
+        return bool(self.cancel_reply_job_from_card(ctx, stop_value, chat, mid, operator=operator))
+
+    def auto_advance_action(self, ctx, event):
+        """停下来 / 改选 on a question card settled by night auto-advance."""
+        from covey.cards.question_cards import OVERRIDE_AUTO_KIND, STOP_AUTO_KIND
+
+        raw = action_value(event)
+        kind = raw.get("kind")
+        if raw.get("topic_id") != ctx.topic_id:
+            raise ValueError("操作不属于当前话题")
+        chat = event.get("chat_id", "")
+        token = str(raw.get("token") or "")
+        mid = str(event.get("event_id") or "")
+        if not mid:
+            mid = str(event.get("message_id") or "")
+        operator = str(event.get("operator_id") or "")
+        if kind == STOP_AUTO_KIND:
+            record = self.questions.mark_night_auto_stopped(ctx, chat, token, mid)
+            self._stop_auto_continuation(ctx, chat, record, mid, operator)
+            return True
+        if kind == OVERRIDE_AUTO_KIND:
+            record, _ = self.questions.open_night_auto_override(ctx, chat, token, mid)
+            self._stop_auto_continuation(ctx, chat, record, mid, operator)
+            return True
+        return False
+
     def cancel_reply_job_from_card(
         self,
         ctx: BridgeContext,

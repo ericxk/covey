@@ -20,8 +20,9 @@ from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
 from covey.core.message_ref import is_feishu_message_id
-from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, PICK, RESTORE_KIND, SET_ASIDE_KIND,
-                                        SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded, folded_refusal, question_feedback_card)
+from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, HOLD_AUTO_KIND, PICK, RESTORE_KIND,
+                                        SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded, folded_refusal,
+                                        question_feedback_card)
 from covey.app.card_lanes import after_ack
 from covey.app.questions import provenance
 from covey.app.steer import source_watch
@@ -593,6 +594,8 @@ class Interaction:
             self.set_aside(ctx, chat, event, token, mid)
         elif kind == RESTORE_KIND:
             self.questions.restore(ctx, chat, token, mid)
+        elif kind == HOLD_AUTO_KIND:
+            self.questions.hold_night_auto(ctx, chat, token, mid)
         elif kind in STEER_KINDS:
             self.steering.steer_action(ctx, chat, event, raw, fields, mid)
         elif kind == NOTE_KIND:

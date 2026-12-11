@@ -19,12 +19,12 @@ from covey.app.answers import ANSWER_START, FEEDBACK_START, SKIPPED, answer_part
 from covey.app.butler import butler_handoff
 from covey.app.steer.source_watch import EDIT_HEAD, RECALL_HEAD
 from covey.app.web import web_images
-from covey.core import butler_opened, projects, triage, turn_source
+from covey.core import butler_opened, night_auto_advance, projects, triage, turn_source
 from covey.core.attachments import ATTACHMENTS_HEADER, FAILED_HEADER, redact_inline_attachments
 from covey.core.jobs import find_job_record
 from covey.core.text import cut
 
-BY = ("owner", "butler", "lead")
+BY = ("owner", "butler", "lead", "auto")
 NOT_ANSWERED = "没答"
 HANDED = "main-"  # The message ids of the butler's and the leads' hand-ons (app/butler/butler_topics.py, app/butler/butler_projects.py project_send).
 LEAD_NOTE = "（负责人按专项记忆替用户答的）"  # app/project/triage.py NOTE: an answer the lead gave.
@@ -276,6 +276,9 @@ def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root
     body = str(raw_body or "")
     message_id = str(row.get("message_id") or "")
     text = body.lstrip()
+    override_head = night_auto_advance.override_notice()
+    if text.startswith(override_head):
+        text = text[len(override_head):].lstrip("\n")
     out = {"by": "owner"}
     special = True
     if text.startswith(ANSWER_START):
@@ -337,7 +340,8 @@ def answer_view(text, record) -> dict:
         elif kind == "note":
             for note in LEAD_NOTES + BUTLER_NOTES:
                 words = words.replace(note, "")
-            words = words.strip()
+            words = "\n".join(line for line in words.split("\n")
+                              if not line.strip().startswith(night_auto_advance.NOTE_PREFIX)).strip()
             if words:
                 notes.append(words)
     out = {"by": answered_by(text, record)}
@@ -356,9 +360,11 @@ def answer_view(text, record) -> dict:
 
 
 def answered_by(text, record) -> str:
-    """Who answered: the lead (the question triage, app/project/triage.py), the butler (question_answer, on the owner's words), or
-    the owner; the question record says it when there is one, else the note the answer carries."""
+    """Who answered: night auto-advance, the lead (the question triage, app/project/triage.py), the butler
+    (question_answer, on the owner's words), or the owner; the question record says it when there is one, else the note."""
     record = record or {}
+    if night_auto_advance.auto_answered(record) or night_auto_advance.NOTE_PREFIX in str(text or ""):
+        return "auto"
     event = str(record.get("answer_event") or "")
     if triage.state(record) == triage.ANSWERED or event.startswith("lead-") or any(note in text for note in LEAD_NOTES):
         return "lead"
@@ -374,6 +380,9 @@ def answer_record(row, questions, taken=None):
     from covey.core.state import epoch_seconds
 
     text = str(row.get("content") or "").lstrip()
+    override_head = night_auto_advance.override_notice()
+    if text.startswith(override_head):
+        text = text[len(override_head):].lstrip("\n")
     if text.startswith(ANSWER_START):
         first = text[len(ANSWER_START):].lstrip("\n").split("\n", 1)[0].strip()
     elif text.startswith(FEEDBACK_START):

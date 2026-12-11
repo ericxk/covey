@@ -66,16 +66,27 @@ def quiet(now, state_dir=None, settings=None) -> bool:
     return start <= minute < end if start < end else minute >= start or minute < end
 
 
-def ends(now, state_dir=None, settings=None):
-    """When the quiet hours ``now`` is in end (epoch seconds), None when it is not in them. ``settings`` as for ``window``."""
+def bounds(now, state_dir=None, settings=None) -> tuple[float, float] | None:
+    """``(start, end)`` epoch seconds of the quiet hours ``now`` is inside, or None when outside or off."""
     settings = settings or _settings(state_dir)
     hours = window(settings=settings)
     if hours is None or not quiet(now, settings=settings):
         return None
-    end = hours[1]
+    start_m, end_m = hours
     local = datetime.datetime.fromtimestamp(now, ZONE)
-    at = local.replace(hour=end // 60, minute=end % 60, second=0, microsecond=0)
-    return (at if at > local else at + datetime.timedelta(days=1)).timestamp()
+    start_dt = local.replace(hour=start_m // 60, minute=start_m % 60, second=0, microsecond=0)
+    if start_dt > local:
+        start_dt -= datetime.timedelta(days=1)
+    end_dt = local.replace(hour=end_m // 60, minute=end_m % 60, second=0, microsecond=0)
+    if end_dt <= local:
+        end_dt += datetime.timedelta(days=1)
+    return start_dt.timestamp(), end_dt.timestamp()
+
+
+def ends(now, state_dir=None, settings=None):
+    """When the quiet hours ``now`` is in end (epoch seconds), None when it is not in them. ``settings`` as for ``window``."""
+    found = bounds(now, state_dir=state_dir, settings=settings)
+    return None if found is None else found[1]
 
 
 def words(now, state_dir=None) -> str:

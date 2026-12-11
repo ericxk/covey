@@ -60,9 +60,11 @@ export const GeneralTab: React.FC<{
   const ui = useUi();
   const topicSort: SideTopicSort = useSideTopicSort();
   const reminders: SettingsRow[] = config?.reminders ?? [];
+  const quietHoursOff: boolean = reminders.some((r: SettingsRow) => r.key === 'quiet_hours' && r.current === 'off');
+  const nightAuto = config?.night_auto_advance;
   const autoUpgrade: SettingsRow | undefined = config?.auto_upgrade;
   const behaviorRows: SettingsRow[] = (config?.topic.rows ?? []).filter((r: SettingsRow) => !isModelRow(r));
-  const hasScheduleCard: boolean = reminders.length > 0 || !!autoUpgrade;
+  const hasScheduleCard: boolean = reminders.length > 0 || !!nightAuto || !!autoUpgrade;
 
   return (
     <>
@@ -96,6 +98,20 @@ export const GeneralTab: React.FC<{
             {reminders.map((r: SettingsRow) => (
               <TimeRow key={r.key} row={r} ops={ops} desc={REMINDER_DESC[r.key]} />
             ))}
+            {nightAuto ? (
+              <LineView
+                key={nightAuto.key}
+                row={nightAuto}
+                ops={ops}
+                desc={
+                  nightAuto.current !== 'off' && (quietHoursOff || !nightAuto.window)
+                    ? <span style={{ color: 'var(--wait)' }}>当前未开夜间免打扰时段，开启免打扰后才会生效</span>
+                    : nightAuto.window
+                      ? `免打扰时段（${nightAuto.window}）内，题面标明允许时按推荐项继续`
+                      : '夜间免打扰时段内，题面标明允许时按推荐项继续'
+                }
+              />
+            ) : null}
             {autoUpgrade ? (
               <TimeRow row={autoUpgrade} ops={ops} desc={REMINDER_DESC.auto_upgrade} />
             ) : null}

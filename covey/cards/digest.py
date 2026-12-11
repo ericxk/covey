@@ -164,7 +164,7 @@ def _drawn(view, shown):
     stopped_projects = board.halted(view)
     sizes = board.state_counts(found, stopped_projects)
     at, since = clock(view["slot"]), clock(view["since"])
-    listed = any(found[key] for key in found) or stopped_projects or view.get("cleared")
+    listed = any(found[key] for key in found) or bool(stopped_projects) or any(bool(view.get(k)) for k in ("cleared", "auto_advanced"))
     quiet = f"{at} 时没有在等你的事" if listed else EMPTY.format(at, since)
     elements = [board.band(found, None, sizes, stopped_projects, label=f"要你处理 · {at}", quiet=quiet)]
     elements += board.waiting_part(view, found, shown, origin=ORIGIN, answer=False)
@@ -181,6 +181,7 @@ def _drawn(view, shown):
     if found["running"]:
         elements.append(board.heading("running", len(found["running"])))
         elements += board.blocks("running", found["running"], shown=shown)
+    elements += auto_advanced_elements(view, shown)
     elements += progress_part(view, shown)
     elements += board.done_fold(found, since, shown)
     lines = daily_lines(view)
@@ -243,6 +244,43 @@ def progress_text(view):
         lines.append(" · ".join(part for part in (safe_text(row.get("name") or "专项", TITLE_CHARS), head, " ｜ ".join(tail)) if part))
     if len(rows) > SHOWN:
         lines.append(f"另有 {len(rows) - SHOWN} 个")
+    return lines
+
+
+def auto_advanced_elements(view, shown):
+    """夜间自动推进 section on the digest card: what was auto-advanced since the previous digest; [] when none."""
+    rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
+    if not rows:
+        return []
+    elements = [part_heading("夜间自动推进", len(rows))]
+    for row in rows[:shown]:
+        tone = row.get("tone") if row.get("tone") in look.STATES else "result"
+        label = str(row.get("label") or "").strip()
+        title = safe_text(row.get("title") or "未命名话题", TITLE_CHARS)
+        head = f"{label} {title}".strip() if label else title
+        pick = safe_text(row.get("pick") or "", 36)
+        state_words = safe_text(row.get("state") or "", 24)
+        detail = " · ".join(part for part in (f"按推荐选了「{pick}」" if pick else "", state_words) if part)
+        elements.append(ui.topic_row(tone, head, detail, url=row.get("url") or ""))
+    if len(rows) > shown:
+        elements.append(note(f"另有 {len(rows) - shown} 项"))
+    return elements
+
+
+def auto_advanced_text(view):
+    """夜间自动推进 in Markdown (``digest_text``); [] when none."""
+    rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
+    if not rows:
+        return []
+    lines = [f"**夜间自动推进（{len(rows)}）**"]
+    for row in rows[:SHOWN]:
+        label = str(row.get("label") or "")
+        title = safe_text(row.get("title") or "", TITLE_CHARS)
+        pick = safe_text(row.get("pick") or "", 36)
+        state_words = safe_text(row.get("state") or "", 24)
+        lines.append(" · ".join(part for part in (label, title, f"按推荐选了「{pick}」" if pick else "", state_words) if part))
+    if len(rows) > SHOWN:
+        lines.append(f"另有 {len(rows) - SHOWN} 项")
     return lines
 
 
@@ -378,8 +416,9 @@ def digest_text(view):
             if len(rows) > SHOWN:
                 lines.append(f"另有 {len(rows) - SHOWN} 个")
             lines += last
-    if len(lines) == 1:
+    if len(lines) == 1 and not view.get("auto_advanced"):
         lines.append(EMPTY.format(clock(view["slot"]), clock(view["since"])))
+    lines += auto_advanced_text(view)
     lines += progress_text(view)
     lines += daily_lines(view)
     if review_line(view, plain=True):

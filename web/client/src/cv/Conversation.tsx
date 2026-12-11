@@ -859,7 +859,7 @@ export const Conversation: React.FC<{
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
       .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch')
-      .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true))
+      .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true && o.payload?.hold_auto !== true))
       .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
       .slice(0, 3);
     const prev: OutboxView[] = prevRecentOpsRef.current;

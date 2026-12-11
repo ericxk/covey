@@ -404,7 +404,7 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const failure = failureOf(d.failure);
   if (answers) out.answers = answers;
   if (failure) out.failure = failure;
-  if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler' || d.by === 'member') out.by = d.by;
+  if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler' || d.by === 'member' || d.by === 'auto') out.by = d.by;
   // v61：群里的同事说的那一行带名字（不知道时为空串）
   if (d.by === 'member') out.by_name = Array.from(str(d.by_name).trim()).slice(0, 40).join('');
   if (d.via === 'lead' || d.via === 'butler') out.via = d.via;
@@ -575,6 +575,9 @@ export function questionView(q: QuestionRow): QuestionView {
     answer: d.answer ?? null,
     extras: d.extras === true,
     delegatable: d.delegatable === true,
+    ...(typeof d.auto_advance_at === 'number' ? { auto_advance_at: d.auto_advance_at } : {}),
+    ...(typeof d.auto_advance_hint === 'string' && d.auto_advance_hint ? { auto_advance_hint: d.auto_advance_hint } : {}),
+    ...(d.auto_advance_holdable === true ? { auto_advance_holdable: true } : {}),
     restorable: d.restorable === true,
     closed_at: typeof d.closed_at === 'number' ? d.closed_at : null,
     asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,

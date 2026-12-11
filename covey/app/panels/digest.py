@@ -80,7 +80,8 @@ from covey.app.card_lanes import after_ack
 from covey.app.worktrees import remove_worktree, still_prunable, worktree_target, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
-from covey.core import bg, board_read, knowledge, look, memory, projects, quiet_hours, topic_first, turn_words, web_sync
+from covey.core import (bg, board_read, knowledge, look, memory, night_auto_advance, projects, quiet_hours, topic_first,
+                        turn_words, web_sync)
 from covey.core import project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
@@ -88,8 +89,9 @@ from covey.core.failure import LABELS as FAILURE_LABELS, failure_view
 from covey.core.locks import resource_lock
 from covey.core.loops import every
 from covey.core.metrics import run_seconds, took_text
-from covey.core.state import Unreadable, read_object, update_json, write_json
+from covey.core.state import Unreadable, epoch_seconds, read_object, update_json, write_json
 from covey.core.statuses import RUNNING, TERMINAL
+from covey.core.store import directory_store
 from covey.core.topics import label_title
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
@@ -412,8 +414,78 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         unsent = []
     if unsent:
         view["unsent"] = unsent
+    auto_rows = auto_advanced_view(state, chat, since, slot, read.jobs, off=off)
+    if auto_rows:
+        view["auto_advanced"] = auto_rows
     new = knowledge_view(state, since, slot)
     return {**view, **({"knowledge": new} if new else {})}
+
+
+def _auto_pick_summary(record) -> str:
+    """Short summary of options chosen by night auto-advance on ``record``."""
+    answers = record.get("answers") if isinstance(record.get("answers"), dict) else {}
+    picks = []
+    for q in record.get("questions") or ():
+        qid = q.get("id") if isinstance(q, dict) else ""
+        entry = answers.get(qid) if qid else None
+        vals = entry.get("answers") if isinstance(entry, dict) else entry
+        if isinstance(vals, list):
+            picks.extend(str(v).strip() for v in vals if str(v).strip())
+    if not picks:
+        for entry in answers.values():
+            vals = entry.get("answers") if isinstance(entry, dict) else entry
+            if isinstance(vals, list):
+                picks.extend(str(v).strip() for v in vals if str(v).strip())
+    return " / ".join(picks)
+
+
+def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) -> list:
+    """Topics whose question was auto-advanced during quiet hours in (since, slot], newest first."""
+    by_id = {str(job.get("job_id")): job for job in read_jobs if job.get("job_id") is not None}
+    by_msg = {str(job.get("message_id")): job for job in read_jobs if job.get("message_id")}
+    rows = []
+    for _, record in directory_store(state / "questions").query(chat_id=chat, status="answered", readonly=True):
+        if not night_auto_advance.auto_answered(record):
+            continue
+        topic = str(record.get("topic_id") or "")
+        if not topic or topic in off or not board_read.listed(topic, chat):
+            continue
+        at = epoch_seconds(record.get("answered_at")) or 0.0
+        if not at:
+            found = night_auto_advance.plan(record)
+            if found is not None:
+                at = float(found["at"])
+        if not (since < at <= slot):
+            continue
+        pick = _auto_pick_summary(record)
+        token = str(record.get("token") or "")
+        cont = by_id.get(str(record.get("continuation_job_id") or ""))
+        if cont is None:
+            cont = by_msg.get("answer-" + token)
+        job_status = str(cont["status"]) if isinstance(cont, dict) and cont.get("status") else str(record.get("delivery_state") or "")
+        ctrl = night_auto_advance.control(record)
+        if ctrl.get("overridden_at"):
+            state_words, tone = "已改选", "result"
+        elif ctrl.get("stopped_at"):
+            state_words, tone = "已停下来", "cancelled"
+        elif job_status == "done":
+            state_words, tone = "已做完", "result"
+        elif job_status in ("failed", "cancelled", "interrupted"):
+            state_words, tone = "已停住", "stopped"
+        elif job_status in RUNNING:
+            state_words, tone = "在做", "running"
+        else:
+            state_words, tone = "已自动推进", "result"
+        label, title = topic_label(state, topic)
+        card = str(record.get("mirror_message_id") or "")
+        if not card:
+            card = str(record.get("question_message_id") or "")
+        rows.append({"topic": topic, "label": label, "title": title, "pick": pick,
+                     "state": state_words, "tone": tone, "card": card, "_at": at})
+    rows.sort(key=lambda item: item["_at"], reverse=True)
+    for item in rows:
+        item.pop("_at", None)
+    return rows
 
 
 MEMORY_RETIRED = "整理记忆不再提新约定，这个按钮已下线，没有改动任何记忆；只有「撤销」还在。"
@@ -532,7 +604,7 @@ class Digest:
         is acted on (core/board_read.py waits), a stopped one's and a running one's its task card (``card``), any other its
         topic at its newest card; all read at once (``urls``: one by one, eight topics whose cards were not kept took four
         seconds). A task waiting for 开始 says so on its button (``act``). Feishu reads: outside any lock."""
-        rows = [row for key in ("waiting", "running", "done", "stale") for row in view.get(key) or ()]
+        rows = [row for key in ("waiting", "running", "done", "stale", "auto_advanced") for row in view.get(key) or ()]
         urls = self.urls(ctx, [(row.get("topic") or "", row.get("card") or "") for row in rows])
         for row in rows:
             row["url"] = urls.get((row.get("topic") or "", row.get("card") or ""), "")
@@ -1057,8 +1129,8 @@ class Digest:
         if not self.fixed and last_of_day(times, slot):
             view.update(self.daily(ctx, chat, slot, now))
         waits = bool(view.get("memory_tidy"))  # 整理记忆 put something away: it says so, with 撤销.
-        if not (view["waiting"] or view["stale"] or view["running"] or view["done"] or view.get("pending")
-                or view.get("projects") or waits):
+        has_items = any(bool(view.get(key)) for key in ("waiting", "stale", "running", "done", "pending", "projects", "auto_advanced"))
+        if not (has_items or waits):
             self.save(ctx, last_slot=slot, pending=None)
             self.runtime.log("digest not sent: nothing to list")
             return

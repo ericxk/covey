@@ -106,7 +106,15 @@ const FoundGroup: React.FC<{
     const mk = g.tab === 'proxy' ? proxyMk : undefined;
     body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <LineView key={r.key} row={r} ops={ops} hint={rowHint} mk={mk} />)}</div>;
   } else if (g.look === 'time') {
-    body = <div className="st-list st-card">{rows.map((r: SettingsRow) => <TimeRow key={r.key} row={r} ops={ops} hint={g.note} />)}</div>;
+    body = (
+      <div className="st-list st-card">
+        {rows.map((r: SettingsRow) => (
+          r.key === 'night_auto_advance'
+            ? <LineView key={r.key} row={r} ops={ops} hint={g.note} />
+            : <TimeRow key={r.key} row={r} ops={ops} hint={g.note} />
+        ))}
+      </div>
+    );
   } else if (g.look === 'groups') {
     const groups = g.items.flatMap((it: SearchItem) => (it.kind === 'group' ? [it.group] : []));
     body = (

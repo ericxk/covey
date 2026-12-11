@@ -677,8 +677,8 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   }
   if (kind !== 'answer') return;
   if (!str(payload.token)) throw new BadRequestException('answer 要 token');
-  // 不处理、撤销不处理和一键「交给你定」不要求先选答案或写补充说明
-  if (payload.aside === true || payload.restore === true || payload.delegate === true) return;
+  // 不处理、撤销不处理、一键「交给你定」和「先等我」暂停夜间自动推进不要求先选答案或写补充说明
+  if (payload.aside === true || payload.restore === true || payload.delegate === true || payload.hold_auto === true) return;
   const note: string = str(payload.note).trim();
   // skip：只交补充说明；ask 是 v29 前的网页发的“先问一句”，Covey 按 skip 处理
   if (payload.skip === true || payload.ask === true) {

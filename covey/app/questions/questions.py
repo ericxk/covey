@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import functools
+import hashlib
 import json
 import time
 from pathlib import Path
@@ -678,6 +679,102 @@ class Questions:
                              else "这组问题已经取消了，撤不回；有话直接在话题里说")
         self.runtime.log(f"question set aside undone token={token[:10]} job=#{restored.get('job_id')}")
         return True
+
+    def hold_night_auto(self, ctx, chat, token, event_id) -> bool:
+        """Pause night auto-advance on pending question ``token`` so it waits for the owner."""
+        path = question_path(ctx, token)
+
+        def _hold(current):
+            out = {
+                **current,
+                night_auto_advance.HELD: True,
+                "night_auto_held_at": time.time(),
+                "night_auto_held_event": event_id,
+            }
+            out.pop(night_auto_advance.RECORD, None)
+            return out
+
+        with question_card_lock(path), resource_lock("question", path):
+            record = scoped_question(ctx, chat, token)
+            if folded(record):
+                raise QuestionFolded(folded_refusal(record))
+            if record.get("status") != "pending":
+                if night_auto_advance.auto_answered(record):
+                    raise ValueError("刚才已按推荐项继续执行，可点卡片上的「停下来」或「改选」处理")
+                raise ValueError("这组问题已处理，无需暂停夜间自动推进")
+            if record.get(night_auto_advance.HELD) is True and night_auto_advance.plan(record) is None:
+                return False
+            updated = update_question(path, _hold, expected={"pending"})
+            if updated is None:
+                raise ValueError("这组问题状态刚变更，请查看最新卡片")
+        self.paint_later(ctx, path)
+        self.runtime.log(f"night auto-advance held token={token[:10]} job=#{record.get('job_id')}")
+        return True
+
+    def mark_night_auto_stopped(self, ctx, chat, token, event_id) -> dict:
+        """Mark a night auto-advanced question card as stopped by the owner and repaint it."""
+        path = question_path(ctx, token)
+        now = time.time()
+        with question_card_lock(path), resource_lock("question", path):
+            record = scoped_question(ctx, chat, token)
+            if not night_auto_advance.auto_answered(record):
+                raise ValueError("这张问题卡不是夜间自动推进的")
+            ctrl = night_auto_advance.control(record)
+            if ctrl.get("stopped_at"):
+                return record
+            ctrl["stopped_at"] = now
+            ctrl["stopped_event"] = event_id
+            record = update_question(path, lambda current: {**current, night_auto_advance.CONTROL: ctrl})
+        self.paint_later(ctx, path)
+        self.runtime.log(f"night auto-advance stopped token={token[:10]} job=#{record.get('job_id')}")
+        return record
+
+    def open_night_auto_override(self, ctx, chat, token, event_id) -> tuple[dict, dict | None]:
+        """Withdraw a night auto-advanced pick and publish a fresh owner-held question card for re-selection."""
+        path = question_path(ctx, token)
+        now = time.time()
+        with question_card_lock(path), resource_lock("question", path):
+            record = scoped_question(ctx, chat, token)
+            if not night_auto_advance.auto_answered(record):
+                raise ValueError("这张问题卡不是夜间自动推进的")
+            ctrl = night_auto_advance.control(record)
+            if ctrl.get("overridden_at"):
+                return record, None
+            new_token = hashlib.sha256(f"{token}-override-{event_id}".encode("utf-8")).hexdigest()[:16]
+            ctrl["overridden_at"] = now
+            ctrl["override_event"] = event_id
+            ctrl["override_token"] = new_token
+            record = update_question(path, lambda current: {**current, night_auto_advance.CONTROL: ctrl})
+        new_path = ctx.state_dir / "questions" / (new_token + ".json")
+        replacement = {
+            "token": new_token,
+            "job_id": record["job_id"],
+            "job_key": record.get("job_key", ""),
+            "topic_id": record["topic_id"],
+            "chat_id": record["chat_id"],
+            "request_id": f"override-{token}",
+            "questions": copy.deepcopy(record["questions"]),
+            "blocking": True,
+            "status": "pending",
+            "display_pending": False,
+            "body_delivery_required": False,
+            "created_at": now,
+            "shown_at": now,
+            night_auto_advance.HELD: True,
+            night_auto_advance.OVERRIDE_OF: token,
+            "schema_version": 1,
+            "revision": 1,
+        }
+        with resource_lock("question", new_path):
+            if new_path.exists():
+                replacement = json.loads(new_path.read_text())
+            else:
+                write_private_text(new_path, json.dumps(replacement, ensure_ascii=False))
+        self.paint_later(ctx, path)
+        if self.runtime.access.feishu_deliverable(chat):
+            self.publish_question_card(ctx, replacement)
+        self.runtime.log(f"night auto-advance override opened old={token[:10]} new={new_token[:10]}")
+        return record, replacement
 
     def take_set_aside(self, ctx, job):
         """The topic's next turn takes the questions set aside there (不处理, ``set_aside``) as their answer: each record

@@ -79,7 +79,11 @@ export function searchGroups(
       ],
     });
     if (cfg) {
-      const timeRows: SettingsRow[] = [...(cfg.reminders ?? []), ...(cfg.auto_upgrade ? [cfg.auto_upgrade] : [])];
+      const timeRows: SettingsRow[] = [
+        ...(cfg.reminders ?? []),
+        ...(cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
+        ...(cfg.auto_upgrade ? [cfg.auto_upgrade] : []),
+      ];
       if (timeRows.length) {
         out.push({
           id: 'general:reminders',
@@ -87,7 +91,7 @@ export function searchGroups(
           tabLabel: genLabel,
           title: '提醒与定时',
           look: 'time',
-          note: '早晚汇总 夜间免打扰 安静时段 提醒 定时自动升级 自动更新',
+          note: '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒 定时自动升级 自动更新',
           items: rows(timeRows),
         });
       }
@@ -127,8 +131,12 @@ export function searchGroups(
     if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words, formatModelSentence(cfg.assist.words)].join(' '), rows(cfg.assist.rows));
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
     // 当没有“通用”页签（旧单测仅传 config/proxy）时，提醒仍归 config 下可搜
-    if (!genLabel && cfg.reminders?.length) {
-      add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 提醒', rows(cfg.reminders));
+    const fallbackReminders: SettingsRow[] = [
+      ...(cfg.reminders ?? []),
+      ...(cfg.night_auto_advance ? [cfg.night_auto_advance] : []),
+    ];
+    if (!genLabel && fallbackReminders.length) {
+      add('reminders', '提醒与汇总', 'time', '早晚汇总 夜间免打扰 安静时段 夜间自动推进 自动推进 提醒', rows(fallbackReminders));
     }
   }
 

@@ -448,9 +448,17 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
 def lesser(row, state, closed_by) -> dict:
     """What the page needs of 不处理 beside 提交回答 (data contract v20, v29; cards/question_cards.py aside_offered): ``extras`` whether
     it can be clicked on an open question, ``restorable`` whether a question set aside (``closed_by`` set_aside) can still be opened
-    again (its topic's next turn has not taken it), and ``delegatable`` whether low-risk one-click delegation is allowed."""
-    return {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside",
-            "delegatable": bool(state == "open" and delegate_offered(row))}
+    again (its topic's next turn has not taken it), ``delegatable`` whether low-risk one-click delegation is allowed, and the
+    night auto-advance hint/holdable state when present."""
+    out = {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside",
+           "delegatable": bool(state == "open" and delegate_offered(row))}
+    if state == "open":
+        hint = night_auto_advance.hint(row)
+        if hint:
+            out["auto_advance_hint"] = hint
+        if night_auto_advance.plan(row) is not None:
+            out["auto_advance_holdable"] = True
+    return out
 
 
 def closed(row, state, records=(), rows=()) -> tuple:

@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 
 from covey.app.answers import AUTO, AnswerBy
-from covey.core import butler_settings, night_auto_advance, turn_source
+from covey.core import butler_settings, night_auto_advance, quiet_hours, turn_source
 from covey.core.loops import every
 from covey.core.store import directory_store, update_question
 
@@ -50,6 +50,9 @@ class NightAutoAdvance:
             return []
         settings = butler_settings.load(state)
         now = time.time() if now is None else now
+        active = quiet_hours.bounds(now, settings=settings)
+        store = directory_store(state / "questions")
+        topic_counts: dict[str, int] = {}
         answered = []
         for path, record in sorted(rows, key=lambda row: night_auto_advance.plan(row[1])["at"]):
             if self.runtime.shutdown.is_set():
@@ -60,9 +63,19 @@ class NightAutoAdvance:
             target = self.target(state, record)
             if target is None:
                 said = "话题已结束或不能在卡上作答"
+            if said == night_auto_advance.DUE and active is not None:
+                topic_id = str(record.get("topic_id") or "")
+                if topic_id not in topic_counts:
+                    past = [row for _, row in store.query(topic_id=topic_id, status="answered", readonly=True)]
+                    topic_counts[topic_id] = night_auto_advance.topic_window_count(past, topic_id, active[0], active[1])
+                if topic_counts[topic_id] >= night_auto_advance.MAX_PER_TOPIC_PER_WINDOW:
+                    said = f"本晚已自动推进 {night_auto_advance.MAX_PER_TOPIC_PER_WINDOW} 次"
             if said != night_auto_advance.DUE:
                 self.drop(path, record, target, said)
             elif self.answer(path, record, target):
+                topic_id = str(record.get("topic_id") or "")
+                if topic_id:
+                    topic_counts[topic_id] = topic_counts.get(topic_id, 0) + 1
                 answered.append(record["token"])
         return answered
 

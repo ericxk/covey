@@ -858,6 +858,12 @@ class Ops:
             raise ValueError("这个问题不认识，或不属于你的私聊")
         if payload.get("restore") is True or payload.get("aside") is True:
             return self.aside(state, chat, row, record, restore=payload.get("restore") is True)
+        if payload.get("hold_auto") is True:
+            topic_id = str(record.get("topic_id") or topic)
+            app, ctx = self.topic(state, chat, topic_id)
+            if not app.questions.hold_night_auto(ctx, chat, token, PREFIX + str(row.get("op_id"))):
+                return "本题已暂停夜间自动推进，会一直等你回复"
+            return "已暂停本题夜间自动推进，会一直等你回复"
         if record.get("status", "pending") != "pending":
             return self.settled(state, record, payload)
         if triage.held(record):

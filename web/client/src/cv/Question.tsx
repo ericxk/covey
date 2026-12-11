@@ -26,8 +26,8 @@ export const quickAnswerable = (q: QuestionView): boolean =>
 
 /** 一道题的回答：选项原文（多选是列表）、自己写的字，或 {skip: true}（不回答此题，Covey v20） */
 type AnswerValue = string | string[] | { skip: true };
-/** 一次动作是哪一种：提交回答、不处理、撤销不处理、停止 */
-type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop';
+/** 一次动作是哪一种：提交回答、不处理、撤销不处理、停止、先等我 */
+type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop' | 'hold_auto';
 
 /** 发出一条动作；结果（已发出 → 已执行 / 失败）由对话里的 OpStatus 从 outbox 行读出，这里只管发。发请求本身失败时写进 error。 */
 function useAnswer(topicKey: string): {
@@ -345,12 +345,21 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
 /** 话题页里的问题面板：编号选项、推荐标、背景，每题可以自己写或不回答；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
 export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ form, text, onWrite, onSubmitted, readonly = false }) => {
   const desktop: boolean = useIsDesktop();
+  const holdMut = useSendOutbox();
   const [folded, setFolded] = useState<boolean>(false);
   const [peekToken, setPeekToken] = useState<string>('');
+  const [heldToken, setHeldToken] = useState<string>('');
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
   const question: QuestionView | null = form.question;
   if (!question) return null;
   if (question.state !== 'open') return <AsidePanel form={form} />;
+  const heldHere: boolean = heldToken === question.token;
+  const autoHint: string = heldHere
+    ? '已暂停本题夜间自动推进，会一直等你回复'
+    : question.auto_advance_hint
+      || (typeof question.auto_advance_at === 'number'
+        ? `夜间自动推进：${new Date(question.auto_advance_at * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })} 前没人回，就按推荐项继续`
+        : '');
   const locked: boolean = form.locked || readonly;
   const can: boolean = form.complete(text) && !locked;
   const peekOpen: boolean = peekToken === question.token;
@@ -498,6 +507,44 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
       })}
       {form.nudged && form.missing > 0 ? (
         <div className="t3" style={{ fontSize: 12, margin: '2px 0 0' }}>还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
+      ) : null}
+      {autoHint ? (
+        <div
+          data-testid="question-auto-advance-bar"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            fontSize: 12,
+            color: 'var(--t2)',
+            padding: '6px 10px',
+            marginBottom: 8,
+            borderRadius: 6,
+            background: 'color-mix(in srgb, var(--wait) 8%, var(--s1))',
+            border: '1px solid color-mix(in srgb, var(--wait) 24%, var(--line))',
+          }}
+        >
+          <span>{autoHint}</span>
+          {question.auto_advance_holdable && !heldHere && !readonly ? (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="question-hold-auto"
+              disabled={locked || holdMut.isPending}
+              onClick={() => {
+                setHeldToken(question.token);
+                holdMut.mutate(
+                  { op_id: newOpId(), kind: 'answer', topic_key: question.topic_key, payload: { token: question.token, hold_auto: true } },
+                  { onError: () => setHeldToken('') },
+                );
+              }}
+            >
+              先等我
+            </button>
+          ) : null}
+        </div>
       ) : null}
       <div className="qf" style={{ flexWrap: 'wrap' }}>
         <button

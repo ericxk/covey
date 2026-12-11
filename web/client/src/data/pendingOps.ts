@@ -527,7 +527,7 @@ export function buildIntentFromOutbox(
     }
     case 'answer': {
       const token: string = typeof p.token === 'string' ? p.token.trim() : '';
-      if (!token) return { type: 'other', kind: 'answer' };
+      if (!token || p.hold_auto === true) return { type: 'other', kind: 'answer' };
       const act: 'answer' | 'aside' | 'restore' = p.restore === true ? 'restore' : p.aside === true ? 'aside' : 'answer';
       const bubble = act === 'answer' && (ctx?.question || ctx?.includeAnswerBubble)
         ? buildAnswerBubbleFields(p, ctx?.question, ctx?.baseSeq ?? 0)
