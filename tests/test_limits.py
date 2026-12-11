@@ -139,7 +139,8 @@ class LimitsModuleTest(unittest.TestCase):
 
         ask = _tool_by_name("project_ask")
         self.assertEqual(ask["input_schema"]["properties"]["questions"]["maxItems"], limits.ASK_MAX)
-        self.assertIn(f"一次最多 {limits.ASK_MAX} 题", ask["description"])
+        from covey.app.project import project_lead  # The schema holds it (maxItems); the lead's rules say it.
+        self.assertIn(f"一次最多 {limits.ASK_MAX} 题", project_lead.lead_rules())
 
     def test_memstore_project_memory_and_memory_turn_all_count_by_zi(self):
         # Mixed CJK + ASCII text that is > 200 chars by len() but <= 200 by zi_count() must succeed everywhere.

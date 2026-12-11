@@ -65,17 +65,15 @@ def role(state_dir, name: str, default: str) -> dict:
             "history": kept}
 
 
-def memory_chars(state_dir, *, lead=False, pool=False) -> tuple[int | None, int]:
+def memory_chars(state_dir, lead=False) -> tuple[int | None, int]:
     """(characters, rules) of the memory's 规矩 a turn carries: the 全局 ones (all a lead reads; a topic adds its project's
-    and its own), and for the butler and a lead the 全局 资料 too (``pool``); (0, 0) with COVEY_MEMORY off."""
+    and its own); (0, 0) with COVEY_MEMORY off. The butler's and a lead's 全局 资料 are at their turns' tail, not here."""
     try:
         if not memory.enabled():
             return 0, 0
         rules, left = memory_turn.rules_of(state_dir, owner=True, lead=lead)
-        pooled, pool_left = memory_turn.pool_of(state_dir) if pool else ([], [])
         left, cut = memory_turn.titles_of(left)
-        pool_left, _ = memory_turn.titles_of(pool_left)
-        text = memory_rules_block(rules, left, cut=cut, pool=pooled, pool_left=pool_left)
+        text = memory_rules_block(rules, left, cut=cut)
         return len(text), len(rules) + len(left) + cut
     except Exception:  # noqa: BLE001
         return None, 0
@@ -114,7 +112,7 @@ def turns(state_dir, blocks: dict, *, agents, own, agent: str, butler_agent: str
                            "chars": block["default"]["chars"], "note": "随 Covey 版本更新"})
             layers.append({"key": "mine", "label": "我的追加", "kind": MINE, "chars": block["added"]["said"],
                            "note": f"正文 {block['added']['chars']} 字" if block["added"]["chars"] else "还没加"})
-        chars, count = memory_chars(state_dir, lead=who == "lead", pool=who != "topic")
+        chars, count = memory_chars(state_dir, lead=who == "lead")
         layers.append({"key": "memory", "label": "记忆规矩", "kind": MEMORY, "chars": chars,
                        "note": (f"全局 {count} 条" + ("，另加本专项、本话题的" if who == "topic" else "")) if chars is not None else "读不到"})
         total = sum(layer["chars"] or 0 for layer in layers)

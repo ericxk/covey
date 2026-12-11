@@ -88,7 +88,7 @@ python3 <入口> browser read|shot|eval <URL> \
 3. 结果：标准输出一个 JSON 对象，成功和出错是同一组字段：`ok`、`engine`（恒为 `mac`）、`device`、`mode`、`status`（`ok` / `blocked` / `login` / `error`）、`title`、`url`、`final_url`、`text`、`screenshot`、`notes`、`error_code`、`hint`；成功时另有 `eval`、`window`、`closed`、`kept_tab`、`screen`，带了 `--from-plugin` 时回写 `from_plugin`。
 4. 退出码：`0` 正常；`1` 命令用法错；`2` 页面被条件访问或设备证书拦截；`3` 要登录；`4` Mac 链路或环境没就绪（`error_code` 如 `no_mac_device`、`device_not_registered`、`tunnel_down`、`device_offline`、`browser_not_running`、`not_authorized`）；`5` 浏览器运行失败（如 `mac_timeout`、`browser_failed`、`busy`）。
 
-这一段从 1.0.0 起没变，1.1.0 只加了 `desktop` 命令组，1.1.1 加了 `reconnect`。同一台 Mac 同时只让一个调用动浏览器：锁在插件数据目录下按设备分开（`device-<别名>.lock`），不同的 Mac 互不等。
+这一段从 1.0.0 起没变，1.1.0 只加了 `desktop` 命令组，1.1.1 加了 `reconnect`，1.1.2 只把技能的作用域收成话题（管家和负责人本来就不装插件技能）。同一台 Mac 同时只让一个调用动浏览器：锁在插件数据目录下按设备分开（`device-<别名>.lock`），不同的 Mac 互不等。
 
 ## 测试
 

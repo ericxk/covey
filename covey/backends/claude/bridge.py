@@ -27,7 +27,7 @@ from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGI
 
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
-from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
+from covey.core.harness import COORDINATOR, BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
 from covey.core.state import read_json
 from covey.backends.claude.models import (
     GATEWAY_ONLY_EFFORTS,
@@ -444,7 +444,8 @@ class ClaudeBackend(BackendRuntime):
         return "Claude Code 权限模式：default，桥接器只回答 AskUserQuestion，其他权限请求一律拒绝"
 
     def prompt_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
-        return self._completion_notes(ctx)
+        # How long background commands keep a turn open is a topic's matter: the butler and a read-only lead start none.
+        return () if ctx.options.get(COORDINATOR) else self._completion_notes(ctx)
 
     def _completion_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
         wait, total = ctx.options.get("completion_wait_seconds"), ctx.options.get("completion_total_seconds")
@@ -454,7 +455,7 @@ class ClaudeBackend(BackendRuntime):
         # A reply that only says "still waiting" would stand as the answer once the work has ended.
         last_reply = ("你的最后一条回复就是用户留下的答案，所以每条回复都要能单独成立；"
                       "答案要用到本轮后台工作的结果时，等它出来再结束这一轮。")
-        bg_boundary = ("几分钟以上的本机长命令用 covey bg start，不要用 run_in_background 或 Monitor 挂着这一轮。"
+        bg_boundary = ("本机长命令不要用 run_in_background 或 Monitor 挂着这一轮（用 covey bg start）。"
                        if topic_wake.bg_hint_allowed(ctx) else "")
         if not limits:
             return ("回复之后还在跑的后台命令或 Agent 会让这个任务一直开着，直到它们结束，没有时限，在那之前用户看到的都是在做。"

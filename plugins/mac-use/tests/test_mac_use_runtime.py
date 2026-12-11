@@ -119,7 +119,7 @@ class RuntimeFixture(unittest.TestCase):
             (folder / "profile.json").write_text(json.dumps({"os": os_name}), encoding="utf-8")
 
     def init(self, **extra):
-        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.1", "data_dir": str(self.tmp / "plugin-data"),
+        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.2", "data_dir": str(self.tmp / "plugin-data"),
                   "config": {}, "secrets": {}, "connections": {}, "data_home": str(self.data),
                   "state_dir": str(self.state_dir)}
         params.update(extra)
@@ -167,7 +167,7 @@ class HandshakeTest(RuntimeFixture):
         res = self.init()
         self.assertTrue(res["ok"])
         self.assertEqual(res["capabilities"], ["settings_pages"])
-        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.1")
+        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.2")
         with self.assertRaises(self.rt_mod._RpcErr) as caught:
             self.rt.handle_request("nope", {})
         self.assertEqual(caught.exception.code, self.rt_mod.ERR_METHOD_NOT_FOUND)

@@ -30,7 +30,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.butler.track_judge import Failed
 from covey.cards import first_import as cards
 from covey.core import first_import as imports
-from covey.core import history_index, import_candidates, knowledge, memory_gate, memory_review, welcome
+from covey.core import history_index, import_candidates, knowledge, limits, memory_gate, memory_review, welcome
 from covey.core import home as homes
 from covey.core.card_sequence import file_card, reserve
 from covey.core.state import claim_once, utc_now_iso
@@ -57,7 +57,8 @@ KNOWLEDGE_SYSTEM = (
     "{\"entries\":[{\"kind\":\"practice\",\"text\":\"…\"}]}，kind 是 practice（做法）、pitfall（坑）或 fact（事实）。")
 RULES_SYSTEM = (
     "下面是一位开发者在会话里说过的、像长期要求的话，每句带它出现在几个会话里。合并成最多 5 条规矩：意思相同的合成一条；"
-    "只针对某一次任务的不要；每条一句中文，30 字以内，说清要做什么或不要做什么。只管某个仓库的，在 repo 写仓库名，否则写空。"
+    f"只针对某一次任务的不要，{memory_gate.ENV_PROMPT_WORDS}也不要（它归主目录 AGENTS.md）；"
+    f"每条一句中文，{limits.LEARNED_RULE_ZI} 字以内，说清要做什么或不要做什么。只管某个仓库的，在 repo 写仓库名，否则写空。"
     "只输出一行 JSON：{\"rules\":[{\"text\":\"…\",\"repo\":\"\"}]}")
 
 

@@ -152,14 +152,28 @@ class DecisionTest(Case):
         memory_turn._plans.clear()
         self.assertIn("先发预发", self.tail(T1))  # The topic's own: until it ends or the question is answered anew.
 
-    def test_the_leads_decision_is_carried_to_its_topics_until_the_lead_delivers(self):
+    def test_the_leads_decision_is_carried_to_its_topics_about_it_until_the_lead_delivers(self):
         self.decide("网关镜像要不要先发预发？", "先发预发", LEAD, time.time() - 3600)
-        self.assertIn("→先发预发", self.tail(T1))
-        self.assertIn("→先发预发", self.tail(T2))
+        self.assertIn("→先发预发", self.tail(T1, "网关镜像要不要先发预发"))
+        self.assertIn("→先发预发", self.tail(T2, "网关镜像先发预发"))
         write_job(self.state, job_key("omlead", 9), job_id=9, topic_id=LEAD, chat_id=CHAT, status="done",
                   delivery={"commit": "0123abcd", "deployed": "", "verified": ""})
         memory_turn._plans.clear()
-        self.assertNotIn("→先发预发", self.tail(T2))
+        self.assertNotIn("→先发预发", self.tail(T2, "网关镜像先发预发"))
+
+    def test_a_member_topic_carries_none_of_the_leads_decisions_on_other_matters(self):
+        """While the lead's topic is going, every answer the lead had from the owner is in progress; a member topic used
+        to carry each of them (15 on another matter in one turn: a skin colour, a colleague's machine, a release)."""
+        made = [self.decide(question, answer, LEAD, time.time() - 600 + i) for i, (question, answer) in enumerate((
+            ("工作台用哪套肤色？", "暖石纸感"), ("同事开发机什么时候升级？", "马上热升"), ("要不要切正式版？", "先不切")))]
+        plan = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, words="把导出脚本的分页修好")
+        self.assertFalse({entry.ref for entry in made} & {entry.ref for entry in plan.decisions})
+        self.assertNotIn("暖石纸感", self.tail(T1, "把导出脚本的分页修好"))
+        about = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, words="工作台用哪套肤色")
+        self.assertIn(made[0].ref, [entry.ref for entry in about.decisions])  # The turn's own search finds it.
+        self.assertNotIn(made[1].ref, [entry.ref for entry in about.decisions])
+        memory_turn._plans.clear()
+        self.assertIn("→暖石纸感", self.tail(T1, "工作台用哪套肤色"))
 
     def test_the_leads_decision_older_than_the_window_is_not_carried(self):
         self.decide("旧批次要不要重跑？", "不重跑", LEAD, time.time() - 3 * 86400)
@@ -204,9 +218,9 @@ class DecisionTest(Case):
             ans = f"分阶段方案{idx}：" + ("保留原字段与灰度回退策略" * 16) + tail_marker
             entry = self.decide(f"第{idx}批发布策略怎么定？", ans, LEAD, now - 60 + idx)
             self.assertIn(tail_marker, project_lead.store_line(entry))
-        plan = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, now=now)
+        plan = memory_turn.make_plan(self.state, topic=T1, project=PID, owner=True, now=now, words="发布策略怎么定")
         self.assertEqual(len(plan.decisions), 3)
-        text = self.tail(T1)
+        text = self.tail(T1, "发布策略怎么定")
         for idx in range(3):
             self.assertIn(f"完整尾标{idx}", text)
 
@@ -421,9 +435,10 @@ if __name__ == "__main__":
 
 
 class PoolTest(Case):
-    """P2 (T923 DESIGN §1, §2, §10.4–10.5): the butler's and a lead's rules carry the 全局 资料 whole after the 全局 rules, with
-    a room of their own (10 and 1,000 characters, past it titles); an ordinary topic and a project's topic carry none of it in
-    their rules; a group member's turn neither half; the pool never takes the 全局 rules' room."""
+    """P2 (T923 DESIGN §1, §2, §10.4–10.5): the butler's and a lead's turns carry the 全局 资料 whole, with a room of their own
+    (10 and 1,000 characters, past it titles); an ordinary topic and a project's topic carry none of it; a group member's turn
+    neither; the pool never takes the 全局 rules' room. At the turn's tail, not in its rules: a note saved or changed made the
+    rules new, and the next turn was sent them again whole (app/memory/rules_sent.py)."""
 
     def setUp(self):
         super().setUp()
@@ -437,23 +452,25 @@ class PoolTest(Case):
         return memstore.add(self.state, kind="note", scope="global", text=text, said=kw.pop("said", "owner"), by="owner", **kw)
 
     def fresh(self, topic, owner=True, text="帮我看看"):
+        """The turn's rules block and its tail, read anew."""
         memory_turn._plans.clear()
-        return self.block(topic, text, owner=owner)
+        return self.block(topic, text, owner=owner) + "\n\n" + self.tail(topic, text, owner=owner)
 
     def test_the_butler_and_the_lead_carry_the_pool_whole_and_no_topic_does(self):
         self.rule("回复用户用中文")
         deploy = self.note("Covey 的专项话题改完、检查过就直接部署到用户本机现网")
         for topic in (self.butler, LEAD):
             with self.subTest(topic=topic[:6]):
-                text = self.fresh(topic)
-                self.assertIn(POOL_HEAD, text)
-                self.assertIn(f"- Covey 的专项话题改完、检查过就直接部署到用户本机现网 [{deploy.code}]", text)
-                self.assertLess(text.index("回复用户用中文"), text.index(POOL_HEAD))
-                self.assertLess(text.index(POOL_HEAD), text.index("怎么用："))
+                memory_turn._plans.clear()
+                rules, tail = self.block(topic), self.tail(topic)
+                self.assertIn("回复用户用中文", rules)
+                self.assertNotIn(POOL_HEAD, rules)
+                self.assertIn(POOL_HEAD, tail)
+                self.assertIn(f"- Covey 的专项话题改完、检查过就直接部署到用户本机现网 [{deploy.code}]", tail)
                 ids, _ = memory_turn.ids_of(memory_turn.plan(self.ctx(topic), self.job(topic), lambda: True))
                 self.assertIn(deploy.code, [row["n"] for row in ids])
-                # Carried in the rules, never again at the tail.
-                self.assertNotIn("Covey 的专项话题改完", self.tail(topic, "改完部署到用户本机现网"))
+                # Carried once: the pool's line, never again as a note the search found.
+                self.assertEqual(self.tail(topic, "改完部署到用户本机现网").count("Covey 的专项话题改完"), 1)
         for topic in (T1, self.plain):
             with self.subTest(topic=topic[:6]):
                 text = self.fresh(topic)
@@ -465,12 +482,15 @@ class PoolTest(Case):
         self.assertNotIn("回复用户用中文", theirs)
         self.assertNotIn(POOL_HEAD, theirs)
 
-    def test_the_pool_is_the_same_turn_after_turn_and_only_a_note_changes_it(self):
+    def test_a_note_saved_changes_the_tail_never_the_rules(self):
+        self.rule("回复用户用中文")
         self.note("同事的机器只读，不改任何东西")
-        first = self.fresh(self.butler, text="部署一下")
-        self.assertEqual(first, self.fresh(self.butler, text="去同事机器看日志"))
+        memory_turn._plans.clear()
+        rules, tail = self.block(self.butler, "部署一下"), self.tail(self.butler, "部署一下")
         self.note("以用户本人的身份发消息走代答，先给用户看草稿")
-        self.assertNotEqual(first, self.fresh(self.butler))
+        memory_turn._plans.clear()
+        self.assertEqual(rules, self.block(self.butler))
+        self.assertNotEqual(tail, self.tail(self.butler))
 
     def test_past_its_room_the_pool_lists_titles_and_takes_nothing_of_the_rules_room(self):
         for i in range(15):

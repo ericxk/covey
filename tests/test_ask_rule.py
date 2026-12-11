@@ -124,8 +124,8 @@ class FiveKindsOneSourceTest(unittest.TestCase):
     def test_the_rule_says_which_memory_lets_a_turn_go_on_without_asking(self):
         self.assertIn(ASK_GRANT, ASK_RULE)
         self.assertIn(ASK_RULE, checkpoint.checkpoint_rules())
-        for words in ("这一轮带上的记忆里用户亲口说的", "管家、负责人带给本话题的那几条", "只放行它写明的那一类事",
-                      "删除和其他撤不回的操作永远照常问", "标“负责人记的”的", "自动学到的", f"不能放行{ASK_SHORT}", "报一句"):
+        for words in ("这一轮带上的记忆里用户亲口说的", "管家、负责人带给本话题的那几条", "只管它写明的那一类事",
+                      "删除和其他撤不回的操作永远照常问", "标“负责人记的”的", "自动学到的", f"不能替用户同意{ASK_SHORT}", "报一句"):
             self.assertIn(words, ASK_GRANT)
         # Before the rest of the rule: what may be done without asking comes after what must be asked.
         self.assertLess(ASK_RULE.index(ASK_KINDS), ASK_RULE.index(ASK_GRANT))
@@ -199,9 +199,12 @@ class WordingTest(unittest.TestCase):
     def test_the_dispatch_threshold_is_said_once_in_each_mode(self):
         self.assertIn(butler_tool_specs.DISPATCH_BUTLER, prompts.BUTLER_RULES[0])
         self.assertNotIn("预计超过半分钟", prompts.BUTLER_RULES[1])
-        self.assertIn(butler_tool_specs.DISPATCH_BUTLER, butler_tool_specs.START_BUTLER)
         self.assertIn(butler_tool_specs.DISPATCH_OWN, prompts.SHARED_RULES[1])
-        self.assertIn(butler_tool_specs.DISPATCH_OWN, butler_tool_specs.START_OWN)
+        # Said in the rules alone: topic_start's description points there (it was said in both, and the tools' bytes ran
+        # out of Antigravity's up-front room).
+        self.assertNotIn(butler_tool_specs.DISPATCH_BUTLER, butler_tool_specs.START_BUTLER)
+        self.assertNotIn(butler_tool_specs.DISPATCH_OWN, butler_tool_specs.START_OWN)
+        self.assertIn("见管家规则", butler_tool_specs.START_BUTLER)
 
     def test_the_review_leftovers_are_gone(self):
         self.assertNotIn("评审结果", prompts.RESUME_REMINDERS)
@@ -236,10 +239,11 @@ class WordingTest(unittest.TestCase):
         other = prompts.constraints("claude")
         for rules in (ordinary, member, other):
             self.assertIn(line, rules)
-        self.assertIn("revisit", ordinary)
-        self.assertNotIn("revisit", member)
+        self.assertIn("到点回来看", ordinary)  # The rule of it is said once, at the turn's message (app/panels/revisits.py).
+        self.assertNotIn("revisit", ordinary)
+        self.assertNotIn("到点回来看", member)
         self.assertIn("交给负责人下一轮", member)
-        self.assertNotIn("revisit", other)
+        self.assertNotIn("到点回来看", other)
         self.assertNotIn("专项", other)
         self.assertNotIn("负责人", other)
 
@@ -278,11 +282,13 @@ class WordingTest(unittest.TestCase):
 
         bg_and_rev = prompts.constraints("claude", waits=prompts.WAIT_BG_REVISIT)
         bg_only = prompts.constraints("claude", waits=prompts.WAIT_BG)
-        self.assertIn("covey bg", bg_and_rev)
-        self.assertIn("revisit", bg_and_rev)
-        self.assertIn("covey bg", bg_only)
-        self.assertNotIn("revisit", bg_only)
-        self.assertIn("covey bg", checkpoint.PARALLEL_RULE)
+        # The wait line points to the rules of 长命令 and 到点回来看 (BG_RULE, REVISIT_RULE), said once each.
+        self.assertIn("本机长命令", bg_and_rev)
+        self.assertIn("到点回来看", bg_and_rev)
+        self.assertIn("本机长命令", bg_only)
+        self.assertNotIn("到点回来看", bg_only)
+        self.assertNotIn("covey bg", checkpoint.PARALLEL_RULE)
+        self.assertNotIn("revisit", checkpoint.PARALLEL_RULE)
 
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"

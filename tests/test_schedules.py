@@ -348,7 +348,7 @@ class ButlerToolTest(Case):
         self.assertNotIn("schedule_set", [tool["name"] for tool in butler_tool_specs.listed({butler_tool_specs.LEAD_ENV: "p1"})])
         tool = next(tool for tool in butler_tool_specs.listed({}) if tool["name"] == "schedule_set")
         self.assertIn("到点那一轮看不到现在的对话", tool["description"])
-        self.assertIn("不用现在定交给谁", tool["description"])
+        self.assertIn("再决定自己答或派活", tool["description"])
         self.assertNotIn("target", tool["input_schema"]["properties"])
         self.assertIn("schedule_set", butler_tool_specs.SECONDARY)
         with mock.patch.dict(os.environ, {records.SWITCH: "0"}):

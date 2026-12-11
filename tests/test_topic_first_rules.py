@@ -146,7 +146,7 @@ class TopicRulesTest(unittest.TestCase):
         self.assertLess(tiers.index("二档："), tiers.index("三档："))
         high, low = tiers[tiers.index("二档："):tiers.index("三档：")], tiers[tiers.index("三档："):]
         for words in ("资源规模", "实验设计", "一天以上", "找谁", "对外呈现", "一张问题卡", "最多 4 题", "推荐项排第一",
-                      "开工前", "不在中途碎问"):
+                      "开工前", "不在中途一题一题地问"):
             self.assertIn(words, high)
         for words in ("实现细节", "命名", "默认值", "几种做法挑一种", "文档和界面文案", "只读调研范围",
                       'kind="other"', "影响外部行为", "怎么改回", "不单起一节"):
@@ -156,8 +156,10 @@ class TopicRulesTest(unittest.TestCase):
 
     def test_subagents_are_for_read_only_work_on_any_harness(self):
         rule = checkpoint.PARALLEL_RULE
-        for words in ("子 Agent", "只读", "调研", "对比", "核查", "读日志", "测试", "只由你自己做", "几分钟以上", "到点回来看"):
+        for words in ("子 Agent", "只读", "调研", "对比", "核查", "读日志", "测试", "只由你自己做", "几分钟以上"):
             self.assertIn(words, rule)
+        for words in ("revisit", "covey bg"):  # Their rules say them, once each (app/panels/revisits.py, bg_commands.py).
+            self.assertNotIn(words, rule)
         for harness in ("Claude", "Codex", "Antigravity", "agy", "subagent", "spawn"):
             self.assertNotIn(harness, rule)  # Not one Harness's tool: each has its own (app/prompts.py ask_words).
         look = checkpoint.SECOND_LOOK_RULE
@@ -211,10 +213,12 @@ class ButlerRulesTest(unittest.TestCase):
         send = tools["topic_send"]["input_schema"]["properties"]["project"]
         self.assertIs(start, butler_tool_specs.START_PROJECT_FIRST)
         self.assertIs(send, butler_tool_specs.SEND_PROJECT_FIRST)
-        for words in ("有终点", "互相依赖", "五种情形", "只有一条线", "讲措辞", "普通话题", "开个专项"):
-            self.assertIn(words, start["description"])
+        # The threshold is the butler's rules' (OPEN_RULE, said there once); the arguments say what to fill in.
+        self.assertIn("开专项", start["description"])
         self.assertTrue(start["description"].endswith(butler_tool_specs.START_HOW))
-        self.assertIn("门槛", send["description"])
+        self.assertIn("转成专项", send["description"])
+        for words in ("明确终点", "互相依赖", "单线活", "普通话题"):
+            self.assertIn(words, prompts.OPEN_RULE)
 
     def test_the_butlers_rules_spell_the_threshold_out(self):
         rules = prompts.butler_rules()
@@ -272,15 +276,15 @@ class LeadRulesTest(unittest.TestCase):
 
     def test_the_lead_rules_are_the_new_version(self):
         rules = project_lead.lead_rules()
-        for words in ("互相依赖的线合到一起", "不转述原话", "用户本轮原话 Bridge 会附给话题，不用转述", "几百字以内",
-                      "开工第一轮先拆分任务", "依赖关系", "一张问题卡", "最多 4 题", "推荐排第一", "跨线影响",
+        for words in ("互相依赖的线合到一起", "不转述原话", "用户原话 Bridge 会附上，不用抄", "几百字以内",
+                      "开工第一轮先拆分任务", "依赖关系", "派活前一次问清", "最多 4 题", "推荐项排第一", "跨线影响",
                       "方案冲突", "整体验收", "按代价分三档", "只读验收话题", "换模型", "project_downgrade",
                       "两个以上话题不能降"):
             self.assertIn(words, rules)
         self.assertNotIn(project_lead.IDENTITY[1], rules)
-        self.assertNotIn(project_lead.TOOL_RULES[0], rules)
+        self.assertEqual(rules.count(project_lead.TOOL_RULES[0]), 1)  # How to hand work out, once; the split follows it.
         self.assertNotIn("要用户定的事（范围、取舍、部署这一批、要不要停）用 project_ask 问", rules)
-        self.assertIn(project_lead._line(project_lead.TOOL_RULES, "- 部署先看记忆"), rules)  # 部署攒批 stays.
+        self.assertIn(project_lead._line(project_lead.TOOL_RULES, "- 部署和其他要用户点头的事"), rules)  # 部署攒批 stays.
         self.assertIn(project_lead.FINISH_LINE, rules)  # The gate's words stay; the check before the end follows them.
         self.assertTrue(project_lead.WOKEN in rules or project_lead.NOT_WOKEN in rules)
         self.assertNotIn("project_checklist", rules)  # 协作 off: not the lead's tool.

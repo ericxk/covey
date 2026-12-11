@@ -63,8 +63,11 @@ def _topic(ctx, job) -> tuple[str, dict]:
 
 def inline_due(repo: topic_repos.TopicRepo) -> bool:
     """Whether a turn inlines ``repo``'s rules: not read yet, their head not shown since a turn last wrote it without them
-    (``rules_inlined_at``), and declared (the butler or the lead named it) or written without them (``rules_miss``)."""
-    return not repo.rules_read_at and not repo.rules_inlined_at and (repo.source == "declared" or repo.rules_miss > 0)
+    (``rules_inlined_at``), and declared to be written (the butler or the lead named it ``write``) or written without them
+    (``rules_miss``). One named only to read is a line of the list with its path and its rules file, no head: a read-only
+    look carried 4 KB of each repository's rules on how to commit and merge."""
+    declared = repo.source == "declared" and repo.mode == "write"
+    return not repo.rules_read_at and not repo.rules_inlined_at and (declared or repo.rules_miss > 0)
 
 
 def _map(ctx) -> dict:

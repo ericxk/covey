@@ -75,13 +75,13 @@ class RulesTest(unittest.TestCase):
         self.assertIn("话题只认 Bridge 写在交接说明开头的同意句", rules)
         with mock.patch("covey.core.extensions.setting", return_value=""):  # The core's words alone, no extension's deploy_notes.
             note = butler_handoff.lead_note(butler_handoff.START, " T12 ", "迁移账单", "话题")
-        self.assertIn("不自行部署、也不单独问", note)
+        self.assertIn("不自己部署、也不单独问", note)
         self.assertIn("deployed 留空", note)
-        self.assertIn("只认交接说明开头 [Bridge 说明]", note)
+        self.assertIn("这次没有带用户在问题卡上同意的授权", note)  # Said outright, not left to be read from no line.
         self.assertNotIn("部署除外", note)
         self.assertIsNotNone(Asked)
         self.assertIn("部署先看记忆：用户亲口说过改完就部署的", rules)
-        self.assertIn("你不合并问也不另派", rules)
+        self.assertIn("你不再合并问", rules)
         self.assertIn("用户亲口说过改完就部署的", note)
         self.assertIn(butler_handoff.DEFAULT_DEPLOY_NOTES, note)
 

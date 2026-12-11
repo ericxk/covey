@@ -27,7 +27,7 @@ from covey.service import plugin_dev
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "mac-use"
 INDEX_PATH = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / f"mac-use-{VERSION}.tar.gz"
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",
@@ -77,7 +77,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual((rt.kind, rt.activation, rt.idle_timeout_seconds), ("python_venv", "on_call", 600))
         contributes = manifest.contributes()
         skills = contributes["declarative"]["skills"]
-        self.assertEqual([(s["name"], s["scopes"]) for s in skills], [("covey-mac-use", ["topic", "butler", "lead"])])
+        self.assertEqual([(s["name"], s["scopes"]) for s in skills], [("covey-mac-use", ["topic"])])
         self.assertEqual([(page["id"], page["title"]) for page in contributes["settings_pages"]], [("mac_use", "我的 Mac")])
         perms = manifest.permissions
         self.assertEqual((perms.local_data, perms.home_read), (True, True))

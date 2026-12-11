@@ -52,7 +52,7 @@ from covey.app.prompts import (ask_words, first_turn_message, butler_message, bu
 from covey.core import butler as contract
 from covey.core import butler_tracks, role_rules
 from covey.core import board_read, butler_opened, inbound_ledger, butler_settings, placement, projects, timing, turn_words
-from covey.core import turn_source
+from covey.core import gates, turn_source
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
@@ -629,9 +629,9 @@ def butler_turn(ctx, job, prompt, session_id, compaction, log, harness=None):
     if job.kind != "chat":
         return ctx, prompt
     nudge = tool_nudge(getattr(job, "user_text", ""))  # #34: one reminder past its own tool calls (backends/claude/hooks.py).
-    # COVEY_BUTLER_TOOL_BUDGET: the call past the budget refused, where the Harness can (tool_budget); else reminded there.
+    # The tool budget (app/prompts.py BUDGET_CALLS): the call past it refused, where the Harness can (tool_budget); else reminded there.
     budget = tool_budget(getattr(job, "user_text", ""))
-    if budget and harness is not None and backend_capabilities(getattr(harness, "backend", None), ctx).tool_budget:
+    if budget and harness is not None and gates.value(backend_capabilities(getattr(harness, "backend", None), ctx), "tool_budget"):
         ctx = dataclasses.replace(ctx, options={**ctx.options, "tool_budget": budget})
     elif budget and nudge:
         nudge = tool_nudge(getattr(job, "user_text", ""), after=min(budget["calls"], nudge["after"]))

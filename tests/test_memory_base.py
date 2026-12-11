@@ -190,7 +190,8 @@ class AnswerTest(Case):
             questions=[{"id": "q", "question": "第一批迁哪些表？"}], answers={"q": {"answers": ["账单和流水一起"]}}), owners=True)
         (entry,) = self.decisions()
         pack = project_lead.state_pack(self.state, self.record(), "lead-1", full=True, receipts=[])
-        self.assertIn(f"〔{entry.code}〕第一批迁哪些表？→账单和流水一起", pack)
+        self.assertIn("第一批迁哪些表？→账单和流水一起", pack)
+        self.assertIn(f" [{entry.code}]", pack)  # Its short code at the end of its line.
         view = project_context.memory_view(self.ctx(), self.job(job_id=2))
         self.assertIn("第一批迁哪些表？→账单和流水一起", [item["text"] for item in view["items"]])
         memstore.settle(self.state, entry.ref, who="owner")
@@ -404,7 +405,7 @@ class OneReadTest(ReadCase):
         self.assertRegex(tail, r"- 第一批迁哪些表？→账单和流水一起（T\d+ · \d\d-\d\d） \[D[0-9A-Z]{4,6}\]")
         self.assertRegex(tail, r"- 对账一致才算完（负责人记的） \[N[0-9A-Z]{4,6}\]")
         for pack in (fresh, resumed):  # T908 M5: the store's kinds, named as the member's turn names them.
-            self.assertLess(pack.index(project_lead.STORE_RULES), pack.index("- 发布只在周六\n"))
+            self.assertLess(pack.index(project_lead.STORE_RULES), pack.index("- 发布只在周六 ["))
             self.assertLess(pack.index(project_lead.STORE_DECISIONS), pack.index("- 第一批迁哪些表？→账单和流水一起（T"))
             for old in ("长期约定", "当前决定", "待核对参考", "[constraint]", "[decision]"):
                 self.assertNotIn(old, pack)
@@ -474,7 +475,7 @@ class FixTest(ReadCase):
             "asserted_by": "owner", "recorded_by": "bridge", "level": "owner", "layer": "rule", "part": "rule",
             "origin": {"message_id": "web-op-1"}})
         self.assertRegex(self.member(), r"- 对账一致才算完 \[R[0-9A-Z]{4,6}\]\n")  # The owner's now: a rule, without 负责人记的.
-        self.assertLess(self.lead(False).index(project_lead.STORE_RULES), self.lead(False).index("- 对账一致才算完\n"))
+        self.assertLess(self.lead(False).index(project_lead.STORE_RULES), self.lead(False).index("- 对账一致才算完 ["))
         page = self.web()
         self.assertNotEqual(page["memory_version"], before)
         row = next(row for row in page["memory"] if row["text"] == "对账一致才算完")

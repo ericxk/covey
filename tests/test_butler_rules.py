@@ -142,7 +142,7 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertNotIn("预计超过半分钟的", BUTLER_RULES[1])
         self.assertIn("topic_start", BUTLER_RULES[1])
         self.assertIn("topic_send", BUTLER_RULES[1])
-        for words in ("快答", "几秒", "topic_start", "你直接做", "拿不准"):
+        for words in ("几秒能答完", "topic_start", "你直接做", "拿不准"):
             self.assertIn(words, rule)
         self.assertNotIn("大概", rule)
         self.assertIn("快照有预计才报时间", rule)
@@ -171,10 +171,12 @@ class ButlerRulesTest(unittest.TestCase):
         self.env()
         for ask in (None, {"tool": "", "pick": LATER_PICK, "route": ""}):
             rules = butler_rules(ask)
-            self.assertIn("未附言指明归属的纯合并转发默认由你直接接手或派出去", rules)
-            self.assertIn("不发问题卡追问“转发给谁”", rules)
-            self.assertIn("归属拿不准就直接另开普通话题", rules)
-            self.assertIn("若附带文字点名归属，或结合上下文有两个以上候选话题对得上，仍按上面问清楚、不硬猜", rules)
+            # Said the one way it holds: a forward with no words of his and no topic it fits is the butler's to take or
+            # to open a topic for (the older line said it with an exception inside an exception).
+            self.assertIn("没附话的合并转发，对不上已有话题就由你直接接手或另开普通话题", rules)
+            self.assertIn("不追问“转给谁”", rules)
+            self.assertIn("两个以上话题都对得上时别猜", rules)
+            self.assertNotIn("若附带文字", rules)
 
 
 class ButlerToolsTest(unittest.TestCase):

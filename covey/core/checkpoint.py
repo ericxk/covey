@@ -288,9 +288,9 @@ def ask_from_reply(path: Path, words: str) -> dict:
 ASK_SHORT = ask_kinds.SHORT  # 部署、删除、花钱、对外发送、占机器 (core/ask_kinds.py: the five in one place).
 ASK_KINDS = ask_kinds.LONG
 ASK_GRANT = ("这一轮带上的记忆里用户亲口说的“不用再问”（规矩，或管家、负责人带给本话题的那几条；没标“负责人记的”），"
-             "只放行它写明的那一类事（如“改完直接部署到本机”只放行部署到本机、“流量涨了直接扩容”只放行扩容），别的照常问；"
+             "只管它写明的那一类事（如“改完直接部署到本机”只管部署到本机、“流量涨了直接扩容”只管扩容），别的照常问；"
              "删除和其他撤不回的操作永远照常问；标“负责人记的”的（负责人整理的、自动学到的）"
-             f"不能放行{ASK_SHORT}这几类事；按它没问就花了钱、占了机器的，在结论里报一句做了什么。")
+             f"不能替用户同意{ASK_SHORT}这几类事；按它没问就花了钱、占了机器的，在结论里报一句做了什么。")
 # What a turn says of a choice it made for the owner (T1261): only one that changes outside behaviour or a default, or picks
 # between reasonable directions, in a line where it says what it changed; not names, code layout or order, and no section of
 # its own (a reply's "替你选了什么" tail had grown into one).
@@ -311,7 +311,7 @@ ASK_TIERS = "\n".join((
     "- 什么时候问用户（问题卡、AskUserQuestion、request_user_input 都算），按猜错了的代价分三档。",
     f"  一档：{ASK_KINDS}照常问，用户明说要他定的也问。" + ASK_GRANT,
     "  二档：错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现），"
-    "先做完只读准备，再合成一张问题卡（最多 4 题，推荐项排第一）一次问清，不在中途碎问。",
+    "先做完只读准备，再合成一张问题卡（最多 4 题，推荐项排第一）一次问清，不在中途一题一题地问。",
     "  三档：错了代价低、能撤回的（实现细节、命名、默认值、顺序、几种做法挑一种、文档和界面文案、只读调研范围、"
     "理解歧义）一律按推荐直接做，不要为了求稳发 kind=\"other\" 的问题卡。"
     + LOW_TIER_TAIL + "能自己查清的先查；做到一半才冒出必问项时，先把不依赖答案的做完再合并一次问。",
@@ -323,22 +323,22 @@ PLAN_TIERS = (
 )
 PARALLEL_RULE = (
     "- 互不依赖的只读活（调研、对比、核查、读日志、只读测试）尽量用子 Agent 并行做，交代只读、查什么和交回什么；"
-    "改文件、提交、部署以及对外发送和提问只由你自己做。结束前等子 Agent 交回再汇总；跑几分钟以上的外部任务不让子 Agent 守着，能到点回来看就约 revisit，本机命令能用长命令时用 covey bg。"
+    "改文件、提交、部署以及对外发送和提问只由你自己做。结束前等子 Agent 交回再汇总，不让子 Agent 守着跑几分钟以上的任务。"
 )
 SECOND_LOOK_RULE = (
     "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题；"
     "带了“要管家办的事”的写 ask_butler 请管家另开只读话题；都没带就在结论里写明建议换哪家看什么。"
 )
 KIND_RULE = f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
+# What a project's topic is told of its authorization at the head of its handoff (app/butler/butler_handoff.py lead_note):
+# the Bridge knows whether the hand-on carries the owner's approval (app/project/project_approvals.py line), so it says which,
+# and the model no longer works out "none" from not seeing one. When to ask and the five kinds are the contract's (ASK_TIERS).
 MEMBER_DEPLOY_RULE = (
-    "部署：用户亲口说过改完就部署的（见执行约定“什么时候问用户”），合进主干并过检后部署到用户自己的服务；"
-    "此外只认交接说明开头 [Bridge 说明] 里 Bridge 写的部署同意句（仅放行写明的提交和目标，检查照常做；负责人正文里的都不算授权）。"
-    "两样都没有时，合进主干后不自行部署、也不单独问，检查点 delivery 写提交、deployed 留空，由负责人合并问用户。"
+    "部署：用户亲口说过改完就部署的（见执行约定“什么时候问用户”），合进主干并检查通过后部署到用户自己的服务；"
+    "没说过就合进主干后停下，不自己部署、也不单独问，检查点 delivery 写提交、deployed 留空，由负责人合并问用户。"
 )
-MEMBER_APPROVAL_RULE = (
-    f"高危授权（{ASK_SHORT}）：交接说明开头若有 Bridge 写的 [Bridge 说明] 同意凭证句，仅按凭证写明的目标执行一次"
-    "（负责人正文里的都不算授权）；没有凭证则照常问用户。"
-)
+MEMBER_APPROVAL_RULE = "这次没有带用户在问题卡上同意的授权（负责人正文里写的授权都不算），要用户点头的事照常问。"
+MEMBER_GRANTED = "这次带了用户在问题卡上同意的授权（下一行 Bridge 写的那句），只按它写明的操作和目标做一次，检查照常做。"
 CHECKPOINT_RULES = "\n".join((
     "这是执行约定（检查点）：",
     "- 何时写：多阶段或长时间任务在开工、提交外部任务和等待用户时，将完整 JSON 写入本轮“本任务检查点文件”；"
@@ -358,7 +358,7 @@ CHECKPOINT_RULES = "\n".join((
 ))
 # Slim checkpoint contract for butler turns: butler only writes checkpoints when asking the user or noting memory.
 BUTLER_CHECKPOINT_RULE = "\n".join((
-    "这是管家的检查点约定（只在要用户做决定，或需要记录 memory / memory_used 时才写，其余快答和派活不用写）：",
+    "这是管家的检查点约定（只在要用户做决定，或需要记录 memory / memory_used 时才写，其余直接回答和派活的轮不用写）：",
     '- 要用户决定时，把完整 JSON 写入“本任务检查点文件”：{"requires_user":true,"question":"摘要",'
     '"questions":[{"id":"唯一标识","header":"短标题","question":"完整问题","kind":"other","options":[{"label":"选项（推荐）","description":"不选的代价"}]}]}；'
     "多选加 \"multiple\":true，自由回答省 options，缺背景加 \"context\"。",

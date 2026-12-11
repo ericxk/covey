@@ -22,7 +22,10 @@ changed them, the memory's 规矩 grew). ``plan`` says what the turn's message c
 
 - ``SYSTEM``: nothing, the session has them (a new session; the version it has is the turn's; or the turn's was told in a
   message already, ``OVERRIDE``, and the conversation is ``intact`` since).
-- ``OVERRIDE``: the turn's rules whole in its message, headed by ``OVERRIDE_HEAD`` (they win over the session's own).
+- ``OVERRIDE``: the turn's rules whole in its message, headed by ``OVERRIDE_HEAD`` (they win over the session's own). The
+  butler's turn (the pilot) is told only the lines that changed from the version its session has at the system level
+  (``changes``, under ``CHANGES_HEAD``) when that version's text is kept and the change is small (``CHANGES_SHARE`` of the
+  rules at most, ``CHANGES_MAX`` characters); else whole, as any other.
 
 ``intact``: no compaction in the previous turn (``compactions``) or before this one (``compact_first``), no fall of the
 previous turn's ``context_tokens`` by more than ``DROP`` from the one before (a compaction no event said), the previous
@@ -41,6 +44,7 @@ COVEY_SYSTEM_RULES=0: no system level at all, every turn as before (read each tu
 from __future__ import annotations
 
 import dataclasses
+import difflib
 import hashlib
 from pathlib import Path
 
@@ -64,6 +68,14 @@ MISSING = "rules_missing"  # A checkpoint's field: the turn could not see its ru
 REREAD, ON_COMPACTION = "turn", "compaction"  # How a session keeps them (``refresh_of``); "" a session's start only.
 OVERRIDE_HEAD = ("[Bridge 规则有新版：这个会话系统提示里的 Bridge 规则是旧的，下面是现在的全文（v{version}），"
                  "和系统提示里的不一样时以这份为准]")
+# Only what changed (the butler's turn, ``override`` with a ``base``): the lines of the session's own version that no longer
+# hold, then the lines that are new or say it differently; the rest of the system prompt stands.
+CHANGES_HEAD = ("[Bridge 规则有新版（v{version}）：只列和你系统提示里那份比变了的条款，其余照旧；"
+                "两边说法不一样时以这里为准]")
+CHANGES_GONE = "不再适用（系统提示里的这几条作废）："
+CHANGES_NEW = "新增或改成："
+CHANGES_SHARE = 0.3  # Of the turn's rules, in characters of the changed lines: past it they are told whole.
+CHANGES_MAX = 3000
 
 
 def refresh_of(caps) -> str:
@@ -271,9 +283,39 @@ def lost(job) -> bool:
     return isinstance(found, Plan) and not found.intact
 
 
-def override(text: str, current: str) -> str:
-    """The turn's rules in its message (OVERRIDE), under OVERRIDE_HEAD."""
-    return OVERRIDE_HEAD.format(version=current) + "\n" + text
+def changes(base: str, text: str) -> tuple[list, list] | None:
+    """(lines of ``base`` gone, lines of ``text`` new) between two versions of the rules, line by line, blank lines left out;
+    None when they would say more than CHANGES_SHARE of ``text`` or CHANGES_MAX characters (the whole is clearer then), or
+    when nothing changed line by line (a reorder alone: told whole)."""
+    old = [line for line in base.splitlines() if line.strip()]
+    new = [line for line in text.splitlines() if line.strip()]
+    gone, added = [], []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+        if tag in ("replace", "delete"):
+            gone += old[i1:i2]
+        if tag in ("replace", "insert"):
+            added += new[j1:j2]
+    size = sum(len(line) for line in (*gone, *added))
+    if not (gone or added) or size > min(CHANGES_MAX, CHANGES_SHARE * len(text)):
+        return None
+    return gone, added
+
+
+def override(text: str, current: str, base: str = "") -> str:
+    """The turn's rules in its message (OVERRIDE), under OVERRIDE_HEAD; with ``base``, the text of the version the session has
+    at the system level, only the lines that changed (``changes``) when they are few."""
+    found = changes(base, text) if base else None
+    if found is None:
+        return OVERRIDE_HEAD.format(version=current) + "\n" + text
+    gone, added = found
+    return "\n".join((CHANGES_HEAD.format(version=current), *((CHANGES_GONE, *gone) if gone else ()),
+                      *((CHANGES_NEW, *added) if added else ())))
+
+
+def system_base(ctx, job, found) -> str:
+    """The text of the rules the session has at the system level (``found``: the turn's Plan), as kept when it took them
+    (``pinned_path``); '' when not kept or not known."""
+    return pinned_text(ctx, job, found.entry) if isinstance(found, Plan) else ""
 
 
 def record(ctx, job, session_id, found: Plan, *, compacted: bool = False) -> None:
@@ -289,9 +331,11 @@ def record(ctx, job, session_id, found: Plan, *, compacted: bool = False) -> Non
     now = binding(ctx)
     renewed = (found.reason in ("new_session", "reread", "refresh") if found.refresh == REREAD else
                found.reason == "new_session" or (compacted and found.refresh == ON_COMPACTION))
-    if found.refresh == REREAD and renewed:
-        if not found.text:
-            return  # Nothing to keep: the next turn takes its own again.
+    if found.refresh == REREAD and renewed and not found.text:
+        return  # Nothing to keep: the next turn takes its own again.
+    if renewed and found.text:
+        # The session's own version, kept: a Harness that reads them again puts it back at the system level
+        # (``pinned_text``); on any Harness a later override can say only what changed from it (``changes``).
         kept = pinned_path(ctx.state_dir, topic, found.current)
         if not kept.is_file():
             from covey.core.state import write_private_text

@@ -303,7 +303,7 @@ class PolishTextTest(unittest.TestCase):
         self.assertNotIn("本地文件链接", img_payload)
         self.assertIn("同一列单位必须统一", reply_polish.POLISH_SYSTEM)
         self.assertIn("file://", reply_polish.POLISH_SYSTEM)
-        self.assertIn("引号里专门举例讨论的原词", reply_polish.POLISH_SYSTEM)
+        self.assertIn("引号里专门讨论的原词原样保留", reply_polish.POLISH_SYSTEM)
         self.assertNotIn("最多 3 个小节", reply_polish.POLISH_SYSTEM)
         self.assertNotIn("不超过 14 条", reply_polish.POLISH_SYSTEM)
 

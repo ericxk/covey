@@ -576,7 +576,7 @@ class RuleHintTest(unittest.TestCase):
                 self.assertEqual(revisits.revisit_rule(), revisits.REVISIT_RULE)
         with mock.patch.object(butler_asks, "enabled", return_value=False):
             self.assertEqual(revisits.revisit_rule(), revisits.REVISIT_RULE)
-        self.assertIn("不要在同一轮里接着守着", revisits.REVISIT_RULE)
+        self.assertIn("不在同一轮里接着守着", revisits.REVISIT_RULE)
 
 
 class LingerTest(unittest.TestCase):

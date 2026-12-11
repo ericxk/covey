@@ -289,6 +289,8 @@ class AskFailed(Exception):
 # (core/tool_limits_map.py), and named here as well, where the app and the backends import them from.
 TOOL_LIMIT, READ, PROXY, CONSULT, LEAD = (tool_limits_map.TOOL_LIMIT, tool_limits_map.READ, tool_limits_map.PROXY,
                                           tool_limits_map.CONSULT, tool_limits_map.LEAD)
+# ctx.options key the rules' builder sets on the butler's and a lead's turn while it asks a backend for its prompt_notes.
+COORDINATOR = "coordinator"
 TOOL_NOTES = "tool_notes"  # With PROXY: the contact's notes directory, the one place its edit tools may write ('' none).
 # A turn of a topic that keeps off this machine's repositories and files (its topic.json ``origin.local`` false; set by
 # app/turns/runs.py from app/turns/home_turn.py ``external``, absent for every other turn): {"home": the home, "dir": the topic's outputs
@@ -482,7 +484,8 @@ class HarnessBackend(Protocol):
         """Permission/sandbox note in the bridge rules; "" uses the default wording."""
 
     def prompt_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
-        """Optional: further constraints for the bridge rules, one bullet each."""
+        """Optional: further constraints for the bridge rules, one bullet each. ``ctx.options[COORDINATOR]`` is set on the
+        butler's and a lead's turn (app/turns/runs.py backend_notes): notes about a topic's own commands are not theirs."""
 
     def startup_lines(self, ctx: BridgeContext) -> list[str]:
         """Backend-specific startup log lines."""

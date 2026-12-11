@@ -831,6 +831,15 @@ class ReposTurnTest(Sandbox):
         self.assertIn("规范 AGENTS.md ✓已读", block)
         self.assertNotIn("<<<", block)
 
+    def test_a_repository_named_only_to_read_is_a_line_with_its_path_not_its_rules_head(self):
+        """A read-only look carried the first 4 KB of each named repository's rules (how to commit, merge, deploy there):
+        four of them in one review turn. To read, the list's line with its path and its rules file is enough."""
+        self.topic(home_start=True, repos=[{"name": "core", "path": str(self.repo), "mode": "read", "source": "declared"}])
+        block = repos_turn.tail(self.ctx(), self.job)
+        self.assertIn(f"- core（读，{self.repo}；规范 AGENTS.md 未读，动它之前先读）", block)
+        self.assertNotIn("<<<", block)
+        self.assertNotIn("的规范（AGENTS.md 开头", block)
+
     def test_a_write_without_the_rules_inlines_them_next_turn_and_a_main_checkout_write_is_said(self):
         self.topic(home_start=True)
         self.job.tool_trace = trace_of(("修改文件", str(self.repo / "app.py")))

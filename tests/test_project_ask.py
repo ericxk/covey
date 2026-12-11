@@ -351,7 +351,8 @@ class HandoffTest(ToolsCase):
         self.assertTrue(sent["ok"], sent)
         self.assertIn("已带上删除授权（凭证 A1", sent["text"])
         head = self.job("del-send-1").prompt_text.split("任务说明（负责人整理）")[0]
-        self.assertIn(checkpoint.MEMBER_APPROVAL_RULE, head)
+        self.assertIn(checkpoint.MEMBER_GRANTED, head)  # It says the hand-on carries one, and the line below is it.
+        self.assertNotIn(checkpoint.MEMBER_APPROVAL_RULE, head)
         self.assertIn("在问题卡上同意删除：目标 删除旧特性分支（凭证 A1，仅此一次，仅限此操作与目标，超出须另问用户）", head)
         self.assertEqual(self.reload()["approvals"][0]["state"], "consumed")
         self.assertIn("已经用过", self.refused("project_topic_send", thread=data["label"], text="再删一次", approval=approval_id))
@@ -429,6 +430,22 @@ class MemberDeployNoteTest(unittest.TestCase):
         with mock.patch("covey.core.extensions.setting", return_value=butler_handoff.DEFAULT_DEPLOY_NOTES):
             deduped = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题")
         self.assertEqual(deduped.count(butler_handoff.DEFAULT_DEPLOY_NOTES), 1)
+
+    def test_the_note_says_whether_the_hand_on_carries_an_approval_and_lists_the_five_kinds_no_more(self):
+        """The note used to say the five kinds and how to deploy twice, and left the model to work out "no approval" from
+        not seeing a line; the contract says when to ask (core/checkpoint.py ASK_TIERS), the note says what it carries."""
+        line = "用户 11-28 09:00 在问题卡上同意部署这一批：提交 abc1234；目标 用户本机（凭证 A1）。"
+        none = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题")
+        some = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题", grant=line)
+        self.assertIn(checkpoint.MEMBER_APPROVAL_RULE, none)
+        self.assertNotIn(checkpoint.MEMBER_GRANTED, none)
+        self.assertIn(checkpoint.MEMBER_GRANTED, some)
+        self.assertNotIn(checkpoint.MEMBER_APPROVAL_RULE, some)
+        self.assertNotIn(checkpoint.MEMBER_DEPLOY_RULE, some)  # With an approval in hand, it is what it may deploy.
+        for note in (none, some):
+            self.assertNotIn(checkpoint.ASK_SHORT, note)
+            self.assertNotIn("过检", note)
+        self.assertLess(len(none), 400)
 
     def test_the_grant_line_closes_the_note(self):
         line = "用户 11-28 09:00 在问题卡上同意部署这一批：提交 abc1234；目标 用户本机（凭证 A1）。"

@@ -23,7 +23,7 @@ from support.world import harness_app
 from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.proxy import owner_send
-from covey.app.prompts import butler_message, butler_rules
+from covey.app.prompts import USAGE_NOTE, butler_message, butler_rules
 from covey.app.memory.rules_sent import OVERRIDE, SYSTEM
 from covey.app.turns.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
@@ -182,6 +182,29 @@ class RecordTest(Case):
         self.assertEqual((self.entry()["system"], self.entry()["override"]), (rules_sent.version("R1"), "v2"))
         rules_sent.pinned_path(self.state, TOPIC, rules_sent.version("R1")).write_text("tampered", encoding="utf-8")
         self.assertEqual(rules_sent.pinned_text(self.ctx, self.job(), self.entry()), "")  # Not its version: none.
+
+    def test_a_harness_that_keeps_its_first_rules_keeps_their_text_too_and_a_later_version_is_told_its_changes(self):
+        """The butler on Claude Code or Codex was told its rules whole whenever they changed (a deploy, a memory line): 67 of
+        69 such turns on agy in a week were "changed". The session's own text is kept now on every Harness, so the next
+        version can be told as the lines that changed (``changes``); too many changes, and it is told whole."""
+        base = "\n".join(f"- 第{i}条：照旧写的规矩，每条差不多这么长，说清一件事。" for i in range(40))
+        rules_sent.record(self.ctx, self.job(1), SID, rules_sent.Plan(SYSTEM, "new_session", rules_sent.version(base),
+                                                                      "compaction", text=base))
+        plan = rules_sent.Plan(OVERRIDE, "changed", "v2", "compaction", entry=self.entry())
+        self.assertEqual(rules_sent.system_base(self.ctx, self.job(), plan), base)
+        newer = base.replace("- 第3条：照旧写的规矩", "- 第3条：改过的规矩") + "\n- 新加的一条。"
+        told = rules_sent.override(newer, "v2", base)
+        self.assertTrue(told.startswith(rules_sent.CHANGES_HEAD.format(version="v2")), told)
+        self.assertIn(rules_sent.CHANGES_GONE + "\n- 第3条：照旧写的规矩", told)
+        self.assertIn("- 第3条：改过的规矩", told)
+        self.assertIn("- 新加的一条。", told)
+        self.assertNotIn("第4条", told)
+        self.assertLess(len(told), len(newer) / 4)
+        # Most of it changed: whole, as before; no base kept: whole.
+        rewritten = "\n".join(f"- 新写法第{i}条，和原来一句都不一样。" for i in range(40))
+        self.assertTrue(rules_sent.override(rewritten, "v3", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v3")))
+        self.assertTrue(rules_sent.override(newer, "v2").startswith(rules_sent.OVERRIDE_HEAD.format(version="v2")))
+        self.assertTrue(rules_sent.override(base, "v1", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v1")))
 
     def test_only_a_turn_that_ended_well_with_a_plan_is_recorded_and_its_compactions_are_read_from_its_record(self):
         job = self.job(7)
@@ -499,7 +522,7 @@ class OwnerSendNoteTest(unittest.TestCase):
 class ButlerAndLeadTest(Case):
     def test_the_butlers_rules_go_at_the_head_of_its_message_unless_they_are_at_the_system_level(self):
         self.assertTrue(butler_message("快照", "消息").startswith(butler_rules()))
-        self.assertEqual(butler_message("快照", "消息", rules=""), "快照\n\n消息")
+        self.assertEqual(butler_message("快照", "消息", rules=""), "快照\n\n" + USAGE_NOTE + "\n\n消息")
         job = self.job()
         self.assertFalse(rules_sent.at_system(job))
         job.rules_plan = rules_sent.Plan(SYSTEM, "", "v1", "compaction", intact=False)

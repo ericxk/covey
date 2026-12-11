@@ -639,6 +639,14 @@ class ClaudeAlignmentTests(unittest.TestCase):
         self.assertIsNone(unlimited.deadline)
         self.assertFalse(unlimited.expired())
 
+    def test_the_butler_and_a_lead_are_not_told_how_background_commands_keep_a_turn_open(self):
+        """A read-only lead starts no command and the butler hands long work to a topic: the note is a topic's
+        (app/turns/runs.py backend_notes sets core/harness.py COORDINATOR on their turns)."""
+        from covey.core.harness import COORDINATOR
+        native = dataclasses.replace(self.ctx, timeout=0, options={"transport": "stream-json"})
+        self.assertTrue(self.backend.prompt_notes(native))
+        self.assertEqual(self.backend.prompt_notes(dataclasses.replace(native, options={**native.options, COORDINATOR: True})), ())
+
     def test_the_prompt_tells_claude_how_background_tasks_keep_the_task_open(self):
         native = dataclasses.replace(self.ctx, timeout=0, options={"transport": "stream-json"})
         note, = self.backend.prompt_notes(native)

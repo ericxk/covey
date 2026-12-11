@@ -112,6 +112,22 @@ class LimitTest(unittest.TestCase):
         self.assertEqual(seen.get("limit"), 180)
 
 
+class PromptAgreementTest(unittest.TestCase):
+    def test_the_three_background_prompts_that_word_a_rule_agree_on_its_length_and_on_the_machines_environment(self):
+        """记忆自己长 (turn by turn and weekly) and 首次导入 asked for a rule of 80, 60 and 30 字, and one said to note the
+        machine's environment as env while another said never to bring it up (the memory gate keeps it out either way)."""
+        from covey.app.memory import memory_learn, memory_weekly
+        from covey.app.panels import first_import
+        from covey.core import limits, memory_gate
+        for name, text in (("learn", memory_learn.SYSTEM), ("weekly", memory_weekly.REPEAT_SYSTEM),
+                           ("import", first_import.RULES_SYSTEM)):
+            self.assertIn(f"{limits.LEARNED_RULE_ZI} 字", text, name)
+            self.assertIn(memory_gate.ENV_PROMPT_WORDS, text, name)
+            self.assertIn("AGENTS.md", text, name)
+            for other in ("30 字", "60 字"):
+                self.assertNotIn(other, text, name)
+
+
 class SwitchTest(unittest.TestCase):
     def test_the_old_names_turn_the_memory_and_its_learning_on(self):
         # A Manager from before the rename starts the Bridge with the manifest's LARK_BRIDGE_ names only (T778: a colleague's

@@ -497,15 +497,15 @@ class AntigravityConsultTest(unittest.TestCase):
             self.assertEqual(json.loads(lead[lead.index("--settings") + 1]), READ_ONLY_SETTINGS)
         self.assertIn("只读咨询", backend.prompt_runtime_note(self.ctx(**{TOOL_LIMIT: CONSULT})))
         self.assertEqual(backend.prompt_notes(self.ctx(**{TOOL_LIMIT: CONSULT})), ())
-        lead_note, = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: LEAD}))
+        lead_note = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: LEAD}))[0]
         self.assertNotIn("covey bg", lead_note)
         self.assertIn("schedule", lead_note)
-        ordinary_note, = backend.prompt_notes(self.ctx())
-        for token in ("invoke_subagent", "covey bg start", "run_command", "schedule", "revisit"):
+        ordinary_note = backend.prompt_notes(self.ctx())[0]
+        for token in ("invoke_subagent", "covey bg", "run_command", "schedule"):
             self.assertIn(token, ordinary_note)
         from covey.core.harness import PROXY, READ
         for limit in (READ, PROXY):
-            blocked_note, = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: limit}))
+            blocked_note = backend.prompt_notes(self.ctx(**{TOOL_LIMIT: limit}))[0]
             self.assertNotIn("covey bg", blocked_note)
             self.assertIn("schedule", blocked_note)
 

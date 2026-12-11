@@ -690,7 +690,7 @@ class ToolTest(ToolsCase):
         self.assertIn("负责人记的", own["text"])  # The lead's own line is no ground alone.
         submit.assert_not_called()
         self.assertEqual(triage.state(read_object(self.path)), triage.HELD)
-        self.assertIn("project_answer 必须写 evidence", project_lead.lead_rules())
+        self.assertIn("evidence 写专项记忆短码或 msg:<消息 id>", project_lead.lead_rules())
         (tool,) = [tool for tool in butler_tool_specs.lead_tools({triage.ENV: "1"}) if tool["name"] == "project_answer"]
         self.assertIn("evidence", tool["input_schema"]["required"])
 

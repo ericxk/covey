@@ -563,7 +563,7 @@ class ChecklistToolTest(ToolsCase):
         says to cut it, and names the items from before that have none until the lead gives each one."""
         spec = next(row for row in butler_tool_specs.CHECKLIST_TOOLS if row["name"] == "project_checklist")
         words = spec["input_schema"]["properties"]["items"]["items"]["properties"]["title"]["description"]
-        for part in ("不超过 14 字", "新加的必填", "已有条目缺的要补"):
+        for part in ("14 字内", "新建必填"):
             self.assertIn(part, words)
         self.assertIn("不超 14 字短标题", project_lead.lead_rules())
         refused = self.tool("project_checklist", items=[{"criterion": "导出"}])
@@ -885,7 +885,7 @@ class PackTest(Case):
             self.assertNotIn(words, rules)
         # With the triage on, project_answer names its grounds with 协作 off too (W0-2): the owner's words and the rule for them.
         self.assertIn(project_lead.OWNER_WORDS_HEAD, triaged)
-        self.assertIn("project_answer 必须写 evidence", triaged_rules)
+        self.assertIn("用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>", triaged_rules)
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "0"}):
             self.assertNotIn("evidence", project_lead.lead_rules())
             self.assertNotIn(project_lead.OWNER_WORDS_HEAD, project_lead.state_pack(self.state, record, "lead-1", full=True, receipts=receipts))
@@ -901,7 +901,8 @@ class PackTest(Case):
         self.assertIn("⚠️ c2 标了满足，但它依赖的 c1 还没满足", pack)
         self.assertIn(f"⚠️ T41 已经结束（{RESULTS['done']}），它交付的 c1 还没满足", pack)
         self.assertIn(project_lead.GAPS_HEAD, pack)
-        self.assertIn(f"〔{project_lead.memory_codes(self.state, PID)[entry['id']]}〕先迁 2024 年", pack)  # Its short code.
+        self.assertIn("先迁 2024 年", pack)
+        self.assertIn(f" [{project_lead.memory_codes(self.state, PID)[entry['id']]}]", pack)  # Its short code, at the end.
         self.assertIn(project_lead.OWNER_WORDS_HEAD + "\n- msg:om_own1 · ", pack)
         self.assertIn("先迁 2024 年的，其余下周再说", pack)
         self.assertNotIn(f"msg:lead-{PID}-1", pack)  # A wake-up is no word of the owner's.
@@ -917,7 +918,7 @@ class PackTest(Case):
         self.assertNotIn("已答复：一", inbox)  # Folded: the newest three are shown.
         self.assertIn("未接手：在等用户回答", inbox)
         rules = project_lead.lead_rules()
-        for words in ("project_checklist", "collab_gap", "不复述话题或汇总方结论", "project_answer 必须写 evidence"):
+        for words in ("project_checklist", "collab_gap", "不复述话题或汇总方结论", "evidence 写专项记忆短码或 msg:<消息 id>"):
             self.assertIn(words, rules)
         consult = project_lead.read_only_pack(self.state, self.reload())
         self.assertIn("目标检查表（2 条", consult)
@@ -930,14 +931,14 @@ class PackTest(Case):
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=receipts)
         self.assertNotIn("用户在专项里说过的话", pack)
         self.assertIn("目标检查表（2 条", pack)
-        self.assertNotIn("project_answer 必须写 evidence", project_lead.lead_rules())
+        self.assertNotIn("evidence 写专项记忆短码或 msg:<消息 id>", project_lead.lead_rules())
         self.assertIn("project_checklist", project_lead.lead_rules())
 
     def test_the_new_words_retire_nothing_the_owner_retired(self):
         from test_glossary import RETIRED, strings
         mock.patch.dict(os.environ, {**COLLAB, **TRIAGE}).start()
         self.addCleanup(mock.patch.stopall)
-        texts = [*project_lead.COLLAB_RULES, project_lead.EVIDENCE_RULE, project_lead.CHECKLIST_EMPTY, project_lead.GAPS_HEAD,
+        texts = [*project_lead.COLLAB_RULES, *project_lead.TRIAGE_RULES, project_lead.CHECKLIST_EMPTY, project_lead.GAPS_HEAD,
                  project_lead.OWNER_WORDS_HEAD, project_lead.BRIEF_EMPTY, project_loop.CHOICE_CHECKLIST,
                  *strings(butler_tool_specs.lead_tools({**COLLAB, **TRIAGE}))]
         self.assertEqual([text[:40] for text in texts if RETIRED.search(text)], [])

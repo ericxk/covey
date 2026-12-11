@@ -1102,7 +1102,7 @@ def memory_key(state, pid, given) -> tuple:
         return (given, entry) if entry is not None and entry.ref.startswith("decision:") else (given, None)
     entry = memstore.find(state, given)
     if entry is None:
-        raise ValueError(f"{given} 不在这个专项的记忆里（写专项记忆那一条开头〔〕里的短码或 id）")
+        raise ValueError(f"{given} 不在这个专项的记忆里（写专项记忆那一条末尾 [] 里的短码或 id）")
     if entry.scope != "project" or entry.owner_key != pid:
         raise ValueError(f"{given} 不是这个专项的记忆，负责人只能改本专项的")
     entry_id = entry.ref.rsplit(":", 1)[-1]
@@ -1146,7 +1146,7 @@ def project_memory_revise(env, request):
     if action not in REVISE_ACTIONS:
         raise ValueError("op 要是 " + "、".join(REVISE_ACTIONS) + " 之一")
     if not entry_id:
-        raise ValueError("id 不能为空：写专项记忆那一条开头〔〕里的短码或 id")
+        raise ValueError("id 不能为空：写专项记忆那一条末尾 [] 里的短码或 id")
     kind, why = args.get("kind"), " ".join(str(args.get("why") or "").split())
     if kind and kind not in MEMORY_KINDS:
         raise ValueError("kind 要是 " + "、".join(OFFERED_KINDS) + " 之一")

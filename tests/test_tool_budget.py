@@ -28,12 +28,18 @@ def _budget(calls: int) -> dict:
 
 
 class SwitchTest(unittest.TestCase):
-    def test_budget_is_always_off_even_if_old_env_is_set(self):
+    def test_the_budget_is_on_at_about_ten_calls_whatever_the_old_variable_says(self):
+        """It was written as 0 (off) and the butler went on into long looks past its reminder; the retired variable sets
+        nothing either way."""
         for raw in ("3", "5", "", "0"):
-            self.assertEqual(prompts.budget_calls({"COVEY_BUTLER_TOOL_BUDGET": raw}), 0, raw)
-            self.assertEqual(prompts.tool_budget("帮我查一下日志", {"COVEY_BUTLER_TOOL_BUDGET": raw}), {}, raw)
-        self.assertEqual(prompts.budget_calls({}), 0)
-        self.assertEqual(prompts.tool_budget("帮我查一下日志", {}), {})
+            with mock.patch.dict(os.environ, {"COVEY_BUTLER_TOOL_BUDGET": raw}):
+                self.assertEqual(prompts.budget_calls(), prompts.BUDGET_CALLS, raw)
+                self.assertEqual(prompts.tool_budget("帮我查一下日志"), _budget(prompts.BUDGET_CALLS), raw)
+        self.assertEqual(prompts.BUDGET_CALLS, 10)
+        self.assertGreater(prompts.BUDGET_CALLS, prompts.TOOL_NUDGE_CALLS)  # The reminder comes first.
+
+    def test_a_turn_the_owner_told_to_do_it_there_has_no_budget(self):
+        self.assertEqual(prompts.tool_budget("这个你直接做吧，查一下日志"), {})
 
     def test_a_reminder_at_another_number_says_that_number(self):
         self.assertEqual(prompts.tool_nudge("查"), {"after": prompts.TOOL_NUDGE_CALLS, "text": prompts.TOOL_NUDGE_TEXT})
@@ -159,7 +165,8 @@ class AgyHookTest(unittest.TestCase):
 
 
 class TurnTest(ButlerCase):
-    """butler_turn never injects a tool_budget by default, while keeping the 6-call reminder unless told to do it here."""
+    """butler_turn holds the butler to BUDGET_CALLS working calls where its Harness can, with the 6-call reminder before it,
+    unless the owner told it to do it here."""
 
     def turn(self, caps, text="帮我查一下上周的失败任务"):
         job = SimpleNamespace(topic_id=BUTLER, chat_id=CHAT, message_id="om_1", job_id=3, kind="chat", prompt_text=None,
@@ -171,10 +178,13 @@ class TurnTest(ButlerCase):
                 mock.patch.object(session, "backend_capabilities", return_value=caps):
             return session.butler_turn(ctx, job, "RAW", None, compaction, lambda line: None, harness)[0]
 
-    def test_no_budget_by_default_and_reminder_stays_at_default_calls(self):
+    def test_the_budget_by_default_and_the_reminder_at_its_own_calls(self):
         ctx = self.turn(HarnessCapabilities(tool_budget=True))
-        self.assertNotIn("tool_budget", ctx.options)
+        self.assertEqual(ctx.options["tool_budget"], _budget(prompts.BUDGET_CALLS))
         self.assertEqual(ctx.options["tool_nudge"]["after"], prompts.TOOL_NUDGE_CALLS)
+        held = self.turn(HarnessCapabilities(tool_budget=False))  # No hook to refuse with: reminded at the budget's number.
+        self.assertNotIn("tool_budget", held.options)
+        self.assertEqual(held.options["tool_nudge"]["after"], min(prompts.BUDGET_CALLS, prompts.TOOL_NUDGE_CALLS))
 
     def test_the_owners_do_it_here_turns_off_reminder_too(self):
         ctx = self.turn(HarnessCapabilities(tool_budget=True), text="你直接做，别开话题")

@@ -491,6 +491,7 @@ class RuleWritingTest(unittest.TestCase):
             "covey/app/project/project_lead.py",
             "covey/app/project/project_loop.py",
             "covey/app/turns/repos_turn.py",
+            "covey/app/turns/reply_polish.py",
             "covey/app/project/triage.py",
             "covey/core/project_checklist.py",
             "covey/core/project_actions.py",
@@ -514,7 +515,8 @@ class RuleWritingTest(unittest.TestCase):
         for text in (topic, butler, lead):
             self.assertEqual(text.count(prompts.STYLE_RULE), 1)
             self.assertEqual(text.count(prompts.LANGUAGE_RULE), 1)
-        for topic_only in ("接着这个话题做", "报告留在本地", "写进仓库的提交", "要确认之前，先把方案和决策背景写全"):
+        for topic_only in ("接着这个话题做", "报告留在本地", "写进仓库的提交", "要确认之前，先把方案和决策背景写全",
+                           prompts.SEARCH_RULE):
             self.assertIn(topic_only, topic)
             self.assertNotIn(topic_only, butler)
             self.assertNotIn(topic_only, lead)
@@ -537,12 +539,17 @@ class RuleWritingTest(unittest.TestCase):
         self.assertIn("两三条短列表", notes)
         for line in prompts.WRITING_RULES:
             self.assertIn(line, rules)
+        # Four principles (the owner's choice: one default for everyone, the figures a reply oversteps counted by code,
+        # core/reply_check.py, not stacked in words): conclusion first, laid out for a phone, details kept out, everyday words.
+        self.assertEqual(len(prompts.WRITING_RULES), 4)
         joined = "".join(prompts.WRITING_RULES)
-        for words in ("第一句写结论", "单独成行", "逐句短列表", "视觉重心", "机械套", "只取里面的事实和数字",
-                      "7 到 8 位短号", "本机绝对路径", "宽对齐表", "引用块", "“第一轮快测”", "“几组方案”", "“拦下来”", "“线上”",
-                      "MR/PR", "sidecar", "四到七字生造词", "参照基准", "单位统一", "分子分母", "读者视角反问"):
+        for words in ("第一句写结论", "单独一行", "短列表", "加粗", "`<details>`", "本地报告", "跟谁比", "单位统一",
+                      "7 到 8 位短号", "本机绝对路径", "MR/PR", "sidecar", "不逐词硬译", "不自造简称", "翻回平常话",
+                      "半句白话解释"):
             self.assertIn(words, joined)
-        self.assertIn("分两层交付", rules)
+        for figure in ("六七十字", "1 到 2 句", "超过 4 列", "五六行"):  # Counted by code, not said.
+            self.assertNotIn(figure, joined)
+        self.assertLess(len(joined), 600)
         self.assertIn("本话题产物报告", butler_handoff.PLAIN_DELIVERY_ANCHOR)
         # The words to avoid are named by the report check (project_tools.report_fix), never in the rules a model copies.
         for words in ("现网", "裂脑", "零报错", "快闸", "三臂", "闪断", "阻断", "落盘", "兜底",
@@ -554,13 +561,39 @@ class RuleWritingTest(unittest.TestCase):
         for bad in ("已核对", "零缺漏", "需要说明的是", "仅供参考", "已按规则执行"):
             self.assertNotIn(bad, joined)
         self.assertIn("第一句写结论", prompts.RESUME_REMINDERS)
-        self.assertIn("用日常口语", prompts.RESUME_REMINDERS)
+        self.assertIn("同事之间的日常说法", prompts.RESUME_REMINDERS)
         self.assertIn("<details>", prompts.RESUME_REMINDERS)
         self.assertIn("<details>", prompts.RICH_RULE)
         self.assertIn("只在长交付或方案对比时用", prompts.RICH_RULE)
-        self.assertIn(prompts.LEAD_FOLD_RULE, prompts.constraints("Claude Code", lead=True))
-        self.assertNotIn(prompts.LEAD_FOLD_RULE, prompts.constraints("Claude Code", butler=True))
         self.assertNotIn(prompts.RICH_RULE, prompts.constraints("Claude Code", lead=True))
+        self.assertIn("`<details>`", prompts.constraints("Claude Code", lead=True))  # Its details fold, in the principles.
+
+    def test_the_read_only_lead_and_the_butler_carry_no_rule_of_a_topics_own(self):
+        """A lead only reads and keeps no checkpoint, the butler answers in seconds and hands work out: neither writes a
+        local report, commits, searches a tree or stops a command, and a lead asks with project_ask, not in its thread. Their
+        constraints said all of it, and some of it against their own rules (core/checkpoint.py LEAD_RULE)."""
+        topic = prompts.constraints("Claude Code")
+        for words in ("artifacts", "提交说明", "kill -TERM", "timeout --kill-after", "要追问就在这里问", "报告和 diff 留在本地"):
+            self.assertIn(words, topic)
+        for role in ({"lead": True}, {"butler": True}):
+            text = prompts.constraints("Claude Code", **role)
+            for words in ("artifacts", "提交说明", "MR/PR", "代码注释", "kill -TERM", "timeout --kill-after", "134/137",
+                          "要追问就在这里问", "报告和 diff 留在本地", "本地报告"):
+                self.assertNotIn(words, text, (role, words))
+            reminders = prompts.resume_reminders(**role)
+            self.assertNotIn(prompts.SEARCH_RULE, reminders, role)
+            self.assertNotIn("进程组", reminders, role)
+        self.assertIn(prompts.SEARCH_RULE, prompts.resume_reminders())
+
+    def test_the_polish_and_the_rules_say_the_same_of_details_and_list_no_banned_words(self):
+        """The polish prompt said never to put details into <details> while the rules said to fold them there, and it
+        listed some 30 words to avoid, which a model says back (a rule's own words: T1261)."""
+        from covey.app.turns import reply_polish
+        text = reply_polish.POLISH_SYSTEM
+        self.assertIn("原稿里已有的 <details> 折叠块原样保留", text)
+        self.assertNotIn("绝不要把", text)
+        for word in ("落地", "补捞", "封盘", "全绿", "闭环", "口径", "收口", "兜底", "现网", "裂脑", "拍板", "主人"):
+            self.assertNotIn(word, text)
 
     def test_a_wake_up_turn_writes_a_few_lines_of_what_it_did(self):
         for text in (project_loop.WAKE_TEXT, project_lead.lead_rules()):

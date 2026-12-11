@@ -522,7 +522,7 @@ class HandlerTest(unittest.TestCase):
         note = next(tool["description"] for tool in TOOLS if tool["name"] == "topic_priority")
         names = {"waiting": "等你", "running": "在做", "result": "有结果"}
         self.assertEqual(" → ".join(names[group] for group in pins.GROUPS), "等你 → 在做 → 有结果")
-        self.assertIn("等你 → 在做 → 有结果", note)
+        self.assertIn("本组内提到最前", note)  # Within its group: the groups' order stays the board's.
 
 
 class ReposAndMemoryToolsTest(unittest.TestCase):
@@ -681,6 +681,7 @@ class OpeningArgumentsTest(unittest.TestCase):
                 self.assertIn("点名", text, (name, field))
                 self.assertIn("必须填", text, (name, field))
                 self.assertIn("没点名就不填", text, (name, field))
+            self.assertIn("harness/model/effort", properties["basis"]["description"])
             self.assertIn("claude", properties["harness"]["description"])
             self.assertIn("Claude Code", properties["harness"]["description"])
 

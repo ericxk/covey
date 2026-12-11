@@ -166,6 +166,11 @@ def _pathish(token: str) -> bool:
     return token.endswith("/") or any(ch in part for part in parts for ch in "._-") or all(part.islower() for part in parts)
 
 
+# How the background model's prompts name what ``local_env`` keeps out of the memory (app/memory/memory_learn.py,
+# app/memory/memory_weekly.py, app/panels/first_import.py): one wording, so none of them asks for what another leaves out.
+ENV_PROMPT_WORDS = "本机路径、端口、工具位置和目录约定这类本机环境说明"
+
+
 def local_env(text) -> str:
     """Why ``text`` reads as this machine's environment (where a tool is, where data and caches go, a directory's convention,
     a port) rather than as how the owner works: a short reason ('' for none). Pure, words only (no disk read). A link

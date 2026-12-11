@@ -40,7 +40,7 @@ from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
 from covey.core import gates
-from covey.core.harness import (CONSULT, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
+from covey.core.harness import (CONSULT, COORDINATOR, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import upsert_job_record
@@ -249,7 +249,7 @@ class Runs:
             workspace_name=ctx.workspace_name,
             workdir=ctx.workdir, device=ctx.device, remote_workdir=ctx.remote_workdir,
             runtime_note=self.harness.backend.prompt_runtime_note(ctx),
-            notes=(*self.backend_notes(ctx), *(GROUP_RULES if self.team_group(ctx, job) else ())),
+            notes=(*self.backend_notes(ctx, is_lead or is_butler), *(GROUP_RULES if self.team_group(ctx, job) else ())),
             principles=principles,
             project=project,
             knowledge_text=knowledge_text,
@@ -311,10 +311,13 @@ class Runs:
             pass
         return ""
 
-    def backend_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
+    def backend_notes(self, ctx: BridgeContext, coordinator: bool = False) -> tuple[str, ...]:
         """The backend's own constraints of ``ctx``'s turn (core/harness.py ``prompt_notes``), in the rules and in each
-        resumed turn's reminder: one that changed after the session started reaches the next turn.
+        resumed turn's reminder: one that changed after the session started reaches the next turn. ``coordinator``: the
+        butler's or a lead's turn, told to the backend by core/harness.py COORDINATOR.
         A backend whose notes fail gives none (a line in the log): the turn goes on with the rest of its rules (F2)."""
+        if coordinator:
+            ctx = dataclasses.replace(ctx, options={**ctx.options, COORDINATOR: True})
         try:
             return tuple(getattr(self.harness.backend, "prompt_notes", lambda ctx: ())(ctx) or ())
         except Exception as exc:  # noqa: BLE001 - its notes never stop a turn
@@ -906,7 +909,10 @@ class Runs:
             # The session has the rules at the system level (app/memory/rules_sent.py): an older version of them is told the
             # turn's whole, which wins over its own; the knowledge entries since the topic's previous turn too.
             if rules_sent.mode_of(job) == rules_sent.OVERRIDE:
-                prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current)
+                # The butler's turn (the pilot) is told only what changed when it is little (rules_sent.changes).
+                butler = self.slim(ctx, job) and not self.lead_turn(ctx, job)
+                base = rules_sent.system_base(ctx, job, job.rules_plan) if butler else ""
+                prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current, base)
         elif not proxy_topic(ctx):
             # A 代答 topic's batch prompts carry its rules each turn (core/proxy.py batch_prompt): nothing appended.
             # Sessions without the rules at system level (older ones, or no such channel); their original prompts may still describe the tool repository as the
@@ -930,7 +936,8 @@ class Runs:
             is_butler = self.slim(ctx, job) and not is_lead
             is_external_agent = bool(is_isolated_external(getattr(self, "runtime", None), job, ctx)) and not is_lead and not is_butler
             prompt += "\n\n" + resume_reminders(
-                self.backend_notes(ctx), lead=is_lead, butler=is_butler, external_agent=is_external_agent,
+                self.backend_notes(ctx, is_lead or is_butler), lead=is_lead, butler=is_butler,
+                external_agent=is_external_agent,
             ) + (
                 "\n\n" + where + ("\n\n" + memory_text if memory_text else "")
                 + ("\n\n" + principles if principles else "")

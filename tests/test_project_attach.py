@@ -116,8 +116,8 @@ class AttachTest(unittest.TestCase):
             self.assertIn(word, rule)
         self.assertEqual(rule.count("\n"), 0)
         tools = {tool["name"]: tool for tool in butler_tool_specs.BUTLER_PROJECT_TOOLS}
-        self.assertIn("重新展开", tools["project_send"]["description"])
-        self.assertIn("拿不准", tools["project_send"]["description"])
+        self.assertIn("收起的会重开", tools["project_send"]["description"])
+        self.assertIn("专项里的话题只能经它转话", tools["project_send"]["description"])  # 拿不准 is the rule's.
         self.assertIn("收起", tools["projects_list"]["description"])
         for text in (rule, *(tool["description"] for tool in tools.values())):
             for old in ("方向", "专员", "长活", "快事", "线程"):

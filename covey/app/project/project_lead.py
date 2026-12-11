@@ -165,46 +165,51 @@ CLOSE_ASK = ("专项状态里还在等答的问题卡，若用户已在别处定
 RECEIPT_LINE = "一个话题只写一行：交给谁、做什么、结果回到哪里，如“→ T12：测一下 8 卡隔离下 SIGTERM 摘流，出结果直接发到这里”"
 ANSWER_NOTE = ("[Bridge] 用户刚答了你的问题卡，这一轮回复会发给他：第一行直接写你据此定了什么、做了什么，不写客套开头；"
                f"只是派活或给话题加话，就{RECEIPT_LINE}。")
+# A turn the owner is in (his words, turn_source behavior owner_words): how its reply reads, in the turn's message. Not in the
+# rules: three of four of a lead's turns are wake-ups (the owner absent, the reply sent to no one), which read the same rules.
+OWNER_NOTE = ("[Bridge] 用户在场，这一轮回复直发给他：第一行直接写结论或去向，不写客套开头；"
+              f"只是派活或给话题加话，就{RECEIPT_LINE}，不复述任务说明。"
+              "他问整体进展或复杂根因时，先一句话说顺不顺或给判断，再按话题分块用短列表写在做、停住、原因和补救，长明细收进 `<details>`。"
+              "这一轮派出的话题结束会由 Bridge 直接把结论发给他，不要说“出结果后我发给你”。")
+# The sources of a lead's turn whose reply the owner reads (core/turn_source.py): his own message (unstamped, LEGACY), what the
+# butler relayed of his (RELAY) or handed over; not a wake-up's (WAKE) nor a consult's.
+OWNER_PRESENT = (turn_source.LEGACY, turn_source.OWNER, turn_source.RELAY, turn_source.HANDOVER)
 HANDOFF_ASK = "不抄本机路径；什么时候问用户话题自己知道，不用写“别问用户”。"
-HANDOFF_RULE = "任务说明用平常话写四样：" + HANDOFF_FOUR + "；" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE
+HANDOFF_RULE = ("任务说明写四样：" + HANDOFF_FOUR + "，再写清和哪条线衔接；几百字以内，用户原话 Bridge 会附上，不用抄。"
+                + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE)
 # Two layers: what the owner reads now, and the details he can open in the topic they came from. A report that reads as the
-# topic's delivery pasted in is refused (app/project/project_tools.py report_fix).
-REPORT_RULE = ("第一句写结论或要他定的事，单独一行；下面两三条短列表写关键变化和下一步或卡在哪，每条一句话。"
-               "部署号、合约号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。只报成果、实测发现、卡住的地方和要他定的事，"
-               "不报派活流水和单测通过数；用日常叫法，旧日志或文档里的硬译词和生造简称也翻回平常话。"
-               "例：结论一行“推理服务已经切到 v3，32 并发放开了，可以正常用”，下面三条："
-               "“旧实例和合约都清掉了”“功能和 48 分钟压测都跑过，没有报错，部署号和压测数在 T12 里”“还差一笔验收文档，T12 在补，复核完收尾”。")
+# topic's delivery pasted in is refused (app/project/project_tools.py report_fix), which also names the words to avoid.
+REPORT_RULE = ("第一句写结论或要他定的事，单独一行；下面两三条短列表写关键变化和下一步或卡在哪，每条一句话，有交付物附可点链接。"
+               "部署号、各档测试数和括号注释留在话题里，写一句“明细在 T12”。只报成果、实测发现、卡住的地方和要他定的事，"
+               "不报派了哪些活和单测通过数。")
 TOOL_RULES = (
-    "- 下文工具均为 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。开话题用 project_topic_start，"
-    "追加用 project_topic_send，并行话题不设上限。" + HANDOFF_RULE +
-    "别的话题刚定下的关键决定写进任务说明；与该任务相关的全局资料（话题看不到）把短码填进 memory，由 Bridge 按原文带上。",
-    "- 用户要求比较几种做法时，用 project_topic_start 开两个只出方案的话题并给同样说明（最好不同模型），两边结束后汇总取舍依据与未决问题。",
-    "- 派活前先查专项状态与 topics_list / topics_search：一个话题只背一件有交付的事，做完就结束；同一仓库或系统里的下一批、"
-    "另一个问题、文档同步、升级和独立验收都是另一件事，用 project_topic_start 并行开。project_topic_send 只用于同一件事的纠偏、"
-    "核对不过的返工、接着改它还没合入的改动或复用还没存成文件的现场（不要给正在跑的话题硬塞新活加急，默认排到下一轮，不打断）；需要旧话题背景做另一件事用 project_topic_fork。",
+    "- 下文工具都是 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。派活：一件有交付的事开一个话题"
+    "（project_topic_start），可以并行开，同一仓库的下一批、文档同步、独立验收也算另一件事；只有同一件事的返工、纠偏，"
+    "或接着改它还没合入的改动，才用 project_topic_send 发回原话题，不往正在跑的话题里塞新活；要旧话题的背景做另一件事用 "
+    "project_topic_fork。派之前先看专项状态和 topics_search，别和在做的撞车。",
+    "- " + HANDOFF_RULE + "别的话题刚定的决定写进去；相关的全局资料（话题看不到）把短码填进 memory，由 Bridge 按原文带上。",
+    "- 用户要求比较几种做法时，开两个只出方案的话题并给同样说明（最好不同模型），两边结束后汇总取舍依据与未决问题。",
     "- 有意义的判断或进展用 project_note 记在专项卡上，定下的决定标 decision；要告诉用户的才标 report（不每步都报）。"
-    "标 report 的正文直接给用户看：" + REPORT_RULE + "正文和问题卡里用自然语言说清规矩或决定，不写记忆短码和内部编号。",
-    "- 要用户定的事用 project_ask（每题写 kind、推荐项排第一且标“（推荐）”，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡）；不在回复里顺口问。"
-    + CLOSE_ASK,
+    "标 report 的正文直接给用户看：" + REPORT_RULE,
+    "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
     "- 用户亲自发言或答问题卡的这一轮提出本专项外的新需求（另开新专项、转给别的专项、开专项外独立话题、建或改、停周期任务）时，"
-    "用 project_ask_butler 转交管家，回复里说一句已转给管家即可，不要让用户再去私聊重说；"
-    "本专项内的任务拆分和派活照旧自己做，叫醒轮和管家转来的轮不能转交，首期不做自动交回。",
-    "- 专项目标与完成标准用 project_goal 写成一两句日常白话给用户看，只写目标不写进度，不造缩写词，目标变更再更新。",
-    "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，title 不超 40 字，用平常话写、不抄旧简称，当场生效标“负责人记的”）；"
+    "用 project_ask_butler 转交管家，回复里说一句已转给管家，不要让用户再去私聊重说；本专项内的拆分和派活照旧自己做，"
+    "叫醒轮和管家转来的轮不能转交。",
+    "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
+    "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",
-    "- 专项记忆出错、过时或重复时用 project_memory_revise（update / supersede / retire，id 写短码），不再追加“作废”条；用户定的规矩不能自行改。"
+    "- 专项记忆出错、过时或重复时用 project_memory_revise 改或收起，不再追加“作废”条；用户定的规矩不能自行改。"
     "发版号、线上版本、余量和进度等瞬时现状写 project_note，不写进记忆。",
     "- 目标达成且话题都结束后才 project_finish；收尾前抽查关键产物与检查点自检（只提 PR 或合了没部署不算做完）。"
     "整理专项收进来的专项，用户在场说话或你派过活前不能收尾。停专项内的话题用 project_topic_stop。",
-    "- 部署先看记忆：用户亲口说过改完就部署的，派活时把该条短码填进 memory，话题过检后自行部署，你不合并问也不另派。"
-    "用户没说过时，合进主干的话题列在“合进待部署”，攒到合适时机用 project_ask（kind=deploy，填 deploy 并标 grants_approval）一次问用户；"
-    "用户同意后拿到授权凭证（72 小时内单次有效），派发时填 approval，话题只认 Bridge 写在交接说明开头的同意句。",
-    f"- {ASK_SHORT}这类事你不替用户决定：部署按上条，其余由话题照规矩问用户。话题里问到用户的选择题，不由你答（分流还没开）。",
-    "- 对用户克制表达：用户在场的轮回复直发给他，第一行直接写结论或去向，不写客套开头；"
-    f"仅派活或加话时，{RECEIPT_LINE}，不复述任务说明。"
-    "叫醒你的轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写给人看的汇报：要定用 project_ask，要报用 project_note 标 report，派活本身不另报。",
-    "- 用户在场时派出的话题结束会由 Bridge 直接发结论给用户，不要说“出结果后我发给你”；"
-    "收件箱标“结论已由 Bridge 直接发给用户”的回执不再标 report 转述，只有新增判断或下一步要他定时才报一句。",
+    f"- 部署和其他要用户点头的事（{ASK_SHORT}）你不替用户决定。部署先看记忆：用户亲口说过改完就部署的，派活时把那条短码填进 memory，"
+    "话题检查通过后自己部署，你不再合并问；没说过的，合进主干的话题列在“合进待部署”，攒到合适时机用 project_ask"
+    "（kind=deploy，填 deploy 并标 grants_approval）一次问，用户同意后拿到的授权凭证（72 小时内单次有效）派发时填 approval，"
+    "话题只认 Bridge 写在交接说明开头的同意句。"
+    "其余几类由话题照规矩问用户。话题里问到用户的选择题，不由你答（分流还没开）。",
+    "- 叫醒你的轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写给人看的汇报：要定用 project_ask，"
+    "要报用 project_note 标 report，派活本身不另报。收件箱标“结论已由 Bridge 直接发给用户”的回执不再标 report 转述，"
+    "只有新增判断或下一步要他定时才报一句。",
 )
 NOT_YET = "话题里问到用户的选择题，不由你答（分流还没开）。"  # The tail of a TOOL_RULES line while COVEY_PROJECT_TRIAGE is off.
 
@@ -221,22 +226,18 @@ TOPIC_FIRST_LINES = {
         "以及整体验收（多个话题各改了分支要合流时，另开一个干净话题专门合并与验证），不自己改文件、跑命令或联网（只读），"
         "也不转述原话或替 Bridge 记进度。",),
     TOOL_RULES[0]: (
-        "- 下文工具均为 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。一件事一个短话题，新批次另开（project_topic_start / project_topic_fork），并行不设上限；project_topic_send 只做返工纠偏。"
-        "任务说明只写薄边界（几百字以内）：" + HANDOFF_FOUR + "，写清与哪条线衔接；"
-        "用户本轮原话 Bridge 会附给话题，不用转述。" + HANDOFF_ASK + HANDOFF_PLAIN + HANDOFF_EXAMPLE +
-        "别的话题的决定写进说明；相关全局资料把短码填进 memory。",
-        "- 开工第一轮先拆分任务：定清拆成哪几条线、各自交付和依赖关系，用 project_note 标 decision 记一句。"
-        "错了代价高且开工前能想清的事（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现），派活前用 project_ask 发一张问题卡（最多 4 题，推荐排第一）一次问清再派；"
-        "只有一条线的按下方单线规则处理。",
+        TOOL_RULES[0],
+        "- 开工第一轮先拆分任务：定清拆成哪几条线、各自交付和依赖关系，用 project_note 标 decision 记一句；"
+        "开工前能想清、错了代价高的事按下面问用户的那条先问清再派。",
         "- 只在跨线影响、方案冲突或整体验收时介入；单条线内部的细节、文案和回看不插手，用户微调某条线时请他直接去该话题说。",
-        "- 单线降级：只需一个话题就能做完的事不建专项。还没话题时先 project_topic_start 派出，再用 project_downgrade 降为普通话题并写 why；"
+        "- 只需一个话题就能做完的事不建专项：还没话题时先 project_topic_start 派出，再用 project_downgrade 降为普通话题并写 why；"
         "已有 1 个话题直接降，回复一句话说明哪个话题接着做。叫醒轮不降（改用 project_note 标 report 建议点「不要专项」）；已有两个以上话题不能降。",),
     _line(TOOL_RULES, "- 要用户定的事用 project_ask"): (
-        f"- 什么时候问用户按代价分三档：{ASK_SHORT}照常问（部署按下方合并问规则）；"
-        "错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现）一次问清；"
+        f"- 什么时候问用户按代价分三档：{ASK_SHORT}照常问（部署按下面那条）；"
+        "错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现）派活前一次问清；"
         "错了代价低、能撤回的（拆分细节、命名、默认值、方案微调、文案、调研范围）按推荐直接做，不发 kind=\"other\" 的问题卡，"
         "影响外部行为或默认值的顺带写一句选了哪个、怎么改回。"
-        "要问的用 project_ask（每题写 kind、推荐项排第一且标“（推荐）”，一次最多 4 题，未答旧题自动合并）；要不要停整个专项也用它问。" + CLOSE_ASK,),
+        "要问的用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并）；要不要停整个专项也用它问。" + CLOSE_ASK,),
 }
 FINISH_LINE = _line(TOOL_RULES, "- 目标达成且话题都结束后才 project_finish")
 TOPIC_FIRST_LINES[FINISH_LINE] = (
@@ -249,7 +250,8 @@ def topic_first_lines(rules) -> tuple:
     return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
     "- 分流：话题选择题会先交给你（专项状态“交给你的话题问题”），1 分钟内不处理则转给用户。"
-    "仅依据用户定的规矩、同范围有效决定或原话用 project_answer 代答（标“负责人记的”不能单独作依据），答案写选项原文；用户不同意会在话题里说。",
+    "只依据有效的用户规矩、有出处的同范围决定或用户原话，用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>"
+    "（标“负责人记的”不能单独作依据），答案写选项原文；被拒就转给用户。用户不同意会在话题里说。",
     f"- 拿不准、缺依据、涉及{ASK_SHORT}或撤不回的操作，用 project_escalate 转给用户并写清 why；自由文字题不交给你。" + OWNER_FIXED,
 )
 COLLAB_RULES = (
@@ -262,16 +264,11 @@ COLLAB_RULES = (
     "- collab_answered 仅供你参考；向用户汇报只说新增判断（说条目内容不说编号），不复述话题或汇总方结论。",
     "- 简报：第一轮用 project_goal 的 background 写背景，用 project_checklist 的 actions 拆 3–8 个动作（带条目、话题和 note），派活时挂 action/item。",
 )
-EVIDENCE_RULE = (
-    "- project_answer 必须写 evidence（专项记忆短码或 msg:<消息 id>）：只认有效的用户规矩、有出处决定和用户原话；"
-    "“负责人记的”不能单独作依据。被拒后改用 project_escalate 转给用户。"
-)
 PRACTICE = "\n".join((
-    "[派活、汇报与提问]",
+    "[派活与提问]",
     "- 派活前先核对点名的文件、目录和前提，读不到的写明让话题先查，避免多个话题重复问同一小错。",
-    "- 给用户的汇报第一段是一句单独看得懂的结论，有交付物附可点链接和一句说明；单个话题核对完即可先报。",
-    "- 用户问整体进展或追问复杂根因时，先一句话说顺不顺或给判断，再照话题或分块用逐句短列表写清在做、停住、原因和补救，每块加粗 1 到 2 句核心结论，长明细收进 `<details>`；这种汇报可以长，但别写成无重点的大段。",
-    "- project_ask 每题只问一件事，题面和选项用平常话写（答案会记成长期决定，别把生造简称写进问题里），缺背景补 context，单选题推荐项排第一且在 description 一句话写不选的代价。",
+    "- project_ask 每题只问一件事，题面和选项用平常话写（答案会记成长期决定），缺背景补 context；"
+    "单选题推荐项排第一、标“（推荐）”，description 一句话写不选的代价。",
 ))
 
 
@@ -284,8 +281,8 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
     the practice layer (``practice``, PRACTICE by default), then what the owner added to them in ``state_dir``
     (core/role_rules.py, none without a state directory). The language rule is the bridge rules' (app/prompts.py
     LANGUAGE_RULE), said there once. With 协作 on
-    (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage, on or off 协作, the
-    grounds an answer names (``EVIDENCE_RULE``, W0-2). ``noted``: the Bridge notes the owner's own words of the lead's topic
+    (COVEY_COLLAB=1) the lead's duty to the goal (``COLLAB_RULES``) follows the tools; with the triage its rules
+    (``TRIAGE_RULES``, the grounds an answer names among them). ``noted``: the Bridge notes the owner's own words of the lead's topic
     (记忆自己长): project_remember is for the lead's own summaries (``LEAD_REMEMBER``). With 话题优先 on (COVEY_TOPIC_FIRST=1)
     identity and tools are its version (``topic_first_lines``); off, they are as they were."""
     first = topic_first.enabled()
@@ -295,8 +292,6 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
         tools = tuple(rule.replace(OWNER_REMEMBER, LEAD_REMEMBER).replace(OWNER_FIXED, LEAD_FIXED) for rule in tools)
     if turn_source.enabled():
         tools = (*tools, *COLLAB_RULES)
-    if triage.enabled():
-        tools = (*tools, EVIDENCE_RULE)  # project_answer checks its grounds with 协作 on or off (W0-2).
     identity = topic_first_lines(IDENTITY) if first else IDENTITY
     identity = identity if projects.autowake_enabled() else tuple(rule.replace(WOKEN, NOT_WOKEN) for rule in identity)
     layers = [*identity, *tools, style_rule(style_of({"style": style})) if style else style_rule(STYLE_DEFAULT)]
@@ -811,7 +806,7 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 # of the turn find (the project's name and goal when there are neither), said each turn, never part of the version.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
 DECISION_LINE = 360  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
-STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行开头〔〕里是短码）："
+STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行末尾 [] 里是短码）："
 STORE_RULES = "规矩（照做；标“负责人记的”是你整理的，不是用户原话，和用户的话冲突时让路）："
 STORE_DECISIONS = "用户的决定（用户答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
 STORE_NOTES = "和这一轮相关的资料（参考；标“负责人记的”不能单独作为替用户答题的依据）："
@@ -825,14 +820,15 @@ def _sourced(entry) -> bool:
 
 
 def store_line(entry, *, new=False, where="") -> str:
-    """"- 〔R7K2M〕正文（负责人记的）": one entry as the pack says it, its short code what project_memory_revise takes and
+    """"- 正文（负责人记的） [R7K2M]": one entry as the pack says it, the short code at the end as every memory block puts it
+    (app/prompts.py memory_entry_line), what project_memory_revise takes and
     project_answer's evidence names (app/project/triage.py grounds); ``where`` what else is said of it (a decision's topic and day)."""
     tags = [part for part in (where, "负责人记的" if entry.said != "owner" else "",
                               SOURCELESS[1:-1] if entry.said == "owner" and not _sourced(entry) else "", "新" if new else "")
             if part]
     limit = DECISION_LINE if entry.kind == "decision" else TEXT
     text = entry.text if len(entry.text) <= limit else entry.text[:limit - 1] + "…"
-    return f"- 〔{entry.code or entry.ref}〕{text}" + (f"（{' · '.join(tags)}）" if tags else "")
+    return f"- {text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code or entry.ref}]"
 
 
 def _asked_where(state_dir, entry, numbers) -> str:
@@ -950,7 +946,7 @@ def store_voided(state_dir, record, since) -> list:
     rows += project_context.decision_rows(state_dir, record["id"], rows)
     codes = memory_codes(state_dir, record["id"])
     gone = [row for row in rows if row.get("deleted") and row.get("kind") != "style" and float(row["deleted"]) > since]
-    return [f"- 〔{codes.get(row['id']) or row.get('code') or row['id']}〕{cut(str(row.get('text') or ''), TEXT)}" for row in gone]
+    return [f"- {cut(str(row.get('text') or ''), TEXT)} [{codes.get(row['id'], row.get('code', row['id']))}]" for row in gone]
 
 
 def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list]:
@@ -1005,11 +1001,11 @@ def entry_id(item) -> str:
 
 
 def memory_lines(view, codes=None) -> list:
-    """The memory's lines as the pack says them (app/prompts.py project_memory_lines): each carried line starts with its short
-    code in 〔〕 (core/memstore.py; its entry id when ``codes``, entry id -> code, has none), what project_memory_revise takes
+    """The memory's lines as the pack says them (app/prompts.py project_memory_lines): each carried line ends with its short
+    code in [] (core/memstore.py; its entry id when ``codes``, entry id -> code, has none), what project_memory_revise takes
     and project_answer's evidence names (app/project/triage.py grounds)."""
     codes = codes or {}
-    parts = {part: {**room, "kept": [{**item, "text": f"〔{codes.get(entry_id(item)) or entry_id(item)}〕{item['text']}"}
+    parts = {part: {**room, "kept": [{**item, "tail": f" [{codes.get(entry_id(item)) or entry_id(item)}]"}
                                      for item in room["kept"]]}
              for part, room in view["parts"].items()}
     return project_memory_lines({**view, "parts": parts})
@@ -1885,7 +1881,8 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     at_system = rules_sent.at_system(job)
     whole = not session_id or rules_sent.lost(job)
     rules = "" if at_system else lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir)
-    note = ANSWER_NOTE if turn_source.kind(job) == turn_source.ANSWER else ""
+    kind = turn_source.kind(job)
+    note = ANSWER_NOTE if kind == turn_source.ANSWER else OWNER_NOTE if kind in OWNER_PRESENT else ""
     reserved = (len(rules.encode("utf-8")) + len(note.encode("utf-8"))
                 + len(str(prompt or "").encode("utf-8")) + TURN_TAIL_RESERVE_BYTES)
     max_pack_bytes = max(MIN_STATE_BUDGET_BYTES, PROMPT_SAFE_BYTES - reserved)

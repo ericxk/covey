@@ -89,28 +89,31 @@ class RulesTest(Case):
         self.assertNotIn("Claude Code", base)
         self.assertIn("project_topic_start", base)
         self.assertNotIn("管家规则", base)
-        self.assertTrue(project_lead.PRACTICE.startswith("[派活、汇报与提问]"))
+        self.assertTrue(project_lead.PRACTICE.startswith("[派活与提问]"))
         self.assertTrue(base.endswith(project_lead.PRACTICE))
-        self.assertLess(base.index("汇报风格："), base.index("[派活、汇报与提问]"))
+        self.assertLess(base.index("汇报风格："), base.index("[派活与提问]"))
         self.assertLessEqual(len(project_lead.PRACTICE), 600)
-        for words in ("派活前先核对", "第一段是一句单独看得懂的结论", "先一句话说顺不顺", "不选的代价"):
+        for words in ("派活前先核对", "不选的代价"):
             self.assertIn(words, project_lead.PRACTICE)
         self.assertNotIn("协作", project_lead.PRACTICE, "协作 is COVEY_COLLAB's name (docs/glossary.md)")
         other = project_lead.lead_rules(practice="专员做法层")
         self.assertIn("专员做法层", other)
-        self.assertNotIn("[派活、汇报与提问]", other)
+        self.assertNotIn("[派活与提问]", other)
         self.assertNotIn("专员做法层", base)
-        self.assertNotIn("[派活、汇报与提问]", project_lead.lead_rules(practice=""))
+        self.assertNotIn("[派活与提问]", project_lead.lead_rules(practice=""))
 
     def test_the_owners_turns_lead_with_a_conclusion_and_hand_work_out_in_one_line_a_topic(self):
         base = project_lead.lead_rules()
-        self.assertIn("用户在场的轮回复直发给他", base)
-        self.assertIn("第一行直接写结论或去向", base)
-        self.assertIn(project_lead.RECEIPT_LINE, base)
+        # How a reply to the owner reads is in the message of a turn he is in (OWNER_NOTE), not in the rules that three of
+        # four of a lead's turns (wake-ups, the owner absent) read too.
+        self.assertNotIn("用户在场，这一轮回复直发给他", base)
+        self.assertIn("用户在场，这一轮回复直发给他", project_lead.OWNER_NOTE)
+        self.assertIn("第一行直接写结论或去向", project_lead.OWNER_NOTE)
+        self.assertIn(project_lead.RECEIPT_LINE, project_lead.OWNER_NOTE)
         self.assertIn(project_lead.RECEIPT_LINE, project_lead.ANSWER_NOTE)
+        self.assertIn("先一句话说顺不顺", project_lead.OWNER_NOTE)
         self.assertNotIn("对用户说“T12 出结果会直接发到这里”", base)
-        self.assertIn("第一段是一句单独看得懂的结论", project_lead.PRACTICE)
-        self.assertIn("这种汇报可以长", project_lead.PRACTICE)
+        self.assertIn("只写几行调度记录", base)  # What a wake-up turn writes stays in the rules.
         from covey.app.butler import butler_handoff, butler_projects
 
         handed = butler_projects.lead_prompt("迁移账单", "把预算改成两倍", butler_handoff.Asked(said=(("加预算", 0),)))
@@ -158,7 +161,7 @@ class RulesTest(Case):
     def test_the_rules_say_the_style_the_record_has(self):
         rules = project_lead.lead_rules({"report": "ask_only", "spawn": "保守"})  # An older record's spawn is read past.
         self.assertIn("只在需要用户定的时候说", rules)
-        self.assertIn("并行话题不设上限", rules)
+        self.assertIn("可以并行开", rules)
         for words in ("同时最多", "派活“", "保守", "多开几个话题"):
             self.assertNotIn(words, rules)
         self.assertIn("只报里程碑和完成", project_lead.lead_rules())
@@ -192,7 +195,7 @@ class PackTest(Case):
         self.assertIn("T41 · 导出旧账单 · 在做 · 导出第 3 批", pack)
         self.assertIn("T42 · 写对账脚本 · 做完 · 脚本写好了 放在 reconcile.py", pack)  # Its reply's opening paragraph.
         code = project_lead.memory_codes(self.state, PID)["m1"]  # Its short code (core/memstore.py), given when first read.
-        self.assertIn(f"[constraint] 〔{code}〕旧库时区是 UTC+0", pack)  # An older release's entry in the record, under the kind's new name.
+        self.assertIn(f"[constraint] 旧库时区是 UTC+0 [{code}]", pack)  # An older release's entry in the record, under the kind's new name.
         self.assertIn("风格：report=milestones；detail=简\n", pack)
         self.assertIn("没有新的。", pack)
 
@@ -202,7 +205,7 @@ class PackTest(Case):
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=False)
         self.assertNotIn("目标和完成标准", pack)
         code = project_lead.memory_codes(self.state, PID)["m1"]
-        self.assertIn(f"- [fact] 〔{code}〕记忆里的话", pack)  # As a member topic reads it (core/memory.py project_view), every turn.
+        self.assertIn(f"- [fact] 记忆里的话 [{code}]", pack)  # As a member topic reads it (core/memory.py project_view), every turn.
         self.assertIn("T41", pack)
         self.assertIn("风格：", pack)
 
@@ -557,6 +560,22 @@ class TurnTest(Case):
             _, message = self.run_turn(turn_source=source)
             self.assertNotIn(project_lead.ANSWER_NOTE, message)
 
+    def test_only_a_turn_the_owner_is_in_says_how_a_reply_to_him_reads(self):
+        """Three of four of a lead's turns are wake-ups the owner is not in, whose reply goes to no one: how a reply to him
+        reads (OWNER_NOTE) is in his turns' message, never in the rules every turn reads."""
+        from covey.core import turn_source
+
+        _, message = self.run_turn(turn_source=turn_source.stamp(turn_source.WAKE))
+        self.assertNotIn(project_lead.OWNER_NOTE, message)
+        self.assertNotIn("用户在场，这一轮回复直发给他", message)
+        for source in ({}, turn_source.stamp(turn_source.RELAY, via="butler")):  # His own message, or the butler's relay of it.
+            _, message = self.run_turn(turn_source=source)
+            self.assertIn(project_lead.OWNER_NOTE, message)
+            self.assertTrue(message.endswith("叫醒"))
+        _, message = self.run_turn(turn_source=turn_source.stamp(turn_source.ANSWER))
+        self.assertNotIn(project_lead.OWNER_NOTE, message)  # ANSWER_NOTE says it for an answered card.
+        self.assertNotIn(project_lead.OWNER_NOTE, project_lead.lead_rules())
+
     def test_a_stricter_limit_the_turn_has_stays_and_a_turn_without_one_takes_the_leads(self):
         from covey.core.harness import PROXY
         for limit in (CONSULT, PROXY, READ):
@@ -785,7 +804,7 @@ class MemberToolsTest(ToolsCase):
         self.assertTrue(self.start("r1")["ok"])
         job = self.job("r1")
         self.assertEqual(job.user_text, "把旧库 2024 年账单导成 csv")  # The card shows the task, not 收件箱：T41 做完了.
-        self.assertIn("这是专项「迁移账单」的一个话题", job.prompt_text)
+        self.assertIn("属于专项「迁移账单」", job.prompt_text)
         self.assertNotIn("用户原话", job.prompt_text)
         self.assertNotIn("收件箱", job.prompt_text)
         self.assertNotIn("管家", job.prompt_text)
@@ -1501,7 +1520,7 @@ class RecordToolsTest(ToolsCase):
         self.assertIn("线上用 22281a", pack)
         self.assertNotIn("11170f", pack)
         code = project_lead.memory_codes(self.state, PID)[data["id"]]
-        self.assertIn(f"〔{code}〕", pack)  # The lead sees the short codes it passes to the tool.
+        self.assertIn(f" [{code}]", pack)  # The lead sees the short codes it passes to the tool.
         done = self.tool("project_memory_revise", op="retire", id=code, why="不用了")  # The code, or the id, names the line.
         self.assertIn("收进历史", done["text"])
         self.assertIn("已经收进历史", self.refused("project_memory_revise", op="retire", id=data["id"]))
@@ -1602,8 +1621,8 @@ class RecordToolsTest(ToolsCase):
         self.assertIn("project_memory_revise", rules)
         self.assertIn("不再追加“作废”条", rules)
         self.assertIn("瞬时现状", rules)
-        self.assertIn("复用还没存成文件的现场", rules)
-        self.assertIn("不要给正在跑的话题硬塞新活加急，默认排到下一轮，不打断", rules)
+        self.assertIn("接着改它还没合入的改动", rules)
+        self.assertIn("不往正在跑的话题里塞新活", rules)
         self.assertFalse(hasattr(project_lead, "release_receipt"))
 
     def test_the_style_changes_by_the_items_given_and_leaves_one_line_in_the_memory(self):
@@ -1813,17 +1832,32 @@ class HandoffTest(unittest.TestCase):
         for kind in (butler_handoff.START, butler_handoff.NEXT):
             text = butler_handoff.note(kind, label="T41", title="导出", owner=lead)
             self.assertNotIn("选择、部署", text)
-            self.assertIn(checkpoint.ASK_SHORT + "照常问用户", text)
-            self.assertIn("能撤回的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回", text)
+            # When to ask is the contract's (core/checkpoint.py ASK_TIERS), said there once; the note says what the
+            # hand-on is allowed: here, nothing the owner approved.
+            self.assertNotIn(checkpoint.ASK_SHORT, text)
+            self.assertIn(checkpoint.MEMBER_APPROVAL_RULE, text)
+            self.assertIn("要用户点头的事照常问", text)
 
     def test_a_handoff_need_not_say_never_to_ask(self):
         # P0-B: handoffs had to say "never ask" themselves. The butler's and the lead's tools that open a topic say the
         # topic knows when to ask, and so does the lead's rule on writing a handoff.
-        self.assertIn("不用写“严禁发问题卡”", butler_tool_specs.ASK_NOTE)
+        self.assertIn("不用写“别问用户”", butler_tool_specs.ASK_NOTE)
         tools = {tool["name"]: tool for tool in (*butler_tool_specs.TOOLS, *butler_tool_specs.PROJECT_TOOLS)}
         for name in ("topic_start", "topic_fork", "project_topic_start"):
             self.assertIn(butler_tool_specs.ASK_NOTE, tools[name]["input_schema"]["properties"]["prompt"]["description"], name)
         self.assertIn("什么时候问用户话题自己知道，不用写“别问用户”", project_lead.lead_rules())
+
+    def test_project_memory_revise_offers_the_two_kinds_its_refusals_name(self):
+        """Its schema offered decision/constraint/contact/fact while project_remember and the refusals ("改成资料 note") named
+        rule and note: a model held to the schema (Gemini, Codex) could not turn a rule of the lead's into a note."""
+        spec = next(tool for tool in butler_tool_specs.PROJECT_TOOLS if tool["name"] == "project_memory_revise")
+        self.assertEqual(spec["input_schema"]["properties"]["kind"]["enum"], ["rule", "note"])
+        remember = next(tool for tool in butler_tool_specs.PROJECT_TOOLS if tool["name"] == "project_remember")
+        self.assertEqual(remember["input_schema"]["properties"]["kind"]["enum"], ["rule", "note"])
+        self.assertIn("每行末尾 [] 里的短码", spec["description"])  # Where the pack puts it (store_line).
+        from covey.app.project import project_tools
+        for kind in ("rule", "note", "constraint", "fact"):  # The older kinds of lines already there are still taken.
+            self.assertIn(kind, project_tools.MEMORY_KINDS)
 
     def test_the_butlers_notes_are_as_they_were(self):
         owner = butler_handoff.Asked()
@@ -1872,10 +1906,13 @@ class StorePackTest(Case):
                                          topic_key=self.member, question_ref="d" * 16 + "-1", now=NOW)
         pack = self.pack()
         self.assertIn(project_lead.STORE_HEAD, pack)
-        self.assertIn(f"- 〔{mine.code}〕发布只在周六\n", pack)
-        self.assertIn(f"- 〔{theirs.code}〕合入前先同步主干（负责人记的）", pack)
-        self.assertIn(f"- 〔{old.code}〕以后都用旧版（无出处）", pack)
-        self.assertIn(f"- 〔{decision.code}〕第一批迁哪些表？→账单和流水（T41 · ", pack)
+        # The short code at the end, as every memory block puts it (app/prompts.py memory_entry_line).
+        self.assertIn(f"- 发布只在周六 [{mine.code}]\n", pack)
+        self.assertIn(f"- 合入前先同步主干（负责人记的） [{theirs.code}]", pack)
+        self.assertIn(f"- 以后都用旧版（无出处） [{old.code}]", pack)
+        self.assertIn("- 第一批迁哪些表？→账单和流水（T41 · ", pack)
+        self.assertIn(f" [{decision.code}]", pack)
+        self.assertNotIn("〔", pack)
         self.assertLess(pack.index(project_lead.STORE_RULES), pack.index(project_lead.STORE_DECISIONS))
         for word in ("长期约定", "当前决定", "待核对参考", "专项记忆版本"):
             self.assertNotIn(word, pack)
@@ -1888,9 +1925,9 @@ class StorePackTest(Case):
             self.add(f"账单迁到新库第{n}步的做法：先导出、对账一致再切" + "的细节" * 25, kind="note", said="summary", now=NOW + n)
         pack = self.pack()
         decisions = pack.split(project_lead.STORE_DECISIONS, 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(decisions.count("\n- 〔D"), 8)
+        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), 8)
         notes = pack.split(project_lead.STORE_NOTES, 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(notes.count("\n- 〔N"), 7)  # By the goal: the turn hands no question nor words.
+        self.assertEqual(len(re.findall(r" \[N\w+\]$", notes, re.M)), 7)  # By the goal: the turn hands no question nor words.
 
     def test_the_room_a_part_leaves_unused_is_lent_to_the_others_as_before(self):
         for n in range(20):  # No rules and no notes: the decisions take their room (1000 + 1000 + 800 = 2800 characters).
@@ -1898,7 +1935,7 @@ class StorePackTest(Case):
                                   title=f"第{n}批", topic_key=self.member, question_ref=f"{n:016d}-1", now=NOW + n)
         pack = self.pack()
         decisions = pack.split(project_lead.STORE_DECISIONS, 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(decisions.count("\n- 〔D"), 14)  # 2800 / 200.
+        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), 14)  # 2800 / 200.
         self.assertIn("另有 6 条较早的决定没列出", decisions)
 
     def test_the_notes_are_the_ones_the_held_question_and_the_owners_words_find(self):
@@ -1933,11 +1970,11 @@ class StorePackTest(Case):
         self.assertIn("规矩（用户明说以后都照做的）", pack)
 
     def test_the_leads_rules_say_to_hand_on_the_decisions_just_made(self):
-        self.assertIn("别的话题刚定下的关键决定写进任务说明", project_lead.lead_rules())
+        self.assertIn("别的话题刚定的决定写进去", project_lead.lead_rules())
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1"}):
             rules = project_lead.lead_rules(noted=True)
             tools = json.dumps(butler_tool_specs.lead_tools({"COVEY_PROJECT_TRIAGE": "1"}), ensure_ascii=False)
-        self.assertIn("project_answer 必须写 evidence", rules)
+        self.assertIn("evidence 写专项记忆短码或 msg:<消息 id>", rules)
         for word in ("长期约定", "当前决定", "待核对参考"):
             self.assertNotIn(word, project_lead.lead_rules())
             self.assertNotIn(word, rules)

@@ -23,10 +23,10 @@ A project's lead hands work on in its own words (``Asked.lead``, app/butler/butl
 project's lead sent it, the model gets the lead's task and no quote, and the card, the history and the thread's line
 show that task. What the owner said in the lead's turn stays the lead's: one turn of it often hands several topics
 different work. His files go on by default unless the lead narrows or suppresses them (its ``attachments``: omitted means all, ``[]``/``["none"]`` means none, a named list forwards only those), by their paths as the
-butler's are. The note says what a topic of a project does about deploying (core/checkpoint.py MEMBER_DEPLOY_RULE, and the
-extension setting ``deploy_notes`` for what a deployment of the company adds), and, when the
-lead's hand-on carries the owner's approval the Bridge checked (``Asked.grant``, app/project/project_approvals.py line), that line:
-the only one a topic takes as his yes (WAVE12 C4).
+butler's are. The note's second line says what the hand-on is allowed: the owner's approval the Bridge checked when the lead's
+hand-on carries one (``Asked.grant``, app/project/project_approvals.py line: the only one a topic takes as his yes), or that it
+carries none and how a topic of a project deploys then (core/checkpoint.py MEMBER_DEPLOY_RULE, and the extension setting
+``deploy_notes`` for what a deployment of the company adds).
 
 With 话题优先 on (core/topic_first.py, T993), a lead's hand-on in a turn the owner is in also quotes what he said in it, after
 the lead's task, headed by LEAD_QUOTE (``only_this`` of the lead): his message in the lead's topic or on the web page, or the
@@ -53,7 +53,7 @@ from covey.core.deliveries import CLOCK_SLACK, read_delivery
 from covey.core.jobs import find_job_record
 from covey.core import extensions
 from covey.core.butler import butler_topic_id
-from covey.core.checkpoint import ASK_SHORT, MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE
+from covey.core.checkpoint import MEMBER_APPROVAL_RULE, MEMBER_DEPLOY_RULE, MEMBER_GRANTED
 from covey.core.message_ref import feishu_message_id, unwrap_edit_id
 from covey.core.metrics import timings_of
 from covey.core.state import epoch_seconds
@@ -437,31 +437,34 @@ DEFAULT_DEPLOY_NOTES = (
 )
 
 
-def deploy_words() -> str:
-    """What a project's topic does about deploying: MEMBER_DEPLOY_RULE, the core default deployment coordination
-    rules (DEFAULT_DEPLOY_NOTES), plus any additional extension ``deploy_notes`` (core/extensions.py)."""
+def deploy_words(granted: bool = False) -> str:
+    """What a project's topic does about deploying: MEMBER_DEPLOY_RULE (not with an approval in hand, ``granted``), the core
+    default deployment coordination rules (DEFAULT_DEPLOY_NOTES), plus any additional extension ``deploy_notes``
+    (core/extensions.py)."""
     extra = " ".join(str(extensions.setting("deploy_notes") or "").split())
-    if extra and extra not in DEFAULT_DEPLOY_NOTES:
-        return MEMBER_DEPLOY_RULE + DEFAULT_DEPLOY_NOTES + extra
-    return MEMBER_DEPLOY_RULE + DEFAULT_DEPLOY_NOTES
+    words = ("" if granted else MEMBER_DEPLOY_RULE) + DEFAULT_DEPLOY_NOTES
+    return words + extra if extra and extra not in DEFAULT_DEPLOY_NOTES else words
 
 
 def lead_note(kind, name, project, noun, *, grant="") -> str:
     """The note when the lead of the project ``project`` (a name) hands the work on: the topic is one of that project's topics.
-    ``grant``: the Bridge's line of the owner's deploy approval the hand-on carries, at the end of the note."""
-    head = f"{NOTE} 你在{noun}{name}，这是专项「{project}」的一个话题。"
-    done = ("你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
-            f"{ASK_SHORT}照常问用户；能撤回的按推荐做，影响外部行为或默认值的在结论里顺带写明怎么改回。"
-            + deploy_words() + MEMBER_APPROVAL_RULE)
-    tail = f"{NOTE} {grant}" if grant else ""
+    Its second line says what the hand-on is allowed: the owner's approval it carries (``grant``, the Bridge's line of it,
+    app/project/project_approvals.py line) or that it carries none, with how a topic of a project deploys. When to ask the
+    owner and the five kinds are not said again: the contract has them (core/checkpoint.py ASK_TIERS)."""
+    head = f"{NOTE} 你在{noun}{name}，属于专项「{project}」。"
+    done = "你的回复就是这一轮的结论，由 Bridge 处理，不用转述给谁。"
+    # The approval itself closes the note, the one line of it a topic takes as his yes; no other line of the note, nor of
+    # the lead's words (app/project/project_tools.py unforged), starts with NOTE.
+    granted = f"\n{NOTE} {grant}" if grant else ""
     if kind == STEER:
         said = f"{NOTE} 专项「{project}」的负责人给{name or '本' + noun}转来补充，你仍在这一轮里：把它并进手上的工作。"
-        return said + (f"\n{tail}" if tail else "")
+        return said + (f"\n{MEMBER_GRANTED}" + granted if grant else "")
+    rights = MEMBER_GRANTED + deploy_words(granted=True) if grant else MEMBER_APPROVAL_RULE + deploy_words()
     if kind == NEXT:
-        said = f"{head}负责人把下一件事交给你作为下一轮，直接做事。{done}"
+        said = f"{head}负责人把下一件事交给你作为下一轮，直接做。{done}"
     else:
-        said = f"{head}负责人把这件事交给你，直接做事，不要再试图开话题或切话题。{done}"
-    return said + (f"\n{tail}" if tail else "")
+        said = f"{head}负责人把这件事交给你，直接做，不用再开话题或切话题。{done}"
+    return said + "\n" + rights + granted
 
 
 def only_this(who="管家") -> str:

@@ -8,11 +8,13 @@ dropped: the line of titles is cut only of the lead's (``titles_of``), the owner
 reads only the 全局 ones (``lead_project``): what its project holds is in its state pack (app/project/project_lead.py), never twice.
 The butler's and a lead's turn of the owner's carry the 全局 资料 too, whole (``pool_of``: 相关时才带, POOL_CAPS 10 and 1,000
 characters of its own, past it only titles; never of the 全局 rules' room): they pick for the topics they hand work to
-(app/memory/memory_picks.py), which read none of it in their rules. It is the same every turn of a topic while its rules
-are, so the rules stay one cacheable prefix. ``tail`` is what changes turn by turn: the decisions in progress (the topic's own
+(app/memory/memory_picks.py), which read none of it in their rules. It is at the tail, not in the rules: a note saved or
+changed would otherwise make new rules, sent again whole at the next turn (app/memory/rules_sent.py). The rules stay one
+cacheable prefix. ``tail`` is what changes turn by turn: the decisions in progress (the topic's own
 until it ends or the same question has a newer answer; one the project's lead asked while the lead's topic is going and has
-not delivered a commit since, and at most IN_PROGRESS_HOURS old otherwise: ``in_progress``; one another topic of the project
-asked is never carried whole, only its title when the search finds it: ``sibling``), the notes that the turn's words, the
+not delivered a commit since, and at most IN_PROGRESS_HOURS old otherwise: ``in_progress``, and in a member topic only when
+the lead picked it or the turn's search finds it: ``make_plan``; one another topic of the project asked is never carried
+whole, only its title when the search finds it: ``sibling``), the notes that the turn's words, the
 topic's title and its 话题要点 find (core/memory_search.py, at most NOTES with sim ≥ DEFAULT_TAU and NOTE_CHARS characters),
 then the titles of the related entries not carried (a sibling's decision among them); first of all what the butler or the
 lead picked for the topic (``carried``: its topic.json ``memory_carried``, app/memory/memory_picks.py). Both only of the turn's own reach
@@ -353,14 +355,21 @@ def moved_copy(state_dir, item) -> bool:
     return live is not None and live.ref != item["ref"] and live.status == "active"
 
 
-def notes_of(state_dir, queries, *, topic="", project="", owner=False, carried=(),
-             lead=False) -> tuple[list, list]:
-    """((Entry, sim) carried as 资料, the related hits only listed) for ``queries`` (``queries_of``), both ``in_reach``."""
+def hits_of(state_dir, queries, *, topic="", project="", owner=False, lead=False) -> list:
+    """The search's hits (core/memory_search.py) for ``queries`` (``queries_of``) of the turn's own reach (``in_reach``)."""
     if not queries:
-        return [], []
+        return []
     context = {"topic": topic, "project": project, "owner": owner, "tau": memory_search.DEFAULT_TAU}
-    hits = [item for item in memory_search.rank_many(memory_search.index(state_dir), queries, context)
+    return [item for item in memory_search.rank_many(memory_search.index(state_dir), queries, context)
             if in_reach(item, topic, project, lead)]
+
+
+def notes_of(state_dir, queries, *, topic="", project="", owner=False, carried=(),
+             lead=False, hits=None) -> tuple[list, list]:
+    """((Entry, sim) carried as 资料, the related hits only listed) for ``queries`` (``queries_of``), both ``in_reach``;
+    ``hits``: ``hits_of`` the caller already has."""
+    if hits is None:
+        hits = hits_of(state_dir, queries, topic=topic, project=project, owner=owner, lead=lead)
     taken, notes, listed, used = set(carried), [], [], 0
     for item in hits:
         if item["ref"] in taken or moved_copy(state_dir, item):
@@ -399,8 +408,17 @@ def make_plan(state_dir, *, topic="", project="", owner=False, words="", title="
     pooled, pool_left = pool_of(state_dir) if pool and owner else ([], [])
     picked = [] if pool else carried(state_dir, topic, project="" if lead else project)
     picked_refs = {entry.ref for entry, _ in picked}
+    queries = queries_of(state_dir, topic, words, title=title, repos=repos)
+    hits = hits_of(state_dir, queries, topic=topic, project=project, owner=owner, lead=lead)
     decisions = [entry for entry in decisions_of(state_dir, topic=topic, project="" if lead else project, now=now, cache=cache)
                  if entry.ref not in picked_refs]
+    # A member topic carries what its lead asked the owner only when it is about this turn: the lead picked it for the
+    # topic (``picked``) or the turn's own search finds it. While the lead's topic is going all its answers are in
+    # progress, and a member topic used to carry each of them, other matters of the project too.
+    lead_topic = lead_of(state_dir, project) if project and not lead else ""
+    if lead_topic and topic != lead_topic:
+        found = {item["ref"] for item in hits}
+        decisions = [entry for entry in decisions if _asked_in(entry) != lead_topic or entry.ref in found]
     kept, shown = [], 0
     for entry in decisions:
         size = min(len(entry.text), DECISION_LINE)
@@ -408,10 +426,9 @@ def make_plan(state_dir, *, topic="", project="", owner=False, words="", title="
             kept.append(entry)
             shown += size
     spare = [entry for entry in decisions if entry not in kept]
-    queries = queries_of(state_dir, topic, words, title=title, repos=repos)
     taken = [entry.ref for entry in (*rules, *left, *kept, *pooled, *pool_left, *(entry for entry, _ in picked))]
     notes, listed = notes_of(state_dir, queries, topic=topic, project=project, owner=owner,
-                             carried=taken, lead=lead)
+                             carried=taken, lead=lead, hits=hits)
     left, cut = titles_of(left)
     pool_left, _ = titles_of(pool_left)
     listed = [{"ref": e.ref, "code": e.code, "kind": e.kind, "title": e.title} for e in spare] + listed
@@ -502,8 +519,7 @@ def block(ctx, job, *, owner_turn) -> str:
             return ""
         made = plan(ctx, job, owner_turn)
         return memory_rules_block(made.rules, made.left, project_name=made.project_name,
-                                  search=search_command(ctx, job, owner_turn()), cut=made.cut, pool=made.pool,
-                                  pool_left=made.pool_left)
+                                  search=search_command(ctx, job, owner_turn()), cut=made.cut)
     except Exception:  # noqa: BLE001 - the turn goes on without it
         return ""
 
@@ -517,7 +533,7 @@ def tail(ctx, job, owner_turn) -> str:
             return ""
         made = plan(ctx, job, owner_turn)
         return memory_tail_block(made.decisions, made.notes, made.listed, numbers=made.numbers, project=made.project,
-                                 names=made.names, picked=made.picked)
+                                 names=made.names, picked=made.picked, pool=made.pool, pool_left=made.pool_left)
     except Exception:  # noqa: BLE001 - the turn goes on without it
         return ""
 

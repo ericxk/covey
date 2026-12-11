@@ -32,8 +32,13 @@ class QuickstartTest(unittest.TestCase):
     def test_the_butler_reads_it_first_where_it_runs(self):
         self.assertEqual(prompts.QUICKSTART, QUICKSTART)
         self.assertTrue(prompts.QUICKSTART.is_absolute() and prompts.QUICKSTART.is_file())
-        self.assertIn(f"先读 {QUICKSTART} 再答", prompts.butler_rules())
-        self.assertEqual(1, prompts.butler_rules().count(str(QUICKSTART)))
+        # Its path names the running release, which every deploy changes: in each turn's message, never in the rules
+        # (a new path made new rules, sent again whole at the butler's next turn: app/memory/rules_sent.py).
+        self.assertNotIn(str(QUICKSTART), prompts.butler_rules())
+        self.assertIn("Covey 使用说明", prompts.USAGE_RULE)
+        message = prompts.butler_message("快照", "消息")
+        self.assertEqual(1, message.count(str(QUICKSTART)))
+        self.assertIn(f"Covey 使用说明：{QUICKSTART}", message)
 
 
 if __name__ == "__main__":

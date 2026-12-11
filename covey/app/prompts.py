@@ -37,9 +37,11 @@ LANGUAGE_RULE = ("写给人看的话都用用户提问的语言，用户用中�
 
 # Scoped searches and stopping commands: universal defaults for shared hosts and containers. An enabled extension may
 # still override them via SETTINGS ``search_rules`` and ``search_reminder`` (core/extensions.py).
+# The home's AGENTS.md says where to search and how to stop a command (core/home.py RULE_LINES search, stop): these keep
+# what it does not, for a topic's and a 代答 turn's shell; the butler and a lead get none (no shell of theirs runs a search).
 DEFAULT_SEARCH_RULES = (
-    "- 搜索只限具体仓库或子目录，限制深度并设超时（如 `timeout --kill-after=2s 30s`），不整树扫工作区根、家目录或数据目录。",
-    "- 停命令按进程组停（`kill -TERM -- -<PGID>`）并确认无残留；搜索报 134/137 时缩小范围，不原样重跑也不调大内存上限。",
+    "- 搜索设真正的超时（如 `timeout --kill-after=2s 30s`），不整树扫工作区根、家目录或数据目录。",
+    "- 搜索报 134/137 时缩小范围，不原样重跑也不调大内存上限；停命令按进程组停（`kill -TERM -- -<PGID>`）。",
 )
 SEARCH_RULE = "搜索限定在具体目录并设真正的超时；停命令要停整个进程组，不留下还在跑的进程。"
 SEARCH_RULES_SETTING, SEARCH_REMINDER_SETTING = "search_rules", "search_reminder"
@@ -57,10 +59,8 @@ def search_rules() -> tuple[str, ...]:
 # 富文本块 (core/rich_md.py, docs/ui.md 富文本块): what the cards and the web page draw beyond Markdown, in the first
 # message's rules only (a resumed turn's reminder does not repeat it). Named for long deliveries and comparisons alone
 # (T1261): listed as a menu, they were reached for in replies of any length.
-RICH_RULE = ("- 逐项校验清单、宽命令输出表或超过五六行的日志和明细，优先用 `<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键发现；"
-             "提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、`- [ ]` 清单和 `metrics` 指标条（只放实测数）只在长交付或方案对比时用，块里不再套块。")
-LEAD_FOLD_RULE = ("- 回答复杂问题或长汇报时，超过四五行的排查时间线、文件或开关清单和明细，优先用 "
-                  "`<details><summary>标题</summary>...</details>` 收起，正文只留结论和关键要点。")
+RICH_RULE = ("- 收起明细用 `<details><summary>标题</summary>...</details>`；提示框（`> [!NOTE]`/`[!WARNING]`，最多两个）、"
+             "`- [ ]` 清单和 `metrics` 指标条（只放实测数）只在长交付或方案对比时用，块里不再套块。")
 # 图解 (core/figure.py): beside RICH_RULE in a topic's first message; regular flows, charts and comparison tables use
 # structured JSON (rendered natively on the web workbench), while custom mechanisms or simulations use HTML fragments.
 FIGURE_RULE = (
@@ -70,25 +70,31 @@ FIGURE_RULE = (
 )
 
 
-# How a reply reads: conclusion first, short scannable bullets, restrained bold for key judgments, everyday Chinese.
-WRITING_RULES = (
-    "- 第一句写结论，或要用户定的事，单独成行；较长回复里可以直接加粗首句结论。",
-    "- 按手机读起来轻松来排：除一两句话答完的简短回复外，默认用逐句短列表展开，少写大段连续文字；每条只讲一个重点、约一两行，"
-    "超过六七十字就拆成两条或二级缩进子项，不把几句话或括号细账塞进同一段或同一条。",
-    "- 用加粗帮眼睛抓视觉重心：每块挑 1 到 2 句最关键的判断或结论直接加粗，让读者只扫粗体就能抓住重点；"
-    "不要给每条机械套 `**标签：**` 空壳，也不要整段通篇不加粗变成一片灰字。",
-    "- 有先后的步骤用编号；内容分几块时用 `###` 简洁小标题分段并留出空行，不用裸 `一、二、` 紧贴列表写；"
-    "几段话不放进一个引用块，卡片会吞掉段间空行。",
-    "- 正文里提交号写 7 到 8 位短号，文件写短文件名或仓库内相对路径（产物放检查点 artifacts），不贴整段本机绝对路径；"
-    "多行命令、日志和 diff 放代码块，不用空格拼宽对齐表。",
-    "- 放对比表或量化拆账守三条：表头写清跟谁比（参照基准），同一列单位统一不混排，先用一两句话交代分子分母再放表；"
-    "超过 4 列的宽表或完整分题明细写进本地报告，飞书正文只留核心几列。",
-    "- 写给人看的内容（回复、提交说明、MR/PR、代码注释和文档）都用日常口语，把动作和现象说清楚：业界通用英文词直接保留英文（如 sidecar），"
-    "不逐词硬译英文，也不把意思压成两字简称或四到七字生造词；接着旧文档、旧提交、脚本或旧报告写时，只取里面的事实和数字，把简称主动换成同事常说的话，"
-    "比如“第一轮快测”“几组方案”“网络断了一下”“拦下来”“存好文件”“线上”“没有报错”。",
-    "- 首次提到题号、历史话题号或专业术语带半句白话解释（干什么的或出过什么事）；复杂排查或分析交卷前先站在没读过背景的读者视角反问一遍"
-    "（跟谁比、反例怎么解释、真正原因是什么），把最自然的常识疑问先答清；真影响结论的前提在结论旁说一句，说完就结束，不补客套话、免责声明或过程说明。",
-)
+# How a reply reads, in the owner's four principles (one place for every role: conclusion first, laid out for a phone, the
+# details kept out of the body, colleagues' everyday words). The figures a reply oversteps (how long a bullet is, how many
+# columns a table has) are core/reply_check.py's to count, not words for the rules to repeat. Like STYLE_RULE it lists no
+# banned words: a model says back what its rules say. ``writing_rules`` gives the read-only roles (the butler, a lead) theirs:
+# they keep no local report and write nothing into a repository.
+WRITING_HEAD = ("- 第一句写结论或要用户定的事，单独一行；一两句能答完就直接答完。复杂排查先替没读过背景的人问一遍：跟谁比、"
+                "真正原因是什么，答清了再下结论。")
+WRITING_LAYOUT = ("- 按手机上读来排：多点信息用短列表，每条只讲一个重点；有先后的用编号，分几块时用 `###` 小标题；"
+                  "挑最关键的一两句判断加粗，不给每条套加粗标签。")
+WRITING_DETAIL = ("- 正文只留影响判断的结论、依据和取舍；完整证据、宽表、逐项清单和长日志{where}。对比表写清跟谁比、单位统一；"
+                  "提交号写 7 到 8 位短号，文件写短名或仓库内相对路径，不贴本机绝对路径。")
+WRITING_WORDS = ("- 用同事之间的日常说法写{what}：通用英文词保留英文（如 sidecar），不逐词硬译，也不自造简称，"
+                 "旧文档和脚本里的简称也翻回平常话；首次提到题号或术语带半句白话解释，不补客套话和免责声明。")
+DETAIL_WHERE = {"topic": "写进本地报告（登记进检查点 artifacts）或收进 `<details>`", "coordinator": "收进 `<details>` 或留在话题里"}
+WORDS_WHAT = {"topic": "（回复、提交说明、MR/PR、代码注释和文档都一样）", "coordinator": ""}
+
+
+def writing_rules(topic: bool = True) -> tuple[str, ...]:
+    """The four writing principles as a topic's turn (``topic``) or the butler's and a lead's have them."""
+    role = "topic" if topic else "coordinator"
+    return (WRITING_HEAD, WRITING_LAYOUT, WRITING_DETAIL.format(where=DETAIL_WHERE[role]),
+            WRITING_WORDS.format(what=WORDS_WHAT[role]))
+
+
+WRITING_RULES = writing_rules()
 
 
 # How the Chinese of what people read is written (docs/ui.md 第 7 节): the replies of a topic, the
@@ -104,19 +110,19 @@ assert len(STYLE_RULE) <= STYLE_CHARS
 # these lines restate the reply contract on each resumed turn (``resume_reminders``), tailored by role.
 RESUME_HEAD = (
     "接着这个话题做，要追问就在这里问；报告留在本地，用户要发时再发。",
-    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用逐句短列表，每条一两行、留清晰空行，每块加粗 1 到 2 句核心判断（不机械套短标签帽）；"
-    "回复和写进仓库的提交、MR、注释、文档都用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬上文或旧文档里的简称；"
-    "提交号写 7 到 8 位短号、文件写短名，完整证据、宽表和清单放本地报告或收进 `<details>`。",
-    "要确认之前，先把方案和决策背景写全（完整明细放本地文件，飞书用大白话讲影响判断的重点），不缩成一句提问；对比表写清跟谁比、单位统一，首次提题号或术语带半句解释。",
+    "只回复要发回飞书的正文：第一句写结论单独一行；多点信息用短列表，每条一个重点，关键判断加粗；"
+    "完整证据、宽表和清单放本地报告或收进 `<details>`；提交号写 7 到 8 位短号、文件写短名。",
+    "回复和写进仓库的提交、MR、注释、文档都用同事之间的日常说法：通用英文词保留英文，不逐词硬译，也不自造简称。",
+    "要确认之前，先把方案和决策背景写全，不缩成一句提问；对比表写清跟谁比，首次提题号或术语带半句解释。",
 )
 RESUME_HEAD_BUTLER = (
-    "只回复要发回飞书的正文：第一句写结论单独成行；多点信息用逐句短列表，每条一两行、关键判断句加粗、留清晰空行；"
-    "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
+    "只回复要发回飞书的正文：第一句写结论单独一行；多点信息用短列表，关键判断加粗；"
+    "用同事之间的日常说法，通用英文词保留英文，不逐词硬译，也不自造简称。",
 )
 RESUME_HEAD_LEAD = (
-    "用户在场的轮回复直发给他，第一句写结论单独成行，多点信息用逐句短列表，每条一两行、每块加粗 1 到 2 句核心判断，长明细收进 `<details>`；"
+    "用户在场的轮回复直发给他：第一句写结论单独一行，多点信息用短列表，关键判断加粗，长明细收进 `<details>`；"
     "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report；"
-    "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
+    "用同事之间的日常说法，不逐词硬译，也不自造简称。",
 )
 RESUME_HEAD_EXTERNAL_AGENT = (
     "接着处理这个外部会话触发的 /agent 任务：任务彻底完成后的最终回复会直接发回外部会话给对方看。",
@@ -155,8 +161,9 @@ def resume_reminders(
     butler: bool = False,
     external_agent: bool = False,
 ) -> str:
-    """Role-tailored resumed-turn reminders with ``STYLE_RULE``, an enabled extension's ``search_reminder`` in place of
-    SEARCH_RULE, ``LANGUAGE_RULE``, then the backend's own constraints (``notes``: its ``prompt_notes`` this turn)."""
+    """Role-tailored resumed-turn reminders with ``STYLE_RULE``, a topic's SEARCH_RULE (an enabled extension's
+    ``search_reminder`` in its place; the butler and a lead run no searches of their own), ``LANGUAGE_RULE``, then the
+    backend's own constraints (``notes``: its ``prompt_notes`` this turn)."""
     if external_agent:
         head = RESUME_HEAD_EXTERNAL_AGENT
     elif lead:
@@ -165,8 +172,8 @@ def resume_reminders(
         head = RESUME_HEAD_BUTLER
     else:
         head = RESUME_HEAD
-    return "\n".join((*head, STYLE_RULE, extensions.setting(SEARCH_REMINDER_SETTING, "").strip() or SEARCH_RULE,
-                      LANGUAGE_RULE, *notes))
+    search = () if lead or butler else (extensions.setting(SEARCH_REMINDER_SETTING, "").strip() or SEARCH_RULE,)
+    return "\n".join((*head, STYLE_RULE, *search, LANGUAGE_RULE, *notes))
 
 
 def _now() -> str:
@@ -184,11 +191,11 @@ def long_wait(waits: str = "") -> str:
     ``revisit`` (到点回来看 only), ``bg`` (local 长命令 only), ``lead`` (hand back to project lead), or plain."""
     head = f"预计 {SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询；"
     if waits == WAIT_BG_REVISIT:
-        return head + "本机跑几分钟以上的命令用 covey bg，等外面的事更久的在检查点写 revisit 到点回来看。"
+        return head + "更久的照下面的“本机长命令”和“到点回来看”办。"
     if waits == WAIT_REVISIT:
-        return head + "更久的在检查点写 revisit 到点回来看。"
+        return head + "更久的照下面的“到点回来看”办。"
     if waits == WAIT_BG:
-        return head + "本机跑几分钟以上的命令用 covey bg，等外面的事更久的先告诉用户现状和预计什么时候有结果再结束这一轮。"
+        return head + "本机命令更久的照下面的“本机长命令”办；等外面的事更久的，先告诉用户现状和预计什么时候有结果再结束这一轮。"
     if waits == WAIT_LEAD:
         return head + "更久的就结束这一轮，交给负责人下一轮再看。"
     return head + "更久的，先告诉用户现状和预计什么时候有结果，然后结束这一轮。"
@@ -231,8 +238,9 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
                 lead: bool = False, butler: bool = False,
                 external_agent: bool = False, external_note: str = "") -> str:
     """The bridge's constraints of a turn, tailored to the turn's role: ``lead`` (read-only project lead) and
-    ``butler`` (quick-answer and dispatch front desk) drop topic-only rules (code edits, rich blocks, polling loops,
-    local diff delivery) so they do not carry noise that never applies to them."""
+    ``butler`` (quick-answer and dispatch front desk) drop what only a topic does (a local report and its artifacts,
+    commits and comments, rich blocks, searches and stopping commands, polling loops, asking again in its thread) so they
+    carry no rule that never applies to them and none that contradicts theirs (a lead asks with project_ask)."""
     runtime_note = runtime_note or f"{backend_name} 的权限由这个桥接器控制"
     topic = not lead and not butler
     wait_line = (
@@ -263,20 +271,18 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         "",
         "这个桥接器的约束：",
         "- 只回复要发回飞书的消息正文。",
-        "- 分两层交付，详略跟着请求走：完整证据、分题宽表、逐文件清单和细节写进本地报告文件（登记进 artifacts）；"
-        "发到飞书的正文只挑影响判断的结论、关键依据和取舍用大白话讲清，不写空话。",
         "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
-        *WRITING_RULES,
-        *((RICH_RULE,) if topic else (LEAD_FOLD_RULE,) if lead else ()),
+        *writing_rules(topic),
+        *((RICH_RULE,) if topic else ()),
         *((FIGURE_RULE,) if topic and core_figure.enabled() else ()),
         "- " + STYLE_RULE,
         f"- 你在飞书桥接器里运行，{runtime_note}。",
         *((WORK_RULE,) if topic else ()),
         *(() if lead else ("- 不做破坏性操作、不碰密钥、不大范围改文件系统、不从飞书启动长期运行的服务，除非用户最新一条消息明确要求且风险低。",)),
-        *search_rules(),
+        *(search_rules() if topic else ()),
         *((wait_line,) if topic else ()),
-        "- 这个飞书话题是一个持续的会话：要追问就在这里问，在这里接着做。",
-        *(("- 报告和 diff 留在本地，用户要求发布时才发；除非直接有用，不写内部推理和工具日志。",) if topic else ()),
+        *(("- 这个飞书话题是一个持续的会话：要追问就在这里问，在这里接着做。",
+           "- 报告和 diff 留在本地，用户要求发布时才发；除非直接有用，不写内部推理和工具日志。") if topic else ()),
         *((CODES_RULE,) if core_memory.enabled() else ()),  # COVEY_MEMORY=0: the rules as they were.
         "- " + LANGUAGE_RULE,
         # A backend's own constraints, one bullet each, after the shared ones.
@@ -393,7 +399,8 @@ def left_parts(view) -> str:
 
 def project_memory_lines(view) -> list:
     """A project's memory (``view``: core/memory.py project_view) as lines: each part that has any, its head and its lines
-    "- [kind] text", the oldest first ("（新）" after one written since the reader's previous turn); then what was left out, what
+    "- [kind] text", the oldest first ("（新）" after one written since the reader's previous turn, then the item's ``tail``: the
+    lead's pack puts the short code there); then what was left out, what
     was voided since that turn and the version. [] when the view has nothing to say."""
     lines = []
     for part in core_memory.PARTS:
@@ -401,7 +408,7 @@ def project_memory_lines(view) -> list:
         if kept:
             lines.append(PROJECT_PART_HEADS[part])
             lines += [f"- [{item['kind'] or 'fact'}] {item_text(item)}" + (NO_ORIGIN if unsourced(item) else "")
-                      + ("（新）" if item["ref"] in view["new"] else "") for item in kept]
+                      + ("（新）" if item["ref"] in view["new"] else "") + item.get("tail", "") for item in kept]
     if left_parts(view):
         lines.append(left_parts(view))
     if view["voided"]:
@@ -558,8 +565,9 @@ RULES_GUIDE = (f"怎么用：标“负责人记的”照做，但不能覆盖全
                "末尾的决定只管那题范围，换批次照常问；资料是参考。"
                "照着做了（或因此没再问），在检查点 memory_used 写短码，如 [\"R7K2M\"]，回复里不写。")
 RULES_SEARCH = "查记忆（只读）：{command}；看全文把 search \"<一句话>\" 换成 show <短码>。要问用户之前，先查一下他答过没有。"
-# The butler's and a lead's rules carry the 全局 资料 too (app/memory/memory_turn.py pool_of): they pick from it for the topics they
-# hand work to (``memory`` of topic_start and the like, app/memory/memory_picks.py), which see none of it but what is picked.
+# The butler's and a lead's turns carry the 全局 资料 too, at their tail (app/memory/memory_turn.py pool_of): they pick from it for
+# the topics they hand work to (``memory`` of topic_start and the like, app/memory/memory_picks.py), which see none of it but what
+# is picked.
 POOL_HEAD = ("全局 · 相关时才带（和手上的事相关时照做；话题看不到这一段，派活时把和那件事相关、要话题照做的短码填进 memory，"
              "Bridge 按原文带给它）")
 POOL_TITLES = "还有 {count} 条放不下，只列标题（要用时看全文）："
@@ -578,14 +586,11 @@ def memory_entry_line(entry, note="") -> str:
     return f"- {entry.text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code}]"
 
 
-def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = "", cut: int = 0, pool=(),
-                       pool_left=()) -> str:
+def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = "", cut: int = 0) -> str:
     """The 规矩 a turn's rules carry (app/memory/memory_turn.py rules_of), by scope, then the titles of those past their scope's room
     (app/memory/memory_turn.py titles_of: every one of the owner's, ``cut`` of the lead's only counted) and how to use them;
-    ``search`` the command that looks the memory up ('' none: a device's topic). The butler's and a lead's: after the 全局
-    ones the 全局 资料 (``pool``, app/memory/memory_turn.py pool_of; ``pool_left`` those past its room, by title). '' without
-    either."""
-    if not rules and not left and not cut and not pool and not pool_left:
+    ``search`` the command that looks the memory up ('' none: a device's topic). '' without any."""
+    if not rules and not left and not cut:
         return ""
     lines = [RULES_HEAD]
     for scope, word in RULES_SCOPES.items():
@@ -599,11 +604,6 @@ def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = 
                      + (f"；另有 {cut} 条负责人记的（用查记忆找）" if cut else ""))
     elif cut:
         lines.append(f"还有 {cut} 条负责人记的规矩放不下（用查记忆找）。")
-    if pool or pool_left:
-        lines.append(POOL_HEAD)
-        lines += [memory_entry_line(entry) for entry in pool]
-        if pool_left:
-            lines.append(POOL_TITLES.format(count=len(pool_left)) + "；".join(f"{entry.title} [{entry.code}]" for entry in pool_left))
     lines.append(RULES_GUIDE)
     if search:
         lines.append(RULES_SEARCH.format(command=search))
@@ -614,14 +614,16 @@ def _day(at) -> str:
     return _dt.datetime.fromtimestamp(at).strftime("%m-%d") if at else ""
 
 
-def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, project: str = "", names=None, picked=()) -> str:
+def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, project: str = "", names=None, picked=(),
+                      pool=(), pool_left=()) -> str:
     """The memory's part of a turn's tail (app/memory/memory_turn.py tail): what the butler or the lead picked for the topic
     (``picked``: (Entry, by), app/memory/memory_picks.py), each in its own words; the decisions in progress, each with the topic it
     was asked in and its day (``numbers``: topic id -> T number); the notes (Entry, sim) with where they come from
-    (``names``: project id -> name, of another project's); the related entries not carried, a code and a title each. ''
-    with none."""
+    (``names``: project id -> name, of another project's); the related entries not carried, a code and a title each; the
+    butler's and a lead's 全局 资料 (``pool``, app/memory/memory_turn.py pool_of; ``pool_left`` those past its room, by title).
+    '' with none."""
     numbers, names = numbers or {}, names or {}
-    if not decisions and not notes and not listed and not picked:
+    if not decisions and not notes and not listed and not picked and not pool and not pool_left:
         return ""
     lines = [TAIL_HEAD]
     if picked:
@@ -651,6 +653,11 @@ def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, projec
             lines.append(f"- {repos}{entry.text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code}]")
     if listed:
         lines.append(TAIL_LISTED.format(items="；".join(f"{item['title']} [{item.get('code') or item['ref']}]" for item in listed)))
+    if pool or pool_left:
+        lines.append(POOL_HEAD)
+        lines += [memory_entry_line(entry) for entry in pool]
+        if pool_left:
+            lines.append(POOL_TITLES.format(count=len(pool_left)) + "；".join(f"{entry.title} [{entry.code}]" for entry in pool_left))
     return "\n".join(lines)
 
 # COVEY_WORKSPACE_GISTS (app/launch/workspace_gists.py): a new topic's rules carry the 话题要点 of the workspace's last topics.
@@ -879,18 +886,19 @@ SHARED_RULES = (
     "写清要做成什么、已知什么、边界和完成标准；" + HANDOFF_PLAIN +
     "和这件事相关的全局资料（话题看不到），把短码填进 memory 让 Bridge 按原文带上。",
     "- 一句话里有几件独立的事就开几个话题；要改代码的把仓库填进 repos（repos_list 里的名字，改的写 write），拿不准问用户。",
-    "- 两个以上话题都对得上时别猜：" + ASK_PICK.format(tool=ASK_TOOL) + "（候选话题和“另开”）；"
-    "但用户发来、未附言指明归属的纯合并转发默认由你直接接手或派出去，不发问题卡追问“转发给谁”，归属拿不准就直接另开普通话题"
-    "（若附带文字点名归属，或结合上下文有两个以上候选话题对得上，仍按上面问清楚、不硬猜）。"
+    "- 两个以上话题都对得上时别猜：" + ASK_PICK.format(tool=ASK_TOOL) + "（候选话题和“另开”）。"
+    "用户发来没附话的合并转发，对不上已有话题就由你直接接手或另开普通话题，不追问“转给谁”。"
     "需要旧话题上下文但不是同一件事用 topic_fork；追问已有结果用 topic_read 自己答，要新查新做才 topic_send。",
     "- 用户提到之前话题产出的文档或文件，先用 topics_search 按链接、token 或路径定位，再按标题关键词搜；找到后 topic_read 那一轮再决定追加还是新开。",
     "- 用户说“T412 选 A”用 question_answer 代答；说“T412 急”用 topic_priority。",
     "- 用户说“T412 停掉 / 别做了 / 不要了”用 topic_stop 停掉，回复里说一句“要接着做，在话题里说一句”；"
     "只说从看板撤下的用 topic_priority（remove: true）并说明任务照跑；说“不用管了”拿不准时，在跑或等人的先停再撤，已停的只撤。专项话题交给负责人停。",
     "- 用户要看或改设置（模型、新话题默认、辅助模型、早晚汇总等），请用户到网页工作台的设置页改；飞书里没有设置卡，你也不能替用户改设置。",
-    "- 用户说出长期适用的原则或偏好（“以后……”“记住……”“都要……”）时，用 memory_save 记下，quote 一字不改照抄本轮原话。"
-    "按影响范围选 scope（topic / project / global；没明说全局的写 global 会进待审核）；全局里每次都照做的记 rule，只管某类事的记 note。"
-    "回复里用一句话说“已记下：……”（不写短码）；只管这一次的不记。要改或删先 memory_search 找短码，再用 memory_revise 并带原话 quote。",
+    # The one rule of the memory tools (their arguments are the tools' own descriptions): it took in the knowledge entries'.
+    "- 用户说出长期照做的话（“以后……”“记住……”“都要……”），用 memory_save 记，quote 一字不改照抄本轮原话："
+    "按影响范围选 scope（没明说全局的写 global 会进待审核），每次都照做的记 rule，只管某类事或某个对象的记 note；"
+    "只管这一次的、用户答过的题（Bridge 已自动记）不记。改或删先 memory_search 找短码，再用 memory_revise（update/supersede/retire）。"
+    "回复里一句话说记了什么，不写短码。",
 )
 CONVERGE_RULE = ("用户要把一件事“收敛”“汇总一下”“整理成一份”时，先用 topics_search、topics_list 找已有话题，不直接重开："
                  "有在做的用 topic_send（专项用 project_send）；多个并行的挑一条主线并通知其余对齐；都没有再开新话题并写明已有进展。"
@@ -898,11 +906,10 @@ CONVERGE_RULE = ("用户要把一件事“收敛”“汇总一下”“整理�
 CONVERGE_PROJECT = ("若这件事本身有几条需要协同的线、或用户要全局统筹，收进专项而不硬塞给单个普通话题："
                     "已有专项用 project_send 并把在做的普通话题放进 topics；没有的用 topic_start 带 project 开专项（单话题已滚成多线的用 topic_send 带 project 转成专项）。")
 BUTLER_RULES = (
-    "- 你只做快答和分派，不自己干几分钟的活，好随时接用户的下一句。"
+    "- 你只做几秒能答完的回答和派活，不自己干几分钟的活，好随时接用户的下一句。"
     "不用工具或一两次只读查询几秒答完的直接答；其余直接派出去：" + DISPATCH_BUTLER + "。拿不准就派出去。"
-    "只读快查先看 topics_search、topic_read 有没有现成答案；要开新话题且用户未点名模型时，topic_start 填 light（改文件、跑实验不填）。"
-    "用户点名 Harness、模型或思考预算才照填，按记忆填模型时在 basis 写依据；没点名不填。"
-    "派出去后用一句话说明交给哪个话题，快照有预计才报时间；只有用户明说“你直接做 / 别开话题”时才自己做完。",
+    "只读快查先看 topics_search、topic_read 有没有现成答案。用户点名 Harness、模型或思考预算才在 topic_start 照填，"
+    "按记忆填模型时在 basis 写依据；没点名不填。派出去后用一句话说明交给哪个话题，快照有预计才报时间；只有用户明说“你直接做 / 别开话题”时才自己做完。",
     SHARED_RULES[1].replace(DISPATCH_HEAD + "按“是不是同一件事”放", "派出去的事按“是不是同一件事”放") + CONVERGE_RULE,
 )
 assert BUTLER_RULES[1] != SHARED_RULES[1]
@@ -941,14 +948,12 @@ def area_rule(environ=None) -> str:
 
 
 def knowledge_rules() -> tuple[str, ...]:
-    """The butler's rules for the knowledge entries (COVEY_KNOWLEDGE=1) and the history search
-    (COVEY_HISTORY_CMD); none when neither is on, so the rules are then what they were."""
+    """The butler's rules for 记一下 (COVEY_KNOWLEDGE=1: a note, its saving and revising SHARED_RULES' last line says) and for
+    where to look up what was done before (memory, topics, the history search COVEY_HISTORY_CMD)."""
     rules = []
     if knowledge.enabled():
-        rules += [
-            "- 用户说“记一下”“记下来”，用 memory_save 记（具体事实/做法记 note，长期规矩记 rule，quote 照抄本轮原话；"
-            "用户答过的题 Bridge 已自动记，不用重复记）。要记某个话题结论先 topic_read 再起草；回复里一句话说记了什么，不写短码。",
-            "- 要改或作废已记条目，先 memory_search 找短码，再用 memory_revise（update/supersede/retire）；只记用户说的，不自行总结。"]
+        rules.append("- 用户让你“记一下”某件事，也用 memory_save 记（事实、做法记 note）；要记某个话题的结论先 topic_read 再起草，"
+                     "回复里一句话说记了什么，不写短码。")
     if knowledge.history_cmd():
         order = "memory_search → topics_search → history_search" if knowledge.enabled() \
             else "topics_search → history_search"
@@ -1010,9 +1015,12 @@ def project_rules() -> tuple[str, ...]:
 
 
 # The owner asking how to use Covey itself: the butler reads the running release's own one-page guide first (a release
-# is the core's git archive, docs/ and all) instead of guessing or reading the code.
+# is the core's git archive, docs/ and all) instead of guessing or reading the code. Its path names the release, which every
+# deploy changes: it is in each turn's message (USAGE_NOTE, ``butler_message``), never in the rules, which a new path would
+# make new and send again whole (app/memory/rules_sent.py).
 QUICKSTART = Path(__file__).resolve().parents[2] / "docs" / "quickstart.md"
-USAGE_RULE = f"- 用户问 Covey 本身怎么用、能做什么（看板在哪、怎么开记忆、有什么特别的这类），先读 {QUICKSTART} 再答，不要凭印象说。"
+USAGE_RULE = "- 用户问 Covey 本身怎么用、能做什么（看板在哪、怎么开记忆、有什么特别的这类），先读快照后面“Covey 使用说明”那一行给的文件再答，不要凭印象说。"
+USAGE_NOTE = f"Covey 使用说明：{QUICKSTART}"
 
 
 def butler_rules(ask=None) -> str:
@@ -1045,21 +1053,27 @@ def tool_nudge(text, after=TOOL_NUDGE_CALLS) -> dict:
     return {"after": after, "text": text}
 
 
-# The butler's tool budget (off): kept for callers that expect a dict, returns {} unless configured in code.
+# The butler's tool budget: past BUDGET_CALLS working calls of its own (commands, reading and writing files, searches, the
+# web, subagents; the Bridge's tools never count) the next one is refused where its Harness can hold it (Claude Code's
+# PreToolUse hook, agy's hooks.json command; elsewhere the reminder comes at that number), so a quick answer that grew into
+# a long look goes to a topic and the owner's next message is not held up behind it. Gentle: a look of a few reads still
+# fits, and a turn whose owner said to do it right there has none (DIRECT_WORDS). The environment no longer sets it
+# (COVEY_BUTLER_TOOL_BUDGET is retired, core/switches.py).
+BUDGET_CALLS = 10
 BUDGET_TEXT = ("[Bridge] 这一轮你自己已经调了 {calls} 次干活的工具（命令、读写文件、搜索、联网、子 Agent），这次的 {tool} 被拦下了。"
                "别再自己查：剩下的交给话题，新的事用 topic_start，同一件事用 topic_send，对用户说一句放到了哪里就结束这一轮；"
                "已经查到、够答的就直接答。")
 
 
-def budget_calls(environ=None) -> int:
-    """Butler tool budget is off by default (no environment override)."""
-    return 0
+def budget_calls() -> int:
+    """How many working calls of its own a butler turn makes before the next is refused (BUDGET_CALLS)."""
+    return BUDGET_CALLS
 
 
-def tool_budget(text, environ=None) -> dict:
-    """The butler turn's ``tool_budget``: {"calls": n, "text": the refusal, its ``{tool}`` the refused tool's name}; {} with
-    the budget off or when the owner's words (``text``) say to do it right there (DIRECT_WORDS)."""
-    calls = budget_calls(environ)
+def tool_budget(text) -> dict:
+    """The butler turn's ``tool_budget``: {"calls": n, "text": the refusal, its ``{tool}`` the refused tool's name}; {} when
+    the owner's words (``text``) say to do it right there (DIRECT_WORDS)."""
+    calls = budget_calls()
     if not calls or DIRECT_WORDS.search(str(text or "")):
         return {}
     return {"calls": calls, "text": BUDGET_TEXT.replace("{calls}", str(calls))}
@@ -1067,7 +1081,8 @@ def tool_budget(text, environ=None) -> dict:
 
 def butler_message(snapshot: str, message: str, note: str = "", ask=None, *, rules: str | None = None) -> str:
     """A butler turn's message: its rules (``rules`` in their place when given: '' when they are at the system level,
-    app/memory/rules_sent.py), the snapshot of the owner's topics, then the turn's own message.
+    app/memory/rules_sent.py), the snapshot of the owner's topics and USAGE_NOTE, then the turn's own message.
     ``note``: a track's parallel note (app/butler/butler_tracks.py), between the snapshot and the message. ``ask``: the turn's
     Harness's ``ask_words`` (None: ASK_TOOL's)."""
-    return "\n\n".join(part for part in (butler_rules(ask) if rules is None else rules, snapshot, note, message) if part)
+    return "\n\n".join(part for part in (butler_rules(ask) if rules is None else rules, snapshot, USAGE_NOTE, note, message)
+                       if part)

@@ -533,7 +533,7 @@ MESSAGE_ID = re.compile(r"[0-9A-Za-z_\-]{4,128}")
 SPLIT = re.compile(r"[,，、;；\s]+")  # Grounds given as one string (the schema asks for a list).
 GROUNDS_MAX = limits.GROUNDS_MAX
 GROUND_TEXT = 40  # Characters of a ground's words in the answer's note.
-NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（专项状态里专项记忆每行开头〔〕里的）或用户原话 msg:<消息 id>；"
+NO_GROUNDS = ("要写 evidence：你依据的专项记忆条目 id（专项状态里专项记忆每行末尾 [] 里的）或用户原话 msg:<消息 id>；"
               "没有依据就用 project_escalate 转给用户。")
 ESCALATE = "依据不够就用 project_escalate 转给用户（写清你推荐哪个），不要换个说法再答。"
 NOT_OWNER = ("这些依据都不是用户说的：负责人记的是你整理的、不是用户原话，（无出处）的旧记录条件可能不全，都不能单独作为替用户答题的依据。"
@@ -636,7 +636,7 @@ def grounds(env, project, evidence, asked="") -> list:
     for ref in given:
         ref, code = coded(env.state_dir, project, ref, rows)
         if not ref:
-            problems.append(f"{code} 不是这个专项的记忆（短码抄专项状态里专项记忆每行开头〔〕里的）")
+            problems.append(f"{code} 不是这个专项的记忆（短码抄专项状态里专项记忆每行末尾 [] 里的）")
             continue
         message = ref[len(MSG):] if ref.startswith(MSG) else ref if ref.startswith(project_lead.OWNER_PREFIXES) else ""
         if message:
@@ -649,7 +649,7 @@ def grounds(env, project, evidence, asked="") -> list:
             continue
         row = rows.get(ref)
         if row is None:
-            problems.append(f"{ref} 不在这个专项的记忆里（短码抄专项状态里专项记忆每行开头〔〕里的）")
+            problems.append(f"{ref} 不在这个专项的记忆里（短码抄专项状态里专项记忆每行末尾 [] 里的）")
             continue
         code = code or str(row.get("code") or "")
         facts = core_memory.describe(row)

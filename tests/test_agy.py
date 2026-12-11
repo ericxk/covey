@@ -274,7 +274,10 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(eager[:len(working)], sorted(working, key=lambda name: name not in {
             "topic_start", "topic_send", "topic_fork", "project_send"}))
         self.assertLessEqual(sum(sizes[name] for name in eager), EAGER_BYTES)
-        self.assertFalse({"knowledge_save", "knowledge_search", "history_search", "projects_tidy"} & set(eager))
+        # All of them up front, with room to spare: the rules say when to use a tool, its description says what it takes
+        # (they used to say both, and the last tools went to the by-name list one after another).
+        self.assertEqual(set(eager), set(names))
+        self.assertLessEqual(sum(sizes.values()), EAGER_BYTES - 1000)
 
     def test_a_lower_room_keeps_the_tools_that_hand_work_on_and_none_names_them_all(self):
         sizes = self.sizes(self.BUTLER_ENV)
@@ -297,6 +300,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertLessEqual(sum(size for name, size in sizes.items() if name not in SECONDARY), EAGER_BYTES,
                              "a lead's tools outgrew EAGER_BYTES: agy would name the last of them only")
         self.assertIn("topics_switch", sizes)
+        self.assertLessEqual(sum(sizes.values()), EAGER_BYTES - 1000)  # Every one of them, with room to spare.
 
     BLOCK = ("<mcp_servers>\nEach MCP server has a directory `<appDataDir>/mcp/<serverName>` containing tool schemas.\n"
              "```\n# <serverName>\nEager:\n<toolName>\nLazy:\n<toolName>\n```\n"
@@ -809,9 +813,10 @@ class AntigravityTests(unittest.TestCase):
     def test_a_subagent_lost_to_not_found_is_sent_again_once(self):
         """agy ends a subagent whose request comes back NOT_FOUND and never sends it again (2026-12-11): the turn's rules
         say to send the same task once more, then go on without it and say so."""
-        from covey.backends.agy.bridge import SUBAGENT_LOST
-        note, = self.backend.prompt_notes(self.ctx)
+        from covey.backends.agy.bridge import FILE_LINKS, SUBAGENT_LOST
+        note, links = self.backend.prompt_notes(self.ctx)
         self.assertTrue(note.endswith(SUBAGENT_LOST), note)
+        self.assertEqual(links, FILE_LINKS)
         self.assertIn("NOT_FOUND（code 404）", SUBAGENT_LOST)
         self.assertIn("原样重新派一次", SUBAGENT_LOST)
 

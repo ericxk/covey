@@ -288,7 +288,7 @@ class RulesTest(unittest.TestCase):
 
     def test_every_turn_is_told_to_say_a_rule_in_words_and_the_old_wordings_are_gone(self):
         from covey.app import prompts
-        from covey.app.project.project_lead import COLLAB_RULES, TOOL_RULES
+        from covey.app.project.project_lead import COLLAB_RULES
 
         for lead in (False, True):
             self.assertIn(prompts.CODES_RULE, prompts.constraints("Claude Code", lead=lead))
@@ -303,7 +303,7 @@ class RulesTest(unittest.TestCase):
             told = "".join(prompts.knowledge_rules())
         self.assertNotIn("列出短码和正文", told)
         self.assertIn("不写短码", told)
-        self.assertIn("不写记忆短码和内部编号", "".join(TOOL_RULES))
+        self.assertIn(prompts.CODES_RULE, prompts.constraints("Claude Code", lead=True))  # Said once, for every role.
         self.assertIn("不说编号", "".join(COLLAB_RULES))
 
 

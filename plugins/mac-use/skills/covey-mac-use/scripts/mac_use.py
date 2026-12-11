@@ -43,7 +43,7 @@ import urllib.parse
 import uuid
 from pathlib import Path
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 HELPER_VERSION = "1.1.0"             # Mac 上的桌面助手该是哪版：helper/ 源码变了才升，插件小版本不逼用户重装
 PLUGIN_ID = "mac-use"
 MAC_SCRIPT = Path(__file__).resolve().with_name("mac_browser.js")

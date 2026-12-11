@@ -105,14 +105,13 @@ WAKE = ("[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：{
 LAST = ("\n这是连续自动回看的第 {n} 次，也是最后一次：这一轮结束后不会再自动叫醒，再写 revisit 也不会排上。"
         "照常回复用户现在的状态；还要接着盯的，在回复里请用户在话题里说一声，他说了就能接着约。")
 # Put after the checkpoint file in an ordinary topic's turns (app/turns/runs.py _revisit_note), only with the switch on.
-REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不要在这一轮里反复查：在检查点写 "
-                "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里说几点回来看，然后结束这一轮，Bridge 到点再叫醒这个话题一次。"
-                "写了 revisit 就交代现状、结束这一轮，不要在同一轮里接着守着：回看从这一轮结束才开始计时。"
-                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰用户）。只有用户明说要定期看时，才在每次看完后再写 revisit。")
+REVISIT_RULE = ("到点回来看：要等外部的事（训练、CI、部署）出结果时，不在这一轮里反复查：在检查点写 "
+                "revisit：{\"minutes\":30,\"look\":\"回来看什么\"}，回复里交代现状和几点回来看，然后结束这一轮，"
+                "不在同一轮里接着守着（回看从这一轮结束才开始计时），Bridge 到点叫醒这个话题一次。"
+                "被叫醒的那一轮没有变化就写 \"unchanged\": true（不打扰用户）；只有用户明说要定期看时，才每次看完再约下一次。")
 # With 周期任务 on and a butler to hand it to (app/butler/butler_asks.py enabled): where a revisit's row ends and a 周期任务 begins.
-SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit 接着约；用户要按钟点长期反复做的（每天 9 点、每周五），"
-                 "不用 revisit 一次次接力：那是周期任务，只有管家能建，在用户亲自发来的那一轮里按“要管家办的事”交给管家，"
-                 "其余的轮在回复里请用户对管家说。")
+SCHEDULE_HINT = ("用户要按钟点长期反复做的（每天 9 点、每周五）是周期任务，不用回看一次次接力：只有管家能建，"
+                 "用户亲自发来的那一轮按“要管家办的事”交给管家，其余的轮在回复里请用户对管家说。")
 
 
 # 条件回看 (on by default), where a check would be taken (``checks_allowed``): after REVISIT_RULE.

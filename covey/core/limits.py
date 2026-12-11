@@ -95,6 +95,9 @@ MEMORY_TITLE_CHARS = 40
 MEMORY_TEXT_CHARS = 200
 MEMORY_DECISION_CHARS = 600
 MEMORY_WHY_CHARS = 200
+# 字 of one rule the background model words from what the owner said (记忆自己长's turn by turn and weekly, 首次导入): one
+# figure for all three, so the same request is not written at 80 in one place and 30 in another.
+LEARNED_RULE_ZI = 80
 MEMORY_RULE_CAPS = MappingProxyType({
     "global": (15, 1200),
     "project": (10, 1000),

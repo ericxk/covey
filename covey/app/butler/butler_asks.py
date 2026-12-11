@@ -98,8 +98,7 @@ SCHEDULE_RULE = (
     "写清看哪里、怎么算正常、异常怎么办，结果交回这个话题还是由管家判断\"}，回复里说这件事交给管家了。"
     "本轮结束后 Bridge 把它连同用户这一轮的原话交给管家；管家看得到全部专项和话题，"
     "开新专项还是归进已有的由它判断，你不用猜有哪些专项。用户只是问要不要开、或这件事你自己能做，就不写。"
-    "周期任务只有管家能建：用户要按钟点反复做的事（“每天 9 点看一下”“每周五出周报”）这样交给管家，"
-    "不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果、或盯到出结果为止的，用到点回来看。")
+    "周期任务只有管家能建，不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果的用到点回来看。")
 # Added to RULE / SCHEDULE_RULE with 协作 on (core/turn_source.py enabled): ``back`` asks that the topics the butler opens or
 # hands it to give their result back here (交回, app/collab/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
 BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另开一个话题来做或审、请别的话题查清楚），ask_butler 里再加 "

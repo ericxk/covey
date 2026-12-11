@@ -496,8 +496,8 @@ class ReplyPreservationTest(unittest.TestCase):
         self.assertIn("写它不算修改工作区文件；用户要求不改文件时也照常写检查点", CHECKPOINT_RULES)
         rules = bridge_rules(backend_name="unit", workspace_name="unit", workdir=Path("."))
         self.assertNotIn("Keep replies concise and useful", rules)
-        self.assertIn("完整证据、分题宽表、逐文件清单和细节写进本地报告文件", rules)
-        self.assertIn("发到飞书的正文只挑影响判断的结论、关键依据和取舍用大白话讲清", rules)
+        self.assertIn("完整证据、宽表、逐项清单和长日志写进本地报告", rules)
+        self.assertIn("正文只留影响判断的结论、依据和取舍", rules)
         self.assertIn(CHECKPOINT_RULES, rules)
         self.assertIn("要确认之前，先把方案和决策背景写全", RESUME_REMINDERS)
 
