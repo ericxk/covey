@@ -1,8 +1,8 @@
 """用户消息的去向 (docs/architecture.md 用户消息的去向): where each message the owner sent went, as one read.
 
 A message that becomes a turn is found by its id in the job records (the job key is the message id); one that went into
-a running task is found by its job record's ``merged_into_job_id`` or its supplement's delivery record. What no such record
-says is written here, a small JSON in the message's own marker of ``inbound-messages/<sha256 of the id>`` (the empty file
+a running task is found by its job record's ``merged_into_job_id`` or its supplement's delivery record, whose topic the
+marker names (``supplement_topic``, noted before the words are sent). What no such record says is written here, a small JSON in the message's own marker of ``inbound-messages/<sha256 of the id>`` (the empty file
 app/clicks/card_routing.py claims against a second delivery; a restore does not hold it, maintenance drops it after 7 days): the
 fates ``ignored``, ``refused``, ``answer``, ``held_note``, ``stop_word``, ``supplement``, ``job``, ``not_queued``, ``error``, ``quick_ask``,
 ``yielded`` and ``lost``, with a reason.
@@ -214,24 +214,43 @@ def marker_row(raw) -> dict | None:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def classify(row, has_job, holder_alive) -> str:
+def classify(row, has_record, holder_alive) -> str:
     """What a delivery does with the marker holding ``row`` (``marker_row``): CLASSIFY_CLAIM, CLASSIFY_RECLAIM,
-    CLAIM_IN_FLIGHT or CLAIM_COMPLETED. ``has_job()`` (a job record keyed by the message id exists) and
-    ``holder_alive(row)`` (``_holder_alive``) are read only when the decision needs them: each reads the disk or /proc.
+    CLAIM_IN_FLIGHT or CLAIM_COMPLETED. ``has_record()`` (a record outside the marker commits the message:
+    ``committed_by_record``) and ``holder_alive(row)`` (``_holder_alive``) are read only when the decision needs them:
+    each reads the disk or /proc.
 
     The decision table of formal/CoveyFormal/Inbound.lean ``classify``, which proves what it promises: a message with a
-    job, a fate or a finished routing is never routed again, and a marker is taken over only when nothing was committed
-    and no live process holds it. tests/test_formal_inbound.py holds this function to that table."""
+    record, a fate or a finished routing is never routed again, and a marker is taken over only when nothing was
+    committed and no live process holds it. tests/test_formal_inbound.py holds this function to that table."""
     if row is None:
         return CLASSIFY_CLAIM
     if not row:
-        return CLAIM_COMPLETED if has_job() else CLASSIFY_RECLAIM
+        return CLAIM_COMPLETED if has_record() else CLASSIFY_RECLAIM
     row = {**_LEDGER_DEFAULTS, **row}
-    if row["completed"] or row["fate"] or has_job():
+    if row["completed"] or row["fate"] or has_record():
         return CLAIM_COMPLETED
     if row["in_flight"] is not True:
         return CLAIM_COMPLETED
     return CLAIM_IN_FLIGHT if holder_alive(row) else CLASSIFY_RECLAIM
+
+
+def committed_by_record(state_dir, message_id, row) -> bool:
+    """Whether a record outside the marker (``row``, its entry) commits the message: its job record (the job key is the
+    message id), or the delivery record of the supplement the marker names (``supplement_topic``) unless that says
+    refused, nothing sent. Read only.
+
+    app/butler/butler.py ``supplement`` names the topic before it sends the words. Should routing raise, or the process
+    die, between the send and noting the fate, the delivery record keeps the claim: the retried delivery is a duplicate,
+    where it would otherwise find the turn ended and make the words a new turn of their own (formal/CoveyFormal/Inbound.lean,
+    two routes)."""
+    if job_record(state_dir, message_id) is not None:
+        return True
+    topic = str(row.get("supplement_topic") or "")
+    if not topic:
+        return False
+    saved = read_delivery(delivery_path(state_dir, topic, str(message_id)))
+    return isinstance(saved, dict) and saved.get("status") != "refused"
 
 
 def held_by_live_holder(state_dir, message_id) -> bool:
@@ -241,7 +260,7 @@ def held_by_live_holder(state_dir, message_id) -> bool:
     found = entry(state_dir, message_id)
     if not found:
         return False
-    return classify(found, lambda: bool(job_record(state_dir, message_id)), _holder_alive) == CLAIM_IN_FLIGHT
+    return classify(found, lambda: committed_by_record(state_dir, message_id, found), _holder_alive) == CLAIM_IN_FLIGHT
 
 
 def _classify_or_reclaim_locked(state_dir, message_id, path: Path, event=None) -> ClaimOutcome:
@@ -251,7 +270,7 @@ def _classify_or_reclaim_locked(state_dir, message_id, path: Path, event=None) -
             row = marker_row(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             row = None
-        decision = classify(row, lambda: bool(job_record(state_dir, message_id)), _holder_alive)
+        decision = classify(row, lambda: committed_by_record(state_dir, message_id, row), _holder_alive)
         if decision == CLASSIFY_CLAIM:
             payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
             if claim_once(path.parent, path.name, payload):
@@ -301,14 +320,15 @@ def finish_claim(state_dir, message_id) -> None:
 
 
 def release_if_uncommitted(state_dir, message_id) -> bool:
-    """Remove an in-flight claim after a pre-side-effect handler error when neither a fate nor a job was recorded."""
+    """Remove an in-flight claim after a pre-side-effect handler error when neither a fate nor a record
+    (``committed_by_record``) commits the message."""
     if not state_dir or not message_id:
         return False
     path = marker(state_dir, message_id)
     try:
         with shared_file_lock(path):
             row = {**_LEDGER_DEFAULTS, **entry(state_dir, message_id)}
-            if row["completed"] or row["fate"] or job_record(state_dir, message_id):
+            if row["completed"] or row["fate"] or committed_by_record(state_dir, message_id, row):
                 return False
             path.unlink(missing_ok=True)
             return True
@@ -328,13 +348,13 @@ def reclaim_abandoned(state_dir, message_id, event=None) -> bool:
 
 
 def lost_before(state_dir, message_id, now=None) -> bool:
-    """Whether the message was taken in earlier, long enough ago, and never handled (no fate, no job): a duplicate of
+    """Whether the message was taken in earlier, long enough ago, and never handled (no fate, no record): a duplicate of
     it now, a replay after a restart, finds it so. The caller marks it ``lost`` and tells the owner once."""
     found = entry(state_dir, message_id)
     now = time.time() if now is None else now
     return bool(found) and not found.get("completed") and not found.get("fate") \
         and not _holder_alive(found) \
-        and now - float(found.get("at") or now) > STALE_SECONDS and not job_record(state_dir, message_id)
+        and now - float(found.get("at") or now) > STALE_SECONDS and not committed_by_record(state_dir, message_id, found)
 
 
 def job_record(state_dir, key) -> dict | None:
@@ -400,6 +420,11 @@ def where(state_dir, message_id, now=None) -> dict:
             if record.get("status") == "cancelled" and record.get("status_message"):
                 out["says"] += f"。{record['status_message']}"
         return out
+    sent_into = str(found.get("supplement_topic") or "")
+    if not fate and sent_into and committed_by_record(state, message_id, found):
+        # Sent into a turn, its fate not noted (routing raised, or the process died, right after): as if it were.
+        saved = read_delivery(delivery_path(state, sent_into, str(message_id))) or {}
+        fate, found = "supplement", {**found, "topic_id": sent_into, "job_id": saved.get("job_id")}
     if fate in ("supplement", "job") and found.get("job_id"):
         topic_id = found.get("topic_id", "")
         out.update(kind=fate, job_id=found.get("job_id"), topic_id=topic_id, topic=place(state, topic_id))

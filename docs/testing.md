@@ -123,7 +123,8 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 入站消息认领、调度器派发和任务状态合并在 `formal/` 里各有一份 Lean 4 模型（[formal/README.md](../formal/README.md)）。模型证明决策规则的性质，`tests/test_formal_*.py` 把代码和模型绑在一起：决策表和排队情形逐个对拍（用例由 `lake exe export` 导出到 `tests/golden/formal/`），再用 hypothesis 随机生成更长的事件序列（任务状态合并的取值域小，直接逐个穷举），检查模型证明过的几条规则在真实代码上也成立。
 
 - hypothesis 是测试依赖（`pyproject.toml` 的 `test`），CI 会装；本机没装时这几个用例跳过，不影响别的测试。
-- 改 `covey/core/inbound_ledger.py` 的 `classify`、`covey/core/scheduler.py` 的 `memory_eligible` 或 `dispatch_pass`、`covey/core/statuses.py` 的转换表或 `merge_job_record` 时，先改模型、过证明、重新导出用例，再改代码。
+- 模型本身（证明、公理审计、穷举、导出的用例和仓库里的是否一致）用 `python3 -B scripts/formal_check.py` 检查，要装 Lean；CI 里是单独的 Formal models 工作流（`.github/workflows/formal.yml`），只在改到 `formal/`、导出的用例、`tests/test_formal_*.py` 或三个被建模的核心文件时跑，不拖慢普通 PR。
+- 改 `covey/core/inbound_ledger.py` 的认领判定（`classify`、`committed_by_record`、`release_if_uncommitted`）、`covey/app/butler/butler.py` 的 `supplement` 里写明话题、送补充、记去向的先后、`covey/core/scheduler.py` 的 `memory_eligible` 或 `dispatch_pass`、`covey/core/statuses.py` 的转换表或 `merge_job_record` 时，照 [formal/README.md 日常同步](../formal/README.md#日常同步) 做：只是重构就跑 `tests/test_formal_*.py`；有意改规则先改模型、`formal_check.py --write` 重导用例，再改代码。
 
 ### 搬模块进子包
 

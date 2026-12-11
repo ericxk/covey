@@ -13,7 +13,12 @@ marker's lock and says what this delivery does (`classify` below, the same decis
 Two parts:
 * `classify` and the facts about it, proved for every marker;
 * a model of processes delivering one message, explored step by step for the two promises the ledger makes: one
-  routing at a time, and the message's effect done once.
+  routing at a time, and the message's effect done once (formal/Check.lean runs the explorations).
+
+What commits a message besides its marker (`recorded`) is a record keyed by its id: its job record, or the delivery
+record of the supplement the marker names (`committed_by_record`). The marker names the supplement's topic before the
+words are sent; before it did (`Config.named := false`), two routings of one message that took different routes, a
+supplement into the running turn and then, that turn having ended, a new turn, did the words twice.
 -/
 
 namespace CoveyFormal.Inbound
@@ -40,13 +45,14 @@ inductive Outcome where
   | completed
 deriving DecidableEq, Repr, Hashable
 
-/-- `_classify_or_reclaim_locked`, one pass. `hasJob`: `jobs/<message id>` exists. `alive`: the in-flight record's
-process is still the same live process (`_holder_alive`). -/
+/-- `_classify_or_reclaim_locked`, one pass. `recorded`: a record outside the marker commits the message
+(`committed_by_record`: `jobs/<message id>`, or the delivery record of the supplement the marker names). `alive`: the
+in-flight record's process is still the same live process (`_holder_alive`). -/
 def classify : Marker → Bool → Bool → Outcome
   | .absent, _, _ => .claim
-  | .blank, hasJob, _ => if hasJob then .completed else .reclaim
-  | .row c f i, hasJob, alive =>
-    if c || f || hasJob then .completed
+  | .blank, recorded, _ => if recorded then .completed else .reclaim
+  | .row c f i, recorded, alive =>
+    if c || f || recorded then .completed
     else if !i then .completed
     else if alive then .inFlight
     else .reclaim
@@ -56,7 +62,7 @@ def markers : List Marker :=
 
 /-! ## Facts about the decision table -/
 
-/-- A message with a job, a fate or a finished routing is never routed again. -/
+/-- A message with a record, a fate or a finished routing is never routed again. -/
 theorem committed_is_completed (m : Marker) (alive : Bool) (h : m ≠ .absent) :
     classify m true alive = .completed := by
   cases m with
@@ -64,30 +70,30 @@ theorem committed_is_completed (m : Marker) (alive : Bool) (h : m ≠ .absent) :
   | blank => rfl
   | row c f i => simp [classify]
 
-theorem done_row_is_completed (c f i hasJob alive : Bool) (h : c = true ∨ f = true) :
-    classify (.row c f i) hasJob alive = .completed := by
+theorem done_row_is_completed (c f i recorded alive : Bool) (h : c = true ∨ f = true) :
+    classify (.row c f i) recorded alive = .completed := by
   rcases h with h | h <;> simp [classify, h]
 
 /-- A delivery takes over a marker only when nothing was committed and nobody live holds it: a blank marker (which
 names no holder), or an in-flight record whose process is gone. -/
-theorem reclaim_only_uncommitted (m : Marker) (hasJob alive : Bool) (h : classify m hasJob alive = .reclaim) :
-    hasJob = false ∧ (m = .blank ∨ (m = .row false false true ∧ alive = false)) := by
+theorem reclaim_only_uncommitted (m : Marker) (recorded alive : Bool) (h : classify m recorded alive = .reclaim) :
+    recorded = false ∧ (m = .blank ∨ (m = .row false false true ∧ alive = false)) := by
   cases m with
   | absent => simp [classify] at h
-  | blank => cases hasJob <;> simp_all [classify]
-  | row c f i => cases c <;> cases f <;> cases i <;> cases hasJob <;> cases alive <;> simp_all [classify]
+  | blank => cases recorded <;> simp_all [classify]
+  | row c f i => cases c <;> cases f <;> cases i <;> cases recorded <;> cases alive <;> simp_all [classify]
 
 /-- A live holder is never taken over. -/
-theorem live_holder_kept (hasJob : Bool) :
-    classify (.row false false true) hasJob true ≠ .reclaim := by
-  cases hasJob <;> simp [classify]
+theorem live_holder_kept (recorded : Bool) :
+    classify (.row false false true) recorded true ≠ .reclaim := by
+  cases recorded <;> simp [classify]
 
 /-! ## Processes delivering one message -/
 
 /-- How a route's effect is recorded. `job`: a job record keyed by the message id is written with it (a new turn).
 `keyed`: the effect keeps a record of its own keyed by the message id and does nothing the second time (a supplement's
-delivery record, an answer's question record); its fate is noted later. `apart`: the effect has no such record and its
-fate is noted later. -/
+delivery record); its fate is noted later, and the record commits the message only when the marker names it
+(`Config.named`). `apart`: the effect has no such record and its fate is noted later. -/
 inductive Effect where
   | job
   | keyed
@@ -125,6 +131,9 @@ structure Config where
   crashes : Bool := true
   /-- An older release's process claims with a bare marker (`claim_once` without a payload) and routes. -/
   legacy : Bool := false
+  /-- The marker names a keyed effect's record before the effect (`supplement_topic`), so that record commits the
+  message as a job record does. `false` is the ledger before it did. -/
+  named : Bool := true
 
 def St.proc (s : St) (p : Nat) : Proc := s.procs.getD p {}
 
@@ -136,11 +145,21 @@ def holderAlive (cfg : Config) (s : St) : Bool :=
   | none => false
   | some (p, e) => (s.proc p).alive && (!cfg.procStart || (s.proc p).epoch == e)
 
-/-- `release_if_uncommitted`: the marker goes unless it says the message was finished, given a fate, or a job. -/
-def release (s : St) : St :=
+/-- `committed_by_record`: a job record, or a keyed effect's record the marker names. -/
+def St.recorded (cfg : Config) (s : St) : Bool := s.hasJob || (cfg.named && s.keyedDone)
+
+/-- `release_if_uncommitted`: the marker goes unless it says the message was finished or given a fate, or a record
+commits it. -/
+def release (cfg : Config) (s : St) : St :=
   match s.marker with
-  | .row c f _ => if c || f || s.hasJob then s else { s with marker := .absent, holder := none }
-  | _ => if s.hasJob then s else { s with marker := .absent, holder := none }
+  | .row c f _ => if c || f || s.recorded cfg then s else { s with marker := .absent, holder := none }
+  | _ => if s.recorded cfg then s else { s with marker := .absent, holder := none }
+
+/-- `release_if_uncommitted` never removes the marker of a message a record commits: the retried delivery finds it and
+is a duplicate (with `committed_is_completed`). -/
+theorem release_keeps_recorded (cfg : Config) (s : St) (h : s.recorded cfg = true) : release cfg s = s := by
+  unfold release
+  cases hm : s.marker <;> simp [h]
 
 def steps (cfg : Config) (s : St) : List (String × St) :=
   (List.range s.procs.length).flatMap fun p =>
@@ -150,7 +169,7 @@ def steps (cfg : Config) (s : St) : List (String × St) :=
         marker := .row false false true, holder := some (p, me.epoch) }
     let deliver : List (String × St) :=
       if !me.alive || me.routing then [] else
-      match classify s.marker s.hasJob (holderAlive cfg s) with
+      match classify s.marker (s.recorded cfg) (holderAlive cfg s) with
       | .claim => [(s!"p{p} delivers: claims", claimed s)]
       | .reclaim => [(s!"p{p} delivers: reclaims", claimed s)]
       | _ => []
@@ -183,7 +202,7 @@ def steps (cfg : Config) (s : St) : List (String × St) :=
       [(s!"p{p} finishes the claim", { (s.setProc p fun q => { q with routing := false }) with marker := marker })]
     let raise : List (String × St) :=
       if !(cfg.raises && me.alive && me.routing) then [] else
-      [(s!"p{p} raises: release_if_uncommitted", release (s.setProc p fun q => { q with routing := false }))]
+      [(s!"p{p} raises: release_if_uncommitted", release cfg (s.setProc p fun q => { q with routing := false }))]
     let crash : List (String × St) :=
       if !cfg.crashes then [] else
       if me.alive then [(s!"p{p} dies", s.setProc p fun q => { q with alive := false, routing := false })]

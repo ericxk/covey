@@ -13,18 +13,21 @@ import unittest
 from unittest import mock
 
 from support import REPO
+from support.formal import out_of_sync
 
 from covey.core import statuses
 
 GOLDEN = REPO / "tests" / "golden" / "formal"
 STATUSES = sorted(statuses.JOB_TRANSITIONS)
 MISSING = object()
+SYNC = out_of_sync("core/statuses.py", "JobStatus.lean")
 
 
 class TransitionTableTest(unittest.TestCase):
     def test_the_table_is_the_models(self):
         model = json.loads((GOLDEN / "job_transitions.json").read_text(encoding="utf-8"))
-        self.assertEqual({state: set(following) for state, following in model.items()}, statuses.JOB_TRANSITIONS)
+        self.assertEqual({state: set(following) for state, following in model.items()}, statuses.JOB_TRANSITIONS,
+                         SYNC)
 
     def test_a_repair_does_not_take_an_interrupted_job_back_to_running(self):
         """The model's counterexample without the ``not in RUNNING`` check: a record whose execution_status said running
@@ -64,14 +67,14 @@ class MergeTheoremsTest(unittest.TestCase):
         result = statuses.merge_job_record(current, fields)["status"]
         if old not in statuses.ENDED:
             return
-        self.assertNotIn(result, statuses.RUNNING, f"an ended job went back: {current} + {fields}")
+        self.assertNotIn(result, statuses.RUNNING, f"an ended job went back: {current} + {fields}. {SYNC}")
         if result == old:
             return
         guard = current.get("policy_guard_finalized") or fields.get("policy_guard_finalized")
         continued = old == "failed" and result == "continued" and bool(fields.get("resumed_by"))
         repaired = old in {"failed", "interrupted"} and fields.get("delivery_ok") is True \
             and result == current.get("execution_status", "done")
-        self.assertTrue(guard or continued or repaired, f"{old} -> {result}: {current} + {fields}")
+        self.assertTrue(guard or continued or repaired, f"{old} -> {result}: {current} + {fields}. {SYNC}")
         if guard:
             self.assertEqual(result, "cancelled")
 

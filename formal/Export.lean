@@ -3,7 +3,7 @@ import CoveyFormal
 /-!
 `lake exe export <dir>` writes what the models decide, case by case, as JSON in `<dir>` (the repository's
 `tests/golden/formal/`): the Python tests hold the code to these answers (tests/test_formal_*.py). Run it again
-after changing a model, then compress the dispatch cases with `xz -9e` (see formal/README.md).
+after changing a model: `python3 -B scripts/formal_check.py --write` does, and compresses the dispatch cases.
 -/
 
 open CoveyFormal
@@ -25,9 +25,9 @@ def outcomeName : Inbound.Outcome → String
   | .claim => "claim" | .reclaim => "reclaim" | .inFlight => "in_flight" | .completed => "completed"
 
 def inboundCases : String :=
-  jsonList <| Inbound.markers.flatMap fun m => [false, true].flatMap fun job => [false, true].map fun alive =>
-    s!"\{\"marker\": {markerJson m}, \"has_job\": {jsonBool job}, \"alive\": {jsonBool alive}, " ++
-    s!"\"outcome\": {quote (outcomeName (Inbound.classify m job alive))}}"
+  jsonList <| Inbound.markers.flatMap fun m => [false, true].flatMap fun recorded => [false, true].map fun alive =>
+    s!"\{\"marker\": {markerJson m}, \"recorded\": {jsonBool recorded}, \"alive\": {jsonBool alive}, " ++
+    s!"\"outcome\": {quote (outcomeName (Inbound.classify m recorded alive))}}"
 
 /-! ## The job status table -/
 

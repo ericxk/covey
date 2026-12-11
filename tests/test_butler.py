@@ -25,7 +25,7 @@ from covey.app.butler import compact_runner, idle_compaction
 from covey.app.butler import butler as session
 from covey.backends.claude.compaction import command as compaction_command
 from covey.backends.claude.argv import stream_argv, turn_env
-from covey.core import butler, butler_settings, principles
+from covey.core import butler, butler_settings, inbound_ledger, principles
 from covey.core.harness import HarnessCapabilities
 from covey.core.checkpoint import DELIVERY_RULE, IMAGES_RULE, STEPS_RULE, checkpoint_rules
 from covey.core.harness import RunResult
@@ -874,6 +874,16 @@ class HoldTest(ButlerUnifiedCase):
         self.assertEqual(self.butler_jobs(), [job])
         self.assertIn('帮我看看这张卡', job.prompt_text)
         self.assertEqual(job.start_held_until, 0)
+
+    def test_words_that_joined_the_held_request_are_noted_before_the_hold_is_settled(self):
+        # Noted as soon as they went in: routing that raises after it leaves the claim committed, and the retry a duplicate.
+        self.send('om_1', '[转发的卡片]', **self.FORWARD)
+        with mock.patch.object(self.app.butler, 'settle_pending_bare', side_effect=OSError('disk')):
+            with self.assertRaises(OSError):
+                self.send('om_2', '帮我看看这张卡', message_type='text')
+        self.assertEqual(inbound_ledger.entry(self.state, 'om_2').get('fate'), 'supplement')
+        self.send('om_2', '帮我看看这张卡', message_type='text')
+        self.assertEqual(self.butler_jobs(), [self.job_of('om_1')])
 
     def test_the_you_asked_block_shows_the_words_the_owner_added(self):
         # S7 (T444, 2026-11-08): the block showed the link that started the turn, not what he asked.

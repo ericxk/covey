@@ -924,6 +924,7 @@
 - 动了扩展里用隔离解释器的后端或它导入的 `core/` 模块：再按扩展自己的 README 用那个解释器跑它的测试和 `--check-runtime`。核心测试另在 `COVEY_EXTENSIONS=''` 下跑一次全量，确认没有扩展也过。
 - 不改行为的改动：改前在基线上录两次 `scripts/golden_trace.py record`，改后录一次再 `compare --noise`；搬模块前跑 `scripts/test_map.py patches <模块>`，看哪些测试按旧路径打补丁（`docs/testing.md` 副作用轨迹与补丁清单）。
 - 新测试在旧代码上该失败：`scripts/test_map.py prove --base <提交>`；部署用 `scripts/deploy_bridge.sh`（先 `--check-only`）。
+- 改到 `formal/` 建了模型的规则（`core/inbound_ledger.py` 的认领判定、`app/butler/butler.py` 的 `supplement` 里送补充和记去向的先后、`core/scheduler.py` 的派发、`core/statuses.py` 的转换表和 `merge_job_record`）：只是重构就跑 `tests/test_formal_*.py`，失败说明代码改坏了规则；有意改规则先改模型，再 `python3 -B scripts/formal_check.py --write` 重导 `tests/golden/formal/`（要装 Lean），见 [formal/README.md 日常同步](formal/README.md#日常同步)。CI 的 Formal models 工作流只在这些文件变动时跑。
 - 改卡片或网页的样子：先照 [docs/ui.md 第 12 节](docs/ui.md#12-改外观先选样张) 出样张让用户点选；`tests/test_ui_rules.py`（[拍板记录](docs/ui.md#13-拍板记录)）不过就是把定好的样子改回去了，不靠 `GOLDEN_CARDS=update` 绕过。
 - 改公共核心或 `runs/` 协议（规则 10）：先跑 `scripts/cross_release.py run --old <现网 release> --out <目录>` 再 `compare`；`tests/golden/run_dir.json` 有 diff 就是改了协议（`docs/testing.md` 任务进程协议与跨版本检查）。
 - 新读环境变量或加命令行参数：在 `docs/configuration.md` 的「环境变量与选项一览」加一行（`test_structure` 的 `InventoryTest` 核对）。

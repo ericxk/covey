@@ -569,24 +569,29 @@ class Butler:
             return fresh() if fresh is not None and target is not None else False
         if steering.steer_stage(job) == "paused":
             return False
+        # The message's marker names the topic before the words go: should routing raise, or the process die, after they
+        # went and before their fate is noted, their delivery record there keeps the claim (core/inbound_ledger.py
+        # committed_by_record) and a delivery of the message again is a duplicate, never a new turn of the same words
+        # once this one has ended. The fate is noted as soon as they went in, before anything else can raise.
+        inbound_ledger.note(ctx.state_dir, message, supplement_topic=job.topic_id)
+        requeue = {"text": content or prompt, "prompt": prompt, **({"sender_id": sender} if sender else {})}
         try:
-            requeue = {"text": content or prompt, "prompt": prompt, **({"sender_id": sender} if sender else {})}
             saved = steering.deliver_steer(ctx, job, prompt, message, asked="" if bare else message_words(prompt),
                                            requeue=requeue)
-            if job.start_held_until and (saved or {}).get("merged"):
-                job.start_held_until = time.time() + contract.HOLD_SECONDS if bare else 0
-                self.runtime.log(f"main thread hold {'renewed' if bare else 'released'} job=#{job.job_id}")
-                if not bare:
-                    self.settle_pending_bare(chat, job)
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
-            app.reply(ctx, chat, SUPPLEMENT_UNCERTAIN, app.key("main-supplement", message))
             inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)
+            app.reply(ctx, chat, SUPPLEMENT_UNCERTAIN, app.key("main-supplement", message))
             return True
         except SteerRefused as exc:
             self.runtime.log(f"main thread supplement queued instead job=#{job.job_id}: {exc}")
             return fresh() if fresh is not None else False
         inbound_ledger.note(ctx.state_dir, message, "supplement", topic_id=job.topic_id, job_id=job.job_id)
+        if job.start_held_until and (saved or {}).get("merged"):
+            job.start_held_until = time.time() + contract.HOLD_SECONDS if bare else 0
+            self.runtime.log(f"main thread hold {'renewed' if bare else 'released'} job=#{job.job_id}")
+            if not bare:
+                self.settle_pending_bare(chat, job)
         if target is not None:
             self.tracks.noted("merged", chat, message, ctx=ctx, app=app)
         elif is_feishu_message_id(message):

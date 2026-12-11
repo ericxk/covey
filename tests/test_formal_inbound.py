@@ -3,36 +3,43 @@
 ``classify`` answers every marker as the model's decision table does (tests/golden/formal/inbound_classify.json,
 written by ``lake exe export``). Then the real ledger is driven by two processes that deliver the same message, route
 it, finish, raise, die and start again with the same pid (hypothesis picks the order): the model's promises hold on the
-real functions. One routing at a time; a message with a job, a fate or a finished routing is never routed again; and
-its effect is done once, as long as the message's route records its effect with a job or keys it by the message id.
-The last test is the model's counterexample for an effect that is neither: it is done twice, which is why every route
-must be one or the other."""
+real functions. One routing at a time; a message with a job, a fate, a finished routing or a supplement that went in is
+never routed again; and its effect is done once, also when two routings of it take different routes (a supplement into
+the running turn, then a new turn once that turn ended). The last tests are the model's counterexamples: an effect
+recorded nowhere is done twice, which is why every route must write a job record or a record keyed by the message id;
+and the two routes, which the marker naming the supplement's topic before it is sent closes.
+
+A failure here means the code and the model went apart: formal/README.md 日常同步 says what to do."""
 from __future__ import annotations
 
 import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO
+from support.formal import out_of_sync
 from support.records import state_dir, write_job
 
 from covey.core import inbound_ledger as ledger
+from covey.core.deliveries import delivery_path, read_delivery, save_delivery
 
 try:
     from hypothesis import HealthCheck, settings
     from hypothesis import strategies as st
-    from hypothesis.stateful import (RuleBasedStateMachine, initialize, invariant, precondition, rule,
-                                     run_state_machine_as_test)
+    from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule, run_state_machine_as_test
 except ImportError:  # hypothesis is a test dependency (CI installs it); without it the stateful case is skipped.
     RuleBasedStateMachine = None
 
 GOLDEN = REPO / "tests" / "golden" / "formal"
 MESSAGE = "om_formal_inbound_0001"
+TOPIC = "t-formal"
+SYNC = out_of_sync("core/inbound_ledger.py", "Inbound.lean")
 WANT = {"claim": ledger.CLASSIFY_CLAIM, "reclaim": ledger.CLASSIFY_RECLAIM, "in_flight": ledger.CLAIM_IN_FLIGHT,
         "completed": ledger.CLAIM_COMPLETED}
 
@@ -40,7 +47,7 @@ WANT = {"claim": ledger.CLASSIFY_CLAIM, "reclaim": ledger.CLASSIFY_RECLAIM, "in_
 class DecisionTableTest(unittest.TestCase):
     def test_classify_answers_every_marker_as_the_model_does(self):
         cases = json.loads((GOLDEN / "inbound_classify.json").read_text(encoding="utf-8"))
-        self.assertEqual(len(cases), 40)
+        self.assertEqual(len(cases), 40, SYNC)
         for case in cases:
             marker = case["marker"]
             if marker == "absent":
@@ -51,8 +58,8 @@ class DecisionTableTest(unittest.TestCase):
                 row = {"completed": marker["completed"], "fate": "job" if marker["fate"] else "",
                        "in_flight": marker["in_flight"], "pid": 4242}
             with self.subTest(case=case):
-                got = ledger.classify(row, lambda: case["has_job"], lambda _row: case["alive"])
-                self.assertEqual(got, WANT[case["outcome"]])
+                got = ledger.classify(row, lambda: case["recorded"], lambda _row: case["alive"])
+                self.assertEqual(got, WANT[case["outcome"]], SYNC)
 
     def test_a_marker_is_read_as_the_model_reads_it(self):
         self.assertIsNone(ledger.marker_row(None))
@@ -61,21 +68,21 @@ class DecisionTableTest(unittest.TestCase):
                 self.assertEqual(ledger.marker_row(raw), {})
         self.assertEqual(ledger.marker_row('{"in_flight": true}'), {"in_flight": True})
 
-    def test_liveness_and_the_job_record_are_read_only_when_the_decision_needs_them(self):
+    def test_liveness_and_the_records_are_read_only_when_the_decision_needs_them(self):
         asked = []
 
-        def has_job():
-            asked.append("job")
+        def has_record():
+            asked.append("record")
             return False
 
         def alive(_row):
             asked.append("alive")
             return True
 
-        self.assertEqual(ledger.classify({"completed": True}, has_job, alive), ledger.CLAIM_COMPLETED)
+        self.assertEqual(ledger.classify({"completed": True}, has_record, alive), ledger.CLAIM_COMPLETED)
         self.assertEqual(asked, [])
-        self.assertEqual(ledger.classify({"in_flight": True}, has_job, alive), ledger.CLAIM_IN_FLIGHT)
-        self.assertEqual(asked, ["job", "alive"])
+        self.assertEqual(ledger.classify({"in_flight": True}, has_record, alive), ledger.CLAIM_IN_FLIGHT)
+        self.assertEqual(asked, ["record", "alive"])
 
 
 class Processes:
@@ -105,15 +112,31 @@ class Processes:
 
 
 def committed(state, message) -> bool:
+    """Whether the message was routed for good: a fate, a finished routing, a job record, or a supplement of it that went
+    (or may have gone) into the turn: its delivery record, refused meaning nothing was sent."""
     found = ledger.entry(state, message)
-    return bool(found.get("completed") or found.get("fate")) or ledger.job_record(state, message) is not None
+    saved = read_delivery(delivery_path(state, TOPIC, message))
+    return (bool(found.get("completed") or found.get("fate")) or ledger.job_record(state, message) is not None
+            or (saved is not None and saved.get("status") != "refused"))
+
+
+def supplement(state, message, status="sent") -> bool:
+    """app/butler/butler.py ``supplement`` sending the message into TOPIC's running turn: the marker names the topic, then
+    the delivery record is written and the words sent (``Steering.deliver_steer``). A second time finds the record and
+    sends nothing. Whether it sent the words now."""
+    ledger.note(state, message, supplement_topic=TOPIC)
+    path = delivery_path(state, TOPIC, message)
+    if read_delivery(path) is not None:
+        return False
+    save_delivery(path, {"status": status, "topic_id": TOPIC, "mid": message, "job_id": 1, "job_key": "om_turn"})
+    return status != "refused"
 
 
 if RuleBasedStateMachine is not None:
     class ClaimMachine(RuleBasedStateMachine):
-        """Processes deliver one message again and again. ``effects`` counts what routing it did. The message has one
-        route for the run: a new turn (a job record keyed by the message id) or a keyed effect (a supplement's delivery
-        record) that does nothing the second time."""
+        """Processes deliver one message again and again. ``effects`` counts what routing it did. Each routing picks its
+        route afresh, as the real one may change between deliveries (the turn it went into ended meanwhile): a new turn
+        (a job record keyed by the message id) or a supplement into the topic's running turn (``supplement``)."""
 
         base = None  # Set by the test case: each run gets a state directory of its own under it.
 
@@ -122,10 +145,8 @@ if RuleBasedStateMachine is not None:
             self.state = Path(tempfile.mkdtemp(dir=self.base))
             self.procs = Processes()
             self.routing = [False, False]
-            self.effected = [False, False]
+            self.route = ["", ""]  # The fate each process's routing notes: "job" or "supplement" once it routed.
             self.effects = 0
-            self.keyed = False
-            self.keyed_done = False
             self.patchers = self.procs.patches()
             for patcher in self.patchers:
                 patcher.start()
@@ -147,33 +168,29 @@ if RuleBasedStateMachine is not None:
             was = committed(self.state, MESSAGE)
             outcome = ledger.claim_in_flight(self.state, MESSAGE, event={"message_id": MESSAGE, "chat_id": "oc_formal"})
             if was:
-                assert outcome.state == ledger.CLAIM_COMPLETED, f"routed again after it was committed: {outcome}"
+                assert outcome.state == ledger.CLAIM_COMPLETED, f"routed again after it was committed: {outcome}. {SYNC}"
             if outcome.claimed:
-                self.routing[p], self.effected[p] = True, False
+                self.routing[p], self.route[p] = True, ""
 
-        @initialize(keyed=st.booleans())
-        def route(self, keyed):
-            self.keyed = keyed
-
-        @rule(p=st.integers(0, 1))
-        def effect(self, p):
-            if not self.routing[p] or self.effected[p]:
+        @rule(p=st.integers(0, 1), into_turn=st.booleans())
+        def effect(self, p, into_turn):
+            """This routing's route: a supplement into the running turn, or a new turn."""
+            if not self.routing[p] or self.route[p]:
                 return
             self.act(p)
-            self.effected[p] = True
-            if self.keyed:
-                if not self.keyed_done:
-                    self.keyed_done = True
-                    self.effects += 1
+            if into_turn:
+                self.route[p] = "supplement"
+                self.effects += supplement(self.state, MESSAGE)
             else:
-                write_job(self.state, MESSAGE, status="queued", chat_id="oc_formal", topic_id="t-formal")
+                self.route[p] = "job"
+                write_job(self.state, MESSAGE, status="queued", chat_id="oc_formal", topic_id=TOPIC)
                 self.effects += 1
 
         @rule(p=st.integers(0, 1))
         def note(self, p):
-            if self.routing[p] and self.effected[p]:
+            if self.routing[p] and self.route[p]:
                 self.act(p)
-                ledger.note(self.state, MESSAGE, "supplement")
+                ledger.note(self.state, MESSAGE, self.route[p], topic_id=TOPIC, job_id=1)
 
         @rule(p=st.integers(0, 1))
         def finish(self, p):
@@ -205,11 +222,11 @@ if RuleBasedStateMachine is not None:
         @invariant()
         def one_routing(self):
             live = [p for p in (0, 1) if self.routing[p] and self.procs.rows[p].alive]
-            assert len(live) <= 1, f"two processes route the message: {live}"
+            assert len(live) <= 1, f"two processes route the message: {live}. {SYNC}"
 
         @invariant()
         def effect_done_once(self):
-            assert self.effects <= 1, f"the message's effect was done {self.effects} times"
+            assert self.effects <= 1, f"the message's effect was done {self.effects} times. {SYNC}"
 
 
 @unittest.skipIf(RuleBasedStateMachine is None, "hypothesis is not installed (pip install hypothesis)")
@@ -222,6 +239,15 @@ class ClaimModelTest(unittest.TestCase):
 
 
 class ModelCounterexampleTest(unittest.TestCase):
+    def claimed(self):
+        state = state_dir(self)
+        procs = Processes()
+        for patcher in procs.patches():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.assertTrue(ledger.claim_in_flight(state, MESSAGE, event={"message_id": MESSAGE}).claimed)
+        return state
+
     def test_an_effect_neither_recorded_nor_keyed_is_done_again_after_routing_raised(self):
         """formal/CoveyFormal/Inbound.lean finds this in five steps: claim, an effect with no record of its own, routing
         raises before the fate is noted, release_if_uncommitted removes the marker, the retried delivery claims it."""
@@ -243,6 +269,29 @@ class ModelCounterexampleTest(unittest.TestCase):
         ledger.note(state, MESSAGE, "supplement")
         ledger.finish_claim(state, MESSAGE)
         self.assertEqual(ledger.claim_in_flight(state, MESSAGE).state, ledger.CLAIM_COMPLETED)
+
+    def test_a_supplement_that_went_in_is_not_a_new_turn_after_routing_raised(self):
+        """The model's five steps of two routes (``named := false``): claim, the supplement goes into the running turn,
+        routing raises before its fate is noted, and the retried delivery, that turn having ended, would be a new turn.
+        The marker names the supplement's topic before it is sent: its delivery record there commits the message as a job
+        record does, the claim is kept and the retry is a duplicate."""
+        state = self.claimed()
+        self.assertTrue(supplement(state, MESSAGE))
+        self.assertFalse(ledger.release_if_uncommitted(state, MESSAGE), SYNC)
+        self.assertEqual(ledger.claim_in_flight(state, MESSAGE).state, ledger.CLAIM_COMPLETED, SYNC)
+        self.assertFalse(ledger.lost_before(state, MESSAGE, now=time.time() + ledger.STALE_SECONDS + 1))
+        found = ledger.where(state, MESSAGE)
+        self.assertEqual((found["kind"], found["topic_id"], found["job_id"]), ("supplement", TOPIC, 1))
+
+    def test_a_supplement_that_may_have_gone_in_commits_the_message_and_a_refused_one_does_not(self):
+        for status, kept in (("submitting", True), ("held", True), ("sent", True), ("read", True), ("uncertain", True),
+                             ("refused", False)):
+            with self.subTest(status=status):
+                state = self.claimed()
+                supplement(state, MESSAGE, status=status)
+                self.assertEqual(ledger.release_if_uncommitted(state, MESSAGE), not kept, SYNC)
+                again = ledger.claim_in_flight(state, MESSAGE).state
+                self.assertEqual(again, ledger.CLAIM_COMPLETED if kept else ledger.CLAIM_CLAIMED, SYNC)
 
 
 if __name__ == "__main__":

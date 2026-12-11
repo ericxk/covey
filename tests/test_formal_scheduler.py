@@ -14,6 +14,7 @@ import unittest
 from types import SimpleNamespace
 
 from support import REPO
+from support.formal import out_of_sync
 
 from covey.core import scheduler
 
@@ -26,6 +27,7 @@ except ImportError:  # hypothesis is a test dependency (CI installs it); without
 GOLDEN = REPO / "tests" / "golden" / "formal"
 NOW = 1_800_000_000.0
 CHAT = "oc_formal"
+SYNC = out_of_sync("core/scheduler.py", "Scheduler.lean")
 
 
 def job_of(code: str, number: int):
@@ -45,7 +47,7 @@ def key(topic) -> tuple:
 class DispatchVectorsTest(unittest.TestCase):
     def test_a_pass_starts_what_the_model_starts(self):
         cases = json.loads(lzma.open(GOLDEN / "scheduler_dispatch.json.xz").read())
-        self.assertEqual(len(cases), 2808)
+        self.assertEqual(len(cases), 2808, SYNC)
         for queue, running, max_workers, checked, blocked, started, unchecked in cases:
             pending = [job_of(code, i) for i, code in enumerate(queue)]
             active = [(key(code[0]), code[1] == "k") for code in running]
@@ -53,8 +55,8 @@ class DispatchVectorsTest(unittest.TestCase):
                 pending, active, max_workers, NOW, True, {key(t) for t in checked}, {key(t) for t in blocked},
                 lambda job: job.keeps)
             with self.subTest(queue=queue, running=running, max_workers=max_workers, checked=checked, blocked=blocked):
-                self.assertEqual([job.number for job in got], started)
-                self.assertEqual(got_unchecked, unchecked)
+                self.assertEqual([job.number for job in got], started, SYNC)
+                self.assertEqual(got_unchecked, unchecked, SYNC)
                 self.assertEqual([job.number for job in pending], list(range(len(queue))))
 
 
@@ -72,21 +74,21 @@ def check_pass(test, queue, running, max_workers, checked, blocked):
     ordinary_before = sum(1 for _, kept in active if not kept)
     ordinary_after = ordinary_before + sum(1 for job in started if not job.keeps)
     if len(set(k for k, _ in active)) == len(active):
-        test.assertEqual(len(set(topics)), len(topics), "two jobs of one topic run")
+        test.assertEqual(len(set(topics)), len(topics), "two jobs of one topic run. " + SYNC)
     if len(active) <= max_workers:
-        test.assertLessEqual(len(topics), max_workers)
+        test.assertLessEqual(len(topics), max_workers, SYNC)
     if ordinary_before <= limit:
-        test.assertLessEqual(ordinary_after, limit, "an ordinary topic took a reserved slot")
+        test.assertLessEqual(ordinary_after, limit, "an ordinary topic took a reserved slot. " + SYNC)
     for job in started:
         if job.detached_run_dir or job.message_id.startswith("answer-"):
             continue
         same = [j for j in after if scheduler.topic_key(j) == scheduler.topic_key(job)]
         test.assertFalse(any(j.number < job.number and not j.message_id.startswith("answer-") for j in same),
-                         "an ordinary job started ahead of an earlier one of its topic")
+                         "an ordinary job started ahead of an earlier one of its topic. " + SYNC)
         test.assertFalse(any(j.message_id.startswith("answer-") for j in same),
-                         "an ordinary job started ahead of an answer of its topic")
-        test.assertIn(scheduler.topic_key(job), checked)
-        test.assertNotIn(scheduler.topic_key(job), blocked)
+                         "an ordinary job started ahead of an answer of its topic. " + SYNC)
+        test.assertIn(scheduler.topic_key(job), checked, SYNC)
+        test.assertNotIn(scheduler.topic_key(job), blocked, SYNC)
 
 
 @unittest.skipIf(given is None, "hypothesis is not installed (pip install hypothesis)")

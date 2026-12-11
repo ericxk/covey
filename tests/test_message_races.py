@@ -17,8 +17,8 @@ from test_butler_topics import CHAT as TOPIC_CHAT, ButlerTopicsCase, HandoffTest
 from test_butler_tracks_runtime import BUTLER, CHAT, SLOT1, TracksCase
 
 from covey.app.butler import butler as session
-from covey.app.butler import butler_handoff, butler_projects, butler_topics
-from covey.core import butler, turn_source
+from covey.app.butler import butler_handoff, butler_projects, butler_topics, track_judge
+from covey.core import butler, inbound_ledger, turn_source
 from covey.core.butler_requests import Request
 from covey.core.deliveries import delivery_path, read_delivery, save_delivery
 from covey.core.jobs import upsert_job_record
@@ -400,3 +400,50 @@ class TurnMessagesTest(ButlerTopicsCase):
         self.assertEqual(relay_targets.said_message(self.ctx.state_dir, "main-job", 1), "om_first")
         request = Request("d1", "topic_send", {"message": 2}, "main-job", 0.0)
         self.assertEqual(butler_topics.said_message(self.env, request), "om_b")
+
+
+class RetriedSupplementTest(RacesCase):
+    """The owner's message went into the butler's running turn as its 补充 and routing raised before its fate was noted
+    (the claim released, Feishu delivering the event again); that turn ended meanwhile. The second delivery is a
+    duplicate, not a new turn that does the words again (formal/CoveyFormal/Inbound.lean, two routes)."""
+
+    tracks = "0"
+
+    def send_raising_after_the_words_went(self, mid, content):
+        with mock.patch.object(self.claude.steering, "watch_unread_safely", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                self.send(mid, content)
+
+    def test_the_retry_after_the_turn_ended_is_a_duplicate(self):
+        self.send("om_1", "帮我查一下上周所有失败任务的原因，并且整理成一份报告")
+        turn = self.run_job("om_1")
+        self.send_raising_after_the_words_went("om_2", "报告里加上每个失败的时间")
+        self.assertEqual(turn.backend_control.sent, [("报告里加上每个失败的时间", "om_2")])
+        turn.answer_finalized = True
+        self.send("om_2", "报告里加上每个失败的时间")
+        self.assertIsNone(self.job_of("om_2"))
+        self.assertEqual(self.jobs_in(BUTLER), ["om_1"])
+        self.assertEqual(inbound_ledger.where(self.state, "om_2")["kind"], "supplement")
+
+
+class RetriedTrackSupplementTest(RetriedSupplementTest):
+    """多路并行 on: the supplement went into a track's turn; with no task live the retry would be the butler's own turn, in
+    another topic than the one that has its delivery record."""
+
+    tracks = "1"
+
+    def test_the_retry_after_the_turn_ended_is_a_duplicate(self):
+        self.send("om_1", "帮我查一下上周所有失败任务的原因，并且整理成一份报告")
+        first = self.run_job("om_1")
+        self.send("om_2", "明天北京天气怎么样，要不要带伞呢")
+        second = self.run_job("om_2")
+        self.assertNotEqual(second.topic_id, BUTLER)
+        self.verdicts.append(track_judge.Verdict("merge", 1, 0.9))
+        self.send_raising_after_the_words_went("om_3", "顺便把明天后天的都查一下吧")
+        self.assertEqual(second.backend_control.sent, [("顺便把明天后天的都查一下吧", "om_3")])
+        first.answer_finalized = second.answer_finalized = True
+        self.judge.reset_mock()
+        self.send("om_3", "顺便把明天后天的都查一下吧")
+        self.judge.assert_not_called()
+        self.assertIsNone(self.job_of("om_3"))
+        self.assertEqual(inbound_ledger.where(self.state, "om_3")["topic_id"], second.topic_id)
