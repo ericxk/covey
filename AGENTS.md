@@ -248,7 +248,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
-| `app/panels/about_panel.py` | 能做什么 on the web page's 设置 |
+| `app/panels/about_panel.py` | 关于本机 on the web page's 设置: read-only live status of this machine |
 | `app/panels/app_setup.py` | The Feishu app's configuration kept up with the Bridge: 使用者只扫码，其余由 Bridge 用浏览器完成 |
 | `app/panels/auto_upgrade.py` | 定时自动升级: with `auto_upgrade` set in `main-thread.json` and an upgrader set up, the Bridge upgrades itself and … |
 | `app/panels/bg_commands.py` | 长命令 (covey bg) at the Bridge: turn-end claiming, 2 s /proc monitoring, 3 s batched wake-ups and stop controls |

@@ -19,6 +19,7 @@
    "--browser",
    "--browser-login-dir",
    "--caption",
+   "--check",
    "--claude-auto-compact-window",
    "--claude-cmd",
    "--claude-compact-between-turns",
