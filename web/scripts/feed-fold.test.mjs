@@ -14,7 +14,7 @@ const L1 = 'lead1';
 const subs = ['t1', 't2', 't3', 't4', 't5', 't6', 't7'];
 const snap = {
   butler_key: 'butler',
-  projects: [{ key: 'p1', title: '题包瓶颈', lead_topic_key: L1, status: '在做', started_at: 100, updated_at: 500 }],
+  projects: [{ key: 'p1', title: '排期瓶颈', lead_topic_key: L1, status: '在做', started_at: 100, updated_at: 500 }],
   topics: subs.map((k, i) => ({ key: k, number: 1940 + i, title: k, kind: 'topic', project_key: 'p1', state: '在做', updated_at: 300 })),
 };
 const ctx = { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: 'butler', snap };
