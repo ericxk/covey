@@ -880,8 +880,10 @@ def menu_panels():
 def answer_tail_cards():
     """The answer card with its 产物 and 输入/输出 (cards/answer_card.py, 2026-11-08), its relay at the top level and
     the small card after an answer sent as a file."""
-    from covey.cards.relay_card import DONE, STOPPED, WAITING, merged_card, relay_card
+    from covey.cards.relay_card import CHOSEN, DONE, STOPPED, WAITING, merged_card, relay_card
     from covey.app.butler import relay_stops
+    from covey.cards.answer_card import unfinished_element
+    from covey.core.board_read import ended_line
     from covey.cards.elements import replace_element
     from covey.core.failure import failure_view
 
@@ -1023,6 +1025,14 @@ def answer_tail_cards():
             # 检查并继续 and its follow-up under them; once clicked, the line of what it started in their place.
             "relay_stopped": stopped_relay(failure_code="timeout", status_message="本轮任务已超时。任务执行时间已到。"),
             "relay_stopped_unfinished": stopped_relay(failure_code="root_failed", status_message="任务异常（RuntimeError）"),
+            # A project lead's stop is no failure (core/look.py CHOSEN_STOPS): 已停止 in grey, the why it gave and the phase it
+            # stopped at as the 看板 says them (core/board_read.py ended_line), nothing to click.
+            "relay_stopped_by_lead": relay_card("T439", CHOSEN, reason=ended_line(
+                {"status": "cancelled", "cancel_requested_by": "lead", "cancel_why": "和群里的 T88 重了，交给那边一起修",
+                 "phase": "定位根因中"}))[0],
+            # A failed run whose saved reply reached its topic: 有结果, that reply, and the 没正常收尾 line among what must be seen.
+            "answer_relay_unfinished": relay_card("T439", DONE, text=text, inputs=inputs, outputs=outputs,
+                                                  notes=[unfinished_element("和模型工具的连接断了")])[0],
             "relay_stopped_limit": stopped_relay(failure_code="rate_limited"),
             "relay_stopped_quota": stopped_relay(failure_code="quota_exhausted"),
             "relay_stopped_started": (lambda built: replace_element(built, relay_stops.AREA_ID, relay_stops.line(

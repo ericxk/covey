@@ -618,16 +618,18 @@ class DeliverTest(Case):
         super().setUp()
         self.opened("t1", plan={"start": True}, topic_id=TOPIC)
 
-    def deliver(self, job, *, status="done", retry=None, sent=True, artifacts=None):
+    def deliver(self, job, *, status="done", retry=None, sent=True, artifacts=None, saved=""):
+        """``saved``: the error code of a failed run whose saved reply had been authorized (it goes out all the same)."""
         cards = mock.Mock()
         cards.render_stream_final = lambda job, text, **kwargs: text
         cards.exceeds_stream_card_limit = lambda text: False
         cards.body_cut.return_value = False
         cards.update_job_streaming_reply.return_value = True
-        verified = SimpleNamespace(text=REPLY, fingerprint="f1") if status == "done" else None
+        verified = SimpleNamespace(text=REPLY, fingerprint="f1") if status == "done" or saved else None
+        ended = (SimpleNamespace(status="failed", notice=lambda: "", error_code=saved, policy_event=None) if saved else
+                 SimpleNamespace(status="completed", notice=lambda: "", error_code=""))
         turn = SimpleNamespace(status=status, status_message="用户停止了任务" if status == "cancelled" else "任务完成",
-                               final_text=REPLY, verified_delivery=verified,
-                               verified_outcome=SimpleNamespace(status="completed", notice=lambda: "", error_code=""),
+                               final_text=REPLY, verified_delivery=verified, verified_outcome=ended,
                                outcome=None, allow_resume=True)
         messenger = mock.Mock()
         messenger.send_message.side_effect = lambda *args, on_sent=None, **kwargs: (on_sent("om_relay"), True)[1]
@@ -758,6 +760,39 @@ class DeliverTest(Case):
         self.assertIn("这一轮停了", str(card["body"]["elements"][1]))
         self.assertNotIn("用户停止了任务", json.dumps(card, ensure_ascii=False))
         self.assertNotIn("relay_actions", json.dumps(card))
+
+    def test_a_failed_turn_whose_saved_reply_went_out_relays_that_reply_not_an_empty_stop(self):
+        """A review that wrote its whole verdict (不放行) and then lost its connection to Claude was relayed as a red 停住了
+        saying only 这一轮停了 (core/failure.py has no failure to tell once its saved reply is in its topic): the top level
+        gets that reply, 有结果, with a line saying the run did not end cleanly, on a card of its own."""
+        send = self.deliver(self.job(progress=SimpleNamespace()), status="failed", saved="transport_error")
+        send.assert_called_once()
+        card = send.call_args.kwargs["card"]
+        body = json.dumps(card, ensure_ascii=False)
+        self.assertIn("<text_tag color='green'>有结果</text_tag>", row_line(card["body"]["elements"][0]))
+        self.assertNotIn("停住了", body)
+        self.assertNotIn(relay_stops.FALLBACK, body)
+        self.assertIn("两种做法都行，先用第一种", body)  # The saved reply, whole.
+        self.assertIn("answer_unfinished", body)
+        self.assertIn("没正常收尾", body)
+        self.assertIn("和模型工具的连接断了", body)
+
+    def test_a_turn_the_lead_stopped_is_grey_with_the_why_it_gave(self):
+        """Stopped by a project's lead on purpose (project_topic_stop, its why kept as ``cancel_why``): 已停止 in grey with
+        that why and the phase it stopped at, never 停住了 in red nor 这一轮停了, and nothing to click."""
+        upsert_job_record(self.state, job_key("main-t1", 9), job_id=9, message_id="main-t1", chat_id=CHAT, topic_id=TOPIC,
+                          status="cancelled", execution_status="cancelled", cancel_requested_by="lead",
+                          cancel_why="和群里的 T88 重了，交给那边一起修", status_message="负责人停下了这一轮", phase="定位根因中")
+        send = self.deliver(self.job(progress=SimpleNamespace(), cancel_requested_by="lead"), status="cancelled")
+        card = send.call_args.kwargs["card"]
+        body = json.dumps(card, ensure_ascii=False)
+        self.assertIn("<text_tag color='neutral'>已停止</text_tag>", row_line(card["body"]["elements"][0]))
+        self.assertNotIn("停住了", body)
+        self.assertNotIn("这一轮停了", body)
+        self.assertIn("负责人停下了它：和群里的 T88 重了，交给那边一起修", str(card["body"]["elements"][1]))
+        self.assertIn("停在：定位根因中", str(card["body"]["elements"][1]))
+        self.assertIn("已停止", card["config"]["summary"]["content"])
+        self.assertNotIn("relay_actions", body)
 
     def test_a_failed_turn_says_why_in_the_task_cards_words_with_its_buttons(self):
         """T650 (P0-4): the relay said the record's status line ("本轮执行未全部完成，原生会话不可续接", "任务异常（RuntimeError）")
@@ -1589,6 +1624,36 @@ class StopButtonsTest(Case):
             ("看原因", "default", {"kind": "bridge_job_diagnose", "topic_id": TOPIC, "job_id": 9, "relay": True})])
         self.assertTrue(card["config"]["update_multi"])  # Redrawn in place once clicked.
         self.assertEqual(saved["card"], card)  # Kept for that.
+
+    def test_a_stop_with_no_failure_to_tell_says_what_the_board_says(self):
+        """No failure in core/failure.py's words: who stopped it, the why they gave and where it stopped (core/board_read.py
+        ended_line), not 这一轮停了; the lead's stop in grey (``tone``), a guard's still 停住了."""
+        job_file(self.state, self.KEY).unlink(missing_ok=True)
+        self.record(status="cancelled", cancel_requested_by="lead", cancel_why="先不做了", phase="写测试")
+        said = relay_stops.facts(self.state, self.job())
+        self.assertEqual(said, {"reason": "负责人停下了它：先不做了；停在：写测试", "buttons": [], "tone": "chosen"})
+        job_file(self.state, self.KEY).unlink(missing_ok=True)
+        self.record(status="cancelled", cancel_requested_by="guard")
+        said = relay_stops.facts(self.state, self.job())
+        self.assertEqual((said["reason"], said.get("tone")), ("专项停住了，一起停下了它", None))
+        job_file(self.state, self.KEY).unlink(missing_ok=True)
+        self.assertEqual(relay_stops.facts(self.state, self.job())["reason"], relay_stops.FALLBACK)  # No record to read.
+
+    def test_a_redelivered_reply_of_a_failed_run_is_relayed_as_done(self):
+        """A failed run whose saved reply reached its topic by a redelivery: 做完了 with that reply and the 没正常收尾 line,
+        as the task runner's own relay sends it (butler_relay.ended_outcome, settle_missing)."""
+        record = self.record(result_retry_policy="saved_delivery_only", verified_reply_authorized=True,
+                             verified_reply_state="authorized", delivery_ok=True,
+                             verified_outcome={"status": "failed", "error_code": "transport_error"})
+        self.assertEqual(butler_relay.ended_outcome(record), DONE)
+        self.assertEqual(butler_relay.ended_outcome({**record, "policy_stop": {"kind": "refusal"}}), STOPPED)
+        self.assertEqual(butler_relay.ended_outcome({**record, "delivery_ok": False}), STOPPED)
+        send = self.send()
+        self.assertEqual("sent", butler_relay.settle_missing(self.state, record, DONE, send=send, profile="unit",
+                                                             log=mock.Mock(), text=REPLY))
+        body = json.dumps(send.call_args.args[4], ensure_ascii=False)
+        self.assertIn("没正常收尾", body)
+        self.assertIn("和模型工具的连接断了", body)
 
     def test_each_stop_offers_what_its_task_card_offers(self):
         """T669: 换个模型 too (T650 left it out, its card opening in the topic's thread): for a record with a binding, the 换配置

@@ -1250,6 +1250,16 @@ class StopToolTest(ToolsCase):
         self.assertTrue(job.cancel_event.is_set())
         self.assertEqual(self.reload()["threads"], [data["topic_id"]])
 
+    def test_the_why_it_gave_is_kept_on_the_stopped_task(self):
+        """The why went into the questions it cancelled only: the stopped task's record, the top level's relay of it and the
+        看板 had nothing to say but 这一轮停了. The task keeps it now (``cancel_why``), with who stopped it."""
+        data, job = self.opened()
+        self.assertTrue(self.tool("project_topic_stop", thread=data["label"], why="和群里的 T88 重了")["ok"])
+        self.assertEqual((job.cancel_requested_by, job.cancel_why), ("lead", "和群里的 T88 重了"))
+        record = json.loads((self.state / "jobs" / (job.message_id + ".json")).read_text())
+        self.assertEqual((record["status"], record["cancel_requested_by"], record["cancel_why"]),
+                         ("cancelled", "lead", "和群里的 T88 重了"))
+
     def test_a_topic_waiting_for_the_owners_answer_is_stopped_its_question_cancelled_for_the_reason(self):
         data, job = self.opened()
         self.app.runtime.unregister_reply_job(job)  # Waiting for the answer: no task runs (or its runner is gone, as after a restart).

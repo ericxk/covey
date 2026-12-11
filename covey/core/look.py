@@ -8,7 +8,7 @@ own (cards/board.py LOOKS), so that it can move here without a change (tests/tes
 
 - ``tone``: a record's status (and whether its result was seen, whether it may be stuck, who stopped it) as a key of
   STATES. A failed, interrupted, timed-out or refused turn is 停住了, the reason on its second line; one the
-  owner stopped himself is 已停止, background.
+  owner stopped himself, or a project's lead stopped (``chosen_stop``, CHOSEN_STOPS), is 已停止, background.
 - ``owner_stopped``: whether a cancelled record was stopped by the owner, from ``cancel_requested_by``
   (core/jobs.py STOP_SOURCES); one cancelled while queued is his. An older running one without it is not known to be.
 - ``pressing``: the most pressing state there is (``PRESSING``): what a summary leads with; ``ACT_KEYS`` the states of
@@ -90,6 +90,11 @@ TOPIC_STEP = tokens.TOPIC_STEP
 # the web page, his stop of a project on its card, his recall of the task's message. A group member's click on the
 # card ("member"), the lead's, the guard's and 代答's are not.
 OWNER_STOPS = frozenset({"card", "word", "web", "project", "recall"})
+# Stops someone chose, not something that went wrong: the owner's own and a project's lead's (app/project/project_tools.py
+# project_topic_stop, with the why it gave, core/jobs.py ``cancel_why``). They read 已停止, background, on every surface
+# (``tone``); only the owner's own goes without a notice, the lead's is relayed to the top level in that look, with its
+# why (app/butler/relay_stops.py). A guard's (a project paused), a group member's and 代答's stay 停住了.
+CHOSEN_STOPS = OWNER_STOPS | {"lead"}
 
 RETIRED = {
     "done": ("已完成", "完成", "✅ 完成", "✅ 已完成"),
@@ -137,10 +142,18 @@ def owner_stopped(record) -> bool | None:
     return True if record.get("never_started") or record.get("merged_into_job_id") else None
 
 
-def tone(status, *, seen=False, stuck=False, by_owner=None) -> str:
+def chosen_stop(record) -> bool | None:
+    """Whether this cancelled record was stopped by someone's choice (CHOSEN_STOPS: the owner's own, a lead's): True,
+    False, or None when the record does not say (``owner_stopped`` reads one that names nobody)."""
+    by = str((record or {}).get("cancel_requested_by") or "")
+    return True if by in CHOSEN_STOPS else owner_stopped(record)
+
+
+def tone(status, *, seen=False, stuck=False, chosen=None) -> str:
     """The STATES key of a record in ``status``. ``seen``: its result was seen; ``stuck``: it runs but may be stuck
-    (core/progress.py maybe_stuck); ``by_owner``: ``owner_stopped`` of a cancelled one, which is 停住了 unless the owner is
-    known to have stopped it (the 看板's reading until each stop says who). A status this does not know is idle."""
+    (core/progress.py maybe_stuck); ``chosen``: ``chosen_stop`` of a cancelled one, which is 停住了 unless it is known to
+    have been stopped by choice, the owner's or a lead's (the 看板's reading until each stop says who). A status this does
+    not know is idle."""
     if status in WAITS:
         return "waiting"
     if status in RUNS:
@@ -152,14 +165,14 @@ def tone(status, *, seen=False, stuck=False, by_owner=None) -> str:
     if status in STOPPED:
         return "stopped"
     if status == "cancelled":
-        return "cancelled" if by_owner else "stopped"
+        return "cancelled" if chosen else "stopped"
     return "idle"
 
 
 def record_tone(record, *, seen=False, stuck=False) -> str:
     """``tone`` of a job record."""
     record = record or {}
-    return tone(str(record.get("status") or ""), seen=seen, stuck=stuck, by_owner=owner_stopped(record))
+    return tone(str(record.get("status") or ""), seen=seen, stuck=stuck, chosen=chosen_stop(record))
 
 
 def word(key) -> str:

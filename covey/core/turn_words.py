@@ -161,17 +161,34 @@ def wait_words(seconds) -> str:
 
 
 # Who stopped a cancelled turn that is not the owner's own (core/jobs.py STOP_SOURCES; core/look.py OWNER_STOPS), as
-# the 看板's 停住了 line says it.
+# the 看板's line of it says it (``stopped_by``): 已停止 for the lead's (core/look.py CHOSEN_STOPS), 停住了 for the others.
 STOPPED_BY = {"lead": "负责人停下了它", "guard": "专项停住了，一起停下了它", "proxy": "代答换了一批，停下了它"}
 # The record's status line of a turn someone stopped, by who (``cancel_requested_by``, core/jobs.py STOP_SOURCES): the owner's
 # own (any other source) reads 你停下了这一轮.
 STOP_LINES = {"lead": "负责人停下了这一轮", "guard": "专项停住了，一起停下了这一轮", "proxy": "代答换了一批，停下了这一轮",
               "member": "群里有人停下了这一轮"}
+# A failed turn whose saved reply reached its topic all the same (core/recovery.py saved_delivery, ``delivery_ok``): its run
+# did not end cleanly after the reply, which is there to read (core/failure.py says no failure of it).
+SENT_UNFINISHED = "这一轮没正常收尾，已保存的回复已送到话题"
 
 
-def stop_line(by) -> str:
-    """The status line of a turn stopped by ``by`` (STOP_LINES)."""
-    return STOP_LINES.get(str(by or ""), "你停下了这一轮")
+def why_said(why) -> str:
+    """"：<why>" of a stop's reason (core/jobs.py ``cancel_why``: what the lead or the butler said when it stopped the
+    topic), on one line; '' without one."""
+    why = " ".join(str(why or "").split()).rstrip("。")
+    return f"：{why}" if why else ""
+
+
+def stop_line(by, why="") -> str:
+    """The status line of a turn stopped by ``by`` (STOP_LINES), with why it was stopped when the stop said (``why_said``)."""
+    return STOP_LINES.get(str(by or ""), "你停下了这一轮") + why_said(why)
+
+
+def stopped_by(record) -> str:
+    """Who stopped the cancelled job ``record`` and why, as the 看板 and the top level's relay say it (STOPPED_BY, "被停止了"
+    for the owner's own or a stop no one named; its ``cancel_why`` after it)."""
+    return (STOPPED_BY.get(str(record.get("cancel_requested_by") or ""), "被停止了")
+            + why_said(record.get("cancel_why")))
 # The 看板's button that opens a topic's task card, where 检查并继续 and 看看 are (cards/board.py).
 TASK_CARD_ACT = "去任务卡"
 

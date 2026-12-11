@@ -17,7 +17,7 @@ STATUS_BOUND_FIELDS = frozenset({
     'verified_reply_authorized', 'verified_reply_state', 'result_retry_policy',
     'timings', 'latency_ms',
     'final_text', 'auto_retry_state', 'cancel_requested_at', 'cancel_requested_by',
-    'cancel_requested_by_id', 'cancel_reason', 'never_started', 'updated_at',
+    'cancel_requested_by_id', 'cancel_why', 'cancel_reason', 'never_started', 'updated_at',
 })
 
 

@@ -473,20 +473,35 @@ def repo_check_element(text):
     return {**labelled("仓库检查", literal_text(text)), "element_id": REPO_CHECK_ID}
 
 
+UNFINISHED_ID = "answer_unfinished"
+UNFINISHED_WORDS = "上面的回复已保存，也送到了话题"
+
+
+def unfinished_element(why=""):
+    """Under a reply whose turn's run did not end cleanly once the reply was saved and sent to its topic (a failed turn
+    with a saved delivery: the top level's 做完了 relay of it, app/butler/butler_relay.py), UNFINISHED_ID: grey 收尾 in a
+    column, beside it **没正常收尾**, what went wrong (``why``, core/failure.py broke_words) and that the reply above is the
+    one saved and sent, as 完成标准 is drawn."""
+    why = " ".join(str(why or "").split())
+    said = grey(f"（{literal_text(why)}）：{UNFINISHED_WORDS}" if why else f"：{UNFINISHED_WORDS}")
+    return {**labelled("收尾", "**没正常收尾**" + said), "element_id": UNFINISHED_ID}
+
+
 DETAILS_ID = "relay_details"  # The id the relay's fold had first: one id for the fold on every card.
 # What a part under the answer is called in the fold's title (``details``), by its element id.
 DETAIL_WORDS = {"answer_acceptance": "验收说明", "answer_change": "改动"}
 # The parts the owner must see, never folded (T647 P1-A2: folded in grey small print, they went unseen): a commit the
 # workdir's repository does not have (``check_element``), the completion criteria not met (``criteria_element``) and
-# what 仓库出口检查 found (``repo_check_element``).
-ALERT_IDS = (CHECK_ID, CRITERIA_ID, REPO_CHECK_ID)
+# what 仓库出口检查 found (``repo_check_element``), and a run that did not end cleanly after its reply (``unfinished_element``).
+ALERT_IDS = (CHECK_ID, CRITERIA_ID, REPO_CHECK_ID, UNFINISHED_ID)
 
 
 def alerts(change=None, notes=()) -> bool:
     """Whether a turn's parts hold one of ALERT_IDS: a commit of ``change`` not found (``not_found``), or among ``notes`` (the
-    elements app/turns/answer_cards.py notes makes) the completion criteria not met. A 做完了 relay with one goes on its own card,
-    never merged into 「N 个话题做完了」 (app/butler/butler_relay.py relay)."""
-    return bool(not_found(change)) or any(isinstance(note, dict) and note.get("element_id") == CRITERIA_ID
+    elements app/turns/answer_cards.py notes makes) the completion criteria not met, or a run that did not end cleanly after
+    its reply (``unfinished_element``). A 做完了 relay with one goes on its own card, never merged into 「N 个话题做完了」
+    (app/butler/butler_relay.py relay)."""
+    return bool(not_found(change)) or any(isinstance(note, dict) and note.get("element_id") in (CRITERIA_ID, UNFINISHED_ID)
                                           for note in notes or ())
 
 

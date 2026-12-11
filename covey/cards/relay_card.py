@@ -20,6 +20,7 @@ QUESTION_CHARS = 300
 SUMMARY_CHARS = 40
 REASON_CHARS = 200  # A stop's reason and next step (core/failure.py failure_view's title), before they are split.
 DONE, WAITING, STOPPED = "done", "waiting", "stopped"
+CHOSEN = "chosen"  # How a STOPPED relay is drawn when someone chose to stop it (its facts' ``tone``): 已停止, not 停住了.
 NOTE_ID = "relay_note"  # A 停住了 card's last line (``stop_note``), redrawn after a click on its buttons (app/butler/relay_stops.py).
 HINT_ID = "relay_hint"  # A 做完了 card's last line (``reply_hint``): its T number stays plain (app/butler/relay_send.py linked).
 REPLY_HINT = "回复这张卡，就是接着跟 {} 说"
@@ -67,7 +68,9 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     and the same as Markdown when the card is refused. Its first element says whose it is (cards/ui.py speaker_row: the
     topic's T number as its badge, its title, its state as a tag, what it did with the owner's words after it), so the
     card has no "你问" block. ``avatar``: the speaker's picture (an image key) when ``ask`` has none and no T number
-    makes a badge.
+    makes a badge. ``outcome`` CHOSEN is a STOPPED turn someone stopped by choice (a project's lead, core/look.py
+    CHOSEN_STOPS), drawn as STOPPED but tagged 已停止 in grey, not 停住了 in red: nothing went wrong
+    (app/butler/relay_stops.py facts ``tone``).
     ``outcome`` DONE (``text`` the saved reply; ``inputs`` and ``outputs``, the answer card's 输入/输出 lines, which the
     foot (``foot``) keeps whole, with the 改动 line of ``change``, a dict; ``files``, its 产物 panel,
     cards/answer_card.py; ``delivery``, the 交付
@@ -84,7 +87,8 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     card has now, not shown; without ``inputs`` the foot has no 输入 line."""
     meta, _ = split_ask([ask] if ask else [])
     link = into(url, meta)
-    key = {DONE: "result", WAITING: "waiting"}.get(outcome, "stopped")
+    key = {DONE: "result", WAITING: "waiting", CHOSEN: "cancelled"}.get(outcome, "stopped")
+    stopped = outcome in (STOPPED, CHOSEN)
     row = speaker_row(meta, outcome=key, label=label, avatar=avatar, url=link)
     said = [part for part in (words_fold(meta),) if part]  # What the owner said, one line that opens.
     style = dict(padding=BODY_PADDING, spacing=BODY_SPACING)
@@ -127,7 +131,7 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     else:
         why = " ".join(str(reason or "").split())[:REASON_CHARS]
         short = False
-        key, body, tail = "stopped", "", f"详情在 {label}"
+        body, tail = "", f"详情在 {label}"
         headline, line = split_title(why) if why else ("没有说原因", "")
         first = f"**{label} {look.word(key)}**" + (f"：{why}" if why else "")
         lead = summary(label, look.word(key), headline[:SUMMARY_CHARS])
@@ -135,11 +139,11 @@ def relay_card(label, outcome, *, text="", question="", reason="", inputs=None, 
     # what is asked bold under the row, what can be done next grey, as a stopped task's card says it (cards/recovery.py).
     said_line = md("\n".join([f"**{literal(headline)}**", *([grey(literal(line))] if line else [])]))
     shown = body and not (key == "waiting" and short)
-    acts = list(buttons or ()) if outcome == STOPPED else []  # Its next steps, under the reason (app/butler/relay_stops.py).
+    acts = list(buttons or ()) if stopped else []  # Its next steps, under the reason (app/butler/relay_stops.py).
     elements = [row, *said, said_line] + ([md(body)] if shown else []) + acts + [
-        stop_note(label) if outcome == STOPPED else note(tail)]
+        stop_note(label) if stopped else note(tail)]
     markdown = "\n\n".join(part for part in (first, body, tail) if part)
-    return banded(card(elements, lead, update_multi=outcome == STOPPED, **style)), markdown  # The badge's colour.
+    return banded(card(elements, lead, update_multi=stopped, **style)), markdown  # The badge's colour.
 
 
 MERGED_SUBTITLE = "点一行进那个话题"

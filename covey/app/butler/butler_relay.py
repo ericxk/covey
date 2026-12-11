@@ -15,7 +15,10 @@ core/placement.py's row says (``after_turn``: question_copy, conclusion, stop):
 - waiting for an answer: the turn's questions as answerable cards (app/questions/question_display.py mirror) with what the
   turn wrote above them, its longer 进展说明 too; only when no copy could be shown "**T10 需要你回答**", the question, and where to answer;
 - stopped or failed with no automatic retry planned: 停住了 with why and what next in core/failure.py's words, and the task card's
-  检查并继续 and 看原因 under them, redrawn in place once clicked (app/butler/relay_stops.py).
+  检查并继续 and 看原因 under them, redrawn in place once clicked (app/butler/relay_stops.py); a project lead's stop as 已停止,
+  grey, with the why it gave (core/look.py CHOSEN_STOPS); the owner's own stop not at all;
+- failed after its saved reply reached its topic (``sent_unfinished``): as done, that reply, with a line saying its run did
+  not end cleanly (``unfinished``) that keeps it out of a merged card.
 
 Every turn of a 话题区 relays, the ones his answers or his messages in
 its thread started too (``area_target``: the latest request that opened or handed on to it), and every turn of one the
@@ -61,10 +64,10 @@ from covey.app.butler.relay_send import (QUESTION_RELAYS, SKIPPED, channel_send,
                                            take_left as take_left_pending)
 from covey.app.channels.plain_presenter import resolve_plain_channel
 from covey.app.butler.relay_targets import areas_of, awaited_target, relay_target
-from covey.cards.answer_card import alerts
+from covey.cards.answer_card import alerts, unfinished_element
 from covey.cards.relay_card import DONE, STOPPED, WAITING
 from covey.cards.topic_actions import alone, relay_switch
-from covey.core import butler, placement, turn_source
+from covey.core import butler, failure, placement, recovery, turn_source
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_field, job_key, owner_stopped
 from covey.core.state import read_object
@@ -104,16 +107,36 @@ def inline_at(state_dir, record) -> float | None:
 
 def outcome_of(turn, delivered, execution_status, retry):
     """What a finished turn relays (DONE, WAITING, STOPPED), or None: a turn whose result did not reach its topic,
-    or that an automatic retry (app/turns/auto_retry.py) goes on with."""
+    or that an automatic retry (app/turns/auto_retry.py) goes on with. A failed turn whose saved reply reached its topic
+    (``sent_unfinished``) relays DONE: that reply, with a line saying its run did not end cleanly (``unfinished``)."""
     if not delivered:
         return None
     if execution_status == "done" and turn.status == "done" and turn.verified_delivery is not None:
+        return DONE
+    if sent_unfinished(turn, execution_status) and retry is None:
         return DONE
     if execution_status == "waiting_user" and turn.status == "waiting_user":
         return WAITING
     if execution_status in STOPPED_STATUSES and retry is None:
         return STOPPED
     return None
+
+
+def sent_unfinished(turn, execution_status) -> bool:
+    """Whether ``turn`` failed after its saved reply was authorized (a reply that may be sent, rule 5): its run broke or ran
+    out once the reply was written (a review that wrote its whole verdict, then lost its connection to the Harness), and
+    core/failure.py has no failure to tell of it once that reply is in its topic: the top level gets that reply, not an
+    empty 停住了. Not a policy stop's: its words are the stop's (core/failure.py ``policy``)."""
+    outcome = getattr(turn, "verified_outcome", None)
+    return (execution_status == "failed" and turn.status == "failed" and turn.verified_delivery is not None
+            and getattr(outcome, "policy_event", None) is None
+            and getattr(getattr(turn, "outcome", None), "policy_event", None) is None)
+
+
+def unfinished(code):
+    """The line under a reply relayed DONE although its run did not end cleanly (cards/answer_card.py unfinished_element),
+    with what went wrong in the words of core/failure.py ``broke_words`` for the run's error ``code``."""
+    return unfinished_element(failure.broke_words(code))
 
 
 def _question(state_dir, job):
@@ -188,13 +211,28 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
 
 def ended_outcome(record):
     """What ``record``'s turn relays now that its topic has its result (a redelivery, app/turns/redelivery.py): DONE for a done
-    one, WAITING for one waiting for the owner, STOPPED for a failed or cancelled one, else None."""
+    one and for a failed one whose saved reply is what reached the topic (``record_sent_unfinished``), WAITING for one waiting
+    for the owner, STOPPED for a failed or cancelled one, else None."""
     status = record.get("status")
-    if status == "done":
+    if status == "done" or record_sent_unfinished(record):
         return DONE
     if status == "waiting_user":
         return WAITING
     return STOPPED if status in STOPPED_STATUSES else None
+
+
+def record_sent_unfinished(record) -> bool:
+    """``sent_unfinished`` of a job record: failed, not a policy stop, its saved reply authorized and in its topic
+    (core/recovery.py saved_delivery and authorized, ``delivery_ok``)."""
+    return (record.get("status") == "failed" and not record.get("policy_stop") and record.get("delivery_ok") is True
+            and recovery.saved_delivery(record) and recovery.authorized(record))
+
+
+def run_error(record) -> str:
+    """The error code a job record's run ended in, as its verified outcome keeps it (a failure with a saved reply writes no
+    ``failure_code``: app/turns/turn_delivery.py failure_fields); '' without one."""
+    verified = record.get("verified_outcome")
+    return str(verified.get("error_code") or "") if isinstance(verified, dict) else ""
 
 
 def _mirrored(state_dir, record) -> bool:
@@ -229,7 +267,7 @@ def settle_missing(state_dir, record, outcome, *, send, profile, log, text=""):
         if outcome == WAITING and _mirrored(state_dir, record):
             return "mirrored"
         if outcome == DONE:
-            facts = {"text": text}
+            facts = {"text": text, **({"notes": [unfinished(run_error(record))]} if record_sent_unfinished(record) else {})}
         elif outcome == WAITING:
             facts = {"question": _question(state_dir, record)}
         else:
@@ -446,6 +484,8 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             if changed:
                 facts["change"] = changed  # Only with one: a relay's facts without it are as before.
             noted = _part(log, job, "notes", lambda: answer_cards.notes(state_dir, job), [])
+            if execution_status == "failed":  # Its saved reply went out though its run did not end cleanly (sent_unfinished).
+                noted = [unfinished(getattr(getattr(turn, "verified_outcome", None), "error_code", "")), *noted]
             if noted:
                 facts["notes"] = noted  # The completion criteria not met, as the answer card shows them.
             offered = _part(log, job, "switch", lambda: switch_row(job), [])

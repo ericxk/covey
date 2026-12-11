@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from covey.core import file_cache, look
+from covey.core import file_cache, limits, look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_json
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
@@ -88,6 +88,9 @@ class BridgeReplyJob:
     # The open_id of the group member whose click stopped it (``cancel_requested_by`` MEMBER); '' for any other stop.
     # Saved, and in a record, only when set: an older release reads it as nothing.
     cancel_requested_by_id: str = _state("")
+    # Why whoever stopped it said they did (a project lead's project_topic_stop, the butler's topic_stop: their ``why``),
+    # one line; '' when they said nothing. Saved, and in a record, only when set, as the stopper's id is.
+    cancel_why: str = _state("")
     # How many other tracks of the butler's went on when the stop came (app/clicks/task_controls.py): the stopped text says it.
     stop_others: int = _state(0)
     topic_id: str = ""
@@ -420,6 +423,11 @@ def parse_job_stop_action_value(raw: Any) -> dict[str, str] | None:
         action["others"] = others  # A stop word of the butler's tracks: how many other tracks are still going.
     if raw.get("by") in STOP_SOURCES:
         action["by"] = raw["by"]  # Who stopped it, when not a click on the task card (STOP_SOURCES).
+    why = " ".join(str(raw.get("why") or "").split())
+    if len(why) > limits.STOP_WHY_CHARS:
+        why = why[:limits.STOP_WHY_CHARS - 1] + "…"
+    if why:
+        action["why"] = why  # Why it was stopped, as the lead's or the butler's stop said (ReplyJob.cancel_why).
     if raw.get("guess") == "1":
         action["guess"] = "1"  # A stop word that quoted no task: the newest was stopped (app/butler/butler_tracks.py).
     return action
@@ -629,6 +637,8 @@ def record_bridge_job_state(
         payload["sender_id"] = job.sender_id
     if getattr(job, "cancel_requested_by_id", ""):
         payload["cancel_requested_by_id"] = job.cancel_requested_by_id  # A group member's stop (MEMBER): who clicked.
+    if getattr(job, "cancel_why", ""):
+        payload["cancel_why"] = job.cancel_why  # Why the lead or the butler stopped it (core/look.py CHOSEN_STOPS reads who).
     if getattr(job, "work_mode", ""):
         payload["work_mode"] = job.work_mode
     if getattr(job, "device", ""):

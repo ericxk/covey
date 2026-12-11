@@ -172,9 +172,9 @@ ASK_WORDS = "要你定："  # Before a waiting job's question in the fold (docs/
 
 def status_of(state_dir, record, job, now) -> tuple[str, str]:
     """(the card's state word, what the fold says) of the dispatch ``record`` whose job is ``job``: the words of
-    core/look.py STATES (a job that failed, was interrupted or stopped by someone other than the owner 停住了, the
-    owner's own stop 已停止, core/look.py record_tone); why it stopped as the 看板 says it (core/board_read.py ended_line)
-    when its record has no status line."""
+    core/look.py STATES (a job that failed, was interrupted or stopped by a guard, a group member or 代答 停住了, the
+    owner's own stop and a project lead's 已停止, core/look.py record_tone); why it stopped as the 看板 says it
+    (core/board_read.py ended_line) when its record has no status line."""
     from covey.core import waiting
     from covey.core.store import directory_store
 
@@ -204,9 +204,9 @@ def status_of(state_dir, record, job, now) -> tuple[str, str]:
     if status == "done":
         return DONE, message or "做完了"
     if status in ("failed", "interrupted", "cancelled"):
-        owner = look.record_tone(job) == "cancelled"
-        return (STOPPED if owner else FAILED), message or board_read.ended_line(job, now) or look.word(
-            "cancelled" if owner else "stopped")
+        chosen = look.record_tone(job) == "cancelled"
+        return (STOPPED if chosen else FAILED), message or board_read.ended_line(job, now) or look.word(
+            "cancelled" if chosen else "stopped")
     # The step under way, as the butler's snapshot says it (app/butler/butler.py snapshot_groups), else the phase.
     if status == "cancel_requested" or stopping(record.get("topic_id"), job, now):
         return RUNNING, "正在停…"

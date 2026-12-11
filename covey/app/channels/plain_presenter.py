@@ -177,7 +177,8 @@ def render_relay_text(
         head = f"【{label} 做完】"
         return f"{head}{clean_summary}" if clean_summary else f"{head}做完了。"
 
-    lines = [f"【{label} 停住了】" if status_upper == "STOPPED" else f"【{label} {status_upper or '状态更新'}】"]
+    heads = {"STOPPED": "停住了", "CHOSEN": "已停止"}  # CHOSEN: a stop someone chose (cards/relay_card.py CHOSEN).
+    lines = [f"【{label} {heads.get(status_upper) or status_upper or '状态更新'}】"]
     if clean_summary:
         lines.append(clean_summary)
     if isinstance(checkpoint, Mapping):

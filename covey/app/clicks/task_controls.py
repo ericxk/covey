@@ -730,6 +730,7 @@ class TaskControls(Redelivery):
                 self.cards.leave_streaming(ctx, job)
             # Who took it out of the queue, kept as a running one's stop is (T990: a lead's or 代答's was read as the owner's).
             job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
+            job.cancel_why = action.get("why", "")  # The lead's or the butler's why (core/jobs.py parse_job_stop_action_value).
             self.record_job_state(ctx, job, "cancelled", RECALLED_QUEUED if recalled else "已取消排队，未执行")
             self.close_unstarted_job(ctx, job, "已停止 · 你撤回了原消息" if recalled else "已停止 · 没开始就撤下了",
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
@@ -746,6 +747,7 @@ class TaskControls(Redelivery):
         hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
         job.cancel_requested_at = utc_now_iso()
         job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
+        job.cancel_why = action.get("why", "")  # Its stop's status line says it (app/turns/worker.py, core/turn_words.py stop_line).
         # What the user looks at changes first: the status line and the buttons at the top of the card.
         shown = bool(job.progress) and self.cards.show_stopping(ctx, job)
         self.record_job_state(ctx, job, "cancel_requested", "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮")

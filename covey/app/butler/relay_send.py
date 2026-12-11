@@ -265,14 +265,15 @@ def _made(state_dir, job, target, outcome, profile, log, facts, plain=False):
         jid = str(facts.get("job_id") or job_field(job, "job_id") or "") if outcome == STOPPED_OUTCOME else ""
         plain_text = render_relay_text(
             target["label"],
-            state=outcome,
+            state=facts.get("tone") or outcome,
             summary=summary_text,
             checkpoint=checkpoint,
             job_id=jid,
         )
         return None, plain_text, {}, facts
     card = turn_card(state_dir, job, outcome)
-    facts = owner_facts(state_dir, target["chat_id"], facts)
+    drawn = facts.get("tone") or outcome  # A stop someone chose is drawn as 已停止 (cards/relay_card.py CHOSEN).
+    facts = owner_facts(state_dir, target["chat_id"], {key: value for key, value in facts.items() if key != "tone"})
     # What the topic did with the owner's words, in the speaker's sentence (cards/answer_card.py says).
     facts = {**facts, "ask": ask_for(state_dir, job, target, profile, at=card, log=log, doing=outcome)}
     topic = str(target.get("topic_id") or job_field(job, "topic_id"))
@@ -285,7 +286,7 @@ def _made(state_dir, job, target, outcome, profile, log, facts, plain=False):
                                                    title=reply_docs.title_of(target.get("label"), facts["text"]), log=log)}
     if facts.get("text"):  # A figure's pictures go up first: the card draws their keys (feishu/outgoing_images.py).
         facts = {**facts, "text": figure_images(facts["text"], profile)}
-    built, text = relay_card(target["label"], outcome, url=url, avatar=picture, **facts)
+    built, text = relay_card(target["label"], drawn, url=url, avatar=picture, **facts)
     links, chat = {topic: card}, target["chat_id"]
     built, text = linked(state_dir, chat, built, text, profile, cards=links)
     if outcome == DONE_OUTCOME and not fits(built):

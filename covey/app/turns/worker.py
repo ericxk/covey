@@ -413,7 +413,8 @@ def _turn_from_exception(exc, job, settling) -> dict:
         if getattr(job, "cancel_requested_by", "") == RECALLED:
             return {"status": "cancelled", "status_message": "原消息已撤回，任务已停止",
                     "final_text": stopped_sentence(job.job_id) + worded(RECALLED_NOTE, job) + _stop_note(job)}
-        return {"status": "cancelled", "status_message": stop_line(getattr(job, "cancel_requested_by", "")),
+        return {"status": "cancelled", "status_message": stop_line(getattr(job, "cancel_requested_by", ""),
+                                                                    getattr(job, "cancel_why", "")),
                 "final_text": stopped_sentence(job.job_id) + worded(STOPPED_NOTE, job) + _others_note(job) + _stop_note(job)}
     name = type(exc).__name__
     return {"status": "failed", "status_message": "任务异常（" + name + "）",

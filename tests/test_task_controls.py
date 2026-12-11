@@ -56,6 +56,24 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         from covey.core.jobs import owner_stopped
         self.assertFalse(owner_stopped(record))
 
+    def test_a_running_task_a_lead_stopped_keeps_the_why_in_its_status_line(self):
+        """A lead's stop with a why (app/project/project_clicks.py stop_task): the job and its record keep it, and the stopped
+        turn's status line says it (app/turns/worker.py, core/turn_words.py stop_line)."""
+        from covey.app.turns.worker import _turn_from_exception
+        from covey.core.harness import JobCancelled
+        self.receive("om_a", "one")
+        job = list(self.app.runtime.jobs.queue.queue)[0]
+        job.execution_started = True
+        ctx = self.topic("om_a")
+        with FakeCardKit():
+            self.app.controls.cancel_reply_job_from_card(
+                ctx, {"job_id": str(job.job_id), "by": "lead", "why": "和 T12 重了"}, "oc_chat", "cancel")
+        self.assertEqual((job.cancel_requested_by, job.cancel_why), ("lead", "和 T12 重了"))
+        record = next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == job.job_id)
+        self.assertEqual(record.get("cancel_why"), "和 T12 重了")
+        self.assertEqual(_turn_from_exception(JobCancelled("stop"), job, False)["status_message"],
+                         "负责人停下了这一轮：和 T12 重了")
+
     def stop_click(self, ctx, job, operator, kind="task"):
         """停止 on ``job``'s task card (or its 派发卡, ``kind`` "dispatch") clicked by ``operator``; the job's record after."""
         from covey.cards.dispatch_card import STOP_KIND

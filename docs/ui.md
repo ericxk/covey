@@ -7,7 +7,7 @@
 - 三处风格统一，要清爽、有视觉中心、要炫；文案和交互也算 UI。
 - 方向是**夜航**（参考 Linear、Vercel）：一屏只有结论那块抢眼，其余颜色只表示状态。
 - 卡片的结论带用**浅靛底、上深下浅的细色阶渐变、一条细边**，不用近黑色块（在白卡片上太突兀），不加光球（突兀），不在四周套光晕圈（边缘发虚、看着头晕），色阶相邻只差 1%（3% 就看得出条纹）。它是卡片每屏唯一的视觉中心，只给“这里是要你做的事”，不为装饰加色（反例清单禁的是大面积装饰性紫色渐变，结论带是例外）。网页默认深色，也有浅色（第 8 节）。
-- 失败、中断、超时、官方拒绝统一叫**停住了**，原因放第二行；用户自己停的叫**已停止**，算背景。
+- 失败、中断、超时、官方拒绝统一叫**停住了**，原因放第二行；用户自己停的、专项负责人停的（主动停止）叫**已停止**，算背景。
 - **夜航 v2**：一屏只留一块视觉中心，其余退成无框的行、发丝线和灰度文字；不框套框；话题页顶部是结论带（结论句、要你定和主按钮、“现在”一行），不是三行表；右栏放能点开的具体东西，一事项一行，不放孤立的统计数（看板：最近交付、Covey 定时回看、机器、每个号的额度、一行用量），不重复主栏和侧栏的清单。网页底色、侧栏和顶栏现按下方**方案 1** 实现。
 
 - **方案 1（常驻专项树 + 顶部工作标签 + 叙事主线交织流，网页）**：全高左右分栏（248px 侧栏 + 1px 边线 + 平铺画布），侧栏自上而下是搜索/⌘K、快捷状态筛选条、置顶区、常驻专项树（支持跨专项拖放、就地改名与换头像）、群聊与独立话题；12 色 T 号胶囊全端一致（含手机）；顶栏放工作标签栏（最多 12 个工作标签 `MAX_WORK_TABS = 12`，电脑端底层 `KeepAlivePool` 配 6 槽 LRU 保活缓存）；点专项默认 1 步直达负责人对话（对话优先）；对话页执行过程改用中文进展说明作主轴、折叠工具步骤按时间戳交织挂接；配色用冷白（浅色）与纯炭（深色）双主题，状态色不变。
@@ -135,19 +135,19 @@
 | key | 词 | 来自哪些记录状态 | 归类 | 图标 |
 | --- | --- | --- | --- | --- |
 | `waiting` | **等你** | `waiting_user`；`waiting_workspace` 说成“等你开工” | 要你处理 | 时钟 |
-| `stopped` | **停住了** | `failed`、`interrupted`、超时、官方拒绝、不是用户停的 `cancelled` | 要你处理 | 三角警示 |
+| `stopped` | **停住了** | `failed`、`interrupted`、超时、官方拒绝、群成员、护栏或代答停的 `cancelled` | 要你处理 | 三角警示 |
 | `stuck` | **可能卡住** | `running` 且 `maybe_stuck`（最新一步是还在跑的命令时不算：写“在等一条命令跑完 · 已 38 分钟”，仍是在做的蓝色） | 要你看一眼 | 三角警示 |
 | `result` | **有结果** | `done`、`continued` 且没看过；分组标题写“有结果没看” | 告诉你一声 | 勾 |
 | `running` | **在做** | `running`、`cancel_requested` | 背景 | 转圈 |
 | `queued` | **排队** | `queued` | 背景 | — |
 | `done` | **做完** | `done` 且看过 | 背景，默认折起 | 勾 |
-| `cancelled` | **已停止** | 用户自己停的 `cancelled` | 背景 | — |
+| `cancelled` | **已停止** | 用户自己停的、专项负责人停的 `cancelled` | 背景 | — |
 | `idle` | **空闲** | 网页上没有任务的话题 | 背景 | — |
 
 - **停住的原因放第二行**，用 `core/failure.py` 的那句话。例如“测试没过：test_web_sync 2 个失败，停在第 4/7 步”“重启打断，已保存到第 3 步”。
 - **不再用的说法**：已完成、完成、✅ 完成、进行中、等你回答、需要你回答、有结果未看、做完没看、执行失败、失败、中断、已中断。
 - **正在停**：`cancel_requested`（已请求停止、任务还没停下）仍归“在做”，状态词不换；网页在第二层小字（在跑那一轮的“现在”、进度说明、侧栏在做组的小字）和停止钮上写“正在停…”（[网页工作台 · 正在停](web.md#话题条目)），停下后照上表。
-- **谁停的**：用户自己停的算“已停止”，群成员、负责人、护栏或代答换批次停的算“停住了”，按记录的 `cancel_requested_by` 分（见[第 10 节](#10-代码在哪)第 6 条）。
+- **谁停的**：用户自己停的、专项负责人停的算“已停止”，群成员、护栏或代答换批次停的算“停住了”，按记录的 `cancel_requested_by` 分（见[第 10 节](#10-代码在哪)第 6 条）。
 - **执行过程里的一步**：在跑的面板标题写“在做”，一步没成功写“出错”（这是一步的结果，不是话题的状态）；命令或检查自己报的错照原样。管家快照的分组名和结局（`core/turn_words.py` 的 `GROUP_NAMES`、`RESULTS`）已经是上表的词。
 - 旧卡片和旧记录里的词照常能读，不改历史卡（规则 10）。
 
@@ -389,7 +389,7 @@
 3. **聊天卡片**：状态词、按钮叫法用第 3、6 节的（`core/turn_words.py`、`core/status_line.py`、`core/failure.py`）；任务卡状态行的首词是带颜色圆点的状态词（`cards/task_status.py` 的 `marked`），可能卡住时首词就是“可能卡住”，在跑时不加结论带（第 11 节）。结论带只在汇总的卡上：看板、手上的事、早晚汇总、用量、欢迎卡、整理专项卡，和专项卡里等你的那一条（它说的是哪个话题在等、等什么，头像行没说）。话题的卡都不加：任务卡、答案卡、回带（做完了、停住了、等你）、问题卡和它的顶层副本、停住的卡（恢复卡，`cards/recovery.py`）、补充回执（`cards/steer_receipts.py`），状态在头像行或任务卡标题行的标签里，带子只会把它再说一遍；按钮的说明和细节收成一行灰字，点开才是全文（问题卡的“怎么回答”、停住的卡和失败任务卡的“怎么继续”、换配置卡的“换了以后”、补充回执的“查看详情”）。说话人（5.3）在答案、回带和问题卡副本的头像行上。
 4. **菜单结果卡**：看板、用量用结论带和分段状态条，看板的块是话题行，`cancelled` 按谁停的分开（汇总行带 `tone`，`app/panels/digest.py` collect）。
 5. **网页数据约定 v5**：`topic` 条目在 `state` 之外多带 `tone`（第 3 节的 key，`app/web/web_collect.py` 的 `Collector.tone`）。网页按 `tone` 上色、取词，不再比较中文字；`state` 照旧，老网页不受影响。`python3 -B scripts/export_look.py --out look.json` 导出词表，网页的 token 由它生成。
-6. **谁停的**：记录的 `cancel_requested_by` 写停止来源（`core/jobs.py` 的 `STOP_SOURCES`）：任务卡上的停止 `card`、对管家说停 `word`、网页上的停止 `web`、专项卡上的停止 `project`、用户撤回了任务的原消息 `recall`，这五个是用户自己停的（`look.OWNER_STOPS`），算**已停止**；已开放的群里群成员点任务卡或派发卡上的停止 `member`（按 `app/access.py` 的 `is_owner` 分，记录另存点击人的 open_id `cancel_requested_by_id`）、负责人停的 `lead`、专项护栏停的 `guard`、代答换批次停的 `proxy` 算**停住了**。排队时取消的（`never_started`）也写来源（用户在排队任务卡上取消是 `card`，群成员取消是 `member`，负责人、代答停掉排队的写各自的），没写来源的旧记录照旧算用户的。网页上停止专项写 `project`，同专项卡。旧记录只有 `card`，照旧读成用户停的；没有来源的 `cancelled` 读成停住了。停止来源走卡片点击的 `by` 字段，老版本的任务进程不认它，照旧记成 `card`；`member` 按点击事件的 `operator_id` 分，老版本的任务进程也照旧记成 `card`。
+6. **谁停的**：记录的 `cancel_requested_by` 写停止来源（`core/jobs.py` 的 `STOP_SOURCES`）：任务卡上的停止 `card`、对管家说停 `word`、网页上的停止 `web`、专项卡上的停止 `project`、用户撤回了任务的原消息 `recall`，这五个是用户自己停的（`look.OWNER_STOPS`），算**已停止**；负责人停的 `lead` 是它有意停的（`project_topic_stop`，给的原因记在任务记录的 `cancel_why`），和这五个一起算主动停止（`look.CHOSEN_STOPS`），也算**已停止**，只是聊天区照样收到一张灰色的“已停止”回带卡写原因；已开放的群里群成员点任务卡或派发卡上的停止 `member`（按 `app/access.py` 的 `is_owner` 分，记录另存点击人的 open_id `cancel_requested_by_id`）、专项护栏停的 `guard`、代答换批次停的 `proxy` 算**停住了**。排队时取消的（`never_started`）也写来源（用户在排队任务卡上取消是 `card`，群成员取消是 `member`，负责人、代答停掉排队的写各自的），没写来源的旧记录照旧算用户的。网页上停止专项写 `project`，同专项卡。旧记录只有 `card`，照旧读成用户停的；没有来源的 `cancelled` 读成停住了。停止来源走卡片点击的 `by` 字段，老版本的任务进程不认它，照旧记成 `card`；`member` 按点击事件的 `operator_id` 分，老版本的任务进程也照旧记成 `card`。
 7. **飞书客户端的限制**（真机验过）：自定义颜色 `config.style.color` 飞书认，浅色、深色两套都生效；图片设固定像素尺寸只能配 `crop_center`。不加光球、不在四周套光晕圈，带子里竖向渐变相邻差 1%（差 3% 看得出条纹）。
 8. **网页「工作空间」「记忆」（数据约定 v45、v43、v46、v53）**：两项都嵌在设置页单层分组左栏「环境与记忆」下（`Settings.tsx` 画左栏分组导航与搜索、右侧单列最大 760px 正文放 `WorkspacePane`、`MemoryPane`，分组顺序、旧地址跳到哪、两处角标各算哪几条在 `pathsDevices.ts`；设置页和路径与设备共用的发件零件在 `settingsOps.tsx`），工作空间在 `web/client/src/cv/Workspace.tsx`（横幅、主目录、本机与设备、主目录 AGENTS.md 与底部可折叠「高级配置与调试」；「更改…」抽屉 `HomeDrawer.tsx`，AGENTS.md 文档块、标准段单行轻条 `ws-std-slim`、冲突、历史 `HomeDoc.tsx`，「这一轮会带什么」和「角色规则」`RoleRules.tsx`（纯函数 `roleRules.ts`），一台机器一张卡 `MachineCard.tsx`（默认折叠监控图），路径的行 `PathRows.tsx`，纯函数 `workspace.ts`、`homeDoc.ts`，样式 `workspace.css`，单测 `web/scripts/workspace.test.mjs`），记忆本身在 `MemoryCenter.tsx`（顶部默认折叠待确认轻条 `memory-review-strip`，纯函数 `memoryCenter.ts`，单测 `web/scripts/memory-center.test.mjs`）；规矩与资料的记忆画布在 `MemoryCanvas.tsx`（TipTap 的分节和条目节点、键位、粘贴和拖放在 `canvasBase.ts`、`canvasItem.ts`、`canvasSection.ts`、`canvasKeys.ts`，分节、标题正文合一、比出改动、粘贴拆行、并快照的纯函数在 `memoryCanvas.ts`，样式 `memorycanvas.css`，单测 `web/scripts/memory-canvas.test.mjs`）；工作空间里常用路径和设备的纯函数在 `pathsDevices.ts`、`reposPage.ts`、`devicesPage.ts`（样式 `repos.css`，单测 `paths-devices.test.mjs`）；专项页的「记忆」页签在 `ProjectMemory.tsx`（画布 `scope='p:<专项>'`，设置里是 `scope='global'`；B3）；专项页、话题页右栏的精简清单 `MemoryList.tsx`（一行“这个专项的规矩 N 条 ›”，下面至多 6 条，你定的在前；不列决定和资料数；专项的指向专项页的「记忆」页签）；开新话题和换配置的去工作区、去选仓库在 `launch.ts`、`launchRepos.ts`、`switchConfig.ts`、`LaunchPanel.tsx`。样子按第 5.2 节的「记忆」「工作空间」「网页开新话题」几行。
 

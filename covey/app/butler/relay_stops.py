@@ -2,7 +2,10 @@
 with no automatic retry planned; docs/butler.md 结论回到顶层): what its card says and what its buttons do.
 
 - Its words are core/failure.py ``failure_view``'s, the reason and the next step, as the task card, the recovery card and the web
-  page say them (``facts``), never the record's status line (it went to 技术详情 on the task card).
+  page say them (``facts``), never the record's status line (it went to 技术详情 on the task card). A stop with no failure to
+  tell says what the 看板 says of it (core/board_read.py ended_line): who stopped it, the why they gave and the phase it
+  stopped at; a project lead's stop (core/look.py CHOSEN_STOPS) is tagged 已停止 in grey, not 停住了 in red, and has no
+  buttons (cards/relay_card.py CHOSEN).
 - Its buttons (``area``, under the reason) are the task card's for that record: its 检查并继续 (现在重试, 重新投递结果: the record's
   own, core/failure.py label), 看原因, 拆小再试 and 换个模型 (a record with a binding, cards/recovery.py switch_route), none for a
   stop whose retry is already scheduled (failure_view offers none then).
@@ -32,10 +35,11 @@ from covey.app.butler import relay_send
 from covey.app.binding import stale_job_card
 from covey.cards.elements import button_row, grey, md, replace_element, topic_button
 from covey.cards.recovery import DIAGNOSE_KIND, RETRY_KIND, SPLIT_KIND, switch_route
-from covey.cards.relay_card import NOTE_ID, STOPPED, stop_note
+from covey.cards.relay_card import CHOSEN, NOTE_ID, STOPPED, stop_note
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.cards.topic_actions import GO_ON, PREFER_OTHER, RELAY, SWITCH_OPEN, switch_value
-from covey.core import failure
+from covey.core import failure, look
+from covey.core.board_read import ended_line
 from covey.core.jobs import find_job_record, job_field, job_key, topic_job_records
 from covey.core.state import read_object, write_json
 from covey.core.store import directory_store
@@ -48,7 +52,7 @@ AREA_ID = "relay_actions"  # The element under the reason: the buttons, then the
 # 换个模型 the 换配置 card's own, app/launch/harness_switch.py).
 KINDS = {failure.CONTINUE: RETRY_KIND, failure.RETRY: RETRY_KIND, failure.DIAGNOSE: DIAGNOSE_KIND, failure.SPLIT: SPLIT_KIND,
          failure.SWITCH_MODEL: SWITCH_OPEN}
-# A stop failure_view has no words for (its record could not be read, or a stop no one named).
+# A stop whose record could not be read: neither failure_view nor the 看板's line (core/board_read.py ended_line) has words for it.
 FALLBACK = "这一轮停了；进话题看看停在哪里"
 STARTED = {failure.DIAGNOSE: "已开一轮只读排查", failure.SPLIT: "已开始拆小再试"}
 MOVED_ON = "↪ 话题后来又有了新的一轮，这里的按钮不再用；进话题看最新的"
@@ -60,17 +64,25 @@ GONE_ON = "↪ 已换配置{}，按新配置接着做 · 任务 #{}"
 
 
 def facts(state_dir, job, now=None) -> dict:
-    """{reason, buttons} of ``job``'s 停住了 relay (cards/relay_card.py relay_card STOPPED): failure_view's title of its record (the
-    turn's delivery wrote it just before) and ``area``'s buttons; FALLBACK and none when the record says no reason or cannot be
-    read (the stop is relayed all the same)."""
+    """{reason, buttons, tone} of ``job``'s 停住了 relay (cards/relay_card.py relay_card STOPPED): failure_view's title of its
+    record (the turn's delivery wrote it just before) and ``area``'s buttons. A record with no failure to tell says what the
+    看板 says of it (core/board_read.py ended_line: who stopped it and the why they gave, or that its saved reply went out,
+    and the phase it stopped at), no buttons; one stopped by someone's choice (a project's lead, core/look.py chosen_stop)
+    has ``tone`` CHOSEN: 已停止 in grey, never 停住了 in red. FALLBACK when the record cannot be read (the stop is relayed
+    all the same)."""
+    at = time.time() if now is None else now
     try:
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         record = find_job_record(Path(state_dir), key) or {}
-        view = failure.failure_view(record, time.time() if now is None else now) if record else None
+        view = failure.failure_view(record, at) if record else None
         element = area(state_dir, record, {}, view=view) if view else None
     except (OSError, ValueError, TypeError, KeyError):
-        view, element = None, None
-    return {"reason": view["title"] if view else FALLBACK, "buttons": [element] if element else []}
+        record, view, element = {}, None, None
+    if view:
+        return {"reason": view["title"], "buttons": [element] if element else []}
+    chosen = record.get("status") == "cancelled" and look.chosen_stop(record) is True
+    reason = (ended_line(record, at) if record else "") or FALLBACK
+    return {"reason": reason, "buttons": [], **({"tone": CHOSEN} if chosen else {})}
 
 
 def buttons(record, view):

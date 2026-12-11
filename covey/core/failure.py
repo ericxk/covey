@@ -337,6 +337,20 @@ def failure_view(record, now=None):
     return {"title": title, "detail": detail, "actions": list(actions)}
 
 
+def broke_words(code) -> str:
+    """What went wrong, in a few words, with a turn whose run ended in the error code ``code`` after its saved reply went out
+    (core/recovery.py saved_delivery: ``failure_view`` has no failure to tell then): BROKE's, LIMITS', UNFINISHED's or the
+    reason of OWN's (before its next step); '' for a code they do not name. The line under that reply at the top level
+    says it (app/butler/butler_relay.py, cards/answer_card.py unfinished_element)."""
+    code = str(code or "")
+    if code in OWN:
+        return OWN[code][0].partition("；")[0]
+    for table in (BROKE, LIMITS, UNFINISHED):
+        if code in table:
+            return table[code]
+    return ""
+
+
 def label(record, action) -> str:
     """What ``action``'s button says for ``record``, as its card says it: continue is the record's own 检查并继续
     (重新投递结果 for a result that did not go out, core/recovery.py classify), the others are LABELS'."""

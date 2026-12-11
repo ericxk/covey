@@ -634,7 +634,8 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     the topic of ``ctx`` for the owner: its queued and running tasks
     (app/project/project_clicks.py ``stop_tasks``, forwarded to the task runner as a stop on the card is, ``by`` who stopped them:
     core/jobs.py STOP_SOURCES), then the question it waits on and its waiting turn, as a switch of configuration voids them
-    (app/binding.py ``retire_open_questions``, here ``cancelled`` for ``reason`` with ``note`` and the call's ``why``), then
+    (app/binding.py ``retire_open_questions``, here ``cancelled`` for ``reason`` with ``note`` and the call's ``why``, which
+    the stopped tasks' records keep too: ``cancel_why``), then
     its launch cards not started yet, then what would wake it later (``put_off``). A project's lead (``project_topic_stop``)
     and the butler (app/butler/butler_tools.py topic_stop) stop a topic so. No lock is held across a call."""
     from covey.app import binding
@@ -643,8 +644,13 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     from covey.core.store import directory_store
 
     topic = ctx.topic_id
-    stopped = project_clicks.stop_tasks(app.controls, ctx, [topic], chat, f"{reason.replace('_', '-')}-{request.id}", by=by)
-    why = " ".join(str(request.args.get("why") or "").split())[:120]
+    why = " ".join(str(request.args.get("why") or "").split())
+    if len(why) > limits.STOP_WHY_CHARS:
+        why = why[:limits.STOP_WHY_CHARS - 1] + "…"
+    # The why goes into the stopped tasks' records too (core/jobs.py cancel_why): the top level's relay of a lead's stop and
+    # the 看板 say it (app/butler/relay_stops.py, core/board_read.py ended_line).
+    stopped = project_clicks.stop_tasks(app.controls, ctx, [topic], chat, f"{reason.replace('_', '-')}-{request.id}", by=by,
+                                        why=why)
     # What is put away is counted first (retire_open_questions returns nothing): an idle topic has none, and says so.
     asks = sum(1 for _, row in directory_store(ctx.state_dir / "questions").query(topic_id=topic, chat_id=chat)
                if row.get("status") in binding.OPEN_FOR_THE_OWNER)

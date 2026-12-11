@@ -161,26 +161,41 @@ class ToneTest(unittest.TestCase):
                  ("running", {}, "running"), ("running", {"stuck": True}, "stuck"), ("cancel_requested", {}, "running"),
                  ("done", {}, "result"), ("done", {"seen": True}, "done"), ("continued", {}, "result"),
                  ("failed", {}, "stopped"), ("interrupted", {}, "stopped"), ("cancelled", {}, "stopped"),
-                 ("cancelled", {"by_owner": False}, "stopped"), ("cancelled", {"by_owner": True}, "cancelled"),
+                 ("cancelled", {"chosen": False}, "stopped"), ("cancelled", {"chosen": True}, "cancelled"),
                  ("strange", {}, "idle"), ("", {}, "idle")]
         for status, kw, want in cases:
             self.assertEqual(look.tone(status, **kw), want, (status, kw))
 
     def test_who_stopped(self):
-        """The owner's own stops are 已停止; a group member's (A2), the lead's, the guard's and 代答's are 停住了, as an unknown
-        one is."""
+        """The owner's own stops and a project lead's are 已停止 (CHOSEN_STOPS: the lead stopped it on purpose and said why, so
+        nothing asks for the owner); a group member's (A2), the guard's and 代答's are 停住了, as an unknown one is."""
         for by, want in (("card", "cancelled"), ("word", "cancelled"), ("web", "cancelled"), ("project", "cancelled"),
                          (jobs.RECALLED, "cancelled"), (jobs.MEMBER, "stopped"),
-                         ("lead", "stopped"), ("guard", "stopped"), ("proxy", "stopped"), ("", "stopped")):
+                         ("lead", "cancelled"), ("guard", "stopped"), ("proxy", "stopped"), ("", "stopped")):
             record = {"status": "cancelled", "cancel_requested_by": by}
             self.assertEqual(look.record_tone(record), want, by)
         self.assertLessEqual(look.OWNER_STOPS, jobs.STOP_SOURCES)
         self.assertEqual(look.record_tone({"status": "cancelled", "never_started": True}), "cancelled")
         self.assertEqual(look.record_tone({"status": "cancelled", "merged_into_job_id": 3}), "cancelled")
         self.assertEqual(look.record_tone({"status": "cancelled", "never_started": True, "cancel_requested_by": "lead"}),
-                         "stopped")
+                         "cancelled")
+        self.assertLessEqual(look.CHOSEN_STOPS, jobs.STOP_SOURCES)
+        self.assertFalse(jobs.owner_stopped({"cancel_requested_by": "lead"}))  # Still not his: his stop alone goes unrelayed.
         self.assertEqual(look.record_tone({"status": "cancelled", "never_started": True, "cancel_requested_by": jobs.MEMBER,
                                            "cancel_requested_by_id": "ou_member"}), "stopped")
+
+    def test_a_stop_says_who_and_why_and_a_failure_after_its_reply_is_no_stop(self):
+        """The status line and the 看板's line of a stop say the why it gave (core/jobs.py cancel_why); a failed turn whose
+        saved reply reached its topic (core/failure.py: no failure to tell) was said to be 被停止了 by nobody."""
+        from covey.core import board_read, turn_words
+        self.assertEqual(turn_words.stop_line("lead", " 和 T12 重了。 "), "负责人停下了这一轮：和 T12 重了")
+        self.assertEqual(turn_words.stop_line("lead"), "负责人停下了这一轮")
+        self.assertEqual(turn_words.stop_line("card", "不要了"), "你停下了这一轮：不要了")
+        self.assertEqual(board_read.ended_line({"status": "cancelled", "cancel_requested_by": "lead", "cancel_why": "和 T12 重了",
+                                                "phase": "写测试"}), "负责人停下了它：和 T12 重了；停在：写测试")
+        sent = {"status": "failed", "result_retry_policy": "saved_delivery_only", "verified_reply_authorized": True,
+                "verified_reply_state": "authorized", "delivery_ok": True, "phase": "审查完成，结论不放行"}
+        self.assertEqual(board_read.ended_line(sent), "这一轮没正常收尾，已保存的回复已送到话题；停在：审查完成，结论不放行")
 
     def test_a_group_members_stop_is_no_owners_stop_anywhere(self):
         """A2: a group member's click (MEMBER) is not the owner's stop for any reader of core/jobs.py owner_stopped; a record of
@@ -296,7 +311,7 @@ def buttons_of(card):
 
 class BoardTest(unittest.TestCase):
     def test_a_stop_is_grouped_by_who_stopped_it(self):
-        """The 看板: the lead's stop is 停住了, the owner's own 已停止 in the fold; a row without ``tone`` reads as before."""
+        """The 看板: a stop that asks for the owner is 停住了, a chosen one 已停止 in the fold; a row without ``tone`` reads as before."""
         done = [{"topic": "a", "status": "cancelled", "tone": "stopped"},
                 {"topic": "b", "status": "cancelled", "tone": "cancelled"},
                 {"topic": "c", "status": "cancelled"}, {"topic": "d", "status": "done", "tone": "result"},

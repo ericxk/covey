@@ -766,11 +766,14 @@ class StatusWordsTest(unittest.TestCase):
             return dispatch_cards.status_of(state, {"topic_id": "t"}, {"job_id": 1, **job}, now)
         self.assertEqual(status(status="done"), (view.DONE, "做完了"))
         self.assertEqual(status(status="waiting_user"), (view.WAITING, "有问题要你定"))
-        for job in ({"status": "failed"}, {"status": "interrupted"}, {"status": "cancelled", "cancel_requested_by": "lead"},
+        for job in ({"status": "failed"}, {"status": "interrupted"}, {"status": "cancelled", "cancel_requested_by": "guard"},
                     {"status": "cancelled"}):
             word, why = status(**job)
             self.assertEqual(word, "停住了", job)
             self.assertTrue(why and why != "停住了", job)  # Why, as the 看板 says it (core/board_read.py ended_line).
         self.assertEqual(status(status="cancelled", cancel_requested_by="card")[0], "已停止")
+        # The lead stopped it on purpose (core/look.py CHOSEN_STOPS): 已停止, with the why it gave.
+        self.assertEqual(status(status="cancelled", cancel_requested_by="lead", cancel_why="和 T12 重了"),
+                         ("已停止", "负责人停下了它：和 T12 重了"))
         self.assertEqual(status(status="failed", status_message="后端退出"), ("停住了", "后端退出"))
         self.assertEqual((view.FAILED, view.STOPPED), ("停住了", "已停止"))

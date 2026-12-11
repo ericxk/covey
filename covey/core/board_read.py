@@ -371,15 +371,22 @@ def first_line(text) -> str:
 
 
 def ended_line(record, now=None) -> str:
-    """The one line an ended job's row says on the 看板 and on 手上的事's 刚结束: why it stopped (core/failure.py, or who
-    stopped it) and where, the first line of a result that is done, else ''. ``now`` only for a pending retry's wait."""
+    """The one line an ended job's row says on the 看板, on 手上的事's 刚结束 and on a 停住了 relay with no failure to tell
+    (app/butler/relay_stops.py facts): why it stopped (core/failure.py; else who stopped it and the why they gave, or that
+    its saved reply went out though its run did not end cleanly) and where, the first line of a result that is done,
+    else ''. ``now`` only for a pending retry's wait."""
     status = record.get("status")
     if status == "done":
         return first_line(record.get("final_text"))
     if status not in ("failed", "cancelled", "interrupted"):
         return ""
     failed = failure_view(record, now)
-    why = failed["title"] if failed else turn_words.STOPPED_BY.get(str(record.get("cancel_requested_by") or ""), "被停止了")
+    if failed:
+        why = failed["title"]
+    elif status != "cancelled" and record.get("delivery_ok") is True:
+        why = turn_words.SENT_UNFINISHED  # Its saved reply went out (core/failure.py: no failure to tell); nobody stopped it.
+    else:
+        why = turn_words.stopped_by(record)
     phase = " ".join(str(record.get("phase") or "").split())
     return why + (f"；停在：{phase}" if phase and phase not in turn_words.UNSET_PHASES else "")
 
