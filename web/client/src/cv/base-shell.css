@@ -986,12 +986,17 @@
   .cv :is(a, button, [role="button"], summary, .btn, .chip, .tabs a, .theme-tg, .pj-mbtn, .st-opt):active {
     transition-duration: 0s;
   }
+}
 
-  /* 点击热区扩展（电脑 >= 24px，触屏 >= 44px） */
-  :where(.cv) :where(.afoot-copy, .afoot-more, .afoot-crit, .brief-more, .lx-edit, .st-link, .a-secl, .a-chev, .br-more, .rm-act, .rm-qbtn, .mdk-copy, .bf-t, .rtl-nm, .ml-head, .nb-tno, .a-lnk, .us-all, .td-x, .sc-sw, .st-switch, .a-gname, .nb-actt, .nr-t, .btn, .mm-btn, .sx-btn, .sx-close, .chip, .fold, .cp-ic, .st-opt, .pj-mbtn, .us-seg button, .lx-switch button, .tl-clear, .tl-filters button, .cfg-btn, .side .brand > button, .rm-invite, .bo-jump, .bo-more, .rn-name, .us-tabs button, .rtl-seg a, .bo-blk h3 a, .qc button, .st-nv, .us-row, .side.mini .row, .wt-x, .s1-sclr, .cp-x, .nb-proj-link, .ps-chev, .ps-chip, .ps-fold-btn, .ps-more-btn, .ps-trunc-btn, .ps-tpill, .ps-tbox-hd, .ps-srow, .sr-in button, .sr-gh, .sr-more, .pj-av-btn, .tdr-close, .ws-fold, .pd-more, .ws-dh .x, .ws-adv-toggle, .qf-btn, .mcomp-bar .pl, .mcomp-bar .send, .mcomp-bar .stopb, .mcomp-bar .cp-qbtn, .qb-act, .qb-more, .qbe-ic, .qbe-btn, .qbe-mini) {
+/* 点击热区扩展的定位基准放进 @layer base 且保持零权重，保证不压过 @layer legacy 等层显式设置的 position: absolute/fixed/sticky（如 workspace.css 的 .ws-grip） */
+@layer base {
+  :where(.cv) :where(.afoot-copy, .afoot-more, .afoot-crit, .brief-more, .lx-edit, .st-link, .a-secl, .a-chev, .a-pinb, .a-editb, .ws-grip, .br-more, .rm-act, .rm-qbtn, .mdk-copy, .bf-t, .rtl-nm, .ml-head, .nb-tno, .a-lnk, .us-all, .td-x, .sc-sw, .st-switch, .a-gname, .nb-actt, .nr-t, .btn, .mm-btn, .sx-btn, .sx-close, .chip, .fold, .cp-ic, .st-opt, .pj-mbtn, .us-seg button, .lx-switch button, .tl-clear, .tl-filters button, .cfg-btn, .side .brand > button, .rm-invite, .bo-jump, .bo-more, .rn-name, .us-tabs button, .rtl-seg a, .bo-blk h3 a, .qc button, .st-nv, .us-row, .side.mini .row, .wt-x, .s1-sclr, .cp-x, .nb-proj-link, .ps-chev, .ps-chip, .ps-fold-btn, .ps-more-btn, .ps-trunc-btn, .ps-tpill, .ps-tbox-hd, .ps-srow, .sr-in button, .sr-gh, .sr-more, .pj-av-btn, .tdr-close, .ws-fold, .pd-more, .ws-dh .x, .ws-adv-toggle, .qf-btn, .mcomp-bar .pl, .mcomp-bar .send, .mcomp-bar .stopb, .mcomp-bar .cp-qbtn, .qb-act, .qb-more, .qbe-ic, .qbe-btn, .qbe-mini) {
     position: relative;
   }
+}
 
+@layer ui {
+  /* 点击热区扩展（电脑 >= 24px，触屏 >= 44px） */
   .cv :is(.afoot-copy, .afoot-more, .afoot-crit, .brief-more, .lx-edit, .st-link, .a-secl, .a-chev, .a-pinb, .a-editb, .ws-grip, .br-more, .rm-act, .rm-qbtn, .mdk-copy, .bf-t, .rtl-nm, .ml-head, .nb-tno, .a-lnk, .us-all, .td-x, .sc-sw, .st-switch, .a-gname, .nb-actt, .nr-t, .btn, .mm-btn, .sx-btn, .sx-close, .chip, .fold, .cp-ic, .st-opt, .pj-mbtn, .us-seg button, .lx-switch button, .tl-clear, .tl-filters button, .cfg-btn, .side .brand > button, .rm-invite, .bo-jump, .bo-more, .rn-name, .us-tabs button, .rtl-seg a, .bo-blk h3 a, .qc button, .st-nv, .us-row, .side.mini .row, .wt-x, .s1-sclr, .cp-x, .nb-proj-link, .ps-chev, .ps-chip, .ps-fold-btn, .ps-more-btn, .ps-trunc-btn, .ps-tpill, .ps-tbox-hd, .ps-srow, .sr-in button, .sr-gh, .sr-more, .pj-av-btn, .tdr-close, .ws-fold, .pd-more, .ws-dh .x, .ws-adv-toggle, .qf-btn, .mcomp-bar .pl, .mcomp-bar .send, .mcomp-bar .stopb, .mcomp-bar .cp-qbtn, .qb-act, .qb-more, .qbe-ic, .qbe-btn, .qbe-mini)::after {
     content: "";
     position: absolute;
@@ -1016,6 +1021,12 @@
     .cv :is(.afoot-copy, .afoot-more, .afoot-crit, .brief-more, .lx-edit, .st-link, .a-secl, .a-chev, .a-pinb, .a-editb, .ws-grip, .br-more, .rm-act, .rm-qbtn, .mdk-copy, .bf-t, .rtl-nm, .ml-head, .nb-tno, .a-lnk, .us-all, .td-x, .sc-sw, .st-switch, .a-gname, .nb-actt, .nr-t, .btn, .mm-btn, .sx-btn, .sx-close, .chip, .fold, .cp-ic, .st-opt, .pj-mbtn, .us-seg button, .lx-switch button, .tl-clear, .tl-filters button, .cfg-btn, .side .brand > button, .rm-invite, .bo-jump, .bo-more, .rn-name, .us-tabs button, .rtl-seg a, .bo-blk h3 a, .qc button, .st-nv, .us-row, .side.mini .row, .wt-x, .s1-sclr, .cp-x, .nb-proj-link, .ps-chev, .ps-chip, .ps-fold-btn, .ps-more-btn, .ps-trunc-btn, .ps-tpill, .ps-tbox-hd, .ps-srow, .sr-in button, .sr-gh, .sr-more, .pj-av-btn, .tdr-close, .ws-fold, .pd-more, .ws-dh .x, .ws-adv-toggle, .qf-btn, .mcomp-bar .pl, .mcomp-bar .send, .mcomp-bar .stopb, .mcomp-bar .cp-qbtn, .qb-act, .qb-more, .qbe-ic, .qbe-btn, .qbe-mini)::after {
       width: max(100%, var(--hit));
       height: max(100%, var(--hit));
+    }
+
+    /* 桌面侧栏行尾 .a-tacts/.a-gacts 内相邻 24px 按钮间距仅 2px，粗指针下不把伪元素撑到 44px 盖住邻居 */
+    .cv:not(.m) .a-side :is(.a-tacts, .a-gacts) :is(.a-pinb, .a-editb)::after {
+      width: max(100%, 24px);
+      height: max(100%, 24px);
     }
   }
 }

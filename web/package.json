@@ -165,7 +165,8 @@
     "test:artifact-preview": "node --import ./scripts/alias.mjs --test scripts/artifact-preview.test.mjs",
     "test:canvas-phase1": "node --import ./scripts/alias.mjs --test scripts/canvas-phase1.test.mjs",
     "test:sendop": "node --import ./scripts/alias.mjs --test scripts/send-op.test.mjs",
-    "test:uikit": "node --import ./scripts/alias.mjs --test scripts/ui-kit.test.mjs"
+    "test:uikit": "node --import ./scripts/alias.mjs --test scripts/ui-kit.test.mjs",
+    "test:hit-area": "node --test scripts/hit-area.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
