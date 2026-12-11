@@ -565,7 +565,6 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                 <span className="qs-scopes-none" data-testid="qs-scope-nomatch">没有匹配的负责人 “@{parsed.prefix}”</span>
               )}
             </div>
-            <span className="qs-scopes-tip">输入 @ 切换范围</span>
           </div>
         ) : null}
         <div
@@ -632,6 +631,8 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
           {desktop ? <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>回车</kbd> 分屏</span> : null}
           <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>1–9</kbd> 直达</span>
           <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
+          {/* “@ 切换范围”和其它按键提示放在底栏：放在胶囊那一行右端时，横向滚动的最后一个胶囊被裁在它旁边，像被它盖住了半截 */}
+          {hasButler || projects.length > 0 ? <span data-testid="qs-scope-tip"><kbd>@</kbd> 切换范围</span> : null}
           <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话与归档…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
         </div>
       </div>

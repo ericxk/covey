@@ -205,6 +205,15 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
   assert.doesNotMatch(css, /\.kp-off \*/u, '不用通配符停动画（切页时整页重算样式）');
 });
 
+test('保活藏起的话题页不留“进度与产物”：遮罩挂在 body 上不随页面藏，失活就关、回来不自己弹，手机弹层同样判', () => {
+  const tp = read('cv/TopicPage.tsx');
+  assert.match(tp, /const paneActive: boolean = usePaneActive\(\);/u);
+  assert.match(tp, /\{desktop && drawerOpen && paneActive\s*\?\s*createPortal\(/u, '桌面抽屉和遮罩只在这一页露着时挂上');
+  assert.match(tp, /<Sheet open=\{drawerOpen && paneActive\}/u, '手机的进度弹层同样只在露着时打开');
+  assert.match(tp, /useEffect\(\(\) => \{\n\s*if \(!paneActive\) setDrawerOpen\(false\);\n\s*\}, \[paneActive\]\);/u, '切走时把打开状态复位，切回来不再自己弹出');
+  assert.match(tp, /if \(seenKey !== key\) \{[^}]*setDrawerOpen\(hasRailParam\);\n\s*\}/u, '同一个页面实例换了话题（手机）：上一个话题的抽屉不带过来');
+});
+
 test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
   const wb = read('hooks/use-project.ts');
   assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}const live: boolean = usePaneActive\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && live && !!key && compact,/u, '精简快照时进专项页取 /api/projects/:key；订阅精简标记且保活隐藏时暂停');

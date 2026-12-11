@@ -203,13 +203,6 @@
   color: var(--accent-t);
 }
 
-.cv .qs-scopes-tip {
-  font-size: 11px;
-  color: var(--t3);
-  white-space: nowrap;
-  flex: none;
-}
-
 .cv .qs kbd {
   display: inline-flex;
   align-items: center;
@@ -372,10 +365,11 @@
 
 .cv .qs-foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 4px 16px;
   min-height: 36px;
-  padding: 0 16px;
+  padding: 4px 16px;
   border-top: 1px solid var(--line);
   color: var(--t3);
   font-size: 12px;
@@ -411,7 +405,6 @@
   }
 
   .cv .qs-foot > span:not(.qs-state),
-  .cv .qs-scopes-tip,
   .cv .qs .qs-num,
   .cv .qs-in > kbd {
     display: none;

@@ -419,3 +419,15 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(src('TopicPage.tsx'), /<ArchiveFetch topicKey=\{key\} here=\{false\} \/>/);
   assert.match(src('ArchiveFetch.tsx'), /kind: 'topic_fetch'/);
 });
+
+test('筛选胶囊那一行只放胶囊：“@ 切换范围”放进底栏按键提示，不再贴着横向滚动被裁的最后一个胶囊', () => {
+  const qs = src('QuickSwitch.tsx');
+  const rowAt = qs.indexOf('className="qs-scopes"');
+  const listAt = qs.indexOf('className="qs-list"');
+  assert.ok(rowAt > 0 && listAt > rowAt);
+  assert.doesNotMatch(qs.slice(rowAt, listAt), /切换范围/u, '胶囊行里没有提示语');
+  assert.match(qs.slice(qs.indexOf('className="qs-foot"')), /data-testid="qs-scope-tip"><kbd>@<\/kbd> 切换范围<\/span>/u, '底栏有“@ 切换范围”');
+  const css = src('quickswitch.css');
+  assert.doesNotMatch(css, /\.qs-scopes-tip/u);
+  assert.match(css, /\.cv \.qs-foot \{[^}]*flex-wrap: wrap;/u, '底栏多一条提示也不横向溢出，放不下就换行');
+});

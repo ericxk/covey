@@ -546,12 +546,17 @@ const TopicPage: React.FC = () => {
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
   const asking: boolean = hasOpenAsk(snap?.questions, key);
   const holdNow: boolean = enterHold(asking, loc.search);
+  // 方案 1：话题页不再常驻右侧 300px 进度栏挤压对话；改为按需滑出抽屉，带 ?rail= 参数时自动展开
+  const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
   const [seenKey, setSeenKey] = useState<string>(key);
   const [holdKey, setHoldKey] = useState<string>(holdNow ? key : '');
   const composerAppendSignal = useNoteComposerAppendSignal(key);
   if (seenKey !== key) {
     setSeenKey(key);
     setHoldKey(holdNow ? key : '');
+    // 同一个页面实例换了话题（手机不保活话题页，换话题时页面不重挂）：上一个话题开着的抽屉不带过来
+    setDrawerOpen(hasRailParam);
   }
   const hold: boolean = !!key && holdKey === key;
   useEffect(() => {
@@ -559,9 +564,6 @@ const TopicPage: React.FC = () => {
     const id: number = window.requestAnimationFrame(() => startTransition(() => setHoldKey('')));
     return () => window.cancelAnimationFrame(id);
   }, [hold]);
-  // 方案 1：话题页不再常驻右侧 300px 进度栏挤压对话；改为按需滑出抽屉，带 ?rail= 参数时自动展开
-  const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
   const [inviteSignal, setInviteSignal] = useState<number>(0);
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
@@ -582,6 +584,11 @@ const TopicPage: React.FC = () => {
   useEffect(() => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
+  // 保活池切走话题时只把这一页藏起来、不卸载，可抽屉和遮罩挂在 document.body 上不跟着藏：
+  // 失活就关掉，回来也不再自己弹出，免得旧话题的遮罩盖在新页面上拦住所有点击
+  useEffect(() => {
+    if (!paneActive) setDrawerOpen(false);
+  }, [paneActive]);
   useEffect(() => {
     if (!drawerOpen || !paneFocused) return undefined;
     const onEsc = (e: KeyboardEvent): void => {
@@ -819,7 +826,7 @@ const TopicPage: React.FC = () => {
           onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
         />
       ) : null}
-      {desktop && drawerOpen
+      {desktop && drawerOpen && paneActive
         ? createPortal(
             <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
               <div className="tdr-drawer" role="dialog" aria-label="进度与产物" data-testid="topic-drawer">
@@ -836,7 +843,7 @@ const TopicPage: React.FC = () => {
           )
         : null}
       {!desktop ? (
-        <Sheet open={drawerOpen} onClose={() => setDrawerOpen(false)} title="进度与产物">
+        <Sheet open={drawerOpen && paneActive} onClose={() => setDrawerOpen(false)} title="进度与产物">
           <ProgressRail topicKey={key} />
         </Sheet>
       ) : null}
