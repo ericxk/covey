@@ -186,6 +186,14 @@ release 目录已存在时不重新打包，只重新注册，所以回滚很快
 - **排队**：真部署在部署前检查之前拿服务根下的 `deploy.lock`（`flock`，进程退出就释放，崩溃也一样；NFS 上同样互斥），一直持到结束；锁文件里写着谁拿着（`pid`、`host`、`commit`、`release_id`、`started`、`run_dir`、`task`）。别的部署正拿着时立刻退出，退出码 3，结果里的 `deploy_running` 是那位占用者，什么都不碰。等它部署完再跑一次就是排队。`--check-only` 不拿锁、不受它拦，只在 `pre.deploy_running` 里报有没有部署在跑（没有是 `null`）。
 - **不回退**：现网服务清单里的入口在 `$COVEY_DATA_HOME/releases/<id>/` 下时，现网的提交（release 里的 `RELEASE_MANIFEST`，没有就按 id）必须是 `--commit` 的祖先；扩展个数和现网一样时，每个 `--ext-commit` 也按顺序这样比。不是就拦下（`pre.rollback` 写明哪个提交没包含现网的哪个，或检出里没有现网的提交、要先 fetch），`--check-only` 也报。要部署的提交是从旧 `main` 拿的，先同步最新 `main`；真要回滚时加 `--allow-rollback`。现网不是从 `releases/` 下运行的（如 `./install` 直接跑检出）不比，`pre.live_release` 是 `null`。
 
+### 重启前等旁边的步骤
+
+安装器想让别的步骤和部署同时跑、又要排在重启之前时（例如网页工作台：它的数据库迁移要在新 Bridge 起来之前做完），给 `deploy_bridge.sh` 加 `--restart-gate <目录>`：
+
+- 预检都过了、release 拼好以后，脚本写 `<目录>/ready`（`{"release_id", "release"}`，先写临时文件再改名）：旁边的步骤这时才开始，所以预检拦下时它根本不会动。
+- bootstrap 重启服务之前，脚本等 `<目录>/restart` 出现，最多 300 秒；结果里的 `restart_gate` 写着等了多久（`waited`）、是不是等到头没等到（`timed_out`，等不到也照常重启）。写 `restart` 的是旁边那一步：做完要排在前面的部分就写，出错或做完也要写，别让部署干等。
+- `--check-only` 不写 `ready`、不等。
+
 ### 升级不丢配置
 
 新版本下线一个功能时，它的配置往往只是“读到了、不再用”：以前只在启动日志里记一行 `no longer used`，要等启动卡上少了供应商、话题报“已下线”才发现。现在部署前的预检会列出来（`core/dropped_config.py`）：

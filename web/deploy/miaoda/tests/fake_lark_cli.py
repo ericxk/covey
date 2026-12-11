@@ -17,6 +17,7 @@
   FAKE_PUBLISHING  N：+release-list --status publishing 前 N 次说有一次发布在跑（FAKE_PUBLISHING_ID，默认 rel0）
   FAKE_RELEASE     busy：第一次 +release-create 报“发布任务已存在”，之后 +release-list 再说一次有发布在跑
   FAKE_PENDING_ID  这个 release_id 的 +release-get 说它停在审批
+  FAKE_RELEASE     throttled：第一次 +release-get 报查得太勤（too many request）；no_url：+release-get 说发完了但不回线上地址
 """
 import json
 import os
@@ -252,6 +253,11 @@ def main():
             s["polls"] = s.get("polls", 0) + 1
             mode = os.environ.get("FAKE_RELEASE", "")
             app_id = opt(args, "--app-id", APP) or APP
+            if mode == "throttled" and not s.get("throttled_done"):
+                s["throttled_done"] = True
+                fail("rate_limit", "too many request, code 99991400")
+            if mode == "no_url":
+                out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "finished"}}})
             if mode == "failed":
                 out({"ok": True, "data": {"release": {"release_id": "rel1", "status": "failed", "error_logs": ["vite build failed"]}}})
             if mode == "canceled":
