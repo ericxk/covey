@@ -34,7 +34,7 @@ ON = butler_settings.Settings(quiet_hours="22:00-09:00", night_auto_advance=10)
 
 def allowed(**extra):
     """One question the asking turn allowed to go on, its first option marked 推荐."""
-    return {"id": "fmt", "header": "格式", "question": "导出用哪种格式？", "night_auto": True,
+    return {"id": "fmt", "header": "格式", "question": "导出用哪种格式？", "night_auto": True, "kind": "other",
             "options": [{"label": "CSV（推荐）", "description": "表格软件直接打开"}, {"label": "JSON"}], **extra}
 
 
@@ -50,6 +50,17 @@ class RulesTest(unittest.TestCase):
             "not marked": {k: v for k, v in allowed().items() if k != "night_auto"},
             "marked false": allowed(night_auto=False),
             "deploy by kind": allowed(kind="deploy"),
+            # Only a question the asking turn said is none of the five: left to its words, one they miss picked for him.
+            "kind left to the words": {k: v for k, v in allowed().items() if k != "kind"},
+            "unknown kind": allowed(kind="urgent"),
+            "热升 said other": allowed(question="批准立即热升到同事开发机吗？"),
+            "install upgrade said other": allowed(question="要不要在同事开发机上执行 ./install upgrade？"),
+            "正式版 said other": allowed(question="是否把本机已验的版本切出正式版？"),
+            "清缓存 said other": allowed(question="要不要顺手清一下旧缓存目录？"),
+            "收掉 worktree said other": allowed(question="旧的 worktree 要不要都收掉？"),
+            "重启 Manager said other": allowed(question="要不要重启一下 Manager？"),
+            "land said other": allowed(question="要不要直接 land 到 main？"),
+            "转给 said other": allowed(question="要不要把这份报告转给同事看看？"),
             "owner_asked": allowed(kind="owner_asked"),
             "blocked": allowed(kind="blocked"),
             # Its words raise it whatever it declares: the allow list never lowers what the words say.
@@ -167,7 +178,8 @@ class AnswerTest(QuestionFixture, unittest.TestCase):
 
     def test_the_bridge_answers_with_the_recommended_options_never_as_the_owner(self):
         self.save()
-        fields = {**night.picks(self.save()), night.FIELD: True}
+        write_json(self.ctx_topic.state_dir / butler_settings.FILE, {"quiet_hours": "22:00-09:00", "night_auto_advance": 10})
+        fields = {**night.picks(self.save()), night.FIELD: True, night.AT: NIGHT + 600}
         with mock.patch("covey.app.project.project_context.memstore.add_decision") as decided:
             self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, fields, "night-auto-x", by=self.bridge())
         saved = json.loads(self.path.read_text(encoding="utf-8"))
@@ -645,6 +657,25 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
         with mock.patch("covey.core.butler_settings.revise") as revise:
             watcher.tick(ctx, now=BUSY_UNTIL + 40)
         revise.assert_not_called()
+
+    def test_the_owner_going_back_to_manual_during_a_look_stops_the_cards_it_has_not_answered(self):
+        # The look read the settings once: the cards after the switch were answered for him all the same.
+        self.settings()
+        paths = [self.save(token)[0] for token in ("a" * 16, "c" * 16)]
+        watcher, ctx = self.watcher()
+        real = self.app.questions.submit_answer
+
+        def answered_then_switched(*args, **kwargs):
+            try:
+                return real(*args, **kwargs)
+            finally:
+                self.settings(autonomy_mode="manual", night_auto_advance=0)
+
+        with mock.patch.object(self.app.questions, "submit_answer", side_effect=answered_then_switched), \
+                mock.patch.object(self.app.questions, "paint_question_state"):
+            self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 1)
+        statuses = sorted(json.loads(p.read_text(encoding="utf-8"))["status"] for p in paths)
+        self.assertEqual(statuses, ["answered", "pending"])
 
     def test_the_owner_leaving_busy_early_drops_its_cards_at_the_next_look(self):
         self.settings(autonomy_mode="manual", night_auto_advance=0)

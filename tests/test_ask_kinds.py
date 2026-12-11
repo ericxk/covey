@@ -181,6 +181,12 @@ class QuestionKindTest(unittest.TestCase):
             "要不要 kubectl apply 到生产？",
             "要不要卸载旧版本的服务？",
             "要不要覆盖 main 分支上的提交？",
+            # How this project's own releases, clean-ups and hand-overs are said.
+            "批准立即把 e09a2cf6 热升到同事开发机吗？", "要不要在同事开发机上执行 ./install upgrade 升到最新？",
+            "是否把当前本机已验的版本切出正式版 v0.3.2？", "要不要顺手清一下 covey-data 下面的旧缓存目录？",
+            "旧的 20 个 worktree 要不要都收掉？", "要不要把网页也一起推上去？", "要不要重启一下 Manager？",
+            "要不要把这份报告转给同事看看？", "要不要直接 land 到 main？", "要不要我现在帮你热升级到本机服务？",
+            "要不要合入 main？",
         )
         for text in high_risk_texts:
             for kind in (None, "other"):
@@ -211,6 +217,8 @@ class QuestionKindTest(unittest.TestCase):
             "要不要加 uninstall 子命令？", "代码里 comments on edge cases 要不要补？",
             "要不要把这个 helper 挪到生产代码里？", "要不要改生产代码来配合测试？", "生产者消费者用队列还是管道？",
             "要不要把截图发给你？", "要不要把结果同步给你？", "要不要发个消息提醒你？", "要不要转给同事 review？",
+            "清晰的目录结构用哪种？", "清单目录放哪？", "把请求转给下游处理行吗？", "要不要把 main 合入当前分支？",
+            "正式版的说明写哪些？", "要不要回收内存？",
             "先写测试还是先改实现？", "要不要把重复代码抽成公共函数？", "要不要合并这两个配置项？", "要不要把超时从 30 秒改成 60 秒？",
             "要不要升级 numpy 到 2.0？", "要不要把结论同步到文档里？", "这个 PR 的标题怎么写？", "要不要回复一下 review 里的建议？",
             "要不要把日志写进单独的文件？", "要不要给 README 补个用法示例？", "后端用 FastAPI 还是 Flask？", "要不要加个 --dry-run？",

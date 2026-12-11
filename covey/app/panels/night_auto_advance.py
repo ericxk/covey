@@ -78,7 +78,7 @@ class NightAutoAdvance:
                     said = f"{'这次忙碌托管' if busy else '本晚'}已自动推进 {cap} 次"
             if said != night_auto_advance.DUE:
                 self.drop(path, record, target, said)
-            elif self.answer(path, record, target):
+            elif self.answer(path, record, target, now):
                 # Every window of the topic counted so far that holds now takes it (a night and a 忙碌托管 at once); one
                 # counted later reads it from the record, answered now.
                 for each in [each for each in counts if each[0] == topic_id and each[1] and each[1][0] <= now < each[1][1]]:
@@ -119,11 +119,12 @@ class NightAutoAdvance:
             app, ctx = target
             app.questions.paint_question_state(ctx, dropped)
 
-    def answer(self, path, record, target) -> bool:
-        """``record`` answered with its recommended options (app/answers.py submitted_answer, FIELD); whether it was."""
+    def answer(self, path, record, target, now) -> bool:
+        """``record`` answered with its recommended options (app/answers.py submitted_answer, FIELD) as the look at ``now``
+        chose it (AT: read again under the card's lock); whether it was."""
         app, ctx = target
         token = str(record["token"])
-        fields = {**night_auto_advance.picks(record), night_auto_advance.FIELD: True}
+        fields = {**night_auto_advance.picks(record), night_auto_advance.FIELD: True, night_auto_advance.AT: now}
         try:
             app.questions.submit_answer(ctx, str(record["chat_id"]), token, fields, EVENT_PREFIX + token,
                                         by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))

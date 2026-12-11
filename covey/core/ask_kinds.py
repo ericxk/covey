@@ -97,15 +97,19 @@ class AskKind:
 KINDS = (
     AskKind("deploy", "部署", "部署上线和发布",
             ("部署", "上线", "下线", "发版", "出包", "发包", "现网", "生产环境", "线上环境", "线上服务", "到线上",
-             "正式环境", "正式服"),
+             "正式环境", "正式服", "热升", "推上去", "推上线"),
             (r"发布(?!说明|日志|文档|文案|规范|模板|检查清单)",
              rf"stable\s*(?:通道|分支|channel|branch){_E}", rf"(?:推(?!荐)|合|发|升|切|上){_GAP}{{0,6}}?stable",
              rf"(?:改|动|写|更新|重启|停){_GAP}{{0,4}}?(?:现网|线上)",
              rf"(?:到|推(?!荐)|上|发|改|动|切){_GAP}{{0,6}}?生产(?!代码|者)",
-             rf"重启{_GAP}{{0,12}}?(?:bridge|服务|进程|网关|集群|节点|机器|生产)",
+             rf"重启{_GAP}{{0,12}}?(?:bridge|manager|服务|进程|网关|集群|节点|机器|生产)",
+             # How this project's own releases are said: ./install upgrade, 切出正式版, land 到 main, 合入 main.
+             rf"{_W}install\s+upgrade{_E}", rf"(?:切|发|出|推(?!荐)|上|升){_GAP}{{0,6}}?正式版",
+             rf"{_W}land(?:s|ed|ing)?{_E}{_GAP}{{0,12}}?{_W}(?:main|master|trunk){_E}", rf"{_W}land\.py\s+submit{_E}",
+             rf"(?:合入|合进|合并到|合到|并入)\s{{0,2}}(?:main|master|trunk){_E}",
              r"deploy", rf"{_W}releas(?:e|ed|es|ing){_E}", rf"{_W}publish", rf"{_W}roll[\s-]?out{_E}",
              rf"{_W}ship(?:s|ped|ping)?{_E}", rf"{_W}go[\s-]live{_E}", rf"{_W}prod(?:uction)?{_E}",
-             rf"{_W}restart(?:s|ed|ing)?{_E}{_GAP}{{0,20}}?(?:bridge|service|server|prod)",
+             rf"{_W}restart(?:s|ed|ing)?{_E}{_GAP}{{0,20}}?(?:bridge|manager|service|server|prod)",
              rf"{_W}kubectl\s+(?:apply|rollout|patch|replace){_E}",
              rf"{_W}helm\s+(?:install|upgrade){_E}", rf"{_W}terraform\s+apply{_E}",
              rf"{_W}merge{_E}\s*(?:到|进|至|into|to)\s*(?:main|master|release|prod){_E}",
@@ -138,6 +142,10 @@ KINDS = (
              rf"{_W}docker\s+rm(?:i)?{_E}", rf"{_W}kubectl\s+delete{_E}",
              rf"{_W}terraform\s+destroy{_E}", rf"{_W}helm\s+(?:uninstall|rollback){_E}",
              rf"(?:删|清理|移除|丢弃|prune|remove){_GAP}{{0,8}}?(?:worktree|分支|branch|检出)",
+             # 清一下缓存目录, 收掉 worktree, worktree 都收掉: not 清晰, 清单, 清楚, 澄清.
+             rf"(?<![澄肃冷])清(?![晰楚单爽洁新淡醒算点明])(?:一下|一清|除|走)?{_GAP}{{0,16}}?(?:缓存|{_W}cache{_E}|目录|worktree|检出)",
+             rf"(?:收掉|收了|收一下|回收){_GAP}{{0,12}}?(?:worktree|分支|branch|检出|目录)",
+             rf"(?:worktree|检出){_GAP}{{0,16}}?(?:收掉|收了|收一下|回收)",
              rf"删(?!减)(?!{_GAP}{{0,8}}?(?:注释|空行))")),
     AskKind("spend", "花钱", "花钱",
             ("花钱", "充钱"),
@@ -181,6 +189,9 @@ KINDS = (
             ("对外", "发消息", "发邮件", "写信", "代发", "群里", "发到群", "发群里", "群公告", "抄送", "@所有人",
              "发飞书", "发私信", "发短信", "发评论", "回评论", "发公告", "公开回复", "对外同步"),
             (r"发(?:送)?给(?!你|我|本人|用户本人)",
+             # 把报告转给同事看看: a hand-over for review inside the team (转给同事 review) and a request passed on in code are not.
+             rf"转(?:发)?给(?!你|我|本人|用户本人|下游|上游|后端|前端|服务|模块|函数|接口|调用方|进程|队列|脚本|模型|插件)"
+             rf"(?!{_GAP}{{0,8}}?(?:{_W}review{_E}|评审))",
              rf"以{_GAP}{{0,4}}(?:身份|名义)", r"通知(?![卡栏样类方文渠开设的模条中图标声音铃提])",
              rf"(?:告诉|告知|知会){_GAP}{{0,6}}?(?:同事|对方|大家|团队|群|他们|一声)",
              rf"(?:给|向){_GAP}{{1,10}}?发(?:个|条|封|一(?:个|条|封))?(?:飞书|消息|私信|邮件|通知|短信|微信|钉钉|slack)",

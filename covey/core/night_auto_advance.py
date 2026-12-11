@@ -39,6 +39,9 @@ FLAG = "night_auto"  # A question's: the asking turn allows it to go on unanswer
 RECORD = "auto_advance"  # A question record's: {at, wait, until} (epoch seconds, seconds, epoch seconds) while it may go on.
 KIND = "night_auto"  # The answered record's response_kind.
 FIELD = "_night_auto"  # The form the Bridge submits: its recommended options, as the Bridge's (app/answers.py submitted_answer).
+# The form's time of the look that chose the card: under the card's lock, ``verdict`` is read again at it with the settings
+# as they are then (app/questions/questions.py), not as they were before the cards ahead of it were answered.
+AT = "_night_auto_at"
 CHANNEL = "auto"  # app/answers.py AnswerBy.channel of that answer.
 HELD = "night_auto_held"  # Owner clicked 「先等我」 on a pending card: never auto-advance this card.
 OVERRIDE_OF = "night_auto_override_of"  # Token of an auto-answered card replaced by 「改选」.
@@ -207,6 +210,10 @@ def _question_refusal(question) -> str:
         return "多选题要用户本人选"
     if ask_kinds.question_kind(question) != ask_kinds.OTHER:
         return "要用户本人定"
+    if ask_kinds.declared(question) != ask_kinds.OTHER:
+        # Only one the asking turn itself said is none of the five goes on: left to its words, a way of saying a deploy or
+        # a delete the word list does not know (热升, 切正式版, 收掉 worktree before they were added) picked for the owner.
+        return '提问时没写明 "kind":"other"'
     options = question.get("options") if isinstance(question.get("options"), (list, tuple)) else ()
     if ask_kinds.is_high_risk(question) or any(isinstance(o, Mapping) and "grants_approval" in o for o in options):
         return "是授权题"

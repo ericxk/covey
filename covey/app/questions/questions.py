@@ -28,7 +28,8 @@ from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
                              transition_job_record, upsert_job_record)
-from covey.core import background, night_auto_advance, project_checklist, topic_first, triage, turn_source, waiting
+from covey.core import (background, butler_settings, night_auto_advance, project_checklist, topic_first, triage,
+                        turn_source, waiting)
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
@@ -376,6 +377,13 @@ class Questions:
                 with control.control_lock:
                     self.native.live_control(ctx, active, record)
             answers, response = submitted_answer(record, fields)
+            if fields.get(night_auto_advance.FIELD) is True:
+                # The look that chose this card read the settings once, then answered the cards ahead of it: the owner may
+                # have gone back to 严格手动, ended 忙碌托管 or dropped the stamp since. Read again here, under the card's lock.
+                said = night_auto_advance.verdict(record, butler_settings.load(ctx.state_dir),
+                                                  float(fields[night_auto_advance.AT]))
+                if said != night_auto_advance.DUE:
+                    raise ValueError(f"这张问题卡现在不能自动推进：{said}")
             # Persist intent first, who gave it in the same write (WAVE12 C2). Never retry an ambiguous write as another task.
             given_by = by_fields(by)
             # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
