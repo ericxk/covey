@@ -1447,6 +1447,23 @@ class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
         self.assertEqual(reactions, [("+", "m-refused", "OnIt"), ("-", "m-refused", "OnIt"),
                                      ("+", "m-refused", "CrossMark")])
 
+    def test_a_channel_message_is_claimed_in_the_inbound_ledger_across_a_failure_and_a_restart(self):
+        from covey.app.channels.registry import ChannelRegistry
+
+        event = _demo_event("帮我看下日志", raw_msg="m-ledger-1")
+        ignored = SimpleNamespace(action="ignored")
+        with mock.patch.object(self.app.text_router, "route", side_effect=[OSError("nfs"), ignored]) as route:
+            with self.assertRaises(OSError):
+                self.app.handle_channel_event(event, self.ctx)
+            # Nothing was committed: the plugin's next delivery of it is handled, not dropped as a duplicate.
+            self.assertIs(self.app.handle_channel_event(event, self.ctx), ignored)
+            self.assertTrue(inbound_ledger.entry(self.ctx.state_dir, event.message_id)["completed"])
+            # A restart keeps nothing in memory; the plugin replaying the message then is a duplicate.
+            self.app.channels = ChannelRegistry()
+            self.app.channels.register(self.adapter, priority=80)
+            self.assertIsNone(self.app.handle_channel_event(event, self.ctx))
+        self.assertEqual(route.call_count, 2)
+
     def test_plain_relay_merge_and_stale_flush(self):
         target1 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T12", "kind": "main", "topic_id": "topic-12", "token": "req-12"}
         target2 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T13", "kind": "main", "topic_id": "topic-13", "token": "req-13"}

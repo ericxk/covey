@@ -35,7 +35,7 @@ from covey.core.process_env import env_flag
 from covey.core import board_read, by_line, look, projects
 from covey.core.card_sequence import file_card, reserve
 from covey.core.checkpoint import checkpoint_steps
-from covey.core.jobs import find_job_record, topic_job_records
+from covey.core.jobs import find_job_record, newest_turn, topic_job_records
 from covey.core.locks import resource_lock
 from covey.core.loops import every
 from covey.core.metrics import run_seconds, timings_of, took_text
@@ -147,14 +147,15 @@ def job_number(job) -> int:
 
 
 def current_job(state_dir, record) -> dict | None:
-    """The job the card speaks of: the topic's newest, from the job the dispatch started or joined (``mid``) on (an answer
-    to a question starts a new one in the same topic); None while the topic has none yet."""
+    """The job the card speaks of: the topic's newest turn (core/jobs.py newest_turn), from the job the dispatch started
+    or joined (``mid``) on (an answer to a question starts a new one in the same topic); that job while no later turn
+    is; None while the topic has none yet."""
     first = find_job_record(Path(state_dir), str(record.get("mid") or "")) if record.get("mid") else None
     if first is None:
         return None
     later = [job for job in topic_job_records(Path(state_dir), str(record.get("topic_id") or ""))
              if job_number(job) >= job_number(first)]
-    return max(later, key=job_number, default=first)
+    return newest_turn(later) or first
 
 
 def question_words(state_dir, topic_id) -> str:

@@ -2397,3 +2397,51 @@ class MemoryLimitAlignmentTest(ToolsCase):
         dec_refused = self.refused("project_memory_revise", op="update", id=dec.code, text="定" * (memstore.DECISION_CHARS + 1))
         self.assertIn(f"最多 {memstore.DECISION_CHARS} 字", dec_refused)
 
+
+class LatestTurnTest(Case):
+    """A member topic's latest turn, as its row, the 收尾 gate, the project card, the 派发卡 and the butler's topics_list read
+    it: a message merged into its running turn as a supplement and a queued one taken out of the queue come later by job
+    number, but neither is a turn of the topic (core/jobs.py newest_turn)."""
+
+    TOPIC = "b1" * 16
+
+    def merged_and_withdrawn(self):
+        write_job(self.state, "om_more", topic_id=self.TOPIC, chat_id=CHAT, job_id=8, status="cancelled",
+                  merged_into_job_id=7, status_message="已作为补充交给在做的任务 #7，不再单独做")
+        write_job(self.state, "om_dropped", topic_id=self.TOPIC, chat_id=CHAT, job_id=9, status="cancelled",
+                  never_started=True, cancel_requested_by="card")
+
+    def test_a_turn_waiting_for_the_owner_stays_the_members_latest(self):
+        from covey.app.project import project_facts
+
+        self.thread(self.TOPIC, "迁移订单库", 31)
+        write_job(self.state, "om_wait", topic_id=self.TOPIC, chat_id=CHAT, job_id=7, status="waiting_user",
+                  status_message="等你回答：选哪个库")
+        write_json(self.state / "questions" / ("a" * 16 + ".json"), {
+            "token": "a" * 16, "topic_id": self.TOPIC, "chat_id": CHAT, "job_key": "om_wait", "job_id": 7,
+            "status": "pending", "created_at": NOW})
+        self.merged_and_withdrawn()
+        row = project_lead.member_row(self.state, self.TOPIC)
+        # Before: the merged record was the latest, the member read 已停止 and the 收尾 gate let the project end.
+        self.assertEqual((row["status"], row["live"], row["waiting"], row["ended"]), ("等用户回答", True, True, False))
+        self.assertEqual(project_lead.live_members(self.state, {"threads": [self.TOPIC]}), ["T31"])
+        self.assertEqual(project_facts.newest_job(self.state, self.TOPIC)["job_id"], 7)
+        self.assertEqual(dispatch_cards.current_job(self.state, {"mid": "om_wait", "topic_id": self.TOPIC})["job_id"], 7)
+
+    def test_a_failed_turn_with_its_retry_to_come_and_a_running_one_are_read_through_them(self):
+        from covey.core.jobs import topic_job_records
+
+        self.thread(self.TOPIC, "迁移订单库", 31)
+        write_job(self.state, "om_fail", topic_id=self.TOPIC, chat_id=CHAT, job_id=7, status="failed",
+                  auto_retry_state="pending")
+        self.merged_and_withdrawn()
+        self.assertTrue(project_lead.topic_load(self.state, self.TOPIC, now=NOW)["auto_retry"])
+        running = "c1" * 16
+        self.thread(running, "补索引", 32)
+        write_job(self.state, "om_run", topic_id=running, chat_id=CHAT, job_id=17, status="running", phase="改表结构")
+        write_job(self.state, "om_also", topic_id=running, chat_id=CHAT, job_id=18, status="cancelled",
+                  merged_into_job_id=17, user_text="顺便把旧索引删了")
+        records = sorted(topic_job_records(self.state, running), key=lambda r: int(r["job_id"]))
+        row, _ = butler_tools.topic_row(SimpleNamespace(state_dir=self.state, topics=None), running, records, [],
+                                        set(), NOW)
+        self.assertEqual(row["said"], "在做：改表结构")  # Before: 在做：顺便把旧索引删了 (the supplement's words).

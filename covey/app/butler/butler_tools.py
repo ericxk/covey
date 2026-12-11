@@ -48,7 +48,7 @@ from covey.core import limits
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import job_file, read_job_record, records_dir, topic_job_records, upsert_job_record
+from covey.core.jobs import job_file, newest_turn, read_job_record, records_dir, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
@@ -343,7 +343,7 @@ def harness_title(env, name):
 
 def topic_row(env, topic_id, records, questions, unseen, now):
     """One topic's line in topics_list and what it is filtered and sorted by; ``unseen``: 有结果没看's topics."""
-    data, latest = topic_data(env, topic_id), records[-1] if records else {}
+    data, latest = topic_data(env, topic_id), newest_turn(records) or {}
     moved = max([when(record) for record in records] + [asked_at(q) for q in questions] + [0.0])
     groups = {"waiting": bool(questions),
               "result": topic_id in unseen,

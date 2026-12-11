@@ -1,4 +1,4 @@
-"""Channel registry: adapter lifecycle, capability lookup, yield rules, inbound dedup, and 3-minute push dedup."""
+"""Channel registry: adapter lifecycle, capability lookup, yield rules, and 3-minute push dedup."""
 from __future__ import annotations
 
 from collections import OrderedDict
@@ -19,7 +19,6 @@ from covey.core.text import cut
 _LOG = logging.getLogger(__name__)
 
 PUSH_DEDUP_SECONDS = 180.0
-INBOUND_SEEN_LIMIT = 2048
 PUSH_CACHE_LIMIT = 1024
 
 
@@ -42,7 +41,6 @@ class ChannelRegistry:
         self._lock = threading.RLock()
         self._channels: dict[str, _RegisteredChannel] = {}
         self._yields: dict[str, list[_YieldRule]] = {}
-        self._seen_inbound: OrderedDict[tuple[str, str], float] = OrderedDict()
         self._pushed: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._offline_summaries: dict[tuple[str, str], list[str]] = {}
 
@@ -181,23 +179,6 @@ class ChannelRegistry:
                     continue
             return rule.winner_channel
         return ""
-
-    def claim_inbound(self, event: CanonicalInboundEvent) -> bool:
-        """Claim ``event`` for handling: rejects yielded events and duplicate ``(channel, id)`` replays."""
-        if self.yields(event.channel, event):
-            return False
-        dedup_id = str(event.event_id or event.message_id or "").strip()
-        if not dedup_id:
-            return True
-        key = (event.channel, dedup_id)
-        now = time.monotonic()
-        with self._lock:
-            if key in self._seen_inbound:
-                return False
-            self._seen_inbound[key] = now
-            while len(self._seen_inbound) > INBOUND_SEEN_LIMIT:
-                self._seen_inbound.popitem(last=False)
-            return True
 
     def _prune_pushes(self, now: float, window_seconds: float) -> None:
         cutoff = now - max(0.0, window_seconds)

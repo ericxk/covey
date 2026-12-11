@@ -241,7 +241,7 @@ class CoreChannelsTest(unittest.TestCase):
 
 
 class ChannelRegistryTest(unittest.TestCase):
-    def test_register_priority_yield_inbound_dedup_and_push_dedup(self):
+    def test_register_priority_yield_and_push_dedup(self):
         reg = ChannelRegistry()
         feishu = _StubChannel("feishu", capabilities=FEISHU_OFFICIAL_CAPABILITIES)
         personal = _StubChannel("feishup", state="connected")
@@ -257,18 +257,14 @@ class ChannelRegistryTest(unittest.TestCase):
         reg.set_yield("feishu", "feishup", predicate=lambda ev: ev.text.startswith("/agent"))
         ev_agent = _owner_event("/agent 查下日志", channel="feishu", event_id="ev-a")
         self.assertEqual(reg.yields("feishu", ev_agent), "feishup")
-        self.assertFalse(reg.claim_inbound(ev_agent))
 
         # Explicit @bot never yields.
         ev_at = _owner_event("/agent 查下日志", channel="feishu", event_id="ev-b", bot_mentioned=True)
         self.assertEqual(reg.yields("feishu", ev_at), "")
-        self.assertTrue(reg.claim_inbound(ev_at))
-        self.assertFalse(reg.claim_inbound(ev_at))  # Replay dedup.
 
         # When winner disconnects, official channel automatically stops yielding.
         personal.stop()
         self.assertEqual(reg.yields("feishu", ev_agent), "")
-        self.assertTrue(reg.claim_inbound(ev_agent))
 
         # 3-minute cross-channel push dedup.
         with mock.patch("covey.app.channels.registry.time.monotonic", side_effect=[100.0, 150.0, 200.0, 290.0, 290.0]):

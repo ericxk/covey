@@ -721,6 +721,20 @@ def stopped_by_owner(records) -> dict[str, Any] | None:
     return latest if latest.get("status") in ("cancelled", "cancel_requested") and owner_stopped(latest) else None
 
 
+def newest_turn(records) -> dict[str, Any] | None:
+    """The newest turn among one topic's job ``records`` (the largest job number), None for none. A message merged
+    into the running turn as its supplement (``merged_into_job_id``, app/steer/steering.py) and a job the Bridge
+    cancelled before any backend ran it (taken out of the queue, a launch card closed: ``never_started``) are records
+    of the topic but no turn of it: numbered after the turn they went into or waited behind, they would speak for the
+    topic (a turn waiting for the owner read as stopped). Only the field is read, as app/collab/collab_flow.py follow
+    reads it: a stopped turn whose record has no run stage is still a turn. Who stopped the topic is
+    ``stopped_by_owner``'s reading, not this one."""
+    turns = [record for record in records or ()
+             if not record.get("merged_into_job_id") and not record.get("never_started")]
+    return max(turns, default=None,
+               key=lambda record: int(record.get("job_id") or 0) if str(record.get("job_id") or "").isdigit() else 0)
+
+
 def list_job_records(state_dir: Path, limit: int = 20) -> list[dict[str, Any]]:
     records = select_job_records(state_dir, None)
     return records[:limit] if limit > 0 else records

@@ -27,7 +27,7 @@ from covey.core import project_actions, project_checklist, quiet_hours, topic_fi
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import records_dir, topic_job_records
+from covey.core.jobs import newest_turn, records_dir, topic_job_records
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
 from covey.core.store import directory_store
@@ -59,16 +59,15 @@ _memory_urls: dict = {}  # project id -> (mono, url)
 
 
 def newest_job(state_dir, topic_id):
-    """``topic_id``'s job record with the largest job number, None without one (returned readonly). The number is picked
-    from the job store's index so only that record is read without copying. A topic with no whole number in the index
-    (or whose record went in between) reads its records readonly as fallback."""
-    from covey.app.project.dispatch_cards import job_number
-
+    """``topic_id``'s newest turn (core/jobs.py newest_turn: not a supplement merged into it, nor a job taken out of the
+    queue), None without one (returned readonly). The record with the largest job number is picked from the job store's
+    index so, when it is a turn, only that record is read without copying. Otherwise (it is not, the index has no whole
+    number, or the record went in between) the topic's records are read readonly."""
     state, topic = Path(state_dir), str(topic_id)
     numbers = [value for value in directory_store(records_dir(state)).field_values("job_id", topic_id=topic)
                if isinstance(value, int) or value.isdigit()]
     found = topic_job_records(state, topic, readonly=True, job_id=max(numbers, key=int)) if numbers else []
-    return max(found or topic_job_records(state, topic, readonly=True), key=job_number, default=None)
+    return newest_turn(found) or newest_turn(topic_job_records(state, topic, readonly=True))
 
 
 def pending_question(state_dir, topic_ids):

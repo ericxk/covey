@@ -46,6 +46,22 @@ def task(job_id, status="done", **fields):
     return {"job_id": job_id, "status": status, **(RAN if status in ("cancelled", "cancel_requested") else {}), **fields}
 
 
+class NewestTurnTest(unittest.TestCase):
+    """core/jobs.py newest_turn: a topic's newest turn, past the records that are no turn of it."""
+
+    def test_a_merged_supplement_and_a_job_out_of_the_queue_are_passed_over(self):
+        waiting = task(7, "waiting_user")
+        merged = {"job_id": 8, "status": "cancelled", "merged_into_job_id": 7}
+        dropped = {"job_id": 9, "status": "cancelled", "never_started": True, "cancel_requested_by": "card"}
+        self.assertIs(jobs.newest_turn([waiting, merged, dropped]), waiting)
+        stopped = task(11, "cancelled", cancel_requested_by="card")  # Stopped while it ran: a turn.
+        self.assertIs(jobs.newest_turn([waiting, merged, stopped]), stopped)
+        launch = {"job_id": 12, "status": "waiting_workspace"}  # A launch card still waiting: the topic's newest.
+        self.assertIs(jobs.newest_turn([waiting, launch]), launch)
+        self.assertIsNone(jobs.newest_turn([merged, dropped]))
+        self.assertIsNone(jobs.newest_turn([]))
+
+
 class StoppedByOwnerTest(unittest.TestCase):
     """core/jobs.py stopped_by_owner (T990): a topic's latest task, when the owner stopped it himself."""
 

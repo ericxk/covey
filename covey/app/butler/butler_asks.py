@@ -51,7 +51,7 @@ from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines, maybe_save_full_text
-from covey.core.jobs import context_for_job, find_job_record, job_field, job_key
+from covey.core.jobs import context_for_job, find_job_record, job_field, job_key, records_dir
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import OPEN_QUESTIONS, retry_pending, retry_queued
@@ -793,10 +793,26 @@ def _question_prior_job(state: Path, record: dict) -> str:
     return str(question.get("job_key") or "")
 
 
+def _typed_prior_job(state: Path, record: dict) -> str:
+    """Prior job key that ``record`` went on from when it is the owner's own words typed while that turn of the topic
+    waited for an answer; '' otherwise. Its record does not name it: that turn's does, ``continued`` with ``resumed_by`` this message
+    (app/turns/runs.py _continue_previous, app/clicks/task_controls.py acknowledge_waiting_answer). A turn folded or
+    superseded by a newer question (``superseded_question_by``, app/questions/questions.py) names in ``resumed_by`` one
+    that did not go on from it; an ``answer-`` continuation is ``_question_prior_job``'s."""
+    mid, topic = str(record.get("message_id") or ""), str(record.get("topic_id") or "")
+    if not mid or not topic or mid.startswith(ANSWER) or turn_source.level(record) != turn_source.LEVEL_OWNER:
+        return ""
+    rows = directory_store(records_dir(state)).query(
+        lambda row: row.get("resumed_by") == mid and not row.get("superseded_question_by"),
+        topic_id=topic, status="continued", readonly=True)
+    return str(rows[0][1].get("key") or "") if rows else ""
+
+
 def handover_chain(state_dir, start_key) -> tuple[str, dict | None, list[tuple[str, dict]]]:
-    """Walk back from ``start_key`` through ``retry_of`` and owner-answered ``answer-<token>`` continuations
-    (bounded and cycle-safe). Returns ``("handover", handover_record, chain)`` when the chain reaches a ``handover``
-    turn, else ``("", None, chain)`` where ``chain`` is ``[(key, record), ...]`` newest first."""
+    """Walk back from ``start_key`` through ``retry_of``, owner-answered ``answer-<token>`` continuations and the
+    owner's typed replies to a waiting turn (``_typed_prior_job``), bounded and cycle-safe. Returns
+    ``("handover", handover_record, chain)`` when the chain reaches a ``handover`` turn, else ``("", None, chain)``
+    where ``chain`` is ``[(key, record), ...]`` newest first."""
     state = Path(state_dir)
     current = str(start_key or "")
     seen: set[str] = set()
@@ -823,7 +839,7 @@ def handover_chain(state_dir, start_key) -> tuple[str, dict | None, list[tuple[s
             continue
         if turn_source.kind(rec) == turn_source.HANDOVER:
             return turn_source.HANDOVER, rec, chain
-        prior = _question_prior_job(state, rec)
+        prior = _question_prior_job(state, rec) or _typed_prior_job(state, rec)
         current = prior if prior and prior not in seen else ""
     for _, rec in reversed(chain):
         if turn_source.kind(rec) == turn_source.HANDOVER:
@@ -1460,9 +1476,11 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
 
 def answered(gateway, job, ctx) -> None:
     """After a butler turn on a topic's or project lead's ask (direct ``handover`` OR its owner-answered ``answer-`` /
-    retry continuation) reaches ``waiting_user``, ``done`` (authorized), or terminal failure: sync lifecycle state onto
-    the asking turn's ``butler-asks`` record (for web timeline & owning project visibility) and send a one-line receipt
-    to the asking topic's or lead's thread. Never writes to project inbox or history.jsonl (zero re-wake)."""
+    typed / retry continuation, ``handover_chain``) reaches ``waiting_user``, ``done`` (authorized), or terminal
+    failure: sync lifecycle state onto the asking turn's ``butler-asks`` record (for web timeline & owning project
+    visibility) and send a one-line receipt to the asking topic's or lead's thread, once: a call again for the same
+    turn and state records no new receipt (``update_lifecycle``) and sends none, as ``reconcile_waiting``. Never writes
+    to project inbox or history.jsonl (zero re-wake)."""
     if getattr(gateway.runtime, "in_runner", False) or not enabled():
         return
     should_reconcile = False
@@ -1511,11 +1529,12 @@ def answered(gateway, job, ctx) -> None:
             heads = "；".join(wq.get("headers") or ())
             line = (WAITING_LINE.format(label=label, text=cut(heads, 120)) if heads
                     else WAITING_PLAIN.format(label=label))
-            update_lifecycle(state, ask_key, topic, lifecycle="waiting_user", job_key_str=current_key, now=now,
-                             receipt_line=line, detail={"opened_topics": opened, "waiting_question": wq})
+            fresh = update_lifecycle(state, ask_key, topic, lifecycle="waiting_user", job_key_str=current_key, now=now,
+                                     receipt_line=line, detail={"opened_topics": opened, "waiting_question": wq})
             notify_web(gateway, topic)
-            send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
-                               gateway.voice.key("butler-waiting", current_key), from_lead=from_lead)
+            if fresh or not mine:
+                send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
+                                   gateway.voice.key("butler-waiting", current_key), from_lead=from_lead)
             return
 
         if status == "done" and record.get("verified_reply_authorized"):
@@ -1525,11 +1544,12 @@ def answered(gateway, job, ctx) -> None:
             if not text:
                 return
             line = ANSWERED_LINE.format(label=label, text=receipt_text(text))
-            update_lifecycle(state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,
-                             receipt_line=line, detail={"opened_topics": opened}, answer_line=line)
+            fresh = update_lifecycle(state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,
+                                     receipt_line=line, detail={"opened_topics": opened}, answer_line=line)
             notify_web(gateway, topic)
-            send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
-                               gateway.voice.key("butler-answered", current_key), from_lead=from_lead)
+            if fresh or not mine:
+                send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
+                                   gateway.voice.key("butler-answered", current_key), from_lead=from_lead)
             return
 
         if status in FAILED_STATUSES:
@@ -1537,11 +1557,12 @@ def answered(gateway, job, ctx) -> None:
                 return
             reason = failed_reason(record, TARGET_BUTLER)
             line = FAILED_LINE.format(label=label, text=reason)
-            update_lifecycle(state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
-                             receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason})
+            fresh = update_lifecycle(state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
+                                     receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason})
             notify_web(gateway, topic)
-            send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
-                               gateway.voice.key("butler-failed", current_key), from_lead=from_lead)
+            if fresh or not mine:
+                send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
+                                   gateway.voice.key("butler-failed", current_key), from_lead=from_lead)
     except Exception as exc:  # noqa: BLE001 - the top level has the answer all the same
         gateway.runtime.log(f"butler ask answer not told job=#{getattr(job, 'job_id', '?')}: "
                             f"{type(exc).__name__}: {str(exc)[:160]}")

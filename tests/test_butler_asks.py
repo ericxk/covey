@@ -1252,6 +1252,36 @@ class ContinuationBackOfTest(Case):
         )
         self.assertEqual(asks.back_of(self.state, "answer-qcycle"), {})
 
+    def test_back_of_survives_the_owner_typing_a_reply_to_the_waiting_handover_turn(self):
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, topic_number=12, title="迁移订单库", root_id="om_root12")
+        ask = {"ask": "另开 Opus 只读话题独立审视并交回", "why": "独立审视", "back": True}
+        asks.collect(self.gateway, self.turn("om_ask_src", ask=ask, user_text="请用 Opus 帮我审一下"), self.ctx)
+        _, kw = self.enqueue.call_args
+        butler_tid = butler.butler_topic_id(CHAT)
+        # The handover turn waited for the owner, who typed a reply (no card, no answer-): app/turns/runs.py
+        # _continue_previous marks it continued, resumed_by the new turn, and the new turn names nothing back.
+        upsert_job_record(self.state, "om_handed", status="continued", job_id=41, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_handed", turn_source=kw["source"], handoff=kw["handoff"], resumed_by="om_next")
+        owner = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER, origin={"message_id": "om_next"})
+        upsert_job_record(self.state, "om_next", status="running", job_id=42, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_next", user_text="用 Opus 开吧", turn_source=owner)
+        back = asks.back_of(self.state, "om_next")  # Before: {} (the chain stopped at om_next), no 交回, no receipt.
+        self.assertEqual((back["topic"], back["job_key"], back["job_id"]), (TOPIC, "om_ask_src", 7))
+        kind, handover, chain = asks.handover_chain(self.state, "om_next")
+        self.assertEqual((kind, handover["key"], [key for key, _ in chain]),
+                         (turn_source.HANDOVER, "om_handed", ["om_next", "om_handed"]))
+        # Its end reaches the asking topic, once (before: no receipt, the chain stopped at om_next).
+        upsert_job_record(self.state, "om_next", status="waiting_user")
+        self.send_message.reset_mock()
+        for _ in range(2):
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_next", job_id=42), self.ctx)
+        self.send_message.assert_called_once()
+        self.assertEqual(read_object(asks.record_path(self.state, "om_ask_src"))["lifecycle"], "waiting_user")
+        # A turn folded by a newer question (app/questions/questions.py) names in resumed_by a turn that did not go on
+        # from it: no link.
+        upsert_job_record(self.state, "om_handed", superseded_question_by="qnewer")
+        self.assertEqual(asks.back_of(self.state, "om_next"), {})
+
     def test_lead_to_butler_handover_still_blocks_back_of_across_answer_continuation(self):
         pid = "c0ffee123456"
         lead = projects.lead_topic_id(CHAT, pid)

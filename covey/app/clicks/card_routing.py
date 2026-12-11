@@ -271,10 +271,31 @@ class CardRouting:
         return app, target_ctx, meta
 
     def handle_channel_event(self, event: CanonicalInboundEvent, ctx: BridgeContext):
-        """Canonical inbound entry point for external plain-text channels bridged via ``SubprocessChannelAdapter``."""
+        """Canonical inbound entry point for external plain-text channels bridged via ``SubprocessChannelAdapter``.
+        A plugin delivers at least once (again after it reconnects, or after either side restarts): the message is
+        claimed in ``inbound-messages/`` by its id (``m_<channel>__…``, also the key of the turn it becomes) the way
+        ``_handle_event`` claims a Feishu one, so a delivery after a restart is a duplicate, and one whose handling
+        raised before anything was committed goes through when the plugin sends it again."""
         channels = getattr(self, 'channels', None)
-        if channels is None or not channels.claim_inbound(event):
+        if channels is None or channels.yields(event.channel, event):
             return None
+        message_id = event.message_id
+        outcome = inbound_ledger.claim_in_flight(ctx.state_dir, message_id)
+        if outcome.reclaimed:
+            self.runtime.log(f'reclaimed abandoned channel message channel={event.channel} id={message_id[-10:]}')
+        if not outcome.claimed:
+            self.runtime.log(f'channel message channel={event.channel} id={message_id[-10:]} {outcome.state}: skipped')
+            return None
+        try:
+            result = self._route_channel_event(event, ctx, channels)
+        except Exception:
+            if inbound_ledger.release_if_uncommitted(ctx.state_dir, message_id):
+                self.runtime.log(f'released uncommitted channel claim channel={event.channel} id={message_id[-10:]}')
+            raise
+        inbound_ledger.finish_claim(ctx.state_dir, message_id)
+        return result
+
+    def _route_channel_event(self, event: CanonicalInboundEvent, ctx: BridgeContext, channels):
         router = getattr(self, 'text_router', None)
         if router is None:
             return None

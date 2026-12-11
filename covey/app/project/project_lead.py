@@ -50,7 +50,8 @@ from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, deli
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
-from covey.core.jobs import job_file, job_key, owner_stopped, read_job_record, topic_job_records, upsert_job_record
+from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, topic_job_records,
+                             upsert_job_record)
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import ENDED, RUNNING, retry_pending
@@ -588,7 +589,7 @@ def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=N
         if started and now > started:
             running_minutes = int((now - started) // 60)
     steers = _active_steers(state_dir, running_job)
-    latest = records[-1] if records else {}
+    latest = newest_turn(records) or {}
     latest_status = str(latest.get("status") or "")
     auto_retry = (latest_status in ENDED or latest_status == "continued") and retry_pending(latest)
     reasons = []
@@ -626,7 +627,7 @@ def member_row(state_dir, topic_id) -> dict:
     话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it)."""
     records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
     running_job = next((r for r in records if r.get("status") in {"running", "cancel_requested"}), None)
-    latest = running_job or (records[-1] if records else {})
+    latest = running_job or newest_turn(records) or {}
     status = str(latest.get("status") or "")
     path = str(latest.get("checkpoint_path") or "")
     checkpoint = read_checkpoint(Path(path)) if path else {}
