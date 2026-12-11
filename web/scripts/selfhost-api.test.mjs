@@ -49,11 +49,45 @@ async function takePort() {
   throw new Error('18760-18779 没有空端口');
 }
 
+/** 起一份服务，等回环 /healthz 回的 pid 是它自己才算起来。别的工作树同时在跑这组测试时，查端口空闲和服务真正监听之间有空档，
+ *  两边可能挑中同一个端口：后到的那份绑不上会退出，请求却落到对方的服务上，整组测试跟着错。认出来就换个端口重起，最多 5 次 */
+async function launch(pickPort, envOf, outs) {
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const port = await pickPort();
+    const c = spawn(process.execPath, [MAIN], { cwd: WEB, env: envOf(port), stdio: ['ignore', 'pipe', 'pipe'] });
+    c.stdout.on('data', (d) => outs.push(String(d)));
+    c.stderr.on('data', (d) => outs.push(String(d)));
+    const url = `http://127.0.0.1:${port}`;
+    const t0 = Date.now();
+    while (c.exitCode === null && c.signalCode === null) {
+      try {
+        if ((await (await fetch(`${url}/healthz`)).json()).pid === c.pid) return { child: c, port, url };
+      } catch {
+        // 还没起来
+      }
+      if (Date.now() - t0 > 60000) {
+        c.kill('SIGTERM');
+        throw new Error(`服务没起来：${outs.join('')}`);
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  }
+  throw new Error(`换了 5 个端口服务都没起来：${outs.join('')}`);
+}
+
+const mainTried = new Set();
+/** 18690–18699 里取一个没人用、这次还没试过的端口 */
+async function mainPort() {
+  for (let p = 18690; p <= 18699; p += 1) {
+    if (mainTried.has(p) || !(await freePort(p))) continue;
+    mainTried.add(p);
+    return p;
+  }
+  throw new Error('18690-18699 没有空端口');
+}
+
 before(async () => {
   assert.ok(existsSync(MAIN), '先构建：npm run build:selfhost:server');
-  let port = 0;
-  for (let p = 18690; p <= 18699 && !port; p += 1) if (await freePort(p)) port = p;
-  assert.ok(port, '18690-18699 没有空端口');
   pubPort = await takePort();
   dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'selfhost-api-'));
   keyFile = join(dir, 'key');
@@ -63,21 +97,18 @@ before(async () => {
   // 后面“没构建前端时 index 是 404 说明”照旧
   mkdirSync(staticDir, { recursive: true });
   writeFileSync(join(staticDir, 'index.html'), `<html><head><meta name="covey-web-build" content="${BUILT}"></head><body></body></html>`);
-  child = spawn(process.execPath, [MAIN], {
-    cwd: WEB,
-    env: { ...process.env, COVEY_WEB_PORT: String(port), COVEY_WEB_DB_DIR: join(dir, 'db'), COVEY_WEB_KEY_FILE: keyFile, COVEY_WEB_STATIC_DIR: staticDir, COVEY_WEB_PUBLIC_NAMES: '127.0.0.1', COVEY_WEB_PUBLIC_PORT: String(pubPort), COVEY_WEB_PUBLIC_HOST: '127.0.0.1', COVEY_WEB_TLS_DIR: join(dir, 'tls'), DATABASE_URL: process.env.SELFHOST_TEST_DATABASE_URL || '', NODE_ENV: 'production' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', (d) => output.push(String(d)));
-  child.stderr.on('data', (d) => output.push(String(d)));
-  base = `http://127.0.0.1:${port}`;
-  const t0 = Date.now();
-  for (;;) {
+  const up = await launch(
+    mainPort,
+    (port) => ({ ...process.env, COVEY_WEB_PORT: String(port), COVEY_WEB_DB_DIR: join(dir, 'db'), COVEY_WEB_KEY_FILE: keyFile, COVEY_WEB_STATIC_DIR: staticDir, COVEY_WEB_PUBLIC_NAMES: '127.0.0.1', COVEY_WEB_PUBLIC_PORT: String(pubPort), COVEY_WEB_PUBLIC_HOST: '127.0.0.1', COVEY_WEB_TLS_DIR: join(dir, 'tls'), DATABASE_URL: process.env.SELFHOST_TEST_DATABASE_URL || '', NODE_ENV: 'production' }),
+    output,
+  );
+  child = up.child;
+  base = up.url;
+  for (let i = 0; i < 300; i += 1) {
     try {
-      await fetch(`${base}/api/me`);
+      await fetch(`${base}/api/me`);  // 页面接口也通了（/healthz 挂在 Nest 路由前面）
       break;
     } catch {
-      if (Date.now() - t0 > 60000) throw new Error(`服务没起来：${output.join('')}`);
       await new Promise((r) => setTimeout(r, 200));
     }
   }
@@ -2202,27 +2233,13 @@ const backup = (url = base, key = KEY) => fetch(`${url}/openapi/selfhost/backup`
 
 /** 起一个额外的服务（自己的数据目录、端口），等回环 /healthz 通 */
 async function startExtra(root, env = {}) {
-  const port = await takePort();
   const out = [];
-  const c = spawn(process.execPath, [MAIN], {
-    cwd: WEB,
-    env: { ...process.env, COVEY_WEB_PORT: String(port), COVEY_WEB_DB_DIR: join(root, 'db'), COVEY_WEB_KEY_FILE: keyFile, COVEY_WEB_STATIC_DIR: join(root, 'client'), DATABASE_URL: '', NODE_ENV: 'production', ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  c.stdout.on('data', (d) => out.push(String(d)));
-  c.stderr.on('data', (d) => out.push(String(d)));
+  const { child: c, url } = await launch(
+    takePort,
+    (port) => ({ ...process.env, COVEY_WEB_PORT: String(port), COVEY_WEB_DB_DIR: join(root, 'db'), COVEY_WEB_KEY_FILE: keyFile, COVEY_WEB_STATIC_DIR: join(root, 'client'), DATABASE_URL: '', NODE_ENV: 'production', ...env }),
+    out,
+  );
   extra.push(c);
-  const url = `http://127.0.0.1:${port}`;
-  const t0 = Date.now();
-  for (;;) {
-    try {
-      await fetch(`${url}/healthz`);
-      break;
-    } catch {
-      if (Date.now() - t0 > 60000) throw new Error(`额外服务没起来：${out.join('')}`);
-      await new Promise((r) => setTimeout(r, 200));
-    }
-  }
   const stop = () =>
     new Promise((ok) => {
       if (c.exitCode !== null) return ok();
