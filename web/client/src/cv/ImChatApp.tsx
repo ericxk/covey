@@ -148,6 +148,7 @@ import {
   shouldImComposerSend,
   sliceSearchSection,
   splitMessageSegments,
+  threadActivityDismissKey,
   utf8ByteLength,
   type ImActionToolbarPlacement,
   type ImAttachment,
@@ -648,6 +649,20 @@ const ChatImage: React.FC<{
 
   if (image && !blobInputChanged && blob.url) {
     const imgNote: string | undefined = att.name && att.name !== '[图片]' && att.name !== '图片' ? att.name : undefined;
+    if (isSticker) {
+      return (
+        <div className="im-sticker-wrap" data-testid="im-sticker">
+          <button
+            type="button"
+            className="im-sticker-btn"
+            aria-label={imgNote || '查看表情'}
+            onClick={onOpenLightbox && resourceKey ? () => onOpenLightbox(msgId, resourceKey, image) : undefined}
+          >
+            <img src={blob.url} alt={imgNote || '表情'} className="im-sticker-img" loading="lazy" />
+          </button>
+        </div>
+      );
+    }
     const measuredHere = measured && measured.key === cachedKey ? measured : null;
     const knownW: number | undefined = image.w || att.width || measuredHere?.w || undefined;
     const knownH: number | undefined = image.h || att.height || measuredHere?.h || undefined;
@@ -659,15 +674,15 @@ const ChatImage: React.FC<{
       kind: 'sent' as const,
       ...(imgNote ? { note: imgNote } : {}),
     };
-    const fixedBox = isSticker || inMulti
+    const fixedBox = inMulti
       ? undefined
       : computeChatImageBox({ w: knownW, h: knownH, aspectRatio });
     return (
-      <div className={isSticker ? 'im-sticker-wrap' : 'im-chat-img-wrap'}>
+      <div className="im-chat-img-wrap">
         <SentImages images={[item]}
           fixedBox={fixedBox}
           onNaturalMeasure={
-            !isSticker && !inMulti && !(image.w && image.h)
+            !inMulti && !(image.w && image.h)
               ? (nw: number, nh: number) => {
                   if (nw > 0 && nh > 0) {
                     setMeasured((prev) =>
@@ -3315,6 +3330,7 @@ export const ImChatApp: React.FC<{
   const [showScrollBottom, setShowScrollBottom] = useState<boolean>(false);
   const [newBelowCount, setNewBelowCount] = useState<number>(0);
   const [threadActivityExpanded, setThreadActivityExpanded] = useState<boolean>(false);
+  const [dismissedActivityKeys, setDismissedActivityKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [gallery, setGallery] = useState<{ chatId: string; photos: ImGalleryPhotoRef[]; at: number } | null>(null);
   const [galleryResolved, setGalleryResolved] = useState<Record<string, ImMediaImage>>({});
   const [galleryFullResolved, setGalleryFullResolved] = useState<Record<string, ImMediaImage>>({});
@@ -4128,13 +4144,34 @@ export const ImChatApp: React.FC<{
     [im],
   );
 
+  const visibleThreadActivity: readonly ImThreadActivity[] = useMemo(() => {
+    const chatId: string = im.selectedChatId;
+    if (!chatId || im.threadActivity.length === 0) return [];
+    return im.threadActivity.filter(
+      (act: ImThreadActivity) => !dismissedActivityKeys.has(`${chatId}:${threadActivityDismissKey(act)}`),
+    );
+  }, [dismissedActivityKeys, im.selectedChatId, im.threadActivity]);
+
   useEffect(() => {
     setThreadActivityExpanded(false);
   }, [im.selectedChatId]);
 
   useEffect(() => {
-    if (im.threadActivity.length <= 1) setThreadActivityExpanded(false);
-  }, [im.threadActivity.length]);
+    if (visibleThreadActivity.length <= 1) setThreadActivityExpanded(false);
+  }, [visibleThreadActivity.length]);
+
+  const handleDismissThreadActivity = useCallback((): void => {
+    const chatId: string = im.selectedChatId;
+    if (!chatId || visibleThreadActivity.length === 0) return;
+    setDismissedActivityKeys((prev: ReadonlySet<string>) => {
+      const next = new Set(prev);
+      for (const act of visibleThreadActivity) {
+        next.add(`${chatId}:${threadActivityDismissKey(act)}`);
+      }
+      return next;
+    });
+    setThreadActivityExpanded(false);
+  }, [im.selectedChatId, visibleThreadActivity]);
 
   const handleOpenThreadActivity = useCallback(
     (act: ImThreadActivity): void => {
@@ -4173,7 +4210,7 @@ export const ImChatApp: React.FC<{
   );
 
   const showThreadActivityBar: boolean = Boolean(
-    !im.draftDm && !im.isTopicMode && !im.anchorMode && im.threadActivity.length > 0,
+    !selectMode && !im.draftDm && !im.isTopicMode && !im.anchorMode && visibleThreadActivity.length > 0,
   );
 
   const onPaneDragEnter = (e: React.DragEvent<HTMLElement>): void => {
@@ -5716,11 +5753,11 @@ export const ImChatApp: React.FC<{
                     </div>
                   ) : null}
 
-                  {/* 消息流 / 话题群卡片流（外包 im-feed-wrap 承托右下角回底/新消息浮标） */}
+                  {/* 消息流 / 话题群卡片流（外包 im-feed-wrap 仅承托右下角轻量回底/新消息胶囊） */}
                   <div className="im-feed-wrap">
                   <div
                     ref={feedRef}
-                    className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}${showThreadActivityBar ? ' has-thread-activity' : ''}`}
+                    className={`im-msg-feed${im.isTopicMode ? ' is-topic' : ''}`}
                     data-testid="im-msg-feed"
                     onScroll={onFeedScroll}
                   >
@@ -6211,90 +6248,107 @@ export const ImChatApp: React.FC<{
                       </>
                     )}
                   </div>
-                  {showThreadActivityBar || ((showScrollBottom || im.anchorMode) && !im.draftDm) ? (
+                  {(showScrollBottom || im.anchorMode) && !im.draftDm ? (
                     <div className="im-feed-floats">
-                      {showThreadActivityBar ? (
-                        <div className="im-thread-activity-card" role="region" aria-label="话题新回复提示" data-testid="im-thread-activity">
-                          {(threadActivityExpanded ? im.threadActivity : im.threadActivity.slice(0, 1)).map((act: ImThreadActivity, idx: number) => {
-                            const cleanTitle: string = cleanImPreviewText(act.rootTitle);
-                            const cleanSummary: string = cleanImPreviewText(act.summary);
-                            const showSummary: boolean = Boolean(cleanSummary && cleanSummary !== cleanTitle);
-                            const timeText: string = listWhen(act.createdAt);
-                            const extraCount: number = im.threadActivity.length - 1;
-                            return (
-                              <div key={act.threadId} className="im-thread-activity-row" data-testid="im-thread-activity-row">
-                                <button
-                                  type="button"
-                                  className="im-thread-activity-btn"
-                                  data-testid="im-thread-activity-open"
-                                  onClick={() => handleOpenThreadActivity(act)}
-                                >
-                                  <CornerDownRight className="im-thread-activity-ic" aria-hidden="true" />
-                                  <span className="im-thread-activity-text">
-                                    {cleanTitle ? (
-                                      <>
-                                        <span>话题「</span>
-                                        <span className="im-thread-activity-title">{cleanTitle}</span>
-                                        <span>」有新回复</span>
-                                      </>
-                                    ) : (
-                                      <span className="im-thread-activity-title">话题有新回复</span>
-                                    )}
-                                    {act.newReplyCount > 1 ? `（${act.newReplyCount} 条）` : ''}
-                                    {showSummary ? ` · ${cleanSummary}` : ''}
-                                  </span>
-                                  {timeText ? <span className="im-thread-activity-time short">{timeText}</span> : null}
-                                  <ChevronRight className="im-thread-activity-arrow" aria-hidden="true" />
-                                </button>
-                                {idx === 0 && extraCount > 0 ? (
-                                  <button
-                                    type="button"
-                                    className="im-thread-activity-more short"
-                                    data-testid="im-thread-activity-toggle"
-                                    aria-expanded={threadActivityExpanded}
-                                    onClick={() => setThreadActivityExpanded((v) => !v)}
-                                  >
-                                    {threadActivityExpanded ? '收起' : `+${extraCount} 个`}
-                                  </button>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                      {(showScrollBottom || im.anchorMode) && !im.draftDm ? (
-                        <button
-                          type="button"
-                          className={`im-scroll-bottom-btn short${im.anchorMode || im.newSinceAnchor > 0 || newBelowCount > 0 ? ' has-new' : ''}`}
-                          data-testid="im-scroll-bottom-btn"
-                          aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
-                          onClick={() => {
-                            setNewBelowCount(0);
-                            if (im.anchorMode) {
-                              void im.jumpToLatest();
-                              return;
-                            }
-                            const el: HTMLDivElement | null = feedRef.current;
-                            if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-                            setShowScrollBottom(false);
-                            im.setReadingAtBottom(true);
-                          }}
-                        >
-                          <ArrowDown aria-hidden="true" />
-                          <span>
-                            {im.newSinceAnchor > 0
-                              ? `${im.newSinceAnchor} 条新消息`
-                              : newBelowCount > 0
-                                ? `${newBelowCount} 条新消息`
-                                : im.anchorMode
-                                  ? '回到最新消息'
-                                  : '回到底部'}
-                          </span>
-                        </button>
-                      ) : null}
+                      <button
+                        type="button"
+                        className={`im-scroll-bottom-btn short${im.anchorMode || im.newSinceAnchor > 0 || newBelowCount > 0 ? ' has-new' : ''}`}
+                        data-testid="im-scroll-bottom-btn"
+                        aria-label={im.anchorMode ? '回到最新消息' : '回到底部'}
+                        onClick={() => {
+                          setNewBelowCount(0);
+                          if (im.anchorMode) {
+                            void im.jumpToLatest();
+                            return;
+                          }
+                          const el: HTMLDivElement | null = feedRef.current;
+                          if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+                          setShowScrollBottom(false);
+                          im.setReadingAtBottom(true);
+                        }}
+                      >
+                        <ArrowDown aria-hidden="true" />
+                        <span>
+                          {im.newSinceAnchor > 0
+                            ? `${im.newSinceAnchor} 条新消息`
+                            : newBelowCount > 0
+                              ? `${newBelowCount} 条新消息`
+                              : im.anchorMode
+                                ? '回到最新消息'
+                                : '回到底部'}
+                        </span>
+                      </button>
                     </div>
                   ) : null}
                   </div>
+
+                  {/* 单聊话题新回复纤细提示带：位于消息流与输入框之间的正常文档流中，不浮动遮挡任何消息 */}
+                  {showThreadActivityBar ? (
+                    <div
+                      className={`im-thread-activity-bar${threadActivityExpanded ? ' is-expanded' : ''}`}
+                      role="region"
+                      aria-label="话题新回复提示"
+                      data-testid="im-thread-activity"
+                    >
+                      {(threadActivityExpanded ? visibleThreadActivity : visibleThreadActivity.slice(0, 1)).map((act: ImThreadActivity, idx: number) => {
+                        const cleanTitle: string = cleanImPreviewText(act.rootTitle);
+                        const cleanSummary: string = cleanImPreviewText(act.summary);
+                        const showSummary: boolean = Boolean(cleanSummary && cleanSummary !== cleanTitle);
+                        const timeText: string = listWhen(act.createdAt);
+                        const extraCount: number = visibleThreadActivity.length - 1;
+                        return (
+                          <div key={act.threadId} className="im-thread-activity-row" data-testid="im-thread-activity-row">
+                            <button
+                              type="button"
+                              className="im-thread-activity-btn"
+                              data-testid="im-thread-activity-open"
+                              onClick={() => handleOpenThreadActivity(act)}
+                            >
+                              <CornerDownRight className="im-thread-activity-ic" aria-hidden="true" />
+                              <span className="im-thread-activity-text">
+                                {cleanTitle ? (
+                                  <>
+                                    <span>话题「</span>
+                                    <span className="im-thread-activity-title">{cleanTitle}</span>
+                                    <span>」有新回复</span>
+                                  </>
+                                ) : (
+                                  <span className="im-thread-activity-title">话题有新回复</span>
+                                )}
+                                {act.newReplyCount > 1 ? `（${act.newReplyCount} 条）` : ''}
+                                {showSummary ? ` · ${cleanSummary}` : ''}
+                              </span>
+                              {timeText ? <span className="im-thread-activity-time short">{timeText}</span> : null}
+                              <ChevronRight className="im-thread-activity-arrow" aria-hidden="true" />
+                            </button>
+                            {idx === 0 && extraCount > 0 ? (
+                              <button
+                                type="button"
+                                className="im-thread-activity-more short"
+                                data-testid="im-thread-activity-toggle"
+                                aria-expanded={threadActivityExpanded}
+                                onClick={() => setThreadActivityExpanded((v) => !v)}
+                              >
+                                {threadActivityExpanded ? '收起' : `+${extraCount} 个`}
+                              </button>
+                            ) : null}
+                            {idx === 0 ? (
+                              <button
+                                type="button"
+                                className="im-thread-activity-dismiss"
+                                data-testid="im-thread-activity-dismiss"
+                                aria-label="收起话题新回复提示"
+                                title="收起提示"
+                                onClick={handleDismissThreadActivity}
+                              >
+                                <X aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : null}
 
                   {/* 底部操作区：多选态支持打包转管家/进专项/开新话题与转发，常态为独立 React.memo 输入框 */}
                   {selectMode && im.selectedChatId ? (

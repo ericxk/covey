@@ -204,7 +204,7 @@ const CardBlocks: React.FC<{
         case 'image':
           if (ctx.renderImage) {
             return (
-              <div key={idx} className="im-card-media">
+              <div key={idx} className="im-card-media" data-testid="im-card-media">
                 {ctx.renderImage(b)}
               </div>
             );

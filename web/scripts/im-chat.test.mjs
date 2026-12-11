@@ -2729,16 +2729,34 @@ test('数据约定 v91 图片档位与过期重传、单聊话题新回复提示
   assert.ok(chatSrc.includes("variant: 'thumb'"), '聊天气泡与灯箱相邻图须显式传 variant=thumb');
   assert.ok(chatSrc.includes("variant: 'full'"), '灯箱当前图须传 variant=full');
   assert.ok(chatSrc.includes('data-testid="im-thread-activity"'), '须在底部区域渲染话题新回复提示条');
+  assert.ok(chatSrc.includes('data-testid="im-thread-activity-dismiss"'), '话题新回复提示条须支持一键收起');
+  assert.ok(chatSrc.includes('className="im-sticker-btn"'), '纯表情贴纸须走无框透明贴纸组件，不再套灰底图片卡片框');
   assert.ok(chatSrc.includes('data-testid="im-thread-snip-mark"'), '左栏须渲染话题回复前缀标记');
   assert.ok(chatSrc.includes('effectiveBlobStatus'), 'ChatImage 须隔离旧 image_id 的过期状态避免误把新图重拉');
+  const floatsStart = chatSrc.indexOf('<div className="im-feed-floats">');
+  const floatsEnd = chatSrc.indexOf('</div>', floatsStart);
+  assert.ok(floatsStart > 0 && floatsEnd > floatsStart);
+  assert.equal(
+    chatSrc.slice(floatsStart, floatsEnd).includes('im-thread-activity'),
+    false,
+    '话题新回复提示条不得放进悬浮在消息流上方的 .im-feed-floats',
+  );
   const lbSrc = readCv('ImLightbox.tsx');
   assert.ok(lbSrc.includes('effectiveFullStatus'), 'ImLightbox 须隔离旧 fullId 的过期状态避免误把新原图重拉');
+  const cardSrc = readCv('ImCardView.tsx');
+  assert.ok(cardSrc.includes('data-testid="im-card-media"'), '卡片图片容器须带稳定测试标识');
   const cssSrc = readCv('imChat.css');
-  assert.ok(cssSrc.includes('.im-thread-activity-card'));
+  assert.ok(cssSrc.includes('.im-thread-activity-bar'), '话题新回复须改为正常文档流贴底细带');
+  assert.equal(cssSrc.includes('.im-thread-activity-card'), false, '不得残留遮挡消息流的悬浮全宽卡片类名');
+  assert.equal(cssSrc.includes('.im-msg-feed.has-thread-activity'), false, '流内提示带不再需要靠 padding-bottom 硬避让');
+  assert.ok(cssSrc.includes('.im-card-media .ti'), '卡片内图片须清掉灰底卡片外框');
+  assert.ok(cssSrc.includes('.im-card-md .mdans :not(pre) > code'), '卡片行内代码须覆盖通用蓝字规则保持正文色');
+  assert.ok(cssSrc.includes('--im-jump-accent: rgb(116, 170, 255)'), '深色新消息胶囊主色须满足 AA 4.5:1 对比度');
+  assert.ok(cssSrc.includes('.im-composer-ta::placeholder {\n    color: var(--input-placeholder);'), '输入框占位字须复用全站达标令牌 --input-placeholder');
   assert.ok(cssSrc.includes('.im-thread-snip-mark'));
   assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(cssSrc), false, 'imChat.css 不得含裸 hex');
   assert.equal(cssSrc.includes('var(--accent)'), false, 'imChat.css 不得含 var(--accent)');
-  for (const name of ['imChat.ts', 'useImChat.ts', 'ImLightbox.tsx', 'ImChatApp.tsx', 'imChat.css']) {
+  for (const name of ['imChat.ts', 'useImChat.ts', 'ImLightbox.tsx', 'ImChatApp.tsx', 'ImCardView.tsx', 'imChat.css']) {
     const src = readCv(name);
     assert.equal(src.includes('飞书'), false, `${name} 不得含品牌词`);
     assert.equal(/feishu|lark/iu.test(src), false, `${name} 不得含品牌词`);
