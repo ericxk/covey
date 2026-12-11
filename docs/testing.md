@@ -14,13 +14,15 @@ python3 -B scripts/test_map.py run --why "<原因>" --diff main    # 与 main �
 python3 -B scripts/test_map.py build --why "<原因>"              # 阶段末、地图过期时：全部用例含慢速档，重建地图
 python3 -B scripts/test_map.py run --why "<原因>" --full         # 阶段末、地图没过期时：默认档全量
 python3 -B scripts/test_map.py select [--diff REV] [路径 ...]     # 只打印要跑的 unittest 命令
+python3 -B scripts/test_map.py run --why "<原因>" --core-only ...  # 只跑核心 tests/ 的模块，扩展和插件的留给它们自己的运行器
 python3 -B scripts/test_map.py flaky                             # 台账里失败过的测试和次数
 python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图直接跑（不进台账）
 ```
 
 | 项 | 规则 |
 | --- | --- |
-| 并行 | `run`、`build` 每个测试模块一个子进程，同时 `--jobs` 个（默认 `min(8, CPU 数)`，`--jobs 1` 逐个）；按上次耗时先起慢的。测试自己的输出不显示，失败和错误按 unittest 格式列出 |
+| 并行 | `run`、`build` 每个测试模块一个子进程，同时 `--jobs` 个（默认按容器的 CPU 配额算，最多 12，见下面「机器资源」；`--jobs 1` 逐个）；按上次耗时先起慢的，耗时含子进程启动和导入。测试自己的输出不显示，失败和错误按 unittest 格式列出 |
+| 分片 | 上次超过 `SHARD_SECONDS`（90 秒）的模块按用例 ID 排好、切成 `ceil(秒数 / 90)` 份（最多 4 份），每份一个子进程，结果和耗时合回这个模块；每份各跑一次自己用到的 `setUpClass`、`setUpModule`。所以单个慢模块不再卡住全量（2026-12-11 最慢的 `test_deploy_extensions` 140–240 秒、`test_structure` 110–150 秒） |
 | 超时 | 子进程崩溃、起不来或超过 `MODULE_TIMEOUT`（600 秒）算该模块一个错误，写明当时在跑的测试。超时、Ctrl-C、SIGTERM 杀掉子进程的整个进程组；模块跑完也清掉它留下的进程 |
 | 重跑 | 失败的模块不超过 `RETRY`（4）个时，`run`、`build` 把它们再跑一次，用第二次的结果（CI 也这样）。第二次才过的，第一次失败的测试 ID 写进台账这一行的 `flaky`；`flaky` 子命令把它们和失败的运行一起数。失败的模块更多时不重跑 |
 | 地图过期 | 加了、移动或改名了模块或测试，地图就过期（`select`、`run` 会提示）。这时 `run --full` 拒绝（退出码 2，`--force` 仍跑），改用 `build` 并提交 `tests/test_map.json` |
@@ -31,6 +33,22 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 - 新测试要在改动前的代码上失败：`python3 -B scripts/test_map.py prove --base <改动前的提交> [TEST ...]` 把新增或改过的测试方法放到那个提交的 `covey/`、`bin/` 上跑，逐条列 fail/pass（守护旧行为的测试应当 pass，在报告里写明）。
 - 卡片 JSON 能否被 CardKit 接受：`scripts/cardkit_check.py --profile <机器人 profile> <样例名|文件>` 只建卡、不发消息（`--dry-run` 只量大小和节点数）。
 - `tests/` 不是包，只用 `discover -s tests`；测试模块互不导入，共用的在 `tests/support/`；本地测试不调模型、不发飞书、不继承 Bridge 的环境变量。
+
+### 机器资源：并发、编译缓存和测试槽
+
+`scripts/test_host.py` 管测试运行器共用的三样东西，`test_map.py` 的 `run`、`build` 和扩展的 `dev/ext_tests.py` 都用它：
+
+| 项 | 规则 |
+| --- | --- |
+| 并发 | `JOBS` 按容器 cgroup 的 CPU 配额算（v2 `cpu.max` 或 v1 `cpu.cfs_quota_us`），最多 12；没有配额时按本进程能用的 CPU 数。`os.cpu_count()` 是宿主机的（56 核配额的容器上是 240），不用它 |
+| 编译缓存 | 测试子进程用 `-X pycache_prefix=/dev/shm/covey-pyc-<uid>/<检出路径的哈希>`，每个检出一个目录，里面记着检出路径。子进程仍带 `-B` 启动，由 `test_host.cache_writes` 只把检出目录和 Python 自己库里的模块写进缓存；10 秒内改过的源文件不缓存（编译文件按源文件整秒的修改时间和大小判断是否过期，同一秒内改成同样大小会被当成没变），测试临时目录里的文件也不缓存。改过的源文件按修改时间或大小对不上就重新编译，不会读到旧字节码。测试自己再起的 Python 进程不用这份缓存（实测没有收益，也不改被测代码的环境）。导入一个测试模块从 2.7–3.5 秒降到 1 秒左右 |
+| 缓存清理 | 每次 `run`、`build` 顺手清：检出路径已不存在的（worktree 删了）、3 天没用的、建了超过 7 天的（长期用的检出过 7 天清空重来）。目录只在 `/dev/shm` 是可写 tmpfs 时才建（macOS 等没有就照旧不缓存） |
+| 测试槽 | 全机 `SLOTS` 个（CPU 配额的一半，至少一轮的 `JOBS`，最多 32；56 核是 28），话题自测、批量合入的全量和自动发版的测试一起用。每个测试子进程起之前拿一个，槽满就排队（提示一次，不报错）。槽是 `/dev/shm/covey-test-slots-<uid>/` 下文件的 `flock`，不能放网络盘；进程退出（包括被杀）自动释放。测试子进程里再起的运行（环境变量 `BRIDGE_TEST_SLOT`）算在它的槽里 |
+
+改回：
+- 并发：`--jobs 8`（或改 `test_host.MOST_JOBS`）。
+- 编译缓存：把 `test_map.py` 的 `compiled_cache()` 改成返回 `None`，子进程就回到只带 `-B`、不读不写缓存；已有的缓存删掉 `/dev/shm/covey-pyc-<uid>/` 即可，不影响服务和发版（它们照旧 `-B`）。
+- 测试槽：把 `test_host.SLOTS` 改成很大的数（比如 1000）就等于不限。
 
 ### 文案的自动检查
 
@@ -71,10 +89,15 @@ python3 -B scripts/land.py status                  # 队列、正在跑的一批
 | 函数外的 import、普通赋值 | 读这个名字的函数跑过的模块，加从本文件拿这个名字的文件 |
 | 类体里的赋值（dataclass、NamedTuple 字段） | 跑过这个类方法的模块，加把这个名字当属性、关键字或字符串用的函数跑过的模块 |
 | 其余函数外的改动、给定的路径 | 整个文件：跑过它的模块加直接导入它的测试模块 |
-| 地图不认识的 Python 文件 | 导入它的测试模块（含经 `tests/support/`）；都没有就全量 |
+| 地图不认识的 Python 文件 | 导入它的测试模块（含经 `tests/support/`）；都没有就按目录退回 |
+| 地图不认识的其他文件 | 按目录退回：最近一层在地图里有文件的目录下，跑过或读过那些文件的模块；没有这样的目录才全量 |
 | Markdown | 不选具体模块；带上 `test_structure` 和 `test_glossary` |
 
 `test_structure`（约 70 秒，读整个包）不再每次都跑：这个分支（`HEAD` 加工作区，和它离开 `origin/main` 的地方比）改了 Markdown、在 `covey/`、`bin/`、`scripts/`、`tests/`、`extensions/` 下增删了文件、改了它整份读或在表里点名的文件，或者改动的行里有它查的写法（导入、读环境变量和选项、登记过的调用和卡片 kind、中间态、模块级常量、复用引号的 f 字符串、模块 docstring）时才带上（`scripts/test_map.py` 的 `guards`，`run` 会说为什么带或不带）。没有 `origin/main` 可比时照旧每次都带。批量合入整批跑全量时照常跑它。
+
+还有几类测试整份读别的测试文件，地图记不下（它不记 `tests/test*`，也不记打开的 `.py`），也由 `guards` 带上：增删测试模块或改了 `tests/support/` 时带上 `test_test_map`（它扫全部测试模块）；改了、增删某个测试模块或 support 文件时，源码里点名它的核心测试模块（比如 `test_matrix` 的 `RESTART_CELLS`、`test_harness_scenarios` 的证明表、`test_old_paths` 读 `support/__init__.py`）。`test_privacy_check` 也扫全部文件，但 `land.py` 交卷时每次都跑它，`guards` 不再带。
+
+地图认不出的文件（新的 `.ts`、`.mjs`、`.lean`，没人导入的新脚本）不再整套全量：往上找最近一层在地图里有文件的目录（不含仓库根），选跑过或读过这个目录下文件的模块。连这样的目录都没有（比如仓库根下的新文件）才全量。
 
 导入扫描按文件缓存在台账旁的 `test-map-scan.json`。常量可能影响没跑过该文件函数的测试，所以阶段末仍要一次全量。改了共享层（worker、保存结果、会话保护、问答）时确认选中了 `test_backend_contract`，扩展启用时还有扩展自己的保存结果用例。
 

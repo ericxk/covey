@@ -926,7 +926,7 @@
 详见 [测试与验收](docs/testing.md)。
 
 - 开发中只跑 `python3 -B scripts/test_map.py run --why "<原因>" [路径…]`：按改动的函数选模块，记进台账（`BRIDGE_TEST_LEDGER`）。
-- `run`、`build` 每个测试模块一个子进程，`--jobs` 个并行（默认 8，`--jobs 1` 逐个）；测试的输出不显示，失败和错误照 unittest 格式列出。
+- `run`、`build` 每个测试模块一个子进程，`--jobs` 个并行（默认按容器 CPU 配额算、最多 12，`--jobs 1` 逐个），上次超过 90 秒的模块按用例分片；子进程的编译文件缓存在 `/dev/shm`，全机测试槽排队（`scripts/test_host.py`，[机器资源](docs/testing.md#机器资源并发编译缓存和测试槽)）；测试的输出不显示，失败和错误照 unittest 格式列出。
 - `run`、`build` 失败的模块不超过 4 个时，自己把它们重跑一次（和 CI 一样），第二次过了就算过，第一次失败的用例记进台账的 `flaky`（`test_map.py flaky` 照样数它们）：不用再手动逐个重跑确认是不是不稳定。
 - `run`、`build` 把测试临时文件放 `/dev/shm`（所有者同意，仅限测试临时文件，跑完即删）；它是 noexec，要直接执行写出的文件用 `support.exec_tempdir()`。
 - 全量由批量合入整批跑一次（`scripts/land.py`，见上文仓库合并约定），交卷前只跑本改动相关的模块（`run`），也不用提交 `tests/test_map.json`（成批时刷新）。不经批量合入、自己推 `main` 时，每个阶段结束一次全量：地图过期（`select` 会提示）时 `build` 并提交 `tests/test_map.json`（地图过期时 `run --full` 拒绝），否则 `run --full`。不在没改的树上重跑全量，不拿全量当修复循环；rebase 到最新 `main` 之后只跑本改动相关的模块，不为追主干重跑全量。

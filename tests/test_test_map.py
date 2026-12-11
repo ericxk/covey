@@ -345,10 +345,24 @@ class SelectionTest(unittest.TestCase):
         present = {(rev, path): "x = 1\n" for path in paths for rev in (None, "HEAD")}
         picked, full, _ = selected(MAPPED, dict.fromkeys(paths), present)
         self.assertEqual((picked, full), ({"test_a", "test_b", "test_c", "test_test_map"}, []))
-        unknown = ["tests/support/world.py", "covey/new.py", "tests/fixtures/new.json"]
+        unknown = ["tests/support/world.py", "covey/new.py", "tests/fixtures/new.json", "Makefile", "web/new.ts"]
         present = {(rev, path): "x = 1\n" for path in unknown for rev in (None, "HEAD")}
         _, full, _ = selected(MAPPED, dict.fromkeys(unknown), present)
-        self.assertEqual(full, ["covey/new.py", "tests/fixtures/new.json", "tests/support/world.py"])
+        self.assertEqual(full, ["Makefile", "web/new.ts"])  # No folder of theirs has files in the map.
+
+    def test_a_path_the_map_does_not_know_takes_what_ran_files_of_its_nearest_mapped_folder(self):
+        data = a_map({"web/client/src/a.ts": {"": ["test_a"]}, "web/client/b.css": {"": ["test_b"]},
+                      "formal/Model.lean": {"": ["test_c"]}, "covey/app/x.py": {"helper": ["test_c"]}})
+        cases = (("web/client/src/lib/new.ts", {"test_a"}, "web/client/src/"),
+                 ("web/client/other/new.mjs", {"test_a", "test_b"}, "web/client/"),
+                 ("formal/Other.lean", {"test_c"}, "formal/"))
+        for path, wanted, folder in cases:
+            with self.subTest(path=path):
+                present = {(rev, path): "x\n" for rev in (None, "HEAD")}
+                picked, full, err = selected(data, {path: None}, present)
+                self.assertEqual((picked, full), (wanted, []))
+                self.assertIn(f"ran or read files under {folder}", err)
+        self.assertEqual(selected(data, {"README.txt": None}, {(None, "README.txt"): "x\n"})[1], ["README.txt"])
 
     def test_a_support_file_maps_by_function_and_its_whole_file_reaches_through_support(self):
         data = a_map({"tests/support/world.py": {"helper": ["test_a"], "Card.render": ["test_b"]}})
@@ -384,7 +398,7 @@ class SelectionTest(unittest.TestCase):
         added = {(None, path): text}
         self.assertEqual(selected(data, {path: None}, added, tested)[:2], ({"test_c"}, []))  # Through support.
         self.assertEqual(selected(data, {path: None}, added, importer)[:2], ({"test_b"}, []))
-        self.assertEqual(selected(data, {path: None}, added, {path: text})[:2], (set(), [path]))
+        self.assertEqual(selected(data, {path: None}, added, {path: text})[:2], ({"test_b"}, []))  # Its folder's.
         kept = {**added, ("HEAD", path): text}  # Not new (an import-only module): both.
         self.assertEqual(selected(data, {path: None}, kept, tested)[:2], ({"test_b", "test_c"}, []))
 
@@ -437,14 +451,14 @@ class RunTest(unittest.TestCase):
         state = {"modules": {"test_a": 1}, "tests": "t", "sources": []}
         with tempfile.TemporaryDirectory() as root:
             args = SimpleNamespace(full=True, force=False, ledger=None, why="w", map=Path(root) / "map.json",
-                                   test_tmpdir=None)
+                                   test_tmpdir=None, core_only=False)
             for data, force, refused in ((None, False, True), (a_map({}, modules=("test_b",)), False, True),
                                          (a_map({}, modules=("test_b",)), True, False),
                                          (a_map({}, modules=("test_a",)), False, False)):
                 if data:
                     args.map.write_text(json.dumps(data))
                 args.force = force
-                with mock.patch.object(test_map, "prepare"), \
+                with mock.patch.object(test_map, "prepare"), mock.patch.object(test_map, "compiled_cache"), \
                         mock.patch.object(test_map, "suite_state", return_value=({}, state)), \
                         mock.patch.object(test_map, "ledger_entry", side_effect=LookupError("ran")), \
                         redirect_stderr(io.StringIO()) as err:
@@ -544,10 +558,11 @@ class LedgerTest(unittest.TestCase):
             entry = {"why": "w", "command": "run", "scope": "full", "slow": False, "head": "h", "tree": "t1",
                      "ledger": ledger}
             test_map.append(entry, dict(self.entry(), why="earlier"))
-            args = SimpleNamespace(full=True, force=False, ledger=str(ledger), why="again", map=Path(root) / "map.json")
+            args = SimpleNamespace(full=True, force=False, ledger=str(ledger), why="again", map=Path(root) / "map.json",
+                                   core_only=False)
             args.map.write_text(json.dumps(a_map({}, modules=())))
             state = {"modules": {}, "tests": "t", "sources": []}
-            with mock.patch.object(test_map, "prepare"), \
+            with mock.patch.object(test_map, "prepare"), mock.patch.object(test_map, "compiled_cache"), \
                     mock.patch.object(test_map, "suite_state", return_value=({}, state)), \
                     mock.patch.object(test_map, "ledger_entry", return_value=entry), \
                     redirect_stderr(io.StringIO()), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -886,6 +901,46 @@ class ParallelRunTest(unittest.TestCase):
         self.assertIn(str(REPO / "covey" / "core" / "state.py") + "\tread_json", grandchild)
 
 
+class ShardTest(unittest.TestCase):
+    """A module that took longer than SHARD_SECONDS last time runs as shards, one child each, reported as one."""
+
+    def test_how_many_shards(self):
+        self.assertEqual([test_map.shards(seconds) for seconds in (0, 90, 91, 200, 1000)], [1, 1, 2, 3, 4])
+
+    def test_a_slow_module_runs_in_parts_and_reports_as_one(self):
+        module = textwrap.dedent('''\
+            import os
+            import unittest
+
+
+            class S(unittest.TestCase):
+                def setUp(self):
+                    with open(os.environ["JOBS_PID"], "a") as f:
+                        f.write(f"{os.getpid()} {self.id()}\\n")
+            ''') + "".join(f"\n    def test_{n}(self):\n        self.assertNotEqual({n}, 4)\n" for n in range(6))
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            (root / "jobs_slow.py").write_text(module)
+            (root / test_map.TIMES).write_text(json.dumps({"jobs_slow": 200}))
+            env = {"PYTHONPATH": str(root), "JOBS_PID": str(root / "ran")}
+            with mock.patch.dict(os.environ, env), redirect_stderr(io.StringIO()):
+                result, reports = test_map.run_modules(["jobs_slow"], 4, {"ledger": root / "ledger.jsonl"}, None)
+            ran = [line.split() for line in (root / "ran").read_text().splitlines()]
+            times = json.loads((root / test_map.TIMES).read_text())
+        self.assertEqual(sorted(test for _, test in ran), [f"jobs_slow.S.test_{n}" for n in range(6)])
+        self.assertEqual(len({pid for pid, _ in ran}), 3)  # Three shards, each in a child of its own.
+        self.assertEqual((result.testsRun, [test.id() for test, _ in result.failures]), (6, ["jobs_slow.S.test_4"]))
+        self.assertEqual(set(reports), {"jobs_slow"})
+        self.assertLess(times["jobs_slow"], 200)  # The shards' time added up, start and imports included.
+        self.assertGreater(times["jobs_slow"], 0)
+
+    def test_core_only_leaves_the_modules_of_extensions_and_plugins_out(self):
+        with redirect_stderr(io.StringIO()) as err:
+            kept = test_map.core_only(["test_test_map", "test_from_a_plugin_xyz", "test_structure"])
+        self.assertEqual(kept, ["test_structure", "test_test_map"])
+        self.assertIn("1 of extensions and plugins left out", err.getvalue())
+
+
 class FingerprintTest(unittest.TestCase):
     def test_the_fingerprint_follows_content_not_commits(self):
         with tempfile.TemporaryDirectory() as root:
@@ -985,6 +1040,30 @@ class GuardsTest(unittest.TestCase):
     def test_without_origin_main_it_runs_every_time(self):
         self.git("remote", "remove", "origin")
         self.assertEqual(self.guards()[0], set(test_map.ALWAYS))
+
+    def test_test_files_bring_the_modules_that_read_them(self):
+        """test_test_map reads every test module; a module naming a test module or a support file reads that one."""
+        self.write("tests/test_matrix.py", 'CELLS = {"x": "test_cells.T.test_a"}\n')
+        self.write("tests/test_old_paths.py", 'SOURCE = REPO / "tests" / "support" / "proxy.py"\n')
+        self.write("tests/test_cells.py", "a = 1\n")
+        self.write("tests/support/proxy.py", "b = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "--no-verify", "-m", "tests")
+        self.git("push", "-q", "origin", "main")
+        self.git("fetch", "-q", "origin")
+        cases = (("tests/test_cells.py", "a = 2\n", {"test_matrix"}),
+                 ("tests/test_new.py", "a = 1\n", {"test_test_map", "test_structure"}),
+                 ("tests/support/proxy.py", "b = 2\n", {"test_test_map", "test_old_paths"}))
+        for path, text, wanted in cases:
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "--", ".")
+                self.git("clean", "-qfd")
+                self.write(path, text)
+                found, err = self.guards()
+                self.assertEqual(found, wanted)
+        self.git("checkout", "-q", "--", ".")
+        self.git("rm", "-q", "tests/test_cells.py")  # Removed: test_test_map, and what named it.
+        self.assertEqual(self.guards()[0], {"test_test_map", "test_matrix", "test_structure"})
 
 
 class SourceTest(unittest.TestCase):
