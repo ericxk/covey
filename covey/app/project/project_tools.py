@@ -71,7 +71,8 @@ from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import lead_thread, project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, reply_check, triage
+from covey.core import (ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, question_gate,
+                        quota_hold, reply_check, triage)
 from covey.core import topic_first
 from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
@@ -856,6 +857,12 @@ def project_ask(env, request):
     tone = reply_check.tone_fix(ask_texts, check_pressure=False)
     if tone:
         return reply(False, f"没有记下问题：{tone}改好再调一次。", refused="tone")
+    # A card of small choices whose recommended option says no cost goes back once a turn (core/question_gate.py); the
+    # five high-risk kinds never do.
+    bounce = None if job.get(question_gate.FIELD) else question_gate.check(asked)
+    if bounce is not None:
+        upsert_job_record(state, request.job_key, **{question_gate.FIELD: {"reasons": list(bounce.reasons), "how": "refused"}})
+        return reply(False, "没有记下问题：" + bounce.prompt(lead=True), refused="cost")
     with resource_lock("checkpoint", path):
         cp = read_checkpoint(path)
         current = [q for q in cp.get("questions") or () if isinstance(q, dict)] if cp.get("origin") == ASK_ORIGIN else []

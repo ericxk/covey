@@ -340,12 +340,14 @@ RECURRING = ("每天", "每周", "每月", "每晚", "每早", "每个", "定时
 
 
 LOCAL_ENV = "local-env"  # refusal's reason of a line that is this machine's environment: an AGENTS.md 建议, not memory.
+ONE_OFF = "one-off-fix"  # refusal's reason of a mechanical mistake fixed once: the log keeps it for a check in the code.
 
 
 def refusal(text, quote, kind="", scope="") -> str:
     """Why the line ``text`` with his ``quote`` is not remembered ('' when it is): the model is asked not to, and this checks it
     again. A time or pointer only the moment explains (RELATIVE; not in a rule of a time that comes round again), and, where
-    his words hold nothing of "from now on" (``LASTING``), a bug report or complaint (COMPLAINT) or a question. Then
+    his words hold nothing of "from now on" (``LASTING``), a bug report or complaint (COMPLAINT), a question, or a one-off
+    mechanical fix (``ONE_OFF``: core/memory_gate.py one_off_fix, a check for the code to keep, logged as such). Then
     ``LOCAL_ENV``: what the model marked ``kind`` env, or a line it says is for every topic (``scope`` global) whose words are
     this machine's environment (core/memory_gate.py local_env) and let no turn skip asking him (``authorizes``): not dropped,
     ``apply`` puts it in 待审核 as an AGENTS.md 建议."""
@@ -357,6 +359,8 @@ def refusal(text, quote, kind="", scope="") -> str:
             return "complaint"
         if QUESTION.search(quote):
             return "question"
+        if memory_gate.one_off_fix(text, quote):
+            return ONE_OFF
     if kind == memory_collect.ENV or (scope == "global" and memory_gate.local_env(text) and not memory_gate.authorizes(text)):
         return LOCAL_ENV
     return ""

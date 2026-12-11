@@ -35,6 +35,7 @@
 | `move_modules.py` | 搬移 `covey/app/` 下模块到子包并同步改写引用；`check` 检查旧路径残留 |
 | `pack_plugin.py` | 将 Covey v1 插件目录打包为可复现 `.tar.gz`（排除根 `tests/` 与 `market-meta.json`）、生成并回环校验 `covey-plugins.json` 静态市场索引（[插件开发](../docs/plugins.md)） |
 | `plugin_schema_doc.py` | 从核心源码常量与 RPC 方法表自动生成 `docs/plugin-protocol.md` 协议参考区；`--check` 校验零漂移（[协议速查](../docs/plugin-protocol.md)） |
+| `prompt_eval.py` | 提示词和它周围代码检查的离线对比评测：25 例（`tests/golden/prompt_eval.jsonl`）不调模型跑这一版，`--base <提交>` 并排跑另一版，看修好了什么、有没有退化（[测试与验收](../docs/testing.md#提示词的预算和离线评测)） |
 | `privacy_check.py` | 隐私检查：扫要公开的文件里的个人、公司信息，有命中就退出码 1 |
 | `release.py` | 切正式语义化版本（更新 `pyproject.toml`、`CHANGELOG.md` 并打注释 tag；支持 `--dry-run` / `--apply`） |
 | `reply_taste_stats.py` | 只读统计回复文案风格基线与趋势（按时间窗扫描状态目录，支持 `--json`） |

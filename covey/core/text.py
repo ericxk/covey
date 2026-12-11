@@ -654,10 +654,12 @@ def step_event(step):
 
 # A Markdown link to a file of the machine the task ran on: [报告](file:///abs/x.md), [x.py](/abs/x.py:12), [a](./a.md),
 # [b](docs/b.md). A card or the page draws it blue and neither opens it (T1046: 429 of 693 answer and relay cards of a
-# colleague's had one). Its words stay, the file named in code, so the 产物 panel's link is the one to click. A fenced
-# block or inline code is left as written (the alternation takes code first where it starts first); an image is not a link.
+# colleague's had one). Its words stay, the file named in code, so the 产物 panel's link is the one to click. A bare
+# file:///abs/x.md in the text is the file's name in code too. A fenced block or inline code is left as written (the
+# alternation takes code first where it starts first); an image is not a link.
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\S\n]*$|\Z)", re.M)
-_LINK_OR_CODE = re.compile(r"`[^`\n]*`|(?<!!)\[(?P<words>[^\]\n]*)\]\(\s*<?(?P<target>[^)\s>]*)>?(?:\s+\"[^\"\n]*\")?\s*\)")
+_LINK_OR_CODE = re.compile(r"`[^`\n]*`|(?<!!)\[(?P<words>[^\]\n]*)\]\(\s*<?(?P<target>[^)\s>]*)>?(?:\s+\"[^\"\n]*\")?\s*\)"
+                           r"|(?P<bare>(?<![\w/(\[])<?file://[^\s<>()\[\]（）`'\"，。,；;、]+>?)", re.I)
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 _FILE_WORDS = re.compile(r"[/\\]|\.[A-Za-z0-9]{1,8}(?::\d+)*$")  # A path, or a name with its extension (and a line).
 
@@ -673,6 +675,10 @@ def local_target(target) -> bool:
 
 
 def _unlinked(match):
+    bare = match.group("bare")
+    if bare is not None:
+        path = bare.strip("<>").rstrip("/.:")
+        return f"`{path.rsplit('/', 1)[-1] or path}`"
     target = match.group("target")
     if target is None or not local_target(target):
         return match.group(0)
@@ -688,9 +694,10 @@ def _unlinked(match):
 
 
 def local_links(text) -> str:
-    """``text`` (Markdown) with each link to a local file (``local_target``) as its words, the file named in code."""
+    """``text`` (Markdown) with each link to a local file (``local_target``) as its words, the file named in code, and each
+    bare ``file://`` address as the file's name in code."""
     text = str(text or "")
-    if "](" not in text:
+    if "](" not in text and "file://" not in text.lower():
         return text
     out, at = [], 0
     for fence in _FENCE.finditer(text):

@@ -26,7 +26,7 @@ from covey.core.topics import proxy_topic
 from covey.cards.review import answer_lead, outcome_line
 from covey.core.proxy import NO_REPLY_MARK, SKIP_MARK
 from covey.core.history_storage import append_history
-from covey.core.text import cut, safe_text
+from covey.core.text import cut, local_links, safe_text
 from covey.core.butler import traits_of, worded
 from covey.core.paths import tool_root
 from covey.feishu.transport import Failure, last_failure, set_failure
@@ -299,7 +299,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             job.polished_source_fingerprint = fp
             if polished.raw_artifact_path:
                 job.raw_reply_artifact_path = polished.raw_artifact_path
-        display_text = self.owner_words(display_text)  # Display only: delivery_text, the saved reply, stays as it was.
+        # Display only: delivery_text, the saved reply, stays as it was. A link to a file of this machine opens nowhere a
+        # reply is read (a card, the page, a plain-text channel): its words, the file named in code (core/text.py).
+        display_text = local_links(self.owner_words(display_text))
         if not self.web_only and not self.external_channel:
             display_text = outgoing_markdown(display_text, ctx)
             if traits_of(job).linkify_body:

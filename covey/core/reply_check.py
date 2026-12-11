@@ -401,6 +401,26 @@ def english_drift(request: str, reply: str) -> bool:
     return (len(CJK_RE.findall(prose)) / len(prose)) < 0.15 and (len(ASCII_LETTER_RE.findall(prose)) / len(prose)) > 0.50
 
 
+READABLE_CHARS = 1500  # A reply's visible prose past this is long to read on a phone (``format_reminder``).
+
+
+def format_reminder(text: str) -> str:
+    """One line for the turn after a reply that is long to read on a phone, '' when it reads fine: its visible prose
+    (outside fenced code and ``<details>``, blanks left out) past READABLE_CHARS, or a table of WIDE_TABLE_MIN_COLS columns
+    or more outside ``<details>``. The rules no longer carry these figures (app/prompts.py WRITING_RULES): the code
+    checks them and says so once, after the fact."""
+    text = str(text or "")
+    visible = len("".join(DETAILS_RE.sub(" ", _replace_fence(text, keep_newlines=True)).split()))
+    tables = inspect_tables(text, include_details=False)
+    wide = tables.max_cols if tables.max_cols >= WIDE_TABLE_MIN_COLS else 0
+    if visible <= READABLE_CHARS and not wide:
+        return ""
+    found = "、".join(part for part in (f"正文约 {visible:,} 字（不算代码块和收起的明细）" if visible > READABLE_CHARS else "",
+                                         f"有 {wide} 列的宽表" if wide else "") if part)
+    return (f"[Bridge 提醒] 上一条回复{found}，在手机上读着累。这一轮照常做；明细、宽表和逐条清单放本地报告或 <details>，"
+            "正文只留结论和依据。")
+
+
 def _split_table_row(line: str) -> list[str]:
     stripped = line.strip()
     if stripped.startswith("|"):

@@ -12,7 +12,8 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import butler, butler_settings, memory_words, night_auto_advance
+from covey.core import butler, butler_settings, memory_words, night_auto_advance, question_gate
+from covey.core.butler import is_lead, traits
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
@@ -57,6 +58,8 @@ class NativeQuestions:
         """A backend question, or the end of the turn or task that its pending questions depend on."""
         if kind == "question":
             if not defer_question and rpc is not None and self.refused_in_proxy_topic(ctx, job, data, rpc):
+                return
+            if not defer_question and self.sent_back(ctx, job, data, rpc):
                 return
             marks = self.dedup(ctx, job, data, rpc, defer_question=defer_question)
             if marks is None:
@@ -115,6 +118,28 @@ class NativeQuestions:
         rpc.reject_question(data["request_id"], NO_QUESTION)
         self.runtime.log(f"proxy job=#{job.job_id} native question refused")
         return True
+
+    def sent_back(self, ctx, job, data, rpc):
+        """A topic turn's native question sent back to it once, in the same turn, before it is registered (问题卡退回,
+        core/question_gate.py): a card of small choices whose recommended option says no cost, or a new session's card
+        about a plan the turn has not given. Only on a Harness that takes a refusal back in the same turn
+        (app/questions/question_dedup.py in_turn); never the butler's or a lead's. Never raises."""
+        try:
+            if (job.question_bounce or not question_dedup.in_turn(self.harness, rpc)
+                    or is_lead(job.topic_id, job.chat_id) or traits(job.topic_id, job.chat_id).own_turn):
+                return False
+            bounce = question_gate.check(data.get("questions"), reply=turn_output(job), request=job.user_text,
+                                         first_turn=job.fresh_session)
+            if bounce is None:
+                return False
+            job.question_bounce = {"reasons": list(bounce.reasons), "how": "refused"}
+            rpc.reject_question(data["request_id"], bounce.prompt())
+            upsert_job_record(ctx.state_dir, job.message_id, **{question_gate.FIELD: job.question_bounce})
+            self.runtime.log(f"question of job #{job.job_id} sent back: {','.join(bounce.reasons)}")
+            return True
+        except Exception as exc:  # noqa: BLE001 - the question is asked as before
+            self.runtime.log(f"question bounce of job #{job.job_id} failed: {type(exc).__name__}")
+            return False
 
     def dedup(self, ctx, job, data, rpc, *, defer_question):
         """A question answered before (app/questions/question_dedup.py), before it is registered: None when it is refused here with

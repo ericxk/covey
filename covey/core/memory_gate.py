@@ -168,6 +168,22 @@ def _pathish(token: str) -> bool:
 
 # How the background model's prompts name what ``local_env`` keeps out of the memory (app/memory/memory_learn.py,
 # app/memory/memory_weekly.py, app/panels/first_import.py): one wording, so none of them asks for what another leaves out.
+# A one-off mechanical fix (``one_off_fix``): a parameter, a command's syntax or a format got wrong in one place. Its
+# remedy is a check in the code, not a line every later turn is told: a rule learned from it is a patch on the prompt.
+MECHANICAL_FAULT = re.compile(r"写错|拼错|写反|填错|传错|用错|敲错|错了|漏了|少了|多了|格式不对|格式错|语法|报错|不合法|不识别|缺了")
+CODE_THING = re.compile(
+    r"(?<![\w-])--?[A-Za-z][\w-]*|\b\w+=\S|`[^`\n]+`|[\w./-]+\.(?:py|ts|tsx|js|json|md|sh|toml|ya?ml)\b"
+    r"|第\s*\d+\s*行|(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])|\"\w+\"\s*:|参数|字段|命令行|转义|引号|缩进|逗号|括号|拼写")
+
+
+def one_off_fix(*texts) -> bool:
+    """Whether ``texts`` (a line and the owner's words it came from) speak of a mechanical mistake (MECHANICAL_FAULT) in a
+    thing of code (CODE_THING): app/memory/memory_learn.py and app/memory/memory_weekly.py keep it out of the memory and
+    log it for whoever fixes the check instead."""
+    said = "\n".join(str(text or "") for text in texts)
+    return bool(MECHANICAL_FAULT.search(said) and CODE_THING.search(said))
+
+
 ENV_PROMPT_WORDS = "本机路径、端口、工具位置和目录约定这类本机环境说明"
 
 

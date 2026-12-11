@@ -6,7 +6,7 @@ vertical_spacing, elements)."""
 from __future__ import annotations
 
 from covey.core import card_limits
-from covey.core.text import literal
+from covey.core.text import literal, local_links
 
 
 def card(elements, summary=None, *, default_width=False, update_multi=False, padding="", spacing="", header=None,
@@ -186,13 +186,14 @@ def plain(text):
 
 
 def md(content, *, element_id=None, size=None):
-    """A markdown element; ``size`` is its text_size (notation for the grey small print)."""
+    """A markdown element; ``size`` is its text_size (notation for the grey small print). A link to a file of this machine
+    is its words, the file named in code (core/text.py local_links): no card opens it, whatever wrote it."""
     element = {"tag": "markdown"}
     if element_id:
         element["element_id"] = element_id
     if size:
         element["text_size"] = size
-    element["content"] = content
+    element["content"] = local_links(content) if isinstance(content, str) else content
     return element
 
 

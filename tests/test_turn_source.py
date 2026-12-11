@@ -399,7 +399,7 @@ class RunnerGateTest(unittest.TestCase):
         record, logs = mock.Mock(), []
         with mock.patch.object(worker, "context_for_job", side_effect=lambda ctx, job: ctx), \
              mock.patch.object(worker, "_start_turn", return_value=(0, None)) as start, \
-             mock.patch.object(worker, "_run_turn", return_value=(SimpleNamespace(status="done"), None)), \
+             mock.patch.object(worker, "_run_turn", return_value=(SimpleNamespace(status="done", final_text=""), None)), \
              mock.patch.object(worker, "_deliver_turn"), \
              mock.patch.object(worker.butler_reactions, "begin"), \
              mock.patch.object(worker.butler_tracks, "release_pointer"):

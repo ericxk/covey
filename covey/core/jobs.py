@@ -208,6 +208,10 @@ class BridgeReplyJob:
     checkpoint_question_deferred: bool = _state(False)
     checkpoint_question_error: str = _state("")
     checkpoint_question_registration_pending: bool = _state(False)
+    # The turn's card was sent back to it once (core/question_gate.py): {"reasons", "how"} (app/turns/question_bounce.py,
+    # app/questions/native_questions.py); {} while it was not.
+    question_bounce: dict = _state(factory=dict)
+    fresh_session: bool = _state(False)  # The turn started a new native session (app/turns/runs.py generate_reply_for_worker).
     # Supplements held until the task can take them.
     held_lock: Any = _state(factory=threading.RLock)
     held_steers: dict = _state(factory=dict)

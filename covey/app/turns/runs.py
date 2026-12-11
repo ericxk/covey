@@ -17,7 +17,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from covey.app.turns import home_turn, quota_failure, repos_turn, subagent_recovery, tool_limits
+from covey.app.turns import home_turn, question_bounce, quota_failure, repos_turn, subagent_recovery, tool_limits
 from covey.app.launch import repo_peers, workspace_gists
 from covey.app.project import project_context, project_end
 from covey.app.collab import collab_channel
@@ -35,7 +35,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, night_auto_advance, plugin_inject, quota_hold, topic_first, turn_source, turn_words
+from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -130,6 +130,7 @@ class _Live:
 
 
 ASK_ORIGIN = "project_ask"  # app/project/project_tools.py: the questions a lead's turn wrote into its checkpoint with project_ask.
+DELIVERED = ("done", "waiting_user")  # A previous turn whose reply the owner got (``_context_note``'s format line).
 
 
 def missing_workdir_words(ctx) -> str:
@@ -389,6 +390,7 @@ class Runs:
         progress_callback: Callable[[str, bool], None] | None,
     ) -> RunResult:
         job.bridge_run_id = job.bridge_run_id or str(uuid.uuid4())
+        job.fresh_session = not session_id
         job.native_session_claims = set()
         job.result_backend = self.harness.spec.name
         job.last_backend_control = None
@@ -676,7 +678,8 @@ class Runs:
 
     def _run(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None, progress_callback, callbacks, prompt: str,
              system_rules: str, attachments) -> RunResult:
-        """The turn on the backend, then what its commands left running stopped and its checkpoint question left.
+        """The turn on the backend, then what its commands left running stopped and its checkpoint question left; a card
+        app/turns/question_bounce.py sends back first runs the backend once more.
 
         On a zero-side-effect proxy-drift regional HTTP 400 (``is_region_400``), performs one silent fast retry after
         ``REGION_400_DELAY`` seconds before surfacing the failure.
@@ -717,6 +720,9 @@ class Runs:
                 result,
                 failure_detail="上游返回区域受限（HTTP 400），已静默快重试 1 次仍失败；请检查代理出口节点后重试",
             )
+        bounce = question_bounce.due(self, ctx, job, session_id, result)
+        if bounce is not None:  # A card of small choices without their costs, or a plan asked about before it was given.
+            result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
 
@@ -1045,10 +1051,10 @@ class Runs:
         return "\n\n" + line if line else ""
 
     def _context_note(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None) -> str:
-        """The line (app/prompts.py context_high) for an ordinary topic's resumed turn whose previous turn ended with the context
-        high in its window: its figures, the checkpoint first, then the turn as usual. '' for a new session, the butler's family
-        (it compacts; a project's lead rebuilds its session from the disk) and a 代答 topic, and when the previous turn's window
-        is not known."""
+        """The lines about the previous turn for an ordinary topic's resumed turn: its context high in its window (app/prompts.py
+        context_high: its figures, the checkpoint first, then the turn as usual), and its delivered reply long to read on a
+        phone (core/reply_check.py format_reminder). '' for a new session, the butler's family (it compacts; a project's
+        lead rebuilds its session from the disk) and a 代答 topic, and for a previous turn that says neither."""
         topic = job.topic_id or ctx.topic_id
         if not session_id or not job.checkpoint_path or proxy_topic(ctx) or is_butler_topic(topic, job.chat_id):
             return ""
@@ -1057,8 +1063,9 @@ class Runs:
                          if r.get("job_id") != job.job_id and r.get("status") in ENDED), None)
         except (OSError, ValueError, AttributeError):
             return ""
-        line = context_high(last)
-        return "\n\n" + line if line else ""
+        shape = (reply_check.format_reminder(last.get("final_text") or "")
+                 if last and last.get("status") in DELIVERED and not self.slim(ctx, job) else "")
+        return "".join("\n\n" + line for line in (context_high(last), shape) if line)
 
     @staticmethod
     def _criteria_note(ctx: BridgeContext, job: ReplyJob) -> str:

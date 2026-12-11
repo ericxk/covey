@@ -180,6 +180,15 @@ class RepeatsTest(Case):
         [item] = memstore.review_items(self.state)
         self.assertEqual(item["suggest"], {"kind": "rule", "scope": "project", "project_key": pid})
 
+    def test_the_same_mechanical_mistake_said_in_three_topics_is_a_check_for_the_code_not_a_rule(self):
+        lines = ("怎么又把 kind 参数写错了，应该是 rule", "kind 参数写错了，应该是 rule 吧", "又是 kind 参数写错了，应该是 rule")
+        self.heard([(f"t{n}", NOW - (5 - n) * DAY, line, "") for n, line in enumerate(lines, 1)])
+        answer = {"repeats": [{"text": "调用记忆工具时 kind 参数填 rule", "evidence": evidence(
+            (1, "kind 参数写错了，应该是 rule"), (2, "kind 参数写错了，应该是 rule"), (3, "kind 参数写错了，应该是 rule"))}]}
+        ask, _ = self.asker(answer)
+        self.assertEqual(memory_weekly.repeats(self.state, memory_weekly.heard(self.state, now=NOW), ask, now=NOW), 0)
+        self.assertEqual(memstore.review_items(self.state), [])
+
     def test_one_text_pasted_in_three_topics_counts_once(self):
         pasted = "- 总方案：先读第 1、2、4 节，别动别的文件，按里面写的做"
         self.heard([("t1", NOW - 5 * DAY, pasted, ""), ("t2", NOW - 4 * DAY, pasted, ""), ("t3", NOW - 3 * DAY, pasted, "")])

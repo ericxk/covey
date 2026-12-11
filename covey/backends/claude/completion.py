@@ -11,6 +11,7 @@ from covey.core.harness import RunResult, UUID_RE
 from covey.core.failure import said_of
 from covey.core.limit_reset import (account_fault, evidence, fault_in, quota_spent, relative_reset, row_reset,
                                      row_text, text_reset)
+from covey.core.reply_state import start_generation
 from covey.core.result import ExecutionOutcome, MAX_REPLY_BYTES, VerifiedRootReply
 from covey.core.state import write_private_text
 # A result row read alone (its failure, its words): the shape of a one-shot's JSON envelope too, read in the app.
@@ -66,7 +67,7 @@ class ClaudeReplyState:
             raise ValueError("Invalid Claude run identity")
         self.expected_session = expected_session
         self.session_id = None
-        self.generation = 1
+        self.generation = start_generation(getattr(ctx, "options", None))  # core/reply_state.py START_GENERATION
         self.publish = publish or (lambda _: None)
         self.on_session = on_session or (lambda _: None)
         self.messages = {}

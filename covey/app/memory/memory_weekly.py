@@ -407,6 +407,8 @@ def kept(state_dir, item, frags, known, now=None) -> dict | None:
     verdict = memory_gate.check(text, kind="rule")
     if not verdict.ok or memory_gate.grants(text) or memory_gate.local_env(text):
         return None
+    if memory_gate.one_off_fix(text, common):
+        return None  # The same mechanical mistake said again is a check for the code to keep, not a rule.
     if any(similar(text, line["text"]) >= SIMILAR for line in known):
         return None
     places = {str(frag["_row"].get("project") or "") for frag in good}

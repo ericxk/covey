@@ -25,7 +25,7 @@ from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key,
                              owner_stopped, quick_held, topic_job_records)
 from covey.core.progress import turn_seconds
-from covey.core import browser_client, loop_guard, timing, topic_repos, turn_source
+from covey.core import browser_client, fact_check, loop_guard, timing, topic_repos, turn_source
 from covey.core.limit_reset import is_session_unresumable
 from covey.core.result import ExecutionOutcome
 from covey.core.metrics import mark, mark_first_output
@@ -311,6 +311,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
         context_summary.settle(ctx, job, harness, runtime.log)
+        fact_check.settle(ctx, job, turn.final_text, runtime.log)  # What the reply names, looked at without a model.
         project_lead.pack_settle(ctx, job, runtime.log)
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)

@@ -349,7 +349,7 @@ def writable_roots(topic_data, *, task_dir=None, worktrees=None, frozen=(), inpl
 # ---- what a turn touched -------------------------------------------------------------------------------------------
 
 
-def _steps(trace):
+def steps_of(trace):
     """Every step of ``trace`` (a ToolTrace or its snapshot), its subtasks' too."""
     stack = [trace]
     while stack:
@@ -386,7 +386,7 @@ def paths_of(trace, *, workdir=None) -> list[tuple[str, str]]:
     """(path, what) of each path ``trace``'s steps name: ``write`` (a file changed, a commit, a redirect into it),
     ``rules`` (a repository's AGENTS.md or CLAUDE.md read) or ``read``. Relative paths are taken from ``workdir``."""
     found = []
-    for step in _steps(trace):
+    for step in steps_of(trace):
         title, detail = str(step.get("title") or ""), str(step.get("detail") or "")
         if not detail:
             continue

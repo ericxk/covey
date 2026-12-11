@@ -333,6 +333,19 @@ class RefusalTest(Case):
         self.assertEqual(memory_learn.refusal("每天上午发汇总", "以后每天上午发汇总"), "")
         self.assertEqual(memory_learn.refusal("报错时先贴日志", "以后报错了先贴日志"), "")
 
+    def test_a_one_off_mechanical_fix_is_logged_not_remembered_unless_he_says_from_now_on(self):
+        said = "project_memory_revise 的 kind 参数写错了，应该填 rule"
+        notes, _, _ = self.learn(self.turn(said), {"remember": [
+            {"quote": said, "text": "project_memory_revise 的 kind 参数填 rule", "kind": "rule", "scope": "global"}]})
+        self.assertEqual(notes, [])
+        self.assertEqual(memstore.review_items(self.state), [])
+        self.assertTrue(any("reason=one-off-fix" in line for line in self.logs), self.logs)
+        for text, quote in (("第 12 行缩进改成四个空格", "第 12 行缩进错了"), ("`--claude-timeout` 要带上", "`--claude-timeout` 漏了")):
+            with self.subTest(quote):
+                self.assertEqual(memory_learn.refusal(text, quote), memory_learn.ONE_OFF)
+        self.assertEqual(memory_learn.refusal("命令行参数写全名", "以后命令行参数别写错，都写全名"), "")
+        self.assertEqual(memory_learn.refusal("回复别用英文缩写", "回复里英文缩写又用错了"), "")
+
     def test_the_prompt_says_what_is_not_remembered(self):
         for words in ("报 Bug", "纯提问", "这一轮", "这类", "上次", "今天", "supersede", "kind=env"):
             self.assertIn(words, memory_learn.SYSTEM)
