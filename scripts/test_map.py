@@ -1662,7 +1662,7 @@ def run_retrying(names, jobs, entry, temp, hooks=None, cache=None) -> tuple[unit
         return result, reports
     first = {name: failing(reports[name]) for name in failed}
     print(f"retrying the failed module{'s' * (len(failed) > 1)} once: {' '.join(failed)}", file=sys.stderr)
-    _, again = run_modules(failed, min(jobs, len(failed)), entry, temp, hooks, cache)
+    _, again = run_modules(failed, jobs, entry, temp, hooks, cache)  # A sharded module's parts run side by side.
     reports.update(again)
     passed = [name for name in failed if not failing(again[name])]
     if passed:

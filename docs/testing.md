@@ -22,7 +22,7 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 | 项 | 规则 |
 | --- | --- |
 | 并行 | `run`、`build` 每个测试模块一个子进程，同时 `--jobs` 个（默认按容器的 CPU 配额算，最多 12，见下面「机器资源」；`--jobs 1` 逐个）；按上次耗时先起慢的，耗时含子进程启动和导入。测试自己的输出不显示，失败和错误按 unittest 格式列出 |
-| 分片 | 上次超过 `SHARD_SECONDS`（90 秒）的模块按用例 ID 排好、切成 `ceil(秒数 / 90)` 份（最多 4 份），每份一个子进程，结果和耗时合回这个模块；每份各跑一次自己用到的 `setUpClass`、`setUpModule`。所以单个慢模块不再卡住全量（2026-12-11 最慢的 `test_deploy_extensions` 140–240 秒、`test_structure` 110–150 秒） |
+| 分片 | 上次超过 `SHARD_SECONDS`（90 秒）的模块按用例 ID 排好、切成 `ceil(秒数 / 90)` 份（最多 4 份），每份一个子进程，结果和耗时合回这个模块；每份各跑一次自己用到的 `setUpClass`、`setUpModule`。所以单个慢模块（如 `test_deploy_extensions`、`test_structure`）不再卡住全量 |
 | 超时 | 子进程崩溃、起不来或超过 `MODULE_TIMEOUT`（600 秒）算该模块一个错误，写明当时在跑的测试。超时、Ctrl-C、SIGTERM 杀掉子进程的整个进程组；模块跑完也清掉它留下的进程 |
 | 重跑 | 失败的模块不超过 `RETRY`（4）个时，`run`、`build` 把它们再跑一次，用第二次的结果（CI 也这样）。第二次才过的，第一次失败的测试 ID 写进台账这一行的 `flaky`；`flaky` 子命令把它们和失败的运行一起数。失败的模块更多时不重跑 |
 | 地图过期 | 加了、移动或改名了模块或测试，地图就过期（`select`、`run` 会提示）。这时 `run --full` 拒绝（退出码 2，`--force` 仍跑），改用 `build` 并提交 `tests/test_map.json` |
