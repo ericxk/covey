@@ -11,6 +11,7 @@ import type {
 } from '@shared/api.interface';
 import { fetchSettings, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules } from '@client/src/api/workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
+import { pipelineNeedsFastPoll } from '@client/src/cv/deliveryPipeline';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
 
 /** 辅助查询（设置、整理建议、记忆索引、额度、版本、周期任务）：30 秒内算新鲜、切回窗口不重取（写操作回执后由 opTrack 主动取），
@@ -119,13 +120,23 @@ export const useMemoryKey = <T,>(key: string | null, rev: string | undefined) =>
 
 export const UPGRADE_KEY = ['upgrade'] as const;
 
-/** v39：版本与更新。只在 Covey 认 upgrade 操作（settings.ops）时取：在查、在升级时每 3 秒，其余每分钟 */
+/** v39 / v92：版本与更新。只在 Covey 认 upgrade 操作（settings.ops）时取：在查、在升级时每 3 秒，交付管线有在途阶段且处于更新页/话题页时每 5 秒，其余每分钟 */
 export const useUpgrade = (enabled = true) =>
   useQuery<UpgradeResponse | null>({
     queryKey: UPGRADE_KEY,
     queryFn: fetchUpgrade,
     enabled,
-    refetchInterval: (q): number => (q.state.data?.data.running || q.state.data?.data.checking ? 3000 : 60000),
+    refetchInterval: (q): number => {
+      const d = q.state.data?.data;
+      if (d?.running || d?.checking) return 3000;
+      if (
+        pipelineNeedsFastPoll(d?.pipeline)
+        && routeMatches((p: string) => p.startsWith('/settings/upgrade') || p.startsWith('/topics/'))
+      ) {
+        return 5000;
+      }
+      return 60000;
+    },
     ...useAux(),
     gcTime: KEEP_MS,
     retry: 1,

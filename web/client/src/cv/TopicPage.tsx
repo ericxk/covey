@@ -50,6 +50,7 @@ import {
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
+import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 import { TopicHeadMore } from './TopicHeadMore';
@@ -824,6 +825,7 @@ const TopicPage: React.FC = () => {
           }
           tail={desktop && !wide ? <MobileTopicMemory topicKey={key} /> : undefined}
         />
+        <TopicDeliveryCapsule topic={t} turns={turns} />
       </div>
       {!desktop && noteSupported ? (
         <NoteSheet
