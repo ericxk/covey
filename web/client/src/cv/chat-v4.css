@@ -189,7 +189,7 @@
     color: var(--ui-ink);
   }
 
-  .cv .msg .who span {
+  .cv .msg .who > span:not(.rm-pic):not(.avc):not(.a-tbadge):not(.pill):not(.act-home-read-mark) {
     color: var(--ui-ink-3);
     font-size: 12px;
   }

@@ -229,20 +229,21 @@ const isFinePointer = (): boolean =>
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的（含排队）；做完、空闲、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running', 'queued']);
 
-/** 话题左侧状态轨（方案 A v2）：全宽侧栏只放安静状态点、不放 T 号胶囊，把行宽留给中文标题；仅收起 52px 图标轨时显示 T 号胶囊便于识别 */
+/** 话题左侧标识：固定 12px 状态轨 + 同源 12 色降饱和轻彩 T 号胶囊，全宽与收起窄条均展示 */
 const TopicLogo: React.FC<{ n: number | null; tone: ToneKey; mini?: boolean }> = ({ n, tone, mini = false }) => (
   <span className={`a-tlogo${mini ? ' is-mini' : ''}`}>
     <span className="a-st-rail" aria-hidden="true">
       {LOUD.has(tone) ? <Dot tone={tone} /> : null}
     </span>
-    {mini ? <TopicBadge number={n} /> : null}
+    <TopicBadge number={n} />
   </span>
 );
 
-/** 和全宽话题状态轨一样宽的空位：「还有 N 个」的字和上面的标题对齐 */
+/** 和全宽话题状态轨与轻彩 T 号胶囊一样宽的空位：「还有 N 个」的字和上面的标题对齐 */
 const LogoSpace: React.FC = () => (
   <span className="a-tlogo a-tspace" aria-hidden="true">
     <span className="a-st-rail" />
+    <span className="a-tbadge" />
   </span>
 );
 

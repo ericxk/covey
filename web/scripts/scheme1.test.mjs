@@ -310,6 +310,10 @@ test('方案 A v2 全站降饱和轻彩 Txxx 胶囊由 badge.css + tokens.css �
   assert.doesNotMatch(roomCss, /\.a-tbadge\{[^}]*color:\s*#fff/u, 'room.css 不得把轻彩 T 号胶囊文字硬写成白字');
   assert.doesNotMatch(readCv('board-v4.css'), /\.nb-board[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
   assert.doesNotMatch(readCv('chat-v4.css'), /\.qs-row\.on[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
+  assert.doesNotMatch(readCv('chat-v4.css'), /\.cv\s+\.msg\s+\.who\s+span\s*\{/u, 'chat-v4.css 不得用宽泛 span 覆写对话消息头 .a-tbadge 字色');
+  assert.match(readCv('Sidebar.tsx'), /<TopicBadge\s+number=\{n\}\s*\/>/u, 'Sidebar.tsx 全宽与收起侧栏均须复用 TopicBadge');
+  assert.match(readCv('WorkTabBar.tsx'), /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, 'WorkTabBar.tsx 话题签须复用 TopicBadge');
+  assert.doesNotMatch(readCv('desktop-v4.css'), /\.cv:not\(\.m\)\s+\.wt-code\s*\{[^}]*color:/u, 'desktop-v4.css 不得把 .wt-code 写死为灰字');
 });
 
 test('工作标签栏菜单操作与拖拽排序纯函数（关闭其他/右侧/全部、reorderTabs 与快捷键随顺序生效）', () => {

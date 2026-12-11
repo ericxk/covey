@@ -17,7 +17,7 @@ import { useNoteStore } from './noteStore';
 import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
-import { RoleAvatar } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { isQuickSwitchOpen } from './QuickSwitch';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
@@ -1058,7 +1058,7 @@ export const WorkTabBar: React.FC = () => {
                 >
                   <span className="wt-lead"><Dot tone={tone} /></span>
                   {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
-                  {code ? <span className="wt-code">{code}</span> : null}
+                  {t?.number ? <TopicBadge number={t.number} className="wt-code" /> : null}
                   <span className="wt-lbl">{label}</span>
                   {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
                 </Link>

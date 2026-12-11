@@ -77,14 +77,15 @@ export const RoleAvatar: React.FC<{
   );
 };
 
-/** 话题 T 号轻彩胶囊（方案 A v2）：沿用与飞书卡片一致的 12 色色相（topicIndex），淡底配同色相高可读字色；没有号码时灰底「T」。 */
-export const TopicBadge: React.FC<{ number: number | null | undefined }> = ({ number }) => {
+/** 话题 T 号轻彩胶囊：沿用与飞书卡片一致的 12 色色相（topicIndex），淡底配同色相高可读字色；没有号码时灰底「T」。 */
+export const TopicBadge: React.FC<{ number: number | null | undefined; className?: string }> = ({ number, className }) => {
   const idx: number = topicIndex(number);
   const color: string | null = topicColor(number);
+  const cls: string = className ? `a-tbadge ${className}` : 'a-tbadge';
   return idx >= 0 && color
     ? (
       <span
-        className="a-tbadge"
+        className={cls}
         data-tid-idx={idx}
         style={{
           '--tc': color,
@@ -96,5 +97,5 @@ export const TopicBadge: React.FC<{ number: number | null | undefined }> = ({ nu
         T{number}
       </span>
     )
-    : <span className="a-tbadge none" aria-hidden="true">T</span>;
+    : <span className={`${cls} none`} aria-hidden="true">T</span>;
 };

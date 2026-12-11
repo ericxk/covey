@@ -16,7 +16,7 @@ import { Dot } from './ui';
 import { pluginsSupported } from './plugins';
 import { findWorkbenchApp, parseAppItemKey, type WorkbenchAppItem } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
-import { RoleAvatar } from './RoleAvatar';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import { groupTag } from './groups';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
@@ -63,7 +63,7 @@ function paneMetaOf(
   live: boolean,
   appItem?: WorkbenchAppItem,
   docTitleOverride?: string,
-): { title: string; code: string; tone: ReturnType<typeof selectTopicView>['tone'] | null; avatar?: string } {
+): { title: string; code: string; topicNumber?: number | null; tone: ReturnType<typeof selectTopicView>['tone'] | null; avatar?: string } {
   const qKeys: Set<string> = openQuestionKeys(snap);
   if (target.kind === 'board') {
     return { title: '看板', code: '', tone: null };
@@ -96,7 +96,7 @@ function paneMetaOf(
   const code: string = t?.number ? `T${t.number}` : '';
   const grp: string = t?.chat ? groupTag(t) : '';
   const title: string = t ? (grp ? `${grp} · ${t.title}` : t.title) : target.key;
-  return { title, code, tone: v ? v.tone : 'idle' };
+  return { title, code, topicNumber: t?.number ?? null, tone: v ? v.tone : 'idle' };
 }
 
 /** 启动一次窗格 / 顶签 / 侧栏指针拖拽停靠会话 */
@@ -354,7 +354,7 @@ export const SplitPaneHeader: React.FC<{
             <Dot tone={meta.tone ?? 'idle'} />
           )}
         </span>
-        {meta.code ? <span className="sp-code">{meta.code}</span> : null}
+        {meta.topicNumber ? <TopicBadge number={meta.topicNumber} className="sp-code" /> : meta.code ? <span className="sp-code">{meta.code}</span> : null}
         <span className="sp-ttl" title={meta.title}>{meta.title}</span>
       </div>
 

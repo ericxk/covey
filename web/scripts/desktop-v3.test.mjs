@@ -438,9 +438,30 @@ test('跨层话题配色守卫（方案 A v2 降饱和轻彩 --ui-tid-* + 12 色
     assert.ok(rLight >= 4.5, `浅色轻彩 T 号 #${i} 对比度 ${rLight.toFixed(2)} < 4.5`);
   }
 
-  // 3. 侧栏交互与列对齐守卫（方案 A v2：宽侧栏不放 T 号胶囊，只留状态点+标题）
+  // 3. 侧栏与工作标签栏轻彩 T 号及交互对齐守卫：全宽侧栏、顶签栏与分屏窗格头均复用同源 TopicBadge 轻彩胶囊
   const side = read('cv/Sidebar.tsx');
   assert.match(side, /className="a-st-rail"/u, 'TopicLogo 须渲染固定 12px 状态轨道 .a-st-rail');
+  const topicLogoBlock = side.slice(side.indexOf('const TopicLogo:'), side.indexOf('const LogoSpace:'));
+  assert.match(topicLogoBlock, /<TopicBadge\s+number=\{n\}\s*\/>/u, 'TopicLogo 全宽与收起态均须渲染 TopicBadge 轻彩 T 号胶囊');
+  assert.doesNotMatch(topicLogoBlock, /mini\s*\?\s*<TopicBadge/u, '全宽侧栏不得隐藏 TopicBadge');
+  assert.match(dcss, /\.a-side\s+\.a-tlogo\s+\.a-tbadge\s*\{[^}]*height:\s*18px/u, '全宽侧栏轻彩 T 号胶囊须保持 18px 紧凑尺寸');
+  assert.doesNotMatch(dcss, /\.a-side\s+\.a-tlogo\s+\.a-tbadge\s*\{[^}]*(?:color|background)\s*:/u, '侧栏轻彩 T 号胶囊不得覆写 badge.css 的降饱和轻彩底字');
+
+  const wtBar = read('cv/WorkTabBar.tsx');
+  assert.match(wtBar, /<TopicBadge\s+number=\{t\.number\}\s+className="wt-code"\s*\/>/u, '顶部工作标签栏话题签须复用 TopicBadge 降饱和轻彩 T 号');
+  assert.doesNotMatch(wtBar, /<span\s+className="wt-code">/u, '顶部工作标签栏不得退回纯灰字 span.wt-code');
+  const wtCodeRule = dcss.match(/\.cv:not\(\.m\)\s+\.wt-code\s*\{[^}]*\}/u);
+  assert.ok(wtCodeRule, 'desktop-v4.css 须保留 .wt-code 紧凑尺寸规则');
+  assert.match(wtCodeRule[0], /height:\s*18px/u, '顶签栏轻彩 T 号胶囊高度须紧凑控制在 18px');
+  assert.doesNotMatch(wtCodeRule[0], /(?:color|background)\s*:/u, '顶签栏 .wt-code 不得把轻彩 T 号覆写成纯灰字或洗底');
+
+  const splitCss = read('cv/split-pane.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.doesNotMatch(splitCss, /\.wt-tab\.in-pane:not\(\.on\)\s+\.wt-code\s*\{[^}]*color\s*:/u, '分屏在屏副签不得把轻彩 T 号覆写成纯灰字');
+  const splitChrome = read('cv/SplitChrome.tsx');
+  assert.match(splitChrome, /<TopicBadge\s+number=\{meta\.topicNumber\}\s+className="sp-code"\s*\/>/u, '分屏话题窗格头须复用同源 TopicBadge 轻彩 T 号');
+  assert.doesNotMatch(splitCss, /\.sp-code(?!:not\(\.a-tbadge\))\s*\{[^}]*color\s*:/u, '分屏窗格头 .sp-code 灰字规则不得覆盖 .a-tbadge 轻彩胶囊');
+  const chatCss = read('cv/chat-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.doesNotMatch(chatCss, /\.cv\s+\.msg\s+\.who\s+span\s*\{/u, '消息头次文字样式不得用宽泛 span 覆写发言人 .a-tbadge 字色');
   assert.match(side, /data-testid="side-pin-mark"/u, '已置顶话题行须在时间左侧渲染柔和置顶微标');
   assert.doesNotMatch(side, /side-rename-btn|side-project-rename-btn/u, '侧栏不得再渲染悬停铅笔按钮');
   assert.doesNotMatch(side, /双击可改名|双击保留或改名/u, '侧栏提示文案不得再含双击改名字样');
