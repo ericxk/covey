@@ -16,6 +16,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Md } from './Md';
+import { cleanImPreviewText } from './imTextClean';
 import {
   formatAttachmentSize,
   type ImCard,
@@ -191,7 +192,7 @@ const CardBlocks: React.FC<{
             >
               <summary className="im-card-panel-sum">
                 <ChevronDown className="im-card-panel-chev" aria-hidden="true" />
-                <span>{b.title}</span>
+                <span>{cleanImPreviewText(b.title) || b.title}</span>
               </summary>
               <div className="im-card-panel-body">
                 <CardBlocks blocks={b.blocks} ctx={ctx} />
@@ -324,11 +325,11 @@ export const ImCardView: React.FC<{
                   className="im-card-title-link"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <span className="im-card-title">{hdr.title}</span>
+                  <span className="im-card-title">{cleanImPreviewText(hdr.title) || hdr.title}</span>
                   <ExternalLink className="im-card-title-ext" aria-hidden="true" />
                 </a>
               ) : (
-                <span className="im-card-title">{hdr.title}</span>
+                <span className="im-card-title">{cleanImPreviewText(hdr.title) || hdr.title}</span>
               )}
               {card.streaming ? <span className="im-card-tag short tone-blue">更新中</span> : null}
               {hdr.tags?.map((tg, tIdx) => (
@@ -337,7 +338,7 @@ export const ImCardView: React.FC<{
                 </span>
               ))}
             </div>
-            {hdr.subtitle ? <div className="im-card-sub">{hdr.subtitle}</div> : null}
+            {hdr.subtitle ? <div className="im-card-sub">{cleanImPreviewText(hdr.subtitle)}</div> : null}
           </div>
         </div>
       ) : null}
@@ -393,7 +394,7 @@ export const ImSummaryCardView: React.FC<{
     const mainBody = (
       <>
         <div className="im-fwd-head">
-          <div className="im-fwd-title">{card.title}</div>
+          <div className="im-fwd-title">{cleanImPreviewText(card.title) || card.title}</div>
           {!canOpenModal && card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
         </div>
         {shown.length > 0 ? (
@@ -401,12 +402,12 @@ export const ImSummaryCardView: React.FC<{
             {shown.map((line, idx) => (
               <div key={idx} className="im-fwd-line">
                 {line.sender ? <span className="im-fwd-who">{line.sender}：</span> : null}
-                <span className="im-fwd-txt">{line.text}</span>
+                <span className="im-fwd-txt">{cleanImPreviewText(line.text)}</span>
               </div>
             ))}
           </div>
         ) : metaText ? (
-          <div className="im-fwd-meta">{metaText}</div>
+          <div className="im-fwd-meta">{cleanImPreviewText(metaText)}</div>
         ) : null}
       </>
     );
@@ -491,8 +492,8 @@ export const ImSummaryCardView: React.FC<{
         <Icon />
       </span>
       <div className="im-sum-meta">
-        <div className="im-sum-title">{card.title}</div>
-        <div className="im-sum-sub">{subText}</div>
+        <div className="im-sum-title">{cleanImPreviewText(card.title) || card.title}</div>
+        <div className="im-sum-sub">{cleanImPreviewText(subText) || subText}</div>
       </div>
       {card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
     </div>
@@ -518,7 +519,7 @@ export const ImSummaryCardView: React.FC<{
           {(openPreview ? previews : previews.slice(0, 3)).map((line, idx) => (
             <div key={idx} className="im-sum-line">
               {line.sender ? `${line.sender}：` : ''}
-              {line.text}
+              {cleanImPreviewText(line.text)}
             </div>
           ))}
           {previews.length > 3 ? (

@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as WA from '../client/src/cv/workbenchApps.ts';
 import * as IM from '../client/src/cv/imChat.ts';
+import * as ITC from '../client/src/cv/imTextClean.ts';
 import * as WT from '../client/src/cv/workTabs.ts';
 import * as SL from '../client/src/cv/splitLayout.ts';
 import * as QS from '../client/src/cv/quickSwitch.ts';
@@ -577,7 +578,7 @@ test('imChat v86：列表时间今天写时分、昨天写昨天、一周内写�
 
 test('聊天页 v86：会话行照常见聊天软件排，置顶架、文件夹原地进入、头像走网页图片、操作条悬停才出现', () => {
   const chat = readCv('ImChatApp.tsx');
-  for (const marker of ['data-testid="im-pin-shelf"', 'data-testid={`im-folder-row-', 'data-testid="im-folder-back"', 'useShownImageUrl',
+  for (const marker of ['data-testid="im-pin-shelf"', 'data-testid={`im-folder-row-', 'data-testid="im-folder-back"', 'useImImageBlob',
     'im-av-num', 'im-at-mark', 'BellOff', "cap: 'filter_unread'", "cap: 'filter_mention'", 'acts-on']) {
     assert.ok(chat.includes(marker), `缺少：${marker}`);
   }
@@ -805,7 +806,7 @@ test('聚合搜索 im_search、发信回执直带 message/chat_summary 与按气
   assert.ok(hook.includes('applySentChatSummary'));
 });
 
-test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 线程上限、脱敏、登出清空与禁存静默降级', async () => {
+test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 60 线程上限、脱敏、登出清空与禁存静默降级', async () => {
   // 1) 无 indexedDB 环境（Node 默认）下静默降级不抛错
   assert.equal(await IM.hydrateImListFromIdb('acct_1', 'demo-im/messages', 'all'), null);
   assert.equal(await IM.persistImListToIdb('acct_1', 'demo-im/messages', 'all', {
@@ -943,7 +944,7 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
     const cache = new IM.ImHotIdbCache(4 * 1024 * 1024);
     const scope = IM.imCacheScope('acct_idb', 'demo-im/messages');
     getAllCount = 0;
-    for (let i = 1; i <= 23; i += 1) {
+    for (let i = 1; i <= 63; i += 1) {
       await cache.put({
         key: `thread\n${scope}\nc_${i}`,
         kind: 'thread',
@@ -954,9 +955,9 @@ test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 
     }
     assert.ok(getAllCount <= 1, `内存计数应去掉每次 put 的全表扫描，实际 getAll=${getAllCount}`);
     const keptThreads = [...rows.values()].filter((r) => r.kind === 'thread');
-    assert.equal(keptThreads.length, 20, '每个 (account, appKey) 仅保留最近 Top 20 会话线程');
+    assert.equal(keptThreads.length, 60, '每个 (account, appKey) 仅保留最近 Top 60 会话线程');
     assert.equal(rows.has(`thread\n${scope}\nc_1`), false);
-    assert.equal(rows.has(`thread\n${scope}\nc_23`), true);
+    assert.equal(rows.has(`thread\n${scope}\nc_63`), true);
 
     // 持久化头像与图片映射（上限 2000 条）
     const avId1 = 'a'.repeat(32);
@@ -2360,4 +2361,202 @@ test('真机复验四项修复：纯图确定像素盒防留白塌陷、刚发�
   assert.ok(cssSrc.includes('.im-chat-img-wrap .ti.one.is-fixed img'), '固定像素单图内部 img 须绝对填满防反向撑宽');
   assert.match(cssSrc, /\.cv \.im-msg-time\s*\{[\s\S]*?white-space:\s*nowrap/u, '跨日悬停时间必须禁止折行');
   assert.ok(cssSrc.includes('.im-search-more-btn'), '全局搜索折叠按钮须有统一轻量样式');
+});
+
+test('性能提速一二批：通知节流合并、取图优先级与切群取消、空闲预取预算、7 天过期与已知图片 id 消费', async () => {
+  // 1) F1-1：5 秒窗口内最多 2 次列表刷新（首击即发，后续合并为一次尾刷，满额顺延下一窗口）
+  const coalescer = IM.createImRefreshCoalescer({ windowMs: 5000, maxPerWindow: 2, minTrailingDelayMs: 500 });
+  assert.deepEqual(coalescer.request(10_000), { mode: 'now' }, '窗口首条 dirty 应立即触发');
+  const d1 = coalescer.request(10_200);
+  assert.equal(d1.mode, 'defer', '窗口内第 2 条应延迟合并');
+  assert.ok(d1.delayMs >= 500 && d1.delayMs <= 5000);
+  coalescer.markFired(12_700);
+  const d2 = coalescer.request(13_000);
+  assert.equal(d2.mode, 'defer', '本窗口满 2 次配额应顺延到窗口结束');
+  assert.ok(d2.delayMs >= 2000);
+  assert.deepEqual(coalescer.request(15_100), { mode: 'now' }, '进入下一 5 秒窗口后恢复立即触发');
+  coalescer.reset();
+
+  // 2) F1-2：按优先级出队（灯箱 > 视口 > 预取）、同 key 提权、切群取消旧会话排队项
+  const sched = IM.createImMediaScheduler(1);
+  const order = [];
+  const hold = await sched.acquire({ key: 'hold', chatId: 'c1', scope: 's1', priority: IM.IM_MEDIA_PRIO.VIEWPORT });
+  const pLow = sched.acquire({ key: 'k_low', chatId: 'c1', scope: 's1', priority: IM.IM_MEDIA_PRIO.BG }).then((l) => {
+    order.push(`low:${l.acquired ? 'ok' : 'cancel'}`);
+    l.release();
+  });
+  const pOther = sched.acquire({ key: 'k_other', chatId: 'c2', scope: 's1', priority: IM.IM_MEDIA_PRIO.VIEWPORT }).then((l) => {
+    order.push(`other:${l.acquired ? 'ok' : 'cancel'}`);
+    l.release();
+  });
+  const pLight = sched.acquire({ key: 'k_lb', chatId: 'c1', scope: 's1', priority: IM.IM_MEDIA_PRIO.LIGHTBOX }).then((l) => {
+    order.push(`lb:${l.acquired ? 'ok' : 'cancel'}`);
+    l.release();
+  });
+  assert.equal(sched.bumpPriority('k_low', IM.IM_MEDIA_PRIO.VIEWPORT), true);
+  assert.equal(sched.cancelOtherChats('c1', 's1'), 1, '切群应取消旧会话排队项');
+  hold.release();
+  await Promise.all([pLow, pOther, pLight]);
+  assert.deepEqual(order, ['other:cancel', 'lb:ok', 'low:ok']);
+
+  // 3) F2-2：空闲预取候选排序与 10 分钟 20 会话硬预算
+  const makeChat = (id, unread, dirty = false) => ({
+    chatId: id,
+    chatType: 'group',
+    title: id,
+    subtitle: '',
+    avatarFallback: '群',
+    avatarKey: '',
+    mention: 'none',
+    lastSenderName: '',
+    peerId: '',
+    peerKind: '',
+    muted: false,
+    external: false,
+    unreadHint: unread > 0 ? 'count' : 'none',
+    unreadCount: unread,
+    lastSnippet: '',
+    lastTs: '',
+    dirty,
+    openUrl: null,
+  });
+  const cands = IM.pickImPrefetchCandidates(
+    [makeChat('p1', 0), makeChat('p2', 3)],
+    [makeChat('c_cur', 2), makeChat('c_1', 0), makeChat('c_2', 5)],
+    { selectedChatId: 'c_cur', limit: 3 },
+  );
+  assert.deepEqual(cands.map((x) => x.chatId), ['p2', 'c_2', 'p1']);
+  const budget = IM.createImPrefetchBudget({ cap: 2, windowMs: 600_000, cooldownMs: 60_000 });
+  assert.equal(budget.canRun('c1', 100_000), true);
+  budget.record('c1', 100_000);
+  assert.equal(budget.canRun('c1', 110_000), false, '冷却期内同一会话不重复预取');
+  assert.equal(budget.canRun('c2', 110_000), true);
+  budget.record('c2', 110_000);
+  assert.equal(budget.canRun('c3', 120_000), false, '超预算硬拦截');
+  assert.equal(budget.canRun('c3', 700_001), true, '滑窗过期后恢复配额');
+
+  // 4) F2-3 & F2-4：消费回执已知 image_id / avatar_image_id、7 天过期淘汰与单条删除回退
+  const imgHex = 'a'.repeat(32);
+  const avHex = 'b'.repeat(32);
+  const emojiHex = 'c'.repeat(32);
+  const mem = IM.imChatMemory;
+  const sc = IM.imCacheScope('acct_perf', 'demo-im/messages');
+  const normChats = IM.parseImChatsResult({
+    chats: [{ chat_id: 'c_inline', title: '直出测试', avatar_key: 'av_inline', avatar_image_id: avHex }],
+  }).chats;
+  assert.equal(normChats[0].knownAvatarId, avHex);
+  IM.seedInlineMediaFromChats(sc, { chats: normChats });
+  assert.equal(mem.avatar(sc, 'av_inline'), avHex);
+  const normMsgs = IM.parseImMessagesResult({
+    messages: [{
+      msg_id: 'm_inline',
+      sender: { id: 'u1', name: '林', avatar_key: 'av_u1', avatar_image_id: avHex },
+      attachments: [{ kind: 'image', resource_key: 'rk_1', image_id: imgHex, width: 640, height: 480 }],
+    }],
+  }).messages;
+  assert.equal(normMsgs[0].attachments[0].knownImageId, imgHex);
+  IM.seedInlineMediaFromMessages(sc, 'c_inline', normMsgs);
+  const mKey = IM.mediaKey(sc, 'c_inline', 'm_inline', 'rk_1');
+  assert.equal(mem.image(mKey)?.id, imgHex);
+  assert.equal(mem.deleteImage(mKey), true);
+  assert.equal(mem.image(mKey), undefined);
+  mem.putEmoji(sc, { key: 'THUMBSUP', imageId: emojiHex });
+  assert.equal(mem.emoji(sc, 'THUMBSUP')?.imageId, emojiHex);
+  assert.equal(mem.deleteEmoji(sc, 'THUMBSUP'), true);
+  assert.equal(mem.emoji(sc, 'THUMBSUP'), undefined);
+  mem.clear({ pluginId: 'demo-im' });
+
+  const staleTs = Date.now() - IM.IM_MEDIA_MAP_TTL_MS - 10_000;
+  const freshTs = Date.now() - 1000;
+  const cleaned = IM.sanitizeImMediaMapForCache({
+    avatars: [['av_old', avHex], ['av_new', avHex]],
+    avatarSavedAt: { av_old: staleTs, av_new: freshTs },
+    media: [['k_old', { id: imgHex, w: 10, h: 10, savedAt: staleTs }], ['k_new', { id: imgHex, w: 20, h: 20, savedAt: freshTs }]],
+  }, 2000);
+  assert.deepEqual(cleaned.avatars.map((x) => x[0]), ['av_new']);
+  assert.deepEqual(cleaned.media.map((x) => x[0]), ['k_new']);
+  const cleanedEmoji = IM.sanitizeImEmojiMapForCache({
+    emojis: [
+      { key: 'OLD', imageId: emojiHex, savedAt: staleTs },
+      { key: 'NEW', imageId: emojiHex, savedAt: freshTs },
+    ],
+  });
+  assert.deepEqual(cleanedEmoji.emojis.map((x) => x.key), ['NEW']);
+});
+
+test('界面质感与交互一批：预览清洗、围栏代码块拆分、多选打包草稿、快捷键与样式守卫', () => {
+  // 1) 预览/摘要清洗 **、__、` 与 ▯ 豆腐块
+  assert.equal(ITC.cleanImPreviewText('**发版通知**：请看 `README` ▯[微笑]'), '发版通知：请看 README [微笑]');
+  assert.equal(ITC.cleanImPreviewText('▯▯ 审批通过'), '审批通过');
+
+  // 2) 围栏代码块拆分
+  const chunks = ITC.splitFencedCodeChunks('前文\n```ts\nconst a = 1;\n```\n后文');
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks[0].kind, 'text');
+  assert.equal(chunks[1].kind, 'code');
+  assert.equal(chunks[1].language, 'ts');
+  assert.equal(chunks[1].code, 'const a = 1;');
+  assert.equal(chunks[2].kind, 'text');
+
+  // 3) 多选打包草稿（含超长显式省略提示）
+  const sampleMsgs = Array.from({ length: 4 }, (_, i) => ({
+    msgId: `m_${i}`,
+    sender: { id: `u_${i}`, name: `成员${i}`, kind: 'user', isSelf: false, avatarKey: '' },
+    msgType: 'text',
+    text: `第 ${i + 1} 条讨论要点`,
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: 1_796_300_000 + i * 60,
+    deleted: false,
+    openUrl: null,
+  }));
+  const batch = IM.formatImBatchDraft({
+    appTitle: '消息',
+    chatTitle: '研发群',
+    messages: sampleMsgs,
+    openUrl: 'https://example.com/chat/1',
+  });
+  assert.ok(batch.includes('【消息 · 研发群】摘录 4 条聊天记录：'));
+  assert.ok(batch.includes('成员0'));
+  assert.ok(batch.includes('https://example.com/chat/1'));
+  const truncated = IM.formatImBatchDraft({
+    appTitle: '消息',
+    chatTitle: '大群',
+    messages: sampleMsgs.map((m) => ({ ...m, text: '长文本'.repeat(400) })),
+    maxChars: 500,
+  });
+  assert.ok(truncated.includes('其余'), '超长截断须显式标注省略条数');
+
+  // 4) 发送快捷键、下一未读与相邻会话切换
+  assert.equal(IM.shouldImComposerSend({ key: 'Enter' }, 'enter'), true);
+  assert.equal(IM.shouldImComposerSend({ key: 'Enter', shiftKey: true }, 'enter'), false);
+  assert.equal(IM.shouldImComposerSend({ key: 'Enter' }, 'mod_enter'), false);
+  assert.equal(IM.shouldImComposerSend({ key: 'Enter', metaKey: true }, 'mod_enter'), true);
+  const navChats = [
+    { chatId: 'a', unreadCount: 0, unreadHint: 'none', dirty: false, muted: false },
+    { chatId: 'b', unreadCount: 2, unreadHint: 'count', dirty: false, muted: true },
+    { chatId: 'c', unreadCount: 1, unreadHint: 'count', dirty: false, muted: false },
+  ];
+  assert.equal(IM.findNextUnreadChat(navChats, 'a')?.chatId, 'c', 'Alt+U 优先跳非静音未读');
+  assert.equal(IM.findAdjacentChat(navChats, 'a', 1)?.chatId, 'b');
+  assert.equal(IM.findAdjacentChat(navChats, 'a', -1)?.chatId, 'c');
+
+  // 5) 源码、样式与零品牌词守卫
+  for (const name of ['imTextClean.ts', 'ImResizeHandle.tsx', 'ImLightbox.tsx']) {
+    const src = readCv(name);
+    assert.equal(src.includes('飞书'), false, `${name} 不得含品牌词`);
+    assert.equal(/feishu|lark/iu.test(src), false, `${name} 不得含品牌词`);
+  }
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('shellWidth <= 1040'), '抽屉并排断点应提至 1040px');
+  assert.ok(chatSrc.includes('data-testid="im-select-to-butler"'), '多选底栏须支持转管家');
+  assert.ok(chatSrc.includes('data-testid="im-select-to-project"'), '多选底栏须支持进专项');
+  assert.ok(chatSrc.includes('im-list-resize-handle'), '须接入左栏拖拽调宽句柄');
+  assert.ok(chatSrc.includes('im-drawer-resize-handle'), '须接入右抽屉拖拽调宽句柄');
+  const cssSrc = readCv('imChat.css');
+  assert.equal(cssSrc.includes('.im-settings-toggle'), false, '须清理 .im-settings-toggle 死类名');
+  assert.equal(cssSrc.includes('.im-chat-settings-pop'), false, '须清理 .im-chat-settings-pop 死类名');
+  assert.ok(cssSrc.includes('prefers-reduced-motion: reduce'), '须尊重系统减弱动效偏好');
+  assert.ok(cssSrc.includes('--im-self-link'), '深浅色蓝气泡须有高对比度链接变量');
 });

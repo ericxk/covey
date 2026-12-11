@@ -33,6 +33,26 @@ export const IM_CHAT_LIST_POLL_LONGPOLL_MS = 45_000;
 export const IM_MEMBER_VISIBLE_AVATARS = 12;
 export const IM_DIRTY_DEBOUNCE_MS = 250;
 export const IM_MUTED_DIRTY_MERGE_MS = 2_500;
+export const IM_LIST_REFRESH_WINDOW_MS = 5_000;
+export const IM_LIST_REFRESH_MAX_PER_WINDOW = 2;
+export const IM_MEDIA_MAP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const IM_IDLE_PREFETCH_LIMIT = 10;
+export const IM_PREFETCH_WINDOW_MS = 10 * 60 * 1000;
+export const IM_PREFETCH_WINDOW_CAP = 20;
+export const IM_PREFETCH_CHAT_COOLDOWN_MS = 3 * 60 * 1000;
+export const IM_MEDIA_PRIO = {
+  BG: 0,
+  NEAR: 1,
+  VIEWPORT: 2,
+  LIGHTBOX: 3,
+} as const;
+export type ImMediaPriority = (typeof IM_MEDIA_PRIO)[keyof typeof IM_MEDIA_PRIO];
+export type ImMediaVariant = 'thumb' | 'full';
+const IM_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/u;
+function asImageId(v: unknown): string | undefined {
+  const s = typeof v === 'string' ? v.trim() : '';
+  return IM_IMAGE_ID_RE.test(s) ? s : undefined;
+}
 export const IM_SEARCH_LOCAL_DEBOUNCE_MS = 0;
 export const IM_SEARCH_PLUGIN_DEBOUNCE_MS = 120;
 export const IM_SEARCH_REMOTE_DEBOUNCE_MS = 350;
@@ -128,7 +148,7 @@ export type ImCardBlock =
   | { type: 'columns'; columns: ImCardColumn[] }
   | { type: 'panel'; title: string; expanded?: boolean; blocks: ImCardBlock[] }
   | { type: 'table'; table: ImCardTable }
-  | { type: 'image'; resourceKey?: string; alt?: string; aspectRatio?: number }
+  | { type: 'image'; resourceKey?: string; alt?: string; aspectRatio?: number; knownImageId?: string }
   | { type: 'file'; resourceKey?: string; name: string; sizeBytes?: number; summary?: string }
   | { type: 'note'; content: string }
   | { type: 'tags'; items: ImCardTag[] }
@@ -160,6 +180,7 @@ export interface ImReaction {
   count: number;
   isSelf?: boolean;
   users?: string[];
+  knownImageId?: string;
 }
 
 export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code';
@@ -168,7 +189,7 @@ export type ImRichSpan =
   | { type: 'text'; text: string; marks?: ImRichTextMark[] }
   | { type: 'at'; id: string; name: string; isAll?: boolean; isSelf?: boolean }
   | { type: 'link'; text: string; href: string; docTitle?: string; docType?: string }
-  | { type: 'emotion'; key: string; emoji: string; label: string };
+  | { type: 'emotion'; key: string; emoji: string; label: string; knownImageId?: string };
 
 export type ImRichBlock =
   | { type: 'paragraph'; spans: ImRichSpan[] }
@@ -176,7 +197,7 @@ export type ImRichBlock =
   | { type: 'quote'; spans: ImRichSpan[] }
   | { type: 'list_item'; ordered: boolean; index: number; spans: ImRichSpan[] }
   | { type: 'code_block'; language: string; code: string }
-  | { type: 'image'; resourceKey: string; width?: number; height?: number }
+  | { type: 'image'; resourceKey: string; width?: number; height?: number; knownImageId?: string }
   | { type: 'divider' };
 
 export interface ImSavedDraft {
@@ -184,6 +205,7 @@ export interface ImSavedDraft {
   mentions: PluginImMention[];
   replyTo: ImReplyRef | null;
   replyInThread: boolean;
+  syncToChat?: boolean;
   updatedAt: number;
 }
 
@@ -196,6 +218,8 @@ export interface ImChatSummary {
   avatarFallback: string;
   /** 插件给的头像 key：插件声明 avatars 时经 im_avatars 换成网页图片，没有就画首字 */
   avatarKey: string;
+  /** 回执已知的网页头像图片编号（后端顺带补齐时前端免发 im_avatars） */
+  knownAvatarId?: string;
   /** 有没有人 @ 我：me 是点名，all 是 @所有人 */
   mention: 'none' | 'me' | 'all';
   /** 群里最后一条是谁发的，副标题写成“某某：摘要” */
@@ -234,6 +258,7 @@ export interface ImFolder {
   folderId: string;
   title: string;
   avatarKey: string;
+  knownAvatarId?: string;
   unreadHint: 'none' | 'dot' | 'count';
   unreadCount: number;
   /** 里面有几个会话 @ 了我、几个会话有新消息 */
@@ -251,6 +276,7 @@ export interface ImContact {
   subtitle: string;
   avatarFallback: string;
   avatarKey: string;
+  knownAvatarId?: string;
   existingChatId: string;
   hasChatted: boolean;
   isExternal: boolean;
@@ -264,6 +290,7 @@ export interface ImSearchMessageHit {
   chatTitle: string;
   chatType: 'dm' | 'group' | 'topic';
   chatAvatarKey: string;
+  knownAvatarId?: string;
   chatAvatarFallback: string;
   senderName: string;
   snippet: string;
@@ -285,6 +312,8 @@ export interface ImAttachment {
   summary: string;
   /** 插件给的资源键：插件声明了 media_read / media_file_read 时，拿它调 im_media 换真实图片或文件 */
   resourceKey?: string;
+  /** 回执已知的网页图片编号（命中时跳过 im_media 直出缩略图） */
+  knownImageId?: string;
 }
 
 export interface ImReplyRef {
@@ -312,12 +341,14 @@ export interface ImReadUser {
   id: string;
   name: string;
   avatarKey: string;
+  knownAvatarId?: string;
 }
 
 export interface ImEmojiAsset {
   key: string;
   imageId: string;
   label?: string;
+  savedAt?: number;
 }
 
 export interface ImMessage {
@@ -328,6 +359,7 @@ export interface ImMessage {
     kind: 'user' | 'bot' | 'system';
     isSelf: boolean;
     avatarKey: string;
+    knownAvatarId?: string;
   };
   msgType: string;
   text: string;
@@ -375,6 +407,7 @@ export interface ImThreadPreviewReply {
     kind: 'user' | 'bot' | 'system';
     isSelf: boolean;
     avatarKey: string;
+    knownAvatarId?: string;
   };
   text: string;
   msgType: string;
@@ -430,6 +463,7 @@ export interface ImMember {
   kind: 'user' | 'bot';
   subtitle: string;
   avatarKey: string;
+  knownAvatarId?: string;
   alias?: string;
   isAll?: boolean;
 }
@@ -588,12 +622,14 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
       const resourceKey: string = asStr(o.resource_key);
       const alt: string = asStr(o.alt);
       const aspectRatio = asNum(o.aspect_ratio);
+      const knownImageId = asImageId(o.image_id);
       if (!resourceKey && !alt) continue;
       out.push({
         type: 'image',
         ...(resourceKey ? { resourceKey } : {}),
         ...(alt ? { alt } : {}),
         ...(aspectRatio && aspectRatio > 0 ? { aspectRatio } : {}),
+        ...(knownImageId ? { knownImageId } : {}),
       });
     } else if (kind === 'file') {
       const resourceKey: string = asStr(o.resource_key);
@@ -765,6 +801,7 @@ export function normalizeReactions(raw: unknown): ImReaction[] {
           .map((u: string) => u.trim())
           .slice(0, 50)
       : [];
+    const knownImageId = asImageId(o.image_id);
     out.push({
       key,
       emoji,
@@ -772,6 +809,7 @@ export function normalizeReactions(raw: unknown): ImReaction[] {
       count: Math.floor(count),
       ...(o.is_self === true ? { isSelf: true } : {}),
       ...(users.length ? { users } : {}),
+      ...(knownImageId ? { knownImageId } : {}),
     });
   }
   return out;
@@ -821,8 +859,9 @@ function normalizeRichSpans(raw: unknown): ImRichSpan[] {
       const key: string = asStr(o.key);
       const emoji: string = typeof o.emoji === 'string' ? o.emoji.trim() : '';
       const label: string = asStr(o.label) || key;
+      const knownImageId = asImageId(o.image_id);
       if (key || emoji || label) {
-        out.push({ type: 'emotion', key, emoji, label });
+        out.push({ type: 'emotion', key, emoji, label, ...(knownImageId ? { knownImageId } : {}) });
       }
     }
   }
@@ -866,11 +905,13 @@ export function normalizeRichBlocks(raw: unknown): ImRichBlock[] {
       if (resourceKey) {
         const w = asNum(o.width);
         const h = asNum(o.height);
+        const knownImageId = asImageId(o.image_id);
         out.push({
           type: 'image',
           resourceKey,
           ...(w && w > 0 ? { width: Math.floor(w) } : {}),
           ...(h && h > 0 ? { height: Math.floor(h) } : {}),
+          ...(knownImageId ? { knownImageId } : {}),
         });
       }
     } else if (btype === 'divider') {
@@ -1014,6 +1055,7 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
   const unreadCount: number = Math.max(0, Math.floor(asNum(o.unread_count) ?? 0));
   const rawHint = unreadHintOf(o.unread_hint);
   const unreadHint: ImChatSummary['unreadHint'] = rawHint !== 'none' ? rawHint : unreadCount > 0 ? 'count' : 'none';
+  const knownAvatarId = asImageId(o.avatar_image_id);
   return {
     chatId,
     chatType,
@@ -1022,6 +1064,7 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
     subtitle: asStr(o.subtitle),
     avatarFallback: asStr(o.avatar_fallback) || fallbackChar(title),
     avatarKey: asStr(o.avatar_key),
+    ...(knownAvatarId ? { knownAvatarId } : {}),
     mention: rawMention === 'me' || rawMention === 'all' ? rawMention : 'none',
     lastSenderName: asStr(o.last_sender_name),
     ...(alias ? { alias } : {}),
@@ -1049,10 +1092,12 @@ function normalizeFolder(o: Record<string, unknown>, afterChatId: string): ImFol
   const folderId: string = asStr(o.folder_id);
   if (!folderId) return null;
   const count = (v: unknown): number => Math.max(0, Math.floor(asNum(v) ?? 0));
+  const knownAvatarId = asImageId(o.avatar_image_id);
   return {
     folderId,
     title: asStr(o.title) || '其他会话',
     avatarKey: asStr(o.avatar_key),
+    ...(knownAvatarId ? { knownAvatarId } : {}),
     unreadHint: unreadHintOf(o.unread_hint),
     unreadCount: count(o.unread_count),
     mentionChats: count(o.mention_chats),
@@ -1158,6 +1203,7 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
     if (!contactId) continue;
     const name: string = asStr(o.name) || contactId;
     const existingChatId: string = asStr(o.existing_chat_id);
+    const knownAvatarId = asImageId(o.avatar_image_id);
     contacts.push({
       contactId,
       kind: asStr(o.kind) === 'bot' ? 'bot' : 'user',
@@ -1165,6 +1211,7 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
       subtitle: asStr(o.subtitle),
       avatarFallback: asStr(o.avatar_fallback) || fallbackChar(name),
       avatarKey: asStr(o.avatar_key),
+      ...(knownAvatarId ? { knownAvatarId } : {}),
       existingChatId,
       hasChatted: asBool(o.has_chatted) || Boolean(existingChatId),
       isExternal: asBool(o.is_external),
@@ -1255,6 +1302,7 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
     const height: number | undefined = asNum(o.height);
     const mime: string = asStr(o.mime) || asStr(o.mime_type);
     const resourceKey: string = asStr(o.resource_key);
+    const knownImageId = asImageId(o.image_id);
     out.push({
       kind,
       name: name || summary,
@@ -1265,6 +1313,7 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
       ...(mime ? { mime } : {}),
       summary,
       ...(resourceKey ? { resourceKey } : {}),
+      ...(knownImageId ? { knownImageId } : {}),
     });
   }
   return out;
@@ -1349,6 +1398,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
       kind: senderKind,
       isSelf: senderKind === 'system' ? false : asBool(s.is_self),
       avatarKey: senderKind === 'system' ? '' : asStr(s.avatar_key),
+      ...(senderKind !== 'system' && asImageId(s.avatar_image_id) ? { knownAvatarId: asImageId(s.avatar_image_id) } : {}),
     },
     msgType,
     text: typeof o.text === 'string' ? o.text : '',
@@ -1491,6 +1541,9 @@ function normalizeThreadPreviewReply(raw: unknown): ImThreadPreviewReply | null 
       kind: senderKind,
       isSelf: asBool(s.is_self),
       avatarKey: asStr(s.avatar_key) || asStr(o.avatar_key),
+      ...(asImageId(s.avatar_image_id) || asImageId(o.avatar_image_id)
+        ? { knownAvatarId: asImageId(s.avatar_image_id) || asImageId(o.avatar_image_id) }
+        : {}),
     },
     text,
     msgType,
@@ -2047,12 +2100,14 @@ export function parseImMembersResult(raw: PluginWorkbenchRpcResult | undefined):
     const name: string = asStr(o.name);
     if (!id || !name) continue;
     const alias: string = asStr(o.alias);
+    const knownAvatarId = asImageId(o.avatar_image_id);
     members.push({
       id,
       name,
       kind: asStr(o.kind) === 'bot' ? 'bot' : 'user',
       subtitle: asStr(o.subtitle),
       avatarKey: asStr(o.avatar_key),
+      ...(knownAvatarId ? { knownAvatarId } : {}),
       ...(alias ? { alias } : {}),
     });
   }
@@ -2117,12 +2172,14 @@ export function parseImSearchResult(raw: PluginWorkbenchRpcResult | undefined): 
     const rawMatch = asStr(o.source) || asStr(o.match_source);
     const rawPos = asNum(o.position) ?? asNum(o.pos);
     const hitThreadId: string = asStr(o.thread_id) || asStr(o.threadId);
+    const knownAvatarId = asImageId(o.chat_avatar_image_id) || asImageId(o.avatar_image_id);
     messages.push({
       msgId: msgId || dedupeKey,
       chatId,
       chatTitle,
       chatType,
       chatAvatarKey: asStr(o.chat_avatar_key) || asStr(o.avatar_key),
+      ...(knownAvatarId ? { knownAvatarId } : {}),
       chatAvatarFallback: asStr(o.chat_avatar_fallback) || fallbackChar(chatTitle),
       senderName: asStr(o.sender_name) || asStr(senderObj.name),
       snippet: snippet.length > 220 ? `${snippet.slice(0, 219)}…` : snippet,
@@ -2483,7 +2540,7 @@ export function imListView(filter: ImChatFilter, folderId = ''): string {
 }
 
 /** 每个聊天应用最多记住多少个会话的消息 */
-export const IM_THREAD_CACHE_MAX = 30;
+export const IM_THREAD_CACHE_MAX = 60;
 /** 最多记住多少条头像或聊天图片的网页图片编号（与 IndexedDB 持久化映射上限对齐） */
 export const IM_MEDIA_CACHE_MAX = 2000;
 export const IM_IDB_MEDIA_MAP_MAX = 2000;
@@ -2493,6 +2550,7 @@ export interface ImMediaImage {
   id: string;
   w: number;
   h: number;
+  savedAt?: number;
 }
 
 /** 聊天普通文件送上网页后的编号与元信息（按 /api/uploads/:id/download 下载） */
@@ -2527,8 +2585,15 @@ export function parseImMediaFileResult(raw: PluginWorkbenchRpcResult | undefined
   };
 }
 
-export function mediaKey(appKey: string, chatId: string, msgId: string, resourceKey: string): string {
-  return [appKey, chatId, msgId, resourceKey].join('\n');
+export function mediaKey(
+  appKey: string,
+  chatId: string,
+  msgId: string,
+  resourceKey: string,
+  variant?: ImMediaVariant,
+): string {
+  const base = [appKey, chatId, msgId, resourceKey].join('\n');
+  return variant === 'full' ? `${base}\nfull` : base;
 }
 
 /** im_media 回执：拿到图片编号，或者一句为什么没拿到（限流时带建议的重试秒数） */
@@ -2629,7 +2694,8 @@ function normalizeReadUsers(raw: unknown): ImReadUser[] {
     const name: string = asStr(o.name);
     if (!id || !name || seen.has(id)) continue;
     seen.add(id);
-    out.push({ id, name, avatarKey: asStr(o.avatar_key) });
+    const knownAvatarId = asImageId(o.avatar_image_id);
+    out.push({ id, name, avatarKey: asStr(o.avatar_key), ...(knownAvatarId ? { knownAvatarId } : {}) });
   }
   return out;
 }
@@ -2899,22 +2965,34 @@ export function imCacheScope(accountId: string | undefined, appKey: string): str
   return `${acct}\n${appKey}`;
 }
 
-/** 轻量 IndexedDB 热缓存硬上限：8 MiB、仅最近 Top 20 会话、每会话最近 30 条脱敏文本 */
-export const IM_IDB_MAX_BYTES = 8 * 1024 * 1024;
-export const IM_IDB_TOP_THREADS = 20;
+/** 轻量 IndexedDB 热缓存硬上限：24 MiB、最近 Top 60 会话、每会话最近 30 条脱敏文本与图片/表情映射 */
+export const IM_IDB_MAX_BYTES = 24 * 1024 * 1024;
+export const IM_IDB_TOP_THREADS = 60;
 export const IM_IDB_MSGS_PER_THREAD = 30;
 const IM_IDB_ENTRY_MAX_BYTES = 512 * 1024;
 const IM_IDB_NAME = 'covey_im_hot_cache_v1';
 const IM_IDB_STORE = 'entries';
 
-/** IndexedDB 持久化的头像与聊天图片映射（单 scope 合计最多 2000 条） */
+/** IndexedDB 持久化的头像与聊天图片映射（单 scope 合计最多 2000 条，带 7 天过期时间戳） */
 export interface ImMediaMapCache {
   avatars: Array<[string, string]>;
   media: Array<[string, ImMediaImage]>;
+  avatarSavedAt?: Record<string, number>;
+  savedAt?: number;
 }
 
-type ImIdbKind = 'list' | 'thread' | 'topics' | 'media_map';
-type ImIdbPayload = ImListCache | ImThreadCache | ImTopicThreadsCache | ImMediaMapCache;
+/** IndexedDB 持久化的官方小表情映射（独立存储避免挤压头像与图片配额） */
+export interface ImEmojiMapCache {
+  emojis: ImEmojiAsset[];
+  savedAt?: number;
+}
+
+type ImIdbKind = 'list' | 'thread' | 'topics' | 'media_map' | 'emoji_map';
+type ImIdbPayload = ImListCache | ImThreadCache | ImTopicThreadsCache | ImMediaMapCache | ImEmojiMapCache;
+
+function isImMediaExpired(savedAt: number | undefined, nowMs: number): boolean {
+  return typeof savedAt === 'number' && savedAt > 0 && nowMs - savedAt > IM_MEDIA_MAP_TTL_MS;
+}
 
 interface ImIdbMeta {
   key: string;
@@ -2940,6 +3018,7 @@ export class ImChatMemory {
   private readonly threadDetails = new Map<string, Map<string, ImThreadDetailCache>>();
   private readonly media = new Map<string, ImMediaImage>();
   private readonly avatars = new Map<string, string>();
+  private readonly avatarSavedAt = new Map<string, number>();
   private readonly avatarListeners = new Map<string, Set<() => void>>();
   private readonly emojis = new Map<string, ImEmojiAsset>();
   private readonly emojiListeners = new Map<string, Set<() => void>>();
@@ -3075,18 +3154,62 @@ export class ImChatMemory {
     }
   }
 
-  image(key: string): ImMediaImage | undefined {
-    return this.media.get(key);
+  image(key: string, nowMs: number = Date.now()): ImMediaImage | undefined {
+    const img = this.media.get(key);
+    if (!img) return undefined;
+    if (isImMediaExpired(img.savedAt, nowMs)) {
+      this.media.delete(key);
+      return undefined;
+    }
+    return img;
   }
 
-  /** 头像 key 换到的网页图片编号（按应用隔离键分开记） */
-  avatar(scopeKey: string, avatarKey: string): string | undefined {
-    return this.avatars.get(`${scopeKey}\n${avatarKey}`);
+  /** 头像 key 换到的网页图片编号（按应用隔离键分开记，7 天自动过期） */
+  avatar(scopeKey: string, avatarKey: string, nowMs: number = Date.now()): string | undefined {
+    const fullKey = `${scopeKey}\n${avatarKey}`;
+    const id = this.avatars.get(fullKey);
+    if (!id) return undefined;
+    const savedAt = this.avatarSavedAt.get(fullKey);
+    if (isImMediaExpired(savedAt, nowMs)) {
+      this.avatars.delete(fullKey);
+      this.avatarSavedAt.delete(fullKey);
+      return undefined;
+    }
+    return id;
   }
 
-  /** 官方表情 key 换到的网页图片编号（跨会话切回直接命中前端内存缓存不重复拉） */
-  emoji(scopeKey: string, emojiKey: string): ImEmojiAsset | undefined {
-    return this.emojis.get(`${scopeKey}\n${emojiKey}`);
+  /** 官方表情 key 换到的网页图片编号（跨会话切回直接命中前端内存缓存不重复拉，7 天自动过期） */
+  emoji(scopeKey: string, emojiKey: string, nowMs: number = Date.now()): ImEmojiAsset | undefined {
+    const fullKey = `${scopeKey}\n${emojiKey}`;
+    const asset = this.emojis.get(fullKey);
+    if (!asset) return undefined;
+    if (isImMediaExpired(asset.savedAt, nowMs)) {
+      this.emojis.delete(fullKey);
+      return undefined;
+    }
+    return asset;
+  }
+
+  /** 主动清除失效聊天图片映射（供 410/404 回退重拉使用） */
+  deleteImage(key: string): boolean {
+    return this.media.delete(key);
+  }
+
+  /** 主动清除失效头像映射并通知对应订阅节点重拉 */
+  deleteAvatar(scopeKey: string, avatarKey: string): boolean {
+    const fullKey = `${scopeKey}\n${avatarKey}`;
+    const existed = this.avatars.delete(fullKey);
+    this.avatarSavedAt.delete(fullKey);
+    if (existed) this.emitAvatar(fullKey);
+    return existed;
+  }
+
+  /** 主动清除失效表情映射并通知对应订阅节点重拉 */
+  deleteEmoji(scopeKey: string, emojiKey: string): boolean {
+    const fullKey = `${scopeKey}\n${emojiKey}`;
+    const existed = this.emojis.delete(fullKey);
+    if (existed) this.emitEmoji(fullKey);
+    return existed;
   }
 
   /** 按应用隔离键读取最近同步到的本人身份与头像，供乐观发送气泡直接复用真实头像 */
@@ -3104,11 +3227,12 @@ export class ImChatMemory {
     this.selfProfiles.set(scopeKey, { id, name, avatarKey });
   }
 
-  putEmoji(scopeKey: string, asset: ImEmojiAsset): void {
+  putEmoji(scopeKey: string, asset: ImEmojiAsset, nowMs: number = Date.now()): void {
     const key = `${scopeKey}\n${asset.key}`;
     const prev = this.emojis.get(key);
+    const stored: ImEmojiAsset = { ...asset, savedAt: asset.savedAt ?? nowMs };
     this.emojis.delete(key);
-    this.emojis.set(key, asset);
+    this.emojis.set(key, stored);
     let evictedKey: string | undefined;
     while (this.emojis.size > IM_MEDIA_CACHE_MAX) {
       const oldest: string | undefined = this.emojis.keys().next().value;
@@ -3116,29 +3240,31 @@ export class ImChatMemory {
       this.emojis.delete(oldest);
       evictedKey = oldest;
     }
-    if (!prev || prev.imageId !== asset.imageId || prev.label !== asset.label) this.emitEmoji(key);
+    if (!prev || prev.imageId !== stored.imageId || prev.label !== stored.label) this.emitEmoji(key);
     if (evictedKey && evictedKey !== key) this.emitEmoji(evictedKey);
   }
 
-  putAvatar(scopeKey: string, avatarKey: string, imageId: string): void {
+  putAvatar(scopeKey: string, avatarKey: string, imageId: string, nowMs: number = Date.now()): void {
     const key = `${scopeKey}\n${avatarKey}`;
     const prev = this.avatars.get(key);
     this.avatars.delete(key);
     this.avatars.set(key, imageId);
+    this.avatarSavedAt.set(key, nowMs);
     let evictedKey: string | undefined;
     while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
       const oldest: string | undefined = this.avatars.keys().next().value;
       if (oldest === undefined) break;
       this.avatars.delete(oldest);
+      this.avatarSavedAt.delete(oldest);
       evictedKey = oldest;
     }
     if (prev !== imageId) this.emitAvatar(key);
     if (evictedKey && evictedKey !== key) this.emitAvatar(evictedKey);
   }
 
-  putImage(key: string, image: ImMediaImage): void {
+  putImage(key: string, image: ImMediaImage, nowMs: number = Date.now()): void {
     this.media.delete(key);
-    this.media.set(key, image);
+    this.media.set(key, { ...image, savedAt: image.savedAt ?? nowMs });
     while (this.media.size > IM_MEDIA_CACHE_MAX) {
       const oldest: string | undefined = this.media.keys().next().value;
       if (oldest === undefined) break;
@@ -3146,53 +3272,113 @@ export class ImChatMemory {
     }
   }
 
-  /** 导出某 scope 下最近使用的头像与图片映射，供写入 IndexedDB 持久化 */
-  exportMediaMap(scopeKey: string, maxEntries = IM_IDB_MEDIA_MAP_MAX): ImMediaMapCache {
+  /** 导出某 scope 下最近使用的头像与图片映射（过滤过期项），供写入 IndexedDB 持久化 */
+  exportMediaMap(scopeKey: string, maxEntries = IM_IDB_MEDIA_MAP_MAX, nowMs: number = Date.now()): ImMediaMapCache {
     const prefix = `${scopeKey}\n`;
-    const avAll: Array<[string, string]> = [];
+    const avAll: Array<[string, string, number]> = [];
     for (const [k, id] of this.avatars.entries()) {
-      if (k.startsWith(prefix)) avAll.push([k.slice(prefix.length), id]);
+      if (!k.startsWith(prefix)) continue;
+      const savedAt = this.avatarSavedAt.get(k) ?? nowMs;
+      if (isImMediaExpired(savedAt, nowMs)) continue;
+      avAll.push([k.slice(prefix.length), id, savedAt]);
     }
     const medAll: Array<[string, ImMediaImage]> = [];
     for (const [k, img] of this.media.entries()) {
-      if (k.startsWith(prefix)) medAll.push([k.slice(prefix.length), img]);
+      if (!k.startsWith(prefix)) continue;
+      if (isImMediaExpired(img.savedAt, nowMs)) continue;
+      medAll.push([k.slice(prefix.length), { ...img, savedAt: img.savedAt ?? nowMs }]);
     }
     const cap = Math.max(1, maxEntries);
     const avKeep = Math.min(avAll.length, Math.max(Math.floor(cap * 0.7), cap - medAll.length));
     const medKeep = Math.min(medAll.length, Math.max(0, cap - avKeep));
+    const keptAv = avAll.slice(-avKeep);
+    const avatarSavedAt: Record<string, number> = {};
+    const avatars: Array<[string, string]> = [];
+    for (const [k, id, ts] of keptAv) {
+      avatars.push([k, id]);
+      avatarSavedAt[k] = ts;
+    }
     return {
-      avatars: avAll.slice(-avKeep),
+      avatars,
       media: medAll.slice(-medKeep),
+      avatarSavedAt,
+      savedAt: nowMs,
     };
   }
 
-  /** 将 IndexedDB 读出的头像与图片映射注入内存，仅通知发生变化的头像订阅者 */
-  hydrateMediaMap(scopeKey: string, map: ImMediaMapCache): number {
+  /** 导出某 scope 下未过期的官方小表情映射，供独立持久化进 IndexedDB */
+  exportEmojiMap(scopeKey: string, maxEntries = IM_MEDIA_CACHE_MAX, nowMs: number = Date.now()): ImEmojiMapCache {
+    const prefix = `${scopeKey}\n`;
+    const all: ImEmojiAsset[] = [];
+    for (const [k, asset] of this.emojis.entries()) {
+      if (!k.startsWith(prefix)) continue;
+      if (isImMediaExpired(asset.savedAt, nowMs)) continue;
+      all.push({ ...asset, savedAt: asset.savedAt ?? nowMs });
+    }
+    const cap = Math.max(1, maxEntries);
+    return {
+      emojis: all.slice(-cap),
+      savedAt: nowMs,
+    };
+  }
+
+  /** 将 IndexedDB 读出的头像与图片映射注入内存（跳过超过 7 天条目），仅通知发生变化的头像订阅者 */
+  hydrateMediaMap(scopeKey: string, map: ImMediaMapCache, nowMs: number = Date.now()): number {
     let changed = 0;
     const prefix = `${scopeKey}\n`;
+    const fallbackTs = typeof map.savedAt === 'number' && map.savedAt > 0 ? map.savedAt : undefined;
     for (const [avKey, imageId] of map.avatars ?? []) {
       if (!avKey || !imageId) continue;
+      const savedAt = map.avatarSavedAt?.[avKey] ?? fallbackTs;
+      if (isImMediaExpired(savedAt, nowMs)) continue;
       const fullKey = `${prefix}${avKey}`;
       if (this.avatars.has(fullKey)) continue;
       this.avatars.set(fullKey, imageId);
+      if (savedAt) this.avatarSavedAt.set(fullKey, savedAt);
       while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
         const oldest: string | undefined = this.avatars.keys().next().value;
         if (oldest === undefined) break;
         this.avatars.delete(oldest);
+        this.avatarSavedAt.delete(oldest);
       }
       this.emitAvatar(fullKey);
       changed += 1;
     }
     for (const [subKey, img] of map.media ?? []) {
       if (!subKey || !img || !img.id) continue;
+      const savedAt = img.savedAt ?? fallbackTs;
+      if (isImMediaExpired(savedAt, nowMs)) continue;
       const fullKey = `${prefix}${subKey}`;
       if (this.media.has(fullKey)) continue;
-      this.media.set(fullKey, img);
+      this.media.set(fullKey, { ...img, ...(savedAt ? { savedAt } : {}) });
       while (this.media.size > IM_MEDIA_CACHE_MAX) {
         const oldest: string | undefined = this.media.keys().next().value;
         if (oldest === undefined) break;
         this.media.delete(oldest);
       }
+      changed += 1;
+    }
+    return changed;
+  }
+
+  /** 将 IndexedDB 读出的小表情映射注入内存（跳过超过 7 天条目），通知订阅者直接渲染 */
+  hydrateEmojiMap(scopeKey: string, map: ImEmojiMapCache, nowMs: number = Date.now()): number {
+    let changed = 0;
+    const prefix = `${scopeKey}\n`;
+    const fallbackTs = typeof map.savedAt === 'number' && map.savedAt > 0 ? map.savedAt : undefined;
+    for (const asset of map.emojis ?? []) {
+      if (!asset || !asset.key || !asset.imageId) continue;
+      const savedAt = asset.savedAt ?? fallbackTs;
+      if (isImMediaExpired(savedAt, nowMs)) continue;
+      const fullKey = `${prefix}${asset.key}`;
+      if (this.emojis.has(fullKey)) continue;
+      this.emojis.set(fullKey, { ...asset, ...(savedAt ? { savedAt } : {}) });
+      while (this.emojis.size > IM_MEDIA_CACHE_MAX) {
+        const oldest: string | undefined = this.emojis.keys().next().value;
+        if (oldest === undefined) break;
+        this.emojis.delete(oldest);
+      }
+      this.emitEmoji(fullKey);
       changed += 1;
     }
     return changed;
@@ -3208,6 +3394,7 @@ export class ImChatMemory {
       this.media.clear();
       const prevKeys = Array.from(this.avatars.keys());
       this.avatars.clear();
+      this.avatarSavedAt.clear();
       for (const k of prevKeys) this.emitAvatar(k);
       const prevEmojis = Array.from(this.emojis.keys());
       this.emojis.clear();
@@ -3235,6 +3422,7 @@ export class ImChatMemory {
     for (const k of Array.from(this.avatars.keys())) {
       if (matchKey(k)) {
         this.avatars.delete(k);
+        this.avatarSavedAt.delete(k);
         this.emitAvatar(k);
       }
     }
@@ -3322,6 +3510,7 @@ export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
         ...(a.height !== undefined ? { height: a.height } : {}),
         ...(a.mime ? { mime: a.mime.slice(0, 80) } : {}),
         ...(a.resourceKey ? { resourceKey: a.resourceKey } : {}),
+        ...(a.knownImageId ? { knownImageId: a.knownImageId } : {}),
       })),
       ...(m.summaryCard ? { summaryCard: m.summaryCard } : {}),
       ...(m.linkCards?.length ? { linkCards: m.linkCards.slice(0, 4) } : {}),
@@ -3382,21 +3571,25 @@ export function sanitizeImTopicThreadsForCache(entry: ImTopicThreadsCache): ImTo
   };
 }
 
-/** 清洗并裁剪头像与图片映射（总条数 <= IM_IDB_MEDIA_MAP_MAX），仅存 id/尺寸不存原图字节 */
+/** 清洗并裁剪头像与图片映射（总条数 <= IM_IDB_MEDIA_MAP_MAX，自动剔除超过 7 天条目），仅存 id/尺寸不存原图字节 */
 export function sanitizeImMediaMapForCache(
   map: ImMediaMapCache,
   maxEntries = IM_IDB_MEDIA_MAP_MAX,
+  nowMs: number = Date.now(),
 ): ImMediaMapCache {
-  const idRe = /^[0-9a-f]{16,64}$/u;
-  const cleanAvatars: Array<[string, string]> = [];
+  const idRe = IM_IMAGE_ID_RE;
+  const fallbackTs = typeof map.savedAt === 'number' && map.savedAt > 0 ? map.savedAt : undefined;
+  const cleanAvatars: Array<[string, string, number | undefined]> = [];
   const seenAv = new Set<string>();
   for (const pair of map.avatars ?? []) {
     if (!Array.isArray(pair) || pair.length < 2) continue;
     const k = String(pair[0] ?? '').slice(0, 256);
     const id = String(pair[1] ?? '');
     if (!k || !idRe.test(id) || seenAv.has(k)) continue;
+    const savedAt = map.avatarSavedAt?.[k] ?? fallbackTs;
+    if (isImMediaExpired(savedAt, nowMs)) continue;
     seenAv.add(k);
-    cleanAvatars.push([k, id]);
+    cleanAvatars.push([k, id, savedAt]);
   }
   const cleanMedia: Array<[string, ImMediaImage]> = [];
   const seenMed = new Set<string>();
@@ -3405,6 +3598,8 @@ export function sanitizeImMediaMapForCache(
     const k = String(pair[0] ?? '').slice(0, 320);
     const img = pair[1];
     if (!k || !img || typeof img !== 'object' || !idRe.test(String(img.id ?? '')) || seenMed.has(k)) continue;
+    const savedAt = typeof img.savedAt === 'number' && img.savedAt > 0 ? img.savedAt : fallbackTs;
+    if (isImMediaExpired(savedAt, nowMs)) continue;
     seenMed.add(k);
     cleanMedia.push([
       k,
@@ -3412,15 +3607,61 @@ export function sanitizeImMediaMapForCache(
         id: img.id,
         w: Math.max(0, Math.floor(Number(img.w) || 0)),
         h: Math.max(0, Math.floor(Number(img.h) || 0)),
+        ...(savedAt ? { savedAt } : {}),
       },
     ]);
   }
   const cap = Math.max(1, maxEntries);
   const avKeep = Math.min(cleanAvatars.length, Math.max(Math.floor(cap * 0.7), cap - cleanMedia.length));
   const medKeep = Math.min(cleanMedia.length, Math.max(0, cap - avKeep));
+  const keptAv = cleanAvatars.slice(-avKeep);
+  const avatars: Array<[string, string]> = [];
+  const avatarSavedAt: Record<string, number> = {};
+  let hasAvTs = false;
+  for (const [k, id, ts] of keptAv) {
+    avatars.push([k, id]);
+    if (ts) {
+      avatarSavedAt[k] = ts;
+      hasAvTs = true;
+    }
+  }
   return {
-    avatars: cleanAvatars.slice(-avKeep),
+    avatars,
     media: cleanMedia.slice(-medKeep),
+    ...(hasAvTs ? { avatarSavedAt } : {}),
+    ...(fallbackTs ? { savedAt: fallbackTs } : { savedAt: nowMs }),
+  };
+}
+
+/** 清洗并裁剪官方小表情映射（自动剔除超过 7 天条目） */
+export function sanitizeImEmojiMapForCache(
+  map: ImEmojiMapCache,
+  maxEntries = IM_MEDIA_CACHE_MAX,
+  nowMs: number = Date.now(),
+): ImEmojiMapCache {
+  const fallbackTs = typeof map.savedAt === 'number' && map.savedAt > 0 ? map.savedAt : undefined;
+  const clean: ImEmojiAsset[] = [];
+  const seen = new Set<string>();
+  for (const item of map.emojis ?? []) {
+    if (!item || typeof item !== 'object') continue;
+    const key = String(item.key ?? '').trim().slice(0, 128);
+    const imageId = String(item.imageId ?? '').trim();
+    if (!key || !IM_IMAGE_ID_RE.test(imageId) || seen.has(key)) continue;
+    const savedAt = typeof item.savedAt === 'number' && item.savedAt > 0 ? item.savedAt : fallbackTs;
+    if (isImMediaExpired(savedAt, nowMs)) continue;
+    seen.add(key);
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 64) : '';
+    clean.push({
+      key,
+      imageId,
+      ...(label ? { label } : {}),
+      ...(savedAt ? { savedAt } : {}),
+    });
+  }
+  const cap = Math.max(1, maxEntries);
+  return {
+    emojis: clean.slice(-cap),
+    savedAt: fallbackTs ?? nowMs,
   };
 }
 
@@ -3545,15 +3786,24 @@ export class ImHotIdbCache {
   }
 
   async get<T extends ImIdbPayload>(key: string): Promise<T | null> {
+    const rec = await this.getWithMeta<T>(key);
+    return rec ? rec.payload : null;
+  }
+
+  async getWithMeta<T extends ImIdbPayload>(key: string): Promise<{ payload: T; updatedAt: number } | null> {
     const db = await this.open();
     if (!db) return null;
-    return new Promise<T | null>((resolve) => {
+    return new Promise<{ payload: T; updatedAt: number } | null>((resolve) => {
       try {
         const tx = db.transaction(IM_IDB_STORE, 'readonly');
         const req = tx.objectStore(IM_IDB_STORE).get(key);
         req.onsuccess = () => {
           const rec = req.result as ImIdbRecord | undefined;
-          resolve(rec && rec.payload ? (rec.payload as T) : null);
+          if (rec && rec.payload) {
+            resolve({ payload: rec.payload as T, updatedAt: Number(rec.updatedAt) || 0 });
+          } else {
+            resolve(null);
+          }
         };
         req.onerror = () => resolve(null);
       } catch {
@@ -3589,7 +3839,7 @@ export class ImHotIdbCache {
     const candidateRows = Array.from(this.meta.values()).filter((r) => r.key !== fullRec.key);
     candidateRows.push(nextMeta);
     const toDelete = new Set<string>();
-    // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程（普通会话与话题群共用配额）
+    // 1) 每个 (account, appKey) 仅保留最近 Top 60 会话线程（普通会话与话题群共用配额）
     const sameScopeThreads = candidateRows
       .filter((r) => (r.kind === 'thread' || r.kind === 'topics') && r.scope === fullRec.scope)
       .sort((a, b) => a.updatedAt - b.updatedAt);
@@ -3598,13 +3848,14 @@ export class ImHotIdbCache {
         if (old.key !== fullRec.key) toDelete.add(old.key);
       }
     }
-    // 2) 全库总字节硬上限 8 MiB，靠内存计数计算淘汰，优先删旧线程、其次删映射，最后删旧列表
+    // 2) 全库总字节硬上限 24 MiB，靠内存计数计算淘汰，优先删旧线程、其次删映射，最后删旧列表
     let projectedBytes = this.totalBytes - (prevMeta?.bytes ?? 0) + fullRec.bytes;
     for (const k of toDelete) {
       projectedBytes -= this.meta.get(k)?.bytes ?? 0;
     }
     if (projectedBytes > this.maxBytes) {
-      const priorityOf = (kind: ImIdbKind): number => (kind === 'list' ? 2 : kind === 'media_map' ? 1 : 0);
+      const priorityOf = (kind: ImIdbKind): number =>
+        kind === 'list' ? 2 : kind === 'media_map' || kind === 'emoji_map' ? 1 : 0;
       const surviving = candidateRows
         .filter((r) => !toDelete.has(r.key) && r.key !== fullRec.key)
         .sort((a, b) => {
@@ -3691,9 +3942,15 @@ const imHotIdb = new ImHotIdbCache();
 export async function hydrateImMediaMapFromIdb(
   accountId: string | undefined,
   appKey: string,
+  nowMs: number = Date.now(),
 ): Promise<ImMediaMapCache | null> {
   const scope = imCacheScope(accountId, appKey);
-  return imHotIdb.get<ImMediaMapCache>(`media_map\n${scope}`);
+  const rec = await imHotIdb.getWithMeta<ImMediaMapCache>(`media_map\n${scope}`);
+  if (!rec) return null;
+  const withTs: ImMediaMapCache = rec.payload.savedAt
+    ? rec.payload
+    : { ...rec.payload, ...(rec.updatedAt > 0 ? { savedAt: rec.updatedAt } : {}) };
+  return sanitizeImMediaMapForCache(withTs, IM_IDB_MEDIA_MAP_MAX, nowMs);
 }
 
 export async function persistImMediaMapToIdb(
@@ -3708,6 +3965,35 @@ export async function persistImMediaMapToIdb(
     scope,
     pluginId: pluginIdFromAppKey(appKey),
     payload: sanitizeImMediaMapForCache(map),
+  });
+}
+
+export async function hydrateImEmojiMapFromIdb(
+  accountId: string | undefined,
+  appKey: string,
+  nowMs: number = Date.now(),
+): Promise<ImEmojiMapCache | null> {
+  const scope = imCacheScope(accountId, appKey);
+  const rec = await imHotIdb.getWithMeta<ImEmojiMapCache>(`emoji_map\n${scope}`);
+  if (!rec) return null;
+  const withTs: ImEmojiMapCache = rec.payload.savedAt
+    ? rec.payload
+    : { ...rec.payload, ...(rec.updatedAt > 0 ? { savedAt: rec.updatedAt } : {}) };
+  return sanitizeImEmojiMapForCache(withTs, IM_MEDIA_CACHE_MAX, nowMs);
+}
+
+export async function persistImEmojiMapToIdb(
+  accountId: string | undefined,
+  appKey: string,
+  map: ImEmojiMapCache,
+): Promise<boolean> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.put({
+    key: `emoji_map\n${scope}`,
+    kind: 'emoji_map',
+    scope,
+    pluginId: pluginIdFromAppKey(appKey),
+    payload: sanitizeImEmojiMapForCache(map),
   });
 }
 
@@ -4610,6 +4896,7 @@ export function loadImDrafts(scope: string): Map<string, ImSavedDraft> {
         mentions,
         replyTo,
         replyInThread: o.replyInThread === true,
+        ...(typeof o.syncToChat === 'boolean' ? { syncToChat: o.syncToChat } : {}),
         updatedAt: Math.max(0, Math.floor(asNum(o.updatedAt) ?? 0)),
       });
     }
@@ -4638,6 +4925,7 @@ export function persistImDrafts(scope: string, drafts: ReadonlyMap<string, ImSav
         mentions: d.mentions.slice(0, 30),
         replyTo: d.replyTo,
         replyInThread: d.replyInThread,
+        ...(typeof d.syncToChat === 'boolean' ? { syncToChat: d.syncToChat } : {}),
         updatedAt: d.updatedAt,
       };
     }
@@ -4666,6 +4954,7 @@ export function saveImDraft(
       mentions: draft.mentions.slice(0, 30),
       replyTo: draft.replyTo,
       replyInThread: draft.replyInThread,
+      ...(typeof draft.syncToChat === 'boolean' ? { syncToChat: draft.syncToChat } : {}),
       updatedAt: nowMs,
     });
   }
@@ -4693,12 +4982,20 @@ export interface ImGalleryPhotoRef {
   name: string;
   width?: number;
   height?: number;
+  knownImageId?: string;
 }
 
-function collectCardImages(blocks: readonly ImCardBlock[], out: Array<{ resourceKey: string; name: string }>): void {
+function collectCardImages(
+  blocks: readonly ImCardBlock[],
+  out: Array<{ resourceKey: string; name: string; knownImageId?: string }>,
+): void {
   for (const b of blocks) {
     if (b.type === 'image' && b.resourceKey) {
-      out.push({ resourceKey: b.resourceKey, name: b.alt || '图片' });
+      out.push({
+        resourceKey: b.resourceKey,
+        name: b.alt || '图片',
+        ...(b.knownImageId ? { knownImageId: b.knownImageId } : {}),
+      });
     } else if (b.type === 'columns') {
       for (const col of b.columns) collectCardImages(col.blocks, out);
     } else if (b.type === 'panel' || b.type === 'container') {
@@ -4720,10 +5017,15 @@ export function collectMessagesImageRefs(messages: readonly ImMessage[]): ImGall
   for (const m of messages) {
     if (m.deleted) continue;
     if (m.card) {
-      const cardImgs: Array<{ resourceKey: string; name: string }> = [];
+      const cardImgs: Array<{ resourceKey: string; name: string; knownImageId?: string }> = [];
       collectCardImages(m.card.blocks, cardImgs);
       for (const ci of cardImgs) {
-        pushOne({ msgId: m.msgId, resourceKey: ci.resourceKey, name: ci.name });
+        pushOne({
+          msgId: m.msgId,
+          resourceKey: ci.resourceKey,
+          name: ci.name,
+          ...(ci.knownImageId ? { knownImageId: ci.knownImageId } : {}),
+        });
       }
     }
     if (m.richBlocks?.length) {
@@ -4735,6 +5037,7 @@ export function collectMessagesImageRefs(messages: readonly ImMessage[]): ImGall
             name: '图片',
             ...(rb.width ? { width: rb.width } : {}),
             ...(rb.height ? { height: rb.height } : {}),
+            ...(rb.knownImageId ? { knownImageId: rb.knownImageId } : {}),
           });
         }
       }
@@ -4747,6 +5050,7 @@ export function collectMessagesImageRefs(messages: readonly ImMessage[]): ImGall
           name: att.name || '图片',
           ...(att.width ? { width: att.width } : {}),
           ...(att.height ? { height: att.height } : {}),
+          ...(att.knownImageId ? { knownImageId: att.knownImageId } : {}),
         });
       }
     }
@@ -5182,4 +5486,616 @@ export function selectReadStatePollIds(
     out.push(m.msgId);
   }
   return out;
+}
+
+/* ============================================================================
+ * 性能一二批调度纯逻辑：通知合并、优先级媒体调度、空闲预取规划与已知图片编号回填
+ * ============================================================================ */
+
+/** 从会话/文件夹/联系人/成员列表中批量回填后端附带的已知头像图片编号，命中后跳过 im_avatars 往返 */
+export function seedInlineMediaFromChats(
+  scopeKey: string,
+  items: {
+    chats?: readonly ImChatSummary[];
+    pinned?: readonly ImChatSummary[];
+    folders?: readonly ImFolder[];
+    contacts?: readonly ImContact[];
+    members?: readonly ImMember[];
+    searchHits?: readonly ImSearchMessageHit[];
+    readUsers?: readonly ImReadUser[];
+  },
+  nowMs: number = Date.now(),
+): boolean {
+  if (!scopeKey) return false;
+  let seeded = false;
+  const putAv = (key: string | undefined, imageId: string | undefined): void => {
+    if (!key || !imageId || !IM_IMAGE_ID_RE.test(imageId)) return;
+    if (imChatMemory.avatar(scopeKey, key, nowMs) === imageId) return;
+    imChatMemory.putAvatar(scopeKey, key, imageId, nowMs);
+    seeded = true;
+  };
+  for (const c of items.chats ?? []) putAv(c.avatarKey, c.knownAvatarId);
+  for (const c of items.pinned ?? []) putAv(c.avatarKey, c.knownAvatarId);
+  for (const f of items.folders ?? []) putAv(f.avatarKey, f.knownAvatarId);
+  for (const c of items.contacts ?? []) putAv(c.avatarKey, c.knownAvatarId);
+  for (const m of items.members ?? []) putAv(m.avatarKey, m.knownAvatarId);
+  for (const h of items.searchHits ?? []) putAv(h.chatAvatarKey, h.knownAvatarId);
+  for (const u of items.readUsers ?? []) putAv(u.avatarKey, u.knownAvatarId);
+  return seeded;
+}
+
+function seedCardBlockImages(
+  scopeKey: string,
+  chatId: string,
+  msgId: string,
+  blocks: readonly ImCardBlock[],
+  nowMs: number,
+): boolean {
+  let seeded = false;
+  for (const b of blocks) {
+    if (b.type === 'image' && b.resourceKey && b.knownImageId && IM_IMAGE_ID_RE.test(b.knownImageId)) {
+      const k = mediaKey(scopeKey, chatId, msgId, b.resourceKey);
+      if (imChatMemory.image(k, nowMs)?.id !== b.knownImageId) {
+        imChatMemory.putImage(k, { id: b.knownImageId, w: 0, h: 0, savedAt: nowMs }, nowMs);
+        seeded = true;
+      }
+    } else if (b.type === 'columns') {
+      for (const col of b.columns) {
+        if (seedCardBlockImages(scopeKey, chatId, msgId, col.blocks, nowMs)) seeded = true;
+      }
+    } else if (b.type === 'panel' || b.type === 'container') {
+      if (seedCardBlockImages(scopeKey, chatId, msgId, b.blocks, nowMs)) seeded = true;
+    }
+  }
+  return seeded;
+}
+
+/** 从消息或话题预览中批量回填后端已知的头像、聊天图片与小表情图片编号，命中后免发对应 RPC */
+export function seedInlineMediaFromMessages(
+  scopeKey: string,
+  chatId: string,
+  messages: readonly ImMessage[],
+  nowMs: number = Date.now(),
+): { mediaSeeded: boolean; emojiSeeded: boolean } {
+  if (!scopeKey) return { mediaSeeded: false, emojiSeeded: false };
+  let mediaSeeded = false;
+  let emojiSeeded = false;
+  for (const m of messages) {
+    if (m.sender.avatarKey && m.sender.knownAvatarId && IM_IMAGE_ID_RE.test(m.sender.knownAvatarId)) {
+      if (imChatMemory.avatar(scopeKey, m.sender.avatarKey, nowMs) !== m.sender.knownAvatarId) {
+        imChatMemory.putAvatar(scopeKey, m.sender.avatarKey, m.sender.knownAvatarId, nowMs);
+        mediaSeeded = true;
+      }
+    }
+    if (m.threadPreview?.length) {
+      for (const p of m.threadPreview) {
+        if (p.sender.avatarKey && p.sender.knownAvatarId && IM_IMAGE_ID_RE.test(p.sender.knownAvatarId)) {
+          if (imChatMemory.avatar(scopeKey, p.sender.avatarKey, nowMs) !== p.sender.knownAvatarId) {
+            imChatMemory.putAvatar(scopeKey, p.sender.avatarKey, p.sender.knownAvatarId, nowMs);
+            mediaSeeded = true;
+          }
+        }
+      }
+    }
+    if (chatId) {
+      for (const att of m.attachments) {
+        if (att.resourceKey && att.knownImageId && IM_IMAGE_ID_RE.test(att.knownImageId)) {
+          const k = mediaKey(scopeKey, chatId, m.msgId, att.resourceKey);
+          if (imChatMemory.image(k, nowMs)?.id !== att.knownImageId) {
+            imChatMemory.putImage(
+              k,
+              { id: att.knownImageId, w: att.width ?? 0, h: att.height ?? 0, savedAt: nowMs },
+              nowMs,
+            );
+            mediaSeeded = true;
+          }
+        }
+      }
+      if (m.card && seedCardBlockImages(scopeKey, chatId, m.msgId, m.card.blocks, nowMs)) {
+        mediaSeeded = true;
+      }
+    }
+    if (m.richBlocks?.length) {
+      for (const b of m.richBlocks) {
+        if (b.type === 'image' && chatId && b.resourceKey && b.knownImageId && IM_IMAGE_ID_RE.test(b.knownImageId)) {
+          const k = mediaKey(scopeKey, chatId, m.msgId, b.resourceKey);
+          if (imChatMemory.image(k, nowMs)?.id !== b.knownImageId) {
+            imChatMemory.putImage(
+              k,
+              { id: b.knownImageId, w: b.width ?? 0, h: b.height ?? 0, savedAt: nowMs },
+              nowMs,
+            );
+            mediaSeeded = true;
+          }
+        } else if ('spans' in b && Array.isArray(b.spans)) {
+          for (const sp of b.spans) {
+            if (sp.type === 'emotion' && sp.key && sp.knownImageId && IM_IMAGE_ID_RE.test(sp.knownImageId)) {
+              if (imChatMemory.emoji(scopeKey, sp.key, nowMs)?.imageId !== sp.knownImageId) {
+                imChatMemory.putEmoji(
+                  scopeKey,
+                  { key: sp.key, imageId: sp.knownImageId, ...(sp.label ? { label: sp.label } : {}), savedAt: nowMs },
+                  nowMs,
+                );
+                emojiSeeded = true;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (m.reactions?.length) {
+      for (const r of m.reactions) {
+        if (r.key && r.knownImageId && IM_IMAGE_ID_RE.test(r.knownImageId)) {
+          if (imChatMemory.emoji(scopeKey, r.key, nowMs)?.imageId !== r.knownImageId) {
+            imChatMemory.putEmoji(
+              scopeKey,
+              { key: r.key, imageId: r.knownImageId, ...(r.label ? { label: r.label } : {}), savedAt: nowMs },
+              nowMs,
+            );
+            emojiSeeded = true;
+          }
+        }
+      }
+    }
+  }
+  return { mediaSeeded, emojiSeeded };
+}
+
+export interface ImRefreshCoalescer {
+  /** 请求一次列表静默刷新：窗口外立即放行（第 1 次），窗口内合并到尾刷（每 5 秒最多 2 次） */
+  request: (nowMs?: number, minDelayMs?: number) => { mode: 'now' } | { mode: 'defer'; delayMs: number };
+  /** 尾刷定时器到点真正发出时记录计数 */
+  markFired: (nowMs?: number) => void;
+  /** 手动刷新成功后重置当前窗口起点，避免随后立刻重复刷 */
+  markManual: (nowMs?: number) => void;
+  reset: () => void;
+}
+
+/**
+ * 列表静默刷新合并器：任意 5 秒窗口内最多放行 2 次（首条通知立即刷，窗口内后续通知合并成一次尾刷）。
+ */
+export function createImRefreshCoalescer(opts: {
+  windowMs?: number;
+  maxPerWindow?: number;
+  minTrailingDelayMs?: number;
+} = {}): ImRefreshCoalescer {
+  const windowMs = Math.max(500, opts.windowMs ?? IM_LIST_REFRESH_WINDOW_MS);
+  const maxPerWindow = Math.max(1, opts.maxPerWindow ?? IM_LIST_REFRESH_MAX_PER_WINDOW);
+  const defaultTrailingDelay = Math.max(100, opts.minTrailingDelayMs ?? IM_DIRTY_DEBOUNCE_MS);
+  let windowStart = 0;
+  let fired = 0;
+
+  const rollWindow = (nowMs: number): void => {
+    if (windowStart === 0 || nowMs - windowStart >= windowMs) {
+      windowStart = nowMs;
+      fired = 0;
+    }
+  };
+
+  return {
+    request(nowMs: number = Date.now(), minDelayMs?: number) {
+      rollWindow(nowMs);
+      if (fired === 0) {
+        fired = 1;
+        return { mode: 'now' };
+      }
+      if (fired < maxPerWindow) {
+        // 窗口内第 2 次：等待至少半窗口或用户指定的最小合并间隔，把密集通知合并成一次尾刷
+        const remain = Math.max(0, windowStart + windowMs - nowMs);
+        const target = Math.max(defaultTrailingDelay, minDelayMs ?? Math.min(remain, Math.round(windowMs * 0.5)));
+        return { mode: 'defer', delayMs: Math.min(windowMs, Math.max(defaultTrailingDelay, target)) };
+      }
+      // 本窗口 2 次配额已满：推迟到窗口结束时刻进入下一窗口
+      const untilNext = Math.max(defaultTrailingDelay, windowStart + windowMs - nowMs);
+      return { mode: 'defer', delayMs: untilNext };
+    },
+    markFired(nowMs: number = Date.now()) {
+      rollWindow(nowMs);
+      fired += 1;
+    },
+    markManual(nowMs: number = Date.now()) {
+      windowStart = nowMs;
+      fired = 1;
+    },
+    reset() {
+      windowStart = 0;
+      fired = 0;
+    },
+  };
+}
+
+export interface ImMediaSlotLease {
+  acquired: boolean;
+  release: () => void;
+}
+
+export interface ImMediaScheduler {
+  acquire: (req: {
+    key: string;
+    chatId: string;
+    scope: string;
+    priority: ImMediaPriority;
+    pinned?: boolean;
+  }) => Promise<ImMediaSlotLease>;
+  bumpPriority: (key: string, priority: ImMediaPriority) => boolean;
+  cancelOtherChats: (keepChatId: string, scope: string) => number;
+  cancelAll: () => number;
+  stats: () => { running: number; waiting: number };
+}
+
+/**
+ * 聊天图片并发调度器：
+ * - 按优先级（灯箱 > 视口内 > 视口附近 > 后台）出队，同优先级先入先出；
+ * - 切会话/切作用域时立即丢弃旧会话未发出队列项；
+ * - 配合调用方在限流等待前释放槽位，避免重试等待期间死占并发名额。
+ */
+export function createImMediaScheduler(concurrency = 4): ImMediaScheduler {
+  const cap = Math.max(1, Math.floor(concurrency));
+  let running = 0;
+  let seqGen = 0;
+  interface Waiter {
+    key: string;
+    chatId: string;
+    scope: string;
+    priority: ImMediaPriority;
+    pinned: boolean;
+    seq: number;
+    resolve: (lease: ImMediaSlotLease) => void;
+  }
+  const waiting: Waiter[] = [];
+
+  const makeRelease = (): (() => void) => {
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      running = Math.max(0, running - 1);
+      pump();
+    };
+  };
+
+  const pump = (): void => {
+    while (running < cap && waiting.length > 0) {
+      let bestIdx = 0;
+      for (let i = 1; i < waiting.length; i += 1) {
+        const a = waiting[i];
+        const b = waiting[bestIdx];
+        if (a.priority > b.priority || (a.priority === b.priority && a.seq < b.seq)) {
+          bestIdx = i;
+        }
+      }
+      const next = waiting.splice(bestIdx, 1)[0];
+      running += 1;
+      next.resolve({ acquired: true, release: makeRelease() });
+    }
+  };
+
+  return {
+    acquire(req) {
+      if (running < cap) {
+        running += 1;
+        return Promise.resolve({ acquired: true, release: makeRelease() });
+      }
+      return new Promise<ImMediaSlotLease>((resolve) => {
+        seqGen += 1;
+        waiting.push({
+          key: req.key,
+          chatId: req.chatId,
+          scope: req.scope,
+          priority: req.priority,
+          pinned: Boolean(req.pinned),
+          seq: seqGen,
+          resolve,
+        });
+      });
+    },
+    bumpPriority(key, priority) {
+      let bumped = false;
+      for (const w of waiting) {
+        if (w.key === key && priority > w.priority) {
+          w.priority = priority;
+          bumped = true;
+        }
+      }
+      return bumped;
+    },
+    cancelOtherChats(keepChatId, scope) {
+      let removed = 0;
+      for (let i = waiting.length - 1; i >= 0; i -= 1) {
+        const w = waiting[i];
+        if (w.pinned && w.scope === scope) continue;
+        if (w.scope !== scope || w.chatId !== keepChatId) {
+          waiting.splice(i, 1);
+          removed += 1;
+          w.resolve({ acquired: false, release: () => undefined });
+        }
+      }
+      return removed;
+    },
+    cancelAll() {
+      const removed = waiting.length;
+      while (waiting.length > 0) {
+        const w = waiting.pop();
+        w?.resolve({ acquired: false, release: () => undefined });
+      }
+      return removed;
+    },
+    stats() {
+      return { running, waiting: waiting.length };
+    },
+  };
+}
+
+/** 挑出空闲预取的前 8–12 个置顶或活跃会话（排除当前会话与已有缓存会话，未读/@我与置顶优先） */
+export function pickImPrefetchCandidates(
+  pinned: readonly ImChatSummary[],
+  chats: readonly ImChatSummary[],
+  opts: {
+    selectedChatId?: string;
+    hasCached?: (chatId: string, chatType: ImChatSummary['chatType']) => boolean;
+    limit?: number;
+  } = {},
+): Array<Pick<ImChatSummary, 'chatId' | 'chatType'>> {
+  const limit = Math.max(1, Math.min(12, Math.floor(opts.limit ?? IM_IDLE_PREFETCH_LIMIT)));
+  const pinnedSet = new Set<string>(pinned.map((c) => c.chatId));
+  const seen = new Set<string>();
+  const scored: Array<{ chat: ImChatSummary; score: number; idx: number }> = [];
+  const combined: ImChatSummary[] = [...pinned, ...chats];
+  for (let i = 0; i < combined.length; i += 1) {
+    const c = combined[i];
+    if (!c.chatId || seen.has(c.chatId)) continue;
+    seen.add(c.chatId);
+    if (opts.selectedChatId && c.chatId === opts.selectedChatId) continue;
+    if (opts.hasCached?.(c.chatId, c.chatType)) continue;
+    const isUnread = c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty;
+    let score = 0;
+    if (!c.muted && c.mention !== 'none') score += 400;
+    if (!c.muted && isUnread) score += 200;
+    if (pinnedSet.has(c.chatId)) score += 100;
+    if (c.muted && isUnread) score += 30;
+    scored.push({ chat: c, score, idx: i });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.slice(0, limit).map((s) => ({ chatId: s.chat.chatId, chatType: s.chat.chatType }));
+}
+
+export interface ImPrefetchBudget {
+  canRun: (chatId: string, nowMs?: number) => boolean;
+  record: (chatId: string, nowMs?: number) => void;
+  usedInWindow: (nowMs?: number) => number;
+  reset: () => void;
+}
+
+/** 预取滑动预算：10 分钟内最多预取 20 个会话，单会话冷却期内不重复预取 */
+export function createImPrefetchBudget(opts: {
+  windowMs?: number;
+  cap?: number;
+  cooldownMs?: number;
+} = {}): ImPrefetchBudget {
+  const windowMs = Math.max(10_000, opts.windowMs ?? IM_PREFETCH_WINDOW_MS);
+  const cap = Math.max(1, opts.cap ?? IM_PREFETCH_WINDOW_CAP);
+  const cooldownMs = Math.max(5_000, opts.cooldownMs ?? IM_PREFETCH_CHAT_COOLDOWN_MS);
+  const timestamps: number[] = [];
+  const lastByChat = new Map<string, number>();
+
+  const prune = (nowMs: number): void => {
+    while (timestamps.length > 0 && nowMs - timestamps[0] >= windowMs) {
+      timestamps.shift();
+    }
+    for (const [k, ts] of Array.from(lastByChat.entries())) {
+      if (nowMs - ts >= cooldownMs) lastByChat.delete(k);
+    }
+  };
+
+  return {
+    canRun(chatId, nowMs = Date.now()) {
+      if (!chatId) return false;
+      prune(nowMs);
+      if (timestamps.length >= cap) return false;
+      const last = lastByChat.get(chatId);
+      if (last !== undefined && nowMs - last < cooldownMs) return false;
+      return true;
+    },
+    record(chatId, nowMs = Date.now()) {
+      if (!chatId) return;
+      prune(nowMs);
+      timestamps.push(nowMs);
+      lastByChat.set(chatId, nowMs);
+    },
+    usedInWindow(nowMs = Date.now()) {
+      prune(nowMs);
+      return timestamps.length;
+    },
+    reset() {
+      timestamps.length = 0;
+      lastByChat.clear();
+    },
+  };
+}
+
+export const IM_LAST_CHAT_STORAGE_PREFIX = 'covey.im.lastChat.v1:';
+
+function lastChatStorageKey(scope: string): string {
+  return `${IM_LAST_CHAT_STORAGE_PREFIX}${scope.replace(/\n/gu, ':')}`;
+}
+
+/** 读取上次打开的会话 ID（刷新后静默恢复内容，绝不自动消红点） */
+export function loadImLastChatId(scope: string): string {
+  if (!scope || typeof localStorage === 'undefined') return '';
+  try {
+    return (localStorage.getItem(lastChatStorageKey(scope)) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** 持久化上次打开的会话 ID（传入空串表示清空，如手机退回列表） */
+export function saveImLastChatId(scope: string, chatId: string): boolean {
+  if (!scope || typeof localStorage === 'undefined') return false;
+  try {
+    const clean = chatId.trim();
+    if (!clean) {
+      localStorage.removeItem(lastChatStorageKey(scope));
+    } else {
+      localStorage.setItem(lastChatStorageKey(scope), clean);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type ImSendKeyMode = 'enter' | 'mod_enter';
+export const IM_SEND_KEY_STORAGE_KEY = 'covey.im.sendKey.v1';
+
+/** 读取聊天输入框发送快捷键偏好：默认按 Enter 发送，可切换为 ⌘/Ctrl + Enter 发送 */
+export function loadImSendKeyMode(): ImSendKeyMode {
+  if (typeof localStorage === 'undefined') return 'enter';
+  try {
+    return localStorage.getItem(IM_SEND_KEY_STORAGE_KEY) === 'mod_enter' ? 'mod_enter' : 'enter';
+  } catch {
+    return 'enter';
+  }
+}
+
+/** 持久化聊天输入框发送快捷键偏好 */
+export function saveImSendKeyMode(mode: ImSendKeyMode): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(IM_SEND_KEY_STORAGE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 按当前发送快捷键偏好判断是否应提交消息（输入法组字期间永不提交） */
+export function shouldImComposerSend(
+  e: { key: string; shiftKey?: boolean; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; isComposing?: boolean; keyCode?: number },
+  mode: ImSendKeyMode,
+): boolean {
+  if (e.isComposing || e.keyCode === 229) return false;
+  if (e.key !== 'Enter') return false;
+  if (mode === 'mod_enter') {
+    return Boolean((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey);
+  }
+  return !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey;
+}
+
+/** 打包多选的 1–50 条消息为结构化草稿（转给管家 / 进专项 / 开新话题，仅预填草稿不自动发，超长显式标注省略条数） */
+export function formatImBatchDraft(opts: {
+  appTitle: string;
+  chatTitle: string;
+  messages: readonly ImMessage[];
+  openUrl?: string | null;
+  maxChars?: number;
+  prompt?: string;
+}): string {
+  const ordered = orderMessages(opts.messages.slice(0, IM_FORWARD_MSGS_MAX));
+  if (!ordered.length) return '';
+  if (ordered.length === 1) {
+    const one = ordered[0];
+    const body = one.text.trim()
+      || one.summaryCard?.title
+      || one.card?.header?.title
+      || one.attachments[0]?.summary
+      || '（附件消息）';
+    return formatImMessageDraft({
+      appTitle: opts.appTitle,
+      chatTitle: opts.chatTitle,
+      senderName: one.sender.name || '成员',
+      text: body,
+      openUrl: one.openUrl || opts.openUrl,
+    });
+  }
+  const maxChars = Math.max(600, Math.floor(opts.maxChars ?? 6000));
+  const head = `【${opts.appTitle} · ${opts.chatTitle}】摘录 ${ordered.length} 条聊天记录：`;
+  const link = safeHttpsUrl(opts.openUrl);
+  const footerLines: string[] = [];
+  if (link) footerLines.push(`原会话：${link}`);
+  footerLines.push('', opts.prompt || '请结合以上记录帮我处理：');
+  const footer = footerLines.join('\n');
+  const budget = Math.max(300, maxChars - head.length - footer.length - 48);
+
+  const bodyLines: string[] = [];
+  let used = 0;
+  let omitted = 0;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const m = ordered[i];
+    const when = shortWhen(tsSeconds(m.createdAt)) || '';
+    const rawBody = (
+      m.text.trim()
+      || m.summaryCard?.title
+      || m.card?.header?.title
+      || m.attachments.map((a) => a.summary || a.name).filter(Boolean).join(' ')
+      || '（附件消息）'
+    ).replace(/\s+/gu, ' ');
+    const clippedBody = rawBody.length > 260 ? `${rawBody.slice(0, 259)}…` : rawBody;
+    const line = `${when ? `[${when}] ` : ''}${m.sender.name || '成员'}：${clippedBody}`;
+    if (bodyLines.length > 0 && used + line.length + 1 > budget) {
+      omitted = ordered.length - i;
+      break;
+    }
+    bodyLines.push(line);
+    used += line.length + 1;
+  }
+  if (omitted > 0) {
+    bodyLines.push(`…（其余 ${omitted} 条已省略）`);
+  }
+  return [head, ...bodyLines, footer].join('\n');
+}
+
+function isChatUnreadForJump(c: ImChatSummary): boolean {
+  return c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty;
+}
+
+/** 环形查找下一条未读会话（优先非免打扰未读，次选免打扰未读），供 Alt+U 快捷键跳转 */
+export function findNextUnreadChat(
+  orderedChats: readonly ImChatSummary[],
+  currentChatId: string,
+): ImChatSummary | null {
+  if (!orderedChats.length) return null;
+  const deduped: ImChatSummary[] = [];
+  const seen = new Set<string>();
+  for (const c of orderedChats) {
+    if (!c.chatId || seen.has(c.chatId)) continue;
+    seen.add(c.chatId);
+    deduped.push(c);
+  }
+  if (!deduped.length) return null;
+  const curIdx = currentChatId ? deduped.findIndex((c) => c.chatId === currentChatId) : -1;
+  const pick = (pred: (c: ImChatSummary) => boolean): ImChatSummary | null => {
+    for (let step = 1; step <= deduped.length; step += 1) {
+      const idx = (curIdx + step) % deduped.length;
+      const cand = deduped[idx];
+      if (pred(cand)) return cand;
+    }
+    return null;
+  };
+  return (
+    pick((c) => !c.muted && isChatUnreadForJump(c) && c.chatId !== currentChatId)
+    ?? pick((c) => isChatUnreadForJump(c) && c.chatId !== currentChatId)
+    ?? pick((c) => !c.muted && isChatUnreadForJump(c))
+    ?? pick((c) => isChatUnreadForJump(c))
+  );
+}
+
+/** 在当前会话列表中按方向切相邻会话（delta = -1 上一个 / +1 下一个），供 Alt+↑/↓ 使用 */
+export function findAdjacentChat(
+  orderedChats: readonly ImChatSummary[],
+  currentChatId: string,
+  delta: -1 | 1,
+): ImChatSummary | null {
+  const deduped: ImChatSummary[] = [];
+  const seen = new Set<string>();
+  for (const c of orderedChats) {
+    if (!c.chatId || seen.has(c.chatId)) continue;
+    seen.add(c.chatId);
+    deduped.push(c);
+  }
+  if (!deduped.length) return null;
+  const curIdx = currentChatId ? deduped.findIndex((c) => c.chatId === currentChatId) : -1;
+  if (curIdx < 0) return delta > 0 ? deduped[0] : deduped[deduped.length - 1];
+  const nextIdx = (curIdx + delta + deduped.length) % deduped.length;
+  return deduped[nextIdx] ?? null;
 }
