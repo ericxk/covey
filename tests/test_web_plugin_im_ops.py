@@ -69,7 +69,8 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
-                    "echo": {"folder": params.get("folder", ""), "filter": params.get("filter", "")},
+                    "echo": {"folder": params.get("folder", ""), "filter": params.get("filter", ""), "force_refresh": params.get("force_refresh", False)},
+                    "summary": {"unread_unmuted_chats": 3, "total_unmuted_unread": 12, "Bad-Key": 1, "negative": -1, "flag": True, "nested": {"n": 1}},
                     "chats": [
                         {
                             "chat_id": "c_group_1",
@@ -203,6 +204,10 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
             continue
 
         if method == "im.messages":
+            if params.get("chat_id") == "c_echo":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"chat_id": "c_echo", "messages": [], "has_more": False,
+                                                              "echo": {"after_msg_id": params.get("after_msg_id", "")}}})
+                continue
             if params.get("chat_id") == "c_huge":
                 msgs = [
                     {
@@ -1624,7 +1629,7 @@ class WebPluginImOpsTest(WebCase):
             self.assertEqual(r_read["state"], "done")
             self.assertEqual(spy_save.call_count, 0, "read-only plugin_op must skip inbox ledger disk writes")
 
-            # Remote plugin_op ack paces concurrent acks and retries once on HTTP 429.
+            # Remote plugin_op ack goes at once; only its retry after HTTP 429 is paced.
             paced = []
             ack_hits = {"n": 0}
             orig_req = self.sync.client.request
@@ -1643,7 +1648,7 @@ class WebPluginImOpsTest(WebCase):
                 ok = self.sync.ack("plugin_op", 9001, "op_429_test", "done", self.sync.ledger, None, data={"ok": True}, message="", skip_ledger=True)
             self.assertTrue(ok)
             self.assertEqual(ack_hits["n"], 2, "ack must retry once after HTTP 429")
-            self.assertEqual(len(paced), 2, "remote plugin_op ack and its 429 retry must both be paced")
+            self.assertEqual(len(paced), 1, "only the 429 retry of a remote plugin_op ack is paced, not the first ack")
             waited.assert_called_with(app_web.ACK_429_RETRY_WAIT)
 
             r_write = self._run_op(
@@ -1705,7 +1710,7 @@ class WebPluginImOpsTest(WebCase):
             lane({"kind": "plugin_op", "payload": {"action": "im_thread_messages", "chat_id": "c_topic_1", "thread_id": "omt_1", "after_thread_pos": 8}}),
             "plugin-poll",
         )
-        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_mark_read", "chat_id": "c_topic_1", "read_pos": 120}}), "plugins")
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_mark_read", "chat_id": "c_topic_1", "read_pos": 120}}), "plugin-mark-read")
 
         # 1) im_threads & im_thread_messages are readonly (skip ledger writes), sanitize root_message & enforce 160 KiB budget.
         with mock.patch.object(self.sync.ledger, "_save", wraps=self.sync.ledger._save) as spy_save:
@@ -1789,6 +1794,108 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(r_treply["state"], "done")
         self.assertEqual(r_treply["data"]["thread_id"], "omt_1")
         self.assertEqual(r_treply["data"]["reply_count"], 9)
+
+    def test_manual_refresh_force_refresh_the_summary_and_incremental_reads_reach_the_plugin(self):
+        self.sync.inbox_once()
+        base = {"action": "im_chats", "plugin_id": "demo-im", "filter": "all", "limit": 40}
+        forced = self._run_op(**base, force_refresh=True)
+        self.assertEqual(forced["state"], "done")
+        self.assertIs(forced["data"]["echo"]["force_refresh"], True)
+        self.assertEqual(forced["data"]["summary"], {"unread_unmuted_chats": 3, "total_unmuted_unread": 12},
+                         "summary keeps only snake_case names with non-negative integers")
+        plain = self._run_op(**base)
+        self.assertIs(plain["data"]["echo"]["force_refresh"], False, "force_refresh goes to the plugin only when set")
+        self.assertEqual(self._run_op(**base, force_refresh="yes")["state"], "failed")
+        newer = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_echo", after_msg_id="om_9")
+        self.assertEqual(newer["data"]["echo"]["after_msg_id"], "om_9")
+
+        lane = app_web.WebSync.lane_of
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {**base, "since_rev": "r1"}}), "plugin-poll")
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {**base, "since_rev": "r1", "force_refresh": True}}), "plugin-read",
+                         "the owner's refresh does not queue behind the quiet refreshes")
+        self.assertEqual(app_web.PLUGIN_LANE_CONCURRENCY["plugin-poll"], 2)
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_mark_read", "chat_id": "c_1", "read_pos": 3}}),
+                         "plugin-mark-read", "a local read is not behind a send with attachments")
+
+    def test_a_dirty_hint_pushes_the_index_alone_and_the_detail_keeps_no_live_fields(self):
+        self.sync.inbox_once()
+        wp = self.sync.ops.web_plugins
+        self.sync.push_plugins(full=True, force=True)
+        before = len(self.web.upserts)
+        with mock.patch.object(web_plugins, "WORKBENCH_DIRTY_THROTTLE_SECONDS", 60.0):
+            self.assertTrue(wp.handle_workbench_dirty(
+                "demo-im", {"entry_id": "messages", "scope": "chat", "chat_id": "c_1", "badge": {"text": "5", "tone": "fail"}}))
+            wp.wait_workers(timeout=5.0)
+            self.addCleanup(lambda: wp._dirty_timer and wp._dirty_timer.cancel())
+        self.sync.push_plugins(force=True)
+        pushed = [each["key"] for body in self.web.upserts[before:] for each in body.get("items") or ()]
+        self.assertIn(web_plugins.INDEX_KEY, pushed)
+        self.assertNotIn(web_plugins.ITEM_PREFIX + "demo-im", pushed, "a dirty hint is one upsert (plugin:index), not two")
+        wb = next(item for item in self._latest_index()["items"] if item["id"] == "demo-im")["workbench"][0]
+        self.assertEqual(wb["badge"], {"text": "5", "tone": "fail"})
+        detail = wp.build_all()[web_plugins.ITEM_PREFIX + "demo-im"]
+        self.assertTrue(detail["workbench"])
+        for row in detail["workbench"]:
+            self.assertFalse(set(row) & set(web_plugins.WORKBENCH_LIVE_FIELDS), row)
+
+    def test_a_local_read_does_not_shadow_the_later_dirty_hints_that_name_no_entry(self):
+        self.sync.inbox_once()
+        wp = self.sync.ops.web_plugins
+        self.addCleanup(lambda: wp._dirty_timer and wp._dirty_timer.cancel())
+        with mock.patch.object(web_plugins, "WORKBENCH_DIRTY_THROTTLE_SECONDS", 60.0), mock.patch.object(wp, "_spawn_worker"):
+            wp.handle_workbench_dirty("demo-im", {"scope": "chats", "badge": {"text": "5", "tone": "fail"}})
+            read = self._run_op(action="im_mark_read", plugin_id="demo-im", chat_id="c_topic_1", read_pos=120)
+            self.assertEqual(read["state"], "done")
+            wb = next(item for item in wp.build_all()[web_plugins.INDEX_KEY]["items"] if item["id"] == "demo-im")["workbench"][0]
+            self.assertEqual(wb["badge"], {"text": "2", "tone": "fail"}, "the local read's total shows at once")
+            wp.handle_workbench_dirty("demo-im", {"scope": "chat", "chat_id": "c_9", "badge": {"text": "7", "tone": "fail"}})
+        wb = next(item for item in wp.build_all()[web_plugins.INDEX_KEY]["items"] if item["id"] == "demo-im")["workbench"][0]
+        self.assertEqual(wb["badge"], {"text": "7", "tone": "fail"})
+        self.assertEqual(wb["dirty_log"][-1], {"rev": wb["dirty_rev"], "chats": ["c_9"]})
+        self.assertEqual([ev["rev"] for ev in wb["dirty_log"]], sorted(ev["rev"] for ev in wb["dirty_log"]))
+
+    def test_plugin_notifications_do_not_hold_the_plugins_stdout_reader(self):
+        import threading
+        from types import SimpleNamespace
+
+        self.sync.inbox_once()
+        wp = self.sync.ops.web_plugins
+        # 1) auth.status: the push of the new login state goes on a worker, not on the reader.
+        let_go = threading.Event()
+        pushed = threading.Event()
+        wp.on_changed = lambda: (let_go.wait(5.0), pushed.set())
+        began = time.monotonic()
+        self.assertTrue(wp.handle_auth_status("demo-im", {"tracks": [{"track_id": "web", "state": "signed_in"}]}))
+        self.assertLess(time.monotonic() - began, 1.0)
+        let_go.set()
+        self.assertTrue(pushed.wait(5.0))
+        wp.wait_workers(timeout=5.0)
+
+        # 2) channel.status / plugin.status: the state is in memory at once, the runtime file is written off the reader.
+        sup = self.mgr.supervisor
+        let_go.clear()
+        wrote = threading.Event()
+        with mock.patch.object(sup, "_persist_runtime", side_effect=lambda: (let_go.wait(5.0), wrote.set())):
+            began = time.monotonic()
+            sup._on_notification("demo-im", "channel.status", {"state": "connected"})
+            sup._on_notification("demo-im", "plugin.status", {"state": "degraded", "summary": "慢"})
+            self.assertLess(time.monotonic() - began, 1.0)
+            self.assertEqual(sup.get_managed("demo-im").report["state"], "degraded")
+            let_go.set()
+            self.assertTrue(wrote.wait(5.0))
+            deadline = time.monotonic() + 5.0
+            while sup._persist_thread is not None and time.monotonic() < deadline:
+                time.sleep(0.01)
+        self.assertIsNone(sup._persist_thread)
+
+        # 3) The Bridge binds the listener when it attaches the manager, not on the page's first operation.
+        fresh = web_plugins.WebPlugins(SimpleNamespace(runtime=self.runtime, state_dir=self.state))
+        sup._on_notification("demo-im", "workbench.dirty", {"entry_id": "messages", "scope": "chats"})
+        self.assertNotIn(("demo-im", "messages"), fresh._workbench_state)
+        fresh.bind_live()
+        sup._on_notification("demo-im", "workbench.dirty", {"entry_id": "messages", "scope": "chats"})
+        self.assertIn(("demo-im", "messages"), fresh._workbench_state)
+        fresh.wait_workers(timeout=5.0)
 
     def test_workbench_dirty_chat_ids_badge_rev_and_avatar_path_cache(self):
         from covey.core import plugin_media

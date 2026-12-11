@@ -238,6 +238,9 @@ class PluginSupervisor:
         self._alert_handler: Callable[[str, str, str], None] | None = None
         self._registry_change_handler: Callable[[str, str], None] | None = None
         self._in_progress_ops: dict[str, int] = {}
+        self._persist_lock = threading.Lock()
+        self._persist_wanted = False
+        self._persist_thread: threading.Thread | None = None
         self._registry_sig: tuple[int, int, int] | None = None
         self._known_registry: dict[str, _REGISTRY_ENTRY_FIELDS] = {}
         self._snapshot_registry_baseline()
@@ -366,6 +369,30 @@ class PluginSupervisor:
                 update_json(self.paths.runtime_file, apply, ensure_ascii=False, indent=2)
         except OSError as exc:
             LOG.warning("failed to persist plugin runtime snapshot: %s", exc)
+
+    def _persist_runtime_later(self) -> None:
+        """``_persist_runtime`` off the calling thread, for a plugin's ``channel.status`` and ``plugin.status``: those run on its stdout
+        reader, and a write that waited on the network disk held every RPC answer of that plugin behind it. The status itself is
+        already in memory; asks while a write is going coalesce into one more write of the newest snapshot."""
+        with self._persist_lock:
+            self._persist_wanted = True
+            if self._persist_thread is not None:
+                return
+            thread = threading.Thread(target=self._persist_pending, name="plugin-runtime-persist", daemon=True)
+            self._persist_thread = thread
+        thread.start()
+
+    def _persist_pending(self) -> None:
+        while True:
+            with self._persist_lock:
+                if not self._persist_wanted:
+                    self._persist_thread = None
+                    return
+                self._persist_wanted = False
+            try:
+                self._persist_runtime()
+            except Exception as exc:  # noqa: BLE001 - a failed snapshot write must not kill the writer thread
+                LOG.warning("failed to persist plugin runtime snapshot: %s: %s", type(exc).__name__, exc)
 
     def reconcile_runtime_on_startup(self) -> int:
         """Reset stale ``running``/``starting`` runtime records left by a previous dead Bridge process."""
@@ -786,14 +813,14 @@ class PluginSupervisor:
                     managed.rate_limit_until = time.monotonic() + retry_after
                     managed.last_error = managed.log_ring.sanitize(detail)
                     managed._touch()
-                self._persist_runtime()
+                self._persist_runtime_later()
             elif state == "connected":
                 with managed.lock:
                     managed.degraded = False
                     managed.rate_limit_until = 0.0
                     managed.last_error = ""
                     managed._touch()
-                self._persist_runtime()
+                self._persist_runtime_later()
         elif method == "plugin.status":
             # What a background plugin says of what it watches: shown on its row (status line, red dot) until it says again.
             state = str(params.get("state", ""))
@@ -806,7 +833,7 @@ class PluginSupervisor:
                         "attention": params.get("attention") is True or state == "error",
                     }
                     managed._touch()
-                self._persist_runtime()
+                self._persist_runtime_later()
         handler = self._notification_handler
         if handler is not None:
             handler(plugin_id, method, params)

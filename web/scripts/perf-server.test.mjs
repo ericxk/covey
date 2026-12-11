@@ -667,3 +667,74 @@ test('32 MiB 热门缩略图 LRU 缓存与 OUTBOX_STEP_MS=100、addOutboxAndWait
     memory.pressure = origPressure;
   }
 });
+
+test('批量传缩略图：32 KiB 以内的一条语句直接进库、不碰文件存储；大的最多 6 张并发传文件存储，再一条语句写路径；都进热缓存', async () => {
+  const { writeThumbs, mapLimit, keepThumbInDb, INLINE_THUMB_MAX_BYTES, BLOB_PUT_CONCURRENCY } = await import('../server/modules/workbench/workbench.images.write.ts');
+  const { ThumbLruCache } = await import('../server/modules/workbench/workbench.thumb-cache.ts');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const dialect = new PgDialect();
+  assert.equal(INLINE_THUMB_MAX_BYTES, 32 * 1024);
+  assert.equal(BLOB_PUT_CONCURRENCY, 6);
+
+  const queries = [];
+  const db = { execute: async (q) => { queries.push(dialect.sqlToQuery(q)); return []; } };
+  let inflight = 0;
+  let peak = 0;
+  const puts = [];
+  const store = {
+    async put(path) { inflight += 1; peak = Math.max(peak, inflight); puts.push(path); await sleep(15); inflight -= 1; return '/' + path; },
+    async get() { return null; },
+    async remove() { return undefined; },
+  };
+  const blobs = new BlobPlace(store);
+  const cache = new ThumbLruCache();
+  const exp = Date.now() + 3600_000;
+  const at = new Date(exp).toISOString();
+  const mk = (i, bytes) => ({ id: i.toString(16).padStart(32, '0'), mime: 'image/webp', w: 96, h: 96, data: Buffer.alloc(bytes, i), at, expiresAtMs: exp });
+  const small = [1, 2, 3].map((i) => mk(i, 4 * 1024));
+  const edge = mk(4, INLINE_THUMB_MAX_BYTES);
+  const large = [5, 6, 7, 8, 9, 10, 11, 12].map((i) => mk(i, INLINE_THUMB_MAX_BYTES + 1));
+  const items = [small[0], ...large.slice(0, 4), small[1], edge, ...large.slice(4), small[2]];
+  const t0 = Date.now();
+  const uploaded = await writeThumbs(db, blobs, cache, items);
+  const took = Date.now() - t0;
+  assert.deepEqual(uploaded, items.map((it) => it.id), '全部写好，顺序同传上来的');
+  assert.equal(puts.length, large.length, '只有超过 32 KiB 的进文件存储');
+  assert.ok(puts.every((p) => /-thumb\.webp$/u.test(p)));
+  assert.ok(peak > 1 && peak <= BLOB_PUT_CONCURRENCY, `并发传，最多 6 张（实际 ${peak}）`);
+  assert.ok(took < large.length * 15, `不是逐张串行（${took} ms）`);
+  assert.equal(queries.length, 2, '一条写路径、一条写字节，不逐张写库');
+  const pathSql = queries.find((q) => q.sql.includes('thumb_path'));
+  const byteaSql = queries.find((q) => q.sql.includes('thumb_data') && !q.sql.includes('thumb_path'));
+  assert.ok(pathSql && /jsonb_to_recordset/u.test(pathSql.sql));
+  assert.ok(byteaSql && /jsonb_to_recordset/u.test(byteaSql.sql));
+  const byteaRows = JSON.parse(byteaSql.params[0]);
+  assert.deepEqual(byteaRows.map((r) => r.id).sort(), [...small, edge].map((it) => it.id).sort(), '小图连同正好 32 KiB 的进库');
+  assert.equal(Buffer.from(byteaRows[0].b64, 'base64').length, 4 * 1024);
+  for (const it of items) assert.ok(cache.get(it.id), `${it.id} 在热缓存里`);
+
+  // 文件存储连不上：大的也退回库里，一条语句写完
+  queries.length = 0;
+  const down = new BlobPlace({ async put() { throw new Error('ETIMEDOUT'); }, async get() { return null; }, async remove() { return undefined; } }, () => undefined);
+  const got = await writeThumbs(db, down, new ThumbLruCache(), large.slice(0, 2));
+  assert.deepEqual(got, large.slice(0, 2).map((it) => it.id));
+  assert.equal(queries.length, 1);
+  assert.equal(JSON.parse(queries[0].params[0]).length, 2);
+
+  // 自托管（没有文件存储）：全部一条语句进库
+  queries.length = 0;
+  assert.equal((await writeThumbs(db, new BlobPlace(null), new ThumbLruCache(), items)).length, items.length);
+  assert.equal(queries.length, 1);
+
+  // 只在文件存储里的小图读过一次后补进库；大的不补
+  queries.length = 0;
+  await keepThumbInDb(db, small[0].id, small[0].data);
+  await keepThumbInDb(db, large[0].id, large[0].data);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0].sql, /update images set thumb_data = decode\(/u);
+  assert.match(queries[0].sql, /thumb_data is null and thumb_path is not null/u);
+
+  // mapLimit：结果和输入一一对应
+  assert.deepEqual(await mapLimit([3, 1, 2], 2, async (n) => { await sleep(n); return n * 10; }), [30, 10, 20]);
+  assert.deepEqual(await mapLimit([], 6, async (n) => n), []);
+});

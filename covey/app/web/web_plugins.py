@@ -99,6 +99,10 @@ WORKBENCH_DIRTY_MAX_BYTES = 1024
 WORKBENCH_DIRTY_THROTTLE_SECONDS = 0.5
 WORKBENCH_DIRTY_LOG_MAX = 32
 WORKBENCH_DIRTY_CHATS_MAX = 32
+# A workbench entry's fields that change with each workbench.dirty and im_mark_read: only plugin:index carries them.
+WORKBENCH_LIVE_FIELDS = ("badge", "dirty_rev", "badge_rev", "dirty_log")
+IM_SUMMARY_KEYS_MOST = 16  # Counts one im_chats ``summary`` carries, at most (_im_chats_summary).
+_SUMMARY_KEY_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
 IM_MENTIONS_MAX = 50
 FIELDS_MAX = 16
 FIELD_VAL_MAX = 1024
@@ -266,6 +270,44 @@ def _clip_chars(text: Any, limit: int) -> str:
     if len(raw) <= limit:
         return raw
     return raw[: max(1, limit - 1)] + "…"
+
+
+def _merged_workbench_state(own: dict[str, Any] | None, fallback: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The live fields of one workbench entry from its own key and the ``(plugin, "default")`` key of dirty hints that named no entry.
+    The newer wins field by field (``dirty_rev`` for the dirty fields, ``badge_rev`` for the badge): picking one key whole let the
+    entry's own key, once a local read wrote it, shadow every later hint that came without an entry id."""
+    if not fallback:
+        return own
+    if not own:
+        return fallback
+    out: dict[str, Any] = {}
+    badge_src = own if int(own.get("badge_rev") or 0) >= int(fallback.get("badge_rev") or 0) else fallback
+    if badge_src.get("badge"):
+        out["badge"] = badge_src["badge"]
+    if badge_src.get("badge_rev"):
+        out["badge_rev"] = badge_src["badge_rev"]
+    dirty_rev = max(int(own.get("dirty_rev") or 0), int(fallback.get("dirty_rev") or 0))
+    if dirty_rev:
+        out["dirty_rev"] = dirty_rev
+    logs = {int(ev["rev"]): ev for ev in [*(fallback.get("dirty_log") or ()), *(own.get("dirty_log") or ())]}
+    if logs:
+        out["dirty_log"] = [logs[rev] for rev in sorted(logs)[-WORKBENCH_DIRTY_LOG_MAX:]]
+    return out
+
+
+def _im_chats_summary(raw: Any) -> dict[str, int]:
+    """``summary`` of an ``im_chats`` answer: the plugin's counts over all its chats (unread, unmuted, mentioned ...), which the
+    page shows on its tabs instead of counting the 40 rows it has. Only a flat map of snake_case names to non-negative integers,
+    IM_SUMMARY_KEYS_MOST of them at most; anything else is dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for key, val in raw.items():
+        if len(out) >= IM_SUMMARY_KEYS_MOST:
+            break
+        if isinstance(key, str) and _SUMMARY_KEY_RE.fullmatch(key) and isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            out[key] = val
+    return out
 
 
 def _to_unix_sec(value: Any) -> int:
@@ -1631,11 +1673,13 @@ def _validate_json_obj(raw: Any, label: str, max_bytes: int) -> dict[str, Any]:
 def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     pid = _validate_plugin_id(payload, action, required=True)
     if action == "im_chats":
-        _check_keys(payload, ("action", "plugin_id", "entry_id", "cursor", "limit", "filter", "since_rev", "folder"), action)
+        _check_keys(
+            payload, ("action", "plugin_id", "entry_id", "cursor", "limit", "filter", "since_rev", "folder", "force_refresh"), action
+        )
         flt = str(payload.get("filter") or "all").strip()
         if flt not in _VALID_IM_FILTERS:
             raise ValueError("filter 只能是 all、dm、group、unread 或 mention")
-        return {
+        out = {
             "action": action,
             "plugin_id": pid,
             "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
@@ -1645,6 +1689,10 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "since_rev": _opt_str(payload, "since_rev", None, "since_rev", 128),
             "folder": _opt_str(payload, "folder", None, "folder", 128),
         }
+        # The owner's 刷新: the plugin reads upstream again instead of its short-lived cache (passed on only when set).
+        if _opt_bool(payload, "force_refresh", False):
+            out["force_refresh"] = True
+        return out
 
     if action == "im_contacts_search":
         _check_keys(payload, ("action", "plugin_id", "entry_id", "query", "include_bots", "only_chatted", "limit"), action)
@@ -2280,6 +2328,14 @@ class WebPlugins:
         if hasattr(supervisor, "add_notification_listener"):
             supervisor.add_notification_listener(self._on_plugin_notification)
 
+    def bind_live(self) -> None:
+        """Listen to the live PluginManager's notifications as soon as the Bridge attaches it, before its plugins start
+        (app/unified.py ``_start_plugins``): bound on the first ``plugin_op`` only, the workbench.dirty and auth.status a plugin
+        sent before the page's first operation reached no one."""
+        live = getattr(self.runtime, "plugins", None)
+        if live is not None and hasattr(live, "supervisor"):
+            self._bind_supervisor(live.supervisor)
+
     def manager(self) -> PluginManager:
         """Resolve the live ``PluginManager`` attached to ``runtime.plugins``, or build a lazy fallback instance."""
         live = getattr(self.runtime, "plugins", None)
@@ -2344,7 +2400,9 @@ class WebPlugins:
         with self._lock:
             self._auth_status_cache[pid] = {"tracks": clean_tracks, "notice": notice}
         self._bump_change()
-        self._notify_changed()
+        # Pushed on a worker of its own: this runs on the plugin's stdout reader, and the push (up to PLUGINS_LOCK_WAIT for the lock,
+        # then the build and the upload) held every RPC answer of that plugin behind it.
+        self._spawn_worker(f"auth-status-{pid[:16]}", self._notify_changed)
         return True
 
     def handle_workbench_dirty(self, plugin_id: str, params: dict[str, Any]) -> bool:
@@ -2978,6 +3036,11 @@ class WebPlugins:
                 wb_projected: list[dict[str, Any]] = []
                 with self._lock:
                     wb_mem = {k: dict(v) for k, v in self._workbench_state.items() if k[0] == pid}
+                # A dirty hint that named no entry (its scope is chats) is the first chat entry's, as an im_* op without entry_id is
+                # (_resolve_workbench_entry); a plugin of one entry of another template keeps it on that one.
+                wb_dicts = [wb for wb in raw_wb if isinstance(wb, dict)]
+                chat_eids = [str(wb.get("entry_id") or "") for wb in wb_dicts if wb.get("template") == "im_chat"]
+                default_eid = chat_eids[0] if chat_eids else (str(wb_dicts[0].get("entry_id") or "") if len(wb_dicts) == 1 else "")
                 for wb in raw_wb[: plugin_manifest.MAX_WORKBENCH_ENTRIES]:
                     if not isinstance(wb, dict):
                         continue
@@ -3002,7 +3065,7 @@ class WebPlugins:
                     if wb.get("description"):
                         wb_row["description"] = _clip_chars(wb["description"], 120)
                     if idx_row["enabled"]:
-                        mem = wb_mem.get((pid, eid)) or (wb_mem.get((pid, "default")) if len(raw_wb) == 1 else None)
+                        mem = _merged_workbench_state(wb_mem.get((pid, eid)), wb_mem.get((pid, "default")) if eid == default_eid else None)
                         if mem:
                             if mem.get("badge"):
                                 wb_row["badge"] = dict(mem["badge"])
@@ -3172,7 +3235,11 @@ class WebPlugins:
             if has_inbox:
                 detail["has_inbox"] = True
             if "workbench" in idx_row:
-                detail["workbench"] = idx_row["workbench"]
+                # The live fields (badge, dirty_rev, badge_rev, dirty_log) change on every workbench.dirty: only plugin:index carries
+                # them, so a dirty hint is one upsert, not two (the detail page never reads them).
+                detail["workbench"] = [
+                    {k: v for k, v in row.items() if k not in WORKBENCH_LIVE_FIELDS} for row in idx_row["workbench"]
+                ]
             if settings_pages_out:
                 detail["settings_pages"] = settings_pages_out
             if auth_tracks:
@@ -3809,6 +3876,10 @@ class WebPlugins:
                     sanitized["pinned_total"] = raw_pt
                 else:
                     sanitized.pop("pinned_total", None)
+            if "summary" in sanitized:
+                summary = _im_chats_summary(sanitized.pop("summary"))
+                if summary:
+                    sanitized["summary"] = summary
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         return f"已拉取 {action}", bounded, False
 
@@ -4259,33 +4330,20 @@ class WebPlugins:
         total = sanitized.get("total_unmuted_unread")
         if isinstance(total, int) and not isinstance(total, bool) and total >= 0:
             with self._lock:
+                # Only the badge of this entry's own key: build_all merges it with a ("default") key by rev, so copying the dirty
+                # fields over here would leave a stale shadow the later dirty hints (which carry no entry_id) never update.
                 key = (pid, entry.id)
-                fallback_key = (pid, "default")
-                if key in self._workbench_state:
-                    cur = dict(self._workbench_state[key])
-                elif fallback_key in self._workbench_state:
-                    cur = dict(self._workbench_state[fallback_key])
-                else:
-                    cur = {}
-                old_badge = cur.get("badge")
-                if total > 0:
-                    cur["badge"] = {"text": "99+" if total > 99 else str(total), "tone": "fail"}
+                shown = _merged_workbench_state(self._workbench_state.get(key), self._workbench_state.get((pid, "default"))) or {}
+                cur = dict(self._workbench_state.get(key) or {})
+                badge = {"text": "99+" if total > 99 else str(total), "tone": "fail"} if total > 0 else None
+                if badge:
+                    cur["badge"] = badge
                 else:
                     cur.pop("badge", None)
-                if cur.get("badge") != old_badge:
+                if shown.get("badge") != badge:
                     self._badge_seq += 1
                     cur["badge_rev"] = self._badge_seq
                 self._workbench_state[key] = cur
-                if fallback_key != key and fallback_key in self._workbench_state:
-                    fb = dict(self._workbench_state[fallback_key])
-                    fb_old = fb.get("badge")
-                    if total > 0:
-                        fb["badge"] = dict(cur["badge"])
-                    else:
-                        fb.pop("badge", None)
-                    if fb.get("badge") != fb_old:
-                        fb["badge_rev"] = cur.get("badge_rev", self._badge_seq)
-                    self._workbench_state[fallback_key] = fb
         self._bump_change()
         return "已更新本地已读状态", sanitized, True
 

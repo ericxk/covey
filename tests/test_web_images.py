@@ -803,13 +803,13 @@ class CardFallbackDisplayTest(ImagesCase):
             return orig_req(method, path, body)
 
         with (mock.patch.object(self.sync.client, "request", side_effect=flaky_429),
-              mock.patch.object(web_images.time, "sleep") as slept):
+              mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as slept):
             res = images.put_batch(self.sync.client, [(p.read_bytes(), "image/png") for p in imgs], thumb_only=True, now=T0)
         self.assertEqual(len(res), 4)
         self.assertTrue(all(r and r["id"] for r in res))
         self.assertEqual(calls, [("/sync/images/have", False), ("/sync/image", True), ("/sync/image", True)])
         self.assertEqual(images._batch_unsupported_until, 0.0, "429 must not mark batch as unsupported")
-        slept.assert_any_call(web_images.BATCH_429_RETRY_WAIT)
+        slept.assert_any_call(web_images.BATCH_429_RETRY_WAIT)  # No Retry-After given: the default, cut short by shutdown.
 
         # 2) On remote HTTPS pages, single-image fallback spaces requests via SmoothPacer and caps concurrency at FALLBACK_SINGLE_WORKERS.
         imgs2 = [png(self.media / f"rl_fb_{i}.png", size=(48, 48), color=(200, 30 * i, 60)) for i in range(3)]
@@ -826,3 +826,64 @@ class CardFallbackDisplayTest(ImagesCase):
         self.assertEqual(len(res2), 3)
         self.assertTrue(all(r and r["id"] for r in res2))
         self.assertEqual(len(paced), 3, "every remote single-image fallback must go through SmoothPacer")
+
+
+class ImageChannelRetryTest(WebCase):
+    """The image channel of a plugin's chat pictures: the full size sent after the thumbnail keeps the owner's urgency, and a
+    request the gateway refused with 429 goes once more after its Retry-After (2026-12-11: the page gave up waiting for the full
+    size of a picture the owner opened and showed the thumbnail)."""
+
+    class Client:
+        def __init__(self, refuse):
+            import contextlib
+
+            self.local = threading.local()
+            self.calls = []
+            self.refuse = set(refuse)  # Paths refused once with 429.
+            self.contextlib = contextlib
+
+        def urgent(self):
+            @self.contextlib.contextmanager
+            def block():
+                before = getattr(self.local, "urgent", False)
+                self.local.urgent = True
+                try:
+                    yield
+                finally:
+                    self.local.urgent = before
+            return block()
+
+        def request(self, method, path, body=None):
+            from covey.app.web.web_push_client import WebError
+
+            self.calls.append((path, bool(getattr(self.local, "urgent", False))))
+            if path in self.refuse:
+                self.refuse.discard(path)
+                raise WebError("http 429", 429, retry_after=0.25)
+            return {"have": []} if path == "/sync/images/have" else {"ok": True}
+
+    def test_the_full_size_keeps_the_owners_urgency_and_a_429_is_retried_after_its_retry_after(self):
+        stop = threading.Event()
+        images = web_images.WebImages(self.state, stop=stop)
+        client = self.Client(refuse=("/sync/images/have", "/sync/image"))
+        waited = []
+        real_wait = stop.wait
+        with mock.patch.object(web_images, "encode_bytes", return_value=(8, 8, b"t", b"f", "image/png")), \
+                mock.patch.object(stop, "wait", side_effect=lambda s: waited.append(s) or real_wait(0)):
+            with client.urgent():
+                images._schedule_full_upload(client, "a" * 32, b"png", "image/png", T0 + 3600, web_images.MAX_PART, T0)
+            images.wait_background(5.0)
+        self.assertEqual([path for path, _ in client.calls],
+                         ["/sync/images/have", "/sync/images/have", "/sync/image", "/sync/image"])
+        self.assertTrue(all(urgent for _, urgent in client.calls), "the full size goes as urgent as the click that asked")
+        self.assertEqual(waited, [0.25, 0.25], "each 429 waited the page's Retry-After once")
+        self.assertEqual(images.ids["a" * 32][:2], [8, 8])
+
+    def test_a_429_is_not_retried_once_the_bridge_is_stopping(self):
+        stop = threading.Event()
+        stop.set()
+        client = self.Client(refuse=("/sync/images/have",))
+        with self.assertRaises(Exception) as caught:
+            web_images._request_429(client, "POST", "/sync/images/have", {"ids": []}, stop)
+        self.assertEqual(getattr(caught.exception, "status", 0), 429)
+        self.assertEqual(len(client.calls), 1)

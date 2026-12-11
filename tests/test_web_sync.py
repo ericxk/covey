@@ -317,8 +317,9 @@ class ContractTest(WebCase):
         for action in web_plugins.READ_ACTIONS:
             lane = {"im_media": "plugin-media", "im_avatars": "plugin-avatar"}.get(action, "plugin-read")  # 聊天图片和头像各走一条道，不挡点击类读
             self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
-        for action in web_plugins.WRITE_ACTIONS:
-            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), "plugins")
+        for action in web_plugins.WRITE_ACTIONS:  # 本地消红点单走一条道，不排在带附件的发送后面
+            lane = "plugin-mark-read" if action == "im_mark_read" else "plugins"
+            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])

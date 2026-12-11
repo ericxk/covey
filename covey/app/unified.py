@@ -689,6 +689,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.plugin_manager = PluginManager(plugin_store.PluginPaths(data_root, ctx.state_dir))
         self.runtime.plugins = self.plugin_manager
         self.plugin_manager.supervisor.add_notification_listener(self._on_plugin_notification)
+        web_sync = getattr(self, 'web_sync', None)
+        if web_sync is not None:
+            web_sync.ops.web_plugins.bind_live()
         self.plugin_manager.add_lifecycle_listener(self._on_plugin_lifecycle)
         from covey.app.plugins.plugin_alerts import PluginAlerts
         # A background plugin's alerts to the owner (host.alert.*), and the supervisor's own about a plugin.

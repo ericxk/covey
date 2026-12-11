@@ -46,6 +46,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 
 1. **消息严格从旧到新**：`im.messages` 必须按时间从旧到新返回，且 `latest_msg_id` 取末条消息；即使上游平台接口默认按最新倒序翻页，也须在插件层翻转后再返回。
 2. **热缓存与限流让路**：会话列表、消息和联系人读取建议采用本地热缓存（新鲜期直返；短时间过期先返旧数据再后台刷新；收到实时事件标脏的会话不返回旧缓存；同键并发请求合并去重），预热会话数设硬上限并在上游限流时主动让路。
+   - 用户在页面上点刷新时 `im.chats` 会带 `force_refresh: true`：这一次跳过新鲜期直接重拉上游（可以设几秒冷却防连点）；回包可带 `summary`（按全部会话算的未读、@我等计数，蛇形命名、非负整数），页面用它画页签数字。
 3. **安全看图协议 `im.media`**：图片下载到插件专属数据目录的 `media-cache/` 子目录，限制单图大小上限（建议 20 MiB）、只放行 PNG/JPEG/GIF/WebP、使用分段锁避免同一张图并发重复下载、单次下载超时（如 25 秒）严格小于宿主 30 秒 RPC 超时，并定期按容量与天数做 LRU 清理。
 4. **只读绝不改已读红点**：声明 `read_never_marks_read: true` 时，浏览会话、翻页、查群成员和看图均不得调用任何会清除平台已读红点的接口，只通过 `workbench.dirty` 通知工作台静默刷新。
 5. **话题群卡片与统一话题抽屉（`topic_threads`）**：声明 `topic_threads: true` 时，通过 `im.threads` 返回话题列表（每条含 `thread_id`、`root_message`、最多 5 条 `preview_replies` 与可选 `system_notices`），通过 `im.thread_messages` 返回话题主贴与按位次正序排列的全量回复；发新话题复用 `im.send(topic_title)`，话题内回复复用 `im.reply(thread_id, sync_to_chat)`，并在插件侧按群模式校正上游线程标记。

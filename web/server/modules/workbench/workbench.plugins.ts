@@ -452,7 +452,11 @@ export function pluginOpShape(
     }
 
     case 'im_chats': {
-      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'cursor', 'limit', 'filter', 'since_rev', 'folder'], action);
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'cursor', 'limit', 'filter', 'since_rev', 'folder', 'force_refresh'],
+        action,
+      );
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
       if (typeof id === 'object') return id;
@@ -466,6 +470,8 @@ export function pluginOpShape(
       if (isErr(sinceRev)) return sinceRev;
       const folder = optText(payload.folder, 128, 'folder');
       if (isErr(folder)) return folder;
+      const forceRefresh = optBool(payload.force_refresh, 'force_refresh');
+      if (isErr(forceRefresh)) return forceRefresh;
       let flt: PluginImChatFilter | undefined;
       if (payload.filter !== undefined) {
         if (!(PLUGIN_IM_CHAT_FILTERS as readonly unknown[]).includes(payload.filter)) {
@@ -482,6 +488,8 @@ export function pluginOpShape(
         ...(flt ? { filter: flt } : {}),
         ...(sinceRev ? { since_rev: sinceRev } : {}),
         ...(folder ? { folder } : {}),
+        // 页面上点刷新：插件跳过自己的短缓存重拉，发件箱也不复用 2 秒内的同参读（workbench.outbox.ts）。只在为 true 时带上
+        ...(forceRefresh ? { force_refresh: true } : {}),
       };
     }
 

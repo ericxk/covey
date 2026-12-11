@@ -11,6 +11,10 @@ behind when it is stuck, is core/loops.py ``Worker``. No records are read here.
   The owner's operations come first (``Client.urgent``: the inbox, an operation's pushes and ack, the touch of what it changed): the
   background's requests (the quick looks, the pass, images) leave RESERVE tokens of the bucket to them while waiting within
   WAIT_MOST, so a pass's burst of batches never makes a click wait for a token.
+  The inbox and the ack (CONTROL_PATHS) have a floor of their own besides: a token of the shared bucket when one is there at once,
+  else one of their own small bucket (CONTROL_RATE a second, CONTROL_BURST at once), charged to the shared bucket as debt so the
+  rate to the gateway stays RATE. Urgent pushes (a plugin's workbench.dirty, a batch of avatars) drained the shared bucket and
+  the next operation waited up to 1.8 s to be fetched and 2.3 s for its ack (2026-12-11).
 - How fast the way to the page carries a request is measured on each one of RATE_MIN_BYTES or more (``Client.rate``, an average that
   follows the last few), and a batch or an image is no larger than a few seconds of it (core/web_sync.py ``batch_bytes``): through the
   dev machine's proxy 5 MB took 52 s and the quick look took it for stuck (2026-11-27 T876). The config's ``direct`` reaches the page
@@ -38,6 +42,8 @@ COOL_SECONDS = 1.5  # After a 429 with no Retry-After header, no request goes fo
 MAX_RETRY_AFTER = 5.0  # Cap honored Retry-After waits so one sync step never hits stuck detection.
 WAIT_MOST = 2.0  # Urgent requests wait at most this long; background requests relax reserve after this without going in debt.
 RESERVE = 2.0  # Tokens a background request leaves in the bucket for the urgent ones (Gate.take ``urgent``).
+CONTROL_RATE, CONTROL_BURST = 2.0, 2.0  # The inbox's and the ack's own floor (Client.take_control).
+CONTROL_PATHS = ("/sync/inbox", "/sync/ack")
 RATE_MIN_BYTES = 200_000  # A request this large or larger tells how fast the way to the page carries one (Client.rate).
 RATE_WEIGHT = 0.5  # Of each new measurement in the average.
 _GATE_EPS = 1e-9  # Float tolerance in Gate token/cooldown comparisons to avoid sub-ULP spin loops.
@@ -148,6 +154,27 @@ class Gate:
                 pause = min(wait, left) if left > _GATE_EPS else wait
             self.sleep(max(pause, _GATE_EPS))
 
+    def try_take(self) -> bool:
+        """Take a token if one is there now (as an urgent request: no reserve kept), without waiting; False while cooling or empty."""
+        with self.lock:
+            now = self.clock()
+            if now > self.at:
+                self.tokens = min(self.burst, self.tokens + (now - self.at) * self.rate)
+                self.at = now
+            if now + _GATE_EPS >= self.at and self.tokens + _GATE_EPS >= 1.0:
+                self.tokens -= 1.0
+                return True
+            return False
+
+    def debit(self) -> None:
+        """A request that went by another bucket still counts against this one's rate: one token, down to a burst of debt."""
+        with self.lock:
+            now = self.clock()
+            if now > self.at:
+                self.tokens = min(self.burst, self.tokens + (now - self.at) * self.rate)
+                self.at = now
+            self.tokens = max(self.tokens - 1.0, -self.burst)
+
     def cool(self, seconds=COOL_SECONDS) -> None:
         """The gateway said 429: no request for ``seconds``, then the tokens come back from none."""
         with self.lock:
@@ -167,6 +194,7 @@ class Client:
         self.kept_direct = http_upstream.KeepAlive(direct=True)  # https:// with the config's ``direct``: not through the proxy.
         self.loaded, self.config, self.stamp = 0.0, None, None
         self.gate = gate or Gate()  # https:// requests only.
+        self.control = Gate(CONTROL_RATE, CONTROL_BURST, reserve=0.0)  # The inbox's and the ack's own floor (take_control).
         self.limits_lock, self.limits = threading.Lock(), None  # What the page last said it takes (web_sync.limits_of); None: nothing.
         self.rate = None  # Bytes a second a large request to the page went at (RATE_MIN_BYTES); None: not measured yet.
         self.local = threading.local()  # ``urgent``: this thread's requests are the owner's operation's (``urgent``).
@@ -181,6 +209,15 @@ class Client:
             yield
         finally:
             self.local.urgent = before
+
+    def take_control(self) -> float:
+        """A token for the inbox or an ack: the shared bucket's when one is there at once, else the floor of their own (waits at most
+        1 / CONTROL_RATE once it is spent too), charged to the shared bucket so the rate to the page stays RATE. Returns seconds waited."""
+        if self.gate.try_take():
+            return 0.0
+        waited = self.control.take(urgent=True)
+        self.gate.debit()
+        return waited
 
     def settings(self) -> web_sync.Config:
         now = time.monotonic()
@@ -242,7 +279,9 @@ class Client:
         url = config.base_url + path
         large = data is not None and len(data) >= RATE_MIN_BYTES
         if url.startswith("https://"):
-            if getattr(self.local, "urgent", False):
+            if path.startswith(CONTROL_PATHS):
+                self.take_control()
+            elif getattr(self.local, "urgent", False):
                 self.gate.take(urgent=True)
             else:
                 self.gate.take()
@@ -266,10 +305,11 @@ class Client:
             self.measured(len(data), time.monotonic() - began)
         retry_after = parse_retry_after(retry_after_raw) if status == 429 else None
         if status == 429 and url.startswith("https://"):
-            if retry_after is not None:
-                self.gate.cool(retry_after)
-            else:
-                self.gate.cool()  # Every thread of this client holds back a moment; the caller retries once or backs off.
+            for gate in (self.gate, self.control):  # Every thread of this client holds back a moment; the caller retries once or backs off.
+                if retry_after is not None:
+                    gate.cool(retry_after)
+                else:
+                    gate.cool()
         if status >= 300:
             self.loaded, self.stamp = 0.0, None  # The config or its key may have been fixed meanwhile: read it again.
             raise WebError(f"http {status}", status, retry_after=retry_after)

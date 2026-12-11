@@ -120,7 +120,7 @@ ACK_PROBE_SECONDS = 600.0
 ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
 ACK_429_RETRY_WAIT = 1.6  # Wait for gateway cooldown before retrying a rate-limited POST /sync/ack.
 SYNC_429_RETRY_WAIT = 1.6  # Default wait before one lightweight retry on HTTP 429 for sync push, plugins, and inbox calls.
-PLUGIN_ACK_MIN_GAP = 0.14  # Space concurrent plugin_op acks on remote HTTPS pages so bursts stay below the 10 req/s gateway limit.
+PLUGIN_ACK_MIN_GAP = 0.14  # Space plugin_op acks retried after a 429 on remote HTTPS pages so they do not hit the gateway together.
 STEPS_ACK_413_FIRST_BYTES = 400_000  # First shrunk payload budget on HTTP 413 for steps_fetch ack.
 STEPS_ACK_413_FLOOR_BYTES = 24_576  # Tight 24 KiB floor before falling back to a clean failed ack on HTTP 413.
 # Consecutive late-replay ack failures allowed for one steps_fetch before settling it with a data-less failed ack.
@@ -203,6 +203,9 @@ PLUGIN_LANE_CONCURRENCY = {
     "plugin-read": 4,
     "plugin-media": 2,
     "plugin-avatar": 2,
+    # Two quiet refreshes at once: an open chat's incremental pull does not wait behind the chat list's (each is a few ms in the
+    # plugin; one lane made the second wait the whole round trip of the first).
+    "plugin-poll": 2,
 }
 
 
@@ -1481,7 +1484,7 @@ class WebSync:
         the butler env's state directory in."""
         if self.images is not None or not self.env.state_dir:
             return
-        self.images = web_images.WebImages(self.env.state_dir, self.runtime.log)
+        self.images = web_images.WebImages(self.env.state_dir, self.runtime.log, stop=self.runtime.shutdown)
         # The touch's and the reread's too: a turn they build carries its images as the quick look's does, or the page would lose them
         # between two pushes of the same topic.
         self.collector.images = self.passer.images = self.toucher.images = self.rereader.images = self.images
@@ -1514,12 +1517,13 @@ class WebSync:
     def put_plugin_file(self, data: bytes, name: str, mime: str) -> dict:
         """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through urgent chunked uploads."""
         with self.client.urgent():
-            return web_files.upload_bytes(self.client.request, data, name, mime)
+            return web_files.upload_bytes(self._request_with_429_retry, data, name, mime)
 
     def fetch_plugin_upload(self, method: str, path: str, body=None) -> dict:
-        """Fetch interactive web uploads (chat send/reply attachments, say/launch files) bypassing background throttling."""
+        """Fetch interactive web uploads (chat send/reply attachments, say/launch files) bypassing background throttling; one
+        retry after HTTP 429 (``_request_with_429_retry``): a refused part no longer fails the whole send."""
         with self.client.urgent():
-            return self.client.request(method, path, body)
+            return self._request_with_429_retry(method, path, body)
 
     def expect_images(self, row, topics) -> None:
         """The images a say or a launch of the page (``row``) brought, now in the incoming_media of ``topics`` (app/web/web_files.py fetch:
@@ -2531,8 +2535,10 @@ class WebSync:
                 return "plugin-media"
             if action == "im_avatars":  # A batch of avatars: neither in front of the chat's reads nor of its pictures.
                 return "plugin-avatar"
+            if action == "im_mark_read":  # A local read cursor (milliseconds): not behind a send with attachments (up to 90 s).
+                return "plugin-mark-read"
             if (
-                (action == "im_chats" and payload.get("since_rev"))
+                (action == "im_chats" and payload.get("since_rev") and not payload.get("force_refresh"))
                 or (action == "im_messages" and payload.get("after_msg_id"))
                 or (action in ("im_threads", "im_thread_messages") and payload.get("after_thread_pos") is not None)
             ):
@@ -2710,10 +2716,10 @@ class WebSync:
         body = {"results": [entry], **({"items": items} if items else {})}
         alone = bundle is not None and bundle.mode == "ack"
         try:
+            # A first ack goes at once (the inbox's and the ack's own floor in the client keeps the gateway's rate); only the retry
+            # after a 429 is spaced from the others retrying, so a burst of them does not hit the gateway again together.
             pace_plugin_ack = kind == "plugin_op" and self.client.is_remote()
             with self.client.urgent():
-                if pace_plugin_ack:
-                    self.plugin_ack_pacer.wait(self.runtime.shutdown)
                 try:
                     answer = self.client.request("POST", "/sync/ack", body)
                 except WebError as exc:

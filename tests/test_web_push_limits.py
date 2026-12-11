@@ -20,7 +20,8 @@ from unittest import mock
 
 from covey.app.web import web_images
 from covey.app.web import web_sync as app_web
-from covey.app.web.web_push_client import Client, Gate, MAX_RETRY_AFTER, SmoothPacer, WebError, parse_retry_after
+from covey.app.web.web_push_client import (CONTROL_BURST, CONTROL_RATE, Client, Gate, MAX_RETRY_AFTER, SmoothPacer, WebError,
+                                            parse_retry_after)
 from covey.core import http_upstream, web_sync
 from covey.core.serving import LoopbackServer
 from covey.core.state import write_json
@@ -164,10 +165,10 @@ class GateTest(unittest.TestCase):
         client = Client(gate=gate)
         client.config, client.loaded = web_sync.Config("https://page.example/openapi", "k"), time.monotonic()
         client.kept = mock.Mock(send=lambda *args: (200, b"{}"))
-        client.request("GET", "/sync/inbox")
+        client.request("POST", "/sync/upsert", {"items": []})
         with client.urgent():
-            client.request("GET", "/sync/inbox")
-        client.request("GET", "/sync/inbox")
+            client.request("POST", "/sync/upsert", {"items": []})
+        client.request("POST", "/sync/upsert", {"items": []})
         self.assertEqual(taken, [False, True, False])
 
     def test_threads_share_one_bucket(self):
@@ -215,6 +216,10 @@ class Recorder:
     def take(self, most=2.0):
         self.calls.append("take")
         return 0.0
+
+    def try_take(self):  # The inbox and the ack (Client.take_control): a token of the shared bucket at once.
+        self.calls.append("take")
+        return True
 
     def cool(self, seconds=1.5):
         self.calls.append("cool")
@@ -335,6 +340,44 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(caught.exception.retry_after, 3.0)
         self.assertEqual(self.gate.calls, ["take", "cool"])
         self.assertEqual(self.gate.cooled, [3.0])
+
+    def test_the_inbox_and_the_ack_have_a_floor_the_pushes_cannot_drain(self):
+        """Urgent pushes (workbench.dirty, avatar batches) emptied the shared bucket and the next operation waited to be fetched and
+        acknowledged (2026-12-11: 1.4 s and 0.9 s on a 12 ms plugin call): the inbox and the ack go on their own floor, charged to
+        the shared bucket so the rate to the gateway stays the same."""
+        clock = FakeClock()
+        shared = Gate(clock=clock, sleep=clock.sleep)
+        self.client.gate = shared
+        self.client.control = Gate(CONTROL_RATE, CONTROL_BURST, clock=clock, sleep=clock.sleep, reserve=0.0)
+        self.client.kept = Kept(*[self.answer({"ok": True}) for _ in range(7)])
+        with self.client.urgent():
+            for _ in range(4):  # The dirty hints and the avatars took the whole burst.
+                self.client.request("POST", "/sync/upsert", {"items": []})
+            self.assertEqual(clock.slept, [])
+            self.client.request("GET", "/sync/inbox?after=0&limit=100&wait=8")
+            self.client.request("POST", "/sync/ack", {"results": []})
+        self.assertEqual(clock.slept, [], "neither the inbox nor the ack waited behind the pushes")
+        self.assertLess(shared.tokens, 0.0, "both still count against the shared bucket")
+        self.assertGreaterEqual(shared.tokens, -shared.burst)
+        began = clock.now
+        with self.client.urgent():
+            self.client.request("POST", "/sync/upsert", {"items": []})
+        self.assertGreater(clock.now - began, 2 / 6, "the next push pays the debt back")
+        # Their own floor spent too: an ack waits at most a token of it, not behind every push.
+        self.client.control.tokens = 0.0
+        shared.tokens = 0.0
+        self.assertLessEqual(self.client.take_control(), 1 / CONTROL_RATE + 1e-9)
+
+    def test_a_429_cools_the_inbox_floor_too(self):
+        clock = FakeClock()
+        self.client.gate = Gate(clock=clock, sleep=clock.sleep)
+        self.client.control = Gate(CONTROL_RATE, CONTROL_BURST, clock=clock, sleep=clock.sleep, reserve=0.0)
+        self.client.kept = Kept((429, b""))
+        with self.assertRaises(WebError):
+            self.client.request("POST", "/sync/upsert", {"items": []})
+        for gate in (self.client.gate, self.client.control):
+            self.assertEqual(gate.tokens, 0.0)
+            self.assertGreater(gate.at, clock.now)
 
     def test_a_self_hosted_page_on_loopback_is_not_paced(self):
         statuses = [200, 429, 200]
@@ -549,6 +592,22 @@ class Sync429RetryTest(WebCase):
         self.assertEqual(ack_hits["n"], 2)
         waited.assert_called_once_with(2.4)
 
+    def test_a_chat_attachment_part_refused_with_429_goes_once_more(self):
+        """The parts of a chat file sent up or an attachment fetched (web_files upload_bytes, fetch): one 429 no longer fails it."""
+        hits = []
+
+        def flaky(method, path, body=None):
+            hits.append(path)
+            if len(hits) == 1:
+                raise WebError("http 429", 429, retry_after=0.5)
+            return {"done": True, "size": 1, "parts": 1, "data": "eA=="}
+
+        with mock.patch.object(self.sync.client, "request", side_effect=flaky), \
+                mock.patch.object(self.sync.runtime.shutdown, "wait", return_value=False) as waited:
+            self.assertTrue(self.sync.fetch_plugin_upload("GET", "/sync/upload?id=" + "a" * 32)["done"])
+        self.assertEqual(len(hits), 2)
+        waited.assert_called_once_with(0.5)
+
 
 @unittest.skipUnless(Image, "needs Pillow (optional)")
 class EncodeTest(unittest.TestCase):
@@ -584,7 +643,7 @@ class WithoutPillowTest(unittest.TestCase):
     def test_a_client_without_image_bytes_gets_the_old_part(self):
         sent = []
         client = SimpleNamespace(request=lambda method, path, body=None: sent.append(body) or {})
-        images = SimpleNamespace(ids={}, changed=False)
+        images = SimpleNamespace(ids={}, changed=False, stop=None)
         with mock.patch.object(web_images, "encode", return_value=(1, 1, b"t", b"f", "image/png")) as encode:
             web_images.WebImages.send(images, client, "/x.png", "a" * 32, T0, None)
         self.assertEqual(encode.call_args.args[1], 700_000)

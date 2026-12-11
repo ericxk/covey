@@ -1172,3 +1172,41 @@ test('插件设置页 status 复制命令盒与 390px 窄屏长串防溢出样�
   const primCss = readFileSync(new URL('../client/src/cv/m/primitives.css', import.meta.url), 'utf8');
   assert.match(primCss, /\.cv\.m :is\([^)]*\.st-wrap[^)]*\)\{overflow-x:hidden/u);
 });
+
+test('im_chats 的 force_refresh：服务端只收布尔，为 true 时透传，发件箱不复用 2 秒内同参的读', async () => {
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_chats', plugin_id: 'demo-im', limit: 40, force_refresh: true }, '', ''), {
+    action: 'im_chats',
+    plugin_id: 'demo-im',
+    limit: 40,
+    force_refresh: true,
+  });
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_chats', plugin_id: 'demo-im', force_refresh: false }, '', ''), {
+    action: 'im_chats',
+    plugin_id: 'demo-im',
+  });
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_chats', plugin_id: 'demo-im', force_refresh: 'yes' }, '', ''));
+  // 另外两条增量读参数照旧透传
+  assert.equal(SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', chat_id: 'oc_1', after_msg_id: 'om_9' }, '', '').after_msg_id, 'om_9');
+  assert.equal(SP.pluginOpShape({ action: 'im_threads', plugin_id: 'demo-im', chat_id: 'oc_1', after_thread_pos: 12 }, '', '').after_thread_pos, 12);
+
+  const { OutboxStore } = await import('../server/modules/workbench/workbench.outbox.ts');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const dialect = new PgDialect();
+  const seen = [];
+  const db = {
+    execute: async (q) => {
+      const { sql } = dialect.sqlToQuery(q);
+      seen.push(sql);
+      if (/^insert into outbox/u.test(sql.trim())) return [{ seq: seen.length, op_id: `op${seen.length}`, state: 'new' }];
+      return [];
+    },
+  };
+  const store = new OutboxStore(db);
+  const reused = (sqls) => sqls.some((x) => /acked_at > now\(\) - interval '2 seconds'/u.test(x));
+  await store.addOutbox({ op_id: 'op_plain', kind: 'plugin_op', payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 40 } });
+  assert.ok(reused(seen), '普通的列表读照旧先找 2 秒内同参的');
+  seen.length = 0;
+  await store.addOutbox({ op_id: 'op_force', kind: 'plugin_op', payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 40, force_refresh: true } });
+  assert.equal(reused(seen), false, '点刷新的不复用');
+  assert.ok(seen.some((x) => /^insert into outbox/u.test(x.trim())));
+});

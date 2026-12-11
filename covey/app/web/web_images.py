@@ -275,6 +275,30 @@ def _webp(image, side, quality, max_part=MAX_PART, *, method: int = FULL_WEBP_ME
             side = int(side * 0.8)
 
 
+def _wait_429(exc, stop) -> bool:
+    """After HTTP 429 from the page: wait its Retry-After (bounded by the client) or BATCH_429_RETRY_WAIT, then True to retry once.
+    False when ``exc`` is not a 429 or the Bridge is stopping (``stop``, its shutdown event) meanwhile."""
+    if getattr(exc, "status", 0) != 429:
+        return False
+    hint = getattr(exc, "retry_after", None)
+    delay = float(hint) if isinstance(hint, (int, float)) and not isinstance(hint, bool) and hint > 0 else BATCH_429_RETRY_WAIT
+    if stop is None:
+        time.sleep(delay)
+        return True
+    return not stop.wait(delay)
+
+
+def _request_429(client, method: str, path: str, body, stop=None) -> dict:
+    """One request of the image channel with one retry after HTTP 429 (``_wait_429``): an avatar batch, a chat picture or its
+    full size that met the gateway's limit went without the picture before."""
+    try:
+        return client.request(method, path, body)
+    except Exception as exc:
+        if not _wait_429(exc, stop):
+            raise
+    return client.request(method, path, body)
+
+
 def _upload_parts(
     client,
     ident: str,
@@ -284,6 +308,7 @@ def _upload_parts(
     *,
     thumb_only: bool = False,
     full_only: bool = False,
+    stop=None,
 ) -> tuple[int, int]:
     width, height, thumb, full, mime = encoded
     if thumb_only:
@@ -294,8 +319,8 @@ def _upload_parts(
         parts = (("thumb", thumb), ("full", full))
     for part, data in parts:
         try:
-            client.request("POST", "/sync/image", {"id": ident, "v": part, "mime": mime, "w": width, "h": height,
-                                                   "expires_at": int(expires), "data": base64.b64encode(data).decode()})
+            _request_429(client, "POST", "/sync/image", {"id": ident, "v": part, "mime": mime, "w": width, "h": height,
+                                                        "expires_at": int(expires), "data": base64.b64encode(data).decode()}, stop)
         except Exception as exc:
             if getattr(exc, "status", 0) in (400, 413):
                 raise BadImage(f"refused {exc.status}") from None
@@ -352,9 +377,10 @@ class WebImages:
     on the page within seconds, not after a pass step slowed by the network disk): one at a time (``lock``), which alone changes
     ``ids`` and ``bad`` and saves."""
 
-    def __init__(self, state, log=None) -> None:
+    def __init__(self, state, log=None, stop=None) -> None:
         self.state = Path(state)
         self.log = log
+        self.stop = stop  # The Bridge's shutdown event: a wait before retrying after HTTP 429 ends with it (_wait_429).
         self.loaded = False
         self.ids = {}  # id -> [width, height, expires_at]: on the page.
         self.files = {}  # str(path) -> [size, mtime_ns, id]
@@ -659,7 +685,7 @@ class WebImages:
                 encoded = encode(raw, most() if callable(most) else MAX_PART)
             except OSError as exc:
                 raise BadImage(type(exc).__name__) from None
-        width, height = _upload_parts(client, ident, expires, encoded, moved, thumb_only=thumb_only)
+        width, height = _upload_parts(client, ident, expires, encoded, moved, thumb_only=thumb_only, stop=self.stop)
         before = self.ids.get(ident)
         prev_w = before[0] if before else 0
         prev_h = before[1] if before else 0
@@ -683,7 +709,11 @@ class WebImages:
         max_part: int,
         now: float,
     ) -> None:
-        """Complete full-resolution upload asynchronously off the interactive request path (non-urgent)."""
+        """Complete full-resolution upload asynchronously off the interactive request path. It keeps the caller's urgency: the
+        full size of a picture the owner just opened was sent as background, waited behind the pass and the avatars, and the page
+        gave up waiting for it and showed the thumbnail."""
+        caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
+        urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
         with self.lock:
             if ident in self._full_inflight or len(self._full_inflight) >= FULL_BG_MAX_INFLIGHT:
                 return
@@ -693,13 +723,15 @@ class WebImages:
             pool = self._full_pool
 
         def _run_full() -> None:
+            ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
             try:
-                answer = client.request("POST", "/sync/images/have", {"ids": [ident]})
-                server_has_both = ident in {str(each) for each in answer.get("have") or []}
-                dims: tuple[int, int] = (0, 0)
-                if not server_has_both:
-                    encoded = encode_bytes(data, mime, max_part, full_only=True)
-                    dims = _upload_parts(client, ident, expires, encoded, None, full_only=True)
+                with ctx:
+                    answer = _request_429(client, "POST", "/sync/images/have", {"ids": [ident]}, self.stop)
+                    server_has_both = ident in {str(each) for each in answer.get("have") or []}
+                    dims: tuple[int, int] = (0, 0)
+                    if not server_has_both:
+                        encoded = encode_bytes(data, mime, max_part, full_only=True)
+                        dims = _upload_parts(client, ident, expires, encoded, None, full_only=True, stop=self.stop)
                 if self.lock.acquire(timeout=PUT_WAIT):
                     try:
                         self._record_uploaded(ident, dims[0], dims[1], expires, thumb_only=False)
@@ -743,22 +775,17 @@ class WebImages:
                 ident, encoded = pair
                 ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
                 with ctx:
-                    for attempt in range(2):
-                        if pace_remote:
-                            self._fallback_pacer.wait()
-                        try:
-                            dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=True)
-                            return ident, dims, None
-                        except BadImage as exc:
-                            return ident, None, str(exc)
-                        except Exception as exc:  # noqa: BLE001 - isolate single-item failure from the rest of the batch
-                            if getattr(exc, "status", 0) == 429 and attempt == 0:
-                                time.sleep(BATCH_429_RETRY_WAIT)
-                                continue
-                            if self.log:
-                                self.log(f"web image batch item {ident[:8]} failed: {type(exc).__name__}: {exc}")
-                            return ident, None, None
-                return ident, None, None
+                    if pace_remote:
+                        self._fallback_pacer.wait()
+                    try:  # _upload_parts retries once itself after HTTP 429.
+                        dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=True, stop=self.stop)
+                        return ident, dims, None
+                    except BadImage as exc:
+                        return ident, None, str(exc)
+                    except Exception as exc:  # noqa: BLE001 - isolate single-item failure from the rest of the batch
+                        if self.log:
+                            self.log(f"web image batch item {ident[:8]} failed: {type(exc).__name__}: {exc}")
+                        return ident, None, None
 
             pool_workers = max(1, min(FALLBACK_SINGLE_WORKERS, int(workers), len(items_to_send)))
             if pool_workers == 1:
@@ -817,17 +844,10 @@ class WebImages:
             }
             resp = None
             batch_exc: Exception | None = None
-            for attempt in range(2):
-                try:
-                    resp = client.request("POST", "/sync/image", payload)
-                    batch_exc = None
-                    break
-                except Exception as exc:  # noqa: BLE001 - fall back to single-image uploads on unsupported batch body
-                    batch_exc = exc
-                    if getattr(exc, "status", 0) == 429 and attempt == 0:
-                        time.sleep(BATCH_429_RETRY_WAIT)
-                        continue
-                    break
+            try:
+                resp = _request_429(client, "POST", "/sync/image", payload, self.stop)
+            except Exception as exc:  # noqa: BLE001 - fall back to single-image uploads on unsupported batch body
+                batch_exc = exc
             if batch_exc is not None:
                 status = getattr(batch_exc, "status", 0)
                 if status in (400, 403, 404):
@@ -904,13 +924,13 @@ class WebImages:
 
         first_thumb_only = thumb_only or progressive
         have_body = {"ids": [ident], **({"v": "thumb"} if first_thumb_only else {})}
-        answer = client.request("POST", "/sync/images/have", have_body)
+        answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
         server_has = ident in {str(each) for each in answer.get("have") or []}
         uploaded_dims: tuple[int, int] | None = None
         if not server_has:
             try:
                 encoded = encode_bytes(data, mime, max_part, thumb_only=first_thumb_only)
-                uploaded_dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=first_thumb_only)
+                uploaded_dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=first_thumb_only, stop=self.stop)
             except BadImage as exc:
                 if self.lock.acquire(timeout=PUT_WAIT):
                     try:
@@ -980,7 +1000,7 @@ class WebImages:
         have_hits: set[str] = set()
         if need_ids:
             have_body = {"ids": need_ids, **({"v": "thumb"} if thumb_only else {})}
-            answer = client.request("POST", "/sync/images/have", have_body)
+            answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
             have_hits = {str(each) for each in answer.get("have") or []} & set(need_ids)
 
         to_upload = [ident for ident in need_ids if ident not in have_hits]
@@ -1023,7 +1043,7 @@ class WebImages:
                     with ctx:
                         try:
                             encoded = encode_bytes(raw_bytes, raw_mime, max_part, thumb_only=False)
-                            dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=False)
+                            dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=False, stop=self.stop)
                             return ident, dims, None
                         except BadImage as exc:
                             return ident, None, str(exc)
@@ -1150,7 +1170,7 @@ class WebImages:
         have_hits: set[str] = set()
         if need_ids:
             have_body = {"ids": need_ids, **({"v": "thumb"} if thumb_only else {})}
-            answer = client.request("POST", "/sync/images/have", have_body)
+            answer = _request_429(client, "POST", "/sync/images/have", have_body, self.stop)
             have_hits = {str(each) for each in answer.get("have") or []} & set(need_ids)
 
         to_upload = [ident for ident in need_ids if ident not in have_hits]
@@ -1205,7 +1225,7 @@ class WebImages:
                 else:
                     for ident, encoded in encoded_ok:
                         try:
-                            uploaded[ident] = _upload_parts(client, ident, expires, encoded, None, thumb_only=False)
+                            uploaded[ident] = _upload_parts(client, ident, expires, encoded, None, thumb_only=False, stop=self.stop)
                         except BadImage as exc:
                             bad_updates[ident] = str(exc)
 

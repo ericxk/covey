@@ -117,8 +117,9 @@ export class OutboxStore {
         order by seq desc limit 1`))[0];
       if (reuse) return this.reusedReceipt(reuse);
     }
-    // v81：工作台与 IM 只读 plugin_op 复用 2 秒内同 (plugin_id, action, params) 的在途或刚完成记录，避免高频并发打爆平台频控
-    if (req.kind === 'plugin_op' && isPluginReadDedupeAction(payload.action)) {
+    // v81：工作台与 IM 只读 plugin_op 复用 2 秒内同 (plugin_id, action, params) 的在途或刚完成记录，避免高频并发打爆平台频控。
+    // 带 force_refresh 的（页面上点刷新）不复用：用户要的就是这会儿重拉一次
+    if (req.kind === 'plugin_op' && isPluginReadDedupeAction(payload.action) && payload.force_refresh !== true) {
       const action: string = str(payload.action);
       const pluginId: string = str(payload.plugin_id);
       const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
