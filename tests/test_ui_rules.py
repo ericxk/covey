@@ -952,7 +952,9 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertIn("UndoRedo.configure(", canvas)
         self.assertIn("const AUTOSAVE_MS = 1200;", canvas)
         self.assertIn("e.key.toLowerCase() === 's'", canvas)  # ⌘S / Ctrl+S.
-        self.assertIn("if (ed.view.composing) return;", canvas)  # Never saved in the middle of an IME's composition.
+        self.assertIn("const view = mountedEditorView(ed);", canvas)  # Guard TipTap view before reading ProseMirror state.
+        self.assertIn("if (view.composing) return;", canvas)  # Never saved in the middle of an IME's composition.
+        self.assertIn("if (!view?.composing) scheduleRef.current();", canvas)  # Do not schedule autosave mid-composition.
 
     def test_drawn_by_the_page_s_scope(self):
         logic = self.read("memoryCanvas.ts")
@@ -1019,7 +1021,7 @@ class AppFeelTest(unittest.TestCase):
         self.assertIn("{!desktop && !hideTabs ? <TabBar /> : null}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
-        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|projects|apps|schedules|search|new)(?=\\/|$)/u;", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|projects|apps|docs|schedules|search|new)(?=\\/|$)/u;", motion)
         for name in ("Shell.tsx", "TabBar.tsx", "base-shell.css", "m/mobile-v4.css"):
             text = (self.WEB_CV / name).read_text(encoding="utf-8")
             for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
@@ -1082,7 +1084,7 @@ class AppFrameTest(unittest.TestCase):
 
     def test_pages_move_by_where_they_go(self):
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
-        self.assertIn("const SECOND = /^\\/(?:(?:topics|projects)\\/[^/]+|apps\\/[^/]+\\/[^/]+)/u;", motion)
+        self.assertIn("const SECOND = /^\\/(?:(?:topics|projects)\\/[^/]+|apps\\/[^/]+\\/[^/]+|docs\\/.+)/u;", motion)
         self.assertIn("if (pageOf(from, phone) === pageOf(to, phone)) return 'none';", motion)
         self.assertIn("if (!phone) return 'fade';", motion)
         shell = shell_tsx()
