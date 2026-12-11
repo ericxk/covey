@@ -73,14 +73,26 @@ python3 -B scripts/land.py wait [名字]             # 没等到就接着等（�
 python3 -B scripts/land.py status                  # 队列、正在跑的一批、最近的结果
 ```
 
-- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里并行跑几个十几秒的模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范）；克隆配了内部名词清单（`git config covey.privacy-denylist <清单文件>`，或环境变量 `COVEY_PRIVACY_DENYLIST`，见[隐私检查](#隐私检查)）时，同时用 `privacy_check.py --since origin/main` 按清单查这条分支改过的文件，测试样例或文档里写进公司名词在交卷时就打回，不再等合入后扩展的检查才红；接着跑 `scripts/code_taste_check.py --strict` 增量代码品味门禁；若本次分支改动了 `web/` 下的文件，还会自动追加前端核心门禁（`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下；缺失本地 `web/node_modules` 时按 `package-lock.json` 哈希自动临时软链复用共享 `node_modules` 并在结束时清理，确实找不到时直接报错给出 `npm ci` 命令，不再静默降级跳过）。`drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批重跑 `code_taste_check --strict` 与条件前端门禁，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
+- **交卷之前**：分支上提交好（`tests/test_map.json` 的改动不用提交），只跑过本改动相关的测试（`run`）。分支里不要有合并提交，要同步就 rebase。`submit` 入队前先在这个 worktree 里跑几样十几秒内的检查：
+  - 并行跑几个模块（`land.py` 的 `GATE`：`test_glossary`、`test_privacy_check`、`test_copy`，公开文档里的话题号和日期、隐私检查拦下的路径和地址、卡片文案规范）；
+  - 克隆配了内部名词清单（`git config covey.privacy-denylist <清单文件>`，或环境变量 `COVEY_PRIVACY_DENYLIST`，见[隐私检查](#隐私检查)）时，用 `privacy_check.py --since origin/main` 按清单查这条分支改过的文件，测试样例或文档里写进公司名词在交卷时就打回，不再等合入后扩展的检查才红；
+  - 本机有配套扩展时跑扩展冒烟（导入和 `test_extension_hooks`）；
+  - `scripts/code_taste_check.py --strict` 增量代码品味门禁。
+
+  这几样有一项没过就直接打回，不再往下跑前端检查（报错里写“the web checks did not run yet”）。都过了，而且分支改动了 `web/` 下的文件，再跑前端门禁（几分钟）：`gen-look.mjs --check`、核心 `.test.mjs` 用例与 `npm run lint`；改到网页服务端 `web/server/`、前后端共用的 `web/shared/` 或 `selfhost-api.test.mjs` 本身时再加跑 `npm run test:selfhost-api`，它先构建自托管服务端再起真服务，约 3 分钟，两个分支各自都过、合在一起才坏的接口查询靠它拦下。前端检查用的 `node_modules`：worktree 自己有就用自己的；没有就用克隆共用的那份（`covey-land/web-node-modules/<package-lock.json 的 sha256>/node_modules`），临时软链进 `web/`，结束时清理。共用的那份按锁文件各装一次（`npm ci`，约 3–4 分钟，同一时刻只有一个在装，别的等它装完直接用），换了锁文件就再装一份，只留最近用过的两份（新锁文件的和上一份，还没 rebase 的分支用得上）；话题自己不用装，worktree 删了也不影响别人交卷。装不上（比如连不上 npm 源）时才去别的 worktree 里找锁文件对得上的，还找不到就直接报错并写明 `npm ci` 的报错，不静默跳过。前端检查都过了，交卷时把这次的输入（`web/` 的树号、整棵树的树号、锁文件哈希、node 版本）和跑过的项记进队列条目（`web_checks`），驱动复验时用。
+  - `drive()` 批合入前以及推 `main` 遇到文件重叠重跑时，也会对整批按同样的先后（品味检查、扩展冒烟、前端门禁、全量）重跑，失败时按分支前缀二分定位并打回带错分支。任一项没过就不入队、只打印实际失败项的复现命令，修好提交再交；以前这类问题要等整批全量红了才打回。
 - **队列**在这个克隆共用的 git 目录里（`git rev-parse --git-common-dir` 下的 `covey-land/`，交的提交在 `refs/land/<名字>`），同一克隆的各 worktree 都看得见；成批之前什么都不推。
 - **一批**：同一时刻只有一个驱动（`submit` 发现没有就在后台起一个，队列空了它自己退出）。它把排队的分支按交卷先后 cherry-pick 到最新的 `origin/main` 上，在自己的 worktree（`covey-land/batch`）里整批跑一次全量（地图过期时跑 `build`，地图随这一批刷新一次），失败的模块照 `test_map.py` 的规矩重跑一次。只改地图的提交不带进来，只在地图上冲突时用 `main` 的。
+  - **台账**：驱动的全量固定记在 `covey-land/test-ledger.jsonl`（模块耗时 `test-map-times.json` 也在旁边），不管是哪个话题的交卷把驱动起起来的。以前驱动沿用交卷话题的台账，不同 Harness 的话题台账不同，同样的改动有时跳过全量、有时照跑。
+  - **跳过全量时补跑读到的模块**：台账里同一指纹（`covey/`、`bin/`、`tests/`、`scripts/`、`extensions/` 和文档，见上文）已经全量通过过，`run --full` 会整批跳过；但指纹不含 `web/`（以及 `plugins/`、`formal/` 和仓库根下的文件），只改网页的批以前就这样漏掉了读网页源码的 Python 测试（`test_ui_rules`、`test_privacy_check`、`test_move_modules` 等）。现在跳过时，驱动按地图找出读这一批改动所在顶层目录（根下的文件就是那个文件本身）的模块，用 `run --force` 跑它们，`driver.log` 里记一行跑了哪些；地图读不出来时照跑全量。
+  - **复用交卷时的前端结果**：交卷时前端检查过了的分支，驱动复验时输入没变的项就不再跑，结果里写 `web_reused`，`driver.log` 记一行。`gen-look`、`lint`、`test:selfhost-api` 只读 `web/`，`web/` 的树号、锁文件哈希和 node 版本都一样就复用；核心 `.test.mjs` 用例和视图守卫还会起 Bridge 的 Python、读 `tests/` 下的样例，要整棵树一样才复用。多分支的批只重跑合并后输入变了的那几项，比如一个分支改网页、另一个分支只改 Python，`gen-look` 和 `lint` 复用，核心用例重跑。
+- **同一分支再交一次**：前一份还在批里时又交了新提交，前一份合入或打回后不再删掉新的队列文件和 `refs/land/<名字>`，也不写结果（话题等的是新那份的结果），`driver.log` 记一行；新那份接着排队成批，已经合入的提交 cherry-pick 时自动跳过。
 - **绿了**快进推 `main`。这期间 `main` 被别人推过、推不上去时，把这一批搬到新的 `main` 上再推（结果里 `moved_onto_newer_main`，这一批的地图提交留给下一批）；新来的提交也改了这一批改的文件时，先在新 `main` 上跑这一批改动选出的测试（`run --diff`）。搬的时候冲突，或者这些测试没过，就从头再成一批。
 - **红了**：先在 `main` 上单独跑失败的模块，`main` 自己也红的算 `main` 的（写进结果的 `mains_own`），这一批照样合入。其余的只跑失败的模块、按分支二分，找出第一个带进失败的分支打回（`kicked`，结果里写着失败的测试），其余重新成批；在那个分支上再跑不出来的失败算负载下的偶发（结果里的 `flaky`），这一批照样合入。和 `main` 或前面的分支冲突的分支也打回（结果里写着冲突的文件）。
 - **合入以后**：话题的分支和 `main` 上的提交号不同（是 cherry-pick 上去的），接着改之前 `git fetch && git rebase origin/main`，已经合入的提交会被 rebase 自动去掉。
 - **等结果**：`submit`、`wait` 都在前台跑（命令超时给到 600 秒）；没等到（退出码 3）就再前台跑一次 `wait`，不要用 `sleep` 加 `status` 反复查。
-- **合入后的钩子**（默认关）：`git config covey.land-hook '<命令>'`（存在这个克隆共用的 `.git/config` 里，各 worktree 都生效）设了时，每批合入之后驱动在后台起一次这条命令（工作目录是主仓库目录，输出追加到 `covey-land/hook.log`），起不来只在 `driver.log` 记一行，不影响合入。命令里的 `{commit}` 换成 `main` 的新提交，`{batch}` 换成这一批的分支名（逗号分隔），`{tested}` 换成 `1`（全量正是在这个提交上跑过的）或 `0`（全量红过但照样合入，或者搬到了更新的 `main` 上）。用途举例：扩展的安装器跟着 `main` 自动钉版本并上线本机。`git config --unset covey.land-hook` 关掉。
+- **合入后的钩子**（默认关）：`git config covey.land-hook '<命令>'`（存在这个克隆共用的 `.git/config` 里，各 worktree 都生效）设了时，合入之后驱动在后台起一次这条命令（工作目录是主仓库目录，输出追加到 `covey-land/hook.log`），起不来只在 `driver.log` 记一行，不影响合入。命令里的 `{commit}` 换成 `main` 的新提交，`{batch}` 换成这次合入的分支名（逗号分隔），`{tested}` 换成 `1`（全量正是在这个提交上跑过的）或 `0`（全量红过但照样合入，或者搬到了更新的 `main` 上）。用途举例：扩展的安装器跟着 `main` 自动钉版本并上线本机。`git config --unset covey.land-hook` 关掉。
+  - 一批合入时队列里还有别的分支在等，钩子先不起，等这一轮最后一批合入（或后面的批都被打回、队列空了）再起一次：`{commit}` 是那时 `main` 的新提交，`{batch}` 是这期间合入的所有分支，`{tested}` 看最后那批。这样自动发版的测试不再和下一批的全量抢机器，连着几批也只起一轮。等的事记在 `covey-land/hook-pending.json`，驱动中途被停也留给下一个驱动起；最多等 20 分钟（`land.py` 的 `HOOK_DEFER_SECONDS`，约两批），到了就先起一次，免得交卷扎堆时一直不上线。
 
 ### 按改动范围挑测试
 

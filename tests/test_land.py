@@ -1,10 +1,16 @@
 """scripts/land.py (批量合入) on throwaway repositories: a bare origin, a clone and its worktrees as the topics'.
-The clone's scripts/test_map.py is a stand-in: a file breaks_<x> at the root fails test_x, flaky_<x> fails it in a
-full run only, a file STALE makes a full run refuse until `build` rewrote the map."""
+The clone's scripts/test_map.py is a stand-in: a file breaks_<x> at the root or in web/ fails test_x, flaky_<x> fails it
+in a full run only, a file STALE makes a full run refuse until `build` rewrote the map; a full run that passed puts its
+fingerprint (the tracked files outside web/) in $BRIDGE_TEST_LEDGER and skips a tree with the same one, and
+$FAKE_TEST_MAP_CALLS gets a line per call. npm is a stand-in for `npm ci` (a node_modules with the packages the web checks
+want, or, with $FAKE_NPM_CI_FAIL, an error) and the real npm otherwise."""
 
 import fcntl
+import hashlib
 import importlib.util
+import json
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -14,32 +20,61 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import REPO
+from support import REPO, exec_tempdir
 
 spec = importlib.util.spec_from_file_location("land", REPO / "scripts" / "land.py")
 land = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(land)
 
 FAKE_TEST_MAP = '''\
+import hashlib
+import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
 args = sys.argv[1:]
 root = Path(".")
+ledger = os.environ.get("BRIDGE_TEST_LEDGER")
+if os.environ.get("FAKE_TEST_MAP_CALLS"):
+    with open(os.environ["FAKE_TEST_MAP_CALLS"], "a") as calls:
+        calls.write(json.dumps({"args": args, "ledger": ledger}) + "\\n")
 rebuilt = "rebuilt" in (root / "tests" / "test_map.json").read_text()
 if args[0] == "run" and "--full" in args and "--force" not in args and (root / "STALE").exists() and not rebuilt:
     print("refused: a full run on a stale map (test ids)", file=sys.stderr)
     sys.exit(2)
+listed = subprocess.run(["git", "ls-tree", "-r", "HEAD"], capture_output=True, text=True, check=True).stdout
+tree = hashlib.sha256("".join(line for line in listed.splitlines(keepends=True)
+                              if not line.split("\\t")[1].startswith(("web/", "tests/test_map.json"))).encode()).hexdigest()
+done = Path(ledger).read_text().split() if ledger and Path(ledger).exists() else []
+if args[0] == "run" and "--full" in args and "--force" not in args and tree in done:
+    print("skipped, this tree already passed: {} (--force runs anyway)")
+    sys.exit(0)
 if args[0] == "build":
     (root / "tests" / "test_map.json").write_text('{"rebuilt": true}\\n')
 paths = [arg for arg in args[1:] if arg.startswith("tests/")]
-failed = [f"test_{path.name[len('breaks_'):]}" for path in sorted(root.glob("breaks_*"))]
+breakers = sorted([*root.glob("breaks_*"), *root.glob("web/breaks_*")])
+failed = [f"test_{path.name[len('breaks_'):]}" for path in breakers]
 failed = [module for module in failed if not paths or f"tests/{module}.py" in paths]
 if not paths:  # flaky_<x>: test_x fails in a full run only.
     failed += [f"test_{path.name[len('flaky_'):]}" for path in sorted(root.glob("flaky_*"))]
 for module in failed:
     print(f"FAIL: test_y ({module}.C.test_y)", file=sys.stderr)
+if not failed and ("--full" in args or args[0] == "build") and ledger:
+    with open(ledger, "a") as log:
+        log.write(tree + "\\n")
 sys.exit(1 if failed else 0)
+'''
+FAKE_NPM = '''\
+#!/bin/sh
+if [ "$1" = ci ]; then
+  echo "$PWD" >> "$FAKE_NPM_CI_LOG"
+  if [ -n "$FAKE_NPM_CI_FAIL" ]; then echo "npm error network unreachable" >&2; exit 1; fi
+  for pkg in postcss typescript fake-dep; do mkdir -p "node_modules/$pkg" && echo 1 > "node_modules/$pkg/ok"; done
+  exit 0
+fi
+exec {real} "$@"
 '''
 
 
@@ -72,6 +107,29 @@ class LandTest(unittest.TestCase):
         run("remote", "add", "origin", str(origin), cwd=self.clone)
         run("push", "-q", "origin", "main", cwd=self.clone)
         run("fetch", "-q", "origin", cwd=self.clone)
+        # The topic's own ledger, as the shell that hands in has one (the driver keeps another); never the real one.
+        self.env({"BRIDGE_TEST_LEDGER": str(self.root / "topic-ledger.jsonl"),
+                  "FAKE_TEST_MAP_CALLS": str(self.root / "test-map-calls.jsonl"),
+                  "FAKE_NPM_CI_LOG": str(self.root / "npm-ci.log")})
+        real_npm = shutil.which("npm")
+        if real_npm:  # npm ci never reaches a registry here.
+            bin_dir = exec_tempdir()
+            self.addCleanup(bin_dir.cleanup)
+            npm = Path(bin_dir.name) / "npm"
+            npm.write_text(FAKE_NPM.replace("{real}", shlex.quote(real_npm)))
+            npm.chmod(0o755)
+            self.env({"PATH": f"{bin_dir.name}{os.pathsep}{os.environ['PATH']}"})
+
+    def env(self, values):
+        patcher = mock.patch.dict(os.environ, values)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def map_calls(self):
+        """The stand-in test_map.py's calls so far: [(args without --why, the ledger it was given)]."""
+        path = self.root / "test-map-calls.jsonl"
+        calls = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+        return [(call["args"][:call["args"].index("--why")], call["ledger"]) for call in calls]
 
     def commit(self, where, message, **files):
         for name, text in files.items():
@@ -209,13 +267,13 @@ class LandTest(unittest.TestCase):
         """land.suite that, the first time, has someone else push ``files`` to main meanwhile -> (it, its calls)."""
         calls, real = [], land.suite
 
-        def suite(batch, why, paths=(), diff=None):
+        def suite(batch, why, paths=(), diff=None, base=None):
             if not calls:
                 other = self.topic("other")
                 self.commit(other, "main moved", **files)
                 run("push", "-q", "origin", "HEAD:main", cwd=other)
             calls.append(diff or paths)
-            return real(batch, why, paths, diff)
+            return real(batch, why, paths, diff, base)
         return suite, calls
 
     def test_main_moving_over_other_files_meanwhile_takes_the_batch_along_without_a_second_run(self):
@@ -405,13 +463,16 @@ class LandTest(unittest.TestCase):
             d.mkdir(parents=True)
             (d / "ok").write_text("1\n")
 
-        # 1. Changing package-lock.json must reject main clone's stale direct node_modules.
+        # 1. Changing package-lock.json must reject main clone's stale direct node_modules (and, the shared install
+        # failing, say why).
         wt_lock = self.topic("web-lock", **{"web__package-lock.json": '{"name":"w","lockfileVersion":3,"v":2}\n'})
-        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": "",
+                                               "FAKE_NPM_CI_FAIL": "1"}):
             with self.assertRaises(land.LandError) as ctx_lock:
                 land.submit("why", 0, cwd=wt_lock, spawn=False)
         self.assertIn("web/node_modules not found", str(ctx_lock.exception))
         self.assertIn("lockfile mismatch", str(ctx_lock.exception))
+        self.assertIn("npm ci: npm error network unreachable", str(ctx_lock.exception))
 
         # 2. A dangling web/node_modules symlink in a worktree is temporarily replaced with the valid shared
         # node_modules (and restored afterward), and multi-check web repro commands are subshell-wrapped.
@@ -489,7 +550,7 @@ class LandTest(unittest.TestCase):
             # Queue good branch via submit (runs gate with extension smoke) and queue bad branch directly to test batch bisect.
             self.hand_in(good)
             # Queue bad branch bypassing gate to test drive()'s extension bisection.
-            with mock.patch.object(land, "gate"):
+            with mock.patch.object(land, "gate", return_value=None):
                 self.hand_in(bad)
             self.assertEqual(land.drive(cwd=self.clone), 0)
         good_res = self.result("ext-good")
@@ -522,16 +583,16 @@ class LandTest(unittest.TestCase):
         server_ok = self.topic("server-ok", **{"web__server__main.ts": "export const ok = 2;\n"})
         shared_bad = self.topic("shared-bad", **{"web__shared__api.ts": "export const v = 1;\n", "BREAK_SELFHOST": "1\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
-            ran, failed, _, env_err, _ = land.run_web_checks(page_only, "origin/main")
+            ran, failed, _, env_err, _, _ = land.run_web_checks(page_only, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint"], {}, ""))
-            ran, failed, repro, env_err, _ = land.run_web_checks(server_ok, "origin/main")
+            ran, failed, repro, env_err, _, _ = land.run_web_checks(server_ok, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint", "web_selfhost_api"], {}, ""))
             self.assertEqual(repro["web_selfhost_api"], "(cd web && npm run test:selfhost-api)")
             with self.assertRaises(land.LandError) as caught:
                 land.gate(cwd=shared_bad)
             self.assertIn("web_selfhost_api", str(caught.exception))
             self.hand_in(server_ok)
-            with mock.patch.object(land, "gate"):
+            with mock.patch.object(land, "gate", return_value=None):
                 self.hand_in(shared_bad)
             self.assertEqual(land.drive(cwd=self.clone), 0)
         self.assertEqual(self.result("server-ok")["state"], "merged")
@@ -587,7 +648,7 @@ class LandTest(unittest.TestCase):
         # 0. Positive path: editing web/ passes gen-look, all non-build test:* (skipping selfhost-api), and lint.
         wt_web_pass = self.topic("web-pass", **{"web__ok.txt": "clean\n"})
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
-            ran, failed, _, env_err, _ = land.run_web_checks(wt_web_pass, "origin/main")
+            ran, failed, _, env_err, _, _ = land.run_web_checks(wt_web_pass, "origin/main")
             self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_core_tests", "web_lint"], {}, ""))
             self.hand_in(wt_web_pass)
             self.assertEqual(land.drive(cwd=self.clone), 0)
@@ -622,7 +683,7 @@ class LandTest(unittest.TestCase):
         })
         with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
             self.hand_in(wt_wait_ok)
-            with mock.patch.object(land, "gate"):
+            with mock.patch.object(land, "gate", return_value=None):
                 self.hand_in(wt_wait_bad)
             self.assertEqual(land.drive(cwd=self.clone), 0)
         self.assertEqual(self.result("wait-ok")["state"], "merged")
@@ -653,6 +714,178 @@ class LandTest(unittest.TestCase):
             self.assertIsNotNone(proc)
             self.assertEqual(proc.wait(timeout=10), 0)
             self.assertEqual(out.read_text(), real_home)
+
+    # --- what a batch skips, reuses and puts off ----------------------------------------------------------------------
+
+    def web_skeleton(self, lock=None):
+        """main with a web/ whose checks each add a line to $FAKE_WEB_RUNS (look, test, lint) and whose page test wants
+        node_modules/fake-dep; with ``lock``, a package-lock.json of that text -> the runs file."""
+        runs = self.root / "web-runs.log"
+        append = "import fs from 'node:fs';\nfs.appendFileSync(process.env.FAKE_WEB_RUNS, '{}\\n');\n"
+        files = {
+            "web__.gitignore": "node_modules/\n",
+            "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs"}}\n',
+            "web__scripts__gen-look.mjs": append.format("look"),
+            "web__scripts__lint.mjs": append.format("lint"),
+            "web__scripts__sensitivity.test.mjs": (
+                "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+                "test('has dep', () => {\n  fs.appendFileSync(process.env.FAKE_WEB_RUNS, 'test\\n');\n"
+                "  assert.ok(fs.existsSync(new URL('../node_modules/fake-dep/ok', import.meta.url)));\n});\n"),
+        }
+        if lock:
+            files["web__package-lock.json"] = lock
+        self.commit(self.clone, "web skeleton", **files)
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        self.env({"FAKE_WEB_RUNS": str(runs), "COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""})
+        return runs
+
+    def web_runs(self, runs):
+        lines = runs.read_text().split() if runs.exists() else []
+        return {name: lines.count(name) for name in ("look", "test", "lint")}
+
+    def test_a_batch_skipped_as_tested_still_runs_the_modules_that_read_what_it_changed_outside_the_fingerprint(self):
+        # The map: test_ui_rules reads the page, test_other a Python-side file.
+        the_map = {"version": 2, "built_at": "then", "modules": {"test_ui_rules": 1, "test_other": 1},
+                   "sets": [[0], [1]], "files": {"web/page.ts": {"<module>": 0}, "x.txt": {"<module>": 1}}}
+        self.commit(self.clone, "a map", **{"tests__test_map.json": json.dumps(the_map) + "\n", "web__page.ts": "1\n",
+                                             "tests__test_ui_rules.py": "", "tests__test_other.py": ""})
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        self.hand_in(self.topic("a", **{"x.txt": "x\n"}))
+        land.drive(cwd=self.clone)  # The Python side changed: a full run, in the driver's ledger.
+        # Only the page changes, and breaks what reads it: the fingerprint is a tree that passed.
+        self.hand_in(self.topic("b", **{"web__page.ts": "2\n", "web__breaks_ui_rules": ""}))
+        land.drive(cwd=self.clone)
+        kicked = self.result("b")
+        self.assertEqual((kicked["state"], kicked["reason"], kicked["failed"]), ("kicked", "tests", ["test_ui_rules.C.test_y"]))
+        self.assertIn((["run", "--force", "tests/test_ui_rules.py"], str(land.home(self.clone) / "test-ledger.jsonl")),
+                      self.map_calls())
+        # The page fixed: the same skip, the reader runs and passes, the batch lands without a second full run.
+        fixed = self.topic("c", **{"web__page.ts": "3\n"})
+        before = len(self.map_calls())
+        self.hand_in(fixed)
+        land.drive(cwd=self.clone)
+        self.assertEqual(self.result("c")["state"], "merged")
+        self.assertEqual([args for args, _ in self.map_calls()[before:]],
+                         [["run", "--full"], ["run", "--force", "tests/test_ui_rules.py"]])
+
+    def test_the_driver_keeps_its_own_ledger_whoever_handed_in(self):
+        self.hand_in(self.topic("a", **{"x.txt": "x\n"}))
+        self.env({"BRIDGE_TEST_LEDGER": str(self.root / "another-harness-ledger.jsonl")})  # The shell that starts it.
+        self.hand_in(self.topic("b", **{"y.txt": "y\n"}))
+        land.drive(cwd=self.clone)
+        self.assertEqual({ledger for _, ledger in self.map_calls()}, {str(land.home(self.clone) / "test-ledger.jsonl")})
+        self.assertFalse((self.root / "another-harness-ledger.jsonl").exists())
+
+    def test_the_driver_does_not_run_again_the_web_checks_a_hand_in_passed_on_the_same_inputs(self):
+        runs = self.web_skeleton()
+        for package in ("fake-dep",):
+            (self.clone / "web" / "node_modules" / package).mkdir(parents=True)
+            (self.clone / "web" / "node_modules" / package / "ok").write_text("1\n")
+        # 1. One branch on the current main: the batch's tree is the hand-in's, nothing in web/ runs again.
+        self.hand_in(self.topic("page", **{"web__page.ts": "1\n"}))
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        entry = land.queued(land.home(self.clone))[0]["web_checks"]
+        self.assertEqual(entry["passed"], ["web_gen_look", "web_core_tests", "web_lint"])
+        land.drive(cwd=self.clone)
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 1, "lint": 1})
+        self.assertEqual(self.result("page")["web_reused"], ["web_gen_look", "web_core_tests", "web_lint"])
+        # 2. With a branch that changes the bridge's side: web/ is the hand-in's, the whole tree is not. The checks
+        # that read web/ only are reused; the page tests (which read the rest too) run again.
+        self.hand_in(self.topic("page2", **{"web__page.ts": "2\n"}))
+        self.hand_in(self.topic("bridge", **{"covey__x.py": "X = 1\n"}))
+        land.drive(cwd=self.clone)
+        self.assertEqual(self.web_runs(runs), {"look": 2, "test": 3, "lint": 2})
+        self.assertEqual(self.result("page2")["web_reused"], ["web_gen_look", "web_lint"])
+
+    def test_a_failing_quick_check_stops_the_hand_in_before_the_web_checks(self):
+        runs = self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        where = self.topic("taste", **{"web__page.ts": "1\n",
+                                       "scripts__code_taste_check.py": "import sys\nprint('TASTE001 bad')\nsys.exit(1)\n"})
+        with self.assertRaisesRegex(land.LandError, "the web checks did not run yet.*code_taste_check"):
+            land.submit("why", 0, cwd=where, spawn=False)
+        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0})
+
+    def test_hand_ins_share_one_install_of_the_web_dependencies_per_lock_file_and_keep_one_older(self):
+        if not shutil.which("npm"):
+            self.skipTest("npm is not installed")
+        self.web_skeleton(lock='{"v":1}\n')
+        shared = land.home(self.clone) / "web-node-modules"
+        installs = self.root / "npm-ci.log"
+
+        def sha(text):
+            return hashlib.sha256(text.encode()).hexdigest()
+
+        # No node_modules anywhere: the first hand-in installs the shared one, the next uses it.
+        self.hand_in(self.topic("a", **{"web__page.ts": "1\n"}))
+        self.hand_in(self.topic("b", **{"web__page.ts": "2\n"}))
+        self.assertEqual(len(installs.read_text().splitlines()), 1)
+        self.assertEqual((shared / sha('{"v":1}\n') / "node_modules" / ".covey-lock.sha256").read_text().strip(), sha('{"v":1}\n'))
+        self.assertFalse((self.root / "a" / "web" / "node_modules").exists())
+        # New lock files: one install each, the latest older one kept.
+        self.hand_in(self.topic("c", **{"web__package-lock.json": '{"v":2}\n'}))
+        self.hand_in(self.topic("d", **{"web__package-lock.json": '{"v":3}\n'}))
+        self.assertEqual(len(installs.read_text().splitlines()), 3)
+        self.assertEqual(sorted(path.name for path in shared.iterdir() if not path.name.startswith(".") and path.is_dir()),
+                         sorted([sha('{"v":2}\n'), sha('{"v":3}\n')]))
+        # The registry out of reach: said, nothing queued.
+        with mock.patch.dict(os.environ, {"FAKE_NPM_CI_FAIL": "1"}):
+            with self.assertRaisesRegex(land.LandError, "web/node_modules not found.*npm ci: npm error network unreachable"):
+                land.submit("why", 0, cwd=self.topic("e", **{"web__package-lock.json": '{"v":4}\n'}), spawn=False)
+
+    def test_a_branch_handed_in_again_while_its_earlier_copy_is_in_the_batch_stays_queued(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        self.hand_in(where)
+        first = run("rev-parse", "HEAD", cwd=where).strip()
+        real, again = land.assemble, []
+
+        def assemble(state, entries, base, cwd):
+            built = real(state, entries, base, cwd)
+            if not again:  # The topic hands in a second change while the first is in the batch.
+                again.append(True)
+                self.commit(where, "a's second change", **{"y.txt": "y\n"})
+                self.hand_in(where)
+            return built
+        with mock.patch.object(land, "assemble", assemble):
+            land.drive(cwd=self.clone)
+        self.assertEqual(self.main_log(), ["a's second change", "a's change", "start"])
+        merged = self.result("a")
+        self.assertEqual((merged["state"], merged["handed_in"]), ("merged", run("rev-parse", "HEAD", cwd=where).strip()))
+        self.assertNotEqual(merged["handed_in"], first)
+        self.assertEqual(run("for-each-ref", "refs/land", cwd=self.clone), "")
+
+    def hook_lines(self, out, count):
+        for _ in range(200):
+            if out.exists() and len(out.read_text().splitlines()) >= count:
+                break
+            time.sleep(0.05)
+        return out.read_text().splitlines() if out.exists() else []
+
+    def test_with_branches_queued_meanwhile_the_hook_waits_for_the_last_batch_of_the_run(self):
+        out = self.root / "hook.out"
+        run("config", land.HOOK, f"sh -c 'echo {{commit}} {{batch}} {{tested}} >> {out}'", cwd=self.clone)
+        real = land.assemble
+
+        def queue_meanwhile(later):
+            def assemble(state, entries, base, cwd):
+                if later:  # Handed in while this batch runs.
+                    self.hand_in(later.pop())
+                return real(state, entries, base, cwd)
+            return assemble
+
+        self.hand_in(self.topic("a", **{"x.txt": "x\n"}))
+        with mock.patch.object(land, "assemble", queue_meanwhile([self.topic("b", **{"y.txt": "y\n"})])):
+            land.drive(cwd=self.clone)
+        head = run("rev-parse", "origin/main", cwd=self.clone).strip()
+        self.assertEqual(self.hook_lines(out, 1), [f"{head} topic-a,topic-b 1"])
+        self.assertFalse((land.home(self.clone) / "hook-pending.json").exists())
+        # Waited long enough: the next batch does not hold it back any more.
+        self.hand_in(self.topic("c", **{"z.txt": "z\n"}))
+        with mock.patch.object(land, "HOOK_DEFER_SECONDS", 0), \
+                mock.patch.object(land, "assemble", queue_meanwhile([self.topic("d", **{"w.txt": "w\n"})])):
+            land.drive(cwd=self.clone)
+        lines = self.hook_lines(out, 3)
+        self.assertEqual([line.split()[1] for line in lines], ["topic-a,topic-b", "topic-c", "topic-d"])
 
 
 if __name__ == "__main__":

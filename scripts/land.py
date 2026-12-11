@@ -17,7 +17,14 @@ What it does (docs/testing.md 批量合入):
   where only the map conflicts main's map is kept: the map is refreshed once a batch, not once a branch. A branch
   whose commits conflict otherwise goes back (``kicked``) and the batch goes on without it.
 - Then the full suite once for the batch: ``test_map.py run --full``, or ``build`` when the map is stale (it
-  refreshes the map, committed with the batch), with test_map.py's retry of a few failed modules.
+  refreshes the map, committed with the batch), with test_map.py's retry of a few failed modules. The driver keeps its
+  own ledger (LEDGER), whoever's hand-in started it. A full run the ledger skips (its fingerprint, the Python side and the
+  docs, already passed) still runs the modules the map has reading the top-level folders the batch changed (web/ above
+  all), which the fingerprint does not cover.
+- The web checks a branch passed at hand-in are not run again where their inputs are the same in the batch (``web_record``:
+  web/'s tree, or the whole tree for the checks that also read the bridge's code, the lock file and node's version).
+- The web checks' node_modules: the worktree's own, else a shared install per lock file under covey-land (SHARED_WEB_DEPS,
+  ``npm ci`` once per lock, the latest older one kept).
 - Green: a fast-forward push of the batch to main. Main having moved meanwhile, the batch is moved onto it and
   pushed; where the new commits changed the batch's files too, the tests the batch's changes select run on the new
   main first. A move that conflicts, or those tests failing, starts the batch again.
@@ -26,10 +33,11 @@ What it does (docs/testing.md 批量合入):
   failure in, with the tests it breaks, and starts the batch again without it. A failure that does not come back
   where the full run had it is a loaded machine's chance (named as ``flaky``; the batch lands).
 - Before a branch is queued, GATE's seconds-long modules run in its worktree (``gate``), and, when the clone names the
-  deployment's internal-word list (PRIVACY_LIST), privacy_check.py on the files the branch changed: one failing, nothing
-  is queued.
+  deployment's internal-word list (PRIVACY_LIST), privacy_check.py on the files the branch changed, the extension smoke
+  and code_taste_check; the web checks only when those passed: one failing, nothing is queued.
 - Landed: the command ``git config covey.land-hook`` names, if any, starts detached (HOOK, ``fire_hook``): the owner's
-  machine has its release follow main with it (docs/testing.md 批量合入).
+  machine has its release follow main with it (docs/testing.md 批量合入). With more branches queued it waits for the last
+  batch of the run (HOOK_PENDING), so a release does not run its tests next to the next batch's full suite.
 """
 from __future__ import annotations
 
@@ -58,6 +66,17 @@ SANDBOX_HOME_PREFIXES = ("agy-home-", "agy-scratch-", "agy-account-")
 # sets it: unset, nothing runs. Filled in: {commit} (main's new head), {batch} (the names, comma separated) and {tested}
 # (1: this very commit passed the full suite in the batch, 0: it did not, or the batch moved onto a newer main).
 HOOK = "covey.land-hook"
+# What landed since the hook last started (under covey-land): main's head, the batches' names, whether that head was
+# tested and since when the hook waits. A batch that lands with more branches queued leaves the hook to the last batch of
+# the run, but not for longer than HOOK_DEFER_SECONDS (about two batches), so a busy queue still releases.
+HOOK_PENDING = "hook-pending.json"
+HOOK_DEFER_SECONDS = 20 * 60
+# The driver's ledger, under covey-land: whatever hand-in started the driver (topics of different Harnesses keep different
+# ledgers), a tree it ran is a tree it skips.
+LEDGER = "test-ledger.jsonl"
+# test_map.py run's line when the ledger has a passing run on the same fingerprint (covey/ bin/ tests/ scripts/
+# extensions/ and the docs): a batch that changed only what is outside it (web/) is skipped as tested.
+SKIPPED = "skipped, this tree already passed"
 # Seconds-long modules run in the branch's worktree before it is queued (``gate``): most branches sent back were sent back
 # by these (a topic number or a date in a public doc, a path or an address the privacy check knows), each after a whole
 # batch's full run (T1174). A clone without them (a test's) skips the gate.
@@ -118,6 +137,17 @@ WEB_SELFHOST_API_PATHS = ("web/server", "web/shared", "web/scripts/selfhost-api.
 WEB_SELFHOST_API_SCRIPT = "test:selfhost-api"
 WEB_SELFHOST_API_SECONDS = 900  # The build is most of it: about 3 minutes on a shared disk.
 WEB_TEST_FILE_RE = re.compile(r"(scripts/[A-Za-z0-9._-]+\.test\.mjs)")
+# Web checks that read web/ only (gen-look's look.json, eslint/tsc/stylelint, the self-hosted server's build): the hand-in's
+# result holds for a batch with the same web/ tree. The page's tests also run the bridge's python and read tests/ fixtures:
+# theirs holds for the same whole tree only.
+WEB_ONLY_CHECKS = frozenset({"web_gen_look", "web_lint", "web_selfhost_api"})
+# The web checks' node_modules shared by every worktree of the clone, under covey-land: <lock file sha256>/node_modules,
+# one `npm ci` per lock file (one at a time, under SHARED_WEB_DEPS/lock), the latest older one kept for branches still on
+# an older main. A topic's own node_modules is not needed, and removing worktrees does not leave hand-ins without one.
+SHARED_WEB_DEPS = "web-node-modules"
+SHARED_WEB_DEPS_KEPT = 2
+NPM_CI_SECONDS = 900  # npm ci took 197-269 s on the shared disk.
+LOCK_STAMP = ".covey-lock.sha256"  # In a node_modules: the sha256 of the lock file it was installed from.
 GATE_SECONDS = 300
 EXT_SMOKE_SECONDS = 60
 EXT_PACKAGE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -182,6 +212,11 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S%z")
 
 
+def say(text: str) -> None:
+    """A line of the driver's output (covey-land/driver.log) with its time: what a batch reused, ran again or put off."""
+    print(f"{now()} {text}", flush=True)
+
+
 def read(path: Path) -> dict | None:
     try:
         return json.loads(path.read_text())
@@ -200,13 +235,30 @@ def queued(state: Path) -> list[dict]:
     return sorted(entries, key=lambda entry: (entry.get("at", ""), entry["name"]))
 
 
+@contextlib.contextmanager
+def queue_lock(state: Path):
+    """Held while a hand-in replaces a queue file and while a batch's outcome removes one."""
+    with open(state / "queue.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 def finish(state: Path, entry: dict, outcome: str, cwd=None, **facts) -> None:
-    """The entry's result, its queue file and its ref gone (it is merged or back with its topic)."""
-    write(state / "results" / f"{entry['name']}.json",
-          {"name": entry["name"], "branch": entry.get("branch"), "handed_in": entry.get("commit"),
-           "state": outcome, "at": now(), **facts})
-    (state / "queue" / f"{entry['name']}.json").unlink(missing_ok=True)
-    git("update-ref", "-d", f"refs/land/{entry['name']}", cwd=cwd, check=False)
+    """The entry's result, its queue file and its ref gone (it is merged or back with its topic). A branch handed in again
+    while this copy was in the batch keeps the new copy queued, and no result is written for the old one: the topic
+    waits for the new one's."""
+    name = entry["name"]
+    with queue_lock(state):
+        newer = read(state / "queue" / f"{name}.json")
+        if newer and newer["commit"] != entry["commit"]:
+            say(f"{name}: {outcome} at {entry['commit'][:8]}, but handed in again at {newer['commit'][:8]} meanwhile: "
+                "that one stays queued")
+            return
+        write(state / "results" / f"{name}.json",
+              {"name": name, "branch": entry.get("branch"), "handed_in": entry.get("commit"),
+               "state": outcome, "at": now(), **facts})
+        (state / "queue" / f"{name}.json").unlink(missing_ok=True)
+        git("update-ref", "-d", f"refs/land/{name}", entry["commit"], cwd=cwd, check=False)
 
 
 # --- the batch ------------------------------------------------------------------------------------------------------
@@ -285,11 +337,26 @@ def _core_only_env(extra=None) -> dict[str, str]:
     return env
 
 
-def suite(batch: Path, why: str, paths=(), diff=None) -> tuple[bool, set[str], str]:
+def map_readers(batch: Path, paths) -> list[str] | None:
+    """The test modules (as tests/<name>.py) the batch's map has running or reading anything in the top-level folders
+    of ``paths`` (a file at the top: that file); None when the map cannot tell (none, or not of test_map.py's form)."""
+    data = read(batch / MAP)
+    if not data or not {"modules", "sets", "files"} <= data.keys():
+        return None
+    names = list(data["modules"])
+    tops = {path.split("/", 1)[0] + "/" if "/" in path else path for path in paths}
+    picked = {names[index] for file, functions in data["files"].items()
+              if file in tops or any(top.endswith("/") and file.startswith(top) for top in tops)
+              for number in functions.values() for index in data["sets"][number]}
+    return sorted(f"tests/{name}.py" for name in picked if (batch / "tests" / f"{name}.py").is_file())
+
+
+def suite(batch: Path, why: str, paths=(), diff=None, base=None) -> tuple[bool, set[str], str]:
     """The batch's tests -> (passed, the failed test ids, the output's tail). No paths: the full suite, ``build``
-    when the map is stale; paths: those test modules (``run --force``); diff: the modules the changes since that
-    commit select (``run --diff``)."""
-    env = _core_only_env()
+    when the map is stale, and when the ledger skips it as tested, the modules reading what the batch changed since
+    ``base`` outside the ledger's fingerprint (``map_readers``); paths: those test modules (``run --force``); diff: the
+    modules the changes since that commit select (``run --diff``)."""
+    env = _core_only_env({"BRIDGE_TEST_LEDGER": str(home(batch) / LEDGER)})
 
     def run(*args):
         done = subprocess.run([sys.executable, "-B", "scripts/test_map.py", *args, "--why", why], cwd=batch,
@@ -304,6 +371,19 @@ def suite(batch: Path, why: str, paths=(), diff=None) -> tuple[bool, set[str], s
         code, out = run("run", "--full")  # No --force: on a stale map it refuses, and build refreshes the map.
         if code == 2 and "stale map" in out:
             code, out = run("build")
+        elif code == 0 and SKIPPED in out and base:
+            changed = set(git("diff", "--name-only", base, "HEAD", cwd=batch).split()) - {MAP}
+            readers = map_readers(batch, changed)
+            if readers is None:
+                say("full suite skipped as tested, and the map cannot tell what reads the batch's other files: "
+                    "the full suite runs anyway")
+                code, out = run("run", "--full", "--force")
+            elif readers:
+                say(f"full suite skipped as tested (same Python side and docs); the {len(readers)} modules reading "
+                    f"what else the batch changed run: {' '.join(Path(path).stem for path in readers)}")
+                code, out = run("run", "--force", *readers)
+            else:
+                say("full suite skipped as tested; no test module reads what else the batch changed")
     # test_map.py prints the first run's failures, then, when it retried, the retried modules' own: the last say.
     last = out.rfind("retrying the failed module")
     final = out[last:] if last >= 0 else out
@@ -364,7 +444,7 @@ def lock_matches(cand: Path, want_sha: str) -> bool:
     if not want_sha:
         return True
     target = cand.resolve() if cand.is_symlink() else cand
-    stamp = target / ".covey-lock.sha256"
+    stamp = target / LOCK_STAMP
     if stamp.is_file():
         return stamp.read_text(encoding="utf-8").strip() == want_sha
     sibling = target.parent / "package-lock.json"
@@ -373,14 +453,57 @@ def lock_matches(cand: Path, want_sha: str) -> bool:
     return False
 
 
+def install_shared_web_deps(shared: Path, web_dir: Path, sha: str) -> tuple[Path | None, str]:
+    """``npm ci`` of web_dir's package.json and lock file into shared/<sha>/node_modules -> (it, "") or (None, why
+    not). One install at a time: a second caller waits for the first and takes its result. Installed, the installs but
+    the SHARED_WEB_DEPS_KEPT latest used go (the one just made among them)."""
+    shared.mkdir(parents=True, exist_ok=True)
+    target = shared / sha
+    with open(shared / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if valid_node_modules(target / "node_modules", web_dir):
+            return target / "node_modules", ""
+        for left in shared.glob(".*.tmp"):  # An install stopped half way: only the lock's holder installs.
+            shutil.rmtree(left, ignore_errors=True)
+        temp = shared / f".{sha}.tmp"
+        temp.mkdir(exist_ok=True)  # What a removal above left, npm ci clears.
+        for name in ("package.json", "package-lock.json", ".npmrc"):
+            if (web_dir / name).is_file():
+                shutil.copy2(web_dir / name, temp / name)
+        say(f"installing the shared web dependencies for lock file {sha[:12]} in {shared} (npm ci, a few minutes)")
+        began = time.monotonic()
+        try:
+            done = subprocess.run(["npm", "ci", "--no-audit", "--no-fund"], cwd=temp, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=NPM_CI_SECONDS)
+        except subprocess.TimeoutExpired:
+            shutil.rmtree(temp, ignore_errors=True)
+            return None, f"npm ci: no result in {NPM_CI_SECONDS} s"
+        if done.returncode or not valid_node_modules(temp / "node_modules", web_dir):
+            shutil.rmtree(temp, ignore_errors=True)
+            lines = [line for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+            return None, "npm ci: " + ("; ".join(lines[-3:]) or f"exit code {done.returncode}")
+        (temp / "node_modules" / LOCK_STAMP).write_text(sha + "\n")
+        temp.rename(target)
+        say(f"installed the shared web dependencies for lock file {sha[:12]} in {time.monotonic() - began:.0f} s")
+        installs = sorted((path for path in shared.iterdir() if path.is_dir() and not path.name.startswith(".")),
+                          key=lambda path: path.stat().st_mtime, reverse=True)
+        for old in installs[SHARED_WEB_DEPS_KEPT:]:
+            say(f"removing the shared web dependencies for lock file {old.name[:12]} (not used lately)")
+            shutil.rmtree(old, ignore_errors=True)
+    return target / "node_modules", ""
+
+
 def find_web_node_modules(root: Path) -> tuple[Path | None, list[str], Path]:
-    """Locate a usable web/node_modules directory for ``root`` without scanning arbitrary data trees."""
+    """Locate a usable web/node_modules directory for ``root`` without scanning arbitrary data trees: the worktree's own,
+    COVEY_WEB_NODE_MODULES, the main checkout's, the clone's shared install for this lock file (made with ``npm ci``
+    when there is none yet), next to COVEY_WEB_SELFHOST_DIR, and only when installing failed, another worktree's."""
     web_dir = root / "web"
     common = Path(git("rev-parse", "--git-common-dir", cwd=root).strip())
     common = (root / common).resolve() if not common.is_absolute() else common
     main_clone = common.parent
     lock_file = web_dir / "package-lock.json"
     want_sha = hashlib.sha256(lock_file.read_bytes()).hexdigest() if lock_file.is_file() else ""
+    shared = common / STATE / SHARED_WEB_DEPS
     checked: list[str] = []
 
     direct: list[Path] = [web_dir / "node_modules"]
@@ -388,7 +511,8 @@ def find_web_node_modules(root: Path) -> tuple[Path | None, list[str], Path]:
     if env_nm:
         direct.append(Path(env_nm))
     direct.append(main_clone / "web" / "node_modules")
-    direct.append(common / STATE / "web-node-modules")
+    if want_sha:
+        direct.append(shared / want_sha / "node_modules")
     selfhost = os.environ.get("COVEY_WEB_SELFHOST_DIR", "").strip()
     if selfhost:
         direct.append(Path(selfhost).resolve().parent / "node_modules")
@@ -402,12 +526,21 @@ def find_web_node_modules(root: Path) -> tuple[Path | None, list[str], Path]:
         if valid_node_modules(cand, web_dir):
             if lock_matches(cand, want_sha):
                 checked.append(key)
+                if cand.parent.parent == shared:
+                    os.utime(cand.parent)  # Used lately: kept when a newer lock file's install clears older ones.
                 return cand, checked, main_clone
             checked.append(f"{key} (lockfile mismatch)")
         else:
             checked.append(key)
 
-    # Check only git-registered worktrees of this clone, preferring real directories with matching lockfile sha256.
+    if want_sha and shutil.which("npm"):
+        installed, why_not = install_shared_web_deps(shared, web_dir, want_sha)
+        if installed:
+            return installed, checked, main_clone
+        checked.append(f"{shared / want_sha} ({why_not})")
+
+    # Only when installing failed (no registry, say): git-registered worktrees of this clone, preferring real
+    # directories with matching lockfile sha256. Listing them takes seconds with hundreds of worktrees.
     real_matches: list[Path] = []
     link_matches: list[Path] = []
     wt_out = git("worktree", "list", "--porcelain", cwd=root, check=False)
@@ -539,12 +672,14 @@ def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
     return web_changed, bridge_changed, server_changed
 
 
-def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple[list[str], dict[str, str], dict[str, str], str, str]:
+def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset()
+                   ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str]]:
     """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint, and the self-hosted API test when the
-    server changed) using local or shared node_modules."""
+    server changed) using local or shared node_modules -> (ran, failed: why, repro commands, why they could not run,
+    the output's tail, the wanted ones left out as ``skip`` names them: their result is reused)."""
     web_dir = root / "web"
     if not (web_dir / "scripts").is_dir():
-        return [], {}, {}, "", ""
+        return [], {}, {}, "", "", []
 
     web_changed = False
     bridge_guard_changed = False
@@ -552,7 +687,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
     if only is None:
         web_changed, bridge_guard_changed, server_changed = web_trigger_scope(root, base)
         if not web_changed and not bridge_guard_changed:
-            return [], {}, {}, "", ""
+            return [], {}, {}, "", "", []
 
     gen_look = web_dir / "scripts" / "gen-look.mjs"
     pkg: dict | None = None
@@ -586,13 +721,18 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
         want_view_guards = bool(view_guard_tests) and "web_view_guards" in only and not want_tests
         want_lint = has_lint and "web_lint" in only
         want_selfhost_api = has_selfhost_api and "web_selfhost_api" in only
+    wanted = {"web_gen_look": want_look, "web_core_tests": want_tests, "web_view_guards": want_view_guards,
+              "web_lint": want_lint, "web_selfhost_api": want_selfhost_api}
+    reused = [name for name, want in wanted.items() if want and name in skip]
+    want_look, want_tests, want_view_guards, want_lint, want_selfhost_api = (
+        want and name not in skip for name, want in wanted.items())
     if not (want_look or want_tests or want_view_guards or want_lint or want_selfhost_api):
-        return [], {}, {}, "", ""
+        return [], {}, {}, "", "", reused
 
     if not shutil.which("node"):
-        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", ""
+        return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", "", []
     if (want_lint or want_selfhost_api) and not shutil.which("npm"):
-        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", ""
+        return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", "", []
 
     shared: Path | None = None
     if want_tests or want_view_guards or want_lint or want_selfhost_api:
@@ -600,9 +740,9 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
         if shared is None:
             hint = f"cd {main_clone / 'web'} && npm ci --no-audit --no-fund"
             return ([], {}, {},
-                    f"web/node_modules not found (checked {', '.join(checked[:6])}); "
+                    f"web/node_modules not found (checked {', '.join(checked)}); "
                     f"install shared dependencies once with `{hint}` or set COVEY_WEB_NODE_MODULES",
-                    "")
+                    "", reused)
 
     ran: list[str] = []
     failed: dict[str, str] = {}
@@ -661,7 +801,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
                     failing = [line for line in lines if line.lstrip().startswith("✖")]
                     failed[check_name] = "; ".join((failing or lines)[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
-    return ran, failed, repro, "", "\n".join(tails[-30:])
+    return ran, failed, repro, "", "\n".join(tails[-30:]), reused
 
 
 def _ext_package_root(folder: Path) -> Path:
@@ -906,7 +1046,11 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                     entries.append(entry)
             if not entries:
                 (state / "driver.json").unlink(missing_ok=True)
-                return 0
+                return 0  # The hook for what landed starts on the way out (finally).
+            pending = read(state / HOOK_PENDING)
+            if pending and time.time() - pending["since"] >= HOOK_DEFER_SECONDS:
+                say(f"the hook waited {HOOK_DEFER_SECONDS // 60} min for the queue to empty: it starts now")
+                start_pending_hook(state, cwd)
             names = [entry["name"] for entry in entries]
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "assembling"})
@@ -916,6 +1060,9 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
             names = [entry["name"] for entry, _ in applied]
             why = f"{why_prefix}：{'、'.join(names)}"
             notes = {}
+            say(f"batch {', '.join(names)} on {base[:8]}")
+            # Quick checks first (seconds), each one failing sends its branch back before the minutes of the web
+            # checks and the full suite run.
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "batch gates"})
             gate_env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(batch), os.environ.get("PYTHONPATH")]))})
@@ -930,57 +1077,6 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                            failed=["code_taste_check"], tail=taste_tail or detail,
                            note="整批合并复验时 code_taste_check --strict 未通过，二分下来是这个分支带进来的；修好后重新交卷")
                     continue
-                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
-            _, web_failed, _, web_env_err, web_tail = run_web_checks(batch, base)
-            if web_env_err:
-                touched_web = [entry for entry, _ in applied
-                               if git("diff", "--name-only", f"{base}...{entry['commit']}", "--",
-                                      "web", *WEB_BRIDGE_GUARD_PATHS, cwd=cwd, check=False).strip()]
-                for entry in (touched_web or [entry for entry, _ in applied]):
-                    finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
-                           tail=web_env_err, note=web_env_err)
-                continue
-            if web_failed:
-                failed_kinds = set(web_failed)
-                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
-                _, on_main_web, _, _, _ = run_web_checks(batch, base, only=failed_kinds)
-                if failed_kinds & set(on_main_web):
-                    notes["mains_own_web"] = sorted(failed_kinds & set(on_main_web))
-                remaining_web = failed_kinds - set(on_main_web)
-                if remaining_web:
-                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
-                                                  "phase": "bisecting web"})
-                    found = bisect_applied(batch, applied, lambda: set(run_web_checks(batch, base, only=remaining_web)[1]))
-                    if found:
-                        index, breaks = found
-                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="web", failed=sorted(breaks),
-                               tail=web_tail, note="整批合并复验时前端门禁未通过，二分下来是这个分支带进来的；修好后重新交卷")
-                        continue
-                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
-            write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
-                                          "phase": "full suite"})
-            passed, failed, tail = suite(batch, why)
-            if not passed:
-                if not failed:  # Red without a test id (a crash before any test): the batch cannot land.
-                    for entry, _ in applied:
-                        finish(state, entry, "kicked", cwd=cwd, reason="red", tail=tail,
-                               note="整批全量红了，但认不出是哪个测试；单独跑全量看看")
-                    continue
-                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
-                _, on_main, _ = suite(batch, f"{why}：main 本身", modules(failed))
-                if failed & on_main:
-                    notes["mains_own"] = sorted(failed & on_main)
-                failed -= on_main
-                if failed:
-                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
-                                                  "phase": "bisecting"})
-                    found = culprit(batch, applied, failed, why)
-                    if found:
-                        index, breaks = found
-                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="tests", failed=sorted(breaks),
-                               tail=tail, note="整批全量里这些测试失败，二分下来是这个分支带进来的；修好后重新交卷")
-                        continue
-                    notes["flaky"] = sorted(failed)  # Failed in the full run only, not again.
                 git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
                                           "phase": "extension check"})
@@ -1004,6 +1100,65 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
                                note="整批合并复验时扩展校验未通过，二分下来是这个分支带进来的；修好后重新交卷")
                         continue
                     git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
+            write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                          "phase": "web checks"})
+            web_ran, web_failed, _, web_env_err, web_tail, web_reused = run_web_checks(
+                batch, base, skip=reusable_web_checks(batch, applied))
+            if web_reused:
+                notes["web_reused"] = web_reused
+                say(f"web checks passed at hand-in on the same inputs, not run again: {', '.join(web_reused)}")
+            if web_ran:
+                say(f"web checks run: {', '.join(web_ran)}")
+            if web_env_err:
+                touched_web = [entry for entry, _ in applied
+                               if git("diff", "--name-only", f"{base}...{entry['commit']}", "--",
+                                      "web", *WEB_BRIDGE_GUARD_PATHS, cwd=cwd, check=False).strip()]
+                for entry in (touched_web or [entry for entry, _ in applied]):
+                    finish(state, entry, "kicked", cwd=cwd, reason="web_env", failed=["web_env"],
+                           tail=web_env_err, note=web_env_err)
+                continue
+            if web_failed:
+                failed_kinds = set(web_failed)
+                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
+                on_main_web = run_web_checks(batch, base, only=failed_kinds)[1]
+                if failed_kinds & set(on_main_web):
+                    notes["mains_own_web"] = sorted(failed_kinds & set(on_main_web))
+                remaining_web = failed_kinds - set(on_main_web)
+                if remaining_web:
+                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                                  "phase": "bisecting web"})
+                    found = bisect_applied(batch, applied, lambda: set(run_web_checks(batch, base, only=remaining_web)[1]))
+                    if found:
+                        index, breaks = found
+                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="web", failed=sorted(breaks),
+                               tail=web_tail, note="整批合并复验时前端门禁未通过，二分下来是这个分支带进来的；修好后重新交卷")
+                        continue
+                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
+            write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                          "phase": "full suite"})
+            passed, failed, tail = suite(batch, why, base=base)
+            if not passed:
+                if not failed:  # Red without a test id (a crash before any test): the batch cannot land.
+                    for entry, _ in applied:
+                        finish(state, entry, "kicked", cwd=cwd, reason="red", tail=tail,
+                               note="整批全量红了，但认不出是哪个测试；单独跑全量看看")
+                    continue
+                git("checkout", "-q", "--detach", "-f", base, cwd=batch)
+                _, on_main, _ = suite(batch, f"{why}：main 本身", modules(failed))
+                if failed & on_main:
+                    notes["mains_own"] = sorted(failed & on_main)
+                failed -= on_main
+                if failed:
+                    write(state / "driver.json", {"pid": os.getpid(), "at": now(), "base": base, "batch": names,
+                                                  "phase": "bisecting"})
+                    found = culprit(batch, applied, failed, why)
+                    if found:
+                        index, breaks = found
+                        finish(state, applied[index][0], "kicked", cwd=cwd, reason="tests", failed=sorted(breaks),
+                               tail=tail, note="整批全量里这些测试失败，二分下来是这个分支带进来的；修好后重新交卷")
+                        continue
+                    notes["flaky"] = sorted(failed)  # Failed in the full run only, not again.
+                git("checkout", "-q", "--detach", "-f", applied[-1][1], cwd=batch)
             if git("status", "--porcelain", "--", MAP, cwd=batch).strip():
                 git("add", "--", MAP, cwd=batch)
                 git("commit", "-q", "-m", f"Test map rebuilt for the batch of {', '.join(names)}", cwd=batch)
@@ -1015,11 +1170,27 @@ def drive(cwd=None, why_prefix="批量合入") -> int:
             for entry, commit in applied:  # Moved onto a newer main, the entries' own commits have new ids.
                 finish(state, entry, "merged", cwd=cwd, commit=head if moved_onto else commit, batch=names,
                        **({**notes, "moved_onto_newer_main": True} if moved_onto else notes))
-            fire_hook(state, head, names, tested=passed and not moved_onto, cwd=cwd)
+            earlier = read(state / HOOK_PENDING) or {"batch": [], "since": time.time()}
+            write(state / HOOK_PENDING, {"commit": head, "batch": earlier["batch"] + names,
+                                         "tested": passed and not moved_onto, "since": earlier["since"]})
+            if waiting := queued(state):
+                say(f"landed {head[:8]}; the hook waits for the {len(waiting)} branch(es) queued meanwhile: "
+                    "the last batch of the run starts it")
     finally:
+        start_pending_hook(state, cwd)
         with contextlib.suppress(OSError):
             fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
+
+
+def start_pending_hook(state: Path, cwd=None) -> None:
+    """Start the hook for what landed since it last started (HOOK_PENDING), if anything did: main's head then, all those
+    batches' names. The file goes once the hook is started, so a driver stopped before that leaves it to the next."""
+    pending = read(state / HOOK_PENDING)
+    if not pending:
+        return
+    fire_hook(state, pending["commit"], pending["batch"], tested=pending["tested"], cwd=cwd)
+    (state / HOOK_PENDING).unlink(missing_ok=True)
 
 
 def changed(old, new, cwd) -> set[str]:
@@ -1045,16 +1216,15 @@ def push(batch: Path, base: str, cwd, why: str, tries=3) -> tuple[str, bool] | N
         if rebased.returncode:
             git("rebase", "--abort", cwd=batch, check=False)
             return None
-        if both:
-            if not suite(batch, f"{why}：搬到新 main（同改了 {'、'.join(sorted(both)[:3])}）", diff=moved)[0]:
-                return None
+        if both:  # Quick checks first, as in drive.
             gate_env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(batch), os.environ.get("PYTHONPATH")]))})
-            if run_taste_check(batch, moved, gate_env)[1]:
+            if run_taste_check(batch, moved, gate_env)[1] or run_extension_checks(batch, cwd)[1]:
                 return None
-            _, web_failed, _, web_env_err, _ = run_web_checks(batch, moved)
+            _, web_failed, _, web_env_err, _, _ = run_web_checks(batch, moved)
             if web_failed or web_env_err:
                 return None
-            if run_extension_checks(batch, cwd)[1]:
+            shown = "、".join(sorted(both)[:3]) + (f" 等 {len(both)} 个文件" if len(both) > 3 else "")
+            if not suite(batch, f"{why}：搬到新 main（同改了 {shown}）", diff=moved)[0]:
                 return None
         base, moved_onto = moved, True
     return None
@@ -1089,9 +1259,39 @@ def start_driver(state: Path, cwd=None) -> None:
     log.close()
 
 
-def gate(cwd=None) -> None:
-    """Run GATE's modules, the internal-word check of the changed files, code_taste_check --strict, and conditional web/
-    checks in the branch's worktree."""
+def web_record(root: Path) -> dict:
+    """What a web check's result depends on at ``root``'s HEAD (WEB_ONLY_CHECKS: ``web_tree``; the others: ``tree``,
+    the whole of it), with the lock file's sha256 and node's version."""
+    lock = root / "web" / "package-lock.json"
+    node = subprocess.run(["node", "--version"], capture_output=True, text=True).stdout.strip() if shutil.which("node") else ""
+    return {"web_tree": git("rev-parse", "HEAD:web", cwd=root, check=False).strip(),
+            "tree": git("rev-parse", "HEAD^{tree}", cwd=root).strip(),
+            "lock": hashlib.sha256(lock.read_bytes()).hexdigest() if lock.is_file() else "", "node": node}
+
+
+def reusable_web_checks(batch: Path, applied) -> set[str]:
+    """The web checks a branch of the batch passed at hand-in (its queue entry's ``web_checks``) on the inputs the batch
+    has now: those the driver does not run again."""
+    here = web_record(batch)
+    if not here["node"] or not here["web_tree"]:
+        return set()
+    reused = set()
+    for entry, _ in applied:
+        done = entry.get("web_checks")  # None: no web check ran at hand-in, or an older land.py queued it.
+        if not done or (done["node"], done["lock"]) != (here["node"], here["lock"]):
+            continue
+        for check in done["passed"]:
+            key = "web_tree" if check in WEB_ONLY_CHECKS else "tree"
+            if done[key] == here[key]:
+                reused.add(check)
+    return reused
+
+
+def gate(cwd=None) -> dict | None:
+    """Run GATE's modules, the internal-word check of the changed files, the extension smoke and code_taste_check
+    --strict in the branch's worktree, then, when they all passed, the conditional web/ checks (minutes, not seconds:
+    a branch that fails a quick check does not wait for them). -> the web checks' record for the queue entry
+    (``web_record`` and ``passed``), None when none ran."""
     root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
     taste_script = root / "scripts" / "code_taste_check.py"
@@ -1101,7 +1301,7 @@ def gate(cwd=None) -> None:
     web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
     if (not names and not taste_script.is_file() and not (denylist and (root / "scripts" / "privacy_check.py").is_file())
             and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir())):
-        return
+        return None
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -1110,12 +1310,31 @@ def gate(cwd=None) -> None:
     failed_py: list[str] = []
     repro_cmds: list[str] = []
     ran_names = list(names)
+
+    def refuse(later=""):
+        repro = f" (reproduce with `{' && '.join(repro_cmds)}`, fix, commit, hand in again)" if repro_cmds else ""
+        raise LandError(f"the hand-in checks failed, nothing was queued{repro}{later}: " + " | ".join(failed))
+
     ran_privacy, privacy_err, privacy_repro = run_privacy_words(root, base_ref, env, denylist)
     if ran_privacy:
         ran_names.append("privacy_check --since")
         if privacy_err:
             failed.append(f"privacy_check: {privacy_err}")
             repro_cmds.append(privacy_repro)
+
+    ext_summary, ext_err, _ = run_extension_checks(root, cwd)
+    if ext_summary.get("status") != "skipped":
+        ran_names.append(f"extension_smoke({','.join(ext_summary['packages'])})")
+        if ext_err:
+            failed.append(f"extension_smoke: {ext_err}")
+
+    ran_taste, taste_err, _ = run_taste_check(root, base_ref, env)
+    if ran_taste:
+        ran_names.append("code_taste_check")
+        if taste_err:
+            failed.append(f"code_taste_check: {taste_err}")
+            repro_cmds.append(f"python3 -B scripts/code_taste_check.py --base {base_ref} --strict")
+
     for name, run in zip(names, runs):
         try:
             out, _ = run.communicate(timeout=GATE_SECONDS)
@@ -1131,15 +1350,10 @@ def gate(cwd=None) -> None:
             failed.append(f"{name}: " + ("; ".join(lines[:5]) or out.strip().splitlines()[-1:][0] if out.strip() else "failed"))
     if failed_py:
         repro_cmds.append("python3 -B scripts/test_map.py run --why ... " + " ".join(f"tests/{n}.py" for n in failed_py))
+    if failed:
+        refuse("; the web checks did not run yet" if web_changed or bridge_guard_changed else "")
 
-    ran_taste, taste_err, _ = run_taste_check(root, base_ref, env)
-    if ran_taste:
-        ran_names.append("code_taste_check")
-        if taste_err:
-            failed.append(f"code_taste_check: {taste_err}")
-            repro_cmds.append(f"python3 -B scripts/code_taste_check.py --base {base_ref} --strict")
-
-    web_ran, web_failed, web_repro, web_env_err, _ = run_web_checks(root, base_ref)
+    web_ran, web_failed, web_repro, web_env_err, _, _ = run_web_checks(root, base_ref)
     ran_names.extend(web_ran)
     if web_env_err:
         failed.append(f"web_env: {web_env_err}")
@@ -1147,17 +1361,10 @@ def gate(cwd=None) -> None:
         failed.append(f"{check_name}: {detail}")
         if check_name in web_repro:
             repro_cmds.append(web_repro[check_name])
-
-    ext_summary, ext_err, _ = run_extension_checks(root, cwd)
-    if ext_summary.get("status") != "skipped":
-        ran_names.append(f"extension_smoke({','.join(ext_summary['packages'])})")
-        if ext_err:
-            failed.append(f"extension_smoke: {ext_err}")
-
     if failed:
-        repro = f" (reproduce with `{' && '.join(repro_cmds)}`, fix, commit, hand in again)" if repro_cmds else ""
-        raise LandError(f"the hand-in checks failed, nothing was queued{repro}: " + " | ".join(failed))
+        refuse()
     print(f"hand-in checks passed: {', '.join(ran_names)}", flush=True)
+    return {**web_record(root), "passed": web_ran} if web_ran else None
 
 
 def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
@@ -1173,10 +1380,13 @@ def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
         raise LandError("the branch has merge commits: rebase it on origin/main instead")
     if not own_commits(entry, f"{REMOTE}/{MAIN}", cwd):
         raise LandError(f"nothing to land: {name} has no commit that {REMOTE}/{MAIN} lacks")
-    gate(cwd)
-    git("update-ref", f"refs/land/{name}", commit, cwd=cwd)
-    (state / "results" / f"{name}.json").unlink(missing_ok=True)
-    write(state / "queue" / f"{name}.json", entry)
+    web_checks = gate(cwd)
+    if web_checks:  # The driver does not run these again on the same inputs (reusable_web_checks).
+        entry["web_checks"] = web_checks
+    with queue_lock(state):
+        git("update-ref", f"refs/land/{name}", commit, cwd=cwd)
+        (state / "results" / f"{name}.json").unlink(missing_ok=True)
+        write(state / "queue" / f"{name}.json", entry)
     print(f"handed in {name} at {commit[:8]} ({len(queued(state))} in the queue)")
     if spawn:
         start_driver(state, cwd)
