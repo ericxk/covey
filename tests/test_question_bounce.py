@@ -36,8 +36,9 @@ class GateTest(unittest.TestCase):
         self.assertEqual(bounce.labels, ("先合主干再补文档",))
         self.assertIn("“先合主干再补文档”", bounce.prompt())
         self.assertIn("更新检查点 questions", bounce.prompt())
-        self.assertIn("project_ask", bounce.prompt(lead=True))
-        self.assertNotIn("检查点", bounce.prompt(lead=True))
+        self.assertIn("project_ask", bounce.prompt(question_gate.LEAD))
+        self.assertNotIn("检查点", bounce.prompt(question_gate.LEAD))
+        self.assertIn("同一个提问工具", bounce.prompt(question_gate.NATIVE))
 
     def test_a_cost_or_a_reason_in_the_description_lets_the_card_go(self):
         for words in ("不选的话文档会落后一版", "避免两个话题改同一处", "否则要返工两次"):
@@ -99,7 +100,7 @@ class GenerationTest(unittest.TestCase):
     def test_a_second_run_that_never_replies_leaves_the_first_reply_authorizable(self):
         first = self.run_once(ReplyState({}, self.job.bridge_run_id, self.publish), "第一条")
         start = current_generation(self.ctx, self.job, "codex")
-        held = HeldReplies(self.publish, start)
+        held = HeldReplies(self.publish, start, SID)
         self.run_once(ReplyState({START_GENERATION: start}, self.job.bridge_run_id, held), "")
         self.assertFalse(held.flushed)
         self.assertIs(self.job.verified_reply, first)
@@ -108,23 +109,32 @@ class GenerationTest(unittest.TestCase):
     def test_a_second_run_that_replies_takes_the_first_ones_place(self):
         first = self.run_once(ReplyState({}, self.job.bridge_run_id, self.publish), "第一条")
         start = current_generation(self.ctx, self.job, "codex")
-        held = HeldReplies(self.publish, start)
+        held = HeldReplies(self.publish, start, SID)
         second = self.run_once(ReplyState({START_GENERATION: start}, self.job.bridge_run_id, held), "第二条")
         self.assertTrue(held.flushed)
         self.assertEqual(second.generation, start + 1)
         self.assertFalse(authorize_verified_reply(self.ctx, self.job, "codex", first, self.outcome(first)))
         self.assertTrue(authorize_verified_reply(self.ctx, self.job, "codex", second, self.outcome(second)))
 
+    def test_a_reply_from_another_session_is_refused_and_the_first_reply_stays(self):
+        first = self.run_once(ReplyState({}, self.job.bridge_run_id, self.publish), "第一条")
+        start = current_generation(self.ctx, self.job, "codex")
+        held = HeldReplies(self.publish, start, "22222222-2222-4333-8444-555555555555")
+        with self.assertRaises(ReplyError):
+            self.run_once(ReplyState({START_GENERATION: start}, self.job.bridge_run_id, held), "新会话里的回复")
+        self.assertFalse(held.flushed)
+        self.assertTrue(authorize_verified_reply(self.ctx, self.job, "codex", first, self.outcome(first)))
+
     def test_a_run_that_does_not_start_at_the_stores_generation_is_refused_and_the_first_reply_stays(self):
         first = self.run_once(ReplyState({}, self.job.bridge_run_id, self.publish), "第一条")
-        held = HeldReplies(self.publish, current_generation(self.ctx, self.job, "codex"))
+        held = HeldReplies(self.publish, current_generation(self.ctx, self.job, "codex"), SID)
         with self.assertRaises(ReplyError):
             self.run_once(ReplyState({}, self.job.bridge_run_id, held), "第二条")
         self.assertFalse(held.flushed)
         self.assertTrue(authorize_verified_reply(self.ctx, self.job, "codex", first, self.outcome(first)))
 
 
-def finished(text, sid, *, error=False):
+def finished(text, sid, error=False):
     reply = VerifiedRootReply("claude", str(uuid.uuid4()), sid, ("u",), ("m",), text)
     if error:
         return RunResult(text, sid, True, outcome=ExecutionOutcome("failed", "transport_error", True, True, True, False, ""))
@@ -201,6 +211,45 @@ class RunsTest(UnifiedCase):
         self.assertEqual(result.text, "改好了，有一处要你定。")
         self.assertEqual(self.job.question_bounce["how"], question_bounce.KEPT)
 
+    def test_when_the_first_reply_stays_so_do_its_card_and_its_session_only_if_the_second_run_ended_cleanly(self):
+        first_card = [choice("改成蓝色（推荐）", "")]
+        self.ask(first_card)
+
+        def half_done(request):
+            self.ask([])  # It took the card away, then failed before it wrote a reply.
+            return finished("出错了", "sid-1", error=True)
+
+        result, _ = self.run_with(half_done)
+        self.assertEqual(result.text, "改好了，有一处要你定。")
+        self.assertEqual(json.loads(self.cp.read_text())["questions"], first_card)
+        self.assertTrue(result.outcome.resume_allowed)  # The failed run confirmed its identity and cleanup.
+        self.job.question_bounce = {}
+        self.ask(first_card)
+        stopped, _ = self.run_with(lambda request: (self.job.cancel_event.set(), finished("停了", "sid-1", error=True))[1])
+        self.assertFalse(stopped.outcome.resume_allowed)  # Stopped: no card is registered, the next turn opens a new session.
+        self.assertEqual(stopped.text, "改好了，有一处要你定。")
+
+    def test_a_second_run_in_a_new_session_lets_it_go_and_keeps_the_first_reply_and_the_first_prompt(self):
+        self.ask([choice("改成蓝色（推荐）", "")])
+        events = []
+        self.callbacks = RunCallbacks(event=lambda kind, data, control: events.append(kind))
+
+        def elsewhere(request):
+            request.callbacks.event("prompt_read", {"uuid": "u2", "session_id": "sid-2"}, None)
+            request.callbacks.event("tool", {}, None)
+            self.job.native_session_claims.add("sid-2")  # As observe_session claims what the backend reports.
+            request.callbacks.verified_reply(None)
+            request.callbacks.verified_reply(VerifiedRootReply("claude", self.job.bridge_run_id, "sid-2", ("u",), ("m",), "答非所问", 2))
+            return finished("答非所问", "sid-2")
+
+        with mock.patch.object(question_bounce, "finish_native_session") as let_go:
+            result, _ = self.run_with(elsewhere)
+        self.assertEqual(result.text, "改好了，有一处要你定。")
+        self.assertEqual(self.job.question_bounce["how"], question_bounce.KEPT)
+        let_go.assert_called_once_with(self.ctx, "claude", "sid-2", self.job.bridge_run_id, False)
+        self.assertNotIn("sid-2", self.job.native_session_claims)
+        self.assertEqual(events, ["tool"])  # The second run's prompt is not recorded over the first's.
+
     def test_a_high_risk_card_or_a_good_one_goes_as_it_is_and_a_card_goes_back_once_a_job(self):
         for questions in ([choice("部署到本机（推荐）", "")], [choice("改成蓝色（推荐）", "否则和别处不一致")]):
             with self.subTest(questions=questions):
@@ -237,7 +286,13 @@ class NativeTest(Case):
         self.assertEqual(request, "req-1")
         self.assertTrue(reason.startswith("[Bridge 退回问题卡]"))
         self.assertEqual(find_job_record(self.state, job.message_id)[question_gate.FIELD],
-                         {"reasons": ["cost"], "how": "refused"})
+                         {"reasons": ["cost"], "how": "refused", "request": "req-1"})
+        self.assertIn("同一个提问工具", reason)
+        replay = Rpc()  # The same event again, to a Bridge that restarted: neither refused again nor asked.
+        saved, calls = self.ask(self.native(), make_job(message_id=job.message_id, topic_id=job.topic_id, chat_id=job.chat_id,
+                                                        job_id=job.job_id, checkpoint_path=job.checkpoint_path),
+                                [choice("改成蓝色（推荐）", "")], replay)
+        self.assertEqual((saved, calls, replay.refused), ([], [], []))
         again = Rpc()
         saved, calls = self.ask(self.native(), job, [choice("改成蓝色（推荐）", "")], again, request="req-2")
         self.assertEqual(again.refused, [])

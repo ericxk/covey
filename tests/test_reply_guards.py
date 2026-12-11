@@ -106,7 +106,7 @@ class FactCheckTest(unittest.TestCase):
     def test_a_reply_naming_nothing_is_not_kept_and_a_devices_files_are_not_looked_for_here(self):
         self.assertEqual(fact_check.check("好的，我想想。"), {})
         found = fact_check.check("改了 core/gone.py", workdir=str(self.root), device=True)
-        self.assertNotIn("files", found)
+        self.assertEqual(found["files"], {"named": 0, "unfound": []})
 
     def test_the_finding_goes_on_the_jobs_record(self):
         state = self.root / "state"

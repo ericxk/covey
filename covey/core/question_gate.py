@@ -29,6 +29,7 @@ from covey.core.reply_check import DETAILS_RE, strip_code
 
 COST, PLAN = "cost", "plan"
 FIELD = "question_bounce"  # A job record's (and a job's): {"reasons": [COST, PLAN], "how": what came of it}.
+CHECKPOINT, LEAD, NATIVE = "checkpoint", "lead", "native"  # How a card was asked (``Bounce.prompt``).
 COST_MIN_CHARS = 6  # A description shorter than this, blanks left out, says no cost.
 PLAN_MIN_CHARS = 300  # A reply's visible prose under this has not given a plan.
 LABELS_SHOWN = 3
@@ -49,8 +50,9 @@ class Bounce:
     reasons: tuple[str, ...]
     labels: tuple[str, ...] = ()
 
-    def prompt(self, *, lead: bool = False) -> str:
-        """What the turn is told. ``lead``: a project's lead, who asks with project_ask and writes no checkpoint."""
+    def prompt(self, to: str = CHECKPOINT) -> str:
+        """What the turn is told: ``to`` says how it asked (CHECKPOINT, a topic's checkpoint; LEAD, a project's lead's
+        project_ask; NATIVE, the Harness's own question tool, refused in the turn)."""
         fix = []
         if PLAN in self.reasons:
             fix.append("用户要的是方案，这一轮的回复还没给：先在回复里写出完整方案（推荐做法、依据、代价和风险、备选），"
@@ -60,8 +62,8 @@ class Bounce:
             more = f"等 {len(self.labels)} 个" if len(self.labels) > LABELS_SHOWN else ""
             fix.append(f"推荐项{shown}{more}的 description 没写不选它的代价：补一句不选它会怎样；"
                        "能撤回的小事直接按推荐做，从问题里拿掉。")
-        where = ("改好后重新调用 project_ask。" if lead else
-                 "改好后更新检查点 questions，再把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。")
+        where = {LEAD: "改好后重新调用 project_ask。", NATIVE: "改好后用同一个提问工具重新问，回复不用重写。",
+                 CHECKPOINT: "改好后更新检查点 questions，再把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。"}[to]
         return "[Bridge 退回问题卡] 这张问题卡还没发给用户。" + "".join(fix) + where
 
     @property

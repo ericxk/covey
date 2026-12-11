@@ -80,7 +80,7 @@ def measured() -> dict:
             "assist.memory_check": size(memory_weekly.CHECK_SYSTEM),
             "assist.reply_polish": size(reply_polish.POLISH_SYSTEM),
             "assist.track_judge": size(track_judge.SYSTEM),
-            "once.question_bounce": max(size(worst.prompt()), size(worst.prompt(lead=True))),
+            "once.question_bounce": max(size(worst.prompt(to)) for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
             "once.format_reminder": size(format_reminder("说明。" * 2000 + "\n\n| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n")),
         }
 

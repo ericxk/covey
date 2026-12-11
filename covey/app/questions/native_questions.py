@@ -15,7 +15,7 @@ from pathlib import Path
 from covey.core import butler, butler_settings, memory_words, night_auto_advance, question_gate
 from covey.core.butler import is_lead, traits
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import upsert_job_record
+from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.proxy import NO_QUESTION
 from covey.core import gates
@@ -125,16 +125,23 @@ class NativeQuestions:
         about a plan the turn has not given. Only on a Harness that takes a refusal back in the same turn
         (app/questions/question_dedup.py in_turn); never the butler's or a lead's. Never raises."""
         try:
-            if (job.question_bounce or not question_dedup.in_turn(self.harness, rpc)
-                    or is_lead(job.topic_id, job.chat_id) or traits(job.topic_id, job.chat_id).own_turn):
+            if (not question_dedup.in_turn(self.harness, rpc) or is_lead(job.topic_id, job.chat_id)
+                    or traits(job.topic_id, job.chat_id).own_turn):
+                return False
+            # The job's record too: a Bridge that restarted while the turn went on has a job without it.
+            seen = job.question_bounce or (find_job_record(ctx.state_dir, job.message_id) or {}).get(question_gate.FIELD) or {}
+            if seen.get("request") == str(data.get("request_id")):
+                return True  # Refused already (the same event again): its turn went on without it.
+            if seen:
                 return False
             bounce = question_gate.check(data.get("questions"), reply=turn_output(job), request=job.user_text,
                                          first_turn=job.fresh_session)
             if bounce is None:
                 return False
-            job.question_bounce = {"reasons": list(bounce.reasons), "how": "refused"}
-            rpc.reject_question(data["request_id"], bounce.prompt())
+            # Saved before the refusal, as dedup's note_refused is: a redelivered event finds it and is not asked either.
+            job.question_bounce = {"reasons": list(bounce.reasons), "how": "refused", "request": str(data["request_id"])}
             upsert_job_record(ctx.state_dir, job.message_id, **{question_gate.FIELD: job.question_bounce})
+            rpc.reject_question(data["request_id"], bounce.prompt(question_gate.NATIVE))
             self.runtime.log(f"question of job #{job.job_id} sent back: {','.join(bounce.reasons)}")
             return True
         except Exception as exc:  # noqa: BLE001 - the question is asked as before

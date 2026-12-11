@@ -600,8 +600,8 @@ cancelled、superseded：终态
 
 普通话题一轮留下的问题卡，发给用户之前先过 `core/question_gate.py` 的 `check`：卡里有任何一题属于五类高危（部署、删除、花钱、对外发送、占机器，按 `core/ask_kinds.py` 的字面和 `kind` 判，宁多不少）或用户明说要他定（`owner_asked`）时原样发；只看 `kind` 为 `other` 的题。两种情况退回这一轮补一次：单选题标“（推荐）”的那项 `description` 空着、只有几个字，或一个讲后果的字眼都没有（`CONSEQUENCE`），算没写不选它的代价；这一轮开了新会话、用户要的是方案（`PLAN_ASKED`），回复去掉代码块和 `<details>` 后不到 `PLAN_MIN_CHARS` 字就发卡，算没给方案先问。每个任务只退一次，退回后照样不合格的原样发。
 
-- **检查点里的卡**（三家 Harness 都走这条，`app/turns/question_bounce.py`）：`Runs._run` 在第一次运行之后、登记问题之前判；要退回就在同一个任务里、同一个原生会话上再跑一次后端，消息是 `Bounce.prompt`（`[Bridge 退回问题卡]` 开头），规则和第一次一样，执行过程里记一行机器人说明。第二次运行接着用同一个 `bridge_run_id`，从保存回复的当前代际起算（`core/reply_state.py` 的 `START_GENERATION`，两家回复状态类都读它），开头的作废通知先压着（`HeldReplies`），等它拿出第一条回复才补发作废再存这条：所以第二次运行出错、被停或一句没回时，第一次的回复仍是这个任务的候选，照常授权、照常登记第一张卡；拿出完整回复时就用它和它改过的卡。后端不按起始代际起算时，它的回复被拒、第一次的回复留下。回执记在任务记录的 `question_bounce`（`reasons`，`how`：`replaced`、`kept`、`failed`、`skipped`）。
-- **原生提问**（Claude Code 的 AskUserQuestion 这类能在本轮拒答的 Harness，`app/questions/question_dedup.py` 的 `in_turn`）：`NativeQuestions.sent_back` 在登记之前用同一句话拒答一次，`how` 记 `refused`。管家和负责人的不退。
+- **检查点里的卡**（三家 Harness 都走这条，`app/turns/question_bounce.py`）：`Runs._run` 在第一次运行之后、登记问题之前判；要退回就在同一个任务里、同一个原生会话上再跑一次后端，消息是 `Bounce.prompt`（`[Bridge 退回问题卡]` 开头），规则和第一次一样，执行过程里记一行机器人说明。第二次运行接着用同一个 `bridge_run_id`，从保存回复的当前代际起算（`core/reply_state.py` 的 `START_GENERATION`，两家回复状态类都读它），开头的作废通知先压着（`HeldReplies`），等它拿出第一条回复才补发作废再存这条：所以第二次运行出错、被停或一句没回时，第一次的回复仍是这个任务的候选，照常授权，检查点也恢复成第一次留下的样子、登记第一张卡；拿出完整回复时就用它和它改过的卡。第二次运行的回复不是第一次那个会话的（续接不上、开了新会话的 Harness），或后端不按起始代际起算时，它的回复被拒、第一次的回复留下，第二次认领的新会话照区域 400 重试的做法放掉。留下第一次回复时，只有第二次运行确认了身份和清理、又没被停，会话才留给下一轮续接，否则和别的没清理干净的运行一样，下一轮开新会话（被停的这一轮也不登记问题卡）。第二次运行的 `prompt_read` 不记，↩️ 回退仍从第一次的消息切；设备话题按此刻的检查点重新下种子。回执记在任务记录的 `question_bounce`（`reasons`，`how`：`replaced`、`kept`、`failed`、`skipped`）。
+- **原生提问**（Claude Code 的 AskUserQuestion 这类能在本轮拒答的 Harness，`app/questions/question_dedup.py` 的 `in_turn`）：`NativeQuestions.sent_back` 在登记之前拒答一次，让它用同一个提问工具重新问，`how` 记 `refused`；和去重一样先把这次拒答记进任务记录（带请求号）再拒，同一事件重放时不再登记也不再拒。管家和负责人的不退。
 - **负责人的 `project_ask`**：只查推荐项没写代价，工具直接回“没有记下问题”和该怎么改，同一轮第二次照记（`app/project/project_tools.py`）。
 
 ### 各后端的结果边界

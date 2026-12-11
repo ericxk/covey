@@ -862,7 +862,7 @@ def project_ask(env, request):
     bounce = None if job.get(question_gate.FIELD) else question_gate.check(asked)
     if bounce is not None:
         upsert_job_record(state, request.job_key, **{question_gate.FIELD: {"reasons": list(bounce.reasons), "how": "refused"}})
-        return reply(False, "没有记下问题：" + bounce.prompt(lead=True), refused="cost")
+        return reply(False, "没有记下问题：" + bounce.prompt(question_gate.LEAD), refused="cost")
     with resource_lock("checkpoint", path):
         cp = read_checkpoint(path)
         current = [q for q in cp.get("questions") or () if isinstance(q, dict)] if cp.get("origin") == ASK_ORIGIN else []

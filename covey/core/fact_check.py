@@ -77,7 +77,7 @@ def _bases(roots: list[Path]) -> list[Path]:
 
 def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool = False, budget: float = BUDGET) -> dict:
     """What ``reply`` says that was not found: {"files": {"named", "unfound"}, "commits": {"named", "unknown"},
-    "tests": {"claimed", "ran"}, "cut", "ms"}; {} when it names nothing this looks at. ``trace``: the turn's ToolTrace,
+    "tests": {"claimed", "ran"}, "cut", "ms"}, every key there; {} when it names nothing this looks at. ``trace``: the turn's ToolTrace,
     ``repos``: the directories of the repositories the topic uses."""
     started = time.monotonic()
     paths, commits = _named(reply)
@@ -112,18 +112,16 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
             break
         known = _git_known(str(root), unknown, left)
         unknown = [ident for ident in unknown if ident not in known]
-    if paths:
-        found["files"] = {"named": len(paths), "unfound": unfound[:SHOWN]}
-    if commits:
-        found["commits"] = {"named": len(commits), "unknown": unknown[:SHOWN]}
-    found.update(cut=cut, ms=round((time.monotonic() - started) * 1000))
+    found.update(files={"named": len(paths), "unfound": unfound[:SHOWN]},
+                 commits={"named": len(commits), "unknown": unknown[:SHOWN]},
+                 cut=cut, ms=round((time.monotonic() - started) * 1000))
     return found
 
 
 def doubtful(found: dict) -> bool:
-    """Whether ``check`` found something the reply says that it could not back."""
-    return bool((found.get("files") or {}).get("unfound") or (found.get("commits") or {}).get("unknown")
-                or (found.get("tests", {}).get("claimed") and not found.get("tests", {}).get("ran")))
+    """Whether ``check`` (a non-empty result) found something the reply says that it could not back."""
+    return bool(found["files"]["unfound"] or found["commits"]["unknown"]
+                or (found["tests"]["claimed"] and not found["tests"]["ran"]))
 
 
 def settle(ctx, job, reply: str, log) -> None:
@@ -140,7 +138,7 @@ def settle(ctx, job, reply: str, log) -> None:
             return
         upsert_job_record(ctx.state_dir, job.message_id, **{FIELD: found})
         if doubtful(found):
-            log(f"fact check job=#{job.job_id} unfound={found.get('files', {}).get('unfound', [])} "
-                f"unknown={found.get('commits', {}).get('unknown', [])} tests={found['tests']} ms={found['ms']}")
+            log(f"fact check job=#{job.job_id} unfound={found['files']['unfound']} unknown={found['commits']['unknown']} "
+                f"tests={found['tests']} ms={found['ms']}")
     except Exception as exc:  # noqa: BLE001 - an observation; the turn's delivery never waits on it
         log(f"fact check of job #{job.job_id} skipped: {type(exc).__name__}")

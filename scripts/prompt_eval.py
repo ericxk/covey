@@ -57,7 +57,7 @@ def ask(given: dict, expect: dict) -> tuple[bool, dict]:
     bounce = question_gate.check(given["questions"], reply=_text(given, "reply"), request=given.get("request", ""),
                                  first_turn=bool(given.get("first_turn")))
     reasons = list(bounce.reasons) if bounce else []
-    prompt = bounce.prompt(lead=bool(given.get("lead"))) if bounce else ""
+    prompt = bounce.prompt(question_gate.LEAD if given.get("lead") else question_gate.CHECKPOINT) if bounce else ""
     ok = (reasons == expect["bounce"] and ("labels" not in expect or list(bounce.labels) == expect["labels"])
           and all(words in prompt for words in expect.get("prompt_has", ()))
           and not any(words in prompt for words in expect.get("prompt_lacks", ())))
@@ -94,9 +94,8 @@ def fact(given: dict, expect: dict) -> tuple[bool, dict]:
             trace.accept("tool", {"id": f"s{n}", "name": "bash", "detail": command, "status": "completed",
                                   "started_at": time.time()})
         found = fact_check.check(given["reply"], trace=trace, workdir=root)
-    ok = all((found.get("files") or {}).get("unfound", []) == expect["unfound"] if key == "unfound" else found.get(key) == value
-             for key, value in expect.items())
-    return ok, {key: found.get(key) for key in ("files", "commits", "tests")}
+    ok = all(found["files"]["unfound"] == value if key == "unfound" else found[key] == value for key, value in expect.items())
+    return ok, {key: found[key] for key in ("files", "commits", "tests")}
 
 
 def memory(given: dict, expect: dict) -> tuple[bool, dict]:
