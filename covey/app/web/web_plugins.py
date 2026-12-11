@@ -1368,6 +1368,17 @@ def _normalize_rich_blocks(raw: Any, redactor: plugin_logs.PluginLogRing, card: 
     return out
 
 
+def _installed_manifest(paths: plugin_store.PluginPaths, plugin_id: str, version: str) -> plugin_manifest.Manifest:
+    """The manifest of an installed version as core/plugin_cache.py keeps it (plugin_catalog.cached_manifest): its stat runs
+    on the stat threads and one stuck on the network disk goes on with what was kept, where ``load_manifest`` checked the
+    folder and stat'ed the file on the operation's own thread, with no slow log. A version folder's manifest is written
+    once, at install; ManifestError as ``load_manifest`` raises it when there is none or it is not valid."""
+    manifest = plugin_catalog.cached_manifest(paths.plugin_version_dir(plugin_id, version))
+    if manifest is None:
+        raise plugin_manifest.ManifestError("manifest", f"读取清单失败（{plugin_manifest.MANIFEST_FILENAME}）: 文件不存在")
+    return manifest
+
+
 def _stat_sig(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
@@ -4197,7 +4208,7 @@ class WebPlugins:
         if record is None or not record.get("enabled"):
             raise ValueError(f"插件 {plugin_id} 未安装或未启用")
         version = str(record.get("current_version") or "").strip()
-        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(plugin_id, version))
+        manifest = _installed_manifest(mgr.paths, plugin_id, version)
         if not template and entry_id and manifest.settings_pages:
             matched_page = next((p for p in manifest.settings_pages if p.id == entry_id), None)
             if matched_page is not None:
@@ -6208,7 +6219,7 @@ class WebPlugins:
         record = plugin_store.get_installed(mgr.paths, pid)
         if record is None:
             raise ValueError(f"未安装插件：{pid}")
-        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(pid, str(record["current_version"])))
+        manifest = _installed_manifest(mgr.paths, pid, str(record["current_version"]))
         _, errors = plugin_schema.validate_config(manifest.configuration(), clean["config"], require_required=True)
         if errors:
             field_errors: dict[str, str] = {}
@@ -6254,7 +6265,7 @@ class WebPlugins:
         record = plugin_store.get_installed(mgr.paths, pid)
         if record is None:
             raise ValueError(f"未安装插件：{pid}")
-        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(pid, str(record["current_version"])))
+        manifest = _installed_manifest(mgr.paths, pid, str(record["current_version"]))
         declared = {s.key for s in manifest.secrets}
         if declared and name not in declared:
             raise ValueError(f"插件 {pid} 未声明密钥项 {name}")
@@ -6280,7 +6291,7 @@ class WebPlugins:
         record = plugin_store.get_installed(mgr.paths, pid)
         if record is None:
             raise ValueError(f"未安装插件：{pid}")
-        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(pid, str(record["current_version"])))
+        manifest = _installed_manifest(mgr.paths, pid, str(record["current_version"]))
         try:
             plugin_secrets.clear_plugin_secret_keys(mgr.paths, pid, [name])
         except (ValueError, plugin_secrets.CredentialError) as exc:
@@ -6298,7 +6309,7 @@ class WebPlugins:
         record = plugin_store.get_installed(mgr.paths, plugin_id)
         if record is None:
             raise ValueError(f"未安装插件：{plugin_id}")
-        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(plugin_id, str(record["current_version"])))
+        manifest = _installed_manifest(mgr.paths, plugin_id, str(record["current_version"]))
         provider = manifest.auth.connection_provider if manifest.auth is not None else plugin_id
         if track_id and manifest.auth is not None and manifest.auth.tracks:
             matched = next((t for t in manifest.auth.tracks if t.id == track_id), None)

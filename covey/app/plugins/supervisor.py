@@ -1449,6 +1449,8 @@ class PluginSupervisor:
             if left <= 0:
                 break
             client.join_threads(timeout=min(1.0, left))
+        # The stopped plugins' last lines on disk within what is left of the budget; the process's exit waits again.
+        plugin_logs.flush(min(plugin_logs.FLUSH_SECONDS, max(0.0, deadline - time.monotonic())))
         self._persist_runtime()
         self._closed = True
         return results

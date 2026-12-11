@@ -49,7 +49,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import by_line, devices, inbound_ledger, owner_identity
+from covey.core import by_line, devices, inbound_ledger, owner_identity, plugin_cache
 from covey.core.channel_ids import (
     EXTERNAL_ACTOR_ID,
     FEISHU,
@@ -64,7 +64,7 @@ from covey.core.groups import activated, list_groups, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
-from covey.core.state import epoch_seconds, read_object, utc_now_iso, write_json
+from covey.core.state import epoch_seconds, read_json, read_object, utc_now_iso, write_json
 from covey.core.topics import proxy_topic
 from covey.feishu.mentions import drop_mentions, mention_id, quote_label_lines
 from covey.feishu.transport import call, lark_argv
@@ -248,6 +248,7 @@ class Access:
         # ``members(profile, chat_id)``: a group's users (``chat_members``; tests replace it).
         self.members = members or (lambda profile, chat_id: chat_members(profile, chat_id, self.runtime.log))
         self.files = {}  # name -> (its stat when read, its data): owner-chat.json, owner-chats.json (``saved``).
+        self._unreadable = set()  # Names whose last read failed, logged once until one is read again (``saved``).
         self._web_groups = None  # (monotonic time, ``web_groups``) as last listed.
         self._names_tried = {}  # chat_id -> monotonic time its member list last named no one (``learn_name``).
 
@@ -445,23 +446,44 @@ class Access:
         return chat in self._owner_private_chats(include_accounts=False)
 
     def saved(self, name) -> dict:
-        """The state directory's small file ``name`` (owner-chat.json, owner-chats.json) as read last, read again only when its
-        stat changed (each write renames a new file over it: a new inode). Every message and click, and the web page's three
-        threads every second, asked for owner-chat.json, opened again each time; an NFS open of it held all three for minutes
-        while the client's NFSv4 state recovery could not start (2026-11-23 T673, dmesg kthread_run: -4). {} without a state
-        directory or a file."""
+        """The state directory's small file ``name`` (owner-chat.json, owner-chats.json, owner-identity.json) as read last,
+        read again only when its stat changed (each write renames a new file over it: a new inode). Every message and click,
+        and the web page's three threads every second, asked for owner-chat.json, opened again each time; an NFS open of it
+        held all three for minutes while the client's NFSv4 state recovery could not start (2026-11-23, dmesg kthread_run: -4).
+        {} without a state directory or a file.
+
+        A stat hangs as long as an open when the network disk stalls, and every operation of the web page asks for these
+        files first (app/web/web_ops.py ``Ops.run``). So once a file has been read, its stat runs on core/plugin_cache.py's
+        stat threads and is waited for at most its STAT_WAIT_SECONDS: past it the file as read last goes on (logged once a
+        stall); the stat still comes back, and the ask after it reads a changed file again (an account taken out is seen
+        then). Nothing is guessed: the first ask, and the ask after a read that failed, stat and read here for as long as
+        the disk takes, and a read that failed answers {} that once and is never kept."""
         if self.runtime.state_dir is None:
             return {}
         path = self.runtime.state_dir / name
-        try:
-            stat = path.stat()
-            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        except (OSError, TypeError):
-            stamp = None
         kept = self.files.get(name)
-        if kept is not None and kept[0] == stamp:
-            return kept[1]
-        data = read_object(path) if stamp is not None else {}
+        if kept is None:
+            stamp = plugin_cache.stamp_of(path)
+        else:
+            now = plugin_cache.stamps_now([path])
+            if now is None or now[0] == kept[0]:
+                return kept[1]
+            stamp = now[0]
+        data = {}
+        if stamp is not None:
+            try:
+                value = read_json(path)
+            except FileNotFoundError:
+                stamp = None  # Gone since its stat.
+            except (OSError, ValueError) as exc:  # A passing disk error or a file that is not JSON: read again next time.
+                self.files.pop(name, None)
+                if name not in self._unreadable:
+                    self._unreadable.add(name)
+                    self.runtime.log(f'{name} unreadable ({type(exc).__name__}): taken as empty, read again at the next ask')
+                return {}
+            else:
+                data = value if isinstance(value, dict) else {}
+        self._unreadable.discard(name)
         self.files[name] = (stamp, data)
         return data
 

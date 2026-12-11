@@ -15,10 +15,15 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
+from covey.app import access as access_module
+from covey.app.access import OWNER_IDENTITY, Access
 from covey.app.proxy import owner_send
+from covey.app.web import web_plugins
 from covey.core import acp_agents, app_manifest, plugin_cache, plugin_inject, plugin_manifest, plugin_store, providers
+from covey.core.state import write_json
 
 
 def manifest(plugin_id, contributes, **extra) -> dict:
@@ -425,6 +430,144 @@ class SharedSafely(Base):
             thread.join(5)
         self.assertEqual(errors, [])
         self.assertEqual(acp_agents.plugin_agents(self.paths), {})
+
+
+def stuck_at(path, released: threading.Event):
+    """``plugin_cache.stamp_of`` with the stat of ``path`` held until ``released`` (the network disk stalled on it)."""
+    real, target = plugin_cache.stamp_of, str(path)
+
+    def stamp_of(asked):
+        if str(asked) == target:
+            released.wait(10)
+        return real(asked)
+    return mock.patch.object(plugin_cache, "stamp_of", stamp_of)
+
+
+class WorkbenchEntryKept(Base):
+    """Every plugin operation of the web page's chat finds its entry in the plugin's manifest (app/web/web_plugins.py
+    ``_resolve_workbench_entry``). It is the one core/plugin_cache.py keeps, not a check and stat of the folder on the
+    operation's own thread at each call."""
+
+    def test_the_entry_comes_from_what_is_kept_while_the_manifests_stat_is_stuck(self):
+        doc = manifest("demo-im", {"workbench": [{"id": "messages", "title": "消息", "short_title": "消息",
+                                                  "icon": "message-square", "template": "im_chat",
+                                                  "capabilities": {"send_text": True}}]},
+                       runtime={"kind": "python_venv", "entry": ["run.py"], "activation": "on_call"})
+        version_dir = install(self.paths, doc, ["run.py"])
+        mgr, released = SimpleNamespace(paths=self.paths), threading.Event()
+        self.addCleanup(released.set)
+
+        def resolve():
+            return web_plugins.WebPlugins._resolve_workbench_entry(None, mgr, "demo-im", template="im_chat")[1].id
+
+        with mock.patch.object(plugin_manifest, "load_manifest", side_effect=AssertionError("read on the operation's thread")):
+            self.assertEqual(resolve(), "messages")
+            with stuck_at(version_dir / plugin_manifest.MANIFEST_FILENAME, released), \
+                    self.assertLogs("covey.core.plugin_cache", "WARNING") as logged:
+                started = time.monotonic()
+                self.assertEqual(resolve(), "messages")
+                self.assertLess(time.monotonic() - started, plugin_cache.STAT_WAIT_SECONDS + 0.5)
+                started = time.monotonic()
+                for _ in range(20):
+                    self.assertEqual(resolve(), "messages")
+                self.assertLess(time.monotonic() - started, 0.5, "a stat already stuck is not waited for again")
+                released.set()
+            self.assertEqual(len(logged.output), 1)
+            self.assertIn(plugin_manifest.MANIFEST_FILENAME, logged.output[0])
+            (version_dir / plugin_manifest.MANIFEST_FILENAME).unlink()
+            deadline, raised = time.monotonic() + 5, None
+            while raised is None and time.monotonic() < deadline:  # Once the stat that was stuck has come back.
+                try:
+                    resolve()
+                except plugin_manifest.ManifestError as exc:
+                    raised = exc
+                time.sleep(0.02)
+            self.assertIn("读取清单失败", str(raised), "a version folder without its manifest: the error load_manifest gave")
+
+
+class OwnerFilesDoNotWaitForAStuckStat(Base):
+    """app/access.py ``saved``: every operation of the web page (app/web/web_ops.py ``Ops.run``) and every message asks for
+    the owner's identity files first. Once read, a stat stuck on the network disk is not waited for past STAT_WAIT_SECONDS,
+    and the file as read last goes on; nothing else is ever handed out: not before the first read, nor after a read that
+    failed. An account taken out of the file is seen once the stat answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.logged: list[str] = []
+        self.state = self.root / "state"
+        self.state.mkdir(parents=True, exist_ok=True)
+        self.released = threading.Event()
+        self.addCleanup(self.released.set)
+
+    def access(self) -> Access:
+        runtime = SimpleNamespace(state_dir=self.state, owner_open_id="ou_owner", feishu_enabled=True, channels=None,
+                                  log=self.logged.append)
+        return Access(runtime)
+
+    def identity(self, *actors) -> None:
+        """owner-identity.json as the command line writes it: a new file renamed over the old one."""
+        write_json(self.state / OWNER_IDENTITY, {"owner_id": "ou_owner", "primary_space": "oc_owner_dm",
+                                                 "channel_actors": {"feishu": ["ou_owner", *actors]}})
+
+    def test_the_file_as_read_last_goes_on_while_its_stat_is_stuck_and_an_account_taken_out_is_seen_after(self):
+        self.identity("ou_second")
+        access = self.access()
+        self.assertTrue(access.is_owner("ou_second"))
+        with stuck_at(self.state / OWNER_IDENTITY, self.released), \
+                self.assertLogs("covey.core.plugin_cache", "WARNING") as logged:
+            started = time.monotonic()
+            self.assertTrue(access.is_owner("ou_second"))
+            self.assertLess(time.monotonic() - started, plugin_cache.STAT_WAIT_SECONDS + 0.5)
+            started = time.monotonic()
+            for _ in range(20):
+                self.assertTrue(access.is_owner("ou_second"))
+                self.assertEqual(access.owner_space(), "oc_owner_dm")
+            self.assertLess(time.monotonic() - started, 0.5, "a stat already stuck is not waited for again")
+            self.identity()  # The account is taken out while the disk is stuck.
+            self.released.set()
+        self.assertEqual(len(logged.output), 1, "logged once a stall")
+        self.assertIn(OWNER_IDENTITY, logged.output[0])
+        deadline = time.monotonic() + 5
+        while access.is_owner("ou_second") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertFalse(access.is_owner("ou_second"), "the stat came back: the account taken out is seen")
+        self.assertEqual(access.owner_space(), "oc_owner_dm")
+
+    def test_the_first_ask_waits_for_the_stat_and_the_file(self):
+        self.identity("ou_second")
+        access = self.access()
+        threading.Timer(0.6, self.released.set).start()
+        with stuck_at(self.state / OWNER_IDENTITY, self.released):
+            started = time.monotonic()
+            self.assertTrue(access.is_owner("ou_second"))
+            self.assertGreaterEqual(time.monotonic() - started, 0.5, "nothing is guessed before the file is read")
+        self.assertEqual(access.owner_space(), "oc_owner_dm")
+
+    def test_a_read_that_failed_is_answered_empty_once_never_kept_and_the_next_ask_waits_for_the_file(self):
+        self.identity("ou_second")
+        access = self.access()
+        self.assertTrue(access.is_owner("ou_second"))
+        self.identity()  # Taken out, and the disk then fails its reads.
+        real = access_module.read_json
+
+        def refused(path, *args, **kwargs):
+            if Path(path).name == OWNER_IDENTITY:
+                raise OSError(5, "Input/output error")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(access_module, "read_json", refused):
+            for _ in range(3):
+                self.assertFalse(access.is_owner("ou_second"))
+                self.assertEqual(access.owner_space(), "", "an unread identity names no space of the owner")
+        self.assertEqual([line for line in self.logged if "unreadable" in line],
+                         [f"{OWNER_IDENTITY} unreadable (OSError): taken as empty, read again at the next ask"])
+        # The disk answers its reads again but holds the next stat: the file that still named the account is not handed out.
+        threading.Timer(0.6, self.released.set).start()
+        with stuck_at(self.state / OWNER_IDENTITY, self.released):
+            started = time.monotonic()
+            self.assertFalse(access.is_owner("ou_second"))
+            self.assertGreaterEqual(time.monotonic() - started, 0.5)
+        self.assertEqual(access.owner_space(), "oc_owner_dm")
 
 
 if __name__ == "__main__":

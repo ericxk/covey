@@ -21,7 +21,8 @@ network disk stalls, a stat can hang as long as an open (2-10 s: the Bridge's lo
 page's plugin read held 10.3 s while the plugin answered in 13 ms); the caller then goes on with the value kept (logged once
 a stall) instead of waiting with it. The stat still comes back, and when its file moved the next use builds the value
 again. A file is stat'ed by one thread at a time: those who ask while it is stuck do not wait again. A value built from a
-failed read is never handed out so, and a build stats and reads on its own thread as before.
+failed read is never handed out so, and a build stats and reads on its own thread as before. ``stamps_now`` lends the same
+stat threads to other small files asked for on every operation (app/access.py ``saved``: the owner's identity files).
 
 Only the files read are watched: a plugin's entry program, its venv and where a symlink of its folder points are checked when
 the value is built (core/plugin_manifest.py resolve_plugin_command). The Bridge runs the commands kept so (an ACP agent's
@@ -122,7 +123,7 @@ def _stat_loop(jobs: queue.SimpleQueue) -> None:
                 del _stating[path]
             if path in _stuck_told:
                 _stuck_told.discard(path)
-                LOG.info("plugin file %s answered its stat again", storage_watch.named(path))
+                LOG.info("file %s answered its stat again", storage_watch.named(path))
             if jobs is _stat_queue:
                 _stat_idle += 1
         if error is not None:
@@ -153,7 +154,7 @@ def _stat_soon(path: str) -> tuple:
     return going
 
 
-def _stamps_now(paths) -> list | None:
+def stamps_now(paths) -> list | None:
     """The stamps of ``paths`` now, stat'ed on the stat threads; None when one has not come back within STAT_WAIT_SECONDS of
     when it was asked for (asked for by an earlier use and still stuck: not waited for again)."""
     asked = [(str(path), *_stat_soon(str(path))) for path in paths]
@@ -166,7 +167,7 @@ def _stamps_now(paths) -> list | None:
                 first = path not in _stuck_told
                 _stuck_told.add(path)
             if first:
-                LOG.warning("plugin file %s: its stat is stuck (network disk?), going on with what was kept",
+                LOG.warning("file %s: its stat is stuck (network disk?), going on with what was kept",
                             storage_watch.named(path))
             return None
     return stamps
@@ -185,7 +186,7 @@ def present(path) -> bool:
     """Whether ``path`` is there, noted for the value being built (one that appears or goes builds it again). Outside a build
     a stat stuck past STAT_WAIT_SECONDS answers with what the file's last stat saw (once it has been seen)."""
     if getattr(_building, "files", None) is None and str(path) in _seen:
-        now = _stamps_now([path])
+        now = stamps_now([path])
         stamp = now[0] if now is not None else _seen.get(str(path))
     else:
         stamp = stamp_of(path)
@@ -223,7 +224,7 @@ def kept(key: Hashable, build: Callable[[], Any]) -> Any:
         generation = _generation
         entry = _kept.get(key)
     if entry is not None and entry.generation == generation and all(stamp != UNREAD for _, stamp in entry.stamps):
-        now = _stamps_now([path for path, _ in entry.stamps])
+        now = stamps_now([path for path, _ in entry.stamps])
         if now is None or all(seen == stamp for seen, (_, stamp) in zip(now, entry.stamps)):
             _pass_on(entry.stamps)
             return entry.value

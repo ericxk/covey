@@ -4,11 +4,19 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import stat
+import subprocess
+import sys
 import tempfile
+import textwrap
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from support import REPO
 
 from covey.core import (
     plugin_catalog,
@@ -482,6 +490,7 @@ class StoreSecretsLogsOpsTests(unittest.TestCase):
             ring.append(f"line-{i}")
         page = ring.tail(after_seq=5, limit=10)
         self.assertEqual(len(page["lines"]), 3)
+        self.assertTrue(plugin_logs.flush())
         self.assertEqual(stat.S_IMODE(log_file.stat().st_mode), 0o600)
 
     def test_ops_restart_reconciliation_settles_dead_owner(self):
@@ -555,6 +564,121 @@ class StoreSecretsLogsOpsTests(unittest.TestCase):
             third = plugin_manifest.load_manifest(pdir)
             self.assertEqual(third.version, "1.0.1")
             self.assertEqual(spy_parse.call_count, 2)
+
+
+class LogFileWrittenBesideTheOperation(unittest.TestCase):
+    """core/plugin_logs.py: a plugin's log file is written by the writer thread, never by the thread that appends (the
+    plugin's reader, right after each RPC) under the ring's lock, which every reply of the plugin takes to hide its secrets.
+    A write the network disk holds for seconds holds no operation of the plugin."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.log_file = Path(tmp.name).resolve() / "logs" / "slow-disk.log"
+        self.ring = plugin_logs.PluginLogRing("slow-disk", log_path=self.log_file)
+        self.addCleanup(plugin_logs.flush)  # Before the folder goes.
+
+    def held(self, entered: threading.Event, released: threading.Event):
+        """The ring's log file opens only once ``released`` (the disk holds it); ``entered`` once the writer is waiting."""
+        real, ring = plugin_logs.PluginLogRing._open, self.ring
+
+        def opened(this):
+            if this is ring:
+                entered.set()
+                released.wait(10)
+            return real(this)
+        return mock.patch.object(plugin_logs.PluginLogRing, "_open", opened)
+
+    def texts(self) -> list:
+        return [line.split("] ", 1)[1] for line in self.log_file.read_text(encoding="utf-8").splitlines()]
+
+    def test_appends_go_on_while_the_disk_holds_the_write_and_reach_the_file_in_order_after_it(self):
+        entered, released = threading.Event(), threading.Event()
+        self.addCleanup(released.set)
+        with self.held(entered, released):
+            self.ring.append("line-0")
+            self.assertTrue(entered.wait(5))
+            started = time.monotonic()
+            for i in range(1, 50):
+                self.ring.append(f"line-{i}")
+            self.assertEqual(self.ring.sanitize("Cookie: sid=abc"), "Cookie: [已隐藏]", "the ring's lock is free")
+            self.assertLess(time.monotonic() - started, 0.5)
+            self.assertFalse(plugin_logs.flush(0.2), "the disk still holds them")
+            self.assertEqual(len(self.ring.tail()["lines"]), 50)
+            released.set()
+            self.assertTrue(plugin_logs.flush(5))
+        self.assertEqual(self.texts(), [f"line-{i}" for i in range(50)])
+        self.assertEqual(stat.S_IMODE(self.log_file.stat().st_mode), 0o600)
+
+    def test_a_full_queue_keeps_the_lines_in_memory_only_and_the_file_says_how_many_it_lacks(self):
+        entered, released = threading.Event(), threading.Event()
+        self.addCleanup(released.set)
+        with self.held(entered, released), mock.patch.object(plugin_logs, "QUEUE_LINES", 5), \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            self.ring.append("first")
+            self.assertTrue(entered.wait(5))  # The writer took it and the disk holds it.
+            for i in range(20):
+                self.ring.append(f"line-{i}")
+            released.set()
+            self.assertTrue(plugin_logs.flush(5))
+        self.assertEqual(len(self.ring.tail()["lines"]), 21, "the ring has every line")
+        self.assertEqual(self.texts(), ["first", *[f"line-{i}" for i in range(5)], "写盘跟不上，这里少记了 15 行"])
+        self.assertEqual(len(logged.output), 1)
+        self.assertIn("15 log lines not written", logged.output[0])
+
+    def test_the_folder_is_made_once_and_again_when_it_is_gone(self):
+        with mock.patch.object(plugin_logs, "ensure_private_dir", wraps=plugin_logs.ensure_private_dir) as made:
+            for i in range(3):
+                self.ring.append(f"line-{i}")
+                self.assertTrue(plugin_logs.flush(5))
+            self.assertEqual(made.call_count, 1)
+            shutil.rmtree(self.log_file.parent)
+            self.ring.append("again")
+            self.assertTrue(plugin_logs.flush(5))
+            self.assertEqual(made.call_count, 2)
+        self.assertEqual(self.texts(), ["again"])
+
+    def test_a_write_that_failed_is_logged_once_and_the_next_one_writes_again(self):
+        real, failures = plugin_logs.PluginLogRing._open, [2]
+
+        def opened(this):
+            if this is self.ring and failures[0]:
+                failures[0] -= 1
+                raise OSError(5, "Input/output error")
+            return real(this)
+
+        with mock.patch.object(plugin_logs.PluginLogRing, "_open", opened), \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            for text in ("lost-1", "lost-2", "written"):
+                self.ring.append(text)
+                self.assertTrue(plugin_logs.flush(5))
+        self.assertEqual(len(logged.output), 1, "said once a failure")
+        self.assertIn("OSError", logged.output[0])
+        self.assertEqual(self.texts(), ["written"])
+        self.assertEqual([line["text"] for line in self.ring.tail()["lines"]], ["lost-1", "lost-2", "written"])
+
+    def test_lines_still_waiting_reach_the_file_when_the_process_exits(self):
+        script = textwrap.dedent("""
+            import sys, time
+            from pathlib import Path
+            from unittest import mock
+            from covey.core import plugin_logs
+
+            real = plugin_logs.PluginLogRing._open
+
+            def slow(ring):
+                time.sleep(0.5)
+                return real(ring)
+
+            mock.patch.object(plugin_logs.PluginLogRing, "_open", slow).start()
+            ring = plugin_logs.PluginLogRing("exiting", log_path=Path(sys.argv[1]))
+            for i in range(200):
+                ring.append(f"line-{i}")
+        """)
+        done = subprocess.run([sys.executable, "-B", "-c", script, str(self.log_file)], cwd=REPO, capture_output=True,
+                              text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.texts(), [f"line-{i}" for i in range(200)])
 
 
 if __name__ == "__main__":

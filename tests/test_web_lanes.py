@@ -378,7 +378,7 @@ class OwnerChatTest(LanesCase):
         from covey.app import access as app_access
         write_json(self.state / "owner-chat.json", {"owner": "ou_owner", "chat_id": CHAT})
         access = self.access()
-        with mock.patch.object(app_access, "read_object", wraps=app_access.read_object) as read:
+        with mock.patch.object(app_access, "read_json", wraps=app_access.read_json) as read:
             self.assertEqual({access.owner_chat() for _ in range(50)}, {CHAT})
             self.assertEqual(read.call_count, 1)
             write_json(self.state / "owner-chat.json", {"owner": "ou_owner", "chat_id": "oc_another0123"})
