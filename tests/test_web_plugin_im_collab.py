@@ -429,6 +429,17 @@ class WebPluginImCollabTest(WebCase):
         again = self._run_op(action="im_messages", plugin_id="chat-im", chat_id="c_agent")
         self.assertNotIn("covey_topic", json.dumps(again["data"], ensure_ascii=False))
 
+    def test_a_chat_reads_on_an_env_without_state_dir_when_no_channel_runs(self):
+        # How an extension builds its own WebPlugins: the env is {features, runtime}, the state directory only on the runtime,
+        # and no channel runs there. The page of messages comes as is, without the topic's state and without an error.
+        self._agent_topic()
+        runtime = SimpleNamespace(state_dir=self.state, plugins=self.mgr, log=lambda _m: None)
+        light = web_plugins.WebPlugins(SimpleNamespace(features=(), runtime=runtime))
+        self.addCleanup(light.wait_workers, 2.0)
+        _, data, _ = light.execute({"action": "im_messages", "plugin_id": "chat-im", "chat_id": "c_agent"})
+        self.assertEqual([msg["msg_id"] for msg in data["messages"]], ["9001", "9002", "9003", "9004"])
+        self.assertNotIn("covey_topic", json.dumps(data, ensure_ascii=False))
+
     def test_the_page_fetches_such_a_topic_looks_at_it_and_may_stop_it_but_never_write_into_it(self):
         self._agent_topic(status="done")
         self.sync.push_once(T0)

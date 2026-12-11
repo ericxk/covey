@@ -4635,7 +4635,9 @@ class WebPlugins:
         it (app/web/web_ops.py topic_fetch: core/agent_command.py outside_chat). No channel of the plugin running, no mark."""
         chat_id = clean.get("chat_id") or ""
         channels = getattr(self.runtime, "channels", None)
-        if not chat_id or not self.env.state_dir or channels is None:
+        # Channels before the state directory: with none running there is nothing to mark, and an extension's own
+        # WebPlugins is built on just {features, runtime}, an env with no state_dir.
+        if not chat_id or channels is None or not self.env.state_dir:
             return
         adapter = next((each for each in channels.list_channels() if getattr(each, "plugin_id", "") == pid), None)
         if adapter is None:
