@@ -60,7 +60,7 @@ flowchart TD
 ## 安全边界与权限模型
 
 1. **外联与目录白名单**：外联域名须以纯域名写在 `permissions.network_hosts`；需要复用本机家目录下已有工具目录时通过 `permissions.host_dirs` 声明（宿主拒绝 `.ssh`、`.gnupg` 及越出家目录的符号链接）；仅需只读访问家目录的插件可声明 `permissions.home_read`。
-2. **凭据与提权审阅**：密钥和登录连接凭据加密保存在宿主目录，安装和升级前由 `permissions_digest()` 计算权限变化；若新版扩大了权限（如新增外联域名、新增 `system_alerts` 或放宽写确认级别），宿主会给出明确的提权警告并等待确认。
+2. **凭据与提权审阅**：密钥和登录连接凭据加密保存在宿主目录，安装和升级前由 `permissions_digest()` 计算权限变化；若新版扩大了权限（如新增外联域名、新增 `system_alerts`、放宽写确认级别，或工作台聊天入口新增会改动原平台的能力：`send_text`、`send_image`、`send_file`、`forward_message`、`recall_own_message`、`edit_own_message`），宿主会给出明确的提权警告并等待确认。工作台聊天入口的读写能力位和对应的插件方法见[聊天互动](plugin-guides/channel-im.md#聊天互动合并转发表情图已读状态转发撤回与编辑)。
 3. **非官方协议显式提醒**：依赖非官方协议的插件必须设置 `official_protocol: false` 并填写人话 `risk_notice`，安装预览会高亮展示风险说明。
 4. **隐私红线**：`covey plugins validate` 内置 `V08` 通用隐私扫描，自动拦截真实平台 ID、私网 IP、常见令牌形状、真实邮箱和个人路径；确实属于规则示例或假数据时可用行内 `# privacy: allow <原因>` 显式豁免。
 

@@ -4117,13 +4117,14 @@ export interface PluginDirtyResponse {
 export const PLUGIN_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
-  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
+  'im_merge_forward', 'im_emojis', 'im_read_state', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
   'toggle', 'restart', 'config_save', 'secret_set', 'secret_clear',
   'auth_start', 'auth_submit', 'auth_cancel', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
-  'im_send', 'im_reply', 'im_mark_read', 'workbench_action',
+  'im_send', 'im_reply', 'im_mark_read', 'im_forward', 'im_recall', 'im_edit', 'workbench_action',
 ] as const;
 export const PLUGIN_OP_ACTIONS = [...PLUGIN_READ_ACTIONS, ...PLUGIN_WRITE_ACTIONS] as const;
 export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
@@ -4132,12 +4133,13 @@ export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
 export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_threads', 'im_thread_messages',
-  'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_members', 'im_media', 'im_avatars', 'im_merge_forward', 'im_emojis', 'im_read_state', 'workbench_view',
 ] as const;
 /** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
-  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
+  'im_merge_forward', 'im_emojis', 'im_read_state', 'workbench_view',
 ] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
 export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
@@ -4147,6 +4149,17 @@ export const PLUGIN_IM_CHAT_FILTERS = ['all', 'dm', 'group', 'unread', 'mention'
 export type PluginImChatFilter = (typeof PLUGIN_IM_CHAT_FILTERS)[number];
 /** v86 im_avatars 一次最多换几个头像 */
 export const PLUGIN_IM_AVATAR_KEYS_MAX = 20;
+/** im_emojis 一次最多换几个表情图（插件声明 emoji_assets） */
+export const PLUGIN_IM_EMOJI_KEYS_MAX = 64;
+/** im_read_state 一次最多查几条消息的已读人数（插件声明 message_read_state） */
+export const PLUGIN_IM_READ_STATE_MSGS_MAX = 50;
+/** im_forward 一次最多转几条消息、转给几个会话、附言多长（插件声明 forward_message） */
+export const PLUGIN_IM_FORWARD_MSGS_MAX = 50;
+export const PLUGIN_IM_FORWARD_TARGETS_MAX = 10;
+export const PLUGIN_IM_FORWARD_COMMENT_MAX_CHARS = 1000;
+/** im_forward：single 逐条转，merge 合成一条合并转发 */
+export const PLUGIN_IM_FORWARD_MODES = ['single', 'merge'] as const;
+export type PluginImForwardMode = (typeof PLUGIN_IM_FORWARD_MODES)[number];
 
 export interface PluginImTarget {
   kind: 'contact';
@@ -4235,6 +4248,7 @@ export interface ImSummaryCardWire {
 }
 
 export interface ImReactionWire {
+  /** 表情 key：插件声明 emoji_assets 时拿它调 im_emojis 换表情图 */
   key: string;
   emoji: string;
   label: string;
@@ -4245,6 +4259,7 @@ export interface ImReactionWire {
 
 export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' | 'code';
 
+/** emotion 的 key 和表情回应的 key 是同一套，插件声明 emoji_assets 时可经 im_emojis 换成表情图 */
 export type ImRichSpanWire =
   | { type: 'text'; text: string; marks?: ImRichTextMark[] }
   | { type: 'at'; id: string; name: string; is_all?: boolean }
@@ -4268,6 +4283,63 @@ export interface ImMemberWire {
   avatar_key?: string;
   avatar_fallback?: string;
   alias?: string;
+}
+
+/** 话题根消息下面露出的最新回复，一条一行；总数看根消息的 reply_count */
+export interface ImThreadPreviewWire {
+  msg_id?: string;
+  sender_name: string;
+  avatar_key?: string;
+  text: string;
+  created_at?: number | string;
+}
+
+/** 一条消息有几个人读了、几个人没读（插件声明 message_read_state 才给） */
+export interface ImReadStateWire {
+  read_count: number;
+  unread_count: number;
+  total_count?: number;
+  all_read?: boolean;
+}
+
+/** im_read_state 回包里一条消息的已读人数 */
+export interface ImMessageReadStateWire extends ImReadStateWire {
+  msg_id: string;
+}
+
+/** im_read_state(detail_msg_id) 回包里的一个已读或未读成员 */
+export interface ImReadUserWire {
+  id: string;
+  name: string;
+  avatar_key?: string;
+}
+
+/** im_emojis 换到的一个表情图：key → 网页图片编号（/api/images/:id） */
+export interface ImEmojiAssetWire {
+  key: string;
+  image_id: string;
+  label?: string;
+}
+
+/** im_search 回包 messages[] 里的一条消息命中 */
+export interface ImSearchMessageHitWire {
+  chat_id: string;
+  msg_id?: string;
+  snippet?: string;
+  text?: string;
+  sender_name?: string;
+  chat_type?: 'dm' | 'group' | 'topic';
+  chat_title?: string;
+  chat_avatar_key?: string;
+  created_at?: number | string;
+  open_url?: string;
+  /** 这条消息在会话里的位次：打开会话时当 im_messages 的 around_pos，跳到上下文 */
+  position?: number;
+  /** 命中来自插件本地缓存（local）还是平台远端搜索（remote） */
+  source?: 'local' | 'remote';
+  /** 旧插件给的位次和来源，含义同 position、source */
+  pos?: number;
+  match_source?: 'local' | 'remote';
 }
 
 export interface ImMessageWire {
@@ -4296,6 +4368,15 @@ export interface ImMessageWire {
   deleted?: boolean;
   open_url?: string;
   client_msg_id?: string;
+  /** 话题根消息下最新的回复（最多 2 条） */
+  thread_preview?: ImThreadPreviewWire[];
+  /** 这条消息是一个话题的根消息 */
+  is_thread_root?: boolean;
+  /** 已读人数（插件声明 message_read_state 才有；查不到时不给） */
+  read_state?: ImReadStateWire;
+  /** 使用者自己发的、平台还允许改或撤回的消息，插件给 true 页面才出编辑、撤回 */
+  can_edit?: boolean;
+  can_recall?: boolean;
 }
 
 export interface PluginOpPayload {
@@ -4332,7 +4413,7 @@ export interface PluginOpPayload {
   force_refresh?: boolean;
   /** v86 im_chats：只拉这个文件夹里的会话（文件夹行的 folder_id） */
   folder?: string;
-  /** v86 im_avatars：要换成网页图片的头像 key */
+  /** v86 im_avatars：要换成网页图片的头像 key；im_emojis：要换成表情图的表情 key */
   keys?: string[];
   query?: string;
   include_bots?: boolean;
@@ -4361,6 +4442,16 @@ export interface PluginOpPayload {
   reply_to_msg_id?: string;
   in_thread?: boolean;
   sync_to_chat?: boolean;
+  /** im_read_state：要查已读人数的消息；im_forward：要转发的消息（同一个 chat_id 里的） */
+  msg_ids?: string[];
+  /** im_read_state：查这条消息具体谁读了、谁没读（下一页带 cursor） */
+  detail_msg_id?: string;
+  /** im_forward：转到哪些会话 */
+  target_chat_ids?: string[];
+  /** im_forward：逐条转还是合并成一条转 */
+  mode?: PluginImForwardMode;
+  /** im_forward：随转发附的一句话 */
+  comment?: string;
   route?: string;
   params?: Record<string, unknown>;
   state?: Record<string, unknown>;
@@ -4595,9 +4686,23 @@ export interface PluginWorkbenchRpcResult {
   file_id?: string;
   name?: string;
   size?: number;
-  /** v86 im_avatars：换到的头像（key → 网页图片编号）和没换到的 key */
+  /** v86 im_avatars：换到的头像（key → 网页图片编号）和没换到的 key（im_emojis 同用 missing） */
   avatars?: { key: string; image_id: string }[];
   missing?: string[];
+  /** im_emojis：换到的表情图 */
+  emojis?: ImEmojiAssetWire[];
+  /** im_merge_forward：嵌套太深、没再展开的那层照摘要卡画 */
+  depth_limited?: boolean;
+  /** im_read_state：各条消息的已读人数（只回问到的消息） */
+  states?: ImMessageReadStateWire[];
+  /** im_read_state(detail_msg_id)：已读、未读成员，一页一页给 */
+  read_users?: ImReadUserWire[];
+  unread_users?: ImReadUserWire[];
+  /** im_recall / im_edit 回执：哪条消息、撤回后是否已从会话里删掉、改后的消息 */
+  msg_id?: string;
+  deleted?: boolean;
+  is_edited?: boolean;
+  message?: Record<string, unknown>;
   /** 聚合搜索回落或来源标识 */
   fallback?: boolean;
   source?: 'local' | 'remote' | 'merged' | 'web';

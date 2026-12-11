@@ -7,6 +7,12 @@ import {
   PLUGIN_ID_RE,
   PLUGIN_IM_AVATAR_KEYS_MAX,
   PLUGIN_IM_CHAT_FILTERS,
+  PLUGIN_IM_EMOJI_KEYS_MAX,
+  PLUGIN_IM_FORWARD_COMMENT_MAX_CHARS,
+  PLUGIN_IM_FORWARD_MODES,
+  PLUGIN_IM_FORWARD_MSGS_MAX,
+  PLUGIN_IM_FORWARD_TARGETS_MAX,
+  PLUGIN_IM_READ_STATE_MSGS_MAX,
   PLUGIN_OP_ACTIONS,
   PLUGIN_READ_ACTIONS,
   PLUGIN_READ_DEDUPE_ACTIONS,
@@ -14,6 +20,7 @@ import {
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
   type PluginImChatFilter,
+  type PluginImForwardMode,
   type PluginImMention,
   type PluginImTarget,
   type PluginOpAction,
@@ -136,6 +143,20 @@ const parseImMentions = (raw: unknown): ParseRes<PluginImMention[] | undefined> 
     const isAll = optBool(rec.is_all, `mentions[${i}].is_all`);
     if (isErr(isAll)) return { ok: false, error: isAll.error };
     out.push({ id: mid as string, name: mname as string, ...(isAll ? { is_all: true } : {}) });
+  }
+  return { ok: true, value: out };
+};
+
+/** 页面给的一串编号（消息、会话、表情 key）：非空列表，逐项去首尾空白、按先后去重；和 Bridge 的 _id_list 同一套规则 */
+const parseIdList = (raw: unknown, label: string, most: number, maxLen = 128): ParseRes<string[]> => {
+  if (!Array.isArray(raw) || raw.length === 0) return { ok: false, error: `${label} 要是非空列表` };
+  if (raw.length > most) return { ok: false, error: `${label} 一次最多 ${most} 个` };
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim() || item.includes('\0') || item.trim().length > maxLen) {
+      return { ok: false, error: `${label} 里有不合法的项` };
+    }
+    if (!out.includes(item.trim())) out.push(item.trim());
   }
   return { ok: true, value: out };
 };
@@ -764,6 +785,135 @@ export function pluginOpShape(
         kind,
       };
     }
+    case 'im_merge_forward':
+    case 'im_recall': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      const msgId = optText(payload.msg_id, 128, 'msg_id');
+      if (isErr(msgId)) return msgId;
+      if (!chatId || !msgId) return { error: `${action} 需要 chat_id 和 msg_id` };
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), chat_id: chatId, msg_id: msgId };
+    }
+
+    case 'im_emojis': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'keys'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const keys = parseIdList(payload.keys, 'im_emojis 的 keys', PLUGIN_IM_EMOJI_KEYS_MAX);
+      if (!keys.ok) return { error: keys.error || 'keys 不合法' };
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), keys: keys.value as string[] };
+    }
+
+    case 'im_read_state': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_ids', 'detail_msg_id', 'cursor'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const detail = optText(payload.detail_msg_id, 128, 'detail_msg_id');
+      if (isErr(detail)) return detail;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      if (payload.msg_ids === undefined && !detail) return { error: 'im_read_state 需要 msg_ids 或 detail_msg_id' };
+      if (cursor && !detail) return { error: 'im_read_state 的 cursor 只在查 detail_msg_id 的成员时用' };
+      let msgIds: string[] | undefined;
+      if (payload.msg_ids !== undefined) {
+        const parsed = parseIdList(payload.msg_ids, 'im_read_state 的 msg_ids', PLUGIN_IM_READ_STATE_MSGS_MAX);
+        if (!parsed.ok) return { error: parsed.error || 'msg_ids 不合法' };
+        msgIds = parsed.value;
+      }
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        ...(msgIds ? { msg_ids: msgIds } : {}),
+        ...(detail ? { detail_msg_id: detail } : {}),
+        ...(cursor ? { cursor } : {}),
+      };
+    }
+
+    case 'im_forward': {
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_ids', 'target_chat_ids', 'mode', 'comment', 'client_msg_id'],
+        action,
+      );
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      if (!(PLUGIN_IM_FORWARD_MODES as readonly unknown[]).includes(payload.mode)) {
+        return { error: 'im_forward 的 mode 只能是 single 或 merge' };
+      }
+      const msgIds = parseIdList(payload.msg_ids, 'im_forward 的 msg_ids', PLUGIN_IM_FORWARD_MSGS_MAX);
+      if (!msgIds.ok) return { error: msgIds.error || 'msg_ids 不合法' };
+      const targets = parseIdList(payload.target_chat_ids, 'im_forward 的 target_chat_ids', PLUGIN_IM_FORWARD_TARGETS_MAX);
+      if (!targets.ok) return { error: targets.error || 'target_chat_ids 不合法' };
+      const comment = optText(payload.comment, PLUGIN_IM_FORWARD_COMMENT_MAX_CHARS, 'comment');
+      if (isErr(comment)) return comment;
+      const clientMsgId = optId(payload.client_msg_id, CLIENT_ID_RE, 'client_msg_id');
+      if (isErr(clientMsgId)) return clientMsgId;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        msg_ids: msgIds.value as string[],
+        target_chat_ids: targets.value as string[],
+        mode: payload.mode as PluginImForwardMode,
+        ...(comment ? { comment } : {}),
+        ...(clientMsgId ? { client_msg_id: clientMsgId } : {}),
+      };
+    }
+
+    case 'im_edit': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'text', 'mentions'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      const msgId = optText(payload.msg_id, 128, 'msg_id');
+      if (isErr(msgId)) return msgId;
+      if (!chatId || !msgId) return { error: 'im_edit 需要 chat_id 和 msg_id' };
+      const rawText: unknown = payload.text;
+      if (typeof rawText !== 'string' || rawText.includes('\0') || !rawText.trim()) return { error: 'im_edit 的正文不能为空' };
+      if (Buffer.byteLength(rawText, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) return { error: '消息正文超过 12 KB 上限' };
+      const mentionsRes = parseImMentions(payload.mentions);
+      if (!mentionsRes.ok) return { error: mentionsRes.error || 'mentions 不合法' };
+      const out: PluginOpPayload = {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId,
+        msg_id: msgId,
+        text: rawText,
+        ...(mentionsRes.value && mentionsRes.value.length ? { mentions: mentionsRes.value } : {}),
+      };
+      if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_IM_SEND_MAX_BYTES) {
+        return { error: `im_edit 请求载荷超过 ${PLUGIN_IM_SEND_MAX_BYTES / 1024} KB 上限` };
+      }
+      return out;
+    }
+
     case 'im_members': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'query', 'cursor', 'limit'], action);
       if (bad) return { error: bad };

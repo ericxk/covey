@@ -52,6 +52,29 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 5. **话题群卡片与统一话题抽屉（`topic_threads`）**：声明 `topic_threads: true` 时，通过 `im.threads` 返回话题列表（每条含 `thread_id`、`root_message`、最多 5 条 `preview_replies` 与可选 `system_notices`），通过 `im.thread_messages` 返回话题主贴与按位次正序排列的全量回复；发新话题复用 `im.send(topic_title)`，话题内回复复用 `im.reply(thread_id, sync_to_chat)`，并在插件侧按群模式校正上游线程标记。
 6. **纯本地消红点（`local_mark_read`）**：声明 `local_mark_read: true` 时，`im.mark_read` 只更新插件本地已读游标并折算有效未读与全局非静音未读总数 `total_unmuted_unread`，严禁向原平台发送任何已读回执；更新后经 `workbench.dirty` 与回执刷新侧栏角标。
 
+## 聊天互动：合并转发、表情图、已读状态、转发、撤回与编辑
+
+`im_chat` 入口可以再声明下面这些能力位（都是可选布尔，不声明就当没有）。网页只在入口声明了对应能力时才出相应的按钮；能力位声明了、插件却没实现方法（回 `-32601`）时，宿主给网页回 `error_code: "unsupported"`，网页按“不支持”处理，不当成出错。
+
+| 能力位 | 网页动作 → 插件方法 | 读还是写 |
+| --- | --- | --- |
+| `merge_forward_detail` | `im_merge_forward` → `im.merge_forward` | 只读 |
+| `emoji_assets` | `im_emojis` → `im.emojis` | 只读 |
+| `message_read_state` | `im_read_state` → `im.read_state` | 只读 |
+| `search_in_chat`、`search_remote_messages` | 沿用 `im_search`（带 `chat_id` 只搜这个会话、`include_remote` 搜平台远端） | 只读，只是告诉网页可以出这两个入口 |
+| `forward_message` | `im_forward` → `im.forward` | 写 |
+| `recall_own_message` | `im_recall` → `im.recall` | 写 |
+| `edit_own_message` | `im_edit` → `im.edit` | 写 |
+
+1. **合并转发详情（`im.merge_forward`）**：参数 `{chat_id, msg_id}`，回 `{title?, messages, truncated?, depth_limited?}`。`messages` 每条和 `im.messages` 里的消息同一个结构、按从旧到新排，宿主同样清洗卡片、富文本和链接；里面再套的合并转发照样给 `summary_card`（`variant: "forward"`），网页点开时再调一次。嵌套太深不再往下展开时给 `depth_limited: true`，条数太多只给了前面一部分时给 `truncated: true`。
+2. **表情图（`im.emojis`）**：参数 `{keys}`，一次最多 64 个，key 就是消息里表情回应 `reactions[].key` 和富文本 `emotion` 片段的 `key`。插件把图存进自己的数据目录，回 `{emojis: [{key, file_path, size_bytes?, label?}]}`；宿主按 `im.avatars` 的同一套规矩核验路径、只传缩略图（网页端把不超过 32 KiB 的小图直接存库，不另开图片代理），回执只给 `{emojis: [{key, image_id, label?}], missing}`。和头像一起走 `plugin-avatar` 车道，不挡点击类读和聊天大图。
+3. **已读状态（`im.read_state`，只读）**：参数 `{chat_id, msg_ids?, detail_msg_id?, cursor?}`。带 `msg_ids`（最多 50 条）时回 `{states: [{msg_id, read_count, unread_count, total_count?, all_read?}]}`，宿主只留问到的消息、计数必须是非负整数；带 `detail_msg_id` 时回这条消息的 `{read_users, unread_users, next_cursor?, has_more?}`（成员是 `{id, name, avatar_key?}`，每页最多 200 个，宿主多出来的截掉并标 `truncated`）。这是查询，**绝不能**为了查已读而给原平台发使用者自己的已读回执；查一页消息的人数走 `plugin-poll` 车道，点开看成员走 `plugin-read`。消息本身也可以直接带 `read_state`（同样的计数结构），网页先画它，需要时再查。
+4. **转发（`im.forward`，写）**：参数 `{chat_id, msg_ids, target_chat_ids, mode, comment?, client_msg_id?}`，`msg_ids` 最多 50 条、`target_chat_ids` 最多 10 个，`mode` 为 `single`（每条单独转）或 `merge`（合成一条合并转发），`comment` 是随转发附的一句话（最多 1000 字）。回执和 `im.send` 一样是三态 `outcome`（可带 `msg_ids`、`sent_count`、`failed_count`）；网络超时等说不清有没有转出去的一律回 `UNCERTAIN`，宿主不会自动重试。可以用 `client_msg_id` 做插件这边的幂等键。
+5. **撤回、编辑自己的消息（`im.recall`、`im.edit`，写）**：参数分别是 `{chat_id, msg_id}` 和 `{chat_id, msg_id, text, mentions}`（`text` 非空、最多 12 KB）。回 `{ok, msg_id?, deleted?, error_code?, error_text?}` 和 `{ok, msg_id?, message?, is_edited?, error_code?, error_text?}`，`message` 是改完后的那条消息（同 `im.messages` 的结构）。插件自己确认这条是使用者本人发的、还在平台允许的时间窗里，不是就回 `ok: false` 并写明原因（比如 `error_code: "not_own_message"`、`"window_expired"`）；明确没做成的报 JSON-RPC `-32006`，做没做成说不清的（超时、崩溃）宿主一律回 `error_code: "uncertain"`，网页提示去原会话核对，不自动重试。只撤回、编辑使用者自己的消息，不提供删除别人的消息或改别人已读状态的能力。
+6. **消息上的可选字段**：`im.messages`、`im.thread_messages`、合并转发详情和发送回执里的消息可以多带 `thread_preview`（话题根消息下最新的回复，宿主最多留 2 条，每条 `{msg_id?, sender_name, avatar_key?, text, created_at?}`，`text` 超过 200 字截断加省略号；回复总数照旧看 `reply_count`）、`is_thread_root`、`read_state`、`can_edit`、`can_recall`。三个布尔字段只有真为 `true` 才留，网页只在 `can_edit` / `can_recall` 为 `true` 时出编辑、撤回按钮。
+7. **搜索命中跳到上下文**：`im.search` 的消息命中可以带 `position`（这条消息在会话里的位次，网页打开会话时当 `im_messages` 的 `around_pos`）和 `source`（`local` 本地缓存命中、`remote` 平台远端命中）；宿主只留正整数的 `position` 和这两个值的 `source`，旧插件给的 `pos`、`match_source` 照旧放行。
+8. **权限确认**：`forward_message`、`recall_own_message`、`edit_own_message` 和 `send_image`、`send_file` 一样计入权限摘要（只在声明为 `true` 时计入，旧插件摘要不变），新版插件第一次声明其中任何一个时，升级会停下来请使用者确认扩大的权限。只读的几个能力位不影响权限摘要。
+
 ## 上线前一致性验证
 
 渠道插件合入或打包前，务必跑通黑盒一致性检验：

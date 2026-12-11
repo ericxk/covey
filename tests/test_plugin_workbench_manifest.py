@@ -368,6 +368,49 @@ class WorkbenchManifestTest(unittest.TestCase):
         self.assertTrue(caps_after["local_mark_read"])
         self.assertEqual(mf_before.permissions_digest, mf_after.permissions_digest)
 
+    def test_im_interaction_capabilities_read_ones_free_write_ones_ask_again(self):
+        base = _base_manifest(version="1.5.0")
+        mf_before = plugin_manifest.parse_manifest_dict(base)
+
+        # Read-side capabilities: accepted, and the permission digest does not move.
+        reads = _base_manifest(version="1.5.0")
+        read_keys = ("merge_forward_detail", "emoji_assets", "message_read_state", "search_in_chat", "search_remote_messages")
+        reads["contributes"]["workbench"][0]["capabilities"].update(dict.fromkeys(read_keys, True))
+        mf_reads = plugin_manifest.parse_manifest_dict(reads)
+        self.assertTrue(all(mf_reads.workbench[0].capabilities_dict()[k] for k in read_keys))
+        self.assertEqual(mf_before.permissions_digest, mf_reads.permissions_digest)
+
+        # Each write capability changes the digest on its own and is named in the upgrade prompt.
+        for key in ("forward_message", "recall_own_message", "edit_own_message"):
+            with self.subTest(capability=key):
+                writes = _base_manifest(version="1.6.0")
+                writes["contributes"]["workbench"][0]["capabilities"][key] = True
+                mf_write = plugin_manifest.parse_manifest_dict(writes)
+                self.assertNotEqual(mf_reads.permissions_digest, mf_write.permissions_digest)
+                diff = plugin_manifest.diff_permissions(
+                    mf_reads.permissions.to_dict(),
+                    mf_write.permissions.to_dict(),
+                    old_workbench=mf_reads.workbench,
+                    new_workbench=mf_write.workbench,
+                )
+                self.assertTrue(diff["expanded"])
+                self.assertEqual(diff["added_write_grants"], [key])
+                self.assertFalse(diff["send_image_added"])
+                self.assertTrue(any(key in line for line in diff["added_summary"]))
+                # Declared false is the same as not declared: older manifests keep their digest.
+                off = _base_manifest(version="1.6.0")
+                off["contributes"]["workbench"][0]["capabilities"][key] = False
+                self.assertEqual(plugin_manifest.parse_manifest_dict(off).permissions_digest, mf_before.permissions_digest)
+
+        bad = _base_manifest(version="1.7.0")
+        bad["contributes"]["workbench"][0]["capabilities"]["forward_message"] = "yes"
+        with self.assertRaises(plugin_manifest.ManifestError):
+            plugin_manifest.parse_manifest_dict(bad)
+        unknown = _base_manifest(version="1.7.0")
+        unknown["contributes"]["workbench"][0]["capabilities"]["recall_any_message"] = True
+        with self.assertRaises(plugin_manifest.ManifestError):
+            plugin_manifest.parse_manifest_dict(unknown)
+
 
 if __name__ == "__main__":
     unittest.main()

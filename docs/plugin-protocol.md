@@ -89,7 +89,7 @@
 | `model_gateways[].adapter` | `args`、`command`、`ready_files`、`supports`、`timeout_seconds` | `supports`：`resolve`、`ensure_ready`、`discover_models` |
 | `contributes.background_monitor` | `description`、`id`、`title` | 须配常驻 `runtime`；发系统告警须同时声明 `permissions.system_alerts` |
 | `contributes.workbench[]` | `badge_mode`、`capabilities`、`description`、`external_url`、`icon`、`id`、`open_external_label`、`short_title`、`template`、`title` | 模板：`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`；角标：`none`、`dot`、`count`、`dot_or_count` |
-| `contributes.workbench[].capabilities` | `avatars`、`dirty_hint_realtime`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`group_members`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`send_file`、`send_image`、`send_text`、`topic_threads` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
+| `contributes.workbench[].capabilities` | `avatars`、`dirty_hint_realtime`、`edit_own_message`、`emoji_assets`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`forward_message`、`group_members`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`merge_forward_detail`、`message_read_state`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`recall_own_message`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`search_in_chat`、`search_remote_messages`、`send_file`、`send_image`、`send_text`、`topic_threads` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
 | `contributes.settings_pages[]` | `description`、`icon`、`id`、`replaces`、`route`、`title` | `replaces` 允许：`''` / `'proxy'` |
 | `contributes.detail_rows[]` | `description`、`fields`、`id`、`title` | 引用 `configuration` 里的叶子字段路径 |
 | `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`pin`、`fields`、`external_verify`、`device_code` |
@@ -152,6 +152,12 @@
 | `im.send` | `covey/app/web/web_plugins.py` | 在工作台聊天页向目标会话发送文本、图片、文件或新话题 |
 | `im.reply` | `covey/app/web/web_plugins.py` | 在工作台聊天页回复指定消息或话题（可附带图片或文件） |
 | `im.mark_read` | `covey/app/web/web_plugins.py` | 仅在插件本地记录工作台已读游标与角标汇总（绝不上报上游平台已读态） |
+| `im.merge_forward` | `covey/app/web/web_plugins.py` | 展开一条合并转发消息里的原消息列表（只读，嵌套过深时标 depth_limited） |
+| `im.emojis` | `covey/app/web/web_plugins.py` | 按表情 key 批量取表情图存到插件数据目录（单次最多 64 个键） |
+| `im.read_state` | `covey/app/web/web_plugins.py` | 只读查询消息的已读未读人数或单条消息的已读未读成员（绝不产生已读回执） |
+| `im.forward` | `covey/app/web/web_plugins.py` | 把一条或几条消息逐条或合并转发到别的会话（写操作，三态回执） |
+| `im.recall` | `covey/app/web/web_plugins.py` | 撤回使用者自己发出的一条消息（写操作） |
+| `im.edit` | `covey/app/web/web_plugins.py` | 编辑使用者自己发出的一条文本消息（写操作） |
 | `workbench.view` | `covey/app/web/web_plugins.py` | 拉取 list_detail 或 dashboard 工作台页面数据 |
 | `workbench.action` | `covey/app/web/web_plugins.py` | 执行工作台页面触发的动作 |
 

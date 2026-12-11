@@ -315,7 +315,10 @@ class ContractTest(WebCase):
         self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
         self.assertIn("note_op", page_ops(self.state))
         for action in web_plugins.READ_ACTIONS:
-            lane = {"im_media": "plugin-media", "im_avatars": "plugin-avatar"}.get(action, "plugin-read")  # 聊天图片和头像各走一条道，不挡点击类读
+            # 聊天图片和头像、表情图各走一条道，不挡点击类读；一页消息的已读人数算静默刷新
+            lane = {
+                "im_media": "plugin-media", "im_avatars": "plugin-avatar", "im_emojis": "plugin-avatar", "im_read_state": "plugin-poll",
+            }.get(action, "plugin-read")
             self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
         for action in web_plugins.WRITE_ACTIONS:  # 本地消红点单走一条道，不排在带附件的发送后面
             lane = "plugin-mark-read" if action == "im_mark_read" else "plugins"

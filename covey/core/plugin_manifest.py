@@ -147,7 +147,24 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "filter_mention",
     "topic_threads",
     "local_mark_read",
+    "merge_forward_detail",
+    "emoji_assets",
+    "message_read_state",
+    "search_in_chat",
+    "search_remote_messages",
+    "forward_message",
+    "recall_own_message",
+    "edit_own_message",
 })
+# Workbench capabilities that change something on the chat platform beyond plain text: each enters ``permissions_digest``
+# only when declared true (older manifests keep their digest) and turning one on asks the owner again on upgrade.
+WORKBENCH_WRITE_GRANTS: dict[str, str] = {
+    "send_image": "新增工作台发图片能力（send_image）",
+    "send_file": "新增工作台发文件能力（send_file）",
+    "forward_message": "新增工作台转发消息能力（forward_message）",
+    "recall_own_message": "新增工作台撤回自己消息能力（recall_own_message）",
+    "edit_own_message": "新增工作台编辑自己消息能力（edit_own_message）",
+}
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")
 # Why a login step failed, as a plugin reports it in ``error_kind``; the page words each one and picks the next button.
@@ -890,17 +907,12 @@ def _normalize_workbench_perms(
         if isinstance(item, WorkbenchEntrySpec):
             entry_id = item.id
             template = item.template
-            send_text = item.send_text
-            send_image = item.send_image
-            send_file = item.send_file
+            caps = item.capabilities_dict()
             ext_url = item.external_url
         elif isinstance(item, dict):
             entry_id = str(item.get("id") or "").strip()
             template = str(item.get("template") or "").strip()
-            caps = item.get("capabilities")
-            send_text = bool(caps.get("send_text")) if isinstance(caps, dict) else False
-            send_image = bool(caps.get("send_image")) if isinstance(caps, dict) else False
-            send_file = bool(caps.get("send_file")) if isinstance(caps, dict) else False
+            caps = item.get("capabilities") if isinstance(item.get("capabilities"), dict) else {}
             ext_url = str(item.get("external_url") or "").strip()
         else:
             continue
@@ -909,13 +921,12 @@ def _normalize_workbench_perms(
         row: dict[str, Any] = {
             "id": entry_id,
             "template": template,
-            "send_text": send_text,
+            "send_text": bool(caps.get("send_text")),
         }
-        # Only include optional outbound media flags when granted so older manifests keep their exact digest.
-        if send_image:
-            row["send_image"] = True
-        if send_file:
-            row["send_file"] = True
+        # Only include the optional write grants when declared so older manifests keep their exact digest.
+        for grant in WORKBENCH_WRITE_GRANTS:
+            if caps.get(grant):
+                row[grant] = True
         if ext_url:
             row["external_url"] = ext_url
         rows.append(row)
@@ -987,6 +998,7 @@ def diff_permissions(
             "send_text_added": any(row["send_text"] for row in new_wb.values()),
             "send_image_added": any(row.get("send_image", False) for row in new_wb.values()),
             "send_file_added": any(row.get("send_file", False) for row in new_wb.values()),
+            "added_write_grants": [g for g in WORKBENCH_WRITE_GRANTS if any(row.get(g, False) for row in new_wb.values())],
             "added_summary": list(new_perms.get("summary") or ()),
             "added_grants": [grant for grant in GRANT_FLAGS if new_perms.get(grant)],
         }
@@ -1013,14 +1025,11 @@ def diff_permissions(
         row["send_text"] and not (old_wb.get(eid, {}).get("send_text", False))
         for eid, row in new_wb.items()
     )
-    send_image_added = any(
-        row.get("send_image", False) and not (old_wb.get(eid, {}).get("send_image", False))
-        for eid, row in new_wb.items()
-    )
-    send_file_added = any(
-        row.get("send_file", False) and not (old_wb.get(eid, {}).get("send_file", False))
-        for eid, row in new_wb.items()
-    )
+    added_write_grants = [
+        grant
+        for grant in WORKBENCH_WRITE_GRANTS
+        if any(row.get(grant, False) and not old_wb.get(eid, {}).get(grant, False) for eid, row in new_wb.items())
+    ]
     url_changed = sorted(
         eid
         for eid, row in new_wb.items()
@@ -1045,12 +1054,8 @@ def diff_permissions(
         note = "新增工作台直接发消息能力（send_text）"
         if note not in added_summary:
             added_summary.append(note)
-    if send_image_added:
-        note = "新增工作台发图片能力（send_image）"
-        if note not in added_summary:
-            added_summary.append(note)
-    if send_file_added:
-        note = "新增工作台发文件能力（send_file）"
+    for grant in added_write_grants:
+        note = WORKBENCH_WRITE_GRANTS[grant]
         if note not in added_summary:
             added_summary.append(note)
     for eid in url_changed:
@@ -1075,8 +1080,7 @@ def diff_permissions(
         or added_workbench
         or template_changed
         or send_text_added
-        or send_image_added
-        or send_file_added
+        or added_write_grants
         or url_changed
     )
     return {
@@ -1089,8 +1093,9 @@ def diff_permissions(
         "write_confirmation_relaxed": write_relaxed,
         "added_workbench": added_workbench,
         "send_text_added": send_text_added,
-        "send_image_added": send_image_added,
-        "send_file_added": send_file_added,
+        "send_image_added": "send_image" in added_write_grants,
+        "send_file_added": "send_file" in added_write_grants,
+        "added_write_grants": added_write_grants,
         "added_summary": added_summary,
         "added_grants": added_grants,
     }

@@ -1210,3 +1210,61 @@ test('im_chats 的 force_refresh：服务端只收布尔，为 true 时透传，
   assert.equal(reused(seen), false, '点刷新的不复用');
   assert.ok(seen.some((x) => /^insert into outbox/u.test(x.trim())));
 });
+
+test('聊天互动 6 个动作：网页服务端入参校验与 Bridge 对称，只读的进重读限流和 2 秒去重，写的不进', () => {
+  const shape = (p) => SP.pluginOpShape({ plugin_id: 'demo-im', ...p }, '', '');
+  // 只读：合并转发详情、表情图、已读状态
+  assert.deepEqual(shape({ action: 'im_merge_forward', chat_id: ' c_1 ', msg_id: 'm_1' }), {
+    action: 'im_merge_forward', plugin_id: 'demo-im', chat_id: 'c_1', msg_id: 'm_1',
+  });
+  assert.ok('error' in shape({ action: 'im_merge_forward', chat_id: 'c_1' }));
+  assert.deepEqual(shape({ action: 'im_emojis', keys: ['SMILE', ' SMILE ', 'OK'] }), {
+    action: 'im_emojis', plugin_id: 'demo-im', keys: ['SMILE', 'OK'],
+  });
+  assert.equal(API.PLUGIN_IM_EMOJI_KEYS_MAX, 64);
+  assert.ok(!('error' in shape({ action: 'im_emojis', keys: Array.from({ length: 64 }, (_, i) => `k${i}`) })));
+  for (const keys of [[], Array.from({ length: 65 }, (_, i) => `k${i}`), [''], [3], 'SMILE', ['x'.repeat(129)]]) {
+    assert.ok('error' in shape({ action: 'im_emojis', keys }), JSON.stringify(keys));
+  }
+  assert.deepEqual(shape({ action: 'im_read_state', chat_id: 'c_1', msg_ids: ['m1', 'm1', 'm2'] }), {
+    action: 'im_read_state', plugin_id: 'demo-im', chat_id: 'c_1', msg_ids: ['m1', 'm2'],
+  });
+  assert.deepEqual(shape({ action: 'im_read_state', chat_id: 'c_1', detail_msg_id: 'm1', cursor: 'p2' }), {
+    action: 'im_read_state', plugin_id: 'demo-im', chat_id: 'c_1', detail_msg_id: 'm1', cursor: 'p2',
+  });
+  assert.ok('error' in shape({ action: 'im_read_state', chat_id: 'c_1' }), 'msg_ids 和 detail_msg_id 至少一个');
+  assert.ok('error' in shape({ action: 'im_read_state', chat_id: 'c_1', msg_ids: ['m1'], cursor: 'p2' }), 'cursor 只跟 detail_msg_id');
+  assert.ok('error' in shape({ action: 'im_read_state', chat_id: 'c_1', msg_ids: Array.from({ length: 51 }, (_, i) => `m${i}`) }));
+  // 写：转发、撤回、编辑
+  assert.deepEqual(
+    shape({ action: 'im_forward', chat_id: 'c_1', msg_ids: ['m1', 'm2'], target_chat_ids: ['c_a', 'c_a', 'c_b'], mode: 'merge', comment: ' 看下 ', client_msg_id: 'cvm_f1' }),
+    { action: 'im_forward', plugin_id: 'demo-im', chat_id: 'c_1', msg_ids: ['m1', 'm2'], target_chat_ids: ['c_a', 'c_b'], mode: 'merge', comment: '看下', client_msg_id: 'cvm_f1' },
+  );
+  const fwd = { action: 'im_forward', chat_id: 'c_1', msg_ids: ['m1'], target_chat_ids: ['c_a'], mode: 'single' };
+  for (const bad of [
+    { mode: 'copy' }, { mode: undefined }, { target_chat_ids: [] },
+    { target_chat_ids: Array.from({ length: 11 }, (_, i) => `c${i}`) }, { msg_ids: Array.from({ length: 51 }, (_, i) => `m${i}`) },
+    { comment: '长'.repeat(1001) }, { client_msg_id: 'bad id' }, { text: 'hi' },
+  ]) {
+    assert.ok('error' in shape({ ...fwd, ...bad }), JSON.stringify(bad));
+  }
+  assert.deepEqual(shape({ action: 'im_recall', chat_id: 'c_1', msg_id: 'm1' }), { action: 'im_recall', plugin_id: 'demo-im', chat_id: 'c_1', msg_id: 'm1' });
+  assert.ok('error' in shape({ action: 'im_recall', chat_id: 'c_1', msg_id: 'm1', text: 'x' }));
+  assert.deepEqual(
+    shape({ action: 'im_edit', chat_id: 'c_1', msg_id: 'm1', text: '改了 @林屿', mentions: [{ id: 'u_lin', name: '林屿' }] }),
+    { action: 'im_edit', plugin_id: 'demo-im', chat_id: 'c_1', msg_id: 'm1', text: '改了 @林屿', mentions: [{ id: 'u_lin', name: '林屿' }] },
+  );
+  for (const bad of [{ text: '  ' }, { text: 'a'.repeat(12 * 1024 + 1) }, { msg_id: '' }, { files: [] }]) {
+    assert.ok('error' in shape({ action: 'im_edit', chat_id: 'c_1', msg_id: 'm1', text: 'x', ...bad }), JSON.stringify(bad).slice(0, 60));
+  }
+  for (const act of ['im_merge_forward', 'im_emojis', 'im_read_state']) {
+    assert.equal(SP.isPluginReadAction(act), true, act);
+    assert.equal(SP.isPluginHeavyReadAction(act), true, act);
+    assert.equal(SP.isPluginReadDedupeAction(act), true, act);
+  }
+  for (const act of ['im_forward', 'im_recall', 'im_edit']) {
+    assert.equal(SP.isPluginReadAction(act), false, `${act} 是写`);
+    assert.equal(SP.isPluginReadDedupeAction(act), false, `${act} 绝不能被 2 秒去重吞掉`);
+    assert.ok((API.PLUGIN_WRITE_ACTIONS).includes(act));
+  }
+});

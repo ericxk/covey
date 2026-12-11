@@ -2533,7 +2533,7 @@ class WebSync:
             action = str(payload.get("action") or "").strip()
             if action == "im_media":  # A picture takes seconds to fetch and send up: not in front of the chat's reads.
                 return "plugin-media"
-            if action == "im_avatars":  # A batch of avatars: neither in front of the chat's reads nor of its pictures.
+            if action in ("im_avatars", "im_emojis"):  # Small pictures by batch: neither in front of the chat's reads nor of its pictures.
                 return "plugin-avatar"
             if action == "im_mark_read":  # A local read cursor (milliseconds): not behind a send with attachments (up to 90 s).
                 return "plugin-mark-read"
@@ -2541,6 +2541,8 @@ class WebSync:
                 (action == "im_chats" and payload.get("since_rev") and not payload.get("force_refresh"))
                 or (action == "im_messages" and payload.get("after_msg_id"))
                 or (action in ("im_threads", "im_thread_messages") and payload.get("after_thread_pos") is not None)
+                # The read counts under a page of messages; who read one message is a click and stays in plugin-read.
+                or (action == "im_read_state" and not payload.get("detail_msg_id"))
             ):
                 return "plugin-poll"  # The chat page's quiet refreshes: what the owner just clicked does not wait behind them.
             return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"
