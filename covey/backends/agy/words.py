@@ -20,6 +20,9 @@ SWITCH_NOTE = "换个环境接着做"  # The line in 执行过程 when the hook 
 LOST_RESUMED = ("（刚才那次模型请求被 Antigravity 的服务端回了 NOT_FOUND（404），只丢了这一次请求，Bridge 在同一个会话里接着做："
                 f"已经做完的仍然有效，没有命令被打断；上一条回复如果已经写完，把它完整地再写一遍。{WHOLE_REPLY}）")
 LOST_NOTE = "Antigravity 服务端对一次模型请求回了 NOT_FOUND（404），在同一个会话里接着做"
+# agy missed its model mapping once (backends/agy/errors.py is_transient_model_map) after it had taken the words in.
+MAP_RESUMED = ("（刚才那次模型请求 Antigravity 偶发没找到模型映射，Bridge 在同一个会话里接着做：已经做完的仍然有效，"
+               f"没有命令被打断；上一条回复如果已经写完，把它完整地再写一遍。{WHOLE_REPLY}）")
 STALL_RESUMED = ("（刚才那次模型请求{quiet}没有任何回应，Bridge 停下了它，在同一个会话里接着做：已经做完的仍然有效，"
                  "没有命令被打断。{subagents}上一条回复如果已经写完，把它完整地再写一遍。最后的回复要写完整的结论。）")
 # A subagent sent off in the background was stopped with its process (StreamRows.subagents_out).

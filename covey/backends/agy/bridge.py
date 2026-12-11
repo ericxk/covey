@@ -96,8 +96,8 @@ __all__ = ["AGY_SPEC", "AgyControl", "AntigravityBackend", "AntigravityEventAdap
 
 DEFAULT_MODEL = ""  # agy's own default (its saved /model, else the account's).
 MODELS_SECONDS = 60  # How long ``agy models`` may take for the launch catalog.
-# Gateway relay vars stripped before running native ``agy models`` so a leaked relay never lists unprefixed gateway
-# slugs as native Google account models.
+# Gateway relay vars stripped before running native ``agy models`` and a native model's turn (native_env), so a
+# leaked relay never lists unprefixed gateway slugs as native Google account models nor carries a native turn's requests.
 _NATIVE_STRIP_ENV = (
     "AGY_LLM_GATEWAY_URL",
     "AGY_LLM_GATEWAY_API_KEY",
@@ -265,7 +265,7 @@ class AntigravityBackend(BackendRuntime):
         """Environment (stripped of gateway relay vars) and account name for native ``agy models`` probing.
         With multi-account configured, follows the active unheld Gemini account read-only without probing spare
         accounts on a timer."""
-        base = {k: v for k, v in self.environment(ctx).items() if k not in _NATIVE_STRIP_ENV}
+        base = native_env(self.environment(ctx))
         if device_of(ctx):
             return base, ""
         try:
@@ -557,6 +557,13 @@ def extension_turn(ctx, env, *, run_id="", session_id=""):
         yield next_env, switch
 
 
+def native_env(env):
+    """``env`` without the gateway relay's variables (_NATIVE_STRIP_ENV): one a turn or a shell of the Bridge's left
+    behind would send a native model's requests (or its catalog probe) through a relay that is not its own, which
+    answers 404 for good. A gateway model's turn sets its own after this."""
+    return {k: v for k, v in env.items() if k not in _NATIVE_STRIP_ENV}
+
+
 @contextlib.contextmanager
 def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
     """``(ctx, env, switch)`` around an Antigravity turn on this machine: unified ``core/gateways.py`` models route
@@ -588,6 +595,7 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
             next_options = {**ctx.options, "agy_gateway_managed_effort": True} if (ctx.effort and ctx.effort not in EFFORTS) else ctx.options
             yield dataclasses.replace(ctx, model=bare_model, options=next_options), next_env, None
         return
+    env = native_env(env)
     if "/" in str(ctx.model or "") and not _external_provider(ctx.model):
         state_dir = getattr(ctx, "state_dir", None)
         saved = read_object(Path(state_dir) / "launch-models" / "agy.json").get("models") if state_dir else None

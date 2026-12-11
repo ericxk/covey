@@ -15,8 +15,8 @@ from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.input_watch import InputWatch
 from covey.backends.agy.transcript import NoteWatch
-from covey.backends.agy.words import (LOST_NOTE, LOST_RESUMED, STALL_NOTE, STALL_SAID, STALL_SAID_ONCE, SWITCH_NOTE,
-                                      next_words, quiet_words, resume_argv, stall_words, user_line)
+from covey.backends.agy.words import (LOST_NOTE, LOST_RESUMED, MAP_RESUMED, STALL_NOTE, STALL_SAID, STALL_SAID_ONCE,
+                                      SWITCH_NOTE, next_words, quiet_words, resume_argv, stall_words, user_line)
 from covey.core import home as covey_home, turn_outcome
 from covey.core.process import deadline as turn_deadline, device_of, seconds_left, stream_subprocess_lines
 from covey.core.reply_state import ReplyState
@@ -122,7 +122,11 @@ def run_stream(request, argv, stdin, env, switch=None):
                 map_retries += 1
                 if cancel_event.wait(MAP_RETRY_DELAY):
                     break
-                rows = StreamRows(request, adapter, expected_session, control)
+                # In the conversation the failed process opened or resumed, as after a stall: a new one would fail
+                # session_guard (two roots in one turn), and resumed=False would book its history's tokens as this turn's.
+                argv, stdin = next_words(rows, argv, stdin, MAP_RESUMED)
+                rows = StreamRows(request, adapter, rows.sid or rows.expected_session, control,
+                                  resumed=rows.resumed or rows.sid is not None)
                 now = time.time()
                 adapter.stopped(now)
                 adapter.emit("progress_note", {"id": f"agy-model-map-{map_retries}", "received_at": now,

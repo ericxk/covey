@@ -34,6 +34,7 @@ from covey.backends.claude.models import (
     cached_catalog as memory_cached_catalog,
     gateway_models,
     model_catalog,
+    saved_native_models,
     with_extension_models,
 )
 from covey.backends.claude import rewind, upstream
@@ -279,11 +280,18 @@ class ClaudeBackend(BackendRuntime):
     def _catalog_with_extras(self, ctx, refresh: bool = False):
         try:
             native = model_catalog(self, ctx, self.child_env(ctx), refresh=refresh)
-        except (RuntimeError, ValueError, OSError):
+        except (RuntimeError, ValueError, OSError) as error:
             extra = with_extension_models(gateway_models(ctx, refresh=refresh))
-            if extra:
-                return extra
-            raise
+            if not extra:
+                raise
+            # A probe that timed out or was not cleaned up (RuntimeError) says nothing of Claude Code's own models: the
+            # last saved list's stay beside the gateway's, as backends/agy/bridge.py keeps agy's. Written back without
+            # them, the launch card lost them until the next probe came through, and its default fell to the first
+            # gateway model. Another failure (no CLI, a refused login) drops them as before.
+            kept = saved_native_models(ctx) if isinstance(error, RuntimeError) else {}
+            LOG.warning("claude model catalog probe failed (%s); listing %d saved native and %d gateway/extension models",
+                        error, len(kept), len(extra))
+            return {**kept, **extra}
         merged = dict(native)
         for slug, row in gateway_models(ctx, refresh=refresh).items():
             merged.setdefault(slug, row)

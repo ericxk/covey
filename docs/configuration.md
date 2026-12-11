@@ -462,7 +462,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PLAYWRIGHT_PYTHON` | `core/browser_env.py`（`playwright_python`：自动补齐和图解出图用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `LD_LIBRARY_PATH` | `core/browser_env.py`、`service/browser_setup.py`（无 root 缺 Chromium 系统库时，把 `<数据根>/browsers/syslibs/` 下解出的库目录加在前面，只给浏览器进程） | 不动 | 否 |
 | `TMPDIR` | `service/browser_setup.py`（监视浏览器下载有没有进展的临时目录；`./install` 设成 `<数据根>/tmp`） | `<数据根>/tmp` | 否 |
-| `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_API_KEY` | `core/same_account.py`（只取摘要比对 Claude Code 自己的登录和模型网关是不是同一把密钥/账号，不存、不显示）；`backends/claude/turn_relay.py`（插件的轮次中继：这一轮环境里已有的地址优先当上游） | 空 | 否 |
+| `ANTHROPIC_BASE_URL`、`ANTHROPIC_AUTH_TOKEN`、`ANTHROPIC_API_KEY` | `core/same_account.py`（只取摘要比对 Claude Code 自己的登录和模型网关是不是同一把密钥/账号，不存、不显示）；`backends/claude/turn_relay.py`（插件的轮次中继：这一轮环境里已有的地址优先当上游）；`service/manager.py`（在一轮的 shell 里拉起 Manager 时，指向本机的地址是那一轮自己的中继，连同旁边两把占位密钥都不带进 Manager） | 空 | 否 |
 | `COVEY_CONSOLE_URL` | `app/panels/app_setup.py`（交给 `feishu/app_console.py` 的 `--console`） | `https://open.feishu.cn`（登录后跟着跳到租户的域名） | 否 |
 | `COVEY_INVITE_URL` | `app/panels/strangers.py`（`invite_url`） | 扩展的 `invite_url`，都没有时空：别人私聊回的那句话不带链接；设了 http(s) 地址时末尾加“想要一个自己的：<地址>” | 否 |
 | `COVEY_MAX_WORKERS` | `core/scheduler.py`（`worker_limit`：Bridge 起调度器时读一次） | 32：最多同时跑这么多个任务（每个话题一次一个），其中 2 个留给管家和专项负责人，写大于 0 的整数改它（最多 512） | 否 |
@@ -490,7 +490,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
-| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/bg_cli.py` | 任务进程给本轮命令设置，不要手设 | 否 |
+| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/bg_cli.py`、`service/manager.py`（有它就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址） | 任务进程给本轮命令设置，不要手设 | 否 |
 | `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
 | `COVEY_HOME` | `core/repomap.py`、`core/home_search.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
 | `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |

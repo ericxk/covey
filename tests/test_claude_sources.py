@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import json
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -113,6 +115,35 @@ class ModelsTests(unittest.TestCase):
                 self.patch(extension("one"), mods={"one": lambda: [row("acme/x")]}), \
                 mock.patch.object(backend, "child_env", return_value={}):
             self.assertEqual(sorted(backend.model_catalog(SimpleNamespace())), ["acme/x", "opus"])
+
+    def test_a_probe_that_times_out_keeps_the_saved_native_models_beside_the_gateways(self):
+        # Written back without them, the launch card lost Claude Code's own models and its default became a gateway's.
+        backend = bridge.ClaudeBackend()
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td) / "launch-models"
+            folder.mkdir()
+            (folder / "claude.json").write_text(json.dumps({"updated_at": 0, "models": {
+                "default": {"display_name": "Default", "levels": ["low", "high", "xhigh"], "default": "high"},
+                "opus": {"display_name": "Opus", "levels": ["high"], "default": "high"},
+                "acme/old": {"display_name": "Old", "levels": []}}}), encoding="utf-8")
+            ctx = SimpleNamespace(state_dir=Path(td))
+            gateway = {"acme/gw": row("acme/gw")}
+
+            def refresh(failure):
+                with mock.patch.object(bridge, "model_catalog", side_effect=failure), \
+                        mock.patch.object(bridge, "gateway_models", return_value=gateway), \
+                        mock.patch.object(extensions, "manifests", return_value=()), \
+                        mock.patch.object(backend, "child_env", return_value={}), \
+                        self.assertLogs(bridge.LOG, "WARNING"):
+                    return backend.refresh_model_catalog(ctx)
+
+            found = refresh(RuntimeError("Claude 模型目录查询超时，请稍后刷新"))
+            self.assertEqual(sorted(found), ["acme/gw", "default", "opus"])
+            self.assertEqual(found["default"]["default_reasoning_level"], "high")
+            self.assertEqual([r["effort"] for r in found["default"]["supported_reasoning_levels"]],
+                             ["low", "high", "xhigh", "ultracode"])
+            # A refused login or no CLI at all still drops them.
+            self.assertEqual(sorted(refresh(ValueError("没有登录"))), ["acme/gw"])
 
 
 if __name__ == "__main__":

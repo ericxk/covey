@@ -106,6 +106,22 @@ def cached_catalog(ctx):
         }
 
 
+def saved_native_models(ctx):
+    """Claude Code's own models (its tier aliases: no "/" or "-", see keep_gateway_models) in the launch list last
+    written (app/launch_models.py refresh_catalog), as catalog rows; {} when there is none."""
+    state_dir = getattr(ctx, "state_dir", None)
+    if not state_dir:
+        return {}
+    try:
+        saved = read_json(Path(state_dir) / "launch-models" / "claude.json")["models"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    if not isinstance(saved, dict):
+        return {}
+    return {slug: catalog_row(slug, row.get("display_name") or slug, "", row.get("levels") or (), row.get("default") or "")
+            for slug, row in saved.items() if isinstance(row, dict) and "/" not in slug and "-" not in slug}
+
+
 def model_catalog(backend, ctx, env, *, refresh=False):
     key = (str(ctx.state_dir), str(ctx.workdir), tuple(ctx.backend_cmd))
     with _LOCK:

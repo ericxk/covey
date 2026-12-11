@@ -40,6 +40,7 @@ from covey.app.turns import auto_retry, quota_failure
 from covey.app.turns import scheduler_failover as turn_failover
 from covey.app.turns import worker as turn_worker
 from covey.backends.agy import errors as agy_errors
+from covey.backends.agy import runtime as agy_runtime
 from covey.backends.agy.runtime import run_stream as agy_run_stream
 from covey.backends.claude import policy as claude_policy
 from covey.core import butler as butler_contract
@@ -894,6 +895,49 @@ class Region400AndAgyAndUnresumableTests(UnifiedCase):
         self.assertFalse(res.is_error, res.text)
         self.assertEqual(res.text, "重试成功")
         self.assertEqual(int(marker.read_text().strip()), 2)
+
+    def test_agy_model_map_retry_goes_on_in_the_conversation_the_failed_process_opened(self):
+        # The first process opens a conversation and takes the words in, then misses its model mapping: the retry
+        # resumes that conversation with a note (not the words again). A new conversation would fail session_guard.
+        sid = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
+        calls = self.ctx.state_dir / "agy-calls.jsonl"
+        fake_cli = self.ctx.state_dir / "fake_agy_resume.py"
+        fake_cli.write_text(
+            "import json, os, sys\n"
+            f"p = {str(calls)!r}\n"
+            "n = len(open(p).read().splitlines()) if os.path.exists(p) else 0\n"
+            "open(p, 'a').write(json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}) + '\\n')\n"
+            "opened = ['055a398f-db14-4c5f-abbb-1bf03f8120a7', '9b1c2d3e-0f4a-4b5c-8d6e-7f8091a2b3c4'][min(n, 1)]\n"
+            "conv = sys.argv[sys.argv.index('--conversation') + 1] if '--conversation' in sys.argv else opened\n"
+            "print(json.dumps({'event': 'init', 'conversation_id': conv, 'init': {'cwd': '.', 'tools': []}}), flush=True)\n"
+            "if n == 0:\n"
+            "    print(json.dumps({'event': 'step_update', 'step_update': {'conversation_id': conv, 'step_index': 0, 'step_type': 'user_input', 'state': 'DONE'}}), flush=True)\n"
+            "    sys.stderr.write('error: unknown model key MODEL_PLACEHOLDER_M26\\n')\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps({'event': 'result', 'result': {'conversation_id': conv, 'status': 'SUCCESS', 'response': '接着做完了', 'error': ''}}), flush=True)\n",
+            encoding="utf-8",
+        )
+        ctx = dataclasses.replace(self.ctx, model="gemini-3.1-pro", timeout=15)
+        request = SimpleNamespace(
+            context=ctx, prompt="hi", session_id=None, instructions="", publish=lambda *a, **kw: None,
+            inputs=SimpleNamespace(run_id="run-agy-2", attachments=(), cancel_event=threading.Event(),
+                                   progress=lambda *a, **kw: None),
+            observers=SimpleNamespace(control=lambda c: None, session=lambda sid: None, process=lambda p: None,
+                                      verified_reply=lambda r: None),
+            emit=lambda name, data, cb=None: None,
+        )
+        with mock.patch("covey.backends.agy.runtime.MAP_RETRY_DELAY", 0.01), \
+                mock.patch("covey.backends.agy.runtime.StreamRows", wraps=agy_runtime.StreamRows) as rows:
+            res = agy_run_stream(request, [sys.executable, str(fake_cli)], "hi\n", os.environ.copy())
+
+        first, second = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("--conversation", first["argv"])
+        self.assertEqual(second["argv"][second["argv"].index("--conversation") + 1], sid)
+        self.assertIn("没找到模型映射", second["stdin"])
+        self.assertFalse(res.is_error, res.text)
+        self.assertEqual((res.text, res.session_id), ("接着做完了", sid))
+        retried = rows.call_args_list[-1]
+        self.assertEqual((retried.args[2], retried.kwargs.get("resumed")), (sid, True))
 
     def test_worker_unresumable_session_reopens_with_summary_and_zero_session_guard(self):
         claude_app = self.app.apps["claude"]

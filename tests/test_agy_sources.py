@@ -142,6 +142,23 @@ class AgyProviderTurnTests(unittest.TestCase):
             self.assertEqual(seen, [("enter", "a", "acme/neon", "r1"), ("enter", "b", "neon", "r1"),
                                     ("exit", "b"), ("exit", "a")])
 
+    def test_a_native_turn_never_carries_a_gateway_relay_left_in_the_environment(self):
+        # The catalog probe dropped them already; the turn itself went on through the leaked relay and got 404s.
+        leaked = {name: "http://127.0.0.1:19999" for name in bridge._NATIVE_STRIP_ENV}
+        seen = []
+
+        @contextlib.contextmanager
+        def turn(ctx, env, *, run_id="", session_id=""):
+            seen.append(env)
+            yield env, None
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = self._ctx(Path(td), model="gemini-4-neon")
+            with mock.patch.object(bridge, "extension_turn", side_effect=turn):
+                with bridge._turn_context(ctx, {"BASE": "1", **leaked}, run_id="r1") as (_inner, env, _switch):
+                    self.assertEqual(env, {"BASE": "1"})
+        self.assertEqual(seen, [{"BASE": "1"}])
+
     def test_prefixed_provider_skips_start_refusal_session_refusal_and_accounts_hold(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
