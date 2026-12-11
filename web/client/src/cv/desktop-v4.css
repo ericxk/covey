@@ -1256,6 +1256,12 @@
     gap: 2px;
   }
 
+  /* 话题页头「⋯」已迁至 Base UI Popover，回退正常文档流以免拉塌 Positioner */
+  .cv:not(.m) .wt-menu.a-hmore-pop {
+    position: relative;
+    inset: auto;
+  }
+
   .cv:not(.m) .wt-mi {
     display: flex;
     align-items: center;

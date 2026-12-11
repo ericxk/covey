@@ -40,7 +40,7 @@ export function MenuContent({ className, side = 'bottom', align = 'start', sideO
   return (
     <BaseMenu.Portal container={cvContainer}>
       <BaseMenu.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={8} className="z-(--z-popover) outline-none">
-        <BaseMenu.Popup data-slot="menu" className={cn(floatingPopup, 'min-w-40 max-w-[calc(100vw-16px)] p-1', className)} {...props} />
+        <BaseMenu.Popup data-slot="menu" className={cn(floatingPopup, 'min-w-40 max-w-[calc(100vw-16px)] p-1', className, 'relative inset-auto')} {...props} />
       </BaseMenu.Positioner>
     </BaseMenu.Portal>
   );

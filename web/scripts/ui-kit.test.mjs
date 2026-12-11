@@ -18,6 +18,7 @@ import {
   slideDirection,
   switchTheme,
 } from '../client/src/components/ui/logic.ts';
+import { cn } from '../client/src/components/ui/cn.ts';
 import { TOPIC_COLORS, topicColor, topicIndex } from '../client/src/cv/look.gen.ts';
 
 const require = createRequire(import.meta.url);
@@ -278,4 +279,155 @@ test('四个既有全屏灯箱统一迁移到 Base UI Dialog 并挂进 .cv，不
     assert.doesNotMatch(src, /createPortal\s*\(/u, `${name} 不再手写 createPortal`);
     assert.doesNotMatch(src, /container=\{document\.body\}/u, `${name} 不直挂 document.body`);
   }
+});
+
+/** 递归列出目录下所有 .tsx 文件路径（相对 web/） */
+function listTsx(relDir) {
+  const out = [];
+  for (const entry of readdirSync(join(WEB, relDir), { withFileTypes: true })) {
+    const rel = `${relDir}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...listTsx(rel));
+    else if (entry.name.endsWith('.tsx')) out.push(rel);
+  }
+  return out.sort();
+}
+
+/** 提取指定 JSX 开头标签的完整属性段（正确跳过 {...} 表达式和引号内的 >） */
+function extractOpeningTags(src, tagNames) {
+  const tags = [];
+  const headRe = new RegExp(`<(${tagNames.join('|')})(?=[\\s/>])`, 'gu');
+  for (const m of src.matchAll(headRe)) {
+    let i = m.index + m[0].length;
+    let brace = 0;
+    let quote = '';
+    while (i < src.length) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === '\\') { i += 2; continue; }
+        if (ch === quote) quote = '';
+      } else if (ch === '"' || ch === "'" || ch === '`') {
+        quote = ch;
+      } else if (ch === '{') {
+        brace += 1;
+      } else if (ch === '}') {
+        brace = Math.max(0, brace - 1);
+      } else if (ch === '>' && brace === 0) {
+        tags.push({ name: m[1], attrs: src.slice(m.index + m[0].length, i) });
+        break;
+      }
+      i += 1;
+    }
+  }
+  return tags;
+}
+
+test('Base UI 浮层底座锁定文档流定位，且全站 PopoverContent/MenuContent/SelectContent/Tooltip 与 portal 浮层无旧定位冲突', () => {
+  // 1. floatingPopup 与四个 Base UI 浮层组件末尾都通过 @layer utilities 锁定 relative inset-auto，调用方传定位工具类也会被尾锁清除
+  const popoverSrc = readUi('popover.tsx');
+  const floatingMatch = /export const floatingPopup = cn\(([\s\S]*?)\);/u.exec(popoverSrc);
+  assert.ok(floatingMatch, 'popover.tsx 存在 floatingPopup');
+  assert.match(floatingMatch[1], /\brelative\b/u, 'floatingPopup 须锁定 relative，防止旧样式把 Popup 拉出 Positioner 文档流');
+  assert.match(floatingMatch[1], /\binset-auto\b/u, 'floatingPopup 须锁定 inset-auto，清掉旧样式残留的 top/right/bottom/left');
+  for (const name of ['popover.tsx', 'menu.tsx', 'select.tsx']) {
+    assert.match(readUi(name), /floatingPopup/u, `${name} 共用 floatingPopup`);
+  }
+  for (const [name, tag] of [
+    ['popover.tsx', 'BasePopover.Popup'],
+    ['menu.tsx', 'BaseMenu.Popup'],
+    ['select.tsx', 'BaseSelect.Popup'],
+    ['tooltip.tsx', 'BaseTooltip.Popup'],
+  ]) {
+    const popupTags = extractOpeningTags(readUi(name), [tag.replace('.', '\\.')]);
+    assert.equal(popupTags.length, 1, `${name} 应含 1 处 <${tag}>`);
+    assert.match(popupTags[0].attrs, /className,\s*'relative inset-auto'/u, `${name} 的 <${tag}> 须把 'relative inset-auto' 放在 className 之后封堵尾覆盖`);
+  }
+  assert.equal(
+    cn('absolute fixed top-2 right-0 bottom-4 left-1 inset-x-0 start-2 end-2', 'relative inset-auto'),
+    'relative inset-auto',
+    'cn 尾锁应彻底剥离调用方误传的全部 Tailwind 定位工具类',
+  );
+
+  // 2. layers.css 须保证 utilities 层排在 legacy / ui / desktop / phone 之后，floatingPopup 才能无条件压过旧定位
+  const layersCss = read('client', 'src', 'cv', 'layers.css');
+  const layerMatch = /@layer\s+([^;]+);/u.exec(layersCss);
+  assert.ok(layerMatch, 'layers.css 有层序声明');
+  const order = layerMatch[1].split(',').map((s) => s.trim());
+  const utilIdx = order.indexOf('utilities');
+  assert.ok(utilIdx !== -1, 'layers.css 须声明 utilities 层');
+  for (const lower of ['legacy', 'ui', 'desktop', 'phone']) {
+    const idx = order.indexOf(lower);
+    assert.ok(idx !== -1, `layers.css 须声明 ${lower} 层`);
+    assert.ok(utilIdx > idx, `utilities 须排在 ${lower} 之后`);
+  }
+
+  // 3. 全站调用 <PopoverContent> / <MenuContent> / <SelectContent> / <Tooltip> 不传覆盖定位的 Tailwind 工具类
+  const badPosUtility = /\b(?:absolute|fixed|sticky|static|(?:inset|top|right|bottom|left|start|end)-(?!auto\b)[\w[\]().-]+)\b/u;
+  for (const rel of listTsx('client/src')) {
+    if (rel.startsWith('client/src/components/ui/')) continue;
+    const src = read(rel);
+    for (const tag of extractOpeningTags(src, ['PopoverContent', 'MenuContent', 'SelectContent', 'Tooltip'])) {
+      const clsMatch = /\bclassName\s*=\s*(?:"([^"]*)"|'([^']*)'|\{([\s\S]*?)\})(?=\s|$)/u.exec(tag.attrs);
+      if (!clsMatch) continue;
+      const expr = clsMatch[1] ?? clsMatch[2] ?? clsMatch[3] ?? '';
+      const literals = clsMatch[3] !== undefined
+        ? [...expr.matchAll(/(?:"([^"]*)"|'([^']*)'|`([^`]*)`)/gu)].map((x) => x[1] ?? x[2] ?? x[3] ?? '').join(' ')
+        : expr;
+      assert.doesNotMatch(literals, badPosUtility, `${rel} 的 <${tag.name}> className 不应传定位覆盖工具类：${literals}`);
+    }
+  }
+
+  // 4. projectmenu.css 的 .cv .pj-pop 不再自带脱离文档流的绝对定位；SideMenu.tsx 的 3 处 .pj-pop.tp-ctx 照旧走 fixed
+  const pjDecl = new Map();
+  postcss.parse(read('client', 'src', 'cv', 'projectmenu.css')).walkRules((r) => {
+    if (r.selectors.some((s) => s.trim() === '.cv .pj-pop')) {
+      r.walkDecls((d) => pjDecl.set(d.prop.toLowerCase(), d.value.trim()));
+    }
+  });
+  assert.equal(pjDecl.get('position'), undefined, 'projectmenu.css 的 .cv .pj-pop 不再写 position: absolute');
+  assert.equal(pjDecl.get('top'), undefined, 'projectmenu.css 的 .cv .pj-pop 不再写 top 偏移');
+  assert.equal(pjDecl.get('right'), undefined, 'projectmenu.css 的 .cv .pj-pop 不再写 right 偏移');
+  const sideMenuDivs = extractOpeningTags(read('client', 'src', 'cv', 'SideMenu.tsx'), ['div'])
+    .filter((t) => /\bpj-pop\b[\s\S]*?\btp-ctx\b/u.test(t.attrs));
+  assert.equal(sideMenuDivs.length, 3, 'SideMenu.tsx 应含 3 处 .pj-pop.tp-ctx 右键菜单（管家/专项/话题）');
+  for (const div of sideMenuDivs) {
+    assert.match(div.attrs, /position:\s*['"]fixed['"]/u, `SideMenu.tsx 的 .pj-pop.tp-ctx 须保持 fixed：${div.attrs}`);
+  }
+
+  // 5. secondary-compat.css 里全部 *-portal 浮层清掉四向偏移（inset: auto），其中 Base UI 弹窗 .pj-pop.pj-pop-portal 明确 position: relative
+  const portalRules = new Map();
+  postcss.parse(read('client', 'src', 'cv', 'secondary-compat.css')).walkRules((r) => {
+    for (const raw of r.selectors) {
+      const sel = raw.replace(/\s+/gu, ' ').trim();
+      if (!sel.includes('-portal')) continue;
+      const map = portalRules.get(sel) ?? new Map();
+      r.walkDecls((d) => map.set(d.prop.toLowerCase(), d.value.trim()));
+      portalRules.set(sel, map);
+    }
+  });
+  assert.ok(portalRules.size >= 4, `secondary-compat.css 应覆盖 *-portal 浮层兜底（实际 ${portalRules.size} 类）`);
+  for (const [sel, decls] of portalRules) {
+    const clearsAll = decls.get('inset') === 'auto'
+      || (decls.get('top') === 'auto' && decls.get('right') === 'auto' && decls.get('bottom') === 'auto' && decls.get('left') === 'auto');
+    assert.ok(clearsAll, `${sel} 须用 inset: auto 清空全部四向偏移，不能只写 right: auto`);
+  }
+  const pjPortal = portalRules.get('.cv .pj-pop.pj-pop-portal');
+  assert.ok(pjPortal, 'secondary-compat.css 存在 .cv .pj-pop.pj-pop-portal 规则');
+  assert.equal(pjPortal.get('position'), 'relative', '.cv .pj-pop.pj-pop-portal 为 Base UI Popover，须锁定 position: relative');
+
+  // 6. desktop-v4.css 中 TopicHeadMore 复用的 .wt-menu.a-hmore-pop 须显式回退文档流定位，同时保留 .wt-menu 的 fixed 给 WorkTabBar/分屏菜单
+  const desktopRules = new Map();
+  postcss.parse(read('client', 'src', 'cv', 'desktop-v4.css')).walkRules((r) => {
+    for (const raw of r.selectors) {
+      const sel = raw.replace(/\s+/gu, ' ').trim();
+      if (sel === '.cv:not(.m) .wt-menu' || sel === '.cv:not(.m) .wt-menu.a-hmore-pop' || sel === '.cv:not(.m) .tp-ctx') {
+        const map = desktopRules.get(sel) ?? new Map();
+        r.walkDecls((d) => map.set(d.prop.toLowerCase(), d.value.trim()));
+        desktopRules.set(sel, map);
+      }
+    }
+  });
+  assert.equal(desktopRules.get('.cv:not(.m) .wt-menu')?.get('position'), 'fixed', '非 Base UI 的 .wt-menu 仍保持 fixed');
+  assert.equal(desktopRules.get('.cv:not(.m) .tp-ctx')?.get('position'), 'fixed', '侧栏右键菜单 .tp-ctx 仍保持 fixed');
+  assert.equal(desktopRules.get('.cv:not(.m) .wt-menu.a-hmore-pop')?.get('position'), 'relative', 'TopicHeadMore 的 .wt-menu.a-hmore-pop 须锁定 relative');
+  assert.equal(desktopRules.get('.cv:not(.m) .wt-menu.a-hmore-pop')?.get('inset'), 'auto', 'TopicHeadMore 的 .wt-menu.a-hmore-pop 须锁定 inset: auto');
 });

@@ -63,7 +63,7 @@ export function SelectContent({ className, side = 'bottom', align = 'start', sid
   return (
     <BaseSelect.Portal container={cvContainer}>
       <BaseSelect.Positioner side={side} align={align} sideOffset={sideOffset} collisionPadding={8} alignItemWithTrigger={false} className="z-(--z-popover) outline-none">
-        <BaseSelect.Popup data-slot="select" className={cn(floatingPopup, 'min-w-(--anchor-width) max-w-[calc(100vw-16px)] p-1', className)} {...props}>
+        <BaseSelect.Popup data-slot="select" className={cn(floatingPopup, 'min-w-(--anchor-width) max-w-[calc(100vw-16px)] p-1', className, 'relative inset-auto')} {...props}>
           <BaseSelect.List className="max-h-(--available-height) overflow-y-auto overscroll-contain">{children}</BaseSelect.List>
         </BaseSelect.Popup>
       </BaseSelect.Positioner>

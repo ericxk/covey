@@ -4,7 +4,7 @@
 .cv .pj-mbtn{width:30px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--t3);background:transparent;border:1px solid transparent}
 .cv .pj-mbtn svg{width:16px;height:16px}
 .cv .pj-mbtn:hover,.cv .pj-mbtn.on{background:var(--hover);color:var(--t1);border-color:var(--line2)}
-.cv .pj-pop{position:absolute;top:calc(100% + 6px);right:0;z-index:40;width:280px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:12px;background:var(--s2);border:1px solid var(--line2);box-shadow:var(--hi),var(--shadow)}
+.cv .pj-pop{z-index:40;width:280px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:2px;padding:6px;border-radius:12px;background:var(--s2);border:1px solid var(--line2);box-shadow:var(--hi),var(--shadow)}
 .cv .pj-mi{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:8px 10px;border-radius:8px;text-align:left;color:var(--t1);background:transparent;border:0;cursor:pointer}
 .cv .pj-mi:hover:not(:disabled),.cv .pj-mi:focus-visible{background:var(--hover)}
 .cv .pj-mi:disabled{opacity:.5;cursor:default}

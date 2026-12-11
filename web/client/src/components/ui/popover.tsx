@@ -22,9 +22,13 @@ export function Popover(props: React.ComponentProps<typeof BasePopover.Root>): R
 export const PopoverTrigger = BasePopover.Trigger;
 export const PopoverClose = BasePopover.Close;
 
-/** 浮层统一的外观：白卡（深色是提亮一档的石墨卡）、浮层阴影、14px 正文，进出淡入加 0.98 微缩 */
+/**
+ * 浮层统一的外观：白卡（深色是提亮一档的石墨卡）、浮层阴影、14px 正文，进出淡入加 0.98 微缩。
+ * 通过 @layer utilities 的 relative inset-auto 锁定在 Base UI Positioner 的正常文档流内，
+ * 防止调用方附带的旧样式类（position: absolute/fixed 或 top/right/bottom/left）把弹窗拉出文档流导致 Positioner 塌缩。
+ */
 export const floatingPopup = cn(
-  'origin-(--transform-origin) rounded-card bg-surface text-ink shadow-overlay outline-none',
+  'relative inset-auto origin-(--transform-origin) rounded-card bg-surface text-ink shadow-overlay outline-none',
   'text-[14px] leading-(--ui-lh-body)',
   'transition-[opacity,scale] duration-(--ui-dur-color) ease-ui',
   'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0',
@@ -51,7 +55,7 @@ export function PopoverContent({
   return (
     <BasePopover.Portal container={cvContainer}>
       <BasePopover.Positioner side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} anchor={anchor} collisionPadding={8} className="z-(--z-popover) outline-none">
-        <BasePopover.Popup data-slot="popover" className={cn(floatingPopup, 'max-w-[calc(100vw-16px)] p-3', className)} {...props}>
+        <BasePopover.Popup data-slot="popover" className={cn(floatingPopup, 'max-w-[calc(100vw-16px)] p-3', className, 'relative inset-auto')} {...props}>
           {title ? <BasePopover.Title className="mb-2 text-[14px] font-semibold text-ink">{title}</BasePopover.Title> : null}
           {children}
         </BasePopover.Popup>

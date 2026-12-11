@@ -1042,16 +1042,20 @@
     border-left-width: 1px;
   }
 
-  /* 通用旧 Portal 浮层定位兜底（未迁页面） */
+  /* 通用旧 Portal 浮层定位兜底（未迁页面）：清掉旧样式四向偏移，避免干扰 useFloatingPop 或 Base UI Positioner */
   .cv .sx-pop.sx-pop-portal,
   .cv .mm-pop.mm-pop-portal,
   .cv .pj-pop.pj-pop-portal,
   .cv .rm-menu.rc-menu-portal {
-    right: auto;
+    inset: auto;
     max-width: calc(100vw - 16px);
     overflow-y: auto;
     box-shadow: var(--ui-shadow-overlay);
     background: var(--ui-surface);
+  }
+
+  .cv .pj-pop.pj-pop-portal {
+    position: relative;
   }
 
   .cv .rm-lead-links {

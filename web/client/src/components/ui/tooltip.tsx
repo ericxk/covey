@@ -44,6 +44,7 @@ export function Tooltip({ content, children, side = 'top', align = 'center', cla
               'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:opacity-0 data-instant:duration-0',
               'motion-reduce:transition-none',
               className,
+              'relative inset-auto',
             )}
           >
             {content}
