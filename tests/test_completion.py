@@ -123,6 +123,40 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(all(c.args == send.call_args.args for c in send.call_args_list))
         self.assertIn('--markdown', send.call_args.args[0])
 
+    def test_a_refusal_after_a_try_that_may_have_landed_keeps_the_card_on_its_key(self):
+        # The card's first try timed out (it may have landed); Feishu refuses the next try of the same key with a code
+        # that says nothing of the first. Markdown under another key would be a second copy of the answer.
+        refused = subprocess.CompletedProcess([], 1, '', json.dumps(
+            {'ok': False, 'error': {'type': 'api', 'code': 1000040, 'message': 'internal'}}))
+        with mock.patch.object(transport.subprocess, 'run', side_effect=[
+                subprocess.TimeoutExpired('cli', 30), refused, self.success()]) as send, \
+             mock.patch.object(transport.time, 'sleep'):
+            sent = send_message_with_fallback(profile=None, chat_id='oc_x', text='answer', idempotency_key='k1',
+                message_format='markdown', chunk_limit=1000, fallback_chunk_limit=500, log=lambda _: None,
+                fallback_key_prefix='t', card={'schema': '2.0', 'body': {'elements': []}})
+        self.assertFalse(sent)
+        self.assertEqual(send.call_count, 2)
+        self.assertTrue(all('--content' in c.args[0] for c in send.call_args_list))  # Never --markdown.
+        self.assertTrue(transport.last_failure().ambiguous)
+        self.assertEqual(transport.outcome(False, transport.last_failure()), transport.UNCERTAIN)
+
+    def test_a_chunk_refused_on_a_later_send_after_an_unknown_one_is_not_sent_again_as_text(self):
+        # The first send's three tries timed out; a redelivery's try of the same key is refused for its content.
+        # The earlier try may have landed: neither plain text (-text) nor smaller pieces go under other keys.
+        route = dict(profile=None, chat_id='oc_x', text='x' * 100, idempotency_key='k2', message_format='markdown',
+                     chunk_limit=1000, fallback_chunk_limit=10, log=lambda _: None, fallback_key_prefix='t')
+        with mock.patch.object(transport.subprocess, 'run', side_effect=subprocess.TimeoutExpired('cli', 30)), \
+             mock.patch.object(transport.time, 'sleep'):
+            self.assertFalse(send_message_with_fallback(**route))
+        refused = subprocess.CompletedProcess([], 1, '', json.dumps(
+            {'ok': False, 'error': {'type': 'api', 'subtype': 'invalid_markdown'}}))
+        with mock.patch.object(transport.subprocess, 'run', side_effect=[refused, self.success()]) as send, \
+             mock.patch.object(transport.time, 'sleep'):
+            self.assertFalse(send_message_with_fallback(**route))
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(transport.last_failure().category, 'content')  # Why stays in the log and the record.
+        self.assertTrue(transport.last_failure().ambiguous)
+
     def test_unverified_and_delivered_records_offer_no_replay_button(self):
         # Withdrawn after it was authorized: nothing to send, and the turn is not run again either.
         record = {'result_retry_policy': 'saved_delivery_only', 'verified_reply_state': 'invalidated',

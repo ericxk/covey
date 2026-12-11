@@ -458,6 +458,10 @@ def _call(argv, *, timeout, log, uuid, retry_safe, runner, clock):
                 log(f'delivery confirmed code={failure.code} op={operation(argv)} attempt={attempt + 1}: '
                     'an earlier try landed')
                 result = {'code': 0, 'data': {}}
+            elif result is None and prior_uncertain is not None:
+                # An earlier try of this key may have landed, and a refusal of this one does not say it did not: the
+                # write stays unknown, so no caller falls back to another format or key (module docstring).
+                failure = replace(failure, ambiguous=True)
             if result is not None:
                 data = result.get('data', result)
                 saved.update(delivered=True, response={'ok': True, 'data': {

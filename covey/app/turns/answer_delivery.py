@@ -61,7 +61,8 @@ class AnswerParts:
         sent.delivered, self.answer_message = saved_send.send_saved(
             ctx, job, delivery_text, outgoing, send=self.send_text, artifacts=self.artifacts, log=self.runtime.log)
         refused = last_failure()
-        if not sent.delivered and not outgoing.file and refused is not None and refused.category == "audit_rejected":
+        if (not sent.delivered and not outgoing.file and refused is not None and refused.category == "audit_rejected"
+                and not refused.ambiguous):
             sent.delivered = self.refused_as_file(outgoing, delivery_text, tail, files, status, head)
 
     def refused_as_file(self, outgoing, delivery_text, tail, files, status, head=()) -> bool:

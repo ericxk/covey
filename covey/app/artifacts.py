@@ -371,11 +371,14 @@ class Artifacts:
             ledger["files"][key] = {"name": data.get("file_name") or name, "size": size, "sha256": digest,
                                     "token": data["file_token"], "url": url}
 
-    def send_result_file(self, ctx, job, text):
+    def send_result_file(self, ctx, job, text, send_key=""):
         """``text``, a result too long for a card, as a file in reply to ``job``'s message, or, when ``ctx`` replies
         to none (a quiet butler turn's answer at the top level, app/turns/worker.py top_ctx, D1), to the chat
         itself; whether it went. The file is ``text`` (``write_result_file`` with ``replace``: what goes is what was
-        given, a restored reply over the one sent before it), its figures as their captions (a file draws no picture)."""
+        given, a restored reply over the one sent before it), its figures as their captions (a file draws no picture).
+        ``send_key``: the saved reply's send key (app/turns/saved_send.py Outgoing), under which it goes as one file
+        whatever text a later send gives (a redelivery's authorized text after a polished first send); without one,
+        each version of the text is a file of its own."""
         key = job_key(job.message_id, job.job_id)
         path = write_result_file(ctx.state_dir, key, rich_md.ui_summaries(rich_md.figure_captions(text)), replace=True)
         topic_id = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
@@ -390,7 +393,7 @@ class Artifacts:
             "chat_id": job.chat_id,
         }
         try:
-            self.send_artifact(ctx, record, artifact_key(str(path)))
+            self.send_artifact(ctx, record, artifact_key(str(path)), version=send_key)
             return True
         except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
             if isinstance(exc, (OSError, subprocess.TimeoutExpired)):
@@ -398,7 +401,7 @@ class Artifacts:
             self.runtime.log(f"result file delivery failed: {type(exc).__name__}")
             return False
 
-    def send_artifact(self, ctx, record, key):
+    def send_artifact(self, ctx, record, key, version=""):
         source = resolve_artifact(record, key, state_dir=ctx.state_dir)
         staging = private_staging(ctx.state_dir, "artifact-upload")
         fd, name = tempfile.mkstemp(dir=staging, suffix=source.suffix)
@@ -413,9 +416,10 @@ class Artifacts:
             ledger = (
                 ctx.state_dir
                 / "artifact-deliveries"
-                / (self.voice.safe_key(f"{record['key']}-{key}-{digest}") + ".json")
+                / (self.voice.safe_key(f"{record['key']}-{key}-{version or digest}") + ".json")
             )
-            # One send per version of this file; uploads of other files go on in parallel.
+            # One send per version of this file (the caller's ``version``, else its bytes): its upload, then its message
+            # under one uuid. Uploads of other files go on in parallel.
             with resource_lock("artifact-delivery", str(ledger)):
                 saved = read_json(ledger) if ledger.exists() else {}
                 if saved.get("sent"):

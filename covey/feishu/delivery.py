@@ -208,14 +208,16 @@ def send_message_with_fallback(
         key = idempotency_key if total == 1 else f"{idempotency_key}-{idx}-of-{total}"
         chunk_sent = send_chunk(text=chunk, idempotency_key=key, message_format=message_format)
         refused = last_failure() if not chunk_sent else None
-        if refused is not None and refused.category == "audit_rejected":
+        # Only a refusal that settles the key falls back to another one: after a try that may have landed (transport
+        # marks the refusal ambiguous), a second key would be a second copy.
+        if refused_outright(refused) and refused.category == "audit_rejected":
             masked = mask_sensitive(chunk, refused.detail)
             if masked != chunk:
                 # Once more, masked, under its own key; the fallbacks below send the masked text too.
                 chunk, key = f"{masked}\n\n{MASKED_NOTE}", f"{key}-masked"
                 log(f"message chunk {idx}/{total} refused by Feishu's audit; sending it masked")
                 chunk_sent = send_chunk(text=chunk, idempotency_key=key, message_format=message_format)
-        content_failure = lambda: last_failure() is not None and last_failure().category == "content"
+        content_failure = lambda: refused_outright(last_failure()) and last_failure().category == "content"
         if not chunk_sent and message_format == "markdown" and content_failure():
             chunk_sent = send_chunk(text=chunk, idempotency_key=f"{key}-text", message_format="text")
         if not chunk_sent and len(chunk) > fallback_chunk_limit and content_failure():

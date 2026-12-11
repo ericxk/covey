@@ -3,8 +3,12 @@ feishu/messenger.py ``Messenger.last_outcome``, which the status cards, the limi
 tell a send that surely did not go (the same key may go again) from one that may have gone (never sent again)."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import subprocess
+import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -130,6 +134,46 @@ class PublishOutcomeTest(TopicFixture, unittest.TestCase):
             self.assertFalse(self.app.messenger.publish_card(self.target, "oc_chat", "page-2", CARD,
                                                              voice=self.app.voice))
         self.assertEqual(self.app.messenger.last_outcome(), UNCERTAIN)
+
+
+class RepublishTest(unittest.TestCase):
+    """A new card publish_card could not show goes again under the same key (a question card's 检查并继续,
+    app/turns/redelivery.py): the card the first try made, the content the transport's receipt of the key holds."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.addCleanup(transport.configure_receipts, transport.configure_receipts(self.state))
+        self.addCleanup(transport.set_failure, None)
+
+    def test_a_card_refused_then_tried_again_goes_as_the_card_made_first(self):
+        made, sends = [], []
+
+        def lark(argv, **_):
+            if "/open-apis/cardkit/v1/cards" in argv:
+                made.append(f"card_{len(made) + 1}")
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"code": 0, "data": {"card_id": made[-1]}}), "")
+            sends.append(argv)
+            if len(sends) <= 3:  # The first try's three: Feishu's rate limit, surely not sent.
+                return subprocess.CompletedProcess(argv, 1, "", json.dumps(
+                    {"ok": False, "error": {"type": "api", "code": 230020, "message": "too frequent"}}))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"code": 0, "data": {"message_id": "om_q"}}), "")
+
+        messenger = Messenger(lambda line: None)
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id="t1", reply_to_message_id="")
+        about = messenger_module.CardAbout("问题卡", quiet=True)
+        with mock.patch.object(transport.subprocess, "run", side_effect=lark), mock.patch.object(transport.time, "sleep"):
+            self.assertFalse(messenger.publish_card(ctx, "oc_x", "question-tok", CARD, voice=VOICE, about=about))
+            self.assertEqual(messenger.last_outcome(), NOT_SENT)
+            self.assertTrue(messenger.publish_card(ctx, "oc_x", "question-tok", CARD, voice=VOICE, about=about))
+        self.assertEqual(made, ["card_1"])
+        self.assertEqual(len(sends), 4)
+        self.assertTrue(all(argv == sends[0] for argv in sends))  # One key, one content.
+        # Once shown, the card is the message's record (for its updates) and the made card's note is gone.
+        folder = self.state / "browse-cards"
+        self.assertEqual([path.name for path in folder.iterdir()], [VOICE.safe_key("om_q") + ".json"])
+        self.assertEqual(json.loads((folder / (VOICE.safe_key("om_q") + ".json")).read_text())["card_id"], "card_1")
 
 
 if __name__ == "__main__":

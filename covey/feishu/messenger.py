@@ -15,7 +15,7 @@ from covey.core import card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.message_ref import feishu_reply_id, is_feishu_message_id
-from covey.core.state import read_json, write_json
+from covey.core.state import read_for_write, read_json, write_json
 from covey.core.topics import remember_topic_message, topic_label, topic_title
 from covey.feishu import cardkit, sdk
 from covey.feishu.delivery import safe_idempotency_key, send_message_with_fallback
@@ -672,16 +672,24 @@ class Messenger:
                     raise ValueError("卡片更新失败，未创建新卡；请稍后重试")
         if update_only:
             raise ValueError("来源卡片已过期或不属于本话题，请使用本话题最新的任务卡")
-        cid, mid = self.create_and_send_card(ctx.profile, chat_id, card, voice.key("browse", event_id), voice=voice,
+        send_key = voice.key("browse", event_id)
+        made = folder / (voice.safe_key(send_key) + ".json")
+        if not card_id and not on_created:
+            # Another try of this key sends the card the first try made, until it is shown: a new card is other content
+            # under the same key, which the transport refuses (idempotency_conflict) once a try was refused or may
+            # have landed.
+            card_id = str(read_for_write(made).get("card_id") or "")
+            on_created = lambda made_id: write_json(made, {"card_id": made_id})
+        cid, mid = self.create_and_send_card(ctx.profile, chat_id, card, send_key, voice=voice,
                                              reply_to_message_id=ctx.reply_to_message_id,
-                                             **({"card_id": card_id, "on_created": on_created}
-                                                if card_id or on_created else {}))
+                                             card_id=card_id, on_created=on_created)
         how = self.last_outcome()  # The card's: the line ``not_shown`` sends in its place is not what the caller asks about.
         if not cid:
             self.not_shown(ctx, chat_id, event_id, about, created=False, voice=voice)
             self._set_outcome(how)
             return False
         if mid:
+            made.unlink(missing_ok=True)
             self.remember(ctx, chat_id, mid)
             write_json(folder / (voice.safe_key(mid) + ".json"),
                        {"card_id": cid, "topic_id": ctx.topic_id, "chat_id": chat_id, "sequence": 0})

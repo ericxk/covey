@@ -641,6 +641,29 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
         self.assertEqual(upload.call_count, 1)
         self.assertEqual(send.calls[0].data["uuid"], send.calls[1].data["uuid"])
 
+    def test_a_saved_reply_sent_as_a_file_is_one_file_under_its_send_key_whatever_text_goes(self):
+        # A polished long answer goes as a file and its message is not confirmed; 检查并继续 sends the saved reply
+        # again under the same send key with the authorized text (app/turns/redelivery.py, rule 5). Its uuid named by
+        # the text would be a second file.
+        from types import SimpleNamespace
+        from covey.app.turns import saved_send
+
+        job = SimpleNamespace(message_id="om_a", job_id=1, topic_id=self.ctx_topic.topic_id, chat_id="oc_chat",
+                              reply_to_message_id="om_a")
+        outgoing = saved_send.Outgoing("p-verified-result-om_a-1-fp", file=True)
+        upload_ok = subprocess.CompletedProcess([], 0, '{"data":{"file_key":"file-test"}}', "")
+        with (
+            mock.patch("covey.feishu.drive.subprocess.run", return_value=upload_ok) as upload,
+            FakeCardKit(side_effect=[None, {"data": {}}]) as send,
+        ):
+            first = saved_send.send_saved(self.ctx_topic, job, "润色后的长答" * 50, outgoing, send=mock.Mock(),
+                                          artifacts=self.app.artifacts, log=lambda _: None)
+            again = saved_send.send_saved(self.ctx_topic, job, "保存的原文" * 50, outgoing, send=mock.Mock(),
+                                          artifacts=self.app.artifacts, log=lambda _: None)
+        self.assertEqual((first, again), ((False, ""), (True, "")))
+        self.assertEqual(upload.call_count, 1)  # The file the first send uploaded goes again.
+        self.assertEqual(send.calls[0].data, send.calls[1].data)  # Under the same uuid.
+
     def test_send_artifact_repairs_synthetic_reply_targets_and_falls_back_to_root_or_chat(self):
         from covey.core.topics import topic_file
 

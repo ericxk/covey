@@ -226,7 +226,7 @@ def send_saved(ctx, job, text, outgoing, *, send, artifacts, log):
     apart = outgoing.tail is not None and not outgoing.file  # Cards that could not hold what follows the answer too.
     listed = outgoing.files or apart or bool(outgoing.pages)
     if outgoing.file:
-        delivered = artifacts.send_result_file(where, job, text)
+        delivered = artifacts.send_result_file(where, job, text, outgoing.key)
     elif outgoing.pages:
         delivered, sent = send_pages(where, job.chat_id, outgoing, send)
         message = sent[0] if sent else ""

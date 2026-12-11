@@ -723,7 +723,7 @@ class DeliveryTest(Case):
         runtime = mock.Mock()
         runtime.access.owner_chat.return_value = "oc_1"  # The owner's private chat (app/access.py).
         delivery = TurnDelivery(job, self.ctx, turn, prefix="p", cards=cards, runtime=runtime,
-                                artifacts=SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text: (
+                                artifacts=SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text, *_: (
                                     self.files.append(text) or file_ok)),
                                 questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=send_text)
@@ -972,7 +972,7 @@ class RedeliveryTest(Case):
         runtime = mock.Mock()
         runtime.access.owner_chat.return_value = "oc_1"
         delivery = TurnDelivery(job, self.ctx, turn, prefix="p", cards=cards, runtime=runtime,
-                                artifacts=SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text: False),
+                                artifacts=SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text, *_: False),
                                 questions=mock.Mock(), steering=mock.Mock(),
                                 record_job_state=mock.Mock(), send_text=send_text)
         with mock.patch.object(TurnDelivery, "texts", return_value=(reply, reply, False)), \
@@ -998,7 +998,7 @@ class RedeliveryTest(Case):
             on_card is not None and on_card("om_answer" if not key.endswith("-tail") else "om_tail")) or True
         controls.cards.model_label.return_value = ""
         self.refresh = mock.Mock()
-        controls.artifacts = SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text: False,
+        controls.artifacts = SimpleNamespace(voice=VOICE, send_result_file=lambda c, j, text, *_: False,
                                              refresh_answer_cards=self.refresh)
         controls.runtime = mock.Mock()
         controls.runtime.access.owner_chat.return_value = "oc_1"
@@ -1256,7 +1256,7 @@ class RedeliveryTest(Case):
         controls.cards.model_label.return_value = ""
         attached, published = mock.Mock(), mock.Mock()
         controls.artifacts = SimpleNamespace(
-            voice=VOICE, send_result_file=lambda c, j, text: False,
+            voice=VOICE, send_result_file=lambda c, j, text, *_: False,
             refresh_answer_cards=mock.Mock(), attach_artifact_controls=attached,
             in_background=lambda fn, *a: fn(*a), publish_artifacts=published,
         )
