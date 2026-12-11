@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -40,10 +41,10 @@ class DeployTest(unittest.TestCase):
         self.env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LARK_STATE": str(self.tmp / "fake.json"), "FAKE_OWNER": OWNER}
         self.saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_LARK_STATE", "FAKE_OWNER", "FAKE_FAIL", "FAKE_RELEASE",
                                                          "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                                                         "FAKE_TABLES", "FAKE_KEYS_INFOS")}
+                                                         "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID")}
         os.environ.update(self.env)
         for k in ("FAKE_FAIL", "FAKE_RELEASE", "FAKE_MULTIENV", "FAKE_NPM_VERSION", "FAKE_OLD_CLI", "FAKE_GIT_URL", "FAKE_APP_TYPE",
-                  "FAKE_TABLES", "FAKE_KEYS_INFOS"):
+                  "FAKE_TABLES", "FAKE_KEYS_INFOS", "FAKE_PUBLISHING", "FAKE_PUBLISHING_ID", "FAKE_PENDING_ID"):
             os.environ.pop(k, None)
         self.addCleanup(self.restore_env)
 
@@ -270,6 +271,136 @@ class DeployTest(unittest.TestCase):
         self.assertIn("审批", text)
         state = json.loads((self.out / "miaoda-deploy.json").read_text())
         self.assertEqual(state["release"]["status"], "pending_approval")
+        # Covey 的交付进度读 progress：在等审批、审批入口和是哪一次发布
+        progress = state["progress"]
+        self.assertEqual((progress["state"], progress["step"], progress["release_id"], progress["approval_url"]),
+                         ("approval", "release", "rel1", "https://approve.example.com/x"))
+
+    def remote_head(self) -> str:
+        return subprocess.run(["git", "-C", str(self.tmp / "remote.git"), "rev-parse", "sprint/default"], text=True,
+                              capture_output=True, check=True).stdout.strip()
+
+    def remote_file(self, rel: str) -> str:
+        return subprocess.run(["git", "-C", str(self.tmp / "remote.git"), "show", f"sprint/default:{rel}"], text=True,
+                              capture_output=True, check=True).stdout
+
+    def core_repo(self) -> tuple[Path, str, str]:
+        """一个核心检出：old 之后是 new"""
+        core = self.tmp / "core"
+        core.mkdir()
+        for argv in (["init", "-q"], ["config", "user.name", "t"], ["config", "user.email", "t@example.com"],
+                     ["commit", "-q", "--allow-empty", "-m", "old"]):
+            subprocess.run(["git", "-C", str(core), *argv], check=True, capture_output=True)
+        old = subprocess.run(["git", "-C", str(core), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        subprocess.run(["git", "-C", str(core), "commit", "-q", "--allow-empty", "-m", "new"], check=True, capture_output=True)
+        new = subprocess.run(["git", "-C", str(core), "rev-parse", "HEAD"], text=True, capture_output=True, check=True).stdout.strip()
+        return core, old, new
+
+    def test_the_build_commit_goes_with_the_code_and_a_new_commit_alone_pushes_nothing(self):
+        rev = "c0ffee" + "0" * 34
+        with mock.patch.object(deploy, "web_commit", return_value=rev):
+            code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(self.remote_file(deploy.BUILD_META)), {"web_rev": rev})
+        state = json.loads((self.out / "miaoda-deploy.json").read_text())
+        self.assertEqual((state["progress"]["state"], state["progress"]["step"], state["progress"]["web_rev"]), ("done", "done", rev))
+        self.assertEqual((state["progress"]["pid"], state["progress"]["page_rev"]), (os.getpid(), rev))
+        head = self.remote_head()
+        # 核心前进了、网页一字没变：不为构建提交推一版、发一次（应用里那份照旧是上次的）
+        before = len(self.fake()["calls"])
+        with mock.patch.object(deploy, "web_commit", return_value="beef" + "1" * 36):
+            code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.remote_head(), head)
+        self.assertFalse([c for c in self.fake()["calls"][before:] if "+release-create" in c and "--help" not in c])
+        self.assertIn("已发布过", text)
+        # Covey 认这是同一个网页：这次为的是新提交，应用里留着的是上次构建的那一版
+        progress = json.loads((self.out / "miaoda-deploy.json").read_text())["progress"]
+        self.assertEqual((progress["web_rev"], progress["page_rev"]), ("beef" + "1" * 36, rev))
+        # 应用里还没有构建提交（这个功能之前部署的）：网页没变也推一次、发一次，之后页面才报得出自己是哪一版
+        app = self.out / "repo" / "app_demo01"
+        for argv in (["rm", "-q", deploy.BUILD_META], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "旧部署"],
+                     ["push", "-q", "origin", "HEAD:sprint/default"]):
+            subprocess.run(["git", "-C", str(app), *argv], check=True, capture_output=True)
+        before = len(self.fake()["calls"])
+        with mock.patch.object(deploy, "web_commit", return_value=rev):
+            self.assertEqual(self.run_deploy("--yes")[0], 0)
+        self.assertEqual(json.loads(self.remote_file(deploy.BUILD_META)), {"web_rev": rev})
+        self.assertTrue([c for c in self.fake()["calls"][before:] if "+release-create" in c and "--help" not in c])
+
+    def test_an_app_that_has_a_newer_page_is_neither_pushed_nor_published(self):
+        core, old, new = self.core_repo()
+        with mock.patch.object(deploy, "web_commit", return_value=new):
+            self.assertEqual(self.run_deploy("--yes")[0], 0)
+        head = self.remote_head()
+        before = len(self.fake()["calls"])
+        with mock.patch.object(deploy, "web_commit", return_value=old):
+            code, text = self.run_deploy("--yes", "--core-repo", str(core))
+        self.assertEqual(code, 0, text)
+        self.assertIn("已是更新的网页", text)
+        self.assertEqual(self.remote_head(), head)
+        self.assertFalse([c for c in self.fake()["calls"][before:] if "+release-create" in c and "--help" not in c])
+        progress = json.loads((self.out / "miaoda-deploy.json").read_text())["progress"]
+        self.assertEqual(progress["state"], "skipped")
+        # 核心检出里没有那个提交（看不出谁新）：不算被盖，照旧往下做（网页一字没变，只是构建提交不同，所以没推新版）
+        with mock.patch.object(deploy, "web_commit", return_value="feed" + "2" * 36):
+            code, text = self.run_deploy("--yes", "--core-repo", str(core))
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("已是更新的网页", text)
+        self.assertEqual(json.loads((self.out / "miaoda-deploy.json").read_text())["progress"]["state"], "done")
+
+    def test_a_release_already_publishing_is_waited_for_before_ours(self):
+        os.environ["FAKE_PUBLISHING"] = "2"
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertIn("另一次发布（rel0）还在跑", text)
+        calls = self.fake()["calls"]
+        self.assertEqual(len([c for c in calls if "+release-create" in c and "--help" not in c]), 1)
+        self.assertLess(max(i for i, c in enumerate(calls) if "+release-list" in c),
+                        next(i for i, c in enumerate(calls) if "+release-create" in c and "--help" not in c))
+
+    def test_a_create_refused_because_another_is_publishing_waits_and_creates_once_more(self):
+        os.environ["FAKE_RELEASE"] = "busy"
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(len([c for c in self.fake()["calls"] if "+release-create" in c and "--help" not in c]), 2)
+        self.assertEqual(json.loads((self.out / "miaoda-deploy.json").read_text())["release"]["status"], "finished")
+
+    def test_our_own_release_left_publishing_is_followed_not_made_again(self):
+        os.environ["FAKE_RELEASE"] = "pending"
+        self.assertEqual(self.run_deploy("--yes")[0], 3)
+        os.environ.pop("FAKE_RELEASE")
+        os.environ.update(FAKE_PUBLISHING="1", FAKE_PUBLISHING_ID="rel1")  # 批了，那次还在发
+        before = len(self.fake()["calls"])
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        again = self.fake()["calls"][before:]
+        self.assertFalse([c for c in again if "+release-create" in c and "--help" not in c], again)
+        self.assertIn("接着等上次的发布 rel1", text)
+        self.assertEqual(json.loads((self.out / "miaoda-deploy.json").read_text())["release"]["status"], "finished")
+
+    def test_our_last_release_of_older_code_is_waited_for_and_the_new_code_released(self):
+        os.environ["FAKE_RELEASE"] = "pending"
+        self.assertEqual(self.run_deploy("--yes")[0], 3)
+        os.environ.pop("FAKE_RELEASE")
+        path = self.out / "miaoda-deploy.json"
+        state = json.loads(path.read_text())
+        state["progress"]["release_commit"] = "0" * 40  # 那次发的是更早的代码，期间应用仓库推了新的
+        path.write_text(json.dumps(state))
+        os.environ.update(FAKE_PUBLISHING="1", FAKE_PUBLISHING_ID="rel1")
+        before = len(self.fake()["calls"])
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("接着等上次的发布", text)
+        self.assertEqual(len([c for c in self.fake()["calls"][before:] if "+release-create" in c and "--help" not in c]), 1)
+
+    def test_another_release_waiting_for_approval_is_not_waited_out(self):
+        os.environ.update(FAKE_PUBLISHING="5", FAKE_PUBLISHING_ID="rel9", FAKE_PENDING_ID="rel9")
+        code, text = self.run_deploy("--yes")
+        self.assertEqual(code, 3, text)
+        self.assertIn("另一次发布 rel9 在等审批", text)
+        self.assertFalse([c for c in self.fake()["calls"] if "+release-create" in c and "--help" not in c])
+        self.assertEqual(json.loads((self.out / "miaoda-deploy.json").read_text())["progress"]["state"], "approval")
 
     def test_multi_env_publishes_schema_to_online(self):
         os.environ["FAKE_MULTIENV"] = "1"

@@ -304,7 +304,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 91)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 92)
         self.assertEqual(web_sync.CANVAS_FROM, 89)
         self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
@@ -327,19 +327,57 @@ class ContractTest(WebCase):
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
 
+    def test_what_the_page_s_server_says_of_its_page_is_kept_for_the_delivery_pipeline(self):
+        # v92 (core/delivery_pipeline.py): the commit the page was built from and the tabs of an older build still open.
+        peer = self.state / web_sync.FOLDER / web_sync.PEER
+        rev = "ab12cd34" * 5
+        self.assertEqual(web_sync.peer_of({"contract": 91, "web_rev": rev.upper(), "web_build": 1796116736631, "stale_tabs": 2}),
+                         {"web_rev": rev, "web_build": 1796116736631, "stale_tabs": 2})
+        self.assertEqual(web_sync.peer_of({"web_rev": "not a commit", "web_build": "x", "stale_tabs": -1}),
+                         {"web_rev": "", "web_build": 0, "stale_tabs": 0})
+        self.assertIsNone(web_sync.peer_of({"contract": 90}))  # A server from before v92 says none of it.
+        writes = []
+        real_write = app_web.write_json
+
+        class Now:  # The write's own thread, run where it starts so the test reads what it wrote.
+            def __init__(self, target, name, daemon):
+                self.target = target
+
+            def start(self):
+                self.target()
+        with mock.patch.object(app_web.threading, "Thread", Now), \
+                mock.patch.object(app_web, "write_json", side_effect=lambda path, value: writes.append(value) or real_write(path, value)):
+            self.sync.heard_answer({"contract": 90})
+            self.assertFalse(peer.exists())
+            for _ in range(3):  # Each /sync answer says it, a few a second: written once.
+                self.sync.heard_answer({"contract": 91, "web_rev": rev, "web_build": 5, "stale_tabs": 0})
+            self.assertEqual(len(writes), 1)
+            kept = json.loads(peer.read_text())
+            self.assertEqual((kept["web_rev"], kept["contract"], kept["stale_tabs"], kept["stale_heard_at"]), (rev, 91, 0, 0))
+            self.sync.heard_answer({"contract": 91, "web_rev": rev, "web_build": 5, "stale_tabs": 1})  # It moved.
+            self.sync.heard_answer({"contract": 91, "web_rev": rev, "web_build": 5, "stale_tabs": 1})
+            self.assertEqual(len(writes), 2)
+            stale_at = json.loads(peer.read_text())["stale_heard_at"]
+            self.assertGreater(stale_at, 0)
+            with mock.patch.object(app_web.time, "time", return_value=time.time() + app_web.PEER_SECONDS + 1):
+                self.sync.heard_answer({"contract": 91, "web_rev": rev, "web_build": 5, "stale_tabs": 1})  # Still open: said again.
+            self.assertEqual(len(writes), 3)
+            self.assertGreater(json.loads(peer.read_text())["stale_heard_at"], stale_at)
+        self.assertEqual(self.contract_lines()[-1], f"web contract: page reports v91 (this Bridge v{web_sync.CONTRACT_VERSION})")
+
     def test_the_page_s_version_is_logged_when_first_heard_and_when_it_moves(self):
         self.assertEqual(self.sync.inbox_once(), 0)  # An older page: nothing said, nothing logged.
         self.assertEqual((self.contract_lines(), self.sync.page_contract), ([], None))
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v91)"])
+        self.assertEqual(self.contract_lines(), [f"web contract: page reports v58 (this Bridge v{web_sync.CONTRACT_VERSION})"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v91)",
-                                                 "web contract: page reports v59 (this Bridge v91)"])
+        self.assertEqual(self.contract_lines(), [f"web contract: page reports v58 (this Bridge v{web_sync.CONTRACT_VERSION})",
+                                                 f"web contract: page reports v59 (this Bridge v{web_sync.CONTRACT_VERSION})"])
         self.assertEqual(self.sync.page_contract, 59)
 
 

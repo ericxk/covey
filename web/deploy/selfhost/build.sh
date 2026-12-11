@@ -61,6 +61,17 @@ node "$WEB/scripts/sync-avatars.mjs" || die "拷头像失败（要用 covey 仓�
   --exclude=./.env --exclude=./.env.local -cf - .) | (cd "$STAGE" && tar -xf -)
 # .env 由 .env.example 生成（本机的 .env 不带过去）
 [ -f "$STAGE/.env.example" ] && cp "$STAGE/.env.example" "$STAGE/.env"
+# 构建提交：这份 web/ 是哪个核心提交的，写进 shared/build-meta.json，构建时写进页面（shared/webBuild.ts 的 WEB_REV_FILE），
+# 服务端在 /sync 的应答里告诉 Covey，Covey 认出 Bridge 升了网页没跟上。release 里读 RELEASE_MANIFEST，核心检出里读 HEAD，都不是不写
+WEB_REV=""
+if [ -f "$WEB/../RELEASE_MANIFEST" ]; then
+  WEB_REV="$(awk '$1 == "core" && $2 ~ /^[0-9a-fA-F]+$/ && length($2) >= 7 { print tolower($2); exit }' "$WEB/../RELEASE_MANIFEST")"
+elif TOP="$(git -C "$WEB" rev-parse --show-toplevel 2>/dev/null)" && [ "$(cd "$TOP" && pwd -P)" = "$(cd "$WEB/.." && pwd -P)" ]; then
+  WEB_REV="$(git -C "$WEB" rev-parse HEAD 2>/dev/null || true)"
+fi
+if [ -n "$WEB_REV" ]; then
+  printf '{"web_rev": "%s"}\n' "$WEB_REV" > "$STAGE/shared/build-meta.json"
+fi
 
 STAMP="$TARGET/node_modules/.covey-lock.sha256"
 # 用 node 算 sha256：macOS 默认没有 sha256sum
@@ -123,6 +134,9 @@ done < <(find "$STAGE" -mindepth 1 -maxdepth 1 -print0)
 rmdir "$STAGE" 2>/dev/null || rm -rf "$STAGE"
 
 printf '%s\n' "covey web selfhost build; source $WEB" > "$MARK_TMP"
+if [ -n "$WEB_REV" ]; then
+  printf 'web_rev %s\n' "$WEB_REV" >> "$MARK_TMP"
+fi
 mv -f "$MARK_TMP" "$TARGET/$MARK"
 
 if [ "$RESTART" = 1 ]; then

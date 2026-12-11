@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 91;
+export const CONTRACT_VERSION = 92;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch'] as const;
@@ -2111,6 +2111,12 @@ export interface SyncUpsertResponse {
   limits?: SyncLimits;
   /** 这个网页实现到的数据约定版本（CONTRACT_VERSION，T1165）；旧服务端没有 */
   contract?: number;
+  /** v92：这个服务带的网页是用哪个核心提交构建的（index.html 里的 covey-web-rev，部署脚本写的）；不知道是空串，旧服务端没有这个键 */
+  web_rev?: string;
+  /** v92：这一版网页的构建时刻（毫秒，index.html 里的 covey-web-build）；读不到是 0 */
+  web_build?: number;
+  /** v92：最近 3 分钟还来取快照、比这一版旧的构建有几个（没刷新的旧标签页按版本数，不是标签页数） */
+  stale_tabs?: number;
 }
 /** v44：服务端的上限（upsert、images/have 的响应里带）。Covey 照它放大一批和一张图；数都按字节 */
 export interface SyncLimits {
@@ -2145,6 +2151,10 @@ export interface InboxResponse {
   contract?: number;
   /** 发件表现在最大的 seq（空表是 0）。Covey 的 after 比它大时（库重建过、恢复过旧备份）从头取；旧服务端没有，Covey 照旧 */
   max_seq?: number;
+  /** v92：同 SyncUpsertResponse 的 web_rev、web_build、stale_tabs */
+  web_rev?: string;
+  web_build?: number;
+  stale_tabs?: number;
 }
 /** K6：GET /openapi/sync/inbox?skip=<seq,seq,…> 最多带几个 seq（多了的不认） */
 export const INBOX_SKIP_MAX = 64;
@@ -3179,6 +3189,79 @@ export interface UpgradeData {
   blockers?: UpgradeBlocker[];
   running: UpgradeRunning | null;
   last: UpgradeLast | null;
+  /** v92：交付进度（Covey 的 core/delivery_pipeline.py）；旧 Covey 没有 */
+  pipeline?: DeliveryPipeline;
+}
+/* v92：交付进度。改动从合入到本机 Bridge 和网页生效走到哪一步，Bridge 和网页是不是同一版；Covey 只读本机文件和本地 git 算出来，
+ * 维护者（跑自动上线的机器）的段是 land、test、bridge、web、soak，同事机是 ready、bridge、web。整份不超过 PIPELINE_MAX_BYTES */
+export const PIPELINE_MAX_BYTES = 16 * 1024;
+/** 一段的状态：idle 没有动静、waiting 排着、doing 在做、done 做完、failed 停住、skipped 不适用 */
+export type PipelineState = 'idle' | 'waiting' | 'doing' | 'done' | 'failed' | 'skipped';
+/** 自动上线一轮里的一步（test 段的 steps） */
+export interface PipelineStep {
+  key: string;
+  label: string;
+  state: PipelineState | string;
+  detail: string;
+}
+export interface PipelineStage {
+  key: 'land' | 'test' | 'bridge' | 'web' | 'soak' | 'ready' | string;
+  label: string;
+  state: PipelineState | string;
+  detail: string;
+  /** land：整批测试中的分支 */
+  batch?: string[];
+  /** test：带扩展核心测试是「按改动选测」还是「全量」，为什么；这一轮跳过了什么；这一轮的目标核心提交；每一步 */
+  scope?: string;
+  scope_why?: string;
+  skipped?: { what: string; why: string }[];
+  skipped_more?: number;
+  core?: string;
+  steps?: PipelineStep[];
+  /** bridge：现网 release */
+  release?: string;
+  /** soak：现网从什么时候跑起（秒）、跑满几小时到什么时候可以切 stable */
+  since?: number;
+  ends_at?: number;
+  hours?: number;
+}
+/** Bridge 和网页的五种关系（加上还不知道）：已对齐、发布中、待妙搭审批、网页滞后、需刷新旧标签页 */
+export type AlignState = 'aligned' | 'publishing' | 'approval' | 'web_behind' | 'stale_tabs' | 'unknown';
+export interface PipelineAlign {
+  state: AlignState | string;
+  label: string;
+  detail: string;
+  /** 比的两个提交（12 位）：Bridge 跑的核心、网页构建用的核心（不知道是空串） */
+  bridge: string;
+  web: string;
+  stale_tabs?: number;
+  approval_url?: string;
+}
+/** 排队等自动上线的一批 */
+export interface PipelineQueued {
+  commit: string;
+  batch: string;
+  at: string;
+}
+/** 最近合入的一份：交上来的提交 handed、合进主干后的 commit（都是 12 位），它现在到哪了（stage、words） */
+export interface PipelineLanded {
+  name: string;
+  handed: string;
+  commit: string;
+  state: string;
+  stage?: string;
+  words?: string;
+}
+export interface DeliveryPipeline {
+  v: number;
+  role: 'maintainer' | 'member' | string;
+  live: { core: string; ext: string; release: string };
+  stages: PipelineStage[];
+  align: PipelineAlign | null;
+  queue?: PipelineQueued[];
+  queue_more?: number;
+  landed?: PipelineLanded[];
+  landed_more?: number;
 }
 /** GET /api/upgrade：sync_state 里 name='upgrade' 的那一行；Covey 没推过是 null */
 export interface UpgradeResponse {

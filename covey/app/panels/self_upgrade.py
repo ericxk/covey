@@ -31,7 +31,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import upgrader, versions
+from covey.core import delivery_pipeline, upgrader, versions
 from covey.core.text import no_paths
 from covey.core.paths import data_home
 from covey.core.state import write_json
@@ -46,6 +46,10 @@ SPAWN_SECONDS = 30  # A run whose wrapper has not written its pid yet counts as 
 CHANGES = 20  # The newest commits the page lists.
 BLOCKERS = 10  # Structured blocker items kept for status or the last failed pre-check.
 TAIL = 8  # The last lines of an upgrade's output kept for the page.
+# 交付进度 (``pipeline``, core/delivery_pipeline.py): its files looked at (a stat each) at most every PIPELINE_LOOK_SECONDS by
+# ``stamps``, and the view built again at least every PIPELINE_REDO_SECONDS (a process gone or a tab no longer seen moves it
+# with no file moving).
+PIPELINE_LOOK_SECONDS, PIPELINE_REDO_SECONDS = 5.0, 60
 # Terminal-only scroll hints and parenthetical doc-reference notes; keep bare paths inside real git errors intact.
 TERMINAL_HINT_RE = re.compile(
     r"[。；，\s]*按上面[“\"']?拦下[”\"']?的项处理(?:（[^）]*）|\([^)]*\))?"
@@ -500,6 +504,8 @@ class SelfUpgrade:
         self._reserved = False
         self.checking = False
         self.started = clock()
+        self.pipeline_watched: tuple = ()  # What the last ``pipeline`` read (core/delivery_pipeline.py Sources.watched).
+        self.pipeline_looked: tuple = (0.0, None)  # (when ``stamps`` last looked at them, what it saw).
 
     def config(self) -> dict | None:
         return config(self.home, self.state)
@@ -735,13 +741,32 @@ class SelfUpgrade:
                     (run_from and live != run_from) or (run_to and live == run_to and web_ok)
                 ):
                     last = None
-        return {**shown, "available": available(shown) and running is None,
-                "checked_at": status.get("checked_at") or 0, "checking": self.checking,
-                "error": no_paths(status.get("error") or ""),
-                "running": None if running is None else {"op_id": running.get("op_id") or "",
-                                                          "started_at": running.get("started_at") or 0,
-                                                          "log": log_name(running.get("log"), home)},
-                "last": last}
+        out = {**shown, "available": available(shown) and running is None,
+               "checked_at": status.get("checked_at") or 0, "checking": self.checking,
+               "error": no_paths(status.get("error") or ""),
+               "running": None if running is None else {"op_id": running.get("op_id") or "",
+                                                         "started_at": running.get("started_at") or 0,
+                                                         "log": log_name(running.get("log"), home)},
+               "last": last}
+        found = self.pipeline()
+        if found is not None:
+            out["pipeline"] = found
+        return out
+
+    def pipeline(self) -> dict | None:
+        """交付进度 (core/delivery_pipeline.py view, docs/web.md 数据约定 v92), the item's optional ``pipeline``: a page that does
+        not know it drops it. None when it would not fit or could not be built (logged): the rest of the item goes on.
+        Keeps what it read for ``stamps``."""
+        try:
+            src = delivery_pipeline.gather(self.state, home=self.home or data_home())
+            self.pipeline_watched = src.watched
+            found = delivery_pipeline.view(src)
+        except Exception as exc:  # noqa: BLE001 - a progress file of an odd shape leaves the field out, not the item
+            self.log(f"self upgrade: 交付进度 not built: {type(exc).__name__}: {exc}")
+            return None
+        if found is None:
+            self.log(f"self upgrade: 交付进度 over {delivery_pipeline.MAX_BYTES} bytes, left out of the item")
+        return found
 
     def stamps(self) -> tuple:
         """What ``view`` reads, by stat: the page's item is built again only when one changed (or a full look)."""
@@ -753,4 +778,8 @@ class SelfUpgrade:
             except OSError:
                 out.append(None)
         out.append(self.running() is not None)
+        now = self.clock()
+        if now - self.pipeline_looked[0] >= PIPELINE_LOOK_SECONDS:
+            self.pipeline_looked = (now, (delivery_pipeline.stamps(self.pipeline_watched), int(now // PIPELINE_REDO_SECONDS)))
+        out.append(self.pipeline_looked[1])
         return tuple(out)

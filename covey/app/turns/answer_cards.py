@@ -25,11 +25,11 @@ import time
 from pathlib import Path
 
 from covey.cards.relay_card import HINT_ID
-from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, acceptance_element, criteria_element,
+from covey.cards.answer_card import (ARTIFACTS_ID, MEMORY_ID, NOT_FOUND, STAGE, acceptance_element, criteria_element,
                                      input_parts, output_parts, repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
-from covey.core import collab, criteria, repo_check, turn_source
+from covey.core import collab, criteria, delivery_pipeline, repo_check, turn_source
 from covey.core.checkpoint import (checkpoint_acceptance, checkpoint_delivery, delivery_commits, read_checkpoint,
                                    shows_change)
 from covey.core.diff import missing_in_repos
@@ -118,13 +118,19 @@ def change(job, state_dir=None) -> dict:
     """The 改动 of ``job`` for its answer card's fold (cards/answer_card.py change_element): its checkpoint's
     ``delivery`` (core/checkpoint.py checkpoint_delivery, as written) when the turn changed code (``shows_change``:
     a commit, or files changed and a delivery), else {}. With NOT_FOUND too when no repository the turn wrote to has a
-    commit for an id it names (``absent_commits``), so the card marks what the model wrote wrong."""
+    commit for an id it names (``absent_commits``), so the card marks what the model wrote wrong, and STAGE when this
+    machine can tell where its commits are now (core/delivery_pipeline.py card_stage: 排队等合入, 本机与网页已生效…)."""
     path = _field(job, "checkpoint_path")
     found = checkpoint_delivery(read_checkpoint(Path(path))) if path else {}
     if not (found and shows_change(found, files_changed(job))):
         return {}
     absent = absent_commits(job, found, state_dir)
-    return {**found, NOT_FOUND: absent} if absent else found
+    if absent:
+        found = {**found, NOT_FOUND: absent}
+    # Where the commits are now, measured as the card goes out (core/delivery_pipeline.py: local files and git, no request):
+    # what the model wrote under 部署 is its own claim, this is what the machine says.
+    stage = delivery_pipeline.card_stage(state_dir, delivery_commits(found)) if state_dir and not _field(job, "device") else ""
+    return {**found, STAGE: stage} if stage else found
 
 
 COMMIT_DIRS = 6  # Repositories of written_dirs: one bounded git call each, before the answer goes out.

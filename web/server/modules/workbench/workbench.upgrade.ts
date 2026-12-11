@@ -1,6 +1,6 @@
 /* 数据约定 v39 / v71：版本与更新。Covey 推来的 settings 条目 upgrade（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 upgrade 的 payload 校验。纯函数，单测在 scripts/upgrade.test.mjs。 */
-import { UPGRADE_ACTIONS, type UpgradeAction, type UpgradeBlocker, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRelease, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
+import { PIPELINE_MAX_BYTES, UPGRADE_ACTIONS, type DeliveryPipeline, type UpgradeAction, type UpgradeBlocker, type UpgradeChange, type UpgradeData, type UpgradeLast, type UpgradeRelease, type UpgradeRunning, type UpgradeWeb } from '@shared/api.interface';
 import { cut, isObj, obj, seconds, str } from './workbench.util';
 
 /** 正整数（提交数、行数这类），别的当 0：和 workbench.util.ts 的 count（非负）不同，0 也当没有 */
@@ -102,6 +102,12 @@ function changeOf(v: unknown): UpgradeChange | null {
   return { repo: cut(c.repo, 60), sha: sha.slice(0, 12), subject: cut(c.subject, 300), at: seconds(c.at) };
 }
 
+/** v92：交付进度原样带给页面（Covey 已经清过形状）；不是对象、没有 stages、或超过 PIPELINE_MAX_BYTES 就当没有 */
+export function pipelineOf(v: unknown): DeliveryPipeline | undefined {
+  if (!isObj(v) || !Array.isArray(obj(v).stages)) return undefined;
+  return Buffer.byteLength(JSON.stringify(v), 'utf8') <= PIPELINE_MAX_BYTES ? (v as unknown as DeliveryPipeline) : undefined;
+}
+
 /** settings 条目 upgrade 的 data → 页面要的形状；不是对象、或连现网 release 都没有就是 undefined（页面不画「版本与更新」） */
 export function upgradeOf(v: unknown): UpgradeData | undefined {
   if (!isObj(v)) return undefined;
@@ -123,6 +129,7 @@ export function upgradeOf(v: unknown): UpgradeData | undefined {
   const extCount: number | undefined = nonNeg(d.ext_count);
   const webCount: number | undefined = nonNeg(d.web_count);
   const blockers: UpgradeBlocker[] = blockersOf(d.blockers);
+  const pipeline: DeliveryPipeline | undefined = pipelineOf(d.pipeline);
   return {
     live,
     latest: cut(d.latest, 80),
@@ -145,6 +152,7 @@ export function upgradeOf(v: unknown): UpgradeData | undefined {
     ...(blockers.length ? { blockers } : {}),
     running: runningOf(d.running),
     last: lastOf(d.last),
+    ...(pipeline ? { pipeline } : {}),
   };
 }
 

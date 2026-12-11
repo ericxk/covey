@@ -527,6 +527,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - 这条操作走自己的车道，查的这一两分钟不挡设置、开新话题这些。
 - 只有核心、在 git 检出里 `./install` 装的部署，安装器和 `scripts/upgrade.sh` 写一份用 `scripts/upgrade.sh --status --json` 和 `scripts/upgrade.sh` 的 `upgrade.json`（`by` 是 `covey`；不覆盖扩展写的），自托管网页跟着升级，见 [deploy.md 日常升级](deploy.md#日常升级)。
 - 网页上的查和升级，与[定时自动升级](deploy.md#定时自动升级)（网页设置「更新」里的时间，`app/panels/auto_upgrade.py`）用的是同一个升级器（`self_upgrade.shared`），同时只查一次；定时升级起的那次在 `run.json` 里 `by` 是 `auto`，日志在 `deploy-runs/<时间>-auto/`。
+- **交付进度**（v92，可选 `pipeline`）：改动从合入到本机 Bridge 和网页生效走到哪一步，Bridge 和网页是不是同一版，见[数据约定 v92](#数据约定-v92交付进度与网页版本)。旧网页不认就丢掉，这个条目别的字段照旧。
 
 ### 账号与额度
 
@@ -908,6 +909,19 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v92：交付进度与网页版本
+
+一个改动合进主干以后，要经过合入排队、自动测试、本机 Bridge 切换、网页发布，再在维护者机器上连续跑满几小时才切稳定通道；这一路的进度散在几个程序各自的文件里，Bridge 升了、网页没跟上也只能靠人去看。v92 让这些程序每走一步都写一份进度，Bridge 只读本机文件和本地 git 拼成一条线（`core/delivery_pipeline.py`，不发任何网络请求），推给网页、带上飞书答案卡。
+
+- **网页报自己的版本**：部署脚本构建前把这份 `web/` 的核心提交写进 `shared/build-meta.json`（`web/deploy/` 下托管平台的部署脚本和 `web/deploy/selfhost/build.sh`，不进仓库），构建插件照它往页面里写 `<meta name="covey-web-rev">`（`shared/webBuild.ts` 的 `WEB_REV_META`）。网页服务端从同一份 `index.html` 读出来，在 `/sync/upsert` 和 `/sync/inbox` 的应答里带 `web_rev`（构建提交，不知道是空串）、`web_build`（构建时刻，毫秒）和 `stale_tabs`：页面取快照时也带上自己的构建时刻（`X-Covey-Web-Build`），最近 3 分钟还来取快照、比这一版旧的构建有几个（按版本数，不是标签页数）。旧服务端没有这几个键。
+- **Bridge 记下来**：`app/web/web_sync.py` 的 `note_peer` 把它们写进 `<状态目录>/web/peer.json`（`{web_rev, web_build, stale_tabs, contract, heard_at, stale_heard_at}`），变了才写，有旧标签页时最多一分钟写一次。
+- **`settings` 的 `upgrade` 条目多可选 `pipeline`**（`app/panels/self_upgrade.py`，不超过 16 KiB，列表从旧的一头截掉并记 `<名字>_more`）：
+  - `stages`：维护者（数据根里有 `auto-release/` 的机器）是 `land`（合入排队）、`test`（自动测试：`scope` 是“按改动选测”还是“全量”、`skipped` 跳过了什么、`steps` 每一步）、`bridge`（本机 Bridge）、`web`（网页发布）、`soak`（`since`、`ends_at`：现网连续跑满几小时可以切稳定通道）；同事机是 `ready`（版本就绪）、`bridge`、`web`。每段 `state` 是 `idle`、`waiting`、`doing`、`done`、`failed`、`skipped` 之一，`detail` 是一句中文。
+  - `align`：Bridge 跑的核心（`bridge`）和网页构建用的核心（`web`）比出来的五种关系：`aligned` 已对齐（同一个提交，或两者之间没改过网页，或网页更新）、`publishing` 发布中（安装器或部署脚本正在发）、`approval` 发布待审批（企业要求审批的托管平台，带 `approval_url`）、`web_behind` 网页滞后、`stale_tabs` 需刷新旧标签页；网页服务端还没报版本、安装器也没记时是 `unknown`；没有网页工作台是 `null`。
+  - 维护者另有 `queue`（排队等下一轮自动上线的几批）和 `landed`（最近合入的几份：交上来的提交 `handed`、合进主干的 `commit`、现在到哪了 `stage`、`words`），网页话题上的交付胶囊按提交号查它。
+- **飞书答案卡**：一轮的「改动」里有提交时，发卡那一刻量一次它们到哪了，折叠区「部署」下面多一行「实测」（`app/turns/answer_cards.py` 的 `change`，`delivery_pipeline.card_stage`）：如“本机与网页已生效”“排队等合入”“本机 Bridge 已生效，网页发布中”。看不出来（这台机器没有那个提交）就不写。
+- 各程序写的进度文件和字段见 [deploy.md 交付进度文件](deploy.md#交付进度文件)。
+
 ### 数据约定 v91：聊天图片按需原图、回执带图片编号
 
 - **`im_media` 多两个可选键**：`variant`（`thumb` / `full`）和 `stale_image_id`。新网页每次都带 `variant`：气泡发 `thumb`，Covey 只传缩略图（480 px WebP），不再在后台补传 2048 px 原图；打开大图时发 `full`，Covey 这时才把原图传上来，回执照旧是 `{image_id, w, h, mime}`，再按 `/api/images/:id?v=full` 取（缩略档和原图字节不同时编号也不同，大图用这次回执的编号）。插件 RPC `im.media` 也带上 `variant`，插件可以按它取缩略档（不认的旧插件照旧给原图，结果一样能用）。不带 `variant` 的是旧网页：它的大图按气泡的编号直接取 `v=full`，Covey 照旧向插件要原图、先传缩略图、再在后台补传原图（走图片自己的令牌份额，不再沾点击的优先）。`stale_image_id`：网页按某个编号取图拿到 410 或 404 时带上，Covey 不再当网页有它，重新传这张图。旧 Covey 不认这两个键、整条操作失败，网页按 Covey 推来的数据约定版本（`settings` 的 `contract`）决定带不带。
@@ -1088,5 +1102,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v89 | 图解交互画布（[数据约定 v89](#数据约定-v89图解交互画布)）：一轮多可选 `canvases`（每轮最多 4 份、单份 ≤48 KiB、总计 ≤64 KiB，须通过 `png_sha256` 校验绑定并拒绝整页标签）；网页工作台在隔离 `iframe` 沙箱里用暖石浅/深色板自适应宽屏展示，支持分屏文档签与宿主按钮驱动的节点摘录/追问，普通跳转自动退回静态 PNG 且标题栏提示勿输入账号密码；飞书卡片与分享长图保持原配色静态图，分享链路同步补齐 `figure` / `ui` / `metrics` 降级 |
 | v90 | 图解原生宽屏视图（[数据约定 v90](#数据约定-v90图解原生宽屏视图)）：同一 `canvases` 通道新增 `kind: "native"` + 结构化 `spec`（`CANVAS_NATIVE_FROM = 90`），在同一画布外壳与分屏文档签下原生渲染交互流程图、按需拆包的 ECharts 6.1 数据图与可排序筛选排查对比表（零 `iframe`、不执行模型代码，支持深浅色与划词摘录进笔记）；飞书卡片与分享长图继续使用确定性静态 PNG，旧网页（`<90`）平滑回落静态图，同时停注旧 `ui` 提示词并保留历史只读展示 |
 | v91 | 聊天图片按需原图、回执带图片编号（[数据约定 v91](#数据约定-v91聊天图片按需原图回执带图片编号)）：`im_media` 多可选 `variant`（气泡 `thumb` 只传缩略图，打开大图 `full` 才传原图，不带的旧网页照旧）和 `stale_image_id`；Covey 按资源记住插件图片的网页编号并在消息回执里补 `image_id`、`avatar_image_id`，网页还没有的图后台预热；取图上传走自己的令牌份额、图片车道 4 路；`im_mark_read` 回执前不再重建插件条目；网页服务端取件、回执、去重少查库，查重可带 `expires_at` 延期 |
+| v92 | 交付进度与网页版本（[数据约定 v92](#数据约定-v92交付进度与网页版本)）：`settings` 的 `upgrade` 条目多可选 `pipeline`（合入到本机和网页生效的各段、Bridge 和网页的五种关系、排队和最近合入的提交，不超过 16 KiB）；网页服务端 `/sync` 应答多 `web_rev`、`web_build`、`stale_tabs`，Bridge 记进 `<状态目录>/web/peer.json`；页面取快照带自己的构建时刻 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

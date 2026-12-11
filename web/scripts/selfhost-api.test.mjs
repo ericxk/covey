@@ -101,6 +101,8 @@ const cookieOf = (res, name) => {
 };
 const cookiePair = (setCookie) => setCookie.split(';')[0];
 const BUILT = 1796116736631;
+/** v92：/sync 应答带的这一版网页（测试的 index.html 没写构建提交） */
+const PAGE = { web_rev: '', web_build: BUILT, stale_tabs: 0 };
 const api = (path, { method = 'GET', cookie = '', body, headers = {} } = {}) =>
   fetch(`${base}${path}`, {
     method,
@@ -131,7 +133,7 @@ test('开放接口：没有密钥、错密钥、格式不对都拒绝，对的�
   assert.equal((await fetch(`${base}/openapi/sync/inbox`, { headers: { authorization: KEY } })).status, 401);
   const ok = await open('inbox');
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { items: [], max_seq: 0, contract: CONTRACT_VERSION });
+  assert.deepEqual(await ok.json(), { items: [], max_seq: 0, contract: CONTRACT_VERSION, ...PAGE });
 });
 
 test('大小写换个写法也绕不过：/OPENAPI 照样要密钥，/API 照样要会话', async () => {
@@ -487,7 +489,7 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   // 没有新操作：挂到 wait 秒才回，带 waited: true
   const t0 = Date.now();
   const idle = await (await open(`inbox?after=${after}&wait=1`, { key: SECOND_KEY })).json();
-  assert.deepEqual(idle, { items: [], waited: true, max_seq: after, contract: CONTRACT_VERSION });
+  assert.deepEqual(idle, { items: [], waited: true, max_seq: after, contract: CONTRACT_VERSION, ...PAGE });
   assert.ok(Date.now() - t0 >= 900 && Date.now() - t0 < 2500, `挂了 ${Date.now() - t0} 毫秒`);
   // 挂着的时候页面发了一条：马上回来，不用等满
   const held = open(`inbox?after=${after}&wait=8`, { key: SECOND_KEY }).then((r) => r.json());
@@ -499,7 +501,7 @@ test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、�
   assert.ok(Date.now() - t1 < 1500, `发出后 ${Date.now() - t1} 毫秒才取到`);
   // wait 上限 10 秒、不是数就不等
   const far = await (await open(`inbox?after=999999&wait=abc`, { key: SECOND_KEY })).json();
-  assert.deepEqual({ ...far, max_seq: undefined }, { items: [], waited: true, max_seq: undefined, contract: CONTRACT_VERSION });
+  assert.deepEqual({ ...far, max_seq: undefined }, { items: [], waited: true, max_seq: undefined, contract: CONTRACT_VERSION, ...PAGE });
 
   // 快照：每次都带 cursor；since 是现在（什么都没变）时 topics 为空、keys 是全部话题
   const full = await (await api('/api/snapshot', { cookie })).json();
@@ -2092,6 +2094,15 @@ test('频控：同一来源 30 秒内只能发一次（429 + Retry-After）；�
   assert.equal(ok, 5, `待定上限前放行了 ${ok} 个`);
   assert.equal(refused?.status, 429);
   assert.ok(Number(refused.headers.get('retry-after')) >= 1);
+});
+
+test('v92 旧标签页：页面取快照带自己的构建时刻，比这一版旧的算进 /sync 应答的 stale_tabs（放在比 /sync 应答整体的用例都晚、登出之前：旧标签页 3 分钟里一直算着）', async () => {
+  const cookie = approved.session;
+  await api('/api/snapshot', { cookie, headers: { 'x-covey-web-build': String(BUILT) } });  // 这一版的标签页不算
+  assert.equal((await (await open('inbox', { key: SECOND_KEY })).json()).stale_tabs, 0);
+  await api('/api/snapshot', { cookie, headers: { 'x-covey-web-build': String(BUILT - 60000) } });
+  const seen = await (await open('inbox', { key: SECOND_KEY })).json();
+  assert.deepEqual([seen.stale_tabs, seen.web_build, seen.web_rev], [1, BUILT, '']);
 });
 
 test('登出：logout 只掉当前这个，logout-all 掉全部，会话立刻失效', async () => {

@@ -288,3 +288,14 @@ test('全量分项计数与结构化拦下项：消除总数与分项矛盾，�
   assert.match(panel, /upgrade-last-blockers/u);
   assert.match(panel, /cleanWebText/u);
 });
+
+test('v92 交付进度：Covey 推来的 pipeline 原样带给页面，不是对象、没有 stages、超过 16 KiB 都当没有', () => {
+  const pipeline = { v: 1, role: 'maintainer', live: { core: 'c0ffee120000', ext: '', release: 'r' },
+    stages: [{ key: 'land', label: '合入排队', state: 'done', detail: '' }],
+    align: { state: 'aligned', label: '已对齐', detail: 'Bridge 和网页是同一版', bridge: 'c0ffee120000', web: 'c0ffee120000' } };
+  assert.deepEqual(view({ pipeline }).pipeline, pipeline);
+  assert.equal('pipeline' in view({}), false);  // 旧 Covey 不推：页面照旧
+  for (const bad of [null, [], 'x', { v: 1 }, { ...pipeline, stages: 'x' }]) assert.equal('pipeline' in view({ pipeline: bad }), false, JSON.stringify(bad));
+  const big = { ...pipeline, landed: Array.from({ length: 400 }, (_, i) => ({ name: `topic-T${i}`.padEnd(60, 'x') })) };
+  assert.equal('pipeline' in view({ pipeline: big }), false);
+});

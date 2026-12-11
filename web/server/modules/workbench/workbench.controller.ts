@@ -42,7 +42,7 @@ import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
 import { forgetBody, respond, timed } from './workbench.respond';
-import { servedBuild, stampBuild } from './workbench.webbuild';
+import { noteTab, servedBuild, stampBuild } from './workbench.webbuild';
 import { WEB_BUILD_HEADER, staleRefusal } from '@shared/webBuild';
 import { intParam, numParam, str } from './workbench.util';
 
@@ -189,8 +189,10 @@ export class WorkbenchController {
     mustBeOwner(req);
     const hash = (v: unknown): string | null => (typeof v === 'string' && /^[0-9a-f]{1,64}$/u.test(v) ? v : null);
     const opts = { pinc: flag(pinc), compact: flag(compact), rev: typeof rev === 'string' ? rev.slice(0, 64) : null, khash: hash(khash), qhash: hash(qhash) };
-    // 这一版网页的构建时刻：页面每几秒取一次快照，拿它认出自己是不是发版前打开、没刷新的旧页面（shared/webBuild.ts）
+    // 这一版网页的构建时刻：页面每几秒取一次快照，拿它认出自己是不是发版前打开、没刷新的旧页面（shared/webBuild.ts）；
+    // 页面也带来自己的构建时刻，记下还在用的旧构建标签页，Covey 从 /sync 的应答里知道（v92，workbench.webbuild.ts noteTab）
     stampBuild(res);
+    noteTab(req.headers[WEB_BUILD_HEADER.toLowerCase()]);
     return respond(req, res, () => this.svc.snapshotFor(since ? String(since) : null, opts));
   }
 

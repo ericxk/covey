@@ -36,7 +36,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v90: 回答轮次 ``canvases`` 新增结构化原生宽屏视图（``CANVAS_NATIVE_FROM = 90``，``kind: "native"`` + ``spec`` 支持流程图、ECharts 数据图与可排序筛选排查对比表，不走 iframe、不执行模型代码；旧网页 <90 继续回落静态 PNG）；v89: 回答轮次可选带 ``canvases``（``CANVAS_FROM = 89``，每轮最多 4 份、单份源码 <=48 KiB、每轮总计 <=64 KiB），携带 ``covey figure`` 校验签发的响应式 HTML 片段供网页端隔离沙箱宽屏渲染、分屏展开与深浅色同步，飞书卡片与分享继续用已同步 PNG；v88: 一轮的产物多 ``key``（core/checkpoint.py artifact_key）和本机还没传上的普通文件的
+# The data contract this Covey speaks (docs/web.md 数据约定 v92: 交付进度与网页版本，``settings`` 的 ``upgrade`` 条目多可选 ``pipeline``
+# （core/delivery_pipeline.py view，<=16 KiB，旧网页不认就丢掉），网页服务端的 /sync 应答多 ``web_rev``（构建它的核心提交）、``web_build``
+# 和 ``stale_tabs``（最近还在轮询的旧构建标签页数），Bridge 记进 <state>/web/peer.json（``peer_of``、PEER）；v91: 聊天插件取图分档（``im_media`` 的 ``variant``）、
+# 回执带图片编号；v90: 回答轮次 ``canvases`` 新增结构化原生宽屏视图（``CANVAS_NATIVE_FROM = 90``，``kind: "native"`` + ``spec`` 支持流程图、ECharts 数据图与可排序筛选排查对比表，不走 iframe、不执行模型代码；旧网页 <90 继续回落静态 PNG）；v89: 回答轮次可选带 ``canvases``（``CANVAS_FROM = 89``，每轮最多 4 份、单份源码 <=48 KiB、每轮总计 <=64 KiB），携带 ``covey figure`` 校验签发的响应式 HTML 片段供网页端隔离沙箱宽屏渲染、分屏展开与深浅色同步，飞书卡片与分享继续用已同步 PNG；v88: 一轮的产物多 ``key``（core/checkpoint.py artifact_key）和本机还没传上的普通文件的
 # ``size``，发件箱新增只读 ``artifact_fetch``（单走 ``artifact-read`` 车道），按任务自己的产物清单反查文件，回执 ``data`` 带
 # ``text`` / ``image`` / ``file`` / ``fallback`` 四种之一；v87: 聊天插件能力扩展 send_image/send_file/media_file_read/rich_card/pinned_expand，
 # im_send/im_reply 复用 /api/uploads 放行最多 9 个 files 并允许空正文（Bridge 重组落盘至插件临时目录仅传本地路径、超时 90s、用完清理），
@@ -80,7 +83,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 91
+CONTRACT_VERSION = 92
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -115,6 +118,7 @@ FOLDER = "web"
 LEDGER = "inbox.json"
 LEDGER_WAL = "inbox.jsonl"
 LEDGER_COMPACT_EVERY = 128
+PEER = "peer.json"  # Under FOLDER: what the page's server last said of its page's version (``peer_of``, app/web/web_sync.py).
 ITEM_BYTES_MAX = 8192
 _REV_BYTES: dict[str, int] = {}
 _REV_BYTES_LOCK = threading.Lock()
@@ -380,6 +384,17 @@ def contract_of(answer):
     from before the handshake) or it is not one."""
     value = answer.get("contract") if isinstance(answer, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def peer_of(answer):
+    """What a page's server of data contract v92 says of the page it serves in an answer (``/sync/upsert``, ``/sync/inbox``):
+    {web_rev, web_build, stale_tabs}: the core commit its page was built from ('' when its build did not say), the build's
+    time in milliseconds and how many tabs of an older build asked it lately. None from an older server (no ``web_rev``)."""
+    if not isinstance(answer, dict) or "web_rev" not in answer:
+        return None
+    rev = answer["web_rev"].strip().lower() if isinstance(answer["web_rev"], str) else ""
+    return {"web_rev": rev if re.fullmatch(r"[0-9a-f]{7,40}", rev) else "", "web_build": _count(answer.get("web_build")),
+            "stale_tabs": _count(answer.get("stale_tabs"))}
 
 
 def limits_of(answer):

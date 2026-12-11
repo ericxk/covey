@@ -474,7 +474,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_AGY_ACCOUNTS` | `backends/agy/accounts.py`（`config_path`） | 数据根的 `agy-accounts.json`；写了两个及以上的号才开 Antigravity 多账号，见 [quota.md Antigravity 多账号](quota.md#antigravity-多账号) | 否 |
 | `AGY_ACCOUNTS_DIR`、`AGY_CMD` | `backends/agy/account_homes.py`（终端命令 `agy-as` 的账号目录与 agy 路径） | `~/.agy-accounts`、`agy` | 否 |
 | `COVEY_PROJECT_BUDGET` | `core/projects.py`（`token_limit`） | 空：没有上限；正整数：一个专项的 token 合计到了就停住（`state_reason` 是 `tokens`） | 否 |
-| `COVEY_WEB_CONFIG` | `core/web_sync.py`（`load_config`、`enabled`：配了即启用网页工作台同步）、`core/web_backup.py`（`snapshot`）、`app/web/web_push_client.py`（`config_stamp`） | 空：不启网页同步。指向一个 JSON：`base_url`（`https://` 或本机回环）、`key_file`、`push_seconds`、`poll_seconds`、`direct` | 否 |
+| `COVEY_WEB_CONFIG` | `core/web_sync.py`（`load_config`、`enabled`：配了即启用网页工作台同步）、`core/web_backup.py`（`snapshot`）、`app/web/web_push_client.py`（`config_stamp`）、`core/delivery_pipeline.py`（`gather`：网页部署脚本的进度文件在配置旁边） | 空：不启网页同步。指向一个 JSON：`base_url`（`https://` 或本机回环）、`key_file`、`push_seconds`、`poll_seconds`、`direct` | 否 |
 | `COVEY_WEB_SELFHOST_DIR` | `service/web_selfhost.py`（`spec`、`wanted`：配了即由 Manager 托管自托管网页进程）、`core/web_backup.py`（`snapshot`） | 空：不起自托管网页进程。自托管网页的构建产物目录（`dist-selfhost` 的绝对路径，里面有 `server/selfhost/main.js`） | 否 |
 | `COVEY_WEB_SELFHOST_PORT` | `service/web_selfhost.py`（`port_of`） | 18650：自托管网页监听的本机端口（1 到 65535） | 否 |
 | `COVEY_WEB_SELFHOST_PUBLIC` | `service/web_selfhost.py`（`public_problem`、`public_names`、`spec`、`check`） | 空：不开公网。一个或几个地址（IPv4、IPv6、域名，逗号分隔）：在回环 HTTP 外另开 HTTPS 监听，见[网页工作台 · 公网直连](web.md#公网直连自带-https) | 否 |

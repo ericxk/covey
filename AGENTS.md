@@ -87,7 +87,7 @@
 | 节点与机器状况（`COVEY_NODE_LISTEN`） | `core/node_agent.py`（设备和本机上常驻的节点）、`core/nodes.py`（名单、口令、记录）、`core/node_rules.py`（告警规则）、`app/nodes/node_gateway.py`（TLS 服务）、`app/nodes/node_alerts.py`、`app/nodes/nodes.py`、`cards/node_cards.py` | [节点](docs/architecture.md#节点默认关)、[配置](docs/configuration.md#节点与机器状况) |
 | 维护与备份 | `core/maintenance.py`（规则表在 `core/maintenance_rules.py`，备份在 `core/backup.py`）、`app/stale.py`、`core/migrate.py` | [备份、归档与维护](docs/operations.md#备份归档与维护) |
 | 服务、看门狗、诊断 | `service/manager.py`（停了告诉用户 `service/down_notice.py`）、`service/boot.py`、`service/memguard.py`、状态目录写不进与慢锁慢读 `core/storage_watch.py`、`app/panels/storage_alerts.py`、`service/doctor.py`（终端里的中文摘要 `service/doctor_words.py`；多部署的运维基线：agy 的中途汇报配置、同一数据根几个机器人互相干扰、版本落后与定时自动升级 `service/doctor_baseline.py`） | [服务组成](docs/operations.md#服务组成)、[troubleshooting.md](docs/troubleshooting.md) |
-| 安装与日常升级（`./install`、`scripts/upgrade.sh`）；网页上升级和定时自动升级（网页设置「版本与更新」里配置）；升级不丢配置（`--allow-dropped-config`） | `core/dropped_config.py`（部署预检 `pre.dropped_config`、诊断的 `dropped_config`）、`service/installer.py`（默认工作区、服务环境里再探测一次、收尾几行、停下时的下一步、尽力装飞书 SDK `ensure_feishu_sdk` 供自动启用、写 `upgrade.json`）、`service/install_probe.py`；`scripts/upgrade.sh` 套 `scripts/deploy_bridge.sh`（`--status`，网页跟着升级 `service/web_upgrade.py`，机器上的 lark-cli 跟着升级 `service/lark_cli_upgrade.py`，扩展的安装器也用它）；`app/panels/self_upgrade.py`（`upgrade.json`、查和升级）、`app/panels/auto_upgrade.py`（每天到点、遇忙推迟、不强切不回滚） | [install.md](docs/install.md)、[日常升级](docs/deploy.md#日常升级)、[lark-cli 跟着升级](docs/deploy.md#lark-cli-跟着升级)、[定时自动升级](docs/deploy.md#定时自动升级) |
+| 安装与日常升级（`./install`、`scripts/upgrade.sh`）；网页上升级和定时自动升级（网页设置「版本与更新」里配置）；升级不丢配置（`--allow-dropped-config`） | `core/dropped_config.py`（部署预检 `pre.dropped_config`、诊断的 `dropped_config`）、`service/installer.py`（默认工作区、服务环境里再探测一次、收尾几行、停下时的下一步、尽力装飞书 SDK `ensure_feishu_sdk` 供自动启用、写 `upgrade.json`）、`service/install_probe.py`；`scripts/upgrade.sh` 套 `scripts/deploy_bridge.sh`（`--status`，网页跟着升级 `service/web_upgrade.py`，机器上的 lark-cli 跟着升级 `service/lark_cli_upgrade.py`，扩展的安装器也用它）；`app/panels/self_upgrade.py`（`upgrade.json`、查和升级）、`app/panels/auto_upgrade.py`（每天到点、遇忙推迟、不强切不回滚）；交付进度（合入到本机和网页生效各走到哪、Bridge 和网页是不是同一版，只读本机文件和本地 git）`core/delivery_pipeline.py`，进度文件见 [deploy.md 交付进度文件](docs/deploy.md#交付进度文件) | [install.md](docs/install.md)、[日常升级](docs/deploy.md#日常升级)、[lark-cli 跟着升级](docs/deploy.md#lark-cli-跟着升级)、[定时自动升级](docs/deploy.md#定时自动升级) |
 
 ## 模块表
 
@@ -524,6 +524,7 @@
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
+| `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
 | `core/device_access.py` | The device channel (设备通道): what a topic's Harness does from the home on a device of devices.json, in one place |
 | `core/device_cli.py` | `covey device`: the command every Harness runs from its shell to use a device |
 | `core/device_link.py` | DeviceProcess: a Harness process that runs on a device, dressed as the `subprocess.Popen` the backends use |

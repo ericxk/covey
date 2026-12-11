@@ -83,7 +83,9 @@ export async function fetchMe(): Promise<{ name: string | null; id?: string }> {
 /** since：上一份响应的 cursor（v38），只取这之后变过的话题；null 是整份。旧服务端不认 since，回的就是整份。
  * pinc=1（K1）：声明页面会并专项增量，新服务端配 since 只回变过的专项；rev（K1）：上一份的 data_rev，没变时新服务端只回 unchanged */
 export async function fetchSnapshot(since: string | null = null, o: ReqOpts & SnapshotAsk = {}): Promise<SnapshotReply> {
-  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params: snapshotQuery(since, o), ...extra(o) });
+  // 带上这一页的构建时刻：服务端记下还开着的旧构建标签页，告诉 Covey（v92）
+  const ask = extra(o);
+  const res = await axiosForBackend({ url: '/api/snapshot', method: 'GET', params: snapshotQuery(since, o), ...ask, headers: { ...(ask.headers ?? {}), ...buildHeader() } });
   noteServed(res.headers);  // 服务端这一版网页的构建时刻：认出这一页是不是没刷新的旧页面（data/webBuild.ts）
   return res.data as SnapshotReply;
 }

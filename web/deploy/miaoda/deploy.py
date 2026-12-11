@@ -24,6 +24,14 @@ covey/service/lark_cli_upgrade.py 更新它，那个也只用标准库）。
   --name（应用名）、--app-id + --adopt-existing（接手一个已有的应用；会覆盖它的代码，慎用）。
 只补建私聊标签（老部署、或第 10 步当时没做成）：加 --only-chat-tab（见 main 里的参数说明）。
 退出码：0 做完；1 某一步失败；2 前提不满足（没登录、缺命令、lark-cli 太旧不认发布的 --apply-reason 又没能自动更新、参数不对）；3 发布在等审批。
+
+几处为同一个应用好几处在发布准备的（自动上线、话题里手动发、别的机器）：
+- 构建提交：推上去的代码里带 shared/build-meta.json（{"web_rev": <核心提交>}），构建时写进页面，服务端在 /sync 的应答里告诉 Covey
+  这一版网页是哪个核心提交构建的（docs/web.md 数据约定 v92）。只有它变了、网页别的没变时不推、不发。
+- 应用仓库里已是更新的核心提交构建的网页（本地核心检出里它是这次的后代，核心检出用 --core-repo 指，不给时用 web/ 所在的检出）：
+  不推、不发，退出码 0，免得把别人刚发的新版盖回旧版。
+- 妙搭上已有一次发布在跑：先等它做完（最多 --release-wait 秒）再发；那次就是上次没等完的自己这一次时接着等它。
+- 每一步写进进度文件的 progress（state、step、detail、release_id，等审批时 approval_url）：Covey 的交付进度读它。
 """
 from __future__ import annotations
 
@@ -65,6 +73,12 @@ RELEASE_WAIT_SECONDS = 900
 OWNER_UID_RE = re.compile(r"^\d{6,32}$")
 TERMINAL_FAIL_STATUSES = frozenset({"failed", "canceled", "cancelled", "rejected", "error", "aborted"})
 KEY_FILE_CANDIDATES = ("web-key.txt", "web-openapi.key")
+# 构建提交（v92）：覆盖进应用仓库后写进这个文件，构建插件照它在页面里写 covey-web-rev（shared/webBuild.ts 的 WEB_REV_FILE）
+BUILD_META = "shared/build-meta.json"
+# 应用仓库里一次部署提交的标题（step_code）：从它读出那次的核心提交，给还没有 BUILD_META 的旧部署用
+DEPLOY_SUBJECT_RE = re.compile(r"（web/ ([0-9a-f]{7,40})）")
+# +release-create 撞上另一次发布时 lark-cli 说的话
+RELEASE_BUSY = ("发布任务已存在", "already in progress")
 
 
 class StepFailed(Exception):
@@ -84,6 +98,10 @@ class Ctx:
     log: list = field(default_factory=list)
     bot_profile: str = ""  # 建标签用的机器人 profile，只在内存里
     repo_url: str = ""  # 从 apps +get 读到的应用仓库地址，只在内存里
+    web_rev: str = ""  # 这次发布的网页是哪个核心提交构建的（web_commit），不知道是空串
+    started: float = 0.0
+    superseded: str = ""  # 应用仓库里已是更新的网页时，那次的核心提交：这次不推、不发
+    page_rev: str = ""  # 推完（或没推）以后应用里那一版网页是哪个核心提交构建的
 
     def save(self) -> None:
         if self.args.dry_run:
@@ -92,6 +110,18 @@ class Ctx:
         tmp = self.state_path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.state, ensure_ascii=False, indent=1))
         os.replace(tmp, self.state_path)
+
+    def progress(self, step: str, detail: str, state: str = "running", **extra: str) -> None:
+        """走到哪一步写进进度文件的 progress（原子替换），Covey 的交付进度读它（core/delivery_pipeline.py）。
+        state：running 在做、approval 等审批、done 做完、skipped 不用发、failed 没做成。上一次的 release_id 留着：
+        重跑时认出妙搭上在跑的那次发布是自己的（release_commit：它是从应用仓库哪个提交发的）。page_rev：应用里留着的那一版
+        网页是哪个核心提交构建的，只改了不进应用的文件（单测、自托管代码）没推时它和 web_rev 不同，Covey 认它是同一个网页。"""
+        old = self.state.get("progress") if isinstance(self.state.get("progress"), dict) else {}
+        kept = {key: old[key] for key in ("release_id", "release_commit") if old.get(key)}
+        self.state["progress"] = {**kept, "state": state, "step": step, "detail": detail, "pid": os.getpid(),
+                                  "started_at": self.started, "updated_at": time.time(), "web_rev": self.web_rev,
+                                  **({"page_rev": self.page_rev} if self.page_rev else {}), **extra}
+        self.save()
 
 
 def say(msg: str) -> None:
@@ -362,11 +392,27 @@ def step_code(ctx: Ctx) -> None:
     else:
         git(repo, "checkout", "-B", BRANCH, f"origin/{BRANCH}")
     git(repo, "pull", "--ff-only", "origin", BRANCH, retry_credentials=ctx)
+    ctx.progress("code", "把 web/ 推进应用仓库")
+    there = deployed_rev(repo, "HEAD")
+    if newer(ctx, there):
+        ctx.superseded = ctx.page_rev = there
+        ctx.state["code_changed"] = False
+        ctx.save()
+        say(f"3. 代码：应用仓库里已是更新的网页（核心 {there[:8]}，这次是 {ctx.web_rev[:8]}），不覆盖、不发布")
+        return
     sync_avatars()
     overlay(WEB, repo)
+    if ctx.web_rev:
+        (repo / BUILD_META).write_text(json.dumps({"web_rev": ctx.web_rev}) + "\n", encoding="utf-8")
     git(repo, "add", "-A")
-    git(repo, "add", "-f", "--", *FORCED)
-    dirty = bool(git(repo, "status", "--porcelain").strip())
+    git(repo, "add", "-f", "--", *FORCED, *([BUILD_META] if ctx.web_rev else []))
+    changed = [line[3:] for line in git(repo, "status", "--porcelain").splitlines() if line.strip()]
+    had_meta = subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"HEAD:{BUILD_META}"], capture_output=True).returncode == 0
+    ctx.page_rev = ctx.web_rev
+    if changed == [BUILD_META] and had_meta:  # 网页本身和应用里的一样，只是这次的核心提交不同：不为它推一版、发一次
+        git(repo, "reset", "-q", "--hard", "HEAD")
+        changed, ctx.page_rev = [], there
+    dirty = bool(changed)
     if dirty:
         # 应用仓库自带的提交前检查用的是模板装的依赖（+init 只装模板的），我们多出来的依赖（@tiptap 等）会被当成找不到而误报；
         # 同样的 lint、类型检查和单测已在 web/ 上跑过，所以这里跳过它。妙搭构建时会按我们的 package.json 装全依赖。
@@ -393,34 +439,78 @@ def npm_major() -> int:
         return 0
 
 
+def manifest_core() -> str:
+    """release 根目录 RELEASE_MANIFEST 里的核心提交（小写），不是 release 或读不到是空串。"""
+    try:
+        for line in (WEB.parent / "RELEASE_MANIFEST").read_text(encoding="utf-8").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "core" and re.fullmatch(r"[0-9a-fA-F]{7,40}", parts[1]):
+                return parts[1].lower()
+    except OSError:
+        pass
+    return ""
+
+
+def core_checkout() -> Path | None:
+    """web/ 所在的核心 git 检出：仓库根目录在当前目录树内时才算，不向上穿透到父目录的无关仓库。"""
+    try:
+        top_out = subprocess.run(["git", "-C", str(WEB), "rev-parse", "--show-toplevel"],
+                                 text=True, capture_output=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not top_out:
+        return None
+    top, root = Path(top_out).resolve(), WEB.parent.resolve()
+    return top if top == root or root in top.parents else None
+
+
+def head_of(checkout: Path | None, *flags: str) -> str:
+    if checkout is None:
+        return ""
+    try:
+        return subprocess.run(["git", "-C", str(WEB), "rev-parse", *flags, "HEAD"], text=True, capture_output=True,
+                              check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return ""
+
+
 def web_revision() -> str:
     """识别当前 web/ 对应的核心提交短号：优先读 release 根目录的 RELEASE_MANIFEST，否则仅当 git 仓库根目录
     位于当前目录树内时才查 git，不向上穿透到父目录的无关仓库。"""
-    manifest = WEB.parent / "RELEASE_MANIFEST"
-    try:
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            parts = line.split()
-            if len(parts) >= 2 and parts[0] == "core" and re.fullmatch(r"[0-9a-fA-F]{7,40}", parts[1]):
-                return parts[1][:8].lower()
-    except OSError:
-        pass
-    try:
-        top_out = subprocess.run(
-            ["git", "-C", str(WEB), "rev-parse", "--show-toplevel"],
-            text=True, capture_output=True, check=True,
-        ).stdout.strip()
-        if not top_out:
-            return "本地"
-        top = Path(top_out).resolve()
-        root = WEB.parent.resolve()
-        if top != root and root not in top.parents:
-            return "本地"
-        return subprocess.run(
-            ["git", "-C", str(WEB), "rev-parse", "--short", "HEAD"],
-            text=True, capture_output=True, check=True,
-        ).stdout.strip() or "本地"
-    except (OSError, subprocess.CalledProcessError):
-        return "本地"
+    return manifest_core()[:8] or head_of(core_checkout(), "--short") or "本地"
+
+
+def web_commit() -> str:
+    """当前 web/ 对应的核心提交（完整号，同 web_revision 的找法），写进构建提交（BUILD_META）；不知道是空串。"""
+    return manifest_core() or head_of(core_checkout()).lower()
+
+
+def deployed_rev(repo: Path, ref: str) -> str:
+    """应用仓库 ``ref`` 那一版网页是哪个核心提交构建的：它的 BUILD_META，没有时读那次部署提交的标题；不知道是空串。"""
+    shown = subprocess.run(["git", "-C", str(repo), "show", f"{ref}:{BUILD_META}"], text=True, capture_output=True)
+    if shown.returncode == 0:
+        try:
+            rev = json.loads(shown.stdout).get("web_rev")
+        except (ValueError, AttributeError):
+            rev = ""
+        if isinstance(rev, str) and re.fullmatch(r"[0-9a-f]{7,40}", rev):
+            return rev
+    subject = subprocess.run(["git", "-C", str(repo), "log", "-1", "--format=%s", ref], text=True, capture_output=True).stdout
+    found = DEPLOY_SUBJECT_RE.search(subject)
+    return found.group(1) if found else ""
+
+
+def newer(ctx: Ctx, there: str) -> bool:
+    """应用仓库里那一版（核心提交 ``there``）是不是比这次的新：在核心检出（--core-repo，不给时 web/ 所在的检出）里它是这次的
+    后代。看不出来（没有检出、它没拉到本机、哪边不知道）都算不新，照旧覆盖。"""
+    ours = ctx.web_rev
+    if not (ours and there) or ours.startswith(there) or there.startswith(ours):
+        return False
+    checkout = Path(ctx.args.core_repo) if ctx.args.core_repo else core_checkout()
+    if checkout is None:
+        return False
+    done = subprocess.run(["git", "-C", str(checkout), "merge-base", "--is-ancestor", ours, there], capture_output=True)
+    return done.returncode == 0
 
 
 def git(repo: Path, *argv: str, retry_credentials: Ctx | None = None) -> str:
@@ -811,29 +901,92 @@ def write_secret(path: Path, secret: str) -> None:
     os.replace(tmp, path)
 
 
+def publishing(ctx: Ctx, app: str) -> dict | None:
+    """妙搭上这个应用正在跑的一次发布（+release-list --status publishing）；没有、或查不了（旧 lark-cli）是 None。"""
+    try:
+        env = cli(ctx, "apps", "+release-list", "--app-id", app, "--status", "publishing", "--page-size", "5")
+    except StepFailed as exc:
+        say(f"  查不了妙搭上在跑的发布（{exc}），照旧直接发")
+        return None
+    rows = [row for row in data(env).get("releases") or () if isinstance(row, dict) and row.get("release_id")]
+    return rows[0] if rows else None
+
+
+def wait_others(ctx: Ctx, app: str, deadline: float) -> None:
+    """等妙搭上别的发布做完：两边同时发，后发的那次会被拒（发布任务已存在），先发的那次若是旧版还会盖掉新版。"""
+    while (other := publishing(ctx, app)) is not None:
+        rid = str(other["release_id"])
+        got = data(cli(ctx, "apps", "+release-get", "--app-id", app, "--release-id", rid))
+        info = got.get("release") if isinstance(got.get("release"), dict) else got
+        if ((info.get("current_node_info") or {}) if isinstance(info, dict) else {}).get("current_status") == "PENDING":
+            ctx.progress("wait_other", f"妙搭上另一次发布（{rid}）在等审批", state="approval")
+            raise StepFailed(f"7. 发布：妙搭上另一次发布 {rid} 在等审批，它批了或撤了以后再重跑本脚本。", 3)
+        ctx.progress("wait_other", f"妙搭上另一次发布（{rid}）还在跑，等它做完再发")
+        if time.time() > deadline:
+            raise StepFailed(f"7. 发布：妙搭上另一次发布 {rid} 超过 {ctx.args.release_wait} 秒还没做完；稍后重跑本脚本。")
+        say(f"7. 发布：妙搭上另一次发布（{rid}）还在跑，等它做完")
+        time.sleep(ctx.args.poll_seconds)
+
+
+def create_release(ctx: Ctx, app: str, deadline: float) -> dict:
+    """+release-create；撞上另一次发布（RELEASE_BUSY）就等它做完再建一次。"""
+    argv = ("apps", "+release-create", "--app-id", app, "--branch", BRANCH,
+            "--apply-reason", "部署 Covey 网页工作台：专项、话题、每一轮和问题的网页视图")
+    try:
+        return cli(ctx, *argv, write=True)
+    except StepFailed as exc:
+        if ctx.args.dry_run or not any(word in str(exc) for word in RELEASE_BUSY):
+            raise
+    wait_others(ctx, app, deadline)
+    return cli(ctx, *argv, write=True)
+
+
 def step_release(ctx: Ctx) -> None:
     app = ctx.state["app_id"]
     done = ctx.state.get("release") or {}
     if done.get("status") == "finished" and done.get("commit") == ctx.state.get("commit") and not ctx.args.dry_run:
         say(f"7. 发布：这一版已发布过（{done.get('online_url') or '地址见妙搭后台'}）")
         return
-    env = cli(ctx, "apps", "+release-create", "--app-id", app, "--branch", BRANCH,
-              "--apply-reason", "部署 Covey 网页工作台：专项、话题、每一轮和问题的网页视图", write=True)
-    if ctx.args.dry_run:
-        say(f"7. 发布：[不执行] 之后 lark-cli apps +release-get --app-id {app} --release-id <id> 轮询到 finished")
+    if ctx.superseded:
+        say("7. 发布：应用仓库里已是更新的网页，这次不发")
         return
-    rel = data(env)
-    release_id = str(rel.get("release_id") or "")
-    status, info = str(rel.get("status") or ""), rel
     deadline = time.time() + ctx.args.release_wait
+    other = None if ctx.args.dry_run else publishing(ctx, app)
+    progress = ctx.state.get("progress") or {}
+    own, own_commit = str(progress.get("release_id") or ""), str(progress.get("release_commit") or "")
+    # 上次没等完的就是自己这一次、而且发的就是现在应用里这一版：接着等它（期间又推了新代码就等它做完再发一次）
+    if other is not None and str(other["release_id"]) == own and own_commit == ctx.state.get("commit"):
+        say(f"7. 发布：接着等上次的发布 {own}")
+        release_id, status, info = own, "publishing", {}
+    else:
+        if other is not None:
+            wait_others(ctx, app, deadline)
+            if not ctx.args.dry_run:
+                git(ctx.out_dir / "repo" / app, "fetch", "-q", "origin", BRANCH, retry_credentials=ctx)
+                there = deployed_rev(ctx.out_dir / "repo" / app, f"origin/{BRANCH}")
+                if newer(ctx, there):
+                    ctx.superseded = there
+                    say(f"7. 发布：等的那次推上去的是更新的网页（核心 {there[:8]}），这次不发")
+                    return
+        ctx.progress("release", "创建妙搭发布")
+        env = create_release(ctx, app, deadline)
+        if ctx.args.dry_run:
+            say(f"7. 发布：[不执行] 之后 lark-cli apps +release-get --app-id {app} --release-id <id> 轮询到 finished")
+            return
+        rel = data(env)
+        release_id = str(rel.get("release_id") or "")
+        status, info = str(rel.get("status") or ""), rel
+        ctx.progress("release", "妙搭发布已创建", release_id=release_id, release_commit=str(ctx.state.get("commit") or ""))
     while status not in ("finished", *TERMINAL_FAIL_STATUSES) and release_id:
         node = (info.get("current_node_info") or {}) if isinstance(info, dict) else {}
         if node.get("current_status") == "PENDING":
             url = ((node.get("result") or {}).get("approval_url") or "")
             ctx.state["release"] = {"release_id": release_id, "status": "pending_approval", "commit": ctx.state.get("commit")}
-            ctx.save()
+            ctx.progress("release", "妙搭发布在等审批", state="approval", release_id=release_id,
+                         **({"approval_url": url} if url.startswith("https://") else {}))
             raise StepFailed("7. 发布在等审批负责人处理（这个企业的妙搭发布要审批）。" + (f"审批入口：{url}（点之前核对域名）。" if url.startswith("https://") else "")
                              + "审批通过后重跑本脚本，会接着往下做。", 3)
+        ctx.progress("release", f"妙搭发布中（{status or '排队'}）", release_id=release_id)
         if time.time() > deadline:
             raise StepFailed(f"7. 发布 {release_id} 超过 {ctx.args.release_wait} 秒还没完成；稍后重跑本脚本会接着查。")
         time.sleep(ctx.args.poll_seconds)
@@ -1196,6 +1349,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--web-config", help="Covey 的网页配置写到哪（默认 <out-dir>/web.json）")
     ap.add_argument("--release-wait", type=int, default=RELEASE_WAIT_SECONDS, help="发布最多等多少秒")
     ap.add_argument("--poll-seconds", type=float, default=10, help="查发布进度的间隔")
+    ap.add_argument("--core-repo", default="", help="核心的 git 检出（release 里跑时给，认出应用仓库里是不是已有更新的网页；不给时用 web/ 所在的检出）")
     ap.add_argument("--only-chat-tab", action="store_true", help="只做第 10 步：给私聊顶栏建/更新「工作台」标签（老部署补建用；网址取进度文件、web.json 或 --page-url）")
     ap.add_argument("--skip-chat-tab", action="store_true", help="不建私聊顶栏的「工作台」标签")
     ap.add_argument("--keep-tab-order", action="store_true", help="建/更新「工作台」标签后不调整它的位置（默认排到「消息」后面，第 2 位）")
@@ -1230,8 +1384,10 @@ def main(argv: list[str] | None = None) -> int:
         homepage_hint(ctx)
         return 0
     say(("【只看不做】" if a.dry_run else "") + f"部署 web/ 到妙搭（进度记在 {ctx.state_path}）")
+    ctx.started, ctx.web_rev = time.time(), web_commit()
     try:
-        step_preflight(ctx)
+        step_preflight(ctx)  # 前提不满足就停在这里，什么都不写（进度文件也不写）
+        ctx.progress("app", "准备妙搭应用")
         step_app(ctx)
         step_database(ctx)
         step_code(ctx)
@@ -1246,7 +1402,15 @@ def main(argv: list[str] | None = None) -> int:
         homepage_hint(ctx)
     except StepFailed as exc:
         say(str(exc))
+        # 等审批的那条 progress 在 step_release 里写过了；还没过前提检查、也没有上次的进度时什么都不写
+        if exc.code != 3 and ctx.state.get("progress"):
+            said = str(exc)
+            ctx.progress("failed", said if len(said) <= 300 else said[:299] + "…", state="failed")
         return exc.code
+    if ctx.superseded:
+        ctx.progress("done", f"应用里已是更新的网页（核心 {ctx.superseded[:8]}），这次没推没发", state="skipped")
+    else:
+        ctx.progress("done", "网页已发布", state="done")
     say("全部做完。" if not a.dry_run else "以上是要做的事；确认后把 --dry-run 换成 --yes。")
     return 0
 

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from support import make_job
 
@@ -366,6 +367,28 @@ class AnswerCardTest(unittest.TestCase):
             point.write_text(json.dumps({"phase": "x"}))
             self.assertEqual(answer_cards.change(SimpleNamespace(checkpoint_path=str(point), diff_json_path=str(diff))), {})
             self.assertEqual(answer_cards.change(SimpleNamespace(checkpoint_path="")), {})
+
+    def test_the_change_carries_where_its_commits_are_measured_as_the_card_goes_out(self):
+        # core/delivery_pipeline.py card_stage, local files and git only: a row 实测 after 部署 in the open fold.
+        from covey.cards.answer_card import STAGE, change_rows
+        with tempfile.TemporaryDirectory() as directory:
+            point = Path(directory) / "cp.json"
+            point.write_text(json.dumps({"delivery": {"commit": "a6bc148d38", "deployed": "第 322 代"}}, ensure_ascii=False))
+            with mock.patch.object(answer_cards.delivery_pipeline, "card_stage", return_value="本机与网页已生效") as stage:
+                found = answer_cards.change(SimpleNamespace(checkpoint_path=str(point)), state_dir=directory)
+                self.assertEqual(found[STAGE], "本机与网页已生效")
+                self.assertEqual(stage.call_args.args, (directory, ["a6bc148d38"]))
+                # Not measured without a state directory, nor for a turn on a device (its commits are there).
+                self.assertNotIn(STAGE, answer_cards.change(SimpleNamespace(checkpoint_path=str(point))))
+                self.assertNotIn(STAGE, answer_cards.change(SimpleNamespace(checkpoint_path=str(point), device="box"),
+                                                            state_dir=directory))
+            with mock.patch.object(answer_cards.delivery_pipeline, "card_stage", return_value=""):
+                self.assertNotIn(STAGE, answer_cards.change(SimpleNamespace(checkpoint_path=str(point)), state_dir=directory))
+        rows = json.dumps(change_rows({**found}), ensure_ascii=False)
+        self.assertLess(rows.index("部署"), rows.index("实测"))
+        self.assertLess(rows.index("实测"), rows.index("自检"))
+        self.assertIn("本机与网页已生效", rows)
+        self.assertNotIn("实测", json.dumps(change_rows({"commit": "a6bc148d38"}), ensure_ascii=False))
 
     def test_a_commit_its_workdir_lacks_is_marked_over_the_change(self):
         # #18: the commit is what the model wrote; the Bridge looks it up in the repository of the turn's workdir.

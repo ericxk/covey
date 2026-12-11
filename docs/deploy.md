@@ -125,6 +125,21 @@ Covey 现已取消用户面功能开关，将成熟能力统一打平为全员�
 - 按版本号查看与升级：`scripts/upgrade.sh --versions` 列出近期正式版本，`scripts/upgrade.sh --version v0.3.0` 升级到指定版本标签。`scripts/assemble_release.py` 会把解析出的版本号写进 `RELEASE_MANIFEST`（`version <版本号>`），网页「版本与更新」和定时自动升级通知优先展示可读版本号与发布说明。
 - 扩展的安装器如何对齐双仓版本号、切版并同步快进 `stable` 通道，见扩展自己的说明。
 
+### 交付进度文件
+
+网页「版本与更新」的交付进度和飞书答案卡上的「实测」（[web.md 数据约定 v92](web.md#数据约定-v92交付进度与网页版本)）由 `core/delivery_pipeline.py` 从下面这些文件读出来，只读、不发网络请求。文件都是整份原子替换写的，读的一方不加锁；哪个不在就是那一段没有消息。
+
+| 文件 | 谁写 | 内容 |
+| --- | --- | --- |
+| `<数据根>/auto-release/current.json` | 扩展的合入后自动上线，每走一步写一次 | 这一轮（或上一轮）：`state`（`running`、`done`、`failed`）、`pid`、目标核心提交 `core`、这一轮带上的几批 `batches`、每一步 `steps`（`key`、`label`、`state` 是 `doing`、`done`、`failed`、`skipped`，`detail`）、带扩展核心测试的 `scope`（`kind` 是 `affected` 或 `full`、`why`）、`skipped`（跳过了什么、为什么）、结束时的 `result`，以及检出位置 `core_repo`、`ext_repo` |
+| `<数据根>/auto-release/again.json` | 同上，合入钩子交请求时 | 下一轮要做的请求，`queue` 是这期间合入的最近 20 批 |
+| `<数据根>/upgrade-stage.json` | 扩展的 `./install upgrade`（不含 `--check-only`） | 这次升级：`state`（`running`、`done`、`partial` 网页没好、`busy` 另一个部署在跑、`failed`）、`from`、`to`、`core`、`ext`、每一步 `steps`、网页那步 `web`（`kind`、`state` 是 `running`、`done`、`current` 沿用上次、`failed`、`manual`，`why`）、检出位置 `repos`、切稳定通道前现网要连续跑满的小时数 `soak_hours` |
+| 网页配置旁边、部署脚本自己的进度文件（`*-deploy.json`） | `web/deploy/` 下托管平台的部署脚本 | 原有的进度之外多 `progress`：`state`（`running`、`approval` 等审批、`done`、`skipped` 不用发、`failed`）、`step`、`detail`、`release_id`、`approval_url`、`web_rev` |
+| `<状态目录>/web/peer.json` | Bridge（`app/web/web_sync.py`） | 网页服务端在 `/sync` 应答里说的：`web_rev`、`web_build`、`stale_tabs` 和听到的时间 |
+| 核心检出的 `.git/covey-land/` | `scripts/land.py` | 排队的分支、正在整批测试的那一批、最近的结果 |
+
+进程还说在跑、却已经不在了的记录算中断。没有自动上线的机器（同事机）只有后面三样，交付进度收成“版本就绪、本机 Bridge、网页发布”三段。
+
 ## 升级与回滚
 
 升级底下的做法只有一种（`scripts/upgrade.sh` 也是这样做）：用 `scripts/deploy_bridge.sh` 把要部署的提交导出成 `$COVEY_DATA_HOME/releases/<id>/` 下的固定 release，再让服务从它运行。不要在服务运行的检出里 `git pull` 了事：`./install` 装的服务直接从检出运行，拉代码之后新开的任务进程立刻用新代码，Bridge 却还是旧的，直到下次重启。固定 release 不会被之后的 `git pull` 改动，旧 release 留着就能回滚。

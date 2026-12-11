@@ -242,6 +242,10 @@ def change_line(change) -> str:
 
 
 CHANGE_WORD = "改动"
+# Where a 改动's commits are as the card went out, measured on this machine (app/turns/answer_cards.py change,
+# core/delivery_pipeline.py card_stage): a row of the open fold after 部署, which is what the model wrote.
+STAGE = "stage"
+STAGE_LABEL = "实测"
 # A 改动's commits the repository of the turn's workdir has no commit for (app/turns/answer_cards.py absent_commits), when
 # any: what the model wrote, checked by the Bridge (git, no model).
 NOT_FOUND = "not_found"
@@ -258,14 +262,16 @@ def not_found(change) -> list:
 
 def change_rows(change) -> list:
     """The rows of an open 改动 fold: 提交 (every commit in full, one a line, one not found in the workdir's repository
-    followed by ABSENT), 部署 and 自检 (as the checkpoint wrote them, not cut); [] for anything but a dict with
-    something in it."""
+    followed by ABSENT), 部署 and 自检 (as the checkpoint wrote them, not cut) with 实测 between them when the Bridge
+    measured where the commits are (STAGE); [] for anything but a dict with something in it."""
     if not isinstance(change, dict) or not change:
         return []
     commits, absent = delivery_commits(change), set(not_found(change))
     shown = "\n".join(literal_text(commit) + (" " + grey(ABSENT) if commit in absent else "") for commit in commits)
+    stage = [labelled(STAGE_LABEL, literal_text(change[STAGE]))] if change.get(STAGE) else []
     return [labelled("提交", shown if commits else grey("未提交")),
             labelled("部署", literal_text(change.get("deployed")) if change.get("deployed") else grey("未部署")),
+            *stage,
             labelled("自检", literal_text(change.get("verified")) if change.get("verified") else grey("未自检"))]
 
 

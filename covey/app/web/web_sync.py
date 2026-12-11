@@ -85,6 +85,9 @@ HOT_WAIT = 5.0  # Seconds a quick look waits for a store's lock (core/store.py b
 HOT_GAP = 0.25  # The least time between two quick looks, however often this process writes a record.
 STREAM_WAKE_GAP = 1.2  # Minimum interval between stream-only (traces/checkpoints) quick-look wakes.
 PASS_PAUSE = 1.0  # Seconds between two steps of a pass (each a slice of PASS_SLICE topics), and between two checks whether one is due.
+# While the page's server says tabs of an older build are open, <state>/web/peer.json is written again at most this often
+# (note_peer): core/delivery_pipeline.py counts them for STALE_TAB_SECONDS after the last time it was said.
+PEER_SECONDS = 60.0
 UPGRADE_PAUSE = 60.0  # Seconds between two looks of the web-upgrade thread whether a check of a newer version is due (app/panels/self_upgrade.py due).
 BUSY_EVERY = 60  # A quick look given up for a busy store is logged the first time, then every this many.
 MAX_LEFT = 3  # Left-behind steps still stuck: with this many no new thread is started until one of them ends, or LEFT_WAIT has passed.
@@ -287,6 +290,10 @@ class WebSync:
         self.runtime, self.env = runtime, env
         # The data contract version the page last said in an answer (core/web_sync.py contract_of); None: none yet, or an older page.
         self.page_contract, self.contract_lock = None, threading.Lock()
+        # What the page's server last said of its page's version (core/web_sync.py peer_of) as written to <state>/web/peer.json,
+        # when, and when it last said tabs of an older build were open (``note_peer``).
+        self.peer_said, self.peer_written, self.peer_stale_at, self.peer_lock = None, 0.0, 0.0, threading.Lock()
+        self.peer_record, self.peer_writing = None, False  # The newest record to write, and whether its writer runs.
         # 群里的话题 (``group_scope``): (monotonic time, the scope) as last read; chat_id -> (monotonic time of its last name lookup, of its
         # last member listing); the web-groups thread while one runs (``refresh_groups``).
         self.scope_read, self.group_tried, self.group_thread = None, {}, None
@@ -792,7 +799,9 @@ class WebSync:
 
     def heard_answer(self, answer) -> None:
         """A /sync answer of the page: the data contract version it says (``contract``, core/web_sync.py contract_of) is logged once
-        when first heard and again when it moves; an answer without one (a page from before the handshake) changes nothing."""
+        when first heard and again when it moves; an answer without one (a page from before the handshake) changes nothing.
+        What it says of its page's version goes to ``note_peer``."""
+        self.note_peer(answer)
         contract = web_sync.contract_of(answer)
         if contract is None:
             return
@@ -812,6 +821,46 @@ class WebSync:
                 if self.loop_health or getattr(self.runtime, "web_sync_health", None):
                     self._publish_health()
         self.runtime.log(f"web contract: page reports v{contract} (this Bridge v{web_sync.CONTRACT_VERSION})")
+
+    def note_peer(self, answer) -> None:
+        """What the page's server said of the page it serves (core/web_sync.py peer_of: the commit it was built from, tabs of an
+        older build still asking it), kept in <state>/web/peer.json for core/delivery_pipeline.py. Every /sync answer says it,
+        a few a second: written only when it moved, and while tabs of an older build are open once PEER_SECONDS, on a thread
+        of its own (a write on the network disk can stall; the sync does not wait for it)."""
+        found = web_sync.peer_of(answer)
+        if found is None:
+            return
+        state = getattr(self.env, "state_dir", None)
+        if not state:
+            return
+        now = time.time()
+        said = (found["web_rev"], found["web_build"], found["stale_tabs"], web_sync.contract_of(answer))
+        with self.peer_lock:
+            if said == self.peer_said and (not found["stale_tabs"] or now - self.peer_written < PEER_SECONDS):
+                return
+            self.peer_said, self.peer_written = said, now
+            if found["stale_tabs"]:
+                self.peer_stale_at = now
+            self.peer_record = {**found, "contract": said[3] or 0, "heard_at": now, "stale_heard_at": self.peer_stale_at}
+            if self.peer_writing:
+                return  # The writer running writes this one after its own: one writer, the newest record last.
+            self.peer_writing = True
+        path = Path(state) / web_sync.FOLDER / web_sync.PEER
+
+        def write():
+            while True:
+                with self.peer_lock:
+                    record, self.peer_record = self.peer_record, None
+                    if record is None:
+                        self.peer_writing = False
+                        return
+                try:
+                    write_json(path, record)
+                except OSError as exc:
+                    with self.peer_lock:
+                        self.peer_said = None  # The next answer writes it again.
+                    self.runtime.log(f"web peer not written: {type(exc).__name__}")
+        threading.Thread(target=write, name="web-peer", daemon=True).start()
 
     def post_hot(self, collector, sent, ask_ver=0) -> int:
         """push_hot's posting: the look's fresh items, a batch of the backlog, the deletions, then 要你处理.

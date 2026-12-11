@@ -31,6 +31,7 @@ import { parseSkip } from './workbench.util';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
 import { forgetBody, respond, timed } from './workbench.respond';
+import { pageVersion } from './workbench.webbuild';
 
 /** 取件最多挂多久（秒）：Covey 带 wait 时的上限 */
 const INBOX_WAIT_MAX = 10;
@@ -59,11 +60,12 @@ export class WorkbenchOpenApiController {
   }
 
   /** 请求体（一批最多 500 条、几 MB）交给服务后就从 req 上拿掉：平台日志拦截器不再把它整个序列化一遍（workbench.respond.ts 的 forgetBody）。
-   *  响应带这个网页的数据约定版本 contract（T1165，版本握手）：Covey 读到就记下，旧 Covey 不认这个键，照旧 */
+   *  响应带这个网页的数据约定版本 contract（T1165，版本握手）：Covey 读到就记下，旧 Covey 不认这个键，照旧。
+   *  v92 再带这一版网页的构建提交 web_rev、构建时刻 web_build 和还开着的旧构建标签页数 stale_tabs（workbench.webbuild.ts） */
   @Post('upsert')
   upsert(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
     forgetBody(req);
-    return timed(res, async () => ({ ...(await this.svc.upsert(body)), limits: this.limits(), contract: CONTRACT_VERSION }));
+    return timed(res, async () => ({ ...(await this.svc.upsert(body)), limits: this.limits(), contract: CONTRACT_VERSION, ...pageVersion() }));
   }
 
   /** v19：一张图的一份（缩略图或大图），同时兼容批量缩略图请求体（items 数组，免旧密钥重签）；base64 请求体用完即丢 */
@@ -130,7 +132,7 @@ export class WorkbenchOpenApiController {
   }
 
   /** K6（T1082）：skip=<seq,seq,…>（最多 64 个）是 Covey 已经取走、还没回执的，不再返回；带了 skip 的响应有 skipping: true。
-   *  响应同 upsert 带 contract（T1165） */
+   *  响应同 upsert 带 contract（T1165）和 v92 的 web_rev、web_build、stale_tabs */
   @Get('inbox')
   inbox(
     @Res({ passthrough: true }) res: Response,
@@ -145,7 +147,7 @@ export class WorkbenchOpenApiController {
     let closed = false;
     res.once('close', () => { closed = true; });
     const skips: number[] | null = skip === undefined ? null : parseSkip(String(skip), INBOX_SKIP_MAX);
-    return timed(res, async () => ({ ...(await this.svc.inbox(a, l, wait === undefined ? null : waitSeconds(wait, INBOX_WAIT_MAX) * 1000, () => closed, skips)), contract: CONTRACT_VERSION }));
+    return timed(res, async () => ({ ...(await this.svc.inbox(a, l, wait === undefined ? null : waitSeconds(wait, INBOX_WAIT_MAX) * 1000, () => closed, skips)), contract: CONTRACT_VERSION, ...pageVersion() }));
   }
 
   /** K5（T1082）：items（可选，≤10 条、≤256 KB）先写进库再记回执 */

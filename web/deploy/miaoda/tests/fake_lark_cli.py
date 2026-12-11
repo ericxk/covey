@@ -14,6 +14,9 @@
   FAKE_TABS_SORT   error：排序报错
   FAKE_OLD_CLI     1：旧版本 lark-cli（1.0.50）：+release-create 的 --help 里没有 --apply-reason，带了就报 unknown flag
   FAKE_TABS_SEED   1：会话里已有一个旧的「工作台」标签（没有 is_built_in）
+  FAKE_PUBLISHING  N：+release-list --status publishing 前 N 次说有一次发布在跑（FAKE_PUBLISHING_ID，默认 rel0）
+  FAKE_RELEASE     busy：第一次 +release-create 报“发布任务已存在”，之后 +release-list 再说一次有发布在跑
+  FAKE_PENDING_ID  这个 release_id 的 +release-get 说它停在审批
 """
 import json
 import os
@@ -218,7 +221,20 @@ def main():
             flags = "  --app-id string\n  --branch string\n" + ("" if os.environ.get("FAKE_OLD_CLI") else "  --apply-reason string\n")
             print("Usage:\n  lark-cli apps +release-create [flags]\n\nFlags:\n" + flags)
             sys.exit(0)
+        if cmd == "+release-list":
+            wanted = int(os.environ.get("FAKE_PUBLISHING") or 0)
+            if s.get("publishing_env") != wanted:  # 测试中途改了 FAKE_PUBLISHING：从它重新数
+                s["publishing_env"], s["publishing_left"] = wanted, wanted
+            s.setdefault("publishing_left", wanted)
+            if s["publishing_left"] > 0:
+                s["publishing_left"] -= 1
+                rid = os.environ.get("FAKE_PUBLISHING_ID") or "rel0"
+                out({"ok": True, "data": {"has_more": False, "releases": [{"release_id": rid, "status": "publishing"}]}})
+            out({"ok": True, "data": {"has_more": False, "releases": []}})
         if cmd == "+release-create":
+            if os.environ.get("FAKE_RELEASE") == "busy" and not s.get("busy_done"):
+                s["busy_done"], s["publishing_left"] = True, 1
+                fail("release_error", "发布任务已存在（提示：a release is already in progress; do not create another concurrently.）")
             if os.environ.get("FAKE_OLD_CLI") and "--apply-reason" in args:
                 print("Error: unknown flag: --apply-reason", file=sys.stderr)
                 sys.exit(1)
@@ -230,7 +246,10 @@ def main():
                                           "current_node_info": {"current_status": "PENDING", "result": {"approval_url": "https://approve.example.com/x"}}}})
             out({"ok": True, "data": {"release_id": "rel1", "status": "publishing", "sync": False}})
         if cmd == "+release-get":
-            s["polls"] += 1
+            if os.environ.get("FAKE_PENDING_ID") and opt(args, "--release-id") == os.environ["FAKE_PENDING_ID"]:
+                out({"ok": True, "data": {"release": {"release_id": os.environ["FAKE_PENDING_ID"], "status": "publishing",
+                                                      "current_node_info": {"current_status": "PENDING"}}}})
+            s["polls"] = s.get("polls", 0) + 1
             mode = os.environ.get("FAKE_RELEASE", "")
             app_id = opt(args, "--app-id", APP) or APP
             if mode == "failed":

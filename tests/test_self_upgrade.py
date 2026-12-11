@@ -90,6 +90,32 @@ class ConfigTests(Case):
             self.assertNotIn("upgrade", page_ops(self.state))
 
 
+class PipelineTests(Case):
+    """交付进度 (core/delivery_pipeline.py, data contract v92) rides on the item as its optional ``pipeline``."""
+
+    def test_the_item_carries_the_delivery_pipeline_and_leaves_out_one_too_big(self):
+        found = {"v": 1, "role": "member", "stages": [{"key": "ready", "state": "done"}], "align": None}
+        with mock.patch.object(self_upgrade.delivery_pipeline, "view", return_value=found):
+            self.assertEqual(self.up().view()["pipeline"], found)
+        with mock.patch.object(self_upgrade.delivery_pipeline, "view", return_value=None):
+            self.assertNotIn("pipeline", self.up().view())
+        self.assertIn("交付进度 over", self.logs[-1])
+
+    def test_a_progress_file_moving_moves_the_stamps_and_a_quiet_minute_too(self):
+        up = self.up()
+        up.view()  # Reads the files once: their paths are what the stamps look at.
+        self.assertIn(self.home / "upgrade-stage.json", up.pipeline_watched)
+        first = up.stamps()
+        self.assertEqual(up.stamps(), first)
+        (self.home / "upgrade-stage.json").write_text(json.dumps({"state": "running", "pid": os.getpid(), "step": "web"}))
+        self.assertEqual(up.stamps(), first)  # Looked at no more than every PIPELINE_LOOK_SECONDS.
+        self.now += self_upgrade.PIPELINE_LOOK_SECONDS
+        moved = up.stamps()
+        self.assertNotEqual(moved, first)
+        self.now += self_upgrade.PIPELINE_REDO_SECONDS  # Nothing moved, but a process may be gone or a tab no longer seen.
+        self.assertNotEqual(up.stamps(), moved)
+
+
 class PlacesTests(TestCase):
     """core/upgrader.py: an installer writes a bot's own upgrader every time and the data home's only while the bot is alone in it."""
 
