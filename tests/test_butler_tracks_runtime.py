@@ -111,6 +111,31 @@ class TracksCase(UnifiedCase):
 
 
 class RouteTest(TracksCase):
+    def test_a_held_forward_on_a_track_is_bound_even_when_its_routing_raises(self):
+        # Review (12-12): ``Tracks.start`` bound the held job to its pending entry only when ``handle_event`` returned.
+        # A raise after the job was queued left the entry without it, so a /p then took the message for a lead while
+        # the job, never cancelled, ran on the butler too.
+        from covey.core import track_route
+
+        self.send("om_1", LONG)
+        first = self.run_job("om_1")
+        first.timings["received"] = time.time() - (track_route.FORWARD_MERGE_SECONDS + 15)  # Not its 补充.
+        real = self.claude.handle_event
+
+        def queued_then_raised(*args, **kwargs):
+            real(*args, **kwargs)
+            raise OSError("disk")
+
+        with mock.patch.object(self.claude, "handle_event", side_effect=queued_then_raised), \
+                self.assertRaises(OSError):
+            self.send("om_mf", "{}", message_type="merge_forward")
+        job = self.job_of("om_mf")
+        self.assertIsNotNone(job)
+        self.assertNotEqual(self.slot_of("om_mf"), 0)  # A track of its own (Tracks.start), not the main task's 补充.
+        self.assertIsNotNone(self.main.claim_pending_bare(CHAT))
+        self.assertTrue(job.cancelled_before_start)
+        self.assertIsNone(self.job_of("om_mf"))
+
     def test_two_independent_questions_run_on_two_tracks(self):
         self.send("om_1", LONG)
         self.run_job("om_1")

@@ -363,10 +363,14 @@ class Tracks:
             self.fresh, ctx, app, chat, message, bare, now)) if free else None
         hold = self.main.hold_for(chat, bare) if slot == 0 else (contract.HOLD_SECONDS if bare and free else 0)
         pending = self.main.begin_pending_bare(chat, event, message, step_ctx.topic_id) if hold else None
-        app.handle_event(event, step_ctx, hold=hold, routed=True,
-                         **({"supplement": late} if late is not None else {}))
-        if pending is not None:
-            self.main.finish_pending_bare(ctx, chat, pending)
+        try:
+            app.handle_event(event, step_ctx, hold=hold, routed=True,
+                             **({"supplement": late} if late is not None else {}))
+        finally:
+            # As the butler's own path (Butler.handle_event): a raise after the held job was queued still binds it, so a /p
+            # that claimed the message meanwhile cancels it; else the lead and the butler both ran it.
+            if pending is not None:
+                self.main.finish_pending_bare(ctx, chat, pending)
         if bare and (self.bare.get(chat) or (slot, 0))[0] == slot:
             self.bare[chat] = (slot, time.time())
 

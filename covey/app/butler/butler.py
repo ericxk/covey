@@ -58,7 +58,7 @@ from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
 from covey.core.checkpoint import checkpoint_steps
 from covey.core.harness import backend_capabilities
-from covey.core.jobs import job_key, job_path, read_job_record, upsert_job_record
+from covey.core.jobs import context_for_job, harness_of, job_key, job_path, read_job_record, upsert_job_record
 from covey.core.locks import LOCK, shared_file_lock
 from covey.core.butler import is_butler_topic, butler_topic_id, mcp_config
 from covey.core.state import read_object, write_json
@@ -73,6 +73,7 @@ from covey.core.topics import (message_topic, remember_topic_message, retired_to
 from covey.feishu.message_parts import collect_message_parts_named, json_object, strip_paragraph_markup
 from covey.feishu.message_request import configure_top_level
 
+BARE_CLAIMED = "已转给专项负责人，管家不再处理"  # The record of a held bare message a /p took (``drop_claimed``).
 HARNESS = contract.HARNESS  # Its Harness when the settings name none (core/butler_settings.py Settings.harness).
 RELEASE = Path(__file__).resolve().parents[3]  # covey/app/butler/butler.py -> the release's root
 SNAPSHOT = "main-snapshot.json"
@@ -172,6 +173,7 @@ class Butler:
         message = entry["message_id"]
         jobs = self.runtime.jobs.topic_jobs(topic_id, chat)
         job = next((each for each in reversed(jobs) if str(getattr(each, "message_id", "") or "") == message), None)
+        dropped = None
         with self._bare_lock:
             entry["job"] = job
             if entry["claimed"]:
@@ -182,15 +184,17 @@ class Butler:
                             job.cancelled_before_start = True
                             job.cancel_event.set()
                             job.start_held_until = 0
+                            dropped = job
                 if self._pending_bare.get(chat) is entry:
                     self._pending_bare.pop(chat, None)
-                return
-            if (job is None or getattr(job, "execution_started", False)
+            elif (job is None or getattr(job, "execution_started", False)
                     or not ((getattr(job, "start_held_until", 0) or 0) > time.time())):
                 if self._pending_bare.get(chat) is entry:
                     self._pending_bare.pop(chat, None)
-                return
-            entry["at"] = time.time()
+            else:
+                entry["at"] = time.time()
+        if dropped is not None:
+            self.drop_claimed(dropped)
 
     def _is_entry_held(self, entry: dict, now: float) -> bool:
         if entry.get("claimed"):
@@ -233,7 +237,30 @@ class Butler:
             entry["claimed"] = True
             self._pending_bare.pop(chat, None)
             self.tracks.bare.pop(chat, None)
-            return dict(entry)
+            claimed = dict(entry)
+        if job is not None:
+            self.drop_claimed(job)
+        return claimed
+
+    def drop_claimed(self, job) -> None:
+        """A held bare job that a /p took for a lead (``claim_pending_bare``) ends here, as a queued job its stop takes
+        out (app/clicks/task_controls.py): its record says cancelled, it leaves the registry with its saved waiting copy,
+        and its message's QUEUED comes off. The scheduler only drops it from its queue: without this the registry kept
+        it (the Bridge never idle, the butler's topic busy) and the next Bridge queued it again from ``queued/``, so the
+        butler ran what the lead already got. Outside ``_bare_lock``: these write the disk and call Feishu."""
+        app = self.topics.apps.get(harness_of(job))
+        if app is None:
+            self.runtime.unregister_reply_job(job)
+            return
+        ctx = context_for_job(app.harness.context, job)
+        try:
+            app.record_job_state(ctx, job, "cancelled", BARE_CLAIMED)
+            app.controls.close_unstarted_job(ctx, job, "已转交 · 交给专项负责人", "这条消息已转给专项负责人，管家不再单独处理。",
+                                             app.key("bare-claimed", job.message_id))
+        finally:
+            # Whatever the record or card write did, the job leaves the registry and ``queued/``: it never runs twice.
+            self.runtime.unregister_reply_job(job)
+        butler_reactions.unqueue(app.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log)
 
     def release_pending_bare(self, chat: str, message_id: str) -> bool:
         """Immediately release a held bare job so the butler runs it now (e.g. legacy '交给管家' card click)."""

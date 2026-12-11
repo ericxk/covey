@@ -867,6 +867,34 @@ class HoldTest(ButlerUnifiedCase):
         self.assertEqual(self.record('om_1')['status_message'], butler.HOLD_STATUS)
         self.assertEqual(butler.HOLD_STATUS, '收到，等你说要做什么（最多 30 秒）')
 
+    def test_a_forward_a_lead_took_ends_here_so_no_restart_runs_it_on_the_butler(self):
+        # Review (12-12): a /p that took a held forward only flagged its butler job. The scheduler dropped it from its
+        # queue, but the registry kept it (the Bridge never idle), its record stayed queued, and ``queued/`` kept its
+        # copy: the next Bridge queued it again and the butler ran what the lead already got.
+        self.send('om_1', '{}', **self.FORWARD)
+        job = self.job_of('om_1')
+        detached.remember_queued(self.state, 'claude', job)  # What a live Bridge saves as it queues it.
+        queued = detached.queued_path(self.state, 'om_1')
+        self.assertTrue(queued.exists())
+        claimed = self.app.butler.claim_pending_bare(CHAT)
+        self.assertEqual(claimed['message_id'], 'om_1')
+        self.assertTrue(job.cancelled_before_start)
+        self.assertIsNone(self.job_of('om_1'))
+        self.assertFalse(queued.exists())
+        self.assertEqual(self.record('om_1')['status'], 'cancelled')
+        self.assertEqual(self.record('om_1')['status_message'], session.BARE_CLAIMED)
+
+    def test_a_forward_taken_while_its_attachments_were_read_ends_here_too(self):
+        # The /p came while the forward was being read (``finish_pending_bare`` binds the job after it was claimed).
+        def enrich(given, *args, **kwargs):
+            self.assertIsNotNone(self.app.butler.claim_pending_bare(CHAT))
+            return SimpleNamespace(text='{}', display_text='{}', event=given)
+
+        with mock.patch('covey.app.app.enrich_incoming_event', side_effect=enrich):
+            self.app.handle_event(self.event('om_1', '{}', **self.FORWARD), self.ctx)
+        self.assertIsNone(self.job_of('om_1'))
+        self.assertEqual(self.record('om_1')['status'], 'cancelled')
+
     def test_the_owners_words_join_its_request_and_start_it_at_once(self):
         self.send('om_1', '[转发的卡片]', **self.FORWARD)
         job = self.job_of('om_1')

@@ -16,6 +16,7 @@ from __future__ import annotations
 import concurrent.futures
 import contextlib
 import dataclasses
+import errno
 import json
 import os
 import subprocess
@@ -826,6 +827,22 @@ class TopicOnlyTests(LaunchCase):
         self.run_worker(self.app.runtime.jobs.queue.get_nowait()).assert_called_once()
         self.assertEqual(child.backend.on_startup.call_count, 2)
         self.assertTrue(child.harness.started)
+
+    def test_a_pre_start_check_that_raises_fails_the_job_instead_of_leaving_it_queued(self):
+        # Review (12-12, scheduling): a raise in the checks before a start (topic.json on the network disk) left the job
+        # registered with its record queued: never started, and the owner's later words merged into it.
+        job = self.start('ghost')
+        child = self.app.apps[job.harness_id]
+        with mock.patch('covey.app.turns.job_dispatch.read_topic', side_effect=OSError(errno.ESTALE, 'Stale file handle')), \
+             mock.patch.object(child.controls, 'show_recovery_card') as recovery:
+            process = self.run_worker(job)
+        process.assert_not_called()
+        self.assertIsNone(self.app.runtime.jobs.find(job.job_id, job.message_id))
+        record = find_job_record(self.ctx.state_dir, job.message_id)
+        self.assertEqual(record['status'], 'failed')
+        self.assertIn('Stale file handle', record['status_message'])
+        recovery.assert_called_once()
+        self.assertIn('开工前的检查出错，任务尚未执行。', self.said())
 
     def test_failed_text_fallback_has_recovery_in_original_topic(self):
         job = self.start('fallback')

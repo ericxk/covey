@@ -136,12 +136,14 @@ class ForwardToLeadFlowTests(unittest.TestCase):
 
     def _build_env(self, state: Path):
         jobs = FakeJobs()
+        self.unregistered = []
         runtime = SimpleNamespace(
             jobs=jobs,
             shutdown=threading.Event(),
             log=lambda _msg: None,
             state_dir=state,
             access=SimpleNamespace(owner_chat=lambda: "oc_owner"),
+            unregister_reply_job=self.unregistered.append,
         )
         topics = SimpleNamespace(runtime=runtime, apps={})
         butler = Butler(topics)
@@ -179,6 +181,7 @@ class ForwardToLeadFlowTests(unittest.TestCase):
             self.assertTrue(handled)
             self.assertTrue(held_job.cancelled_before_start)
             self.assertTrue(held_job.cancel_event.is_set())
+            self.assertEqual(self.unregistered, [held_job])  # Out of the registry and ``queued/``: no restart runs it.
             self.assertEqual(len(delivered), 1)
             pid, sent_ev, orig_mid = delivered[0]
             self.assertEqual(pid, "projalpha1")
@@ -215,6 +218,7 @@ class ForwardToLeadFlowTests(unittest.TestCase):
             butler.finish_pending_bare(ctx, chat, entry)
             self.assertTrue(late_job.cancelled_before_start)
             self.assertEqual(late_job.start_held_until, 0)
+            self.assertEqual(self.unregistered, [late_job])
 
     def test_started_bare_job_cannot_be_claimed_or_released(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

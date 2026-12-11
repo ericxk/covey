@@ -23,6 +23,7 @@ from covey.core.text import error_reason
 from covey.core.topics import load_topic, read_topic
 
 BACKEND_UNAVAILABLE = '后端暂不可用，任务尚未执行。'
+PRE_START_FAILED = '开工前的检查出错，任务尚未执行。'
 
 
 class JobDispatch:
@@ -58,35 +59,43 @@ class JobDispatch:
             app.runtime.unregister_reply_job(job)
             return
         record_ctx = context_for_job(app.harness.context, job)
-        # A task runner's Bridge made this check just before the handoff, as it did check_or_raise below. In between
-        # the binding cannot change: a topic with a task queued or running refuses 换配置 (app/binding.py busy_reason)
-        # and the butler's rebinding (app/butler/butler.py write_topic). Read again here, topic.json on the network
-        # disk once held a runner's start for 441 s.
-        if job.topic_id and not self.runtime.in_runner:
-            data = read_topic(record_ctx)
-            if data.get('harness_id') != name or (job.binding_revision and data.get('binding_revision') != job.binding_revision):
-                app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
-                app.runtime.unregister_reply_job(job)
-                project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
-                return
-        if self.refuse_source(app, job, record_ctx):
-            return
-        if not self.runtime.in_runner and job.topic_id:
-            answered = None
-            with topic_lock(record_ctx):
-                if job.cancelled_before_start:
+        answered = None
+        try:
+            # A task runner's Bridge made this check just before the handoff, as it did check_or_raise below. In between
+            # the binding cannot change: a topic with a task queued or running refuses 换配置 (app/binding.py busy_reason)
+            # and the butler's rebinding (app/butler/butler.py write_topic). Read again here, topic.json on the network
+            # disk once held a runner's start for 441 s.
+            if job.topic_id and not self.runtime.in_runner:
+                data = read_topic(record_ctx)
+                if data.get('harness_id') != name or (job.binding_revision and data.get('binding_revision') != job.binding_revision):
+                    app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
                     app.runtime.unregister_reply_job(job)
+                    project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
                     return
-                if (not is_answer_continuation(job)
-                        and topic_waiting_for_question(ctx.state_dir, job.chat_id, job.topic_id)):
-                    self.runtime.log(f'queued job #{job.job_id} deferred before start: topic waits on open question')
-                    return DEFERRED
-                if directory_store(ctx.state_dir / 'questions').query(
-                        topic_id=job.topic_id, chat_id=job.chat_id, status='set_aside'):
-                    # A queued follow-up paused behind a question card that was later set aside takes those set-aside
-                    # questions under the topic lock before starting, just as a freshly submitted turn would.
-                    answered = app.controls.acknowledge_waiting_answer(record_ctx, job)
-            if answered is not None:
+            if self.refuse_source(app, job, record_ctx):
+                return
+            if not self.runtime.in_runner and job.topic_id:
+                with topic_lock(record_ctx):
+                    if job.cancelled_before_start:
+                        app.runtime.unregister_reply_job(job)
+                        return
+                    if (not is_answer_continuation(job)
+                            and topic_waiting_for_question(ctx.state_dir, job.chat_id, job.topic_id)):
+                        self.runtime.log(f'queued job #{job.job_id} deferred before start: topic waits on open question')
+                        return DEFERRED
+                    if directory_store(ctx.state_dir / 'questions').query(
+                            topic_id=job.topic_id, chat_id=job.chat_id, status='set_aside'):
+                        # A queued follow-up paused behind a question card that was later set aside takes those set-aside
+                        # questions under the topic lock before starting, just as a freshly submitted turn would.
+                        answered = app.controls.acknowledge_waiting_answer(record_ctx, job)
+        except Exception as exc:  # noqa: BLE001 - any raise here left the job registered and queued, never to start
+            # A read of topic.json or the questions on the network disk, the topic lock: what raised stops this job as
+            # a startup that failed would, so no job stays queued forever with the owner's later words merged into it.
+            self.runtime.log(f'pre-start check failed job=#{job.job_id} harness={name}: {type(exc).__name__}: {error_reason(exc)}')
+            self.not_started(app, job, ctx, record_ctx, f'{failure.STARTUP_FAILED}开工前检查出错：{error_reason(exc)}',
+                             PRE_START_FAILED)
+            return
+        if answered is not None:
                 try:
                     answered()
                 except Exception as exc:  # noqa: BLE001 - the turn starts; only the prior card repaint failed
@@ -105,16 +114,7 @@ class JobDispatch:
             # What it said, not only its kind: "ValueError" alone left the owner and the log nothing to go on.
             reason = error_reason(exc)
             self.runtime.log(f'backend startup failed job=#{job.job_id} harness={name}: {reason}')
-            app.record_job_state(record_ctx, job, 'failed', failure.STARTUP_FAILED + reason)
-            app.runtime.unregister_reply_job(job)
-            project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
-            if project_loop.failure_held(self.runtime.log, ctx.state_dir, find_job_record(ctx.state_dir, job.message_id) or {}):
-                # A lead's wake-up after its turn that did not start either: the owner was told then, the loop tries
-                # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.
-                self.runtime.log(f'backend startup notice held job=#{job.job_id}: its lead did not start before either')
-                return
-            app.messenger.reply(record_ctx, job.chat_id, BACKEND_UNAVAILABLE, app.key('startup-failed', job.message_id), voice=app.voice)
-            app.controls.show_recovery_card(record_ctx, find_job_record(ctx.state_dir, job.message_id))
+            self.not_started(app, job, ctx, record_ctx, failure.STARTUP_FAILED + reason, BACKEND_UNAVAILABLE)
             return
         if self.runtime.detached():
             # The task runs to the end in its own process; restarts and deploys leave it running.
@@ -136,6 +136,23 @@ class JobDispatch:
                     app.controls.show_recovery_card(record_ctx, record)
                 except (OSError, ValueError, RuntimeError) as exc:
                     self.runtime.log(f'recovery card unavailable: {type(exc).__name__}')
+
+    def not_started(self, app, job, ctx, record_ctx, why: str, notice: str) -> None:
+        """``job`` failed before it started: its record says ``why`` and it leaves the registry whatever that write did
+        (else it stayed queued and never ran), its lead's loop is told, and the owner gets ``notice`` and a recovery card
+        unless the lead's wake-up is held (``failure_held``)."""
+        try:
+            app.record_job_state(record_ctx, job, 'failed', why)
+        finally:
+            app.runtime.unregister_reply_job(job)
+        project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
+        if project_loop.failure_held(self.runtime.log, ctx.state_dir, find_job_record(ctx.state_dir, job.message_id) or {}):
+            # A lead's wake-up after its turn that did not start either: the owner was told then, the loop tries
+            # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.
+            self.runtime.log(f'backend startup notice held job=#{job.job_id}: its lead did not start before either')
+            return
+        app.messenger.reply(record_ctx, job.chat_id, notice, app.key('startup-failed', job.message_id), voice=app.voice)
+        app.controls.show_recovery_card(record_ctx, find_job_record(ctx.state_dir, job.message_id))
 
     def refuse_source(self, app, job, record_ctx) -> bool:
         """Whether ``job`` came from a source this release does not run (core/turn_source.py refusal: 协作's turns, a newer
