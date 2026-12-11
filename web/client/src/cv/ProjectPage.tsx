@@ -3,7 +3,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, Pencil, Play, Plus } from 'lucide-react';
+import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -40,6 +40,7 @@ import {
   dispatchNoteComposerInsert,
   setMobileNoteOpen,
   toggleGlobalNoteRail,
+  toggleGlobalRightRail,
   toggleMobileNoteOpen,
   useGlobalNoteRailState,
   useMobileNoteOpen,
@@ -178,7 +179,7 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; 
     ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).doing)
     ?? list[0];
   const listEl = (
-    <div className={desktop ? 'rp' : 'scroll pj-fb'} style={desktop ? { order: -1, borderLeft: 0, borderRight: '1px solid var(--line)', width: 280 } : undefined}>
+    <div className={desktop ? 'rp pj-fb-side' : 'scroll pj-fb'}>
       {desktop ? null : entry}
       <div className="rps">
         {list.map((t: SnapshotTopic) => (
@@ -192,13 +193,13 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; 
   );
   if (!desktop) return listEl;
   return (
-    <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+    <div className="pj-fb-wrap">
       {listEl}
       {cur ? (
-        <Suspense fallback={<div style={{ flex: 1 }} />}>
+        <Suspense fallback={<div className="pj-fb-main" />}>
           <Conversation key={cur.key} topicKey={cur.key} mode="topic" placeholder="对这个话题说一句" />
         </Suspense>
-      ) : <div style={{ flex: 1 }} />}
+      ) : <div className="pj-fb-main" />}
     </div>
   );
 };
@@ -335,11 +336,15 @@ const ProjectPage: React.FC = () => {
   const rawProj: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
   const leadNow: SnapshotTopic | undefined = snap && rawProj ? leadOf(snap, rawProj) : undefined;
   const leadComposerSignal = useNoteComposerAppendSignal(leadNow?.key ?? '');
+  const isThisProjectInRail: boolean = Boolean(
+    globalNote.open && globalNote.activeTarget?.scope === 'project' && globalNote.activeTarget.key === key,
+  );
   const noteOpen: boolean = noteSupported && (
     desktop
-      ? Boolean(globalNote.open && globalNote.activeTarget?.scope === 'project' && globalNote.activeTarget.key === key)
+      ? isThisProjectInRail && globalNote.railTab === 'notes'
       : mobileNoteOpen
   );
+  const progressOpen: boolean = desktop && isThisProjectInRail && globalNote.railTab === 'progress';
   const noteFeishuLinked: boolean = Boolean(
     (projectNoteEntry.loaded ? projectNoteEntry.meta?.feishu : undefined)
     ?? rawProj?.note_meta?.feishu,
@@ -351,6 +356,10 @@ const ProjectPage: React.FC = () => {
     } else {
       toggleMobileNoteOpen('project', key);
     }
+  }, [desktop, key]);
+  const onToggleRightRail = useCallback((): void => {
+    if (!key || !desktop) return;
+    toggleGlobalRightRail({ scope: 'project', key, projectKey: key }, 'progress');
   }, [desktop, key]);
   const onProjectNoteExcerpt = useCallback((req: NoteExcerptRequest): void => {
     if (!key) return;
@@ -569,6 +578,18 @@ const ProjectPage: React.FC = () => {
           desktop ? (
             <>
               <ProjectTabs base={base} view={view} />
+              <button
+                type="button"
+                className={`btn sm tdr-btn${progressOpen ? ' is-on' : ''}`}
+                data-testid="project-progress-open"
+                aria-pressed={progressOpen}
+                aria-label="进度与产物"
+                title="打开右侧进度与话题总览"
+                onClick={onToggleRightRail}
+              >
+                <PanelRight strokeWidth={1.6} aria-hidden="true" />
+                <span>进度</span>
+              </button>
               {noteSupported ? (
                 <button
                   type="button"
@@ -634,7 +655,7 @@ const ProjectPage: React.FC = () => {
           ) : null}
         </>
       )}
-      <div className={desktop ? undefined : `pj-body v-${view}`} style={{ display: 'flex', flex: 1, minHeight: 0 }}>
+      <div className={desktop ? 'pj-body-wrap' : `pj-body-wrap pj-body v-${view}`}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
           {view === 'brief' ? (
             <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />

@@ -110,10 +110,10 @@ test('手机上换配置是整宽贴底的抽屉，窄容器里格子一行一�
   assert.match(composer, /\.cv \.cfg-pop\.sheet \.st-gr\.cfg>\.st-cell \.st-sel,[^{]*\{height:44px;line-height:44px;font-size:16px\}/u);
   const settings = read('settings.css');
   assert.match(settings, /@container \(max-width:519px\)\{\s*\.cv \.st-gr\.cfg\{grid-template-columns:minmax\(0,1fr\)\}/u);
-  const mobile = read('mobile.css');
+  const mconv = read('m/conversation.css');
   // 只认 .mcfg 的直接子元素：抽屉里的格子组也叫 .st-gr.cfg，写成后代选择器会把它改成 flex、四格挤成一行
-  assert.match(mobile, /\.cv \.mdock \.mcfg>\.cfg\{display:flex;min-width:0\}/u);
-  assert.doesNotMatch(mobile, /\.mcfg \.cfg\{/u);
+  assert.match(mconv, /\.cv\.m \.mcomp \.mcfg\s*>\s*\.cfg\s*\{[^}]*display:\s*flex[^}]*min-width:\s*0/u);
+  assert.doesNotMatch(mconv, /\.mcfg\s+\.cfg\s*\{/u);
   assert.match(bar, /configWhere\(all, topic\?\.repos, config\?\.workspace \?\? workspace, lead\)/u);
   assert.doesNotMatch(bar, /['"`]主目录['"`]/u, '去工作区模式不再回退拼出“主目录 xxx”');
 });

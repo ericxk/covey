@@ -215,8 +215,7 @@ test('尺寸刻度与 avatar-picker.css 契约：全量进 @layer、零裸色值
     '手机头像大格高度远超 44px 触控下限',
   );
 
-  const scheme1 = fs.readFileSync(path.join(CV_DIR, 'scheme1.css'), 'utf8');
-  assert.doesNotMatch(scheme1, /\.cv\s+\.pj-av-pop\b/u, '旧 scheme1.css 中的 .pj-av-pop 须移除，由进层样式表接管');
+  assert.equal(fs.existsSync(path.join(CV_DIR, 'scheme1.css')), false, '旧 scheme1.css 已清退，由进层样式表接管');
 
   const roleAvatarSrc = fs.readFileSync(path.join(CV_DIR, 'RoleAvatar.tsx'), 'utf8');
   const pickerSrc = fs.readFileSync(path.join(CV_DIR, 'ProjectAvatarPicker.tsx'), 'utf8');

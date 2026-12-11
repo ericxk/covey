@@ -11,7 +11,7 @@ import * as P from '../client/src/cv/pathsDevices.ts';
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const src = (f) => readFileSync(join(CV, f), 'utf8');
 /** 外壳：Shell.tsx 和拆出去的侧栏、手机切换圆钮、切换面板、页头、共用的导航零件，接起来读 */
-const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'm/SwitcherSheet.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
+const shellSrc = () => ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
 const item = (extra = {}) => ({ name: 'demo-app', tail: 'work/demo-app', note: '', status: 'active', write_mode: 'worktree', branch: 'main', rules: [], live_topics: 0, ...extra });
 const repos = (items, devices) => ({ home: { tail: 'absolute/work' }, items, worktrees: { total: 0, prunable: [] }, ...(devices ? { devices } : {}) });
 const row = (extra = {}) => ({ alias: 'gpu-a', title: '训练机 A', note: '', access: 'read', listed: true, ssh: 'me@gpu-a', runs: true, link: null,
@@ -209,9 +209,8 @@ test('页面：设置左侧目录模型下面是工作空间、记忆，各挂�
   for (const have of ['data-testid="paths-home"', '添加远端设备', '添加路径', 'id="ws-devices"', 'W.pathId(it.name)', "what: 'device_check'", 'DV.accessPayload', 'RP.repoSetPayload', 'RP.prunePayload']) assert.ok(pd.includes(have), have);
   const shell = shellSrc();
   assert.ok(!shell.includes('nav-memory') && !shell.includes('<span className="t">记忆</span>'), '侧栏主导航没有记忆');
-  assert.ok(shell.includes('data-testid="settings-pending"') && shell.includes('data-testid="switcher-settings-dot"'), '左下角和手机切换面板的「设置」透出待审核');
+  assert.ok(shell.includes('data-testid="settings-pending"'), '左下角「设置」透出待审核');
   assert.equal((shell.match(/settingsTo\(pend\.memory, pend\.workspace, /gu) ?? []).length, 1, '左下角的「设置」先去待处理的那一类');
-  assert.ok(shell.includes('data-testid="switcher-nav-settings"') && shell.includes('to="/settings"'), '手机切换面板的「设置」去设置首页，待处理数标在列表那一行上');
   assert.match(shell, /return \{ memory, workspace, total: memory \+ workspace \};/u);
   const app = readFileSync(join(CV, '..', 'app.tsx'), 'utf8');
   assert.match(app, /<Route path="settings\/:tab\/:sub" element=\{<SettingsPage \/>\} \/>/u);

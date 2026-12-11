@@ -57,29 +57,15 @@ test('平台浮标：电脑和手机视口两种名字都认，别的节点不�
   assert.match(BADGE_SELECTOR, /\$="-watermark-mobile"\]/u);
 });
 
-test('Sheet 聚焦副作用不依赖 onClose（Esc 走 ref），防止父层重渲染抢走改名与分享输入框焦点', () => {
+test('Sheet 基于 Base UI Drawer 封装：挂载到 .cv、接 usePaneClose 与 RouteCloseGuard，不因父层重渲染抢焦点', () => {
   const sheetPath = join(HERE, '..', 'client', 'src', 'cv', 'm', 'Sheet.tsx');
   const src = readFileSync(sheetPath, 'utf8');
-  const sf = ts.createSourceFile(sheetPath, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const effects = [];
-  const walk = (n) => {
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'useEffect') {
-      const bodyText = n.arguments[0] ? src.slice(n.arguments[0].pos, n.arguments[0].end) : '';
-      const depsNode = n.arguments[1];
-      if (bodyText.includes('.focus(') && bodyText.includes('Escape')) {
-        const deps = depsNode && ts.isArrayLiteralExpression(depsNode)
-          ? depsNode.elements.map((e) => src.slice(e.pos, e.end).trim())
-          : null;
-        effects.push({ bodyText, deps });
-      }
-    }
-    ts.forEachChild(n, walk);
-  };
-  walk(sf);
-  assert.equal(effects.length, 1, 'Sheet.tsx 必须且仅有一处聚焦与 Esc 监听的 useEffect');
-  assert.deepEqual(effects[0].deps, ['open'], `聚焦 useEffect 依赖只能是 [open]，不能包含 onClose，当前为 ${JSON.stringify(effects[0].deps)}`);
-  assert.match(effects[0].bodyText, /\.current\(\)/u, 'Esc 回调须通过 ref.current() 调用最新 onClose');
-  assert.doesNotMatch(effects[0].bodyText, /\bonClose\s*\(/u, '聚焦 useEffect 内不得直接闭合调用 onClose');
+  assert.match(src, /from '@base-ui\/react\/drawer'/u, 'Sheet.tsx 须基于 Base UI Drawer');
+  assert.match(src, /container=\{cvContainer\}/u, 'Sheet.tsx Portal 须挂在 .cv 内');
+  assert.match(src, /usePaneClose/u, 'Sheet.tsx 须接入保活页失活自动关闭');
+  assert.match(src, /RouteCloseGuard/u, 'Sheet.tsx 须默认接入切路由自动关闭');
+  assert.match(src, /swipeDirection="down"/u, 'Sheet.tsx 须启用下滑跟手关闭');
+  assert.match(src, /finalFocus=\{handleFinalFocus\}/u, 'Sheet.tsx 须显式保护焦点还原');
 });
 
 test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方向锁定、选区保护与阻尼回弹', () => {
@@ -122,20 +108,13 @@ test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方
   assert.ok(sheetDragOffset(220) < 220 && sheetDragOffset(0) === 0);
   assert.ok(sheetScrimOpacity(farStep.offset, 500) < 1 && sheetScrimOpacity(farStep.offset, 500) >= 0.35);
 
-  // 7. Sheet.tsx 与 primitives.css 接线守卫
+  // 7. Sheet.tsx 与 Base UI Drawer / primitives.css 接线守卫
   const sheetSrc = readFileSync(join(HERE, '..', 'client', 'src', 'cv', 'm', 'Sheet.tsx'), 'utf8');
   const primCss = readFileSync(join(HERE, '..', 'client', 'src', 'cv', 'm', 'primitives.css'), 'utf8');
-  assert.match(sheetSrc, /beginSheetBodyDrag/u, 'Sheet.tsx 须接入正文滚顶接管下拉手势');
-  assert.match(sheetSrc, /touchmove/u, 'Sheet.tsx 须监听非 passive touchmove 以在 iOS WebKit 接管滚顶下滑');
-  assert.match(sheetSrc, /is-spring/u, 'Sheet.tsx 取消下拉时须触发平滑阻尼回弹');
-  assert.match(primCss, /\.m-sheet\.is-entered,\.cv \.m-scrim\.is-entered\{animation:none\}/u, '首次入场后须锁定 is-entered 避免移除 is-spring 时重播入场动画');
-  assert.match(primCss, /\.m-sheet\.is-spring/u, 'primitives.css 须在 @layer ui 内定义平滑回弹过渡');
-  assert.match(primCss, /\.m-sheet\.is-dragging\{[^}]*animation:none/u, '拖拽态须取消入场动画，防止 forwards/both 锁死 transform');
-  assert.doesNotMatch(primCss, /animation:m-sheet-in[^;]*(both|forwards)/u, '.m-sheet 入场动画不得用 both/forwards 锁住 transform');
-  assert.match(sheetSrc, /addEventListener\('animationend',\s*lockSheet\)/u, 'Sheet.tsx 须在首次 animationend 后锁定 is-entered');
-  assert.match(sheetSrc, /addEventListener\('animationend',\s*lockScrim\)/u, 'Sheet.tsx 须在遮罩首次 animationend 后锁定 is-entered');
-  assert.match(sheetSrc, /sheetEl\.classList\.add\('is-entered',\s*'is-dragging'\)/u, '入场中途开始下拉时须立即锁定 is-entered 防止松手回弹重播入场动画');
-  assert.match(sheetSrc, /useState<boolean>\(false\)/u, 'Sheet.tsx 须用 React 状态维护 entered，防止父组件改 className 冲掉 is-entered');
-  assert.match(sheetSrc, /data-entered=\{entered \? '1' : undefined\}/u, 'Sheet.tsx 须输出 data-entered 锁住入场动画');
-  assert.match(primCss, /\.m-sheet\[data-entered="1"\],\.cv \.m-scrim\[data-entered="1"\]\{animation:none\}/u, 'primitives.css 须按 data-entered="1" 关闭入场动画');
+  const uiCss = readFileSync(join(HERE, '..', 'client', 'src', 'components', 'ui', 'ui.css'), 'utf8');
+  assert.match(sheetSrc, /swipeDirection="down"/u, 'Sheet.tsx 须交由 Base UI Drawer 处理下滑关闭');
+  assert.match(uiCss, /--drawer-swipe-movement-y/u, 'ui.css 须由 Base UI 驱动跟手下滑');
+  assert.match(uiCss, /\.ui-drawer\[data-swiping\]/u, 'ui.css 拖拽态须关闭过渡时长实现跟手');
+  assert.match(primCss, /\.cv \.m-sheet\{[^}]*var\(--sa-b\)/u, 'primitives.css 须保留底部安全区');
+  assert.doesNotMatch(primCss, /animation:m-sheet-in[^;]*(both|forwards)/u, '.m-sheet 入场动画不得锁住 transform');
 });

@@ -343,6 +343,8 @@ export const Conversation: React.FC<{
     };
   }, []);
   useEffect(() => {
+    setShareKey(null);
+    setForwardKey(null);
     setQueueEditing(false);
     setEscArmed(false);
     escLastRef.current = 0;
@@ -876,10 +878,10 @@ export const Conversation: React.FC<{
 
   if (isError && !data) {
     return (
-      <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
+      <div className="conv conv-err">
         <div>
-          <p style={{ color: 'var(--t2)', margin: '0 0 4px' }}>这个话题的对话没读到：{loadErrorText(error)}。</p>
-          <p style={{ color: 'var(--t3)', margin: '0 0 10px' }}>话题本身照常在 Covey 里，点“重试”再读一次。</p>
+          <p className="conv-err-t">这个话题的对话没读到：{loadErrorText(error)}。</p>
+          <p className="conv-err-sub">话题本身照常在 Covey 里，点“重试”再读一次。</p>
           <button type="button" className="btn" onClick={() => refetch()}>重试</button>
         </div>
       </div>

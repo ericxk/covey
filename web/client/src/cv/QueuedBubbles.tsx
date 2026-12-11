@@ -1,10 +1,11 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, RotateCw, Type, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload, TurnView } from '@shared/api.interface';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { copyText } from '@client/src/lib/clipboard';
@@ -16,7 +17,6 @@ import { Md } from './Md';
 import { SentImages, type DrawnImage } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
 import { pref } from './lib';
-import { useBackgroundInert } from './bgInert';
 import {
   buildQueuedEntries,
   buildQueuedRenderRows,
@@ -62,7 +62,6 @@ const QueuedEditor: React.FC<{
   const desktop: boolean = useIsDesktop();
   // 手机端直接弹出全屏编辑层，彻底避开底部浮动胶囊、滚动裁切和软键盘夹击
   const [expanded, setExpanded] = useState<boolean>(() => !desktop);
-  useBackgroundInert(expanded);
   const [source, setSource] = useState<boolean>(() => pref('composer_source', '0') === '1');
   const [richOnPhone, setRichOnPhone] = useState<boolean>(false);
   const [richBroken, setRichBroken] = useState<boolean>(false);
@@ -71,7 +70,6 @@ const QueuedEditor: React.FC<{
   const areaRef = useRef<HTMLTextAreaElement | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const caretRef = useRef<{ start: number; end: number } | null>(null);
-  const scrimDownRef = useRef<boolean>(false);
 
   const wantRich: boolean = !source && !richBroken && (desktop || richOnPhone);
   const useRich: boolean = wantRich && richLive;
@@ -415,26 +413,34 @@ const QueuedEditor: React.FC<{
     </div>
   );
 
-  if (expanded && typeof document !== 'undefined') {
-    const host: Element = document.querySelector('.cv') ?? document.body;
-    return createPortal(
-      <div
-        className="qbe-scrim"
-        role="dialog"
-        aria-modal="true"
-        aria-label="放大编辑排队消息"
-        onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
-          scrimDownRef.current = e.target === e.currentTarget;
-        }}
-        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-          const hitScrim: boolean = scrimDownRef.current && e.target === e.currentTarget;
-          scrimDownRef.current = false;
-          if (hitScrim && !saving && desktop) setExpanded(false);
-        }}
-      >
-        {editorCard}
-      </div>,
-      host,
+  if (expanded) {
+    const closeExpanded = (): void => {
+      if (saving) return;
+      if (desktop) setExpanded(false);
+      else onCancel();
+    };
+    return (
+      <>
+        <RouteCloseGuard open onClose={closeExpanded} />
+        <Dialog
+          open
+          onOpenChange={(next) => {
+            if (!next) closeExpanded();
+          }}
+        >
+        <DialogContent
+          title="放大编辑排队消息"
+          hideHeader
+          noPadding
+          size="lg"
+          className="qbe-dialog"
+          backdropClassName="qbe-scrim"
+          aria-label="放大编辑排队消息"
+        >
+          {editorCard}
+        </DialogContent>
+      </Dialog>
+      </>
     );
   }
   return editorCard;

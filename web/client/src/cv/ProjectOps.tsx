@@ -1,16 +1,16 @@
 /** 专项的「收尾」「停止」「继续」：一行按钮和专项页标题栏的 ⋯ 菜单（T1171 从 V34Bits.tsx 拆出）。新按钮只在 Covey 认这个操作（settings.ops）时画：
  *  旧 Covey 照旧只读，不会点了才说“不认识的操作”。 */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
 import { MoreHorizontal, Pencil, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import type { OutboxRequest, SnapshotProject } from '@shared/api.interface';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { opWords } from './opWords';
 import { canFinish, canStop, isHalted } from './projectData';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
 import { canDo } from './webOps';
-import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './webops.css';
 
 export type ProjectKind = 'finish' | 'stop' | 'again';
@@ -167,8 +167,6 @@ export const ProjectOps: React.FC<{ p: SnapshotProject; finishOnly?: boolean; cl
 export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }> = ({ p, onRename }) => {
   const o: ProjectOpsState = useProjectOps(p, false, false);
   const [open, setOpen] = useState<boolean>(false);
-  const box = useRef<HTMLSpanElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
   const openNow = useRef<boolean>(false);
   openNow.current = open;
   const { setAsking } = o;
@@ -176,15 +174,9 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
     setOpen(false);
     setAsking(false);
   }, [setAsking]);
-  const popStyle = useFloatingPop({
-    open,
-    triggerRef: box,
-    popRef: pop,
-    width: 280,
-    estHeight: 170,
-    align: 'right',
-    onClose: close,
-  });
+  useEffect(() => {
+    close();
+  }, [p.key, close]);
   if (!o.mayFinish && !o.mayStop && !o.mayAgain && !o.said && !onRename) return null;
   const run = async (k: ProjectKind): Promise<void> => {
     const r: OpResult = await o.act(k);
@@ -196,77 +188,82 @@ export const ProjectMenu: React.FC<{ p: SnapshotProject; onRename?: () => void }
   };
   const items: number = Number(!!onRename) + Number(o.mayAgain && o.shown('again')) + Number(o.mayFinish && o.shown('finish')) + Number(o.mayStop && o.shown('stop'));
   return (
-    <span className="pj-menu" ref={box}>
-      <button
-        type="button"
-        className={`pj-mbtn${open ? ' on' : ''}`}
-        aria-label={onRename ? '专项操作：改名、收尾、停止' : '专项操作：收尾、停止'}
-        title={onRename ? '改名、收尾、停止' : '收尾、停止'}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid="project-menu-btn"
-        onClick={() => {
-          setOpen(!open);
-          setAsking(false);
+    <span className="pj-menu">
+      <RouteCloseGuard open={open} onClose={close} />
+      <Popover
+        open={open}
+        onOpenChange={(next: boolean) => {
+          setOpen(next);
+          if (!next) setAsking(false);
         }}
       >
-        <MoreHorizontal />
-      </button>
-      {open
-        ? createPortal(
-            <div
-              ref={pop}
-              className="pj-pop pj-pop-portal"
-              role="menu"
-              aria-label="专项操作"
-              data-testid="project-menu-pop"
-              style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 280, zIndex: 70, visibility: 'hidden' }}
-            >
-              {o.asking ? (
-                <StopConfirm p={p} o={o} />
-              ) : (
-                <>
-                  {onRename ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="pj-mi"
-                      data-testid="project-menu-rename"
-                      onClick={() => {
-                        close();
-                        onRename();
-                      }}
-                    >
-                      <b><Pencil /> 改名</b>
-                      <span>修改这个专项的名称</span>
-                    </button>
-                  ) : null}
-                  {o.mayAgain && o.shown('again') ? (
-                    <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
-                      <b><Play /> 继续</b>
-                      <span>恢复专项并继续推进</span>
-                    </button>
-                  ) : null}
-                  {o.mayFinish && o.shown('finish') ? (
-                    <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('finish')}>
-                      <b>收尾</b>
-                      <span>由负责人总结进展与遗留项后结束专项</span>
-                    </button>
-                  ) : null}
-                  {o.mayStop && o.shown('stop') ? (
-                    <button type="button" role="menuitem" className="pj-mi stop" disabled={o.busy} onClick={() => o.setAsking(true)}>
-                      <b>停止</b>
-                      <span>停止专项及运行中的任务</span>
-                    </button>
-                  ) : null}
-                  {!items && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
-                </>
-              )}
-              {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
-            </div>,
-            portalRoot(),
-          )
-        : null}
+        <PopoverTrigger
+          render={(
+            <button
+              type="button"
+              className={`pj-mbtn${open ? ' on' : ''}`}
+              aria-label={onRename ? '专项操作：改名、收尾、停止' : '专项操作：收尾、停止'}
+              title={onRename ? '改名、收尾、停止' : '收尾、停止'}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              data-testid="project-menu-btn"
+            />
+          )}
+        >
+          <MoreHorizontal />
+        </PopoverTrigger>
+        <PopoverContent
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="pj-pop pj-pop-portal w-[280px] p-1.5"
+          role="menu"
+          aria-label="专项操作"
+          data-testid="project-menu-pop"
+        >
+          {o.asking ? (
+            <StopConfirm p={p} o={o} />
+          ) : (
+            <>
+              {onRename ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pj-mi"
+                  data-testid="project-menu-rename"
+                  onClick={() => {
+                    close();
+                    onRename();
+                  }}
+                >
+                  <b><Pencil /> 改名</b>
+                  <span>修改这个专项的名称</span>
+                </button>
+              ) : null}
+              {o.mayAgain && o.shown('again') ? (
+                <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('again')}>
+                  <b><Play /> 继续</b>
+                  <span>恢复专项并继续推进</span>
+                </button>
+              ) : null}
+              {o.mayFinish && o.shown('finish') ? (
+                <button type="button" role="menuitem" className="pj-mi" disabled={o.busy} onClick={() => void run('finish')}>
+                  <b>收尾</b>
+                  <span>由负责人总结进展与遗留项后结束专项</span>
+                </button>
+              ) : null}
+              {o.mayStop && o.shown('stop') ? (
+                <button type="button" role="menuitem" className="pj-mi stop" disabled={o.busy} onClick={() => o.setAsking(true)}>
+                  <b>停止</b>
+                  <span>停止专项及运行中的任务</span>
+                </button>
+              ) : null}
+              {!items && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
+            </>
+          )}
+          {o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
+        </PopoverContent>
+      </Popover>
     </span>
   );
 };

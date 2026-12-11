@@ -1,8 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
@@ -42,15 +41,12 @@ import {
   scrollPaneToQuestion,
   scrollPaneToRecover,
   setTopicPaneActions,
-  usePaneFocused,
   usePaneId,
   usePaneInSplit,
   usePaneLocation,
   usePaneNavigate,
   usePaneRootRef,
 } from './PaneContext';
-import { portalRoot } from './useFloatingPop';
-import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
@@ -63,8 +59,10 @@ import { buildFeishuExcerptMarkdown, isNotesSupported, isProjectNoteEnded } from
 import {
   appendExcerptToNote,
   dispatchNoteComposerInsert,
+  setGlobalNoteRailOpen,
   setMobileNoteOpen,
   toggleGlobalNoteRail,
+  toggleGlobalRightRail,
   toggleMobileNoteOpen,
   useGlobalNoteRailState,
   useMobileNoteOpen,
@@ -97,6 +95,7 @@ const TopicHead: React.FC<{
   failed: boolean;
   lastStatus?: string;
   drawerCount: string;
+  progressOpen: boolean;
   onOpenDrawer: () => void;
   noteSupported: boolean;
   noteOpen: boolean;
@@ -104,7 +103,7 @@ const TopicHead: React.FC<{
   noteFeishuLinked: boolean;
   onToggleNote: () => void;
   onInvite: () => void;
-}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
+}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
   const desktop: boolean = useIsDesktop();
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
@@ -241,7 +240,14 @@ const TopicHead: React.FC<{
                   <SessionChip topic={t} />
                 </span>
               ) : null}
-              <button type="button" className="btn sm tdr-btn" data-fold="drawer" onClick={onOpenDrawer} data-testid="topic-drawer-open">
+              <button
+                type="button"
+                className={`btn sm tdr-btn${progressOpen ? ' is-on' : ''}`}
+                data-fold="drawer"
+                aria-pressed={progressOpen}
+                onClick={onOpenDrawer}
+                data-testid="topic-drawer-open"
+              >
                 <PanelRight aria-hidden="true" />
                 <span>进度与产物</span>
                 {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
@@ -529,7 +535,6 @@ const TopicPage: React.FC = () => {
   const paneId: string = usePaneId();
   const inSplit: boolean = usePaneInSplit();
   const paneActive: boolean = usePaneActive();
-  const paneFocused: boolean = usePaneFocused();
   const paneRoot = usePaneRootRef();
   const nav = usePaneNavigate();
   const qc = useQueryClient();
@@ -546,9 +551,9 @@ const TopicPage: React.FC = () => {
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
   const asking: boolean = hasOpenAsk(snap?.questions, key);
   const holdNow: boolean = enterHold(asking, loc.search);
-  // 方案 1：话题页不再常驻右侧 300px 进度栏挤压对话；改为按需滑出抽屉，带 ?rail= 参数时自动展开
+  // 桌面端进度与产物合入唯一右侧辅助栏（GlobalNoteRail）；手机端用 Base UI Sheet 展示
   const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(!desktop && hasRailParam);
   const [seenKey, setSeenKey] = useState<string>(key);
   const [holdKey, setHoldKey] = useState<string>(holdNow ? key : '');
   const composerAppendSignal = useNoteComposerAppendSignal(key);
@@ -556,7 +561,7 @@ const TopicPage: React.FC = () => {
     setSeenKey(key);
     setHoldKey(holdNow ? key : '');
     // 同一个页面实例换了话题（手机不保活话题页，换话题时页面不重挂）：上一个话题开着的抽屉不带过来
-    setDrawerOpen(hasRailParam);
+    setDrawerOpen(!desktop && hasRailParam);
   }
   const hold: boolean = !!key && holdKey === key;
   useEffect(() => {
@@ -570,33 +575,31 @@ const TopicPage: React.FC = () => {
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
   const globalNote = useGlobalNoteRailState();
   const mobileNoteOpen: boolean = useMobileNoteOpen('topic', key);
-  const noteOpen: boolean = noteSupported && (
-    desktop
-      ? Boolean(
-          globalNote.open
-          && (
-            globalNote.activeTarget?.topicKey === key
-            || (globalNote.activeTarget?.scope === 'topic' && globalNote.activeTarget.key === key)
-          ),
-        )
-      : mobileNoteOpen
+  const isThisTopicInRail: boolean = Boolean(
+    globalNote.open
+    && (
+      globalNote.activeTarget?.topicKey === key
+      || (globalNote.activeTarget?.scope === 'topic' && globalNote.activeTarget.key === key)
+    ),
   );
+  const noteOpen: boolean = noteSupported && (
+    desktop ? isThisTopicInRail && globalNote.railTab === 'notes' : mobileNoteOpen
+  );
+  const progressOpen: boolean = desktop
+    ? isThisTopicInRail && globalNote.railTab === 'progress'
+    : drawerOpen;
   useEffect(() => {
-    if (hasRailParam) setDrawerOpen(true);
-  }, [hasRailParam, key]);
-  // 保活池切走话题时只把这一页藏起来、不卸载，可抽屉和遮罩挂在 document.body 上不跟着藏：
-  // 失活就关掉，回来也不再自己弹出，免得旧话题的遮罩盖在新页面上拦住所有点击
+    if (!hasRailParam || !key) return;
+    if (desktop) {
+      setGlobalNoteRailOpen(true, { scope: 'topic', key, topicKey: key }, 'progress');
+    } else {
+      setDrawerOpen(true);
+    }
+  }, [hasRailParam, key, desktop]);
+  // 手机保活页失活时同步复位局部抽屉状态
   useEffect(() => {
     if (!paneActive) setDrawerOpen(false);
   }, [paneActive]);
-  useEffect(() => {
-    if (!drawerOpen || !paneFocused) return undefined;
-    const onEsc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setDrawerOpen(false);
-    };
-    window.addEventListener('keydown', onEsc);
-    return () => window.removeEventListener('keydown', onEsc);
-  }, [drawerOpen, paneFocused]);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
@@ -644,7 +647,16 @@ const TopicPage: React.FC = () => {
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
-  const openDrawer = useCallback((): void => setDrawerOpen(true), []);
+  const openDrawer = useCallback((): void => {
+    if (desktop) {
+      toggleGlobalRightRail(
+        { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key },
+        'progress',
+      );
+    } else {
+      setDrawerOpen(true);
+    }
+  }, [desktop, key, topicProject?.key]);
   const onToggleNote = useCallback((): void => {
     if (desktop) {
       toggleGlobalNoteRail({
@@ -779,6 +791,7 @@ const TopicPage: React.FC = () => {
           failed={failed}
           lastStatus={last?.status}
           drawerCount={drawerCount}
+          progressOpen={progressOpen}
           onOpenDrawer={openDrawer}
           noteSupported={noteSupported}
           noteOpen={noteOpen}
@@ -826,22 +839,6 @@ const TopicPage: React.FC = () => {
           onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
         />
       ) : null}
-      {desktop && drawerOpen && paneActive
-        ? createPortal(
-            <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
-              <div className="tdr-drawer" role="dialog" aria-label="进度与产物" data-testid="topic-drawer">
-                <div className="tdr-head">
-                  <b>进度与产物</b>
-                  <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
-                    <X aria-hidden="true" />
-                  </button>
-                </div>
-                <ProgressRail topicKey={key} />
-              </div>
-            </div>,
-            portalRoot(),
-          )
-        : null}
       {!desktop ? (
         <Sheet open={drawerOpen && paneActive} onClose={() => setDrawerOpen(false)} title="进度与产物">
           <ProgressRail topicKey={key} />

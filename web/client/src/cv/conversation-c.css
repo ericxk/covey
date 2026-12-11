@@ -40,7 +40,7 @@
     --tw-prose-body: var(--t1);
     --tw-prose-headings: var(--t1);
     --tw-prose-lead: var(--t2);
-    --tw-prose-links: var(--accent-t);
+    --tw-prose-links: var(--ui-brand-ink);
     --tw-prose-bold: var(--t1);
     --tw-prose-counters: var(--t3);
     --tw-prose-bullets: var(--t3);
@@ -57,7 +57,7 @@
     --tw-prose-invert-body: var(--t1);
     --tw-prose-invert-headings: var(--t1);
     --tw-prose-invert-lead: var(--t2);
-    --tw-prose-invert-links: var(--accent-t);
+    --tw-prose-invert-links: var(--ui-brand-ink);
     --tw-prose-invert-bold: var(--t1);
     --tw-prose-invert-counters: var(--t3);
     --tw-prose-invert-bullets: var(--t3);
@@ -120,7 +120,7 @@
     text-decoration: line-through;
   }
   .cv .cp-rich a {
-    color: var(--accent-t);
+    color: var(--ui-brand-ink);
     text-decoration: underline;
     text-underline-offset: 2px;
   }
@@ -387,16 +387,17 @@
     opacity: 0.8;
   }
 
-  /* 用户消息气泡（普通话题与房间共享，压过旧样式表暖灰无框背景，保持品牌淡蓝/石板蓝层次） */
+  /* 用户消息气泡（方案 A v2 柔灰无框圆润胶囊） */
   .cv .conv .feed .um {
     background: var(--owner-bubble);
-    border: 1px solid var(--said-line);
+    border: 0;
+    border-radius: 18px 18px 6px 18px;
   }
   .cv .conv .feed .um .mdans :not(pre) > code {
     background: color-mix(in srgb, var(--ink) 7%, transparent);
   }
 
-  /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 轻卡片强分界 */
+  /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 云雾浮卡清晰分界 */
   .cv .conv.conv-room .feed {
     background: var(--room-feed);
   }
@@ -405,33 +406,20 @@
   }
   .cv .conv.conv-room .feed .um {
     background: var(--room-um-bg);
-    border: 1px solid var(--room-um-line);
+    border: 0;
   }
   .cv .conv.conv-room .feed .msg {
     margin: 12px 0 16px;
-    padding: 12px 16px 10px;
-    border-radius: 12px;
-    background: var(--room-msg-bg);
-    border: 1px solid var(--room-msg-line);
-    box-shadow: none;
-  }
-  .cv.light .conv.conv-room .feed .msg {
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    padding: 12px 16px 12px;
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    border: 0;
+    box-shadow: var(--ui-shadow-card);
   }
   .cv .conv.conv-room .msg > .who {
     padding-bottom: 8px;
     margin-bottom: 8px;
-    border-bottom: 1px solid var(--line);
-  }
-  /* 卡内运行中过程卡去重框 */
-  .cv .conv.conv-room .msg > .ps-card {
-    border: 0;
-    border-radius: 8px;
-    background: var(--s2);
-    margin: 0 0 8px;
-  }
-  .cv .conv.conv-room .msg > .ps-card .ps-head {
-    background: transparent;
+    border-bottom: 1px solid var(--ui-line);
   }
   /* 卡内派活胶囊：浅底轻边框 24px 紧凑条 */
   .cv .conv.conv-room .msg .chips {
@@ -441,15 +429,18 @@
   .cv .conv.conv-room .msg .chips .chip {
     min-height: 24px;
     padding: 2px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--line);
-    background: var(--s2);
+    border-radius: var(--ui-r-chip);
+    border: 1px solid var(--ui-line);
+    background: var(--ui-inset);
     font-size: 12px;
   }
 
-  /* 场景 2：普通话题页（.conv-topic）—— 满宽淡底身份头带、零外框 */
+  /* 场景 2：普通话题页（.conv-topic）—— 纯白/丝绒石墨无框流，最大化正文净宽 */
   .cv .conv.conv-topic .feed {
-    background: var(--s1);
+    background: var(--ui-surface);
+  }
+  .cv:not(.light) .conv.conv-topic .feed {
+    background: var(--ui-canvas);
   }
   .cv .conv.conv-topic .feed .msg {
     margin: 16px 0 20px;
@@ -460,11 +451,10 @@
     box-shadow: none;
   }
   .cv .conv.conv-topic .msg > .who {
-    padding: 6px 12px;
+    padding: 0;
     margin: 0 0 8px;
-    border-top: 1px solid var(--topic-who-top);
-    border-bottom: 1px solid var(--topic-who-bot);
-    background: var(--topic-who-bg);
+    border: 0;
+    background: transparent;
   }
   .cv .conv.conv-topic .msg-ref {
     background: transparent;
@@ -472,12 +462,12 @@
     margin: 0 0 8px;
   }
 
-  /* U32 尾栏顶沿 1px 细线封底收口 */
+  /* 尾栏轻盈收口 */
   .cv .conv .msg .afoot {
     width: 100%;
-    margin: 10px 0 0;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
+    margin: 8px 0 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--ui-line);
   }
 
   /* 过程流长命令按词换行，避免中文与命令路径孤字断裂 */

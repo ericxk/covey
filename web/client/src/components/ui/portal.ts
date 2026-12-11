@@ -9,7 +9,8 @@
  * 不替调用方接管 open：组件包一层再把 Base UI 改成受控，点菜单项时父组件同时重画，弹层会停在退场状态不卸载（Base UI 1.9 实测）。
  * 所以 open、defaultOpen、onOpenChange 原样传下去，这里只多挂一个 actionsRef，记下开没开。
  */
-import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { createElement, useCallback, useEffect, useRef, type ReactElement, type RefObject } from 'react';
+import { useInRouterContext, useLocation } from 'react-router-dom';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 
 /**
@@ -60,4 +61,34 @@ export function usePaneClose<D, A extends CloseActions>({ open, defaultOpen = fa
     if (!active && isOpen.current) ref.current?.close();
   }, [active, ref]);
   return { onOpenChange: change, actionsRef: ref };
+}
+
+/** 仅在 Router 内观察 pathname 变化，用于壳层弹层或同实例路由切换时自动关闭 */
+function RouteCloseWatcher({ open, onClose }: { open: boolean; onClose: () => void }): null {
+  const { pathname } = useLocation();
+  const openedAt = useRef<string | null>(null);
+  const closeRef = useRef<() => void>(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!open) {
+      openedAt.current = null;
+      return;
+    }
+    if (openedAt.current === null) {
+      openedAt.current = pathname;
+      return;
+    }
+    if (openedAt.current !== pathname) {
+      openedAt.current = pathname;
+      closeRef.current();
+    }
+  }, [open, pathname]);
+  return null;
+}
+
+/** 在 React Router 内时监听 pathname 变化并自动关闭打开中的弹层；脱离 Router 渲染（单测等）时静默跳过 */
+export function RouteCloseGuard({ open, onClose }: { open: boolean; onClose: () => void }): ReactElement | null {
+  const inRouter: boolean = useInRouterContext();
+  if (!inRouter || !open) return null;
+  return createElement(RouteCloseWatcher, { open, onClose });
 }

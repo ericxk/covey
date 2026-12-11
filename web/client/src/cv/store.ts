@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { dropLegacy, pref, setPref } from './lib';
 import { createSubscribers } from '@client/src/lib/subscribers';
+import { switchTheme } from '@/components/ui/logic';
 
 /** 界面小状态：主题、侧栏收起。主题和收起记在本地。手机没有侧栏抽屉（T1022：导航只在底部标签栏，「话题」是一整页） */
 interface UiState {
@@ -28,7 +29,7 @@ export const getUi = (): UiState => state;
 export const useCollapsed = (): boolean => useSyncExternalStore(subscribe, () => state.collapsed);
 
 /** 浏览器顶栏、状态栏和页面外沿跟着主题：同步 html/body 底色、color-scheme、data-theme 与 theme-color，避免软键盘弹起露出黑底 */
-export const CHROME_BG: Record<'light' | 'dark', string> = { light: '#FAF9F6', dark: '#141311' };
+export const CHROME_BG: Record<'light' | 'dark', string> = { light: '#FAFAFB', dark: '#17181A' };
 export function applyChrome(light: boolean): void {
   if (typeof document === 'undefined') return;
   const scheme: 'light' | 'dark' = light ? 'light' : 'dark';
@@ -55,16 +56,17 @@ export function applyChrome(light: boolean): void {
 applyChrome(state.light);
 
 /**
- * 换深浅色（T1081 二期）：当场只给工作台（.cv）换一个 class，不经 React 重画外壳（以前整个 Shell 重画，加 .no-tr 的通配符又让全树样式重算两遍，
- * 实测 INP 656 毫秒）。浏览器顶栏、滚动条（html 的 color-scheme）同一下换：分到两帧以后换，整页要再重算、重画一遍（本地实测首次切浅色慢约 250 毫秒）。
- * 按钮、行的颜色过渡照常起（二三十个元素）：试过两帧内点名这几类不过渡、把起了的过渡逐个走完，切主题本身快约 100 毫秒，
- * 但都让紧接着的下一下（收起侧栏）INP 从约 70 涨到 250 毫秒，不划算
+ * 换深浅色（方案 A v2 动效 5）：通过 components/ui/logic.ts 的 switchTheme 在切换瞬间给 <html> 挂 .theme-switching
+ * （@layer state 内 transition: none !important）停住一帧过渡、强制当前帧一次干净重绘后再于双 rAF 摘除，
+ * 消除几十个控件异步变色闪烁，同时保持不经 React 重画外壳与减弱动效直通降级。
  */
 function paint(v: boolean, auto: boolean): void {
   setPref('theme', v ? 'light' : 'dark');
   if (typeof document !== 'undefined') {
-    document.querySelectorAll('.cv').forEach((el: Element) => el.classList.toggle('light', v));
-    applyChrome(v);
+    switchTheme(() => {
+      document.querySelectorAll('.cv').forEach((el: Element) => el.classList.toggle('light', v));
+      applyChrome(v);
+    });
   }
   set({ light: v, auto });
 }

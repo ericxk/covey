@@ -7,6 +7,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 import { Activity, ChevronDown, FileText, Folder, GripVertical, LayoutDashboard, LayoutTemplate, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
@@ -228,6 +229,7 @@ export const SplitPaneHeader: React.FC<{
       ? 'memory'
       : 'chat';
   const activeProjLabel: string = PROJ_SUB_TABS.find((tb) => tb.id === activeProjTab)?.label ?? '对话';
+  const loc = useLocation();
   const [subMenuPos, setSubMenuPos] = useState<RectBox | null>(null);
   const subMenuRef = useRef<HTMLDivElement>(null);
   const subBtnRef = useRef<HTMLButtonElement>(null);
@@ -235,6 +237,9 @@ export const SplitPaneHeader: React.FC<{
   useEffect(() => {
     if (pane.target.kind !== 'project') setSubMenuPos(null);
   }, [pane.target.kind]);
+  useEffect(() => {
+    setSubMenuPos(null);
+  }, [loc.pathname]);
 
   useEffect(() => {
     if (!subMenuPos) return undefined;
@@ -827,8 +832,13 @@ export const SplitSwitcher: React.FC<{
   onSyncUrl: (url: string) => void;
 }> = ({ state, viewportWidth, stageWidth, tabs, snap, live, onSyncUrl }) => {
   const mac: boolean = useMemo(() => isMacPlatform(), []);
+  const loc = useLocation();
   const [menuPos, setMenuPos] = useState<RectBox | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMenuPos(null);
+  }, [loc.pathname]);
 
   useEffect(() => {
     if (!menuPos) return undefined;

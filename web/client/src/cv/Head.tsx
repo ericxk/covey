@@ -23,7 +23,6 @@ export const Head: React.FC<{
   tags?: React.ReactNode;
   expand?: boolean;
   editing?: boolean;
-  switcher?: boolean;
 }> = ({ title, sub, mSub, badge, right, back, tags }) => {
   const desktop: boolean = useIsDesktop();
   const nav = useNavigate();

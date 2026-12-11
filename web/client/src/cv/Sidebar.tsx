@@ -1,10 +1,12 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { Menu, MenuContent, MenuGroup, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
+import { GlideMenu } from '@/components/ui/motion';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -47,7 +49,6 @@ import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
 import { holdStill, useFlip } from './flip';
-import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
 import {
@@ -228,21 +229,20 @@ const isFinePointer = (): boolean =>
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的（含排队）；做完、空闲、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running', 'queued']);
 
-/** 话题的头像：固定 12px 左侧状态轨道 + 自己颜色上的 T 号，静默行保留空轨使整栏 T 号左缘严格垂直对齐 */
-const TopicLogo: React.FC<{ n: number | null; tone: ToneKey }> = ({ n, tone }) => (
-  <span className="a-tlogo">
+/** 话题左侧状态轨（方案 A v2）：全宽侧栏只放安静状态点、不放 T 号胶囊，把行宽留给中文标题；仅收起 52px 图标轨时显示 T 号胶囊便于识别 */
+const TopicLogo: React.FC<{ n: number | null; tone: ToneKey; mini?: boolean }> = ({ n, tone, mini = false }) => (
+  <span className={`a-tlogo${mini ? ' is-mini' : ''}`}>
     <span className="a-st-rail" aria-hidden="true">
       {LOUD.has(tone) ? <Dot tone={tone} /> : null}
     </span>
-    <TopicBadge number={n} />
+    {mini ? <TopicBadge number={n} /> : null}
   </span>
 );
 
-/** 和话题头像一样宽的空位：「还有 N 个」的字和上面的标题对齐 */
+/** 和全宽话题状态轨一样宽的空位：「还有 N 个」的字和上面的标题对齐 */
 const LogoSpace: React.FC = () => (
   <span className="a-tlogo a-tspace" aria-hidden="true">
     <span className="a-st-rail" />
-    <span className="a-tbadge" />
   </span>
 );
 
@@ -254,7 +254,7 @@ const onSettingsPage = (p: string): boolean => p.startsWith('/settings');
 const SideNew: React.FC<{ mini: boolean }> = ({ mini }) => {
   const on: boolean = useHere(onNew);
   return (
-    <Link to="/new" className={`row a-nav ${on ? 'on' : ''}`} title="新话题" {...intentProps('/new')}>
+    <Link to="/new" data-glide-row="" className={`row a-nav ${on ? 'on' : ''}`} title="新话题" {...intentProps('/new')}>
       <Plus className="ic" />
       {mini ? null : <span className="t">新话题</span>}
     </Link>
@@ -276,6 +276,7 @@ const SideHall: React.FC<{ mini: boolean; butlerTopic?: SnapshotTopic; qKeys: Re
     <div className="a-nav-wrap">
       <Link
         to="/butler"
+        data-glide-row=""
         className={`row a-nav a-nav-butler ${on ? 'on' : ''}`}
         title="管家"
         data-testid="nav-butler"
@@ -323,6 +324,7 @@ const SideActivity: React.FC<{ mini: boolean; unread: number }> = ({ mini, unrea
   return (
     <Link
       to="/activity"
+      data-glide-row=""
       className={`row a-nav a-nav-activity${on ? ' on' : ''}`}
       title={unread > 0 ? `全部动态（${unread} 条未读）` : '全部动态'}
       data-testid="nav-activity"
@@ -355,7 +357,7 @@ const SideActivity: React.FC<{ mini: boolean; unread: number }> = ({ mini, unrea
 const SideBoard: React.FC<{ mini: boolean; act: number; running: number }> = ({ mini, act, running }) => {
   const on: boolean = useHere(onBoard);
   return (
-    <Link to="/" className={`row a-nav ${on ? 'on' : ''}`} title="看板" {...intentProps('/')}>
+    <Link to="/" data-glide-row="" className={`row a-nav ${on ? 'on' : ''}`} title="看板" {...intentProps('/')}>
       <LayoutDashboard className="ic" />
       {mini ? null : (
         <>
@@ -450,6 +452,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="row a-nav side-app-row"
+            data-glide-row=""
                 title={`${app.title}（新标签打开）`}
                 aria-label={app.title}
                 data-testid={`side-app-${app.pluginId}-${app.entryId}`}
@@ -466,6 +469,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
               key={app.key}
               to={app.route}
               className={`row a-nav side-app-row${isOn ? ' on' : ''}`}
+            data-glide-row=""
               title={app.title}
               aria-label={app.title}
               data-testid={`side-app-${app.pluginId}-${app.entryId}`}
@@ -498,6 +502,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
             target="_blank"
             rel="noopener noreferrer"
             className="row a-nav side-app-row"
+            data-glide-row=""
             title={`${app.title}（新标签打开）`}
             data-testid={`side-app-${app.pluginId}-${app.entryId}`}
           >
@@ -510,6 +515,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
           <Link
             to={app.route}
             className={`row a-nav side-app-row${isOn ? ' on' : ''}`}
+            data-glide-row=""
             title={app.title}
             data-testid={`side-app-${app.pluginId}-${app.entryId}`}
             {...ip}
@@ -590,6 +596,7 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
               <button
                 type="button"
                 className="row a-nav side-apps-more"
+                data-glide-row=""
                 aria-expanded={part.effectiveMoreOpen}
                 data-testid="side-apps-more"
                 onClick={() => setWorkbenchAppsMoreOpen(!part.effectiveMoreOpen)}
@@ -728,6 +735,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       <Link
         to={to}
         className={`row ${active ? 'on' : ''}`}
+        data-glide-row=""
         title={name}
         aria-label={name}
         {...ip}
@@ -739,7 +747,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
           openWorkTabPermanent(tab);
         }}
       >
-        <TopicLogo n={t.number} tone={tn} />
+        <TopicLogo n={t.number} tone={tn} mini />
       </Link>
     );
   }
@@ -767,6 +775,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   const row = (
     <Link
       to={to}
+      data-glide-row=""
       className={`a-tp${active ? ' on' : ''}${unread ? ' unseen' : ''}${!bright && (v.cancelled || tn === 'idle') ? ' dim' : ''}${calm && !bright && !active ? ' is-calm' : ''}${retiredStopped ? ' is-retired-stopped' : ''}`}
       title={rowTitle}
       aria-label={unread ? `${name}（做完还没看）` : rowTitle}
@@ -1330,6 +1339,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
       <div
         ref={headerRef}
         className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${moreOpen ? ' menu-open' : ''}`}
+        data-glide-row=""
         draggable={canDragProj}
         onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
           e.dataTransfer.effectAllowed = 'copyMove';
@@ -1542,6 +1552,7 @@ const ButlerGroup = React.memo(function ButlerGroup({
     >
       <div
         className={`a-grph a-butler-grph${on ? ' on' : ''}${showLooseDrop ? ' can-drop-loose' : ''}${looseDropOver ? ' drag-over' : ''}${moreOpen ? ' menu-open' : ''}`}
+        data-glide-row=""
         onDragOver={showLooseDrop ? (e: React.DragEvent) => {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
@@ -1722,7 +1733,7 @@ const ChatGroup = React.memo(function ChatGroup({
   };
   return (
     <div className={`a-grp a-chat${show ? ' open' : ''}`}>
-      <div className={`a-grph${onGroup ? ' on' : ''}`}>
+      <div className={`a-grph${onGroup ? ' on' : ''}`} data-glide-row="">
         <button type="button" className="a-chev" aria-label={show ? `收起 ${g.name}` : `展开 ${g.name}`} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
@@ -1915,17 +1926,7 @@ const SideSearch: React.FC<{
   );
 };
 
-const SIDE_SCOPE_POP_WIDTH = 240;
-const SIDE_SCOPE_HIDDEN_STYLE: React.CSSProperties = {
-  position: 'fixed',
-  left: 8,
-  top: 8,
-  width: SIDE_SCOPE_POP_WIDTH,
-  zIndex: 70,
-  visibility: 'hidden',
-};
-
-/** 搜索框右侧单图标「负责人范围筛选器」：按负责人原地聚焦单组，不切二层侧栏 */
+/** 搜索框右侧单图标「负责人范围筛选器」（Base UI Menu）：按负责人原地聚焦单组，不切二层侧栏 */
 const SideScopeMenu: React.FC<{
   scope: QuickScope;
   hasButler: boolean;
@@ -1935,182 +1936,75 @@ const SideScopeMenu: React.FC<{
   onPick: (next: QuickScope) => void;
 }> = ({ scope, hasButler, butlerCount, live, old, onPick }) => {
   const [open, setOpen] = useState<boolean>(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const menuId: string = React.useId();
-  const closeMenu = useCallback((): void => setOpen(false), []);
-  const closeAndFocus = useCallback((): void => {
-    setOpen(false);
-    btnRef.current?.focus();
-  }, []);
-  const popStyle = useFloatingPop({
-    open,
-    triggerRef: btnRef,
-    popRef,
-    width: SIDE_SCOPE_POP_WIDTH,
-    estHeight: Math.min(360, 72 + (hasButler ? 34 : 0) + (live.length + Math.min(old.length, 4)) * 34),
-    align: 'right',
-    prefer: 'below',
-    gap: 6,
-    onClose: closeMenu,
-  });
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const raf: number = window.requestAnimationFrame(() => {
-      const checked: HTMLButtonElement | null = popRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? null;
-      (checked ?? popRef.current?.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true });
-    });
-    const onEsc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      closeAndFocus();
-    };
-    document.addEventListener('keydown', onEsc, true);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      document.removeEventListener('keydown', onEsc, true);
-    };
-  }, [open, closeAndFocus]);
-
-  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === 'Tab') {
-      closeMenu();
-      return;
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeAndFocus();
-      return;
-    }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
-    const btns: HTMLButtonElement[] = [...(popRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]') ?? [])];
-    if (!btns.length) return;
-    e.preventDefault();
-    const curIdx: number = btns.indexOf(document.activeElement as HTMLButtonElement);
-    const nextIdx: number = e.key === 'Home'
-      ? 0
-      : e.key === 'End'
-        ? btns.length - 1
-        : e.key === 'ArrowDown'
-          ? (curIdx < 0 ? 0 : (curIdx + 1) % btns.length)
-          : (curIdx <= 0 ? btns.length - 1 : curIdx - 1);
-    btns[nextIdx]?.focus();
-  };
 
   const choose = (next: QuickScope): void => {
     onPick(next);
-    closeAndFocus();
+    setOpen(false);
   };
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        className={`s1-scope-btn${scope !== 'all' || open ? ' on' : ''}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        aria-label="按负责人筛选侧栏范围"
-        title={scope !== 'all' ? '已限定负责人范围（点此切换或恢复全部）' : '按负责人筛选侧栏'}
-        data-testid="side-scope-btn"
-        onClick={() => setOpen((v: boolean) => !v)}
-      >
-        <Filter aria-hidden="true" />
-      </button>
-      {open
-        ? createPortal(
-            <div
-              ref={popRef}
-              id={menuId}
-              className="pj-pop pj-pop-portal side-scope-pop"
-              role="menu"
-              tabIndex={-1}
-              aria-label="按负责人筛选"
-              data-testid="side-scope-menu"
-              style={popStyle ?? SIDE_SCOPE_HIDDEN_STYLE}
-              onKeyDown={onMenuKeyDown}
+      <RouteCloseGuard open={open} onClose={() => setOpen(false)} />
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuTrigger
+          render={
+            <button
+              type="button"
+              className={`s1-scope-btn${scope !== 'all' || open ? ' on' : ''}`}
+              aria-label="按负责人筛选侧栏范围"
+              title={scope !== 'all' ? '已限定负责人范围（点此切换或恢复全部）' : '按负责人筛选侧栏'}
+              data-testid="side-scope-btn"
             >
-              <div className="side-sort-hd">按负责人筛选</div>
-              <button
-                type="button"
-                role="menuitemradio"
-                aria-checked={scope === 'all'}
-                className={`pj-mi side-scope-opt${scope === 'all' ? ' on' : ''}`}
-                data-testid="side-scope-opt-all"
-                onClick={() => choose('all')}
-              >
+              <Filter aria-hidden="true" />
+            </button>
+          }
+        />
+        <MenuContent align="end" side="bottom" sideOffset={6} className="w-[240px] max-h-[360px] overflow-y-auto side-scope-pop" data-testid="side-scope-menu" aria-label="按负责人筛选">
+          <MenuGroup>
+            <MenuLabel>按负责人筛选</MenuLabel>
+            <MenuRadioGroup value={scope} onValueChange={(v) => choose(v as QuickScope)}>
+              <MenuRadioItem value="all" className="side-scope-opt" data-testid="side-scope-opt-all">
                 <span className="side-scope-row">
                   <span className="side-scope-name">全部负责人</span>
-                  {scope === 'all' ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
                 </span>
-              </button>
+              </MenuRadioItem>
               {hasButler ? (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={scope === 'butler'}
-                  className={`pj-mi side-scope-opt${scope === 'butler' ? ' on' : ''}`}
-                  data-testid="side-scope-opt-butler"
-                  onClick={() => choose('butler')}
-                >
+                <MenuRadioItem value="butler" className="side-scope-opt" data-testid="side-scope-opt-butler">
                   <span className="side-scope-row">
                     <RoleAvatar name="butler" size={16} />
                     <span className="side-scope-name">管家</span>
                     <em className="side-scope-cnt">{butlerCount}</em>
-                    {scope === 'butler' ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
                   </span>
-                </button>
+                </MenuRadioItem>
               ) : null}
               {live.map((x: SideProject) => (
-                <button
-                  key={x.p.key}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={scope === x.p.key}
-                  className={`pj-mi side-scope-opt${scope === x.p.key ? ' on' : ''}`}
-                  data-testid={`side-scope-opt-${x.p.key}`}
-                  onClick={() => choose(x.p.key)}
-                >
+                <MenuRadioItem key={x.p.key} value={x.p.key} className="side-scope-opt" data-testid={`side-scope-opt-${x.p.key}`}>
                   <span className="side-scope-row">
                     <RoleAvatar name={x.p.avatar} size={16} />
                     <span className="side-scope-name">{x.p.title}</span>
                     <em className="side-scope-cnt">{x.topics.length}</em>
-                    {scope === x.p.key ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
                   </span>
-                </button>
+                </MenuRadioItem>
               ))}
               {old.length ? (
                 <>
-                  <div className="side-sort-sep" role="separator" />
-                  <div className="side-sort-hd">更早的专项</div>
+                  <MenuSeparator />
+                  <MenuLabel>更早的专项</MenuLabel>
                   {old.map((x: SideProject) => (
-                    <button
-                      key={x.p.key}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={scope === x.p.key}
-                      className={`pj-mi side-scope-opt${scope === x.p.key ? ' on' : ''}`}
-                      data-testid={`side-scope-opt-${x.p.key}`}
-                      onClick={() => choose(x.p.key)}
-                    >
+                    <MenuRadioItem key={x.p.key} value={x.p.key} className="side-scope-opt" data-testid={`side-scope-opt-${x.p.key}`}>
                       <span className="side-scope-row">
                         <RoleAvatar name={x.p.avatar} size={16} />
                         <span className="side-scope-name">{x.p.title}</span>
                         <em className="side-scope-cnt">{x.topics.length}</em>
-                        {scope === x.p.key ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
                       </span>
-                    </button>
+                    </MenuRadioItem>
                   ))}
                 </>
               ) : null}
-            </div>,
-            portalRoot(),
-          )
-        : null}
+            </MenuRadioGroup>
+          </MenuGroup>
+        </MenuContent>
+      </Menu>
     </>
   );
 };
@@ -2289,17 +2183,7 @@ function applySideStoppedRetire(
   };
 }
 
-const SIDE_SORT_POP_WIDTH = 216;
-const SIDE_SORT_HIDDEN_STYLE: React.CSSProperties = {
-  position: 'fixed',
-  left: 8,
-  top: 8,
-  width: SIDE_SORT_POP_WIDTH,
-  zIndex: 70,
-  visibility: 'hidden',
-};
-
-/** 筛选条旁的轻量话题排序按钮与浮层菜单：支持四档排序与可选清除专项手排顺序 */
+/** 筛选条旁的轻量话题排序按钮与浮层菜单（Base UI Menu）：支持四档排序与可选清除专项手排顺序 */
 const SideSortMenu: React.FC<{
   sort: SideTopicSort;
   manualProjectCount: number;
@@ -2307,156 +2191,69 @@ const SideSortMenu: React.FC<{
   onClearManual: () => void;
 }> = ({ sort, manualProjectCount, onPick, onClearManual }) => {
   const [open, setOpen] = useState<boolean>(false);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  const popRef = useRef<HTMLDivElement>(null);
-  const menuId: string = React.useId();
   const cur: SideTopicSortOption = sideTopicSortOption(sort);
-  const closeMenu = useCallback((): void => setOpen(false), []);
-  const closeAndFocus = useCallback((): void => {
-    setOpen(false);
-    btnRef.current?.focus();
-  }, []);
-  const popStyle = useFloatingPop({
-    open,
-    triggerRef: btnRef,
-    popRef,
-    width: SIDE_SORT_POP_WIDTH,
-    estHeight: manualProjectCount > 0 ? 248 : 196,
-    align: 'right',
-    prefer: 'below',
-    gap: 6,
-    onClose: closeMenu,
-  });
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const raf: number = window.requestAnimationFrame(() => {
-      const checked: HTMLButtonElement | null = popRef.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? null;
-      (checked ?? popRef.current?.querySelector<HTMLButtonElement>('button'))?.focus({ preventScroll: true });
-    });
-    // 捕获期拦截 Esc，确保焦点在标题/空白处或首帧尚未聚焦时也只关排序菜单，不穿透关闭窄桌面侧栏抽屉
-    const onEsc = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      closeAndFocus();
-    };
-    document.addEventListener('keydown', onEsc, true);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      document.removeEventListener('keydown', onEsc, true);
-    };
-  }, [open, closeAndFocus]);
-
-  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key === 'Tab') {
-      closeMenu();
-      return;
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      closeAndFocus();
-      return;
-    }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
-    const btns: HTMLButtonElement[] = [...(popRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitem"]') ?? [])];
-    if (!btns.length) return;
-    e.preventDefault();
-    const curIdx: number = btns.indexOf(document.activeElement as HTMLButtonElement);
-    const nextIdx: number = e.key === 'Home'
-      ? 0
-      : e.key === 'End'
-        ? btns.length - 1
-        : e.key === 'ArrowDown'
-          ? (curIdx < 0 ? 0 : (curIdx + 1) % btns.length)
-          : (curIdx <= 0 ? btns.length - 1 : curIdx - 1);
-    btns[nextIdx]?.focus();
-  };
 
   return (
     <>
-      <button
-        ref={btnRef}
-        type="button"
-        className={`qf-btn qf-sort${sort !== DEFAULT_SIDE_TOPIC_SORT || open ? ' on' : ''}`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        aria-label={`侧边栏排序：${cur.label}`}
-        title={`话题排序：${cur.label}（点此切换）`}
-        data-testid="side-sort-btn"
-        onClick={() => setOpen((v: boolean) => !v)}
-      >
-        <ArrowUpDown className="qf-sort-ic" aria-hidden="true" />
-        <span className="qf-sort-tx">{cur.shortLabel}</span>
-      </button>
-      {open
-        ? createPortal(
-            <div
-              ref={popRef}
-              id={menuId}
-              className="pj-pop pj-pop-portal side-sort-pop"
-              role="menu"
-              tabIndex={-1}
-              aria-label="侧栏话题排序"
-              data-testid="side-sort-menu"
-              style={popStyle ?? SIDE_SORT_HIDDEN_STYLE}
-              onKeyDown={onMenuKeyDown}
+      <RouteCloseGuard open={open} onClose={() => setOpen(false)} />
+      <Menu open={open} onOpenChange={setOpen}>
+        <MenuTrigger
+          render={
+            <button
+              type="button"
+              className={`qf-btn qf-sort${sort !== DEFAULT_SIDE_TOPIC_SORT || open ? ' on' : ''}`}
+              aria-label={`侧边栏排序：${cur.label}`}
+              title={`话题排序：${cur.label}（点此切换）`}
+              data-testid="side-sort-btn"
             >
-              <div className="side-sort-hd">话题排序</div>
-              {SIDE_TOPIC_SORT_OPTIONS.map((opt: SideTopicSortOption) => {
-                const active: boolean = opt.key === sort;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={active}
-                    className={`pj-mi side-sort-opt${active ? ' on' : ''}`}
-                    data-testid={`side-sort-opt-${opt.key}`}
-                    onClick={() => {
-                      onPick(opt.key);
-                      closeAndFocus();
-                    }}
-                  >
-                    <span className="side-sort-row">
-                      <b>{opt.label}</b>
-                      {active ? <Check className="side-sort-chk" aria-hidden="true" /> : null}
-                    </span>
-                    <span>{opt.desc}</span>
-                  </button>
-                );
-              })}
-              {manualProjectCount > 0 ? (
-                <>
-                  <div className="side-sort-sep" role="separator" />
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="pj-mi side-sort-reset"
-                    data-testid="side-sort-clear-manual"
-                    onClick={() => {
-                      onClearManual();
-                      closeAndFocus();
-                    }}
-                  >
-                    <b>
-                      <RotateCcw aria-hidden="true" />
-                      清除专项手排顺序
-                    </b>
-                    <span>
-                      {sort === 'status'
-                        ? `当前 ${manualProjectCount} 个专项有手排顺序`
-                        : `暂存 ${manualProjectCount} 个专项，切回状态恢复`}
-                    </span>
-                  </button>
-                </>
-              ) : null}
-            </div>,
-            portalRoot(),
-          )
-        : null}
+              <ArrowUpDown className="qf-sort-ic" aria-hidden="true" />
+              <span className="qf-sort-tx">{cur.shortLabel}</span>
+            </button>
+          }
+        />
+        <MenuContent align="end" side="bottom" sideOffset={6} className="w-[224px] side-sort-pop" data-testid="side-sort-menu" aria-label="侧栏话题排序">
+          <MenuGroup>
+            <MenuLabel>话题排序</MenuLabel>
+            <MenuRadioGroup
+              value={sort}
+              onValueChange={(v) => {
+                onPick(v as SideTopicSort);
+                setOpen(false);
+              }}
+            >
+              {SIDE_TOPIC_SORT_OPTIONS.map((opt: SideTopicSortOption) => (
+                <MenuRadioItem key={opt.key} value={opt.key} className="side-sort-opt flex-col items-start gap-0.5 py-1.5" data-testid={`side-sort-opt-${opt.key}`}>
+                  <span className="text-[13px] font-medium text-ink">{opt.label}</span>
+                  <span className="text-[11px] text-ink-3">{opt.desc}</span>
+                </MenuRadioItem>
+              ))}
+            </MenuRadioGroup>
+          </MenuGroup>
+          {manualProjectCount > 0 ? (
+            <>
+              <MenuSeparator />
+              <MenuItem
+                className="side-sort-reset flex-col items-start gap-0.5 py-1.5"
+                data-testid="side-sort-clear-manual"
+                onClick={() => {
+                  onClearManual();
+                  setOpen(false);
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-ink">
+                  <RotateCcw aria-hidden="true" />
+                  清除专项手排顺序
+                </span>
+                <span className="text-[11px] text-ink-3">
+                  {sort === 'status'
+                    ? `当前 ${manualProjectCount} 个专项有手排顺序`
+                    : `暂存 ${manualProjectCount} 个专项，切回状态恢复`}
+                </span>
+              </MenuItem>
+            </>
+          ) : null}
+        </MenuContent>
+      </Menu>
     </>
   );
 };
@@ -3098,7 +2895,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         </Link>
       ) : null}
       <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <div>
+        <GlideMenu>
           <div className="side-primary-nav">
             <SideBoard mini={mini} act={act} running={running} />
             <SideActivity mini={mini} unread={data.room_unread?.activity ?? 0} />
@@ -3459,7 +3256,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               ) : null}
             </SideDragCtx.Provider>
           )}
-        </div>
+        </GlideMenu>
       </div>
       {mini ? null : <SideMenu />}
       <div className="sidefoot">

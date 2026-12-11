@@ -7,7 +7,6 @@
  * 电脑宽屏（≥1024）左选右看；768–1023 左栏收成一条范围条、点开右侧抽屉；手机是底部弹层，范围条点开整屏选轮次页，默认手机竖图。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -33,6 +32,8 @@ import { renderDocPreview, renderShareDocument, type ShareMeta } from '@shared/s
 import { createShare, deleteShare, fetchShares } from '@client/src/api/workbench';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { copyText } from '@client/src/lib/clipboard';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { sendOp } from './sendOp';
 import { renderLongImageWithLayout } from './longImage';
 import {
@@ -72,8 +73,6 @@ import {
 import { LongImagePreview, idsKey, idsOf, longImageKey } from './sharePreview';
 import { SharePicker } from './SharePicker';
 import { pictureUrl } from './RoleAvatar';
-import { useBackgroundInert } from './bgInert';
-import { portalRoot } from './useFloatingPop';
 import './share.css';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { Sheet } from './m/Sheet';
@@ -234,7 +233,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   // 手机上是统一的底部弹层（m/Sheet.tsx）：不再整屏 100vh 盖住，键盘开着也不落到键盘后面
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
-  useBackgroundInert(desktop);
 
   const [tab, setTab] = useState<ShareTab>('image');
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => [initialRoundKey]);
@@ -317,36 +315,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     };
   }, [preview]);
 
-  // 父组件每次轮询都传一个新的 onClose：走 ref，Esc 监听只挂一次；选轮次的抽屉或整屏页开着时 Esc 先关它
-  const onCloseRef = useRef<() => void>(onClose);
-  onCloseRef.current = onClose;
   // 窗口拉宽到有左栏了，抽屉就收起，不留一个看不见的开着状态
   useEffect(() => {
     if (wide && desktop) setPickingRounds(false);
   }, [wide, desktop]);
-  const pickingRef = useRef<boolean>(pickingRounds);
-  pickingRef.current = pickingRounds;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || composingRef.current || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
-      const target = isEditableTarget(e.target) ? e.target : isEditableTarget(active) ? active : null;
-      if (target) {
-        e.preventDefault();
-        target.blur?.();
-        return;
-      }
-      if (pickingRef.current) {
-        e.preventDefault();
-        setPickingRounds(false);
-      } else {
-        e.preventDefault();
-        onCloseRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
 
   const shownTurns = useMemo(() => shareTurnsOf(shownRounds), [shownRounds]);
   const shareTurns = shownTurns.turns;
@@ -1080,64 +1052,105 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   if (!desktop) {
     return (
-      <Sheet open onClose={onClose} title="分享对话" className="shm-sheet">
-        {tabs}
-        {rangeBar}
-        <label className="shm-mtitle">
-          <span>标题</span>
-          {titleInput}
-        </label>
-        <div className="shm-mpane">{pane}</div>
-        <div className="shm-mfoot">{[...acts].reverse().map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
-        {pickingRounds ? createPortal(
-          <div className="shm-mpick" role="dialog" aria-modal="true" aria-label="选轮次">
+      <>
+        <Sheet open onClose={onClose} title="分享对话" className="shm-sheet">
+          {tabs}
+          {rangeBar}
+          <label className="shm-mtitle">
+            <span>标题</span>
+            {titleInput}
+          </label>
+          <div className="shm-mpane">{pane}</div>
+          <div className="shm-mfoot">{[...acts].reverse().map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
+        </Sheet>
+        <Dialog open={pickingRounds} onOpenChange={(next) => { if (!next) setPickingRounds(false); }}>
+          <DialogContent
+            title="选轮次"
+            hideHeader
+            noPadding
+            size="full"
+            className="shm-mpick"
+            role="dialog"
+            aria-label="选轮次"
+          >
             <div className="shm-mpick-head">
               <button type="button" aria-label="返回" onClick={() => setPickingRounds(false)}><ChevronLeft /></button>
               <b>选轮次</b>
               <button type="button" className="shm-mpick-done" onClick={() => setPickingRounds(false)}>确定</button>
             </div>
             {picker}
-          </div>,
-          portalRoot(),
-        ) : null}
-      </Sheet>
+          </DialogContent>
+        </Dialog>
+      </>
     );
   }
-  return createPortal(
-    <div className="shm-mask shm-mask-wide" role="dialog" aria-modal="true" aria-label="分享对话" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="shm-card shm-wide">
-        <div className="shm-head">
-          <h3>分享对话</h3>
-          {tabs}
-          <label className="shm-tl">
-            <span>标题</span>
-            {titleInput}
-          </label>
-          <button type="button" className="shm-x" onClick={onClose} aria-label="关闭">
-            <X />
-          </button>
-        </div>
-        <div className="shm-cols">
-          {wide ? <aside className="shm-side" aria-label="选轮次">{picker}</aside> : null}
-          <section className="shm-pane">
-            {wide ? null : rangeBar}
-            {pane}
-            <div className="shm-foot">{acts.map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
-          </section>
-          {!wide && pickingRounds ? (
-            <div className="shm-drawer-mask" onClick={(e) => { if (e.target === e.currentTarget) setPickingRounds(false); }}>
-              <aside className="shm-drawer" aria-label="选轮次">
-                <div className="shm-drawer-head">
-                  <b>选轮次</b>
-                  <button type="button" className="shm-btn pri" onClick={() => setPickingRounds(false)}>确定</button>
-                </div>
-                {picker}
-              </aside>
-            </div>
-          ) : null}
-        </div>
-      </div>
-    </div>,
-    portalRoot(),
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog
+        open
+        onOpenChange={(next, details) => {
+          if (next) return;
+          if (details.reason === 'escape-key') {
+            if (composingRef.current) {
+              details.cancel();
+              return;
+            }
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
+            if (isEditableTarget(active)) {
+              details.cancel();
+              active.blur?.();
+              return;
+            }
+            if (pickingRounds) {
+              details.cancel();
+              setPickingRounds(false);
+              return;
+            }
+          }
+          onClose();
+        }}
+      >
+        <DialogContent
+          title="分享对话"
+          hideHeader
+          noPadding
+          size="xl"
+          className="shm-card shm-wide"
+          aria-label="分享对话"
+        >
+          <div className="shm-head">
+            <h3>分享对话</h3>
+            {tabs}
+            <label className="shm-tl">
+              <span>标题</span>
+              {titleInput}
+            </label>
+            <button type="button" className="shm-x" onClick={onClose} aria-label="关闭">
+              <X />
+            </button>
+          </div>
+          <div className="shm-cols">
+            {wide ? <aside className="shm-side" aria-label="选轮次">{picker}</aside> : null}
+            <section className="shm-pane">
+              {wide ? null : rangeBar}
+              {pane}
+              <div className="shm-foot">{acts.map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
+            </section>
+            {!wide && pickingRounds ? (
+              <div className="shm-drawer-mask" onClick={(e) => { if (e.target === e.currentTarget) setPickingRounds(false); }}>
+                <aside className="shm-drawer" aria-label="选轮次">
+                  <div className="shm-drawer-head">
+                    <b>选轮次</b>
+                    <button type="button" className="shm-btn pri" onClick={() => setPickingRounds(false)}>确定</button>
+                  </div>
+                  {picker}
+                </aside>
+              </div>
+            ) : null}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 };

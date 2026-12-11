@@ -1,11 +1,66 @@
-/* 话题头像（T 号）：大厅、侧栏共用（T645）。covey docs/ui.md 第 4 节“话题头像”：28px 高的圆角块按比例缩，深色底白色粗体，
-   宽度跟着号码走；底色是 look.gen.ts 的 topicColor（covey core/look.py topic_color）。各处的大小在用它的地方另写。 */
-.cv .a-tbadge{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;height:22px;min-width:22px;padding:0 6px;
-  border-radius:6px;background:var(--tc);color:#fff;font-size:12px;font-weight:600;line-height:1;letter-spacing:0;font-variant-numeric:tabular-nums}
-.cv .a-tbadge.none{background:var(--s3);color:var(--t2)}
-/* 管家、负责人头像（RoleAvatar.tsx）：全站统一正圆、不压缩、无基线留白，具体尺寸由各处决定 */
-.cv .a-avatar{flex:none;display:block;object-fit:cover;border-radius:50%}
-.cv .a-avatar-zoom{position:relative;z-index:1;cursor:zoom-in;transition:transform 0.14s var(--ease,ease)}
-.cv .a-avatar-zoom:hover{transform:scale(1.06)}
-.cv .a-avatar-zoom:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
-.cv .a-avatar-empty{color:var(--t3);padding:4px}
+/* 话题 T 号轻彩胶囊与角色头像（方案 A v2）：
+ * - 话题 T 号：降饱和淡底 + 同色相高可读字（与飞书卡片 12 色同源，由 RoleAvatar 传入 --tid-bg / --tid-fg），不抢状态徽标视觉重心；
+ * - 管家、负责人头像：正圆、不压缩、无基线留白，具体尺寸由各处决定。 */
+@layer ui {
+  .cv .a-tbadge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    box-sizing: border-box;
+    height: 20px;
+    min-width: 22px;
+    padding: 0 6px;
+    border-radius: var(--ui-r-chip);
+    background: var(--tid-bg, var(--ui-hover-2));
+    color: var(--tid-fg, var(--ui-ink-2));
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .a-tbadge.none {
+    background: var(--ui-hover-2);
+    color: var(--ui-ink-3);
+  }
+
+  .cv .a-avatar {
+    flex: none;
+    display: block;
+    object-fit: cover;
+    border-radius: 50%;
+  }
+
+  .cv .a-avatar-zoom {
+    position: relative;
+    z-index: 1;
+    cursor: zoom-in;
+    transition: transform var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .a-avatar-zoom:hover {
+    transform: scale(1.06);
+  }
+
+  .cv .a-avatar-zoom:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 2px;
+  }
+
+  .cv .a-avatar-empty {
+    color: var(--ui-ink-3);
+    padding: 4px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cv .a-avatar-zoom {
+      transition: none;
+    }
+    .cv .a-avatar-zoom:hover {
+      transform: none;
+    }
+  }
+}

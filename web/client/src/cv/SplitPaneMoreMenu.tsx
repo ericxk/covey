@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import {
   activityHref,
@@ -123,6 +123,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const paneId: string = usePaneId();
   const paneNav = usePaneNavigate();
   const topNav = useNavigate();
+  const loc = useLocation();
   const caps: ActionCaps = useActionCaps();
   const pinTopic = usePinTopic();
   const topicActions = useTopicPaneActions(paneId);
@@ -192,7 +193,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' || pane.target.kind === 'doc' ? pane.target.key : ''}`;
   useEffect(() => {
     close();
-  }, [targetSig, close]);
+  }, [targetSig, loc.pathname, close]);
 
   useEffect(() => {
     if (!triggerRect || view !== 'menu') return undefined;

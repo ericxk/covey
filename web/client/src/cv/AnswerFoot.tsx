@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import type { ArtifactItem, SnapshotTopic, StartedTopic, TurnRanWith, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex, useWebOps } from '@client/src/hooks/use-workbench';
@@ -481,6 +482,7 @@ export const AnswerFoot: React.FC<{
       kind: 'paragraph',
     });
   };
+  const hasDesktopMenu: boolean = desktop && (canExcerpt || Boolean(actions && turn.key) || hasMore);
   const hasSheet: boolean = !desktop && (Boolean(onQuote) || canExcerpt || Boolean(actions && turn.key) || hasMore);
 
   return (
@@ -519,49 +521,50 @@ export const AnswerFoot: React.FC<{
                   <span>引用</span>
                 </button>
               ) : null}
-              {canExcerpt ? (
-                <button
-                  type="button"
-                  className="afoot-copy"
-                  onClick={triggerExcerpt}
-                  title="记入精读笔记"
-                  aria-label="记入精读笔记"
-                  data-testid="turn-excerpt"
-                >
-                  <BookmarkPlus />
-                  <span>记笔记</span>
-                </button>
-              ) : null}
-              {actions && turn.key ? (
-                <>
-                  <button
-                    type="button"
-                    className="afoot-copy"
-                    onClick={() => actions.onShare(turn.key)}
-                    title="分享为长图、飞书文档或网页"
-                    aria-label="分享这条对话"
-                    data-testid="turn-share"
-                  >
-                    <Share2 />
-                    <span>分享</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="afoot-copy"
-                    onClick={() => actions.onForward(turn.key)}
-                    title="转发给特定专项负责人"
-                    aria-label="转发给负责人"
-                    data-testid="turn-forward"
-                  >
-                    <Forward />
-                    <span>转负责人</span>
-                  </button>
-                </>
-              ) : null}
-              {hasMore ? (
-                <button type="button" className="afoot-crit afoot-more" aria-expanded={more} onClick={() => setMore(!more)}>
-                  {more ? '收起' : '详情'}
-                </button>
+              {hasDesktopMenu ? (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        className="afoot-copy afoot-menu-btn"
+                        title="更多操作与详情"
+                        aria-label="更多操作与详情"
+                        data-testid="afoot-desktop-more"
+                      >
+                        <MoreHorizontal aria-hidden="true" />
+                      </button>
+                    }
+                  />
+                  <MenuContent align="end">
+                    {canExcerpt ? (
+                      <MenuItem data-testid="turn-excerpt" onClick={triggerExcerpt}>
+                        <BookmarkPlus aria-hidden="true" />
+                        <span>记入精读笔记</span>
+                      </MenuItem>
+                    ) : null}
+                    {actions && turn.key ? (
+                      <>
+                        <MenuItem data-testid="turn-share" onClick={() => actions.onShare(turn.key)}>
+                          <Share2 aria-hidden="true" />
+                          <span>分享这条对话</span>
+                        </MenuItem>
+                        <MenuItem data-testid="turn-forward" onClick={() => actions.onForward(turn.key)}>
+                          <Forward aria-hidden="true" />
+                          <span>转发给负责人</span>
+                        </MenuItem>
+                      </>
+                    ) : null}
+                    {hasMore ? (
+                      <>
+                        {canExcerpt || (actions && turn.key) ? <MenuSeparator /> : null}
+                        <MenuItem className="afoot-more" onClick={() => setMore((v) => !v)}>
+                          <span>{more ? '收起运行详情' : '查看运行详情'}</span>
+                        </MenuItem>
+                      </>
+                    ) : null}
+                  </MenuContent>
+                </Menu>
               ) : null}
             </>
           ) : (

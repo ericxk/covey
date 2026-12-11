@@ -311,6 +311,37 @@ const STUBS = {
   'react-dom': 'export const createPortal = (node) => node;',
   'react-router-dom': 'export const useLocation = () => ({ pathname: "/topics/t-demo", search: "", hash: "" }); export const useNavigate = () => () => {}; export const Link = () => null; export const Navigate = () => null;',
   'lucide-react': lucide.map((name) => `export const ${name} = () => null;`).join('\n'),
+  '@/components/ui/tabs': 'export const Segmented = ({ items, value, onValueChange }) => ({ type: "div", props: { role: "tablist", children: items.map((it) => ({ type: "button", props: { "data-val": it.value, "aria-selected": it.value === value, onClick: () => onValueChange(it.value), children: it.label } })) } });',
+  '@/components/ui/button': 'export const IconButton = ({ children, ...rest }) => ({ type: "button", props: { ...rest, children } });',
+  '@/components/ui/portal': 'export const cvContainer = () => null; export const RouteCloseGuard = () => null; export const usePaneClose = ({ onOpenChange }) => ({ onOpenChange, actionsRef: { current: null } });',
+  '@/components/ui/ui.css': 'export {};',
+  '@base-ui/react/drawer': [
+    'const R = globalThis.__fakeReact;',
+    'const Root = ({ open, onOpenChange, children }) => {',
+    '  R.useEffect(() => {',
+    '    if (!open) return undefined;',
+    '    const onKey = (e) => {',
+    '      if (e.key !== "Escape" || e.defaultPrevented) return;',
+    '      let cancelled = false;',
+    '      onOpenChange?.(false, { reason: "escape-key", cancel: () => { cancelled = true; } });',
+    '      if (!cancelled) { e.preventDefault(); e.stopPropagation(); }',
+    '    };',
+    '    document.addEventListener("keydown", onKey);',
+    '    return () => document.removeEventListener("keydown", onKey);',
+    '  }, [open, onOpenChange]);',
+    '  return open ? children : null;',
+    '};',
+    'const pass = ({ children, ...props }) => ({ type: "div", props: { ...props, children } });',
+    'const Backdrop = ({ className }) => ({ type: "div", props: { className, onClick: () => globalThis.__escSheetBackdropClose?.() } });',
+    'const RootWrap = (props) => {',
+    '  globalThis.__escSheetBackdropClose = () => props.onOpenChange?.(false, { reason: "outside-press", cancel: () => {} });',
+    '  return Root(props);',
+    '};',
+    'export const Drawer = { Root: RootWrap, Portal: pass, Backdrop, Viewport: pass, Popup: pass, Title: pass, Content: pass };',
+  ].join('\n'),
+  './TopicOverview': 'export const ProgressRail = () => null;',
+  './RoleAvatar': 'export const TopicBadge = () => null;',
+  './topicSelectors': 'export const selectTopicView = () => ({ tone: "idle", label: "", sub: "" });',
   '@tanstack/react-query': 'export const useQueryClient = () => ({});',
   sonner: 'const note = () => {}; export const toast = Object.assign(note, { error: note, success: note, message: note });',
   '@client/src/hooks/use-workbench': `export const newOpId = () => "op"; export const useSnapshot = () => ({ data: { topics: [${JSON.stringify(TOPIC)}], projects: [${JSON.stringify(PROJECT)}] } }); export const useSettings = () => ({ data: undefined }); export const useWebContract = () => 82; export const useWebOps = () => ["note_op"];`,
@@ -361,7 +392,8 @@ const STUBS = {
   '../avatarPicker': 'export const isDialogCoveredByHigherModal = () => false;',
   '../bgInert': 'export const useBackgroundInert = () => {};',
   './noteStore': [
-    'export const useGlobalNoteRailState = () => ({ open: globalThis.__escTestEnv.railOpen, followMode: "auto", activeTarget: { scope: "topic", key: "t-demo", topicKey: "t-demo" }, widthPreset: "default" });',
+    'export const useGlobalNoteRailState = () => ({ open: globalThis.__escTestEnv.railOpen, followMode: "auto", activeTarget: { scope: "topic", key: "t-demo", topicKey: "t-demo" }, widthPreset: "default", activeTab: "notes" });',
+    'export const setGlobalRightRailTab = () => {};',
     'export const setGlobalNoteRailOpen = (open) => { globalThis.__escTestEnv.railOpen = open; if (!open) globalThis.__escTestEnv.railClosedCalls += 1; };',
     'export const setGlobalNoteTarget = () => {};',
     'export const toggleNoteFollowMode = () => "pinned";',
@@ -751,21 +783,28 @@ test('手机笔记抽屉按 Esc 不关；点遮罩照旧关；别处默认 Sheet
     onClose: () => { closed += 1; },
   });
   const sheet = mountChild(noteSheet, Sheet);
+  const drawerEl = [...walk(sheet.tree)].find((n) => typeof n.type === 'function' && n.props?.onOpenChange);
+  assert.ok(drawerEl, 'Sheet 应挂载 Base UI Drawer.Root 并传入 onOpenChange');
+  const drawerRoot = mount(drawerEl.type, drawerEl.props);
   press('Escape');
   assert.equal(closed, 0, '按 Esc 手机笔记抽屉不关');
 
   const bodyComp = mountChild(sheet, NoteBody);
   assert.equal(byTestId(bodyComp, 'note-rail-close'), undefined, '手机不画桌面关闭钮');
 
-  const scrim = [...walk(sheet.tree)].find((n) => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('m-scrim'));
+  const scrim = [...walk(drawerRoot.tree)].find((n) => typeof n.props?.className === 'string' && n.props.className.split(' ').includes('m-scrim'));
   assert.ok(scrim, '抽屉后面有遮罩');
-  scrim.props.onClick();
+  const scrimRendered = typeof scrim.type === 'function' ? scrim.type(scrim.props) : scrim;
+  scrimRendered.props.onClick();
   assert.equal(closed, 1, '点遮罩关上笔记抽屉');
 
   for (const m of [...mounted]) m.unmount();
 
   let defaultSheetClosed = 0;
-  mount(Sheet, { open: true, onClose: () => { defaultSheetClosed += 1; }, title: '换配置', children: null });
+  const defSheet = mount(Sheet, { open: true, onClose: () => { defaultSheetClosed += 1; }, title: '换配置', children: null });
+  const defDrawer = [...walk(defSheet.tree)].find((n) => typeof n.type === 'function' && n.props?.onOpenChange);
+  assert.ok(defDrawer, '默认 Sheet 应挂载 Base UI Drawer.Root');
+  mount(defDrawer.type, defDrawer.props);
   const e = press('Escape');
   assert.equal(defaultSheetClosed, 1, '默认 Sheet 按 Esc 关上');
   assert.equal(e.stopped, true, '默认 Sheet 阻断 Esc 冒泡');

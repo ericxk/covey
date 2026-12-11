@@ -44,7 +44,7 @@ const rules = (file) => {
 const at = (list, selector) => Object.assign({}, ...list.filter((r) => r.selectors.includes(selector)).map((r) => r.decls));
 
 test('浅色不用 antialiased：Mac 上它削细浅底深字的常规体；深色照旧开，浅色里彩底白字的小块也照旧开', () => {
-  const css = rules('covey.css');
+  const css = rules('base-shell.css');
   assert.equal(at(css, '.cv')['-webkit-font-smoothing'], 'antialiased', '深色（默认）开');
   assert.equal(at(css, '.cv.light')['-webkit-font-smoothing'], 'auto');
   assert.equal(at(css, '.cv.light')['-moz-osx-font-smoothing'], 'auto');
@@ -53,12 +53,13 @@ test('浅色不用 antialiased：Mac 上它削细浅底深字的常规体；深�
   assert.equal(white.decls['-webkit-font-smoothing'], 'antialiased');
 });
 
-test('浅色暖石正文灰（--t2）为 #4A4740，深色琥珀角标配深墨字对比度 >= 8:1：颜色令牌只在 tokens.css 定义', () => {
+test('方案 A v2 浅色次字（--t2）为 #52565F，深色琥珀角标配深墨字对比度 >= 8:1：颜色令牌只在 tokens.css 定义', () => {
   const tokens = rules('tokens.css');
-  assert.equal(at(tokens, '.cv.light')['--t2'], '#4A4740');
+  assert.equal(at(tokens, '.cv.light')['--t2'], '#52565F');
+  assert.equal(at(tokens, '.cv.light')['--ui-ink-2'], '#52565F');
   const dark = at(tokens, '.cv');
-  assert.equal(dark['--badge-wait-bg'], '#F5A524');
-  assert.equal(dark['--badge-wait-fg'], '#111317');
+  assert.equal(dark['--badge-wait-bg'], '#F09C2E');
+  assert.equal(dark['--badge-wait-fg'], '#17181A');
   const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
   const lum = (rgb) => {
     const ch = (v) => {
@@ -73,48 +74,40 @@ test('浅色暖石正文灰（--t2）为 #4A4740，深色琥珀角标配深墨�
 });
 
 test('句子和标题里的数字用比例数字，表格和代码里的仍等宽；根上默认还是等宽', () => {
-  const css = rules('covey.css');
+  const css = rules('base-shell.css');
   assert.equal(at(css, '.cv')['font-variant-numeric'], 'tabular-nums');
   const prose = css.find((r) => r.decls['font-variant-numeric'] === 'normal');
   assert.ok(prose, '有一条比例数字的规则');
   for (const part of ['.mdans .prose', '.um-tx', '.ov2-head', '.hd h1', '.a-tt']) assert.ok(prose.selectors[0].includes(part), part);
-  assert.equal(at(css, '.cv .mdans .prose :is(table,pre,code)')['font-variant-numeric'], 'tabular-nums');
+  assert.equal(at(css, '.cv .mdans .prose :is(table, pre, code)')['font-variant-numeric'], 'tabular-nums');
 });
 
-test('电脑上主区是一块圆角画布：四周留 8px、圆角 12px、--bg 换成画布色；侧栏铺在外槽上；手机不变', () => {
-  const css = rules('layout-a.css');
-  const main = at(css, '.cv:not(.m) .main');
-  assert.equal(main.margin, '8px 8px 8px 0');
-  assert.equal(main['border-radius'], '12px');
-  assert.equal(main.overflow, 'clip', '画布里铺满的东西（页头的渐变）不越过圆角');
-  assert.equal(main.background, 'var(--bg)');
-  assert.equal(main['--bg'], 'var(--s1)', '画布是面板色，画布里拿 --bg 当遮罩的跟着换');
+test('电脑上无硬竖框侧栏与中性方案 A v2 托盘底色；手机不画圆角画布', () => {
+  const css = rules('desktop-v4.css');
   const tokens = rules('tokens.css');
-  assert.equal(at(tokens, '.cv.light')['--s1'], '#FAF9F6', '浅色是暖象牙纸感画布');
-  assert.equal(at(tokens, '.cv.light')['--side'], '#F3F1EB', '浅色侧栏为暖石底');
-  assert.deepEqual([at(tokens, '.cv')['--side'], at(tokens, '.cv')['--s1'], at(tokens, '.cv')['--surface']], ['#181714', '#141311', '#1E1D1A'], '深色暖炭主底、侧栏与抬升面板');
-  assert.equal(at(css, '.cv:not(.m) .app').background, 'var(--side)', '外槽就是侧栏的底色，侧栏状态点的遮罩（--side）对得上');
+  assert.equal(at(tokens, '.cv.light')['--ui-page'], '#FAFAFB', '浅色外衬与侧栏为极简白');
+  assert.equal(at(tokens, '.cv.light')['--ui-canvas'], '#F3F4F6', '浅色工作区托盘为柔灰');
+  assert.equal(at(tokens, '.cv.light')['--ui-surface'], '#FFFFFF', '浅色浮卡为纯白');
+  assert.deepEqual(
+    [at(tokens, '.cv')['--ui-page'], at(tokens, '.cv')['--ui-canvas'], at(tokens, '.cv')['--ui-surface']],
+    ['#17181A', '#1B1C1F', '#232428'],
+    '深色丝绒石墨三层表面',
+  );
+  assert.equal(at(css, '.cv:not(.m) .app').background, 'var(--ui-page)', '外槽就是侧栏底色');
   const side = at(css, '.cv:not(.m) .side');
-  assert.equal(side.background, 'transparent');
-  assert.equal(side['border-right'], '0');
-  assert.equal(at(css, '.cv:not(.m) :is(.a-rail,.rp)').background, 'transparent', '右栏并进画布');
+  assert.equal(side['border-right'], '0', '方案 A v2 无硬竖框侧栏');
   assert.ok(!css.some((r) => r.selectors.some((s) => /\.cv\.m\b/u.test(s) && /\.main\b/u.test(s)) && r.decls['border-radius']), '手机不画圆角画布');
 });
 
-test('侧栏的 T 号是同色浅底彩字，选中的那个是实心底白字；颜色从 --tc 来，别处照旧实心', () => {
-  const side = rules('sidebar.css');
-  const tint = at(side, '.cv .a-side .a-tlogo .a-tbadge:not(.none)');
-  assert.match(tint.background, /color-mix\(.*var\(--tc\)/u);
-  assert.match(tint.color, /color-mix\(.*var\(--tc\)/u);
-  const on = at(side, '.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none)');
-  assert.equal(on.background, 'var(--tc)');
-  assert.equal(on.color, '#fff');
-  const light = at(side, '.cv.light .a-side .a-tlogo .a-tbadge:not(.none)');
-  assert.match(light.background, /color-mix\(.*var\(--tc\).*transparent\)/u, '和透明混，融进外槽（和白混会比外槽还亮）');
-  assert.equal(light['-webkit-font-smoothing'], 'auto', '浅底深字不削细');
-  assert.equal(at(side, '.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none)').background, 'var(--tc)');
-  assert.equal(at(rules('badge.css'), '.cv .a-tbadge').background, 'var(--tc)', '别处是实心块');
-  assert.match(readFileSync(join(cv, 'RoleAvatar.tsx'), 'utf8'), /'--tc': color/u, 'TopicBadge 把颜色放进 --tc');
+test('T 号改用方案 A v2 降饱和轻彩令牌（--ui-tid-*），无边框且双主题全过 AA', () => {
+  const badge = rules('badge.css');
+  const tbadge = at(badge, '.cv .a-tbadge');
+  assert.equal(tbadge.background, 'var(--tid-bg, var(--ui-hover-2))', 'T 号底色读降饱和轻彩令牌');
+  assert.equal(tbadge.color, 'var(--tid-fg, var(--ui-ink-2))', 'T 号字色读同色相清晰字令牌');
+  assert.equal(tbadge.border, undefined, 'T 号无硬边框');
+  const roleSrc = readFileSync(join(cv, 'RoleAvatar.tsx'), 'utf8');
+  assert.match(roleSrc, /--tid-bg/u, 'TopicBadge 绑定 --tid-bg');
+  assert.match(roleSrc, /--tid-fg/u, 'TopicBadge 绑定 --tid-fg');
 });
 
 test('输入框下沿的上下文用量有一条细进度条，过八成变橙', () => {

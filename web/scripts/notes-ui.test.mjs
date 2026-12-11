@@ -852,8 +852,7 @@ test('架构与边界源码守卫：四处 else 补齐、TipTap 彻底退役、P
   const spSrc = readCv('SplitChrome.tsx');
   assert.match(spSrc, /target\.kind === 'doc'/u, 'SplitChrome paneMetaOf 须显式处理 doc');
   assert.match(spSrc, /pane\.target\.kind === 'doc'/u, 'SplitPaneHeader 图标须显式处理 doc');
-  const swSrc = readCv('m/SwitcherSheet.tsx');
-  assert.match(swSrc, /tab\.type === 'doc'/u, 'SwitcherSheet 最近打开须显式处理 doc');
+  assert.equal(fs.existsSync(path.join(CV, 'm', 'SwitcherSheet.tsx')), false, '孤儿 SwitcherSheet.tsx 已清退');
 
   // 2. Sidebar 自动收起与复原接线
   const sideSrc = readCv('Sidebar.tsx');

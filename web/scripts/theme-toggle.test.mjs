@@ -111,7 +111,7 @@ const split = (selector) => {
   return [...parts, cur.trim()];
 };
 
-/** covey.css 里每条规则展开嵌套后的完整选择器（.cv{} 里的规则前面自动带 .cv）→ 它的声明；后写的盖前写的 */
+/** desktop-v4.css 里每条规则展开嵌套后的完整选择器 → 它的声明；后写的盖前写的 */
 const cssAt = async (selector) => {
   const { default: postcss } = await import('postcss');
   const out = [];
@@ -120,8 +120,8 @@ const cssAt = async (selector) => {
     if (r.parent?.type !== 'rule') return own;
     return full(r.parent).flatMap((o) => own.map((s) => (s.includes('&') ? s.replaceAll('&', o) : `${o} ${s}`)));
   };
-  postcss.parse(read('covey.css')).walkRules((r) => {
-    if (r.parent?.type === 'atrule') return; // 媒体查询里的不算常态
+  postcss.parse(read('desktop-v4.css')).walkRules((r) => {
+    if (r.parent?.type === 'atrule' && r.parent.name !== 'layer') return; // 媒体查询里的不算常态
     const decls = {};
     r.each((d) => { if (d.type === 'decl') decls[d.prop] = d.value; });
     out.push({ selectors: full(r), decls });
@@ -131,20 +131,18 @@ const cssAt = async (selector) => {
 
 test('样式：盖过 .cv button 的 color:inherit，有悬停和键盘焦点；收起的侧栏竖排、点按区 40px', async () => {
   const base = await cssAt('.cv .theme-tg');
-  assert.equal(base.color, 'var(--t3)', '.cv .theme-tg（两个类）压过 .cv button（一类一元素）的 color:inherit');
+  assert.equal(base.color, 'var(--ui-ink-2)', '.cv .theme-tg（两个类）压过 .cv button（一类一元素）的 color:inherit');
   assert.equal(base.border, '0');
   assert.equal(base.width, '32px');
-  assert.deepEqual(await cssAt('.cv .cv .theme-tg'), {}, '.cv{} 嵌套块里的规则不再自带 .cv（否则成了 .cv .cv，一条都不生效）');
-  assert.equal((await cssAt('.cv .theme-tg:hover')).color, 'var(--t1)');
-  assert.equal((await cssAt('.cv .theme-tg:focus-visible')).outline, '2px solid var(--a1)');
-  assert.equal((await cssAt('.cv .sidefoot .theme-tg'))['margin-left'], 'auto', '侧栏底部靠右，头像前面');
-  const mini = await cssAt('.cv .side.mini .sidefoot');
-  assert.equal(mini['flex-direction'], 'column', '收起的侧栏 56px 宽，竖排');
+  assert.deepEqual(await cssAt('.cv .cv .theme-tg'), {}, '不含多余嵌套 .cv .cv');
+  assert.equal((await cssAt('.cv .theme-tg:hover')).color, 'var(--ui-ink)');
+  assert.equal((await cssAt('.cv .theme-tg:focus-visible')).outline, '2px solid var(--ui-ring)');
+  assert.equal((await cssAt('.cv:not(.m) .sidefoot .theme-tg'))['margin-left'], 'auto', '侧栏底部靠右，头像前面');
+  const mini = await cssAt('.cv:not(.m) .side.a-side.mini .sidefoot');
+  assert.equal(mini['flex-direction'], 'column', '收起的侧栏竖排');
   assert.equal(mini.height, 'auto');
-  const miniBtn = await cssAt('.cv .side.mini .sidefoot .theme-tg');
+  const miniBtn = await cssAt('.cv:not(.m) .side.a-side.mini .sidefoot .theme-tg');
   assert.equal(miniBtn.order, '-1', '叠在设置上面');
-  const miniTap = await cssAt('.cv .side.mini .sidefoot .theme-tg');
-  assert.equal(miniTap.width, '40px');
-  assert.equal(miniTap.height, '40px');
-  assert.deepEqual(await cssAt('.cv .mtop .theme-tg'), {}, '手机顶栏不再放切换按钮（T1022）');
+  assert.equal(miniBtn.width, '40px');
+  assert.equal(miniBtn.height, '40px');
 });

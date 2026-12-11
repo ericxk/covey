@@ -12,11 +12,11 @@ const twMerge = extendTailwindMerge({
     theme: {
       color: [
         'page', 'canvas', 'surface', 'inset', 'field', 'hover', 'hover-2', 'line', 'line-strong', 'ink', 'ink-2', 'ink-3',
-        'placeholder', 'brand', 'brand-hover', 'brand-fg', 'brand-tint', 'brand-ink', 'pri', 'pri-fg', 'danger', 'danger-fg',
+        'placeholder', 'brand', 'brand-hover', 'brand-fg', 'brand-tint', 'brand-ink', 'owner-bg', 'owner-line', 'pri', 'pri-fg', 'danger', 'danger-fg',
         'ok', 'ok-ink', 'ok-tint', 'warn', 'warn-ink', 'warn-tint', 'err', 'err-ink', 'err-tint',
       ],
       shadow: ['hairline', 'btn', 'card', 'raised', 'overlay', 'filled'],
-      radius: ['chip', 'ctl', 'card'],
+      radius: ['chip', 'ctl', 'card', 'capsule'],
       ease: ['ui', 'ui-slide'],
     },
   },

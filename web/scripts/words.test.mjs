@@ -56,9 +56,8 @@ test('看板停推时不说“已同步”“暂无待处理”，页底时间�
   assert.match(board, /staleWords\(syncedAtIso/u);
   assert.match(board, /const syncedAtIso: string \| null = useSyncedAt\(\);/u);
   assert.match(board, /stale \|\| \(desktop \? '已同步' : ''\)/u);
-  const css = readFileSync(join(CV, 'unify.css'), 'utf8');
-  assert.match(css, /\.nb-updated\.stale\{color:var\(--t3\)\}/u);
-  assert.match(css, /\.nb-synced\.stale\{color:var\(--t3\)\}/u);
+  const css = readFileSync(join(CV, 'board-v4.css'), 'utf8');
+  assert.match(css, /\.nb-updated\.stale,\s*\.cv \.nb-synced\.stale\s*\{\s*color:\s*var\(--ui-ink-3\);/u);
 });
 
 /* ---------- P1-C2：发件的一套说法 ---------- */

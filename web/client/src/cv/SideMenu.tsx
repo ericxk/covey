@@ -2,7 +2,7 @@
  *  专项行支持只看此组、新建话题、原地改名、更换头像、新标签页打开与复制链接。菜单在侧栏这一层只画一个，行只声明开菜单与改名状态。 */
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, RotateCw, Smile } from 'lucide-react';
 import { toast } from 'sonner';
@@ -194,11 +194,15 @@ export const SideMenu: React.FC = () => {
   const m: Menu | null = useSyncExternalStore(subscribe, () => menu);
   const qc = useQueryClient();
   const nav = useNavigate();
+  const loc = useLocation();
   const { data: snap } = useSnapshot();
   const caps = useActionCaps();
   const pin = usePinTopic();
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  useEffect(() => {
+    closeMenu();
+  }, [loc.pathname]);
   useLayoutEffect(() => {
     if (!m) {
       setPos(null);

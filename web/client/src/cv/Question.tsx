@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
-import { Check, ChevronDown, ChevronRight, CircleHelp } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react';
 import { toast } from 'sonner';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
@@ -333,8 +333,7 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
     type="button"
     disabled={disabled}
     aria-pressed={on}
-    className="btn sm"
-    style={on ? { borderColor: 'var(--a1)', color: 'var(--t1)', background: 'color-mix(in srgb,var(--a1) 10%,var(--s1))' } : { color: 'var(--t2)' }}
+    className={`btn sm q-lesser-btn${on ? ' is-on' : ''}`}
     onClick={onClick}
   >
     {on ? <><Check size={12} aria-hidden="true" />{' '}</> : null}
@@ -342,15 +341,32 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
   </button>
 );
 
-/** 话题页里的问题面板：编号选项、推荐标、背景，每题可以自己写或不回答；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
+/** 话题页里的问题面板：无内框柔浮卡、滑移选项、多题竖滑翻题与页码滚动；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
 export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ form, text, onWrite, onSubmitted, readonly = false }) => {
-  const desktop: boolean = useIsDesktop();
   const holdMut = useSendOutbox();
   const [folded, setFolded] = useState<boolean>(false);
   const [peekToken, setPeekToken] = useState<string>('');
   const [heldToken, setHeldToken] = useState<string>('');
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
+  const [stepState, setStepState] = useState<{ token: string; index: number; showAll: boolean }>({ token: '', index: 0, showAll: false });
+  const advanceTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
+  }, []);
   const question: QuestionView | null = form.question;
+  const activeToken: string = question?.token ?? '';
+  const totalQ: number = question?.questions.length ?? 0;
+  const multiQ: boolean = totalQ > 1;
+  const rawStep: number = stepState.token === activeToken ? stepState.index : 0;
+  const showAll: boolean = stepState.token === activeToken ? stepState.showAll : false;
+  const stepIdx: number = totalQ > 0 ? Math.max(0, Math.min(rawStep, totalQ - 1)) : 0;
+  useEffect(() => {
+    if (!form.nudged || !question || question.questions.length <= 1 || showAll) return;
+    const firstMissing: number = question.questions.findIndex((q: QuestionItem) => !form.answered(q));
+    if (firstMissing >= 0 && firstMissing !== stepIdx) {
+      setStepState({ token: activeToken, index: firstMissing, showAll: false });
+    }
+  }, [form.nudged, form, question, showAll, stepIdx, activeToken]);
   if (!question) return null;
   if (question.state !== 'open') return <AsidePanel form={form} />;
   const heldHere: boolean = heldToken === question.token;
@@ -372,20 +388,20 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         ? '已请求停止话题'
         : '已提交回答';
     return (
-      <div className="qc" data-testid="question-submitted-fold" aria-label={foldHead} style={{ borderColor: 'var(--line)', boxShadow: 'none' }}>
-        <div className="qh" style={{ color: 'var(--t2)' }}>
-          <Check style={{ width: 14, height: 14, color: 'var(--a1)' }} />
+      <div className="qc qc-muted" data-testid="question-submitted-fold" aria-label={foldHead}>
+        <div className="qh qh-muted">
+          <Check className="qh-ic-ok" aria-hidden="true" />
           <span>{foldHead}</span>
-          <span className="t3" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 400 }}>
+          <span className="t3 qh-preview">
             {question.questions[0]?.question ?? ''}
           </span>
           <button
             type="button"
+            className="qh-toggle"
             aria-expanded="false"
             onClick={() => setPeekToken(question.token)}
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 2, background: 'none', border: 0, cursor: 'pointer', color: 'inherit', fontSize: 12 }}
           >
-            查看原题 <ChevronRight style={{ width: 13, height: 13 }} />
+            查看原题 <ChevronRight className="qh-chev" aria-hidden="true" />
           </button>
         </div>
         <PhaseLine form={form} />
@@ -394,138 +410,188 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
   }
   if (folded) {
     return (
-      <button type="button" className="qc" aria-expanded="false" onClick={() => setFolded(false)} style={{ display: 'flex', alignItems: 'center', gap: 8, width: '100%', cursor: 'pointer', color: 'var(--wait)', fontSize: 12, textAlign: 'left' }}>
-        <CircleHelp style={{ width: 14, height: 14 }} />
+      <button type="button" className="qc qc-folded-btn" aria-expanded="false" onClick={() => setFolded(false)}>
+        <CircleHelp className="qh-ic-wait" aria-hidden="true" />
         <span>等你 · 要你定 · 展开</span>
-        <span className="t3" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{question.questions[0]?.question ?? ''}</span>
-        <ChevronRight style={{ width: 14, height: 14 }} />
+        <span className="t3 qh-preview">{question.questions[0]?.question ?? ''}</span>
+        <ChevronRight className="qh-chev" aria-hidden="true" />
       </button>
     );
   }
+  const setStep = (next: number): void =>
+    setStepState({ token: activeToken, index: Math.max(0, Math.min(next, totalQ - 1)), showAll: false });
+  const toggleShowAll = (): void =>
+    setStepState({ token: activeToken, index: stepIdx, showAll: !showAll });
+  const renderQuestionItem = (q: QuestionItem, qi: number): React.ReactElement => {
+    const c: Choice = form.choice(q);
+    const flag: boolean = form.nudged && !form.single && !form.answered(q);
+    const box: boolean = !form.single && !c.skip && (free(q) || c.other);
+    const answerBox: React.ReactNode = box ? (
+      <textarea
+        className={`qa${free(q) ? ' is-free' : ''}${flag ? ' is-missing' : ''}`}
+        rows={2}
+        disabled={locked}
+        value={c.typed}
+        onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => form.type(q, e.target.value)}
+        placeholder={free(q) ? '这道题的回答' : '选项都不合适时，在这里写你的回答'}
+        aria-label={`第 ${qi + 1} 题的回答`}
+      />
+    ) : null;
+    return (
+      <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
+        {q.header ? <div className="mini-note">{q.header}</div> : null}
+        <div className="qt">
+          {multiQ ? `${qi + 1}. ` : ''}
+          {q.question}
+          {q.multiple ? <span className="t3 q-multi">（可多选）</span> : null}
+          {flag ? <span className="q-flag"> · 还没处理</span> : null}
+        </div>
+        {q.context ? <div className="t3 q-ctx">背景：{q.context}</div> : null}
+        {free(q) ? null : (
+          <GlideMenu className="opts">
+            {q.options.map((o: QuestionOption, i: number) => {
+              const on: boolean = c.picked.includes(o.label);
+              return (
+                <button
+                  type="button"
+                  key={o.label}
+                  data-glide-row=""
+                  disabled={locked}
+                  aria-pressed={on}
+                  className={`opt${on ? ' sel' : ''}`}
+                  onClick={() => {
+                    form.pick(q, o);
+                    if (form.single) {
+                      onWrite();
+                      return;
+                    }
+                    if (!q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
+                      if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
+                      advanceTimerRef.current = window.setTimeout(() => {
+                        advanceTimerRef.current = null;
+                        setStepState((cur) => (
+                          cur.token === activeToken && !cur.showAll && cur.index === qi
+                            ? { ...cur, index: qi + 1 }
+                            : cur
+                        ));
+                      }, 180);
+                    }
+                  }}
+                >
+                  <span className="n">{i + 1}</span>
+                  <span className="q-opt-body">
+                    {cleanLabel(o)}
+                    {o.description ? <span className="t3 q-opt-desc">{o.description}</span> : null}
+                  </span>
+                  {isRec(o) ? <span className="tag rec">推荐</span> : null}
+                </button>
+              );
+            })}
+          </GlideMenu>
+        )}
+        {free(q) ? answerBox : null}
+        <div className="q-lesser">
+          {free(q) ? null : (
+            <Lesser
+              on={c.other}
+              label={OWN_LABEL}
+              disabled={locked}
+              onClick={() => {
+                form.writeOwn(q);
+                if (form.single) onWrite();
+              }}
+            />
+          )}
+          <Lesser
+            on={c.skip}
+            label={SKIP_LABEL}
+            disabled={locked}
+            onClick={() => {
+              form.skipOne(q);
+              if (form.single) onWrite();
+            }}
+          />
+        </div>
+        {free(q) ? null : answerBox}
+      </div>
+    );
+  };
   return (
     <div className="qc" aria-label="等你 · 要你定">
       <div className="qh">
-        <CircleHelp />
-        等你 · 要你定
-        {question.questions.length > 1 ? <span className="t3">· {question.questions.length} 道题</span> : null}
-        <span style={{ flex: 1 }} />
+        <CircleHelp aria-hidden="true" />
+        <span>等你 · 要你定</span>
+        {multiQ ? (
+          <span className="t3 qh-count">
+            · 共 {totalQ} 题
+          </span>
+        ) : null}
+        <span className="qh-grow" />
+        {multiQ ? (
+          <button
+            type="button"
+            className="qh-toggle"
+            data-testid="question-toggle-all"
+            onClick={toggleShowAll}
+          >
+            {showAll ? '逐题作答' : '展开全部'}
+          </button>
+        ) : null}
         <button
           type="button"
+          className="qh-toggle"
           aria-expanded="true"
           aria-label="收起问题"
           onClick={() => {
             if (peekOpen) setPeekToken('');
             else setFolded(true);
           }}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, background: 'none', border: 0, cursor: 'pointer', color: 'inherit', fontSize: 12 }}
         >
-          收起 <ChevronDown style={{ width: 13, height: 13 }} />
+          收起 <ChevronDown className="qh-chev" aria-hidden="true" />
         </button>
       </div>
-      {question.questions.map((q: QuestionItem, qi: number) => {
-        const c: Choice = form.choice(q);
-        const flag: boolean = form.nudged && !form.single && !form.answered(q);
-        const box: boolean = !form.single && !c.skip && (free(q) || c.other);
-        // 自己写的回答框：没有选项的题在“不回答此题”上面，有选项的题在下面
-        const answerBox: React.ReactNode = box ? (
-              <textarea
-                className="qa"
-                rows={2}
-                disabled={locked}
-                value={c.typed}
-                onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => form.type(q, e.target.value)}
-                placeholder={free(q) ? '这道题的回答' : '选项都不合适时，在这里写你的回答'}
-                aria-label={`第 ${qi + 1} 题的回答`}
-                style={{ marginTop: free(q) ? 0 : 6, ...(flag ? { borderColor: 'var(--wait)' } : {}) }}
-              />
-        ) : null;
-        return (
-          <div key={q.id} data-missing={flag ? '1' : undefined} style={{ marginBottom: 8 }}>
-            {q.header ? <div className="mini-note">{q.header}</div> : null}
-            <div className="qt" style={{ whiteSpace: 'pre-wrap' }}>
-              {question.questions.length > 1 ? `${qi + 1}. ` : ''}
-              {q.question}
-              {q.multiple ? <span className="t3" style={{ fontWeight: 400, fontSize: 12 }}>（可多选）</span> : null}
-              {flag ? <span style={{ color: 'var(--wait)', fontWeight: 400, fontSize: 12 }}> · 还没处理</span> : null}
+      {multiQ && !showAll ? (
+        <>
+          <SlideSwap index={stepIdx} className="q-slide">
+            {renderQuestionItem(question.questions[stepIdx], stepIdx)}
+          </SlideSwap>
+          <div className="q-stepper" data-testid="question-stepper">
+            <span className="q-step-counter">
+              <Odometer value={`${stepIdx + 1}/${totalQ}`} />
+              <span className="t3">
+                {form.missing === 0 ? ' · 已全部作答' : ` · 还剩 ${form.missing} 题`}
+              </span>
+            </span>
+            <div className="q-step-nav">
+              <button
+                type="button"
+                className="btn sm"
+                disabled={stepIdx <= 0}
+                data-testid="question-prev-btn"
+                onClick={() => setStep(stepIdx - 1)}
+              >
+                <ChevronLeft aria-hidden="true" /> 上一题
+              </button>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={stepIdx >= totalQ - 1}
+                data-testid="question-next-btn"
+                onClick={() => setStep(stepIdx + 1)}
+              >
+                下一题 <ChevronRight aria-hidden="true" />
+              </button>
             </div>
-            {q.context ? <div className="t3" style={{ fontSize: 12, margin: '0 0 6px' }}>背景：{q.context}</div> : null}
-            {free(q) ? null : (
-            <div className="opts">
-              {q.options.map((o: QuestionOption, i: number) => {
-                const on: boolean = c.picked.includes(o.label);
-                return (
-                  <button
-                    type="button"
-                    key={o.label}
-                    disabled={locked}
-                    aria-pressed={on}
-                    className={`opt${on ? ' sel' : ''}`}
-                    style={desktop ? { height: 'auto', minHeight: 32, padding: '6px 10px' } : undefined}
-                    onClick={() => {
-                      form.pick(q, o);
-                      if (form.single) onWrite();
-                    }}
-                  >
-                    <span className="n">{i + 1}</span>
-                    <span>
-                      {cleanLabel(o)}
-                      {o.description ? <span className="t3" style={{ display: 'block', fontSize: 12 }}>{o.description}</span> : null}
-                    </span>
-                    {/* 徽标在选项的第三列（tags.css），不占文字的位置，也不随文字长短被压窄 */}
-                    {isRec(o) ? <span className="tag rec">推荐</span> : null}
-                  </button>
-                );
-              })}
-            </div>
-            )}
-            {free(q) ? answerBox : null}
-            <div className="q-lesser" style={desktop ? { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 } : undefined}>
-              {free(q) ? null : (
-                <Lesser
-                  on={c.other}
-                  label={OWN_LABEL}
-                  disabled={locked}
-                  onClick={() => {
-                    form.writeOwn(q);
-                    if (form.single) onWrite();
-                  }}
-                />
-              )}
-              <Lesser
-                on={c.skip}
-                label={SKIP_LABEL}
-                disabled={locked}
-                onClick={() => {
-                  form.skipOne(q);
-                  if (form.single) onWrite();
-                }}
-              />
-            </div>
-            {free(q) ? null : answerBox}
           </div>
-        );
-      })}
+        </>
+      ) : (
+        question.questions.map((q: QuestionItem, qi: number) => renderQuestionItem(q, qi))
+      )}
       {form.nudged && form.missing > 0 ? (
-        <div className="t3" style={{ fontSize: 12, margin: '2px 0 0' }}>还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
+        <div className="t3 q-missing-tip">还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
       ) : null}
       {autoHint ? (
-        <div
-          data-testid="question-auto-advance-bar"
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 8,
-            fontSize: 12,
-            color: 'var(--t2)',
-            padding: '6px 10px',
-            marginBottom: 8,
-            borderRadius: 6,
-            background: 'color-mix(in srgb, var(--wait) 8%, var(--s1))',
-            border: '1px solid color-mix(in srgb, var(--wait) 24%, var(--line))',
-          }}
-        >
+        <div className="q-auto-bar" data-testid="question-auto-advance-bar">
           <span>{autoHint}</span>
           {question.auto_advance_holdable && !heldHere && !readonly ? (
             <button
@@ -546,7 +612,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
           ) : null}
         </div>
       ) : null}
-      <div className="qf" style={{ flexWrap: 'wrap' }}>
+      <div className="qf">
         <button
           type="button"
           className="btn pri"
@@ -597,17 +663,17 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
             不处理
           </button>
         ) : null}
-        <span style={{ flex: 1 }} />
+        <span className="qh-grow" />
         {confirmStop ? (
-          <span role="alertdialog" aria-label="确认停止" style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+          <span role="alertdialog" aria-label="确认停止" className="qf-stop-confirm">
             确认停止当前话题？
-            <button type="button" className="btn" disabled={form.pending} style={{ color: 'var(--fail)' }} onClick={() => { setConfirmStop(false); form.stop(); }}>
+            <button type="button" className="btn qf-danger" disabled={form.pending} onClick={() => { setConfirmStop(false); form.stop(); }}>
               停止
             </button>
             <button type="button" className="btn" onClick={() => setConfirmStop(false)}>取消</button>
           </span>
         ) : (
-          <button type="button" className="btn" disabled={locked} style={{ color: 'var(--fail-t, var(--fail))' }} onClick={() => setConfirmStop(true)}>
+          <button type="button" className="btn qf-danger" disabled={locked} onClick={() => setConfirmStop(true)}>
             停止话题
           </button>
         )}
@@ -619,14 +685,14 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
 
 /** 动作发出后的一行：没办成的原因、已发出等 Covey、超时等 Covey 确认、已执行 */
 const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
-  if (form.phase === 'failed') return <div role="alert" style={{ color: 'var(--fail)', fontSize: 12, marginTop: 6 }}>{opWords(form.unsent ? 'unsent' : 'failed', form.failedMsg)}，可以再试一次</div>;
-  if (form.phase === 'sending') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('sending')}</div>;
-  if (form.phase === 'sent' && form.awaitingConfirm) return <div role="status" className="t3" title={opWords('timeout')} style={{ fontSize: 12, marginTop: 6 }}>{AWAITING_CONFIRM_WORD}</div>;
-  if (form.phase === 'sent') return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{opWords('waiting')}</div>;
+  if (form.phase === 'failed') return <div role="alert" className="q-phase q-phase-err">{opWords(form.unsent ? 'unsent' : 'failed', form.failedMsg)}，可以再试一次</div>;
+  if (form.phase === 'sending') return <div role="status" className="t3 q-phase">{opWords('sending')}</div>;
+  if (form.phase === 'sent' && form.awaitingConfirm) return <div role="status" className="t3 q-phase" title={opWords('timeout')}>{AWAITING_CONFIRM_WORD}</div>;
+  if (form.phase === 'sent') return <div role="status" className="t3 q-phase">{opWords('waiting')}</div>;
   if (form.phase !== 'done') return null;
   const words: string = form.act === 'aside' ? '已暂不处理，等待刷新' : form.act === 'restore' ? '已撤销，等待刷新'
     : form.act === 'stop' ? '已请求停止，题一并收掉' : '已提交，等待刷新';
-  return <div role="status" className="t3" style={{ fontSize: 12, marginTop: 6 }}>{words}</div>;
+  return <div role="status" className="t3 q-phase">{words}</div>;
 };
 
 /** 点了“不处理”、话题下一轮还没带走的题：一行说明和“撤销”（同飞书卡上的撤销） */
@@ -635,16 +701,16 @@ const AsidePanel: React.FC<{ form: QuestionForm }> = ({ form }) => {
   if (!question || !question.restorable) return null;
   const busy: boolean = form.pending || (form.act === 'restore' && (form.phase === 'sending' || form.phase === 'sent' || form.phase === 'done'));
   return (
-    <div className="qc" aria-label="暂不处理的问题" style={{ borderColor: 'var(--line)', boxShadow: 'none' }}>
-      <div className="qh" style={{ color: 'var(--t2)' }}>
-        <CircleHelp />
-        {hm(question.closed_at)}已暂不处理 · {question.questions.length} 道题
-        <span style={{ flex: 1 }} />
+    <div className="qc qc-muted" aria-label="暂不处理的问题">
+      <div className="qh qh-muted">
+        <CircleHelp aria-hidden="true" />
+        <span>{hm(question.closed_at)}已暂不处理 · {question.questions.length} 道题</span>
+        <span className="qh-grow" />
         <button type="button" className="btn" disabled={busy} onClick={() => form.restore()}>
           撤销
         </button>
       </div>
-      <div className="t3" style={{ fontSize: 12, marginTop: 4 }}>
+      <div className="t3 q-aside-note">
         这些题已标记为跳过，会在下一轮开始时告知模型；此前可随时撤销。
         {question.questions[0] ? ` 第一题：${question.questions[0].question.length > 40 ? `${question.questions[0].question.slice(0, 40)}…` : question.questions[0].question}` : ''}
       </div>

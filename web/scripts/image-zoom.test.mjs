@@ -440,7 +440,7 @@ test('AvatarLightbox、79 高清头像池与默认不拦截导航契约：全量
   assert.match(proj, /<RoleAvatar name=\{p\.avatar\} size=\{avSize\} zoom zoomLabel=/u, '不可编辑态专项页头头像也须显式开启放大');
 
   const sheet = fs.readFileSync(path.join(CV_DIR, 'm', 'Sheet.tsx'), 'utf8');
-  assert.match(sheet, /isDialogCoveredByHigherModal\(ref\.current\)/u, '底层 Sheet 按 Esc 须避让叠在上方的灯箱或 ⌘K');
+  assert.match(sheet, /isDialogCoveredByHigherModal\(popupRef\.current\)/u, '底层 Sheet 按 Esc 须避让叠在上方的灯箱或 ⌘K');
 
   const shell = fs.readFileSync(path.join(CV_DIR, 'Shell.tsx'), 'utf8');
   assert.match(shell, /<AvatarLightbox \/>/u, 'Shell 必须挂载 AvatarLightbox');

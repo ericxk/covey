@@ -2,7 +2,7 @@
 import React from 'react';
 import { UserRound } from 'lucide-react';
 import { avatarLabel, openAvatarZoom } from './AvatarLightbox';
-import { topicColor } from './look.gen';
+import { topicColor, topicIndex } from './look.gen';
 import './badge.css';
 
 const thumbs: Record<string, string> = import.meta.glob<string>('./avatars/*.webp', { eager: true, query: '?url&no-inline', import: 'default' });
@@ -77,11 +77,24 @@ export const RoleAvatar: React.FC<{
   );
 };
 
-/** 话题头像（和飞书私聊区一样，covey docs/ui.md“话题头像”）：自己的 T 号，白色粗体放在话题自己的颜色上；没有号码时是一个灰的“T”。
- *  颜色经 --tc 交给样式表（badge.css 画实心底；侧栏一列几十个，sidebar.css 改画浅底彩字） */
+/** 话题 T 号轻彩胶囊（方案 A v2）：沿用与飞书卡片一致的 12 色色相（topicIndex），淡底配同色相高可读字色；没有号码时灰底「T」。 */
 export const TopicBadge: React.FC<{ number: number | null | undefined }> = ({ number }) => {
+  const idx: number = topicIndex(number);
   const color: string | null = topicColor(number);
-  return color
-    ? <span className="a-tbadge" style={{ '--tc': color } as React.CSSProperties} aria-hidden="true">T{number}</span>
+  return idx >= 0 && color
+    ? (
+      <span
+        className="a-tbadge"
+        data-tid-idx={idx}
+        style={{
+          '--tc': color,
+          '--tid-bg': `var(--ui-tid-${idx}-bg)`,
+          '--tid-fg': `var(--ui-tid-${idx}-fg)`,
+        } as React.CSSProperties}
+        aria-hidden="true"
+      >
+        T{number}
+      </span>
+    )
     : <span className="a-tbadge none" aria-hidden="true">T</span>;
 };

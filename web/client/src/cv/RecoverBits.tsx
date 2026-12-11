@@ -168,7 +168,12 @@ export const RecoverActions: React.FC<{
           </span>
         ) : null}
         <Sheet open={more && !done} onClose={() => setMore(false)} title="还能怎么处理">
-          <div className="rc-sheet">
+          <div
+            className="rc-sheet"
+            onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+              if ((e.target as Element).closest('a')) setMore(false);
+            }}
+          >
             {rest.map((b: RecoverButton) => (
               <button type="button" key={b.key} className="btn rc-srow" disabled={op.busy} onClick={() => { setMore(false); press(b); }}>{b.label}</button>
             ))}

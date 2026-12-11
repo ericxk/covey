@@ -86,7 +86,7 @@ test('改后：每张样式表开头都是那句声明且零未进层规则，�
 
 test('PostCSS 插件：旧样式表包进 legacy，第三方样式包进 components，声明写在最前面', async () => {
   const run = (css, from) => postcss([wrapLegacyLayer, wrapVendorLayer, layerOrder]).process(css, { from }).then((r) => r.css);
-  const legacy = await run('.cv .x{padding:4px}', join(SRC, 'cv', 'covey.css'));
+  const legacy = await run('.cv .x{padding:4px}', join(SRC, 'cv', 'settings.css'));
   assert.equal(legacy, `@layer ${DECLARED.join(', ')};@layer legacy{.cv .x{padding:4px}}`);
   assert.deepEqual(layersIn(legacy), DECLARED);
   const charset = await run('@charset "utf-8";@layer ui{.cv .y{margin:0}}', join(SRC, 'cv', 'm', 'new.css'));

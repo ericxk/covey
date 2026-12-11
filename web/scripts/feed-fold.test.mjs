@@ -180,5 +180,5 @@ test('接线：回看窗口、看历史时来新组、图片、画布、运行�
   assert.match(canvas, /measuredHeights\.get\(heightKey\)/u);
   assert.match(canvas, /rememberHeight\(heightKeyRef\.current, h\)/u);
   assert.match(src('Waterfall.tsx'), /onCardToggle\?\.\(next\);/u);
-  assert.match(src('chatTurn.tsx'), /collapsible=\{true\}\n\s*onCardToggle=\{setOpen\}/u);
+  assert.match(src('chatTurn.tsx'), /collapsible=\{true\}[\s\S]{0,120}onCardToggle=\{handleLiveCardToggle\}/u);
 });

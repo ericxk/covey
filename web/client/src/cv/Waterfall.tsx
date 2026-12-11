@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronRight, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
+import { StatusBadge } from '@/components/ui/badge';
+import { Fold } from '@/components/ui/motion';
 import type { StepView, StepsFetchResult, TurnProgressNote } from '@shared/api.interface';
 import { fetchTurnSteps } from '@client/src/api/workbench';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
@@ -149,12 +151,14 @@ const StepRow = React.memo(function StepRow({
   totalSteps,
   maxDur,
   expanded,
+  staggerIndex,
   onToggle,
 }: {
   item: ProcessStepItem;
   totalSteps: number;
   maxDur: number;
   expanded: boolean;
+  staggerIndex?: number;
   onToggle: (key: string) => void;
 }) {
   const { step, parts, dur, running, slow, failed } = item;
@@ -163,7 +167,11 @@ const StepRow = React.memo(function StepRow({
   const fullName: string = parts.name.startsWith('…/') && parts.more ? parts.more : parts.name;
   const extraCmd: string = parts.more && !(parts.name.startsWith('…/') && parts.more) ? parts.more : '';
   return (
-    <div className="ps-sitem" data-step-index={item.index}>
+    <div
+      className="ps-sitem"
+      data-step-index={item.index}
+      style={staggerIndex !== undefined ? ({ '--i': staggerIndex } as React.CSSProperties) : undefined}
+    >
       <button
         type="button"
         className={`ps-srow${running ? ' is-live' : ''}${failed ? ' fail' : ''}${expanded ? ' on' : ''}`}
@@ -171,10 +179,17 @@ const StepRow = React.memo(function StepRow({
         onClick={() => onToggle(item.key)}
       >
         <span className="ps-sico" aria-hidden="true">
-          {running ? <Dot tone="running" /> : (ICON[step.kind] ?? ICON.other)}
+          {failed ? (
+            <StatusBadge status="failed" className="ps-st-badge" label="出错" />
+          ) : running ? (
+            <StatusBadge status="running" className="ps-st-badge" label="运行中" />
+          ) : (
+            ICON[step.kind] ?? ICON.other
+          )}
         </span>
         <span className="ps-sname">
-          {parts.name}
+          {parts.verb ? <span className="ps-sverb">{parts.verb}</span> : null}
+          <span className="ps-sname-chip">{parts.name}</span>
           {parts.tag ? <span className="ps-stag">{parts.tag}</span> : null}
         </span>
         <span className="ps-sbar" aria-hidden="true">
@@ -395,6 +410,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const hasNarrative: boolean = model.mode === 'narrative' && model.chapters.some((c: ProcessChapter) => !!c.text);
   const [cardOpen, setCardOpen] = useState<boolean>(() => !collapsible || hasNarrative);
+  const [everExpanded, setEverExpanded] = useState<boolean>(() => !collapsible || hasNarrative);
+  useEffect(() => {
+    if (cardOpen) setEverExpanded(true);
+  }, [cardOpen]);
   const [userToggledCard, setUserToggledCard] = useState<boolean>(false);
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [chapterLimit, setChapterLimit] = useState<number>(CHAPTERS_PAGE_SIZE);
@@ -755,8 +774,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
         ) : null}
       </div>
 
-      {cardOpen && canExpandBody ? (
-        <div className="ps-body" data-testid={live ? 'live-progress-notes' : 'process-stream-body'}>
+      {canExpandBody ? (
+        <Fold open={cardOpen} className="ps-body-fold">
+          {cardOpen || everExpanded ? (
+          <div className="ps-body" data-testid={live ? 'live-progress-notes' : 'process-stream-body'}>
           {model.truncated ? (() => {
             const plainTruncIdle: boolean = fetchState.status === 'idle' && !merged.gap && !(opsKnown && !supportsFetch && !!cacheKey);
             const mobileInlineMerged: boolean = !desktop && plainTruncIdle && foldPlan.mergedIntoTrunc;
@@ -1028,14 +1049,15 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                   </button>
                                 </div>
                               ) : null}
-                              <div className="ps-slist">
-                                {chSteps.shown.map((item: ProcessStepItem) => (
+                              <div className={`ps-slist${live && chSteps.shown.length <= 8 ? ' ui-stagger' : ''}`}>
+                                {chSteps.shown.map((item: ProcessStepItem, idx: number) => (
                                   <StepRow
                                     key={item.key}
                                     item={item}
                                     totalSteps={model.totalSteps}
                                     maxDur={model.maxStepDur}
                                     expanded={openStepKey === item.key}
+                                    staggerIndex={live && chSteps.shown.length <= 8 ? idx : undefined}
                                     onToggle={toggleStep}
                                   />
                                 ))}
@@ -1115,14 +1137,15 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   收起较早步骤
                 </button>
               ) : null}
-              <div className="ps-slist">
-                {plainSlice.shown.map((item: ProcessStepItem) => (
+              <div className={`ps-slist${live && plainSlice.shown.length <= 8 ? ' ui-stagger' : ''}`}>
+                {plainSlice.shown.map((item: ProcessStepItem, idx: number) => (
                   <StepRow
                     key={item.key}
                     item={item}
                     totalSteps={model.totalSteps}
                     maxDur={model.maxStepDur}
                     expanded={openStepKey === item.key}
+                    staggerIndex={live && plainSlice.shown.length <= 8 ? idx : undefined}
                     onToggle={toggleStep}
                   />
                 ))}
@@ -1131,7 +1154,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
           )}
 
           {footer ? <div className="ps-foot">{footer}</div> : null}
-        </div>
+          </div>
+          ) : null}
+        </Fold>
       ) : null}
     </div>
   );

@@ -31,7 +31,7 @@
 .rm-pic .a-avatar{display:block;border-radius:50%;object-fit:cover}
 .cv .msg>.who .rm-pic .a-avatar{width:28px;height:28px}
 .cv .msg>.who .rm-av,.cv .msg>.who span.avc{width:28px;height:28px;border-radius:50%;color:#fff;font-size:12px}
-.cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 8px;border-radius:7px;color:#fff;font-size:12px}
+.cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 8px;border-radius:7px;font-size:12px}
 .rm-av.butler{background:linear-gradient(135deg,var(--a1),var(--a2))}
 .rm-av.lead{background:linear-gradient(135deg,#d08a2e,#b5651d)}
 .rm-av.topic{width:18px;height:18px;border-radius:5px;font-size:11px;background:linear-gradient(135deg,#3a8f7a,#2a6b5b);flex:none}

@@ -5,6 +5,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { Check, X } from 'lucide-react';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { PROJECT_AVATARS, type ProjectAvatarName, type SnapshotProject } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
@@ -385,17 +386,20 @@ export const ProjectAvatarPicker: React.FC = () => {
         visibility: 'hidden',
       };
 
-  return createPortal(
-    <div
-      ref={popRef}
-      className="pj-av-pop"
-      role="dialog"
-      aria-modal="false"
-      aria-label={`更换「${target.title}」的负责人头像`}
-      data-testid="project-avatar-picker"
-      tabIndex={-1}
-      style={style}
-    >
+  return (
+    <>
+      <RouteCloseGuard open={open} onClose={closeAvatarPicker} />
+      {createPortal(
+        <div
+          ref={popRef}
+          className="pj-av-pop"
+          role="dialog"
+          aria-modal="false"
+          aria-label={`更换「${target.title}」的负责人头像`}
+          data-testid="project-avatar-picker"
+          tabIndex={-1}
+          style={style}
+        >
       <div className="pj-av-head">
         <div className="pj-av-head-main">
           <b>选择负责人头像</b>
@@ -495,5 +499,7 @@ export const ProjectAvatarPicker: React.FC = () => {
       </div>
     </div>,
     portalRoot(),
+  )}
+    </>
   );
 };

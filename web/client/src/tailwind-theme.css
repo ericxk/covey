@@ -116,6 +116,8 @@
   --color-brand-fg: var(--ui-brand-fg);
   --color-brand-tint: var(--ui-brand-tint);
   --color-brand-ink: var(--ui-brand-ink);
+  --color-owner-bg: var(--ui-owner-bg);
+  --color-owner-line: var(--ui-owner-line);
   --color-pri: var(--ui-pri-bg);
   --color-pri-fg: var(--ui-pri-fg);
   --color-danger: var(--ui-danger-bg);
@@ -138,6 +140,7 @@
   --radius-chip: var(--ui-r-chip);
   --radius-ctl: var(--ui-r-ctl);
   --radius-card: var(--ui-r-card);
+  --radius-capsule: var(--ui-r-capsule);
   --ease-ui: var(--ui-ease);
   --ease-ui-slide: var(--ui-ease-slide);
 }

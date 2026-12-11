@@ -27,7 +27,7 @@ test('必做 1：负责人页占位直白无省略号、tokens 暖石占位色�
   const placeholderDefs = tokens.match(/--input-placeholder:/gu) || [];
   assert.equal(placeholderDefs.length, 2, '深浅两套暖石主题均须定义 --input-placeholder');
 
-  const dcss = read('cv/desktop-v3.css');
+  const dcss = read('cv/chat-v4.css');
   const root = postcss.parse(dcss);
   const declsOf = (sel) => {
     const out = {};

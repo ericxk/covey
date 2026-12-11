@@ -6,21 +6,6 @@
     color: var(--btn-fg);
   }
 
-  /* 5 档筛选在 375px 屏宽下一屏齐整排布，保持 44px 触控高度 */
-  .cv.m .m-filter-row {
-    padding: 0 var(--sp-2);
-    gap: 2px;
-  }
-
-  .cv.m .m-flt {
-    padding: 0 10px;
-  }
-
-  .cv.m .m-flt.is-on::after {
-    left: 10px;
-    right: 10px;
-  }
-
   /* 消息流内紧贴活跃专项下方的历史专项入口条（不再沉到上百条普通话题末尾） */
   .cv.m .m-proj-hist {
     border-top: 1px solid var(--hairline);

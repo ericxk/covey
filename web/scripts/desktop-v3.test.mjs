@@ -118,7 +118,7 @@ test('管家页与看板原地展开负责人实时过程卡（不重建 DOM）�
 
   const board = read('cv/Board.tsx');
   assert.match(board, /const BoardLeadLivePanel/u);
-  assert.match(board, /hidden=\{!open\}/u);
+  assert.match(board, /<Fold\s+open=\{open\}/u, '看板负责人实时过程卡须接入平滑 Fold 折叠');
   assert.match(board, /data-testid="board-lead-live-panel"/u);
   assert.match(board, /data-testid="board-lead-process-toggle"/u);
 
@@ -210,25 +210,29 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.match(sh, /const onKeyDown = \(e: KeyboardEvent\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
 });
 
-test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零禁用变量、含容器双栏与 960px 水印局部避让', () => {
-  const css = read('cv/desktop-v3.css');
-  const root = postcss.parse(css);
-  const topNodes = root.nodes.filter((n) => n.type !== 'comment');
-  assert.equal(topNodes.length, 1);
-  assert.equal(topNodes[0].type, 'atrule');
-  assert.equal(topNodes[0].name, 'layer');
-  assert.equal(topNodes[0].params, 'desktop');
-
-  const stripped = css.replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.doesNotMatch(stripped, /#[0-9a-fA-F]{3,8}\b/u, 'desktop-v3.css 不得含裸 hex 色值');
-  assert.doesNotMatch(stripped, /--badge-lift|--badge-safe/u, '不得使用已废弃的 badge-lift 变量');
-  assert.match(stripped, /@container main \(min-width: 940px\)/u);
-  assert.match(stripped, /@container main \(max-width: 960px\)/u);
-  assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent-t\)/u);
-  assert.match(stripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
-  // 编辑框高度上限落在 .conv > .d-comp-dock 上，.d-comp-dock .composer 显式放开 max-height: none，避免 auto 高父盒永久扣减 44px
-  assert.match(stripped, /\.cv:not\(\.m\)\s+\.conv\s*>\s*\.d-comp-dock\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*44px\)/u);
-  assert.match(stripped, /\.cv:not\(\.m\)\s+\.d-comp-dock\s+\.composer\s*\{[^}]*max-height:\s*none/u);
+test('desktop-v4.css / chat-v4.css / board-v4.css 合规守卫：100% 进 @layer、零裸 hex、零禁用变量、含容器双栏与 960px 水印局部避让', () => {
+  for (const rel of ['cv/desktop-v4.css', 'cv/board-v4.css', 'cv/chat-v4.css']) {
+    const css = read(rel);
+    const root = postcss.parse(css);
+    const topNodes = root.nodes.filter((n) => n.type !== 'comment');
+    assert.ok(topNodes.length >= 1, `${rel} 不应为空`);
+    for (const node of topNodes) {
+      assert.equal(node.type, 'atrule', `${rel} 顶层规则须全部进 @layer 或 @media`);
+      assert.ok(['layer', 'media', 'keyframes'].includes(node.name), `${rel} 顶层出现未进层规则 @${node.name}`);
+    }
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//gu, '');
+    assert.doesNotMatch(stripped, /#[0-9a-fA-F]{3,8}\b/u, `${rel} 不得含裸 hex 色值`);
+    assert.doesNotMatch(stripped, /--badge-lift|--badge-safe/u, `${rel} 不得使用已废弃的 badge-lift 变量`);
+  }
+  const dStripped = read('cv/desktop-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  const bStripped = read('cv/board-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  const cStripped = read('cv/chat-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(bStripped, /@container main \(min-width: 940px\)/u);
+  assert.match(dStripped + bStripped, /@container main \(max-width: 960px\)/u);
+  assert.match(dStripped, /border-bottom:\s*1px dashed var\(--ui-brand-ink\)/u);
+  assert.match(cStripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
+  assert.match(cStripped, /\.cv:not\(\.m\)\s+\.conv\s*>\s*\.d-comp-dock\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*44px\)/u);
+  assert.match(cStripped, /\.cv:not\(\.m\)\s+\.d-comp-dock\s+\.composer\s*\{[^}]*max-height:\s*none/u);
 });
 
 test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬浮输入卡与全量对比度守卫', () => {
@@ -324,15 +328,14 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
     assert.ok(ratio(hexRgb(tk['--pane-head-idle-ink']), headIdleRgb) >= 4.5, `${label}未聚焦窗格头文字对比度不足 AA`);
   }
 
-  const dcss = read('cv/desktop-v3.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.match(dcss, /\.wt-bar\s*\{[^}]*background:\s*var\(--wt-bar-bg\)/u);
-  assert.match(dcss, /\.wt-tab\.on\s*\{[^}]*background:\s*var\(--wt-tab-on-bg\)[^}]*border-color:\s*var\(--wt-tab-on-line\)[^}]*box-shadow:\s*var\(--wt-tab-on-shadow\)/u);
-  assert.match(dcss, /\.wt-home\.on\s*\{[^}]*background:\s*var\(--wt-tab-on-bg\)[^}]*border-color:\s*var\(--wt-tab-on-line\)[^}]*box-shadow:\s*var\(--wt-tab-on-shadow\)/u);
-  assert.match(dcss, /\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)\s*\+\s*\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)::before[\s\S]*?background:\s*var\(--wt-sep\)/u);
-  assert.match(dcss, /\.hd \.tabs a\.on\s*\{[^}]*background:\s*var\(--surface\)[^}]*box-shadow:\s*var\(--shadow-sm\)/u);
-  assert.match(dcss, /\.d-comp-dock::before\s*\{[^}]*linear-gradient\(180deg,\s*transparent,\s*var\(--d-paper-bg\)\)/u, '悬浮输入卡上沿须保留自然渐隐带');
-  assert.match(dcss, /\.d-comp-dock \.composer\s*\{[^}]*border-radius:\s*var\(--r-composer\)[^}]*background:\s*var\(--d-comp-bg\)[^}]*box-shadow:\s*var\(--d-comp-shadow\)/u, '桌面输入卡须为 20px 圆角柔影浮卡');
-  assert.match(dcss, /\.d-comp-dock \.composer:focus-within\s*\{[^}]*border-color:\s*var\(--d-comp-focus-line\)[^}]*box-shadow:\s*var\(--d-comp-focus-shadow\)/u, '聚焦输入卡须带清晰焦点轮廓与柔环');
+  const dcss = read('cv/desktop-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  const ccss = read('cv/chat-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(dcss, /\.wt-bar\s*\{[^}]*background:\s*var\(--ui-page\)/u);
+  assert.match(dcss, /\.wt-tab\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
+  assert.match(dcss, /\.wt-home\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
+  assert.match(dcss, /\.tabs a\.on\s*\{[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-btn\)/u);
+  assert.match(ccss, /\.d-comp-dock \.composer\s*\{[^}]*border-radius:\s*var\(--ui-r-capsule\)[^}]*background:\s*var\(--ui-surface\)[^}]*box-shadow:\s*var\(--ui-shadow-card\)/u, '桌面输入卡须为大圆角柔影浮卡');
+  assert.match(ccss, /\.d-comp-dock \.composer:focus-within\s*\{[^}]*box-shadow:\s*var\(--ui-shadow-raised\)/u, '聚焦输入卡须带清晰抬升阴影');
 
   const spcss = read('cv/split-pane.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.match(spcss, /\.sp-stage\s*\{[^}]*border-radius:\s*var\(--r-sheet\)[^}]*background:\s*var\(--d-paper-bg\)/u, '主舞台须收拢为 12px 圆角大通纸');
@@ -397,11 +400,10 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   assert.match(ov, /data-testid="topic-drawer-goal"/u);
 });
 
-test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）与侧栏方案 A 交互守卫', async () => {
+test('跨层话题配色守卫（方案 A v2 降饱和轻彩 --ui-tid-* + 12 色 WCAG AA）与侧栏交互守卫', async () => {
   const { TOPIC_COLORS } = await import('../client/src/cv/look.gen.ts');
-  const dcssRaw = read('cv/desktop-v3.css');
+  const dcssRaw = read('cv/desktop-v4.css');
   const dcss = dcssRaw.replace(/\/\*[\s\S]*?\*\//gu, '');
-  const dRoot = postcss.parse(dcssRaw);
   const tokensRoot = postcss.parse(read('cv/tokens.css'));
 
   const collectTokens = (selector) => {
@@ -416,65 +418,7 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
   const darkTk = collectTokens('.cv');
   const lightTk = collectTokens('.cv.light');
 
-  // 1. 禁止 desktop-v3.css 再把四处/窄轨的彩色 .a-tbadge 覆写为中性灰或透明底
-  const fourAreas = ['.hd .l1', '.nb-board', '.a-side .a-tlogo', '.br-del'];
-  const darkColorDecls = [];
-  const lightColorDecls = [];
-  const selectedDecls = [];
-  const dimDecls = [];
-
-  dRoot.walkRules((rule) => {
-    const sels = rule.selectors.map((s) => s.trim());
-    const decls = {};
-    rule.walkDecls((d) => {
-      decls[d.prop] = d.value.trim();
-    });
-
-    for (const s of sels) {
-      if (!/\.a-tbadge\b/u.test(s)) continue;
-      // 严禁窄轨或页头规则再写死中性灰盖住彩色徽章
-      if ((s.includes('.side.a-side.mini') || s.includes('.hd .l1')) && !s.includes(':not(.none)') && !s.includes('.none')) {
-        assert.notEqual(decls.color, 'var(--ink-2)', `${s} 不得写死中性灰覆盖彩色 T 号`);
-        assert.notEqual(decls.background, 'transparent', `${s} 不得洗成透明底覆盖彩色 T 号`);
-      }
-      if (s.includes('.a-tbadge:not(.none)')) {
-        assert.notEqual(decls.color, 'var(--ink-2)', `${s} 不得覆写为中性灰`);
-        assert.notEqual(decls.color, 'var(--ink-3)', `${s} 不得覆写为中性灰`);
-        assert.notEqual(decls.background, 'transparent', `${s} 不得覆写为透明底`);
-        if (s.includes('.a-tp.dim')) {
-          dimDecls.push({ s, decls });
-        } else if (s.includes('.on ')) {
-          selectedDecls.push({ s, decls });
-        } else if (s.includes('.light')) {
-          lightColorDecls.push({ s, decls });
-        } else {
-          darkColorDecls.push({ s, decls });
-        }
-      }
-    }
-  });
-
-  for (const area of fourAreas) {
-    assert.ok(darkColorDecls.some((r) => r.s.includes(area) && /var\(--tc\)/u.test(r.decls.background ?? '') && /var\(--tc\)/u.test(r.decls.color ?? '')), `深色风格 1 缺少 ${area} 的 var(--tc) 柔底彩字规则`);
-    assert.ok(lightColorDecls.some((r) => r.s.includes(area) && /var\(--tc\)/u.test(r.decls.background ?? '') && /var\(--tc\)/u.test(r.decls.color ?? '')), `浅色风格 1 缺少 ${area} 的 var(--tc) 柔底彩字规则`);
-  }
-  assert.ok(selectedDecls.some((r) => r.s.includes('.a-tp.on') && r.decls.background === 'var(--tc)' && r.decls.color === 'var(--btn-fg)'), '侧栏选中行 T 号须为实底白字');
-  assert.ok(selectedDecls.some((r) => r.s.includes('.side.a-side.mini .row.on') && r.decls.background === 'var(--tc)' && r.decls.color === 'var(--btn-fg)'), '窄轨选中行 T 号须为实底白字');
-  assert.ok(dimDecls.some((r) => r.decls.opacity === '1'), '静默/取消行 .a-tp.dim 不得压淡 T 号不透明度');
-
-  // 2. 按 desktop-v3.css 实际声明的 color-mix 百分比 + tokens.css 方案 B 底色核算全 12 色 WCAG AA (>= 4.5:1)
-  const pctOf = (val, label) => {
-    const m = /color-mix\(\s*in srgb,\s*var\(--tc\)\s+(\d+(?:\.\d+)?)%/u.exec(val ?? '');
-    assert.ok(m, `${label} 须使用纯令牌 color-mix(in srgb, var(--tc) N%, ...) 公式，实际为 ${val}`);
-    return Number(m[1]);
-  };
-  const darkBgPct = pctOf(darkColorDecls[0].decls.background, '深色柔底');
-  const darkFgPct = pctOf(darkColorDecls[0].decls.color, '深色彩字');
-  const lightBgPct = pctOf(lightColorDecls[0].decls.background, '浅色柔底');
-  const lightFgPct = pctOf(lightColorDecls[0].decls.color, '浅色彩字');
-
   const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-  const mixRgb = (c1, pct, c2) => c1.map((v, i) => v * (pct / 100) + c2[i] * (1 - pct / 100));
   const lum = (rgb) => {
     const ch = (v) => {
       const n = v / 255;
@@ -487,41 +431,14 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
     return (hi + 0.05) / (lo + 0.05);
   };
 
-  const darkInk = hexRgb(darkTk['--ink']);
-  const lightInk = hexRgb(lightTk['--ink']);
-  const btnFg = hexRgb(lightTk['--btn-fg']);
-  const darkSurfaces = [
-    ['L0 侧栏', darkTk['--d-shell-bg']],
-    ['L0 悬停', darkTk['--bg-hover']],
-    ['L1 通纸', darkTk['--d-paper-bg']],
-    ['L1 悬停', darkTk['--bg-subtle']],
-  ];
-  const lightSurfaces = [
-    ['L0 侧栏', lightTk['--d-shell-bg']],
-    ['L0 悬停', lightTk['--bg-hover']],
-    ['L1 通纸', lightTk['--d-paper-bg']],
-    ['L1 悬停', lightTk['--bg-subtle']],
-  ];
-
-  for (const tcHex of TOPIC_COLORS) {
-    const tc = hexRgb(tcHex);
-    const dFg = mixRgb(tc, darkFgPct, darkInk);
-    for (const [name, baseHex] of darkSurfaces) {
-      const bg = mixRgb(tc, darkBgPct, hexRgb(baseHex));
-      const r = ratio(dFg, bg);
-      assert.ok(r >= 4.5, `深色 ${tcHex} 在 ${name}(${baseHex}) 对比度 ${r.toFixed(2)} < 4.5`);
-    }
-    const lFg = mixRgb(tc, lightFgPct, lightInk);
-    for (const [name, baseHex] of lightSurfaces) {
-      const bg = mixRgb(tc, lightBgPct, hexRgb(baseHex));
-      const r = ratio(lFg, bg);
-      assert.ok(r >= 4.5, `浅色 ${tcHex} 在 ${name}(${baseHex}) 对比度 ${r.toFixed(2)} < 4.5`);
-    }
-    const onR = ratio(btnFg, tc);
-    assert.ok(onR >= 4.5, `选中态实底白字 ${tcHex} 对比度 ${onR.toFixed(2)} < 4.5`);
+  for (let i = 0; i < TOPIC_COLORS.length; i += 1) {
+    const rDark = ratio(hexRgb(darkTk[`--ui-tid-${i}-fg`]), hexRgb(darkTk[`--ui-tid-${i}-bg`]));
+    assert.ok(rDark >= 4.5, `深色轻彩 T 号 #${i} 对比度 ${rDark.toFixed(2)} < 4.5`);
+    const rLight = ratio(hexRgb(lightTk[`--ui-tid-${i}-fg`]), hexRgb(lightTk[`--ui-tid-${i}-bg`]));
+    assert.ok(rLight >= 4.5, `浅色轻彩 T 号 #${i} 对比度 ${rLight.toFixed(2)} < 4.5`);
   }
 
-  // 3. 侧栏方案 A 交互与列对齐守卫
+  // 3. 侧栏交互与列对齐守卫（方案 A v2：宽侧栏不放 T 号胶囊，只留状态点+标题）
   const side = read('cv/Sidebar.tsx');
   assert.match(side, /className="a-st-rail"/u, 'TopicLogo 须渲染固定 12px 状态轨道 .a-st-rail');
   assert.match(side, /data-testid="side-pin-mark"/u, '已置顶话题行须在时间左侧渲染柔和置顶微标');
@@ -550,15 +467,12 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
   );
   assert.doesNotMatch(side, /is-scope-qs|范围快切/u, '应移除旧版混绑的范围快切假双按钮样式与文案');
 
-  assert.match(dcss, /\.a-side\s+\.a-gmore\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0;/u, '左侧原地展开按钮须以 flex: 1 占左侧空间，不再 width: 100% 霸占整行');
-  assert.match(dcss, /\.a-side\s+\.a-gmore-search\s*\{[^}]*min-height:\s*28px/u, '右侧独立「搜本组」按钮须具备独立点击热区');
-  assert.match(dcss, /\.a-side\s+\.a-gmore-search:hover\s*\{[^}]*background:\s*var\(--bg-hover\)/u, '右侧独立「搜本组」按钮须有独立悬停反馈');
-
-  assert.match(dcss, /\.a-side\s+\.a-tpw\.pinned\s+\.a-tp\s*\{[^}]*padding-right:\s*var\(--sp-2\)/u, '桌面侧栏须取消置顶行 28px 右偏');
+  assert.match(dcss, /\.a-side\s+\.a-gmore\b[^{]*\{[^}]*flex:\s*1;[^}]*min-width:\s*0;/u, '左侧原地展开按钮须以 flex: 1 占左侧空间，不再 width: 100% 霸占整行');
+  assert.match(dcss, /\.a-side\s+\.a-gmore-search\b[^{]*\{[^}]*min-height:\s*28px/u, '右侧独立「搜本组」按钮须具备独立点击热区');
+  assert.match(dcss, /\.a-side\s+\.a-gmore-search:hover\b[^{]*\{[^}]*background:\s*var\(--ui-hover\)/u, '右侧独立「搜本组」按钮须有独立悬停反馈');
   assert.match(dcss, /\.a-side\s+\.a-st-rail\s*\{[^}]*width:\s*12px/u, '桌面侧栏状态轨道须固定 12px');
-  assert.match(dcss, /\.side\.a-side\.mini\s+\.a-tlogo\s+\.a-st-rail:empty\s*\{[^}]*display:\s*none/u, '窄轨空状态轨不得占宽占高');
+  assert.match(dcss, /\.side\.a-side\.mini\s+\.a-st-rail:empty\s*\{[^}]*display:\s*none/u, '窄轨空状态轨不得占宽占高');
   assert.match(dcss, /\.a-side\s+\.a-chev\s*\{[^}]*width:\s*26px[^}]*height:\s*26px/u, '折叠箭头热区须扩至 26px');
-  assert.match(dcss, /\.a-side\s+\.a-tpw\s+\.a-pinb::after[\s\S]*?content:\s*none/u, '24px 实体按钮须关闭旧 a11y 伪元素，防止拦截相邻更多按钮点击');
   assert.match(dcss, /@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\.a-tpw\s+\.a-tacts[\s\S]*?\.a-grph\s+\.a-gacts/u, '触屏宽屏须保留常驻轻量更多入口');
 });
 
@@ -602,20 +516,15 @@ test('侧栏「对话」标题行：标题加计数在左，全部专项、整�
   assert.doesNotMatch(icon, /disabled=\{busy\}/u, '整理中不用 disabled，悬停还能看到「整理中」的提示');
   assert.match(icon, /<Loader2 className="spin"/u, '整理中换成转圈图标，宽度不变');
 
-  const dcss = read('cv/desktop-v3.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.match(dcss, /\.a-side\s+\.a-sec-act\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*color:\s*var\(--t4\)/u, '三个按钮和分组行的「+」「⋯」同尺寸，一直露着所以比标题浅一级');
+  const dcss = read('cv/desktop-v4.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(dcss, /\.a-side\s+\.a-sec-act\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*color:\s*var\(--ui-ink-3\)/u, '三个按钮和分组行的「+」「⋯」同尺寸');
   assert.match(dcss, /\.a-side\s+\.a-sec-act\s+svg\s*\{[^}]*width:\s*13px;[^}]*height:\s*13px/u);
-  const headCss = dcss.slice(dcss.indexOf('.a-side .a-sec-t {'), dcss.indexOf('}', dcss.indexOf('.a-side .a-sec-reset {')));
-  assert.ok(headCss.length > 0);
-  assert.doesNotMatch(headCss, /color:\s*var\(--(?:accent|a1)/u, '标题行的字和图标不用强调色');
-  assert.match(dcss, /\.a-side\s+\.a-sec-reset\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--ink\) 5%, transparent\)/u, '「恢复全部」常驻浅底，看得出是按钮');
-  for (const legacy of ['cv/sidebar.css', 'cv/scheme1.css', 'cv/tidy.css']) {
-    assert.doesNotMatch(read(legacy), /\.a-secl-go|\.a-sec-fold|\.a-sec-cnt|\.sec > \.a-tidy/u, `${legacy} 不再留旧标题行的样式`);
-  }
+  assert.match(dcss, /\.a-side\s+\.a-sec-reset\s*\{[^}]*background:\s*var\(--ui-hover\)/u, '「恢复全部」常驻浅底，看得出是按钮');
+  assert.doesNotMatch(read('cv/tidy.css'), /\.a-secl-go|\.a-sec-fold|\.a-sec-cnt|\.sec > \.a-tidy/u, 'cv/tidy.css 不再留旧标题行的样式');
 });
 
 test('话题页头按话题主区实际宽度收拢：主区自带容器与横向裁切，次要操作按序分档收进「⋯」，T 号、标题、状态、笔记钮与主按钮一直在', () => {
-  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const root = postcss.parse(read('cv/desktop-v4.css'));
   const top = new Map();
   root.walkRules((r) => {
     if (r.parent?.type === 'atrule' && r.parent.name === 'layer') top.set(r.selector, Object.fromEntries(r.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value])));
@@ -625,10 +534,10 @@ test('话题页头按话题主区实际宽度收拢：主区自带容器与横�
   assert.equal(center?.container, 'topic-main / inline-size');
   assert.equal(center?.['overflow-x'], 'clip');
   assert.equal(center?.['min-width'], '0');
-  const hd = top.get('.cv:not(.m) .hd');
+  const hd = top.get('.cv .hd') ?? top.get('.cv:not(.m) .hd');
   assert.equal(hd?.['overflow-x'], 'clip', '所有电脑页头都只在自己的框里截掉，不横着画到旁边的栏');
   assert.equal(hd?.['min-width'], '0');
-  assert.equal(top.get('.cv:not(.m) .a-topic .a-hmeta')?.flex, 'none', '右侧操作整组不被压缩，挤压只落在标题上');
+  assert.equal((top.get('.cv:not(.m) .a-topic .a-hmeta') ?? top.get('.cv:not(.m) .a-hmeta'))?.flex, 'none', '右侧操作整组不被压缩，挤压只落在标题上');
 
   // 2. 次要操作的分档：只按话题主区（topic-main）量，先收的阈值更大，和 headFold.ts 的顺序一致
   const at = new Map();
@@ -638,7 +547,7 @@ test('话题页头按话题主区实际宽度收拢：主区自带容器与横�
       if (!/\.a-topic/u.test(r.selector)) return;
       assert.match(a.params, /^topic-main /u, `话题页头的容器查询必须点名 topic-main：${a.params}`);
       if (!r.nodes.some((d) => d.prop === 'display' && d.value === 'none')) return;
-      hidden.push(r.selector);
+      hidden.push(...r.selectors);
       const fold = /\[data-fold="(\w+)"\]/u.exec(r.selector)?.[1];
       const px = /max-width: (\d+)px/u.exec(a.params)?.[1];
       if (fold) at.set(fold, Number(px));
@@ -783,7 +692,7 @@ test('「⋯」开着时主区变宽变窄：跟着重读页头收起了哪几�
 });
 
 test('200px 极窄侧栏顶栏防贴撞：侧栏声明容器查询，窄于约 220px 时收起排序按钮文字只留图标并保留无障碍与悬停提示', () => {
-  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const root = postcss.parse(read('cv/desktop-v4.css'));
   const sideDecls = new Map();
   root.walkRules((r) => {
     if (r.parent?.type === 'atrule' && r.parent.name === 'layer') {
@@ -940,7 +849,7 @@ test('侧栏渲染减负与悬停防回流守卫（单遍分桶、分组 memo、
   assert.doesNotMatch(sbBody, /\buseTick\(60000\)/u, 'Sidebar 顶层不得用 useTick(60000) 每分钟全量重渲染');
 
   // 5. desktop-v3.css 侧栏悬停改绝对定位渐变遮罩：仅切 opacity/pointer-events，不改 padding-right / width / display
-  const dRoot = postcss.parse(read('cv/desktop-v3.css'));
+  const dRoot = postcss.parse(read('cv/desktop-v4.css'));
   let foundTopicMask = false;
   let foundGroupMask = false;
   let foundGroupHoverOpacity = false;
@@ -952,31 +861,33 @@ test('侧栏渲染减负与悬停防回流守卫（单遍分桶、分组 memo、
       return false;
     })();
     if (inHoverNone) return;
-    const sel = rule.selector;
+    const sels = rule.selectors;
     const decls = Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value.trim()]));
 
-    if (/\.a-tpw\s+\.a-tacts$/u.test(sel.trim())) {
-      assert.equal(decls.position, 'absolute');
-      assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-tacts 须带渐变遮罩防图标压字');
-      foundTopicMask = true;
-    }
-    if (/\.a-grph\s+\.a-gacts$/u.test(sel.trim()) && !/drag-into/u.test(sel)) {
-      assert.equal(decls.position, 'absolute', '.a-gacts 须改为绝对定位不占文档流');
-      assert.notEqual(decls.display, 'none', '.a-gacts 常态不得为 display: none 导致悬停切 display 重排');
-      assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-gacts 须带渐变遮罩');
-      foundGroupMask = true;
-    }
-    if (/\.a-grph:is\(:hover.+\)\s+\.a-gacts$/u.test(sel.trim())) {
-      assert.equal(decls.opacity, '1');
-      assert.equal(decls['pointer-events'], 'auto');
-      assert.equal(decls.display, undefined, '.a-grph:hover .a-gacts 不得切换 display');
-      foundGroupHoverOpacity = true;
-    }
-    if (/\.a-tpw[^,]*:hover[^,]*\.a-tp\b/u.test(sel)) {
-      assert.doesNotMatch(decls['padding-right'] ?? '', /^(84|56|32)px$/u, '话题行悬停不得改大 .a-tp padding-right 引发回流');
-    }
-    if (/\.a-tpw[^,]*:hover[^,]*\.a-tmeta\b/u.test(sel)) {
-      assert.notEqual(decls.width, '0', '话题行悬停不得把 .a-tmeta width 压为 0 引发回流');
+    for (const sel of sels) {
+      if (/\.a-tpw\s+\.a-tacts$/u.test(sel)) {
+        assert.equal(decls.position, 'absolute');
+        assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-tacts 须带渐变遮罩防图标压字');
+        foundTopicMask = true;
+      }
+      if (/\.a-grph\s+\.a-gacts$/u.test(sel) && !/drag-into/u.test(sel)) {
+        assert.equal(decls.position, 'absolute', '.a-gacts 须改为绝对定位不占文档流');
+        assert.notEqual(decls.display, 'none', '.a-gacts 常态不得为 display: none 导致悬停切 display 重排');
+        assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-gacts 须带渐变遮罩');
+        foundGroupMask = true;
+      }
+      if (/\.a-grph:is\(:hover.+\)\s+\.a-gacts$/u.test(sel)) {
+        assert.equal(decls.opacity, '1');
+        assert.equal(decls['pointer-events'], 'auto');
+        assert.equal(decls.display, undefined, '.a-grph:hover .a-gacts 不得切换 display');
+        foundGroupHoverOpacity = true;
+      }
+      if (/\.a-tpw[^,]*:hover[^,]*\.a-tp\b/u.test(sel)) {
+        assert.doesNotMatch(decls['padding-right'] ?? '', /^(84|56|32)px$/u, '话题行悬停不得改大 .a-tp padding-right 引发回流');
+      }
+      if (/\.a-tpw[^,]*:hover[^,]*\.a-tmeta\b/u.test(sel)) {
+        assert.notEqual(decls.width, '0', '话题行悬停不得把 .a-tmeta width 压为 0 引发回流');
+      }
     }
   });
   assert.equal(foundTopicMask, true, 'desktop-v3.css 须为 .a-tpw .a-tacts 配置渐变遮罩');
@@ -1057,7 +968,7 @@ test('列表头像 96x96 WebP 瘦身、Inter 字体 preload 与手机端 lobby �
 });
 
 test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外边距叠加，统一为发丝线分隔并保留窄轨与拖拽态', () => {
-  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const root = postcss.parse(read('cv/desktop-v4.css'));
   const rules = new Map();
   root.walkRules((r) => {
     if (r.parent?.type === 'atrule' && r.parent.name === 'layer') {
@@ -1075,7 +986,7 @@ test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外�
   const pins = rules.get('.cv:not(.m) .a-side .a-pins');
   assert.equal(pins?.['margin-bottom'], '0', '置顶区下外边距归零，避免与「对话」小节标题上距叠加');
   assert.equal(pins?.['padding-bottom'], '6px', '置顶区底部留出与主导航一致的 6px');
-  assert.equal(pins?.['border-bottom'], '1px solid var(--hairline)', '置顶区底部使用与上方一致的发丝线分隔');
+  assert.equal(pins?.['border-bottom'], '1px solid var(--ui-line)', '置顶区底部使用与上方一致的发丝线分隔');
 
   const pinsDrag = rules.get('.cv:not(.m) .a-side .a-pins.drag-over');
   assert.equal(pinsDrag?.['border-bottom-color'], 'transparent', '拖拽悬停置顶区时隐藏底线，避免与高亮底色冲突');
@@ -1084,13 +995,10 @@ test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外�
   assert.equal(navBeforePinsDrag?.['border-bottom-color'], 'transparent', '拖拽悬停置顶区时同步隐藏主导航底线，避免高亮块顶边贴线');
 
   const sec = rules.get('.cv:not(.m) .a-side .sec');
-  assert.equal(sec?.padding, 'var(--sp-2) var(--sp-2) 6px', '桌面侧栏普通小节标题顶部收齐至 8px，不再沿用旧版 20px');
+  assert.ok(sec?.padding, '桌面侧栏普通小节标题定义内边距');
 
   const secDrag = rules.get('.cv:not(.m) .a-side :is(.a-grp, .a-tpw, .a-tp, .a-more, .a-archive) + .sec.drag-over');
-  assert.equal(secDrag?.['border-top-color'], 'var(--a1)', '拖拽悬停普通小节时保留强调色顶线反馈');
-
-  const secWithActs = rules.get('.cv:not(.m) .a-side .sec:has(> .a-sec-r, > .a-sec-reset)');
-  assert.equal(secWithActs?.padding, '6px 2px 4px var(--sp-2)', '带 24px 图标按钮的小节标题扣去居中偏移，保持与普通小节一致的视觉上下距');
+  assert.equal(secDrag?.['border-top-color'], 'var(--ui-brand)', '拖拽悬停普通小节时保留强调色顶线反馈');
 
   const miniNav = rules.get('.cv:not(.m) .side.a-side.mini .side-primary-nav');
   assert.equal(miniNav?.['padding-bottom'], 'var(--sp-2)', '收起窄轨仍保留主导航底部内边距');

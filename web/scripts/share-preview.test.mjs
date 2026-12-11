@@ -119,6 +119,7 @@ globalThis.window = {
   clearTimeout,
   location: { origin: 'http://localhost' },
 };
+globalThis.document = { activeElement: null, querySelector: () => null };
 
 const lucideNames = (url) => /import\s*\{([^}]*)\}\s*from\s*'lucide-react'/u.exec(readFileSync(new URL(url), 'utf8'))[1]
   .split(',')
@@ -145,6 +146,8 @@ const STUBS = {
   './m/Sheet': 'export const Sheet = () => null;',
   './SharePicker': 'export const SharePicker = (props) => { globalThis.__shareBox.pick = props.onPick; return null; };',
   './RoleAvatar': 'export const pictureUrl = () => undefined; export const TopicBadge = () => null;',
+  '@/components/ui/dialog': 'export const Dialog = ({ children }) => children; export const DialogContent = ({ children, className }) => ({ type: "div", props: { className, children } });',
+  '@/components/ui/portal': 'export const RouteCloseGuard = () => null; export const cvContainer = () => null; export const usePaneClose = ({ onOpenChange }) => ({ onOpenChange, actionsRef: { current: null } });',
   './share.css': 'export {};',
   './m/board-settings.css': 'export {};',
 };
@@ -198,12 +201,30 @@ function mount(first) {
   const state = { slots: [], effects: [], dirty: false, i: 0 };
   let props = first;
   let tree = null;
+  let dialogOnOpenChange = null;
+  const dialogEscHandler = (ev) => {
+    if (ev.key !== 'Escape' || ev.defaultPrevented || ev.isComposing || ev.keyCode === 229) return;
+    if (typeof dialogOnOpenChange !== 'function') return;
+    const prevActive = globalThis.document?.activeElement;
+    if (globalThis.document && ev.target) globalThis.document.activeElement = ev.target;
+    let cancelled = false;
+    try {
+      dialogOnOpenChange(false, { reason: 'escape-key', cancel: () => { cancelled = true; } });
+    } finally {
+      if (globalThis.document && ev.target) globalThis.document.activeElement = prevActive;
+    }
+    ev.preventDefault?.();
+    if (!cancelled) ev.stopPropagation?.();
+  };
+  box.keydownHandlers.add(dialogEscHandler);
   const commit = () => {
     hooks.current = state;
     for (let n = 0; n < 20; n += 1) {
       state.i = 0;
       state.dirty = false;
       tree = ShareModal(props);
+      const dlg = [...walk(tree)].find((node) => typeof node.type === 'function' && typeof node.props?.onOpenChange === 'function');
+      dialogOnOpenChange = dlg?.props.onOpenChange ?? null;
       state.effects.splice(0).forEach((run) => run());
       if (!state.dirty) return;
     }
@@ -240,6 +261,7 @@ function mount(first) {
       await settle();
     },
     unmount() {
+      box.keydownHandlers.delete(dialogEscHandler);
       state.slots.forEach((slot) => slot?.cleanup?.());
     },
   };

@@ -463,8 +463,8 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   assert.match(share, /onCompositionStart/u);
   // 长图的竞态保护在 sharePreview.ts 的 LongImagePreview：晚到的旧结果按序号丢掉（行为见 share-preview.test.mjs）
   assert.match(share, /preview\.latest\(seq\)/u);
-  assert.match(share, /useBackgroundInert\(desktop\)/u);
-  assert.match(share, /portalRoot\(\)/u);
+  assert.match(share, /from '@\/components\/ui\/dialog'/u, 'ShareModal 桌面端须迁到 Base UI Dialog（内置 .cv Portal 与焦点/遮罩管理）');
+  assert.match(share, /RouteCloseGuard/u, 'ShareModal 须接入切路由自动关闭');
 
   const ia = readCv('ImageAnnotator.tsx');
   assert.match(ia, /useBackgroundInert\(true\)/u);
@@ -476,7 +476,8 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   assert.doesNotMatch(sx, /zIndex:\s*70\b/u);
 
   const mdt = readCv('MdTable.tsx');
-  assert.match(mdt, /useBackgroundInert\(true\)/u);
+  assert.match(mdt, /from '@\/components\/ui\/dialog'/u, 'MdTable 放大弹层须迁到 Base UI Dialog');
+  assert.match(mdt, /RouteCloseGuard/u, 'MdTable 放大弹层须接入切路由自动关闭');
   assert.match(mdt, /<HScroll className="mdt-scroll"/u);
   assert.doesNotMatch(mdt, /useIsDesktop/u, '桌面与手机统一走 HScroll 透明渐隐与顶部轻工具条');
 });

@@ -151,7 +151,7 @@ test('看板右栏顺序与窄屏折行：额度位于用量下方，收件箱�
   const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const rail = readFileSync(join(cvDir, 'BoardRail.tsx'), 'utf8');
   assert.match(rail, /<Usage \/>\s*<Quota \/>/u);
-  const v3 = readFileSync(join(cvDir, 'v3.css'), 'utf8');
-  assert.match(v3, /\.cv:not\(\.m\) \.nb-actgrid\{container-type:inline-size\}/u);
-  assert.match(v3, /@container \(max-width:660px\)\{[\s\S]*grid-template-areas:"h t" "h r" "h o" "h b"/u);
+  const boardCss = readFileSync(join(cvDir, 'board-v4.css'), 'utf8');
+  assert.match(boardCss, /\.cv \.nb-actgrid,\s*\.cv \.nb-rows\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/u);
+  assert.match(boardCss, /\.cv \.nb-act\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/u);
 });

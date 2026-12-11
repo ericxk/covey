@@ -2,7 +2,9 @@ import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Play, Settings } from 'lucide-react';
+import { ChevronDown, ChevronRight, Play, Plus, Settings } from 'lucide-react';
+import { StatusBadge, type Status } from '@/components/ui/badge';
+import { Fold } from '@/components/ui/motion';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
@@ -12,7 +14,7 @@ import { intentButton } from '@client/src/lib/navIntent';
 import { oneLineText, shortWhen, staleWords, waitText } from './format';
 import { cleanLabel, isRec, quickAnswerable } from './Question';
 import { Head, SyncDot } from './Shell';
-import { ConclusionBand, Dot, Pill, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
+import { ConclusionBand, Dot, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
 import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
 import { FALLBACK_FAILURE, liveEtaDisplay, mobileRunMeta, progressNote, splitTitle } from './topicText';
@@ -65,6 +67,13 @@ function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWI
 }
 
 const tno = (t: SnapshotTopic): string => (t.number ? `T${t.number}` : '');
+const toneToStatus = (tone: ToneKey): Status => (
+  tone === 'waiting' ? 'waiting'
+    : tone === 'stopped' || tone === 'stuck' ? 'failed'
+      : tone === 'result' || tone === 'done' ? 'done'
+        : tone === 'running' || tone === 'queued' ? 'running'
+          : 'idle'
+);
 /** 卡上写谁：话题是 T 号头像加标题，负责人是专项头像加“专项名 · 负责人”，管家是管家头像（和侧栏、大厅一套） */
 const whoName = (t: SnapshotTopic, p: SnapshotProject | undefined): string =>
   t.kind === 'butler' ? '管家' : isLeadTopic(t) ? `${p?.title ?? '专项'} · 负责人` : t.title;
@@ -222,7 +231,8 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   return (
     <article className={`nb-act tone-${tone}`} {...hoverPrefetch(qc, t.key)}>
       <div className="nb-acth">
-        <Pill tone={tone} />
+        <StatusBadge status={toneToStatus(tone)} label={STATES[tone].word} />
+        <span className={`nb-act-state tone-${tone}`}>{STATES[tone].word}</span>
         <span className="nb-meta">{meta}</span>
         {tone === 'waiting' ? (
           <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
@@ -310,7 +320,8 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   return (
     <article className="nb-act tone-stopped">
       <div className="nb-acth">
-        <Pill tone="stopped" />
+        <StatusBadge status="failed" label="停住了" />
+        <span className="nb-act-state tone-stopped">停住了</span>
         <span className="nb-meta">{shortWhen(p.updated_at)} 停住</span>
       </div>
       <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={22} /><span className="nb-who">{p.title}</span></Link>
@@ -340,31 +351,33 @@ const BoardLeadLivePanel: React.FC<{ topic: SnapshotTopic; open: boolean }> = ({
   );
   const leadEta = liveEtaDisplay(topic.progress, { live, running: true, stopping: Boolean(runningTurn?.stopping) });
   return (
-    <div
-      className="nb-lead-live"
-      hidden={!open}
-      data-testid="board-lead-live-panel"
-      data-topic-key={topic.key}
-      onClick={(e: React.MouseEvent) => e.stopPropagation()}
-    >
-      <Suspense fallback={<div className="wf-wait" aria-busy="true">正在载入实时过程…</div>}>
-        <LazyProcessStream
-          topicKey={topic.key}
-          jobId={runningTurn?.job_id ?? topic.latest_job_id}
-          steps={runningTurn?.steps}
-          totalSteps={runningTurn?.total_steps}
-          progressNotes={runningTurn?.progress_notes}
-          liveBody={runningTurn?.body}
-          live
-          brief
-          startedAt={runningTurn?.started_at ?? topic.running?.started_at}
-          elapsed={runningTurn?.seconds ?? null}
-          liveEta={leadEta.label || undefined}
-          liveEtaTip={leadEta.tip || undefined}
-          collapsible={false}
-        />
-      </Suspense>
-    </div>
+    <Fold open={open} className="nb-lead-live-fold">
+      <div
+        className="nb-lead-live"
+        data-open={open ? '1' : '0'}
+        data-testid="board-lead-live-panel"
+        data-topic-key={topic.key}
+        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+      >
+        <Suspense fallback={<div className="wf-wait" aria-busy="true">正在载入实时过程…</div>}>
+          <LazyProcessStream
+            topicKey={topic.key}
+            jobId={runningTurn?.job_id ?? topic.latest_job_id}
+            steps={runningTurn?.steps}
+            totalSteps={runningTurn?.total_steps}
+            progressNotes={runningTurn?.progress_notes}
+            liveBody={runningTurn?.body}
+            live
+            brief
+            startedAt={runningTurn?.started_at ?? topic.running?.started_at}
+            elapsed={runningTurn?.seconds ?? null}
+            liveEta={leadEta.label || undefined}
+            liveEtaTip={leadEta.tip || undefined}
+            collapsible={false}
+          />
+        </Suspense>
+      </div>
+    </Fold>
   );
 };
 
@@ -457,7 +470,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
         onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(where); }}
         {...(isLead ? {} : hoverPrefetch(qc, t.key))}
       >
-        <Dot tone={v.queued ? 'queued' : 'running'} />
+        <StatusBadge status={v.queued ? 'idle' : 'running'} label={v.queued ? '排队' : '在做'} />
         {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
         <span className="nb-tt">
           <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
@@ -530,7 +543,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse }> = ({ t, 
   return (
     <div className="nb-row nb-res" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
       <div className="nb-rowh">
-        <Pill tone="result" />
+        <StatusBadge status="done" label="有结果" />
         {badge}
         <b className="nb-rowt">{title}</b>
         <GroupTag t={t} />
@@ -804,20 +817,20 @@ const Board: React.FC = () => {
   const mobileBody = (
     <div className="m-board-body" data-testid="mobile-board-body">
       <div className="m-kpi-strip" aria-label="状态总览" data-testid="mobile-board-kpi">
-        <div className="m-kpi">
-          <span className="m-kpi-num tone-waiting" data-testid="kpi-wait">{c.waiting}</span>
+        <div className={`m-kpi${c.waiting === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-waiting${c.waiting === 0 ? ' is-zero' : ''}`} data-testid="kpi-wait">{c.waiting}</span>
           <span className="m-kpi-lbl">等你</span>
         </div>
-        <div className="m-kpi">
-          <span className="m-kpi-num tone-stopped" data-testid="kpi-stop">{stoppedAndStuckCount}</span>
-          <span className="m-kpi-lbl">停住/卡住</span>
+        <div className={`m-kpi${stoppedAndStuckCount === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-stopped${stoppedAndStuckCount === 0 ? ' is-zero' : ''}`} data-testid="kpi-stop">{stoppedAndStuckCount}</span>
+          <span className="m-kpi-lbl">停住了</span>
         </div>
-        <div className="m-kpi">
-          <span className="m-kpi-num tone-result" data-testid="kpi-res">{unread.length}</span>
+        <div className={`m-kpi${unread.length === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-result${unread.length === 0 ? ' is-zero' : ''}`} data-testid="kpi-res">{unread.length}</span>
           <span className="m-kpi-lbl">有结果</span>
         </div>
-        <div className="m-kpi">
-          <span className="m-kpi-num tone-running" data-testid="kpi-run">{running.length}</span>
+        <div className={`m-kpi${running.length === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-running${running.length === 0 ? ' is-zero' : ''}`} data-testid="kpi-run">{running.length}</span>
           <span className="m-kpi-lbl">在做</span>
         </div>
       </div>
@@ -905,7 +918,15 @@ const Board: React.FC = () => {
         {desktop ? (
           <Head
             title="看板"
-            right={<BoardDesktopSync live={live} desktop={desktop} />}
+            right={(
+              <>
+                <BoardDesktopSync live={live} desktop={desktop} />
+                <Link to="/new" className="btn sm pri nb-new-btn" data-testid="board-new-topic-btn">
+                  <Plus aria-hidden="true" />
+                  <span>新话题</span>
+                </Link>
+              </>
+            )}
           />
         ) : (
           <header className="m-hdr" data-testid="mobile-board-header">

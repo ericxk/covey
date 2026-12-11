@@ -121,10 +121,14 @@ export type NoteOpRunner = (
   waitMs: number,
 ) => Promise<OpResult>;
 
+export type RightRailTab = 'notes' | 'progress';
+
 export interface NoteStoreState {
-  /** 桌面工作区级全局宽笔记栏开关 */
+  /** 桌面工作区级唯一右侧辅助栏开关（合入「笔记」与「进度与产物」双 Tab） */
   globalOpen: boolean;
-  /** 跟随聚焦窗格（auto）或锁定当前笔记（pinned） */
+  /** 右侧辅助栏当前激活页签 */
+  railTab: RightRailTab;
+  /** 跟随聚焦窗格（auto）或锁定当前目标（pinned） */
   followMode: NoteFollowMode;
   /** 全局笔记栏当前/锁定目标 */
   activeTarget: NoteTargetRef | null;
@@ -507,6 +511,7 @@ function utf8Bytes(text: string): number {
 
 export const useNoteStore = create<NoteStoreState>(() => ({
   globalOpen: false,
+  railTab: 'notes',
   followMode: 'auto',
   activeTarget: null,
   widthPreset: readStoredWidthPreset(),
@@ -562,30 +567,41 @@ export function useNoteEntry(scope: NoteScope, key: string): NoteEntryState {
 
 /* ---------- 全局宽笔记栏、移动端抽屉、视图与宽度控制 ---------- */
 
-export function setGlobalNoteRailOpen(open: boolean, target?: NoteTargetRef): void {
+export function setGlobalNoteRailOpen(open: boolean, target?: NoteTargetRef, tab?: RightRailTab): void {
   useNoteStore.setState((s: NoteStoreState) => ({
     globalOpen: open,
     ...(target ? { activeTarget: target } : {}),
+    ...(tab ? { railTab: tab } : {}),
   }));
 }
 
-/** 桌面顶栏或分屏窗格头点击「笔记」：同目标则收起，不同目标或未打开则打开并切到该目标 */
-export function toggleGlobalNoteRail(target: NoteTargetRef): boolean {
+export function setGlobalRightRailTab(tab: RightRailTab): void {
+  useNoteStore.setState({ railTab: tab });
+}
+
+/** 桌面顶栏或页头点击唯一右侧辅助栏的某一页签（笔记 / 进度与产物）：同目标同页签则收起，否则打开并切到该目标与页签 */
+export function toggleGlobalRightRail(target: NoteTargetRef, tab: RightRailTab): boolean {
   const s: NoteStoreState = useNoteStore.getState();
   const sameTarget: boolean = Boolean(
     s.activeTarget
     && s.activeTarget.scope === target.scope
     && s.activeTarget.key === target.key,
   );
-  if (s.globalOpen && sameTarget) {
+  if (s.globalOpen && sameTarget && s.railTab === tab) {
     useNoteStore.setState({ globalOpen: false });
     return false;
   }
   useNoteStore.setState({
     globalOpen: true,
     activeTarget: target,
+    railTab: tab,
   });
   return true;
+}
+
+/** 桌面顶栏或分屏窗格头点击「笔记」：同目标同页签则收起，不同目标、不同页签或未打开则打开并切到该目标的笔记页签 */
+export function toggleGlobalNoteRail(target: NoteTargetRef): boolean {
+  return toggleGlobalRightRail(target, 'notes');
 }
 
 export function setGlobalNoteTarget(target: NoteTargetRef | null): void {
@@ -677,15 +693,17 @@ export function useNoteViewMode(scope: NoteScope, key: string): NoteViewMode | u
 
 export function useGlobalNoteRailState(): {
   open: boolean;
+  railTab: RightRailTab;
   followMode: NoteFollowMode;
   activeTarget: NoteTargetRef | null;
   widthPreset: NoteWidthPreset;
 } {
   const open = useNoteStore((s: NoteStoreState) => s.globalOpen);
+  const railTab = useNoteStore((s: NoteStoreState) => s.railTab);
   const followMode = useNoteStore((s: NoteStoreState) => s.followMode);
   const activeTarget = useNoteStore((s: NoteStoreState) => s.activeTarget);
   const widthPreset = useNoteStore((s: NoteStoreState) => s.widthPreset);
-  return { open, followMode, activeTarget, widthPreset };
+  return { open, railTab, followMode, activeTarget, widthPreset };
 }
 
 /* ---------- 未绑定态暂存摘录管理（按 id 合并防多标签覆盖） ---------- */

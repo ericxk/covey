@@ -174,8 +174,8 @@ test('键盘收起原子清理与主题同步：退出 kb-open 清 --app-h/--app
   assert.match(pm, /removeProperty\('--app-top'\)/u);
   assert.match(pm, /data-kb/u);
   const store = read('cv/store.ts');
-  assert.match(store, /#FAF9F6/u);
-  assert.match(store, /#141311/u);
+  assert.match(store, /#FAFAFB/u);
+  assert.match(store, /#17181A/u);
   assert.match(store, /document\.body\.style\.backgroundColor/u);
   assert.match(store, /theme-color/u);
   const sonner = read('components/ui/sonner.tsx');

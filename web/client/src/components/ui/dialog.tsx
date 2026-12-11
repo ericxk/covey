@@ -28,30 +28,78 @@ export function Dialog(props: React.ComponentProps<typeof BaseDialog.Root>): Rea
 
 export const DialogTrigger = BaseDialog.Trigger;
 export const DialogClose = BaseDialog.Close;
+export const DialogTitle = BaseDialog.Title;
+export const DialogDescription = BaseDialog.Description;
+
+const SIZE_CLASS = {
+  sm: 'w-[min(400px,calc(100vw-32px))]',
+  md: 'w-[min(480px,calc(100vw-32px))]',
+  lg: 'w-[min(640px,calc(100vw-32px))]',
+  xl: 'w-[min(960px,calc(100vw-32px))]',
+  full: 'w-[calc(100vw-32px)] h-[calc(100dvh-32px)]',
+} as const;
+
+const Z_CLASS = {
+  modal: 'z-(--z-modal)',
+  viewer: 'z-(--z-viewer)',
+  command: 'z-(--z-command)',
+} as const;
 
 export type DialogContentProps = WithClassName<React.ComponentProps<typeof BaseDialog.Popup>> & {
-  /** 标题：写具体的动作和对象（“删除这条记忆？”），读屏也读它 */
+  /** 标题：写具体的动作和对象（“删除这条记忆？”），读屏也读它；自定义头部时可配合 hideHeader 只给读屏 */
   title: React.ReactNode;
   /** 标题下面一句影响说明 */
   description?: React.ReactNode;
   /** 右上角的关闭叉，默认有 */
   closable?: boolean;
+  /** 尺寸档位：默认 md (480px) */
+  size?: keyof typeof SIZE_CLASS;
+  /** 位置：默认居中，命令面板传 top */
+  position?: 'center' | 'top';
+  /** 层级：默认 modal，大图/大表传 viewer，命令面板传 command */
+  zLayer?: keyof typeof Z_CLASS;
+  /** 隐藏默认头部，由调用方自绘头部（仍保留读屏标题） */
+  hideHeader?: boolean;
+  /** 去掉默认内边距与外层滚动，由内容区自己分栏滚动 */
+  noPadding?: boolean;
+  backdropClassName?: string;
 };
 
-export function DialogContent({ className, title, description, closable = true, children, ...props }: DialogContentProps): React.ReactElement {
+export function DialogContent({
+  className,
+  backdropClassName,
+  title,
+  description,
+  closable = true,
+  size = 'md',
+  position = 'center',
+  zLayer = 'modal',
+  hideHeader = false,
+  noPadding = false,
+  children,
+  ...props
+}: DialogContentProps): React.ReactElement {
+  const zClass = Z_CLASS[zLayer];
   return (
     <BaseDialog.Portal container={cvContainer}>
       <BaseDialog.Backdrop
         className={cn(
-          'fixed inset-0 z-(--z-modal) bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
+          'fixed inset-0 bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
+          zClass,
           'data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none',
+          backdropClassName,
         )}
       />
       <BaseDialog.Popup
         data-slot="dialog"
         className={cn(
-          'fixed left-1/2 top-1/2 z-(--z-modal) w-[min(480px,calc(100vw-32px))] max-h-[calc(100dvh-48px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto',
-          'rounded-card bg-surface p-5 text-[14px] leading-(--ui-lh-body) text-ink shadow-overlay outline-none',
+          'fixed left-1/2 -translate-x-1/2 rounded-card bg-surface text-[14px] leading-(--ui-lh-body) text-ink shadow-overlay outline-none',
+          position === 'top'
+            ? 'top-[min(12dvh,88px)] max-h-[calc(100dvh-min(12dvh,88px)-32px)]'
+            : 'top-1/2 -translate-y-1/2 max-h-[calc(100dvh-48px)]',
+          zClass,
+          SIZE_CLASS[size],
+          noPadding ? 'flex flex-col overflow-hidden p-0' : 'overflow-y-auto p-5',
           'transition-[opacity,scale] duration-(--ui-dur-size) ease-ui',
           'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0',
           'motion-reduce:transition-none',
@@ -59,22 +107,26 @@ export function DialogContent({ className, title, description, closable = true, 
         )}
         {...props}
       >
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <BaseDialog.Title className="text-[16px] font-semibold leading-6 text-ink">{title}</BaseDialog.Title>
-            {description ? <BaseDialog.Description className="mt-1 text-[14px] text-ink-2">{description}</BaseDialog.Description> : null}
+        {hideHeader ? (
+          <BaseDialog.Title className="sr-only">{title}</BaseDialog.Title>
+        ) : (
+          <div className="flex items-start gap-3">
+            <div className="min-w-0 flex-1">
+              <BaseDialog.Title className="text-[16px] font-semibold leading-6 text-ink">{title}</BaseDialog.Title>
+              {description ? <BaseDialog.Description className="mt-1 text-[14px] text-ink-2">{description}</BaseDialog.Description> : null}
+            </div>
+            {closable ? (
+              <BaseDialog.Close
+                render={
+                  <IconButton label="关闭" size="sm" className="-mr-1 -mt-1">
+                    <X />
+                  </IconButton>
+                }
+              />
+            ) : null}
           </div>
-          {closable ? (
-            <BaseDialog.Close
-              render={
-                <IconButton label="关闭" size="sm" className="-mr-1 -mt-1">
-                  <X />
-                </IconButton>
-              }
-            />
-          ) : null}
-        </div>
-        {children ? <div className="mt-4">{children}</div> : null}
+        )}
+        {hideHeader ? children : children ? <div className="mt-4">{children}</div> : null}
       </BaseDialog.Popup>
     </BaseDialog.Portal>
   );

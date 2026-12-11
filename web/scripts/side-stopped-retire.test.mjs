@@ -214,9 +214,7 @@ test('快捷重跑助手解析与侧栏/移动端接线：保留原停住状态�
 
   const sidebar = readCv('Sidebar.tsx');
   const sideMenu = readCv('SideMenu.tsx');
-  const switcher = readCv('m/SwitcherSheet.tsx');
   assert.match(sidebar, /resolveRetiredStoppedKeys/u, 'Sidebar 须接入已读/接管失败话题静默退场');
   assert.match(sidebar, /quickRerunAction/u, 'Sidebar 话题行须提供快捷重跑入口');
   assert.match(sideMenu, /quickRerunAction/u, 'SideMenu 右键与更多菜单须提供快捷重跑入口');
-  assert.match(switcher, /resolveRetiredStoppedKeys/u, '手机端 SwitcherSheet 须同步静默退场口径');
 });

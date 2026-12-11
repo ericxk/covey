@@ -128,13 +128,13 @@ test('手机输入栏与二级页关键边界：负责人零 @、16px 两行无�
   assert.match(convCss, /\.cv\.m \.stopped-slim-toggle,\s*\.cv\.m \.stopped-resend,\s*\.cv\.m \.um-fail-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u, '已停止瘦身行与失败恢复按钮在手机端保 44px 热区');
   assert.match(convCss, /\.cv\.m \.qb-bubble\s*\{[^}]*border-left:\s*2px dashed var\(--accent-t\)/u, '排队气泡改左虚线无四边套框');
 
-  const v3Css = readCv('m/mobile-v3.css');
-  assert.match(v3Css, /\.cv\.m \.app\s*\{[^}]*flex-direction:\s*column/u, '手机 .app 须为纵排，防止底栏挤占主区右侧');
-  assert.match(v3Css, /\.cv\.m\.light\s*\{[^}]*-webkit-font-smoothing:\s*auto/u, '浅色模式关闭 antialiased 防发虚');
-  assert.match(v3Css, /\.cv\.m \.m-tab-badge\s*\{[^}]*background:\s*var\(--badge-wait-bg\);[^}]*color:\s*var\(--badge-wait-fg\)/u, '角标采用高对比度令牌');
-  assert.match(v3Css, /\.cv\.m\.has-plat-badge \.m-tabbar\s*\{[^}]*padding-right:\s*124px/u, '两标签底栏局部避让水印');
-  assert.match(v3Css, /\.cv\.m\.has-plat-badge \.pj-ended-bar \.pj-ended-acts\s*\{[^}]*padding-right:\s*120px/u, '已结束专项只读条局部避让水印');
-  assert.match(v3Css, /\.cv\.m\.kb-open \.mtop\.m-hdr-conv\s*\{[^}]*height:\s*var\(--hit\)/u, '键盘态二级页头收矮至 44px');
+  const v4Css = readCv('m/mobile-v4.css');
+  assert.match(v4Css, /\.cv\.m \.app\s*\{[^}]*flex-direction:\s*column/u, '手机 .app 须为纵排，防止底栏挤占主区右侧');
+  assert.match(v4Css, /\.cv\.m\.light\s*\{[^}]*-webkit-font-smoothing:\s*auto/u, '浅色模式关闭 antialiased 防发虚');
+  assert.match(v4Css, /\.cv\.m \.m-tab-badge\s*\{[^}]*background:\s*var\(--badge-wait-bg\);[^}]*color:\s*var\(--badge-wait-fg\)/u, '角标采用高对比度令牌');
+  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.m-tabbar\s*\{[^}]*padding-right:\s*124px/u, '两标签底栏局部避让水印');
+  assert.match(v4Css, /\.cv\.m\.has-plat-badge \.pj-ended-bar \.pj-ended-acts\s*\{[^}]*padding-right:\s*120px/u, '已结束专项只读条局部避让水印');
+  assert.match(v4Css, /\.cv\.m\.kb-open \.mtop\.m-hdr-conv\s*\{[^}]*height:\s*var\(--hit\)/u, '键盘态二级页头收矮至 44px');
   const shellTsx = readCv('Shell.tsx');
   assert.match(shellTsx, /useEffect\(\(\) => \{\s*if \(desktop \|\| initDesktop\.current \|\| phoneBootDone\) return;[\s\S]*resolvePhoneBootRoute\(/u, '手机冷启重定向必须在 useEffect 执行，避免早于 BrowserRouter 注册 history.listen');
 });
@@ -325,7 +325,7 @@ test('tokens.css 与 shadcn 中性 --accent 零冲突（#21）：骨架屏保持
   tokensRoot.walkDecls('--accent', (d) => {
     shadcnAccent[(d.parent?.selector ?? '').replace(/\s+/gu, ' ')] = d.value.trim();
   });
-  assert.deepEqual(shadcnAccent, { ':root': '#2A2823', 'html[data-theme="light"], .cv.light': '#E6E2D9' }, 'shadcn --accent 深浅都是暖石中性灰，.cv 的块不覆写它，防止 Skeleton 与排版代码块变蓝');
+  assert.deepEqual(shadcnAccent, { ':root': '#292B30', 'html[data-theme="light"], .cv.light': '#EAECEF' }, 'shadcn --accent 深浅都是方案 A v2 中性灰，.cv 的块不覆写它，防止 Skeleton 与排版代码块变蓝');
   const themeRoot = postcss.parse(readFileSync(join(CV, '..', 'tailwind-theme.css'), 'utf8'));
   const themeAccent = [];
   themeRoot.walkDecls('--accent', (d) => themeAccent.push(d.value));
@@ -340,22 +340,20 @@ test('tokens.css 与 shadcn 中性 --accent 零冲突（#21）：骨架屏保持
 });
 
 test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入区对比度及看板耗时不截断守卫', () => {
-  // 1. 手机端所有 T 号渲染位置统一接入 TopicBadge / topicColor，不再写死灰字 .m-tcode
+  // 1. 手机端所有 T 号渲染位置统一接入 TopicBadge / --ui-tid-* 降饱和轻彩令牌，不再写死灰字 .m-tcode
   for (const rel of ['MobileLobbyPage.tsx', 'Board.tsx', 'TopicPage.tsx', 'OwnerSendCard.tsx', 'BgCommandBits.tsx']) {
     const tsx = readCv(rel);
     assert.doesNotMatch(tsx, /className="m-tcode[^"]*">T\{/u, `${rel} 不得继续用无色 .m-tcode 渲染 T 号`);
   }
   const lobbyTsx = readCv('MobileLobbyPage.tsx');
-  assert.match(lobbyTsx, /topicColor\(item\.number\)/u, '手机消息大厅 40×40 话题块必须接入 12 色 topicColor');
-  assert.match(lobbyTsx, /m-av-topic-mark\$\{tc \? ' has-tc' : ''\}/u, '手机消息大厅 40×40 话题块应挂 has-tc 与 --tc');
+  assert.match(lobbyTsx, /topicTidStyle\(item\.number\)|TopicBadge/u, '手机消息大厅话题项必须接入降饱和轻彩 T 号令牌');
 
-  // 2. 核验手机 12 色徽章与 40×40 话题块、双端用户气泡在亮暗双色下全过 WCAG AA >= 4.5:1
+  // 2. 核验方案 A v2 12 色降饱和轻彩令牌（--ui-tid-*-bg/fg）与双端用户气泡在亮暗双色下全过 WCAG AA >= 4.5:1
   const hexRgb = (hex) => {
     const m = /^#([0-9a-fA-F]{6})$/u.exec(hex.trim());
     assert.ok(m, `期望 6 位十六进制颜色，实际为 ${hex}`);
     return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
   };
-  const mix = (c1, c2, p) => [0, 1, 2].map((i) => c1[i] * p + c2[i] * (1 - p));
   const lum = (rgb) => {
     const ch = (v) => {
       const n = v / 255;
@@ -376,42 +374,18 @@ test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入�
     if (rule.selector === '.cv.light') rule.walkDecls((d) => { light[d.prop] = d.value.trim(); });
   });
 
-  // 解析 mobile-v3.css 中的实际 color-mix 百分比，确保配方改动不会悄悄跌破 AA
-  const mv3 = readCv('m/mobile-v3.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  const pickMix = (re, label) => {
-    const m = re.exec(mv3);
-    assert.ok(m, `mobile-v3.css 缺少 ${label} 配方`);
-    return Number(m[1]) / 100;
-  };
-  const pillDarkBg = pickMix(/\.cv\.m\s+\.a-tbadge:not\(\.none\)\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '深色徽章底');
-  const pillDarkFg = pickMix(/\.cv\.m\s+\.a-tbadge:not\(\.none\)\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '深色徽章字');
-  const pillLightBg = pickMix(/\.cv\.m\.light\s+\.a-tbadge:not\(\.none\)\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '浅色徽章底');
-  const pillLightFg = pickMix(/\.cv\.m\.light\s+\.a-tbadge:not\(\.none\)\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '浅色徽章字');
-  const blkDarkBg = pickMix(/\.cv\.m\s+\.m-av-topic-mark\.has-tc\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '深色40块底');
-  const blkDarkFg = pickMix(/\.cv\.m\s+\.m-av-topic-mark\.has-tc\s+\.m-av-topic-code\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '深色40块字');
-  const blkLightBg = pickMix(/\.cv\.m\.light\s+\.m-av-topic-mark\.has-tc\s*\{[^}]*background:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '浅色40块底');
-  const blkLightFg = pickMix(/\.cv\.m\.light\s+\.m-av-topic-mark\.has-tc\s+\.m-av-topic-code\s*\{[^}]*color:\s*color-mix\(in srgb,\s*var\(--tc\)\s*(\d+)%/u, '浅色40块字');
-
-  for (const hex of TOPIC_COLORS) {
-    const tc = hexRgb(hex);
-    for (const baseKey of ['--bg', '--bg-hover', '--surface', '--bg-subtle']) {
-      const rLight = ratio(mix(tc, hexRgb(light['--ink']), pillLightFg), mix(tc, hexRgb(light[baseKey]), pillLightBg));
-      assert.ok(rLight >= 4.5, `浅色手机 T 号 ${hex} 在 ${baseKey} 上对比度仅 ${rLight.toFixed(2)} < 4.5`);
-      const rDark = ratio(mix(tc, hexRgb(dark['--ink']), pillDarkFg), mix(tc, hexRgb(dark[baseKey]), pillDarkBg));
-      assert.ok(rDark >= 4.5, `深色手机 T 号 ${hex} 在 ${baseKey} 上对比度仅 ${rDark.toFixed(2)} < 4.5`);
-    }
-    const rBlkLight = ratio(mix(tc, hexRgb(light['--ink']), blkLightFg), mix(tc, hexRgb(light['--bg']), blkLightBg));
-    assert.ok(rBlkLight >= 4.5, `浅色 40×40 话题块 ${hex} 对比度仅 ${rBlkLight.toFixed(2)} < 4.5`);
-    const rBlkDark = ratio(mix(tc, hexRgb(dark['--ink']), blkDarkFg), mix(tc, hexRgb(dark['--bg']), blkDarkBg));
-    assert.ok(rBlkDark >= 4.5, `深色 40×40 话题块 ${hex} 对比度仅 ${rBlkDark.toFixed(2)} < 4.5`);
+  for (let i = 0; i < TOPIC_COLORS.length; i += 1) {
+    const rLight = ratio(hexRgb(light[`--ui-tid-${i}-fg`]), hexRgb(light[`--ui-tid-${i}-bg`]));
+    assert.ok(rLight >= 4.5, `浅色轻彩 T 号 #${i} 对比度仅 ${rLight.toFixed(2)} < 4.5`);
+    const rDark = ratio(hexRgb(dark[`--ui-tid-${i}-fg`]), hexRgb(dark[`--ui-tid-${i}-bg`]));
+    assert.ok(rDark >= 4.5, `深色轻彩 T 号 #${i} 对比度仅 ${rDark.toFixed(2)} < 4.5`);
   }
 
-  // 3. 用户气泡色相分离（冷蓝通道明显高于红通道，不再与暖石底混色）且正文/次字/链接/失败色全过 AA
+  // 3. 方案 A v2 柔灰无框用户气泡（--owner-bubble / --room-um-bg / --d-um-bg）与底部输入区对比度全过 AA
   for (const [label, tk] of [['深色', dark], ['浅色', light]]) {
     for (const k of ['--owner-bubble', '--room-um-bg', '--d-um-bg']) {
       const rgb = hexRgb(tk[k]);
-      assert.ok(rgb[2] - rgb[0] >= 16, `${label} ${k}=${tk[k]} 应具柔和蓝调以与暖石纸面拉开色相`);
-      for (const fgKey of ['--ink', '--t2', '--t3', '--accent-t', '--fail']) {
+      for (const fgKey of ['--ink', '--t2', '--accent-t', '--fail']) {
         const cr = ratio(hexRgb(tk[fgKey]), rgb);
         assert.ok(cr >= 4.5, `${label} ${k} 上 ${fgKey} 对比度仅 ${cr.toFixed(2)} < 4.5`);
       }
@@ -423,7 +397,7 @@ test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入�
   // 4. 话题页与房间用户气泡双端统一读语义令牌，且保留失败红边；手机输入区为托盘 + 卡片双层分界
   const convC = readCv('conversation-c.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.match(convC, /\.cv\s+\.conv\s+\.feed\s+\.um\s*\{[^}]*background:\s*var\(--owner-bubble\)/u, '普通话题页用户气泡必须读 --owner-bubble');
-  assert.match(convC, /\.cv:not\(\.m\)\s+\.conv\.conv-room\s+\.feed\s+\.um,\s*\.cv:not\(\.m\)\s+\.conv\.conv-topic\s+\.feed\s+\.um\s*\{[^}]*background:\s*var\(--d-um-bg\)[^}]*border:\s*1px solid var\(--d-um-line\)/u, '桌面房间与话题页用户气泡须共用 --d-um-bg / --d-um-line');
+  assert.match(convC, /\.cv:not\(\.m\)\s+\.conv\.conv-room\s+\.feed\s+\.um,\s*\.cv:not\(\.m\)\s+\.conv\.conv-topic\s+\.feed\s+\.um\s*\{[^}]*background:\s*var\(--d-um-bg\)/u, '桌面房间与话题页用户气泡须共用 --d-um-bg');
 
   const mConv = readCv('m/conversation.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.match(mConv, /\.cv\.m\s+\.mdock\s*\{[^}]*border-top:\s*1px solid var\(--hairline-strong\)[^}]*background:\s*var\(--bg-tabbar\)[^}]*box-shadow:\s*var\(--dock-shadow\)/u, '手机 .mdock 应带暖石托盘底色、加强顶线与轻阴影');

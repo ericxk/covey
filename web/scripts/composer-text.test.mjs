@@ -141,13 +141,13 @@ test('运行中输入框底栏：停止/排队/发送按钮永不收缩换行，
     return out;
   };
 
-  // 基础按钮不收缩、单行不折行
-  const stopb = declsOf('covey.css', '.stopb');
+  // 基础按钮不收缩、单行不折行（已迁入 base-shell.css 与 m/conversation.css）
+  const stopb = declsOf('base-shell.css', '.cv .stopb');
   assert.equal(stopb.flex, 'none');
   assert.equal(stopb['white-space'], 'nowrap');
   assert.equal(stopb['line-height'], '1');
-  assert.equal(declsOf('covey.css', '.stopb svg').flex, 'none');
-  assert.equal(declsOf('covey.css', '.send').flex, 'none');
+  assert.equal(declsOf('base-shell.css', '.cv .stopb svg').flex, 'none');
+  assert.equal(declsOf('base-shell.css', '.cv .send').flex, 'none');
 
   // 桌面底栏左右分栏与容器自适应降级
   const compCss = read('composer.css');
@@ -170,21 +170,11 @@ test('运行中输入框底栏：停止/排队/发送按钮永不收缩换行，
   assert.match(compCss, /@container composer-bar \(max-width:560px\)\{[\s\S]*?\.cp-extra\{display:none\}/u);
   assert.match(compCss, /@container composer-bar \(max-width:440px\)\{[\s\S]*?\.cp-right \.cp-ic\{display:none\}/u);
 
-  // 手机底栏左右分栏与极窄运行态收起富文本切换钮
-  const mobCss = read('mobile.css');
-  const mbar = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar');
-  assert.equal(mbar['min-width'], '0');
-  assert.equal(mbar['container-type'], 'inline-size');
-  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-left').flex, '1 1 0');
-  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-right').flex, 'none');
-  const mStop = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .stopb');
-  assert.equal(mStop.flex, 'none');
-  assert.equal(mStop['white-space'], 'nowrap');
-  const mQ = declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-qbtn.m');
-  assert.equal(mQ.flex, 'none');
-  assert.equal(mQ['white-space'], 'nowrap');
-  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .send').flex, 'none');
-  assert.match(mobCss, /@container mcomp-bar \(max-width:340px\)\{[\s\S]*?:has\(\.stopb\):has\(\.cp-qbtn\) \.cp-mode\{display:none\}/u);
+  // 手机两行满宽无字纯图标输入栏（m/conversation.css）：操作组与发送/停止按钮不收缩
+  const mconvCss = read('m/conversation.css');
+  assert.match(mconvCss, /\.cv\.m \.mcomp \.mcomp-row2\s*\{/u);
+  assert.match(mconvCss, /\.cv\.m \.mcomp \.mcomp-right\s*\{[^}]*flex:\s*none/u);
+  assert.match(mconvCss, /\.cv\.m \.mcomp \.comp-action\s*\{[^}]*flex:\s*none/u);
 
   // 组件结构：桌面按 cp-left / cp-right 分组，手机两行输入按 mcomp-tools / mcomp-right 分组
   const compTsx = read('Composer.tsx');

@@ -200,21 +200,22 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
   assert.match(wb, /const AUX = \{ staleTime: 30_000, refetchOnWindowFocus: false \} as const;/u);
   assert.equal((wb.match(/\.\.\.useAux\(\)/gu) ?? []).length, 6, '设置、整理、记忆索引、版本、额度、周期任务都 30 秒新鲜');
   assert.match(read('cv/ui.tsx'), /if \(!live\) return undefined;/u, '计时藏着时停');
-  const css = read('cv/snappy.css');
-  assert.match(css, /\.cv \.kp\.kp-off\{display:none\}/u);
+  const css = read('cv/base-shell.css');
+  assert.match(css, /\.cv\s+\.kp\.kp-off\s*\{\s*display:\s*none;/u);
   assert.doesNotMatch(css, /\.kp-off \*/u, '不用通配符停动画（切页时整页重算样式）');
 });
 
-test('保活藏起的话题页不留“进度与产物”：遮罩挂在 body 上不随页面藏，失活就关、回来不自己弹，手机弹层同样判', () => {
+test('保活藏起的话题页不留“进度与产物”：桌面并入唯一右侧双页签栏，手机弹层失活即关、回来不自己弹', () => {
   const tp = read('cv/TopicPage.tsx');
   assert.match(tp, /const paneActive: boolean = usePaneActive\(\);/u);
-  assert.match(tp, /\{desktop && drawerOpen && paneActive\s*\?\s*createPortal\(/u, '桌面抽屉和遮罩只在这一页露着时挂上');
+  assert.match(tp, /toggleGlobalRightRail\(/u, '桌面端进度与产物合入唯一右侧双页签栏 GlobalNoteRail');
+  assert.doesNotMatch(tp, /createPortal\(/u, '桌面端不再另挂独立 body portal 抽屉');
   assert.match(tp, /<Sheet open=\{drawerOpen && paneActive\}/u, '手机的进度弹层同样只在露着时打开');
   assert.match(tp, /useEffect\(\(\) => \{\n\s*if \(!paneActive\) setDrawerOpen\(false\);\n\s*\}, \[paneActive\]\);/u, '切走时把打开状态复位，切回来不再自己弹出');
-  assert.match(tp, /if \(seenKey !== key\) \{[^}]*setDrawerOpen\(hasRailParam\);\n\s*\}/u, '同一个页面实例换了话题（手机）：上一个话题的抽屉不带过来');
+  assert.match(tp, /if \(seenKey !== key\) \{[^}]*setDrawerOpen\(!desktop && hasRailParam\);\n\s*\}/u, '同一个页面实例换了话题（手机）：上一个话题的抽屉不带过来');
 });
 
-test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
+test('二期接线：专项详情补齐 compact=1；主题走 switchTheme 防闪烁且不经外壳重画；编辑器第一次点进才挂；去掉毛玻璃和常驻动画', () => {
   const wb = read('hooks/use-project.ts');
   assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}const live: boolean = usePaneActive\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && live && !!key && compact,/u, '精简快照时进专项页取 /api/projects/:key；订阅精简标记且保活隐藏时暂停');
   assert.match(read('cv/ProjectBriefOne.tsx'), /const \{ p: full, loading: fullLoading \} = useProjectFull\(p\);/u);
@@ -222,29 +223,31 @@ test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；�
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.library_count \?\? p\.library\?\.length \?\? 0/u);
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.memory_count \?\? p\.memory\?\.length \?\? 0/u);
   const store = read('cv/store.ts');
+  assert.match(store, /switchTheme\(\(\) => \{/u, '切主题走 switchTheme 单帧防闪烁');
   assert.match(store, /document\.querySelectorAll\('\.cv'\)\.forEach\(\(el: Element\) => el\.classList\.toggle\('light', v\)\)/u);
-  assert.match(store, /el\.classList\.toggle\('light', v\)\);\n {4}applyChrome\(v\);/u, '顶栏配色同一下换（分到两帧后整页要再重算、重画一遍）');
+  assert.match(store, /el\.classList\.toggle\('light', v\)\);\n {6}applyChrome\(v\);/u, '顶栏配色同一下换（分到两帧后整页要再重算、重画一遍）');
   assert.doesNotMatch(store, /getAnimations/u, '不把过渡逐个走完（会拖慢下一下点击）');
   const shell = shellSrc();
   assert.doesNotMatch(shell, /useUi\(\)|noTr|no-tr/u, '外壳不订阅主题，也没有 .no-tr');
-  assert.doesNotMatch(read('cv/snappy.css'), /no-tr/u);
+  assert.doesNotMatch(read('cv/base-shell.css'), /no-tr/u);
   assert.match(shell, /\$\{booting \? ' cv-boot' : ''\}/u, '冷启静默期');
   const comp = read('cv/Composer.tsx');
   assert.doesNotMatch(comp, /whenIdle\(\(\) => \{\s*if \(document\.activeElement/u, '不再空闲时自动挂编辑器');
   assert.match(comp, /onFocus=\{boxMode === 'lite' && wantRich \? upgradeNow : undefined\}/u);
-  assert.doesNotMatch(read('cv/reading.css'), /mask-image\s*:/u);
-  assert.doesNotMatch(read('cv/v2.css'), /mask-image\s*:/u);
-  assert.doesNotMatch(read('cv/night.css'), /backdrop-filter:blur\(12px\)/u);
-  assert.doesNotMatch(read('cv/covey.css'), /\.sync\{[^}]*animation/u);
+  for (const f of ['cv/base-shell.css', 'cv/desktop-v4.css', 'cv/board-v4.css', 'cv/chat-v4.css']) {
+    assert.doesNotMatch(read(f), /backdrop-filter:\s*blur\(12px\)/u, f);
+  }
+  assert.doesNotMatch(read('cv/desktop-v4.css'), /\.sync\s*\{[^}]*animation/u);
   assert.match(read('cv/Board.tsx'), /\{\.\.\.intentButton\(where, open\)\}>去回答</u);
 });
 
 test('常驻转圈用长周期：一周期 120 秒转 100 圈（看上去仍 1.2 秒一圈），不再每 1.2 秒回主线程派一次周期事件', () => {
-  for (const f of ['cv/covey.css', 'cv/unify.css', 'cv/layout-a.css', 'cv/session.css']) {
+  for (const f of ['cv/base-shell.css', 'cv/desktop-v4.css', 'cv/board-v4.css', 'cv/chat-v4.css', 'cv/m/mobile-v4.css', 'cv/session.css']) {
     assert.doesNotMatch(read(f), /animation:\s*(?:sx-)?spin\s+1\.2s\s+linear\s+infinite/u, f);
   }
-  assert.match(read('cv/covey.css'), /@keyframes spin-l\{to\{transform:rotate\(36000deg\)\}\}/u);
-  assert.match(read('cv/unify.css'), /animation:spin-l 120s linear infinite/u);
+  const baseCss = read('cv/base-shell.css');
+  assert.match(baseCss, /@keyframes spin-l\s*\{\s*to\s*\{\s*transform:\s*rotate\(36000deg\);\s*\}\s*\}/u);
+  assert.match(baseCss, /animation:\s*spin-l 120s linear infinite/u);
 });
 
 test('精简快照标记可订阅（T1089 回归 A）：冷启时页面先挂上、标记后置位，订阅的组件马上收到通知去取专项详情；只通知一次；退订后不再收到', () => {
@@ -369,7 +372,7 @@ test('进度条（T1081 三期）：按下不挂；点了 150 毫秒还没到才
     assert.equal(N.useNavIntentStore.getState().slow, false, '按下别处：收起');
     const shell = shellSrc();
     assert.match(shell, /useNavIntentStore\(\(st: NavIntent\) => st\.slow && st\.to !== null\)/u, 'NavProgress 只认 slow');
-    assert.match(read('cv/snappy.css'), /\.cv \.nav-prog\{[^}]*animation:cv-fade-in \.12s both\}/u);
+    assert.match(read('cv/base-shell.css'), /\.cv\s+\.nav-prog\s*\{[^}]*animation:\s*cv-fade-in 0\.12s both/u);
   } finally {
     N.clearIntent();
     delete globalThis.window;
@@ -391,11 +394,11 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   }
   assert.match(shell, /setNavigator\(\(to: string, o\?: NavOpts\) => navigate\(to, o\)\);\n {4}return \(\) => setNavigator\(null\);/u);
   assert.match(shell, /root\.classList\.add\('cv-on'\);\n {4}return \(\) => root\.classList\.remove\('cv-on'\);/u, '挂上加、卸下摘');
-  const feel = read('cv/feel.css');
-  const live = feel.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const baseCss = read('cv/base-shell.css');
+  const live = baseCss.replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.doesNotMatch(live, /:has\(\.cv\)/u, '不再有 html/body:has(.cv)（每插一个节点整页重算样式）');
-  assert.match(live, /html\.cv-on,html\.cv-on body\{height:100%;overflow:hidden;overscroll-behavior:none\}/u);
-  assert.match(live, /html\.cv-on\{touch-action:pan-x pan-y\}/u, '照旧不能捏合缩放');
+  assert.match(live, /html\.cv-on,\s*html\.cv-on body\s*\{\s*height:\s*100%;\s*overflow:\s*hidden;\s*overscroll-behavior:\s*none;\s*\}/u);
+  assert.match(live, /html\.cv-on\s*\{\s*touch-action:\s*pan-x pan-y;\s*\}/u, '照旧不能捏合缩放');
 });
 
 test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、滚近顶部 280px 自动续载；“去回答”第 0 帧先画问题卡', () => {
@@ -415,7 +418,7 @@ test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、�
   assert.match(page, /const key: string = topicKeyOf\(loc\.pathname\);/u);
   assert.match(page, /window\.requestAnimationFrame\(\(\) => startTransition\(\(\) => setHoldKey\(''\)\)\)/u, '下一帧低优先级补齐');
   assert.match(page, /hold=\{hold\}/u);
-  assert.match(page, /data-testid="topic-drawer"[\s\S]*?<ProgressRail topicKey=\{key\} \/>/u, '话题页右栏改为按需抽屉，首屏不挤占正文宽度');
+  assert.match(page, /<ProgressRail topicKey=\{key\} \/>/u, '话题页进度与产物不常驻挤占首屏正文宽度，桌面并入唯一右侧双页签栏、手机走底部弹层');
   // 纯函数
   assert.equal(topicKeyOf('/topics/t%E4%B8%AD1'), 't中1');
   assert.equal(topicKeyOf('/topics/abc'), 'abc');
@@ -434,21 +437,21 @@ test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、�
   const shell = shellSrc();
   assert.match(shell, /if \(!desktop\) return undefined;/u, '手机端话题页不进动态保活池');
   assert.match(shell, /max:\s*6/u, '桌面端工作标签 LRU 保活上限 6 个');
-  const css = read('cv/snappy.css');
+  const css = read('cv/base-shell.css');
   assert.doesNotMatch(css, /kp-park/u);
-  assert.match(css, /\.cv \.kp\.kp-off\{display:none\}/u);
+  assert.match(css, /\.cv\s+\.kp\.kp-off\s*\{\s*display:\s*none;/u);
 });
 
-test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜色过渡只挂悬停和键盘焦点，列表行不挂；保留浅色的字体平滑（T753）', () => {
-  const css = read('cv/snappy.css');
-  assert.match(css, /\.cv \.btn,\.cv \.chip,\.cv \.tabs a,\.cv \.theme-tg\{transition-property:none\}/u);
-  assert.match(css, /\.cv :is\(\.btn,\.chip,\.tabs a,\.theme-tg\):is\(:hover,:focus-visible\)\{transition-property:color,background-color,border-color,opacity;transition-duration:\.15s\}/u);
-  assert.match(css, /\.cv\.cv :is\(\.row,\.a-tp,\.nb-row,\.nb-trow,\.mi,\.mcv-item\)\{transition:none\}/u);
-  assert.match(css, /:active\{transition-duration:0s\}/u, '按下那一刻照旧当场变');
-  const hover = css.indexOf(':is(:hover,:focus-visible)');
-  const active = css.indexOf(':active{transition-duration:0s}');
+test('切深浅色不起过渡风暴（T1081 三期）：高频列表行不挂过渡，按钮仅在悬停/焦点态过渡；保留浅色的字体平滑（T753）', () => {
+  const css = read('cv/base-shell.css');
+  assert.match(css, /\.cv\s+\.btn\s*\{[^}]*transition-property:\s*none/u);
+  assert.match(css, /\.cv\s+\.btn:is\(:hover,\s*:focus-visible\):not\(:disabled\)\s*\{[^}]*transition-property:\s*color,\s*background-color,\s*border-color,\s*opacity/u);
+  assert.match(css, /\.cv\s+:is\(\.row,\s*\.a-tp,\s*\.nb-row,\s*\.nb-trow,\s*\.mi,\s*\.mcv-item\)\s*\{\s*transition:\s*none;/u);
+  assert.match(css, /:active\s*\{\s*transition-duration:\s*0s;/u, '按下那一刻照旧当场变');
+  const hover = css.indexOf(':is(:hover, :focus-visible)');
+  const active = css.indexOf('transition-duration: 0s');
   assert.ok(hover > 0 && active > hover, '按下的 0s 排在悬停后面，同权重时它赢');
-  assert.match(read('cv/covey.css'), /&\.light\{-webkit-font-smoothing:auto;-moz-osx-font-smoothing:auto\}/u, '浅色常规字体平滑保留（主人 T753 定的）');
+  assert.match(css, /\.cv\.light\s*\{[^}]*-webkit-font-smoothing:\s*auto;\s*-moz-osx-font-smoothing:\s*auto;/u, '浅色常规字体平滑保留（主人 T753 定的）');
 });
 
 test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hold；定位在 hold 帧等着、放开后定位到目标（不落到页底）', () => {
@@ -720,11 +723,23 @@ test('滑动跳动 2：120Hz 慢慢拖每帧只挪 1～3px，方向按累计位�
   assert.match(scroll, /const dir = F\.touchDir\(touchY\.current, y\);\s*if \(!dir\) return;/u, '没过阈值不换起点');
 });
 
-test('滑动跳动 3：对话区条目不用 content-visibility；扩窗不按旧的离底距离写回，FeedAnchor 只补浏览器没补的差', () => {
+test('滑动跳动 3：对话区条目不用 content-visibility；扩窗不按旧的离底距离写回，FeedAnchor 只补浏览器没补的差', async () => {
   // WebKit 嵌套滚动区里等一轮露进视口才画：占位 180px 画出来几百上千像素，变高的正是视口顶端那一行，滚动锚定不补
+  const { readdirSync } = await import('node:fs');
+  const walkCss = (dir, prefix) => {
+    const out = [];
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const rel = `${prefix}/${e.name}`;
+      if (e.isDirectory()) out.push(...walkCss(join(dir, e.name), rel));
+      else if (e.name.endsWith('.css')) out.push(rel);
+    }
+    return out;
+  };
   const rules = [];
-  postcss.parse(read('cv/scheme1.css')).walkDecls('content-visibility', (d) => rules.push(d.parent.selector));
-  assert.deepEqual(rules.filter((sel) => /\.feed\b/u.test(sel)), [], '对话区里的条目不得用 content-visibility');
+  for (const f of walkCss(join(SRC, 'cv'), 'cv')) {
+    postcss.parse(read(f)).walkDecls('content-visibility', (d) => rules.push(`${f}: ${d.parent.selector}`));
+  }
+  assert.deepEqual(rules.filter((sel) => /\.feed\b/u.test(sel)), [], '全站任意 CSS 的对话区 .feed 条目均不得用 content-visibility');
   const fw = read('cv/useFeedWindow.ts');
   assert.doesNotMatch(fw, /el\.scrollHeight - grow\.current/u, '扩窗后不再按扩窗前量的离底距离写回 scrollTop（甩动中会倒退一截）');
   const conv = read('cv/Conversation.tsx');
@@ -749,13 +764,25 @@ test('滑动跳动 4：运行胶囊浮在对话区底边，显隐不改滚动区
   assert.equal(decl('cv/composer.css', '.cv .feedwrap > .livepill', 'position'), 'absolute', '电脑端胶囊不占文档流');
   assert.equal(decl('cv/m/conversation.css', '.cv.m .livepill', 'position'), 'absolute', '手机端胶囊不占文档流');
   // 续载条：可点那种是按钮（细指针 24px、触屏 44px）加分隔线上下边距；其余两种状态的条要和它一样高
-  const margin = decl('cv/scheme1.css', '.cv .daysep', 'margin').split(/\s+/u).map((x) => parseFloat(x));
+  const baseCss = read('cv/base-shell.css');
+  let daysepMargin = null;
+  let olderFine = null;
+  let olderCoarse = null;
+  postcss.parse(baseCss).walkRules((r) => {
+    const sels = r.selector.split(',').map((s) => s.trim());
+    const inCoarse = r.parent?.type === 'atrule' && r.parent.name === 'media' && /pointer:\s*coarse/u.test(r.parent.params);
+    if (sels.includes('.cv .daysep')) r.walkDecls('margin', (d) => { daysepMargin = d.value; });
+    if (sels.includes('.cv .feed-older')) {
+      r.walkDecls('min-height', (d) => {
+        if (inCoarse) olderCoarse = Number.parseFloat(d.value);
+        else olderFine = Number.parseFloat(d.value);
+      });
+    }
+  });
+  const margin = daysepMargin.split(/\s+/u).map((x) => parseFloat(x));
   const vertical = margin[0] + margin[2];
-  const fine = Math.max(...[...read('cv/a11y.css').matchAll(/\.cv \.feed-older-btn,\.cv \.feed-older-retry\{min-height:(\d+)px\}/gu)].map((m) => Number(m[1])).slice(0, 1));
-  const coarse = Number([...read('cv/a11y.css').matchAll(/\.cv \.feed-older-btn,\.cv \.feed-older-retry\{min-height:(\d+)px\}/gu)][1][1]);
-  const snappy = read('cv/snappy.css');
-  assert.match(snappy, new RegExp(`\\.cv \\.feed \\.feed-older\\{min-height:${fine + vertical}px\\}`, 'u'), '细指针：条高 = 按钮 + 分隔线上下边距');
-  assert.match(snappy, new RegExp(`@media \\(pointer:coarse\\)\\{\\.cv \\.feed \\.feed-older\\{min-height:${coarse + vertical}px\\}\\}`, 'u'), '触屏：条高 = 按钮 + 分隔线上下边距');
+  assert.equal(olderFine, 24 + vertical, '细指针：条高 = 按钮(24px) + 分隔线上下边距');
+  assert.equal(olderCoarse, 44 + vertical, '触屏：条高 = 按钮(44px) + 分隔线上下边距');
   const { olderBannerState } = await import('../client/src/cv/topicSlot.ts');
   const st = { loaded: true, canEarlier: false, hold: false, fetchingOlder: false, olderError: false, autoCapped: false };
   assert.equal(olderBannerState({ ...st, seen: true }), 'end', '往上载到最早一轮：留一条同样高的「已经是最早的对话」');
@@ -857,14 +884,15 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
     const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
     assert.doesNotMatch(clean, /transition:\s*all\b/u, f);
   }
-  assert.match(read('cv/covey.css'), /^\.dot\.wait\{--c:var\(--wait\)\}$/mu);
+  const baseCss = read('cv/base-shell.css');
+  assert.match(baseCss, /\.cv\s+\.dot\.wait\s*\{\s*--c:\s*var\(--ui-warn\);\s*\}/u, '等你的点不呼吸（U24）');
   // 悬停才出现的入口，键盘和触屏也够得到
-  assert.match(read('cv/covey.css'), /\.mi:focus-within \.wrong/u);
+  assert.match(read('cv/secondary-compat.css'), /\.mi:focus-within\s+\.wrong/u);
   assert.match(read('cv/memorycanvas.css'), /\.ProseMirror-focused \.mcv-item\.cur \.mcv-hov\{display:flex/u);
-  assert.match(read('cv/sidebar.css'), /@media \(hover:none\) \{ \.a-tpw \.a-pinb/u);
-  // 对比度和热区补齐在最后加载的 a11y.css
-  assert.match(read('cv/Shell.tsx'), /import '\.\/snappy\.css';\nimport '\.\/a11y\.css';/u);
-  const a11y = read('cv/a11y.css');
+  assert.match(read('cv/desktop-v4.css'), /@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\.a-tpw\s+\.a-tacts/u);
+  // 样式层序首行即 layers.css -> tokens.css，紧接方案 A v2 分层表 base-shell.css
+  assert.match(read('cv/Shell.tsx'), /import '\.\/layers\.css';\nimport '\.\/tokens\.css';/u);
+  assert.match(read('cv/Shell.tsx'), /import '\.\/base-shell\.css';/u);
   // 浅色的绿字（有结果、做完）在白底和浅绿底上都 ≥4.5:1；颜色令牌在 tokens.css
   const lightTokens = {};
   postcss.parse(read('cv/tokens.css')).walkRules('.cv.light', (r) => r.walkDecls((d) => { lightTokens[d.prop] = d.value; }));
@@ -872,7 +900,9 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
     return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
   const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
   for (const bg of ['#ffffff', lightTokens['--ok-bg']]) assert.ok(ratio(lightTokens['--done'], bg) >= 4.5, `浅色绿字 ${lightTokens['--done']} 在 ${bg} 上`);
-  for (const rule of ['.cv.light .tl-filters em.wait', '::placeholder{color:var(--t3);opacity:1}', 'width:max(100%,24px)', 'width:max(100%,44px)']) assert.ok(a11y.includes(rule), rule);
+  assert.match(baseCss, /::placeholder\s*\{\s*color:\s*var\(--ui-placeholder\);\s*opacity:\s*1;/u);
+  assert.match(baseCss, /width:\s*max\(100%,\s*24px\)/u);
+  assert.match(baseCss, /width:\s*max\(100%,\s*var\(--hit\)\)/u);
   // 断网有提示；冷启动不白屏；读不到数据时说中文、说影响和下一步
   assert.match(read('cv/Shell.tsx'), /<OfflineBar \/>/u);
   assert.match(read('cv/Shell.tsx'), /loadErrorText\(error\)/u);
@@ -892,20 +922,22 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(bp, /const WIDE = '\(min-width: 1024px\)'/u);
   assert.match(read('cv/Sidebar.tsx'), /const collapsed: boolean = userCollapsed \|\| !wide;/u, '768–1023 侧栏只有图标');
   assert.match(read('cv/Board.tsx'), /data-testid="board-grid"/u, '桌面看板走容器查询双栏/单栏网格');
-  assert.match(read('cv/desktop-v3.css'), /@container main \(min-width: 940px\)/u, '940px 以上双栏、以下单栏');
+  assert.match(read('cv/board-v4.css'), /@container main \(min-width: 940px\)/u, '940px 以上双栏、以下单栏');
   assert.match(read('cv/Board.tsx'), /<div className="nb-mrail">\{rail\}<\/div>/u, '手机右栏留在主栏下面');
-  assert.match(read('cv/night.css'), /\.nb-actgrid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/u, '卡片不留空列');
+  assert.match(read('cv/board-v4.css'), /\.cv\s+\.nb-actgrid,/u, '看板待办区采用独立浮胶囊任务行');
   assert.doesNotMatch(read('cv/TopicOverview.tsx'), /ov2-band/u, '话题页顶部不再渲染重复截断的大框总览卡');
   assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-wait-strip"/u, '有活跃长命令/回看/代发草稿时露轻巧无框提示带');
   assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-drawer-goal"/u, '目标收进右侧进度与产物抽屉顶部');
   assert.match(read('cv/chatTurn.tsx'), /\{live && \(roomKey \|\| brief\) \? <Pill tone="running" \/> : null\}/u, '话题页的轮次不再标在做');
-  assert.match(read('cv/Shell.tsx'), /import '\.\/a11y\.css';\nimport '\.\/plain\.css';/u);
-  const plain = read('cv/plain.css');
+  assert.match(read('cv/Shell.tsx'), /import '\.\/desktop-v4\.css';\nimport '\.\/board-v4\.css';\nimport '\.\/chat-v4\.css';\nimport '\.\/m\/mobile-v4\.css';/u);
   const glow = [];
   postcss.parse(read('cv/tokens.css')).walkDecls('--glow', (d) => glow.push(`${d.parent.selector}{--glow:${d.value}}`));
   assert.deepEqual(glow, ['.cv{--glow:0}'], '光晕透明度归零，深浅都是（只在 .cv 上定义，浅色不另写）');
-  for (const rule of ['.cv.cv .send{box-shadow:none}', '.cv.cv .qc{box-shadow:none}', '.cv.cv .composer::before{display:none}', '.cv.cv .nb-act{border-left:1px solid var(--line)}']) assert.ok(plain.includes(rule), rule);
-  assert.doesNotMatch(read('cv/scheme1.css'), /background-clip:\s*text/u, '方案 1 看板结论数字已去掉渐变');
+  for (const f of ['cv/base-shell.css', 'cv/desktop-v4.css', 'cv/board-v4.css', 'cv/chat-v4.css', 'cv/m/mobile-v4.css']) {
+    const clean = read(f).replace(/\/\*[\s\S]*?\*\//gu, '');
+    assert.doesNotMatch(clean, /background-clip:\s*text/u, `${f} 看板与正文数字不得用文字渐变`);
+    assert.doesNotMatch(clean, /\.cv\.cv(?![\w-])/u, `${f} 彻底清零 .cv.cv 提权覆盖`);
+  }
 });
 
 test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、间距 4 的倍数（2/6/10 是半档，1px 是对齐微调）', async () => {
@@ -938,9 +970,9 @@ test('网页工作台 B4（T1253，用户 12-04 定）：字号收到刻度、�
 });
 
 test('看板首屏不再被字体和额度胶囊挤动（T1253）', () => {
-  const css = read('cv/covey.css');
-  assert.doesNotMatch(css, /font-display:swap/u, '自带字体来得及才用，不在画好以后换字体');
-  assert.equal((css.match(/font-display:optional/gu) ?? []).length, 2);
+  const css = read('cv/base-shell.css');
+  assert.doesNotMatch(css, /font-display:\s*swap/u, '自带字体来得及才用，不在画好以后换字体');
+  assert.equal((css.match(/font-display:\s*optional/gu) ?? []).length, 2);
   const side = read('cv/Sidebar.tsx');
   assert.match(side, /const QCAP_KEY = 'side\.qcap';/u);
   assert.match(side, /\{!capsule && held && !mini \? \(/u, '上次见过胶囊就先按上次那句占着位置');
@@ -1143,9 +1175,10 @@ test('保活真冻结、隐藏停轮询、活动房退避与切页首屏拆包�
   assert.match(projHook, /\.\.\.quietWhenHidden\(live\)/u, 'useProjectDetail 补齐 quietWhenHidden(live)');
   assert.match(projHook, /enqueuePrefetch\(/u, 'hoverProject / prefetchProject 接入统一预取队列');
 
-  // 5. QuickSwitch.tsx、pages.tsx、Settings.tsx：快切性能与首屏拆包
+  // 5. QuickSwitch.tsx、pages.tsx、Settings.tsx：迁入 Base UI Dialog + 快切性能与首屏拆包
   const qs = read('cv/QuickSwitch.tsx');
-  assert.match(qs, /skipInert:\s*desktop/u, '桌面 ⌘K 跳过全树 inert 切换');
+  assert.match(qs, /from '@\/components\/ui\/dialog'/u, '⌘K 迁入 Base UI Dialog（不再手切全树 inert）');
+  assert.match(qs, /<RouteCloseGuard\b/u, '⌘K 切路由自动关闭');
   assert.match(qs, /useDeferredValue\(/u, '⌘K 过滤使用 useDeferredValue 保持打字流畅');
   assert.match(qs, /React\.memo(?:<[^>]+>)?\(/u, '⌘K 列表行使用 React.memo 避免上下键整表重绘');
   assert.match(qs, /prefetchProject\(/u, '⌘K 支持预取选中专项详情');

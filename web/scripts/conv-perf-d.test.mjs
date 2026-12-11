@@ -519,11 +519,15 @@ test('useFeedWindow 补滑窗回底裁剪、virtual.tsx 消除无依赖 useLayou
   assert.match(vr, /MutationObserver/u, 'VirtualRows 应以直接子元素 MutationObserver 接管增删组后的重测');
 
   // 对话区是嵌套滚动区：WebKit（iOS Safari、飞书 iPhone 内置浏览器）等一轮露进视口才画，占位 180px 画出来几百上千像素，
-  // 往上滑每露出一轮就整块跳一次（T1949）。DOM 的量由末屏窗口管
-  const s1 = readSrc('cv/scheme1.css');
-  assert.doesNotMatch(
-    s1,
-    /\.feed\s+\.(?:msg|um|act-row|act|act-cl)\b[^{]*\{[^}]*content-visibility/u,
-    '对话区条目不得再用 content-visibility: auto',
-  );
+  // 往上滑每露出一轮就整块跳一次（T1949）。DOM 的量由末屏窗口管，全站所有 cv/**/*.css 均不得对 .feed 条目设 content-visibility
+  const cssFiles = fs.readdirSync(CV, { recursive: true }).filter((f) => f.endsWith('.css'));
+  assert.ok(cssFiles.length > 0, 'cv/ 下应存在样式表');
+  for (const rel of cssFiles) {
+    const cssText = fs.readFileSync(path.join(CV, rel), 'utf8');
+    assert.doesNotMatch(
+      cssText,
+      /\.feed\s+\.(?:msg|um|act-row|act|act-cl)\b[^{]*\{[^}]*content-visibility/u,
+      `cv/${rel} 对话区条目不得再用 content-visibility: auto`,
+    );
+  }
 });

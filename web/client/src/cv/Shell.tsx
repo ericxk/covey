@@ -31,31 +31,18 @@ U.registerRoomReadTransport({ send: putRoomRead, sendKeepalive: flushRoomReadKee
 import { hidePhoneTabs, isKeyboardOpen, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
 import { useStaleReload } from './staleReload';
-import './covey.css';
-import './layout-a.css';
-import './night.css';
-import './reading.css';
-import './v2.css';
-import './tags.css';
 import { warmupDelay } from '../data/warmup';
-import './sidebar.css';
-import './groups.css';
-import './unify.css';
-import './v3.css';
+// 方案 A v2 分层样式表：全部带 @layer 声明，取代 7 代旧样式与 .cv.cv 覆盖
+import './base-shell.css';
+import './tags.css';
+import './desktop-v4.css';
+import './board-v4.css';
+import './chat-v4.css';
+import './m/mobile-v4.css';
+import './secondary-compat.css';
 import './upgrade.css';
 import './quota.css';
-// 手感与稳定（T1002）：滚动边界、触屏反馈、输入框字号、平板的标签栏、抽屉进出场。放在所有样式之后
-import './feel.css';
-// 手机端布局（T1022）：输入区底座、页头胶囊、设置的选择按钮和贴底弹层、话题页
-import './mobile.css';
-// 灵敏度（T1081）：按钮当场反馈、动画只动 transform/opacity、导航进度条、分包占位。放在最后
-import './snappy.css';
-import './a11y.css';
-import './plain.css';
-import './scheme1.css';
-import './desktop-v3.css';
 import './split-pane.css';
-import './m/mobile-v3.css';
 import './imChat.css';
 import './room-split.css';
 import { pluginsSupported } from './plugins';

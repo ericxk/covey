@@ -410,9 +410,9 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(qs, /keepActiveAfterExpand\(/);
   assert.match(qs, /data-testid="qs-load-more"/);
   assert.doesNotMatch(qs, /在「\$\{activeScopeOpt\.label\}」下搜话题/);
-  const qcss = src('quickswitch.css');
-  assert.match(qcss, /\.cv \.qs-in input\s*\{[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/u);
-  assert.match(qcss, /\.cv \.qs-in > kbd\s*\{[^}]*flex:\s*none;/u);
+  const qcss = src('chat-v4.css');
+  assert.match(qcss, /\.cv \.qs-in input\s*\{[^}]*min-width:\s*0;[\s\S]{0,160}text-overflow:\s*ellipsis;/u);
+  assert.match(qcss, /\.cv \.qs-in\s*>\s*kbd\s*\{[^}]*flex:\s*none;/u);
   assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
   assert.match(src('Conversation.tsx'), /<ActRow\b/u);
   assert.match(src('ActRow.tsx'), /aria-expanded=\{open\}/u);
@@ -427,8 +427,8 @@ test('筛选胶囊那一行只放胶囊：“@ 切换范围”放进底栏按键
   assert.ok(rowAt > 0 && listAt > rowAt);
   assert.doesNotMatch(qs.slice(rowAt, listAt), /切换范围/u, '胶囊行里没有提示语');
   assert.match(qs.slice(qs.indexOf('className="qs-foot"')), /data-testid="qs-scope-tip"><kbd>@<\/kbd> 切换范围<\/span>/u, '底栏有“@ 切换范围”');
-  const css = src('quickswitch.css');
+  const css = src('chat-v4.css');
   assert.doesNotMatch(css, /\.qs-scopes-tip/u);
-  assert.match(css, /\.cv \.qs-foot \{[^}]*flex-wrap: wrap;/u, '底栏多一条提示也不横向溢出，放不下就换行');
-  assert.match(css, /\.cv \.qs-foot \{[^}]*gap: 4px 12px;/u, '列间距 12px：Windows 文案六段提示在 640px 弹窗里排一行（16px 时线上字体下“@ 切换范围”会掉到第二行）');
+  assert.match(css, /\.cv \.qs-foot\s*\{[^}]*flex-wrap:\s*wrap;/u, '底栏多一条提示也不横向溢出，放不下就换行');
+  assert.match(css, /\.cv \.qs-foot\s*\{[^}]*gap:\s*4px 12px;/u, '列间距 12px：Windows 文案六段提示在 640px 弹窗里排一行');
 });

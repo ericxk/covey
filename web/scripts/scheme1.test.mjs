@@ -298,13 +298,18 @@ test('运行态进展说明分块与总步数截断统计（v66）', async () =>
   assert.match(withCode.recent[0], /const a = 1;\n\nconst b = 2;/u);
 });
 
-test('手机端与全站列表页统一恢复确定性彩色 Txxx 胶囊，不再被透明灰字规则洗白', () => {
-  const css = readCv('scheme1.css');
-  for (const sel of ['.a-side .a-tlogo', '.nb-board', '.tl-logo', '.pl-row', '.rps', '.bo-row', '.sr-gh', '.a-shit', '.a-sdirect', '.qs-ic', '.v34-row', '.hd .l1']) {
-    assert.ok(css.includes(sel), `scheme1.css 彩色 Txxx 胶囊规则缺少 ${sel}`);
-  }
-  assert.doesNotMatch(css, /\.nb-board[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
-  assert.match(css, /\.qs-row\.on \.qs-ic \.a-tbadge:not\(\.none\)/u);
+test('方案 A v2 全站降饱和轻彩 Txxx 胶囊由 badge.css + tokens.css 统一提供，不被洗成透明灰字或白字', () => {
+  const badgeCss = readCv('badge.css');
+  const tokensCss = readCv('tokens.css');
+  const roomCss = readCv('room.css');
+  assert.match(badgeCss, /\.cv\s+\.a-tbadge\s*\{/u, 'badge.css 须定义 .cv .a-tbadge 轻彩胶囊基类');
+  assert.match(badgeCss, /background:\s*var\(--tid-bg,/u, 'badge.css 须读取 --tid-bg 降饱和淡底');
+  assert.match(badgeCss, /color:\s*var\(--tid-fg,/u, 'badge.css 须读取 --tid-fg 同色相高可读字色');
+  assert.match(tokensCss, /--ui-tid-0-bg:/u);
+  assert.match(tokensCss, /--ui-tid-11-fg:/u);
+  assert.doesNotMatch(roomCss, /\.a-tbadge\{[^}]*color:\s*#fff/u, 'room.css 不得把轻彩 T 号胶囊文字硬写成白字');
+  assert.doesNotMatch(readCv('board-v4.css'), /\.nb-board[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
+  assert.doesNotMatch(readCv('chat-v4.css'), /\.qs-row\.on[^{]*\.a-tbadge[^{]*\{[^}]*background:\s*transparent/u);
 });
 
 test('工作标签栏菜单操作与拖拽排序纯函数（关闭其他/右侧/全部、reorderTabs 与快捷键随顺序生效）', () => {
@@ -358,15 +363,20 @@ test('负责人对话运行态接通 liveTopic 与快轮询，且侧栏/标签�
   assert.match(turnsHook, /export function useRoomTurns[\s\S]*refetchInterval:\s*\(q\)/u);
   assert.match(turnsHook, /t\.project_key === roomProject && \(t\.kind === 'lead' \|\| t\.kind === 'topic'\) && t\.state === '在做'/u);
 
-  const css = readCv('scheme1.css');
-  // 侧栏与标签栏的 tone-running 必须是旋转加载环，不得把默认态压平为 border: 0 实心点
-  const sideSpin = css.match(/\.cv\.cv \.a-side \.a-tlogo \.dot\.tone-running[\s\S]*?\}/u);
-  assert.ok(sideSpin, '侧栏 tone-running 规则应存在');
+  const baseCss = readCv('base-shell.css');
+  const dCss = readCv('desktop-v4.css');
+  // 侧栏与全局的 tone-running 必须是旋转加载环，不得把默认态压平为 border: 0 实心点
+  const baseSpin = baseCss.match(/\.cv\s+\.dot\.tone-running[\s\S]*?\}/u);
+  assert.ok(baseSpin, 'base-shell.css tone-running 规则应存在');
+  assert.match(baseSpin[0], /animation:\s*spin-l/u);
+  assert.match(baseSpin[0], /background:\s*transparent/u);
+  assert.doesNotMatch(baseSpin[0], /border:\s*0/u);
+  const sideSpin = dCss.match(/\.cv:not\(\.m\)\s+\.a-side\s+\.a-tlogo\s+\.dot\.tone-running[\s\S]*?\}/u);
+  assert.ok(sideSpin, 'desktop-v4.css 侧栏 tone-running 规则应存在');
   assert.match(sideSpin[0], /animation:\s*spin-l/u);
-  assert.match(sideSpin[0], /background:\s*transparent/u);
+  assert.match(sideSpin[0], /border:\s*2px solid/u);
   assert.doesNotMatch(sideSpin[0], /border:\s*0/u);
-  assert.match(css, /\.cv\.cv \.a-side \.a-project-avatar i\.tone-running[\s\S]*animation:\s*spin-l/u);
-  assert.match(css, /\.cv \.wt-link \.dot\.tone-running[\s\S]*animation:\s*spin-l/u);
+  assert.match(dCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-project-avatar\s+i\.tone-running[\s\S]*animation:\s*spin-l/u);
 });
 
 test('方案 1 叙事主线交织流（v69）：时间交织归组、慢步骤筛选、超长折叠、旧快照回退与无嵌套滚框守卫', async () => {
@@ -477,8 +487,8 @@ test('方案 1 叙事主线交织流（v69）：时间交织归组、慢步骤�
   assert.equal(edgeModel.slowCount, 1);
   assert.deepEqual(PS.filterChaptersSlow(edgeModel.chapters, true)[0].steps.map((x) => x.key), ['s6']);
 
-  // 7. 样式硬约束防回归：对齐 740px 对话列宽、彻底消灭 280px 嵌套滚动框、零左侧蓝竖条、全角括号文案，且不与 covey.css 的 .live inline-flex 冲突
-  const css = readCv('scheme1.css');
+  // 7. 样式硬约束防回归：对齐 740px 对话列宽、彻底消灭 280px 嵌套滚动框、零左侧蓝竖条、全角括号文案
+  const css = readCv('chat-v4.css');
   const wf = readCv('Waterfall.tsx');
   assert.match(css, /\.cv \.a-topic \.col \{\s*max-width:\s*740px;/u);
   assert.match(css, /\.cv \.ps-card[\s\S]*?max-width:\s*100%/u);
@@ -573,21 +583,21 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(fw, /getAttribute\('data-topic-key'\) === topicKey/u);
   assert.match(readCv('Conversation.tsx'), /hl=\{isHlMatch\(hl, rt\)\}/u);
   assert.match(readCv('Waterfall.tsx'), /model\.steps\.filter\(\(s: ProcessStepItem\) => s\.slow \|\| s\.running\)/u);
-  assert.match(readCv('mobile.css'), /\.mcomp-bar \.mcfg \.cfg-busy-note\{display:none\}/u);
+  assert.match(readCv('m/mobile-v4.css'), /\.mcomp-bar\s+\.mcfg\s+\.cfg-busy-note\s*\{\s*display:\s*none/u);
   assert.match(readCv('Sidebar.tsx'), /openWorkTabPermanent\(\{ type: 'project', key: p\.key \}\)/u);
   assert.match(readCv('SideMenu.tsx'), /pFlags\.rename \?/u);
-  const s1css = readCv('scheme1.css');
-  assert.doesNotMatch(s1css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
-  assert.doesNotMatch(s1css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);
-  assert.doesNotMatch(s1css, /\.cv \.wt-kbd-hint\.on\s*\{[^}]*font-weight:\s*600/u);
+  const d4css = readCv('desktop-v4.css');
+  assert.doesNotMatch(d4css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
+  assert.doesNotMatch(d4css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);
+  assert.doesNotMatch(d4css, /\.cv \.wt-kbd-hint\.on\s*\{[^}]*font-weight:\s*600/u);
 
-  // 8. 第三轮复核守卫：外部 ?seq= 走 resolveRoomSeqTarget 原始序号映射；JumpRail 走 resolveMarkTops 不回退无 topicKey；清理 mobile.css/pageMotion 边角
+  // 8. 第三轮复核守卫：外部 ?seq= 走 resolveRoomSeqTarget 原始序号映射；JumpRail 走 resolveMarkTops 不回退无 topicKey；清理 m/mobile-v4.css/pageMotion 边角
   assert.match(fw, /resolveRoomSeqTarget\(roomTurns, fetchTopicKey, wantSeq\)/u);
   assert.match(readCv('JumpRail.tsx'), /resolveMarkTops\(marks, nodes\)/u);
   assert.doesNotMatch(readCv('JumpRail.tsx'), /atBySeq\.get\(m\.seq\)/u);
   assert.match(readCv('pageMotion.ts'), /\[contenteditable=""\]/u);
-  assert.doesNotMatch(readCv('mobile.css'), /\.mdock-row/u);
-  assert.doesNotMatch(readCv('mobile.css'), /\.cv\.m\.kb-open \.mcomp/u);
+  assert.doesNotMatch(readCv('m/mobile-v4.css'), /\.mdock-row/u);
+  assert.doesNotMatch(readCv('m/mobile-v4.css'), /\.cv\.m\.kb-open \.mcomp/u);
 });
 
 test('长任务按需加载（v70 steps_fetch）：664 步实时合并、真实序号 1..664、分段展开与旧版/离线优雅退回守卫', async () => {
@@ -676,7 +686,7 @@ test('长任务按需加载（v70 steps_fetch）：664 步实时合并、真实�
   assert.match(wf, /kind: 'steps_fetch'/u);
   assert.match(wf, /canDo\(ops, 'steps_fetch'\)/u);
   assert.match(wf, /当前 Covey 版本暂不支持加载更早步骤/u);
-  assert.match(readCv('scheme1.css'), /content-visibility:\s*auto/u);
+  assert.match(readCv('chat-v4.css'), /content-visibility:\s*auto/u);
 });
 
 test('第四轮审查修复守卫：>80 步断层不漂移序号、无 id 步骤去重、叙事总预算、状态机/滚屏锚定/无指标旧轮与 CSS 变量', async () => {
@@ -781,7 +791,7 @@ test('第四轮审查修复守卫：>80 步断层不漂移序号、无 id 步骤
   assert.match(ct, /onStepsLoaded=\{onStepsLoaded\}/u);
   assert.match(ct, /查看执行过程/u);
   assert.match(readCv('sendOp.ts'), /posted\?\.op_id/u);
-  const css = readCv('scheme1.css');
+  const css = readCv('chat-v4.css');
   assert.doesNotMatch(css, /var\(--ac\)/u);
   assert.doesNotMatch(css, /var\(--bg-surface\)/u);
   assert.match(css, /minmax\(56px,\s*max-content\)/u);
@@ -980,9 +990,9 @@ test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / �
   assert.match(side, /holdStill\(300\)/u);
   assert.match(side, /useSideTopicSort\(\)/u);
   assert.match(side, /canReorderProject:/u);
-  const css = readCv('scheme1.css');
-  assert.match(css, /\.cv \.qf-sort\b/u);
-  assert.match(css, /\.cv \.side-sort-pop\b/u);
+  const css = readCv('desktop-v4.css');
+  assert.match(css, /\.cv:not\(\.m\)\s+\.a-side\s+\.qf-sort\b/u);
+  assert.match(css, /\.cv\s+\.side-sort-opt\b/u);
 });
 
 test('管家与全部分组统一减法规则（活的全露、最近 3 条微退让、绝不折 1 条、+25 无上限展开、范围筛选与移动端同口径，U46）', async () => {
@@ -1095,46 +1105,29 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.match(readCv('TopicsPage.tsx'), /scope === 'butler'\) return <Navigate to="\/butler" replace \/>/u);
 });
 
-test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份色（--tc），深浅主题均不洗成中性灰且满足对比度', async () => {
+test('方案 A v2 12 色降饱和轻彩 T 号胶囊在深浅主题均满足 WCAG AA（≥ 4.5:1），静默态不被洗灰', async () => {
   const { default: postcss } = await import('postcss');
   const { TOPIC_COLORS, topicColor } = await import('../client/src/cv/look.gen.ts');
 
-  const collectDimBadgeDecls = (file) => {
-    const out = [];
-    postcss.parse(readCv(file)).walkRules((r) => {
-      const sels = r.selector.split(',').map((s) => s.trim());
-      if (!sels.some((s) => /\.a-tp\.dim\b/u.test(s) && /\.a-tbadge:not\(\.none\)/u.test(s))) return;
-      const decls = {};
-      r.each((d) => {
-        if (d.type === 'decl') decls[d.prop] = d.value.trim();
+  const tagsCss = readCv('tags.css');
+  assert.doesNotMatch(tagsCss, /\.a-tp\.dim[^{]*\.a-tbadge[^{]*\{[^}]*(?:opacity:\s*0\.|background:\s*transparent)/u);
+  const desktopCss = readCv('desktop-v4.css');
+  assert.doesNotMatch(desktopCss, /\.a-tp\.dim[^{]*\.a-tbadge[^{]*\{[^}]*(?:opacity:\s*0\.|background:\s*transparent)/u);
+
+  const tokensRoot = postcss.parse(readCv('tokens.css'));
+  const collectTokens = (selector) => {
+    const out = {};
+    tokensRoot.walkRules(selector, (rule) => {
+      rule.walkDecls((decl) => {
+        out[decl.prop] = decl.value.trim();
       });
-      out.push({ sels, decls });
     });
     return out;
   };
+  const darkTk = collectTokens('.cv');
+  const lightTk = collectTokens('.cv.light');
 
-  for (const file of ['a11y.css', 'scheme1.css']) {
-    const rules = collectDimBadgeDecls(file);
-    assert.ok(rules.length > 0, `${file} 应保留 .a-tp.dim T 号胶囊不透明度兜底规则`);
-    for (const { decls } of rules) {
-      assert.equal(decls.opacity, '1', `${file} 的 .a-tp.dim T 号胶囊必须保持 opacity: 1`);
-      assert.equal(decls.background, undefined, `${file} 不得把 .a-tp.dim T 号胶囊洗成中性灰底`);
-      assert.equal(decls.color, undefined, `${file} 不得把 .a-tp.dim T 号胶囊文字覆盖为中性灰`);
-      assert.equal(decls['border-color'], undefined, `${file} 不得把 .a-tp.dim T 号胶囊边框覆盖为中性灰`);
-    }
-  }
-
-  // 确认 scheme1.css 同时覆盖深色与浅色 .a-tp.dim 兜底，且默认侧栏与选中态配色规则仍在
-  const s1 = readCv('scheme1.css');
-  assert.match(s1, /\.cv\.cv \.a-side \.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)/u);
-  assert.match(s1, /\.cv\.cv\.light \.a-side \.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)/u);
-  assert.match(s1, /\.cv\.cv :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 26%, transparent\);/u);
-  assert.match(s1, /\.cv\.cv\.light :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 14%, transparent\);/u);
-  assert.match(s1, /\.cv\.cv \.a-side \.a-tp\.on \.a-tlogo \.a-tbadge:not\(\.none\)/u);
-
-  // 校验 12 种身份色在深色/浅色侧栏底色与悬停底色下均满足 WCAG AA（≥ 4.5:1）
   const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
-  const mix = (c1, pct, c2) => c1.map((v, i) => v * (pct / 100) + c2[i] * (1 - pct / 100));
   const lum = (rgb) => {
     const ch = (v) => {
       const n = v / 255;
@@ -1146,18 +1139,9 @@ test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份
     const [la, lb] = [lum(a), lum(b)];
     return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
   };
-  for (const tcHex of TOPIC_COLORS) {
-    const tc = hex2rgb(tcHex);
-    for (const baseHex of ['#0e1013', '#22262e']) {
-      const bg = mix(tc, 26, hex2rgb(baseHex));
-      const fg = mix(tc, 52, [255, 255, 255]);
-      assert.ok(ratio(fg, bg) >= 4.5, `深色模式 ${tcHex} 在 ${baseHex} 上对比度不足 4.5:1`);
-    }
-    for (const baseHex of ['#f5f6f8', '#eceef2']) {
-      const bg = mix(tc, 14, hex2rgb(baseHex));
-      const fg = mix(tc, 76, [0, 0, 0]);
-      assert.ok(ratio(fg, bg) >= 4.5, `浅色模式 ${tcHex} 在 ${baseHex} 上对比度不足 4.5:1`);
-    }
+  for (let i = 0; i < TOPIC_COLORS.length; i += 1) {
+    assert.ok(ratio(hex2rgb(darkTk[`--ui-tid-${i}-fg`]), hex2rgb(darkTk[`--ui-tid-${i}-bg`])) >= 4.5, `深色模式 --ui-tid-${i} 对比度不足 4.5:1`);
+    assert.ok(ratio(hex2rgb(lightTk[`--ui-tid-${i}-fg`]), hex2rgb(lightTk[`--ui-tid-${i}-bg`])) >= 4.5, `浅色模式 --ui-tid-${i} 对比度不足 4.5:1`);
   }
   assert.ok(topicColor(1314), '带编号话题应直接按编号产出确定性颜色');
 });
@@ -1174,15 +1158,15 @@ test('输入框运行中底栏守卫：停止/排队/发送不收缩折行，桌
     });
     return out;
   };
-  const stopb = declsOf('covey.css', '.stopb');
+  const stopb = declsOf('base-shell.css', '.cv .stopb');
   assert.equal(stopb.flex, 'none', '停止按钮不可被底栏挤窄');
   assert.equal(stopb['white-space'], 'nowrap', '停止按钮文字不可折行');
-  assert.equal(declsOf('covey.css', '.stopb svg').flex, 'none');
-  assert.equal(declsOf('covey.css', '.send').flex, 'none');
+  assert.equal(declsOf('base-shell.css', '.cv .stopb svg').flex, 'none');
+  assert.equal(declsOf('base-shell.css', '.cv .send').flex, 'none');
   assert.equal(declsOf('composer.css', '.cv .composer .bar .cp-left')['min-width'], '0');
   assert.equal(declsOf('composer.css', '.cv .composer .bar .cp-right').flex, 'none');
-  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .cp-right').flex, 'none');
-  assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .stopb')['white-space'], 'nowrap');
+  assert.equal(declsOf('m/mobile-v4.css', '.cv.m .mcomp .mcomp-bar .cp-right').flex, 'none');
+  assert.equal(declsOf('m/mobile-v4.css', '.cv.m .mcomp .mcomp-bar .stopb')['white-space'], 'nowrap');
 });
 
 test('已停止话题不被协作事件行锁死为运行中（U3）：运行态判定统一排除 role===event', async () => {
@@ -1224,12 +1208,10 @@ test('已停止话题不被协作事件行锁死为运行中（U3）：运行态
 
 test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式守卫（U6）', async () => {
   const { default: postcss } = await import('postcss');
-  const v2 = readCv('v2.css');
-  assert.match(v2, /\.nb-band\{[^}]*container-type:inline-size/u);
-  assert.match(v2, /\.nb-w\{[^}]*white-space:nowrap/u);
-  assert.match(v2, /@container \(max-width:600px\)\{[\s\S]*\.cv \.nb-main\{flex-direction:column/u);
-  const night = readCv('night.css');
-  assert.match(night, /@media \(max-width:1023px\)\{[\s\S]*\.cv \.nb-scroll\{/u);
+  const b4 = readCv('board-v4.css');
+  assert.match(b4, /\.nb-band\s*\{[^}]*container-type:\s*inline-size/u);
+  assert.match(b4, /\.nb-w\s*\{[^}]*white-space:\s*nowrap/u);
+  assert.match(b4, /@container\s*\(max-width:\s*600px\)\s*\{[\s\S]*\.cv \.nb-main\s*\{\s*flex-direction:\s*column/u);
   const railCss = readCv('boardrail.css');
   assert.doesNotMatch(railCss, /minmax\(0,76px\)/u);
   assert.match(railCss, /\.cv \.br-qah\{/u);
@@ -1361,9 +1343,9 @@ test('看板等你卡长选项按钮折行、专项记忆页只读隐藏计数�
   };
 
   // 1. 窄桌面（1024 px）与手机（390 px）看板等你卡快速选项按钮：支持多行折行、左对齐且零横向溢出
-  const v3 = readCv('v3.css');
-  const optsBox = declsOf(v3, '.cv .nb-opts');
-  const optsBtn = declsOf(v3, '.cv .nb-opts .btn');
+  const b4 = readCv('board-v4.css');
+  const optsBox = declsOf(b4, '.cv .nb-opts');
+  const optsBtn = declsOf(b4, '.cv .nb-opts .btn');
   assert.equal(optsBox['min-width'], '0');
   assert.equal(optsBox['max-width'], '100%');
   assert.equal(optsBtn['max-width'], '100%');
@@ -1372,12 +1354,11 @@ test('看板等你卡长选项按钮折行、专项记忆页只读隐藏计数�
   assert.equal(optsBtn['text-align'], 'left');
   assert.equal(optsBtn['overflow-wrap'], 'anywhere');
   assert.equal(optsBtn.flex, '0 1 auto');
-  assert.match(v3, /&:not\(\.m\)\s+\.nb-act\s+\.nb-opts\{[^}]*min-width:0;max-width:100%\}/u);
-  const mobileCss = readCv('mobile.css');
+  const mobileCss = readCv('m/mobile-v4.css');
   const mOptsBtn = declsOf(mobileCss, '.cv.m .nb-opts .btn');
   assert.equal(mOptsBtn['white-space'], 'normal');
   assert.equal(mOptsBtn['max-width'], '100%');
-  assert.equal(mOptsBtn['min-height'], '40px');
+  assert.equal(mOptsBtn['min-height'], 'var(--hit)');
 
   // 2. 专项记忆页：只读态隐藏字数计数、仅编辑态或未保存修改显示；首帧未收齐专项键前保持骨架态防止加载位移
   assert.equal(MC.projectMemoryLoading({
@@ -1583,10 +1564,10 @@ test('侧栏专项拖拽调序：紧邻去死区、展开组体接落点、分�
   const avatarSrc = readCv('RoleAvatar.tsx');
   assert.match(avatarSrc, /className="a-avatar"[\s\S]{0,180}draggable=\{false\}/u, '侧栏头像 img 须禁原生图片拖拽');
 
-  // 3. desktop-v3.css（@layer desktop）拖拽指示线与归入框守卫（不得被 .a-grph { box-shadow: none } 或选中话题背景压死）
-  const desktopCss = readCv('desktop-v3.css');
-  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-after::after,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-after::after\s*\{[^}]*background:\s*var\(--a1\)/u);
-  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-into\s*>\s*\.a-grph\s*\{[^}]*box-shadow:\s*inset 0 0 0 1\.5px var\(--a1\)/u);
+  // 3. desktop-v4.css（@layer desktop）拖拽指示线与归入框守卫
+  const desktopCss = readCv('desktop-v4.css');
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-after::after,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-before::before,\s*\.cv:not\(\.m\)\s+\.a-side\s+\.a-tpw\.drag-after::after\s*\{[^}]*background:\s*var\(--ui-brand\)/u);
+  assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-into\s*>\s*\.a-grph\s*\{[^}]*box-shadow:\s*inset 0 0 0 1\.5px var\(--ui-brand\)/u);
   assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grph:not\(\.a-proj-editing\)\s*\{[^}]*user-select:\s*none/u);
 });
 

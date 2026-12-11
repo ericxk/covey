@@ -1017,11 +1017,7 @@ class AppFeelTest(unittest.TestCase):
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
         self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|projects|apps|schedules|search|new)(?=\\/|$)/u;", motion)
-        feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
-        self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
-        self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
-        # 右下角的平台浮标不再抬高输入框、不再挤底栏：浮标在时只在底栏和输入次行右端局部避让
-        for name in ("Shell.tsx", "TabBar.tsx", "feel.css", "m/mobile-v3.css"):
+        for name in ("Shell.tsx", "TabBar.tsx", "base-shell.css", "m/mobile-v4.css"):
             text = (self.WEB_CV / name).read_text(encoding="utf-8")
             for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
                 with self.subTest(name=name, gone=gone):
@@ -1033,7 +1029,8 @@ class AppFeelTest(unittest.TestCase):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
             self.assertIn('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"',
                           html.read_text(encoding="utf-8"))
-        self.assertIn("html:has(.cv){touch-action:pan-x pan-y}", (self.WEB_CV / "feel.css").read_text(encoding="utf-8"))
+        base_css = (self.WEB_CV / "base-shell.css").read_text(encoding="utf-8")
+        self.assertRegex(base_css, r"html\.cv-on\s*\{\s*touch-action:\s*pan-x pan-y;")
         self.assertIn("useNoZoom();", shell_tsx())
 
     def test_it_goes_on_a_home_screen(self):
@@ -1064,8 +1061,8 @@ class AppFeelTest(unittest.TestCase):
         self.assertEqual(text.count("</head>"), 1)
 
     def test_waiting_dots_do_not_breathe(self):
-        for name in ("night.css", "unify.css", "covey.css"):
-            self.assertNotIn("nb-breathe", (self.WEB_CV / name).read_text(encoding="utf-8"), name)
+        for path in sorted(self.WEB_CV.rglob("*.css")):
+            self.assertNotIn("nb-breathe", path.read_text(encoding="utf-8"), str(path.relative_to(self.WEB_CV)))
 
 
 class AppFrameTest(unittest.TestCase):
@@ -1076,9 +1073,9 @@ class AppFrameTest(unittest.TestCase):
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def test_the_sub_line_is_on_the_title_line(self):
-        css = (self.WEB_CV / "covey.css").read_text(encoding="utf-8")
-        self.assertIn(".hd .ttl{display:flex;align-items:center;gap:12px;min-width:0}", css)
-        self.assertNotIn(".hd .ttl{display:flex;flex-direction:column", css)
+        css = (self.WEB_CV / "desktop-v4.css").read_text(encoding="utf-8")
+        self.assertRegex(css, r"\.cv\s+\.hd\s+\.ttl\s*\{\s*display:\s*flex;\s*align-items:\s*center;\s*gap:\s*12px;\s*min-width:\s*0;")
+        self.assertNotRegex(css, r"\.hd\s+\.ttl\s*\{[^}]*flex-direction:\s*column")
 
     def test_pages_move_by_where_they_go(self):
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
@@ -1111,8 +1108,9 @@ class PhoneNavTest(unittest.TestCase):
         mobile = head[head.index("<div className={`mtop"):]
         self.assertNotIn("ThemeToggle", mobile)
         self.assertIn('data-testid="back-to-lobby"', mobile)
-        self.assertNotIn("drawer-side", self.read("covey.css"))
-        self.assertNotIn(".nb-tabs", self.read("night.css"))
+        for css_name in ("base-shell.css", "desktop-v4.css", "board-v4.css", "m/mobile-v4.css"):
+            self.assertNotIn("drawer-side", self.read(css_name), css_name)
+            self.assertNotIn(".nb-tabs", self.read(css_name), css_name)
         tab_bar = self.read("TabBar.tsx")
         self.assertIn('data-testid="mobile-tabbar"', tab_bar)
         self.assertIn('testId="tab-lobby"', tab_bar)
@@ -1168,7 +1166,7 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn('data-testid="settings-home-schedules"', home)
         self.assertIn('data-testid="settings-plugins-pending"', home)
         self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
-        self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))
+        self.assertRegex(self.read("secondary-compat.css"), r"\.cv\.m\s+\.st-popx\s*\{\s*left:\s*0;\s*right:\s*0;\s*bottom:\s*0;")
 
     def test_the_switch_is_a_bottom_sheet(self):
         bar = self.read("ConfigBar.tsx")
@@ -1332,15 +1330,23 @@ class QuietLookTest(unittest.TestCase):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
     def test_the_graphite_and_the_cold_white(self):
-        # 暖石纸感底座色板统一定义在 tokens.css：深炭主底 + 抬升面、暖象牙浅底 + 暖石侧栏。
+        # 方案 A v2 单源中性色板统一定义在 tokens.css：深色丝绒冷石墨三层表面 + 浅色柔灰/纯白三层表面。
         tokens = self.read("tokens.css")
-        self.assertIn("--bg: #141311;", tokens)
-        self.assertIn("--surface: #1E1D1A;", tokens)
-        self.assertIn("--bg: #FAF9F6;", tokens)
-        self.assertIn("--side: #F3F1EB;", tokens)
+        self.assertIn("--ui-page: #17181A;", tokens)
+        self.assertIn("--ui-canvas: #1B1C1F;", tokens)
+        self.assertIn("--ui-surface: #232428;", tokens)
+        self.assertIn("--ui-page: #FAFAFB;", tokens)
+        self.assertIn("--ui-canvas: #F3F4F6;", tokens)
+        self.assertIn("--ui-surface: #FFFFFF;", tokens)
 
     def test_topics_keep_their_colours(self):
-        self.assertIn("background:var(--tc);color:#fff", self.read("badge.css"))
+        # 方案 A v2：话题 T 号保留确定性 12 色身份，采用降饱和轻彩淡底 + 同色相高可读字色（badge.css + tokens.css）。
+        badge = self.read("badge.css")
+        self.assertIn("background: var(--tid-bg, var(--ui-hover-2));", badge)
+        self.assertIn("color: var(--tid-fg, var(--ui-ink-2));", badge)
+        tokens = self.read("tokens.css")
+        self.assertIn("--ui-tid-0-bg:", tokens)
+        self.assertIn("--ui-tid-11-fg:", tokens)
 
     def test_one_line_under_an_answer(self):
         foot = self.read("AnswerFoot.tsx")
@@ -1349,7 +1355,8 @@ class QuietLookTest(unittest.TestCase):
         self.assertIn('data-testid="att-delivery"', foot)
         self.assertIn('data-testid="att-criteria"', foot)
         self.assertIn('data-testid="turn-process"', foot)
-        self.assertIn("{more ? '收起' : '详情'}", foot)
+        self.assertIn("{more ? '收起运行详情' : '查看运行详情'}", foot)
+        self.assertIn('data-testid="afoot-desktop-more"', foot)
         self.assertIn('data-testid="afoot-more-sheet"', foot)
         self.assertIn('data-testid="turn-forward"', foot)
         conv_c = self.read("conversation-c.css")
@@ -1402,11 +1409,12 @@ class PinnedSidebarTest(unittest.TestCase):
         pins = (REPO / "web" / "client" / "src" / "data" / "topicPins.ts").read_text(encoding="utf-8")
         self.assertIn("export const PIN_SHOWN = 5;", pins)
         self.assertIn("(a.pinned_at as number) - (b.pinned_at as number)", pins)
-        css = self.read("sidebar.css")
-        self.assertIn(".a-tpw:hover .a-pinb, .a-tpw:focus-within .a-pinb { opacity:1; pointer-events:auto; }", css)
+        css = self.read("desktop-v4.css")
+        self.assertRegex(css, r"\.a-tpw:is\(:hover,\s*:has\(:focus-visible\),\s*\.menu-open\)\s+\.a-tacts")
         self.assertIn('<PinButton t={t} className="btn sm a-hpin" label={desktop} />', self.read("TopicPage.tsx"))
-        # 钉住的行尾常驻实心图钉，不用划掉的图钉
-        self.assertIn(".a-tpw.pinned .a-pinb { opacity:1; pointer-events:auto;", css)
+        # 钉住的行尾保留柔和置顶微标与实心图钉，不用划掉的图钉
+        self.assertIn('data-testid="side-pin-mark"', shell)
+        self.assertRegex(css, r"\.a-tpw\.pinned\s+\.a-pinb\s*\{\s*color:\s*var\(--ui-brand-ink\);")
         bits = self.read("PinBits.tsx")
         self.assertNotIn("PinOff", bits)
         self.assertIn("在侧栏最上面的「置顶」里", bits)
@@ -1591,9 +1599,8 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertIn('data-testid="projects-card-new-btn"', projects)
         self.assertIn('data-testid="projects-active-toggle"', projects)
         self.assertNotIn('scope=butler', projects)
-        switcher = (self.WEB_CV / "m" / "SwitcherSheet.tsx").read_text(encoding="utf-8")
-        self.assertIn('data-testid="switcher-butler-row"', switcher)
-        self.assertIn(">管家<", switcher)
+        self.assertFalse((self.WEB_CV / "m" / "SwitcherSheet.tsx").exists(), "孤儿 SwitcherSheet.tsx 已清退")
+        self.assertIn('data-testid="mobile-lobby"', self.read("MobileLobbyPage.tsx"))
         group_topics = self.read("sideGroupTopics.ts")
         self.assertIn("export const GROUP_CALM_DEFAULT = 3;", group_topics)
         self.assertIn("export const GROUP_EXPAND_STEP = 25;", group_topics)
@@ -1864,7 +1871,7 @@ class PluginAccountAndLoginTest(unittest.TestCase):
         self.assertIn("import './plugins.css';", self.read("Shell.tsx"))
 
     def test_apps_section_does_not_double_the_nav_rule(self):
-        css = self.read("desktop-v3.css")
+        css = self.read("desktop-v4.css")
         self.assertIn(".cv:not(.m) .a-side .side-primary-nav > .side-apps:last-child", css)
         self.assertIn(".cv:not(.m) .a-side .side-primary-nav > .side-apps-mini:last-child", css)
 
@@ -2053,7 +2060,8 @@ class ShareDialogTest(unittest.TestCase):
         self.assertIn('<aside className="shm-side" aria-label="选轮次">{picker}</aside>', modal)
         self.assertIn("const wide: boolean = useIsWide();", modal)
         self.assertIn("{wide ? null : rangeBar}", modal)  # 768–1023：范围条加右侧抽屉
-        self.assertIn('className="shm-mpick" role="dialog"', modal)  # 手机：整屏选轮次页
+        self.assertIn('className="shm-mpick"', modal)  # 手机：Base UI 整屏选轮次页
+        self.assertIn('role="dialog"', modal)
         self.assertIn("useState<number>(() => (desktop ? 740 : 420))", modal)  # 手机默认手机竖图
         self.assertIn("cutNotice(c.keys, c.roundOf, c.done, c.started", modal)  # 长图装不下按渲染器报的位置说
         self.assertIn("只留装得下的 {cut.keep.length} 轮", modal)

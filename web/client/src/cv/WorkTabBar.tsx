@@ -483,9 +483,9 @@ export const WorkTabBar: React.FC = () => {
     };
   }, [menu]);
 
-  // 标签列表清空或进入设置页时收起菜单
+  // 路由切换或标签列表清空时收起菜单
   useEffect(() => {
-    if (isSettingsPath(loc.pathname) || !tabs.length) setMenu(null);
+    setMenu(null);
   }, [loc.pathname, tabs.length]);
 
   if (isSettingsPath(loc.pathname)) return null;

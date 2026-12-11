@@ -29,15 +29,14 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   const menu = bits.slice(bits.indexOf('export const ProjectMenu'));
   assert.ok(menu.length > 200);
   assert.match(menu, /useProjectOps\(p, false, false\)/u);
-  assert.match(menu, /useFloatingPop\(/u);
-  assert.match(src('useFloatingPop.ts'), /watchPopDismiss\(/u);
+  assert.match(menu, /<Popover\b/u, 'ProjectMenu 须基于 Base UI Popover（自动点外/Esc/失活收起）');
+  assert.match(menu, /<RouteCloseGuard\b/u, 'ProjectMenu 须接入切路由自动关闭');
   const popHook = src('popDismiss.ts');
   assert.match(popHook, /document\.addEventListener\('pointerdown', away, true\)/u);
   assert.match(popHook, /contains\(target\)/u);
   assert.match(popHook, /e\.key === 'Escape'/u);
   assert.match(popHook, /document\.removeEventListener\('keydown', esc\)/u);
   assert.match(menu, /aria-haspopup="menu"/u);
-  assert.match(menu, /aria-expanded=\{open\}/u);
   assert.match(menu, /role="menu"/u);
   assert.match(menu, /<b>收尾<\/b>/u);
   assert.match(menu, /<b>停止<\/b>/u);

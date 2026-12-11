@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react';
+import { AUTO_FOLD_MS } from '@/components/ui/logic';
+import { Fold } from '@/components/ui/motion';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
@@ -205,6 +207,27 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
   const [open, setOpen] = useFold(`proc|${turn.key}`, false);
   const [whole, setWhole] = useFold(`whole|${turn.key}`, false);
+  // 跑完约 2.6 秒自动平滑收成一行（仅对本会话亲眼见证从 running 变完成的轮次生效；历史已完成轮次与用户手动展开的完全听 foldMemory）
+  const wasLiveRef = useRef<boolean>(live);
+  const userToggledProcRef = useRef<boolean>(false);
+  const [autoFoldOpen, setAutoFoldOpen] = useState<boolean>(false);
+  const [everShownProc, setEverShownProc] = useState<boolean>(open);
+  useEffect(() => {
+    if (live) {
+      wasLiveRef.current = true;
+      setAutoFoldOpen(false);
+      return undefined;
+    }
+    if (!wasLiveRef.current) return undefined;
+    wasLiveRef.current = false;
+    if (userToggledProcRef.current) return undefined;
+    setAutoFoldOpen(true);
+    setEverShownProc(true);
+    const id: number = window.setTimeout(() => {
+      setAutoFoldOpen(false);
+    }, AUTO_FOLD_MS);
+    return () => window.clearTimeout(id);
+  }, [live]);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   useEffect(() => {
     setLoadedMeta(null);
@@ -247,7 +270,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const hasSteps: boolean = !!(turn.steps?.length || (turn.total_steps ?? 0) > 0 || (turn.steps_count ?? 0) > 0);
   const canLoadOlderSteps: boolean = !live && !hasSteps && !!effectiveTopicKey && !!turn.job_id && (ops === undefined || canDo(ops, 'steps_fetch'));
   const chip: boolean = !live && !!(st || hasFigs || hasProgressNotes || canLoadOlderSteps);
-  const showProcess: boolean = open && (!!turn.steps?.length || stepsOmitted || hasFigs || hasProgressNotes || canLoadOlderSteps);
+  const hasProcessContent: boolean = !!turn.steps?.length || stepsOmitted || hasFigs || hasProgressNotes || canLoadOlderSteps;
+  const effectiveProcOpen: boolean = open || autoFoldOpen;
+  const showProcess: boolean = effectiveProcOpen && hasProcessContent;
+  useEffect(() => {
+    if (showProcess && !everShownProc) setEverShownProc(true);
+  }, [showProcess, everShownProc]);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const liveNote = live && liveTopic ? liveProgressNote(liveTopic.progress, now, snapLive) : null;
   const liveEta = live && liveTopic ? liveEtaDisplay(liveTopic.progress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
@@ -269,10 +297,23 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         : canLoadOlderSteps
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
-  const toggleProcess = useCallback((): void => setOpen(!open), [open, setOpen]);
+  const handleLiveCardToggle = useCallback((next: boolean): void => {
+    userToggledProcRef.current = true;
+    setAutoFoldOpen(false);
+    setOpen(next);
+  }, [setOpen]);
+  const toggleProcess = useCallback((): void => {
+    userToggledProcRef.current = true;
+    if (autoFoldOpen && !open) {
+      setAutoFoldOpen(false);
+      return;
+    }
+    setAutoFoldOpen(false);
+    setOpen(!open);
+  }, [autoFoldOpen, open, setOpen]);
   const processEntry = useMemo(
-    () => (chip ? { label: processLabel, open, onToggle: toggleProcess } : undefined),
-    [chip, processLabel, open, toggleProcess],
+    () => (chip ? { label: processLabel, open: effectiveProcOpen, onToggle: toggleProcess } : undefined),
+    [chip, processLabel, effectiveProcOpen, toggleProcess],
   );
   const failedCopy = useMemo(
     () => ({
@@ -412,7 +453,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           liveEtaTip={liveEta?.tip || undefined}
           stuck={!!liveNote?.stuck}
           collapsible={true}
-          onCardToggle={setOpen}
+          onCardToggle={handleLiveCardToggle}
         />
       ) : null}
       {turn.body && !live && !hideBody ? (
@@ -457,25 +498,27 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : showNormalFoot ? (
         <AnswerFoot turn={turn} process={processEntry} onQuote={onQuote} />
       ) : null}
-      {!live && showProcess ? (
-        <ProcessStream
-          turnKey={turn.key}
-          stepsOmitted={stepsOmitted}
-          topicKey={effectiveTopicKey}
-          jobId={turn.job_id}
-          steps={turn.steps}
-          totalSteps={turn.total_steps ?? turn.steps_count}
-          progressNotes={turn.progress_notes}
-          live={false}
-          brief={brief}
-          startedAt={turn.started_at}
-          elapsed={elapsed}
-          collapsible={false}
-          onStepsLoaded={onStepsLoaded}
-          footer={<Figures turn={turn} />}
-        />
+      {!live && hasProcessContent && (showProcess || everShownProc) ? (
+        <Fold open={showProcess} rail className="ps-done-fold">
+          <ProcessStream
+            turnKey={turn.key}
+            stepsOmitted={stepsOmitted}
+            topicKey={effectiveTopicKey}
+            jobId={turn.job_id}
+            steps={turn.steps}
+            totalSteps={turn.total_steps ?? turn.steps_count}
+            progressNotes={turn.progress_notes}
+            live={false}
+            brief={brief}
+            startedAt={turn.started_at}
+            elapsed={elapsed}
+            collapsible={false}
+            onStepsLoaded={onStepsLoaded}
+            footer={<Figures turn={turn} />}
+          />
+        </Fold>
       ) : null}
-      {isFailedTurn(turn.status) ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
+      {isFailedTurn(turn.status) ? fail ?? <p className="msg-fail-line">这一轮停住了</p> : null}
       {turn.status === 'stopped' ? (
         <div className="stopped-foot">
           <span className="t3">这一轮已停止</span>

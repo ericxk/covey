@@ -98,7 +98,7 @@ const ButlerPage: React.FC = () => {
   const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="butler-page">
+    <div className="butler-page-wrap" data-testid="butler-page">
       <Head
         title="管家"
         back={desktop ? undefined : '/lobby'}

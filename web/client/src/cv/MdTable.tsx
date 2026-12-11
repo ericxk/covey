@@ -1,10 +1,9 @@
-import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useCallback, useContext, useRef, useState } from 'react';
 import { BookmarkPlus, Maximize2, X } from 'lucide-react';
+import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { RouteCloseGuard } from '@/components/ui/portal';
 import { HScroll } from './m/HScroll';
 import { CopyButton } from './RichBody';
-import { useBackgroundInert } from './bgInert';
-import { portalRoot } from './useFloatingPop';
 import { extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
 import { tableRowsToMarkdown } from './noteModel';
 import './table.css';
@@ -87,69 +86,51 @@ export const MdTable: React.FC<{ children?: React.ReactNode }> = React.memo(func
   );
 });
 
-/** 放大：全屏弹层，表格可以横向、纵向滚；Esc、关闭按钮、点遮罩都能关。挂在 .cv 里并冻结背后主容器 */
+/** 放大：Base UI 全屏 Dialog，表格可横纵滚动；Esc、关闭按钮、点遮罩与切页都能自动关 */
 const TableModal: React.FC<{ children?: React.ReactNode; onClose: () => void }> = ({ children, onClose }) => {
-  const closeRef = useRef<HTMLButtonElement>(null);
   const modalTable = useRef<HTMLTableElement>(null);
-  useBackgroundInert(true);
 
-  useEffect(() => {
-    const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', key, true);
-    const overflow: string = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    closeRef.current?.focus();
-    return () => {
-      window.removeEventListener('keydown', key, true);
-      document.body.style.overflow = overflow;
-    };
-  }, [onClose]);
-
-  return createPortal(
-    // React 的事件会顺着组件树冒泡到这一轮的行上（点了会收起这一轮）：弹层里的点击一律到此为止
-    <div
-      className="mdt-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="完整表格"
-      onClick={(e: React.MouseEvent) => {
-        e.stopPropagation();
-        onClose();
-      }}
-    >
-      <div className="mdt-panel" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-        <div className="mdt-head">
-          <span>完整表格</span>
-          <span className="mdt-hint">Esc 关闭</span>
-          <span className="mdt-head-acts">
-            <CopyButton className="mdt-copy" label="复制表格" text={() => tableText(modalTable.current)} />
-            <button
-              type="button"
-              ref={closeRef}
-              className="mdt-close"
-              onClick={(e: React.MouseEvent) => {
-                e.stopPropagation();
-                onClose();
-              }}
-              title="关闭（Esc）"
-              aria-label="关闭"
-            >
-              <X />
-            </button>
-          </span>
-        </div>
-        <div className="mdt-body">
-          <HScroll className="mdt-mscroll" label="完整表格">
-            <table ref={modalTable}>{children}</table>
-          </HScroll>
-        </div>
-      </div>
-    </div>,
-    portalRoot(),
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+        <DialogContent
+          title="完整表格"
+          hideHeader
+          noPadding
+          size="full"
+          zLayer="viewer"
+          className="mdt-panel"
+          backdropClassName="mdt-modal-scrim"
+          aria-label="完整表格"
+          onClick={(e: React.MouseEvent) => e.stopPropagation()}
+        >
+          <div className="mdt-head">
+            <span>完整表格</span>
+            <span className="mdt-hint">Esc 关闭</span>
+            <span className="mdt-head-acts">
+              <CopyButton className="mdt-copy" label="复制表格" text={() => tableText(modalTable.current)} />
+              <button
+                type="button"
+                className="mdt-close"
+                onClick={(e: React.MouseEvent) => {
+                  e.stopPropagation();
+                  onClose();
+                }}
+                title="关闭（Esc）"
+                aria-label="关闭"
+              >
+                <X />
+              </button>
+            </span>
+          </div>
+          <div className="mdt-body">
+            <HScroll className="mdt-mscroll" label="完整表格">
+              <table ref={modalTable}>{children}</table>
+            </HScroll>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 };

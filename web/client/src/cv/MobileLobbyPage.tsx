@@ -1,26 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Link2, Pin, Plus, Search, Settings } from 'lucide-react';
+import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Link2, MoreHorizontal, Pin, Plus, Search, Settings } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { putRoomRead } from '@client/src/api/workbench';
+import { Fold } from '@/components/ui/motion';
 import { activityHref, copyActionLink, openPhoneAction, useActionCaps } from './actions';
 import { Sheet } from './m/Sheet';
 import * as U from './unread';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
 import { buildMobileLobby, LOBBY_FILTERS, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
-import { topicColor } from './look.gen';
 import { pluginsSupported } from './plugins';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { ThemeToggle } from './ThemeToggle';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { Dot, useTick } from './ui';
 import { topicPath } from './topicsList';
-import { portalRoot } from './useFloatingPop';
 import {
   SIDEBAR_APPS_CAP,
   collectWorkbenchApps,
@@ -95,66 +94,76 @@ const PinnedRow: React.FC<{ item: LobbyPinnedItem }> = ({ item }) => {
 };
 
 const FeedRow: React.FC<{ item: LobbyFeedItem; now: number; onActivityAction?: () => void }> = ({ item, now, onActivityAction }) => {
-  const press = useRowLongPress(
-    item.kind === 'butler'
-      ? () => openPhoneAction({ kind: 'butler' })
-      : item.kind === 'activity' && onActivityAction
-        ? onActivityAction
-        : item.kind === 'project' && item.project
-          ? () => openPhoneAction({ kind: 'project', project: item.project! })
-          : item.kind === 'topic' && item.topic
-            ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
-            : null,
-  );
+  const openAction: (() => void) | null = item.kind === 'butler'
+    ? () => openPhoneAction({ kind: 'butler' })
+    : item.kind === 'activity' && onActivityAction
+      ? onActivityAction
+      : item.kind === 'project' && item.project
+        ? () => openPhoneAction({ kind: 'project', project: item.project! })
+        : item.kind === 'topic' && item.topic
+          ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
+          : null;
+  const press = useRowLongPress(openAction);
   const timeText: string = item.at ? shortWhen(item.at, now) : '';
-  const tc: string | null = item.kind === 'topic' ? topicColor(item.number) : null;
   return (
-    <Link
-      to={item.to}
-      className="m-feed-row"
-      data-testid={`lobby-row-${item.kind === 'topic' && item.number ? `T${item.number}` : item.key}`}
-      {...press}
-    >
-      {item.kind === 'activity' ? (
-        <span className="m-av-activity-mark" aria-hidden="true">
-          <Activity strokeWidth={1.8} />
-        </span>
-      ) : item.avatar ? (
-        <span className="m-av-wrap">
-          <RoleAvatar name={item.avatar} size={40} />
-        </span>
-      ) : (
-        <span
-          className={`m-av-topic-mark${tc ? ' has-tc' : ''}`}
-          style={tc ? ({ '--tc': tc } as React.CSSProperties) : undefined}
-          aria-hidden="true"
-        >
-          <Dot tone={item.tone} />
-          {item.number ? <span className="m-av-topic-code">T{item.number}</span> : null}
-        </span>
-      )}
-      <div className="m-row-body">
-        <div className="m-row-top">
-          <div className="m-row-title">{item.name}</div>
-          {timeText ? <span className="m-row-time short">{timeText}</span> : null}
-        </div>
-        <div className="m-row-sub">
-          <span className="m-row-preview">{item.preview}</span>
-          <span className="m-row-tail">
-            {item.word ? <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span> : null}
-            {item.unread > 0 ? (
-              <span
-                className={`m-unread short${item.unreadTone === 'muted' ? ' is-muted' : ''}`}
-                data-testid={item.kind === 'activity' ? 'lobby-activity-unread' : item.kind === 'butler' ? 'lobby-butler-unread' : undefined}
-                aria-label={`${item.unread} 条待看`}
-              >
-                {item.unread > 99 ? '99+' : item.unread}
-              </span>
-            ) : null}
+    <div className="m-feed-card">
+      <Link
+        to={item.to}
+        className="m-feed-row"
+        data-testid={`lobby-row-${item.kind === 'topic' && item.number ? `T${item.number}` : item.key}`}
+        {...press}
+      >
+        {item.kind === 'activity' ? (
+          <span className="m-av-activity-mark" aria-hidden="true">
+            <Activity strokeWidth={1.8} />
           </span>
+        ) : item.avatar ? (
+          <span className="m-av-wrap">
+            <RoleAvatar name={item.avatar} size={40} />
+          </span>
+        ) : (
+          <span className="m-av-topic-mark" aria-hidden="true">
+            <Dot tone={item.tone} />
+            {item.number ? <TopicBadge number={item.number} /> : null}
+          </span>
+        )}
+        <div className="m-row-body">
+          <div className="m-row-top">
+            <div className="m-row-title">{item.name}</div>
+            {timeText ? <span className="m-row-time short">{timeText}</span> : null}
+          </div>
+          <div className="m-row-sub">
+            <span className="m-row-preview">{item.preview}</span>
+            <span className="m-row-tail">
+              {item.word ? <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span> : null}
+              {item.unread > 0 ? (
+                <span
+                  className={`m-unread short${item.unreadTone === 'muted' ? ' is-muted' : ''}`}
+                  data-testid={item.kind === 'activity' ? 'lobby-activity-unread' : item.kind === 'butler' ? 'lobby-butler-unread' : undefined}
+                  aria-label={`${item.unread} 条待看`}
+                >
+                  {item.unread > 99 ? '99+' : item.unread}
+                </span>
+              ) : null}
+            </span>
+          </div>
         </div>
-      </div>
-    </Link>
+      </Link>
+      {openAction ? (
+        <button
+          type="button"
+          className="m-row-more"
+          aria-label={`${item.name} 更多操作`}
+          onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openAction();
+          }}
+        >
+          <MoreHorizontal aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   );
 };
 
@@ -175,15 +184,6 @@ const MobileAppsStrip: React.FC = () => {
     () => partitionWorkbenchApps(ordered, '', false, SIDEBAR_APPS_CAP),
     [ordered],
   );
-
-  useEffect(() => {
-    if (!sheetOpen) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setSheetOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [sheetOpen]);
 
   if (!ordered.length) return null;
 
@@ -261,75 +261,56 @@ const MobileAppsStrip: React.FC = () => {
         ) : null}
       </div>
 
-      {sheetOpen
-        ? createPortal(
-            <div
-              className="m-apps-scrim"
-              role="presentation"
-              onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-                if (e.target === e.currentTarget) setSheetOpen(false);
-              }}
+      <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title={`已装应用（${ordered.length}）`} className="m-apps-sheet">
+        <div data-testid="mobile-apps-sheet">
+          <div className="m-apps-sheet-hd">
+            <Link
+              to="/settings/plugins"
+              className="m-apps-sheet-manage"
+              onClick={() => setSheetOpen(false)}
             >
-              <div
-                className="m-apps-sheet"
-                role="dialog"
-                aria-modal="true"
-                aria-label="全部已装应用"
-                data-testid="mobile-apps-sheet"
-              >
-                <div className="m-apps-sheet-bar" aria-hidden="true" />
-                <div className="m-apps-sheet-hd">
-                  <h3>已装应用（{ordered.length}）</h3>
-                  <Link
-                    to="/settings/plugins"
-                    className="m-apps-sheet-manage"
+              管理插件
+            </Link>
+          </div>
+          <div className="m-apps-grid">
+            {ordered.map((app: WorkbenchAppItem) => {
+              const b = renderBadge(app);
+              if (app.template === 'external_link' && app.externalUrl) {
+                return (
+                  <a
+                    key={app.key}
+                    href={app.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="m-app-tile"
                     onClick={() => setSheetOpen(false)}
                   >
-                    管理插件
-                  </Link>
-                </div>
-                <div className="m-apps-grid">
-                  {ordered.map((app: WorkbenchAppItem) => {
-                    const b = renderBadge(app);
-                    if (app.template === 'external_link' && app.externalUrl) {
-                      return (
-                        <a
-                          key={app.key}
-                          href={app.externalUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="m-app-tile"
-                          onClick={() => setSheetOpen(false)}
-                        >
-                          <span className="m-app-tile-ico">
-                            <WorkbenchIcon name={app.icon} />
-                          </span>
-                          <span className="m-app-tile-lbl">{app.shortTitle}</span>
-                          {b ? <span className="m-app-tile-b">{b}</span> : null}
-                        </a>
-                      );
-                    }
-                    return (
-                      <Link
-                        key={app.key}
-                        to={app.route}
-                        className="m-app-tile"
-                        onClick={() => setSheetOpen(false)}
-                      >
-                        <span className="m-app-tile-ico">
-                          <WorkbenchIcon name={app.icon} />
-                        </span>
-                        <span className="m-app-tile-lbl">{app.shortTitle}</span>
-                        {b ? <span className="m-app-tile-b">{b}</span> : null}
-                      </Link>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>,
-            portalRoot(),
-          )
-        : null}
+                    <span className="m-app-tile-ico">
+                      <WorkbenchIcon name={app.icon} />
+                    </span>
+                    <span className="m-app-tile-lbl">{app.shortTitle}</span>
+                    {b ? <span className="m-app-tile-b">{b}</span> : null}
+                  </a>
+                );
+              }
+              return (
+                <Link
+                  key={app.key}
+                  to={app.route}
+                  className="m-app-tile"
+                  onClick={() => setSheetOpen(false)}
+                >
+                  <span className="m-app-tile-ico">
+                    <WorkbenchIcon name={app.icon} />
+                  </span>
+                  <span className="m-app-tile-lbl">{app.shortTitle}</span>
+                  {b ? <span className="m-app-tile-b">{b}</span> : null}
+                </Link>
+              );
+            })}
+          </div>
+        </div>
+      </Sheet>
     </>
   );
 };
@@ -349,6 +330,7 @@ const MobileLobbyPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [groupsOpen, setGroupsOpen] = useState<boolean>(false);
+  const [pinnedOpen, setPinnedOpen] = useState<boolean>(false);
   const [activitySheetOpen, setActivitySheetOpen] = useState<boolean>(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -413,6 +395,7 @@ const MobileLobbyPage: React.FC = () => {
           <Link to="/search" className="m-ico-btn" aria-label="搜索" data-testid="mobile-lobby-search">
             <Search aria-hidden="true" />
           </Link>
+          <ThemeToggle />
           {showNew ? (
             <Link to="/new" className="m-ico-btn" aria-label="新建话题" data-testid="mobile-new-topic">
               <Plus aria-hidden="true" />
@@ -466,14 +449,26 @@ const MobileLobbyPage: React.FC = () => {
         {filter === 'all' && pinned.length > 0 ? (
           <>
             <section className="m-pinned-stack" aria-label="置顶" data-testid="lobby-pinned">
-              <div className="m-sec-hd">
+              <button
+                type="button"
+                className="m-sec-hd m-pin-toggle"
+                aria-expanded={pinnedOpen || pinned.length <= 1}
+                onClick={() => setPinnedOpen((v: boolean) => !v)}
+              >
                 <Pin aria-hidden="true" />
                 <span>置顶</span>
                 <span>{pinned.length}</span>
-              </div>
-              {pinned.map((p: LobbyPinnedItem) => (
-                <PinnedRow key={p.key} item={p} />
-              ))}
+                {pinned.length > 1 ? (
+                  <ChevronRight className={`m-pin-chev${pinnedOpen ? ' is-open' : ''}`} aria-hidden="true" />
+                ) : null}
+              </button>
+              <Fold open={pinnedOpen || pinned.length <= 1}>
+                <div className="m-pin-list">
+                  {pinned.map((p: LobbyPinnedItem) => (
+                    <PinnedRow key={p.key} item={p} />
+                  ))}
+                </div>
+              </Fold>
             </section>
             <div className="m-band-sep" aria-hidden="true" />
           </>

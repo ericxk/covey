@@ -1,6 +1,6 @@
 /** 手机端共用操作面板：由 cv/actions.ts 统一声明和判定权限，供 SwitcherSheet 长按、话题列表行尾 ⋯ 共用。 */
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { FolderInput, FolderOutput, Link2, Pencil, Pin, Plus, Share2, Smile } from 'lucide-react';
 import type { SnapshotProject } from '@shared/api.interface';
@@ -21,12 +21,12 @@ import { pinnedNow, usePinTopic } from '../PinBits';
 import { openAvatarPicker } from '../ProjectAvatarPicker';
 import { moveTopicToProject, ProjectRenameInput, RenameInput } from '../TitleEdit';
 import { Sheet } from './Sheet';
-import { closeSwitcher } from './switcherStore';
 
 export const PhoneActionSheet: React.FC = () => {
   const target = usePhoneActionTarget();
   const qc = useQueryClient();
   const nav = useNavigate();
+  const loc = useLocation();
   const { data: snap } = useSnapshot();
   const caps = useActionCaps();
   const pinTopic = usePinTopic();
@@ -35,6 +35,10 @@ export const PhoneActionSheet: React.FC = () => {
   useEffect(() => {
     setRenaming(false);
   }, [target]);
+
+  useEffect(() => {
+    closePhoneAction();
+  }, [loc.pathname]);
 
   if (!target) return null;
 
@@ -54,7 +58,6 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-butler-new"
               onClick={() => {
-                closeSwitcher();
                 done();
                 void nav('/new');
               }}
@@ -99,7 +102,6 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-project-new"
               onClick={() => {
-                closeSwitcher();
                 done();
                 void nav(`/new?project=${encodeURIComponent(p.key)}`);
               }}
@@ -125,7 +127,6 @@ export const PhoneActionSheet: React.FC = () => {
               className="tm-item"
               data-testid="phone-action-project-avatar"
               onClick={() => {
-                closeSwitcher();
                 done();
                 const rect = document.querySelector('.cv .mtop')?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 46);
                 openAvatarPicker(p.key, { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }, true);
@@ -198,7 +199,6 @@ export const PhoneActionSheet: React.FC = () => {
             className="tm-item"
             data-testid="phone-action-topic-project"
               onClick={() => {
-                closeSwitcher();
                 done();
                 void nav(`/projects/${encodeURIComponent(t.project_key!)}`);
               }}
