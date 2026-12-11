@@ -78,6 +78,7 @@ import {
   previewRepliesToMessages,
   pruneUnusedMentions,
   searchLocalCachedMessages,
+  searchLocalChatMessages,
   searchLocalSnapshot,
   type ImAttachment,
   type ImChatFilter,
@@ -149,6 +150,15 @@ export interface UseImChatState {
   /** 消息正文搜索命中片段（0 ms 本地缓存线程 + 远端 im_search 合并去重） */
   searchMessages: ImSearchMessageHit[];
   searchIndexNotice: string;
+  /** 当前会话内搜索状态（调用 im_search(chat_id) + 当前已加载消息 0 ms 互补） */
+  chatSearchQuery: string;
+  setChatSearchQuery: (q: string) => void;
+  triggerChatSearch: () => void;
+  clearChatSearch: () => void;
+  chatSearchLoading: boolean;
+  chatSearchResults: ImSearchMessageHit[];
+  chatSearchError: string;
+  chatSearchIndexNotice: string;
   selectedChatId: string;
   selectedChat: ImChatSummary | null;
   draftDm: ImOpenDmDraft | null;
@@ -305,6 +315,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [searchChats, setSearchChats] = useState<ImChatSummary[]>([]);
   const [searchRemoteMessages, setSearchRemoteMessages] = useState<ImSearchMessageHit[]>([]);
   const [searchIndexNotice, setSearchIndexNotice] = useState<string>('');
+
+  const [chatSearchQuery, setChatSearchQueryState] = useState<string>('');
+  const [chatSearchLoading, setChatSearchLoading] = useState<boolean>(false);
+  const [chatSearchRemoteQuery, setChatSearchRemoteQuery] = useState<string>('');
+  const [chatSearchRemoteChatId, setChatSearchRemoteChatId] = useState<string>('');
+  const [chatSearchRemoteHits, setChatSearchRemoteHits] = useState<ImSearchMessageHit[]>([]);
+  const [chatSearchError, setChatSearchError] = useState<string>('');
+  const [chatSearchIndexNotice, setChatSearchIndexNotice] = useState<string>('');
+  const chatSearchReqSeqRef = useRef<number>(0);
 
   const [selectedChatId, setSelectedChatId] = useState<string>('');
   const [extraSelectedChat, setExtraSelectedChat] = useState<ImChatSummary | null>(null);
@@ -2120,6 +2139,126 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     return [...remote, ...localSearchMessages.filter((m) => !seen.has(`${m.chatId}\n${m.msgId}`))];
   }, [localSearchMessages, searchQuery, searchRemoteMessages, searchRemoteQuery]);
 
+  // 切换会话时重置当前会话内搜索状态，避免旧会话命中串到新会话
+  useEffect(() => {
+    chatSearchReqSeqRef.current += 1;
+    setChatSearchQueryState('');
+    setChatSearchLoading(false);
+    setChatSearchRemoteQuery('');
+    setChatSearchRemoteChatId('');
+    setChatSearchRemoteHits([]);
+    setChatSearchError('');
+    setChatSearchIndexNotice('');
+  }, [selectedChatId]);
+
+  const executeChatSearch = useCallback(
+    async (chatId: string, rawQuery: string, seqOverride?: number): Promise<void> => {
+      const q: string = rawQuery.trim();
+      if (!chatId || !q) {
+        setChatSearchLoading(false);
+        setChatSearchRemoteHits([]);
+        setChatSearchError('');
+        setChatSearchIndexNotice('');
+        return;
+      }
+      const seq: number = seqOverride ?? (chatSearchReqSeqRef.current + 1);
+      if (seqOverride === undefined) chatSearchReqSeqRef.current = seq;
+      setChatSearchLoading(true);
+      setChatSearchError('');
+      const res: OpResult = await runUserOp(
+        {
+          action: 'im_search',
+          plugin_id: pluginId,
+          entry_id: entryId,
+          query: q,
+          chat_id: chatId,
+          limit: 30,
+          include_bots: false,
+          include_remote: false,
+        },
+        15_000,
+      );
+      if (!aliveRef.current || chatSearchReqSeqRef.current !== seq || selectedChatIdRef.current !== chatId) return;
+      setChatSearchLoading(false);
+      setChatSearchRemoteQuery(q);
+      setChatSearchRemoteChatId(chatId);
+      if (res.phase !== 'done') {
+        setChatSearchError(res.message || '当前会话搜索失败，已显示本地匹配结果');
+        return;
+      }
+      const parsed = parseImSearchResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        if (parsed.error.errorCode === 'unsupported' || parsed.error.errorCode === 'method_not_found') {
+          setChatSearchIndexNotice('当前版本仅支持在已加载消息中检索');
+          setChatSearchRemoteHits([]);
+        } else {
+          setChatSearchError(parsed.error.errorText || '会话搜索失败');
+          handleRpcError(parsed.error);
+        }
+        return;
+      }
+      setChatSearchRemoteHits(parsed.messages.filter((hit: ImSearchMessageHit) => hit.chatId === chatId));
+      setChatSearchIndexNotice(parsed.indexDelayNotice);
+    },
+    [entryId, handleRpcError, pluginId, runUserOp],
+  );
+
+  useEffect(() => {
+    const q: string = chatSearchQuery.trim();
+    const chatId: string = selectedChatId;
+    if (!chatId || !q) {
+      chatSearchReqSeqRef.current += 1;
+      setChatSearchLoading(false);
+      setChatSearchRemoteQuery('');
+      setChatSearchRemoteChatId('');
+      setChatSearchRemoteHits([]);
+      setChatSearchError('');
+      setChatSearchIndexNotice('');
+      return undefined;
+    }
+    const seq: number = chatSearchReqSeqRef.current + 1;
+    chatSearchReqSeqRef.current = seq;
+    setChatSearchLoading(true);
+    const timer: number = window.setTimeout(() => {
+      void executeChatSearch(chatId, q, seq);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [chatSearchQuery, executeChatSearch, selectedChatId]);
+
+  const triggerChatSearch = useCallback((): void => {
+    if (selectedChatId && chatSearchQuery.trim()) {
+      void executeChatSearch(selectedChatId, chatSearchQuery);
+    }
+  }, [chatSearchQuery, executeChatSearch, selectedChatId]);
+
+  const clearChatSearch = useCallback((): void => {
+    setChatSearchQueryState('');
+  }, []);
+
+  const localChatSearchHits: ImSearchMessageHit[] = useMemo(() => {
+    const q: string = chatSearchQuery.trim();
+    if (!q || !selectedChatId) return [];
+    const meta = selectedChat ?? {
+      chatId: selectedChatId,
+      title: selectedChatId,
+      chatType: 'group' as const,
+      avatarKey: '',
+      avatarFallback: '?',
+      openUrl: null,
+    };
+    return searchLocalChatMessages(q, messages, meta, 30);
+  }, [chatSearchQuery, messages, selectedChat, selectedChatId]);
+
+  const chatSearchResults: ImSearchMessageHit[] = useMemo(() => {
+    const q: string = chatSearchQuery.trim();
+    if (!q || !selectedChatId) return [];
+    const remote =
+      chatSearchRemoteQuery === q && chatSearchRemoteChatId === selectedChatId ? chatSearchRemoteHits : [];
+    if (!remote.length) return localChatSearchHits;
+    const seen = new Set<string>(remote.map((m) => m.msgId));
+    return [...remote, ...localChatSearchHits.filter((m) => !seen.has(m.msgId))];
+  }, [chatSearchQuery, chatSearchRemoteChatId, chatSearchRemoteHits, chatSearchRemoteQuery, localChatSearchHits, selectedChatId]);
+
   const ensureMembersLoaded = useCallback(
     async (chatId: string, opts: { silent?: boolean } = {}): Promise<void> => {
       if (!chatId) return;
@@ -3250,6 +3389,14 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     searchChats: currentSearchChats,
     searchMessages: currentSearchMessages,
     searchIndexNotice,
+    chatSearchQuery,
+    setChatSearchQuery: setChatSearchQueryState,
+    triggerChatSearch,
+    clearChatSearch,
+    chatSearchLoading,
+    chatSearchResults,
+    chatSearchError,
+    chatSearchIndexNotice,
     selectedChatId,
     selectedChat,
     draftDm,

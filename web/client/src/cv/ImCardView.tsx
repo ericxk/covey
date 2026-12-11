@@ -11,7 +11,6 @@ import {
   FileText,
   Image as ImageIcon,
   Link2,
-  MessagesSquare,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -75,6 +74,31 @@ const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
   );
 };
 
+/**
+ * 识别卡片字段里常见的「首行标签 + 换行 + 字段值」写法（如 `**提交人**\n张三` 或 `审批事由：\n权限申请`），
+ * 拆成次级灰字标签与主字内容两层；其余复杂 Markdown 维持原样渲染。
+ */
+function splitFieldLabelValue(raw: string): { label: string; value: string } | null {
+  const normalized: string = raw.replace(/\r\n/gu, '\n').trim();
+  const nl: number = normalized.indexOf('\n');
+  if (nl === -1) return null;
+  const firstLine: string = normalized.slice(0, nl).trim();
+  const rest: string = normalized.slice(nl + 1).trim();
+  if (!firstLine || !rest) return null;
+  const boldMatch: RegExpMatchArray | null = firstLine.match(/^\*\*([^*\n]{1,28})\*\*[:：]?$/u);
+  if (boldMatch) {
+    const label: string = boldMatch[1].trim().replace(/[:：]$/u, '');
+    return label ? { label, value: rest } : null;
+  }
+  // 标题、列表、代码块或链接不拆为字段标签
+  if (/^(?:[#>`\-+]|\*\s|\d+\.\s)/u.test(firstLine) || firstLine.includes('](')) return null;
+  const plainLabel: string = firstLine.replace(/[:：]$/u, '').trim();
+  if (plainLabel.length >= 1 && plainLabel.length <= 20 && !/[`*_~[\]<>]/u.test(plainLabel)) {
+    return { label: plainLabel, value: rest };
+  }
+  return null;
+}
+
 /** 连续 short 字段两列并排，非 short 字段独占整行 */
 const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items }) => {
   const groups: Array<{ short: boolean; items: ImCardField[] }> = [];
@@ -91,13 +115,25 @@ const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items })
     <div className="im-card-fields">
       {groups.map((g, gIdx) => (
         <div key={gIdx} className={g.short ? 'im-card-fields-grid' : 'im-card-fields-full'}>
-          {g.items.map((fi, fIdx) => (
-            <div key={fIdx} className="im-card-field">
-              <div className="im-card-md">
-                <Md body={fi.markdown} />
+          {g.items.map((fi, fIdx) => {
+            const pair = splitFieldLabelValue(fi.markdown);
+            return (
+              <div key={fIdx} className="im-card-field">
+                {pair ? (
+                  <>
+                    <div className="im-card-field-label">{pair.label}</div>
+                    <div className="im-card-field-val im-card-md">
+                      <Md body={pair.value} breaks />
+                    </div>
+                  </>
+                ) : (
+                  <div className="im-card-md">
+                    <Md body={fi.markdown} breaks />
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       ))}
     </div>
@@ -119,7 +155,7 @@ const CardBlocks: React.FC<{
         case 'markdown':
           return (
             <div key={idx} className="im-card-md">
-              <Md body={b.content} />
+              <Md body={b.content} breaks />
             </div>
           );
         case 'divider':
@@ -215,14 +251,15 @@ const CardBlocks: React.FC<{
             <div key={idx} className="im-card-acts" onClick={(e) => e.stopPropagation()}>
               {b.items.map((act: ImCardAction, aIdx) => {
                 const styleCls: string = act.style ? `is-${act.style}` : 'is-default';
-                if (act.url && !act.disabled) {
+                if (act.url) {
                   return (
                     <a
                       key={aIdx}
                       href={act.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className={`im-card-act-btn ${styleCls}`}
+                      className={`im-card-act-btn is-link ${styleCls}`}
+                      data-testid="im-card-act-link"
                     >
                       <span>{act.label}</span>
                       <ExternalLink aria-hidden="true" />
@@ -342,20 +379,79 @@ const SUMMARY_VARIANT_LABELS: Readonly<Record<ImSummaryCard['variant'], string>>
 export const ImSummaryCardView: React.FC<{ card: ImSummaryCard }> = ({ card }) => {
   const [openPreview, setOpenPreview] = useState<boolean>(false);
   const previews = card.previews ?? [];
+
+  // 合并转发单卡：308px 宽 + 左侧 2px 金色竖条 + 摘要预览（默认 4 条，可原地展开）
+  if (card.variant === 'forward') {
+    const shown = openPreview ? previews : previews.slice(0, 4);
+    const metaText: string =
+      card.subtitle || (card.count && card.count > 0 ? `共 ${card.count} 条聊天记录` : '');
+    const mainBody = (
+      <>
+        <div className="im-fwd-head">
+          <div className="im-fwd-title">{card.title}</div>
+          {card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
+        </div>
+        {shown.length > 0 ? (
+          <div className="im-fwd-previews">
+            {shown.map((line, idx) => (
+              <div key={idx} className="im-fwd-line">
+                {line.sender ? <span className="im-fwd-who">{line.sender}：</span> : null}
+                <span className="im-fwd-txt">{line.text}</span>
+              </div>
+            ))}
+          </div>
+        ) : metaText ? (
+          <div className="im-fwd-meta">{metaText}</div>
+        ) : null}
+      </>
+    );
+    const hasFoot: boolean = previews.length > 4 || Boolean(metaText && shown.length > 0);
+    return (
+      <div className="im-sum-card is-forward" data-testid="im-summary-card">
+        {card.url ? (
+          <a
+            href={card.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="im-fwd-link"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {mainBody}
+          </a>
+        ) : (
+          <div className="im-fwd-body">{mainBody}</div>
+        )}
+        {hasFoot ? (
+          <div className="im-fwd-foot">
+            {metaText ? <span className="im-fwd-count">{metaText}</span> : <span />}
+            {previews.length > 4 ? (
+              <button
+                type="button"
+                className="im-sum-more"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setOpenPreview((v) => !v);
+                }}
+              >
+                {openPreview ? '收起记录' : `展开全部 ${previews.length} 条`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
   const Icon =
     card.variant === 'doc'
       ? FileText
-      : card.variant === 'forward'
-        ? MessagesSquare
-        : card.variant === 'share_chat'
-          ? Users
-          : card.variant === 'share_user'
-            ? UserRound
-            : Link2;
+      : card.variant === 'share_chat'
+        ? Users
+        : card.variant === 'share_user'
+          ? UserRound
+          : Link2;
 
-  const subText: string =
-    card.subtitle
-    || (card.variant === 'forward' && card.count ? `共 ${card.count} 条聊天记录` : SUMMARY_VARIANT_LABELS[card.variant]);
+  const subText: string = card.subtitle || SUMMARY_VARIANT_LABELS[card.variant];
 
   const head = (
     <div className="im-sum-head">

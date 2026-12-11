@@ -153,7 +153,7 @@ export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' |
 
 export type ImRichSpan =
   | { type: 'text'; text: string; marks?: ImRichTextMark[] }
-  | { type: 'at'; id: string; name: string; isAll?: boolean }
+  | { type: 'at'; id: string; name: string; isAll?: boolean; isSelf?: boolean }
   | { type: 'link'; text: string; href: string; docTitle?: string; docType?: string }
   | { type: 'emotion'; key: string; emoji: string; label: string };
 
@@ -295,10 +295,13 @@ export interface ImMessage {
   mentions: PluginImMention[];
   replyTo?: ImReplyRef;
   threadId: string;
+  pos?: number;
   threadPos?: number;
   threadMsgType?: 0 | 1 | 2;
+  isThreadRoot?: boolean;
   replyCount?: number;
   threadPreviewAvatars?: string[];
+  threadPreview?: ImThreadPreviewReply[];
   latestReplyTs?: number | string;
   systemType?: number;
   attachments: ImAttachment[];
@@ -584,13 +587,15 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
           rawStyle === 'primary' || rawStyle === 'danger' || rawStyle === 'default' || rawStyle === 'text'
             ? rawStyle
             : undefined;
-        const url = safeCardUrl(asStr(ao.url));
+        const url = safeCardUrl(
+          asStr(ao.url) || asStr(ao.href) || asStr(ao.open_url) || asStr(ao.openUrl) || asStr(ao.openURL),
+        );
         items.push({
           kind: actionKind,
           label,
           ...(style ? { style } : {}),
           ...(url ? { url } : {}),
-          ...(ao.disabled === true ? { disabled: true } : {}),
+          ...(!url && ao.disabled === true ? { disabled: true } : {}),
         });
       }
       if (items.length) out.push({ type: 'actions', items });
@@ -716,7 +721,7 @@ export function normalizeReactions(raw: unknown): ImReaction[] {
       ? o.users
           .filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
           .map((u: string) => u.trim())
-          .slice(0, 5)
+          .slice(0, 50)
       : [];
     out.push({
       key,
@@ -752,7 +757,8 @@ function normalizeRichSpans(raw: unknown): ImRichSpan[] {
       if (!name) continue;
       const id: string = asStr(o.id);
       const isAll: boolean = o.is_all === true || id === 'all';
-      out.push({ type: 'at', id, name, ...(isAll ? { isAll: true } : {}) });
+      const isSelf: boolean = o.is_self === true || o.is_me === true;
+      out.push({ type: 'at', id, name, ...(isAll ? { isAll: true } : {}), ...(isSelf ? { isSelf: true } : {}) });
     } else if (stype === 'link') {
       const label: string = typeof o.text === 'string' ? o.text.trim() : '';
       const href: string | null = safeCardUrl(typeof o.href === 'string' ? o.href : '');
@@ -1247,10 +1253,12 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const richBlocks = normalizeRichBlocks(o.rich_blocks);
   const reactions = normalizeReactions(o.reactions);
   const isEdited: boolean = o.is_edited === true;
+  const pos = asNum(o.pos);
   const threadPos = asNum(o.thread_pos);
   const rawThreadMsgType = asNum(o.thread_msg_type);
   const threadMsgType: 0 | 1 | 2 | undefined =
     rawThreadMsgType === 0 || rawThreadMsgType === 1 || rawThreadMsgType === 2 ? rawThreadMsgType : undefined;
+  const isThreadRoot: boolean | undefined = typeof o.is_thread_root === 'boolean' ? o.is_thread_root : undefined;
   const replyCount = asNum(o.reply_count);
   const systemType = asNum(o.system_type);
   const rawAvs = Array.isArray(o.thread_preview_avatars) ? o.thread_preview_avatars : [];
@@ -1258,6 +1266,15 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
     .map((k: string) => k.trim())
     .slice(0, 3);
+  const rawThreadPreview = Array.isArray(o.thread_preview)
+    ? o.thread_preview
+    : Array.isArray(o.preview_replies)
+      ? o.preview_replies
+      : [];
+  const threadPreview: ImThreadPreviewReply[] = rawThreadPreview
+    .map(normalizeThreadPreviewReply)
+    .filter((r): r is ImThreadPreviewReply => r !== null)
+    .slice(-5);
   const latestReplyTs = o.latest_reply_ts !== undefined ? asTs(o.latest_reply_ts) : '';
   return {
     msgId,
@@ -1273,10 +1290,13 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     mentions: normalizeMentions(o.mentions),
     ...(replyTo ? { replyTo } : {}),
     threadId: asStr(o.thread_id),
+    ...(pos !== undefined && pos > 0 ? { pos: Math.floor(pos) } : {}),
     ...(threadPos !== undefined && threadPos >= 0 ? { threadPos: Math.floor(threadPos) } : {}),
     ...(threadMsgType !== undefined ? { threadMsgType } : {}),
+    ...(isThreadRoot !== undefined ? { isThreadRoot } : {}),
     ...(replyCount !== undefined && replyCount >= 0 ? { replyCount: Math.floor(replyCount) } : {}),
     ...(threadPreviewAvatars.length ? { threadPreviewAvatars } : {}),
+    ...(threadPreview.length ? { threadPreview } : {}),
     ...(latestReplyTs !== '' ? { latestReplyTs } : {}),
     ...(systemType !== undefined && systemType > 0 ? { systemType: Math.floor(systemType) } : {}),
     attachments: normalizeAttachments(o.attachments),
@@ -1299,9 +1319,20 @@ export function isSystemMessage(m: Pick<ImMessage, 'msgType' | 'sender'>): boole
   return m.msgType === 'system' || m.sender.kind === 'system';
 }
 
-/** 是否为普通群里的真正话题根消息（严禁仅凭 threadId 非空误判） */
-export function isTopicRootMessage(m: Pick<ImMessage, 'threadMsgType' | 'replyCount'>): boolean {
-  return m.threadMsgType === 1 || (m.replyCount ?? 0) > 0;
+/**
+ * 是否为普通群里的真正话题根消息：
+ * - 显式下发 isThreadRoot 时以它为准；
+ * - threadMsgType===1 为真话题根，threadMsgType===0/2（含普通群被引用回复）绝不误判为话题根；
+ * - 旧插件缺省 threadMsgType 时，仅当带 threadPreview 或非空 threadId 且 replyCount>0 才按话题根处理。
+ */
+export function isTopicRootMessage(
+  m: Pick<ImMessage, 'threadMsgType' | 'replyCount' | 'isThreadRoot' | 'threadId' | 'threadPreview'>,
+): boolean {
+  if (typeof m.isThreadRoot === 'boolean') return m.isThreadRoot;
+  if (m.threadMsgType === 1) return true;
+  if (m.threadMsgType === 0 || m.threadMsgType === 2) return false;
+  if (m.threadPreview && m.threadPreview.length > 0) return true;
+  return Boolean(m.threadId && (m.replyCount ?? 0) > 0);
 }
 
 const LARGE_GROUP_MUTE_EN_RE = /^this is a large group\.\s*notifications are turned off/iu;
@@ -3713,11 +3744,12 @@ export function dateDividerLabel(ts: number | string, nowSec: number = Date.now(
   return y === ny ? `${m}月${d}日` : `${y}年${m}月${d}日`;
 }
 
-/** 同人 5 分钟内连续普通消息合并：隐藏后续头像与姓名，保留悬停时间 */
+/** 同人 5 分钟内连续普通消息合并：隐藏后续头像与姓名，保留悬停时间，供动态四态圆角复用 */
 export function shouldMergeMessages(prev: ImMessage | undefined, cur: ImMessage): boolean {
   if (!prev) return false;
   if (prev.deleted || cur.deleted) return false;
   if (prev.card || cur.card || prev.summaryCard || cur.summaryCard) return false;
+  if (isTopicRootMessage(prev) || isTopicRootMessage(cur)) return false;
   if (cur.replyTo) return false;
   if (prev.sender.kind === 'system' || cur.sender.kind === 'system') return false;
   if (prev.sender.isSelf !== cur.sender.isSelf) return false;
@@ -3731,6 +3763,271 @@ export function shouldMergeMessages(prev: ImMessage | undefined, cur: ImMessage)
   if (dayKey(t1) !== dayKey(t2)) return false;
   const gap: number = t2 - t1;
   return gap >= 0 && gap <= IM_MERGE_WINDOW_SEC;
+}
+
+export interface ImMessageGroupFlag {
+  showDateDiv: boolean;
+  merged: boolean;
+  isGroupStart: boolean;
+  isGroupEnd: boolean;
+}
+
+/** 一次遍历计算每条展示行的日期分隔、同人合并、块首 isGroupStart 与块尾 isGroupEnd（支撑首/中/末/单条四态动态圆角） */
+export function computeMessageGroupFlags(rows: readonly ImDisplayRow[]): ImMessageGroupFlag[] {
+  const showDate: boolean[] = rows.map((row, idx) => {
+    const prev = idx > 0 ? rows[idx - 1] : undefined;
+    const curTs = row.kind === 'system' ? row.createdAt : row.message.createdAt;
+    const prevTs = prev ? (prev.kind === 'system' ? prev.createdAt : prev.message.createdAt) : '';
+    const curDay = messageDayKey(curTs);
+    const prevDay = prevTs ? messageDayKey(prevTs) : '';
+    return Boolean(curDay && curDay !== prevDay);
+  });
+  const mergedList: boolean[] = rows.map((row, idx) => {
+    if (row.kind !== 'message' || showDate[idx]) return false;
+    const prev = idx > 0 ? rows[idx - 1] : undefined;
+    if (!prev || prev.kind !== 'message') return false;
+    return shouldMergeMessages(prev.message, row.message);
+  });
+  return rows.map((row, idx) => {
+    if (row.kind !== 'message') {
+      return { showDateDiv: showDate[idx], merged: false, isGroupStart: true, isGroupEnd: true };
+    }
+    const merged = mergedList[idx];
+    const nextMerges = idx + 1 < rows.length && mergedList[idx + 1];
+    return {
+      showDateDiv: showDate[idx],
+      merged,
+      isGroupStart: !merged,
+      isGroupEnd: !nextMerges,
+    };
+  });
+}
+
+/** 剔除已被 richBlocks 内嵌或 summaryCard 完整表达的占位附件（根治合并转发双卡套娃） */
+export function filterRedundantAttachments(
+  attachments: readonly ImAttachment[],
+  summaryCard: ImSummaryCard | undefined,
+  inlineImageKeys: ReadonlySet<string>,
+): ImAttachment[] {
+  return attachments.filter((att: ImAttachment) => {
+    if (att.resourceKey && inlineImageKeys.has(att.resourceKey)) return false;
+    if (summaryCard?.variant === 'forward' && att.kind === 'merge_forward') return false;
+    if (
+      summaryCard
+      && !att.resourceKey
+      && ((summaryCard.variant === 'share_chat' && att.kind === 'share_chat')
+        || (summaryCard.variant === 'share_user' && att.kind === 'share_user'))
+    ) {
+      return false;
+    }
+    return true;
+  });
+}
+
+export type ImBareMediaKind = 'none' | 'image' | 'sticker';
+
+/** 判断消息是否应剥离气泡外框：纯图保留 1px 细边零内边距，纯贴纸 104×104 无框；带引用/正文/反应/话题内联则恢复气泡 */
+export function classifyBareMedia(
+  m: Pick<ImMessage, 'deleted' | 'card' | 'summaryCard' | 'replyTo' | 'reactions' | 'isEdited'>,
+  opts: {
+    hasRichBlocks: boolean;
+    hasVisibleText: boolean;
+    hasThreadInline: boolean;
+    imageAtts: readonly ImAttachment[];
+    otherAttsCount: number;
+    localImagesCount: number;
+  },
+): ImBareMediaKind {
+  if (
+    m.deleted
+    || m.card
+    || m.summaryCard
+    || m.replyTo
+    || m.isEdited
+    || (m.reactions && m.reactions.length > 0)
+    || opts.hasRichBlocks
+    || opts.hasVisibleText
+    || opts.hasThreadInline
+    || opts.otherAttsCount > 0
+  ) {
+    return 'none';
+  }
+  const totalImgs = opts.imageAtts.length + opts.localImagesCount;
+  if (totalImgs === 0) return 'none';
+  if (opts.localImagesCount === 0 && opts.imageAtts.length === 1 && opts.imageAtts[0].kind === 'sticker') {
+    return 'sticker';
+  }
+  return 'image';
+}
+
+export type ImActionToolbarPlacement = 'inline-right' | 'inline-left' | 'bubble-top-right' | 'meta-right';
+
+export interface ImRectLike {
+  left: number;
+  right: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * 3 级防裁切悬停工具栏定位：
+ * 1) inline-right（或镜像靠右消息 inline-left）：气泡旁侧有余量紧贴 4px；
+ * 2) bubble-top-right：旁侧放不下且气泡够宽时，右缘齐平骑压在气泡顶边；
+ * 3) meta-right：均放不下时回退到主内容列右缘、姓名行齐平或气泡正上方 2px。
+ */
+export function computeActionToolbarPlacement(input: {
+  origin: Pick<ImRectLike, 'left' | 'top'>;
+  main: ImRectLike;
+  bubble: ImRectLike;
+  meta?: ImRectLike | null;
+  toolbarWidth: number;
+  toolbarHeight: number;
+  mirrored?: boolean;
+}): { placement: ImActionToolbarPlacement; left: number; top: number } {
+  const { origin, main, bubble, meta, toolbarWidth, toolbarHeight, mirrored } = input;
+  const tw = Math.max(24, toolbarWidth);
+  const th = Math.max(24, toolbarHeight);
+  const rightSpace = main.right - bubble.right;
+  const leftSpace = bubble.left - main.left;
+
+  if (mirrored && leftSpace >= tw + 4) {
+    return {
+      placement: 'inline-left',
+      left: Math.round(bubble.left - origin.left - tw - 4),
+      top: Math.round(bubble.top - origin.top),
+    };
+  }
+  if (!mirrored && rightSpace >= tw + 4) {
+    return {
+      placement: 'inline-right',
+      left: Math.round(bubble.right - origin.left + 4),
+      top: Math.round(bubble.top - origin.top),
+    };
+  }
+  if (mirrored && rightSpace >= tw + 4) {
+    return {
+      placement: 'inline-right',
+      left: Math.round(bubble.right - origin.left + 4),
+      top: Math.round(bubble.top - origin.top),
+    };
+  }
+  if (bubble.width >= tw + 8) {
+    return {
+      placement: 'bubble-top-right',
+      left: Math.round(bubble.right - origin.left - tw),
+      top: Math.round(bubble.top - origin.top - th / 2),
+    };
+  }
+  const clampedLeft = Math.max(0, main.width - tw) + (main.left - origin.left);
+  const top = meta ? meta.top - origin.top - 2 : bubble.top - origin.top - th - 2;
+  return {
+    placement: 'meta-right',
+    left: Math.round(clampedLeft),
+    top: Math.round(top),
+  };
+}
+
+/** 判定某段 `@提及` 是否命中当前登录者或 @所有人（决定蓝底白字胶囊 vs 纯蓝字） */
+export function isMentionSelfOrAll(
+  rawText: string,
+  mentions: readonly PluginImMention[] | undefined,
+  selfCtx: { ids?: ReadonlySet<string>; names?: ReadonlySet<string> } = {},
+): boolean {
+  const cleanName = rawText.replace(/^@/u, '').trim();
+  if (!cleanName) return false;
+  if (cleanName === '所有人' || cleanName.toLowerCase() === 'all' || cleanName === '我') return true;
+  if (selfCtx.names?.has(cleanName)) return true;
+  if (mentions && mentions.length > 0) {
+    for (const m of mentions) {
+      if (m.name.trim() !== cleanName) continue;
+      if (m.is_all === true || m.id === 'all') return true;
+      if (m.id && selfCtx.ids?.has(m.id)) return true;
+    }
+  }
+  return false;
+}
+
+export type ImMessageAlign = 'left' | 'between';
+export const IM_ALIGN_STORAGE_KEY = 'covey.im.msgAlign.v1';
+
+/** 读取聊天区气泡对齐偏好：默认全左对齐，可选「我的消息靠右」 */
+export function loadImMessageAlign(): ImMessageAlign {
+  if (typeof localStorage === 'undefined') return 'left';
+  try {
+    return localStorage.getItem(IM_ALIGN_STORAGE_KEY) === 'between' ? 'between' : 'left';
+  } catch {
+    return 'left';
+  }
+}
+
+/** 持久化聊天区气泡对齐偏好 */
+export function saveImMessageAlign(mode: ImMessageAlign): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    localStorage.setItem(IM_ALIGN_STORAGE_KEY, mode);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 0 ms 检索当前会话已加载消息（供会话内搜索抽屉与服务端 im_search(chat_id) 互补去重） */
+export function searchLocalChatMessages(
+  query: string,
+  messages: readonly ImMessage[],
+  chat: Pick<ImChatSummary, 'chatId' | 'title' | 'chatType' | 'avatarKey' | 'avatarFallback' | 'openUrl'>,
+  limit = 30,
+): ImSearchMessageHit[] {
+  const kw = query.trim().toLowerCase();
+  if (!kw || !chat.chatId) return [];
+  const hits: Array<{ hit: ImSearchMessageHit; ts: number }> = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.deleted || isSystemMessage(m)) continue;
+    const hay = [
+      m.text,
+      m.card?.header?.title ?? '',
+      m.summaryCard?.title ?? '',
+      ...(m.summaryCard?.previews?.map((p) => `${p.sender} ${p.text}`) ?? []),
+      m.sender.name,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (!hay || !hay.toLowerCase().includes(kw)) continue;
+    let rawSnip = (m.text || '').trim();
+    if (!rawSnip || !rawSnip.toLowerCase().includes(kw)) {
+      if (m.summaryCard) {
+        const hitLine = m.summaryCard.previews?.find((p) => `${p.sender} ${p.text}`.toLowerCase().includes(kw));
+        rawSnip = hitLine
+          ? `${m.summaryCard.title} · ${hitLine.sender ? `${hitLine.sender}：` : ''}${hitLine.text}`
+          : m.summaryCard.title;
+      } else if (m.card?.header?.title) {
+        rawSnip = m.card.header.title;
+      }
+    }
+    if (!rawSnip) rawSnip = hay.trim();
+    hits.push({
+      ts: tsSeconds(m.createdAt) ?? 0,
+      hit: {
+        msgId: m.msgId,
+        chatId: chat.chatId,
+        chatTitle: chat.title || chat.chatId,
+        chatType: chat.chatType,
+        chatAvatarKey: chat.avatarKey,
+        chatAvatarFallback: chat.avatarFallback || fallbackChar(chat.title || chat.chatId),
+        senderName: m.sender.name,
+        snippet: rawSnip.length > 220 ? `${rawSnip.slice(0, 219)}…` : rawSnip,
+        ...(m.pos ? { pos: m.pos } : {}),
+        createdAt: m.createdAt,
+        openUrl: m.openUrl || chat.openUrl || null,
+        matchSource: 'local',
+      },
+    });
+    if (hits.length >= limit * 2) break;
+  }
+  hits.sort((a, b) => b.ts - a.ts);
+  return hits.slice(0, limit).map((x) => x.hit);
 }
 
 /** 置顶网格折叠计算：默认 2 行，超出时末格让给展开圆钮并汇总折叠项未读（未免打扰优先红，全免打扰灰） */

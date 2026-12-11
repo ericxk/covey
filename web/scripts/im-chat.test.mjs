@@ -1695,3 +1695,254 @@ test('四处未读缺陷修复：活跃会话已读合并、页内 Tab 恒定计
   assert.ok(plugHookSrc.includes('refetchOnWindowFocus: poll === true || (ambient && active)'));
   assert.ok(plugHookSrc.includes('applyBadgeOptimisticFloors(raw.data, badgeOptimisticFloors)'));
 });
+
+test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜索纯函数和源码守卫', () => {
+  // 1) Bug 1：普通群带引用的回复不再被误判为话题根；兼容后端 is_thread_root 与 thread_preview
+  const parsedMsgs = IM.parseImMessagesResult({
+    messages: [
+      {
+        msg_id: 'm_plain_root',
+        pos: 10,
+        sender: { id: 'u1', name: '林可' },
+        text: '下午两点过方案',
+        thread_msg_type: 0,
+        reply_count: 2,
+        thread_id: 'th_fake',
+        created_at: 1_796_200_000,
+      },
+      {
+        msg_id: 'm_topic_root',
+        pos: 11,
+        sender: { id: 'u2', name: '张骞' },
+        text: '这个需求开个话题讨论',
+        is_thread_root: true,
+        reply_count: 3,
+        thread_id: 'th_real',
+        thread_preview: [
+          { msg_id: 'r1', sender: { id: 'u3', name: '周远' }, text: '我同意拆成两批' },
+        ],
+        created_at: 1_796_200_060,
+      },
+      {
+        msg_id: 'm_explicit_false',
+        pos: 12,
+        sender: { id: 'u2', name: '张骞' },
+        text: '显式非话题根',
+        is_thread_root: false,
+        thread_msg_type: 1,
+        reply_count: 1,
+        created_at: 1_796_200_120,
+      },
+    ],
+  });
+  assert.equal(IM.isTopicRootMessage(parsedMsgs.messages[0]), false, '普通群 thread_msg_type=0 即使带 reply_count 也不得误吞进话题胶囊');
+  assert.equal(IM.isTopicRootMessage(parsedMsgs.messages[1]), true, '显式 is_thread_root=true 应识别为话题根');
+  assert.equal(parsedMsgs.messages[1].threadPreview?.[0].sender.name, '周远');
+  assert.equal(parsedMsgs.messages[1].pos, 11);
+  assert.equal(IM.isTopicRootMessage(parsedMsgs.messages[2]), false, '显式 is_thread_root=false 优先于旧字段');
+
+  // 2) Bug 2：合并转发去双卡套娃，自动剔除冗余 merge_forward 占位附件
+  const fwdAtts = [
+    { kind: 'merge_forward', name: '聊天记录', summary: '[合并转发]' },
+    { kind: 'file', name: '说明.pdf', summary: '说明.pdf' },
+  ];
+  const filteredFwd = IM.filterRedundantAttachments(fwdAtts, { variant: 'forward', title: '林可和张骞的聊天记录' });
+  assert.deepEqual(filteredFwd.map((a) => a.kind), ['file']);
+  assert.equal(IM.filterRedundantAttachments(fwdAtts, { variant: 'link', title: '外链' }).length, 2);
+
+  // 3) Bug 4：卡片动作外链兼容 url/open_url/openUrl 且有合法外链时不置 disabled
+  const parsedCard = IM.parseImMessagesResult({
+    messages: [
+      {
+        msg_id: 'm_card',
+        sender: { id: 'b1', name: '审批助手', kind: 'bot' },
+        card: {
+          header: { title: '权限审批', tone: 'blue' },
+          blocks: [
+            {
+              type: 'actions',
+              items: [
+                { label: '查看详情', open_url: 'https://example.com/approve/1', style: 'primary', disabled: true },
+                { label: '仅原应用回调', style: 'default', disabled: true },
+              ],
+            },
+          ],
+        },
+        created_at: 1_796_200_200,
+      },
+    ],
+  });
+  const actBlock = parsedCard.messages[0].card?.blocks[0];
+  assert.equal(actBlock?.type, 'actions');
+  if (actBlock?.type === 'actions') {
+    assert.equal(actBlock.items[0].url, 'https://example.com/approve/1');
+    assert.equal(Boolean(actBlock.items[0].disabled), false, '有合法外链的卡片按钮不得被误标为 disabled');
+    assert.equal(actBlock.items[1].url, undefined);
+    assert.equal(actBlock.items[1].disabled, true);
+  }
+
+  // 4) 连续同人 5 分钟动态圆角分组标记（首/中/末/单条，引用或话题根打断）
+  const baseMsg = (id, senderId, ts, extra = {}) => ({
+    msgId: id,
+    sender: { id: senderId, name: senderId, kind: 'user', isSelf: senderId === 'me', avatarKey: '' },
+    msgType: 'text',
+    text: id,
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: ts,
+    deleted: false,
+    openUrl: null,
+    ...extra,
+  });
+  const rows = [
+    { kind: 'message', message: baseMsg('a1', 'me', 1_796_200_000) },
+    { kind: 'message', message: baseMsg('a2', 'me', 1_796_200_030) },
+    { kind: 'message', message: baseMsg('a3', 'me', 1_796_200_060) },
+    { kind: 'message', message: baseMsg('a4', 'me', 1_796_200_090, { replyTo: { msgId: 'a1', senderName: 'me', snippet: 'a1' } }) },
+    { kind: 'message', message: baseMsg('b1', 'other', 1_796_200_120) },
+  ];
+  const flags = IM.computeMessageGroupFlags(rows);
+  assert.deepEqual(
+    flags.map((f) => [f.isGroupStart, f.isGroupEnd, f.merged]),
+    [
+      [true, false, false],
+      [false, false, true],
+      [false, true, true],
+      [true, true, false],
+      [true, true, false],
+    ],
+  );
+
+  // 5) 纯图与贴纸剥离气泡判断
+  const imgAtt = { kind: 'image', name: '图.png', summary: '[图片]', resourceKey: 'rk_1' };
+  const stkAtt = { kind: 'sticker', name: '贴纸', summary: '[表情]', resourceKey: 'rk_2' };
+  assert.equal(
+    IM.classifyBareMedia(baseMsg('img1', 'u1', 1), {
+      hasRichBlocks: false, hasVisibleText: false, hasThreadInline: false, imageAtts: [imgAtt], otherAttsCount: 0, localImagesCount: 0,
+    }),
+    'image',
+  );
+  assert.equal(
+    IM.classifyBareMedia(baseMsg('stk1', 'u1', 1), {
+      hasRichBlocks: false, hasVisibleText: false, hasThreadInline: false, imageAtts: [stkAtt], otherAttsCount: 0, localImagesCount: 0,
+    }),
+    'sticker',
+  );
+  assert.equal(
+    IM.classifyBareMedia(baseMsg('img_react', 'u1', 1, { reactions: [{ key: 'OK', emoji: '👌', label: '好的', count: 1, isSelf: false, users: ['林可'] }] }), {
+      hasRichBlocks: false, hasVisibleText: false, hasThreadInline: false, imageAtts: [imgAtt], otherAttsCount: 0, localImagesCount: 0,
+    }),
+    'none',
+    '带表情回应的图片保留气泡以承载底部反应胶囊',
+  );
+
+  // 6) 3 级防裁切悬浮栏定位算法
+  const rect = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const origin = { left: 100, top: 200 };
+  const main = rect(144, 200, 860, 260);
+  const shortBubble = rect(144, 218, 344, 258);
+  const pInline = IM.computeActionToolbarPlacement({
+    origin, main, bubble: shortBubble, meta: rect(144, 200, 240, 216), toolbarWidth: 104, toolbarHeight: 26, mirrored: false,
+  });
+  assert.equal(pInline.placement, 'inline-right');
+  assert.equal(pInline.left, 248);
+
+  const wideBubble = rect(144, 218, 840, 258);
+  const pTop = IM.computeActionToolbarPlacement({
+    origin, main, bubble: wideBubble, meta: null, toolbarWidth: 104, toolbarHeight: 26, mirrored: false,
+  });
+  assert.equal(pTop.placement, 'bubble-top-right');
+
+  const pMirrored = IM.computeActionToolbarPlacement({
+    origin, main, bubble: rect(600, 218, 840, 258), meta: null, toolbarWidth: 104, toolbarHeight: 26, mirrored: true,
+  });
+  assert.equal(pMirrored.placement, 'inline-left');
+
+  const pMeta = IM.computeActionToolbarPlacement({
+    origin, main: rect(144, 200, 240, 260), bubble: rect(144, 218, 224, 258), meta: rect(144, 200, 220, 216), toolbarWidth: 104, toolbarHeight: 26, mirrored: false,
+  });
+  assert.equal(pMeta.placement, 'meta-right');
+
+  // 7) @我/@所有人 胶囊与 @他人 纯蓝字区分 + 反应人名保留超 5 人 + 本地会话搜索
+  assert.equal(IM.isMentionSelfOrAll('@所有人', [], { ids: new Set(['u_me']), names: new Set(['陈川']) }), true);
+  assert.equal(IM.isMentionSelfOrAll('@陈川', [{ id: 'u_me', name: '陈川' }], { ids: new Set(['u_me']), names: new Set(['陈川']) }), true);
+  assert.equal(IM.isMentionSelfOrAll('@张骞', [{ id: 'u_other', name: '张骞' }], { ids: new Set(['u_me']), names: new Set(['陈川']) }), false);
+
+  const manyReact = IM.parseImMessagesResult({
+    messages: [
+      {
+        msg_id: 'm_react7',
+        sender: { id: 'u1', name: '林可' },
+        text: '上线完成',
+        reactions: [{ key: 'THUMBSUP', emoji: '👍', label: '赞', count: 7, users: ['甲', '乙', '丙', '丁', '戊', '己', '庚'] }],
+        created_at: 1_796_200_300,
+      },
+    ],
+  });
+  assert.equal(manyReact.messages[0].reactions?.[0].users.length, 7, '回应人名保留超 5 人供气泡内浮层展开');
+
+  const localHits = IM.searchLocalChatMessages(
+    '压测',
+    [
+      baseMsg('s1', 'u1', 100, { text: '今天压测结果全绿', pos: 55 }),
+      baseMsg('s2', 'u2', 200, { text: '普通闲聊', pos: 56 }),
+      baseMsg('s3', 'u3', 300, {
+        text: '[合并转发]',
+        pos: 57,
+        summaryCard: {
+          variant: 'forward',
+          title: '群聊天记录',
+          previews: [{ sender: '林可', text: '压测第一轮通过' }],
+        },
+      }),
+    ],
+    { chatId: 'c_demo', title: '核心研发群', chatType: 'group', avatarKey: '', avatarFallback: '核', openUrl: null },
+  );
+  assert.equal(localHits.length, 2);
+  assert.equal(localHits[0].msgId, 's3');
+  assert.ok(localHits[0].snippet.includes('压测第一轮通过'), '合并转发命中预览行时摘要应优先展示命中行而非占位字');
+  assert.equal(localHits[1].msgId, 's1');
+  assert.equal(localHits[1].pos, 55);
+
+  // 8) 默认全左对齐与「我的消息靠右」切换本地持久化
+  const alignStore = new Map();
+  const prevLs = globalThis.localStorage;
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (alignStore.has(k) ? alignStore.get(k) : null),
+      setItem: (k, v) => { alignStore.set(k, String(v)); },
+      removeItem: (k) => { alignStore.delete(k); },
+    };
+    assert.equal(IM.loadImMessageAlign(), 'left');
+    IM.saveImMessageAlign('between');
+    assert.equal(IM.loadImMessageAlign(), 'between');
+  } finally {
+    globalThis.localStorage = prevLs;
+  }
+
+  // 9) 源码与样式守卫：CSS 变量修复、卡片单换行与审批标签层级、会话内搜索严禁传 scope
+  const cssSrc = readCv('imChat.css');
+  assert.equal(cssSrc.includes('--fs-meta'), false, 'imChat.css 不得残留未定义变量 --fs-meta');
+  assert.equal(cssSrc.includes('--fw-regular'), false, 'imChat.css 不得残留未定义变量 --fw-regular');
+  assert.ok(cssSrc.includes('--im-forward-gold: rgb(245, 193, 61)'), '合并转发单卡须定义 2px 金色竖条色阶');
+  assert.ok(cssSrc.includes('.im-composer-card.is-compact'), '底部输入栏须提供 48px 单行紧凑态');
+  assert.ok(cssSrc.includes('.im-search-drawer'), '须提供当前会话内搜索右侧抽屉样式');
+
+  const cardSrc = readCv('ImCardView.tsx');
+  assert.ok(cardSrc.includes('<Md body={b.content} breaks />'), 'ImCardView 卡片正文须开启 Markdown 单换行');
+  assert.ok(cardSrc.includes('splitFieldLabelValue'), 'ImCardView 须拆分审批卡字段标签与内容层级');
+  assert.ok(cardSrc.includes('data-testid="im-card-act-link"'), 'ImCardView 外链按钮须渲染为清晰可点链接');
+  assert.ok(cardSrc.includes('im-sum-card is-forward'), 'ImSummaryCardView 合并转发须画 308px 金色竖条单卡');
+
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('data-testid="im-chat-search-btn"'), '顶栏须提供当前会话内搜索按钮');
+  assert.ok(chatSrc.includes('data-testid="im-chat-search-drawer"'), '须提供右侧搜索会话内容抽屉');
+  assert.ok(chatSrc.includes('data-testid="im-toggle-align-right"'), '顶栏设置菜单须提供我的消息靠右切换开关');
+  assert.ok(chatSrc.includes('data-msg-align={msgAlign}'), '聊天容器须暴露对齐模式属性');
+
+  const hookSrc = readCv('useImChat.ts');
+  const searchBlock = hookSrc.slice(hookSrc.indexOf('const executeChatSearch'), hookSrc.indexOf('const clearChatSearch'));
+  assert.ok(searchBlock.includes('chat_id: chatId'), '当前会话内搜索调用 im_search 须携带 chat_id');
+  assert.equal(searchBlock.includes('scope:'), false, '调用 im_search 严禁传白名单之外的 scope 字段');
+});

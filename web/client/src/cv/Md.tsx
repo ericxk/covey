@@ -379,9 +379,9 @@ interface Cached {
 }
 const cache = new Lru<string, Cached>(MD_CACHE);
 
-function renderText(text: string, said: boolean, idx: TopicIndex | null, cacheable = true): React.ReactNode {
+function renderText(text: string, said: boolean, idx: TopicIndex | null, cacheable = true, breaks = false): React.ReactNode {
   const sig: string = idx ? idx.sig : '';
-  const k = `${said ? 's' : 'a'}${text}`;
+  const k = `${said ? 's' : breaks ? 'b' : 'a'}${text}`;
   if (cacheable) {
     const hit: Cached | undefined = cache.get(k);
     if (hit && hit.sig === sig) return hit.node;
@@ -391,7 +391,7 @@ function renderText(text: string, said: boolean, idx: TopicIndex | null, cacheab
   const plugin = () => (tree: MdNode) => {
     if (prepared.sentinel) stripSentinelFromMdast(tree, prepared.sentinel);
     if (byNumber.size) linkify(tree, byNumber);
-    if (said) softBreaks(tree);
+    if (said || breaks) softBreaks(tree);
   };
   const node: React.ReactNode = (
     <div className="prose max-w-none dark:prose-invert wrap-anywhere">
@@ -405,26 +405,40 @@ function renderText(text: string, said: boolean, idx: TopicIndex | null, cacheab
 const MdBlock = React.memo(function MdBlock({
   text,
   said,
+  breaks,
   idx,
   cacheable,
 }: {
   text: string;
   said: boolean;
+  breaks: boolean;
   idx: TopicIndex | null;
   cacheable: boolean;
 }) {
   const blocks: RichBlock[] | null = useMemo(() => (said || !hasRich(text) ? null : richBlocks(text)), [text, said]);
-  const render = useCallback((md: string): React.ReactNode => renderText(md, said, idx, cacheable), [said, idx, cacheable]);
+  const render = useCallback(
+    (md: string): React.ReactNode => renderText(md, said, idx, cacheable, breaks),
+    [said, idx, cacheable, breaks],
+  );
   return <>{blocks ? <RichBody blocks={blocks} render={render} /> : render(text)}</>;
 });
 
 /** said：你说的话（气泡、时间线里你说的那行、输入框的预览），换行照写的保留，字号和留白收紧；不认富文本块（贴进来的日志不变样）。
+ * breaks：仅开启单个换行保留为换行（用于聊天结构化卡片等，不改字号、不关闭富文本块）。
  * 回答里的富文本块（提示框、折叠块、指标条）切开来画，块里的 Markdown 还是这里画；streaming 时按已闭合块缓存、末块节流且不污染全局 LRU。
  * 不订阅快照：编号表只在正文里有 T 号时才订阅，表换了（新编号的话题）才重画 */
-const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean; streaming?: boolean; cacheable?: boolean }> = ({
+const MdInner: React.FC<{
+  body: string;
+  dim?: boolean;
+  said?: boolean;
+  breaks?: boolean;
+  streaming?: boolean;
+  cacheable?: boolean;
+}> = ({
   body,
   dim,
   said,
+  breaks = false,
   streaming = false,
   cacheable = true,
 }) => {
@@ -439,15 +453,18 @@ const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean; streaming
     () => (split || said || !hasRich(body) ? null : richBlocks(body)),
     [split, body, said],
   );
-  const render = useCallback((text: string): React.ReactNode => renderText(text, !!said, idx, cacheable), [said, idx, cacheable]);
+  const render = useCallback(
+    (text: string): React.ReactNode => renderText(text, !!said, idx, cacheable, Boolean(breaks)),
+    [said, idx, cacheable, breaks],
+  );
   const content: React.ReactNode = split ? (
     <>
       {split.stable.map((chunk: string, i: number) => (
-        <MdBlock key={i} text={chunk} said={false} idx={idx} cacheable={cacheable} />
+        <MdBlock key={i} text={chunk} said={false} breaks={Boolean(breaks)} idx={idx} cacheable={cacheable} />
       ))}
       {throttledTail ? (
         <MdStreamingCtx.Provider value={true}>
-          <MdBlock text={throttledTail} said={false} idx={idx} cacheable={false} />
+          <MdBlock text={throttledTail} said={false} breaks={Boolean(breaks)} idx={idx} cacheable={false} />
         </MdStreamingCtx.Provider>
       ) : null}
     </>
