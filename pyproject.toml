@@ -24,6 +24,9 @@ Security = "https://github.com/ericxk/covey/blob/main/SECURITY.md"
 
 [project.optional-dependencies]
 feishu-sdk = ["lark-oapi==1.7.4", "cryptography>=43"]
+# The property tests that hold the code to formal/'s models (tests/test_formal_*.py); CI installs it, the tests skip
+# without it.
+test = ["hypothesis>=6.100"]
 
 [tool.ruff]
 line-length = 120

@@ -78,6 +78,70 @@ def is_answer_continuation(job) -> bool:
     return source is not None and turn_source.kind(source) in (turn_source.ANSWER, turn_source.ANSWER_FOR)
 
 
+def memory_eligible(pending, index, active_topics, now: float, has_state_dir: bool) -> tuple[bool, bool]:
+    """``(may start as far as the queue in memory says, its topic's questions must be read first)`` for
+    ``pending[index]``, while the topics in ``active_topics`` run.
+
+    formal/CoveyFormal/Scheduler.lean ``memoryEligible`` is this function; it proves that an ordinary job that may start
+    has no earlier job of its topic waiting and no answer of its topic waiting after it."""
+    job = pending[index]
+    key = topic_key(job)
+    if key in active_topics:
+        return False, False
+    if getattr(job, "detached_run_dir", None):
+        # Adopted runners are already executing in their own process; open questions (including ones
+        # the runner just created before restart), start holds, or queued follow-ups must not block watching them.
+        return not any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in pending[:index]), False
+    if any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in pending):
+        return False, False
+    if (getattr(job, "start_held_until", 0) or 0) > now:
+        return False, False  # Held for the owner's words (app/butler/butler.py); its topic's later jobs wait behind it.
+    if is_answer_continuation(job):
+        # Answer continuations take priority over ordinary queued follow-ups paused on a question card.
+        return not any(topic_key(j) == key and is_answer_continuation(j) for j in pending[:index]), False
+    if any(topic_key(j) == key for j in pending[:index]):
+        return False, False
+    if any(topic_key(j) == key and is_answer_continuation(j) for j in pending[index + 1:]):
+        return False, False
+    return True, has_state_dir
+
+
+def dispatch_pass(pending, active, max_workers, now: float, has_state_dir: bool, checked, blocked, keeps):
+    """The jobs of ``pending`` one dispatch pass starts, in order, and whether a job was left ready because its topic's
+    questions were not read this pass (``unchecked_ready``: the scheduler scans again at once).
+
+    ``active``: the running jobs as ``(topic key, keeps_slot)``; ``checked``: the topics whose questions were read
+    before the pass, ``blocked`` those of them found waiting; ``keeps(job)``: ``keeps_slot`` of a job, read only when
+    the ordinary topics' share of the slots is full. Neither argument is changed.
+
+    formal/CoveyFormal/Scheduler.lean ``dispatch`` is this loop; it proves a pass never starts a second job of a running
+    topic, never goes over ``max_workers`` and never lets an ordinary topic take a reserved slot."""
+    pending = list(pending)
+    topics = [key for key, _ in active]
+    reserved = sum(1 for _, kept in active if kept)
+    started, unchecked_ready = [], False
+    index = 0
+    while index < len(pending) and len(topics) < max_workers:
+        job = pending[index]
+        ok, needs_check = memory_eligible(pending, index, topics, now, has_state_dir)
+        if not ok or not (len(topics) - reserved < topic_limit(max_workers) or keeps(job)):
+            index += 1
+            continue
+        key = topic_key(job)
+        if needs_check and key not in checked:
+            unchecked_ready = True
+            index += 1
+            continue
+        if needs_check and key in blocked:
+            index += 1
+            continue
+        pending.pop(index)
+        topics.append(key)
+        reserved += 1 if keeps(job) else 0
+        started.append(job)
+    return started, unchecked_ready
+
+
 def question_blocks_queue(questions, waiting_jobs=(), jobs_by_key=None) -> bool:
     """Whether an ordinary topic's open blocking questions or ``waiting_user`` turns hold back queued follow-ups.
 
@@ -177,27 +241,8 @@ class WorkspaceScheduler:
                 self.incoming.task_done()
 
     def _memory_eligible(self, index, now: float) -> tuple[bool, bool]:
-        """Return ``(in_memory_eligible, needs_question_check)`` for ``pending[index]``; caller holds ``lock``."""
-        job = self.pending[index]
-        key = topic_key(job)
-        if key in self.active.values():
-            return False, False
-        if getattr(job, "detached_run_dir", None):
-            # Adopted runners are already executing in their own process; open questions (including ones
-            # the runner just created before restart), start holds, or queued follow-ups must not block watching them.
-            return not any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in self.pending[:index]), False
-        if any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in self.pending):
-            return False, False
-        if (getattr(job, "start_held_until", 0) or 0) > now:
-            return False, False  # Held for the owner's words (app/butler/butler.py); its topic's later jobs wait behind it.
-        if is_answer_continuation(job):
-            # Answer continuations take priority over ordinary queued follow-ups paused on a question card.
-            return not any(topic_key(j) == key and is_answer_continuation(j) for j in self.pending[:index]), False
-        if any(topic_key(j) == key for j in self.pending[:index]):
-            return False, False
-        if any(topic_key(j) == key and is_answer_continuation(j) for j in self.pending[index + 1:]):
-            return False, False
-        return True, self.state_dir is not None
+        """``memory_eligible`` for ``pending[index]``; caller holds ``lock``."""
+        return memory_eligible(self.pending, index, self.active.values(), now, self.state_dir is not None)
 
     def eligible(self, index):
         self._drain_incoming()
@@ -300,37 +345,23 @@ class WorkspaceScheduler:
                                 check_topics.add(topic_key(job))
                 blocked = {key for key in check_topics
                            if topic_waiting_for_question(self.state_dir, key[0], key[1])}
-                dispatched = False
-                unchecked_ready = False
                 with self.lock:
                     self._drain_incoming()
                     self._drop_cancelled()
                     now_wall = time.time()
-                    index = 0
-                    while index < len(self.pending) and len(self.active) < self.max_workers:
-                        job = self.pending[index]
-                        ok, needs_check = self._memory_eligible(index, now_wall)
-                        if not ok or not self.room(job):
-                            index += 1
-                            continue
-                        key = topic_key(job)
-                        if needs_check:
-                            if key not in check_topics:
-                                unchecked_ready = True
-                                index += 1
-                                continue
-                            if key in blocked:
-                                index += 1
-                                continue
-                        self.pending.pop(index)
-                        self.active[job.message_id] = key
+                    active = [(key, message_id in self.reserved) for message_id, key in self.active.items()]
+                    started, unchecked_ready = dispatch_pass(self.pending, active, self.max_workers, now_wall,
+                                                             self.state_dir is not None, check_topics, blocked, self.keeps)
+                    for job in started:
+                        del self.pending[next(i for i, queued in enumerate(self.pending) if queued is job)]
+                        self.active[job.message_id] = topic_key(job)
                         if self.keeps(job):
                             self.reserved.add(job.message_id)
                         thread = threading.Thread(target=self.execute, args=(job,), daemon=True)
                         threads = [t for t in threads if t.is_alive()]
                         threads.append(thread)
                         thread.start()
-                        dispatched = True
+                    dispatched = bool(started)
                     held_ids = {j.message_id for j in self.pending if (getattr(j, "start_held_until", 0) or 0) > now_wall}
                 if dispatched or unchecked_ready:
                     force_scan = True

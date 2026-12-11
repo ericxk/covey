@@ -136,8 +136,11 @@ def merge_job_record(current, fields):
     )
     saved_reply = bool(current.get('final_text')) or (
         current.get('checkpoint_question_deferred') is True and current.get('final_text') == '')
+    # A repair restores how the turn ended (its execution_status), never a queued or running status: an ended job going
+    # back to running is what rule 4 forbids, and formal/CoveyFormal/JobStatus.lean proves it holds only with this check.
     delivery_repaired = (old in {'failed', 'interrupted'} and fields.get('delivery_ok') is True
-        and saved_reply and fields.get('status') == current.get('execution_status', 'done'))
+        and saved_reply and fields.get('status') == current.get('execution_status', 'done')
+        and fields.get('status') not in RUNNING)
     deferred_delivery_failed = (old in {'running', 'waiting_user'}
         and fields.get('status') == 'failed' and fields.get('question_delivery_ok') is False
         and current.get('checkpoint_question_deferred') is True and current.get('execution_status') == 'waiting_user')

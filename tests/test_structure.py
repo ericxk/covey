@@ -974,8 +974,9 @@ class ConceptFreezeTest(unittest.TestCase):
         self.assertEqual(out["env_categories"]["deploy"], ["COVEY_KEEP"])
 
 class StandardLibraryTest(unittest.TestCase):
-    """The core needs nothing but Python (pyproject.toml lists no dependencies) and CI installs nothing else: what a
-    module of the core, its scripts or its tests imports as it loads is the standard library or this tree's own.
+    """The core needs nothing but Python (pyproject.toml lists no dependencies), and CI installs only the tests' own
+    (pyflakes, and hypothesis for tests/test_formal_*.py): what a module of the core, its scripts or its tests imports
+    as it loads is the standard library or this tree's own.
     A test module that imported Pillow at its top failed to import on CI, and its one stand-in case made every
     full run refuse a "stale map" (4754 cases there, 4769 here)."""
 

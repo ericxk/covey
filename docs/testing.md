@@ -118,6 +118,13 @@ python3 -B scripts/golden_trace.py compare $G/before $G/after --noise $G/before2
 
 把名字移到别的模块之前（整个模块搬进 `app/` 的子包见下一节），先跑 `python3 -B scripts/test_map.py patches <模块>`（`covey.app.turns.detached`、`app.turns.detached` 或文件路径都行）。它静态列出 `tests/` 里按这个模块的导入路径替换名字的地方（`mock.patch("模块.名字")`、`patch.object(模块, …)`、`patch.multiple`、`patch.dict`、`setattr`、写着 `"模块.名字"` 的字符串），格式是 `文件:行 方式 名字 (测试)`。运行时才拼出的目标列为 `dynamic`，要人看一眼。名字搬走后这些补丁不再生效，测试可能照样通过却不再测原来的东西，要一并改到新位置。给类的属性打的补丁跟着类走，不列出。
 
+### 状态机的 Lean 模型
+
+入站消息认领、调度器派发和任务状态合并在 `formal/` 里各有一份 Lean 4 模型（[formal/README.md](../formal/README.md)）。模型证明决策规则的性质，`tests/test_formal_*.py` 把代码和模型绑在一起：决策表和排队情形逐个对拍（用例由 `lake exe export` 导出到 `tests/golden/formal/`），再用 hypothesis 随机生成更长的事件序列（任务状态合并的取值域小，直接逐个穷举），检查模型证明过的几条规则在真实代码上也成立。
+
+- hypothesis 是测试依赖（`pyproject.toml` 的 `test`），CI 会装；本机没装时这几个用例跳过，不影响别的测试。
+- 改 `covey/core/inbound_ledger.py` 的 `classify`、`covey/core/scheduler.py` 的 `memory_eligible` 或 `dispatch_pass`、`covey/core/statuses.py` 的转换表或 `merge_job_record` 时，先改模型、过证明、重新导出用例，再改代码。
+
 ### 搬模块进子包
 
 `app/` 按功能拆成 13 个子包，分三波搬完（`app/web/`、`app/clicks/`、`app/steer/`、`app/turns/`、`app/collab/`、`app/launch/`、`app/panels/`、`app/proxy/`、`app/project/`、`app/butler/`、`app/memory/`、`app/questions/`、`app/nodes/`），`app/` 根只剩到处用到的底座和组合根。只搬位置、不改文件名：covey/app/proxy_send.py 变成 `covey/app/proxy/proxy_send.py`，导入名 covey.app.proxy_send 变成 `covey.app.proxy.proxy_send`。都用 `scripts/move_modules.py` 做，不手工改：<!-- move_modules: keep -->

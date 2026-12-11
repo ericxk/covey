@@ -182,6 +182,9 @@ def _holder_alive(row: dict) -> bool:
 CLAIM_CLAIMED = "claimed"
 CLAIM_IN_FLIGHT = "in_flight"
 CLAIM_COMPLETED = "completed"
+# What a delivery does with a marker besides CLAIM_IN_FLIGHT and CLAIM_COMPLETED (``classify``).
+CLASSIFY_CLAIM = "claim"  # No file: claim_once again.
+CLASSIFY_RECLAIM = "reclaim"  # Nothing committed and no live holder: write our own in-flight record over it.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -199,6 +202,38 @@ class ClaimHeldError(OSError):
     """Retryable error raised when an inbound message's claim is still held by a live holder."""
 
 
+def marker_row(raw) -> dict | None:
+    """The marker's text as the record it holds: None for no file; {} for an empty one, one that is not JSON or not an
+    object (an older release's bare marker, or a write cut short)."""
+    if raw is None:
+        return None
+    try:
+        parsed = json.loads(raw) if raw.strip() else None
+    except ValueError:
+        parsed = None
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def classify(row, has_job, holder_alive) -> str:
+    """What a delivery does with the marker holding ``row`` (``marker_row``): CLASSIFY_CLAIM, CLASSIFY_RECLAIM,
+    CLAIM_IN_FLIGHT or CLAIM_COMPLETED. ``has_job()`` (a job record keyed by the message id exists) and
+    ``holder_alive(row)`` (``_holder_alive``) are read only when the decision needs them: each reads the disk or /proc.
+
+    The decision table of formal/CoveyFormal/Inbound.lean ``classify``, which proves what it promises: a message with a
+    job, a fate or a finished routing is never routed again, and a marker is taken over only when nothing was committed
+    and no live process holds it. tests/test_formal_inbound.py holds this function to that table."""
+    if row is None:
+        return CLASSIFY_CLAIM
+    if not row:
+        return CLAIM_COMPLETED if has_job() else CLASSIFY_RECLAIM
+    row = {**_LEDGER_DEFAULTS, **row}
+    if row["completed"] or row["fate"] or has_job():
+        return CLAIM_COMPLETED
+    if row["in_flight"] is not True:
+        return CLAIM_COMPLETED
+    return CLAIM_IN_FLIGHT if holder_alive(row) else CLASSIFY_RECLAIM
+
+
 def held_by_live_holder(state_dir, message_id) -> bool:
     """Whether ``message_id`` currently has an uncommitted in-flight claim held by a live process."""
     if not state_dir or not message_id:
@@ -206,45 +241,26 @@ def held_by_live_holder(state_dir, message_id) -> bool:
     found = entry(state_dir, message_id)
     if not found:
         return False
-    if found.get("completed") or bool(found.get("fate")):
-        return False
-    if job_record(state_dir, message_id):
-        return False
-    return _holder_alive(found)
+    return classify(found, lambda: bool(job_record(state_dir, message_id)), _holder_alive) == CLAIM_IN_FLIGHT
 
 
 def _classify_or_reclaim_locked(state_dir, message_id, path: Path, event=None) -> ClaimOutcome:
     """Under ``shared_file_lock(path)``, atomically classify or reclaim an existing inbound marker."""
     for _ in range(3):
         try:
-            raw = path.read_text(encoding="utf-8")
+            row = marker_row(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            row = None
+        decision = classify(row, lambda: bool(job_record(state_dir, message_id)), _holder_alive)
+        if decision == CLASSIFY_CLAIM:
             payload = json.dumps(_in_flight_record(message_id, event=event), ensure_ascii=False)
             if claim_once(path.parent, path.name, payload):
                 return ClaimOutcome(CLAIM_CLAIMED, reclaimed=False)
             continue
-        current = None
-        if raw.strip():
-            try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, dict):
-                    current = parsed
-            except ValueError:
-                current = None
-        if not current:
-            if job_record(state_dir, message_id):
-                return ClaimOutcome(CLAIM_COMPLETED)
-            write_json(path, _in_flight_record(message_id, event=event), ensure_ascii=False)
+        if decision == CLASSIFY_RECLAIM:
+            write_json(path, _in_flight_record(message_id, event=event, base=row or None), ensure_ascii=False)
             return ClaimOutcome(CLAIM_CLAIMED, reclaimed=True)
-        row = {**_LEDGER_DEFAULTS, **current}
-        if row["completed"] or row["fate"] or job_record(state_dir, message_id):
-            return ClaimOutcome(CLAIM_COMPLETED)
-        if row["in_flight"] is not True:
-            return ClaimOutcome(CLAIM_COMPLETED)
-        if _holder_alive(row):
-            return ClaimOutcome(CLAIM_IN_FLIGHT)
-        write_json(path, _in_flight_record(message_id, event=event, base=current), ensure_ascii=False)
-        return ClaimOutcome(CLAIM_CLAIMED, reclaimed=True)
+        return ClaimOutcome(decision)
     return ClaimOutcome(CLAIM_IN_FLIGHT)
 
 
