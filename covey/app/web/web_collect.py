@@ -44,7 +44,7 @@ from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
 from covey.core import rich_md
 from covey.core.figure import made as figure_made, read_canvas as figure_read_canvas
-from covey.core.text import local_links, no_paths
+from covey.core.text import cut, local_links, no_paths
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topics import topic_file
@@ -1353,10 +1353,14 @@ class Collector:
         return not found or self.is_owner(found)
 
     def chat_for(self, topic, chat) -> str:
-        """The chat ``topic`` is read in: its group when a look found it in one shown now (``scope``), else ``chat`` (the owner's)."""
+        """The chat ``topic`` is read in: its group when a look found it in one shown now (``scope``), its own chat when it is a
+        直答话题 opened outside the owner's chats the page fetched (``outside_of``), else ``chat`` (the owner's)."""
         group = self.shared.chat_of.get(topic)
         if group is not None and group in self.scope:
             return group
+        outside = self.outside_of(topic)
+        if outside:
+            return outside
         if self.scope and self.env.state_dir:
             found = str(self.kept_json(topic_file(Path(self.env.state_dir), topic), readonly=True)[0].get("chat_id") or "")
             if found in self.scope:
@@ -1364,6 +1368,14 @@ class Collector:
                     self.shared.chat_of[topic] = found
                 return found
         return chat
+
+    def outside_of(self, topic) -> str:
+        """The chat of ``topic`` when it is a 直答话题 a channel plugin opened outside the owner's chats (core/agent_command.py
+        outside_chat) and the page fetched it (``fetched``: app/web/web_ops.py topic_fetch), else ''. Only the fetched ones are looked
+        at, one topic.json each as the look keeps it: the page shows such a topic only when the owner asked for it."""
+        if topic not in self.fetched or not self.env.state_dir:
+            return ""
+        return agent_command.outside_chat(self.kept_json(topic_file(Path(self.env.state_dir), topic), readonly=True)[0])
 
     def group_hot(self, state) -> tuple:
         """(the groups' topics that run, ask or wait for 开始, their ``board_marks``): the three index queries of the chat's, for each
@@ -1600,6 +1612,10 @@ class Collector:
                 with self.shared.lock:
                     self.shared.chat_of.update({topic: group for topic in found})
                 jobs.update({topic: records_ for topic, records_ in found.items() if topic not in jobs})
+            for topic in self.fetched:  # A 直答话题 opened outside the owner's chats that the page fetched: read in its own chat.
+                outside = "" if topic in jobs else self.outside_of(topic)
+                if outside:
+                    jobs[topic] = sorted(topic_job_records(state, topic, chat_id=outside, readonly=True), key=board_read.job_number)
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones;
             # if daily job archiving previously moved all of its jobs out of jobs/, revive the newest TURNS_KEPT back into jobs/.
             missing_pinned = [topic for topic in self.pinned if topic not in jobs]
@@ -2235,6 +2251,11 @@ class Collector:
         group_meta = self.group_fields(state, chat, topic) if (chat in self.scope and not (butler or project)) else {}
         if group_meta:
             body.update(group_meta)  # v61: the group it is in, who started it, what the page may do on it.
+        elif not (butler or project) and self.outside_of(topic):
+            # v95: a 直答话题 opened outside the owner's chats, fetched from a plugin's chat: the page may look at it and stop it.
+            body["ops"] = list(web_sync.OUTSIDE_TOPIC_OPS)
+            ext = data.get("external_session") if isinstance(data.get("external_session"), dict) else {}
+            body["outside"] = {"title": cut(ext.get("chat_title"), 120)}
         by_member = (group_meta.get("started_by") or {}).get("by") == "member"
         body["view"] = topic_view(tone, kind=kind, board=board_value, by_member=by_member, unseen=unseen)
         # What it runs with, for 换配置 on the page (data contract v21, app/web/web_switch.py; a project's lead's too, v36); none while
@@ -4559,7 +4580,7 @@ def _clip_draft_words(text: str, limit: int) -> str:
 def draft_view(row: dict) -> dict:
     """One ``owner_send`` item of a topic (data contract v34 / v79): keeps legacy ``id``/``to``/``preview``/``created_at``/``link``
     and adds full web-confirmation fields (``state``, ``to_kind``, ``recipient``, ``why``, ``text``, ``digest``, ``reason``,
-    ``candidates``, ``placeholders``, ``updated_at``)."""
+    ``candidates``, ``placeholders``, ``updated_at``), and since v95 ``target_chat_id`` / ``target_open_id`` once it knows them."""
     status = str(row.get("status") or "")
     view = row.get("view") if isinstance(row.get("view"), dict) else {}
     recipient_raw = row.get("recipient") if isinstance(row.get("recipient"), dict) else {}
@@ -4614,6 +4635,12 @@ def draft_view(row: dict) -> dict:
             recipient[field] = val
     if recipient:
         item["recipient"] = recipient
+    # v95: the chat and the person the draft goes to, as the platform names them, so the page's chat area finds the draft for
+    # the chat open in it (a plugin's chat row gives the same ids) and the owner confirms it with the chat in view.
+    for field, key in (("target_chat_id", "chat_id"), ("target_open_id", "open_id")):
+        val = str(recipient_raw.get(key) or "").strip()
+        if val and len(val) <= 128 and val.isascii() and not any(ch.isspace() for ch in val):
+            item[field] = val
 
     why = _clip_draft_words(str(row.get("why") or ""), owner_send_records.WHY_CHARS)
     if why:

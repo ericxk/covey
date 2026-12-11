@@ -911,6 +911,20 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v95：聊天区的直答话题状态、代发与代答就地提示、Markdown 发送和会话资源
+
+全部可选：插件不给、不声明，Covey 不推，页面照 v94 的样子画。插件该回什么见 [聊天插件指南 · Markdown 发送、撤回时限、资源筛选与卡片版式](plugin-guides/channel-im.md#markdown-发送撤回时限资源筛选与卡片版式)。
+
+- **消息下的直答话题状态**：`im_messages`、`im_thread_messages` 回执里，使用者自己发的、在插件会话里开了直答话题（`/agent …`）或是它答复的消息，多一个 `covey_topic`：`{key, number, state, tone, can_open}`。`key` 是话题编号，`number` 是 T 号（0 是没有），`state` 是 [名词表](glossary.md#状态词) 的状态词，`tone` 是它的颜色键；答复就在会话里，做完了的算看过（做完，不说有结果）。Covey 只按这条消息的别名读一个小文件（不持锁），插件渠道没在跑时不叠。插件渠道发出的答复，Covey 发完就登记它的别名（和飞书那边发出的一样），之后引用这条答复接着说也回到这个话题。
+- **打开插件会话里的直答话题**：`can_open` 为 `true` 时，页面发 `topic_fetch`（`topic_key` 是 `covey_topic.key`）取回它，Covey 当它是取回的话题推上来（`FETCH_DAYS` 天），话题条目多 `outside: {title}`（那个会话的名字）和 `ops`（`OUTSIDE_TOPIC_OPS`：`topic_fetch`、`seen`、`steps_fetch`、`artifact_fetch`、`stop`）。只能看过程、产物和停下它；补充、回答问题、换配置等往里写的操作照旧回 `failed`：从网页往里写，会以使用者身份跑一轮、答复回到那个会话，还会读进不该给外部会话的个人记忆。
+- **代发草稿就地提示**：话题条目的 `owner_send` 每条多 `target_chat_id`、`target_open_id`（解析出收件人后才有，平台上的会话和人的编号），聊天区拿它和当前会话比，在会话顶上提示有一条待确认的代发草稿，确认仍走 `owner_send_act`。
+- **代答就地提示**：设置的 `proxy` 页，`contacts` 每个联系人多 `target_chat_id`、`target_open_id`，和代答拦下、还没发出去的建议回复 `held`（`[{id, text, at, reason?}]`，最新的在前，最多 3 条，`held_more` 是还有几条，正文超过 2000 字截断加省略号）。聊天区据此在开着代答的会话顶上标代答中或已暂停（暂停照旧走 `settings` 的 `proxy` `pause`），建议回复只能填进输入框，由使用者改了自己发。`<proxy>/batches` 有变化时这页重推。
+- **Markdown 发送**：`im_send`、`im_reply`、`im_edit` 的 `payload` 可带 `format`（`plain` 默认、`markdown`）。入口没声明 `send_markdown` 时，发送回 `NOT_SENT`、编辑回 `ok: false`，`error_code` 都是 `unsupported`，什么也没发出去。`plain` 不往插件传。
+- **撤回、编辑时限**：`im_messages`、`im_thread_messages` 回执可带 `recall_window_seconds`、`edit_window_seconds`（秒，0 是不限时，最多 30 天），页面到点收起撤回、编辑按钮，不再写死一天。
+- **搜索筛选**：`im_search` 的 `payload` 可带 `sender_ids`（最多 10 个）、`time_from`、`time_to`（秒级时间戳，前者不晚于后者）、`attachment_types`（`file`、`image`、`video`、`audio`、`doc`、`link`），带了筛选条件时 `query` 可以空（空的不往插件传）；入口没声明 `search_filters` 时回 `ok: false`、`unsupported`。
+- **会话资源**：新只读动作 `im_chat_resources`（能力位 `chat_resources`）：`{chat_id, kind, query?, cursor?, limit?, sender_ids?, time_from?, time_to?}`，`kind` 是 `file`、`media`、`doc`、`link`，一页最多 50 条；回 `{kind, items, has_more?, cursor?, truncated?}`，每项 `{msg_id, kind, title, sender_id?, sender_name?, created_at?, url?, resource_key?, thumb_key?, size_bytes?, mime?, doc_type?}`。一页超过 128 KiB 时后面几条不给并标 `truncated`。和别的只读动作一样进服务端的重读限流和 2 秒去重。
+- **卡片**：分栏的列多 `width`（`auto`、`weighted` 或 16 到 600 的像素整数）、`align`、`valign`；新块 `rich`（`{type: "rich", blocks}`，同消息的 `rich_blocks`）；富文本的文字片段多 `tone`，新片段 `{type: "tag", text, tone?}`（行内彩色标签），消息的 `rich_blocks` 也认。卡片里的文字只按插件登记的密钥脱敏，不再套通用的 `token=`、`Bearer` 规则（会吃掉代码段的反引号）。一张卡 60 个块的名额只数内容、不数分栏面板容器；最后一块是按钮行时先留住它，超了从前面的内容往回截。合并转发展开里的图也补 `image_id`。
+
 ### 数据约定 v94：网页签
 
 网页签在网页上看、接管一个话题在[常驻浏览器](browser.md)里的页面。后端分两档，网页自己挑：连得上开发机的直连实时通道就用它（`实时`），连不上（手机、没转发端口）就走同步链路看进度（`看进度`）。四态驾驶权、请人接手、交还附言两档一样。细节见 [browser.md 网页签](browser.md#网页签)。
@@ -1139,5 +1153,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v92 | 交付进度与网页版本（[数据约定 v92](#数据约定-v92交付进度与网页版本)）：`settings` 的 `upgrade` 条目多可选 `pipeline`（合入到本机和网页生效的各段、Bridge 和网页的五种关系、排队和最近合入的提交，不超过 16 KiB）；网页服务端 `/sync` 应答多 `web_rev`、`web_build`、`stale_tabs`，Bridge 记进 `<状态目录>/web/peer.json`；页面取快照带自己的构建时刻 |
 | v93 | 聊天会话标记、音视频、资料卡、置顶免打扰与 AI 辅助（[数据约定 v93](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助)）：`im_messages` 带 `thread_activity`、`effective_read_pos`、`at_me_pos`，消息带 `position`、语音转写、视频封面，卡片带 `doc_type`、`icon_key`、`cover_key`，表情回应名字放到 20 个，会话行可带 `last_message_in_thread`；`im_media` 多 `audio`、`media` 并回 `playable`，下载端点支持 `inline=1` 与 `Range`；新增只读 `im_link_preview`、`im_emoji_catalog`、`im_chat_info`、`im_user_profile` 与写 `im_set_pin`、`im_set_mute`；发件新增只读 `im_assist`（聊天区 AI 摘要与帮拟回复，独立车道，不留痕） |
 | v94 | 网页签（[数据约定 v94](#数据约定-v94网页签)）：`settings` 多 `browser` 条目（常驻浏览器的页面、驾驶权四态、等用户的请求、直连实时通道的端口和一次性令牌、看进度的最新一帧），网页服务端多 GET `/api/browser`；发件多 `browser_op`（看进度续约、接管、交还附言、回答请求、点击按键整段发字）。只推给报 v94 及以上的网页 |
+| v95 | 聊天区直答话题状态、代发与代答就地提示、Markdown 发送和会话资源（[数据约定 v95](#数据约定-v95聊天区的直答话题状态代发与代答就地提示markdown-发送和会话资源)）：消息带 `covey_topic`，插件会话里开的直答话题可经 `topic_fetch` 取回、只能看和停（`outside`、`OUTSIDE_TOPIC_OPS`）；代发草稿带 `target_chat_id`、`target_open_id`，代答页联系人带匹配键和拦下的建议回复 `held`；`im_send` / `im_reply` / `im_edit` 可选 `format`（`send_markdown`），`im_messages` 带撤回、编辑时限，`im_search` 可筛发送人、时间、附件类型（`search_filters`），新增只读 `im_chat_resources`（`chat_resources`）；卡片分栏 `width`、`align`、`valign`，新块 `rich`，富文本 `tone` 与 `tag`，卡片文字只按登记密钥脱敏、末尾按钮行先保住 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

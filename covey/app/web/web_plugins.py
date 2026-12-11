@@ -26,8 +26,14 @@ from covey.app.launch import home_switch
 from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
 from covey.app.web import web_files, web_plugin_images
+from covey.app.web.web_collect import Collector
 from covey.core import (
+    agent_command,
+    board_read,
+    channel_ids,
     extensions,
+    file_cache,
+    look,
     paths as cpaths,
     plugin_cache,
     plugin_catalog,
@@ -44,7 +50,10 @@ from covey.core import (
     web_sync,
 )
 from covey.core.file_lock import file_lock
+from covey.core.jobs import records_dir
 from covey.core.state import epoch_seconds, read_object, update_json
+from covey.core.store import directory_store
+from covey.core.topics import message_topic, topic_file
 from covey.service import plugins as service_plugins
 
 INDEX_KEY = "plugin:index"
@@ -98,10 +107,17 @@ OUTBOUND_UPLOAD_TTL_SECONDS = 3600.0
 IM_CARD_TONES = frozenset({
     "default", "blue", "cyan", "green", "yellow", "orange", "red", "pink", "purple", "indigo", "grey",
 })
+# A column's width: ``auto`` (as wide as what it holds), ``weighted`` (its share by ``weight``) or pixels in IM_CARD_COLUMN_PX; and
+# where its contents sit across (``align``) and down (``valign``).
+IM_CARD_COLUMN_WIDTHS = frozenset({"auto", "weighted"})
+IM_CARD_COLUMN_PX = (16, 600)
+IM_CARD_ALIGNS = frozenset({"left", "center", "right"})
+IM_CARD_VALIGNS = frozenset({"top", "center", "bottom"})
 IM_CARD_ACTION_KINDS = frozenset({"button", "select", "input", "picker"})
 IM_CARD_ACTION_STYLES = frozenset({"default", "primary", "danger", "text"})
 IM_SUMMARY_VARIANTS = frozenset({"link", "doc", "share_chat", "share_user", "forward"})
 IM_RICH_TEXT_MARKS = frozenset({"bold", "italic", "underline", "strikethrough", "code"})
+IM_RICH_TAG = "tag"  # A rich text span that is a small coloured label inline (a platform card's text tag).
 IM_LINK_CARDS_MAX = 6
 IM_REACTIONS_MAX = 32
 IM_RICH_BLOCKS_MAX = 80
@@ -139,6 +155,18 @@ IM_ANNOUNCEMENT_MAX_CHARS = 4000
 IM_USER_PROFILE_MAX_BYTES = 16 * 1024
 IM_CHAT_STATE_MAX_BYTES = 4 * 1024
 _DOC_TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,39}")
+# How ``im_send`` / ``im_reply`` / ``im_edit`` words are meant: ``plain`` as typed (the default), ``markdown`` the light Markdown the
+# plugin turns into the platform's own rich text (an entry declares ``send_markdown`` for it).
+IM_SEND_FORMATS = ("plain", "markdown")
+IM_SEARCH_SENDERS_MAX = 10
+IM_ATTACHMENT_TYPES = ("file", "image", "video", "audio", "doc", "link")
+# ``im_chat_resources``: a chat's files, pictures and videos (``media``), documents and links, newest first, a page at a time.
+IM_RESOURCE_KINDS = ("file", "media", "doc", "link")
+IM_RESOURCE_ITEM_KINDS = frozenset({"file", "image", "video", "audio", "doc", "link"})
+IM_RESOURCES_MAX = 50
+IM_CHAT_RESOURCES_MAX_BYTES = 128 * 1024
+# How long after sending the owner may still recall or edit a message, as the platform's own settings say (0: no limit).
+IM_WINDOW_MAX_SECONDS = 30 * 86400
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
 WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
 WORKBENCH_DIRTY_MAX_BYTES = 1024
@@ -174,6 +202,7 @@ IM_READ_ACTIONS = (
     "im_emoji_catalog",
     "im_chat_info",
     "im_user_profile",
+    "im_chat_resources",
 )
 WORKBENCH_READ_ACTIONS = (*IM_READ_ACTIONS, "workbench_view")
 IM_WRITE_ACTIONS = ("im_send", "im_reply", "im_mark_read", "im_forward", "im_recall", "im_edit", "im_set_pin", "im_set_mute")
@@ -242,6 +271,7 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "im_emoji_catalog": ("im.emoji_catalog", 15.0, IM_EMOJI_CATALOG_MAX_BYTES),
     "im_chat_info": ("im.chat_info", 15.0, IM_CHAT_INFO_MAX_BYTES),
     "im_user_profile": ("im.user_profile", 15.0, IM_USER_PROFILE_MAX_BYTES),
+    "im_chat_resources": ("im.chat_resources", 15.0, IM_CHAT_RESOURCES_MAX_BYTES),
     "im_send": ("im.send", 20.0, IM_SEND_MAX_BYTES),
     "im_reply": ("im.reply", 20.0, IM_SEND_MAX_BYTES),
     "im_mark_read": ("im.mark_read", 10.0, IM_MARK_READ_MAX_BYTES),
@@ -258,7 +288,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.chats": "工作台聊天页拉取会话列表与未读计数",
     "im.contacts_search": "工作台聊天页按关键词搜索联系人",
     "im.chats_search": "工作台聊天页按关键词搜索群聊或会话",
-    "im.search": "工作台聊天页单次聚合搜索联系人、群聊与消息正文",
+    "im.search": "工作台聊天页单次聚合搜索联系人、群聊与消息正文（声明 search_filters 时另按发送人、时间和附件类型筛）",
     "im.open_dm": "按联系人打开或创建私聊会话",
     "im.messages": "拉取会话消息列表（必须按从旧到新排序返回）",
     "im.threads": "拉取话题群的话题卡片列表与最新回复预览",
@@ -279,6 +309,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.emoji_catalog": "拉取表情面板的分组和表情 key、名称（只读，表情图仍走 im.emojis）",
     "im.chat_info": "拉取一个会话的资料和群公告（只读，文档公告只给链接、不预读）",
     "im.user_profile": "拉取一个人的资料卡（只读）",
+    "im.chat_resources": "按类别（文件、图片和视频、文档、链接）分页拉取一个会话里发过的资源，可按发送人和时间筛（只读）",
     "im.set_pin": "置顶或取消置顶一个会话（写操作，改原平台的会话列表，不碰已读）",
     "im.set_mute": "打开或关闭一个会话的免打扰（写操作，改原平台的会话列表，不碰已读）",
     "workbench.view": "拉取 list_detail 或 dashboard 工作台页面数据",
@@ -328,6 +359,12 @@ IM_ACTION_CAPABILITY: dict[str, tuple[str, str]] = {
     "im_user_profile": ("user_profile", "这个聊天插件不提供资料卡"),
     "im_set_pin": ("set_chat_pin", "这个聊天插件不支持置顶会话"),
     "im_set_mute": ("set_chat_mute", "这个聊天插件不支持免打扰"),
+    "im_chat_resources": ("chat_resources", "这个聊天插件不支持按类别看会话里的文件和链接"),
+}
+# What an entry declares before an option of an action it has anyway may be used, and what the page is told otherwise.
+IM_OPTION_CAPABILITY: dict[str, tuple[str, str]] = {
+    "markdown": ("send_markdown", "这个聊天插件只能发纯文本，不支持 Markdown 格式"),
+    "filters": ("search_filters", "这个聊天插件不支持按发送人、时间或附件类型筛选"),
 }
 _MANAGED_LIST_FIELD_TYPES = frozenset({"text", "select"})
 _MANAGED_LIST_TONES = frozenset({"ok", "done", "run", "wait", "warn", "fail", "stop"})
@@ -606,6 +643,19 @@ def _clean_card_text(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int) 
     return cleaned[: max(0, limit - 1)] + "…", True
 
 
+def _card_text(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int) -> tuple[str, bool]:
+    """The words of a structured card (``_normalize_im_card``) as ``_clean_card_text`` gives them, except that only the plugin's
+    own registered secrets are hidden (PluginLogRing.strip_known). A card is what people and bots wrote in a chat: its prose and
+    code spans say ``token=`` or ``Bearer`` often, and the generic patterns, made for logs, ate the closing backtick of such a span
+    so the rest of the card read as code."""
+    if not isinstance(raw, str):
+        return "", False
+    cleaned = redactor.strip_known(raw).replace(plugin_logs.REDACTED, "***")
+    if len(cleaned) <= limit:
+        return cleaned, False
+    return cleaned[: max(0, limit - 1)] + "…", True
+
+
 def _normalize_card_tags(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int = 6) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
@@ -613,7 +663,7 @@ def _normalize_card_tags(raw: Any, redactor: plugin_logs.PluginLogRing, limit: i
     for item in raw[:limit]:
         if not isinstance(item, dict):
             continue
-        text, _ = _clean_card_text(item.get("text"), redactor, 40)
+        text, _ = _card_text(item.get("text"), redactor, 40)
         text = text.strip()
         if not text:
             continue
@@ -627,12 +677,33 @@ def _normalize_card_tags(raw: Any, redactor: plugin_logs.PluginLogRing, limit: i
     return out
 
 
+def _is_action_row(raw: Any, depth: int = 0) -> bool:
+    """Whether a raw card block holds buttons and nothing else: an ``actions`` block, or a column set or a container of such rows
+    only (a platform's button bar is often a column set with one button in each column)."""
+    if not isinstance(raw, dict) or depth > IM_CARD_MAX_DEPTH:
+        return False
+    btype = raw.get("type")
+    if btype == "actions":
+        return True
+    if btype == "columns" and isinstance(raw.get("columns"), list):
+        subs = [block for col in raw["columns"] if isinstance(col, dict) and isinstance(col.get("blocks"), list)
+                for block in col["blocks"]]
+    elif btype == "container" and isinstance(raw.get("blocks"), list):
+        subs = raw["blocks"]
+    else:
+        return False
+    return bool(subs) and all(_is_action_row(block, depth + 1) for block in subs)
+
+
 def _normalize_card_blocks(
     raw_blocks: Any,
     redactor: plugin_logs.PluginLogRing,
     depth: int,
     state: dict[str, Any],
 ) -> list[dict[str, Any]]:
+    """The blocks a card may hold, ``state['count']`` the leaves taken so far against IM_CARD_MAX_BLOCKS: a column set, a panel and a
+    container count for none themselves, only what they hold does (a platform nests most cards a few levels, and counting the
+    wrappers cut real content short)."""
     if not isinstance(raw_blocks, list) or depth > IM_CARD_MAX_DEPTH:
         if isinstance(raw_blocks, list) and raw_blocks:
             state["truncated"] = True
@@ -653,6 +724,28 @@ def _normalize_card_blocks(
     return out
 
 
+def _normalize_card_column(col: dict[str, Any], redactor: plugin_logs.PluginLogRing, depth: int, state: dict[str, Any]) -> dict[str, Any]:
+    """One column of a ``columns`` block: its blocks, ``weight`` (1..12), ``width`` (IM_CARD_COLUMN_WIDTHS or whole pixels in
+    IM_CARD_COLUMN_PX), ``align`` / ``valign`` and ``tone``, each kept only when it is one the page draws."""
+    col_out: dict[str, Any] = {"blocks": _normalize_card_blocks(col.get("blocks"), redactor, depth + 1, state)}
+    weight = col.get("weight")
+    if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 12:
+        col_out["weight"] = int(weight) if float(weight).is_integer() else round(float(weight), 2)
+    width = col.get("width")
+    if isinstance(width, str) and width.strip().lower() in IM_CARD_COLUMN_WIDTHS:
+        col_out["width"] = width.strip().lower()
+    elif isinstance(width, int) and not isinstance(width, bool) and IM_CARD_COLUMN_PX[0] <= width <= IM_CARD_COLUMN_PX[1]:
+        col_out["width"] = width
+    for key, allowed in (("align", IM_CARD_ALIGNS), ("valign", IM_CARD_VALIGNS)):
+        value = str(col.get(key) or "").strip().lower()
+        if value in allowed:
+            col_out[key] = value
+    tone = str(col.get("tone") or "").strip().lower()
+    if tone in IM_CARD_TONES:
+        col_out["tone"] = tone
+    return col_out
+
+
 def _normalize_one_card_block(
     btype: str,
     item: dict[str, Any],
@@ -661,7 +754,7 @@ def _normalize_one_card_block(
     state: dict[str, Any],
 ) -> dict[str, Any] | None:
     if btype == "markdown":
-        content, cut = _clean_card_text(item.get("content"), redactor, IM_CARD_MAX_MD_CHARS)
+        content, cut = _card_text(item.get("content"), redactor, IM_CARD_MAX_MD_CHARS)
         if not content.strip():
             return None
         if cut:
@@ -669,8 +762,21 @@ def _normalize_one_card_block(
         state["count"] += 1
         return {"type": "markdown", "content": content}
 
+    if btype == "rich":
+        # Paragraphs, headings and list items with coloured words (a text span's ``tone``) and inline tags (``tag`` spans): what
+        # a platform's card says in colour, which plain Markdown cannot carry. The same blocks as a message's ``rich_blocks``.
+        room = IM_CARD_MAX_BLOCKS - state["count"]
+        rich = _normalize_rich_blocks(item.get("blocks"), redactor, card=True)
+        if len(rich) > room:
+            rich = rich[:room]
+            state["truncated"] = True
+        if not rich:
+            return None
+        state["count"] += len(rich)
+        return {"type": "rich", "blocks": rich}
+
     if btype == "note":
-        content, cut = _clean_card_text(item.get("content"), redactor, 600)
+        content, cut = _card_text(item.get("content"), redactor, 600)
         if not content.strip():
             return None
         if cut:
@@ -700,7 +806,7 @@ def _normalize_one_card_block(
                 break
             if not isinstance(entry, dict):
                 continue
-            md, cut = _clean_card_text(entry.get("markdown"), redactor, 1200)
+            md, cut = _card_text(entry.get("markdown"), redactor, 1200)
             if not md.strip():
                 continue
             if cut:
@@ -718,35 +824,22 @@ def _normalize_one_card_block(
         raw_cols = item.get("columns")
         if not isinstance(raw_cols, list):
             return None
-        state["count"] += 1
-        cols: list[dict[str, Any]] = []
-        for col in raw_cols[:6]:
-            if not isinstance(col, dict):
-                continue
-            sub_blocks = _normalize_card_blocks(col.get("blocks"), redactor, depth + 1, state)
-            col_out: dict[str, Any] = {"blocks": sub_blocks}
-            weight = col.get("weight")
-            if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 12:
-                col_out["weight"] = int(weight) if float(weight).is_integer() else round(float(weight), 2)
-            tone = str(col.get("tone") or "").strip().lower()
-            if tone in IM_CARD_TONES:
-                col_out["tone"] = tone
-            cols.append(col_out)
-        if not cols:
-            return None
+        cols = [_normalize_card_column(col, redactor, depth, state) for col in raw_cols[:6] if isinstance(col, dict)]
+        if not any(col["blocks"] for col in cols):
+            return None  # Nothing in any column: a set of empty columns draws nothing.
         return {"type": "columns", "columns": cols}
 
     if btype == "panel":
-        title, _ = _clean_card_text(item.get("title"), redactor, 200)
-        state["count"] += 1
+        title, _ = _card_text(item.get("title"), redactor, 200)
         sub_blocks = _normalize_card_blocks(item.get("blocks"), redactor, depth + 1, state)
+        if not sub_blocks:
+            state["count"] += 1  # A panel with nothing inside is its title alone: one leaf.
         out: dict[str, Any] = {"type": "panel", "title": title.strip() or "详情", "blocks": sub_blocks}
         if item.get("expanded") is True:
             out["expanded"] = True
         return out
 
     if btype == "container":
-        state["count"] += 1
         sub_blocks = _normalize_card_blocks(item.get("blocks"), redactor, depth + 1, state)
         if not sub_blocks:
             return None
@@ -764,7 +857,7 @@ def _normalize_one_card_block(
         raw_rows = tbl.get("rows")
         if not isinstance(raw_cols, list) or not raw_cols:
             return None
-        cols = [_clean_card_text(c, redactor, 80)[0].strip() for c in raw_cols[:12]]
+        cols = [_card_text(c, redactor, 80)[0].strip() for c in raw_cols[:12]]
         rows: list[list[str]] = []
         if isinstance(raw_rows, list):
             for idx, row in enumerate(raw_rows):
@@ -773,7 +866,7 @@ def _normalize_one_card_block(
                     break
                 if not isinstance(row, list):
                     continue
-                rows.append([_clean_card_text(str(cell), redactor, 240)[0] for cell in row[: len(cols)]])
+                rows.append([_card_text(str(cell), redactor, 240)[0] for cell in row[: len(cols)]])
         table_out: dict[str, Any] = {"columns": cols, "rows": rows}
         ps = tbl.get("page_size")
         if isinstance(ps, int) and not isinstance(ps, bool) and 1 <= ps <= 50:
@@ -782,9 +875,11 @@ def _normalize_one_card_block(
         return {"type": "table", "table": table_out}
 
     if btype == "image":
+        # ``image_id`` is never the plugin's: Covey puts on the ids the page already has once the page is cleaned
+        # (WebPlugins._attach_known_images), as for every picture of a message.
         raw_rkey = str(item.get("resource_key") or "").strip()
         rkey = raw_rkey if len(raw_rkey) <= 256 else ""
-        alt, _ = _clean_card_text(item.get("alt"), redactor, 160)
+        alt, _ = _card_text(item.get("alt"), redactor, 160)
         if not rkey and not alt.strip():
             return None
         out = {"type": "image"}
@@ -799,8 +894,8 @@ def _normalize_one_card_block(
         return out
 
     if btype == "file":
-        name, _ = _clean_card_text(item.get("name"), redactor, 200)
-        summary, _ = _clean_card_text(item.get("summary"), redactor, 200)
+        name, _ = _card_text(item.get("name"), redactor, 200)
+        summary, _ = _card_text(item.get("summary"), redactor, 200)
         if not name.strip() and not summary.strip():
             return None
         out = {"type": "file", "name": name.strip() or summary.strip()}
@@ -824,7 +919,7 @@ def _normalize_one_card_block(
         for entry in raw_items[:12]:
             if not isinstance(entry, dict):
                 continue
-            label, _ = _clean_card_text(entry.get("label"), redactor, 80)
+            label, _ = _card_text(entry.get("label"), redactor, 80)
             if not label.strip():
                 continue
             act: dict[str, Any] = {"label": label.strip()}
@@ -846,7 +941,7 @@ def _normalize_one_card_block(
         return {"type": "actions", "items": actions}
 
     if btype == "unsupported":
-        label, _ = _clean_card_text(item.get("label"), redactor, 120)
+        label, _ = _card_text(item.get("label"), redactor, 120)
         state["count"] += 1
         return {"type": "unsupported", "label": label.strip() or "暂不支持在网页中展示该模块"}
 
@@ -854,14 +949,16 @@ def _normalize_one_card_block(
 
 
 def _normalize_im_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[str, Any] | None:
-    """Validate, redact and enforce the 16 KiB per-card budget on a structured IM card."""
+    """Validate, redact and enforce the block and 16 KiB budgets on a structured IM card. A card's last block, when it is a row
+    of buttons (``_is_action_row``), is taken first and kept last whatever the budgets cut: those buttons are what a card is
+    there for (approve, open, see the result), and cutting from the end dropped them first."""
     if not isinstance(raw, dict):
         return None
     out: dict[str, Any] = {}
     raw_hdr = raw.get("header")
     if isinstance(raw_hdr, dict):
-        title, _ = _clean_card_text(raw_hdr.get("title"), redactor, 200)
-        subtitle, _ = _clean_card_text(raw_hdr.get("subtitle"), redactor, 240)
+        title, _ = _card_text(raw_hdr.get("title"), redactor, 200)
+        subtitle, _ = _card_text(raw_hdr.get("subtitle"), redactor, 240)
         hdr: dict[str, Any] = {"title": title.strip()}
         if subtitle.strip():
             hdr["subtitle"] = subtitle.strip()
@@ -878,8 +975,13 @@ def _normalize_im_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[st
             out["header"] = hdr
 
     state: dict[str, Any] = {"count": 0, "truncated": bool(raw.get("truncated") is True)}
-    blocks = _normalize_card_blocks(raw.get("blocks"), redactor, 0, state)
-    out["blocks"] = blocks
+    raw_blocks = raw.get("blocks") if isinstance(raw.get("blocks"), list) else []
+    tail: list[dict[str, Any]] = []
+    if raw_blocks and _is_action_row(raw_blocks[-1]):
+        tail = _normalize_card_blocks(raw_blocks[-1:], redactor, 0, state)
+        raw_blocks = raw_blocks[:-1]
+    body = _normalize_card_blocks(raw_blocks, redactor, 0, state)
+    out["blocks"] = [*body, *tail]
     if raw.get("needs_source_app") is True:
         out["needs_source_app"] = True
     if raw.get("streaming") is True:
@@ -887,16 +989,17 @@ def _normalize_im_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[st
     if state["truncated"]:
         out["truncated"] = True
 
-    if not out.get("header") and not blocks:
+    if not out.get("header") and not out["blocks"]:
         return None
 
-    # Enforce per-card 16 KiB budget without silent truncation.
+    # Enforce the per-card 16 KiB budget without silent truncation: the body is cut from its end, the note says so, the buttons stay.
     if _json_bytes(out) > IM_CARD_MAX_BYTES:
-        trimmed = list(blocks)
         note_block = {"type": "note", "content": IM_CARD_TRUNCATED_NOTE}
-        while trimmed and _json_bytes({**out, "blocks": [*trimmed, note_block], "truncated": True}) > IM_CARD_MAX_BYTES:
+        trimmed = list(body)
+        while trimmed and _json_bytes({**out, "blocks": [*trimmed, note_block, *tail], "truncated": True}) > IM_CARD_MAX_BYTES:
             trimmed.pop()
-        out["blocks"] = [*trimmed, note_block] if _json_bytes({**out, "blocks": [*trimmed, note_block], "truncated": True}) <= IM_CARD_MAX_BYTES else [note_block]
+        kept = [*trimmed, note_block, *tail]
+        out["blocks"] = kept if _json_bytes({**out, "blocks": kept, "truncated": True}) <= IM_CARD_MAX_BYTES else [note_block]
         out["truncated"] = True
     return out
 
@@ -1143,8 +1246,11 @@ def _im_read_user(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[str, An
     return out
 
 
-def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
-    """Validate and redact inline spans inside a rich_blocks entry."""
+def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing, card: bool = False) -> list[dict[str, Any]]:
+    """Validate and redact inline spans inside a rich_blocks entry (``card``: inside a card's ``rich`` block, cleaned as a card's
+    words are, ``_card_text``). A text span may carry a ``tone`` (IM_CARD_TONES but ``default``: its words in that colour) and a
+    ``tag`` span is a small coloured label inline."""
+    clean = _card_text if card else _clean_card_text
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -1153,7 +1259,7 @@ def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list
             continue
         stype = str(entry.get("type") or "").strip()
         if stype == "text":
-            text, _ = _clean_card_text(entry.get("text"), redactor, 2000)
+            text, _ = clean(entry.get("text"), redactor, 2000)
             if not text:
                 continue
             span: dict[str, Any] = {"type": "text", "text": text}
@@ -1162,24 +1268,36 @@ def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list
                 marks = [m for m in raw_marks if isinstance(m, str) and m in IM_RICH_TEXT_MARKS]
                 if marks:
                     span["marks"] = list(dict.fromkeys(marks))
+            tone = str(entry.get("tone") or "").strip().lower()
+            if tone in IM_CARD_TONES and tone != "default":
+                span["tone"] = tone
+            out.append(span)
+        elif stype == IM_RICH_TAG:
+            text, _ = clean(entry.get("text"), redactor, 40)
+            if not text.strip():
+                continue
+            span = {"type": IM_RICH_TAG, "text": text.strip()}
+            tone = str(entry.get("tone") or "").strip().lower()
+            if tone in IM_CARD_TONES:
+                span["tone"] = tone
             out.append(span)
         elif stype == "at":
-            name, _ = _clean_card_text(entry.get("name"), redactor, 80)
+            name, _ = clean(entry.get("name"), redactor, 80)
             name = name.strip()
             if not name:
                 continue
-            uid, _ = _clean_card_text(entry.get("id"), redactor, 128)
+            uid, _ = clean(entry.get("id"), redactor, 128)
             span = {"type": "at", "id": uid.strip(), "name": name}
             if entry.get("is_all") is True or uid.strip() == "all":
                 span["is_all"] = True
             out.append(span)
         elif stype == "link":
-            label, _ = _clean_card_text(entry.get("text"), redactor, 400)
+            label, _ = clean(entry.get("text"), redactor, 400)
             href = _safe_card_url(entry.get("href"))
             if href:
                 span = {"type": "link", "text": label.strip() or href, "href": href}
-                doc_title, _ = _clean_card_text(entry.get("doc_title"), redactor, 200)
-                doc_type, _ = _clean_card_text(entry.get("doc_type"), redactor, 40)
+                doc_title, _ = clean(entry.get("doc_title"), redactor, 200)
+                doc_type, _ = clean(entry.get("doc_type"), redactor, 40)
                 if doc_title.strip():
                     span["doc_title"] = doc_title.strip()
                 if doc_type.strip():
@@ -1188,9 +1306,9 @@ def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list
             elif label.strip():
                 out.append({"type": "text", "text": label})
         elif stype == "emotion":
-            key, _ = _clean_card_text(entry.get("key"), redactor, 80)
-            emoji, _ = _clean_card_text(entry.get("emoji"), redactor, 16)
-            label, _ = _clean_card_text(entry.get("label"), redactor, 60)
+            key, _ = clean(entry.get("key"), redactor, 80)
+            emoji, _ = clean(entry.get("emoji"), redactor, 16)
+            label, _ = clean(entry.get("label"), redactor, 60)
             if key.strip() or emoji.strip() or label.strip():
                 out.append({
                     "type": "emotion",
@@ -1201,8 +1319,9 @@ def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing) -> list
     return out
 
 
-def _normalize_rich_blocks(raw: Any, redactor: plugin_logs.PluginLogRing) -> list[dict[str, Any]]:
-    """Validate and redact ordered rich-text blocks while stripping unsafe URLs."""
+def _normalize_rich_blocks(raw: Any, redactor: plugin_logs.PluginLogRing, card: bool = False) -> list[dict[str, Any]]:
+    """Validate and redact ordered rich-text blocks while stripping unsafe URLs (``card``: as ``_normalize_rich_spans``)."""
+    clean = _card_text if card else _clean_card_text
     if not isinstance(raw, list):
         return []
     out: list[dict[str, Any]] = []
@@ -1211,29 +1330,29 @@ def _normalize_rich_blocks(raw: Any, redactor: plugin_logs.PluginLogRing) -> lis
             continue
         btype = str(entry.get("type") or "").strip()
         if btype in ("paragraph", "quote"):
-            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            spans = _normalize_rich_spans(entry.get("spans"), redactor, card)
             if spans:
                 out.append({"type": btype, "spans": spans})
         elif btype == "heading":
-            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            spans = _normalize_rich_spans(entry.get("spans"), redactor, card)
             if spans:
                 lvl = entry.get("level")
                 level = lvl if isinstance(lvl, int) and not isinstance(lvl, bool) and 1 <= lvl <= 6 else 2
                 out.append({"type": "heading", "level": level, "spans": spans})
         elif btype == "list_item":
-            spans = _normalize_rich_spans(entry.get("spans"), redactor)
+            spans = _normalize_rich_spans(entry.get("spans"), redactor, card)
             if spans:
                 ordered = entry.get("ordered") is True
                 idx_raw = entry.get("index")
                 idx = idx_raw if isinstance(idx_raw, int) and not isinstance(idx_raw, bool) and idx_raw > 0 else 1
                 out.append({"type": "list_item", "ordered": ordered, "index": idx, "spans": spans})
         elif btype == "code_block":
-            code, _ = _clean_card_text(entry.get("code"), redactor, IM_CARD_MAX_MD_CHARS)
+            code, _ = clean(entry.get("code"), redactor, IM_CARD_MAX_MD_CHARS)
             if code:
-                lang, _ = _clean_card_text(entry.get("language"), redactor, 32)
+                lang, _ = clean(entry.get("language"), redactor, 32)
                 out.append({"type": "code_block", "language": lang.strip(), "code": code})
         elif btype == "image":
-            rkey, _ = _clean_card_text(entry.get("resource_key"), redactor, 256)
+            rkey, _ = clean(entry.get("resource_key"), redactor, 256)
             rkey = rkey.strip()
             if rkey:
                 blk: dict[str, Any] = {"type": "image", "resource_key": rkey}
@@ -1924,6 +2043,39 @@ def _id_list(raw: Any, label: str, most: int, max_len: int = 128) -> list[str]:
     return out
 
 
+def _im_filters(payload: dict[str, Any], action: str) -> dict[str, Any]:
+    """The filters ``im_search`` and ``im_chat_resources`` take, only those the page gave: ``sender_ids`` (who sent it, at most
+    IM_SEARCH_SENDERS_MAX), ``time_from`` / ``time_to`` (whole seconds since the epoch, ``time_from`` not after ``time_to``) and,
+    for ``im_search``, ``attachment_types`` (some of IM_ATTACHMENT_TYPES)."""
+    out: dict[str, Any] = {}
+    if payload.get("sender_ids") is not None:
+        out["sender_ids"] = _id_list(payload["sender_ids"], "sender_ids", IM_SEARCH_SENDERS_MAX)
+    for key in ("time_from", "time_to"):
+        value = payload.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= IM_POS_MAX:
+            raise ValueError(f"{action} 的 {key} 要是秒级时间戳（非负整数）")
+        out[key] = value
+    if out.get("time_from", 0) > out.get("time_to", IM_POS_MAX):
+        raise ValueError(f"{action} 的 time_from 不能晚于 time_to")
+    if action == "im_search" and payload.get("attachment_types") is not None:
+        raw = payload["attachment_types"]
+        if not isinstance(raw, list) or not raw or any(item not in IM_ATTACHMENT_TYPES for item in raw):
+            raise ValueError(f"attachment_types 只能从 {'、'.join(IM_ATTACHMENT_TYPES)} 里选")
+        out["attachment_types"] = list(dict.fromkeys(raw))
+    return out
+
+
+def _send_format(payload: dict[str, Any], action: str) -> dict[str, str]:
+    """``{"format": "markdown"}`` when the page asks for Markdown, else {}: plain is the default and is not passed on, so a plugin
+    that knows nothing of ``format`` gets what it always got."""
+    raw = payload.get("format", "plain")
+    if raw not in IM_SEND_FORMATS:
+        raise ValueError(f"{action} 的 format 只能是 plain 或 markdown")
+    return {"format": "markdown"} if raw == "markdown" else {}
+
+
 def _link_items(raw: Any) -> list[dict[str, str]]:
     """The links of ``im_link_preview``: 1..IM_LINK_PREVIEW_MAX ``{url, msg_id?}``, each url http(s) with a host, without
     blanks, at most IM_LINK_URL_MAX_CHARS; repeats (same url and message) kept once, in order."""
@@ -2019,12 +2171,14 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
     if action == "im_search":
         _check_keys(
             payload,
-            ("action", "plugin_id", "entry_id", "query", "limit", "include_bots", "include_remote", "chat_id"),
+            ("action", "plugin_id", "entry_id", "query", "limit", "include_bots", "include_remote", "chat_id",
+             "sender_ids", "time_from", "time_to", "attachment_types"),
             action,
         )
         query = _opt_str(payload, "query", None, "query", 120)
-        if not query:
-            raise ValueError("im_search 的 query 不能为空")
+        filters = _im_filters(payload, action)
+        if not query and not filters:
+            raise ValueError("im_search 的 query 不能为空（只按发送人、时间或附件类型筛时可以不写）")
         return {
             "action": action,
             "plugin_id": pid,
@@ -2034,6 +2188,31 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "include_bots": _opt_bool(payload, "include_bots", True),
             "include_remote": _opt_bool(payload, "include_remote", True),
             "chat_id": _opt_str(payload, "chat_id", None, "chat_id", 128),
+            **filters,
+        }
+
+    if action == "im_chat_resources":
+        _check_keys(
+            payload,
+            ("action", "plugin_id", "entry_id", "chat_id", "kind", "query", "cursor", "limit", "sender_ids", "time_from", "time_to"),
+            action,
+        )
+        chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+        if not chat_id:
+            raise ValueError("im_chat_resources 的 chat_id 不能为空")
+        kind = payload.get("kind")
+        if kind not in IM_RESOURCE_KINDS:
+            raise ValueError(f"im_chat_resources 的 kind 只能是 {'、'.join(IM_RESOURCE_KINDS)}")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "chat_id": chat_id,
+            "kind": kind,
+            "query": _opt_str(payload, "query", None, "query", 120),
+            "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
+            "limit": _opt_int(payload, "limit", 1, IM_RESOURCES_MAX, 30),
+            **_im_filters(payload, action),
         }
 
     if action == "im_open_dm":
@@ -2262,7 +2441,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
         return out
 
     if action == "im_edit":
-        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "msg_id", "text", "mentions"), action)
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "msg_id", "text", "mentions", "format"), action)
         fields = {name: _opt_str(payload, name, None, name, 128) for name in ("chat_id", "msg_id")}
         missing = [name for name, value in fields.items() if not value]
         if missing:
@@ -2279,6 +2458,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             **fields,
             "text": raw_text,
             "mentions": _validate_mentions(payload.get("mentions")),
+            **_send_format(payload, action),
         }
         if _json_bytes(out) > IM_SEND_MAX_BYTES:
             raise ValueError(f"im_edit 请求载荷超过 {IM_SEND_MAX_BYTES // 1024} KB 上限")
@@ -2344,11 +2524,12 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
 
     if action in ("im_send", "im_reply"):
         allowed = (
-            ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "target", "text", "mentions", "files", "topic_title")
+            ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "target", "text", "mentions", "files", "topic_title",
+             "format")
             if action == "im_send"
             else (
                 "action", "plugin_id", "entry_id", "client_msg_id", "chat_id",
-                "reply_to_msg_id", "in_thread", "thread_id", "sync_to_chat", "text", "mentions", "files",
+                "reply_to_msg_id", "in_thread", "thread_id", "sync_to_chat", "text", "mentions", "files", "format",
             )
         )
         _check_keys(payload, allowed, action)
@@ -2374,6 +2555,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "client_msg_id": client_msg_id,
             "text": raw_text,
             "mentions": mentions,
+            **_send_format(payload, action),
         }
         if files:
             out["files"] = files
@@ -3761,6 +3943,7 @@ class WebPlugins:
             "im_link_preview": self._act_im_link_preview,
             "im_emoji_catalog": self._act_im_emoji_catalog,
             "im_chat_info": self._act_im_chat_info,
+            "im_chat_resources": self._act_im_chat_resources,
             "im_user_profile": self._act_im_user_profile,
             "im_set_pin": self._act_im_chat_state,
             "im_set_mute": self._act_im_chat_state,
@@ -4146,12 +4329,21 @@ class WebPlugins:
         """What a page of ``im_messages`` or ``im_thread_messages`` says beside its messages, checked in place:
         ``thread_activity`` (_im_thread_activity; an empty list stays, it clears what the page showed), and the positions the
         page draws its 以下为新消息 line and its 有人@我 jump from: ``effective_read_pos`` (where the owner had read up to) and
-        ``at_me_pos`` (the newest unread message mentioning him), each a non-negative whole number or left out."""
+        ``at_me_pos`` (the newest unread message mentioning him), each a non-negative whole number or left out; and
+        ``recall_window_seconds`` / ``edit_window_seconds`` (at most IM_WINDOW_MAX_SECONDS)."""
         sanitized.pop("thread_activity", None)
         if isinstance(raw.get("thread_activity"), list):
             sanitized["thread_activity"] = _im_thread_activity(raw["thread_activity"], redactor)
         for key in ("effective_read_pos", "at_me_pos"):
             value = _count(raw.get(key))
+            if value is not None:
+                sanitized[key] = value
+            else:
+                sanitized.pop(key, None)
+        # How long after sending the owner may still recall or edit, as the platform's settings say now (0: no limit): the page
+        # takes the recall and edit buttons away when that time is up, instead of a fixed day.
+        for key in ("recall_window_seconds", "edit_window_seconds"):
+            value = _count(raw.get(key), 0, IM_WINDOW_MAX_SECONDS)
             if value is not None:
                 sanitized[key] = value
             else:
@@ -4271,6 +4463,10 @@ class WebPlugins:
         pid = clean["plugin_id"]
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_search"]
         _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        filtered = any(key in clean for key in ("sender_ids", "time_from", "time_to", "attachment_types"))
+        if filtered and not entry.capabilities_dict().get(IM_OPTION_CAPABILITY["filters"][0]):
+            data = {"ok": False, "error_code": "unsupported", "error_text": IM_OPTION_CAPABILITY["filters"][1]}
+            return data["error_text"], data, False
         rpc_params = {
             k: v
             for k, v in clean.items()
@@ -4282,6 +4478,9 @@ class WebPlugins:
         try:
             resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=False)
         except plugin_rpc.PluginRpcError as exc:
+            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND and filtered:
+                data = {"ok": False, "error_code": "unsupported", "error_text": IM_OPTION_CAPABILITY["filters"][1]}
+                return data["error_text"], data, False
             if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
                 return self._fallback_im_search(mgr, pid, entry.id if clean.get("entry_id") else "", clean, redactor)
             if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
@@ -4394,6 +4593,8 @@ class WebPlugins:
                         row.pop("last_message_in_thread", None)
         if action in ("im_messages", "im_threads", "im_thread_messages"):
             self._attach_known_images(pid, entry, clean, sanitized)
+        if action in ("im_messages", "im_thread_messages"):
+            self._attach_topics(pid, clean, sanitized)
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         return f"已拉取 {action}", bounded, False
 
@@ -4412,6 +4613,58 @@ class WebPlugins:
         chat_id = clean.get("chat_id") or ""
         if (cold or faces) and chat_id and self.put_image is not None:
             self.prewarm.want(pid, clean.get("entry_id") or "", chat_id, cold, faces)
+
+    def _attach_topics(self, pid: str, clean: dict[str, Any], sanitized: dict[str, Any]) -> None:
+        """``covey_topic`` ({key, number, state, tone, can_open}) on the owner's own messages of a page that started a 直答话题
+        (the ``/agent …`` he typed in the chat) or went out as its answer (app/turns/saved_send.py notes those): the page shows the
+        topic's state under them and opens the topic beside the chat. Read only: one alias file a message of the owner's
+        (core/topics.py message_topic, no lock), keyed as the plugin's channel keys what comes in (core/channel_ids.py: the channel,
+        the account it is logged in as, the plugin's own ids); a topic's state is the web page's (Collector.tone, 状态词 of
+        core/look.py), its result counted as seen since the answer is right there in the chat. ``can_open`` says the page may fetch
+        it (app/web/web_ops.py topic_fetch: core/agent_command.py outside_chat). No channel of the plugin running, no mark."""
+        chat_id = clean.get("chat_id") or ""
+        channels = getattr(self.runtime, "channels", None)
+        if not chat_id or not self.env.state_dir or channels is None:
+            return
+        adapter = next((each for each in channels.list_channels() if getattr(each, "plugin_id", "") == pid), None)
+        if adapter is None:
+            return
+        state = Path(self.env.state_dir)
+        slug, account = adapter.channel_id, adapter.status().account_id
+        try:
+            space = channel_ids.make_chat_id(slug, account, chat_id)
+        except ValueError:
+            return
+        rows = [*(sanitized.get("messages") if isinstance(sanitized.get("messages"), list) else ()),
+                *([sanitized["root_message"]] if isinstance(sanitized.get("root_message"), dict) else ())]
+        marks: dict[str, dict[str, Any] | None] = {}
+        for msg in rows:
+            sender = msg.get("sender") if isinstance(msg, dict) else None
+            if not isinstance(sender, dict) or sender.get("is_self") is not True or not isinstance(msg.get("msg_id"), str):
+                continue
+            try:
+                topic = message_topic(state, space, channel_ids.make_message_id(slug, account, msg["msg_id"]))
+            except ValueError:
+                continue
+            if topic and topic not in marks:
+                marks[topic] = self._topic_mark(state, topic)
+            if topic and marks[topic] is not None:
+                msg["covey_topic"] = marks[topic]
+
+    @staticmethod
+    def _topic_mark(state: Path, topic: str) -> dict[str, Any] | None:
+        """A topic's ``covey_topic``: its key, T number, state word and tone (core/look.py STATES), and whether the page may open it."""
+        data = file_cache.read_object_cached(topic_file(state, topic), copy_result=False)
+        if not data:
+            return None
+        records = sorted((record for _, record in directory_store(records_dir(state)).query(topic_id=topic, readonly=True)),
+                         key=board_read.job_number)
+        questions = [row for _, row in directory_store(state / "questions").query(topic_id=topic, readonly=True)]
+        latest = next((record for record in reversed(records) if not board_read.unrun(record)), None)
+        tone = Collector.tone(records, latest, questions, False, None)
+        number = data.get("topic_number")
+        return {"key": topic, "number": number if isinstance(number, int) and not isinstance(number, bool) and number > 0 else 0,
+                "state": look.word(tone), "tone": tone, "can_open": bool(agent_command.outside_chat(data))}
 
     def _act_im_media(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         """A chat picture or file on the web page: the plugin saves it in its own data directory (``im.media``), the Bridge
@@ -4767,6 +5020,8 @@ class WebPlugins:
         for flag in ("truncated", "depth_limited"):
             if resp.get(flag) is True:
                 out[flag] = True
+        # The pictures inside (a card's image blocks too) get the ids the page already has, as a page of the chat's messages does.
+        self._attach_known_images(clean["plugin_id"], entry, clean, out)
         bounded = self._enforce_workbench_result_budget("im_merge_forward", out, WORKBENCH_RPC_SPEC["im_merge_forward"][2])
         bounded.pop("has_more", None)  # No next page here: what did not fit is ``truncated`` and stays in the original app.
         return f"已展开 {len(bounded['messages'])} 条合并转发里的消息", bounded, False
@@ -4888,6 +5143,9 @@ class WebPlugins:
         entry = self._im_capable_entry(mgr, clean)
         if entry is None:
             data = self._im_unsupported(action)
+            return data["error_text"], data, False
+        if clean.get("format") == "markdown" and not entry.capabilities_dict().get(IM_OPTION_CAPABILITY["markdown"][0]):
+            data = {"ok": False, "error_code": "unsupported", "error_text": IM_OPTION_CAPABILITY["markdown"][1]}
             return data["error_text"], data, False
         _, _, max_bytes = WORKBENCH_RPC_SPEC[action]
         redactor = mgr.supervisor.log_ring(clean["plugin_id"])
@@ -5150,6 +5408,67 @@ class WebPlugins:
                 profile[flag] = raw[flag]
         return "已拉取资料卡", {"profile": profile}, False
 
+    def _act_im_chat_resources(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """One page of what a chat holds of one kind (``im.chat_resources``): its files, its pictures and videos (``media``), the
+        documents or the links sent in it, newest first, optionally only one sender's or between two times. The plugin answers
+        ``{items, has_more?, cursor?}``; each item keeps ``msg_id`` (to jump to the message), ``kind`` (IM_RESOURCE_ITEM_KINDS),
+        ``title`` and, when it has them, ``sender_id``, ``sender_name``, ``created_at``, ``url`` (http(s) only), ``resource_key``,
+        ``thumb_key``, ``size_bytes``, ``mime`` and ``doc_type``. An item without a message id or a title is left out."""
+        mgr = self.manager()
+        entry = self._im_capable_entry(mgr, clean)
+        if entry is None:
+            data = self._im_unsupported(clean["action"])
+            return data["error_text"], data, False
+        params = {key: value for key, value in clean.items()
+                  if key not in ("action", "plugin_id", "entry_id") and value not in ("", None)}
+        resp, failed = self._call_im_read(mgr, clean, entry, params)
+        if failed is not None:
+            return failed["error_text"], failed, False
+        assert resp is not None
+        raw_items = resp.get("items")
+        if not isinstance(raw_items, list):
+            raise ValueError("im.chat_resources 返回格式异常")
+        redactor = mgr.supervisor.log_ring(clean["plugin_id"])
+        items: list[dict[str, Any]] = []
+        for raw in raw_items[:IM_RESOURCES_MAX]:
+            if not isinstance(raw, dict):
+                continue
+            msg_id = _key_text(raw.get("msg_id"), 128)
+            title, _ = _clean_card_text(raw.get("title"), redactor, 200)
+            kind = raw.get("kind")
+            if not msg_id or not title.strip() or kind not in IM_RESOURCE_ITEM_KINDS:
+                continue
+            item: dict[str, Any] = {"msg_id": msg_id, "kind": kind, "title": title.strip()}
+            for key, limit in (("sender_id", 128), ("resource_key", 256), ("thumb_key", 256), ("mime", 128)):
+                value = _key_text(raw.get(key), limit)
+                if value:
+                    item[key] = value
+            name, _ = _clean_card_text(raw.get("sender_name"), redactor, 80)
+            if name.strip():
+                item["sender_name"] = name.strip()
+            for key in ("created_at", "size_bytes"):
+                value = _count(raw.get(key))
+                if value is not None:
+                    item[key] = value
+            url = _safe_card_url(raw.get("url"))
+            if url.lower().startswith(("http://", "https://")):
+                item["url"] = url
+            doc_type = raw.get("doc_type")
+            if isinstance(doc_type, str) and _DOC_TYPE_RE.fullmatch(doc_type.strip().lower()):
+                item["doc_type"] = doc_type.strip().lower()
+            items.append(item)
+        out: dict[str, Any] = {"kind": clean["kind"], "items": items}
+        if len(raw_items) > IM_RESOURCES_MAX or resp.get("has_more") is True:
+            out["has_more"] = True
+        cursor = _key_text(resp.get("cursor"), 256)
+        if cursor and out.get("has_more"):
+            out["cursor"] = cursor
+        max_bytes = WORKBENCH_RPC_SPEC["im_chat_resources"][2]
+        while items and _json_bytes(out) > max_bytes:
+            items.pop()
+            out["truncated"] = True  # The cursor is past them: the page says some of this page were left out, never silently.
+        return f"已拉取 {len(items)} 个会话资源", out, False
+
     def _sweep_expired_outbound_uploads(self, upload_root: Path) -> None:
         """Remove stale plugin outbound-upload temp folders older than OUTBOUND_UPLOAD_TTL_SECONDS."""
         if not upload_root.is_dir():
@@ -5176,6 +5495,9 @@ class WebPlugins:
         files_req: list[dict[str, Any]] = list(clean.get("files") or ())
         has_text = bool(str(clean.get("text") or "").strip())
         has_topic_title = bool(str(clean.get("topic_title") or "").strip())
+        if clean.get("format") == "markdown" and not entry.capabilities_dict().get(IM_OPTION_CAPABILITY["markdown"][0]):
+            words = IM_OPTION_CAPABILITY["markdown"][1]
+            return words, {"outcome": "NOT_SENT", "retryable": False, "error_code": "unsupported", "error_text": words}, False
         if (has_text or has_topic_title) and not entry.send_text:
             return (
                 "该工作台入口未声明发消息能力（send_text）",

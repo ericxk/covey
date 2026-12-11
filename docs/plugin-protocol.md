@@ -89,7 +89,7 @@
 | `model_gateways[].adapter` | `args`、`command`、`ready_files`、`supports`、`timeout_seconds` | `supports`：`resolve`、`ensure_ready`、`discover_models` |
 | `contributes.background_monitor` | `description`、`id`、`title` | 须配常驻 `runtime`；发系统告警须同时声明 `permissions.system_alerts` |
 | `contributes.workbench[]` | `badge_mode`、`capabilities`、`description`、`external_url`、`icon`、`id`、`open_external_label`、`short_title`、`template`、`title` | 模板：`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`；角标：`none`、`dot`、`count`、`dot_or_count` |
-| `contributes.workbench[].capabilities` | `avatars`、`chat_info`、`dirty_hint_realtime`、`edit_own_message`、`emoji_assets`、`emoji_catalog`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`forward_message`、`group_members`、`link_preview`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`merge_forward_detail`、`message_read_state`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`recall_own_message`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`search_in_chat`、`search_remote_messages`、`send_file`、`send_image`、`send_text`、`set_chat_mute`、`set_chat_pin`、`topic_threads`、`user_profile` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
+| `contributes.workbench[].capabilities` | `avatars`、`chat_info`、`chat_resources`、`dirty_hint_realtime`、`edit_own_message`、`emoji_assets`、`emoji_catalog`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`forward_message`、`group_members`、`link_preview`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`merge_forward_detail`、`message_read_state`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`recall_own_message`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`search_filters`、`search_in_chat`、`search_remote_messages`、`send_file`、`send_image`、`send_markdown`、`send_text`、`set_chat_mute`、`set_chat_pin`、`topic_threads`、`user_profile` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
 | `contributes.settings_pages[]` | `description`、`icon`、`id`、`replaces`、`route`、`title` | `replaces` 允许：`''` / `'proxy'` |
 | `contributes.detail_rows[]` | `description`、`fields`、`id`、`title` | 引用 `configuration` 里的叶子字段路径 |
 | `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`pin`、`fields`、`external_verify`、`device_code` |
@@ -141,7 +141,7 @@
 | `im.chats` | `covey/app/web/web_plugins.py` | 工作台聊天页拉取会话列表与未读计数 |
 | `im.contacts_search` | `covey/app/web/web_plugins.py` | 工作台聊天页按关键词搜索联系人 |
 | `im.chats_search` | `covey/app/web/web_plugins.py` | 工作台聊天页按关键词搜索群聊或会话 |
-| `im.search` | `covey/app/web/web_plugins.py` | 工作台聊天页单次聚合搜索联系人、群聊与消息正文 |
+| `im.search` | `covey/app/web/web_plugins.py` | 工作台聊天页单次聚合搜索联系人、群聊与消息正文（声明 search_filters 时另按发送人、时间和附件类型筛） |
 | `im.open_dm` | `covey/app/web/web_plugins.py` | 按联系人打开或创建私聊会话 |
 | `im.messages` | `covey/app/web/web_plugins.py` | 拉取会话消息列表（必须按从旧到新排序返回） |
 | `im.threads` | `covey/app/web/web_plugins.py` | 拉取话题群的话题卡片列表与最新回复预览 |
@@ -162,6 +162,7 @@
 | `im.emoji_catalog` | `covey/app/web/web_plugins.py` | 拉取表情面板的分组和表情 key、名称（只读，表情图仍走 im.emojis） |
 | `im.chat_info` | `covey/app/web/web_plugins.py` | 拉取一个会话的资料和群公告（只读，文档公告只给链接、不预读） |
 | `im.user_profile` | `covey/app/web/web_plugins.py` | 拉取一个人的资料卡（只读） |
+| `im.chat_resources` | `covey/app/web/web_plugins.py` | 按类别（文件、图片和视频、文档、链接）分页拉取一个会话里发过的资源，可按发送人和时间筛（只读） |
 | `im.set_pin` | `covey/app/web/web_plugins.py` | 置顶或取消置顶一个会话（写操作，改原平台的会话列表，不碰已读） |
 | `im.set_mute` | `covey/app/web/web_plugins.py` | 打开或关闭一个会话的免打扰（写操作，改原平台的会话列表，不碰已读） |
 | `workbench.view` | `covey/app/web/web_plugins.py` | 拉取 list_detail 或 dashboard 工作台页面数据 |

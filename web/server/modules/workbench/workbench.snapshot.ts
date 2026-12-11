@@ -58,7 +58,7 @@ import {
   type UnreadTopicInput,
 } from './workbench.room-read';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
@@ -121,6 +121,8 @@ interface SnapTopicRow {
   chat?: unknown;
   started_by?: unknown;
   ops?: unknown;
+  /** v95：插件会话里开的直答话题，那个会话的名字 */
+  outside?: unknown;
   /** v62：Harness 声明的名字、它在下一轮的配置下能做什么（门控表）；旧 Covey 推的是 null */
   harness_title?: string | null;
   harness_actions?: unknown;
@@ -254,7 +256,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
   ${repos} as repos,
-  t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
+  t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, ${session} as session, r.data as rdata
   from topics t left join lateral (
@@ -363,6 +365,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (starter) out.started_by = starter;
     const ops = opsOf(r.ops);
     if (ops) out.ops = ops;
+    const outside = outsideOf(r.outside);
+    if (outside) out.outside = outside;
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');

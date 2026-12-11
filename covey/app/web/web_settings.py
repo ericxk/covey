@@ -631,7 +631,8 @@ class WebSettings:
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
                     devices.config_path(), checks_path(state), *self.device_files(state)],
             PROXY_TAB: [proxy_records.proxy_dir(state) / "settings.json", proxy_records.proxy_dir(state) / "contacts",
-                        proxy_records.proxy_dir(state) / "web-login.json"],  # The page's QR login (T1001).
+                        proxy_records.proxy_dir(state) / "web-login.json",  # The page's QR login (T1001).
+                        proxy_records.proxy_dir(state) / "batches"],  # The replies held back each contact's row carries (v95).
             # home.json and the change of home's record (v54); the home's own files are ``home_sources``, stamped coarsely (``home_stamps``).
             HOME: [homes.path(state), switch_records.path(state)],
             # 能做什么 reads each feature's own switch (the environment: fixed while the Bridge runs) and the butler's and 代答's settings.

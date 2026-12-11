@@ -130,6 +130,18 @@ test('服务端整形 ownerSendOf：完整保留 v79 字段与多行正文，同
   assert.equal(S.ownerSendOf([]), undefined);
 });
 
+test('服务端整形 ownerSendOf（v95）：收件会话和收件人的平台编号原样透传，带空白、过长或不是字符串的不收', () => {
+  const [good, odd] = S.ownerSendOf([
+    { id: 'd1', to: '张三', state: 'drafted', preview: '周三见', created_at: 17, target_chat_id: 'oc_demo_chat', target_open_id: 'ou_demo_person' },
+    { id: 'd2', to: '群', state: 'drafted', preview: 'x', created_at: 17, target_chat_id: 'has space', target_open_id: 'x'.repeat(129) },
+  ]);
+  assert.equal(good.target_chat_id, 'oc_demo_chat');
+  assert.equal(good.target_open_id, 'ou_demo_person');
+  assert.equal('target_chat_id' in odd, false);
+  assert.equal('target_open_id' in odd, false);
+  assert.equal('target_chat_id' in S.ownerSendOf([{ id: 'd3', target_chat_id: 7 }])[0], false);
+});
+
 test('发件校验 ownerSendActShape：严格校验 4 个动作的字段、长度与话题归属', () => {
   assert.deepEqual(
     C.ownerSendActShape({ draft_id: DRAFT_ID, action: 'send', digest: DIGEST }, 't1', ''),

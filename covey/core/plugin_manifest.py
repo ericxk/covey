@@ -161,6 +161,9 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "user_profile",
     "set_chat_pin",
     "set_chat_mute",
+    "send_markdown",
+    "search_filters",
+    "chat_resources",
 })
 # Workbench capabilities that change something on the chat platform beyond plain text: each enters ``permissions_digest``
 # only when declared true (older manifests keep their digest) and turning one on asks the owner again on upgrade.

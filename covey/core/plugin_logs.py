@@ -116,6 +116,17 @@ class PluginLogRing:
                 cleaned = cleaned.replace(token, REDACTED)
         return cleaned
 
+    def strip_known(self, text: str) -> str:
+        """``text`` with only the plugin's own registered secrets hidden, none of the generic patterns: for words people wrote in a
+        chat, where ``token=`` or ``Bearer`` is ordinary prose or a code span, and the patterns would eat its closing backtick."""
+        with self._lock:
+            fingerprints = self._fingerprints
+        cleaned = "" if text is None else str(text)
+        for token in fingerprints:
+            if token in cleaned:
+                cleaned = cleaned.replace(token, REDACTED)
+        return cleaned
+
     def append(self, text: str, source: str = "plugin", level: str = "info") -> dict[str, Any]:
         """Redact, truncate, store in the ring buffer and append to the rotating ``0o600`` log file."""
         clean_source = source if source in ("plugin", "host") else "plugin"

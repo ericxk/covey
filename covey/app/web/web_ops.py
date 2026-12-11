@@ -117,7 +117,7 @@ from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, 
                            web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
-from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
@@ -425,14 +425,22 @@ class Ops:
 
     def chat_for(self, state, chat, kind, row) -> str:
         """The chat the operation ``kind`` on ``row``'s topic runs in: the private chat ``chat``, or the group of a group's topic the page
-        shows (data contract v61, ``shown``), where every operation runs as it would on one of the chat's. ``chat`` for a row without a
+        shows (data contract v61, ``shown``), where every operation runs as it would on one of the chat's, or, for the few kinds of
+        OUTSIDE_TOPIC_OPS (core/web_sync.py), the chat of a 直答话题 opened outside the owner's chats (v95). ``chat`` for a row without a
         topic, a topic of the chat, or one of a group the page does not show (the operation then refuses it as ever). With no group
-        shown its topic.json is not read here."""
+        shown its topic.json is read here only for those few kinds on a topic the page fetched (or is fetching)."""
         topic = str(row.get("topic_key") or "")
         if kind == "say" and isinstance(row.get("payload"), dict):
             target_room = str(row["payload"].get("target_room") or "").strip()
             if target_room.startswith("topic:"):
                 topic = target_room[len("topic:"):]
+        if (kind in web_sync.OUTSIDE_TOPIC_OPS and TOPIC_ID.fullmatch(topic)
+                and (kind == "topic_fetch" or topic in web_sync.fetched(state, time.time()))):
+            # A 直答话题 opened outside the owner's chats, which the page only shows once fetched: looked at and stopped in its
+            # own chat; every other op stays in ``chat``, where it does not find the topic and refuses.
+            outside = agent_command.outside_chat(read_object(topic_file(state, topic)))
+            if outside:
+                return outside
         shown = self.shown()
         if not shown or not TOPIC_ID.fullmatch(topic):
             return chat
@@ -1082,7 +1090,8 @@ class Ops:
     def topic_fetch(self, state, chat, row, payload) -> str:
         """取回 on the page (v68): the owner's topic older than TOPIC_DAYS, which the page lists only in its 历史话题目录, is kept on the
         page FETCH_DAYS from now (core/web_sync.py fetch) and built at once (the op's touch, app/web/web_sync.py). Only a topic of
-        ``chat`` (his private chat, or the group it is in) that is not a 代答 one."""
+        ``chat`` (his private chat, or the group it is in) that is not a 代答 one; since v95 also a 直答话题 opened outside his chats,
+        which ``chat_for`` gives its own chat (the page opens it from the state under its message in a plugin's chat)."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能取回话题")
         topic = str(row.get("topic_key") or "")

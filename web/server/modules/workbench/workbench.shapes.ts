@@ -785,6 +785,12 @@ export function opsOf(v: unknown): string[] | undefined {
   return v.filter((x: unknown): x is string => typeof x === 'string' && x.length > 0 && x.length <= 40).slice(0, 40);
 }
 
+/** v95 插件会话里开的直答话题：那个会话的名字（最多 120 字）；不是对象就当没给 */
+export function outsideOf(v: unknown): { title: string } | undefined {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  return { title: Array.from(str((v as Record<string, unknown>).title)).slice(0, 120).join('') };
+}
+
 /** v62 话题的 Harness 能做什么：只留 HARNESS_ACTIONS 里认得的键（新 Covey 多出来的新功能这一版不认，不画），去重、照原顺序；
  * 不是数组就当没给（旧 Covey，网页照旧不提示） */
 export function harnessActionsOf(v: unknown): HarnessAction[] | undefined {
@@ -835,6 +841,9 @@ function ownerSendCandidatesOf(v: unknown): OwnerSendCandidate[] | undefined {
 }
 
 /** 等你确认的代发草稿（v34 / v79）：保留旧字段并透传 v79 完整确认字段，链接只认 https；最多 5 条 */
+/** 平台上的会话或人的编号：1..128 个可见 ASCII 字符，不带空白 */
+const PLATFORM_ID_RE = /^[\x21-\x7e]{1,128}$/u;
+
 export function ownerSendOf(v: unknown): OwnerSendDraft[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: OwnerSendDraft[] = [];
@@ -858,6 +867,9 @@ export function ownerSendOf(v: unknown): OwnerSendDraft[] | undefined {
     const placeholders: string[] | undefined = Array.isArray(d.placeholders)
       ? d.placeholders.map((p: unknown) => clip(p, 60)).filter(Boolean).slice(0, 10)
       : undefined;
+    // v95：收件会话和收件人在平台上的编号，聊天区拿它认出当前会话的草稿；不像编号的不收
+    const targetChat: string = str(d.target_chat_id).trim();
+    const targetOpen: string = str(d.target_open_id).trim();
     out.push({
       id,
       to: clip(d.to, 60),
@@ -874,6 +886,8 @@ export function ownerSendOf(v: unknown): OwnerSendDraft[] | undefined {
       ...(candidates ? { candidates } : {}),
       ...(placeholders?.length ? { placeholders } : {}),
       ...(updatedAt !== undefined && updatedAt > 0 ? { updated_at: updatedAt } : {}),
+      ...(PLATFORM_ID_RE.test(targetChat) ? { target_chat_id: targetChat } : {}),
+      ...(PLATFORM_ID_RE.test(targetOpen) ? { target_open_id: targetOpen } : {}),
     });
   }
   return out.length ? out.slice(0, 5) : undefined;

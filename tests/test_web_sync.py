@@ -304,7 +304,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 94)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 95)
         self.assertEqual(web_sync.BROWSER_FROM, 94)
         self.assertEqual(web_sync.CANVAS_FROM, 89)
         self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)

@@ -99,6 +99,28 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 7. **置顶、免打扰（`im.set_pin`、`im.set_mute`，写）**：参数 `{chat_id, pinned}`、`{chat_id, muted}`，改的是使用者自己在原应用里的会话列表，不能带出任何已读回执。回 `{ok, pinned?}` / `{ok, muted?}`（改完以后的状态）；明确没改成回 `ok: false` 带 `error_code`、`error_text`（如置顶数到上限），说不清改没改成的（超时、崩溃）宿主一律回 `error_code: "uncertain"`，不自动重试。
 8. **权限确认**：`set_chat_pin`、`set_chat_mute` 和发图、转发、撤回一样计入权限摘要，新版插件第一次声明时升级会停下来请使用者确认；四个只读能力位不影响权限摘要。给他人消息点表情回应、标未读都会改动别人看得到的状态，核心不提供这类动作。
 
+## Markdown 发送、撤回时限、资源筛选与卡片版式
+
+数据约定 v95 起，`im_chat` 入口还可以声明下面三个能力位（可选布尔，不声明就当没有），没声明的入口用到对应选项或动作时宿主回 `unsupported`，一个字也不发给插件。
+
+| 能力位 | 管什么 | 读还是写 |
+| --- | --- | --- |
+| `send_markdown` | `im_send`、`im_reply`、`im_edit` 带 `format: "markdown"` | 写（发消息本身已在权限里，不另计权限摘要） |
+| `search_filters` | `im_search` 带 `sender_ids`、`time_from`、`time_to`、`attachment_types` | 只读 |
+| `chat_resources` | `im_chat_resources` → `im.chat_resources` | 只读 |
+
+1. **Markdown 发送**：页面要按 Markdown 发时，`im.send`、`im.reply`、`im.edit` 的参数多一个 `format: "markdown"`；按纯文本发时不带这个键，没声明 `send_markdown` 的旧插件收到的参数和以前一样。插件把加粗、斜体、删除线、行内代码、代码块和带文字的链接（方括号里写文字、圆括号里写地址）换成平台自己的富文本格式发出，不认的写法照原样当文字发，宁可少一种样式也不要把消息发坏。回执和纯文本一样。
+2. **撤回、编辑时限**：`im.messages`、`im.thread_messages` 的回包可以带 `recall_window_seconds`、`edit_window_seconds`：平台现在的设置里，发出后多少秒内还能撤回、编辑（0 是不限时，宿主最多认 30 天）。平台设置读起来慢的，插件自己缓存几分钟；读不到就不带，页面照旧看每条消息的 `can_recall`、`can_edit`。
+3. **搜索筛选（`im.search`）**：声明 `search_filters` 后，参数可能多 `sender_ids`（最多 10 个人）、`time_from` / `time_to`（秒级时间戳）、`attachment_types`（`file`、`image`、`video`、`audio`、`doc`、`link` 里的几个），带了筛选条件时可以不给 `query`（页面给的空串宿主不往下传）。插件要么照这些条件筛，要么不声明这个能力位：声明了却不筛，页面会把不相干的结果当成筛过的。
+4. **会话资源（`im.chat_resources`，只读）**：参数 `{chat_id, kind, query?, cursor?, limit?, sender_ids?, time_from?, time_to?}`，`kind` 是 `file`（文件）、`media`（图片和视频）、`doc`（文档）、`link`（链接），`limit` 最多 50。回 `{items, has_more?, cursor?}`，从新到旧；每项必有 `msg_id`（页面点它跳回原消息）、`kind`（`file`、`image`、`video`、`audio`、`doc`、`link`）和 `title`，可带 `sender_id`、`sender_name`、`created_at`、`url`（只留 http 和 https）、`resource_key`（用 `im.media` 取）、`thumb_key`、`size_bytes`、`mime`、`doc_type`。只在使用者打开这一页时查，不要在后台扫会话预取；平台的资源搜索接口慢，插件自己做短时缓存。
+5. **卡片版式**：结构化卡片 `card` 多了几样东西，旧插件不给照旧能画：
+   - 分栏 `columns` 的每一列可带 `width`（`auto` 按内容宽、`weighted` 按 `weight` 分、16 到 600 的整数是像素）、`align`（`left`、`center`、`right`）和 `valign`（`top`、`center`、`bottom`）。
+   - 新块 `rich`：`{type: "rich", blocks}`，`blocks` 和消息的 `rich_blocks` 同一个结构；里面的文字片段可带 `tone`（卡片色调里除 `default` 以外的颜色），另有行内标签片段 `{type: "tag", text, tone?}`。平台卡片里带颜色的字、行内彩色标签用它，不要塞进 Markdown 的 HTML 标签。消息的 `rich_blocks` 也认这两样。
+   - 卡片里的文字（标题、Markdown、备注、表格、按钮等）只按插件登记的密钥脱敏，不再套通用的 `token=`、`Bearer` 那套规则：那套规则是给日志用的，用在聊天内容上会吃掉代码段的右反引号，后半张卡全变成代码样式。插件自己的凭据照旧要登记成密钥。
+   - 一张卡最多 60 个块，分栏、面板、容器本身不占名额，只数它们里面的内容；卡片最后一块是按钮行（`actions` 块，或里面只有按钮行的分栏、容器）时，宿主先留住它，超出块数或 16 KiB 时从它前面的内容往回截，截掉的地方补一句提示，按钮行始终在最后。
+   - 图片块的 `image_id` 不由插件给：宿主按 `resource_key` 补上网页已有的图片编号，合并转发展开里的图也一样。
+6. **消息上的 Covey 话题状态（宿主补的，插件不用管）**：使用者在插件的会话里用 `/agent` 开的直答话题，它的那条消息和答复消息上，宿主会叠一个 `covey_topic`（话题编号、T 号、状态词、颜色、能不能打开），页面在消息下面画状态，点开在旁边打开这个话题，只能看和停，不能从网页往里写。插件发答复时回的 `message_id` 要和之后 `im.messages` 里这条消息的 `msg_id` 一致，宿主才认得出它。
+
 ## 上线前一致性验证
 
 渠道插件合入或打包前，务必跑通黑盒一致性检验：

@@ -1385,6 +1385,51 @@ test('聊天区 v93 的 6 个动作：链接预览、表情面板、会话资料
   }
 });
 
+test('聊天区 v95：Markdown 发送、搜索筛选和会话资源的服务端入参校验和 Bridge 对称，会话资源是只读且进重读限流和去重', () => {
+  const shape = (p) => SP.pluginOpShape({ plugin_id: 'demo-im', ...p }, '', '');
+  const bad = (p) => 'error' in shape(p);
+  assert.equal(API.CONTRACT_VERSION, 95);
+
+  // format：markdown 才往下传，plain 和不带都不传；别的值不收
+  const send = { action: 'im_send', client_msg_id: 'c1', chat_id: 'c_md', text: '**粗**' };
+  assert.equal(shape({ ...send, format: 'markdown' }).format, 'markdown');
+  assert.equal('format' in shape({ ...send, format: 'plain' }), false);
+  assert.equal('format' in shape(send), false);
+  assert.ok(bad({ ...send, format: 'html' }));
+  assert.equal(shape({ action: 'im_reply', client_msg_id: 'c2', chat_id: 'c', reply_to_msg_id: 'm', text: 'x', format: 'markdown' }).format, 'markdown');
+  assert.equal(shape({ action: 'im_edit', chat_id: 'c', msg_id: 'm', text: 'x', format: 'markdown' }).format, 'markdown');
+  assert.ok(bad({ action: 'im_edit', chat_id: 'c', msg_id: 'm', text: 'x', format: 1 }));
+
+  // im_search 筛选：带了筛选条件时 query 可以空；发送人去重、附件类型去重；时间是秒级非负整数且 from 不晚于 to
+  assert.deepEqual(
+    shape({ action: 'im_search', query: '', chat_id: 'c', sender_ids: ['u1', 'u1', 'u2'], time_from: 10, time_to: 20, attachment_types: ['file', 'doc', 'file'] }),
+    { action: 'im_search', plugin_id: 'demo-im', query: '', chat_id: 'c', sender_ids: ['u1', 'u2'], time_from: 10, time_to: 20, attachment_types: ['file', 'doc'] },
+  );
+  assert.equal(shape({ action: 'im_search', query: '周报' }).query, '周报');
+  for (const extra of [
+    {}, { sender_ids: [] }, { sender_ids: Array.from({ length: 11 }, (_, i) => `u${i}`) }, { time_from: -1 }, { time_from: 1.5 },
+    { time_from: '10' }, { time_from: 30, time_to: 20 }, { attachment_types: [] }, { attachment_types: ['zip'] }, { attachment_types: 'file' },
+  ]) {
+    assert.ok(bad({ action: 'im_search', query: '', ...extra }), JSON.stringify(extra));
+  }
+
+  // im_chat_resources：kind 是 file、media、doc、link；limit 最多 50；不收 attachment_types
+  assert.deepEqual(
+    shape({ action: 'im_chat_resources', entry_id: 'chat', chat_id: 'c1', kind: 'media', limit: 50, cursor: 'n1', sender_ids: ['u1'], time_to: 99 }),
+    { action: 'im_chat_resources', plugin_id: 'demo-im', entry_id: 'chat', chat_id: 'c1', kind: 'media', limit: 50, cursor: 'n1', sender_ids: ['u1'], time_to: 99 },
+  );
+  assert.deepEqual(API.PLUGIN_IM_RESOURCE_KINDS, ['file', 'media', 'doc', 'link']);
+  for (const p of [
+    { chat_id: 'c1', kind: 'image' }, { kind: 'file' }, { chat_id: 'c1', kind: 'file', limit: 51 },
+    { chat_id: 'c1', kind: 'file', attachment_types: ['file'] }, { chat_id: 'c1', kind: 'file', time_from: 5, time_to: 1 },
+  ]) {
+    assert.ok(bad({ action: 'im_chat_resources', ...p }), JSON.stringify(p));
+  }
+  assert.equal(SP.isPluginReadAction('im_chat_resources'), true);
+  assert.equal(SP.isPluginHeavyReadAction('im_chat_resources'), true);
+  assert.equal(SP.isPluginReadDedupeAction('im_chat_resources'), true);
+});
+
 test('附件内联播放（v93）：能播放的类型和大小、单段 Range 三种写法、多段与别的单位回全量、不可满足回 416、按记下的段长跨段切片', async () => {
   const D = await import('../server/modules/workbench/workbench.download.ts');
 

@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 94;
+export const CONTRACT_VERSION = 95;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op'] as const;
@@ -1565,8 +1565,11 @@ export interface SnapshotTopic {
   /** v61：群里的话题谁开的（第一个任务记下的发送者；老话题没记就不带） */
   started_by?: TopicStarter;
   /** v61：网页对这个话题能做的操作（发件 kind）；没有这个键＝都能做（私聊的话题）。群里的话题现在只有 seen、topic_pin，
-   * 不在里面的按钮不画，输入框换成一行“群里的话题现在在网页上只能看…”，Covey 收到照样回 failed */
+   * 不在里面的按钮不画，输入框换成一行“群里的话题现在在网页上只能看…”，Covey 收到照样回 failed。
+   * v95：插件会话里开的直答话题（带 outside）只有 topic_fetch、seen、steps_fetch、artifact_fetch、stop：只能看和停 */
   ops?: string[];
+  /** v95：在别人私聊或群里用 /agent 开的直答话题（从聊天区那条消息下的状态取回的），title 是那个会话的名字 */
+  outside?: { title: string };
   /** v62：它跑的 Harness 的名字，Covey 取 Harness 声明的 title（卡片上写的同一个）；旧 Covey 不推时网页按 harness 认（lib.ts harnessName） */
   harness_title?: string;
   /** v62：它的 Harness 在它下一轮的配置（模型、所在设备）下能做什么，HARNESS_ACTIONS 里的键，Covey 按门控表（core/gates.py actions）算；
@@ -2531,6 +2534,19 @@ export interface SettingsProxyContact {
   kind: string;
   paused: boolean;
   from?: string | null;
+  /** v95：这个会话、这个人在平台上的编号，聊天区拿它认出开着代答的会话（代答中或已暂停） */
+  target_chat_id?: string;
+  target_open_id?: string;
+  /** v95：代答拦下、还没发出去的建议回复，最新的在前，最多 3 条（held_more 是还有几条）；页面只能填进输入框，由使用者自己改了发 */
+  held?: SettingsProxyHeldReply[];
+  held_more?: number;
+}
+/** v95：代答拦下的一条建议回复（text 超过 2000 字截断加省略号），at 是秒 */
+export interface SettingsProxyHeldReply {
+  id: string;
+  text: string;
+  at: number;
+  reason?: string;
 }
 /** v15：代答页 */
 export interface SettingsProxyPage {
@@ -3008,6 +3024,9 @@ export interface OwnerSendDraft {
   placeholders?: string[];
   /** v79：最近更新时刻（秒） */
   updated_at?: number | null;
+  /** v95：收件会话和收件人在平台上的编号（解析出收件人后才有）：聊天区拿它和当前会话的编号比，在会话里就地提示这条草稿 */
+  target_chat_id?: string;
+  target_open_id?: string;
 }
 /** v79：outbox kind=owner_send_act 的 payload（要 topic_key、不带 project_key） */
 export interface OwnerSendActPayload {
@@ -4334,7 +4353,7 @@ export const PLUGIN_READ_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
   'im_merge_forward', 'im_emojis', 'im_read_state', 'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile',
-  'workbench_view',
+  'im_chat_resources', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
@@ -4350,14 +4369,14 @@ export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_threads', 'im_thread_messages',
   'im_members', 'im_media', 'im_avatars', 'im_merge_forward', 'im_emojis', 'im_read_state',
-  'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile', 'workbench_view',
+  'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile', 'im_chat_resources', 'workbench_view',
 ] as const;
 /** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
   'im_merge_forward', 'im_emojis', 'im_read_state', 'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile',
-  'workbench_view',
+  'im_chat_resources', 'workbench_view',
 ] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
 export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
@@ -4384,6 +4403,21 @@ export type PluginImMediaKind = (typeof PLUGIN_IM_MEDIA_KINDS)[number];
 /** v93 im_link_preview 一次最多换几条链接的标题和预览卡（插件声明 link_preview），每条链接最多多长 */
 export const PLUGIN_IM_LINK_PREVIEW_MAX = 50;
 export const PLUGIN_IM_LINK_URL_MAX_CHARS = 2048;
+/** v95 im_send / im_reply / im_edit 的正文格式：plain 照原样发（默认，不带就是它），markdown 是轻量 Markdown（加粗、斜体、删除线、
+ *  行内代码、代码块、链接），插件换成平台自己的富文本发出；入口要声明 send_markdown，没声明的 Covey 回 unsupported、一个字也不发 */
+export const PLUGIN_IM_SEND_FORMATS = ['plain', 'markdown'] as const;
+export type PluginImSendFormat = (typeof PLUGIN_IM_SEND_FORMATS)[number];
+/** v95 im_search、im_chat_resources 按发送人筛：一次最多几个人 */
+export const PLUGIN_IM_SEARCH_SENDERS_MAX = 10;
+/** v95 im_search 按附件类型筛（入口声明 search_filters） */
+export const PLUGIN_IM_ATTACHMENT_TYPES = ['file', 'image', 'video', 'audio', 'doc', 'link'] as const;
+export type PluginImAttachmentType = (typeof PLUGIN_IM_ATTACHMENT_TYPES)[number];
+/** v95 im_chat_resources 的 kind：file 文件，media 图片和视频，doc 文档，link 链接（入口声明 chat_resources）；一页最多几条 */
+export const PLUGIN_IM_RESOURCE_KINDS = ['file', 'media', 'doc', 'link'] as const;
+export type PluginImResourceKind = (typeof PLUGIN_IM_RESOURCE_KINDS)[number];
+export const PLUGIN_IM_RESOURCES_MAX = 50;
+/** v95 im_messages 带的撤回、编辑时限最长多少秒（30 天）；0 是平台不限时 */
+export const PLUGIN_IM_WINDOW_MAX_SECONDS = 30 * 86400;
 /** v93 一个表情回应最多带几个回应人的名字（以前是 5） */
 export const PLUGIN_IM_REACTION_USERS_MAX = 20;
 /** v93 GET /api/uploads/:id/download?inline=1 能在页面里直接播放的类型（不带参数的类型部分，小写）和大小上限；
@@ -4444,6 +4478,11 @@ export interface ImCardFieldWire {
 
 export interface ImCardColumnWire {
   weight?: number;
+  /** v95：auto 按内容宽，weighted 按 weight 分，数字是像素（16..600）；不带的照 weight 分 */
+  width?: 'auto' | 'weighted' | number;
+  /** v95：内容横向、竖向怎么放 */
+  align?: 'left' | 'center' | 'right';
+  valign?: 'top' | 'center' | 'bottom';
   tone?: ImCardTone;
   blocks: ImCardBlockWire[];
 }
@@ -4467,6 +4506,8 @@ export type ImCardBlockWire =
   | { type: 'actions'; items: ImCardActionWire[] }
   | { type: 'tags'; items: ImCardTagWire[] }
   | { type: 'container'; tone?: ImCardTone; blocks: ImCardBlockWire[] }
+  /** v95：带颜色的文字和行内标签（富文本块同 rich_blocks，文字片段可带 tone、另有 tag 片段） */
+  | { type: 'rich'; blocks: ImRichBlockWire[] }
   | { type: 'unsupported'; label: string };
 
 export interface ImCardWire {
@@ -4508,7 +4549,10 @@ export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' |
 
 /** emotion 的 key 和表情回应的 key 是同一套，插件声明 emoji_assets 时可经 im_emojis 换成表情图 */
 export type ImRichSpanWire =
-  | { type: 'text'; text: string; marks?: ImRichTextMark[] }
+  /** v95：tone 是这段字的颜色（ImCardTone 里除 default 的） */
+  | { type: 'text'; text: string; marks?: ImRichTextMark[]; tone?: ImCardTone }
+  /** v95：行内的彩色小标签 */
+  | { type: 'tag'; text: string; tone?: ImCardTone }
   | { type: 'at'; id: string; name: string; is_all?: boolean }
   | { type: 'link'; text: string; href: string; doc_title?: string; doc_type?: string }
   | { type: 'emotion'; key: string; emoji: string; label: string; image_id?: string };
@@ -4655,6 +4699,36 @@ export interface ImMessageWire {
   can_recall?: boolean;
   /** v93：这条消息在会话里的位次（正整数），和 effective_read_pos、at_me_pos 比较画“以下为新消息” */
   position?: number;
+  /** v95：使用者自己发的、开了直答话题（/agent …）或是它的答复的消息，Covey 叠上这个话题现在的样子 */
+  covey_topic?: ImCoveyTopicWire;
+}
+
+/** v95 消息下的 Covey 话题状态：key 是话题编号（打开 /topics/<key>），number 是 T 号（0 是没有），state 是状态词
+ *  （docs/glossary.md，等你、在做、做完、停住了、已停止、排队、空闲），tone 是它的颜色键（core/look.py STATES）；
+ *  can_open 为 true 时页面可以发 topic_fetch 把它取回网页再打开（插件会话里开的直答话题，只能看和停） */
+export interface ImCoveyTopicWire {
+  key: string;
+  number: number;
+  state: string;
+  tone: string;
+  can_open: boolean;
+}
+
+/** v95 im_chat_resources 的一条：msg_id 跳回原消息；kind 是 file、image、video、audio、doc、link 之一；
+ *  url 只有 http(s)；resource_key 发 im_media 取文件或图，thumb_key 是缩略图 */
+export interface ImChatResourceWire {
+  msg_id: string;
+  kind: 'file' | 'image' | 'video' | 'audio' | 'doc' | 'link';
+  title: string;
+  sender_id?: string;
+  sender_name?: string;
+  created_at?: number;
+  url?: string;
+  resource_key?: string;
+  thumb_key?: string;
+  size_bytes?: number;
+  mime?: string;
+  doc_type?: string;
 }
 
 /** v93 im_messages 最新一页（整页和增量都带）的 thread_activity：比本页最新一条消息更新的、只在话题里的回复，按话题合并，
@@ -4774,7 +4848,8 @@ export interface PluginOpPayload {
   /** v85/v87 im_media：哪条消息的哪项资源（附件的 resource_key），image、sticker 或 file；v93 起还有 audio、media */
   msg_id?: string;
   resource_key?: string;
-  kind?: PluginImMediaKind;
+  /** v95 im_chat_resources 也用 kind，取值是 PluginImResourceKind */
+  kind?: PluginImMediaKind | PluginImResourceKind;
   /** v91 im_media：图片要哪一档。新网页每次都带：聊天气泡发 thumb（Covey 只传缩略图），打开大图发 full（Covey 这时才传原图）。
    *  不带的当旧网页：Covey 照旧取原图、先传缩略图再在后台补传原图（旧网页的大图按气泡的编号直接取 v=full）。
    *  旧 Covey（数据约定 < 91）不认这个键、整条操作失败，网页按 Covey 的数据约定版本决定带不带 */
@@ -4807,6 +4882,15 @@ export interface PluginOpPayload {
   /** v93 im_set_pin：置顶（true）或取消置顶（false）这个会话；im_set_mute：开（true）或关（false）免打扰 */
   pinned?: boolean;
   muted?: boolean;
+  /** v95 im_send / im_reply / im_edit：正文按 markdown 发（入口声明 send_markdown）；不带或 plain 照原样发 */
+  format?: PluginImSendFormat;
+  /** v95 im_search（入口声明 search_filters）、im_chat_resources：只要这几个人发的、这段时间里的（秒级时间戳，from 不晚于 to）；
+   *  im_search 带了筛选条件时 query 可以空 */
+  sender_ids?: string[];
+  time_from?: number;
+  time_to?: number;
+  /** v95 im_search：只要带这几类附件的消息 */
+  attachment_types?: PluginImAttachmentType[];
   route?: string;
   params?: Record<string, unknown>;
   state?: Record<string, unknown>;
@@ -5049,6 +5133,12 @@ export interface PluginWorkbenchRpcResult {
   thread_activity?: ImThreadActivityWire[];
   effective_read_pos?: number;
   at_me_pos?: number;
+  /** v95 im_messages / im_thread_messages：发出后多久内还能撤回、编辑（秒，按平台现在的设置；0 是不限时）。页面到点收起撤回、
+   *  编辑按钮，不再写死一天；不带的照旧看消息的 can_recall、can_edit */
+  recall_window_seconds?: number;
+  edit_window_seconds?: number;
+  /** v95 im_chat_resources：这一页的资源（kind 是请求的类别），has_more 时带 cursor 取下一页；truncated 是这一页有几条太长没放下 */
+  items?: ImChatResourceWire[];
   /** v93 im_link_preview：换到的预览卡；没换到的链接在 missing 里 */
   previews?: ImLinkPreviewWire[];
   /** v93 im_emoji_catalog：表情面板的分组 */

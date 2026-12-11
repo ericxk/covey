@@ -5,6 +5,7 @@
 import {
   PLUGIN_HEAVY_READ_ACTIONS,
   PLUGIN_ID_RE,
+  PLUGIN_IM_ATTACHMENT_TYPES,
   PLUGIN_IM_AVATAR_KEYS_MAX,
   PLUGIN_IM_CHAT_FILTERS,
   PLUGIN_IM_EMOJI_KEYS_MAX,
@@ -16,17 +17,24 @@ import {
   PLUGIN_IM_LINK_URL_MAX_CHARS,
   PLUGIN_IM_MEDIA_KINDS,
   PLUGIN_IM_READ_STATE_MSGS_MAX,
+  PLUGIN_IM_RESOURCE_KINDS,
+  PLUGIN_IM_RESOURCES_MAX,
+  PLUGIN_IM_SEARCH_SENDERS_MAX,
+  PLUGIN_IM_SEND_FORMATS,
   PLUGIN_OP_ACTIONS,
   PLUGIN_READ_ACTIONS,
   PLUGIN_READ_DEDUPE_ACTIONS,
   PLUGIN_SENSITIVE_DATA_ACTIONS,
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
+  type PluginImAttachmentType,
   type PluginImChatFilter,
   type PluginImForwardMode,
   type PluginImLinkPreviewItem,
   type PluginImMediaKind,
   type PluginImMention,
+  type PluginImResourceKind,
+  type PluginImSendFormat,
   type PluginImTarget,
   type PluginOpAction,
   type PluginOpPayload,
@@ -202,6 +210,41 @@ const parseLinkItems = (raw: unknown): ParseRes<PluginImLinkPreviewItem[]> => {
     out.push({ url, ...(msgId ? { msg_id: msgId } : {}) });
   }
   return { ok: true, value: out };
+};
+
+/** v95 im_search、im_chat_resources 的筛选条件（只收页面给了的）：sender_ids 最多 PLUGIN_IM_SEARCH_SENDERS_MAX 个，
+ *  time_from / time_to 是秒级非负整数、from 不晚于 to；attachment_types 只有 im_search 认 */
+type ImFilters = { sender_ids?: string[]; time_from?: number; time_to?: number; attachment_types?: PluginImAttachmentType[] };
+const parseImFilters = (payload: Record<string, unknown>, action: string): ImFilters | { error: string } => {
+  const out: ImFilters = {};
+  if (payload.sender_ids !== undefined && payload.sender_ids !== null) {
+    const ids = parseIdList(payload.sender_ids, 'sender_ids', PLUGIN_IM_SEARCH_SENDERS_MAX);
+    if (!ids.ok) return { error: ids.error || 'sender_ids 不合法' };
+    out.sender_ids = ids.value;
+  }
+  for (const key of ['time_from', 'time_to'] as const) {
+    const raw: unknown = payload[key];
+    if (raw === undefined || raw === null) continue;
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) return { error: `${action} 的 ${key} 要是秒级时间戳（非负整数）` };
+    out[key] = raw;
+  }
+  if ((out.time_from ?? 0) > (out.time_to ?? Number.MAX_SAFE_INTEGER)) return { error: `${action} 的 time_from 不能晚于 time_to` };
+  if (action === 'im_search' && payload.attachment_types !== undefined && payload.attachment_types !== null) {
+    const raw: unknown = payload.attachment_types;
+    const known: readonly unknown[] = PLUGIN_IM_ATTACHMENT_TYPES;
+    if (!Array.isArray(raw) || raw.length === 0 || raw.some((x: unknown) => !known.includes(x))) {
+      return { error: `attachment_types 只能从 ${PLUGIN_IM_ATTACHMENT_TYPES.join('、')} 里选` };
+    }
+    out.attachment_types = [...new Set(raw as PluginImAttachmentType[])];
+  }
+  return out;
+};
+
+/** v95 im_send / im_reply / im_edit 的 format：不带或 plain 不往下传（旧插件照旧收到纯文本），markdown 才带上 */
+const parseSendFormat = (raw: unknown, action: string): { format?: PluginImSendFormat } | { error: string } => {
+  if (raw === undefined || raw === null || raw === 'plain') return {};
+  if (!(PLUGIN_IM_SEND_FORMATS as readonly unknown[]).includes(raw)) return { error: `${action} 的 format 只能是 plain 或 markdown` };
+  return { format: raw as PluginImSendFormat };
 };
 
 const parseJsonObj = (raw: unknown, label: string, maxBytes: number): ParseRes<Record<string, unknown> | undefined> => {
@@ -609,7 +652,8 @@ export function pluginOpShape(
     case 'im_search': {
       const bad = checkAllowedKeys(
         payload,
-        ['action', 'plugin_id', 'entry_id', 'query', 'limit', 'include_bots', 'include_remote', 'chat_id'],
+        ['action', 'plugin_id', 'entry_id', 'query', 'limit', 'include_bots', 'include_remote', 'chat_id',
+          'sender_ids', 'time_from', 'time_to', 'attachment_types'],
         action,
       );
       if (bad) return { error: bad };
@@ -617,7 +661,10 @@ export function pluginOpShape(
       if (typeof id === 'object') return id;
       const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
       if (isErr(eid)) return eid;
-      const query = optText(payload.query, 120, 'query', true);
+      const filters = parseImFilters(payload, action);
+      if ('error' in filters) return filters;
+      // v95：只按发送人、时间或附件类型筛时可以不写关键词
+      const query = optText(payload.query, 120, 'query', Object.keys(filters).length === 0);
       if (isErr(query)) return query;
       const limit = optInt(payload.limit, 1, 30, 'limit');
       if (isErr(limit)) return limit;
@@ -631,11 +678,49 @@ export function pluginOpShape(
         action,
         plugin_id: id,
         ...(eid ? { entry_id: eid } : {}),
-        query: query as string,
+        query: (query as string | undefined) ?? '',
         ...(limit !== undefined ? { limit } : {}),
         ...(includeBots !== undefined ? { include_bots: includeBots } : {}),
         ...(includeRemote !== undefined ? { include_remote: includeRemote } : {}),
         ...(chatId ? { chat_id: chatId } : {}),
+        ...filters,
+      };
+    }
+
+    case 'im_chat_resources': {
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'chat_id', 'kind', 'query', 'cursor', 'limit', 'sender_ids', 'time_from', 'time_to'],
+        action,
+      );
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      if (!(PLUGIN_IM_RESOURCE_KINDS as readonly unknown[]).includes(payload.kind)) {
+        return { error: `im_chat_resources 的 kind 只能是 ${PLUGIN_IM_RESOURCE_KINDS.join('、')}` };
+      }
+      const query = optText(payload.query, 120, 'query');
+      if (isErr(query)) return query;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, PLUGIN_IM_RESOURCES_MAX, 'limit');
+      if (isErr(limit)) return limit;
+      const filters = parseImFilters(payload, action);
+      if ('error' in filters) return filters;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        kind: payload.kind as PluginImResourceKind,
+        ...(query ? { query } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...filters,
       };
     }
 
@@ -1014,7 +1099,7 @@ export function pluginOpShape(
     }
 
     case 'im_edit': {
-      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'text', 'mentions'], action);
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'text', 'mentions', 'format'], action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
       if (typeof id === 'object') return id;
@@ -1030,6 +1115,8 @@ export function pluginOpShape(
       if (Buffer.byteLength(rawText, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) return { error: '消息正文超过 12 KB 上限' };
       const mentionsRes = parseImMentions(payload.mentions);
       if (!mentionsRes.ok) return { error: mentionsRes.error || 'mentions 不合法' };
+      const fmt = parseSendFormat(payload.format, action);
+      if ('error' in fmt) return fmt;
       const out: PluginOpPayload = {
         action,
         plugin_id: id,
@@ -1038,6 +1125,7 @@ export function pluginOpShape(
         msg_id: msgId,
         text: rawText,
         ...(mentionsRes.value && mentionsRes.value.length ? { mentions: mentionsRes.value } : {}),
+        ...fmt,
       };
       if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_IM_SEND_MAX_BYTES) {
         return { error: `im_edit 请求载荷超过 ${PLUGIN_IM_SEND_MAX_BYTES / 1024} KB 上限` };
@@ -1074,8 +1162,8 @@ export function pluginOpShape(
     case 'im_send':
     case 'im_reply': {
       const allowed = action === 'im_send'
-        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions', 'files', 'topic_title']
-        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'thread_id', 'sync_to_chat', 'text', 'mentions', 'files'];
+        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions', 'files', 'topic_title', 'format']
+        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'thread_id', 'sync_to_chat', 'text', 'mentions', 'files', 'format'];
       const bad = checkAllowedKeys(payload, allowed, action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
@@ -1102,6 +1190,8 @@ export function pluginOpShape(
       const mentionsRes = parseImMentions(payload.mentions);
       if (!mentionsRes.ok) return { error: mentionsRes.error || 'mentions 不合法' };
       const mentions: PluginImMention[] | undefined = mentionsRes.value;
+      const fmt = parseSendFormat(payload.format, action);
+      if ('error' in fmt) return fmt;
       const out: PluginOpPayload = {
         action,
         plugin_id: id,
@@ -1110,6 +1200,7 @@ export function pluginOpShape(
         text: rawText,
         ...(mentions && mentions.length ? { mentions } : {}),
         ...(files.length ? { files } : {}),
+        ...fmt,
       };
       if (action === 'im_send') {
         const chatId = optText(payload.chat_id, 128, 'chat_id');

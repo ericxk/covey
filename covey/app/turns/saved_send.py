@@ -40,10 +40,10 @@ from covey.cards.elements import md
 from covey.cards.pages import fits
 from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
-from covey.core import agent_command, memory_words, placement
+from covey.core import agent_command, channel_ids, memory_words, placement
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.jobs import find_job_record, housekeep_job_record, job_key
-from covey.core.topics import read_topic
+from covey.core.topics import read_topic, remember_topic_message
 from covey.core.locks import resource_lock
 from covey.core.saved_results import FILE_BYTES
 from covey.core.state import read_object, write_json
@@ -461,6 +461,7 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
     )
     if report.outcome == SEND_SENT:
         set_failure(None)
+        _remember_sent(runtime, ctx, target, report.message_ids)
         return True, (report.message_ids[0] if report.message_ids else "")
     last = report.last_result
     code = str(getattr(last, "error_code", "") or "").strip()
@@ -481,6 +482,24 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
         return False, ""
     set_failure(Failure(code or "delivery_uncertain", retryable=False, ambiguous=True))
     return False, ""
+
+
+def _remember_sent(runtime, ctx, target, message_ids) -> None:
+    """The messages a reply went out as on a plugin's channel, noted as the topic's (core/topics.py remember_topic_message) as the
+    Feishu messenger notes its own: a reply quoting one goes on in the topic, and the web page's chat shows the topic's state under
+    it (app/web/web_plugins.py _attach_topics). A plugin answers with its own message ids; aliases are kept by the canonical ones
+    (core/channel_ids.py), as the messages that come in are. The reply is out whatever happens here: a write that fails is logged."""
+    state_dir, topic_id = getattr(ctx, "state_dir", None), getattr(ctx, "topic_id", "")
+    if not state_dir or not topic_id or not target.chat_id:
+        return
+    for raw in message_ids:
+        try:
+            mid = raw if channel_ids.parse_channel(raw) == target.channel else channel_ids.make_message_id(target.channel, target.account_id, raw)
+            remember_topic_message(Path(state_dir), topic_id, target.chat_id, mid)
+        except ValueError:
+            continue  # Not an id the channel's scheme takes (empty): nothing to note.
+        except OSError as exc:
+            runtime.log(f"topic {topic_id[:12]} reply alias not written: {type(exc).__name__}")
 
 
 def _reaction_message_id(state_dir, topic_id: str, job_or_record, ctx) -> str:

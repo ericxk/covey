@@ -36,7 +36,13 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v93: 聊天插件消息多 ``position``、语音转写和视频封面，``im_messages`` 带
+# The data contract this Covey speaks (docs/web.md 数据约定 v95: 聊天插件消息上叠加直答话题的 ``covey_topic``（状态词、能否打开），网页可取回、查看和停止
+# 插件会话里开的直答话题（OUTSIDE_TOPIC_OPS）；代发草稿多 ``target_chat_id`` / ``target_open_id``，代答页联系人多匹配键和拦下的建议回复 ``held``；
+# ``im_send`` / ``im_reply`` / ``im_edit`` 可选 ``format``（能力位 ``send_markdown``），``im_messages`` 带 ``recall_window_seconds`` /
+# ``edit_window_seconds``，``im_search`` 可按发送人、时间、附件类型筛（``search_filters``），新增只读 ``im_chat_resources``（``chat_resources``）；
+# 卡片分栏多 ``width`` / ``align`` / ``valign``，新块 ``rich``（带色调的文字和行内标签），卡片文字只按插件登记的密钥脱敏，末尾按钮行先保住；
+# v94: 网页签（``settings`` 的 ``browser`` 条目，见下面 BROWSER_FROM）；
+# v93: 聊天插件消息多 ``position``、语音转写和视频封面，``im_messages`` 带
 # ``thread_activity``、``effective_read_pos``、``at_me_pos``，新增只读 ``im_link_preview``、``im_emoji_catalog``、``im_chat_info``、
 # ``im_user_profile`` 与写 ``im_set_pin``、``im_set_mute``，``im_media`` 认 ``audio``、``media``，发件新增只读 ``im_assist``（聊天区 AI 摘要与拟回复）；
 # v92: 交付进度与网页版本，``settings`` 的 ``upgrade`` 条目多可选 ``pipeline``
@@ -86,7 +92,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 94
+CONTRACT_VERSION = 95
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -120,6 +126,9 @@ CANVAS_TURN_TOTAL_MAX_BYTES = 64 * 1024
 BROWSER_FROM = 94
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
+# What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat): look
+# at it and stop it. Nothing that writes into it, which would run a turn as the owner whose answer goes back to that chat.
+OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"

@@ -537,6 +537,7 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             groups[source] = contact["source_name"]
     enabled = bool(settings.get("enabled"))
     paused = sum(1 for c in contacts if c.get("paused"))
+    held = proxy_held(records.read_batches(ctx.state_dir, statuses=("held",), readonly=True))
 
     def shown_rows(saved):
         return [{**row(each), "editable": True, "when": PROXY_WHEN}
@@ -558,7 +559,49 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
             "reply_check": reply_check,
             **({"next": ahead} if (ahead := proxy_next(panel, settings, choices, shown_rows)) else {}),
             "contacts": [{"key": c["key"], "name": c.get("name") or "", "kind": kind_label(c), "paused": bool(c.get("paused")),
-                          "from": groups.get(records.source_of(c) or "", "")} for c in contacts]}
+                          "from": groups.get(records.source_of(c) or "", ""), **proxy_targets(c), **held.get(c["key"], {})}
+                         for c in contacts]}
+
+
+PROXY_HELD_SHOWN = 3  # The held replies a contact's row carries, newest first.
+PROXY_HELD_CHARS = 2000
+
+
+def proxy_targets(contact) -> dict:
+    """A whitelisted contact's ``target_chat_id`` and ``target_open_id`` (data contract v95): the chat and the person as the platform
+    names them, so the page's chat area knows which chat 代答 is on for (代答中 or 已暂停) and pauses it from there."""
+    out = {}
+    target, chat = str(contact.get("target") or ""), str(contact.get("chat_id") or "")
+    if contact.get("kind") == "p2p" and target:
+        out["target_open_id"] = target
+    if chat or (contact.get("kind") == "group" and target):
+        out["target_chat_id"] = chat or target
+    return out
+
+
+def proxy_held(batches) -> dict:
+    """{contact key: {``held``: [{id, text, at, reason?}]}} of the 代答 replies held back and not sent (the 重新发送 card's, or
+    those the reply check stopped), newest first, PROXY_HELD_SHOWN at most a contact (``held_more`` counts the rest), each text cut
+    at PROXY_HELD_CHARS with an ellipsis: the page offers one in the chat's input box, for the owner to change and send himself."""
+    found = {}
+    for batch in sorted(batches, key=lambda b: b.get("updated_at") or 0, reverse=True):
+        text = str(batch.get("reply") or "").strip()
+        key = str(batch.get("contact") or "")
+        if not text or not key:
+            continue
+        row = found.setdefault(key, {"held": []})
+        if len(row["held"]) >= PROXY_HELD_SHOWN:
+            row["held_more"] = row.get("held_more", 0) + 1
+            continue
+        at = batch.get("updated_at")  # A batch's every move stamps it (core/proxy.py new_batch, history).
+        entry = {"id": str(batch.get("id") or ""),
+                 "text": text if len(text) <= PROXY_HELD_CHARS else text[:PROXY_HELD_CHARS - 1] + "…",
+                 "at": round(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0}
+        reason = cut(batch.get("reason"), 200)
+        if reason:
+            entry["reason"] = reason
+        row["held"].append(entry)
+    return found
 
 
 def proxy_next(panel, settings, choices, shown_rows) -> dict:

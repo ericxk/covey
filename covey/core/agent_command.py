@@ -21,7 +21,7 @@ import re
 import threading
 from pathlib import Path
 
-from covey.core import file_cache
+from covey.core import channel_ids, file_cache
 from covey.core.state import read_object
 from covey.core.topics import topic_file
 
@@ -80,6 +80,17 @@ def without_command(content) -> str:
         changed = walk(parsed)
         return json.dumps(changed, ensure_ascii=False) if done else content
     return _ANYWHERE.sub("", content, count=1)
+
+
+def outside_chat(data) -> str:
+    """The chat of a 直答话题 that a channel plugin opened outside the owner's own chats (``/agent …`` the owner typed in someone's
+    private chat or in a group the plugin mirrors), from its topic.json ``data``; '' for any other topic. The web page may fetch
+    such a topic and show it, read only beside stopping it (app/web/web_ops.py OUTSIDE_OPS): writing into it from the page would
+    run a turn as the owner in a session whose answers go back to that chat, with the owner's memory it must not read."""
+    chat = str(data.get("chat_id") or "") if isinstance(data, dict) else ""
+    if not chat or data.get(FIELD) is not True or data.get("proxy") or not isinstance(data.get("external_session"), dict):
+        return ""
+    return chat if channel_ids.EXTERNAL_CHAT_ID.fullmatch(chat) else ""
 
 
 def answer_only(state_dir, topic_id) -> bool:
