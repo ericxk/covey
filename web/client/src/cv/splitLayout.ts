@@ -114,6 +114,7 @@ export const PANE_LAYOUT_KEY = 'covey.paneLayout.v2';
 export const SPLIT_SESSION_V1_KEY = 'covey.splitSession.v1';
 export const BOARD_TAB_ID = 'board';
 export const MAX_PANE_GROUPS = 4;
+export { MAX_WORK_TABS };
 export const MIN_PANE_W = 360;
 export const MIN_PANE_H = 300;
 export const MIN_SPLIT_VIEWPORT_W = 880;
@@ -870,10 +871,10 @@ export function closeTabsPure(state: PaneLayoutStateV2, ids: Iterable<string>): 
   return next;
 }
 
-/** 关掉这一组里除了 keepId 以外的标签 */
+/** 关掉这一组里除了 keepId 以外的标签（keepId 不在本组时原样返回，防右键菜单过期误关整组） */
 export function closeOtherTabsInGroupPure(state: PaneLayoutStateV2, groupId: string, keepId: string): PaneLayoutStateV2 {
   const leaf: PaneLeaf | undefined = findLeaf(state.root, groupId);
-  if (!leaf) return state;
+  if (!leaf || !leaf.tabs.some((t: WorkTab) => tabId(t) === keepId)) return state;
   return closeTabsPure(state, leaf.tabs.map(tabId).filter((id: string) => id !== keepId));
 }
 
@@ -893,16 +894,33 @@ export function closeGroupPure(state: PaneLayoutStateV2, groupId: string): PaneL
   return findLeaf(next.root, groupId) ? closeTabPure(next, BOARD_TAB_ID, groupId) : next;
 }
 
-/** 把一个分组并进相邻分组：标签一张不丢地挪过去（预览签转正，免得一组出现两个预览签），这一格合拢 */
+/** 判断这一组能不能无损并进相邻分组：至少两个分组，且两组合计标签数不超过上限 MAX_WORK_TABS */
+export function canMergeGroup(state: PaneLayoutStateV2, groupId: string): boolean {
+  const leaf: PaneLeaf | undefined = findLeaf(state.root, groupId);
+  if (!leaf || leavesOf(state.root).length <= 1) return false;
+  const { node, heir } = removeLeaf(state.root, groupId);
+  const heirLeaf: PaneLeaf | undefined = node && heir ? findLeaf(node, heir) : undefined;
+  if (!node || !heirLeaf) return false;
+  return heirLeaf.tabs.length + leaf.tabs.length <= MAX_WORK_TABS;
+}
+
+/** 比较两次布局状态之间被 12 张上限自动挤掉的标签（供拖放落位后给用户轻提示） */
+export function evictedTabsBetween(before: PaneLayoutStateV2, after: PaneLayoutStateV2): WorkTab[] {
+  const afterIds = new Set<string>(allTabsOf(after).map(tabId));
+  return allTabsOf(before).filter((t: WorkTab) => !afterIds.has(tabId(t)));
+}
+
+/** 把一个分组并进相邻分组：两组合计超 12 张时原样返回不丢签；未超限时标签一张不丢地挪过去（预览签转正），这一格合拢 */
 export function mergeGroupPure(state: PaneLayoutStateV2, groupId: string): PaneLayoutStateV2 {
   const leaf: PaneLeaf | undefined = findLeaf(state.root, groupId);
   if (!leaf || leavesOf(state.root).length <= 1) return state;
   const { node, heir } = removeLeaf(state.root, groupId);
   const heirLeaf: PaneLeaf | undefined = node && heir ? findLeaf(node, heir) : undefined;
   if (!node || !heirLeaf) return state;
+  if (heirLeaf.tabs.length + leaf.tabs.length > MAX_WORK_TABS) return state;
   const moved: WorkTab[] = leaf.tabs.map((t: WorkTab) => makeWorkTab(t.type, t.key, { title: t.title, route: t.route, browser: t.browser }));
   const activeTabId: string = activeTabOf(leaf) ? leaf.activeTabId : heirLeaf.activeTabId;
-  const merged: PaneLeaf = { ...heirLeaf, tabs: capTabs([...heirLeaf.tabs, ...moved], activeTabId), activeTabId };
+  const merged: PaneLeaf = { ...heirLeaf, tabs: [...heirLeaf.tabs, ...moved], activeTabId };
   return settle(state, replaceLeaf(node, heirLeaf.id, merged), { focusedGroupId: heirLeaf.id, maximizedGroupId: null });
 }
 
@@ -917,8 +935,10 @@ export function moveTabPure(state: PaneLayoutStateV2, id: string, toGroupId: str
   if (!home || !dest || id === BOARD_TAB_ID) return state;
   if (home.id === dest.id) {
     if (toIndex === undefined) return state;
-    const tabs: WorkTab[] = reorderTabs(home.tabs, id, toIndex);
-    return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
+    const reordered: WorkTab[] = reorderTabs(home.tabs, id, toIndex);
+    if (reordered === home.tabs) return state;
+    const tabs: WorkTab[] = patchTab(reordered, id, { preview: false });
+    return settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
   }
   const prev: WorkTab = home.tabs.find((t: WorkTab) => tabId(t) === id) as WorkTab;
   const moving: WorkTab = makeWorkTab(prev.type, prev.key, { title: prev.title, route: prev.route, browser: prev.browser });
@@ -1335,7 +1355,8 @@ export function migratePaneLayoutV1(rawTabs: string | null, rawSplit: string | n
       .filter((t: WorkTab) => !shownIds.has(tabId(t)) || (ownTab && tabId(t) === tabId(ownTab)))
       .map((t: WorkTab) => (ownTab && tabId(t) === tabId(ownTab) ? ownTab : t));
     const list: WorkTab[] = ownTab && !rest.some((t: WorkTab) => tabId(t) === tabId(ownTab)) ? [...rest, ownTab] : rest;
-    return { type: 'leaf', id, tabs: list.slice(0, MAX_WORK_TABS), activeTabId: ownTab ? tabId(ownTab) : BOARD_TAB_ID };
+    const capped: WorkTab[] = ownTab ? capTabs(list, tabId(ownTab)) : list.slice(0, MAX_WORK_TABS);
+    return { type: 'leaf', id, tabs: capped, activeTabId: ownTab ? tabId(ownTab) : BOARD_TAB_ID };
   });
   const root: PaneNode = split && leaves.length > 1 ? treeOfV1(split, leaves) : leaves[0];
   const maxIdx: number = split?.maximizedPaneId ? panes.findIndex((p) => p.id === split.maximizedPaneId) : -1;
@@ -1662,11 +1683,14 @@ export function dropOnTabBarPure(
     }
     return moveTabPure(state, id, toGroupId, gapIndex);
   }
-  const opened: PaneLayoutStateV2 = openTabPure(state, tab, { groupId: toGroupId, preview: false }).state;
-  const dest: PaneLeaf | undefined = findLeaf(opened.root, toGroupId);
-  if (!dest) return opened;
-  const clamped: number = Math.max(0, Math.min(dest.tabs.length - 1, gapIndex));
-  return moveTabPure(opened, id, toGroupId, clamped);
+  const dest: PaneLeaf | undefined = findLeaf(state.root, toGroupId);
+  if (!dest) return state;
+  const perm: WorkTab = makeWorkTab(tab.type, tab.key, { title: tab.title, route: tab.route, browser: tab.browser });
+  const nextTabs: WorkTab[] = [...dest.tabs];
+  const at: number = Math.max(0, Math.min(nextTabs.length, Math.round(gapIndex)));
+  nextTabs.splice(at, 0, perm);
+  const root: PaneNode = replaceLeaf(state.root, dest.id, { ...dest, tabs: capTabs(nextTabs, id), activeTabId: id });
+  return settle(state, root, focusOn(state, dest.id));
 }
 
 export function dropOnTabBar(target: PaneTarget, toGroupId: string, gapIndex: number): PaneLayoutStateV2 {
@@ -1781,15 +1805,14 @@ export function useSplitDrag(): SplitDragSession | null {
   );
 }
 
-/** 命中某窗格 38px 标签栏的插入缝隙（同组原地不动与单签自拖过滤掉，不闪无意义插入线） */
-export function hitTestTabBar(
+function probeTabBar(
   target: PaneTarget,
   clientX: number,
   clientY: number,
-): TabInsertTarget | null {
-  if (typeof document === 'undefined') return null;
+): { overBar: boolean; insert: TabInsertTarget | null } {
+  if (typeof document === 'undefined') return { overBar: false, insert: null };
   const tab: WorkTab | null = targetToWorkTab(target);
-  if (!tab) return null;
+  if (!tab) return { overBar: false, insert: null };
   const movingId: string = tabId(tab);
   const home: PaneLeaf | undefined = findGroupOfTab(paneState, movingId);
   const bars: NodeListOf<HTMLElement> = document.querySelectorAll<HTMLElement>('[data-tabbar-group]');
@@ -1821,13 +1844,22 @@ export function hitTestTabBar(
       ins = { groupId: gid, index: tabEls.length, anchorTabId: lastId, side: 'after' };
     }
     if (home && home.id === gid) {
-      if (home.tabs.length <= 1) return null;
+      if (home.tabs.length <= 1) return { overBar: true, insert: null };
       const fromIdx: number = home.tabs.findIndex((t: WorkTab) => tabId(t) === movingId);
-      if (fromIdx >= 0 && (ins.index === fromIdx || ins.index === fromIdx + 1)) return null;
+      if (fromIdx >= 0 && (ins.index === fromIdx || ins.index === fromIdx + 1)) return { overBar: true, insert: null };
     }
-    return ins;
+    return { overBar: true, insert: ins };
   }
-  return null;
+  return { overBar: false, insert: null };
+}
+
+/** 命中某窗格 38px 标签栏的插入缝隙（同组原地不动与单签自拖过滤掉，不闪无意义插入线） */
+export function hitTestTabBar(
+  target: PaneTarget,
+  clientX: number,
+  clientY: number,
+): TabInsertTarget | null {
+  return probeTabBar(target, clientX, clientY).insert;
 }
 
 /** 根据指针坐标在页面可见窗格中查找悬停命中的分组与 28% 边缘停靠区（以正文区 .kp-body 框为准，避开顶部 38px 标签栏） */
@@ -1856,9 +1888,9 @@ export function dragHoverAt(
   clientX: number,
   clientY: number,
 ): Pick<SplitDragSession, 'hoverGroupId' | 'hoverZone' | 'plan' | 'tabInsert' | 'blockedSingle'> {
-  const tabInsert: TabInsertTarget | null = hitTestTabBar(target, clientX, clientY);
-  if (tabInsert) {
-    return { hoverGroupId: null, hoverZone: null, plan: null, tabInsert, blockedSingle: false };
+  const barHit = probeTabBar(target, clientX, clientY);
+  if (barHit.overBar) {
+    return { hoverGroupId: null, hoverZone: null, plan: null, tabInsert: barHit.insert, blockedSingle: false };
   }
   const hit = hitTestSplitPane(clientX, clientY);
   if (!hit) return { hoverGroupId: null, hoverZone: null, plan: null, tabInsert: null, blockedSingle: false };

@@ -124,7 +124,9 @@ export interface PaneGroupMenuActions {
   canSplit: boolean;
   onSplitRight: () => void;
   onSplitBottom: () => void;
+  showMerge?: boolean;
   canMerge: boolean;
+  mergeDisabledReason?: string;
   onMergeGroup: () => void;
   canCloseOthers: boolean;
   onCloseOthers: () => void;
@@ -314,17 +316,30 @@ export const SplitPaneMoreMenu: React.FC<{
       : 'chat';
 
   const popWidth: number = view === 'session' ? 360 : view === 'members' ? 320 : view === 'rename' ? 280 : 232;
-  const popEstHeight: number = view === 'session' ? 380 : view === 'members' ? 380 : view === 'rename' ? 96 : 290;
+  const popEstHeight: number = view === 'session'
+    ? 380
+    : view === 'members'
+      ? 380
+      : view === 'rename'
+        ? 96
+        : groupActions
+          ? 440
+          : 290;
   const popBox: AnchorPopBox | null = triggerRect && typeof window !== 'undefined'
-    ? anchorPop({
-        trigger: triggerRect,
-        width: popWidth,
-        height: popEstHeight,
-        viewport: { width: window.innerWidth, height: window.innerHeight },
-        align: 'right',
-        prefer: 'below',
-        gap: 4,
-      })
+    ? (() => {
+        const belowSpace: number = window.innerHeight - 8 - (triggerRect.bottom + 4);
+        const aboveSpace: number = triggerRect.top - 4 - 8;
+        const prefer: 'below' | 'above' = belowSpace < popEstHeight && aboveSpace > belowSpace ? 'above' : 'below';
+        return anchorPop({
+          trigger: triggerRect,
+          width: popWidth,
+          height: popEstHeight,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          align: 'right',
+          prefer,
+          gap: 4,
+        });
+      })()
     : null;
 
   const openMenuAt = (el: HTMLButtonElement, focusAt: 'first' | 'last' = 'first'): void => {
@@ -421,6 +436,7 @@ export const SplitPaneMoreMenu: React.FC<{
                 position: 'fixed',
                 left: popBox.left,
                 width: popBox.width,
+                maxHeight: popBox.maxHeight,
                 ...(popBox.top !== undefined ? { top: popBox.top } : { bottom: popBox.bottom }),
                 zIndex: 82,
               }}
@@ -869,20 +885,29 @@ export const SplitPaneMoreMenu: React.FC<{
                     <Rows2 className="sp-more-ic" aria-hidden="true" />
                     <span className="sp-more-tx">向下拆分</span>
                   </button>
-                  {groupActions.canMerge ? (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="wt-mi sp-more-item"
-                      data-testid="split-more-merge-group"
-                      onClick={() => {
-                        close();
-                        groupActions.onMergeGroup();
-                      }}
-                    >
-                      <Merge className="sp-more-ic" aria-hidden="true" />
-                      <span className="sp-more-tx">合并到相邻窗格</span>
-                    </button>
+                  {groupActions.showMerge ?? groupActions.canMerge ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="wt-mi sp-more-item"
+                        data-testid="split-more-merge-group"
+                        disabled={!groupActions.canMerge}
+                        title={!groupActions.canMerge ? groupActions.mergeDisabledReason : undefined}
+                        onClick={() => {
+                          close();
+                          groupActions.onMergeGroup();
+                        }}
+                      >
+                        <Merge className="sp-more-ic" aria-hidden="true" />
+                        <span className="sp-more-tx">合并到相邻窗格</span>
+                      </button>
+                      {!groupActions.canMerge && groupActions.mergeDisabledReason ? (
+                        <div className="wt-menu-note" data-testid="split-more-merge-note" role="note">
+                          {groupActions.mergeDisabledReason}
+                        </div>
+                      ) : null}
+                    </>
                   ) : null}
                   <button
                     type="button"
@@ -895,7 +920,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       groupActions.onCloseOthers();
                     }}
                   >
-                    <span className="sp-more-tx">关闭本组其他标签</span>
+                    <span className="sp-more-tx">关闭其他标签</span>
                   </button>
                   <button
                     type="button"

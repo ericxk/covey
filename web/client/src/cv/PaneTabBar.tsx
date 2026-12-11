@@ -63,6 +63,7 @@ import {
 import {
   activeTabOf,
   BOARD_TAB_ID,
+  canMergeGroup,
   canSplitTo,
   closeOtherTabsInGroup,
   closePaneGroup,
@@ -81,6 +82,7 @@ import {
   moveFocusByDirectionPure,
   openTargetInGroup,
   paneFocusUrl,
+  paneTargetId,
   paneTargetPath,
   promoteWorkTab,
   resolveShortcutActiveTabId,
@@ -103,6 +105,7 @@ import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 
 const DRAG_THRESHOLD = 6;
 const SYNC_HINT_DELAY_MS = 250;
+const MERGE_OVERFLOW_TIP = '合并后会超过 12 张，先关几张再合并';
 
 /* ---------- Option/Alt 按住态共享存储（PaneShortcuts 写入，仅聚焦窗格标签栏显示 +1..+9 角标） ---------- */
 
@@ -311,7 +314,7 @@ export const PaneShortcuts: React.FC = () => {
       clearIntent();
       if (act.type === 'switch') {
         const res = openTargetInGroup(workTabToTarget(act.tab), { groupId: keyLeaf?.id, flash: false });
-        syncSplitUrl(res.state, true, true);
+        syncSplitUrl(res.state, false, true);
       } else {
         if (editing) {
           if (e.altKey) guardOptionSigma(e.target ?? document.activeElement);
@@ -403,9 +406,14 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
 
   // 拖拽真换了位、跨组移动或拖进了分屏：拦下松手后那一下 click（按下手抖几像素但没移动的照常算点击）
   const suppressClickRef = useRef<boolean>(false);
+  // pointerdown 已完成切签时记下目标 id，拦下紧随其后的原生 Link click 防止重复入栈
+  const pointerActivatedRef = useRef<string | null>(null);
   // 正在进行的拖拽收尾函数：卸载时立即取消，不留 window 监听和停靠浮层
   const dragCancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCancelRef.current?.(), []);
+  // 拖放等异步回调里始终对齐最新路由，避免闭包读到拖拽开始前的旧地址重复导航
+  const locRef = useRef(loc);
+  locRef.current = loc;
 
   const topicMap = useMemo(() => {
     const m = new Map<string, SnapshotTopic>();
@@ -425,21 +433,25 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const activeTabId: string = nonSplitPage ? '' : leaf.activeTabId;
   const activeIdx: number = activeTab ? leaf.tabs.findIndex((t: WorkTab) => tabId(t) === tabId(activeTab)) : -1;
   const viewportAllowsSplit: boolean = viewportWidth <= 0 || viewportWidth >= MIN_SPLIT_VIEWPORT_W;
-  const canSplitGroup: boolean = Boolean(activeTab && viewportAllowsSplit && canSplitTo(split, activeTab, leaf.id));
+  const canSplitGroup: boolean = Boolean(!nonSplitPage && activeTab && viewportAllowsSplit && canSplitTo(split, activeTab, leaf.id));
+  const canMerge: boolean = multiGroup && canMergeGroup(split, leaf.id);
+  const mergeDisabledTip: string | undefined = multiGroup && !canMerge ? MERGE_OVERFLOW_TIP : undefined;
 
   const syncSplitUrl = useCallback((next: PaneLayoutStateV2, replace = false, leave = false): void => {
-    const nextUrl: string | null = paneFocusUrl({ pathname: loc.pathname, search: loc.search, hash: loc.hash }, next, leave);
-    if (nextUrl) void nav(nextUrl, replace && isSplittableRoute(loc.pathname) ? { replace: true } : undefined);
-  }, [loc.pathname, loc.search, loc.hash, nav]);
+    const cur = locRef.current;
+    const nextUrl: string | null = paneFocusUrl({ pathname: cur.pathname, search: cur.search, hash: cur.hash }, next, leave);
+    if (nextUrl) void nav(nextUrl, replace && isSplittableRoute(cur.pathname) ? { replace: true } : undefined);
+  }, [nav]);
 
-  // 点击本组标签或看板：切到该签、聚焦本组；若停在 /new、/search 等非分屏页则离开该页（push，后退可回）
+  // 点击本组标签或看板：切到该签、聚焦本组；地址变化时走 push（保留浏览器后退），地址未变时不导航
   const activateTab = useCallback((target: PaneTarget): void => {
     cancelPendingGo();
     clearIntent();
+    const cur = locRef.current;
     const res = openTargetInGroup(target, { groupId: leaf.id, flash: !focused });
-    const nextUrl: string | null = paneFocusUrl({ pathname: loc.pathname, search: loc.search, hash: loc.hash }, res.state, true);
-    if (nextUrl) void nav(nextUrl, isSplittableRoute(loc.pathname) ? { replace: true } : undefined);
-  }, [leaf.id, focused, loc.pathname, loc.search, loc.hash, nav]);
+    const nextUrl: string | null = paneFocusUrl({ pathname: cur.pathname, search: cur.search, hash: cur.hash }, res.state, true);
+    if (nextUrl) void nav(nextUrl);
+  }, [leaf.id, focused, nav]);
 
   const closeTabSynced = useCallback((id: string): void => {
     syncSplitUrl(closePaneTab(id, leaf.id), multiGroup);
@@ -536,7 +548,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     syncSplitUrl(toggleMaximizePaneGroup(leaf.id), true);
   };
 
-  // 统一指针拖拽：6px 阈值防误触；同组/跨组标签栏显示 2px 插入线，拖入窗格正文亮四周 28% 边缘蓝框（单签拖自己边缘不亮框）。
+  // 统一指针拖拽：左键无修饰键、不在 × 上时按下即切签（避免松手滑到 × 或缝里丢点击）；6px 阈值防误触，
+  // 开始拖拽即把预览签转常驻签；同组/跨组标签栏显示 2px 插入线，拖入窗格正文亮四周 28% 边缘蓝框（单签拖自己边缘不亮框）。
   // 全程交 followPointer 管收尾与指针捕获：经过跨站 iframe、切走窗口或又按一次都按取消干净收掉，不吞下一次点击
   const onTabPointerDown = (tb: WorkTab, tabLabel: string, e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return;
@@ -544,6 +557,12 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     if (targetEl?.closest('.wt-x')) return;
     const id: string = tabId(tb);
     const paneTarget: PaneTarget = workTabToTarget(tb);
+    if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      pointerActivatedRef.current = id;
+      if (id !== activeTabId || !focused || nonSplitPage) {
+        activateTab(paneTarget);
+      }
+    }
     const startX: number = e.clientX;
     const startY: number = e.clientY;
     let dockSession: ReturnType<typeof startSplitPointerDrag> | null = null;
@@ -551,6 +570,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
 
     const beginDock = (): void => {
       if (dockSession) return;
+      if (tb.preview) promoteWorkTab(tb);
       suppressClickRef.current = true;
       setDraggingTabId(id);
       // 把指针抓在标签栏上：经过窗格里的 iframe（文档、应用、笔记）时停靠预览与插入线照样跟手，松手也收得到
@@ -560,7 +580,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         label: tabLabel,
         startX,
         startY,
-        onCommitUrl: (u: string) => { void nav(u); },
+        onCommitState: (next: PaneLayoutStateV2) => syncSplitUrl(next, false, true),
       });
     };
 
@@ -606,6 +626,15 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         dockSession = null;
       }
       setDraggingTabId(null);
+      if (pointerActivatedRef.current === id) {
+        if (reason === 'up') {
+          window.setTimeout(() => {
+            if (pointerActivatedRef.current === id) pointerActivatedRef.current = null;
+          }, 0);
+        } else {
+          pointerActivatedRef.current = null;
+        }
+      }
       if (!suppressClickRef.current) return;
       // 正常松手拦下紧跟的那一下 click 再放开；取消没有尾随 click，立刻放开
       if (reason === 'up') {
@@ -626,6 +655,13 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
 
   const onTabLinkClick = (target: PaneTarget, e: React.MouseEvent): void => {
     if (suppressClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const targetId: string = paneTargetId(target);
+    if (pointerActivatedRef.current === targetId) {
+      pointerActivatedRef.current = null;
       e.preventDefault();
       e.stopPropagation();
       return;
@@ -669,7 +705,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const ctxTab: WorkTab | null = ctxMenu?.tab ?? null;
   const ctxTabId: string = ctxTab ? tabId(ctxTab) : '';
   const ctxTabIdx: number = ctxTab ? leaf.tabs.findIndex((t: WorkTab) => tabId(t) === ctxTabId) : -1;
-  const canSplitCtxTab: boolean = Boolean(ctxTab && viewportAllowsSplit && canSplitTo(split, ctxTab, leaf.id));
+  const canSplitCtxTab: boolean = Boolean(!nonSplitPage && ctxTab && viewportAllowsSplit && canSplitTo(split, ctxTab, leaf.id));
   const showAltBadges: boolean = altHeld && focused;
   const tabInsert = dragSession?.tabInsert?.groupId === leaf.id ? dragSession.tabInsert : null;
   const showBoardTab: boolean = leaf.activeTabId === BOARD_TAB_ID;
@@ -804,6 +840,17 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               role="tab"
               aria-selected={activeTabId === BOARD_TAB_ID}
               className={`wt-tab wt-tab-board${activeTabId === BOARD_TAB_ID ? ' on' : ''}`}
+              onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                if ((e.target as HTMLElement | null)?.closest('.wt-x')) return;
+                pointerActivatedRef.current = BOARD_TAB_ID;
+                if (activeTabId !== BOARD_TAB_ID || !focused || nonSplitPage) {
+                  activateTab({ kind: 'board' });
+                }
+                window.setTimeout(() => {
+                  if (pointerActivatedRef.current === BOARD_TAB_ID) pointerActivatedRef.current = null;
+                }, 0);
+              }}
               onAuxClick={(e: React.MouseEvent) => {
                 if (e.button === 1 && canCloseBoardTab) onCloseBtn(BOARD_TAB_ID, e);
               }}
@@ -942,7 +989,9 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               canSplit: canSplitGroup,
               onSplitRight: () => { if (activeTab) syncSplitUrl(splitTabFromGroup(activeTab, leaf.id, 'right'), true); },
               onSplitBottom: () => { if (activeTab) syncSplitUrl(splitTabFromGroup(activeTab, leaf.id, 'bottom'), true); },
-              canMerge: multiGroup,
+              showMerge: multiGroup,
+              canMerge,
+              mergeDisabledReason: mergeDisabledTip,
               onMergeGroup: () => syncSplitUrl(mergePaneGroup(leaf.id), true),
               canCloseOthers: Boolean(activeTab && leaf.tabs.length > 1),
               onCloseOthers: () => { if (activeTab) syncSplitUrl(closeOtherTabsInGroup(leaf.id, tabId(activeTab)), true); },
@@ -1070,7 +1119,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               setCtxMenu(null);
             }}
           >
-            <span>关闭本组其他标签</span>
+            <span>关闭其他标签</span>
           </MenuItem>
           <MenuItem
             disabled={ctxTabIdx < 0 || ctxTabIdx >= leaf.tabs.length - 1}
@@ -1082,15 +1131,24 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
             <span>关闭右侧标签</span>
           </MenuItem>
           {multiGroup ? (
-            <MenuItem
-              onClick={() => {
-                syncSplitUrl(mergePaneGroup(leaf.id), true);
-                setCtxMenu(null);
-              }}
-            >
-              <Merge aria-hidden="true" />
-              <span>合并到相邻窗格</span>
-            </MenuItem>
+            <>
+              <MenuItem
+                disabled={!canMerge}
+                title={mergeDisabledTip}
+                onClick={() => {
+                  syncSplitUrl(mergePaneGroup(leaf.id), true);
+                  setCtxMenu(null);
+                }}
+              >
+                <Merge aria-hidden="true" />
+                <span>合并到相邻窗格</span>
+              </MenuItem>
+              {mergeDisabledTip ? (
+                <div className="wt-menu-note" data-testid="pane-tab-ctx-merge-note" role="note">
+                  {mergeDisabledTip}
+                </div>
+              ) : null}
+            </>
           ) : null}
           <MenuSeparator />
           <MenuItem
@@ -1100,7 +1158,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               setCtxMenu(null);
             }}
           >
-            <span>关闭本组全部</span>
+            <span>{multiGroup ? '关闭此窗格' : '关闭全部标签'}</span>
           </MenuItem>
         </MenuContent>
       </Menu>

@@ -9,6 +9,7 @@ import {
   AUTO_MINI_SIDE_MAX_W,
   BOARD_TAB_ID,
   MAX_PANE_GROUPS,
+  MAX_WORK_TABS,
   MIN_PANE_H,
   MIN_PANE_W,
   MIN_SPLIT_VIEWPORT_W,
@@ -18,20 +19,25 @@ import {
   SPLIT_SESSION_V1_KEY,
   allTabsOf,
   bottomRightGroupIdOf,
+  canMergeGroup,
   canSplitActive,
   canSplitTo,
   clampSplitRatio,
   closeGroupPure,
+  closeOtherTabsInGroupPure,
   closeTabPure,
   closeTabsPure,
   collectFetchingTopicKeys,
   cornerOfGroup,
   createInitialPaneLayout,
+  dragHoverAt,
   dropOnGroupPure,
   dropOnTabBarPure,
+  evictedTabsBetween,
   findLeaf,
   focusGroupPure,
   focusedPaneOf,
+  hitTestTabBar,
   leafTargetOf,
   leavesOf,
   loadPaneLayout,
@@ -707,7 +713,7 @@ test('v2 持久化：读取顺序（会话存档 → 本地存档 → v1 升级 
 });
 
 test('随机操作序列：每一步后不变量都成立（分组 1..4、标签不重不丢、单签不拆、右下角唯一、几何铺满），存档往返无损', () => {
-  const KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+  const KEYS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p'];
   const ZONES = ['left', 'right', 'top', 'bottom', 'center'];
   const DIRS = ['left', 'right', 'up', 'down'];
   let ops = 0;
@@ -720,6 +726,8 @@ test('随机操作序列：每一步后不变量都成立（分组 1..4、标签
       const g = pick(leaves).id;
       const k = pick(KEYS);
       const before = new Set(allTabsOf(st).map(tabId));
+      const destLeaf = findLeaf(st.root, g);
+      const homeLeaf = leaves.find((l) => l.tabs.some((t) => tabId(t) === `topic:${k}`));
       const op = Math.floor(r() * 16);
       let next = st;
       let keepsTabs = false;
@@ -727,8 +735,16 @@ test('随机操作序列：每一步后不变量都成立（分组 1..4、标签
         case 0: next = openTabPure(st, T(k), { preview: r() < 0.5 ? true : undefined }).state; break;
         case 1: next = openTabPure(st, T(k), { groupId: g, preview: false }).state; break;
         case 2: next = closeTabPure(st, `topic:${k}`); break;
-        case 3: next = dropOnGroupPure(st, T(k), g, pick(ZONES)); keepsTabs = before.has(`topic:${k}`); break;
-        case 4: next = moveTabPure(st, `topic:${k}`, g, Math.floor(r() * 4)); keepsTabs = true; break;
+        case 3: {
+          const z = pick(ZONES);
+          next = dropOnGroupPure(st, T(k), g, z);
+          keepsTabs = before.has(`topic:${k}`) && (z !== 'center' || !destLeaf || homeLeaf?.id === g || destLeaf.tabs.length < MAX_WORK_TABS);
+          break;
+        }
+        case 4:
+          next = moveTabPure(st, `topic:${k}`, g, Math.floor(r() * 4));
+          keepsTabs = !homeLeaf || homeLeaf.id === g || !destLeaf || destLeaf.tabs.length < MAX_WORK_TABS;
+          break;
         case 5: next = splitActiveRightPure(st); keepsTabs = true; break;
         case 6: next = openBesidePure(st, r() < 0.15 ? { kind: 'board' } : { kind: 'topic', key: k }); break;
         case 7: next = mergeGroupPure(st, g); keepsTabs = true; break;
@@ -1550,4 +1566,147 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
   const fastIdx = bar.indexOf('mightBeWorkBarShortcut(e, mac)', onKeyIdx);
   const overlayIdx = bar.indexOf('isInModalOverlay(e.target, document)', onKeyIdx);
   assert.ok(onKeyIdx > 0 && fastIdx > onKeyIdx && overlayIdx > fastIdx, 'onKey 须在调用 isInModalOverlay 之前先用 mightBeWorkBarShortcut 跳过非快捷键');
+});
+
+test('A1 阻断回归：两组合计超 12 张时禁止合并且零丢签，canMergeGroup 与两处菜单置灰提示同步', () => {
+  const g1Tabs = Array.from({ length: 8 }, (_, i) => T(`a${i}`));
+  const g2Tabs = Array.from({ length: 8 }, (_, i) => T(`b${i}`));
+  const st16 = layout(split('s1', 'row', leaf('g1', g1Tabs, 'topic:a7'), leaf('g2', g2Tabs, 'topic:b7')), 'g2');
+  assert.equal(canMergeGroup(st16, 'g2'), false, '8+8=16 超过 12 张上限，不可合并');
+  assert.equal(canMergeGroup(st16, 'g1'), false, '反向 8+8 同样不可合并');
+  assert.equal(mergeGroupPure(st16, 'g2'), st16, '超限调用 mergeGroupPure 必须原样返回不丢任何标签');
+  assert.equal(allTabsOf(mergeGroupPure(st16, 'g2')).length, 16);
+
+  // 关掉 4 张降到 8+4=12，恰好允许无损合并
+  const st12 = closeTabsPure(st16, ['topic:b0', 'topic:b1', 'topic:b2', 'topic:b3']);
+  assert.equal(canMergeGroup(st12, 'g2'), true, '8+4=12 允许无损合并');
+  const merged = mergeGroupPure(st12, 'g2');
+  assert.equal(leavesOf(merged.root).length, 1);
+  assert.equal(allTabsOf(merged).length, 12);
+  assertInvariants(merged, '8+4 合并后不变量');
+
+  // 单组不可合并
+  assert.equal(canMergeGroup(createInitialPaneLayout(T('a')), 'g1'), false);
+
+  // 界面两处入口均接 canMergeGroup 并展示超限提示
+  const barSrc = read('cv/PaneTabBar.tsx');
+  const moreSrc = read('cv/SplitPaneMoreMenu.tsx');
+  assert.match(barSrc, /canMergeGroup\(split, leaf\.id\)/u);
+  assert.match(barSrc, /合并后会超过 12 张，先关几张再合并/u);
+  assert.match(moreSrc, /disabled=\{!groupActions\.canMerge\}/u);
+  assert.match(moreSrc, /split-more-merge-note/u);
+});
+
+test('A2/M2 阻断回归：点标签与键盘切签走 push 保留浏览器后退，纯切焦/布局改 replace，同地址拖放不重复入栈', () => {
+  const barSrc = read('cv/PaneTabBar.tsx');
+  const chromeSrc = read('cv/SplitChrome.tsx');
+  // activateTab 必须 push（不得传 replace: true）
+  const actMatch = barSrc.match(/const activateTab = useCallback\([\s\S]*?\n\s*\}, \[[^\]]*\]\);/u);
+  assert.ok(actMatch, 'PaneTabBar 须定义 activateTab');
+  assert.match(actMatch[0], /if \(nextUrl\) void nav\(nextUrl\);/u, '点标签地址变化时必须走 push');
+  assert.doesNotMatch(actMatch[0], /replace:\s*true/u, 'activateTab 不得把切签写成 replace');
+
+  // 键盘切签走 push（replace = false）
+  assert.match(barSrc, /if \(act\.type === 'switch'\) \{\s*const res = openTargetInGroup[\s\S]*?syncSplitUrl\(res\.state, false, true\);/u, '键盘切签必须 push 历史');
+  // 纯切焦、临时最大化、拆分继续 replace
+  assert.match(barSrc, /syncSplitUrl\(focusPaneGroup\(leaf\.id\), true\)/u, '点标签栏空位纯切焦保持 replace');
+  assert.match(barSrc, /syncSplitUrl\(toggleMaximizePaneGroup\(leaf\.id\), true\)/u, '临时最大化保持 replace');
+  assert.match(barSrc, /syncSplitUrl\(splitTabFromGroup\(activeTab, leaf\.id, 'right'\), true\)/u, '拆分保持 replace');
+  // 拖放结束按状态同步，地址未变不导航
+  assert.match(barSrc, /onCommitState:\s*\(next: PaneLayoutStateV2\) => syncSplitUrl\(next, false, true\)/u);
+  assert.match(chromeSrc, /if \(nextUrl !== prevUrl\) opts\.onCommitUrl\(nextUrl\);/u);
+});
+
+test('B1–B8、B12、B14 回归：迁移保焦、同组拖转正、满栏插缝、过期 keepId、6px 边沿防抖与菜单命名统一', () => {
+  // B2：旧版 12 张签 + 聚焦窗格页不在其中时，迁移必须用 capTabs 保住聚焦格当前签
+  const old12 = Array.from({ length: 12 }, (_, i) => ({ type: 'topic', key: `t${i}`, title: `T${i}` }));
+  const oldSplit = {
+    mode: 'split',
+    focusedPaneId: 'p1',
+    panes: [
+      { id: 'p1', target: { kind: 'topic', key: 'focus-extra' } },
+      { id: 'p2', target: { kind: 'butler' } },
+    ],
+  };
+  const mig = migratePaneLayoutV1(JSON.stringify(old12), JSON.stringify(oldSplit));
+  assert.ok(mig);
+  const g1 = findLeaf(mig.root, 'g1');
+  assert.equal(g1.tabs.length, MAX_WORK_TABS);
+  assert.equal(g1.activeTabId, 'topic:focus-extra');
+  assert.ok(g1.tabs.some((t) => tabId(t) === 'topic:focus-extra'), '迁移后聚焦格当前签必须留在 12 张里');
+  assertInvariants(mig, 'B2 满 12 张迁移');
+
+  // B3：同组内拖动预览签换序自动转常驻签；beginDock 同步调 promoteWorkTab
+  const stPreview = layout(leaf('g1', [T('a'), T('p', { preview: true }), T('c')], 'topic:p'), 'g1');
+  const movedPreview = dropOnTabBarPure(stPreview, T('p', { preview: true }), 'g1', 0);
+  assert.deepEqual(findLeaf(movedPreview.root, 'g1').tabs.map(tabId), ['topic:p', 'topic:a', 'topic:c']);
+  assert.equal(findLeaf(movedPreview.root, 'g1').tabs[0].preview, undefined, '同组拖动预览签须转正');
+  const barSrc = read('cv/PaneTabBar.tsx');
+  assert.match(barSrc, /const beginDock = \(\): void => \{\s*if \(dockSession\) return;\s*if \(tb\.preview\) promoteWorkTab\(tb\);/u);
+
+  // B5：满 12 张时从侧栏拖新项到缝隙 3，必须先插缝再 capTabs（准确落在 t2 与 t3 之间），且 evictedTabsBetween 检出被挤掉的 t0
+  const full12 = layout(leaf('g1', Array.from({ length: 12 }, (_, i) => T(`k${i}`)), 'topic:k11'), 'g1');
+  const dropped = dropOnTabBarPure(full12, T('brandnew'), 'g1', 3);
+  const ids = findLeaf(dropped.root, 'g1').tabs.map(tabId);
+  assert.equal(ids.length, MAX_WORK_TABS);
+  assert.equal(ids.indexOf('topic:brandnew'), 2, 'k0 被挤掉后 brandnew 应紧邻 k2 与 k3（索引 2）');
+  assert.equal(ids[1], 'topic:k2');
+  assert.equal(ids[3], 'topic:k3');
+  const evicted = evictedTabsBetween(full12, dropped);
+  assert.deepEqual(evicted.map(tabId), ['topic:k0']);
+
+  // B8：closeOtherTabsInGroupPure 对过期 keepId 原样返回，绝不误关整组
+  const stB8 = layout(leaf('g1', [T('a'), T('b')], 'topic:a'), 'g1');
+  assert.equal(closeOtherTabsInGroupPure(stB8, 'g1', 'topic:stale'), stB8);
+
+  // B6：dragHoverAt 在本组标签栏下沿 6px 无操作缝隙内直接返回空，不穿透到底下正文区触发「拆到上方」
+  const prevDoc = globalThis.document;
+  try {
+    const mkRect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+    for (const l of leavesOf(SL.getPaneLayout().root)) SL.closePaneGroup(l.id);
+    SL.openTargetInGroup({ kind: 'topic', key: 'a' }, { preview: false });
+    SL.openTargetInGroup({ kind: 'topic', key: 'b' }, { preview: false });
+    const curState = SL.getPaneLayout();
+    const gid = leavesOf(curState.root)[0].id;
+    const tabA = { dataset: { tabId: 'topic:a' }, getBoundingClientRect: () => mkRect(260, 10, 140, 38) };
+    const tabB = { dataset: { tabId: 'topic:b' }, getBoundingClientRect: () => mkRect(400, 10, 140, 38) };
+    const barEl = {
+      dataset: { tabbarGroup: gid },
+      getBoundingClientRect: () => mkRect(260, 10, 800, 38),
+      querySelector: () => ({ querySelectorAll: () => [tabA, tabB] }),
+    };
+    const bodyEl = { getBoundingClientRect: () => mkRect(260, 48, 800, 700) };
+    const paneEl = {
+      dataset: { paneId: gid },
+      getBoundingClientRect: () => mkRect(260, 10, 800, 738),
+      querySelector: () => bodyEl,
+    };
+    globalThis.document = {
+      querySelectorAll: (sel) => (sel.includes('data-tabbar-group') ? [barEl] : sel.includes('data-pane-id') ? [paneEl] : []),
+    };
+    // 指针在标签栏下沿 +4px（y=52，已进入 body 顶沿但在标签栏 6px 容差带内），且落在 tabA 自身无操作缝隙
+    assert.equal(hitTestTabBar({ kind: 'topic', key: 'a' }, 310, 52), null);
+    const hoverEdge = dragHoverAt({ kind: 'topic', key: 'a' }, 310, 52);
+    assert.equal(hoverEdge.tabInsert, null);
+    assert.equal(hoverEdge.plan, null, '标签栏下沿 6px 无操作缝隙不得穿透成正文拆顶蓝框');
+    assert.equal(hoverEdge.hoverGroupId, null);
+    // 离开下沿 6px 容差带（y=60）才落入正文顶边 28% 拆到上方
+    const hoverBody = dragHoverAt({ kind: 'topic', key: 'a' }, 310, 60);
+    assert.equal(hoverBody.hoverGroupId, gid);
+    assert.equal(hoverBody.hoverZone, 'top');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // B1、B4、B7、B12、B14 源码守卫
+  const moreSrc = read('cv/SplitPaneMoreMenu.tsx');
+  const chromeSrc = read('cv/SplitChrome.tsx');
+  assert.match(moreSrc, /maxHeight:\s*popBox\.maxHeight/u, 'B1 必须把 anchorPop 算出的 maxHeight 挂上浮层');
+  assert.match(moreSrc, /prefer:\s*'below'\s*\|\s*'above'/u, 'B1 下方放不下时优先向上翻');
+  assert.match(barSrc, /pointerActivatedRef\.current = id;[\s\S]{0,120}activateTab\(paneTarget\)/u, 'B4 左键按下即切签防丢点击');
+  assert.match(barSrc, /!nonSplitPage && activeTab && viewportAllowsSplit/u, 'B7 非分屏页隐藏/禁用拆分');
+  assert.match(barSrc, /!nonSplitPage && ctxTab && viewportAllowsSplit/u, 'B7 非分屏页右键菜单禁用拆分');
+  assert.match(chromeSrc, /只有这一张，不能再拆/u, 'B12 拖影提示改用大白话');
+  assert.doesNotMatch(barSrc, /关闭本组/u, 'B14 统一去掉「关闭本组」旧叫法');
+  assert.doesNotMatch(moreSrc, /关闭本组/u, 'B14 统一去掉「关闭本组」旧叫法');
 });

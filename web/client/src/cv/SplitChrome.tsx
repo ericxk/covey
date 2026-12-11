@@ -7,16 +7,20 @@
  */
 import React, { useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import { toast } from 'sonner';
 import { followPointer } from '@client/src/lib/pointerSession';
 import { portalRoot } from './useFloatingPop';
 import {
+  MAX_WORK_TABS,
   MIN_PANE_H,
   MIN_PANE_W,
   clampSplitRatio,
   dragHoverAt,
   dropOnPaneGroup,
   dropOnTabBar,
+  evictedTabsBetween,
   focusedPaneOf,
+  getPaneLayout,
   paneGeometry,
   paneTargetPath,
   resetSplitRatio,
@@ -26,6 +30,7 @@ import {
   useSplitDrag,
   type DropPlan,
   type EdgeZone,
+  type PaneLayoutStateV2,
   type PaneNode,
   type PaneTarget,
   type SashGeometry,
@@ -33,12 +38,21 @@ import {
   type TabInsertTarget,
 } from './splitLayout';
 
+export function notifyEvictedTabs(before: PaneLayoutStateV2, after: PaneLayoutStateV2): void {
+  const evicted = evictedTabsBetween(before, after);
+  if (!evicted.length) return;
+  const name: string = evicted[0].title?.trim() || evicted[0].key;
+  const suffix: string = evicted.length > 1 ? ` 等 ${evicted.length} 张` : '';
+  toast.info(`目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的「${name}」${suffix}`);
+}
+
 /** 启动一次标签 / 侧栏指针拖拽停靠会话：先判标签栏插入线，再判窗格 28% 边缘与中央，松手照同一份判断落下 */
 export function startSplitPointerDrag(opts: {
   target: PaneTarget;
   label: string;
   startX: number;
   startY: number;
+  onCommitState?: (next: PaneLayoutStateV2) => void;
   onCommitUrl?: (url: string) => void;
 }): {
   move: (clientX: number, clientY: number) => void;
@@ -56,17 +70,30 @@ export function startSplitPointerDrag(opts: {
     setSplitDrag({ target: opts.target, label: opts.label, ...hover, clientX, clientY });
   };
 
+  const commitNav = (before: PaneLayoutStateV2, next: PaneLayoutStateV2): void => {
+    notifyEvictedTabs(before, next);
+    if (opts.onCommitState) {
+      opts.onCommitState(next);
+    } else if (opts.onCommitUrl) {
+      const prevUrl: string = paneTargetPath(focusedPaneOf(before).target);
+      const nextUrl: string = paneTargetPath(focusedPaneOf(next).target);
+      if (nextUrl !== prevUrl) opts.onCommitUrl(nextUrl);
+    }
+  };
+
   const finish = (cancelled = false): boolean => {
     setSplitDrag(null);
     if (cancelled) return false;
     if (lastInsert) {
+      const before = getPaneLayout();
       const next = dropOnTabBar(opts.target, lastInsert.groupId, lastInsert.index);
-      if (opts.onCommitUrl) opts.onCommitUrl(paneTargetPath(focusedPaneOf(next).target));
+      commitNav(before, next);
       return true;
     }
     if (!lastPane) return false;
+    const before = getPaneLayout();
     const next = dropOnPaneGroup(opts.target, lastPane.groupId, lastPane.zone);
-    if (opts.onCommitUrl) opts.onCommitUrl(paneTargetPath(focusedPaneOf(next).target));
+    commitNav(before, next);
     return true;
   };
 
@@ -202,7 +229,7 @@ export const SplitDragGhost: React.FC = () => {
       aria-hidden="true"
     >
       <span>{drag.label}</span>
-      {drag.blockedSingle ? <span className="sp-drag-hint">· 仅 1 签不可自拆</span> : null}
+      {drag.blockedSingle ? <span className="sp-drag-hint">· 只有这一张，不能再拆</span> : null}
     </div>,
     portalRoot(),
   );

@@ -102,7 +102,7 @@ import {
   type PaneSlot,
   type PaneTarget,
 } from './splitLayout';
-import { SplitDragGhost, SplitDropOverlay, SplitSashes } from './SplitChrome';
+import { notifyEvictedTabs, SplitDragGhost, SplitDropOverlay, SplitSashes } from './SplitChrome';
 import { GlobalNoteRail } from './GlobalNoteRail';
 // 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
 import './plugins.css';
@@ -736,17 +736,21 @@ const Shell: React.FC = () => {
       setPendingHtmlDrag(null);
       setSplitDrag(null);
       if (!target) return;
+      e.preventDefault();
+      e.stopPropagation();
       const hover = dragHoverAt(target, e.clientX, e.clientY);
       if (hover.tabInsert) {
-        e.preventDefault();
-        e.stopPropagation();
-        syncUrlFromSplit(dropOnTabBar(target, hover.tabInsert.groupId, hover.tabInsert.index));
+        const before = getPaneLayout();
+        const next = dropOnTabBar(target, hover.tabInsert.groupId, hover.tabInsert.index);
+        notifyEvictedTabs(before, next);
+        syncUrlFromSplit(next);
         return;
       }
       if (!hover.hoverGroupId || !hover.hoverZone || !hover.plan) return;
-      e.preventDefault();
-      e.stopPropagation();
-      syncUrlFromSplit(dropOnPaneGroup(target, hover.hoverGroupId, hover.hoverZone));
+      const before = getPaneLayout();
+      const next = dropOnPaneGroup(target, hover.hoverGroupId, hover.hoverZone);
+      notifyEvictedTabs(before, next);
+      syncUrlFromSplit(next);
     };
 
     return {
