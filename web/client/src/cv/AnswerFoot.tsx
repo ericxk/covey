@@ -31,6 +31,7 @@ import { artifactDocPath, artifactRefKey } from './docRoute';
 import { useSplitViewport } from './splitLayout';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { harnessName, isRunning, isWaiting, turnStats } from './lib';
+import { useFold } from './foldMemory';
 import { fmtDur, fmtTok } from './format';
 import { criteriaSummary, deliveryBits } from './deliveryWords';
 import './webops.css';
@@ -149,13 +150,14 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
   const artFold: Fold | null = artifactFold(turn.artifacts);
   const delivBits: string[] = deliveryBits(turn.delivery);
   const crit = criteriaSummary(turn.criteria);
-  const [artOpen, setArtOpen] = useState<boolean | null>(null);
-  const [delivOpen, setDelivOpen] = useState<boolean>(false);
-  const [critOpen, setCritOpen] = useState<boolean>(false);
+  // 产物、交付、完成标准明细开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
+  const [artOpen, setArtOpen] = useFold(`art|${turn.key}`, artFold ? artFold.open : false);
+  const [delivOpen, setDelivOpen] = useFold(`deliv|${turn.key}`, false);
+  const [critOpen, setCritOpen] = useFold(`crit|${turn.key}`, false);
 
   if (!started.length && !artFold && !delivBits.length && !crit.text) return null;
 
-  const artShown: boolean = artFold ? (artOpen ?? artFold.open) : false;
+  const artShown: boolean = artFold ? artOpen : false;
   const hasDelivDetail: boolean = Boolean(turn.delivery?.verified);
   const validArtifacts: ArtifactItem[] = (turn.artifacts ?? []).filter((a: ArtifactItem) => !!a?.name);
   const effectiveTopicKey: string = turn.topic_key || topicKey || '';
@@ -191,7 +193,7 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
               type="button"
               className={`att-chip${delivOpen ? ' on' : ''}`}
               aria-expanded={delivOpen}
-              onClick={() => setDelivOpen((v: boolean) => !v)}
+              onClick={() => setDelivOpen(!delivOpen)}
               title={`自检：${turn.delivery?.verified ?? ''}`}
               data-testid="att-delivery"
             >
@@ -216,7 +218,7 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
             type="button"
             className={`att-chip${critOpen ? ' on' : ''}${crit.unmet ? ' is-warn' : ''}`}
             aria-expanded={critOpen}
-            onClick={() => setCritOpen((v: boolean) => !v)}
+            onClick={() => setCritOpen(!critOpen)}
             data-testid="att-criteria"
           >
             <span className="att-chip-in">

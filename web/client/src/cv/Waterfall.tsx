@@ -239,6 +239,8 @@ export interface ProcessStreamProps {
   collapsible?: boolean;
   /** 旧轮次按需加载完步骤后回传摘要，供外层折叠钮即时刷新步数与耗时 */
   onStepsLoaded?: (summary: { totalSteps: number; toolSec: number }) => void;
+  /** 你手动点开、收起运行中的过程卡时回传：这一轮跑完换成做完的过程块时照你最后的选择开着或收着 */
+  onCardToggle?: (open: boolean) => void;
   footer?: React.ReactNode;
 }
 
@@ -268,6 +270,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   stuck,
   collapsible = false,
   onStepsLoaded,
+  onCardToggle,
   footer,
 }) => {
   const qc = useQueryClient();
@@ -589,6 +592,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     notifyExpandUnfollow();
     setUserToggledCard(true);
     setCardOpen(next);
+    onCardToggle?.(next);
     if (next) revealExpandedSmooth();
   };
   const toggleChapterTools = (id: string, currentlyOpen: boolean): void => {

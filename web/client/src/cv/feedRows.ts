@@ -161,9 +161,10 @@ export function classifyGroup(
     if (!g.agent && g.owner.every((o: TurnView) => isSystemOwner(o))) {
       return systemOwnerRow(g.owner[0], ctx.topicKey);
     }
+    // 有原话的对话块按第一句原话定 key：回答出来以后不换，不然你刚说的那句整轮重挂（图重取、展开态复位）
     return {
       kind: 'dialog',
-      key: g.agent?.key ?? `o:${g.owner[0].key}`,
+      key: `o:${g.owner[0].key}`,
       group: g,
       autoReport: false,
       at,
@@ -474,6 +475,48 @@ export function buildFeedRows(groups: readonly Group[], ctx: FeedRowContext): Fe
   }
   flush();
   return out;
+}
+
+/**
+ * 动态组的 key 沿用上一次画的那个组：组的 key 按第一条定（cl:第一条），可第一条会变——贴底跟随时来了新动态，
+ * 末屏窗口起点往后挪一组；回底裁剪；并组边界前后挪。第一条一换 key 就变，React 把整组卸掉重挂，展开态跟着丢，
+ * 看着是“闪一下自己折起来”。新画的组只要和上一次的某个动态组有同一条，就沿用那个组的 key；一个旧 key 只给一个新组，
+ * 认不出来的照旧用自己第一条，和别的组撞了再往后找没人用的。
+ */
+export function keepClusterKeys(prev: readonly FeedRow[] | null, next: FeedRow[]): FeedRow[] {
+  if (!prev?.length) return next;
+  const was = new Map<string, string>();
+  for (const r of prev) {
+    if (r.kind !== 'cluster') continue;
+    for (const item of r.items) was.set(item.key, r.key);
+  }
+  if (!was.size) return next;
+  const taken = new Set<string>();
+  const kept: (string | null)[] = next.map((r: FeedRow): string | null => {
+    if (r.kind !== 'cluster') return null;
+    for (const item of r.items) {
+      const k: string | undefined = was.get(item.key);
+      if (k && !taken.has(k)) {
+        taken.add(k);
+        return k;
+      }
+    }
+    return null;
+  });
+  let changed = false;
+  const out: FeedRow[] = next.map((r: FeedRow, i: number): FeedRow => {
+    if (r.kind !== 'cluster') return r;
+    let key: string | null = kept[i];
+    if (key === null) {
+      const own: string[] = [r.key, ...r.items.map((item: ActRowItem) => `cl:${item.key}`)];
+      key = own.find((k: string) => !taken.has(k)) ?? `${r.key}#${i}`;
+      taken.add(key);
+    }
+    if (key === r.key) return r;
+    changed = true;
+    return { ...r, key };
+  });
+  return changed ? out : next;
 }
 
 /** 判断某行是否包含目标高亮序号或协作 key（用于动态组自动展开） */

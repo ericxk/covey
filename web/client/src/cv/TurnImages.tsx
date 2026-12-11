@@ -64,18 +64,21 @@ const avatarPool = createImagePool<[string, Size]>({
 });
 
 /** 一张图的 blob: 地址、“再试一次”和解码出错时清缓存重拉；`on` 为 false 时先不取（还没滚到眼前）。
- *  挂载期间持有绑定具体缓存条目的租约句柄，绝不被容量上限或同 key 破图失效误伤；卸载后归还对应条目引用。 */
+ *  挂载期间持有绑定具体缓存条目的租约句柄，绝不被容量上限或同 key 破图失效误伤；卸载后归还对应条目引用。
+ *  缓存池里已经取到的图（进二级页再回来、窗口挪动后重挂）第一帧就画，不等滚到眼前、不先空一格。 */
 function useImage(
   id: string | undefined,
   v: Size,
   on = true,
   targetPool: typeof pool = pool,
 ): [Got | null, () => void, () => void] {
-  const [got, setGot] = useState<Got | null>(null);
+  const hit: Got | null = id ? targetPool.peek(`${id}:${v}`) : null;
+  const active: boolean = on || hit !== null;
+  const [got, setGot] = useState<Got | null>(hit);
   const [round, setRound] = useState<number>(0);
   const curUrlRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!id || !on) {
+    if (!id || !active) {
       curUrlRef.current = undefined;
       return undefined;
     }
@@ -91,8 +94,9 @@ function useImage(
       lease = null;
       cur.release();
     };
-    curUrlRef.current = undefined;
-    setGot(null);
+    const cached: Got | null = targetPool.peek(key);
+    curUrlRef.current = cached && typeof cached === 'object' ? cached.url : undefined;
+    setGot(cached);
     const go = (): void => {
       const prevLease = lease;
       const nextLease: ImageLease = targetPool.acquire(key, id, v);
@@ -124,14 +128,14 @@ function useImage(
       if (timer) clearTimeout(timer);
       drop();
     };
-  }, [id, v, on, round, targetPool]);
+  }, [id, v, active, round, targetPool]);
   const again = useCallback((): void => setRound((r: number) => r + 1), []);
   const onBroken = useCallback((): void => {
     if (!id) return;
     targetPool.invalidate(`${id}:${v}`, curUrlRef.current);
     setRound((r: number) => r + 1);
   }, [id, v, targetPool]);
-  return [id ? got : 'gone', again, onBroken];
+  return [id ? (got ?? hit) : 'gone', again, onBroken];
 }
 
 

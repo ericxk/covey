@@ -55,6 +55,19 @@ export interface SandboxCanvasProps {
   readOnly?: boolean;
 }
 
+/** 量到过的画布高度按“哪个话题哪一轮第几个画布”记在内存里：重挂时按它占位，不先按 300px 画再撑开（最多记 HEIGHT_KEPT 个，旧的先丢） */
+const HEIGHT_KEPT = 200;
+const measuredHeights = new Map<string, number>();
+const rememberHeight = (key: string, h: number): void => {
+  measuredHeights.delete(key);
+  measuredHeights.set(key, h);
+  while (measuredHeights.size > HEIGHT_KEPT) {
+    const oldest: string | undefined = measuredHeights.keys().next().value;
+    if (oldest === undefined) break;
+    measuredHeights.delete(oldest);
+  }
+};
+
 export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   canvas,
   caption,
@@ -100,7 +113,10 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
   }, [standalone, canvas.pick, pick, canvasStates.length]);
 
   const [stateIdx, setStateIdx] = useState<number>(initialIdx);
-  const [height, setHeight] = useState<number>(CANVAS_DEFAULT_HEIGHT);
+  const heightKey: string = turnKey ? `${standalone ? 's' : 'i'}|${topicKey ?? ''}|${turnKey}|${canvasIdx}` : '';
+  const [height, setHeight] = useState<number>(() => (heightKey ? measuredHeights.get(heightKey) : undefined) ?? CANVAS_DEFAULT_HEIGHT);
+  const heightKeyRef = useRef<string>(heightKey);
+  heightKeyRef.current = heightKey;
   const [selected, setSelected] = useState<SelectedCanvasItem | null>(null);
   const [scriptError, setScriptError] = useState<boolean>(false);
   const [navBlocked, setNavBlocked] = useState<boolean>(false);
@@ -294,7 +310,9 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
         }
         case 'resize': {
           const maxH: number = standalone ? 2400 : CANVAS_MAX_INLINE_HEIGHT;
-          setHeight(Math.max(CANVAS_MIN_HEIGHT, Math.min(maxH, msg.height)));
+          const h: number = Math.max(CANVAS_MIN_HEIGHT, Math.min(maxH, msg.height));
+          setHeight(h);
+          if (heightKeyRef.current) rememberHeight(heightKeyRef.current, h);
           break;
         }
         case 'select': {

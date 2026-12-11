@@ -5,7 +5,7 @@ import type { Location } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ROOM_PAGE, ROOM_PAGE_PHONE, TURNS_PAGE, TURNS_PAGE_PHONE } from '@client/src/api/workbench';
 import { loadOlderRoom, loadOlderTurns, turnsKey, type OlderLoadStatus, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
-import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
+import { getFeedWin, getScroll, setFeedWin } from '@client/src/lib/conv-store';
 import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
 import * as U from './unread';
@@ -73,8 +73,8 @@ export function shouldTrimFeedWindow(p: TrimWindowInput): boolean {
   return nextStart > p.start;
 }
 export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, shouldAutoLoadOlder };
-/** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
-export const groupKey = (g: Group): string => (g.agent ? g.agent.key : `o:${g.owner[0]?.key ?? ''}`);
+/** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组）：有原话按第一句原话，回答出来以后不换（和 feedRows 对话块的 key 一致） */
+export const groupKey = (g: Group): string => (g.owner.length ? `o:${g.owner[0].key}` : (g.agent?.key ?? ''));
 
 export interface HlTarget {
   seq: number;
@@ -154,7 +154,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
 }) {
   // -- 末屏窗口化：首帧轻绘，下一帧扩窗到电脑 24 组 / 手机 8 组，往上滚近顶部自动续载并锚定阅读位置 ----------------------
   const saved: number | undefined = getFeedWin(topicKey);
-  const [win, setWinState] = useState<number>(() => saved ?? (desktop ? FEED_WINDOW_FIRST : FEED_WINDOW_PHONE_FIRST));
+  // 上次读到一半离开（手机进二级页再回来整页重挂）：第一帧就按整窗画。先画少几组的话，按上次记的滚动位置落下去
+  // 内容不够高会先夹到底露出最新几条，下一帧扩窗后再跳回原处；够高也会停偏几组
+  const [win, setWinState] = useState<number>(() => {
+    if (saved !== undefined) return saved;
+    const resumeMid: boolean = getScroll(topicKey)?.bottom === false;
+    if (desktop) return resumeMid ? FEED_WINDOW : FEED_WINDOW_FIRST;
+    return resumeMid ? FEED_WINDOW_PHONE : FEED_WINDOW_PHONE_FIRST;
+  });
   const setWin = (f: number | ((w: number) => number)): void => setWinState((w: number) => {
     const n: number = typeof f === 'function' ? f(w) : f;
     setFeedWin(topicKey, n);
@@ -162,6 +169,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   });
   // 大厅第一次进来停在未读分界线上：分界线所在的那组要在窗口里
   const lineIdx: number = hall && anchor ? groups.findIndex((g: Group) => g.agent?.key === (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? '')) : -1;
+  // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）。
+  // 在这次渲染里就补上：放到提交以后的 effect 里补，中间那次提交已经把最上面几组卸掉了，补回来是新挂的，图重取、展开态复位、锚点丢
+  const [lenWas, setLenWas] = useState<number>(groups.length);
+  if (lenWas !== groups.length) {
+    setLenWas(groups.length);
+    const d: number = groups.length - lenWas;
+    if (lenWas > 0 && d > 0 && computeFeedStart(groups.length, win, lineIdx) > 0 && !fs.current.follow) setWin(win + d);
+  }
   const start: number = computeFeedStart(groups.length, win, lineIdx);
   const shown: Group[] = useMemo(() => (start ? groups.slice(start) : groups), [groups, start]);
   const canEarlier: boolean = start > 0 || older;
@@ -309,15 +324,6 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     });
   };
   const retryOlder = (): void => earlier(true);
-  // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）
-  const lenWas = useRef<number>(groups.length);
-  useLayoutEffect(() => {
-    const prev: number = lenWas.current;
-    const d: number = groups.length - prev;
-    lenWas.current = groups.length;
-    if (prev > 0 && d > 0 && start > 0 && !fs.current.follow) setWin((w: number) => w + d);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groups.length]);
   const firstShown: string = shown[0] ? groupKey(shown[0]) : '';
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;

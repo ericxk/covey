@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
+import { useFold } from './foldMemory';
 import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
 import { Md } from './Md';
@@ -201,8 +202,9 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const snapLive: boolean = useSnapshotLive();
   const live: boolean = turn.status === 'running';
   const now: number = useTick(live ? 1000 : 0);
-  const [open, setOpen] = useState<boolean>(false);
-  const [whole, setWhole] = useState<boolean>(false);
+  // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
+  const [open, setOpen] = useFold(`proc|${turn.key}`, false);
+  const [whole, setWhole] = useFold(`whole|${turn.key}`, false);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   useEffect(() => {
     setLoadedMeta(null);
@@ -267,7 +269,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         : canLoadOlderSteps
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
-  const toggleProcess = useCallback((): void => setOpen((v: boolean) => !v), []);
+  const toggleProcess = useCallback((): void => setOpen(!open), [open, setOpen]);
   const processEntry = useMemo(
     () => (chip ? { label: processLabel, open, onToggle: toggleProcess } : undefined),
     [chip, processLabel, open, toggleProcess],
@@ -310,7 +312,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             <button
               type="button"
               className="stopped-slim-toggle"
-              onClick={() => setOpen((v: boolean) => !v)}
+              onClick={() => setOpen(!open)}
               aria-expanded={open}
               data-testid="stopped-slim-toggle"
             >
@@ -410,6 +412,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           liveEtaTip={liveEta?.tip || undefined}
           stuck={!!liveNote?.stuck}
           collapsible={true}
+          onCardToggle={setOpen}
         />
       ) : null}
       {turn.body && !live && !hideBody ? (

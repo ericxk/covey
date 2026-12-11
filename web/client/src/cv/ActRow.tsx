@@ -4,7 +4,7 @@
  * 系统自动触发、专项进出、协作往返与回执、其他事件），以及相邻 >=2 条非对话条目自动合并的动态组。
  * 转交回执完整保留原始换行正文与下方可点专项/话题去向小卡。
  */
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
 import type { CollabView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -14,6 +14,7 @@ import { AnswerFoot, TurnAttachments } from './AnswerFoot';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { receiptOf, type QuoteRef } from './collab';
 import { clusterTimeText, rowMatchesTarget, type ActRowItem, type ClusterRow } from './feedRows';
+import { useFold, useFoldAny, useFoldScope } from './foldMemory';
 import { fmtDur, shortWhen } from './format';
 import { turnStats } from './lib';
 import { Md } from './Md';
@@ -95,18 +96,22 @@ export const ActRow = React.memo(function ActRow({
   const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
   const t: RoomTurn = item.turn;
-  const [open, setOpen] = useState<boolean>(hl);
-  const [everOpen, setEverOpen] = useState<boolean>(hl);
-  const [autoOpen, setAutoOpen] = useState<boolean>(hl);
-  const [procOpen, setProcOpen] = useState<boolean>(false);
+  // 展开态记在本页（cv/foldMemory.ts）：这一行因为轮询、窗口挪动、并组拆组重挂以后照旧开着
+  const fold = useFoldScope();
+  const [open, setOpenStored] = useFold(`act|${t.key}`, hl);
+  const [everOpen, setEverOpen] = useState<boolean>(open);
+  if (open && !everOpen) setEverOpen(true);
+  const [procOpen, setProcOpen] = useFold(`proc|${t.key}`, false);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
-  if (hl && !autoOpen) {
-    setAutoOpen(true);
-    if (!everOpen) setEverOpen(true);
-    if (!open) setOpen(true);
-  } else if (!hl && autoOpen) {
-    setAutoOpen(false);
-  }
+  // 定位高亮点开的也记下来：3 秒后高亮撤掉不收回去
+  useLayoutEffect(() => {
+    if (hl) setOpenStored(true);
+  }, [hl, setOpenStored]);
+  const setOpen = (v: boolean): void => {
+    setOpenStored(v);
+    // 单独一行时点开的，以后和旁边的动态并成一组，那一组也开着，不把你开着的这条收进折起的组里
+    if (!inCluster) fold?.set(`cl|${t.key}`, v);
+  };
   const onStepsLoaded = useCallback((summary: { totalSteps: number; toolSec: number }): void => {
     setLoadedMeta((prev) => (
       prev && prev.totalSteps === summary.totalSteps && Math.round(prev.toolSec) === Math.round(summary.toolSec)
@@ -233,7 +238,7 @@ export const ActRow = React.memo(function ActRow({
         data-topic-key={t.topic_key || undefined}
         data-testid="lead-wake"
       >
-        <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen((v: boolean) => !v)}>
+        <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
           <span className="act-lbl short">调度</span>
           <span className="act-first">{line}</span>
@@ -288,7 +293,7 @@ export const ActRow = React.memo(function ActRow({
           ? `进展 ${progressNotesCount}${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`
           : `查看执行过程${elapsed ? ` · ${fmtDur(elapsed)}` : ''}`;
     const processEntry = hasProcess
-      ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen((v: boolean) => !v) }
+      ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen(!procOpen) }
       : undefined;
     const livePreview: string = liveTopic?.running?.step_label
       || liveTopic?.progress?.phase
@@ -312,10 +317,7 @@ export const ActRow = React.memo(function ActRow({
               aria-expanded={open}
               aria-label={isRelay && topic?.number ? `T${topic.number} ${title}` : title}
               data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
-              onClick={() => {
-                setEverOpen(true);
-                setOpen((v: boolean) => !v);
-              }}
+              onClick={() => setOpen(!open)}
             >
               {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
               <span className="act-av">
@@ -419,7 +421,7 @@ export const ActRow = React.memo(function ActRow({
         data-testid="act-system"
       >
         {sys.hasMore ? (
-          <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen((v: boolean) => !v)}>
+          <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
             <span className="act-lbl short">{sys.label}</span>
             <span className="act-first">{sys.summary}</span>
@@ -511,12 +513,26 @@ export const ActCluster = React.memo(function ActCluster({
         ? `c:${focusCollab}`
         : '';
   const hasTarget: boolean = matchPending || matchHl;
-  const [open, setOpen] = useState<boolean>(hasTarget);
+  // 开没开按组里每一条记在本页（cv/foldMemory.ts）：组的第一条被挤出窗口、单条并成组、组被拆开以后都认得出这是你开过的
+  const ids: string[] = useMemo(() => cluster.items.map((item: ActRowItem) => `cl|${item.key}`), [cluster.items]);
+  const [stored, setStored] = useFoldAny(ids);
+  const [targetOpen, setTargetOpen] = useState<boolean>(hasTarget);
   const [openedFor, setOpenedFor] = useState<string>(targetSig);
   if (targetSig && targetSig !== openedFor) {
     setOpenedFor(targetSig);
-    if (!open) setOpen(true);
+    if (!targetOpen) setTargetOpen(true);
   }
+  // 定位命中当帧就展开（布局后马上滚到子行），画之前记成开，之后和你自己点开的一样
+  useLayoutEffect(() => {
+    if (!targetOpen) return;
+    setStored(true);
+    setTargetOpen(false);
+  }, [targetOpen, setStored]);
+  const open: boolean = targetOpen || stored === true;
+  // 开着时新并进来的条目也记成开：最早那几条以后被挤出窗口，剩下的还认得出这一组开着
+  useEffect(() => {
+    if (open) setStored(true);
+  }, [open, ids, setStored]);
 
   const timeRange: string = clusterTimeText(cluster.fromAt, cluster.toAt, now);
   return (
@@ -529,7 +545,7 @@ export const ActCluster = React.memo(function ActCluster({
         type="button"
         className="act-cl-head"
         aria-expanded={open}
-        onClick={() => setOpen((v: boolean) => !v)}
+        onClick={() => setStored(!open)}
       >
         {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
         <span className="act-cl-sum">{cluster.summary}</span>

@@ -90,7 +90,8 @@ import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, 
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
-import { buildFeedRows, rowHasTurnKey, rowMatchesTarget, type FeedRow } from './feedRows';
+import { buildFeedRows, keepClusterKeys, rowHasTurnKey, rowMatchesTarget, type FeedRow } from './feedRows';
+import { FoldContext, foldScope, type FoldScope } from './foldMemory';
 import { ActCluster, ActRow } from './ActRow';
 import { artifactRefKey } from './docRoute';
 import { registerArtifactMeta } from './docCache';
@@ -497,10 +498,16 @@ export const Conversation: React.FC<{
     topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, scrollCause, quietFor, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
-  const feedRows: FeedRow[] = useMemo(
-    () => buildFeedRows(shown, { mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }),
-    [shown, mode, room, topicKey, butlerKey, snap, collabMap, replyMap],
-  );
+  // 动态组沿用上一次的 key（feedRows.keepClusterKeys）：窗口起点后挪、并组边界前后挪时整组不重挂、不折起
+  const prevFeedRows = useRef<FeedRow[] | null>(null);
+  const feedRows: FeedRow[] = useMemo(() => {
+    const kept: FeedRow[] = keepClusterKeys(prevFeedRows.current, buildFeedRows(shown, { mode, room, topicKey, butlerKey, snap, collabs: collabMap, replyMap }));
+    prevFeedRows.current = kept;
+    return kept;
+  }, [shown, mode, room, topicKey, butlerKey, snap, collabMap, replyMap]);
+  // 你点开、收起的动态组、单条动态、执行过程、产物明细按页记住（cv/foldMemory.ts）：重挂、进二级页再回来都照旧
+  const foldPage: string = `${isActivityRoom ? 'activity' : roomKind}:${topicKey}`;
+  const fold: FoldScope = useMemo(() => foldScope(foldPage), [foldPage]);
   const lastOwnerKey: string | null = useMemo(() => {
     for (let i = feedRows.length - 1; i >= 0; i -= 1) {
       const r: FeedRow = feedRows[i];
@@ -1151,6 +1158,7 @@ export const Conversation: React.FC<{
   return (
     <TurnActionsCtx.Provider value={turnActions}>
     <NoteExcerptCtx.Provider value={noteExcerptCtxValue}>
+    <FoldContext.Provider value={fold}>
     <div className={`conv${sceneCls}`}>
       {head}
       <div className={`feedwrap${livePill ? ' has-pill' : ''}${livePill && !ownHasRunningTurn ? ' pill-pin' : ''}`}>
@@ -1562,6 +1570,7 @@ export const Conversation: React.FC<{
         </Suspense>
       ) : null}
     </div>
+    </FoldContext.Provider>
     </NoteExcerptCtx.Provider>
     </TurnActionsCtx.Provider>
   );

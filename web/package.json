@@ -68,6 +68,7 @@
     "test:room": "node --import ./scripts/alias.mjs --test scripts/room.test.mjs",
     "test:stale-own": "node --import ./scripts/alias.mjs --test scripts/stale-own-turns.test.mjs",
     "test:feedrows": "node --import ./scripts/alias.mjs --test scripts/feed-rows.test.mjs",
+    "test:feedfold": "node --import ./scripts/alias.mjs --test scripts/feed-fold.test.mjs",
     "test:tidy": "node --test scripts/tidy-panel.test.mjs",
     "test:assist": "node --import ./scripts/alias.mjs --test scripts/assist-recent.test.mjs",
     "test:settings-search": "node --import ./scripts/alias.mjs --test scripts/settings-search.test.mjs",

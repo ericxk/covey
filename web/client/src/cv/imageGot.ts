@@ -65,6 +65,8 @@ interface PoolEntry {
   queued: boolean;
   evicted: boolean;
   url?: string;
+  /** 取到并留在表里的图：重挂时同步拿来画，不先空一帧 */
+  ready?: Got;
   promise: Promise<ImageFetchResult>;
   cancelQueued?: () => void;
 }
@@ -77,6 +79,8 @@ export interface ImageLease {
 
 export interface ImagePool<Args extends unknown[]> {
   acquire: (key: string, ...args: Args) => ImageLease;
+  /** 表里已经取到的图（blob 地址还在），没有是 null：组件重挂时第一帧就画它，不先空一格再出图 */
+  peek: (key: string) => Got | null;
   invalidate: (key: string, badUrl?: string) => void;
   stats: () => { size: number; active: number; queued: number; inFlight: number };
 }
@@ -171,6 +175,7 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
             if (isCurrent || entry.refs > 0) {
               // 仍在表内或已被摘除但仍有旧持有者等待渲染：挂在条目上，等引用归零后再吊销
               entry.url = res.got.url;
+              entry.ready = res.got;
               // 若请求 full 拿到的是服务端临时回退的 thumb，从表内摘除使下次请求能重新拉真原图，但保留当前 lease 安全展示
               if (res.fallbackThumb && isCurrent) {
                 entries.delete(key);
@@ -212,6 +217,11 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     return makeLease(entry);
   };
 
+  const peek = (key: string): Got | null => {
+    const entry: PoolEntry | undefined = entries.get(key);
+    return entry && !entry.evicted && entry.url && entry.ready ? entry.ready : null;
+  };
+
   const invalidate = (key: string, badUrl?: string): void => {
     const entry = entries.get(key);
     if (!entry) return;
@@ -236,5 +246,5 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     return { size: entries.size, active, queued: queue.length, inFlight };
   };
 
-  return { acquire, invalidate, stats };
+  return { acquire, peek, invalidate, stats };
 }
