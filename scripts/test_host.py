@@ -9,8 +9,9 @@ checkout it tests with); standard library only.
 - ``pyc_cache(checkout)``: a directory on /dev/shm for the compiled files of one checkout's test processes
   (``python3 -X pycache_prefix=DIR``), None where /dev/shm is no writable tmpfs. Importing a test module
   compiled from source takes 2.7-3.5 s on the NAS, from compiled files ~0.7 s; the service and its releases still run
-  with -B, so this cache is for tests only. On the way it removes the directories of checkouts that are gone, of
-  checkouts unused for IDLE_DAYS and any older than MAX_DAYS (what a long-lived checkout piled up).
+  with -B, so this cache is for tests only. Python's own library is compiled once for all checkouts (LIBRARY,
+  linked from each). On the way it removes the directories of checkouts that are gone, of checkouts unused for
+  IDLE_DAYS and any older than MAX_DAYS (what a long-lived checkout piled up).
 - ``cache_writes(roots)``: in a test process started with that prefix (and -B), write compiled files there for
   sources under ``roots`` (the checkouts and Python's own library), not for one changed in the last FRESH seconds.
 - ``slot()``: one of SLOTS slots every test process of the machine takes while it runs (topics' own runs, the
@@ -46,6 +47,7 @@ FRESH = 10  # Seconds: a compiled file keeps its source's mtime in whole seconds
 IDLE_DAYS, MAX_DAYS = 3, 7  # A cache unused this long goes; a cache older than MAX_DAYS starts over.
 ALLOWED: set[str] = set()  # cache_writes(): the directories (each ending in a separator) whose sources it caches.
 MARKER = "checkout"  # In each cache directory: the checkout's path; its mtime is when a run last used it.
+LIBRARY = "library"  # The compiled files of Python's own library, one copy for every checkout (each links to it).
 
 
 def cores() -> int:
@@ -92,8 +94,32 @@ def pyc_cache(checkout) -> Path | None:
     if not marker.exists():
         (folder / "created").touch()
     marker.write_text(f"{checkout}\n")  # Its mtime: used now.
+    share_library(root, folder)
     sweep(root, folder)
     return folder
+
+
+def share_library(root, folder) -> None:
+    """Point the library roots under ``folder`` at one shared copy (root/LIBRARY): the standard library's and the
+    installed packages' compiled files are the same for every checkout (~60 MB a checkout otherwise)."""
+    library = root / LIBRARY
+    library.mkdir(exist_ok=True)
+    if not (library / "created").exists():
+        (library / "created").touch()
+    linked: list[str] = []
+    for path in library_roots():
+        if any(path.startswith(os.path.join(done, "")) for done in linked):
+            continue  # Inside a root linked already (site-packages under the standard library).
+        linked.append(path)
+        target, link = library / path.lstrip(os.sep), folder / path.lstrip(os.sep)
+        target.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            continue
+        if link.is_dir():  # Made before the library was shared: its files go, the link takes its place.
+            shutil.rmtree(link, ignore_errors=True)
+        link.parent.mkdir(parents=True, exist_ok=True)
+        with contextlib.suppress(FileExistsError):  # Another run linked it just now.
+            link.symlink_to(target)
 
 
 def sweep(root, keep) -> None:
@@ -101,7 +127,7 @@ def sweep(root, keep) -> None:
     older than MAX_DAYS; one moved aside by a sweep that did not finish goes too."""
     now = time.time()
     for folder in root.iterdir():
-        if folder == keep or not folder.is_dir():
+        if folder in (keep, root / LIBRARY) or not folder.is_dir():
             continue
         try:
             if folder.name.startswith(".gone-"):
@@ -123,16 +149,18 @@ def sweep(root, keep) -> None:
         except OSError:
             continue
         shutil.rmtree(aside, ignore_errors=True)
-    with contextlib.suppress(FileNotFoundError):  # Made by another run that has not marked it yet.
-        if (keep / "created").stat().st_mtime < now - MAX_DAYS * 86400:
-            restart(keep)
+    for folder in (keep, root / LIBRARY):  # In use: emptied in place when older than MAX_DAYS.
+        with contextlib.suppress(FileNotFoundError):  # Made by another run that has not marked it yet.
+            if (folder / "created").stat().st_mtime < now - MAX_DAYS * 86400:
+                restart(folder)
 
 
 def restart(folder) -> None:
-    """Empty a cache older than MAX_DAYS in place (a run may be reading it: files go, the directory stays)."""
+    """Empty a cache older than MAX_DAYS in place (a run may be reading it: files go, the directory stays; links
+    to the shared library go, not what they point at)."""
     for child in folder.iterdir():
         if child.name != MARKER:
-            if child.is_dir():
+            if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child, ignore_errors=True)
             else:
                 child.unlink(missing_ok=True)

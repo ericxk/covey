@@ -136,6 +136,20 @@ class CacheFolderTest(unittest.TestCase):
         self.assertEqual(test_host.pyc_cache(one), first)
         self.assertNotEqual(test_host.pyc_cache(two), first)
 
+    def test_python_s_own_library_is_compiled_once_for_every_checkout(self):
+        one, two = self.root / "one", self.root / "two"
+        one.mkdir()
+        two.mkdir()
+        library = test_host.library_roots()[0].lstrip(os.sep)
+        first, second = test_host.pyc_cache(one), test_host.pyc_cache(two)
+        shared = test_host.cache_root() / test_host.LIBRARY / library
+        self.assertTrue((first / library).is_symlink())
+        self.assertEqual(((first / library).resolve(), (second / library).resolve()), (shared.resolve(),) * 2)
+        (first / library / "x.cpython-312.pyc").write_text("x")
+        self.assertTrue((second / library / "x.cpython-312.pyc").exists())
+        test_host.restart(first)  # The link goes, the shared copy stays.
+        self.assertTrue((shared / "x.cpython-312.pyc").exists())
+
     def test_gone_idle_and_old_caches_go_and_an_old_own_one_starts_over(self):
         here = self.root / "here"
         here.mkdir()
@@ -147,8 +161,9 @@ class CacheFolderTest(unittest.TestCase):
         aside.mkdir()
         os.utime(aside, (time.time() - 7200, time.time() - 7200))
         keep = self.folder("keep", here, created=test_host.MAX_DAYS + 1)
+        self.folder(test_host.LIBRARY, "", used=test_host.IDLE_DAYS + 1)  # Shared: never idle, emptied when old.
         test_host.sweep(test_host.cache_root(), keep)
-        self.assertEqual(sorted(path.name for path in test_host.cache_root().iterdir()), ["keep", "live"])
+        self.assertEqual(sorted(path.name for path in test_host.cache_root().iterdir()), ["keep", "library", "live"])
         self.assertEqual(sorted(path.name for path in keep.iterdir()), ["checkout", "created"])
         self.assertGreater((keep / "created").stat().st_mtime, time.time() - 60)
 
