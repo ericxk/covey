@@ -50,7 +50,9 @@ LOG = logging.getLogger(__name__)
 
 MAX_KEPT = 256  # Values kept at most (one per kind and data home): past it the oldest goes.
 UNREAD = ("unread",)  # Noted for a file whose read failed: never a stamp, so the value is built again at its next use.
-STAT_WAIT_SECONDS = 0.25  # How long a use waits for its files' stats: past it the disk is stuck and the value kept is used.
+STAT_WAIT_SECONDS = 1.0  # How long a use waits for its files' stats: past it the disk is stuck and the value kept is used.
+# Not shorter: with 0.25 s, sixteen stats in half an hour went past it (2026-12-12), none past 2 s (no slow-stat log),
+# most in the minutes after the Bridge started while its threads were busy; each handed out a kept value for nothing.
 STAT_THREADS = 4  # Stat threads at most: one stuck file holds one of them, the others go on with the rest.
 STAT_IDLE_SECONDS = 0.5  # A stat thread with nothing to stat for this long ends (the next use starts one again).
 
