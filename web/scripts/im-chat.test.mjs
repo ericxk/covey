@@ -1046,6 +1046,22 @@ test('居中系统消息条折叠、话题群模型解析、普通群话题根�
   assert.equal(IM.isTopicRootMessage(rows[2].message), true);
   assert.deepEqual(rows[2].message.threadPreviewAvatars, ['av1', 'av2']);
 
+  // 1b) 普通群话题根下内联的回复预览：宿主给的是平铺 sender_name / avatar_key，不能退成「成员」
+  const flatPreview = IM.parseImMessagesResult({
+    messages: [
+      {
+        msg_id: 'm3', sender: { id: 'u2', name: '张骞', kind: 'user' }, msg_type: 'text', text: '根', thread_id: 'm3',
+        thread_msg_type: 1, reply_count: 2, created_at: baseTs + 30,
+        thread_preview: [
+          { msg_id: 'r1', sender_name: '我', text: '收到', created_at: baseTs + 31 },
+          { msg_id: 'r2', sender_name: '豆包工作', avatar_key: 'av_bot', text: '结论如下', created_at: baseTs + 32 },
+        ],
+      },
+    ],
+  }).messages[0].threadPreview;
+  assert.deepEqual(flatPreview.map((r) => r.sender.name), ['我', '豆包工作']);
+  assert.equal(flatPreview[1].sender.avatarKey, 'av_bot');
+
   // 2) 话题群卡片流解析、按 threadPos 排序与合并、以及抽屉详情解析
   const parsedThreads = IM.parseImThreadsResult({
     chat_id: 'c_topic',

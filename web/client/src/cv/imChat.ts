@@ -1481,15 +1481,16 @@ function normalizeThreadPreviewReply(raw: unknown): ImThreadPreviewReply | null 
   const text: string = typeof o.text === 'string' ? o.text : '';
   if (!msgId && !text) return null;
   const threadPos: number = Math.max(0, Math.floor(asNum(o.thread_pos) ?? 0));
+  // 话题列表的 preview_replies 带嵌套 sender；消息上的 thread_preview 经宿主整理后是平铺的 sender_name / avatar_key
   return {
     msgId: msgId || `prev_${threadPos}`,
     threadPos,
     sender: {
       id: asStr(s.id),
-      name: asStr(s.name) || (asBool(s.is_self) ? '我' : '成员'),
+      name: asStr(s.name) || asStr(o.sender_name) || (asBool(s.is_self) ? '我' : '成员'),
       kind: senderKind,
       isSelf: asBool(s.is_self),
-      avatarKey: asStr(s.avatar_key),
+      avatarKey: asStr(s.avatar_key) || asStr(o.avatar_key),
     },
     text,
     msgType,
