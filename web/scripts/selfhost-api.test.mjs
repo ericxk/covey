@@ -4045,3 +4045,58 @@ test('二轮提速端到端：images/batch、缩略图缓存、full?wait=5 唤�
   assert.equal(s2.full_refresh, false);
   assert.deepEqual(s2.chat_ids, ['c_b']);
 });
+
+test('取缩略图（T2048）：传上来的进内存、取时标 img;desc=memory；放不进内存的一批同时取合批查库、重复的共用一次；到点失效回 410，查重延期的跟着延', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const up = (id, data, expiresAt) => open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { id, v: 'thumb', mime: 'image/webp', w: 96, h: 96, expires_at: expiresAt, data: data.toString('base64') },
+  });
+  const hour = Math.floor(Date.now() / 1000) + 3600;
+
+  // 1) 小缩略图传上来就进内存：取它不查库
+  const small = Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00', 'binary');
+  const memId = 'e2048000000000000000000000000001';
+  assert.equal((await up(memId, small, hour)).status < 300, true);
+  const hit = await api(`/api/images/${memId}?v=thumb`, { cookie });
+  assert.equal(hit.status, 200);
+  assert.match(hit.headers.get('server-timing') || '', /img;desc=memory/u);
+  assert.ok((hit.headers.get('cache-control') || '').includes('immutable'));
+  assert.deepEqual(Buffer.from(await hit.arrayBuffer()), small);
+
+  // 2) 超过单图缓存上限（256 KiB）的缩略图不进内存：6 张加 2 个重复同时取，都对，都从库里拿
+  const bigIds = Array.from({ length: 6 }, (_, i) => `e20480000000000000000000000001${String(i).padStart(2, '0')}`);
+  const bigOf = (i) => Buffer.alloc(300 * 1024, 0x40 + i);
+  for (const [i, id] of bigIds.entries()) assert.equal((await up(id, bigOf(i), hour)).status < 300, true);
+  const wanted = [...bigIds, bigIds[0], bigIds[3]];
+  const got = await Promise.all(wanted.map((id) => api(`/api/images/${id}?v=thumb`, { cookie })));
+  for (const [k, res] of got.entries()) {
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('server-timing') || '', /img;desc=db/u);
+    const i = bigIds.indexOf(wanted[k]);
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), bigOf(i), `${wanted[k]} 拿到自己的字节`);
+  }
+
+  // 3) 两秒后过期的两张：一张查重延了一小时、一张没延。到点后没延的回 410，延过的照样从内存给
+  const soon = Math.floor(Date.now() / 1000) + 2;
+  const shortId = 'e2048000000000000000000000000201';
+  const keptId = 'e2048000000000000000000000000202';
+  assert.equal((await up(shortId, small, soon)).status < 300, true);
+  assert.equal((await up(keptId, small, soon)).status < 300, true);
+  const extend = await open('images/have', { method: 'POST', key: SECOND_KEY, body: { ids: [keptId], v: 'thumb', expires_at: hour } });
+  assert.deepEqual((await extend.json()).have, [keptId]);
+  assert.equal((await api(`/api/images/${shortId}?v=thumb`, { cookie })).status, 200);
+  await new Promise((r) => setTimeout(r, (soon + 1) * 1000 - Date.now()));
+  assert.equal((await api(`/api/images/${shortId}?v=thumb`, { cookie })).status, 410, '到点不再从内存给，库里也过期了');
+  const still = await api(`/api/images/${keptId}?v=thumb`, { cookie });
+  assert.equal(still.status, 200);
+  assert.match(still.headers.get('server-timing') || '', /img;desc=memory/u, '查重延过期的，内存里的也跟着延');
+
+  // 4) 没有的回 404
+  assert.equal((await api('/api/images/e2048000000000000000000000000999?v=thumb', { cookie })).status, 404);
+});

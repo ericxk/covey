@@ -9,7 +9,8 @@ receipts of a chat's messages, and the pictures it does not have yet are fetched
   (v93), ``avatar_image_id`` beside an ``avatar_key``), so the
   page draws them without one ``im_media`` or ``im_avatars`` round trip each (450-650 ms through the page's relay, 2026-12-11).
 - ``Prewarm``: the pictures of such a page the page does not have yet, fetched one at a time behind the owner's own picture fetches
-  (``Flights``: the page's fetch of a picture being prewarmed waits for it instead of fetching it a second time)."""
+  and reads of chats (``Flights``: the page's fetch of a picture being prewarmed waits for it instead of fetching it a second
+  time)."""
 from __future__ import annotations
 
 import collections
@@ -24,6 +25,10 @@ PREWARM_PER_PAGE = 12  # Pictures of one page of messages fetched ahead, the new
 PREWARM_QUEUE_MAX = 48  # Waiting pictures at most: the oldest wanted (a chat the owner has left) go first.
 PREWARM_YIELD_SECONDS = 8.0  # How long the prewarm waits for the owner's own picture fetches to end before it fetches one anyway.
 PREWARM_YIELD_STEP = 0.05
+# After a page of messages was read for the owner, the prewarm waits this long before its next picture: the page asks for what
+# it shows next (the pictures it has no id for, the chat's avatars, a full picture the lightbox is about to open) within one
+# relay's round trip, and those go first. Chats read one after another keep it waiting (up to PREWARM_YIELD_SECONDS).
+PREWARM_QUIET_SECONDS = 0.6
 FLIGHT_WAIT_SECONDS = 25.0  # A page's fetch of a picture being prewarmed waits this long for it (below im.media's 30 s timeout).
 
 
@@ -191,8 +196,9 @@ class Avatars:
 class Prewarm:
     """The pictures a page of messages shows that the page does not have yet, fetched in the background one at a time, the
     newest page's first. ``picture(task)`` and ``avatars(task)`` fetch and send them up (app/web/web_plugins.py, which notes what
-    they are on the page); ``busy()`` says the owner's own picture fetches are running: the prewarm waits for them (at most
-    PREWARM_YIELD_SECONDS) before each picture, so it never stands in front of what the owner is looking at."""
+    they are on the page); ``busy()`` says the owner's own picture fetches are running. Before each picture the prewarm waits
+    (at most PREWARM_YIELD_SECONDS) until none is and PREWARM_QUIET_SECONDS have passed since the last page of messages was
+    read (``want``), so it never stands in front of what the owner is looking at or about to open."""
 
     def __init__(self, picture: Callable[[Picture], None], avatars: Callable[[Avatars], None], busy: Callable[[], bool],
                  log: Callable[[str], None], stop: threading.Event | None = None) -> None:
@@ -202,6 +208,7 @@ class Prewarm:
         self.queued: set = set()
         self.running = False
         self.dropped = 0
+        self.read_at = float("-inf")  # time.monotonic() of the last page of messages read for the owner (``want``).
 
     def want(self, plugin_id: str, entry_id: str, chat_id: str, pictures: dict[str, tuple[str, str]], avatars: list[str]) -> int:
         """Queue the newest PREWARM_PER_PAGE of ``pictures`` (resource key -> (msg_id, kind), oldest first as a page of messages
@@ -211,6 +218,7 @@ class Prewarm:
         if avatars:
             tasks.insert(0, Avatars(plugin_id, entry_id, tuple(avatars)))
         with self.lock:
+            self.read_at = time.monotonic()
             fresh = [task for task in tasks if self._ident(task) not in self.queued]
             for task in reversed(fresh):
                 self.queue.appendleft(task)
@@ -233,8 +241,12 @@ class Prewarm:
 
     def _yield(self) -> None:
         until = time.monotonic() + PREWARM_YIELD_SECONDS
-        while self.busy() and time.monotonic() < until:
+        while time.monotonic() < until:
             if self.stop is not None and self.stop.is_set():
+                return
+            with self.lock:
+                quiet = time.monotonic() - self.read_at >= PREWARM_QUIET_SECONDS
+            if quiet and not self.busy():
                 return
             time.sleep(PREWARM_YIELD_STEP)
 

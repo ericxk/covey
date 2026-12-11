@@ -16,6 +16,13 @@ those files (a stat, never an open) and the value is built again
 - at its next use after this process wrote a plugin file (``changed``: core/plugin_store.py's writes call it), even within
   the same stamp (a file rewritten in the same tick at the same size).
 
+The stats of a use run on a few stat threads of their own, and the use waits at most STAT_WAIT_SECONDS for them. When the
+network disk stalls, a stat can hang as long as an open (2-10 s: the Bridge's log has stats of 2.0-3.7 s, and 2026-12-12 a
+page's plugin read held 10.3 s while the plugin answered in 13 ms); the caller then goes on with the value kept (logged once
+a stall) instead of waiting with it. The stat still comes back, and when its file moved the next use builds the value
+again. A file is stat'ed by one thread at a time: those who ask while it is stuck do not wait again. A value built from a
+failed read is never handed out so, and a build stats and reads on its own thread as before.
+
 Only the files read are watched: a plugin's entry program, its venv and where a symlink of its folder points are checked when
 the value is built (core/plugin_manifest.py resolve_plugin_command). The Bridge runs the commands kept so (an ACP agent's
 ``models_command``, listing its models); a turn's own agent process is started by its task runner, a process of its own that
@@ -27,16 +34,25 @@ task runner and the deploy checks import core/acp_agents.py.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
+import queue
 import threading
+import time
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Hashable
 
 from covey.core import file_cache, storage_watch
 
+LOG = logging.getLogger(__name__)
+
 MAX_KEPT = 256  # Values kept at most (one per kind and data home): past it the oldest goes.
 UNREAD = ("unread",)  # Noted for a file whose read failed: never a stamp, so the value is built again at its next use.
+STAT_WAIT_SECONDS = 0.25  # How long a use waits for its files' stats: past it the disk is stuck and the value kept is used.
+STAT_THREADS = 4  # Stat threads at most: one stuck file holds one of them, the others go on with the rest.
+STAT_IDLE_SECONDS = 0.5  # A stat thread with nothing to stat for this long ends (the next use starts one again).
 
 
 @dataclass(frozen=True)
@@ -51,6 +67,16 @@ _kept: dict = {}
 _generation = 0
 _building = threading.local()  # ``files``: {path: stamp} of the build under way on this thread; None outside one.
 
+_stat_lock = threading.Lock()
+_stating: dict = {}  # {path: (Future, monotonic it was asked at)}: the stat of each file under way, one at a time.
+_seen: dict = {}  # {path: stamp}: what the last stat of each file that came back saw.
+_stuck_told: set = set()  # Files whose stuck stat was logged: once a stall.
+_stat_queue: queue.SimpleQueue = queue.SimpleQueue()
+_stat_pid = None  # The process the stat threads run in (a forked child starts its own).
+_stat_threads = 0  # Stat threads running, of them idle (waiting for a stat), and stats queued that none has taken yet.
+_stat_idle = 0
+_stat_waiting = 0
+
 
 def stamp_of(path) -> tuple | None:
     """(inode, mtime_ns, size) of ``path``, following a link; None when there is none."""
@@ -58,8 +84,90 @@ def stamp_of(path) -> tuple | None:
         with storage_watch.watched("查文件 " + storage_watch.named(path)):
             stat = os.stat(path)
     except OSError:
-        return None
-    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+        stamp = None
+    else:
+        stamp = stat.st_ino, stat.st_mtime_ns, stat.st_size
+    _seen[str(path)] = stamp
+    return stamp
+
+
+def _stat_loop(jobs: queue.SimpleQueue) -> None:
+    global _stat_threads, _stat_idle, _stat_waiting
+    while True:
+        try:
+            path, future = jobs.get(timeout=STAT_IDLE_SECONDS)
+        except queue.Empty:
+            with _stat_lock:
+                if jobs is not _stat_queue or not _stat_waiting:
+                    if jobs is _stat_queue:
+                        _stat_threads -= 1
+                        _stat_idle -= 1
+                    return
+            continue
+        with _stat_lock:
+            if jobs is _stat_queue:
+                _stat_idle -= 1
+                _stat_waiting -= 1
+        try:
+            stamp = stamp_of(path)
+        except BaseException as exc:  # noqa: BLE001 - handed to whoever waits for it
+            stamp, error = None, exc
+        else:
+            error = None
+        with _stat_lock:
+            going = _stating.get(path)
+            if going is not None and going[0] is future:
+                del _stating[path]
+            if path in _stuck_told:
+                _stuck_told.discard(path)
+                LOG.info("plugin file %s answered its stat again", storage_watch.named(path))
+            if jobs is _stat_queue:
+                _stat_idle += 1
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(stamp)
+
+
+def _stat_soon(path: str) -> tuple:
+    """(Future of ``path``'s stamp, monotonic it was asked at): the stat under way when there is one, else a new one, taken by
+    an idle stat thread or one started for it (at most STAT_THREADS)."""
+    global _stat_pid, _stat_queue, _stat_threads, _stat_idle, _stat_waiting
+    with _stat_lock:
+        if _stat_pid != os.getpid():  # The first use, or a forked child: the threads counted are its parent's.
+            _stat_pid, _stat_queue = os.getpid(), queue.SimpleQueue()
+            _stat_threads = _stat_idle = _stat_waiting = 0
+            _stating.clear()
+        going = _stating.get(path)
+        if going is not None:
+            return going
+        going = _stating[path] = (Future(), time.monotonic())
+        _stat_queue.put((path, going[0]))
+        _stat_waiting += 1
+        if _stat_waiting > _stat_idle and _stat_threads < STAT_THREADS:
+            _stat_threads += 1
+            _stat_idle += 1
+            threading.Thread(target=_stat_loop, args=(_stat_queue,), name="plugin-stat", daemon=True).start()
+    return going
+
+
+def _stamps_now(paths) -> list | None:
+    """The stamps of ``paths`` now, stat'ed on the stat threads; None when one has not come back within STAT_WAIT_SECONDS of
+    when it was asked for (asked for by an earlier use and still stuck: not waited for again)."""
+    asked = [(str(path), *_stat_soon(str(path))) for path in paths]
+    stamps = []
+    for path, future, at in asked:
+        try:
+            stamps.append(future.result(timeout=max(0.0, at + STAT_WAIT_SECONDS - time.monotonic())))
+        except FutureTimeout:
+            with _stat_lock:
+                first = path not in _stuck_told
+                _stuck_told.add(path)
+            if first:
+                LOG.warning("plugin file %s: its stat is stuck (network disk?), going on with what was kept",
+                            storage_watch.named(path))
+            return None
+    return stamps
 
 
 def _note(path, stamp) -> None:
@@ -72,8 +180,13 @@ def _note(path, stamp) -> None:
 
 
 def present(path) -> bool:
-    """Whether ``path`` is there, noted for the value being built (one that appears or goes builds it again)."""
-    stamp = stamp_of(path)
+    """Whether ``path`` is there, noted for the value being built (one that appears or goes builds it again). Outside a build
+    a stat stuck past STAT_WAIT_SECONDS answers with what the file's last stat saw (once it has been seen)."""
+    if getattr(_building, "files", None) is None and str(path) in _seen:
+        now = _stamps_now([path])
+        stamp = now[0] if now is not None else _seen.get(str(path))
+    else:
+        stamp = stamp_of(path)
     _note(path, stamp)
     return stamp is not None
 
@@ -107,9 +220,11 @@ def kept(key: Hashable, build: Callable[[], Any]) -> Any:
     with _lock:
         generation = _generation
         entry = _kept.get(key)
-    if entry is not None and entry.generation == generation and all(stamp_of(path) == stamp for path, stamp in entry.stamps):
-        _pass_on(entry.stamps)
-        return entry.value
+    if entry is not None and entry.generation == generation and all(stamp != UNREAD for _, stamp in entry.stamps):
+        now = _stamps_now([path for path, _ in entry.stamps])
+        if now is None or all(seen == stamp for seen, (_, stamp) in zip(now, entry.stamps)):
+            _pass_on(entry.stamps)
+            return entry.value
     outer = getattr(_building, "files", None)
     _building.files = {}
     try:

@@ -38,6 +38,7 @@ import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, T
 import { contentDisposition, inlineMediaMime, parseByteRange, planPartSlices, type ByteRange, type PartSlice } from './workbench.download';
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
+import { imageTiming } from './workbench.images.read';
 import { isPluginHeavyReadAction, isPluginReadAction } from './workbench.plugins';
 import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
@@ -342,6 +343,7 @@ export class WorkbenchController {
     @Query('wait') wait?: string,
   ): Promise<void> {
     mustBeOwner(req);
+    const t0: bigint = process.hrtime.bigint();
     res.setHeader('Cache-Control', 'no-store');
     const want: 'thumb' | 'full' = v === 'full' ? 'full' : 'thumb';
     const waitMs: number = want === 'full' ? waitSeconds(wait, OUTBOX_WAIT_MAX) * 1000 : 0;
@@ -355,6 +357,7 @@ export class WorkbenchController {
     res.setHeader('Content-Type', found.mime);
     res.setHeader('Content-Length', String(found.data.length));
     res.setHeader('X-Image-Variant', found.variant);
+    res.setHeader('Server-Timing', imageTiming(t0, found.source));
     // 请求 full 但原图尚未异步补传完、回退返回 thumb 时绝不下发 immutable 强缓存，避免浏览器锁死在缩略图
     const isFullFallback: boolean = want === 'full' && found.variant === 'thumb';
     res.setHeader('Cache-Control', isFullFallback ? 'no-store' : 'private, max-age=604800, immutable');

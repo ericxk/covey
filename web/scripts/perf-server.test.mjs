@@ -668,6 +668,125 @@ test('32 MiB 热门缩略图 LRU 缓存与 OUTBOX_STEP_MS=100、addOutboxAndWait
   }
 });
 
+test('缩略图缓存：大图另有 8 MiB 小预算、先挤大图不挤头像；查重延期跟着延；命中、没命中、淘汰都记数；命中标 memory', async () => {
+  const { ThumbLruCache, THUMB_CACHE_LARGE_ENTRY_BYTES, THUMB_CACHE_LARGE_MAX_BYTES, THUMB_CACHE_ENTRY_MAX_BYTES } = await import('../server/modules/workbench/workbench.thumb-cache.ts');
+  assert.equal(THUMB_CACHE_LARGE_ENTRY_BYTES, 64 * 1024);
+  assert.equal(THUMB_CACHE_LARGE_MAX_BYTES, 8 * MIB);
+  assert.equal(THUMB_CACHE_ENTRY_MAX_BYTES, 256 * 1024);
+  const now = 1_700_000_000_000;
+  const exp = now + 60_000;
+  // 总预算 4 MiB、大图预算 512 KiB（构造参数缩小，好看清“大图只挤大图”）
+  const lru = new ThumbLruCache(4 * MIB, 512 * 1024);
+  const big = (n) => Buffer.alloc(THUMB_CACHE_LARGE_ENTRY_BYTES + 1, n);
+  const small = (n) => Buffer.alloc(4 * 1024, n);
+  for (let i = 0; i < 20; i += 1) lru.set(`s${i}`, 'image/webp', small(i), exp, now);
+  for (let i = 0; i < 9; i += 1) lru.set(`b${i}`, 'image/webp', big(i), exp, now);
+  const st = lru.stats();
+  assert.ok(st.largeBytes <= 512 * 1024, `大图合起来不超过它的预算（${st.largeBytes}）`);
+  assert.equal(st.count, 20 + 7, '512 KiB 装得下 7 张 64 KiB+1 的大图，最早的两张被挤掉');
+  assert.equal(lru.get('b0', now), null);
+  assert.equal(lru.get('b1', now), null);
+  for (let i = 0; i < 20; i += 1) assert.ok(lru.get(`s${i}`, now), `头像 s${i} 没被大图挤掉`);
+  // 刚用过的大图往后排：再放一张大图挤掉的是最久没用的 b3，不是刚取过的 b2
+  assert.ok(lru.get('b2', now));
+  lru.set('b9', 'image/webp', big(9), exp, now);
+  assert.equal(lru.get('b3', now), null);
+  assert.ok(lru.get('b2', now));
+  // 超过单图上限的不进
+  lru.set('huge', 'image/webp', Buffer.alloc(THUMB_CACHE_ENTRY_MAX_BYTES + 1), exp, now);
+  assert.equal(lru.get('huge', now), null);
+  // 命中给出来源 memory
+  assert.equal(lru.get('s0', now)?.source, 'memory');
+  // 查重延期：只往后延，不往前缩
+  lru.extend(['s1', 'nope'], exp + 3_600_000);
+  lru.extend(['s1'], exp - 1);
+  assert.equal(lru.get('s1', exp + 1)?.source, 'memory', '延过的到原来的时刻还在');
+  assert.equal(lru.get('s2', exp + 1), null, '没延的到点就失效');
+  // 删一张大图，大图预算跟着减
+  const before = lru.stats().largeBytes;
+  lru.delete('b9');
+  assert.equal(lru.stats().largeBytes, before - big(9).length);
+  const counted = lru.stats();
+  assert.ok(counted.hits > 0 && counted.misses > 0 && counted.evictions >= 3, JSON.stringify(counted));
+  // 总预算满了按最久没用淘汰，大图小图一样
+  const tiny = new ThumbLruCache(10, 10);
+  tiny.set('x', 'image/webp', Buffer.from('12345'), exp, now);
+  tiny.set('y', 'image/webp', Buffer.from('67890'), exp, now);
+  tiny.set('z', 'image/webp', Buffer.from('abcde'), exp, now);
+  assert.equal(tiny.get('x', now), null);
+  assert.equal(tiny.stats().bytes, 10);
+  tiny.clear();
+  assert.deepEqual([tiny.stats().count, tiny.stats().bytes, tiny.stats().largeBytes], [0, 0, 0]);
+});
+
+test('取缩略图合批：同一 id 同时来只查一次；在查的满 2 条时新来的排着、前一条回来一起查；一条最多 64 个；查失败同批都拿到错', async () => {
+  const { ThumbLookup, THUMB_LOOKUP_BATCH, THUMB_LOOKUP_INFLIGHT, imageTiming } = await import('../server/modules/workbench/workbench.images.read.ts');
+  assert.equal(THUMB_LOOKUP_BATCH, 64);
+  assert.equal(THUMB_LOOKUP_INFLIGHT, 2);
+  const calls = [];
+  let inflight = 0;
+  let peak = 0;
+  const release = [];
+  const lookup = new ThumbLookup(async (ids) => {
+    calls.push([...ids]);
+    inflight += 1;
+    peak = Math.max(peak, inflight);
+    await new Promise((r) => release.push(r));
+    inflight -= 1;
+    return ids.filter((id) => !id.startsWith('missing')).map((id) => ({ id, mime: 'image/webp', path: null, data: Buffer.from(id).toString('base64'), expired: false, exp_sec: 1 }));
+  });
+  const first = lookup.get('a');
+  const again = lookup.get('a');
+  assert.equal(first, again, '同一个 id 共用一个结果');
+  const second = lookup.get('b');
+  assert.deepEqual(calls, [['a'], ['b']], '前两条马上查（不额外等）');
+  // 两条在查：再来 100 个（含重复、含没有的）都排着
+  const ids = Array.from({ length: 100 }, (_, i) => `c${i}`);
+  const rest = [...ids, 'c0', 'missing-1'].map((id) => lookup.get(id));
+  assert.equal(calls.length, 2, '满两条时新来的先排着');
+  release.shift()();
+  await first;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].length, 64, '一条最多 64 个');
+  release.shift()();
+  await second;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[3], [...ids.slice(64), 'missing-1'], '剩下的（去重后）一条查完');
+  while (release.length) release.shift()();
+  const rows = await Promise.all(rest);
+  assert.equal(rows[0]?.id, 'c0');
+  assert.equal(rows[100]?.id, 'c0', '重复的 c0 拿到同一行');
+  assert.equal(rows[101], null, '库里没有的给 null');
+  assert.ok(peak <= THUMB_LOOKUP_INFLIGHT, `同时在查不超过 2 条（实际 ${peak}）`);
+  assert.equal(lookup.queries, 4);
+  assert.equal(lookup.ids, 2 + 101);
+
+  // 查库失败：同批的都拿到这个错，下一次照常再查
+  let fail = true;
+  const batches = [];
+  let open;
+  const flaky = new ThumbLookup(async (batch) => {
+    batches.push([...batch]);
+    if (batch[0] === 'w') await new Promise((r) => { open = r; });
+    if (fail) throw new Error('服务端忙，稍后再试');
+    return batch.map((id) => ({ id, mime: 'image/png', path: null, data: '', expired: false, exp_sec: 1 }));
+  }, 64, 1);
+  const blocker = flaky.get('w');
+  const bad = [flaky.get('x'), flaky.get('y')];
+  open();
+  await assert.rejects(blocker, /服务端忙/u);
+  await assert.rejects(bad[0], /服务端忙/u);
+  await assert.rejects(bad[1], /服务端忙/u);
+  assert.deepEqual(batches, [['w'], ['x', 'y']]);
+  fail = false;
+  assert.equal((await flaky.get('x'))?.id, 'x');
+
+  // Server-Timing：带上这次从哪拿到的
+  assert.match(imageTiming(process.hrtime.bigint(), 'memory'), /app;dur=[\d.]+, img;desc=memory$/u);
+});
+
 test('批量传缩略图：32 KiB 以内的一条语句直接进库、不碰文件存储；大的最多 6 张并发传文件存储，再一条语句写路径；都进热缓存', async () => {
   const { writeThumbs, mapLimit, keepThumbInDb, INLINE_THUMB_MAX_BYTES, BLOB_PUT_CONCURRENCY } = await import('../server/modules/workbench/workbench.images.write.ts');
   const { ThumbLruCache } = await import('../server/modules/workbench/workbench.thumb-cache.ts');

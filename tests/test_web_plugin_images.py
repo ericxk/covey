@@ -145,6 +145,17 @@ class PrewarmTest(unittest.TestCase):
         self.drained(warm)
         self.assertEqual(self.fetched, ["b"])
 
+    def test_it_waits_a_moment_after_each_page_of_messages_the_owner_reads(self):
+        warm = self.make()
+        warm.want("p", "", "c1", {"a": ("m1", "image")}, [])
+        time.sleep(0.2)
+        self.assertEqual(self.fetched, [], "the page asks for what it shows next first")
+        warm.want("p", "", "c2", {"b": ("m2", "image")}, [])  # The owner opened another chat.
+        time.sleep(0.2)
+        self.assertEqual(self.fetched, [], "a chat read just now holds it back again")
+        self.drained(warm)
+        self.assertEqual(self.fetched, ["a", "b"])
+
     def test_the_queue_keeps_the_newest_pages(self):
         warm = self.make()
         self.gate.clear()

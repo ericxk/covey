@@ -14,7 +14,8 @@ import { INLINE_THUMB_MAX_BYTES, type ThumbIn, keepThumbInDb, storeBlob, writePa
 import { memory } from './workbench.guard';
 import { imageBytes } from './workbench.limits';
 import { IMAGE_BLOBS, WB_DB } from './workbench.tokens';
-import { THUMB_CACHE_MAX_BYTES, ThumbLruCache, type StoredImage } from './workbench.thumb-cache';
+import { THUMB_CACHE_MAX_BYTES, ThumbLruCache, type StoredImage, type ThumbCacheStats } from './workbench.thumb-cache';
+import { ThumbLookup, type ThumbRow } from './workbench.images.read';
 import { canHold, waitFor, wake } from './workbench.wake';
 
 export { THUMB_CACHE_MAX_BYTES, ThumbLruCache, type StoredImage } from './workbench.thumb-cache';
@@ -54,6 +55,10 @@ export type ImageGot = StoredImage | 'expired' | null;
 export class WorkbenchImagesService {
   private swept = 0;
   private readonly thumbCache = new ThumbLruCache(THUMB_CACHE_MAX_BYTES);
+  /** 没命中缓存的缩略图合批查库（workbench.images.read.ts） */
+  private readonly thumbRows = new ThumbLookup((ids: string[]) => this.thumbRowsOf(ids));
+  /** 正在取的缩略图：同一张同时来的几个请求共用一次查库（和回源文件存储） */
+  private readonly thumbGets = new Map<string, Promise<ImageGot>>();
   private readonly log = new Logger('WorkbenchImages');
 
   constructor(
@@ -61,7 +66,7 @@ export class WorkbenchImagesService {
     @Inject(IMAGE_BLOBS) private readonly blobs: BlobPlace,
   ) {}
 
-  thumbCacheStats(): { count: number; bytes: number; maxBytes: number } {
+  thumbCacheStats(): ThumbCacheStats {
     return this.thumbCache.stats();
   }
 
@@ -203,7 +208,9 @@ export class WorkbenchImagesService {
                 where id in (${list}) and thumb_data is not null and full_data is not null and expires_at > now() returning id`,
         ),
       );
-      return { have: asRows<{ id: string }>(res).map((r: { id: string }) => r.id), extended: true };
+      const extended: string[] = asRows<{ id: string }>(res).map((r: { id: string }) => r.id);
+      this.thumbCache.extend(extended, until * 1000);
+      return { have: extended, extended: true };
     }
     const res = await this.withColumns(
       () => this.db.execute(
@@ -232,26 +239,38 @@ export class WorkbenchImagesService {
     if (v === 'thumb') {
       const cached = this.thumbCache.get(id);
       if (cached) return cached;
+      const going: Promise<ImageGot> | undefined = this.thumbGets.get(id);
+      if (going) return going;
+      const got: Promise<ImageGot> = this.thumbRows.get(id)
+        .then((row: ThumbRow | null) => this.fromRow(id, 'thumb', row ?? undefined))
+        .finally(() => this.thumbGets.delete(id));
+      this.thumbGets.set(id, got);
+      return got;
     }
     const res = await this.withColumns(
-      () => this.db.execute(
-        v === 'thumb'
-          ? sql`select mime, case when thumb_data is null then thumb_path end as path, encode(thumb_data, 'base64') as data,
-              expires_at <= now() as expired, extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`
-          : sql`select mime, coalesce(full_path, case when full_data is null then thumb_path end) as path,
-              case when full_path is null then encode(coalesce(full_data, case when thumb_path is null then thumb_data end), 'base64') end as data,
-              expires_at <= now() as expired, (full_path is not null or full_data is not null) as has_full,
-              extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`,
-      ),
-      () => this.db.execute(
-        v === 'thumb'
-          ? sql`select mime, null as path, encode(thumb_data, 'base64') as data, expires_at <= now() as expired,
-              extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`
-          : sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data, expires_at <= now() as expired,
-              (full_data is not null) as has_full, extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`,
-      ),
+      () => this.db.execute(sql`select mime, coalesce(full_path, case when full_data is null then thumb_path end) as path,
+          case when full_path is null then encode(coalesce(full_data, case when thumb_path is null then thumb_data end), 'base64') end as data,
+          expires_at <= now() as expired, (full_path is not null or full_data is not null) as has_full,
+          extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`),
+      () => this.db.execute(sql`select mime, null as path, encode(coalesce(full_data, thumb_data), 'base64') as data, expires_at <= now() as expired,
+          (full_data is not null) as has_full, extract(epoch from expires_at)::double precision as exp_sec from images where id = ${id}`),
     );
-    const row: ImageRow | undefined = asRows<ImageRow>(res)[0];
+    return this.fromRow(id, 'full', asRows<ImageRow>(res)[0]);
+  }
+
+  /** 一组缩略图行（ThumbLookup 合批来查）：一条 `id in (...)` */
+  private async thumbRowsOf(ids: string[]): Promise<ThumbRow[]> {
+    const list = sql.join(ids.map((x: string) => sql`${x}`), sql`, `);
+    return asRows<ThumbRow>(await this.withColumns(
+      () => this.db.execute(sql`select id, mime, case when thumb_data is null then thumb_path end as path, encode(thumb_data, 'base64') as data,
+          expires_at <= now() as expired, extract(epoch from expires_at)::double precision as exp_sec from images where id in (${list})`),
+      () => this.db.execute(sql`select id, mime, null as path, encode(thumb_data, 'base64') as data, expires_at <= now() as expired,
+          extract(epoch from expires_at)::double precision as exp_sec from images where id in (${list})`),
+    ));
+  }
+
+  /** 库里查到的一行变成取图结果：过期、回源文件存储、补进缓存 */
+  private async fromRow(id: string, v: 'thumb' | 'full', row: ImageRow | undefined): Promise<ImageGot> {
     if (!row) return null;
     if (row.expired === true) {
       this.thumbCache.delete(id);
@@ -268,7 +287,7 @@ export class WorkbenchImagesService {
           // 不等它写完：这次已经拿到字节了，补进库只是让以后别的实例冷读不再回源文件存储
           keepThumbInDb(this.db, id, got).catch((e: unknown) => this.log.warn(`缩略图补进库失败 ${id}: ${e instanceof Error ? e.message : String(e)}`));
         }
-        return { mime, data: got, variant };
+        return { mime, data: got, variant, source: 'blob' };
       }
       // 文件存储里没有或取不到：回迁复制过的行 bytea 还在，再读一次 bytea
       const old = asRows<{ data: string | null }>(await this.db.execute(
@@ -279,7 +298,7 @@ export class WorkbenchImagesService {
       if (old?.data) {
         const buf = decode64(old.data);
         if (v === 'thumb') this.thumbCache.set(id, mime, buf, expMs);
-        return { mime, data: buf, variant };
+        return { mime, data: buf, variant, source: 'db' };
       }
       if (got === 'unavailable') throw new ServiceUnavailableException('图片暂时取不到，稍后再试');
       return null;
@@ -287,7 +306,7 @@ export class WorkbenchImagesService {
     if (!row.data) return null;
     const buf = decode64(row.data);
     if (v === 'thumb') this.thumbCache.set(id, mime, buf, expMs);
-    return { mime, data: buf, variant };
+    return { mime, data: buf, variant, source: 'db' };
   }
 
   /** 按需等待原图补传（仅在 v='full'、waitMs>0 且当前只有 thumb 时挂等，补传完成毫秒唤醒，超时回退 thumb） */
@@ -311,6 +330,9 @@ export class WorkbenchImagesService {
           firstCheck = false;
           return null;
         }
+        // 每 200 ms 只问库里有没有原图（不带字节）；有了、过期了或没这行了，才按原来的取一次
+        const state: 'full' | 'thumb' | 'gone' = await this.fullState(id);
+        if (state === 'thumb') return null;
         latest = await this.get(id, 'full');
         if (!latest || latest === 'expired' || latest.variant === 'full') return latest;
         return null;
@@ -318,6 +340,17 @@ export class WorkbenchImagesService {
       () => latest,
       aborted,
     );
+  }
+
+  /** 等原图时的轻查询：'full' 原图到了，'thumb' 还只有缩略图，'gone' 这行没了或过期了 */
+  private async fullState(id: string): Promise<'full' | 'thumb' | 'gone'> {
+    const row = asRows<{ has_full: boolean | null; expired: boolean | null }>(await this.withColumns(
+      () => this.db.execute(sql`select (full_path is not null or full_data is not null) as has_full, expires_at <= now() as expired
+          from images where id = ${id}`),
+      () => this.db.execute(sql`select (full_data is not null) as has_full, expires_at <= now() as expired from images where id = ${id}`),
+    ))[0];
+    if (!row || row.expired === true) return 'gone';
+    return row.has_full === true ? 'full' : 'thumb';
   }
 
   /** 文件存储里的一份；没有这个文件是 null，这会儿取不到（连不上、超时、平台报错）是 'unavailable' */

@@ -422,17 +422,23 @@ def remove_market(paths: PluginPaths, market_id: str) -> bool:
 # --- Connections (credentials/connections.json, zero plaintext secrets) ---
 
 
+def _kept_connections(paths: PluginPaths) -> dict[str, Any]:
+    """The ``connections`` object of ``credentials/connections.json`` as core/plugin_cache.py keeps it (shared: copy it).
+    The page's plugin list, a plugin's start, the 代答 sender's sign-in check and the inbox's catalog each read it; on the
+    network disk it was the plugin file most often caught in a slow open (9.8-10.3 s, 2026-12-12)."""
+    conns = _kept_object(paths.connections_file).get("connections")
+    return conns if isinstance(conns, dict) else {}
+
+
 def read_connections(paths: PluginPaths) -> dict[str, dict[str, Any]]:
-    """Read account connection metadata from ``credentials/connections.json`` (no secrets)."""
-    data = read_object(paths.connections_file)
-    conns = data.get("connections")
-    return {k: dict(v) for k, v in conns.items() if isinstance(v, dict)} if isinstance(conns, dict) else {}
+    """Read account connection metadata from ``credentials/connections.json`` (no secrets; a copy of what is kept)."""
+    return {k: copy.deepcopy(v) for k, v in _kept_connections(paths).items() if isinstance(v, dict)}
 
 
 def get_connection(paths: PluginPaths, connection_id: str) -> dict[str, Any] | None:
     _safe_connection_filename(connection_id)
-    entry = read_connections(paths).get(connection_id)
-    return dict(entry) if isinstance(entry, dict) else None
+    entry = _kept_connections(paths).get(connection_id)
+    return copy.deepcopy(entry) if isinstance(entry, dict) else None
 
 
 def upsert_connection(paths: PluginPaths, connection_id: str, record: dict[str, Any]) -> dict[str, Any]:
@@ -486,7 +492,7 @@ def upsert_connection(paths: PluginPaths, connection_id: str, record: dict[str, 
         saved.update(merged)
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved
 
@@ -539,7 +545,7 @@ def bump_auth_epoch(paths: PluginPaths, connection_id: str, owner_plugin_id: str
         saved.update(entry)
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved
 
@@ -563,7 +569,7 @@ def set_connection_auth_state(paths: PluginPaths, connection_id: str, auth_state
         saved[0] = entry
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved[0]
 
@@ -586,7 +592,7 @@ def mark_connection_alerted(paths: PluginPaths, connection_id: str, epoch: int) 
         saved[0] = entry
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved[0]
 
@@ -613,7 +619,7 @@ def share_connection(paths: PluginPaths, connection_id: str, plugin_id: str) -> 
         saved.update(entry)
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved
 
@@ -636,7 +642,7 @@ def unshare_connection(paths: PluginPaths, connection_id: str, plugin_id: str) -
         saved[0] = entry
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return saved[0]
 
@@ -656,7 +662,7 @@ def remove_connection(paths: PluginPaths, connection_id: str) -> dict[str, Any] 
         removed[0] = dict(entry) if isinstance(entry, dict) else None
         return {"schema_version": SCHEMA_VERSION, "connections": conns}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.connections_file, apply, ensure_ascii=False, indent=2)
     return removed[0]
 

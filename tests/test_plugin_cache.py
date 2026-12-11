@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -274,6 +275,95 @@ class BuiltAgainWhenAFileChanges(Base):
         self.assertIn("acme", acp_agents.plugin_agents(self.paths))
         self.assertIn(".acme-home", acp_agents.agent_dirs(self.paths))
         self.assertTrue(plugin_store.read_registry(self.paths)["acme-agent"]["enabled"])
+
+
+class AStuckStatDoesNotHoldTheCaller(Base):
+    """A stat of a plugin file can hang as long as an open when the network disk stalls (2-10 s). The use goes on with what
+    is kept after STAT_WAIT_SECONDS, does not wait again while that stat is stuck, and sees a change once it comes back."""
+
+    def test_what_is_kept_is_handed_out_while_the_stat_is_stuck_and_the_change_is_seen_after_it(self):
+        install(self.paths, acp_manifest(), ["bridge.py"])
+        self.assertIn("acme", acp_agents.plugin_agents(self.paths))
+        registry, real, stalled = str(self.paths.registry_file), plugin_cache.stamp_of, threading.Event()
+
+        def stuck(path):
+            if str(path) == registry and not stalled.is_set():
+                stalled.wait(10)
+            return real(path)
+
+        with mock.patch.object(plugin_cache, "stamp_of", stuck), \
+                self.assertLogs("covey.core.plugin_cache", "WARNING") as logged:
+            started = time.monotonic()
+            self.assertIn("acme", acp_agents.plugin_agents(self.paths))
+            self.assertLess(time.monotonic() - started, plugin_cache.STAT_WAIT_SECONDS + 0.5)
+            started = time.monotonic()
+            for _ in range(20):
+                self.assertIn("acme", acp_agents.plugin_agents(self.paths))
+                self.assertTrue(plugin_cache.present(self.paths.registry_file))  # Its last stat said it is there.
+            self.assertLess(time.monotonic() - started, 0.5, "a stat already stuck is not waited for again")
+            # The command line turns it off while the disk is stuck: the value kept still goes out.
+            replace_behind(self.paths.registry_file, lambda data: data["plugins"]["acme-agent"].update(enabled=False))
+            self.assertIn("acme", acp_agents.plugin_agents(self.paths))
+            stalled.set()
+        self.assertEqual(len(logged.output), 1, "logged once a stall")
+        self.assertIn("registry.json", logged.output[0])
+        deadline = time.monotonic() + 5
+        while acp_agents.plugin_agents(self.paths) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(acp_agents.plugin_agents(self.paths), {}, "the stat came back: the change is seen")
+
+    def test_a_value_from_a_failed_read_waits_for_its_stat_as_before(self):
+        install(self.paths, acp_manifest(), ["bridge.py"])
+        real_read = Path.read_bytes
+
+        def refused(path):
+            if path.name == "registry.json":
+                raise OSError(5, "Input/output error")
+            return real_read(path)
+
+        with mock.patch.object(Path, "read_bytes", refused):
+            self.assertEqual(acp_agents.plugin_agents(self.paths), {})
+        real, stalled = plugin_cache.stamp_of, threading.Event()
+        threading.Timer(0.6, stalled.set).start()
+
+        def stuck(path):
+            if str(path).endswith("registry.json"):
+                stalled.wait(5)
+            return real(path)
+
+        with mock.patch.object(plugin_cache, "stamp_of", stuck):
+            self.assertIn("acme", acp_agents.plugin_agents(self.paths), "the empty list a failed read gave is not handed out")
+
+
+class ConnectionsKept(Base):
+    """credentials/connections.json: read by the page's plugin list, a plugin's start, the 代答 sender and the inbox's catalog,
+    and the plugin file most often caught in a slow open on the network disk. Kept like registry.json."""
+
+    def test_read_once_handed_out_as_copies_written_through_and_another_processs_write_seen(self):
+        plugin_store.bump_auth_epoch(self.paths, "demo_prov:default", "demo-conn", provider="demo_prov")
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_prov:default")["auth_epoch"], 1)
+        seen = self.reads()
+        for _ in range(20):
+            self.assertIn("demo_prov:default", plugin_store.read_connections(self.paths))
+            self.assertEqual(len(plugin_store.connections_for_plugin(self.paths, "demo-conn")[0]), 1)
+        self.assertEqual(seen, [])
+        handed = plugin_store.get_connection(self.paths, "demo_prov:default")
+        handed["shared_with"].append("other-plugin")
+        plugin_store.read_connections(self.paths)["demo_prov:default"]["auth_state"] = "expired"
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_prov:default")["shared_with"], [])
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_prov:default")["auth_state"], "signed_in")
+        # This process's writes: seen at once.
+        plugin_store.set_connection_auth_state(self.paths, "demo_prov:default", "expired")
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_prov:default")["auth_state"], "expired")
+        plugin_store.share_connection(self.paths, "demo_prov:default", "other-plugin")
+        self.assertEqual(plugin_store.connections_for_plugin(self.paths, "other-plugin")[1][0]["id"], "demo_prov:default")
+        plugin_store.remove_connection(self.paths, "demo_prov:default")
+        self.assertIsNone(plugin_store.get_connection(self.paths, "demo_prov:default"))
+        # Another process's write (the command line's login): seen at the next use.
+        plugin_store.bump_auth_epoch(self.paths, "demo_prov:default", "demo-conn", provider="demo_prov")
+        replace_behind(self.paths.connections_file,
+                       lambda data: data["connections"]["demo_prov:default"].update(auth_epoch=7, display_name="张三"))
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_prov:default")["auth_epoch"], 7)
 
 
 class SharedSafely(Base):
