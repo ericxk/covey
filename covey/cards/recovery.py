@@ -39,6 +39,15 @@ SWITCH_LABEL = "换个模型"
 # preselects another Harness usable now (app/launch/harness_switch.py); never switched without the owner's 确认更换.
 OTHER_HARNESS = "other_harness"
 OTHER_LABEL = "换个 Harness"
+# 用备用模型接着做 (app/turns/worker_failover.py): with the 备用池 on, a limit's or a safety refusal's failure goes on at once on
+# the backup model its rule names, one click, the row's one primary button.
+BACKUP_KIND, BACKUP_LABEL = "bridge_job_backup", "用备用模型接着做"
+
+
+def backup_note(name):
+    """The fold's line of 用备用模型接着做, ``name`` the backup model as cards name it."""
+    return (f"用备用模型接着做：按备用池的规则把话题换到 {name}，带上交接摘要直接接着做这一轮，不用再选模型；"
+            "想换回来，在网页话题顶部点切回，或在任务卡上换配置。")
 DETAILS_ID = "failure_details"
 
 
@@ -95,14 +104,18 @@ def follow_up_line(words):
 POLICY_STOP_LABEL = "不用重试"
 
 
-def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), route=None, stop_label="停止自动重试"):
+def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), route=None, stop_label="停止自动重试",
+                   backup=False):
     """The row after a failed task's answer: ``label`` (检查并继续, 现在重试, 重新投递结果; "" for none), with
     ``stop_kind`` 停止自动重试 (``stop_label``: 不用重试 for a retry on another model), then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
     换个模型 and OTHER_HARNESS: 换个 Harness, both with the topic's ``route``, its (harness_id, binding_revision), and left
     out without one; both GO_ON: the turn goes on once the switch is confirmed). The first MAIN_BUTTONS are bordered, the
-    rest (and 复制诊断) text buttons; a click carries the same kind and value whichever look it has."""
+    rest (and 复制诊断) text buttons; a click carries the same kind and value whichever look it has. ``backup``: 用备用模型接着做
+    first, the row's primary button (it needs the ``route`` too)."""
     value = {"topic_id": topic_id, "job_id": job_id}
-    buttons = [(label, {"kind": RETRY_KIND, **value})] if label else []
+    buttons = [(BACKUP_LABEL, {"kind": BACKUP_KIND, **value, "harness_id": route[0], "binding_revision": route[1]})
+               ] if backup and route else []
+    buttons += [(label, {"kind": RETRY_KIND, **value})] if label else []
     if stop_kind:
         buttons.append((stop_label, {"kind": stop_kind, **value}))
     for name in follow_ups:
@@ -120,7 +133,8 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
     main = [one for one in buttons if one[0] != REPORT_LABEL][:MAIN_BUTTONS]
     shown = [one for one in buttons if one in main] + [one for one in buttons if one not in main]
     columns = [{"tag": "column", "width": "auto",
-                "elements": [{**topic_button(text, value=click), **({} if (text, click) in main else {"type": "text"})}]}
+                "elements": [{**topic_button(text, value=click, tone="primary" if click["kind"] == BACKUP_KIND else ""),
+                              **({} if (text, click) in main else {"type": "text"})}]}
                for text, click in shown]
     return {"tag": "column_set", "element_id": ACTIONS_ID, "flex_mode": "flow", "horizontal_spacing": BUTTON_SPACING,
             "columns": columns}

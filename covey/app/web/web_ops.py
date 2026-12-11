@@ -103,7 +103,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs
+from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, worker_failover
 from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import (WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
@@ -116,9 +116,10 @@ from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, web_plugin_images, web_plugins, web_quota,
                            web_turns)
 from covey.app.web.web_settings import WebSettings
-from covey.app.web.web_turns import STOP_AUTO_RETRY
+from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, night_auto_advance, spaces, timing, topic_pins
+from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
@@ -184,7 +185,7 @@ TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
 ARTIFACT_KEY = re.compile(r"[0-9a-f]{24}")  # core/checkpoint.py artifact_key.
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
-RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY)
+RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY, BACKUP)
 # The message id of the turn a ``recover`` starts: ``recover-<op_id>``, as a card click's is its event id. Not ``web-``: those are the
 # owner's own words (app/project/project_lead.py OWNER_PREFIXES, app/butler/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
 RECOVER_PREFIX = "recover-"
@@ -1618,6 +1619,8 @@ class Ops:
             if after.get("auto_retry_state") != "cancelled":
                 raise ValueError("自动重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
             return "已停止自动重试；要接着做时点「检查并继续」"
+        if action == BACKUP:  # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does.
+            return self.recover_backup(state, record, data)
         offered = (failure.failure_view(record) or {}).get("actions") or []
         if action in (failure.CONTINUE, failure.RETRY):
             if record.get("retried_by"):  # 检查并继续 on its card, an automatic retry or another click went first.
@@ -1640,6 +1643,22 @@ class Ops:
         if said or started is None:
             raise ValueError(said or "这一步没有排上，话题里有说明")
         return f"{RECOVER_DONE[action]}（任务 #{started}）"
+
+    def recover_backup(self, state, record, topic) -> str:
+        """``recover``'s 用备用模型接着做: the topic onto the backup model the 备用池 offers on ``record`` (web_turns.failure_of
+        ``backup``) and the turn queued there; done says which task, failed why nothing moved."""
+        target = pool_rules.offered(state, record)
+        if target is None:
+            raise ValueError(worker_failover.NO_OFFER)
+        why = worker_failover.trouble(self.env.topics, state, record, target)
+        if why:
+            raise ValueError(f"没有换到备用模型：{worker_failover.TROUBLE.get(why, why)}")
+        went, said = worker_failover.go_on(self.env.topics, state, record, target, automatic=False,
+                                           reason=failure.failure_code(record), trees=pool_rules.unsaved(topic),
+                                           operator_id=str(self.runtime.access.owner_id() or ""))
+        if went is None:
+            raise ValueError(said)
+        return f"{said}（任务 #{went}）"
 
     # -- tidy --------------------------------------------------------------------------------------------------------------
 

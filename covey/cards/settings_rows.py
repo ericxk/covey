@@ -50,7 +50,20 @@ BACKUP_RESTORE = 'bridge_main_backup_restore'
 BACKUP_OFF = 'off'
 BACKUP_OFF_LABEL = '不设（关闭）'
 BACKUP_NOTE = ('仅对管家和专项负责人生效：主力模型撞额度耗尽或持续限流且确认命中当前活跃子池时，自动切到这里继续处理；'
-               '普通干活话题不会擅自换模型。默认不设，与原体验一致。')
+               '普通干活话题看「干活话题备用池」，默认关。默认不设，与原体验一致。')
+# 干活话题备用池 (core/butler_settings.py WorkerFailover, app/turns/worker_failover.py; off by default): the page's own section
+# (app/web/web_settings.py ``worker_failover``), changed through these rows: its two switches (option on or off), its rules
+# (option: the whole list as JSON, [{from: {harness, model}, to: {harness, model, effort}}], at most WORKER_RULES_MAX) and
+# 切回原模型 of a topic on a backup model (option: the topic's key).
+WORKER_BACKUP = 'bridge_worker_backup'
+WORKER_BACKUP_REFUSAL = 'bridge_worker_backup_refusal'
+WORKER_BACKUP_RULES = 'bridge_worker_backup_rules'
+WORKER_BACKUP_RESTORE = 'bridge_worker_backup_restore'
+WORKER_KINDS = frozenset({WORKER_BACKUP, WORKER_BACKUP_REFUSAL, WORKER_BACKUP_RULES, WORKER_BACKUP_RESTORE})
+WORKER_TITLE = '干活话题备用池'
+WORKER_NOTE = ('默认关。开了以后，普通话题撞上持续限流、额度用完或上游连续出错（404、5xx）时，按下面的规则自动换到等效的备用模型，'
+               '带上交接摘要接着做这一轮；同一轮最多换一次，换了引擎而写仓有没提交的改动时不自动换，只在卡上提醒核对。'
+               '失败卡和安全拒答卡上会有「用备用模型接着做」，点一下就换。')
 # Retired (docs/legacy.md 直接开工): a page drawn before that still names one changes nothing (app/web/web_rules.py changes).
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'

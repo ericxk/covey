@@ -60,6 +60,7 @@ import bisect
 import collections
 import contextlib
 import dataclasses
+import json
 import re
 import threading
 import time
@@ -85,9 +86,12 @@ from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
 from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
 from covey.app.turns import scheduler_failover as turn_failover
+from covey.app.turns import worker_failover
 from covey.core import scheduler_failover as core_failover
 from covey.core.jobs import running_job_records
-from covey.core.state import Unreadable
+from covey.core.menu_choice import entry_of
+from covey.core.state import Unreadable, read_object
+from covey.core.topics import topic_file
 from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
 
 LIMIT = 60  # The most options a row lists.
@@ -96,6 +100,7 @@ CONFIG, REPOS, NODES, WORKSPACE, ABOUT = "config", "repos", "nodes", "workspace"
 LABELS = {CONFIG: "模型", REPOS: "常用路径", NODES: "设备"}
 COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works moves its stamp once this long.
 NOTE_LENGTH = settings_rows.NOTE_LENGTH
+TOPIC_KEY = re.compile(r"[0-9a-f]{16,128}")  # 切回原模型's option: a topic's key, as the page's operations name it.
 EDITABLE = frozenset({settings_rows.TOPIC_HARNESS, settings_rows.TOPIC_PROVIDER, settings_rows.TOPIC_MODEL, settings_rows.TOPIC_EFFORT,
                       settings_rows.SUBAGENTS, settings_rows.REPLY_DOC,
                       settings_rows.DIGEST_TIMES, settings_rows.QUIET_HOURS, settings_rows.AUTO_UPGRADE,
@@ -104,7 +109,8 @@ EDITABLE = frozenset({settings_rows.TOPIC_HARNESS, settings_rows.TOPIC_PROVIDER,
                       settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT,
                       settings_rows.BACKUP_RESTORE,
                       settings_rows.ASSIST,
-                      settings_rows.ASSIST_PROVIDER, settings_rows.ASSIST_MODEL, settings_rows.ASSIST_EFFORT})
+                      settings_rows.ASSIST_PROVIDER, settings_rows.ASSIST_MODEL, settings_rows.ASSIST_EFFORT,
+                      *settings_rows.WORKER_KINDS})
 BUTLER_KINDS = frozenset({settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT, settings_rows.COMPACT,
                           settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT,
                           settings_rows.BACKUP_RESTORE})
@@ -623,7 +629,7 @@ class WebSettings:
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
-            CONFIG: [butler_settings.path(state), core_failover.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
+            CONFIG: [butler_settings.path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
@@ -1205,6 +1211,7 @@ class WebSettings:
             found["main"] = {"title": settings_rows.section_title(settings_rows.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
                              **({"note": settings_rows.ROLES_NOTE} if leads else {})}
             found["backup"] = self.backup(ctx, settings, choices)
+        found["worker_failover"] = self.worker_failover(ctx, settings)  # Whether the butler is on or not: topics' own.
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
             found["assist"] = self.assist(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
@@ -1329,6 +1336,73 @@ class WebSettings:
             "rows": rows_of(own),
             **({"status": status} if status is not None else {}),
         }
+
+    def worker_failover(self, ctx, settings) -> dict:
+        """配置's 干活话题备用池 (core/butler_settings.py WorkerFailover; docs/web.md): its two switches (``enabled``,
+        ``on_refusal``), its ``rules`` ({from, to}, each side with the ``label`` cards name it by), at most ``max_rules``, the
+        row ``kinds`` that change them and 切回原模型, and the routes ``resting`` now (core/worker_failover.py rest). The page
+        picks the models from ``model_catalog``."""
+        pool = settings.worker_failover
+        rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}
+                 for rule in butler_settings.worker_rules_json(pool.rules)]
+        now = time.time()
+        resting = [{"harness": str(entry.get("harness") or ""), "model": str(entry.get("model") or ""),
+                    "label": worker_failover.label_of(entry), "code": str(entry.get("code") or ""),
+                    "until": float(entry.get("until") or 0)}
+                   for entry in (read_object(worker_failover.pool_rules.path(ctx.state_dir)).get("resting") or {}).values()
+                   if isinstance(entry, dict) and float(entry.get("until") or 0) > now]
+        return {"title": settings_rows.WORKER_TITLE, "note": settings_rows.WORKER_NOTE, "enabled": pool.enabled,
+                "on_refusal": pool.on_refusal, "rules": rules, "max_rules": butler_settings.WORKER_RULES_MAX,
+                "kinds": {"enabled": settings_rows.WORKER_BACKUP, "on_refusal": settings_rows.WORKER_BACKUP_REFUSAL,
+                          "rules": settings_rows.WORKER_BACKUP_RULES, "restore": settings_rows.WORKER_BACKUP_RESTORE},
+                "resting": resting}
+
+    def apply_worker(self, ctx, kind, option) -> str:
+        """A row of 干活话题备用池 (settings_rows.WORKER_KINDS): a switch on or off, the whole list of rules as JSON (each
+        target a model on the menu, its budget one that model offers), or 切回原模型 of the topic ``option``; the receipt.
+        ValueError for one that does not read."""
+        if kind == settings_rows.WORKER_BACKUP_RESTORE:
+            topic = read_object(topic_file(ctx.state_dir, option)) if TOPIC_KEY.fullmatch(option) else {}
+            if not topic:
+                raise ValueError("没有这个话题")
+            return worker_failover.restore(self.env.topics, ctx.state_dir, option, str(topic.get("chat_id") or ""))
+        if kind == settings_rows.WORKER_BACKUP_RULES:
+            try:
+                rules = butler_settings.worker_rules(json.loads(option))
+            except ValueError:
+                rules = None
+            if rules is None:
+                raise ValueError(f"规则不对：最多 {butler_settings.WORKER_RULES_MAX} 条，每条写原模型的 Harness（模型可空，空是这个 "
+                                 "Harness 的所有模型）和备用模型的 Harness、模型，两边不能是同一个")
+            self.check_worker_rules(ctx, rules)
+            field = {"rules": rules}
+        elif option in ("on", "off"):
+            field = {"enabled" if kind == settings_rows.WORKER_BACKUP else "on_refusal": option == "on"}
+        else:
+            raise ValueError("只能是 on 或 off")
+
+        def decide(saved):
+            moved = dataclasses.replace(saved.worker_failover, **field)
+            return {} if moved == saved.worker_failover else {"worker_failover": moved}
+        try:
+            after = butler_settings.revise(ctx.state_dir, decide)
+        except Unreadable:
+            raise ValueError(butler_settings.UNREADABLE) from None
+        return "没有变化" if after is None else "已保存，下一次失败起按新的备用池处理"
+
+    def check_worker_rules(self, ctx, rules) -> None:
+        """ValueError when a rule names a Harness not enabled here, or its target is no model on the menu or asks a budget
+        that model does not offer."""
+        apps, choices = self.apps(), self.choices(ctx)
+        for number, rule in enumerate(rules, 1):
+            for side in (rule.source, rule.target):
+                if side.harness not in apps:
+                    raise ValueError(f"第 {number} 条规则的 Harness {side.harness} 没启用")
+            entry = entry_of(choices, rule.target.harness, rule.target.model)
+            if entry is None:
+                raise ValueError(f"第 {number} 条规则的备用模型 {rule.target.model} 不在模型目录里")
+            if rule.target.effort and rule.target.effort not in budgets.of(entry).levels:
+                raise ValueError(f"第 {number} 条规则的备用模型不支持思考预算 {rule.target.effort}")
 
     def nodes(self, ctx) -> dict:
         """设备: app/web/web_panels.py ``nodes_tab`` (adding a node needs the gateway, which listens only with COVEY_NODE_LISTEN)."""
@@ -1483,6 +1557,8 @@ class WebSettings:
             raise ValueError("管家没开，这一项现在不起作用")
         if kind == settings_rows.BACKUP_RESTORE:
             return turn_failover.restore_primary(ctx.state_dir, self.apps(), runtime=self.env.runtime)
+        if kind in settings_rows.WORKER_KINDS:
+            return self.apply_worker(ctx, kind, option)
         if kind == settings_rows.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
             raise ValueError("时间格式不对，请填逗号分隔的 24 小时制时间（如 09:30,21:30）或 off")
         if kind == settings_rows.QUIET_HOURS and butler_settings.parse_quiet_hours(option) is None:

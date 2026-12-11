@@ -44,9 +44,10 @@ def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, st
     return False, ""
 
 
-def backup_usable(state_dir, target_app, backup: dict, *, log=None) -> tuple[bool, str]:
-    """Preflight check that ``backup`` is enabled, supports Bridge tools, and is not currently quota-blocked."""
-    if not butler_harness.takes_tools(target_app):
+def backup_usable(state_dir, target_app, backup: dict, *, log=None, tools=True) -> tuple[bool, str]:
+    """Preflight check that ``backup`` is enabled, supports Bridge tools (``tools``: a scheduler role's; an ordinary topic's
+    backup, app/turns/worker_failover.py, needs none), and is not currently quota-blocked."""
+    if tools and not butler_harness.takes_tools(target_app):
         return False, "backup_no_bridge_tools"
     if quota_hold.blocks(state_dir, backup["harness"], backup["model"]) is not None:
         return False, "backup_quota_held"

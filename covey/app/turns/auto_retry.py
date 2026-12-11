@@ -39,9 +39,10 @@ from typing import NamedTuple
 from covey.app.topics import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
 from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, REPORT_NOTE, SWITCH_MODEL,
-                                  failure_details, interrupted_summary, result_actions, result_note, retry_status, switch_route)
+                                  backup_note, failure_details, interrupted_summary, result_actions, result_note, retry_status,
+                                  switch_route)
 from covey.core import gates
-from covey.core import failure, turn_source
+from covey.core import failure, turn_source, worker_failover
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import find_job_record, job_key, select_job_records, update_job_record_if
 from covey.core.metrics import run_seconds
@@ -105,6 +106,7 @@ CANCELLED = {
     "new_message": "本话题有了新任务，自动重试已取消。",
     "model_switch": "本话题已换配置，自动重试已取消。",
     "failover": "主模型受限，已自动切到备用调度模型继续处理，原自动重试已取消。",
+    "worker_failover": "原模型受限，已按备用池切到备用模型接着做，原自动重试已取消。",
     "unavailable": "自动重试没有执行：本话题或它的 Harness 已不可用。",
     "refused": "自动重试没有执行。需要时点“检查并继续”。",
     "uncertain": "自动重试没有确认是否已提交，不会再自动重试；请先查看本话题，需要时再点“检查并继续”。",
@@ -394,31 +396,41 @@ def next_steps(record, other=False):
     return label, follow + ((OTHER_HARNESS,) if other and SWITCH_MODEL in follow else ())
 
 
-def actions(topic_id, job_id, can_stop, record=None, other=False):
+def actions(topic_id, job_id, can_stop, record=None, other=False, backup=""):
     """The 检查并继续 row of a failed task card (``next_steps`` of ``record``); a pending automatic retry adds
-    停止自动重试."""
+    停止自动重试; ``backup`` (the backup model's name, ``backup_name``) puts 用备用模型接着做 first."""
     label, follow = next_steps(record, other)
     return result_actions(topic_id, job_id, label, stop_kind=CANCEL_KIND if can_stop else "", follow_ups=follow,
-                          route=switch_route(record or {}))
+                          route=switch_route(record or {}), backup=bool(backup))
 
 
-def result_note_text(label, follow, pending_kind=""):
+def backup_name(state_dir, record) -> str:
+    """The backup model 用备用模型接着做 moves ``record``'s topic to (core/worker_failover.py offered), as cards name it; ''
+    when the 备用池 offers none (off, no rule for the route, not a limit's or a refusal's failure)."""
+    found = worker_failover.offered(state_dir, record) if record and state_dir is not None else None
+    return worker_failover.route_words(found.harness, found.model) if found else ""
+
+
+def result_note_text(label, follow, pending_kind="", backup=""):
     """What the buttons of a failed or stopped task card do, a line each, in the fold under them (``button_note``): its
     retry ``label`` (检查并继续, 现在重试, 重新投递结果), then ``follow`` (看原因 with 复制诊断 after it, 拆小再试, 换个模型
     …); while a retry of ``pending_kind`` waits, first when it runs and what cancels it."""
     note = (REDELIVER_NOTE if label == REDELIVER_LABEL else RETRY_NOTE if label == "检查并继续"
             else label + "：" + RETRY_NOTE.split("：", 1)[1] if label else "")
     # 复制诊断 comes with 看原因 (cards/recovery.py result_actions): its line after 看原因's.
-    lines = [note, *(line for name in follow
-                     for line in (FOLLOW_UP_NOTES[name], *((REPORT_NOTE,) if name == "diagnose" else ())))]
+    lines = [*((backup_note(backup),) if backup else ()), note,
+             *(line for name in follow for line in (FOLLOW_UP_NOTES[name], *((REPORT_NOTE,) if name == "diagnose" else ())))]
     if pending_kind:
         how = "，做法同“检查并继续”" if pending_kind in NOTICED else ""
         lines.insert(0, f"到点我会自动重试{how}。不想等就点“{label}”；点“停止自动重试”、发新消息或换配置都会取消它。")
     return "\n".join(line for line in lines if line)
 
 
-def note_gist(label, pending_retry=False):
-    """The one line ``button_note`` shows of what the buttons do: the retry's in a few words."""
+def note_gist(label, pending_retry=False, backup=""):
+    """The one line ``button_note`` shows of what the buttons do: the retry's in a few words; with a backup model offered
+    (``backup``), that one."""
+    if backup:
+        return f"怎么继续：点“用备用模型接着做”，换到 {backup} 直接接着做"
     if pending_retry:
         return f"怎么继续：到点自动重试，不想等就点“{label}”"
     if label == REDELIVER_LABEL:
@@ -426,19 +438,20 @@ def note_gist(label, pending_retry=False):
     return f"怎么继续：点“{label}”接着做，会先核查做过的" if label else "这几个按钮做什么"
 
 
-def button_note(label, follow=(), pending_kind=""):
+def button_note(label, follow=(), pending_kind="", backup=""):
     """Under a failed or stopped task card's buttons, what they do: one grey line that opens on a line each
     (cards/recovery.py result_note; the owner, 2026-11-23: those lines of print sat under every such card, and a
-    stopped card said 检查并继续's in its body too). ``pending_kind``: the kind of a retry that waits."""
-    return result_note(result_note_text(label, follow, pending_kind), note_gist(label, bool(pending_kind)))
+    stopped card said 检查并继续's in its body too). ``pending_kind``: the kind of a retry that waits; ``backup``: the
+    backup model 用备用模型接着做 moves to."""
+    return result_note(result_note_text(label, follow, pending_kind, backup), note_gist(label, bool(pending_kind), backup))
 
 
-def result_elements(topic_id, job_id, record, other=False):
+def result_elements(topic_id, job_id, record, other=False, backup=""):
     """What a failed task card shows after its answer when 检查并继续 applies: a pending automatic retry's status (when
-    it runs, the rest in the fold), the buttons and what they do (``button_note``)."""
+    it runs, the rest in the fold), the buttons and what they do (``button_note``); ``backup`` as ``actions``."""
     label, follow = next_steps(record, other)
     kind = kind_of(record) if pending(record) else ""
-    elements = [actions(topic_id, job_id, bool(kind), record, other), button_note(label, follow, kind)]
+    elements = [actions(topic_id, job_id, bool(kind), record, other, backup), button_note(label, follow, kind, backup)]
     if kind:
         elements.insert(0, retry_status(
             f"{status_line(record['auto_retry_at'], record['auto_retry_attempt'], kind, record.get('auto_retry_reset_at') or 0, total=int(record.get('auto_retry_total') or 0))}"))
@@ -450,10 +463,12 @@ def show(app, ctx, record, text):
     (RESTARTED) said in its chat-list preview when it would continue: that goes too."""
     try:
         other = other_harness(ctx.state_dir, record, getattr(app, "topics", None))
+        backup = backup_name(ctx.state_dir, record)
         label, follow = next_steps(record, other)  # The fold under the row no longer says when it would run.
         ok = app.cards.update_record_elements(ctx, record, [retry_status(text), actions(record["topic_id"],
-                                                                                   record["job_id"], False, record, other),
-                                                            button_note(label, follow)])
+                                                                                   record["job_id"], False, record, other,
+                                                                                   backup),
+                                                            button_note(label, follow, backup=backup)])
         if kind_of(record) == RESTARTED:
             name = topic_label(ctx.state_dir, record.get("topic_id", "")) or f"#{record.get('job_id')}"
             ok = app.cards.set_record_summary(ctx, record, interrupted_summary(name, "检查并继续")) and ok
@@ -607,12 +622,13 @@ def fire(app, ctx, target, record):
         show(app, ctx, current, CANCELLED["refused"])
 
 
-def failed_controls(topic_id, job_id, record, other=False) -> list:
+def failed_controls(topic_id, job_id, record, other=False, backup="") -> list:
     """The elements a failed task card gets after its answer (app/clicks/cards.py Cards.finish_result_controls inserts
     them): 技术详情, the words its body said before its one-line reason (app/turns/turn_delivery.py card_text); its retry
     button as ``retry_label`` names it, with a pending automatic retry's status and 停止自动重试 when that is
     检查并继续 (``result_elements``), and the follow-ups core/failure.py offers (看原因, 拆小再试; a policy stop
-    gets 拆小再试 alone; ``other``, other_harness: 换个 Harness too); [] when the record offers none."""
+    gets 拆小再试 alone; ``other``, other_harness: 换个 Harness too); ``backup`` (``backup_name``): 用备用模型接着做 first, the
+    row's primary button; [] when the record offers none."""
     view = failure.failure_view(record) if record else None
     # Only where the body says the reason instead (app/turns/turn_delivery.py card_text, which wrote failure_code).
     details = ([failure_details(str(record["final_text"]))]
@@ -623,9 +639,10 @@ def failed_controls(topic_id, job_id, record, other=False) -> list:
         return details + [result_actions(topic_id, job_id, "", stop_kind=CANCEL_KIND, stop_label=POLICY_STOP_LABEL)]
     label = retry_label(record)
     if label == "检查并继续":
-        return details + result_elements(topic_id, job_id, record, other)
+        return details + result_elements(topic_id, job_id, record, other, backup)
     follow = next_steps(record, other)[1]
-    if not label and not follow:
+    if not label and not follow and not backup:
         return details
-    return details + [result_actions(topic_id, job_id, label, follow_ups=follow, route=switch_route(record))]
+    row = [result_actions(topic_id, job_id, label, follow_ups=follow, route=switch_route(record), backup=bool(backup))]
+    return details + row + ([button_note(label, follow, backup=backup)] if backup else [])
 

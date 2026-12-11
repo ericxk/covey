@@ -122,10 +122,20 @@ def recovery_card(record, *, continued=False, state_dir=None, moved_to=None, aut
         # 看原因 and 拆小再试 (core/failure.py) after its button, as a failed task card has them, then what they do,
         # folded under them (the body no longer says it, the owner 2026-11-23).
         follow = auto_retry.next_steps(record)[1]
-        actions = ((result_actions(record["topic_id"], record["job_id"], "", follow_ups=follow,
-                                   route=switch_route(record)),) if follow else ())
-        if retry:
-            actions += (auto_retry.button_note(label, follow),)
+        backup = auto_retry.backup_name(Path(state_dir), record) if state_dir else ""
+        if backup:
+            # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py) is the card's one primary button: the retry, when
+            # there is one, joins its row as a bordered button.
+            kept = label if retry else ""
+            actions = (result_actions(record["topic_id"], record["job_id"], kept, follow_ups=follow,
+                                      route=switch_route(record), backup=True),
+                       auto_retry.button_note(kept, follow, backup=backup))
+            retry = None
+        else:
+            actions = ((result_actions(record["topic_id"], record["job_id"], "", follow_ups=follow,
+                                       route=switch_route(record)),) if follow else ())
+            if retry:
+                actions += (auto_retry.button_note(label, follow),)
     if state_dir and not continued and moved_to is None and record.get("topic_id"):
         proj = projects.lead_record(Path(state_dir), str(record["topic_id"]), str(record.get("chat_id") or ""))
         if proj and proj.get("id"):

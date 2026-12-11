@@ -849,12 +849,15 @@ class TaskControls(Redelivery):
         return {"subagents": found} if found else {}
 
     def requeue(self, ctx, chat_id, message_id, record, *, automatic=0, fallback=None, operator_id="",
-                model_override=None, queued_note=""):
+                model_override=None, queued_note="", moved_note=""):
         """Queue the recorded task again with its recorded model settings, under the topic's
         current binding (a click on a stale card was refused before this). ``fallback``: a retry after a safety
         refusal (app/turns/policy_retry.py; {"of", "category", "model", "name"}): the same request on that model, as a new
         turn, not 检查并继续: no recovery context, the refused turn left out of the recent conversation.
-        ``model_override``: optional ``(model, effort)`` used by scheduler failover when re-enqueueing on the backup model."""
+        ``model_override``: optional ``(model, effort)`` used by scheduler failover and the 备用池 (app/turns/worker_failover.py)
+        when re-enqueueing on the backup model: no older model's retry after a refusal goes on there, nor another
+        Harness's work mode. ``moved_note``: how the failed task's card says its task went on (``recovery_card``'s
+        ``moved``), when not a retry after a refusal's."""
         self.runtime.refuse_new_job()  # Not in a task runner (its retries are bot_only): before anything is written.
         history = recent_history(ctx.history_path)
         kind = auto_retry.kind_of(record) if automatic else ""
@@ -871,8 +874,10 @@ class TaskControls(Redelivery):
             model, effort = self.models.effort_preset(ctx, model, effort)
         except ValueError as exc:
             return "无法重试：" + str(exc)
+        # Another Harness's work mode means nothing here (a move to a backup model on another Harness).
+        mode = recorded_work_mode(record) if record.get("backend") in (None, "", self.harness.spec.name) else ""
         job = ReplyJob(job_id=self.runtime.jobs.next_id(), user_text=str(record.get("user_text") or ""),
-                       model=model, effort=effort, model_settings_snapshot=True, work_mode=recorded_work_mode(record),
+                       model=model, effort=effort, model_settings_snapshot=True, work_mode=mode,
                        prompt_text=str(record.get("prompt_text") or "") or None,
                        recovery_context=None if fallback else {
                            "previous_status":record.get("status"),"previous_result":record.get("final_text"),
@@ -910,11 +915,11 @@ class TaskControls(Redelivery):
             job.turn_source = dict(record[turn_source.FIELD])
         if fallback:
             job.policy_retry = {name: fallback[name] for name in ("of", "category", "model")}
-        elif record.get("policy_retry"):
+        elif record.get("policy_retry") and model_override is None:
             # A continuation of such a retry (检查并继续, an automatic retry): still on its older model, its subagents
             # too, and never retried after a refusal (app/turns/policy_retry.py eligible).
             job.policy_retry = dict(record["policy_retry"])
-        moved = retried_line(fallback["category"], fallback["name"]) if fallback else ""
+        moved = retried_line(fallback["category"], fallback["name"]) if fallback else str(moved_note or "")
         queued = str(queued_note or "") or moved or (auto_retry.queued_line(kind, automatic) if automatic else "重试已入队")
         # A quiet butler turn's (core/placement.py Row.quiet, D1): no card of its own yet (one at the top level
         # is its recovery card), its card held back as the first turn's was, its reactions on the owner's message.

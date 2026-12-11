@@ -39,7 +39,7 @@ from covey.app.binding import latest_switch_revision
 from covey.cards.switch_form import handoff_block
 from covey.cards.topic_actions import switch_panel, topic_panel
 from covey.core import gates
-from covey.core import assist, devices, quota_hold
+from covey.core import assist, devices, quota_hold, worker_failover
 from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities, provides
 from covey.core.jobs import find_job_record, topic_job_records
@@ -363,6 +363,19 @@ def start_refused(backend, target) -> str:
         return ""
 
 
+def failover_lines(switch) -> str:
+    """What a move to the 备用池's backup model adds to the handoff (app/turns/worker_failover.py, app/binding.py
+    switch_topic ``failover``): why the old model was left, and the uncommitted changes to check before anything else."""
+    moved = switch.get("failover") if isinstance(switch.get("failover"), dict) else None
+    if moved is None:
+        return ""
+    why = worker_failover.REASONS.get(str(moved.get("reason") or ""), "受限")
+    how = "Bridge 按用户预设的备用池自动切过来" if moved.get("auto") else "用户点了「用备用模型接着做」"
+    trees = [tree for tree in moved.get("check") or () if isinstance(tree, dict)]
+    return (f"- 换模型的原因：原模型{why}，{how}；上一轮要做的事由你接着做完。\n"
+            + (worker_failover.check_line(trees) if trees else ""))
+
+
 def handoff_note(topic, path, rounds, summary="", summary_path=None):
     switch = topic["switches"][-1]
     place = (f"工作目录从 {switch['from']['workdir']} 换成了上面的当前工作目录；之前各轮的改动在原目录里，"
@@ -373,7 +386,7 @@ def handoff_note(topic, path, rounds, summary="", summary_path=None):
     where = f"，原文在 {summary_path}" if summary_path else ""
     brief = f"- 交接摘要（{_binding_label(switch['from'])} 在更换前写的{where}）：\n\n{summary}\n\n" if summary else ""
     return (f"\n\n本话题刚从 {_binding_label(switch['from'])} 更换为 {_binding_label(switch['to'])}，由你接着处理。"
-            + place + brief +
+            + place + failover_lines(switch) + brief +
             f"- 完整会话记录：{path}（共 {rounds} 轮，按时间顺序记录每条用户消息和每轮最终回复，不含工具调用过程）。"
             f"上面的“最近的对话”只有最近 {kept} 轮原文（每条最多 {MESSAGE_CHARS} 字）；"
             "需要更早的背景、决定或产物位置时先读这个文件，不要凭印象猜。文件较大时分段读取。\n"

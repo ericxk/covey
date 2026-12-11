@@ -311,13 +311,20 @@ def _rate_hits_sustained(state_dir, pool_key: str, job_key: str, record: dict, n
         reset_at = record["limit"].get("reset_at")
     if isinstance(reset_at, (int, float)) and not isinstance(reset_at, bool) and float(reset_at) - now >= SUSTAINED_RESET_SECONDS:
         return True
+    return note_hit(state_dir, pool_key, job_key, now) >= RATE_STREAK_THRESHOLD
+
+
+def note_hit(state_dir, streak_key: str, job_key: str, now: float) -> int:
+    """Record job ``job_key``'s failure in the streak ``streak_key`` (a pool key, or one with a ``#fault`` suffix for server
+    faults, core/worker_failover.py); how many distinct jobs it holds within RATE_STREAK_WINDOW, 0 when the file cannot be
+    read now (nothing written)."""
     with resource_lock(LOCK_NAME, state_dir):
         try:
             saved = read_for_write(path(state_dir))
         except Unreadable:
-            return False
+            return 0
         streaks = dict(saved.get("streaks") or {}) if isinstance(saved.get("streaks"), dict) else {}
-        entry = streaks.get(pool_key) if isinstance(streaks.get(pool_key), dict) else {}
+        entry = streaks.get(streak_key) if isinstance(streaks.get(streak_key), dict) else {}
         hits = [
             item for item in (entry.get("hits") or ())
             if isinstance(item, dict) and now - float(item.get("at") or 0) <= RATE_STREAK_WINDOW
@@ -325,11 +332,11 @@ def _rate_hits_sustained(state_dir, pool_key: str, job_key: str, record: dict, n
         if job_key and not any(item.get("job") == job_key for item in hits):
             hits.append({"job": job_key, "at": now})
         hits = hits[-STREAK_JOBS_KEPT:]
-        streaks[pool_key] = {"hits": hits, "last_at": now}
+        streaks[streak_key] = {"hits": hits, "last_at": now}
         saved["schema_version"] = SCHEMA
         saved["streaks"] = streaks
         write_json(path(state_dir), saved, ensure_ascii=False, indent=1)
-    return len(hits) >= RATE_STREAK_THRESHOLD
+    return len(hits)
 
 
 def clear_streak(state_dir, harness: str, model: str) -> None:

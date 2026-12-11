@@ -1315,6 +1315,7 @@ class CardActionTableTest(unittest.TestCase):
         # buttons (T898), answered here and never forwarded to a task runner, which an older release might still run them in.
         # bridge_job_look: 看看 looks at the task runner from outside (app/turns/stuck_check.py), which may be the stuck one.
         # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions/questions.py).
+        # bridge_job_backup: 用备用模型接着做 switches the topic and queues the turn on the backup model (app/turns/worker_failover.py).
         self.assertEqual(BOT_ONLY - set(extensions.card_kinds()), {"bridge_job_retry", "bridge_fork", "bridge_compact", "bridge_steer_requeue",
                                     "bridge_note", "bridge_job_retry_cancel", "bridge_question_skip", "bridge_question_ask",
                                     "bridge_question_hold_auto", "bridge_question_stop_auto", "bridge_question_override_auto",
@@ -1322,6 +1323,7 @@ class CardActionTableTest(unittest.TestCase):
                                     "bridge_project_triage_fix", "bridge_project_triage_wrong", "bridge_revisit_hint",
                                     "bridge_board_seen", "bridge_board_revisit_cancel", "bridge_project_ask_continue", "bridge_project_ask_finish",
                                     "bridge_job_look", "bridge_job_diagnose", "bridge_job_split", "bridge_job_report",
+                                    "bridge_job_backup",
                                     "bridge_welcome_try", "bridge_board_project_go",
                                     "bridge_board_recover", "bridge_first_import_all", "bridge_first_import_resume",
                                     "bridge_project_talk_send", "bridge_project_picker_send", "bridge_project_pick_send"})  # 看看 reads a stuck task; 查原因 and 拆小再试 queue a turn; 复制诊断 reads an ended one. Triage: the correction queues a message in a member topic; the pause card's two wake the lead. The welcome card's example is the owner's message, and so are the 首次导入 card's 全部导入 and 接着做 messages. bridge_project_talk_send / bridge_project_picker_send / bridge_project_pick_send start a lead turn from panel/slash cards.

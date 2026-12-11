@@ -21,7 +21,7 @@ from covey.app import topic_links
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import MERGED
 from covey.app.panels import bg_commands, owner_ledger, pins, revisits as revisit_rules
-from covey.app.turns import live
+from covey.app.turns import live, worker_failover
 from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
@@ -2282,6 +2282,9 @@ class Collector:
             config = web_switch.topic_config(data, self.menu(), prefix=self._worktree_prefix)
             if config:
                 body["config"] = config
+        moved = worker_failover.page_status(data) if not (butler or project) else None
+        if moved:
+            body["worker_failover"] = moved  # 干活话题备用池: on a backup model now; the bar's 切回原模型 (docs/web.md).
         gist = self.kept_gist(state, topic) if not (butler or project) else None
         if gist:
             body["gist"] = gist
@@ -2754,7 +2757,7 @@ class Collector:
                      "status": "stopped" if (latest.get("status") == "cancelled" and failure.is_owner_cancel(latest)) else "failed",
                      "job_id": str(latest.get("job_id") or ""),
                      "started_at": board_read.started_at(latest), "ended_at": at, "artifacts": []}
-            fail = web_turns.failure_of(latest)
+            fail = web_turns.failure_of(latest, ctx.state)
             if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
                 ended["failure"], ended["status"] = fail, "failed"
             self.room_fields(ctx.state, ended, latest, butler=ctx.butler, lead=ctx.project is not None)
@@ -3151,7 +3154,7 @@ class Collector:
             # Why it did not succeed and what next, with what the page's buttons do (web_turns.failure_of). Not of a task
             # still running: its answer line is written once its result has gone out and before its record says so
             # (app/turns/worker.py deliver), and a look in between read it as 没发出去.
-            fail = web_turns.failure_of(entry_job) if entry_job.get("status") not in RUNNING else None
+            fail = web_turns.failure_of(entry_job, state) if entry_job.get("status") not in RUNNING else None
             if fail:
                 turn["failure"] = fail
                 if turn.get("role") == "agent":

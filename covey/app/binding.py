@@ -14,8 +14,9 @@ from covey.app import butler_harness
 from covey.app.harnesses import title_of
 from covey.app.launch.launch_submit import launch_in_progress
 from covey.cards.switch_form import UNCHANGED
+from covey.cards.recovery import BACKUP_KIND
 from covey.cards.topic_actions import SWITCH_OPEN
-from covey.core import projects
+from covey.core import projects, worker_failover
 from covey.core.checkpoint import release_user_wait
 from covey.core.jobs import find_job_record, housekeep_job_record, upsert_job_record
 from covey.core.statuses import RUNNING
@@ -28,7 +29,7 @@ from covey.core.workspaces import touch_workspace, worktree_root
 
 BUSY = frozenset(RUNNING | {"waiting_workspace"})
 # Card actions that start a job; refused on cards from before the latest switch.
-JOB_STARTING = frozenset({"bridge_job_retry", "bridge_steer_requeue", SWITCH_OPEN})
+JOB_STARTING = frozenset({"bridge_job_retry", "bridge_steer_requeue", SWITCH_OPEN, BACKUP_KIND})
 STALE_CARD = "话题已换过配置，这张卡属于更换前的任务；请在最新的任务卡上操作，或直接在话题里发消息。"
 
 
@@ -133,7 +134,10 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
     ({workspace, workdir, run_mode, branch}), in another directory; returns (outgoing, incoming) bindings.
     A new work mode or place alone is a switch too: like any, it starts a fresh session. A project's lead switched by
     the owner (换配置) keeps its own while the butler's setting stays as it is now (app/project/lead_harness.py ``OWN``);
-    ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which follows it on."""
+    ``following``: the lead brought to the butler's setting (app/project/lead_harness.py follow), which follows it on.
+    ``form``'s ``failover``: a move to the 备用池's backup model (app/turns/worker_failover.py: {reason, auto, job_id, check}),
+    which the topic then says it is on (core/worker_failover.py FIELD) and its handoff names; any other switch ends such a move."""
+    failover = form.get("failover")
     topic = read_topic(ctx)
     own = None
     if isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD and not following:
@@ -193,8 +197,16 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
             topic.pop(projects.LEAD_OWN, None)
             if not following or not butler_harness.effective(ctx.state_dir, topics.apps).get("backup"):
                 topic.pop("failover_active", None)
+        if failover:
+            topic[worker_failover.FIELD] = worker_failover.mark(outgoing, incoming, failover["reason"],
+                                                                automatic=failover["auto"], job_id=failover["job_id"])
+        else:
+            topic.pop(worker_failover.FIELD, None)
         topic.setdefault("switches", []).append({"at": time.time(), "revision": revision, "job_id": form.get("job_id"),
-                                                 "from": outgoing, "to": incoming})
+                                                 "from": outgoing, "to": incoming,
+                                                 **({"failover": {"reason": failover["reason"], "auto": failover["auto"],
+                                                                  "check": list(failover.get("check") or ())}}
+                                                    if failover else {})})
         write_json(topic_dir / "topic.json", topic, ensure_ascii=False, indent=2)
     if place:
         touch_workspace(ctx.state_dir, ctx.default_workdir, place["workspace"])

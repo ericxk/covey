@@ -15,6 +15,7 @@ its own module that receives its collaborators here:
 - ``rewinds`` (app/launch/rewind.py): a ↩️ 回退 the topic's next turn resumes for, and each turn's prompt.
 - ``stuck_check`` (app/turns/stuck_check.py): 看看 on the task card of a turn that may be stuck.
 - ``diag_summary`` (app/turns/diag_summary.py): 复制诊断 beside 看原因 on a turn that did not succeed.
+- ``worker_failover`` (app/turns/worker_failover.py): 用备用模型接着做 on a limit's or a refusal's failure (备用池).
 - ``questions`` (app/questions/questions.py): native and checkpoint questions, answers, held notes.
 - ``steering`` (app/steer/steering.py): supplements (补充) and the end of a task's controls.
 - ``controls`` (app/clicks/task_controls.py): stop, retry, redelivery and recovery cards.
@@ -58,6 +59,7 @@ from covey.app.topics import RetiredHarness
 from covey.app.clicks.task_controls import TaskControls
 from covey.app.turns.stuck_check import StuckCheck
 from covey.app.turns.diag_summary import DiagSummary
+from covey.app.turns.worker_failover import WorkerFailover
 from covey.app.turns.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
 from covey.app import butler_reactions
@@ -120,6 +122,7 @@ class BridgeApp:
         self.questions.artifacts = self.questions.display.artifacts = self.artifacts
         self.stuck_check = StuckCheck(harness, runtime=runtime, messenger=messenger)
         self.diag_summary = DiagSummary(harness, runtime=runtime, messenger=messenger)
+        self.worker_failover = WorkerFailover(harness, runtime=runtime, messenger=messenger, topics=topics)
         self.switch = SwitchHandoff(harness, runtime=runtime, cards=self.cards, topics=topics)
         self.steering = Steering(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                  record_job_state=record_job_state, enqueue_chat_job=enqueue_chat_job,

@@ -306,6 +306,7 @@
 | `app/turns/turn_images.py` | Images a running task shows its owner at once: a login QR code, a screenshot he has to act on |
 | `app/turns/turn_settle.py` | How a finished turn ended, settled before anything is delivered (rule 5's core) |
 | `app/turns/worker.py` | Ordinary topic-job execution and local records |
+| `app/turns/worker_failover.py` | 干活话题备用池 in the Bridge |
 
 ### app/web
 
@@ -645,6 +646,7 @@
 | `core/web_profile.py` | 代答's Feishu web login (its browser profile) |
 | `core/web_sync.py` | 网页工作台同步的数据: the config, the four kinds of items pushed to the web page, the ledger of the operations fetched … |
 | `core/welcome.py` | The welcome card's record and a new deployment's first answer, as the Bridge and ./install read them |
+| `core/worker_failover.py` | 干活话题备用池: which equivalent model an ordinary topic moves to when its route is out, and the records that say so |
 | `core/workspaces.py` | Local allowlist and immutable topic workspace bindings |
 
 ### feishu

@@ -181,6 +181,84 @@ class FallbackChoice:
     effort: str = ""
 
 
+WORKER_RULES_MAX = 2  # 干活话题备用池: at most this many rules of equivalent models.
+ROUTE_TEXT_MAX = 200  # Of a rule's Harness, model or effort, as main-thread.json holds them.
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkerRoute:
+    """One side of a 备用池 rule: a Harness and its model (``model`` "" in a rule's ``source``: any model of that Harness;
+    ``effort`` only on the ``target``, "" the model's own default)."""
+    harness: str = ""
+    model: str = ""
+    effort: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkerRule:
+    """A 备用池 rule: a topic running on ``source`` goes on, when its route is out, on ``target``."""
+    source: WorkerRoute
+    target: WorkerRoute
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkerFailover:
+    """干活话题备用池 (core/worker_failover.py, app/turns/worker_failover.py): off unless the owner turns it on in web
+    settings. ``enabled``: a topic whose route hit a lasting limit (rate_limited held on, quota_exhausted, server_fault twice
+    in a row) moves to the first matching rule's target and goes on there, and the failure and safety refusal cards offer
+    用备用模型接着做; ``on_refusal``: a safety refusal moves it too, without a click. ``rules``: WorkerRule, at most
+    WORKER_RULES_MAX, in the owner's order."""
+    enabled: bool = False
+    on_refusal: bool = False
+    rules: tuple = ()
+
+
+def _route(raw, target) -> WorkerRoute | None:
+    """A rule's side as main-thread.json or the web page's row holds it ({harness, model, effort}); None when it names no
+    Harness, a retired one (core/roster.py RETIRED), or a field that is no short string. A target names its model."""
+    if not isinstance(raw, dict):
+        return None
+    fields = {name: raw.get(name, "") for name in ("harness", "model", "effort")}
+    if any(not isinstance(value, str) or len(value) > ROUTE_TEXT_MAX for value in fields.values()):
+        return None
+    harness, model, effort = (value.strip() for value in fields.values())
+    if not harness or harness in RETIRED or (target and not model):
+        return None
+    return WorkerRoute(harness, model, effort if target else "")
+
+
+def worker_rules(raw) -> tuple | None:
+    """The 备用池 rules of ``raw`` (a list of {from, to}), or None when it is no list, holds more than WORKER_RULES_MAX or
+    a rule that does not read (``_route``), or one whose target is its own source."""
+    if not isinstance(raw, list) or len(raw) > WORKER_RULES_MAX:
+        return None
+    rules = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return None
+        source, target = _route(item.get("from"), False), _route(item.get("to"), True)
+        if source is None or target is None or (source.harness, source.model) == (target.harness, target.model):
+            return None
+        rules.append(WorkerRule(source, target))
+    return tuple(rules)
+
+
+def worker_failover_of(raw) -> WorkerFailover:
+    """``worker_failover`` of main-thread.json read as WorkerFailover: the default (off) when missing or bad; a bad list of
+    rules reads as none, the switches as they say."""
+    if not isinstance(raw, dict):
+        return WorkerFailover()
+    return WorkerFailover(enabled=raw.get("enabled") is True, on_refusal=raw.get("on_refusal") is True,
+                          rules=worker_rules(raw.get("rules")) or ())
+
+
+def worker_rules_json(rules) -> list:
+    """WorkerRule ``rules`` as main-thread.json and the web page hold them: [{from: {harness, model}, to: {harness, model,
+    effort}}]."""
+    return [{"from": {"harness": rule.source.harness, "model": rule.source.model},
+             "to": dataclasses.asdict(rule.target)} for rule in rules]
+
+
 @dataclasses.dataclass(frozen=True)
 class Settings:
     # The butler's own Harness (core/roster.py NAMES; "" follows what is enabled: Claude Code while it can run the butler,
@@ -201,6 +279,7 @@ class Settings:
     reply_doc: str = REPLY_DOCS[0]  # REPLY_DOCS.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
     fallback: FallbackChoice = FallbackChoice()  # 备用调度模型 (FallbackChoice); empty harness disables failover.
+    worker_failover: WorkerFailover = WorkerFailover()  # 干活话题备用池 (WorkerFailover); off by default.
     digest_times: str = DIGEST_DEFAULT  # 早晚汇总时间（HH:MM 逗号分隔，或 "off"）
     quiet_hours: str = ""  # 夜间免打扰时段（"" 跟随早晚汇总、"off" 关闭、或 "HH:MM-HH:MM"）
     auto_upgrade: str = ""  # 定时自动升级时间（"" 关闭，或 "HH:MM"）
@@ -280,6 +359,7 @@ def from_json(data) -> Settings:
                                if _text(assist.get("harness")) else {})),
         fallback=FallbackChoice(harness=fb_harness, model=fb_model if fb_harness else "",
                                 effort=fb_effort if fb_harness else ""),
+        worker_failover=worker_failover_of(data.get("worker_failover")),
         digest_times=digest if digest is not None else base.digest_times,
         quiet_hours=quiet if quiet is not None else base.quiet_hours,
         auto_upgrade=auto if auto is not None else base.auto_upgrade,
@@ -300,6 +380,12 @@ def to_json(settings: Settings) -> dict:
         data.pop("model_harness", None)  # Written only when it says something: a file stays as an older release wrote it.
     if not settings.fallback.harness:
         data.pop("fallback", None)  # Omitted when disabled so existing configs stay unchanged.
+    if settings.worker_failover == WorkerFailover():
+        data.pop("worker_failover", None)  # Never set or all off: the file stays as an older release wrote it.
+    else:
+        pool = settings.worker_failover
+        data["worker_failover"] = {"enabled": pool.enabled, "on_refusal": pool.on_refusal,
+                                   "rules": worker_rules_json(pool.rules)}
     if settings.night_auto_advance is None:
         data.pop("night_auto_advance", None)  # Never set: the file keeps no default of its own (off now).
     for key in ("autonomy_mode", "busy_wait_minutes", "max_per_topic"):

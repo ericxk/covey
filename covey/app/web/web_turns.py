@@ -43,6 +43,7 @@ from pathlib import Path
 from covey.app.turns import auto_retry, policy_retry
 from covey.cards import facts
 from covey.core import criteria, failure
+from covey.core import worker_failover as pool_rules
 from covey.core.butler import BUTLER, BUTLER_OFF, LEAD, LEAD_OFF, traits_of
 from covey.core.checkpoint import artifact_key, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
 from covey.core import projects, revisits, turn_source
@@ -493,15 +494,18 @@ def ended_figures(state, record) -> dict:
 # SETTINGS its own 设置「模型」page (换个模型 of the butler), FEISHU what only Feishu can do.
 RECOVER, SWITCH, SETTINGS, FEISHU = "recover", "switch", "settings", "feishu"
 STOP_AUTO_RETRY = "stop_auto_retry"  # 停止自动重试, the ``recover`` action that cancels a pending automatic retry.
+BACKUP = "backup"  # 用备用模型接着做, the ``recover`` action that moves the topic onto its 备用池's backup model (``failure_of``).
 
 
-def failure_of(record) -> dict | None:
+def failure_of(record, state_dir=None) -> dict | None:
     """The ``failure`` of the turn the job ``record`` made (core/failure.py failure_view: ``title``, ``detail``, ``actions``), or None
     when it succeeded, waits, runs or the owner stopped it; with ``labels`` (each action's button as the task card says it: continue is
     检查并继续 or 重新投递结果, retry 现在重试), ``how`` (``RECOVER``, ``SWITCH``, ``SETTINGS`` or ``FEISHU`` for each action) and, while an automatic
     retry is scheduled, ``auto_retry`` {state, at, attempt, total, kind, now}: ``now`` is the action that runs it at once as the card's
     button does (the scheduled one is then dropped, never both), ``total`` None for a ladder that starts over after progress. No ``now``
-    argument: what is pushed does not change by the minute (the page counts down from ``at``)."""
+    argument: what is pushed does not change by the minute (the page counts down from ``at``). With ``state_dir``, ``backup``
+    {harness, model, effort, label, action} when the 干活话题备用池 offers 用备用模型接着做 on it (core/worker_failover.py offered;
+    ``action`` is the ``recover`` action that does it, kept out of ``actions`` so a page that does not know it draws nothing)."""
     view = failure.failure_view(record)
     if view is None:
         return None
@@ -539,6 +543,11 @@ def failure_of(record) -> dict | None:
                              "kind": "policy_retry", "now": None}
         labels[STOP_AUTO_RETRY] = "不用重试"
         how[STOP_AUTO_RETRY] = RECOVER
+    found = (pool_rules.offered(state_dir, record) if state_dir is not None and not policy_retry.pending(record)
+             and failure.failure_code(record) in pool_rules.LIMITS + pool_rules.REFUSALS else None)
+    if found is not None:
+        out["backup"] = {**pool_rules.triple(found), "label": pool_rules.route_words(found.harness, found.model),
+                         "action": BACKUP}
     return out
 
 

@@ -269,6 +269,7 @@
    "bridge_fold_close",
    "bridge_fork",
    "bridge_group_menu",
+   "bridge_job_backup",
    "bridge_job_diagnose",
    "bridge_job_look",
    "bridge_job_report",
