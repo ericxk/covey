@@ -1442,3 +1442,131 @@ test('附件内联播放（v93）：能播放的类型和大小、单段 Range �
   assert.throws(() => D.planPartSlices([{ n: 0, bytes: 12 }, { n: 1, bytes: 0 }], 12, { start: 0, end: 1 }), /记录不对/u);
   assert.throws(() => D.planPartSlices(parts, 12, { start: 5, end: 12 }), /不在/u);
 });
+
+test('插件市场目录共享缓存（N1 / S-1 / S-2）：停留超 5 分钟重渲染不清空、刷新保留旧列表、强制重拉不被旧在途回执覆盖', async (t) => {
+  const { registerHooks } = await import('node:module');
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+
+  const pending = [];
+  let seq = 0;
+  globalThis.__testCatalogSendOp = () => new Promise((resolve) => {
+    seq += 1;
+    pending.push({ id: seq, resolve });
+  });
+
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes('usePluginCatalog.ts')) {
+        if (specifier === '../sendOp') return { url: 'stub://catalog-send-op', shortCircuit: true };
+        if (specifier === '@client/src/hooks/use-workbench') return { url: 'stub://catalog-workbench', shortCircuit: true };
+        if (specifier === '@tanstack/react-query') return { url: 'stub://catalog-rq', shortCircuit: true };
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === 'stub://catalog-send-op') {
+        return { format: 'module', shortCircuit: true, source: 'export const sendOp = (...a) => globalThis.__testCatalogSendOp(...a);' };
+      }
+      if (url === 'stub://catalog-workbench') {
+        return { format: 'module', shortCircuit: true, source: 'let n = 0; export const newOpId = () => `op-${++n}`;' };
+      }
+      if (url === 'stub://catalog-rq') {
+        return { format: 'module', shortCircuit: true, source: 'export const useQueryClient = () => ({});' };
+      }
+      return next(url, context);
+    },
+  });
+
+  let fakeNow = 1_797_000_000_000;
+  t.mock.method(Date, 'now', () => fakeNow);
+
+  const mod = await import('../client/src/cv/settings/usePluginCatalog.ts');
+  const readHook = () => {
+    let seen = null;
+    function Probe() {
+      seen = mod.usePluginCatalog(true, true);
+      return null;
+    }
+    renderToStaticMarkup(React.createElement(Probe));
+    return seen;
+  };
+
+  const makeCatalog = (names) => ({
+    markets: [{ id: 'team', name: '私有源', kind: 'private', signature: 'verified', quarantined: false, count: names.length, synced_at: 1 }],
+    items: names.map((name, i) => ({
+      id: `p-${i + 1}`,
+      name,
+      summary: `${name}简介`,
+      version: '1.0.0',
+      source: 'private',
+      market_id: 'team',
+      market_name: '私有源',
+      publisher: 'Covey',
+      category: 'tool',
+      capabilities: ['declarative'],
+    })),
+  });
+
+  try {
+    // 1) 首次拉取成功，并验证 5 分钟内缓存命中且不重发
+    const p1 = mod.fetchPluginCatalog({}, false);
+    assert.equal(pending.length, 1);
+    pending.shift().resolve({ phase: 'done', message: '', data: makeCatalog(['外呼小助手', '云端连接器']) });
+    await p1;
+
+    const at0 = readHook();
+    assert.deepEqual(at0.catalog.items.map((x) => x.name), ['外呼小助手', '云端连接器']);
+    assert.equal(at0.loading, false);
+    await mod.fetchPluginCatalog({}, false);
+    assert.equal(pending.length, 0, '5 分钟内直接命中缓存不重发');
+
+    // 2) N1：停留超过 5 分钟（快进 6 分钟）后触发组件重渲染，已有可安装列表不得消失
+    fakeNow += mod.CATALOG_CACHE_MS + 60_000;
+    const at6m = readHook();
+    assert.deepEqual(
+      at6m.catalog?.items.map((x) => x.name),
+      ['外呼小助手', '云端连接器'],
+      '超过 5 分钟后重渲染仍须保留已有目录',
+    );
+    assert.equal(at6m.loading, false);
+    assert.equal(at6m.error, '');
+
+    // 下次进入/搜索触发非强制拉取时，按过期后台重拉，且在途期间继续展示旧列表直到新数据返回
+    const pStale = mod.fetchPluginCatalog({}, false);
+    assert.equal(pending.length, 1, '超过 5 分钟后下次触发拉取应后台重拉');
+    assert.deepEqual(readHook().catalog?.items.map((x) => x.name), ['外呼小助手', '云端连接器'], '后台重拉期间不清空旧列表');
+    assert.equal(readHook().loading, true);
+
+    // 3) S-2：旧在途请求（pStale）尚未返回时触发强制刷新，后者先返回后，前者再晚到绝不能覆盖新目录
+    const pForce = mod.fetchPluginCatalog({}, true);
+    assert.equal(pending.length, 2, '强制刷新发出新请求');
+    const [reqOld, reqNew] = [pending.shift(), pending.shift()];
+
+    reqNew.resolve({ phase: 'done', message: '', data: makeCatalog(['最新插件']) });
+    await pForce;
+    assert.deepEqual(readHook().catalog?.items.map((x) => x.name), ['最新插件']);
+    assert.equal(readHook().loading, false);
+
+    reqOld.resolve({ phase: 'done', message: '', data: makeCatalog(['过期旧插件']) });
+    await pStale;
+    assert.deepEqual(readHook().catalog?.items.map((x) => x.name), ['最新插件'], '迟到的旧回执不得覆盖已落地的最新目录');
+    assert.equal(readHook().loading, false);
+
+    // 4) S-1：点刷新市场或装完插件调用 clearPluginCatalogCache 后，列表仍保留；若重拉失败也不白屏
+    mod.clearPluginCatalogCache();
+    assert.deepEqual(readHook().catalog?.items.map((x) => x.name), ['最新插件'], '清缓存只标旧时间不清空已有列表');
+
+    const pFail = mod.fetchPluginCatalog({}, true);
+    assert.equal(pending.length, 1);
+    assert.deepEqual(readHook().catalog?.items.map((x) => x.name), ['最新插件'], '刷新在途期间旧列表继续展示');
+    pending.shift().resolve({ phase: 'failed', message: '网络暂时不通' });
+    await pFail;
+    const afterFail = readHook();
+    assert.deepEqual(afterFail.catalog?.items.map((x) => x.name), ['最新插件'], '重拉失败后仍保留旧列表，不白屏');
+    assert.equal(afterFail.loading, false);
+    assert.equal(afterFail.error, '网络暂时不通');
+  } finally {
+    delete globalThis.__testCatalogSendOp;
+  }
+});
