@@ -14,10 +14,11 @@ import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
+import { useBrowser } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ActivityPage, ButlerPage, DocTabPage, MobileLobbyPage, NewTopicPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, BrowserTabPage, ButlerPage, DocTabPage, MobileLobbyPage, NewTopicPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -43,6 +44,7 @@ import './secondary-compat.css';
 import './upgrade.css';
 import './quota.css';
 import './split-pane.css';
+import './browser-tab.css';
 import './imChat.css';
 import './room-split.css';
 import { pluginsSupported } from './plugins';
@@ -53,7 +55,8 @@ import { useBadgeOn } from './platformBadge';
 import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
 import { fetchWanted, getFetchingTopicKeys } from './ArchiveFetch';
 import { keyDir } from './scrollFollow';
-import { createPreviewScrollTracker, isEditableElement, isSettingsPath, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
+import { createPreviewScrollTracker, isEditableElement, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
+import { diffNewBackgroundSessions, hasBrowserTabQuery, stripBrowserTabQuery } from './browserModel';
 import {
   collectFetchingTopicKeys,
   cornerOfGroup,
@@ -69,6 +72,8 @@ import {
   isSplittableRoute,
   isWorkTabPreview,
   MIN_SPLIT_VIEWPORT_W,
+  openBackgroundBrowserPreview,
+  openBrowserTabBeside,
   openTargetBeside,
   openTargetInGroup,
   openWorkTabPermanent,
@@ -141,8 +146,7 @@ const renderDynamicSlot = (slotKey: string): React.ReactNode => {
   if (slotKey.startsWith('app:')) return <WorkbenchAppPage />;
   if (slotKey.startsWith('doc:')) return <DocTabPage />;
   if (slotKey === 'new:new') return <NewTopicPage />;
-  // 内置网页 / CUA 标签的类型、分组与路由已经接通，页面本身随内置网页功能一起上：在那之前这一格留空，不误画成话题页
-  if (slotKey.startsWith('browser:')) return null;
+  if (slotKey.startsWith('browser:')) return <BrowserTabPage />;
   return <TopicPage />;
 };
 
@@ -236,11 +240,11 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|butler|activity|new))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|browser\/[^/]+|butler|activity|new))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };
-    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|docs|butler|activity|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
+    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|docs|browser|butler|activity|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
     if (basePrefix && u.pathname.replace(/\/+$/u, '') === basePrefix) return { pathname: '/', search: u.search, hash: u.hash };
     return { pathname: u.pathname, search: u.search, hash: u.hash };
   } catch {
@@ -287,6 +291,12 @@ const Shell: React.FC = () => {
   const ops = useSettings().data?.data?.ops;
   const pluginsReady: boolean = ops !== undefined ? pluginsSupported(ops) : (isDirectApp || Boolean(readCachedPluginsIndex()));
   const pluginsIdx = usePluginsIndex(pluginsReady, false);
+  const browserQuery = useBrowser();
+  const browserSessions = browserQuery.data?.data?.sessions;
+  const browserTopicKeys: ReadonlySet<string> | undefined = useMemo(() => {
+    if (!browserSessions) return undefined;
+    return new Set<string>(browserSessions.map((s) => s.topic_key).filter(Boolean));
+  }, [browserSessions]);
   const appKeys: ReadonlySet<string> | undefined = useMemo(() => {
     const idxData = pluginsIdx.data?.data;
     if (!idxData) return undefined;
@@ -396,14 +406,79 @@ const Shell: React.FC = () => {
     );
     const topicKeys = new Set<string>(data.topics.map((t) => t.key));
     const projectKeys = new Set<string>(data.projects.map((p) => p.key));
-    const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys);
+    const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys, browserTopicKeys);
     if (desktop && after !== before && isSplittableRoute(loc.pathname)) {
       const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
       if (nextUrl !== `${loc.pathname}${loc.search}`) {
         void navigate(nextUrl, { replace: true });
       }
     }
-  }, [desktop, fetched, data, appKeys, loc.pathname, loc.search, navigate]);
+  }, [desktop, fetched, data, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
+
+  // 后台新出现网页会话时，在桌面右侧/后台自动挂一张斜体预览签，绝不抢左侧对话焦点与键盘输入
+  const knownBrowserKeysRef = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!browserSessions) return;
+    if (knownBrowserKeysRef.current === null) {
+      knownBrowserKeysRef.current = new Set(browserSessions.map((s) => s.topic_key).filter(Boolean));
+      return;
+    }
+    const fresh = diffNewBackgroundSessions(knownBrowserKeysRef.current, browserSessions);
+    for (const s of browserSessions) {
+      if (s.topic_key) knownBrowserKeysRef.current.add(s.topic_key);
+    }
+    if (!desktop || !fresh.length) return;
+    for (const s of fresh) {
+      openBackgroundBrowserPreview(
+        makeWorkTab('browser', s.topic_key, {
+          preview: true,
+          title: s.title || undefined,
+          browser: {
+            url: s.url,
+            controlMode: s.control === 'agent' ? 'cua' : 'human',
+            boundTopicKey: s.topic_key,
+            control: s.control,
+          },
+        }),
+        viewportWidth,
+      );
+    }
+  }, [desktop, browserSessions, viewportWidth]);
+
+  // 消费直达链接 /topics/<key>?tab=browser：手机直接全屏进网页签，桌面先保留话题页再在右侧打开网页签并剥离一次性参数
+  useEffect(() => {
+    if (!hasBrowserTabQuery(loc.search)) return;
+    const topicMatch: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(loc.pathname);
+    if (!topicMatch) return;
+    let topicKey = '';
+    try {
+      topicKey = decodeURIComponent(topicMatch[1]);
+    } catch {
+      return;
+    }
+    if (!topicKey) return;
+    const cleanedSearch: string = stripBrowserTabQuery(loc.search);
+    if (!desktop) {
+      void navigate(`/browser/${encodeURIComponent(topicKey)}`, { replace: true });
+      return;
+    }
+    openTargetInGroup({ kind: 'topic', key: topicKey, ...(cleanedSearch ? { search: cleanedSearch } : {}), ...(loc.hash ? { hash: loc.hash } : {}) });
+    const matchedSession = browserSessions?.find((s) => s.topic_key === topicKey);
+    const next: PaneLayoutStateV2 = openBrowserTabBeside(
+      makeWorkTab('browser', topicKey, {
+        title: matchedSession?.title || undefined,
+        browser: {
+          url: matchedSession?.url ?? '',
+          controlMode: matchedSession?.control === 'agent' ? 'cua' : 'human',
+          boundTopicKey: topicKey,
+          ...(matchedSession ? { control: matchedSession.control } : {}),
+        },
+      }),
+      viewportWidth,
+    );
+    const focusedUrl: string = paneTargetPath(focusedPaneOf(next).target);
+    void navigate(focusedUrl, { replace: true });
+  }, [desktop, loc.pathname, loc.search, loc.hash, browserSessions, viewportWidth, navigate]);
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
   useEffect(() => {
     if (desktop) return;

@@ -220,7 +220,7 @@ export const SplitPaneMoreMenu: React.FC<{
     }
   }, []);
 
-  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' || pane.target.kind === 'doc' ? pane.target.key : ''}`;
+  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' || pane.target.kind === 'doc' || pane.target.kind === 'browser' ? pane.target.key : ''}`;
   useEffect(() => {
     close();
   }, [targetSig, loc.pathname, close]);
@@ -300,7 +300,7 @@ export const SplitPaneMoreMenu: React.FC<{
         ? tFlags?.copyLink
         : pane.target.kind === 'project'
           ? pFlags?.copyLink
-          : pane.target.kind === 'app' || pane.target.kind === 'activity' || pane.target.kind === 'doc'
+          : pane.target.kind === 'app' || pane.target.kind === 'activity' || pane.target.kind === 'doc' || pane.target.kind === 'browser'
             ? true
             : bFlags.copyLink,
     ),
@@ -854,6 +854,21 @@ export const SplitPaneMoreMenu: React.FC<{
                     <span className="sp-more-tx">复制链接</span>
                   </button>
                 </>
+              ) : pane.target.kind === 'browser' ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wt-mi sp-more-item"
+                  data-testid="split-more-copy"
+                  onClick={() => {
+                    const boundKey: string = pane.target.kind === 'browser' ? (pane.target.boundTopicKey || pane.target.key) : '';
+                    copyActionLink(boundKey ? `${topicHref(boundKey)}?tab=browser` : paneTargetPathname(pane.target));
+                    close({ restoreFocus: true });
+                  }}
+                >
+                  <Link2 className="sp-more-ic" aria-hidden="true" />
+                  <span className="sp-more-tx">复制网页签直达链接</span>
+                </button>
               ) : null}
               {view === 'menu' && groupActions ? (
                 <>

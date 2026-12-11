@@ -29,6 +29,7 @@ import {
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
+import { useBrowserTabHeaders } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { followPointer, type PointerEndReason, type PointerSession } from '@client/src/lib/pointerSession';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
@@ -42,6 +43,8 @@ import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { topicIndex } from './look.gen';
+import { splitBrowserUrl } from './browserModel';
 import { isQuickSwitchOpen } from './QuickSwitch';
 import { groupTag } from './groups';
 import { type ToneKey } from './lib';
@@ -397,6 +400,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const altHeld: boolean = useAltHeld();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const noteEntries = useNoteStore((s) => s.entries);
+  const browserKeys = useMemo(
+    () => leaf.tabs.filter((t: WorkTab) => t.type === 'browser').map((t: WorkTab) => t.browser?.boundTopicKey || t.key),
+    [leaf.tabs],
+  );
+  const browserMetaMap = useBrowserTabHeaders(browserKeys);
   useDocCacheVersion();
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -724,6 +732,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     code: React.ReactNode;
     extra: React.ReactNode;
     unread: boolean;
+    extraCls?: string;
+    tabStyle?: React.CSSProperties;
   } => {
     if (tb.type === 'activity') {
       const unreadAct: number = snap?.room_unread?.activity ?? 0;
@@ -745,14 +755,42 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       };
     }
     if (tb.type === 'browser') {
-      const mode = tb.browser?.controlMode === 'cua' ? 'cua' : 'human';
-      const label: string = tb.title || tb.browser?.url || '内置网页';
+      const boundKey: string = tb.browser?.boundTopicKey || tb.key;
+      const liveMeta = browserMetaMap.get(boundKey);
+      const boundTopic: SnapshotTopic | undefined = topicMap.get(boundKey);
+      const ctrl = liveMeta?.control ?? tb.browser?.control ?? (tb.browser?.controlMode === 'cua' ? 'agent' : 'watching');
+      const tier = liveMeta?.connTier ?? tb.browser?.connTier ?? 'progress';
+      const dotTone: 'live' | 'progress' | 'warn' = tier === 'live' ? 'live' : tier === 'unconfigured' ? 'warn' : 'progress';
+      const rawUrl: string = liveMeta?.url || tb.browser?.url || '';
+      const host: string = splitBrowserUrl(rawUrl).empty ? '' : splitBrowserUrl(rawUrl).host;
+      const label: string = liveMeta?.title || tb.title || host || '内置网页';
+      const mode: 'cua' | 'human' = ctrl === 'agent' || tb.browser?.controlMode === 'cua' ? 'cua' : 'human';
+      const extraCls: string = ctrl === 'agent'
+        ? ' bt-tab-agent'
+        : ctrl === 'need_human'
+          ? ' bt-tab-need-human'
+          : ctrl === 'human'
+            ? ' bt-tab-human'
+            : '';
+      const tabStyle: React.CSSProperties | undefined = boundTopic?.number
+        ? ({ '--bt-tab-fg': `var(--ui-tid-${topicIndex(boundTopic.number)}-fg)` } as React.CSSProperties)
+        : undefined;
       return {
         label,
         lead: <Globe className="wt-ic" aria-hidden="true" />,
-        code: null,
-        extra: <span className={`wt-kind-pill ${mode}`}>{mode === 'cua' ? 'CUA' : '网页'}</span>,
-        unread: false,
+        code: boundTopic?.number ? <TopicBadge number={boundTopic.number} className="wt-code" /> : null,
+        extra: boundTopic?.number ? (
+          <span
+            className={`bt-tab-dot is-${dotTone}`}
+            title={dotTone === 'live' ? '直连实时' : dotTone === 'warn' ? '看进度 · 未配直连' : '看进度'}
+            aria-hidden="true"
+          />
+        ) : (
+          <span className={`wt-kind-pill ${mode}`}>{mode === 'cua' ? 'CUA' : '网页'}</span>
+        ),
+        unread: ctrl === 'need_human',
+        extraCls,
+        tabStyle,
       };
     }
     if (tb.type === 'doc') {
@@ -915,7 +953,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                 data-preview={isPreview ? '1' : undefined}
                 role="tab"
                 aria-selected={isOn}
-                className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${vis.unread ? ' unseen' : ''}${badge ? ' has-hint' : ''}${insertCls}`}
+                className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${vis.unread ? ' unseen' : ''}${badge ? ' has-hint' : ''}${insertCls}${vis.extraCls ?? ''}`}
+                style={vis.tabStyle}
                 onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, vis.label, e)}
                 onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onCloseBtn(id, e); }}

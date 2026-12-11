@@ -31,7 +31,7 @@ import type {
   UploadDoneResponse,
   UploadPartRequest,
   UploadStartRequest,
-  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse,
+  UploadStartResponse, MainMemoryResponse, UpgradeResponse, QuotaResponse, MemoryKeyResponse, SchedulesResponse, HomeFilesResponse, BrowserResponse,
   SnapshotReply,
 } from '@shared/api.interface';
 
@@ -313,6 +313,25 @@ export async function fetchSchedules(): Promise<SchedulesResponse | null> {
   const res = await axiosForBackend({ url: '/api/schedules', method: 'GET' });
   const d = res.data as SchedulesResponse | '';
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v94：网页签状态（常驻浏览器各话题页面、驾驶权四态、直连端口令牌、看进度最新帧）；Covey 没推过时是 null */
+export async function fetchBrowser(): Promise<BrowserResponse | null> {
+  const res = await axiosForBackend({ url: '/api/browser', method: 'GET' });
+  const d = res.data as BrowserResponse | '' | null;
+  return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** 取看进度档的一帧画面（经 axiosForBackend 走同源前缀并带 CSRF 头，返回 JPEG Blob） */
+export async function fetchBrowserFrameBlob(imageId: string, signal?: AbortSignal): Promise<Blob> {
+  const res = await axiosForBackend({
+    url: `/api/images/${encodeURIComponent(imageId)}`,
+    method: 'GET',
+    params: { v: 'thumb' },
+    responseType: 'blob',
+    ...(signal ? { signal } : {}),
+  });
+  return res.data as Blob;
 }
 
 /** v52：主目录的文件（设置条目 home_files：AGENTS.md 全文、快照、仓库预览）；Covey 没推过时是 null（空响应体） */

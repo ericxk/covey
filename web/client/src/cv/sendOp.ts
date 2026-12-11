@@ -6,6 +6,7 @@ import { PLUGIN_READ_ACTIONS } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
 import { PLUGINS_INDEX_KEY, pluginDetailKey } from '@client/src/hooks/use-plugins';
+import { BROWSER_KEY } from './browserModel';
 import {
   buildIntentFromOutbox,
   isAnswerBubbleOp,
@@ -167,6 +168,7 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
     : p.t === 'upgrade' ? UPGRADE_KEY
     : p.t === 'quota' ? QUOTA_KEY
     : p.t === 'schedules' ? SCHEDULES_KEY
+    : p.t === 'browser' ? BROWSER_KEY
     : p.t === 'plugins' ? PLUGINS_INDEX_KEY
     : p.t === 'plugin_detail' ? pluginDetailKey(p.id)
     // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删

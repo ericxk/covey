@@ -70,6 +70,7 @@ export type Pull =
   | { t: 'upgrade' }
   | { t: 'quota' }
   | { t: 'schedules' }
+  | { t: 'browser' }
   | { t: 'plugins' }
   | { t: 'plugin_detail'; id: string };
 
@@ -164,6 +165,12 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
+  if (kind === 'browser_op') {
+    const action: string = typeof body.payload?.action === 'string' ? body.payload.action : '';
+    return action === 'watch'
+      ? { all: [{ t: 'browser' }], follow: [] }
+      : { all: [{ t: 'browser' }], follow: [{ t: 'browser' }] };
+  }
   // v80：插件只读/预检操作结果直接随回执返回，不拉列表；写操作重拉插件索引与目标插件详情
   if (kind === 'plugin_op') {
     const action: string = typeof body.payload?.action === 'string' ? body.payload.action : '';

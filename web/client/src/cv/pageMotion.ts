@@ -22,13 +22,16 @@ const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+|docs\/.+)/u;
  *  已装应用、文档页、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
 const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|projects|apps|docs|schedules|search|new)(?=\/|$)/u;
 
+/** 内置网页签详情页（独立正则，与上方固定二级页正则解耦，供手机隐藏底部标签栏与推入转场复用） */
+const BROWSER_SECOND = /^\/browser\/[^/]+/u;
+
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {
-  const m: RegExpMatchArray | null = path.match(SECOND) ?? (phone ? path.match(PHONE_SECOND) : null);
+  const m: RegExpMatchArray | null = path.match(SECOND) ?? path.match(BROWSER_SECOND) ?? (phone ? path.match(PHONE_SECOND) : null);
   return m ? m[0] : `/${path.split('/')[1] ?? ''}`;
 }
 
-const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || (phone && PHONE_SECOND.test(path));
+const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || BROWSER_SECOND.test(path) || (phone && PHONE_SECOND.test(path));
 
 /** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/lobby`），1 = 二级纯净页（对话、设置首页、搜索、列表），2 = 三级子页（设置分类页、文档页） */
 function phoneDepth(path: string): number {

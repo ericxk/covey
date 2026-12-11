@@ -177,7 +177,9 @@ export function createStaticCompressMiddleware(staticDir: string) {
       ? 'public, max-age=31536000, immutable'
       : ext === '.html'
         ? 'no-cache'
-        : 'public, max-age=3600';
+        : ext === '.webmanifest'
+          ? 'public, max-age=0, must-revalidate'
+          : 'public, max-age=3600';
     if (sendCompressedFile(req, res, full, cacheControl)) return;
     next();
   };

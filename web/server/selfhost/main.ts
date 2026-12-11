@@ -50,8 +50,12 @@ async function bootstrap(): Promise<void> {
   app.use(apiGuard(app.get(AuthService)));
   app.use(pairHandler(app.get(AuthService)));
   app.use(createStaticCompressMiddleware(cfg.staticDir));
-  app.useStaticAssets(cfg.staticDir, { index: false, maxAge: '1h', setHeaders: (res, path) => {
-    if (path.includes('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  app.useStaticAssets(cfg.staticDir, { index: false, maxAge: '1h', setHeaders: (res, filePath) => {
+    if (filePath.includes('/assets/')) res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    if (filePath.endsWith('.webmanifest')) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+    }
   } });
   if (!keys.current()) log.warn('没有开放接口密钥（COVEY_WEB_KEY_FILE 或 COVEY_WEB_OPENAPI_KEY）：/openapi 会拒绝所有请求');
   await app.init();

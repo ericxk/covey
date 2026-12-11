@@ -8,10 +8,11 @@ import { defineConfig, type Plugin } from 'vite';
 import { vendorChunk } from './vite-vendor-chunks';
 import { webBuildMeta } from './vite-web-build';
 import { layerOrder } from './vite-layer-order';
+import { pwaManifestPlugin } from './vite-pwa-manifest';
 
 const shim = (name: string): string => path.resolve(__dirname, 'client/src/selfhost', name);
 const SELFHOST_OUT_DIR = path.resolve(__dirname, 'dist-selfhost/client');
-const PRECOMPRESS_EXTS = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json']);
+const PRECOMPRESS_EXTS = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json', '.webmanifest']);
 
 function precompressSelfhost(): Plugin {
   return {
@@ -44,7 +45,7 @@ export default defineConfig({
   root: path.resolve(__dirname, 'client/selfhost'),
   publicDir: path.resolve(__dirname, 'client/public'),
   base: '/',
-  plugins: [react(), webBuildMeta(), layerOrder(), precompressSelfhost()],
+  plugins: [react(), webBuildMeta(), layerOrder(), pwaManifestPlugin({ hosted: false }), precompressSelfhost()],
   define: {
     __SELFHOST__: 'true',
     'process.env.CLIENT_BASE_PATH': JSON.stringify('/'),

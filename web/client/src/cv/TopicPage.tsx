@@ -1,15 +1,17 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
-import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
-import { clearInvalidLastWorkPath } from './workTabs';
+import { clearInvalidLastWorkPath, makeWorkTab } from './workTabs';
+import { focusedPaneOf, openBrowserTabBeside, paneTargetPath } from './splitLayout';
 import { Pill } from './ui';
 import { Sheet } from './m/Sheet';
 import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
@@ -119,7 +121,9 @@ const TopicHead: React.FC<{
   noteFeishuLinked: boolean;
   onToggleNote: () => void;
   onInvite: () => void;
-}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
+  browserControl?: BrowserControl | null;
+  onOpenBrowser?: () => void;
+}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite, browserControl, onOpenBrowser }) => {
   const desktop: boolean = useIsDesktop();
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
@@ -303,10 +307,34 @@ const TopicHead: React.FC<{
                   {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
                 </button>
               ) : null}
+              {browserControl && onOpenBrowser ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  onClick={onOpenBrowser}
+                  data-testid="topic-browser-open"
+                  title="打开或聚焦该话题的内置网页签"
+                >
+                  <Globe size={13} aria-hidden="true" />
+                  <span>{browserControl === 'need_human' ? '接手网页' : '网页签'}</span>
+                </button>
+              ) : null}
               {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
             </span>
           ) : (
             <>
+              {browserControl && onOpenBrowser ? (
+                <button
+                  type="button"
+                  className="m-hdr-art-btn"
+                  data-testid="mobile-browser-btn"
+                  aria-label="打开内置网页签"
+                  onClick={onOpenBrowser}
+                >
+                  <Globe aria-hidden="true" />
+                  <span>{browserControl === 'need_human' ? '接手' : '网页'}</span>
+                </button>
+              ) : null}
               {noteSupported ? (
                 <button
                   type="button"
@@ -750,6 +778,26 @@ const TopicPage: React.FC = () => {
     });
   }, [key, noteScope, topicProject, noteReadOnly, desktop, qc]);
   const triggerInvite = useCallback((): void => setInviteSignal((n: number) => n + 1), []);
+  const browserSession = useBrowserTopicSession(key);
+  const openTopicBrowser = useCallback((): void => {
+    if (!key) return;
+    if (!desktop) {
+      void nav(`/browser/${encodeURIComponent(key)}`);
+      return;
+    }
+    const next = openBrowserTabBeside(
+      makeWorkTab('browser', key, {
+        title: browserSession?.title || undefined,
+        browser: {
+          url: browserSession?.url ?? '',
+          controlMode: browserSession?.control === 'agent' ? 'cua' : 'human',
+          boundTopicKey: key,
+          ...(browserSession ? { control: browserSession.control } : {}),
+        },
+      }),
+    );
+    void nav(paneTargetPath(focusedPaneOf(next).target));
+  }, [key, desktop, browserSession, nav]);
   const splitHeadAction: HeadAction | null = useMemo(() => {
     if (!t) return null;
     const tn: ToneKey = resolveTopicHeadTone({
@@ -829,8 +877,33 @@ const TopicPage: React.FC = () => {
           noteFeishuLinked={noteFeishuLinked}
           onToggleNote={onToggleNote}
           onInvite={triggerInvite}
+          browserControl={browserSession?.control ?? null}
+          onOpenBrowser={browserSession ? openTopicBrowser : undefined}
         />
         <OwnerSendTopicBanner topic={t} />
+        {browserSession?.control === 'need_human' ? (
+          <div className="bt-chat-echo" role="status" data-testid="chat-handoff-card">
+            <div className="bt-chat-echo-main">
+              <span className="bt-drive-dot is-warn" aria-hidden="true" />
+              <div className="bt-chat-echo-text">
+                <span className="bt-chat-echo-title">
+                  {browserSession.requestKind === 'confirm' ? '网页签请你确认后继续' : '网页签请你接手处理'}
+                </span>
+                <span className="bt-chat-echo-reason">
+                  {browserSession.requestReason || '需要你完成扫码、登录或确认后交还'}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="bt-chat-echo-btn"
+              onClick={openTopicBrowser}
+              data-testid="chat-handoff-jump-btn"
+            >
+              {desktop ? '去右侧接管' : '打开网页签接管'}
+            </button>
+          </div>
+        ) : null}
         <Conversation
           key={key}
           topicKey={key}

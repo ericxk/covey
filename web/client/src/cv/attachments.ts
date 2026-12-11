@@ -302,6 +302,34 @@ export function restoreDraftAttachments(
   return result;
 }
 
+/** 从任意窗格或组件向指定对话（topicKey）的草稿附件区添加文件并启动分段上传（不自动发送） */
+export function addDraftFiles(conv: string, list: FileList | File[]): string {
+  const files: File[] = Array.from(list);
+  const room: number = UPLOAD_MAX_FILES - getAttachments(conv).length;
+  const notes: string[] = [];
+  if (files.length > room) notes.push(`一句话最多 ${UPLOAD_MAX_FILES} 个附件，多的没加`);
+  const next: Attachment[] = [];
+  for (const f of files.slice(0, Math.max(0, room))) {
+    if (f.size > UPLOAD_MAX_BYTES) {
+      notes.push(`${f.name} 超过 ${UPLOAD_MAX_BYTES / 1024 / 1024} MB，没加`);
+      continue;
+    }
+    if (!f.size) {
+      notes.push(`${f.name} 是空文件，没加`);
+      continue;
+    }
+    const key: string = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const image: boolean = f.type.startsWith('image/');
+    const name: string = nameOf(f);
+    blobs.set(key, f);
+    next.push({ key, name, mime: f.type || 'application/octet-stream', size: f.size, image, phase: 'uploading', progress: 0, at: Date.now() });
+    if (image) void thumbOf(f).then((thumb?: string) => thumb && blobs.has(key) && patch(conv, key, { thumb }));
+    void upload(conv, key, f, name);
+  }
+  if (next.length) setList(conv, (cur: Attachment[]) => [...cur, ...next]);
+  return notes.join('；');
+}
+
 /** 一个对话（conv：话题、管家、负责人的 key）的草稿附件：add 选进来就开始传，remove 删掉并中断上传，retry 重传失败的，clear 发出后清空 */
 export function useAttachments(conv: string): {
   items: Attachment[];
@@ -320,32 +348,7 @@ export function useAttachments(conv: string): {
     },
     () => getAttachments(conv),
   );
-  const add = (list: FileList | File[]): string => {
-    const files: File[] = Array.from(list);
-    const room: number = UPLOAD_MAX_FILES - getAttachments(conv).length;
-    const notes: string[] = [];
-    if (files.length > room) notes.push(`一句话最多 ${UPLOAD_MAX_FILES} 个附件，多的没加`);
-    const next: Attachment[] = [];
-    for (const f of files.slice(0, Math.max(0, room))) {
-      if (f.size > UPLOAD_MAX_BYTES) {
-        notes.push(`${f.name} 超过 ${UPLOAD_MAX_BYTES / 1024 / 1024} MB，没加`);
-        continue;
-      }
-      if (!f.size) {
-        notes.push(`${f.name} 是空文件，没加`);
-        continue;
-      }
-      const key: string = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-      const image: boolean = f.type.startsWith('image/');
-      const name: string = nameOf(f);
-      blobs.set(key, f);
-      next.push({ key, name, mime: f.type || 'application/octet-stream', size: f.size, image, phase: 'uploading', progress: 0, at: Date.now() });
-      if (image) void thumbOf(f).then((thumb?: string) => thumb && blobs.has(key) && patch(conv, key, { thumb }));
-      void upload(conv, key, f, name);
-    }
-    if (next.length) setList(conv, (cur: Attachment[]) => [...cur, ...next]);
-    return notes.join('；');
-  };
+  const add = (list: FileList | File[]): string => addDraftFiles(conv, list);
   const remove = (key: string): void => {
     abortUpload(key);
     blobs.delete(key);

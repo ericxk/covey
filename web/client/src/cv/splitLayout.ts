@@ -787,12 +787,29 @@ export function openTabPure(
   const home: PaneLeaf | undefined = findGroupOfTab(state, id);
   const flash: boolean = opts.flash !== false;
   if (home) {
+    const prevTab: WorkTab | undefined = home.tabs.find((t: WorkTab) => tabId(t) === id);
+    const mergedBrowser: BrowserTabMeta | undefined = tab.type === 'browser' && tab.browser
+      && (tab.browser.url || tab.browser.boundTopicKey || tab.browser.control || tab.browser.connTier)
+      ? {
+        url: tab.browser.url || prevTab?.browser?.url || '',
+        controlMode: tab.browser.controlMode ?? prevTab?.browser?.controlMode ?? 'human',
+        ...(tab.browser.boundTopicKey || prevTab?.browser?.boundTopicKey
+          ? { boundTopicKey: tab.browser.boundTopicKey || prevTab?.browser?.boundTopicKey }
+          : {}),
+        ...(tab.browser.control || prevTab?.browser?.control
+          ? { control: tab.browser.control || prevTab?.browser?.control }
+          : {}),
+        ...(tab.browser.connTier || prevTab?.browser?.connTier
+          ? { connTier: tab.browser.connTier || prevTab?.browser?.connTier }
+          : {}),
+      }
+      : undefined;
     const tabs: WorkTab[] = patchTab(home.tabs, id, {
       ...(opts.preview === false ? { preview: false } : {}),
       title: cleanTabTitle(tab.title),
       route: tab.route ?? null,
       // 从路径解析出来的网页标签不带网址，沿用标签上记着的
-      browser: tab.browser?.url ? tab.browser : undefined,
+      browser: mergedBrowser,
     });
     const root: PaneNode = tabs === home.tabs && home.activeTabId === id
       ? state.root
@@ -866,6 +883,122 @@ export function setTabTitlePure(state: PaneLayoutStateV2, id: string, title: str
   if (!clean || !home || id === BOARD_TAB_ID) return state;
   const tabs: WorkTab[] = patchTab(home.tabs, id, { title: clean });
   return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
+}
+
+/** 更新已打开网页签的元数据（网址、四态、连接档位与标题），不改变当前焦点与激活签 */
+export function patchBrowserTabMetaPure(
+  state: PaneLayoutStateV2,
+  key: string,
+  patch: { title?: string; browser?: Partial<BrowserTabMeta> },
+): PaneLayoutStateV2 {
+  const id = `browser:${key}`;
+  const home: PaneLeaf | undefined = findGroupOfTab(state, id);
+  if (!home) return state;
+  const prev: WorkTab | undefined = home.tabs.find((t: WorkTab) => tabId(t) === id);
+  if (!prev || prev.type !== 'browser') return state;
+  const nextBrowser: BrowserTabMeta | undefined = patch.browser
+    ? {
+      url: patch.browser.url ?? prev.browser?.url ?? '',
+      controlMode: patch.browser.controlMode ?? prev.browser?.controlMode ?? 'human',
+      ...(patch.browser.boundTopicKey ?? prev.browser?.boundTopicKey
+        ? { boundTopicKey: patch.browser.boundTopicKey ?? prev.browser?.boundTopicKey }
+        : {}),
+      ...(patch.browser.control ?? prev.browser?.control
+        ? { control: patch.browser.control ?? prev.browser?.control }
+        : {}),
+      ...(patch.browser.connTier ?? prev.browser?.connTier
+        ? { connTier: patch.browser.connTier ?? prev.browser?.connTier }
+        : {}),
+    }
+    : undefined;
+  const tabs: WorkTab[] = patchTab(home.tabs, id, {
+    ...(patch.title !== undefined ? { title: cleanTabTitle(patch.title) } : {}),
+    ...(nextBrowser ? { browser: nextBrowser } : {}),
+  });
+  return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
+}
+
+/**
+ * 话题首次打开网页时在后台放一张斜体预览签（绝不抢当前聚焦窗格的焦点与键盘输入）：
+ * - 已打开该网页签：仅原地刷新元数据，不动激活签与焦点；
+ * - 已分屏：优先放到已有网页签的非聚焦分组（或旁侧分组）并切换该侧激活签，焦点牢牢留在原分组；
+ * - 单屏且够宽（>=880px）且当前非空看板：在右侧劈出新格挂载预览签，焦点仍留在左侧对话格；
+ * - 单屏偏窄或空看板：挂进当前分组标签栏末尾为后台预览签，不切离当前页面。
+ */
+export function openBackgroundBrowserPreviewPure(
+  state: PaneLayoutStateV2,
+  tab: WorkTab,
+  opts: { viewportWidth?: number } = {},
+): PaneLayoutStateV2 {
+  if (tab.type !== 'browser') return state;
+  const id: string = tabId(tab);
+  const existing: PaneLeaf | undefined = findGroupOfTab(state, id);
+  if (existing) {
+    return patchBrowserTabMetaPure(state, tab.key, { title: tab.title, browser: tab.browser });
+  }
+  const leaves: PaneLeaf[] = leavesOf(state.root);
+  const focused: PaneLeaf = focusedLeafOf(state);
+  const entry: WorkTab = makeWorkTab('browser', tab.key, {
+    preview: true,
+    title: tab.title,
+    route: tab.route,
+    browser: tab.browser,
+  });
+  if (leaves.length > 1) {
+    const nonFocused: PaneLeaf[] = leaves.filter((l: PaneLeaf) => l.id !== focused.id);
+    const dest: PaneLeaf = nonFocused.find((l: PaneLeaf) => l.tabs.some((t: WorkTab) => t.type === 'browser'))
+      ?? (besideGroupId(state) ? findLeaf(state.root, besideGroupId(state) as string) : undefined)
+      ?? nonFocused[0];
+    const listed: WorkTab[] = capTabs(openPreviewTab(dest.tabs, entry), id);
+    const root: PaneNode = replaceLeaf(state.root, dest.id, { ...dest, tabs: listed, activeTabId: id });
+    return settle(state, root, { focusedGroupId: focused.id });
+  }
+  const vpW: number = opts.viewportWidth ?? 1440;
+  if (vpW >= MIN_SPLIT_VIEWPORT_W && focused.tabs.length > 0 && canSplitTo(state, entry, focused.id)) {
+    const fresh: PaneLeaf = { type: 'leaf', id: freshId('g', state.root), tabs: [entry], activeTabId: id };
+    const root: PaneNode = splitLeafAt(state.root, focused.id, 'right', fresh, freshId('s', state.root));
+    return settle(state, root, { focusedGroupId: focused.id, maximizedGroupId: null });
+  }
+  const listed: WorkTab[] = capTabs(openPreviewTab(focused.tabs, entry), focused.activeTabId);
+  const root: PaneNode = replaceLeaf(state.root, focused.id, { ...focused, tabs: listed });
+  return settle(state, root, { focusedGroupId: focused.id });
+}
+
+/**
+ * 主动点开某话题的内置网页签（侧栏小地球 / 对话接手卡片 / ?tab=browser 直达）：
+ * - 已打开：直接切过去、转常驻签并轻闪；
+ * - 已分屏：优先放到已有网页签的窗格（否则旁侧窗格）并聚焦；
+ * - 单屏且够宽（>=880px）：在右侧劈出新格打开（形成左对话、右网页）；
+ * - 单屏偏窄：在当前格打开。
+ */
+export function openBrowserTabBesidePure(
+  state: PaneLayoutStateV2,
+  tab: WorkTab,
+  opts: { viewportWidth?: number } = {},
+): PaneLayoutStateV2 {
+  if (tab.type !== 'browser') return state;
+  const id: string = tabId(tab);
+  if (findGroupOfTab(state, id)) {
+    return openTabPure(state, tab, { preview: false, flash: true }).state;
+  }
+  const leaves: PaneLeaf[] = leavesOf(state.root);
+  const perm: WorkTab = makeWorkTab('browser', tab.key, {
+    preview: false,
+    title: tab.title,
+    route: tab.route,
+    browser: tab.browser,
+  });
+  if (leaves.length > 1) {
+    const browserLeaf: PaneLeaf | undefined = leaves.find((l: PaneLeaf) => l.tabs.some((t: WorkTab) => t.type === 'browser'));
+    const besideId: string | null = browserLeaf?.id ?? besideGroupId(state);
+    return openTabPure(state, perm, { groupId: besideId ?? undefined, preview: false, flash: false }).state;
+  }
+  const vpW: number = opts.viewportWidth ?? 1440;
+  const focused: PaneLeaf = focusedLeafOf(state);
+  if (vpW >= MIN_SPLIT_VIEWPORT_W && canSplitTo(state, perm, focused.id)) {
+    return splitTabPure(state, perm, focused.id, 'right');
+  }
+  return openTabPure(state, perm, { preview: false, flash: false }).state;
 }
 
 /* ---------- 关闭 ---------- */
@@ -1157,9 +1290,10 @@ export function pruneGroupTabsPure(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): PaneLayoutStateV2 {
   const gone: string[] = allTabsOf(state)
-    .filter((t: WorkTab) => !isTabValid(t, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys))
+    .filter((t: WorkTab) => !isTabValid(t, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys))
     .map(tabId);
   return gone.length ? closeTabsPure(state, gone) : state;
 }
@@ -1795,6 +1929,21 @@ export function resetSplitRatio(splitId?: string): PaneLayoutStateV2 {
   return commit(resetSplitRatioPure(paneState, splitId));
 }
 
+/** 为已打开的网页签更新网址、四态、连接档位与标题（不抢焦点） */
+export function patchBrowserTabMeta(key: string, patch: { title?: string; browser?: Partial<BrowserTabMeta> }): PaneLayoutStateV2 {
+  return commit(patchBrowserTabMetaPure(paneState, key, patch));
+}
+
+/** 话题首次打开网页时在旁侧/后台挂一张预览签，绝不抢当前焦点 */
+export function openBackgroundBrowserPreview(tab: WorkTab, viewportWidth?: number): PaneLayoutStateV2 {
+  return commit(openBackgroundBrowserPreviewPure(paneState, tab, { viewportWidth: viewportWidth ?? viewportMetrics.viewportWidth }), 'docs');
+}
+
+/** 点击侧栏小地球 / 接手卡片 / ?tab=browser 时在右侧打开或聚焦网页签 */
+export function openBrowserTabBeside(tab: WorkTab, viewportWidth?: number): PaneLayoutStateV2 {
+  return commit(openBrowserTabBesidePure(paneState, tab, { viewportWidth: viewportWidth ?? viewportMetrics.viewportWidth }), 'docs');
+}
+
 /** 线上快照到达后清理失效标签与失效的冷启恢复路径 */
 export function prunePaneTabs(
   topicKeys: ReadonlySet<string>,
@@ -1802,9 +1951,10 @@ export function prunePaneTabs(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): PaneLayoutStateV2 {
-  pruneLastWorkPath(topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys);
-  return commit(pruneGroupTabsPure(paneState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys));
+  pruneLastWorkPath(topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys);
+  return commit(pruneGroupTabsPure(paneState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys));
 }
 
 /* ---------- 拖拽停靠实时态（供标签栏 / 侧栏共享） ---------- */

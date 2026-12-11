@@ -11,6 +11,8 @@ export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 
 
 /** 内置网页标签由谁在操作：人自己点，或 Harness 的 CUA 在跑（界面上要能看见、停得下、接得过来） */
 export type BrowserControlMode = 'human' | 'cua';
+export type BrowserControlState = 'watching' | 'agent' | 'need_human' | 'human';
+export type BrowserConnTierMeta = 'live' | 'progress' | 'unconfigured';
 
 /** 内置网页标签的附加信息；标签 key 是这页网页会话的稳定标识，url 会随浏览变化 */
 export interface BrowserTabMeta {
@@ -18,6 +20,10 @@ export interface BrowserTabMeta {
   controlMode: BrowserControlMode;
   /** 这页网页替哪个话题跑（CUA 验收页等）；人自己开的网页可以不绑 */
   boundTopicKey?: string;
+  /** 最近一次已知的网页四态（冷刷新后标签栏可先沿用） */
+  control?: BrowserControlState;
+  /** 最近一次已知的连接档位（直连实时 / 看进度 / 未配置直连） */
+  connTier?: BrowserConnTierMeta;
 }
 
 /** 标签当前停在页面里的哪一处：专项子视图、查询参数与锚点。同一标签切走再切回时回到原处 */
@@ -73,7 +79,24 @@ export function cleanBrowserMeta(raw: unknown): BrowserTabMeta | undefined {
   const url: string = typeof o.url === 'string' ? o.url.slice(0, 4000) : '';
   const controlMode: BrowserControlMode = o.controlMode === 'cua' ? 'cua' : 'human';
   const bound: string = typeof o.boundTopicKey === 'string' ? o.boundTopicKey : '';
-  return { url, controlMode, ...(bound ? { boundTopicKey: bound } : {}) };
+  const control: BrowserControlState | undefined = (
+    o.control === 'watching'
+    || o.control === 'agent'
+    || o.control === 'need_human'
+    || o.control === 'human'
+  ) ? o.control : undefined;
+  const connTier: BrowserConnTierMeta | undefined = (
+    o.connTier === 'live'
+    || o.connTier === 'progress'
+    || o.connTier === 'unconfigured'
+  ) ? o.connTier : undefined;
+  return {
+    url,
+    controlMode,
+    ...(bound ? { boundTopicKey: bound } : {}),
+    ...(control ? { control } : {}),
+    ...(connTier ? { connTier } : {}),
+  };
 }
 
 export function makeWorkTab(
@@ -291,7 +314,9 @@ export function sameTab(a: WorkTab, b: WorkTab): boolean {
     && (a.route?.hash ?? '') === (b.route?.hash ?? '')
     && (a.browser?.url ?? '') === (b.browser?.url ?? '')
     && (a.browser?.controlMode ?? '') === (b.browser?.controlMode ?? '')
-    && (a.browser?.boundTopicKey ?? '') === (b.browser?.boundTopicKey ?? '');
+    && (a.browser?.boundTopicKey ?? '') === (b.browser?.boundTopicKey ?? '')
+    && (a.browser?.control ?? '') === (b.browser?.control ?? '')
+    && (a.browser?.connTier ?? '') === (b.browser?.connTier ?? '');
 }
 
 /** 拖拽重排标签顺序（不越界、无变化时保持原数组引用） */
@@ -314,26 +339,37 @@ export function isWorkPathValid(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): boolean {
   const pathname: string = path.split(/[?#]/u)[0] || '/';
   const tab: WorkTab | null = parseWorkRoute(pathname);
-  return tab ? isTabValid(tab, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys) : true;
+  return tab ? isTabValid(tab, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys) : true;
 }
 
-/** 单张标签在最新快照下是否还有效：话题、专项、管家与已启用应用以服务端为准，内置网页与全部动态不依赖快照 */
+/** 单张标签在最新快照下是否还有效：话题、专项、管家、已启用应用与绑定话题的内置网页以服务端为准，全部动态不依赖快照 */
 export function isTabValid(
-  t: Pick<WorkTab, 'type' | 'key'>,
+  t: Pick<WorkTab, 'type' | 'key'> & { browser?: BrowserTabMeta },
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): boolean {
   switch (t.type) {
     case 'butler': return hasButler;
     case 'activity':
-    case 'new':
-    case 'browser': return true;
+    case 'new': return true;
+    case 'browser': {
+      const bound: string = t.browser?.boundTopicKey ?? '';
+      if (bound) {
+        return topicKeys.has(bound) || Boolean(keepTopicKeys?.has(bound)) || Boolean(browserTopicKeys?.has(bound));
+      }
+      if (browserTopicKeys) {
+        return browserTopicKeys.has(t.key) || topicKeys.has(t.key) || Boolean(keepTopicKeys?.has(t.key));
+      }
+      return true;
+    }
     case 'app': return appKeys ? appKeys.has(t.key) : true;
     case 'doc': return isDocKeyValid(t.key, topicKeys, projectKeys, keepTopicKeys);
     case 'topic': return topicKeys.has(t.key) || Boolean(keepTopicKeys?.has(t.key));
@@ -341,7 +377,7 @@ export function isTabValid(
   }
 }
 
-/** 快照加载后清理已不存在的话题、专项、管家或已停用应用标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
+/** 快照加载后清理已不存在的话题、专项、管家、已停用应用或失效绑定话题的内置网页标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
 export function pruneTabs(
   tabs: readonly WorkTab[],
   topicKeys: ReadonlySet<string>,
@@ -349,8 +385,9 @@ export function pruneTabs(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): WorkTab[] {
-  const next: WorkTab[] = tabs.filter((t: WorkTab) => isTabValid(t, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys));
+  const next: WorkTab[] = tabs.filter((t: WorkTab) => isTabValid(t, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
 
@@ -491,8 +528,9 @@ export function pruneLastWorkPath(
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
   appKeys?: ReadonlySet<string>,
+  browserTopicKeys?: ReadonlySet<string>,
 ): void {
-  if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys)) {
+  if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys, browserTopicKeys)) {
     saveLastWorkPath('/');
   }
 }

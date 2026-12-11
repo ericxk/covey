@@ -844,7 +844,7 @@ test('架构与边界源码守卫：四处 else 补齐、TipTap 彻底退役、P
   assert.match(wtSrc, /tb\.type === 'doc'/u, 'PaneTabBar 须显式处理 doc 标签');
   const shellSrc = readCv('Shell.tsx');
   assert.match(shellSrc, /if \(slotKey\.startsWith\('doc:'\)\) return <DocTabPage \/>;/u, 'Shell dynamicKeep 须显式分流 doc:');
-  assert.match(shellSrc, /if \(slotKey\.startsWith\('browser:'\)\) return null;/u, 'Shell dynamicKeep 内置网页槽位不得落到话题页');
+  assert.match(shellSrc, /if \(slotKey\.startsWith\('browser:'\)\) return <BrowserTabPage \/>;/u, 'Shell dynamicKeep 内置网页槽位不得落到话题页');
   assert.match(shellSrc, /<GlobalNoteRail/u, 'Shell 须在 .ws-body 内挂载 GlobalNoteRail');
   const moreSrc = readCv('SplitPaneMoreMenu.tsx');
   assert.match(moreSrc, /pane\.target\.kind === 'doc'/u, 'SplitPaneMoreMenu 须显式处理 doc');

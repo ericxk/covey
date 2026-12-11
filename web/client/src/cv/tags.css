@@ -23,7 +23,8 @@
     .im-ro-pill, .im-time-tag, .im-mini-tag, .im-unread-cnt, .im-sec-cnt, .im-m-pill, .im-tpl-tag, .im-card-tag,
     .im-covey-topic-badge, .im-collab-pill, .im-fwd-new-tag, .im-filter-pill, .im-res-tag,
     .cv-flow-tag, .cv-tbl-badge, .cv-tbl-flt-pill,
-    .aut-cap-pill, .aut-pop-tag, .q-auto-tag
+    .aut-cap-pill, .aut-pop-tag, .q-auto-tag,
+    .bt-conn-pill, .bt-kbd
   ) {
     white-space: nowrap;
     flex-shrink: 0;
