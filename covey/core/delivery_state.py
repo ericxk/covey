@@ -21,6 +21,7 @@ from pathlib import Path
 
 from covey.core import delivery_pipeline as dp, versions
 from covey.core.checkpoint import HEX, checkpoint_delivery, deployed, delivery_commits
+from covey.core.state import epoch_seconds
 from covey.core.text import no_paths
 from covey.core.topic_repos import branch_name
 
@@ -42,6 +43,10 @@ PHASES = {dp.LIVE: "已生效", dp.BRIDGE_LIVE: "网页待更新", dp.RELEASING:
           dp.UNLANDED: "待合入", COMMITTED: "已提交待部署", CLAIMED: "已部署"}
 TEST_STEPS = ("test", "smoke")  # Steps of the automatic release (auto-release/current.json) that test: 自动测试中.
 KEY_COMMITS = 8  # Commits of a delivery followed; a delivery naming more is where its first ones are.
+# A delivery whose turn's record was last written longer ago is not followed: its commits are mostly off the main line
+# the pipeline indexes (delivery_pipeline LINE_DEPTH, about four days of a busy repository), where each costs git calls
+# again after every restart (a deploy restarts the Bridge): a month of topics kept a measure running git for minutes.
+FOLLOW_DAYS = 3
 COMMITS_SHOWN = 3
 DETAIL_CHARS = 120
 LOOK_SECONDS, REDO_SECONDS = 5.0, 60.0
@@ -66,12 +71,19 @@ def commits_of(delivery) -> tuple:
     return tuple(commit.lower() for commit in delivery_commits(delivery) if HEX.fullmatch(commit))[:KEY_COMMITS]
 
 
+def followed(record, now=None) -> bool:
+    """Whether the commits of ``record``'s delivery are still followed: the record written within FOLLOW_DAYS (one with no
+    time of the Bridge's is)."""
+    at = epoch_seconds(record.get("updated_at"))
+    return at is None or (time.time() if now is None else now) - at < FOLLOW_DAYS * 86400
+
+
 def topic_key(record, delivery, number, topic_id) -> tuple | None:
     """The ``Looker`` key of a topic's newest delivery: (its commits, the land name of its branch: core/topic_repos.py
-    branch_name, '' without a T number); None when there is nothing it can follow: no commit id, or a turn that ran on a
-    device (its commits are on that machine)."""
+    branch_name, '' without a T number); None when there is nothing it follows: no commit id, a turn that ran on a device
+    (its commits are on that machine), a delivery no longer ``followed``."""
     commits = commits_of(delivery)
-    if not commits or record.get("device"):
+    if not commits or record.get("device") or not followed(record):
         return None
     return commits, dp.land_name(branch_name(number, topic_id)) if number and topic_id else ""
 
@@ -131,12 +143,19 @@ def state_of(tone, delivery, stage=None) -> dict | None:
 
 def topic_state(looker, tone, records, number, topic_id) -> dict | None:
     """``state_of`` of a topic whose job records are ``records`` (oldest first), its commits' stage as ``looker`` (a
-    ``Looker``) last measured it; ``number``: its T number (0: none)."""
+    ``Looker``) last measured it; ``number``: its T number (0: none). Commits no longer ``followed`` have no stage: a
+    result of them has no layer, rather than one guessed."""
     if tone not in TONE_LAYERS and tone not in RESULT_TONES:
         return None
     record, delivery = newest(records)
     key = topic_key(record, delivery, number, topic_id)
-    return state_of(tone, delivery, looker.stage(key) if key else {"stage": UNKNOWN})
+    if key:
+        stage = looker.stage(key)
+    elif commits_of(delivery) and not record.get("device"):
+        stage = None
+    else:
+        stage = {"stage": UNKNOWN}
+    return state_of(tone, delivery, stage)
 
 
 class Looker:

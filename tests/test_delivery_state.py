@@ -77,6 +77,22 @@ class LayerTest(TestCase):
         looker.stage.assert_not_called()
 
 
+class FollowTest(TestCase):
+    def test_a_delivery_older_than_the_days_followed_is_not_measured_and_its_result_has_no_layer(self):
+        """A month of topics kept the measure running git for minutes after every restart: only recent deliveries are
+        followed; an old one's result has no layer rather than a guessed one, a question keeps its own."""
+        looker = mock.Mock()
+        old = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(time.time() - (ds.FOLLOW_DAYS + 1) * 86400))
+        records = [{"job_id": 1, "status": "done", "updated_at": old, "delivery": {"commit": "abc1234"}}]
+        self.assertIsNone(ds.topic_state(looker, "result", records, NUMBER, TOPIC_ID))
+        self.assertEqual(ds.topic_state(looker, "waiting", records, NUMBER, TOPIC_ID),
+                         {"layer": ds.DECIDE, "label": "待拍板", "kind": ds.CODE})
+        looker.stage.assert_not_called()
+        recent = [{**records[0], "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S")}]
+        looker.stage.return_value = {"stage": dp.LIVE, "words": "本机已生效", "phase": "已生效"}
+        self.assertEqual(ds.topic_state(looker, "result", recent, NUMBER, TOPIC_ID)["layer"], ds.LIVE)
+
+
 class StageCase(PipelineCase):
     """PipelineCase's checkout (main c0..c3, a topic branch at h off c1, the release running c2) and a Looker on it; the
     topic T7 works on its branch (core/topic_repos.py branch_name)."""
