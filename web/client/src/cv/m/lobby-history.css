@@ -1,4 +1,4 @@
-/* 手机端消息大厅历史专项入口、专项筛选栏、底栏未读结果角标与长列表屏外跳过渲染的样式（@layer phone） */
+/* 手机端消息大厅历史专项入口、专项筛选栏与底栏未读结果角标样式（@layer phone） */
 @layer phone {
   /* 消息底栏角标只计未读新结果，用主题蓝底与看板橙色待处理角标严格区分 */
   .cv.m .m-tab-badge.is-unread {
@@ -106,12 +106,5 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-
-  /* 消息大厅几百行：屏幕外的行跳过样式、布局和绘制，露出大厅、换筛选时只算视口附近那几行。
-     没画过的行按 88px 占位（两行标题的行高，大多数行是这个高度），画过一次后按实际高度占位，滚动条长度和位置不跳 */
-  .cv.m .m-feed-card {
-    content-visibility: auto;
-    contain-intrinsic-height: auto 88px;
   }
 }

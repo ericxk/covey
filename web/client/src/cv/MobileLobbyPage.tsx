@@ -1,4 +1,4 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Link2, MoreHorizontal, Pin, Plus, Search, Settings } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,8 @@ import { Sheet } from './m/Sheet';
 import * as U from './unread';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
-import { buildMobileLobby, LOBBY_FILTERS, lobbyRowsShown, sameLobbyRow, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
+import { buildMobileLobby, estimateLobbyRowHeight, LOBBY_FILTERS, sameLobbyRow, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
+import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { pluginsSupported } from './plugins';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ThemeToggle } from './ThemeToggle';
@@ -34,17 +35,15 @@ import './m/lobby-history.css';
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
+const LOBBY_ROW_GAP = 8;
+const EARLIER_BAR_HEIGHT = 46;
+const feedItemKey = (item: LobbyFeedItem): string => item.key;
 
-/** 这一档筛选的整张列表放开了没有：刚换档、刚挂上时先画前一段（lobbyRowsShown），下一帧在 startTransition 里放开全部 */
-function useAllRowsShown(filter: LobbyFilter): boolean {
-  const [shownFor, setShownFor] = useState<LobbyFilter | null>(null);
-  useEffect(() => {
-    if (shownFor === filter) return undefined;
-    const id: number = window.requestAnimationFrame(() => startTransition(() => setShownFor(filter)));
-    return () => window.cancelAnimationFrame(id);
-  }, [filter, shownFor]);
-  return shownFor === filter;
-}
+type LobbyAllEntry =
+  | { kind: 'row'; key: string; item: LobbyFeedItem }
+  | { kind: 'earlier-bar'; key: 'earlier-bar' };
+
+const allEntryKey = (entry: LobbyAllEntry): string => entry.key;
 
 /** 长按 500ms 唤起手机公共操作面板（与桌面右键菜单共享 cv/actions.ts） */
 function useRowLongPress(onFire: (() => void) | null) {
@@ -105,7 +104,17 @@ const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedIte
   );
 }, sameLobbyRow);
 
-const FeedRow = React.memo(function FeedRow({ item, now, onActivityAction }: { item: LobbyFeedItem; now: number; onActivityAction?: () => void }) {
+const FeedRow = React.memo(function FeedRow({
+  item,
+  timeText,
+  onActivityAction,
+  rowProps,
+}: {
+  item: LobbyFeedItem;
+  timeText: string;
+  onActivityAction?: () => void;
+  rowProps?: RowProps | null;
+}) {
   const openAction: (() => void) | null = item.kind === 'butler'
     ? () => openPhoneAction({ kind: 'butler' })
     : item.kind === 'activity' && onActivityAction
@@ -116,9 +125,8 @@ const FeedRow = React.memo(function FeedRow({ item, now, onActivityAction }: { i
           ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
           : null;
   const press = useRowLongPress(openAction);
-  const timeText: string = item.at ? shortWhen(item.at, now) : '';
   return (
-    <div className="m-feed-card">
+    <div ref={rowProps?.ref} data-index={rowProps?.['data-index']} className="m-feed-card">
       <Link
         to={item.to}
         className="m-feed-row"
@@ -131,7 +139,7 @@ const FeedRow = React.memo(function FeedRow({ item, now, onActivityAction }: { i
           </span>
         ) : item.avatar ? (
           <span className="m-av-wrap">
-            <RoleAvatar name={item.avatar} size={40} />
+            <RoleAvatar name={item.avatar} size={40} lazy />
           </span>
         ) : (
           <span className="m-av-topic-mark" aria-hidden="true">
@@ -364,8 +372,86 @@ const MobileLobbyPage: React.FC = () => {
     () => (snap ? buildMobileLobby(snap, now, live, filter, undefined, tidy) : null),
     [snap, now, live, filter, tidy],
   );
-  const allRows: boolean = useAllRowsShown(filter);
   const openActivitySheet = useCallback((): void => setActivitySheetOpen(true), []);
+  const renderFeedRow = useCallback(
+    (item: LobbyFeedItem, _i: number, p: RowProps | null): React.ReactNode => (
+      <FeedRow
+        item={item}
+        timeText={item.at ? shortWhen(item.at, now) : ''}
+        onActivityAction={item.kind === 'activity' ? openActivitySheet : undefined}
+        rowProps={p}
+      />
+    ),
+    [now, openActivitySheet],
+  );
+
+  const headFeed: LobbyFeedItem[] = useMemo(
+    () => (view && filter === 'all' ? view.feed.filter((item: LobbyFeedItem) => item.kind !== 'topic') : []),
+    [view, filter],
+  );
+  const topicFeed: LobbyFeedItem[] = useMemo(
+    () => (view && filter === 'all' ? view.feed.filter((item: LobbyFeedItem) => item.kind === 'topic') : []),
+    [view, filter],
+  );
+  const allEntries: LobbyAllEntry[] = useMemo(() => {
+    if (!view || filter !== 'all') return [];
+    const list: LobbyAllEntry[] = [];
+    for (const item of headFeed) list.push({ kind: 'row', key: item.key, item });
+    if (view.earlierProjects.length > 0) {
+      list.push({ kind: 'earlier-bar', key: 'earlier-bar' });
+      if (earlierOpen) {
+        for (const item of view.earlierProjects) list.push({ kind: 'row', key: `earlier:${item.key}`, item });
+      }
+    }
+    for (const item of topicFeed) list.push({ kind: 'row', key: item.key, item });
+    return list;
+  }, [view, filter, headFeed, topicFeed, earlierOpen]);
+
+  const estimateFeedRow = useCallback(
+    (item: LobbyFeedItem): number => estimateLobbyRowHeight(item, now),
+    [now],
+  );
+  const estimateAllEntry = useCallback(
+    (entry: LobbyAllEntry): number => (entry.kind === 'earlier-bar' ? EARLIER_BAR_HEIGHT : estimateLobbyRowHeight(entry.item, now)),
+    [now],
+  );
+  const earlierCount: number = view?.earlierProjects.length ?? 0;
+  const renderAllEntry = useCallback(
+    (entry: LobbyAllEntry, _i: number, p: RowProps | null): React.ReactNode => {
+      if (entry.kind === 'earlier-bar') {
+        return (
+          <div ref={p?.ref} data-index={p?.['data-index']} className="m-proj-hist" data-testid="lobby-earlier-projects">
+            <div className="m-proj-hist-bar">
+              <button
+                type="button"
+                className="m-proj-hist-btn"
+                aria-expanded={earlierOpen}
+                data-testid="lobby-toggle-earlier"
+                onClick={() => setEarlierOpen((v: boolean) => !v)}
+              >
+                {earlierOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                <span>历史专项</span>
+                <span className="m-proj-hist-n short">{earlierCount}</span>
+              </button>
+              <Link to="/projects" className="m-proj-all-link short" data-testid="lobby-all-projects-link">
+                全部专项
+                <ChevronRight aria-hidden="true" />
+              </Link>
+            </div>
+          </div>
+        );
+      }
+      return (
+        <FeedRow
+          item={entry.item}
+          timeText={entry.item.at ? shortWhen(entry.item.at, now) : ''}
+          onActivityAction={entry.item.kind === 'activity' ? openActivitySheet : undefined}
+          rowProps={p}
+        />
+      );
+    },
+    [earlierOpen, earlierCount, now, openActivitySheet],
+  );
 
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
@@ -395,7 +481,6 @@ const MobileLobbyPage: React.FC = () => {
     if (k === 'result') return filterCounts.result;
     return 0;
   };
-  const { allHead, headFeed, topicFeed, shownFeed, truncated } = lobbyRowsShown(view, filter, allRows);
 
   return (
     <div className="m-lobby-page" data-screen="mobile-lobby" data-testid="mobile-lobby">
@@ -506,16 +591,36 @@ const MobileLobbyPage: React.FC = () => {
                     <span>活跃专项</span>
                     <span>{feed.length}</span>
                   </div>
-                  {shownFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                  <VirtualRows
+                    items={feed}
+                    scroller={scrollRef}
+                    estimate={estimateFeedRow}
+                    keyOf={feedItemKey}
+                    gap={LOBBY_ROW_GAP}
+                    className="m-feed-virt"
+                    min={30}
+                    overscan={6}
+                    row={renderFeedRow}
+                  />
                 </>
               ) : null}
-              {!truncated && earlierProjects.length > 0 ? (
+              {earlierProjects.length > 0 ? (
                 <section className="m-proj-hist m-proj-hist-open" aria-label="历史专项" data-testid="lobby-earlier-projects">
                   <div className="m-sec-hd">
                     <span>历史专项</span>
                     <span>{earlierProjects.length}</span>
                   </div>
-                  {earlierProjects.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                  <VirtualRows
+                    items={earlierProjects}
+                    scroller={scrollRef}
+                    estimate={estimateFeedRow}
+                    keyOf={feedItemKey}
+                    gap={LOBBY_ROW_GAP}
+                    className="m-feed-virt"
+                    min={30}
+                    overscan={6}
+                    row={renderFeedRow}
+                  />
                 </section>
               ) : null}
               {feed.length === 0 && earlierProjects.length === 0 ? (
@@ -528,52 +633,39 @@ const MobileLobbyPage: React.FC = () => {
           </>
         ) : filter === 'all' ? (
           <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
-            {headFeed.map((item: LobbyFeedItem) => (
-              <FeedRow
-                key={item.key}
-                item={item}
-                now={now}
-                onActivityAction={item.kind === 'activity' ? openActivitySheet : undefined}
+            {allEntries.length > 0 ? (
+              <VirtualRows
+                items={allEntries}
+                scroller={scrollRef}
+                estimate={estimateAllEntry}
+                keyOf={allEntryKey}
+                gap={LOBBY_ROW_GAP}
+                className="m-feed-virt"
+                min={20}
+                overscan={6}
+                row={renderAllEntry}
               />
-            ))}
-            {earlierProjects.length > 0 && headFeed.length === allHead.length ? (
-              <div className="m-proj-hist" data-testid="lobby-earlier-projects">
-                <div className="m-proj-hist-bar">
-                  <button
-                    type="button"
-                    className="m-proj-hist-btn"
-                    aria-expanded={earlierOpen}
-                    data-testid="lobby-toggle-earlier"
-                    onClick={() => setEarlierOpen((v: boolean) => !v)}
-                  >
-                    {earlierOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-                    <span>历史专项</span>
-                    <span className="m-proj-hist-n short">{earlierProjects.length}</span>
-                  </button>
-                  <Link to="/projects" className="m-proj-all-link short" data-testid="lobby-all-projects-link">
-                    全部专项
-                    <ChevronRight aria-hidden="true" />
-                  </Link>
-                </div>
-                {earlierOpen ? (
-                  <div className="m-proj-hist-list">
-                    {earlierProjects.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-            {topicFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
-            {feed.length === 0 && earlierProjects.length === 0 ? (
+            ) : (
               <div className="m-lobby-empty">
                 <b>还没有会话</b>
                 <span>点右上角「+」新建话题，或在飞书里给 Covey 发一句话。</span>
               </div>
-            ) : null}
+            )}
           </section>
         ) : (
           <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
             {feed.length > 0 ? (
-              shownFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)
+              <VirtualRows
+                items={feed}
+                scroller={scrollRef}
+                estimate={estimateLobbyRowHeight}
+                keyOf={feedItemKey}
+                gap={LOBBY_ROW_GAP}
+                className="m-feed-virt"
+                min={30}
+                overscan={6}
+                row={renderFeedRow}
+              />
             ) : (
               <div className="m-lobby-empty">
                 <b>当前筛选下没有会话</b>
@@ -583,7 +675,7 @@ const MobileLobbyPage: React.FC = () => {
           </section>
         )}
 
-        {!truncated && filter === 'all' && groups.length > 0 ? (
+        {filter === 'all' && groups.length > 0 ? (
           <section className="m-fold-sec" aria-label="群聊" data-testid="lobby-groups">
             <button
               type="button"
@@ -609,7 +701,7 @@ const MobileLobbyPage: React.FC = () => {
           </section>
         ) : null}
 
-        {!truncated && filter === 'result' && counts.unreadResults > 0 ? (
+        {filter === 'result' && counts.unreadResults > 0 ? (
           <div className="m-lobby-foot-link">
             <Link to={topicPath(counts.unread[0])} className="m-foot-go">打开最新有结果话题 ›</Link>
           </div>

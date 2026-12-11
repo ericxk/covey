@@ -473,7 +473,7 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   assert.doesNotMatch(ia, /document\.body/u, '标注弹层不再挂在 document.body');
 
   const sx = readCv('SessionChip.tsx');
-  assert.match(sx, /useBackgroundInert\(open && !desktop\)/u);
+  assert.match(sx, /useBackgroundInert\(open && !desktop && paneActive\)/u);
   assert.doesNotMatch(sx, /zIndex:\s*70\b/u);
 
   const mdt = readCv('MdTable.tsx');

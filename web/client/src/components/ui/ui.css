@@ -79,6 +79,9 @@
     transition: transform var(--ui-dur-fold) var(--ui-ease);
     will-change: transform;
   }
+  .ui-drawer[data-ending-style] {
+    pointer-events: none;
+  }
   .ui-drawer[data-side="right"] {
     width: min(420px, 100%);
     height: 100%;

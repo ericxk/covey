@@ -99,8 +99,15 @@ const Pane = React.memo(function Pane({
   how: NavigationType;
   render: (slotKey: string) => React.ReactNode;
 }) {
+  const locKey: string = `${location.pathname}${location.search}${location.hash}`;
   const [liveState, setLive] = useState<boolean>(active);
-  const live: boolean = active && liveState;
+  const lastLiveLocRef = useRef<string | null>(active ? locKey : null);
+  const urgentUnfreeze: boolean = active && !liveState && lastLiveLocRef.current !== null && lastLiveLocRef.current !== locKey;
+  if (active && !liveState && lastLiveLocRef.current !== null && lastLiveLocRef.current !== locKey) {
+    setLive(true);
+  }
+  const live: boolean = active && (liveState || urgentUnfreeze);
+  if (live) lastLiveLocRef.current = locKey;
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   const wasActiveRef = useRef<boolean>(active);
   useLayoutEffect(() => {
@@ -118,8 +125,7 @@ const Pane = React.memo(function Pane({
     if (liveState) return undefined;
     const id: number = window.requestAnimationFrame(() => startTransition(() => setLive(true)));
     return () => window.cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active]);
+  }, [active, liveState]);
 
   const ctx = useMemo(() => ({ location, navigationType: how }), [location, how]);
   const tier: PaneTier = !live ? 'hidden' : focused ? 'focused' : 'visible';

@@ -20,7 +20,7 @@ function offsetIn(el: HTMLElement, scroller: HTMLElement): number {
 }
 
 export function VirtualRows<T>({
-  items, scroller, estimate, keyOf, row, min = 40, overscan = 8, className, style, onVirtualizer,
+  items, scroller, estimate, keyOf, row, min = 40, overscan = 8, gap = 0, className, style, onVirtualizer,
 }: {
   items: readonly T[];
   scroller: React.RefObject<HTMLElement | null>;
@@ -30,6 +30,7 @@ export function VirtualRows<T>({
   row: (item: T, i: number, p: RowProps | null) => React.ReactNode;
   min?: number;
   overscan?: number;
+  gap?: number;
   className?: string;
   style?: React.CSSProperties;
   /** 外面要跳到某一行时拿虚拟器（scrollToIndex） */
@@ -43,11 +44,11 @@ export function VirtualRows<T>({
       </div>
     );
   }
-  return <Virtual items={items} scroller={scroller} estimate={estimate} keyOf={keyOf} row={row} overscan={overscan} className={className} style={style} onVirtualizer={onVirtualizer} />;
+  return <Virtual items={items} scroller={scroller} estimate={estimate} keyOf={keyOf} row={row} overscan={overscan} gap={gap} className={className} style={style} onVirtualizer={onVirtualizer} />;
 }
 
 function Virtual<T>({
-  items, scroller, estimate, keyOf, row, overscan, className, style, onVirtualizer,
+  items, scroller, estimate, keyOf, row, overscan, gap, className, style, onVirtualizer,
 }: {
   items: readonly T[];
   scroller: React.RefObject<HTMLElement | null>;
@@ -55,6 +56,7 @@ function Virtual<T>({
   keyOf: (item: T, i: number) => string;
   row: (item: T, i: number, p: RowProps | null) => React.ReactNode;
   overscan: number;
+  gap: number;
   className?: string;
   style?: React.CSSProperties;
   onVirtualizer?: (v: Virtualizer<HTMLElement, Element> | null) => void;
@@ -67,6 +69,7 @@ function Virtual<T>({
     estimateSize: (i: number) => estimate(items[i], i),
     getItemKey: (i: number) => keyOf(items[i], i),
     overscan,
+    gap,
     scrollMargin: margin,
     initialRect: { width: 0, height: typeof window === 'undefined' ? 800 : window.innerHeight },
     // 保活池藏起来的页里不量尺寸（virtualHidden.ts）：量出来全是 0，虚拟器会连着几十轮重画，手机上 React #185 白屏
@@ -101,8 +104,9 @@ function Virtual<T>({
         ro.current = new ResizeObserver(scheduleMeasure);
         ro.current.observe(sc);
       }
-      // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节）也挂上
+      // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节、包一层 section 的头部折叠）也挂上
       for (const c of Array.from(sc.children)) ro.current.observe(c);
+      if (el.parentElement && el.parentElement !== sc) ro.current.observe(el.parentElement);
     }
     if (typeof MutationObserver !== 'undefined' && !mo.current) {
       mo.current = new MutationObserver(() => {
@@ -140,7 +144,7 @@ function Virtual<T>({
   const top: number = vis.length ? vis[0].start - margin : 0;
   return (
     <div ref={box} className={className} style={{ ...style, height: v.getTotalSize(), position: 'relative' }}>
-      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${top}px)`, display: 'flex', flexDirection: 'column' }}>
+      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${top}px)`, display: 'flex', flexDirection: 'column', ...(gap ? { gap } : undefined) }}>
         {vis.map((vi) => {
           let p: RowProps | undefined = rowProps.current.get(vi.index);
           if (!p) rowProps.current.set(vi.index, (p = { ref: v.measureElement, 'data-index': vi.index }));

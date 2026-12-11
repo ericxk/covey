@@ -20,6 +20,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useBackgroundInert } from './bgInert';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { lightboxDownloadName } from './TurnImages';
@@ -109,7 +110,13 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
   onExpireImage,
   onRetryFull,
 }) => {
-  useBackgroundInert(true);
+  const paneActive: boolean = usePaneActive();
+  useBackgroundInert(paneActive);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (!paneActive) onCloseRef.current();
+  }, [paneActive]);
   const safeAt = Math.max(0, Math.min(items.length - 1, at));
   const cur: ImLightboxItem | undefined = items[safeAt];
   const zoomRef = useRef<ZoomHandle | null>(null);
@@ -397,6 +404,7 @@ export const ImLightbox: React.FC<ImLightboxProps> = ({
     </div>
   );
 
+  if (!paneActive) return null;
   const root = portalRoot();
   return root ? createPortal(node, root) : node;
 };

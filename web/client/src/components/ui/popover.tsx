@@ -31,7 +31,7 @@ export const floatingPopup = cn(
   'relative inset-auto origin-(--transform-origin) rounded-card bg-surface text-ink shadow-overlay outline-none',
   'text-[14px] leading-(--ui-lh-body)',
   'transition-[opacity,scale] duration-(--ui-dur-color) ease-ui',
-  'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0',
+  'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:pointer-events-none',
   'motion-reduce:transition-none',
 );
 

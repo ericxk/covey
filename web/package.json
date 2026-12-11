@@ -43,6 +43,7 @@
     "test:snapcache": "node --import ./scripts/alias.mjs --test scripts/snap-cache.test.mjs",
     "test:perf-pack-a": "node --import ./scripts/alias.mjs --test scripts/perf-pack-a.test.mjs",
     "test:switch-perf": "node --import ./scripts/alias.mjs --test scripts/switch-perf.test.mjs",
+    "test:mobile-lobby-feel": "node --import ./scripts/alias.mjs --test scripts/mobile-lobby-feel.test.mjs",
     "test:composer": "node --test scripts/composer-text.test.mjs",
     "test:queue-send": "node --import ./scripts/alias.mjs --test scripts/queue-send.test.mjs",
     "test:send-handover": "node --import ./scripts/alias.mjs --test scripts/send-handover.test.mjs",

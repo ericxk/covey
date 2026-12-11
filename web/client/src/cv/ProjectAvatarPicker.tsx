@@ -77,6 +77,8 @@ export const ProjectAvatarPicker: React.FC = () => {
 
   const projects: readonly SnapshotProject[] = snap?.projects ?? [];
   const target: SnapshotProject | undefined = cur ? projects.find((p: SnapshotProject) => p.key === cur.projectKey) : undefined;
+  const lastTargetRef = useRef<SnapshotProject | undefined>(undefined);
+  if (target) lastTargetRef.current = target;
   const open: boolean = Boolean(cur && target);
   const targetAvatarRef = useRef<string | undefined>(target?.avatar);
   targetAvatarRef.current = target?.avatar;
@@ -209,15 +211,17 @@ export const ProjectAvatarPicker: React.FC = () => {
     };
   }, [open, desktop, cur]);
 
-  if (!cur || !target) return null;
+  const activeTarget: SnapshotProject | undefined = target ?? (!desktop ? lastTargetRef.current : undefined);
+  if (!activeTarget) return null;
 
-  const activePreview: ProjectAvatarName | null = resolvePickerPreview(visibleNames, previewed, target.avatar);
+  const activePreview: ProjectAvatarName | null = resolvePickerPreview(visibleNames, previewed, activeTarget.avatar);
   const previewSrc: string | undefined = activePreview ? pictureUrl(activePreview) : undefined;
   const previewFullLabel: string = activePreview ? avatarLabel(activePreview) : '';
   const previewGroupTitle: string = activePreview ? (groupTitleByAvatar.get(activePreview) ?? '') : '';
-  const previewUsage = activePreview ? avatarUsageMeta(activePreview, target.avatar, usedByOthers) : null;
+  const previewUsage = activePreview ? avatarUsageMeta(activePreview, activeTarget.avatar, usedByOthers) : null;
 
   const applyAvatar = (name: ProjectAvatarName): void => {
+    if (!target) return;
     changeProjectAvatar(qc, target, name);
     closeAvatarPicker();
   };
@@ -254,7 +258,7 @@ export const ProjectAvatarPicker: React.FC = () => {
 
   // 手机端：底部 Sheet 抽屉，顶部常驻 96px 高清预览，下方 3 列 56px 大格，先点看高清大图再点确认选用
   if (!desktop) {
-    const canConfirm: boolean = Boolean(activePreview && activePreview !== target.avatar);
+    const canConfirm: boolean = Boolean(activePreview && activePreview !== activeTarget.avatar);
     return (
       <Sheet
         open={open}
@@ -266,7 +270,7 @@ export const ProjectAvatarPicker: React.FC = () => {
             label: canConfirm ? '使用这个头像' : '当前头像',
             disabled: !canConfirm,
             onClick: () => {
-              if (activePreview && activePreview !== target.avatar) applyAvatar(activePreview);
+              if (activePreview && activePreview !== activeTarget.avatar) applyAvatar(activePreview);
             },
           },
           cancel: '取消',
@@ -316,11 +320,11 @@ export const ProjectAvatarPicker: React.FC = () => {
               ) : null}
               <div className="pj-av-m-grid">
                 {group.items.map((name: ProjectAvatarName) => {
-                  const isCurrent: boolean = target.avatar === name;
+                  const isCurrent: boolean = activeTarget.avatar === name;
                   const isSelected: boolean = activePreview === name;
                   const full: string = avatarLabel(name);
                   const shortName: string = shortAvatarLabel(full);
-                  const usage = avatarUsageMeta(name, target.avatar, usedByOthers);
+                  const usage = avatarUsageMeta(name, activeTarget.avatar, usedByOthers);
                   return (
                     <button
                       key={name}

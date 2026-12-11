@@ -72,12 +72,11 @@ test('保活页露出：有终点的动画放到终点，一直转的不动', ()
   assert.deepEqual(calls, [300, 950]);
 });
 
-test('接线：大厅行 memo + 先画前一段；保活池露出时收尾动画；过程流用 firstStagger', () => {
+test('接线：大厅行 memo + 虚拟列表；保活池露出时收尾动画；过程流用 firstStagger', () => {
   const lobby = read('cv/MobileLobbyPage.tsx');
   assert.match(lobby, /const PinnedRow = React\.memo\(function PinnedRow[\s\S]*?\}, sameLobbyRow\);/u);
   assert.match(lobby, /const FeedRow = React\.memo\(function FeedRow[\s\S]*?\}, sameLobbyRow\);/u);
-  assert.match(lobby, /lobbyRowsShown\(view, filter, allRows\)/u);
-  assert.match(lobby, /startTransition\(\(\) => setShownFor\(filter\)\)/u, '补齐放在可打断的过渡里');
+  assert.match(lobby, /<VirtualRows\b/u, '手机大厅长列表改用虚拟列表，不再一次把几百张卡全挂进 DOM');
   assert.doesNotMatch(lobby, /onActivityAction=\{item\.kind === 'activity' \? \(\) =>/u, '全部动态行的回调要稳定，不然 memo 挡不住');
   const ka = read('lib/keepAlive.tsx');
   assert.match(ka, /if \(active && !was && root && typeof root\.getAnimations === 'function'\) finishReplayedAnimations\(root\);/u);
@@ -100,7 +99,7 @@ test('接线：侧栏悬停同一行不再量位置、不再重画；快切跳�
   assert.match(qs, /backdropClassName=\{jumping \? 'qs-scrim transition-none' : 'qs-scrim'\}/u);
 });
 
-test('样式：大厅行和侧栏话题行屏幕外跳过渲染（content-visibility: auto + 记住的高度）', () => {
+test('样式：侧栏话题行屏幕外跳过渲染；手机大厅改用虚拟列表不再对 .m-feed-card 设 content-visibility: auto', () => {
   const decls = (rel, selector) => {
     const out = {};
     postcss.parse(read(rel)).walkRules((r) => {
@@ -109,8 +108,7 @@ test('样式：大厅行和侧栏话题行屏幕外跳过渲染（content-visibi
     return out;
   };
   const lobby = decls('cv/m/lobby-history.css', '.cv.m .m-feed-card');
-  assert.equal(lobby['content-visibility'], 'auto');
-  assert.match(lobby['contain-intrinsic-height'] || '', /^auto \d+px$/u);
+  assert.notEqual(lobby['content-visibility'], 'auto');
   const side = decls('cv/desktop-v4.css', '.cv:not(.m) .a-side .a-grpb > .a-tp');
   assert.equal(side['content-visibility'], 'auto');
   assert.match(side['contain-intrinsic-height'] || '', /^auto \d+px$/u);

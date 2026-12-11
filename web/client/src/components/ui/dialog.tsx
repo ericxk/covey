@@ -103,7 +103,7 @@ export function DialogContent({
           SIZE_CLASS[size],
           noPadding ? 'flex flex-col overflow-hidden p-0' : 'overflow-y-auto p-5',
           'transition-[opacity,scale] duration-(--ui-dur-size) ease-ui',
-          'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0',
+          'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0 data-ending-style:pointer-events-none',
           'motion-reduce:transition-none',
           className,
         )}
@@ -160,7 +160,7 @@ export function DialogFullscreenContent({
       <BaseDialog.Popup
         data-slot="dialog-fullscreen"
         aria-modal="true"
-        className={className}
+        className={cn('data-ending-style:pointer-events-none', className)}
         {...props}
       >
         <BaseDialog.Title className="sr-only">{title}</BaseDialog.Title>

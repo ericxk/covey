@@ -218,8 +218,9 @@ test('手机底栏两标签互斥去重与手机端历史专项入口：全状�
 
   // 3. 页面排布与样式分工守卫：历史专项入口排在普通话题前，提供 /projects 直达，切筛选标签时复位滚动条，且消息角标使用 is-unread 与看板区分
   const lobbySrc = readCv('MobileLobbyPage.tsx');
-  const histIdx = lobbySrc.indexOf('data-testid="lobby-earlier-projects"');
-  const topicIdx = lobbySrc.indexOf('topicFeed.map(');
+  const histIdx = lobbySrc.indexOf("kind: 'earlier-bar'");
+  const topicIdx = lobbySrc.indexOf('for (const item of topicFeed)');
+  assert.ok(lobbySrc.includes('data-testid="lobby-earlier-projects"'), '消息大厅须保留历史专项入口 testid');
   assert.ok(histIdx > 0 && topicIdx > 0 && histIdx < topicIdx, '消息大厅全部视图中历史专项入口须排在普通话题流之前');
   assert.match(lobbySrc, /to="\/projects"[^>]*data-testid="lobby-all-projects-link"/u, '手机大厅须提供直达 /projects 的入口');
   assert.match(lobbySrc, /ref=\{scrollRef\}[^>]*data-testid="mobile-lobby-scroll"/u, '手机大厅滚动容器须绑定 scrollRef');

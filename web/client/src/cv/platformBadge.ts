@@ -8,14 +8,25 @@ import { useSyncExternalStore } from 'react';
 /** 平台浮标的根节点：电脑上是 …-watermark，手机视口是 …-watermark-mobile */
 export const BADGE_SELECTOR = '[data-custom-element$="-watermark"], [data-custom-element$="-watermark-mobile"]';
 
-/** #root 下现在有没有平台浮标 */
+/** #root 下现在有没有平台浮标（只扫非 .cv 宿主分支，避免触发整棵工作台 DOM 查询） */
 export function badgeIn(root: ParentNode | null): boolean {
-  return !!root?.querySelector(BADGE_SELECTOR);
+  if (!root) return false;
+  if ('children' in root && root.children) {
+    const list = root.children;
+    for (let i = 0; i < list.length; i += 1) {
+      const child: Element = list[i];
+      if (child.classList?.contains('cv')) continue;
+      if (child.matches?.(BADGE_SELECTOR) || child.querySelector?.(BADGE_SELECTOR)) return true;
+    }
+    return false;
+  }
+  return !!root.querySelector(BADGE_SELECTOR);
 }
 
 let badgeNow = false;
 const badgeSubs = new Set<() => void>();
 let badgeObserver: MutationObserver | null = null;
+const siblingObservers = new Map<Element, MutationObserver>();
 
 function readBadgeNow(): boolean {
   if (typeof document === 'undefined') return false;
@@ -29,21 +40,48 @@ function syncBadge(): void {
   badgeSubs.forEach((fn: () => void) => fn());
 }
 
+/** 仅对 #root 下的非 .cv 宿主子节点挂 subtree 监听，彻底隔离 .cv 内部虚拟列表/对话高频 DOM 变更 */
+function syncSiblingObservers(root: HTMLElement): void {
+  const keep = new Set<Element>();
+  for (let i = 0; i < root.children.length; i += 1) {
+    const child: Element = root.children[i];
+    if (child.classList.contains('cv')) continue;
+    keep.add(child);
+    if (!siblingObservers.has(child)) {
+      const ob = new MutationObserver(syncBadge);
+      ob.observe(child, { childList: true, subtree: true });
+      siblingObservers.set(child, ob);
+    }
+  }
+  for (const [el, ob] of siblingObservers) {
+    if (!keep.has(el)) {
+      ob.disconnect();
+      siblingObservers.delete(el);
+    }
+  }
+}
+
 function subscribeBadge(cb: () => void): () => void {
   badgeSubs.add(cb);
   if (badgeSubs.size === 1 && typeof document !== 'undefined') {
     badgeNow = readBadgeNow();
     const root: HTMLElement | null = document.getElementById('root');
     if (root && typeof MutationObserver !== 'undefined') {
-      badgeObserver = new MutationObserver(syncBadge);
-      badgeObserver.observe(root, { childList: true, subtree: true });
+      syncSiblingObservers(root);
+      badgeObserver = new MutationObserver(() => {
+        syncSiblingObservers(root);
+        syncBadge();
+      });
+      badgeObserver.observe(root, { childList: true, subtree: false });
     }
   }
   return () => {
     badgeSubs.delete(cb);
-    if (badgeSubs.size === 0 && badgeObserver) {
-      badgeObserver.disconnect();
+    if (badgeSubs.size === 0) {
+      badgeObserver?.disconnect();
       badgeObserver = null;
+      for (const ob of siblingObservers.values()) ob.disconnect();
+      siblingObservers.clear();
     }
   };
 }

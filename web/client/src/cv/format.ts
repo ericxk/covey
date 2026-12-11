@@ -31,7 +31,11 @@ export function fmtTok(n: number | null | undefined): string {
 }
 
 const SH = 'Asia/Shanghai';
-// 格式器建一次反复用：对话里几百条消息各要一次日期和时刻，每次 toLocale…String 都要现建一个
+const SH_OFFSET_MS = 8 * 3600 * 1000;
+// 1992-01-01T00:00:00Z 起上海固定 UTC+8 无夏令时，直接 UTC 算术避免高频列表滚动时每行 6 次 ICU Intl 转换
+const SH_FIXED_SINCE_SEC = 694_224_000;
+const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
+// 1992 年以前的旧时间戳回退到 Intl 格式器
 const HM = new Intl.DateTimeFormat('zh-CN', { timeZone: SH, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const MD = new Intl.DateTimeFormat('zh-CN', { timeZone: SH, month: '2-digit', day: '2-digit' });
 const DAY = new Intl.DateTimeFormat('en-CA', { timeZone: SH, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -40,12 +44,20 @@ const part = (f: Intl.DateTimeFormat, d: Date, type: string): string => f.format
 /** 只写时刻（14:05）。只给同一天里的刻度、起止的后半段这类日期不会错的地方用；单独一个时间用 shortWhen */
 export const hhmm = (sec: number | null | undefined): string => {
   if (!sec) return '';
+  if (sec >= SH_FIXED_SINCE_SEC) {
+    const d = new Date(sec * 1000 + SH_OFFSET_MS);
+    return `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+  }
   const d = new Date(sec * 1000);
   return `${part(HM, d, 'hour')}:${part(HM, d, 'minute')}`;
 };
 
 /** 上海的月-日（12-03） */
 export const mmdd = (sec: number): string => {
+  if (sec >= SH_FIXED_SINCE_SEC) {
+    const d = new Date(sec * 1000 + SH_OFFSET_MS);
+    return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
   const d = new Date(sec * 1000);
   return `${part(MD, d, 'month')}-${part(MD, d, 'day')}`;
 };
@@ -53,11 +65,26 @@ export const mmdd = (sec: number): string => {
 const nowSec = (): number => Date.now() / 1000;
 
 /** 上海的哪一天（2026-12-03），比是不是同一天用：只比月-日会把去年的今天当成今天 */
-export const dayKey = (sec: number): string => DAY.format(new Date(sec * 1000));
+export const dayKey = (sec: number): string => {
+  if (sec >= SH_FIXED_SINCE_SEC) {
+    const d = new Date(sec * 1000 + SH_OFFSET_MS);
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
+  return DAY.format(new Date(sec * 1000));
+};
 
 /** 今天写 23:10，不是今天写 11-17 23:10（docs/ui.md 第 7 节）；日子按上海算 */
 export function shortWhen(sec: number | null | undefined, now: number = nowSec()): string {
   if (!sec) return '';
+  if (sec >= SH_FIXED_SINCE_SEC && now >= SH_FIXED_SINCE_SEC) {
+    const d = new Date(sec * 1000 + SH_OFFSET_MS);
+    const n = new Date(now * 1000 + SH_OFFSET_MS);
+    const hm: string = `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+    if (d.getUTCFullYear() === n.getUTCFullYear() && d.getUTCMonth() === n.getUTCMonth() && d.getUTCDate() === n.getUTCDate()) {
+      return hm;
+    }
+    return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${hm}`;
+  }
   return dayKey(sec) === dayKey(now) ? hhmm(sec) : `${mmdd(sec)} ${hhmm(sec)}`;
 }
 

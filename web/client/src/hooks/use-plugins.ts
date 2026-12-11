@@ -46,12 +46,19 @@ export function readCachedPluginsIndex(): PluginIndexResponse | undefined {
   return undefined;
 }
 
+let lastCacheKey = '';
+let lastSerialized = '';
+
 export function writeCachedPluginsIndex(value: PluginIndexResponse | null): void {
   if (typeof window === 'undefined' || !value || !value.data || !Array.isArray(value.data.items)) return;
   try {
+    const key: string = pluginsCacheKey();
     const serialized = JSON.stringify(value);
     if (serialized.length > PLUGINS_INDEX_CACHE_MAX_CHARS) return;
-    window.localStorage.setItem(pluginsCacheKey(), serialized);
+    if (key === lastCacheKey && serialized === lastSerialized) return;
+    lastCacheKey = key;
+    lastSerialized = serialized;
+    window.localStorage.setItem(key, serialized);
   } catch {
     // 隐私模式或配额满时静默忽略
   }

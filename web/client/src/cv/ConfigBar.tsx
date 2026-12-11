@@ -23,6 +23,7 @@ import { topicAllows } from './groups';
 import { stripOneShotSearchParams } from './topicSlot';
 import { portalRoot } from './useFloatingPop';
 import { useBackgroundInert } from './bgInert';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import './launch.css';
 import './composer.css';
 
@@ -108,9 +109,20 @@ export const ConfigBar: React.FC<{
   // 面板放在哪（T789）：电脑上按输入框的框固定定位，不受对话区 overflow 裁切；输入框长高、窗口变、滚动时重算。
   // 手机（输入区底座 .mdock 里）是贴底的整宽抽屉加一层遮罩（T1156）：原来按 .mcfg 的框算，只有配置栏那么宽（让出「请人一起看」后约屏宽的 2/3），
   // 两列的格子里 Harness、供应商、思考预算被截成“A…”“Antigr…”“x…”
+  const paneActive: boolean = usePaneActive();
   const [place, setPlace] = useState<PopPlace | null>(null);
   const [sheet, setSheet] = useState<boolean>(false);
-  useBackgroundInert(open && sheet);
+  useBackgroundInert(open && sheet && paneActive);
+  useEffect(() => {
+    if (!paneActive) setOpen(false);
+  }, [paneActive]);
+  const prevPathRef = useRef<string>(loc.pathname);
+  useEffect(() => {
+    if (prevPathRef.current !== loc.pathname) {
+      prevPathRef.current = loc.pathname;
+      setOpen(false);
+    }
+  }, [loc.pathname]);
   useLayoutEffect(() => {
     if (!open) {
       setPlace(null);
@@ -294,7 +306,7 @@ export const ConfigBar: React.FC<{
       </button>
     </div>
   );
-  const popNode: React.ReactNode = open ? (
+  const popNode: React.ReactNode = open && paneActive ? (
     <>
       {sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
       <div

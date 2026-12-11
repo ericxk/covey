@@ -1,5 +1,5 @@
 /** 手机端共用操作面板：由 cv/actions.ts 统一声明和判定权限，供 SwitcherSheet 长按、话题列表行尾 ⋯ 共用。 */
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { FolderInput, FolderOutput, Link2, Pencil, Pin, Plus, Share2, Smile } from 'lucide-react';
@@ -31,26 +31,34 @@ export const PhoneActionSheet: React.FC = () => {
   const caps = useActionCaps();
   const pinTopic = usePinTopic();
   const [renaming, setRenaming] = useState<boolean>(false);
+  const prevPathRef = useRef<string>(loc.pathname);
+  const lastTargetRef = useRef(target);
+  if (target) lastTargetRef.current = target;
 
   useEffect(() => {
     setRenaming(false);
   }, [target]);
 
   useEffect(() => {
-    closePhoneAction();
+    if (prevPathRef.current !== loc.pathname) {
+      prevPathRef.current = loc.pathname;
+      closePhoneAction();
+    }
   }, [loc.pathname]);
 
-  if (!target) return null;
+  const activeTarget = target ?? lastTargetRef.current;
+  if (!activeTarget) return null;
 
+  const isOpen: boolean = Boolean(target);
   const done = (): void => {
     setRenaming(false);
     closePhoneAction();
   };
 
-  if (target.kind === 'butler') {
+  if (activeTarget.kind === 'butler') {
     const flags = butlerActionFlags(caps);
     return (
-      <Sheet open onClose={done} title="管家" className="sw-act-sheet">
+      <Sheet open={Boolean(target)} onClose={done} title="管家" className="sw-act-sheet">
         <div className="tm-list">
           {flags.newTopic ? (
             <button
@@ -85,11 +93,11 @@ export const PhoneActionSheet: React.FC = () => {
     );
   }
 
-  if (target.kind === 'project') {
-    const p = snap?.projects.find((x: SnapshotProject) => x.key === target.project.key) ?? target.project;
+  if (activeTarget.kind === 'project') {
+    const p = snap?.projects.find((x: SnapshotProject) => x.key === activeTarget.project.key) ?? activeTarget.project;
     const flags = projectActionFlags(p, caps);
     return (
-      <Sheet open onClose={done} title={p.title} className="sw-act-sheet">
+      <Sheet open={isOpen} onClose={done} title={p.title} className="sw-act-sheet">
         {renaming ? (
           <div className="tm-rename-box">
             <ProjectRenameInput p={p} onDone={done} />
@@ -155,13 +163,13 @@ export const PhoneActionSheet: React.FC = () => {
     );
   }
 
-  const t = snap?.topics.find((x) => x.key === target.topic.key) ?? target.topic;
+  const t = snap?.topics.find((x) => x.key === activeTarget.topic.key) ?? activeTarget.topic;
   const flags = topicActionFlags(t, caps, snap?.projects ?? []);
   const pinned: boolean = pinnedNow(t);
   const title: string = t.number ? `T${t.number} ${t.title || '未命名话题'}` : (t.title || '未命名话题');
 
   return (
-    <Sheet open onClose={done} title={title} className="sw-act-sheet">
+    <Sheet open={isOpen} onClose={done} title={title} className="sw-act-sheet">
       {renaming ? (
         <div className="tm-rename-box">
           <RenameInput t={t} onDone={done} hint />

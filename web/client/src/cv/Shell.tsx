@@ -186,14 +186,21 @@ function useScrollMemory(focusedPaneId: string): void {
   focusRef.current = focusedPaneId;
   const mem = useRef<Map<string, { cls: string; top: number }>>(new Map());
   useEffect(() => {
+    const metaCache = new WeakMap<HTMLElement, { skip: boolean; pid: string }>();
     const on = (e: Event): void => {
       const t: EventTarget | null = e.target;
       if (!(t instanceof HTMLElement) || !t.className || typeof t.className !== 'string') return;
-      if (!t.closest('.cv .main') || t.closest('.feed')) return;
-      const pid: string = t.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId ?? 'main';
-      mem.current.set(`${pid}:${at.current}`, { cls: t.className, top: t.scrollTop });
+      let meta = metaCache.get(t);
+      if (!meta) {
+        const skip: boolean = !t.closest('.cv .main') || Boolean(t.closest('.feed'));
+        const pid: string = skip ? 'main' : (t.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId ?? 'main');
+        meta = { skip, pid };
+        metaCache.set(t, meta);
+      }
+      if (meta.skip) return;
+      mem.current.set(`${meta.pid}:${at.current}`, { cls: t.className, top: t.scrollTop });
     };
-    document.addEventListener('scroll', on, true);
+    document.addEventListener('scroll', on, { capture: true, passive: true });
     return () => document.removeEventListener('scroll', on, true);
   }, []);
   useLayoutEffect(() => {

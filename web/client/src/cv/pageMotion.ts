@@ -225,6 +225,7 @@ export function useKeyboardFit(phone: boolean): void {
     };
     const clear = (): void => {
       const hadInline: boolean = last !== '' || kbWas;
+      if (!hadInline && !isKeyboardOpen()) return;
       last = '';
       syncKeyboardHost(host(), root(), false);
       notifyKb(false);

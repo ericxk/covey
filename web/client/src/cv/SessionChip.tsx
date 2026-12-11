@@ -7,6 +7,7 @@ import { healthView, type BreakdownRow, type HealthRow, type HealthView, type Me
 import { engineText } from './lib';
 import { useTick } from './ui';
 import { useBackgroundInert } from './bgInert';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './session.css';
 
@@ -131,8 +132,12 @@ export const SessionPanelBody: React.FC<{ topic: SnapshotTopic; onClose: () => v
  */
 export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ topic }) => {
   const desktop: boolean = useIsDesktop();
+  const paneActive: boolean = usePaneActive();
   const [open, setOpen] = useState<boolean>(false);
-  useBackgroundInert(open && !desktop);
+  useBackgroundInert(open && !desktop && paneActive);
+  useEffect(() => {
+    if (!paneActive) setOpen(false);
+  }, [paneActive]);
   const box = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   // “今天 11:22”“昨天 22:14”跟着钟走：一分钟重算一次就够
@@ -182,7 +187,7 @@ export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ to
         <SessionRing pct={v.pct} tone={v.tone} size={desktop ? SIZE : SIZE_MOBILE} />
         <span className="sx-n">{v.short}</span>
       </button>
-      {open
+      {open && paneActive
         ? createPortal(
             desktop ? (
               <div

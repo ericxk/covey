@@ -20,11 +20,11 @@ import { floatingPopup } from './popover';
 import { cvContainer, usePaneClose } from './portal';
 import './ui.css';
 
-export function Select<Value, Multiple extends boolean | undefined = false>(props: BaseSelect.Root.Props<Value, Multiple>): React.ReactElement {
+export function Select<Value, Multiple extends boolean | undefined = false>({ modal = false, ...props }: BaseSelect.Root.Props<Value, Multiple>): React.ReactElement {
   const pane = usePaneClose(props);
   return (
     <CSPProvider disableStyleElements>
-      <BaseSelect.Root<Value, Multiple> {...props} onOpenChange={pane.onOpenChange} actionsRef={pane.actionsRef} />
+      <BaseSelect.Root<Value, Multiple> modal={modal} {...props} onOpenChange={pane.onOpenChange} actionsRef={pane.actionsRef} />
     </CSPProvider>
   );
 }
