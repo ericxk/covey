@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
 
 from covey.backends.claude import command_stop
 from covey.core.steer import SteerNotReady, keeps_running, refuse_steer, steer_text
+
+LOG = logging.getLogger(__name__)
 
 
 def normalized_questions(raw):
@@ -63,7 +66,7 @@ class ClaudeControl:
         self.answered = {}
         self.calls = {}
         self.accepting_steer = False
-        self.closing = False
+        self.closing = False  # Input is closed or about to be: the CLI's requests go unanswered (accept).
         self.steers = {}  # input uuid -> the bridge's event id, until Claude replays it
         self.prompt_id = ""  # The turn's own prompt, until Claude replays it (prompt_read).
         self.control_error = False
@@ -223,6 +226,17 @@ class ClaudeControl:
             if row.get("type") != "control_request":
                 return
             rid, request = row.get("request_id"), row.get("request")
+            if self.closing:
+                # The Bridge has closed the CLI's input (the turn settled, or is being stopped): no answer reaches the
+                # CLI any more, and writing one into the closed pipe would turn the settled reply into a
+                # transport_error. Claude Code asks this way right after the result when a notification queued in
+                # the turn wakes a background subagent (its SubagentStart hook). A write that fails while input is
+                # open still ends the turn.
+                facts = request if isinstance(request, dict) else {}
+                hook = facts.get("input") if isinstance(facts.get("input"), dict) else {}
+                what = hook.get("hook_event_name") if facts.get("subtype") == "hook_callback" else facts.get("tool_name")
+                LOG.warning("claude %s %s after its input was closed: not answered", facts.get("subtype"), what)
+                return
             if not isinstance(request, dict):
                 raise ValueError("Invalid Claude control request payload")
             if not isinstance(rid, str) or not rid or rid in self.questions:

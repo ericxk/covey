@@ -513,6 +513,52 @@ class ClaudeAlignmentTests(unittest.TestCase):
         self.assertEqual((answer.outcome.status, answer.outcome.error_code), ("unknown", "cleanup_unconfirmed"))
         self.assertFalse(answer.outcome.delivery_authorized)
 
+    def test_requests_after_input_closed_on_a_settled_result_keep_the_reply(self):
+        # Task #15262: a hook the CLI asked for once input was closed was answered into the closed pipe, and the
+        # settled reply ended as a transport_error with its session sealed.
+        with self.assertLogs("covey.backends.claude.control", "WARNING") as logs:
+            answer = self.run_native("late-requests")
+            self.assertEqual((answer.outcome.status, answer.outcome.error_code), ("completed", ""))
+        self.assertEqual(answer.public_reply.text, "Complete answer")
+        self.assertTrue(answer.outcome.resume_allowed)
+        self.assertEqual(self.saved[-1], answer.public_reply)
+        self.assertFalse([kind for kind, _ in self.events if kind in ("question", "backend_failure")])
+        said = "\n".join(logs.output)
+        for request in ("hook_callback SubagentStart", "can_use_tool Bash", "can_use_tool AskUserQuestion"):
+            self.assertIn(request, said)
+        self.assertNotIn("PRIVATE", said)
+
+    def test_an_answer_the_cli_cannot_read_mid_turn_is_still_a_transport_failure(self):
+        answer = self.run_native("hook-input-lost")
+        self.assertEqual((answer.outcome.status, answer.outcome.error_code), ("failed", "transport_error"))
+        self.assertIsNone(answer.public_reply)
+        failure = next(data for kind, data in self.events if kind == "backend_failure")
+        self.assertEqual((failure["stage"], failure["exception"]), ("receive_events", "BrokenPipeError"))
+
+    def test_the_control_answers_while_input_is_open_and_never_after_it_closed(self):
+        from covey.backends.claude.control import ClaudeControl
+        from covey.backends.claude.process import transport_error
+        hook = {"type": "control_request", "request_id": "h1", "request": {
+            "subtype": "hook_callback", "callback_id": "covey_subagent_start",
+            "input": {"hook_event_name": "SubagentStart", "agent_type": "general-purpose"}}}
+        process = SimpleNamespace(send=mock.Mock(side_effect=transport_error("process_closed")))
+        events = []
+        control = ClaudeControl(process, SimpleNamespace(session_id=SID), lambda kind, data: events.append(kind))
+        with self.assertRaisesRegex(RuntimeError, "closed"):
+            control.accept(hook)  # Mid-turn: a write that fails is the turn's transport failure.
+        self.assertTrue(control.control_error)
+        process.send.reset_mock()
+        control = ClaudeControl(process, SimpleNamespace(session_id=SID), lambda kind, data: events.append(kind))
+        control.closing = True
+        ask = {"type": "control_request", "request_id": "q1", "request": {
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "unknown", "input": {}}}
+        with self.assertLogs("covey.backends.claude.control", "WARNING"):
+            control.accept(hook)
+            control.accept(ask)  # Not bound to a call of this turn: still no protocol error once input is closed.
+        process.send.assert_not_called()
+        self.assertFalse(control.control_error)
+        self.assertEqual((events, control.user_requests), ([], set()))
+
     def test_every_rate_limit_ends_as_rate_limited(self):
         init = {"type": "system", "subtype": "init", "session_id": SID}
         gave_up = {"type": "assistant", "session_id": SID, "uuid": "api-error", "error": "rate_limit",
