@@ -1,6 +1,7 @@
 """How a state looks on all three surfaces (docs/ui.md 夜航): the chat's cards, the bot menu's panels and the web page.
 
-One table, ``STATES``: a state's word, its group, its Feishu colours, its colour on the dark web page and its icon. The
+One table, ``STATES``: a state's word, its group, its Feishu colours, its colour on the dark web page (core/tokens.py, the
+web page's palette) and its icon. The
 cards read it through cards/ui.py, the web page through ``export`` (scripts/export_look.py writes it as look.json) and
 the ``tone`` each web item carries (data contract v5). The words and colours of the five states the 看板 shows are its
 own (cards/board.py LOOKS), so that it can move here without a change (tests/test_look.py checks they agree).
@@ -26,6 +27,8 @@ from __future__ import annotations
 import re
 from typing import NamedTuple
 
+from covey.core import tokens
+
 # An option's 推荐 mark (core/checkpoint.py: “（推荐）” at the end of its label; a Harness's own question writes
 # "(Recommended)"): one pattern for every reader of it (the card's title, the answers' record, the lead's context, the memory,
 # scripts/question_stats.py and scripts/owner_metrics.py, which copy it and are checked against it), and the web page's
@@ -46,25 +49,25 @@ class Look(NamedTuple):
     group: str  # ACT, TELL or BACK.
     color: str  # Feishu's colour name: text_tag, <font> and standard_icon.
     tint: str  # Feishu's background_style of a block in this state.
-    web: str  # Its colour on the web page's dark background.
+    web: str  # Its colour on the web page's dark background (core/tokens.py --st-<key>, what tokens.css gives the page).
     icon: str  # Feishu's standard_icon token ("" for none).
 
 
 STATES = {
-    "waiting": Look("等你", ACT, "orange", "orange-50", "#F5A524", "time_outlined"),
-    "stopped": Look("停住了", ACT, "red", "red-50", "#F2555A", "warning_outlined"),
-    "stuck": Look("可能卡住", ACT, "orange", "orange-50", "#F5A524", "warning_outlined"),
-    "result": Look("有结果", TELL, "green", "green-50", "#3DD68C", "yes_outlined"),
-    "running": Look("在做", BACK, "blue", "blue-50", "#4C9AFF", "loading_outlined"),
-    "queued": Look("排队", BACK, "neutral", "grey-50", "#5B6270", ""),
-    "done": Look("做完", BACK, "neutral", "grey-50", "#5B6270", "yes_outlined"),
-    "cancelled": Look("已停止", BACK, "neutral", "grey-50", "#5B6270", ""),
-    "idle": Look("空闲", BACK, "neutral", "grey-50", "#5B6270", ""),
+    "waiting": Look("等你", ACT, "orange", "orange-50", tokens.web_state("waiting"), "time_outlined"),
+    "stopped": Look("停住了", ACT, "red", "red-50", tokens.web_state("stopped"), "warning_outlined"),
+    "stuck": Look("可能卡住", ACT, "orange", "orange-50", tokens.web_state("stuck"), "warning_outlined"),
+    "result": Look("有结果", TELL, "green", "green-50", tokens.web_state("result"), "yes_outlined"),
+    "running": Look("在做", BACK, "blue", "blue-50", tokens.web_state("running"), "loading_outlined"),
+    "queued": Look("排队", BACK, "neutral", "grey-50", tokens.web_state("queued"), ""),
+    "done": Look("做完", BACK, "neutral", "grey-50", tokens.web_state("done"), "yes_outlined"),
+    "cancelled": Look("已停止", BACK, "neutral", "grey-50", tokens.web_state("cancelled"), ""),
+    "idle": Look("空闲", BACK, "neutral", "grey-50", tokens.web_state("idle"), ""),
 }
 # A heading of a group of blocks where it differs from the state's word.
 GROUP_WORDS = {"result": "有结果没看"}
 # Objects, not states.
-PROJECT = Look("专项", BACK, "violet", "violet-50", "#A78BFA", "folder_outlined")
+PROJECT = Look("专项", BACK, "violet", "violet-50", tokens.web_state("project"), "folder_outlined")
 # The most pressing state first: what a summary (the 看板's conclusion, the web page's first screen) leads with.
 PRESSING = ("waiting", "stopped", "stuck", "result", "running")
 # 要你处理 (docs/ui.md 1.2, 5.1): the states of group ACT, most pressing first. Every card that counts what asks for the
@@ -73,26 +76,16 @@ ACT_KEYS = tuple(key for key in PRESSING if STATES[key].group == ACT)
 
 # The brand: the visual centre and what can be clicked. Cards in Feishu's colour names (light and dark mode are
 # Feishu's), the web page in its own colours.
-BRAND = {"color": "indigo", "web": "#7C83FF"}
+BRAND = {"color": "indigo", "web": tokens.web_brand()}
 # The conclusion band: rows from ``top`` alpha down by ``step`` (never under ``floor``) of ``rgb`` in light mode, ``dark``
 # times as strong of ``dark_rgb`` in dark mode, inside a ``line`` (light, dark) alpha border. A step of 1% shows no
 # stripe; 3% did (the third sample card).
 BAND = {"rgb": (94, 106, 210), "dark_rgb": (124, 131, 255), "top": 0.085, "step": 0.01, "floor": 0.035, "dark": 2.0,
         "line": (0.20, 0.38), "rows": 6}
-# A topic's own colour (docs/ui.md 4 话题头像): the ground of the badge that carries its T number where a picture was,
-# white words on it. Twelve deep tones round the colour wheel, each at least 4.9:1 against white (WCAG AA) in light
-# and dark mode alike, so the number reads at any length (T7, T1234, T12345). A colour says which topic, never its state:
-# the states are tags, a light ground under coloured words. ``topic_color``: the colour of a T number.
-TOPIC_COLORS = ("#BE185D", "#C2410C", "#A16207", "#4D7C0F", "#15803D", "#0F766E",
-                "#0369A1", "#1D4ED8", "#4F46E5", "#6D28D9", "#A21CAF", "#475569")
-# Consecutive numbers TOPIC_STEP apart on the wheel (coprime with its 12): neighbours never share a colour, and twelve in
-# a row never repeat one.
-TOPIC_STEP = 5
-# The web page's own neutrals (夜航 v2): three grounds, two lines, four text greys. Layers come from having a ground
-# or not, not from borders; the brightest grey is for conclusions and titles, long answers read in ``read``.
-WEB = {"surface": "#07080B", "panel": "#0C0E13", "raised": "#12141B", "line": "#171A21", "line2": "#232733",
-       "ink": "#EDEEF1", "read": "#D0D3DA", "body": "#B3B7C1", "muted": "#7A7F8C", "faint": "#4E535F"}
-
+# A topic's own colour (docs/ui.md 4 话题头像) and the step between neighbours: the palette's, in core/tokens.py, where the
+# web page's soft T numbers are worked out from them too. ``topic_color``: the colour of a T number.
+TOPIC_COLORS = tokens.TOPIC_COLORS
+TOPIC_STEP = tokens.TOPIC_STEP
 # core/jobs.py STOP_SOURCES that are the owner's own: his card's 停止, his stop word to the butler, his stop on
 # the web page, his stop of a project on its card, his recall of the task's message. A group member's click on the
 # card ("member"), the lead's, the guard's and 代答's are not.
@@ -216,12 +209,12 @@ def topic_color(label) -> int:
 def export() -> dict:
     """The table as the web page reads it (look.json): each state's word, group and colours, the order of the most
     pressing, the brand, the band's gradient, the topics' colours (``topic_color`` picks one: number × step, modulo
-    their count), the web page's own colours, the words retired for each state (``RETIRED``: the page's test keeps
+    their count), the web page's design tokens (core/tokens.py ``sheet``: tokens.css as data), the words retired for each state (``RETIRED``: the page's test keeps
     them off the page from this one list) and an option's 推荐 mark (``RECOMMENDED_MARK``)."""
     return {"version": 1,
             "states": {key: {**look._asdict(), "heading": group_word(key)} for key, look in STATES.items()},
             "project": PROJECT._asdict(), "pressing": list(PRESSING), "brand": dict(BRAND),
             "band": {**BAND, "rgb": list(BAND["rgb"]), "dark_rgb": list(BAND["dark_rgb"]), "line": list(BAND["line"])},
-            "topics": {"colors": list(TOPIC_COLORS), "step": TOPIC_STEP}, "web": dict(WEB),
+            "topics": {"colors": list(TOPIC_COLORS), "step": TOPIC_STEP}, "tokens": tokens.sheet(),
             "retired": {key: list(words) for key, words in RETIRED.items()},
             "recommended": {"source": RECOMMENDED_MARK.pattern, "ignore_case": True}}

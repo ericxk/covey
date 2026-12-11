@@ -689,6 +689,7 @@
 | `core/task_processes.py` | What a task's commands leave running once its Harness has closed, found by the marker its runner puts in its … |
 | `core/text.py` | Text shown on a card from what a task or a tool said: secrets hidden, bounded, escaped |
 | `core/timing.py` | Millisecond timing of the live flows |
+| `core/tokens.py` | The web workbench's design tokens: every colour, scale and motion value of its stylesheets, in one table |
 | `core/toml_compat.py` | A TOML reader for Python 3.10, which has no tomllib |
 | `core/tool_limits_map.py` | A turn's tool limit and what each one holds it to, in one table for every backend |
 | `core/topic_first.py` | 话题优先 (COVEY_TOPIC_FIRST, on unset |

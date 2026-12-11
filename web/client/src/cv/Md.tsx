@@ -394,7 +394,7 @@ function renderText(text: string, said: boolean, idx: TopicIndex | null, cacheab
     if (said) softBreaks(tree);
   };
   const node: React.ReactNode = (
-    <div className="prose max-w-none dark:prose-invert break-words">
+    <div className="prose max-w-none dark:prose-invert wrap-anywhere">
       {renderMarkdown({ children: prepared.text, remarkPlugins: [remarkGfm, plugin], urlTransform, components: COMPONENTS })}
     </div>
   );

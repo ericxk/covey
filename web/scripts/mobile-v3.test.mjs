@@ -319,18 +319,17 @@ test('手机通知条避让详情页顶部控件与新版提示可关闭配置',
 });
 
 test('tokens.css 与 shadcn 中性 --accent 零冲突（#21）：骨架屏保持暖石中性灰不发蓝', () => {
+  // shadcn 名字的基础色并进了 tokens.css（core/tokens.py 生成）：--accent 只在那两块里、是中性灰，工作台 .cv 的令牌块不覆写它
   const tokensRoot = postcss.parse(readCv('tokens.css'));
-  const hasAccent = [];
-  tokensRoot.walkDecls('--accent', (d) => hasAccent.push(`${d.parent?.selector}: ${d.value}`));
-  assert.deepEqual(hasAccent, [], 'tokens.css 不得覆写 shadcn 中性 --accent，防止 Skeleton 与排版代码块变蓝');
-
-  const themeRoot = postcss.parse(readFileSync(join(CV, '..', 'tailwind-theme.css'), 'utf8'));
   const shadcnAccent = {};
-  themeRoot.walkDecls('--accent', (d) => {
-    shadcnAccent[d.parent?.selector ?? ''] = d.value.trim();
+  tokensRoot.walkDecls('--accent', (d) => {
+    shadcnAccent[(d.parent?.selector ?? '').replace(/\s+/gu, ' ')] = d.value.trim();
   });
-  assert.equal(shadcnAccent[':root'], '#2A2823', '深色 shadcn --accent 保持暖石中性灰');
-  assert.equal(shadcnAccent['html[data-theme="light"],\n  .cv.light'] ?? Object.values(shadcnAccent).find((v) => v === '#E6E2D9'), '#E6E2D9', '浅色 shadcn --accent 保持暖石中性灰');
+  assert.deepEqual(shadcnAccent, { ':root': '#2A2823', 'html[data-theme="light"], .cv.light': '#E6E2D9' }, 'shadcn --accent 深浅都是暖石中性灰，.cv 的块不覆写它，防止 Skeleton 与排版代码块变蓝');
+  const themeRoot = postcss.parse(readFileSync(join(CV, '..', 'tailwind-theme.css'), 'utf8'));
+  const themeAccent = [];
+  themeRoot.walkDecls('--accent', (d) => themeAccent.push(d.value));
+  assert.deepEqual(themeAccent, [], 'tailwind-theme.css 不再另存一份色板');
 
   const cssFiles = listCvCss(CV);
   assert.ok(cssFiles.length > 0, '应扫描到 cv 目录下的样式表');

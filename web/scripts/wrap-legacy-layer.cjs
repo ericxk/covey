@@ -3,8 +3,8 @@
  *
  * cv/ 下五十多份样式表都没写 @layer。没进层的样式压过所有层，新写的手机样式就算放进 @layer phone 也压不过它们，
  * 只能接着靠 .cv.cv 叠权重。逐个文件手包改动太大，所以在构建时按名单整个包：文件里的东西原样挪进一个 @layer legacy{}，
- * 先后、@media、嵌套写法和 @keyframes 都不动。旧样式彼此之间、和 Tailwind 各层之间谁压谁也不变：legacy 排在
- * utilities 后面，和以前“层外压过所有层”一样；!important 那边层越靠前越强，以前层外的 !important 也是最弱的。
+ * 先后、@media、嵌套写法和 @keyframes 都不动。旧样式彼此之间谁压谁不变；legacy 排在 Tailwind 的底层（base、components）
+ * 后面、utilities 前面（layers.css）：工具类压得过旧样式表，旧样式表压得过 Tailwind 的 reset。!important 那边层越靠前越强。
  *
  * - 名单只减不增：哪个文件改写成自己声明 @layer，就从 LEGACY 里删掉它。新样式表不进名单，自己写 @layer。
  * - 名单里的文件自己写了 @layer 就报错：包进 legacy 会变成 legacy 下面的子层，先后就乱了。

@@ -63,8 +63,8 @@ const AFTER = new Map([
   ['assets/index-qfZI5jqC.css', STATEMENT + MAIN_CLEAN],
 ]);
 
-test('layers.css 的声明：旧样式表在 Tailwind 和工具包各层后面，新写的各层在它后面', () => {
-  assert.deepEqual(DECLARED, ['properties', 'theme', 'base', 'antd', 'components', 'utilities', 'legacy', 'ui', 'desktop', 'phone', 'state']);
+test('layers.css 的声明：旧样式表在 Tailwind 和工具包底层后面，新写的各层在它后面，工具类再压过它们、只低于 state', () => {
+  assert.deepEqual(DECLARED, ['properties', 'theme', 'base', 'antd', 'components', 'legacy', 'ui', 'desktop', 'phone', 'utilities', 'state']);
   assert.deepEqual(layerOrder.layerNames(read('client/src/cv/layers.css')), DECLARED);
   assert.throws(() => layerOrder.layerNames('.cv{color:red}'), /没有找到/u);
 });
@@ -90,7 +90,7 @@ test('PostCSS 插件：旧样式表包进 legacy，第三方样式包进 compone
   assert.equal(legacy, `@layer ${DECLARED.join(', ')};@layer legacy{.cv .x{padding:4px}}`);
   assert.deepEqual(layersIn(legacy), DECLARED);
   const charset = await run('@charset "utf-8";@layer ui{.cv .y{margin:0}}', join(SRC, 'cv', 'm', 'new.css'));
-  assert.match(charset, /^@charset "utf-8";\n?@layer properties, theme, base, antd, components, utilities, legacy, ui, desktop, phone, state;/u);
+  assert.match(charset, /^@charset "utf-8";\n?@layer properties, theme, base, antd, components, legacy, ui, desktop, phone, utilities, state;/u);
   // 第三方未进层 CSS（如工具包自带 sonner.css）收进 @layer components，不再压过业务层
   const vendor = await run('[data-sonner-toast]{background:#000}@keyframes k{from{opacity:0}to{opacity:1}}', join(WEB, 'node_modules', '@lark-apaas', 'client-toolkit', 'sonner.css'));
   assert.ok(vendor.startsWith(`@layer ${DECLARED.join(', ')};`));

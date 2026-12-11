@@ -319,11 +319,11 @@
     background: var(--s3);
   }
 
-  .cv .ad-sk-line.w-40 { width: 40%; height: 20px; }
-  .cv .ad-sk-line.w-60 { width: 60%; }
-  .cv .ad-sk-line.w-70 { width: 70%; }
-  .cv .ad-sk-line.w-85 { width: 85%; }
-  .cv .ad-sk-line.w-92 { width: 92%; }
+  .cv .ad-sk-line.ad-sk-w40 { width: 40%; height: 20px; }
+  .cv .ad-sk-line.ad-sk-w60 { width: 60%; }
+  .cv .ad-sk-line.ad-sk-w70 { width: 70%; }
+  .cv .ad-sk-line.ad-sk-w85 { width: 85%; }
+  .cv .ad-sk-line.ad-sk-w92 { width: 92%; }
 
   /* ---- 5. Markdown 阅读器 + 折叠目录 + 划词引用条 ---- */
   .cv .ad-md-layout {

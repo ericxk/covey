@@ -1,6 +1,7 @@
 """docs/ui.md's shared look: core/look.py's table, tone and band colours, cards/ui.py's parts and who stopped a job."""
 from __future__ import annotations
 
+import colorsys
 import json
 import re
 import subprocess
@@ -510,3 +511,90 @@ class ColourRulesTest(unittest.TestCase):
         self.assertEqual(workspace_manager.tag_words({"name": "w", "state": None}, "d"), [("未确认", "neutral")])
         self.assertIn("color='orange'>等你<", status_card.status_tag("等你"))
         self.assertIn("color='red'>停住了<", status_card.status_tag("停住了"))
+
+
+class TokensTest(unittest.TestCase):
+    """core/tokens.py, the one table of the web page's colours and scales: 方案 A v2's pairs read at WCAG AA in both themes,
+    the topics' soft tints keep their hue and read, look.py's web colours are the ones tokens.css gives the page, and the
+    generated tokens.css is this table."""
+
+    @staticmethod
+    def pair(name):
+        from covey.core import tokens
+
+        return {key: value for _, row in tokens.ui_groups() for key, value in row.items()}[name]
+
+    def test_every_token_has_a_light_and_a_dark_value(self):
+        from covey.core import tokens
+
+        for note, row in tokens.ui_groups():
+            for name, value in row.items():
+                with self.subTest(name=name):
+                    self.assertTrue(name.startswith("--ui-") and note, name)
+                    self.assertEqual(len(value), 2)
+                    self.assertTrue(all(value), name)
+
+    def test_words_read_on_every_ground_they_sit_on(self):
+        from covey.core import tokens
+
+        pairs = [(ink, ground) for ink in ("--ui-ink", "--ui-ink-2", "--ui-ink-3", "--ui-brand-ink")
+                 for ground in ("--ui-page", "--ui-canvas", "--ui-surface", "--ui-inset")]
+        pairs += [("--ui-placeholder", "--ui-field"), ("--ui-placeholder", "--ui-surface"), ("--ui-brand-fg", "--ui-brand"),
+                  ("--ui-danger-fg", "--ui-danger-bg"), ("--ui-pri-fg", "--ui-pri-bg")]
+        pairs += [(f"--ui-{tone}-ink", ground) for tone in ("ok", "warn", "err") for ground in (f"--ui-{tone}-tint", "--ui-surface")]
+        for ink, ground in pairs:
+            for side, theme in ((0, "light"), (1, "dark")):
+                with self.subTest(ink=ink, ground=ground, theme=theme):
+                    self.assertGreaterEqual(tokens.contrast(self.pair(ink)[side], self.pair(ground)[side]), tokens.AA)
+
+    def test_the_soft_t_numbers_read_and_keep_their_topic(self):
+        from covey.core import tokens
+
+        tints = tokens.topic_tints()
+        self.assertEqual(len(tints), 2 * len(tokens.TOPIC_COLORS))
+        for i, color in enumerate(tokens.TOPIC_COLORS):
+            for side, theme in ((0, "light"), (1, "dark")):
+                with self.subTest(topic=i, theme=theme):
+                    fg, bg = tints[f"--ui-tid-{i}-fg"][side], tints[f"--ui-tid-{i}-bg"][side]
+                    self.assertGreaterEqual(tokens.contrast(fg, bg), tokens.AA)
+                    # The wash and the words keep the topic's own hue (the slate one has next to none to keep).
+                    hue = colorsys.rgb_to_hls(*tokens._rgb(color))
+                    if hue[2] > 0.4:
+                        for shade in (bg, fg):
+                            got = colorsys.rgb_to_hls(*tokens._rgb(shade))[0]
+                            self.assertLess(min(abs(got - hue[0]), 1 - abs(got - hue[0])) * 360, 30, shade)
+        self.assertEqual(look.TOPIC_COLORS, tokens.TOPIC_COLORS)
+
+    def test_look_says_the_colours_the_page_draws(self):
+        from covey.core import tokens
+
+        dark = {key: value for _, row in tokens.LEGACY_DARK for key, value in row.items()}
+        self.assertEqual(look.STATES["waiting"].web, dark["--st-waiting"])
+        self.assertEqual(look.STATES["stopped"].web, dark["--st-stopped"])
+        self.assertEqual(look.PROJECT.web, dark["--t3"], "--st-project is var(--t3), followed")
+        self.assertEqual(look.BRAND["web"], dark["--a1"])
+        self.assertFalse(hasattr(look, "WEB"), "the 夜航 neutrals are gone: nothing outside .cv read them")
+        self.assertNotIn("web", look.export())
+
+    def test_tokens_css_is_the_table(self):
+        """web/client/src/cv/tokens.css is generated from look.export()["tokens"] (web/scripts/gen-look.mjs): every token
+        of the table is in it with its value, under the same selector, and nothing else is."""
+        from covey.core import tokens
+
+        css = REPO / "web" / "client" / "src" / "cv" / "tokens.css"
+        if not css.is_file():
+            self.skipTest("no web/ in this tree")
+        found, selector = set(), None
+        for line in css.read_text(encoding="utf-8").splitlines():
+            head = re.match(r"\s{2}(\S.*?)\s*\{$", line) or re.match(r"\s{2}(\S.*,)$", line)
+            if head and not line.lstrip().startswith("@"):
+                selector = head.group(1) if selector is None or not selector.endswith(",") else f"{selector} {head.group(1)}"
+                continue
+            decl = re.match(r"\s{4}(--[\w-]+): (.*);$", line)
+            if decl:
+                found.add((selector, decl.group(1), decl.group(2)))
+            elif line.strip() == "}":
+                selector = None
+        want = {(block["selector"], name, value) for block in tokens.sheet() for group in block["groups"]
+                for name, value in group["values"].items()}
+        self.assertEqual(found, want)

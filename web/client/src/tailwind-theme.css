@@ -1,56 +1,9 @@
+/* 颜色不在这里：shadcn 名字的基础色（--background、--primary、--accent…）和全站令牌都在 cv/tokens.css，由 covey 的
+ * core/tokens.py 生成（docs/ui.md 样式分层与设计令牌）。这里只留 Tailwind 主题自己的字体、圆角基数、阴影和间距基数：
+ * 下面 @theme inline 把同名变量接成 var(--font-sans) 这类自引用，Tailwind 会在 theme 层先写一份 :root{--font-sans:var(--font-sans)}，
+ * 必须由同一张样式表里排在它后面的这份真值盖过去，放进别的文件就要靠分块样式表的先后，靠不住。 */
 @layer theme {
   :root {
-    --opaque-button-border-intensity: -8;
-
-    /* 暖石纸感深色根底色（同步给 html / body 与 shadcn / antd 基础组件） */
-    --background: #141311;
-    --foreground: #EFECE6;
-    --card: #1E1D1A;
-    --card-foreground: #EFECE6;
-    --popover: #1E1D1A;
-    --popover-foreground: #EFECE6;
-    --primary: #68A2FF;
-    --primary-foreground: #FFFFFF;
-    --secondary: #201F1B;
-    --secondary-foreground: #EFECE6;
-    --muted: #201F1B;
-    --muted-foreground: #A6A094;
-    --accent: #2A2823;
-    --accent-foreground: #EFECE6;
-    --info: #68A2FF;
-    --info-foreground: #EFECE6;
-    --destructive: #F47276;
-    --destructive-foreground: #FFFFFF;
-    --success: #3DD68C;
-    --success-foreground: #141311;
-    --warning: #F5A524;
-    --warning-foreground: #111317;
-    --border: rgba(245, 240, 230, 0.10);
-    --input: rgba(245, 240, 230, 0.16);
-    --ring: #68A2FF;
-    --chart-1: #68A2FF;
-    --chart-2: #3DD68C;
-    --chart-3: #F5A524;
-    --chart-4: #F47276;
-    --chart-5: #A6A094;
-    --sidebar: #181714;
-    --sidebar-foreground: #EFECE6;
-    --sidebar-primary: #68A2FF;
-    --sidebar-primary-foreground: #FFFFFF;
-    --sidebar-accent: rgba(104, 162, 255, 0.16);
-    --sidebar-accent-foreground: #68A2FF;
-    --sidebar-border: rgba(245, 240, 230, 0.10);
-    --sidebar-ring: #68A2FF;
-    --button-outline: rgba(245, 240, 230, 0.12);
-    --badge-outline: rgba(245, 240, 230, 0.08);
-    --elevate-1: rgba(245, 240, 230, 0.04);
-    --elevate-2: rgba(245, 240, 230, 0.08);
-
-    --primary-border: hsl(from hsl(221 83% 53%) h s calc(l + var(--opaque-button-border-intensity)));
-    --secondary-border: hsl(from hsl(40 12% 16%) h s calc(l + var(--opaque-button-border-intensity)));
-    --destructive-border: hsl(from hsl(2 84% 62%) h s calc(l + var(--opaque-button-border-intensity)));
-    --accent-border: hsl(from hsl(40 12% 18%) h s calc(l + var(--opaque-button-border-intensity)));
-    --muted-border: hsl(from hsl(40 12% 16%) h s calc(l + var(--opaque-button-border-intensity)));
     --font-sans:
       'LarkHackSafariFont', 'LarkEmojiFont', 'LarkChineseQuote', '-apple-system',
       'BlinkMacSystemFont', 'Helvetica Neue', 'Tahoma', 'PingFang SC',
@@ -82,53 +35,6 @@
     --shadow-2xl: 0px 2px 12px 0px hsl(0 0% 0% / 0.05);
     --tracking-normal: 0em;
     --spacing: 0.25rem;
-  }
-
-  /* 浅色模式同步作用于 html 与 .cv.light：确保 body、浮层与工作台全链路统一暖石象牙底 */
-  html[data-theme="light"],
-  .cv.light {
-    --background: #FAF9F6;
-    --foreground: #1C1B18;
-    --card: #FFFFFF;
-    --card-foreground: #1C1B18;
-    --popover: #FFFFFF;
-    --popover-foreground: #1C1B18;
-    --primary: #1F54C7;
-    --primary-foreground: #FFFFFF;
-    --secondary: #F0EDE6;
-    --secondary-foreground: #1C1B18;
-    --muted: #F0EDE6;
-    --muted-foreground: #5B574E;
-    --accent: #E6E2D9;
-    --accent-foreground: #1C1B18;
-    --info: #1E54CC;
-    --info-foreground: #FFFFFF;
-    --destructive: #B82626;
-    --destructive-foreground: #FFFFFF;
-    --success: #147548;
-    --success-foreground: #FFFFFF;
-    --warning: #9A4600;
-    --warning-foreground: #FFFFFF;
-    --border: rgba(28, 27, 24, 0.10);
-    --input: rgba(28, 27, 24, 0.16);
-    --ring: #1F54C7;
-    --chart-1: #1F54C7;
-    --chart-2: #147548;
-    --chart-3: #9A4600;
-    --chart-4: #B82626;
-    --chart-5: #5B574E;
-    --sidebar: #F3F1EB;
-    --sidebar-foreground: #1C1B18;
-    --sidebar-primary: #1F54C7;
-    --sidebar-primary-foreground: #FFFFFF;
-    --sidebar-accent: #EBF1FC;
-    --sidebar-accent-foreground: #1F54C7;
-    --sidebar-border: rgba(28, 27, 24, 0.10);
-    --sidebar-ring: #1F54C7;
-    --button-outline: rgba(28, 27, 24, 0.12);
-    --badge-outline: rgba(28, 27, 24, 0.06);
-    --elevate-1: rgba(28, 27, 24, 0.03);
-    --elevate-2: rgba(28, 27, 24, 0.08);
   }
 }
 
@@ -189,6 +95,51 @@
   --shadow-lg: var(--shadow-lg);
   --shadow-xl: var(--shadow-xl);
   --shadow-2xl: var(--shadow-2xl);
+
+  /* 方案 A v2 的语义色、阴影、圆角和缓动（cv/tokens.css 的 --ui-*，深浅两套由 .cv / .cv.light 切换）：components/ui 的组件写
+     bg-surface、text-ink-2、border-line、shadow-card、rounded-ctl 这类类名，不写裸色值。名字避开上面 shadcn 那套（accent 仍是中性灰） */
+  --color-page: var(--ui-page);
+  --color-canvas: var(--ui-canvas);
+  --color-surface: var(--ui-surface);
+  --color-inset: var(--ui-inset);
+  --color-field: var(--ui-field);
+  --color-hover: var(--ui-hover);
+  --color-hover-2: var(--ui-hover-2);
+  --color-line: var(--ui-line);
+  --color-line-strong: var(--ui-line-strong);
+  --color-ink: var(--ui-ink);
+  --color-ink-2: var(--ui-ink-2);
+  --color-ink-3: var(--ui-ink-3);
+  --color-placeholder: var(--ui-placeholder);
+  --color-brand: var(--ui-brand);
+  --color-brand-hover: var(--ui-brand-hover);
+  --color-brand-fg: var(--ui-brand-fg);
+  --color-brand-tint: var(--ui-brand-tint);
+  --color-brand-ink: var(--ui-brand-ink);
+  --color-pri: var(--ui-pri-bg);
+  --color-pri-fg: var(--ui-pri-fg);
+  --color-danger: var(--ui-danger-bg);
+  --color-danger-fg: var(--ui-danger-fg);
+  --color-ok: var(--ui-ok);
+  --color-ok-ink: var(--ui-ok-ink);
+  --color-ok-tint: var(--ui-ok-tint);
+  --color-warn: var(--ui-warn);
+  --color-warn-ink: var(--ui-warn-ink);
+  --color-warn-tint: var(--ui-warn-tint);
+  --color-err: var(--ui-err);
+  --color-err-ink: var(--ui-err-ink);
+  --color-err-tint: var(--ui-err-tint);
+  --shadow-hairline: var(--ui-shadow-hairline);
+  --shadow-btn: var(--ui-shadow-btn);
+  --shadow-card: var(--ui-shadow-card);
+  --shadow-raised: var(--ui-shadow-raised);
+  --shadow-overlay: var(--ui-shadow-overlay);
+  --shadow-filled: var(--ui-shadow-filled);
+  --radius-chip: var(--ui-r-chip);
+  --radius-ctl: var(--ui-r-ctl);
+  --radius-card: var(--ui-r-card);
+  --ease-ui: var(--ui-ease);
+  --ease-ui-slide: var(--ui-ease-slide);
 }
 
 @layer utilities {

@@ -1,0 +1,233 @@
+// components/ui 的底座：动效原语的算法、切深浅色那一帧、令牌与 Tailwind 映射对得上、弹层都挂 .cv 且失活就关、ui.css 都进层且有减弱动效降级、
+// 排版插件的 .prose 挪进 components 层。纯函数和源码检查，不起浏览器。
+// 跑：npm run test:uikit
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
+import {
+  AUTO_FOLD_MS,
+  THEME_SWITCHING,
+  countText,
+  glideOffset,
+  odometerParts,
+  segmentedPick,
+  slideDirection,
+  switchTheme,
+} from '../client/src/components/ui/logic.ts';
+import { TOPIC_COLORS, topicColor, topicIndex } from '../client/src/cv/look.gen.ts';
+
+const require = createRequire(import.meta.url);
+const WEB = join(dirname(fileURLToPath(import.meta.url)), '..');
+const UI = join(WEB, 'client', 'src', 'components', 'ui');
+const read = (...parts) => readFileSync(join(WEB, ...parts), 'utf8');
+const readUi = (name) => readFileSync(join(UI, name), 'utf8');
+const OVERLAYS = ['popover.tsx', 'menu.tsx', 'select.tsx', 'dialog.tsx', 'drawer.tsx', 'tooltip.tsx'];
+
+test('动效原语的算法：滑块停的位置、翻题方向、里程表拆位、分段选择不取消、计数封顶、自动收起 2.6 秒', () => {
+  assert.equal(glideOffset(140.4, 100, 0), 40);
+  assert.equal(glideOffset(100, 100, 260), 260, '容器滚过以后加上滚过的');
+  assert.equal(slideDirection(0, 1), 'up');
+  assert.equal(slideDirection(2, 1), 'down');
+  assert.deepEqual(odometerParts('2/3'), [{ digit: 2 }, { text: '/' }, { digit: 3 }]);
+  assert.deepEqual(odometerParts(10), [{ digit: 1 }, { digit: 0 }]);
+  assert.equal(segmentedPick(['all', 'wait'], 'all'), 'wait', '点了另一项');
+  assert.equal(segmentedPick([], 'all'), null, '再点已选中的那项不取消');
+  assert.equal(segmentedPick(['all'], 'all'), null);
+  assert.equal(countText(7), '7');
+  assert.equal(countText(100), '99+');
+  assert.equal(countText(0), '0');
+  assert.equal(AUTO_FOLD_MS, 2600);
+});
+
+/** 假的 document / window：记 <html> 上的类、读样式次数和排队的动画帧 */
+function fakeDom({ reduced = false } = {}) {
+  const classes = new Set();
+  const frames = [];
+  const seen = [];
+  const saved = { document: globalThis.document, window: globalThis.window, getComputedStyle: globalThis.getComputedStyle, requestAnimationFrame: globalThis.requestAnimationFrame };
+  const root = { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) } };
+  globalThis.document = { documentElement: root };
+  globalThis.window = { matchMedia: (q) => ({ matches: reduced && q.includes('reduce') }) };
+  globalThis.getComputedStyle = () => ({ getPropertyValue: (name) => { seen.push([...classes]); return name; } });
+  globalThis.requestAnimationFrame = (fn) => { frames.push(fn); return frames.length; };
+  const flush = () => { while (frames.length) frames.shift()(); };
+  const restore = () => Object.assign(globalThis, saved);
+  return { classes, seen, flush, restore };
+}
+
+test('切深浅色一帧：换的时候 <html> 上挂着 theme-switching 并当场算一次样式，两帧后摘掉；apply 抛错也摘；减弱动效时不挂', () => {
+  const dom = fakeDom();
+  try {
+    let during = null;
+    switchTheme(() => { during = dom.classes.has(THEME_SWITCHING); });
+    assert.equal(during, true, '换主题时所有过渡已经停住');
+    assert.deepEqual(dom.seen, [[THEME_SWITCHING]], '换完当场读一次样式，浏览器在这一帧算完');
+    assert.equal(dom.classes.has(THEME_SWITCHING), true, '这一帧还挂着');
+    dom.flush();
+    assert.equal(dom.classes.has(THEME_SWITCHING), false, '画完以后摘掉');
+    assert.throws(() => switchTheme(() => { throw new Error('坏了'); }), /坏了/u);
+    dom.flush();
+    assert.equal(dom.classes.has(THEME_SWITCHING), false, '出错也不会一直停着过渡');
+  } finally {
+    dom.restore();
+  }
+  const quiet = fakeDom({ reduced: true });
+  try {
+    let ran = false;
+    switchTheme(() => { ran = true; });
+    assert.equal(ran, true);
+    assert.equal(quiet.classes.has(THEME_SWITCHING), false);
+  } finally {
+    quiet.restore();
+  }
+});
+
+/** tokens.css 里某个选择器上定义的变量 */
+function tokensOn(css, selector) {
+  const out = new Map();
+  postcss.parse(css).walkDecls((d) => {
+    if (d.prop.startsWith('--') && d.parent?.selector?.replace(/\s+/gu, ' ') === selector) out.set(d.prop, d.value);
+  });
+  return out;
+}
+
+test('方案 A v2 令牌：深浅两套名字一样多，轻彩 T 号 12 组齐全，Tailwind 的映射和 cn 的登记都对得上', () => {
+  const tokens = read('client', 'src', 'cv', 'tokens.css');
+  const ui = (map) => [...map.keys()].filter((k) => k.startsWith('--ui-')).sort();
+  const dark = ui(tokensOn(tokens, '.cv'));
+  const light = ui(tokensOn(tokens, '.cv.light'));
+  assert.ok(dark.length > 60, `深色 --ui-* 令牌 ${dark.length} 个`);
+  assert.deepEqual(light, dark, '每个令牌深浅都有值');
+  for (let i = 0; i < 12; i += 1) {
+    assert.ok(dark.includes(`--ui-tid-${i}-bg`) && dark.includes(`--ui-tid-${i}-fg`), `第 ${i} 组轻彩 T 号`);
+  }
+  const root = tokensOn(tokens, ':root');
+  for (const name of ['--ui-r-ctl', '--ui-ctl-md', '--ui-ease', '--ui-dur-glide', '--ui-dur-fold', '--ui-dur-slide', '--ui-dur-pop', '--ui-stagger', '--z-popover', '--z-tooltip']) {
+    assert.ok(root.has(name), `:root 上有刻度 ${name}`);
+  }
+  const theme = read('client', 'src', 'tailwind-theme.css');
+  const mapped = [...theme.matchAll(/--(color|shadow|radius|ease)-([\w-]+):\s*var\((--ui-[\w-]+)\)/gu)];
+  assert.ok(mapped.length >= 40, `接进 Tailwind 的令牌 ${mapped.length} 个`);
+  const cnSrc = readUi('cn.ts');
+  for (const [, kind, name, source] of mapped) {
+    assert.ok(source.startsWith('--ui-r-') || source.startsWith('--ui-ease') ? root.has(source) : dark.includes(source), `${kind}-${name} 读的 ${source} 在 tokens.css 里`);
+    assert.match(cnSrc, new RegExp(`'${name}'`, 'u'), `cn.ts 登记了 ${kind} 类名 ${name}`);
+  }
+  assert.doesNotMatch(theme, /--background:\s*#/u, 'tailwind-theme.css 不再另存一份色板');
+});
+
+test('令牌在深浅两套里都解得开：.cv 上 var() 引到的令牌，浅色（.cv.light 加 .cv、:root）和深色（.cv:not(.light) 加 .cv、:root）都有定义', () => {
+  // :root 上不再有夜航那套兜底值：以前浅色下 --read 读的 --lk-read 是从 :root 继承来的，删了兜底就要在 .cv.light 上补齐
+  const tokens = read('client', 'src', 'cv', 'tokens.css');
+  const root = tokensOn(tokens, ':root');
+  const cv = tokensOn(tokens, '.cv');
+  const dark = new Set([...root.keys(), ...cv.keys(), ...tokensOn(tokens, '.cv:not(.light)').keys()]);
+  const light = new Set([...root.keys(), ...cv.keys(), ...tokensOn(tokens, '.cv.light').keys(), ...tokensOn(tokens, 'html[data-theme="light"], .cv.light').keys()]);
+  for (const [name, value] of cv) {
+    for (const m of value.matchAll(/var\((--[\w-]+)\)/gu)) {
+      assert.ok(dark.has(m[1]), `深色下 ${name} 读的 ${m[1]} 没有定义`);
+      assert.ok(light.has(m[1]), `浅色下 ${name} 读的 ${m[1]} 没有定义`);
+    }
+  }
+  assert.doesNotMatch(read('client', 'src', 'cv', 'look.gen.css'), /:root\{/u, 'look.gen.css 不再往 :root 写夜航值');
+});
+
+test('轻彩 T 号与身份色同一个取法：号码 × 5 模 12，相邻号码不同色，没有号码是 -1', () => {
+  assert.equal(topicIndex(1960), (1960 * 5) % 12);
+  assert.equal(topicColor(1960), TOPIC_COLORS[topicIndex(1960)]);
+  assert.notEqual(topicIndex(7), topicIndex(8));
+  assert.equal(topicIndex(null), -1);
+  assert.equal(topicIndex(0), -1);
+  assert.equal(topicColor(undefined), null);
+});
+
+test('弹层都挂在 .cv 里、所在页失活就关；Select 关掉 Base UI 自带的没进层 <style>', () => {
+  for (const name of OVERLAYS) {
+    const src = readUi(name);
+    assert.match(src, /container=\{cvContainer\}/u, `${name} 的 Portal 挂 .cv`);
+    assert.match(src, /usePaneClose(?:<[^>]*>)?\(/u, `${name} 失活就关`);
+    assert.match(src, /actionsRef=\{pane\.actionsRef\}/u, `${name} 把关闭动作接到 Base UI`);
+    assert.doesNotMatch(src, /open=\{pane\./u, `${name} 不替调用方接管 open`);
+    assert.doesNotMatch(src, /document\.body/u, `${name} 不挂 body`);
+  }
+  const portal = readUi('portal.ts');
+  assert.match(portal, /usePaneActive\(\)/u, '读保活池的激活状态');
+  assert.match(portal, /if \(!active && isOpen\.current\) ref\.current\?\.close\(\);/u, '失活时用 Base UI 的 close() 关，调用方的 onOpenChange(false) 照常被调到');
+  const select = readUi('select.tsx');
+  assert.match(select, /<CSPProvider disableStyleElements>/u);
+  assert.match(select, /alignItemWithTrigger=\{false\}/u);
+});
+
+test('components/ui 的样式：ui.css 只写 ui 和 state 两层、零裸色值、每个动效都有减弱动效降级；组件文件不写裸色值', () => {
+  const css = readUi('ui.css');
+  const root = postcss.parse(css);
+  const layers = [];
+  root.each((node) => {
+    if (node.type === 'comment') return;
+    assert.equal(node.type, 'atrule', '最外层只有 @layer');
+    assert.equal(node.name, 'layer');
+    layers.push(node.params);
+  });
+  assert.deepEqual(layers, ['ui', 'state']);
+  root.walkDecls((d) => assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/iu, `${d.prop}: ${d.value} 写了裸色值`));
+  const reduced = [];
+  root.walkAtRules('media', (at) => {
+    if (at.params.includes('prefers-reduced-motion')) at.walkRules((r) => reduced.push(...r.selectors));
+  });
+  const moving = new Set();
+  root.walkDecls(/^(transition|animation)$/u, (d) => {
+    if (d.parent.parent?.params?.includes?.('prefers-reduced-motion') || /none/u.test(d.value)) return;
+    for (const sel of d.parent.selectors) moving.add(sel.replace(/\[[^\]]*\]/gu, '').replace(/::?[\w-]+/gu, '').trim());
+  });
+  for (const sel of moving) {
+    if (sel.startsWith('.theme-switching')) continue;
+    assert.ok(reduced.some((r) => r.replace(/\[[^\]]*\]/gu, '').trim() === sel), `${sel} 有减弱动效降级`);
+  }
+  assert.match(css, /@layer state \{[\s\S]*\.theme-switching \*[\s\S]*transition: none !important/u);
+  for (const name of readdirSync(UI).filter((f) => f.endsWith('.tsx'))) {
+    assert.doesNotMatch(readUi(name), /#[0-9a-f]{6}\b|\brgba?\(/iu, `${name} 不写裸色值，用令牌类`);
+  }
+});
+
+test('排版插件的 .prose 一族挪进 components：工具类排到旧样式表上面以后，回答正文的排版仍由 Covey 的样式表说了算', async () => {
+  const proseLayer = require('./prose-layer.cjs');
+  const css = [
+    '@layer utilities{',
+    '.prose{color:var(--tw-prose-body);max-width:65ch}',
+    '.prose :where(p):not(:where([class~=not-prose] *)){margin-top:1.25em}',
+    '.dark\\:prose-invert:is(.dark *){--tw-prose-body:#fff}',
+    '.max-w-none{max-width:none}',
+    '.prose-x,.flex{display:flex}',
+    '@supports (color:color-mix(in lab,red,red)){.prose{--tw-prose-kbd-shadows:red}}',
+    '@media (width>=40rem){.sm\\:flex{display:flex}}',
+    '}',
+  ].join('');
+  const out = (await postcss([proseLayer]).process(css, { from: undefined })).css;
+  const where = {};
+  postcss.parse(out).walkRules((r) => {
+    let p = r.parent;
+    while (p && !(p.type === 'atrule' && p.name === 'layer')) p = p.parent;
+    where[r.selector] = p?.params;
+  });
+  assert.equal(where['.prose'], 'components');
+  assert.equal(where['.prose :where(p):not(:where([class~=not-prose] *))'], 'components');
+  assert.equal(where['.dark\\:prose-invert:is(.dark *)'], 'components');
+  assert.equal(where['.max-w-none'], 'utilities', '真正的工具类留在 utilities，照旧压过 .prose');
+  assert.equal(where['.prose-x,.flex'], 'utilities', '混着别的类的不动');
+  assert.equal(where['.sm\\:flex'], 'utilities');
+  assert.match(out, /@layer components\{[^@]*@supports[^}]*\{\.prose\{--tw-prose-kbd-shadows:red\}\}/u, '只有 .prose 的条件块整块挪走');
+  assert.match(read('postcss.config.js'), /tailwindcss\/postcss'\),[\s\S]*prose-layer\.cjs'\),[\s\S]*layer-order\.cjs'\)/u, '排在 Tailwind 后面、层序声明前面');
+});
+
+test('依赖：装了官方 Base UI，去掉没人用的 next-themes 和 echarts-for-react，图解二期在用的 echarts 留着', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const all = { ...pkg.dependencies, ...pkg.devDependencies };
+  assert.match(all['@base-ui/react'] ?? '', /^\d+\.\d+\.\d+$/u, 'Base UI 钉死版本');
+  assert.equal(all['next-themes'], undefined);
+  assert.equal(all['echarts-for-react'], undefined);
+  assert.ok(all.echarts, 'echarts 留着');
+});

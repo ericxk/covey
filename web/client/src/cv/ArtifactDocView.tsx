@@ -426,11 +426,11 @@ export const ArtifactDocView: React.FC<ArtifactDocViewProps> = ({
   } else if (!result) {
     bodyNode = showSkeleton ? (
       <div className="ad-skeleton" data-testid="artifact-loading" aria-busy="true" aria-label="正在加载产物">
-        <div className="ad-sk-line w-40" />
-        <div className="ad-sk-line w-85" />
-        <div className="ad-sk-line w-70" />
-        <div className="ad-sk-line w-92" />
-        <div className="ad-sk-line w-60" />
+        <div className="ad-sk-line ad-sk-w40" />
+        <div className="ad-sk-line ad-sk-w85" />
+        <div className="ad-sk-line ad-sk-w70" />
+        <div className="ad-sk-line ad-sk-w92" />
+        <div className="ad-sk-line ad-sk-w60" />
       </div>
     ) : null;
   } else if (result.kind === 'fallback') {

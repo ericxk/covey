@@ -158,9 +158,11 @@
     "test:conv-perf": "node --import ./scripts/alias.mjs --test scripts/conv-perf-d.test.mjs",
     "test:artifact-preview": "node --import ./scripts/alias.mjs --test scripts/artifact-preview.test.mjs",
     "test:canvas-phase1": "node --import ./scripts/alias.mjs --test scripts/canvas-phase1.test.mjs",
-    "test:sendop": "node --import ./scripts/alias.mjs --test scripts/send-op.test.mjs"
+    "test:sendop": "node --import ./scripts/alias.mjs --test scripts/send-op.test.mjs",
+    "test:uikit": "node --import ./scripts/alias.mjs --test scripts/ui-kit.test.mjs"
   },
   "dependencies": {
+    "@base-ui/react": "1.9.0",
     "@electric-sql/pglite": "^0.5.17",
     "@lark-apaas/fullstack-nestjs-core": "^1.1.78",
     "@nestjs/axios": "^4.0.1",
@@ -216,11 +218,9 @@
     "clsx": "^2.1.1",
     "concurrently": "^9.2.1",
     "echarts": "^6.1.0",
-    "echarts-for-react": "~3.0.2",
     "eslint": "^9.35.0",
     "lodash": "^4.17.21",
     "lucide-react": "0.577.0",
-    "next-themes": "^0.4.6",
     "postcss": "^8.5.6",
     "postcss-import": "^16.1.1",
     "react": "^19.2.0",

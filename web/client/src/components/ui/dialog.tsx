@@ -1,0 +1,86 @@
+/**
+ * 对话框（Base UI Dialog）：要用户停下来看一眼、确认一下的事。打开时焦点关在框里（Tab 只在框里转）、背后不能点、Esc 关，
+ * 关了焦点回到打开它的按钮。
+ *
+ *   <Dialog open={open} onOpenChange={setOpen}>
+ *     <DialogContent title="删除这条记忆？" description="删了就找不回来。">
+ *       <DialogFooter>
+ *         <DialogClose render={<Button variant="secondary">取消</Button>} />
+ *         <Button variant="danger" onClick={remove}>删除</Button>
+ *       </DialogFooter>
+ *     </DialogContent>
+ *   </Dialog>
+ *
+ * 手机上要从底部滑出的用 Drawer（drawer.tsx）。所在页失活自动关（portal.ts）。
+ */
+import * as React from 'react';
+import { Dialog as BaseDialog } from '@base-ui/react/dialog';
+import { X } from 'lucide-react';
+import { cn, type WithClassName } from './cn';
+import { IconButton } from './button';
+import { cvContainer, usePaneClose } from './portal';
+import './ui.css';
+
+export function Dialog(props: React.ComponentProps<typeof BaseDialog.Root>): React.ReactElement {
+  const pane = usePaneClose(props);
+  return <BaseDialog.Root {...props} onOpenChange={pane.onOpenChange} actionsRef={pane.actionsRef} />;
+}
+
+export const DialogTrigger = BaseDialog.Trigger;
+export const DialogClose = BaseDialog.Close;
+
+export type DialogContentProps = WithClassName<React.ComponentProps<typeof BaseDialog.Popup>> & {
+  /** 标题：写具体的动作和对象（“删除这条记忆？”），读屏也读它 */
+  title: React.ReactNode;
+  /** 标题下面一句影响说明 */
+  description?: React.ReactNode;
+  /** 右上角的关闭叉，默认有 */
+  closable?: boolean;
+};
+
+export function DialogContent({ className, title, description, closable = true, children, ...props }: DialogContentProps): React.ReactElement {
+  return (
+    <BaseDialog.Portal container={cvContainer}>
+      <BaseDialog.Backdrop
+        className={cn(
+          'fixed inset-0 z-(--z-modal) bg-(--ui-scrim) transition-opacity duration-(--ui-dur-size) ease-ui',
+          'data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none',
+        )}
+      />
+      <BaseDialog.Popup
+        data-slot="dialog"
+        className={cn(
+          'fixed left-1/2 top-1/2 z-(--z-modal) w-[min(480px,calc(100vw-32px))] max-h-[calc(100dvh-48px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto',
+          'rounded-card bg-surface p-5 text-[14px] leading-(--ui-lh-body) text-ink shadow-overlay outline-none',
+          'transition-[opacity,scale] duration-(--ui-dur-size) ease-ui',
+          'data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0',
+          'motion-reduce:transition-none',
+          className,
+        )}
+        {...props}
+      >
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <BaseDialog.Title className="text-[16px] font-semibold leading-6 text-ink">{title}</BaseDialog.Title>
+            {description ? <BaseDialog.Description className="mt-1 text-[14px] text-ink-2">{description}</BaseDialog.Description> : null}
+          </div>
+          {closable ? (
+            <BaseDialog.Close
+              render={
+                <IconButton label="关闭" size="sm" className="-mr-1 -mt-1">
+                  <X />
+                </IconButton>
+              }
+            />
+          ) : null}
+        </div>
+        {children ? <div className="mt-4">{children}</div> : null}
+      </BaseDialog.Popup>
+    </BaseDialog.Portal>
+  );
+}
+
+/** 底部按钮行：右对齐，主钮放最右；手机上竖排、主钮在上（coss 的手机规则） */
+export function DialogFooter({ className, ...props }: React.ComponentProps<'div'>): React.ReactElement {
+  return <div className={cn('mt-5 flex flex-row justify-end gap-2 pointer-coarse:flex-col-reverse pointer-coarse:[&>*]:w-full', className)} {...props} />;
+}
