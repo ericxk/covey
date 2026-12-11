@@ -583,9 +583,9 @@ class Manager:
 
     def ensure_browser(self):
         """The 常驻浏览器 (service/browser_host.py) runs while a service is meant to run on a data home with Playwright: started
-        when its socket does not answer (again after an exit, with the services' backoff), replaced once idle when it runs other
-        code than this release's, stopped when no service wants it. Not stopped with the Manager: a deploy keeps the topics'
-        pages. Looked at every BROWSER_CHECK seconds."""
+        from the release the service's command runs when its socket does not answer (again after an exit, with the services'
+        backoff), replaced once idle when it runs other code than that release's (a deploy), stopped when no service wants
+        it. Not stopped with the Manager: a deploy keeps the topics' pages. Looked at every BROWSER_CHECK seconds."""
         try:
             self._browser_pass()
         except Exception as exc:  # noqa: BLE001 - never the services' problem
@@ -620,15 +620,16 @@ class Manager:
             answer = None
         except OSError:
             return  # It answers slowly (a page's work on its loop): left as it is.
-        if answer and (want is None or (answer.get("version") != browser_host.code_version() and not answer.get("busy"))):
+        version = browser_host.code_version(want["release"]) if want else ""
+        if answer and (want is None or (answer.get("version") != version and not answer.get("busy"))):
             browser_client.call(home, {"cmd": "stop"}, timeout=10)
             say(f"browser pid={answer.get('pid')} stopped: " + ("no service wants it" if want is None else
-                                                                 f"version {answer.get('version')} -> {browser_host.code_version()}"))
+                                                                 f"version {answer.get('version')} -> {version}"))
             return
         if answer or want is None or now < state["retry_at"]:
             return
-        state.update(child=browser_host.start(want["python"], home, want["env"]), started=now)
-        say(f"browser started pid={state['child'].pid} home={home}")
+        state.update(child=browser_host.start(want["python"], home, want["env"], want["release"]), started=now)
+        say(f"browser started pid={state['child'].pid} home={home} release={Path(want['release']).name}")
 
     def stop_selfhost(self):
         """Stop the page's process group: SIGTERM, up to SELFHOST_STOP seconds (the page closes its database), then SIGKILL; and what

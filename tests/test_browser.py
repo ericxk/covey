@@ -307,7 +307,7 @@ home = sys.argv[sys.argv.index("--home") + 1]
 folder = os.path.join(home, "service")
 os.makedirs(folder, exist_ok=True)
 with open(os.path.join(folder, "stub-starts"), "a") as f:
-    f.write(f"{os.getpid()} {os.environ.get('SECRET_TOKEN', '')}\n")
+    f.write(f"{os.getpid()} {sys.argv[2]} {os.environ.get('SECRET_TOKEN', '')}\n")
 if os.path.exists(os.path.join(folder, "die")):
     sys.exit(3)
 server = socket.socket(socket.AF_UNIX)
@@ -361,8 +361,9 @@ class ManagerTest(unittest.TestCase):
             child.kill()
             child.wait()
 
-    def manifest(self, desired="running"):
+    def manifest(self, desired="running", command=()):
         write_json(self.root / "services" / "s1.json", {"id": "s1", "desired_state": desired, "generation": 1,
+                                                       "command": ["/usr/bin/python3", "-B", *command],
                                                        "environment": {"COVEY_DATA_HOME": str(self.data)}})
 
     def answering(self):
@@ -421,6 +422,38 @@ class ManagerTest(unittest.TestCase):
             self.manager.ensure_browser()
         self.assertEqual(len(self.starts()), 1)
         self.assertTrue(any("starting again in 60s" in line for line in self.logged))
+
+    def release(self, name, changed=False):
+        """A release folder as a deploy leaves it: the service's sources, its entry, its Bridge's entry."""
+        release = self.root.parent / "releases" / name
+        for source in browser_host.SOURCES:
+            target = release / "covey" / source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes((browser_host.RELEASE / "covey" / source).read_bytes() + (b"# changed\n" if changed else b""))
+        for entry in ("covey_browser.py", "covey_bridge.py"):
+            (release / "bin").mkdir(exist_ok=True)
+            (release / "bin" / entry).write_text("")
+        return release
+
+    def test_it_runs_the_release_the_service_runs_and_follows_a_deploy(self):
+        old, new = self.release("old"), self.release("new", changed=True)
+        self.assertNotEqual(browser_host.code_version(old), browser_host.code_version(new))
+        self.manifest(command=[str(old / "bin" / "covey_bridge.py")])
+        self.stub(browser_host.code_version(old), False)
+        self.manager.ensure_browser()
+        self.answering()
+        self.manager.ensure_browser()
+        self.assertEqual([line.split()[1] for line in self.starts()], [str(old / "bin" / "covey_browser.py")])
+        self.manifest(command=[str(new / "bin" / "covey_bridge.py")])  # A deploy: the Manager stays, the release changes.
+        self.manager.ensure_browser()  # Idle and older: told to stop.
+        self.manager.browser["child"].wait(5)
+        self.stub(browser_host.code_version(new), False)
+        self.manager.ensure_browser()
+        self.answering()
+        self.assertEqual([line.split()[1] for line in self.starts()],
+                         [str(old / "bin" / "covey_browser.py"), str(new / "bin" / "covey_browser.py")])
+        # A Bridge release from before the service: the Manager's own release runs it.
+        self.assertEqual(browser_host.bridge_release(["/x/releases/r0/bin/covey_bridge.py"]), browser_host.RELEASE)
 
     def test_stopped_when_no_service_wants_it(self):
         self.manifest()

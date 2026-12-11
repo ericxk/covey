@@ -94,7 +94,8 @@ SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_cli
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "COVEY_DATA_HOME", browser_env.PYTHON_ENV,
                               browser_env.EXECUTABLE, "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy"})
-ENTRY = Path(__file__).resolve().parents[2] / "bin" / "covey_browser.py"
+RELEASE = Path(__file__).resolve().parents[2]  # The release (checkout) this code is in.
+ENTRY = Path("bin") / "covey_browser.py"
 
 # Numbers what can be clicked or typed into (data-covey-ref) and lists the page as lines: headings, text, and
 # ``[n] role "name"`` for those. Hidden parts are skipped; past ``limit`` characters the rest is counted, not listed.
@@ -168,9 +169,10 @@ BODY_TEXT = "document.body ? document.body.innerText : ''"
 STAMP_JS = "([el, id]) => (el || document.activeElement || document.body).setAttribute('data-covey-confirm', id)"
 
 
-@functools.lru_cache(maxsize=1)
-def code_version() -> str:
-    root, digest = Path(__file__).resolve().parents[1], hashlib.sha256()
+@functools.lru_cache(maxsize=8)
+def code_version(release: Path = RELEASE) -> str:
+    """What the service's code is in ``release`` (this one by default): a release's files never change."""
+    root, digest = Path(release) / "covey", hashlib.sha256()
     for name in SOURCES:
         digest.update(name.encode() + b"\0" + (root / name).read_bytes())
     return digest.hexdigest()[:12]
@@ -1134,10 +1136,12 @@ async def serve_async(home: Path) -> int:
 
 
 def wanted(root: Path, environ, service_environment) -> dict | None:
-    """What the Manager of ``root`` keeps running (service/manager.py ``ensure_browser``): ``{python, home, env}`` for the
-    first service meant to run whose data home has an interpreter with Playwright (core/browser_env.py), else None.
-    ``service_environment(base, saved)`` is the environment a service gets; the browser's is the part of it a browser
-    needs (no setting or token of the services)."""
+    """What the Manager of ``root`` keeps running (service/manager.py ``ensure_browser``): ``{python, home, env,
+    release}`` for the first service meant to run whose data home has an interpreter with Playwright
+    (core/browser_env.py), else None. ``service_environment(base, saved)`` is the environment a service gets; the
+    browser's is the part of it a browser needs (no setting or token of the services). ``release`` is the one the
+    service's command runs: a deploy changes it and the Manager, which a deploy does not replace, follows
+    (``bridge_release``)."""
     from covey.core.state import read_json
 
     for path in sorted((Path(root) / "services").glob("*.json")):
@@ -1151,19 +1155,32 @@ def wanted(root: Path, environ, service_environment) -> dict | None:
         if python is None:
             continue
         kept = {name: value for name, value in env.items() if name in BROWSER_ENV_KEYS or name.upper().endswith("_PROXY")}
-        return {"python": python, "home": browser_client.home(data), "env": kept}
+        return {"python": python, "home": browser_client.home(data), "env": kept,
+                "release": bridge_release(manifest.get("command"))}
     return None
 
 
-def start(python: str, home: Path, env: dict | None = None):
-    """``serve`` on ``home`` in a session of its own (a Manager or Bridge restart leaves it running), its output appended
-    to the service log. The Popen."""
+def bridge_release(command) -> Path:
+    """The release a service's command runs (the folder above its ``bin/covey_bridge.py``) when it has the service;
+    else this one."""
+    for arg in command if isinstance(command, list) else ():
+        path = Path(str(arg))
+        if path.name == "covey_bridge.py" and path.parent.name == "bin":
+            release = path.parent.parent
+            if (release / ENTRY).is_file():
+                return release
+    return RELEASE
+
+
+def start(python: str, home: Path, env: dict | None = None, release: Path = RELEASE):
+    """``serve`` on ``home`` from ``release`` in a session of its own (a Manager or Bridge restart leaves it running), its
+    output appended to the service log. The Popen."""
     folder = browser_client.service_dir(home)
     folder.mkdir(parents=True, exist_ok=True)
     os.chmod(folder, 0o700)
     fd = os.open(folder / LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        return subprocess.Popen([python, "-B", str(ENTRY), "serve", "--home", str(home)], env=env,
+        return subprocess.Popen([python, "-B", str(Path(release) / ENTRY), "serve", "--home", str(home)], env=env,
                                 stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
     finally:
         os.close(fd)

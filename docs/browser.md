@@ -7,7 +7,7 @@
 | 部分 | 代码 | 做什么 |
 | --- | --- | --- |
 | 服务 | `service/browser_host.py`（`bin/covey_browser.py serve`） | 一个长期运行的进程，用装了 Playwright 的那个 Python 跑，管 Chromium、每个话题的页面和驾驶权 |
-| 托管 | `service/manager.py` 的 `ensure_browser` | 有服务要跑、数据根里有 Playwright 时把它起来；挂了按服务的退避再起；代码换了等它闲下来再换；没有服务要它时停掉 |
+| 托管 | `service/manager.py` 的 `ensure_browser` | 有服务要跑、数据根里有 Playwright 时把它起来，用的是服务命令所在的那个 release 的代码；挂了按服务的退避再起；部署换了 release、代码变了，等它闲下来再换成新的；没有服务要它时停掉 |
 | 驾驶权 | `core/browser_drive.py` | 每个页面谁在操作：没人、Harness、用户，以及等用户回答的请求 |
 | 工具 | `core/browser_mcp.py`（`bin/covey_browser_mcp.py`） | 话题每一轮的 MCP 服务 `bridge_browser`，把工具调用转给服务 |
 | 客户端 | `core/browser_client.py` | 目录约定、socket 客户端、哪一轮带工具（`mcp_server`） |
