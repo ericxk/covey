@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import plugin_cache, plugin_manifest, plugin_store
+from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core.butler import MCP_SERVER
 from covey.core.file_lock import file_lock
 from covey.core.state import read_object
@@ -33,8 +34,10 @@ LOG = logging.getLogger(__name__)
 PLUGIN_EAGER_BYTES = 8000
 # Warning threshold for a single plugin MCP server's total tool description + schema bytes.
 PLUGIN_TOOLS_WARN_BYTES = 4000
-# Core Bridge MCP server names that always precede plugin MCP servers and keep priority.
-CORE_MCP_SERVERS = frozenset({MCP_SERVER, "bridge_workspace"})
+# Core Bridge MCP server names that always precede plugin MCP servers and keep priority, in their order: the butler's and
+# a lead's tools, the devices' reading tools, a topic's browser tools (core/browser_client.py).
+CORE_ORDER = (MCP_SERVER, "bridge_workspace", BROWSER_SERVER)
+CORE_MCP_SERVERS = frozenset(CORE_ORDER)
 # Tool limits where plugin MCP and skill injection are strictly blocked.
 BLOCKED_TOOL_LIMITS = frozenset({CONSULT, PROXY, READ})
 
@@ -552,7 +555,7 @@ def ordered_mcp_servers(
     """Return ``servers`` ordered with core Bridge servers first and plugin MCP servers strictly last."""
     meta = plugin_meta if isinstance(plugin_meta, Mapping) else {}
     ordered: dict[str, Any] = {}
-    for core_name in (MCP_SERVER, "bridge_workspace"):
+    for core_name in CORE_ORDER:
         if core_name in servers:
             ordered[core_name] = servers[core_name]
     for name, value in servers.items():

@@ -27,7 +27,8 @@ from covey.core import home
 from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
-from covey.service import memguard, web_selfhost
+from covey.core import browser_client
+from covey.service import browser_host, memguard, web_selfhost
 from covey.service.boot import serve
 from covey.service.down_notice import DownNotice
 from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, process_identity, query,
@@ -62,6 +63,8 @@ SELFHOST_STOP = 10
 # Seconds a Bridge started in a new home (docs/operations.md 换主目录) gets to answer its health check before the Manager puts
 # the old home back, when its manifest has no health_timeout of its own.
 HOME_SWITCH_GRACE = 120
+# Seconds between the Manager's looks at the 常驻浏览器 (ensure_browser): a ping over its socket.
+BROWSER_CHECK = 10
 
 
 def say(message):
@@ -295,6 +298,8 @@ class Manager:
         # COVEY_WEB_SELFHOST's page process (ensure_selfhost); ``identity`` tells its session's leftovers from a later process's.
         self.selfhost = {"child": None, "identity": None, "spec": None, "failures": 0, "retry_at": 0.0, "started": 0.0}
         self.notices = DownNotice(root, say, lambda manifest: service_environment(os.environ, manifest["environment"]))
+        # The 常驻浏览器 (ensure_browser): the process last started here, and its backoff.
+        self.browser = {"child": None, "home": None, "checked": -BROWSER_CHECK, "failures": 0, "retry_at": 0.0, "started": 0.0}
 
     def health_server(self, sock):
         serve(sock, lambda: {"process": process_identity(os.getpid()), "lag": time.monotonic() - self.last_tick},
@@ -576,6 +581,55 @@ class Manager:
         state.update(child=child, identity=process_identity(child.pid), spec=want, started=now)
         say(f"web selfhost started pid={child.pid} port={want['port']}")
 
+    def ensure_browser(self):
+        """The 常驻浏览器 (service/browser_host.py) runs while a service is meant to run on a data home with Playwright: started
+        when its socket does not answer (again after an exit, with the services' backoff), replaced once idle when it runs other
+        code than this release's, stopped when no service wants it. Not stopped with the Manager: a deploy keeps the topics'
+        pages. Looked at every BROWSER_CHECK seconds."""
+        try:
+            self._browser_pass()
+        except Exception as exc:  # noqa: BLE001 - never the services' problem
+            if self.reported.get("browser") != type(exc).__name__:
+                say(f"browser: pass failed: {type(exc).__name__}: {exc}")
+            self.reported["browser"] = type(exc).__name__
+        else:
+            self.reported.pop("browser", None)
+
+    def _browser_pass(self):
+        state, now = self.browser, time.monotonic()
+        if now - state["checked"] < BROWSER_CHECK:
+            return
+        state["checked"] = now
+        child = state["child"]
+        if child is not None and child.poll() is not None:
+            state["child"] = None
+            if now - state["started"] < 300:
+                state["failures"], delay = self._backoff({"failures": state["failures"]})
+                state["retry_at"] = now + delay
+                say(f"browser pid={child.pid} exited rc={child.returncode} (failure {state['failures']}); starting again in {delay:.0f}s")
+        elif child is not None and now - state["started"] >= 300:
+            state["failures"] = 0  # Ran a while: the next exit backs off from the start.
+        want = browser_host.wanted(self.root, os.environ, service_environment)
+        home = want["home"] if want else state["home"]  # None wanted: the one looked after so far, if any, is stopped.
+        if home is None:
+            return
+        state["home"] = home
+        try:
+            answer = browser_client.ping(home, timeout=3)
+        except browser_client.Unreachable:
+            answer = None
+        except OSError:
+            return  # It answers slowly (a page's work on its loop): left as it is.
+        if answer and (want is None or (answer.get("version") != browser_host.code_version() and not answer.get("busy"))):
+            browser_client.call(home, {"cmd": "stop"}, timeout=10)
+            say(f"browser pid={answer.get('pid')} stopped: " + ("no service wants it" if want is None else
+                                                                 f"version {answer.get('version')} -> {browser_host.code_version()}"))
+            return
+        if answer or want is None or now < state["retry_at"]:
+            return
+        state.update(child=browser_host.start(want["python"], home, want["env"]), started=now)
+        say(f"browser started pid={state['child'].pid} home={home}")
+
     def stop_selfhost(self):
         """Stop the page's process group: SIGTERM, up to SELFHOST_STOP seconds (the page closes its database), then SIGKILL; and what
         it left in its session."""
@@ -635,6 +689,7 @@ class Manager:
                     self.reconcile_all()
                     self.ensure_memguard()
                     self.ensure_selfhost()
+                    self.ensure_browser()
                     rotate_live(self.root / 'manager.log', LOG_BYTES, LOG_KEEP)
                 except OSError as exc:
                     # Storage that takes no writes or reads for a while (a full quota, a stalled mount) is no

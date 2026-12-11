@@ -1,0 +1,431 @@
+"""常驻浏览器 without a browser (docs/browser.md): who drives a page (core/browser_drive.py) and which clicks wait for the
+owner; the browser tools' MCP server (core/browser_mcp.py) against a stand-in service on the socket; which turns get the
+tools (core/browser_client.py ``mcp_server``, app/turns/runs.py ``_inject_browser``) and that they stay behind the
+Bridge's own servers and out of Claude Code's eager load; the Manager keeping the service running, replacing it once
+idle when its code changed, and stopping it when no service wants it (service/manager.py ``ensure_browser``)."""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from covey.app.turns.runs import Runs
+from covey.backends.agy import home as agy_home
+from covey.backends.claude import argv as claude_argv
+from covey.backends.codex import appserver
+from covey.core import browser_client, browser_drive, browser_mcp, browser_env, plugin_inject
+from covey.core.browser_drive import APPROVE, CONFIRM, DENY, DONE, FREE, HANDOFF, HARNESS, HUMAN, Drive
+from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
+from covey.core.state import write_json
+from covey.service import browser_host, manager
+from support import exec_tempdir, make_context
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+class DriveTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = Clock()
+        patch = mock.patch.object(browser_drive.time, "monotonic", self.clock)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.drive = Drive()
+
+    def test_the_harness_holds_while_it_calls_and_lets_go_after_the_lease(self):
+        self.assertTrue(self.drive.harness_take())
+        self.assertEqual(self.drive.state, HARNESS)
+        self.clock.now += browser_drive.HARNESS_LEASE + 5  # A long call: the lease does not run out under it.
+        self.assertEqual(self.drive.tick(), "")
+        self.assertEqual(self.drive.state, HARNESS)
+        self.drive.harness_done()
+        self.clock.now += browser_drive.HARNESS_LEASE - 1
+        self.assertEqual(self.drive.tick(), "")
+        self.clock.now += 2
+        self.assertEqual(self.drive.tick(), "lease")
+        self.assertEqual(self.drive.state, FREE)
+
+    def test_the_owner_takes_over_at_once_and_the_harness_only_waits(self):
+        self.drive.harness_take()
+        self.drive.takeover()  # While the Harness holds it: no asking, no waiting.
+        self.assertEqual(self.drive.state, HUMAN)
+        self.assertFalse(self.drive.harness_take())
+        self.assertEqual(self.drive.state, HUMAN)
+        self.drive.harness_done()  # A call that was under way ends: the owner keeps the page.
+        self.assertEqual(self.drive.state, HUMAN)
+        self.drive.release("好了")
+        self.assertTrue(self.drive.harness_take())
+
+    def test_giving_the_page_back_settles_the_handoff_with_the_note_not_a_confirm(self):
+        handoff = self.drive.ask(HANDOFF, "请扫码登录")
+        confirm = self.drive.ask(CONFIRM, "点击『提交』", {"name": "browser_click", "args": {"ref": "2"}})
+        self.drive.takeover()
+        settled = self.drive.release("码扫好了")
+        self.assertEqual([request.id for request in settled], [handoff.id])
+        self.assertEqual((handoff.decision, handoff.note), (DONE, "码扫好了"))
+        self.assertEqual(confirm.decision, "")
+        self.assertEqual([request.id for request in self.drive.pending()], [confirm.id])
+
+    def test_a_handoff_answered_done_gives_the_page_back_and_a_bare_release_note_reaches_the_next_call(self):
+        handoff = self.drive.ask(HANDOFF, "请扫码登录")
+        self.drive.takeover()
+        self.drive.answer(handoff.id, DONE, "扫好了")
+        self.assertEqual(self.drive.state, FREE)
+        self.assertEqual(self.drive.take_note(), "")  # The handoff took the words.
+        self.drive.takeover()
+        self.drive.release("我改了标题，你接着填")
+        self.assertEqual(self.drive.take_note(), "我改了标题，你接着填")
+        self.assertEqual(self.drive.take_note(), "")  # Read once.
+
+    def test_a_request_nobody_answers_is_refused_and_one_caller_claims_an_answer(self):
+        confirm = self.drive.ask(CONFIRM, "点击『提交』")
+        self.clock.now += browser_drive.REQUEST_TTL - 1
+        self.assertEqual(self.drive.tick(), "")
+        self.clock.now += 2
+        self.assertEqual(self.drive.tick(), "expired")
+        self.assertEqual(confirm.decision, DENY)
+        self.assertIn("没人回答", confirm.note)
+        self.assertEqual(self.drive.pending(), [])
+        self.assertTrue(self.drive.claim(confirm.id))
+        self.assertFalse(self.drive.claim(confirm.id))  # A second waiter on it does not act again.
+
+    def test_answers_are_checked(self):
+        confirm = self.drive.ask(CONFIRM, "点击『发送』")
+        with self.assertRaises(ValueError):
+            self.drive.answer(confirm.id, DONE)  # A confirm is yes or no.
+        with self.assertRaises(ValueError):
+            self.drive.answer("nope", APPROVE)
+        self.drive.answer(confirm.id, DENY, "先别发")
+        self.assertEqual((confirm.decision, confirm.note), (DENY, "先别发"))
+        with self.assertRaises(ValueError):
+            self.drive.answer(confirm.id, APPROVE)  # Settled once.
+
+    def test_an_idle_owner_is_warned_once_then_the_page_goes_back(self):
+        handoff = self.drive.ask(HANDOFF, "输入验证码")
+        self.drive.takeover()
+        self.clock.now += browser_drive.HUMAN_IDLE - 1
+        self.assertTrue(self.drive.touch())  # Input: the idle time starts again.
+        self.clock.now += browser_drive.HUMAN_IDLE
+        self.assertEqual(self.drive.tick(), "warn")
+        self.assertTrue(self.drive.view()["warned"])
+        self.assertEqual(self.drive.tick(), "")
+        self.clock.now += browser_drive.HUMAN_GRACE
+        self.assertEqual(self.drive.tick(), "returned")
+        self.assertEqual(self.drive.state, FREE)
+        self.assertEqual(handoff.decision, DONE)
+        self.assertIn("没操作", handoff.note)
+
+    def test_input_without_the_page_is_not_taken(self):
+        self.assertFalse(self.drive.touch())
+        self.assertEqual(self.drive.state, FREE)
+
+
+class WriteReasonTest(unittest.TestCase):
+    def test_what_changes_data_waits_for_the_owner(self):
+        reason = browser_drive.write_reason
+        self.assertIn("提交", reason("click", {"tag": "button", "type": "submit", "name": "提交"}))
+        self.assertTrue(reason("click", {"tag": "button", "type": "", "name": "下一步", "in_form": True}))
+        self.assertTrue(reason("click", {"tag": "div", "role": "button", "name": "同意"}))
+        self.assertTrue(reason("click", {"tag": "a", "name": "Delete repository"}))
+        self.assertTrue(reason("press", {"tag": "div", "name": "消息输入框", "editable": True}))
+        self.assertTrue(reason("submit", {"tag": "input", "type": "text", "name": "标题", "in_form": True, "editable": True}))
+        # A chat box sends on Enter with no form around it.
+        self.assertTrue(reason("press", {"tag": "input", "type": "text", "name": "说点什么", "editable": True}))
+
+    def test_reading_and_moving_around_do_not(self):
+        reason = browser_drive.write_reason
+        self.assertEqual(reason("click", {"tag": "a", "name": "去表单"}), "")
+        self.assertEqual(reason("click", {"tag": "button", "type": "button", "name": "展开", "in_form": True}), "")
+        self.assertEqual(reason("submit", {"tag": "input", "type": "search", "name": "", "in_form": True}), "")
+        self.assertEqual(reason("press", {"tag": "input", "type": "text", "name": "搜索文档", "in_form": True}), "")
+        self.assertEqual(reason("press", {"tag": "input", "type": "text", "name": "名字", "editable": True, "hint": "search"}), "")
+        self.assertEqual(reason("press", {"tag": "button", "name": "展开"}), "")
+
+
+class FakeService:
+    """A socket that answers like the 常驻浏览器: every request kept, ``answer(request)`` the reply."""
+
+    def __init__(self, home: Path, answer):
+        self.requests, self.answer = [], answer
+        folder = browser_client.service_dir(home)
+        folder.mkdir(parents=True)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        with browser_client.short(folder / browser_client.SOCKET) as name:
+            self.server.bind(name)
+        self.server.listen(4)
+        self.path = folder / browser_client.SOCKET
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while True:
+            try:
+                conn, _ = self.server.accept()
+            except OSError:
+                return
+            with conn, conn.makefile("r", encoding="utf-8") as reader:
+                request = json.loads(reader.readline())
+                self.requests.append(request)
+                conn.sendall((json.dumps({**self.answer(request), "done": True}, ensure_ascii=False) + "\n").encode())
+
+    def close(self):
+        with contextlib.suppress(OSError):
+            self.server.shutdown(socket.SHUT_RDWR)  # Wakes the thread in accept, which close alone does not.
+        self.server.close()
+        self.thread.join(5)
+        self.path.unlink(missing_ok=True)
+
+
+class McpTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "web-browser"
+        self.server = browser_mcp.Server(self.home, "topic-1")
+
+    def rpc(self, method, params=None, request_id=1):
+        return self.server.handle({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
+
+    def test_the_tools_listed_fit_a_small_budget(self):
+        tools = self.rpc("tools/list")["result"]["tools"]
+        self.assertEqual({tool["name"] for tool in tools}, {
+            "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll",
+            "browser_screenshot", "browser_wait", "browser_close", "browser_ask_human"})
+        # Antigravity loads a core server's tools eagerly within a shared budget (backends/agy/home.py EAGER_BYTES).
+        self.assertLess(len(json.dumps(tools, ensure_ascii=False).encode()), 5000)
+        for tool in tools:
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+
+    def test_a_call_goes_to_the_service_for_its_topic(self):
+        service = FakeService(self.home, lambda request: {"ok": True, "text": "打开了", "data": {"path": "/x.png"}})
+        self.addCleanup(service.close)
+        result = self.rpc("tools/call", {"name": "browser_open", "arguments": {"url": "https://example.com"}})["result"]
+        self.assertEqual(service.requests, [{"cmd": "tool", "topic": "topic-1", "name": "browser_open",
+                                             "args": {"url": "https://example.com"}}])
+        self.assertFalse(result["isError"])
+        self.assertIn("打开了", result["content"][0]["text"])
+        self.assertIn("/x.png", result["content"][0]["text"])
+
+    def test_refusals_are_errors_the_model_reads(self):
+        service = FakeService(self.home, lambda request: {"ok": False, "code": "human_driving", "text": "用户正在操作这个页面"})
+        self.addCleanup(service.close)
+        result = self.rpc("tools/call", {"name": "browser_click", "arguments": {"ref": "3"}})["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("用户正在操作", result["content"][0]["text"])
+        self.assertTrue(self.rpc("tools/call", {"name": "browser_drive", "arguments": {}})["result"]["isError"])
+        self.assertTrue(self.rpc("tools/call", {"name": "browser_open", "arguments": [1]})["result"]["isError"])
+        self.assertEqual(len(service.requests), 1)
+
+    def test_no_service_says_so(self):
+        result = self.rpc("tools/call", {"name": "browser_snapshot", "arguments": {}})["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("没在运行", result["content"][0]["text"])
+
+
+class TurnToolsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        patch = mock.patch.object(browser_env, "playwright_python", return_value="/bin/true")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def ctx(self, **overrides):
+        return make_context(self.root, **{"topic_id": "topic-1", **overrides})
+
+    def test_a_topic_turn_on_this_machine_gets_them(self):
+        server = browser_client.mcp_server(self.ctx())
+        self.assertEqual(server["command"], sys.executable)
+        self.assertEqual(server["args"][-2:], ["--topic", "topic-1"])
+        self.assertTrue(server["args"][1].endswith("bin/covey_browser_mcp.py"))
+
+    def test_turns_that_must_not_drive_a_browser_do_not(self):
+        for limit in (CONSULT, PROXY, READ, LEAD):
+            self.assertIsNone(browser_client.mcp_server(self.ctx(options={TOOL_LIMIT: limit})), limit)
+        self.assertIsNone(browser_client.mcp_server(self.ctx(device="mac")))
+        self.assertIsNone(browser_client.mcp_server(self.ctx(topic_id="")))
+        with mock.patch.object(browser_env, "playwright_python", return_value=None):
+            self.assertIsNone(browser_client.mcp_server(self.ctx()))
+
+    def test_runs_put_them_after_the_bridges_own_and_before_a_plugins(self):
+        fake = mock.Mock(slim=mock.Mock(return_value=False))
+        ctx = self.ctx(options={"mcp_config": {"mcpServers": {"plug-a": {"command": "/x"}, "bridge_workspace": {"command": "/y"}}},
+                                plugin_inject.MCP_META_OPTION: {"plug-a": {"plugin_id": "a"}}})
+        done = Runs._inject_browser(fake, ctx, None)
+        self.assertEqual(list(done.options["mcp_config"]["mcpServers"]), ["bridge_workspace", "bridge_browser", "plug-a"])
+        fake.slim.return_value = True  # The butler's or a lead's turn.
+        self.assertIs(Runs._inject_browser(fake, ctx, None), ctx)
+
+    def test_the_three_harnesses_get_the_same_tools(self):
+        ctx = Runs._inject_browser(mock.Mock(slim=mock.Mock(return_value=False)), self.ctx(), None)
+        server = ctx.options["mcp_config"]["mcpServers"][browser_client.MCP_SERVER]
+        # Claude Code: its --mcp-config.
+        self.assertIn(browser_client.MCP_SERVER, plugin_inject.effective_mcp_config(ctx)["mcpServers"])
+        # Codex: a stdio server of the thread, given as long as the Bridge's own tools.
+        config = appserver.bridge_servers(ctx)
+        self.assertEqual(config["mcp_servers.bridge_browser.args"], server["args"])
+        self.assertEqual(config["mcp_servers.bridge_browser.tool_timeout_sec"], appserver.BRIDGE_TOOL_SECONDS)
+        # Antigravity: its home's MCP file, the tools listed by the server itself and loaded with the session like a
+        # core server's; the turn is still a worker's, not the butler's.
+        home_config = agy_home.home_config(ctx)
+        servers, listed = agy_home.agy_servers(home_config, dict(os.environ))
+        self.assertEqual(set(listed[browser_client.MCP_SERVER]), browser_mcp.NAMES)
+        self.assertEqual(set(servers[browser_client.MCP_SERVER]["tools"]), browser_mcp.NAMES)
+        self.assertGreaterEqual(servers[browser_client.MCP_SERVER]["timeoutSeconds"], browser_mcp.CALL_SECONDS)
+        self.assertFalse(agy_home.is_coordinator_turn(config=home_config))
+
+    def test_claude_code_finds_them_through_tool_search(self):
+        servers = {"bridge_browser": {"command": "/x", "args": [], "env": {}}}
+        ctx = self.ctx(options={"mcp_config": {"mcpServers": servers}})
+        self.assertNotIn("ENABLE_TOOL_SEARCH", claude_argv.turn_env(ctx, {}))
+        ctx = self.ctx(options={"mcp_config": {"mcpServers": {**servers, "bridge": {"command": "/b"}}}})
+        self.assertEqual(claude_argv.turn_env(ctx, {})["ENABLE_TOOL_SEARCH"], "false")
+
+
+STUB = r'''
+import json, os, socket, sys, time
+home = sys.argv[sys.argv.index("--home") + 1]
+folder = os.path.join(home, "service")
+os.makedirs(folder, exist_ok=True)
+with open(os.path.join(folder, "stub-starts"), "a") as f:
+    f.write(f"{os.getpid()} {os.environ.get('SECRET_TOKEN', '')}\n")
+if os.path.exists(os.path.join(folder, "die")):
+    sys.exit(3)
+server = socket.socket(socket.AF_UNIX)
+os.chdir(folder)  # A long temporary path does not fit a socket address.
+path = "browser.sock"
+if os.path.exists(path):
+    os.unlink(path)
+server.bind(path)
+server.listen(4)
+while True:
+    conn, _ = server.accept()
+    with conn, conn.makefile("r") as reader:
+        cmd = json.loads(reader.readline())["cmd"]
+        state = json.load(open(os.path.join(folder, "stub.json")))
+        conn.sendall((json.dumps({"ok": True, "version": state["version"], "busy": state["busy"], "pid": os.getpid(), "done": True}) + "\n").encode())
+    if cmd == "stop":
+        os.unlink(path)
+        sys.exit(0)
+'''
+
+
+class ManagerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = exec_tempdir()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.root, self.data = base / "services-root", base / "data"
+        self.home = self.data / "web-browser"
+        python = self.data / "proxy-web" / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        (base / "stub.py").write_text(STUB)
+        python.write_text(f"#!/bin/sh\nexec {sys.executable} {base / 'stub.py'} \"$@\"\n")
+        python.chmod(0o755)
+        self.logged = []
+        for patch in (mock.patch.object(manager, "say", self.logged.append), mock.patch.object(manager, "BROWSER_CHECK", 0),
+                      mock.patch.dict(os.environ, {"SECRET_TOKEN": "must-not-reach-the-browser"})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.manager = manager.Manager(self.root, base_delay=0, max_delay=0)
+        self.addCleanup(self.stop_all)
+        self.stub(browser_host.code_version(), False)
+
+    def stub(self, version, busy):
+        folder = browser_client.service_dir(self.home)
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(folder / "stub.json", {"version": version, "busy": busy})
+
+    def stop_all(self):
+        child = self.manager.browser["child"]
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait()
+
+    def manifest(self, desired="running"):
+        write_json(self.root / "services" / "s1.json", {"id": "s1", "desired_state": desired, "generation": 1,
+                                                       "environment": {"COVEY_DATA_HOME": str(self.data)}})
+
+    def answering(self):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                return browser_client.ping(self.home)
+            except browser_client.Unreachable:
+                time.sleep(0.05)
+        self.fail("the stub service did not answer")
+
+    def starts(self):
+        path = browser_client.service_dir(self.home) / "stub-starts"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_nothing_runs_without_a_service_that_wants_it(self):
+        self.manager.ensure_browser()
+        self.assertIsNone(self.manager.browser["child"])
+        self.manifest(desired="stopped")
+        self.manager.ensure_browser()
+        self.assertEqual(self.starts(), [])
+
+    def test_started_once_and_kept_with_only_what_a_browser_needs(self):
+        self.manifest()
+        self.manager.ensure_browser()
+        self.answering()
+        self.manager.ensure_browser()
+        self.manager.ensure_browser()
+        starts = self.starts()
+        self.assertEqual(len(starts), 1)
+        self.assertNotIn("must-not-reach", starts[0])  # Not the Manager's whole environment.
+
+    def test_replaced_once_idle_when_its_code_changed(self):
+        self.manifest()
+        self.stub("old", True)
+        self.manager.ensure_browser()
+        self.answering()
+        self.manager.ensure_browser()  # Busy: its pages are left alone.
+        self.assertEqual(len(self.starts()), 1)
+        self.stub("old", False)
+        self.manager.ensure_browser()  # Idle now: told to stop.
+        self.manager.browser["child"].wait(5)
+        self.stub(browser_host.code_version(), False)
+        self.manager.ensure_browser()
+        self.answering()
+        self.assertEqual(len(self.starts()), 2)
+        self.assertTrue(any("stopped: version old" in line for line in self.logged))
+
+    def test_an_exit_at_once_backs_off(self):
+        self.manifest()
+        (browser_client.service_dir(self.home) / "die").write_text("")
+        with mock.patch.object(self.manager, "base_delay", 60), mock.patch.object(self.manager, "max_delay", 60):
+            self.manager.ensure_browser()
+            self.manager.browser["child"].wait(5)
+            self.manager.ensure_browser()  # Sees the exit: not before the delay.
+            self.manager.ensure_browser()
+        self.assertEqual(len(self.starts()), 1)
+        self.assertTrue(any("starting again in 60s" in line for line in self.logged))
+
+    def test_stopped_when_no_service_wants_it(self):
+        self.manifest()
+        self.manager.ensure_browser()
+        self.answering()
+        self.manifest(desired="stopped")
+        self.manager.ensure_browser()
+        self.manager.browser["child"].wait(5)
+        self.assertTrue(any("no service wants it" in line for line in self.logged))
+
+
+if __name__ == "__main__":
+    unittest.main()

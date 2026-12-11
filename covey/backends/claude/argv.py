@@ -11,6 +11,7 @@ from covey.backends.claude import subagents, tool_guard, upstream
 from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_NOTES
 from covey.core import device_tools, plugin_inject
+from covey.core.browser_client import MCP_SERVER as BROWSER_SERVER
 from covey.core import home as homes
 from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, limit as tool_limit
 
@@ -234,8 +235,10 @@ def turn_env(ctx, env):
         meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
         plugin_meta = meta if isinstance(meta, dict) else {}
         servers = effective_mcp.get("mcpServers") or {}
+        # The browser tools are found through tool search like a lazy plugin's; the Bridge's own tools load with the session.
         needs_eager = any(
-            name not in plugin_meta or (isinstance(plugin_meta[name], dict) and plugin_meta[name].get("eager_hint") == "eager")
+            (name not in plugin_meta and name != BROWSER_SERVER)
+            or (isinstance(plugin_meta.get(name), dict) and plugin_meta[name].get("eager_hint") == "eager")
             for name in servers
         )
         if needs_eager:

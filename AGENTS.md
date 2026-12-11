@@ -85,6 +85,7 @@
 | v1 插件体系：静态清单与权限摘要、受限配置表单、双向 NDJSON RPC 与 8 态监管、模型网关与后台告警槽、6 套脚手架与 V01–V10 校验、协议自动文档 | `core/plugin_manifest.py`、`core/plugin_schema.py`、`core/plugin_rpc.py`、`core/plugin_store.py`、`core/plugin_market.py`、`core/plugin_inject.py`、`core/plugin_gateways.py`、`app/plugins/supervisor.py`、`app/plugins/auth_flow.py`、`app/plugins/manager.py`、`app/plugins/plugin_alerts.py`、`app/channels/subprocess_adapter.py`、`app/web/web_plugins.py`、`service/plugin_dev.py`、`service/plugins.py`、`scripts/plugin_schema_doc.py`、`scripts/pack_plugin.py` | [plugins.md](docs/plugins.md)、[plugin-protocol.md](docs/plugin-protocol.md) |
 | 设备通道：话题从主目录经 `covey device` 用别的设备，护栏、审计、收割都在底座里 | `core/device_access.py`（底座与护栏 G1–G7，G4 危险命令硬拦与 `--approved` 核对）、`core/device_cli.py`（`covey device`，`bin/covey_device.py`）、只读轮的设备工具 `core/device_tools.py`（`bridge_workspace` 服务 `backends/codex/workspace_reader.py` 里，Antigravity、Claude Code 不带 `--root`）、`app/turns/repos_turn.py` 的 `start_devices`/`settle_devices`、设备端 `core/device_shim.py` 的 `exec` 标记与 `reap`；Codex 原生快路（可写设备挂成 Codex 的执行环境）`core/device_native.py`、`backends/codex/device_home.py`、`backends/codex/bridge.py` 的 `native`/`keep_devices`；开到设备上的旧入口已下线，旧话题续接要的底层 `core/device_link.py`、`core/device_shim.py` 的 `spawn`/`attach`/`reap` 留着 | [设备通道](docs/architecture.md#设备通道)、[Codex 原生快路](docs/architecture.md#codex-原生快路) |
 | 节点与机器状况（`COVEY_NODE_LISTEN`） | `core/node_agent.py`（设备和本机上常驻的节点）、`core/nodes.py`（名单、口令、记录）、`core/node_rules.py`（告警规则）、`app/nodes/node_gateway.py`（TLS 服务）、`app/nodes/node_alerts.py`、`app/nodes/nodes.py`、`cards/node_cards.py` | [节点](docs/architecture.md#节点默认关)、[配置](docs/configuration.md#节点与机器状况) |
+| 常驻浏览器：开发机上一直开着的无头 Chromium，每个话题一个页面、共用登录资料；三态驾驶权、请人接手和改数据前确认；话题每轮带 `bridge_browser` 浏览器工具（三家 Harness 一样）；扩展的一次性浏览在它运行时交给它 | `service/browser_host.py`（服务，`bin/covey_browser.py`）、`service/manager.py` 的 `ensure_browser`、`core/browser_drive.py`（驾驶权、`write_reason`）、`core/browser_mcp.py`（工具，`bin/covey_browser_mcp.py`）、`core/browser_client.py`（目录、客户端、`mcp_server`）、注入 `app/turns/runs.py` 的 `_inject_browser`；MCP 的 JSON-RPC 帧 `core/mcp_stdio.py` | [browser.md](docs/browser.md) |
 | 维护与备份 | `core/maintenance.py`（规则表在 `core/maintenance_rules.py`，备份在 `core/backup.py`）、`app/stale.py`、`core/migrate.py` | [备份、归档与维护](docs/operations.md#备份归档与维护) |
 | 服务、看门狗、诊断 | `service/manager.py`（停了告诉用户 `service/down_notice.py`）、`service/boot.py`、`service/memguard.py`、状态目录写不进与慢锁慢读 `core/storage_watch.py`、`app/panels/storage_alerts.py`、`service/doctor.py`（终端里的中文摘要 `service/doctor_words.py`；多部署的运维基线：agy 的中途汇报配置、同一数据根几个机器人互相干扰、版本落后与定时自动升级 `service/doctor_baseline.py`） | [服务组成](docs/operations.md#服务组成)、[troubleshooting.md](docs/troubleshooting.md) |
 | 安装与日常升级（`./install`、`scripts/upgrade.sh`）；网页上升级和定时自动升级（网页设置「版本与更新」里配置）；升级不丢配置（`--allow-dropped-config`） | `core/dropped_config.py`（部署预检 `pre.dropped_config`、诊断的 `dropped_config`）、`service/installer.py`（默认工作区、服务环境里再探测一次、收尾几行、停下时的下一步、尽力装飞书 SDK `ensure_feishu_sdk` 供自动启用、写 `upgrade.json`）、`service/install_probe.py`；`scripts/upgrade.sh` 套 `scripts/deploy_bridge.sh`（`--status`，网页跟着升级 `service/web_upgrade.py`，机器上的 lark-cli 跟着升级 `service/lark_cli_upgrade.py`，扩展的安装器也用它）；`app/panels/self_upgrade.py`（`upgrade.json`、查和升级）、`app/panels/auto_upgrade.py`（每天到点、遇忙推迟、不强切不回滚）；交付进度（合入到本机和网页生效各走到哪、Bridge 和网页是不是同一版，只读本机文件和本地 git）`core/delivery_pipeline.py`，进度文件见 [deploy.md 交付进度文件](docs/deploy.md#交付进度文件) | [install.md](docs/install.md)、[日常升级](docs/deploy.md#日常升级)、[lark-cli 跟着升级](docs/deploy.md#lark-cli-跟着升级)、[定时自动升级](docs/deploy.md#定时自动升级) |
@@ -501,7 +502,10 @@
 | `core/bg.py` | 长命令 (covey bg): data contract, safe file readers, process-group verification and per-topic records |
 | `core/bg_cli.py` | `covey bg`: start, list, stop and watch local 长命令 from inside a topic turn |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
+| `core/browser_client.py` | Where the 常驻浏览器 lives and the client of its socket |
+| `core/browser_drive.py` | Who may drive one page of the 常驻浏览器: nobody, the topic's Harness or the owner, one at a time |
 | `core/browser_env.py` | Where the headless browser lives and how it starts, and which interpreter has Playwright (`playwright_python`) |
+| `core/browser_mcp.py` | A topic's browser tools |
 | `core/budgets.py` | 思考预算登记处：一个模型有哪些思考预算档位、没人选过时用哪档、存下的档位它没有时实际跑哪档，只在这里定。 |
 | `core/butler.py` | The butler (管家): the owner's private chat with the bot, at its top level, talks to one long-lived Claude Code … |
 | `core/butler_mcp.py` | The MCP server in the butler's session, run as bin/covey_butler_mcp.py by the Claude Code of a butler job |
@@ -583,6 +587,7 @@
 | `core/maintenance.py` | Daily maintenance of a state directory: a verifiable backup, archival and bounded storage |
 | `core/maintenance_report.py` | How maintenance's --dry-run words what it would do |
 | `core/maintenance_rules.py` | The rules of daily maintenance |
+| `core/mcp_stdio.py` | A stdio MCP server's JSON-RPC 2.0 frame, shared by the Bridge's MCP servers |
 | `core/memory.py` | The one read port of the owner's memory |
 | `core/memory_gate.py` | The write gate of a memory entry: what is refused or rewritten, what is only flagged |
 | `core/memory_rank.py` | How relevant and how useful a memory entry is: absolute similarity, the scope weights and one ranking |
@@ -761,6 +766,7 @@
 | --- | --- |
 | `service/app_check.py` | The Feishu app check and the console run from a terminal, for the install and deploy scripts and by hand |
 | `service/boot.py` | Small standalone boot watchdog |
+| `service/browser_host.py` | The 常驻浏览器: one long-lived process the Manager keeps running, run as bin/covey_browser.py serve --home <data … |
 | `service/browser_setup.py` | ./install 准备无头浏览器的全部细节（service/installer.py 调用）：用机器上已有的 Chrome/Chromium，没有就下载 Playwright 的 … |
 | `service/device_check.py` | Check the devices of devices.json from the command line |
 | `service/doctor.py` | Read-only layered diagnostics |
@@ -880,7 +886,7 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
 
 ## 最容易改坏的规则

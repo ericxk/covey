@@ -22,7 +22,7 @@ from covey.app.butler import butler_tools
 from covey.app.answers import answer_fields
 from covey.app.butler.butler_env import ButlerEnv, reply
 from covey.app.butler.butler_tools import PROXY_NOTE, REFUSED, ButlerTools
-from covey.core import butler_mcp, butler_requests, butler
+from covey.core import butler_mcp, butler_requests, butler, mcp_stdio
 from covey.core.butler_tool_specs import NAMES
 from covey.core.state import write_private_text
 from covey.core.history_storage import append_history
@@ -122,7 +122,7 @@ class McpServerTest(unittest.TestCase):
         self.assertEqual(json.loads(listed["content"][0]["text"].split("\n\n", 1)[1]), {"total": 1})
         self.assertEqual(replies[5]["result"], {"content": [{"type": "text", "text": "找不到话题“T9”"}], "isError": True})
         self.assertTrue(replies[6]["result"]["isError"])
-        self.assertEqual(replies[7]["error"]["code"], butler_mcp.NO_METHOD)
+        self.assertEqual(replies[7]["error"]["code"], mcp_stdio.NO_METHOD)
         # Each tools/call runs on a thread of its own: the Bridge may see them in either order.
         self.assertCountEqual([(r.tool, r.args, r.job_key) for r in seen],
                               [("topics_list", {"group": "all"}, "main-1"), ("topic_read", {"topic": "T9"}, "main-1")])
@@ -133,7 +133,7 @@ class McpServerTest(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
             {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}], {})
         self.assertEqual(replies[1]["result"]["protocolVersion"], "2024-11-05")
-        self.assertEqual(replies[2]["result"]["protocolVersion"], butler_mcp.PROTOCOLS[0])
+        self.assertEqual(replies[2]["result"]["protocolVersion"], mcp_stdio.PROTOCOLS[0])
 
     def test_without_its_environment_every_call_says_what_is_missing(self):
         replies = self.serve([
@@ -153,7 +153,7 @@ class McpServerTest(unittest.TestCase):
         ping = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"})
         butler_mcp.serve(server, ["not json\n", "[1]\n", ping + "\n"], out.append)
         codes = [json.loads(line).get("error", {}).get("code") for line in out]
-        self.assertEqual(codes, [butler_mcp.PARSE_ERROR, butler_mcp.INVALID_REQUEST, None])
+        self.assertEqual(codes, [mcp_stdio.PARSE_ERROR, mcp_stdio.INVALID_REQUEST, None])
 
     def test_arguments_must_be_an_object(self):
         server = butler_mcp.Server({butler.STATE_ENV: "/s", butler.JOB_ENV: "k"},

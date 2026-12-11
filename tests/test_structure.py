@@ -203,6 +203,8 @@ ENTRIES = {
     "covey_app_setup.py": "covey.service.app_check",
     "covey_doctor.py": "covey.service.doctor",
     "covey_butler_mcp.py": "covey.core.butler_mcp",
+    "covey_browser.py": "covey.service.browser_host",
+    "covey_browser_mcp.py": "covey.core.browser_mcp",
     "covey_memguard.py": "covey.service.memguard",
     "covey_pairing.py": "covey.service.pairing",
     "covey_service.py": "covey.service.manager",

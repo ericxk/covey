@@ -16,12 +16,13 @@ EXECUTABLE = "COVEY_BROWSER_EXECUTABLE"
 PYTHON_ENV = "COVEY_PLAYWRIGHT_PYTHON"  # The interpreter that has Playwright: feishu/app_console.py, core/figure_shot.py.
 
 
-def playwright_python(env=None):
-    """The interpreter that has Playwright, or None."""
+def playwright_python(env=None, home=None):
+    """The interpreter that has Playwright, or None; ``home``: the data home it is looked for under (this process's by
+    default; the Manager names a service's)."""
     from covey.core.paths import data_home
 
     env = os.environ if env is None else env
-    path = str(cenv.get(PYTHON_ENV, "", env)).strip() or str(data_home() / "proxy-web" / "venv" / "bin" / "python")
+    path = str(cenv.get(PYTHON_ENV, "", env)).strip() or str(Path(home or data_home()) / "proxy-web" / "venv" / "bin" / "python")
     return path if os.path.isfile(path) and os.access(path, os.X_OK) else None
 
 

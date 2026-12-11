@@ -35,7 +35,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, butler_settings, context_breakdown, criteria, devices, gateways, night_auto_advance, plugin_inject, quota_hold, topic_first, turn_source, turn_words
+from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, night_auto_advance, plugin_inject, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -498,6 +498,7 @@ class Runs:
         # Per-turn static plugin skills & stdio MCP injection (core/plugin_inject.py): gated by tool_limits_map.limit,
         # filtered by role scope, ordered strictly after core bridge servers.
         live.ctx, plugin_note = self._inject_plugins(live.ctx, job)
+        live.ctx = self._inject_browser(live.ctx, job)
         ctx = live.ctx
         fresh = fresh and not ctx.options.get("track_fork")  # A track's fork has its source's conversation and rules.
         if not system:
@@ -562,6 +563,20 @@ class Runs:
         if not projected:
             return ctx, plugin_inject.skills_prompt_note(bundle.skills)
         return ctx, plugin_inject.skills_prompt_note(unprojected)
+
+    def _inject_browser(self, ctx: BridgeContext, job: ReplyJob | None) -> BridgeContext:
+        """A topic's turn gets the browser tools (core/browser_client.py ``mcp_server``) beside the Bridge's core servers;
+        the butler's and a lead's turns, which hand work on, do not."""
+        if self.slim(ctx, job):
+            return ctx
+        server = browser_client.mcp_server(ctx)
+        if server is None:
+            return ctx
+        config = dict(ctx.options.get("mcp_config") or {})
+        servers = {**(config.get("mcpServers") or {}), browser_client.MCP_SERVER: server}
+        meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
+        config["mcpServers"] = plugin_inject.ordered_mcp_servers(servers, meta if isinstance(meta, dict) else {})
+        return dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config})
 
     def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments):
         """(prompt, attachments, context) of a device turn with the files this turn's own message names put on the device

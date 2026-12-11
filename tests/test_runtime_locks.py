@@ -353,6 +353,10 @@ input()
             ("covey/core/node_agent.py", "take_lock"): "a device's daemon, its home on the device's own disk",
             ("covey/core/node_agent.py", "running"): "the same lock, only looked at",
             ("covey/service/manager.py", "deploy_lock"): "shared with scripts/deploy_bridge.sh, which locks it in place",
+            ("covey/service/browser_host.py", "take_profile"): "the browser profile's lock, shared with an extension's "
+                                                              "one-shot browser commands, which lock it in place",
+            ("covey/service/browser_host.py", "locked"): "the browser service's single instance, the same file for one "
+                                                        "started by the Manager and one started by hand",
             ("covey/backends/agy/budget_hook.py", "decide"): "agy's hook, the standard library only: it locks the "
                                                             "file in COVEY_LOCK_ROOT home.py names (runtime_path)",
             ("covey/backends/agy/account_homes.py", "prepare"): "an agy account directory",
