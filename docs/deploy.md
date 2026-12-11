@@ -85,7 +85,7 @@ scripts/upgrade.sh              # 部署：机器人重启一次，成功后检�
 
 ### lark-cli 跟着升级
 
-Covey 机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息默认自动走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）与扩展的网页发布（需要发布命令认 `--apply-reason`）依赖本机的 `lark-cli`。终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)在部署前的检查过了之后、新 Bridge 起来之前默认自动更新 npm 全局装的那份 `lark-cli`（`covey/service/lark_cli_upgrade.py`），让新 Bridge 和网页发布用上新版：
+Covey 机器人的凭据存在 lark-cli 的 profile 里，新装的服务收发消息默认自动走飞书 SDK，用到 lark-cli 命令的地方（云空间上传、代答查人、停机通知）与扩展的网页发布（需要发布命令认 `--apply-reason`）依赖本机的 `lark-cli`。终端里的 `scripts/upgrade.sh`、扩展的安装器（如 covey-internal 的 `./install upgrade`）、网页「版本与更新」和[定时自动升级](#定时自动升级)在新 Bridge 起来之前默认自动更新 npm 全局装的那份 `lark-cli`（`covey/service/lark_cli_upgrade.py`），让新 Bridge 和网页发布用上新版。`scripts/upgrade.sh` 在部署前的检查过了之后才更新；covey-internal 的 `./install upgrade` 不另跑一遍检查，更新完就交给 `deploy_bridge.sh`，它开头的检查没过时 Bridge 不换，`lark-cli` 已经是新版：
 
 - 只更新 npm 全局装的那份：服务清单 `PATH` 里找到的第一个 `lark-cli` 要在同一个 `PATH` 的 `npm root -g` 下。是的就运行 `lark-cli update --json`：它查最新版本、`npm install -g @larksuite/cli@<版本>`、核对新的二进制，再把它自带的 lark-* Skills 同步到同一版本。已是最新时一秒左右，真有新版本时几分钟（大头是同步 Skills），最多等 10 分钟，超时按进程组停掉。代理和 npm 源用服务清单里的。注意它改的是整台机器的 `lark-cli`，同一台机器上别的程序也用它时一起变。
 - 不是 npm 全局的（`PATH` 前面另放的一份、别的办法装的）只说一句是哪个文件、为什么不动，不替你更新：`lark-cli update` 换的是全局那份，会让人以为服务用的也新了。要它跟着升级，就把那份从服务的 `PATH` 里去掉。`PATH` 里没有 `lark-cli` 或 `npm` 时也只提示。
