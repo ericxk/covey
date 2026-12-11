@@ -32,6 +32,7 @@ import type {
   UpgradeResponse,
   QuotaResponse,
   SchedulesResponse,
+  BrowserResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
 import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX } from '@shared/api.interface';
@@ -135,6 +136,13 @@ export class WorkbenchController {
   schedules(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
     return respond<SchedulesResponse | null>(req, res, () => this.svc.schedules(), { etag: true });
+  }
+
+  /** v94：网页签（常驻浏览器的页面、驾驶权四态、直连实时通道的端口和一次性令牌、看进度的最新一帧）；Covey 没推过就是 null */
+  @Get('browser')
+  browser(@Req() req: Request, @Res() res: Response): Promise<void> {
+    mustBeOwner(req);
+    return respond<BrowserResponse | null>(req, res, () => this.svc.browser(), { etag: true });
   }
 
   /** v80：插件中心全局紧凑索引（sync_state plugin:index），带弱 ETag/304 并经 respond 绕过日志拦截器 */

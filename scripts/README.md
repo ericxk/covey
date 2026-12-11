@@ -9,6 +9,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | `bootstrap_harness_bridge.sh` | 把服务注册到本机的服务管理器并启动；`./install` 和 `deploy_bridge.sh` 最后一步都调它（[运维](../docs/operations.md)） |
+| `browser_live_check.py` | 网页签两档（直连实时通道、看进度）和请人接手提醒的真浏览器整套验证，临时数据根里跑完写 JSON；`page` 给正在跑的常驻浏览器起最简验证页（`browser_live_page.html`）手动试（[常驻浏览器](../docs/browser.md#网页签)） |
 | `install_console_browser.sh` | 装 Covey 自动补齐飞书应用要用的无头浏览器：数据根下的 Python 虚拟环境加 Playwright 和 Chromium，并真启动一次验证（[飞书应用](../docs/feishu-app.md)） |
 | `install_skills.sh` | 把 `skills/` 同步到 Codex 和 Claude Code 的 Skills 目录；`./install --skills` 也做这件事 |
 | `upgrade.sh` | 日常升级：把 `./install` 装的机器人换到上游的新提交，替 `deploy_bridge.sh` 做前后几步（[部署](../docs/deploy.md)） |

@@ -73,6 +73,9 @@ Covey 里每个概念只有一个中文名和一个英文名。界面、提示�
 | 开发机上一直开着的无头 Chromium，话题的 Harness 用浏览器工具在里面多步操作网页，登录资料大家共用 | 常驻浏览器 | resident browser（`service/browser_host.py`，[browser.md](browser.md)） | — | 每个话题一个页面。 |
 | 一个页面同一时间谁在操作：没人、Harness 或用户；用户接管立刻拿到，Harness 只能请求 | 驾驶权 | drive（`core/browser_drive.py`） | — | 界面上写「我来接管」「还给它继续」。 |
 | Harness 在常驻浏览器里遇到扫码、验证码或拿不准的操作时，请用户接手页面，做完交还时附一句话 | 请人接手 | handoff（工具 `browser_ask_human`） | — | 点提交、发送这类改数据的操作先请用户确认，是另一种请求。 |
+| 网页工作台里看一个话题在常驻浏览器里的页面、接管和交还的那一页 | 网页签 | web tab（`app/web/web_browser.py`，[browser.md](browser.md#网页签)） | — | 四态写「你在看」「它在操作」「请你接手」「你在操作」。 |
+| 网页签直接连开发机上只听本机回环的 WebSocket，画面一变就到、键鼠直接送过去 | 直连实时通道 | live channel of the resident browser（`service/browser_live.py`） | — | 界面上的档位写「实时」；要一次性令牌和 ssh 端口转发。和「本机实时通道」（任务进程到 Bridge）不是一个东西。 |
+| 网页签连不上直连通道时，经网页工作台的同步链路看画面、送点击和输入 | 看进度 | progress view（`browser_op` 的 `watch`） | — | 画面变了才传、几秒一张。 |
 | 产品 | Covey | Covey | — | |
 | 跑在开发机上的服务进程 | Bridge | Bridge | — | 只在内部、日志和文档里用。 |
 | 任务进程写下的记录、执行过程和检查点，经本机的 socket 直接交给 Bridge 的内存，网页和看板不再从网络盘读回来 | 本机实时通道 | live channel（`core/live_channel.py`） | — | `COVEY_LIVE_CHANNEL=1`，要先设本机运行锁；诊断里这样写。见[本机运行锁 · 本机实时通道](runtime-locks.md#本机实时通道)。 |

@@ -458,6 +458,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_FEISHU_WEB_HOST` | `feishu/web_client.py` | 扩展的 `web_tenant_domain`，没有时 `open.feishu.cn` | 否 |
 | `PLAYWRIGHT_BROWSERS_PATH` | `core/browser_env.py`（定位与 `launch.json`，给验收、应用后台、安装器浏览器共用） | `<数据根>/browsers`（存在时），否则 `~/.cache/ms-playwright`（`./install` 设成 `<数据根>/browsers`） | 否 |
 | `COVEY_BROWSER_EXECUTABLE` | `feishu/web_client.py`（`launch`）、`service/browser_host.py`（常驻浏览器起 Chromium）、`core/browser_env.py`、`service/browser_setup.py`、`core/figure.py`（`shoot`：图解出图用它） | 空：用 Playwright 下载的 Chromium；`./install` 发现机器上已有 Chrome/Chromium 时写进 `<数据根>/browsers/launch.json` | 否 |
+| `COVEY_BROWSER_LIVE_PORT` | `service/browser_live.py`（`port_of`，常驻浏览器的直连实时通道） | 18766：直连实时通道只听的 127.0.0.1 端口（`0` 随便挑一个空闲的，测试用）；被占时这一档不能用、服务照常跑，见 [browser.md 直连实时通道](browser.md#直连实时通道) | 否 |
 | `COVEY_PLAYWRIGHT_PYTHON` | `core/browser_env.py`（`playwright_python`：自动补齐和图解出图用的解释器） | `<数据根>/proxy-web/venv/bin/python` | 否 |
 | `LD_LIBRARY_PATH` | `core/browser_env.py`、`service/browser_setup.py`（无 root 缺 Chromium 系统库时，把 `<数据根>/browsers/syslibs/` 下解出的库目录加在前面，只给浏览器进程） | 不动 | 否 |
 | `TMPDIR` | `service/browser_setup.py`（监视浏览器下载有没有进展的临时目录；`./install` 设成 `<数据根>/tmp`） | `<数据根>/tmp` | 否 |

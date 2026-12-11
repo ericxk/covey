@@ -27,6 +27,7 @@ import type {
   ReportResponse,
   RoomReadResponse,
   SchedulesResponse,
+  BrowserResponse,
   SearchHit,
   SearchResult,
   SettingsResponse,
@@ -285,6 +286,11 @@ export class WorkbenchQueryService {
 
   schedules(): Promise<SchedulesResponse | null> {
     return this.entries.schedules();
+  }
+
+  /** v94：网页签（常驻浏览器的页面、驾驶权、直连令牌、看进度的最新一帧） */
+  browser(): Promise<BrowserResponse | null> {
+    return this.entries.browser();
   }
 
   pluginsIndex(): Promise<PluginIndexResponse | null> {

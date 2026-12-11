@@ -479,6 +479,40 @@ test('账号与额度（v42）：Covey 推 quota 条目、页面读到理好的�
   }
 });
 
+test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {
+  const cookie = approved.session;
+  const topic = 'c0ffee'.repeat(6);
+  assert.equal((await (await api('/api/browser', { cookie })).text()), ''); // 没推过：空
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { items: [{ type: 'settings', key: 'browser', rev: 'b1', data: {
+      on: true, live: { port: 18766, on: true, host: 'dev', ssh: 'ssh -N -L 18766:127.0.0.1:18766 dev', origins: ['http://127.0.0.1'] },
+      sessions: [{ topic_key: topic, url: 'https://a.example/', title: '登录', control: 'need_human', drive: 'harness',
+        requests: [{ id: 'ab12cd34', kind: 'handoff', reason: '扫码登录' }], warned: false, ticket: 't'.repeat(32),
+        ticket_expires_at: 1800000000, viewers: 0, watched: true, frame: { image_id: 'f'.repeat(32), w: 1280, h: 800, at: 1 } },
+      { topic_key: 'not-a-topic', control: 'human' }] } }] },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const got = await (await api('/api/browser', { cookie })).json();
+  assert.equal(got.rev, 'b1');
+  assert.equal(got.data.sessions.length, 1); // 话题编号不对的丢掉
+  assert.equal(got.data.sessions[0].control, 'need_human');
+  assert.equal(got.data.sessions[0].request.reason, '扫码登录');
+  assert.equal(got.data.live.port, 18766);
+  const take = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'br-1', kind: 'browser_op', topic_key: topic,
+    payload: { action: 'input', takeover: true, events: [{ type: 'text', text: '中文' }] } } });
+  assert.equal(take.status < 300, true, await take.clone().text());
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  assert.ok(inbox.items.some((i) => i.op_id === 'br-1' && i.kind === 'browser_op' && i.topic_key === topic && i.payload.takeover === true));
+  for (const [id, body] of [['br-2', { kind: 'browser_op', payload: { action: 'watch' } }],
+    ['br-3', { kind: 'browser_op', topic_key: topic, payload: { action: 'eval' } }],
+    ['br-4', { kind: 'browser_op', topic_key: topic, payload: { action: 'input', events: [{ type: 'eval' }] } }],
+    ['br-5', { kind: 'browser_op', topic_key: topic, payload: { action: 'answer', request: 'ab12cd34', decision: 'maybe' } }]]) {
+    assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: id, ...body } })).status, 400, id);
+  }
+});
+
 test('更快的取数（v38）：取件 wait 挂着等、快照 since 增量、回执 wait 挂着等；不带参数和以前一样', async () => {
   const cookie = approved.session;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

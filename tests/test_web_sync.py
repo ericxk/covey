@@ -304,7 +304,8 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 93)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 94)
+        self.assertEqual(web_sync.BROWSER_FROM, 94)
         self.assertEqual(web_sync.CANVAS_FROM, 89)
         self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
@@ -2030,8 +2031,10 @@ class SwitchTest(WebCase):
         self.assertTrue(web_sync.is_web_message("web-x") and not web_sync.is_web_message("om_web-x"))
 
     def test_on_there_are_four_threads(self):
-        """The quick looks, the full pass (its own thread since T673: a slow read there holds up no quick look) and the inbox."""
-        self.assertEqual([name for name, _ in self.sync.threads()], ["web-push", "web-pass", "web-inbox", "web-touch", "web-reread"])
+        """The quick looks, the full pass (its own thread since T673: a slow read there holds up no quick look), the inbox, and the
+        网页签's (app/web/web_browser.py: it idles while the page is older than v94)."""
+        self.assertEqual([name for name, _ in self.sync.threads()],
+                         ["web-push", "web-pass", "web-inbox", "web-touch", "web-reread", "web-browser"])
 
     def test_the_bridge_lists_the_threads_only_with_the_switch(self):
         from covey.app.unified import UnifiedBridgeApp

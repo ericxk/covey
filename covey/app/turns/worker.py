@@ -25,7 +25,7 @@ from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key,
                              owner_stopped, quick_held, topic_job_records)
 from covey.core.progress import turn_seconds
-from covey.core import loop_guard, timing, topic_repos, turn_source
+from covey.core import browser_client, loop_guard, timing, topic_repos, turn_source
 from covey.core.limit_reset import is_session_unresumable
 from covey.core.result import ExecutionOutcome
 from covey.core.metrics import mark, mark_first_output
@@ -43,6 +43,7 @@ from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_di
 from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.turns.turn_delivery import TurnDelivery, show_outcome
+from covey.app.turns.browser_waits import BrowserWaits
 from covey.app.turns.turn_images import TurnImages
 from covey.app.turns.turn_settle import TurnResult, settle_turn
 
@@ -117,11 +118,26 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
                          access=getattr(runtime, "access", None))
               if messenger is not None and getattr(cards, "voice", None) is not None else None)
     lingering = revisits.linger(ctx, job, interaction, runtime.log)
+    # 请人接手提醒 (app/turns/browser_waits.py): the topic's page of the 常驻浏览器 waiting for the owner, told in its thread.
+    # The card's preview is written in one place (``preview``): 等你 while a model's question or the page waits.
+    said = {"phase": "", "asking": False}  # What the monitor last said.
+
+    def shown():
+        return cards.show_running_summary(ctx, job, said["phase"], said["asking"] or bool(waits is not None and waits.on))
+
+    def preview(phase, asking):
+        said["phase"], said["asking"] = phase, asking
+        return shown()
+
+    waits = (BrowserWaits(ctx, job, images=images, log=runtime.log, waiting=lambda on: shown())
+             if images is not None and browser_client.takes_tools(ctx) else None)
 
     def watch(facts):
         unstick.check(ctx, job, facts, reply=_waiting_line(cards), log=runtime.log)
         if lingering is not None:
             lingering.check(facts)
+        if waits is not None:
+            waits.check()
 
     return TaskMonitor(job, Path(job.checkpoint_path),
         lambda content: cards.update_card_activity(ctx, job, content),
@@ -129,7 +145,7 @@ def _task_monitor(ctx, job, *, cards, runtime, record_job_state, send_text, pref
         lambda text, key: send_text(ctx, job.chat_id, text, f"{prefix}-question-{job.message_id}-{key}"),
         runtime.log, lambda: cards.leave_streaming(ctx, job),
         starting=STARTING.format(starting) if starting else "",
-        state=lambda phase, asking: cards.show_running_summary(ctx, job, phase, asking),
+        state=preview,
         images=images, history=_earlier_turns(ctx, job, runtime.log),
         stuck=(lambda on: cards.show_stuck(ctx, job, on)) if callable(getattr(cards, "show_stuck", None)) else None,
         watch=watch)

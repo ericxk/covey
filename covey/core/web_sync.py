@@ -86,7 +86,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 93
+CONTRACT_VERSION = 94
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -114,6 +114,10 @@ CANVAS_NATIVE_FROM = 90
 CANVAS_MAX_PER_TURN = 4
 CANVAS_HTML_MAX_BYTES = 48 * 1024
 CANVAS_TURN_TOTAL_MAX_BYTES = 64 * 1024
+# 网页签 (docs/web.md 数据约定 v94): the ``browser`` settings item (the 常驻浏览器's pages, who drives each, tickets of the
+# 直连实时通道, 看进度's newest frames) goes to a page that says this contract or newer, never to an older one (it refuses the key
+# and the batch with it); the ``browser_op`` operation is one such a page sends (app/web/web_browser.py).
+BROWSER_FROM = 94
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
@@ -142,7 +146,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
-         "artifact_fetch", "im_assist")
+         "artifact_fetch", "im_assist", "browser_op")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -158,8 +162,9 @@ USAGE_DETAIL_KEY = "usage_detail"  # The ``settings`` item of 用量明细, the 
 HOME_FILES_KEY = "home_files"
 # The ``settings`` item of 历史话题目录: the topics older than TOPIC_DAYS the page no longer has (app/web/web_sync.py push_archive, v68).
 ARCHIVE_KEY = "topic_archive"
+BROWSER_KEY = "browser"  # The ``settings`` item of the 网页签 (app/web/web_browser.py, v94).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
-                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")

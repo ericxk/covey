@@ -3,7 +3,8 @@ Harness opens, reads, types, clicks across pages and tabs; a click that submits 
 the owner takes a page over at once while the Harness only waits; topics run side by side on pages of their own sharing the
 login's cookies; the page limit, the profile lock held by another program, a Chromium that dies, an extension's one-shot
 read, and the page as acked JPEG frames. The service runs as its own process under the interpreter that has Playwright,
-with short waits."""
+with short waits. The 网页签 both ways (scripts/browser_live_check.py): the 直连实时通道 from a real browser, 看进度 through the
+Bridge's side, the 请人接手提醒."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -15,6 +16,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -378,6 +380,24 @@ class LiveTest(unittest.TestCase):
         take(1.5)
         self.assertGreater(len(frames), before)
         sock.shutdown(socket.SHUT_WR)
+
+
+
+@unittest.skipUnless(PYTHON and BROWSERS, "no Playwright with its browser here")
+class WebTabTest(unittest.TestCase):
+    def test_the_web_tab_both_ways_with_a_real_browser(self):
+        """scripts/browser_live_check.py: a 网页签 in a headless browser of its own on the 直连实时通道 (frames acked, two on the
+        way at most, none while the page stands still; takeover, a click on the picture, whole Chinese text, select all and copy
+        back, giving back with a note, a 请人接手 answered; tickets reused, expired or from another origin refused), 看进度 through
+        app/web/web_browser.py against a stand-in page, and the 请人接手提醒's picture and link."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "results.json"
+            done = subprocess.run([sys.executable, "-B", str(REPO / "scripts" / "browser_live_check.py"), "--python", PYTHON,
+                                   "--tmp", tmp, "--out", str(out)], capture_output=True, text=True, timeout=400)
+            self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
+            steps = json.loads(out.read_text())["steps"]
+            self.assertGreaterEqual(len(steps), 25)
+            self.assertTrue(all(step["ok"] for step in steps))
 
 
 if __name__ == "__main__":

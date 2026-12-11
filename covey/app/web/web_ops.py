@@ -236,6 +236,7 @@ class Ops:
         self.image_put_batch = None  # Batch picture upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.image_put_files = None  # Path-cached batch avatar upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.file_put = None  # A plugin's chat file to the page (bytes, name, mime) -> {"id", "name", "mime", "size"}: app/web/web_sync.py.
+        self.browser = None  # The 网页签 (app/web/web_browser.py WebBrowser): app/web/web_sync.py sets it.
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
@@ -401,7 +402,8 @@ class Ops:
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
-                       "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist}.get(kind)
+                       "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist,
+                       "browser_op": self.browser_op}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -2689,6 +2691,21 @@ class Ops:
             raise ValueError(result.message or "无法停掉这条长命令")
         self.runtime.log(f"bg command stopped from the page topic={topic[-8:]} id={bg_id}")
         return result.message or "已停掉"
+
+    # -- 网页签 (data contract v94) ---------------------------------------------------------------------------------------------
+
+    def browser_op(self, state, chat, row, payload) -> str:
+        """The 网页签's operation on a topic's page of the 常驻浏览器 (app/web/web_browser.py WebBrowser ``op``): watch it (看进度),
+        take it over, give it back with a note, answer what it asks, send clicks, keys and whole text."""
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if row.get("project_key"):
+            raise ValueError("browser_op 不带专项编号")
+        if self.browser is None:
+            raise ValueError("这个 Covey 没有网页签")
+        self.topic(state, chat, topic)
+        return self.browser.op(topic, payload)
 
     # -- 代发草稿的网页确认 (data contract v79) ------------------------------------------------------------------------------
 

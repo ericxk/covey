@@ -15,6 +15,7 @@ import os
 import socket
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from covey.core import paths
 from covey.core.tool_limits_map import CONSULT, LEAD, PROXY, READ, limit as tool_limit
@@ -90,16 +91,39 @@ def call(home_dir: Path, request: dict, *, timeout: float = 60, on_line=None) ->
     return {}
 
 
+def origin_of(url) -> str:
+    """The origin of a page at ``url`` as a browser sends it (``scheme://host[:port]``, lower case, no default port), '' when
+    it is not an http(s) address."""
+    try:
+        parts = urlsplit(str(url or "").strip())
+        port = parts.port
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    host = parts.hostname.lower()
+    if ":" in host:
+        host = f"[{host}]"
+    default = {"http": 80, "https": 443}[parts.scheme]
+    return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
+
+
 def ping(home_dir: Path, timeout: float = 3) -> dict:
     return call(home_dir, {"cmd": "ping"}, timeout=timeout)
 
 
+def takes_tools(ctx) -> bool:
+    """Whether a turn may carry the browser tools: a topic's turn on this machine that may change things (not a 协作 ask,
+    代答, a read-only or a lead's turn)."""
+    return not getattr(ctx, "device", "") and bool(getattr(ctx, "topic_id", "")) and tool_limit(ctx) not in NO_BROWSER_LIMITS
+
+
 def mcp_server(ctx) -> dict | None:
-    """The browser tools of a turn (``{command, args, env}`` of bin/covey_browser_mcp.py for its topic), or None: only a
-    topic's turn on this machine that may change things (not a 协作 ask, 代答, a read-only or a lead's turn), and only
-    while the service runs. A Manager started from a release without it (deploys do not replace the Manager,
-    docs/deploy.md) never starts one: its turns get no tools that could only fail. A service that answers slowly runs."""
-    if getattr(ctx, "device", "") or not getattr(ctx, "topic_id", "") or tool_limit(ctx) in NO_BROWSER_LIMITS:
+    """The browser tools of a turn (``{command, args, env}`` of bin/covey_browser_mcp.py for its topic), or None: only a turn
+    that ``takes_tools``, and only while the service runs. A Manager started from a release without it (deploys do not
+    replace the Manager, docs/deploy.md) never starts one: its turns get no tools that could only fail. A service that answers
+    slowly runs."""
+    if not takes_tools(ctx):
         return None
     try:
         ping(home(), timeout=PING_SECONDS)

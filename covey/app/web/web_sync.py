@@ -53,6 +53,7 @@ from pathlib import Path
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
 from covey.app.web import web_files, web_images, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
+from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
@@ -343,6 +344,8 @@ class WebSync:
         self.ops.image_note = self.note_plugin_images
         self.ops.image_forget = self.forget_plugin_image
         self.ops.file_put = self.put_plugin_file
+        self.browser = WebBrowser(self)  # 网页签 (v93): the item ``browser``, 看进度's frames and ``browser_op``.
+        self.ops.browser = self.browser
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
@@ -473,7 +476,8 @@ class WebSync:
                 ("web-touch", lambda ctx: self.loop("touch", file_cache.scoped(self.touch_once), lambda: 0, self.start_over_touch, lambda: self.toucher.moved,
                                                     stuck=HOT_STUCK_SECONDS, where=lambda: self.toucher.doing)),
                 ("web-reread", lambda ctx: self.loop("reread", file_cache.scoped(self.reread_once), lambda: REREAD_PAUSE, self.start_over_reread,
-                                                     lambda: self.rereader.moved, stuck=HOT_STUCK_SECONDS, where=lambda: self.rereader.doing)))
+                                                     lambda: self.rereader.moved, stuck=HOT_STUCK_SECONDS, where=lambda: self.rereader.doing)),
+                ("web-browser", lambda ctx: self.browser.run()))
 
     def warm_home(self) -> None:
         """The 设置 item's home block built once in the background as the Bridge starts (app/web/web_settings.py ``warm``): the home

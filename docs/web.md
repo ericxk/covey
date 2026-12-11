@@ -911,6 +911,22 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v94：网页签
+
+网页签在网页上看、接管一个话题在[常驻浏览器](browser.md)里的页面。后端分两档，网页自己挑：连得上开发机的直连实时通道就用它（`实时`），连不上（手机、没转发端口）就走同步链路看进度（`看进度`）。四态驾驶权、请人接手、交还附言两档一样。细节见 [browser.md 网页签](browser.md#网页签)。
+
+- **`settings` 的 `browser` 条目**（`app/web/web_browser.py`，GET `/api/browser`，形状不对的字段网页服务端当没有：`workbench.browser.ts` 的 `browserOf`）：`{on, sessions, live}`。只推给报 v94 及以上的网页，旧网页不认这个键、整批拒收；这台机器从没起过常驻浏览器时一条也不推。
+  - `sessions`：每个开着页面的话题一条，`{topic_key, url, title, control, drive, requests, request, warned, returns_in, ticket, ticket_expires_at, viewers, watched, frame}`。
+  - `control` 是网页签的四态：`watching` 你在看、`agent` 它在操作、`need_human` 请你接手、`human` 你在操作；`drive` 是底层驾驶权（`free`、`harness`、`human`）。用户拿着时算 `human`，有等用户的请求算 `need_human`，Harness 拿着算 `agent`，都没有是 `watching`。
+  - `requests`：等用户的请求 `{id, kind, reason}`，`kind` 是 `handoff`（请人接手）或 `confirm`（改数据前确认）；`request` 是最早那个，没有是 `null`。`warned` 是用户拿着闲置太久、提醒过了，`returns_in` 是还有几秒自动还回（只在提醒后给，免得每秒一变）。
+  - `ticket`、`ticket_expires_at`：直连实时通道的一次性令牌和它的到期时刻（秒）。网页拿它连 `ws://127.0.0.1:<port>/live?ticket=<ticket>`，连一次就作废；Bridge 看到它被用掉或剩不到 90 秒就换一张新的（旧的一起作废）。连上以后通道自己给下一次重连用的令牌（连接断了照样能用一次），断线重连不用等同步。只列这个 Bridge 自己状态目录里、此刻开着页面的话题（同一数据根上别的机器人的话题不列、不给令牌）。
+  - `viewers` 是此刻连着直连通道的网页签个数；`watched` 是有网页签在看进度（见下）。
+  - `frame`：看进度的最新一帧 `{image_id, w, h, at}`。图片按编号走 `/api/images/<id>?v=thumb`（JPEG，存 10 分钟过期）；`w`、`h` 是页面的 CSS 尺寸，网页把点击位置按它换算。这些帧不属于任何一轮，不进一轮的 `images`，分享导出（`share_doc`）和分享长图都不会带上。
+  - `live`：`{port, on, host, ssh, origins}`。`port` 是开发机上只听 127.0.0.1 的通道端口（`COVEY_BROWSER_LIVE_PORT`，默认 18766），`on` 是在不在听；`ssh` 是一行可复制的转发命令 `ssh -N -L <port>:127.0.0.1:<port> <host>`（`host` 是开发机的主机名，换成自己 ssh 配置里的别名也行）；`origins` 是令牌认的网页来源（`web.json` 的 `page_url` 和 `base_url`）。
+- **看进度**：网页签开着又连不上直连通道时，每 30 秒发一次 `browser_op` 的 `watch`（续约 60 秒）。续约期间 Bridge 从常驻浏览器读这个页面的画面帧（页面不变不出帧），最快每 2 秒传一张最新的，同时最多 2 个话题；没人续约就一张也不传。传图走图片自己的令牌份额，一帧是一次 `/sync/image` 加一次条目推送。
+- **发件 `browser_op`**（要 `topic_key`、不带 `project_key`）：`payload.action` 是 `watch`（续约看进度）、`takeover`（接管）、`release`（交还，`note` 附言最多 500 字）、`answer`（回答一个请求：`request`，`decision` 是确认请求的 `approve`/`deny` 或接手请求的 `done`/`deny`，可带 `note`）、`input`（`events` 1 到 50 个：`click`、`move`、`down`、`up`、`wheel`、`key`、`keydown`、`keyup`、`text`（整段文字，一次最多 5000 字）、`cmd`（`selectAll`、`undo`、`redo`、`delete`）、`go`、`back`、`forward`、`reload`、`resize`；带 `takeover: true` 先接管）。坐标是页面的 CSS 像素。回执的 `message` 是“看进度中”“你接手了”“还给它了”“回答了”“送到了”；没接管就送输入、页面没了、常驻浏览器没在跑回 failed 并写原因。连续拖拽不支持。
+- **请人接手的链接**：飞书提醒里的“到网页签里处理”是 `<page_url>/topics/<话题>?tab=browser`（`cards/web_links.py` 的 `browser_url`），网页打开这个话题并切到它的网页签。
+
 ### 数据约定 v93：会话标记、音视频、资料卡、置顶免打扰与聊天区 AI 辅助
 
 聊天插件可以多给的字段和多声明的动作，全部可选：插件不给、不声明，页面照 v92 的样子画。动作和插件方法的对应、插件该回什么，见 [聊天插件指南 · 会话标记、音视频、资料卡与置顶免打扰](plugin-guides/channel-im.md#会话标记音视频资料卡与置顶免打扰)。
@@ -927,7 +943,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **`im_assist` 发件**（只读，不带话题和专项）：`payload` 是 `{mode, messages, chat_title?, chat_kind?, reply_to_msg_id?, intent?}`。`mode` 为 `summary`（把一段群聊或一个话题压成“要点、还没定的、和你有关的”三节短 Markdown）或 `draft`（替使用者拟一条回复，纯文本；`reply_to_msg_id` 指要回的那条，不给就回最后一条别人发的；`intent` 是一句意图，如“委婉推到下周三”）。`messages` 按从旧到新最多 200 条，每条 `{sender, text, at?, msg_id?, is_self?}`，正文最多 2000 字，整个 payload 最多 64 KiB；模型最多读最新的约 20000 字，更早的不读并在回执里标 `truncated`、`used`。
   - Covey 用辅助模型（`app/assist.py` 的 `IM_ASSIST`，思考预算最高 `low`）问一次，算使用者自己点的（熔断和冷却中的线路一分钟放行一次），单走 `im-assist` 车道（两路），不挡聊天的读写。回执 `data` 是 `{ok, mode, text?, ms?, truncated?, used?, error_code?, error_text?}`：`off` 是没问模型（设置成了不用模型，或选的那个现在用不了），`failed` 是问了没答出来。
   - 不留痕：消息只在这一次调用的内存里，账本只在内存里记、不写操作账本文件，日志只记条数和用时，不写业务记录、不碰记忆、不调插件任何接口；网页服务端回执后把发件行的 `payload` 换成 `{mode, message_count}`，15 分钟后删掉。草稿只能填进输入框，发不发由使用者自己点。
-
 ### 数据约定 v92：交付进度与网页版本
 
 一个改动合进主干以后，要经过合入排队、自动测试、本机 Bridge 切换、网页发布，再在维护者机器上连续跑满几小时才切稳定通道；这一路的进度散在几个程序各自的文件里，Bridge 升了、网页没跟上也只能靠人去看。v92 让这些程序每走一步都写一份进度，Bridge 只读本机文件和本地 git 拼成一条线（`core/delivery_pipeline.py`，不发任何网络请求），推给网页、带上飞书答案卡。
@@ -1123,5 +1138,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v91 | 聊天图片按需原图、回执带图片编号（[数据约定 v91](#数据约定-v91聊天图片按需原图回执带图片编号)）：`im_media` 多可选 `variant`（气泡 `thumb` 只传缩略图，打开大图 `full` 才传原图，不带的旧网页照旧）和 `stale_image_id`；Covey 按资源记住插件图片的网页编号并在消息回执里补 `image_id`、`avatar_image_id`，网页还没有的图后台预热；取图上传走自己的令牌份额、图片车道 4 路；`im_mark_read` 回执前不再重建插件条目；网页服务端取件、回执、去重少查库，查重可带 `expires_at` 延期 |
 | v92 | 交付进度与网页版本（[数据约定 v92](#数据约定-v92交付进度与网页版本)）：`settings` 的 `upgrade` 条目多可选 `pipeline`（合入到本机和网页生效的各段、Bridge 和网页的五种关系、排队和最近合入的提交，不超过 16 KiB）；网页服务端 `/sync` 应答多 `web_rev`、`web_build`、`stale_tabs`，Bridge 记进 `<状态目录>/web/peer.json`；页面取快照带自己的构建时刻 |
 | v93 | 聊天会话标记、音视频、资料卡、置顶免打扰与 AI 辅助（[数据约定 v93](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助)）：`im_messages` 带 `thread_activity`、`effective_read_pos`、`at_me_pos`，消息带 `position`、语音转写、视频封面，卡片带 `doc_type`、`icon_key`、`cover_key`，表情回应名字放到 20 个，会话行可带 `last_message_in_thread`；`im_media` 多 `audio`、`media` 并回 `playable`，下载端点支持 `inline=1` 与 `Range`；新增只读 `im_link_preview`、`im_emoji_catalog`、`im_chat_info`、`im_user_profile` 与写 `im_set_pin`、`im_set_mute`；发件新增只读 `im_assist`（聊天区 AI 摘要与帮拟回复，独立车道，不留痕） |
+| v94 | 网页签（[数据约定 v94](#数据约定-v94网页签)）：`settings` 多 `browser` 条目（常驻浏览器的页面、驾驶权四态、等用户的请求、直连实时通道的端口和一次性令牌、看进度的最新一帧），网页服务端多 GET `/api/browser`；发件多 `browser_op`（看进度续约、接管、交还附言、回答请求、点击按键整段发字）。只推给报 v94 及以上的网页 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

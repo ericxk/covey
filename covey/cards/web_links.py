@@ -11,6 +11,8 @@ from covey.core import web_sync
 MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web/client/src/cv/pathsDevices.ts MEMORY_TO).
 WORKSPACE_PATH = "/settings/workspace"  # The web page's 工作空间, under its 设置 too (pathsDevices.ts WORKSPACE_TO): the home, paths, devices.
 PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab, where a project's memory is.
+TOPIC_PATH = "/topics/{}"  # A topic's page on the web (web/client/src/cv/pages.tsx).
+BROWSER_TAB = "browser"  # ``?tab=browser``: the topic's page with its 网页签 open (docs/web.md 数据约定 v93).
 SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about"}  # The 设置 pages a card opens.
 WEB_GO = "去网页改"  # The button of a card that sends the rest of its settings to the web page.
 
@@ -46,6 +48,15 @@ def workspace_url(at="", **query) -> str:
         return url
     found = {**({"at": at} if at else {}), **{k: v for k, v in query.items() if v}}
     return url.rstrip("/") + WORKSPACE_PATH + (f"?{urlencode(found)}" if found else "")
+
+
+def browser_url(topic) -> str:
+    """The topic's 网页签 on the web page: ``page_url`` + /topics/<topic>?tab=browser; '' without the web page or a topic."""
+    from urllib.parse import quote
+    url = web_sync.page_url()
+    if not url or not topic or "?" in url or "#" in url:
+        return url if topic else ""
+    return url.rstrip("/") + TOPIC_PATH.format(quote(str(topic), safe="")) + f"?tab={BROWSER_TAB}"
 
 
 def url_button(label, url):

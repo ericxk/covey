@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 93;
+export const CONTRACT_VERSION = 94;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -2835,8 +2835,9 @@ export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', '
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），
  * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），topic_archive 是历史话题目录（v68：超过 30 天、
- * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive'] as const;
+ * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive），browser 是网页签（v94：常驻浏览器的页面、驾驶权四态、
+ * 直连实时通道的端口和令牌、看进度的最新一帧，见 BrowserData） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录
@@ -3520,6 +3521,84 @@ export interface SchedulesResponse {
   rev: string;
   data: SchedulesData;
   at: string;
+}
+
+/* ===== v94：网页签（docs/web.md 数据约定 v94，docs/browser.md 网页签） ===== */
+/** 网页签的驾驶权四态：你在看、它在操作、请你接手、你在操作 */
+export const BROWSER_CONTROLS = ['watching', 'agent', 'need_human', 'human'] as const;
+export type BrowserControl = (typeof BROWSER_CONTROLS)[number];
+/** 页面上等用户的请求：handoff 请人接手（扫码、验证码），confirm 改数据前确认（提交、发送、审批） */
+export interface BrowserRequest {
+  id: string;
+  kind: 'handoff' | 'confirm';
+  reason: string;
+}
+/** 看进度的最新一帧：图片按编号经 GET /api/images/:id?v=thumb 取（JPEG，约 10 分钟后过期，不属于任何一轮，不进分享导出）；
+ * w、h 是页面的 CSS 尺寸，点击坐标按它换算 */
+export interface BrowserFrame {
+  image_id: string;
+  w: number;
+  h: number;
+  at: number;
+}
+/** 一个话题在常驻浏览器里的页面 */
+export interface BrowserSession {
+  topic_key: string;
+  url: string;
+  title: string;
+  control: BrowserControl;
+  /** 底层的驾驶权：free 没人、harness、human */
+  drive: 'free' | 'harness' | 'human';
+  requests: BrowserRequest[];
+  /** 最早的那个等用户的请求，没有是 null */
+  request: BrowserRequest | null;
+  /** 用户拿着页面闲置太久，提醒过一次；returns_in 是还剩几秒自动还回 */
+  warned: boolean;
+  returns_in: number | null;
+  /** 直连实时通道的一次性令牌：ws://127.0.0.1:<port>/live?ticket=<ticket>，用过一次或过期就作废；连上后通道自己发下一次重连用的令牌 */
+  ticket: string;
+  ticket_expires_at: number;
+  /** 此刻连着直连实时通道的网页签个数 */
+  viewers: number;
+  /** 有网页签在看进度（browser_op watch 续约中），frame 会跟着页面变化更新 */
+  watched: boolean;
+  frame: BrowserFrame | null;
+}
+export interface BrowserLive {
+  /** 开发机上只听 127.0.0.1 的端口；0 是没在监听 */
+  port: number;
+  on: boolean;
+  /** 开发机的主机名，ssh 是一行可复制的端口转发命令（主机名换成你 ssh 配置里的别名也行） */
+  host: string;
+  ssh: string;
+  /** 令牌认的网页来源（网页地址和同步地址） */
+  origins: string[];
+}
+export interface BrowserData {
+  /** 常驻浏览器在不在跑 */
+  on: boolean;
+  sessions: BrowserSession[];
+  live: BrowserLive | null;
+}
+/** GET /api/browser：sync_state 里 name='browser' 的那一行；Covey 没推过是 null */
+export interface BrowserResponse {
+  rev: string;
+  data: BrowserData;
+  at: string;
+}
+/** browser_op 的 payload（v94）：watch 看进度续约（约 60 秒，页面开着网页签时每 30 秒发一次）；takeover 接管；release 交还（note 附言，
+ * 随请人接手的结果回给 Harness）；answer 回答确认或接手请求（decision：确认请求 approve/deny，接手请求 done/deny）；input 送一串事件
+ * （click、move、down、up、wheel、key、keydown、keyup、text 整段文字、cmd 编辑命令 selectAll/undo/redo/delete、go、back、forward、reload、
+ * resize），takeover: true 时先接管 */
+export const BROWSER_OP_ACTIONS = ['watch', 'takeover', 'release', 'answer', 'input'] as const;
+export const BROWSER_INPUTS = ['click', 'move', 'down', 'up', 'wheel', 'key', 'keydown', 'keyup', 'text', 'cmd', 'go', 'back', 'forward', 'reload', 'resize'] as const;
+export interface BrowserOpPayload {
+  action: (typeof BROWSER_OP_ACTIONS)[number];
+  note?: string;
+  request?: string;
+  decision?: 'approve' | 'deny' | 'done';
+  events?: Array<Record<string, unknown> & { type: (typeof BROWSER_INPUTS)[number] }>;
+  takeover?: boolean;
 }
 
 /* ===== v43：记忆中心与仓库（docs/web.md 数据约定 v43）。全部可选，旧 Covey 不推新键时网页行为与 v42 相同 =====

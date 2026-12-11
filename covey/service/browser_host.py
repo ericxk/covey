@@ -28,6 +28,11 @@ Commands come one JSON line each over the socket (0600, its directory 0700); eve
                                         saved, a logout), then take it again
     pages                               every page: topic, address, title, driver, requests
     human {topic, action, ...}          the owner: takeover, release {note}, answer {request, decision, note}, input {events}
+    ticket {topic, origins, ttl}        a ticket for one connection of the 直连实时通道 (service/browser_live.py) to the
+                                        topic's page from one of ``origins``, for the Bridge to hand its web page; the
+                                        topic's tickets asked for before it are revoked
+    snap {topic, quality, width}        the topic's page now as one JPEG (base64), without taking the page: the picture
+                                        of the card that asks the owner to take over
     frames {topic, quality, width}      the topic's page as JPEG frames (lines ``{"frame", "data", ...}``) until the client
                                         goes, or until the topic's page closes or another page (a new tab) becomes it
                                         (``ended``); the client acks each with a line ``{"ack": frame}``, at most
@@ -35,12 +40,16 @@ Commands come one JSON line each over the socket (0600, its directory 0700); eve
     watch                               a line with the pages at every change, until the client goes
     stop                                the service ends after answering
 
+The 直连实时通道 (service/browser_live.py) listens on 127.0.0.1 in this process too: a 网页签 watches and drives a topic's page
+over a WebSocket with a ticket from ``ticket``, through the same ``human`` actions.
+
 asyncio and Playwright's async API; one event loop, so the pages' calls go on side by side.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import fcntl
 import functools
@@ -57,6 +66,7 @@ import time
 from pathlib import Path
 
 from covey.core import browser_client, browser_drive, browser_env
+from covey.service import browser_live
 from covey.core import env as cenv
 from covey.core.browser_drive import APPROVE, CONFIRM, DENY, FREE, HANDOFF, HUMAN, Drive, clip
 from covey.core.state import write_json
@@ -82,7 +92,10 @@ SNAPSHOT_MAX = 20000
 OPEN_CHARS = 4000
 WAIT_MAX = 60
 SHOT_KEEP = 86400
-FRAMES_AHEAD = 2
+FRAMES_AHEAD = browser_live.FRAMES_AHEAD
+SNAP_QUALITY = 70
+EVENTS_MAX = 50  # The owner's input events in one ``input``.
+TITLE_EVERY = 5  # Seconds between two changes of the view for a title alone (a page that ticks its title).
 CACHE_BYTES = 200 * 1024 * 1024
 CACHES = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage",
           "GrShaderCache", "GraphiteDawnCache", "ShaderCache")
@@ -90,10 +103,11 @@ VIEWPORT = {"width": 1280, "height": 800}
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/141.0.0.0 Safari/537.36")
 SCHEMES = ("http://", "https://")
-SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
+SOURCES = ("service/browser_host.py", "service/browser_live.py", "core/browser_drive.py", "core/browser_client.py")
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "COVEY_DATA_HOME", browser_env.PYTHON_ENV,
-                              browser_env.EXECUTABLE, "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy"})
+                              browser_env.EXECUTABLE, "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy",
+                              browser_live.PORT_ENV})
 RELEASE = Path(__file__).resolve().parents[2]  # The release (checkout) this code is in.
 ENTRY = Path("bin") / "covey_browser.py"
 
@@ -167,6 +181,12 @@ FIND_JS = r"""(text) => { const want = text.toLowerCase();
 BODY_TEXT = "document.body ? document.body.innerText : ''"
 # Marks the element a confirm request is about (or the focused one, for a key), so a yes acts on it and on nothing else.
 STAMP_JS = "([el, id]) => (el || document.activeElement || document.body).setAttribute('data-covey-confirm', id)"
+# What is selected: in the focused input or text area (whose selection getSelection() leaves out), else on the page.
+SELECTED_JS = r"""() => { const el = document.activeElement;
+  if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.selectionStart === 'number')
+    return el.value.slice(el.selectionStart, el.selectionEnd);
+  return String(getSelection() || ''); }"""
+EDITS = ("selectAll", "undo", "redo", "delete")  # The page's own edit commands (``cmd`` events); copy and cut read the selection.
 
 
 @functools.lru_cache(maxsize=8)
@@ -200,6 +220,8 @@ class Session:
         self.used = time.monotonic()
         self.lock = asyncio.Lock()  # The topic's calls run one after the other (a model's parallel calls).
         self.changed = asyncio.Condition()
+        self.url, self.title = "", ""  # The current page's as ``tend`` last saw them: a move is a change of the view.
+        self.titled = 0.0  # When the title alone last changed the view.
 
     @property
     def page(self):
@@ -233,6 +255,7 @@ class Host:
         self.version = 0  # Bumped at every change the pages' view shows.
         self.written = -1
         self.changes = asyncio.Condition()
+        self.live = None  # The 直连实时通道 (browser_live.LiveServer) once it listens or failed to.
 
     # The profile and Chromium --------------------------------------------------------------
 
@@ -432,6 +455,7 @@ class Host:
         while not self.stopping.is_set():
             now = time.monotonic()
             for session in list(self.sessions.values()):
+                await self.look(session)
                 event = session.drive.tick()
                 if event:
                     log(f"topic {session.topic[:12]}: {event}")
@@ -450,14 +474,28 @@ class Host:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.stopping.wait(), 1)
 
+    async def look(self, session: Session) -> None:
+        """The current page's address and title: a change bumps the view (a link followed, a page that set its title)."""
+        page = session.page
+        if page is None:
+            return
+        title = session.title
+        with contextlib.suppress(Exception):  # A page between documents, or closing.
+            title = await asyncio.wait_for(page.title(), 1)
+        moved = page.url != session.url
+        if moved or (title != session.title and time.monotonic() - session.titled >= TITLE_EVERY):
+            session.url, session.title, session.titled = page.url, title, time.monotonic()
+            await self.changed()
+
     def view(self) -> dict:
         rows = []
         for session in self.sessions.values():
             page = session.page
-            rows.append({"topic": session.topic, "url": page.url if page else "", "pages": len(session.pages),
+            rows.append({"topic": session.topic, "url": page.url if page else "", "title": session.title, "pages": len(session.pages),
                          "idle": round(time.monotonic() - session.used), "drive": session.drive.view()})
         return {"pid": os.getpid(), "version": code_version(), "browser": self.browser_state(), "pages": rows,
-                "oneshots": self.running_oneshots, "at": time.time()}
+                "oneshots": self.running_oneshots, "at": time.time(),
+                "live": self.live.view() if self.live is not None else {"port": 0, "on": False}}
 
     def write_state(self) -> None:
         self.written = self.version + sum(s.drive.version for s in self.sessions.values())
@@ -466,7 +504,8 @@ class Host:
         except OSError as exc:
             log(f"state not written: {exc}")
         cutoff = time.time() - SHOT_KEEP
-        for shot in (self.folder / SHOTS).glob("*.png") if (self.folder / SHOTS).is_dir() else ():
+        shots = self.folder / SHOTS
+        for shot in [*shots.glob("*.png"), *shots.glob("*.jpg")] if shots.is_dir() else ():
             with contextlib.suppress(OSError):
                 if shot.stat().st_mtime < cutoff:
                     shot.unlink()
@@ -852,7 +891,8 @@ class Service:
         host = self.host
         return {"ok": True, "version": code_version(), "pid": os.getpid(), "browser": host.browser_state(),
                 "pages": sum(len(s.pages) for s in host.sessions.values()), "topics": len(host.sessions),
-                "busy": bool(host.sessions or host.running_oneshots)}
+                "busy": bool(host.sessions or host.running_oneshots),
+                "live": host.live.view() if host.live is not None else {"port": 0, "on": False}}
 
     async def c_tool(self, request, reader, say):
         args = request.get("args") if isinstance(request.get("args"), dict) else {}
@@ -943,43 +983,74 @@ class Service:
                         await page.close()
 
     async def c_human(self, request, reader, say):
-        """The owner's side of a page (the 网页签 later): take it, give it back, answer a request, send input."""
+        """The owner's side of a page from the socket (the Bridge's 看进度 operations): ``human``."""
+        return await self.human(str(request.get("topic") or ""), str(request.get("action") or ""), request)
+
+    async def human(self, topic: str, action: str, fields: dict) -> dict:
+        """The owner's side of a topic's page, from the socket or a 网页签's live connection (service/browser_live.py): take
+        it, give it back with a note, answer a request, send input (``takeover`` in ``fields`` takes it first)."""
         host = self.host
-        topic, action = str(request.get("topic") or ""), str(request.get("action") or "")
         session = host.sessions.get(topic)
         if session is None or session.page is None:
-            return {"ok": False, "error": "这个话题没有打开的网页"}
+            return {"ok": False, "code": "no_page", "error": "这个话题没有打开的网页"}
         drive = session.drive
         if action == "takeover":
             drive.takeover()
         elif action == "release":
-            drive.release(str(request.get("note") or ""))
+            drive.release(str(fields.get("note") or ""))
         elif action == "answer":
             try:
-                drive.answer(str(request.get("request") or ""), str(request.get("decision") or ""), str(request.get("note") or ""))
+                drive.answer(str(fields.get("request") or ""), str(fields.get("decision") or ""), str(fields.get("note") or ""))
             except ValueError as exc:
-                return {"ok": False, "error": str(exc)}
+                return {"ok": False, "code": "bad_args", "error": str(exc)}
         elif action == "input":
             if not drive.touch():
-                if not request.get("takeover"):
-                    return {"ok": False, "error": "先接手这个页面再操作"}
+                if not fields.get("takeover"):
+                    return {"ok": False, "code": "not_driving", "error": "先接手这个页面再操作"}
                 drive.takeover()
-            done = await self.input(session.page, request.get("events") or [])
+                await host.changed()
+            done = await self.input(session.page, fields.get("events") or [])
             session.used = time.monotonic()
             await session.bump()
             return {"ok": True, **done}
         else:
-            return {"ok": False, "error": f"没有这个动作：{action}"}
+            return {"ok": False, "code": "bad_args", "error": f"没有这个动作：{action}"}
         session.used = time.monotonic()
         await session.bump()
         await host.changed()
         return {"ok": True, "drive": drive.view()}
 
+    async def c_ticket(self, request, reader, say):
+        """A ticket of the 直连实时通道 for one connection to ``topic``'s page from one of ``origins`` (browser_live.Tickets)."""
+        live = self.host.live
+        if live is None or live.server is None:
+            return {"ok": False, "code": "no_live", "error": "直连实时通道没有在监听" + (f"：{live.error}" if live and live.error else "")}
+        try:
+            token, expires = live.tickets.issue(str(request.get("topic") or ""), request.get("origins") or (),
+                                                number(request, "ttl", browser_live.TICKET_TTL, 5, browser_live.TICKET_MAX))
+        except ValueError as exc:
+            return {"ok": False, "code": "bad_args", "error": str(exc)}
+        await self.host.changed()
+        return {"ok": True, "ticket": token, "expires_at": round(expires), "port": live.port}
+
+    async def c_snap(self, request, reader, say):
+        """The topic's page now as one JPEG, read as a viewer (the drive stays whose it is)."""
+        session = self.host.sessions.get(str(request.get("topic") or ""))
+        if session is None or session.page is None:
+            return {"ok": False, "code": "no_page", "error": "这个话题没有打开的网页"}
+        page = session.page
+        data = await page.screenshot(type="jpeg", quality=int(number(request, "quality", SNAP_QUALITY, 10, 95)),
+                                     timeout=ACTION_MS * 2)
+        return {"ok": True, "data": base64.b64encode(data).decode(), "url": page.url, "title": await page.title(),
+                "width": (page.viewport_size or VIEWPORT)["width"], "height": (page.viewport_size or VIEWPORT)["height"]}
+
     async def input(self, page, events) -> dict:
-        """The owner's input events on ``page`` in order; what a copy took, when one did."""
+        """The owner's input events on ``page`` in order; what a copy or a cut took, when one did."""
         copied = None
         if not isinstance(events, list) or not all(isinstance(event, dict) for event in events):
             raise Failure("events 要是一列对象", "bad_args")
+        if len(events) > EVENTS_MAX:
+            raise Failure(f"一次最多送 {EVENTS_MAX} 个事件", "bad_args")
         for event in events:
             kind = event.get("type")
             x, y = number(event, "x", 0, -10 ** 5, 10 ** 5), number(event, "y", 0, -10 ** 5, 10 ** 5)
@@ -995,12 +1066,20 @@ class Service:
                 await page.mouse.move(x, y)
                 await page.mouse.wheel(float(event.get("dx") or 0), float(event.get("dy") or 0))
             elif kind in ("key", "keydown", "keyup"):
-                key = str(event.get("key") or "")
+                # The page runs on Linux: a Mac's ⌘ shortcuts (Meta+A, Meta+Z ...) are its Control ones.
+                key = re.sub(r"\bMeta(?=\+)", "Control", str(event.get("key") or ""))
                 await {"key": page.keyboard.press, "keydown": page.keyboard.down, "keyup": page.keyboard.up}[kind](key)
             elif kind == "text":
                 await page.keyboard.insert_text(str(event.get("text") or ""))
-            elif kind == "copy":
-                copied = await page.evaluate("String(getSelection() || '')")
+            elif kind in ("copy", "cut"):
+                copied = await page.evaluate(SELECTED_JS)
+                if kind == "cut" and copied:
+                    await page.evaluate("document.execCommand('delete')")
+            elif kind == "cmd":
+                name = str(event.get("name") or "")
+                if name not in EDITS:
+                    raise Failure(f"cmd 只能是 {'、'.join(EDITS)}、copy、cut 由各自的事件做", "bad_args")
+                await page.evaluate("(name) => document.execCommand(name)", name)
             elif kind == "go":
                 await page.goto(check_url(event.get("url")), wait_until="commit", timeout=NAV_MS)
             elif kind in ("back", "forward", "reload"):
@@ -1017,28 +1096,16 @@ class Service:
         if session is None or session.page is None or host.context is None:
             return {"ok": False, "error": "这个话题没有打开的网页"}
         page = session.page
-        cdp = await host.context.new_cdp_session(page)
-        unacked, held, seq = set(), [], 0
         ended = asyncio.Event()
-
-        def on_frame(event: dict) -> None:
-            nonlocal seq
-            seq += 1
-            unacked.add(seq)
-            asyncio.ensure_future(say({"frame": seq, "data": event["data"], "meta": event.get("metadata") or {}}))
-            if len(unacked) < FRAMES_AHEAD:
-                asyncio.ensure_future(cdp.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]}))
-            else:
-                held.append(event["sessionId"])
-
-        cdp.on("Page.screencastFrame", on_frame)
+        cast = browser_live.Screencast(
+            host.context, page, lambda seq, data, meta: asyncio.ensure_future(say({"frame": seq, "data": data, "meta": meta})),
+            quality=int(number(request, "quality", 60, 10, 95)), width=int(number(request, "width", 1280, 160, 3840)),
+            height=int(number(request, "height", 800, 120, 2160)))
         page.once("close", lambda _page: ended.set())
-        await cdp.send("Page.startScreencast", {"format": "jpeg", "quality": int(number(request, "quality", 60, 10, 95)),
-                                                "maxWidth": int(number(request, "width", 1280, 160, 3840)),
-                                                "maxHeight": int(number(request, "height", 800, 120, 2160))})
         why = "client"
         reading = asyncio.ensure_future(reader.readline())
         try:
+            await cast.start()
             while True:
                 if ended.is_set():
                     why = "page_closed"
@@ -1054,15 +1121,11 @@ class Service:
                     break  # The client went away.
                 reading = asyncio.ensure_future(reader.readline())
                 with contextlib.suppress(ValueError, AttributeError, TypeError):
-                    unacked.discard(int(json.loads(line).get("ack")))
-                while held and len(unacked) < FRAMES_AHEAD:
-                    await cdp.send("Page.screencastFrameAck", {"sessionId": held.pop(0)})
+                    await cast.ack(json.loads(line).get("ack"))
         finally:
             reading.cancel()
-            with contextlib.suppress(Exception):
-                await cdp.send("Page.stopScreencast")
-                await cdp.detach()
-        return {"ok": True, "frames": seq, "ended": why}
+            await cast.stop()
+        return {"ok": True, "frames": cast.seq, "ended": why}
 
     async def c_watch(self, request, reader, say):
         """A line with the pages now and at each change, until the client goes."""
@@ -1118,11 +1181,14 @@ async def serve_async(home: Path) -> int:
         finally:
             os.umask(mask)
     log(f"serving pid={os.getpid()} version={code_version()}")
+    host.live = browser_live.LiveServer(service, log)
+    await host.live.start(browser_live.port_of())
     tending = asyncio.ensure_future(host.tend())
     try:
         await host.stopping.wait()
     finally:
         server.close()
+        await host.live.close()
         tending.cancel()
         await host.close_browser("常驻浏览器重启过，之前的网页没了")
         if host.playwright is not None:

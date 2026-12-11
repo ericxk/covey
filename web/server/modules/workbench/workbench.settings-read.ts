@@ -1,6 +1,8 @@
 /** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、整理专项的建议 */
 import { sql } from 'drizzle-orm';
 import type {
+  BrowserData,
+  BrowserResponse,
   HomeFiles,
   HomeFilesResponse,
   MainMemoryData,
@@ -26,6 +28,7 @@ import type {
 import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import type { Executes } from './workbench.guard';
 import { quotaOf } from './workbench.quota';
+import { browserOf } from './workbench.browser';
 import { schedulesOf } from './workbench.schedules';
 import { upgradeOf } from './workbench.upgrade';
 import { asRows, obj, str } from './workbench.util';
@@ -301,6 +304,15 @@ export class SettingsReads {
     const v = asRows<{ value: unknown }>(res)[0]?.value;
     const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
     const data: SchedulesData | undefined = schedulesOf(o.data);
+    return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
+  /** v94：网页签（设置条目 key browser）；Covey 没推过、或形状不对是 null */
+  async browser(): Promise<BrowserResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'browser'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    const data: BrowserData | undefined = browserOf(o.data);
     return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
   }
 

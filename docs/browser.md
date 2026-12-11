@@ -1,6 +1,6 @@
 # 常驻浏览器
 
-开发机上一直开着的一个无头 Chromium，话题的 Harness（Claude Code、Codex、Antigravity 一样）用同一套浏览器工具在里面多步操作网页：打开、读、点、填、截图，遇到扫码登录、验证码或拿不准的操作时请用户接手。用户在网页工作台里看画面、接管、还回去的那部分（网页签）在这套底座上另做，这里只写底座和工具。
+开发机上一直开着的一个无头 Chromium，话题的 Harness（Claude Code、Codex、Antigravity 一样）用同一套浏览器工具在里面多步操作网页：打开、读、点、填、截图，遇到扫码登录、验证码或拿不准的操作时请用户接手。用户在网页工作台的网页签里看画面、接管、还回去：这里写底座、工具和网页签要的后端（直连实时通道、看进度、请人接手提醒），网页签的界面见网页工作台。
 
 ## 组成
 
@@ -11,6 +11,9 @@
 | 驾驶权 | `core/browser_drive.py` | 每个页面谁在操作：没人、Harness、用户，以及等用户回答的请求 |
 | 工具 | `core/browser_mcp.py`（`bin/covey_browser_mcp.py`） | 话题每一轮的 MCP 服务 `bridge_browser`，把工具调用转给服务 |
 | 客户端 | `core/browser_client.py` | 目录约定、socket 客户端、哪一轮带工具（`mcp_server`） |
+| 直连实时通道 | `service/browser_live.py` | 服务进程里只听 127.0.0.1 的 WebSocket：一次性令牌、画面帧和逐帧确认、网页签的输入 |
+| 网页签的 Bridge 一侧 | `app/web/web_browser.py` | 同步数据里的 `browser` 条目、给网页发令牌、看进度的画面帧、发件操作 `browser_op` |
+| 请人接手提醒 | `app/turns/browser_waits.py` | 话题这一轮在跑、页面在等用户时，在话题里发带截图和网页签链接的提醒，任务卡写“等你” |
 
 ## 目录和登录资料
 
@@ -54,6 +57,57 @@ Harness 只能请求，不能抢：
 
 驾驶权是协作约定，不是安全边界：Harness 有本机的 shell，能直接连 socket。
 
+## 网页签
+
+网页签在网页工作台里看一个话题的页面、接管它、还回去。后端两档，网页自己挑：
+
+- **直连实时**（`实时`）：网页直接连开发机上的直连实时通道，画面一变就到，键鼠直接送过去。要在自己电脑上把通道端口转发到开发机。
+- **看进度**（`看进度`）：连不上时（手机、没转发端口）走网页工作台的同步链路，画面变了才传、最快 2 秒一张，点击、按键、整段发字、接管、交还和回答作为网页的发件操作送回来。
+
+两档都读同步数据里的 `browser` 条目：每个开着页面的话题、驾驶权的四态（你在看、它在操作、请你接手、你在操作）、等用户的请求、直连通道的端口和一次性令牌、看进度的最新一帧。字段和发件操作见 [web.md 数据约定 v94](web.md#数据约定-v94网页签)。
+
+### 直连实时通道
+
+常驻浏览器的服务进程里另开一个 WebSocket 服务（`service/browser_live.py`），只听 `127.0.0.1:<端口>`，端口是 `COVEY_BROWSER_LIVE_PORT`，默认 18766（`0` 是随便挑一个空闲的，测试用）。端口被占时服务照常跑，只是这一档不能用（`ping` 和 `state.json` 的 `live.on` 是 false、`error` 写原因）。不对外开端口，外面的电脑要连只能经 ssh 端口转发。
+
+- **令牌**：Bridge 经服务的 socket（0600，只有用户自己的进程连得上）要令牌（`ticket {topic, origins, ttl}`），放进同步数据给网页。一张令牌只开一次连接、只连一个话题的页面、只认它写的网页来源（网页地址和同步地址的 origin），默认 5 分钟、最多 15 分钟。握手时就用掉，不管成不成：用过的、过期的、从别的来源拿来的都在升级前回 403。一个话题 Bridge 只留一张：再要一张，之前的就作废；Bridge 看到它被用掉或快到期就再要。连上以后通道每 4 分钟发一张这条连接下次重连用的令牌（10 分钟、一次），连接断了它照样能用，断线重连不用等同步。
+- **只给自己的话题**：同一个数据根上几个机器人共用一个常驻浏览器时，Bridge 只给自己状态目录里的话题要令牌、只把它们放进 `browser` 条目，网页看不到也连不上别的机器人的页面。
+- **从哪来**：`Host` 头必须是回环地址（`127.0.0.1`、`localhost`、`[::1]`，端口不管：本机转发端口和开发机端口不同也行）。别的网站把自己的域名解析到 127.0.0.1（DNS 重绑定）时发的是它自己的域名，被拒。`Origin` 必须是令牌写着的来源之一。
+- **限额**：同时最多 8 条连接、16 个还在握手的；请求头最多 16 KB、5 秒内要发完；网页发来的一条消息最多 1 MB，排着没做的命令超过 64 条就断开。60 秒收不到网页的任何一帧（浏览器自动回 ping 的也算）、或者 30 秒写不出去，就当连接已经死了、关掉，不占名额（笔记本睡了、隧道卡住）。
+- **画面**：`Page.startScreencast` 的 JPEG 帧，二进制消息：`F`、帧号（uint32）、页面的 CSS 宽高（各 uint16）、JPEG。网页画完一帧回 `{"t": "ack", "seq": 帧号}`；没确认的最多 2 帧，Chromium 多给的那一帧先等着，再来新的就换成新的（页面已经变了），所以网慢时少几帧、不积压。页面不变不出帧。话题换了当前页（点开新标签页）、页面关了又开，连接不断，画面换到新页面上接着出，帧号接着往下数（旧页面迟到的确认不会算到新页面头上）。
+- **网页发来的命令**（JSON，每条带 `id`，回 `{"t": "done", "id", "ok", ...}`，按到达顺序一条一条做，确认帧立刻处理）：`input {events, takeover}`、`takeover`、`release {note}`、`answer {request, decision, note}`，就是服务的 `human` 动作。
+- **通道发给网页的**：`ready {topic, port, frames_ahead}`、`state {page, url, title, drive}`（页面、地址、标题、谁在操作、等用户的请求，变了就发）、`ticket {ticket, expires_at}`、`done`；空闲时每 25 秒一个 ping。
+- **探测**：`GET /hello` 回 `{"ok": true, "port"}`，来源是令牌写过的网页时带 CORS 和本地网络访问（Private Network Access）的放行头，网页先用它分清“端口没转发”和“令牌不对”。
+
+### 输入
+
+`input` 的事件见下文[服务的命令](#服务的命令)。网页签这边要注意：
+
+- 中文输入法：网页在合成结束（`compositionend`）时把整段字作为一个 `text` 事件送过去，不一个键一个键送。
+- 编辑快捷键：页面跑在 Linux 上，Mac 的 ⌘A、⌘Z 这类送 `Meta+A` 也会当成 `Control+A`；也可以送 `cmd` 事件（`selectAll`、`undo`、`redo`、`delete`）。
+- 复制回传：`copy`（或 `cut`）的回答带 `copied`，是页面里选中的字（输入框里的选区也算），网页把它写进本机剪贴板；粘贴是网页读本机剪贴板、作为 `text` 送过去。
+- 连续拖拽在看进度那一档不支持（每个事件一次往返）。
+
+### 看进度
+
+网页签开着又连不上直连通道时，每 30 秒发一次发件操作 `browser_op` 的 `watch`，续约 60 秒。续约期间 Bridge（`app/web/web_browser.py`）读服务的 `frames`，拿到的帧先不确认，最快每 2 秒把最新的一张传到网页（`/sync/image`，JPEG，10 分钟过期），传完才确认，所以两次之间 Chromium 最多出两帧；同时最多 2 个话题在传。没人续约一张不传。这些帧不属于任何一轮，分享导出时不会带上。点击、按键、整段发字、接管、交还和回答都是 `browser_op`，Bridge 交给服务的 `human`；做完顺手续约，用户马上看到结果。
+
+### 连接帮助
+
+- 别的电脑：同步数据里的 `live.ssh` 是一行 `ssh -N -L 18766:127.0.0.1:18766 <开发机>`，开着它，网页签就能直连。主机名是开发机自己报的，自己的 ssh 配置里有别名就换成别名。
+- 办公 Mac：mac-use 插件装的开机自启隧道（LaunchAgent `com.covey.mac-tunnel`）在它的 ssh 参数里加一条 `-L 18766:127.0.0.1:18766`（或 ssh 配置里 `LocalForward 18766 127.0.0.1:18766`），Mac 上的浏览器就直接连得上。这一步要改 Mac 上的配置，由用户决定，Covey 不自己改。
+- 验证页：`python3 -B scripts/browser_live_check.py page --topic <话题>` 给正在跑的服务要一张令牌、在本机起一个最简验证页（`scripts/browser_live_page.html`），打印要转发的两个端口和要打开的地址，不用网页工作台也能试实时画面、接管和输入。
+
+## 请人接手提醒
+
+话题这一轮在跑、它的页面有等用户的请求（Harness 调了 `browser_ask_human`，或点提交、发送这类改数据的操作在等确认）时，这一轮的任务进程（`app/turns/browser_waits.py`，挂在任务监视的每一跳上）：
+
+- 在话题里发一条提醒：“请你接手网页：原因”或“网页上要你确认：原因”，后面是直达网页签的链接（`<page_url>/topics/<话题>?tab=browser`；没配网页工作台时写明要在网页签里做），再跟一张页面此刻的截图（服务的 `snap`：照用户看到的样子截，不动驾驶权；存在服务的 `shots/`，一天后删）。和检查点里标了 `urgent` 的图一样，在私聊和个人群里顶层也发一份，团队群和代答群只在话题里。截不到图时只发这句话。
+- 任务卡在聊天列表里的预览改成“T 号 等你”，没有等着的请求了再改回进展。
+- 每个请求只提醒一次，而且只提醒这一轮开始以后出现的：上一轮留下没处理的请求（比如那一轮被停了），那一轮已经提醒过，下一轮不再发，任务卡照样写“等你”。
+- 只在会带浏览器工具的轮里看（`core/browser_client.py` 的 `takes_tools`）：设备上的轮、只读轮、协作咨询、代答和负责人的轮不看。读的是服务的 `state.json`，文件没变就不读。
+- 任务卡预览由一处写：模型自己的提问在等、或页面在等用户，都写“等你”，两样都没了才回到进展。
+
 ## 浏览器工具
 
 话题在本机的每一轮都带 MCP 服务 `bridge_browser`（Claude Code 里叫 `mcp__bridge_browser__<工具>`），三家 Harness 一样。管家、负责人、协作咨询、代答、只读轮和设备上的轮不带；常驻浏览器没在运行时也不带（每轮开始前经 socket 问一声，最多等 1 秒）。它排在 Bridge 自己的 `bridge`、`bridge_workspace` 后面、插件的 MCP 前面；Claude Code 里和懒加载的插件一样经工具搜索找到，不让整轮的工具都改成一开始全加载。
@@ -83,24 +137,31 @@ socket 上一行一条 JSON 请求，回答的最后一行带 `"done": true`：
 | `release {hold}` / `resume` | 让出登录资料，最多 `hold` 秒（上限 600） |
 | `pages` | 每个页面：话题、地址、闲了多久、驾驶权和等用户的请求 |
 | `human {topic, action, ...}` | 用户那一侧：`takeover`、`release {note}`、`answer {request, decision, note}`（确认请求 `approve`/`deny`，接手请求 `done`/`deny`）、`input {events}` |
+| `ticket {topic, origins, ttl}` | 直连实时通道的一次性令牌：只连 `topic` 的页面、只认 `origins` 里的网页来源，`ttl` 秒（默认 300，最多 900）；这个话题之前要的令牌一起作废（连接自己发的重连令牌不算）。回 `{ticket, expires_at, port}` |
+| `snap {topic, quality}` | 页面此刻的一张 JPEG（base64），照看的人看到的样子截，不拿驾驶权 |
 | `frames {topic, quality, width, height}` | 页面画面，一行一帧 `{"frame", "data", "meta"}`（JPEG 的 base64）；客户端每收一帧回一行 `{"ack": 编号}`，没确认的最多 2 帧，页面不变不出帧。页面关了或话题换了当前页（点开新标签页）就结束，最后一行的 `ended` 是 `page_closed` 或 `page_changed`，客户端重新连 |
 | `watch` | 页面列表现在一行、之后每变一次一行 |
 | `stop` | 回答后退出 |
 
-`input` 的事件：`move`、`down`、`up`、`click`（`x`、`y`、`button`、`count`）、`wheel`（`dx`、`dy`）、`key`、`keydown`、`keyup`（`key`）、`text`（整段文字，输入法打完的那段）、`copy`（回答里带 `copied`）、`go`（`url`）、`back`、`forward`、`reload`、`resize`（`width`、`height`）。用户没接手时 `input` 被拒，带 `takeover: true` 则先接手再送。网页签的实时画面和托管网页上的“看进度”都从 `frames`、`input`、`human` 和 `watch` 接。
+`input` 的事件：`move`、`down`、`up`、`click`（`x`、`y`、`button`、`count`）、`wheel`（`dx`、`dy`）、`key`、`keydown`、`keyup`（`key`，`Meta+` 当 `Control+`）、`text`（整段文字，输入法打完的那段）、`cmd`（`name`：`selectAll`、`undo`、`redo`、`delete`）、`copy`、`cut`（回答里带 `copied`）、`go`（`url`）、`back`、`forward`、`reload`、`resize`（`width`、`height`）。用户没接手时 `input` 被拒，带 `takeover: true` 则先接手再送。
+
+`ping`、`pages`、`watch` 和 `state.json` 多一个 `live`：`{port, on, error, viewers, tickets}`（`viewers` 是每个话题此刻连着直连通道的网页签数，`tickets` 是每个话题 Bridge 要的令牌还有几张没用）；每个页面多 `title`。服务每秒看一次各页面的地址和标题：地址变了马上算一次变化（`watch` 发一行、`state.json` 重写），只有标题变最多 5 秒算一次（标题一直在跳的页面不至于每秒重写一次）。一次 `input` 最多 50 个事件。
 
 ## 已知限制
 
 - 只有无头的 headless shell：需要公司设备证书的站点在开发机上打不开，照旧转给 Mac Use。
 - 页面结构只列主文档，内嵌框里的内容不列（会提示有几个）。
 - 改数据的判断只看元素的字和类型，可能多问；不会少问提交按钮和回车发送。
-- 截图和画面可能有内网内容：截图只在本机 `<数据根>/web-browser/service/shots/` 留一天，画面只在内存里转发。
+- 截图和画面可能有内网内容：截图只在本机 `<数据根>/web-browser/service/shots/` 留一天，直连通道的画面只在内存里转发；看进度的帧会传到网页工作台，10 分钟过期，不进分享导出。
+- 浏览器的本地网络访问规则（Private Network Access）以后可能要求托管在公网的网页连回环端口前先问一次用户；那时网页签退到看进度。
+- 直连通道的令牌经网页工作台的同步数据下发，看得到同步数据的人（只有用户自己）拿得到；令牌只在开发机回环端口上有用，要连还得有到开发机的 ssh 转发。
 
 ## 运维
 
 ```bash
-python3 -B bin/covey_browser.py status   # 每个页面、谁在操作、等用户的请求
+python3 -B bin/covey_browser.py status   # 每个页面、谁在操作、等用户的请求、直连通道
 python3 -B bin/covey_browser.py stop     # 停掉；Manager 下一轮再起
+python3 -B scripts/browser_live_check.py --out /absolute/results.json   # 临时数据根里把网页签两档整套跑一遍（真浏览器）
 ```
 
 日志在 `<数据根>/web-browser/service/service.log`，Manager 起停它记在 `manager.log`。

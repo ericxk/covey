@@ -112,6 +112,7 @@
     "test:quota": "node --import ./scripts/alias.mjs --test scripts/quota.test.mjs",
     "test:scheduler-backup": "node --import ./scripts/alias.mjs --test scripts/scheduler-backup.test.mjs",
     "test:schedules": "node --import ./scripts/alias.mjs --test scripts/schedules.test.mjs",
+    "test:browser": "node --import ./scripts/alias.mjs --test scripts/browser.test.mjs",
     "test:boardrail": "node --import ./scripts/alias.mjs --test scripts/rail-data.test.mjs",
     "test:progress": "node --import ./scripts/alias.mjs --test scripts/progress.test.mjs",
     "test:brief": "node --import ./scripts/alias.mjs --test scripts/brief.test.mjs",
