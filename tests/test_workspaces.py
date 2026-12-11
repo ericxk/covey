@@ -115,6 +115,37 @@ class WorkspaceSelectionTest(TopicFixture, unittest.TestCase):
         saved = load_config(self.ctx.state_dir, self.ctx.default_workdir)
         self.assertIn(str(directory), saved["workspaces"].values())
 
+    def test_a_workspace_directory_is_resolved_and_checked_outside_lock(self):
+        """Rule 2: every message takes LOCK as it is submitted. A workspace whose network disk hangs in resolve() or
+        is_dir() must hold up only the choice that names it, never LOCK."""
+        typed, added = self.root / "nas" / "typed", self.root / "nas" / "added"
+        typed.mkdir(parents=True)
+        added.mkdir()
+        workspace_dirs = (str(typed), str(added), str(self.other))
+        real_resolve, real_is_dir, looks = Path.resolve, Path.is_dir, []
+
+        def resolve(path, *args, **kwargs):
+            if str(path).startswith(workspace_dirs):
+                looks.append(("resolve", str(path), locks.LOCK._is_owned()))
+            return real_resolve(path, *args, **kwargs)
+
+        def is_dir(path):
+            if str(path).startswith(workspace_dirs):
+                looks.append(("is_dir", str(path), locks.LOCK._is_owned()))
+            return real_is_dir(path)
+
+        self.receive("om_nas", "task")
+        with mock.patch.object(Path, "resolve", resolve), mock.patch.object(Path, "is_dir", is_dir):
+            resolve_selection(self.ctx.state_dir, self.ctx.default_workdir, "另一个仓库")  # A listed name.
+            workspaces.add_workspace(self.ctx.state_dir, self.ctx.default_workdir, str(added))
+            self.app.submission.start_workspace(self.topic("om_nas"), "oc_chat", str(typed))  # A typed path.
+        self.assertTrue(looks)
+        self.assertEqual([look for look in looks if look[2]], [])
+        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().workdir, typed)
+        saved = load_config(self.ctx.state_dir, self.ctx.default_workdir)["workspaces"]
+        self.assertIn(str(typed), saved.values())
+        self.assertIn(str(added), saved.values())
+
     def test_path_alias_collision_and_invalid_directory(self):
         first = self.root / "one" / "repo"
         second = self.root / "two" / "repo"

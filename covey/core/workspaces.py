@@ -136,16 +136,16 @@ def resolve_selection(state: Path, fallback: Path, selection: str) -> tuple[str,
 def resolve_binding(state: Path, fallback: Path, selection: str) -> tuple[str, devices.Binding]:
     """``resolve_selection`` with the whole ``Binding`` (core/devices.py): ``workdir``, and for a device workspace
     (a saved name whose value is ``gpu1:/home/me/proj``, or such a value typed) also ``device``, ``remote_workdir``
-    and ``value``, the text to store in topic.json. A device's directory is checked outside LOCK (the device may
-    take 5 seconds)."""
-    with LOCK:
-        data = load_config(state, fallback)
-        value = data["workspaces"].get(selection)
-        if value is None and not devices.is_device_value(selection):
-            return _resolve_here(state, data, selection)
-        if value is not None and not devices.is_device_value(value):
-            path = workspace(data, selection)
-            return selection, devices.Binding(path, "", "", str(path))
+    and ``value``, the text to store in topic.json. Every directory is checked outside LOCK, a device's (it may take
+    5 seconds) as one here (a workspace on a network disk can hang in resolve() or is_dir(), and every message takes
+    LOCK as it is submitted); LOCK is taken only to list a new one."""
+    data = load_config(state, fallback)
+    value = data["workspaces"].get(selection)
+    if value is None and not devices.is_device_value(selection):
+        return _resolve_here(state, fallback, selection)
+    if value is not None and not devices.is_device_value(value):
+        path = workspace(data, selection)
+        return selection, devices.Binding(path, "", "", str(path))
     binding = device_binding(state, value if value is not None else selection.strip())
     if value is not None:
         return selection, binding
@@ -157,17 +157,15 @@ def resolve_binding(state: Path, fallback: Path, selection: str) -> tuple[str, d
     return name, binding
 
 
-def _resolve_here(state: Path, data: dict, selection: str) -> tuple[str, devices.Binding]:
-    """A directory on this machine typed as a path: listed once, when it exists (the caller holds LOCK)."""
+def _resolve_here(state: Path, fallback: Path, selection: str) -> tuple[str, devices.Binding]:
+    """A directory on this machine typed as a path: listed once, when it exists."""
     path = expand_user(selection)
     if path is None or not path.is_absolute():
         raise ValueError("未找到该工作区，可能已从列表移除；请重新选择工作区或填写绝对目录路径")
     path = path.resolve()
     if not path.is_dir():
         raise ValueError(f"工作区目录不存在：{path}")
-    name, added = _register(data, path)
-    if added:
-        _save_config(state, data)
+    name, _ = _register(state, fallback, path)
     return name, devices.Binding(path, "", "", str(path))
 
 
@@ -186,19 +184,26 @@ def _register_device(data: dict, binding: devices.Binding) -> tuple[str, bool]:
     return name, True
 
 
-def _register(data: dict, path: Path) -> tuple[str, bool]:
-    """The name a resolved directory is listed under, and whether it was just added: a new one is named
-    after its directory, with -2, -3 on a clash. The caller holds LOCK and saves an addition."""
-    for name, existing in data["workspaces"].items():
-        if Path(existing).expanduser().resolve() == path:
-            return name, False
-    base = (path.name or "root")[:32]
-    name, suffix = base, 2
-    while name in data["workspaces"]:
-        name = f"{base}-{suffix}"
-        suffix += 1
-    data["workspaces"][name] = str(path)
-    return name, True
+def _register(state: Path, fallback: Path, path: Path) -> tuple[str, bool]:
+    """The name the resolved directory ``path`` is listed under, and whether it was just added (and saved): a new one
+    is named after its directory, with -2, -3 on a clash. The listed directories are resolved before LOCK, which is
+    held only to read the list again and write it; one listed meanwhile is compared as written (this module writes
+    resolved paths). Called without LOCK."""
+    listed = {existing: Path(existing).expanduser().resolve()
+              for existing in load_config(state, fallback)["workspaces"].values()}
+    with LOCK:
+        data = load_config(state, fallback)
+        for name, existing in data["workspaces"].items():
+            if listed.get(existing, Path(existing)) == path:
+                return name, False
+        base = (path.name or "root")[:32]  # taste: ignore[TASTE017] a listing name, the full path is its value
+        name, suffix = base, 2
+        while name in data["workspaces"]:
+            name = f"{base}-{suffix}"
+            suffix += 1
+        data["workspaces"][name] = str(path)
+        _save_config(state, data)
+        return name, True
 
 
 def add_workspace(state: Path, fallback: Path, text: str, timeout: float = 5) -> tuple[str, bool]:
@@ -231,12 +236,7 @@ def add_workspace(state: Path, fallback: Path, text: str, timeout: float = 5) ->
         raise ValueError(f"目录 {timeout:g} 秒内没有答复，请稍后重试")
     if found["path"] is None:
         raise ValueError(f"目录不存在：{path}")
-    with LOCK:
-        data = load_config(state, fallback)
-        name, added = _register(data, found["path"])
-        if added:
-            _save_config(state, data)
-        return name, added
+    return _register(state, fallback, found["path"])
 
 
 def _save_config(state: Path, data: dict) -> None:

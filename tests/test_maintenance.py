@@ -293,92 +293,29 @@ class StorageMaintenanceTest(unittest.TestCase):
         self.assertTrue(all(path.exists() for path in left))
         self.assertFalse((self.state.parent / "runtime").exists())  # Dry-run scan must not create missing lock root.
 
-    def test_runtime_locks_rule_reclaims_only_stale_unheld_empty_locks(self):
-        """COVEY_LOCK_ROOT accumulates 0-byte .lock files over weeks; maintenance safely unlinks only those
-        untouched for 7+ days, 0 bytes, mode 0600, with no open fd and no flock holder."""
-        import subprocess
-        import sys
+    def test_a_runtime_lock_opened_just_before_maintenance_still_excludes_the_next_taker(self):
+        """flock leaves a lock file's mtime alone, so a lock taken every minute looks untouched a week after it was
+        made. A process that opened it after maintenance looked at /proc, and locks it after the unlink, holds the
+        removed file while the next one makes a new file and locks that: both hold the same lock."""
+        import fcntl
         import time
-        from covey.core import maintenance
+        from covey.core import maintenance_rules
+        from covey.core.file_lock import open_lock
 
         runtime_dir = self.state.parent / "runtime-locks"
         runtime_dir.mkdir(mode=0o700)
-        now = time.time() + 10 * DAY
-
-        stale_empty = runtime_dir / ("a" * 64 + ".lock")
-        stale_empty.touch()
-        stale_empty.chmod(0o600)
-
-        fresh_empty = runtime_dir / ("b" * 64 + ".lock")
-        fresh_empty.touch()
-        fresh_empty.chmod(0o600)
-        os.utime(fresh_empty, (now, now))
-
-        stale_nonempty = runtime_dir / ("c" * 64 + ".lock")
-        stale_nonempty.write_text("data", encoding="utf-8")
-        stale_nonempty.chmod(0o600)
-
-        stale_open = runtime_dir / ("d" * 64 + ".lock")
-        stale_open.touch()
-        stale_open.chmod(0o600)
-
-        stale_flocked = runtime_dir / ("e" * 64 + ".lock")
-        stale_flocked.touch()
-        stale_flocked.chmod(0o600)
-
-        stale_bad_mode = runtime_dir / ("f" * 64 + ".lock")
-        stale_bad_mode.touch()
-        stale_bad_mode.chmod(0o644)
-
-        live_sock = runtime_dir / "live-abcdef123456.sock"
-        live_sock.touch()
-        live_sock.chmod(0o600)
-
-        outside = self.state.parent / "keep.txt"
-        outside.write_text("", encoding="utf-8")
-        stale_link = runtime_dir / ("1" * 64 + ".lock")
-        stale_link.symlink_to(outside)
-
-        holder_code = (
-            "import fcntl, sys\n"
-            "f = open(sys.argv[1], 'r+')\n"
-            "fcntl.flock(f.fileno(), fcntl.LOCK_EX)\n"
-            "print('locked', flush=True)\n"
-            "sys.stdin.readline()\n"
-        )
-        holder = subprocess.Popen(
-            [sys.executable, "-B", "-c", holder_code, str(stale_flocked)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        self.addCleanup(lambda: (holder.kill() if holder.poll() is None else None, holder.communicate(timeout=5)))
-        self.assertEqual(holder.stdout.readline().strip(), "locked")
-
-        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(runtime_dir)}), \
-                stale_open.open("r+b"):
-            preview = maintain(self.state, now=now)
-            self.assertEqual(preview["remove_runtime_locks"], [str(stale_empty)])
-            report = maintenance.dry_run_report(self.state, now=now)
-            self.assertIn("删除本机运行锁：1 个", report)
-            self.assertTrue(stale_empty.exists())
-
-            applied = maintain(self.state, apply=True, now=now)
-            self.assertEqual(applied["remove_runtime_locks"], [str(stale_empty)])
-
-            # Even without /proc filtering, non-blocking flock refuses to unlink a held runtime lock.
-            from covey.core import file_lock
-            self.assertFalse(file_lock.remove_stale_runtime_lock(stale_flocked.name, now - 7 * DAY))
-
-        self.assertFalse(stale_empty.exists())
-        self.assertTrue(fresh_empty.exists())
-        self.assertTrue(stale_nonempty.exists())
-        self.assertTrue(stale_open.exists())
-        self.assertTrue(stale_flocked.exists())
-        self.assertTrue(stale_bad_mode.exists())
-        self.assertTrue(live_sock.exists())
-        self.assertTrue(stale_link.is_symlink() and outside.exists())
+        record_lock = self.state / "jobs" / ".locks" / "task-7.json.lock"
+        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(runtime_dir)}):
+            waiting = open_lock(record_lock)  # Opened, not locked yet: SharedFileLock._open_locked between the two.
+            self.addCleanup(os.close, waiting)
+            # Its look at /proc was made before the file was opened.
+            with mock.patch.object(maintenance_rules, "paths_in_use", return_value=set()):
+                maintain(self.state, apply=True, now=time.time() + 10 * DAY)
+            fcntl.flock(waiting, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            next_taker = open_lock(record_lock)
+            self.addCleanup(os.close, next_taker)
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(next_taker, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_the_plan_after_apply_names_only_the_lock_files_removed(self):
         """The log's locks= and maintenance-status.json said how many were planned, held ones too (T1136)."""

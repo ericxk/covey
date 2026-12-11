@@ -1,4 +1,5 @@
 import contextlib
+import errno
 import io
 import json
 import os
@@ -1045,6 +1046,40 @@ class BridgeSideTests(UnifiedCase):
         stub.stop()
         wait_for(self, lambda: not app.runtime.jobs.settling("task-7"))
         self.assertTrue(ended())
+
+    def test_a_watch_whose_look_at_the_disk_fails_for_a_while_keeps_watching_and_runs_the_end_at_the_exit(self):
+        # A stat on the network disk failed with ESTALE, which Path.exists passes on (Python 3.12 ignores only
+        # ENOENT, ENOTDIR, EBADF and ELOOP). Had the watch ended there, the scheduler would free the topic's slot
+        # while the runner ran, and no one would run the runner's end (finish_detached) once it exited.
+        app, ctx, directory, stub = self.running_job(status="running")
+        job = runner_spawn.load_job(json.loads((directory / rd.HANDOFF).read_text())["job"])
+        job.detached_run_dir = directory
+        app.runtime.jobs.register(job)
+        shutdown = self.fast_polling()
+        watcher, returned = self.watching(app, ctx, job)
+        done_file, real_stat, failed = directory / rd.DONE, Path.stat, []
+
+        def stat(path, *args, **kwargs):
+            if Path(path) == done_file and len(failed) < 3:
+                failed.append(True)
+                raise OSError(errno.ESTALE, "Stale file handle", str(path))
+            return real_stat(path, *args, **kwargs)
+
+        ended = lambda: any("task runner ended job=#7" in line for line in self.logs)
+        with mock.patch.object(Path, "stat", stat), \
+                mock.patch.object(type(app.controls), "show_recovery_card", return_value=True) as recovery:
+            watcher.start()
+            wait_for(self, lambda: len(failed) == 3)
+            self.assertTrue(shutdown.wait_rounds("runner-watch", 3))
+            self.assertTrue(watcher.is_alive())  # Still watching: the topic's slot stays taken.
+            self.assertFalse(ended())
+            upsert_job_record(ctx.state_dir, "task-7", status="done")
+            run_files(directory, exit={"status": "finished"})
+            stub.stop()
+            self.assertTrue(returned.wait(10))
+        self.assertTrue(ended())  # Its end ran once the runner exited.
+        recovery.assert_not_called()
+        self.assertTrue(any("watch of job #7" in line and "OSError" in line for line in self.logs))
 
     def test_watch_until_exit_caches_runner_pid_without_rereading_runner_json(self):
         app, ctx, directory, stub = self.running_job(status="running")

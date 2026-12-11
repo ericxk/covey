@@ -755,25 +755,28 @@ class Submission:
         neither read nor written (no ``recent``)."""
         at_home = directory is not None and Path(directory).resolve() == home.resolved(ctx)
         with topic_lock(ctx):
-            with LOCK:
-                if at_home:
-                    binding = devices.Binding(Path(directory), "", "", "")
+            # The workspace is resolved and its directory checked before LOCK (rule 2): every message takes LOCK as it
+            # is submitted, and one workspace whose network disk hangs must not hold them all. The topic lock keeps
+            # this topic's binding in order meanwhile.
+            if at_home:
+                binding = devices.Binding(Path(directory), "", "", "")
+            else:
+                listed = load_config(ctx.state_dir, ctx.default_workdir)["workspaces"].get(name, "")
+                if devices.is_device_value(listed):
+                    # Already checked on the device when the launch card was submitted (app/launch/launch_submit.py): no second
+                    # 5 seconds here. The topic keeps the value; its context the stand-in and the device's directory.
+                    binding = devices.bind_workdir(ctx, listed, strict=False)
                 else:
-                    listed = load_config(ctx.state_dir, ctx.default_workdir)["workspaces"].get(name, "")
-                    if devices.is_device_value(listed):
-                        # Already checked on the device when the launch card was submitted (app/launch/launch_submit.py): no second
-                        # 5 seconds under LOCK. The topic keeps the value; its context the stand-in and the device's directory.
-                        binding = devices.bind_workdir(ctx, listed, strict=False)
-                    else:
-                        name, resolved = resolve_selection(ctx.state_dir, ctx.default_workdir, name)
-                        binding = devices.Binding(directory or resolved, "", "", "")
+                    name, resolved = resolve_selection(ctx.state_dir, ctx.default_workdir, name)
+                    binding = devices.Binding(directory or resolved, "", "", "")
+            with LOCK:
                 if workspace_locked(ctx):
                     return "本话题已经开始，工作区已固定。新任务请在主聊天发送消息。"
                 bind_topic(ctx, name, binding.workdir, stored=binding.value if binding.device else "")
                 if not at_home:
                     touch_workspace(ctx.state_dir, ctx.default_workdir, name)
-                ctx = devices.with_binding(ctx, binding, workspace_name=name,
-                                           sessions_dir=self.harness.store.sessions_dir(binding.workdir))
+            ctx = devices.with_binding(ctx, binding, workspace_name=name,
+                                       sessions_dir=self.harness.store.sessions_dir(binding.workdir))
             if on_bound is not None:
                 on_bound()  # Outside LOCK: it may talk to Feishu.
         after_ack(functools.partial(self.release_waiting, ctx, chat_id))

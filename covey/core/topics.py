@@ -270,16 +270,16 @@ def workspace_locked(ctx) -> bool:
 
 def bind_topic(ctx, name: str, directory: Path, *, stored: str = "") -> None:
     """Fix the topic's workspace. ``stored``: the value to write for a device (``gpu1:/home/me/proj``, core/devices.py
-    ``Binding.value``), with ``directory`` its stand-in; '' for a directory here."""
+    ``Binding.value``), with ``directory`` its stand-in; '' for a directory here. A bound topic is compared by the
+    text it keeps, not by resolving both directories: that is a look at the workspace's disk, and LOCK is held."""
+    value = stored or str(directory)
     with LOCK:
         path = ctx.history_path.parent / "topic.json"
         data = read_json(path)
         # Legacy topics with a session are already bound.
-        if (data.get("workspace_locked") or ctx.session_path.exists()) and (
-            data["workdir"] != stored if stored else Path(data["workdir"]).resolve() != directory.resolve()
-        ):
+        if (data.get("workspace_locked") or ctx.session_path.exists()) and data["workdir"] != value:
             raise ValueError("本话题已绑定工作区，请在其他工作区新开话题")
-        data.update(workspace_name=name, workdir=stored or str(directory), workspace_locked=True)
+        data.update(workspace_name=name, workdir=value, workspace_locked=True)
         write_json(path, data, ensure_ascii=False, indent=2)
 
 

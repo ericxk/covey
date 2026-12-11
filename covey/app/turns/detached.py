@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import agy_tools, file_cache, timing
+from covey.core import agy_tools, file_cache, storage_watch, timing
 from covey.core.procfs import process_alive
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
@@ -82,6 +82,9 @@ GONE_AGAIN = 0.5  # A runner that looked gone is looked at once more this much l
 WATCH_POLL = 0.5  # Poll interval without the live channel, and shutdown check slice with it on.
 WATCH_LIVE_POLL = 4.0  # Fallback poll interval while the live channel signals done, exit and requests.
 WATCH_EXIT_POLL = 0.2  # Short poll once exit.json is present so runner teardown finishes promptly.
+# A look at the run directory that met an OSError (ESTALE, EIO on the network disk) is made again after a pause that
+# doubles from WATCH_POLL up to this, for as long as it fails: watch_until_exit never ends by it.
+WATCH_ERROR_MAX = 30.0
 _DEFAULT_HERE = here
 ENDS = "turn-ends"  # <state>/turn-ends/<job>.json: a job handed to a task runner whose end no Bridge has run yet.
 ENDS_KEPT = 24 * 3600  # A runner that ended longer ago than this at a start has its end dropped, not run.
@@ -210,20 +213,36 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
     signals = live.waiter(Path(directory).name)  # Its done, exit and requests at once, with the 本机实时通道 on.
     cached = None
     woken = False
+    failures = 0  # Looks in a row that met an OSError.
     try:
         while True:
-            alive_now, cached = _watch_alive(directory, cached)
-            if not alive_now:
-                break
-            serve_requests(gateway, app, job, ctx, directory)
-            if release and job_done(ctx, job, directory):
+            try:
+                alive_now, cached = _watch_alive(directory, cached)
+                serve_requests(gateway, app, job, ctx, directory)  # Once more after it exited, too.
+                if not alive_now:
+                    return True
+                done = release and job_done(ctx, job, directory)
+                exiting = (not done and signals is not None and (not release or woken)
+                           and (Path(directory) / EXIT).exists())
+            except OSError as exc:
+                # The network disk failed a stat or an unlink for a moment (Path.exists passes ESTALE and EIO on). The
+                # runner may still run: ending the watch here would free its topic's slot (core/scheduler.py execute)
+                # and leave its end to no one (finish_detached), so it is looked at again, however long that takes.
+                failures += 1
+                pause = min(WATCH_ERROR_MAX, WATCH_POLL * 2 ** (failures - 1))
+                app.runtime.log(f"task runner watch of job #{job.job_id} failed ({failures} in a row): "
+                                f"{storage_watch.reason(exc)}; looked at again in {pause:g} s")
+                if gateway.runtime.shutdown.wait(pause):
+                    return False
+                continue
+            failures = 0
+            if done:
                 release_done(gateway, app, job, ctx, directory)
                 return False  # The topic's next task starts while this runner uploads.
             if signals is None:
                 if gateway.runtime.shutdown.wait(WATCH_POLL):
                     return False
                 continue
-            exiting = (not release or woken) and (Path(directory) / EXIT).exists()
             interval = WATCH_EXIT_POLL if exiting else WATCH_LIVE_POLL
             woken = False
             deadline = time.monotonic() + interval
@@ -239,8 +258,6 @@ def watch_until_exit(gateway, app, job, ctx, directory: Path, *, release=False) 
                     break
                 if gateway.runtime.shutdown.is_set():
                     return False
-        serve_requests(gateway, app, job, ctx, directory)
-        return True
     finally:
         live.forget_waiter(Path(directory).name, signals)
 
