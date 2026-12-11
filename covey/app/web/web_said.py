@@ -276,9 +276,8 @@ def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root
     body = str(raw_body or "")
     message_id = str(row.get("message_id") or "")
     text = body.lstrip()
-    override_head = night_auto_advance.override_notice()
-    if text.startswith(override_head):
-        text = text[len(override_head):].lstrip("\n")
+    override_head = next((head for head in night_auto_advance.OVERRIDE_NOTICES if text.startswith(head)), "")
+    text = text[len(override_head):].lstrip("\n") if override_head else text
     out = {"by": "owner"}
     special = True
     if text.startswith(ANSWER_START):
@@ -341,7 +340,7 @@ def answer_view(text, record) -> dict:
             for note in LEAD_NOTES + BUTLER_NOTES:
                 words = words.replace(note, "")
             words = "\n".join(line for line in words.split("\n")
-                              if not line.strip().startswith(night_auto_advance.NOTE_PREFIX)).strip()
+                              if not line.strip().startswith(night_auto_advance.NOTE_PREFIXES)).strip()
             if words:
                 notes.append(words)
     out = {"by": answered_by(text, record)}
@@ -363,7 +362,7 @@ def answered_by(text, record) -> str:
     """Who answered: night auto-advance, the lead (the question triage, app/project/triage.py), the butler
     (question_answer, on the owner's words), or the owner; the question record says it when there is one, else the note."""
     record = record or {}
-    if night_auto_advance.auto_answered(record) or night_auto_advance.NOTE_PREFIX in str(text or ""):
+    if night_auto_advance.auto_answered(record) or any(head in str(text or "") for head in night_auto_advance.NOTE_PREFIXES):
         return "auto"
     event = str(record.get("answer_event") or "")
     if triage.state(record) == triage.ANSWERED or event.startswith("lead-") or any(note in text for note in LEAD_NOTES):
@@ -380,9 +379,8 @@ def answer_record(row, questions, taken=None):
     from covey.core.state import epoch_seconds
 
     text = str(row.get("content") or "").lstrip()
-    override_head = night_auto_advance.override_notice()
-    if text.startswith(override_head):
-        text = text[len(override_head):].lstrip("\n")
+    override_head = next((head for head in night_auto_advance.OVERRIDE_NOTICES if text.startswith(head)), "")
+    text = text[len(override_head):].lstrip("\n") if override_head else text
     if text.startswith(ANSWER_START):
         first = text[len(ANSWER_START):].lstrip("\n").split("\n", 1)[0].strip()
     elif text.startswith(FEEDBACK_START):

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 from covey.cards.launch_config import DEFAULT, Setting, harness_setting, known, tier_rows
 from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
-from covey.core.butler_settings import NIGHT_AUTO_MINUTES, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
+from covey.core import night_auto_advance
+from covey.core.butler_settings import (BUSY_WAIT_MINUTES, MAX_PER_TOPIC, NIGHT_AUTO_MINUTES, REPLY_DOCS,
+                                        SUBAGENTS as SUBAGENT_MODES)
 
 ENABLE = 'bridge_main_enable'  # Retired (MODE_KINDS): an older card's 开启/关闭 of the butler and the mode's 确定改.
 MODEL = 'bridge_main_model'
@@ -33,6 +35,12 @@ DIGEST_TIMES = 'bridge_main_digest_times'
 QUIET_HOURS = 'bridge_main_quiet_hours'
 AUTO_UPGRADE = 'bridge_main_auto_upgrade'
 NIGHT_AUTO_ADVANCE = 'bridge_main_night_auto_advance'  # 夜间自动推进 (core/night_auto_advance.py): 'off' or its minutes.
+# 托管模式 (core/night_auto_advance.py): the mode row (``switch``: manual, night, or a busy span: busy_2h, busy_4h, busy_today),
+# 忙碌托管's wait in minutes, and how many cards of one topic may go on by themselves in one window (1..3).
+AUTONOMY_MODE = 'bridge_main_autonomy_mode'
+BUSY_WAIT = 'bridge_main_busy_wait'
+AUTO_CAP = 'bridge_main_auto_max_per_topic'
+AUTONOMY_KINDS = frozenset({AUTONOMY_MODE, BUSY_WAIT, AUTO_CAP})
 # Optional backup scheduler model for butler and project leads (default off).
 BACKUP_HARNESS = 'bridge_main_backup_harness'
 BACKUP_PROVIDER = 'bridge_main_backup_provider'
@@ -197,13 +205,52 @@ def quiet_hours_setting(settings):
 NIGHT_AUTO_CHOICES = (('off', '关闭（默认）'), *((str(n), f'{n} 分钟没人回就按推荐项继续') for n in NIGHT_AUTO_MINUTES))
 
 
-def night_auto_advance_setting(settings):
+def night_auto_advance_setting(settings, now):
     """夜间自动推进 row for web settings: off, or how many minutes a question card that allows it waits in the 夜间免打扰 hours;
-    a value a newer release or a hand edit wrote is kept."""
-    minutes = settings.night_auto_advance or 0
+    a value a newer release or a hand edit wrote is kept. On while 夜间托管's part is on at ``now`` (core/night_auto_advance.py
+    ``night_on``: its own mode, or 忙碌托管 that returns to it), whatever ``night_auto_advance`` alone says."""
+    minutes = night_auto_advance.night_minutes(settings) if night_auto_advance.night_on(settings, now) else 0
     current = str(minutes) if minutes else 'off'
     return Setting('night_auto_advance', '夜间自动推进', NIGHT_AUTO_ADVANCE, current,
                    known(list(NIGHT_AUTO_CHOICES), current, f'{minutes} 分钟没人回就按推荐项继续'))
+
+
+AUTONOMY_CHOICES = (('manual', '严格手动（默认）'), ('night', '夜间托管'), ('busy_2h', '忙碌 2 小时'),
+                    ('busy_4h', '忙碌 4 小时'), ('busy_today', '忙碌到今天结束'))
+
+
+def autonomy_words(settings, now):
+    """The 托管模式 at ``now`` in one line: "严格手动", "夜间托管", "忙碌托管中，到 16:00 回到夜间托管"."""
+    current = night_auto_advance.mode(settings, now)
+    if current != night_auto_advance.BUSY:
+        return night_auto_advance.MODE_NAMES[current]
+    back = night_auto_advance.MODE_NAMES[settings.busy_return_mode]
+    return f'忙碌托管中，到 {night_auto_advance.clock(settings.busy_until)} 回到{back}'
+
+
+def autonomy_setting(settings, now):
+    """托管模式 row for web settings: 严格手动, 夜间托管, or 忙碌托管 for a while; under 忙碌托管 its current value is ``busy``
+    (picking it again changes nothing), shown with when it is over."""
+    current = night_auto_advance.mode(settings, now)
+    return Setting('autonomy', '托管模式', AUTONOMY_MODE, current,
+                   known(list(AUTONOMY_CHOICES), current, autonomy_words(settings, now)))
+
+
+def busy_wait_setting(settings):
+    """忙碌托管's wait row: how many minutes a card waits before it goes on; a hand-written value is kept."""
+    minutes = night_auto_advance.busy_minutes(settings)
+    choices = [(str(n), f'{n} 分钟没人回就按推荐项继续' + ('（默认）' if n == night_auto_advance.BUSY_WAIT_DEFAULT else ''))
+               for n in BUSY_WAIT_MINUTES]
+    return Setting('busy_wait', '忙碌托管等待', BUSY_WAIT, str(minutes),
+                   known(choices, str(minutes), f'{minutes} 分钟没人回就按推荐项继续'))
+
+
+def auto_cap_setting(settings):
+    """How many cards of one topic may go on by themselves in one night or one 忙碌托管."""
+    cap = night_auto_advance.cap(settings)
+    choices = [(str(n), f'每个话题每段最多 {n} 次' + ('（默认）' if n == night_auto_advance.MAX_PER_TOPIC_DEFAULT else ''))
+               for n in MAX_PER_TOPIC]
+    return Setting('auto_cap', '单话题上限', AUTO_CAP, str(cap), known(choices, str(cap), f'每个话题每段最多 {cap} 次'))
 
 
 def auto_upgrade_setting(settings):

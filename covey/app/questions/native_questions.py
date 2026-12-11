@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import butler, butler_settings, memory_words, night_auto_advance, quiet_hours
+from covey.core import butler, butler_settings, memory_words, night_auto_advance
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
@@ -190,12 +190,12 @@ class NativeQuestions:
                 and not butler.is_butler_topic(job.topic_id, job.chat_id)):
             # 夜间自动推进: the settings read only for a card the asking turn allowed to go on by itself.
             loaded = butler_settings.load(ctx.state_dir)
-            active = quiet_hours.bounds(record["created_at"], settings=loaded)
+            active = night_auto_advance.window(loaded, record["created_at"])
             window_count = 0
-            if active is not None and night_auto_advance.minutes(loaded):
+            if active is not None:
                 past = [row for _, row in directory_store(ctx.state_dir / "questions").query(
                     topic_id=job.topic_id, status="answered", readonly=True)]
-                window_count = night_auto_advance.topic_window_count(past, job.topic_id, active[0], active[1])
+                window_count = night_auto_advance.topic_window_count(past, job.topic_id, active.start, active.end)
             record.update(night_auto_advance.stamp(record, loaded, record["created_at"], window_count=window_count))
         pause_question = (not defer_question and record["blocking"] and rpc is not None
             and not getattr(rpc, "native_blocking_questions", False)

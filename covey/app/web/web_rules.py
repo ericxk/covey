@@ -18,7 +18,8 @@ from covey.app.launch_models import available_models, provider_name
 from covey.core.menu_choice import (budget_effort, butler_harnesses, default_entry, entry_of, explicit,
                                     model_provider, models_of, plain_budget, tiers)
 from covey.app.butler.butler_model_choice import resolve
-from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE,
+from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_CAP, AUTO_UPGRADE,
+                                       AUTONOMY_KINDS, AUTONOMY_MODE, BUSY_WAIT,
                                        BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_OFF, BACKUP_PROVIDER,
                                        COMPACT, DIGEST_TIMES, EFFORT, HARNESS, MODE_KINDS, MODEL, NIGHT_AUTO_ADVANCE,
                                        MODEL_FOLLOW, NOTE_LENGTH, PROVIDER, QUIET_HOURS,
@@ -26,7 +27,7 @@ from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSI
                                        TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
                                        CLAUDE, follow_text, LEAD_KINDS)
 from covey.cards.launch_config import effort_choices
-from covey.core import butler, butler_settings, projects
+from covey.core import butler, butler_settings, night_auto_advance, projects
 from covey.core.providers import provider_of
 from covey.core.butler_settings import FallbackChoice, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import read_object
@@ -67,6 +68,15 @@ WHEN_AUTO_UPGRADE = '立即生效，按北京时间每天空闲时检查并自�
 WHEN_NIGHT_AUTO = '之后夜间免打扰时段里新发的问题卡生效；关掉立即生效'
 SAVED_NIGHT_AUTO = '已保存：夜间自动推进已更新，之后夜里新发的问题卡照这个来。'
 SAVED_AUTO_UPGRADE = '已保存：定时自动升级时间已更新，立即生效。'
+# 托管模式 (core/night_auto_advance.py): a mode stamps the cards asked after the change; one turned off or over stops the stamped
+# ones too. Its wait and its cap count from the next card.
+WHEN_AUTONOMY = '之后新发的问题卡照新模式；回到严格手动立即生效，忙碌托管到点自动回到开启前的模式'
+SAVED_AUTONOMY = '已保存：托管模式已更新，之后新发的问题卡照这个来。'
+WHEN_AUTONOMY_ROW = '之后新发的问题卡生效'
+SAVED_AUTONOMY_ROW = '已保存：之后新发的问题卡照这个来。'
+# 夜间自动推进's own row while 忙碌托管 is on: it changes only the mode 忙碌托管 returns to (night_auto_advance.py night_switch).
+WHEN_NIGHT_AUTO_BUSY = '忙碌托管开着：这里只改它到点后回到的档'
+SAVED_NIGHT_AUTO_BUSY = '已保存：忙碌托管到点后照这个来，忙碌托管开着时不变。'
 WHEN_SUBAGENTS_ROLES = '用 Claude Code 的话题、管家和负责人下一轮起生效'
 SAVED_SUBAGENTS = '已保存：用 Claude Code 的话题和管家下一轮起照这个来。'
 SAVED_SUBAGENTS_ROLES = '已保存：用 Claude Code 的话题、管家和负责人下一轮起照这个来。'
@@ -185,6 +195,8 @@ def takes_effect(kind):
         return WHEN_AUTO_UPGRADE
     if kind == NIGHT_AUTO_ADVANCE:
         return WHEN_NIGHT_AUTO
+    if kind in AUTONOMY_KINDS:
+        return WHEN_AUTONOMY if kind == AUTONOMY_MODE else WHEN_AUTONOMY_ROW
     if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
         return WHEN_ASSIST
     if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
@@ -213,6 +225,8 @@ def saved_notice(kind):
         return SAVED_AUTO_UPGRADE
     if kind == NIGHT_AUTO_ADVANCE:
         return SAVED_NIGHT_AUTO
+    if kind in AUTONOMY_KINDS:
+        return SAVED_AUTONOMY if kind == AUTONOMY_MODE else SAVED_AUTONOMY_ROW
     if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
         return SAVED_BACKUP
     scope = ROW_CHANGES.get(kind, (None,))[0]
@@ -243,13 +257,29 @@ ROW_CHANGES = {
         {'quiet_hours': val} if (val := butler_settings.parse_quiet_hours(option)) is not None else None)),
     AUTO_UPGRADE: (TOPIC, lambda rows, choices, option, state_dir: (
         {'auto_upgrade': val} if (val := butler_settings.parse_auto_upgrade(option)) is not None else None)),
-    NIGHT_AUTO_ADVANCE: (TOPIC, lambda rows, choices, option, state_dir: (
-        {'night_auto_advance': val} if (val := butler_settings.parse_night_auto_advance(option)) is not None else None)),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
     BACKUP_PROVIDER: (BACKUP_SCOPE, pick_provider), BACKUP_MODEL: (BACKUP_SCOPE, pick_model),
     BACKUP_EFFORT: (BACKUP_SCOPE, pick_effort),
 }
+
+
+def autonomy_changes(saved, kind, option, now):
+    """The settings fields a choice on 托管模式's rows or 夜间自动推进's own (its minutes) sets at ``now``, from the settings
+    ``saved``: what they set depends on the mode now (core/night_auto_advance.py ``switch``, ``night_switch``), so the page's
+    write works them out under the settings' lock from the file as it is then (app/web/web_settings.py ``apply_autonomy``),
+    never from a read that 忙碌托管's end (the watcher's write) went past. {} for none, None for a choice not offered."""
+    if kind == AUTONOMY_MODE:
+        return night_auto_advance.switch(saved, option, now)
+    if kind == NIGHT_AUTO_ADVANCE:
+        minutes = butler_settings.parse_night_auto_advance(option)
+        return None if minutes is None else night_auto_advance.night_switch(saved, minutes, now)
+    field, parse = {BUSY_WAIT: ('busy_wait_minutes', butler_settings.parse_busy_wait),
+                    AUTO_CAP: ('max_per_topic', butler_settings.parse_max_per_topic)}[kind]
+    value = parse(option)
+    if value is None:
+        return None
+    return {} if getattr(saved, field) == value else {field: value}
 
 
 def assist_pick(saved, picked, choices):

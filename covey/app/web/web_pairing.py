@@ -449,15 +449,17 @@ def lesser(row, state, closed_by) -> dict:
     """What the page needs of 不处理 beside 提交回答 (data contract v20, v29; cards/question_cards.py aside_offered): ``extras`` whether
     it can be clicked on an open question, ``restorable`` whether a question set aside (``closed_by`` set_aside) can still be opened
     again (its topic's next turn has not taken it), ``delegatable`` whether low-risk one-click delegation is allowed, and the
-    night auto-advance hint/holdable state when present."""
+    auto-advance hint, holdable state and the mode it was stamped in (``auto_advance_mode``: night or busy) when present."""
     out = {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside",
            "delegatable": bool(state == "open" and delegate_offered(row))}
     if state == "open":
         hint = night_auto_advance.hint(row)
         if hint:
             out["auto_advance_hint"] = hint
-        if night_auto_advance.plan(row) is not None:
+        found = night_auto_advance.plan(row)
+        if found is not None:
             out["auto_advance_holdable"] = True
+            out["auto_advance_mode"] = night_auto_advance.stamped_mode(found)  # night or busy: the page's line says which.
     return out
 
 
@@ -530,6 +532,8 @@ SETTLED_WORDS = {
     "set_aside": "这组问题你已{where}选择暂不处理（{at}）。如需回答，请先点击撤销，或直接在本话题发送消息。",
     "lead": "专项负责人已代答（{at}）：{answer}。如需修改，请直接在本话题发送消息。",
     "night_auto": "此题夜里没人回，已在 {at} 按推荐项自动推进：{answer}。这不算你同意；如需调整，请直接在本话题发送消息。",
+    # Not a ``closed_by`` (a card 忙碌托管 answered is closed_by night_auto too): its words only (``settled_words``).
+    "busy_auto": "此题忙碌托管期间没人回，已在 {at} 按推荐项自动推进：{answer}。这不算你同意；如需调整，请直接在本话题发送消息。",
     "superseded": "这组问题已收起：话题已提出新问题（{at}），请回答最新一组。",
     "stale": "此题已超时自动关闭（{at}）。如需继续，请直接在本话题发送消息。",
     "switched": "话题已更换配置，此题已作废（{at}）。请直接在本话题向新模型发送消息。",
@@ -553,4 +557,6 @@ def settled_words(row, records=(), rows=()) -> str:
     when = time.strftime("%m-%d %H:%M", time.localtime(at)) if at else "时间不详"
     answer = "；".join(each["choice"] for each in answer_rows(row) if each["choice"] != NOT_ANSWERED) or "（没有选项）"
     where = "在网页上" if str(row.get("answer_event") or row.get("set_aside_event") or "").startswith(WEB_EVENT) else "在飞书里"
+    if how == "night_auto" and night_auto_advance.stamped_mode(night_auto_advance.plan(row)) == night_auto_advance.BUSY:
+        how = "busy_auto"
     return SETTLED_WORDS.get(how, SETTLED_WORDS["cancelled"]).format(at=when, answer=answer[:200], where=where)

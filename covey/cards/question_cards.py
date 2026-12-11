@@ -566,7 +566,7 @@ def _question_form(record, token, tags="", headed=False, compact=0):
     if triage.state(record) == triage.ESCALATED and triage.of(record).get("why"):
         elements.extend(lead_notes(record))
     if record.get(night_auto_advance.OVERRIDE_OF):
-        elements.append(note("原夜间自动推进已撤回，请重新选择；提交后将先核查已做改动再继续"))
+        elements.append(note("原自动推进已撤回，请重新选择；提交后将先核查已做改动再继续"))
     if night_auto_advance.hint(record):  # From the record alone: a repaint reads no file for it.
         elements.append(note(night_auto_advance.hint(record)))
     draft = {**(record.get(FORM_FIELDS) if isinstance(record.get(FORM_FIELDS), dict) else {}),
@@ -1113,14 +1113,12 @@ def settled_line(record):
             answer = f"{_you(record)}选了「{DELEGATE_LABEL}」"
         elif night_auto_advance.auto_answered(record):
             ctrl = night_auto_advance.control(record)
-            if ctrl.get("overridden_at"):
-                answer = "原夜间自动推进已撤回，已发新卡改选"
-            elif ctrl.get("stopped_at"):
-                answer = "已停掉夜间自动推进"
+            if any(ctrl.get(key) for key in ("overridden_at", "stopped_at")):  # 改选 or 停下来 said instead of the pick.
+                answer = night_auto_advance.settled_title_phrase(record)
             else:
                 given = " / ".join(" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                                    for q in record["questions"])
-                answer = f"{night_auto_advance.SETTLED}：选了「{compact_text(given, ANSWER_LINE_CHARS)}」"
+                answer = f"{night_auto_advance.settled(record)}：选了「{compact_text(given, ANSWER_LINE_CHARS)}」"
         else:
             given = [" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                      for q in record["questions"]]

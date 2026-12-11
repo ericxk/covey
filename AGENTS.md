@@ -597,7 +597,7 @@
 | `core/model_names.py` | How model ids read: a readable name from an id, the budget a preset id ends with and where a budget ranks |
 | `core/model_policy.py` | Bounded model safety metadata and user-facing stop reasons |
 | `core/model_settings.py` | Persisted model defaults with per-job configuration snapshots |
-| `core/night_auto_advance.py` | 夜间自动推进: a topic's question card nobody answers in the quiet hours goes on with its recommended options once … |
+| `core/night_auto_advance.py` | 夜间自动推进: a topic's question card nobody answers goes on with its recommended options once the owner's wait is … |
 | `core/node_agent.py` | The Node: the program that stays on a device (and on the hub itself) and keeps one connection to its hub |
 | `core/node_rules.py` | The rules that turn a node's samples into alerts, as pure functions |
 | `core/nodes.py` | Nodes (节点): the machines that keep a connection to this hub, the hub itself included, and what they report |

@@ -3,6 +3,7 @@ a card whose every question the asking turn marked ``night_auto`` and that is sa
 its recommended options, as the Bridge's answer (never the owner's word, decision or approval)."""
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import tempfile
@@ -15,7 +16,7 @@ from covey.app import answers
 from covey.app.answers import AUTO, AnswerBy, answer_message, continuation_source, submitted_answer
 from covey.app.panels import digest as digest_panel
 from covey.app.panels.night_auto_advance import NightAutoAdvance
-from covey.app.web import web_pairing, web_said
+from covey.app.web import web_pairing, web_rules, web_said
 from covey.cards import digest as digest_cards, settings_rows
 from covey.cards.question_cards import (HOLD_AUTO_KIND, OVERRIDE_AUTO_KIND, STOP_AUTO_KIND, question_card,
                                         question_element, settled_buttons, settled_line, settled_summary, settled_title)
@@ -60,6 +61,9 @@ class RulesTest(unittest.TestCase):
             "free text": allowed(options=[]),
             "no recommended": allowed(options=[{"label": "CSV"}, {"label": "JSON"}]),
             "two recommended": allowed(options=[{"label": "CSV（推荐）"}, {"label": "JSON（推荐）"}]),
+            # A multiple choice is the owner's to pick, even with one option marked 推荐.
+            "multiple choice": allowed(multiple=True),
+            "multiSelect": allowed(multiSelect=True, options=[{"label": "CSV（推荐）"}, {"label": "JSON（推荐）"}]),
         }
         for name, question in refused.items():
             with self.subTest(name):
@@ -77,7 +81,7 @@ class RulesTest(unittest.TestCase):
 
     def test_a_card_is_stamped_only_in_the_quiet_hours_with_the_setting_on_and_time_left(self):
         stamped = night.stamp(record(), ON, NIGHT)
-        self.assertEqual(stamped, {"auto_advance": {"at": NIGHT + 600, "wait": 600, "until": END}})
+        self.assertEqual(stamped, {"auto_advance": {"at": NIGHT + 600, "wait": 600, "until": END, "mode": "night"}})
         self.assertEqual(night.stamp(record(), butler_settings.Settings(quiet_hours="22:00-09:00"), NIGHT), {})  # Never set.
         self.assertEqual(night.stamp(record(), butler_settings.Settings(quiet_hours="22:00-09:00", night_auto_advance=0), NIGHT), {})
         self.assertEqual(night.stamp(record(), ON, DAY), {})
@@ -340,12 +344,15 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         )
         self.assertIsNotNone(day_win)
         self.assertEqual(day_win[1] - day_win[0], 5 * 3600)
-        self.assertEqual(night.stamp(record(), ON, NIGHT, window_count=1), {})
+        self.assertTrue(night.stamp(record(), ON, NIGHT, window_count=1))  # Two a night by default.
+        self.assertEqual(night.stamp(record(), ON, NIGHT, window_count=2), {})
+        self.assertEqual(night.stamp(record(), dataclasses.replace(ON, max_per_topic=1), NIGHT, window_count=1), {})
 
-    def test_watcher_enforces_one_auto_advance_per_topic_per_night(self):
+    def test_watcher_enforces_the_owners_cap_of_one_per_topic_per_night(self):
         p1, _ = self.save("a" * 16)
         p2, _ = self.save("c" * 16)
-        write_json(self.ctx_topic.state_dir / butler_settings.FILE, {"quiet_hours": "22:00-09:00", "night_auto_advance": 10})
+        write_json(self.ctx_topic.state_dir / butler_settings.FILE,
+                   {"quiet_hours": "22:00-09:00", "night_auto_advance": 10, "max_per_topic": 1})
         topics = SimpleNamespace(target=lambda state, topic, chat: (self.app, self.ctx_topic, {"chat_id": chat}))
         watcher = NightAutoAdvance(self.app.runtime, topics)
         acted = watcher.tick(SimpleNamespace(state_dir=self.ctx_topic.state_dir), now=NIGHT + 600)
@@ -366,10 +373,10 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         held = json.loads(path.read_text(encoding="utf-8"))
         self.assertTrue(held[night.HELD])
         self.assertNotIn("auto_advance", held)
-        self.assertIn("已暂停本题夜间自动推进", night.hint(held))
+        self.assertIn("已暂停本题自动推进", night.hint(held))
         self.assertNotIn(HOLD_AUTO_KIND, json.dumps(question_card(held, "T70"), ensure_ascii=False))
         item = web_pairing.question(held, self.ctx_topic.topic_id, 1)
-        self.assertIn("已暂停本题夜间自动推进", item["auto_advance_hint"])
+        self.assertIn("已暂停本题自动推进", item["auto_advance_hint"])
         self.assertNotIn("auto_advance_holdable", item)
 
         # Auto-answered card offers 停下来 + 改选, and supports both controls cleanly.
@@ -425,9 +432,366 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         collected = digest_panel.collect(self.ctx_topic.state_dir, "oc_chat", END + 1800, NIGHT - 3600, END + 1800)
         self.assertEqual(len(collected.get("auto_advanced") or []), 1)
         self.assertEqual(collected["auto_advanced"][0]["pick"], "CSV（推荐）")
-        card = digest_cards.digest_card(collected)
-        self.assertIn("夜间自动推进", json.dumps(card, ensure_ascii=False))
-        self.assertIn("CSV（推荐）", digest_cards.digest_text(collected))
+        card = json.dumps(digest_cards.digest_card(collected), ensure_ascii=False)
+        self.assertIn("**自动推进**", card)
+        self.assertIn("夜里按推荐选了「CSV（推荐）」", card)
+        self.assertIn("夜里按推荐选了「CSV（推荐）」", digest_cards.digest_text(collected))
+
+
+# 忙碌托管 on from 13:50 until 16:00 (Asia/Shanghai), back to 夜间托管 then; its cards wait 5 minutes.
+BUSY_UNTIL = DAY + 2 * 3600
+BUSY = butler_settings.Settings(quiet_hours="22:00-09:00", night_auto_advance=10, autonomy_mode="busy", busy_since=DAY - 600,
+                                busy_until=BUSY_UNTIL, busy_return_mode="night", busy_wait_minutes=5)
+
+
+class AutonomyModeTest(unittest.TestCase):
+    """托管模式 (core/night_auto_advance.py ``mode``, ``switch``, ``expired``): one field in main-thread.json, read from an older file's
+    ``night_auto_advance`` when it has none; 忙碌托管 is on for a while, day or night, then back to the mode it was turned on from."""
+
+    def test_an_older_file_reads_as_the_mode_it_meant_and_the_mode_field_wins(self):
+        self.assertEqual(night.mode(butler_settings.from_json({}), DAY), night.MANUAL)
+        self.assertEqual(night.mode(butler_settings.from_json({"night_auto_advance": 0}), NIGHT), night.MANUAL)
+        self.assertEqual(night.mode(butler_settings.from_json({"night_auto_advance": 10}), NIGHT), night.NIGHT)
+        # A hand edit that disagrees: the mode field is the one source.
+        self.assertEqual(night.mode(butler_settings.from_json({"autonomy_mode": "manual", "night_auto_advance": 10}), NIGHT),
+                         night.MANUAL)
+        self.assertEqual(night.mode(butler_settings.from_json({"autonomy_mode": "bogus", "night_auto_advance": 10}), NIGHT),
+                         night.NIGHT)
+        self.assertFalse(night.on(butler_settings.Settings(), DAY))
+        self.assertTrue(night.on(ON, DAY))  # 夜间托管's turns are told all day, as before.
+
+    def test_the_file_keeps_only_what_was_set_and_busy_fields_only_while_busy(self):
+        data = butler_settings.to_json(butler_settings.Settings())
+        for key in ("autonomy_mode", "busy_until", "busy_since", "busy_return_mode", "busy_wait_minutes", "max_per_topic"):
+            self.assertNotIn(key, data)
+        data = butler_settings.to_json(BUSY)
+        self.assertEqual((data["autonomy_mode"], data["busy_until"], data["busy_return_mode"], data["busy_wait_minutes"]),
+                         ("busy", BUSY_UNTIL, "night", 5))
+        self.assertEqual(butler_settings.from_json(data), BUSY)
+        back = dataclasses.replace(BUSY, autonomy_mode="night", busy_until=0.0, busy_since=0.0)
+        self.assertNotIn("busy_until", butler_settings.to_json(back))
+        # busy fields of a file that is not busy are not read.
+        self.assertEqual(butler_settings.from_json({"autonomy_mode": "night", "busy_until": BUSY_UNTIL}).busy_until, 0.0)
+        for raw, want in ((1, 1), ("3", 3), (0, None), (4, None), (True, None), ("x", None)):
+            with self.subTest(cap=raw):
+                self.assertEqual(butler_settings.parse_max_per_topic(raw), want)
+        for raw, want in ((5, 5), ("10", 10), ("off", None), (0, None), (False, None), (999, None)):
+            with self.subTest(wait=raw):
+                self.assertEqual(butler_settings.parse_busy_wait(raw), want)
+
+    def test_switching_modes_sets_the_fields_together(self):
+        manual = butler_settings.Settings()
+        on = night.switch(manual, "busy_2h", DAY)
+        self.assertEqual(on, {"autonomy_mode": "busy", "busy_until": DAY + 7200, "busy_since": DAY, "busy_return_mode": "manual"})
+        self.assertEqual(night.switch(ON, "busy_4h", DAY)["busy_return_mode"], "night")
+        self.assertEqual(night.switch(ON, "busy_today", DAY)["busy_until"],
+                         datetime.datetime(2026, 12, 12, 0, 0, tzinfo=ZONE).timestamp())
+        # Already busy: only its end moves; its start and the mode it returns to stay.
+        self.assertEqual(night.switch(BUSY, "busy_4h", DAY), {"busy_until": DAY + 4 * 3600})
+        self.assertEqual(night.switch(BUSY, "busy", DAY), {})
+        self.assertIsNone(night.switch(ON, "busy", DAY))
+        self.assertIsNone(night.switch(ON, "always", DAY))
+        # 严格手动 writes the old field 0, so an older release reading the file never goes on either.
+        self.assertEqual(night.switch(BUSY, "manual", DAY),
+                         {"autonomy_mode": "manual", "night_auto_advance": 0, "busy_until": 0.0, "busy_since": 0.0})
+        self.assertEqual(night.switch(manual, "night", DAY), {"autonomy_mode": "night", "night_auto_advance": 10})
+        self.assertEqual(night.switch(dataclasses.replace(ON, autonomy_mode="night"), "night", DAY), {})
+        # 夜间自动推进's own row: under 忙碌托管 it changes what it returns to, else the mode.
+        self.assertEqual(night.night_switch(BUSY, 0, DAY), {"night_auto_advance": 0, "busy_return_mode": "manual"})
+        self.assertEqual(night.night_switch(manual, 20, DAY), {"night_auto_advance": 20, "autonomy_mode": "night"})
+
+    def test_busy_falls_back_to_the_mode_it_was_turned_on_from_once_over(self):
+        self.assertEqual(night.mode(BUSY, BUSY_UNTIL - 1), night.BUSY)
+        self.assertEqual(night.mode(BUSY, BUSY_UNTIL), night.NIGHT)  # Before the watcher writes it back too.
+        self.assertEqual(night.expired(BUSY, BUSY_UNTIL - 1), {})
+        self.assertEqual(night.expired(BUSY, BUSY_UNTIL), {"autonomy_mode": "night", "busy_until": 0.0, "busy_since": 0.0})
+        self.assertEqual(night.expired(ON, BUSY_UNTIL), {})
+        manual_after = dataclasses.replace(BUSY, busy_return_mode="manual")
+        self.assertEqual(night.mode(manual_after, BUSY_UNTIL + 60), night.MANUAL)
+        self.assertFalse(night.on(manual_after, BUSY_UNTIL + 60))
+
+    def test_busy_stamps_by_day_with_its_own_wait_and_end(self):
+        stamped = night.stamp(record(created_at=DAY), BUSY, DAY)
+        self.assertEqual(stamped, {"auto_advance": {"at": DAY + 300, "wait": 300, "until": BUSY_UNTIL, "mode": "busy"}})
+        self.assertEqual(night.stamp(record(), BUSY, BUSY_UNTIL - 200), {})  # Its wait would run past 忙碌托管's end.
+        self.assertEqual(night.stamp(record(), ON, DAY), {})  # 夜间托管 by day: none.
+        self.assertEqual(night.stamp(record(), dataclasses.replace(BUSY, autonomy_mode="manual"), DAY), {})
+        found = night.window(BUSY, DAY)
+        self.assertEqual((found.mode, found.start, found.end, found.wait), ("busy", DAY - 600, BUSY_UNTIL, 300))
+        self.assertTrue(night.stamp(record(), BUSY, DAY, window_count=1))
+        self.assertEqual(night.stamp(record(), BUSY, DAY, window_count=2), {})
+
+    def test_a_busy_card_goes_on_only_while_busy_and_a_night_card_only_while_the_night_part_is_on(self):
+        busy_card = {**record(question_message_id="om_q"), **night.stamp(record(), BUSY, DAY)}
+        self.assertEqual(night.verdict(busy_card, BUSY, DAY + 60), night.WAIT)
+        self.assertEqual(night.verdict(busy_card, BUSY, DAY + 300), night.DUE)
+        self.assertEqual(night.verdict(busy_card, dataclasses.replace(BUSY, autonomy_mode="night"), DAY + 300), "忙碌托管已结束")
+        self.assertEqual(night.verdict(busy_card, BUSY, BUSY_UNTIL), "忙碌托管已结束")
+        night_card = {**record(question_message_id="om_q"), **night.stamp(record(), ON, NIGHT)}
+        busy_at_night = dataclasses.replace(BUSY, busy_since=NIGHT + 60, busy_until=NIGHT + 7200)
+        self.assertEqual(night.verdict(night_card, busy_at_night, NIGHT + 600), night.DUE)  # Busy returns to 夜间托管.
+        self.assertNotIn(night.verdict(night_card, dataclasses.replace(busy_at_night, busy_return_mode="manual"), NIGHT + 600),
+                         (night.DUE, night.WAIT))
+
+
+class BusyGuardrailsTest(unittest.TestCase):
+    """The same allow list in 忙碌托管 as at night, never wider: only a single choice of kind other with one 推荐; the five kinds,
+    owner_asked, blocked and what is never done unattended are the owner's whatever the turn marked."""
+
+    def test_only_a_safe_single_choice_goes_on_under_busy(self):
+        self.assertTrue(night.stamp(record(), BUSY, DAY))
+        held = {
+            "deploy": allowed(kind="deploy"), "delete": allowed(kind="delete"), "spend": allowed(kind="spend"),
+            "send": allowed(kind="send"), "occupy": allowed(kind="occupy"), "owner_asked": allowed(kind="owner_asked"),
+            "blocked": allowed(kind="blocked"),
+            "deploy words": allowed(question="要不要部署上线到本机？"), "delete words": allowed(question="删掉旧分支吗？"),
+            "spend words": allowed(question="要不要买更多额度？"), "send words": allowed(question="要不要发到群里通知大家？"),
+            "occupy words": allowed(question="要不要现在跑全量跑批？"),
+            "merge words": allowed(question="测完直接合入主干吗？"), "push words": allowed(question="把分支推到远端吗？"),
+            "batch config": allowed(question="要不要批量换配置？"), "device": allowed(question="在远端用 covey device 重启吗？"),
+            # The same, put another way: never only the literal words.
+            "git push": allowed(question="要不要 git push 到 origin？"), "push remote": allowed(question="push 到远端吗？"),
+            "push up": allowed(question="把分支推上远端吗？"), "push origin": allowed(header="推送到 origin 吗"),
+            "merge": allowed(question="要不要 merge 进主干？"), "commit to trunk": allowed(question="直接提交到主干吗？"),
+            "batch edit": allowed(question="批量修改配置吗？"), "ssh": allowed(question="要不要 ssh 到 n175 上跑？"),
+            "another machine": allowed(question="到另一台开发机上执行重启吗？"),
+            "in an option": allowed(options=[{"label": "合进 main（推荐）"}, {"label": "先留在分支"}]),
+            "multiple": allowed(multiple=True), "no recommended": allowed(options=[{"label": "CSV"}, {"label": "JSON"}]),
+            "approval": allowed(options=[{"label": "同意（推荐）", "grants_approval": True}, {"label": "不同意"}]),
+            "secret": allowed(isSecret=True), "not marked": allowed(night_auto=False),
+        }
+        for name, question in held.items():
+            with self.subTest(name):
+                self.assertEqual(night.stamp(record(question), BUSY, DAY), {})
+                self.assertTrue(night.refusal(record(question)))
+        # Words that only look alike stay allowed: the card still goes on.
+        for question in ("要不要把推荐项改成 JSON？", "main 函数里先打印日志吗？", "按主题分组还是按时间？"):
+            with self.subTest(question):
+                self.assertTrue(night.stamp(record(allowed(question=question)), BUSY, DAY))
+        # A card stamped before the modes (no ``mode``: a night card) never goes on by day under 忙碌托管.
+        old = {**record(question_message_id="om_q"), "auto_advance": {"at": DAY + 60, "wait": 600, "until": BUSY_UNTIL}}
+        self.assertEqual(night.verdict(old, BUSY, DAY + 120), "夜间免打扰时段已过")
+        # A stamped card whose question changed to one of them is dropped, not answered.
+        stamped = {**record(question_message_id="om_q"), **night.stamp(record(), BUSY, DAY)}
+        self.assertNotIn(night.verdict({**stamped, "questions": [allowed(kind="owner_asked")]}, BUSY, DAY + 300),
+                         (night.DUE, night.WAIT))
+
+
+class BusyBridgeTest(QuestionFixture, unittest.TestCase):
+    def settings(self, **fields):
+        write_json(self.ctx_topic.state_dir / butler_settings.FILE, {
+            "quiet_hours": "22:00-09:00", "night_auto_advance": 10, "autonomy_mode": "busy", "busy_since": DAY - 600,
+            "busy_until": BUSY_UNTIL, "busy_return_mode": "night", "busy_wait_minutes": 5, **fields})
+
+    def save(self, token=None, **extra):
+        tok = token or self.token
+        saved = {**self.record, "token": tok, "questions": [allowed()], "created_at": DAY,
+                 **night.stamp(record(), BUSY, DAY), "question_message_id": "om_q", **extra}
+        path = self.ctx_topic.state_dir / "questions" / f"{tok}.json"
+        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        return path, saved
+
+    def watcher(self):
+        topics = SimpleNamespace(target=lambda state, topic, chat: (self.app, self.ctx_topic, {"chat_id": chat}))
+        return NightAutoAdvance(self.app.runtime, topics), SimpleNamespace(state_dir=self.ctx_topic.state_dir)
+
+    def test_a_card_saved_while_busy_by_day_is_stamped_when_registered(self):
+        self.settings()
+        with mock.patch("covey.app.questions.native_questions.time.time", return_value=DAY):
+            _, saved, _, _ = self.app.questions.native.register(
+                self.ctx_topic, self.job, {"request_id": "checkpoint-b", "isBlocking": True, "questions": [allowed()]},
+                None, defer_question=True)
+        self.assertEqual(saved["auto_advance"], {"at": DAY + 300, "wait": 300, "until": BUSY_UNTIL, "mode": "busy"})
+
+    def test_the_bridge_answers_a_busy_card_as_itself_never_as_the_owners_decision(self):
+        self.settings()
+        path, _ = self.save()
+        watcher, ctx = self.watcher()
+        with mock.patch("covey.app.project.project_context.memstore.add_decision") as decided, \
+                mock.patch.object(self.app.questions, "submit_answer", wraps=self.app.questions.submit_answer) as submit:
+            self.assertEqual(watcher.tick(ctx, now=DAY + 300), [self.token])
+        by = submit.call_args.kwargs["by"]
+        self.assertEqual((by.party, by.channel), ("bridge", "auto"))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["response_kind"], saved["answer_by"]), (night.KIND, {"party": "bridge", "channel": "auto"}))
+        self.assertNotIn("chose_recommended", saved)
+        self.assertTrue(saved["supplement"].startswith("（忙碌托管自动推进：用户 5 分钟没回"))
+        decided.assert_not_called()
+        self.assertTrue(answers.answer_title(saved, saved["answers"]).startswith("忙碌托管自动推进："))
+        view = web_said.said({"content": answer_message(saved, saved["answers"], "", [])[1]}, saved)
+        self.assertEqual(view["by"], "auto")
+        self.assertNotIn("note", view)
+
+    def test_the_watcher_ends_busy_on_time_and_drops_its_stamped_cards(self):
+        self.settings()
+        path, _ = self.save()
+        heard = []
+        butler_settings.listen(heard_of := lambda state, before, after: heard.append((before, after)))
+        self.addCleanup(butler_settings._listeners.remove, heard_of)
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state") as paint:
+            self.assertEqual(watcher.tick(ctx, now=BUSY_UNTIL + 5), [])
+        written = json.loads((self.ctx_topic.state_dir / butler_settings.FILE).read_text(encoding="utf-8"))
+        self.assertEqual(written["autonomy_mode"], "night")
+        self.assertNotIn("busy_until", written)
+        self.assertEqual(written["night_auto_advance"], 10)
+        self.assertEqual(heard[-1][1].autonomy_mode, "night")  # The settings' listeners are told.
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["status"], "pending")
+        self.assertNotIn("auto_advance", saved)
+        paint.assert_called_once()
+        self.assertNotIn("忙碌托管", text_of(question_element(paint.call_args.args[1])))
+        # The next look finds nothing more to end: the file is not written again.
+        with mock.patch("covey.core.butler_settings.revise") as revise:
+            watcher.tick(ctx, now=BUSY_UNTIL + 40)
+        revise.assert_not_called()
+
+    def test_the_owner_leaving_busy_early_drops_its_cards_at_the_next_look(self):
+        self.settings(autonomy_mode="manual", night_auto_advance=0)
+        path, _ = self.save()
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state"):
+            self.assertEqual(watcher.tick(ctx, now=DAY + 300), [])
+        self.assertNotIn("auto_advance", json.loads(path.read_text(encoding="utf-8")))
+
+    def test_the_cap_per_topic_counts_one_busy_window(self):
+        self.settings()
+        paths = [self.save(token)[0] for token in ("a" * 16, "c" * 16, "e" * 16)]
+        watcher, ctx = self.watcher()
+        with mock.patch.object(self.app.questions, "paint_question_state"):
+            self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 2)  # The default: two.
+        statuses = sorted(json.loads(p.read_text(encoding="utf-8"))["status"] for p in paths)
+        self.assertEqual(statuses, ["answered", "answered", "pending"])
+        # The same topic's next card in the same 忙碌托管 is not stamped any more.
+        with mock.patch("covey.app.questions.native_questions.time.time", return_value=DAY + 400):
+            _, later, _, _ = self.app.questions.native.register(
+                self.ctx_topic, self.job, {"request_id": "checkpoint-c", "isBlocking": True, "questions": [allowed()]},
+                None, defer_question=True)
+        self.assertNotIn("auto_advance", later)
+
+    def test_the_owners_cap_of_three(self):
+        self.settings(max_per_topic=3)
+        for token in ("a" * 16, "c" * 16, "e" * 16):
+            self.save(token)
+        watcher, ctx = self.watcher()
+        self.assertEqual(len(watcher.tick(ctx, now=DAY + 300)), 3)
+
+    def test_the_turn_is_told_while_busy_and_not_once_it_is_over(self):
+        from covey.app.turns.runs import Runs
+
+        runs, job = Runs.__new__(Runs), SimpleNamespace(topic_id="ab" * 16, chat_id="oc")
+        ctx = SimpleNamespace(options={}, topic_id="ab" * 16, state_dir=self.ctx_topic.state_dir)
+        self.settings(busy_return_mode="manual", night_auto_advance=0)
+        with mock.patch("covey.app.turns.runs.is_lead", return_value=False), \
+                mock.patch("covey.app.turns.runs.traits", return_value=SimpleNamespace(own_turn=False)):
+            with mock.patch("covey.app.turns.runs.time.time", return_value=DAY):
+                self.assertIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
+            with mock.patch("covey.app.turns.runs.time.time", return_value=BUSY_UNTIL + 1):
+                self.assertNotIn(checkpoint.NIGHT_AUTO_RULE, Runs.checkpoint_rules(runs, ctx, job))
+        self.assertIn("多选题", checkpoint.NIGHT_AUTO_RULE)
+        self.assertIn("忙碌托管", checkpoint.NIGHT_AUTO_RULE)
+
+
+class BusyCardTest(unittest.TestCase):
+    def test_the_open_card_says_the_mode_when_it_ends_and_when_it_goes_on(self):
+        stamped = {**record(created_at=DAY), **night.stamp(record(), BUSY, DAY)}
+        self.assertEqual(night.hint(stamped), "忙碌托管中（到 16:00）：14:05 前没人回，就按推荐项继续")
+        card = json.dumps(question_card(stamped, "T70"), ensure_ascii=False)
+        self.assertIn("忙碌托管中（到 16:00）：14:05 前没人回", card)
+        self.assertIn(HOLD_AUTO_KIND, card)  # 先等我 as at night.
+
+    def test_the_answered_card_says_busy_and_keeps_stop_and_override(self):
+        stamped = {**record(created_at=DAY), **night.stamp(record(), BUSY, DAY)}
+        done = {**stamped, "status": "answered", "response_kind": night.KIND, "answers": {"fmt": {"answers": ["CSV（推荐）"]}},
+                "answer_by": {"party": "bridge", "channel": "auto"}, "supplement": night.note(stamped),
+                "continuation_job_id": 8, "delivery_state": "running", "answered_at": DAY + 300}
+        self.assertTrue(settled_title(done).startswith("#7 的提问 · 忙碌托管已自动推进 → #8"))
+        self.assertIn("忙碌托管已自动推进：选了「CSV（推荐）」", settled_line(done)["content"])
+        self.assertIn("忙碌托管期间 5 分钟没人回", settled_summary(done))
+        self.assertEqual([b["behaviors"][0]["value"]["kind"] for b in settled_buttons(done)], [STOP_AUTO_KIND, OVERRIDE_AUTO_KIND])
+        stopped = {**done, night.CONTROL: {"stopped_at": DAY + 400}}
+        self.assertIn("已停掉忙碌托管自动推进", settled_title(stopped))
+        self.assertIn("已停掉忙碌托管自动推进", settled_line(stopped)["content"])
+        # The page: the open card says which mode, the answered one how it closed.
+        open_item = web_pairing.question({**stamped, "question_message_id": "om_q"}, "t" * 16, 1)
+        self.assertEqual((open_item["auto_advance_mode"], open_item["auto_advance_at"]), ("busy", DAY + 300))
+        self.assertTrue(open_item["auto_advance_hint"].startswith("忙碌托管中"))
+        item = web_pairing.question(done, "t" * 16, 1)
+        self.assertEqual(item["closed_by"], "night_auto")
+        self.assertIn("忙碌托管期间没人回", web_pairing.settled_words(done))
+        self.assertEqual(digest_cards.auto_pick({"pick": "CSV", "mode": "busy"}), "忙碌托管时按推荐选了「CSV」")
+
+
+class AutonomySettingsTest(SettingsCase):
+    def op(self, **payload):
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"):
+            return self.ops.run({"kind": "settings", "op_id": "op1", "payload": payload})
+
+    def autonomy(self):
+        return self.snap()["config"]["autonomy"]
+
+    def test_the_config_carries_the_mode_and_its_rows(self):
+        found = self.autonomy()
+        self.assertEqual((found["mode"], found["words"], found["busy_until"], found["busy_return_mode"]),
+                         ("manual", "严格手动", None, None))
+        self.assertEqual((found["night_minutes"], found["busy_wait_minutes"], found["max_per_topic"]), (10, 10, 2))
+        rows = {row["kind"]: row for row in found["rows"]}
+        self.assertEqual(set(rows), set(settings_rows.AUTONOMY_KINDS))
+        mode = rows[settings_rows.AUTONOMY_MODE]
+        self.assertEqual((mode["current"], mode["editable"]), ("manual", True))
+        self.assertEqual([o["value"] for o in mode["options"]], ["manual", "night", "busy_2h", "busy_4h", "busy_today"])
+        self.assertTrue(mode["when"])
+
+    def test_the_page_turns_busy_on_and_off_and_sets_its_wait_and_the_cap(self):
+        self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="20")[0], "done")
+        self.assertEqual(butler_settings.load(self.ctx.state_dir).autonomy_mode, "night")
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTONOMY_MODE, option="busy_2h")[0], "done")
+        saved = butler_settings.load(self.ctx.state_dir)
+        self.assertEqual((saved.autonomy_mode, saved.busy_return_mode, saved.night_auto_advance), ("busy", "night", 20))
+        found = self.autonomy()
+        self.assertEqual(found["mode"], "busy")
+        self.assertEqual(found["busy_until"], saved.busy_until)
+        self.assertTrue(found["words"].startswith("忙碌托管中，到 ") and found["words"].endswith("回到夜间托管"))
+        self.assertEqual({row["kind"]: row for row in found["rows"]}[settings_rows.AUTONOMY_MODE]["current"], "busy")
+        self.assertEqual(self.op(what="row", kind=settings_rows.BUSY_WAIT, option="5")[0], "done")
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTO_CAP, option="3")[0], "done")
+        saved = butler_settings.load(self.ctx.state_dir)
+        self.assertEqual((saved.busy_wait_minutes, saved.max_per_topic), (5, 3))
+        for kind, option in ((settings_rows.AUTO_CAP, "9"), (settings_rows.BUSY_WAIT, "off"),
+                             (settings_rows.AUTONOMY_MODE, "always")):
+            with self.subTest(kind=kind, option=option):
+                self.assertEqual(self.op(what="row", kind=kind, option=option)[0], "failed")
+        # 夜间自动推进's own row under 忙碌托管: only what it returns to.
+        self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="off")[0], "done")
+        saved = butler_settings.load(self.ctx.state_dir)
+        self.assertEqual((saved.autonomy_mode, saved.busy_return_mode, saved.night_auto_advance), ("busy", "manual", 0))
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTONOMY_MODE, option="manual")[0], "done")
+        written = json.loads((self.ctx.state_dir / butler_settings.FILE).read_text())
+        self.assertEqual((written["autonomy_mode"], written["night_auto_advance"]), ("manual", 0))
+        self.assertNotIn("busy_until", written)
+
+    def test_a_click_racing_busys_end_is_worked_out_from_the_file_under_the_lock(self):
+        # The watcher already wrote 忙碌托管 back to 夜间托管; the page's click read the settings just before that.
+        write_json(self.ctx.state_dir / butler_settings.FILE, {"quiet_hours": "22:00-09:00", "autonomy_mode": "night",
+                                                               "night_auto_advance": 10})
+        stale = dataclasses.replace(BUSY, busy_until=9e9)
+        with mock.patch("covey.core.butler_settings.load", return_value=stale), \
+                mock.patch("covey.app.web.web_rules.butler_settings.load", return_value=stale):
+            self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="off")[0], "done")
+        written = json.loads((self.ctx.state_dir / butler_settings.FILE).read_text())
+        self.assertEqual((written["autonomy_mode"], written["night_auto_advance"]), ("manual", 0))
+
+    def test_the_night_row_says_what_goes_on_and_under_busy_what_it_changes(self):
+        # A hand edit that disagrees: the row says what the mode does (off), not the number alone.
+        write_json(self.ctx.state_dir / butler_settings.FILE, {"autonomy_mode": "manual", "night_auto_advance": 20})
+        found = self.snap()["config"]["night_auto_advance"]
+        self.assertEqual((found["current"], found["minutes"]), ("off", 0))
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTONOMY_MODE, option="busy_2h")[0], "done")
+        found = self.snap()["config"]["night_auto_advance"]
+        self.assertEqual(found["when"], web_rules.WHEN_NIGHT_AUTO_BUSY)
+        self.assertEqual(self.op(what="row", kind=settings_rows.NIGHT_AUTO_ADVANCE, option="10"),
+                         ("done", web_rules.SAVED_NIGHT_AUTO_BUSY))
+        self.assertEqual(self.snap()["config"]["night_auto_advance"]["current"], "10")  # 忙碌托管 returns to 夜间托管 now.
 
 
 if __name__ == "__main__":

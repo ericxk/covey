@@ -40,6 +40,12 @@ DIGEST_MAX = 6
 # its recommended options. Off unless the owner turns it on in web settings; one of these, or a value a newer release wrote.
 NIGHT_AUTO_MINUTES = (5, 10, 20, 30)
 NIGHT_AUTO_MAX = 120
+# 托管模式 (core/night_auto_advance.py): 严格手动 (no card goes on by itself), 夜间托管 (in the quiet hours, as 夜间自动推进 ever did)
+# and 忙碌托管 (until ``busy_until``, day or night, then back to the mode it was turned on from, ``busy_return_mode``).
+AUTONOMY_MODES = ("manual", "night", "busy")
+BUSY_RETURN_MODES = ("manual", "night")
+BUSY_WAIT_MINUTES = (5, 10, 20, 30)  # 忙碌托管's wait, offered on the page; any whole minutes 1..NIGHT_AUTO_MAX read.
+MAX_PER_TOPIC = (1, 2, 3)  # How many cards of one topic may go on by themselves in one window (a night, one 忙碌托管).
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 OFF_VALUES = frozenset({"off", "0", "no", "none", "false"})
 
@@ -102,6 +108,31 @@ def parse_night_auto_advance(raw) -> int | None:
     if type(raw) is not int or not 0 <= raw <= NIGHT_AUTO_MAX:
         return None
     return raw
+
+
+def parse_autonomy_mode(raw) -> str | None:
+    """托管模式: one of AUTONOMY_MODES; None when invalid."""
+    return raw if raw in AUTONOMY_MODES else None
+
+
+def parse_busy_wait(raw) -> int | None:
+    """忙碌托管's wait: whole minutes 1..NIGHT_AUTO_MAX (an int or its digits); None when invalid (no 'off': the mode is the
+    switch)."""
+    minutes = parse_night_auto_advance(raw) if raw is not False else None
+    return minutes or None
+
+
+def parse_max_per_topic(raw) -> int | None:
+    """How many cards of one topic may go on by themselves in one window: one of MAX_PER_TOPIC (an int or its digits); None
+    when invalid."""
+    if isinstance(raw, str) and raw.strip().isdigit():
+        raw = int(raw.strip())
+    return raw if type(raw) is int and raw in MAX_PER_TOPIC else None
+
+
+def _epoch(raw) -> float:
+    """Epoch seconds as main-thread.json holds them (``busy_until``, ``busy_since``); 0 for none or anything else."""
+    return float(raw) if type(raw) in (int, float) and raw > 0 else 0.0
 
 
 def parse_auto_upgrade(raw) -> str | None:
@@ -177,6 +208,17 @@ class Settings:
     # with its recommended options; 0 the owner turned it off, None never set (off, and not written: a later default reaches
     # him, ``to_json``).
     night_auto_advance: int | None = None
+    # 托管模式 (core/night_auto_advance.py ``mode``): AUTONOMY_MODES; None never set, read from ``night_auto_advance`` as a file
+    # from before it says (on: 夜间托管, else 严格手动). Written whole by the page's mode row (``switch``), which keeps
+    # ``night_auto_advance`` in step (0 unless the night part is on) so an older release reading the file does what it says.
+    autonomy_mode: str | None = None
+    # 忙碌托管 while ``autonomy_mode`` is busy: on from ``busy_since`` until ``busy_until`` (epoch seconds), then back to
+    # ``busy_return_mode`` (the Bridge's watcher writes it, app/panels/night_auto_advance.py). Written only while busy.
+    busy_until: float = 0.0
+    busy_since: float = 0.0
+    busy_return_mode: str = "manual"
+    busy_wait_minutes: int | None = None  # 忙碌托管's wait; None never set (night_auto_advance.BUSY_WAIT_DEFAULT).
+    max_per_topic: int | None = None  # MAX_PER_TOPIC; None never set (night_auto_advance.MAX_PER_TOPIC_DEFAULT).
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
     #  opens is a 话题区; a file that says true gets one warning line at the Bridge's start
@@ -219,6 +261,7 @@ def from_json(data) -> Settings:
     quiet = parse_quiet_hours(data.get("quiet_hours"))
     auto = parse_auto_upgrade(data.get("auto_upgrade"))
     night = parse_night_auto_advance(data.get("night_auto_advance")) if "night_auto_advance" in data else None
+    busy = parse_autonomy_mode(data.get("autonomy_mode")) == "busy"
     return Settings(
         harness=harness, model=model, effort=effort, model_harness=_text(data.get("model_harness")) if model else "",
         workspace=_text(data.get("workspace")),
@@ -240,7 +283,14 @@ def from_json(data) -> Settings:
         digest_times=digest if digest is not None else base.digest_times,
         quiet_hours=quiet if quiet is not None else base.quiet_hours,
         auto_upgrade=auto if auto is not None else base.auto_upgrade,
-        night_auto_advance=night)
+        night_auto_advance=night,
+        autonomy_mode=parse_autonomy_mode(data.get("autonomy_mode")),
+        busy_until=_epoch(data.get("busy_until")) if busy else 0.0,
+        busy_since=_epoch(data.get("busy_since")) if busy else 0.0,
+        busy_return_mode=data["busy_return_mode"] if busy and data.get("busy_return_mode") in BUSY_RETURN_MODES
+        else base.busy_return_mode,
+        busy_wait_minutes=parse_busy_wait(data.get("busy_wait_minutes")),
+        max_per_topic=parse_max_per_topic(data.get("max_per_topic")))
 
 
 def to_json(settings: Settings) -> dict:
@@ -252,6 +302,12 @@ def to_json(settings: Settings) -> dict:
         data.pop("fallback", None)  # Omitted when disabled so existing configs stay unchanged.
     if settings.night_auto_advance is None:
         data.pop("night_auto_advance", None)  # Never set: the file keeps no default of its own (off now).
+    for key in ("autonomy_mode", "busy_wait_minutes", "max_per_topic"):
+        if data.get(key) is None:
+            data.pop(key, None)  # Never set: a later default reaches the owner.
+    if settings.autonomy_mode != "busy":
+        for key in ("busy_until", "busy_since", "busy_return_mode"):
+            data.pop(key, None)  # 忙碌托管's own, only while it is on.
     return data
 
 
@@ -346,6 +402,22 @@ def update(state_dir, **changes) -> Settings:
     with resource_lock("main-thread-settings", str(path(state_dir))):
         data = _for_write(state_dir)
         before = from_json(data)
+        settings = dataclasses.replace(before, **changes)
+        _write(state_dir, settings, data)
+    _told(state_dir, before, settings)
+    return settings
+
+
+def revise(state_dir, decide) -> Settings | None:
+    """Read, ``decide(settings)`` the fields to change, write them: the new settings; None when ``decide`` changed nothing
+    (nothing written). Under the same lock as ``update``, so a change that depends on what the file says now (忙碌托管 over,
+    app/panels/night_auto_advance.py) never writes over a change the page made in between. Unreadable as ``update``."""
+    with resource_lock("main-thread-settings", str(path(state_dir))):
+        data = _for_write(state_dir)
+        before = from_json(data)
+        changes = decide(before)
+        if not changes:
+            return None
         settings = dataclasses.replace(before, **changes)
         _write(state_dir, settings, data)
     _told(state_dir, before, settings)

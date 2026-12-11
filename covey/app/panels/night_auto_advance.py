@@ -2,10 +2,12 @@
 cards stamped when they were asked, once their wait is over, with their recommended options, as the Bridge (party ``bridge``,
 channel ``auto``): the same answer path as the web page's (app/web/web_ops.py answer), never the owner's word.
 
-Every TICK seconds it reads the pending question records that carry a stamp (none: nothing else is read). For each, the
-settings decide (``verdict``): its time come, it is answered; not yet, it waits; else (the setting turned off, the quiet hours
-over, the topic no longer one a card can answer) its stamp is dropped and its card painted again without the line. An answer
-that fails is tried again at the next look, MAX_TRIES times, then the stamp is dropped: the card waits for the owner as any.
+Every TICK seconds it first ends 忙碌托管 whose time is over (``expire``: main-thread.json back to the mode it was turned on
+from; the page's 设置 follows the file's stat, app/web/web_sync.py ``settings_items``), then reads the pending question records
+that carry a stamp. For each, the settings decide (``verdict``): its time come, it is answered, unless its topic already went on
+``cap`` times in the window (a night, one 忙碌托管); not yet, it waits; else (its mode turned off or over, the quiet hours over,
+the topic no longer one a card can answer) its stamp is dropped and its card painted again without the line. An answer that
+fails is tried again at the next look, MAX_TRIES times, then the stamp is dropped: the card waits for the owner as any.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import time
 from pathlib import Path
 
 from covey.app.answers import AUTO, AnswerBy
-from covey.core import butler_settings, night_auto_advance, quiet_hours, turn_source
+from covey.core import butler_settings, night_auto_advance, turn_source
 from covey.core.loops import every
 from covey.core.store import directory_store, update_question
 
@@ -43,16 +45,16 @@ class NightAutoAdvance:
     def tick(self, ctx, now=None) -> list:
         """One look at ``now``: the tokens answered."""
         state = Path(ctx.state_dir)
+        now = time.time() if now is None else now
+        settings = self.expire(state, now)
         rows = directory_store(state / "questions").query(
             lambda record: night_auto_advance.plan(record) is not None, status="pending")
         self.tries = {token: n for token, n in self.tries.items() if any(row.get("token") == token for _, row in rows)}
         if not rows:
             return []
-        settings = butler_settings.load(state)
-        now = time.time() if now is None else now
-        active = quiet_hours.bounds(now, settings=settings)
         store = directory_store(state / "questions")
-        topic_counts: dict[str, int] = {}
+        cap = night_auto_advance.cap(settings)
+        counts: dict[tuple, int] = {}  # (topic, window) -> how many of its cards went on in it.
         answered = []
         for path, record in sorted(rows, key=lambda row: night_auto_advance.plan(row[1])["at"]):
             if self.runtime.shutdown.is_set():
@@ -63,21 +65,38 @@ class NightAutoAdvance:
             target = self.target(state, record)
             if target is None:
                 said = "话题已结束或不能在卡上作答"
-            if said == night_auto_advance.DUE and active is not None:
-                topic_id = str(record.get("topic_id") or "")
-                if topic_id not in topic_counts:
+            found = night_auto_advance.plan(record)
+            span = night_auto_advance.span(found, settings, now) if said == night_auto_advance.DUE else None
+            topic_id = str(record.get("topic_id") or "")
+            key = (topic_id, span)
+            if span is not None and topic_id:
+                if key not in counts:
                     past = [row for _, row in store.query(topic_id=topic_id, status="answered", readonly=True)]
-                    topic_counts[topic_id] = night_auto_advance.topic_window_count(past, topic_id, active[0], active[1])
-                if topic_counts[topic_id] >= night_auto_advance.MAX_PER_TOPIC_PER_WINDOW:
-                    said = f"本晚已自动推进 {night_auto_advance.MAX_PER_TOPIC_PER_WINDOW} 次"
+                    counts[key] = night_auto_advance.topic_window_count(past, topic_id, *span)
+                if counts[key] >= cap:
+                    busy = night_auto_advance.stamped_mode(found) == night_auto_advance.BUSY
+                    said = f"{'这次忙碌托管' if busy else '本晚'}已自动推进 {cap} 次"
             if said != night_auto_advance.DUE:
                 self.drop(path, record, target, said)
             elif self.answer(path, record, target):
-                topic_id = str(record.get("topic_id") or "")
-                if topic_id:
-                    topic_counts[topic_id] = topic_counts.get(topic_id, 0) + 1
+                # Every window of the topic counted so far that holds now takes it (a night and a 忙碌托管 at once); one
+                # counted later reads it from the record, answered now.
+                for each in [each for each in counts if each[0] == topic_id and each[1] and each[1][0] <= now < each[1][1]]:
+                    counts[each] += 1
                 answered.append(record["token"])
         return answered
+
+    def expire(self, state, now):
+        """The butler's settings at ``now``, 忙碌托管 ended first when its time is over (core/night_auto_advance.py ``expired``,
+        written under the settings' lock only while the file still says it, core/butler_settings.py ``revise``)."""
+        settings = butler_settings.load(state)
+        if not night_auto_advance.expired(settings, now):
+            return settings
+        after = butler_settings.revise(state, lambda current: night_auto_advance.expired(current, now))
+        if after is None:
+            return butler_settings.load(state)
+        self.runtime.log(f"busy autonomy over: back to {after.autonomy_mode}")
+        return after
 
     def target(self, state, record):
         """(app, ctx) of the ordinary topic ``record`` asks in, as a click on its card reaches it (app/topics.py ``target``:

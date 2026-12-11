@@ -440,7 +440,7 @@ def _auto_pick_summary(record) -> str:
 
 
 def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) -> list:
-    """Topics whose question was auto-advanced during quiet hours in (since, slot], newest first."""
+    """Topics whose question was auto-advanced (夜间托管 or 忙碌托管, ``mode``) in (since, slot], newest first."""
     by_id = {str(job.get("job_id")): job for job in read_jobs if job.get("job_id") is not None}
     by_msg = {str(job.get("message_id")): job for job in read_jobs if job.get("message_id")}
     rows = []
@@ -481,7 +481,8 @@ def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) 
         if not card:
             card = str(record.get("question_message_id") or "")
         rows.append({"topic": topic, "label": label, "title": title, "pick": pick,
-                     "state": state_words, "tone": tone, "card": card, "_at": at})
+                     "state": state_words, "tone": tone, "card": card, "_at": at,
+                     "mode": night_auto_advance.stamped_mode(night_auto_advance.plan(record))})
     rows.sort(key=lambda item: item["_at"], reverse=True)
     for item in rows:
         item.pop("_at", None)

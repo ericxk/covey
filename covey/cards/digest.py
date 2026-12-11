@@ -247,20 +247,31 @@ def progress_text(view):
     return lines
 
 
+AUTO_HEADING = "自动推进"  # Its section, 夜间托管's and 忙碌托管's together; a row says which (``auto_pick``).
+
+
+def auto_pick(row):
+    """What a row of the 自动推进 section says was picked and when: "忙碌托管时按推荐选了「CSV」", "夜里按推荐选了「CSV」"; ''
+    without a pick."""
+    pick = safe_text(row.get("pick") or "", 36)
+    if not pick:
+        return ""
+    return ("忙碌托管时" if row.get("mode") == "busy" else "夜里") + f"按推荐选了「{pick}」"
+
+
 def auto_advanced_elements(view, shown):
-    """夜间自动推进 section on the digest card: what was auto-advanced since the previous digest; [] when none."""
+    """自动推进 section on the digest card: what was auto-advanced since the previous digest; [] when none."""
     rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
     if not rows:
         return []
-    elements = [part_heading("夜间自动推进", len(rows))]
+    elements = [part_heading(AUTO_HEADING, len(rows))]
     for row in rows[:shown]:
         tone = row.get("tone") if row.get("tone") in look.STATES else "result"
         label = str(row.get("label") or "").strip()
         title = safe_text(row.get("title") or "未命名话题", TITLE_CHARS)
         head = f"{label} {title}".strip() if label else title
-        pick = safe_text(row.get("pick") or "", 36)
         state_words = safe_text(row.get("state") or "", 24)
-        detail = " · ".join(part for part in (f"按推荐选了「{pick}」" if pick else "", state_words) if part)
+        detail = " · ".join(part for part in (auto_pick(row), state_words) if part)
         elements.append(ui.topic_row(tone, head, detail, url=row.get("url") or ""))
     if len(rows) > shown:
         elements.append(note(f"另有 {len(rows) - shown} 项"))
@@ -268,17 +279,16 @@ def auto_advanced_elements(view, shown):
 
 
 def auto_advanced_text(view):
-    """夜间自动推进 in Markdown (``digest_text``); [] when none."""
+    """自动推进 in Markdown (``digest_text``); [] when none."""
     rows = [row for row in view.get("auto_advanced") or () if isinstance(row, dict)]
     if not rows:
         return []
-    lines = [f"**夜间自动推进（{len(rows)}）**"]
+    lines = [f"**{AUTO_HEADING}（{len(rows)}）**"]
     for row in rows[:SHOWN]:
         label = str(row.get("label") or "")
         title = safe_text(row.get("title") or "", TITLE_CHARS)
-        pick = safe_text(row.get("pick") or "", 36)
         state_words = safe_text(row.get("state") or "", 24)
-        lines.append(" · ".join(part for part in (label, title, f"按推荐选了「{pick}」" if pick else "", state_words) if part))
+        lines.append(" · ".join(part for part in (label, title, auto_pick(row), state_words) if part))
     if len(rows) > SHOWN:
         lines.append(f"另有 {len(rows) - SHOWN} 项")
     return lines

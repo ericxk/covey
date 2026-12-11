@@ -401,6 +401,12 @@ def question_cards():
     cards["card_night_auto_answered"] = question_card(question_record(
         "answered", questions=[night], answers={"fmt": {"answers": ["CSV（推荐）"]}}, response_kind="night_auto",
         answer_by={"party": "bridge", "channel": "auto"}, continuation_job_id=432, **plan), "T70", "导出报表")
+    # 忙碌托管 (the same, by day): its grey line says the mode and when it is over; answered, the title says 忙碌托管已自动推进.
+    busy = {"auto_advance": {"at": FROZEN + 8 * 3600 + 300, "wait": 300, "until": FROZEN + 10 * 3600, "mode": "busy"}}
+    cards["card_busy_auto_pending"] = question_card(question_record(questions=[night], answers={}, **busy), "T70", "导出报表")
+    cards["card_busy_auto_answered"] = question_card(question_record(
+        "answered", questions=[night], answers={"fmt": {"answers": ["CSV（推荐）"]}}, response_kind="night_auto",
+        answer_by={"party": "bridge", "channel": "auto"}, continuation_job_id=432, **busy), "T70", "导出报表")
     cards["element_on_task_card"] = question_element(question_record(), "tag", headed=True)
     # On a task card as the Bridge puts it there (app/clicks/cards.py set_task_element): no row above it, its first line says it.
     cards["element_on_task_card_plain"] = question_element(question_record(answers={}))

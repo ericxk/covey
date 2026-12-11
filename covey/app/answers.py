@@ -256,7 +256,7 @@ def submitted_answer(record, fields):
         # on a card it may answer; its 补充说明 says who answered.
         refusal = night_auto_advance.refusal(record)
         if refusal:
-            raise ValueError(f"这张问题卡不能夜间自动推进：{refusal}")
+            raise ValueError(f"这张问题卡不能自动推进：{refusal}")
         if record.get("reconcile_saved"):
             return record["answers"], {"response_kind": night_auto_advance.KIND, "supplement": record.get("supplement", "")}
         answers = form_answers(record["questions"], night_auto_advance.picks(record))
@@ -339,7 +339,7 @@ def answer_title(record, answers, feedback=""):
     if feedback:
         return compact_text("问题反馈：" + feedback, TITLE_CHARS)
     if night_auto_advance.auto_answered(record):
-        return compact_text("夜间自动推进：" + "；".join(
+        return compact_text(night_auto_advance.words(record) + "：" + "；".join(
             f"{question_label(q)} → {'；'.join(answers[q['id']]['answers'])}" for q in record["questions"]), TITLE_CHARS)
     supplement = compact_text(record.get("supplement") or "", TITLE_CHARS)
     parts, labelled, answered = [], False, False

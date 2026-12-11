@@ -115,7 +115,7 @@ from covey.app.web import web_artifacts, web_files, web_memory, web_plugins, web
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import avatars, spaces, timing, topic_pins
+from covey.core import avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
@@ -862,8 +862,8 @@ class Ops:
             topic_id = str(record.get("topic_id") or topic)
             app, ctx = self.topic(state, chat, topic_id)
             if not app.questions.hold_night_auto(ctx, chat, token, PREFIX + str(row.get("op_id"))):
-                return "本题已暂停夜间自动推进，会一直等你回复"
-            return "已暂停本题夜间自动推进，会一直等你回复"
+                return "本题已暂停自动推进，会一直等你回复"
+            return night_auto_advance.HELD_HINT
         if record.get("status", "pending") != "pending":
             return self.settled(state, record, payload)
         if triage.held(record):

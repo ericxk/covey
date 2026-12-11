@@ -701,7 +701,7 @@ class Questions:
             if record.get("status") != "pending":
                 if night_auto_advance.auto_answered(record):
                     raise ValueError("刚才已按推荐项继续执行，可点卡片上的「停下来」或「改选」处理")
-                raise ValueError("这组问题已处理，无需暂停夜间自动推进")
+                raise ValueError("这组问题已处理，无需暂停自动推进")
             if record.get(night_auto_advance.HELD) is True and night_auto_advance.plan(record) is None:
                 return False
             updated = update_question(path, _hold, expected={"pending"})
@@ -718,7 +718,7 @@ class Questions:
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
             if not night_auto_advance.auto_answered(record):
-                raise ValueError("这张问题卡不是夜间自动推进的")
+                raise ValueError("这张问题卡不是自动推进的")
             ctrl = night_auto_advance.control(record)
             if ctrl.get("stopped_at"):
                 return record
@@ -736,7 +736,7 @@ class Questions:
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
             if not night_auto_advance.auto_answered(record):
-                raise ValueError("这张问题卡不是夜间自动推进的")
+                raise ValueError("这张问题卡不是自动推进的")
             ctrl = night_auto_advance.control(record)
             if ctrl.get("overridden_at"):
                 return record, None
