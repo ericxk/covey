@@ -1,10 +1,12 @@
 """End-to-end tests for dual static markets, SHA-256 verification, safe archive extraction, rollback, two-phase uninstall and CLI."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
 import os
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -13,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from covey.core import plugin_manifest, plugin_market, plugin_secrets, plugin_store
+from covey.service import plugin_dev
 from covey.service import plugins as plugins_cli
 
 
@@ -52,6 +55,16 @@ def make_plugin_manifest(plugin_id: str, version: str, *, official: bool = True,
             "summary": ["访问示例接口"],
         },
     }
+
+
+def make_runtime_manifest(plugin_id: str, version: str, activation: str, **runtime_extra: str) -> dict:
+    """A plugin with its own process (a ``python_venv`` connector) instead of a declarative-only package."""
+    manifest = make_plugin_manifest(plugin_id, version)
+    manifest["runtime"] = {"kind": "python_venv", "entry": ["python", "-I", "main.py"], "activation": activation,
+                           **runtime_extra}
+    manifest["contributes"]["connector"] = {"id": f"{plugin_id}-conn", "capabilities": ["status"],
+                                            "connection_provider": "demo_proto"}
+    return manifest
 
 
 def build_tar_package(dest: Path, manifest: dict, extra_files: dict[str, bytes] | None = None) -> tuple[Path, str, int]:
@@ -326,6 +339,115 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
             self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False
         )
         return plan, done
+
+    def test_half_built_venv_is_removed_and_a_leftover_one_rebuilt(self):
+        pkg_dir = self._local_package(make_runtime_manifest("venv-pack", "1.0.0", "on_call",
+                                                            requirements="requirements.txt"))
+        (pkg_dir / "main.py").write_text("print('hi')\n", encoding="utf-8")
+        req = b"example-dep==1.0\n"
+        (pkg_dir / "requirements.txt").write_bytes(req)
+        manifest = plugin_manifest.load_manifest(pkg_dir)
+        install_root = self.root / "venv-root"
+        venv_name = f"venv-{hashlib.sha256(req).hexdigest()[:12]}"
+        calls: list[list[str]] = []
+
+        def fake_run(argv, **_kwargs):
+            calls.append(list(argv))
+            if argv[1:3] == ["-m", "venv"]:
+                (Path(argv[3]) / "bin").mkdir(parents=True)
+                (Path(argv[3]) / "bin" / "python").write_text("", encoding="utf-8")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if pip_times_out:
+                raise subprocess.TimeoutExpired(argv, plugin_market.VENV_INSTALL_TIMEOUT)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        # 1) pip runs past its budget: a clear error, and the half-built venv (bin/python, no packages) is gone.
+        pip_times_out = True
+        with mock.patch.object(plugin_market.shutil, "which", return_value=None), \
+                mock.patch.object(plugin_market.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(plugin_market.MarketError, "没有跑完"):
+                plugin_market._prepare_runtime(install_root, pkg_dir, manifest)
+        self.assertFalse((install_root / venv_name).exists())
+
+        # 2) A leftover from before (killed mid-build) has bin/python but no ready marker: rebuilt, not reused.
+        (install_root / venv_name / "bin").mkdir(parents=True)
+        (install_root / venv_name / "bin" / "python").write_text("", encoding="utf-8")
+        pip_times_out = False
+        calls.clear()
+        with mock.patch.object(plugin_market.shutil, "which", return_value=None), \
+                mock.patch.object(plugin_market.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(plugin_market._prepare_runtime(install_root, pkg_dir, manifest), venv_name)
+            self.assertEqual([argv[1:3] for argv in calls], [["-m", "venv"], ["install", "-r"]])
+            self.assertTrue((install_root / venv_name / plugin_market.VENV_READY_MARKER).is_file())
+
+            # 3) A finished venv is reused as before.
+            calls.clear()
+            self.assertEqual(plugin_market._prepare_runtime(install_root, pkg_dir, manifest), venv_name)
+            self.assertEqual(calls, [])
+
+    def test_rollback_restores_how_the_previous_version_runs(self):
+        self._install_local(make_plugin_manifest("shape-pack", "1.0.0"))
+        v2_dir = self._local_package(make_runtime_manifest("shape-pack", "2.0.0", "on_startup"))
+        (v2_dir / "main.py").write_text("print('v2')\n", encoding="utf-8")
+        plan = plugin_market.preview_install(self.paths, str(v2_dir))
+        plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True,
+                                     install_deps=False)
+        upgraded = plugin_store.get_installed(self.paths, "shape-pack")
+        self.assertEqual((upgraded["runtime_kind"], upgraded["activation"]), ("python_venv", "on_startup"))
+
+        plugin_market.rollback_plugin(self.paths, "shape-pack")
+        restored = plugin_store.get_installed(self.paths, "shape-pack")
+        self.assertEqual(restored["current_version"], "1.0.0")
+        self.assertEqual((restored["runtime_kind"], restored["activation"]), ("declarative", "declarative"))
+
+    def test_uninstall_crash_after_commit_finishes_on_restart_instead_of_restoring_code(self):
+        self._install_local(make_plugin_manifest("crash-pack", "1.0.0"))
+        plugin_secrets.write_plugin_secrets(self.paths, "crash-pack", {"api_key": "crashSecretValue12345"})
+        stage = plugin_market.prepare_uninstall(self.paths, "crash-pack")
+        # Bridge dies in the middle of the deletes.
+        with mock.patch.object(plugin_market.plugin_secrets, "shred_plugin_secrets", side_effect=OSError("disk gone")):
+            with self.assertRaises(OSError):
+                plugin_market.commit_uninstall(self.paths, stage)
+
+        actions = plugin_market.reconcile_uninstalls(self.paths)
+        self.assertEqual(actions, [{"plugin_id": "crash-pack", "action": "completed_cleanup"}])
+        self.assertIsNone(plugin_store.get_installed(self.paths, "crash-pack"))
+        self.assertFalse(self.paths.plugin_install_root("crash-pack").exists())
+        self.assertFalse(self.paths.plugin_secret_file("crash-pack").exists())
+        self.assertFalse(stage.exists())
+
+    def test_upgrade_diff_counts_a_new_gateway_adapter_or_turn_relay(self):
+        scaffold = Path(plugin_dev.scaffold_plugin("gw-pack", template="model-gateway", target_parent=self.root)["path"])
+        raw = json.loads((scaffold / plugin_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        v1 = copy.deepcopy(raw)
+        for gw in v1["contributes"]["model_gateways"]:
+            gw.pop("adapter", None)
+        old = plugin_manifest.parse_manifest_dict(v1)
+        with_adapter = plugin_manifest.parse_manifest_dict(raw)
+        with_relay = copy.deepcopy(v1)
+        with_relay["contributes"]["model_gateways"].append({
+            "id": "relay", "mode": "turn_relay", "harnesses": ["claude"], "auth_mode": "passthrough",
+            "base_url": "http://127.0.0.1:18080", "activate_when": {"config_files": ["${plugin_config}"]},
+        })
+
+        self.assertFalse(plugin_market.diff_manifest_commands(old, old)["changed"])
+        adapter_diff = plugin_market.diff_manifest_commands(old, with_adapter)
+        self.assertTrue(adapter_diff["changed"])
+        self.assertTrue(adapter_diff["model_gateways_changed"])
+        self.assertEqual([c["scope"] for c in adapter_diff["changes"]], ["model_gateways"])
+        relay_diff = plugin_market.diff_manifest_commands(old, plugin_manifest.parse_manifest_dict(with_relay))
+        self.assertEqual([(c["scope"], c["id"]) for c in relay_diff["changes"]], [("model_gateways", "relay")])
+
+    def test_cli_rollback_skips_the_version_it_rolled_back_from(self):
+        self._install_local(make_plugin_manifest("cli-rb", "1.0.0"))
+        self._install_local(make_plugin_manifest("cli-rb", "2.0.0"))
+        env = {"COVEY_DATA_HOME": str(self.root / "data"), "COVEY_EXTENSIONS": ""}
+        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(plugins_cli, "_adopt_locks", return_value=""), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            self.assertEqual(plugins_cli.main(["rollback", "cli-rb", "--json"]), 0)
+        record = plugin_store.get_installed(self.paths, "cli-rb")
+        self.assertEqual(record["current_version"], "1.0.0")
+        self.assertEqual(record["skipped_versions"], ["2.0.0"])
 
     def test_upgrade_prunes_obsolete_config_and_rollback_restores_it(self):
         v1_schema = {

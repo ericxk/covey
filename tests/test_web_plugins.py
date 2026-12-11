@@ -800,8 +800,14 @@ class WebPluginsEndToEndTest(WebCase):
         deleted_keys = [d["key"] for batch in self.web.upserts for d in (batch.get("deleted") or ())]
         self.assertIn("plugin:item:demo-conn", deleted_keys)
 
-    def _publish_demo_conn(self, version: str, extra_hosts: tuple[str, ...] = ()) -> None:
-        manifest = _make_manifest("demo-conn", version, requires_login=True, extra_hosts=extra_hosts)
+    def _publish_demo_conn(self, version: str, extra_hosts: tuple[str, ...] = (), *, official: bool = True) -> None:
+        manifest = _make_manifest(
+            "demo-conn", version, requires_login=True, extra_hosts=extra_hosts, official_protocol=official,
+            risk_notice="" if official else "走非官方协议，可能触发风控",
+        )
+        if not official:
+            # Only the protocol flag flips: the permissions stay as they were, so the update check alone asks nothing.
+            manifest["permissions"]["risk_level"] = "low"
         sha, size = _build_tarball(self.market_dir / f"demo-conn-{version}.tar.gz", manifest)
         _write_market_index(
             self.official_index,
@@ -850,6 +856,24 @@ class WebPluginsEndToEndTest(WebCase):
         self.assertEqual(plugin_store.get_installed(self.paths, "demo-conn")["current_version"], "1.0.1")
         self.assertEqual(
             plugin_market.check_available_updates(self.paths)["demo-conn"]["upgrade_state"], "needs_permission")
+
+    def test_background_upgrade_leaves_a_switch_to_unofficial_protocol_for_the_owner(self):
+        """装的时候是官方协议、新版改成非官方协议的，用户没确认过这层风险：后台不替他确认，等他自己点。"""
+        self.sync.inbox_once()  # Handshake v80.
+        self.assertEqual(self._run_plugin_op(action="market_sync")["state"], "done")
+        prev = self._run_plugin_op(action="preview", plugin_id="demo-conn", market_id=plugin_market.OFFICIAL_MARKET_ID)["data"]
+        inst = self._run_plugin_op(action="install", plugin_id="demo-conn", preview_id=prev["preview_id"],
+                                   permissions_digest=prev["permissions_digest"])
+        self.assertEqual(self._wait_op_settled(inst["data"]["op_run_id"])["state"], "succeeded")
+        self.assertTrue(plugin_store.get_installed(self.paths, "demo-conn")["official_protocol"])
+
+        self._publish_demo_conn("1.0.1", official=False)
+        web_plugins = self.sync.ops.web_plugins
+        with mock.patch.object(web_plugins, "_act_install_or_upgrade", wraps=web_plugins._act_install_or_upgrade) as started:
+            self.assertEqual(self._run_plugin_op(action="check_updates", plugin_id="demo-conn")["state"], "done")
+        started.assert_not_called()
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-conn")["current_version"], "1.0.0")
+        self.assertEqual(list(self.paths.staging_dir.glob("preview-*")), [])
 
     def test_extension_off_the_list_still_answers_inbox_and_a_toggle_restarts_after_ack(self):
         class DemoFeature:

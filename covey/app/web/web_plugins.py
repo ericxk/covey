@@ -6181,7 +6181,8 @@ class WebPlugins:
         """没有新增权限、执行命令也没变的新版本直接在后台装上，不再给每个插件一个自动升级开关。
 
         要多给权限或换了命令的（``needs_permission``）、用户跳过的版本、停用的插件、自定义或本地来源的都不动，
-        等用户在插件页点“看看”。非官方协议的插件装的时候已经确认过风险，同一个插件只是换版本，不再问一次。
+        等用户在插件页点“看看”。非官方协议的插件装的时候已经确认过风险，同一个插件只是换版本，不再问一次；
+        原来走官方协议、新版改成非官方协议的，用户没确认过这层风险，也留给用户自己点。
         """
         started: list[str] = []
         registry = plugin_store.read_registry(mgr.paths)
@@ -6196,8 +6197,11 @@ class WebPlugins:
             except (plugin_market.MarketError, plugin_manifest.ManifestError) as exc:
                 self.runtime.log(f"web plugin auto upgrade {pid}: preview failed: {exc}")
                 continue
+            # A record from before ``official_protocol`` was kept counts as official: its risk was never confirmed.
+            risk_confirmed_before = not registry[pid].get("official_protocol", True)
             if plan["trust_tier"] in ("custom", "local") or plan["command_diff"]["changed"] \
-                    or plan["permissions_diff"]["expanded"]:
+                    or plan["permissions_diff"]["expanded"] \
+                    or (plan["requires_risk_ack"] and not risk_confirmed_before):
                 shutil.rmtree(mgr.paths.staging_dir / plan["plan_id"], ignore_errors=True)
                 continue
             try:
@@ -6206,7 +6210,7 @@ class WebPlugins:
                     "plugin_id": pid,
                     "preview_id": plan["plan_id"],
                     "permissions_digest": plan["permissions_digest"],
-                    "accept_unofficial_risk": True,
+                    "accept_unofficial_risk": risk_confirmed_before,
                 })
             except ValueError as exc:
                 self.runtime.log(f"web plugin auto upgrade {pid}: not started: {exc}")

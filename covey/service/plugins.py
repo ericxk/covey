@@ -664,6 +664,8 @@ def _format_preset_plan(preset_plan: dict[str, Any]) -> str:
         for m in preset_plan["markets"]:
             tag = {"unchanged": "保持不变", "add": "新增", "update": "更新"}.get(m["action"], m["action"])
             lines.append(f"  - [{tag}] {m['id']} ({m['trust_tier']}) -> {m['url']}")
+            if m.get("token_dropped"):
+                lines.append("    注意：地址换了主机，原访问令牌不会发给新地址；应用后这个市场源不带令牌，需要的话重新配置")
     if preset_plan["extensions"]:
         step += 1
         lines.append(f"{step}. 随版扩展：")
@@ -1066,7 +1068,8 @@ def main(argv=None) -> int:
             if lock_err:
                 print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
                 return 1
-            done = plugin_market.rollback_plugin(paths, args.plugin_id)
+            # Same as the web page: the version rolled back from is skipped, or the next market sync reinstalls it.
+            done = plugin_market.rollback_plugin(paths, args.plugin_id, record_bad_version=True)
             msg = f"已将 {done['plugin_id']} 从 v{done['rolled_back_from']} 回滚到 v{done['current_version']}"
             if done["config_restored"]:
                 msg += f"，恢复了升级时清掉的 {len(done['config_restored'])} 个旧配置项"

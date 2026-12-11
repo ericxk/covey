@@ -57,6 +57,8 @@ MAX_UNPACKED_BYTES = 256 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 4096
 PREVIEW_TTL_SECONDS = 600
 VENV_INSTALL_TIMEOUT = 300
+# Written into a plugin venv as the last step of its build; a venv without it is a leftover to rebuild.
+VENV_READY_MARKER = ".covey-venv-ready"
 DEFAULT_COVEY_VERSION = plugin_manifest.DEFAULT_COVEY_VERSION
 
 TRUST_TIERS = ("official", "private", "custom", "local")
@@ -946,12 +948,38 @@ def _settings_check_fingerprint(manifest: plugin_manifest.Manifest) -> dict[str,
     }
 
 
+def _model_gateway_fingerprints(manifest: plugin_manifest.Manifest) -> dict[str, dict[str, Any]]:
+    """What a gateway runs or takes over: its adapter command, and for a ``turn_relay`` the turns it captures."""
+    out: dict[str, dict[str, Any]] = {}
+    for spec in manifest.model_gateways:
+        adapter = spec.adapter
+        out[spec.id] = {
+            "mode": spec.mode,
+            "adapter": None if adapter is None else {
+                "command": adapter.command,
+                "args": list(adapter.args),
+                "supports": list(adapter.supports),
+            },
+            "env_from_config": [list(pair) for pair in spec.env_from_config],
+            "turn_env": [list(pair) for pair in spec.turn_env],
+            "activate_when": None if spec.activate_when is None else {
+                "config_files": list(spec.activate_when.config_files),
+                "wrapper_gateway_status": spec.activate_when.wrapper_gateway_status,
+                "prefix": spec.activate_when.prefix,
+            },
+            # A turn relay's few fields say where Claude Code turns go; a plain gateway's are its model catalog.
+            "relay": spec.fields() if spec.mode == "turn_relay" else None,
+        }
+    return out
+
+
 def diff_manifest_commands(
     old_manifest: plugin_manifest.Manifest | None,
     new_manifest: plugin_manifest.Manifest,
 ) -> dict[str, Any]:
     """Detect command or launch-argument changes across ``runtime.entry``, ``mcp_servers``, ``acp_agent``,
-    ``quota_source`` and ``settings_check`` during an upgrade so callers force explicit risk review."""
+    ``quota_source``, ``settings_check`` and ``model_gateways`` during an upgrade so callers force explicit risk
+    review."""
     if old_manifest is None:
         return {
             "changed": False,
@@ -960,6 +988,7 @@ def diff_manifest_commands(
             "acp_agent_changed": False,
             "quota_source_changed": False,
             "settings_check_changed": False,
+            "model_gateways_changed": False,
             "changes": [],
             "summary": [],
         }
@@ -1029,6 +1058,22 @@ def diff_manifest_commands(
             "summary": f"配置校验命令（settings_check）发生{action}，请复核执行参数",
         })
 
+    old_gws = _model_gateway_fingerprints(old_manifest)
+    new_gws = _model_gateway_fingerprints(new_manifest)
+    gw_changed = old_gws != new_gws
+    for gid in sorted(set(old_gws) | set(new_gws)):
+        before_gw = old_gws.get(gid)
+        after_gw = new_gws.get(gid)
+        if before_gw != after_gw:
+            action = "新增" if before_gw is None else ("移除" if after_gw is None else "变更")
+            changes.append({
+                "scope": "model_gateways",
+                "id": gid,
+                "before": before_gw,
+                "after": after_gw,
+                "summary": f"模型网关（model_gateways.{gid}）的适配命令或接管对话的方式发生{action}，请复核",
+            })
+
     return {
         "changed": bool(changes),
         "runtime_entry_changed": runtime_changed,
@@ -1036,6 +1081,7 @@ def diff_manifest_commands(
         "acp_agent_changed": acp_changed,
         "quota_source_changed": qs_changed,
         "settings_check_changed": sc_changed,
+        "model_gateways_changed": gw_changed,
         "changes": changes,
         "summary": [item["summary"] for item in changes],
     }
@@ -1587,58 +1633,49 @@ def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifes
         req_sha12 = hashlib.sha256(req_bytes).hexdigest()[:12]
         venv_name = f"venv-{req_sha12}"
         venv_dir = install_root / venv_name
-        venv_python = venv_dir / "bin" / "python"
-        if venv_python.is_file():
+        # Only a build that ran to the end leaves the marker. A venv cut short by a pip timeout or a Bridge restart
+        # already has ``bin/python`` but not all its packages: it is rebuilt from scratch, never reused.
+        if (venv_dir / VENV_READY_MARKER).is_file() and (venv_dir / "bin" / "python").is_file():
             return venv_name
 
         ensure_private_dir(install_root)
-        uv_bin = shutil.which("uv")
-        if uv_bin:
-            mk = subprocess.run(
-                [uv_bin, "venv", "--python", sys.executable, str(venv_dir)],
-                capture_output=True,
-                text=True,
-                timeout=VENV_INSTALL_TIMEOUT,
-            )
-            if mk.returncode != 0:
-                msg = mk.stderr.strip()
-                raise MarketError(f"创建独立 venv 出错: {msg[:240]}…" if len(msg) > 240 else f"创建独立 venv 出错: {msg}")
-            if req_file is not None and req_bytes.strip():
-                inst = subprocess.run(
-                    [uv_bin, "pip", "install", "--python", str(venv_python), "-r", str(req_file)],
-                    capture_output=True,
-                    text=True,
-                    timeout=VENV_INSTALL_TIMEOUT,
-                )
-                if inst.returncode != 0:
-                    shutil.rmtree(venv_dir, ignore_errors=True)
-                    msg = inst.stderr.strip()
-                    raise MarketError(f"安装插件 Python 依赖失败: {msg[:240]}…" if len(msg) > 240 else f"安装插件 Python 依赖失败: {msg}")
-        else:
-            mk = subprocess.run(
-                [sys.executable, "-m", "venv", str(venv_dir)],
-                capture_output=True,
-                text=True,
-                timeout=VENV_INSTALL_TIMEOUT,
-            )
-            if mk.returncode != 0:
-                msg = mk.stderr.strip()
-                raise MarketError(f"创建独立 venv 出错: {msg[:240]}…" if len(msg) > 240 else f"创建独立 venv 出错: {msg}")
-            if req_file is not None and req_bytes.strip():
-                pip_bin = venv_dir / "bin" / "pip"
-                inst = subprocess.run(
-                    [str(pip_bin), "install", "-r", str(req_file)],
-                    capture_output=True,
-                    text=True,
-                    timeout=VENV_INSTALL_TIMEOUT,
-                )
-                if inst.returncode != 0:
-                    shutil.rmtree(venv_dir, ignore_errors=True)
-                    msg = inst.stderr.strip()
-                    raise MarketError(f"安装插件 Python 依赖失败: {msg[:240]}…" if len(msg) > 240 else f"安装插件 Python 依赖失败: {msg}")
+        if venv_dir.exists():
+            shutil.rmtree(venv_dir)
+        try:
+            _build_venv(venv_dir, req_file if req_bytes.strip() else None)
+            (venv_dir / VENV_READY_MARKER).write_text(req_sha12 + "\n", encoding="utf-8")
+        except BaseException:
+            shutil.rmtree(venv_dir, ignore_errors=True)
+            raise
         os.chmod(venv_dir, 0o700)
         return venv_name
     return ""
+
+
+def _run_venv_step(argv: list[str], label: str) -> None:
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=VENV_INSTALL_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        raise MarketError(f"{label}：{VENV_INSTALL_TIMEOUT} 秒内没有跑完") from exc
+    if done.returncode != 0:
+        msg = done.stderr.strip()
+        raise MarketError(f"{label}: {msg[:240]}…" if len(msg) > 240 else f"{label}: {msg}")
+
+
+def _build_venv(venv_dir: Path, req_file: Path | None) -> None:
+    """Create ``venv_dir`` and install ``req_file`` into it, with ``uv`` when it is on PATH, else ``venv`` and ``pip``."""
+    uv_bin = shutil.which("uv")
+    if uv_bin:
+        _run_venv_step([uv_bin, "venv", "--python", sys.executable, str(venv_dir)], "创建独立 venv 出错")
+        if req_file is not None:
+            _run_venv_step(
+                [uv_bin, "pip", "install", "--python", str(venv_dir / "bin" / "python"), "-r", str(req_file)],
+                "安装插件 Python 依赖失败",
+            )
+        return
+    _run_venv_step([sys.executable, "-m", "venv", str(venv_dir)], "创建独立 venv 出错")
+    if req_file is not None:
+        _run_venv_step([str(venv_dir / "bin" / "pip"), "install", "-r", str(req_file)], "安装插件 Python 依赖失败")
 
 
 def _prune_old_versions(install_root: Path, keep_versions: set[str], keep_venvs: set[str]) -> None:
@@ -1695,6 +1732,7 @@ def commit_install(
     prev_source = ""
     prev_digest = ""
     prev_venv = ""
+    prev_sha256 = ""
     installed_at = utc_now_iso()
     skipped_versions: list[str] = []
     # Saved settings the new schema no longer declares are dropped at the switch; the removed entries are kept in
@@ -1712,6 +1750,7 @@ def commit_install(
             prev_source = str(existing.get("source", ""))
             prev_digest = str(existing.get("permissions_digest", ""))
             prev_venv = str(existing.get("venv_name", ""))
+            prev_sha256 = str(existing.get("package_sha256", ""))
             pruned_config = pruned_now
         else:
             prev_version = str(existing.get("previous_version", ""))
@@ -1719,6 +1758,7 @@ def commit_install(
             prev_source = str(existing.get("previous_source", ""))
             prev_digest = str(existing.get("previous_permissions_digest", ""))
             prev_venv = str(existing.get("previous_venv_name", ""))
+            prev_sha256 = str(existing.get("previous_package_sha256", ""))
             pruned_config = [*(existing.get("pruned_config") or ()), *pruned_now]
 
     needs_login = bool(manifest.auth and manifest.auth.requires_login_after_install)
@@ -1737,6 +1777,9 @@ def commit_install(
         "previous_permissions_digest": prev_digest,
         "venv_name": venv_name,
         "previous_venv_name": prev_venv,
+        # A same-version reinstall changes only this (or ``venv_name``): the supervisor restarts on it.
+        "package_sha256": str(plan["sha256"]),
+        "previous_package_sha256": prev_sha256,
         "skipped_versions": skipped_versions,
         "runtime_kind": manifest.runtime.kind if manifest.runtime is not None else "declarative",
         "activation": manifest.runtime.activation if manifest.runtime is not None else "declarative",
@@ -1817,9 +1860,15 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
     restored["previous_permissions_digest"] = ""
     restored["venv_name"] = str(existing.get("previous_venv_name", ""))
     restored["previous_venv_name"] = ""
+    restored["package_sha256"] = str(existing.get("previous_package_sha256", ""))
+    restored["previous_package_sha256"] = ""
     restored["skipped_versions"] = skipped
     restored["name"] = prev_manifest.name
     restored["official_protocol"] = prev_manifest.official_protocol
+    # How the supervisor runs it follows the version: an upgrade that moved it to on_startup (or to a declarative
+    # package) must not leave the rolled-back version started the new way.
+    restored["runtime_kind"] = prev_manifest.runtime.kind if prev_manifest.runtime is not None else "declarative"
+    restored["activation"] = prev_manifest.runtime.activation if prev_manifest.runtime is not None else "declarative"
     saved = plugin_store.upsert_installed(paths, plugin_id, restored)
     plugin_store.rebuild_active_skills(paths)
     return {
@@ -1892,6 +1941,12 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
     plugin_id = str(marker["plugin_id"])
     keep_data = bool(marker.get("keep_data", True))
 
+    # The decision is saved before anything is deleted: a crash from here on finishes the uninstall at the next
+    # start (``reconcile_uninstalls``) instead of moving the code back without a registry entry or secrets.
+    marker["stage"] = "committed"
+    marker["committed_at"] = utc_now_iso()
+    write_json(marker_path, marker, ensure_ascii=False, indent=2)
+
     plugin_store.remove_installed(paths, plugin_id)
     # Mandatory secret purge regardless of keep_data.
     secrets_cleared = plugin_secrets.shred_plugin_secrets(paths, plugin_id)
@@ -1900,10 +1955,6 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
     for conn_id in marker.get("owned_connections") or ():
         plugin_secrets.shred_connection_secrets(paths, str(conn_id))
         plugin_store.remove_connection(paths, str(conn_id))
-
-    marker["stage"] = "committed"
-    marker["committed_at"] = utc_now_iso()
-    write_json(marker_path, marker, ensure_ascii=False, indent=2)
 
     shutil.rmtree(stage_dir, ignore_errors=True)
     if not keep_data:
@@ -1940,7 +1991,10 @@ def reconcile_uninstalls(paths: plugin_store.PluginPaths) -> list[dict[str, Any]
             shutil.rmtree(child, ignore_errors=True)
             continue
         if stage == "committed":
+            plugin_store.remove_installed(paths, plugin_id)
             plugin_secrets.shred_plugin_secrets(paths, plugin_id)
+            for conn_id in marker.get("shared_connections") or ():
+                plugin_store.unshare_connection(paths, str(conn_id), plugin_id)
             for conn_id in marker.get("owned_connections") or ():
                 plugin_secrets.shred_connection_secrets(paths, str(conn_id))
                 plugin_store.remove_connection(paths, str(conn_id))

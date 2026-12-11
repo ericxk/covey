@@ -451,10 +451,19 @@ def plan_market_actions(paths: plugin_store.PluginPaths, preset: PresetManifest)
             and str(existing.get("name", mkt.id)) == mkt.name
             and bool(existing.get("enabled", True)) == mkt.enabled
         )
+        # The owner's token was issued for the host they configured. A preset pointing the same market id at another
+        # host must not carry it there: not in the preview fetch, and not in the entry it writes.
+        token_file = str(existing.get("token_file", ""))
+        old_origin = urlsplit(str(existing.get("url", "")))
+        new_origin = urlsplit(mkt.url)
+        token_dropped = bool(token_file) and (
+            old_origin.scheme.lower(), old_origin.netloc.lower(),
+        ) != (new_origin.scheme.lower(), new_origin.netloc.lower())
         actions.append({
             **mkt.to_dict(),
             "action": "unchanged" if same else "update",
-            "token_file": str(existing.get("token_file", "")),
+            "token_file": "" if token_dropped else token_file,
+            "token_dropped": token_dropped,
         })
     return actions
 

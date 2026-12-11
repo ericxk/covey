@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import signal
 import sys
 import threading
 import tempfile
@@ -13,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from covey.app.plugins import auth_flow, manager, supervisor
-from covey.core import plugin_logs, plugin_manifest, plugin_rpc, plugin_secrets, plugin_store
+from covey.core import plugin_logs, plugin_manifest, plugin_market, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.process import process_identity
 
 
@@ -777,6 +780,315 @@ class SupervisorAuthManagerTests(unittest.TestCase):
         plugin_store.remove_installed(self.paths, "cli-hot")
         mgr.supervisor.tick_once()
         self.assertEqual(events, [("uninstalled", "cli-hot")])
+
+
+def _slow_handshake(delay: float):
+    """Patch for ``PluginRpcClient.initialize`` that holds the handshake open, as a venv plugin on a network disk."""
+    real = plugin_rpc.PluginRpcClient.initialize
+
+    def slow(client, params, timeout=10.0):
+        time.sleep(delay)
+        return real(client, params, timeout=timeout)
+
+    return mock.patch.object(plugin_rpc.PluginRpcClient, "initialize", slow)
+
+
+def _wait_until(check, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return check()
+
+
+class PluginLifecycleRaceTests(unittest.TestCase):
+    """Starts that overlap, stops that land mid-handshake, and operations that fail halfway."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
+        plugin_store.ensure_layout(self.paths)
+
+    def _supervisor(self) -> supervisor.PluginSupervisor:
+        sup = supervisor.PluginSupervisor(self.paths, tick_interval=60.0)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=3.0))
+        return sup
+
+    def _manager(self) -> manager.PluginManager:
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        return mgr
+
+    def _new_version_dir(self, plugin_id: str, from_version: str, version: str, behavior: dict | None = None) -> Path:
+        src = self.root / f"{plugin_id}-{version}-src"
+        shutil.copytree(self.paths.plugin_version_dir(plugin_id, from_version), src)
+        script = (src / "plugin_main.py").read_text(encoding="utf-8").split("\n", 1)[1]
+        header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps(behavior or {}))}\n"
+        (src / "plugin_main.py").write_text(header + script, encoding="utf-8")
+        mf = json.loads((src / plugin_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8"))
+        mf["version"] = version
+        (src / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(mf), encoding="utf-8")
+        return src
+
+    def test_concurrent_cold_starts_spawn_one_process(self):
+        install_fake_plugin(self.paths, "demo-tool", "1.0.0", activation="on_call")
+        sup = self._supervisor()
+        spawned: list[plugin_rpc.PluginRpcClient] = []
+        real_start = plugin_rpc.PluginRpcClient.start
+
+        def counting_start(client, argv, cwd, env):
+            spawned.append(client)
+            return real_start(client, argv, cwd, env)
+
+        barrier = threading.Barrier(2)
+        results: list[object] = []
+
+        def worker():
+            barrier.wait()
+            results.append(sup.call("demo-tool", "echo", {"k": 1}))
+
+        with _slow_handshake(0.5), mock.patch.object(plugin_rpc.PluginRpcClient, "start", counting_start):
+            threads = [threading.Thread(target=worker) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=15.0)
+        self.addCleanup(lambda: [c.close(shutdown_grace=0.2, term_grace=0.2) for c in spawned])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(spawned), 1)
+        self.assertIs(sup.get_managed("demo-tool").client, spawned[0])
+
+    def test_stop_during_handshake_discards_the_new_process(self):
+        install_fake_plugin(self.paths, "demo-res", "1.0.0", activation="on_startup")
+        sup = self._supervisor()
+        spawned: list[plugin_rpc.PluginRpcClient] = []
+        real_start = plugin_rpc.PluginRpcClient.start
+
+        def counting_start(client, argv, cwd, env):
+            spawned.append(client)
+            return real_start(client, argv, cwd, env)
+
+        errors: list[BaseException] = []
+
+        def starter():
+            try:
+                sup.start_plugin("demo-res")
+            except Exception as exc:  # noqa: BLE001 - the overtaken start is expected to fail
+                errors.append(exc)
+
+        with _slow_handshake(0.8), mock.patch.object(plugin_rpc.PluginRpcClient, "start", counting_start):
+            thread = threading.Thread(target=starter)
+            thread.start()
+            self.assertTrue(_wait_until(lambda: bool(spawned)))
+            plugin_store.set_enabled(self.paths, "demo-res", False)
+            sup.stop_plugin("demo-res", mark_disabled=True)
+            thread.join(timeout=15.0)
+        snap = sup.get_managed("demo-res").snapshot()
+        self.assertEqual(snap["status"], "disabled")
+        self.assertFalse(snap["pid_alive"])
+        self.assertEqual(snap["crash_count_10m"], 0)
+        self.assertTrue(_wait_until(lambda: not spawned[0].is_alive))
+        self.assertEqual(len(errors), 1)
+
+    def test_restart_while_another_start_is_handshaking_brings_the_plugin_up(self):
+        install_fake_plugin(self.paths, "demo-rs", "1.0.0", activation="on_startup")
+        sup = self._supervisor()
+        spawned: list[plugin_rpc.PluginRpcClient] = []
+        real_start = plugin_rpc.PluginRpcClient.start
+
+        def counting_start(client, argv, cwd, env):
+            spawned.append(client)
+            return real_start(client, argv, cwd, env)
+
+        first = threading.Thread(target=lambda: self.assertRaises(plugin_rpc.PluginRpcError, sup.start_plugin, "demo-rs"))
+        with _slow_handshake(0.6), mock.patch.object(plugin_rpc.PluginRpcClient, "start", counting_start):
+            first.start()
+            self.assertTrue(_wait_until(lambda: bool(spawned)))
+            # The web page's restart: stop, then start. Its start waits for the one it overtook, then runs its own.
+            sup.stop_plugin("demo-rs")
+            snap = sup.start_plugin("demo-rs")
+            first.join(timeout=15.0)
+        self.assertEqual(snap["status"], "running")
+        self.assertTrue(sup.get_managed("demo-rs").snapshot()["pid_alive"])
+        self.assertEqual(len(spawned), 2)
+        self.assertFalse(spawned[0].is_alive)
+
+    def test_shutdown_during_start_preparation_spawns_nothing(self):
+        install_fake_plugin(self.paths, "demo-prep", "1.0.0", activation="on_startup")
+        sup = supervisor.PluginSupervisor(self.paths, tick_interval=60.0)
+        reading = threading.Event()
+        release = threading.Event()
+        real_collect = sup._collect_secrets_and_connections
+
+        def slow_collect(plugin_id, manifest):
+            reading.set()
+            release.wait(10.0)
+            return real_collect(plugin_id, manifest)
+
+        errors: list[BaseException] = []
+        spawned: list[plugin_rpc.PluginRpcClient] = []
+        real_start = plugin_rpc.PluginRpcClient.start
+
+        def counting_start(client, argv, cwd, env):
+            spawned.append(client)
+            return real_start(client, argv, cwd, env)
+
+        def starter():
+            try:
+                sup.start_plugin("demo-prep")
+            except Exception as exc:  # noqa: BLE001 - the start a shutdown overtook is expected to fail
+                errors.append(exc)
+
+        with mock.patch.object(sup, "_collect_secrets_and_connections", slow_collect), \
+                mock.patch.object(plugin_rpc.PluginRpcClient, "start", counting_start):
+            thread = threading.Thread(target=starter)
+            thread.start()
+            self.assertTrue(reading.wait(5.0))
+            self.assertIn("demo-prep", sup.stop_all(total_timeout=3.0))
+            release.set()
+            thread.join(timeout=10.0)
+        self.assertEqual(spawned, [])
+        self.assertEqual(len(errors), 1)
+        self.assertFalse(sup.get_managed("demo-prep").snapshot()["pid_alive"])
+
+    def test_plugin_held_for_an_upgrade_does_not_start_until_released(self):
+        install_fake_plugin(self.paths, "demo-held", "1.0.0", activation="on_call")
+        sup = self._supervisor()
+        with sup.hold_stopped("demo-held"):
+            with self.assertRaisesRegex(plugin_rpc.PluginRpcError, "升级、回滚或卸载") as refused:
+                sup.call("demo-held", "echo", {"k": 1})
+            # Never written to the plugin: a channel reply in this window is "not sent, retry", not "maybe sent".
+            self.assertEqual((refused.exception.code, refused.exception.sent), (plugin_rpc.ERR_SEND_NOT_SENT, "no"))
+            self.assertFalse(sup.get_managed("demo-held").snapshot()["pid_alive"])
+        self.assertEqual(sup.call("demo-held", "echo", {"k": 1})["echo"], {"k": 1})
+
+    def test_relogin_after_expiry_rearms_crash_restart(self):
+        install_fake_plugin(self.paths, "demo-ch", "1.0.0", activation="on_startup")
+        sup = self._supervisor()
+        sup.start_plugin("demo-ch")
+        managed = sup.get_managed("demo-ch")
+        sup._on_notification("demo-ch", "channel.status", {"state": "needs_auth", "detail": "token expired"})
+        self.assertEqual(managed.snapshot()["status"], "needs_setup")
+
+        plugin_store.bump_auth_epoch(self.paths, "demo_proto:default", "demo-ch", provider="demo_proto", auth_state="signed_in")
+        sup.broadcast_connection_resumed("demo_proto:default")
+        self.assertEqual(managed.snapshot()["status"], "running")
+
+        os.kill(managed.client.process.pid, signal.SIGKILL)
+        self.assertTrue(_wait_until(lambda: managed.snapshot()["status"] == "error"))
+        self.assertGreater(managed.next_restart_at, 0)
+        sup.tick_once(now=time.monotonic() + 400)
+        self.assertTrue(managed.snapshot()["pid_alive"])
+
+    def test_same_version_reinstall_restarts_the_running_process(self):
+        install_fake_plugin(self.paths, "dev-re", "1.0.0", activation="on_startup")
+        sup = self._supervisor()
+        sup.start_plugin("dev-re")
+        managed = sup.get_managed("dev-re")
+        first_pid = managed.client.process.pid
+
+        # Reinstalled from outside the Bridge (CLI, dev-install): same version number, new code.
+        src = self._new_version_dir("dev-re", "1.0.0", "1.0.0", behavior={"mode": "normal", "rev": 2})
+        plan = plugin_market.preview_install(self.paths, str(src))
+        plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True,
+                                     install_deps=False)
+        sup.tick_once()
+        self.assertTrue(managed.snapshot()["pid_alive"])
+        self.assertNotEqual(managed.client.process.pid, first_pid)
+
+    def test_relogin_or_saved_settings_keep_every_connection_redacted(self):
+        install_fake_plugin(self.paths, "demo-multi", "1.0.0", activation="on_startup")
+        for cid, value in (("demo_proto:alpha", "sessionAlpha12345678"), ("demo_proto:bravo", "sessionBravo87654321")):
+            plugin_store.bump_auth_epoch(self.paths, cid, "demo-multi", provider="demo_proto", auth_state="signed_in")
+            plugin_secrets.write_connection_secrets(self.paths, cid, {"session": value})
+        mgr = self._manager()
+        mgr.supervisor.start_plugin("demo-multi")
+        ring = mgr.supervisor.log_ring("demo-multi")
+        line = "cookie dump sessionAlpha12345678 sessionBravo87654321"
+
+        mgr.supervisor.broadcast_connection_resumed("demo_proto:alpha")
+        self.assertNotIn("sessionBravo87654321", ring.sanitize(line))
+        saved = mgr.save_config("demo-multi", {"base_url": "https://api.example.com", "reply_prefix": "x"},
+                                secret_updates={"api_key": "pluginKey0123456789"}, run_check=False)
+        self.assertTrue(saved["ok"])
+        cleaned = ring.sanitize(line + " pluginKey0123456789")
+        for secret in ("sessionAlpha12345678", "sessionBravo87654321", "pluginKey0123456789"):
+            self.assertNotIn(secret, cleaned)
+
+    def test_failed_upgrade_rollback_or_uninstall_brings_the_resident_plugin_back(self):
+        install_fake_plugin(self.paths, "demo-keep", "1.0.0", activation="on_startup", previous_version="0.9.0")
+        mgr = self._manager()
+        mgr.supervisor.start_plugin("demo-keep")
+        managed = mgr.supervisor.get_managed("demo-keep")
+        plan = mgr.preview_install(str(self._new_version_dir("demo-keep", "1.0.0", "2.0.0")))
+
+        failures = (
+            ("commit_install", lambda: mgr.commit_install(plan["plan_id"], plan["plan_hash"], risk_acknowledged=True,
+                                                          install_deps=False)),
+            ("rollback_plugin", lambda: mgr.rollback_plugin("demo-keep")),
+            ("uninstall_plugin", lambda: mgr.uninstall_plugin("demo-keep")),
+        )
+        for market_step, run in failures:
+            with self.subTest(market_step):
+                with mock.patch.object(manager.plugin_market, market_step,
+                                       side_effect=plugin_market.MarketError("pip 超时")):
+                    with self.assertRaisesRegex(plugin_market.MarketError, "pip 超时"):
+                        run()
+                snap = mgr.supervisor.get_managed("demo-keep").snapshot()
+                self.assertEqual(snap["status"], "running")
+                self.assertTrue(snap["pid_alive"])
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-keep")["current_version"], "1.0.0")
+        self.assertIsNotNone(managed)
+
+    def test_restart_during_the_upgrade_handshake_is_not_a_failed_upgrade(self):
+        install_fake_plugin(self.paths, "demo-hs", "1.0.0", activation="on_startup")
+        mgr = self._manager()
+        mgr.supervisor.start_plugin("demo-hs")
+        plan = mgr.preview_install(str(self._new_version_dir("demo-hs", "1.0.0", "2.0.0")))
+        managed = mgr.supervisor.get_managed("demo-hs")
+        outcome: list[dict] = []
+        with _slow_handshake(0.8):
+            thread = threading.Thread(target=lambda: outcome.append(mgr.commit_install(
+                plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False, observe_seconds=1.0)))
+            thread.start()
+            self.assertTrue(_wait_until(lambda: managed.pending_client is not None, timeout=10.0))
+            # The owner presses restart while the new version is still handshaking.
+            mgr.supervisor.stop_plugin("demo-hs")
+            mgr.supervisor.start_plugin("demo-hs")
+            thread.join(timeout=20.0)
+
+        self.assertEqual(len(outcome), 1)
+        self.assertFalse(outcome[0]["rolled_back"])
+        record = plugin_store.get_installed(self.paths, "demo-hs")
+        self.assertEqual((record["current_version"], record["skipped_versions"]), ("2.0.0", []))
+        self.assertTrue(managed.snapshot()["pid_alive"])
+
+    def test_disabling_during_the_upgrade_watch_is_not_a_failed_upgrade(self):
+        install_fake_plugin(self.paths, "demo-watch", "1.0.0", activation="on_startup")
+        mgr = self._manager()
+        mgr.supervisor.start_plugin("demo-watch")
+        plan = mgr.preview_install(str(self._new_version_dir("demo-watch", "1.0.0", "2.0.0")))
+        outcome: list[dict] = []
+        thread = threading.Thread(target=lambda: outcome.append(mgr.commit_install(
+            plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False, observe_seconds=6.0)))
+        thread.start()
+        managed = mgr.supervisor.get_managed("demo-watch")
+        self.assertTrue(_wait_until(
+            lambda: plugin_store.get_installed(self.paths, "demo-watch")["current_version"] == "2.0.0"
+            and managed.snapshot()["pid_alive"], timeout=10.0))
+        mgr.disable_plugin("demo-watch")
+        thread.join(timeout=20.0)
+
+        self.assertEqual(len(outcome), 1)
+        self.assertFalse(outcome[0]["rolled_back"])
+        record = plugin_store.get_installed(self.paths, "demo-watch")
+        self.assertEqual(record["current_version"], "2.0.0")
+        self.assertEqual(record["skipped_versions"], [])
+        self.assertFalse(record["enabled"])
+        self.assertEqual(managed.snapshot()["status"], "disabled")
 
 
 if __name__ == "__main__":

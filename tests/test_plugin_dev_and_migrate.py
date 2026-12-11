@@ -557,6 +557,25 @@ class LegacyMigrationTests(unittest.TestCase):
         )
         self.assertFalse(again["changed"])
 
+    def test_migrate_legacy_never_moves_credentials_or_the_managed_plugin_tree(self) -> None:
+        ssh_key = self.home / ".ssh" / "id_ed25519"
+        ssh_key.parent.mkdir()
+        ssh_key.write_text("fake-key-for-test", encoding="utf-8")
+        cred_dir = self.data_home / "plugins" / "credentials"
+        cred_dir.mkdir(parents=True)
+        for declared in ("~/.ssh", "~/.config", "~/.claude", "${data_home}/plugins/credentials"):
+            with self.subTest(declared):
+                manifest = self.root / "sensitive.json"
+                manifest.write_text(json.dumps({"paths": [declared]}), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "不允许归档"):
+                    plugin_migrate.validate_migration_file(manifest)
+                with self.assertRaisesRegex(ValueError, "不允许归档"):
+                    plugin_migrate.apply_legacy_migration(
+                        self.paths, home_dir=self.home, manifests=[manifest], environ={"COVEY_EXTENSIONS": ""},
+                    )
+        self.assertTrue(ssh_key.is_file())
+        self.assertTrue(cred_dir.is_dir())
+
     def test_migrate_legacy_skips_in_use_paths_and_reports_process_hints_and_rejects_escape(self) -> None:
         bad_manifest = self.root / "bad.json"
         bad_manifest.write_text(json.dumps({"paths": ["/etc/passwd"]}), encoding="utf-8")

@@ -24,6 +24,29 @@ SKILL_ROOTS = (
 )
 PLUGIN_MIGRATION_FILE = "legacy-migration.json"
 EXTENSION_MIGRATION_FILE = "legacy-migrations.json"
+# Home paths a migration declaration may never name, nor anything inside or above them: login keys and tokens, and
+# the Harness homes holding their logins. A plugin's declaration is the plugin author's word, not the owner's.
+PROTECTED_HOME_PATHS = (
+    ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", ".git-credentials", ".pgpass", ".npmrc",
+    ".pypirc", ".password-store", ".config/gcloud", ".config/gh", ".local/share/keyrings",
+    ".claude", ".claude.json", ".codex", ".gemini", ".agents",
+)
+
+
+def _protected_reason(candidate: Path, home: Path, data_home: Path) -> str:
+    """Why ``candidate`` must not be moved, or "" when it may: credentials, Harness homes and Covey's managed tree."""
+    def touches(guarded: Path) -> bool:
+        return candidate == guarded or candidate.is_relative_to(guarded) or guarded.is_relative_to(candidate)
+
+    for rel in PROTECTED_HOME_PATHS:
+        if touches(home / rel):
+            return f"涉及凭据或 Harness 登录目录 ~/{rel}"
+    plugins_root = data_home / "plugins"
+    if touches(plugins_root):
+        return "涉及插件托管目录（含已装插件、注册表和凭据）"
+    if data_home.is_relative_to(candidate):
+        return "会连带移走 Covey 数据目录"
+    return ""
 
 
 def _resolve_declared_path(raw: str, home: Path, data_home: Path, source: str) -> Path:
@@ -37,15 +60,20 @@ def _resolve_declared_path(raw: str, home: Path, data_home: Path, source: str) -
         candidate = Path(os.path.normpath(str(home / rel)))
         if candidate == home or not candidate.is_relative_to(home):
             raise ValueError(f"{source}: 迁移路径越出用户家目录: {text!r}")
+        reason = _protected_reason(candidate, home, data_home)
+        if reason:
+            raise ValueError(f"{source}: 迁移路径{reason}，不允许归档: {text!r}")
         return candidate
     if text.startswith("${data_home}/"):
         rel = text[len("${data_home}/"):]
         if ".." in Path(rel).parts or rel.startswith("/"):
             raise ValueError(f"{source}: 迁移路径禁止越界: {text!r}")
         candidate = Path(os.path.normpath(str(data_home / rel)))
-        plugins_root = data_home / "plugins"
-        if candidate in (data_home, plugins_root) or not candidate.is_relative_to(data_home):
-            raise ValueError(f"{source}: 迁移路径越出数据目录或指向托管根: {text!r}")
+        if candidate == data_home or not candidate.is_relative_to(data_home):
+            raise ValueError(f"{source}: 迁移路径越出数据目录: {text!r}")
+        reason = _protected_reason(candidate, home, data_home)
+        if reason:
+            raise ValueError(f"{source}: 迁移路径{reason}，不允许归档: {text!r}")
         return candidate
     raise ValueError(f"{source}: 仅允许以 ~/ 或 ${{data_home}}/ 开头的相对迁移路径: {text!r}")
 

@@ -85,17 +85,22 @@ class PluginLogRing:
         self._lock = threading.RLock()
         self._ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=self.max_lines)
         self._seq = 0
+        self._scoped_secrets: dict[str, tuple[str, ...]] = {}
         self._fingerprints: tuple[str, ...] = ()
 
-    def set_secrets(self, values: Iterable[str]) -> None:
-        """Refresh the exact-match in-memory secret fingerprint table (call on load, update, clear)."""
-        fingerprints = _build_fingerprints(values)
+    def set_secrets(self, values: Iterable[str], scope: str = "plugin") -> None:
+        """Replace the known secrets of one ``scope`` and keep the others: ``plugin`` is the plugin's own secrets,
+        ``connection:<id>`` one account connection's credentials. Saving settings or one connection logging in again
+        refreshes its own part without dropping the redaction of the rest."""
+        kept = tuple(v for v in values if isinstance(v, str))
         with self._lock:
-            self._fingerprints = fingerprints
+            self._scoped_secrets[scope] = kept
+            self._fingerprints = _build_fingerprints(v for group in self._scoped_secrets.values() for v in group)
 
     def clear_secrets(self) -> None:
         """Drop all secret fingerprints from memory (e.g. on plugin uninstall)."""
         with self._lock:
+            self._scoped_secrets = {}
             self._fingerprints = ()
 
     def sanitize(self, text: str, extra_secrets: Iterable[str] = ()) -> str:

@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.core import extensions, home, plugin_presets, plugin_store
+from covey.core import extensions, home, plugin_market, plugin_presets, plugin_store
 from covey.service import plugins as service_plugins
 
 
@@ -286,6 +286,42 @@ class PresetFlowAndCliTest(unittest.TestCase):
         self.assertFalse(reapplied["changed"])
         self.assertEqual(plugin_store.read_config(self.paths, "demo-alpha"), {"mode": "custom-user-value"})
         self.assertFalse(plugin_store.get_installed(self.paths, "demo-alpha")["enabled"])
+
+    def test_preset_moving_a_market_to_another_host_never_sends_the_old_token(self):
+        token = self.root / "team.token"
+        token.write_text("fake-team-token-for-test\n", encoding="utf-8")
+        token.chmod(0o600)
+        plugin_market.add_market_source(self.paths, "team-market", "https://market.team.example/covey-plugins.json",
+                                        trust_tier="private", token_file=str(token))
+        moved = self.preset_dir / "moved.json"
+        moved.write_text(json.dumps({
+            "preset_version": 1, "id": "moved-market", "name": "换地址的预设", "version": "1.0.0",
+            "markets": [{"id": "team-market", "name": "团队私有市场", "url": "https://other-host.example/idx.json",
+                         "trust_tier": "private"}],
+        }), encoding="utf-8")
+        sent: list[tuple[str, str]] = []
+        real_fetch = plugin_market._stream_fetch_bytes
+
+        def offline(url, *, max_bytes, timeout, auth_token=""):
+            if not url.startswith("https://"):
+                return real_fetch(url, max_bytes=max_bytes, timeout=timeout, auth_token=auth_token)
+            sent.append((url, auth_token))
+            raise plugin_market.MarketError("offline")
+
+        with mock.patch.object(plugin_market, "_stream_fetch_bytes", side_effect=offline):
+            dry, rc = service_plugins.apply_preset(str(moved), dry_run=True, environ=self.env, root=self.repo_root,
+                                                   as_json=True)
+            self.assertEqual(rc, 0)
+            row = dry["plan"]["markets"][0]
+            self.assertEqual((row["action"], row["token_file"], row["token_dropped"]), ("update", "", True))
+            self.assertIn("原访问令牌不会发给新地址", dry["message"])
+            applied, rc = service_plugins.apply_preset(str(moved), yes=True, environ=self.env, root=self.repo_root,
+                                                       as_json=True)
+            self.assertEqual(rc, 0)
+        self.assertTrue(sent)
+        self.assertEqual([tok for _, tok in sent], [""] * len(sent))
+        entry = next(m for m in plugin_store.read_markets(self.paths) if m["id"] == "team-market")
+        self.assertEqual((entry["url"], entry["token_file"]), ("https://other-host.example/idx.json", ""))
 
     def test_required_plugin_failure_blocks_apply_and_cleans_staging(self):
         broken_file = self.preset_dir / "broken.json"

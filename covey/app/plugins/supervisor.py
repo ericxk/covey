@@ -44,7 +44,7 @@ AUTH_ALERT_COOLDOWN_SECONDS = 3600.0
 STOP_MAX_WORKERS = 8
 STOP_TOTAL_TIMEOUT = 12.0
 MAX_SETTINGS_CHECK_BYTES = 64 * 1024
-_REGISTRY_ENTRY_FIELDS = tuple[bool, str, str, str]
+_REGISTRY_ENTRY_FIELDS = tuple[bool, str, str, str, str, str]
 
 # Canonical host <-> plugin RPC and notification catalogs owned by the supervisor / auth / alert layers.
 HOST_TO_PLUGIN_RPCS: dict[str, str] = {
@@ -73,12 +73,21 @@ PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
 }
 
 
+def _not_started(message: str) -> plugin_rpc.PluginRpcError:
+    """A call that never reached the plugin because it could not be started: nothing was written, safe to retry."""
+    return plugin_rpc.PluginRpcError(plugin_rpc.ERR_SEND_NOT_SENT, message, kind="not_started",
+                                     data={"sent": "no", "retryable": True})
+
+
 def _registry_entry_state(record: dict[str, Any]) -> _REGISTRY_ENTRY_FIELDS:
+    # The package hash and venv tell a same-version reinstall apart: its process runs code that was just replaced.
     return (
         bool(record.get("enabled", False)),
         str(record.get("current_version", "")),
         str(record.get("runtime_kind", "")),
         str(record.get("activation", "")),
+        str(record.get("package_sha256", "")),
+        str(record.get("venv_name", "")),
     )
 
 
@@ -161,6 +170,14 @@ class ManagedPlugin:
         self.settings_check_times: collections.deque[float] = collections.deque()
         self.stopping_intentionally: bool = False
         self.client: plugin_rpc.PluginRpcClient | None = None
+        # One start at a time: while ``starting`` the spawn and handshake run outside ``lock`` and other callers wait
+        # on ``start_done`` for its result instead of spawning a second process. Every stop moves ``run_epoch`` on
+        # and closes ``pending_client``, so a handshake a stop overtook is thrown away rather than brought back.
+        self.starting: bool = False
+        self.start_done = threading.Condition(self.lock)
+        self.run_epoch: int = 0
+        self.start_epoch: int = 0
+        self.pending_client: plugin_rpc.PluginRpcClient | None = None
         self.manifest: plugin_manifest.Manifest | None = None
         self.record: dict[str, Any] = {}
         # What the plugin last said of itself (``plugin.status``): {"state", "summary", "attention"}, {} until it says.
@@ -238,7 +255,9 @@ class PluginSupervisor:
         self._alert_handler: Callable[[str, str, str], None] | None = None
         self._registry_change_handler: Callable[[str, str], None] | None = None
         self._in_progress_ops: dict[str, int] = {}
+        self._held_stopped: dict[str, int] = {}
         self._persist_lock = threading.Lock()
+        self._runtime_write_lock = threading.Lock()
         self._persist_wanted = False
         self._persist_thread: threading.Thread | None = None
         self._registry_sig: tuple[int, int, int] | None = None
@@ -262,6 +281,22 @@ class PluginSupervisor:
                     self._in_progress_ops.pop(plugin_id, None)
                 else:
                     self._in_progress_ops[plugin_id] = remaining
+
+    @contextlib.contextmanager
+    def hold_stopped(self, plugin_id: str) -> Iterator[None]:
+        """Refuse to start ``plugin_id`` while its files are replaced or removed (upgrade, rollback, uninstall): a call
+        that arrives meanwhile must not bring the old code back up between the stop and the switch."""
+        with self._lock:
+            self._held_stopped[plugin_id] = self._held_stopped.get(plugin_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                remaining = self._held_stopped.get(plugin_id, 0) - 1
+                if remaining > 0:
+                    self._held_stopped[plugin_id] = remaining
+                else:
+                    self._held_stopped.pop(plugin_id, None)
 
     def _read_registry_stat(self) -> tuple[int, int, int] | None:
         try:
@@ -351,7 +386,6 @@ class PluginSupervisor:
     def _persist_runtime(self) -> None:
         if self._closed:
             return
-        ensure_private_dir(self.paths.instance_dir)
         lock_path = self.paths.runtime_file.with_name("runtime.lock")
         snap = self.all_snapshots()
         owner = process_identity(os.getpid())
@@ -365,7 +399,10 @@ class PluginSupervisor:
             }
 
         try:
-            with file_lock(lock_path):
+            ensure_private_dir(self.paths.instance_dir)
+            # This process's threads take turns here before the flock: on a network disk a flock that meets another
+            # holder is retried on a backoff of seconds, where this lock hands over at once.
+            with self._runtime_write_lock, file_lock(lock_path):
                 update_json(self.paths.runtime_file, apply, ensure_ascii=False, indent=2)
         except OSError as exc:
             LOG.warning("failed to persist plugin runtime snapshot: %s", exc)
@@ -462,14 +499,11 @@ class PluginSupervisor:
 
     def _refresh_redactor(self, managed: ManagedPlugin, secrets_map: dict[str, str],
                           connections_payload: dict[str, Any]) -> None:
-        raw_values: list[str] = [v for v in secrets_map.values() if isinstance(v, str)]
-        for conn in connections_payload.values():
+        """Refresh the plugin's own secrets and each given connection's; connections not given keep theirs."""
+        managed.log_ring.set_secrets(secrets_map.values())
+        for cid, conn in connections_payload.items():
             creds = conn.get("credentials") if isinstance(conn, dict) else None
-            if isinstance(creds, dict):
-                for val in creds.values():
-                    if isinstance(val, str):
-                        raw_values.append(val)
-        managed.log_ring.set_secrets(raw_values)
+            managed.log_ring.set_secrets(creds.values() if isinstance(creds, dict) else (), scope=f"connection:{cid}")
 
     def _host_dir_env(self, managed: ManagedPlugin, manifest: plugin_manifest.Manifest) -> dict[str, str]:
         """The host directories the plugin declared (``permissions.host_dirs``), checked to stay inside the real home."""
@@ -482,49 +516,66 @@ class PluginSupervisor:
         return dict(pairs)
 
     def start_plugin(self, plugin_id: str, allow_disabled: bool = False) -> dict[str, Any]:
-        """Spawn and handshake one subprocess plugin; updates its 8-state runtime machine."""
+        """Spawn and handshake one subprocess plugin; updates its 8-state runtime machine. One start per plugin runs at
+        a time: a caller that finds one going waits for it and shares its result."""
         managed = self.get_managed(plugin_id)
-        with managed.lock:
-            if managed.client is not None and managed.client.is_alive and managed.client.initialized:
-                return managed.snapshot()
-            try:
-                record, manifest = self._load_plugin_meta(plugin_id)
-            except (KeyError, plugin_manifest.ManifestError, OSError) as exc:
-                managed.status = "error"
-                managed.last_error = managed.log_ring.sanitize(str(exc))
-                self._persist_runtime()
-                raise
+        persist = False
+        # The runtime file is written only after the lock is let go: writing it reads every plugin's state, and doing
+        # that while holding this plugin's lock deadlocks against another plugin starting at the same moment.
+        try:
+            with managed.lock:
+                waited_epoch: int | None = None
+                while managed.starting:
+                    waited_epoch = managed.start_epoch
+                    managed.start_done.wait()
+                if managed.client is not None and managed.client.is_alive and managed.client.initialized:
+                    return managed.snapshot()
+                if waited_epoch is not None and managed.run_epoch == waited_epoch:
+                    # The start waited on failed by itself: its outcome stands, no second spawn behind it. One a stop
+                    # overtook says nothing about this call, which goes on to the checks below like any other.
+                    raise _not_started(managed.last_error or f"插件 {plugin_id} 没有启动起来（status={managed.status}）")
+                if plugin_id in self._held_stopped:
+                    raise _not_started(f"插件 {plugin_id} 正在升级、回滚或卸载，完成前不启动")
+                persist = True
+                try:
+                    record, manifest = self._load_plugin_meta(plugin_id)
+                except (KeyError, plugin_manifest.ManifestError, OSError) as exc:
+                    managed.status = "error"
+                    managed.last_error = managed.log_ring.sanitize(str(exc))
+                    raise
 
-            managed.record = record
-            managed.manifest = manifest
-            compat = plugin_manifest.check_compatibility(manifest, covey_version=self.covey_version)
-            if compat:
-                managed.status = "incompatible"
-                managed.last_error = compat[0]
-                self._persist_runtime()
-                raise RuntimeError(compat[0])
-            if not allow_disabled and not record.get("enabled", False):
-                managed.status = "disabled"
-                self._persist_runtime()
-                raise RuntimeError(f"插件 {plugin_id} 已停用")
-            if manifest.is_declarative_only:
-                managed.status = "running"
-                managed.auth_state = "none"
+                managed.record = record
+                managed.manifest = manifest
+                compat = plugin_manifest.check_compatibility(manifest, covey_version=self.covey_version)
+                if compat:
+                    managed.status = "incompatible"
+                    managed.last_error = compat[0]
+                    raise RuntimeError(compat[0])
+                if not allow_disabled and not record.get("enabled", False):
+                    managed.status = "disabled"
+                    raise RuntimeError(f"插件 {plugin_id} 已停用")
+                if manifest.is_declarative_only:
+                    managed.status = "running"
+                    managed.auth_state = "none"
+                    managed.last_error = ""
+                    return managed.snapshot()
+                if managed.circuit_open:
+                    managed.status = "error_paused"
+                    raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
+
+                managed.status = "starting"
+                managed.stopping_intentionally = False
                 managed.last_error = ""
+                managed.strikes = 0
+                managed.starting = True
+                epoch = managed.run_epoch
+                managed.start_epoch = epoch
+        finally:
+            if persist:
                 self._persist_runtime()
-                return managed.snapshot()
-            if managed.circuit_open:
-                managed.status = "error_paused"
-                self._persist_runtime()
-                raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
-
-            managed.status = "starting"
-            managed.stopping_intentionally = False
-            managed.last_error = ""
-            managed.strikes = 0
-            self._persist_runtime()
 
         # Prepare process outside per-plugin lock so slow I/O does not block reads.
+        client: plugin_rpc.PluginRpcClient | None = None
         try:
             argv, cwd = build_plugin_argv(self.paths, plugin_id, record, manifest)
             data_dir = self.paths.plugin_data_dir(plugin_id)
@@ -552,6 +603,11 @@ class PluginSupervisor:
                 log_ring=managed.log_ring,
                 rpc_timeout=float(rt.rpc_timeout_seconds),
             )
+            with managed.lock:
+                # A stop, an upgrade hold or a Bridge shutdown that came while this start read its settings: no spawn.
+                if managed.run_epoch != epoch or plugin_id in self._held_stopped:
+                    raise _not_started(f"插件 {plugin_id} 在启动准备期间被停用、卸载或开始换版本，没有起进程")
+                managed.pending_client = client
             client.set_notification_handler(lambda method, params: self._on_notification(plugin_id, method, params))
             client.set_request_handler(lambda method, params: self._on_request(plugin_id, method, params))
             client.set_exit_handler(lambda code: self._on_process_exit(plugin_id, client, code))
@@ -577,34 +633,64 @@ class PluginSupervisor:
             init_resp = client.initialize(init_params, timeout=float(rt.ready_timeout_seconds))
         except BaseException as exc:
             try:
-                if "client" in locals():
+                if client is not None:
                     client.close(shutdown_grace=1.0, term_grace=1.0)
-            except OSError:
-                pass
+            except Exception as close_exc:  # noqa: BLE001 - the start's own error is the one that propagates
+                LOG.warning("plugin %s: closing a failed start raised %s: %s", plugin_id, type(close_exc).__name__,
+                            close_exc)
             sanitized = managed.log_ring.sanitize(str(exc))
             with managed.lock:
-                managed.client = None
-                managed.started_at = 0.0
-                managed.last_error = sanitized
-                self._record_crash_locked(managed, sanitized)
+                managed.starting = False
+                managed.pending_client = None
+                # A stop during the handshake killed it on purpose: that is not a crash to back off from.
+                if managed.run_epoch == epoch:
+                    managed.client = None
+                    managed.started_at = 0.0
+                    managed.last_error = sanitized
+                    self._record_crash_locked(managed, sanitized)
+                managed.start_done.notify_all()
             self._persist_runtime()
             raise
 
         now = time.monotonic()
         auth_state = _normalize_auth_state(str(init_resp.get("auth_state", "")), manifest.auth is not None)
         with managed.lock:
-            managed.client = client
-            managed.started_mono = now
-            managed.started_at = time.time()
-            managed.last_activity_mono = now
-            managed.last_ping_mono = now
-            managed.strikes = 0
-            managed.degraded = False
-            managed.auth_state = auth_state
-            managed.status = "running"
-            managed.last_error = ""
-            managed._touch()
-            snap = managed.snapshot(now)
+            overtaken = managed.run_epoch != epoch or plugin_id in self._held_stopped
+            if not overtaken:
+                managed.starting = False
+                managed.pending_client = None
+                managed.client = client
+                managed.started_mono = now
+                managed.started_at = time.time()
+                managed.last_activity_mono = now
+                managed.last_ping_mono = now
+                managed.strikes = 0
+                managed.degraded = False
+                if managed.stopping_intentionally:
+                    # It reported its login gone while still handshaking (``_handle_auth_expired``): it stays stood
+                    # down until a re-login, like a running plugin that says so.
+                    managed.status = "needs_setup"
+                else:
+                    managed.auth_state = auth_state
+                    managed.status = "running"
+                    managed.last_error = ""
+                if not client.is_alive:
+                    # Gone between the handshake and here: its exit handler found no client of ours and stood aside.
+                    managed.client = None
+                    self._record_crash_locked(managed, "插件握手后立即退出")
+                managed._touch()
+                snap = managed.snapshot(now)
+                managed.start_done.notify_all()
+        if overtaken:
+            # Closed before the waiters wake, so a start one of them makes next never runs beside this process.
+            try:
+                client.close(shutdown_grace=1.0, term_grace=1.0)
+            finally:
+                with managed.lock:
+                    managed.starting = False
+                    managed.pending_client = None
+                    managed.start_done.notify_all()
+            raise _not_started(f"插件 {plugin_id} 在启动握手期间被停用、卸载或开始换版本，已关掉刚起的进程")
         with self._lock:
             self._recent_clients.append(client)
             if len(self._recent_clients) > 64:
@@ -618,8 +704,10 @@ class PluginSupervisor:
         """Gracefully stop one plugin via 3-stage process-group cleanup."""
         managed = self.get_managed(plugin_id)
         with managed.lock:
+            managed.run_epoch += 1
             managed.stopping_intentionally = True
             client = managed.client
+            pending = managed.pending_client
             managed.client = None
             managed.started_at = 0.0
             managed.next_restart_at = 0.0
@@ -628,6 +716,9 @@ class PluginSupervisor:
             managed._touch()
         if client is not None:
             client.close(shutdown_grace=shutdown_grace, term_grace=term_grace)
+        if pending is not None:
+            # A start still in its handshake: kill it now; that start sees the new epoch and gives up.
+            pending.close(shutdown_grace=1.0, term_grace=1.0)
         self._persist_runtime()
         return managed.snapshot()
 
@@ -1059,9 +1150,15 @@ class PluginSupervisor:
                 managed.backoff_index = 0
                 managed.crash_times.clear()
                 managed.circuit_open = False
-                managed._touch()
                 client = managed.client
                 manifest = managed.manifest
+                if managed.status == "needs_setup":
+                    # Login expiry stood the plugin down on purpose (no restart, no heartbeat); signed in again,
+                    # a crash from here on is a crash again.
+                    managed.stopping_intentionally = False
+                    alive = client is not None and client.is_alive and client.initialized
+                    managed.status = "running" if alive else "stopped"
+                managed._touch()
             if manifest is not None:
                 secrets_map = plugin_secrets.read_plugin_secrets(self.paths, pid) if manifest.secrets else {}
                 self._refresh_redactor(managed, secrets_map, {connection_id: {"credentials": conn_secrets}})
@@ -1155,7 +1252,7 @@ class PluginSupervisor:
                 changed_runtime = True
                 continue
 
-            new_enabled, _, new_rt_kind, new_activation = new
+            new_enabled, _, new_rt_kind, new_activation, _, _ = new
             if old is not None and old[0] and not new_enabled:
                 self.stop_plugin(pid, mark_disabled=True)
                 known[pid] = new
@@ -1325,7 +1422,7 @@ class PluginSupervisor:
         with self._lock:
             running_ids = [
                 pid for pid, m in self._plugins.items()
-                if m.client is not None and m.client.is_alive
+                if (m.client is not None and m.client.is_alive) or m.starting
             ]
             recent = list(self._recent_clients)
             self._recent_clients.clear()
