@@ -131,7 +131,7 @@ socket 上一行一条 JSON 请求，回答的最后一行带 `"done": true`：
 
 | 命令 | 用途 |
 | --- | --- |
-| `ping` | 版本、进程号、Chromium 开没开（`on`、`off`、`held`）、几个页面、忙不忙 |
+| `ping` | 版本、进程号、Chromium 开没开（`on`、`off`、`held`）、几个页面、忙不忙。`version` 是三份固定文件（`SOURCES`）的哈希，任何版本的 Manager 都按它比；`code` 是服务全部文件（`CODE_SOURCES`）的哈希，认得它的 Manager 改按它比。部署不换 Manager，旧 Manager 用自己的文件清单算新 release：清单变长就会把服务当成跑着别的代码、反复停掉重起，所以 `SOURCES` 不再改，后加的文件只进 `CODE_SOURCES` |
 | `tool {topic, name, args}` | 一个话题的浏览器工具 |
 | `oneshot {url, wait_text, timeout, max_chars, shot_path, eval_js, stop_url, stop_text}` | 扩展的一次性读网页，回答和内网浏览插件自己起浏览器时同一格式；地址或正文里出现 `stop_url`、`stop_text` 的字就不再等正文（登录页、拦截页） |
 | `release {hold}` / `resume` | 让出登录资料，最多 `hold` 秒（上限 600） |

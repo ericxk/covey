@@ -103,7 +103,12 @@ VIEWPORT = {"width": 1280, "height": 800}
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/141.0.0.0 Safari/537.36")
 SCHEMES = ("http://", "https://")
-SOURCES = ("service/browser_host.py", "service/browser_live.py", "core/browser_drive.py", "core/browser_client.py")
+# ``version``: the files of a release a Manager of any release hashes to tell whether the service runs that release's code
+# (service/manager.py ``ensure_browser``). Never changed: a deploy does not replace the Manager, which hashes a new release with
+# the list of the code it started with; a longer list here reads as other code to every older Manager, which then replaces the
+# service again and again. Files added since are in CODE_SOURCES (``code``), which the Managers that know it compare instead.
+SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
+CODE_SOURCES = SOURCES + ("service/browser_live.py",)
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "COVEY_DATA_HOME", browser_env.PYTHON_ENV,
                               browser_env.EXECUTABLE, "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy",
@@ -190,12 +195,20 @@ EDITS = ("selectAll", "undo", "redo", "delete")  # The page's own edit commands 
 
 
 @functools.lru_cache(maxsize=8)
-def code_version(release: Path = RELEASE) -> str:
+def code_version(release: Path = RELEASE, sources: tuple = SOURCES) -> str:
     """What the service's code is in ``release`` (this one by default): a release's files never change."""
     root, digest = Path(release) / "covey", hashlib.sha256()
-    for name in SOURCES:
+    for name in sources:
         digest.update(name.encode() + b"\0" + (root / name).read_bytes())
     return digest.hexdigest()[:12]
+
+
+def runs_other_code(answer: dict, release: Path) -> bool:
+    """Whether the service that gave ``answer`` (its ``ping``) runs other code than ``release``'s: by ``code`` (all its files)
+    when it says one, by ``version`` (SOURCES) when it is a service from before ``code``."""
+    if answer.get("code"):
+        return answer["code"] != code_version(release, CODE_SOURCES)
+    return answer.get("version") != code_version(release)
 
 
 def log(text: str) -> None:
@@ -493,7 +506,8 @@ class Host:
             page = session.page
             rows.append({"topic": session.topic, "url": page.url if page else "", "title": session.title, "pages": len(session.pages),
                          "idle": round(time.monotonic() - session.used), "drive": session.drive.view()})
-        return {"pid": os.getpid(), "version": code_version(), "browser": self.browser_state(), "pages": rows,
+        return {"pid": os.getpid(), "version": code_version(), "code": code_version(sources=CODE_SOURCES),
+                "browser": self.browser_state(), "pages": rows,
                 "oneshots": self.running_oneshots, "at": time.time(),
                 "live": self.live.view() if self.live is not None else {"port": 0, "on": False}}
 
@@ -889,7 +903,8 @@ class Service:
 
     async def c_ping(self, request, reader, say):
         host = self.host
-        return {"ok": True, "version": code_version(), "pid": os.getpid(), "browser": host.browser_state(),
+        return {"ok": True, "version": code_version(), "code": code_version(sources=CODE_SOURCES), "pid": os.getpid(),
+                "browser": host.browser_state(),
                 "pages": sum(len(s.pages) for s in host.sessions.values()), "topics": len(host.sessions),
                 "busy": bool(host.sessions or host.running_oneshots),
                 "live": host.live.view() if host.live is not None else {"port": 0, "on": False}}
@@ -1180,7 +1195,7 @@ async def serve_async(home: Path) -> int:
             server = await asyncio.start_unix_server(service.answer, path=name, limit=16 * 1024 * 1024)
         finally:
             os.umask(mask)
-    log(f"serving pid={os.getpid()} version={code_version()}")
+    log(f"serving pid={os.getpid()} version={code_version()} code={code_version(sources=CODE_SOURCES)}")
     host.live = browser_live.LiveServer(service, log)
     await host.live.start(browser_live.port_of())
     tending = asyncio.ensure_future(host.tend())

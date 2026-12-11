@@ -322,7 +322,10 @@ while True:
     with conn, conn.makefile("r") as reader:
         cmd = json.loads(reader.readline())["cmd"]
         state = json.load(open(os.path.join(folder, "stub.json")))
-        conn.sendall((json.dumps({"ok": True, "version": state["version"], "busy": state["busy"], "pid": os.getpid(), "done": True}) + "\n").encode())
+        said = {"ok": True, "version": state["version"], "busy": state["busy"], "pid": os.getpid(), "done": True}
+        if state.get("code"):
+            said["code"] = state["code"]
+        conn.sendall((json.dumps(said) + "\n").encode())
     if cmd == "stop":
         os.unlink(path)
         sys.exit(0)
@@ -350,10 +353,10 @@ class ManagerTest(unittest.TestCase):
         self.addCleanup(self.stop_all)
         self.stub(browser_host.code_version(), False)
 
-    def stub(self, version, busy):
+    def stub(self, version, busy, code=""):
         folder = browser_client.service_dir(self.home)
         folder.mkdir(parents=True, exist_ok=True)
-        write_json(folder / "stub.json", {"version": version, "busy": busy})
+        write_json(folder / "stub.json", {"version": version, "busy": busy, "code": code})
 
     def stop_all(self):
         child = self.manager.browser["child"]
@@ -410,7 +413,7 @@ class ManagerTest(unittest.TestCase):
         self.manager.ensure_browser()
         self.answering()
         self.assertEqual(len(self.starts()), 2)
-        self.assertTrue(any("stopped: version old" in line for line in self.logged))
+        self.assertTrue(any("stopped: code=None version=old" in line for line in self.logged))
 
     def test_an_exit_at_once_backs_off(self):
         self.manifest()
@@ -426,7 +429,7 @@ class ManagerTest(unittest.TestCase):
     def release(self, name, changed=False):
         """A release folder as a deploy leaves it: the service's sources, its entry, its Bridge's entry."""
         release = self.root.parent / "releases" / name
-        for source in browser_host.SOURCES:
+        for source in browser_host.CODE_SOURCES:
             target = release / "covey" / source
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((browser_host.RELEASE / "covey" / source).read_bytes() + (b"# changed\n" if changed else b""))
@@ -454,6 +457,34 @@ class ManagerTest(unittest.TestCase):
                          [str(old / "bin" / "covey_browser.py"), str(new / "bin" / "covey_browser.py")])
         # A Bridge release from before the service: the Manager's own release runs it.
         self.assertEqual(browser_host.bridge_release(["/x/releases/r0/bin/covey_bridge.py"]), browser_host.RELEASE)
+
+    def test_the_files_every_manager_hashes_never_change(self):
+        """A deploy does not replace the Manager: it hashes a new release with the list of the code it started with. The
+        service's ``version`` is that list's hash, so a Manager of any release sees it run its release's code; with a longer
+        list it read as other code to every older Manager, which stopped it again and again (2026-12-12, the 直连实时通道's
+        file added to the list). Files added since go in CODE_SOURCES (``code``)."""
+        self.assertEqual(browser_host.SOURCES, ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py"))
+        self.assertEqual(browser_host.CODE_SOURCES[:len(browser_host.SOURCES)], browser_host.SOURCES)
+        self.assertIn("service/browser_live.py", browser_host.CODE_SOURCES)
+
+    def test_a_service_that_says_its_code_is_judged_by_all_of_it(self):
+        new = self.release("new")
+        self.manifest(command=[str(new / "bin" / "covey_bridge.py")])
+        whole = browser_host.code_version(new, browser_host.CODE_SOURCES)
+        self.stub(browser_host.code_version(new), False, code=whole)
+        self.manager.ensure_browser()
+        self.answering()
+        for _ in range(3):
+            self.manager.ensure_browser()  # Its code is the release's: kept, not stopped and started again.
+        self.assertEqual(len(self.starts()), 1)
+        self.assertFalse(any("stopped" in line for line in self.logged))
+        self.stub(browser_host.code_version(new), False, code="other")  # Only the channel's file differs.
+        self.manager.ensure_browser()
+        self.manager.browser["child"].wait(5)
+        self.assertTrue(any(f"stopped: code=other version={browser_host.code_version(new)} -> {whole}" in line
+                            for line in self.logged))
+        self.assertTrue(browser_host.runs_other_code({"version": "old"}, new))  # A service from before ``code``.
+        self.assertFalse(browser_host.runs_other_code({"version": browser_host.code_version(new)}, new))
 
     def test_stopped_when_no_service_wants_it(self):
         self.manifest()
