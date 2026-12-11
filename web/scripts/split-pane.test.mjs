@@ -1741,3 +1741,52 @@ test('B1–B8、B12、B14 回归：迁移保焦、同组拖转正、满栏插缝
     '目标窗格已满 12 张，已收起最早的 2 张',
   );
 });
+
+test('应用页自动收窄外侧主栏、Cmd/Ctrl+B 手动切回与 /new 分屏开新话题', () => {
+  const appTab = { type: 'app', key: 'demo/messages' };
+  const singleApp = createInitialPaneLayout(appTab);
+  const singleTopic = createInitialPaneLayout(T('t1'));
+  const splitAppTopic = openBesidePure(singleApp, { kind: 'topic', key: 't1' });
+
+  // 1) isAppInSplitView 与 shouldAutoMiniSideForApp
+  assert.equal(SL.isAppInSplitView('/apps/demo/messages', singleApp, 1440), true);
+  assert.equal(SL.isAppInSplitView('/topics/t1', splitAppTopic, 1440), true);
+  assert.equal(SL.isAppInSplitView('/topics/t1', singleTopic, 1440), false);
+  assert.equal(SL.isAppInSplitView('/settings/config', splitAppTopic, 1440), false, '进入非分屏页（如设置页）不视为停在应用页');
+  // 宽屏进入 /apps/... 自动收窄（即使单格未分屏）；离开恢复
+  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 1440, false), true);
+  assert.equal(SL.shouldAutoMiniSideForApp('/topics/t1', singleTopic, 1440, false), false);
+  // 分屏左侧挂着应用页、焦点在右侧话题时仍保持自动收窄
+  assert.equal(SL.shouldAutoMiniSideForApp('/topics/t1', splitAppTopic, 1440, false), true);
+  // 手动点展开（或 Cmd/Ctrl+B 记偏好）后退出自动收窄；非宽屏(<1024px)不介入
+  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 1440, true), false);
+  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 900, false), false);
+  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 390, false), false);
+
+  // 2) /new 路由与工作签往返解析，支持从聊天应用在右侧分屏打开 /new?project=p1
+  const newTarget = parsePaneTarget('/new', '?project=p1');
+  assert.deepEqual(newTarget, { kind: 'new', search: '?project=p1' });
+  assert.equal(SL.paneTargetPathname(newTarget), '/new');
+  assert.equal(paneTargetPath(newTarget), '/new?project=p1');
+  assert.equal(paneTargetId(newTarget), 'new:new');
+  assert.equal(paneSlotKey(newTarget), 'dyn:new:new');
+  const wt = targetToWorkTab(newTarget);
+  assert.deepEqual(wt, { type: 'new', key: 'new', route: { search: '?project=p1' } });
+  assert.deepEqual(workTabToTarget(wt), newTarget);
+  const openedSplit = openBesidePure(singleApp, newTarget);
+  const leaves = leavesOf(openedSplit.root);
+  assert.equal(leaves.length, 2, '在聊天应用页点开新话题应在右侧拆出第二窗格');
+  assert.equal(leaves[1].activeTabId, 'new:new');
+
+  // 3) 源码接线守卫：Sidebar 快捷键、Shell 动态槽与 NewTopic 窗格路由
+  const sidebarSrc = read('cv/Sidebar.tsx');
+  assert.match(sidebarSrc, /shouldAutoMiniSideForApp\(/u);
+  assert.match(sidebarSrc, /useAppSideExpanded\(/u);
+  assert.match(sidebarSrc, /e\.code !== 'KeyB'/u, 'Sidebar 须支持 Cmd/Ctrl+B 切换侧栏展开偏好');
+  assert.match(sidebarSrc, /data-testid="side-collapse-btn"/u);
+  const shellSrc = read('cv/Shell.tsx');
+  assert.match(shellSrc, /if \(slotKey === 'new:new'\) return <NewTopicPage \/>;/u);
+  const newTopicSrc = read('cv/NewTopic.tsx');
+  assert.match(newTopicSrc, /usePaneLocation\(/u, 'NewTopic 须读窗格隔离路由，支持分屏内带 ?project=');
+  assert.match(newTopicSrc, /usePaneNavigate\(/u);
+});

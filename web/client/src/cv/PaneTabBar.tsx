@@ -19,6 +19,7 @@ import {
   LayoutTemplate,
   Maximize2,
   Merge,
+  MessageSquarePlus,
   Minimize2,
   MoreHorizontal,
   Pin,
@@ -732,6 +733,15 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         code: null,
         extra: unreadAct > 0 ? <span className="wt-act-num">{unreadAct > 99 ? '99+' : unreadAct}</span> : null,
         unread: unreadAct > 0,
+      };
+    }
+    if (tb.type === 'new') {
+      return {
+        label: '新话题',
+        lead: <MessageSquarePlus className="wt-ic" aria-hidden="true" />,
+        code: null,
+        extra: null,
+        unread: false,
       };
     }
     if (tb.type === 'browser') {

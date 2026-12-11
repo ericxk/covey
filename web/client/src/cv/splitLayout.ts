@@ -52,6 +52,7 @@ export type PaneTarget =
   | { kind: 'project'; key: string; sub?: string; search?: string; hash?: string }
   | { kind: 'app'; key: string; search?: string; hash?: string }
   | { kind: 'doc'; key: string; search?: string; hash?: string }
+  | { kind: 'new'; search?: string; hash?: string }
   | { kind: 'browser'; key: string; url: string; controlMode: BrowserControlMode; boundTopicKey?: string; search?: string; hash?: string };
 
 /** 一个窗格分组：自带一列标签；activeTabId 为 BOARD_TAB_ID 时这一格在看看板 */
@@ -158,6 +159,7 @@ export function parsePaneTarget(pathname: string, search = '', hash = ''): PaneT
   if (cleanPath === '/') return { kind: 'board' };
   if (cleanPath === '/butler') return { kind: 'butler', ...extras };
   if (cleanPath === '/activity') return { kind: 'activity', ...extras };
+  if (cleanPath === '/new') return { kind: 'new', ...extras };
   const am = parseAppRoute(cleanPath);
   if (am) return { kind: 'app', key: am.key, ...extras };
   const dm = parseDocRoute(cleanPath);
@@ -191,6 +193,7 @@ export function paneTargetPathname(target: PaneTarget): string {
     case 'board': return '/';
     case 'butler': return '/butler';
     case 'activity': return '/activity';
+    case 'new': return '/new';
     case 'topic': return `/topics/${encodeURIComponent(target.key)}`;
     case 'project': return `/projects/${encodeURIComponent(target.key)}${target.sub ?? ''}`;
     case 'app': {
@@ -244,6 +247,7 @@ export function paneTargetId(target: PaneTarget): string {
     case 'board': return BOARD_TAB_ID;
     case 'butler': return 'butler:butler';
     case 'activity': return 'activity:activity';
+    case 'new': return 'new:new';
     case 'topic': return `topic:${target.key}`;
     case 'project': return `project:${target.key}`;
     case 'app': return `app:${target.key}`;
@@ -258,6 +262,7 @@ export function paneSlotKey(target: PaneTarget): string {
     case 'board': return '/';
     case 'butler': return '/butler';
     case 'activity': return '/activity';
+    case 'new': return 'dyn:new:new';
     case 'topic': return `dyn:topic:${target.key}`;
     case 'project': return `dyn:project:${target.key}`;
     case 'app': return `dyn:app:${target.key}`;
@@ -275,6 +280,7 @@ export function workTabToTarget(tab: WorkTab): PaneTarget {
   switch (tab.type) {
     case 'butler': return { kind: 'butler', ...extras };
     case 'activity': return { kind: 'activity', ...extras };
+    case 'new': return { kind: 'new', ...extras };
     case 'project': return tab.route?.sub ? { kind: 'project', key: tab.key, sub: tab.route.sub, ...extras } : { kind: 'project', key: tab.key, ...extras };
     case 'app': return { kind: 'app', key: tab.key, ...extras };
     case 'doc': return { kind: 'doc', key: tab.key, ...extras };
@@ -301,6 +307,7 @@ export function targetToWorkTab(target: PaneTarget): WorkTab | null {
   switch (target.kind) {
     case 'butler': return makeWorkTab('butler', 'butler', { route });
     case 'activity': return makeWorkTab('activity', 'activity', { route });
+    case 'new': return makeWorkTab('new', 'new', { route });
     case 'browser': {
       const browser: BrowserTabMeta = {
         url: target.url,
@@ -583,6 +590,28 @@ export function rootSplitDirOf(root: PaneNode): SplitDir {
 export function shouldAutoMiniSideForSplit(state: PaneLayoutStateV2, viewportWidth: number): boolean {
   if (viewportWidth < MIN_SPLIT_VIEWPORT_W || viewportWidth > AUTO_MINI_SIDE_MAX_W) return false;
   return paneViewOf(state, viewportWidth) === 'split';
+}
+
+/** 当前桌面舞台是否正打开工作台应用页（单屏直达或分屏任意可见窗格停在 /apps/...） */
+export function isAppInSplitView(
+  pathname: string,
+  state: PaneLayoutStateV2,
+  viewportWidth: number,
+): boolean {
+  if (pathname.startsWith('/apps/')) return true;
+  if (!isSplittableRoute(pathname)) return false;
+  return visiblePanesOf(state, viewportWidth).some((p: PaneSlot) => p.target.kind === 'app');
+}
+
+/** 桌面宽屏进入工作台应用页时默认自动收窄外侧主栏为 52px 图标轨，离开自动恢复；用户手动展开偏好为真时尊重展开 */
+export function shouldAutoMiniSideForApp(
+  pathname: string,
+  state: PaneLayoutStateV2,
+  viewportWidth: number,
+  appSideExpanded: boolean,
+): boolean {
+  if (viewportWidth < 1024 || appSideExpanded) return false;
+  return isAppInSplitView(pathname, state, viewportWidth);
 }
 
 export interface PaneRect {
@@ -919,6 +948,7 @@ export interface EvictedNameSource {
 export function resolveEvictedTabLabel(tab: WorkTab, snap?: EvictedNameSource | null): string | null {
   if (tab.type === 'butler') return '管家';
   if (tab.type === 'activity') return '全部动态';
+  if (tab.type === 'new') return '新话题';
   if (tab.type === 'topic') {
     const fromSnap: string | undefined = snap?.topics?.find((t) => t.key === tab.key)?.title?.trim();
     return fromSnap || tab.title?.trim() || null;
@@ -1284,6 +1314,7 @@ export function parseTargetObj(raw: unknown): PaneTarget | null {
   if (o.kind === 'board') return { kind: 'board' };
   if (o.kind === 'butler') return { kind: 'butler', ...extras };
   if (o.kind === 'activity') return { kind: 'activity', ...extras };
+  if (o.kind === 'new') return { kind: 'new', ...extras };
   if (!key) return null;
   if (o.kind === 'topic') return { kind: 'topic', key, ...extras };
   if (o.kind === 'project') {

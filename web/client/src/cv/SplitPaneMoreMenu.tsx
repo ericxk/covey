@@ -32,6 +32,7 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { isOutsideTopic } from './groups';
 import {
   activityHref,
   butlerActionFlags,
@@ -193,7 +194,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const isPinnedNow: boolean = topic ? pinnedNow(topic, overlayOps) : false;
 
   const sessionTopic: SnapshotTopic | undefined = pane.target.kind === 'topic'
-    ? topic
+    ? (isOutsideTopic(topic) ? undefined : topic)
     : pane.target.kind === 'project'
       ? lead
       : butlerTopic;

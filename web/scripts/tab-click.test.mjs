@@ -113,14 +113,15 @@ test('拖拽代码不再自己在 window 上等 pointerup：标签换位、跨�
   assert.match(bar, /dockSession\.finish\(reason !== 'up'\)/u, '取消收尾不提交停靠');
 });
 
-test('分屏开着、停在搜索或新话题这类不进分屏的页面：点标签要离开这一页回到那一格', () => {
+test('分屏开着、停在搜索或话题列表这类不进分屏的页面：点标签要离开这一页回到那一格', () => {
   const split = openBesidePure(createInitialPaneLayout(), { kind: 'topic', key: 't1' });
   const loc = (pathname, search = '', hash = '') => ({ pathname, search, hash });
-  assert.equal(paneFocusUrl(loc('/new'), split, true), '/topics/t1', '/new 上点标签：去那一格');
-  assert.equal(paneFocusUrl(loc('/search', '?q=x'), split, true), '/topics/t1');
+  assert.equal(paneFocusUrl(loc('/search', '?q=x'), split, true), '/topics/t1', '/search 上点标签：去那一格');
   assert.equal(paneFocusUrl(loc('/topics'), split, true), '/topics/t1');
   assert.equal(paneFocusUrl(loc('/schedules'), split, true), '/topics/t1');
-  assert.equal(paneFocusUrl(loc('/new'), split, false), null, '关签、改布局时留在原页');
+  assert.equal(paneFocusUrl(loc('/search', '?q=x'), split, false), null, '关签、改布局时留在非分屏原页');
+  assert.equal(paneFocusUrl(loc('/new'), split, true), '/topics/t1', '/new 已接入分屏，点标签跟到聚焦格');
+  assert.equal(paneFocusUrl(loc('/new'), split, false), '/topics/t1', '/new 已接入分屏，关签后地址跟回聚焦格');
   assert.equal(paneFocusUrl(loc('/'), split, true), '/topics/t1', '分屏页上跟成聚焦格的地址');
   assert.equal(paneFocusUrl(loc('/topics/t1'), split, true), null, '已经在那一格就不动');
 

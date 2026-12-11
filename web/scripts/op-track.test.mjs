@@ -507,7 +507,7 @@ test('夜间自动推进「先等我」（hold_auto）：不删题不改话题�
 });
 
 test('IM 二批只读与互动动作不触发插件列表重拉（PLUGIN_NO_PULL_ACTIONS）', () => {
-  for (const action of ['im_merge_forward', 'im_emojis', 'im_read_state', 'im_forward', 'im_recall', 'im_edit']) {
+  for (const action of ['im_merge_forward', 'im_emojis', 'im_read_state', 'im_forward', 'im_recall', 'im_edit', 'im_chat_resources']) {
     const plan = K.pullPlan({ kind: 'plugin_op', payload: { plugin_id: 'demo_im', action } });
     assert.deepEqual(plan, { all: [], follow: [] }, `${action} 不应触发插件索引刷新`);
   }

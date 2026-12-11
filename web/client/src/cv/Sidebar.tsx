@@ -12,8 +12,8 @@ import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnap
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
-import { isMacPlatform, isSettingsPath } from './workTabs';
-import { markPendingPreview, openWorkTabPermanent, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import { isEditableElement, isInModalOverlay, isMacPlatform, isSettingsPath, isShortcutBlockedByIme } from './workTabs';
+import { isAppInSplitView, markPendingPreview, openWorkTabPermanent, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForApp, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
 import { computeGlobalNoteRailLayout } from './noteModel';
 import { useGlobalNoteRailState } from './noteStore';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
@@ -21,7 +21,7 @@ import { ageMs, shortWhen } from './format';
 import { byNumberDesc, pref, setPref, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { setCollapsed, useCollapsed } from './store';
+import { setAppSideExpanded, setCollapsed, useAppSideExpanded, useCollapsed } from './store';
 import { openQuickSwitch } from './QuickSwitch';
 import { pluginsSupported } from './plugins';
 import {
@@ -2808,7 +2808,14 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             <span className="sp" />
           </>
         )}
-        <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={onToggle} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
+        <button
+          type="button"
+          aria-label={mini ? '展开侧栏' : '收起侧栏'}
+          title={`${mini ? '展开侧栏' : '收起侧栏'} (${isMacPlatform() ? '⌘B' : 'Ctrl+B'})`}
+          data-testid="side-collapse-btn"
+          onClick={onToggle}
+          style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}
+        >
           <PanelLeft />
         </button>
       </div>
@@ -3261,9 +3268,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   );
 };
 
-/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，窄桌面（768–1023px）与 1024 分屏自动图标轨、可按需展开 */
+/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，窄桌面（768–1023px）、1024 分屏与工作台应用页自动图标轨、支持 Cmd/Ctrl+B 手动切回并记偏好 */
 export const SideArea: React.FC = () => {
   const userCollapsed: boolean = useCollapsed();
+  const appSideExpanded: boolean = useAppSideExpanded();
   const wide: boolean = useIsWide();
   const loc = useLocation();
   const split = usePaneLayout();
@@ -3272,8 +3280,11 @@ export const SideArea: React.FC = () => {
   const inSettings: boolean = isSettingsPath(loc.pathname);
   const [narrowOpen, setNarrowOpen] = useState<boolean>(false);
   const [splitExpandOverride, setSplitExpandOverride] = useState<boolean>(false);
+  const effViewportW: number = viewportWidth > 0 ? viewportWidth : (wide ? 1440 : 900);
   const collapsed: boolean = userCollapsed || !wide;
   const splitAutoMini: boolean = wide && shouldAutoMiniSideForSplit(split, viewportWidth);
+  const appInView: boolean = wide && !inSettings && isAppInSplitView(loc.pathname, split, effViewportW);
+  const appAutoMini: boolean = wide && !inSettings && shouldAutoMiniSideForApp(loc.pathname, split, effViewportW, appSideExpanded);
   const noteAutoMini: boolean = useMemo(() => {
     if (!wide || inSettings || !noteRail.open) return false;
     const visCount: number = visiblePanesOf(split, viewportWidth).length;
@@ -3285,10 +3296,11 @@ export const SideArea: React.FC = () => {
       userSideCollapsed: userCollapsed,
     }).autoCollapseSide;
   }, [wide, inSettings, noteRail.open, noteRail.widthPreset, split, viewportWidth, userCollapsed]);
-  const autoMiniWanted: boolean = splitAutoMini || noteAutoMini;
+  const transientAutoMini: boolean = splitAutoMini || noteAutoMini;
+  const autoMiniWanted: boolean = transientAutoMini || appAutoMini;
   useEffect(() => {
-    if (!autoMiniWanted) setSplitExpandOverride(false);
-  }, [autoMiniWanted]);
+    if (!transientAutoMini) setSplitExpandOverride(false);
+  }, [transientAutoMini]);
   useEffect(() => {
     if (wide) setNarrowOpen(false);
   }, [wide]);
@@ -3303,14 +3315,49 @@ export const SideArea: React.FC = () => {
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [narrowOpen]);
-  const effectiveAutoMini: boolean = autoMiniWanted && !splitExpandOverride;
+  const effectiveTransientAutoMini: boolean = transientAutoMini && !splitExpandOverride;
+  const effectiveAutoMini: boolean = effectiveTransientAutoMini || appAutoMini;
   const mini: boolean = wide ? (userCollapsed || effectiveAutoMini) : !narrowOpen;
-  const onToggle = (): void => {
-    if (!wide) setNarrowOpen((v: boolean) => !v);
-    else if (effectiveAutoMini) setSplitExpandOverride(true);
-    else if (autoMiniWanted && splitExpandOverride && !userCollapsed) setSplitExpandOverride(false);
+  const onToggle = useCallback((): void => {
+    if (!wide) {
+      setNarrowOpen((v: boolean) => !v);
+      return;
+    }
+    if (appInView) {
+      if (mini) {
+        setAppSideExpanded(true);
+        if (userCollapsed) setCollapsed(false);
+        if (transientAutoMini) setSplitExpandOverride(true);
+      } else {
+        setAppSideExpanded(false);
+        setSplitExpandOverride(false);
+      }
+      return;
+    }
+    if (effectiveTransientAutoMini) setSplitExpandOverride(true);
+    else if (transientAutoMini && splitExpandOverride && !userCollapsed) setSplitExpandOverride(false);
     else setCollapsed(!userCollapsed);
-  };
+  }, [wide, appInView, mini, userCollapsed, transientAutoMini, effectiveTransientAutoMini, splitExpandOverride]);
+  const onToggleRef = useRef<() => void>(onToggle);
+  onToggleRef.current = onToggle;
+  useEffect(() => {
+    if (inSettings) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented || e.altKey || e.shiftKey) return;
+      const modOk: boolean = isMacPlatform()
+        ? (e.metaKey && !e.ctrlKey)
+        : (e.ctrlKey && !e.metaKey);
+      if (!modOk) return;
+      if (e.code !== 'KeyB' && e.key.toLowerCase() !== 'b') return;
+      if (isShortcutBlockedByIme(e)) return;
+      if (isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement, document)) return;
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) return;
+      e.preventDefault();
+      onToggleRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [inSettings]);
   return (
     <>
       {!wide && narrowOpen ? <div className="side-narrow-scrim" aria-hidden="true" onClick={() => setNarrowOpen(false)} /> : null}

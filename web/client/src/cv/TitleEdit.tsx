@@ -9,6 +9,7 @@ import { RENAME_MS } from '@client/src/data/topicRename';
 import { AWAITING_CONFIRM_WORD } from './opWords';
 import { sendOp } from './sendOp';
 import { canDo } from './webOps';
+import { topicAllows } from './groups';
 import { topicDisplayTitle } from './topicText';
 
 /** 这个部署能不能改名：Bridge 认 topic_rename */
@@ -79,8 +80,8 @@ export function moveTopicToProject(qc: QueryClient, t: SnapshotTopic, targetProj
     toast.error('管家和负责人主话题不能移动归属');
     return;
   }
-  if (t.chat) {
-    toast.error('群里的话题不能归入专项');
+  if (t.chat || t.outside || !topicAllows(t, 'topic_move')) {
+    toast.error(t.outside ? '外部直答话题不能归入专项' : '群里的话题不能归入专项');
     return;
   }
   const curKey: string | null = t.project_key || null;
@@ -244,7 +245,7 @@ export const ProjectTitleEdit: React.FC<{
 
 /** 页头里的标题：能改名时点一下（或键盘回车）变成输入框 */
 export const TitleEdit: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
-  const can: boolean = useCanRename() && t.kind === 'topic';
+  const can: boolean = useCanRename() && t.kind === 'topic' && topicAllows(t, 'topic_rename');
   const [editing, setEditing] = useState<boolean>(false);
   const { data: turnsData } = useTurns(t.key, !t.title);
   const shown: string = topicDisplayTitle(t, turnsData?.turns ?? []);

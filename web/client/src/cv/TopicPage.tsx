@@ -7,7 +7,7 @@ import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.inter
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
-import { Conversation } from './Conversation';
+import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
 import { clearInvalidLastWorkPath } from './workTabs';
 import { Pill } from './ui';
@@ -34,7 +34,7 @@ import { headAction, type HeadAction } from './railTabs';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
 import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
-import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
+import { byMember, groupLine, isLeftGroup, isOutsideTopic, outsideTopicTitle, readonlyWords, starterWords, topicAllows } from './groups';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import {
   PaneRedirect,
@@ -47,7 +47,7 @@ import {
   usePaneNavigate,
   usePaneRootRef,
 } from './PaneContext';
-import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
+import { ArchiveFetch, fetchFromChat, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
@@ -73,17 +73,32 @@ import {
   useStashedExcerpts,
 } from './noteStore';
 
-/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
-const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
-  <div className="g-ro" role="note" data-testid="topic-readonly-bar">
-    <span>{readonlyWords(t)}</span>
-    {t.chat?.open_url ? (
-      <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
-        {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
-      </a>
-    ) : null}
-  </div>
-);
+/** 网页上只能看的话题（退群或外部直答话题）：说明原因；若 ops 允许停止且正在执行，就地提供停止按钮 */
+const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
+  const stopCtx = useReadonlyStop();
+  return (
+    <div className="g-ro" role="note" data-testid="topic-readonly-bar" data-outside={t.outside ? '1' : undefined}>
+      <span>{readonlyWords(t)}</span>
+      {stopCtx?.stoppable ? (
+        <button
+          type="button"
+          className="btn sm danger"
+          data-testid="readonly-stop-btn"
+          disabled={stopCtx.stopping}
+          title={stopCtx.stopTitle}
+          onClick={stopCtx.onStop}
+        >
+          {stopCtx.stopping ? stopCtx.stopLabel : '停止'}
+        </button>
+      ) : null}
+      {t.chat?.open_url ? (
+        <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
+          {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
+        </a>
+      ) : null}
+    </div>
+  );
+};
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead: React.FC<{
@@ -166,9 +181,18 @@ const TopicHead: React.FC<{
           {headEta.label}
         </span>
       ) : null}
-      {/* 群话题的两个标签：主区窄时比标题先让（缩成省略号、再窄收起，desktop-v3.css 的 .a-htag），全文在「⋯」顶上那一行 */}
+      {/* 群话题与外部直答话题标签：主区窄时比标题先让，全文在「⋯」顶上那一行 */}
       {byMember(t) ? <span className="tag a-htag" data-testid="topic-member-tag" title={starterWords(t)}>{starterWords(t)}</span> : null}
       {isLeftGroup(t) ? <span className="tag a-htag" data-testid="topic-left-tag" title="机器人已不在该群，这个话题只能看和整理">已退群</span> : null}
+      {isOutsideTopic(t) ? (
+        <span
+          className="tag a-htag"
+          data-testid="topic-outside-tag"
+          title={outsideTopicTitle(t) ? `来自「${outsideTopicTitle(t)}」的外部直答话题` : '外部直答话题'}
+        >
+          {outsideTopicTitle(t) ? `外部 · ${outsideTopicTitle(t)}` : '外部直答'}
+        </span>
+      ) : null}
     </>
   );
   const mobileTitle: string = topicDisplayTitle(t, turns) || '未命名话题';
@@ -236,7 +260,7 @@ const TopicHead: React.FC<{
               ) : null}
               {t.chat?.open_url ? <a className="btn sm" data-fold="chat" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
               {pin ? <span className="a-hfold" data-fold="pin">{pin}</span> : null}
-              {t.session ? (
+              {t.session && !isOutsideTopic(t) ? (
                 <span className="a-hfold" data-fold="sess">
                   <SessionChip topic={t} />
                 </span>
@@ -326,7 +350,7 @@ const TopicHead: React.FC<{
           <div className="tm-meta">
             <div className="tm-meta-row">{badgeEl}</div>
             {meta ? <div className="tm-meta-sub">{meta}</div> : null}
-            {t.session ? (
+            {t.session && !isOutsideTopic(t) ? (
               <div className="tm-sess">
                 <span className="tm-sess-lbl">会话上下文</span>
                 <SessionChip topic={t} />
@@ -367,22 +391,24 @@ const TopicHead: React.FC<{
               </span>
               {drawerCount ? <span className="tm-item-val short">{drawerCount}</span> : null}
             </button>
-            <button
-              type="button"
-              className="tm-item"
-              data-testid="topic-more-note"
-              onClick={() => {
-                closeMore();
-                onToggleNote();
-              }}
-            >
-              <NotebookPen aria-hidden="true" />
-              <span className="tm-item-tx">
-                <span>精读笔记</span>
-                <span className="tm-item-sub">记录摘录、要点并同步到飞书文档</span>
-              </span>
-              {noteUnsentCount > 0 ? <span className="tm-item-val short">{noteUnsentCount} 条</span> : null}
-            </button>
+            {noteSupported ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-note"
+                onClick={() => {
+                  closeMore();
+                  onToggleNote();
+                }}
+              >
+                <NotebookPen aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>精读笔记</span>
+                  <span className="tm-item-sub">记录摘录、要点并同步到飞书文档</span>
+                </span>
+                {noteUnsentCount > 0 ? <span className="tm-item-val short">{noteUnsentCount} 条</span> : null}
+              </button>
+            ) : null}
             {tFlags.pin ? (
               <button
                 type="button"
@@ -616,7 +642,9 @@ const TopicPage: React.FC = () => {
     (activeNoteEntry.loaded ? activeNoteEntry.meta?.feishu : undefined)
     ?? (noteScope === 'project' ? topicProject?.note_meta?.feishu : t?.note_meta?.feishu),
   );
-  const noteReadOnly: boolean = isLeftGroup(t);
+  const outsideTopic: boolean = isOutsideTopic(t);
+  const noteAllowed: boolean = noteSupported && !outsideTopic && topicAllows(t, 'note_op');
+  const noteReadOnly: boolean = isLeftGroup(t) || outsideTopic || Boolean(t && !topicAllows(t, 'note_op'));
   const topicReadOnly: boolean = Boolean(t && !topicAllows(t, 'say'));
   const missingTopic: boolean = shouldTreatTopicMissing({
     pathname: loc.pathname,
@@ -753,14 +781,14 @@ const TopicPage: React.FC = () => {
       drawerCount,
       headActionLabel: splitHeadAction?.label ?? null,
       openDrawer,
-      onInvite: triggerInvite,
+      onInvite: !isOutsideTopic(t) && topicAllows(t, 'say') ? triggerInvite : undefined,
       runHeadAction: splitHeadAction ? runSplitHeadAction : null,
       noteOpen,
-      noteUnsentCount: noteSupported ? noteUnsentCount : 0,
-      toggleNote: noteSupported ? onToggleNote : undefined,
+      noteUnsentCount: noteAllowed ? noteUnsentCount : 0,
+      toggleNote: noteAllowed ? onToggleNote : undefined,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteSupported, noteOpen, noteUnsentCount, onToggleNote]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
@@ -768,7 +796,7 @@ const TopicPage: React.FC = () => {
     return (
       <div className="a-topic">
         <div className="a-center">
-          <Head title="归档话题" back="/search" />
+          <Head title={fetchFromChat(loc.search) ? '直答话题' : '归档话题'} back={fetchFromChat(loc.search) ? undefined : '/search'} />
           <ArchiveFetch topicKey={key} here={false} />
         </div>
       </div>
@@ -794,7 +822,7 @@ const TopicPage: React.FC = () => {
           drawerCount={drawerCount}
           progressOpen={progressOpen}
           onOpenDrawer={openDrawer}
-          noteSupported={noteSupported}
+          noteSupported={noteAllowed}
           noteOpen={noteOpen}
           noteUnsentCount={noteUnsentCount}
           noteFeishuLinked={noteFeishuLinked}
@@ -809,7 +837,7 @@ const TopicPage: React.FC = () => {
           placeholder={placeholder}
           hold={hold}
           inviteSignal={inviteSignal}
-          onNoteExcerpt={!noteSupported || (noteReadOnly && !topicProject) ? undefined : onNoteExcerpt}
+          onNoteExcerpt={!noteAllowed || (noteReadOnly && !topicProject) ? undefined : onNoteExcerpt}
           composerAppendSignal={composerAppendSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 顶部仅在有活跃长命令、到点回来看或代发草稿时露轻巧无框提示带，无则零占位直进对话流
@@ -827,7 +855,7 @@ const TopicPage: React.FC = () => {
         />
         <TopicDeliveryCapsule topic={t} turns={turns} />
       </div>
-      {!desktop && noteSupported ? (
+      {!desktop && noteAllowed ? (
         <NoteSheet
           open={noteOpen}
           onClose={onCloseMobileNote}

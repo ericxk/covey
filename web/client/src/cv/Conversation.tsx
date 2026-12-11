@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
@@ -130,6 +130,18 @@ const NO_COLLABS: CollabView[] = [];
 /** 没有失败发言时用同一个空表 */
 const NO_FAIL_ELS: ReadonlyMap<string, React.ReactNode> = new Map<string, React.ReactNode>();
 
+/** 只读对话底部停止能力上下文（供允许受控停止的外部直答话题使用） */
+export interface ReadonlyStopContext {
+  stoppable: boolean;
+  stopping: boolean;
+  stopLabel: string;
+  stopTitle: string;
+  onStop: () => void;
+}
+
+const ReadonlyStopCtx = createContext<ReadonlyStopContext | null>(null);
+export const useReadonlyStop = (): ReadonlyStopContext | null => useContext(ReadonlyStopCtx);
+
 /** 一个对话：话题、负责人、管家共用，一条线三种行（对话块、动作行、动态组）。 */
 export const Conversation: React.FC<{
   topicKey: string;
@@ -162,7 +174,7 @@ export const Conversation: React.FC<{
   };
   /** 第 0 帧先只画问题卡和输入框：对话和总览先不画，打开时的滚动定位也等它放开再做 */
   hold?: boolean;
-  /** 网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
+  /** 网页上只能看的话题（群里或外部直答话题，ops 里没有 say）：不画输入框，画这一块（内部可通过 useReadonlyStop 接收受控停止动作） */
   readonly?: React.ReactNode;
   /** 手机页头 ⋯ 菜单触发「请人一起看」：每次递增在输入框末尾补 @ 拉起成员候选 */
   inviteSignal?: number;
@@ -402,9 +414,9 @@ export const Conversation: React.FC<{
   );
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   const topicView = topic ? selectTopicView(topic, { qKeys, live: snapLive }) : null;
-  const { running, ownHasRunningTurn, queuedNow, stoppable, liveJobId, stopIdleTitle } = useMemo(
+  const { running, ownHasRunningTurn, queuedNow, stoppable, readonlyStoppable, liveJobId, stopIdleTitle } = useMemo(
     () => (isActivityRoom
-      ? { running: false, ownHasRunningTurn: false, queuedNow: false, stoppable: false, liveJobId: '', stopIdleTitle: '停止当前任务' }
+      ? { running: false, ownHasRunningTurn: false, queuedNow: false, stoppable: false, readonlyStoppable: false, liveJobId: '', stopIdleTitle: '停止当前任务' }
       : resolveRoomRuntimeState({
           kind: roomKind,
           topicKey,
@@ -415,6 +427,7 @@ export const Conversation: React.FC<{
           qKeys,
           snapLive,
           readonly: Boolean(readonly),
+          allowReadonlyStop: Boolean(topic?.outside && topicAllows(topic, 'stop')),
           canStop: topicAllows(topic, 'stop'),
         })),
     [isActivityRoom, roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
@@ -542,7 +555,7 @@ export const Conversation: React.FC<{
   const asking = question && isOpenQuestion(question) ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
-  const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
+  const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
   // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
   const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
@@ -1537,7 +1550,16 @@ export const Conversation: React.FC<{
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
       ) : null}
-      {readonly ?? <Composer
+      <ReadonlyStopCtx.Provider
+        value={{
+          stoppable: readonlyStoppable,
+          stopping,
+          stopLabel,
+          stopTitle: stopTitle || stopIdleTitle,
+          onStop: () => { void stop(); },
+        }}
+      >
+        {readonly ?? <Composer
         key={topicKey}
         topicKey={topicKey}
         maxSeq={maxSeq}
@@ -1571,6 +1593,7 @@ export const Conversation: React.FC<{
         targetJobId={steerTargetJobId}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}
+      </ReadonlyStopCtx.Provider>
       {shareKey && shareData?.shareRound ? (
         <Suspense fallback={null}>
           <ShareModalLazy

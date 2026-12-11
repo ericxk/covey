@@ -229,14 +229,18 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   const actualKey: string = actualScope === 'project' ? projectKey : topicKeyForScope;
 
   const hasProgress: boolean = Boolean(topicKeyForScope || projectObj);
-  const activeTab: RightRailTab = !noteSupported
+  const noteAllowedForTarget: boolean = noteSupported && (
+    actualScope === 'project'
+    || (!topicObj?.outside && topicAllows(topicObj, 'note_op'))
+  );
+  const activeTab: RightRailTab = !noteAllowedForTarget
     ? 'progress'
     : railTab === 'progress' && hasProgress
       ? 'progress'
       : 'notes';
 
   if (hidden || !open || !effectiveTarget) return null;
-  if (activeTab === 'notes' && (!noteSupported || !actualKey)) return null;
+  if (activeTab === 'notes' && (!noteAllowedForTarget || !actualKey)) return null;
   if (activeTab === 'progress' && !hasProgress) return null;
 
   const topicReadOnly: boolean = actualScope === 'project'
@@ -244,7 +248,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
     : Boolean(topicObj && !topicAllows(topicObj, 'say'));
   const noteReadOnly: boolean = actualScope === 'project'
     ? isProjectNoteEnded(projectObj)
-    : isLeftGroup(topicObj);
+    : isLeftGroup(topicObj) || Boolean(topicObj?.outside) || !topicAllows(topicObj, 'note_op');
 
   const handlePromoteToSplit = (): void => {
     const docKey: string = noteDocKey(actualScope, actualKey);
@@ -261,7 +265,7 @@ export const GlobalNoteRail: React.FC<{ hidden?: boolean }> = ({ hidden = false 
   };
 
   const widthPx: number = layout.widthPx;
-  const tabItems = noteSupported && hasProgress
+  const tabItems = noteAllowedForTarget && hasProgress
     ? [
         { value: 'notes' as const, label: '笔记' },
         { value: 'progress' as const, label: '进度与产物' },

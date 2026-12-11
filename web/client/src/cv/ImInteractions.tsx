@@ -737,6 +737,7 @@ export const ImForwardModal: React.FC<{
 }) => {
   const [mode, setMode] = useState<PluginImForwardMode>(messages.length > 1 ? initialMode : 'single');
   const [query, setQuery] = useState<string>('');
+  const [searchComposing, setSearchComposing] = useState<boolean>(false);
   const [remoteMatches, setRemoteMatches] = useState<ImChatSummary[]>([]);
   const [searching, setSearching] = useState<boolean>(false);
   const [picked, setPicked] = useState<ImChatSummary[]>([]);
@@ -750,6 +751,7 @@ export const ImForwardModal: React.FC<{
   const composingRef = useRef<boolean>(false);
 
   useEffect(() => {
+    if (searchComposing) return undefined;
     const q = query.trim();
     if (!q) {
       searchSeqRef.current += 1;
@@ -768,7 +770,7 @@ export const ImForwardModal: React.FC<{
       });
     }, 240);
     return () => window.clearTimeout(timer);
-  }, [query, searchTargets]);
+  }, [query, searchComposing, searchTargets]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -972,8 +974,14 @@ export const ImForwardModal: React.FC<{
               aria-label="搜索目标会话"
               data-testid="im-forward-search"
               disabled={submitting || resultState?.kind === 'uncertain'}
-              onCompositionStart={() => { composingRef.current = true; }}
-              onCompositionEnd={() => { composingRef.current = false; }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+                setSearchComposing(true);
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                setSearchComposing(false);
+              }}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query ? (
@@ -1012,7 +1020,12 @@ export const ImForwardModal: React.FC<{
                     tone={avatarToneIndex(c.chatId)}
                   />
                   <div className="im-fwd-target-meta">
-                    <span className="im-fwd-target-title">{c.title}</span>
+                    <span className="im-fwd-target-title-row">
+                      <span className="im-fwd-target-title">{c.title}</span>
+                      {c.isNewContactTarget ? (
+                        <span className="im-fwd-new-tag short" data-testid="im-forward-new-contact-tag">新联系人</span>
+                      ) : null}
+                    </span>
                     {c.chatType !== 'dm' && c.memberCount ? (
                       <span className="im-fwd-target-sub">{c.memberCount} 人</span>
                     ) : c.subtitle ? (

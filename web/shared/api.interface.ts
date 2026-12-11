@@ -5124,15 +5124,31 @@ export interface PluginImChatsSummary {
   total_unmuted_unread?: number;
 }
 
+export interface ImChatWire {
+  chat_id?: string;
+  /** 开放平台会话编号（如 oc_...，供聊天页就地匹配代发草稿与代答联系人） */
+  open_chat_id?: string;
+  /** 单聊对端开放平台用户编号（如 ou_...，供聊天页就地匹配代发草稿与代答联系人） */
+  peer_open_id?: string;
+  [k: string]: unknown;
+}
+
+export interface ImContactWire {
+  contact_id?: string;
+  /** 联系人开放平台用户编号（如 ou_...，供新联系人转发与代答匹配） */
+  open_id?: string;
+  [k: string]: unknown;
+}
+
 export interface PluginWorkbenchRpcResult {
   ok?: boolean;
-  /** 会话行（v93 起可带 last_message_in_thread: true，说最新一条是只在话题里的回复，左栏摘要前加“回复话题：”） */
-  chats?: Record<string, unknown>[];
-  pinned?: Record<string, unknown>[];
+  /** 会话行（可带 last_message_in_thread 与 open_chat_id / peer_open_id） */
+  chats?: ImChatWire[];
+  pinned?: ImChatWire[];
   pinned_total?: number;
   summary?: PluginImChatsSummary;
   badge?: PluginWorkbenchBadge | null;
-  contacts?: Record<string, unknown>[];
+  contacts?: ImContactWire[];
   messages?: Record<string, unknown>[];
   threads?: Record<string, unknown>[];
   system_notices?: Record<string, unknown>[];

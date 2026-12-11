@@ -40,7 +40,9 @@ const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {
     }),
   },
   '@client/src/hooks/use-workbench': { useSettings: () => ({ data: undefined }) },
-  './groups': { topicAllows: (t, op) => !t.chat?.left && !(t.actions && !t.actions.includes(op)) },
+  './groups': {
+    topicAllows: (t, op) => !t?.chat?.left && !(t?.ops && !t.ops.includes(op)) && !(t?.actions && !t.actions.includes(op)),
+  },
   './PinBits': { useCanPin: () => true },
   './TitleEdit': {
     useCanProjectAvatar: () => true,
@@ -103,6 +105,15 @@ test('actions.ts：话题动作权限矩阵覆盖普通话题、归属专项、�
   const leftGroup = actionsMod.topicActionFlags({ key: 't4', kind: 'topic', chat: { key: 'c2', left: true } }, caps, projects);
   assert.equal(leftGroup.pin, false);
   assert.equal(leftGroup.move, false);
+
+  const outsideTopic = actionsMod.topicActionFlags(
+    { key: 't5', kind: 'topic', outside: { title: '外部群' }, ops: ['seen', 'stop'] },
+    caps,
+    projects,
+  );
+  assert.equal(outsideTopic.rename, false, '外部直答话题按 ops 隐藏重命名');
+  assert.equal(outsideTopic.pin, false, '外部直答话题按 ops 隐藏置顶');
+  assert.equal(outsideTopic.move, false, '外部直答话题禁止移动进专项');
 });
 
 test('actions.ts：专项与管家动作遵循状态与权限限制', () => {

@@ -600,6 +600,8 @@ test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式�
     'imImagePrep.ts',
     'ImCardView.tsx',
     'ImInteractions.tsx',
+    'ImCollabStrip.tsx',
+    'ImSearchDrawer.tsx',
     'useImChat.ts',
     'ImChatApp.tsx',
     'WorkbenchAppPage.tsx',
@@ -1955,8 +1957,12 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
   assert.ok(cardSrc.includes('im-sum-card is-forward'), 'ImSummaryCardView 合并转发须画 308px 金色竖条单卡');
 
   const chatSrc = readCv('ImChatApp.tsx');
+  const searchDrawerSrc = readCv('ImSearchDrawer.tsx');
   assert.ok(chatSrc.includes('data-testid="im-chat-search-btn"'), '顶栏须提供当前会话内搜索按钮');
-  assert.ok(chatSrc.includes('data-testid="im-chat-search-drawer"'), '须提供右侧搜索会话内容抽屉');
+  assert.ok(
+    chatSrc.includes('data-testid="im-chat-search-drawer"') || searchDrawerSrc.includes('data-testid="im-chat-search-drawer"'),
+    '须提供右侧搜索会话内容抽屉',
+  );
   assert.ok(chatSrc.includes('data-testid="im-toggle-align-right"'), '顶栏设置菜单须提供我的消息靠右切换开关');
   assert.ok(chatSrc.includes('data-msg-align={msgAlign}'), '聊天容器须暴露对齐模式属性');
 
@@ -3113,4 +3119,321 @@ test('第二波改造：全局取图 6 并发与空闲预取、卡片渲染 B1�
   const assistSrc = readCv('ImAssistViews.tsx');
   assert.ok(assistSrc.includes('仅填入输入框，由你核对后手动发送'), 'AI 帮拟回复须明确提示仅回填不自动发送');
   assert.equal(assistSrc.includes('sendMessage'), false, 'AI 帮拟回复组件绝不得调用发送函数');
+});
+
+test('三批协作联动、轻 Markdown、动态撤编时限、5 页签群资源搜索、完整反应名单与长会话窗口渲染', () => {
+  // 1) open_chat_id / peer_open_id / open_id 可选字段归一
+  const chatsRes = IM.parseImChatsResult({
+    chats: [
+      {
+        chat_id: '76010001',
+        open_chat_id: 'oc_group_alpha',
+        chat_type: 'group',
+        title: '研发群',
+      },
+      {
+        chat_id: '76020002',
+        open_chat_id: 'oc_dm_lin',
+        peer_id: 'u_lin',
+        peer_open_id: 'ou_lin_001',
+        chat_type: 'dm',
+        title: '林夏',
+      },
+    ],
+  });
+  assert.equal(chatsRes.chats[0].openChatId, 'oc_group_alpha');
+  assert.equal(chatsRes.chats[1].openChatId, 'oc_dm_lin');
+  assert.equal(chatsRes.chats[1].peerOpenId, 'ou_lin_001');
+
+  const contactsRes = IM.parseImContactsResult({
+    contacts: [
+      { contact_id: 'u_lin', open_id: 'ou_lin_001', existing_chat_id: '76020002', name: '林夏', subtitle: '基础平台' },
+      { contact_id: 'u_new', open_id: 'ou_new_002', name: '周宁', subtitle: '模型团队' },
+    ],
+  });
+  assert.equal(contactsRes.contacts[0].openId, 'ou_lin_001');
+  assert.equal(contactsRes.contacts[1].openId, 'ou_new_002');
+
+  // 2) /agent 话题状态徽标 covey_topic 归一化（状态词严格对齐术语表）
+  const parsedTopicMsgs = IM.parseImMessagesResult({
+    recall_window_seconds: 120,
+    edit_window_seconds: 0,
+    messages: [
+      {
+        msg_id: 'm_agent_1',
+        sender: { id: 'u_me', name: '我', is_self: true },
+        text: '/agent 帮我排查构建',
+        created_at: 1_796_400_000,
+        can_recall: true,
+        can_edit: true,
+        covey_topic: {
+          key: 'tk_demo_01',
+          number: 42,
+          state: '在做',
+          tone: 'running',
+          can_open: true,
+        },
+      },
+      {
+        msg_id: 'm_agent_2',
+        sender: { id: 'u_me', name: '我', is_self: true },
+        text: '测试异常 tone 兜底',
+        created_at: 1_796_400_010,
+        covey_topic: {
+          key: 'tk_demo_02',
+          number: 43,
+          state: '非法态',
+          tone: 'unknown_tone',
+          can_open: false,
+        },
+      },
+    ],
+  });
+  assert.equal(parsedTopicMsgs.recallWindowSeconds, 120);
+  assert.equal(parsedTopicMsgs.editWindowSeconds, 0);
+  assert.deepEqual(parsedTopicMsgs.messages[0].coveyTopic, {
+    key: 'tk_demo_01',
+    number: 42,
+    state: '在做',
+    tone: 'running',
+    canOpen: true,
+  });
+  assert.equal(parsedTopicMsgs.messages[1].coveyTopic?.tone, 'idle');
+  assert.equal(parsedTopicMsgs.messages[1].coveyTopic?.state, '空闲');
+  assert.equal(parsedTopicMsgs.messages[1].coveyTopic?.canOpen, false);
+
+  // 3) 代发草稿与代答联系人精准匹配（群聊按 open_chat_id，单聊兼配 peer_open_id，群聊绝不误配）
+  const topics = [
+    {
+      key: 'tk_1',
+      title: '给研发群发通知',
+      owner_send: [{
+        id: 'd_group',
+        state: 'drafted',
+        target_chat_id: 'oc_group_alpha',
+        target_name: '研发群',
+        text: '今晚 8 点发版',
+      }],
+    },
+    {
+      key: 'tk_2',
+      title: '给林夏回消息',
+      owner_send: [{
+        id: 'd_dm',
+        state: 'drafted',
+        target_open_id: 'ou_lin_001',
+        target_name: '林夏',
+        text: '方案已确认',
+      }],
+    },
+    {
+      key: 'tk_3',
+      title: '发往其他群的草稿',
+      owner_send: [{
+        id: 'd_other',
+        state: 'drafted',
+        target_chat_id: 'oc_other_group',
+        text: '无关群消息',
+      }],
+    },
+  ];
+  const groupDrafts = IM.matchChatOwnerSendDrafts(chatsRes.chats[0], topics);
+  assert.deepEqual(groupDrafts.map((d) => d.draft.id), ['d_group']);
+  const dmDrafts = IM.matchChatOwnerSendDrafts(chatsRes.chats[1], topics);
+  assert.deepEqual(dmDrafts.map((d) => d.draft.id), ['d_dm']);
+
+  const proxyPage = {
+    enabled: true,
+    contacts: [
+      {
+        target_open_id: 'ou_lin_001',
+        name: '林夏',
+        mode: 'assist',
+        enabled: true,
+        held: [{ id: 'h1', text: '我下午三点看下给你回复', reason: '需本人确认时间', at: 1_796_400_100 }],
+        held_more: 2,
+      },
+    ],
+  };
+  const dmProxy = IM.matchChatProxyContact(chatsRes.chats[1], proxyPage);
+  assert.ok(dmProxy);
+  assert.equal(dmProxy.held.length, 1);
+  assert.equal(dmProxy.heldMore, 2);
+  assert.equal(IM.matchChatProxyContact(chatsRes.chats[0], proxyPage), null, '群聊绝不误匹配单聊代答联系人');
+  // 代答总开关关闭：无拦下建议时隐藏，有遗留拦下建议时标为暂停
+  assert.equal(
+    IM.matchChatProxyContact(chatsRes.chats[1], { enabled: false, contacts: [{ target_open_id: 'ou_lin_001', name: '林夏', paused: false }] }),
+    null,
+    '代答总开关关闭且无拦下建议时不展示代答条',
+  );
+  const disabledWithHeld = IM.matchChatProxyContact(chatsRes.chats[1], { ...proxyPage, enabled: false });
+  assert.ok(disabledWithHeld && disabledWithHeld.paused === true, '代答总开关关闭但仍有拦下建议时须标为已暂停');
+
+  // 4) 转发给尚无单聊的新联系人（含仅 open_id 与自带前缀不重复拼接）
+  const onlyOpenIdParsed = IM.parseImContactsResult({
+    contacts: [{ open_id: 'ou_only_parsed', name: '陆远' }],
+  });
+  assert.equal(onlyOpenIdParsed.contacts.length, 1, '仅带 open_id 的联系人不得被过滤');
+  const existingTarget = IM.buildForwardTargetFromContact(contactsRes.contacts[0]);
+  assert.ok(existingTarget);
+  assert.equal(existingTarget.chatId, '76020002', '已有单聊的联系人复用原会话');
+  assert.equal(Boolean(existingTarget.isNewContactTarget), false);
+  const newContactTarget = IM.buildForwardTargetFromContact(contactsRes.contacts[1]);
+  assert.ok(newContactTarget);
+  assert.equal(newContactTarget.chatId, 'contact:u_new', '新联系人传 contact:<contact_id>');
+  assert.equal(newContactTarget.peerOpenId, 'ou_new_002');
+  assert.equal(newContactTarget.isNewContactTarget, true);
+  const prePrefixed = IM.buildForwardTargetFromContact({ ...contactsRes.contacts[1], contactId: 'contact:u_new' });
+  assert.equal(prePrefixed?.chatId, 'contact:u_new', '已带 contact: 前缀时不得重复拼接');
+  const ouPrefixed = IM.buildForwardTargetFromContact({ ...contactsRes.contacts[1], contactId: 'ou_direct_01' });
+  assert.equal(ouPrefixed?.chatId, 'ou_direct_01', '已带 ou_ 前缀时直接透传');
+  const newContactOnlyOpenId = IM.buildForwardTargetFromContact({
+    contactId: '',
+    openId: 'ou_only_003',
+    name: '陈明',
+    subtitle: '',
+    avatarFallback: '陈',
+    avatarKey: '',
+    existingChatId: '',
+  });
+  assert.ok(newContactOnlyOpenId);
+  assert.equal(newContactOnlyOpenId.chatId, 'ou_only_003', '仅带 open_id 的新联系人直接传 ou_');
+  assert.equal(newContactOnlyOpenId.isNewContactTarget, true);
+
+  // 5) 轻 Markdown 开关格式解析（默认纯文本不传 format，开开关且能力位为真才传 markdown）
+  assert.equal(IM.resolveImSendFormat(false, true), undefined);
+  assert.equal(IM.resolveImSendFormat(true, false), undefined);
+  assert.equal(IM.resolveImSendFormat(true, true), 'markdown');
+
+  // 6) 动态撤回/编辑时限（0 不限时、超时自动隐藏、undefined 沿用旧行为）
+  const baseMsg = parsedTopicMsgs.messages[0];
+  assert.equal(IM.normalizeOpWindowSeconds(120), 120);
+  assert.equal(IM.normalizeOpWindowSeconds(0), 0);
+  assert.equal(IM.normalizeOpWindowSeconds(-5), undefined);
+  assert.equal(IM.isWithinOperationWindow(1_796_400_000, 120, 1_796_400_060_000), true);
+  assert.equal(IM.isWithinOperationWindow(1_796_400_000, 120, 1_796_400_130_000), false);
+  assert.equal(IM.isWithinOperationWindow(1_796_400_000, 0, 1_999_999_999_000), true, '0 表示不限时');
+  assert.equal(IM.canRecallOwnMessage(baseMsg, true, true, 120, 1_796_400_060_000), true);
+  assert.equal(IM.canRecallOwnMessage(baseMsg, true, true, 120, 1_796_400_150_000), false, '超过撤回时限后隐藏撤回');
+  assert.equal(IM.canEditOwnMessage(baseMsg, true, true, 0, 1_999_999_999_000), true, 'edit_window_seconds=0 始终放行');
+  assert.equal(IM.canEditOwnMessage(baseMsg, true, true, 60, 1_796_400_090_000), false, '超过编辑时限后隐藏编辑');
+  assert.equal(IM.canRecallOwnMessage(baseMsg, true, true), true, '未传窗口时保持既有行为');
+
+  // 7) 5 页签搜索筛选载荷、空词筛选与群资源解析/去重/按月分组
+  const nowMs = Date.UTC(2026, 11, 12, 8, 0, 0);
+  const nowSec = Math.floor(nowMs / 1000);
+  assert.equal(IM.hasActiveSearchFilters(IM.DEFAULT_IM_CHAT_SEARCH_FILTERS), false);
+  const f7d = IM.buildSearchFilterPayload(
+    {
+      senderIds: Array.from({ length: 12 }, (_, i) => `u_${i}`),
+      timePreset: 'week',
+      customFromDate: '',
+      customToDate: '',
+      attachmentTypes: ['file', 'image'],
+    },
+    { allowAttachmentTypes: true, nowSec },
+  );
+  assert.equal(f7d.ok, true);
+  assert.equal(f7d.sender_ids.length, 10, '发言人筛选上限 10 人');
+  assert.deepEqual(f7d.attachment_types, ['file', 'image']);
+  assert.ok(f7d.time_from && f7d.time_from < nowSec);
+
+  const badRange = IM.buildSearchFilterPayload(
+    { senderIds: [], timePreset: 'custom', customFromDate: '2026-12-10', customToDate: '2026-12-05', attachmentTypes: [] },
+    { nowSec },
+  );
+  assert.equal(badRange.ok, false);
+  assert.ok(badRange.error.includes('早于'), '自定义结束日期早于开始日期须报错拦截');
+
+  const localFilterHits = IM.filterLocalChatMessages(
+    '',
+    [
+      { ...baseMsg, msgId: 'm_a', sender: { id: 'u1', name: '甲', kind: 'user', isSelf: false, avatarKey: '' }, attachments: [{ kind: 'file', name: 'spec.pdf', summary: 'spec.pdf' }], createdAt: nowSec - 3600 },
+      { ...baseMsg, msgId: 'm_b', sender: { id: 'u2', name: '乙', kind: 'user', isSelf: false, avatarKey: '' }, attachments: [], createdAt: nowSec - 3600 },
+    ],
+    { senderIds: ['u1'], timePreset: 'week', customFromDate: '', customToDate: '', attachmentTypes: ['file'] },
+    chatsRes.chats[0],
+    30,
+    nowSec,
+  );
+  assert.deepEqual(localFilterHits.map((m) => m.msgId), ['m_a'], '启用筛选条件后允许空词检索');
+
+  const resPage1 = IM.parseImChatResourcesResult({
+    items: [
+      { msg_id: 'rm1', kind: 'image', title: '截图1', created_at: Date.UTC(2026, 11, 10) / 1000, resource_key: 'rk1' },
+      { msg_id: 'rm2', kind: 'image', title: '截图2', created_at: Date.UTC(2026, 10, 2) / 1000, resource_key: 'rk2' },
+    ],
+    next_cursor: 'cur_2',
+    has_more: true,
+  });
+  assert.equal(resPage1.items.length, 2);
+  assert.equal(resPage1.hasMore, true);
+  assert.equal(resPage1.nextCursor, 'cur_2');
+  const dedupedRes = IM.dedupeChatResourceItems(resPage1.items, [resPage1.items[1], { ...resPage1.items[0], msgId: 'rm3', resourceKey: 'rk3' }]);
+  assert.deepEqual(dedupedRes.map((x) => x.msgId), ['rm1', 'rm2', 'rm3']);
+  const groups = IM.groupMediaResourcesByPeriod(resPage1.items, nowMs);
+  assert.equal(groups.length, 2);
+  assert.equal(groups[0].label, '近 7 天');
+
+  // 8) 完整反应名单上限 20 人
+  const parsedReact = IM.parseImMessagesResult({
+    messages: [{
+      msg_id: 'm_react',
+      sender: { id: 'u1', name: '甲' },
+      text: '收到',
+      created_at: 1_796_400_000,
+      reactions: [{
+        key: 'THUMBSUP',
+        count: 25,
+        users: Array.from({ length: 25 }, (_, i) => `成员${i + 1}`),
+      }],
+    }],
+  });
+  assert.equal(parsedReact.messages[0].reactions[0].users.length, 20, '单条表情反应名单最多展示 20 人');
+  assert.equal(parsedReact.messages[0].reactions[0].count, 25);
+
+  // 9) 长会话窗口渲染纯函数（<=100 行全量，350 行按视口切片并保留锚点与垫高）
+  const smallWin = IM.computeMessageRenderWindow({
+    total: 40,
+    rowHeightAt: () => 68,
+    scrollTop: 500,
+    viewportHeight: 700,
+  });
+  assert.equal(smallWin.windowed, false);
+  assert.equal(smallWin.start, 0);
+  assert.equal(smallWin.end, 40);
+
+  const bigHeights = Array.from({ length: 350 }, (_, i) => (i % 5 === 0 ? 140 : 68));
+  const bigWin = IM.computeMessageRenderWindow({
+    total: 350,
+    rowHeightAt: (i) => bigHeights[i],
+    scrollTop: 12_000,
+    viewportHeight: 720,
+    pinnedIndices: [100, 180],
+  });
+  assert.equal(bigWin.windowed, true);
+  assert.ok(bigWin.end - bigWin.start < 120, `350 条会话单帧渲染窗口应远小于全量（当前 ${bigWin.end - bigWin.start}）`);
+  assert.ok(bigWin.topSpacerPx > 0 && bigWin.bottomSpacerPx > 0);
+  assert.equal(bigWin.offsetOf(0), 0);
+  assert.equal(bigWin.offsetOf(1), 140);
+  assert.ok(bigWin.start <= 100 || bigWin.end > 100);
+
+  // 10) 源码与安全接线守卫
+  const collabSrc = readCv('ImCollabStrip.tsx');
+  assert.ok(collabSrc.includes('OwnerSendCard'), '会话内代发条须复用 OwnerSendCard');
+  assert.ok(collabSrc.includes('填入输入框'), '代答拦下建议须只回填输入框');
+  assert.equal(collabSrc.includes('sendMessage'), false, 'ImCollabStrip 绝不得直接触发发消息');
+  const searchDrawerSrc = readCv('ImSearchDrawer.tsx');
+  for (const tabKey of ["'messages'", "'file'", "'media'", "'doc'", "'link'"]) {
+    assert.ok(searchDrawerSrc.includes(tabKey), `ImSearchDrawer 须包含页签 ${tabKey}`);
+  }
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('im-md-toggle'), '主输入框须提供轻 Markdown Aa 开关');
+  assert.ok(chatSrc.includes('computeMessageRenderWindow'), '长会话消息流须接入轻量渲染窗口');
+  assert.ok(chatSrc.includes('openInSplit'), '多选与 /agent 徽标须走右侧分屏 API');
+  assert.ok(chatSrc.includes('requestTopicFetch'), '点开 /agent 话题前须先触发 topic_fetch');
+  const topicPageSrc = readCv('TopicPage.tsx');
+  assert.ok(topicPageSrc.includes('topic-outside-tag'), '外部直答话题页头须有轻标识');
+  assert.ok(topicPageSrc.includes('readonly-stop-btn'), '外部直答话题只读底条须支持受控停止');
+  assert.ok(topicPageSrc.includes("stopCtx.stopping ? stopCtx.stopLabel : '停止'"), '只读停止按钮空闲态须显示「停止」而非「正在停…」');
 });

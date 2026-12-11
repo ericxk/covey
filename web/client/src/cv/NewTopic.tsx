@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import type { SnapshotProject } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { Head } from './Shell';
 import { RoleAvatar } from './RoleAvatar';
 import { summaryTags, useLaunchBox } from './launch';
@@ -17,8 +17,9 @@ const DRAFT_KEY = '__new_topic__';
 const NewTopicPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
-  const [params, setParams] = useSearchParams();
-  const urlProject: string = params.get('project') ?? '';
+  const loc = usePaneLocation();
+  const nav = usePaneNavigate();
+  const urlProject: string = useMemo(() => new URLSearchParams(loc.search).get('project') ?? '', [loc.search]);
   const [picked, setPicked] = useState<string>(urlProject);
 
   // 点击侧栏不同专项的 + 时同步归属，但草稿仍留在 DRAFT_KEY 里不被清空
@@ -49,10 +50,11 @@ const NewTopicPage: React.FC = () => {
 
   const pickTarget = (nextKey: string): void => {
     setPicked(nextKey);
-    const next = new URLSearchParams(params);
+    const next = new URLSearchParams(loc.search);
     if (nextKey) next.set('project', nextKey);
     else next.delete('project');
-    setParams(next, { replace: true });
+    const qs: string = next.toString();
+    void nav(qs ? `/new?${qs}` : '/new', { replace: true });
   };
 
   const fallbackNote: string = picked && !supportsProject

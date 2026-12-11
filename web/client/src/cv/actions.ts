@@ -103,14 +103,14 @@ export function topicActionFlags(
   maxMoveTargets = 6,
 ): TopicActionFlags {
   const isTopic: boolean = t.kind === 'topic';
-  const move: boolean = caps.canMove && isTopic && !t.chat;
+  const move: boolean = caps.canMove && isTopic && !t.chat && !t.outside && topicAllows(t, 'topic_move');
   const moveTargets: SnapshotProject[] = move
     ? projects
       .filter((p: SnapshotProject) => p.key !== t.project_key && p.status !== '做完' && p.status !== '已取消')
       .slice(0, maxMoveTargets)
     : [];
   return {
-    rename: caps.canRename && isTopic,
+    rename: caps.canRename && isTopic && topicAllows(t, 'topic_rename'),
     pin: caps.canPin && isTopic && topicAllows(t, 'topic_pin'),
     move,
     moveOut: move && Boolean(t.project_key),

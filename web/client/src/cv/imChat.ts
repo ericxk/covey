@@ -14,9 +14,13 @@ import type {
   ImAssistPayload,
   ImAssistResult,
   ImCardWire,
+  ImChatResourceWire,
   ImSummaryCardWire,
+  PluginImAttachmentType,
   PluginImChatFilter,
   PluginImMention,
+  PluginImResourceKind,
+  PluginImSendFormat,
   PluginImSendResult,
   PluginImTarget,
   PluginOpPayload,
@@ -24,9 +28,20 @@ import type {
   PluginWorkbenchBadgeTone,
   PluginWorkbenchRpcResult,
   SayFile,
+  SettingsProxyContact,
+  SettingsProxyHeldReply,
+  SettingsProxyPage,
+  SnapshotTopic,
 } from '@shared/api.interface';
-import { INLINE_MEDIA_MAX_BYTES } from '@shared/api.interface';
+import {
+  INLINE_MEDIA_MAX_BYTES,
+  PLUGIN_IM_ATTACHMENT_TYPES,
+  PLUGIN_IM_REACTION_USERS_MAX,
+  PLUGIN_IM_SEARCH_SENDERS_MAX,
+  PLUGIN_IM_WINDOW_MAX_SECONDS,
+} from '@shared/api.interface';
 import { dayKey, shortWhen } from './format';
+import { collectBoardDrafts, type BoardDraftEntry } from './ownerSend';
 import { safeHttpsUrl } from './plugins';
 
 export type ImChatFilter = PluginImChatFilter;
@@ -282,6 +297,12 @@ export interface ImChatSummary {
   botCount?: number;
   peerId: string;
   peerKind: string;
+  /** 开放平台会话编号（如 oc_...，供匹配代发草稿与代答联系人） */
+  openChatId?: string;
+  /** 单聊对端开放平台用户编号（如 ou_...，供匹配代发草稿与代答联系人） */
+  peerOpenId?: string;
+  /** 仅用于转发弹窗：标识尚无现成单聊、将由后端按 contact:/ou_ 自动开聊的新联系人目标 */
+  isNewContactTarget?: boolean;
   muted: boolean;
   external: boolean;
   unreadHint: 'none' | 'dot' | 'count';
@@ -332,6 +353,8 @@ export interface ImContact {
   avatarKey: string;
   knownAvatarId?: string;
   existingChatId: string;
+  /** 联系人开放平台用户编号（如 ou_...） */
+  openId?: string;
   hasChatted: boolean;
   isExternal: boolean;
   hint: string;
@@ -413,6 +436,25 @@ export interface ImEmojiAsset {
   savedAt?: number;
 }
 
+export type ImCoveyTopicTone =
+  | 'waiting'
+  | 'stopped'
+  | 'stuck'
+  | 'result'
+  | 'running'
+  | 'queued'
+  | 'done'
+  | 'cancelled'
+  | 'idle';
+
+export interface ImCoveyTopic {
+  key: string;
+  number: number;
+  state: string;
+  tone: ImCoveyTopicTone;
+  canOpen: boolean;
+}
+
 export interface ImMessage {
   msgId: string;
   sender: {
@@ -447,6 +489,7 @@ export interface ImMessage {
   canEdit?: boolean;
   canRecall?: boolean;
   isEdited?: boolean;
+  coveyTopic?: ImCoveyTopic;
   createdAt: number | string;
   updatedAt?: number | string;
   deleted: boolean;
@@ -458,6 +501,7 @@ export interface ImMessage {
   replayed?: boolean;
   retryable?: boolean;
   localFiles?: SayFile[];
+  localFormat?: PluginImSendFormat;
 }
 
 export interface ImThreadPreviewReply {
@@ -502,6 +546,7 @@ export interface ImThreadSummary {
   statusNote?: string;
   retryable?: boolean;
   localFiles?: SayFile[];
+  localFormat?: PluginImSendFormat;
 }
 
 export type ImDisplayRow =
@@ -889,7 +934,7 @@ export function normalizeReactions(raw: unknown): ImReaction[] {
       ? o.users
           .filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0)
           .map((u: string) => u.trim())
-          .slice(0, 50)
+          .slice(0, PLUGIN_IM_REACTION_USERS_MAX)
       : [];
     const knownImageId = asImageId(o.image_id);
     out.push({
@@ -1154,6 +1199,8 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
   const unreadHint: ImChatSummary['unreadHint'] = rawHint !== 'none' ? rawHint : unreadCount > 0 ? 'count' : 'none';
   const knownAvatarId = asImageId(o.avatar_image_id);
   const lastMessageInThread: boolean = asBool(o.last_message_in_thread);
+  const openChatId: string = asStr(o.open_chat_id);
+  const peerOpenId: string = asStr(o.peer_open_id);
   return {
     chatId,
     chatType,
@@ -1171,6 +1218,8 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
     ...(botCount !== undefined && botCount >= 0 ? { botCount: Math.floor(botCount) } : {}),
     peerId: asStr(o.peer_id),
     peerKind: asStr(o.peer_kind),
+    ...(openChatId ? { openChatId } : {}),
+    ...(peerOpenId ? { peerOpenId } : {}),
     muted: asBool(o.muted),
     external: asBool(o.external),
     unreadHint,
@@ -1299,8 +1348,9 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
   for (const item of Array.isArray(raw?.contacts) ? raw.contacts : []) {
     const o = asObj(item);
     const contactId: string = asStr(o.contact_id);
-    if (!contactId) continue;
-    const name: string = asStr(o.name) || contactId;
+    const openId: string = asStr(o.open_id);
+    if (!contactId && !openId) continue;
+    const name: string = asStr(o.name) || contactId || openId;
     const existingChatId: string = asStr(o.existing_chat_id);
     const knownAvatarId = asImageId(o.avatar_image_id);
     contacts.push({
@@ -1312,6 +1362,7 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
       avatarKey: asStr(o.avatar_key),
       ...(knownAvatarId ? { knownAvatarId } : {}),
       existingChatId,
+      ...(openId ? { openId } : {}),
       hasChatted: asBool(o.has_chatted) || Boolean(existingChatId),
       isExternal: asBool(o.is_external),
       hint: asStr(o.hint),
@@ -1448,6 +1499,41 @@ function normalizeReadState(raw: unknown): ImReadState | undefined {
   };
 }
 
+const COVEY_TOPIC_STATE_BY_TONE: Readonly<Record<ImCoveyTopicTone, string>> = {
+  waiting: '等你',
+  stopped: '停住了',
+  stuck: '可能卡住',
+  result: '有结果',
+  running: '在做',
+  queued: '排队',
+  done: '做完',
+  cancelled: '已停止',
+  idle: '空闲',
+};
+
+const COVEY_TOPIC_STATE_WORDS = new Set<string>(Object.values(COVEY_TOPIC_STATE_BY_TONE));
+
+export function normalizeCoveyTopic(raw: unknown): ImCoveyTopic | undefined {
+  const o = asObj(raw);
+  const key: string = asStr(o.key);
+  if (!key) return undefined;
+  const rawTone: string = asStr(o.tone);
+  const tone: ImCoveyTopicTone = Object.prototype.hasOwnProperty.call(COVEY_TOPIC_STATE_BY_TONE, rawTone)
+    ? (rawTone as ImCoveyTopicTone)
+    : 'idle';
+  const rawState: string = asStr(o.state);
+  const state: string = COVEY_TOPIC_STATE_WORDS.has(rawState) ? rawState : COVEY_TOPIC_STATE_BY_TONE[tone];
+  const rawNum = asNum(o.number);
+  const number: number = rawNum !== undefined && rawNum > 0 ? Math.floor(rawNum) : 0;
+  return {
+    key,
+    number,
+    state,
+    tone,
+    canOpen: o.can_open === true,
+  };
+}
+
 function normalizeMessage(raw: unknown): ImMessage | null {
   const o = asObj(raw);
   const msgId: string = asStr(o.msg_id);
@@ -1476,6 +1562,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const canEdit: boolean | undefined = typeof o.can_edit === 'boolean' ? o.can_edit : undefined;
   const canRecall: boolean | undefined = typeof o.can_recall === 'boolean' ? o.can_recall : undefined;
   const isEdited: boolean = o.is_edited === true;
+  const coveyTopic = normalizeCoveyTopic(o.covey_topic);
   const pos = asNum(o.pos) ?? asNum(o.position);
   const threadPos = asNum(o.thread_pos);
   const rawThreadMsgType = asNum(o.thread_msg_type);
@@ -1533,6 +1620,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     ...(canEdit !== undefined ? { canEdit } : {}),
     ...(canRecall !== undefined ? { canRecall } : {}),
     ...(isEdited ? { isEdited: true } : {}),
+    ...(coveyTopic ? { coveyTopic } : {}),
     createdAt: asTs(o.created_at),
     ...(o.updated_at !== undefined ? { updatedAt: asTs(o.updated_at) } : {}),
     deleted: asBool(o.deleted),
@@ -1817,6 +1905,8 @@ export function parseImThreadMessagesResult(raw: PluginWorkbenchRpcResult | unde
   rootMessage: ImMessage | null;
   messages: ImMessage[];
   latestThreadPos: number;
+  recallWindowSeconds?: number;
+  editWindowSeconds?: number;
   error: ImRpcErrorInfo | null;
 } {
   const error = extractRpcError(raw);
@@ -1852,6 +1942,8 @@ export function parseImThreadMessagesResult(raw: PluginWorkbenchRpcResult | unde
   const rawSource = raw?.source;
   const source: 'local' | 'remote' | 'merged' | undefined =
     rawSource === 'local' || rawSource === 'remote' || rawSource === 'merged' ? rawSource : undefined;
+  const recallWindowSeconds = normalizeOpWindowSeconds(raw?.recall_window_seconds);
+  const editWindowSeconds = normalizeOpWindowSeconds(raw?.edit_window_seconds);
   return {
     chatId: asStr(raw?.chat_id),
     threadId: asStr(raw?.thread_id),
@@ -1863,6 +1955,8 @@ export function parseImThreadMessagesResult(raw: PluginWorkbenchRpcResult | unde
     rootMessage,
     messages: orderedMsgs,
     latestThreadPos,
+    ...(recallWindowSeconds !== undefined ? { recallWindowSeconds } : {}),
+    ...(editWindowSeconds !== undefined ? { editWindowSeconds } : {}),
     error: null,
   };
 }
@@ -2225,6 +2319,8 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   effectiveUnreadCount?: number;
   readonlyPreserved: boolean;
   threadActivity?: ImThreadActivity[];
+  recallWindowSeconds?: number;
+  editWindowSeconds?: number;
   error: ImRpcErrorInfo | null;
 } {
   const error = extractRpcError(raw);
@@ -2259,6 +2355,8 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   const localMaxPos = nonNegInt(rawObj.local_max_pos);
   const localReadPos = nonNegInt(rawObj.local_read_pos);
   const effectiveUnreadCount = nonNegInt(rawObj.effective_unread_count);
+  const recallWindowSeconds = normalizeOpWindowSeconds(rawObj.recall_window_seconds);
+  const editWindowSeconds = normalizeOpWindowSeconds(rawObj.edit_window_seconds);
   const rawActivity: unknown = rawObj.thread_activity;
   return {
     chatId: asStr(raw?.chat_id),
@@ -2276,6 +2374,8 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
     ...(effectiveUnreadCount !== undefined ? { effectiveUnreadCount } : {}),
     readonlyPreserved: raw?.readonly_preserved !== false,
     ...(Array.isArray(rawActivity) ? { threadActivity: normalizeThreadActivity(rawActivity) } : {}),
+    ...(recallWindowSeconds !== undefined ? { recallWindowSeconds } : {}),
+    ...(editWindowSeconds !== undefined ? { editWindowSeconds } : {}),
     error: null,
   };
 }
@@ -2521,6 +2621,8 @@ export function applySentChatSummary(
         memberCount: summary.memberCount ?? existing.memberCount,
         peerId: summary.peerId || existing.peerId,
         peerKind: summary.peerKind || existing.peerKind,
+        ...((summary.openChatId || existing.openChatId) ? { openChatId: summary.openChatId || existing.openChatId } : {}),
+        ...((summary.peerOpenId || existing.peerOpenId) ? { peerOpenId: summary.peerOpenId || existing.peerOpenId } : {}),
         muted: existing.muted,
         external: existing.external,
         openUrl: summary.openUrl || existing.openUrl,
@@ -5564,28 +5666,59 @@ export function sliceSearchSection<T>(
   };
 }
 
+/** 归一化平台下发的撤回/编辑有效窗口秒数（0 表示不限时，正数夹紧在协议上限内） */
+export function normalizeOpWindowSeconds(raw: unknown): number | undefined {
+  const n = asNum(raw);
+  if (n === undefined || !Number.isFinite(n) || n < 0) return undefined;
+  const sec: number = Math.floor(n);
+  if (sec === 0) return 0;
+  return Math.min(PLUGIN_IM_WINDOW_MAX_SECONDS, sec);
+}
+
+/** 校验消息是否仍在动态撤回/编辑时限窗口内（0 为不限时，未下发返回 true 交由原逻辑判定） */
+export function isWithinOperationWindow(
+  createdAt: number | string | undefined,
+  windowSeconds: number | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (windowSeconds === undefined || windowSeconds === 0) return true;
+  if (windowSeconds < 0) return false;
+  const sentSec: number | null = tsSeconds(createdAt);
+  if (sentSec === null) return true;
+  const elapsedSec: number = nowMs / 1000 - sentSec;
+  return elapsedSec <= windowSeconds;
+}
+
 /** 判断某条本人消息是否允许展示「撤回」入口：绝不对他人消息、已撤回或未拿回服务端 ID 的本地消息露出 */
 export function canRecallOwnMessage(
-  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canRecall'> & { msgId?: string },
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canRecall'> & { msgId?: string; createdAt?: number | string },
   capEnabled: boolean,
   hasExplicitFlags = false,
+  windowSeconds?: number,
+  nowMs?: number,
 ): boolean {
   if (!capEnabled || !m.sender.isSelf || m.deleted || !isConfirmedImMessage(m)) return false;
   if (m.canRecall === false) return false;
+  if (!isWithinOperationWindow(m.createdAt, windowSeconds, nowMs)) return false;
   if (m.canRecall === true) return true;
+  if (windowSeconds === 0) return true;
   return !hasExplicitFlags;
 }
 
 /** 判断某条本人消息是否允许展示「编辑」入口：绝不对他人消息、卡片、合并转发、已撤回或未拿回服务端 ID 的本地消息露出 */
 export function canEditOwnMessage(
-  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canEdit' | 'card' | 'summaryCard' | 'text' | 'richBlocks'> & { msgId?: string },
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canEdit' | 'card' | 'summaryCard' | 'text' | 'richBlocks'> & { msgId?: string; createdAt?: number | string },
   capEnabled: boolean,
   hasExplicitFlags = false,
+  windowSeconds?: number,
+  nowMs?: number,
 ): boolean {
   if (!capEnabled || !m.sender.isSelf || m.deleted || !isConfirmedImMessage(m)) return false;
   if (m.canEdit === false) return false;
   if (m.card || m.summaryCard) return false;
+  if (!isWithinOperationWindow(m.createdAt, windowSeconds, nowMs)) return false;
   if (m.canEdit === true) return true;
+  if (windowSeconds === 0) return Boolean(m.text.trim() || (m.richBlocks && m.richBlocks.length > 0));
   if (hasExplicitFlags) return false;
   return Boolean(m.text.trim() || (m.richBlocks && m.richBlocks.length > 0));
 }
@@ -6953,5 +7086,572 @@ export function parseImAssistResult(raw: unknown, fallbackMode: 'summary' | 'dra
         : errorCode === 'off'
           ? '当前未开启辅助模型，可在设置「模型」页开启'
           : '生成没成功，请稍后再试',
+  };
+}
+
+/** 按能力位与 Aa 开关决定是否附带 format='markdown'（默认纯文本时不传 format 键以兼容旧插件） */
+export function resolveImSendFormat(
+  canSendMarkdown: boolean,
+  markdownEnabled: boolean,
+): PluginImSendFormat | undefined {
+  return canSendMarkdown && markdownEnabled ? 'markdown' : undefined;
+}
+
+/** 为当前会话构造用于匹配代发草稿与代答联系人的标识集合（单聊额外纳入对端开放编号） */
+function chatMatchIds(chat: Pick<ImChatSummary, 'chatId' | 'chatType' | 'openChatId' | 'peerId' | 'peerOpenId'>): {
+  chatIds: Set<string>;
+  peerIds: Set<string>;
+} {
+  const chatIds = new Set<string>();
+  if (chat.openChatId?.trim()) chatIds.add(chat.openChatId.trim());
+  if (chat.chatId?.trim()) chatIds.add(chat.chatId.trim());
+  const peerIds = new Set<string>();
+  if (chat.chatType === 'dm') {
+    if (chat.peerOpenId?.trim()) peerIds.add(chat.peerOpenId.trim());
+    if (chat.peerId?.trim()) peerIds.add(chat.peerId.trim());
+  }
+  return { chatIds, peerIds };
+}
+
+/** 在当前会话就地匹配待确认的代发草稿（按 target_chat_id / target_open_id 精确对应，绝不跨群误挂） */
+export function matchChatOwnerSendDrafts(
+  chat: Pick<ImChatSummary, 'chatId' | 'chatType' | 'openChatId' | 'peerId' | 'peerOpenId'> | null | undefined,
+  topics: readonly SnapshotTopic[] | undefined | null,
+): BoardDraftEntry[] {
+  if (!chat || !topics?.length) return [];
+  const { chatIds, peerIds } = chatMatchIds(chat);
+  if (!chatIds.size && !peerIds.size) return [];
+  return collectBoardDrafts(topics).items.filter((entry: BoardDraftEntry) => {
+    const tc: string = (entry.draft.target_chat_id ?? '').trim();
+    if (tc && chatIds.has(tc)) return true;
+    const to: string = (entry.draft.target_open_id ?? '').trim();
+    if (to && peerIds.has(to)) return true;
+    return false;
+  });
+}
+
+export interface MatchedChatProxy {
+  contact: SettingsProxyContact;
+  paused: boolean;
+  held: SettingsProxyHeldReply[];
+  heldMore: number;
+}
+
+/** 在当前会话就地匹配代答联系人及其拦下建议回复（只读展示，建议仅可填入输入框） */
+export function matchChatProxyContact(
+  chat: Pick<ImChatSummary, 'chatId' | 'chatType' | 'openChatId' | 'peerId' | 'peerOpenId'> | null | undefined,
+  proxyPage: SettingsProxyPage | undefined | null,
+): MatchedChatProxy | null {
+  if (!chat || !proxyPage?.contacts?.length) return null;
+  const { chatIds, peerIds } = chatMatchIds(chat);
+  if (!chatIds.size && !peerIds.size) return null;
+  for (const contact of proxyPage.contacts) {
+    const tc: string = (contact.target_chat_id ?? '').trim();
+    const to: string = (contact.target_open_id ?? '').trim();
+    if ((tc && chatIds.has(tc)) || (to && peerIds.has(to))) {
+      const held: SettingsProxyHeldReply[] = Array.isArray(contact.held)
+        ? contact.held.filter((h): h is SettingsProxyHeldReply => Boolean(h && typeof h.text === 'string' && h.text.trim()))
+        : [];
+      const heldMore: number = typeof contact.held_more === 'number' && Number.isFinite(contact.held_more) && contact.held_more > 0
+        ? Math.floor(contact.held_more)
+        : 0;
+      const globalDisabled: boolean = proxyPage.enabled === false;
+      if (globalDisabled && !held.length && heldMore <= 0) return null;
+      return {
+        contact,
+        paused: globalDisabled || Boolean(contact.paused),
+        held,
+        heldMore,
+      };
+    }
+  }
+  return null;
+}
+
+/** 把搜索到的联系人转为转发候选目标：已有单聊沿用原 chatId，尚无单聊的新联系人使用 contact:<id> 或 ou_ */
+export function buildForwardTargetFromContact(ct: ImContact): ImChatSummary | null {
+  const existingId: string = ct.existingChatId.trim();
+  const isNew = !existingId;
+  const rawContactId: string = ct.contactId.trim();
+  const normalizedContactTarget: string = !rawContactId
+    ? ''
+    : rawContactId.startsWith('contact:') || rawContactId.startsWith('ou_')
+      ? rawContactId
+      : `contact:${rawContactId}`;
+  const targetId: string = existingId || normalizedContactTarget || (ct.openId?.trim() || '');
+  if (!targetId) return null;
+  return {
+    chatId: targetId,
+    chatType: 'dm',
+    title: ct.name,
+    subtitle: ct.subtitle || (isNew ? '新联系人' : ''),
+    avatarFallback: ct.avatarFallback,
+    avatarKey: ct.avatarKey,
+    ...(ct.knownAvatarId ? { knownAvatarId: ct.knownAvatarId } : {}),
+    mention: 'none',
+    lastSenderName: '',
+    peerId: ct.contactId,
+    peerKind: ct.kind,
+    ...(ct.openId ? { peerOpenId: ct.openId } : {}),
+    ...(isNew ? { isNewContactTarget: true } : {}),
+    muted: false,
+    external: ct.isExternal,
+    unreadHint: 'none',
+    unreadCount: 0,
+    lastSnippet: '',
+    lastTs: '',
+    dirty: false,
+    openUrl: null,
+    ...(ct.matchSource ? { matchSource: ct.matchSource } : {}),
+  };
+}
+
+export type ImSearchTimePreset = 'any' | 'day' | 'week' | 'month' | 'three_months' | 'custom';
+
+export interface ImChatSearchFilters {
+  senderIds: string[];
+  timePreset: ImSearchTimePreset;
+  /** YYYY-MM-DD（仅 timePreset='custom' 使用） */
+  customFromDate: string;
+  /** YYYY-MM-DD（仅 timePreset='custom' 使用） */
+  customToDate: string;
+  attachmentTypes: PluginImAttachmentType[];
+}
+
+export const DEFAULT_IM_CHAT_SEARCH_FILTERS: Readonly<ImChatSearchFilters> = {
+  senderIds: [],
+  timePreset: 'any',
+  customFromDate: '',
+  customToDate: '',
+  attachmentTypes: [],
+};
+
+const ATTACHMENT_TYPE_SET = new Set<string>(PLUGIN_IM_ATTACHMENT_TYPES);
+
+export function hasActiveSearchFilters(filters: ImChatSearchFilters): boolean {
+  if (filters.senderIds.length > 0) return true;
+  if (filters.attachmentTypes.length > 0) return true;
+  if (filters.timePreset === 'custom') {
+    return Boolean(filters.customFromDate.trim() || filters.customToDate.trim());
+  }
+  return filters.timePreset !== 'any';
+}
+
+function parseDateBoundarySec(raw: string, endOfDay: boolean): number | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(raw.trim());
+  if (!m) return undefined;
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const d = Number(m[3]);
+  const dt = endOfDay
+    ? new Date(y, mo, d, 23, 59, 59)
+    : new Date(y, mo, d, 0, 0, 0);
+  const ms = dt.getTime();
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : undefined;
+}
+
+export interface ResolvedSearchFilterPayload {
+  ok: boolean;
+  error?: string;
+  sender_ids?: string[];
+  time_from?: number;
+  time_to?: number;
+  attachment_types?: PluginImAttachmentType[];
+}
+
+/** 把界面筛选条件整理成服务端 im_search / im_chat_resources 参数（校验日期顺序与数量上限） */
+export function buildSearchFilterPayload(
+  filters: ImChatSearchFilters,
+  opts: { allowAttachmentTypes?: boolean; nowSec?: number } = {},
+): ResolvedSearchFilterPayload {
+  const nowSec: number = opts.nowSec ?? Math.floor(Date.now() / 1000);
+  const senderIds: string[] = Array.from(
+    new Set(filters.senderIds.map((s) => s.trim()).filter(Boolean)),
+  ).slice(0, PLUGIN_IM_SEARCH_SENDERS_MAX);
+
+  let timeFrom: number | undefined;
+  let timeTo: number | undefined;
+  if (filters.timePreset === 'day') {
+    timeFrom = Math.max(1, nowSec - 86400);
+    timeTo = nowSec;
+  } else if (filters.timePreset === 'week') {
+    timeFrom = Math.max(1, nowSec - 7 * 86400);
+    timeTo = nowSec;
+  } else if (filters.timePreset === 'month') {
+    timeFrom = Math.max(1, nowSec - 30 * 86400);
+    timeTo = nowSec;
+  } else if (filters.timePreset === 'three_months') {
+    timeFrom = Math.max(1, nowSec - 90 * 86400);
+    timeTo = nowSec;
+  } else if (filters.timePreset === 'custom') {
+    timeFrom = parseDateBoundarySec(filters.customFromDate, false);
+    timeTo = parseDateBoundarySec(filters.customToDate, true);
+    if (timeFrom !== undefined && timeTo !== undefined && timeFrom > timeTo) {
+      return { ok: false, error: '结束日期不能早于开始日期' };
+    }
+  }
+
+  const attachmentTypes: PluginImAttachmentType[] = opts.allowAttachmentTypes === false
+    ? []
+    : Array.from(
+        new Set(
+          filters.attachmentTypes.filter((t): t is PluginImAttachmentType => ATTACHMENT_TYPE_SET.has(t)),
+        ),
+      );
+
+  return {
+    ok: true,
+    ...(senderIds.length ? { sender_ids: senderIds } : {}),
+    ...(timeFrom !== undefined ? { time_from: timeFrom } : {}),
+    ...(timeTo !== undefined ? { time_to: timeTo } : {}),
+    ...(attachmentTypes.length ? { attachment_types: attachmentTypes } : {}),
+  };
+}
+
+function messageMatchesAttachmentType(m: ImMessage, type: PluginImAttachmentType): boolean {
+  if (type === 'image') {
+    if (m.msgType === 'image' || m.msgType === 'sticker') return true;
+    if (m.attachments.some((a) => a.kind === 'image' || a.kind === 'sticker')) return true;
+    return Boolean(m.richBlocks?.some((b) => b.type === 'image'));
+  }
+  if (type === 'video') {
+    if (m.msgType === 'media' || m.msgType === 'video') return true;
+    return m.attachments.some((a) => a.kind === 'video' || a.kind === 'media');
+  }
+  if (type === 'audio') {
+    if (m.msgType === 'audio') return true;
+    return m.attachments.some((a) => a.kind === 'audio');
+  }
+  if (type === 'file') {
+    if (m.msgType === 'file') return true;
+    return m.attachments.some((a) => a.kind === 'file');
+  }
+  if (type === 'doc') {
+    if (m.summaryCard?.docType) return true;
+    if (m.linkCards?.some((c) => Boolean(c.docType))) return true;
+    return Boolean(m.richBlocks?.some((b) => 'spans' in b && b.spans.some((s) => s.type === 'link' && Boolean(s.docType))));
+  }
+  if (type === 'link') {
+    if (m.summaryCard?.url) return true;
+    if (m.linkCards?.some((c) => Boolean(c.url))) return true;
+    if (m.richBlocks?.some((b) => 'spans' in b && b.spans.some((s) => s.type === 'link' && Boolean(s.href)))) return true;
+    return /https?:\/\/\S+/u.test(m.text);
+  }
+  return false;
+}
+
+/** 结合关键词与筛选条件过滤当前会话已加载消息（支持有筛选条件时关键词为空） */
+export function filterLocalChatMessages(
+  query: string,
+  messages: readonly ImMessage[],
+  filters: ImChatSearchFilters,
+  chat: Pick<ImChatSummary, 'chatId' | 'title' | 'chatType' | 'avatarKey' | 'avatarFallback' | 'openUrl'>,
+  limit = 30,
+  nowSec?: number,
+): ImSearchMessageHit[] {
+  const kw: string = query.trim().toLowerCase();
+  const activeFilter: boolean = hasActiveSearchFilters(filters);
+  if ((!kw && !activeFilter) || !chat.chatId) return [];
+  const resolved = buildSearchFilterPayload(filters, { allowAttachmentTypes: true, nowSec });
+  if (!resolved.ok) return [];
+  const senderSet = resolved.sender_ids?.length ? new Set<string>(resolved.sender_ids) : null;
+  const attTypes = resolved.attachment_types ?? [];
+
+  const hits: Array<{ hit: ImSearchMessageHit; ts: number }> = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (m.deleted || isSystemMessage(m)) continue;
+    if (senderSet && !senderSet.has(m.sender.id)) continue;
+    const msgSec = tsSeconds(m.createdAt);
+    if (resolved.time_from !== undefined && (msgSec === null || msgSec < resolved.time_from)) continue;
+    if (resolved.time_to !== undefined && (msgSec === null || msgSec > resolved.time_to)) continue;
+    if (attTypes.length > 0 && !attTypes.some((t) => messageMatchesAttachmentType(m, t))) continue;
+
+    const hay = [
+      m.text,
+      m.card?.header?.title ?? '',
+      m.summaryCard?.title ?? '',
+      ...(m.summaryCard?.previews?.map((p) => `${p.sender} ${p.text}`) ?? []),
+      ...m.attachments.map((a) => a.name || a.summary),
+      m.sender.name,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    if (kw && (!hay || !hay.toLowerCase().includes(kw))) continue;
+
+    let rawSnip = (m.text || '').trim();
+    if (!rawSnip || (kw && !rawSnip.toLowerCase().includes(kw))) {
+      if (m.summaryCard) {
+        const hitLine = kw
+          ? m.summaryCard.previews?.find((p) => `${p.sender} ${p.text}`.toLowerCase().includes(kw))
+          : undefined;
+        rawSnip = hitLine
+          ? `${m.summaryCard.title} · ${hitLine.sender ? `${hitLine.sender}：` : ''}${hitLine.text}`
+          : m.summaryCard.title;
+      } else if (m.card?.header?.title) {
+        rawSnip = m.card.header.title;
+      } else if (m.attachments.length) {
+        rawSnip = m.attachments.map((a) => a.name || a.summary).filter(Boolean).join(' · ');
+      }
+    }
+    if (!rawSnip) rawSnip = hay.trim() || '[消息]';
+    hits.push({
+      ts: msgSec ?? 0,
+      hit: {
+        msgId: m.msgId,
+        chatId: chat.chatId,
+        chatTitle: chat.title || chat.chatId,
+        chatType: chat.chatType,
+        chatAvatarKey: chat.avatarKey,
+        chatAvatarFallback: chat.avatarFallback || fallbackChar(chat.title || chat.chatId),
+        senderName: m.sender.name,
+        snippet: rawSnip.length > 220 ? `${rawSnip.slice(0, 219)}…` : rawSnip,
+        ...(m.pos ? { pos: m.pos } : {}),
+        ...(m.threadId ? { threadId: m.threadId } : {}),
+        createdAt: m.createdAt,
+        openUrl: m.openUrl || chat.openUrl || null,
+        matchSource: 'local',
+      },
+    });
+    if (hits.length >= limit) break;
+  }
+  hits.sort((a, b) => b.ts - a.ts);
+  return hits.map((h) => h.hit);
+}
+
+export type ImChatResourceKind = PluginImResourceKind;
+
+export interface ImChatResourceItem {
+  msgId: string;
+  kind: ImChatResourceWire['kind'];
+  title: string;
+  senderId: string;
+  senderName: string;
+  createdAt: number | string;
+  url: string | null;
+  resourceKey: string;
+  thumbKey: string;
+  sizeBytes?: number;
+  mime: string;
+  docType: string;
+}
+
+const VALID_RESOURCE_ITEM_KINDS = new Set<string>(['file', 'image', 'video', 'audio', 'doc', 'link']);
+
+export function parseImChatResourcesResult(raw: PluginWorkbenchRpcResult | undefined): {
+  items: ImChatResourceItem[];
+  hasMore: boolean;
+  nextCursor: string;
+  truncated: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return { items: [], hasMore: false, nextCursor: '', truncated: false, error };
+  }
+  const items: ImChatResourceItem[] = [];
+  for (const entry of Array.isArray(raw?.items) ? raw.items : []) {
+    const o = asObj(entry);
+    const msgId: string = asStr(o.msg_id);
+    if (!msgId) continue;
+    const rawKind: string = asStr(o.kind);
+    const kind: ImChatResourceWire['kind'] = VALID_RESOURCE_ITEM_KINDS.has(rawKind)
+      ? (rawKind as ImChatResourceWire['kind'])
+      : 'file';
+    const url: string | null = safeHttpsUrl(asStr(o.url));
+    const title: string = asStr(o.title) || url || `[${kind}]`;
+    const sizeBytes = asNum(o.size_bytes);
+    items.push({
+      msgId,
+      kind,
+      title,
+      senderId: asStr(o.sender_id),
+      senderName: asStr(o.sender_name),
+      createdAt: asTs(o.created_at),
+      url,
+      resourceKey: asStr(o.resource_key),
+      thumbKey: asStr(o.thumb_key),
+      ...(sizeBytes !== undefined && sizeBytes >= 0 ? { sizeBytes: Math.floor(sizeBytes) } : {}),
+      mime: asStr(o.mime),
+      docType: asStr(o.doc_type),
+    });
+  }
+  return {
+    items,
+    hasMore: raw?.has_more === true,
+    nextCursor: asStr(raw?.next_cursor),
+    truncated: raw?.truncated === true,
+    error: null,
+  };
+}
+
+export function chatResourceStableKey(item: Pick<ImChatResourceItem, 'msgId' | 'kind' | 'resourceKey' | 'thumbKey' | 'url' | 'title'>): string {
+  return `${item.msgId}\0${item.kind}\0${item.resourceKey || item.thumbKey || item.url || item.title}`;
+}
+
+/** 跨页合并会话资源列表并稳定去重 */
+export function dedupeChatResourceItems(
+  prev: readonly ImChatResourceItem[],
+  incoming: readonly ImChatResourceItem[],
+): ImChatResourceItem[] {
+  const seen = new Set<string>();
+  const out: ImChatResourceItem[] = [];
+  for (const item of [...prev, ...incoming]) {
+    const k: string = chatResourceStableKey(item);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(item);
+  }
+  return out;
+}
+
+export interface ImMediaPeriodGroup {
+  key: string;
+  label: string;
+  items: ImChatResourceItem[];
+}
+
+/** 将媒体资源按「本周 / 本月 / YYYY 年 M 月 / 更早」分组，供资源页签 3 列网格使用 */
+export function groupMediaResourcesByPeriod(
+  items: readonly ImChatResourceItem[],
+  nowMs: number = Date.now(),
+): ImMediaPeriodGroup[] {
+  if (!items.length) return [];
+  const now = new Date(nowMs);
+  const curYear = now.getFullYear();
+  const curMonth = now.getMonth();
+  const weekAgoSec = Math.floor(nowMs / 1000) - 7 * 86400;
+  const groups = new Map<string, ImMediaPeriodGroup>();
+  for (const item of items) {
+    const sec = tsSeconds(item.createdAt);
+    let key = 'other';
+    let label = '更早';
+    if (sec !== null) {
+      const d = new Date(sec * 1000);
+      const y = d.getFullYear();
+      const m = d.getMonth();
+      if (sec >= weekAgoSec) {
+        key = 'week';
+        label = '近 7 天';
+      } else if (y === curYear && m === curMonth) {
+        key = 'month';
+        label = '本月';
+      } else {
+        key = `${y}-${String(m + 1).padStart(2, '0')}`;
+        label = `${y} 年 ${m + 1} 月`;
+      }
+    }
+    let grp = groups.get(key);
+    if (!grp) {
+      grp = { key, label, items: [] };
+      groups.set(key, grp);
+    }
+    grp.items.push(item);
+  }
+  return [...groups.values()];
+}
+
+export const IM_RENDER_WINDOW_THRESHOLD = 100;
+export const IM_RENDER_WINDOW_OVERSCAN = 28;
+export const IM_RENDER_WINDOW_DEFAULT_HEIGHT = 76;
+
+export interface MessageRenderWindowInput {
+  total: number;
+  rowHeightAt: (index: number) => number;
+  scrollTop: number;
+  viewportHeight: number;
+  threshold?: number;
+  overscan?: number;
+  defaultHeight?: number;
+  pinnedIndices?: readonly number[];
+}
+
+export interface MessageRenderWindowResult {
+  windowed: boolean;
+  start: number;
+  end: number;
+  topSpacerPx: number;
+  bottomSpacerPx: number;
+  totalHeight: number;
+  /** 返回任意行索引在虚拟坐标系下的顶部偏移（未窗口化时返回 0） */
+  offsetOf: (index: number) => number;
+}
+
+/** 超过阈值（默认 100 条）的长会话轻量滑动渲染窗口：基于实测高度前缀和与二分查找，保证锚点与未读线稳定 */
+export function computeMessageRenderWindow(input: MessageRenderWindowInput): MessageRenderWindowResult {
+  const {
+    total,
+    rowHeightAt,
+    scrollTop,
+    viewportHeight,
+    threshold = IM_RENDER_WINDOW_THRESHOLD,
+    overscan = IM_RENDER_WINDOW_OVERSCAN,
+    defaultHeight = IM_RENDER_WINDOW_DEFAULT_HEIGHT,
+    pinnedIndices,
+  } = input;
+  if (total <= threshold || total <= 0) {
+    return {
+      windowed: false,
+      start: 0,
+      end: Math.max(0, total),
+      topSpacerPx: 0,
+      bottomSpacerPx: 0,
+      totalHeight: 0,
+      offsetOf: () => 0,
+    };
+  }
+  const offsets = new Float64Array(total + 1);
+  for (let i = 0; i < total; i += 1) {
+    const rawH: number = rowHeightAt(i);
+    const h: number = Number.isFinite(rawH) && rawH > 8 ? rawH : defaultHeight;
+    offsets[i + 1] = offsets[i] + h;
+  }
+  const totalHeight: number = offsets[total];
+  const topPx: number = Math.max(0, Math.min(scrollTop, totalHeight));
+  const botPx: number = Math.max(topPx, topPx + Math.max(240, viewportHeight));
+
+  // 二分找第一个底边进入视口的行
+  let lo = 0;
+  let hi = total - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid + 1] < topPx) lo = mid + 1;
+    else hi = mid;
+  }
+  const visStart: number = lo;
+
+  // 二分找最后一个顶边位于视口内的行
+  let lo2 = visStart;
+  let hi2 = total - 1;
+  while (lo2 < hi2) {
+    const mid = (lo2 + hi2 + 1) >> 1;
+    if (offsets[mid] <= botPx) lo2 = mid;
+    else hi2 = mid - 1;
+  }
+  const visEnd: number = lo2 + 1;
+
+  let start: number = Math.max(0, visStart - overscan);
+  let end: number = Math.min(total, visEnd + overscan);
+  if (pinnedIndices?.length) {
+    for (const idx of pinnedIndices) {
+      if (idx < 0 || idx >= total) continue;
+      // 若钉住的目标行就在附近（2 * overscan 内），一并覆盖防抖动；距离过远由跳转函数主动移窗
+      if (idx < start && start - idx <= overscan * 2) start = idx;
+      if (idx >= end && idx - end <= overscan * 2) end = Math.min(total, idx + 1);
+    }
+  }
+  const topSpacerPx: number = Math.round(offsets[start]);
+  const bottomSpacerPx: number = Math.max(0, Math.round(totalHeight - offsets[end]));
+  return {
+    windowed: true,
+    start,
+    end,
+    topSpacerPx,
+    bottomSpacerPx,
+    totalHeight: Math.round(totalHeight),
+    offsetOf: (index: number): number => {
+      const clamped = Math.max(0, Math.min(total, Math.floor(index)));
+      return Math.round(offsets[clamped]);
+    },
   };
 }

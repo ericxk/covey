@@ -167,7 +167,35 @@ test('三类房间统一状态机（convState）覆盖管家大厅、专项负�
     readonly: true,
   });
   assert.equal(leadReadonly.stoppable, false, '只读会话不显示停止钮');
+  assert.equal(leadReadonly.readonlyStoppable, false, '普通只读会话不放行只读停止');
   assert.equal(leadReadonly.stopIdleTitle, '停止负责人当前任务');
+
+  // 6b) 外部直答话题只读态：ops 显式允许 stop 时，仅放行 readonlyStoppable，原 stoppable 仍为 false
+  const outsideRunning = CS.resolveRoomRuntimeState({
+    kind: 'topic',
+    topicKey: 't-ext',
+    ownTurnsReady: true,
+    ownTurns: [{ key: 't-ext:1', seq: 1, role: 'agent', status: 'running', job_id: '888', body: '处理中' }],
+    topic: { ...runningTopic, key: 't-ext', outside: { title: '外部群' }, ops: ['seen', 'stop'] },
+    readonly: true,
+    allowReadonlyStop: true,
+    canStop: true,
+  });
+  assert.equal(outsideRunning.stoppable, false, '只读会话绝不向输入框暴露 stoppable');
+  assert.equal(outsideRunning.readonlyStoppable, true, '外部直答话题运行中且 ops 允许 stop 时放行只读停止');
+  assert.equal(outsideRunning.liveJobId, '888');
+
+  const outsideNoStop = CS.resolveRoomRuntimeState({
+    kind: 'topic',
+    topicKey: 't-ext',
+    ownTurnsReady: true,
+    ownTurns: [{ key: 't-ext:1', seq: 1, role: 'agent', status: 'running', job_id: '888', body: '处理中' }],
+    topic: { ...runningTopic, key: 't-ext', outside: { title: '外部群' }, ops: ['seen'] },
+    readonly: true,
+    allowReadonlyStop: false,
+    canStop: false,
+  });
+  assert.equal(outsideNoStop.readonlyStoppable, false, 'ops 不含 stop 时外部直答话题不放行只读停止');
 
   // 7) 普通话题：无 stop 权限时 stoppable 必须为 false
   const topicNoStop = CS.resolveRoomRuntimeState({

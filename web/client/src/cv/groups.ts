@@ -28,6 +28,13 @@ export const groupLine = (t: Pick<SnapshotTopic, 'chat' | 'started_by'>): string
 /** 机器人已经不在该群：网页仅允许看和本地整理（置顶、改名、记为看过） */
 export const isLeftGroup = (t: Pick<SnapshotTopic, 'chat'> | undefined | null): boolean => !!t?.chat?.left;
 
+/** 外部直答话题（别人私聊或群里通过 /agent 触发，仅支持受控查看与停止） */
+export const isOutsideTopic = (t: Pick<SnapshotTopic, 'outside'> | undefined | null): boolean => Boolean(t?.outside);
+
+/** 外部直答话题来源会话名（未知返回空串） */
+export const outsideTopicTitle = (t: Pick<SnapshotTopic, 'outside'> | undefined | null): string =>
+  (t?.outside?.title || '').trim();
+
 /** 网页对这个话题能不能做 kind（发件的 kind）：话题没给 ops（私聊、活跃群话题、旧 Covey）就是都能做 */
 export const topicAllows = (t: Pick<SnapshotTopic, 'ops'> | undefined | null, kind: string): boolean => !t?.ops || t.ops.includes(kind);
 
@@ -35,8 +42,15 @@ export const topicAllows = (t: Pick<SnapshotTopic, 'ops'> | undefined | null, ki
 export const READONLY_WORDS = '机器人已不在该群，这个话题现在只能看和整理（置顶、改名、记为看过）';
 
 /** 按话题类型生成只读原因说明 */
-export const readonlyWords = (t: Pick<SnapshotTopic, 'chat'> | undefined | null): string =>
-  isLeftGroup(t) ? READONLY_WORDS : '当前话题在网页上暂只支持查看和整理';
+export const readonlyWords = (t: Pick<SnapshotTopic, 'chat' | 'outside' | 'ops'> | undefined | null): string => {
+  if (t?.outside) {
+    const src: string = outsideTopicTitle(t);
+    const canStop: boolean = topicAllows(t, 'stop');
+    const tail: string = canStop ? '网页上仅支持查看进度与停止' : '网页上仅支持查看进度';
+    return src ? `来自「${src}」的外部直答话题，${tail}` : `来自外部会话的直答话题，${tail}`;
+  }
+  return isLeftGroup(t) ? READONLY_WORDS : '当前话题在网页上暂只支持查看和整理';
+};
 
 /** 侧栏、手机话题页「群聊」一节的一个群 */
 export interface SideGroup {

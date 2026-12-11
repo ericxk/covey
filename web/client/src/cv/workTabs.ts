@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import { docRoutePath, isDocKeyValid, parseDocKey, parseDocRoute } from './docRoute';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc' | 'browser';
+export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc' | 'browser' | 'new';
 
 /** 内置网页标签由谁在操作：人自己点，或 Harness 的 CUA 在跑（界面上要能看见、停得下、接得过来） */
 export type BrowserControlMode = 'human' | 'cua';
@@ -37,7 +37,7 @@ export interface WorkTab {
   browser?: BrowserTabMeta;
 }
 
-const TAB_KINDS: ReadonlySet<string> = new Set<WorkTabKind>(['topic', 'project', 'butler', 'activity', 'app', 'doc', 'browser']);
+const TAB_KINDS: ReadonlySet<string> = new Set<WorkTabKind>(['topic', 'project', 'butler', 'activity', 'app', 'doc', 'browser', 'new']);
 
 export function cleanTabTitle(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -114,6 +114,7 @@ export const tabId = (t: Pick<WorkTab, 'type' | 'key'>): string => `${t.type}:${
 export const tabPath = (t: Pick<WorkTab, 'type' | 'key'>): string => {
   if (t.type === 'butler') return '/butler';
   if (t.type === 'activity') return '/activity';
+  if (t.type === 'new') return '/new';
   if (t.type === 'project') return `/projects/${encodeURIComponent(t.key)}`;
   if (t.type === 'browser') return `/browser/${encodeURIComponent(t.key)}`;
   if (t.type === 'app') {
@@ -139,6 +140,7 @@ function decodeSegment(raw: string): string | null {
 export function parseWorkRoute(pathname: string): WorkTab | null {
   if (pathname === '/butler') return { type: 'butler', key: 'butler' };
   if (pathname === '/activity') return { type: 'activity', key: 'activity' };
+  if (pathname === '/new') return { type: 'new', key: 'new' };
   const am: RegExpMatchArray | null = /^\/apps\/([^/]+)\/([^/]+)(?:\/|$)/u.exec(pathname);
   if (am) {
     const pluginId: string | null = decodeSegment(am[1]);
@@ -330,6 +332,7 @@ export function isTabValid(
   switch (t.type) {
     case 'butler': return hasButler;
     case 'activity':
+    case 'new':
     case 'browser': return true;
     case 'app': return appKeys ? appKeys.has(t.key) : true;
     case 'doc': return isDocKeyValid(t.key, topicKeys, projectKeys, keepTopicKeys);

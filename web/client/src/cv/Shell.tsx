@@ -17,7 +17,7 @@ import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-p
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ActivityPage, ButlerPage, DocTabPage, MobileLobbyPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, ButlerPage, DocTabPage, MobileLobbyPage, NewTopicPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -140,6 +140,7 @@ const renderDynamicSlot = (slotKey: string): React.ReactNode => {
   if (slotKey.startsWith('project:')) return <ProjectPage />;
   if (slotKey.startsWith('app:')) return <WorkbenchAppPage />;
   if (slotKey.startsWith('doc:')) return <DocTabPage />;
+  if (slotKey === 'new:new') return <NewTopicPage />;
   // 内置网页 / CUA 标签的类型、分组与路由已经接通，页面本身随内置网页功能一起上：在那之前这一格留空，不误画成话题页
   if (slotKey.startsWith('browser:')) return null;
   return <TopicPage />;
@@ -235,7 +236,7 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|butler|activity))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|butler|activity|new))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };

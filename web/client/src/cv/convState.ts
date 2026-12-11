@@ -138,6 +138,8 @@ export interface RoomRuntimeInput {
   qKeys?: ReadonlySet<string>;
   snapLive?: boolean;
   readonly?: boolean;
+  /** 只读但 ops 显式允许停止（如外部直答话题）时，仍放行底部只读条上的停止动作 */
+  allowReadonlyStop?: boolean;
   canStop?: boolean;
 }
 
@@ -150,6 +152,8 @@ export interface RoomRuntimeState {
   queuedNow: boolean;
   /** 底部是否允许展示停止钮并触发停止 */
   stoppable: boolean;
+  /** 只读态下仅因 ops 放行停止（如外部直答话题）而允许在底部只读条触发停止 */
+  readonlyStoppable: boolean;
   /** 本会话主角当前运行中的任务号；未运行或已确认结束时恒为空串 */
   liveJobId: string;
   /** 停止按钮非“正在停”状态下的明确悬停说明 */
@@ -164,7 +168,7 @@ const STOP_IDLE_TITLE: Record<ConversationRoomKind, string> = {
 
 /** 统一解析三类房间的运行态、排队态、可停止态与精准停止目标任务号 */
 export function resolveRoomRuntimeState(input: RoomRuntimeInput): RoomRuntimeState {
-  const { kind, topicKey, ownTurnsReady, ownTurns, roomTurns, topic, qKeys, snapLive, readonly = false, canStop = true } = input;
+  const { kind, topicKey, ownTurnsReady, ownTurns, roomTurns, topic, qKeys, snapLive, readonly = false, allowReadonlyStop = false, canStop = true } = input;
   const scopedOwn: readonly RoomTurnLike[] = kind === 'topic'
     ? ownTurns
     : filterOwnTurns(ownTurns, topicKey, true);
@@ -191,6 +195,7 @@ export function resolveRoomRuntimeState(input: RoomRuntimeInput): RoomRuntimeSta
     (t: RoomTurnLike) => isRunningTurn(t) && (!t.topic_key || t.topic_key === topicKey),
   );
   const stoppable: boolean = (running || queuedNow) && !readonly && canStop;
+  const readonlyStoppable: boolean = (running || queuedNow) && readonly && allowReadonlyStop && canStop;
   const liveJobId: string = running
     ? runningTargetJobId(ownTurnsReady ? scopedOwn : fallbackScoped, topicKey)
     : '';
@@ -200,6 +205,7 @@ export function resolveRoomRuntimeState(input: RoomRuntimeInput): RoomRuntimeSta
     ownHasRunningTurn,
     queuedNow,
     stoppable,
+    readonlyStoppable,
     liveJobId,
     stopIdleTitle: STOP_IDLE_TITLE[kind],
   };

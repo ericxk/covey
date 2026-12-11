@@ -1,7 +1,7 @@
 // 群里的话题（v61，client/src/cv/groups.ts；UI 拍板 U36）：侧栏「群聊」一节的分组和数、谁开的、网页能做什么、要你处理不算同事开的。跑：npm run test:groups
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { byMember, groupCount, groupLine, groupName, groupSub, sideGroups, starterWords, topicAllows, withGroup } from '../client/src/cv/groups.ts';
+import { byMember, groupCount, groupLine, groupName, groupSub, isOutsideTopic, outsideTopicTitle, readonlyWords, sideGroups, starterWords, topicAllows, withGroup } from '../client/src/cv/groups.ts';
 import { asks, groupShare } from '../client/src/cv/projectData.ts';
 import { saidLabel } from '../client/src/cv/topicText.ts';
 
@@ -62,4 +62,25 @@ test('群里同事说的那一行写他的名字', () => {
   assert.equal(saidLabel({ by: 'member', by_name: '' }, false), '群成员说');
   assert.equal(saidLabel({ by: 'member', by_name: '张三' }, true), '张三的回答');
   assert.equal(saidLabel({ by: 'owner' }, false), '你说');
+});
+
+test('外部直答话题识别、来源标题与受控只读文案', () => {
+  const outsideRunning = topic('ext1', 88, 'running', {
+    outside: { title: '产研答疑群' },
+    ops: ['seen', 'stop'],
+  });
+  const outsideViewOnly = topic('ext2', 89, 'idle', {
+    outside: {},
+    ops: ['seen'],
+  });
+  assert.equal(isOutsideTopic(outsideRunning), true);
+  assert.equal(isOutsideTopic(plain), false);
+  assert.equal(outsideTopicTitle(outsideRunning), '产研答疑群');
+  assert.equal(outsideTopicTitle(outsideViewOnly), '');
+  assert.equal(readonlyWords(outsideRunning), '来自「产研答疑群」的外部直答话题，网页上仅支持查看进度与停止');
+  assert.equal(readonlyWords(outsideViewOnly), '来自外部会话的直答话题，网页上仅支持查看进度');
+  assert.equal(topicAllows(outsideRunning, 'stop'), true);
+  assert.equal(topicAllows(outsideRunning, 'say'), false);
+  assert.equal(topicAllows(outsideRunning, 'topic_rename'), false);
+  assert.equal(topicAllows(outsideRunning, 'topic_move'), false);
 });
