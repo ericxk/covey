@@ -3,6 +3,7 @@ upgrade, deploy.py and the page's server read into the stages from landing to li
 to each other, and the stage of a turn's commits, from a real git checkout and nothing over the network."""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import socket
@@ -184,6 +185,42 @@ class StageTest(PipelineCase):
         self.peer(self.c1)
         self.assertEqual(self.stage(self.c3), {"stage": dp.BRIDGE_LIVE, "words": "本机 Bridge 已生效，网页还是旧的"})
         self.assertEqual(self.stage(self.c2)["stage"], dp.LIVE)  # Between the page and the Bridge, no page change: live.
+
+    def test_a_change_the_page_never_gets_is_live_on_it_with_the_bridge(self):
+        for folder in ("web/scripts", "web/server/selfhost", "web/deploy/host"):
+            (self.repo / folder).mkdir(parents=True, exist_ok=True)
+        tests_only = self.commit("web/scripts/page.test.mjs", "t", "page tests")
+        self.commit("web/server/selfhost/serve.ts", "s", "self-hosted server")
+        self.commit("web/tsconfig.selfhost.json", "{}", "self-hosted build")
+        deploy = self.commit("web/deploy/host/deploy.py", "d", "deploy script")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", deploy)
+        self.live(deploy)
+        self.peer(self.c3)  # The deploy script skipped publishing each of them: the page stays the one of c3.
+        self.assertEqual(self.stage(tests_only), {"stage": dp.LIVE, "words": "本机与网页已生效"})
+        self.assertEqual(self.stage(deploy)["stage"], dp.LIVE)
+        page = self.commit("web/page.ts", "4", "page once more")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", page)
+        self.live(page)
+        dp._GIT_CACHE.clear()
+        self.assertEqual(self.stage(page)["stage"], dp.BRIDGE_LIVE)
+
+    def test_what_the_page_is_never_given_is_named_as_its_deploy_script_names_it(self):
+        script, = (Path(__file__).resolve().parents[1] / "web" / "deploy").glob("*/deploy.py")  # The hosting platform's.
+        names = {node.targets[0].id: ast.literal_eval(node.value) for node in ast.parse(script.read_text()).body
+                 if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                 and node.targets[0].id in ("OVERLAY_SKIP", "OVERLAY_EXCLUDE")}
+        self.assertEqual(names, {"OVERLAY_SKIP": dp.OVERLAY_SKIP, "OVERLAY_EXCLUDE": dp.OVERLAY_EXCLUDE})
+
+    def test_a_land_driver_that_died_is_not_kept_as_testing(self):
+        (self.home / dp.AUTO).mkdir()
+        driver = subprocess.Popen(["sleep", "30"])
+        self.addCleanup(driver.kill)
+        self.land(queue=[{"name": "topic-T1-x", "commit": self.h}],
+                  driver={"pid": driver.pid, "batch": ["topic-T1-x"], "phase": "full suite"})
+        self.assertEqual(self.stage(self.h)["stage"], dp.LANDING)
+        driver.kill()
+        driver.wait()  # land.py killed: driver.json stays as it was.
+        self.assertEqual(self.stage(self.h), {"stage": dp.QUEUED_LAND, "words": "排队等合入"})
 
     def test_a_topic_commit_goes_through_the_land_queue_and_results(self):
         (self.home / dp.AUTO).mkdir()

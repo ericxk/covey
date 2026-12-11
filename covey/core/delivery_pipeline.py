@@ -45,6 +45,15 @@ LAND = "covey-land"  # Under the core checkout's shared git directory (scripts/l
 WEB_CONFIG_ENV = "COVEY_WEB_CONFIG"  # core/web_sync.py CONFIG_ENV: the deploy script's progress sits next to the config.
 # What the web page is built from (the installer's WEB_INPUTS): two commits with these trees build one page.
 WEB_INPUTS = ("web", "covey/assets/avatars")
+# What of web/ the page's deploy script (the hosting platform's, under web/deploy/) never takes to the page, as it names them: OVERLAY_SKIP
+# at the top of web/, OVERLAY_EXCLUDE ("dir/**" all under it, a pattern with a / at that depth, one without a file's name at
+# any depth). A commit that changed only these leaves the page as it was (the script skips publishing it), so the page has
+# what it changed. Kept equal to the script's (tests/test_delivery_pipeline.py).
+OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
+OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "scripts/*.test.mjs")
+WEB_LEFT_OUT = tuple(
+    [spec for name in OVERLAY_SKIP for spec in (f":(exclude,glob)web/{name}", f":(exclude,glob)web/{name}/**")]
+    + [f":(exclude,glob)web/{pattern}" if "/" in pattern else f":(exclude,glob)web/**/{pattern}" for pattern in OVERLAY_EXCLUDE])
 MAX_BYTES = 16 * 1024  # The view in the settings item, as JSON: lists are cut (with how many were left out) to fit.
 LANDED_SHOWN, QUEUE_SHOWN, STEPS_SHOWN, SKIPPED_SHOWN = 30, 20, 16, 12
 STALE_TAB_SECONDS = 600  # A tab of an older build heard of this recently still needs a refresh.
@@ -239,9 +248,10 @@ def _land(repo: str) -> dict | None:
         return None
     # land.py writes the queue and the results by replacing a file in their folder (the folder's mtime moves) and driver.json
     # in place: unchanged, the last read stands (one stat of each instead of one of every result ever written).
+    # A driver read as running is looked at again each time: one that died (land.py killed) leaves driver.json as it was.
     seen = stamps((folder / "queue", folder / "results", folder / "driver.json"))
     kept = _LAND_KEPT.get(str(folder))
-    if kept is not None and kept[0] == seen and (kept[1]["driver"] is None or time.time() - kept[2] < RUNNING_SECONDS):
+    if kept is not None and kept[0] == seen and (kept[1]["driver"] is None or _alive(kept[2])):
         return kept[1]
 
     def rows(sub, newest=None):
@@ -267,11 +277,11 @@ def _land(repo: str) -> dict | None:
              "driver": None if driver is None else {"phase": versions.clip(driver.get("phase") or "", 40),
                                                     "batch": [versions.clip(name, 80) for name in driver.get("batch") or ()
                                                               if isinstance(name, str)]}}
-    _LAND_KEPT[str(folder)] = (seen, found, time.time())
+    _LAND_KEPT[str(folder)] = (seen, found, driver or {})
     return found
 
 
-_LAND_KEPT: dict = {}  # covey-land folder -> (its stamps, what _land read, when)
+_LAND_KEPT: dict = {}  # covey-land folder -> (its stamps, what _land read, the running driver's record or {})
 
 
 def _live(state_dir: Path) -> dict:
@@ -583,7 +593,7 @@ def _ready_stage(src: Sources) -> dict:
 @dataclass(frozen=True)
 class Line:
     """The core's main line back from its newest local commit: each commit's place (0 the newest) and those that changed
-    the web page (WEB_INPUTS). Two git calls, kept by the commit it starts at (a commit's history never changes): the stage
+    the web page (WEB_INPUTS but what its deploy never takes there, WEB_LEFT_OUT). Two git calls, kept by the commit it starts at (a commit's history never changes): the stage
     of every landed commit is then a lookup, a commit off the indexed line one bounded git call."""
     repo: str
     place: Mapping
@@ -621,7 +631,8 @@ def main_line(repo, live) -> Line | None:
         if not shas:
             return None
         bound = f"{shas[-1]}..{tip}" if len(shas) > 1 else tip
-        done = versions.git_run(repo, "log", "--first-parent", "--format=%H", bound, "--", *WEB_INPUTS, timeout=GIT_SECONDS)
+        done = versions.git_run(repo, "log", "--first-parent", "--format=%H", bound, "--", *WEB_INPUTS, *WEB_LEFT_OUT,
+                                timeout=GIT_SECONDS)
         if done.returncode:  # Not kept: an index without the page's changes would call every commit live on the page.
             return None
         web = done.stdout.split()

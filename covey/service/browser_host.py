@@ -85,6 +85,15 @@ HOLD = 110  # From a call's start: what is left of the 145 s its client waits (c
 NAV_MS = 30000
 ACTION_MS = 10000
 SETTLE_MS = 3000
+# A page's script runs on the page's one thread: one that never yields (a loop) leaves every call into the page (a script
+# of ours, its title, a key) unanswered, Playwright's evaluate has no timeout of its own, and the topic's lock would stay
+# taken. A call into the page gives up after JS_SECONDS; a tool call after CALL_MAX (under the 145 s its client waits,
+# core/browser_mcp.py CALL_SECONDS); the owner's input after INPUT_MAX; a one-shot read ONESHOT_SLACK past its own timeout.
+JS_SECONDS = 20
+CALL_MAX = 140
+INPUT_MAX = 60
+ONESHOT_SLACK = 120
+CLOSE_SECONDS = 10  # A page closed (a hung renderer too: the browser process ends it).
 PROFILE_WAIT = 30
 RELEASE_MAX = 600
 SNAPSHOT_CHARS = 8000
@@ -176,13 +185,23 @@ TARGET_JS = r"""(el) => { el = el || document.activeElement || document.body;
     name: clean(el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('title') || '').slice(0, 80),
     in_form: !!el.closest('form'), editable: !!(el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'INPUT'),
     hint: el.getAttribute('enterkeyhint') || ''}; }"""
-# Finds the first visible element to click whose name holds ``text`` and numbers it, for a click by text.
+# Finds the element to click whose name holds ``text`` and numbers it, for a click by text: of the visible ones, those
+# holding no other one (a container's innerText holds its buttons' words: a page wrapped in role=main would be clicked in
+# its middle, and judged by all its words), the first that can be clicked (SNAPSHOT_JS's PICK and the other roles one
+# clicks) before the first other.
 FIND_JS = r"""(text) => { const want = text.toLowerCase();
   const all = document.querySelectorAll('a[href],button,input,select,textarea,summary,[role],[onclick],[contenteditable=true]');
+  const hits = [];
   for (const el of all) { const r = el.getBoundingClientRect(); if (!r.width || !r.height) continue;
     const name = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') || el.getAttribute('title') || '').toLowerCase();
-    if (name.includes(want)) { const ref = 't' + Math.random().toString(36).slice(2, 8); el.setAttribute('data-covey-ref', ref); return ref; } }
-  return ''; }"""
+    if (name.includes(want)) hits.push(el); }
+  const inner = hits.filter(el => !hits.some(other => other !== el && el.contains(other)));
+  const CLICKS = 'a[href],button,input,select,textarea,summary,[onclick],[contenteditable=true],[role=button],[role=link],' +
+    '[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],' +
+    '[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=treeitem],[role=gridcell]';
+  const el = inner.find(each => each.matches(CLICKS)) || inner[0];
+  if (!el) return '';
+  const ref = 't' + Math.random().toString(36).slice(2, 8); el.setAttribute('data-covey-ref', ref); return ref; }"""
 BODY_TEXT = "document.body ? document.body.innerText : ''"
 # Marks the element a confirm request is about (or the focused one, for a key), so a yes acts on it and on nothing else.
 STAMP_JS = "([el, id]) => (el || document.activeElement || document.body).setAttribute('data-covey-confirm', id)"
@@ -223,6 +242,18 @@ class Failure(Exception):
         self.code = code
 
 
+HUNG = "网页 {seconds} 秒没有响应（页面脚本可能卡死了），这一步没有做完；可以 browser_close 关掉后重新打开"
+
+
+async def within(awaitable, seconds: float | None = None):
+    """``awaitable``, a call into a page (its script, its title, a key, input), given up after ``seconds`` (JS_SECONDS)."""
+    seconds = JS_SECONDS if seconds is None else seconds
+    try:
+        return await asyncio.wait_for(awaitable, seconds)
+    except asyncio.TimeoutError:
+        raise Failure(HUNG.format(seconds=round(seconds)), "page_hung") from None
+
+
 class Session:
     """One topic's pages (the last is the current one), driver and recent use."""
 
@@ -232,6 +263,9 @@ class Session:
         self.drive = Drive()
         self.used = time.monotonic()
         self.lock = asyncio.Lock()  # The topic's calls run one after the other (a model's parallel calls).
+        # What acts on the page, one at a time: a Harness call once it drives it (``driving``), a batch of the owner's
+        # input. Not ``lock``: a Harness call waiting for the owner to give the page back holds that one while it waits.
+        self.acting = asyncio.Lock()
         self.changed = asyncio.Condition()
         self.url, self.title = "", ""  # The current page's as ``tend`` last saw them: a move is a change of the view.
         self.titled = 0.0  # When the title alone last changed the view.
@@ -263,7 +297,10 @@ class Host:
         self.oneshots = asyncio.Semaphore(ONESHOTS)
         self.running_oneshots = 0
         self.idle_since = time.monotonic()
-        self.held_until = 0.0
+        # The profile given up (``release``): lease -> until when. Each ``resume`` ends its own lease (the oldest for a client
+        # that names none), so one program's resume never takes the profile back from under another's hold.
+        self.holds: dict[str, float] = {}
+        self.tend_said = ("", 0.0)  # The last error ``tend`` logged and when: the same one again only a minute later.
         self.stopping = asyncio.Event()
         self.version = 0  # Bumped at every change the pages' view shows.
         self.written = -1
@@ -271,6 +308,28 @@ class Host:
         self.live = None  # The 直连实时通道 (browser_live.LiveServer) once it listens or failed to.
 
     # The profile and Chromium --------------------------------------------------------------
+
+    @property
+    def held_until(self) -> float:
+        """When the profile is taken back: the end of the latest hold neither over nor resumed; 0.0 with none."""
+        now = time.monotonic()
+        for lease, until in list(self.holds.items()):
+            if until <= now:
+                del self.holds[lease]
+        return max(self.holds.values(), default=0.0)
+
+    def hold(self, seconds: float) -> str:
+        """Give the profile up for ``seconds``: the lease ``resume`` ends."""
+        lease = secrets.token_hex(6)
+        self.holds[lease] = time.monotonic() + seconds
+        return lease
+
+    def resume(self, lease: str = "") -> bool:
+        """End the hold ``lease`` (the oldest still on when '': a client from before leases); whether there was one."""
+        if not lease:
+            now = time.monotonic()
+            lease = next((each for each, until in self.holds.items() if until > now), "")
+        return self.holds.pop(lease, None) is not None
 
     def browser_state(self) -> str:
         if self.held_until > time.monotonic():
@@ -309,19 +368,30 @@ class Host:
             os.close(self.profile_fd)  # Closing the descriptor ends the flock.
             self.profile_fd = None
 
+    async def held_off(self) -> None:
+        """Wait for the profile to be given back (``resume``, or its hold running out) when that is due within BUSY_WAIT
+        seconds; Failure ``profile_held`` when it is not. Waits holding no lock: ``release``, ``resume`` and ``stop`` go on."""
+        deadline = time.monotonic() + BUSY_WAIT
+        while True:
+            now = time.monotonic()
+            wait = self.held_until - now
+            if wait <= 0:
+                return
+            if wait > deadline - now:
+                raise Failure("登录资料正在更新（扫码登录或退出登录），稍后再试", "profile_held")
+            async with self.changes:  # ``resume`` says it is a change.
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.changes.wait(), wait)
+
     async def browser(self):
         """The running Chromium's context, started when there is none (not while the profile is given up)."""
         if self.context is not None:
             return self.context
+        await self.held_off()
         async with self.starting:
             if self.context is not None:
                 return self.context
-            wait = self.held_until - time.monotonic()
-            if wait > 0:
-                if wait > BUSY_WAIT:
-                    raise Failure("登录资料正在更新（扫码登录或退出登录），稍后再试", "profile_held")
-                await asyncio.sleep(wait)
-            await self.take_profile()
+            await self.take_profile()  # Given up again since: ``profile_held``.
             try:
                 started = time.monotonic()
                 if self.playwright is None:
@@ -458,34 +528,45 @@ class Host:
         self.drop_sessions([topic], why)
         for page in list(session.pages):
             with contextlib.suppress(Exception):
-                await page.close()
+                await asyncio.wait_for(page.close(), CLOSE_SECONDS)
         await self.changed()
 
     # Housekeeping ----------------------------------------------------------------------------
 
     async def tend(self) -> None:
-        """Every second: drivers' time (leases, the owner idle), idle pages and Chromium closed, the state file."""
+        """Every second: drivers' time (leases, the owner idle), idle pages and Chromium closed, the state file. A round
+        that fails (network storage that errs for a moment, a page gone mid-round) is logged and the next goes on: the
+        leases, the owner's time and the idle closing stop with this loop."""
         while not self.stopping.is_set():
-            now = time.monotonic()
-            for session in list(self.sessions.values()):
-                await self.look(session)
-                event = session.drive.tick()
-                if event:
-                    log(f"topic {session.topic[:12]}: {event}")
-                    await session.bump()
-                    await self.changed()
-                if (now - session.used > PAGE_IDLE and session.drive.state != HUMAN and not session.drive.pending()
-                        and not session.lock.locked() and self.sessions.get(session.topic) is session):
-                    await self.close_session(session.topic, f"网页闲置超过 {PAGE_IDLE // 60} 分钟被关掉了")
-            busy = self.sessions or self.running_oneshots
-            if busy:
-                self.idle_since = now
-            elif self.context is not None and now - self.idle_since > BROWSER_IDLE:
-                await self.close_browser("浏览器闲置关掉过")
-            if self.written != self.version + sum(s.drive.version for s in self.sessions.values()):
-                self.write_state()
+            try:
+                await self.tend_once()
+            except Exception as exc:  # noqa: BLE001 - logged; the next round goes on
+                said, now = f"{type(exc).__name__}: {clip(exc, 300)}", time.monotonic()
+                if said != self.tend_said[0] or now - self.tend_said[1] >= 60:
+                    log(f"tend: {said}")
+                    self.tend_said = (said, now)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.stopping.wait(), 1)
+
+    async def tend_once(self) -> None:
+        now = time.monotonic()
+        for session in list(self.sessions.values()):
+            await self.look(session)
+            event = session.drive.tick()
+            if event:
+                log(f"topic {session.topic[:12]}: {event}")
+                await session.bump()
+                await self.changed()
+            if (now - session.used > PAGE_IDLE and session.drive.state != HUMAN and not session.drive.pending()
+                    and not session.lock.locked() and self.sessions.get(session.topic) is session):
+                await self.close_session(session.topic, f"网页闲置超过 {PAGE_IDLE // 60} 分钟被关掉了")
+        busy = self.sessions or self.running_oneshots
+        if busy:
+            self.idle_since = now
+        elif self.context is not None and now - self.idle_since > BROWSER_IDLE:
+            await self.close_browser("浏览器闲置关掉过")
+        if self.written != self.version + sum(s.drive.version for s in self.sessions.values()):
+            self.write_state()
 
     async def look(self, session: Session) -> None:
         """The current page's address and title: a change bumps the view (a link followed, a page that set its title)."""
@@ -519,7 +600,12 @@ class Host:
             log(f"state not written: {exc}")
         cutoff = time.time() - SHOT_KEEP
         shots = self.folder / SHOTS
-        for shot in [*shots.glob("*.png"), *shots.glob("*.jpg")] if shots.is_dir() else ():
+        try:
+            found = [*shots.glob("*.png"), *shots.glob("*.jpg")] if shots.is_dir() else ()
+        except OSError as exc:  # The folder unreadable for a moment: swept at the next change.
+            log(f"shots not swept: {exc}")
+            found = ()
+        for shot in found:
             with contextlib.suppress(OSError):
                 if shot.stat().st_mtime < cutoff:
                     shot.unlink()
@@ -566,8 +652,11 @@ class Tools:
         if not topic or handler is None or not name.startswith("browser_"):
             return {"ok": False, "code": "bad_args", "text": f"没有这个浏览器工具：{name}"}
         try:
-            result = await handler(topic, args)
+            # Cancelled past CALL_MAX: ``driving`` lets the page and the topic's lock go on the way out.
+            result = await within(handler(topic, args), CALL_MAX)
         except Failure as exc:
+            if exc.code == "page_hung":
+                log(f"tool {name} topic {topic[:12]}: {exc}")
             result = {"ok": False, "code": exc.code, "text": str(exc)}
         except Exception as exc:  # noqa: BLE001 - the model hears what went wrong; the service goes on
             log(f"tool {name} topic {topic[:12]}: {type(exc).__name__}: {clip(exc, 300)}")
@@ -581,7 +670,8 @@ class Tools:
     # Holding the page ----------------------------------------------------------------------------
 
     def still_open(self, session: Session) -> None:
-        if self.host.sessions.get(session.topic) is not session:
+        """Failure ``no_page`` once the topic's session went, or its every page closed (one that ran ``window.close()``)."""
+        if self.host.sessions.get(session.topic) is not session or session.page is None:
             raise Failure(f"{self.host.lost.get(session.topic) or '页面已经关掉了'}，先用 browser_open 重新打开", "no_page")
 
     @contextlib.asynccontextmanager
@@ -607,7 +697,9 @@ class Tools:
                         await asyncio.wait_for(session.changed.wait(), left)
             try:
                 await self.host.changed()
-                yield session.page
+                async with session.acting:  # A batch of the owner's input sent before they gave the page back ends first.
+                    self.still_open(session)
+                    yield session.page
             finally:
                 session.used = time.monotonic()
                 session.drive.harness_done()
@@ -652,12 +744,12 @@ class Tools:
         request put on the page, the element it is about stamped and the page and address kept."""
         if args.get("_confirmed") is not None:
             return None
-        reason = browser_drive.write_reason(kind, await page.evaluate(TARGET_JS, target))
+        reason = browser_drive.write_reason(kind, await within(page.evaluate(TARGET_JS, target)))
         if not reason:
             return None
         clean = {key: value for key, value in args.items() if not key.startswith("_")}
         request = session.drive.ask(CONFIRM, reason, {"name": name, "args": clean, "page": page, "url": page.url})
-        await page.evaluate(STAMP_JS, [target, request.id])
+        await within(page.evaluate(STAMP_JS, [target, request.id]))
         log(f"topic {session.topic[:12]}: confirm {request.id} {reason}")
         await self.host.changed()
         return request
@@ -669,7 +761,7 @@ class Tools:
                 raise Failure("用户同意时的页面已经变了（换了标签页或地址），这一步没有做；重新 browser_snapshot 后再操作",
                               "page_changed")
             locator = page.locator(f'[data-covey-confirm="{request.id}"]').first
-            if await locator.count() == 0:
+            if await within(locator.count()) == 0:
                 raise Failure("用户同意的那个元素已经不在页面上了，这一步没有做；重新 browser_snapshot 后再操作", "stale_ref")
             return locator
         ref = str(args.get("ref") or "").strip()
@@ -677,13 +769,13 @@ class Tools:
         if not ref and not text:
             raise Failure("要给 ref（browser_snapshot 列出的编号）或 text", "bad_args")
         if text:
-            ref = await page.evaluate(FIND_JS, text)
+            ref = await within(page.evaluate(FIND_JS, text))
             if not ref:
                 raise Failure(f"页面上找不到写着“{text}”的可点元素，先 browser_snapshot 看看", "not_found")
         if not re.fullmatch(r"[A-Za-z0-9]{1,12}", ref):
             raise Failure(f"ref 要是 browser_snapshot 列出的编号，不是“{clip(ref, 20)}”", "bad_args")
         locator = page.locator(f'[data-covey-ref="{ref}"]').first
-        if await locator.count() == 0:
+        if await within(locator.count()) == 0:
             raise Failure(f"编号 {ref} 找不到了（页面变了），先 browser_snapshot 重新读", "stale_ref")
         return locator
 
@@ -696,7 +788,7 @@ class Tools:
         with contextlib.suppress(Exception):
             await current.wait_for_load_state("domcontentloaded", timeout=SETTLE_MS)
         moved = "打开了新标签页" if current is not page else "页面跳到了新地址" if current.url != before else ""
-        return {"ok": True, "url": current.url, "title": await current.title(), "moved": moved}
+        return {"ok": True, "url": current.url, "title": await within(current.title()), "moved": moved}
 
     @staticmethod
     def said(result: dict, verb: str) -> dict:
@@ -720,11 +812,11 @@ class Tools:
             with contextlib.suppress(Exception):
                 await page.wait_for_load_state("load", timeout=SETTLE_MS)
             shot = await self.snapshot_text(page, OPEN_CHARS)
-        return {"ok": True, "url": page.url, "title": await page.title(), "text": f"打开了{note}\n{shot}"}
+        return {"ok": True, "url": page.url, "title": await within(page.title()), "text": f"打开了{note}\n{shot}"}
 
     async def snapshot_text(self, page, limit: int) -> str:
-        got = await page.evaluate(SNAPSHOT_JS, limit)
-        lines = [f"页面：{await page.title() or '（无标题）'} {page.url}", *got["lines"]]
+        got = await within(page.evaluate(SNAPSHOT_JS, limit))
+        lines = [f"页面：{await within(page.title()) or '（无标题）'} {page.url}", *got["lines"]]
         if got["more"]:
             lines.append("…（后面还有内容没列出：滚动后再读，或调大 max_chars）")
         if got["frames"]:
@@ -763,13 +855,13 @@ class Tools:
             request = await self.confirmed(session, page, "browser_type", args, "submit", handle) if submit else None
             if request is None:
                 before = page.url
-                editable = await handle.evaluate("el => el.isContentEditable")
+                editable = await within(handle.evaluate("el => el.isContentEditable"))
                 if editable or args.get("clear") is False:
                     await locator.click(timeout=ACTION_MS)
                     if editable and args.get("clear") is not False:
-                        await page.keyboard.press("Control+A")
-                        await page.keyboard.press("Delete")
-                    await page.keyboard.insert_text(text)
+                        await within(page.keyboard.press("Control+A"))
+                        await within(page.keyboard.press("Delete"))
+                    await within(page.keyboard.insert_text(text))
                 else:
                     await locator.fill(text, timeout=ACTION_MS)
                 if submit:
@@ -783,16 +875,16 @@ class Tools:
         key = str(args.get("key") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9+_ ]{1,40}|.", key):
             raise Failure("key 要像 Enter、Escape、Tab、Control+A 这样", "bad_args")
+        action = browser_drive.key_action(key)  # Enter and Space do to a button what a click does: asked the same way.
         async with self.driving(session) as page:
             on_one = args.get("ref") or args.get("_confirmed") is not None  # A yes acts on the element it was about.
             target = await (await self.element(page, args)).element_handle() if on_one else None
-            request = (await self.confirmed(session, page, "browser_press", args, "press", target)
-                       if key.split("+")[-1] in ("Enter", "NumpadEnter") else None)
+            request = await self.confirmed(session, page, "browser_press", args, action, target) if action else None
             if request is None:
                 before = page.url
                 if target is not None:
                     await target.focus()
-                await page.keyboard.press(key)
+                await within(page.keyboard.press(key))
                 return self.said(await self.after_action(session, page, before), f"按了 {key}")
         return await self.held(session, request, started)
 
@@ -804,10 +896,11 @@ class Tools:
                 await (await self.element(page, args)).scroll_into_view_if_needed(timeout=ACTION_MS)
             else:
                 size = page.viewport_size or VIEWPORT
-                await page.mouse.move(size["width"] / 2, size["height"] / 2)
-                await page.mouse.wheel(0, dy)
+                await within(page.mouse.move(size["width"] / 2, size["height"] / 2))
+                await within(page.mouse.wheel(0, dy))
             await asyncio.sleep(0.4)
-            where = await page.evaluate("[Math.round(scrollY), Math.max(0, document.documentElement.scrollHeight - innerHeight)]")
+            where = await within(page.evaluate(
+                "[Math.round(scrollY), Math.max(0, document.documentElement.scrollHeight - innerHeight)]"))
         return {"ok": True, "text": f"滚动了，现在在 {where[0]}/{where[1]} 像素处"}
 
     async def t_screenshot(self, topic, args):
@@ -828,7 +921,7 @@ class Tools:
             while True:
                 body = ""
                 with contextlib.suppress(Exception):
-                    body = await page.evaluate(BODY_TEXT)
+                    body = await within(page.evaluate(BODY_TEXT))
                 if (text and text in body) or (gone and gone not in body):
                     return {"ok": True, "text": f"等到了（{'出现“' + text + '”' if text else '“' + gone + '”消失了'}）"}
                 if time.monotonic() >= deadline:
@@ -924,20 +1017,30 @@ class Service:
     async def c_release(self, request, reader, say):
         hold = number(request, "hold", 120, 1, RELEASE_MAX)
         host = self.host
-        host.held_until = time.monotonic() + hold
+        lease = host.hold(hold)
         closed = await host.close_browser("登录资料更新过（扫码登录或退出登录），之前的网页关掉了")
-        return {"ok": True, "closed": closed, "hold": hold}
+        return {"ok": True, "closed": closed, "hold": hold, "lease": lease}
 
     async def c_resume(self, request, reader, say):
-        self.host.held_until = 0.0
+        """End the hold ``lease`` that ``release`` answered (the oldest one for a client that names none): the profile is
+        taken again once no other program's hold is left."""
+        ended = self.host.resume(str(request.get("lease") or ""))
         await self.host.changed()
-        return {"ok": True}
+        return {"ok": True, "ended": ended, "held": self.host.browser_state() == "held"}
 
     async def c_oneshot(self, request, reader, say):
-        """Open, read and close one page, as an extension's one-shot read wants it (its fields as its own command had them)."""
-        host = self.host
+        """Open, read and close one page, as an extension's one-shot read wants it (its fields as its own command had them),
+        given up ONESHOT_SLACK seconds past its ``timeout`` (a page whose script never yields answers nothing)."""
         url = check_url(request.get("url"))
         timeout = number(request, "timeout", 30, 1, 600)
+        try:
+            return await asyncio.wait_for(self.oneshot(request, url, timeout), timeout + ONESHOT_SLACK)
+        except asyncio.TimeoutError:
+            log(f"oneshot {clip(url, 80)}: no answer in {timeout + ONESHOT_SLACK:.0f}s")
+            return {"ok": False, "code": "page_hung", "message": HUNG.format(seconds=round(timeout + ONESHOT_SLACK))}
+
+    async def oneshot(self, request, url: str, timeout: float) -> dict:
+        host = self.host
         stop_url = [str(mark).lower() for mark in request.get("stop_url") or ()]
         stop_text = [str(mark).lower() for mark in request.get("stop_text") or ()]
         wait_text = str(request.get("wait_text") or "")
@@ -995,7 +1098,7 @@ class Service:
                 host.idle_since = time.monotonic()
                 if page is not None:
                     with contextlib.suppress(Exception):
-                        await page.close()
+                        await asyncio.wait_for(page.close(), CLOSE_SECONDS)
 
     async def c_human(self, request, reader, say):
         """The owner's side of a page from the socket (the Bridge's 看进度 operations): ``human``."""
@@ -1024,7 +1127,12 @@ class Service:
                     return {"ok": False, "code": "not_driving", "error": "先接手这个页面再操作"}
                 drive.takeover()
                 await host.changed()
-            done = await self.input(session.page, fields.get("events") or [])
+            # After the Harness's step under way (taking over stops the next, not the one running) and the owner's batch
+            # before; the page as it is then (one that closed itself leaves none).
+            async with session.acting:
+                if session.page is None:
+                    return {"ok": False, "code": "no_page", "error": "这个话题的网页已经关掉了"}
+                done = await within(self.input(session.page, fields.get("events") or []), INPUT_MAX)
             session.used = time.monotonic()
             await session.bump()
             return {"ok": True, **done}
@@ -1056,7 +1164,7 @@ class Service:
         page = session.page
         data = await page.screenshot(type="jpeg", quality=int(number(request, "quality", SNAP_QUALITY, 10, 95)),
                                      timeout=ACTION_MS * 2)
-        return {"ok": True, "data": base64.b64encode(data).decode(), "url": page.url, "title": await page.title(),
+        return {"ok": True, "data": base64.b64encode(data).decode(), "url": page.url, "title": await within(page.title()),
                 "width": (page.viewport_size or VIEWPORT)["width"], "height": (page.viewport_size or VIEWPORT)["height"]}
 
     async def input(self, page, events) -> dict:
@@ -1112,12 +1220,21 @@ class Service:
             return {"ok": False, "error": "这个话题没有打开的网页"}
         page = session.page
         ended = asyncio.Event()
+        # One writer for the frames, in their order: each its own ``say`` would drain the connection side by side, and one
+        # still on its way would come after the last line. At most FRAMES_AHEAD wait in it (the client acks each).
+        outbox: asyncio.Queue = asyncio.Queue()
+
+        async def send() -> None:
+            while True:
+                await say(await outbox.get())
+
         cast = browser_live.Screencast(
-            host.context, page, lambda seq, data, meta: asyncio.ensure_future(say({"frame": seq, "data": data, "meta": meta})),
+            host.context, page, lambda seq, data, meta: outbox.put_nowait({"frame": seq, "data": data, "meta": meta}),
             quality=int(number(request, "quality", 60, 10, 95)), width=int(number(request, "width", 1280, 160, 3840)),
             height=int(number(request, "height", 800, 120, 2160)))
         page.once("close", lambda _page: ended.set())
         why = "client"
+        sending = asyncio.ensure_future(send())
         reading = asyncio.ensure_future(reader.readline())
         try:
             await cast.start()
@@ -1128,7 +1245,9 @@ class Service:
                 if host.sessions.get(session.topic) is not session or session.page is not page:
                     why = "page_changed"  # A new tab became the topic's page: the client asks for its frames anew.
                     break
-                done, _ = await asyncio.wait({reading}, timeout=0.5)
+                done, _ = await asyncio.wait({reading, sending}, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
+                if sending in done:
+                    break  # Writing failed: the client went away.
                 if not done:
                     continue
                 line = reading.result()
@@ -1140,6 +1259,11 @@ class Service:
         finally:
             reading.cancel()
             await cast.stop()
+            sending.cancel()  # Frames not written yet are dropped: the last line comes next.
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await sending
+        if sending.done() and not sending.cancelled() and sending.exception() is not None:
+            raise ConnectionError("frames not written")  # Nobody to answer.
         return {"ok": True, "frames": cast.seq, "ended": why}
 
     async def c_watch(self, request, reader, say):
@@ -1199,6 +1323,17 @@ async def serve_async(home: Path) -> int:
     host.live = browser_live.LiveServer(service, log)
     await host.live.start(browser_live.port_of())
     tending = asyncio.ensure_future(host.tend())
+
+    def tend_ended(task) -> None:
+        """``tend`` logs and goes on past a round's error: should it end anyway, the service ends with it (the Manager starts
+        it again) rather than run on with no leases, no idle closing and no state file."""
+        if task.cancelled() or host.stopping.is_set():
+            return
+        error = task.exception()
+        log(f"tend ended: {type(error).__name__ if error else 'no error'}: {clip(error, 300)}; stopping")
+        host.stopping.set()
+
+    tending.add_done_callback(tend_ended)
     try:
         await host.stopping.wait()
     finally:

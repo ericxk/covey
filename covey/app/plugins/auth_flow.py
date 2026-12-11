@@ -253,11 +253,7 @@ class AuthFlowManager:
         if session.expires_at_mono and time.monotonic() >= session.expires_at_mono:
             if session.state == "qr" and session.qr_refresh_count < MAX_QR_REFRESHES:
                 return self.refresh_qr(session_id)
-            with self._lock:
-                session.state = "expired"
-                session.error = "登录已超时，请重新发起"
-                session.updated_at = utc_now_iso()
-            return session.public_view()
+            return self._expire(session, "登录已超时，请重新发起")
 
         managed = self.supervisor.get_managed(session.plugin_id)
         try:
@@ -279,31 +275,44 @@ class AuthFlowManager:
         if payload.get("step") == "qr_expired":
             if session.qr_refresh_count < MAX_QR_REFRESHES:
                 return self.refresh_qr(session_id)
-            with self._lock:
-                session.state = "expired"
-                session.error = "二维码连续刷新达到上限，请重新登录"
-                session.updated_at = utc_now_iso()
-            return session.public_view()
+            return self._expire(session, "二维码连续刷新达到上限，请重新登录")
         return self._apply_step(session, manifest, payload)
 
     def refresh_qr(self, session_id: str) -> dict[str, Any]:
-        """Request a fresh QR code within the same login session (max 3 refreshes)."""
+        """Request a fresh QR code within the same login session (max 3 refreshes). A plugin that does not answer leaves
+        the session as it was with the error said (a refresh used up), as a failed poll does; never an exception."""
         session, manifest = self._require_session(session_id)
         if session.qr_refresh_count >= MAX_QR_REFRESHES:
-            with self._lock:
-                session.state = "expired"
-                session.error = "二维码刷新已达上限（最多 3 次），请重新发起登录"
-                session.updated_at = utc_now_iso()
-            return session.public_view()
+            return self._expire(session, "二维码刷新已达上限（最多 3 次），请重新发起登录")
         with self._lock:
             session.qr_refresh_count += 1
-        resp = self.supervisor.call(
-            session.plugin_id,
-            "auth.poll",
-            {"session_id": session_id, "refresh_qr": True},
-            allow_disabled=True,
-        )
+        try:
+            resp = self.supervisor.call(
+                session.plugin_id,
+                "auth.poll",
+                {"session_id": session_id, "refresh_qr": True},
+                allow_disabled=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - the plugin may be slow or gone; the page hears it, the session stays
+            managed = self.supervisor.get_managed(session.plugin_id)
+            clean = managed.log_ring.sanitize(str(exc))
+            managed.log_ring.append(f"刷新二维码没成功: {clean}", source="host", level="warn")
+            with self._lock:
+                session.error = clean
+                session.updated_at = utc_now_iso()
+            return session.public_view()
         return self._apply_step(session, manifest, resp if isinstance(resp, dict) else {})
+
+    def _expire(self, session: AuthSession, error: str) -> dict[str, Any]:
+        """The session ran out of time (or of QR refreshes) here, not by the plugin's word: as a plugin's ``expired`` step
+        does, a single-track plugin goes back to how it stood before the attempt."""
+        with self._lock:
+            session.state = "expired"
+            session.error = error
+            session.qr_matrix = None
+            session.updated_at = utc_now_iso()
+        self._restore_prior(session, "expired")
+        return session.public_view()
 
     def submit(self, session_id: str, values: dict[str, Any], step_id: str = "") -> dict[str, Any]:
         """Submit user input (numeric PIN, fields or external-verify confirmation) via ``auth.submit``."""

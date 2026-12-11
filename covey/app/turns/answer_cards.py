@@ -372,11 +372,17 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
         url = ""
     added = str(get("asked_text") or "").strip()
     parts = [*parts, *([("heading", "另外说的"), ("note", added)] if added and answer else [])]
-    # 夜间自动推进's answer (app/answers.py continuation_source: answer_for, asserted by the Bridge) was not the owner's.
+    # An answer the card gave by itself (app/answers.py continuation_source: answer_for, asserted by the Bridge) was not the
+    # owner's: 夜间自动推进 or 忙碌托管自动推进, as the mode the question was stamped in says (core/night_auto_advance.py words).
     source = turn_source.of(record)
     auto = (answer and isinstance(source, dict) and source.get("kind") == turn_source.ANSWER_FOR
             and source.get("asserted_by") == turn_source.PARTY_BRIDGE)
-    verb = "夜间自动推进" if auto else "你答" if answer else "你问"
+    if auto:
+        from covey.core import night_auto_advance
+
+        verb = night_auto_advance.words(question_record(state_dir, str(get("message_id") or "")))
+    else:
+        verb = "你答" if answer else "你问"
     if answer and not url and not who:  # Nowhere to open and no row to carry it: the block folds out the answer.
         from covey.cards.answer_card import answer_block
 
@@ -420,18 +426,21 @@ def avatar(state_dir, topic_id, chat_id, profile=None, log=None) -> str:
         return ""
 
 
-def asked_questions(state_dir, message_id) -> list:
-    """The questions' words of the question record an answer's turn ``message_id`` ("answer-<token>",
-    app/questions/questions.py _queue_continuation) answered, in order; [] when it cannot be read."""
+def question_record(state_dir, message_id) -> dict:
+    """The question record an answer's turn ``message_id`` ("answer-<token>", app/questions/questions.py
+    _queue_continuation) answered; {} when there is none or it cannot be read."""
     from covey.core.state import read_object
 
     token = message_id.removeprefix("answer-") if message_id.startswith("answer-") else ""
     if not token or "/" in token or token.startswith("."):
-        return []
-    try:
-        questions = read_object(Path(state_dir) / "questions" / (token + ".json")).get("questions")
-    except Exception:  # noqa: BLE001 - read back from the words alone
-        return []
+        return {}
+    return read_object(Path(state_dir) / "questions" / (token + ".json"))
+
+
+def asked_questions(state_dir, message_id) -> list:
+    """The questions' words of the question record an answer's turn ``message_id`` answered (question_record), in order;
+    [] when it cannot be read."""
+    questions = question_record(state_dir, message_id).get("questions")
     return [str(q.get("question") or "") for q in questions if isinstance(q, dict)] if isinstance(questions, list) else []
 
 

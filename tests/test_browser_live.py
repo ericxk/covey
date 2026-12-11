@@ -41,6 +41,13 @@ PAGES = {
                    '<div id="out">还没发</div>'),
     "/set": ("设 cookie", "<script>document.cookie='shared=yes; path=/'</script><p>设好了</p>"),
     "/show": ("看 cookie", "<p id=c></p><script>c.innerText='cookie:' + document.cookie</script>"),
+    "/keys": ("按键", '<button onclick="out.innerText=\'删掉了\'">删除</button><div id="out">还在</div>'
+                    '<form action="/done"><input name="msg" value="空格"><button type="submit">提交</button></form>'),
+    # The words a click by text looks for are in the page's role=main container too, whose middle has nothing to click.
+    "/panel": ("面板", '<div role="main" style="width:900px;height:600px;position:relative"><h2>面板</h2>'
+                     '<button style="position:absolute;left:0;bottom:0" onclick="out.innerText=\'展开了\'">展开详情</button>'
+                     '</div><div id="out">没展开</div>'),
+    "/loop": ("卡住", "<p>马上卡住</p><script>setTimeout(() => { for (;;) {} }, 800)</script>"),
 }
 
 
@@ -58,7 +65,7 @@ class Pages(http.server.BaseHTTPRequestHandler):
         pass
 
 
-SHORT = {"HOLD": 3, "BUSY_WAIT": 2, "PROFILE_WAIT": 2, "MAX_TOPICS": 3}  # The service's waits, short for the tests.
+SHORT = {"HOLD": 3, "BUSY_WAIT": 2, "PROFILE_WAIT": 2, "MAX_TOPICS": 3, "JS_SECONDS": 2}  # The service's waits, short.
 LEASE = 1  # The Harness's hold on a page after its last call (core/browser_drive.py HARNESS_LEASE).
 LAUNCH = """
 import asyncio, sys
@@ -310,6 +317,42 @@ class LiveTest(unittest.TestCase):
         self.human("A", "answer", request=request["id"], decision="deny")
         self.assertEqual(sending.result(30)["code"], "denied")
         self.assertIn("还没发", self.tool("A", "browser_snapshot")["text"])
+
+    def test_enter_and_space_on_a_button_ask_as_a_click_would(self):
+        keys = self.tool("A", "browser_open", url=self.base + "/keys")["text"]
+        # Enter on a button outside any form that deletes.
+        pressing = self.later("A", "browser_press", key="Enter", ref=self.ref(keys, "删除"))
+        request = self.requests("A")[0]
+        self.assertIn("按回车", request["reason"])
+        self.human("A", "answer", request=request["id"], decision="deny")
+        self.assertEqual(pressing.result(30)["code"], "denied")
+        # Space on a form's submit button.
+        pressing = self.later("A", "browser_press", key="Space", ref=self.ref(keys, "提交"))
+        request = self.requests("A")[0]
+        self.assertIn("按空格", request["reason"])
+        self.human("A", "answer", request=request["id"], decision="deny")
+        self.assertEqual(pressing.result(30)["code"], "denied")
+        page = self.tool("A", "browser_snapshot")
+        self.assertIn("还在", page["text"])
+        self.assertTrue(page["url"].endswith("/keys"), page)
+
+    def test_a_click_by_text_hits_the_button_not_the_container_around_it(self):
+        self.tool("A", "browser_open", url=self.base + "/panel")
+        self.assertIn("点了", self.tool("A", "browser_click", text="展开详情")["text"])
+        self.assertIn("展开了", self.tool("A", "browser_snapshot")["text"])
+
+    def test_a_page_whose_script_never_yields_is_given_up_and_can_be_closed(self):
+        self.assertTrue(self.tool("A", "browser_open", url=self.base + "/loop")["ok"])
+        time.sleep(1.5)  # Its script loops from now on.
+        started = time.monotonic()
+        hung = self.tool("A", "browser_snapshot")
+        self.assertEqual(hung["code"], "page_hung", hung)
+        self.assertLess(time.monotonic() - started, SHORT["JS_SECONDS"] + 5)
+        # The topic's lock went with the call: the next one is not ``busy`` behind it, and the page closes.
+        self.assertEqual(self.tool("A", "browser_snapshot")["code"], "page_hung")
+        self.assertTrue(self.tool("A", "browser_close")["ok"])
+        self.assertEqual(self.call({"cmd": "pages"})["pages"], [])
+        self.assertTrue(self.tool("A", "browser_open", url=self.base + "/")["ok"])
 
     def test_a_call_queued_behind_another_waits_once_the_owner_takes_over(self):
         self.tool("A", "browser_open", url=self.base + "/")

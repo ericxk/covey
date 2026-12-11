@@ -5,6 +5,7 @@ Bridge's own servers and out of Claude Code's eager load; the Manager keeping th
 idle when its code changed, and stopping it when no service wants it (service/manager.py ``ensure_browser``)."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
@@ -153,6 +154,21 @@ class WriteReasonTest(unittest.TestCase):
         self.assertEqual(reason("press", {"tag": "input", "type": "text", "name": "搜索文档", "in_form": True}), "")
         self.assertEqual(reason("press", {"tag": "input", "type": "text", "name": "名字", "editable": True, "hint": "search"}), "")
         self.assertEqual(reason("press", {"tag": "button", "name": "展开"}), "")
+        self.assertEqual(reason("space", {"tag": "button", "name": "展开", "in_form": True, "type": "button"}), "")
+        self.assertEqual(reason("space", {"tag": "textarea", "name": "发送消息", "editable": True}), "")  # A space typed.
+
+    def test_a_key_on_a_button_asks_what_a_click_on_it_would(self):
+        reason, action = browser_drive.write_reason, browser_drive.key_action
+        self.assertEqual([action(key) for key in ("Enter", "NumpadEnter", "Control+Enter", "\r", "Space", " ", "Shift+Space")],
+                         ["press", "press", "press", "press", "space", "space", "space"])
+        self.assertEqual([action(key) for key in ("Tab", "Escape", "Control+A", "+", "s")], ["", "", "", "", ""])
+        # Enter on a button outside any form, and Space on any button that submits, sends or deletes.
+        self.assertIn("删除", reason("press", {"tag": "button", "name": "删除"}))
+        self.assertIn("审批通过", reason("press", {"tag": "button", "type": "submit", "name": "审批通过"}))
+        self.assertIn("提交", reason("space", {"tag": "button", "type": "submit", "name": "提交", "in_form": True}))
+        self.assertIn("发送", reason("space", {"tag": "div", "role": "button", "name": "发送"}))
+        self.assertIn("按空格", reason("space", {"tag": "input", "type": "submit", "name": "保存", "editable": True}))
+        self.assertIn("按回车", reason("press", {"tag": "input", "type": "submit", "name": "确定", "editable": True}))
 
 
 class FakeService:
@@ -494,6 +510,174 @@ class ManagerTest(unittest.TestCase):
         self.manager.ensure_browser()
         self.manager.browser["child"].wait(5)
         self.assertTrue(any("no service wants it" in line for line in self.logged))
+
+
+class FakePage:
+    """Stands for a Playwright page in the service's own logic: what was done to it, in order, into ``done``."""
+
+    def __init__(self, done, url="https://example.test/"):
+        self.done, self.url = done, url
+        self.mouse = mock.Mock(move=mock.AsyncMock(side_effect=lambda x, y: done.append(f"owner {x},{y}")))
+        self.closed = mock.AsyncMock()
+
+    def once(self, event, callback):
+        pass
+
+    async def close(self):
+        await self.closed()
+
+
+class HostTest(unittest.IsolatedAsyncioTestCase):
+    """The service's own logic with stand-ins for Chromium (service/browser_host.py): the profile's holds, the pages'
+    locks and timeouts, the housekeeping loop and the frames' one writer."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.host = browser_host.Host(Path(tmp.name) / "web-browser")
+        self.service = browser_host.Service(self.host)
+        self.done = []
+
+    def page_for(self, topic):
+        session = browser_host.Session(topic)
+        session.pages.append(FakePage(self.done))
+        self.host.sessions[topic] = session
+        return session
+
+    async def test_each_program_resumes_its_own_hold_of_the_profile(self):
+        first = (await self.service.c_release({"hold": 60}, None, None))["lease"]
+        second = (await self.service.c_release({"hold": 60}, None, None))["lease"]
+        self.assertNotEqual(first, second)
+        # One that failed to get its turn gives its hold back: the other's still keeps the profile.
+        self.assertTrue((await self.service.c_resume({"lease": second}, None, None))["held"])
+        self.assertEqual(self.host.browser_state(), "held")
+        self.assertFalse((await self.service.c_resume({"lease": "nope"}, None, None))["ended"])
+        answer = await self.service.c_resume({"lease": first}, None, None)
+        self.assertEqual((answer["ended"], answer["held"]), (True, False))
+        # A client from before leases names none: each resume ends one hold, the oldest.
+        for _ in range(2):
+            await self.service.c_release({"hold": 60}, None, None)
+        await self.service.c_resume({}, None, None)
+        self.assertEqual(self.host.browser_state(), "held")
+        await self.service.c_resume({}, None, None)
+        self.assertEqual(self.host.browser_state(), "off")
+        # A program that died holding the profile: its hold ran out, and the next program's bare resume ends its own.
+        self.host.holds["gone"] = time.monotonic() - 1
+        await self.service.c_release({"hold": 60}, None, None)
+        self.assertTrue((await self.service.c_resume({}, None, None))["ended"])
+        self.assertEqual(self.host.browser_state(), "off")
+
+    async def test_a_call_waits_for_the_profile_without_holding_starting_and_wakes_at_resume(self):
+        lease = self.host.hold(5)
+        waiting = asyncio.ensure_future(self.host.held_off())
+        await asyncio.sleep(0.2)
+        self.assertFalse(waiting.done())
+        self.assertFalse(self.host.starting.locked())  # release and stop are not kept waiting behind it.
+        started = time.monotonic()
+        await self.service.c_resume({"lease": lease}, None, None)
+        await asyncio.wait_for(waiting, 2)
+        self.assertLess(time.monotonic() - started, 1)
+        self.host.hold(browser_host.BUSY_WAIT + 30)
+        with self.assertRaises(browser_host.Failure) as caught:
+            await self.host.held_off()
+        self.assertEqual(caught.exception.code, "profile_held")
+
+    async def test_a_page_that_closed_itself_is_no_page_and_never_none(self):
+        session = self.page_for("A")
+        session.pages.clear()  # window.close() on its only page: the session stays, its page goes.
+        with self.assertRaises(browser_host.Failure) as caught:
+            self.service.tools.still_open(session)
+        self.assertEqual(caught.exception.code, "no_page")
+        answer = await self.service.tools.call("A", "browser_snapshot", {})
+        self.assertEqual(answer["code"], "no_page")
+
+    async def test_a_call_that_never_ends_gives_up_and_lets_the_page_go(self):
+        session = self.page_for("A")
+
+        async def stuck(tools, topic, args):
+            async with tools.driving(session):
+                await asyncio.Event().wait()  # A page whose script loops: nothing ever answers.
+        with mock.patch.object(browser_host, "CALL_MAX", 0.3), mock.patch.object(browser_host.Tools, "t_snapshot", stuck):
+            answer = await asyncio.wait_for(self.service.tools.call("A", "browser_snapshot", {}), 5)
+        self.assertEqual(answer["code"], "page_hung")
+        self.assertFalse(session.lock.locked())
+        self.assertFalse(session.acting.locked())
+        self.assertEqual(session.drive.active, 0)
+
+    async def test_a_page_script_that_never_answers_is_given_up(self):
+        never = asyncio.get_running_loop().create_future()
+        with mock.patch.object(browser_host, "JS_SECONDS", 0.2):
+            with self.assertRaises(browser_host.Failure) as caught:
+                await browser_host.within(never)
+        self.assertEqual(caught.exception.code, "page_hung")
+
+    async def test_the_owners_input_waits_for_the_harness_step_under_way(self):
+        session = self.page_for("A")
+
+        async def harness():
+            async with self.service.tools.driving(session):
+                self.done.append("harness starts")
+                await asyncio.sleep(0.3)
+                self.done.append("harness ends")
+        step = asyncio.ensure_future(harness())
+        await asyncio.sleep(0.05)
+        answer = await self.service.human("A", "input", {"takeover": True, "events": [{"type": "move", "x": 1, "y": 2}]})
+        await step
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(self.done, ["harness starts", "harness ends", "owner 1.0,2.0"])
+
+    async def test_housekeeping_goes_on_past_a_round_that_fails(self):
+        self.page_for("A")
+        rounds = []
+
+        async def look(session):
+            rounds.append(session.topic)
+            if len(rounds) == 1:
+                raise OSError(116, "Stale file handle")
+            self.host.stopping.set()
+        with mock.patch.object(self.host, "look", look), mock.patch.object(self.host, "write_state"), \
+                mock.patch.object(browser_host, "log") as logged:
+            await asyncio.wait_for(self.host.tend(), 5)
+        self.assertEqual(rounds, ["A", "A"])
+        self.assertIn("Stale file handle", logged.call_args_list[0].args[0])
+
+    async def test_frames_go_out_one_write_at_a_time_in_their_order(self):
+        session = self.page_for("A")
+        self.host.context = object()
+        writing, most, said = 0, 0, []
+
+        async def say(payload):
+            nonlocal writing, most
+            writing += 1
+            most = max(most, writing)
+            await asyncio.sleep(0.02)  # A slow client: the connection drains.
+            said.append(payload["frame"])
+            writing -= 1
+
+        class Cast:
+            def __init__(self, context, page, emit, **kwargs):
+                self.emit, self.seq = emit, 0
+
+            async def start(self):
+                for _ in range(3):
+                    self.seq += 1
+                    self.emit(self.seq, "jpeg", {})
+
+            async def ack(self, seq):
+                pass
+
+            async def stop(self):
+                pass
+
+        async def readline():  # The client goes after a while.
+            await asyncio.sleep(0.3)
+            return b""
+        reader = mock.Mock(readline=readline)
+        with mock.patch.object(browser_host.browser_live, "Screencast", Cast):
+            answer = await self.service.c_frames({"topic": session.topic}, reader, say)
+        self.assertEqual(answer["frames"], 3)
+        self.assertEqual(said, [1, 2, 3])
+        self.assertEqual(most, 1)
 
 
 if __name__ == "__main__":

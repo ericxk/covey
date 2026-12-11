@@ -204,28 +204,50 @@ class Drive:
                 "requests": [request.view() for request in self.pending()]}
 
 
+# Inputs that are pressed, not typed into: Space and Enter on them do what a click does.
+PRESSED_INPUTS = frozenset({"submit", "button", "reset", "image", "checkbox", "radio"})
+KEY_WORDS = {"press": "按回车", "space": "按空格"}
+
+
+def key_action(key: str) -> str:
+    """What pressing ``key`` (Playwright's name, modifiers before a ``+``: ``Enter``, ``Control+Enter``, ``Space``) does to the
+    focused element, as write_reason reads it: ``press`` for Enter (sends a chat box, submits a form, clicks a button),
+    ``space`` for Space (clicks a button, types into a field), '' for any other key."""
+    last = key if len(key) == 1 else key.rsplit("+", 1)[-1]
+    if last in ("\r", "\n") or last.lower() in ("enter", "numpadenter"):
+        return "press"
+    return "space" if last == " " or last.lower() == "space" else ""
+
+
 def write_reason(action: str, target: dict) -> str:
-    """Why ``action`` (``click``, ``submit`` — typing then Enter — or ``press`` with Enter) on ``target`` (what the page's
-    script said of the element: tag, type, role, name, in_form, editable, hint — its enterkeyhint) changes data, so the
-    owner confirms it first; '' when it does not look so. Enter in any field but a search box asks: a chat box needs no
-    form to send."""
+    """Why ``action`` (``click``; ``submit``, typing then Enter; ``press``, Enter; ``space``, Space: key_action) on ``target``
+    (what the page's script said of the element: tag, type, role, name, in_form, editable, hint — its enterkeyhint) changes
+    data, so the owner confirms it first; '' when it does not look so. A key on a button does what a click on it does, so
+    it asks what the click would; Enter in any field but a search box asks too (a chat box needs no form to send), Space
+    there only types."""
     tag, kind = str(target.get("tag") or "").lower(), str(target.get("type") or "").lower()
     name = " ".join(str(target.get("name") or "").split())
     shown = clip(name, NAME_CHARS)
+    clicked = ""
+    if kind == "submit" and tag in ("button", "input"):
+        clicked = f"点击提交按钮『{shown or kind}』"
+    elif tag == "button" and not kind and target.get("in_form"):
+        clicked = f"点击表单里的按钮『{shown}』"
+    elif WRITE_WORDS.search(name):
+        clicked = f"点击『{shown}』"
+    typed = target.get("editable") and not (tag == "input" and kind in PRESSED_INPUTS)
     if action == "click":
-        if kind == "submit" and tag in ("button", "input"):
-            return f"点击提交按钮『{shown or kind}』"
-        if tag == "button" and not kind and target.get("in_form"):
-            return f"点击表单里的按钮『{shown}』"
-        if WRITE_WORDS.search(name):
-            return f"点击『{shown}』"
-        return ""
+        return clicked
+    if action == "space":
+        return "" if typed or not clicked else KEY_WORDS[action] + clicked
     if action in ("submit", "press"):
         if (kind == "search" or str(target.get("role") or "") in ("searchbox", "combobox")
                 or str(target.get("hint") or "").lower() == "search" or SEARCH_WORDS.search(name)):
             return ""  # Enter in a search box looks something up.
-        if target.get("editable"):
+        if typed:
             return f"在输入框里按回车发出内容（{shown or tag}）"
+        if clicked:
+            return KEY_WORDS["press"] + clicked
         if target.get("in_form"):
             return f"在表单里按回车提交（{shown or tag}）"
     return ""

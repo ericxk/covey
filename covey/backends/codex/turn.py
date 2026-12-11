@@ -298,7 +298,9 @@ def on_item(method, p, row, adapter, generation_clock, event, rpc):
 
 
 def close_turn(rpc, control, event, status, code):
-    """End the turn's controls and trace, close the app server; (status, code, cleanup, protection)."""
+    """End the turn's controls and trace, close the app server; (status, code, cleanup, protection). A completed turn
+    fails on the app server's exit code only when it left by itself with one: one that did not leave within the close's
+    grace was stopped by us (``stopped``), and the signal it died of says nothing of the turn."""
     with rpc.input_lock:
         rpc.accepting_input = False
     try:
@@ -312,7 +314,7 @@ def close_turn(rpc, control, event, status, code):
     try:
         cleanup = rpc.close() is True and type(rpc.process.poll()) is int
         protection = cleanup and not rpc.accepting_input
-        if status == "completed" and rpc.process.poll() != 0:
+        if status == "completed" and rpc.process.poll() != 0 and not rpc.stopped:
             status, code = "failed", "process_exit"
     except Exception:
         cleanup = protection = False

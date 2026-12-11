@@ -214,6 +214,40 @@ class AuthAttemptStateTests(unittest.TestCase):
             flow.start("demo-conn")
         self.assertEqual(managed.auth_state, "error")
 
+    def test_a_single_track_login_that_runs_out_here_goes_back_to_what_it_was(self):
+        """Out of time or of QR refreshes by the host's own clock, not the plugin's ``expired``: the plugin is not left
+        ``pending`` (登录中) for good."""
+        single = _base_manifest()
+        single["auth"].pop("tracks")
+        _, sup, managed, flow = self._flow(single, "signed_out")
+        qr = {"step": "qr", "qr_url": "https://example.com/qr/1", "expires_in_seconds": 30}
+        with mock.patch.object(sup, "call", return_value=qr):
+            s = flow.start("demo-conn")
+            self.assertEqual(managed.auth_state, "pending")
+            flow._sessions[s["session_id"]].qr_refresh_count = auth_flow.MAX_QR_REFRESHES
+            flow._sessions[s["session_id"]].expires_at_mono = 1.0  # Long past.
+            view = flow.poll(s["session_id"])
+        self.assertEqual(view["state"], "expired")
+        self.assertEqual(managed.auth_state, "expired")
+        with mock.patch.object(sup, "call", side_effect=[qr, {"step": "qr_expired"}]):
+            s = flow.start("demo-conn")
+            flow._sessions[s["session_id"]].qr_refresh_count = auth_flow.MAX_QR_REFRESHES
+            self.assertEqual(flow.poll(s["session_id"])["state"], "expired")
+        self.assertEqual(managed.auth_state, "expired")
+
+    def test_a_qr_refresh_the_plugin_does_not_answer_is_said_not_raised(self):
+        _, sup, managed, flow = self._flow(_base_manifest(), "signed_in")
+        qr = {"step": "qr", "qr_url": "https://example.com/qr/1", "expires_in_seconds": 30}
+        with mock.patch.object(sup, "call", return_value=qr):
+            s = flow.start("demo-conn", "demo-web:web_enhanced")
+        flow._sessions[s["session_id"]].expires_at_mono = 1.0  # The code ran out: the next poll asks for a new one.
+        with mock.patch.object(sup, "call", side_effect=plugin_rpc.RpcTimeoutError(plugin_rpc.ERR_RPC_TIMEOUT, "timed out")):
+            view = flow.poll(s["session_id"])
+        self.assertEqual(view["state"], "qr")
+        self.assertIn("timed out", view["error"])
+        self.assertEqual(flow._sessions[s["session_id"]].qr_refresh_count, 1)
+        self.assertEqual(managed.auth_state, "signed_in")
+
     def test_device_code_step_and_success_without_credentials(self):
         paths, sup, _, flow = self._flow(_base_manifest(), "signed_out")
         device = {"step": "device_code", "verify_url": "https://api.example.com/device?c=1", "user_code": "AB-12",

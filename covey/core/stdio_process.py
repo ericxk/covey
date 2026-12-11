@@ -34,6 +34,7 @@ class StdioProcess:
     it. A subclass reads its stdout as its protocol says."""
     STDERR_KEPT = 30  # The last lines of stderr kept, for a failure no answer explains.
     device = False  # True for a process on a device (ctx.device): no pid, no group of ours.
+    stopped = False  # True once ``end`` had to stop it: its exit code is then our signal's, not an error of its own.
 
     def spawn(self, argv, *, ctx, cwd, env, text=True, stderr=True, spawn=spawn_process):
         """Start ``argv`` with its three pipes: line-buffered text (``text``) or bytes; ``stderr`` false sends its stderr to
@@ -73,7 +74,9 @@ class StdioProcess:
                 self.process.wait(timeout=wait)
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 pass
-        gone = self.process.poll() is not None or stop_group(self.process, grace)
+        running = self.process.poll() is None
+        self.stopped = self.stopped or running
+        gone = not running or stop_group(self.process, grace)
         kill_leftovers(self.process)
         return gone
 

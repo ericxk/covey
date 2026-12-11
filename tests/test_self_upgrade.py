@@ -250,6 +250,30 @@ class StartTests(Case):
         self.assertIsNone(up.running())
         self.assertEqual(up.view()["last"]["state"], "failed")  # Gone without a word: the page says the result is not known.
 
+    def test_two_starts_at_once_start_one_upgrade(self):
+        """The page's click while the daily automatic upgrade checks: one upgrade, and run.json stays the first one's."""
+        upgrader_file(self.home)
+        checking, go, started = threading.Event(), threading.Event(), []
+
+        def run(argv, **kwargs):
+            checking.set()
+            go.wait(10)
+            return answered(STATUS)(argv)
+        spawn = lambda argv, **kw: started.append(argv) or SimpleNamespace(pid=os.getpid(), wait=lambda: 0)  # noqa: E731
+        up = self.up(run=run, popen=spawn)
+        first = threading.Thread(target=up.start, args=("op-auto", None, "auto"))
+        first.start()
+        self.assertTrue(checking.wait(10))
+        try:
+            with self.assertRaisesRegex(ValueError, "已经在升级"):
+                up.start("op-page")
+        finally:
+            go.set()
+            first.join(10)
+        self.assertEqual(len(started), 1)
+        self.assertEqual(self_upgrade.read(up.run_path)["op_id"], "op-auto")
+        self.assertIsNotNone(up.running())
+
     def test_the_wrapper_writes_the_end_the_next_bridge_reads(self):
         script = Path(self.home) / "fake_upgrade.py"
         script.write_text("print('Bridge 升级完成。回滚：…')\n"

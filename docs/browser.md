@@ -26,7 +26,8 @@
 服务在跑时它是登录资料唯一的使用者：
 
 - 扩展的一次性读网页交给服务做（`oneshot`），服务开一个临时页读完就关，不另起浏览器。
-- 要改登录资料（落盘新登录、退出、迁入旧登录）的先发 `release`：服务关掉 Chromium、放开锁，在给定时间内不再拿；改完发 `resume`。各话题的页面会因此关掉，下一次调用时告诉 Harness 原因，正在等用户回答的调用马上收到“没同意”和原因。
+- 要改登录资料（落盘新登录、退出、迁入旧登录）的先发 `release`：服务关掉 Chromium、放开锁，在给定时间内不再拿，回一个租约号 `lease`；改完带着它发 `resume`。各话题的页面会因此关掉，下一次调用时告诉 Harness 原因，正在等用户回答的调用马上收到“没同意”和原因。
+- 几个程序先后 `release` 时各算各的：`resume` 只结束带来的那一个租约（不带租约号的旧客户端结束最早的那个），别人的还没结束就不拿回资料，免得一个抢锁失败的程序收尾时把正在改资料的另一个程序的浏览器拉起来。等资料的调用不占着 Chromium 启停那把锁，`resume` 一到马上醒，`release` 和停服务也不用排在它后面。
 - Chromium 启动和关闭互相排开：`release` 赶上 Chromium 正在启动，就等它起来再关掉，锁只在 Chromium 真关掉后才放开，不会出现锁放了、浏览器还开着。
 - 这把锁锁的就是 `web-linux.lock` 这个文件本身，不跟着本机运行锁目录（`COVEY_LOCK_ROOT`）挪走，扩展那头才锁得到同一个。
 - 服务没起时，扩展照旧自己拿锁、自己起浏览器；等锁期间服务起来了，就改交给服务。
@@ -50,10 +51,13 @@
 Harness 只能请求，不能抢：
 
 - **请人接手**（`browser_ask_human`）：写清原因（扫码登录、输入验证码、拿不准该不该点）。用户接手、做完、交还（或直接把请求标成做完）后，工具返回用户的附言。
-- **改数据前确认**：点击提交按钮、表单里的按钮、写着提交、发送、审批、同意、删除、保存、支付这类字的元素，在任何输入框里按回车发出内容（聊天框不在表单里也算），都先挂一个确认请求，用户同意才做、不同意就返回用户的附言。搜索框（`type=search`、搜索角色、`enterkeyhint=search`、名字里有搜索、筛选）里的回车不算。判断在 `core/browser_drive.py` 的 `write_reason`，只看元素本身，宁可多问。
+- **改数据前确认**：点击提交按钮、表单里的按钮、写着提交、发送、审批、同意、删除、保存、支付这类字的元素，在任何输入框里按回车发出内容（聊天框不在表单里也算），都先挂一个确认请求，用户同意才做、不同意就返回用户的附言。对按钮按回车或空格等于点它（表单外的按钮也一样），照点击的规则问；空格在输入框里只是打字，不问。搜索框（`type=search`、搜索角色、`enterkeyhint=search`、名字里有搜索、筛选）里的回车不算。判断在 `core/browser_drive.py` 的 `write_reason`（哪个键算回车、空格看 `key_action`），只看元素本身，宁可多问。
+- **按字点**（`browser_click` 带 `text`）：名字里有这些字的可见元素里，挑不再包着别的命中元素的那一层，可点的优先；不会点到外面带 `role=main` 之类的大容器的正中间，确认判断也按真正要点的那个元素的字来。
 - 用户同意的只是当时问的那一个元素：挂请求时给它打上标记（`data-covey-confirm`），同意后只点这个标记的元素；页面已经换了地址或标签页、元素没了，就不做，返回 `page_changed` 或 `stale_ref`。同意时页面还在用户手里，就等用户交还后再做。两次调用等同一个请求，只有一次去做，另一次返回“已经处理过”。
 
 等用户回答时，一次调用最多等到它开始后 110 秒（剩下的时间留给同意后真去做那一步，整次调用在 MCP 客户端的 145 秒、Codex 和 Antigravity 的 150 秒以内）；没等到返回请求编号，Harness 带着编号再调一次 `browser_ask_human` 接着等，不重复操作。30 分钟没人回答的请求自动作废，算没同意，免得一个走掉的话题一直占着页面。
+
+页面自己的脚本死循环时，进页面的每一步（我们的脚本、标题、按键）都等不到回答。每一步最多等 20 秒，一次工具调用最多 140 秒（在 MCP 客户端的 145 秒以内），用户的一批输入最多 60 秒，扩展的一次性读网页在它自己的 `timeout` 之外再多给 120 秒；超时返回 `page_hung`，话题的锁和页面名额随之放开，可以 `browser_close` 关掉卡住的页面再打开。用户的一批输入和 Harness 正在做的那一步一个接一个，不交错；页面自己 `window.close()` 关掉后返回 `no_page`。
 
 驾驶权是协作约定，不是安全边界：Harness 有本机的 shell，能直接连 socket。
 
@@ -118,7 +122,7 @@ Harness 只能请求，不能抢：
 | `browser_snapshot` | 读当前页面：标题、正文、可点的元素带 `[编号]`；页面变了编号失效，要重新读 |
 | `browser_click` | 按编号或按字点；改数据的先确认 |
 | `browser_type` | 往输入框里输入，默认先清空；`submit` 时输完按回车（发出内容的先确认） |
-| `browser_press` | 按键；输入框里按回车发出内容的先确认 |
+| `browser_press` | 按键；输入框里按回车发出内容的、对改数据的按钮按回车或空格的先确认 |
 | `browser_scroll` | 滚动，或滚到某个元素 |
 | `browser_screenshot` | 截图存进 `<数据根>/web-browser/service/shots/`，返回路径 |
 | `browser_wait` | 等某些字出现或消失，最多 60 秒 |
@@ -134,7 +138,7 @@ socket 上一行一条 JSON 请求，回答的最后一行带 `"done": true`：
 | `ping` | 版本、进程号、Chromium 开没开（`on`、`off`、`held`）、几个页面、忙不忙。`version` 是三份固定文件（`SOURCES`）的哈希，任何版本的 Manager 都按它比；`code` 是服务全部文件（`CODE_SOURCES`）的哈希，认得它的 Manager 改按它比。部署不换 Manager，旧 Manager 用自己的文件清单算新 release：清单变长就会把服务当成跑着别的代码、反复停掉重起，所以 `SOURCES` 不再改，后加的文件只进 `CODE_SOURCES` |
 | `tool {topic, name, args}` | 一个话题的浏览器工具 |
 | `oneshot {url, wait_text, timeout, max_chars, shot_path, eval_js, stop_url, stop_text}` | 扩展的一次性读网页，回答和内网浏览插件自己起浏览器时同一格式；地址或正文里出现 `stop_url`、`stop_text` 的字就不再等正文（登录页、拦截页） |
-| `release {hold}` / `resume` | 让出登录资料，最多 `hold` 秒（上限 600） |
+| `release {hold}` / `resume {lease}` | 让出登录资料，最多 `hold` 秒（上限 600），回 `lease`；`resume` 结束这个租约（不带时结束最早的），回 `ended`、`held`（还有别人的租约没结束） |
 | `pages` | 每个页面：话题、地址、闲了多久、驾驶权和等用户的请求 |
 | `human {topic, action, ...}` | 用户那一侧：`takeover`、`release {note}`、`answer {request, decision, note}`（确认请求 `approve`/`deny`，接手请求 `done`/`deny`）、`input {events}` |
 | `ticket {topic, origins, ttl}` | 直连实时通道的一次性令牌：只连 `topic` 的页面、只认 `origins` 里的网页来源，`ttl` 秒（默认 300，最多 900）；这个话题之前要的令牌一起作废（连接自己发的重连令牌不算）。回 `{ticket, expires_at, port}` |
@@ -145,13 +149,13 @@ socket 上一行一条 JSON 请求，回答的最后一行带 `"done": true`：
 
 `input` 的事件：`move`、`down`、`up`、`click`（`x`、`y`、`button`、`count`）、`wheel`（`dx`、`dy`）、`key`、`keydown`、`keyup`（`key`，`Meta+` 当 `Control+`）、`text`（整段文字，输入法打完的那段）、`cmd`（`name`：`selectAll`、`undo`、`redo`、`delete`）、`copy`、`cut`（回答里带 `copied`）、`go`（`url`）、`back`、`forward`、`reload`、`resize`（`width`、`height`）。用户没接手时 `input` 被拒，带 `takeover: true` 则先接手再送。
 
-`ping`、`pages`、`watch` 和 `state.json` 多一个 `live`：`{port, on, error, viewers, tickets}`（`viewers` 是每个话题此刻连着直连通道的网页签数，`tickets` 是每个话题 Bridge 要的令牌还有几张没用）；每个页面多 `title`。服务每秒看一次各页面的地址和标题：地址变了马上算一次变化（`watch` 发一行、`state.json` 重写），只有标题变最多 5 秒算一次（标题一直在跳的页面不至于每秒重写一次）。一次 `input` 最多 50 个事件。
+`ping`、`pages`、`watch` 和 `state.json` 多一个 `live`：`{port, on, error, viewers, tickets}`（`viewers` 是每个话题此刻连着直连通道的网页签数，`tickets` 是每个话题 Bridge 要的令牌还有几张没用）；每个页面多 `title`。服务每秒看一次各页面的地址和标题：地址变了马上算一次变化（`watch` 发一行、`state.json` 重写），只有标题变最多 5 秒算一次（标题一直在跳的页面不至于每秒重写一次）。这一圈（还管驾驶权的计时、闲置页面和 Chromium 的关闭、`state.json`）某一次出错（网络盘一时读不到）只记日志，下一秒照转；真停了服务跟着退出，由 Manager 重新拉起。一次 `input` 最多 50 个事件。
 
 ## 已知限制
 
 - 只有无头的 headless shell：需要公司设备证书的站点在开发机上打不开，照旧转给 Mac Use。
 - 页面结构只列主文档，内嵌框里的内容不列（会提示有几个）。
-- 改数据的判断只看元素的字和类型，可能多问；不会少问提交按钮和回车发送。
+- 改数据的判断只看元素的字和类型，可能多问；不会少问提交按钮、回车发送和对按钮按空格。
 - 截图和画面可能有内网内容：截图只在本机 `<数据根>/web-browser/service/shots/` 留一天，直连通道的画面只在内存里转发；看进度的帧会传到网页工作台，10 分钟过期，不进分享导出。
 - 浏览器的本地网络访问规则（Private Network Access）以后可能要求托管在公网的网页连回环端口前先问一次用户；那时网页签退到看进度。
 - 直连通道的令牌经网页工作台的同步数据下发，看得到同步数据的人（只有用户自己）拿得到；令牌只在开发机回环端口上有用，要连还得有到开发机的 ssh 转发。

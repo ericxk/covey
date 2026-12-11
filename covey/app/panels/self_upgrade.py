@@ -498,6 +498,9 @@ class SelfUpgrade:
         self.home = Path(home) if home else None
         self.log, self.popen, self.run_status, self.clock = log, popen, run, clock
         self.check_lock = threading.Lock()  # One check at a time: the thread's, the page's 检查更新, the one before an upgrade.
+        # One ``start`` at a time: its check takes up to minutes before run.json says running, and a second one meanwhile (the
+        # page's click and the daily automatic one) would start a second upgrade and write run.json over the first's.
+        self.start_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._inflight: threading.Event | None = None
         self._inflight_result: dict | None = None
@@ -666,6 +669,14 @@ class SelfUpgrade:
         cfg = self.config()
         if cfg is None:
             raise ValueError("这台 Covey 没配网页上升级（状态目录和数据根里都没有 upgrade.json）：在终端里按安装说明升级")
+        if not self.start_lock.acquire(blocking=False):
+            raise ValueError("已经在升级了：等它做完")
+        try:
+            return self._start(cfg, op_id, status, by)
+        finally:
+            self.start_lock.release()
+
+    def _start(self, cfg, op_id, status, by) -> str:
         if self.running():
             raise ValueError("已经在升级了：等它做完")
         status = self.check(wait=True) if status is None else status

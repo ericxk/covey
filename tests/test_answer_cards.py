@@ -211,6 +211,24 @@ class AskTest(unittest.TestCase):
         self.assertIn("你问", plain["elements"][0]["content"])
         self.assertIn("帮我看看", plain["elements"][1]["content"])
 
+    def test_an_answer_the_card_gave_by_itself_says_the_mode_that_gave_it(self):
+        from covey.core import night_auto_advance, turn_source
+
+        source = turn_source.stamp(turn_source.ANSWER_FOR, asserted_by=turn_source.PARTY_BRIDGE, origin={"question": "tok1"})
+        shown = "用户补充回答：\n验收：确认结束吗？\n确认"
+        with tempfile.TemporaryDirectory() as temp:
+            for mode, verb in ((night_auto_advance.BUSY, "忙碌托管自动推进"), (night_auto_advance.NIGHT, "夜间自动推进"),
+                               (None, "夜间自动推进")):  # A card stamped before the modes: the night's.
+                stamp = {"at": 1.0, "wait": 600, "until": 2.0, **({"mode": mode} if mode else {})}
+                write_json(Path(temp) / "questions" / "tok1.json",
+                           {"questions": [{"question": "验收：确认结束吗？"}], night_auto_advance.RECORD: stamp})
+                block = answer_cards.asked(Path(temp), {"user_text": shown, "message_id": "answer-tok1",
+                                                        turn_source.FIELD: source})
+                head = block["header"]["title"]["content"].split("\n")[0]
+                with self.subTest(mode=mode):
+                    self.assertIn(verb, head)
+                    self.assertEqual("忙碌托管" in head, mode == night_auto_advance.BUSY)
+
 
 
 class AskLinkRulesTest(unittest.TestCase):

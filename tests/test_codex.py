@@ -452,6 +452,19 @@ class CodexVerifiedReplyTests(CodexRunCase):
         self.assertIsNotNone(result.public_reply)
         self.assertFalse(result.outcome.resume_allowed)
 
+    def test_a_completed_turn_stays_completed_when_close_had_to_stop_the_app_server(self):
+        rpc = FakeRpc([finished()], exit_code=-15)  # SIGTERM: our close's, past its grace.
+        close = rpc.close
+
+        def stopping_close():
+            rpc.stopped = True
+            return close()
+        rpc.close = stopping_close
+        result = self.run_rpc(rpc)
+        self.assertEqual((result.outcome.status, result.outcome.error_code), ("completed", ""))
+        self.assertTrue(result.outcome.cleanup_confirmed)
+        self.assertTrue(result.outcome.delivery_authorized)
+
     def test_cancel_after_verified_reply_keeps_stopped_fact(self):
         def save(reply):
             self.saved.append(reply)
@@ -721,6 +734,17 @@ for line in sys.stdin:
                 time.sleep(0.05)
             else:
                 self.fail("the app server's child outlived close()")
+
+    def test_close_says_whether_it_had_to_stop_the_app_server(self):
+        lingering = AppServer([sys.executable, "-c", "import time;time.sleep(60)"], Path.cwd(), os.environ.copy())
+        lingering.CLOSE_GRACE = 0.3
+        self.assertTrue(lingering.close())
+        self.assertTrue(lingering.stopped)
+        self.assertLess(lingering.process.returncode, 0)
+        failing = AppServer([sys.executable, "-c", "import sys;sys.stdin.read();sys.exit(3)"], Path.cwd(), os.environ.copy())
+        self.assertTrue(failing.close())
+        self.assertFalse(failing.stopped)  # It left by itself, with an error of its own.
+        self.assertEqual(failing.process.returncode, 3)
 
     def test_transport_exit_unblocks_pending_request_without_replay(self):
         rpc = AppServer([sys.executable, "-c", "import sys;sys.stdin.readline()"], Path.cwd(), os.environ.copy())
