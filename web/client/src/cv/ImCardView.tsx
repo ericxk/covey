@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import {
   ChevronDown,
+  ChevronRight,
   ExternalLink,
   FileText,
   Image as ImageIcon,
@@ -376,20 +377,24 @@ const SUMMARY_VARIANT_LABELS: Readonly<Record<ImSummaryCard['variant'], string>>
   forward: '聊天记录',
 };
 
-export const ImSummaryCardView: React.FC<{ card: ImSummaryCard }> = ({ card }) => {
+export const ImSummaryCardView: React.FC<{
+  card: ImSummaryCard;
+  onOpenForward?: () => void;
+}> = ({ card, onOpenForward }) => {
   const [openPreview, setOpenPreview] = useState<boolean>(false);
   const previews = card.previews ?? [];
 
-  // 合并转发单卡：308px 宽 + 左侧 2px 金色竖条 + 摘要预览（默认 4 条，可原地展开）
+  // 合并转发单卡：308px 宽 + 左侧 2px 金色竖条 + 摘要预览；声明 merge_forward_detail 时点击打开 480px 递归弹窗，否则回落原地展开
   if (card.variant === 'forward') {
-    const shown = openPreview ? previews : previews.slice(0, 4);
+    const canOpenModal: boolean = Boolean(onOpenForward);
+    const shown = !canOpenModal && openPreview ? previews : previews.slice(0, 4);
     const metaText: string =
       card.subtitle || (card.count && card.count > 0 ? `共 ${card.count} 条聊天记录` : '');
     const mainBody = (
       <>
         <div className="im-fwd-head">
           <div className="im-fwd-title">{card.title}</div>
-          {card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
+          {!canOpenModal && card.url ? <ExternalLink className="im-sum-ext" aria-hidden="true" /> : null}
         </div>
         {shown.length > 0 ? (
           <div className="im-fwd-previews">
@@ -405,6 +410,33 @@ export const ImSummaryCardView: React.FC<{ card: ImSummaryCard }> = ({ card }) =
         ) : null}
       </>
     );
+    if (canOpenModal) {
+      return (
+        <div
+          className="im-sum-card is-forward is-interactive"
+          data-testid="im-summary-card"
+        >
+          <button
+            type="button"
+            className="im-fwd-trigger"
+            data-testid="im-forward-card-open"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenForward?.();
+            }}
+          >
+            <div className="im-fwd-body">{mainBody}</div>
+            <div className="im-fwd-foot">
+              <span className="im-fwd-count">{metaText || '聊天记录'}</span>
+              <span className="im-fwd-more-hint short">
+                <span>查看详情</span>
+                <ChevronRight aria-hidden="true" />
+              </span>
+            </div>
+          </button>
+        </div>
+      );
+    }
     const hasFoot: boolean = previews.length > 4 || Boolean(metaText && shown.length > 0);
     return (
       <div className="im-sum-card is-forward" data-testid="im-summary-card">

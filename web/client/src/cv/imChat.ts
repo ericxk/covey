@@ -39,6 +39,12 @@ export const IM_SEARCH_REMOTE_DEBOUNCE_MS = 350;
 export const IM_SEARCH_DEBOUNCE_MS = IM_SEARCH_PLUGIN_DEBOUNCE_MS;
 export const IM_MEMBER_CACHE_TTL_MS = 5 * 60 * 1000;
 export const IM_MERGE_WINDOW_SEC = 300;
+export const IM_EMOJI_KEYS_MAX = 64;
+export const IM_READ_STATE_MSGS_MAX = 50;
+export const IM_FORWARD_MSGS_MAX = 50;
+export const IM_FORWARD_TARGETS_MAX = 10;
+export const IM_FORWARD_COMMENT_MAX_CHARS = 1000;
+export const IM_EDIT_TEXT_MAX_BYTES = 12 * 1024;
 
 export const CLIENT_MSG_ID_RE = /^cvm_[0-9a-f]{24}$/u;
 
@@ -255,6 +261,7 @@ export interface ImSearchMessageHit {
   senderName: string;
   snippet: string;
   pos?: number;
+  threadId?: string;
   createdAt: number | string;
   openUrl: string | null;
   matchSource?: 'local' | 'remote';
@@ -280,6 +287,31 @@ export interface ImReplyRef {
 }
 
 export type ImLocalSendState = 'sending' | 'sent' | 'not_sent' | 'uncertain';
+
+export interface ImReadState {
+  readCount: number;
+  unreadCount: number;
+  totalCount?: number;
+  allRead?: boolean;
+  readUsers?: ImReadUser[];
+  unreadUsers?: ImReadUser[];
+}
+
+export interface ImMessageReadState extends ImReadState {
+  msgId: string;
+}
+
+export interface ImReadUser {
+  id: string;
+  name: string;
+  avatarKey: string;
+}
+
+export interface ImEmojiAsset {
+  key: string;
+  imageId: string;
+  label?: string;
+}
 
 export interface ImMessage {
   msgId: string;
@@ -310,6 +342,9 @@ export interface ImMessage {
   linkCards?: ImSummaryCard[];
   richBlocks?: ImRichBlock[];
   reactions?: ImReaction[];
+  readState?: ImReadState;
+  canEdit?: boolean;
+  canRecall?: boolean;
   isEdited?: boolean;
   createdAt: number | string;
   updatedAt?: number | string;
@@ -1228,6 +1263,26 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
   return out;
 }
 
+function normalizeReadState(raw: unknown): ImReadState | undefined {
+  const o = asObj(raw);
+  const rc = asNum(o.read_count);
+  const uc = asNum(o.unread_count);
+  if (rc === undefined || uc === undefined || !Number.isInteger(rc) || !Number.isInteger(uc) || rc < 0 || uc < 0) {
+    return undefined;
+  }
+  const tc = asNum(o.total_count);
+  const readUsers = Array.isArray(o.read_users) ? normalizeReadUsers(o.read_users) : undefined;
+  const unreadUsers = Array.isArray(o.unread_users) ? normalizeReadUsers(o.unread_users) : undefined;
+  return {
+    readCount: rc,
+    unreadCount: uc,
+    ...(tc !== undefined && Number.isInteger(tc) && tc >= 0 ? { totalCount: tc } : {}),
+    ...(typeof o.all_read === 'boolean' ? { allRead: o.all_read } : {}),
+    ...(readUsers ? { readUsers } : {}),
+    ...(unreadUsers ? { unreadUsers } : {}),
+  };
+}
+
 function normalizeMessage(raw: unknown): ImMessage | null {
   const o = asObj(raw);
   const msgId: string = asStr(o.msg_id);
@@ -1252,8 +1307,11 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const linkCards = normalizeLinkCards(o.link_cards);
   const richBlocks = normalizeRichBlocks(o.rich_blocks);
   const reactions = normalizeReactions(o.reactions);
+  const readState = normalizeReadState(o.read_state);
+  const canEdit: boolean | undefined = typeof o.can_edit === 'boolean' ? o.can_edit : undefined;
+  const canRecall: boolean | undefined = typeof o.can_recall === 'boolean' ? o.can_recall : undefined;
   const isEdited: boolean = o.is_edited === true;
-  const pos = asNum(o.pos);
+  const pos = asNum(o.pos) ?? asNum(o.position);
   const threadPos = asNum(o.thread_pos);
   const rawThreadMsgType = asNum(o.thread_msg_type);
   const threadMsgType: 0 | 1 | 2 | undefined =
@@ -1305,6 +1363,9 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     ...(linkCards.length ? { linkCards } : {}),
     ...(richBlocks.length ? { richBlocks } : {}),
     ...(reactions.length ? { reactions } : {}),
+    ...(readState ? { readState } : {}),
+    ...(canEdit !== undefined ? { canEdit } : {}),
+    ...(canRecall !== undefined ? { canRecall } : {}),
     ...(isEdited ? { isEdited: true } : {}),
     createdAt: asTs(o.created_at),
     ...(o.updated_at !== undefined ? { updatedAt: asTs(o.updated_at) } : {}),
@@ -2045,8 +2106,9 @@ export function parseImSearchResult(raw: PluginWorkbenchRpcResult | undefined): 
     const chatType: ImSearchMessageHit['chatType'] =
       rawChatType === 'dm' || rawChatType === 'topic' ? rawChatType : 'group';
     const chatTitle: string = asStr(o.chat_title) || asStr(o.chat_name) || chatId;
-    const rawMatch = asStr(o.match_source);
-    const rawPos = asNum(o.pos);
+    const rawMatch = asStr(o.source) || asStr(o.match_source);
+    const rawPos = asNum(o.position) ?? asNum(o.pos);
+    const hitThreadId: string = asStr(o.thread_id) || asStr(o.threadId);
     messages.push({
       msgId: msgId || dedupeKey,
       chatId,
@@ -2057,6 +2119,7 @@ export function parseImSearchResult(raw: PluginWorkbenchRpcResult | undefined): 
       senderName: asStr(o.sender_name) || asStr(senderObj.name),
       snippet: snippet.length > 220 ? `${snippet.slice(0, 219)}…` : snippet,
       ...(rawPos !== undefined && rawPos > 0 ? { pos: Math.floor(rawPos) } : {}),
+      ...(hitThreadId ? { threadId: hitThreadId } : {}),
       createdAt: asTs(o.created_at),
       openUrl: safeHttpsUrl(asStr(o.open_url)),
       ...(rawMatch === 'local' || rawMatch === 'remote' ? { matchSource: rawMatch } : {}),
@@ -2255,6 +2318,24 @@ function claimedLocals(existing: readonly ImMessage[], incoming: readonly ImMess
  * - append：增量新消息追加到末尾，同 msgId 的就地更新；
  * 三种都会先把服务端已经带回来的本地临时气泡删掉，避免“我”和本人姓名两条一样的气泡。
  */
+/** 服务端重拉消息未带 read_state 时，保留本地已通过 im_read_state 补齐的已读状态，避免已读绿环闪烁 */
+function preserveKnownReadState(
+  existing: readonly ImMessage[],
+  incoming: readonly ImMessage[],
+): ImMessage[] {
+  if (!existing.length || !incoming.length) return [...incoming];
+  const prevById = new Map<string, ImReadState>();
+  for (const m of existing) {
+    if (m.readState && !m.deleted) prevById.set(m.msgId, m.readState);
+  }
+  if (!prevById.size) return [...incoming];
+  return incoming.map((m: ImMessage) => {
+    if (m.deleted || m.readState) return m;
+    const known = prevById.get(m.msgId);
+    return known ? { ...m, readState: known } : m;
+  });
+}
+
 export function mergeMessages(
   existing: readonly ImMessage[],
   incoming: readonly ImMessage[],
@@ -2265,18 +2346,19 @@ export function mergeMessages(
     const older: ImMessage[] = incoming.filter((m: ImMessage) => !existingIds.has(m.msgId));
     return orderMessages([...older, ...existing]);
   }
-  const claimed: Set<string> = claimedLocals(existing, incoming);
+  const safeIncoming: ImMessage[] = preserveKnownReadState(existing, incoming);
+  const claimed: Set<string> = claimedLocals(existing, safeIncoming);
   const kept: ImMessage[] = existing.filter((m: ImMessage) => !claimed.has(m.msgId));
   if (mode === 'replace') {
-    const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
+    const incomingIds = new Set<string>(safeIncoming.map((m: ImMessage) => m.msgId));
     const localKeep: ImMessage[] = kept.filter((m: ImMessage) => m.localStatus && !incomingIds.has(m.msgId));
-    return orderMessages(dedupeOrdered([...incoming, ...localKeep]));
+    return orderMessages(dedupeOrdered([...safeIncoming, ...localKeep]));
   }
-  if (!incoming.length) return kept;
-  const incomingById = new Map<string, ImMessage>(incoming.map((m: ImMessage) => [m.msgId, m]));
+  if (!safeIncoming.length) return kept;
+  const incomingById = new Map<string, ImMessage>(safeIncoming.map((m: ImMessage) => [m.msgId, m]));
   const updated: ImMessage[] = kept.map((m: ImMessage) => incomingById.get(m.msgId) ?? m);
   const seen = new Set<string>(updated.map((m: ImMessage) => m.msgId));
-  const fresh: ImMessage[] = incoming.filter((m: ImMessage) => !seen.has(m.msgId));
+  const fresh: ImMessage[] = safeIncoming.filter((m: ImMessage) => !seen.has(m.msgId));
   // 新消息插到本地临时气泡前面：没认领的临时气泡始终贴在最下面
   return orderMessages([...updated, ...fresh]);
 }
@@ -2290,14 +2372,15 @@ export function mergeRefresh(
   latest: readonly ImMessage[],
 ): { messages: ImMessage[]; keptOlder: boolean } {
   if (!latest.length) return { messages: [...cached], keptOlder: true };
-  const claimed: Set<string> = claimedLocals(cached, latest);
+  const safeLatest: ImMessage[] = preserveKnownReadState(cached, latest);
+  const claimed: Set<string> = claimedLocals(cached, safeLatest);
   const kept: ImMessage[] = cached.filter((m: ImMessage) => !claimed.has(m.msgId));
   const locals: ImMessage[] = kept.filter((m: ImMessage) => Boolean(m.localStatus));
   const server: ImMessage[] = kept.filter((m: ImMessage) => !m.localStatus);
-  const latestIds = new Set<string>(latest.map((m: ImMessage) => m.msgId));
+  const latestIds = new Set<string>(safeLatest.map((m: ImMessage) => m.msgId));
   const overlapAt: number = server.findIndex((m: ImMessage) => latestIds.has(m.msgId));
-  if (overlapAt === -1) return { messages: orderMessages(dedupeOrdered([...latest, ...locals])), keptOlder: false };
-  return { messages: orderMessages(dedupeOrdered([...server.slice(0, overlapAt), ...latest, ...locals])), keptOlder: true };
+  if (overlapAt === -1) return { messages: orderMessages(dedupeOrdered([...safeLatest, ...locals])), keptOlder: false };
+  return { messages: orderMessages(dedupeOrdered([...server.slice(0, overlapAt), ...safeLatest, ...locals])), keptOlder: true };
 }
 
 /**
@@ -2478,6 +2561,296 @@ export function parseImAvatarsResult(raw: PluginWorkbenchRpcResult | undefined):
   return { avatars, missing, error: null };
 }
 
+/** im_merge_forward 回执：递归展开合并转发里的子消息列表（支持 truncated / depth_limited 提示） */
+export function parseImMergeForwardResult(raw: PluginWorkbenchRpcResult | undefined): {
+  title: string;
+  messages: ImMessage[];
+  truncated: boolean;
+  depthLimited: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return { title: '', messages: [], truncated: false, depthLimited: false, error };
+  }
+  const messages: ImMessage[] = orderMessages(
+    (Array.isArray(raw?.messages) ? raw.messages : [])
+      .map(normalizeMessage)
+      .filter((m): m is ImMessage => m !== null),
+  );
+  return {
+    title: asStr(raw?.title),
+    messages,
+    truncated: raw?.truncated === true,
+    depthLimited: raw?.depth_limited === true,
+    error: null,
+  };
+}
+
+/** im_emojis 回执：官方小表情 key → 网页图片编号映射与缺失列表 */
+export function parseImEmojisResult(raw: PluginWorkbenchRpcResult | undefined): {
+  emojis: Map<string, ImEmojiAsset>;
+  missing: string[];
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  const emojis = new Map<string, ImEmojiAsset>();
+  if (error) return { emojis, missing: [], error };
+  const o = asObj(raw);
+  for (const item of Array.isArray(o.emojis) ? o.emojis : []) {
+    const row = asObj(item);
+    const key: string = asStr(row.key);
+    const imageId: string = asStr(row.image_id);
+    if (!key || !/^[0-9a-f]{16,64}$/u.test(imageId)) continue;
+    const label: string = asStr(row.label);
+    emojis.set(key, { key, imageId, ...(label ? { label } : {}) });
+  }
+  const missing: string[] = (Array.isArray(o.missing) ? o.missing : [])
+    .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0)
+    .map((k: string) => k.trim());
+  return { emojis, missing, error: null };
+}
+
+function normalizeReadUsers(raw: unknown): ImReadUser[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ImReadUser[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const o = asObj(item);
+    const id: string = asStr(o.id);
+    const name: string = asStr(o.name);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, name, avatarKey: asStr(o.avatar_key) });
+  }
+  return out;
+}
+
+/** im_read_state 回执：兼容批量已读计数（states）与单条消息已读/未读成员分页（read_users / unread_users） */
+export function parseImReadStateResult(raw: PluginWorkbenchRpcResult | undefined): {
+  states: ImMessageReadState[];
+  readUsers: ImReadUser[];
+  unreadUsers: ImReadUser[];
+  hasReadUsers: boolean;
+  hasUnreadUsers: boolean;
+  nextCursor: string;
+  hasMore: boolean;
+  truncated: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return {
+      states: [],
+      readUsers: [],
+      unreadUsers: [],
+      hasReadUsers: false,
+      hasUnreadUsers: false,
+      nextCursor: '',
+      hasMore: false,
+      truncated: false,
+      error,
+    };
+  }
+  const states: ImMessageReadState[] = [];
+  const seenMsg = new Set<string>();
+  for (const item of Array.isArray(raw?.states) ? raw.states : []) {
+    const o = asObj(item);
+    const msgId: string = asStr(o.msg_id);
+    const st = normalizeReadState(o);
+    if (!msgId || !st || seenMsg.has(msgId)) continue;
+    seenMsg.add(msgId);
+    states.push({ msgId, ...st });
+  }
+  const hasReadUsers: boolean = Array.isArray(raw?.read_users);
+  const hasUnreadUsers: boolean = Array.isArray(raw?.unread_users);
+  return {
+    states,
+    readUsers: normalizeReadUsers(raw?.read_users),
+    unreadUsers: normalizeReadUsers(raw?.unread_users),
+    hasReadUsers,
+    hasUnreadUsers,
+    nextCursor: asStr(raw?.next_cursor),
+    hasMore: raw?.has_more === true,
+    truncated: raw?.truncated === true,
+    error: null,
+  };
+}
+
+/** 将撤回/编辑/转发的边界错误码统一翻译为易懂大白话（优先保留含具体中文原因的服务端提示） */
+export function formatImWriteError(
+  action: 'recall' | 'edit' | 'forward',
+  errorCode: string,
+  rawText = '',
+): string {
+  const code: string = (errorCode || '').trim().toLowerCase();
+  const rawTrim: string = (rawText || '').trim();
+  const text: string = rawTrim === '请求暂时没成功' ? '' : rawTrim;
+  const hasCjk: boolean = /[\u4e00-\u9fff]/u.test(text);
+  const verb: string = action === 'recall' ? '撤回' : action === 'edit' ? '编辑' : '转发';
+
+  if (code === 'uncertain') {
+    if (hasCjk && text.includes('核对')) return text;
+    return `${verb}结果不确定，请去原会话核对后再操作，切勿盲目重试`;
+  }
+  if (code === 'not_own_message') {
+    return hasCjk ? text : `只能${verb}自己发出的消息`;
+  }
+  if (code === 'window_expired') {
+    return hasCjk ? text : `已超过 24 小时可${verb}时间，无法再${verb}`;
+  }
+  if (code === 'refused') {
+    return hasCjk ? text : `当前消息不支持${verb}，或已被对方会话拒绝`;
+  }
+  if (code === 'bad_request' || code === 'invalid_params') {
+    return hasCjk ? text : `${verb}内容或参数不符合要求，请调整后再试`;
+  }
+  if (hasCjk) return text;
+  if (text && !/^[a-z0-9_.-]+$/iu.test(text)) return text;
+  return action === 'forward' ? '转发失败，消息未发出，可调整后手动重发' : `消息未能${verb}`;
+}
+
+/** im_recall 回执：严守不确定态（timeout / error_code==='uncertain'）清晰提示，绝不自动重试 */
+export function parseImRecallResult(
+  raw: PluginWorkbenchRpcResult | undefined,
+  phase: 'done' | 'failed' | 'unsent' | 'timeout',
+  fallbackMessage = '',
+): {
+  ok: boolean;
+  uncertain: boolean;
+  msgId: string;
+  deleted: boolean;
+  error: ImRpcErrorInfo | null;
+} {
+  if (phase === 'unsent') {
+    return {
+      ok: false,
+      uncertain: false,
+      msgId: '',
+      deleted: false,
+      error: {
+        errorCode: 'network_unsent',
+        errorText: fallbackMessage || '撤回请求未发出，请检查网络后重试',
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  if (phase === 'timeout' || !raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      uncertain: true,
+      msgId: '',
+      deleted: false,
+      error: {
+        errorCode: 'uncertain',
+        errorText: formatImWriteError('recall', 'uncertain', fallbackMessage),
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  const err = extractRpcError(raw);
+  const ok: boolean = raw.ok === true && !err;
+  if (ok) {
+    return {
+      ok: true,
+      uncertain: false,
+      msgId: asStr(raw.msg_id),
+      deleted: raw.deleted !== false,
+      error: null,
+    };
+  }
+  const errorCode: string = err?.errorCode || 'recall_failed';
+  const isUncertain: boolean = errorCode === 'uncertain';
+  const rawErrText: string = asStr(raw.error_text) || fallbackMessage;
+  return {
+    ok: false,
+    uncertain: isUncertain,
+    msgId: asStr(raw.msg_id),
+    deleted: false,
+    error: {
+      ...(err ?? { missingScopes: [], reauthHint: '', isPermissionOrAuth: false }),
+      errorCode,
+      errorText: formatImWriteError('recall', errorCode, rawErrText),
+    },
+  };
+}
+
+/** im_edit 回执：返回更新后的消息或明确错误；不确定态提示去原会话核对，绝不自动重试 */
+export function parseImEditResult(
+  raw: PluginWorkbenchRpcResult | undefined,
+  phase: 'done' | 'failed' | 'unsent' | 'timeout',
+  fallbackMessage = '',
+): {
+  ok: boolean;
+  uncertain: boolean;
+  msgId: string;
+  isEdited: boolean;
+  message?: ImMessage;
+  error: ImRpcErrorInfo | null;
+} {
+  if (phase === 'unsent') {
+    return {
+      ok: false,
+      uncertain: false,
+      msgId: '',
+      isEdited: false,
+      error: {
+        errorCode: 'network_unsent',
+        errorText: fallbackMessage || '编辑请求未发出，请检查网络后重试',
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  if (phase === 'timeout' || !raw || typeof raw !== 'object') {
+    return {
+      ok: false,
+      uncertain: true,
+      msgId: '',
+      isEdited: false,
+      error: {
+        errorCode: 'uncertain',
+        errorText: formatImWriteError('edit', 'uncertain', fallbackMessage),
+        missingScopes: [],
+        reauthHint: '',
+        isPermissionOrAuth: false,
+      },
+    };
+  }
+  const err = extractRpcError(raw);
+  const ok: boolean = raw.ok === true && !err;
+  if (ok) {
+    const editedMsg = raw.message ? normalizeMessage(raw.message) : null;
+    return {
+      ok: true,
+      uncertain: false,
+      msgId: asStr(raw.msg_id) || editedMsg?.msgId || '',
+      isEdited: raw.is_edited !== false,
+      ...(editedMsg ? { message: editedMsg } : {}),
+      error: null,
+    };
+  }
+  const errorCode: string = err?.errorCode || 'edit_failed';
+  const isUncertain: boolean = errorCode === 'uncertain';
+  const rawErrText: string = asStr(raw.error_text) || fallbackMessage;
+  return {
+    ok: false,
+    uncertain: isUncertain,
+    msgId: asStr(raw.msg_id),
+    isEdited: false,
+    error: {
+      ...(err ?? { missingScopes: [], reauthHint: '', isPermissionOrAuth: false }),
+      errorCode,
+      errorText: formatImWriteError('edit', errorCode, rawErrText),
+    },
+  };
+}
+
 const WEEKDAYS: readonly string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
 
 /** 会话列表右上角的时间：今天写时分，昨天写“昨天”，一周内写星期几，今年写几月几日，更早写年/月/日（上海时间） */
@@ -2560,11 +2933,37 @@ export class ImChatMemory {
   private readonly media = new Map<string, ImMediaImage>();
   private readonly avatars = new Map<string, string>();
   private readonly avatarListeners = new Map<string, Set<() => void>>();
+  private readonly emojis = new Map<string, ImEmojiAsset>();
+  private readonly emojiListeners = new Map<string, Set<() => void>>();
 
   private emitAvatar(fullKey: string): void {
     const subs = this.avatarListeners.get(fullKey);
     if (!subs) return;
     for (const fn of Array.from(subs)) fn();
+  }
+
+  private emitEmoji(fullKey: string): void {
+    const subs = this.emojiListeners.get(fullKey);
+    if (!subs) return;
+    for (const fn of Array.from(subs)) fn();
+  }
+
+  /** 按具体 (scopeKey, emojiKey) 细粒度订阅官方小表情图片编号变化，单表情到达只重绘对应节点 */
+  subscribeEmoji(scopeKey: string, emojiKey: string, listener: () => void): () => void {
+    if (!scopeKey || !emojiKey) return () => undefined;
+    const fullKey = `${scopeKey}\n${emojiKey}`;
+    let subs = this.emojiListeners.get(fullKey);
+    if (!subs) {
+      subs = new Set();
+      this.emojiListeners.set(fullKey, subs);
+    }
+    subs.add(listener);
+    return () => {
+      const cur = this.emojiListeners.get(fullKey);
+      if (!cur) return;
+      cur.delete(listener);
+      if (cur.size === 0) this.emojiListeners.delete(fullKey);
+    };
   }
 
   /** 按具体 (scopeKey, avatarKey) 细粒度订阅头像编号变化，单头像到达只重绘对应头像节点 */
@@ -2676,6 +3075,27 @@ export class ImChatMemory {
     return this.avatars.get(`${scopeKey}\n${avatarKey}`);
   }
 
+  /** 官方表情 key 换到的网页图片编号（跨会话切回直接命中前端内存缓存不重复拉） */
+  emoji(scopeKey: string, emojiKey: string): ImEmojiAsset | undefined {
+    return this.emojis.get(`${scopeKey}\n${emojiKey}`);
+  }
+
+  putEmoji(scopeKey: string, asset: ImEmojiAsset): void {
+    const key = `${scopeKey}\n${asset.key}`;
+    const prev = this.emojis.get(key);
+    this.emojis.delete(key);
+    this.emojis.set(key, asset);
+    let evictedKey: string | undefined;
+    while (this.emojis.size > IM_MEDIA_CACHE_MAX) {
+      const oldest: string | undefined = this.emojis.keys().next().value;
+      if (oldest === undefined) break;
+      this.emojis.delete(oldest);
+      evictedKey = oldest;
+    }
+    if (!prev || prev.imageId !== asset.imageId || prev.label !== asset.label) this.emitEmoji(key);
+    if (evictedKey && evictedKey !== key) this.emitEmoji(evictedKey);
+  }
+
   putAvatar(scopeKey: string, avatarKey: string, imageId: string): void {
     const key = `${scopeKey}\n${avatarKey}`;
     const prev = this.avatars.get(key);
@@ -2765,6 +3185,9 @@ export class ImChatMemory {
       const prevKeys = Array.from(this.avatars.keys());
       this.avatars.clear();
       for (const k of prevKeys) this.emitAvatar(k);
+      const prevEmojis = Array.from(this.emojis.keys());
+      this.emojis.clear();
+      for (const k of prevEmojis) this.emitEmoji(k);
       return;
     }
     const marker = `${opts.pluginId}/`;
@@ -2790,12 +3213,18 @@ export class ImChatMemory {
         this.emitAvatar(k);
       }
     }
+    for (const k of Array.from(this.emojis.keys())) {
+      if (matchKey(k)) {
+        this.emojis.delete(k);
+        this.emitEmoji(k);
+      }
+    }
   }
 }
 
 export const imChatMemory = new ImChatMemory();
 
-function utf8ByteLength(text: string): number {
+export function utf8ByteLength(text: string): number {
   if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).length;
   return text.length * 2;
 }
@@ -2846,10 +3275,13 @@ export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
           }
         : {}),
       threadId: m.threadId,
+      ...(m.pos !== undefined ? { pos: m.pos } : {}),
       ...(m.threadPos !== undefined ? { threadPos: m.threadPos } : {}),
       ...(m.threadMsgType !== undefined ? { threadMsgType: m.threadMsgType } : {}),
+      ...(m.isThreadRoot !== undefined ? { isThreadRoot: m.isThreadRoot } : {}),
       ...(m.replyCount !== undefined ? { replyCount: m.replyCount } : {}),
       ...(m.threadPreviewAvatars?.length ? { threadPreviewAvatars: m.threadPreviewAvatars.slice(0, 3) } : {}),
+      ...(m.threadPreview?.length ? { threadPreview: m.threadPreview.slice(-2) } : {}),
       ...(m.latestReplyTs !== undefined ? { latestReplyTs: m.latestReplyTs } : {}),
       ...(m.systemType !== undefined ? { systemType: m.systemType } : {}),
       attachments: m.attachments.slice(0, 9).map((a: ImAttachment) => ({
@@ -2867,6 +3299,9 @@ export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
       ...(m.linkCards?.length ? { linkCards: m.linkCards.slice(0, 4) } : {}),
       ...(m.richBlocks?.length ? { richBlocks: m.richBlocks.slice(0, 40) } : {}),
       ...(m.reactions?.length ? { reactions: m.reactions.slice(0, 16) } : {}),
+      ...(m.readState ? { readState: m.readState } : {}),
+      ...(m.canEdit !== undefined ? { canEdit: m.canEdit } : {}),
+      ...(m.canRecall !== undefined ? { canRecall: m.canRecall } : {}),
       ...(m.isEdited ? { isEdited: true } : {}),
       createdAt: m.createdAt,
       ...(m.updatedAt !== undefined ? { updatedAt: m.updatedAt } : {}),
@@ -4287,6 +4722,216 @@ export function collectMessagesImageRefs(messages: readonly ImMessage[]): ImGall
         });
       }
     }
+  }
+  return out;
+}
+
+/** 收集一组消息中全部表情回应 key 与富文本 emotion 片段 key（去重保序，过滤空串与超长键） */
+export function collectMessageEmojiKeys(messages: readonly ImMessage[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined): void => {
+    const k: string = (raw ?? '').trim();
+    if (!k || k.length > 128 || seen.has(k)) return;
+    seen.add(k);
+    out.push(k);
+  };
+  for (const m of messages) {
+    if (m.deleted) continue;
+    if (m.reactions?.length) {
+      for (const r of m.reactions) add(r.key);
+    }
+    if (m.richBlocks?.length) {
+      for (const blk of m.richBlocks) {
+        if ('spans' in blk && Array.isArray(blk.spans)) {
+          for (const sp of blk.spans) {
+            if (sp.type === 'emotion') add(sp.key);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
+export type ImReadRingKind = 'unread' | 'partial' | 'all';
+
+export interface ImReadRingInfo {
+  kind: ImReadRingKind;
+  readCount: number;
+  unreadCount: number;
+  totalCount: number;
+  ratio: number;
+}
+
+/** 归一化自己发出消息的三态已读环数据（未读灰圈 / 部分已读绿扇形饼环 / 全读绿圈对勾） */
+export function classifyReadState(state: ImReadState | undefined): ImReadRingInfo | null {
+  if (!state) return null;
+  const readCount: number = Math.max(0, Math.floor(state.readCount));
+  const unreadCount: number = Math.max(0, Math.floor(state.unreadCount));
+  const totalCount: number = Math.max(state.totalCount ?? 0, readCount + unreadCount);
+  if (state.allRead === true || (unreadCount === 0 && readCount > 0)) {
+    return { kind: 'all', readCount, unreadCount: 0, totalCount: Math.max(totalCount, readCount), ratio: 1 };
+  }
+  if (readCount === 0) {
+    return { kind: 'unread', readCount: 0, unreadCount, totalCount, ratio: 0 };
+  }
+  const denom: number = Math.max(1, totalCount);
+  const ratio: number = Math.min(0.99, Math.max(0.01, readCount / denom));
+  return { kind: 'partial', readCount, unreadCount, totalCount, ratio };
+}
+
+/** 判断某条本人消息是否允许展示「撤回」入口：绝不对他人消息、已撤回或本地未落定消息露出 */
+export function canRecallOwnMessage(
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canRecall'>,
+  capEnabled: boolean,
+  hasExplicitFlags = false,
+): boolean {
+  if (!capEnabled || !m.sender.isSelf || m.deleted || m.localStatus) return false;
+  if (m.canRecall === false) return false;
+  if (m.canRecall === true) return true;
+  return !hasExplicitFlags;
+}
+
+/** 判断某条本人消息是否允许展示「编辑」入口：绝不对他人消息、卡片、合并转发、已撤回或本地未落定消息露出 */
+export function canEditOwnMessage(
+  m: Pick<ImMessage, 'sender' | 'deleted' | 'localStatus' | 'canEdit' | 'card' | 'summaryCard' | 'text' | 'richBlocks'>,
+  capEnabled: boolean,
+  hasExplicitFlags = false,
+): boolean {
+  if (!capEnabled || !m.sender.isSelf || m.deleted || m.localStatus) return false;
+  if (m.canEdit === false) return false;
+  if (m.card || m.summaryCard) return false;
+  if (m.canEdit === true) return true;
+  if (hasExplicitFlags) return false;
+  return Boolean(m.text.trim() || (m.richBlocks && m.richBlocks.length > 0));
+}
+
+/** 从消息中提取可编辑的纯文本初始值（普通正文优先，富文本回落串联 spans） */
+export function extractEditableMessageText(m: Pick<ImMessage, 'text' | 'richBlocks'>): string {
+  if (m.text.trim()) return m.text;
+  if (!m.richBlocks?.length) return '';
+  const lines: string[] = [];
+  for (const b of m.richBlocks) {
+    if (b.type === 'code_block') {
+      lines.push(b.code);
+    } else if ('spans' in b) {
+      const line = b.spans
+        .map((sp) => {
+          if (sp.type === 'at') return sp.isAll ? '@所有人' : `@${sp.name}`;
+          if (sp.type === 'emotion') return sp.emoji || `[${sp.label || sp.key}]`;
+          if (sp.type === 'link') return sp.text || sp.href;
+          return sp.text;
+        })
+        .join('');
+      if (line) lines.push(line);
+    }
+  }
+  return lines.join('\n').trim();
+}
+
+/** 原地更新已撤回消息，清除正文/卡片/附件并切至已撤回态 */
+export function applyMessageRecalled(messages: readonly ImMessage[], msgId: string): ImMessage[] {
+  let changed = false;
+  const next = messages.map((m: ImMessage) => {
+    if (m.msgId !== msgId) return m;
+    changed = true;
+    return {
+      ...m,
+      deleted: true,
+      text: '',
+      attachments: [],
+      card: undefined,
+      summaryCard: undefined,
+      linkCards: undefined,
+      richBlocks: undefined,
+      reactions: undefined,
+      canEdit: false,
+      canRecall: false,
+    };
+  });
+  return changed ? next : [...messages];
+}
+
+/** 原地更新已编辑消息：优先采信服务端返回的标准化消息，否则按提交正文刷新并标 isEdited */
+export function applyMessageEdited(
+  messages: readonly ImMessage[],
+  msgId: string,
+  text: string,
+  mentions: readonly PluginImMention[] = [],
+  serverMsg?: ImMessage,
+): ImMessage[] {
+  let changed = false;
+  const next = messages.map((m: ImMessage) => {
+    if (m.msgId !== msgId) return m;
+    changed = true;
+    if (serverMsg) {
+      return {
+        ...serverMsg,
+        isEdited: true,
+        ...(serverMsg.pos === undefined && m.pos !== undefined ? { pos: m.pos } : {}),
+        ...(serverMsg.readState === undefined && m.readState !== undefined ? { readState: m.readState } : {}),
+      };
+    }
+    return {
+      ...m,
+      text,
+      mentions: [...mentions],
+      richBlocks: undefined,
+      isEdited: true,
+    };
+  });
+  return changed ? next : [...messages];
+}
+
+/** 批量合并 im_read_state 拉回的已读人数至消息流（仅就地替换发生变化的条目） */
+export function applyReadStatesToMessages(
+  messages: readonly ImMessage[],
+  states: readonly ImMessageReadState[],
+): ImMessage[] {
+  if (!states.length) return [...messages];
+  const byId = new Map<string, ImReadState>();
+  for (const st of states) {
+    byId.set(st.msgId, {
+      readCount: st.readCount,
+      unreadCount: st.unreadCount,
+      ...(st.totalCount !== undefined ? { totalCount: st.totalCount } : {}),
+      ...(st.allRead !== undefined ? { allRead: st.allRead } : {}),
+    });
+  }
+  let changed = false;
+  const next = messages.map((m: ImMessage) => {
+    const incoming = byId.get(m.msgId);
+    if (!incoming) return m;
+    const prev = m.readState;
+    if (
+      prev
+      && prev.readCount === incoming.readCount
+      && prev.unreadCount === incoming.unreadCount
+      && prev.totalCount === incoming.totalCount
+      && prev.allRead === incoming.allRead
+    ) {
+      return m;
+    }
+    changed = true;
+    return { ...m, readState: incoming };
+  });
+  return changed ? next : [...messages];
+}
+
+/** 筛选当前会话可见近期本人消息中需要批量查询已读状态的 msg_id（最多 50 条，已全读不再重复查） */
+export function selectReadStatePollIds(
+  messages: readonly ImMessage[],
+  limit: number = IM_READ_STATE_MSGS_MAX,
+): string[] {
+  const cap: number = Math.max(1, Math.min(IM_READ_STATE_MSGS_MAX, Math.floor(limit)));
+  const out: string[] = [];
+  for (let i = messages.length - 1; i >= 0 && out.length < cap; i -= 1) {
+    const m = messages[i];
+    if (!m.sender.isSelf || m.deleted || m.localStatus || isSystemMessage(m)) continue;
+    const ring = classifyReadState(m.readState);
+    if (ring?.kind === 'all') continue;
+    out.push(m.msgId);
   }
   return out;
 }

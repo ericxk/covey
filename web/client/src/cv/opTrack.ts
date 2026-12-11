@@ -107,10 +107,16 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'im_members',
   'im_media',
   'im_avatars',
+  'im_merge_forward',
+  'im_emojis',
+  'im_read_state',
   'workbench_view',
   'im_send',
   'im_reply',
   'im_mark_read',
+  'im_forward',
+  'im_recall',
+  'im_edit',
   'workbench_action',
 ]);
 

@@ -597,6 +597,7 @@ test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式�
     'imChat.ts',
     'imImagePrep.ts',
     'ImCardView.tsx',
+    'ImInteractions.tsx',
     'useImChat.ts',
     'ImChatApp.tsx',
     'WorkbenchAppPage.tsx',
@@ -1945,4 +1946,237 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
   const searchBlock = hookSrc.slice(hookSrc.indexOf('const executeChatSearch'), hookSrc.indexOf('const clearChatSearch'));
   assert.ok(searchBlock.includes('chat_id: chatId'), '当前会话内搜索调用 im_search 须携带 chat_id');
   assert.equal(searchBlock.includes('scope:'), false, '调用 im_search 严禁传白名单之外的 scope 字段');
+});
+
+test('聊天区二批：合并转发递归弹窗、官方小表情批查、远端搜索话题跳转、14px 三态已读环与转发/撤回/编辑守卫', () => {
+  // 1) im_merge_forward：递归子消息、嵌套转发卡与 truncated / depth_limited 标记
+  const mf = IM.parseImMergeForwardResult({
+    title: '项目周会聊天记录',
+    truncated: true,
+    depth_limited: true,
+    messages: [
+      {
+        msg_id: 'mf_m2',
+        sender: { id: 'u2', name: '张骞', kind: 'user' },
+        msg_type: 'merge_forward',
+        text: '[合并转发]',
+        summary_card: {
+          variant: 'forward',
+          title: '二级嵌套记录',
+          count: 2,
+          previews: [{ sender: '林可', text: '内层消息' }],
+        },
+        created_at: 1_796_300_200,
+      },
+      {
+        msg_id: 'mf_m1',
+        sender: { id: 'u1', name: '林可', kind: 'user' },
+        msg_type: 'post',
+        text: '先看下这条富文本',
+        rich_blocks: [
+          { type: 'paragraph', spans: [{ type: 'text', text: '进度正常 ' }, { type: 'emotion', key: 'OK', emoji: '👌', label: '好的' }] },
+        ],
+        created_at: 1_796_300_100,
+      },
+    ],
+  });
+  assert.equal(mf.error, null);
+  assert.equal(mf.title, '项目周会聊天记录');
+  assert.equal(mf.truncated, true);
+  assert.equal(mf.depthLimited, true);
+  assert.deepEqual(mf.messages.map((m) => m.msgId), ['mf_m1', 'mf_m2'], '合并转发子消息应按时间从旧到新排');
+  assert.equal(mf.messages[1].summaryCard?.variant, 'forward');
+
+  // 2) im_emojis + collectMessageEmojiKeys + ImChatMemory 表情内存缓存与细粒度订阅
+  const emojiKeys = IM.collectMessageEmojiKeys([
+    ...mf.messages,
+    {
+      ...mf.messages[0],
+      msgId: 'mf_m3',
+      reactions: [
+        { key: 'THUMBSUP', emoji: '👍', label: '赞', count: 2, isSelf: false, users: ['林可', '张骞'] },
+        { key: 'OK', emoji: '👌', label: '好的', count: 1, isSelf: true, users: ['陈川'] },
+      ],
+    },
+  ]);
+  assert.deepEqual(emojiKeys, ['OK', 'THUMBSUP'], '正文 emotion 与反应胶囊 key 去重保序收集');
+
+  const emRes = IM.parseImEmojisResult({
+    emojis: [
+      { key: 'OK', image_id: 'abcdef0123456789', label: '好的' },
+      { key: 'BAD', image_id: '../invalid' },
+    ],
+    missing: ['UNKNOWN_EMOJI'],
+  });
+  assert.equal(emRes.error, null);
+  assert.equal(emRes.emojis.get('OK')?.imageId, 'abcdef0123456789');
+  assert.equal(emRes.emojis.has('BAD'), false, '非法 image_id 必须过滤');
+  assert.deepEqual(emRes.missing, ['UNKNOWN_EMOJI']);
+
+  const mem = new IM.ImChatMemory();
+  let emoNotified = 0;
+  const unsub = mem.subscribeEmoji('app1', 'OK', () => { emoNotified += 1; });
+  mem.putEmoji('app1', { key: 'OK', imageId: 'abcdef0123456789', label: '好的' });
+  assert.equal(emoNotified, 1);
+  assert.equal(mem.emoji('app1', 'OK')?.imageId, 'abcdef0123456789');
+  assert.equal(mem.emoji('app2', 'OK'), undefined, '表情缓存按应用隔离');
+  unsub();
+
+  // 3) 远端历史搜索：兼容 position/pos、chat_title/chat_name、source 与 thread_id
+  const searchRes = IM.parseImSearchResult({
+    messages: [
+      {
+        msg_id: 'h1',
+        chat_id: 'c_grp',
+        chat_name: '核心研发群',
+        chat_type: 'group',
+        sender_name: '林可',
+        snippet: '远端历史话题回复命中',
+        position: 420,
+        thread_id: 'th_420',
+        source: 'remote',
+        created_at: 1_796_300_000,
+      },
+      {
+        msg_id: 'h2',
+        chat_id: 'c_grp',
+        chat_title: '核心研发群',
+        chat_type: 'group',
+        sender_name: '张骞',
+        snippet: '本地命中记录',
+        pos: 425,
+        source: 'local',
+        created_at: 1_796_300_050,
+      },
+    ],
+  });
+  assert.equal(searchRes.messages.length, 2);
+  assert.equal(searchRes.messages[0].chatTitle, '核心研发群');
+  assert.equal(searchRes.messages[0].pos, 420);
+  assert.equal(searchRes.messages[0].threadId, 'th_420');
+  assert.equal(searchRes.messages[0].matchSource, 'remote');
+  assert.equal(searchRes.messages[1].pos, 425);
+  assert.equal(searchRes.messages[1].matchSource, 'local');
+
+  // 4) im_read_state：三态分类、批量只查自己未全读消息、群详情分页
+  assert.equal(IM.classifyReadState({ readCount: 0, unreadCount: 5, totalCount: 5, allRead: false })?.kind, 'unread');
+  const partial = IM.classifyReadState({ readCount: 2, unreadCount: 3, totalCount: 5, allRead: false });
+  assert.equal(partial?.kind, 'partial');
+  assert.ok(partial && partial.ratio > 0.39 && partial.ratio < 0.41);
+  assert.equal(IM.classifyReadState({ readCount: 5, unreadCount: 0, totalCount: 5, allRead: true })?.kind, 'all');
+
+  const rsParsed = IM.parseImReadStateResult({
+    states: [
+      { msg_id: 'm_self_1', read_count: 2, unread_count: 1, total_count: 3, all_read: false },
+    ],
+    read_users: [{ id: 'u1', name: '林可', avatar_key: 'av1' }],
+    unread_users: [{ id: 'u2', name: '张骞', avatar_key: 'av2' }],
+    has_more: true,
+    next_cursor: 'cur_2',
+  });
+  assert.equal(rsParsed.error, null);
+  assert.equal(rsParsed.states.length, 1);
+  assert.equal(rsParsed.readUsers[0].name, '林可');
+  assert.equal(rsParsed.unreadUsers[0].name, '张骞');
+  assert.equal(rsParsed.hasMore, true);
+  assert.equal(rsParsed.nextCursor, 'cur_2');
+
+  const mkMsg = (id, isSelf, extra = {}) => ({
+    msgId: id,
+    sender: { id: isSelf ? 'u_me' : 'u_other', name: isSelf ? '我' : '他人', kind: 'user', isSelf, avatarKey: '' },
+    msgType: 'text',
+    text: id,
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: 1_796_300_000,
+    deleted: false,
+    openUrl: null,
+    ...extra,
+  });
+  const pollIds = IM.selectReadStatePollIds([
+    mkMsg('other_1', false),
+    mkMsg('self_all', true, { readState: { readCount: 3, unreadCount: 0, allRead: true } }),
+    mkMsg('self_part', true, { readState: { readCount: 1, unreadCount: 2, allRead: false } }),
+    mkMsg('self_new', true),
+    mkMsg('self_deleted', true, { deleted: true }),
+    mkMsg('self_sending', true, { localStatus: 'sending' }),
+  ]);
+  assert.deepEqual(pollIds, ['self_new', 'self_part'], '只对本人已同步且未全读的消息从新到旧批量查已读');
+  const mergedRs = IM.applyReadStatesToMessages([mkMsg('self_new', true)], rsParsed.states.map((s) => ({ ...s, msgId: 'self_new' })));
+  assert.equal(mergedRs[0].readState?.readCount, 2);
+  const afterPoll = IM.mergeMessages(mergedRs, [mkMsg('self_new', true)], 'append');
+  assert.equal(afterPoll[0].readState?.readCount, 2, '轮询重拉不带 read_state 时应保留本地已查到的已读环状态');
+
+  // 5) 撤回与编辑守卫：绝不对他人消息放开 + 边界错误码大白话 + 不确定态不自动重试 + 原地刷新
+  assert.equal(IM.canRecallOwnMessage(mkMsg('o1', false, { canRecall: true }), true), false, '严禁对他人消息露出撤回');
+  assert.equal(IM.canEditOwnMessage(mkMsg('o1', false, { canEdit: true }), true), false, '严禁对他人消息露出编辑');
+  assert.equal(IM.canRecallOwnMessage(mkMsg('s1', true, { canRecall: false }), true), false);
+  assert.equal(IM.canEditOwnMessage(mkMsg('s1', true, { canEdit: false }), true), false);
+  assert.equal(IM.canRecallOwnMessage(mkMsg('s1', true), true), true);
+  assert.equal(IM.canEditOwnMessage(mkMsg('s1', true), true), true);
+
+  const recallExpired = IM.parseImRecallResult({ ok: false, error_code: 'window_expired' }, 'done');
+  assert.equal(recallExpired.ok, false);
+  assert.equal(recallExpired.uncertain, false);
+  assert.match(recallExpired.error?.errorText ?? '', /24 小时/u);
+
+  const recallNotOwn = IM.parseImRecallResult({ ok: false, error_code: 'not_own_message' }, 'done');
+  assert.match(recallNotOwn.error?.errorText ?? '', /自己发出/u);
+
+  const recallUncertain = IM.parseImRecallResult({ ok: false, error_code: 'uncertain' }, 'done');
+  assert.equal(recallUncertain.uncertain, true);
+  assert.match(recallUncertain.error?.errorText ?? '', /原会话核对/u);
+
+  const editRefused = IM.parseImEditResult({ ok: false, error_code: 'refused' }, 'done');
+  assert.match(editRefused.error?.errorText ?? '', /不支持编辑|拒绝/u);
+
+  const editUncertain = IM.parseImEditResult(undefined, 'timeout');
+  assert.equal(editUncertain.uncertain, true);
+  assert.match(editUncertain.error?.errorText ?? '', /原会话核对/u);
+
+  const recalledList = IM.applyMessageRecalled([mkMsg('s1', true, { text: '原正文' })], 's1');
+  assert.equal(recalledList[0].deleted, true);
+  assert.equal(recalledList[0].text, '');
+
+  const editedList = IM.applyMessageEdited([mkMsg('s1', true, { text: '旧正文', pos: 88 })], 's1', '新正文 @林可', [{ id: 'u1', name: '林可' }]);
+  assert.equal(editedList[0].text, '新正文 @林可');
+  assert.equal(editedList[0].isEdited, true);
+  assert.equal(editedList[0].pos, 88);
+
+  // 6) im_forward 部分送达三态回执解析
+  const fwdPartial = IM.parseImSendResult({ outcome: 'SENT', sent_count: 2, failed_count: 1, msg_ids: ['m1', 'm2'] }, 'done');
+  assert.equal(fwdPartial.outcome, 'SENT');
+  assert.equal(fwdPartial.sentCount, 2);
+  assert.equal(fwdPartial.failedCount, 1);
+  const fwdUncertain = IM.parseImSendResult({ outcome: 'UNCERTAIN', error_code: 'uncertain' }, 'done');
+  assert.equal(fwdUncertain.outcome, 'UNCERTAIN');
+  assert.equal(fwdUncertain.retryable, false);
+
+  // 7) 源码红线守卫：opTrack 名单、能力门控、绝不做点表情写或会话右键写
+  const opSrc = readCv('opTrack.ts');
+  for (const act of ['im_merge_forward', 'im_emojis', 'im_read_state', 'im_forward', 'im_recall', 'im_edit']) {
+    assert.ok(opSrc.includes(`'${act}'`), `opTrack.ts 须登记 ${act} 不刷插件列表`);
+  }
+  const hookSrc = readCv('useImChat.ts');
+  for (const cap of [
+    'merge_forward_detail',
+    'emoji_assets',
+    'search_remote_messages',
+    'message_read_state',
+    'forward_message',
+    'recall_own_message',
+    'edit_own_message',
+  ]) {
+    assert.ok(hookSrc.includes(`capabilities.${cap}`), `useImChat.ts 须受能力位 ${cap} 控制`);
+  }
+  const chatSrc = readCv('ImChatApp.tsx');
+  const interSrc = readCv('ImInteractions.tsx');
+  assert.equal(chatSrc.includes('im_react') || hookSrc.includes('im_react'), false, '严禁给消息加/删表情回应');
+  assert.equal(chatSrc.includes('onContextMenu') || interSrc.includes('onContextMenu'), false, '不做会话右键写操作');
+  assert.ok(interSrc.includes('data-testid="im-merge-forward-modal"'));
+  assert.ok(interSrc.includes('data-testid="im-read-detail-modal"'));
+  assert.ok(interSrc.includes('data-testid="im-forward-modal"'));
+  assert.ok(interSrc.includes('data-testid="im-recall-modal"'));
+  assert.ok(interSrc.includes('data-testid="im-read-ring"'));
 });
