@@ -528,6 +528,17 @@ class ClaudeAlignmentTests(unittest.TestCase):
             self.assertIn(request, said)
         self.assertNotIn("PRIVATE", said)
 
+    def test_a_subagent_woken_after_the_result_leaves_the_reply_complete(self):
+        # Task #15262 as it ran: a notification queued in the turn woke its finished background subagent right after
+        # the result; the CLI asked for its SubagentStart hook with input closed, went on with it and never exited.
+        with self.assertLogs("covey.backends.claude.control", "WARNING"):
+            answer, clock = self.run_scripted("woken-subagent-hang")
+            self.assertEqual((answer.outcome.status, answer.outcome.error_code), ("completed", ""))
+        self.assertGreaterEqual(clock.monotonic() - 1000, 10)  # The settle wait ran out and the CLI was stopped.
+        self.assertEqual(answer.public_reply.text, "Complete answer")
+        self.assertTrue(answer.outcome.delivery_authorized)
+        self.assertTrue(answer.outcome.resume_allowed)
+
     def test_an_answer_the_cli_cannot_read_mid_turn_is_still_a_transport_failure(self):
         answer = self.run_native("hook-input-lost")
         self.assertEqual((answer.outcome.status, answer.outcome.error_code), ("failed", "transport_error"))
