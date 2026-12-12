@@ -234,7 +234,8 @@ const ActivityPage: React.FC = () => {
               <button
                 key={opt.id}
                 type="button"
-                className="tm-item"
+                aria-pressed={opt.id === activeMember.id}
+                className={`tm-item${opt.id === activeMember.id ? ' is-on' : ''}`}
                 data-testid={`activity-member-opt-${opt.id}`}
                 onClick={() => pickMember(opt.id)}
               >

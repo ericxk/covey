@@ -125,7 +125,7 @@ function loadBaseShellHitRules() {
     if (isCoarse && /^\.cv\s*:is\([\s\S]+\)::after$/u.test(sel) && /var\(--hit\)/u.test(decls.width || '')) {
       coarseAfterRule = rule;
     }
-    if (isCoarse && /::after\b/u.test(sel) && /\.a-pinb\b/u.test(sel) && !/var\(--hit\)/u.test(decls.width || '')) {
+    if (isCoarse && /::after\b/u.test(sel) && /\.(?:a-pinb|wt-x)\b/u.test(sel) && !/var\(--hit\)/u.test(decls.width || '')) {
       coarseCaps.push(rule);
     }
   });
@@ -276,12 +276,13 @@ test('@media (pointer: coarse) 下侧栏 .a-tacts/.a-gacts 内相邻 24px 按钮
         if (/\.a-tacts\b/u.test(expanded) && /\.a-editb::after\b/u.test(expanded)) coveredTargets.add('tacts-editb');
         if (/\.a-gacts\b/u.test(expanded) && /\.a-pinb::after\b/u.test(expanded)) coveredTargets.add('gacts-pinb');
         if (/\.a-gacts\b/u.test(expanded) && /\.a-editb::after\b/u.test(expanded)) coveredTargets.add('gacts-editb');
+        if (/\.wt-tab\b/u.test(expanded) && /\.wt-x::after\b/u.test(expanded)) coveredTargets.add('wt-tab-wtx');
       }
     }
   }
 
-  for (const key of ['tacts-pinb', 'tacts-editb', 'gacts-pinb', 'gacts-editb']) {
-    assert.ok(coveredTargets.has(key), `粗指针侧栏收口规则未覆盖 ${key}`);
+  for (const key of ['tacts-pinb', 'tacts-editb', 'gacts-pinb', 'gacts-editb', 'wt-tab-wtx']) {
+    assert.ok(coveredTargets.has(key), `粗指针密集按钮收口规则未覆盖 ${key}`);
   }
 });
 

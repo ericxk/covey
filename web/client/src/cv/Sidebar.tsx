@@ -1979,15 +1979,17 @@ const SideSearch: React.FC<{
       ) : !scopeMeta ? (
         <button
           type="button"
-          className="kbd"
+          className="kbd-btn"
+          data-testid="side-quick-switch-btn"
           onClick={(e: React.MouseEvent) => {
             e.preventDefault();
+            e.stopPropagation();
             openQuickSwitch();
           }}
           title="快速切换：搜话题、专项、对话正文与归档"
           aria-label="打开快速切换"
         >
-          {mac ? '⌘K' : 'Ctrl+K'}
+          <span className="kbd">{mac ? '⌘K' : 'Ctrl+K'}</span>
         </button>
       ) : null}
     </label>

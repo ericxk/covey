@@ -628,7 +628,7 @@ export const ProjectBriefOne: React.FC<{
                     type="button"
                     role="tab"
                     aria-selected={view === 'list'}
-                    className={view === 'list' ? 'on' : ''}
+                    className={view === 'list' ? 'short on' : 'short'}
                     data-testid="brief-view-list"
                     onClick={() => setView('list')}
                   >
@@ -638,7 +638,7 @@ export const ProjectBriefOne: React.FC<{
                     type="button"
                     role="tab"
                     aria-selected={view === 'flow'}
-                    className={view === 'flow' ? 'on' : ''}
+                    className={view === 'flow' ? 'short on' : 'short'}
                     data-testid="brief-view-flow"
                     onClick={() => setView('flow')}
                   >

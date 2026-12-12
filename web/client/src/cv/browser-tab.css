@@ -177,26 +177,59 @@
     outline: none;
   }
 
-  /* 连接档位微胶囊（绿实时 / 中性看进度 / 琥珀未配直连） */
+  /* 连接档位按钮（外层承接点击热区，内层轻胶囊仅显示状态与展开箭头） */
+
+  .cv .bt-conn-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    min-width: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--ui-r-pill);
+    background: transparent;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .cv .bt-conn-btn:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
+  }
 
   .cv .bt-conn-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 20px;
-    max-width: 148px;
-    padding: 0 8px;
+    gap: 5px;
+    height: 22px;
+    max-width: 152px;
+    padding: 0 7px 0 8px;
     border: 0;
     border-radius: var(--ui-r-pill);
     font-size: var(--fs-badge);
     font-weight: var(--fw-medium);
     line-height: 1;
-    cursor: pointer;
-    flex-shrink: 0;
+    pointer-events: none;
+    overflow: hidden;
+    transition: background var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .bt-conn-label {
+    min-width: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    transition: background var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .bt-conn-chev {
+    flex-shrink: 0;
+    opacity: 0.72;
+    transition: transform var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .bt-conn-btn[aria-expanded='true'] .bt-conn-chev {
+    transform: rotate(180deg);
   }
 
   .cv .bt-conn-pill.is-live {
@@ -214,7 +247,7 @@
     color: var(--ui-warn-ink);
   }
 
-  .cv .bt-conn-pill:hover {
+  .cv .bt-conn-btn:hover .bt-conn-pill {
     filter: brightness(0.96);
   }
 
@@ -298,7 +331,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    height: 22px;
+    min-height: 24px;
+    height: 24px;
     padding: 0 8px;
     border: 1px solid var(--ui-line-strong);
     border-radius: var(--ui-r-chip);
@@ -1065,6 +1099,17 @@
 }
 
 @layer phone {
+  .cv.m .bt-conn-btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+  }
+
+  .cv.m .bt-conn-pill {
+    height: 28px;
+    padding: 0 8px 0 10px;
+    font-size: var(--fs-xs);
+  }
+
   /* 托管态手机右下角宿主水印局部避让：让出 --wm-clear 避免「妙搭生成」压住底部主操作钮 */
   .cv.m.has-plat-badge .bt-m-actions {
     padding-right: var(--wm-clear);

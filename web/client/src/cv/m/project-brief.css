@@ -98,7 +98,7 @@
 
   /* 进展：列表 / 脉络切换、动作行 */
   .cv.m .bo-view{margin-left:auto;display:inline-flex;gap:var(--sp-1);padding:2px;border-radius:var(--r-sm)}
-  .cv.m .bo-view button{min-width:56px;height:var(--hit);padding:0 var(--sp-3);font-size:var(--fs-sub)}
+  .cv.m .bo-view button{min-width:56px;min-height:var(--hit);height:var(--hit);padding:0 var(--sp-3);font-size:var(--fs-sub)}
   .cv.m .bo-act{padding:var(--sp-3) 0}
   .cv.m .bo-acts-t{display:flex;flex-wrap:wrap;gap:var(--hit-gap);margin-top:var(--sp-1)}
   .cv.m .bo-fold{min-height:var(--hit);padding:0;display:inline-flex;align-items:center}
@@ -255,6 +255,13 @@
   .cv.m .pm-prow small{font-size:12px;color:var(--t3);overflow-wrap:anywhere}
   .cv.m .pm-pacts{display:flex;flex-wrap:wrap;gap:var(--hit-gap);margin-top:var(--sp-1)}
   .cv.m .pm-pacts .btn{height:var(--hit);min-width:88px;padding:0 var(--sp-4);font-size:var(--fs-ui)}
+
+  /* 托管态无底栏的专项简报与子话题滚动区：把可操作视口收在右下水印上沿之上，关水印后立即回收 */
+  .cv.m.notabs.has-plat-badge :is(.bo-page,.a-prmob){margin-bottom:calc(max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))) + var(--sp-1))}
+}
+
+@layer state {
+  .cv.m.kb-open :is(.bo-page,.a-prmob){margin-bottom:0}
 }
 
 @media (prefers-reduced-motion:reduce){

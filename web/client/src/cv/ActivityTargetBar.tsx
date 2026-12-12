@@ -142,13 +142,15 @@ export const ActivityTargetBar: React.FC<{
             />
           )}
         >
-          {current.kind === 'topic' ? (
-            <TopicBadge number={current.number} />
-          ) : (
-            <RoleAvatar name={current.kind === 'butler' ? 'butler' : current.avatar} size={16} />
-          )}
-          <span className="act-target-pick-name">@{current.shortLabel}</span>
-          <ChevronDown aria-hidden="true" />
+          <span className="act-target-pick-in">
+            {current.kind === 'topic' ? (
+              <TopicBadge number={current.number} />
+            ) : (
+              <RoleAvatar name={current.kind === 'butler' ? 'butler' : current.avatar} size={16} />
+            )}
+            <span className="act-target-pick-name">@{current.shortLabel}</span>
+            <ChevronDown aria-hidden="true" />
+          </span>
         </PopoverTrigger>
         <PopoverContent
           side="top"
@@ -194,7 +196,7 @@ export const ActivityTargetBar: React.FC<{
             data-testid={`activity-target-chip-${opt.kind}`}
             onClick={() => onSelect(opt.key)}
           >
-            @{opt.chipLabel}
+            <span className="act-target-chip-in">@{opt.chipLabel}</span>
           </button>
         ))}
       </div>

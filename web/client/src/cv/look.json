@@ -260,6 +260,7 @@
             "--ui-ctl-md": "32px",
             "--ui-ctl-lg": "36px",
             "--wm-clear": "118px",
+            "--wm-clear-y": "48px",
             "--ui-lh-body": "1.64"
           }
         },

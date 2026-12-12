@@ -15,6 +15,8 @@
      这里只补齐侧边/底部安全区与标题栏、内容区、操作尾栏排版（底留白承接一次 var(--sa-b)） */
   .cv .m-sheet{padding:0 var(--sa-r) var(--sa-b) var(--sa-l);border-top:1px solid var(--hairline-strong);
     border-radius:var(--ui-r-card) var(--ui-r-card) 0 0;background:var(--ui-surface);color:var(--ui-ink);box-shadow:var(--ui-shadow-overlay)}
+  /* 托管右下浮标存在时，底部面板底边距取系统安全区与浮标实测占高的较大值并另留行间距；关闭浮标后自动回收 */
+  .cv.has-plat-badge .m-sheet{padding-bottom:calc(max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))) + var(--sp-2))}
   .cv .m-sheet-grip{flex:none;display:grid;place-items:center;height:var(--sp-5);touch-action:none;cursor:grab}
   .cv .m-sheet-grip .ui-drawer-grip{margin:0}
   .cv .m-sheet-bar{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);

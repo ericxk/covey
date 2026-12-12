@@ -51,7 +51,7 @@ import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps } from './workbenchApps';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
-import { useBadgeOn } from './platformBadge';
+import { useBadgeInset, useBadgeOn } from './platformBadge';
 import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
 import { fetchWanted, getFetchingTopicKeys } from './ArchiveFetch';
 import { keyDir } from './scrollFollow';
@@ -618,8 +618,12 @@ const Shell: React.FC = () => {
     document.addEventListener('visibilitychange', on);
     return () => document.removeEventListener('visibilitychange', on);
   }, []);
-  // 平台浮标在页面右下角时挂 has-plat-badge（platformBadge.ts）：贴在右下角的按钮在自己那一行里往左让，不为它抬高任何东西
+  // 平台浮标在页面右下角时挂 has-plat-badge 并同步实测占底高度 --wm-inset（platformBadge.ts）；点掉浮标后立即回收
   const badgeOn: boolean = useBadgeOn();
+  const badgeInset: number = useBadgeInset();
+  const shellStyle: React.CSSProperties | undefined = badgeOn && badgeInset > 0
+    ? ({ '--wm-inset': `${badgeInset}px` } as React.CSSProperties)
+    : undefined;
   const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}${isKeyboardOpen() ? ' kb-open' : ''}`;
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
@@ -868,7 +872,7 @@ const Shell: React.FC = () => {
   if (isLoading && !isDirectApp) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
-      <div className={cls} data-testid="first-load">
+      <div className={cls} style={shellStyle} data-testid="first-load">
         <div className="app">
           {showSide ? (
             <div className={`side${sideMini ? ' mini' : ''}`} style={{ gap: 12, paddingTop: 16 }}>
@@ -896,7 +900,7 @@ const Shell: React.FC = () => {
   }
   if (isError && !data && !isDirectApp) {
     return (
-      <div className={cls}>
+      <div className={cls} style={shellStyle}>
         <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 10, padding: 24, textAlign: 'center' }}>
           <b style={{ fontSize: 16, color: 'var(--t1)' }}>工作台的数据没读到</b>
           <p style={{ color: 'var(--t2)', maxWidth: 420, margin: 0 }}>{loadErrorText(error)}。看板和话题暂时出不来；飞书里的话题照常，不受影响。</p>
@@ -910,7 +914,7 @@ const Shell: React.FC = () => {
     );
   }
   return (
-    <div className={cls} onClickCapture={onShellClickCapture}>
+    <div className={cls} style={shellStyle} onClickCapture={onShellClickCapture}>
       <div className="app">
         {showSide ? <SideArea /> : null}
         <main className="main" ref={pageRef}>

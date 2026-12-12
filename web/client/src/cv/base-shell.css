@@ -722,6 +722,30 @@
     color: var(--ui-ink-3);
   }
 
+  .cv .kbd-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    min-width: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .kbd-btn:hover .kbd {
+    border-color: var(--ui-ink-3);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .kbd-btn:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
+  }
+
   .cv .av {
     width: 26px;
     height: 26px;
@@ -1026,6 +1050,12 @@
 
     /* 桌面侧栏行尾 .a-tacts/.a-gacts 内相邻 24px 按钮间距仅 2px，粗指针下不把伪元素撑到 44px 盖住邻居 */
     .cv:not(.m) .a-side :is(.a-tacts, .a-gacts) :is(.a-pinb, .a-editb)::after {
+      width: max(100%, 24px);
+      height: max(100%, 24px);
+    }
+
+    /* 桌面工作页签条 .wt-tab 内关闭按钮 .wt-x 距标题仅 4px、距相邻页签仅 6px，粗指针下限在 24px 防热区重叠 */
+    .cv:not(.m) .wt-tab .wt-x::after {
       width: max(100%, 24px);
       height: max(100%, 24px);
     }

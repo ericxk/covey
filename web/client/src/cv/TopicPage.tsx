@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
+import { BookOpen, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -221,14 +221,6 @@ const TopicHead: React.FC<{
         : word;
   const mobileSub: React.ReactNode = desktop ? undefined : (
     <>
-      {proj ? (
-        <>
-          <Link to={`/projects/${encodeURIComponent(proj.key)}`} className="m-conv-proj-btn" data-testid="mobile-proj-jump">
-            {proj.title}
-          </Link>
-          <span className="m-conv-sub-sep">·</span>
-        </>
-      ) : null}
       <span className={`m-conv-sub-txt tone-${tn}`} data-testid="mobile-topic-status">{mobileStepLabel}</span>
       {headEta.label ? (
         <>
@@ -240,6 +232,31 @@ const TopicHead: React.FC<{
       ) : null}
     </>
   );
+  const mobileExpand = desktop
+    ? undefined
+    : (close: () => void): React.ReactNode => (
+        <>
+          <div className="m-conv-exp-title">
+            {t.number ? <TopicBadge number={t.number} /> : null}
+            <span>{mobileTitle}</span>
+          </div>
+          <div className="m-conv-exp-meta">
+            {badgeEl}
+            {meta ? <span className="m-conv-exp-sub">{meta}</span> : null}
+          </div>
+          {proj ? (
+            <Link
+              to={`/projects/${encodeURIComponent(proj.key)}`}
+              className="m-conv-proj-link"
+              data-testid="mobile-proj-jump"
+              onClick={close}
+            >
+              <span className="m-conv-proj-link-tx">返回专项：{proj.title}</span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </Link>
+          ) : null}
+        </>
+      );
   const closeMore = (): void => {
     setMoreOpen(false);
     setRenaming(false);
@@ -250,6 +267,8 @@ const TopicHead: React.FC<{
       <Head
         title={desktop ? <TitleEdit t={t} /> : mobileTitle}
         mSub={mobileSub}
+        mExpand={mobileExpand}
+        mExpandLabel={proj ? '展开完整标题与所属专项' : '展开完整标题'}
         back={desktop ? undefined : '/lobby'}
         tags={t.number ? <TopicBadge number={t.number} /> : undefined}
         badge={desktop ? badgeEl : undefined}
@@ -324,41 +343,18 @@ const TopicHead: React.FC<{
             </span>
           ) : (
             <>
-              {browserControl && onOpenBrowser ? (
+              {browserControl === 'need_human' && onOpenBrowser ? (
                 <button
                   type="button"
-                  className="m-hdr-art-btn"
+                  className="m-hdr-art-btn is-urgent"
                   data-testid="mobile-browser-btn"
-                  aria-label="打开内置网页签"
+                  aria-label="接手内置网页签"
                   onClick={onOpenBrowser}
                 >
                   <Globe aria-hidden="true" />
-                  <span>{browserControl === 'need_human' ? '接手' : '网页'}</span>
+                  <span>接手</span>
                 </button>
               ) : null}
-              {noteSupported ? (
-                <button
-                  type="button"
-                  className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
-                  data-testid="mobile-note-btn"
-                  aria-label={noteUnsentCount > 0 ? `精读笔记（${noteUnsentCount} 条待发）` : '精读笔记'}
-                  aria-pressed={noteOpen}
-                  onClick={onToggleNote}
-                >
-                  <NotebookPen strokeWidth={1.6} aria-hidden="true" />
-                  <span>{noteUnsentCount > 0 ? `笔记 ${noteUnsentCount}` : '笔记'}</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="m-hdr-art-btn"
-                data-testid="mobile-artifacts-btn"
-                aria-label={artifactCount ? `产物 ${artifactCount} 个` : '进度与产物'}
-                onClick={onOpenDrawer}
-              >
-                <FileText strokeWidth={1.6} aria-hidden="true" />
-                <span>{artifactCount ? `产物 ${artifactCount}` : '进度'}</span>
-              </button>
               <button
                 type="button"
                 className="mtop-more"
@@ -418,7 +414,11 @@ const TopicHead: React.FC<{
                 <span>进度与产物</span>
                 <span className="tm-item-sub">查看步骤、交付物与改动记录</span>
               </span>
-              {drawerCount ? <span className="tm-item-val short">{drawerCount}</span> : null}
+              {drawerCount ? (
+                <span className="tm-item-val short">{drawerCount}</span>
+              ) : artifactCount ? (
+                <span className="tm-item-val short">{artifactCount}</span>
+              ) : null}
             </button>
             {noteSupported ? (
               <button
@@ -436,6 +436,23 @@ const TopicHead: React.FC<{
                   <span className="tm-item-sub">记录摘录、要点并同步到飞书文档</span>
                 </span>
                 {noteUnsentCount > 0 ? <span className="tm-item-val short">{noteUnsentCount} 条</span> : null}
+              </button>
+            ) : null}
+            {browserControl && onOpenBrowser ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-browser"
+                onClick={() => {
+                  closeMore();
+                  onOpenBrowser();
+                }}
+              >
+                <Globe aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>{browserControl === 'need_human' ? '接手内置网页签' : '内置网页签'}</span>
+                  <span className="tm-item-sub">查看话题正在打开的网页画面并按需接管</span>
+                </span>
               </button>
             ) : null}
             {tFlags.pin ? (

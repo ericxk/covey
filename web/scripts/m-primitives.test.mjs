@@ -18,7 +18,7 @@ import {
   sheetDragOffset,
   sheetScrimOpacity,
 } from '../client/src/cv/m/gesture.ts';
-import { BADGE_SELECTOR, badgeIn } from '../client/src/cv/platformBadge.ts';
+import { BADGE_SELECTOR, badgeElementIn, badgeIn, measureBadgeInset } from '../client/src/cv/platformBadge.ts';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -117,4 +117,102 @@ test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方
   assert.match(uiCss, /\.ui-drawer\[data-swiping\]/u, 'ui.css 拖拽态须关闭过渡时长实现跟手');
   assert.match(primCss, /\.cv \.m-sheet\{[^}]*var\(--sa-b\)/u, 'primitives.css 须保留底部安全区');
   assert.doesNotMatch(primCss, /animation:m-sheet-in[^;]*(both|forwards)/u, '.m-sheet 入场动画不得锁住 transform');
+});
+
+test('托管右下角浮标：实测底部占用高度并驱动弹层与手机滚动列表避让，自托管无多余空白', () => {
+  const fakeBadge = {
+    getBoundingClientRect: () => ({ top: 799, bottom: 832, height: 33, width: 97 }),
+  };
+  const fakeRoot = {
+    querySelector: (sel) => (sel === BADGE_SELECTOR ? fakeBadge : null),
+  };
+  assert.equal(badgeElementIn(fakeRoot), fakeBadge);
+  assert.equal(badgeElementIn(null), null);
+  assert.equal(measureBadgeInset(fakeBadge, 844), 45, '右下距底 12px、高 33px 的浮标占用底部 45px');
+  assert.equal(measureBadgeInset({ getBoundingClientRect: () => ({ top: 800, bottom: 800, height: 0, width: 0 }) }, 844), 0);
+  assert.equal(measureBadgeInset({ getBoundingClientRect: () => ({ top: 900, bottom: 933, height: 33, width: 97 }) }, 844), 0);
+  assert.equal(measureBadgeInset(null, 844), 0);
+
+  const readCv = (rel) => readFileSync(join(HERE, '..', 'client', 'src', 'cv', rel), 'utf8');
+  const shellTsx = readCv('Shell.tsx');
+  const primCss = readCv('m/primitives.css');
+  const shellCss = readCv('m/shell.css');
+  const briefMobileCss = readCv('m/project-brief.css');
+  const tokensCss = readCv('tokens.css');
+
+  assert.match(tokensCss, /--wm-clear-y:\s*48px/u, 'tokens.css 须提供托管水印竖向兜底高度令牌');
+  assert.match(shellTsx, /useBadgeInset\(\)/u, 'Shell 须订阅托管水印实测高度');
+  assert.match(shellTsx, /'--wm-inset':/u, 'Shell 须在托管有水印时向 .cv 写入 --wm-inset');
+  assert.match(
+    primCss,
+    /\.cv\.has-plat-badge \.m-sheet\s*\{[^}]*padding-bottom:\s*calc\(max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\s*\+\s*var\(--sp-2\)\)/u,
+    '底部弹层在托管有水印时须取安全区与水印实测高度较大值并留间距',
+  );
+  assert.match(
+    shellCss,
+    /\.cv\.m\.notabs\.has-plat-badge\s*:is\(\.tl-page,\s*\.pl-page,\s*\.pm-scroll,\s*\.scroll,\s*\.st-wrap\)\s*\{[^}]*margin-bottom:\s*calc\(max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\s*\+\s*var\(--sp-1\)\)/u,
+    '无底栏手机滚动列表在托管有水印时须把可操作视口收在水印上沿之上',
+  );
+  assert.match(
+    shellCss,
+    /\.cv\.m\.kb-open\s*:is\(\.tl-page,\s*\.pl-page,\s*\.pm-scroll,\s*\.scroll,\s*\.st-wrap\)\s*\{[^}]*margin-bottom:\s*0/u,
+    '软键盘弹起时手机滚动列表须回收水印底留白',
+  );
+  assert.match(
+    briefMobileCss,
+    /\.cv\.m\.notabs\.has-plat-badge\s*:is\(\.bo-page,\s*\.a-prmob\)\s*\{[^}]*margin-bottom:/u,
+    '专项简报与子话题手机滚动区在托管有水印时也须收起可操作视口',
+  );
+});
+
+test('手机话题顶栏、发给按钮条、网页签连接态与四项小控件尺寸与对比度守卫', () => {
+  const readCv = (rel) => readFileSync(join(HERE, '..', 'client', 'src', 'cv', rel), 'utf8');
+  const headTsx = readCv('Head.tsx');
+  const topicTsx = readCv('TopicPage.tsx');
+  const mV4Css = readCv('m/mobile-v4.css');
+  const targetTsx = readCv('ActivityTargetBar.tsx');
+  const roomCss = readCv('room-split.css');
+  const browserTsx = readCv('BrowserTabPage.tsx');
+  const browserCss = readCv('browser-tab.css');
+  const sidebarTsx = readCv('Sidebar.tsx');
+  const baseCss = readCv('base-shell.css');
+  const briefOneTsx = readCv('ProjectBriefOne.tsx');
+  const briefOneCss = readCv('briefone.css');
+  const schedCss = readCv('schedules.css');
+  const memCss = readCv('memorycenter.css');
+  const briefCss = readCv('brief.css');
+  const pkgJson = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
+
+  // 1. 手机话题顶栏：标题可展开看全名并返回专项，仅接管态常驻网页入口，进度与笔记收进更多
+  assert.match(headTsx, /data-testid="mobile-head-toggle"/u);
+  assert.match(headTsx, /data-testid="mobile-head-expand"/u);
+  assert.match(topicTsx, /browserControl === 'need_human' && onOpenBrowser/u, '手机顶栏仅在需要接手时常驻网页签入口');
+  assert.doesNotMatch(topicTsx, /data-testid="mobile-note-btn"/u, '手机顶栏不再常驻笔记按钮');
+  assert.doesNotMatch(topicTsx, /data-testid="mobile-artifacts-btn"/u, '手机顶栏不再常驻进度/产物按钮');
+  assert.match(topicTsx, /data-testid="topic-more-browser"/u, '更多面板须提供内置网页签入口');
+  assert.match(mV4Css, /\.cv\.m \.m-conv-proj-link\s*\{[^}]*min-height:\s*var\(--hit\)/u, '展开面板的返回专项链接须不少于 44px 高');
+
+  // 2. 发给一排按钮：横滚容器内靠真实 44px 外层按钮承接点击，不依赖被裁伪元素
+  assert.match(targetTsx, /className="act-target-chip-in"/u);
+  assert.match(targetTsx, /className="act-target-pick-in"/u);
+  assert.doesNotMatch(roomCss, /\.act-target-chip::after/u, '横滚容器内快捷收件人按钮不得再靠 ::after 撑高');
+  assert.match(roomCss, /\.cv\.m \.act-target-chip\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+
+  // 3. 网页签顶部连接状态：外层按钮承接热区（桌面 >= 24px、手机 >= 44px），内层只显状态与箭头
+  assert.match(browserTsx, /className="bt-conn-btn"[\s\S]*data-testid="browser-conn-pill"/u);
+  assert.match(browserTsx, /className="bt-conn-btn"[\s\S]*data-testid="browser-mobile-conn-pill"/u);
+  assert.match(browserCss, /\.cv \.bt-conn-btn\s*\{[^}]*min-height:\s*24px/u);
+  assert.match(browserCss, /\.cv\.m \.bt-conn-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(browserCss, /\.cv \.bt-link-btn\s*\{[^}]*min-height:\s*24px/u);
+
+  // 4. 四项小控件与 stylelint 脚本引号
+  assert.match(sidebarTsx, /className="kbd-btn"/u);
+  assert.match(baseCss, /\.cv \.kbd-btn\s*\{[^}]*min-height:\s*24px/u);
+  assert.match(briefOneTsx, /data-testid="brief-view-list"/u);
+  assert.match(briefOneCss, /\.cv \.bo-view button\s*\{[^}]*min-height:\s*24px/u);
+  assert.match(schedCss, /\.cv \.sc-ed \.mc-sel,\.cv \.sc-time\{min-height:var\(--hit\);height:var\(--hit\)\}/u);
+  assert.match(memCss, /\.cv \.mc-sel\{[^}]*min-height:var\(--hit\);height:var\(--hit\)/u);
+  assert.match(briefCss, /\.cv \.pb-s-check\{--c:var\(--accent-t\);--c-bg:var\(--accent-bg\)\}/u);
+  assert.match(briefCss, /background:var\(--c-bg,/u);
+  assert.equal(pkgJson.scripts.stylelint, 'stylelint "client/src/**/*.css" --quiet');
 });

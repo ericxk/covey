@@ -29,7 +29,7 @@
     "build:selfhost:client": "NODE_ENV=production vite build --config vite.selfhost.config.ts",
     "start:selfhost": "NODE_ENV=production node dist-selfhost/server/selfhost/main.js",
     "eslint": "eslint . --quiet",
-    "stylelint": "stylelint client/src/**/*.css --quiet",
+    "stylelint": "stylelint \"client/src/**/*.css\" --quiet",
     "type:check": "concurrently -n \"server,client\" -c \"blue,green\" \"npm run type:check:server\" \"npm run type:check:client\"",
     "type:check:client": "tsc --noEmit --project tsconfig.app.json",
     "type:check:server": "tsc --noEmit --project tsconfig.node.json",

@@ -490,6 +490,8 @@
   .cv .bo-view {
     margin-left: auto;
     display: inline-flex;
+    align-items: center;
+    flex: none;
     gap: 2px;
     padding: 2px;
     border-radius: var(--r-md);
@@ -499,7 +501,11 @@
   }
 
   .cv .bo-view button {
-    padding: 4px 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    padding: 0 10px;
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
@@ -512,6 +518,11 @@
 
   .cv .bo-view button:hover {
     color: var(--t1);
+  }
+
+  .cv .bo-view button:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: -1px;
   }
 
   .cv .bo-view button.on {

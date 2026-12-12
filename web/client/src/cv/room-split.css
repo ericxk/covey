@@ -342,6 +342,24 @@
   .cv .act-target-pick {
     display: inline-flex;
     align-items: center;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--ui-r-pill);
+    background: transparent;
+    cursor: pointer;
+    flex: none;
+    max-width: 210px;
+  }
+
+  .cv .act-target-pick:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
+  }
+
+  .cv .act-target-pick-in {
+    display: inline-flex;
+    align-items: center;
     gap: var(--sp-1);
     height: 26px;
     padding: 0 var(--sp-2);
@@ -351,9 +369,8 @@
     color: var(--ui-brand-ink);
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
-    cursor: pointer;
-    flex: none;
-    max-width: 210px;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .cv .act-target-pick .rav {
@@ -410,6 +427,24 @@
   .cv .act-target-chip {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--ui-r-pill);
+    background: transparent;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .act-target-chip:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 1px;
+  }
+
+  .cv .act-target-chip-in {
+    display: inline-flex;
+    align-items: center;
     gap: var(--sp-1);
     height: 24px;
     padding: 0 var(--sp-2);
@@ -419,16 +454,14 @@
     color: var(--ui-ink-2);
     font-size: var(--fs-xs);
     font-weight: var(--fw-normal);
-    cursor: pointer;
-    flex: none;
   }
 
-  .cv .act-target-chip:hover {
+  .cv .act-target-chip:hover .act-target-chip-in {
     background: var(--ui-hover);
     color: var(--ui-ink);
   }
 
-  .cv .act-target-chip.is-on {
+  .cv .act-target-chip.is-on .act-target-chip-in {
     border-color: var(--ui-brand-ink);
     background: var(--ui-brand-tint);
     color: var(--ui-brand-ink);
@@ -481,8 +514,6 @@
   .cv.m .act-flt-btn::after,
   .cv.m .act-read-btn::after,
   .cv.m .act-reply-btn::after,
-  .cv.m .act-target-pick::after,
-  .cv.m .act-target-chip::after,
   .cv.m .butler-ho-link::after {
     content: '';
     position: absolute;
@@ -503,19 +534,34 @@
   }
 
   .cv.m .act-target-bar {
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-1) var(--sp-3);
+    gap: var(--sp-2);
+  }
+
+  .cv.m .act-target-chips {
     gap: var(--sp-2);
   }
 
   .cv.m .act-target-pick {
-    position: relative;
-    min-height: 36px;
+    min-height: var(--hit);
+    height: var(--hit);
     max-width: 164px;
   }
 
+  .cv.m .act-target-pick-in {
+    height: 32px;
+    padding: 0 var(--sp-2);
+  }
+
   .cv.m .act-target-chip {
-    position: relative;
-    min-height: 36px;
+    min-height: var(--hit);
+    height: var(--hit);
+    min-width: var(--hit);
+  }
+
+  .cv.m .act-target-chip-in {
+    height: 32px;
+    padding: 0 var(--sp-3);
   }
 
   .cv.m .act-empty-btn {

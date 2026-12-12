@@ -1326,12 +1326,17 @@ export const BrowserTabPage: React.FC = () => {
                   render={(
                     <button
                       type="button"
-                      className={`bt-conn-pill is-${connCopy.dot}`}
+                      className="bt-conn-btn"
                       data-testid="browser-conn-pill"
+                      aria-expanded={connPopOpen}
+                      aria-label={`连接状态：${connCopy.label}，查看连接档位与直连说明`}
                       title="查看连接档位与直连说明"
                     >
-                      <span className={`bt-conn-dot is-${connCopy.dot}`} aria-hidden="true" />
-                      <span>{connCopy.label}</span>
+                      <span className={`bt-conn-pill is-${connCopy.dot}`}>
+                        <span className={`bt-conn-dot is-${connCopy.dot}`} aria-hidden="true" />
+                        <span className="bt-conn-label">{connCopy.label}</span>
+                        <ChevronDown className="bt-conn-chev" size={12} aria-hidden="true" />
+                      </span>
                     </button>
                   )}
                 />
@@ -1529,9 +1534,18 @@ export const BrowserTabPage: React.FC = () => {
           <Popover open={connPopOpen} onOpenChange={setConnPopOpen}>
             <PopoverTrigger
               render={(
-                <button type="button" className="bt-conn-pill is-progress" data-testid="browser-mobile-conn-pill">
-                  <span className="bt-conn-dot is-progress" aria-hidden="true" />
-                  <span>看进度</span>
+                <button
+                  type="button"
+                  className="bt-conn-btn"
+                  data-testid="browser-mobile-conn-pill"
+                  aria-expanded={connPopOpen}
+                  aria-label="连接状态：看进度，查看连接档位与直连说明"
+                >
+                  <span className="bt-conn-pill is-progress">
+                    <span className="bt-conn-dot is-progress" aria-hidden="true" />
+                    <span className="bt-conn-label">看进度</span>
+                    <ChevronDown className="bt-conn-chev" size={12} aria-hidden="true" />
+                  </span>
                 </button>
               )}
             />
