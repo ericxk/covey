@@ -1374,8 +1374,9 @@ class Collector:
 
     def outside_of(self, topic) -> str:
         """The chat of ``topic`` when it is a 直答话题 a channel plugin opened outside the owner's chats (core/agent_command.py
-        outside_chat) and the page fetched it (``fetched``: app/web/web_ops.py topic_fetch), else ''. Only the fetched ones are looked
-        at, one topic.json each as the look keeps it: the page shows such a topic only when the owner asked for it."""
+        outside_chat) and it is fetched (``fetched``: the Bridge notes each one it opens or goes on with, app/clicks/agent_command.py,
+        and the page one it opens from its chat area, app/web/web_ops.py topic_fetch), else ''. Only the fetched ones are looked at,
+        one topic.json each as the look keeps it: the owner's chats' jobs are listed by chat, an outside topic's are not."""
         if topic not in self.fetched or not self.env.state_dir:
             return ""
         return agent_command.outside_chat(self.kept_json(topic_file(Path(self.env.state_dir), topic), readonly=True)[0])

@@ -526,6 +526,41 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
         self.assertEqual(r_timeout.error_code, "rpc_timeout")
         self.assertFalse(r_timeout.retryable)
 
+    def test_handling_a_message_calls_back_into_its_plugin_without_waiting_out_the_timeout(self):
+        # Handling an inbound message calls back into the plugin it came from (a /agent's OnIt, a reply). That call's answer is
+        # read by the thread that reads the plugin's stdout: were the message handled on it, the call would wait out its
+        # timeout (and count against the plugin's health) while the plugin answered at once.
+        _install_channel_plugin(self.paths, plugin_id="demo-channel", channel_id="demo", log_path=str(self.rpc_log))
+        owner_identity.ensure_local_identity(self.state_dir)
+        owner_identity.bind_channel_actor(self.state_dir, "demo", actor_id="owner@im.example")
+        rt = SimpleNamespace(state_dir=self.state_dir, owner_open_id="", feishu_enabled=False, log=lambda _: None)
+        mgr = plugin_manager_mod.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        mgr.start(background=False)
+        manifest = plugin_manifest.load_manifest(self.paths.plugin_version_dir("demo-channel", "1.0.0"))
+        adapter = SubprocessChannelAdapter.from_manifest("demo-channel", mgr.supervisor, manifest, access=Access(rt))
+        adapter._send_timeout = 3.0
+        mgr.supervisor.add_notification_listener(
+            lambda pid, method, params: adapter.handle_notification(method, params) if pid == "demo-channel" else None
+        )
+        handled: list[tuple[str, SendResult]] = []
+
+        def on_inbound(event: CanonicalInboundEvent) -> None:
+            target = ChannelTarget(channel="demo", account_id=event.account_id, chat_id=event.chat_id,
+                                   raw_peer_id=event.raw_peer_id)
+            handled.append((event.raw_message_id, adapter.send(target, f"ack-{event.raw_message_id}", OutboundMessage(text="收到"))))
+
+        adapter.start(on_inbound, start_process=False)
+        for raw in ("in-1", "in-2"):
+            mgr.supervisor.call("demo-channel", "test.emit_inbound", {
+                "account_id": "acct-1", "raw_actor_id": "owner@im.example", "raw_peer_id": "owner@im.example",
+                "raw_message_id": raw, "text": "/agent 看下", "is_owner": True})
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline and len(handled) < 2:
+            time.sleep(0.02)
+        self.assertEqual([raw for raw, _ in handled], ["in-1", "in-2"], "each handled once, in the order they came")
+        self.assertEqual([result.outcome for _, result in handled], [SEND_SENT, SEND_SENT])
+
     def test_pipe_crash_returns_uncertain_without_resend(self):
         _install_channel_plugin(self.paths, plugin_id="crash-ch", channel_id="crashch", log_path=str(self.rpc_log))
         mgr = plugin_manager_mod.PluginManager(self.paths)

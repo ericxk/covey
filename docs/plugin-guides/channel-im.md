@@ -10,7 +10,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 
 接入聊天平台时，按职责把能力拆到三个正交能力槽，不要把所有逻辑揉进一个入口：
 
-1. **`contributes.channel`（双向对话入口）**：只负责把收到的消息转成 `channel.receive` 通知交给宿主，并响应 `channel.send` / `channel.typing` / `channel.edit` / `channel.react` / `channel.unreact`。回合排队、追问路由、问题卡文本匹配与超长分段全部由宿主 `covey/app/channels/` 统一完成，插件不要重造回合等待循环。
+1. **`contributes.channel`（双向对话入口）**：只负责把收到的消息转成 `channel.receive` 通知交给宿主，并响应 `channel.send` / `channel.typing` / `channel.edit` / `channel.react` / `channel.unreact`。回合排队、追问路由、问题卡文本匹配与超长分段全部由宿主 `covey/app/channels/` 统一完成，插件不要重造回合等待循环。宿主读到 `channel.receive` 后交给这个渠道自己的线程按到达顺序逐条处理，不占读插件输出的线程，所以处理中回调同一个插件（加表情、回一句）能马上拿到回包；插件照常并发应答请求即可。
 2. **`contributes.connector`（账号连接与读写动作）**：负责 `connector.status`、统一多步登录（`auth.*`）以及按需暴露的只读查询工具和受控写动作。
 3. **`contributes.workbench`（`template: "im_chat"`）**：只在需要让使用者在 Covey 网页工作台里直接搜联系人、浏览私聊与群聊记录、回复消息时叠加声明；纯 1v1 机器人对话入口（例如 `plugins/wechat-ilink/`）只需 `channel` + `connector` 即可。
 

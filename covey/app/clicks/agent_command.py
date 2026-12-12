@@ -29,7 +29,7 @@ from covey.app.channels.plain_presenter import (
 )
 from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, normalize_agent_prefix, parse_model_binding
 from covey.app.launch.launch_submit import home_binding
-from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_store, timing
+from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_store, timing, web_sync
 from covey.core.channels import is_isolated_external_session
 from covey.core.locks import LOCK
 from covey.core.state import read_for_write, write_json
@@ -324,6 +324,14 @@ class AgentCommand:
                         ensure_ascii=False,
                         indent=2,
                     )
+        # A 直答话题 in someone else's chat is in none of the owner's chats the page lists (app/web/web_collect.py outside_of),
+        # and it has no task card: noted fetched with each turn, the page shows it, read only, while it runs, not only once the
+        # owner finds its mark under the message in the page's chat area. Not noted, the turn still runs.
+        try:
+            if agent_command.outside_chat(read_topic(target)):
+                web_sync.fetch(target.state_dir, target.topic_id, time.time())
+        except (OSError, ValueError) as exc:
+            self.runtime.log(f"agent topic not put on the web page topic={target.topic_id[-8:]}: {type(exc).__name__}")
         plain_route = resolve_plain_channel(self.runtime, {"chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id}, target)
         if plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
             react_fn = getattr(plain_route[0], "react", None)

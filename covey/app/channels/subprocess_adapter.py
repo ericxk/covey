@@ -4,6 +4,11 @@ Translates plugin ``channel.receive`` / ``channel.status`` notifications into ca
 events and health snapshots, and executes ``channel.send`` / ``channel.typing`` / ``channel.edit``
 with explicit tri-state ``SendResult`` (``SENT`` | ``NOT_SENT`` | ``UNCERTAIN``), per-``ref``
 in-flight singleflight coalescing, and a bounded 256-entry LRU deduplication cache.
+
+An inbound message is handled on the adapter's own thread, one at a time in the order they came, not on the thread that
+reads the plugin's stdout: handling one calls back into the same plugin (the OnIt of a ``/agent``, a reply), and its
+answer is read by that thread alone, so on it every such call waited out its timeout and counted against the plugin's
+health, and every other call to the plugin waited behind it.
 """
 from __future__ import annotations
 
@@ -11,6 +16,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import logging
+import queue
 import threading
 import time
 from typing import Any
@@ -39,6 +45,7 @@ SENT_REF_LRU_LIMIT = 256
 _COMMAND_SEPARATORS = ":：,，"  # What may follow a direct-answer prefix besides a space (``/agent：看下``).
 PEER_CACHE_LIMIT = 512
 DEFAULT_TYPING_TIMEOUT = 5.0
+INBOUND_IDLE_SECONDS = 60.0  # How long the thread that handles inbound messages waits for the next before it ends.
 NON_RETRYABLE_ERROR_CODES = frozenset({
     "reply_window_expired",
     "auth_expired",
@@ -340,6 +347,10 @@ class SubprocessChannelAdapter:
         self._in_flight: dict[str, _InFlightSend] = {}
         self._peers: OrderedDict[str, tuple[str, str]] = OrderedDict()
         self._messages: OrderedDict[str, str] = OrderedDict()
+        # The inbound messages not handled yet with the handler bound when each came, and the thread handling them (None
+        # while idle): see the module's docstring.
+        self._inbound: queue.Queue[tuple[Callable[[CanonicalInboundEvent], None], CanonicalInboundEvent]] = queue.Queue()
+        self._inbound_worker: threading.Thread | None = None
         self._status = ChannelStatus(
             channel_id=self._channel_id,
             state="stopped",
@@ -612,10 +623,29 @@ class SubprocessChannelAdapter:
             self.remember_peer(event.chat_id, event.raw_peer_id, event.account_id)
         if event.message_id and event.raw_message_id:
             self.remember_message(event.message_id, event.raw_message_id)
-        try:
-            callback(event)
-        except Exception as exc:  # noqa: BLE001 - isolate Bridge ingress failure from RPC reader thread
-            _LOG.warning("channel inbound callback failed channel=%s (%s): %s", self._channel_id, type(exc).__name__, exc)
+        with self._lock:
+            self._inbound.put((callback, event))
+            if self._inbound_worker is None:
+                self._inbound_worker = threading.Thread(target=self._handle_inbound, name=f"channel-in-{self._channel_id}",
+                                                        daemon=True)
+                self._inbound_worker.start()
+
+    def _handle_inbound(self) -> None:
+        """Hand the inbound messages to the Bridge one at a time in the order they came; ends once none came for
+        INBOUND_IDLE_SECONDS, under the lock a new one is queued under, so none is left without a thread to handle it."""
+        while True:
+            try:
+                callback, event = self._inbound.get(timeout=INBOUND_IDLE_SECONDS)
+            except queue.Empty:
+                with self._lock:
+                    if self._inbound.empty():
+                        self._inbound_worker = None
+                        return
+                continue
+            try:
+                callback(event)
+            except Exception as exc:  # noqa: BLE001 - one message's failure must not stop the ones after it
+                _LOG.warning("channel inbound callback failed channel=%s (%s): %s", self._channel_id, type(exc).__name__, exc)
 
     def send(self, target: ChannelTarget, ref: str, outbound: OutboundMessage) -> SendResult:
         """Send one idempotent message with per-``ref`` singleflight coalescing and 256-entry LRU dedup."""

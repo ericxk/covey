@@ -27,7 +27,7 @@ from covey.app.channels.text_router import AGENT_SIGNATURE, ZERO_WIDTH_JOIN
 from covey.app.prompts import resume_reminders
 from covey.app.turns import detached, reply_polish, saved_send
 from covey.app.turns.turn_delivery import TurnDelivery
-from covey.core import channel_ids, plugin_manifest
+from covey.core import agent_command, channel_ids, plugin_manifest, web_sync
 from covey.core import owner_send as owner_send_core
 from covey.core.channels import (
     AttachmentRef,
@@ -928,6 +928,35 @@ class ContextThreadPromptFooterReactionButlerTest(_IsolationBase):
         self.assertEqual(seen_jobs[1].topic_id, job1.topic_id)
         self.assertNotEqual(seen_jobs[2].topic_id, job1.topic_id)
         self.assertIn("同事发的另一件事", seen_jobs[2].user_text)
+
+    def test_open_channel_puts_the_outside_topic_on_the_web_page_with_each_turn(self) -> None:
+        # /agent in a colleague's private chat: no task card and none of the owner's chats, so unless the Bridge notes it fetched
+        # the page shows it only after the owner finds its mark under the message in the page's chat area.
+        adapter = _FakeChannelAdapter("extchat", impersonates_owner=True, reactions=True)
+        self._wire_adapter(adapter, feishu_enabled=True)
+        chat_id = channel_ids.make_chat_id("extchat", "acct1", "oc_peer_web")
+        adapter.remember_peer(chat_id, "oc_peer_web", "acct1")
+        claude = self.app.apps[self.app.topics.default]
+        seen_jobs = []
+        ev1 = self._inbound(raw_peer="oc_peer_web", raw_msg="om_web_1", text="/agent 看看群里刚才移出了哪些人")
+        with mock.patch.object(claude.runtime, "enqueue_reply_job", side_effect=lambda job, name: seen_jobs.append(job)):
+            self.app.handle_channel_event(ev1, self.ctx)
+        self.assertEqual(len(seen_jobs), 1)
+        topic = seen_jobs[0].topic_id
+        noted = web_sync.fetched(self.state, time.time())
+        self.assertEqual(list(noted), [topic], "only the outside 直答话题, from its first turn")
+        self.assertEqual(agent_command.outside_chat(load_topic(self.state, topic)), chat_id)
+
+        # A week on, a reply in its thread keeps it on the page as long again.
+        old = time.time() - (web_sync.FETCH_DAYS - 1) * 86400
+        write_json(web_sync.fetched_path(self.state), {topic: old})
+        ev2 = self._inbound(raw_peer="oc_peer_web", raw_msg="om_web_2", text="/agent 再看看是谁拉的",
+                            reply_to_message_id=ev1.message_id, thread_id=ev1.message_id)
+        with mock.patch.object(claude.runtime, "enqueue_reply_job", side_effect=lambda job, name: seen_jobs.append(job)):
+            self.app.handle_channel_event(ev2, self.ctx)
+        self.assertEqual(len(seen_jobs), 2)
+        self.assertEqual(seen_jobs[1].topic_id, topic)
+        self.assertGreater(web_sync.fetched(self.state, time.time())[topic], old + 86400)
 
     def test_external_agent_prompts_inject_audience_guidance(self) -> None:
         from covey.app.prompts import external_agent_note, external_agent_rules
