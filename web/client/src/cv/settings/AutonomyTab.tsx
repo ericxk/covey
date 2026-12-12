@@ -1,4 +1,4 @@
-/** 设置页「托管与等待」页签（方案 A）：顶部专注速启台、近期自动推进可展开账本、夜间稳态区（整合夜间免打扰）与默认折叠的等待和超时轻提醒参数区。 */
+/** 设置页「托管与等待」页签（方案 A）：顶部专注速启台、近期自动推进可展开账本、夜间托管与免打扰通纸区及默认折叠的等待和超时提醒参数区。 */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, ChevronDown, Clock } from 'lucide-react';
@@ -220,7 +220,7 @@ export const AutonomyTab: React.FC<{
   const [auditOpen, setAuditOpen] = useState<boolean>(false);
   const [advOpen, setAdvOpen] = useState<boolean>(false);
 
-  // 夜间稳态开关与等待分钟乐观态
+  // 夜间自动推进开关与等待分钟乐观态
   const [wantNightOn, setWantNightOn] = useState<boolean | null>(null);
   const [wantNightWait, setWantNightWait] = useState<number | null>(null);
   const nightOp = ops.st.night_auto_advance;
@@ -244,11 +244,14 @@ export const AutonomyTab: React.FC<{
   useEffect(() => {
     if (busyWaitOp?.phase !== 'saving') setWantBusyWait(null);
   }, [state.busyWaitMinutes, busyWaitOp?.phase]);
+  useEffect(() => {
+    setBusyDraft(String(state.busyWaitMinutes));
+  }, [state.busyWaitMinutes]);
   const shownBusyWait: number = wantBusyWait ?? state.busyWaitMinutes;
   const busyWaitIsPreset: boolean = (BUSY_WAIT_PRESETS as readonly number[]).includes(shownBusyWait);
   const showBusyCustom: boolean = busyCustomOpen || !busyWaitIsPreset;
 
-  // 单话题连续上限（1–3 次）
+  // 单话题上限（每段 1–3 次）
   const capOp = ops.st.auto_cap;
   const capSaving: boolean = capOp?.phase === 'saving';
   const [wantCap, setWantCap] = useState<number | null>(null);
@@ -257,7 +260,7 @@ export const AutonomyTab: React.FC<{
   }, [state.maxPerTopic, capOp?.phase]);
   const shownCap: number = wantCap ?? state.maxPerTopic;
 
-  // 高危卡超时轻提醒：Switch + 预设（30/60/120）+ 自定义（15–480）
+  // 超时提醒：Switch + 预设（30/60/120）+ 自定义（15–480）
   const remindOp = ops.st.wait_remind;
   const remindSaving: boolean = remindOp?.phase === 'saving';
   const [wantRemindMin, setWantRemindMin] = useState<number | null>(null);
@@ -267,6 +270,9 @@ export const AutonomyTab: React.FC<{
   useEffect(() => {
     if (remindOp?.phase !== 'saving') setWantRemindMin(null);
   }, [state.waitRemindMinutes, remindOp?.phase]);
+  useEffect(() => {
+    if (state.waitRemindMinutes > 0) setRemindDraft(String(state.waitRemindMinutes));
+  }, [state.waitRemindMinutes]);
   const shownRemindMin: number = wantRemindMin ?? state.waitRemindMinutes;
   const shownRemindOn: boolean = shownRemindMin > 0;
   const remindIsPreset: boolean = (WAIT_REMIND_PRESETS as readonly number[]).includes(shownRemindMin);
@@ -288,7 +294,7 @@ export const AutonomyTab: React.FC<{
   };
 
   const extendBusy = (): void => {
-    if (!editable || autSaving || !state.supported) return;
+    if (!editable || autSaving || !state.supported || !state.extendSupported || state.busyExtendCapped) return;
     spanHintRef.current = Math.max(spanHintRef.current, state.busyLeftSec + 3600);
     setWantModeAct(BUSY_EXTEND_1H_OPTION);
     void ops.run('autonomy', autonomySwitchPayload(BUSY_EXTEND_1H_OPTION, state));
@@ -426,19 +432,21 @@ export const AutonomyTab: React.FC<{
   );
 
   const recSum = useMemo(
-    () => recentSummary(state.recent, state.recentTotal, now),
-    [state.recent, state.recentTotal, now],
+    () => recentSummary(state.recent, state.recentTotal, now, state.recentSupported),
+    [state.recent, state.recentTotal, now, state.recentSupported],
   );
 
   const advSum: string = useMemo(
     () => advancedParamsSummary({
+      busyWaitRow: state.busyWaitRow,
       busyWaitMinutes: shownBusyWait,
+      capRow: state.capRow,
       maxPerTopic: shownCap,
       digestRow: state.digestRow,
       waitRemindRow: state.waitRemindRow,
       waitRemindMinutes: shownRemindMin,
     }),
-    [shownBusyWait, shownCap, state.digestRow, state.waitRemindRow, shownRemindMin],
+    [state.busyWaitRow, shownBusyWait, state.capRow, shownCap, state.digestRow, state.waitRemindRow, shownRemindMin],
   );
 
   const quietFix = useMemo(() => quietRecoveryChoice(state.digestRow?.current), [state.digestRow?.current]);
@@ -509,21 +517,30 @@ export const AutonomyTab: React.FC<{
                 <span className="aut-clock-meta" data-testid="autonomy-busy-meta">
                   {state.busyUntilClock ? `到 ${state.busyUntilClock} 自动回到${state.returnModeLabel}` : `到点自动回到${state.returnModeLabel}`}
                   {` · 单话题上限 ${shownCap} 次`}
+                  {state.busyExtendCapped ? ' · 已达 12 小时上限' : ''}
                 </span>
               </div>
               {editable ? (
                 <div className="aut-busy-actions">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="md"
-                    className="aut-btn-ext"
-                    data-testid="autonomy-busy-extend"
-                    disabled={autSaving}
-                    onClick={extendBusy}
-                  >
-                    {autSaving && wantModeAct === BUSY_EXTEND_1H_OPTION ? '延长中…' : '+1 小时'}
-                  </Button>
+                  {state.extendSupported ? (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="md"
+                      className="aut-btn-ext"
+                      data-testid="autonomy-busy-extend"
+                      data-capped={state.busyExtendCapped ? 'true' : undefined}
+                      disabled={autSaving || state.busyExtendCapped}
+                      title={
+                        state.busyExtendCapped
+                          ? '忙碌托管最多开到现在起 12 小时，已达上限'
+                          : '把结束时间往后延 1 小时（最多到此刻起 12 小时）'
+                      }
+                      onClick={extendBusy}
+                    >
+                      {autSaving && wantModeAct === BUSY_EXTEND_1H_OPTION ? '延长中…' : '+1 小时'}
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="secondary"
@@ -598,7 +615,7 @@ export const AutonomyTab: React.FC<{
             <div className="aut-audit-body" data-testid="autonomy-audit-body">
               {!state.recentSupported ? (
                 <div className="aut-audit-empty">
-                  当前服务版本暂未推送近期自动推进记录，仍可在早晚汇总卡片和对应话题页里核对。
+                  当前服务版本暂未推送近期自动推进记录，仍可在早晚汇总和对应话题页里核对。
                 </div>
               ) : state.recent.length === 0 ? (
                 <div className="aut-audit-empty" data-testid="autonomy-audit-empty">
@@ -665,15 +682,15 @@ export const AutonomyTab: React.FC<{
         </Collapsible>
       </div>
 
-      {/* 夜间稳态区（通纸 + Switch 驱动 Collapsible + 2px 左竖引导线） */}
+      {/* 夜间托管与免打扰区（通纸：夜间自动推进开关展开等待档位；夜间免打扰常驻可见可改） */}
       <section className="st-sec aut-sec" data-testid="autonomy-night-section">
         <div className="st-sec-head">
-          <h3 className="st-h">夜间稳态</h3>
+          <h3 className="st-h">夜间托管与免打扰</h3>
         </div>
         <div className="aut-paper-list">
           <div className="aut-row has-sw">
             <div className="aut-row-l">
-              <div className="aut-row-t">夜间自动托管</div>
+              <div className="aut-row-t">夜间自动推进</div>
               <div className="aut-row-d" data-testid="autonomy-night-desc">{nightDesc}</div>
               {isBusy && state.nightWaitRow?.when ? (
                 <div className="aut-row-hint">{state.nightWaitRow.when}</div>
@@ -684,7 +701,7 @@ export const AutonomyTab: React.FC<{
               <Switch
                 checked={shownNightOn}
                 disabled={!nightEditable || nightSaving}
-                aria-label="夜间自动托管"
+                aria-label="夜间自动推进"
                 data-testid="autonomy-night-switch"
                 onCheckedChange={onToggleNight}
               />
@@ -723,23 +740,6 @@ export const AutonomyTab: React.FC<{
                   </div>
                 ) : null}
 
-                {state.quietRow ? (
-                  <div className="aut-row">
-                    <div className="aut-row-l">
-                      <div className="aut-row-t">生效时段（夜间免打扰）</div>
-                      <div className="aut-row-d">与夜间免打扰共用同一时段，时段内不发普通提醒</div>
-                    </div>
-                    <div className="aut-row-c">
-                      <InlineTimeSelect
-                        row={state.quietRow}
-                        ops={ops}
-                        ariaLabel="夜间免打扰时段"
-                        testId="autonomy-quiet-select"
-                      />
-                    </div>
-                  </div>
-                ) : null}
-
                 {state.nightWaitRow ? (
                   <div className="aut-row">
                     <div className="aut-row-l">
@@ -766,6 +766,23 @@ export const AutonomyTab: React.FC<{
               </div>
             </CollapsiblePanel>
           </Collapsible>
+
+          {state.quietRow ? (
+            <div className="aut-row" data-testid="autonomy-quiet-row">
+              <div className="aut-row-l">
+                <div className="aut-row-t">夜间免打扰</div>
+                <div className="aut-row-d">时段内不发普通提醒和超时提醒；开启夜间托管时共用同一时段</div>
+              </div>
+              <div className="aut-row-c">
+                <InlineTimeSelect
+                  row={state.quietRow}
+                  ops={ops}
+                  ariaLabel="夜间免打扰"
+                  testId="autonomy-quiet-select"
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -850,15 +867,15 @@ export const AutonomyTab: React.FC<{
                   {state.capRow ? (
                     <div className="aut-row">
                       <div className="aut-row-l">
-                        <div className="aut-row-t">单话题连续上限</div>
-                        <div className="aut-row-d">同一话题连续自动推进达到上限后暂停，必须等你确认</div>
+                        <div className="aut-row-t">单话题上限</div>
+                        <div className="aut-row-d">同一话题每段（一晚或一次忙碌托管）最多自动推进该次数，达到后暂停等你确认</div>
                         <Receipt s={capOp} />
                       </div>
                       <div className="aut-row-c">
                         {capEditable ? (
                           <Segmented
                             size="sm"
-                            label="单话题连续上限"
+                            label="单话题上限"
                             value={String(shownCap)}
                             items={capItems}
                             className="aut-seg"
@@ -875,14 +892,14 @@ export const AutonomyTab: React.FC<{
                   {state.digestRow ? (
                     <div className="aut-row">
                       <div className="aut-row-l">
-                        <div className="aut-row-t">早晚汇总卡片</div>
-                        <div className="aut-row-d">汇总待处理问题与近期自动推进账单，夜间免打扰默认跟随</div>
+                        <div className="aut-row-t">早晚汇总</div>
+                        <div className="aut-row-d">每天按点汇总待处理问题与近期自动推进账单，夜间免打扰默认跟随</div>
                       </div>
                       <div className="aut-row-c">
                         <InlineTimeSelect
                           row={state.digestRow}
                           ops={ops}
-                          ariaLabel="早晚汇总时间"
+                          ariaLabel="早晚汇总"
                           testId="autonomy-digest-select"
                         />
                       </div>
@@ -893,11 +910,11 @@ export const AutonomyTab: React.FC<{
                     <div className="aut-remind-block" data-testid="autonomy-wait-remind-block">
                       <div className="aut-row has-sw">
                         <div className="aut-row-l">
-                          <div className="aut-row-t">高危卡超时轻提醒</div>
+                          <div className="aut-row-t">超时提醒</div>
                           <div className="aut-row-d">
                             {shownRemindOn
-                              ? `被拦下等你的高危或拍板卡超过 ${shownRemindMin} 分钟未回复时提醒一次（免打扰内静默）`
-                              : '被拦下等你的高危或拍板卡长时间未回复时在飞书轻提醒一次（免打扰内静默，每卡最多一次）'}
+                              ? `等你本人回、不会自动推进的问题卡超过 ${shownRemindMin} 分钟没回时，在飞书提醒一次（免打扰内不发，每张卡最多一次）`
+                              : '等你本人回、不会自动推进的问题卡长时间没回时，在飞书提醒一次（免打扰内不发，每张卡最多一次）'}
                           </div>
                           <Receipt s={remindOp} />
                         </div>
@@ -905,7 +922,7 @@ export const AutonomyTab: React.FC<{
                           <Switch
                             checked={shownRemindOn}
                             disabled={!remindEditable || remindSaving}
-                            aria-label="高危卡超时轻提醒"
+                            aria-label="超时提醒"
                             data-testid="autonomy-wait-remind-switch"
                             onCheckedChange={onToggleRemind}
                           />
@@ -917,8 +934,8 @@ export const AutonomyTab: React.FC<{
                           <div className="aut-sub-fold" data-testid="autonomy-wait-remind-fold">
                             <div className="aut-row">
                               <div className="aut-row-l">
-                                <div className="aut-row-t">超时等待时长</div>
-                                <div className="aut-row-d">仅对开启后新超时的待答卡生效，开启前积压的旧卡不补发</div>
+                                <div className="aut-row-t">等待时长</div>
+                                <div className="aut-row-d">仅对开启后新超时的待答卡生效，开启前已超时的旧卡不补发</div>
                                 {showRemindCustom && remindEditable ? (
                                   <div className="aut-custom-min" data-testid="autonomy-wait-remind-custom">
                                     <Input
@@ -928,7 +945,7 @@ export const AutonomyTab: React.FC<{
                                       maxLength={3}
                                       disabled={remindSaving}
                                       className="aut-min-inp"
-                                      aria-label="自定义超时轻提醒分钟数"
+                                      aria-label="自定义超时提醒分钟数"
                                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
                                         setRemindDraft(e.target.value);
                                         if (remindErr) setRemindErr('');
@@ -956,7 +973,7 @@ export const AutonomyTab: React.FC<{
                                 {remindEditable ? (
                                   <Segmented
                                     size="sm"
-                                    label="高危卡超时轻提醒等待时长"
+                                    label="超时提醒等待时长"
                                     value={showRemindCustom ? CUSTOM_SENTINEL : String(shownRemindMin)}
                                     items={remindWaitItems}
                                     className="aut-seg"

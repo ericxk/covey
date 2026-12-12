@@ -29,6 +29,8 @@ export const WAIT_MINUTES_MAX = 120;
 export const WAIT_REMIND_MIN = 15;
 export const WAIT_REMIND_MAX = 480;
 export const WAIT_REMIND_DEFAULT_MINUTES = 30;
+/** 忙碌托管「+1 小时」延长上限（自点击时刻起最多 12 小时，与后端 core/night_auto_advance.py EXTEND_MOST 同口径） */
+export const BUSY_EXTEND_MAX_SEC = 12 * 3600;
 
 /** 托管与提醒相关下拉行 key：设置搜索结果里统一走下拉行，不套时间自定义输入 */
 export const AUTONOMY_ROW_KEYS: ReadonlySet<string> = new Set([
@@ -57,7 +59,7 @@ export interface BusySpanChoice {
 export const BUSY_SPAN_CHOICES: readonly BusySpanChoice[] = [
   { option: 'busy_2h', label: '忙碌 2 小时', shortLabel: '2 小时', sceneLabel: '开会 2 小时', desc: '2 小时后自动回落' },
   { option: 'busy_4h', label: '忙碌 4 小时', shortLabel: '4 小时', sceneLabel: '外出 4 小时', desc: '4 小时后自动回落' },
-  { option: 'busy_today', label: '忙碌到今天结束', shortLabel: '到今天结束', sceneLabel: '到今晚结束', desc: '次日 00:00 自动回落' },
+  { option: 'busy_today', label: '忙碌到今天结束', shortLabel: '到今天结束', sceneLabel: '到今天结束', desc: '次日 00:00 自动回落' },
 ];
 
 export const AUTONOMY_BOUNDARY_NOTE =
@@ -69,12 +71,16 @@ export interface AutonomyViewState {
   /** 当前生效档位（客户端时钟越过 busy_until 后即时按回落档算） */
   mode: AutonomyMode;
   modeLabel: string;
-  /** 夜间稳态开关是否开启（夜间托管中，或忙碌托管到期后将回到夜间托管） */
+  /** 夜间自动推进开关是否开启（夜间托管中，或忙碌托管到期后将回到夜间托管） */
   nightOn: boolean;
   /** 忙碌托管到期时刻（epoch 秒）；仅 mode === 'busy' 时非空 */
   busyUntil: number | null;
   /** 忙碌托管剩余秒数；非忙碌时为 0 */
   busyLeftSec: number;
+  /** 忙碌托管剩余时长是否已达「+1 小时」延长上限（>= 12 小时） */
+  busyExtendCapped: boolean;
+  /** 后端是否支持忙碌托管「+1 小时」延长（与 wait_remind / recent 同版下发） */
+  extendSupported: boolean;
   /** 忙碌托管等宽实时倒计时（HH:MM:SS）；非忙碌时为空串 */
   busyClockHms: string;
   /** 到期时刻展示（当天写 HH:MM，跨天写“次日 00:00”） */
@@ -91,7 +97,7 @@ export interface AutonomyViewState {
   nightMinutes: number;
   busyWaitMinutes: number;
   maxPerTopic: number;
-  /** 高危/拍板卡超时轻提醒等待分钟数（0 表示关闭） */
+  /** 超时提醒等待分钟数（0 表示关闭） */
   waitRemindMinutes: number;
   /** 后端是否下发了近期自动推进列表 */
   recentSupported: boolean;
@@ -157,7 +163,17 @@ export function recentSummary(
   recent: readonly AutonomyRecentItem[],
   recentTotal: number,
   nowSec: number = Date.now() / 1000,
+  recentSupported = true,
 ): AutonomyRecentSummary {
+  if (!recentSupported) {
+    return {
+      empty: true,
+      title: '近期自动推进记录暂时看不到',
+      sub: '当前服务版本暂未推送，可在早晚汇总和话题页核对',
+      runningCount: 0,
+      truncated: false,
+    };
+  }
   const total: number = Math.max(recentTotal, recent.length);
   if (total === 0 || recent.length === 0) {
     return {
@@ -193,12 +209,16 @@ export function validateWaitMinutes(raw: string, min: number, max: number): { va
   return { value: n, error: '' };
 }
 
-/** 低频「等待与提醒参数」折叠头的生效摘要 */
-export function advancedParamsSummary(state: Pick<AutonomyViewState, 'busyWaitMinutes' | 'maxPerTopic' | 'digestRow' | 'waitRemindRow' | 'waitRemindMinutes'>): string {
-  const parts: string[] = [
-    `忙碌等 ${state.busyWaitMinutes} 分`,
-    `上限 ${state.maxPerTopic} 次`,
-  ];
+/** 低频「等待与提醒参数」折叠头的生效摘要（仅汇总后端实际下发支持的项） */
+export function advancedParamsSummary(
+  state: Pick<
+    AutonomyViewState,
+    'busyWaitRow' | 'busyWaitMinutes' | 'capRow' | 'maxPerTopic' | 'digestRow' | 'waitRemindRow' | 'waitRemindMinutes'
+  >,
+): string {
+  const parts: string[] = [];
+  if (state.busyWaitRow) parts.push(`忙碌等 ${state.busyWaitMinutes} 分`);
+  if (state.capRow) parts.push(`上限 ${state.maxPerTopic} 次`);
   if (state.digestRow) {
     const cur: string = state.digestRow.current.trim();
     parts.push(!cur || cur === 'off' ? '汇总已关' : `汇总 ${cur.replace(/,/gu, ' / ')}`);
@@ -271,6 +291,8 @@ export function resolveAutonomyState(
       nightOn,
       busyUntil: null,
       busyLeftSec: 0,
+      busyExtendCapped: false,
+      extendSupported: false,
       busyClockHms: '',
       busyUntilClock: '',
       busyLeftText: '',
@@ -317,6 +339,8 @@ export function resolveAutonomyState(
     : aut.mode === 'night' ? 'night' : 'manual';
   const busyUntil: number | null = effectiveMode === 'busy' ? rawBusyUntil : null;
   const busyLeftSec: number = busyUntil !== null ? Math.max(0, busyUntil - nowSec) : 0;
+  const busyExtendCapped: boolean = busyUntil !== null && busyLeftSec >= BUSY_EXTEND_MAX_SEC;
+  const extendSupported: boolean = Boolean(aut.wait_remind || recentSupported);
   const quietWindow: string = typeof aut.window === 'string' ? aut.window : (typeof nightRow?.window === 'string' ? nightRow.window : '');
   const nightOn: boolean = effectiveMode === 'night' || (effectiveMode === 'busy' && returnMode === 'night');
 
@@ -327,6 +351,8 @@ export function resolveAutonomyState(
     nightOn,
     busyUntil,
     busyLeftSec,
+    busyExtendCapped,
+    extendSupported,
     busyClockHms: busyUntil !== null ? formatClockHms(busyLeftSec) : '',
     busyUntilClock: busyUntil !== null ? formatExpiryClock(busyUntil, nowSec) : '',
     busyLeftText: busyUntil !== null ? formatRemainingDuration(busyLeftSec) : '',
@@ -542,7 +568,7 @@ export function autonomySwitchPayload(
   };
 }
 
-/** 构造夜间自动托管开关 / 等待分钟数操作 payload（忙碌托管开着时后端只改到期回落档，不中断倒计时） */
+/** 构造夜间自动推进开关 / 等待分钟数操作 payload（忙碌托管开着时后端只改到期回落档，不中断倒计时） */
 export function nightAutoTogglePayload(on: boolean, minutes: number): Record<string, unknown> {
   return {
     what: 'row',
@@ -551,7 +577,7 @@ export function nightAutoTogglePayload(on: boolean, minutes: number): Record<str
   };
 }
 
-/** 构造高危卡超时轻提醒设置操作 payload */
+/** 构造超时提醒设置操作 payload */
 export function waitRemindPayload(option: string): Record<string, unknown> {
   return { what: 'row', kind: WAIT_REMIND_KIND, option };
 }

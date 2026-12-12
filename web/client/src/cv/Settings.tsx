@@ -387,7 +387,13 @@ const SettingsPage: React.FC = () => {
                 <h2 className="st-ph">{AUTONOMY_TAB.label}</h2>
                 <AutonomyBoundaryPopover />
               </div>
-              <AutonomyTab config={cfg} ops={ops} />
+              {isErr(snap.data.config) ? (
+                <ErrorPage error={snap.data.config.error} onRetry={() => void q.refetch()} />
+              ) : !cfg ? (
+                <ErrorPage error="这一页还没同步过来，稍后刷新试试" onRetry={() => void q.refetch()} />
+              ) : (
+                <AutonomyTab config={cfg} ops={ops} />
+              )}
             </>
           ) : tab === USAGE_TAB.key ? (
             <>

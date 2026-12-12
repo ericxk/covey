@@ -497,7 +497,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
         self.assertIn('<h3 className="st-h">白名单</h3>', self.tsx)
         self.assertIn('<h3 className="st-h">外观与浏览</h3>', self.tsx)
-        self.assertIn('<h3 className="st-h">夜间稳态</h3>', self.tsx)
+        self.assertIn('<h3 className="st-h">夜间托管与免打扰</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 管家与负责人备用, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
@@ -508,11 +508,12 @@ class WebSettingsLayoutTest(unittest.TestCase):
 
     def test_autonomy_tab_scheme_a_and_general_slim(self):
         """U16 (方案 A): 「托管与等待」独立成页（/settings/autonomy），含放行边界浮层、专注速启台、可展开近期自动推进账本、
-        夜间稳态通纸区与折叠等待/超时轻提醒参数区；通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
+        夜间托管与免打扰通纸区（夜间免打扰常驻折叠区外）与折叠等待/超时提醒参数区；通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
         cv = REPO / "web" / "client" / "src" / "cv"
         general = (cv / "settings" / "GeneralTab.tsx").read_text(encoding="utf-8")
         autonomy = (cv / "settings" / "AutonomyTab.tsx").read_text(encoding="utf-8")
         boundary = (cv / "settings" / "AutonomyBoundaryPopover.tsx").read_text(encoding="utf-8")
+        settings = (cv / "Settings.tsx").read_text(encoding="utf-8")
         capsule = (cv / "AutonomyCapsule.tsx").read_text(encoding="utf-8")
         question = (cv / "Question.tsx").read_text(encoding="utf-8")
         for gone in ("resolveAutonomyState", "settings-autonomy-section", "digest_times", "quiet_hours"):
@@ -524,6 +525,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
             'data-testid="autonomy-audit-toggle"',
             'data-testid="autonomy-night-switch"',
             'data-testid="autonomy-quiet-warn"',
+            'data-testid="autonomy-quiet-row"',
             'data-testid="autonomy-advanced-toggle"',
             'data-testid="autonomy-wait-remind-switch"',
             "<AutoControlActions",
@@ -531,6 +533,16 @@ class WebSettingsLayoutTest(unittest.TestCase):
         ):
             with self.subTest(part=part):
                 self.assertIn(part, autonomy)
+        # 夜间免打扰须在夜间自动推进折叠区之外，严格手动下仍直接可见可改
+        fold_start = autonomy.index("<Collapsible open={shownNightOn}>")
+        fold_end = autonomy.index("</Collapsible>", fold_start)
+        quiet_pos = autonomy.index('data-testid="autonomy-quiet-row"')
+        self.assertGreater(quiet_pos, fold_end)
+        # 名称与名词表和后端行名一致
+        for retired_word in ("高危卡超时轻提醒", "夜间自动托管", "单话题连续上限", "到今晚结束", "夜间稳态"):
+            self.assertNotIn(retired_word, autonomy)
+        self.assertIn("超时提醒", autonomy)
+        self.assertIn("isErr(snap.data.config)", settings)
         self.assertIn("<Popover>", boundary)
         self.assertIn('to="/settings/autonomy"', capsule)
         self.assertIn("<AutoControlActions", question)

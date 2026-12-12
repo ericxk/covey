@@ -1,4 +1,4 @@
-/* 设置「托管与等待」独立页（方案 A · 顶部专注速启台 + 近期自动推进账本 + 夜间稳态通纸 + 折叠低频参数）：
+/* 设置「托管与等待」独立页（方案 A · 顶部专注速启台 + 近期自动推进账本 + 夜间托管与免打扰 + 折叠低频参数）：
  * 样式全入 @layer ui / phone，零裸 hex 色值，全部读取 tokens.css 方案 A v2 单源令牌，严守 767px 断点与 44px 手机热区。 */
 
 @layer ui {
@@ -501,7 +501,7 @@
     flex-wrap: wrap;
   }
 
-  /* ---------- 通纸规则区（夜间稳态 & 折叠参数区共用） ---------- */
+  /* ---------- 通纸规则区（夜间托管与免打扰 & 折叠参数区共用） ---------- */
   .cv .aut-sec {
     margin-top: var(--sp-6);
   }
@@ -814,7 +814,7 @@
 
   .cv.m .aut-busy-actions {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
     gap: var(--hit-gap);
   }
 

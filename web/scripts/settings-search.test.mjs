@@ -222,7 +222,7 @@ test('缺省字段保护：config.topic、home.config、proxy.rows 或 contacts 
   assert.ok(ws.items.some((it) => it.key === 'workspace:cache' && it.value === '系统默认'), 'home.config 缺省时缓存回退系统默认');
 });
 
-test('托管与等待独立页搜索：托管、等待、夜间免打扰、早晚汇总与高危卡超时轻提醒均归入 autonomy 页签', () => {
+test('托管与等待独立页搜索：托管、等待、夜间免打扰、早晚汇总与超时提醒均归入 autonomy 页签', () => {
   const tabs = [
     { key: 'general', label: '通用' },
     { key: 'config', label: '模型' },
@@ -264,7 +264,7 @@ test('托管与等待独立页搜索：托管、等待、夜间免打扰、早�
   assert.ok(aut, '有 autonomy 页签与 config.autonomy 时应生成 autonomy:mode 分组');
   assert.equal(aut.tab, 'autonomy');
   assert.deepEqual(aut.items.map((it) => it.key), ['autonomy', 'busy_wait', 'auto_cap', 'night_auto_advance', 'wait_remind']);
-  for (const term of ['托管模式', '严格手动', '夜间托管', '忙碌托管', '忙碌托管等待', '单话题上限', '自动推进', '超时提醒', '高危卡']) {
+  for (const term of ['托管模式', '严格手动', '夜间托管', '忙碌托管', '忙碌托管等待', '单话题上限', '自动推进', '超时提醒', '等你回复']) {
     const found = S.filterGroups(groups, term);
     assert.ok(found.some((g) => g.tab === 'autonomy'), `搜「${term}」应命中 autonomy 页签`);
   }

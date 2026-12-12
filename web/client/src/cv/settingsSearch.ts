@@ -50,18 +50,18 @@ const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
 const AUTONOMY_SEARCH_NOTE =
-  '托管与等待 托管模式 严格手动 夜间托管 忙碌托管 开会 外出 2 小时 4 小时 到今天结束 到今晚结束 延长 忙碌托管等待 单话题上限 自动推进 夜间自动推进 近期自动推进 停下来 改选 回落 到期 免打扰 放行边界 超时提醒 高危卡 轻提醒';
+  '托管与等待 托管模式 严格手动 夜间托管 忙碌托管 开会 外出 2 小时 4 小时 到今天结束 延长 忙碌托管等待 单话题上限 自动推进 夜间自动推进 近期自动推进 停下来 改选 回落 到期 免打扰 放行边界 超时提醒 未回复 飞书提醒';
 
 const autonomySearchItems = (
   aut: NonNullable<SettingsConfigPage['autonomy']>,
   nightRow?: SettingsRow,
 ): SearchItem[] => {
   const extraByKey: Record<string, string> = {
-    autonomy: `托管与等待 托管模式 严格手动 夜间托管 忙碌托管 开会 外出 2 小时 4 小时 到今天结束 到今晚结束 延长 自动推进 夜间自动推进 回落 到期 ${aut.words ?? ''}`,
+    autonomy: `托管与等待 托管模式 严格手动 夜间托管 忙碌托管 开会 外出 2 小时 4 小时 到今天结束 延长 自动推进 夜间自动推进 回落 到期 ${aut.words ?? ''}`,
     busy_wait: '忙碌托管 忙碌托管等待 等待分钟数 自定义 自动推进 托管模式',
-    auto_cap: '单话题上限 单话题连续上限 每段上限 次数 自动推进 托管模式',
-    night_auto_advance: '夜间自动托管 夜间无人回复等待 夜间自动推进 等待时长 自动推进',
-    wait_remind: '超时提醒 高危卡超时轻提醒 高危卡 拍板卡 轻提醒 未回复 飞书提醒 等待提醒',
+    auto_cap: '单话题上限 每段上限 次数 自动推进 托管模式',
+    night_auto_advance: '夜间自动推进 夜间托管 夜间无人回复等待 等待时长 自动推进',
+    wait_remind: '超时提醒 等你回复 未回复 飞书提醒 等待提醒',
   };
   const list: SettingsRow[] = [
     ...(aut.rows ?? []),
@@ -262,7 +262,7 @@ export function searchGroups(
     }
   }
 
-  // 2.5) 托管与等待（autonomy）：专注速启、近期自动推进、夜间稳态（含夜间免打扰）、等待与超时轻提醒、早晚汇总
+  // 2.5) 托管与等待（autonomy）：专注速启、近期自动推进、夜间托管与免打扰、等待与超时提醒、早晚汇总
   if (autLabel && cfg) {
     const hasAutonomy: boolean = Boolean(cfg.autonomy && Array.isArray(cfg.autonomy.rows) && cfg.autonomy.rows.length > 0);
     if (hasAutonomy && cfg.autonomy) {
@@ -280,9 +280,9 @@ export function searchGroups(
         id: 'autonomy:night',
         tab: AUTONOMY_TAB.key,
         tabLabel: autLabel,
-        title: '夜间自动托管',
+        title: '夜间自动推进',
         look: 'line',
-        note: '夜间自动托管 夜间自动推进 夜间无人回复等待 自动推进',
+        note: '夜间自动推进 夜间托管 夜间无人回复等待 自动推进',
         items: rows([cfg.night_auto_advance]),
       });
     }

@@ -570,6 +570,16 @@ test('自动推进反悔动作（stop_auto / override_auto）：不造假回答�
   assert.equal(P.buildIntentFromOutbox(ovBody, { includeAnswerBubble: true }).type, 'other', 'override_auto 不应乐观插入用户回答气泡');
   assert.match(W.opLine({ kind: 'answer', payload: stopBody.payload, state: 'done', message: '' }), /^停下来：/u);
   assert.match(W.opLine({ kind: 'answer', payload: ovBody.payload, state: 'done', message: '' }), /^改选：/u);
+  assert.equal(
+    W.opLine({ kind: 'answer', payload: stopBody.payload, state: 'done', message: '已停下来：这次自动推进对应的续跑已停止' }),
+    '已停下来：这次自动推进对应的续跑已停止',
+    '有后端回执时直接展示回执，不叠“停下来：已停下来：”重复前缀',
+  );
+  assert.equal(
+    W.opLine({ kind: 'answer', payload: ovBody.payload, state: 'done', message: '已重开问题卡，请重新选择' }),
+    '已重开问题卡，请重新选择',
+  );
+  assert.match(W.opLine({ kind: 'answer', payload: stopBody.payload, state: 'failed', message: '已经停下了' }), /^停下来：没办成：/u);
 
   const snap = {
     topics: [{ key: 't1', state: '在做', tone: 'running' }],

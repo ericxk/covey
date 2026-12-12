@@ -368,9 +368,12 @@ test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度�
   assert.equal(A.formatRelativeRecent(DAY - 2 * 3600, DAY), '2 小时前');
   assert.equal(A.formatRelativeRecent(Date.parse('2026-12-11T01:18:00+08:00') / 1000, DAY), '昨天 01:18');
 
-  const emptySum = A.recentSummary([], 0, DAY);
+  const emptySum = A.recentSummary([], 0, DAY, true);
   assert.equal(emptySum.empty, true);
   assert.equal(emptySum.title, '近 7 天没有自动推进记录');
+  const unsupportedSum = A.recentSummary([], 0, DAY, false);
+  assert.equal(unsupportedSum.empty, true);
+  assert.equal(unsupportedSum.title, '近期自动推进记录暂时看不到');
 
   const sampleRecent = [
     {
@@ -429,8 +432,10 @@ test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度�
     }),
     DAY,
   );
-  assert.equal(rich.nightOn, true, '忙碌托管到期回落夜间托管时，夜间稳态开关应保持开启');
+  assert.equal(rich.nightOn, true, '忙碌托管到期回落夜间托管时，夜间自动推进开关应保持开启');
   assert.equal(rich.busyClockHms, '01:41:52');
+  assert.equal(rich.busyExtendCapped, false);
+  assert.equal(rich.extendSupported, true);
   assert.equal(rich.waitRemindMinutes, 30);
   assert.equal(rich.waitRemindRow?.kind, 'bridge_main_wait_remind');
   assert.equal(rich.recentSupported, true);
@@ -439,8 +444,28 @@ test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度�
   assert.equal(rich.quietRow?.key, 'quiet_hours');
   assert.equal(rich.digestRow?.key, 'digest_times');
 
-  // 4. 折叠头摘要、自定义分钟校验、免打扰一键恢复与新操作 payload
+  // 3b. 12 小时延长上限（N1）与无 wait_remind/recent 的中间后端（N6）
+  const capped = A.resolveAutonomyState(
+    makeAutonomyConfig({
+      autonomy: { mode: 'busy', busy_until: DAY + 12 * 3600 + 60, busy_return_mode: 'manual', recent: [] },
+    }),
+    DAY,
+  );
+  assert.equal(capped.busyExtendCapped, true, '剩余 >= 12 小时应标为已达延长上限');
+  assert.equal(capped.extendSupported, true);
+
+  const midBackend = A.resolveAutonomyState(
+    makeAutonomyConfig({
+      autonomy: { mode: 'busy', busy_until: DAY + 3600, busy_return_mode: 'manual' },
+    }),
+    DAY,
+  );
+  assert.equal(midBackend.extendSupported, false, '无 wait_remind 与 recent 的中间版本不显示 +1 小时延长');
+
+  // 4. 折叠头摘要（含旧后端不写不支持的忙碌等待/上限 N3）、自定义分钟校验、免打扰一键恢复与新操作 payload
   assert.equal(A.advancedParamsSummary(rich), '忙碌等 10 分 · 上限 2 次 · 汇总 09:30 / 21:30 · 超时提醒 30 分');
+  const legacyState = A.resolveAutonomyState(makeAutonomyConfig({ omitAutonomy: true }), DAY);
+  assert.equal(A.advancedParamsSummary(legacyState), '汇总 09:30 / 21:30', '旧后端摘要不应虚写忙碌等待和单话题上限');
   assert.equal(A.validateWaitMinutes('15', 1, 120).value, 15);
   assert.notEqual(A.validateWaitMinutes('0', 1, 120).error, '');
   assert.notEqual(A.validateWaitMinutes('121', 1, 120).error, '');
@@ -562,8 +587,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
     assert.ok(tagsCss.includes(cls), `tags.css 缺少短标签类 ${cls}`);
   }
 
-  // 6. 名词表防回潮（docs/glossary.md）
-  const retired = /自治档位|托管级别|勿扰托管|夜间超时自动推进|夜间自动选/u;
+  // 6. 名词表与后端行名一致防回潮（docs/glossary.md + settings_rows.py）
+  const retired = /自治档位|托管级别|勿扰托管|夜间超时自动推进|夜间自动选|高危卡超时轻提醒|夜间自动托管|单话题连续上限|到今晚结束|夜间稳态/u;
   for (const [name, text] of [
     ['GeneralTab.tsx', general],
     ['AutonomyTab.tsx', autonomyTab],
@@ -573,6 +598,9 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
     ['Question.tsx', question],
     ['Board.tsx', board],
   ]) {
-    assert.doesNotMatch(text, retired, `${name} 不得出现名词表已停用的说法`);
+    assert.doesNotMatch(text, retired, `${name} 不得出现名词表已停用或与后端不一致的说法`);
   }
+  const nightFoldStart = autonomyTab.indexOf('<Collapsible open={shownNightOn}>');
+  const nightFoldEnd = autonomyTab.indexOf('</Collapsible>', nightFoldStart);
+  assert.ok(autonomyTab.indexOf('data-testid="autonomy-quiet-row"') > nightFoldEnd, '夜间免打扰须在夜间自动推进折叠区之外，严格手动下直接可见可改');
 });
