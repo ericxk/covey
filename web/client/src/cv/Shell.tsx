@@ -54,7 +54,7 @@ import { TabBar } from './TabBar';
 import { useBadgeInset, useBadgeOn } from './platformBadge';
 import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
 import { fetchWanted, getFetchingTopicKeys, getPreservedUnsyncedTopicKeys } from './ArchiveFetch';
-import { collectPreservedTopicKeys } from './archiveFetchState';
+import { collectPreservedTopicKeys, formatUnsyncedTabTitle, parseTopicHintFromDataset, readTopicHint, rememberTopicHint } from './archiveFetchState';
 import { keyDir } from './scrollFollow';
 import { createPreviewScrollTracker, isEditableElement, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
 import { diffNewBackgroundSessions, hasBrowserTabQuery, stripBrowserTabQuery } from './browserModel';
@@ -655,7 +655,10 @@ const Shell: React.FC = () => {
   const onOpenInSplit = useCallback((target: PaneTarget): boolean => {
     const beforeFocusedId: string = getPaneLayout().focusedGroupId;
     const wt: WorkTab | null = targetToWorkTab(target);
-    if (wt) openWorkTabPermanent(wt);
+    if (wt) {
+      const hint = wt.type === 'topic' ? readTopicHint(wt.key) : null;
+      openWorkTabPermanent(hint ? { ...wt, title: formatUnsyncedTabTitle(hint) } : wt);
+    }
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
       const res = openTargetInGroup(target);
       syncUrlFromSplit(res.state);
@@ -675,6 +678,10 @@ const Shell: React.FC = () => {
     if (!parsedPath) return;
     const target: PaneTarget | null = parsePaneTarget(parsedPath.pathname, parsedPath.search, parsedPath.hash);
     if (!target) return;
+    if (target.kind === 'topic') {
+      const hint = parseTopicHintFromDataset(a.dataset);
+      if (hint) rememberTopicHint(target.key, hint);
+    }
     e.preventDefault();
     e.stopPropagation();
     cancelPendingGo();

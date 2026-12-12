@@ -7,17 +7,23 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Clock, Download, History, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { newOpId, turnsKey, useWebOps } from '@client/src/hooks/use-workbench';
-import { usePaneLocation, usePaneNavigate } from './PaneContext';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import { usePaneId, usePaneLocation, usePaneNavigate } from './PaneContext';
 import { TopicBadge } from './RoleAvatar';
 import { sendOp, type OpResult } from './sendOp';
+import { closePaneTab, setWorkTabTitle } from './splitLayout';
 import { stripOneShotSearchParams } from './topicSlot';
 import { canDo } from './webOps';
+import { tabId } from './workTabs';
 import {
   ARCHIVE_FETCH_RECEIPT_TIMEOUT_MS,
   ARCHIVE_FETCH_SYNC_TIMEOUT_MS,
   ARCHIVE_FETCH_TOTAL_TIMEOUT_MS,
+  formatUnsyncedTabTitle,
+  readTopicHint,
   remainingSyncTimeoutMs,
   remainingTotalTimeoutMs,
+  rememberTopicHint,
   resolveArchiveFetchView,
   type ArchiveFetchOrigin,
   type ArchiveFetchSnapshot,
@@ -54,6 +60,13 @@ export const fetchFromChat = (search: string): boolean => new URLSearchParams(se
 function clearTopicSession(topicKey: string): void {
   asked.delete(topicKey);
   sessions.delete(topicKey);
+}
+
+/** 话题进入快照后（含无 ?fetch=1 的直达/胶囊取回路径），同步清理会话去重与计时记录 */
+export function clearTopicFetchSession(topicKey: string): void {
+  const key: string = topicKey.trim();
+  if (!key) return;
+  clearTopicSession(key);
 }
 
 /** 发起一次 topic_fetch 取回网页可见数据（同会话去重，超时或失败放行重试） */
@@ -116,11 +129,14 @@ export const ArchiveFetch: React.FC<{
   const qc = useQueryClient();
   const nav = usePaneNavigate();
   const loc = usePaneLocation();
+  const paneId: string = usePaneId();
+  const paneActive: boolean = usePaneActive();
   const ops = useWebOps();
   const opsReady: boolean = ops !== undefined;
   const able: boolean = canDo(ops, 'topic_fetch');
   const fromChat: boolean = fetchFromChat(loc.search);
   const origin: ArchiveFetchOrigin = fromChat ? 'chat' : auto ? 'search' : 'direct';
+  const effectiveHint: TopicHint | null = hint ?? readTopicHint(topicKey);
 
   const [snapState, setSnapState] = useState<ArchiveFetchSnapshot>(() => initialSnapshotFor(topicKey, auto));
   const [tries, setTries] = useState<number>(0);
@@ -135,16 +151,27 @@ export const ArchiveFetch: React.FC<{
     setNow(Date.now());
   }
 
-  // 在屏展示状态页时登记引用计数，避免桌面端/分屏快照刷新把本页静默裁剪回看板
+  // 记住随路由传入的话题编号与标题，便于切页重挂或分屏态持续展示
   useEffect(() => {
-    if (here || !topicKey) return undefined;
+    if (topicKey && hint) rememberTopicHint(topicKey, hint);
+  }, [topicKey, hint]);
+
+  // 为未同步/取回中的话题页签设置友好标题，不再在桌面标签栏裸露 32 位十六进制 key
+  useEffect(() => {
+    if (here || !topicKey) return;
+    setWorkTabTitle({ type: 'topic', key: topicKey }, formatUnsyncedTabTitle(effectiveHint, origin));
+  }, [here, topicKey, effectiveHint, origin]);
+
+  // 仅在可见窗格展示状态页时登记引用计数：双栏非聚焦可见窗格照常豁免，藏进保活池的后端未知页签不再滞留
+  useEffect(() => {
+    if (here || !topicKey || !paneActive) return undefined;
     mountedUnsyncedCounts.set(topicKey, (mountedUnsyncedCounts.get(topicKey) ?? 0) + 1);
     return () => {
       const next: number = (mountedUnsyncedCounts.get(topicKey) ?? 1) - 1;
       if (next <= 0) mountedUnsyncedCounts.delete(topicKey);
       else mountedUnsyncedCounts.set(topicKey, next);
     };
-  }, [here, topicKey]);
+  }, [here, topicKey, paneActive]);
 
   // 触发或接续取回请求
   useEffect(() => {
@@ -257,7 +284,10 @@ export const ArchiveFetch: React.FC<{
 
   const goBoard = useCallback((): void => {
     nav('/', { replace: true });
-  }, [nav]);
+    if (paneId !== 'main' && topicKey) {
+      closePaneTab(tabId({ type: 'topic', key: topicKey }), paneId);
+    }
+  }, [nav, paneId, topicKey]);
 
   const goSearch = useCallback((): void => {
     nav('/search');
@@ -288,10 +318,10 @@ export const ArchiveFetch: React.FC<{
           </span>
           <div className="arf-copy">
             <h2 className="arf-title">{view.title}</h2>
-            {hint ? (
+            {effectiveHint ? (
               <div className="arf-topic" data-testid="archive-fetch-topic">
-                {hint.number !== null ? <TopicBadge number={hint.number} /> : null}
-                {hint.title ? <span className="arf-topic-t">{hint.title}</span> : null}
+                {effectiveHint.number !== null ? <TopicBadge number={effectiveHint.number} /> : null}
+                {effectiveHint.title ? <span className="arf-topic-t">{effectiveHint.title}</span> : null}
               </div>
             ) : null}
             <p className="arf-desc">{view.detail}</p>

@@ -24,6 +24,7 @@ import { useMemoryIndex, useWebOps } from '@client/src/hooks/use-workbench';
 import { Sheet } from './m/Sheet';
 import { NoteExcerptCtx } from './noteExcerptCtx';
 import { artifactFold, fileSize, type ArtifactFold as Fold } from './artifactList';
+import { rememberTopicHint } from './archiveFetchState';
 import { canPreviewArtifact } from './artifactModel';
 import { ArtifactFileIcon } from './ArtifactIcon';
 import { openArtifactInSplit, openArtifactPreview } from './artifactStore';
@@ -133,6 +134,9 @@ const StartedTopicChip = React.memo(function StartedTopicChip({ s }: { s: Starte
     <Link
       to={`/topics/${encodeURIComponent(s.key)}`}
       state={{ topicHint: { number: s.number, title: s.title } }}
+      data-topic-number={s.number > 0 ? String(s.number) : undefined}
+      data-topic-title={s.title || undefined}
+      onClick={() => rememberTopicHint(s.key, { number: s.number > 0 ? s.number : null, title: s.title })}
       className={`att-chip${cls}`}
     >
       <span className="att-chip-in">

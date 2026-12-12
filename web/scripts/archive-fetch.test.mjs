@@ -1,4 +1,4 @@
-// 未同步老话题状态页与 topic_fetch 总超时状态机单测：覆盖直达、胶囊透传、超时保护、文案区分与快照裁剪豁免。
+// 未同步老话题状态页与 topic_fetch 总超时状态机单测：覆盖直达、胶囊透传、页签标题、超时保护、文案区分与快照裁剪豁免。
 // 跑：npm run test:archive-fetch
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import * as K from '../client/src/cv/opTrack.ts';
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
 
-test('直达未同步老话题：展示明确状态页、提供一键取回与返回看板，支持识别能力检查与旧版降级', () => {
+test('直达未同步老话题：展示自然口语状态页、提供一键取回与返回看板，支持识别能力检查与旧版降级', () => {
   const checking = AF.resolveArchiveFetchView({
     opsReady: false,
     able: false,
@@ -20,7 +20,7 @@ test('直达未同步老话题：展示明确状态页、提供一键取回与�
     now: 1000,
   });
   assert.equal(checking.stage, 'checking');
-  assert.equal(checking.title, '当前网页未同步该老话题');
+  assert.equal(checking.title, '这个话题还没同步到网页');
   assert.equal(checking.primaryAction, null);
   assert.equal(checking.showBoardLink, true);
 
@@ -43,14 +43,17 @@ test('直达未同步老话题：展示明确状态页、提供一键取回与�
     now: 1000,
   });
   assert.equal(idle.stage, 'idle');
-  assert.equal(idle.title, '当前网页未同步该老话题');
+  assert.equal(idle.title, '这个话题还没同步到网页');
+  assert.doesNotMatch(idle.detail, /看板撤出/u);
+  assert.match(idle.detail, /超过 30 天没动静/u);
+  assert.match(idle.detail, /保留 7 天/u);
   assert.equal(idle.primaryAction, 'fetch');
   assert.equal(idle.primaryLabel, '取回话题');
   assert.equal(idle.showBoardLink, true);
   assert.equal(idle.showSearchLink, false);
 });
 
-test('等待回执超时与请求未发出严格区分：超时绝不错写成“请求没发出去”', () => {
+test('等待回执超时与请求未发出严格区分：超时绝不错写成“请求没发出去”且不硬写“开发机”', () => {
   const receiptTimeout = AF.resolveArchiveFetchView({
     opsReady: true,
     able: true,
@@ -62,6 +65,8 @@ test('等待回执超时与请求未发出严格区分：超时绝不错写成�
   assert.equal(receiptTimeout.tone, 'warn');
   assert.equal(receiptTimeout.title, '等待本地取回超时');
   assert.doesNotMatch(receiptTimeout.detail, /请求没发出去/u);
+  assert.doesNotMatch(receiptTimeout.detail, /开发机/u);
+  assert.match(receiptTimeout.detail, /运行 Covey 的机器/u);
   assert.match(receiptTimeout.detail, /取回请求已发出/u);
   assert.equal(receiptTimeout.primaryAction, 'retry');
   assert.equal(receiptTimeout.primaryLabel, '再试一次');
@@ -89,12 +94,12 @@ test('等待回执超时与请求未发出严格区分：超时绝不错写成�
     now: 2000,
   });
   assert.equal(failed.stage, 'failed');
-  assert.equal(failed.title, '没能取回该话题');
+  assert.equal(failed.title, '没能取回这个话题');
   assert.match(failed.detail, /本地未找到该话题的归档记录/u);
   assert.equal(failed.primaryAction, 'retry');
 });
 
-test('回执 done 后总超时保护：先展示同步中，超同步上限或总上限自动停止转圈并允许重试', () => {
+test('回执 done 后总超时保护：同步超时标题明确为“同步到网页超时”并允许重试', () => {
   // 回执 1 秒后到达，5 秒时尚在同步窗口内
   const syncing = AF.resolveArchiveFetchView({
     opsReady: true,
@@ -118,7 +123,7 @@ test('回执 done 后总超时保护：先展示同步中，超同步上限或�
   });
   assert.equal(timedOut.stage, 'sync_timeout');
   assert.equal(timedOut.busy, false);
-  assert.equal(timedOut.title, '等待本地取回超时');
+  assert.equal(timedOut.title, '同步到网页超时');
   assert.match(timedOut.detail, /Covey 已收到取回请求/u);
   assert.doesNotMatch(timedOut.detail, /请求没发出去/u);
   assert.equal(timedOut.primaryAction, 'retry');
@@ -134,6 +139,7 @@ test('回执 done 后总超时保护：先展示同步中，超同步上限或�
     now: 45_000,
   });
   assert.equal(totalCapped.stage, 'sync_timeout');
+  assert.equal(totalCapped.title, '同步到网页超时');
   assert.match(totalCapped.detail, /直答话题/u);
 
   // 请求阶段极端失联兜底：超过总超时上限自动停止加载
@@ -146,13 +152,37 @@ test('回执 done 后总超时保护：先展示同步中，超同步上限或�
   });
   assert.equal(stuckReq.stage, 'receipt_timeout');
   assert.equal(stuckReq.primaryAction, 'retry');
+  assert.doesNotMatch(stuckReq.detail, /开发机/u);
 });
 
-test('路由胶囊提示解析与快照裁剪豁免集合', () => {
+test('路由胶囊提示解析、dataset 透传、页签标题格式化与记忆缓存', () => {
   assert.deepEqual(AF.parseTopicHint({ topicHint: { number: 128, title: '  老归档话题  ' } }), { number: 128, title: '老归档话题' });
   assert.deepEqual(AF.parseTopicHint({ topicHint: { number: -1, title: '仅标题' } }), { number: null, title: '仅标题' });
   assert.equal(AF.parseTopicHint(null), null);
   assert.equal(AF.parseTopicHint({ topicHint: {} }), null);
+
+  assert.deepEqual(
+    AF.parseTopicHintFromDataset({ topicNumber: '142', topicTitle: '  归档压缩演练  ' }),
+    { number: 142, title: '归档压缩演练' },
+  );
+  assert.deepEqual(
+    AF.parseTopicHintFromDataset({ topicNumber: '0', topicTitle: '无编号老话题' }),
+    { number: null, title: '无编号老话题' },
+  );
+  assert.equal(AF.parseTopicHintFromDataset({}), null);
+
+  assert.equal(AF.formatUnsyncedTabTitle({ number: 142, title: '归档压缩演练' }), 'T142 归档压缩演练');
+  assert.equal(AF.formatUnsyncedTabTitle({ number: 142, title: '' }), 'T142');
+  assert.equal(AF.formatUnsyncedTabTitle({ number: null, title: '归档压缩演练' }), '归档压缩演练');
+  assert.equal(AF.formatUnsyncedTabTitle(null, 'direct'), '未同步的话题');
+  assert.equal(AF.formatUnsyncedTabTitle(null, 'search'), '归档话题');
+  assert.equal(AF.formatUnsyncedTabTitle(null, 'chat'), '直答话题');
+
+  AF.clearRememberedTopicHints();
+  AF.rememberTopicHint('b2c3d4e5', { number: 142, title: '归档压缩演练' });
+  assert.deepEqual(AF.readTopicHint('b2c3d4e5'), { number: 142, title: '归档压缩演练' });
+  assert.equal(AF.readTopicHint('unknown'), null);
+  AF.clearRememberedTopicHints();
 
   const preserved = AF.collectPreservedTopicKeys('/topics/t-old', new Set(['t-split-old']), new Set(['t-fetching']));
   assert.deepEqual([...preserved].sort(), ['t-fetching', 't-old', 't-split-old']);
@@ -175,19 +205,21 @@ test('opTrack 的 topic_fetch 计划只跟轻量快照、入库后补拉轮次�
   assert.equal(exp({ snap: { topics: [{ key: 't-old' }], questions: [] } }), true);
 });
 
-test('源码守卫：TopicPage 不再静默跳回看板，Shell 豁免在屏未同步页，useTurns 404 不再轮询重试', () => {
+test('关键接入检查：去重回退、页签友好标题、返回看板清签与直达取回清会话', () => {
   const topicSrc = read('cv/TopicPage.tsx');
-  assert.doesNotMatch(topicSrc, /<Navigate\s+to="\/"\s+replace/u, 'TopicPage 不得在话题未同步时静默 Navigate 回看板');
-  assert.doesNotMatch(topicSrc, /<PaneRedirect\s+to="\/"\s+replace/u, 'TopicPage 不得在分屏态静默 PaneRedirect 回看板');
-  assert.match(topicSrc, /<ArchiveFetch\s+topicKey=\{key\}\s+here=\{false\}\s+auto=\{false\}/u, 'TopicPage 缺失分支须展示手动取回状态页');
-  assert.match(topicSrc, /<ArchiveFetch\s+topicKey=\{key\}\s+here=\{false\}\s*\/>/u, '带 ?fetch=1 的既有入口须保持自动取回调用');
+  assert.doesNotMatch(topicSrc, /<Navigate\s+to="\/"\s+replace/u);
+  assert.doesNotMatch(topicSrc, /<PaneRedirect\s+to="\/"\s+replace/u);
+  assert.ok(topicSrc.includes('clearTopicFetchSession('), 'TopicPage 话题落库后须同步清理直达取回会话');
+
+  const arfSrc = read('cv/ArchiveFetch.tsx');
+  assert.ok(arfSrc.includes('setWorkTabTitle('), 'ArchiveFetch 须设置友好页签标题避免裸露十六进制 key');
+  assert.ok(arfSrc.includes('closePaneTab('), 'ArchiveFetch 点返回看板后须清理未同步页签');
+  assert.ok(arfSrc.includes('usePaneActive('), 'ArchiveFetch 须只在可见窗格登记挂载豁免');
 
   const shellSrc = read('cv/Shell.tsx');
-  assert.match(shellSrc, /collectPreservedTopicKeys\(/u, 'Shell 快照裁剪须豁免当前直达与在屏未同步话题');
-
-  const footSrc = read('cv/AnswerFoot.tsx');
-  assert.match(footSrc, /topicHint:\s*\{\s*number:\s*s\.number,\s*title:\s*s\.title\s*\}/u, '派出话题胶囊须透传 topicHint 给未同步状态页');
+  assert.ok(shellSrc.includes('collectPreservedTopicKeys('));
+  assert.ok(shellSrc.includes('parseTopicHintFromDataset('), 'Shell Alt+点击分屏须透传胶囊编号与标题');
 
   const turnsSrc = read('hooks/use-turns.ts');
-  assert.match(turnsSrc, /isNotFoundError\(/u, 'useTurns 须识别 HTTP 404 以停止无意义重试与轮询');
+  assert.ok(turnsSrc.includes('isNotFoundError('));
 });

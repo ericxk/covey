@@ -111,6 +111,7 @@
     font-weight: var(--fw-normal);
     line-height: 1.65;
     overflow-wrap: anywhere;
+    text-wrap: pretty;
   }
 
   .cv .arf-acts {

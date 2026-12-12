@@ -11,7 +11,7 @@ import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
 import { clearInvalidLastWorkPath, makeWorkTab } from './workTabs';
-import { focusedPaneOf, openBrowserTabBeside, paneTargetPath } from './splitLayout';
+import { focusedPaneOf, openBrowserTabBeside, paneTargetPath, setWorkTabTitle } from './splitLayout';
 import { Pill } from './ui';
 import { Sheet } from './m/Sheet';
 import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
@@ -48,8 +48,8 @@ import {
   usePaneNavigate,
   usePaneRootRef,
 } from './PaneContext';
-import { ArchiveFetch, fetchFromChat, fetchWanted } from './ArchiveFetch';
-import { parseTopicHint } from './archiveFetchState';
+import { ArchiveFetch, clearTopicFetchSession, fetchFromChat, fetchWanted } from './ArchiveFetch';
+import { formatUnsyncedTabTitle, parseTopicHint, readTopicHint, type TopicHint } from './archiveFetchState';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
@@ -713,9 +713,21 @@ const TopicPage: React.FC = () => {
   useEffect(() => {
     if (missingTopic) clearInvalidLastWorkPath(loc.pathname);
   }, [missingTopic, loc.pathname]);
-  // 话题取回或补同步进入快照后，若先前轮次请求曾停在 404 错误态，立即触发重拉载入对话
+  const topicHint: TopicHint | null = useMemo(
+    () => parseTopicHint(loc.state) ?? (key ? readTopicHint(key) : null),
+    [loc.state, key],
+  );
+  // 胶囊点击带入话题编号与标题但快照尚未含该话题时，先给页签填友好标题避免探测过渡帧闪现十六进制 key
   useEffect(() => {
-    if (hasSnapTopic && turnsError && key) {
+    if (!hasSnapTopic && key && topicHint) {
+      setWorkTabTitle({ type: 'topic', key }, formatUnsyncedTabTitle(topicHint));
+    }
+  }, [hasSnapTopic, key, topicHint]);
+  // 话题取回或补同步进入快照后，同步清理直达/胶囊取回会话记录，并在轮次曾停在 404 时立即触发重拉载入对话
+  useEffect(() => {
+    if (!hasSnapTopic || !key) return;
+    clearTopicFetchSession(key);
+    if (turnsError) {
       void qc.invalidateQueries({ queryKey: turnsKey(key) });
     }
   }, [hasSnapTopic, turnsError, key, qc]);
@@ -888,7 +900,7 @@ const TopicPage: React.FC = () => {
       <div className="a-topic">
         <div className="a-center">
           <Head title="未同步的话题" back="/" />
-          <ArchiveFetch topicKey={key} here={false} auto={false} hint={parseTopicHint(loc.state)} />
+          <ArchiveFetch topicKey={key} here={false} auto={false} hint={topicHint} />
         </div>
       </div>
     );
