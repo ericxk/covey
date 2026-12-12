@@ -732,8 +732,9 @@ test('topicText.saidLabel 与问题卡 / 已结算面板支持命名周期时段
     '工作日夜间自动推进',
   );
   assert.equal(
-    T.saidLabel({ by: 'auto', body: '午休自动推进：按推荐继续' }, true),
-    '午休自动推进',
+    T.saidLabel({ by: 'auto', body: '答了 1 题：开启午休自动推进：好' }, true),
+    '夜间自动推进',
+    '无括号前缀时不得误抽正文里的片段，直接回落夜间自动推进',
   );
 
   const namedQ = {
@@ -766,6 +767,62 @@ test('topicText.saidLabel 与问题卡 / 已结算面板支持命名周期时段
   assert.equal(settled.windowLabel, '午休');
   assert.equal(settled.level, 'light');
   assert.equal(settled.levelLabel, '轻度');
+});
+
+test('托管 v2 状态边界：只托勾选临时窗档位徽标、胶囊待命计时周期与 12 小时延长封顶余量', async () => {
+  const A = await import(resolve(SRC, 'cv/autonomy.ts'));
+  const MON = Date.parse('2026-12-14T12:30:00+08:00') / 1000;
+
+  // 1. 只托勾选 + 信任档临时窗：heroBadgeLevel 必须取临时窗档位「信任」，不能退回默认「标准」
+  const allowTrust = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      default_level: 'standard',
+      scope: { default_mode: 'allowlist', retroactive_stamp: true },
+      temp_window: { since: MON - 120, until: MON + 7080, level: 'trust', label: '忙碌托管', wait_minutes: null },
+    }),
+  }, MON);
+  assert.equal(allowTrust.v2?.heroKind, 'allowlist');
+  assert.equal(allowTrust.v2?.tempActive, true);
+  assert.equal(allowTrust.v2?.heroBadgeLevel, 'trust');
+  assert.equal(allowTrust.v2?.heroBadgeLevelLabel, '信任');
+
+  // 2. 看板胶囊计时周期：待命也必须至少 60 秒跳一次，绝不停表；活跃态 30 秒
+  assert.equal(A.autonomyCapsuleTickMs(false), 60000);
+  assert.equal(A.autonomyCapsuleTickMs(true), 30000);
+
+  // 3. 「+1 小时」到 12 小时上限后留 60 秒余量：剩 43199 秒（12h - 1s）与 43140 秒（12h - 60s）均应置灰；剩 43139 秒仍可延
+  const at43199 = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      temp_window: { since: MON - 600, until: MON + 43199, level: 'standard', label: '开会', wait_minutes: null },
+    }),
+  }, MON);
+  assert.equal(at43199.v2?.tempExtendCapped, true, '剩 43199 秒距 12 小时上限不足 60 秒，应置灰');
+
+  const at43140 = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      temp_window: { since: MON - 600, until: MON + 43140, level: 'standard', label: '开会', wait_minutes: null },
+    }),
+  }, MON);
+  assert.equal(at43140.v2?.tempExtendCapped, true, '剩 43140 秒（11h59m）应置灰');
+
+  const at43139 = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({
+      temp_window: { since: MON - 600, until: MON + 43139, level: 'standard', label: '开会', wait_minutes: null },
+    }),
+  }, MON);
+  assert.equal(at43139.v2?.tempExtendCapped, false, '剩 43139 秒可继续延长');
+
+  const legacyAt43199 = A.resolveAutonomyState(
+    makeAutonomyConfig({
+      autonomy: { mode: 'busy', busy_until: MON + 43199, busy_return_mode: 'manual', recent: [] },
+    }),
+    MON,
+  );
+  assert.equal(legacyAt43199.busyExtendCapped, true, '旧版忙碌托管剩 43199 秒也应置灰');
 });
 
 test('设置页、看板胶囊与问题卡源码接线、样式分层与名词表守卫', () => {
@@ -802,6 +859,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(autonomyTab, /autonomy-scope-panel/u);
   assert.match(autonomyTab, /autonomy-live-panel/u);
   assert.match(autonomyTab, /autonomy-ledger-panel/u);
+  assert.match(autonomyTab, /v2\.heroBadgeLevel/u);
+  assert.match(autonomyTab, /aut-ledger-topic ui-hit/u);
   assert.match(autonomyTab, /<AutoControlActions\b/u);
   assert.match(autonomyTab, /<TopicTag\b/u);
   assert.match(schedulePanel, /autonomy-timeline/u);
@@ -816,6 +875,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(legacyTab, /autonomy-audit-toggle/u);
   assert.match(legacyTab, /autonomy-night-switch/u);
   assert.match(legacyTab, /autonomy-quiet-warn/u);
+  assert.match(legacyTab, /if \(!capEditable \|\| capSaving\) return/u);
+  assert.match(legacyTab, /if \(!busyWaitEditable \|\| busyWaitSaving\) return/u);
 
   // 1b. Settings.tsx / SettingsHome.tsx 接入 /settings/autonomy、宽容器、状态小点与放行边界浮层
   assert.match(settings, /AUTONOMY_TAB/u);
@@ -829,6 +890,9 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
 
   // 2. AutonomyCapsule 读取 v2 状态 + 信任档二次确认，跳转至 /settings/autonomy 并挂入 Board 双端顶栏
   assert.match(capsule, /from '@\/components\/ui\/popover'/u);
+  assert.match(capsule, /autonomyCapsuleTickMs\(hasLiveTimer\)/u);
+  assert.doesNotMatch(capsule, /useTick\(hasLiveTimer \? 30000 : 0\)/u);
+  assert.match(capsule, /if \(hasLiveTimer && !wasLive\) setClockNow\(Date\.now\(\) \/ 1000\)/u);
   assert.match(capsule, /TrustConfirmDialog/u);
   assert.match(capsule, /to="\/settings\/autonomy"/u);
   assert.match(capsule, /<Popover\b/u);

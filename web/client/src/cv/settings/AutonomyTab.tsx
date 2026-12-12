@@ -437,11 +437,11 @@ const AutonomyV2Dashboard: React.FC<{
               </span>
               {!v2.paused && (v2.tempActive || v2.heroKind === 'schedule') ? (
                 <Badge
-                  tone={v2.nowLevel === 'trust' ? 'warn' : 'brand'}
+                  tone={v2.heroBadgeLevel === 'trust' ? 'warn' : 'brand'}
                   className="aut-lvl-tag"
                   data-testid="autonomy-hero-level-badge"
                 >
-                  {v2.nowLevelLabel}档
+                  {v2.heroBadgeLevelLabel}档
                 </Badge>
               ) : null}
               <span className="aut-hero-summary">{heroSummary}</span>
@@ -1103,10 +1103,10 @@ const AutonomyV2Dashboard: React.FC<{
                             {typeof item.topic_number === 'number' ? <TopicTag number={item.topic_number} /> : null}
                             <Link
                               to={`/topics/${encodeURIComponent(item.topic_key)}`}
-                              className="aut-ledger-topic"
+                              className="aut-ledger-topic ui-hit"
                               title={item.title}
                             >
-                              {item.title || '未命名话题'}
+                              <span className="aut-ledger-ttext">{item.title || '未命名话题'}</span>
                             </Link>
                           </div>
                           {item.state_label ? (

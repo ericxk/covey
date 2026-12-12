@@ -459,9 +459,10 @@ export const AutonomyLegacyTab: React.FC<{
                       <div className="aut-row-c">
                         {busyWaitEditable ? (
                           <Segmented size="sm" label="忙碌托管等待时长" value={showBusyCustom ? CUSTOM_SENTINEL : String(shownBusyWait)} items={busyWaitItems} className="aut-seg" onValueChange={(val) => {
+                            if (!busyWaitEditable || busyWaitSaving) return;
                             if (val === CUSTOM_SENTINEL) { setBusyCustomOpen(true); setBusyDraft(String(shownBusyWait)); return; }
                             const mins = Number.parseInt(val, 10);
-                            if (!Number.isFinite(mins)) return;
+                            if (!Number.isFinite(mins) || mins === shownBusyWait) return;
                             setBusyCustomOpen(false);
                             setWantBusyWait(mins);
                             void ops.run('busy_wait', { what: 'row', kind: BUSY_WAIT_KIND, option: String(mins) });
@@ -480,8 +481,9 @@ export const AutonomyLegacyTab: React.FC<{
                       <div className="aut-row-c">
                         {capEditable ? (
                           <Segmented size="sm" label="单话题上限" value={String(shownCap)} items={capItems} className="aut-seg" onValueChange={(val) => {
+                            if (!capEditable || capSaving) return;
                             const cap = Number.parseInt(val, 10);
-                            if (!Number.isFinite(cap)) return;
+                            if (!Number.isFinite(cap) || cap === shownCap) return;
                             setWantCap(cap);
                             void ops.run('auto_cap', { what: 'row', kind: AUTO_CAP_KIND, option: String(cap) });
                           }} />
@@ -540,9 +542,10 @@ export const AutonomyLegacyTab: React.FC<{
                               <div className="aut-row-c">
                                 {remindEditable ? (
                                   <Segmented size="sm" label="超时提醒等待时长" value={showRemindCustom ? CUSTOM_SENTINEL : String(shownRemindMin)} items={remindWaitItems} className="aut-seg" onValueChange={(val) => {
+                                    if (!remindEditable || remindSaving) return;
                                     if (val === CUSTOM_SENTINEL) { setRemindCustomOpen(true); setRemindDraft(String(shownRemindMin || WAIT_REMIND_DEFAULT_MINUTES)); return; }
                                     const mins = Number.parseInt(val, 10);
-                                    if (!Number.isFinite(mins)) return;
+                                    if (!Number.isFinite(mins) || mins === shownRemindMin) return;
                                     setRemindCustomOpen(false);
                                     setWantRemindMin(mins);
                                     void ops.run('wait_remind', waitRemindPayload(String(mins)));

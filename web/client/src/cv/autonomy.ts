@@ -38,6 +38,13 @@ export const WAIT_REMIND_MAX = 480;
 export const WAIT_REMIND_DEFAULT_MINUTES = 30;
 /** 临时窗 / 忙碌托管「+1 小时」延长上限（自点击时刻起最多 12 小时，与后端 EXTEND_MOST 同口径） */
 export const BUSY_EXTEND_MAX_SEC = 12 * 3600;
+/** 距 12 小时上限不足 60 秒即视为封顶，避免到限 1 秒后按钮复亮、点击回执“只延长了不到 1 分钟” */
+export const BUSY_EXTEND_CAP_MARGIN_SEC = 60;
+/** 看板胶囊计时周期：有活跃倒计时/暂停/时段时 30 秒，待命时 60 秒（保证跨天自动更新“下窗”） */
+export const CAPSULE_LIVE_TICK_MS = 30000;
+export const CAPSULE_STANDBY_TICK_MS = 60000;
+export const autonomyCapsuleTickMs = (hasLiveTimer: boolean): number =>
+  (hasLiveTimer ? CAPSULE_LIVE_TICK_MS : CAPSULE_STANDBY_TICK_MS);
 
 export const TEMP_MINUTES_MIN = 15;
 export const TEMP_MINUTES_MAX = 720;
@@ -178,6 +185,9 @@ export interface AutonomyV2State {
   tempUntilClock: string;
   tempLeftText: string;
   tempExtendCapped: boolean;
+  /** 顶部态势徽标档位：临时窗开启时始终取临时窗档位（含只托勾选范围），否则取此刻生效档位 */
+  heroBadgeLevel: AutonomyLevel;
+  heroBadgeLevelLabel: string;
   /** 本地时钟校正后的此刻生效状态 */
   heroKind: AutonomyV2HeroKind;
   nowOn: boolean;
@@ -801,7 +811,7 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
   const tempMaxPerTopic: number = tempRule.max_per_topic;
   const tempLeftSec: number = tempWindow ? Math.max(0, tempWindow.until - nowSec) : 0;
   const tempTotalSec: number = tempWindow ? Math.max(1, tempWindow.until - tempWindow.since) : 0;
-  const tempExtendCapped: boolean = tempActive && tempLeftSec >= BUSY_EXTEND_MAX_SEC;
+  const tempExtendCapped: boolean = tempActive && tempLeftSec >= BUSY_EXTEND_MAX_SEC - BUSY_EXTEND_CAP_MARGIN_SEC;
 
   const rawNow: AutonomyNow = raw.now;
   const scheduleNowLive: boolean = !paused
@@ -824,6 +834,7 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
   const nowLevel: AutonomyLevel = heroKind === 'temp'
     ? tempLevel
     : (scheduleNowLive && rawNow.on ? rawNow.level : defaultLevel);
+  const heroBadgeLevel: AutonomyLevel = tempActive ? tempLevel : nowLevel;
   const nowWaitMinutes: number = heroKind === 'temp'
     ? tempWaitMinutes
     : (scheduleNowLive && rawNow.on ? rawNow.wait_minutes : levels[defaultLevel].wait_minutes);
@@ -869,6 +880,8 @@ function resolveV2State(raw: SettingsAutonomyV2, nowSec: number): AutonomyV2Stat
     tempUntilClock: tempWindow ? formatExpiryClock(tempWindow.until, nowSec) : '',
     tempLeftText: tempActive ? formatRemainingDuration(tempLeftSec) : '',
     tempExtendCapped,
+    heroBadgeLevel,
+    heroBadgeLevelLabel: LEVEL_LABEL[heroBadgeLevel],
     heroKind,
     nowOn,
     nowSource,
@@ -1029,7 +1042,7 @@ export function resolveAutonomyState(
     : aut?.mode === 'night' ? 'night' : 'manual';
   const busyUntil: number | null = effectiveMode === 'busy' ? rawBusyUntil : null;
   const busyLeftSec: number = busyUntil !== null ? Math.max(0, busyUntil - nowSec) : 0;
-  const busyExtendCapped: boolean = busyUntil !== null && busyLeftSec >= BUSY_EXTEND_MAX_SEC;
+  const busyExtendCapped: boolean = busyUntil !== null && busyLeftSec >= BUSY_EXTEND_MAX_SEC - BUSY_EXTEND_CAP_MARGIN_SEC;
   const extendSupported: boolean = Boolean(aut?.wait_remind || recentSupported);
   const quietWindow: string = typeof aut?.window === 'string' ? aut.window : (typeof nightRow?.window === 'string' ? nightRow.window : '');
   const nightOn: boolean = effectiveMode === 'night' || (effectiveMode === 'busy' && returnMode === 'night');

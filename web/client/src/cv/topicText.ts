@@ -158,7 +158,6 @@ export function quotePreview(text: string, maxChars = 180, maxLines = 4): { coll
 
 /** 自动推进说明前缀（与 core/night_auto_advance.py NOTE_START 同口径）：识别「午休自动推进：」「忙碌托管自动推进：」等任意命名时段 */
 const AUTO_NOTE_RE = /（([^（）：:\n]{1,120}自动推进)：用户/u;
-const AUTO_PLAIN_RE = /([^（）：:\n\s]{1,120}自动推进)：/u;
 
 /** v7：谁说的那几个字：你、负责人、管家（专项负责人、管家转来你的原话仍是你） */
 const BY_WORD: Record<string, string> = { owner: '你', lead: '负责人', butler: '管家', auto: '夜间自动推进' };
@@ -167,7 +166,7 @@ export function saidLabel(t: TurnView, answer: boolean): string {
   const by: string = t.by ?? 'owner';
   if (by === 'auto') {
     const body: string = t.body || '';
-    const named = AUTO_NOTE_RE.exec(body) ?? AUTO_PLAIN_RE.exec(body);
+    const named = AUTO_NOTE_RE.exec(body);
     if (named && named[1]) return named[1];
     return body.includes('忙碌托管自动推进') ? '忙碌托管自动推进' : '夜间自动推进';
   }

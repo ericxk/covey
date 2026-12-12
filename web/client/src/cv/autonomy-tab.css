@@ -1866,10 +1866,17 @@
   }
 
   .cv .aut-ledger-topic {
+    display: inline-flex;
+    align-items: center;
     font-size: 13px;
     font-weight: var(--fw-medium);
     color: var(--ui-ink);
     text-decoration: none;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cv .aut-ledger-ttext {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

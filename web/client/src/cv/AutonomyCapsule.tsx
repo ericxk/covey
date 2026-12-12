@@ -26,6 +26,7 @@ import {
   LEVEL_LABEL,
   PAUSE_SPAN_CHOICES,
   autonomyCapsuleSummary,
+  autonomyCapsuleTickMs,
   autonomyPausePayload,
   autonomyResumePayload,
   autonomyScopePayload,
@@ -63,9 +64,11 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
     || config?.autonomy_v2?.now?.on
     || config?.autonomy?.mode === 'busy',
   );
-  const now: number = useTick(hasLiveTimer ? 30000 : 0);
+  const tickNow: number = useTick(autonomyCapsuleTickMs(hasLiveTimer));
   const ops = useSettingsOps();
   const [open, setOpen] = useState<boolean>(false);
+  const [clockNow, setClockNow] = useState<number>(tickNow);
+  const prevLiveRef = useRef<boolean>(hasLiveTimer);
   const [pendingOpt, setPendingOpt] = useState<string | null>(null);
   const [quickLevel, setQuickLevel] = useState<AutonomyLevel | null>(null);
   const [pendingTrustSpan, setPendingTrustSpan] = useState<{ span: '2h' | '4h' | 'today'; label: string } | null>(null);
@@ -73,6 +76,22 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
   const op = ops.st.autonomy_capsule;
   const saving: boolean = op?.phase === 'saving';
   const prevPhaseRef = useRef(op?.phase);
+
+  useEffect(() => {
+    setClockNow(tickNow);
+  }, [tickNow]);
+
+  useEffect(() => {
+    const wasLive: boolean = prevLiveRef.current;
+    prevLiveRef.current = hasLiveTimer;
+    if (hasLiveTimer && !wasLive) setClockNow(Date.now() / 1000);
+  }, [hasLiveTimer]);
+
+  useEffect(() => {
+    if (open) setClockNow(Date.now() / 1000);
+  }, [open]);
+
+  const now: number = clockNow;
 
   useEffect(() => {
     if (op?.phase !== 'saving') setPendingOpt(null);
