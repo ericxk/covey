@@ -938,7 +938,7 @@
     align-items: center;
     justify-content: center;
     height: 24px;
-    padding: 0 9px;
+    padding: 0 10px;
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-r-pill);
     background: var(--ui-inset);
@@ -1179,7 +1179,7 @@
   }
 
   .cv .aut-panel-desc {
-    margin: 3px 0 0;
+    margin: 4px 0 0;
     font-size: var(--fs-xs);
     line-height: 1.5;
     color: var(--ui-ink-3);
@@ -1190,13 +1190,13 @@
   .cv .aut-ledger-cnt,
   .cv .aut-sched-tag {
     height: 20px;
-    padding: 0 7px;
+    padding: 0 8px;
     font-size: var(--fs-badge);
     font-weight: var(--fw-semibold);
   }
 
   .cv .aut-add-sched-btn {
-    gap: 5px;
+    gap: 6px;
     flex: none;
   }
 
@@ -1494,7 +1494,7 @@
   .cv .aut-lg-item {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
   }
 
   .cv .aut-lg-sw {
@@ -2192,7 +2192,7 @@
 
   .cv .aut-trust-list {
     margin: 0;
-    padding-left: 18px;
+    padding-left: 20px;
     display: flex;
     flex-direction: column;
     gap: 6px;

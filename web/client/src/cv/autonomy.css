@@ -108,7 +108,7 @@
     display: inline-flex;
     align-items: center;
     height: 18px;
-    padding: 0 5px;
+    padding: 0 6px;
     border-radius: 4px;
     background: color-mix(in srgb, currentColor 12%, transparent);
     font-size: var(--fs-badge);
@@ -220,7 +220,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: 6px;
     min-height: var(--ui-ctl-md);
     padding: 0 10px;
     border: 1px solid var(--ui-line-strong);
