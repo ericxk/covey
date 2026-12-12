@@ -31,7 +31,7 @@ from covey.app.butler.butler_tools import ButlerTools
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.bridge import ClaudeBackend
 from covey.core import butler_mcp, butler, butler_tool_specs, checkpoint, project_memory, project_proposals, projects, quota_hold
-from covey.core import memory_review, memstore
+from covey.core import job_archive, memory_review, memstore
 from covey.core.text import zi_count
 from covey.core.jobs import find_job_record, job_key, job_path, read_job_record
 from covey.core.topics import topic_file
@@ -379,6 +379,15 @@ class RebuildTest(Case):
         self.assertEqual(self.reason(now=NOW - 60 + 24 * 3600 + 1), "空闲超过 24 小时")
         self.assertIn("换了模型", self.reason(model="claude-sonnet-5"))
         self.assertEqual(self.reason(model=""), "")
+
+    def test_a_lead_quiet_a_month_whose_last_turn_went_to_the_archive_is_rebuilt_for_its_idle_and_model(self):
+        self.last(input_tokens=1000)
+        record = read_job_record(job_path(self.state, "lead-1"))
+        self.assertTrue(job_archive.archive_one(self.state, job_path(self.state, "lead-1").name, job_archive.month_of(record),
+                                                lambda current: True))
+        self.assertEqual(self.reason(now=NOW - 60 + 24 * 3600 + 1), "空闲超过 24 小时")
+        self.assertIn("换了模型", self.reason(model="claude-sonnet-5"))
+        self.assertEqual(job_archive.archived_count(self.state), 1)
 
     def test_many_turns_without_context_tokens_do_not_rebuild(self):
         self.last(input_tokens=400_000, session_id="sid-1")

@@ -61,7 +61,7 @@ from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, deli
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
-from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, topic_job_records,
+from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, topic_job_records, topic_turns,
                              upsert_job_record)
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
@@ -1993,11 +1993,15 @@ def stopped_block(state_dir, record, key) -> str:
 
 def previous_turn(state_dir, topic_id, key, records=None):
     """The lead topic's last turn before ``key`` that started (its job record), or None. ``records``: the topic's job records
-    when the caller has read them (app/web/web_session.py), else read here."""
-    found = [record for record in (topic_job_records(state_dir, topic_id) if records is None else records)
-             if record.get("key") != key and record.get("status") not in {"waiting_workspace"}
-             and (record.get("status") in ENDED or record.get("status") in {"waiting_user"} or record.get("session_id"))]
-    return max(found, key=lambda record: int(record.get("job_id") or 0), default=None)
+    when the caller has read them (app/web/web_session.py), else read here, from jobs/ and then the archive (core/jobs.py
+    topic_turns): a lead quiet a month has its last turn in jobs/archive/ only, and a turn after that must still see how long
+    it was idle and on which model it ran."""
+    def started(record):
+        return (record.get("key") != key and record.get("status") not in {"waiting_workspace"}
+                and (record.get("status") in ENDED or record.get("status") in {"waiting_user"} or record.get("session_id")))
+    if records is None:
+        return next(filter(started, topic_turns(state_dir, topic_id)), None)
+    return max(filter(started, records), key=lambda record: int(record.get("job_id") or 0), default=None)
 
 
 REBUILD_CODES = ("", "tokens", "idle", "model", "binding", "prev_failed")  # A lead turn's ``session_rebuild_reason`` (``tokens`` kept for historical records).

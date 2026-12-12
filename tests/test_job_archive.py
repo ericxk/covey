@@ -12,8 +12,10 @@ from unittest import mock
 from support.records import state_dir
 
 from covey.app.harnesses import chat_records, earlier_chat_records
+from covey.app.memory import knowledge_turn
 from covey.app.turns.runs import Runs
 from covey.core import job_archive
+from covey.core.board_read import previous_start
 from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record, topic_turns,
                              update_job_record_if, upsert_job_record)
 from covey.core.maintenance import dry_run_report, maintain
@@ -269,6 +271,20 @@ class MoveTest(ArchiveCase):
             self.assertTrue(Runs._session_saw_topic_root(runs, None, job, "s-old", "om_root"), "its first turn, archived")
         self.assertEqual([call.args[1] for call in read.call_args_list], ["k3.json", "k2.json"], "read until one answers")
         self.assertTrue(Runs._session_saw_topic_root(runs, None, job, "s-none", "om_root"))
+
+    def test_a_resumed_turn_of_a_topic_quiet_a_month_knows_when_its_last_turn_began_and_ended(self):
+        # What changed since the last turn (memory, knowledge entries) is told from its times: they are in the archive now.
+        for key, number in (("k1", 1), ("k2", 2)):
+            self.job(key, number, topic="quiet", timings={"backend_started": 1000.0 + number, "execution_finished": 2000.0 + number})
+            self.archive(key)
+        self.assertEqual(previous_start(self.state, "quiet", 3), 1002.0)
+        self.assertEqual(knowledge_turn.previous_turn(self.state, "quiet", 3), (2002.0, {"k2"}))
+        self.assertEqual((previous_start(self.state, "quiet", 1), knowledge_turn.previous_turn(self.state, "quiet", 1)),
+                         (None, (None, set())))
+        self.job("k3", 3, topic="quiet", age=1, timings={"backend_started": 3000.0, "execution_finished": 3500.0})
+        self.assertEqual((previous_start(self.state, "quiet", 4), knowledge_turn.previous_turn(self.state, "quiet", 4)),
+                         (3000.0, (3500.0, {"k3"})))
+        self.assertEqual(job_archive.archived_count(self.state), 2)
 
     def test_a_record_moved_since_the_manifests_were_read_is_read_where_it_is_now(self):
         self.job("back", 1, topic="quiet", final_text="回来了")
