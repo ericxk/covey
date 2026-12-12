@@ -319,6 +319,7 @@
 | `app/web/web_im_assist.py` | 网页聊天区的只读 AI 辅助: a summary of a stretch of a group chat or a thread, or a draft of the owner's reply, from the … |
 | `app/web/web_images.py` | The images of a turn on the web page |
 | `app/web/web_launch.py` | 网页开新话题 |
+| `app/web/web_ledger.py` | 编号总账: where every T number went, in rows that always add up to the latest number |
 | `app/web/web_login.py` | 网页登录确认: the page's `login` operation becomes a card in the owner's private chat, and the owner's click on it … |
 | `app/web/web_memory.py` | The web page's memory |
 | `app/web/web_ops.py` | 网页上发来的操作怎么执行: `Ops.run` does one operation of the page's outbox as the owner's own and says (state, message) … |

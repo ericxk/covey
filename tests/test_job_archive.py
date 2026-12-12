@@ -226,6 +226,20 @@ class MoveTest(ArchiveCase):
         self.assertEqual((job_archive.topic_records(self.state, "elsewhere"), job_archive.topic_records(self.state, "")), ([], []))
         self.assertEqual(job_archive.archived_count(self.state), 4, "nothing moved for a read")
 
+    def test_topic_times_names_each_archived_topic_by_its_newest_record(self):
+        self.job("a1", 1, topic="t-a", age=50)
+        self.job("a2", 2, topic="t-a", age=40)
+        self.job("b1", 3, topic="t-b", age=45, chat_id="other")
+        self.job("back", 4, topic="t-c", age=60)
+        for key in ("a1", "a2", "b1", "back"):
+            self.assertTrue(self.archive(key))
+        job_archive.restore(self.state, job_file(self.state, "back").name)  # Back in jobs/: no longer archived.
+        job_archive._forget(self.state)
+        times = job_archive.topic_times(self.state)
+        self.assertEqual(set(times), {"t-a", "t-b"})
+        self.assertAlmostEqual(times["t-a"], NOW - 40 * DAY, delta=1)
+        self.assertEqual(set(job_archive.topic_times(self.state, chat="chat")), {"t-a"})
+
     def test_a_crash_between_the_manifest_and_the_rename_leaves_it_where_it_was(self):
         record = self.job("old", 1)
         month = job_archive.month_of(record)

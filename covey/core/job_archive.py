@@ -28,7 +28,7 @@ from pathlib import Path
 
 from covey.core import butler_tracks, file_cache
 from covey.core.locks import resource_lock
-from covey.core.state import read_object
+from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
@@ -194,6 +194,19 @@ def find_by_number(state, number, **filters) -> dict | None:
             if found is not None:
                 return found
     return None
+
+
+def topic_times(state, chat=None) -> dict:
+    """topic id -> the newest ``updated_at`` (epoch seconds, 0.0 when none parses) of its archived records, ``chat``'s
+    only when given; from the manifests alone, no record read. A topic all of whose records left jobs/ is in no
+    query of jobs/ any more: the web page's 历史话题目录 and the 编号总账 (app/web/web_ledger.py) find it here."""
+    times = {}
+    for _, fields in _index(state).values():
+        topic = fields.get("topic_id")
+        if not isinstance(topic, str) or not topic or (chat and fields.get("chat_id") != chat):
+            continue
+        times[topic] = max(times.get(topic, 0.0), epoch_seconds(fields.get("updated_at")) or 0.0)
+    return times
 
 
 def max_job_id(state) -> int:
