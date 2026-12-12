@@ -282,6 +282,16 @@ def read_catalog(ctx, agent):
         return {}, 0.0
 
 
+def read_catalog_binary(ctx, agent):
+    """The CLI binary fingerprint saved alongside ``agent``'s cached catalog, or None."""
+    try:
+        saved = read_json(catalog_path(ctx, agent))
+    except (OSError, ValueError):
+        return None
+    raw = saved.get("binary") if isinstance(saved, dict) else None
+    return tuple(raw) if isinstance(raw, list) else None
+
+
 def probe(agent, ctx):
     """The models of ``agent`` (id -> metadata dict): its ``models``, else its ``models_command``'s output, else what
     a session of its own process says (``session/new`` including ``thought_level`` configOptions). Raises ValueError
@@ -562,6 +572,14 @@ class AcpBackend(BackendRuntime):
             raise ValueError(NO_AGENT)
         return found
 
+    def catalog_fingerprint(self, ctx):
+        """Stat-only fingerprint of configured ACP agent binaries; changes wake catalog refresh."""
+        from covey.core.model_settings import binary_fingerprint
+        return tuple(
+            (agent.name, binary_fingerprint(agent.command[0]) if agent.command else None)
+            for agent in sorted(acp_agents.agents().values(), key=lambda a: a.name)
+        )
+
     def model_catalog(self, ctx):
         rows = {}
         for agent in acp_agents.agents().values():
@@ -570,18 +588,22 @@ class AcpBackend(BackendRuntime):
         return rows
 
     def refresh_model_catalog(self, ctx):
+        from covey.core.model_settings import binary_fingerprint
         found, why = {}, ""
         for agent in self.agents().values():
             if agent.models:
                 models = _normalize_catalog_map(dict(agent.models))
             else:
                 models, saved = read_catalog(ctx, agent)
-                if not (models and time.time() - saved < CATALOG_FRESH):  # A failed probe leaves the older answer in use.
+                fp = binary_fingerprint(agent.command[0]) if agent.command else None
+                same_binary = (fp is None) or (read_catalog_binary(ctx, agent) == fp)
+                if not (models and same_binary and time.time() - saved < CATALOG_FRESH):  # A failed probe leaves the older answer in use.
                     try:
                         models = probe(agent, ctx)
                         plain = {mid: row["display_name"] for mid, row in models.items()}
                         write_json(catalog_path(ctx, agent),
-                                   {"updated_at": time.time(), "models": plain, "details": models}, ensure_ascii=False)
+                                   {"updated_at": time.time(), "binary": list(fp) if fp else None,
+                                    "models": plain, "details": models}, ensure_ascii=False)
                     except (ValueError, OSError) as exc:
                         why = why or str(exc)
             found.update(catalog_rows(agent, models))

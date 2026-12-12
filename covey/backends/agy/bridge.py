@@ -282,11 +282,12 @@ class AntigravityBackend(BackendRuntime):
         return {**base, "HOME": str(picked.home)}, picked.name
 
     def catalog_fingerprint(self, ctx):
-        """Stat-only fingerprint of the active native Antigravity login and account; changes wake catalog refresh."""
+        """Stat-only fingerprint of the active native Antigravity login, account, and CLI binary."""
         if device_of(ctx):
             return None
+        from covey.core.model_settings import binary_fingerprint
         env, account = self._native_catalog_env(ctx)
-        return account, auth_fingerprint(env)
+        return account, auth_fingerprint(env), binary_fingerprint("agy")
 
     def start_refusal(self, ctx):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts

@@ -297,6 +297,13 @@ class ClaudeBackend(BackendRuntime):
             merged.setdefault(slug, row)
         return with_extension_models(merged)
 
+    def catalog_fingerprint(self, ctx):
+        """Stat-only fingerprint of the local Claude CLI binary; changes wake catalog refresh."""
+        if device_of(ctx):
+            return None
+        from covey.core.model_settings import binary_fingerprint
+        return binary_fingerprint("claude")
+
     def model_catalog(self, ctx):
         return self._catalog_with_extras(ctx, refresh=False)
 

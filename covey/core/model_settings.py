@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import shutil
 import threading
 from pathlib import Path
 
@@ -17,14 +18,52 @@ _IGNORED_LOCK = threading.Lock()
 _IGNORED_LOGGED: set[str] = set()
 
 
+def binary_fingerprint(command: str):
+    """Stat-only fingerprint of a CLI binary resolved on PATH; changes when the binary is upgraded."""
+    if not command:
+        return None
+    found = shutil.which(command)
+    if not found:
+        return None
+    try:
+        real = os.path.realpath(found)
+        st = os.stat(real)
+    except OSError:
+        return None
+    return real, st.st_mtime_ns, st.st_size
+
+
+def codex_home(root=None) -> Path:
+    if root is not None:
+        return Path(root)
+    home = os.environ.get("CODEX_HOME", "").strip()
+    return Path(home).expanduser() if home else Path.home() / ".codex"
+
+
+def codex_cache_version(root=None) -> str:
+    """``client_version`` recorded inside ``models_cache.json``, or '' when absent/unreadable."""
+    try:
+        cache = read_json(codex_home(root) / "models_cache.json")
+    except (ValueError, OSError):
+        return ""
+    ver = cache.get("client_version", "") if isinstance(cache, dict) else ""
+    return ver.strip() if isinstance(ver, str) else ""
+
+
+def codex_cache_fingerprint(root=None):
+    """Stat-only fingerprint of Codex's ``models_cache.json``."""
+    try:
+        st = os.stat(codex_home(root) / "models_cache.json")
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
 def model_catalog(root=None):
     """Codex's visible models by slug, from ``models_cache.json`` under ``root`` (default ``$CODEX_HOME``, else
     ``~/.codex``; a device's turn passes the copy of the device's own, core/devices.py ``codex_root``)."""
-    if root is None:
-        home = os.environ.get("CODEX_HOME", "").strip()
-        root = Path(home).expanduser() if home else Path.home() / ".codex"
     try:
-        cache = read_json(root / "models_cache.json")
+        cache = read_json(codex_home(root) / "models_cache.json")
     except (ValueError, OSError):
         return {}
     rows = cache.get("models", []) if isinstance(cache, dict) else []
