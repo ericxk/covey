@@ -2394,6 +2394,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     scroller.current = el;
     flip(el);
   }, [flip]);
+  const clearRetainedNow = useCallback((): void => {
+    if (retainCtrlRef.current?.clearSilent()) setRetainRev((n: number) => n + 1);
+  }, []);
   const onSideScrollClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     const target = e.target as Element | null;
@@ -2401,7 +2404,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     if (btn) {
       holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
       if (btn.matches('[data-testid="side-group-hide-calm"], [data-testid="side-group-collapse"]')) {
-        retainCtrlRef.current?.clearSilent();
+        clearRetainedNow();
       }
       return;
     }
@@ -2409,22 +2412,22 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     if (!link) return;
     const topicKey: string = link.closest('.a-tpw[data-topic-key]')?.getAttribute('data-topic-key') ?? '';
     if (topicKey) retainCtrlRef.current?.pinPending(topicKey);
-  }, []);
+  }, [clearRetainedNow]);
   const setActiveOnlyStill = useCallback((next: boolean | ((cur: boolean) => boolean)): void => {
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setActiveOnly(next);
-  }, []);
+  }, [clearRetainedNow]);
   const setScopeStill = useCallback((next: QuickScope): void => {
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setScope(next);
-  }, []);
+  }, [clearRetainedNow]);
   const setTreeQueryStill = useCallback((next: string): void => {
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setTreeQuery(next);
-  }, []);
+  }, [clearRetainedNow]);
   const launchCfg = useSettings().data?.data?.launch;
   const launchOn: boolean = !!launchCfg;
   const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
@@ -2537,16 +2540,16 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     [side, unOpen, treeQuery, topicSort, now, snapLive],
   );
   const toggleScope = useCallback((target: QuickScope): void => {
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setScope((cur: QuickScope) => (cur === target ? 'all' : target));
-  }, []);
+  }, [clearRetainedNow]);
   const onGroupOpenChange = useCallback((): void => {
     setFoldTick((n: number) => n + 1);
   }, []);
   const pickSort = (next: SideTopicSort): void => {
     if (next === topicSort) return;
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(300, SIDEBAR_FLIP_SCOPE);
     saveTopicSort(next);
     setShown(LOOSE_PAGE);
@@ -2813,7 +2816,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const allCollapsed: boolean = (!data.butler_key || !butlerPrefOpen) && !livePrefOpen && !chatPrefOpen && !oldOpen;
   const toggleFoldAll = (): void => {
     const nextOpen: boolean = allCollapsed;
-    retainCtrlRef.current?.clearSilent();
+    clearRetainedNow();
     holdStill(250, SIDEBAR_FLIP_SCOPE);
     setPref('grp.__butler__', nextOpen ? '1' : '0');
     for (const x of live) setPref(`grp.${x.p.key}`, nextOpen ? '1' : '0');
@@ -3341,6 +3344,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                           topicSort={topicSort}
                           onProject={activeProjectKey === x.p.key}
                           activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''}
+                          retainedKeys={retainedGroups.byProject.get(x.p.key)}
                           topicOrder={sideOrder.topics[x.p.key]}
                           dragEnabled={dragEnabled}
                           canNew={canProjectNew}

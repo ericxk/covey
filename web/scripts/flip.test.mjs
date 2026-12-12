@@ -302,14 +302,41 @@ test('侧栏悬停暂留静默话题状态机与分组选集：悬停切话题 0
   assert.equal(afterRouteSet.has('t-1909'), false, '切入后成为 activeKey 自动退出待切入集合');
   hold.release();
 
-  // 5. 「全部」模式下离开超出默认 3 条的老静默话题（t-1906），悬停期间同样 0 行变动，移出后收起
+  // 5. 「全部」模式下离开超出默认 3 条的老静默话题（t-1906），悬停期间同样 0 行变动；
+  //    clearSilent 须返回是否清空了条目，且不经 sync(..., false) 直接断言快照已空、仍悬停时也不会残留
   hold.touch();
   const allBefore = selectGroupTopics({ ordered, hotKeys, activeKey: 't-1906', retainKeys: retain.sync('t-1906', true, 600), activeOnly: false });
   const allDuring = selectGroupTopics({ ordered, hotKeys, activeKey: 't-1970', retainKeys: retain.sync('t-1970', true, 650), activeOnly: false });
   assert.deepEqual(allDuring.shown.map((t) => t.key), allBefore.shown.map((t) => t.key), '全部模式下悬停离开老静默话题也不应删行跳动');
-  retain.clearSilent();
-  const afterClear = selectGroupTopics({ ordered, hotKeys, activeKey: 't-1970', retainKeys: retain.sync('t-1970', false, 700), activeOnly: false });
-  assert.equal(afterClear.shown.some((t) => t.key === 't-1906'), false);
+  assert.equal(retain.current().has('t-1906'), true, '清空前快照须含暂留项 t-1906');
+  const cleared = retain.clearSilent();
+  assert.equal(cleared, true, '非空集合调 clearSilent 须返回 true 以便调用方触发侧栏重画');
+  assert.equal(retain.clearSilent(), false, '空集合再次调 clearSilent 须返回 false 避免多余重画');
+  assert.equal(retain.current().size, 0, '不经 sync(..., false) 直接读快照须已立即清空');
+  const afterClearDirect = selectGroupTopics({ ordered, hotKeys, activeKey: 't-1970', retainKeys: retain.current(), activeOnly: false });
+  assert.equal(afterClearDirect.shown.some((t) => t.key === 't-1906'), false, '清空后直接按快照渲染须隐藏老静默话题');
+  const stillHoverAfterClear = retain.sync('t-1970', true, 700);
+  assert.equal(stillHoverAfterClear.size, 0, '鼠标仍停在侧栏内时被清空的暂留项不得回弹');
+
+  // 6. 模拟组级「重新隐藏 / 收起」按钮父子接线：鼠标仍在侧栏内，清暂留须驱动父级重画，让分组立刻拿到空 retainedKeys 且移出不再冗余刷新
+  let parentRenders = 0;
+  let lastGroupRetained = retain.current();
+  const renderParent = (activeKey, holding, nowMs) => {
+    parentRenders += 1;
+    lastGroupRetained = retain.sync(activeKey, holding, nowMs);
+  };
+  const flushesBeforeBtn = retainFlushes;
+  renderParent('t-1910', true, 800);
+  renderParent('t-1970', true, 850);
+  assert.equal(lastGroupRetained.has('t-1910'), true);
+  // 点击「重新隐藏」/「收起」按钮：清暂留返回 true -> 父级立即重画 -> 分组收到空 retainedKeys
+  if (retain.clearSilent()) renderParent('t-1970', true, 900);
+  assert.equal(lastGroupRetained.size, 0, '按钮点击后分组必须当场拿到空的 retainedKeys');
+  const afterBtnSel = selectGroupTopics({ ordered, hotKeys, activeKey: 't-1970', retainKeys: lastGroupRetained, activeOnly: true });
+  assert.equal(afterBtnSel.shown.some((t) => t.key === 't-1910'), false, '点击重新隐藏后刚离开的静默话题不得残留');
+  hold.release();
+  assert.equal(retainFlushes, flushesBeforeBtn, '按钮已清空并重画后，后续移出侧栏不再冗余触发 release 刷新');
+  assert.equal(parentRenders, 3);
 });
 
 test('侧栏 FLIP 选择器完整性与窄侧栏静默提示行样式守卫', async () => {
@@ -332,6 +359,23 @@ test('侧栏 FLIP 选择器完整性与窄侧栏静默提示行样式守卫', as
   assert.equal(parts.includes('.a-grp'), false, 'SIDEBAR_FLIP_SELECTOR 不得含整组 .a-grp，避免与内部 .a-grph/.a-tpw 嵌套叠加');
   assert.match(sideSrc, /useFlip<HTMLDivElement>\(SIDEBAR_FLIP_SELECTOR,\s*true,\s*SIDEBAR_FLIP_SCOPE\)/u, 'Sidebar 须以独立作用域挂载 SIDEBAR_FLIP_SELECTOR');
   assert.match(sideSrc, /data-testid="side-group-hidden-calm"[\s\S]{0,180}className="a-gfoot-note"\s+title=\{`已隐藏 \$\{sel\.hiddenCalmCount\} 个静默话题`\}/u, '静默提示行须提供完整文案 title 供窄侧栏悬停查看');
+  // 1b. 侧栏接线核查：组级「重新隐藏 / 收起」按钮点击须经 clearRetainedNow 触发 setRetainRev，且所有非搜索分组（含历史专项）全部传入 retainedKeys
+  assert.match(
+    sideSrc,
+    /const clearRetainedNow = useCallback\(\(\): void => \{\s*if \(retainCtrlRef\.current\?\.clearSilent\(\)\) setRetainRev\(\(n: number\) => n \+ 1\);\s*\}, \[\]\);/u,
+    'clearRetainedNow 须在 clearSilent() 返回 true 时触发 setRetainRev 重画侧栏',
+  );
+  assert.match(
+    sideSrc,
+    /btn\.matches\('\[data-testid="side-group-hide-calm"\], \[data-testid="side-group-collapse"\]'\)\)\s*\{\s*clearRetainedNow\(\);/u,
+    '组级重新隐藏与收起按钮点击须调用 clearRetainedNow，确保分组当场收到空 retainedKeys',
+  );
+  const groupTags = [...sideSrc.matchAll(/<(ProjectGroup|ButlerGroup|ChatGroup)\b[\s\S]*?\/>/gu)].map((m) => m[0]);
+  const nonFilteringGroups = groupTags.filter((tag) => !/\bfiltering\b/u.test(tag));
+  assert.ok(nonFilteringGroups.length >= 5, `预期至少 5 处非搜索态分组渲染点（含历史专项），实际 ${nonFilteringGroups.length}`);
+  for (const tag of nonFilteringGroups) {
+    assert.match(tag, /\bretainedKeys=/u, `非搜索态分组漏传 retainedKeys：\n${tag.slice(0, 160)}`);
+  }
 
   // 2. 窄侧栏 .a-gfoot-calm / .a-gfoot-note / .a-gfoot-btn / .a-gfoot-done 单行与省略 AST 校验
   const root = postcss.parse(cssSrc);

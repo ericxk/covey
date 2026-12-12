@@ -59,12 +59,14 @@ const PENDING_RETAIN_TTL_MS = 500;
 export interface RetainController {
   /** 渲染期同步读取当前应暂留不隐藏的话题键集合：悬停期内切走旧话题时当场纳入暂留，零闪退零额外渲染 */
   sync: (activeKey: string, holding: boolean, now?: number) => ReadonlySet<string>;
+  /** 读取当前暂留快照（不改变内部状态，供单测或外部只读核对） */
+  current: () => ReadonlySet<string>;
   /** 导航前临时保住刚点击的话题（如未看失败话题触发 markStoppedTopicSeen，防止两阶段路由落地前先删后建） */
   pinPending: (key: string, now?: number) => void;
   /** 指针移出侧栏或空闲超时后释放全部暂留，仅在确实有暂留项时回调 onFlush */
   release: () => void;
-  /** 用户主动切换筛选/隐藏静默时静默清空暂留，不额外触发二次刷新 */
-  clearSilent: () => void;
+  /** 用户主动切换筛选/隐藏静默/收起时清空暂留并返回是否实际清空了条目（不回调 onFlush，由调用方按需触发重绘） */
+  clearSilent: () => boolean;
 }
 
 /** 侧栏静默话题悬停暂留状态机：与 useHeld 同源遵循“鼠标在侧栏内时不挪动底下条目”，移出侧栏后再平滑收起 */
@@ -112,6 +114,9 @@ export function createRetainController(onFlush: () => void): RetainController {
       if (changed) rebuildSnapshot();
       return snapshot;
     },
+    current(): ReadonlySet<string> {
+      return snapshot;
+    },
     pinPending(key: string, now?: number): void {
       if (!key || key === lastActive) return;
       const t: number = now ?? (typeof performance !== 'undefined' ? performance.now() : 0);
@@ -126,11 +131,12 @@ export function createRetainController(onFlush: () => void): RetainController {
       snapshot = EMPTY_RETAIN_SET;
       onFlush();
     },
-    clearSilent(): void {
-      if (hoverRetained.size === 0 && pending === null) return;
+    clearSilent(): boolean {
+      if (hoverRetained.size === 0 && pending === null) return false;
       hoverRetained.clear();
       pending = null;
       snapshot = EMPTY_RETAIN_SET;
+      return true;
     },
   };
 }
