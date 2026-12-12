@@ -108,10 +108,14 @@ SNAPSHOT_TTL = 600  # How long the page takes an agy snapshot for current (its w
 # on this model. Your quota will reset after 4h12m."), and how long until it is back.
 QUOTA_WORDS = re.compile(r"exhausted your (?:quota|capacity)|out of quota|quota.?exhausted|individual quota reached",
                          re.I)
-ELIGIBILITY_WORDS = re.compile(
-    r"not eligible for antigravity|not currently available in your location|account is not eligible",
-    re.I,
-)
+# agy refusing the account itself, not the request (agy 1.5.28's strings: "Eligibility check failed: Your current account
+# is not eligible for Antigravity, because it is not currently available in your location.", "This account is not eligible
+# for Antigravity.", "Your account is not eligible for Gemini Code Assist at this time.", "Ineligible tier: …"): held out
+# ELIGIBILITY_HOLD (``login_row``). A bare "Eligibility check failed" is none of these: agy's own release notes say it
+# printed that for a service briefly unavailable or rate-limited at launch too, and what follows it says which
+# (backends/agy/errors.py reads a limit or a fault from it).
+ELIGIBILITY_WORDS = re.compile(r"not eligible for (?:antigravity|gemini code assist|this service)|account is not eligible|"
+                               r"not currently available in your location|\bineligible tier\b", re.I)
 RESET_WORDS = re.compile(r"reset after\s+((?:\d+\s*[dhms]\s*)+)", re.I)
 GROUPS = ("gemini", "3p")  # The groups agy's /usage has had (its buckets' ids: gemini-5h, 3p-weekly), first on the page.
 GROUP_LABELS = {"gemini": "Gemini", "3p": "Claude/GPT"}
@@ -317,21 +321,40 @@ def active_of(state, group) -> str:
     return str(active.get(group) or "") if isinstance(active, dict) else ""
 
 
+def login_row(account, words, now, real=None) -> dict:
+    """The state's ``login`` row of ``account`` once a run of its own said it cannot be used (``words``: what agy said):
+    refused for its region or eligibility (ELIGIBILITY_WORDS) until ELIGIBILITY_HOLD passes, for a sign-in changes nothing
+    of a region; else until it signs in again (its login file changes, ``signed_out``)."""
+    row = {"at": now, "mark": login_mark(account, real)}
+    if ELIGIBILITY_WORDS.search(str(words or "")):
+        row.update(reason="eligibility", until=now + ELIGIBILITY_HOLD)
+    return row
+
+
+def ineligible_until(state, account, now, real=None) -> float:
+    """When ``account``'s hold for its region or eligibility (``login_row``) ends; 0 when it is not held so now (none
+    noted, its time passed, or it signed in again since)."""
+    row = (state.get("login") or {}).get(account.name)
+    if not (isinstance(row, dict) and row.get("reason") == "eligibility"
+            and row.get("mark", False) == login_mark(account, real)):
+        return 0.0
+    until = float(row.get("until") or 0)
+    return until if until > now else 0.0
+
+
 def signed_out(state, account, now, real=None) -> bool:
-    """Whether ``account``'s login or eligibility is known not to work: its own turn or /usage said so and it has not
-    recovered since (for sign-out: login file unchanged; for region/eligibility: within ``until`` and login unchanged);
+    """Whether ``account``'s login or eligibility is known not to work: its own run or /usage said so (``login_row``) and
+    it has not signed in since (its login file unchanged), a region or eligibility refusal only until its time passes;
     an older file's epoch holds until then. An account directory without a login is too."""
     row = (state.get("login") or {}).get(account.name)
     if isinstance(row, (int, float)) and not isinstance(row, bool):
         if row > now:
             return True
-    elif isinstance(row, dict) and row.get("mark", False) == login_mark(account, real):
-        if row.get("reason") == "eligibility":
-            until = float(row.get("until") or 0)
-            if until <= 0 or until > now:
-                return True
-        else:
+    elif isinstance(row, dict) and row.get("reason") == "eligibility":
+        if ineligible_until(state, account, now, real):
             return True
+    elif isinstance(row, dict) and row.get("mark", False) == login_mark(account, real):
+        return True
     return account.home is not None and not signed_in(account.home)
 
 
@@ -403,37 +426,40 @@ def standing_words(state, account, group, now) -> str:
 
 
 def coming_back(state, accounts, group, now, real=None) -> list:
-    """``(when, account)`` of each account of ``group`` that comes back by itself (spent until then; not one signed out
-    or paused), soonest first; of the account 只用这个号 names alone when there is one."""
+    """``(when, account)`` of each account of ``group`` that comes back by itself: spent until then, or held for its
+    region or eligibility until it is tried again then (``ineligible_until``); not one signed out or paused. Soonest
+    first; of the account 只用这个号 names alone when there is one."""
     only = only_of(state, accounts)
     found = []
     for account in ([only] if only else accounts):
+        if account.name in (state.get("paused") or {}):
+            continue
         until = (state.get("spent", {}).get(account.name) or {}).get(group, 0)
-        if (until > now and account.name not in (state.get("paused") or {})
-                and not signed_out(state, account, now, real)):
+        refused = ineligible_until(state, account, now, real)
+        if refused:
+            found.append((max(until, refused), account))
+        elif until > now and not signed_out(state, account, now, real):
             found.append((until, account))
     return sorted(found, key=lambda row: row[0])
 
 
 def pick(state, accounts, group, now, real=None) -> Account:
-    """The account a turn of ``group`` starts on (see the module docstring)."""
+    """The account a turn of ``group`` starts on (see the module docstring). One whose latest /usage said nothing
+    (``recent_unknown``: a read that failed, or one just held out) gives way to one whose last read shows more than NEAR
+    left, when there is such a one; never to one no read says anything of or one about to run out."""
     only = only_of(state, accounts)
     if only is not None:
         return only
     active = next((a for a in accounts if a.name == active_of(state, group)), accounts[0])
     by_order = ordered(accounts)
-    if not by_order and not held(state, active, group, now, real):
-        if not recent_unknown(state, active.name, now):
-            return active  # By order the list's first that may take it, the active one or not: one back takes over again.
-        healthy = [a for a in accounts if a != active and not held(state, a, group, now, real)
-                   and not recent_unknown(state, a.name, now)]
-        if healthy:
-            return min(healthy, key=lambda a: rank(state, a, group, now, None))
-        return active
     free = [a for a in accounts if not held(state, a, group, now, real)]
+    roomy = [a for a in free if not recent_unknown(state, a.name, now) and rank(state, a, group, now)[0] == 0]
+    if not by_order and active in free:
+        if roomy and recent_unknown(state, active.name, now):
+            return min(roomy, key=lambda a: rank(state, a, group, now))
+        return active
     if free:
-        healthy = [a for a in free if not recent_unknown(state, a.name, now)]
-        pool = healthy or free
+        pool = [a for a in free if not recent_unknown(state, a.name, now)] if roomy else free
         return min(pool, key=lambda a: rank(state, a, group, now, accounts.index(a) if by_order else None))
     back = coming_back(state, accounts, group, now, real)
     return back[0][1] if back else active  # All held out: the one back first is the likeliest to answer.
@@ -445,23 +471,24 @@ def back_at(state, accounts, group, now, real=None) -> float:
     return back[0][0] if back else 0.0
 
 
-def held_words(state, account, group, now) -> str:
+def held_words(state, account, group, now, real=None) -> str:
     """Why ``account`` is held out of ``group``, as the 执行过程 line and a handoff say it."""
     name, until = account.name, (state.get("spent", {}).get(account.name) or {}).get(group, 0)
     if until > now:
         return f"{name}的 {label_of(group)} 额度用完了（{when(until, now)} 恢复）"
     if name in (state.get("paused") or {}):
         return f"{name}暂停了"
-    login = (state.get("login") or {}).get(name)
-    if isinstance(login, dict) and login.get("reason") == "eligibility":
+    if ineligible_until(state, account, now, real):
         return f"{name}当前地区或账号资格不可用"
     return f"{name}的登录用不了了，要重新登录"
 
 
-def exhausted_words(group, back, count, only="", now=None) -> str:
-    """What a turn of ``group`` that found no account left says: whose quota, and when the first is back."""
+def exhausted_words(group, back, count, only="", now=None, refused=False) -> str:
+    """What a turn of ``group`` that found no account left says: whose quota (``refused``: one of them held for its region
+    or eligibility), and when the first is back."""
     label = label_of(group)
-    whom = f"只用{only}：它的 {label} 额度用完了" if only else f"{count} 个号的 {label} 额度都用完了或要重新登录"
+    why = "额度都用完了、要重新登录或地区不可用" if refused else "额度都用完了或要重新登录"
+    whom = f"只用{only}：它的 {label} 额度用完了" if only else f"{count} 个号的 {label} {why}"
     return whom + (f"，最早 {when(back, now)} 恢复" if back else "，没有会自己恢复的号（要重新登录的号登录后再试）")
 
 
@@ -577,17 +604,14 @@ class Records:
             self.log(f"turns-error {type(exc).__name__}")
 
 
-def probe(command, home, cwd, environ, *, with_reason: bool = False):
-    """``buckets`` of ``agy -p /usage`` as the account whose HOME is ``home``; None when it does not answer one in
-    PROBE_SECONDS (its process group is killed then). With ``with_reason=True``, returns ``(found, reason)`` where
-    ``reason`` is ``"eligibility"`` when agy explicitly rejected the account's region/eligibility on stdout/stderr."""
-    def result(found, reason=""):
-        return (found, reason) if with_reason else found
+def probe(command, home, cwd, environ) -> tuple:
+    """``(buckets, words)`` of ``agy -p /usage`` as the account whose HOME is ``home``: its ``buckets``, or None and what
+    it printed instead (stderr, then stdout; '' when it does not answer in PROBE_SECONDS, its process group killed then)."""
     try:
         scratch = ScratchHome(cwd, {"HOME": str(home)})
         path = scratch.__enter__()
     except OSError:
-        return result(None)
+        return None, ""
     try:
         try:
             process = subprocess.Popen([*command, "-p", "/usage", "--output-format", "json"], cwd=str(cwd),
@@ -595,77 +619,84 @@ def probe(command, home, cwd, environ, *, with_reason: bool = False):
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                        start_new_session=True)
         except OSError:
-            return result(None)
+            return None, ""
         try:
             out, err = process.communicate(timeout=PROBE_SECONDS)
         except subprocess.TimeoutExpired:
             kill_group(process.pid)  # Its group, while it still leads it.
             process.communicate()
-            return result(None)
-        parsed = buckets(out)
-        if parsed is not None:
-            return result(parsed)
-        reason = "eligibility" if ELIGIBILITY_WORDS.search(f"{err or ''}\n{out or ''}") else ""
-        return result(None, reason)
+            return None, ""
+        found = buckets(out)
+        return found, "" if found is not None else f"{err or ''}\n{out or ''}"
     finally:
         scratch.__exit__(None, None, None)
 
 
-def mark_ineligible(state_dir, account_name: str, environ=None, now=None) -> bool:
-    """Hold ``account_name`` out for ELIGIBILITY_HOLD when agy rejects its region/eligibility, and shift any group
-    currently pinned to it onto a healthy peer. Fail-open."""
-    if not account_name:
-        return False
-    now = time.time() if now is None else now
+def hold_out(state_dir, name, words, environ=None, now=None, run="") -> bool:
+    """``unusable`` for the account ``name`` of agy-accounts.json (``environ``'s), from a run of its own outside a turn:
+    its /usage, a background question, ``agy models``. False with the accounts off or ``name`` not listed."""
     try:
         listed = load(environ)
     except ValueError:
         return False
-    account = next((a for a in listed if a.name == account_name), None)
+    account = next((a for a in listed if a.name == name), None)
     if account is None:
         return False
     real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
-    mark = login_mark(account, real)
-    records = Records(state_dir)
+    return unusable(Records(state_dir), listed, account, words, time.time() if now is None else now, real, run)
+
+
+def unusable(records, accounts, account, words, now, real=None, run="", but="") -> bool:
+    """What a run of ``account``'s own does when agy said the account cannot be used (``words``: a login gone, or its
+    region or eligibility refused): the account held out (``login_row``) and noted ``unknown`` (its last read is from
+    before: back in turn, it is neither shown as it read then nor taken first until /usage answers again), and each group
+    it is the active one of (but ``but``, which a turn moves itself after reading the others) goes on in the one ``pick``
+    gives, from the state alone (no other account asked). Whether it was noted; False when the state cannot be written
+    (logged)."""
+    row = login_row(account, words, now, real)
+    code = row.get("reason") or "login"
+    why = f"{account.name}当前地区或账号资格不可用" if row.get("reason") else f"{account.name}的登录用不了了，要重新登录"
     moved = []
 
     def update(state):
-        state["login"][account.name] = {"at": now, "mark": mark, "reason": "eligibility", "until": now + ELIGIBILITY_HOLD}
-        state["unknown"].pop(account.name, None)
-        if only_of(state, listed) is not None:
+        state["login"][account.name] = row
+        state["unknown"][account.name] = now
+        if only_of(state, accounts) is not None:
             return
         for group in groups_of(state):
-            if active_of(state, group) == account.name:
-                replacement = pick(state, listed, group, now, real)
-                if replacement.name != account.name:
-                    state["active"][group] = replacement.name
-                    state["switched"][group] = {"at": now, "from": account.name, "to": replacement.name,
-                                                "why": f"{account.name}当前地区或账号资格不可用"}
-                    moved.append((group, replacement.name))
+            if group == but or active_of(state, group) != account.name:
+                continue
+            nxt = pick(state, accounts, group, now, real)
+            if nxt.name != account.name:
+                state["active"][group] = nxt.name
+                state["switched"][group] = {"at": now, "from": account.name, "to": nxt.name, "why": why}
+                moved.append((group, nxt.name))
     try:
         records.change(update)
     except (OSError, ValueError) as exc:
-        records.log(f"ineligible-error account={account.name} {type(exc).__name__}")
+        records.log(f"hold-error run={run} account={account.name} code={code} {type(exc).__name__}")
         return False
+    records.log(f"hold run={run} account={account.name} code={code}")
     for group, target in moved:
-        records.log(f"switch run=probe from={account.name} to={target} code=eligibility group={group}")
+        records.log(f"switch run={run} from={account.name} to={target} code={code} group={group}")
     return True
 
 
 def read_usage(records, command, account, real, environ, run="") -> dict | None:
     """/usage of ``account`` (``buckets``), kept in the state as its last read; None when it said nothing (then it
-    is ``unknown``, unless agy explicitly rejected the account's region/eligibility, which holds it out)."""
+    is ``unknown``, never taken for signed out), or when agy refused the account's region or eligibility
+    (ELIGIBILITY_WORDS: held out then, ``hold_out``)."""
     cwd = records.folder / "probe"
     ensure_private_dir(cwd)
     started = time.monotonic()
-    found, reason = probe(command, real if account.home is None else account.home, cwd, environ, with_reason=True)
+    found, said = probe(command, real if account.home is None else account.home, cwd, environ)
     now = time.time()
+    refused = found is None and bool(ELIGIBILITY_WORDS.search(said))
     left = ",".join("%s:%.3f" % (key, tightest(group)["left"]) for key, group in (found or {}).items())
-    extra = f" reason={reason}" if reason else ""
     records.log(f"probe run={run} account={account.name} ok={int(found is not None)} "
-                f"ms={round((time.monotonic() - started) * 1000)} left={left}{extra}")
-    if found is None and reason == "eligibility":
-        mark_ineligible(records.folder.parent, account.name, environ, now)
+                f"ms={round((time.monotonic() - started) * 1000)} left={left}" + (" code=eligibility" if refused else ""))
+    if refused:
+        hold_out(records.folder.parent, account.name, said, environ, now, run)
         return None
 
     def keep(state):
@@ -700,7 +731,7 @@ class Turn:
         self.run = str(run_id or "")
         self.session = str(session_id or "")  # The conversation the turn resumes; '' a new one.
         self.current = None
-        self.exhausted = None  # {"group", "back", "count", "only"} once none was left.
+        self.exhausted = None  # {"group", "back", "count", "only", "head", "refused"} once none was left.
         self.relayed = None  # {"group", "to", "words"} once the next account took over, for the next turn.
 
     def first(self) -> dict:
@@ -715,8 +746,22 @@ class Turn:
             self.current = mine
         else:
             self.current = pick(state, self.accounts, self.group, now, self.real)
-            if active_of(state, self.group) != self.current.name and only_of(state, self.accounts) is None:
-                self.records.change(lambda s: s["active"].__setitem__(self.group, self.current.name))
+            was = next((a for a in self.accounts if a.name == active_of(state, self.group)), None)
+            if was != self.current and only_of(state, self.accounts) is None:
+                # The active one gave way though not held out (its /usage said nothing lately): said on the page, as a
+                # failure's switch is.
+                gave_way = (was is not None and not held(state, was, self.group, now, self.real)
+                            and recent_unknown(state, was.name, now))
+
+                def note(s):
+                    s["active"][self.group] = self.current.name
+                    if gave_way:
+                        s["switched"][self.group] = {"at": now, "from": was.name, "to": self.current.name,
+                                                     "why": f"{was.name}最近查不到 /usage"}
+                self.records.change(note)
+                if gave_way:
+                    self.records.log(f"switch run={self.run[:8]} from={was.name} to={self.current.name} code=unknown "
+                                     f"group={self.group}")
         self.records.log(f"turn run={self.run[:8]} account={self.current.name} group={self.group}"
                          + (" own=conversation" if mine is not None else ""))
         self.records.turn({"at": round(now), "run": self.run, "account": self.current.name, "group": self.group,
@@ -751,14 +796,12 @@ class Turn:
         head of the 执行过程 line, or None (a passing limit with quota left: the core's retry takes it)."""
         current, code = self.current, str(failure.get("code") or "")
         if code == "authentication_error":
-            mark = login_mark(current, self.real)
-            detail = "\n".join([str(failure.get("error") or ""), *(str(x) for x in (failure.get("stderr") or ()))])
-            if ELIGIBILITY_WORDS.search(detail):
-                entry = {"at": now, "mark": mark, "reason": "eligibility", "until": now + ELIGIBILITY_HOLD}
-                self.records.change(lambda s: (s["login"].__setitem__(current.name, entry), s["unknown"].pop(current.name, None)))
-                return f"{current.name}当前地区或账号资格不可用"
-            self.records.change(lambda s: s["login"].__setitem__(current.name, {"at": now, "mark": mark}))
-            return f"{current.name}的登录用不了了，要重新登录"
+            # Every group it is the active one of moves off it now (this one by ``_next``, after reading the others):
+            # left there, a group's next conversation would go on failing on it.
+            said = "\n".join([str(failure.get("error") or ""), *(str(x) for x in (failure.get("stderr") or ()))])
+            unusable(self.records, self.accounts, current, said, now, self.real, self.run[:8], self.group)
+            refused = ELIGIBILITY_WORDS.search(said)
+            return f"{current.name}当前地区或账号资格不可用" if refused else f"{current.name}的登录用不了了，要重新登录"
         usage, words = self.usage(current), str(failure.get("error") or "")
         if usage is not None:
             self.group = group_of(self.ctx.state_dir, self.ctx.model, usage)
@@ -842,7 +885,7 @@ class Turn:
 
     def why_held(self, state, now) -> str:
         """Why the current account is held out of the group, as the 执行过程 line says it."""
-        return held_words(state, self.current, self.group, now)
+        return held_words(state, self.current, self.group, now, self.real)
 
     def _go(self, candidate, head, code, now, why, said=""):
         """``candidate`` the group's active account, for the turn after this one (``settle``); None for the core: this
@@ -863,7 +906,8 @@ class Turn:
         only = only_of(state, self.accounts)
         back = back_at(state, self.accounts, self.group, now, self.real)
         self.exhausted = {"group": self.group, "back": back, "count": len(self.accounts),
-                          "only": only.name if only else "", "head": head}
+                          "only": only.name if only else "", "head": head,
+                          "refused": any(ineligible_until(state, a, now, self.real) for a in self.accounts)}
         # New turns of the group are refused until it is back or HOLD_RECHECK passes (``refusal``).
         self.records.change(lambda s: s[EXHAUSTED].__setitem__(self.group, {"at": now, "back": back}))
         self.records.log(f"stay run={self.run[:8]} account={self.current.name} code={code} group={self.group} "
@@ -895,7 +939,7 @@ class Turn:
         if found is None:
             return result
         back = found["back"]
-        detail = exhausted_words(found["group"], back, found["count"], found["only"])
+        detail = exhausted_words(found["group"], back, found["count"], found["only"], refused=found["refused"])
         code = "quota_exhausted" if back or outcome.error_code != "authentication_error" else "authentication_error"
         changed = dataclasses.replace(outcome, error_code=code)
         limit = {**(result.limit or {}), "reset_at": back, "group": found["group"]} if back else result.limit
@@ -935,7 +979,8 @@ def refusal(state_dir, model, environ=None, now=None) -> dict | None:
         return None
     Records(state_dir).log(f"refuse model={model or ''} group={group} back={round(back)}")
     return {"reset_at": back, "group": group,
-            "detail": exhausted_words(group, back, len(accounts), only.name if only else "", now)}
+            "detail": exhausted_words(group, back, len(accounts), only.name if only else "", now,
+                                      any(ineligible_until(state, a, now, real) for a in accounts))}
 
 
 def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str:
@@ -966,7 +1011,7 @@ def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str
     group = str((state.get("groups") or {}).get(model or "") or group_of(state_dir, model))
     real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
     if held(state, account, group, now, real):
-        return f"原会话在{name}上，{held_words(state, account, group, now)}"
+        return f"原会话在{name}上，{held_words(state, account, group, now, real)}"
     return ""
 
 
@@ -1083,14 +1128,21 @@ def alias_of(account, number) -> str:
 
 def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
     """The snapshot of ``group`` (core/quota.py's format) made from ``state`` alone, and ``emails`` ({account name: the
-    e-mail it signed in with}, ``logins``) for each account's ``login``."""
+    e-mail it signed in with}, ``logins``) for each account's ``login``. An account held out for its region or eligibility
+    is ``cooling`` until it is asked again, not one to sign in again (a sign-in changes nothing of a region), the
+    snapshot's ``warning`` saying why; one whose latest /usage said nothing after its last read is ``unknown``, its
+    windows that read's."""
     only = only_of(state, accounts)
     active = only.name if only else active_of(state, group) or accounts[0].name
-    rows = []
+    rows, refused = [], []
     for number, account in enumerate(accounts, 1):
         spent_until = (state.get("spent", {}).get(account.name) or {}).get(group, 0)
+        recheck = ineligible_until(state, account, now, real)
         if account.name in (state.get("paused") or {}):
             row = {"state": quota.PAUSED}
+        elif recheck:
+            row = {"state": quota.COOLING, "available_at": recheck}
+            refused.append(f"{alias_of(account, number)}当前地区或账号资格不可用（{when(recheck, now)} 再查）")
         elif signed_out(state, account, now, real):
             row = {"state": quota.LOGIN}
         elif spent_until > now:
@@ -1113,7 +1165,7 @@ def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
                      **({"active": True} if account.name == active else {}),
                      **({"login": emails[account.name]} if (emails or {}).get(account.name) else {})})
     data = {"schema": quota.SCHEMA, "title": f"Antigravity · {label_of(group, state)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
-            "accounts": rows}
+            "accounts": rows, **({"warning": "；".join(refused)} if refused else {})}
     return quota.parse(data)
 
 

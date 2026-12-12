@@ -19,17 +19,11 @@ from covey.core.result import MAX_REPLY_BYTES
 from covey.core.text import redact
 
 STDERR_LINES = 40
-# What agy's error says when the turn failed for the account, not the task (its own words, matched loosely).
-AUTH_RE = re.compile(r"authenticat|sign(ed)? ?in|log(ged)? ?in|unauthori[sz]ed|\b401\b|credential", re.I)
-# Account-level eligibility/location rejection from agy CLI (e.g. "Eligibility check failed: Your current account is not
-# eligible for Antigravity, because it is not currently available in your location."): treated as an account auth failure
-# so multi-account pools hold the account out and fail over to a healthy one instead of looping as root_failed.
-ELIGIBILITY_RE = re.compile(
-    r"not eligible for antigravity|not currently available in your location|account is not eligible",
-    re.I,
-)
+# What agy's error says when the turn failed for the account, not the task (its own words, matched loosely; "sign in"
+# and "log in" as words of their own: "assigning tool ids" or "catalog index" is no login).
+AUTH_RE = re.compile(r"authenticat|\bsign(ed)? ?in|\blog(ged)? ?in|unauthori[sz]ed|\b401\b|credential", re.I)
 LIMIT_RE = re.compile(
-    r"\b429\b|rate.?limit|resource.?exhausted|too many requests|(?:model_)?capacity_exhausted|no capacity available",
+    r"\b429\b|rate.?limit|resource.?exhausted|too many requests|(?:model[_ ])?capacity[_ ]exhausted|no capacity available",
     re.I,
 )
 QUOTA_RE = re.compile(
@@ -50,11 +44,13 @@ FAULT_RE = re.compile(r"\b50[0234] (?:internal|bad gateway|service unavailable|g
                       r"high demand|temporarily unavailable|service unavailable|connection reset|\beconnreset\b|"
                       r"broken pipe|unexpected eof|\bgoaway\b|i/o timeout|tls handshake timeout|deadline exceeded|"
                       r"stream (?:error|closed|disconnected|ended)|network (?:issue|error)", re.I)
-# A safety block (Gemini's finish reasons and policy words): never a limit or a fault, whatever else the error says.
+# A safety block (Gemini's finish reasons and policy words, OpenAI's policy_violation codes for the GPT models): never a
+# limit or a fault, whatever else the error says. A violation is a policy's or terms' ("violates Google's Generative AI
+# Prohibited Use Policy", "violates the Gemini API Additional Terms of Service"), not a protocol's.
 POLICY_RE = re.compile(
-    r"\bsafety\b|prohibited.?content|blocklist|recitation|\bspii\b|"
-    r"(?:policy|safety|content|terms|guideline)s?\s+violat|"
-    r"violat\w*\s+(?:the\s+|our\s+)?(?:usage|content|safety|acceptable\s+use)?\s*(?:polic|terms|guideline)|"
+    r"\bsafety\b|prohibited.?(?:content|use)|blocklist|recitation|\bspii\b|"
+    r"(?:policy|safety|content|terms|guideline)s?[\s_]+violat|"
+    r"violat\w*\s+(?:[\w'’-]+\s+){0,6}?(?:polic|terms|guideline)|"
     r"usage polic|content polic|acceptable use|flagged",
     re.I,
 )
@@ -76,8 +72,11 @@ TRANSIENT_MODEL_MAP_RE = re.compile(r"unknown model key|MODEL_PLACEHOLDER_\w+|mo
 EFFORT_MISMATCH_RE = re.compile(r"--effort\s+is\s+not\s+supported", re.I)
 # What agy's error names, the first row that matches (``error_code``): a login (never retried), a safety block, a model
 # the account cannot use, a spent quota (never retried), a limit or a quota that resets by itself, a passing server fault.
+# agy refusing the account's region or eligibility (accounts.ELIGIBILITY_WORDS) is the account's failure as a login gone
+# is: of several accounts it is held out and the next takes over (accounts.Turn); said as nothing in particular, every new
+# conversation went on failing on it.
 CODES = Rules((
-    rule("authentication_error", AUTH_RE, ELIGIBILITY_RE),
+    rule("authentication_error", AUTH_RE, accounts.ELIGIBILITY_WORDS),
     rule("policy_refusal", POLICY_RE),
     rule("model_unavailable", MODEL_RE),
     rule("quota_exhausted", QUOTA_RE, unless=WINDOW_RE),
@@ -143,7 +142,7 @@ def stderr_lines(stderr):
 def auth_failure(stderr):
     """Whether agy stopped before its turn for want of a usable login or account eligibility."""
     cleaned = ERROR_ID_RE.sub("", stderr or "")
-    return bool(AUTH_RE.search(cleaned) or ELIGIBILITY_RE.search(cleaned))
+    return bool(AUTH_RE.search(cleaned) or accounts.ELIGIBILITY_WORDS.search(cleaned))
 
 
 def error_words(rows, stderr) -> str:
@@ -173,6 +172,10 @@ def outcome(rows, rc, stderr, cancel_event):
     elif status == "failed" and code in UNSAID:
         words = error_words(rows, stderr)
         said = error_code(words)
+        # A login word in a line of a conversation under way may be a tool's ("git credential helper failed"): only agy
+        # refusing the account itself holds it out from there.
+        if said == "authentication_error" and rows.sid is not None and not accounts.ELIGIBILITY_WORDS.search(words):
+            said = ""
         if said in ("authentication_error", "policy_refusal", "model_unavailable", "quota_exhausted"):
             code = said
         elif said in RETRIED and not cancelled:
@@ -187,7 +190,7 @@ def failure_words(ctx, code, words, reset, now) -> str:
     eligibility, the model it could not use, or a spent quota with when it is back; "" otherwise (agy's own words are
     in 技术详情, ``said_words``)."""
     model = ctx.model or "所选模型"
-    if code == "authentication_error" and ELIGIBILITY_RE.search(str(words or "")):
+    if code == "authentication_error" and accounts.ELIGIBILITY_WORDS.search(str(words or "")):
         return "当前 Antigravity 账号在该地区或当前资格不可用，请检查账号地区、出口网络或切换其他可用账号"
     if code == "model_unavailable":
         return f"Antigravity 不认 {model}（账号没有它的权限、它已下线，或不支持所选档位）"

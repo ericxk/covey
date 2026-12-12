@@ -149,10 +149,14 @@ def agy_source(entries) -> dict | None:
             back.append(at)
     counted = min(group_counts, key=lambda c: c["usable"]) if group_counts else quota.pool(first)
     ents = [groups[g] for g in order]
+    # What a group snapshot adds (an account refused for its region, backends/agy/accounts.py snapshot): said once though
+    # every group the account is in says it.
+    notes = list(dict.fromkeys(part for e in ents for part in str(e["snapshot"].get("warning") or "").split("；") if part))
     return {"id": "agy", "kind": "agy", "title": account_pools.title(harness), "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
-            "status": "ok", "warning": "", "stale": False, "usable": counted["usable"], "total": counted["total"],
+            "status": "ok", "warning": _scrub("；".join(notes), quota.WARNING_CHARS), "stale": False,
+            "usable": counted["usable"], "total": counted["total"],
             "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True, "pooled": True,
             "rotates": True, "accounts": accounts}
 

@@ -35,7 +35,8 @@ SID = "055a398f-db14-4c5f-abbb-1bf03f8120a7"
 # agy as the hook meets it: /usage answers by the account (the antigravity-cli directory its login is in, links
 # followed: a scratch HOME's and a topic's own link the account's login), any other run is the core's scripted stream,
 # failed with FAKE_AGY_SPENT for the accounts FAKE_SPENT names. FAKE_PROBES has each /usage's account and whether its
-# HOME showed it any conversations (backends/agy/home.py: it must not).
+# HOME showed it any conversations (backends/agy/home.py: it must not). An account FAKE_USAGE has no answer for gets an
+# error instead: FAKE_USAGE_SAYS's words for it, else a bare "Eligibility check failed" (nothing said of the account).
 WRAPPER = '''import json, os, runpy, sys
 args = sys.argv[1:]
 own = os.path.join(os.environ.get("HOME", ""), ".gemini", "antigravity-cli")
@@ -48,7 +49,8 @@ if args == ["-p", "/usage", "--output-format", "json"]:
             saw.write(os.path.realpath(os.path.join(own, "conversations")) + "\\n")
     usage = json.loads(os.environ.get("FAKE_USAGE", "{}")).get(cli)
     if usage is None:
-        print("error: Eligibility check failed", file=sys.stderr); sys.exit(1)
+        said = json.loads(os.environ.get("FAKE_USAGE_SAYS", "{}")).get(cli, "Eligibility check failed")
+        print("error: " + said, file=sys.stderr); sys.exit(1)
     print(json.dumps(usage)); sys.exit(0)
 spent = json.loads(os.environ.get("FAKE_SPENT", "{}")).get(cli)
 if spent:
@@ -298,8 +300,22 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(by_alias["主号"], quota.OK)
         self.assertEqual(by_alias["副号"], quota.UNKNOWN)
 
-    def test_ineligible_account_is_held_with_cooldown_and_switches_active_group(self):
+    def test_an_active_account_unread_of_late_gives_way_only_to_one_known_to_have_room(self):
+        """Its /usage not answering of late, the active account gives way to one whose last read shows room (more than
+        NEAR left), not to one read near empty or never read: no better known, the move would only shift the turns."""
         main, b = agy_accounts.Account("主号", None), agy_accounts.Account("副号", self.root / "b")
+        (self.root / "b" / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (self.root / "b" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
+        now = time.time()
+        for left, picked in ((None, b), (0.05, b), (0.9, main)):
+            with self.subTest(left=left):
+                reads = {} if left is None else {"主号": {"at": now - 60, "groups": {"gemini": {"buckets": [
+                    {"window": "5h", "left": left, "reset": now + 3600}]}}}}
+                state = {"active": {"gemini": "副号"}, "unknown": {"副号": now - 60}, "usage": reads}
+                self.assertEqual(agy_accounts.pick(state, [main, b], "gemini", now), picked)
+
+    def test_ineligible_account_is_held_with_cooldown_and_switches_active_group(self):
+        b = agy_accounts.Account("副号", self.root / "b")
         (self.root / "b" / ".gemini" / "antigravity-cli").mkdir(parents=True)
         (self.root / "b" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
         self.write({"accounts": [{"name": "主号"}, {"name": "副号", "home": str(self.root / "b")}]})
@@ -307,7 +323,8 @@ class ReadTests(unittest.TestCase):
         now = time.time()
         agy_accounts.Records(state_dir).change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
         with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
-            self.assertTrue(agy_accounts.mark_ineligible(state_dir, "副号", os.environ, now=now))
+            self.assertTrue(agy_accounts.hold_out(state_dir, "副号", "Your account is not eligible for this service.",
+                                                  os.environ, now=now))
             saved = agy_accounts.Records(state_dir).read()
             self.assertEqual(saved["active"], {"gemini": "主号", "3p": "主号"})
             self.assertTrue(agy_accounts.held(saved, b, "gemini", now + 60, self.root))
@@ -557,6 +574,51 @@ class TurnTests(TurnSetup):
         token.write_text("fake-new-login-after-signing-in-again")
         self.assertFalse(agy_accounts.held(state, main, "3p", time.time(), self.real))
 
+    def test_an_account_refused_for_its_region_is_held_half_an_hour_and_the_next_takes_over(self):
+        """An account whose region Google refuses (every new conversation failed on it while the other account was fine):
+        held out ELIGIBILITY_HOLD, not as one to sign in again, the next account the group's active one; the page says
+        it is cooling until when and why, and a 刷新 that finds it answering puts it back at once."""
+        self.accounts(spent={"main": "ineligible"}, b=usage())
+        result, runs, notes = self.run_turn()
+        self.assertEqual((result.outcome.error_code, len(runs), notes), ("quota_exhausted", 1, []))
+        self.assertTrue(result.failure_detail.startswith("主号当前地区或账号资格不可用，换副号开新会话接着做"),
+                        result.failure_detail)
+        state, main, now = self.state_now(), agy_accounts.Account("主号", None), time.time()
+        self.assertEqual((state["active"], state["login"]["主号"]["reason"]), ({"gemini": "副号"}, "eligibility"))
+        self.assertTrue(agy_accounts.held(state, main, "3p", now, self.real))
+        self.assertFalse(agy_accounts.held(state, main, "3p", now + agy_accounts.ELIGIBILITY_HOLD + 1, self.real))
+        snap = agy_accounts.snapshot(state, agy_accounts.load(), "gemini", now, self.real)
+        self.assertEqual([row["state"] for row in snap["accounts"]], [quota.COOLING, quota.OK])
+        self.assertAlmostEqual(snap["accounts"][0]["available_at"], now + agy_accounts.ELIGIBILITY_HOLD, delta=60)
+        self.assertIn("主号当前地区或账号资格不可用", snap["warning"])
+        # 刷新 asks every account's /usage: answering, it is back in turn; the active one stays as it is.
+        self.accounts(main=usage(), b=usage())
+        agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all")
+        state = self.state_now()
+        self.assertNotIn("主号", state["login"])
+        self.assertEqual(agy_accounts.snapshot(state, agy_accounts.load(), "gemini", time.time(), self.real)["accounts"][0]
+                         ["state"], quota.OK)
+        self.assertEqual(state["active"], {"gemini": "副号"})
+
+    def test_with_every_account_refused_for_its_region_the_turn_says_so_and_when_they_are_asked_again(self):
+        """Every account held for its region or eligibility: the turn fails saying so (not only spent or signed out),
+        with when the first hold is over, and the next turn of the group is refused before it starts."""
+        self.accounts(spent={"main": "ineligible", "b": "ineligible"})
+        before = time.time()
+        result, runs, notes = self.run_turn()
+        self.assertTrue(result.failure_detail.startswith("主号当前地区或账号资格不可用，换副号开新会话接着做"),
+                        result.failure_detail)
+        result, runs, notes = self.run_turn()  # The new conversation, on 副号.
+        self.assertEqual((result.outcome.error_code, notes), ("quota_exhausted", []))
+        self.assertTrue(result.failure_detail.startswith("2 个号的 Gemini 额度都用完了、要重新登录或地区不可用，最早 "),
+                        result.failure_detail)
+        self.assertAlmostEqual(result.limit["reset_at"], before + agy_accounts.ELIGIBILITY_HOLD, delta=60)
+        state = self.state_now()
+        self.assertEqual({name: row.get("reason") for name, row in state["login"].items()},
+                         {"主号": "eligibility", "副号": "eligibility"})
+        code, words, _back, _more = AntigravityBackend().start_refusal(self.ctx)
+        self.assertEqual((code, words), ("quota_exhausted", result.failure_detail + "；这一轮没有开始"))
+
     def test_with_every_account_spent_the_turn_fails_as_spent_with_when_the_first_is_back(self):
         reset = time.time() + 3600
         self.accounts(spent={"main": "after-steps"}, main=usage(gemini_5h=0, reset_5h=reset),
@@ -630,6 +692,28 @@ class NearestResetTests(TurnSetup):
         for leftover in (self.state / "state.json", self.probes):
             if leftover.exists():
                 leftover.unlink()
+
+    def test_a_usage_refusing_the_account_holds_it_out_and_a_bare_eligibility_check_failed_does_not(self):
+        """agy's /usage refusing the account itself (ELIGIBILITY_WORDS) holds it out as a turn's failure would and moves
+        each group it was the active one of; a bare "Eligibility check failed" says nothing of the account (agy printed
+        it for a service briefly unavailable too): unknown, nothing moved."""
+        clis = {name: cli for cli, name in self.names.items()}
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
+        os.environ["FAKE_USAGE_SAYS"] = json.dumps({clis["b"]: "Ineligible tier: {reason_code: UNSUPPORTED_LOCATION}"})
+        self.accounts(main=usage(), c=usage())
+        agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all")
+        state = self.state_now()
+        self.assertEqual((state["login"]["副号"]["reason"], state["active"]), ("eligibility", {"gemini": "主号", "3p": "主号"}))
+        self.assertIn("副号", state["unknown"])  # Its old reading is not shown as ok once the hold is over.
+        self.assertIn("hold run= account=副号 code=eligibility", (self.state / "accounts.log").read_text())
+        self.fresh()
+        del os.environ["FAKE_USAGE_SAYS"]
+        records.change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
+        agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all")
+        state = self.state_now()
+        self.assertEqual((state["login"], state["active"]), ({}, {"gemini": "副号", "3p": "副号"}))
+        self.assertIn("副号", state["unknown"])
 
     def test_the_next_account_is_the_one_whose_quota_resets_soonest(self):
         now = time.time()

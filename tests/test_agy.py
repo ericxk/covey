@@ -495,7 +495,8 @@ class AntigravityTests(unittest.TestCase):
             "rate_limited": ("429 Too Many Requests", "RESOURCE_EXHAUSTED (code 429): rate limit exceeded",
                              "Quota exceeded for quota metric 'Generate Content API requests per minute'",
                              "Your quota will reset after 4h12m. You have exhausted your capacity on this model.",
-                             "MODEL_CAPACITY_EXHAUSTED", "No capacity available for this model"),
+                             "MODEL_CAPACITY_EXHAUSTED", "No capacity available for this model",
+                             "Model capacity exhausted, please try again later"),
             "server_fault": ("UNAVAILABLE (code 503): The model is overloaded.", "INTERNAL (code 500): oops",
                              "DEADLINE_EXCEEDED (code 504)", "stream error: stream ID 7; INTERNAL_ERROR",
                              'Post "https://example.invalid/v1": read: connection reset by peer',
@@ -510,14 +511,18 @@ class AntigravityTests(unittest.TestCase):
                                      "because it is not currently available in your location."),
             # A safety block is never a limit or a fault, whatever else it says (T872: said as what it is).
             "policy_refusal": ("INTERNAL (code 500): response blocked by SAFETY", "429: content violates the usage policy",
-                               "UNAVAILABLE: PROHIBITED_CONTENT"),
+                               "UNAVAILABLE: PROHIBITED_CONTENT",
+                               "The request violates Google's Generative AI Prohibited Use Policy.",
+                               "This prompt violates the Gemini API Additional Terms of Service",
+                               '{"error": {"code": "content_policy_violation"}}'),
             "model_unavailable": ("model not found",
                                   'invalid model selection (--model "gemini-4-neon" --effort "xhigh"): --effort is not '
                                   'supported for model "gemini-4-neon"',
                                   "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found"),
+            # "sign in" and "log in" as words of their own: not inside "assigning" or "catalog index".
             "": ("PRIVATE_DETAIL internal", "PERMISSION_DENIED (code 403): Your location is not eligible",
                  "INVALID_ARGUMENT (code 400): bad request", "tool run_command failed",
-                 "protocol violation: unexpected frame", ""),
+                 "protocol violation: unexpected frame", "assigning tool ids failed", "catalog index is stale", ""),
         }
         cases["rate_limited"] += ("model gemini-3.1-pro is out of quota until 2026-11-23T08:00:00Z",
                                   # Ark through an LLM gateway: a minute's tokens, not a spent quota (T1167).
@@ -529,6 +534,25 @@ class AntigravityTests(unittest.TestCase):
                 with self.subTest(error=error):
                     self.assertEqual(error_code(error), code)
 
+    def test_only_words_refusing_the_account_say_it_and_a_bare_eligibility_check_failed_does_not(self):
+        """agy 1.5.28's own strings refusing the account's region or eligibility are the account's failure (a login-like
+        one: held out, the next account takes over); a bare "Eligibility check failed" is not, for agy printed it for a
+        service briefly unavailable or rate-limited at launch too (its release notes): what follows it says which."""
+        from covey.backends.agy.errors import error_code
+        for words in ("Eligibility check failed: Your current account is not eligible for Antigravity, because it is not "
+                      "currently available in your location.", "This account is not eligible for Antigravity.",
+                      "Your account is not eligible for Gemini Code Assist at this time.",
+                      "Ineligible tier: {reason_code: UNSUPPORTED_LOCATION}"):
+            with self.subTest(words=words):
+                self.assertEqual(error_code(words), "authentication_error")
+        for words, code in (("error: Eligibility check failed", ""),
+                            ("Eligibility check failed: UNAVAILABLE (code 503): The service is currently unavailable.",
+                             "server_fault"),
+                            ("Eligibility check failed: RESOURCE_EXHAUSTED (code 429): Too many requests", "rate_limited"),
+                            ("Eligibility check unavailable after 3 attempts; not blocking the session: EOF", "")):
+            with self.subTest(words=words):
+                self.assertEqual(error_code(words), code)
+
     def test_stderr_fallback_promotes_eligibility_limits_and_server_faults(self):
         from types import SimpleNamespace
         from covey.backends.agy.errors import failure_words, outcome
@@ -539,6 +563,9 @@ class AntigravityTests(unittest.TestCase):
         self.assertIn("地区或当前资格不可用", failure_words(self.ctx, "authentication_error", elig, None, time.time()))
         rows_with_sid = SimpleNamespace(invalid=False, result={"status": "ERROR", "error": ""}, sid=SID)
         self.assertEqual(outcome(rows_with_sid, 1, elig, threading.Event()), ("failed", "authentication_error"))
+        # A login word in a line of a conversation under way may be a tool's: the account is not held out for it.
+        self.assertNotEqual(outcome(rows_with_sid, 1, "error: git credential helper failed: authentication required",
+                                    threading.Event())[1], "authentication_error")
         self.assertEqual(outcome(rows_no_result, 1, "error: 429 Too Many Requests", threading.Event()),
                          ("failed", "rate_limited"))
         self.assertEqual(outcome(rows_no_result, 1, "error: UNAVAILABLE (code 503): overloaded", threading.Event()),
@@ -711,6 +738,45 @@ class AntigravityTests(unittest.TestCase):
                     mock.patch.object(agy_bridge, "extension_models", return_value={}):
                 self.backend.refresh_model_catalog(self.ctx)
         self.assertEqual(linked_targets, [str(tok_b)])
+
+    def test_refresh_model_catalog_goes_on_to_the_next_account_when_one_is_signed_out_or_refused(self):
+        """With several accounts, ``agy models`` failing for the account itself (its login gone, its region refused) holds
+        it out as a turn's failure would and lists with the next account; what agy said goes to the log."""
+        from types import SimpleNamespace
+        from covey.backends.agy import accounts as agy_accounts, bridge as agy_bridge
+
+        acct_b = self.root / "acct-b"
+        (acct_b / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (acct_b / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake-token-b")
+        cfg = self.root / "agy-accounts.json"
+        cfg.write_text(json.dumps({"accounts": [{"name": "主号"}, {"name": "副号", "home": str(acct_b)}]}))
+        records = agy_accounts.Records(self.ctx.state_dir)
+        listing = SimpleNamespace(returncode=0, stdout="gemini-4-neon-high\tGemini 4 Neon (High)\n", stderr="")
+        for said, reason in (("Authentication required. Please visit the URL to log in:", None),
+                             ("error: Eligibility check failed: This account is not eligible for Antigravity.",
+                              "eligibility")):
+            with self.subTest(said=said):
+                records.change(lambda s: (s["login"].clear(), s["active"].update({"gemini": "主号", "3p": "主号"})))
+                homes = []
+
+                def run(cmd, **kwargs):
+                    homes.append(kwargs["env"]["HOME"])
+                    if len(homes) == 1:
+                        return SimpleNamespace(returncode=1, stdout="", stderr=said)
+                    return listing
+
+                with mock.patch.dict(os.environ, {"COVEY_AGY_ACCOUNTS": str(cfg)}), \
+                        mock.patch.object(agy_bridge.subprocess, "run", side_effect=run), \
+                        mock.patch.object(agy_bridge, "gateway_models", return_value={}), \
+                        mock.patch.object(agy_bridge, "extension_models", return_value={}), \
+                        self.assertLogs("covey.backends.agy.bridge", level="WARNING") as logs:
+                    catalog = self.backend.refresh_model_catalog(self.ctx)
+                self.assertIn("gemini-4-neon", catalog)
+                self.assertEqual(len(homes), 2)
+                state = records.read()
+                self.assertEqual(state["active"], {"gemini": "副号", "3p": "副号"})
+                self.assertEqual(state["login"]["主号"].get("reason"), reason)
+                self.assertIn(said, "\n".join(logs.output))
 
     def test_refresh_model_catalog_keeps_cached_native_models_and_logs_on_transient_failure(self):
         """When ``agy models`` fails transiently while gateway models are available, keep cached native models from

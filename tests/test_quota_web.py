@@ -104,6 +104,17 @@ class ViewTest(Base):
         self.assertEqual(self.view()["relogin"], [{"source": "Antigravity", "name": "主号"}])
         self.assertEqual(source["relogin"], ["主号"])
 
+    def test_an_account_refused_for_its_region_says_why_once_and_asks_for_no_sign_in(self):
+        """An agy account held out for its region (backends/agy/accounts.py snapshot: cooling, the snapshot's warning
+        why): the page says why once, though each group's snapshot says it, and lists it as no account to sign in to."""
+        why = "副号当前地区或账号资格不可用（16:30 再查）"
+        for group in ("gemini", "3p"):
+            self.store.saved(f"agy.{group}", "agy", snap(row("主号"), row("副号", state="cooling", back=NOW + 1800),
+                                                       warning=why),
+                             title=f"Antigravity · {group}", now=NOW, group=group, switched=None, recent=["主号"])
+        source = self.source()
+        self.assertEqual((source["warning"], source["relogin"], self.view()["relogin"]), (why, [], []))
+
     def test_low_and_dry_say_when_a_source_is_at_its_bottom(self):
         spent = [row("主号", state="spent", five=0.0, back=NOW + 3600), row("副号", state="cooling", five=0.0, back=NOW + 600)]
         self.agy(spent)

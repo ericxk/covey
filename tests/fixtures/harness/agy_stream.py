@@ -1,7 +1,8 @@
 """A scripted ``agy --output-format stream-json --input-format stream-json`` run: records its argv, stdin and
 cwd, then prints the NDJSON rows of ``FAKE_AGY_SCENARIO`` (default: one successful turn). ``FAKE_AGY_SPENT`` in its
 environment (an account whose quota is spent, the agy_turn hook's) ends it failed instead: ``before-init`` before the
-conversation, ``after-input`` once agy took the words in, ``after-steps`` after a tool step, ``logged-out`` as one."""
+conversation, ``after-input`` once agy took the words in, ``after-steps`` after a tool step, ``logged-out`` as one,
+``ineligible`` as one whose region Google refuses (agy 1.5.28's words)."""
 import json, os, sys, time
 args = sys.argv[1:]
 if args[:1] == ["models"]:
@@ -84,6 +85,12 @@ if scenario == "logged-out" or spent == "logged-out":
     print("error: authentication failed or timed out", file=sys.stderr)
     emit({"event": "result", "result": {"conversation_id": "", "status": "ERROR", "response": "",
                                         "error": "authentication failed or timed out"}})
+    sys.exit(1)
+if spent == "ineligible":
+    refused = ("Eligibility check failed: Your current account is not eligible for Antigravity, because it is not "
+               "currently available in your location.")
+    print(f"error: {refused}", file=sys.stderr)
+    emit({"event": "result", "result": {"conversation_id": "", "status": "ERROR", "response": "", "error": refused}})
     sys.exit(1)
 if scenario == "garbage":
     print("not json", flush=True); sys.exit(0)

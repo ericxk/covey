@@ -33,8 +33,9 @@ NOW = 1_800_000_000.0
 QUESTION = "顺便把第二个对比表也加上内存占用那一列"
 
 # One fake for both CLIs. It records its argv, working directory, standard input and HOME/CODEX_HOME (and what that home
-# holds) to FAKE_RECORD, then prints FAKE_ROWS (JSON lines); FAKE_MODE: "hang" (a child started first, pids in FAKE_PIDS,
-# then the rows, then it lingers), "exit" (status 3, FAKE_STDERR on stderr).
+# holds) to FAKE_RECORD, then prints FAKE_ROWS (JSON lines), or FAKE_ROWS_OF's for the login it runs with (agy: the words of
+# its token file); FAKE_MODE: "hang" (a child started first, pids in FAKE_PIDS, then the rows, then it lingers), "exit"
+# (status 3, FAKE_STDERR on stderr).
 FAKE = """#!{python}
 import json, os, subprocess, sys, time
 stdin = sys.stdin.read()
@@ -50,7 +51,10 @@ mode = os.environ.get("FAKE_MODE", "")
 if mode == "hang":
     child = subprocess.Popen(["sleep", "30"])
     open(os.environ["FAKE_PIDS"], "w").write(f"{{os.getpid()}} {{child.pid}}")
-for row in json.loads(os.environ.get("FAKE_ROWS") or "[]"):
+token = os.path.join(gemini, "antigravity-oauth-token")
+login = open(token).read() if os.path.isfile(token) else ""
+rows = json.loads(os.environ.get("FAKE_ROWS_OF") or "{{}}").get(login)
+for row in json.loads(os.environ.get("FAKE_ROWS") or "[]") if rows is None else rows:
     print(json.dumps(row, ensure_ascii=False), flush=True)
 if mode == "hang":
     time.sleep(30)
@@ -534,8 +538,41 @@ class AgyJudgeTest(Case):
         self.assertEqual(len(self.recorded()), 1)  # One process: the question; no /usage probe of anyone.
         self.assertFalse(token.exists())  # The scratch home went with it.
         self.assertEqual((self.state / agy_accounts.FOLDER / "state.json").read_text(), before)
-        home = agy_judge.home_of(self.ctx("agy"), {"HOME": str(self.home)}, "gemini-3.8-flash")
-        self.assertEqual(home["HOME"], str(other))
+        home, account = agy_judge.home_of(self.ctx("agy"), {"HOME": str(self.home)}, "gemini-3.8-flash")
+        self.assertEqual((home["HOME"], account), (str(other), "副号"))
+
+    def test_a_question_failing_for_its_account_holds_it_out_and_the_next_one_answers_it(self):
+        """A background question whose account agy said cannot be used (its login gone, its region refused): the account
+        held out as a turn's failure would hold it (accounts.hold_out) and the question asked once more of the group's
+        next account, which answers it and takes the questions after it. Before, each question went on failing on it,
+        and the 辅助模型 stopped for a while. A failure that is not the account's changes nothing and is not asked again."""
+        self.sign_in()
+        other = self.account_dir("b")
+        self.accounts([{"name": "主号"}, {"name": "副号", "home": str(other)}])
+        records = agy_accounts.Records(self.state)
+        for error, reason in (("You are not logged into Antigravity.", None),
+                              ("Eligibility check failed: Your current account is not eligible for Antigravity, because "
+                               "it is not currently available in your location.", "eligibility"),
+                              ("UNAVAILABLE (code 503): The model is overloaded.", "-")):
+            with self.subTest(error=error):
+                records.change(lambda s: (s["login"].clear(), s["unknown"].clear(),
+                                          s["active"].update({"gemini": "副号", "3p": "副号"})))
+                self.record.unlink(missing_ok=True)
+                self.rows(AGY_ROWS, FAKE_ROWS_OF=json.dumps({"fake-token-b": [
+                    {"event": "result", "result": {"status": "ERROR", "error": error}}]}))
+                if reason == "-":
+                    with self.assertRaises(AskFailed):
+                        AntigravityBackend().ask_once(self.ctx("agy"), "s", "{}", limit=10)
+                    state = records.read()
+                    self.assertEqual((state["login"], state["active"]["gemini"], len(self.recorded())), ({}, "副号", 1))
+                    continue
+                answer = AntigravityBackend().ask_once(self.ctx("agy"), "s", "{}", limit=10)
+                self.assertEqual(json.loads(answer)["route"], "new")
+                self.assertEqual(len(self.recorded()), 2)  # 副号's, then 主号's.
+                state = records.read()
+                self.assertEqual(state["login"]["副号"].get("reason"), reason)
+                self.assertEqual(state["active"], {"gemini": "主号", "3p": "主号"})
+                self.assertEqual(agy_judge.home_of(self.ctx("agy"), {"HOME": str(self.home)}, "gemini-3.8-flash")[1], "主号")
 
     def test_every_account_held_out_is_quota_exhausted_and_nothing_starts(self):
         self.sign_in()

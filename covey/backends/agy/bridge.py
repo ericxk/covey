@@ -59,7 +59,7 @@ from covey.backends.agy import accounts
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy import trajectory
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
-from covey.backends.agy.errors import AUTH_RE, ELIGIBILITY_RE, error_code, failure_words, stderr_lines, stream_outcome
+from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stderr_lines, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
 from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
 from covey.backends.agy.models import EFFORTS, GATEWAY_EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
@@ -261,15 +261,15 @@ class AntigravityBackend(BackendRuntime):
         where = Path(covey_home.external_cwd(ctx)) if ctx.options.get(EXTERNAL) else ctx.workdir
         return {**child_process_env(where, device=process_device(ctx)), **covey_home.env(ctx)}
 
-    def _native_catalog_env(self, ctx) -> tuple[dict, str]:
+    def _native_catalog_env(self, ctx, tried=()) -> tuple[dict, str]:
         """Environment (stripped of gateway relay vars) and account name for native ``agy models`` probing.
         With multi-account configured, follows the active unheld Gemini account read-only without probing spare
-        accounts on a timer."""
+        accounts on a timer; ``tried``: the accounts a listing just failed on, left out (none left: ``(base, "")``)."""
         base = native_env(self.environment(ctx))
         if device_of(ctx):
             return base, ""
         try:
-            listed = accounts.load(base)
+            listed = [account for account in accounts.load(base) if account.name not in tried]
         except ValueError:
             listed = []
         if not listed:
@@ -375,11 +375,9 @@ class AntigravityBackend(BackendRuntime):
         error = None
         keep_native = False
         catalog = {}
+        tried = []
         try:
-            tried = set()
             while True:
-                if account:
-                    tried.add(account)
                 with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
                     done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
                                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
@@ -389,24 +387,28 @@ class AntigravityBackend(BackendRuntime):
                     if not catalog:
                         error = ValueError("Antigravity（agy models）没有列出模型")
                     break
-                combined_output = f"{done.stderr or ''}\n{done.stdout or ''}"
-                ineligible = bool(ELIGIBILITY_RE.search(combined_output))
-                if ineligible and account:
-                    accounts.mark_ineligible(ctx.state_dir, account, native_env(self.environment(ctx)))
-                    next_env, next_account = self._native_catalog_env(ctx)
-                    if next_account and next_account not in tried:
+                said = f"{done.stderr or ''}\n{done.stdout or ''}"
+                refused = bool(accounts.ELIGIBILITY_WORDS.search(said))
+                signed_out = not refused and bool(AUTH_RE.search(said))
+                tail = (stderr_lines(done.stderr) or stderr_lines(done.stdout) or [""])[-1]
+                if account and (refused or signed_out):
+                    # The account's own failure, as a turn's would be (accounts.Turn): held out, and the listing asked
+                    # again of the next account that may take a turn, each account once.
+                    accounts.hold_out(ctx.state_dir, account, said, native_env(self.environment(ctx)), run="models")
+                    tried.append(account)
+                    next_env, next_account = self._native_catalog_env(ctx, tried)
+                    logging.getLogger(__name__).warning("agy models failed on account %s (%s)%s", account, tail,
+                                                        f"; trying {next_account}" if next_account else "")
+                    if next_account:
                         env, account = next_env, next_account
                         continue
-                signed_out = bool(AUTH_RE.search(combined_output))
                 keep_native = not signed_out
                 if signed_out:
                     error = ValueError(NOT_LOGGED_IN)
-                elif ineligible:
-                    error = ValueError("Antigravity 当前账号地区或资格不可用（agy models 失败）")
                 else:
-                    tail = (stderr_lines(done.stderr) or [""])[-1]
+                    head = "账号地区或资格不可用" if refused else f"退出码 {done.returncode}"
                     suffix = f"：{tail[:120]}…" if len(tail) > 120 else (f"：{tail}" if tail else "")
-                    error = ValueError(f"Antigravity（agy models）失败（退出码 {done.returncode}）{suffix}")
+                    error = ValueError(f"Antigravity（agy models）失败（{head}）{suffix}")
                 break
         except subprocess.TimeoutExpired:
             keep_native = True
