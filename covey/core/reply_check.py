@@ -743,6 +743,8 @@ PLAIN_MAX_RATIO = 0.6
 # and commit ids outside code and <details>, it keeps one of one or two, else DIGEST_KEEP_RATE of them, at least two and at
 # most DIGEST_KEEP_MOST; half of those in its opening (FACT_LEAD_CHARS), at most DIGEST_LEAD_MOST; one commit id and one id
 # (topic, case, MR) when the draft has any. What it says must be in the draft, all of it (the mutated_* checks).
+# digest_keep works these out once for both sides: the request names them (app/turns/reply_polish.py
+# build_polish_payload) and check_fact_preservation holds the digest to them, so the two never drift apart.
 DIGEST_KEEP_RATE = 0.2
 DIGEST_KEEP_MOST = 5
 DIGEST_LEAD_MOST = 3
@@ -923,6 +925,36 @@ def extract_fact_anchors(text: str) -> FactAnchors:
     )
 
 
+@dataclasses.dataclass(frozen=True)
+class DigestKeep:
+    """What a digest must carry over from its draft (DIGEST_*): ``need`` of the ``critical`` figures, ``lead_need`` of
+    the ``lead`` ones in its opening, and one of the ``commits`` and one of the ``ids`` when there are any. A zero need
+    or an empty tuple asks for nothing."""
+
+    critical: tuple[str, ...] = ()
+    need: int = 0
+    lead: tuple[str, ...] = ()
+    lead_need: int = 0
+    commits: tuple[str, ...] = ()
+    ids: tuple[str, ...] = ()
+
+
+def digest_keep(draft: str) -> DigestKeep:
+    """What a digest of ``draft`` must keep, counted outside code and <details> (a folded table's figures are not)."""
+    shown = extract_fact_anchors(DETAILS_RE.sub(" ", FENCE_RE.sub(" ", str(draft or "").strip())))
+    critical = tuple(dict.fromkeys((*shown.percentages, *shown.ratios, *shown.commits)))
+    need = 1 if len(critical) <= 2 else min(DIGEST_KEEP_MOST, max(2, math.ceil(len(critical) * DIGEST_KEEP_RATE)))
+    lead = shown.lead_critical
+    return DigestKeep(
+        critical=critical,
+        need=need if critical else 0,
+        lead=lead,
+        lead_need=min(DIGEST_LEAD_MOST, math.ceil(len(lead) / 2)) if len(lead) >= 2 else 0,
+        commits=shown.commits,
+        ids=shown.ids,
+    )
+
+
 def _ratio_matches_pct(pct_token: str, allowed_ratios: set[str]) -> bool:
     if not pct_token.endswith("%"):
         return False
@@ -1031,7 +1063,6 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
             return FactCheckResult(False, "rich_block_lost", f"丢失{label}（{orig_n} -> {cand_n}）", 0.0, orig_n, cand_n)
 
     orig = extract_fact_anchors(orig_text)
-    shown = extract_fact_anchors(DETAILS_RE.sub(" ", FENCE_RE.sub(" ", orig_text)))
     req = extract_fact_anchors(request) if request else FactAnchors()
     cand = extract_fact_anchors(cand_text)
 
@@ -1086,51 +1117,40 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
             0.0, len(orig.ids), 0, invented=tuple(invented_ids[:6]),
         )
 
-    # 2. Reject a digest that lost what decides: the figures, the commit, the opening conclusion's numbers, every id.
-    critical = tuple(dict.fromkeys((*shown.percentages, *shown.ratios, *shown.commits)))
-    preserved_crit = [a for a in critical if _critical_present(a, cand)]
-    missing_crit = tuple(a for a in critical if not _critical_present(a, cand))
-    crit_total = len(critical)
-    crit_rate = round(len(preserved_crit) / crit_total, 4) if crit_total else 1.0
-    need = 1 if crit_total <= 2 else min(DIGEST_KEEP_MOST, max(2, math.ceil(crit_total * DIGEST_KEEP_RATE)))
-    if crit_total and len(preserved_crit) < need:
-        return FactCheckResult(
-            False, "critical_loss",
-            f"核心实测数字/提交号丢失过多（保留 {len(preserved_crit)}/{crit_total}，至少要 {need} 个，缺 {'、'.join(missing_crit[:5])}）",
-            crit_rate, crit_total, len(preserved_crit), missing=missing_crit[:8],
-        )
-
-    if shown.commits and not any(_commit_matches(c, cand.commits) for c in shown.commits):
-        return FactCheckResult(
-            False, "commits_loss",
-            f"提交短号全部丢失（原稿 {len(shown.commits)} 个，如 {'、'.join(shown.commits[:3])}），至少留最关键的一个",
-            crit_rate, crit_total, len(preserved_crit), missing=shown.commits[:6],
-        )
-
-    if len(shown.lead_critical) >= 2:
-        lead_kept = sum(1 for a in shown.lead_critical if _critical_present(a, cand))
-        lead_need = min(DIGEST_LEAD_MOST, math.ceil(len(shown.lead_critical) / 2))
-        if lead_kept < lead_need:
-            missing_lead = tuple(a for a in shown.lead_critical if not _critical_present(a, cand))
-            return FactCheckResult(
-                False, "lead_loss",
-                f"开头结论核心数字丢失过多（保留 {lead_kept}/{len(shown.lead_critical)}，至少要 {lead_need} 个，"
-                f"缺 {'、'.join(missing_lead[:4])}）",
-                crit_rate, crit_total, len(preserved_crit), missing=missing_lead[:6],
-            )
-
-    if shown.ids and not any(ident in cand.ids for ident in shown.ids):
-        return FactCheckResult(
-            False, "ids_loss",
-            f"原稿关键题号/标识全部丢失（共 {len(shown.ids)} 个，如 {'、'.join(shown.ids[:3])}）",
-            crit_rate, crit_total, len(preserved_crit), missing=shown.ids[:6],
-        )
-
+    # 2. Reject a digest that lost what decides (digest_keep: the figures, the commit, the opening conclusion's
+    # numbers, an id) or turned the meaning round. Every such problem is reported at once, so the retry fixes them all
+    # instead of mending one and dropping another; ``reason`` names the first.
+    keep = digest_keep(orig_text)
+    missing_crit = tuple(a for a in keep.critical if not _critical_present(a, cand))
+    crit_total = len(keep.critical)
+    kept = crit_total - len(missing_crit)
+    crit_rate = round(kept / crit_total, 4) if crit_total else 1.0
+    problems: list[tuple[str, str, tuple[str, ...]]] = []
+    if kept < keep.need:
+        problems.append(("critical_loss", f"核心实测数字/提交号丢失过多（保留 {kept}/{crit_total}，至少要 {keep.need} 个，"
+                                          f"缺 {_listed(missing_crit, 5)}）", missing_crit))
+    if keep.commits and not any(_commit_matches(c, cand.commits) for c in keep.commits):
+        problems.append(("commits_loss", f"提交短号全部丢失（原稿 {len(keep.commits)} 个，如 {'、'.join(keep.commits[:3])}），"
+                                          "至少留最关键的一个", keep.commits))
+    lead_missing = tuple(a for a in keep.lead if not _critical_present(a, cand))
+    if len(keep.lead) - len(lead_missing) < keep.lead_need:
+        problems.append(("lead_loss", f"开头结论核心数字丢失过多（保留 {len(keep.lead) - len(lead_missing)}/{len(keep.lead)}，"
+                                       f"至少要 {keep.lead_need} 个，缺 {_listed(lead_missing, 4)}）", lead_missing))
+    if keep.ids and not any(ident in cand.ids for ident in keep.ids):
+        problems.append(("ids_loss", f"原稿关键题号/标识全部丢失（共 {len(keep.ids)} 个，如 {'、'.join(keep.ids[:3])}）",
+                         keep.ids))
     flipped = polarity_flip(orig_text, cand_text)
     if flipped:
-        return FactCheckResult(False, "polarity_flip", f"改写稿改反了意思（{flipped}）", crit_rate, crit_total,
-                               len(preserved_crit))
+        problems.append(("polarity_flip", f"改写稿改反了意思（{flipped}）", ()))
+    if problems:
+        missing = tuple(dict.fromkeys(a for _, _, lost in problems for a in lost))
+        return FactCheckResult(False, problems[0][0], "；".join(detail for _, detail, _ in problems), crit_rate,
+                               crit_total, kept, missing=missing[:8])
 
-    return FactCheckResult(
-        True, "", "ok", crit_rate, crit_total, len(preserved_crit), missing=missing_crit[:8],
-    )
+    return FactCheckResult(True, "", "ok", crit_rate, crit_total, kept, missing=missing_crit[:8])
+
+
+def _listed(items: tuple[str, ...], most: int) -> str:
+    """The first ``most`` of ``items`` joined with 、, and how many there are in all when that leaves some out."""
+    shown = "、".join(items[:most])
+    return f"{shown} 等 {len(items)} 个" if len(items) > most else shown

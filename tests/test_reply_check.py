@@ -6,6 +6,20 @@ import unittest
 from covey.core import reply_check
 
 
+def _keep_draft() -> str:
+    """A draft whose opening holds six figures (a commit among them) and whose body, past the opening, twelve more."""
+    opening = "结论：通过率 55.6% 提到 60.0%，错杀 4.2%，对照 14/18，回归 2/40，提交 ea0e3433，见 T2182。\n\n"
+    rows = "".join(f"- 第 {i} 组通过率 {i}.5%，说明一句。\n" for i in range(10, 22))
+    return opening + "补充背景与核对过程。" * 90 + "\n\n" + rows
+
+
+def _keep_digest(head: str, point: str) -> str:
+    filler = ("- 改动只碰分诊和校验两处，别的模块没动。\n- 网页和飞书两边先看简版，原稿一点就开。\n"
+              "- 改写失败时照旧回落到原稿，不会卡住回复。\n- 老消息不受影响，只管以后的长回复。\n"
+              "- 下一步：等你看完再合。")
+    return f"{head}\n\n{point}\n{filler}"
+
+
 class GuardsTest(unittest.TestCase):
     def test_clean_prose_exempts_code_quotes_urls_paths_and_identifiers(self):
         text = (
@@ -443,6 +457,42 @@ class FactPreservationTest(unittest.TestCase):
         # What it says must still be in the draft, <details> and code included.
         self.assertTrue(reply_check.check_fact_preservation(draft, ok + "\n- 第 12 题 12.5%，提交 1f2e3d4c5b。").ok)
         self.assertEqual(reply_check.check_fact_preservation(draft, ok.replace("4.2%", "4.8%")).reason, "mutated_numbers")
+
+    def test_digest_keep_is_the_rule_the_check_holds_a_digest_to(self):
+        """The request names what digest_keep asks for and the check counts the same: a digest keeping exactly that
+        passes, one figure short of it does not."""
+        draft = _keep_draft()
+        keep = reply_check.digest_keep(draft)
+        self.assertEqual(keep.lead, ("55.6%", "60%", "4.2%", "14/18", "2/40", "ea0e3433"))
+        self.assertEqual((len(keep.critical), keep.need, keep.lead_need), (18, 4, 3))
+        self.assertEqual((keep.commits, keep.ids), (("ea0e3433",), ("T2182",)))
+
+        exact = _keep_digest("**结论：T2182（标签栏）通过率 55.6% 提到 60.0%，提交 `ea0e3433`。**", "- 第 10 组 10.5%。")
+        self.assertTrue(reply_check.check_fact_preservation(draft, exact).ok)
+        short = reply_check.check_fact_preservation(draft, exact.replace("- 第 10 组 10.5%。", "- 第 10 组也涨了。"))
+        self.assertEqual(short.reason, "critical_loss")
+        self.assertIn(f"保留 3/18，至少要 {keep.need} 个", short.detail)
+        self.assertIn("等 15 个", short.detail)  # The missing list is cut at five and says how many there are.
+
+        nothing = reply_check.digest_keep("**结论：这一轮核验没有问题。**\n\n" + "- 背景说明一句话，交代为什么要改。\n" * 80)
+        self.assertEqual(nothing, reply_check.DigestKeep())
+
+    def test_every_loss_is_reported_at_once_so_a_retry_does_not_mend_one_and_drop_another(self):
+        draft = _keep_draft()
+        no_ids = _keep_digest("**结论：通过率 55.6% 提到 60.0%，错杀 4.2%。**", "- 第 10 组 10.5%。")
+        found = reply_check.check_fact_preservation(draft, no_ids)
+        self.assertEqual(found.reason, "commits_loss")
+        self.assertIn("提交短号全部丢失", found.detail)
+        self.assertIn("原稿关键题号/标识全部丢失", found.detail)
+        self.assertEqual(found.missing, ("ea0e3433", "T2182"))
+
+        bare = _keep_digest("**结论：通过率提到了 60.0%，但还没部署。**", "- 第 10 组到第 21 组也都涨了，说明改动有效。")
+        found = reply_check.check_fact_preservation(draft.replace("见 T2182。", "见 T2182，还没部署。"),
+                                                    bare.replace("但还没部署", "已部署"))
+        self.assertEqual(found.reason, "critical_loss")
+        for told in ("核心实测数字/提交号丢失过多", "提交短号全部丢失", "开头结论核心数字丢失过多", "题号/标识全部丢失", "改反了意思"):
+            self.assertIn(told, found.detail)
+        self.assertEqual(found.detail.count("；"), 4)
 
     def test_parallel_version_numbers_and_ratios_said_in_words(self):
         # Parallel 3+ digit version numbers (e.g. 314/316) rewritten as "314 和 316" count as preserved.

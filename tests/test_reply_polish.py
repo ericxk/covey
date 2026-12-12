@@ -259,6 +259,46 @@ class PolishTextTest(unittest.TestCase):
         self.assertFalse(out.text.startswith("好的"))
         self.assertIn("55.6%", out.text)
 
+    def test_the_request_names_what_the_check_counts_and_a_retry_hears_every_loss(self):
+        """A model told only not to invent drops commit ids and case numbers first: the request names what the check
+        will count (reply_check.digest_keep), and a retry is told every loss at once."""
+        raw = _dense_reply()
+        keep = reply_polish.reply_check.digest_keep(raw)
+        self.assertEqual((keep.need, keep.lead_need), (2, 3))
+        payload = reply_polish.build_polish_payload("讲清楚", raw, reply_polish.reply_check.triage_reply(raw))
+        self.assertIn("2. 这些要原样带上：至少一个提交短号（如 ea0e3433）；至少一个题号（如 case027）；"
+                      "开头结论里的 55.6%、60%、4.4pp、14/18 等数字至少带 3 个\n", payload)
+
+        many = raw + "\n\n见 T2182。\n" + "".join(f"- 第 {i} 组 {i}.5%。\n" for i in range(10, 30))
+        self.assertEqual(reply_polish.reply_check.digest_keep(many).need, 5)
+        many_payload = reply_polish.build_polish_payload("讲清楚", many, reply_polish.reply_check.triage_reply(many))
+        self.assertIn("至少一个题号（如 T2182）", many_payload)  # A topic over a case number.
+        self.assertIn("原稿的百分比、分数和提交短号合计至少留 5 个", many_payload)
+
+        # Asked for once: one commit id covers the one figure it is, an opening with one figure asks nothing of it.
+        lone = "**结论：已合入，提交 ea0e3433。**\n\n" + "\n".join(f"- 第 {i} 项核对完成，结果和预期一致。" for i in range(1, 80))
+        lone_payload = reply_polish.build_polish_payload("讲清楚", lone, reply_polish.reply_check.triage_reply(lone))
+        self.assertIn("2. 这些要原样带上：至少一个提交短号（如 ea0e3433）\n", lone_payload)
+
+        no_ids = (_clean_polished().replace("改动在提交 `ea0e3433` 里，压测", "压测")
+                  .replace("case027（仿真缺行人）和 case036（配置缺失）", "两道代表题"))
+        calls: list[str] = []
+
+        def fake_ask(_f, _s, data, **_kw):
+            calls.append(data)
+            return _envelope(no_ids if len(calls) == 1 else _clean_polished())
+
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_ask):
+            out = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
+                                           state_dir=self.state, log=self.logs.append)
+        self.assertTrue(out.applied, out.reason)
+        self.assertEqual(len(calls), 2)
+        for told in ("提交短号全部丢失", "原稿关键题号/标识全部丢失", "一并修正"):
+            self.assertIn(told, calls[1])
+        self.assertTrue(any("reply polish retry reason=commits_loss" in line and "题号/标识全部丢失" in line
+                            for line in self.logs))
+
     def test_build_polish_payload_names_the_digests_length_and_only_the_words_to_say_plainly(self):
         """The digest is one screen whatever the draft: the payload names how long it may be by the draft's length
         (core/reply_check.py plain_budget) and passes on only the words triage found; a wide table or a long block is
@@ -272,6 +312,7 @@ class PolishTextTest(unittest.TestCase):
         self.assertIn(f"原稿约 {reply_polish.reply_check.plain_zi(mid_raw)} 字，简版正文压到 400 字以内", mid_payload)
         self.assertIn("“0/零+故障词”", mid_payload)
         self.assertIn("本地文件链接", mid_payload)
+        self.assertNotIn("这些要原样带上", mid_payload)  # Nothing to carry over, nothing asked.
 
         long_raw = mid_raw + "\n- " + "这一条把好几件事挤在一起说，" * 9 + "\n\n" + ("附表细账记录行内容。" * 150)
         long_triage = reply_polish.reply_check.triage_reply(long_raw)

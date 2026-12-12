@@ -5,13 +5,14 @@ Before an ordinary topic's or an owner-present lead's completed reply goes out t
 Short replies (one screen already), code/diff replies, error fallbacks, proxy topics, quiet wake-ups skip this pass
 completely (zero latency, zero model calls).
 
-Every other reply is condensed: the gate sends a compact three-part input (the owner's own request without verbose handoff
-instructions; how long the digest may be, ``reply_check.plain_budget``, with the words triage found to say plainly; and the
-full draft) through the configured assist model (``app/assist.py`` ``REPLY_POLISH``) under a bounded timeout
-(``POLISH_TIMEOUT_SECONDS``). Output is verified deterministically for its length and for numbers and identifiers it must
-not get wrong; when verification rejects the first rewrite, the gate retries once with the concrete mismatch detail under a
-bounded retry timeout (``POLISH_RETRY_TIMEOUT_SECONDS``). Any assist error, timeout, or repeated rejection falls back
-cleanly to the raw reply.
+Every other reply is condensed: the gate sends a compact three-part input (the owner's own request without verbose
+handoff instructions; how long the digest may be, ``reply_check.plain_budget``, what it must carry over,
+``reply_check.digest_keep``, and the words triage found to say plainly; and the full draft) through the configured
+assist model (``app/assist.py`` ``REPLY_POLISH``) under a bounded timeout (``POLISH_TIMEOUT_SECONDS``). Output is
+verified deterministically for its length and for numbers and identifiers it must not get wrong; when verification
+rejects the first rewrite, the gate retries once with every mismatch it found under a bounded retry timeout
+(``POLISH_RETRY_TIMEOUT_SECONDS``). Any assist error, timeout, or repeated rejection falls back cleanly to the raw
+reply.
 When a digest is adopted, the two go their own ways: Feishu gets the digest with a grey line under it
 pointing to the full draft (a link to the topic on the web page when there is one, ``full_draft_note``), while the topic's
 history keeps the full draft with the digest beside it, clean of that line, for the web page to show either
@@ -155,8 +156,12 @@ def build_polish_payload(
     retry_note: str = "",
 ) -> str:
     """Build a compact input for the assist model without carrying session history: the owner's words, how long the digest
-    may be (core/reply_check.py plain_budget) with the words triage found to say plainly, and the full draft."""
+    may be (core/reply_check.py plain_budget), what it must carry over (digest_keep) and the words triage found to say
+    plainly, and the full draft."""
     asks = [f"原稿约 {reply_check.plain_zi(raw_reply)} 字，简版正文压到 {reply_check.plain_budget(raw_reply)} 字以内"]
+    keep = _must_keep(reply_check.digest_keep(raw_reply))
+    if keep:
+        asks.append("这些要原样带上：" + "；".join(keep))
     asks += [sig.summary for sig in triage.signals if sig.kind in WORD_SIGNALS]
     if _LOCAL_FILE_LINK_RE.search(raw_reply):
         asks.append("原稿含手机打不开的本地文件链接，用到时改成短文件名（保留图片链接）")
@@ -173,6 +178,26 @@ def build_polish_payload(
         "【完整原稿】\n"
         f"{raw_reply}"
     )
+
+
+def _must_keep(keep: reply_check.DigestKeep) -> list[str]:
+    """What the digest must carry over, said the way the check counts it (reply_check.digest_keep): a model told
+    only not to invent drops commit ids and case numbers first, and the check sends the digest back for that. A line
+    already covered by another (one figure when a commit id is asked for anyway) is left out."""
+    out = []
+    if keep.commits:
+        led = [c for c in keep.lead if c in keep.commits]
+        out.append(f"至少一个提交短号（如 {(led or keep.commits)[0]}）")
+    if keep.ids:
+        topics = [i for i in keep.ids if i.startswith("T")]
+        out.append(f"至少一个题号（如 {(topics or keep.ids)[0]}）")
+    if keep.lead_need:
+        named = keep.lead[:keep.lead_need + 1]
+        more = " 等数字" if len(keep.lead) > len(named) else " "
+        out.append(f"开头结论里的 {'、'.join(named)}{more}至少带 {keep.lead_need} 个")
+    if keep.need > max(keep.lead_need, 1 if keep.commits else 0):
+        out.append(f"原稿的百分比、分数和提交短号合计至少留 {keep.need} 个")
+    return out
 
 
 def clean_polish_output(text: str) -> str:
@@ -311,7 +336,7 @@ def polish_text(
         if attempt == 1 and fact.reason in _RETRYABLE_FACT_REASONS:
             last_fact = fact
             retry_note = (
-                f"{fact.detail}。请严格对照完整原稿修正这一处：不要编造或改错原稿里的数字、分数、提交短号、题号，"
+                f"{fact.detail}。请对照完整原稿一并修正，已带上的编号和数字别再丢：不要编造或改错原稿里的数字、分数、提交短号、题号，"
                 f"图块原样带上，不改否定和主语，正文不超过 {reply_check.plain_budget(text)} 字。"
             )
             log(
