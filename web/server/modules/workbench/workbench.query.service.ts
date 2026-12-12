@@ -35,6 +35,7 @@ import type {
   StatsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicLedgerResponse,
   TopicBrief,
   TopicKind,
   TurnsResponse,
@@ -307,5 +308,9 @@ export class WorkbenchQueryService {
 
   tidy(): Promise<TidyResponse> {
     return this.entries.tidy();
+  }
+
+  ledger(): Promise<TopicLedgerResponse> {
+    return this.entries.ledger();
   }
 }

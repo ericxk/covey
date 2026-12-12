@@ -7,22 +7,27 @@ lead opened, a fork. The 看板 shows far fewer: only the topics with a job of t
 beside 1787 topics on the page read as lost topics. ``count`` puts each number in exactly one row, and a number no
 topic.json has (the counter is written before the file, so a crash in between leaves a gap) in ``missing``, so the rows
 add up to ``latest`` by construction. Topics from before numbering have no number and are counted apart (``old_on_board``).
+The page gets the counts alone (``as_item``), never a row per topic: a list of every topic is not the page's to hold.
 
-``read_facts`` reads each topic.json through the file cache; everything else is pure.
+``take`` reads (each topic.json once a process, the jobs' index, the archive's manifests); ``count`` is pure.
 """
 from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
 
-from covey.core import agent_command, collab, file_cache, projects
-from covey.core.topics import topic_files
+from covey.core import agent_command, collab, job_archive, projects
+from covey.core.jobs import records_dir
+from covey.core.state import read_object
+from covey.core.store import directory_store
+from covey.core.topics import latest_number, topic_files
 
 # Which kind of topic a topic.json is, read from the file alone (not from the process's state: a script outside the
 # Bridge must count the same).
 PRIVATE, GROUP, PROXY, ANSWER_ONLY, LEAD, BUTLER, CHANNEL = "private", "group", "proxy", "answer_only", "lead", "butler", "channel"
 # The rows, in the order the page lists them. ``unlisted`` is a private topic with jobs that is neither on the page nor in
-# the 历史话题目录: none is expected, so one there says the page lost track of it.
+# the 历史话题目录: the topics all of whose records went to jobs/archive/ (core/job_archive.py) land here until the
+# 历史话题目录 lists them too; any other one there says the page lost track of it.
 BOARD, ARCHIVE, LEADS, EMPTY, OUTSIDE, UNLISTED, MISSING = "board", "archive", "lead", "empty", "outside", "unlisted", "missing"
 ROWS = (BOARD, ARCHIVE, LEADS, EMPTY, OUTSIDE, UNLISTED, MISSING)
 
@@ -45,9 +50,8 @@ class Ledger:
         return sum(len(numbers) for _, numbers in self.rows)
 
     def as_item(self) -> dict:
-        """The page's 编号总账: ``latest``, each row's count and numbers, the ``outside`` row by kind, ``old_on_board``."""
-        return {"latest": self.latest, "rows": [{"key": row, "count": len(numbers), "numbers": list(numbers)}
-                                                for row, numbers in self.rows],
+        """The page's 编号总账 (data contract v98): ``latest``, each row's count, the ``outside`` row by kind, ``old_on_board``."""
+        return {"latest": self.latest, "rows": {row: len(numbers) for row, numbers in self.rows},
                 "outside": dict(self.outside), "old_on_board": self.old_on_board}
 
 
@@ -69,18 +73,33 @@ def kind_of(topic_id: str, data: dict, owner_chat: str) -> str:
     return PRIVATE if chat == owner_chat else GROUP
 
 
-def read_facts(state, owner_chat: str) -> list[TopicFacts]:
-    """TopicFacts of every topic folder of ``state`` (core/topics.py topic_files), its topic.json read through the file
-    cache. A folder whose topic.json cannot be read is left out: it has no number to account for."""
-    facts = []
+def read_facts(state, owner_chat: str, known=None) -> dict:
+    """topic id -> TopicFacts of every topic folder of ``state`` (core/topics.py topic_files). A topic in ``known`` (an
+    earlier call's answer) is not read again: its number and kind are written when it is made and never change, so a count
+    a process makes again reads the topics made since, not some two thousand files. A folder whose topic.json cannot be
+    read is left out: it has no number to account for."""
+    known = known or {}
+    facts = {}
     for path in topic_files(state):
-        data = file_cache.read_object_cached(path, copy_result=False)
-        if not data:
-            continue
         topic = Path(path).parent.name
-        number = data.get("topic_number")
-        facts.append(TopicFacts(topic, number if type(number) is int and number > 0 else 0, kind_of(topic, data, owner_chat)))
+        fact = known.get(topic)
+        if fact is None:
+            data = read_object(path)
+            if not data:
+                continue
+            number = data.get("topic_number")
+            fact = TopicFacts(topic, number if type(number) is int and number > 0 else 0, kind_of(topic, data, owner_chat))
+        facts[topic] = fact
     return facts
+
+
+def take(state, owner_chat: str, on_page, in_directory, known=None) -> tuple[Ledger, dict]:
+    """(the ledger now, the facts read: the next call's ``known``). The latest number is read before the topics, so every
+    number it counts has its topic.json written (a topic made after it waits for the next count)."""
+    latest = latest_number(state)
+    facts = read_facts(state, owner_chat, known)
+    with_jobs = directory_store(records_dir(Path(state))).field_values("topic_id") | job_archive.archived_topic_ids(state)
+    return count(facts.values(), latest, on_page=on_page, in_directory=in_directory, with_jobs=with_jobs), facts
 
 
 def count(facts, latest: int, *, on_page, in_directory, with_jobs) -> Ledger:

@@ -79,6 +79,15 @@ def _next_topic_number(state_dir: Path) -> int:
     return number
 
 
+def latest_number(state_dir) -> int:
+    """The last number given (counter.json says the next), read without the lock: a number given meanwhile is the next
+    reader's. 0 before any."""
+    try:
+        return max(0, int(json.loads((Path(state_dir) / "topics" / "counter.json").read_text())["next"]) - 1)
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def topic_file(state_dir: Path, topic_id: str) -> Path:
     """<state>/topics/<topic_id>/topic.json, the topic's binding."""
     return state_dir / "topics" / topic_id / "topic.json"

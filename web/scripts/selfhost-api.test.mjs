@@ -510,6 +510,19 @@ test('账号与额度（v42）：Covey 推 quota 条目、页面读到理好的�
   }
 });
 
+test('编号总账（v98）：Covey 推 topic_ledger 条目，页面只读到七行加起来等于最新号的一份', async () => {
+  const cookie = approved.session;
+  assert.equal((await (await api('/api/ledger', { cookie })).text()), ''); // 没推过：空
+  const rows = { board: 5, archive: 1, lead: 1, empty: 1, outside: 1, unlisted: 0, missing: 1 };
+  const push = (rev, data) => open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [{ type: 'settings', key: 'topic_ledger', rev, data }] } });
+  const pushed = await push('l1', { latest: 10, rows, outside: { group: 1 }, old_on_board: 2 });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const got = await (await api('/api/ledger', { cookie })).json();
+  assert.deepEqual(got, { latest: 10, rows, outside: { group: 1 }, old_on_board: 2 });
+  await push('l2', { latest: 11, rows, outside: {}, old_on_board: 0 }); // 加起来对不上：当没有
+  assert.equal((await (await api('/api/ledger', { cookie })).text()), '');
+});
+
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {
   const cookie = approved.session;
   const topic = 'c0ffee'.repeat(6);

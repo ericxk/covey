@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 97;
+export const CONTRACT_VERSION = 98;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op'] as const;
@@ -2018,6 +2018,22 @@ export interface TopicArchive {
   cut: number;
 }
 
+/** v98：编号总账（settings 条目 topic_ledger）：从 T1 到最新号，每个号落进且只落进一行，各行加起来等于 latest。只带个数，不带话题列表。
+ *  board 看板上，archive 历史话题目录里，lead 专项负责人，empty 没跑过任务的空话题，outside 别的渠道（不在看板上的群、代答、直答话题，
+ *  按 outside 分），unlisted 全部记录都已归档、看板和历史目录都没列的，missing 号发出去了但没有话题（建话题中途被打断留下的空号）。
+ *  old_on_board 是看板上编号以前的老话题：没有号，不在各行里 */
+export const LEDGER_ROWS = ['board', 'archive', 'lead', 'empty', 'outside', 'unlisted', 'missing'] as const;
+export type LedgerRow = typeof LEDGER_ROWS[number];
+export const LEDGER_OUTSIDE = ['group', 'proxy', 'answer_only'] as const;
+export interface TopicLedger {
+  latest: number;
+  rows: Record<LedgerRow, number>;
+  outside: Partial<Record<typeof LEDGER_OUTSIDE[number], number>>;
+  old_on_board: number;
+}
+/** GET /api/ledger（v98）：Covey 还没推过、或形状不对是 null */
+export type TopicLedgerResponse = TopicLedger | null;
+
 /* ---- v3：统计与报告 ---- */
 export interface StatsResponse {
   /** 看板右栏「最近交付」（T973）：近 24 小时做完过的普通话题。T1165 起统计只回这一项：以前的近 24 小时 token、工作时长、等你、
@@ -3005,8 +3021,8 @@ export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', '
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），
  * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），topic_archive 是历史话题目录（v68：超过 30 天、
  * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive），browser 是网页签（v94：常驻浏览器的页面、驾驶权四态、
- * 直连实时通道的端口和令牌、看进度的最新一帧，见 BrowserData） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser'] as const;
+ * 直连实时通道的端口和令牌、看进度的最新一帧，见 BrowserData），topic_ledger 是编号总账（v98：每行几个号，见 TopicLedger） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser', 'topic_ledger'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录

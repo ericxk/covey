@@ -20,6 +20,7 @@ import type {
   SettingsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicLedgerResponse,
   StatsResponse,
   UsageDetailResponse,
   HomeFilesResponse,
@@ -181,6 +182,13 @@ export class WorkbenchController {
   tidy(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
     return respond<TidyResponse | null>(req, res, () => this.svc.tidy(), { etag: true });
+  }
+
+  /** v98：编号总账：从 T1 到最新号每个号去了哪一行，只有个数；Covey 还没推过就是 null */
+  @Get('ledger')
+  ledger(@Req() req: Request, @Res() res: Response): Promise<void> {
+    mustBeOwner(req);
+    return respond<TopicLedgerResponse>(req, res, () => this.svc.ledger(), { etag: true });
   }
 
   /** K1（T1082）：pinc=1（和 since 一起）专项也只回改过的；compact=1 专项不带 memory、library（K1b 给条数）；rev=<data_rev> 没变只回 unchanged；

@@ -52,7 +52,7 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
-from covey.app.web import web_files, web_images, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
+from covey.app.web import web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
@@ -62,7 +62,7 @@ from covey.cards.settings_rows import WORKER_BACKUP_RESTORE
 from covey.core import avatars, board_read, file_cache, model_names, notes, projects, spaces, store, topic_gist, topic_pins, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.jobs import topic_job_records
-from covey.core.topics import topic_file
+from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
 from covey.core.state import epoch_seconds, read_object, write_json
 
@@ -71,6 +71,9 @@ DETAIL_SECONDS = 300.0  # 用量明细 is pushed at most this often (push_usage_
 # 历史话题目录 (push_archive, data contract v68): the newest ARCHIVE_MOST of the topics a pass left off the page, some 150 bytes each.
 ARCHIVE_MOST = 3000
 ARCHIVE_ESSENCE_CHARS = 80
+# 编号总账 (push_ledger, data contract v98): counted again when a pass ends, at most this often (the first count of a process reads
+# every topic.json, some 5 s for two thousand on the network disk; later ones only the topics made since).
+LEDGER_SECONDS = 600.0
 # 群里的话题 (data contract v61, ``group_scope``): the groups shown and their views are read again at most this often; a group's name is
 # asked of Feishu again after GROUP_NAME_SECONDS, its members (the names of who started its topics) at most that often, and a lookup
 # that failed is tried again after GROUP_RETRY_SECONDS. All of it in a short thread of its own (web-groups, ``refresh_groups``).
@@ -394,6 +397,11 @@ class WebSync:
         self.archive_stamp, self.archive_failed, self.archive_rows = None, 0, {}
         self.archive_snapshot = None
         self.archive_gen, self.archive_pushed_gen = 1, 0
+        # The 编号总账 item (push_ledger): when it was counted last, whether a pass's end made a count due, the topics' facts read
+        # so far (web_ledger.read_facts).
+        self.ledger_at, self.ledger_due, self.ledger_facts = None, False, {}
+        # When every topic folder last counted as pushed for the pass that started then (pass_once): None until this process's first pass.
+        self.swept_at = None
         # The 主目录的文件 item (push_home_files, v52): what it was built from, its lock, failures in a row, a thread of the pass's under way.
         self.home_files_stamps, self.home_files_lock, self.home_files_failed = None, threading.Lock(), 0
         self.home_files_running, self.home_warmed = False, False
@@ -1077,8 +1085,10 @@ class WebSync:
                     if prev is None or (del_ver or 0) >= (prev.get("ver") or 0):
                         picked[name] = {**each, "ver": del_ver} if del_ver else dict(each)
         deleted = list(picked.values())
-        if deleted or empty:
-            self.upsert({"items": [], "deleted": deleted}, lone=True)
+        if empty and not deleted:
+            self.upsert({"items": [], "deleted": []}, lone=True)
+        for start in range(0, len(deleted), web_sync.BATCH_ITEMS):  # A day's sweep (pass_once) deletes hundreds.
+            self.upsert({"items": [], "deleted": deleted[start:start + web_sync.BATCH_ITEMS]}, lone=True)
         return deleted
 
     def upsert(self, body, carry=True, lone=False) -> dict:
@@ -1468,6 +1478,16 @@ class WebSync:
                 sent.clear()  # A day on: everything once more, a step's worth at a time behind the hot topics.
                 self.sent_changed = True
             self.sent_since = now
+        if full and (self.swept_at is None or now - self.swept_at >= SENT_KEEP_SECONDS):
+            # A process's first pass, and one a day: every topic folder counts as pushed, so the pass's end deletes each the page
+            # has and the pass did not take. ``pushed_topics`` alone knows only what this process, or the sent.json it found,
+            # pushed: a topic that left the page's window while a deletion was lost (a restart with no sent.json of the day, a
+            # pass that never ended) stayed on the page for good, and the 看板 counted more topics than there are. Deleting a key
+            # the page does not have changes nothing there.
+            self.swept_at = now
+            folders = {("topic", path.parent.name) for path in topic_files(self.env.state_dir)}
+            with self.shared.lock:
+                self.shared.pushed_topics |= folders
         # ``sent``: a topic whose inputs did not change is left unbuilt when the page has what its last build made (Collector.unchanged);
         # emptied (a new day above, a new process) it has nothing, and every topic is built again. One scan of each index a second
         # (core/store.py one_scan), not one per topic: the step queries the jobs and the questions of each of its PASS_SLICE topics.
@@ -1527,6 +1547,11 @@ class WebSync:
             self.push_archive(chat, passer.archived)
             if self.archive_failed == 0:
                 self.archive_pushed_gen = self.archive_gen
+        if passer.pass_done and (self.ledger_at is None or now - self.ledger_at >= LEDGER_SECONDS):
+            self.ledger_due = True
+        if self.ledger_due and not passer.pass_left:  # Between passes: what the page has is what the last pass left pushed.
+            passer.mark("ledger")
+            self.push_ledger(chat, now, passer.archived)
         passer.mark("plugins")
         self.push_plugins(full=full)
         passer.mark("home_files")
@@ -2267,6 +2292,34 @@ class WebSync:
                 self.runtime.log(f"web topic archive not pushed ({self.archive_failed}): {type(exc).__name__}: {self.why(exc)}")
             return 0
         self.archive_failed, self.archive_snapshot, self.archive_stamp = 0, snapshot, each["rev"]
+        with self.backlog_lock:
+            self.mark_sent([each])
+        return 1
+
+    def push_ledger(self, chat, now, archived) -> int:
+        """The ``settings`` item ``topic_ledger`` (编号总账, data contract v98): where every T number went, counted once a pass
+        ended (web_ledger.take), the counts alone. The page's topics are those the pass left pushed, the 历史话题目录's those it
+        left off (``archived``). Pushed when a count moved; waits for a page that says v98 (none has said one before the first
+        answer), and one that failed is tried again at the next pass's end."""
+        if not self.page_says(web_sync.LEDGER_FROM):
+            return 0
+        self.ledger_at, self.ledger_due = now, False
+        with self.shared.lock:
+            on_page = {key for kind, key in self.shared.pushed_topics if kind == "topic"}
+        try:
+            ledger, self.ledger_facts = web_ledger.take(self.env.state_dir, chat, on_page, set(archived), self.ledger_facts)
+        except OSError as exc:
+            self.runtime.log(f"web topic ledger not counted: {type(exc).__name__}: {exc}")
+            return 0
+        each = web_sync.item("settings", web_sync.LEDGER_KEY, ledger.as_item(), ver=self.ver_clock.next())
+        if self.sent.get((each["type"], each["key"])) == each["rev"]:
+            return 0
+        try:
+            self.upsert({"items": [each], "deleted": []})
+        except Exception as exc:  # noqa: BLE001 - logged; the next pass's end tries again
+            self.ledger_at = None
+            self.runtime.log(f"web topic ledger not pushed: {type(exc).__name__}: {self.why(exc)}")
+            return 0
         with self.backlog_lock:
             self.mark_sent([each])
         return 1

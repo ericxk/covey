@@ -279,7 +279,9 @@ class VolatileTest(SkipCase):
         with mock.patch.object(app_collect, "read_object", wraps=app_collect.read_object) as reads:
             second = self.full_pass(T0 + STEP)
         self.assertNotIn(lead, second)
-        self.assertEqual(self.deleted(), [])
+        # The first pass of a process counts every topic folder as pushed (pass_once's sweep): the members the page never had
+        # are deleted (nothing changes there), never the lead.
+        self.assertEqual({row["key"] for row in self.deleted()}, set(members))
         self.assertIn(("topic", lead), self.sync.shared.pushed_topics)
         member_reads = [str(call.args[0]) for call in reads.call_args_list if any(m in str(call.args[0]) for m in members)]
         self.assertEqual(member_reads, [])

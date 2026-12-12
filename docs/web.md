@@ -921,6 +921,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v98：编号总账
+
+T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话题、管家或负责人开的话题、负责人自己都从它拿号），看板只列近 30 天的工作集，最新号和看板上的话题数天然对不上。编号总账把差额一行一行写清：
+
+- **条目**：`settings` 条目 `topic_ledger`（`app/web/web_ledger.py` 算，`app/web/web_sync.py` 的 `push_ledger` 推），`{latest, rows, outside, old_on_board}`。`rows` 是七行的个数：`board` 看板上、`archive` 历史话题目录里、`lead` 专项负责人、`empty` 没跑过任务的空话题、`outside` 别的渠道（不在看板上的群、代答、直答话题，`outside` 按 `group`、`proxy`、`answer_only` 再分）、`unlisted` 全部记录都已归档、看板和历史目录都没列的、`missing` 号发出去了但没有话题。从 T1 到 `latest` 每个号落进且只落进一行，七行加起来等于 `latest`。`old_on_board` 是看板上编号以前的老话题，没有号，不在七行里。只带个数，不带话题列表。
+- **什么时候算**：全量一遍结束后、下一遍开始前，最多十分钟一次（`LEDGER_SECONDS`）。看板上的话题取这一遍留下的已推集合，历史目录取这一遍留在页外的。先读最新号再读话题，算进来的号都有话题文件；之后才建的话题等下一次。一个进程第一次算要读全部 `topic.json`（两千来个，网络盘上约 5 秒），之后只读新建的：号和渠道在建话题时写定，不会变。个数没变不重推。
+- **读**：网页 `GET /api/ledger`（`web/shared/topicLedger.ts` 的 `ledgerOf` 校验形状，七行加起来不等于 `latest` 当没有），Covey 没推过回 null。旧网页不认这个键、会整批拒收，所以只推给说了 v98 及以上的网页（`core/web_sync.py` 的 `LEDGER_FROM`）。
+- **对账**：一个进程的第一遍全量和之后每天一遍，开始时把 `topics/` 下每个话题目录都算成“已推过”，这一遍结束时删掉网页上有、这一遍没留下的话题。以前只删本进程或它读到的 `sent.json` 推过的：重启时没有当天的 `sent.json`、或推它的进程没跑完一遍就停了，离开 30 天窗口的话题会一直留在网页上，看板就比实际多。删网页上没有的 key 什么也不改；删除按 `BATCH_ITEMS` 分批发。
+
 ### 数据约定 v97：改写过的长回复两个版本都给网页
 
 长回复在飞书上发的是辅助模型改写过的大白话简版（`app/turns/reply_polish.py`），网页拿完整原稿和简版两份，由网页决定先画哪份、怎么切换。
@@ -1192,5 +1201,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v95 | 聊天区直答话题状态、代发与代答就地提示、Markdown 发送和会话资源（[数据约定 v95](#数据约定-v95聊天区的直答话题状态代发与代答就地提示markdown-发送和会话资源)）：消息带 `covey_topic`，插件会话里开的直答话题可经 `topic_fetch` 取回、只能看和停（`outside`、`OUTSIDE_TOPIC_OPS`）；代发草稿带 `target_chat_id`、`target_open_id`，代答页联系人带匹配键和拦下的建议回复 `held`；`im_send` / `im_reply` / `im_edit` 可选 `format`（`send_markdown`），`im_messages` 带撤回、编辑时限，`im_search` 可筛发送人、时间、附件类型（`search_filters`），新增只读 `im_chat_resources`（`chat_resources`）；卡片分栏 `width`、`align`、`valign`，新块 `rich`，富文本 `tone` 与 `tag`，卡片文字只按登记密钥脱敏、末尾按钮行先保住 |
 | v96 | 机器人卡片的排版字段（[数据约定 v96](#数据约定-v96机器人卡片的排版字段)）：卡片顶层 `density`、`header_url`；图片的显示尺寸、裁切、圆角、紧凑、能否开大图和原图宽高（网页已有的图由 Covey 补 `natural_width`、`natural_height`）；文字块 `size`、实心标签；面板无框与箭头位置；容器边框、实心、内边距、圆角、宽高和整块链接；分栏列宽放到 8 像素、列内边距、列间距、窄屏不折行和底色；分割线间距；按钮的文字样式、大小、铺满、提示字和多行输入；嵌套从 4 层放到 6 层。全部可选，旧插件的卡照旧画 |
 | v97 | 改写过的长回复两个版本都给网页（[数据约定 v97](#数据约定-v97改写过的长回复两个版本都给网页)）：回答轮次的 `body` 是完整原稿，可选 `plain_body` 是飞书上发出去的大白话简版（不带灰字尾注，最多 64 KiB） |
+| v98 | 编号总账（[数据约定 v98](#数据约定-v98编号总账)）：`settings` 多 `topic_ledger` 条目（七行个数加起来等于最新号、看板上编号以前的老话题数），网页 `GET /api/ledger` 读；全量一遍每天和每个进程第一次把每个话题目录都算成已推过，删掉网页上留着的过期话题 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

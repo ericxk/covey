@@ -1,4 +1,4 @@
-/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、整理专项的建议 */
+/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、整理专项的建议、编号总账 */
 import { sql } from 'drizzle-orm';
 import type {
   BrowserData,
@@ -20,11 +20,13 @@ import type {
   SchedulesResponse,
   SettingsResponse,
   TidyResponse,
+  TopicLedgerResponse,
   UpgradeData,
   UpgradeResponse,
   UsageDetailResponse,
   UsageResponse,
 } from '@shared/api.interface';
+import { ledgerOf } from '@shared/topicLedger';
 import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import type { Executes } from './workbench.guard';
 import { quotaOf } from './workbench.quota';
@@ -382,6 +384,11 @@ export class SettingsReads {
   async tidy(): Promise<TidyResponse> {
     const d: Record<string, unknown> | null = await this.snapshotData('tidy');
     return d && Array.isArray(d.proposals) ? (d as unknown as TidyResponse) : null;
+  }
+
+  /** v98：编号总账（设置条目 key topic_ledger）；Covey 没推过、或形状不对、各行加起来不等于最新号是 null */
+  async ledger(): Promise<TopicLedgerResponse> {
+    return ledgerOf(await this.snapshotData('topic_ledger'));
   }
 
   private async snapshotData(name: string): Promise<Record<string, unknown> | null> {
