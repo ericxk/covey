@@ -6976,10 +6976,13 @@ export function parseImChatStateResult(
   };
 }
 
-/** 构造只读 AI 摘要/拟回复的精简消息列表（严格控制在 60 KiB 以内，绝不带入已撤回消息） */
+/** 构造只读 AI 摘要/拟回复的精简消息列表（严格控制在 60 KiB 以内，绝不带入已撤回消息）。
+ *  同一 msg_id 只留最后一条；targetId 是拟回复点名要回的那条：先给它留位置，再从最新往前补满条数和字节，
+ *  这样它再早也不会被裁掉。它已撤回或没有文字时列表里就没有它，服务端会直说找不到，不会改回另一条 */
 export function buildImAssistMessages(
   messages: readonly ImMessage[],
   maxCount = 60,
+  targetId = '',
 ): ImAssistMessage[] {
   const candidates: ImAssistMessage[] = [];
   for (const m of messages) {
@@ -7011,18 +7014,29 @@ export function buildImAssistMessages(
       ...(m.sender.isSelf ? { is_self: true } : {}),
     });
   }
-  const sliced = candidates.slice(-Math.max(1, Math.min(200, maxCount)));
-  // 留出 4 KiB 头部余量，从最旧的消息向前裁剪确保整包 UTF-8 <= 60 KiB
-  const out: ImAssistMessage[] = [];
+  const lastAt = new Map<string, number>();
+  candidates.forEach((c, i) => {
+    if (c.msg_id) lastAt.set(c.msg_id, i);
+  });
+  const unique = candidates.filter((c, i) => !c.msg_id || lastAt.get(c.msg_id) === i);
+  const limit = Math.max(1, Math.min(200, maxCount));
+  const sizeOf = (item: ImAssistMessage): number => utf8ByteLength(JSON.stringify(item)) + 2;
+  // 留出 4 KiB 头部余量，从最新的消息往前取，整包 UTF-8 <= 60 KiB；点名的那条先占位
+  const keep = new Set<number>();
   let bytes = 0;
-  for (let i = sliced.length - 1; i >= 0; i -= 1) {
-    const item = sliced[i];
-    const itemBytes = utf8ByteLength(JSON.stringify(item)) + 2;
-    if (bytes + itemBytes > 58_000 && out.length > 0) break;
-    bytes += itemBytes;
-    out.unshift(item);
+  const target = targetId ? unique.findIndex((c) => c.msg_id === targetId) : -1;
+  if (target >= 0) {
+    keep.add(target);
+    bytes += sizeOf(unique[target]);
   }
-  return out;
+  for (let i = unique.length - 1; i >= 0 && keep.size < limit; i -= 1) {
+    if (keep.has(i)) continue;
+    const itemBytes = sizeOf(unique[i]);
+    if (bytes + itemBytes > 58_000 && keep.size > 0) break;
+    bytes += itemBytes;
+    keep.add(i);
+  }
+  return unique.filter((_, i) => keep.has(i));
 }
 
 /** 构造 im_assist 严格契约载荷（summary 绝不携带 reply_to_msg_id / intent） */
@@ -7034,7 +7048,8 @@ export function buildImAssistPayload(opts: {
   replyToMsgId?: string;
   intent?: string;
 }): ImAssistPayload | null {
-  const msgs = buildImAssistMessages(opts.messages);
+  const rid = opts.mode === 'draft' ? (opts.replyToMsgId ?? '').trim().slice(0, 128) : '';
+  const msgs = buildImAssistMessages(opts.messages, 60, rid);
   if (!msgs.length) return null;
   const title = (opts.chatTitle ?? '').trim().slice(0, 120);
   const base: ImAssistPayload = {
@@ -7044,7 +7059,6 @@ export function buildImAssistPayload(opts: {
     ...(opts.chatKind ? { chat_kind: opts.chatKind } : {}),
   };
   if (opts.mode === 'draft') {
-    const rid = (opts.replyToMsgId ?? '').trim().slice(0, 128);
     const intent = (opts.intent ?? '').trim().slice(0, 200);
     return {
       ...base,

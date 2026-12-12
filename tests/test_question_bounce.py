@@ -16,7 +16,7 @@ from support import make_job
 from support.world import UnifiedCase
 from covey.app.turns import question_bounce
 from covey.app.turns.question_bounce import HeldReplies
-from covey.core import question_gate
+from covey.core import night_auto_advance, question_gate
 from covey.core.harness import RunCallbacks, RunResult
 from covey.core.reply_state import START_GENERATION, ReplyError, ReplyState
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
@@ -41,9 +41,36 @@ class GateTest(unittest.TestCase):
         self.assertIn("同一个提问工具", bounce.prompt(question_gate.NATIVE))
 
     def test_a_cost_or_a_reason_in_the_description_lets_the_card_go(self):
-        for words in ("不选的话文档会落后一版", "避免两个话题改同一处", "否则要返工两次"):
+        for words in ("不选的话文档会落后一版", "避免两个话题改同一处", "否则要返工两次", "以后多等两天"):
             with self.subTest(words=words):
                 self.assertIsNone(question_gate.check([choice("先合主干（推荐）", words)]))
+
+    def test_a_lone_character_of_a_consequence_inside_another_word_is_no_cost(self):
+        """会 of 会话 and 省 of 省份 say nothing of what not taking the option costs."""
+        for words in ("采用默认会话配置", "按省份拆成两张表"):
+            with self.subTest(words=words):
+                self.assertEqual(question_gate.check([choice("默认（推荐）", words)]).reasons, (question_gate.COST,))
+
+    def test_an_option_recommended_by_its_flag_is_read_as_one_marked_in_its_label(self):
+        """The same as 忙碌托管's pick (core/night_auto_advance.py recommended): a flagged option with no description goes back
+        for its cost, and a card whose recommendation only the flag says is not one without a recommendation."""
+        flagged = {"id": "q1", "kind": "other", "question": "按哪种做？",
+                   "options": [{"label": "先合主干", "recommended": True, "description": " "}, {"label": "另一种"}]}
+        self.assertEqual(night_auto_advance.recommended(flagged), [0])
+        bounce = question_gate.check([flagged])
+        self.assertEqual((bounce.reasons, bounce.labels), ((question_gate.COST,), ("先合主干",)))
+        flagged["options"][0]["description"] = "不先合主干就要多等一天"
+        self.assertIsNone(question_gate.check([flagged]))
+
+    def test_a_choice_without_one_recommended_option_is_not_taken_for_one_without_a_cost(self):
+        """No recommendation is another matter than a cost left out: a Harness's own form has none to mark, so the card
+        goes as it is rather than back for a cost of an option nobody recommended."""
+        for options in ([{"label": "A", "description": ""}, {"label": "B", "description": ""}],
+                        [{"label": "A（推荐）", "description": ""}, {"label": "B", "recommended": True}]):
+            with self.subTest(options=options):
+                self.assertIsNone(question_gate.check([{"id": "q1", "kind": "other", "question": "按哪种做？",
+                                                        "options": options}]))
+        self.assertIsNone(question_gate.check([{"id": "q1", "kind": "other", "question": "叫什么名字？"}]))
 
     def test_a_card_with_any_high_risk_question_or_one_the_owner_decides_goes_as_it_is(self):
         bare = choice("A（推荐）", "")
@@ -65,10 +92,40 @@ class GateTest(unittest.TestCase):
         self.assertEqual(question_gate.check(card, reply="先问两句。", request=asked, first_turn=True).reasons,
                          (question_gate.PLAN,))
         self.assertIsNone(question_gate.check(card, reply="先问两句。", request=asked, first_turn=False))
-        self.assertIsNone(question_gate.check(card, reply="方案如下。" * 80, request=asked, first_turn=True))
         self.assertIsNone(question_gate.check(card, reply="先问两句。", request="帮我把这个 bug 修了", first_turn=True))
-        long_details = "结论一句。\n<details><summary>明细</summary>\n" + "很长" * 400 + "\n</details>"
-        self.assertEqual(question_gate.visible_chars(long_details), len("结论一句。"))
+
+    def test_a_plan_is_read_from_what_the_reply_says_not_how_long_it_is(self):
+        card = [choice("A（推荐）", "不选就要多等一天")]
+        short_plan = "推荐 A，依据是实测快一倍；代价是多占内存，备选 B。"
+        self.assertLess(len(short_plan), 30)
+        self.assertIsNone(question_gate.check(card, reply=short_plan, request="给方案", first_turn=True))
+        self.assertIsNone(question_gate.check(card, reply="完整方案写进了 plan.md，下面只列待定项。", request="给方案",
+                                              first_turn=True))
+        padded = "先讨论一下。" * 55
+        self.assertGreater(len(padded), 300)
+        self.assertEqual(question_gate.check(card, reply=padded, request="给方案", first_turn=True).reasons,
+                         (question_gate.PLAN,))
+        in_code = "```\n推荐 A，因为快，风险是内存，备选 B\n```"
+        self.assertEqual(question_gate.check(card, reply=in_code, request="给方案", first_turn=True).reasons,
+                         (question_gate.PLAN,))
+
+    def test_a_request_that_settles_the_plan_or_keeps_the_change_small_asks_for_none(self):
+        card = [choice("A（推荐）", "不选就要多等一天")]
+        for request in ("方案定了，只改文案", "按上面的方案做，顺手改下标题", "就照这个方案，不用出方案了", "小改：给按钮换个颜色",
+                        "方案见附件，直接改"):
+            with self.subTest(request=request):
+                self.assertFalse(question_gate.plan_asked(request))
+                self.assertIsNone(question_gate.check(card, reply="收到", request=request, first_turn=True))
+        for request in ("给方案", "出一版改造方案", "这个怎么改？", "给点改进建议"):
+            with self.subTest(request=request):
+                self.assertTrue(question_gate.plan_asked(request))
+
+    def test_a_native_question_sent_back_for_a_plan_is_told_to_write_it_in_the_reply_first(self):
+        plan = question_gate.Bounce((question_gate.PLAN,))
+        self.assertIn("先把方案写进这一轮的回复", plan.prompt(question_gate.NATIVE))
+        self.assertNotIn("回复不用重写", plan.prompt(question_gate.NATIVE))
+        self.assertIn("回复不用重写", question_gate.Bounce((question_gate.COST,), ("A",)).prompt(question_gate.NATIVE))
+        self.assertIn("错了代价高的路线", plan.prompt())
 
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -162,18 +219,32 @@ class RunsTest(UnifiedCase):
         self.cp.write_text(json.dumps({"requires_user": True, "question": "按哪种做？", "questions": questions},
                                       ensure_ascii=False))
 
-    def run_with(self, second):
+    def run_with(self, second, session="sid-0", first="改好了，有一处要你定。"):
         calls = []
 
         def backend(request):
             calls.append(request)
             if len(calls) == 1:
-                return finished("改好了，有一处要你定。", "sid-1")
+                return finished(first, "sid-1")
             return second(request)
 
         with mock.patch.object(self.runs.harness.backend, "run", side_effect=backend):
-            result = self.runs._run(self.ctx, self.job, "sid-0", None, self.callbacks, "帮我改一下这个按钮", "规则", ())
+            result = self.runs._run(self.ctx, self.job, session, None, self.callbacks, self.job.user_text, "规则", ())
         return result, calls
+
+    def test_a_new_sessions_card_goes_back_for_a_plan_only_when_the_request_asks_for_one_the_reply_has_not_given(self):
+        card = [choice("改成蓝色（推荐）", "否则和别处不一致")]
+        for request, first, bounced in (("给我出个按钮改造方案", "收到，先问一句。", True),
+                                        ("方案定了，只改文案", "收到", False),
+                                        ("给我出个按钮改造方案", "推荐改成蓝色，因为和别处一致；风险是要重截图，备选保持灰色。", False)):
+            with self.subTest(request=request, first=first):
+                self.job.user_text, self.job.question_bounce = request, {}
+                self.ask(card)
+                _, calls = self.run_with(lambda request: finished("方案如下……", "sid-1"), session=None, first=first)
+                self.assertEqual(len(calls), 2 if bounced else 1)
+                if bounced:
+                    self.assertIn("先在回复里写出方案", calls[1].prompt)
+                    self.assertEqual(self.job.question_bounce["reasons"], ["plan"])
 
     def test_a_card_without_its_cost_runs_the_turn_again_on_its_session_and_the_second_reply_ends_it(self):
         self.ask([choice("改成蓝色（推荐）", "改成蓝色")])
@@ -298,6 +369,22 @@ class NativeTest(Case):
         self.assertEqual(again.refused, [])
         self.assertIn("register", calls)
 
+    def test_a_new_sessions_question_about_a_plan_not_given_is_told_to_write_it_first_and_one_settled_is_asked(self):
+        card = [choice("改成蓝色（推荐）", "否则和别处不一致")]
+        for key, request, refused in (("om_p1", "给我出个按钮改造方案", True), ("om_p2", "方案定了，只改文案", False)):
+            with self.subTest(request=request):
+                rpc, job = Rpc(), self.job(key=key)
+                job.user_text, job.fresh_session = request, True
+                _, calls = self.ask(self.native(), job, card, rpc)
+                if not refused:
+                    self.assertEqual(rpc.refused, [])
+                    self.assertIn("register", calls)
+                    continue
+                ((_, reason),) = rpc.refused
+                self.assertIn("先把方案写进这一轮的回复", reason)
+                self.assertNotIn("回复不用重写", reason)
+                self.assertEqual(find_job_record(self.state, key)[question_gate.FIELD]["reasons"], ["plan"])
+
     def test_a_leads_question_a_high_risk_one_and_one_on_a_harness_that_cannot_take_it_back_are_asked(self):
         self.addCleanup(butler.configure_state, butler.configure_state(self.state))  # is_lead reads this state.
         for native, job, questions in ((self.native(), self.job(topic=LEAD, key="om_l"), [choice("改成蓝色（推荐）", "")]),
@@ -321,6 +408,13 @@ class ProjectAskTest(ToolsCase):
         answer = self.tool("project_ask", questions=[choice("改成蓝色（推荐）", "")])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD]["reasons"], ["cost"])
+
+    def test_a_choice_with_no_recommended_option_is_written_not_refused_for_a_cost(self):
+        bare = {"id": "q1", "kind": "other", "question": "按钮改成什么颜色？",
+                "options": [{"label": "蓝色"}, {"label": "灰色"}]}
+        answer = self.tool("project_ask", questions=[bare])
+        self.assertTrue(answer["ok"], answer)
+        self.assertNotIn(question_gate.FIELD, find_job_record(self.state, "lead-job") or {})
 
     def test_a_high_risk_choice_is_written_at_once(self):
         answer = self.tool("project_ask", questions=[choice("部署到本机（推荐）", "")])

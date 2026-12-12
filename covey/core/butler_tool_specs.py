@@ -199,8 +199,8 @@ TOOLS = (
          "message": MESSAGE_SHORT,
          "memory": MEMORY_ARG}}},
     {"name": "question_answer",
-     "description": "替用户答话题或专项的非部署选择题（如“T412 选 A”），每题必答，用选项原文，多选给数组；部署和设备高危授权卡要用户本人点。"
-                    "自由文字改用 topic_send 或 project_send。",
+     "description": "转交用户本人明确说的选项（如他说“T412 选 A”），答话题或专项的非部署选择题，每题必答，多选给数组；"
+                    "部署和设备高危授权卡要用户本人点。自由文字改用 topic_send 或 project_send。",
      "input_schema": {"type": "object", "required": ["topic", "answers"], "properties": {
          "topic": {"type": "string", "description": "话题 T 号，或专项 id、名字"},
          "answers": {"type": "object", "description": "题目 id → 选项原文",
@@ -404,7 +404,7 @@ PROJECT_TOOLS = (
 TRIAGE_ENV = "COVEY_PROJECT_TRIAGE"
 TRIAGE_TOOLS = (
     {"name": "project_answer",
-     "description": "替用户答话题转来的选择题，每题必答，用选项原文（多选用数组）；拿不准用 project_escalate。",
+     "description": "按已有决定答话题转来的同一问题，每题必答，多选用数组；拿不准用 project_escalate。",
      "input_schema": {"type": "object", "required": ["thread", "answers"], "properties": {
          "thread": THREAD,
          "answers": {"type": "object", "description": "题 id → 选项原文",

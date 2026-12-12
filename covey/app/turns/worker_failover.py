@@ -74,14 +74,14 @@ def hold(app, ctx, record, trees) -> None:
     """A move by itself onto another Harness while repositories the topic writes have uncommitted changes (``trees``): none,
     and the failed card's fold says what to check (its note under the buttons, which already offer 用备用模型接着做)."""
     words = pool_rules.tree_words(trees)
-    current = stamp(ctx.state_dir, record, pool_rules.HELD, f"{words} 有没提交的改动")
+    current = stamp(ctx.state_dir, record, pool_rules.HELD, f"写仓待核实：{words}")
     if current is None:
         return
     other = auto_retry.other_harness(ctx.state_dir, current, getattr(app, "topics", None))
     label, follow = auto_retry.next_steps(current, other)
     backup = auto_retry.backup_name(ctx.state_dir, current)
     kind = auto_retry.kind_of(current) if auto_retry.pending(current) else ""
-    lines = (f"没有自动换模型：{words} 有没提交的改动，备用模型换了引擎，看不到原模型做到哪。先在这些目录跑 git status 核对；"
+    lines = (f"没有自动换模型：写仓待核实（{words}），备用模型换了引擎，看不到原模型做到哪。先在这些目录跑 git status 核对；"
              "点“用备用模型接着做”会把这条核对要求写进交接。")
     element = result_note(lines + "\n" + auto_retry.result_note_text(label, follow, kind, backup), HELD_GIST)
     try:

@@ -171,6 +171,8 @@ const IM_ASSIST_CHAT_KINDS: readonly string[] = ['dm', 'group', 'topic'];
 /** 发件人显示名、会话名最多几个字 */
 const IM_ASSIST_SENDER_MAX_CHARS = 80;
 const IM_ASSIST_TITLE_MAX_CHARS = 120;
+/** 拟草稿点名的那条不在带上的消息里时的提示（Bridge 的 covey/app/web/web_im_assist.py TARGET_MISSING 同一句） */
+export const IM_ASSIST_TARGET_MISSING = '要回的那条消息没在带上的聊天记录里（可能已撤回、没有文字，或太早还没加载），重新选一条再拟';
 
 /** im_assist 里的一段文字：去首尾空白，字数按码点数（[...s].length，emoji 算一个字，和 Bridge 用 Python len 数的一致）。
  *  required 的去空白后不能是空的；可选的不带或空串都当没带。不是字符串、带 \0（库里的 jsonb 存不下）的不收 */
@@ -229,6 +231,10 @@ export function imAssistShape(payload: Record<string, unknown>, topicKey: string
   }
   const replyTo = payload.reply_to_msg_id === undefined ? undefined : assistText(payload.reply_to_msg_id, 128, 'reply_to_msg_id', true);
   if (typeof replyTo === 'object') return replyTo;
+  const ids: string[] = messages.map((m: ImAssistMessage) => m.msg_id ?? '').filter(Boolean);
+  if (new Set(ids).size !== ids.length) return { error: 'im_assist 的 messages 里 msg_id 有重复' };
+  // 点名要回的那条不在带上的消息里（已撤回、没有文字、太早没加载）就直说，不替它拟另一条的回复（covey/app/web/web_im_assist.py 同一句）
+  if (replyTo && !ids.includes(replyTo)) return { error: IM_ASSIST_TARGET_MISSING };
   const intent = assistText(payload.intent, IM_ASSIST_INTENT_MAX_CHARS, 'intent', false);
   if (typeof intent === 'object') return intent;
   const out: ImAssistPayload = {

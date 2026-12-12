@@ -194,7 +194,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 | `topic_start` | title*、prompt*、user_requested*、why*、repos、workspace、local、memory、attachments、message、criteria、harness、model、effort、basis | 为新的事开话题，从主目录直接开工；`local: false` 是用不上本机仓库和文件的外部话题（见[外部话题](#外部话题)）；`memory` 是带给它的记忆短码（见[派活时挑带](#派活时挑带)）；`repos` 是要用的仓库（`[{name, mode: read|write}]`，最多 10 项，冻结或只读的仓库不能写）；旧参数 `workspace` 当作一项只读仓库；`message` 见[一轮几条消息](#一轮几条消息)；填了 harness、model、effort 要写 basis（见下面[点名配置的依据](#点名配置的依据)） |
 | `topic_send` | topic*、text*、note、title、criteria、attachments、message、memory | 把用户的话追加给已有话题；`memory` 同 `topic_start`，追加进它带的那几条 |
 | `topic_fork` | topic*、title*、prompt*、attachments、message、memory | 从已有话题分叉 |
-| `question_answer` | topic*、answers* | 替用户答选择题 |
+| `question_answer` | topic*、answers* | 转交用户本人明确说的选项（负责人按已有决定答同一问题用 `project_answer`） |
 | `topic_priority` | topic*、remove | 看板本组内提前，或撤下（任务照跑） |
 | `topic_stop` | topic*、why | 真停掉一个普通话题：排队和在跑的任务停下，等你回答的问题和没开工的启动卡收掉，排着的自动重试和到点回来看取消；话题还在，在里面说一句就接着做。专项的话题不停，回一句交给负责人 |
 | `memory_save` | text*、kind*、scope*、quote*、project、topic、title、why | 记一条记忆：`kind` 是 rule 规矩、note 资料（没有决定：管家记的决定没有提问话题，谁都带不到），`scope` 是 global、project、topic；`quote` 是用户这一轮原话里的一段，核对不到不记，让管家照原话重记；规矩记全局要原话明说“所有、以后都、处处”，没明说的进待审核；记全局时跨一切场景每一轮都照做的记规矩，只在某类事、某个对象上照做的记资料。不再有 `repos` 参数（旧会话带了照收，条目的 `repos` 只留给旧数据和检索） |

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline comparison of the prompts and the code guards around them: 25 cases (tests/golden/prompt_eval.jsonl) taken from
+"""Offline comparison of the prompts and the code guards around them: 27 cases (tests/golden/prompt_eval.jsonl) taken from
 what went wrong in real turns, each run against the code without a model, on this checkout and, with ``--base``, on
 another revision too, so a change to the rules or the guards shows what it fixed and that nothing that held before broke.
 

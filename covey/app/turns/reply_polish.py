@@ -48,7 +48,7 @@ POLISH_TIMEOUT_SECONDS = 60.0
 POLISH_RETRY_TIMEOUT_SECONDS = 45.0
 POLISH_MIN_RETRY_SECONDS = 5.0
 POLISH_LONG_MIN_CHARS = 5000
-POLISH_MID_MAX_RATIO = 1.15
+LONG_SPOTS_SHOWN = 5  # Of the places a reply runs long, named in its payload.
 OWNER_REQUEST_MAX_CHARS = 800
 POLISH_INPUT_CAP = 26000
 RAW_REPLY_FILENAME = "raw-reply.md"
@@ -68,28 +68,25 @@ _RETRYABLE_FACT_REASONS = frozenset({
     "rich_block_lost",
     "too_long",
     "too_short",
+    "polarity_flip",
 })
 
+# What the rewrite keeps and how it reads, never how many characters: a fixed length or a quota of brackets made short
+# replies pad out and every reply look the same. What is too long is told per reply (``build_polish_payload``: the tier it
+# is in and where it runs long); what it must not lose is checked after (core/reply_check.py check_fact_preservation).
 POLISH_SYSTEM = (
-    "你是飞书手机端大白话编辑。无需深入推演，快速直接输出改写后的 Markdown 正文，不加寒暄或外层代码块。\n"
-    "1. 绝对保真：只引用原稿里实际出现的数字、百分比、百分点、分数、提交短号和题号，绝不编造、修改、重算，也不要把原稿分开写的数字新拼成斜杠分数（如把“10 正常、1 报错”拼成 10/11）；"
-    "保留开头核心结论数字与主要提交短号，完整保留 ```figure、```ui、Markdown 图片链接和末尾待确认问题；"
-    "保留业界通用英文词（sidecar、NOP、Verifier、diff、worktree、PR、MR、CI、token）。\n"
-    "2. 分级控长与分组：完整原始技术稿会自动挂在附件 raw-reply.md；原稿里已有的 <details> 折叠块原样保留，"
-    "原稿没有的不新加，逐题细账、完整宽表和长日志留给附件；"
-    "按原稿逻辑清晰分组，小节标题写几项就对应几条、不同类别不混进同一个列表；"
-    "篇幅按原稿体量分三档：1,200 到 2,200 字中长文以精简拆句和补半句术语解释为主，允许为解释缩写略增至原稿 1.15 倍（不超过 2,200 字）；"
-    "2,200 到 5,000 字长文压在 1,300 到 1,800 字；"
-    "超过 5,000 字的多方案或多模块大稿允许保留 1 张 3 到 4 列精简对比表，压在 1,600 到 2,200 字（绝不超过 2,400 字）；"
-    "只在文末留一句提示看 raw-reply.md，不要在正文开头或中段重复写“完整报告见某文件”。\n"
-    "3. 手机易读：第一行单独一行用加粗大白话给结论；每条列表只说一件事、严格控在 35 到 70 字（绝不超 80 字）；"
-    "段落不超 100 字；括号摊成短句（每行最多 1 组括号）；每块只加粗 1 到 2 句关键判断，"
-    "禁止给列表机械套 **推荐方案：**、**原样推送：**、**标签：** 这类加粗短标签帽。\n"
-    '4. 表格与用词：超 4 列或单元格偏长的宽表改成短列表或 3 到 4 列人话小表（放表前交代样本量、分子分母和方向，表头写清跟谁比）；'
-    '表格同一列单位必须统一，绝不把百分点和百分比混在同一列，也不要把两三个指标挤进同一个单元格（拆成多行或改用短列表）；'
-    '把手机打不开的 file:// 或本机绝对路径文件链接（非图片）一律改成短文件名；'
-    '原稿里的内部简称、生造词和内部代号换成同事之间的日常说法，引号里专门讨论的原词原样保留；'
-    '首次出现题号、缩写或内部脚本名补半句解释，不堆砌裸编号（举 1 到 3 个典型例子即可）；中英文数字间留空格，全角标点，不用感叹号。'
+    "你是飞书手机端大白话编辑。直接输出改写后的 Markdown 正文，不加寒暄或外层代码块。\n"
+    "1. 保真：结论、证据、数字、单位、限定条件和待确认事项照原稿；不改否定和主语，没做的不写成做了，谁做、谁定照原稿；"
+    "只引用原稿里出现的数字、百分比、分数、提交短号和题号，不编造、不重算，不把分开写的数字拼成斜杠分数；"
+    "完整保留 ```figure、```ui、Markdown 图片链接和末尾待确认问题；保留业界通用英文词（sidecar、diff、worktree、PR、CI、token 等）。\n"
+    "2. 精简：删重复，逐题细账、完整宽表和长日志留给自动附带的 raw-reply.md，只在文末提一句；"
+    "原稿里已有的 <details> 折叠块原样保留，原稿没有的不新加；按原稿逻辑分组，小节标题写几项就对应几条；本来就短的句子不补字。\n"
+    "3. 手机易读：第一行单独一行用加粗大白话给结论；每条列表只说一件事，长句拆短，括号里的解释摊成短句；"
+    "每块只加粗一两句关键判断，不给列表套“推荐方案：”这类加粗短标签帽。\n"
+    "4. 表格与用词：宽表改成短列表或三四列小表，表头写清跟谁比；同一列单位必须统一，一格只放一个指标；"
+    "手机打不开的 file:// 或本机绝对路径文件链接（非图片）改成短文件名；"
+    "内部简称和生造词换成同事间的日常说法，引号里专门讨论的原词原样保留；"
+    "首次出现题号、缩写或脚本名补半句解释；中英文数字间留空格，全角标点，不用感叹号。"
 )
 
 _LEAD_PREAMBLE_RE = re.compile(
@@ -100,7 +97,6 @@ _OUTER_MD_FENCE_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", r
 _HAS_RAW_POINTER_RE = re.compile(r"raw-reply\.md|原始技术稿|完整原稿|原稿附件")
 _LOCAL_FILE_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\((?:file://|/[A-Za-z0-9_.-]+/)[^)\s]+\)")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_PAREN_PAIR_RE = re.compile(r"[（(]")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -151,35 +147,23 @@ def build_polish_payload(
     triage: reply_check.ReplyTriage,
     retry_note: str = "",
 ) -> str:
-    """Build a compact three-part input for the assist model without carrying session history."""
+    """Build a compact three-part input for the assist model without carrying session history: the owner's words, what
+    triage flagged with the reply's length tier and the places it runs long, and the reply."""
     issues = list(triage.reasons)
-    metrics = triage.metrics
-    if metrics.chars > POLISH_LONG_MIN_CHARS:
-        issues.append(
-            f"原稿全长 {metrics.chars} 字，属多方案或多模块大稿，请按原稿逻辑清晰分组、小节标题写几项就对应几条（不同类别不混进同一个列表），"
-            "允许保留 1 张 3 到 4 列精简对比表和 1 到 3 个代表案例，整篇控在 1,600 到 2,200 字（绝不超过 2,400 字），"
-            "逐项细账和完整宽表留给自动附带的 raw-reply.md，原稿没有的 <details> 不新加"
-        )
-    elif metrics.chars > reply_check.FACT_MID_MAX_CHARS:
-        issues.append(
-            f"原稿全长 {metrics.chars} 字，请按原稿逻辑清晰分组、小节标题写几项就对应几条（不同类别不混进同一个列表），"
-            "删繁就简只留结论、关键依据和下一步，整篇控在 1,300 到 1,800 字，"
-            "次要案例、逐项细账和宽表留给自动附带的 raw-reply.md，原稿没有的 <details> 不新加"
-        )
+    chars = triage.metrics.chars
+    if chars > POLISH_LONG_MIN_CHARS:
+        tier = "多方案或多模块大稿：可留一张三四列精简对比表和一到三个代表案例，其余进 raw-reply.md"
+    elif chars > reply_check.FACT_MID_MAX_CHARS:
+        tier = "长稿：只留结论、关键依据和下一步，次要案例、逐项细账和宽表进 raw-reply.md"
     else:
-        mid_cap = min(int(metrics.chars * POLISH_MID_MAX_RATIO), reply_check.FACT_MID_MAX_CHARS)
-        issues.append(
-            f"原稿全长 {metrics.chars} 字，以精简拆句、去掉括号堆叠和补半句术语/缩写解释为主，"
-            f"按原稿逻辑分组且小节标题与条目数一致；允许为解释缩写略增至约 {mid_cap} 字（原稿 1.15 倍以内且不超过 2,200 字），不要无故拉长"
-        )
-    if metrics.long_item_count >= 3:
-        issues.append(f"原稿有 {metrics.long_item_count} 条超 80 字列表项，请全部拆短到每条 35 到 70 字")
+        tier = "中长稿：以拆句、摊开括号和补半句解释为主，篇幅和原稿相当"
+    issues.append(f"原稿 {chars} 字，属{tier}")
+    spots = reply_check.long_spots(raw_reply)
+    if spots:
+        more = f"等 {len(spots)} 处" if len(spots) > LONG_SPOTS_SHOWN else ""
+        issues.append("超长位置：" + "；".join(spots[:LONG_SPOTS_SHOWN]) + more)
     if _LOCAL_FILE_LINK_RE.search(raw_reply):
         issues.append("原稿含手机打不开的本地文件链接，请改成短文件名（保留图片链接），不要和文末 raw-reply.md 提示重复")
-    prose = reply_check.strip_code(raw_reply)
-    paren_per_1k = (1000.0 * len(_PAREN_PAIR_RE.findall(prose)) / max(len(prose.strip()), 1)) if prose.strip() else 0.0
-    if paren_per_1k >= 6.0:
-        issues.append(f"原稿括号偏密（约 {paren_per_1k:.1f} 组/千字），请把括号里的解释摊开成短句，每行最多 1 组括号")
 
     issue_block = "\n".join(f"{idx}. {line}" for idx, line in enumerate(dict.fromkeys(issues), 1))
     request_line = owner_request.strip() or "（无额外原话，直接按技术原稿提炼面向真人的大白话回复）"
@@ -319,7 +303,7 @@ def polish_text(
             last_fact = fact
             retry_note = (
                 f"{fact.detail}。请严格对照原始技术稿修正这一处："
-                "不要编造或丢漏原稿里的数字、分数、提交短号、题号和图块，并控制在目标篇幅内。"
+                "不要编造或丢漏原稿里的数字、分数、提交短号、题号和图块，不改否定和主语，篇幅不超过原稿。"
             )
             log(
                 f"reply polish retry reason={fact.reason} rate={fact.preservation_rate:.2f} "

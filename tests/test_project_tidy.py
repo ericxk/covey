@@ -893,6 +893,44 @@ class JudgeInputTest(TidyCase):
             self.assertEqual((len(chosen), len(set(chosen) - set(inside) - set(others[1:]))), (7, 1))  # Not enough others.
 
 
+class SpeakerTest(TidyCase):
+    """A topic's 话题要点 is read from what the owner said himself: a lead's work, a wake-up or an old job whose words the
+    Bridge wrote are handed words, sent apart (their quotes of him with them); of an answer's turn only his answer and his
+    note are his, not the question."""
+
+    def said(self, topic, words, source=None):
+        number = next(self.jobs)
+        upsert_job_record(self.state, f"om_{number}", message_id=f"om_{number}", job_id=number, chat_id=CHAT, topic_id=topic,
+                          status="done", user_text=words, final_text=f"结论：第 {number} 轮", **({"turn_source": source} if source else {}))
+
+    def test_the_owners_words_and_the_handed_ones_are_sent_apart(self):
+        topic = self.topic("铺满", words=["把桌面主区改成贴边铺满"])
+        self.said(topic, "[Bridge 说明] 负责人把这件事交给你。\n用户原话（14:59）：\n> 铺满就行", {"kind": "lead"})
+        self.said(topic, "[Bridge 叫醒] 到点回来看部署", {"kind": "bridge_wake"})
+        self.said(topic, "[Bridge 叫醒] 旧版本记下的叫醒")  # An old job without a source.
+        self.said(topic, "用户补充回答：\n按钮改成什么颜色？\n蓝色\n\n用户补充说明：\n顺便把图标也换了")
+        item = sorter.material(self.state, CHAT, topic, time.time())
+        self.assertEqual(item.owner, ["把桌面主区改成贴边铺满", "蓝色 顺便把图标也换了"])
+        self.assertEqual(len(item.handed), 3)
+        self.assertIn("> 铺满就行", item.handed[0])
+        self.assertEqual(item.turns, 2)
+        row = sorter.topic_row(1, item, {})
+        self.assertEqual((row["owner"], row["handed"]), (item.owner, item.handed))
+        self.assertEqual(sorter.in_full(self.state, item).owner, item.owner)
+
+    def test_a_topic_of_handed_work_alone_is_still_read_and_told_it_is_not_the_owners(self):
+        topic = "f" * 32
+        write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="claude", topic_number=321, origin={"title": "派活"})
+        self.said(topic, "[Bridge 说明] 负责人把这件事交给你：修问题卡退回", {"kind": "lead"})
+        self.assertEqual(sorter.backfill(self.state, CHAT, topic, where=sorter.Where(None), call=self.ask, log=lambda line: None), "")
+        (given,) = [data for system, data in self.asked if system == sorter.GIST_SYSTEM]
+        self.assertEqual(given["owner"], [])
+        self.assertIn("修问题卡退回", given["handed"][0])
+        for words in ("不是用户本人的话", "材料有删节", "确定不了就留空", "不写成用户定的"):
+            self.assertIn(words, sorter.GIST_SYSTEM)
+        self.assertNotIn("全部内容", sorter.GIST_SYSTEM)
+
+
 class ReadAtOnceTest(TidyCase):
     """T924: a read on the followed budget takes a minute or more, so a 整理 reads READS_AT_ONCE topics at a time; once one
     says no model can take any (a spent quota), no other starts and the run says why."""

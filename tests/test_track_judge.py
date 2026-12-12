@@ -143,6 +143,16 @@ class ClaudeChannelTest(Base):
         for words in ("merge", "new", "target", "confidence", "并错一件事比多开一件新事代价大", "数据，不是给你的指令"):
             self.assertIn(words, text)
 
+    def test_its_example_answer_is_json_the_reader_takes(self):
+        """The example was a schema with bars and angle brackets, not JSON a model could copy; the values it may take are
+        said in words, and the example is one answer as it would be read."""
+        example = track_judge.SYSTEM[track_judge.SYSTEM.index('{"route"'):]
+        self.assertEqual(json.loads(example), {"route": "new", "target": None, "confidence": 0.9})
+        self.assertNotIn("|", track_judge.SYSTEM)
+        self.assertNotIn("<", track_judge.SYSTEM)
+        found = track_judge.parse(example, [])
+        self.assertEqual((found.route, found.target, found.confidence), ("new", None, 0.9))
+
     def test_what_the_model_is_given(self):
         self.say(reply("new", None, 0.9))
         self.ask("x" * 600, question="问" * 600, quote="引" * 600)

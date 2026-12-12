@@ -29,10 +29,11 @@ class ContextHighTest(unittest.TestCase):
         line = context_high({"context_tokens": 827_000, "context_window": 1_000_000})
         self.assertEqual(line, CONTEXT_HIGH.format(used="82.7 万", window="100 万"))
         self.assertIn("上一轮结束时上下文 82.7 万 / 100 万 token", line)
-        for words in ("会话照常接着用", "自动压缩", "completed 和 next_step", "照常做完这一轮", "不要因为上下文高就停下",
-                      "提前收尾", "等新会话", "不要说上下文满了"):
+        for words in ("会话照常接着用", "自动压缩", "completed 和 next_step", "接着完成当前任务"):
             self.assertIn(words, line)
-        self.assertNotIn("快满了", line)
+        # Only what to do: a list of the wrong moves named the very moves the turn was to keep from.
+        for words in ("快满了", "上下文满了", "停下", "提前收尾", "留给下一轮", "新会话", "不要"):
+            self.assertNotIn(words, line)
 
     def test_no_window_or_no_count_is_no_line(self):
         for record in (None, {}, {"context_tokens": 900_000}, {"context_window": 1_000_000},

@@ -1,4 +1,4 @@
-"""The 25 offline cases of scripts/prompt_eval.py (tests/golden/prompt_eval.jsonl) pass on this checkout: the guards around
+"""The 27 offline cases of scripts/prompt_eval.py (tests/golden/prompt_eval.jsonl) pass on this checkout: the guards around
 the prompts (问题卡退回, local links, the format reminder, 实查观测, what the memory refuses) and what the rules must still
 say. ``python3 -B scripts/prompt_eval.py --base <rev>`` runs them on another revision beside this one."""
 from __future__ import annotations
@@ -17,10 +17,10 @@ spec.loader.exec_module(prompt_eval)
 
 
 class PromptEvalTest(unittest.TestCase):
-    def test_the_25_cases_cover_every_dimension_and_all_pass_here(self):
+    def test_the_27_cases_cover_every_dimension_and_all_pass_here(self):
         cases = prompt_eval.load()
-        self.assertEqual(len(cases), 25)
-        self.assertEqual(len({case["id"] for case in cases}), 25)
+        self.assertEqual(len(cases), 27)
+        self.assertEqual(len({case["id"] for case in cases}), 27)
         self.assertEqual({case["dimension"] for case in cases}, set(prompt_eval.HANDLERS))
         environ = dict(os.environ)
         results = prompt_eval.run(cases)

@@ -195,8 +195,7 @@ def recommended(question) -> list:
     options = question.get("options") if isinstance(question, Mapping) else None
     if not isinstance(options, (list, tuple)):
         return []
-    marked = [index for index, option in enumerate(options) if isinstance(option, Mapping)
-              and (option.get("recommended") is True or look.RECOMMENDED_MARK.search(str(option.get("label") or "")))]
+    marked = [index for index, option in enumerate(options) if look.is_recommended(option)]
     several = question.get("multiple") is True or question.get("multiSelect") is True
     return marked if marked and (several or len(marked) == 1) else []
 

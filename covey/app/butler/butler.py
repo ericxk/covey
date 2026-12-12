@@ -88,9 +88,9 @@ OPENED = 30
 # compaction's time (7,851 token in 85 s), and the snapshot, topics_search and topic_read bring
 # back the rest. A topic's compaction has no instructions.
 COMPACT_INSTRUCTIONS = (
-    "把这段对话压缩成不超过约 2000 token 的摘要。只保留：用户交代、还没做完的事；开过的话题，每个写 T 号、标题和一句话现状；"
-    "还没定的问题，和在等谁回答；用户说过的偏好和定下的做法。丢掉过程细节：工具调用和输出、读过的文件内容、已经做完的步骤、"
-    "快照里已有的话题列表。之后需要细节时用 topics_search、topic_read 查。")
+    "把这段对话压缩成不超过约 2000 token 的摘要。只保留快照里没有的：用户交代、还没做完的事（涉及的话题写 T 号和一句话现状）；"
+    "还没定的问题，和在等谁回答；用户说过的偏好和定下的做法。丢掉过程细节：工具调用和输出、读过的文件内容、已经做完的步骤；"
+    "话题列表每轮快照都会给。之后需要细节时用 topics_search、topic_read 查。")
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # The turn saw the snapshot it took.
 GROUPS = (("waiting", turn_words.GROUP_NAMES["waiting"]), ("result", turn_words.GROUP_NAMES["result"]),
           ("running", turn_words.GROUP_NAMES["running"]), ("opened", "管家开的话题"))

@@ -515,6 +515,16 @@ class HandlerTest(unittest.TestCase):
         self.assertGreaterEqual(dismissed["a1" * 16]["at"], NOW)
         self.assertFalse((self.state / butler_tools.PRIORITY).exists())  # Not moved up.
 
+    def test_the_two_answer_tools_say_how_they_differ(self):
+        """Both read “替用户答” and were told apart by nothing: the butler's hands on an option the owner himself named, the
+        lead's answers the same question by a decision already made (its evidence is checked: app/project/triage.py)."""
+        from covey.core.butler_tool_specs import TOOLS, TRIAGE_TOOLS
+        said = {tool["name"]: tool["description"] for tool in (*TOOLS, *TRIAGE_TOOLS)}
+        self.assertTrue(said["question_answer"].startswith("转交用户本人明确说的选项"))
+        self.assertTrue(said["project_answer"].startswith("按已有决定答话题转来的同一问题"))
+        for name in ("question_answer", "project_answer"):
+            self.assertNotIn("替用户答", said[name])
+
     def test_topic_priority_describes_the_board_order(self):
         # The butler explains the board from this note: it names the groups in pins.GROUPS order (D2).
         from covey.app.panels import pins

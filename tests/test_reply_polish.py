@@ -257,55 +257,63 @@ class PolishTextTest(unittest.TestCase):
         self.assertFalse(out.text.startswith("好的"))
         self.assertIn("55.6%", out.text)
 
-    def test_build_polish_payload_three_tier_length_quoted_terms_and_local_links(self):
-        # Tier 1 (1,200 - 2,200 chars): allow up to 1.15x (capped at 2,200) for expanding abbreviations.
+    def test_build_polish_payload_names_the_tier_and_where_it_runs_long_not_a_length_to_hit(self):
+        """A fixed length and a quota of brackets made short replies pad out and every reply read the same: the payload
+        says which tier the reply is in and where it runs long, the system prompt says what to keep."""
         mid_raw = (
             "**结论：这一轮核验 0 报错。**\n\n"
             "详细记录见 [report.md](file:///abs/runs/demo/report.md)。\n\n"
             + ("\n".join(f"- 第 {i} 条补充事实说明，交代范围和来源，方便继续追踪核对。" for i in range(1, 48)))
         )
         self.assertTrue(1200 < len(mid_raw) <= 2200)
-        mid_triage = reply_polish.reply_check.triage_reply(mid_raw)
-        mid_payload = reply_polish.build_polish_payload("讲清楚结论", mid_raw, mid_triage)
-        expected_mid_cap = min(int(len(mid_raw) * reply_polish.POLISH_MID_MAX_RATIO), reply_polish.reply_check.FACT_MID_MAX_CHARS)
-        self.assertIn(f"约 {expected_mid_cap} 字", mid_payload)
-        self.assertIn("原稿 1.15 倍以内且不超过 2,200 字", mid_payload)
+        mid_payload = reply_polish.build_polish_payload("讲清楚结论", mid_raw, reply_polish.reply_check.triage_reply(mid_raw))
+        self.assertIn(f"原稿 {len(mid_raw)} 字，属中长稿", mid_payload)
         self.assertIn("本地文件链接", mid_payload)
+        self.assertNotIn("超长位置", mid_payload)  # No item or paragraph of it runs long.
 
-        # Near-2,200 mid reply caps at 2,200 rather than exceeding it.
-        near_2200 = mid_raw + "\n\n" + ("补充说明文字内容。" * 60)
-        self.assertTrue(2000 <= len(near_2200) <= 2200)
-        near_payload = reply_polish.build_polish_payload("讲清楚结论", near_2200, reply_polish.reply_check.triage_reply(near_2200))
-        self.assertIn("约 2200 字", near_payload)
-
-        # Tier 2 (2,201 - 5,000 chars): 1,300 - 1,800 chars, grouped logically without rigid 3-section/14-item cap.
-        long_raw = mid_raw + "\n\n" + ("附表细账记录行内容。" * 100)
+        long_item = "- " + "这一条把好几件事挤在一起说，" * 9
+        long_raw = mid_raw + "\n" + long_item + "\n\n" + ("附表细账记录行内容。" * 100)
         self.assertTrue(2200 < len(long_raw) <= 5000)
-        long_triage = reply_polish.reply_check.triage_reply(long_raw)
-        long_payload = reply_polish.build_polish_payload("讲清楚结论", long_raw, long_triage)
-        self.assertIn("1,300 到 1,800 字", long_payload)
-        self.assertIn("小节标题写几项就对应几条", long_payload)
-        self.assertNotIn("最多 3 个小节", long_payload)
-        self.assertNotIn("不超过 14 条", long_payload)
+        long_payload = reply_polish.build_polish_payload("讲清楚结论", long_raw, reply_polish.reply_check.triage_reply(long_raw))
+        self.assertIn("属长稿", long_payload)
+        self.assertIn("超长位置：“这一条把好几件事挤在一起…”（126 字）；“附表细账记录行内容。附表…”（1000 字）", long_payload)
 
-        # Tier 3 (> 5,000 chars): allow 1 compact 3-4 col table, 1,600 - 2,200 chars (hard cap 2,400).
         huge_raw = mid_raw + "\n\n" + ("附表细账记录行内容。" * 420)
         self.assertGreater(len(huge_raw), 5000)
-        huge_triage = reply_polish.reply_check.triage_reply(huge_raw)
-        huge_payload = reply_polish.build_polish_payload("讲清楚结论", huge_raw, huge_triage, retry_note="修正错号 case250")
-        self.assertIn("1 张 3 到 4 列精简对比表", huge_payload)
-        self.assertIn("1,600 到 2,200 字（绝不超过 2,400 字）", huge_payload)
+        huge_payload = reply_polish.build_polish_payload("讲清楚结论", huge_raw, reply_polish.reply_check.triage_reply(huge_raw),
+                                                         retry_note="修正错号 case250")
+        self.assertIn("属多方案或多模块大稿：可留一张三四列精简对比表", huge_payload)
         self.assertIn("本次重试请重点修正", huge_payload)
         self.assertIn("修正错号 case250", huge_payload)
+
+        for payload in (mid_payload, long_payload, huge_payload, reply_polish.POLISH_SYSTEM):
+            for quota in ("35 到 70", "1,300 到 1,800", "1,600 到 2,200", "1.15 倍", "每行最多 1 组括号", "段落不超", "组/千字"):
+                self.assertNotIn(quota, payload)
 
         img_only = mid_raw.replace("[report.md](file:///abs/runs/demo/report.md)", "![chart](/abs/runs/demo/chart.png)")
         img_payload = reply_polish.build_polish_payload("讲清楚结论", img_only, reply_polish.reply_check.triage_reply(img_only))
         self.assertNotIn("本地文件链接", img_payload)
-        self.assertIn("同一列单位必须统一", reply_polish.POLISH_SYSTEM)
-        self.assertIn("file://", reply_polish.POLISH_SYSTEM)
-        self.assertIn("引号里专门讨论的原词原样保留", reply_polish.POLISH_SYSTEM)
+        for kept in ("同一列单位必须统一", "file://", "引号里专门讨论的原词原样保留", "限定条件和待确认事项照原稿",
+                     "不改否定和主语", "本来就短的句子不补字"):
+            self.assertIn(kept, reply_polish.POLISH_SYSTEM)
         self.assertNotIn("最多 3 个小节", reply_polish.POLISH_SYSTEM)
         self.assertNotIn("不超过 14 条", reply_polish.POLISH_SYSTEM)
+
+    def test_a_rewrite_that_turns_a_negation_or_who_acts_round_is_not_taken(self):
+        head = "**结论：改动已合入主干。**\n\n" + "- 背景说明一句话，交代这次为什么要改。\n" * 6
+        for raw, polished in (
+                (head + "- 还没部署到线上，等你确认后再发。", head + "- 已部署到线上，等你确认后再发。"),
+                (head + "- 这次没跑全量测试，只跑了相关模块。", head + "- 这次跑了全量测试和相关模块。"),
+                (head + "- 部署要你来定，我不自己发。", head + "- 部署我来定，你不用管。")):
+            with self.subTest(polished=polished[-20:]):
+                found = reply_polish.reply_check.check_fact_preservation(raw, polished)
+                self.assertEqual(found.reason, "polarity_flip")
+                self.assertIn("改反", found.detail)
+        for raw, polished in ((head + "- 还没部署到线上。", head + "- 部署还没做。"),
+                              (head + "- 已部署到本机，测试 32 项通过。", head + "- 部署到本机了，32 项测试都通过。")):
+            with self.subTest(polished=polished[-20:]):
+                self.assertTrue(reply_polish.reply_check.check_fact_preservation(raw, polished).ok)
+        self.assertIn("polarity_flip", reply_polish._RETRYABLE_FACT_REASONS)
 
 
 class DeliveryIntegrationTest(unittest.TestCase):

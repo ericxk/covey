@@ -137,12 +137,12 @@ RESUME_REMINDERS = "\n".join((*RESUME_HEAD, STYLE_RULE, SEARCH_RULE, LANGUAGE_RU
 # as usual. The CLIs compact on their own near the end of the window (Claude Code at about 97 万 of 100 万, Codex at 90 %
 # of its model's window), so the line comes from HIGH_SHARE of the window, or only ROOM short of it on a large one: a
 # turn grows the context by less than ROOM nearly always (Claude 1M p99 32 万), and a 1M session is not told from 60 万
-# on. "上下文快满了" made T774 stop short of its work and say its context was full while the session went on.
+# on. "上下文快满了" made T774 stop short of its work and say its context was full while the session went on; a list of
+# the wrong moves (停下、提前收尾、留给下一轮) named the very moves it was to keep from, so the line only says what to do.
 HIGH_SHARE = 0.6
 ROOM = 300_000
-CONTEXT_HIGH = ("上一轮结束时上下文 {used} / {window} token。会话照常接着用，到窗口上限前会自动压缩，不用为此做别的："
-                "先把检查点的 completed 和 next_step 更新到最新（压缩后靠它接上进度），然后照常做完这一轮的事。"
-                "不要因为上下文高就停下、提前收尾、把要做的留给下一轮或等新会话，回复里也不要说上下文满了。")
+CONTEXT_HIGH = ("上一轮结束时上下文 {used} / {window} token，系统会自动压缩，会话照常接着用。"
+                "先把检查点的 completed 和 next_step 更新到最新（压缩后靠它接上进度），接着完成当前任务。")
 
 
 def context_high(record: dict | None) -> str:

@@ -540,6 +540,24 @@ def _prose_paragraphs(text: str) -> list[str]:
     return out
 
 
+def long_spots(text: str) -> list[str]:
+    """Where ``text`` runs long, in its order: each visible paragraph over TRIAGE_LONG_PARA_CHARS and list item over
+    TRIAGE_LONG_ITEM_CHARS (as triage counts them: fenced code and <details> left out), as its first words and its length.
+    The polish is told these places to shorten, not a length every item is held to."""
+    visible = DETAILS_RE.sub(" ", _replace_fence(str(text or ""), keep_newlines=True))
+    blocks = [(item, TRIAGE_LONG_ITEM_CHARS) for item in _visible_list_items(visible)]
+    blocks += [(para, TRIAGE_LONG_PARA_CHARS) for para in _prose_paragraphs(visible)]
+    long = {block for block, most in blocks if _prose_length(block) > most}
+    spots = []
+    for line in visible.splitlines():
+        block = _MD_LINK_LABEL_RE.sub(r"\1", line.strip())
+        if block in long:
+            long.discard(block)
+            words = LIST_ITEM_RE.sub("", block)
+            spots.append(f"“{words[:12]}…”（{_prose_length(words)} 字）")
+    return spots
+
+
 def _visible_list_items(text: str) -> list[str]:
     """Return visible list item lines with Markdown link targets replaced by their link labels."""
     return [_MD_LINK_LABEL_RE.sub(r"\1", line.strip()) for line in text.splitlines() if LIST_ITEM_RE.match(line)]
@@ -962,6 +980,34 @@ def _critical_present(anchor: str, cand: FactAnchors) -> bool:
     return False
 
 
+# What a rewrite must not turn round besides its numbers: whether a step the owner acts on was done (没部署 → 已部署) and
+# who does or decides it (要你来定 → 我来定). A negation said after the step (部署还没做) counts as one; a step the rewrite
+# leaves out is not turned round, only shorter.
+_STEP = r"部署|上线|合入|合进|提交|推送|发布|发送|测试|实测|验证|通过|跑通|删除|回滚"
+_STEP_RE = re.compile(_STEP)
+_NEGATED_STEP_RE = re.compile(
+    rf"(?:没有?|未|尚未|还没有?|并未|不|别|无需|不用|不必)[^，。；;,\n]{{0,3}}?({_STEP})"
+    rf"|({_STEP})(?:还没|尚未|还未|也没|都没|未|失败|没过|没通过|未通过|没成功)")
+_ACTOR_RE = re.compile(rf"(我|你|用户)(?:来|去|会|要|已|已经|先|再|自己|亲自)?(确认|决定|拍板|定|点头|{_STEP})")
+
+
+def polarity_flip(original: str, candidate: str) -> str:
+    """What ``candidate`` turned round of ``original`` ('' for nothing): a step negated in one and said in the other
+    without a negation, or a step done or decided by someone else (我、你、用户) than the original says."""
+    orig_neg = {a or b for a, b in _NEGATED_STEP_RE.findall(original)}
+    cand_neg = {a or b for a, b in _NEGATED_STEP_RE.findall(candidate)}
+    mentioned = set(_STEP_RE.findall(candidate))
+    flipped = [f"“{step}”原稿是否定，改写成了肯定" for step in sorted(orig_neg - cand_neg) if step in mentioned]
+    flipped += [f"“{step}”原稿没有否定，改写成了否定" for step in sorted(cand_neg - orig_neg)]
+    orig_actors, cand_actors = {}, {}
+    for actors, text in ((orig_actors, original), (cand_actors, candidate)):
+        for who, act in _ACTOR_RE.findall(text):
+            actors.setdefault(act, set()).add(who)
+    flipped += [f"“{act}”原稿是{'、'.join(sorted(orig_actors[act]))}，改写成了{'、'.join(sorted(whom))}"
+                for act, whom in sorted(cand_actors.items()) if act in orig_actors and not whom & orig_actors[act]]
+    return "；".join(flipped)
+
+
 def check_fact_preservation(original: str, candidate: str, request: str = "") -> FactCheckResult:
     """Verify a polished reply preserves key numbers/IDs without inventing or mutating critical figures."""
     orig_text = str(original or "").strip()
@@ -1098,6 +1144,11 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
             f"原稿关键题号/标识全部丢失（共 {len(orig.ids)} 个，如 {'、'.join(orig.ids[:3])}）",
             crit_rate, crit_total, len(preserved_crit), missing=orig.ids[:6],
         )
+
+    flipped = polarity_flip(orig_text, cand_text)
+    if flipped:
+        return FactCheckResult(False, "polarity_flip", f"改写稿改反了意思（{flipped}）", crit_rate, crit_total,
+                               len(preserved_crit))
 
     return FactCheckResult(
         True, "", "ok", crit_rate, crit_total, len(preserved_crit), missing=missing_crit[:8],

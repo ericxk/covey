@@ -4,6 +4,8 @@ Harness over uncommitted changes; 用备用模型接着做 on the failure and re
 from __future__ import annotations
 
 import json
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 import unittest
@@ -295,6 +297,52 @@ class UncommittedChangesTest(WorkerFailoverCase):
             upsert_job_record(self.ctx.state_dir, record["key"], status="done")
         moves.restore(self.app.topics, self.ctx.state_dir, self.source.topic_id, "chat")
         self.assertEqual((self.topic()["model"], self.topic()["work_mode"]), ("codex-model", "adaptive"))
+
+
+class CheckLineTest(unittest.TestCase):
+    """What the next model is told of the write repositories a move found not clean: whose the changes are is to be
+    checked against the task (staged, unstaged and new files apart, the commit they sat on), never said to be the previous
+    model's; a repository whose state git could not read is said apart, not counted as its changes."""
+
+    def test_the_kinds_of_changes_and_the_head_are_read_and_the_handoff_never_says_whose_they_are(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            init_git_repo(repo)
+            for name in ("a.txt", "b.txt"):
+                (repo / name).write_text("one\n")
+            commit_all(repo)
+            head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True,
+                                  text=True).stdout.strip()
+            (repo / "a.txt").write_text("staged\n")
+            subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+            (repo / "b.txt").write_text("not staged\n")
+            (repo / "new.txt").write_text("new\n")
+            [tree] = rules.unsaved({"repos": [{"name": "repo", "path": str(repo), "mode": "write", "worktree": str(repo)}]})
+        self.assertEqual({key: tree[key] for key in ("changes", "staged", "unstaged", "untracked")},
+                         {"changes": 3, "staged": 1, "unstaged": 1, "untracked": 1})
+        self.assertTrue(head.startswith(tree["head"]) and len(tree["head"]) == 8)
+        line = rules.check_line([tree])
+        self.assertIn("来源待核实", line)
+        self.assertIn(f"已暂存 1 处、未暂存 1 处、未跟踪的新文件 1 处，切换时 HEAD 在 {tree['head']}", line)
+        self.assertIn("只续做能确认属于本任务的部分", line)
+        self.assertNotIn("上一个模型在这些写仓里留了", line)
+        self.assertNotIn("状态未读到", line)
+
+    def test_a_repository_git_could_not_read_is_said_apart(self):
+        unread = {"name": "notes", "path": "/absolute/notes", "changes": -1}
+        old = {"name": "old", "path": "/absolute/old", "changes": 2}  # A topic.json a release before the kinds wrote.
+        line = rules.check_line([old, unread])
+        first, second = line.splitlines()
+        self.assertIn("old：/absolute/old（2 处）", first)
+        self.assertNotIn("notes", first)
+        self.assertIn("状态未读到（notes：/absolute/notes）", second)
+        self.assertEqual(rules.tree_words([old, unread]), "old（2 处没提交）、notes（状态未读到）")
+        with mock.patch.object(rules.subprocess, "Popen", side_effect=OSError("no git")):
+            self.assertEqual(rules.unsaved({"workdir": str(Path(__file__).resolve().parents[1])})[0]["changes"], -1)
+        switch = {"failover": {"reason": "quota_exhausted", "auto": True, "check": [unread, {"name": "broken"}]}}
+        lines = switch_handoff.failover_lines(switch)
+        self.assertIn("状态未读到", lines)
+        self.assertNotIn("broken", lines)
 
 
 class RefusalAndCardsTest(WorkerFailoverCase):

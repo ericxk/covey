@@ -139,6 +139,7 @@ class RecommendedMarkTest(unittest.TestCase):
         ("covey/app/questions/question_dedup.py", "按推荐", "the owner's words 按推荐 in an answer, not an option's mark"),
         ("covey/core/menu_choice.py", "推荐", "the 推荐 · of a thinking budget in the settings"),
         ("covey/app/memory/memory_weekly.py", "（推荐）", "_NOT_HIS: a line that is an option's words is not the owner's (a match, not a strip)"),
+        ("covey/core/question_gate.py", "推荐|建议", "PLAN_PARTS: a plan's 推荐做法 said in a reply, not an option's mark"),
     )
 
     def test_one_pattern(self):

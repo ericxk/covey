@@ -77,6 +77,23 @@ class RequestTest(WebCase):
         aimed, _, _ = web_im_assist.prompt(web_im_assist.request(_payload("draft", reply_to_msg_id="m1")))
         self.assertIn("同事甲", aimed.split("要回的那条：", 1)[1])
 
+    def test_a_draft_for_a_message_not_sent_along_says_so_and_never_answers_another(self):
+        """The page named a message it could not send (recalled, without words, older than it had): the draft is refused
+        in so many words, not written for the latest message instead; only a draft that names none goes to the latest."""
+        with self.assertRaises(ValueError) as caught:
+            web_im_assist.request(_payload("draft", reply_to_msg_id="m0"))
+        self.assertEqual(str(caught.exception), web_im_assist.TARGET_MISSING)
+        twice = _payload("draft", reply_to_msg_id="m1")
+        twice["messages"] = [*twice["messages"], {**twice["messages"][0], "text": "同一条又来一次"}]
+        with self.assertRaises(ValueError) as caught:
+            web_im_assist.request(twice)
+        self.assertIn("msg_id 有重复", str(caught.exception))
+        long = [{"sender": f"人{i}", "text": "a" * 1900, "msg_id": f"m{i}"} for i in range(30)]
+        oldest, _, truncated = web_im_assist.prompt(web_im_assist.request({"mode": "draft", "messages": long,
+                                                                           "reply_to_msg_id": "m0"}))
+        self.assertTrue(truncated)  # Cut from what the model reads as history, still the one it answers.
+        self.assertIn("[人0]", oldest.split("要回的那条：", 1)[1])
+
     def test_the_feature_is_one_of_the_assists_own_and_asks_at_a_low_budget(self):
         self.assertEqual(assist.FEATURES[assist.IM_ASSIST].max_effort, "low")
         self.assertEqual(list(web_im_assist.MODES), _ts_array("IM_ASSIST_MODES"))
@@ -178,9 +195,11 @@ class ImAssistOpTest(WebCase):
         with mock.patch.object(assist, "ask") as ask:
             bad = self._run({"mode": "summary", "messages": []})
             aimed = self._run(_payload(), topic_key="a" * 32)
+            missing = self._run(_payload("draft", reply_to_msg_id="m0"))
         ask.assert_not_called()
         self.assertEqual(bad["state"], "failed")
         self.assertIn("非空列表", bad["message"])
+        self.assertEqual((missing["state"], missing["message"]), ("failed", web_im_assist.TARGET_MISSING))
         self.assertEqual(aimed["state"], "failed")
         self.runtime.access.is_owner = lambda uid: False
         with mock.patch.object(assist, "ask") as ask:

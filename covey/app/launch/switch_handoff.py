@@ -365,13 +365,14 @@ def start_refused(backend, target) -> str:
 
 def failover_lines(switch) -> str:
     """What a move to the 备用池's backup model adds to the handoff (app/turns/worker_failover.py, app/binding.py
-    switch_topic ``failover``): why the old model was left, and the uncommitted changes to check before anything else."""
+    switch_topic ``failover``): why the old model was left, and the write repositories to sort out before anything else
+    (core/worker_failover.py check_line: whose their changes are is not known)."""
     moved = switch.get("failover") if isinstance(switch.get("failover"), dict) else None
     if moved is None:
         return ""
     why = worker_failover.REASONS.get(str(moved.get("reason") or ""), "受限")
     how = "Bridge 按用户预设的备用池自动切过来" if moved.get("auto") else "用户点了「用备用模型接着做」"
-    trees = [tree for tree in moved.get("check") or () if isinstance(tree, dict)]
+    trees = [tree for tree in moved.get("check") or () if isinstance(tree, dict) and isinstance(tree.get("changes"), int)]
     return (f"- 换模型的原因：原模型{why}，{how}；上一轮要做的事由你接着做完。\n"
             + (worker_failover.check_line(trees) if trees else ""))
 

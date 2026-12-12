@@ -3104,6 +3104,32 @@ test('第二波改造：全局取图 6 并发与空闲预取、卡片渲染 B1�
   assert.ok(sumPayload);
   assert.equal('reply_to_msg_id' in sumPayload, false, 'summary 模式不得带 reply_to_msg_id');
   assert.equal('intent' in sumPayload, false, 'summary 模式不得带 intent');
+  // 3.6.1 拟回复点名的那条先占位：再早也带上；已撤回、没文字的带不上（服务端直说找不到）；同一 msg_id 只留最后一条
+  const chatMsg = (i, extra = {}) => ({
+    msgId: `h${i}`, text: `第${i}条`, deleted: false, attachments: [], createdAt: 1797000000 + i,
+    sender: { kind: 'user', name: `人${i}`, isSelf: false }, ...extra,
+  });
+  const history = Array.from({ length: 80 }, (_, i) => chatMsg(i));
+  const aimedOld = IM.buildImAssistPayload({ mode: 'draft', messages: history, replyToMsgId: 'h3' });
+  assert.equal(aimedOld.messages.length, 60, '点名的那条占一个名额，总条数不变');
+  assert.equal(aimedOld.messages[0].msg_id, 'h3', '点名的那条按时间排在最前');
+  assert.equal(aimedOld.messages[1].msg_id, 'h21');
+  assert.equal(aimedOld.messages.at(-1).msg_id, 'h79');
+  assert.equal(aimedOld.reply_to_msg_id, 'h3');
+  const heavy = Array.from({ length: 60 }, (_, i) => chatMsg(i, { text: '中'.repeat(1800) }));
+  const aimedHeavy = IM.buildImAssistMessages(heavy, 60, 'h0');
+  assert.equal(aimedHeavy[0].msg_id, 'h0', '字节裁剪也先给点名的那条留位置');
+  assert.ok(aimedHeavy.length < 60);
+  assert.equal(IM.buildImAssistMessages(heavy, 60).some((m) => m.msg_id === 'h0'), false);
+  for (const gone of [chatMsg(5, { deleted: true }), chatMsg(5, { text: '  ' })]) {
+    const msgs = [...history.slice(0, 5), gone, ...history.slice(6)];
+    const p = IM.buildImAssistPayload({ mode: 'draft', messages: msgs, replyToMsgId: 'h5' });
+    assert.equal(p.messages.some((m) => m.msg_id === 'h5'), false, '撤回或没文字的那条不带');
+    assert.equal(p.reply_to_msg_id, 'h5', '点名照带，交给服务端直说找不到');
+  }
+  const twice = IM.buildImAssistMessages([chatMsg(1), chatMsg(2), chatMsg(1, { text: '改过的第1条' })]);
+  assert.deepEqual(twice.map((m) => [m.msg_id, m.text]), [['h2', '第2条'], ['h1', '改过的第1条']]);
+
   const assistRes = IM.parseImAssistResult({ ok: true, mode: 'summary', text: '核心结论：明天上线', truncated: false }, 'summary');
   assert.equal(assistRes.ok, true);
   assert.equal(assistRes.text, '核心结论：明天上线');

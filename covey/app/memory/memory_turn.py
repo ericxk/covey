@@ -94,10 +94,12 @@ def owner_words(record, state_dir=None) -> str:
     words, written by the Bridge or a model, are never his. ``state_dir``: where the question record is, to tell an answer of
     several lines from its question exactly (app/turns/answer_cards.py asked_questions)."""
     from covey.app.turns.answer_cards import asked_questions
-    from covey.app.answers import FEEDBACK_START, answer_parts
+    from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
     said = str(record.get("user_text") or "")
     if said.startswith(FEEDBACK_START):
         return said[len(FEEDBACK_START):]
+    if not said.lstrip().startswith(ANSWER_START):
+        return said  # Not an answer's: no question record to read (a topic's every turn is read this way when it is tidied).
     asked = asked_questions(state_dir, str(record.get("message_id") or "")) if state_dir is not None else []
     parts = answer_parts(said, asked)
     if parts:

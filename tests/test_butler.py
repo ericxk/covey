@@ -1497,8 +1497,9 @@ class CompactionTest(ButlerUnifiedCase):
         self.assertEqual(options['compact_instructions'], session.COMPACT_INSTRUCTIONS)
         self.assertEqual(compaction_command(run.call_args.args[0].context),
                          '/compact ' + ' '.join(session.COMPACT_INSTRUCTIONS.split()))
-        for text in ('2000 token', 'T 号', '用户', '偏好', '还没定的问题', '过程细节'):
+        for text in ('2000 token', 'T 号', '用户', '偏好', '还没定的问题', '过程细节', '只保留快照里没有的'):
             self.assertIn(text, session.COMPACT_INSTRUCTIONS)
+        self.assertNotIn('开过的话题，每个写', session.COMPACT_INSTRUCTIONS)  # Kept and dropped as the snapshot's at once.
         # A topic's turn, and the butler's own topic with the butler off: /compact as before.
         self.butler_on(False)
         self.send('om_2')

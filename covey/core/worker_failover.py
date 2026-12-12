@@ -182,31 +182,49 @@ def resting(state_dir, harness: str, model: str, now=None) -> float:
     return until if until > now else 0.0
 
 
-def _changes(directory: str) -> int:
-    """How many uncommitted changes ``git status --porcelain`` lists in ``directory``; -1 when git could not tell. It takes
-    no lock (``--no-optional-locks``: the directory may be a checkout another topic is committing in), and at STATUS_SECONDS
-    its whole process group is stopped."""
+def _status(directory: str) -> dict:
+    """What ``git status`` says of ``directory``: ``changes`` (entries in all), ``staged``, ``unstaged`` (a conflict among
+    them), ``untracked`` and ``head`` (its commit's first 8 characters, '' before the first commit); {"changes": -1} when git
+    could not tell. It takes no lock (``--no-optional-locks``: the directory may be a checkout another topic is committing
+    in), and at STATUS_SECONDS its whole process group is stopped."""
+    unread = {"changes": -1}
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
     try:
-        proc = subprocess.Popen(["git", "--no-optional-locks", "-C", directory, "status", "--porcelain"],
+        proc = subprocess.Popen(["git", "--no-optional-locks", "-C", directory, "status", "--porcelain=v2", "--branch"],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                 env=env, start_new_session=True)
     except OSError:
-        return -1
+        return unread
     try:
         out, _ = proc.communicate(timeout=STATUS_SECONDS)
     except subprocess.TimeoutExpired:
         kill_group(proc.pid)
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
             proc.communicate(timeout=5)
-        return -1
-    return len((out or "").splitlines()) if proc.returncode == 0 else -1
+        return unread
+    if proc.returncode != 0:
+        return unread
+    found = {"changes": 0, "staged": 0, "unstaged": 0, "untracked": 0, "head": ""}
+    for line in (out or "").splitlines():
+        if line.startswith("# branch.oid "):
+            head = line.split()[-1]
+            found["head"] = "" if head == "(initial)" else head[:8]
+        elif line.startswith("? "):
+            found["changes"] += 1
+            found["untracked"] += 1
+        elif line[:2] in ("1 ", "2 ", "u ") and len(line) > 4:
+            found["changes"] += 1
+            found["staged"] += line[2] != "." and line[0] != "u"
+            found["unstaged"] += line[3] != "." or line[0] == "u"
+    return found
 
 
 def unsaved(topic) -> list:
     """The repositories the topic (its topic.json, ``topic``) writes that have uncommitted changes now: its write worktrees
-    (core/topic_repos.py) and its own directory when that is a git checkout; [{name, path, changes}], ``changes`` -1 where
-    git could not tell (counted as changed: nothing moves blind). Directories that are gone are left out."""
+    (core/topic_repos.py) and its own directory when that is a git checkout; [{name, path, changes, staged, unstaged,
+    untracked, head}] (``_status``: what the handoff tells apart, and the commit they sat on when the move was made),
+    ``changes`` -1 alone where git could not tell (counted as changed: nothing moves blind). Directories that are gone are
+    left out."""
     places = [(repo.name, repo.worktree or repo.path) for repo in of_topic(topic) if repo.mode == "write"]
     workdir = str(topic.get("workdir") or "")
     if workdir and (Path(workdir) / ".git").exists():
@@ -216,23 +234,47 @@ def unsaved(topic) -> list:
         if not where or where in seen or not Path(where).is_dir():
             continue
         seen.add(where)
-        count = _changes(where)
-        if count:
-            found.append({"name": name, "path": where, "changes": count})
+        state = _status(where)
+        if state["changes"]:
+            found.append({"name": name, "path": where, **state})
     return found
 
 
 def tree_words(trees) -> str:
-    """Where the uncommitted changes are, in a few words: 'covey（3 处）、notes（数不清）'."""
-    return "、".join(f"{tree['name']}（{'数不清' if tree['changes'] < 0 else str(tree['changes']) + ' 处'}）"
+    """Where the changes to check are, in a few words: 'covey（3 处没提交）、notes（状态未读到）'."""
+    return "、".join(f"{tree['name']}（{'状态未读到' if tree['changes'] < 0 else str(tree['changes']) + ' 处没提交'}）"
                     for tree in trees)
 
 
+def _kinds(tree) -> str:
+    """A repository's uncommitted entries by kind and the commit they sat on, as a move recorded them (one recorded before
+    the kinds were has its count alone: a topic.json's ``failover`` outlives the release that wrote it)."""
+    if "staged" not in tree:
+        return f"{tree['changes']} 处"
+    kinds = "、".join(f"{word} {tree[key]} 处" for key, word in (("staged", "已暂存"), ("unstaged", "未暂存"),
+                                                                ("untracked", "未跟踪的新文件")) if tree[key])
+    return kinds + (f"，切换时 HEAD 在 {tree['head']}" if tree.get("head") else "")
+
+
 def check_line(trees) -> str:
-    """The handoff's line (app/launch/switch_handoff.py handoff_note) when the move left uncommitted changes behind."""
-    places = "；".join(f"{tree['name']}：{tree['path']}" for tree in trees)
-    return ("- 切换前上一个模型在这些写仓里留了没提交的改动（" + places + "）。开工前先在每个目录跑 git status 和 git diff，"
-            "核对哪些是做完的、哪些是做到一半的：做完的不要重做，半截的接着改完，不要整个回滚或覆盖。\n")
+    """The handoff's lines (app/launch/switch_handoff.py failover_lines) for the write repositories the move found not
+    clean. Whose the changes are is not known: the turn before may have left them, or the owner's hand, or another topic
+    sharing the checkout. So they are never said to be the previous model's: the next one sorts them against this task,
+    staged, unstaged and new files apart, and goes on only with what it can tell is this task's. A repository whose state
+    git could not read (``changes`` -1) is said apart: nothing is known of it."""
+    read = [tree for tree in trees if tree["changes"] > 0]
+    unread = [tree for tree in trees if tree["changes"] < 0]
+    lines = ""
+    if read:
+        places = "；".join(f"{tree['name']}：{tree['path']}（{_kinds(tree)}）" for tree in read)
+        lines += ("- 这些写仓里有没提交的内容，来源待核实，不一定是上一个模型留的（" + places + "）。开工前在每个目录分别看"
+                  "已暂存（git diff --cached）、未暂存（git diff）和未跟踪的新文件（git status），对照本轮任务只续做能确认属于"
+                  "本任务的部分；确认不了的不动，也不要整个回滚或覆盖。\n")
+    if unread:
+        places = "；".join(f"{tree['name']}：{tree['path']}" for tree in unread)
+        lines += ("- 这些写仓的状态未读到（" + places + "）：开工前先跑 git status 看有没有没提交的内容，有就照样对照本轮任务"
+                  "核实归属。\n")
+    return lines
 
 
 BINDING = (("harness", "harness_id"), ("model", "model"), ("effort", "effort"), ("work_mode", "work_mode"))

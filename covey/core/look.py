@@ -25,6 +25,7 @@ Standard library only, importing nothing of the Bridge's."""
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from typing import NamedTuple
 
 from covey.core import tokens
@@ -39,6 +40,14 @@ RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IG
 def strip_recommended(text) -> str:
     """``text`` without its 推荐 marks and the blanks before them (a title, an answer kept in the memory)."""
     return re.sub(r"\s*" + RECOMMENDED_MARK.pattern, "", str(text or ""), flags=re.IGNORECASE)
+
+
+def is_recommended(option) -> bool:
+    """Whether a question's ``option`` is its recommended one: ``"recommended": true`` or the 推荐 mark in its label. The
+    question card's check (core/question_gate.py) and 忙碌托管's pick (core/night_auto_advance.py) read it the same way, so a
+    card one of them takes as having a recommendation the other does too."""
+    return isinstance(option, Mapping) and (option.get("recommended") is True
+                                            or bool(RECOMMENDED_MARK.search(str(option.get("label") or ""))))
 
 # What a state asks of the owner: ACT 要你处理, TELL 告诉你一声, BACK 背景.
 ACT, TELL, BACK = "act", "tell", "back"

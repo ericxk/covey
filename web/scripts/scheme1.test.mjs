@@ -1722,6 +1722,14 @@ test('数据约定 v93（im_assist）：发件不带话题和专项、形状严�
     assert.ok(bad(payload, topicKey, projectKey), `${JSON.stringify(payload).slice(0, 80)} ${topicKey ?? ''}${projectKey ?? ''}`);
   }
 
+  // 4.1 拟草稿点名的那条不在带上的消息里（已撤回、没文字、太早没加载）直说找不到，不改回最近一条；msg_id 重复不收
+  const { IM_ASSIST_TARGET_MISSING } = await import('../server/modules/workbench/workbench.outbox-check.ts');
+  assert.match(IM_ASSIST_TARGET_MISSING, /^要回的那条消息没在带上的聊天记录里/u);
+  assert.equal(shape({ mode: 'draft', messages: [msg({ msg_id: 'm2' })], reply_to_msg_id: 'm1' }).error, IM_ASSIST_TARGET_MISSING);
+  assert.equal(shape({ mode: 'draft', messages: [msg()], reply_to_msg_id: 'm1' }).error, IM_ASSIST_TARGET_MISSING);
+  assert.match(shape({ mode: 'summary', messages: [msg({ msg_id: 'm1' }), msg({ msg_id: 'm1', text: '又一次' })] }).error, /msg_id 有重复/u);
+  assert.equal(shape({ mode: 'draft', messages: [msg({ msg_id: 'm1' }), msg({ msg_id: 'm2' })], reply_to_msg_id: 'm1' }).reply_to_msg_id, 'm1');
+
   // 5. checkOutbox：存进发件箱的是理过的 payload，形状不对抛 400
   const payload = { mode: 'summary', messages: [msg({ text: ' 好 ' })] };
   checkOutbox('im_assist', payload, { op_id: 'as1', kind: 'im_assist', payload });
