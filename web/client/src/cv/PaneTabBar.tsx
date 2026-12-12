@@ -17,15 +17,19 @@ import {
   Globe,
   LayoutDashboard,
   LayoutTemplate,
+  Lock,
+  LockOpen,
   Maximize2,
   Merge,
   MessageSquarePlus,
   Minimize2,
   MoreHorizontal,
   Pin,
+  RotateCcw,
   Rows2,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -76,6 +80,9 @@ import {
   dragHoverAt,
   findLeaf,
   focusPaneGroup,
+  getClosedTabHistory,
+  getPaneLayout,
+  hasReopenableClosedTab,
   isSplittableRoute,
   leafTargetOf,
   leavesOf,
@@ -89,13 +96,17 @@ import {
   paneTargetId,
   paneTargetPath,
   promoteWorkTab,
+  reopenLastClosedTab,
   resolveShortcutActiveTabId,
   splitActiveGroupRight,
   splitTabFromGroup,
   toggleMaximizePaneGroup,
+  togglePaneTabPinned,
+  useClosedTabHistory,
   usePaneLayout,
   useSplitDrag,
   useSplitViewport,
+  useTabCapBlocked,
   visiblePanesOf,
   workTabToTarget,
   type PaneLayoutStateV2,
@@ -139,6 +150,7 @@ export const PaneShortcuts: React.FC = () => {
   const loc = useLocation();
   const nav = useNavigate();
   const split: PaneLayoutStateV2 = usePaneLayout();
+  const capBlockedSeq: number = useTabCapBlocked();
   const { viewportWidth } = useSplitViewport();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const visiblePanes: PaneSlot[] = useMemo(() => visiblePanesOf(split, viewportWidth), [split, viewportWidth]);
@@ -174,6 +186,15 @@ export const PaneShortcuts: React.FC = () => {
     const nextUrl: string | null = paneFocusUrl({ pathname: loc.pathname, search: loc.search, hash: loc.hash }, next, leave);
     if (nextUrl) void nav(nextUrl, replace && isSplittableRoute(loc.pathname) ? { replace: true } : undefined);
   }, [loc.pathname, loc.search, loc.hash, nav]);
+
+  // 当前窗格 12 张全受保护（锁定 / 看板 / 请你接手网页签）无法再开新签时给轻提示，并把地址栏对齐回当前激活签
+  const prevCapBlockedRef = useRef<number>(capBlockedSeq);
+  useEffect(() => {
+    if (capBlockedSeq === prevCapBlockedRef.current) return;
+    prevCapBlockedRef.current = capBlockedSeq;
+    toast.info('这一格 12 张都留着，先解锁或关一张再开', { id: 'tab-cap-protected' });
+    syncSplitUrl(getPaneLayout(), true);
+  }, [capBlockedSeq, syncSplitUrl]);
 
   // 按住 Option/Alt 显示 +1..+9 角标：松键、失焦、切标签页或松开 Option 后的点击立刻清掉，杜绝 Alt+Tab 切窗卡死；
   // 按着 Option 的点击（Option+点链接旁边打开）不清：角标一收标签就变窄左移，松手落到别的元素上点击会落空
@@ -235,13 +256,13 @@ export const PaneShortcuts: React.FC = () => {
   }, [loc.pathname]);
 
   useEffect(() => {
-    const guardOptionSigma = (target: EventTarget | null): void => {
+    const guardOptionChar = (target: EventTarget | null, ch: string): void => {
       sigmaGuardCleanupRef.current?.();
       const onBeforeInput = (ev: InputEvent): void => {
         const hitTarget: boolean = !target
           || ev.target === target
           || (target instanceof Node && ev.target instanceof Node && target.contains(ev.target));
-        if (ev.data === '∑' && hitTarget) {
+        if (ev.data === ch && hitTarget) {
           ev.preventDefault();
           ev.stopPropagation();
           sigmaGuardCleanupRef.current?.();
@@ -289,7 +310,12 @@ export const PaneShortcuts: React.FC = () => {
         if (splitAct.type === 'close-group') {
           if (multiGroup) {
             e.preventDefault();
-            syncSplitUrl(closePaneGroup(split.focusedGroupId), true);
+            const curLeaf: PaneLeaf | undefined = findLeaf(split.root, split.focusedGroupId);
+            if (curLeaf && curLeaf.tabs.length > 0 && curLeaf.tabs.every((t: WorkTab) => Boolean(t.pinned))) {
+              toast.info('这一格全锁着，先解锁再关', { id: 'tab-pinned-guard' });
+            } else {
+              syncSplitUrl(closePaneGroup(split.focusedGroupId), true);
+            }
           }
           return;
         }
@@ -312,6 +338,31 @@ export const PaneShortcuts: React.FC = () => {
       const leafTabs: readonly WorkTab[] = keyLeaf?.tabs ?? [];
       const act = matchTabShortcut(e, leafTabs, shortcutActiveId, mac, editing, inOverlay);
       if (!act) return;
+      if (act.type === 'reopen-closed') {
+        const hasClosed: boolean = hasReopenableClosedTab(split, getClosedTabHistory());
+        if (!hasClosed) {
+          // 历史为空或全已重新打开时：备用键 ⌥⇧T/Alt+Shift+T 给轻提示；Cmd/Ctrl+Shift+T 放行给浏览器宿主
+          if (e.altKey) {
+            e.preventDefault();
+            if (editing) {
+              e.stopPropagation();
+              guardOptionChar(e.target ?? document.activeElement, 'ˇ');
+            }
+            toast.info('没有能找回的标签了', { id: 'tab-reopen-empty' });
+          }
+          return;
+        }
+        e.preventDefault();
+        if (editing) {
+          e.stopPropagation();
+          if (e.altKey) guardOptionChar(e.target ?? document.activeElement, 'ˇ');
+        }
+        cancelPendingGo();
+        clearIntent();
+        const res = reopenLastClosedTab();
+        if (res.reopened) syncSplitUrl(res.state, false, true);
+        return;
+      }
       e.preventDefault();
       if (act.type === 'close' && editing) e.stopPropagation();
       cancelPendingGo();
@@ -319,9 +370,15 @@ export const PaneShortcuts: React.FC = () => {
       if (act.type === 'switch') {
         const res = openTargetInGroup(workTabToTarget(act.tab), { groupId: keyLeaf?.id, flash: false });
         syncSplitUrl(res.state, false, true);
+      } else if (act.type === 'close-locked') {
+        if (editing) {
+          e.stopPropagation();
+          if (e.altKey) guardOptionChar(e.target ?? document.activeElement, '∑');
+        }
+        toast.info('这张锁着呢，先解锁再关', { id: 'tab-pinned-guard' });
       } else {
         if (editing) {
-          if (e.altKey) guardOptionSigma(e.target ?? document.activeElement);
+          if (e.altKey) guardOptionChar(e.target ?? document.activeElement, '∑');
           if (document.activeElement instanceof HTMLElement && isEditableElement(document.activeElement)) {
             document.activeElement.blur();
           }
@@ -395,6 +452,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   }, [focused, live, snap]);
 
   const split: PaneLayoutStateV2 = usePaneLayout();
+  const closedHistory = useClosedTabHistory();
+  const canReopenClosed: boolean = useMemo(
+    () => hasReopenableClosedTab(split, closedHistory),
+    [split, closedHistory],
+  );
   const { viewportWidth } = useSplitViewport();
   const dragSession: SplitDragSession | null = useSplitDrag();
   const altHeld: boolean = useAltHeld();
@@ -469,6 +531,16 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     syncSplitUrl(closePaneTab(id, leaf.id), multiGroup);
   }, [leaf.id, multiGroup, syncSplitUrl]);
 
+  const reopenClosedSynced = useCallback((): void => {
+    const res = reopenLastClosedTab();
+    if (res.reopened) syncSplitUrl(res.state, false, true);
+  }, [syncSplitUrl]);
+
+  const reopenHint: string = mac ? '⌥⇧T' : 'Alt+Shift+T';
+  const reopenTitle: string = mac
+    ? '桌面应用里也能按 ⌘⇧T；普通浏览器占了就用 ⌥⇧T'
+    : '桌面应用里也能按 Ctrl+Shift+T；普通浏览器占了就用 Alt+Shift+T';
+
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {
     const el: HTMLDivElement | null = stripRef.current;
@@ -478,11 +550,21 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
-  // 当前激活标签自动滚动进视野（拖拽中不抢滚动）
+  // 当前激活标签自动横向滚入标签条视野（仅调 strip.scrollLeft，不触发外层容器 scrollIntoView 抖动；拖拽中不抢滚动）
   useEffect(() => {
-    if (!activeTabId || draggingTabId || !stripRef.current) return;
-    const el: HTMLElement | null = stripRef.current.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeTabId)}"]`);
-    el?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+    const strip: HTMLDivElement | null = stripRef.current;
+    if (!activeTabId || draggingTabId || !strip) return;
+    const el: HTMLElement | null = strip.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(activeTabId)}"]`);
+    if (el) {
+      const sr: DOMRect = strip.getBoundingClientRect();
+      const er: DOMRect = el.getBoundingClientRect();
+      const pad = 4;
+      if (er.left < sr.left + pad) {
+        strip.scrollLeft = Math.max(0, strip.scrollLeft + (er.left - sr.left) - pad);
+      } else if (er.right > sr.right - pad) {
+        strip.scrollLeft += (er.right - sr.right) + pad;
+      }
+    }
     syncFade();
   }, [activeTabId, draggingTabId, syncFade]);
 
@@ -548,14 +630,16 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const onBarPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>): void => {
     if (focused || !multiGroup || e.button !== 0) return;
     const el = e.target as Element | null;
-    if (el?.closest('.wt-x, .ptb-act, .sp-btn, .wt-tab')) return;
+    if (!el || !barRef.current?.contains(el)) return;
+    if (el.closest('.wt-x, .ptb-act, .sp-btn, .wt-tab')) return;
     syncSplitUrl(focusPaneGroup(leaf.id), true);
   };
 
   const onBarDoubleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (!multiGroup) return;
     const el = e.target as Element | null;
-    if (el?.closest('.wt-tab, button, a, input')) return;
+    if (!el || !barRef.current?.contains(el)) return;
+    if (el.closest('.wt-tab, button, a, input')) return;
     e.preventDefault();
     syncSplitUrl(toggleMaximizePaneGroup(leaf.id), true);
   };
@@ -720,10 +804,16 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const ctxTabId: string = ctxTab ? tabId(ctxTab) : '';
   const ctxTabIdx: number = ctxTab ? leaf.tabs.findIndex((t: WorkTab) => tabId(t) === ctxTabId) : -1;
   const canSplitCtxTab: boolean = Boolean(!nonSplitPage && ctxTab && viewportAllowsSplit && canSplitTo(split, ctxTab, leaf.id));
+  const isSoleSingleBoard = (tb: WorkTab): boolean => tb.type === 'board' && leaf.tabs.length === 1 && !multiGroup;
+  const canCloseTab = (tb: WorkTab | null): boolean => Boolean(tb && !tb.pinned && !isSoleSingleBoard(tb));
+  const canCloseOthersOf = (keepId: string): boolean => Boolean(keepId && leaf.tabs.some((t: WorkTab) => tabId(t) !== keepId && !t.pinned));
+  const canCloseRightOf = (idx: number): boolean => idx >= 0 && leaf.tabs.slice(idx + 1).some((t: WorkTab) => !t.pinned);
+  const canCloseAllTabs: boolean = leaf.tabs.some((t: WorkTab) => !t.pinned && !isSoleSingleBoard(t));
+  const canCloseGroupAction: boolean = multiGroup
+    ? leaf.tabs.some((t: WorkTab) => !t.pinned)
+    : canCloseAllTabs;
   const showAltBadges: boolean = altHeld && focused;
   const tabInsert = dragSession?.tabInsert?.groupId === leaf.id ? dragSession.tabInsert : null;
-  const showBoardTab: boolean = leaf.activeTabId === BOARD_TAB_ID;
-  const canCloseBoardTab: boolean = leaf.tabs.length > 0 || multiGroup;
 
   const paneSlot: PaneSlot = useMemo(() => ({ id: leaf.id, target: leafTargetOf(leaf) }), [leaf]);
 
@@ -736,6 +826,15 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     extraCls?: string;
     tabStyle?: React.CSSProperties;
   } => {
+    if (tb.type === 'board') {
+      return {
+        label: '看板',
+        lead: <LayoutDashboard className="wt-ic" aria-hidden="true" />,
+        code: null,
+        extra: null,
+        unread: false,
+      };
+    }
     if (tb.type === 'activity') {
       const unreadAct: number = snap?.room_unread?.activity ?? 0;
       return {
@@ -888,62 +987,20 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           role="tablist"
           aria-label="当前窗格已打开的标签"
         >
-          {showBoardTab ? (
-            <div
-              key={BOARD_TAB_ID}
-              data-tab-id={BOARD_TAB_ID}
-              role="tab"
-              aria-selected={activeTabId === BOARD_TAB_ID}
-              className={`wt-tab wt-tab-board${activeTabId === BOARD_TAB_ID ? ' on' : ''}`}
-              onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
-                if (e.button !== 0 || e.pointerType === 'touch' || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                if ((e.target as HTMLElement | null)?.closest('.wt-x')) return;
-                pointerActivatedRef.current = BOARD_TAB_ID;
-                if (activeTabId !== BOARD_TAB_ID || !focused || nonSplitPage) {
-                  activateTab({ kind: 'board' });
-                }
-                window.setTimeout(() => {
-                  if (pointerActivatedRef.current === BOARD_TAB_ID) pointerActivatedRef.current = null;
-                }, 0);
-              }}
-              onAuxClick={(e: React.MouseEvent) => {
-                if (e.button === 1 && canCloseBoardTab) onCloseBtn(BOARD_TAB_ID, e);
-              }}
-            >
-              <Link
-                to="/"
-                className="wt-link"
-                title="看板"
-                draggable={false}
-                onMouseDown={keepClick}
-                onClick={(e: React.MouseEvent<HTMLAnchorElement>) => onTabLinkClick({ kind: 'board' }, e)}
-              >
-                <span className="wt-lead"><LayoutDashboard className="wt-ic" aria-hidden="true" /></span>
-                <span className="wt-lbl">看板</span>
-              </Link>
-              {canCloseBoardTab ? (
-                <button
-                  type="button"
-                  className="wt-x"
-                  aria-label="关闭看板"
-                  title="关闭看板"
-                  onMouseDown={(e: React.MouseEvent) => e.stopPropagation()}
-                  onClick={(e: React.MouseEvent) => onCloseBtn(BOARD_TAB_ID, e)}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
           {leaf.tabs.map((tb: WorkTab, idx: number) => {
             const id: string = tabId(tb);
             const target: PaneTarget = workTabToTarget(tb);
             const to: string = paneTargetPath(target);
             const isOn: boolean = id === activeTabId;
             const isPreview: boolean = Boolean(tb.preview);
+            const isPinned: boolean = Boolean(tb.pinned);
+            const isFixedShort: boolean = tb.type === 'board' || tb.type === 'butler' || tb.type === 'activity';
+            const isPinBoundary: boolean = isPinned && idx < leaf.tabs.length - 1 && !leaf.tabs[idx + 1]?.pinned;
+            const canCloseThis: boolean = canCloseTab(tb);
             const isDragging: boolean = draggingTabId === id;
             const shortcut: string = focused ? tabShortcutHint(idx, leaf.tabs.length, mac) : '';
             const previewNote: string = isPreview ? ' · 预览签 · 双击固定' : '';
+            const pinNote: string = isPinned ? ' · 已锁定' : '';
             const badge: string = showAltBadges ? tabShortcutBadge(idx, leaf.tabs.length) : '';
             const insertCls: string = tabInsert && tabInsert.anchorTabId === id ? ` drop-${tabInsert.side}` : '';
             const vis = resolveTabVisual(tb);
@@ -954,18 +1011,28 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                 data-tab-id={id}
                 data-group-id={leaf.id}
                 data-preview={isPreview ? '1' : undefined}
+                data-pinned={isPinned ? '1' : undefined}
                 role="tab"
                 aria-selected={isOn}
-                className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${vis.unread ? ' unseen' : ''}${badge ? ' has-hint' : ''}${insertCls}${vis.extraCls ?? ''}`}
+                className={`wt-tab${tb.type === 'board' ? ' wt-tab-board' : ''}${isFixedShort ? ' wt-tab-fixed' : ''}${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isPinned ? ' is-pinned' : ''}${isPinBoundary ? ' pin-boundary' : ''}${isDragging ? ' dragging' : ''}${vis.unread ? ' unseen' : ''}${badge ? ' has-hint' : ''}${insertCls}${vis.extraCls ?? ''}`}
                 style={vis.tabStyle}
                 onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, vis.label, e)}
                 onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
-                onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onCloseBtn(id, e); }}
+                onAuxClick={(e: React.MouseEvent) => {
+                  if (e.button !== 1) return;
+                  if (isPinned) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toast.info('这张锁着呢，先解锁再关', { id: 'tab-pinned-guard' });
+                    return;
+                  }
+                  if (canCloseThis) onCloseBtn(id, e);
+                }}
               >
                 <Link
                   to={to}
                   className="wt-link"
-                  title={`${vis.label}${shortcut}${previewNote}`}
+                  title={`${vis.label}${shortcut}${pinNote}${previewNote}`}
                   draggable={false}
                   onMouseDown={keepClick}
                   onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
@@ -981,16 +1048,27 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
                   {vis.extra}
                   {badge ? <span className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</span> : null}
                 </Link>
-                <button
-                  type="button"
-                  className="wt-x"
-                  aria-label={`关闭 ${vis.label}`}
-                  title={`关闭（${mac ? '⌥W' : 'Alt+W'}）`}
-                  onMouseDown={(e: React.MouseEvent) => e.stopPropagation()}
-                  onClick={(e: React.MouseEvent) => onCloseBtn(id, e)}
-                >
-                  <X aria-hidden="true" />
-                </button>
+                {isPinned ? (
+                  <span
+                    className="wt-lock"
+                    data-testid="wt-tab-lock-badge"
+                    aria-label={`已锁定 ${vis.label}`}
+                    title="锁着呢（右键可解锁）"
+                  >
+                    <Lock className="wt-lock-ic" aria-hidden="true" />
+                  </span>
+                ) : canCloseThis ? (
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label={`关闭 ${vis.label}`}
+                    title={`关闭（${mac ? '⌥W' : 'Alt+W'}）`}
+                    onMouseDown={(e: React.MouseEvent) => e.stopPropagation()}
+                    onClick={(e: React.MouseEvent) => onCloseBtn(id, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
             );
           })}
@@ -1049,8 +1127,12 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               canMerge,
               mergeDisabledReason: mergeDisabledTip,
               onMergeGroup: () => syncSplitUrl(mergePaneGroup(leaf.id), true),
-              canCloseOthers: Boolean(activeTab && leaf.tabs.length > 1),
+              canReopenClosed,
+              reopenTitle,
+              onReopenClosed: reopenClosedSynced,
+              canCloseOthers: Boolean(activeTab && canCloseOthersOf(tabId(activeTab))),
               onCloseOthers: () => { if (activeTab) syncSplitUrl(closeOtherTabsInGroup(leaf.id, tabId(activeTab)), true); },
+              canCloseGroup: canCloseGroupAction,
               onCloseGroup: () => syncSplitUrl(closePaneGroup(leaf.id), true),
             }}
           />
@@ -1070,6 +1152,18 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               <MoreHorizontal aria-hidden="true" />
             </MenuTrigger>
             <MenuContent align="end" side="bottom" sideOffset={4} data-testid="work-tab-menu">
+              {activeTab ? (
+                <>
+                  <MenuItem
+                    data-testid="work-tab-menu-pin"
+                    onClick={() => { togglePaneTabPinned(activeTab); }}
+                  >
+                    {activeTab.pinned ? <LockOpen aria-hidden="true" /> : <Lock aria-hidden="true" />}
+                    <span>{activeTab.pinned ? '解锁这张' : '锁定这张'}</span>
+                  </MenuItem>
+                  <MenuSeparator />
+                </>
+              ) : null}
               <MenuItem
                 disabled={!canSplitGroup}
                 hint={mac ? '⌥\\' : 'Alt+\\'}
@@ -1087,20 +1181,30 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               </MenuItem>
               <MenuSeparator />
               <MenuItem
-                disabled={!activeTab || leaf.tabs.length <= 1}
+                data-testid="work-tab-menu-reopen"
+                disabled={!canReopenClosed}
+                hint={reopenHint}
+                title={reopenTitle}
+                onClick={reopenClosedSynced}
+              >
+                <RotateCcw aria-hidden="true" />
+                <span>撤销关闭</span>
+              </MenuItem>
+              <MenuItem
+                disabled={!activeTab || !canCloseOthersOf(tabId(activeTab))}
                 onClick={() => { if (activeTab) syncSplitUrl(closeOtherTabsInGroup(leaf.id, tabId(activeTab))); }}
               >
                 <span>关闭其他标签</span>
               </MenuItem>
               <MenuItem
-                disabled={activeIdx < 0 || activeIdx >= leaf.tabs.length - 1}
+                disabled={!canCloseRightOf(activeIdx)}
                 onClick={() => { if (activeTab) syncSplitUrl(closeTabsToRightInGroup(leaf.id, tabId(activeTab))); }}
               >
                 <span>关闭右侧标签</span>
               </MenuItem>
               <MenuItem
                 tone="danger"
-                disabled={leaf.tabs.length === 0}
+                disabled={!canCloseAllTabs}
                 onClick={() => syncSplitUrl(closePaneGroup(leaf.id))}
               >
                 <span>关闭全部标签</span>
@@ -1124,6 +1228,18 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           sideOffset={2}
           data-testid="pane-tab-ctx-menu"
         >
+          {ctxTab ? (
+            <MenuItem
+              data-testid="pane-tab-ctx-pin"
+              onClick={() => {
+                togglePaneTabPinned(ctxTab);
+                setCtxMenu(null);
+              }}
+            >
+              {ctxTab.pinned ? <LockOpen aria-hidden="true" /> : <Lock aria-hidden="true" />}
+              <span>{ctxTab.pinned ? '解锁' : '锁定标签'}</span>
+            </MenuItem>
+          ) : null}
           {ctxTab?.preview ? (
             <MenuItem
               hint="双击"
@@ -1133,7 +1249,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
               }}
             >
               <Pin aria-hidden="true" />
-              <span>固定为常驻签</span>
+              <span>保持打开</span>
             </MenuItem>
           ) : null}
           <MenuItem
@@ -1159,9 +1275,23 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           </MenuItem>
           <MenuSeparator />
           <MenuItem
+            data-testid="pane-tab-ctx-reopen"
+            disabled={!canReopenClosed}
+            hint={reopenHint}
+            title={reopenTitle}
+            onClick={() => {
+              reopenClosedSynced();
+              setCtxMenu(null);
+            }}
+          >
+            <RotateCcw aria-hidden="true" />
+            <span>撤销关闭</span>
+          </MenuItem>
+          <MenuItem
+            disabled={!canCloseTab(ctxTab)}
             hint={mac ? '⌥W' : 'Alt+W'}
             onClick={() => {
-              if (ctxTabId) closeTabSynced(ctxTabId);
+              if (ctxTabId && canCloseTab(ctxTab)) closeTabSynced(ctxTabId);
               setCtxMenu(null);
             }}
           >
@@ -1169,7 +1299,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
             <span>关闭标签</span>
           </MenuItem>
           <MenuItem
-            disabled={!ctxTab || leaf.tabs.length <= 1}
+            disabled={!ctxTab || !canCloseOthersOf(ctxTabId)}
             onClick={() => {
               if (ctxTabId) syncSplitUrl(closeOtherTabsInGroup(leaf.id, ctxTabId), multiGroup);
               setCtxMenu(null);
@@ -1178,7 +1308,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
             <span>关闭其他标签</span>
           </MenuItem>
           <MenuItem
-            disabled={ctxTabIdx < 0 || ctxTabIdx >= leaf.tabs.length - 1}
+            disabled={!canCloseRightOf(ctxTabIdx)}
             onClick={() => {
               if (ctxTabId) syncSplitUrl(closeTabsToRightInGroup(leaf.id, ctxTabId), multiGroup);
               setCtxMenu(null);
@@ -1209,6 +1339,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           <MenuSeparator />
           <MenuItem
             tone="danger"
+            disabled={!canCloseGroupAction}
             onClick={() => {
               syncSplitUrl(closePaneGroup(leaf.id), multiGroup);
               setCtxMenu(null);

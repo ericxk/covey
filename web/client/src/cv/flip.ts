@@ -74,13 +74,22 @@ export function collectVisibleOffsets<E extends Measurable>(
   return out;
 }
 
-/** 位置变化里哪些要动、怎么动：纯函数，单测见 web/scripts/flip.test.mjs */
-export function moves(before: Map<Element, number>, after: Map<Element, number>, limit: number): { el: Element; dy: number | null }[] {
+/** 位置变化里哪些要动、怎么动：纯函数，单测见 web/scripts/flip.test.mjs；
+ *  scrollShift 为滚动锚定（Scroll Anchoring）在两次测量间自动补偿的 scrollTop 差值，扣减后只对真实屏幕位移起动画 */
+export function moves(
+  before: Map<Element, number>,
+  after: Map<Element, number>,
+  limit: number,
+  scrollShift = 0,
+): { el: Element; dy: number | null }[] {
   const out: { el: Element; dy: number | null }[] = [];
   for (const [el, y] of after) {
     const was: number | undefined = before.get(el);
     if (was === undefined) out.push({ el, dy: null });
-    else if (Math.abs(was - y) >= 2 && Math.abs(was - y) <= limit) out.push({ el, dy: was - y });
+    else {
+      const dy: number = was + scrollShift - y;
+      if (Math.abs(dy) >= 2 && Math.abs(dy) <= limit) out.push({ el, dy });
+    }
   }
   return out;
 }
@@ -108,21 +117,30 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
     let ioReady = false;
     let lastEls: Element[] = pick();
     let last: Map<Element, number> = collectVisibleOffsets(box, lastEls);
+    let lastScrollTop: number = box.scrollTop;
+    let lastScrollHeight: number = box.scrollHeight;
     let raf = 0;
     let animate = false;
     let cancelIdle: (() => void) | null = null;
+    // 仅在容器总高未变（纯用户滚动，非视口上方高度变化触发的浏览器滚动锚定）时同步基准 scrollTop
+    const onScroll = (): void => {
+      if (!raf && box.scrollHeight === lastScrollHeight) lastScrollTop = box.scrollTop;
+    };
+    box.addEventListener('scroll', onScroll, { passive: true });
 
     const io: IntersectionObserver | null = typeof IntersectionObserver === 'undefined'
       ? null
       : new IntersectionObserver(
           (entries: IntersectionObserverEntry[]) => {
             ioReady = true;
-            const rootTop: number | undefined = entries[0]?.rootBounds?.top;
-            const base: number | null = rootTop !== undefined ? rootTop - box.scrollTop : null;
+            // rootBounds 带上了 rootMargin（80px）偏移，不能直接拿来当容器原点；
+            // 仅在有进入视口的条目时读取一次 box.getBoundingClientRect().top，与 collectVisibleOffsets 保持同一坐标系
+            let base: number | null = null;
             for (const entry of entries) {
               if (entry.isIntersecting) {
                 visible.add(entry.target);
-                if (base !== null) last.set(entry.target, entry.boundingClientRect.top - base);
+                if (base === null) base = box.getBoundingClientRect().top - box.scrollTop;
+                last.set(entry.target, entry.boundingClientRect.top - base);
               } else {
                 visible.delete(entry.target);
                 last.delete(entry.target);
@@ -169,6 +187,8 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       lastEls = pick();
       syncObserved(lastEls);
       last = measure(lastEls);
+      lastScrollTop = box.scrollTop;
+      lastScrollHeight = box.scrollHeight;
     };
     const settle = (): void => {
       raf = 0;
@@ -191,8 +211,10 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       }
       // 批量展开（超过动画上限）不额外测量未上屏的新增节点，交给 IntersectionObserver 异步补齐可见集
       const now: Map<Element, number> = measure(els, willAnimate ? newlyObserved : undefined);
+      const nowScrollTop: number = box.scrollTop;
+      const scrollShift: number = nowScrollTop - lastScrollTop;
       if (willAnimate) {
-        for (const { el, dy } of moves(last, now, Math.max(box.clientHeight, 400) * 1.5)) {
+        for (const { el, dy } of moves(last, now, Math.max(box.clientHeight, 400) * 1.5, scrollShift)) {
           const a: Animation = dy === null
             ? el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: MS, easing: 'ease-out' })
             : el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: MS, easing: EASE });
@@ -202,6 +224,8 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       animate = false;
       lastEls = els;
       last = now;
+      lastScrollTop = nowScrollTop;
+      lastScrollHeight = box.scrollHeight;
     };
     const later = (anim: boolean): void => {
       animate = animate || anim;
@@ -214,6 +238,7 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
     });
     ro?.observe(box);
     return () => {
+      box.removeEventListener('scroll', onScroll);
       mo.disconnect();
       ro?.disconnect();
       io?.disconnect();

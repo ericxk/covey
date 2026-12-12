@@ -7,7 +7,8 @@
 import { useSyncExternalStore } from 'react';
 import { docRoutePath, isDocKeyValid, parseDocKey, parseDocRoute } from './docRoute';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc' | 'browser' | 'new';
+export type WorkTabKind = 'board' | 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc' | 'browser' | 'new';
+export const BOARD_TAB_ID = 'board';
 
 /** 内置网页标签由谁在操作：人自己点，或 Harness 的 CUA 在跑（界面上要能看见、停得下、接得过来） */
 export type BrowserControlMode = 'human' | 'cua';
@@ -37,13 +38,15 @@ export interface WorkTab {
   type: WorkTabKind;
   key: string;
   preview?: boolean;
+  /** 锁定态：靠当前窗格左侧归组，不能被关闭快捷键、鼠标中键或批量关闭误关，须先取消锁定 */
+  pinned?: boolean;
   /** 可选持久化展示标题（供产物签等冷刷新后在内存缓存清空时仍显示真实文件名） */
   title?: string;
   route?: TabRoute;
   browser?: BrowserTabMeta;
 }
 
-const TAB_KINDS: ReadonlySet<string> = new Set<WorkTabKind>(['topic', 'project', 'butler', 'activity', 'app', 'doc', 'browser', 'new']);
+const TAB_KINDS: ReadonlySet<string> = new Set<WorkTabKind>(['board', 'topic', 'project', 'butler', 'activity', 'app', 'doc', 'browser', 'new']);
 
 export function cleanTabTitle(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
@@ -102,25 +105,30 @@ export function cleanBrowserMeta(raw: unknown): BrowserTabMeta | undefined {
 export function makeWorkTab(
   type: WorkTabKind,
   key: string,
-  opts?: { preview?: boolean; title?: string; route?: TabRoute; browser?: BrowserTabMeta },
+  opts?: { preview?: boolean; pinned?: boolean; title?: string; route?: TabRoute; browser?: BrowserTabMeta },
 ): WorkTab {
+  const pinned: boolean = Boolean(opts?.pinned);
+  const preview: boolean = !pinned && Boolean(opts?.preview);
   const title: string | undefined = cleanTabTitle(opts?.title);
   const route: TabRoute | undefined = cleanTabRoute(opts?.route);
   const browser: BrowserTabMeta | undefined = type === 'browser' ? (cleanBrowserMeta(opts?.browser) ?? { url: '', controlMode: 'human' }) : undefined;
   return {
     type,
     key,
-    ...(opts?.preview ? { preview: true } : {}),
+    ...(preview ? { preview: true } : {}),
+    ...(pinned ? { pinned: true } : {}),
     ...(title ? { title } : {}),
     ...(route ? { route } : {}),
     ...(browser ? { browser } : {}),
   };
 }
 
-/** 同一张标签换上新的属性（预览态、标题、停留位置、网页信息），没给的沿用原值 */
-function retab(prev: WorkTab, patch: { preview?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta }): WorkTab {
+/** 同一张标签换上新的属性（预览态、锁定态、标题、停留位置、网页信息），没给的沿用原值 */
+function retab(prev: WorkTab, patch: { preview?: boolean; pinned?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta }): WorkTab {
+  const pinned: boolean = patch.pinned ?? Boolean(prev.pinned);
   return makeWorkTab(prev.type, prev.key, {
-    preview: patch.preview ?? prev.preview,
+    preview: pinned ? false : (patch.preview ?? prev.preview),
+    pinned,
     title: patch.title ?? prev.title,
     route: patch.route === null ? undefined : (patch.route ?? prev.route),
     browser: patch.browser ?? prev.browser,
@@ -132,9 +140,10 @@ export const LAST_WORK_KEY = 'covey.lastWorkPath.v1';
 /** 每个窗格分组最多挂几个标签（超出时挤掉最早打开的那个） */
 export const MAX_WORK_TABS = 12;
 
-export const tabId = (t: Pick<WorkTab, 'type' | 'key'>): string => `${t.type}:${t.key}`;
+export const tabId = (t: Pick<WorkTab, 'type' | 'key'>): string => (t.type === 'board' ? BOARD_TAB_ID : `${t.type}:${t.key}`);
 
 export const tabPath = (t: Pick<WorkTab, 'type' | 'key'>): string => {
+  if (t.type === 'board') return '/';
   if (t.type === 'butler') return '/butler';
   if (t.type === 'activity') return '/activity';
   if (t.type === 'new') return '/new';
@@ -159,8 +168,9 @@ function decodeSegment(raw: string): string | null {
   }
 }
 
-/** 把路径解析成可挂进工作标签的项（话题页、专项页、管家页、全部动态页、工作台应用页、文档页或内置网页）；看板、设置等不是工作标签 */
+/** 把路径解析成可挂进工作标签的项（看板、话题页、专项页、管家页、全部动态页、工作台应用页、文档页或内置网页）；设置、搜索等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
+  if (pathname === '/') return { type: 'board', key: 'board' };
   if (pathname === '/butler') return { type: 'butler', key: 'butler' };
   if (pathname === '/activity') return { type: 'activity', key: 'activity' };
   if (pathname === '/new') return { type: 'new', key: 'new' };
@@ -216,23 +226,55 @@ export function resolvePhoneBootRoute(pathname: string, search: string, hash: st
 
 /* ---------- 单个分组内一列标签的纯函数 ---------- */
 
-const isNeedHumanBrowserTab = (x: WorkTab): boolean =>
-  x.type === 'browser' && x.browser?.control === 'need_human';
-
-function dropOldestTab(next: WorkTab[], skipPreview = false): void {
-  let dropIdx: number = next.findIndex(
-    (x: WorkTab) => (!skipPreview || !x.preview) && !isNeedHumanBrowserTab(x),
-  );
-  if (dropIdx < 0 && skipPreview) {
-    dropIdx = next.findIndex((x: WorkTab) => !x.preview);
+/** 保证已锁定标签始终靠当前窗格左侧归组，组内保持原有先后顺序；已满足时原样返回原引用 */
+export function normalizePinnedOrder(tabs: readonly WorkTab[]): WorkTab[] {
+  let seenUnpinned = false;
+  let dirty = false;
+  for (const t of tabs) {
+    if (t.pinned) {
+      if (seenUnpinned) {
+        dirty = true;
+        break;
+      }
+    } else {
+      seenUnpinned = true;
+    }
   }
-  if (dropIdx < 0) {
-    dropIdx = next.findIndex((x: WorkTab) => !isNeedHumanBrowserTab(x));
-  }
-  next.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+  if (!dirty) return tabs as WorkTab[];
+  const pinned: WorkTab[] = [];
+  const rest: WorkTab[] = [];
+  for (const t of tabs) (t.pinned ? pinned : rest).push(t);
+  return [...pinned, ...rest];
 }
 
-/** 往标签列表里加入一项：已存在则保持原位置与预览态不变（若提供了新标题则顺带补全），超出上限则移除最早打开的那一项 */
+export const isNeedHumanBrowserTab = (x: WorkTab): boolean =>
+  x.type === 'browser' && x.browser?.control === 'need_human';
+
+/** 满 12 张挤签时受保护的标签：锁定签、看板签与处于「请你接手」状态的内置网页签 */
+export const isEvictionProtected = (x: WorkTab): boolean =>
+  Boolean(x.pinned) || x.type === 'board' || isNeedHumanBrowserTab(x);
+
+function evictOverflow(
+  prev: readonly WorkTab[],
+  next: WorkTab[],
+  max: number,
+  keepId?: string,
+  skipPreview = false,
+): WorkTab[] {
+  while (next.length > max) {
+    let dropIdx: number = next.findIndex(
+      (x: WorkTab) => !isEvictionProtected(x) && (!skipPreview || !x.preview) && (!keepId || tabId(x) !== keepId),
+    );
+    if (dropIdx < 0 && skipPreview) {
+      dropIdx = next.findIndex((x: WorkTab) => !isEvictionProtected(x) && (!keepId || tabId(x) !== keepId));
+    }
+    if (dropIdx < 0) return [...prev];
+    next.splice(dropIdx, 1);
+  }
+  return next;
+}
+
+/** 往标签列表里加入一项：已存在则保持原位置与预览态不变（若提供了新标题则顺带补全），超出上限则移除最早打开且未受保护的那一项 */
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
   const incomingTitle: string | undefined = cleanTabTitle(item.title);
@@ -244,9 +286,9 @@ export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MA
     next[existIdx] = retab(prev, { title: incomingTitle });
     return next;
   }
-  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
-  while (next.length > max) dropOldestTab(next);
-  return next;
+  const entry: WorkTab = makeWorkTab(item.type, item.key, { pinned: item.pinned, title: incomingTitle, route: item.route, browser: item.browser });
+  const next: WorkTab[] = normalizePinnedOrder([...tabs, entry]);
+  return evictOverflow(tabs, next, max, id);
 }
 
 /** 单击侧栏以临时预览签打开：已在栏中则保持原位和原状态；否则原地替换唯一的普通预览签（不顶掉请你接手的网页签），无预览签则追加到末尾 */
@@ -262,15 +304,14 @@ export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: num
     return next;
   }
   const next: WorkTab[] = [...tabs];
-  const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview) && !isNeedHumanBrowserTab(x));
+  const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview) && !isEvictionProtected(x));
   const entry: WorkTab = makeWorkTab(item.type, item.key, { preview: true, title: incomingTitle, route: item.route, browser: item.browser });
   if (prevIdx >= 0) {
     next[prevIdx] = entry;
     return next;
   }
   next.push(entry);
-  while (next.length > max) dropOldestTab(next, true);
-  return next;
+  return evictOverflow(tabs, next, max, id, true);
 }
 
 /** 以常驻签打开：若已在栏中且是预览签则原地转正，否则追加为常驻签 */
@@ -286,9 +327,9 @@ export function openPermanentTab(tabs: readonly WorkTab[], item: WorkTab, max: n
     next[idx] = retab(prev, { preview: false, title: nextTitle });
     return next;
   }
-  const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
-  while (next.length > max) dropOldestTab(next);
-  return next;
+  const entry: WorkTab = makeWorkTab(item.type, item.key, { pinned: item.pinned, title: incomingTitle, route: item.route, browser: item.browser });
+  const next: WorkTab[] = normalizePinnedOrder([...tabs, entry]);
+  return evictOverflow(tabs, next, max, id);
 }
 
 /** 把指定预览签原地转为常驻签（未命中或原本已常驻时返回原数组引用） */
@@ -301,11 +342,11 @@ export function promotePreviewTab(tabs: readonly WorkTab[], target: WorkTab | st
   return next;
 }
 
-/** 更新列表里某张标签的属性（停留位置以传入为准：传 null 清掉；标题、网页信息没给的沿用原值）；没变化返回原数组引用 */
+/** 更新列表里某张标签的属性（停留位置以传入为准：传 null 清掉；标题、锁定态、网页信息没给的沿用原值）；没变化返回原数组引用 */
 export function patchTab(
   tabs: readonly WorkTab[],
   id: string,
-  patch: { preview?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta },
+  patch: { preview?: boolean; pinned?: boolean; title?: string; route?: TabRoute | null; browser?: BrowserTabMeta },
 ): WorkTab[] {
   const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
   if (idx < 0) return tabs as WorkTab[];
@@ -314,13 +355,14 @@ export function patchTab(
   if (sameTab(prev, nextTab)) return tabs as WorkTab[];
   const next: WorkTab[] = [...tabs];
   next[idx] = nextTab;
-  return next;
+  return normalizePinnedOrder(next);
 }
 
 /** 两张标签的全部可见属性是否一致（持久化与订阅据此判定有没有变化） */
 export function sameTab(a: WorkTab, b: WorkTab): boolean {
   return tabId(a) === tabId(b)
     && Boolean(a.preview) === Boolean(b.preview)
+    && Boolean(a.pinned) === Boolean(b.pinned)
     && (a.title ?? '') === (b.title ?? '')
     && (a.route?.sub ?? '') === (b.route?.sub ?? '')
     && (a.route?.search ?? '') === (b.route?.search ?? '')
@@ -332,11 +374,15 @@ export function sameTab(a: WorkTab, b: WorkTab): boolean {
     && (a.browser?.connTier ?? '') === (b.browser?.connTier ?? '');
 }
 
-/** 拖拽重排标签顺序（不越界、无变化时保持原数组引用） */
+/** 拖拽重排标签顺序（已锁定与未锁定各在自己分区内换位，不越界、无变化时保持原数组引用） */
 export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: number): WorkTab[] {
   const fromIdx: number = tabs.findIndex((x: WorkTab) => tabId(x) === fromId);
   if (fromIdx < 0 || tabs.length < 2) return tabs as WorkTab[];
-  const clamped: number = Math.max(0, Math.min(tabs.length - 1, Math.round(toIdx)));
+  const pinCount: number = tabs.filter((x: WorkTab) => Boolean(x.pinned)).length;
+  const isPinned: boolean = Boolean(tabs[fromIdx].pinned);
+  const lo: number = isPinned ? 0 : pinCount;
+  const hi: number = isPinned ? Math.max(0, pinCount - 1) : tabs.length - 1;
+  const clamped: number = Math.max(lo, Math.min(hi, Math.round(toIdx)));
   if (fromIdx === clamped) return tabs as WorkTab[];
   const next: WorkTab[] = [...tabs];
   const [moved] = next.splice(fromIdx, 1);
@@ -370,9 +416,10 @@ export function isTabValid(
   browserTopicKeys?: ReadonlySet<string>,
 ): boolean {
   switch (t.type) {
-    case 'butler': return hasButler;
+    case 'board':
     case 'activity':
     case 'new': return true;
+    case 'butler': return hasButler;
     case 'browser': {
       const bound: string = t.browser?.boundTopicKey ?? '';
       if (bound) {
@@ -417,10 +464,12 @@ export function parseTabList(raw: unknown, max: number = MAX_WORK_TABS): WorkTab
     const key = o.key;
     if (typeof type !== 'string' || !TAB_KINDS.has(type) || typeof key !== 'string' || !key) continue;
     if (type === 'doc' && !parseDocKey(key)) continue;
-    const preview: boolean = Boolean(o.preview) && !hasPreview;
+    const pinned: boolean = Boolean(o.pinned);
+    const preview: boolean = !pinned && Boolean(o.preview) && !hasPreview;
     if (preview) hasPreview = true;
-    const t: WorkTab = makeWorkTab(type as WorkTabKind, key, {
+    const t: WorkTab = makeWorkTab(type as WorkTabKind, type === 'board' ? 'board' : key, {
       preview,
+      pinned,
       title: cleanTabTitle(o.title),
       route: cleanTabRoute(o.route),
       browser: cleanBrowserMeta(o.browser),
@@ -431,7 +480,7 @@ export function parseTabList(raw: unknown, max: number = MAX_WORK_TABS): WorkTab
     out.push(t);
     if (out.length >= max) break;
   }
-  return out;
+  return normalizePinnedOrder(out);
 }
 
 /** 校验并还原本地持久化的标签数组（旧版 covey.workTabs.v1 的格式） */
@@ -581,7 +630,9 @@ export interface TabShortcutKeyEvent {
 
 export type TabShortcutAction =
   | { type: 'switch'; tab: WorkTab }
-  | { type: 'close'; tab: WorkTab };
+  | { type: 'close'; tab: WorkTab }
+  | { type: 'close-locked'; tab: WorkTab }
+  | { type: 'reopen-closed' };
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
@@ -613,6 +664,12 @@ export function shouldHealStaleComposing(e: TabShortcutKeyEvent, composing: bool
   return !e.isComposing && e.keyCode !== 229;
 }
 
+/** 物理 T 键（优先按 e.code，兼容 macOS Option+Shift+T 产出的 'ˇ' 与中文输入法空闲态 keyCode=229） */
+function isKeyT(e: TabShortcutKeyEvent): boolean {
+  const code: string = e.code ?? '';
+  return code === 'KeyT' || (!code && (e.key === 't' || e.key === 'T' || e.key === 'ˇ'));
+}
+
 /**
  * 纯内存快筛当前键盘事件是否可能命中工作标签栏或分屏快捷键：
  * 日常打字与无关组合键直接跳过 isInModalOverlay 的 DOM 查询与强制同步布局。
@@ -622,17 +679,20 @@ export function mightBeWorkBarShortcut(e: TabShortcutKeyEvent, mac: boolean): bo
   const code: string = e.code ?? '';
   if (e.ctrlKey && !e.altKey && !e.metaKey) {
     if (code === 'Tab' || e.key === 'Tab') return true;
-    if (mac && !e.shiftKey) {
+    if (e.shiftKey) return isKeyT(e);
+    if (/^Digit[1-9]$/u.test(code) || /^[1-9]$/u.test(e.key)) return true;
+    if (mac) {
       return code === 'KeyW' || (!code && (e.key === 'w' || e.key === 'W' || e.key === '\u0017'));
     }
     return false;
   }
-  if (mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+  if (mac && e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.shiftKey) return isKeyT(e);
     return /^Digit[1-9]$/u.test(code) || /^[1-9]$/u.test(e.key);
   }
   if (e.altKey && !e.ctrlKey && !e.metaKey) {
     if (e.shiftKey) {
-      if (code === 'Enter' || code === 'NumpadEnter' || code === 'KeyW') return true;
+      if (code === 'Enter' || code === 'NumpadEnter' || code === 'KeyW' || isKeyT(e)) return true;
       return !mac && (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown');
     }
     if (
@@ -797,10 +857,11 @@ export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boole
 /**
  * 匹配顶部标签页快捷键（纯函数，防回归 scripts/scheme1.test.mjs）：
  * - Ctrl+Tab / Ctrl+Shift+Tab：前后循环切标签
- * - Cmd+1..9（macOS）：切第 1..8 个标签，9 跳到最后一个
+ * - Ctrl+1..9（全平台）与 Cmd+1..9（macOS）：切第 1..8 个标签，9 跳到最后一个
  * - Option/Alt+1..9（按物理键 e.code）：切第 1..8 个标签，9 跳到最后一个
  * - Option/Alt+[ 与 ]（按物理键 BracketLeft / BracketRight）：切左右相邻标签
- * - Option/Alt+W（全平台）与 Control+W（仅 macOS，按物理键 KeyW）：关闭当前打开的工作标签
+ * - Option/Alt+W（全平台）与 Control+W（仅 macOS，按物理键 KeyW）：关闭当前打开的工作标签（已锁定标签受保护，返回 close-locked）
+ * - Cmd+Shift+T（macOS）、Ctrl+Shift+T（全平台）与 Option/Alt+Shift+T（全平台备用键，避开普通浏览器宿主拦截）：恢复最近关闭的选项卡
  * 输入法真实组词期间（isComposing）一律放行不拦截，中文输入法空闲态带物理键码的快捷键正常生效。
  */
 export function matchTabShortcut(
@@ -811,8 +872,18 @@ export function matchTabShortcut(
   editing = false,
   inOverlay = false,
 ): TabShortcutAction | null {
-  if (inOverlay || isShortcutBlockedByIme(e) || !tabs.length) return null;
+  if (inOverlay || isShortcutBlockedByIme(e)) return null;
   const code: string = e.code ?? '';
+
+  // 0. 恢复最近关闭的选项卡：macOS Cmd+Shift+T、全平台 Ctrl+Shift+T 与备用键 Option/Alt+Shift+T（与 Option/Alt+W 对称）
+  const isReopenMod: boolean = e.shiftKey && (
+    (mac && e.metaKey && !e.ctrlKey && !e.altKey)
+    || (e.ctrlKey && !e.metaKey && !e.altKey)
+    || (e.altKey && !e.ctrlKey && !e.metaKey)
+  );
+  if (isReopenMod && isKeyT(e)) return { type: 'reopen-closed' };
+
+  if (!tabs.length) return null;
   const activeIdx: number = activeId ? tabs.findIndex((t: WorkTab) => tabId(t) === activeId) : -1;
 
   // 1. Ctrl+Tab / Ctrl+Shift+Tab：前后循环切换标签
@@ -825,8 +896,10 @@ export function matchTabShortcut(
     return { type: 'switch', tab: tabs[nextIdx] };
   }
 
-  // 2. macOS Cmd+1..9（非组词）：9 跳最后一个标签
-  if (mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+  // 2. Ctrl+1..9（全平台）与 macOS Cmd+1..9（非组词）：1..8 切第 1..8 张，9 跳最后一张
+  const isCtrlDigitMod: boolean = e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  const isMacCmdDigitMod: boolean = mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
+  if (isCtrlDigitMod || isMacCmdDigitMod) {
     const n: number | null = digitFromEvent(e);
     if (n !== null) {
       const target: WorkTab | undefined = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];
@@ -835,14 +908,16 @@ export function matchTabShortcut(
   }
 
   // 3. Option/Alt+W（全平台）与 Control+W（仅 macOS，非 macOS 放行给浏览器原生关标签）：
-  // 非组字态下无论焦点是否在输入框都直接关闭当前工作标签，避免在输入框里敲出 ∑
+  // 非组字态下无论焦点是否在输入框都拦截，避免在输入框里敲出 ∑；已锁定选项卡禁止关闭并返回 close-locked
   const isAltCloseMod: boolean = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
   const isMacCtrlCloseMod: boolean = mac && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   if (isAltCloseMod || isMacCtrlCloseMod) {
     const isCloseKey: boolean = code === 'KeyW'
       || (!code && (e.key === 'w' || e.key === 'W' || (isAltCloseMod && e.key === '∑') || (isMacCtrlCloseMod && e.key === '\u0017')));
     if (isCloseKey) {
-      return activeIdx >= 0 ? { type: 'close', tab: tabs[activeIdx] } : null;
+      if (activeIdx < 0) return null;
+      const cur: WorkTab = tabs[activeIdx];
+      return cur.pinned ? { type: 'close-locked', tab: cur } : { type: 'close', tab: cur };
     }
   }
 
@@ -866,11 +941,11 @@ export function matchTabShortcut(
   return null;
 }
 
-/** 悬停 title 上的快捷键提示（macOS 显示 ⌥1 / ⌥9，其他平台显示 Alt+1 / Alt+9） */
+/** 悬停 title 上的快捷键提示（显示 Ctrl+1..9 与 ⌥ / Alt+1..9） */
 export function tabShortcutHint(idx: number, total: number, mac: boolean): string {
   const mod: string = mac ? '⌥' : 'Alt+';
-  if (idx < 8) return `（${mod}${idx + 1}）`;
-  if (idx === total - 1) return `（${mod}9）`;
+  if (idx < 8) return `（Ctrl+${idx + 1} / ${mod}${idx + 1}）`;
+  if (idx === total - 1) return `（Ctrl+9 / ${mod}9）`;
   return '';
 }
 

@@ -42,7 +42,7 @@ import { questionAutoAdvance } from './autonomy';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
-import { useFlip } from './flip';
+import { holdStill, useFlip } from './flip';
 import { computeMobileBoardCounts } from './mobileLobby';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { topicPath } from './topicsList';
@@ -170,6 +170,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const quickLocked: boolean = quickOp.busy || quickOp.phase === 'done' || quickOp.phase === 'timeout';
   const answer = (label: string): void => {
     if (!q || !item) return;
+    holdStill(450);
     void quickOp.run({ op_id: newOpId(), kind: 'answer', topic_key: t.key, payload: { token: q.token, answers: { [item.id]: label }, note: '' } });
   };
   const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
@@ -607,7 +608,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; delivery: 
               type="button"
               className="btn sm nb-right nb-mseen-btn"
               data-testid="board-mark-seen"
-              onClick={(e: React.MouseEvent) => { e.stopPropagation(); setSeen(true); sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: t.key, payload: {} }); }}
+              onClick={(e: React.MouseEvent) => { e.stopPropagation(); holdStill(450); setSeen(true); sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: t.key, payload: {} }); }}
             >
               记为看过
             </button>
@@ -644,7 +645,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; delivery: 
             type="button"
             className="btn sm nb-right"
             data-testid="board-mark-seen"
-            onClick={(e: React.MouseEvent) => { e.stopPropagation(); setSeen(true); sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: t.key, payload: {} }); }}
+            onClick={(e: React.MouseEvent) => { e.stopPropagation(); holdStill(450); setSeen(true); sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: t.key, payload: {} }); }}
           >
             记为看过
           </button>
@@ -799,8 +800,9 @@ const Board: React.FC = () => {
   const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
-  // 手机与保活隐藏态不做 FLIP，避免后台切走后仍全量测量布局
-  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow', desktop && paneActive);
+  // 手机与保活隐藏态不做 FLIP，避免后台切走后仍全量测量布局；
+  // 右栏（.nb-col-side）桌面端是 position: sticky，由 flipRail 单独管，不能塞进滚动容器 flipMain，否则滚下后点击会按 scrollTop 误算位移把右栏甩飞
+  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh', desktop && paneActive);
   const flipRail = useFlip<HTMLElement>('.br-card, .br-drow', desktop && paneActive);
   const computed = useMemo(() => {
     if (!snap) return null;

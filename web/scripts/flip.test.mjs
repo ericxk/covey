@@ -98,3 +98,20 @@ test('useFlip 去掉 characterData 监听且仅测量视口内元素，不击穿
   assert.deepEqual([...fallback.keys()], [eIn1, eIn2], '兜底路径只收录视口内元素');
   assert.equal(measured.includes('below2'), false, '越过视口底部后应提前终止后续元素测量');
 });
+
+test('看板多点防飘移守卫：flip.ts 统一坐标系原点、Board.tsx 去除右栏双监听并静默按钮点击、GlideMenu 仅键盘聚焦留框', async () => {
+  const { readFileSync } = await import('node:fs');
+  const flipSrc = readFileSync(new URL('../client/src/cv/flip.ts', import.meta.url), 'utf8');
+  const boardSrc = readFileSync(new URL('../client/src/cv/Board.tsx', import.meta.url), 'utf8');
+  const motionSrc = readFileSync(new URL('../client/src/components/ui/motion.tsx', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(flipSrc, /rootBounds\?\.top/u, 'IntersectionObserver 不得把带 rootMargin 偏移的 rootBounds.top 当作容器原点');
+  assert.match(flipSrc, /box\.getBoundingClientRect\(\)\.top - box\.scrollTop/u, 'IO 与 collectVisibleOffsets 须使用同一容器坐标原点');
+  assert.doesNotMatch(boardSrc, /useFlip\(mainRef,\s*'[^']*\.br-card/u, 'flipMain 不得重复监听右侧栏 .br-card/.br-drow');
+  assert.match(boardSrc, /holdStill\(450\)/u, '看板按钮操作须在 300ms 切换门闸期间静默 FLIP 防误滑');
+  assert.match(motionSrc, /:focus-visible/u, 'GlideMenu 离开时仅键盘 focus-visible 保留滑框，鼠标点击不残影');
+  // 浏览器滚动锚定补偿 scrollShift=+44 时：视口内未真实移动的卡片 dy=0 不起动画，下方真实上移 60px 的行精准滑 +60px
+  const beforeAnchor = new Map([[a, 197], [b, 621]]);
+  const afterAnchor = new Map([[a, 241], [b, 605]]);
+  assert.deepEqual(moves(beforeAnchor, afterAnchor, 1000, 44), [{ el: b, dy: 60 }]);
+});
