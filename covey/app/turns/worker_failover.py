@@ -21,7 +21,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from covey.app import availability
-from covey.app.binding import STALE_CARD, switch_topic
+from covey.app.binding import STALE_CARD, busy_reason, switch_topic
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
 from covey.app.turns import auto_retry, policy_retry, quota_failure
@@ -114,7 +114,8 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
     outbox's tick claimed meanwhile is refused by the queued turn), then the turn queued on the backup model with a chain of
     retries of its own (TaskControls.requeue ``model_override``)."""
     state, chat, topic_id = Path(state_dir), str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
-    found = topics.target(state, topic_id, chat)
+    # As 换配置 reads it: a topic whose Harness was turned off since its turn failed moves too (``app`` None then).
+    found = topics.switch_target(state, topic_id, chat)
     if found is None:
         return None, "这个话题现在找不到了，没有换模型。"
     app, ctx, topic = found
@@ -258,6 +259,9 @@ def restore(topics, state_dir, topic_id, chat, sync=None) -> str:
     origin = move["from"]
     if origin["harness"] not in topics.apps:
         raise ValueError("原模型的 Harness 现在没启用，切不回去；可以在换配置里选别的模型。")
+    reason = busy_reason(topics, ctx, chat, "切回原模型")  # switch_topic checks it again under the lock, as 确认更换.
+    if reason:
+        raise ValueError(reason)
     form = {"harness_id": topic["harness_id"], "binding_revision": topic.get("binding_revision", 1), "job_id": None}
     switch_topic(topics, ctx, chat, form, origin["harness"], origin["model"], origin["effort"], origin.get("work_mode", ""))
     _tell_page(topics, state, topic_id, sync)

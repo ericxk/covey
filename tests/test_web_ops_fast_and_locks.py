@@ -9,7 +9,9 @@ from unittest import mock
 
 from covey.app import card_lanes
 from covey.app.web import web_collect, web_ops, web_sync as app_web
+from covey.cards import settings_rows
 from covey.core import board_read, topic_pins, web_sync
+from covey.core import worker_failover as worker_rules
 from covey.core.state import write_json
 from covey.core.topics import set_topic_title, topic_file
 from test_web_sync import CHAT, T0, TOPIC, WebCase
@@ -78,6 +80,48 @@ class FastPushAndLightPatchTest(WebCase):
             any(it["type"] == "topic" and it["key"] == new_topic for it in ack_items),
             f"launch ack must carry the newly opened topic item, got {ack_items}",
         )
+
+    def test_restore_to_the_original_model_pushes_its_topic_with_the_ack_with_or_without_its_topic_key(self):
+        """切回原模型 is a settings row naming its topic in ``option``: the topic's bar goes with the ack, not a full pass later."""
+        self.topic(lines=())
+        tfile = topic_file(self.state, TOPIC)
+        moved = {**json.loads(tfile.read_text()), "harness_id": "codex", "model": "codex-model",
+                 "worker_failover": worker_rules.mark({"harness_id": "claude", "model": "opus"},
+                                                      {"harness_id": "codex", "model": "codex-model"},
+                                                      "quota_exhausted", automatic=True, job_id=7, now=T0)}
+        self.web.writes_acks = True
+        self.sync.ack_items = True
+        payload = {"what": "row", "kind": settings_rows.WORKER_BACKUP_RESTORE, "option": TOPIC}
+
+        def restore(row):
+            back = {key: value for key, value in moved.items() if key != "worker_failover"}
+            write_json(tfile, {**back, "harness_id": "claude", "model": "opus"})
+            return "done", "已切回原模型 Claude Code · Opus，下一条消息起生效。"
+
+        for seq, topic_key in ((1, ""), (2, TOPIC)):
+            write_json(tfile, moved)
+            self.sync.push_once(T0 + seq * 100)
+            self.assertIn("worker_failover", self.sync.topic_items[TOPIC]["data"])
+            self.assertEqual(self.sync.ops.chat_for(self.state, CHAT, "settings", {"topic_key": topic_key}), CHAT)
+            touched = []
+            self.web.outbox.append({"seq": seq, "op_id": f"op-restore-{seq}", "kind": "settings", "topic_key": topic_key,
+                                    "project_key": "", "payload": payload})
+            with mock.patch.object(self.sync.ops, "run", side_effect=restore), \
+                    mock.patch.object(web_collect.Collector, "build", side_effect=AssertionError("a light patch")), \
+                    mock.patch.object(self.sync, "touch_soon", side_effect=touched.append):
+                self.assertEqual(self.sync.inbox_once(), 1)
+            ack_items = [it for it in self.web.ack_items[-1] if it["type"] == "topic"]
+            self.assertEqual([it["key"] for it in ack_items], [TOPIC], topic_key)
+            self.assertNotIn("worker_failover", ack_items[0]["data"])
+            self.assertEqual((ack_items[0]["data"]["harness"], ack_items[0]["data"]["model"]), ("claude", "opus"))
+            self.assertEqual(touched, [[TOPIC]])
+
+        failed = {**payload, "option": "0" * 16}  # One that did not go through pushes nothing of a topic.
+        self.web.outbox.append({"seq": 3, "op_id": "op-restore-3", "kind": "settings", "topic_key": "", "project_key": "",
+                                "payload": failed})
+        with mock.patch.object(self.sync.ops, "run", return_value=("failed", "没有这个话题")), \
+                mock.patch.object(self.sync, "patch_topic", side_effect=AssertionError("nothing to patch")):
+            self.assertEqual(self.sync.inbox_once(), 1)
 
     def test_touch_soon_starts_before_ack_http(self):
         self.topic(lines=())

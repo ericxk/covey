@@ -57,6 +57,8 @@ from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
+from covey.app.turns import worker_failover
+from covey.cards.settings_rows import WORKER_BACKUP_RESTORE
 from covey.core import avatars, board_read, file_cache, model_names, notes, projects, spaces, store, topic_gist, topic_pins, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.topics import topic_file
@@ -2704,6 +2706,13 @@ class WebSync:
                         self.bundle_local.bundle = None
             elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
+                payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+                # 切回原模型 is a settings row whose option is the topic it rebinds (app/web/web_settings.py apply_worker), sent
+                # with or without that topic_key: pushed with the ack as a switch is, or the bar stays until the next full pass.
+                restored = (str(payload.get("option") or "") if kind == "settings" and state == "done"
+                            and payload.get("kind") == WORKER_BACKUP_RESTORE else "")
+                if restored and restored not in touched:
+                    touched.append(restored)
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.
                     touched.append(opened)
@@ -2735,6 +2744,8 @@ class WebSync:
                             self.patch_topic(opened, kind)
                         if kind in PATCHES and state == "done" and row.get("topic_key"):
                             self.patch_topic(str(row["topic_key"]), kind)
+                        if restored:
+                            self.patch_topic(restored, "switch")  # Its binding and bar as topic.json now says (a light patch).
                         touched_pids = self.ops.pop_touched_projects(op_id)
                         if state == "done" and touched_pids and (kind in PROJECT_PATCHES or kind == "say"):
                             self.patch_projects(touched_pids, kind)
@@ -2982,6 +2993,12 @@ class WebSync:
                     cfg = web_switch.topic_config(data, menu)
                     if cfg:
                         body["config"] = cfg
+                # Any switch ends a move to the 备用池's backup model, 切回原模型 too (app/binding.py switch_topic): the bar goes.
+                moved = worker_failover.page_status(data) if plain else None
+                if moved:
+                    body["worker_failover"] = moved
+                else:
+                    body.pop("worker_failover", None)
         except Exception as exc:  # noqa: BLE001 - fall back to full build on any unexpected metadata shape
             self.runtime.log(f"web sync light topic patch fell back ({kind}): {type(exc).__name__}")
             return None

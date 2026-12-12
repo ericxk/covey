@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -18,7 +19,9 @@ from covey.app.binding import STALE_CARD
 from covey.app.launch import switch_handoff
 from covey.app.turns import auto_retry
 from covey.app.turns import worker_failover as moves
-from covey.app.web import web_turns
+from covey.app.butler.butler_env import ButlerEnv
+from covey.app.web import web_collect, web_settings, web_turns
+from covey.app.web.web_ops import Ops
 from covey.cards import settings_rows
 from covey.cards.recovery import BACKUP_KIND, BACKUP_LABEL, NOTE_ID
 from covey.core import butler_settings
@@ -325,6 +328,10 @@ class RefusalAndCardsTest(WorkerFailoverCase):
         self.assertEqual(kinds[:2], [BACKUP_KIND, "bridge_job_retry"])
         fail = web_turns.failure_of(record, self.ctx.state_dir)
         self.assertEqual((fail["backup"]["harness"], fail["backup"]["action"]), ("claude", web_turns.BACKUP))
+        # Named as the topic's bar and the pool's rules name it, its budget and a provider's route too (moves.label_of).
+        self.assertEqual(fail["backup"]["label"], "Claude Code · Model（high）")
+        self.pool(SAME_ENGINE)
+        self.assertEqual(web_turns.failure_of(record, self.ctx.state_dir)["backup"]["label"], "Codex · flux/Codex Model")
         self.assertNotIn(web_turns.BACKUP, fail["actions"])  # A page that does not know it draws nothing new.
         self.assertNotIn("backup", web_turns.failure_of(record))
 
@@ -350,7 +357,7 @@ class RefusalAndCardsTest(WorkerFailoverCase):
         self.assertTrue(self.after(job))
         [went] = self.queued()
         self.app.runtime.jobs.by_id.clear()
-        with self.assertRaisesRegex(ValueError, "还有任务在排队或执行"):  # Not while the turn on the backup is at work.
+        with self.assertRaisesRegex(ValueError, "还有任务在排队或执行.*再切回原模型$"):  # Not while the turn on the backup is at work.
             moves.restore(self.app.topics, self.ctx.state_dir, self.source.topic_id, "chat")
         upsert_job_record(self.ctx.state_dir, find_job_record(self.ctx.state_dir, went.message_id)["key"], status="done")
         said = moves.restore(self.app.topics, self.ctx.state_dir, self.source.topic_id, "chat")
@@ -361,6 +368,46 @@ class RefusalAndCardsTest(WorkerFailoverCase):
         self.assertIsNone(moves.page_status(topic))
         with self.assertRaisesRegex(ValueError, "没在用备用模型"):
             moves.restore(self.app.topics, self.ctx.state_dir, self.source.topic_id, "chat")
+
+    def test_the_page_moves_a_turn_whose_harness_was_turned_off_since_onto_its_backup(self):
+        self.pool(TO_CLAUDE)
+        _, record = self.failed(code="quota_exhausted")
+        self.assertIn("backup", web_turns.failure_of(record, self.ctx.state_dir))  # The page draws the button: it must work.
+        env = ButlerEnv(runtime=self.app.runtime, topics=self.app.topics, messenger=self.app.messenger, voice=self.app.voice,
+                        state_dir=self.ctx.state_dir, profile=self.ctx.profile, settings=self.app.butler_env.settings)
+        ops = Ops(env)
+        row = {"topic_key": self.source.topic_id, "op_id": "op-backup"}
+        with mock.patch.dict(self.app.topics.apps, clear=False) as apps:
+            del apps["codex"]
+            with self.assertRaisesRegex(ValueError, "Harness 现在不可用"):  # 检查并继续 still needs the turn's own Harness.
+                ops.recover(self.ctx.state_dir, "chat", row, {"job_id": "2", "action": "continue"})
+            said = ops.recover(self.ctx.state_dir, "chat", row, {"job_id": "2", "action": web_turns.BACKUP})
+            self.assertRegex(said, r"已切到备用模型 Claude Code · Model 接着做（任务 #\d+）")
+            self.assertEqual(self.topic()["harness_id"], "claude")
+            self.assertEqual([(job.harness_id, job.model) for job in self.queued()], [("claude", "claude-model")])
+
+    def test_a_stopped_turn_is_built_again_once_the_pool_changes_what_it_offers(self):
+        """The page's ``failure.backup`` follows the pool: its topic's inputs move with what the pool offers it, and only then."""
+        _, record = self.failed(code="rate_limited")
+        state = Path(self.ctx.state_dir)
+        collector = web_collect.Collector(SimpleNamespace(state_dir=state))
+
+        def inputs():
+            collector.look_inputs(state, "chat")
+            return collector.inputs(state, "chat", self.source.topic_id, [record])
+
+        off = inputs()
+        butler_settings.update(state, digest_times="08:30")  # Another setting builds nothing again.
+        self.assertEqual(inputs(), off)
+        self.pool(TO_CLAUDE)
+        on = inputs()
+        self.assertNotEqual(on, off)
+        self.pool(TO_CLAUDE, SAME_ENGINE)  # A rule that does not change what it offers.
+        self.assertEqual(inputs(), on)
+        self.pool(SAME_ENGINE)
+        self.assertNotIn(on, (inputs(), off))
+        self.pool(SAME_ENGINE, enabled=False)
+        self.assertEqual(inputs(), off)
 
 
 class PoolSettingsPageTest(web_base.SettingsCase):
@@ -390,6 +437,16 @@ class PoolSettingsPageTest(web_base.SettingsCase):
         self.assertEqual(butler_settings.load(self.ctx.state_dir).worker_failover.rules, (TO_CLAUDE,))
         state, words = self.op(what="row", kind=settings_rows.WORKER_BACKUP_RESTORE, option="0" * 16)
         self.assertEqual((state, words), ("failed", "没有这个话题"))
+
+    def test_the_budget_the_page_offers_a_model_without_levels_is_saved_as_its_own_default(self):
+        """模型自动管理 ('default', core/menu_choice.py plain_budgets) is the one budget of a model without levels."""
+        rule = [{"from": {"harness": "codex", "model": ""}, "to": {"harness": "claude", "model": "claude-model", "effort": "default"}}]
+        no_levels = SimpleNamespace(levels=(), runs=lambda effort: effort)
+        with mock.patch.object(web_settings.budgets, "of", return_value=no_levels):
+            self.assertEqual(self.op(what="row", kind=settings_rows.WORKER_BACKUP_RULES, option=json.dumps(rule))[0], "done")
+        saved = butler_settings.load(self.ctx.state_dir).worker_failover.rules
+        self.assertEqual(saved, (WorkerRule(WorkerRoute("codex"), WorkerRoute("claude", "claude-model", "")),))
+        self.assertEqual(self.snap()["config"]["worker_failover"]["rules"][0]["to"]["label"], "Claude Code · Model")
 
 
 if __name__ == "__main__":

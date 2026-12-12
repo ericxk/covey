@@ -28,7 +28,8 @@ from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
-from covey.core import owner_send as owner_send_records
+from covey.core import butler_settings, owner_send as owner_send_records
+from covey.core import worker_failover as pool_rules
 from covey.core import topic_pins
 from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
@@ -1166,6 +1167,8 @@ class Collector:
         self._worktree_prefix = None  # Cached web_switch._worktree_prefix() for the current look.
         self._mem_words_sig = None  # Cached memory_words invalidation stamp for the current look.
         self._owner_send_on = None  # Cached owner_send.enabled() for the current look.
+        # The 干活话题备用池 as main-thread.json says it (``look_inputs``) and that file's stamp when it was read.
+        self.pool, self._pool_stamp = butler_settings.WorkerFailover(), None
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
         self.fetched = {}
         # The topics a full pass left off the page (older than TOPIC_DAYS, not pinned nor fetched): topic id -> its last job's time,
@@ -1698,7 +1701,8 @@ class Collector:
     def look_inputs(self, state, chat=None) -> None:
         """What this look of the pass reads once for every topic's ``inputs``: the switches a build reads and the model menu (its share,
         ``look_rev``), the 到点回来看 by topic and the 代发 drafts by topic (``folder``: each folder listed again only when it changed),
-        and ``chat``'s 置顶 (core/topic_pins.py: one small file; without ``chat``, as the last look read them)."""
+        the 干活话题备用池 (``pool``: main-thread.json read again only when it changed) and ``chat``'s 置顶 (core/topic_pins.py: one
+        small file; without ``chat``, as the last look read them)."""
         if chat is not None:
             self.pinned = topic_pins.read(state, chat)
             for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
@@ -1725,6 +1729,9 @@ class Collector:
         self.bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send_on else {}
         self._later_ready = True
+        pool_stamp = file_stamp(butler_settings.path(state))  # Read again only when main-thread.json changed.
+        if pool_stamp != self._pool_stamp:
+            self.pool, self._pool_stamp = butler_settings.load(state).worker_failover, pool_stamp
         self.butler_answers = self.read_butler_answers(state)
         # Where topics' commits are (结果收件箱的层, core/delivery_state.py): measured in a thread of its own when due; a topic's
         # ``inputs`` read the last measure, so one whose commits moved is built again.
@@ -1901,6 +1908,9 @@ class Collector:
             self.look_rev,
             self._scope_rev(chat),
             self.delivery_print(state, chat, topic, records),
+            # What the 备用池 offers its stopped turns (web_turns.failure_of ``backup``): turned on or off, or a rule changed,
+            # such a topic is built again by the next pass, not REBUILD_SECONDS on; a change of any other setting builds none.
+            tuple(filter(None, (pool_rules.offer(self.pool, record) for record in records))),
         )
 
     def hot_inputs(self, state, chat, topic, records):

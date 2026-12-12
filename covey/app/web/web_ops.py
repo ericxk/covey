@@ -1596,6 +1596,10 @@ class Ops:
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
         if record is None:
             raise ValueError(f"这个话题里没有任务 #{job_id}")
+        # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does: it runs on the backup's Harness,
+        # so the one the turn ran on need not be enabled any more.
+        if action == BACKUP:
+            return self.recover_backup(state, record, data)
         app = getattr(self.env.topics, "apps", {}).get(record.get("backend"))
         if app is None:
             raise ValueError("这个任务的 Harness 现在不可用")
@@ -1619,8 +1623,6 @@ class Ops:
             if after.get("auto_retry_state") != "cancelled":
                 raise ValueError("自动重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
             return "已停止自动重试；要接着做时点「检查并继续」"
-        if action == BACKUP:  # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does.
-            return self.recover_backup(state, record, data)
         offered = (failure.failure_view(record) or {}).get("actions") or []
         if action in (failure.CONTINUE, failure.RETRY):
             if record.get("retried_by"):  # 检查并继续 on its card, an automatic retry or another click went first.

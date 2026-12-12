@@ -1378,8 +1378,7 @@ class WebSettings:
             if rules is None:
                 raise ValueError(f"规则不对：最多 {butler_settings.WORKER_RULES_MAX} 条，每条写原模型的 Harness（模型可空，空是这个 "
                                  "Harness 的所有模型）和备用模型的 Harness、模型，两边不能是同一个")
-            self.check_worker_rules(ctx, rules)
-            field = {"rules": rules}
+            field = {"rules": self.check_worker_rules(ctx, rules)}
         elif option in ("on", "off"):
             field = {"enabled" if kind == settings_rows.WORKER_BACKUP else "on_refusal": option == "on"}
         else:
@@ -1394,10 +1393,13 @@ class WebSettings:
             raise ValueError(butler_settings.UNREADABLE) from None
         return "没有变化" if after is None else "已保存，下一次失败起按新的备用池处理"
 
-    def check_worker_rules(self, ctx, rules) -> None:
-        """ValueError when a rule names a Harness not enabled here, or its target is no model on the menu or asks a budget
-        that model does not offer."""
+    def check_worker_rules(self, ctx, rules) -> tuple:
+        """``rules`` as they are saved: a target's budget 'default' (模型自动管理, all the page offers for a model without levels,
+        core/menu_choice.py plain_budgets) is the model's own default, '' (as menu_choice.budget_effort reads it). ValueError
+        when a rule names a Harness not enabled here, or its target is no model on the menu or asks a budget that model does
+        not offer."""
         apps, choices = self.apps(), self.choices(ctx)
+        saved = []
         for number, rule in enumerate(rules, 1):
             for side in (rule.source, rule.target):
                 if side.harness not in apps:
@@ -1405,8 +1407,11 @@ class WebSettings:
             entry = entry_of(choices, rule.target.harness, rule.target.model)
             if entry is None:
                 raise ValueError(f"第 {number} 条规则的备用模型 {rule.target.model} 不在模型目录里")
-            if rule.target.effort and rule.target.effort not in budgets.of(entry).levels:
-                raise ValueError(f"第 {number} 条规则的备用模型不支持思考预算 {rule.target.effort}")
+            effort = "" if rule.target.effort == "default" else rule.target.effort
+            if effort and effort not in budgets.of(entry).levels:
+                raise ValueError(f"第 {number} 条规则的备用模型不支持思考预算 {effort}")
+            saved.append(dataclasses.replace(rule, target=dataclasses.replace(rule.target, effort=effort)))
+        return tuple(saved)
 
     def nodes(self, ctx) -> dict:
         """设备: app/web/web_panels.py ``nodes_tab`` (adding a node needs the gateway, which listens only with COVEY_NODE_LISTEN)."""

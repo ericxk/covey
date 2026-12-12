@@ -40,7 +40,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry, policy_retry
+from covey.app.turns import auto_retry, policy_retry, worker_failover
 from covey.cards import facts
 from covey.core import criteria, failure
 from covey.core import worker_failover as pool_rules
@@ -546,8 +546,8 @@ def failure_of(record, state_dir=None) -> dict | None:
     found = (pool_rules.offered(state_dir, record) if state_dir is not None and not policy_retry.pending(record)
              and failure.failure_code(record) in pool_rules.LIMITS + pool_rules.REFUSALS else None)
     if found is not None:
-        out["backup"] = {**pool_rules.triple(found), "label": pool_rules.route_words(found.harness, found.model),
-                         "action": BACKUP}
+        route = pool_rules.triple(found)  # Named as the topic's bar and the pool's rules name it: its budget too.
+        out["backup"] = {**route, "label": worker_failover.label_of(route), "action": BACKUP}
     return out
 
 
