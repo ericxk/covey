@@ -259,6 +259,11 @@ class Sources(unittest.TestCase):
 
     def test_the_thread_always_runs_and_wanted_says_whether_there_is_anything_to_read(self):
         # Always: a plugin with a quota source installed while the Bridge runs is read at once (``wake``), no restart.
+        # Codex reads its own sign-in (core/gates.py QUOTA_SOURCE): something to read wherever its Harness is.
+        self.assertTrue(quota_watch.wanted())
+        no_sign_in = mock.patch.object(quota_watch, "declared", return_value=frozenset())
+        no_sign_in.start()
+        self.addCleanup(no_sign_in.stop)
         self.assertFalse(quota_watch.wanted())
         self.assertEqual([name for name, _run in quota_watch.QuotaWatch(SimpleNamespace(log=print)).threads()], ["quota"])
         gateway = quota_sources.Source("gateway-acme", "gateway", url="https://gw.example.com/covey/quota", key="fake")

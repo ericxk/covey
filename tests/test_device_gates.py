@@ -57,8 +57,9 @@ DOC = {"schema": 1, "control_dir": "/dev/shm/covey-ssh-gates",
                             "spaces": ["owner_private"]}}}
 REMOVED = {"native_fork", "compaction", "session_files", "rewind", "bridge_tools", "consult",
            "ask_once"}  # ask_once: Codex's and agy's one question runs in a home and a directory of this machine.
-# Its run handle stops none of the device's commands from here, and its session's files are the device's.
-REMOVED_PROVIDES = {"stop_command", "subagent_report", "fork_at", "session_digest", "compact_session"}
+# Its run handle stops none of the device's commands from here, and its session's files are the device's; the quota
+# source reads this machine's sign-in.
+REMOVED_PROVIDES = {"stop_command", "subagent_report", "fork_at", "session_digest", "compact_session", "quota_source"}
 
 
 def checkpoint_text(**fields):

@@ -784,6 +784,7 @@
 | `backends/codex/gateway.py` | A model gateway's OpenAI Responses models inside the regular Codex Harness |
 | `backends/codex/handoff.py` | A handoff summary from a Codex thread the topic is leaving, as backends/claude/handoff.py writes Claude Code's |
 | `backends/codex/judge.py` | One question to Codex and nothing else: the background model's questions when they go to Codex |
+| `backends/codex/quota.py` | Codex 的额度: the 5-hour and weekly limits of the ChatGPT account this machine's Codex signed in with, read off … |
 | `backends/codex/rpc.py` | The Codex App Server process and its JSON-RPC over stdio (AppServer) |
 | `backends/codex/sessions.py` | Codex rollout session store for the Lark bridge |
 | `backends/codex/turn.py` | One Codex turn read to its end (read_turn) |
@@ -807,5 +808,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_codex_quota.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

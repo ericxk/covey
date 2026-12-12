@@ -64,7 +64,8 @@ MODES = {"codex": {"question_mode": gates.PAUSED, "images": (0, 0)}, "agy": {"st
 # The backend attribute each optional method is (``provides``); stop_command is its run handle's.
 METHODS = {gates.HANDOFF_SUMMARY: "handoff_summary", gates.SESSION_DIGEST: "session_digest",
            gates.SUBAGENT_REPORT: "subagent_report", gates.FORK_AT: "rewind_point", gates.COMPACT_SESSION: "compact_session",
-           gates.ONE_SHOT: "one_shot", gates.ACCOUNT_POOL: "account_pool", gates.ASK_READY: "ask_ready"}
+           gates.ONE_SHOT: "one_shot", gates.ACCOUNT_POOL: "account_pool", gates.ASK_READY: "ask_ready",
+           gates.QUOTA_SOURCE: "quota_source"}
 
 
 def caps(name, ctx=HERE):

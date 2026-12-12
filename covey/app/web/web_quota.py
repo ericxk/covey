@@ -21,7 +21,8 @@
   (app/panels/quota_notice.py); ``relogin`` lists the accounts that need a sign-in again. A source that is not agy and not a gateway
   has ``expand`` (the page opens it): an account needs a sign-in or has nothing left. ``pooled`` false (the snapshot's: each
   account its own quota, a model's daily one, none standing in for another) always opens, and the page sums nothing up.
-- ``Refresher.ask``: the page's 刷新. The Bridge reads every source at once (core/quota_sources.py ``refresh`` with ``force``) and
+- ``Refresher.ask``: the page's 刷新. The Bridge reads every source at once (core/quota_sources.py ``refresh`` with ``force``; an
+  enabled Harness's own sign-in among them, app/account_pools.py ``sources``) and
   asks agy's /usage of every account (backends/agy/accounts.py ``probe_accounts``, which is the one thing that asks a spare account)
   in a thread of its own, so the operation does not wait for it; at most one a COOLDOWN (a second click only says it just did).
 """
@@ -244,11 +245,13 @@ def agy_command(apps) -> list:
 
 
 class Refresher:
-    """The page's 刷新 (see the module docstring). ``command()``: agy's command ([] without it); ``log(line)``."""
+    """The page's 刷新 (see the module docstring). ``command()``: agy's command ([] without it); ``apps()``: the Bridge's
+    apps by Harness, whose sign-in to read; ``log(line)``."""
 
     def __init__(self, state_dir, command=lambda: [], log=lambda text: None, environ=None, clock_=time.time,
-                 pushed=lambda: None, limit=None) -> None:
+                 pushed=lambda: None, limit=None, apps=lambda: {}) -> None:
         self.state_dir, self.command, self.log, self.environ, self.clock = state_dir, command, log, environ, clock_
+        self.apps = apps
         self.pushed = pushed  # Pushes the page's item now (app/web/web_sync.py push_quota), not at the pass thread's next step.
         self.limit = REFRESH_LIMIT if limit is None else limit
         self.lock = threading.Lock()
@@ -284,7 +287,7 @@ class Refresher:
         environ = os.environ if self.environ is None else self.environ
 
         def sources():
-            found, _problem = quota_sources.sources(environ)
+            found, _problem = account_pools.sources(self.apps(), environ)
             quota_sources.refresh(self.state_dir, found, force=True)
 
         def agy():

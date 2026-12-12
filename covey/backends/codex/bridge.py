@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import shlex
+import sys
 from typing import Any
 
 from covey.core import env as cenv, gates, home
@@ -99,8 +100,18 @@ class CodexBackend(BackendRuntime):
                                               system_rules=gates.START,
                                               # Its turn's localImage items (backends/codex/appserver.py), no limit known.
                                               images=(0, 0),
-                                              # backends/codex/handoff.py
-                                              provides=frozenset({gates.HANDOFF_SUMMARY})), ctx)
+                                              # backends/codex/handoff.py; quota_source: backends/codex/quota.py
+                                              provides=frozenset({gates.HANDOFF_SUMMARY, gates.QUOTA_SOURCE})), ctx)
+
+    @staticmethod
+    def quota_source(command):
+        """The signed-in account's 5-hour and weekly limits as a quota source (app/account_pools.py ``sources``): the
+        command bin/covey_codex_quota.py with ``command`` (the Codex command the turns run), read like any other."""
+        from covey.backends.codex.quota import SOURCE_TIMEOUT, TITLE
+        from covey.core.paths import entry_script
+        from covey.core.quota_sources import Source
+        return Source("codex", "command", argv=(sys.executable, "-B", str(entry_script("covey_codex_quota.py")), *command),
+                      timeout=SOURCE_TIMEOUT, title=TITLE)
 
     def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):
         """One question to Codex and nothing else (backends/codex/judge.py): the answer's text, or AskFailed. ``follow``:

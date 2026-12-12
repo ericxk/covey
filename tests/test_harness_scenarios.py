@@ -1185,6 +1185,7 @@ PROOFS = {
     "provides:account_pool": {"agy": "test_agy_accounts.MovedRulesTests.test_the_snapshots_are_made_from_the_state_one_a_group"},
     "provides:ask_ready": {"agy": "test_gates.ReadersTest."
                                   "test_a_harness_says_its_sign_in_before_a_question_only_where_it_declares_it"},
+    "provides:quota_source": {"codex": "test_codex_quota.ReadTest.test_the_quota_watch_reads_it_like_any_command_source"},
 }
 
 
@@ -1273,6 +1274,7 @@ GATED_ELSEWHERE = {
     "provides:one_shot": "test_gates.ReadersTest.test_the_bridges_one_shot_answers_only_for_a_harness_that_declares_it",
     "provides:account_pool": "test_gates.TableTest.test_a_declaration_asked_by_name_reads_the_backend",
     "provides:ask_ready": "test_gates.ReadersTest.test_a_harness_says_its_sign_in_before_a_question_only_where_it_declares_it",
+    "provides:quota_source": "test_codex_quota.SourceTest.test_an_enabled_codex_is_read_with_the_command_its_turns_run",
 }
 NO_GATE = {
     "images": "没有要拦的入口：图片照样按路径写进这一轮的消息；images 只决定随提示词附上原图和它的上限"

@@ -405,7 +405,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # ledger has and the chat lacks.
             self.owner_ledger = OwnerLedger(self.runtime, self.butler_env)
             # 账号与额度 (app/panels/quota_watch.py): one thread that keeps the quota snapshots current, none with nothing to read.
-            self.quota_watch = QuotaWatch(self.runtime, self.messenger, self.voice)
+            self.quota_watch = QuotaWatch(self.runtime, self.messenger, self.voice, self.apps)
             # 夜间自动推进 (app/panels/night_auto_advance.py): one thread; it reads only the question records stamped when asked.
             self.night_auto_advance = NightAutoAdvance(self.runtime, self.topics)
             features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,

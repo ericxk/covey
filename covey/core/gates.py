@@ -63,17 +63,20 @@ ACCOUNT_POOL = "account_pool"
 # Says before a background question is sent whether its sign-in or its quota lets it run (``backend.ask_ready(state)``,
 # app/assist.py ready).
 ASK_READY = "ask_ready"
+# Its sign-in's own limits, read with no turn, as a quota source (``backend.quota_source(command)``: Codex's
+# account/rateLimits/read, app/account_pools.py ``sources``).
+QUOTA_SOURCE = "quota_source"
 PROVIDABLE = (HANDOFF_SUMMARY, SESSION_DIGEST, SUBAGENT_REPORT, FORK_AT, STOP_COMMAND, POLICY_SIGNALS, QUOTA_REFINE,
-              COMPACT_SESSION, ONE_SHOT, ACCOUNT_POOL, ASK_READY)
+              COMPACT_SESSION, ONE_SHOT, ACCOUNT_POOL, ASK_READY, QUOTA_SOURCE)
 
 # What a Harness process on another machine (a device, core/devices.py) cannot do: each reads files of this machine (the
 # session store, the request log, the file snapshots), none of which exist there. bridge_tools: the butler's tools are a
 # process on this machine, its state directory too. consult: no device ran C8, and its session store is the device's
 # (app/collab/collab_checks.py refuses a topic on a device). ask_once: its private home and directory are this machine's.
 # stop_command: the commands are the device's processes; subagent_report, fork_at, session_digest, compact_session read or
-# write the session's files, which are the device's.
+# write the session's files, which are the device's; quota_source reads this machine's sign-in.
 DEVICE_OFF = ("native_fork", "compaction", "session_files", "rewind", "bridge_tools", "consult", "ask_once")
-DEVICE_OFF_PROVIDES = (STOP_COMMAND, SUBAGENT_REPORT, FORK_AT, SESSION_DIGEST, COMPACT_SESSION)
+DEVICE_OFF_PROVIDES = (STOP_COMMAND, SUBAGENT_REPORT, FORK_AT, SESSION_DIGEST, COMPACT_SESSION, QUOTA_SOURCE)
 
 
 @dataclasses.dataclass(frozen=True)

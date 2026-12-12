@@ -5,13 +5,16 @@ backend. The quota watch, the web's 账号与额度, the 额度恢复 line and t
 A pool is what its backend gives: ``configured(environ=None)``, ``snapshots(state_dir, environ=None)`` (the panel's
 snapshots, one a model group, core/quota.py), ``probe_accounts(state_dir, command, environ, which)`` (asks each account),
 ``label_of(group)``, ``GROUP_ID``, ``GROUPS`` and ``GROUP_LABELS`` (backends/agy/accounts.py has them).
+
+A Harness that reads its own sign-in's limits with no turn (core/gates.py QUOTA_SOURCE: Codex) gives a quota source
+instead (``backend.quota_source(command)``, core/quota_sources.py Source), read with the others: ``sources``.
 """
 from __future__ import annotations
 
 import threading
 
 from covey.app.harnesses import backend_of, declared, title_of
-from covey.core import gates
+from covey.core import gates, quota_sources
 from covey.core.roster import NAMES
 
 _LOCK = threading.Lock()
@@ -47,3 +50,16 @@ def title(name) -> str:
 def pools() -> list:
     """(Harness name, its pool) of each Harness that has one."""
     return [(name, _backend(name).account_pool()) for name in pooled()]
+
+
+def sources(apps, environ=None) -> tuple:
+    """(sources, problem) the quota watch and 刷新 read: one a Harness of ``apps`` (name -> the Bridge's app of each
+    enabled Harness) that declares QUOTA_SOURCE, with the command its turns run, then core/quota_sources.py ``sources``
+    (an extension's, a plugin's, quota-sources.json's) but one of the same id."""
+    if not quota_sources.enabled(environ):
+        return [], ""
+    found = [_backend(name).quota_source(list(app.harness.context.backend_cmd))
+             for name, app in sorted((apps or {}).items()) if name in declared(gates.QUOTA_SOURCE)]
+    others, problem = quota_sources.sources(environ)
+    ids = {source.id for source in found}
+    return found + [source for source in others if source.id not in ids], problem

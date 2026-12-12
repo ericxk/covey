@@ -380,7 +380,8 @@ class Ops:
             self._refresher = web_quota.Refresher(  # The apps are read when asked: they come after this object.
                 self.env.state_dir, log=self.runtime.log,
                 command=lambda: web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None)),
-                pushed=lambda: (self.quota_pushed or (lambda: 0))())
+                pushed=lambda: (self.quota_pushed or (lambda: 0))(),
+                apps=lambda: getattr(getattr(self.env, "topics", None), "apps", None) or {})
         return self._refresher
 
     def run(self, row) -> tuple:

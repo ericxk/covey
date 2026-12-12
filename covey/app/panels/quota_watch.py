@@ -1,12 +1,13 @@
 """账号与额度 at the Bridge (docs/quota.md): one thread that keeps the quota snapshots (core/quota.py) current, unless
-COVEY_QUOTA=0. Every TICK seconds the sources that are due are read (core/quota_sources.py ``refresh``: the extensions'
-sources, the commands and addresses of quota-sources.json, each at its own interval) and the snapshots of a Harness's pool of
+COVEY_QUOTA=0. Every TICK seconds the sources that are due are read (core/quota_sources.py ``refresh``: an enabled Harness's
+own sign-in, Codex's, app/account_pools.py ``sources``; the extensions' sources, the commands and addresses of
+quota-sources.json, each at its own interval) and the snapshots of a Harness's pool of
 accounts are written from the accounts' state (app/account_pools.py: Antigravity's ``snapshots``, no account is asked). The page and the
 failure cards read the files; the one thing sent from here is the owner's notice when a source has no account left to use or an
 account needs a sign-in again (app/panels/quota_notice.py), after each look. The page's 刷新 reads at once (app/web/web_quota.py Refresher).
 
-The thread always runs: with nothing to read (no extension's or plugin's source, no quota-sources.json, fewer than two agy
-accounts) a look reads nothing. A plugin with a quota source installed, enabled or set up while the Bridge runs is read at
+The thread always runs: with nothing to read (no Harness that reads its own sign-in, no extension's or plugin's source, no
+quota-sources.json, fewer than two agy accounts) a look reads nothing. A plugin with a quota source installed, enabled or set up while the Bridge runs is read at
 once (``wake``, app/unified.py's plugin lifecycle), not at the next restart. ``wanted`` still tells the page whether there
 is anything to refresh. A quota-sources.json that may not be used (another user's, or others may write it) is written to
 the log once a change.
@@ -19,27 +20,31 @@ import time
 
 from covey.app import account_pools
 from covey.app.channels.plain_presenter import deliver_system_notice
+from covey.app.harnesses import declared
 from covey.app.panels import pins, quota_notice
-from covey.core import quota, quota_sources
+from covey.core import gates, quota, quota_sources
 
 TICK = 60  # Seconds between looks.
 START_WAIT = 20  # Seconds after the Bridge starts before the first.
 
 
 def wanted(environ=None) -> bool:
-    """Whether there is anything to read (see the module docstring)."""
+    """Whether there is anything to read (see the module docstring): a Harness that reads its own sign-in counts whether
+    or not it is signed in here (its read says; the page shows a source only once it has given a snapshot)."""
     if not quota_sources.enabled(environ):
         return False
     found, problem = quota_sources.sources(environ)
-    return bool(found or problem or any(pool.configured(environ) for _, pool in account_pools.pools()))
+    return bool(found or problem or declared(gates.QUOTA_SOURCE)
+                or any(pool.configured(environ) for _, pool in account_pools.pools()))
 
 
 class QuotaWatch:
     """The feature object (app/unified.py): its thread, and ``wake`` for a source that should be read now."""
     name = "quota"
 
-    def __init__(self, runtime, messenger=None, voice=None) -> None:
+    def __init__(self, runtime, messenger=None, voice=None, apps=None) -> None:
         self.runtime, self.messenger, self.voice = runtime, messenger, voice
+        self.apps = {} if apps is None else apps  # The Bridge's apps by Harness (live): whose sign-in to read.
         self.problem = ""
         self.notice = None
         self.failing = {}  # Source id -> why its last read failed, for the log line when that changes.
@@ -78,7 +83,7 @@ class QuotaWatch:
             return []
         with self.lock:
             forced, self.forced = self.forced, set()
-        found, problem = quota_sources.sources()
+        found, problem = account_pools.sources(self.apps)
         if problem != self.problem:
             self.problem = problem
             if problem:

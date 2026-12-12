@@ -16,7 +16,7 @@ from test_web_sync import WebCase
 from covey.app.panels import quota_notice, quota_watch
 from covey.app.web import web_quota
 from covey.app.web.web_settings import page_ops
-from covey.core import quota, web_sync
+from covey.core import quota, quota_sources, web_sync
 
 NOW = 1_800_000_000.0  # 16:00 in Asia/Shanghai.
 NIGHT = NOW + 8 * 3600  # 00:00.
@@ -153,7 +153,6 @@ class ViewTest(Base):
         self.assertEqual(models["accounts"][0]["pools"][0]["windows"][0]["left"], 0.14)  # The page gets the day window too.
 
     def test_status_warning_and_stale_reach_the_page_and_a_first_degraded_read_keeps_its_link(self):
-        from covey.core import quota_sources
         source = quota_sources.Source(id="probe", kind="command", argv=("true",), title="探针", plugin_protocol=True)
 
         def take(payload=None, error=None):
@@ -225,7 +224,7 @@ class RefreshTest(Base):
         refresher = self.refresher(clock)
         calls = []
         with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=(["s"], "")), \
+                mock.patch("covey.core.quota_sources.sources", return_value=([quota_sources.Source("s", "command")], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda state, found, **kw: calls.append(("refresh", found, kw))), \
                 mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
                 mock.patch("covey.backends.agy.accounts.probe_accounts", lambda *a, **kw: calls.append(("probe", a[2:], kw))), \
