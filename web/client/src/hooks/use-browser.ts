@@ -28,12 +28,18 @@ export interface BrowserLiveOverride {
 
 interface ActiveViewerEntry {
   connTier: BrowserConnTier;
+  hasSession: boolean;
 }
 
 let cachedData: BrowserData | null = null;
 const liveOverrides = new Map<string, BrowserLiveOverride>();
 const activeViewers = new Map<string, ActiveViewerEntry>();
 const storeListeners = new Set<() => void>();
+
+function requestsSig(list?: readonly BrowserRequest[]): string {
+  if (!list || list.length === 0) return '';
+  return list.map((r: BrowserRequest) => `${r.id}\u001f${r.kind}\u001f${r.reason}`).join('\u001e');
+}
 
 function emitBrowserStore(): void {
   storeListeners.forEach((fn: () => void) => fn());
@@ -65,6 +71,7 @@ export function setBrowserLiveOverride(topicKey: string, patch: BrowserLiveOverr
     && prev.returnsIn === merged.returnsIn
     && prev.request?.id === merged.request?.id
     && prev.request?.reason === merged.request?.reason
+    && requestsSig(prev.requests) === requestsSig(merged.requests)
   ) {
     return;
   }
@@ -78,20 +85,53 @@ export function clearBrowserLiveOverride(topicKey: string): void {
   emitBrowserStore();
 }
 
-/** 网页签组件挂载时登记当前视图与连接档位，用于动态提频或降频 /api/browser 轮询 */
-export function registerBrowserViewer(viewerId: string, connTier: BrowserConnTier): () => void {
-  activeViewers.set(viewerId, { connTier });
+/** 网页签组件挂载时登记当前视图、会话就绪态与连接档位，用于动态提频或降频 /api/browser 轮询 */
+export function registerBrowserViewer(
+  viewerId: string,
+  connTier: BrowserConnTier,
+  hasSession = true,
+): () => void {
+  activeViewers.set(viewerId, { connTier, hasSession });
   emitBrowserStore();
   return () => {
     if (activeViewers.delete(viewerId)) emitBrowserStore();
   };
 }
 
-export function updateBrowserViewerTier(viewerId: string, connTier: BrowserConnTier): void {
+export function updateBrowserViewerTier(
+  viewerId: string,
+  connTier: BrowserConnTier,
+  hasSession = true,
+): void {
   const cur = activeViewers.get(viewerId);
-  if (cur && cur.connTier === connTier) return;
-  activeViewers.set(viewerId, { connTier });
+  if (cur && cur.connTier === connTier && cur.hasSession === hasSession) return;
+  activeViewers.set(viewerId, { connTier, hasSession });
   emitBrowserStore();
+}
+
+/** 供 Shell 使用：仅订阅当前有网页会话的话题 key 列表签名（未拉取返回 null；缩略帧刷新不会触发重画） */
+export function useBrowserTopicKeysSig(): string | null {
+  return useSyncExternalStore(
+    subscribeBrowserStore,
+    () => {
+      if (!cachedData) return null;
+      return cachedData.sessions
+        .map((s: BrowserSession) => s.topic_key)
+        .filter(Boolean)
+        .sort()
+        .join('\u001e');
+    },
+    () => null,
+  );
+}
+
+/** 供 PaneTabBar 使用：标记 /api/browser 是否已有在线快照（有快照而某签失联时清除残留的接手/操作态色） */
+export function useBrowserSnapshotLoaded(): boolean {
+  return useSyncExternalStore(
+    subscribeBrowserStore,
+    () => cachedData !== null,
+    () => false,
+  );
 }
 
 export function getMergedBrowserSession(topicKey: string): (BrowserSession & { connTier?: BrowserConnTier }) | null {
@@ -237,11 +277,14 @@ export function useBrowser(forceEnable = false) {
     refetchOnWindowFocus: false,
     refetchIntervalInBackground: false,
     refetchInterval: (q): number => {
-      const hasOpen: boolean = activeViewers.size > 0;
-      const usingProgress: boolean = [...activeViewers.values()].some((v) => v.connTier !== 'live');
+      const viewers: ActiveViewerEntry[] = [...activeViewers.values()];
+      const hasOpen: boolean = viewers.length > 0;
+      const openTabHasSession: boolean = viewers.some((v) => v.hasSession);
+      const usingProgress: boolean = viewers.some((v) => v.hasSession && v.connTier !== 'live');
       return browserPollIntervalMs({
         hasOpenBrowserTab: hasOpen,
         openTabUsingProgress: usingProgress,
+        openTabHasSession,
         data: q.state.data?.data ?? null,
       });
     },

@@ -91,6 +91,14 @@ export function setNavigator(f: ((to: string, o?: NavOpts) => void) | null): voi
     window.addEventListener('popstate', () => cancelPendingGo());
   }
 }
+/** 通过外壳注册的全局 navigate 跳转，不要求调用组件自身调用 useNavigate / useLocation */
+export function navigateViaShell(to: string, opts?: NavOpts): boolean {
+  const nav = navTo;
+  if (!nav) return false;
+  cancelPendingGo();
+  nav(to, opts);
+  return true;
+}
 /** 现在的地址（路径 + 查询串）；不在浏览器里是空串 */
 const here = (): string => (typeof window === 'undefined' || !window.location ? '' : `${window.location.pathname}${window.location.search}`);
 /** 要去的就是现在这一页（路径和查询串都一样）：切页用 replace，不多压一条历史 */

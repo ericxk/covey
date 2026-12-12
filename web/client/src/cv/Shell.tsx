@@ -14,7 +14,7 @@ import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
-import { useBrowser } from '@client/src/hooks/use-browser';
+import { useBrowser, useBrowserTopicKeysSig } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
@@ -277,6 +277,82 @@ const KEEP_PHONE: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
 ];
 
+/** 零 DOM 网页签后台同步器：独立承载 /api/browser 轮询、后台新会话预览签与 ?tab=browser 直达，避免缩略帧每 2 秒触发整个 Shell 重画 */
+const BrowserShellSync: React.FC<{ desktop: boolean; viewportWidth: number }> = React.memo(function BrowserShellSync({
+  desktop,
+  viewportWidth,
+}) {
+  const loc = useLocation();
+  const navigate = useNavigate();
+  const browserQuery = useBrowser();
+  const browserSessions = browserQuery.data?.data?.sessions;
+  const knownBrowserKeysRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (!browserSessions) return;
+    if (knownBrowserKeysRef.current === null) {
+      knownBrowserKeysRef.current = new Set(browserSessions.map((s) => s.topic_key).filter(Boolean));
+      return;
+    }
+    const fresh = diffNewBackgroundSessions(knownBrowserKeysRef.current, browserSessions);
+    for (const s of browserSessions) {
+      if (s.topic_key) knownBrowserKeysRef.current.add(s.topic_key);
+    }
+    if (!desktop || !fresh.length) return;
+    for (const s of fresh) {
+      openBackgroundBrowserPreview(
+        makeWorkTab('browser', s.topic_key, {
+          preview: true,
+          title: s.title || undefined,
+          browser: {
+            url: s.url,
+            controlMode: s.control === 'agent' ? 'cua' : 'human',
+            boundTopicKey: s.topic_key,
+            control: s.control,
+          },
+        }),
+        viewportWidth,
+      );
+    }
+  }, [desktop, browserSessions, viewportWidth]);
+
+  useEffect(() => {
+    if (!hasBrowserTabQuery(loc.search)) return;
+    const topicMatch: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(loc.pathname);
+    if (!topicMatch) return;
+    let topicKey = '';
+    try {
+      topicKey = decodeURIComponent(topicMatch[1]);
+    } catch {
+      return;
+    }
+    if (!topicKey) return;
+    const cleanedSearch: string = stripBrowserTabQuery(loc.search);
+    if (!desktop) {
+      void navigate(`/browser/${encodeURIComponent(topicKey)}`, { replace: true });
+      return;
+    }
+    openTargetInGroup({ kind: 'topic', key: topicKey, ...(cleanedSearch ? { search: cleanedSearch } : {}), ...(loc.hash ? { hash: loc.hash } : {}) });
+    const matchedSession = browserSessions?.find((s) => s.topic_key === topicKey);
+    const next: PaneLayoutStateV2 = openBrowserTabBeside(
+      makeWorkTab('browser', topicKey, {
+        title: matchedSession?.title || undefined,
+        browser: {
+          url: matchedSession?.url ?? '',
+          controlMode: matchedSession?.control === 'agent' ? 'cua' : 'human',
+          boundTopicKey: topicKey,
+          ...(matchedSession ? { control: matchedSession.control } : {}),
+        },
+      }),
+      viewportWidth,
+    );
+    const focusedUrl: string = paneTargetPath(focusedPaneOf(next).target);
+    void navigate(focusedUrl, { replace: true });
+  }, [desktop, loc.pathname, loc.search, loc.hash, browserSessions, viewportWidth, navigate]);
+
+  return null;
+});
+
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
@@ -291,12 +367,11 @@ const Shell: React.FC = () => {
   const ops = useSettings().data?.data?.ops;
   const pluginsReady: boolean = ops !== undefined ? pluginsSupported(ops) : (isDirectApp || Boolean(readCachedPluginsIndex()));
   const pluginsIdx = usePluginsIndex(pluginsReady, false);
-  const browserQuery = useBrowser();
-  const browserSessions = browserQuery.data?.data?.sessions;
+  const browserKeysSig: string | null = useBrowserTopicKeysSig();
   const browserTopicKeys: ReadonlySet<string> | undefined = useMemo(() => {
-    if (!browserSessions) return undefined;
-    return new Set<string>(browserSessions.map((s) => s.topic_key).filter(Boolean));
-  }, [browserSessions]);
+    if (browserKeysSig === null) return undefined;
+    return new Set<string>(browserKeysSig ? browserKeysSig.split('\u001e') : []);
+  }, [browserKeysSig]);
   const appKeys: ReadonlySet<string> | undefined = useMemo(() => {
     const idxData = pluginsIdx.data?.data;
     if (!idxData) return undefined;
@@ -415,70 +490,6 @@ const Shell: React.FC = () => {
     }
   }, [desktop, fetched, data, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
 
-  // 后台新出现网页会话时，在桌面右侧/后台自动挂一张斜体预览签，绝不抢左侧对话焦点与键盘输入
-  const knownBrowserKeysRef = useRef<Set<string> | null>(null);
-  useEffect(() => {
-    if (!browserSessions) return;
-    if (knownBrowserKeysRef.current === null) {
-      knownBrowserKeysRef.current = new Set(browserSessions.map((s) => s.topic_key).filter(Boolean));
-      return;
-    }
-    const fresh = diffNewBackgroundSessions(knownBrowserKeysRef.current, browserSessions);
-    for (const s of browserSessions) {
-      if (s.topic_key) knownBrowserKeysRef.current.add(s.topic_key);
-    }
-    if (!desktop || !fresh.length) return;
-    for (const s of fresh) {
-      openBackgroundBrowserPreview(
-        makeWorkTab('browser', s.topic_key, {
-          preview: true,
-          title: s.title || undefined,
-          browser: {
-            url: s.url,
-            controlMode: s.control === 'agent' ? 'cua' : 'human',
-            boundTopicKey: s.topic_key,
-            control: s.control,
-          },
-        }),
-        viewportWidth,
-      );
-    }
-  }, [desktop, browserSessions, viewportWidth]);
-
-  // 消费直达链接 /topics/<key>?tab=browser：手机直接全屏进网页签，桌面先保留话题页再在右侧打开网页签并剥离一次性参数
-  useEffect(() => {
-    if (!hasBrowserTabQuery(loc.search)) return;
-    const topicMatch: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(loc.pathname);
-    if (!topicMatch) return;
-    let topicKey = '';
-    try {
-      topicKey = decodeURIComponent(topicMatch[1]);
-    } catch {
-      return;
-    }
-    if (!topicKey) return;
-    const cleanedSearch: string = stripBrowserTabQuery(loc.search);
-    if (!desktop) {
-      void navigate(`/browser/${encodeURIComponent(topicKey)}`, { replace: true });
-      return;
-    }
-    openTargetInGroup({ kind: 'topic', key: topicKey, ...(cleanedSearch ? { search: cleanedSearch } : {}), ...(loc.hash ? { hash: loc.hash } : {}) });
-    const matchedSession = browserSessions?.find((s) => s.topic_key === topicKey);
-    const next: PaneLayoutStateV2 = openBrowserTabBeside(
-      makeWorkTab('browser', topicKey, {
-        title: matchedSession?.title || undefined,
-        browser: {
-          url: matchedSession?.url ?? '',
-          controlMode: matchedSession?.control === 'agent' ? 'cua' : 'human',
-          boundTopicKey: topicKey,
-          ...(matchedSession ? { control: matchedSession.control } : {}),
-        },
-      }),
-      viewportWidth,
-    );
-    const focusedUrl: string = paneTargetPath(focusedPaneOf(next).target);
-    void navigate(focusedUrl, { replace: true });
-  }, [desktop, loc.pathname, loc.search, loc.hash, browserSessions, viewportWidth, navigate]);
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
   useEffect(() => {
     if (desktop) return;
@@ -918,6 +929,7 @@ const Shell: React.FC = () => {
       <ProjectAvatarPicker />
       <AvatarLightbox />
       <QuickSwitch />
+      <BrowserShellSync desktop={desktop} viewportWidth={viewportWidth} />
       {desktop ? <SplitDragGhost /> : null}
       {desktop ? null : <PhoneActionSheet />}
       <Toaster />

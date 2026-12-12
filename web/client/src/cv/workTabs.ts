@@ -216,6 +216,22 @@ export function resolvePhoneBootRoute(pathname: string, search: string, hash: st
 
 /* ---------- 单个分组内一列标签的纯函数 ---------- */
 
+const isNeedHumanBrowserTab = (x: WorkTab): boolean =>
+  x.type === 'browser' && x.browser?.control === 'need_human';
+
+function dropOldestTab(next: WorkTab[], skipPreview = false): void {
+  let dropIdx: number = next.findIndex(
+    (x: WorkTab) => (!skipPreview || !x.preview) && !isNeedHumanBrowserTab(x),
+  );
+  if (dropIdx < 0 && skipPreview) {
+    dropIdx = next.findIndex((x: WorkTab) => !x.preview);
+  }
+  if (dropIdx < 0) {
+    dropIdx = next.findIndex((x: WorkTab) => !isNeedHumanBrowserTab(x));
+  }
+  next.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+}
+
 /** 往标签列表里加入一项：已存在则保持原位置与预览态不变（若提供了新标题则顺带补全），超出上限则移除最早打开的那一项 */
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
@@ -229,11 +245,11 @@ export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MA
     return next;
   }
   const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
-  while (next.length > max) next.shift();
+  while (next.length > max) dropOldestTab(next);
   return next;
 }
 
-/** 单击侧栏以临时预览签打开：已在栏中则保持原位和原状态；否则原地替换唯一的预览签，无预览签则追加到末尾 */
+/** 单击侧栏以临时预览签打开：已在栏中则保持原位和原状态；否则原地替换唯一的普通预览签（不顶掉请你接手的网页签），无预览签则追加到末尾 */
 export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
   const incomingTitle: string | undefined = cleanTabTitle(item.title);
@@ -246,17 +262,14 @@ export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: num
     return next;
   }
   const next: WorkTab[] = [...tabs];
-  const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview));
+  const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview) && !isNeedHumanBrowserTab(x));
   const entry: WorkTab = makeWorkTab(item.type, item.key, { preview: true, title: incomingTitle, route: item.route, browser: item.browser });
   if (prevIdx >= 0) {
     next[prevIdx] = entry;
     return next;
   }
   next.push(entry);
-  while (next.length > max) {
-    const dropIdx: number = next.findIndex((x: WorkTab) => !x.preview);
-    next.splice(dropIdx >= 0 ? dropIdx : 0, 1);
-  }
+  while (next.length > max) dropOldestTab(next, true);
   return next;
 }
 
@@ -274,7 +287,7 @@ export function openPermanentTab(tabs: readonly WorkTab[], item: WorkTab, max: n
     return next;
   }
   const next: WorkTab[] = [...tabs, makeWorkTab(item.type, item.key, { title: incomingTitle, route: item.route, browser: item.browser })];
-  while (next.length > max) next.shift();
+  while (next.length > max) dropOldestTab(next);
   return next;
 }
 

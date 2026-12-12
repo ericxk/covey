@@ -7,14 +7,14 @@ import { toast } from 'sonner';
 import { Menu, MenuContent, MenuGroup, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { GlideMenu } from '@/components/ui/motion';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { getMergedBrowserSession, useBrowserTopicControl } from '@client/src/hooks/use-browser';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
-import { intentProps, useNavOn } from '@client/src/lib/navIntent';
+import { intentProps, navigateViaShell, useNavOn } from '@client/src/lib/navIntent';
 import { isEditableElement, isInModalOverlay, isMacPlatform, isSettingsPath, isShortcutBlockedByIme, makeWorkTab } from './workTabs';
-import { focusedPaneOf, isAppInSplitView, markPendingPreview, openBrowserTabBeside, openWorkTabPermanent, paneTargetPath, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForApp, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import { focusedPaneOf, getPaneLayout, isAppInSplitView, markPendingPreview, openBrowserTabBeside, openWorkTabPermanent, paneTargetPath, parsePaneTarget, rootSplitDirOf, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForApp, shouldAutoMiniSideForSplit, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
 import { topicIndex } from './look.gen';
 import { computeGlobalNoteRailLayout } from './noteModel';
 import { useGlobalNoteRailState } from './noteStore';
@@ -697,12 +697,71 @@ const RelTime = React.memo(function RelTime({ at }: { at: number }) {
   return <span className="a-tmeta">{shortWhen(at)}</span>;
 });
 
+/** 侧栏话题行小地球按钮：仅在有活跃网页会话时挂载，使用外壳全局导航避免向每条 TopicRow 注入 useNavigate 击穿 React.memo */
+const TopicBrowserGlobe = React.memo(function TopicBrowserGlobe({
+  topicKey,
+  topicNumber,
+  name,
+  control,
+}: {
+  topicKey: string;
+  topicNumber: number | null;
+  name: string;
+  control: BrowserControl;
+}) {
+  const globeCls: string = `a-globe is-${control.replace('_', '-')}`;
+  const globeTitle: string = control === 'need_human'
+    ? '网页签等你接手 · 点击直达'
+    : control === 'agent'
+      ? '正在操作网页 · 点击查看'
+      : control === 'human'
+        ? '你正在操作网页 · 点击直达'
+        : '打开该话题的内置网页签';
+  const globeIdx: number = topicIndex(topicNumber);
+  const globeStyle: React.CSSProperties = {
+    '--bt-globe-bg': `var(--ui-tid-${globeIdx}-bg)`,
+    '--bt-globe-fg': `var(--ui-tid-${globeIdx}-fg)`,
+  } as React.CSSProperties;
+  const openTopicBrowser = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    e.preventDefault();
+    e.stopPropagation();
+    const prevPath: string = paneTargetPath(focusedPaneOf(getPaneLayout()).target);
+    const session = getMergedBrowserSession(topicKey);
+    const next = openBrowserTabBeside(
+      makeWorkTab('browser', topicKey, {
+        title: session?.title || undefined,
+        browser: {
+          url: session?.url ?? '',
+          controlMode: control === 'agent' ? 'cua' : 'human',
+          boundTopicKey: topicKey,
+          control,
+        },
+      }),
+    );
+    const nextPath: string = paneTargetPath(focusedPaneOf(next).target);
+    navigateViaShell(nextPath, prevPath === nextPath ? { replace: true } : undefined);
+  };
+  return (
+    <button
+      type="button"
+      className={globeCls}
+      style={globeStyle}
+      aria-label={`${name} ${globeTitle}`}
+      title={globeTitle}
+      data-testid={`side-topic-browser-${topicKey}`}
+      data-browser-control={control}
+      onClick={openTopicBrowser}
+    >
+      <Globe size={13} aria-hidden="true" />
+    </button>
+  );
+});
+
 /** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶区里的行，静着、做完的也不发灰（长期话题静着是常态）；calm：已读完结话题微弱退让 */
 const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retiredStopped, mini, pin, bright, calm }: {
   t: SnapshotTopic; active: boolean; stopped?: boolean; retiredStopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean;
 }) {
   const qc = useQueryClient();
-  const nav = useNavigate();
   const [rerunning, setRerunning] = useState<boolean>(false);
   const v = selectTopicView(t);
   const browserControl = useBrowserTopicControl(t.key);
@@ -814,38 +873,6 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   const actions: boolean = actCount > 0;
   if (!actions && !canDrag && !browserControl) return row;
   const actCls: string = actCount >= 3 ? ' has-three-acts' : actCount === 2 ? ' has-two-acts' : actions ? ' has-one-act' : '';
-  const openTopicBrowser = (e: React.MouseEvent<HTMLButtonElement>): void => {
-    e.preventDefault();
-    e.stopPropagation();
-    const session = getMergedBrowserSession(t.key);
-    const next = openBrowserTabBeside(
-      makeWorkTab('browser', t.key, {
-        title: session?.title || undefined,
-        browser: {
-          url: session?.url ?? '',
-          controlMode: browserControl === 'agent' ? 'cua' : 'human',
-          boundTopicKey: t.key,
-          ...(browserControl ? { control: browserControl } : {}),
-        },
-      }),
-    );
-    void nav(paneTargetPath(focusedPaneOf(next).target));
-  };
-  const globeCls: string = browserControl
-    ? `a-globe is-${browserControl.replace('_', '-')}`
-    : 'a-globe';
-  const globeTitle: string = browserControl === 'need_human'
-    ? '网页签等你接手 · 点击直达'
-    : browserControl === 'agent'
-      ? '正在操作网页 · 点击查看'
-      : browserControl === 'human'
-        ? '你正在操作网页 · 点击直达'
-        : '打开该话题的内置网页签';
-  const globeIdx: number = topicIndex(t.number);
-  const globeStyle: React.CSSProperties = {
-    '--bt-globe-bg': `var(--ui-tid-${globeIdx}-bg)`,
-    '--bt-globe-fg': `var(--ui-tid-${globeIdx}-fg)`,
-  } as React.CSSProperties;
   const triggerRerun = (e: React.MouseEvent<HTMLButtonElement>): void => {
     e.preventDefault();
     e.stopPropagation();
@@ -894,18 +921,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
     >
       {row}
       {browserControl ? (
-        <button
-          type="button"
-          className={globeCls}
-          style={globeStyle}
-          aria-label={`${name} ${globeTitle}`}
-          title={globeTitle}
-          data-testid={`side-topic-browser-${t.key}`}
-          data-browser-control={browserControl}
-          onClick={openTopicBrowser}
-        >
-          <Globe size={13} aria-hidden="true" />
-        </button>
+        <TopicBrowserGlobe topicKey={t.key} topicNumber={t.number} name={name} control={browserControl} />
       ) : null}
       {actions ? (
         <div className="a-tacts">

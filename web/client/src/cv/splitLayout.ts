@@ -540,11 +540,14 @@ function pruneLeaf(state: PaneLayoutStateV2, root: PaneNode, id: string, patch: 
   return settle(state, node, { ...patch, focusedGroupId: focus === id && heir ? heir : focus });
 }
 
-/** 单个分组超出标签上限时挤掉最早的、不是当前也不是刚进来的那张 */
+/** 单个分组超出标签上限时挤掉最早的、不是当前也不是刚进来的那张；尽量保留「请你接手」网页签 */
 function capTabs(tabs: WorkTab[], keepId: string): WorkTab[] {
   const next: WorkTab[] = [...tabs];
   while (next.length > MAX_WORK_TABS) {
-    const drop: number = next.findIndex((t: WorkTab) => tabId(t) !== keepId);
+    let drop: number = next.findIndex(
+      (t: WorkTab) => tabId(t) !== keepId && !(t.type === 'browser' && t.browser?.control === 'need_human'),
+    );
+    if (drop < 0) drop = next.findIndex((t: WorkTab) => tabId(t) !== keepId);
     if (drop < 0) break;
     next.splice(drop, 1);
   }
@@ -949,7 +952,11 @@ export function openBackgroundBrowserPreviewPure(
     const dest: PaneLeaf = nonFocused.find((l: PaneLeaf) => l.tabs.some((t: WorkTab) => t.type === 'browser'))
       ?? (besideGroupId(state) ? findLeaf(state.root, besideGroupId(state) as string) : undefined)
       ?? nonFocused[0];
-    const listed: WorkTab[] = capTabs(openPreviewTab(dest.tabs, entry), id);
+    const destPreviewNeedHuman: boolean = dest.tabs.some(
+      (t: WorkTab) => Boolean(t.preview) && t.type === 'browser' && t.browser?.control === 'need_human',
+    );
+    const rawDest: WorkTab[] = destPreviewNeedHuman ? [...dest.tabs, entry] : openPreviewTab(dest.tabs, entry);
+    const listed: WorkTab[] = capTabs(rawDest, id);
     const root: PaneNode = replaceLeaf(state.root, dest.id, { ...dest, tabs: listed, activeTabId: id });
     return settle(state, root, { focusedGroupId: focused.id });
   }
@@ -959,7 +966,14 @@ export function openBackgroundBrowserPreviewPure(
     const root: PaneNode = splitLeafAt(state.root, focused.id, 'right', fresh, freshId('s', state.root));
     return settle(state, root, { focusedGroupId: focused.id, maximizedGroupId: null });
   }
-  const listed: WorkTab[] = capTabs(openPreviewTab(focused.tabs, entry), focused.activeTabId);
+  // 窄桌面单组模式：当前激活签本身也是预览签时改为追加而非原地替换，防止 activeTabId 悬空或把用户正在看的页顶掉
+  const activeIsPreview: boolean = focused.tabs.some(
+    (t: WorkTab) => tabId(t) === focused.activeTabId && Boolean(t.preview),
+  );
+  const rawListed: WorkTab[] = activeIsPreview
+    ? [...focused.tabs, entry]
+    : openPreviewTab(focused.tabs, entry);
+  const listed: WorkTab[] = capTabs(rawListed, focused.activeTabId);
   const root: PaneNode = replaceLeaf(state.root, focused.id, { ...focused, tabs: listed });
   return settle(state, root, { focusedGroupId: focused.id });
 }

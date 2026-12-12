@@ -355,16 +355,24 @@ export function pickUsableTicket(opts: {
     ?? check(opts.sessionTicket, opts.sessionExpiresAt);
 }
 
-/** 判断按 Esc 是否应该立即接管网页：有打开浮层、输入法组字中、或焦点在可编辑输入框时不抢 Esc */
+/** 判断按 Esc 是否应该立即接管网页：仅本窗格聚焦且无打开浮层、未组字、焦点不在可编辑输入框时接管 */
 export function shouldEscTakeover(opts: {
   control: BrowserControl;
   hasOpenPopover: boolean;
   editing: boolean;
   composing: boolean;
   inModal: boolean;
+  paneFocused?: boolean;
 }): boolean {
+  if (opts.paneFocused === false) return false;
   if (opts.hasOpenPopover || opts.editing || opts.composing || opts.inModal) return false;
   return opts.control === 'agent' || opts.control === 'need_human';
+}
+
+/** 直连 WS 断线后的指数退避重连延时（1.2s 起步翻倍，封顶 30s） */
+export function liveReconnectDelayMs(attempt: number): number {
+  const safe: number = Math.max(0, Math.min(6, Math.floor(attempt)));
+  return Math.min(30000, 1200 * (2 ** safe));
 }
 
 /** 生成放入话题输入框的「交给当前话题」摘录草稿（不自动发送） */
@@ -408,13 +416,17 @@ export function diffNewBackgroundSessions(
   return sessions.filter((s: BrowserSession) => Boolean(s.topic_key) && !knownKeys.has(s.topic_key));
 }
 
-/** 根据当前是否打开网页签及连接档位决定 /api/browser 轮询间隔 */
+/** 根据当前是否打开网页签、是否有活跃会话及连接档位决定 /api/browser 轮询间隔 */
 export function browserPollIntervalMs(opts: {
   hasOpenBrowserTab: boolean;
   openTabUsingProgress: boolean;
+  openTabHasSession?: boolean;
   data: BrowserData | null | undefined;
 }): number {
   if (opts.hasOpenBrowserTab) {
+    if (opts.openTabHasSession === false) {
+      return opts.data && !opts.data.on ? 30000 : 8000;
+    }
     return opts.openTabUsingProgress ? 2000 : 10000;
   }
   if (!opts.data) return 15000;

@@ -29,7 +29,7 @@ import {
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
-import { useBrowserTabHeaders } from '@client/src/hooks/use-browser';
+import { useBrowserSnapshotLoaded, useBrowserTabHeaders } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { followPointer, type PointerEndReason, type PointerSession } from '@client/src/lib/pointerSession';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
@@ -405,6 +405,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     [leaf.tabs],
   );
   const browserMetaMap = useBrowserTabHeaders(browserKeys);
+  const browserLoaded: boolean = useBrowserSnapshotLoaded();
   useDocCacheVersion();
 
   const barRef = useRef<HTMLDivElement>(null);
@@ -758,7 +759,9 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       const boundKey: string = tb.browser?.boundTopicKey || tb.key;
       const liveMeta = browserMetaMap.get(boundKey);
       const boundTopic: SnapshotTopic | undefined = topicMap.get(boundKey);
-      const ctrl = liveMeta?.control ?? tb.browser?.control ?? (tb.browser?.controlMode === 'cua' ? 'agent' : 'watching');
+      const sessionGone: boolean = browserLoaded && !liveMeta && Boolean(boundTopic);
+      const ctrl = liveMeta?.control
+        ?? (sessionGone ? 'watching' : (tb.browser?.control ?? (tb.browser?.controlMode === 'cua' ? 'agent' : 'watching')));
       const tier = liveMeta?.connTier ?? tb.browser?.connTier ?? 'progress';
       const dotTone: 'live' | 'progress' | 'warn' = tier === 'live' ? 'live' : tier === 'unconfigured' ? 'warn' : 'progress';
       const rawUrl: string = liveMeta?.url || tb.browser?.url || '';

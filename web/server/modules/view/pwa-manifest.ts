@@ -87,15 +87,28 @@ export function buildManifestPayload(
   }, null, 2);
 }
 
-/** 解析请求路径是否为 manifest.webmanifest 请求，并提取路径自带的前缀 */
-export function matchManifestRequestPath(pathname: string): { matched: boolean; pathBase: string } {
+/**
+ * 解析请求路径是否为合法的 manifest.webmanifest 请求，并提取路径前缀：
+ * 仅放行根路径 /manifest.webmanifest、配置的 defaultBase/manifest.webmanifest 与标准托管子路径 /app/<id>/manifest.webmanifest，
+ * 拒绝 /app/<id>/topics/... 这类深路由误命中及非法/越界段。
+ */
+export function matchManifestRequestPath(
+  pathname: string,
+  defaultBasePath?: string | null,
+): { matched: boolean; pathBase: string } {
   const clean: string = String(pathname || '').split('?')[0];
   if (clean === '/manifest.webmanifest') return { matched: true, pathBase: '' };
   if (!clean.endsWith('/manifest.webmanifest')) return { matched: false, pathBase: '' };
   const rawPrefix: string = clean.slice(0, -'/manifest.webmanifest'.length);
   const norm: string = normalizePwaBasePath(rawPrefix);
   if (!norm) return { matched: false, pathBase: '' };
-  return { matched: true, pathBase: norm };
+  const normDefault: string = normalizePwaBasePath(defaultBasePath);
+  if (normDefault && norm === normDefault) return { matched: true, pathBase: norm };
+  const segs: string[] = norm.split('/').filter(Boolean);
+  if (segs.length === 2 && segs[0] === 'app') {
+    return { matched: true, pathBase: norm };
+  }
+  return { matched: false, pathBase: '' };
 }
 
 export interface PwaManifestMiddlewareOpts {
@@ -147,7 +160,7 @@ export function createPwaManifestMiddleware(opts: PwaManifestMiddlewareOpts) {
       return;
     }
     const rawPath: string = req.path || req.url || '';
-    const hit = matchManifestRequestPath(rawPath);
+    const hit = matchManifestRequestPath(rawPath, defaultBase);
     if (!hit.matched) {
       next();
       return;
@@ -157,8 +170,12 @@ export function createPwaManifestMiddleware(opts: PwaManifestMiddlewareOpts) {
       next();
       return;
     }
-    const hasCustomHost: boolean = req.headers['x-miaoda-custom-host'] !== undefined;
-    const effectiveBase: string = hit.pathBase || (hasCustomHost ? '' : defaultBase);
+    // 与托管平台 resolveBasename 规则对齐：有自定义域名且无租户域名时一律走根路径，避免网关补前缀导致 scope 失配
+    const hasCustomHost: boolean = Boolean(req.headers['x-miaoda-custom-host']);
+    const hasTenantHost: boolean = Boolean(req.headers['x-miaoda-tenant-host']);
+    const effectiveBase: string = hasCustomHost && !hasTenantHost
+      ? ''
+      : (hit.pathBase || defaultBase);
     let body: string;
     try {
       body = buildManifestPayload(tpl.rawManifest, {

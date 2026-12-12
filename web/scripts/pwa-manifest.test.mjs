@@ -44,6 +44,7 @@ test('pwa-manifest：路径规范化、manifestHref 与 CDN 图标前缀提取',
 
   assert.deepEqual(matchManifestRequestPath('/manifest.webmanifest'), { matched: true, pathBase: '' });
   assert.deepEqual(matchManifestRequestPath('/app/app_demo/manifest.webmanifest'), { matched: true, pathBase: '/app/app_demo' });
+  assert.deepEqual(matchManifestRequestPath('/app/app_demo/topics/123/manifest.webmanifest', '/app/app_demo'), { matched: false, pathBase: '' }, '深路由任意前缀不应误命中清单中间件');
   assert.deepEqual(matchManifestRequestPath('/app/app_demo/topics/123'), { matched: false, pathBase: '' });
 });
 
@@ -111,6 +112,25 @@ test('createPwaManifestMiddleware：同源响应标准 MIME、子路径与自定
     const customJson = JSON.parse(custom.body.toString('utf8'));
     assert.equal(customJson.scope, '/');
     assert.equal(customJson.start_url, '/');
+
+    // 自定义域名且网关附带 /app/<id> 前缀（无 x-miaoda-tenant-host）仍一律对齐根路径
+    const customPrefixed = run('GET', '/app/app_live/manifest.webmanifest', { 'x-miaoda-custom-host': 'covey.example.com' });
+    assert.equal(customPrefixed.statusCode, 200);
+    const customPrefixedJson = JSON.parse(customPrefixed.body.toString('utf8'));
+    assert.equal(customPrefixedJson.scope, '/');
+    assert.equal(customPrefixedJson.start_url, '/');
+
+    // 同时存在租户域名头时保留子路径
+    const tenantWithCustom = run('GET', '/app/app_live/manifest.webmanifest', {
+      'x-miaoda-custom-host': 'covey.example.com',
+      'x-miaoda-tenant-host': 'tenant.example.com',
+    });
+    assert.equal(tenantWithCustom.statusCode, 200);
+    assert.equal(JSON.parse(tenantWithCustom.body.toString('utf8')).scope, '/app/app_live');
+
+    // 深层路由下的误拼 manifest 路径应放行不拦截
+    const deep = run('GET', '/app/app_live/topics/abc/manifest.webmanifest');
+    assert.equal(deep.nextCalled, true);
 
     // HEAD 请求不回正文
     const head = run('HEAD', '/app/app_live/manifest.webmanifest');

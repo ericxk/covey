@@ -906,18 +906,6 @@
     background: var(--ui-warn);
   }
 
-  .cv .wt-tab.bt-tab-agent {
-    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--bt-tab-fg, var(--ui-brand)) 62%, transparent);
-  }
-
-  .cv .wt-tab.bt-tab-need-human {
-    box-shadow: inset 0 -2px 0 var(--ui-warn);
-  }
-
-  .cv .wt-tab.bt-tab-human {
-    box-shadow: inset 0 -2px 0 var(--ui-brand);
-  }
-
   /* ---------- 左侧栏话题行常显小地球按钮 ---------- */
 
   .cv .a-globe {
@@ -1029,6 +1017,36 @@
 }
 
 @layer desktop {
+  .cv:not(.m) .wt-tab.bt-tab-agent {
+    box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--bt-tab-fg, var(--ui-brand)) 62%, transparent);
+  }
+
+  .cv:not(.m) .wt-tab.bt-tab-need-human {
+    box-shadow: inset 0 -2px 0 var(--ui-warn);
+  }
+
+  .cv:not(.m) .wt-tab.bt-tab-human {
+    box-shadow: inset 0 -2px 0 var(--ui-brand);
+  }
+
+  .cv:not(.m) .wt-tab.on.bt-tab-agent {
+    box-shadow: var(--ui-shadow-btn), inset 0 -2px 0 color-mix(in srgb, var(--bt-tab-fg, var(--ui-brand)) 62%, transparent);
+  }
+
+  .cv:not(.m) .wt-tab.on.bt-tab-need-human {
+    box-shadow: var(--ui-shadow-btn), inset 0 -2px 0 var(--ui-warn);
+  }
+
+  .cv:not(.m) .wt-tab.on.bt-tab-human {
+    box-shadow: var(--ui-shadow-btn), inset 0 -2px 0 var(--ui-brand);
+  }
+
+  /* 托管态桌面右下角宿主水印避让：仅单屏或右下角唯一叶子窗格预留 40px，避免远端网页右下角被挡 */
+  .cv:not(.m).has-plat-badge .sp-stage.is-split > .kp[data-corner="bottom-right"] .bt-root,
+  .cv:not(.m).has-plat-badge .sp-stage:not(.is-split) .bt-root {
+    padding-bottom: 40px;
+  }
+
   .cv:not(.m) .a-side .a-tpw.has-browser > .a-tp {
     padding-right: 36px;
   }
@@ -1047,6 +1065,16 @@
 }
 
 @layer phone {
+  /* 托管态手机右下角宿主水印局部避让：让出 --wm-clear 避免「妙搭生成」压住底部主操作钮 */
+  .cv.m.has-plat-badge .bt-m-actions {
+    padding-right: var(--wm-clear);
+  }
+
+  .cv.m.has-plat-badge .bt-m-btn {
+    padding: 0 8px;
+    font-size: var(--fs-xs);
+  }
+
   .cv.m .bt-chat-echo {
     margin: 8px 12px 4px;
     flex-direction: column;

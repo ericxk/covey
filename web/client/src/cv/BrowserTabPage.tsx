@@ -46,7 +46,7 @@ import {
   updateBrowserViewerTier,
   useBrowser,
 } from '@client/src/hooks/use-browser';
-import { usePaneActive } from '@client/src/lib/keepAlive';
+import { usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { Menu, MenuContent, MenuItem, MenuTrigger } from '@/components/ui/menu';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { TopicBadge } from './RoleAvatar';
@@ -62,6 +62,7 @@ import {
   connTierMeta,
   describeBrowserControl,
   formatBrowserHandoverText,
+  liveReconnectDelayMs,
   mapClientPointToBrowserCss,
   mapKeyboardEventToBrowserInput,
   normalizeNavUrl,
@@ -83,6 +84,9 @@ import { Sheet } from './m/Sheet';
 type BrowserInputEvent = NonNullable<BrowserOpPayload['events']>[number];
 
 const WATCH_RENEW_MS = 28_000;
+const LIVE_WHEEL_COALESCE_MS = 64;
+const PROGRESS_WHEEL_COALESCE_MS = 300;
+const RELEASE_LOCK_FALLBACK_MS = 6_000;
 const GUIDE_DISMISSED_KEY = 'covey.browserGuideDismissed.v1';
 
 function makeOpId(prefix: string): string {
@@ -163,6 +167,8 @@ export const BrowserTabPage: React.FC = () => {
   const loc = usePaneLocation();
   const nav = usePaneNavigate();
   const paneActive: boolean = usePaneActive();
+  const paneTier: PaneTier = usePaneTier();
+  const paneFocused: boolean = paneActive && paneTier === 'focused';
   const desktop: boolean = useIsDesktop();
   const qc = useQueryClient();
   const viewerId: string = useId();
@@ -181,8 +187,8 @@ export const BrowserTabPage: React.FC = () => {
     [browserData?.sessions, topicKey],
   );
 
-  // 连接状态与直连实时推送覆盖态
-  const [connTier, setConnTier] = useState<BrowserConnTier>(desktop ? 'probing' : 'progress');
+  // 连接状态与直连实时推送覆盖态（无活跃会话时保持 progress，避免按 probing 2 秒空拉）
+  const [connTier, setConnTier] = useState<BrowserConnTier>('progress');
   const [liveRttMs, setLiveRttMs] = useState<number | null>(null);
   const [helloReachable, setHelloReachable] = useState<boolean | null>(null);
   const [probeSeq, setProbeSeq] = useState<number>(0);
@@ -199,6 +205,7 @@ export const BrowserTabPage: React.FC = () => {
   const [handMenuOpen, setHandMenuOpen] = useState<boolean>(false);
   const [guideDismissed, setGuideDismissed] = useState<boolean>(() => readGuideDismissed());
   const [nudgeVisible, setNudgeVisible] = useState<boolean>(false);
+  const [nudgeText, setNudgeText] = useState<string>('');
   const [tapRipple, setTapRipple] = useState<{ id: number; x: number; y: number } | null>(null);
   const [mobileInputOpen, setMobileInputOpen] = useState<boolean>(false);
   const [mobileText, setMobileText] = useState<string>('');
@@ -216,6 +223,19 @@ export const BrowserTabPage: React.FC = () => {
   const nudgeTimerRef = useRef<number>(0);
   const rippleTimerRef = useRef<number>(0);
   const wsRetryTimerRef = useRef<number>(0);
+  const wsRetryCountRef = useRef<number>(0);
+  const wheelAccRef = useRef<{ dx: number; dy: number; x: number; y: number; timer: number }>({
+    dx: 0,
+    dy: 0,
+    x: 0,
+    y: 0,
+    timer: 0,
+  });
+  const controlRef = useRef<BrowserControl>('watching');
+  const actionLockRef = useRef<boolean>(false);
+  const releaseLockFromRef = useRef<BrowserControl | null>(null);
+  const releaseLockTimerRef = useRef<number>(0);
+  const mobileSendLockRef = useRef<boolean>(false);
   const composingRef = useRef<boolean>(false);
   const pendingSelectionRef = useRef<((text: string) => void) | null>(null);
   const touchStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -228,9 +248,12 @@ export const BrowserTabPage: React.FC = () => {
   const topicColorIdx: number = topicIndex(topicNumber);
 
   // 合并直连实时推送与同步快照
+  const hasSession: boolean = Boolean(session);
   const control: BrowserControl = livePush?.control ?? session?.control ?? 'watching';
+  controlRef.current = control;
   const currentUrl: string = (livePush?.url || session?.url || '').trim();
   const currentTitle: string = (livePush?.title || session?.title || '').trim();
+  const activeRequests: BrowserRequest[] = livePush ? livePush.requests : (session?.requests ?? []);
   const activeRequest: BrowserRequest | null = livePush ? livePush.request : (session?.request ?? null);
   const warned: boolean = livePush ? livePush.warned : Boolean(session?.warned);
   const returnsIn: number | null = livePush ? livePush.returnsIn : (session?.returns_in ?? null);
@@ -248,16 +271,50 @@ export const BrowserTabPage: React.FC = () => {
   const connCopy = useMemo(() => connTierMeta(effectiveTier, liveRttMs), [effectiveTier, liveRttMs]);
   const sshCommand: string = useMemo(() => resolveSshCommand(liveInfo), [liveInfo]);
 
-  // 登记当前视图，按档位控制全局 /api/browser 轮询频率
+  const clearPendingWheel = useCallback(() => {
+    const acc = wheelAccRef.current;
+    if (acc.timer) {
+      window.clearTimeout(acc.timer);
+      acc.timer = 0;
+    }
+    acc.dx = 0;
+    acc.dy = 0;
+  }, []);
+
+  const clearReleaseLock = useCallback(() => {
+    if (releaseLockTimerRef.current) {
+      window.clearTimeout(releaseLockTimerRef.current);
+      releaseLockTimerRef.current = 0;
+    }
+    if (releaseLockFromRef.current !== null) {
+      releaseLockFromRef.current = null;
+      actionLockRef.current = false;
+      setBusyAction((cur) => (cur === 'release-wait' ? '' : cur));
+    }
+  }, []);
+
+  // 登记当前视图，按档位与会话就绪态控制全局 /api/browser 轮询频率
   useEffect(() => {
     if (!paneActive || !topicKey) return undefined;
-    return registerBrowserViewer(viewerId, effectiveTier);
-  }, [paneActive, topicKey, viewerId, effectiveTier]);
+    return registerBrowserViewer(viewerId, effectiveTier, hasSession);
+  }, [paneActive, topicKey, viewerId, effectiveTier, hasSession]);
 
   useEffect(() => {
     if (!paneActive || !topicKey) return;
-    updateBrowserViewerTier(viewerId, effectiveTier);
-  }, [paneActive, topicKey, viewerId, effectiveTier]);
+    updateBrowserViewerTier(viewerId, effectiveTier, hasSession);
+  }, [paneActive, topicKey, viewerId, effectiveTier, hasSession]);
+
+  // 交还后锁住按钮直到远端状态真的切离 human，避免二次空附言冲掉已提交附言
+  useEffect(() => {
+    if (releaseLockFromRef.current !== null && control !== releaseLockFromRef.current) {
+      clearReleaseLock();
+    }
+  }, [control, clearReleaseLock]);
+
+  // 离开操作态或窗格失活时清空尚未发出的滚轮合并缓存
+  useEffect(() => {
+    if (!paneActive || control !== 'human') clearPendingWheel();
+  }, [paneActive, control, clearPendingWheel]);
 
   // 切话题时复位一次性状态
   useEffect(() => {
@@ -265,10 +322,18 @@ export const BrowserTabPage: React.FC = () => {
     setHasFrame(false);
     setReleaseNote('');
     setEditingUrl(false);
+    setNudgeVisible(false);
+    setNudgeText('');
     lastFrameIdRef.current = '';
     renewedTicketRef.current = null;
     consumedTicketsRef.current.clear();
-  }, [topicKey]);
+    wsRetryCountRef.current = 0;
+    mobileSendLockRef.current = false;
+    actionLockRef.current = false;
+    clearReleaseLock();
+    clearPendingWheel();
+    setBusyAction('');
+  }, [topicKey, clearReleaseLock, clearPendingWheel]);
 
   // 把有效状态同步到全局细粒度 store（侧栏小地球与 PaneTabBar 标签头实时响应）
   useEffect(() => {
@@ -278,6 +343,7 @@ export const BrowserTabPage: React.FC = () => {
       drive: livePush?.drive ?? session.drive,
       url: currentUrl,
       title: currentTitle,
+      requests: activeRequests,
       request: activeRequest,
       warned,
       returnsIn,
@@ -294,22 +360,27 @@ export const BrowserTabPage: React.FC = () => {
         connTier: effectiveTier === 'probing' ? 'progress' : effectiveTier,
       },
     });
-  }, [topicKey, session, control, livePush?.drive, currentUrl, currentTitle, activeRequest, warned, returnsIn, effectiveTier, urlParts.empty, urlParts.host]);
+  }, [topicKey, session, control, livePush?.drive, currentUrl, currentTitle, activeRequests, activeRequest, warned, returnsIn, effectiveTier, urlParts.empty, urlParts.host]);
 
   useEffect(() => () => {
     if (topicKey) clearBrowserLiveOverride(topicKey);
     if (nudgeTimerRef.current) window.clearTimeout(nudgeTimerRef.current);
     if (rippleTimerRef.current) window.clearTimeout(rippleTimerRef.current);
-  }, [topicKey]);
+    if (releaseLockTimerRef.current) window.clearTimeout(releaseLockTimerRef.current);
+    clearPendingWheel();
+  }, [topicKey, clearPendingWheel]);
 
-  // 1. 桌面端探测开发机回环 /hello（手机恒定走看进度档，不探测 127.0.0.1）
+  // 1. 桌面端探测开发机回环 /hello（手机恒定走看进度档，不探测 127.0.0.1；无会话时不挂 probing）
   useEffect(() => {
     if (!desktop) {
       setHelloReachable(false);
       setConnTier('progress');
       return undefined;
     }
-    if (!paneActive || !session) return undefined;
+    if (!paneActive || !session) {
+      setConnTier((prev) => (prev === 'probing' ? 'progress' : prev));
+      return undefined;
+    }
     const port: number = liveInfo?.on ? (liveInfo.port || 0) : 0;
     if (port <= 0) {
       setHelloReachable(false);
@@ -379,6 +450,7 @@ export const BrowserTabPage: React.FC = () => {
 
     const conn = new BrowserLiveConnection(liveInfo.port, ticket, {
       onOpen: (rttMs: number) => {
+        wsRetryCountRef.current = 0;
         setConnTier('live');
         setLiveRttMs(rttMs);
       },
@@ -425,10 +497,12 @@ export const BrowserTabPage: React.FC = () => {
         setConnTier((prev) => (prev === 'unconfigured' ? 'unconfigured' : 'progress'));
         void qc.invalidateQueries({ queryKey: BROWSER_KEY });
         if (wsRetryTimerRef.current) window.clearTimeout(wsRetryTimerRef.current);
+        const delayMs: number = liveReconnectDelayMs(wsRetryCountRef.current);
+        wsRetryCountRef.current = Math.min(wsRetryCountRef.current + 1, 6);
         wsRetryTimerRef.current = window.setTimeout(() => {
           wsRetryTimerRef.current = 0;
           setReconnectSeq((n) => n + 1);
-        }, 1200);
+        }, delayMs);
       },
     });
     connRef.current = conn;
@@ -487,7 +561,8 @@ export const BrowserTabPage: React.FC = () => {
 
   // ---------- 统一动作派发（实时档走 WS，看进度档走 browser_op） ----------
 
-  const showNudge = useCallback(() => {
+  const showNudge = useCallback((customText?: string) => {
+    setNudgeText(customText ?? '');
     setNudgeVisible(true);
     if (nudgeTimerRef.current) window.clearTimeout(nudgeTimerRef.current);
     nudgeTimerRef.current = window.setTimeout(() => setNudgeVisible(false), 1800);
@@ -509,7 +584,12 @@ export const BrowserTabPage: React.FC = () => {
       showNudge();
       return false;
     }
-    const needTakeover: boolean = Boolean(opts.takeoverIfWatching && control === 'watching');
+    if (control === 'need_human' && controlCopy.isConfirm) {
+      showNudge('请先在上方选择「同意继续」「拒绝」或「我来接管」');
+      return false;
+    }
+    const canAutoTakeover: boolean = control === 'watching' || (control === 'need_human' && !controlCopy.isConfirm);
+    const needTakeover: boolean = Boolean(opts.takeoverIfWatching && canAutoTakeover);
     const conn: BrowserLiveConnection | null = connRef.current;
     if (conn?.isOpen) {
       const reply = await conn.sendCommand({
@@ -530,15 +610,20 @@ export const BrowserTabPage: React.FC = () => {
         ...(needTakeover ? { takeover: true } : {}),
       },
     }, qc);
-    if (res.phase !== 'done' && !opts.silent) {
-      toast.error(res.message || '网页操作未完成');
+    if (res.phase === 'timeout') {
+      if (!opts.silent) toast.info(res.message || '操作已发出，正在等待开发机确认');
+      return false;
+    }
+    if (res.phase !== 'done') {
+      if (!opts.silent) toast.error(res.message || '网页操作未完成');
       return false;
     }
     return true;
-  }, [topicKey, session, control, qc, showNudge]);
+  }, [topicKey, session, control, controlCopy.isConfirm, qc, showNudge]);
 
   const handleTakeover = useCallback(async () => {
-    if (!topicKey || !session || busyAction) return;
+    if (!topicKey || !session || actionLockRef.current || busyAction) return;
+    actionLockRef.current = true;
     setBusyAction('takeover');
     try {
       const conn: BrowserLiveConnection | null = connRef.current;
@@ -552,20 +637,25 @@ export const BrowserTabPage: React.FC = () => {
           topic_key: topicKey,
           payload: { action: 'takeover' },
         }, qc);
-        if (res.phase !== 'done') toast.error(res.message || '接管失败');
+        if (res.phase === 'timeout') toast.info(res.message || '接管请求已发出，正在等待开发机确认');
+        else if (res.phase !== 'done') toast.error(res.message || '接管失败');
       }
       if (desktop) {
         imeInputRef.current?.focus({ preventScroll: true });
       }
     } finally {
+      actionLockRef.current = false;
       setBusyAction('');
     }
   }, [topicKey, session, busyAction, qc, desktop]);
 
   const handleRelease = useCallback(async (overrideNote?: string) => {
-    if (!topicKey || !session || busyAction) return;
+    if (!topicKey || !session || actionLockRef.current || releaseLockFromRef.current !== null || busyAction) return;
     const note: string = (overrideNote ?? releaseNote).trim().slice(0, 500);
+    const fromControl: BrowserControl = control;
+    actionLockRef.current = true;
     setBusyAction('release');
+    let holdUntilControlFlip = false;
     try {
       const conn: BrowserLiveConnection | null = connRef.current;
       if (conn?.isOpen) {
@@ -584,6 +674,10 @@ export const BrowserTabPage: React.FC = () => {
           topic_key: topicKey,
           payload: { action: 'release', ...(note ? { note } : {}) },
         }, qc);
+        if (res.phase === 'timeout') {
+          toast.info(res.message || '交还请求已发出，正在等待开发机确认');
+          return;
+        }
         if (res.phase !== 'done') {
           toast.error(res.message || '交还失败');
           return;
@@ -591,14 +685,28 @@ export const BrowserTabPage: React.FC = () => {
       }
       setReleaseNote('');
       toast.success(note ? '已带附言交还继续' : '已交还继续');
+      // 锁住交还按钮直到状态推送切离 human，避免连点带空附言冲掉刚才那句附言
+      if (controlRef.current === fromControl) {
+        holdUntilControlFlip = true;
+        releaseLockFromRef.current = fromControl;
+        setBusyAction('release-wait');
+        if (releaseLockTimerRef.current) window.clearTimeout(releaseLockTimerRef.current);
+        releaseLockTimerRef.current = window.setTimeout(() => {
+          clearReleaseLock();
+        }, RELEASE_LOCK_FALLBACK_MS);
+      }
     } finally {
-      setBusyAction('');
+      if (!holdUntilControlFlip) {
+        actionLockRef.current = false;
+        setBusyAction('');
+      }
     }
-  }, [topicKey, session, busyAction, releaseNote, qc]);
+  }, [topicKey, session, control, busyAction, releaseNote, qc, clearReleaseLock]);
 
   const handleAnswer = useCallback(async (decision: 'approve' | 'deny' | 'done') => {
-    if (!topicKey || !session || !activeRequest || busyAction) return;
+    if (!topicKey || !session || !activeRequest || actionLockRef.current || busyAction) return;
     const note: string = releaseNote.trim().slice(0, 500);
+    actionLockRef.current = true;
     setBusyAction(`answer:${decision}`);
     try {
       const conn: BrowserLiveConnection | null = connRef.current;
@@ -625,6 +733,10 @@ export const BrowserTabPage: React.FC = () => {
             ...(note ? { note } : {}),
           },
         }, qc);
+        if (res.phase === 'timeout') {
+          toast.info(res.message || '回应已发出，正在等待开发机确认');
+          return;
+        }
         if (res.phase !== 'done') {
           toast.error(res.message || '回应失败');
           return;
@@ -632,17 +744,19 @@ export const BrowserTabPage: React.FC = () => {
       }
       setReleaseNote('');
     } finally {
+      actionLockRef.current = false;
       setBusyAction('');
     }
   }, [topicKey, session, activeRequest, busyAction, releaseNote, qc]);
 
-  // 全局 Esc 接管（仅桌面激活窗格，避开弹层、输入框与组字态）
+  // 全局 Esc 接管（仅桌面真正聚焦的网页窗格响应，避开重复键、已被拦截事件、输入法 229、弹层与输入框）
   useEffect(() => {
-    if (!desktop || !paneActive || !session) return undefined;
+    if (!desktop || !paneFocused || !session) return undefined;
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.repeat || e.defaultPrevented || e.keyCode === 229) return;
       const ok: boolean = shouldEscTakeover({
         control,
+        paneFocused,
         hasOpenPopover: connPopOpen || handMenuOpen || editingUrl,
         editing: isEditableElement(e.target) || isEditableElement(document.activeElement),
         composing: e.isComposing || composingRef.current,
@@ -655,7 +769,7 @@ export const BrowserTabPage: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [desktop, paneActive, Boolean(session), control, connPopOpen, handMenuOpen, editingUrl, handleTakeover]);
+  }, [desktop, paneFocused, Boolean(session), control, connPopOpen, handMenuOpen, editingUrl, handleTakeover]);
 
   // ---------- 导航与网址胶囊编辑 ----------
 
@@ -728,15 +842,34 @@ export const BrowserTabPage: React.FC = () => {
     });
   }, [control, showNudge, mapPointer, flashRipple, dispatchInputEvents]);
 
+  const flushPendingWheel = useCallback(() => {
+    const acc = wheelAccRef.current;
+    acc.timer = 0;
+    const dx: number = Math.round(acc.dx);
+    const dy: number = Math.round(acc.dy);
+    const x: number = acc.x;
+    const y: number = acc.y;
+    acc.dx = 0;
+    acc.dy = 0;
+    if ((dx === 0 && dy === 0) || controlRef.current !== 'human') return;
+    void dispatchInputEvents([{ type: 'wheel', x, y, dx, dy }], { silent: true });
+  }, [dispatchInputEvents]);
+
+  // 滚轮仅在「你在操作」态发送（不自动接管），并按档位定时合并 dx/dy 避免触控板甩动刷爆队列或发件
   const handleCanvasWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
-    if (control === 'agent') return;
+    if (control !== 'human') return;
     const pt = mapPointer(e.clientX, e.clientY);
     if (!pt || !pt.inside) return;
-    void dispatchInputEvents([{ type: 'wheel', x: pt.x, y: pt.y, dx: Math.round(e.deltaX), dy: Math.round(e.deltaY) }], {
-      takeoverIfWatching: true,
-      silent: true,
-    });
-  }, [control, mapPointer, dispatchInputEvents]);
+    const acc = wheelAccRef.current;
+    acc.dx += e.deltaX;
+    acc.dy += e.deltaY;
+    acc.x = pt.x;
+    acc.y = pt.y;
+    if (!acc.timer) {
+      const delayMs: number = connRef.current?.isOpen ? LIVE_WHEEL_COALESCE_MS : PROGRESS_WHEEL_COALESCE_MS;
+      acc.timer = window.setTimeout(flushPendingWheel, delayMs);
+    }
+  }, [control, mapPointer, flushPendingWheel]);
 
   const handleTouchStart = useCallback((e: React.TouchEvent<HTMLCanvasElement>) => {
     if (e.touches.length !== 1) return;
@@ -761,8 +894,8 @@ export const BrowserTabPage: React.FC = () => {
     }
     lastTouchActionAtRef.current = Date.now();
     if (dist > 18) {
+      if (control !== 'human') return;
       void dispatchInputEvents([{ type: 'wheel', x: pt.x, y: pt.y, dx: Math.round(dx * 1.4), dy: Math.round(dy * 1.4) }], {
-        takeoverIfWatching: true,
         silent: true,
       });
       return;
@@ -775,7 +908,7 @@ export const BrowserTabPage: React.FC = () => {
 
   const handleRemoteKeyDown = useCallback((e: React.KeyboardEvent<HTMLInputElement>) => {
     if (control === 'agent') {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented && e.keyCode !== 229) {
         e.preventDefault();
         void handleTakeover();
       }
@@ -793,6 +926,10 @@ export const BrowserTabPage: React.FC = () => {
     if (!mapped) return;
     e.preventDefault();
     if (mapped.kind === 'copy' || mapped.kind === 'cut') {
+      if (control !== 'human') {
+        toast.info('请先点「我来接管」进入操作态后再复制选中文字');
+        return;
+      }
       if (connRef.current?.isOpen) {
         void connRef.current.sendCommand({ t: 'input', events: [{ type: mapped.kind }] });
       } else {
@@ -839,6 +976,10 @@ export const BrowserTabPage: React.FC = () => {
 
   const handSelectionToTopic = useCallback(async () => {
     if (!topicKey) return;
+    if (control !== 'human') {
+      toast.info('请先点「我来接管」进入操作态后再提取选中文字');
+      return;
+    }
     const conn: BrowserLiveConnection | null = connRef.current;
     if (!conn?.isOpen) {
       toast.info('提取选中文字需直连实时档，可先用「整页内容」或「当前画面截图」');
@@ -873,7 +1014,7 @@ export const BrowserTabPage: React.FC = () => {
     }
     dispatchNoteComposerInsert(topicKey, formatted);
     toast.success(`已将选中文字放进 ${topicLabel} 输入框`);
-  }, [topicKey, currentTitle, urlParts.host, currentUrl, topicLabel]);
+  }, [topicKey, control, currentTitle, urlParts.host, currentUrl, topicLabel]);
 
   const handScreenshotToTopic = useCallback(async () => {
     if (!topicKey) return;
@@ -891,7 +1032,11 @@ export const BrowserTabPage: React.FC = () => {
     }
     const stamp: string = new Date().toISOString().replace(/[:.]/gu, '-').slice(0, 19);
     const file = new File([blob], `webpage-${stamp}.jpg`, { type: 'image/jpeg' });
-    addDraftFiles(topicKey, [file]);
+    const note: string = addDraftFiles(topicKey, [file]);
+    if (note) {
+      toast.error(note);
+      return;
+    }
     toast.success(`已将当前画面截图放进 ${topicLabel} 输入框`);
   }, [topicKey, hasFrame, topicLabel]);
 
@@ -899,14 +1044,21 @@ export const BrowserTabPage: React.FC = () => {
 
   const handleMobileSendText = useCallback(async () => {
     const text: string = mobileText;
-    if (!text.trim()) return;
-    const ok: boolean = await dispatchInputEvents([{ type: 'text', text }], { takeoverIfWatching: true });
-    if (ok) {
-      setMobileText('');
-      setMobileInputOpen(false);
-      toast.success('已发送到网页');
+    if (!text.trim() || mobileSendLockRef.current || busyAction) return;
+    mobileSendLockRef.current = true;
+    setBusyAction('mobile-send');
+    try {
+      const ok: boolean = await dispatchInputEvents([{ type: 'text', text }], { takeoverIfWatching: true });
+      if (ok) {
+        setMobileText('');
+        setMobileInputOpen(false);
+        toast.success('已发送到网页');
+      }
+    } finally {
+      mobileSendLockRef.current = false;
+      setBusyAction('');
     }
-  }, [mobileText, dispatchInputEvents]);
+  }, [mobileText, busyAction, dispatchInputEvents]);
 
   const handleMobileBack = useCallback(() => {
     const fallback: string = topicKey ? `/topics/${encodeURIComponent(topicKey)}` : '/';
@@ -935,6 +1087,7 @@ export const BrowserTabPage: React.FC = () => {
   }, [sshCommand]);
 
   const handleRetryLive = useCallback(() => {
+    wsRetryCountRef.current = 0;
     setHelloReachable(null);
     setProbeSeq((n) => n + 1);
     setReconnectSeq((n) => n + 1);
@@ -992,7 +1145,7 @@ export const BrowserTabPage: React.FC = () => {
       {desktop && effectiveTier !== 'live' ? (
         <>
           <p className="bt-pop-desc">
-            本地开发机若已装 mac-tunnel 会自动转发端口；手动转发可在电脑终端运行：
+            {`办公 Mac：给 mac-tunnel 的 ssh 参数加一条 -L ${liveInfo?.port || 18766}:127.0.0.1:${liveInfo?.port || 18766}；其它电脑在本机终端运行：`}
           </p>
           <div className="bt-cmd-box">
             <code className="bt-cmd-code" title={sshCommand}>{sshCommand}</code>
@@ -1029,9 +1182,13 @@ export const BrowserTabPage: React.FC = () => {
           <FileText size={14} />
           <span>整页内容</span>
         </MenuItem>
-        <MenuItem onClick={() => void handSelectionToTopic()}>
+        <MenuItem
+          disabled={control !== 'human'}
+          title={control !== 'human' ? '请先接管进入「你在操作」后再提取选中文字' : undefined}
+          onClick={() => void handSelectionToTopic()}
+        >
           <TextSelect size={14} />
-          <span>选中文字</span>
+          <span>{control === 'human' ? '选中文字' : '选中文字（需先接管）'}</span>
         </MenuItem>
         <MenuItem onClick={() => void handScreenshotToTopic()}>
           <Camera size={14} />
@@ -1275,16 +1432,28 @@ export const BrowserTabPage: React.FC = () => {
                 ) : null}
 
                 {control === 'need_human' && !controlCopy.isConfirm ? (
-                  <button
-                    type="button"
-                    className="bt-act-btn is-warn"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => void handleTakeover()}
-                    data-testid="browser-takeover-btn"
-                  >
-                    <Hand size={13} />
-                    <span>立即接管并处理</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="bt-act-btn is-warn"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleTakeover()}
+                      data-testid="browser-takeover-btn"
+                    >
+                      <Hand size={13} />
+                      <span>立即接管并处理</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="bt-act-btn"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => void handleAnswer('done')}
+                      data-testid="browser-done-btn"
+                    >
+                      <Check size={13} />
+                      <span>已处理，继续</span>
+                    </button>
+                  </>
                 ) : null}
 
                 {control === 'human' ? (
@@ -1397,7 +1566,7 @@ export const BrowserTabPage: React.FC = () => {
           <div
             className="bt-scrim"
             data-testid="browser-agent-scrim"
-            onClick={showNudge}
+            onClick={() => showNudge()}
             onContextMenu={(e) => {
               e.preventDefault();
               showNudge();
@@ -1406,9 +1575,11 @@ export const BrowserTabPage: React.FC = () => {
           />
         ) : null}
 
-        {nudgeVisible && control === 'agent' ? (
+        {nudgeVisible && (control === 'agent' || (control === 'need_human' && controlCopy.isConfirm)) ? (
           <div className="bt-nudge" role="status" data-testid="browser-lock-nudge">
-            <span>{topicLabel} 正在操作 · {desktop ? '按 Esc 或点「我来接管」' : '点下方「我来接管」'}</span>
+            <span>
+              {nudgeText || `${topicLabel} 正在操作 · ${desktop ? '按 Esc 或点「我来接管」' : '点下方「我来接管」'}`}
+            </span>
           </div>
         ) : null}
 
@@ -1519,16 +1690,27 @@ export const BrowserTabPage: React.FC = () => {
             ) : null}
 
             {control === 'need_human' && !controlCopy.isConfirm ? (
-              <button
-                type="button"
-                className="bt-m-btn is-warn"
-                disabled={Boolean(busyAction)}
-                onClick={() => void handleTakeover()}
-                data-testid="browser-mobile-takeover-btn"
-              >
-                <Hand size={16} />
-                <span>立即接管并处理</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="bt-m-btn"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleAnswer('done')}
+                  data-testid="browser-mobile-done-btn"
+                >
+                  已处理，继续
+                </button>
+                <button
+                  type="button"
+                  className="bt-m-btn is-warn"
+                  disabled={Boolean(busyAction)}
+                  onClick={() => void handleTakeover()}
+                  data-testid="browser-mobile-takeover-btn"
+                >
+                  <Hand size={16} />
+                  <span>立即接管</span>
+                </button>
+              </>
             ) : null}
 
             {control === 'human' ? (

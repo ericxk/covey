@@ -138,12 +138,22 @@ test('browserModel：令牌选取、Esc 接管守卫、交给话题格式与后�
     nowSec: 1000,
   }), null, '已消耗或临期令牌不可复用');
 
-  assert.equal(BM.shouldEscTakeover({ control: 'agent', hasOpenPopover: false, editing: false, composing: false, inModal: false }), true);
+  assert.equal(BM.shouldEscTakeover({ control: 'agent', hasOpenPopover: false, editing: false, composing: false, inModal: false, paneFocused: true }), true);
+  assert.equal(BM.shouldEscTakeover({ control: 'agent', hasOpenPopover: false, editing: false, composing: false, inModal: false, paneFocused: false }), false, '非聚焦窗格绝不能被 Esc 误接管');
   assert.equal(BM.shouldEscTakeover({ control: 'need_human', hasOpenPopover: false, editing: false, composing: false, inModal: false }), true);
   assert.equal(BM.shouldEscTakeover({ control: 'watching', hasOpenPopover: false, editing: false, composing: false, inModal: false }), false);
   assert.equal(BM.shouldEscTakeover({ control: 'human', hasOpenPopover: false, editing: false, composing: false, inModal: false }), false);
   assert.equal(BM.shouldEscTakeover({ control: 'agent', hasOpenPopover: true, editing: false, composing: false, inModal: false }), false);
   assert.equal(BM.shouldEscTakeover({ control: 'agent', hasOpenPopover: false, editing: true, composing: false, inModal: false }), false);
+
+  // WS 指数退避封顶与空会话轮询防 2 秒空拉
+  assert.equal(BM.liveReconnectDelayMs(0), 1200);
+  assert.equal(BM.liveReconnectDelayMs(1), 2400);
+  assert.equal(BM.liveReconnectDelayMs(2), 4800);
+  assert.equal(BM.liveReconnectDelayMs(5), 30000);
+  assert.equal(BM.liveReconnectDelayMs(99), 30000);
+  assert.equal(BM.browserPollIntervalMs({ hasOpenBrowserTab: true, openTabUsingProgress: true, openTabHasSession: false, data: { on: true, sessions: [], live: { on: false, port: 0, host: '', ssh: '' } } }), 8000, '无网页会话时不得按 2 秒频率空拉');
+  assert.equal(BM.browserPollIntervalMs({ hasOpenBrowserTab: true, openTabUsingProgress: true, openTabHasSession: true, data: { on: true, sessions: [], live: { on: false, port: 0, host: '', ssh: '' } } }), 2000);
 
   const pageTxt = BM.formatBrowserHandoverText({ kind: 'page', title: '审批单', url: 'https://a.example/p/1' });
   assert.match(pageTxt, /审批单/u);
@@ -188,11 +198,31 @@ test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小�
   const right2 = SL.leavesOf(s2.root).find((l) => l.id !== 'g1');
   assert.equal(right2.activeTabId, 'browser:t2');
 
-  // 3. 窄桌面 (<880px)：后台预览签静默加入当前组标签栏但不切走当前激活签
+  // 3. 窄桌面 (<880px)：后台预览签静默加入当前组标签栏但不切走当前激活签（含当前签本身也是预览签的场景）
   const sNarrow = SL.openBackgroundBrowserPreviewPure(s0, bt1, { viewportWidth: 800 });
   assert.equal(SL.leavesOf(sNarrow.root).length, 1);
   assert.equal(SL.leavesOf(sNarrow.root)[0].activeTabId, 'topic:t1');
   assert.equal(SL.leavesOf(sNarrow.root)[0].tabs.some((x) => WT.tabId(x) === 'browser:t1' && x.preview), true);
+
+  const previewTopic = WT.makeWorkTab('topic', 'c'.repeat(32), { preview: true, title: '当前预览话题' });
+  const sNarrowPreview0 = SL.createInitialPaneLayout(previewTopic);
+  const btBg = WT.makeWorkTab('browser', 'b'.repeat(32), { title: '线上看板告警' });
+  const sNarrowPreview1 = SL.openBackgroundBrowserPreviewPure(sNarrowPreview0, btBg, { viewportWidth: 860 });
+  const narrowLeaf = SL.leavesOf(sNarrowPreview1.root)[0];
+  assert.equal(narrowLeaf.activeTabId, WT.tabId(previewTopic), '窄桌面后台新网页绝不能把当前激活的预览签顶掉');
+  assert.equal(narrowLeaf.tabs.some((x) => WT.tabId(x) === narrowLeaf.activeTabId), true, 'activeTabId 绝不能悬空');
+  assert.equal(narrowLeaf.tabs.some((x) => WT.tabId(x) === WT.tabId(btBg) && x.preview), true, '新网页签应追加为预览签');
+
+  // 3b. 满 12 签挤签保护处于 need_human 的网页签
+  const needHumanBrowser = WT.makeWorkTab('browser', 'nh', {
+    title: '扫码页',
+    browser: { url: 'https://login.example', controlMode: 'human', boundTopicKey: 'nh', control: 'need_human' },
+  });
+  let sCap = SL.createInitialPaneLayout(needHumanBrowser);
+  for (let i = 0; i < 12; i += 1) {
+    sCap = SL.openTabPure(sCap, WT.makeWorkTab('topic', `k${i}`, { title: `话题${i}` }), { preview: false }).state;
+  }
+  assert.equal(SL.allTabsOf(sCap).some((x) => WT.tabId(x) === 'browser:nh'), true, '满 12 签挤签时应优先保留请你接手的网页签');
 
   // 4. 主动点击侧栏小地球 / ?tab=browser：右侧常驻打开并聚焦
   const sBeside = SL.openBrowserTabBesidePure(s0, bt1, { viewportWidth: 1440 });
@@ -233,18 +263,40 @@ test('源码架构守卫：缩略帧走鉴权 axios、不混进 recentOps、侧�
   assert.match(pageSrc, /fetchBrowserFrameBlob\(/u, '看进度帧必须走带 CSRF 头的 axios blob 拉取');
   assert.doesNotMatch(pageSrc, /<img[^>]+api\/images/u, '禁止裸 <img src="/api/images/..."> 绕过 CSRF');
   assert.match(pageSrc, /dispatchNoteComposerInsert\(/u, '交给当前话题文字走草稿插入不自动发送');
-  assert.match(pageSrc, /addDraftFiles\(/u, '当前画面截图走草稿附件不自动发送');
+  assert.match(pageSrc, /const note:\s*string = addDraftFiles\(/u, '当前画面截图须检查 addDraftFiles 返回值再提示');
+  assert.match(pageSrc, /usePaneTier\(\)/u, 'Esc 接管必须检查真正聚焦态 usePaneTier() === focused');
+  assert.match(pageSrc, /e\.repeat \|\| e\.defaultPrevented \|\| e\.keyCode === 229/u, 'Esc 回调须过滤 repeat / defaultPrevented / 229');
+  assert.match(pageSrc, /wheelAccRef/u, '滚轮必须经 ref 合并节流发送');
+  assert.match(pageSrc, /handleAnswer\('done'\)/u, 'handoff 态须提供「已处理，继续」入口');
+  assert.match(pageSrc, /办公 Mac：给 mac-tunnel 的 ssh 参数加一条 -L/u, '未配直连说明须写清 mac-tunnel 需手动加 -L');
+  assert.match(pageSrc, /mobileSendLockRef/u, '手机整段发送须有 ref 防重锁');
+  assert.match(pageSrc, /releaseLockFromRef/u, '交还按钮须锁至状态切离 human');
+
+  const cssSrc = readClient('cv/browser-tab.css');
+  assert.match(cssSrc, /\.cv\.m\.has-plat-badge \.bt-m-actions[\s\S]*?padding-right:\s*var\(--wm-clear\)/u, '托管手机底控条须避让右下妙搭水印');
+  assert.match(cssSrc, /\.cv:not\(\.m\)\.has-plat-badge[\s\S]*?\.bt-root[\s\S]*?padding-bottom:\s*40px/u, '托管桌面右下窗格网页签须避让宿主水印');
+  assert.match(cssSrc, /@layer desktop[\s\S]*?\.wt-tab\.on\.bt-tab-need-human/u, '激活网页签态色底线须放在 @layer desktop 避免被选中阴影盖住');
 
   const convSrc = readClient('cv/Conversation.tsx');
   assert.match(convSrc, /o\.kind !== 'browser_op'/u, 'browser_op 不得污染话题顶部近期操作提示');
 
   const sideSrc = readClient('cv/Sidebar.tsx');
   assert.match(sideSrc, /useBrowserTopicControl\(t\.key\)/u, 'TopicRow 必须按单 topicKey 细粒度订阅小地球四态');
+  assert.match(sideSrc, /const TopicBrowserGlobe = React\.memo/u, '小地球须抽为仅在有会话时挂载的独立组件');
+  const topicRowBody = sideSrc.slice(sideSrc.indexOf('const TopicRow = React.memo'), sideSrc.indexOf('const hasRerun: boolean'));
+  assert.doesNotMatch(topicRowBody, /useNavigate\(/u, 'TopicRow 内部禁止调用 useNavigate 击穿 React.memo');
   assert.match(sideSrc, /side-topic-browser-/u);
+
+  const shellSrc = readClient('cv/Shell.tsx');
+  assert.match(shellSrc, /const BrowserShellSync:/u, 'Shell 须将 useBrowser 轮询隔离进零 DOM 子组件 BrowserShellSync');
+  const shellMainBody = shellSrc.slice(shellSrc.indexOf('const Shell: React.FC'));
+  assert.doesNotMatch(shellMainBody, /\buseBrowser\(/u, 'Shell 主体禁止直接订阅整份 /api/browser 导致看进度档每帧整壳重画');
+  assert.match(shellMainBody, /useBrowserTopicKeysSig\(\)/u, 'Shell 剪枝只订阅窄话题 key 签名');
 
   const tabBarSrc = readClient('cv/PaneTabBar.tsx');
   assert.match(tabBarSrc, /bt-tab-dot/u);
   assert.match(tabBarSrc, /useBrowserTabHeaders/u);
+  assert.match(tabBarSrc, /useBrowserSnapshotLoaded/u, 'PaneTabBar 须在快照落地后清除已关闭网页会话的残留态色');
 
   const topicSrc = readClient('cv/TopicPage.tsx');
   assert.match(topicSrc, /chat-handoff-card/u, 'need_human 时话题页须展示接手回响卡片');
