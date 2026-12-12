@@ -17,7 +17,7 @@ from covey.app.turns.runs import Runs
 from covey.core import job_archive
 from covey.core.board_read import previous_start
 from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record, topic_turns,
-                             update_job_record_if, upsert_job_record)
+                             topic_window, update_job_record_if, upsert_job_record)
 from covey.core.maintenance import dry_run_report, maintain
 from covey.core.state import write_private_text
 from covey.core.store import JsonDirectoryStore, directory_store
@@ -164,61 +164,19 @@ class MoveTest(ArchiveCase):
         self.assertTrue(trace_path(self.state, "b").is_file())  # Back with its record, not a new file beside it.
         self.assertTrue(job_file(self.state, "b").is_file())
 
-    def test_a_new_job_of_a_topic_brings_back_its_newest_turns(self):
-        """The new job counts among the topic's newest TURNS_KEPT: the archive gives what jobs/ lacks of them."""
+    def test_a_new_job_of_a_topic_quiet_a_month_moves_nothing_back_and_its_earlier_turns_are_read_where_they_are(self):
+        """Its newest turns came back for each new job: the job waited behind the move (13 s typical, up to 54 s) and the next
+        daily maintenance moved them out again (2,999 such moves in ten days). Read where they are, nothing moves."""
         for number in range(1, 4):
             self.job(f"k{number}", number, topic="came-back")
             self.archive(f"k{number}")
-        self.job("other", 9, topic="elsewhere")
-        self.archive("other")
-        with mock.patch.object(job_archive, "TURNS_KEPT", 3):
-            upsert_job_record(self.state, "new", topic_id="came-back", job_id=10, status="queued")
-        back = sorted(p.name for p in (self.state / "jobs").glob("*.json"))
-        self.assertEqual(back, ["k2.json", "k3.json", "new.json"])
-        self.assertEqual(job_archive.archived_count(self.state), 2)  # k1 and the other topic's.
-
-    def test_the_manifests_are_read_once_for_all_that_come_back(self):
-        """They were read again for each record brought back: 10–54 s for a hundred on the network disk."""
-        for number in range(1, 6):
-            self.job(f"k{number}", number, topic="quiet")
-            self.archive(f"k{number}")
-        with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
-            self.assertEqual(job_archive.revive_topic(self.state, "quiet"), 5)
-        self.assertEqual(index.call_count, 1)
-        self.assertEqual(job_archive.archived_count(self.state), 0)
-
-    def test_a_busy_topic_brings_back_none_and_jobs_holds_its_newest_turns_and_no_more(self):
-        """A topic with TURNS_KEPT records in jobs/ reads no manifest: what it has archived is older, and brought back it went
-        out again at the next daily maintenance while the new turn waited (2,999 such moves in ten days)."""
-        for number in range(1, 6):
-            self.job(f"old{number}", number, topic="busy")
-            self.archive(f"old{number}")
-        for number in range(6, 8):
-            self.job(f"hot{number}", number, topic="busy", age=1)
-        with mock.patch.object(job_archive, "TURNS_KEPT", 4):
-            self.assertEqual(job_archive.revive_topic(self.state, "busy"), 2)  # 6 and 7 in jobs/: 5 and 4 complete four.
-            self.assertEqual(sorted(p.name for p in (self.state / "jobs").glob("*.json")),
-                             ["hot6.json", "hot7.json", "old4.json", "old5.json"])
-            due = job_archive.select([read_job_record(path) for path in (self.state / "jobs").glob("*.json")], set(), NOW, 30, [])
-            self.assertEqual(due, [], "what came back stays: the next maintenance has nothing of it to move out again")
-            upsert_job_record(self.state, "hot8", topic_id="busy", job_id=8, status="queued")
-            with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
-                self.assertEqual(job_archive.revive_topic(self.state, "busy"), 0)
-            self.assertEqual(index.call_count, 0)
+        upsert_job_record(self.state, "new", topic_id="came-back", chat_id="chat", job_id=10, status="queued")
+        self.assertEqual(sorted(p.name for p in (self.state / "jobs").glob("*.json")), ["new.json"])
         self.assertEqual(job_archive.archived_count(self.state), 3)
-
-    def test_a_proxy_topic_and_the_butlers_own_bring_back_none(self):
-        from covey.core.butler import butler_topic_id
-        from support.records import write_topic
-        butler = butler_topic_id("chat")
-        write_topic(self.state, topic_id="t-proxy", chat_id="oc_proxy", proxy={"name": "张三"})
-        write_topic(self.state, topic_id=butler, chat_id="chat", main_thread=True)
-        for topic in ("t-proxy", butler):
-            self.job(f"{topic[:8]}-1", 1, topic=topic)
-            self.archive(f"{topic[:8]}-1")
-            upsert_job_record(self.state, f"{topic[:8]}-2", topic_id=topic, chat_id="chat", job_id=2, status="queued")
-            self.assertEqual(job_archive.revive_topic(self.state, topic), 0)
-        self.assertEqual(job_archive.archived_count(self.state), 2)
+        self.assertEqual([record["job_id"] for record in topic_turns(self.state, "came-back")], [10, 3, 2, 1])
+        with mock.patch.object(job_archive, "TURNS_KEPT", 3):
+            self.assertEqual([record["job_id"] for record in topic_window(self.state, "came-back")], [2, 3, 10])
+        self.assertEqual(job_archive.select([read_job_record(job_file(self.state, "new"))], set(), NOW, 30, []), [])
 
     def test_a_topics_turns_are_read_from_jobs_and_the_archive_together_and_nothing_moves(self):
         for number in range(1, 5):

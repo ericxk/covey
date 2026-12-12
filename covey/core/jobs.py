@@ -506,9 +506,6 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
             record['latency_ms'] = durations(record['timings'])
         record.setdefault("created_at", now)
         write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
-    if existing is None and record.get("topic_id"):  # A new job: what jobs/ lacks of its topic's newest turns comes back.
-        from covey.core import job_archive
-        job_archive.revive_topic(state_dir, record["topic_id"])
     return record
 
 
@@ -542,7 +539,7 @@ def housekeep_job_record(state_dir: Path, key: str, *, when: Any = None, restore
     under the record's lock, only while ``when(record)`` holds (None: always), but ``updated_at`` stays as it was: the 看板,
     手上的事, the web page's 30-day window and its order read it as the job's last move, and maintenance stamping it put 84
     month-old topics back on the page (2026-12-02 T1155). An archived record is put back first (core/job_archive.py
-    restore, a rename: its times kept) unless ``restore`` is False; a record is never made here and no topic revived.
+    restore, a rename: its times kept) unless ``restore`` is False; a record is never made here.
     The record written, None when there was none or ``when`` refused it (tests/test_business_times.py holds the
     background to it)."""
     path = job_path(state_dir, key)

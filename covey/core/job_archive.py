@@ -10,9 +10,11 @@ still open waits on, those whose result the outbox may still send, and a chain o
 Each move is a rename on the same disk under the record's lock (the writers' lock, core/jobs.py), its manifest line first:
 ``.manifest.jsonl`` of the month, ``in`` with the record's indexed fields, ``out`` when it comes back. A reader (core/jobs.py
 read_job_record, find_job_record, max_job_id; core/trace_store.py load_trace) looks here only when jobs/ has no such file;
-a writer (upsert_job_record and the others) puts an archived record back first (``restore``), and the first record of a new
-job of a topic brings back what jobs/ lacks of the topic's newest TURNS_KEPT (``revive_topic``), so the web page draws its turns
-whole again; a reader of a topic's earlier turns reads them where they are (core/jobs.py topic_turns, from ``topic_entries``).
+a writer (upsert_job_record and the others) puts an archived record back first (``restore``). Nothing else moves a record
+back: a reader of a topic's earlier turns (the turn before a new one, the web page's drawing of a topic back after a month)
+reads them where they are (core/jobs.py topic_turns and topic_window, from ``topic_entries``). Bringing a topic's newest turns
+back for its new job made that job wait behind the move (13 s typical, up to 54 s), and the next daily maintenance moved them
+out again.
 A release without this module does not know these folders: scripts/deploy_bridge.sh refuses it while any record is here
 (``covey_maintenance.py --unarchive`` puts them all back)."""
 
@@ -27,9 +29,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from covey.core import butler_tracks, file_cache
+from covey.core import file_cache
 from covey.core.locks import resource_lock
-from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
@@ -319,32 +320,6 @@ def restore(state, name) -> bool:
     if not _index(state) and not folder(state).is_dir():
         return False
     return _restore_name(state, name)
-
-
-def revive_topic(state, topic_id) -> int:
-    """The topic ``topic_id`` has a new job, or the web page draws it again (fetched back or pinned, app/web/web_ops.py
-    topic_fetch, app/web/web_collect.py): bring back those of its archived records that are among its newest TURNS_KEPT, so
-    jobs/ holds them as the web page draws them, and no more. A topic with TURNS_KEPT records in jobs/ already reads no
-    manifest: what it has archived is older than those, and each such record brought back went out again at the next daily
-    maintenance while a new turn of the topic waited behind the move under its lock (13 s typical, up to 54 s). A 代答 topic
-    (not on the page) and the butler's own (in use, its newest turns never leave) bring back none. How many came back."""
-    if not topic_id or not folder(state).is_dir():
-        return 0
-    from covey.core.store import directory_store
-    data = read_object(Path(state) / "topics" / topic_id / "topic.json")  # core/topics.py topic_file; it imports core/jobs.py.
-    if data.get("proxy") or butler_tracks.track_of(topic_id, data.get("chat_id")) is not None:
-        return 0
-    hot = [int(value) for value in directory_store(Path(state) / "jobs").field_values("job_id", topic_id=topic_id)
-           if str(value).isdigit()]
-    if len(hot) >= TURNS_KEPT:
-        return 0
-    # What this process read of the manifests, CACHE_SECONDS at most since another's move: no topic's new job parses them whole.
-    archived = [(job_number(fields), name, month) for name, (month, fields) in _index(state).items()
-                if fields.get("topic_id") == topic_id]
-    newest = sorted([*((number, "", "") for number in hot), *archived], key=lambda row: row[0], reverse=True)[:TURNS_KEPT]
-    back = [name for _, name, month in newest if name and _bring_back(state, name, month)]
-    _settled(state, back)
-    return len(back)
 
 
 def topic_entries(state, topic_id, **filters) -> list[tuple[int, str, str]]:
