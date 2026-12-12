@@ -1954,7 +1954,7 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
   assert.ok(cssSrc.includes('.im-search-drawer'), '须提供当前会话内搜索右侧抽屉样式');
 
   const cardSrc = readCv('ImCardView.tsx');
-  assert.ok(cardSrc.includes('<Md body={b.content} breaks />'), 'ImCardView 卡片正文须开启 Markdown 单换行');
+  assert.ok(cardSrc.includes('<Md body={b.content} breaks'), 'ImCardView 卡片正文须开启 Markdown 单换行');
   assert.ok(cardSrc.includes('splitFieldLabelValue'), 'ImCardView 须拆分审批卡字段标签与内容层级');
   assert.ok(cardSrc.includes('data-testid="im-card-act-link"'), 'ImCardView 外链按钮须渲染为清晰可点链接');
   assert.ok(cardSrc.includes('im-sum-card is-forward'), 'ImSummaryCardView 合并转发须画 308px 金色竖条单卡');
@@ -3771,11 +3771,15 @@ test('数据约定 v96 卡片中立排版字段、显式小图尺寸计算与 5 
   assert.equal(legacyCard.density, undefined);
   assert.equal(legacyCard.headerUrl, undefined);
 
-  // 4) 前端 5 项 Bug 修复与样式守卫
+  // 4) 前端卡片视觉修复与样式守卫
   const cardSrc = readCv('ImCardView.tsx');
   assert.ok(
-    cardSrc.includes('const headerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || null;'),
-    '卡头外链只能来自 card.headerUrl 或 header.openUrl，不得混入会话回退 openUrl',
+    cardSrc.includes('const headerLinkUrl: string | null = card.headerUrl ?? null;'),
+    '卡头外链只能来自显式 card.headerUrl，不得把整卡兜底 hdr?.openUrl 画成卡头外链图标',
+  );
+  assert.ok(
+    cardSrc.includes('const footerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || openUrl || null;'),
+    '底栏外链须保留 card.headerUrl / hdr?.openUrl / openUrl 回退链',
   );
   assert.ok(cardSrc.includes('data-testid="im-card-act-select"'), 'select 控件须独立渲染为下拉外观');
   assert.ok(cardSrc.includes('data-testid="im-card-act-input"'), 'input 控件须独立渲染为输入框外观');
@@ -3799,5 +3803,335 @@ test('数据约定 v96 卡片中立排版字段、显式小图尺寸计算与 5 
   assert.ok(
     cssSrc.indexOf('.cv .im-card-act-ctrl.is-fill') > cssSrc.indexOf('.cv .im-card-act-ctrl.is-input {'),
     'is-fill 规则须排在 .is-input 之后，防止单行满宽输入框被 flex-basis 220px 覆盖',
+  );
+});
+
+/** 扫描 HTML 片段里的 <a> 起止标签，确认不存在任何嵌套 <a> */
+function hasNestedAnchor(html) {
+  let depth = 0;
+  for (const m of html.matchAll(/<(\/?)a(?:\s[^>]*)?>/giu)) {
+    if (m[1] === '/') {
+      depth = Math.max(0, depth - 1);
+    } else {
+      depth += 1;
+      if (depth > 1) return true;
+    }
+  }
+  return false;
+}
+
+test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌套 <a>、紧凑富文本行距与末段清零、卡头外链边界与底栏文字按钮', async (t) => {
+  const { registerHooks } = await import('node:module');
+  const swc = await import('@swc/core');
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { MemoryRouter } = await import('react-router-dom');
+  const { readFileSync: readRaw, statSync } = await import('node:fs');
+  const { fileURLToPath: toPath } = await import('node:url');
+
+  const webRoot = new URL('../', import.meta.url);
+  const tryExts = ['', '.tsx', '.ts', '/index.tsx', '/index.ts'];
+  const findTsFile = (href) => {
+    for (const ext of tryExts) {
+      const candidate = new URL(href + ext);
+      try {
+        if (statSync(candidate).isFile()) return candidate.href;
+      } catch {
+        // ignore missing candidate
+      }
+    }
+    return null;
+  };
+
+  const stubEmptyCss = new URL('./__stub-empty.css.mjs', import.meta.url).href;
+  const stubMediaBlob = new URL('./__stub-im-media-blob.mjs', import.meta.url).href;
+  const stubMdTable = new URL('./__stub-md-table.mjs', import.meta.url).href;
+  const stubRichBody = new URL('./__stub-rich-body.mjs', import.meta.url).href;
+  const stubTopicIndex = new URL('./__stub-topic-index.mjs', import.meta.url).href;
+
+  globalThis.__testTopicIdx = {
+    sig: '101:topic-101,202:topic-202,303:topic-303',
+    byNumber: new Map([
+      [101, 'topic-101'],
+      [202, 'topic-202'],
+      [303, 'topic-303'],
+    ]),
+  };
+  t.after(() => {
+    delete globalThis.__testTopicIdx;
+  });
+
+  registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier.endsWith('.css')) {
+        return { url: stubEmptyCss, shortCircuit: true };
+      }
+      if (specifier === './imMediaBlob' && context.parentURL?.includes('ImCardView.tsx')) {
+        return { url: stubMediaBlob, shortCircuit: true };
+      }
+      if (specifier === './MdTable' && context.parentURL?.includes('Md.tsx')) {
+        return { url: stubMdTable, shortCircuit: true };
+      }
+      if (specifier === './RichBody' && context.parentURL?.includes('Md.tsx')) {
+        return { url: stubRichBody, shortCircuit: true };
+      }
+      if (specifier === '@client/src/lib/topicIndex' && context.parentURL?.includes('Md.tsx')) {
+        return { url: stubTopicIndex, shortCircuit: true };
+      }
+      if (specifier.startsWith('@/')) {
+        const hit = findTsFile(new URL(`client/src/${specifier.slice(2)}`, webRoot).href);
+        if (hit) return next(hit, context);
+      }
+      if (specifier.startsWith('@client/')) {
+        const hit = findTsFile(new URL(`client/${specifier.slice('@client/'.length)}`, webRoot).href);
+        if (hit) return next(hit, context);
+      }
+      if (specifier.startsWith('@shared/')) {
+        const hit = findTsFile(new URL(`shared/${specifier.slice('@shared/'.length)}`, webRoot).href);
+        if (hit) return next(hit, context);
+      }
+      if (
+        /^\.\.?\//u.test(specifier)
+        && context.parentURL
+        && /\.(?:tsx|ts)$/u.test(context.parentURL)
+        && !/\.[cm]?[jt]sx?$/u.test(specifier)
+      ) {
+        const hit = findTsFile(new URL(specifier, context.parentURL).href);
+        if (hit) return next(hit, context);
+      }
+      return next(specifier, context);
+    },
+    load(url, context, next) {
+      if (url === stubEmptyCss) {
+        return { format: 'module', shortCircuit: true, source: 'export default {};' };
+      }
+      if (url === stubMediaBlob) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const IM_BLOB_PRIO = { VISIBLE_CHAT: 1 }; export const useImImageBlob = () => ({ status: "idle", url: null });',
+        };
+      }
+      if (url === stubMdTable) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'import React from "react"; export const MdTable = (props) => React.createElement("table", props);',
+        };
+      }
+      if (url === stubRichBody) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'import React from "react"; export const MdStreamingCtx = React.createContext(false); export const CodeBlock = (props) => React.createElement("pre", props); export const RichBody = ({ blocks, render }) => React.createElement(React.Fragment, null, blocks.map((b, i) => React.createElement(React.Fragment, { key: i }, render(b.body || ""))));',
+        };
+      }
+      if (url === stubTopicIndex) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const useTopicIndexStore = (sel) => sel(globalThis.__testTopicIdx);',
+        };
+      }
+      if (url.endsWith('.tsx')) {
+        const filename = toPath(url);
+        const source = readRaw(filename, 'utf8');
+        const { code } = swc.transformSync(source, {
+          filename,
+          jsc: {
+            parser: { syntax: 'typescript', tsx: true },
+            target: 'es2022',
+            transform: { react: { runtime: 'automatic' } },
+          },
+          module: { type: 'es6' },
+        });
+        return { format: 'module', shortCircuit: true, source: code };
+      }
+      return next(url, context);
+    },
+  });
+
+  const { ImCardView } = await import('../client/src/cv/ImCardView.tsx');
+
+  const renderCard = (card) =>
+    renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ImCardView, { card }),
+      ),
+    );
+
+  // 1A) 蓝底可点实心徽章 + 普通正文：徽章内 T101 不生成 <a>，正文 T101 正常转话题链接，且无 <a> 嵌套
+  const blueBadgeHtml = renderCard({
+    density: 'compact',
+    blocks: [
+      {
+        type: 'container',
+        tone: 'blue',
+        solid: true,
+        url: 'https://example.com/topic/101',
+        blocks: [{ type: 'markdown', content: 'T101' }],
+      },
+      {
+        type: 'markdown',
+        content: '普通正文引用 T101 与 [外部文档](https://example.com/doc)',
+      },
+    ],
+  });
+  assert.equal(hasNestedAnchor(blueBadgeHtml), false, '蓝底可点实心徽章不得产生 <a> 套 <a>');
+  assert.ok(
+    blueBadgeHtml.includes('href="https://example.com/topic/101"') && blueBadgeHtml.includes('data-testid="im-card-box-link"'),
+    '蓝底可点实心徽章外层仍应为可点 <a>',
+  );
+  assert.equal(
+    blueBadgeHtml.match(/href="\/topics\/topic-101"/gu)?.length ?? 0,
+    1,
+    'T101 仅应在普通正文中转链一次，实心徽章内不得转成话题链接',
+  );
+
+  // 1B) 灰底静态实心徽章（无 url）：T303 不得自动转成蓝字下划线链接
+  const greyBadgeHtml = renderCard({
+    density: 'compact',
+    blocks: [
+      {
+        type: 'container',
+        tone: 'grey',
+        solid: true,
+        blocks: [{ type: 'markdown', content: 'T303' }],
+      },
+    ],
+  });
+  assert.equal(greyBadgeHtml.includes('<a '), false, '石板灰静态实心徽章内 T 号不得自动转成 <a>');
+  assert.ok(greyBadgeHtml.includes('im-card-box tone-grey is-solid'), '灰底静态实心徽章须保留 is-solid 样式类');
+
+  // 1C) 三层嵌套：外层带 url 容器 -> columns -> 内层带 url 红底实心徽章 -> 含 T202、显式链接与富文本链接
+  const tripleNestedHtml = renderCard({
+    density: 'compact',
+    blocks: [
+      {
+        type: 'container',
+        border: false,
+        url: 'https://example.com/row/202',
+        blocks: [
+          {
+            type: 'columns',
+            wrap: 'never',
+            columns: [
+              {
+                width: 'auto',
+                blocks: [
+                  {
+                    type: 'container',
+                    tone: 'red',
+                    solid: true,
+                    url: 'https://example.com/badge/202',
+                    blocks: [{ type: 'markdown', content: 'T202' }],
+                  },
+                ],
+              },
+              {
+                width: 'weighted',
+                weight: 1,
+                blocks: [
+                  { type: 'markdown', content: '标题引用 T202 与 [内层链接](https://example.com/inner)' },
+                  {
+                    type: 'rich',
+                    blocks: [
+                      {
+                        type: 'paragraph',
+                        spans: [{ type: 'link', text: '富文本链接', href: 'https://example.com/rich' }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(hasNestedAnchor(tripleNestedHtml), false, '外层带 url 容器内层带 url 徽章与正文不得出现任何嵌套 <a>');
+  assert.equal(
+    tripleNestedHtml.match(/<a\b/gu)?.length ?? 0,
+    1,
+    '整行可点容器内仅最外层渲染 1 个 <a>，内层容器和内部链接须自动降级为 <div>/<span>',
+  );
+  assert.ok(
+    tripleNestedHtml.includes('<div class="im-card-box tone-red is-solid">'),
+    '外层已在 <a> 内时，内层带 url 的实心徽章须改画 <div> 并去掉 is-link',
+  );
+
+  // 2) 审批通知卡卡头多余外链图标：仅认 card.headerUrl，不再把 hdr.openUrl 画成卡头外链；底栏保留回退
+  const approvalCardHtml = renderCard({
+    header: {
+      title: '每日待办提醒：流程审批待处理',
+      tone: 'blue',
+      openUrl: 'https://example.com/card-fallback',
+    },
+    blocks: [{ type: 'markdown', content: '提交人：测试用户' }],
+    truncated: true,
+  });
+  assert.equal(approvalCardHtml.includes('im-card-title-link'), false, '无 card.headerUrl 时卡头不得回退 hdr.openUrl 画外链');
+  assert.equal(approvalCardHtml.includes('im-card-title-ext'), false, '无 card.headerUrl 时卡头不得出现多余外链图标');
+  assert.ok(
+    approvalCardHtml.includes('class="im-card-foot-link"') && approvalCardHtml.includes('href="https://example.com/card-fallback"'),
+    '底栏仍须保留 hdr.openUrl 整卡跳转回退',
+  );
+
+  const explicitHeaderLinkHtml = renderCard({
+    header: { title: '带显式卡头外链的通知卡', tone: 'blue' },
+    headerUrl: 'https://example.com/header-explicit',
+    blocks: [{ type: 'markdown', content: '正文' }],
+  });
+  assert.ok(
+    explicitHeaderLinkHtml.includes('class="im-card-title-link"') && explicitHeaderLinkHtml.includes('href="https://example.com/header-explicit"'),
+    '显式传入 card.headerUrl 时卡头须正常渲染外链',
+  );
+
+  // 3) 样式守卫：实心容器/标签链接白字、富文本去除双重间距、紧凑卡末段权重修正与底栏禁用文字按钮
+  const cssSrc = readCv('imChat.css');
+  assert.ok(
+    cssSrc.includes('.cv .im-card-box.is-solid .im-card-md .mdans :is(p, li, td, strong, a)')
+      && cssSrc.includes('--tw-prose-links: inherit;')
+      && cssSrc.includes('--tw-prose-invert-links: inherit;')
+      && cssSrc.includes('.cv .im-card-tag.is-solid a'),
+    '实心容器与实心标签须覆写后代 a 与 prose 链接变量为 color: inherit 且无下划线',
+  );
+  assert.equal(
+    cssSrc.includes('.im-card-rich .im-rich-p + .im-rich-p'),
+    false,
+    '不得保留与 .im-rich-blocks gap 双重叠加的 .im-rich-p + .im-rich-p margin-top',
+  );
+  assert.ok(
+    cssSrc.includes('.cv .im-card.is-compact .im-card-rich .im-rich-blocks {\n    gap: 0;\n  }'),
+    '紧凑卡富文本多行列表须收紧 .im-rich-blocks gap 使行距回落至 22-24px',
+  );
+  assert.ok(
+    cssSrc.indexOf('.cv .im-card.is-compact .im-card-md .mdans p:last-child')
+      > cssSrc.indexOf('.cv .im-card.is-compact .im-card-md .mdans p {'),
+    '紧凑卡末尾 p:last-child 清零规则须具备同级权重并排在紧凑段落规则之后',
+  );
+  assert.ok(
+    cssSrc.indexOf('.cv .im-card.is-compact .im-card-md .mdans li:last-child')
+      > cssSrc.indexOf('.cv .im-card.is-compact .im-card-md .mdans li {'),
+    '紧凑卡末尾 li:last-child 清零规则须具备同级权重并排在紧凑列表项规则之后',
+  );
+
+  const smTextBtnBlock = cssSrc.slice(
+    cssSrc.indexOf('.cv .im-card-act-btn.is-text.is-size-sm'),
+    cssSrc.indexOf('.cv .im-card-act-btn.is-text.is-link:hover'),
+  );
+  assert.ok(smTextBtnBlock.includes('min-height: 24px;'), '底栏 sm 文字按钮最小高度须收紧至 24px');
+
+  const disabledTextBtnBlock = cssSrc.slice(
+    cssSrc.indexOf('.cv .im-card-act-btn.is-text.is-disabled'),
+    cssSrc.indexOf('.cv .im-card-code-fb'),
+  );
+  assert.equal(disabledTextBtnBlock.includes('opacity: 0.56'), false, '底栏禁用文字按钮不得残留 opacity: 0.56 发虚');
+  assert.ok(
+    disabledTextBtnBlock.includes('opacity: 1;') && disabledTextBtnBlock.includes('color: var(--im-text-main);'),
+    '底栏禁用文字按钮须显式设为 opacity: 1 与清晰正文色',
   );
 });

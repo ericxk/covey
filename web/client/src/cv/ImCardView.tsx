@@ -44,7 +44,11 @@ function toneClass(tone?: ImCardTone): string {
   return tone ? `tone-${tone}` : 'tone-default';
 }
 
-const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
+const CardTableBlock: React.FC<{
+  table: ImCardTable;
+  inLink?: boolean;
+  disableTopicLinks?: boolean;
+}> = ({ table, inLink = false, disableTopicLinks = false }) => {
   const limit: number = Math.max(1, table.pageSize ?? 10);
   const [expanded, setExpanded] = useState<boolean>(false);
   const shown: string[][] = expanded || table.rows.length <= limit ? table.rows : table.rows.slice(0, limit);
@@ -58,7 +62,7 @@ const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
               {table.columns.map((col: string, cIdx: number) => (
                 <th key={cIdx}>
                   <div className="im-card-cell-md">
-                    <Md body={col} breaks />
+                    <Md body={col} breaks inLink={inLink} disableTopicLinks={disableTopicLinks} />
                   </div>
                 </th>
               ))}
@@ -70,7 +74,7 @@ const CardTableBlock: React.FC<{ table: ImCardTable }> = ({ table }) => {
                 {table.columns.map((_, cIdx: number) => (
                   <td key={cIdx}>
                     <div className="im-card-cell-md">
-                      <Md body={row[cIdx] ?? ''} breaks />
+                      <Md body={row[cIdx] ?? ''} breaks inLink={inLink} disableTopicLinks={disableTopicLinks} />
                     </div>
                   </td>
                 ))}
@@ -120,7 +124,11 @@ function splitFieldLabelValue(raw: string): { label: string; value: string } | n
 }
 
 /** 连续 short 字段两列并排，非 short 字段独占整行 */
-const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items }) => {
+const CardFieldsBlock: React.FC<{
+  items: readonly ImCardField[];
+  inLink?: boolean;
+  disableTopicLinks?: boolean;
+}> = ({ items, inLink = false, disableTopicLinks = false }) => {
   const groups: Array<{ short: boolean; items: ImCardField[] }> = [];
   for (const item of items) {
     const isShort: boolean = Boolean(item.short);
@@ -143,12 +151,12 @@ const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items })
                   <>
                     <div className="im-card-field-label">{pair.label}</div>
                     <div className="im-card-field-val im-card-md">
-                      <Md body={pair.value} breaks />
+                      <Md body={pair.value} breaks inLink={inLink} disableTopicLinks={disableTopicLinks} />
                     </div>
                   </>
                 ) : (
                   <div className="im-card-md">
-                    <Md body={fi.markdown} breaks />
+                    <Md body={fi.markdown} breaks inLink={inLink} disableTopicLinks={disableTopicLinks} />
                   </div>
                 )}
               </div>
@@ -161,7 +169,7 @@ const CardFieldsBlock: React.FC<{ items: readonly ImCardField[] }> = ({ items })
 };
 
 /** 独立回退渲染卡片内 rich 块（文字 tone 色调与行内彩色 tag 标签）；主消息流可注入完整渲染器以复用图片与官方小表情 */
-function renderFallbackRichSpans(spans: readonly ImRichSpan[]): React.ReactNode {
+function renderFallbackRichSpans(spans: readonly ImRichSpan[], inLink = false): React.ReactNode {
   return spans.map((sp: ImRichSpan, idx: number) => {
     if (sp.type === 'tag') {
       return (
@@ -179,17 +187,24 @@ function renderFallbackRichSpans(spans: readonly ImRichSpan[]): React.ReactNode 
     }
     if (sp.type === 'link') {
       const label: string = sp.docTitle || sp.text || sp.href || '';
+      if (sp.href && !inLink) {
+        return (
+          <a
+            key={idx}
+            href={sp.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="im-msg-link"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {label}
+          </a>
+        );
+      }
       return sp.href ? (
-        <a
-          key={idx}
-          href={sp.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="im-msg-link"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <span key={idx} className="im-msg-link">
           {label}
-        </a>
+        </span>
       ) : (
         <React.Fragment key={idx}>{label}</React.Fragment>
       );
@@ -222,24 +237,27 @@ function renderFallbackRichSpans(spans: readonly ImRichSpan[]): React.ReactNode 
   });
 }
 
-const FallbackRichBlocks: React.FC<{ blocks: readonly ImRichBlock[] }> = ({ blocks }) => (
+const FallbackRichBlocks: React.FC<{ blocks: readonly ImRichBlock[]; inLink?: boolean }> = ({
+  blocks,
+  inLink = false,
+}) => (
   <div className="im-rich-blocks" data-testid="im-card-rich-blocks">
     {blocks.map((b: ImRichBlock, idx: number) => {
       if (b.type === 'paragraph') {
-        return <p key={idx} className="im-rich-p">{renderFallbackRichSpans(b.spans)}</p>;
+        return <p key={idx} className="im-rich-p">{renderFallbackRichSpans(b.spans, inLink)}</p>;
       }
       if (b.type === 'heading') {
         const lvl = Math.min(4, Math.max(1, b.level || 3));
-        return <div key={idx} className={`im-rich-h is-h${lvl}`}>{renderFallbackRichSpans(b.spans)}</div>;
+        return <div key={idx} className={`im-rich-h is-h${lvl}`}>{renderFallbackRichSpans(b.spans, inLink)}</div>;
       }
       if (b.type === 'quote') {
-        return <blockquote key={idx} className="im-rich-quote">{renderFallbackRichSpans(b.spans)}</blockquote>;
+        return <blockquote key={idx} className="im-rich-quote">{renderFallbackRichSpans(b.spans, inLink)}</blockquote>;
       }
       if (b.type === 'list_item') {
         return (
           <div key={idx} className="im-rich-li">
             <span className="im-rich-li-m" aria-hidden="true">{b.ordered ? `${b.index ?? 1}.` : '•'}</span>
-            <span className="im-rich-li-b">{renderFallbackRichSpans(b.spans)}</span>
+            <span className="im-rich-li-b">{renderFallbackRichSpans(b.spans, inLink)}</span>
           </div>
         );
       }
@@ -266,31 +284,43 @@ interface BlockRenderContext {
   renderImage?: (block: Extract<ImCardBlock, { type: 'image' }>) => React.ReactNode;
   renderFile?: (block: Extract<ImCardBlock, { type: 'file' }>) => React.ReactNode;
   renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
+  inLink?: boolean;
+  inSolid?: boolean;
 }
 
 const CardBlocks: React.FC<{
   blocks: readonly ImCardBlock[];
   ctx: BlockRenderContext;
-}> = ({ blocks, ctx }) => (
-  <>
-    {blocks.map((b, idx) => {
-      switch (b.type) {
-        case 'markdown':
-          return (
-            <div key={idx} className={`im-card-md${b.size ? ` is-size-${b.size}` : ''}`}>
-              <Md body={b.content} breaks />
-            </div>
-          );
-        case 'rich':
-          return (
-            <div key={idx} className={`im-card-rich${b.size ? ` is-size-${b.size}` : ''}`} data-testid="im-card-rich">
-              {ctx.renderRich ? ctx.renderRich(b.blocks) : <FallbackRichBlocks blocks={b.blocks} />}
-            </div>
-          );
-        case 'divider':
-          return <hr key={idx} className={`im-card-div${b.spacing === 'tight' ? ' is-tight' : ''}`} />;
-        case 'fields':
-          return <CardFieldsBlock key={idx} items={b.items} />;
+}> = ({ blocks, ctx }) => {
+  const inLink: boolean = Boolean(ctx.inLink);
+  const disableTopicLinks: boolean = Boolean(ctx.inLink || ctx.inSolid);
+  return (
+    <>
+      {blocks.map((b, idx) => {
+        switch (b.type) {
+          case 'markdown':
+            return (
+              <div key={idx} className={`im-card-md${b.size ? ` is-size-${b.size}` : ''}`}>
+                <Md body={b.content} breaks disableTopicLinks={disableTopicLinks} inLink={inLink} />
+              </div>
+            );
+          case 'rich':
+            return (
+              <div key={idx} className={`im-card-rich${b.size ? ` is-size-${b.size}` : ''}`} data-testid="im-card-rich">
+                {ctx.renderRich ? ctx.renderRich(b.blocks) : <FallbackRichBlocks blocks={b.blocks} inLink={inLink} />}
+              </div>
+            );
+          case 'divider':
+            return <hr key={idx} className={`im-card-div${b.spacing === 'tight' ? ' is-tight' : ''}`} />;
+          case 'fields':
+            return (
+              <CardFieldsBlock
+                key={idx}
+                items={b.items}
+                inLink={inLink}
+                disableTopicLinks={disableTopicLinks}
+              />
+            );
         case 'columns': {
           const tpl: string = buildCardColumnsTemplate(b.columns);
           const isActGrid: boolean =
@@ -356,7 +386,7 @@ const CardBlocks: React.FC<{
               <summary className="im-card-panel-sum">
                 {iconPos === 'left' ? <ChevronDown className="im-card-panel-chev" aria-hidden="true" /> : null}
                 <span className="im-card-panel-title-md">
-                  <Md body={b.title} />
+                  <Md body={b.title} disableTopicLinks={disableTopicLinks} inLink={inLink} />
                 </span>
                 {iconPos !== 'left' ? <ChevronDown className="im-card-panel-chev" aria-hidden="true" /> : null}
               </summary>
@@ -367,7 +397,14 @@ const CardBlocks: React.FC<{
           );
         }
         case 'table':
-          return <CardTableBlock key={idx} table={b.table} />;
+          return (
+            <CardTableBlock
+              key={idx}
+              table={b.table}
+              inLink={inLink}
+              disableTopicLinks={disableTopicLinks}
+            />
+          );
         case 'image': {
           const customNode = ctx.renderImage ? ctx.renderImage(b) : null;
           const isExplicitSmall: boolean = Boolean(
@@ -431,7 +468,7 @@ const CardBlocks: React.FC<{
           return (
             <div key={idx} className="im-card-note" data-testid="im-card-note">
               <div className="im-card-note-md">
-                <Md body={b.content} breaks />
+                <Md body={b.content} breaks disableTopicLinks={disableTopicLinks} inLink={inLink} />
               </div>
             </div>
           );
@@ -485,7 +522,7 @@ const CardBlocks: React.FC<{
                     </div>
                   );
                 }
-                if (act.url && act.disabled !== true) {
+                if (act.url && act.disabled !== true && !inLink) {
                   return (
                     <a
                       key={aIdx}
@@ -516,6 +553,13 @@ const CardBlocks: React.FC<{
             </div>
           );
         case 'container': {
+          // 外层已画成 <a> 时，内层带 url 的容器退为 <div>，避免嵌套 <a>；同时向下透传实心底上下文
+          const renderAsLink: boolean = Boolean(b.url && !inLink);
+          const nextInSolid: boolean = Boolean(ctx.inSolid || b.solid);
+          const nextCtx: BlockRenderContext =
+            renderAsLink || nextInSolid !== Boolean(ctx.inSolid)
+              ? { ...ctx, inLink: Boolean(inLink || renderAsLink), inSolid: nextInSolid }
+              : ctx;
           const boxCls: string = [
             'im-card-box',
             toneClass(b.tone),
@@ -524,7 +568,7 @@ const CardBlocks: React.FC<{
             b.padding ? `is-pad-${b.padding}` : '',
             b.width ? `is-width-${b.width}` : '',
             b.height !== undefined ? 'has-height' : '',
-            b.url ? 'is-link' : '',
+            renderAsLink ? 'is-link' : '',
           ]
             .filter(Boolean)
             .join(' ');
@@ -535,7 +579,7 @@ const CardBlocks: React.FC<{
                   ...(b.height !== undefined ? { minHeight: `${b.height}px` } : {}),
                 }
               : undefined;
-          if (b.url) {
+          if (renderAsLink && b.url) {
             return (
               <a
                 key={idx}
@@ -547,13 +591,13 @@ const CardBlocks: React.FC<{
                 data-testid="im-card-box-link"
                 onClick={(e) => e.stopPropagation()}
               >
-                <CardBlocks blocks={b.blocks} ctx={ctx} />
+                <CardBlocks blocks={b.blocks} ctx={nextCtx} />
               </a>
             );
           }
           return (
             <div key={idx} className={boxCls} style={boxStyle}>
-              <CardBlocks blocks={b.blocks} ctx={ctx} />
+              <CardBlocks blocks={b.blocks} ctx={nextCtx} />
             </div>
           );
         }
@@ -567,8 +611,9 @@ const CardBlocks: React.FC<{
           return null;
       }
     })}
-  </>
-);
+    </>
+  );
+};
 
 export const ImCardView: React.FC<{
   card: ImCard;
@@ -579,7 +624,8 @@ export const ImCardView: React.FC<{
   renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
 }> = ({ card, openUrl, openExternalLabel, renderImage, renderFile, renderRich }) => {
   const hdr = card.header;
-  const headerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || null;
+  // 卡头外链图标只认显式 headerUrl，避免把整卡兜底链接 hdr.openUrl 画成卡头多余外链图标
+  const headerLinkUrl: string | null = card.headerUrl ?? null;
   const footerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || openUrl || null;
   const showSourceNote: boolean = shouldShowCardSourceAppNote(card);
   const hasFooter: boolean = Boolean(card.truncated || showSourceNote);

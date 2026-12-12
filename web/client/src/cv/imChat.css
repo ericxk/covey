@@ -3245,12 +3245,6 @@
     margin: 0 0 6px;
   }
 
-  .cv .im-card-md .mdans p:last-child,
-  .cv .im-card-md .mdans ul:last-child,
-  .cv .im-card-md .mdans ol:last-child {
-    margin-bottom: 0;
-  }
-
   .cv .im-card-md .mdans ul,
   .cv .im-card-md .mdans ol {
     padding-left: var(--sp-5);
@@ -3262,6 +3256,16 @@
     margin: 4px 0 6px;
   }
 
+  /* 补齐紧凑卡等权选择器并后置，确保末尾段落与列表下边距清零不被紧凑段落规则压过 */
+  .cv .im-card-md .mdans p:last-child,
+  .cv .im-card-md .mdans ul:last-child,
+  .cv .im-card-md .mdans ol:last-child,
+  .cv .im-card.is-compact .im-card-md .mdans p:last-child,
+  .cv .im-card.is-compact .im-card-md .mdans ul:last-child,
+  .cv .im-card.is-compact .im-card-md .mdans ol:last-child {
+    margin-bottom: 0;
+  }
+
   .cv .im-card-md .mdans li {
     margin: 0 0 6px;
   }
@@ -3270,7 +3274,8 @@
     margin: 0 0 4px;
   }
 
-  .cv .im-card-md .mdans li:last-child {
+  .cv .im-card-md .mdans li:last-child,
+  .cv .im-card.is-compact .im-card-md .mdans li:last-child {
     margin-bottom: 0;
   }
 
@@ -3858,12 +3863,33 @@
 
   .cv .im-card-box.is-solid .im-card-md .mdans,
   .cv .im-card-box.is-solid .im-card-md .mdans .prose,
-  .cv .im-card-box.is-solid .im-card-md .mdans :is(p, li, td, strong),
+  .cv .im-card-box.is-solid .im-card-md .mdans :is(p, li, td, strong, a),
   .cv .im-card-box.is-solid .im-card-rich,
   .cv .im-card-box.is-solid .im-rich-p,
   .cv .im-card-box.is-solid .im-rich-tone {
     color: inherit;
     font-weight: var(--fw-semibold);
+  }
+
+  .cv .im-card-box.is-solid .mdans .prose {
+    --tw-prose-links: inherit;
+    --tw-prose-invert-links: inherit;
+  }
+
+  .cv .im-card-box.is-solid a,
+  .cv .im-card-box.is-solid a:hover,
+  .cv .im-card-box.is-solid a:focus-visible,
+  .cv .im-card-box.is-solid .im-card-md .mdans a,
+  .cv .im-card-box.is-solid .im-card-md .mdans a:hover,
+  .cv .im-card-box.is-solid .im-card-md .mdans a:focus-visible,
+  .cv .im-card-box.is-solid .im-card-rich a,
+  .cv .im-card-box.is-solid .im-card-rich a:hover,
+  .cv .im-card-box.is-solid .im-card-rich a:focus-visible,
+  .cv .im-card-tag.is-solid a,
+  .cv .im-card-tag.is-solid a:hover,
+  .cv .im-card-tag.is-solid a:focus-visible {
+    color: inherit;
+    text-decoration: none;
   }
 
   .cv .im-card-box.is-solid .im-card-md .mdans,
@@ -7238,8 +7264,18 @@
     word-break: break-word;
   }
 
-  .cv .im-card-rich .im-rich-p + .im-rich-p {
-    margin-top: 6px;
+  /* 紧凑卡富文本单换行多行列表去掉与 .im-rich-blocks gap 的双重叠加，行距对齐 22-24px */
+  .cv .im-card.is-compact .im-card-rich {
+    line-height: 1.6;
+  }
+
+  .cv .im-card.is-compact .im-card-rich .im-rich-blocks {
+    gap: 0;
+  }
+
+  .cv .im-card.is-compact .im-card-rich .im-rich-blocks > :not(.im-rich-p):not(:first-child),
+  .cv .im-card.is-compact .im-card-rich .im-rich-blocks > :not(.im-rich-p) + .im-rich-p {
+    margin-top: 4px;
   }
 
   .cv .im-rich-tone.tone-default {
@@ -7411,7 +7447,7 @@
   .cv .im-card-act-btn.is-primary_text.is-size-sm,
   .cv .im-card-act-btn.is-danger_text.is-size-sm {
     padding: 0 6px;
-    min-height: 28px;
+    min-height: 24px;
   }
 
   .cv .im-card-act-btn.is-text.is-link:hover,
@@ -7420,10 +7456,16 @@
     background: var(--im-tool-hover);
   }
 
-  .cv .im-card-act-btn.is-text.is-disabled,
+  /* 文字按钮禁用态显式覆盖基础 .is-disabled 的半透明，改用清晰正文/深灰字色 */
+  .cv .im-card-act-btn.is-text.is-disabled {
+    opacity: 1;
+    color: var(--im-text-main);
+  }
+
   .cv .im-card-act-btn.is-primary_text.is-disabled,
   .cv .im-card-act-btn.is-danger_text.is-disabled {
-    opacity: 0.56;
+    opacity: 1;
+    color: var(--im-text-sub);
   }
 
   .cv .im-card-code-fb {
