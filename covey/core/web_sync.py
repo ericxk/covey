@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v98: 编号总账，settings 条目 ``topic_ledger`` 只带各行的个数，
+# The data contract this Covey speaks (docs/web.md 数据约定 v99: ``settings`` 新增 ``usage_report`` 条目（用量战报六期的脱敏快照、
+# 挑中的配色文案和成稿，app/panels/usage_report.py，``REPORT_FROM``），网页 ``GET /api/usage/report`` 读它；
+# v98: 编号总账，settings 条目 ``topic_ledger`` 只带各行的个数，
 # 网页用 ``GET /api/ledger`` 读，看板把话题数和最新 T 号对上；
 # v97: 改写过的长回复，回答轮次的 ``body`` 是完整原稿（以前是飞书上那份简版
 # 加灰字尾注），可选 ``plain_body`` 是飞书上那份大白话简版、不带尾注，同样按 BODY_BYTES 截；旧网页不认它，照旧只画 ``body``；
@@ -99,7 +101,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 98
+CONTRACT_VERSION = 99
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -134,6 +136,9 @@ BROWSER_FROM = 94
 # 编号总账 (docs/web.md 数据约定 v98): the ``topic_ledger`` settings item goes to a page that says this contract or newer, never
 # to an older one (it refuses the key and the batch with it).
 LEDGER_FROM = 98
+# 用量战报 (docs/web.md 数据约定 v99): the ``usage_report`` settings item goes to a page that says this contract or newer, never to an
+# older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
+REPORT_FROM = 99
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat): look
@@ -184,8 +189,10 @@ ARCHIVE_KEY = "topic_archive"
 BROWSER_KEY = "browser"  # The ``settings`` item of the 网页签 (app/web/web_browser.py, v94).
 # The ``settings`` item of 编号总账: where every T number went, counts only (app/web/web_ledger.py, app/web/web_sync.py push_ledger, v98).
 LEDGER_KEY = "topic_ledger"
+REPORT_KEY = "usage_report"  # The ``settings`` item of 用量战报: app/panels/usage_report.py's latest.json as it is (v99).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
-                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY, LEDGER_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY, LEDGER_KEY,
+                 REPORT_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")

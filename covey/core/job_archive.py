@@ -367,6 +367,26 @@ def topics_of(state, chats) -> dict:
     return found
 
 
+def changed_since(state, since) -> list[dict]:
+    """The archived records whose manifest says they last changed at or after ``since`` (epoch seconds), read whole: what a
+    count over a window that reaches back past jobs/ adds (app/panels/report_data.py). A record moved since the manifests
+    were read, or unreadable, is left out."""
+    found = []
+    for name, (month, fields) in _index(state).items():
+        at = _stamp(fields.get("updated_at"))
+        if at is not None and at >= since:
+            record = _read(folder(state) / month / name)
+            if record is not None:
+                found.append(record)
+    return found
+
+
+def change_days(state) -> set[str]:
+    """The local dates (``2026-11-03``) on which an archived record last changed, from the manifests alone."""
+    stamps = (_stamp(fields.get("updated_at")) for _, fields in _index(state).values())
+    return {datetime.fromtimestamp(at).strftime("%Y-%m-%d") for at in stamps if at is not None}
+
+
 def unarchive_all(state, say=lambda line: None) -> int:
     """Every archived record back in jobs/ (covey_maintenance.py --unarchive), before a release that does not know the archive
     runs here (scripts/deploy_bridge.sh refuses it until then). How many came back; it can be stopped and run again."""

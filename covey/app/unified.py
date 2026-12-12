@@ -142,7 +142,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
-             'weekly_usage', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
+             'weekly_usage', 'usage_report', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'batch_switch',
@@ -244,7 +244,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.panels.group_boards import GroupBoards
         from covey.app.panels.group_menu import GroupMenu
         from covey.app.launch.harness_switch import HarnessSwitch
-        from covey.app.panels import schedules
+        from covey.app.panels import schedules, usage_report
         from covey.app.butler import (
             batch_switch, butler_knowledge, butler_memory, butler_search, butler_tools, butler_topics,
         )
@@ -282,6 +282,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.rewind = RewindCards(self.topics)
             self.proxy = Proxy(self.topics)
             self.weekly_usage = WeeklyUsage(self.runtime, self.messenger, self.voice, self.titles)
+            # 用量战报 (app/panels/usage_report.py): a thread that keeps the six periods' snapshots cached for the web page
+            # and sends nothing; /report and the butler's usage_report_send draw one as a picture on demand.
+            self.usage_report = usage_report.UsageReport(self.runtime, self.messenger, self.voice)
             # 采纳 under an answer card's line that waits in 待审核 (app/memory/memory_collect.py AcceptLine).
             self.memory_accept = AcceptLine(self.runtime, self.messenger, self.voice)
             # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts; no thread unless
@@ -303,6 +306,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                                                                  **butler_topics.TOOLS,
                                                                  **butler_memory.TOOLS, **butler_knowledge.TOOLS,
                                                                  **batch_switch.TOOLS, **schedules.TOOLS,
+                                                                 **usage_report.TOOLS,
                                                                  **PROJECT_BUTLER_TOOLS})
             self.butler_search = butler_search.ButlerSearch(self.butler_env)  # Reads the checkpoints topics_search looks into.
             # A fold closed by a click on its text (app/clicks/fold_close.py).
@@ -408,7 +412,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.quota_watch = QuotaWatch(self.runtime, self.messenger, self.voice, self.apps)
             # 夜间自动推进 (app/panels/night_auto_advance.py): one thread; it reads only the question records stamped when asked.
             self.night_auto_advance = NightAutoAdvance(self.runtime, self.topics)
-            features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
+            features = (self.weekly_usage, self.usage_report, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
                         self.butler_search, self.butler, self.digest, self.memory_tidy, self.app_setup,

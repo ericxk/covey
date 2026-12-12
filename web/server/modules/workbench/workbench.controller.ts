@@ -23,6 +23,7 @@ import type {
   TopicLedgerResponse,
   StatsResponse,
   UsageDetailResponse,
+  UsageReportResponse,
   HomeFilesResponse,
   UsageResponse,
   UploadDoneResponse,
@@ -306,6 +307,13 @@ export class WorkbenchController {
   usageDetail(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
     return respond<UsageDetailResponse | null>(req, res, () => this.svc.usageDetail(), { etag: true });
+  }
+
+  /** v99：用量战报，六期的脱敏快照和成稿（网页工坊切周期、出图都读它）；Covey 还没推过是 null */
+  @Get('usage/report')
+  usageReport(@Req() req: Request, @Res() res: Response): Promise<void> {
+    mustBeOwner(req);
+    return respond<UsageReportResponse | null>(req, res, () => this.svc.usageReport(), { etag: true });
   }
 
   @Get('projects/:key/report')

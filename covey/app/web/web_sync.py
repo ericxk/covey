@@ -51,7 +51,7 @@ import time
 from pathlib import Path
 
 from covey.app import card_lanes, topic_links
-from covey.app.panels import schedules, self_upgrade
+from covey.app.panels import schedules, self_upgrade, usage_report
 from covey.app.web import web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, topic_view
@@ -391,6 +391,7 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
+        self.report_stamp, self.report_lock, self.report_failed = None, threading.Lock(), 0  # The 用量战报 item (push_report).
         self.plugins_stamps, self.plugins_lock, self.plugins_failed, self.plugins_wait = None, threading.Lock(), 0, 0.0
         self.plugins_building = 0  # Active plugin snapshot builds outside plugins_lock so background ticks coalesce cleanly.
         # The 历史话题目录 item (push_archive): snapshot last pushed, pass version counters, failures in a row, cached topic rows.
@@ -1540,6 +1541,8 @@ class WebSync:
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
+        passer.mark("usage_report")
+        self.push_report(full=full)
         if full or passer.pass_done:
             self.archive_gen += 1
         passer.mark("archive")
@@ -2472,6 +2475,43 @@ class WebSync:
             return 0
         finally:
             self.schedules_lock.release()
+
+    def push_report(self, full=False) -> int:
+        """The ``settings`` item ``usage_report`` (用量战报, data contract v99): ``latest.json`` as app/panels/usage_report.py's thread
+        last wrote it (six periods, recomputed every 15 minutes), posted on its own when that file moved (one stat) or on a full pass.
+        Never to a page older than REPORT_FROM, which refuses the key and the batch with it. How many went."""
+        state = getattr(self.env, "state_dir", None)
+        if not state or not self.page_says(web_sync.REPORT_FROM):
+            return 0
+        if not self.report_lock.acquire(blocking=False):
+            return self.lock_held("usage_report")
+        try:
+            full = self.catch_up("usage_report", full)
+            try:
+                stat = (usage_report.folder(state) / usage_report.LATEST).stat()
+            except FileNotFoundError:
+                return 0  # The report thread's first step writes it, a minute or so after the Bridge starts.
+            stamp = (stat.st_mtime_ns, stat.st_size)
+            if not full and stamp == self.report_stamp:
+                return 0
+            self.report_stamp = stamp
+            each = web_sync.item("settings", web_sync.REPORT_KEY, usage_report.cached(state), ver=self.ver_clock.next())
+            if self.sent.get((each["type"], each["key"])) == each["rev"]:
+                return 0
+            try:
+                self.upsert({"items": [each], "deleted": []})
+            except Exception as exc:  # noqa: BLE001 - logged; the next change or full look tries again
+                self.report_failed += 1
+                self.report_stamp = None
+                if self.report_failed == 1 or self.report_failed % 10 == 0:
+                    self.runtime.log(f"web usage report not pushed ({self.report_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.report_failed = 0
+            with self.backlog_lock:
+                self.mark_sent([each])
+            return 1
+        finally:
+            self.report_lock.release()
 
     # -- inbox ----------------------------------------------------------------------------------------------------------
 

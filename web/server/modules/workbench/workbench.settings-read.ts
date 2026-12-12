@@ -24,6 +24,7 @@ import type {
   UpgradeData,
   UpgradeResponse,
   UsageDetailResponse,
+  UsageReportResponse,
   UsageResponse,
 } from '@shared/api.interface';
 import { ledgerOf } from '@shared/topicLedger';
@@ -244,6 +245,12 @@ export class SettingsReads {
   async usageDetail(): Promise<UsageDetailResponse | null> {
     const u: Record<string, unknown> | null = await this.snapshotData('usage_detail');
     return u ? usageDetailFromSnapshot(u) : null;
+  }
+
+  /** v99：用量战报，Covey 推的 latest.json 原样给（源头已只留白名单字段，app/panels/usage_report.py）；没推过或没有 periods 是 null */
+  async usageReport(): Promise<UsageReportResponse | null> {
+    const d: Record<string, unknown> | null = await this.snapshotData('usage_report');
+    return d && d.periods && typeof d.periods === 'object' ? (d as unknown as UsageReportResponse) : null;
   }
 
   /** v52：主目录的文件（设置条目 key home_files：AGENTS.md 全文、快照、仓库预览）；Covey 没推过是 null */

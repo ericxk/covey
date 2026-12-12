@@ -27,7 +27,7 @@ class ManifestTest(unittest.TestCase):
     def test_the_app_always_needs_the_item(self):
         board = ["weekly_usage", "digest_board"]
         with mock.patch.object(manifest, "proxy_sender", return_value=False):
-            for reader, expected in ((slash, ["project_talk_picker"]), (menu, board)):
+            for reader, expected in ((slash, ["project_talk_picker", "usage_report"]), (menu, board)):
                 for env in ({}, {"COVEY_BOARD": "0"}):
                     with self.subTest(reader=reader.__name__, env=env):
                         self.assertEqual(reader(env), expected)

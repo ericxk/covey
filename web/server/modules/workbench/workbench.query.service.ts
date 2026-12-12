@@ -41,6 +41,7 @@ import type {
   TurnsResponse,
   UpgradeResponse,
   UsageDetailResponse,
+  UsageReportResponse,
   UsageResponse,
 } from '@shared/api.interface';
 import type { Executes } from './workbench.guard';
@@ -259,6 +260,10 @@ export class WorkbenchQueryService {
 
   usageDetail(): Promise<UsageDetailResponse | null> {
     return this.entries.usageDetail();
+  }
+
+  usageReport(): Promise<UsageReportResponse | null> {
+    return this.entries.usageReport();
   }
 
   homeFiles(): Promise<HomeFilesResponse | null> {

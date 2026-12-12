@@ -115,6 +115,12 @@ def window(records, since, now, titles=None):
 def asked(state_dir, since, now) -> int:
     """本周找你's 问题: the questions asked from ``since`` to ``now`` whose card went out (``question_message_id``), in any
     chat, but one a project's lead answered while it was held from the owner (core/triage.py)."""
+    return len(asked_times(state_dir, since, now))
+
+
+def asked_times(state_dir, since, now) -> list[float]:
+    """When each question ``asked`` counts from ``since`` to ``now`` was asked (epoch seconds): the 用量战报 counts them by
+    its periods from one read (app/panels/report_data.py)."""
     def when(record):
         at = record.get("created_at")
         return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else epoch_seconds(at)
@@ -125,8 +131,8 @@ def asked(state_dir, since, now) -> int:
 
     found = directory_store(Path(state_dir) / "questions").query(
         lambda record: (at := when(record)) is not None and since <= at <= now and bool(record.get("question_message_id"))
-        and triage.state(record) != triage.ANSWERED, narrow=fresh)
-    return len(found)
+        and triage.state(record) != triage.ANSWERED, narrow=fresh, readonly=True)
+    return [when(record) for _, record in found]
 
 
 def reached(state_dir, now, titles=None, log=None) -> dict:

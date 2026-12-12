@@ -258,15 +258,17 @@ def block(caption, states, pick) -> str:
     return "\n".join(["```figure", caption, *rows, "```"])
 
 
-def shoot(pages, conf, python, timeout) -> list:
+def shoot(pages, conf, python, timeout, width=WIDTH, scale=SCALE) -> list:
     """The answers of core/figure_shot.py for ``pages`` ([{html, png}]), its fonts the machine's and those ``conf`` (a
-    fontconfig file, or None) adds; the whole run stopped (its process group) past ``timeout`` seconds."""
+    fontconfig file, or None) adds; the whole run stopped (its process group) past ``timeout`` seconds. ``width`` and
+    ``scale``: the page's width in CSS pixels and device pixels per CSS pixel (the 用量战报 shoots a 900-wide poster at 2,
+    app/panels/usage_report.py)."""
     env = dict(os.environ)
     browser_env.apply(env)
     if conf is not None:
         env["FONTCONFIG_FILE"] = str(conf)
     executable = cenv.get(browser_env.EXECUTABLE, "", env)  # A Chrome or Chromium the machine has (./install found it).
-    job = json.dumps({"pages": pages, "width": WIDTH, "scale": SCALE, "timeout_ms": PAGE_MS, "executable": executable})
+    job = json.dumps({"pages": pages, "width": width, "scale": scale, "timeout_ms": PAGE_MS, "executable": executable})
     process = subprocess.Popen([python, "-I", str(SHOT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
     try:

@@ -377,8 +377,9 @@ class WorkerTargetsTest(unittest.TestCase):
         # fails here in either: only 代答's workers and menu item come from the extension.
         proxy = hook_provided("proxy_sender")
         # The state directory's disk (app/panels/storage_alerts.py) is watched on every deployment.
+        # 用量战报's cache (app/panels/usage_report.py) too: it only writes its own folder, never sends.
         always = ["scheduler", "cards", "menu", "maintenance", "connections", "availability", "outbox", "policy",
-                  "memguard", "storage-alerts", *(["proxy", "proxy-in"] if proxy else [])]
+                  "usage-report", "memguard", "storage-alerts", *(["proxy", "proxy-in"] if proxy else [])]
         # 手上的事 is on unless COVEY_PINNED_OVERVIEW=0 (and it is what shows 看板 in the menu).
         off = {"COVEY_PINNED_OVERVIEW": "0"}
         # The butler's workers and menu key, unless the deployment rules it out (docs/butler.md 开不开管家).

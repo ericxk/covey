@@ -230,6 +230,13 @@ TOOLS = (
          "model": {"type": "string"},
          "effort": {"type": "string"},
          "basis": {"type": "string", "description": "用户要换配置的原话片段，Bridge 会核对"}}}},
+    # 用量战报 (app/panels/usage_report.py): the same picture /report sends.
+    {"name": "usage_report_send",
+     "description": "出一张用量战报图发到当前会话（“发本周战报”“生成今日战报”）；图直接发出，回复里不用再贴数。",
+     "input_schema": {"type": "object", "properties": {
+         "period": {"type": "string", "enum": ["today", "yesterday", "week", "last_week", "7d", "30d"],
+                    "description": "默认 today"},
+         "seed": {"type": "string", "description": "可选，字母数字，用户要换一套配色文案时给"}}}},
     *SCHEDULE_TOOLS,
 )
 
@@ -619,6 +626,7 @@ HANDING = frozenset({"topic_start", "topic_send", "topic_fork", "project_send", 
 # A lead sets its report style now and then: agy reads project_style's schema when it calls it, which leaves the room
 # project_topic_start's and project_topic_send's ``attachments`` take (T856).
 SECONDARY |= {"project_style"}
+SECONDARY |= {"usage_report_send"}  # A picture asked for now and then: agy reads its schema when it calls it.
 # A lead writes its goal once, remembers a rule and stops a topic now and then: agy reads their schemas when it calls them,
 # which leaves the room project_ask and ``approval`` take (W1-A, WAVE12 C4: the up-front room had 42 bytes left).
 SECONDARY |= {"project_goal", "project_remember",

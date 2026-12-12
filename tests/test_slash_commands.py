@@ -24,15 +24,15 @@ from covey.service import app_check
 class ManifestSlashTests(unittest.TestCase):
     def test_slash_commands_retire_legacy_menu_four_and_keep_project_picker(self):
         with mock.patch.object(app_manifest, "proxy_sender", return_value=False):
-            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["p"])
-            self.assertEqual([c.command for c in app_manifest.slash_commands({"COVEY_PROJECTS": "0"})], [])
+            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["p", "report"])
+            self.assertEqual([c.command for c in app_manifest.slash_commands({"COVEY_PROJECTS": "0"})], ["report"])
             self.assertEqual([c.command for c in app_manifest.retired_slash_commands({})],
                              ["usage", "board", "proxy", "settings"])
         with mock.patch.object(app_manifest, "proxy_sender", return_value=True):
-            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["p"])
+            self.assertEqual([c.command for c in app_manifest.slash_commands({})], ["p", "report"])
             self.assertEqual([c.command for c in app_manifest.retired_slash_commands({})],
                              ["usage", "board", "proxy", "settings"])
-            self.assertEqual(app_manifest.slash_commands({"COVEY_PROJECTS": "0"}), ())
+            self.assertEqual([c.command for c in app_manifest.slash_commands({"COVEY_PROJECTS": "0"})], ["report"])
 
     def test_slash_key_matches_exact_commands_and_aliases_only(self):
         cases = {
@@ -95,20 +95,21 @@ class SlashSyncTests(unittest.TestCase):
             result = slash_commands.sync("covey", {"COVEY_PROJECTS": "1"}, runner=runner)
 
         self.assertTrue(result["ok"])
-        self.assertEqual(result["wanted"], ["p"])
+        self.assertEqual(result["wanted"], ["p", "report"])
         self.assertEqual(result["unchanged"], [])
-        self.assertEqual(result["synced"], ["p"])
+        self.assertEqual(result["synced"], ["p", "report"])
         self.assertEqual(result["failed"], [])
-        self.assertEqual(len(calls), 2)  # 1 list + 1 create (p); custom untouched.
+        self.assertEqual(len(calls), 3)  # 1 list + 2 creates (p, report); custom untouched.
         for write_argv in calls[1:]:
             self.assertIn("--force", write_argv)
             self.assertIn("--as", write_argv)
-            self.assertEqual(write_argv[write_argv.index("--icon-key") + 1], specs["p"].icon_key)
+            self.assertEqual(write_argv[write_argv.index("--icon-key") + 1],
+                             specs[write_argv[write_argv.index("--command") + 1]].icon_key)
             self.assertFalse(any("delete" in part for part in write_argv))
 
     def test_sync_makes_zero_writes_when_everything_already_matches(self):
         specs = {s.command: s for s in app_manifest.SLASH_COMMANDS}
-        existing = [self._item(specs["p"])]
+        existing = [self._item(specs["p"]), self._item(specs["report"])]
         calls = []
 
         def runner(argv, **kwargs):
@@ -120,7 +121,7 @@ class SlashSyncTests(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual(result["synced"], [])
-        self.assertEqual(result["unchanged"], ["p"])
+        self.assertEqual(result["unchanged"], ["p", "report"])
         self.assertEqual(len(calls), 1)
 
     def test_sync_tolerates_missing_scope_and_older_lark_cli(self):
@@ -170,14 +171,14 @@ class SlashSyncTests(unittest.TestCase):
             second = slash_commands.sync("covey", env, runner=runner)
 
         self.assertTrue(first["ok"])
-        self.assertEqual(first["wanted"], ["p"])
-        self.assertEqual(first["synced"], ["p"])
+        self.assertEqual(first["wanted"], ["p", "report"])
+        self.assertEqual(first["synced"], ["p", "report"])
         self.assertEqual(first["deleted"], ["usage", "board", "proxy", "settings"])
-        self.assertEqual(created, ["p"])
+        self.assertEqual(created, ["p", "report"])
         self.assertEqual(deleted_ids, ["cmd_usage", "cmd_board", "cmd_proxy", "cmd_settings"])
-        self.assertEqual([row["command"] for row in online], ["p_demo_1234", "custom", "p"])
+        self.assertEqual([row["command"] for row in online], ["p_demo_1234", "custom", "p", "report"])
         self.assertTrue(second["ok"])
-        self.assertEqual((second["synced"], second["unchanged"], second["deleted"]), ([], ["p"], []))
+        self.assertEqual((second["synced"], second["unchanged"], second["deleted"]), ([], ["p", "report"], []))
 
 
 class SlashRoutingTests(UnifiedCase):

@@ -60,6 +60,12 @@ def slash_key(event):
     """The bot menu event key a top-level slash command message names (/usage, /用量, …), else ''.
 
     Never matches replies inside a topic thread, quoted replies, messages with images/files, or text with extra words."""
+    return app_manifest.slash_key(slash_text(event))
+
+
+def slash_text(event):
+    """The one text of a top-level message that could be a slash command, else '': not a reply inside a topic thread or a
+    quoted one, no image or file, a single text part (``/report 本周`` reads whole, app/panels/usage_report.py)."""
     if any(str(event.get(field) or '') for field in ('thread_id', 'root_id', 'reply_to', 'parent_id')):
         return ''
     if str(event.get('message_type') or '') not in SLASH_MESSAGE_TYPES:
@@ -72,7 +78,7 @@ def slash_key(event):
             parts, images, files = collect_message_parts('\n'.join(texts))
     if images or files or len(parts) != 1:
         return ''
-    return app_manifest.slash_key(parts[0])
+    return parts[0]
 
 
 class Panels:

@@ -25,6 +25,7 @@ import type {
   StepsFetchResult,
   TidyResponse,
   UsageDetailResponse,
+  UsageReportResponse,
   UsageResponse,
   SnapshotResponse,
   TurnsResponse,
@@ -252,6 +253,12 @@ export async function fetchUsage(): Promise<UsageResponse | null> {
 export async function fetchUsageDetail(): Promise<UsageDetailResponse | null> {
   const res = await axiosForBackend({ url: '/api/usage/detail', method: 'GET' });
   return (res.data as UsageDetailResponse | null) ?? null;
+}
+
+/** v99：用量战报的六期快照和成稿（Covey 每 15 分钟推一次）；还没推过是 null */
+export async function fetchUsageReport(): Promise<UsageReportResponse | null> {
+  const res = await axiosForBackend({ url: '/api/usage/report', method: 'GET' });
+  return (res.data as UsageReportResponse | null) ?? null;
 }
 export async function fetchReport(key: string): Promise<ReportResponse> {
   const res = await axiosForBackend({ url: `/api/projects/${encodeURIComponent(key)}/report`, method: 'GET', headers: { [INTENT_HEADER]: 'user' } });

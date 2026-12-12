@@ -117,6 +117,9 @@ SLASH_COMMANDS = (
     SlashCommand("bridge_settings", "settings", "设置", "设置 · 配置、工作区、群聊与诊断", "Settings"),
     SlashCommand("project_talk_picker", "p", "负责人", "负责人 · 选专项发消息，或 /p 关键词 正文直达",
                  "Talk to project lead", icon_key="chat_outlined"),
+    # Not a menu item: app/panels/usage_report.py reads the period after it (/report 本周) and sends a picture.
+    SlashCommand("usage_report", "report", "战报", "战报 · 出一张用量战报图，可跟今日、昨日、本周、上周、7天、30天",
+                 "Usage report picture"),
 )
 
 

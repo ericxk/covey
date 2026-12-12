@@ -176,6 +176,7 @@
 | `app/panels/quota_notice.py` | 账号与额度's two notices to the owner |
 | `app/panels/quota_return.py` | 额度恢复了的一句话: a turn that failed on a spent quota whose reset is known but further off than … |
 | `app/panels/quota_watch.py` | 账号与额度 at the Bridge: one thread that keeps the quota snapshots current, unless COVEY_QUOTA=0 |
+| `app/panels/report_data.py` | 用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏快照，六个周期一次读完。 |
 | `app/panels/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
 | `app/panels/schedules.py` | 周期任务 at the Bridge (COVEY_SCHEDULES, on unless 0 |
 | `app/panels/self_upgrade.py` | 网页上点一下就升级: whether this deployment has a newer version, and its upgrade started from the page and carried on … |
@@ -183,6 +184,7 @@
 | `app/panels/storage_alerts.py` | The state directory's disk at the Bridge |
 | `app/panels/strangers.py` | The one line a person who is not the owner gets for writing to the bot in private |
 | `app/panels/topic_seen.py` | Which topics the owner has seen, from Feishu's read receipts |
+| `app/panels/usage_report.py` | 用量战报：每 15 分钟静默把六个周期的脱敏快照算好存起来（网页打开就有，不往飞书发任何东西），飞书里发 /report（可跟 今日、昨日、本周、上周、7天、30天）或叫管家“发本周战报”时，现出一张 2 … |
 | `app/panels/weekly_usage.py` | 本周用量: the bot menu's item answered with a card of the last WINDOW_DAYS days' tasks |
 | `app/panels/welcome.py` | The welcome card: sent once per new deployment to the owner's private chat, its examples taken as his messages |
 
@@ -585,6 +587,7 @@
 | `core/repo_check.py` | 仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words |
 | `core/repo_words.py` | Covey's inside words in what is written into a repository: the patterns 仓库出口检查 and its commit guard share |
 | `core/repomap.py` | The repo map: the git repositories and plain directories this deployment works in, on this machine or on a … |
+| `core/report_style.py` | 用量战报的样子：共享色盘与文案库（assets/usage_report 下的 palettes.json、copy.json）怎么读、怎么挑、怎么填。 |
 | `core/result.py` | Validated root reply identity, separate from execution and continuation rights |
 | `core/result_row.py` | A Claude Code result row read alone: what failed and what it said (`result_failure`, `claude_words`) |
 | `core/revisit_checks.py` | 条件回看: a revisit that also names a check, one command the Bridge runs every few minutes on its own, no model … |
