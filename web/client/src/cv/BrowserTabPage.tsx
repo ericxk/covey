@@ -86,6 +86,7 @@ type BrowserInputEvent = NonNullable<BrowserOpPayload['events']>[number];
 const WATCH_RENEW_MS = 28_000;
 const LIVE_WHEEL_COALESCE_MS = 64;
 const PROGRESS_WHEEL_COALESCE_MS = 300;
+const WATCH_WHEEL_NUDGE_THROTTLE_MS = 2_400;
 const RELEASE_LOCK_FALLBACK_MS = 6_000;
 const GUIDE_DISMISSED_KEY = 'covey.browserGuideDismissed.v1';
 
@@ -221,6 +222,7 @@ export const BrowserTabPage: React.FC = () => {
   const renewedTicketRef = useRef<{ ticket: string; expiresAt: number } | null>(null);
   const lastFrameIdRef = useRef<string>('');
   const nudgeTimerRef = useRef<number>(0);
+  const lastWatchWheelNudgeAtRef = useRef<number>(0);
   const rippleTimerRef = useRef<number>(0);
   const wsRetryTimerRef = useRef<number>(0);
   const wsRetryCountRef = useRef<number>(0);
@@ -311,9 +313,10 @@ export const BrowserTabPage: React.FC = () => {
     }
   }, [control, clearReleaseLock]);
 
-  // 离开操作态或窗格失活时清空尚未发出的滚轮合并缓存
+  // 离开操作态或窗格失活时清空尚未发出的滚轮合并缓存；进入操作态时立即收起提示胶囊
   useEffect(() => {
     if (!paneActive || control !== 'human') clearPendingWheel();
+    if (control === 'human') setNudgeVisible(false);
   }, [paneActive, control, clearPendingWheel]);
 
   // 切话题时复位一次性状态
@@ -324,6 +327,7 @@ export const BrowserTabPage: React.FC = () => {
     setEditingUrl(false);
     setNudgeVisible(false);
     setNudgeText('');
+    lastWatchWheelNudgeAtRef.current = 0;
     lastFrameIdRef.current = '';
     renewedTicketRef.current = null;
     consumedTicketsRef.current.clear();
@@ -855,8 +859,17 @@ export const BrowserTabPage: React.FC = () => {
     void dispatchInputEvents([{ type: 'wheel', x, y, dx, dy }], { silent: true });
   }, [dispatchInputEvents]);
 
-  // 滚轮仅在「你在操作」态发送（不自动接管），并按档位定时合并 dx/dy 避免触控板甩动刷爆队列或发件
+  // 滚轮仅在「你在操作」态发送（不自动接管），并按档位定时合并 dx/dy 避免触控板甩动刷爆队列或发件；
+  // 「你在看」态滚动时节流弹轻提示，避免用户误以为滚不动
   const handleCanvasWheel = useCallback((e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (control === 'watching') {
+      const now: number = Date.now();
+      if (now - lastWatchWheelNudgeAtRef.current >= WATCH_WHEEL_NUDGE_THROTTLE_MS) {
+        lastWatchWheelNudgeAtRef.current = now;
+        showNudge('先接管再滚动');
+      }
+      return;
+    }
     if (control !== 'human') return;
     const pt = mapPointer(e.clientX, e.clientY);
     if (!pt || !pt.inside) return;
@@ -869,7 +882,7 @@ export const BrowserTabPage: React.FC = () => {
       const delayMs: number = connRef.current?.isOpen ? LIVE_WHEEL_COALESCE_MS : PROGRESS_WHEEL_COALESCE_MS;
       acc.timer = window.setTimeout(flushPendingWheel, delayMs);
     }
-  }, [control, mapPointer, flushPendingWheel]);
+  }, [control, mapPointer, flushPendingWheel, showNudge]);
 
   const handleTouchStart = useCallback((e: React.TouchEvent<HTMLCanvasElement>) => {
     if (e.touches.length !== 1) return;
@@ -894,6 +907,14 @@ export const BrowserTabPage: React.FC = () => {
     }
     lastTouchActionAtRef.current = Date.now();
     if (dist > 18) {
+      if (control === 'watching') {
+        const now: number = Date.now();
+        if (now - lastWatchWheelNudgeAtRef.current >= WATCH_WHEEL_NUDGE_THROTTLE_MS) {
+          lastWatchWheelNudgeAtRef.current = now;
+          showNudge('先接管再滚动');
+        }
+        return;
+      }
       if (control !== 'human') return;
       void dispatchInputEvents([{ type: 'wheel', x: pt.x, y: pt.y, dx: Math.round(dx * 1.4), dy: Math.round(dy * 1.4) }], {
         silent: true,
@@ -1575,7 +1596,7 @@ export const BrowserTabPage: React.FC = () => {
           />
         ) : null}
 
-        {nudgeVisible && (control === 'agent' || (control === 'need_human' && controlCopy.isConfirm)) ? (
+        {nudgeVisible && (control === 'agent' || control === 'watching' || (control === 'need_human' && controlCopy.isConfirm)) ? (
           <div className="bt-nudge" role="status" data-testid="browser-lock-nudge">
             <span>
               {nudgeText || `${topicLabel} 正在操作 · ${desktop ? '按 Esc 或点「我来接管」' : '点下方「我来接管」'}`}

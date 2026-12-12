@@ -242,6 +242,9 @@ test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小�
 
   const pruned = SL.pruneGroupTabsPure(sBeside, new Set(['other-topic']), new Set(), undefined, true, undefined, new Set());
   assert.equal(SL.allTabsOf(pruned).some((x) => x.type === 'browser'), false, '绑定的话题与会话都已不存在时应剪枝清理');
+
+  // 6. 与主干新建话题签并存：isTabValid 必须保留 type === 'new'
+  assert.equal(WT.isTabValid({ type: 'new', key: 'new' }, new Set(), new Set()), true, '合并后新建话题签不可被误剪枝');
 });
 
 test('pageMotion 与 opTrack：手机 /browser/<key> 隐藏底栏、browser_op 走静默刷新', () => {
@@ -267,6 +270,7 @@ test('源码架构守卫：缩略帧走鉴权 axios、不混进 recentOps、侧�
   assert.match(pageSrc, /usePaneTier\(\)/u, 'Esc 接管必须检查真正聚焦态 usePaneTier() === focused');
   assert.match(pageSrc, /e\.repeat \|\| e\.defaultPrevented \|\| e\.keyCode === 229/u, 'Esc 回调须过滤 repeat / defaultPrevented / 229');
   assert.match(pageSrc, /wheelAccRef/u, '滚轮必须经 ref 合并节流发送');
+  assert.match(pageSrc, /showNudge\('先接管再滚动'\)/u, 'watching 态滚动滚轮须节流提示先接管再滚动');
   assert.match(pageSrc, /handleAnswer\('done'\)/u, 'handoff 态须提供「已处理，继续」入口');
   assert.match(pageSrc, /办公 Mac：给 mac-tunnel 的 ssh 参数加一条 -L/u, '未配直连说明须写清 mac-tunnel 需手动加 -L');
   assert.match(pageSrc, /mobileSendLockRef/u, '手机整段发送须有 ref 防重锁');
@@ -288,6 +292,8 @@ test('源码架构守卫：缩略帧走鉴权 axios、不混进 recentOps、侧�
   assert.match(sideSrc, /side-topic-browser-/u);
 
   const shellSrc = readClient('cv/Shell.tsx');
+  assert.match(shellSrc, /if \(slotKey === 'new:new'\) return <NewTopicPage \/>;/u, 'Shell 须保留主干新建话题签分支');
+  assert.match(shellSrc, /if \(slotKey\.startsWith\('browser:'\)\) return <BrowserTabPage \/>;/u, 'Shell 须保留内置网页签分支');
   assert.match(shellSrc, /const BrowserShellSync:/u, 'Shell 须将 useBrowser 轮询隔离进零 DOM 子组件 BrowserShellSync');
   const shellMainBody = shellSrc.slice(shellSrc.indexOf('const Shell: React.FC'));
   assert.doesNotMatch(shellMainBody, /\buseBrowser\(/u, 'Shell 主体禁止直接订阅整份 /api/browser 导致看进度档每帧整壳重画');
