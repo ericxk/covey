@@ -63,6 +63,8 @@ export interface PendingSwitchDisplay {
   force: boolean;
   mode: 'force' | 'defer';
   text: string;
+  /** 桌面与分屏配置栏用的紧凑提示，把空间优先留给目标模型名 */
+  shortText: string;
 }
 
 /** 按 config.pending_switch.force 区分“停稳后将切换为 XXX”和“本轮做完后切换为 XXX”；无有效待切返回 null */
@@ -75,6 +77,7 @@ export function describePendingSwitch(pending: PendingSwitchInfo | undefined): P
     force,
     mode: force ? 'force' : 'defer',
     text: force ? `停稳后将切换为 ${label}` : `本轮做完后切换为 ${label}`,
+    shortText: force ? `停稳切到 ${label}` : `下轮切到 ${label}`,
   };
 }
 

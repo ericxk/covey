@@ -12,7 +12,7 @@ import { shortModelLabel } from './mobileLobby';
 import { configWhere, isRepoMode, switchPayload } from './launchRepos';
 import { LaunchPanel, type PanelBox } from './LaunchPanel';
 import { engineText } from './lib';
-import { formatModelName } from './modelName';
+import { formatModelName, formatModelSentence } from './modelName';
 import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
@@ -227,7 +227,16 @@ export const ConfigBar: React.FC<{
   const blocked: string = switchBlock(all, base, cur, busy, lead);
   const leadBusy: boolean = lead && busy;
   const sameLeadEngine: boolean = leadBusy && changed.length > 0 && isSameLeadEngine(all, base, cur);
-  const pendingSwitch: PendingSwitchDisplay | null = describePendingSwitch(config?.pending_switch);
+  const rawPending: PendingSwitchDisplay | null = describePendingSwitch(config?.pending_switch);
+  const shownPendingLabel: string = rawPending ? (formatModelSentence(rawPending.label) || rawPending.label) : '';
+  const pendingSwitch: PendingSwitchDisplay | null = rawPending && shownPendingLabel !== rawPending.label
+    ? {
+      ...rawPending,
+      label: shownPendingLabel,
+      text: rawPending.text.replace(rawPending.label, shownPendingLabel),
+      shortText: rawPending.shortText.replace(rawPending.label, shownPendingLabel),
+    }
+    : rawPending;
   const box: PanelBox = {
     data,
     sel: cur,
@@ -308,7 +317,7 @@ export const ConfigBar: React.FC<{
   };
   const unchangedHint: string = lead
     ? (pendingSwitch
-      ? '与当前运行配置一致，修改任意一项后可替换待切换安排'
+      ? '与当前配置一致，修改任意一项可替换当前待切目标'
       : `与当前配置一致，修改任意一项后可${leadBusy ? '切换' : '更换'}`)
     : forModel
       ? '与当前配置一致，选择其他模型后可更换'
@@ -316,8 +325,8 @@ export const ConfigBar: React.FC<{
   const changedNames: string = changed.map((k: string) => FIELD_WORD[k] ?? k).join('、');
   const changedHint: string = leadBusy
     ? (sameLeadEngine
-      ? `改了${changedNames}：点“下一轮生效”不打断本轮；点“停止本轮并切换”会停下本轮`
-      : `改了${changedNames}：点“下一轮生效”在本轮做完后自动切换；点“停止本轮并切换”会停下本轮`)
+      ? `改了${changedNames}：下一轮直接生效，不打断当前轮`
+      : `改了${changedNames}：跨引擎切换，本轮做完自动换或立即停下换`)
     : lead
       ? `改了${changedNames}：${leadNext()}`
       : `改了${changedNames}：下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`;
@@ -383,7 +392,7 @@ export const ConfigBar: React.FC<{
   const busyBarText: string = lead
     ? (pendingSwitch
       ? pendingSwitch.text
-      : '负责人运行中：可选“下一轮生效”不打断本轮，或“停止本轮并切换”')
+      : '负责人正在处理当前轮，可直接切换配置')
     : '运行中暂不可换配置，请先停止当前任务';
   const popNode: React.ReactNode = open && paneActive ? (
     <>
@@ -398,7 +407,7 @@ export const ConfigBar: React.FC<{
       >
         <div className="cfg-head">
           <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-          <span className="t3">{forModel ? '其余配置不变' : leadBusy ? '运行中 · 可不打断切换' : '下一轮生效'}</span>
+          <span className="t3">{forModel ? '其余配置不变' : leadBusy ? '运行中可切换' : '下一轮生效'}</span>
         </div>
         {busy || pendingSwitch ? (
           <div
@@ -468,7 +477,7 @@ export const ConfigBar: React.FC<{
                 data-pending-mode={pendingSwitch.mode}
                 title={pendingSwitch.text}
               >
-                {pendingSwitch.text}
+                {pendingSwitch.shortText}
               </span>
             ) : busy ? (
               <span className="cfg-busy-note" data-testid="config-busy-note">

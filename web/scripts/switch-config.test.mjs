@@ -99,7 +99,7 @@ test('负责人运行中两档负载、同引擎判断与按 force 区分待切�
   assert.equal(S.isSameLeadEngine(L, codexBase, { ...codexBase, work_mode: 'fast' }), false);
   assert.equal(S.isSameLeadEngine(L, codexBase, { ...codexBase, effort: 'high' }), true);
 
-  // 按 config.pending_switch.force 严格区分两种待切提示
+  // 按 config.pending_switch.force 严格区分两种待切提示（完整口径 + 配置栏紧凑口径）
   assert.equal(S.describePendingSwitch(undefined), null);
   assert.equal(S.describePendingSwitch({ label: '   ' }), null);
   assert.deepEqual(S.describePendingSwitch({ label: 'Codex · gpt-6', force: true, at: 100 }), {
@@ -107,12 +107,14 @@ test('负责人运行中两档负载、同引擎判断与按 force 区分待切�
     force: true,
     mode: 'force',
     text: '停稳后将切换为 Codex · gpt-6',
+    shortText: '停稳切到 Codex · gpt-6',
   });
   assert.deepEqual(S.describePendingSwitch({ label: 'Codex · gpt-6', force: false, at: 100 }), {
     label: 'Codex · gpt-6',
     force: false,
     mode: 'defer',
     text: '本轮做完后切换为 Codex · gpt-6',
+    shortText: '下轮切到 Codex · gpt-6',
   });
   // 旧版未推 force 字段时按停稳后切换兼容
   assert.deepEqual(S.describePendingSwitch({ label: 'Claude · Opus', at: 100 }), {
@@ -120,6 +122,7 @@ test('负责人运行中两档负载、同引擎判断与按 force 区分待切�
     force: true,
     mode: 'force',
     text: '停稳后将切换为 Claude · Opus',
+    shortText: '停稳切到 Claude · Opus',
   });
 });
 
@@ -132,6 +135,8 @@ test('ConfigBar 负责人运行中双按钮、未改动禁用态与两类待切�
   assert.match(bar, /onClick=\{\(\) => submitSwitch\(true\)\}/u);
   assert.match(bar, /className="btn sm cfg-force-btn"/u, '停止本轮并切换不得使用主按钮样式');
   assert.match(bar, /describePendingSwitch\(config\?\.pending_switch\)/u);
+  assert.match(bar, /formatModelSentence\(rawPending\.label\)/u);
+  assert.match(bar, /pendingSwitch\.shortText/u);
   assert.match(bar, /leadBusySubmitPayload\(payload, lead, busy, force\)/u);
   assert.match(bar, /与当前配置一致/u);
   assert.match(bar, /data-testid="config-pending-note"/u);

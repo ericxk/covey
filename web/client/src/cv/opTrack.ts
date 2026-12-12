@@ -8,7 +8,7 @@
  *     直到看到预期的新状态（你的那一轮出现了、问题收起了、话题停了…）。
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
-import type { OutboxRequest, OutboxStatus, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import type { OutboxRequest, OutboxStatus, OutboxView, PendingSwitchInfo, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { turnSourceOp } from '@client/src/data/pendingOps';
 import { reopenable, resolveProjectStatus } from '@shared/topicView';
 import { OP_WAIT_MS } from './opWords';
@@ -225,7 +225,12 @@ const LIVE_TONES: ReadonlySet<string> = new Set(['running', 'stuck', 'queued']);
  * answer：问题收起（不处理同）；撤销不处理：问题又开着。stop：话题不在跑了。recover：开了新一轮或话题在做。dismiss：不在看板上。launch：快照里有这个 T 号。
  * reopen：快照里这个专项不再是做完、收起、停住。project_stop：不再是在做、等你。
  */
-export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_key' | 'payload'> & Partial<Pick<OutboxRequest, 'project_key'>>, before: ReadonlySet<string>, receipt = ''): Expect | null {
+export function expectation(
+  body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_key' | 'payload'> & Partial<Pick<OutboxRequest, 'project_key'>>,
+  before: ReadonlySet<string>,
+  receipt = '',
+  prevPending?: PendingSwitchInfo,
+): Expect | null {
   const p: Record<string, unknown> | undefined = body.payload;
   switch (body.kind) {
     case 'say': {
@@ -319,6 +324,9 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const runMode: string | undefined = typeof p?.run_mode === 'string' ? p.run_mode.trim() : undefined;
       const device: string | undefined = typeof p?.device === 'string' ? p.device.trim() : undefined;
       const forceFlag: boolean | undefined = typeof p?.force === 'boolean' ? p.force : undefined;
+      const receiptLabel: string = /(?:自动)?切换为\s*([^；，。\n]+)/u.exec(receipt)?.[1]?.trim() ?? '';
+      const prevLabel: string = prevPending?.label?.trim() ?? '';
+      const prevSameForce: boolean = !!prevLabel && forceFlag !== undefined && (prevPending?.force !== false) === forceFlag;
       const key: string = body.topic_key ?? '';
       const matched = (cfg: SnapshotTopic['config'] | undefined): boolean => {
         if (!cfg) return false;
@@ -329,7 +337,13 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
           && (runMode === undefined || (cfg.run_mode ?? '') === runMode)
           && (device === undefined || (cfg.device ?? '') === device);
         if (switched) return true;
-        return forceFlag !== undefined && !!cfg.pending_switch?.label && (cfg.pending_switch.force !== false) === forceFlag;
+        if (forceFlag === undefined) return false;
+        const cur: PendingSwitchInfo | undefined = cfg.pending_switch;
+        const curLabel: string = cur?.label?.trim() ?? '';
+        if (!curLabel || (cur?.force !== false) !== forceFlag) return false;
+        if (receiptLabel && curLabel !== receiptLabel) return false;
+        if (prevSameForce && curLabel === prevLabel && (cur?.at ?? null) === (prevPending?.at ?? null)) return false;
+        return true;
       };
       return (v: View): boolean => {
         if (v.turns) return matched(v.turns.topic.config);

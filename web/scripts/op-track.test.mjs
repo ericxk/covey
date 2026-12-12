@@ -490,6 +490,39 @@ test('switch / recover / project_finish 的收敛预期与长窗口：看板与�
   assert.equal(swForce({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: false } } }], projects: [], questions: [] } }), false);
   assert.equal(swForce({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: true } } }], projects: [], questions: [] } }), true);
 
+  // 二次改选同档待切：已有 force=false 的旧待切时，不得拿旧待切当成已对上，须看到新 label 或新 at 才收敛
+  const stalePending = { label: 'Codex · gpt-6', force: false, at: 1000 };
+  const swDeferSecond = K.expectation(
+    { op_id: 'sw4', kind: 'switch', topic_key: 'lead1', payload: { model: 'codex:gpt-6-mini', effort: 'medium', work_mode: 'auto', force: false } },
+    new Set(),
+    '负责人这一轮做完后将自动切换为 Codex · gpt-6-mini，不打断这一轮',
+    stalePending,
+  );
+  assert.ok(swDeferSecond);
+  assert.equal(swDeferSecond({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: stalePending } }], projects: [], questions: [] } }), false);
+  assert.equal(swDeferSecond({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: { label: 'Codex · gpt-6-mini', force: false, at: 1005 } } }], projects: [], questions: [] } }), true);
+
+  // 同档旧待切仅改思考预算（label 不变但 at 刷新）：旧 at 仍判未对上，新 at 才判对上
+  const swSameLabelNewAt = K.expectation(
+    { op_id: 'sw5', kind: 'switch', topic_key: 'lead1', payload: { model: 'codex:gpt-6', effort: 'low', work_mode: 'auto', force: false } },
+    new Set(),
+    '',
+    stalePending,
+  );
+  assert.ok(swSameLabelNewAt);
+  assert.equal(swSameLabelNewAt({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: { label: 'Codex · gpt-6', force: false, at: 1000 } } }], projects: [], questions: [] } }), false);
+  assert.equal(swSameLabelNewAt({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: { label: 'Codex · gpt-6', force: false, at: 1008 } } }], projects: [], questions: [] } }), true);
+
+  // 仅凭后端待切回执（未传 prevPending）也能拦住旧模型 label，避免误收敛
+  const swForceReceiptOnly = K.expectation(
+    { op_id: 'sw6', kind: 'switch', topic_key: 'lead1', payload: { model: 'codex:gpt-6-mini', effort: 'medium', work_mode: 'auto', force: true } },
+    new Set(),
+    '已请负责人停下当前轮和排着的任务，停稳后将自动切换为 Codex · gpt-6-mini；停稳前发给负责人的话仍由原来的配置回答',
+  );
+  assert.ok(swForceReceiptOnly);
+  assert.equal(swForceReceiptOnly({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: { label: 'Codex · gpt-6', force: true, at: 1000 } } }], projects: [], questions: [] } }), false);
+  assert.equal(swForceReceiptOnly({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', pending_switch: { label: 'Codex · gpt-6-mini', force: true, at: 1005 } } }], projects: [], questions: [] } }), true);
+
   // recover：看板或侧栏右键重跑时 v.turns 为空，靠 v.snap 准确收敛
   const recExp = K.expectation({ op_id: 'rc1', kind: 'recover', topic_key: 't2', payload: { job_id: '9', action: 'continue' } }, new Set());
   assert.ok(recExp);

@@ -661,6 +661,16 @@
     text-overflow: ellipsis;
   }
 
+  .cv .cfg-btn.is-pending .cfg-tx {
+    flex: 0 6 auto;
+    min-width: 0;
+  }
+
+  .cv .cfg-btn.is-pending .cfg-eng {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
   .cv .cfg-pending-note {
     margin-left: 6px;
     padding: 1px 8px;
@@ -669,11 +679,20 @@
     font-weight: 500;
     line-height: 1.45;
     min-width: 0;
-    max-width: 260px;
     flex: 0 1 auto;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  @container composer-bar (max-width: 540px) {
+    .cv .composer .bar .cfg-btn.is-pending .cfg-tx {
+      display: none;
+    }
+
+    .cv .composer .bar .cfg-btn.is-pending .cfg-pending-note {
+      margin-left: 0;
+    }
   }
 
   .cv .cfg-pending-note.is-force {

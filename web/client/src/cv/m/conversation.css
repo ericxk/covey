@@ -763,9 +763,7 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 1.4;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
   .cv.m .cfg-mpending.is-force {
     background: var(--ui-warn-tint);

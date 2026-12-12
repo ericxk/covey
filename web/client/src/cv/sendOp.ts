@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { OutboxKind, OutboxRequest, OutboxResponse, OutboxStatus, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
+import type { OutboxKind, OutboxRequest, OutboxResponse, OutboxStatus, PendingSwitchInfo, RoomResponse, SnapshotResponse, TurnsResponse } from '@shared/api.interface';
 import { PLUGIN_READ_ACTIONS } from '@shared/api.interface';
 import { fetchOutboxStatus, postOutbox } from '@client/src/api/workbench';
 import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_KEY, TIDY_KEY, UPGRADE_KEY, projectKey, turnsKey } from '@client/src/hooks/use-workbench';
@@ -185,7 +185,7 @@ async function pullOf(qc: QueryClient, p: Pull): Promise<void> {
 
 const sleep = (ms: number): Promise<void> => new Promise<void>((r: () => void) => window.setTimeout(r, ms));
 
-function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { deps: TrackDeps; before: Set<string> } {
+function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { deps: TrackDeps; before: Set<string>; prevPending?: PendingSwitchInfo } {
   const turns = (): TurnsResponse | undefined => (body.topic_key ? qc.getQueryData<TurnsResponse>(turnsKey(body.topic_key)) : undefined);
   // 预期的新状态只看有页面在用的轮次：话题页没开着时缓存里那份不会再取，停止的预期照它看就永远是“还在做”，改看快照
   const liveTurns = (): TurnsResponse | undefined =>
@@ -197,8 +197,13 @@ function depsFor(qc: QueryClient, body: Pick<OutboxRequest, 'topic_key'>): { dep
     return all.length > 1 ? { ...all[0], turns: all.flatMap((d: RoomResponse) => d.turns) } : all[0];
   };
   const before = new Set<string>([...(turns()?.turns ?? []), ...(room()?.turns ?? [])].map((t: { key: string }) => t.key));
+  const prevPending: PendingSwitchInfo | undefined = body.topic_key
+    ? (turns()?.topic.config?.pending_switch
+      ?? qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)?.topics.find((x) => x.key === body.topic_key)?.config?.pending_switch)
+    : undefined;
   return {
     before,
+    ...(prevPending ? { prevPending } : {}),
     deps: {
       now: Date.now,
       sleep,
@@ -296,7 +301,7 @@ function finalizeTrackedResult(
   o: { gone?: () => boolean; quiet?: boolean } = {},
   preCtx?: ReturnType<typeof depsFor>,
 ): OpResult {
-  const { deps, before } = preCtx ?? depsFor(qc, body);
+  const { deps, before, prevPending } = preCtx ?? depsFor(qc, body);
   const latest: PendingOp | undefined = pendingOps.get(body.op_id);
   if (shouldUndo(r.phase, !!o.gone?.())) {
     clearSeenDedupeIfNeeded(latest);
@@ -328,18 +333,22 @@ function finalizeTrackedResult(
   if (r.phase === 'done') {
     for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
   }
-  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind, body.payload)).catch(() => false);
+  const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message, prevPending), settleMs(body.kind, body.payload)).catch(() => false);
   void settled.then(() => {
     pendingOps.patch(body.op_id, { settled: true });
   });
   return { phase: r.phase, message: r.message, settled, ...(r.data ? { data: r.data } : {}) };
 }
 
-export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => boolean; ms?: number; quiet?: boolean } = {}): Promise<OpResult> {
+export function trackOp(
+  qc: QueryClient,
+  body: OutboxRequest,
+  o: { gone?: () => boolean; ms?: number; quiet?: boolean; preCtx?: ReturnType<typeof depsFor> } = {},
+): Promise<OpResult> {
   const inflight: Promise<OpResult> | undefined = activeTracks.get(body.op_id);
   if (inflight) return inflight;
   const run = async (): Promise<OpResult> => {
-    const ctx = depsFor(qc, body);
+    const ctx = o.preCtx ?? depsFor(qc, body);
     registerPendingOp(qc, body, 'waiting');
     const r = await trackReceipt(ctx.deps, body.op_id, o.quiet
       ? { ms: o.ms ?? QUIET_MS, gone: o.gone, waitSec: QUIET_WAIT_S, gap: quietGap }
@@ -377,6 +386,7 @@ export function sendQuiet(qc: QueryClient, body: OutboxRequest): void {
 
 /** 发一条操作并等回执；只读 plugin_op 走 POST /api/outbox?wait=5 一跳直返，旧服务端回 state='new' 自动回落轮询 */
 export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () => void, gone?: () => boolean, ms?: number): Promise<OpResult> {
+  const preCtx = depsFor(qc, body);
   const op: PendingOp | null = registerPendingOp(qc, body, 'sending');
   const waitSec: number = isReadPluginOp(body)
     ? Math.min(SERVER_WAIT_S, Math.max(1, Math.ceil((ms ?? 20_000) / 1000)))
@@ -408,11 +418,11 @@ export async function sendOp(body: OutboxRequest, qc: QueryClient, onSent?: () =
       ...(posted.patched?.data_rev ? { dataRev: posted.patched.data_rev } : {}),
       ...(posted.data ? { data: posted.data } : {}),
     };
-    return finalizeTrackedResult(qc, trackedBody, direct, { gone });
+    return finalizeTrackedResult(qc, trackedBody, direct, { gone }, preCtx);
   }
   pendingOps.apply(trackedBody.op_id, 'posted');
   onSent?.();
-  return trackOp(qc, trackedBody, { gone, ms });
+  return trackOp(qc, trackedBody, { gone, ms, preCtx });
 }
 
 /**
