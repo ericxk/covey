@@ -1,5 +1,5 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, Globe, LayoutDashboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
@@ -50,7 +50,7 @@ import { askCounts, asks, askSum, haltWords, isHalted, stoppedSet, type Asks } f
 import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
-import { holdStill, useFlip } from './flip';
+import { clearHoldStill, holdStill, useFlip } from './flip';
 import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
 import {
@@ -103,6 +103,7 @@ import { useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall, onA
 import {
   activeStoppedKeys,
   countScopeLive,
+  createRetainController,
   GROUP_EXPAND_STEP,
   isLiveTopic,
   markStoppedTopicSeen,
@@ -115,6 +116,7 @@ import {
   sortHotTopics,
   stoppedFailureSig,
   useStoppedSeenMap,
+  type RetainController,
 } from './sideGroupTopics';
 import { sendOp } from './sendOp';
 import { byMember, groupCount, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
@@ -659,13 +661,13 @@ const SideSettings: React.FC<{ mini: boolean; href: string; pending: number; wor
 const RECENT_TIME_WINDOW_SEC = 3600;
 const EMPTY_TOPICS: readonly SnapshotTopic[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+const EMPTY_KEY_SET_MAP: ReadonlyMap<string, ReadonlySet<string>> = new Map<string, ReadonlySet<string>>();
 const NOOP = (): void => undefined;
 
-/** 用户在侧栏内点击切换、筛选、折叠或经顶栏/快切切路由后静默 FLIP 的时长（ms），覆盖两阶段导航与失败退场副作用 */
+/** 侧栏 FLIP 专属静默作用域，与看板隔离，避免操作侧栏波及同屏看板动画 */
+const SIDEBAR_FLIP_SCOPE = 'sidebar';
+/** 用户在侧栏内点击筛选、折叠、展开/收起按钮后静默侧栏 FLIP 的时长（ms） */
 const SIDEBAR_CLICK_STILL_MS = 500;
-/** 导航链接点击锚点有效期（ms），覆盖两阶段导航 rAF + setTimeout(0) 延迟并防止未切路由时残留旧锚点 */
-const SIDEBAR_ANCHOR_TTL_MS = 500;
-const SIDEBAR_ANCHOR_ROW_SELECTOR = '.a-tpw, .a-grph, .a-gfoot, .a-archive-toggle, .ss-more, .row, .a-nav';
 
 function activeTopicKeyOf(pathname: string): string {
   const m: RegExpExecArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
@@ -1057,7 +1059,7 @@ interface SideProject {
 /** 管家、全部专项与群聊共用的分组话题列表与单行轻折叠组尾：
  *  活的全露、默认留最近 3 条已读完结微退让、绝不折 1 条、原地按 +25 无上限展开、只看活跃时附「已隐藏 N 个已完结 · 显示」。 */
 const GroupTopicList = React.memo(function GroupTopicList({
-  ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, canPin, filtering, activeOnly, ascending = false,
+  ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, retainedKeys, canPin, filtering, activeOnly, ascending = false,
   extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
 }: {
   ordered: readonly SnapshotTopic[];
@@ -1065,6 +1067,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
   stoppedKeys: ReadonlySet<string>;
   retiredStoppedKeys?: ReadonlySet<string>;
   activeTopicKey: string;
+  retainedKeys?: ReadonlySet<string>;
   canPin: boolean;
   filtering: boolean;
   activeOnly: boolean;
@@ -1097,6 +1100,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
     ordered,
     hotKeys,
     activeKey: activeTopicKey,
+    retainKeys: retainedKeys,
     extraShown,
     activeOnly: activeOnly && !revealCalm,
   });
@@ -1241,7 +1245,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
 });
 
 const ProjectGroup = React.memo(function ProjectGroup({
-  x, leadUnread, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onProject = false, activeTopicKey = '',
+  x, leadUnread, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onProject = false, activeTopicKey = '', retainedKeys,
   filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false,
   canNew = false, activeOnly = false, scoped = false, onToggleScope: onToggleProjectScope, foldSignal, onOpenChange,
 }: {
@@ -1253,6 +1257,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
   topicSort: SideTopicSort;
   onProject?: boolean;
   activeTopicKey?: string;
+  retainedKeys?: ReadonlySet<string>;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
   topicOrder?: readonly string[];
@@ -1520,6 +1525,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
               stoppedKeys={stoppedKeys}
               retiredStoppedKeys={retiredStoppedKeys}
               activeTopicKey={activeTopicKey}
+              retainedKeys={retainedKeys}
               canPin={canPin}
               filtering={filtering}
               activeOnly={activeOnly}
@@ -1541,7 +1547,7 @@ const ProjectGroup = React.memo(function ProjectGroup({
 /** 置顶在对话树最顶端的「管家」节点（方案 B）：与活跃专项共用同一套树形折叠头，下挂直管独立话题 */
 const ButlerGroup = React.memo(function ButlerGroup({
   butlerTopic, butlerUnread, numbered, hotKeys, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running,
-  onButler = false, activeTopicKey = '', launchOn, canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose,
+  onButler = false, activeTopicKey = '', retainedKeys, launchOn, canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose,
   extraShown, onExpand, topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
 }: {
   butlerTopic: SnapshotTopic | undefined;
@@ -1558,6 +1564,7 @@ const ButlerGroup = React.memo(function ButlerGroup({
   running: number;
   onButler?: boolean;
   activeTopicKey?: string;
+  retainedKeys?: ReadonlySet<string>;
   launchOn: boolean;
   canPin: boolean;
   looseZone: TopicZoneInfo;
@@ -1715,6 +1722,7 @@ const ButlerGroup = React.memo(function ButlerGroup({
               stoppedKeys={stoppedKeys}
               retiredStoppedKeys={retiredStoppedKeys}
               activeTopicKey={activeTopicKey}
+              retainedKeys={retainedKeys}
               canPin={canPin}
               filtering={filtering}
               activeOnly={activeOnly}
@@ -1735,7 +1743,7 @@ const ButlerGroup = React.memo(function ButlerGroup({
 
 /** 「群聊」一节的一个群：与管家和专项共用同一套分组展开规则 */
 const ChatGroup = React.memo(function ChatGroup({
-  g, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onGroup = false, activeTopicKey = '',
+  g, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onGroup = false, activeTopicKey = '', retainedKeys,
   filtering = false, filteredTopics, activeOnly = false, foldSignal, onOpenChange,
 }: {
   g: SideGroup;
@@ -1745,6 +1753,7 @@ const ChatGroup = React.memo(function ChatGroup({
   topicSort: SideTopicSort;
   onGroup?: boolean;
   activeTopicKey?: string;
+  retainedKeys?: ReadonlySet<string>;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
   activeOnly?: boolean;
@@ -1828,6 +1837,7 @@ const ChatGroup = React.memo(function ChatGroup({
             stoppedKeys={stoppedKeys}
             retiredStoppedKeys={retiredStoppedKeys}
             activeTopicKey={activeTopicKey}
+            retainedKeys={retainedKeys}
             canPin={canPin}
             filtering={filtering}
             activeOnly={activeOnly}
@@ -2343,7 +2353,19 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const pending: number = pend.total;
   const fresh = useSnapshot().data;
   const snapLive: boolean = useSnapshotLive();
-  const hold = useHeld(fresh);
+  const [, setRetainRev] = useState<number>(0);
+  const retainCtrlRef = useRef<RetainController | null>(null);
+  if (!retainCtrlRef.current) {
+    retainCtrlRef.current = createRetainController(() => {
+      // 鼠标移出侧栏或空闲到期收起暂留行时，主动清掉侧栏短静默，确保整组齐步平滑 FLIP
+      clearHoldStill(SIDEBAR_FLIP_SCOPE);
+      setRetainRev((n: number) => n + 1);
+    });
+  }
+  const onHoldRelease = useCallback((): void => {
+    retainCtrlRef.current?.release();
+  }, []);
+  const hold = useHeld(fresh, onHoldRelease);
   const snapOps = useSnapshotOps();
   const canPin: boolean = useCanPin();
   const canMoveTopic: boolean = useCanTopicMove();
@@ -2357,8 +2379,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     () => overlaySnapshot(hold.view, snapOps),
     [hold.view, snapOps],
   );
-  const flip = useFlip<HTMLDivElement>(SIDEBAR_FLIP_SELECTOR);
+  const flip = useFlip<HTMLDivElement>(SIDEBAR_FLIP_SELECTOR, true, SIDEBAR_FLIP_SCOPE);
   const loc = useLocation();
+  const activeTopicKey: string = activeTopicKeyOf(loc.pathname);
+  const retainedTopicKeys: ReadonlySet<string> = retainCtrlRef.current.sync(activeTopicKey, hold.isHolding());
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
   const [treeQuery, setTreeQuery] = useState<string>('');
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
@@ -2366,52 +2390,39 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const [foldSignal, setFoldSignal] = useState<FoldSignal>({ seq: 0, open: true });
   const [, setFoldTick] = useState<number>(0);
   const scroller = React.useRef<HTMLDivElement>(null);
-  const clickAnchorRef = useRef<{ row: Element; top: number; at: number } | null>(null);
-  const prevRouteRef = useRef<string>(`${loc.pathname}${loc.search}`);
   const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
     scroller.current = el;
     flip(el);
   }, [flip]);
-  // 路由切换（侧栏点击、顶部标签栏、快切或前进后退）同步静默 FLIP，并在绘制前把刚点击的行锚回原视口纵坐标
-  useLayoutEffect(() => {
-    const routeKey = `${loc.pathname}${loc.search}`;
-    const routeChanged: boolean = prevRouteRef.current !== routeKey;
-    prevRouteRef.current = routeKey;
-    if (routeChanged) holdStill(SIDEBAR_CLICK_STILL_MS);
-    const anchor = clickAnchorRef.current;
-    if (!anchor) return;
-    clickAnchorRef.current = null;
-    if (typeof performance !== 'undefined' && performance.now() - anchor.at > SIDEBAR_ANCHOR_TTL_MS) return;
-    const box: HTMLDivElement | null = scroller.current;
-    if (!box || !anchor.row.isConnected) return;
-    const moved: number = anchor.row.getBoundingClientRect().top - anchor.top;
-    if (Math.abs(moved) >= 1) box.scrollTop += moved;
-  }, [loc.pathname, loc.search]);
   const onSideScrollClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     const target = e.target as Element | null;
-    if (!target?.closest('a, button')) return;
-    holdStill(SIDEBAR_CLICK_STILL_MS);
-    const link: Element | null = target.closest('a[href]');
+    const btn: Element | null = target?.closest('button') ?? null;
+    if (btn) {
+      holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
+      if (btn.matches('[data-testid="side-group-hide-calm"], [data-testid="side-group-collapse"]')) {
+        retainCtrlRef.current?.clearSilent();
+      }
+      return;
+    }
+    const link: Element | null = target?.closest('a[href]') ?? null;
     if (!link) return;
-    const row: Element | null = link.closest(SIDEBAR_ANCHOR_ROW_SELECTOR);
-    if (!row) return;
-    clickAnchorRef.current = {
-      row,
-      top: row.getBoundingClientRect().top,
-      at: typeof performance !== 'undefined' ? performance.now() : 0,
-    };
+    const topicKey: string = link.closest('.a-tpw[data-topic-key]')?.getAttribute('data-topic-key') ?? '';
+    if (topicKey) retainCtrlRef.current?.pinPending(topicKey);
   }, []);
   const setActiveOnlyStill = useCallback((next: boolean | ((cur: boolean) => boolean)): void => {
-    holdStill(SIDEBAR_CLICK_STILL_MS);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setActiveOnly(next);
   }, []);
   const setScopeStill = useCallback((next: QuickScope): void => {
-    holdStill(SIDEBAR_CLICK_STILL_MS);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setScope(next);
   }, []);
   const setTreeQueryStill = useCallback((next: string): void => {
-    holdStill(SIDEBAR_CLICK_STILL_MS);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setTreeQuery(next);
   }, []);
   const launchCfg = useSettings().data?.data?.launch;
@@ -2437,6 +2448,46 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     () => (view ? applySideStoppedRetire(view, now, snapLive, stoppedSeen) : null),
     [view, now, snapLive, stoppedSeen],
   );
+  // 按归属分组索引当前悬停暂留的静默话题，未暂留的分组拿到 undefined 保持 React.memo 命中
+  const retainedGroups = useMemo(() => {
+    if (retainedTopicKeys.size === 0 || !side) {
+      return {
+        byProject: EMPTY_KEY_SET_MAP,
+        byChat: EMPTY_KEY_SET_MAP,
+        butler: undefined as ReadonlySet<string> | undefined,
+      };
+    }
+    const byProject = new Map<string, Set<string>>();
+    const byChat = new Map<string, Set<string>>();
+    let butler: Set<string> | undefined;
+    for (const k of retainedTopicKeys) {
+      const t: SnapshotTopic | undefined = side.topicByKey.get(k);
+      if (!t) continue;
+      if (t.project_key) {
+        let s: Set<string> | undefined = byProject.get(t.project_key);
+        if (!s) {
+          s = new Set<string>();
+          byProject.set(t.project_key, s);
+        }
+        s.add(k);
+      } else if (t.chat?.key) {
+        let s: Set<string> | undefined = byChat.get(t.chat.key);
+        if (!s) {
+          s = new Set<string>();
+          byChat.set(t.chat.key, s);
+        }
+        s.add(k);
+      } else {
+        if (!butler) butler = new Set<string>();
+        butler.add(k);
+      }
+    }
+    return {
+      byProject: byProject as ReadonlyMap<string, ReadonlySet<string>>,
+      byChat: byChat as ReadonlyMap<string, ReadonlySet<string>>,
+      butler: butler as ReadonlySet<string> | undefined,
+    };
+  }, [retainedTopicKeys, side]);
   // 打开某个失败话题时自动登记其当前失败签名，使其在侧栏静默退入普通区并保留重跑入口
   useEffect(() => {
     if (!view) return;
@@ -2486,7 +2537,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     [side, unOpen, treeQuery, topicSort, now, snapLive],
   );
   const toggleScope = useCallback((target: QuickScope): void => {
-    holdStill(SIDEBAR_CLICK_STILL_MS);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(SIDEBAR_CLICK_STILL_MS, SIDEBAR_FLIP_SCOPE);
     setScope((cur: QuickScope) => (cur === target ? 'all' : target));
   }, []);
   const onGroupOpenChange = useCallback((): void => {
@@ -2494,7 +2546,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   }, []);
   const pickSort = (next: SideTopicSort): void => {
     if (next === topicSort) return;
-    holdStill(300);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(300, SIDEBAR_FLIP_SCOPE);
     saveTopicSort(next);
     setShown(LOOSE_PAGE);
     setButlerExtra(0);
@@ -2579,7 +2632,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         const cur: SideDragItem | null = dragSnap.item;
         if (cur?.kind === 'project') {
           const d = dragDepsRef.current;
-          holdStill(250);
+          holdStill(250, SIDEBAR_FLIP_SCOPE);
           saveProjectOrder(reorderKeys(d.live.map((x: SideProject) => x.p.key), cur.key, targetKey, edge));
         }
         clear();
@@ -2692,7 +2745,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const butlerTopic: SnapshotTopic | undefined = data.butler_key ? data.topics.find((t: SnapshotTopic) => t.key === data.butler_key) : undefined;
   const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
   const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
-  const activeTopicKey: string = activeTopicKeyOf(loc.pathname);
   const activeProjectKey: string = activeProjectKeyOf(loc.pathname);
   const activeGroupKey: string = activeGroupKeyOf(loc.pathname, loc.search);
   const onButlerRoute: boolean = loc.pathname === '/butler';
@@ -2701,12 +2753,17 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const activeTopicChatKey: string = activeTopicObj?.chat?.key ?? '';
   const activeTopicInButler: boolean = Boolean(activeTopicObj) && !activeTopicProjectKey && !activeTopicChatKey;
   const isOn = (t: SnapshotTopic): boolean => t.key === activeTopicKey;
+  const isKeptTopic = (t: SnapshotTopic): boolean => t.key === activeTopicKey || retainedTopicKeys.has(t.key);
   const unActive: string = activeTopicKey && side.looseUnnumbered.some((t: SnapshotTopic) => t.key === activeTopicKey) ? activeTopicKey : '';
   if (unActive !== unWas) {
     setUnWas(unActive);
     if (unActive && !unOpen) setUnOpen(true);
   }
-  const inProject = (x: SideProject): boolean => activeProjectKey === x.p.key || activeTopicProjectKey === x.p.key;
+  const inProject = (x: SideProject): boolean => (
+    activeProjectKey === x.p.key
+    || activeTopicProjectKey === x.p.key
+    || retainedGroups.byProject.has(x.p.key)
+  );
   const oldHere: string = old.find(inProject)?.p.key ?? '';
   if (oldHere !== oldWas) {
     setOldWas(oldHere);
@@ -2756,7 +2813,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const allCollapsed: boolean = (!data.butler_key || !butlerPrefOpen) && !livePrefOpen && !chatPrefOpen && !oldOpen;
   const toggleFoldAll = (): void => {
     const nextOpen: boolean = allCollapsed;
-    holdStill(250);
+    retainCtrlRef.current?.clearSilent();
+    holdStill(250, SIDEBAR_FLIP_SCOPE);
     setPref('grp.__butler__', nextOpen ? '1' : '0');
     for (const x of live) setPref(`grp.${x.p.key}`, nextOpen ? '1' : '0');
     for (const g of chats) setPref(`grp.c.${g.key}`, nextOpen ? '1' : '0');
@@ -2837,11 +2895,11 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     : [];
   const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length);
 
-  // 非搜索态下按负责人范围与「只看活跃」决定哪些分组可见（当前打开的会话保底露出）
+  // 非搜索态下按负责人范围与「只看活跃」决定哪些分组可见（当前打开与悬停暂留的会话保底露出）
   const butlerHasActive: boolean = looseHotKeys.size > 0
     || selectRoleActivity(butlerTopic, { qKeys, live: snapLive }).live
     || loc.pathname === '/butler'
-    || numbered.some(isOn);
+    || numbered.some(isKeptTopic);
   const showButlerInTree: boolean = allowButler && (!activeOnly || effectiveScope === 'butler' || butlerHasActive);
   const showProjectInTree = (x: SideProject): boolean => (
     allowProject(x.p.key)
@@ -2852,7 +2910,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   dragDepsRef.current.visibleProjectKeys = live.filter(showProjectInTree).map((x: SideProject) => x.p.key);
   const showChatInTree = (g: SideGroup): boolean => (
     allowChats
-    && (!activeOnly || g.topics.some(hot) || g.topics.some(isOn))
+    && (!activeOnly || g.topics.some(hot) || g.topics.some(isKeptTopic))
   );
   const scopedOldProject: SideProject | undefined = scopedProject && old.some((x: SideProject) => x.p.key === scopedProject.p.key)
     ? scopedProject
@@ -2860,7 +2918,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const historyProjects: SideProject[] = effectiveScope === 'all' ? old : [];
   const showOldSection: boolean = historyProjects.length > 0;
   const visibleLooseNoButler: SnapshotTopic[] = !data.butler_key && effectiveScope === 'all'
-    ? (activeOnly ? numbered.filter((t: SnapshotTopic) => hot(t) || isOn(t)) : numbered)
+    ? (activeOnly ? numbered.filter((t: SnapshotTopic) => hot(t) || isKeptTopic(t)) : numbered)
     : [];
   const activeOnlyEmpty: boolean = !filtering && activeOnly
     && !showButlerInTree
@@ -3049,6 +3107,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   running={looseRunning}
                   onButler={onButlerRoute}
                   activeTopicKey={activeTopicInButler ? activeTopicKey : ''}
+                  retainedKeys={retainedGroups.butler}
                   launchOn={launchOn}
                   canPin={canPin}
                   looseZone={looseZone}
@@ -3192,6 +3251,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   running={looseRunning}
                   onButler={onButlerRoute}
                   activeTopicKey={activeTopicInButler ? activeTopicKey : ''}
+                  retainedKeys={retainedGroups.butler}
                   launchOn={launchOn}
                   canPin={canPin}
                   looseZone={looseZone}
@@ -3220,6 +3280,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   topicSort={topicSort}
                   onProject={activeProjectKey === x.p.key}
                   activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''}
+                  retainedKeys={retainedGroups.byProject.get(x.p.key)}
                   topicOrder={sideOrder.topics[x.p.key]}
                   draggableProject={effectiveScope === 'all'}
                   dragEnabled={dragEnabled}
@@ -3242,6 +3303,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   topicSort={topicSort}
                   onProject={activeProjectKey === scopedOldProject.p.key}
                   activeTopicKey={activeTopicProjectKey === scopedOldProject.p.key ? activeTopicKey : ''}
+                  retainedKeys={retainedGroups.byProject.get(scopedOldProject.p.key)}
                   topicOrder={sideOrder.topics[scopedOldProject.p.key]}
                   dragEnabled={dragEnabled}
                   canNew={canProjectNew}
@@ -3347,7 +3409,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   {groupsOpen ? (
                     <div className="a-archive-list" id="side-groups-list">
                       {chats.map((g: SideGroup) => (showChatInTree(g) ? (
-                        <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onGroup={activeGroupKey === g.key} activeTopicKey={activeTopicChatKey === g.key ? activeTopicKey : ''} activeOnly={activeOnly} foldSignal={foldSignal} onOpenChange={onGroupOpenChange} />
+                        <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onGroup={activeGroupKey === g.key} activeTopicKey={activeTopicChatKey === g.key ? activeTopicKey : ''} retainedKeys={retainedGroups.byChat.get(g.key)} activeOnly={activeOnly} foldSignal={foldSignal} onOpenChange={onGroupOpenChange} />
                       ) : null))}
                     </div>
                   ) : null}
