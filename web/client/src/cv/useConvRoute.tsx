@@ -3,6 +3,7 @@ import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, RoomScopeKind, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
 import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '@client/src/lib/conv-store';
@@ -10,6 +11,8 @@ import { errorText } from './format';
 import { useSay, type ComposerHandle, type ComposerRoute, type KeyLike } from './Composer';
 import { localImage } from './attachments';
 import { quoteText, speaker, targetRoomForTopic, type RoomTurn } from './room';
+import type { FoldScope } from './foldMemory';
+import { replyVariantFoldKey, resolveReplyVariant } from './replyVariant';
 import { ActivityTargetBar } from './ActivityTargetBar';
 import { RouteChip, RouteTop } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
@@ -145,7 +148,7 @@ const MentionRouteTop = React.memo(function MentionRouteTop({
  * 对话底部输入框的点名、汇总方和引用：大厅和话题页能点名的那一套，
  * 交给谁照 route 算；选中回答里的一段浮出“引用这段”；@ 联想态下沉到 MentionRouteTop，打字选人不重绘外层对话。
  */
-export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true }: {
+export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true, fold }: {
   room: { scope?: RoomScopeKind; lead?: { key: string; project: string } } | undefined;
   topicKey: string;
   mode: 'topic' | 'chat';
@@ -164,8 +167,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   targetJobId?: string;
   /** 当前保活页是否处于前台展示 */
   paneActive?: boolean;
+  /** 当前对话页的折叠与双版本记忆域（由 Conversation 传入，避免两边各拼页键） */
+  fold: FoldScope;
 }) {
   const paneId: string = usePaneId();
+  const desktop: boolean = useIsDesktop();
   const send = useSendOutbox();
   const say = useSay(topicKey);
   const isActivity: boolean = room?.scope === 'activity';
@@ -263,9 +269,14 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setActivityTargetKey(t.topic_key);
     }
     const c: string = t.collab && collabMap.has(t.collab.key) ? t.collab.key : '';
+    const quotedBody: string = part ?? resolveReplyVariant(
+      t,
+      desktop,
+      fold.get(replyVariantFoldKey(t)),
+    ).activeBody;
     putQuote({
       key: t.key, topic_key: t.topic_key, ...(t.orig_seq ? { seq: t.orig_seq } : {}), ...(c ? { collab: c } : {}),
-      who: speaker(t, snap, butlerKey).name, text: quoteText(part ?? t.body),
+      who: speaker(t, snap, butlerKey).name, text: quoteText(quotedBody),
     });
   };
   // 选中一位：把“@查询词”换成胶囊（插入、名单由 onText 跟着算）

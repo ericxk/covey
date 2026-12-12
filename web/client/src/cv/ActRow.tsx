@@ -18,6 +18,7 @@ import { useFold, useFoldAny, useFoldScope } from './foldMemory';
 import { fmtDur, shortWhen } from './format';
 import { turnStats } from './lib';
 import { Md } from './Md';
+import { ReplyVariantBar, useReplyVariant } from './ReplyVariant';
 import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
@@ -115,6 +116,7 @@ export const ActRow = React.memo(function ActRow({
   const [everOpen, setEverOpen] = useState<boolean>(open);
   if (open && !everOpen) setEverOpen(true);
   const [procOpen, setProcOpen] = useFold(`proc|${t.key}`, false);
+  const variant = useReplyVariant(t, desktop);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   // 定位高亮点开的也记下来：3 秒后高亮撤掉不收回去
   useLayoutEffect(() => {
@@ -378,7 +380,7 @@ export const ActRow = React.memo(function ActRow({
               </span>
               <b className="act-who">{title}</b>
               <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
-              <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(t.body, 120)}</span>
+              <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(variant.activeBody, 120)}</span>
               {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
               <span className="act-at short">{atText}</span>
             </button>
@@ -425,7 +427,17 @@ export const ActRow = React.memo(function ActRow({
                 onStepsLoaded={onStepsLoaded}
               />
             ) : (
-              <Md body={t.body} dim={false} />
+              <>
+                {variant.hasDual ? (
+                  <ReplyVariantBar
+                    mode={variant.mode}
+                    modeLabel={variant.modeLabel}
+                    switchLabel={variant.switchLabel}
+                    onSwitch={variant.setShowPlain}
+                  />
+                ) : null}
+                <Md body={variant.activeBody} dim={false} />
+              </>
             )}
             <TurnAttachments turn={t} topicKey={effectiveTopicKey} />
             {(!desktop || isRelay) && (quoteTurn || goHref) ? (
@@ -438,7 +450,7 @@ export const ActRow = React.memo(function ActRow({
                 ) : null}
               </div>
             ) : null}
-            {!running ? <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} /> : null}
+            {!running ? <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} copy={variant.copySpec} /> : null}
             {!running && procOpen && hasProcess ? (
               <ProcessStream
                 turnKey={t.key}

@@ -1316,7 +1316,7 @@ class HallBriefTest(unittest.TestCase):
         turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
         self.assertIn("if (!brief) return null;", turn)
         self.assertNotIn("answerBriefAuto", turn)
-        self.assertIn("return answerBrief(turn.body);", turn)
+        self.assertIn("return answerBrief(variant.activeBody);", turn)
         self.assertIn("展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字", turn)
         self.assertIn('data-testid="reply-ref"', turn)
         self.assertIn('className="brief-fade"', turn)
