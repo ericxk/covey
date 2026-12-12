@@ -107,7 +107,7 @@ class ArchiveTest(WebCase):
     def test_a_topic_whose_records_all_went_to_the_archive_comes_back_with_its_turns(self):
         """Quiet a month, its records all went to jobs/archive/ (core/job_archive.py): 取回 brings them back to jobs/, which the op's
         touch builds from (it built nothing, and the page waited on 正在载入). One fetched while they were archived (by a release
-        that did not bring them back) has them back at the next pass."""
+        that did not bring them back) is built by the next pass from the archive, nothing moved (core/jobs.py topic_window)."""
         from covey.core import job_archive
         from covey.core.jobs import read_job_record
 
@@ -142,8 +142,32 @@ class ArchiveTest(WebCase):
         before = len(self.web.items("topic"))
         for step in range(11, 15):
             again.push_once(T0 + step)
-        self.assertIn(OTHER, [item["key"] for item in self.web.items("topic")[before:]], "revived and built by the pass")
-        self.assertEqual(job_archive.archived_count(self.state), 0)
+        built = [item for item in self.web.items("topic")[before:] if item["key"] == OTHER]
+        self.assertTrue(built, "read where it is and built by the pass")
+        self.assertEqual(job_archive.archived_count(self.state), 1, "nothing moved back for the page")
+
+    def test_a_topic_back_after_a_month_draws_its_earlier_turns_with_their_records_from_the_archive(self):
+        """Its new turn's record is in jobs/, the turns before in jobs/archive/: the page draws those with their records (task
+        number, status), read where they are (core/jobs.py topic_window), none moved back for it."""
+        from covey.core import job_archive
+        from covey.core.history_storage import append_history
+        from covey.core.jobs import read_job_record
+
+        self.topic(OTHER, number=8, title="对账", lines=(("user", "先对一下"),))
+        append_history(self.state / "topics" / OTHER / "history.jsonl", "assistant", "对完了", {"job_id": 8})
+        self.age(OTHER, days=40)
+        path = job_file(self.state, f"k-{OTHER[:4]}")
+        self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda _: True))
+        # Written as is, not through upsert_job_record: what the page reads, not what a write of it would move back.
+        write_private_text(job_file(self.state, "k-new"), json.dumps({"key": "k-new", "topic_id": OTHER, "chat_id": CHAT, "job_id": 12,
+                                                                      "status": "running", "model": "opus"}))
+        append_history(self.state / "topics" / OTHER / "history.jsonl", "user", "再对一次", {"message_id": "m-again"})
+        self.sync = self.fresh()
+        self.sync.push_once(T0)
+        turns = {each["key"]: each["data"] for each in self.web.items("turn") if each["key"].startswith(OTHER)}
+        earlier = turns[f"{OTHER}:2"]
+        self.assertEqual((str(earlier.get("job_id")), earlier.get("status")), ("8", "done"), earlier)
+        self.assertEqual(job_archive.archived_count(self.state), 1)
 
     def test_a_topic_whose_records_all_went_to_the_archive_is_listed(self):
         """Quiet a month, its records all went to jobs/archive/: no reading of jobs/ has it, and the 历史话题目录 listed only the quiet

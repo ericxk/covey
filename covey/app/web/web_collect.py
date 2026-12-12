@@ -38,7 +38,7 @@ from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id, is_butler_root_or_track, is_butler_topic
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
-from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records
+from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records, topic_turns, topic_window
 from covey.core.scheduler import is_answer_continuation, question_blocks_queue
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
@@ -1348,9 +1348,14 @@ class Collector:
         with self.shared.lock:
             if topic in self.shared.starters:
                 return self.shared.starters[topic]
-        records = sorted(topic_job_records(state, topic, chat_id=chat, readonly=True), key=board_read.job_number)
-        found = next((str(record.get("sender_id") or "") for record in records if record.get("sender_id")), "")
-        if records:
+        # Oldest first, from the archive too: a group's topic back after a month has its first turn there (core/jobs.py topic_turns).
+        seen, found = False, ""
+        for record in topic_turns(state, topic, oldest_first=True, chat_id=chat):
+            seen = True
+            if record.get("sender_id"):
+                found = str(record["sender_id"])
+                break
+        if seen:
             with self.shared.lock:
                 self.shared.starters[topic] = found
         return found
@@ -1421,7 +1426,7 @@ class Collector:
         chat = self.chat_for(topic, chat)  # A group's topic is read in its group (data contract v61).
         # As the store keeps them, not copies: a build only reads its records (the tests' readonly guard holds it to that), and a
         # running lead with hundreds of them is built every second (12-09: their copies were 6 % of the Bridge's CPU).
-        records = sorted(topic_job_records(state, topic, chat_id=chat, readonly=True), key=board_read.job_number)
+        records = topic_window(state, topic, chat_id=chat)
         self.at = topic
         inputs = self.inputs(state, chat, topic, records) if sent is not None else None
         if sent is not None and self.unchanged(topic, inputs, now, sent):
@@ -1629,23 +1634,13 @@ class Collector:
             for topic in self.fetched:  # A 直答话题 opened outside the owner's chats that the page fetched: read in its own chat.
                 outside = "" if topic in jobs else self.outside_of(topic)
                 if outside:
-                    jobs[topic] = sorted(topic_job_records(state, topic, chat_id=outside, readonly=True), key=board_read.job_number)
+                    jobs[topic] = topic_window(state, topic, chat_id=outside)
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py), and so does one the page
             # fetched back: not only the TOPIC_DAYS ones. Daily job archiving keeps their newest TURNS_KEPT in jobs/; one whose jobs
-            # all left before it was pinned or fetched (or before a release that brings them back at 取回) has them revived here.
-            missing = [topic for topic in sorted({*self.pinned, *self.fetched}) if not jobs.get(topic)]
-            if missing:
-                for topic in missing:
-                    try:
-                        if job_archive.revive_topic(state, topic):
-                            chat_id = self.chat_for(topic, chat)
-                            revived = sorted(topic_job_records(state, topic, chat_id=chat_id, readonly=True),
-                                             key=board_read.job_number)
-                            if revived:
-                                jobs[topic] = revived
-                    except OSError as exc:
-                        if self.log is not None:
-                            self.log(f"web sync revive kept topic {topic[:12]} failed: {type(exc).__name__}")
+            # all left before it was pinned or fetched has them read where they are (topic_window), none moved back.
+            for topic in sorted({*self.pinned, *self.fetched}):
+                if not jobs.get(topic) and (found := topic_window(state, topic, chat_id=self.chat_for(topic, chat))):
+                    jobs[topic] = found
             # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
                               if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]

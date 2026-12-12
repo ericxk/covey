@@ -53,6 +53,9 @@ FIELDS = ("topic_id", "chat_id", "job_id", "status", "request_id", "updated_at",
 
 _cache: dict[str, tuple[float, object, dict, dict]] = {}  # key -> (checked_at, dir_stamp, {month: manifest_stamp}, index)
 _guard = threading.Lock()
+# key -> (the _index dict they were made from, topic id -> [(job number, name, month, fields)]): a topic's entries without a walk of
+# every archived record, made again only when _index read the manifests again.
+_topics: dict[str, tuple[dict, dict]] = {}
 
 
 def days(environ=None) -> int:
@@ -350,9 +353,19 @@ def topic_entries(state, topic_id, **filters) -> list[tuple[int, str, str]]:
     (nothing read)."""
     if not topic_id:
         return []
+    index, key = _index(state), str(Path(state))
+    with _guard:
+        kept = _topics.get(key)
+    if kept is None or kept[0] is not index:
+        by_topic = {}
+        for name, (month, fields) in index.items():
+            by_topic.setdefault(fields.get("topic_id"), []).append((job_number(fields), name, month, fields))
+        kept = (index, by_topic)
+        with _guard:
+            _topics[key] = kept
     wanted = {field: value if isinstance(value, (set, frozenset)) else {value} for field, value in filters.items()}
-    return [(job_number(fields), name, month) for name, (month, fields) in _index(state).items()
-            if fields.get("topic_id") == topic_id and all(fields.get(field) in values for field, values in wanted.items())]
+    return [(number, name, month) for number, name, month, fields in kept[1].get(topic_id, ())
+            if all(fields.get(field) in values for field, values in wanted.items())]
 
 
 def read_entry(state, name, month) -> dict | None:

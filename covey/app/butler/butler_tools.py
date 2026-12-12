@@ -442,14 +442,38 @@ def topics_list(env, request):
         rows.append(row)
     order = {name: index for index, name in enumerate((*GROUPS, ""))}
     rows.sort(key=lambda row: (order[row["group"]], -row["moved"]))
+    unread = 0
+    if wanted == "all":
+        archived, unread = archived_rows(env, chat, set(records) | set(questions), query, limit - len(rows), unseen, now)
+        rows += archived
+    total = len(rows) + unread
     shown = rows[:limit]
     if not shown:
         return reply(True, f"没有{GROUP_NAMES.get(wanted, '')}的话题" + (f"（过滤：{query}）" if query else "") + "。",
                      total=0)
     lines = [f"{row['label']} · {row['title'][:40]} · {GROUP_NAMES[row['group']]} · {row['workspace'] or '—'} · "
              f"{row['harness'] or '—'} · {row['said']} · 更新 {stamp(row['moved'])} · {row['topic_id']}" for row in shown]
-    more = f"\n（共 {len(rows)} 个，只列了前 {len(shown)} 个）" if len(rows) > len(shown) else ""
-    return reply(True, "\n".join(lines) + more, total=len(rows), shown=len(shown))
+    more = f"\n（共 {total} 个，只列了前 {len(shown)} 个）" if total > len(shown) else ""
+    return reply(True, "\n".join(lines) + more, total=total, shown=len(shown))
+
+
+def archived_rows(env, chat, listed, query, room, unseen, now) -> tuple[list, int]:
+    """(rows, how many more) of topics_list's group all for ``chat``'s topics quiet a month whose records all went to
+    jobs/archive/ (core/job_archive.py), the newest first, those in ``listed`` left out: the first ``room`` of those that match
+    ``query`` as rows, each with its latest turn read where it is, and how many others match (told from topic.json alone)."""
+    rows, count = [], 0
+    for topic_id, _ in sorted(job_archive.topics_of(env.state_dir, {chat}).items(), key=lambda item: -item[1][1]):
+        if topic_id in listed or butler.is_butler_topic(topic_id, chat):
+            continue
+        data = topic_data(env, topic_id)
+        if query and query not in " ".join((label(env, topic_id, data), title(env, topic_id),
+                                            str(data.get("workspace_name") or ""))).lower():
+            continue
+        count += 1
+        if len(rows) < room:
+            latest = next(topic_turns(env.state_dir, topic_id), None)
+            rows.append(topic_row(env, topic_id, [latest] if latest else [], [], unseen, now)[0])
+    return rows, count - len(rows)
 
 
 def question_lines(question):

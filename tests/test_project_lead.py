@@ -357,6 +357,17 @@ class InboxTest(Case):
         self.assertNotIn("另有", pack)
 
 
+class OwnerWordsTest(Case):
+    def test_the_owners_words_to_a_lead_quiet_a_month_are_read_from_the_archive(self):
+        self.lead_job("om_said", job_id=3, message_id="om_said", status="done", user_text="先把订单库迁了", created_at=NOW - 40 * 86400)
+        lines = project_lead.owner_word_lines(self.state, self.reload())
+        record = read_job_record(job_path(self.state, "om_said"))
+        self.assertTrue(job_archive.archive_one(self.state, job_path(self.state, "om_said").name, job_archive.month_of(record),
+                                                lambda current: True))
+        self.assertEqual(project_lead.owner_word_lines(self.state, self.reload()), lines)
+        self.assertIn("先把订单库迁了", lines[0])
+
+
 class RebuildTest(Case):
     def last(self, **fields):
         self.lead_job("lead-1", status="done", model="claude-opus-5", timings={"execution_finished": NOW - 60}, **fields)
@@ -2500,6 +2511,18 @@ class LatestTurnTest(Case):
         self.assertEqual(project_lead.live_members(self.state, {"threads": [self.TOPIC]}), ["T31"])
         self.assertEqual(project_facts.newest_job(self.state, self.TOPIC)["job_id"], 7)
         self.assertEqual(dispatch_cards.current_job(self.state, {"mid": "om_wait", "topic_id": self.TOPIC})["job_id"], 7)
+
+    def test_a_member_whose_turns_all_went_to_the_archive_reads_as_it_did_before(self):
+        self.thread(self.TOPIC, "迁移订单库", 31)
+        write_job(self.state, "om_done", topic_id=self.TOPIC, chat_id=CHAT, job_id=7, status="done", final_text="订单库迁完了")
+        shown = ("status", "said", "live", "waiting", "ended")
+        before = project_lead.member_row(self.state, self.TOPIC)
+        record = read_job_record(job_path(self.state, "om_done"))
+        self.assertTrue(job_archive.archive_one(self.state, job_path(self.state, "om_done").name, job_archive.month_of(record),
+                                                lambda current: True))
+        after = project_lead.member_row(self.state, self.TOPIC)
+        self.assertEqual({key: after[key] for key in shown}, {key: before[key] for key in shown})
+        self.assertTrue(after["ended"])
 
     def test_a_failed_turn_with_its_retry_to_come_and_a_running_one_are_read_through_them(self):
         from covey.core.jobs import topic_job_records

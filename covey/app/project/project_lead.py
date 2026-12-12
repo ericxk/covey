@@ -47,6 +47,7 @@ import threading
 import time
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
+from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
 
@@ -56,7 +57,7 @@ from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, proj
 from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, deliveries, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
-from covey.core import occupancy, role_rules, turn_source
+from covey.core import job_archive, occupancy, role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
@@ -822,7 +823,8 @@ def member_row(state_dir, topic_id) -> dict:
     话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it)."""
     records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
     running_job = next((r for r in records if r.get("status") in {"running", "cancel_requested"}), None)
-    latest = running_job or newest_turn(records) or {}
+    # A member quiet a month has its turns in jobs/archive/ only (core/jobs.py topic_turns): its latest says how it ended.
+    latest = running_job or newest_turn(records) or newest_turn([*islice(topic_turns(state_dir, topic_id), 3)]) or {}
     status = str(latest.get("status") or "")
     path = str(latest.get("checkpoint_path") or "")
     checkpoint = read_checkpoint(Path(path)) if path else {}
@@ -1225,8 +1227,13 @@ def owner_word_lines(state_dir, record) -> list:
     app/butler/butler_projects.py project_send, WAVE12 C2: his message in the butler's chat, his words), the newest first (at most
     OWNER_WORDS_SHOWN), each naming itself as project_answer's evidence does: msg:<message id>."""
     lead = str(record.get("lead_topic_id") or "")
-    rows = [(epoch_seconds(job.get("created_at")) or 0, str(job["message_id"]), job.get("user_text"), "", "")
-            for job in (topic_job_records(state_dir, lead) if lead else ()) if owner_message(job)]
+    jobs = topic_job_records(state_dir, lead) if lead else []
+    owners = [job for job in jobs if owner_message(job)]
+    if lead and len(owners) < OWNER_WORDS_SHOWN:  # A lead quiet a month has them in jobs/archive/: its newest TURNS_KEPT turns say.
+        hot = {job.get("key") for job in jobs}
+        owners += [job for job in islice(topic_turns(state_dir, lead), job_archive.TURNS_KEPT)
+                   if job.get("key") not in hot and owner_message(job)]
+    rows = [(epoch_seconds(job.get("created_at")) or 0, str(job["message_id"]), job.get("user_text"), "", "") for job in owners]
     seen = {row[1] for row in rows}
     rows += [(float(item.get("at") or 0), str(item["message_id"]), item.get("text"), "（管家转来）",
               str(item.get("request_file") or ""))

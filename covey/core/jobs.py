@@ -798,6 +798,21 @@ def topic_turns(state_dir: Path, topic_id: str, oldest_first: bool = False, **fi
             yield record
 
 
+def topic_window(state_dir: Path, topic_id: str, **filters) -> list[dict[str, Any]]:
+    """The topic's records the web page draws, oldest first: all jobs/ has of it, as the store keeps them (not copies: the caller
+    changes nothing in them), and when that is fewer than job_archive.TURNS_KEPT, the newest archived ones up to that many, read
+    where they are (core/job_archive.py). A topic back after a month has its earlier turns there: the page draws them with their
+    records, none moved back for it. ``filters`` as for ``topic_turns``."""
+    from covey.core import job_archive
+    hot = {path.name: record for path, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=True,
+                                                                                                **filters)}
+    room = job_archive.TURNS_KEPT - len(hot)
+    rows = sorted((row for row in job_archive.topic_entries(state_dir, topic_id, **filters) if row[1] not in hot),
+                  key=lambda row: row[0], reverse=True)[:max(room, 0)]
+    archived = [found for _, name, month in rows if (found := job_archive.read_entry(state_dir, name, month)) is not None]
+    return sorted([*hot.values(), *archived], key=job_archive.job_number)
+
+
 def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:
     ref = ref.strip()
     if not ref:
