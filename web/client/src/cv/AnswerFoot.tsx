@@ -130,7 +130,11 @@ const StartedTopicChip = React.memo(function StartedTopicChip({ s }: { s: Starte
   const status: TopicChipStatus | undefined = useSyncExternalStore(subscribe, getSnap, getSnap);
   const cls: string = status?.cls ?? '';
   return (
-    <Link to={`/topics/${encodeURIComponent(s.key)}`} className={`att-chip${cls}`}>
+    <Link
+      to={`/topics/${encodeURIComponent(s.key)}`}
+      state={{ topicHint: { number: s.number, title: s.title } }}
+      className={`att-chip${cls}`}
+    >
       <span className="att-chip-in">
         <span className="att-chip-t">
           → <b>T{s.number}</b> {s.title}

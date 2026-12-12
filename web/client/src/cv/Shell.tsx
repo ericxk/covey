@@ -53,7 +53,8 @@ import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeInset, useBadgeOn } from './platformBadge';
 import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
-import { fetchWanted, getFetchingTopicKeys } from './ArchiveFetch';
+import { fetchWanted, getFetchingTopicKeys, getPreservedUnsyncedTopicKeys } from './ArchiveFetch';
+import { collectPreservedTopicKeys } from './archiveFetchState';
 import { keyDir } from './scrollFollow';
 import { createPreviewScrollTracker, isEditableElement, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
 import { diffNewBackgroundSessions, hasBrowserTabQuery, stripBrowserTabQuery } from './browserModel';
@@ -479,11 +480,16 @@ const Shell: React.FC = () => {
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
     const before: PaneLayoutStateV2 = getPaneLayout();
+    const preserved: ReadonlySet<string> = collectPreservedTopicKeys(
+      loc.pathname,
+      getPreservedUnsyncedTopicKeys(),
+      getFetchingTopicKeys(),
+    );
     const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
       loc.pathname,
       loc.search,
       getWorkTabs(),
-      getFetchingTopicKeys(),
+      preserved,
     );
     const topicKeys = new Set<string>(data.topics.map((t) => t.key));
     const projectKeys = new Set<string>(data.projects.map((p) => p.key));

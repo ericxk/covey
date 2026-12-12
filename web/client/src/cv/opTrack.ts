@@ -52,6 +52,7 @@ const SETTLE_LONG: Readonly<Record<string, number>> = {
   project_stop: 15000,
   recover: 15000,
   switch: 15000,
+  topic_fetch: 20000,
 };
 /** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
 export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
@@ -191,6 +192,10 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
+  // 取回老话题：先反复拉轻量增量快照确认话题已入库，再补拉该话题轮次，避免话题未推回前持续打 404
+  if (kind === 'topic_fetch' && body.topic_key) {
+    return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }], done: [{ t: 'turns', key: body.topic_key }] };
+  }
   // 专项的状态都在快照里：回执后取快照，没看到新状态就接着取快照（不带话题，own 是空的，以前 follow 为空取一次就停）
   if (kind === 'reopen' || kind === 'project_stop' || kind === 'project_finish') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
   // stop、提交回答：轮次里看到新状态后再补取一次快照，及时更新页头和侧栏状态
@@ -369,6 +374,10 @@ export function expectation(
     case 'launch': {
       const num: number = Number(/T(\d+)/u.exec(receipt)?.[1] ?? 0);
       return num ? (v: View): boolean => !!v.snap?.topics.some((t) => t.number === num && t.kind === 'topic') : null;
+    }
+    case 'topic_fetch': {
+      const key: string = body.topic_key ?? '';
+      return key ? (v: View): boolean => !!v.snap?.topics.some((t) => t.key === key) : null;
     }
     case 'reopen':
     case 'project_finish':

@@ -233,37 +233,3 @@
     padding-left: 12px;
   }
 }
-
-/* 取回超过 30 天的话题时话题页上的一块（ArchiveFetch.tsx） */
-.cv .arf {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 24px auto;
-  padding: 16px;
-  max-width: 560px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--s1);
-  color: var(--t2);
-}
-
-.cv .arf > svg {
-  width: 18px;
-  height: 18px;
-  color: var(--t3);
-  flex: none;
-}
-
-.cv .arf p {
-  flex: 1;
-  margin: 0;
-  line-height: 1.6;
-}
-
-@media (max-width: 767px) {
-  .cv .arf {
-    flex-wrap: wrap;
-    margin: 12px;
-  }
-}

@@ -1,12 +1,12 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { turnsKey, useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
@@ -39,7 +39,6 @@ import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, isOutsideTopic, outsideTopicTitle, readonlyWords, starterWords, topicAllows } from './groups';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import {
-  PaneRedirect,
   scrollPaneToQuestion,
   scrollPaneToRecover,
   setTopicPaneActions,
@@ -50,6 +49,7 @@ import {
   usePaneRootRef,
 } from './PaneContext';
 import { ArchiveFetch, fetchFromChat, fetchWanted } from './ArchiveFetch';
+import { parseTopicHint } from './archiveFetchState';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
@@ -713,6 +713,12 @@ const TopicPage: React.FC = () => {
   useEffect(() => {
     if (missingTopic) clearInvalidLastWorkPath(loc.pathname);
   }, [missingTopic, loc.pathname]);
+  // 话题取回或补同步进入快照后，若先前轮次请求曾停在 404 错误态，立即触发重拉载入对话
+  useEffect(() => {
+    if (hasSnapTopic && turnsError && key) {
+      void qc.invalidateQueries({ queryKey: turnsKey(key) });
+    }
+  }, [hasSnapTopic, turnsError, key, qc]);
   const turnsReady: boolean = !!data && !isPlaceholderData;
   const turns: TurnView[] = turnsReady ? (data?.turns ?? []) : [];
   const noteDisplayTitle: string = (t ? topicDisplayTitle(t, turns) : '') || '话题';
@@ -876,9 +882,26 @@ const TopicPage: React.FC = () => {
       </div>
     );
   }
-  // 线上快照与轮次接口均确认话题已不存在：清理失效记录并回到看板；分屏态隔离在当前窗格内重定向，不劫持聚焦格
+  // 线上快照与轮次接口均确认网页未同步该老话题：不再静默跳回看板，展示清晰状态页并允许一键取回或返回看板
   if (missingTopic) {
-    return inSplit ? <PaneRedirect to="/" replace /> : <Navigate to="/" replace />;
+    return (
+      <div className="a-topic">
+        <div className="a-center">
+          <Head title="未同步的话题" back="/" />
+          <ArchiveFetch topicKey={key} here={false} auto={false} hint={parseTopicHint(loc.state)} />
+        </div>
+      </div>
+    );
+  }
+  // 线上快照已落地但不含该话题、仍在核验轮次接口的极短过渡帧：只画页头，避免空输入框一闪而过
+  if (!t && !data?.topic && snap && snapLive && turnsLoading) {
+    return (
+      <div className="a-topic">
+        <div className="a-center">
+          <Head title="话题" back="/" />
+        </div>
+      </div>
+    );
   }
   return (
     <div className="a-topic" ref={topicBoxRef}>

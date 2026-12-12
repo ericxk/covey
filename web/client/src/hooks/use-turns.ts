@@ -91,6 +91,10 @@ export async function fetchMerged(
 const NOOP_UNSUB = (): void => undefined;
 const NO_OPS: readonly PendingOp[] = [];
 
+function isNotFoundError(err: unknown): boolean {
+  return (err as { response?: { status?: number } } | null)?.response?.status === 404;
+}
+
 /** 一个话题的对话：合并进每话题自己的缓存；没有缓存时先拿快照里的头部当占位，不出骨架。enabled=false 不取（大厅不读管家的轮次） */
 export function useTurns(key: string, enabled = true) {
   const qc: QueryClient = useQueryClient();
@@ -115,8 +119,12 @@ export function useTurns(key: string, enabled = true) {
     queryFn: () => fetchMerged(qc, key, { limit: firstLimit }),
     structuralSharing: keepCursor,
     enabled: enabled && !!key && live,
+    retry: (failureCount: number, error: unknown): boolean => (isNotFoundError(error) ? false : failureCount < 1),
     ...quietWhenHidden(live),
-    refetchInterval: (query): number | false => panePollInterval(tier, Boolean(query.state.data?.turns.some(isRunningTurn)), phone, POLL_MS, SLOW_POLL_MS),
+    refetchInterval: (query): number | false => {
+      if (query.state.status === 'error' && !query.state.data && isNotFoundError(query.state.error)) return false;
+      return panePollInterval(tier, Boolean(query.state.data?.turns.some(isRunningTurn)), phone, POLL_MS, SLOW_POLL_MS);
+    },
     staleTime: (query): number => (query.state.data?.turns.some(isRunningTurn) ? 500 : 15_000),
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
