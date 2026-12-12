@@ -318,6 +318,15 @@ def archived_topic(env, chat, topic_id):
     return topic_id, list(islice(topic_turns(env.state_dir, topic_id), job_archive.TURNS_KEPT))[::-1]
 
 
+def with_archived(env, topic_id, hot):
+    """``hot`` (what jobs/ has of the topic, oldest first), or, when that is fewer than TURNS_KEPT and the archive has more of it,
+    its newest TURNS_KEPT of both, oldest first: a topic back after a month has its earlier turns in jobs/archive/ only
+    (core/job_archive.py), and nothing moves them back for its new turn."""
+    if len(hot) >= job_archive.TURNS_KEPT or not job_archive.topic_entries(env.state_dir, topic_id):
+        return hot
+    return list(islice(topic_turns(env.state_dir, topic_id), job_archive.TURNS_KEPT))[::-1]
+
+
 def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False, allow_group=False):
     """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, a project id / lead topic
     id when ``allow_lead`` is True, an external-channel topic when ``allow_external`` is True, or a registered
@@ -329,7 +338,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         wanted = int(match.group(1))
         for topic_id in records:
             if number(env, topic_id) == wanted:
-                return topic_id, records[topic_id]
+                return topic_id, with_archived(env, topic_id, records[topic_id])
         found = archived_topic(env, chat, butler_topics.numbered_topic(env.state_dir, chat, wanted))
         if found is not None:
             return found
@@ -342,7 +351,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
             raise ValueError(refusal)
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
     if ref in records:
-        return ref, records[ref]
+        return ref, with_archived(env, ref, records[ref])
     if allow_lead:
         lead = _lead_resolve(env, chat, ref)
         if lead is not None:
