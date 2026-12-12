@@ -179,6 +179,7 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
             "source_op",
             "handoff_ref",
             "full_text_path",
+            "plain_body",
         ):
             value = event.get(key)
             if value not in (None, "", [], {}):

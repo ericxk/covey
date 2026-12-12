@@ -29,7 +29,7 @@ from covey.core import butler_opened, dispatch_records, placement, turn_words
 from covey.core.butler import traits_of
 from covey.core.saved_results import saved_delivery_kind
 from covey.core.state import read_object
-from covey.core.text import safe_text
+from covey.core.text import safe_text, unlinked_file_names
 from covey.core.topics import topic_label, topic_title
 
 REPLY_FOLD = "main_reply_words"  # A card element id: cards already sent patch it by this name.
@@ -163,8 +163,9 @@ def reply_fold(text, *, lead=False):
     project's lead's turn (``lead``) says whose they are: the lead's, not the butler's."""
     from covey.core.rich_md import card_markdown
 
-    # One markdown text: its 富文本块 in words (core/rich_md.py).
-    return markdown_panel(REPLY_FOLD, "负责人的回答" if lead else "管家的回答", card_markdown(text), quiet=True)
+    # One markdown text: its 富文本块 in words (core/rich_md.py), its file names not taken for addresses.
+    return markdown_panel(REPLY_FOLD, "负责人的回答" if lead else "管家的回答", card_markdown(unlinked_file_names(text)),
+                          quiet=True)
 
 
 def routed_body(lines) -> str:

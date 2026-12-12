@@ -117,6 +117,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.relay, self.react, self.retry_promised, self.ledger = relay, react, retry_promised, ledger
         self.polished_text: str | None = None  # Outbound plain-language polished reply when applied; None otherwise.
         self.polished_fingerprint: str = ""
+        # That polished reply without Feishu's line on its full draft: beside the full reply in the topic's history, for
+        # the web page (data contract v97 ``plain_body``); '' when none went out.
+        self.plain_text = ""
         self.deferred_plain_delivery = False
         self.reacted = False  # A quiet butler turn's end reaction is on the owner's message (butler_reply.handed_quietly).
         self.cut = False  # The card took the result cut short (send): the full text went elsewhere.
@@ -205,7 +208,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             # A quick answer that did not go out: its held card now, which says so with 重新投递 (finish_card).
             cards.reveal_held(ctx, job, "undelivered")
         # The task the line answers: the web page's turn finds its record by it (app/web/web_collect.py pair), not by guessing.
-        append_history(ctx.history_path, "assistant", delivery_text, {"job_id": job.job_id})
+        # A polished reply's line keeps the reply as written, the polished one beside it: the web page shows the full one
+        # first and can switch (data contract v97); Feishu got the polished one. Polishing only takes a completed reply,
+        # whose delivered text is the final text.
+        append_history(ctx.history_path, "assistant", turn.final_text if self.plain_text else delivery_text,
+                       {"job_id": job.job_id, **({"plain_body": self.plain_text} if self.plain_text else {})})
         execution_status = turn.status
         delivery_failure = last_failure()
         if delivered and execution_status != 'waiting_user':
@@ -292,6 +299,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         polished = reply_polish.maybe_polish_delivery(self, display_text, silent=skip_polish)
         if polished.applied:
             self.polished_text = polished.text
+            self.plain_text = polished.plain
             display_text = polished.text
             delivery_text = polished.text
             job.polished_reply = True

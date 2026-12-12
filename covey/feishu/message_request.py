@@ -13,7 +13,7 @@ import json
 import re
 
 from covey.core.message_ref import feishu_reply_id, is_feishu_message_id
-from covey.core.text import local_links
+from covey.core.text import local_links, unlinked_file_names
 from covey.feishu import sdk
 from covey.feishu.transport import lark_argv
 
@@ -82,9 +82,10 @@ def go_json(value: str) -> str:
 def optimize_markdown(text: str, *, step_headings: bool = True) -> str:
     """lark-cli's optimizeMarkdownStyle: headings stepped down, spacing around headings and
     tables, code blocks untouched, image references other than ``img_`` keys removed; and a link to a file of this
-    machine as its words (core/text.py local_links: Feishu cannot open it).
+    machine as its words (core/text.py local_links: Feishu cannot open it), a file name it would link to http://<name> as
+    words too (unlinked_file_names).
     ``step_headings=False``: headings as they are (an answer card, whose # and ## show bold)."""
-    text = local_links(text)
+    text = unlinked_file_names(local_links(text))
     blocks: list[str] = []
 
     def hold(match):

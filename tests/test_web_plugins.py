@@ -1368,10 +1368,10 @@ class CardLayoutV96Test(unittest.TestCase):
     def norm(self, raw: dict) -> dict | None:
         return web_plugins._normalize_im_card(raw, self.redactor)
 
-    def test_the_contract_is_96(self):
+    def test_the_contract_is_97(self):
         from covey.core import web_sync
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 96)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 97)
         self.assertEqual(web_plugins.IM_CARD_MAX_DEPTH, 6)
 
     def test_every_layout_field_in_range_is_kept_as_the_page_draws_it(self):

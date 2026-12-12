@@ -412,6 +412,42 @@ class CompactCardTokensTests(unittest.TestCase):
         self.assertEqual(compact_card_tokens(kept), kept)
 
 
+class UnlinkedFileNamesTests(unittest.TestCase):
+    """Feishu's client took `raw-reply.md` for an address and linked it to http://raw-reply.md, and reply_polish.py inside a
+    path in code to http://polish.py (.md and .py are top-level domains): such a name keeps a word joiner before its dot."""
+
+    def test_a_name_whose_extension_is_a_domain_is_kept_from_linking_in_code_and_words(self):
+        from covey.core.text import WORD_JOINER as J, unlinked_file_names
+
+        self.assertEqual(unlinked_file_names("完整原稿在产物 `raw-reply.md` 里"), f"完整原稿在产物 `raw-reply{J}.md` 里")
+        self.assertEqual(unlinked_file_names("改了 `covey/app/turns/reply_polish.py` 和 deploy.sh。"),
+                         f"改了 `covey/app/turns/reply_polish{J}.py` 和 deploy{J}.sh。")
+        self.assertEqual(unlinked_file_names("**README.MD**、libcuda.so、model.pt"),
+                         f"**README{J}.MD**、libcuda{J}.so、model{J}.pt")
+        once = unlinked_file_names("见 `raw-reply.md`")
+        self.assertEqual(unlinked_file_names(once), once)  # Twice is once: a card's text passes more than one of its callers.
+
+    def test_addresses_links_fenced_code_and_other_extensions_stay_as_written(self):
+        from covey.core.text import unlinked_file_names
+
+        kept = ("看 https://example.invalid/covey/blob/main/README.md 和 [说明](https://example.invalid/a.py)、"
+                "![图](img_v3_x.png)、<https://example.invalid/b.md>、<font color='grey'>灰字</font>\n"
+                "a.json b.ts c.txt d.mdx e.pyc，单写 .md 后缀不算名字\n"
+                "```bash\npython3 -B scripts/land.py submit --why x\ncat raw-reply.md\n```")
+        self.assertEqual(unlinked_file_names(kept), kept)
+        self.assertEqual(unlinked_file_names(None), "")
+
+    def test_a_reply_on_a_card_in_a_markdown_message_and_on_the_task_card_takes_it(self):
+        from covey.cards.review import render_stream_final, reply_body
+        from covey.core.text import WORD_JOINER as J
+        from covey.feishu.message_request import optimize_markdown
+
+        self.assertEqual(reply_body("见 `raw-reply.md`"), f"见 `raw-reply{J}.md`")
+        self.assertEqual(optimize_markdown("见 [报告](file:///absolute/out/report.md)", step_headings=False),
+                         f"见 报告（`report{J}.md`）")  # A local link becomes the name in code (local_links), then kept a name.
+        self.assertIn(f"reply_polish{J}.py", render_stream_final(None, "改了 `reply_polish.py`", bare=True))
+
+
 class OnlyNamesTests(unittest.TestCase):
     """T1129: a checkpoint write rides along with the next command. A step is 更新检查点 only when the command does nothing
     else (core/text.py only_names); what it cannot read counts as doing more, since a long command read as 更新检查点 would

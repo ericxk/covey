@@ -771,6 +771,43 @@ def compact_card_tokens(text) -> str:
     return "".join(out)
 
 
+# File extensions that are top-level domains too. Feishu's client takes a bare name ending in one for an address, inside
+# inline code as well, and draws `raw-reply.md` as a link to http://raw-reply.md and reply_polish.py as one to http://polish.py
+# (Moldova, Paraguay). A word joiner before the dot leaves the name as words. Extensions that are no domain (.json, .ts,
+# .txt) are never linked and stay as written.
+LINKED_EXTENSIONS = ("md", "py", "sh", "rs", "pl", "pm", "pt", "cc", "cu", "so", "in", "ps", "mk", "tf", "zip", "mov")
+WORD_JOINER = "\u2060"
+_EXTENSION = r"(?i:" + "|".join(LINKED_EXTENSIONS) + r")(?![\w-])"
+_LINKED_NAME = re.compile(r"[\w-]\." + _EXTENSION)
+# A link or image, a tag (<font …>) or autolink (<https://…>), and an address are taken whole, as written; the dot of a
+# name is what is left. An address starts where a run of scheme characters does, so a long run of words is tried once.
+_NAME_DOT = re.compile(
+    r"!?\[[^\]\n]*\]\([^)\n]*\)"
+    r"|<[^<>\n]*>"
+    r"|(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s<>()\[\]`]+"
+    r"|(?P<dot>(?<=[\w-])\.(?=" + _EXTENSION + r"))"
+)
+
+
+def _joined_dot(match: re.Match) -> str:
+    return WORD_JOINER + "." if match.group("dot") else match.group(0)
+
+
+def unlinked_file_names(text) -> str:
+    """Card Markdown ``text`` with a word joiner before the dot of each bare file name whose extension is a top-level domain
+    too (LINKED_EXTENSIONS), inline code included, so Feishu shows the name and does not link it to http://<name>. Fenced
+    code (copied as it stands), links, images, tags and addresses are left as written; a second pass changes nothing."""
+    text = str(text or "")
+    if not _LINKED_NAME.search(text):
+        return text
+    out, at = [], 0
+    for fence in _FENCE.finditer(text):
+        out += [_NAME_DOT.sub(_joined_dot, text[at:fence.start()]), fence.group(0)]
+        at = fence.end()
+    out.append(_NAME_DOT.sub(_joined_dot, text[at:]))
+    return "".join(out)
+
+
 from covey.core import message_ref as _message_ref
 
 feishu_reply_id = _message_ref.feishu_reply_id

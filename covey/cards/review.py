@@ -11,7 +11,7 @@ from covey.cards.elements import CARD_NODES, card, element_count, json_size, md
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, alongside_line, banded, labelled, role_of, speaker_row, split_ask
 from covey.core import card_limits, rich_md, turn_words
 from covey.core.by_line import SENDER_HEAD
-from covey.core.text import compact_card_tokens, local_links, redact
+from covey.core.text import compact_card_tokens, local_links, redact, unlinked_file_names
 
 STREAM_PROGRESS_STATUS_MAX_CHARS = card_limits.STREAM_PROGRESS_STATUS_MAX_CHARS
 
@@ -315,7 +315,9 @@ def render_stream_final(job: Any, final_text: str, *, status: str = "done", answ
     on a slim card (``bare``, the butler's): the answer is the card, its status line under it says 有结果."""
     title = {"failed": "停住了", "cancelled": "已停止", "waiting_user": "等你"}.get(
         status, "有结果" if answer_elsewhere else ANSWER)
-    final_text = rich_md.card_markdown(final_text)  # One markdown element: its 富文本块 in words (core/rich_md.py).
+    # One markdown element: its 富文本块 in words (core/rich_md.py), its file names not taken for addresses (core/text.py
+    # unlinked_file_names).
+    final_text = rich_md.card_markdown(unlinked_file_names(final_text))
     if bare and title == ANSWER:
         return final_text
     if outcome_shown and title != ANSWER:
@@ -490,9 +492,10 @@ FOLD_ID = "relay_reply"
 
 def reply_body(text) -> str:
     """A turn's reply as a card shows it: normalized line ends, local links as words, short one-line code inline,
-    overlong local paths and standalone 40-char commit hashes shortened, tidy block spacing and small headings bold."""
+    overlong local paths and standalone 40-char commit hashes shortened, file names Feishu would link to http://<name> kept
+    names (core/text.py unlinked_file_names), tidy block spacing and small headings bold."""
     body = inline_one_line_code(local_links(str(text or "").replace("\r\n", "\n").strip()))
-    return bold_minor_headings(tidy_card_markdown(compact_card_tokens(body)))
+    return bold_minor_headings(tidy_card_markdown(unlinked_file_names(compact_card_tokens(body))))
 
 
 def reply_shown(text, element_id=FOLD_ID, *, label="", closable=False, rich=True) -> list:

@@ -1,6 +1,7 @@
 """The web page's addresses the cards link to, and the button that opens one: the 设置 pages (``settings_url``), 记忆
-(``center_url``) and 工作空间 (``workspace_url``). Each is ``page_url`` (core/web_sync.py) and the page's path; '' without the
-web page, or with a ``page_url`` that has a query or a fragment (then it is given as it is). A card may not import app/, so the
+(``center_url``), 工作空间 (``workspace_url``) and a topic's conversation (``conversation_url``). Each is ``page_url``
+(core/web_sync.py) and the page's path; '' without the web page, or with a ``page_url`` that has a query or a fragment (then
+it is given as it is, but for a topic's conversation, which it would not open). A card may not import app/, so the
 rule lives here and app/ reads it from here (app/web/web_memory.py center_url).
 """
 from __future__ import annotations
@@ -12,6 +13,7 @@ MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web
 WORKSPACE_PATH = "/settings/workspace"  # The web page's 工作空间, under its 设置 too (pathsDevices.ts WORKSPACE_TO): the home, paths, devices.
 PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab, where a project's memory is.
 TOPIC_PATH = "/topics/{}"  # A topic's page on the web (web/client/src/cv/pages.tsx).
+PROJECT_PATH = "/projects/{}"  # A project's page, its 对话 with the lead first (cards/project_card.py WEB_PATH).
 BROWSER_TAB = "browser"  # ``?tab=browser``: the topic's page with its 网页签 open (docs/web.md 数据约定 v93).
 SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about"}  # The 设置 pages a card opens.
 WEB_GO = "去网页改"  # The button of a card that sends the rest of its settings to the web page.
@@ -57,6 +59,18 @@ def browser_url(topic) -> str:
     if not url or not topic or "?" in url or "#" in url:
         return url if topic else ""
     return url.rstrip("/") + TOPIC_PATH.format(quote(str(topic), safe="")) + f"?tab={BROWSER_TAB}"
+
+
+def conversation_url(topic, project="") -> str:
+    """Where the web page shows ``topic``'s conversation: the page of ``project`` for the topic of that project's lead (the
+    page sends a lead there too, web/client/src/cv/topicsList.ts topicPath), else ``page_url`` + /topics/<topic>; '' without
+    the web page, a topic, or with a ``page_url`` that has a query or a fragment."""
+    from urllib.parse import quote
+    url = web_sync.page_url()
+    if not url or not topic or "?" in url or "#" in url:
+        return ""
+    path = PROJECT_PATH.format(quote(str(project), safe="")) if project else TOPIC_PATH.format(quote(str(topic), safe=""))
+    return url.rstrip("/") + path
 
 
 def url_button(label, url):

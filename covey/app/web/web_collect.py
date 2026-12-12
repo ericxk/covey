@@ -3308,12 +3308,7 @@ class Collector:
                     out.append(syn)
                     seen_owner = True
             prev_was_user = False
-            fig_text, canvases = _resolve_figures(self.shared, self.images, self.now, row.get("content"), topic, at)
-            body = self.ui_words(fig_text)
-            data = {"role": "agent", "body": web_sync.clip(body), "status": "done", "job_id": "",
-                    "started_at": at, "ended_at": at, "artifacts": []}
-            if canvases:
-                data["canvases"] = canvases
+            data = self.agent_entry(row, topic, at)
             if job is not None:
                 self.mark_collab(data, job.get("message_id"))
             web_pairing.put_answers(data, answered, job, False)
@@ -3348,6 +3343,20 @@ class Collector:
             by_message[message_id] = data
         if origin_message_id:
             by_message[origin_message_id] = data
+
+    def agent_entry(self, row, topic, at) -> dict:
+        """An agent's history line ``row`` as the page's turn: its words with figures and ui blocks as the page draws them, its
+        canvases, and the polished reply Feishu got beside them when one went out (``plain_body``, data contract v97: the line
+        itself keeps the reply as written, app/turns/turn_delivery.py)."""
+        fig_text, canvases = _resolve_figures(self.shared, self.images, self.now, row.get("content"), topic, at)
+        data = {"role": "agent", "body": web_sync.clip(self.ui_words(fig_text)), "status": "done", "job_id": "",
+                "started_at": at, "ended_at": at, "artifacts": []}
+        if canvases:
+            data["canvases"] = canvases
+        if row.get("plain_body"):
+            plain, _ = _resolve_figures(self.shared, self.images, self.now, row["plain_body"], topic, at)
+            data["plain_body"] = web_sync.clip(self.ui_words(plain))
+        return data
 
     def ui_words(self, text) -> str:
         """An agent's words ``text`` as the page draws its ui blocks (core/rich_md.py ui, data contract UI_FROM): as they
@@ -3475,12 +3484,7 @@ class Collector:
             if at < floor:
                 at = floor
             floor = max(floor, at)
-            fig_text, canvases = _resolve_figures(self.shared, self.images, self.now, row.get("content"), topic, at)
-            data = {"role": "agent", "body": web_sync.clip(self.ui_words(fig_text)), "status": "done",
-                    "job_id": "", "started_at": at,
-                    "ended_at": at, "artifacts": []}
-            if canvases:
-                data["canvases"] = canvases
+            data = self.agent_entry(row, topic, at)
             if is_deduped:
                 data["feishu_deduped"] = True
             web_pairing.put_answers(data, answered, job, False)

@@ -287,6 +287,7 @@ class PolishTextTest(unittest.TestCase):
         self.assertIn("修正错号 case250", huge_payload)
 
         for payload in (mid_payload, long_payload, huge_payload, reply_polish.POLISH_SYSTEM):
+            self.assertNotIn("raw-reply.md", payload)  # The model no longer names the archived file; the line under it is the code's.
             for quota in ("35 到 70", "1,300 到 1,800", "1,600 到 2,200", "1.15 倍", "每行最多 1 组括号", "段落不超", "组/千字"):
                 self.assertNotIn(quota, payload)
 
@@ -435,7 +436,8 @@ class DeliveryIntegrationTest(unittest.TestCase):
         delivery, job, ctx, turn, sent_calls, relayed_texts, artifacts = self._make_delivery(
             topic_id="a" * 32, raw_text=raw,
         )
-        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+        with mock.patch("covey.core.web_sync.page_url", return_value=""), \
+                mock.patch("covey.app.assist.route", return_value=_route_ready()), \
                 mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished())):
             delivery.deliver(snapshot=None)
 
@@ -443,7 +445,10 @@ class DeliveryIntegrationTest(unittest.TestCase):
         artifacts.send_result_file.assert_not_called()
         self.assertEqual(len(sent_calls), 1)
         self.assertIn("涨了 4.4 个百分点", sent_calls[0]["text"])
-        self.assertIn("raw-reply.md", sent_calls[0]["text"])
+        # Without the web page the grey line under it says the full draft stays with the turn's files, naming no file:
+        # Feishu drew raw-reply.md as a link to http://raw-reply.md.
+        self.assertTrue(sent_calls[0]["text"].endswith(reply_polish.FULL_DRAFT_KEPT))
+        self.assertNotIn("raw-reply.md", sent_calls[0]["text"])
 
         # 2. Relay received the same polished text.
         self.assertEqual(len(relayed_texts), 1)
@@ -479,13 +484,57 @@ class DeliveryIntegrationTest(unittest.TestCase):
         self.assertFalse(kept_out.file)
         self.assertTrue(kept_out.files)
 
+    def history(self, ctx) -> list[dict]:
+        return [json.loads(line) for line in ctx.history_path.read_text(encoding="utf-8").splitlines()]
+
+    def test_feishu_gets_the_plain_reply_with_a_web_link_and_the_history_keeps_both_for_the_page(self):
+        """The web page shows a polished turn's full draft first and its plain one beside it (data contract v97); Feishu got
+        the plain one, its last line a link to the topic on the page, never written into what the page shows."""
+        raw = _dense_reply()
+        topic_id = "c" * 32
+        delivery, job, ctx, turn, sent_calls, _, _ = self._make_delivery(topic_id=topic_id, raw_text=raw, message_id="om_two_1")
+        with mock.patch("covey.core.web_sync.page_url", return_value="https://covey.example.invalid/"), \
+                mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished())):
+            delivery.deliver(snapshot=None)
+
+        sent = sent_calls[0]["text"]
+        self.assertIn("涨了 4.4 个百分点", sent)
+        self.assertTrue(sent.rstrip().endswith(f"[网页工作台](https://covey.example.invalid/topics/{topic_id})"
+                                               + reply_polish.FULL_DRAFT_WEB[2]))
+        self.assertNotIn("raw-reply.md", sent)
+        answer = self.history(ctx)[-1]
+        self.assertEqual((answer["role"], answer["content"], answer["job_id"]), ("assistant", raw, job.job_id))
+        self.assertEqual(answer["plain_body"], _clean_polished().strip())
+        for shown in (answer["content"], answer["plain_body"]):
+            self.assertNotIn("<font", shown)
+            self.assertNotIn("网页工作台", shown)
+        # Redelivery sends what Feishu got, the link line with it (rule 5: the saved reply, not a model run).
+        record = find_job_record(self.state, job.message_id)
+        self.assertEqual(record["polished_final_text"], delivery.polished_text)
+        self.assertTrue(record["polished_final_text"].startswith(answer["plain_body"]))
+
+    def test_a_leads_link_opens_its_project_page(self):
+        raw = _dense_reply()
+        pid = "a1b2c3d4e5f3"
+        lead_tid = projects.lead_topic_id("oc_owner_chat", pid)
+        delivery, _, _, _, sent_calls, _, _ = self._make_delivery(topic_id=lead_tid, raw_text=raw, message_id="om_lead_2",
+                                                                  project_id=pid)
+        with mock.patch("covey.core.web_sync.page_url", return_value="https://covey.example.invalid"), \
+                mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished())):
+            delivery.deliver(snapshot=None)
+        self.assertIn(f"[网页工作台](https://covey.example.invalid/projects/{pid})", sent_calls[0]["text"])
+
     def test_skips_proxy_butler_and_silent_lead_wake_but_polishes_owner_present_lead(self):
         raw = _dense_reply()
         # Proxy topic skipped.
-        d_proxy, *_ = self._make_delivery(topic_id="b" * 32, raw_text=raw, message_id="om_proxy_1", proxy=True)
+        d_proxy, _, proxy_ctx, *_ = self._make_delivery(topic_id="b" * 32, raw_text=raw, message_id="om_proxy_1", proxy=True)
         with mock.patch("covey.app.assist.ask") as ask_mock:
             d_proxy.deliver(snapshot=None)
             ask_mock.assert_not_called()
+        self.assertEqual(self.history(proxy_ctx)[-1]["content"], raw)  # Not polished: the line as before, nothing beside it.
+        self.assertNotIn("plain_body", self.history(proxy_ctx)[-1])
 
         # Butler topic skipped.
         butler_tid = butler.butler_topic_id("oc_owner_chat")

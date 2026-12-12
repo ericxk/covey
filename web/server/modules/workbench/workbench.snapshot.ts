@@ -62,7 +62,7 @@ import {
   actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf, workerFailoverOf,
 } from './workbench.shapes';
-import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
+import { arr, asRows, clipBody, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
 export interface ProjectRow {
   key: string;
@@ -465,6 +465,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (Object.keys(ran).length) out.ran_with = ran;
   const canvases = canvasesOf(d.canvases);
   if (canvases) out.canvases = canvases;
+  // v97：改写过的长回复的大白话简版，body 是完整原稿；和 body 一样截到 64 KiB
+  if (typeof d.plain_body === 'string' && d.plain_body) out.plain_body = clipBody(d.plain_body);
   return out;
 }
 

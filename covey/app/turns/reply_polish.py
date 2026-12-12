@@ -12,9 +12,11 @@ timeout (``POLISH_TIMEOUT_SECONDS``). Output is verified deterministically for k
 identifier preservation; when verification rejects the first rewrite, the gate retries once
 with the concrete mismatch detail under a bounded retry timeout (``POLISH_RETRY_TIMEOUT_SECONDS``).
 Any assist error, timeout, or repeated fact distortion falls back cleanly to the raw reply.
-When a polished reply is adopted, the raw technical draft is archived under
-``<state>/result-files/raw/<key>/raw-reply.md`` and registered as a task artifact so the owner
-can always open the full original draft.
+When a polished reply is adopted, the two go their own ways: Feishu gets the polished one with a grey line under it
+pointing to the full draft (a link to the topic on the web page when there is one, ``full_draft_note``), while the topic's
+history keeps the full draft with the polished one beside it, clean of that line, for the web page to show either
+(app/turns/turn_delivery.py, data contract v97 ``plain_body``). The raw draft is also archived under
+``<state>/result-files/raw/<key>/raw-reply.md`` and registered as a task artifact.
 """
 from __future__ import annotations
 
@@ -28,7 +30,9 @@ from typing import Any
 from covey.app import assist
 from covey.app.butler import butler_handoff, track_judge
 from covey.app.butler.track_judge import Failed
-from covey.core import reply_check, turn_source
+from covey.cards.elements import grey
+from covey.cards.web_links import conversation_url
+from covey.core import projects, reply_check, turn_source
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_topic, is_lead
 from covey.core.collab import is_channel
@@ -54,7 +58,10 @@ POLISH_INPUT_CAP = 26000
 RAW_REPLY_FILENAME = "raw-reply.md"
 RAW_REPLY_DIR = "raw"
 RESULT_FILES_DIR = "result-files"
-RAW_REPLY_NOTE = "<font color='grey'>完整原始技术稿已留底在下方产物 raw-reply.md。</font>"
+# The line under a polished reply on Feishu, never in the history the web page reads: no file name in it, which Feishu
+# would draw as a link to http://raw-reply.md.
+FULL_DRAFT_WEB = (grey("上面是改写后的简版，完整原稿到"), "网页工作台", grey("看。"))
+FULL_DRAFT_KEPT = grey("上面是改写后的简版，完整原稿留在这一轮的产物里。")
 
 _RETRYABLE_FACT_REASONS = frozenset({
     "mutated_ids",
@@ -79,7 +86,7 @@ POLISH_SYSTEM = (
     "1. 保真：结论、证据、数字、单位、限定条件和待确认事项照原稿；不改否定和主语，没做的不写成做了，谁做、谁定照原稿；"
     "只引用原稿里出现的数字、百分比、分数、提交短号和题号，不编造、不重算，不把分开写的数字拼成斜杠分数；"
     "完整保留 ```figure、```ui、Markdown 图片链接和末尾待确认问题；保留业界通用英文词（sidecar、diff、worktree、PR、CI、token 等）。\n"
-    "2. 精简：删重复，逐题细账、完整宽表和长日志留给自动附带的 raw-reply.md，只在文末提一句；"
+    "2. 精简：删重复；逐题细账、完整宽表和长日志不用搬进来，系统会在文末另附完整原稿的入口，正文里别再提原稿或它的文件名；"
     "原稿里已有的 <details> 折叠块原样保留，原稿没有的不新加；按原稿逻辑分组，小节标题写几项就对应几条；本来就短的句子不补字。\n"
     "3. 手机易读：第一行单独一行用加粗大白话给结论；每条列表只说一件事，长句拆短，括号里的解释摊成短句；"
     "每块只加粗一两句关键判断，不给列表套“推荐方案：”这类加粗短标签帽。\n"
@@ -94,7 +101,6 @@ _LEAD_PREAMBLE_RE = re.compile(
     re.I,
 )
 _OUTER_MD_FENCE_RE = re.compile(r"^\s*```(?:markdown|md)?\s*\n(.*?)\n```\s*$", re.S | re.I)
-_HAS_RAW_POINTER_RE = re.compile(r"raw-reply\.md|原始技术稿|完整原稿|原稿附件")
 _LOCAL_FILE_LINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\((?:file://|/[A-Za-z0-9_.-]+/)[^)\s]+\)")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -104,12 +110,13 @@ class PolishOutcome:
     """Result of one conditional polish attempt (either applied or safely skipped/reverted)."""
 
     applied: bool
-    text: str
+    text: str  # What Feishu gets: the polished reply with the line on its full draft (``full_draft_note``) when applied.
     reason: str
     triage: reply_check.ReplyTriage | None = None
     fact_check: reply_check.FactCheckResult | None = None
     raw_artifact_path: str = ""
     ms: int = 0
+    plain: str = ""  # The polished reply alone, without that line: what the web page shows beside the full draft.
 
 
 def extract_owner_request(job: Any, state_dir: Path | None = None) -> str:
@@ -152,9 +159,9 @@ def build_polish_payload(
     issues = list(triage.reasons)
     chars = triage.metrics.chars
     if chars > POLISH_LONG_MIN_CHARS:
-        tier = "多方案或多模块大稿：可留一张三四列精简对比表和一到三个代表案例，其余进 raw-reply.md"
+        tier = "多方案或多模块大稿：可留一张三四列精简对比表和一到三个代表案例，其余留在完整原稿里"
     elif chars > reply_check.FACT_MID_MAX_CHARS:
-        tier = "长稿：只留结论、关键依据和下一步，次要案例、逐项细账和宽表进 raw-reply.md"
+        tier = "长稿：只留结论、关键依据和下一步，次要案例、逐项细账和宽表留在完整原稿里"
     else:
         tier = "中长稿：以拆句、摊开括号和补半句解释为主，篇幅和原稿相当"
     issues.append(f"原稿 {chars} 字，属{tier}")
@@ -163,7 +170,7 @@ def build_polish_payload(
         more = f"等 {len(spots)} 处" if len(spots) > LONG_SPOTS_SHOWN else ""
         issues.append("超长位置：" + "；".join(spots[:LONG_SPOTS_SHOWN]) + more)
     if _LOCAL_FILE_LINK_RE.search(raw_reply):
-        issues.append("原稿含手机打不开的本地文件链接，请改成短文件名（保留图片链接），不要和文末 raw-reply.md 提示重复")
+        issues.append("原稿含手机打不开的本地文件链接，请改成短文件名（保留图片链接）")
 
     issue_block = "\n".join(f"{idx}. {line}" for idx, line in enumerate(dict.fromkeys(issues), 1))
     request_line = owner_request.strip() or "（无额外原话，直接按技术原稿提炼面向真人的大白话回复）"
@@ -196,6 +203,19 @@ def save_raw_reply_artifact(state_dir: Path, key: str, raw_text: str) -> Path:
     path = Path(state_dir) / RESULT_FILES_DIR / RAW_REPLY_DIR / slug / RAW_REPLY_FILENAME
     write_private_text(path, str(raw_text or ""))
     return path
+
+
+def full_draft_note(state_dir: Path, job: Any, archived: bool) -> str:
+    """The grey line under a polished reply on Feishu: where its full draft is. With the web page, a link to the topic's
+    conversation there (its project's page for a lead's topic), which shows the full draft as the reply; without it, that
+    the draft is kept with the turn's files when it was archived (``archived``); else none."""
+    lead = (projects.topic_project(state_dir, job.topic_id)
+            if projects.is_lead_topic(state_dir, job.topic_id, job.chat_id) else None)
+    url = conversation_url(job.topic_id, lead.id if lead is not None else "")
+    if url:
+        before, words, after = FULL_DRAFT_WEB
+        return f"{before}[{words}]({url}){after}"
+    return FULL_DRAFT_KEPT if archived else ""
 
 
 def polish_text(
@@ -361,15 +381,13 @@ def maybe_polish_delivery(delivery: Any, text: str, silent: bool = False) -> Pol
     except OSError as exc:
         runtime.log(f"reply polish raw archive failed job=#{job.job_id}: {type(exc).__name__}")
 
-    suppress_raw_note = getattr(delivery, "isolated_external", False) and turn.status == "done"
-    final_text = (
-        outcome.text if (not raw_path or suppress_raw_note or _HAS_RAW_POINTER_RE.search(outcome.text))
-        else outcome.text.rstrip() + "\n\n" + RAW_REPLY_NOTE
-    )
+    plain_channel = getattr(delivery, "isolated_external", False) and turn.status == "done"
+    note = "" if plain_channel else full_draft_note(ctx.state_dir, job, archived=bool(raw_path))
+    final_text = f"{outcome.text.rstrip()}\n\n{note}" if note else outcome.text
     signals = ",".join(sig.kind for sig in (outcome.triage.signals if outcome.triage else ()))
     rate = outcome.fact_check.preservation_rate if outcome.fact_check else 1.0
     runtime.log(
         f"reply polish applied job=#{job.job_id} orig_chars={len(raw)} new_chars={len(final_text)} "
         f"rate={rate:.2f} ms={outcome.ms} signals={signals} raw_saved={bool(raw_path)}"
     )
-    return dataclasses.replace(outcome, text=final_text, raw_artifact_path=raw_path)
+    return dataclasses.replace(outcome, text=final_text, plain=outcome.text, raw_artifact_path=raw_path)

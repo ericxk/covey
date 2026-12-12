@@ -304,7 +304,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 96)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 97)
         self.assertEqual(web_sync.BROWSER_FROM, 94)
         self.assertEqual(web_sync.CANVAS_FROM, 89)
         self.assertEqual(web_sync.CANVAS_NATIVE_FROM, 90)
@@ -2846,6 +2846,24 @@ class ExtrasTest(WebCase):
         self.assertEqual((turns[f"{TOPIC}:2"]["seconds"], turns[f"{TOPIC}:2"]["usage"]["total"], turns[f"{TOPIC}:2"]["speed"]), (42.0, 1500, 30.0))
         self.assertEqual(self.sync.push_once(T0 + 61), 0)
 
+    def test_a_polished_turn_shows_its_full_draft_with_the_plain_one_beside_it(self):
+        """Data contract v97: a reply polished for Feishu keeps the reply as written on its history line (the turn's body) and
+        the plain one beside it (``plain_body``), cut as a body is; a turn that was not polished has none."""
+        self.topic(lines=(("user", "你好"), ("assistant", "好的")))
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        append_history(history, "user", "讲讲这批", {"message_id": "m讲讲"})
+        append_history(history, "assistant", "完整原稿：逐题细账……", {"plain_body": "**结论：通过率涨了。**"})
+        append_history(history, "user", "再长一点", {"message_id": "m再长"})
+        append_history(history, "assistant", "长稿", {"plain_body": "简" * 40000})
+        self.sync.push_once(T0)
+        agents = sorted((item["data"] for item in self.web.items("turn") if item["data"]["role"] == "agent"),
+                        key=lambda turn: turn["seq"])
+        self.assertEqual([turn["body"] for turn in agents], ["好的", "完整原稿：逐题细账……", "长稿"])
+        self.assertNotIn("plain_body", agents[0])
+        self.assertEqual(agents[1]["plain_body"], "**结论：通过率涨了。**")
+        self.assertLessEqual(len(agents[2]["plain_body"].encode()), web_sync.BODY_BYTES)
+        self.assertTrue(agents[2]["plain_body"].endswith(web_sync.CUT_NOTE))
+
     def test_a_turn_carries_the_first_estimate_its_task_kept_and_one_without_none(self):
         self.topic(lines=(("user", "你好"), ("assistant", "好的")))
         write_job(self.state, f"k-{TOPIC[:4]}", message_id="m你好", estimate_seconds=3000)
@@ -3460,6 +3478,19 @@ class LeadTest(WebCase):
         self.assertEqual(started, [{"key": OTHER, "number": 831, "title": "页面改版", "harness": "claude"}])
         self.assertEqual([turn["seq"] for turn in turns], list(range(1, len(turns) + 1)))
         self.assertNotIn(("topic", OTHER + "x"), by)
+
+    def test_a_leads_polished_answer_carries_its_plain_one_beside_the_full_draft(self):
+        """Data contract v97 in the lead's conversation (the project page's 对话) as in a topic's."""
+        self.conversation()
+        self.history(("user", "讲讲进展", "om_l3"))
+        append_history(self.state / "topics" / LEAD / "history.jsonl", "assistant", "完整原稿：三个子话题的细账",
+                       {"plain_body": "**结论：两个做完了。**"})
+        self.sync.push_once(T0)
+        answers = [item["data"] for item in self.web.items("turn")
+                   if item["data"]["topic_key"] == LEAD and item["data"]["role"] == "agent"]
+        polished = [turn for turn in answers if "plain_body" in turn]
+        self.assertEqual([(turn["body"], turn["plain_body"]) for turn in polished],
+                         [("完整原稿：三个子话题的细账", "**结论：两个做完了。**")])
 
     def test_the_leads_lines_say_who_started_them_and_what_kind_of_event_they_are(self):
         """Data contract v78: the lead's wake-up turn meant for the owner is its answer and says ``source`` wake and ``auto``; the

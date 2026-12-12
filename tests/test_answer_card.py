@@ -40,8 +40,9 @@ class AnswerCardTests(unittest.TestCase):
         reply = "写好了 [报告](file:///absolute/out/report.md)，代码在 [x.py](/absolute/x.py:3)。"
         body = json.dumps(answer_card(reply, "✅ T1 · 好了"), ensure_ascii=False)
         self.assertNotIn("](", body)
-        self.assertIn("报告（`report.md`）", body)
-        self.assertEqual(optimize_markdown(reply), "写好了 报告（`report.md`），代码在 `x.py`。")
+        # The file named in code, a word joiner before its dot so Feishu does not link it to http://report.md either.
+        self.assertIn("报告（`report\u2060.md`）", body)
+        self.assertEqual(optimize_markdown(reply), "写好了 报告（`report\u2060.md`），代码在 `x\u2060.py`。")
 
     def test_an_answer_too_big_for_one_card_message_has_none(self):
         fits = "字" * ((ANSWER_CARD_BYTES - 400) // 3)

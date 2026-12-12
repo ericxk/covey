@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v96: 机器人卡片的中立排版字段，全部可选——卡片顶层 ``density`` / ``header_url``，
+# The data contract this Covey speaks (docs/web.md 数据约定 v97: 改写过的长回复，回答轮次的 ``body`` 是完整原稿（以前是飞书上那份简版
+# 加灰字尾注），可选 ``plain_body`` 是飞书上那份大白话简版、不带尾注，同样按 BODY_BYTES 截；旧网页不认它，照旧只画 ``body``；
+# v96: 机器人卡片的中立排版字段，全部可选——卡片顶层 ``density`` / ``header_url``，
 # 图片的显示尺寸、裁切、圆角、紧凑、能否点开大图和原图宽高，文字块字号，面板无框与箭头位置，容器边框、实心、内边距、圆角、宽高和整块链接，
 # 分栏列宽放宽到 8 px 与列内边距、块间距、窄屏不折行和底色，分割线间距，按钮的文字样式、大小、铺满、占位文案与多行输入；卡片嵌套放到 6 层；
 # v95: 聊天插件消息上叠加直答话题的 ``covey_topic``（状态词、能否打开），网页可取回、查看和停止
@@ -95,7 +97,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 96
+CONTRACT_VERSION = 97
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

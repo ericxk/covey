@@ -40,6 +40,8 @@ API = REPO / "web" / "shared" / "api.interface.ts"
 SCHEDULES_TS = REPO / "web" / "shared" / "schedules.ts"
 MEMORY_EDIT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.memory-edit.ts"
 PLUGINS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.plugins.ts"
+SNAPSHOT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts"
+UTIL_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.util.ts"
 SELFHOST_SCHEMA = REPO / "web" / "server" / "selfhost" / "schema.ts"
 # The one-command deploy's tables (docs/web.md 一键部署): the one schema.sql under web/deploy/.
 HOSTED_SCHEMA = next((REPO / "web" / "deploy").glob("*/schema.sql"))
@@ -167,6 +169,15 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(web_memory.BATCH_MAX, ts_number("MEMORY_BATCH_MAX", MEMORY_EDIT_TS))
         self.assertEqual(list(memstore.KINDS), ts_array("MEMORY_KINDS"))
         self.assertEqual(list(memstore.SCOPES), ts_array("MEMORY_SCOPES"))
+
+    def test_a_turns_plain_body_reaches_the_page_from_either_server(self):
+        # v97: the self-hosted and the hosted page run one server (web/server), which stores a turn's data whole (turns.data,
+        # both schemas) but hands the page only the turn fields its turnExtras lists, dropping the others without a word.
+        extras = re.search(r"^function turnExtras\(.*?^}", SNAPSHOT_TS.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIsNotNone(extras, "workbench.snapshot.ts has no turnExtras")
+        self.assertIn("out.plain_body = clipBody(d.plain_body)", extras.group(0))
+        self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  plain_body\?: string;$")  # TurnView, what the page reads.
+        self.assertEqual(web_sync.BODY_BYTES, ts_number("MAX_BODY_BYTES", UTIL_TS))  # Cut alike on both sides, as the body is.
 
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))

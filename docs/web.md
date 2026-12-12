@@ -921,6 +921,16 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v97：改写过的长回复两个版本都给网页
+
+长回复在飞书上发的是辅助模型改写过的大白话简版（`app/turns/reply_polish.py`），网页拿完整原稿和简版两份，由网页决定先画哪份、怎么切换。
+
+- **`body`**：改写过的那一轮也是完整原稿，和没改写时一样；以前是飞书上那份简版加一行灰字尾注。
+- **`plain_body`**（可选）：飞书上发出去的那份简版，不带飞书的灰字尾注（`<font>`）和完整原稿的入口；和 `body` 一样按 64 KiB 截（Covey 推之前截一次，网页服务端读出时再截一次）。没改写的那一轮没有这个字段。
+- **从哪来**：话题历史里回答那一行的 `content` 存完整原稿，`plain_body` 存简版（`app/turns/turn_delivery.py`），`app/web/web_collect.py` 的 `agent_entry` 照 `body` 的规矩处理它里面的图解和智能 UI。
+- **飞书那边**：简版末尾一行灰字指向完整原稿，配了网页地址（`page_url`）时链到这个话题在网页上的对话（负责人的话题链到专项页），没配时只写原稿留在这一轮的产物里，不再写文件名；`raw-reply.md` 照旧作为产物留底。
+- **旧数据和旧网页**：v97 之前改写过的轮次，`body` 还是简版加 `<font color='grey'>` 尾注，没有 `plain_body`；不认 `plain_body` 的旧网页照旧只画 `body`，这时看到的是完整原稿。网页服务端出站只放行登记过的轮次字段（`workbench.snapshot.ts` 的 `turnExtras`），`plain_body` 已登记，库表不用改（存在 `turns.data` 里）。
+
 ### 数据约定 v96：机器人卡片的排版字段
 
 全部可选：插件不给，卡片照 v95 的样子画；值超出范围或类型不对的，Covey 把这一项去掉，当插件没说。字段名只讲卡片长什么样，不带任何平台自己的叫法，别的聊天插件也照用。插件怎么给见 [聊天插件指南 · 卡片排版字段](plugin-guides/channel-im.md#卡片排版字段数据约定-v96)。
@@ -1181,5 +1191,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v94 | 网页签（[数据约定 v94](#数据约定-v94网页签)）：`settings` 多 `browser` 条目（常驻浏览器的页面、驾驶权四态、等用户的请求、直连实时通道的端口和一次性令牌、看进度的最新一帧），网页服务端多 GET `/api/browser`；发件多 `browser_op`（看进度续约、接管、交还附言、回答请求、点击按键整段发字）。只推给报 v94 及以上的网页 |
 | v95 | 聊天区直答话题状态、代发与代答就地提示、Markdown 发送和会话资源（[数据约定 v95](#数据约定-v95聊天区的直答话题状态代发与代答就地提示markdown-发送和会话资源)）：消息带 `covey_topic`，插件会话里开的直答话题可经 `topic_fetch` 取回、只能看和停（`outside`、`OUTSIDE_TOPIC_OPS`）；代发草稿带 `target_chat_id`、`target_open_id`，代答页联系人带匹配键和拦下的建议回复 `held`；`im_send` / `im_reply` / `im_edit` 可选 `format`（`send_markdown`），`im_messages` 带撤回、编辑时限，`im_search` 可筛发送人、时间、附件类型（`search_filters`），新增只读 `im_chat_resources`（`chat_resources`）；卡片分栏 `width`、`align`、`valign`，新块 `rich`，富文本 `tone` 与 `tag`，卡片文字只按登记密钥脱敏、末尾按钮行先保住 |
 | v96 | 机器人卡片的排版字段（[数据约定 v96](#数据约定-v96机器人卡片的排版字段)）：卡片顶层 `density`、`header_url`；图片的显示尺寸、裁切、圆角、紧凑、能否开大图和原图宽高（网页已有的图由 Covey 补 `natural_width`、`natural_height`）；文字块 `size`、实心标签；面板无框与箭头位置；容器边框、实心、内边距、圆角、宽高和整块链接；分栏列宽放到 8 像素、列内边距、列间距、窄屏不折行和底色；分割线间距；按钮的文字样式、大小、铺满、提示字和多行输入；嵌套从 4 层放到 6 层。全部可选，旧插件的卡照旧画 |
+| v97 | 改写过的长回复两个版本都给网页（[数据约定 v97](#数据约定-v97改写过的长回复两个版本都给网页)）：回答轮次的 `body` 是完整原稿，可选 `plain_body` 是飞书上发出去的大白话简版（不带灰字尾注，最多 64 KiB） |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。
