@@ -86,6 +86,17 @@ test('时刻怎么写：上海时间的几月几号几点几分，当天、明�
   assert.equal(Q.agoWords(NOW - 20, NOW), '刚刚');
 });
 
+test('leftWords 剩余时长四舍五入进位：不写出“60 分钟”“2 小时 60 分”“1 天 24 小时”', () => {
+  assert.equal(Q.leftWords(NOW, NOW), '');
+  assert.equal(Q.leftWords(NOW + 45, NOW), '剩不到 1 分钟');
+  assert.equal(Q.leftWords(NOW + 18 * 60, NOW), '剩约 18 分钟');
+  assert.equal(Q.leftWords(NOW + 59 * 60 + 50, NOW), '剩约 1 小时');
+  assert.equal(Q.leftWords(NOW + 2 * 3600 + 15 * 60, NOW), '剩约 2 小时 15 分');
+  assert.equal(Q.leftWords(NOW + 2 * 3600 + 59 * 60 + 40, NOW), '剩约 3 小时');
+  assert.equal(Q.leftWords(NOW + 23 * 3600 + 59 * 60 + 40, NOW), '剩约 1 天');
+  assert.equal(Q.leftWords(NOW + 86400 + 23 * 3600 + 2000, NOW), '剩约 2 天');
+});
+
 test('跨零点、跨月、跨年：几月几号几点几分都是上海的，半夜写 00:00 不写 24:00', () => {
   const sh = (iso) => Date.parse(`${iso}+08:00`) / 1000;
   assert.equal(Q.whenWords(sh('2026-11-27T00:00:00')), '11月27日 00:00');

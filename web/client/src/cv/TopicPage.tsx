@@ -881,7 +881,7 @@ const TopicPage: React.FC = () => {
           browserControl={browserSession?.control ?? null}
           onOpenBrowser={browserSession ? openTopicBrowser : undefined}
         />
-        <WorkerFailoverBar topicKey={key} failover={t?.worker_failover} />
+        <WorkerFailoverBar topicKey={key} topicLabel={t?.number ? `T${t.number}` : undefined} failover={t?.worker_failover} />
         <OwnerSendTopicBanner topic={t} />
         {browserSession?.control === 'need_human' ? (
           <div className="bt-chat-echo" role="status" data-testid="chat-handoff-card">

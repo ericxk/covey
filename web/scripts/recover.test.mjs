@@ -207,7 +207,7 @@ test('服务端：进度放行 slow_step 和 command（在等命令跑完、这�
   assert.deepEqual(V.progressOf({ phase: 'x', slow_step: { number: 'a' }, command: 'no' }), { phase: 'x', slow_step: null });
 });
 
-test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key、payload 只有 job_id 和 action，含 backup 一跳切备）', () => {
+test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key、payload 只有 job_id 和 action，含 backup 换用备用模型）', () => {
   assert.ok(OUTBOX_KINDS.includes('recover'));
   assert.deepEqual([...RECOVER_ACTIONS], ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry', 'backup']);
   assert.deepEqual(C.recoverShape({ job_id: 22, action: 'continue' }, 't1', ''), { job_id: '22' });
@@ -221,7 +221,7 @@ test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key
   assert.match(C.recoverShape({ job_id: '1', action: 'retry', text: '继续' }, 't1', '').error, /只有/u);
 });
 
-test('干活话题备用池一跳按钮：turn.failure.backup 存在时「用备用模型接着做」占主按钮，原重试降为次按钮', () => {
+test('干活话题备用池主按钮：turn.failure.backup 存在时「用备用模型接着做」占主按钮，原重试降为次按钮', () => {
   const f = {
     title: '这一轮被上游安全策略拦住了',
     actions: ['continue', 'retry', 'diagnose', 'switch_model'],

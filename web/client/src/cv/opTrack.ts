@@ -56,6 +56,7 @@ const SETTLE_LONG: Readonly<Record<string, number>> = {
 /** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
 export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
   if (kind === 'answer' && (payload?.aside === true || payload?.restore === true || payload?.hold_auto === true)) return SETTLE_MS;
+  if (kind === 'settings' && payload?.kind === 'bridge_worker_backup_restore') return 8000;
   return SETTLE_LONG[kind] ?? SETTLE_MS;
 };
 
@@ -157,7 +158,7 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
       return { all: [{ t: 'settings' }, { t: 'snapshot' }], follow: [] };
     }
     if (body.payload?.kind === 'bridge_worker_backup_restore') {
-      const targetKey: string = bodyOf(body.payload, 'option');
+      const targetKey: string = body.topic_key || bodyOf(body.payload, 'option');
       const topicPulls: Pull[] = targetKey ? [{ t: 'turns', key: targetKey }] : [];
       return {
         all: [...topicPulls, { t: 'snapshot' }, { t: 'settings' }],
@@ -394,7 +395,7 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
     }
     case 'settings': {
       if (p?.kind !== 'bridge_worker_backup_restore') return null;
-      const key: string = bodyOf(p, 'option');
+      const key: string = body.topic_key || bodyOf(p, 'option');
       if (!key) return null;
       return (v: View): boolean => {
         if (v.turns && v.turns.topic.key === key) return !v.turns.topic.worker_failover;

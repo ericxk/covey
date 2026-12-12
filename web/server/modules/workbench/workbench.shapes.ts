@@ -549,7 +549,7 @@ export function failureOf(v: unknown): TurnFailure | undefined {
   return out;
 }
 
-/** 干活话题备用池给这一轮的一跳切备建议：必须包含 harness、model 与 action='backup'，否则当没有 */
+/** 干活话题备用池给这一轮的备用模型建议：必须包含 harness、model 与 action='backup'，否则当没有 */
 function failureBackupOf(v: unknown): TurnFailureBackup | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);

@@ -1,7 +1,7 @@
-/* 干活话题备用池（设置页配置卡片、话题顶栏单行琥珀色切备提示条、失败恢复区目标模型说明）：
- * 样式全入 @layer ui / phone，零裸色值，统一读取 tokens.css 方案 A v2 令牌，兼顾深浅双色与 390 手机热区。 */
+/* 干活话题备用池（设置页配置卡片、话题顶栏琥珀色备用模型提示条、失败恢复区目标模型说明）：
+ * 样式全入 @layer ui / phone，零裸色值，统一读取 tokens.css 方案 A v2 令牌，兼顾深浅双色、分屏窄格与 390 手机热区。 */
 @layer ui {
-  /* ---------- 话题顶栏下方单行琥珀色切备提示条 ---------- */
+  /* ---------- 话题顶栏下方单行琥珀色备用模型提示条 ---------- */
   .cv .wf-bar {
     display: flex;
     align-items: center;
@@ -15,12 +15,11 @@
     flex: none;
   }
 
-  .cv .wf-bar-main {
-    display: flex;
+  .cv .wf-bar-head {
+    display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-    min-width: 0;
-    flex: 1;
+    flex: none;
   }
 
   .cv .wf-dot {
@@ -38,14 +37,39 @@
     color: var(--ui-warn-ink);
   }
 
+  /* 桌面与分屏：优先完整展示“现用模型”，宽度不足时先省略右侧的“原模型与原因” */
   .cv .wf-text {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
     flex: 1;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+  }
+
+  .cv .wf-to {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: var(--fs-xs);
-    line-height: var(--lh-note);
+    font-weight: var(--fw-medium);
+    color: var(--ui-ink);
+  }
+
+  .cv .wf-sep {
+    flex: none;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .wf-origin {
+    flex: 1 100 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--ui-ink-2);
   }
 
@@ -60,7 +84,7 @@
     text-overflow: ellipsis;
   }
 
-  /* ---------- 失败恢复区一跳切备的目标模型说明 ---------- */
+  /* ---------- 失败恢复区目标模型说明 ---------- */
   .cv .rc-backup-note {
     flex: 1 0 100%;
     font-size: var(--fs-xs);
@@ -133,13 +157,30 @@
 
   .cv .wf-rule-row {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
+    flex-direction: column;
+    gap: var(--sp-1);
     padding: 10px var(--sp-3);
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-r-ctl);
     background: var(--ui-inset);
+  }
+
+  .cv .wf-rule-row.has-issue {
+    border-color: color-mix(in srgb, var(--ui-warn) 38%, var(--ui-line));
+  }
+
+  .cv .wf-rule-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .cv .wf-rule-issue {
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+    color: var(--ui-warn-ink);
   }
 
   .cv .wf-rule-route {
@@ -298,30 +339,52 @@
 }
 
 @layer phone {
+  /* 手机 390：将状态标题与 44px 切回按钮收在同一顶行，压缩竖向占位 */
   .cv.m .wf-bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      'head act'
+      'text text';
+    align-items: center;
+    column-gap: var(--sp-2);
+    row-gap: var(--sp-1);
+    min-height: 0;
+    padding: 6px var(--sp-3) var(--sp-2);
   }
 
-  .cv.m .wf-bar-main {
-    flex-wrap: wrap;
-    align-items: center;
-    row-gap: var(--sp-1);
+  .cv.m .wf-bar-head {
+    grid-area: head;
+    min-width: 0;
+  }
+
+  .cv.m .wf-restore-btn {
+    grid-area: act;
+    min-height: var(--hit);
+    width: auto;
+    padding: 0 var(--sp-3);
+    font-size: var(--fs-xs);
   }
 
   .cv.m .wf-text {
-    flex: 1 0 100%;
+    grid-area: text;
+    display: block;
     white-space: normal;
     overflow: visible;
     text-overflow: clip;
   }
 
-  .cv.m .wf-restore-btn {
-    min-height: var(--hit);
-    width: 100%;
-    font-size: var(--fs-sm);
+  .cv.m .wf-to,
+  .cv.m .wf-origin {
+    display: inline;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .cv.m .wf-sep {
+    display: inline;
+    margin: 0 var(--sp-1);
   }
 
   .cv.m .wf-rules-block {
@@ -333,7 +396,7 @@
     gap: var(--sp-2);
   }
 
-  .cv.m .wf-rule-row {
+  .cv.m .wf-rule-main {
     flex-direction: column;
     align-items: stretch;
     gap: var(--sp-2);

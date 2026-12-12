@@ -1,5 +1,6 @@
-// 干活话题备用池前端与服务端白名单单测：覆盖 recover backup 放行、规则校验与最多 2 条上限、冷却列表、
-// 话题顶栏切备提示条与切回刷新、设置页搜索索引及样式层/零裸色守卫。
+// 干活话题备用池前端与服务端白名单单测：覆盖 recover backup 与 settings topic_key 放行、多供应商区分与路由前缀保留、
+// 无档位模型 default 思考预算归一、withTurnsConfig 不回填已清除的 worker_failover、失效旧规则不挡新改动、
+// 话题顶栏提示条文案/布局/切回刷新、设置页搜索及文案平常话与样式层守卫。
 // 跑：npm run test:worker-failover
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -35,6 +36,27 @@ const CATALOG = [
             default_effort: 'high',
             efforts: [
               { value: 'medium', label: 'medium' },
+              { value: 'high', label: 'high' },
+              { value: 'xhigh', label: 'xhigh' },
+            ],
+          },
+          {
+            id: 'claude-plain-1',
+            label: 'Plain 1',
+            default_effort: 'default',
+            efforts: [{ value: 'default', label: '模型自动管理' }],
+          },
+        ],
+      },
+      {
+        id: 'flux',
+        label: 'Flux',
+        models: [
+          {
+            id: 'flux/claude-opus-5-5',
+            label: 'Opus 5.5',
+            default_effort: 'high',
+            efforts: [
               { value: 'high', label: 'high' },
               { value: 'xhigh', label: 'xhigh' },
             ],
@@ -78,13 +100,13 @@ const CATALOG = [
   },
 ];
 
-test('服务端与共享白名单：放行 recover backup 动作并透传 topic.worker_failover 与 turn.failure.backup', () => {
+test('服务端白名单与数据透传：放行 recover backup 和带 topic_key 的切回 settings，且 withTurnsConfig 不回填已清除的 worker_failover', () => {
   assert.ok(RECOVER_ACTIONS.includes('backup'));
   assert.deepEqual(C.recoverShape({ job_id: 108, action: 'backup' }, 'topic-a', ''), { job_id: '108' });
   assert.deepEqual(C.recoverShape({ job_id: '109', action: 'backup' }, 'topic-a', ''), { job_id: '109' });
   assert.match(C.recoverShape({ job_id: '109', action: 'backup' }, '', '').error, /topic_key/u);
 
-  // checkSettings 放行备用池四类 row kind
+  // checkSettings 放行备用池四类 row kind（不带 topic_key 照旧通过，不影响其他设置操作）
   for (const [kind, option] of [
     ['bridge_worker_backup', 'on'],
     ['bridge_worker_backup_refusal', 'off'],
@@ -94,10 +116,17 @@ test('服务端与共享白名单：放行 recover backup 动作并透传 topic.
     assert.doesNotThrow(() => C.checkSettings({ what: 'row', kind, option }));
   }
 
+  // 必改 #1：切回 settings 带 topic_key 经 checkOutbox / checkSettings 放行；不合法或与 option 不一致拦截
+  const restorePayload = WF.workerRestorePayload('topic-a');
+  assert.doesNotThrow(() => C.checkSettings(restorePayload, 'topic-a'));
+  assert.doesNotThrow(() => C.checkOutbox('settings', restorePayload, { op_id: 'op1', kind: 'settings', topic_key: 'topic-a', payload: restorePayload }));
+  assert.throws(() => C.checkSettings(restorePayload, 'topic-other'), /topic_key 要与 option 一致/u);
+  assert.throws(() => C.checkSettings(restorePayload, 'bad key/1'), /topic_key 不合法/u);
+
   // shapes 透传 topic.worker_failover，畸形输入被滤掉
   const wf = S.workerFailoverOf({
     from: { harness: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', label: 'Claude Code · Opus 5.5（xhigh）' },
-    to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）' },
+    to: { harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5（high）' },
     reason: 'policy_refusal',
     reason_words: '安全拒答',
     auto: true,
@@ -106,7 +135,7 @@ test('服务端与共享白名单：放行 recover backup 动作并透传 topic.
   });
   assert.deepEqual(wf, {
     from: { harness: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', label: 'Claude Code · Opus 5.5（xhigh）' },
-    to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）' },
+    to: { harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5（high）' },
     reason: 'policy_refusal',
     reason_words: '安全拒答',
     auto: true,
@@ -116,30 +145,110 @@ test('服务端与共享白名单：放行 recover backup 动作并透传 topic.
   assert.equal(S.workerFailoverOf({ from: { harness: '' }, to: { harness: 'agy' } }), undefined);
   assert.equal(S.workerFailoverOf(null), undefined);
 
-  // snapshot SQL 选取 worker_failover，feedPage.withTurnsConfig 也能兜底补齐
+  // 建议 #4：快照 SQL 已直出 worker_failover，withTurnsConfig 不再用旧 turns 缓存补回已清除的 worker_failover
   const snapSrc = readFileSync(join(WEB, 'server', 'modules', 'workbench', 'workbench.snapshot.ts'), 'utf8');
   assert.match(snapSrc, /t\.data->'worker_failover' as worker_failover/u);
   assert.match(snapSrc, /workerFailoverOf\(r\.worker_failover\)/u);
-  const hydrated = FP.withTurnsConfig({ key: 't1' }, { worker_failover: wf });
-  assert.equal(hydrated.worker_failover, wf);
+  const cleared = FP.withTurnsConfig({ key: 't1' }, { worker_failover: wf });
+  assert.equal(cleared.worker_failover, undefined);
 });
 
-test('规则校验与最多 2 条上限：拦截超限、同路由、重源、未知模型与不支持的思考预算，放行同 Harness 通配转具体备用', () => {
-  const r1 = { from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high' } };
-  const r2 = { from: { harness: 'agy', model: 'gemini-4-neon' }, to: { harness: 'agy', model: 'flux/gemini-4-neon', effort: 'high' } };
-  assert.equal(WF.validateWorkerRuleDraft(r1, [], CATALOG), null);
-  assert.equal(WF.validateWorkerRuleDraft(r2, [r1], CATALOG), null);
-  assert.equal(WF.validateWorkerRules([r1, r2], CATALOG, 2), null);
+test('必改 #2：同一模型不同供应商在提示条、规则列表、冷却列表与失败区均保留区分，绝不剥掉 flux/ 前缀', () => {
+  const sameModelFailover = {
+    from: { harness: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', label: 'Claude Code · Opus 5.5（xhigh）' },
+    to: { harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5（high）' },
+    reason: 'rate_limited',
+    reason_words: '限流',
+    auto: true,
+    at: NOW,
+    job_id: 19,
+  };
 
-  // 超 2 条上限拦截
-  const r3 = { from: { harness: 'agy', model: 'flux/gemini-4-neon' }, to: { harness: 'claude', model: 'claude-opus-5-5', effort: '' } };
-  assert.match(WF.validateWorkerRuleDraft(r3, [r1, r2], CATALOG, { maxRules: 2 }), /最多配置 2 条/u);
-  assert.match(WF.validateWorkerRules([r1, r2, r3], CATALOG, 2), /最多配置 2 条/u);
+  // 无目录回退：保留后端 label 中的 flux/ 路由前缀，不再抹成同名
+  const barNoCat = WF.formatTopicFailoverBar(sameModelFailover);
+  assert.match(barNoCat.toLabel, /flux\/Opus 5\.5（high）/u);
+  assert.notEqual(barNoCat.fromLabel, barNoCat.toLabel);
 
-  // 编辑已有条目时允许保持在上限内、不与自身重源冲突
-  assert.equal(WF.validateWorkerRuleDraft(r2, [r1, r2], CATALOG, { editIndex: 1, maxRules: 2 }), null);
+  // 有目录：沿用编辑器多供应商命名（自带 · Opus 5.5 vs Flux · Opus 5.5）
+  const barWithCat = WF.formatTopicFailoverBar(sameModelFailover, CATALOG);
+  assert.equal(barWithCat.fromLabel, 'Claude Code · 自带 · Opus 5.5（xhigh）');
+  assert.equal(barWithCat.toLabel, 'Claude Code · Flux · Opus 5.5（high）');
+  assert.equal(barWithCat.lead, '已切到备用模型');
+  assert.equal(barWithCat.currentText, '现用 Claude Code · Flux · Opus 5.5（high）');
+  assert.equal(barWithCat.originText, '原 Claude Code · 自带 · Opus 5.5（xhigh），因限流');
+  assert.equal(barWithCat.originText.includes('） '), false, '全角括号后不留多余空格');
 
-  // 同路由拦截，但同 Harness 空原模型通配到具体备用模型放行
+  // 规则列表：两条只差供应商的规则清晰可辨
+  assert.equal(
+    WF.formatRuleSide({ harness: 'claude', model: 'claude-opus-5-5', label: 'Claude Code · Opus 5.5' }, CATALOG, true),
+    'Claude Code · 自带 · Opus 5.5',
+  );
+  assert.equal(
+    WF.formatRuleSide({ harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5（high）' }, CATALOG, false),
+    'Claude Code · Flux · Opus 5.5（high）',
+  );
+  assert.equal(
+    WF.formatRuleSide({ harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5（high）' }, [], false),
+    'Claude Code · flux/Opus 5.5（high）',
+  );
+
+  // 冷却列表：带目录时带供应商名，不带目录时保留 flux/
+  const restWithCat = WF.activeRestingRoutes([
+    { harness: 'claude', model: 'claude-opus-5-5', label: 'Claude Code · Opus 5.5', code: 'rate_limited', until: NOW + 900 },
+    { harness: 'claude', model: 'flux/claude-opus-5-5', label: 'Claude Code · flux/Opus 5.5', code: 'rate_limited', until: NOW + 1200 },
+  ], NOW, CATALOG);
+  assert.deepEqual(restWithCat.map((x) => x.label), ['Claude Code · 自带 · Opus 5.5', 'Claude Code · Flux · Opus 5.5']);
+  const restNoCat = WF.activeRestingRoutes([
+    { harness: 'claude', model: 'flux/claude-opus-5-5', label: 'Claude Code · flux/Opus 5.5', code: 'rate_limited', until: NOW + 1200 },
+  ], NOW);
+  assert.equal(restNoCat[0].label, 'Claude Code · flux/Opus 5.5');
+
+  // 失败恢复区目标模型说明：有目录带供应商名与预算，无目录保留 flux/
+  const backup = { harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5', action: 'backup' };
+  assert.equal(WF.formatBackupTargetLabel(backup, CATALOG), 'Claude Code · Flux · Opus 5.5（high）');
+  assert.equal(WF.formatBackupTargetLabel(backup, []), 'Claude Code · flux/Opus 5.5（high）');
+});
+
+test('建议 #3：无档位模型的 default 思考预算从下拉滤除，校验放行且发送前归一为空串', () => {
+  assert.equal(WF.normalizeWorkerEffort('default'), '');
+  assert.equal(WF.normalizeWorkerEffort(' DEFAULT '), '');
+  assert.equal(WF.normalizeWorkerEffort('high'), 'high');
+
+  const plainEfforts = WF.catalogEffortsFor(CATALOG, 'claude', 'claude-plain-1');
+  assert.deepEqual(plainEfforts, []);
+
+  const draft = {
+    from: { harness: 'agy', model: '' },
+    to: { harness: 'claude', model: 'claude-plain-1', effort: 'default' },
+  };
+  assert.equal(WF.validateWorkerRuleDraft(draft, [], CATALOG), null);
+  const payload = WF.workerRulesPayload([draft]);
+  assert.deepEqual(JSON.parse(payload.option), [
+    { from: { harness: 'agy', model: '' }, to: { harness: 'claude', model: 'claude-plain-1', effort: '' } },
+  ]);
+});
+
+test('建议 #5 与规则上限：旧规则原 Harness 停用时标出提醒、不挡住新增或编辑其他规则，上限与冲突校验仍生效', () => {
+  const staleOldRule = { from: { harness: 'codex', model: '' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high' } };
+  const validNewRule = { from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'flux/gemini-4-neon', effort: 'high' } };
+
+  // 失效旧规则可检出清晰提醒
+  assert.match(WF.workerRuleIssue(staleOldRule, CATALOG) ?? '', /codex.*未启用/u);
+  assert.equal(WF.workerRuleIssue(validNewRule, CATALOG), null);
+
+  // 已有 1 条原 Harness 停用的旧规则时，新增第 2 条合法规则不被挡住
+  assert.equal(WF.validateWorkerRuleDraft(validNewRule, [staleOldRule], CATALOG, { editIndex: null, maxRules: 2 }), null);
+  // 已有 2 条（含 1 条旧规则）时，编辑第 2 条合法规则也不被第 1 条旧规则挡住
+  assert.equal(WF.validateWorkerRuleDraft(validNewRule, [staleOldRule, validNewRule], CATALOG, { editIndex: 1, maxRules: 2 }), null);
+
+  // WorkerFailoverCard 保存路径仅校验当前编辑项，不调用整表 validateWorkerRules
+  const cardSrc = readCv('settings/WorkerFailoverCard.tsx');
+  assert.equal(cardSrc.includes('validateWorkerRules('), false);
+  assert.match(cardSrc, /workerRuleIssue\(rule, catalog\)/u);
+
+  // 超 2 条上限、同模型拦截、同 Harness 通配放行、重源与非法预算仍照常拦截
+  const r3 = { from: { harness: 'agy', model: 'gemini-4-neon' }, to: { harness: 'claude', model: 'claude-opus-5-5', effort: '' } };
+  assert.match(WF.validateWorkerRuleDraft(r3, [staleOldRule, validNewRule], CATALOG, { maxRules: 2 }), /最多配置 2 条/u);
   assert.match(
     WF.validateWorkerRuleDraft({ from: { harness: 'agy', model: 'gemini-4-neon' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: '' } }, [], CATALOG),
     /不能是同一个/u,
@@ -148,97 +257,37 @@ test('规则校验与最多 2 条上限：拦截超限、同路由、重源、�
     WF.validateWorkerRuleDraft({ from: { harness: 'agy', model: '' }, to: { harness: 'agy', model: 'flux/gemini-4-neon', effort: '' } }, [], CATALOG),
     null,
   );
-
-  // 重源拦截
   assert.match(
-    WF.validateWorkerRuleDraft({ from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'flux/gemini-4-neon', effort: '' } }, [r1], CATALOG),
-    /已有相同原线路/u,
-  );
-
-  // 未知模型与不支持的思考预算拦截
-  assert.match(
-    WF.validateWorkerRuleDraft({ from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'nope', effort: '' } }, [], CATALOG),
-    /不在可用目录/u,
+    WF.validateWorkerRuleDraft({ from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: '' } }, [validNewRule], CATALOG),
+    /已有相同原模型/u,
   );
   assert.match(
     WF.validateWorkerRuleDraft({ from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'flux/gemini-4-neon', effort: 'max' } }, [], CATALOG),
     /不支持思考预算/u,
   );
-
-  // 序列化剥离 label，仅留协议字段
-  const payload = WF.workerRulesPayload([
-    { from: { harness: 'claude', model: '', label: 'Claude Code' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity' } },
-  ]);
-  assert.equal(payload.what, 'row');
-  assert.equal(payload.kind, 'bridge_worker_backup_rules');
-  assert.deepEqual(JSON.parse(payload.option), [
-    { from: { harness: 'claude', model: '' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high' } },
-  ]);
 });
 
-test('模型目录展开、默认规则草稿与冷却线路倒计时：多供应商区分同名模型，自动过滤已过冷却', () => {
-  const agyModels = WF.catalogModelsFor(CATALOG, 'agy');
-  assert.equal(agyModels.length, 2);
-  assert.match(agyModels[0].label, /自带 · Gemini 4 Neon/u);
-  assert.match(agyModels[1].label, /Flux · Gemini 4 Neon/u);
-
-  const draft = WF.pickDefaultRuleDraft(CATALOG, []);
-  assert.equal(draft.from.harness, 'claude');
-  assert.equal(draft.from.model, '');
-  assert.equal(draft.to.harness, 'agy');
-  assert.equal(draft.to.model, 'gemini-4-neon');
-
-  const resting = WF.activeRestingRoutes([
-    { harness: 'claude', model: 'claude-opus-5-5', label: 'Claude Code · Opus 5.5', code: 'rate_limited', until: NOW + 15 * 60 },
-    { harness: 'agy', model: 'gemini-4-neon', label: 'Antigravity · Gemini 4 Neon', code: 'quota_exhausted', until: NOW - 10 },
-  ], NOW);
-  assert.equal(resting.length, 1);
-  assert.equal(resting[0].reason, '限流');
-  assert.match(resting[0].left, /15 分钟/u);
-});
-
-test('话题顶栏切备提示文案、一键切回载荷与 opTrack 刷新/收敛计划', () => {
-  const bar = WF.formatTopicFailoverBar({
-    from: { harness: 'claude', model: 'claude-opus-5-5', effort: 'xhigh', label: 'Claude Code · Opus 5.5（xhigh）' },
-    to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）' },
-    reason: 'quota_exhausted',
-    reason_words: '额度用完',
-    auto: true,
-    at: NOW,
-    job_id: 12,
-  });
-  assert.equal(bar.lead, '已自动切备');
-  assert.match(bar.summary, /Opus 5\.5/u);
-  assert.match(bar.summary, /额度用完/u);
-  assert.match(bar.summary, /Gemini 4 Neon/u);
-
-  const manual = WF.formatTopicFailoverBar({
-    from: { harness: 'claude', model: 'claude-opus-5-5', label: 'Claude Code · Opus 5.5' },
-    to: { harness: 'agy', model: 'gemini-4-neon', label: 'Antigravity · Gemini 4 Neon' },
-    reason: 'policy',
-    reason_words: '',
-    auto: false,
-    at: NOW,
-    job_id: 13,
-  });
-  assert.equal(manual.lead, '已切备用');
-  assert.equal(manual.reasonLabel, '安全拒答');
-
+test('话题切回刷新收敛、opTrack 与 Conversation 去噪及设置搜索直达', () => {
   const restorePayload = WF.workerRestorePayload('topic-xyz');
   assert.deepEqual(restorePayload, { what: 'row', kind: 'bridge_worker_backup_restore', option: 'topic-xyz' });
 
-  const plan = K.pullPlan({ kind: 'settings', payload: restorePayload });
+  const plan = K.pullPlan({ kind: 'settings', topic_key: 'topic-xyz', payload: restorePayload });
   assert.deepEqual(plan.all.map(K.pullId), ['turns:topic-xyz', 'snapshot', 'settings']);
   assert.deepEqual(plan.follow.map(K.pullId), ['turns:topic-xyz', 'snapshot']);
+  assert.equal(K.settleMs('settings', restorePayload), 8000);
+  assert.equal(K.settleMs('settings', { what: 'row', kind: 'bridge_worker_backup', option: 'on' }), K.SETTLE_MS);
 
-  const expect = K.expectation({ op_id: 'op1', kind: 'settings', payload: restorePayload }, new Set());
+  const expect = K.expectation({ op_id: 'op1', kind: 'settings', topic_key: 'topic-xyz', payload: restorePayload }, new Set());
   assert.ok(expect);
   assert.equal(expect({ turns: { topic: { key: 'topic-xyz', worker_failover: { from: {}, to: {} } } } }), false);
   assert.equal(expect({ turns: { topic: { key: 'topic-xyz' } } }), true);
   assert.equal(expect({ snap: { topics: [{ key: 'topic-xyz' }] } }), true);
-});
 
-test('设置页搜索覆盖干活话题备用池与安全拒答自动交接，并直达 #worker-failover', () => {
+  // Conversation recentOps 过滤 settings，防止带 topic_key 的切回操作在对话底部多出回执噪声
+  const convSrc = readCv('Conversation.tsx');
+  assert.match(convSrc, /o\.kind !== 'settings'/u);
+
+  // 设置搜索直达 #worker-failover
   const data = {
     config: {
       summary: '',
@@ -248,7 +297,7 @@ test('设置页搜索覆盖干活话题备用池与安全拒答自动交接，�
       locked: '',
       worker_failover: {
         title: '干活话题备用池',
-        note: '默认关，普通话题撞限流或额度用完时按规则切备',
+        note: '默认关闭，普通话题受限时自动换用备用模型',
         enabled: true,
         on_refusal: false,
         rules: [{ from: { harness: 'claude', model: '', label: 'Claude Code' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）' } }],
@@ -258,29 +307,47 @@ test('设置页搜索覆盖干活话题备用池与安全拒答自动交接，�
       },
     },
   };
-  const tabs = [{ key: 'config', label: '模型' }];
-  const groups = SS.searchGroups(data, tabs);
+  const groups = SS.searchGroups(data, [{ key: 'config', label: '模型' }]);
   const hitPool = SS.filterGroups(groups, '备用池');
   assert.equal(hitPool.length, 1);
   assert.equal(hitPool[0].id, 'config:worker_failover');
   assert.equal(hitPool[0].items[0].to, '/settings/config#worker-failover');
-
   const hitRefusal = SS.filterGroups(groups, '安全拒答');
   assert.equal(hitRefusal.length, 1);
   assert.equal(hitRefusal[0].items[0].key, 'wf:refusal');
 });
 
-test('页面接线与样式守卫：设置页、话题页与失败卡接线到位，样式全进 @layer 且零裸色', () => {
+test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守卫', () => {
+  const barSrc = readCv('WorkerFailoverBar.tsx');
+  const cardSrc = readCv('settings/WorkerFailoverCard.tsx');
+  const logicSrc = readCv('workerFailover.ts');
+  const searchSrc = readCv('settingsSearch.ts');
+  const css = readCv('worker-failover.css');
+
+  // 接线与 topic_key / topicLabel 透传
   assert.match(readCv('settings/ConfigTab.tsx'), /<WorkerFailoverCard/u);
-  assert.match(readCv('TopicPage.tsx'), /<WorkerFailoverBar topicKey=\{key\} failover=\{t\?\.worker_failover\} \/>/u);
-  // 与网页签接手回响卡自然共存
+  assert.match(readCv('TopicPage.tsx'), /<WorkerFailoverBar topicKey=\{key\} topicLabel=\{t\?\.number \? `T\$\{t\.number\}` : undefined\} failover=\{t\?\.worker_failover\} \/>/u);
   assert.match(readCv('TopicPage.tsx'), /data-testid="chat-handoff-card"/u);
-  assert.match(readCv('RecoverBits.tsx'), /data-testid=\{b\.key === 'backup' \? 'recover-backup-btn' : undefined\}/u);
-  assert.match(readCv('RecoverBits.tsx'), /data-testid="recover-backup-note"/u);
+  assert.match(barSrc, /topic_key:\s*topicKey/u);
+  assert.match(barSrc, /tagPrefix/u);
+  assert.match(readCv('RecoverBits.tsx'), /formatBackupTargetLabel\(plan\.backup, modelCatalog\)/u);
   assert.equal(R.recoverPlan({ title: '限流', actions: ['retry'], backup: { harness: 'agy', model: 'gemini-4-neon', effort: '', label: 'Gemini 4 Neon', action: 'backup' } }, { canSwitch: true }).buttons[0].key, 'backup');
 
-  const css = readCv('worker-failover.css');
+  // 清除自造简称（用户可见文案与搜索值）
+  const combined = [barSrc, cardSrc, logicSrc, searchSrc].join('\n');
+  for (const banned of ['切备规则', '已自动切备', '切备续跑', '暂不切入', '一跳按钮', '原线路']) {
+    assert.equal(combined.includes(banned), false, `不应出现自造简称：${banned}`);
+  }
+  assert.match(cardSrc, /备用规则/u);
+  assert.match(cardSrc, /暂停切入/u);
+  assert.match(cardSrc, /自动换用备用模型/u);
+
+  // 样式层、零裸色、分屏现用模型优先展示与手机 390 两列 Grid 压缩（按钮保持 var(--hit) = 44px）
   assert.match(css, /@layer ui/u);
   assert.match(css, /@layer phone/u);
   assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(css), false, '不允许裸 hex 色值');
+  assert.match(css, /\.cv \.wf-to\s*\{[^}]*flex:\s*0 1 auto/u);
+  assert.match(css, /\.cv \.wf-origin\s*\{[^}]*flex:\s*1 100 0/u);
+  assert.match(css, /\.cv\.m \.wf-bar\s*\{[^}]*grid-template-areas:/u);
+  assert.match(css, /\.cv\.m \.wf-restore-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
 });

@@ -1,4 +1,4 @@
-/** 设置页「模型」页签的「干活话题备用池」区块：开关、安全拒答自动交接、最多 2 条规则增删改与当前冷却线路提示。 */
+/** 设置页「模型」页签的「干活话题备用池」区块：开关、安全拒答自动交接、最多 2 条备用规则增删改与当前冷却线路提示。 */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
@@ -16,10 +16,11 @@ import {
   catalogEffortsFor,
   catalogModelsFor,
   formatRuleSide,
+  normalizeWorkerEffort,
   pickDefaultRuleDraft,
   validateWorkerRuleDraft,
-  validateWorkerRules,
   workerKindsOf,
+  workerRuleIssue,
   workerRulesPayload,
   workerSwitchPayload,
   type CatalogModelChoice,
@@ -84,12 +85,24 @@ export const WorkerFailoverCard: React.FC<{
     prevRulesPhase.current = rulesPhase;
   }, [rulesPhase]);
 
-  const restingItems: RestingRouteView[] = useMemo(() => activeRestingRoutes(wf.resting, now), [wf.resting, now]);
+  const restingItems: RestingRouteView[] = useMemo(() => activeRestingRoutes(wf.resting, now, catalog), [wf.resting, now, catalog]);
 
-  const harnessItems = useMemo(
+  const baseHarnessItems = useMemo(
     () => catalog.map((h: ModelCatalogHarness) => ({ value: h.harness, label: h.label || h.harness })),
     [catalog],
   );
+  const fromHarnessItems = useMemo(() => {
+    if (draft?.from.harness && !baseHarnessItems.some((x) => x.value === draft.from.harness)) {
+      return [...baseHarnessItems, { value: draft.from.harness, label: `${draft.from.harness}（未启用）` }];
+    }
+    return baseHarnessItems;
+  }, [baseHarnessItems, draft?.from.harness]);
+  const toHarnessItems = useMemo(() => {
+    if (draft?.to.harness && !baseHarnessItems.some((x) => x.value === draft.to.harness)) {
+      return [...baseHarnessItems, { value: draft.to.harness, label: `${draft.to.harness}（未启用）` }];
+    }
+    return baseHarnessItems;
+  }, [baseHarnessItems, draft?.to.harness]);
 
   const fromModels: CatalogModelChoice[] = useMemo(
     () => (draft ? catalogModelsFor(catalog, draft.from.harness) : []),
@@ -124,12 +137,13 @@ export const WorkerFailoverCard: React.FC<{
   }, [toModels, draft?.to.model]);
 
   const toEffortItems = useMemo(() => {
+    const normalized: string = normalizeWorkerEffort(draft?.to.effort);
     const base = [
       { value: DEFAULT_EFFORT_SENTINEL, label: '模型默认' },
       ...toEfforts.map((e) => ({ value: e.value, label: e.label || e.value })),
     ];
-    if (draft?.to.effort && !base.some((x) => x.value === draft.to.effort)) {
-      base.push({ value: draft.to.effort, label: draft.to.effort });
+    if (normalized && !base.some((x) => x.value === normalized)) {
+      base.push({ value: normalized, label: normalized });
     }
     return base;
   }, [toEfforts, draft?.to.effort]);
@@ -160,7 +174,11 @@ export const WorkerFailoverCard: React.FC<{
     setEditIndex(idx);
     setDraft({
       from: { harness: target.from.harness, model: target.from.model },
-      to: { harness: target.to.harness, model: target.to.model, effort: target.to.effort },
+      to: {
+        harness: target.to.harness,
+        model: target.to.model,
+        effort: normalizeWorkerEffort(target.to.effort),
+      },
     });
     setFormErr('');
   };
@@ -181,17 +199,25 @@ export const WorkerFailoverCard: React.FC<{
   const onSaveDraft = (): void => {
     if (!draft || rulesBusy) return;
     const activeIndex: number | null = editIndex !== null && editIndex >= 0 ? editIndex : null;
-    const err: string | null = validateWorkerRuleDraft(draft, rules, catalog, { editIndex: activeIndex, maxRules });
+    const normalizedDraft: WorkerFailoverRule = {
+      from: { harness: draft.from.harness.trim(), model: draft.from.model.trim() },
+      to: {
+        harness: draft.to.harness.trim(),
+        model: draft.to.model.trim(),
+        effort: normalizeWorkerEffort(draft.to.effort),
+      },
+    };
+    // 仅校验当前正在编辑/新增的这一条，不因其他已存旧规则的原 Harness 停用而挡住保存
+    const err: string | null = validateWorkerRuleDraft(normalizedDraft, rules, catalog, { editIndex: activeIndex, maxRules });
     if (err) {
       setFormErr(err);
       return;
     }
     const next: WorkerFailoverRule[] = activeIndex !== null
-      ? rules.map((r: WorkerFailoverRule, i: number) => (i === activeIndex ? draft : r))
-      : [...rules, draft];
-    const listErr: string | null = validateWorkerRules(next, catalog, maxRules);
-    if (listErr) {
-      setFormErr(listErr);
+      ? rules.map((r: WorkerFailoverRule, i: number) => (i === activeIndex ? normalizedDraft : r))
+      : [...rules, normalizedDraft];
+    if (next.length > maxRules) {
+      setFormErr(`最多配置 ${maxRules} 条备用规则`);
       return;
     }
     setFormErr('');
@@ -220,8 +246,9 @@ export const WorkerFailoverCard: React.FC<{
     if (!draft || !nextHarness) return;
     const models = catalogModelsFor(catalog, nextHarness);
     const firstModel = models[0];
-    const keepEffort: string = firstModel && firstModel.efforts.some((e) => e.value === draft.to.effort)
-      ? draft.to.effort
+    const normEffort: string = normalizeWorkerEffort(draft.to.effort);
+    const keepEffort: string = firstModel && normEffort && firstModel.efforts.some((e) => e.value === normEffort)
+      ? normEffort
       : '';
     setFormErr('');
     setDraft({
@@ -233,7 +260,8 @@ export const WorkerFailoverCard: React.FC<{
   const updateToModel = (nextModel: string | null): void => {
     if (!draft || !nextModel) return;
     const efforts = catalogEffortsFor(catalog, draft.to.harness, nextModel);
-    const keepEffort: string = efforts.some((e) => e.value === draft.to.effort) ? draft.to.effort : '';
+    const normEffort: string = normalizeWorkerEffort(draft.to.effort);
+    const keepEffort: string = normEffort && efforts.some((e) => e.value === normEffort) ? normEffort : '';
     setFormErr('');
     setDraft({
       ...draft,
@@ -246,15 +274,22 @@ export const WorkerFailoverCard: React.FC<{
     setFormErr('');
     setDraft({
       ...draft,
-      to: { ...draft.to, effort: nextEffort === DEFAULT_EFFORT_SENTINEL ? '' : nextEffort },
+      to: {
+        ...draft.to,
+        effort: nextEffort === DEFAULT_EFFORT_SENTINEL ? '' : normalizeWorkerEffort(nextEffort),
+      },
     });
   };
+
+  const emptyHint: string = shownRefusal
+    ? '还没有备用规则。添加一条“原模型 → 备用模型”规则（例如 Claude Code → Gemini 4 Neon），遇到限流、额度用完、上游连续出错或安全拒答时即可自动换用备用模型。'
+    : '还没有备用规则。添加一条“原模型 → 备用模型”规则（例如 Claude Code → Gemini 4 Neon），遇到限流、额度用完或上游连续出错时即可自动换用备用模型；安全拒答时会在停住卡提供「用备用模型接着做」主按钮。';
 
   return (
     <section className="st-sec wf-sec" id="worker-failover" ref={secRef} data-testid="settings-worker-failover">
       <h3 className="st-h">{wf.title || '干活话题备用池'}</h3>
       <p className="st-lead">
-        {wf.note || '默认关闭；普通话题撞限流、额度用完或上游连续出错时按规则切到备用模型并携带交接摘要接着做，同一轮最多自动切一次。'}
+        {wf.note || '默认关闭；普通话题撞限流、额度用完或上游连续出错时按规则自动换用备用模型并携带交接摘要接着做，同一轮最多自动换一次。'}
       </p>
       <div className="st-list st-card">
         <Item
@@ -288,7 +323,7 @@ export const WorkerFailoverCard: React.FC<{
         <div className="wf-rules-block">
           <div className="wf-rules-head">
             <div className="wf-rules-title-row">
-              <span className="wf-rules-title">切备规则</span>
+              <span className="wf-rules-title">备用规则</span>
               <span className="wf-rules-count" data-testid="wf-rules-count">
                 {rules.length}/{maxRules}
               </span>
@@ -322,45 +357,59 @@ export const WorkerFailoverCard: React.FC<{
 
           {rules.length === 0 && editIndex === null ? (
             <div className="wf-empty" data-testid="wf-rules-empty">
-              还没有备用规则。添加一条“原线路 → 备用模型”规则（例如 Claude Code → Gemini 4 Neon），遇到限流、额度用完或安全拒答时即可切备续跑。
+              {emptyHint}
             </div>
           ) : null}
 
           {rules.length > 0 ? (
             <div className="wf-rule-list" data-testid="wf-rule-list">
-              {rules.map((rule: WorkerFailoverRule, idx: number) => (
-                <div key={`${rule.from.harness}:${rule.from.model}->${rule.to.harness}:${rule.to.model}:${idx}`} className="wf-rule-row" data-testid={`wf-rule-${idx}`}>
-                  <div className="wf-rule-route">
-                    <span className="wf-route-node">{formatRuleSide(rule.from, catalog, true)}</span>
-                    <ArrowRight size={14} className="wf-arrow" aria-hidden="true" />
-                    <span className="wf-route-node is-to">{formatRuleSide(rule.to, catalog, false)}</span>
+              {rules.map((rule: WorkerFailoverRule, idx: number) => {
+                const issue: string | null = workerRuleIssue(rule, catalog);
+                return (
+                  <div
+                    key={`${rule.from.harness}:${rule.from.model}->${rule.to.harness}:${rule.to.model}:${idx}`}
+                    className={`wf-rule-row${issue ? ' has-issue' : ''}`}
+                    data-testid={`wf-rule-${idx}`}
+                  >
+                    <div className="wf-rule-main">
+                      <div className="wf-rule-route">
+                        <span className="wf-route-node">{formatRuleSide(rule.from, catalog, true)}</span>
+                        <ArrowRight size={14} className="wf-arrow" aria-hidden="true" />
+                        <span className="wf-route-node is-to">{formatRuleSide(rule.to, catalog, false)}</span>
+                      </div>
+                      <div className="wf-rule-acts">
+                        <Button
+                          type="button"
+                          variant="quiet"
+                          size="sm"
+                          disabled={rulesBusy || !catalog.length}
+                          data-testid={`wf-rule-edit-${idx}`}
+                          onClick={() => openEdit(idx)}
+                        >
+                          <Pencil aria-hidden="true" />
+                          <span>编辑</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="quiet"
+                          size="sm"
+                          disabled={rulesBusy}
+                          data-testid={`wf-rule-del-${idx}`}
+                          onClick={() => onDeleteRule(idx)}
+                        >
+                          <Trash2 aria-hidden="true" />
+                          <span>删除</span>
+                        </Button>
+                      </div>
+                    </div>
+                    {issue ? (
+                      <div className="wf-rule-issue" role="note" data-testid={`wf-rule-issue-${idx}`}>
+                        {issue}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="wf-rule-acts">
-                    <Button
-                      type="button"
-                      variant="quiet"
-                      size="sm"
-                      disabled={rulesBusy || !catalog.length}
-                      data-testid={`wf-rule-edit-${idx}`}
-                      onClick={() => openEdit(idx)}
-                    >
-                      <Pencil aria-hidden="true" />
-                      <span>编辑</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="quiet"
-                      size="sm"
-                      disabled={rulesBusy}
-                      data-testid={`wf-rule-del-${idx}`}
-                      onClick={() => onDeleteRule(idx)}
-                    >
-                      <Trash2 aria-hidden="true" />
-                      <span>删除</span>
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
 
@@ -369,13 +418,13 @@ export const WorkerFailoverCard: React.FC<{
               <div className="wf-editor-head">{editIndex >= 0 ? `编辑第 ${editIndex + 1} 条规则` : '添加备用规则'}</div>
               <div className="wf-editor-groups">
                 <div className="wf-editor-group">
-                  <div className="wf-group-lbl">原线路（受限时触发）</div>
+                  <div className="wf-group-lbl">原模型（受限时触发）</div>
                   <div className="wf-field">
                     <span className="wf-field-lbl">原 Harness</span>
-                    <Select value={draft.from.harness} onValueChange={updateFromHarness} items={harnessItems}>
+                    <Select value={draft.from.harness} onValueChange={updateFromHarness} items={fromHarnessItems}>
                       <SelectTrigger className="wf-select-trigger" aria-label="原 Harness" data-testid="wf-from-harness" placeholder="选择 Harness" />
                       <SelectContent>
-                        {harnessItems.map((h) => (
+                        {fromHarnessItems.map((h) => (
                           <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -399,13 +448,13 @@ export const WorkerFailoverCard: React.FC<{
                 </div>
 
                 <div className="wf-editor-group">
-                  <div className="wf-group-lbl">备用模型（切往目标）</div>
+                  <div className="wf-group-lbl">备用模型（换用的目标）</div>
                   <div className="wf-field">
                     <span className="wf-field-lbl">备用 Harness</span>
-                    <Select value={draft.to.harness} onValueChange={updateToHarness} items={harnessItems}>
+                    <Select value={draft.to.harness} onValueChange={updateToHarness} items={toHarnessItems}>
                       <SelectTrigger className="wf-select-trigger" aria-label="备用 Harness" data-testid="wf-to-harness" placeholder="选择 Harness" />
                       <SelectContent>
-                        {harnessItems.map((h) => (
+                        {toHarnessItems.map((h) => (
                           <SelectItem key={h.value} value={h.value}>{h.label}</SelectItem>
                         ))}
                       </SelectContent>
@@ -425,7 +474,7 @@ export const WorkerFailoverCard: React.FC<{
                   <div className="wf-field">
                     <span className="wf-field-lbl">思考预算</span>
                     <Select
-                      value={draft.to.effort || DEFAULT_EFFORT_SENTINEL}
+                      value={normalizeWorkerEffort(draft.to.effort) || DEFAULT_EFFORT_SENTINEL}
                       onValueChange={updateToEffort}
                       items={toEffortItems}
                     >
@@ -464,7 +513,7 @@ export const WorkerFailoverCard: React.FC<{
           <div className="wf-resting" role="status" data-testid="wf-resting-list">
             <div className="wf-resting-head">
               <i className="wf-dot" aria-hidden="true" />
-              <span>当前冷却中（{restingItems.length} 条线路暂不切入）</span>
+              <span>当前冷却中（{restingItems.length} 条线路暂停切入）</span>
             </div>
             <div className="wf-resting-list">
               {restingItems.map((item: RestingRouteView) => (

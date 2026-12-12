@@ -41,14 +41,16 @@ export function leftWords(resetAt: number, now: number): string {
   if (!(resetAt > 0) || resetAt <= now) return '';
   const diff: number = Math.round(resetAt - now);
   if (diff < 60) return '剩不到 1 分钟';
-  if (diff < 3600) return `剩约 ${Math.max(1, Math.round(diff / 60))} 分钟`;
-  if (diff < 86400) {
-    const h: number = Math.floor(diff / 3600);
-    const m: number = Math.round((diff % 3600) / 60);
+  const totalMin: number = Math.round(diff / 60);
+  if (totalMin < 60) return `剩约 ${totalMin} 分钟`;
+  if (totalMin < 24 * 60) {
+    const h: number = Math.floor(totalMin / 60);
+    const m: number = totalMin % 60;
     return m > 0 ? `剩约 ${h} 小时 ${m} 分` : `剩约 ${h} 小时`;
   }
-  const d: number = Math.floor(diff / 86400);
-  const h: number = Math.round((diff % 86400) / 3600);
+  const totalHours: number = Math.round(diff / 3600);
+  const d: number = Math.floor(totalHours / 24);
+  const h: number = totalHours % 24;
   return h > 0 ? `剩约 ${d} 天 ${h} 小时` : `剩约 ${d} 天`;
 }
 

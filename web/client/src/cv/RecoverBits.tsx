@@ -1,10 +1,10 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import { ArrowRightLeft, ChevronDown, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
-import type { FailureButton, SnapshotTopic, TurnFailure } from '@shared/api.interface';
+import type { FailureButton, ModelCatalogHarness, SnapshotTopic, TurnFailure } from '@shared/api.interface';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { boardOn } from './lib';
-import { formatModelSentence } from './modelName';
+import { formatBackupTargetLabel } from './workerFailover';
 import { usePaneNavigate } from './PaneContext';
 import { useTick } from './ui';
 import { autoRetryWords, foldButtons, recoverPayload, recoverPlan, resolveRecoverAction, type RecoverButton, type RecoverPlan } from './recover';
@@ -96,7 +96,12 @@ export const RecoverActions: React.FC<{
   );
   const nav = usePaneNavigate();
   const { data: snap } = useSnapshot();
-  const feishu: string = useSettings().data?.data?.feishu ?? '';
+  const { data: settingsRes } = useSettings();
+  const feishu: string = settingsRes?.data?.feishu ?? '';
+  const cfgPage = settingsRes?.data?.config;
+  const modelCatalog: readonly ModelCatalogHarness[] = cfgPage && !('error' in cfgPage) && Array.isArray(cfgPage.model_catalog)
+    ? cfgPage.model_catalog
+    : [];
   const now: number = useTick(15000);
   const butlerTopic: boolean = isButler ?? (snap?.topics.find((t: SnapshotTopic) => t.key === topicKey)?.kind === 'butler');
   const plan: RecoverPlan = recoverPlan(failure, { canSwitch: canSwitch ?? true, isButler: butlerTopic });
@@ -148,9 +153,7 @@ export const RecoverActions: React.FC<{
   };
   const shown: RecoverButton[] = plan.buttons.filter((b: RecoverButton) => b.how !== 'recover' || !!recoverPayload(jobId, b.key) || !!noJob);
   const autoLine: string = plan.auto ? autoRetryWords(plan.auto, now, failure.title) : '';
-  const backupTarget: string = plan.backup
-    ? formatModelSentence(plan.backup.label || `${plan.backup.harness} · ${plan.backup.model}`)
-    : '';
+  const backupTarget: string = plan.backup ? formatBackupTargetLabel(plan.backup, modelCatalog) : '';
   const backupShown: boolean = !done && Boolean(backupTarget) && shown.some((b: RecoverButton) => b.key === 'backup');
   const icon = (b: RecoverButton): React.ReactNode => (
     b.primary && b.key === 'backup'

@@ -22,7 +22,7 @@ export interface RecoverButton {
   key: FailureButton;
   label: string;
   how: FailureHow;
-  /** 实心主按钮；一块最多一个；有备用池一跳建议时归 backup，否则排着自动重试时没有 */
+  /** 实心主按钮；一块最多一个；有备用池建议时归 backup，否则排着自动重试时没有 */
   primary: boolean;
 }
 
@@ -30,7 +30,7 @@ export interface RecoverPlan {
   buttons: RecoverButton[];
   /** 排着的自动重试（没有 backup 时上面没有主按钮） */
   auto: TurnAutoRetry | null;
-  /** 干活话题备用池给这一轮的一跳切备建议（有它时将 backup 排在最前作为主按钮） */
+  /** 干活话题备用池给这一轮的备用模型建议（有它时将 backup 排在最前作为主按钮） */
   backup: TurnFailureBackup | null;
 }
 

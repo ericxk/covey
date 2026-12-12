@@ -403,12 +403,18 @@ export function ownerSendActShape(
   return { draft_id: draftId, action: 'send', digest };
 }
 
-/** settings 发件的 what 和各自的字段 */
-export function checkSettings(payload: Record<string, unknown>): void {
+/** settings 发件的 what 和各自的字段；针对单个话题的设置操作（如切回原模型）允许附带 topic_key 以触发后端即时重推 */
+export function checkSettings(payload: Record<string, unknown>, topicKey = ''): void {
   const what: string = str(payload.what);
   // 敏感词脱敏已下线（T947）：下线前画的旧页面还会发这两种
   if (what === 'redaction' || what === 'terms') throw new BadRequestException('敏感词脱敏已下线，这次没有改任何设置');
   if (!(SETTINGS_WHATS as readonly string[]).includes(what)) throw new BadRequestException('settings 的 what 不合法');
+  if (topicKey) {
+    if (!isId(topicKey)) throw new BadRequestException('settings 的 topic_key 不合法');
+    if (what === 'row' && str(payload.kind) === 'bridge_worker_backup_restore' && str(payload.option) !== topicKey) {
+      throw new BadRequestException('bridge_worker_backup_restore 的 topic_key 要与 option 一致');
+    }
+  }
   if (what === 'row') {
     if (!str(payload.kind)) throw new BadRequestException('row 要 kind');
     if (typeof payload.option !== 'string') throw new BadRequestException('row 要 option（可为空串）');
@@ -501,7 +507,7 @@ function checkTargetJobId(kind: string, payload: Record<string, unknown>): void 
 
 export function checkOutbox(kind: string, payload: Record<string, unknown>, req: OutboxRequest): void {
   if (kind === 'settings') {
-    checkSettings(payload);
+    checkSettings(payload, str(req.topic_key));
     return;
   }
   if (kind === 'memory_edit') {

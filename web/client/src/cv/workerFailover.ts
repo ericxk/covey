@@ -1,4 +1,4 @@
-/** 干活话题备用池前端纯逻辑：规则校验、模型目录展开、载荷构造、冷却线路与话题切备文案。单测在 scripts/worker-failover.test.mjs。 */
+/** 干活话题备用池前端纯逻辑：规则校验、模型目录展开、保留供应商前缀的路由展示、载荷构造、冷却列表与话题提示条文案。单测在 scripts/worker-failover.test.mjs。 */
 import type {
   ModelCatalogEffort,
   ModelCatalogHarness,
@@ -6,11 +6,12 @@ import type {
   ModelCatalogProvider,
   SettingsWorkerFailover,
   TopicWorkerFailover,
+  TurnFailureBackup,
   WorkerFailoverKinds,
   WorkerFailoverResting,
   WorkerFailoverRule,
 } from '@shared/api.interface';
-import { formatModelName, formatModelSentence } from './modelName';
+import { formatModelName } from './modelName';
 import { leftWords, whenWords } from './quota';
 
 export const DEFAULT_WORKER_FAILOVER_KINDS: WorkerFailoverKinds = {
@@ -29,6 +30,8 @@ export const WORKER_REASON_LABELS: Readonly<Record<string, string>> = {
   policy: '安全拒答',
   policy_refusal: '安全拒答',
 };
+
+const TRAILING_EFFORT_RE = /^(.+?)(（[^）]+）)$/u;
 
 export interface CatalogModelChoice {
   id: string;
@@ -53,53 +56,59 @@ export interface TopicFailoverSummary {
   fromLabel: string;
   toLabel: string;
   reasonLabel: string;
+  currentText: string;
+  originText: string;
   summary: string;
   fullTitle: string;
 }
 
-/** 切备原因文案：优先用后端推来的 reason_words，缺省按错因码兜底 */
+/** 归一思考预算：后端对无档位模型只认空串表示“模型默认”，不认 "default" */
+export function normalizeWorkerEffort(effort: string | null | undefined): string {
+  const clean: string = String(effort ?? '').trim();
+  return clean.toLowerCase() === 'default' ? '' : clean;
+}
+
+/** 过滤模型目录中的占位预算 "default"（下拉已有“模型默认”空项） */
+function filterRealEfforts(efforts: readonly ModelCatalogEffort[] | undefined): ModelCatalogEffort[] {
+  if (!Array.isArray(efforts) || !efforts.length) return [];
+  return efforts.filter((e: ModelCatalogEffort) => normalizeWorkerEffort(e.value).length > 0);
+}
+
+/** 格式化单段模型名但保留供应商路由前缀（如 flux/claude-opus-5-5 → flux/Opus 5.5） */
+function formatRouteSegment(segment: string): string {
+  const trimmed: string = segment.trim();
+  if (!trimmed) return '';
+  const effortMatch = TRAILING_EFFORT_RE.exec(trimmed);
+  const body: string = effortMatch ? effortMatch[1].trim() : trimmed;
+  const suffix: string = effortMatch ? effortMatch[2] : '';
+  const slash: number = body.lastIndexOf('/');
+  if (slash > 0 && slash < body.length - 1) {
+    const prefix: string = body.slice(0, slash + 1);
+    const tail: string = body.slice(slash + 1);
+    const niceTail: string = formatModelName(tail) || tail;
+    return `${prefix}${niceTail}${suffix}`;
+  }
+  const niceBody: string = formatModelName(body) || body;
+  return `${niceBody}${suffix}`;
+}
+
+/** 格式化含 " · " 的整句模型名，保留每段里的供应商路由前缀（不走会剥掉 "/" 的 formatModelSentence） */
+export function formatRouteText(raw: string | null | undefined): string {
+  const s: string = String(raw ?? '').trim();
+  if (!s) return '';
+  if (!s.includes('·')) return formatRouteSegment(s);
+  return s
+    .split(/\s*·\s*/u)
+    .map((part: string, idx: number) => (idx === 0 ? part.trim() : formatRouteSegment(part)))
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** 切到备用模型的原因文案：优先用后端推来的 reason_words，缺省按错因码兜底 */
 export function workerReasonWords(code: string, provided?: string): string {
   const clean: string = (provided ?? '').trim();
   if (clean) return clean;
   return WORKER_REASON_LABELS[code] ?? '线路受限';
-}
-
-/** 话题顶栏切备提示条文案：原模型、切备原因与当前备用模型 */
-export function formatTopicFailoverBar(failover: TopicWorkerFailover): TopicFailoverSummary {
-  const fromRaw: string = failover.from.label || (failover.from.model ? `${failover.from.harness} · ${failover.from.model}` : failover.from.harness);
-  const toRaw: string = failover.to.label || (failover.to.model ? `${failover.to.harness} · ${failover.to.model}` : failover.to.harness);
-  const fromLabel: string = formatModelSentence(fromRaw);
-  const toLabel: string = formatModelSentence(toRaw);
-  const reasonLabel: string = workerReasonWords(failover.reason, failover.reason_words);
-  const lead: string = failover.auto ? '已自动切备' : '已切备用';
-  const summary = `原 ${fromLabel} 因${reasonLabel} → 现用 ${toLabel}`;
-  const fullTitle = `${lead} · ${summary}`;
-  return { lead, fromLabel, toLabel, reasonLabel, summary, fullTitle };
-}
-
-/** 开关写操作载荷（启用总开关或遇到安全拒答自动交接） */
-export function workerSwitchPayload(kind: string, on: boolean): { what: 'row'; kind: string; option: 'on' | 'off' } {
-  return { what: 'row', kind, option: on ? 'on' : 'off' };
-}
-
-/** 整份规则列表替换载荷（去除前端展示用 label，仅传协议字段） */
-export function workerRulesPayload(
-  rules: readonly WorkerFailoverRule[],
-  kind: string = DEFAULT_WORKER_FAILOVER_KINDS.rules,
-): { what: 'row'; kind: string; option: string } {
-  const wire = rules.map((r: WorkerFailoverRule) => ({
-    from: { harness: r.from.harness.trim(), model: r.from.model.trim() },
-    to: { harness: r.to.harness.trim(), model: r.to.model.trim(), effort: r.to.effort.trim() },
-  }));
-  return { what: 'row', kind, option: JSON.stringify(wire) };
-}
-
-/** 话题一键切回原模型载荷 */
-export function workerRestorePayload(
-  topicKey: string,
-  kind: string = DEFAULT_WORKER_FAILOVER_KINDS.restore,
-): { what: 'row'; kind: string; option: string } {
-  return { what: 'row', kind, option: topicKey };
 }
 
 /** 将同一 Harness 下各供应商的模型展开成扁平可选列表，多供应商时附带供应商前缀区分同名模型 */
@@ -120,38 +129,122 @@ export function catalogModelsFor(catalog: readonly ModelCatalogHarness[], harnes
         label: needProv ? `${p.label} · ${nice}` : nice,
         providerId: p.id,
         providerLabel: p.label,
-        efforts: m.efforts ?? [],
-        defaultEffort: m.default_effort ?? '',
+        efforts: filterRealEfforts(m.efforts),
+        defaultEffort: normalizeWorkerEffort(m.default_effort),
       });
     }
   }
   return out;
 }
 
-/** 查找某个 Harness 下指定模型支持的思考预算列表 */
+/** 查找某个 Harness 下指定模型支持的思考预算列表（已滤除 default 占位项） */
 export function catalogEffortsFor(catalog: readonly ModelCatalogHarness[], harness: string, modelId: string): readonly ModelCatalogEffort[] {
   if (!harness || !modelId) return [];
   return catalogModelsFor(catalog, harness).find((m: CatalogModelChoice) => m.id === modelId)?.efforts ?? [];
 }
 
-/** 规则一侧的展示名：优先用后端 label，否则结合模型目录拼可读名称 */
+/** 统一格式化路由展示名：有目录且命中时沿用编辑器多供应商命名（如“自带 · Opus 5.5 / Flux · Opus 5.5”），未命中时保留 flux/ 等供应商前缀 */
+export function formatWorkerRoute(
+  route: { harness: string; model?: string; effort?: string; label?: string },
+  catalog: readonly ModelCatalogHarness[] = [],
+  options: { isSource?: boolean } = {},
+): string {
+  const isSource: boolean = Boolean(options.isSource);
+  const harness: string = (route.harness ?? '').trim();
+  const model: string = (route.model ?? '').trim();
+  const effort: string = isSource ? '' : normalizeWorkerEffort(route.effort);
+  const effortSuffix: string = effort ? `（${effort}）` : '';
+
+  const h: ModelCatalogHarness | undefined = catalog.find((x: ModelCatalogHarness) => x.harness === harness);
+  const hLabel: string = h?.label || harness;
+
+  if (!model) {
+    if (isSource) {
+      if (h?.label) return `${h.label} · 全部模型`;
+      const raw: string = formatRouteText(route.label);
+      if (raw) return raw.includes('全部模型') ? raw : `${raw} · 全部模型`;
+      return hLabel ? `${hLabel} · 全部模型` : '全部模型';
+    }
+    return formatRouteText(route.label) || hLabel;
+  }
+
+  if (catalog.length > 0 && harness) {
+    const matched: CatalogModelChoice | undefined = catalogModelsFor(catalog, harness).find((m: CatalogModelChoice) => m.id === model);
+    if (matched) {
+      return `${hLabel} · ${matched.label}${effortSuffix}`;
+    }
+  }
+
+  const rawLabel: string = formatRouteText(route.label);
+  if (rawLabel) {
+    if (effortSuffix && !TRAILING_EFFORT_RE.test(rawLabel)) return `${rawLabel}${effortSuffix}`;
+    return rawLabel;
+  }
+
+  const mLabel: string = formatRouteSegment(model);
+  return hLabel ? `${hLabel} · ${mLabel}${effortSuffix}` : `${mLabel}${effortSuffix}`;
+}
+
+/** 话题顶栏备用模型提示条文案：把“现用模型”置于前段优先展示，原模型与原因用全角逗号衔接不留多余空格 */
+export function formatTopicFailoverBar(
+  failover: TopicWorkerFailover,
+  catalog: readonly ModelCatalogHarness[] = [],
+): TopicFailoverSummary {
+  const fromLabel: string = formatWorkerRoute(failover.from, catalog);
+  const toLabel: string = formatWorkerRoute(failover.to, catalog);
+  const reasonLabel: string = workerReasonWords(failover.reason, failover.reason_words);
+  const lead = '已切到备用模型';
+  const currentText = `现用 ${toLabel}`;
+  const originText = `原 ${fromLabel}，因${reasonLabel}`;
+  const summary = `${currentText} · ${originText}`;
+  const fullTitle = `${failover.auto ? '已自动切到备用模型' : '已切到备用模型'}：${currentText}（${originText}）`;
+  return { lead, fromLabel, toLabel, reasonLabel, currentText, originText, summary, fullTitle };
+}
+
+/** 失败恢复区「用备用模型接着做」的目标模型展示名（区分多供应商并保留供应商路由前缀） */
+export function formatBackupTargetLabel(
+  backup: TurnFailureBackup,
+  catalog: readonly ModelCatalogHarness[] = [],
+): string {
+  return formatWorkerRoute(backup, catalog);
+}
+
+/** 开关写操作载荷（启用总开关或遇到安全拒答自动交接） */
+export function workerSwitchPayload(kind: string, on: boolean): { what: 'row'; kind: string; option: 'on' | 'off' } {
+  return { what: 'row', kind, option: on ? 'on' : 'off' };
+}
+
+/** 整份规则列表替换载荷（去除前端展示用 label，仅传协议字段，且将 default 预算归一为空串） */
+export function workerRulesPayload(
+  rules: readonly WorkerFailoverRule[],
+  kind: string = DEFAULT_WORKER_FAILOVER_KINDS.rules,
+): { what: 'row'; kind: string; option: string } {
+  const wire = rules.map((r: WorkerFailoverRule) => ({
+    from: { harness: r.from.harness.trim(), model: r.from.model.trim() },
+    to: {
+      harness: r.to.harness.trim(),
+      model: r.to.model.trim(),
+      effort: normalizeWorkerEffort(r.to.effort),
+    },
+  }));
+  return { what: 'row', kind, option: JSON.stringify(wire) };
+}
+
+/** 话题一键切回原模型载荷 */
+export function workerRestorePayload(
+  topicKey: string,
+  kind: string = DEFAULT_WORKER_FAILOVER_KINDS.restore,
+): { what: 'row'; kind: string; option: string } {
+  return { what: 'row', kind, option: topicKey };
+}
+
+/** 规则一侧的展示名：优先按模型目录多供应商格式化，未命中时保留路由前缀 */
 export function formatRuleSide(
   side: { harness: string; model: string; effort?: string; label?: string },
   catalog: readonly ModelCatalogHarness[],
   isSource: boolean,
 ): string {
-  if (side.label && side.label.trim()) {
-    const formatted: string = formatModelSentence(side.label.trim());
-    if (isSource && !side.model && !formatted.includes('全部模型')) return `${formatted} · 全部模型`;
-    return formatted;
-  }
-  const h: ModelCatalogHarness | undefined = catalog.find((x: ModelCatalogHarness) => x.harness === side.harness);
-  const hLabel: string = h?.label || side.harness;
-  if (!side.model) return isSource ? `${hLabel} · 全部模型` : hLabel;
-  const m: CatalogModelChoice | undefined = catalogModelsFor(catalog, side.harness).find((x: CatalogModelChoice) => x.id === side.model);
-  const mLabel: string = m?.label || formatModelName(side.model);
-  const effortSuffix: string = !isSource && side.effort ? `（${side.effort}）` : '';
-  return `${hLabel} · ${mLabel}${effortSuffix}`;
+  return formatWorkerRoute(side, catalog, { isSource });
 }
 
 /** 新增规则时的智能默认草稿：优先挑一个与已有规则不重源、且原/备不同的组合 */
@@ -184,7 +277,27 @@ export function pickDefaultRuleDraft(
   };
 }
 
-/** 校验单条草稿规则：同时对照已有规则与模型目录，返回中文原因或 null（通过） */
+/** 检测一条已存规则对照当前目录是否存在失效项，用于在列表行内给温和提醒（不拦其他规则编辑） */
+export function workerRuleIssue(
+  rule: WorkerFailoverRule,
+  catalog: readonly ModelCatalogHarness[],
+): string | null {
+  if (!catalog.length) return null;
+  const fh: string = rule.from.harness.trim();
+  const fm: string = rule.from.model.trim();
+  const th: string = rule.to.harness.trim();
+  const tm: string = rule.to.model.trim();
+  const te: string = normalizeWorkerEffort(rule.to.effort);
+  if (!catalog.some((h) => h.harness === fh)) return `原 Harness（${fh}）当前未启用，建议编辑或删除`;
+  if (fm && !catalogModelsFor(catalog, fh).some((m) => m.id === fm)) return `原模型（${fm}）不在可用目录里，建议编辑或删除`;
+  if (!catalog.some((h) => h.harness === th)) return `备用 Harness（${th}）当前未启用，建议编辑或删除`;
+  const dstModel = catalogModelsFor(catalog, th).find((m) => m.id === tm);
+  if (!dstModel) return `备用模型（${tm}）不在可用目录里，建议编辑或删除`;
+  if (te && !dstModel.efforts.some((e) => e.value === te)) return `备用模型不支持思考预算「${te}」，建议编辑`;
+  return null;
+}
+
+/** 校验当前正在编辑或新增的单条草稿规则：对照已有规则防重与模型目录，返回中文原因或 null（通过） */
 export function validateWorkerRuleDraft(
   draft: WorkerFailoverRule,
   existing: readonly WorkerFailoverRule[],
@@ -200,15 +313,15 @@ export function validateWorkerRuleDraft(
   const fm: string = draft.from.model.trim();
   const th: string = draft.to.harness.trim();
   const tm: string = draft.to.model.trim();
-  const te: string = draft.to.effort.trim();
-  if (!fh) return '请选择原线路的 Harness';
+  const te: string = normalizeWorkerEffort(draft.to.effort);
+  if (!fh) return '请选择原模型的 Harness';
   if (!th) return '请选择备用模型的 Harness';
   if (!tm) return '请选择备用模型';
-  if (fh === th && fm === tm) return '原线路和备用模型不能是同一个';
+  if (fh === th && fm === tm) return '原模型和备用模型不能是同一个';
   const duplicate: boolean = existing.some(
     (r: WorkerFailoverRule, idx: number) => idx !== editIndex && r.from.harness.trim() === fh && r.from.model.trim() === fm,
   );
-  if (duplicate) return '已有相同原线路的规则，请直接编辑原规则';
+  if (duplicate) return '已有相同原模型的规则，请直接编辑原规则';
   if (catalog.length > 0) {
     const srcModels = catalogModelsFor(catalog, fh);
     if (!catalog.some((h) => h.harness === fh)) return `原 Harness（${fh}）未启用`;
@@ -224,7 +337,7 @@ export function validateWorkerRuleDraft(
   return null;
 }
 
-/** 校验整份规则列表（用于提交前兜底核对上限与每条合法性） */
+/** 校验整份规则列表（用于需要整表核验上限与每条合法性的场景） */
 export function validateWorkerRules(
   rules: readonly WorkerFailoverRule[],
   catalog: readonly ModelCatalogHarness[],
@@ -238,10 +351,11 @@ export function validateWorkerRules(
   return null;
 }
 
-/** 过滤并格式化当前仍在冷却中的线路 */
+/** 过滤并格式化当前仍在冷却中的线路（保留多供应商区分与路由前缀） */
 export function activeRestingRoutes(
   resting: readonly WorkerFailoverResting[] | undefined,
   nowSec: number,
+  catalog: readonly ModelCatalogHarness[] = [],
 ): RestingRouteView[] {
   if (!Array.isArray(resting) || !resting.length) return [];
   return resting
@@ -249,7 +363,7 @@ export function activeRestingRoutes(
     .sort((a: WorkerFailoverResting, b: WorkerFailoverResting) => a.until - b.until)
     .map((r: WorkerFailoverResting) => ({
       key: `${r.harness}:${r.model}:${r.code}`,
-      label: formatModelSentence(r.label || (r.model ? `${r.harness} · ${r.model}` : r.harness)),
+      label: formatWorkerRoute(r, catalog),
       reason: workerReasonWords(r.code),
       clock: whenWords(r.until),
       left: leftWords(r.until, nowSec),
