@@ -132,13 +132,13 @@ export function firstOwnerSummary(turns: readonly TurnView[], max = 80): string 
 }
 
 /** 话题总览卡的目标正文：优先要点本质/目标，其次标题，最后从首条用户提问兜底 */
-export function topicGoal(t: Pick<SnapshotTopic, 'title' | 'gist'>, turns: readonly TurnView[] = []): string {
-  return (t.gist?.essence || t.gist?.goal || t.title || firstOwnerSummary(turns, 120)).trim();
+export function topicGoal(t: Pick<SnapshotTopic, 'title' | 'gist'> | undefined | null, turns: readonly TurnView[] = []): string {
+  return (t?.gist?.essence || t?.gist?.goal || t?.title || firstOwnerSummary(turns, 120)).trim();
 }
 
 /** 话题页头展示标题：优先标题，其次要点，最后从首条用户提问兜底 */
-export function topicDisplayTitle(t: Pick<SnapshotTopic, 'title' | 'gist'>, turns: readonly TurnView[] = []): string {
-  return (t.title || t.gist?.essence || t.gist?.goal || firstOwnerSummary(turns, 48)).trim();
+export function topicDisplayTitle(t: Pick<SnapshotTopic, 'title' | 'gist'> | undefined | null, turns: readonly TurnView[] = []): string {
+  return (t?.title || t?.gist?.essence || t?.gist?.goal || firstOwnerSummary(turns, 48)).trim();
 }
 
 /** 引用/转发内容预览：4 行且 180 字内整段直出，更长时折叠并提供完整字数 */

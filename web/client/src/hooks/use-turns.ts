@@ -120,7 +120,7 @@ export function useTurns(key: string, enabled = true) {
     staleTime: (query): number => (query.state.data?.turns.some(isRunningTurn) ? 500 : 15_000),
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
-      if (prev && prev.topic.key === key) return prev;
+      if (prev && prev.topic?.key === key) return prev;
       const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
       const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === key);
       if (!t) return undefined;

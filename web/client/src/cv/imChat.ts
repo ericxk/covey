@@ -7479,7 +7479,7 @@ export function parseImChatResourcesResult(raw: PluginWorkbenchRpcResult | undef
   return {
     items,
     hasMore: raw?.has_more === true,
-    nextCursor: asStr(raw?.next_cursor),
+    nextCursor: asStr(raw?.cursor),
     truncated: raw?.truncated === true,
     error: null,
   };

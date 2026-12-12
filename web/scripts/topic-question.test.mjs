@@ -2,6 +2,7 @@
 // 跑：npm run test:topic-question
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import * as S from '../server/modules/workbench/workbench.shapes.ts';
 import * as T from '../client/src/cv/topicText.ts';
 
@@ -57,4 +58,33 @@ test('quotePreview 短内容直出、超过 4 行或 180 字折叠并给出总�
   assert.equal(Array.from(longSingle.collapsed).length, 181);
   assert.ok(longSingle.collapsed.endsWith('…'));
   assert.equal(longSingle.total, 240);
+});
+
+test('topicGoal 与 topicDisplayTitle 在快照未命中（t 为空）时不崩溃，TopicPage 首次取回外部话题先等待快照', () => {
+  const turns = [
+    { key: 'k1', seq: 1, role: 'owner', status: 'done', body: '/agent 帮我解读一下这段说明' },
+  ];
+  assert.equal(T.topicDisplayTitle(undefined, []), '');
+  assert.equal(T.topicDisplayTitle(null, []), '');
+  assert.equal(T.topicGoal(undefined, []), '');
+  assert.equal(T.topicGoal(null, []), '');
+  assert.equal(T.topicDisplayTitle(undefined, turns), '/agent 帮我解读一下这段说明');
+  assert.equal(T.topicGoal(undefined, turns), '/agent 帮我解读一下这段说明');
+
+  const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
+  assert.match(
+    topicPageSrc,
+    /useTurns\(key,\s*hasSnapTopic \|\| !fetchWanted\(loc\.search\)\)/u,
+    'TopicPage 在 ?fetch=1 且快照尚未落地时须暂停轮次请求，避免先打 404 且抢占 snapshot 轮询',
+  );
+  assert.match(
+    topicPageSrc,
+    /const noteDisplayTitle: string = \(t \? topicDisplayTitle\(t, turns\) : ''\) \|\| '话题';/u,
+    'TopicPage 必须在进入 !t && fetchWanted 分支前保护 noteDisplayTitle 不对空 t 求解',
+  );
+  assert.match(
+    topicPageSrc,
+    /const workspace: string = data\?\.topic\?\.workspace \?\? '';/u,
+    'TopicPage 读取 data.topic.workspace 须带可选链',
+  );
 });

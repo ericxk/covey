@@ -438,7 +438,7 @@ export const Conversation: React.FC<{
     snapLive,
     fetching: tq.isFetching,
     snapTopicVer: snapTopic?.ver,
-    turnsTopicVer: ownData?.topic.ver,
+    turnsTopicVer: ownData?.topic?.ver,
     snapOpen,
     answering: answeringTokens,
   });
@@ -739,9 +739,9 @@ export const Conversation: React.FC<{
   }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, answering]);
   const leadBusy: boolean = running || queuedNow;
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
-    ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
+    ? <ConfigBar topic={topic} workspace={data?.topic?.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
     : room?.lead && !butler && isLeadTopic(topic)
-      ? <ConfigBar topic={topic} workspace={ownData?.topic.workspace ?? ''} busy={leadBusy} />
+      ? <ConfigBar topic={topic} workspace={ownData?.topic?.workspace ?? ''} busy={leadBusy} />
       : undefined;
   const nav = usePaneNavigate();
   const leadSwitch = (key: string): (() => void) | undefined => {

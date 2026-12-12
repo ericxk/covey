@@ -114,8 +114,8 @@ export function selectOwnRuntime<Turn extends Pick<TurnView, 'topic_key'> & { sy
 }): OwnRuntime<Turn> {
   if (o.activity) return { ownTurnsReady: false, ownTurns: NO_TURNS, queuedJobs: NO_QUEUED, queuedTotal: undefined };
   const live: OwnTurnsShape<Turn> | undefined = o.own.ready ? o.own.data : undefined;
-  const queuedJobs: QueuedJobView[] = (live ? live.topic.queued_jobs : o.topic?.queued_jobs) ?? NO_QUEUED;
-  const queuedTotal: number | undefined = live ? live.topic.queued_total : o.topic?.queued_total;
+  const queuedJobs: QueuedJobView[] = (live ? live.topic?.queued_jobs : o.topic?.queued_jobs) ?? NO_QUEUED;
+  const queuedTotal: number | undefined = live ? live.topic?.queued_total : o.topic?.queued_total;
   if (o.kind === 'topic') return { ownTurnsReady: o.own.ready, ownTurns: o.turns, queuedJobs, queuedTotal };
   return {
     ownTurnsReady: o.own.ready || o.roomFetched,

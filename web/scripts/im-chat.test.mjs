@@ -3363,12 +3363,24 @@ test('三批协作联动、轻 Markdown、动态撤编时限、5 页签群资源
       { msg_id: 'rm1', kind: 'image', title: '截图1', created_at: Date.UTC(2026, 11, 10) / 1000, resource_key: 'rk1' },
       { msg_id: 'rm2', kind: 'image', title: '截图2', created_at: Date.UTC(2026, 10, 2) / 1000, resource_key: 'rk2' },
     ],
-    next_cursor: 'cur_2',
+    cursor: 'cur_2',
     has_more: true,
   });
   assert.equal(resPage1.items.length, 2);
   assert.equal(resPage1.hasMore, true);
-  assert.equal(resPage1.nextCursor, 'cur_2');
+  assert.equal(resPage1.nextCursor, 'cur_2', '须对齐后端 im_chat_resources 的 cursor 字段');
+  const resWrongField = IM.parseImChatResourcesResult({
+    items: [{ msg_id: 'rm_old', kind: 'file', title: '文档.pdf', created_at: Date.UTC(2026, 11, 10) / 1000 }],
+    next_cursor: 'stale_field',
+    has_more: true,
+  });
+  assert.equal(resWrongField.nextCursor, '', '不读与后端契约脱节的 next_cursor 字段');
+  const resLastPage = IM.parseImChatResourcesResult({
+    items: [{ msg_id: 'rm_last', kind: 'link', title: '链接', url: 'https://example.invalid', created_at: Date.UTC(2026, 11, 10) / 1000 }],
+    has_more: false,
+  });
+  assert.equal(resLastPage.hasMore, false);
+  assert.equal(resLastPage.nextCursor, '');
   const dedupedRes = IM.dedupeChatResourceItems(resPage1.items, [resPage1.items[1], { ...resPage1.items[0], msgId: 'rm3', resourceKey: 'rk3' }]);
   assert.deepEqual(dedupedRes.map((x) => x.msgId), ['rm1', 'rm2', 'rm3']);
   const groups = IM.groupMediaResourcesByPeriod(resPage1.items, nowMs);
@@ -3427,10 +3439,13 @@ test('三批协作联动、轻 Markdown、动态撤编时限、5 页签群资源
   for (const tabKey of ["'messages'", "'file'", "'media'", "'doc'", "'link'"]) {
     assert.ok(searchDrawerSrc.includes(tabKey), `ImSearchDrawer 须包含页签 ${tabKey}`);
   }
+  assert.ok(searchDrawerSrc.includes('curResState.hasMore && curResState.nextCursor'), 'ImSearchDrawer 须按 hasMore + nextCursor 触发翻页按钮与自动续载');
+  assert.ok(searchDrawerSrc.includes('im-res-load-more'), 'ImSearchDrawer 须保留加载更多按钮测试锚点');
   const chatSrc = readCv('ImChatApp.tsx');
   assert.ok(chatSrc.includes('im-md-toggle'), '主输入框须提供轻 Markdown Aa 开关');
   assert.ok(chatSrc.includes('computeMessageRenderWindow'), '长会话消息流须接入轻量渲染窗口');
   assert.ok(chatSrc.includes('openInSplit'), '多选与 /agent 徽标须走右侧分屏 API');
+  assert.match(chatSrc, /return openInSplit\(target\);/u, 'openSplitTargetOrNav 须按 openInSplit 真实返回值决定是否提示已在右侧分屏');
   assert.ok(chatSrc.includes('requestTopicFetch'), '点开 /agent 话题前须先触发 topic_fetch');
   const topicPageSrc = readCv('TopicPage.tsx');
   assert.ok(topicPageSrc.includes('topic-outside-tag'), '外部直答话题页头须有轻标识');

@@ -1090,15 +1090,22 @@ export function dropOnGroupPure(state: PaneLayoutStateV2, tab: WorkTab | null, g
 }
 
 /**
- * 在旁边打开（⌥ 点击链接、⌘K 里 ⌥回车）：
- * - 已在某个分组：直接切过去并轻闪；
+ * 在旁边打开（⌥ 点击链接、⌘K 里 ⌥回车、会话多选转管家等）：
+ * - 只有一组且目标签已在组内但并非当前激活签：把已有标签拆移到右侧新组（保住当前页，不重签）；
+ * - 已在别的分组或当前就是目标签：切过去并轻闪；
  * - 已经分了几组：在聚焦分组旁边那一组打开新签；
- * - 只有一组：在右边劈出新组（看板也算一份内容，所以看着看板时 ⌥ 点开会左看板右新页）。
+ * - 只有一组且目标签未打开：在右边劈出新组（看板也算一份内容，所以看着看板时 ⌥ 点开会左看板右新页）。
  */
 export function openBesidePure(state: PaneLayoutStateV2, target: PaneTarget): PaneLayoutStateV2 {
   const tab: WorkTab | null = targetToWorkTab(target);
   const id: string = tab ? tabId(tab) : BOARD_TAB_ID;
-  if (findGroupOfTab(state, id)) return openTargetPure(state, target, { preview: false }).state;
+  const home: PaneLeaf | undefined = findGroupOfTab(state, id);
+  if (home) {
+    if (tab && leavesOf(state.root).length === 1 && home.activeTabId !== id && canSplitTo(state, tab, home.id)) {
+      return splitTabPure(state, tab, home.id, 'right');
+    }
+    return openTargetPure(state, target, { preview: false }).state;
+  }
   const beside: string | null = besideGroupId(state);
   if (beside) return openTargetPure(state, target, { groupId: beside, preview: false }).state;
   if (tab) return splitTabPure(state, tab, focusedLeafOf(state).id, 'right');

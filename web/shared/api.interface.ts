@@ -5174,6 +5174,7 @@ export interface PluginWorkbenchRpcResult {
   has_history?: boolean;
   open_url?: string;
   not_modified?: boolean;
+  cursor?: string;
   next_cursor?: string;
   has_more?: boolean;
   rev?: string;

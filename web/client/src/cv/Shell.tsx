@@ -550,15 +550,18 @@ const Shell: React.FC = () => {
     }
   }, [loc.pathname, loc.search, loc.hash, navigate]);
 
-  const onOpenInSplit = useCallback((target: PaneTarget): void => {
+  const onOpenInSplit = useCallback((target: PaneTarget): boolean => {
+    const beforeFocusedId: string = getPaneLayout().focusedGroupId;
     const wt: WorkTab | null = targetToWorkTab(target);
     if (wt) openWorkTabPermanent(wt);
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
       const res = openTargetInGroup(target);
       syncUrlFromSplit(res.state);
-      return;
+      return false;
     }
-    syncUrlFromSplit(openTargetBeside(target));
+    const next: PaneLayoutStateV2 = openTargetBeside(target);
+    syncUrlFromSplit(next);
+    return paneViewOf(next, viewportWidth) === 'split' && next.focusedGroupId !== beforeFocusedId;
   }, [syncUrlFromSplit, viewportWidth]);
 
   // 全局 Option/Alt + 点击任何站内工作链接直接分屏打开（侧栏、看板、问题卡上下文、对话内 T 号链接通用）

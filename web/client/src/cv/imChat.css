@@ -8382,6 +8382,7 @@
   }
 
   .cv .im-collab-sec {
+    flex: none;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -10034,7 +10035,8 @@
   }
 
   .cv.m .im-collab-body {
-    padding: 8px var(--sp-3) 12px;
+    max-height: min(360px, 44dvh, calc(var(--app-h, 100dvh) - 180px));
+    padding: var(--sp-2) var(--sp-3) var(--sp-4);
   }
 
   .cv.m .im-collab-fill-btn {

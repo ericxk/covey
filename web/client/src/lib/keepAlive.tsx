@@ -72,7 +72,7 @@ export interface VisiblePaneSlot {
   overlay?: React.ReactNode;
   onFocus?: () => void;
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
-  openInSplit?: (target: PaneTarget) => void;
+  openInSplit?: (target: PaneTarget) => boolean;
 }
 
 /** 冻结挡板的比较：没放开（open=false）时一律当没变，父组件重画不往里传（纯函数，单测在 scripts/sensitivity.test.mjs） */

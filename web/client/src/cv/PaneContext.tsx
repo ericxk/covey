@@ -27,8 +27,8 @@ export interface PaneContextValue {
   paneRootRef: React.RefObject<HTMLDivElement | null>;
   /** 在本窗格内导航（若提供，切路由仅更新本窗格并在聚焦时同步地址栏） */
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
-  /** 在旁边打开（Option+点击 / ⌘K 送分屏）：已在某组就切过去，已分几组就开在相邻那组，只有一组就在右边劈出新组 */
-  openInSplit?: (target: PaneTarget) => void;
+  /** 在旁边打开（Option+点击 / ⌘K 送分屏 / 会话转管家）：返回是否真的在另一侧可见分屏中打开 */
+  openInSplit?: (target: PaneTarget) => boolean;
 }
 
 const DEFAULT_REF: React.RefObject<HTMLDivElement | null> = { current: null };

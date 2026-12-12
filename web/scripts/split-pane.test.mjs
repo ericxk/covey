@@ -1790,3 +1790,47 @@ test('应用页自动收窄外侧主栏、Cmd/Ctrl+B 手动切回与 /new 分屏
   assert.match(newTopicSrc, /usePaneLocation\(/u, 'NewTopic 须读窗格隔离路由，支持分屏内带 ?project=');
   assert.match(newTopicSrc, /usePaneNavigate\(/u);
 });
+
+test('单窗格命中已有非激活标签时 openBesidePure 拆移至右侧新窗格，openInSplit 按真实分屏返回布尔值', () => {
+  const butlerTab = { type: 'butler', key: 'butler' };
+  const appTab = { type: 'app', key: 'demo/messages' };
+  const singleWithBoth = openTabPure(createInitialPaneLayout(butlerTab), appTab).state;
+  assert.deepEqual(shape(singleWithBoth), [['g1', ['butler:butler', 'app:demo/messages'], 'app:demo/messages']]);
+
+  // 单窗格内已有「管家」但当前在看聊天应用页：点转管家必须把管家拆移到右侧新窗格，左侧保住应用页且不重签
+  const splitButler = openBesidePure(singleWithBoth, { kind: 'butler' });
+  assertInvariants(splitButler);
+  assert.deepEqual(shape(splitButler), [
+    ['g1', ['app:demo/messages'], 'app:demo/messages'],
+    ['g2', ['butler:butler'], 'butler:butler'],
+  ]);
+  assert.equal(splitButler.focusedGroupId, 'g2');
+  assert.equal(allTabsOf(splitButler).length, 2, '拆移已有标签不得复制出重复标签');
+  assert.equal(paneViewOf(splitButler, 1440), 'split');
+  assert.notEqual(splitButler.focusedGroupId, singleWithBoth.focusedGroupId);
+  assert.equal(SL.isAppInSplitView('/butler', splitButler, 1440), true, '左侧保留聊天应用页时仍属应用分屏态');
+  assert.equal(SL.shouldAutoMiniSideForApp('/butler', splitButler, 1440, false), true, '左侧保留聊天应用页时主栏保持 52px 自动收窄');
+
+  // 单窗格且目标就是当前唯一激活签：不会假拆出新窗格
+  const onlyApp = createInitialPaneLayout(appTab);
+  const sameApp = openBesidePure(onlyApp, { kind: 'app', key: 'demo/messages' });
+  assertInvariants(sameApp);
+  assert.equal(leavesOf(sameApp.root).length, 1);
+  assert.equal(paneViewOf(sameApp, 1440), 'single');
+  assert.equal(sameApp.focusedGroupId, onlyApp.focusedGroupId);
+
+  // 多窗格下目标和当前页同在聚焦窗格：不强制改排用户多窗格，但焦点窗格未变化（据此不误弹「已在右侧分屏」）
+  const twoPanesSameHome = layout(split('s1', 'row', leaf('g1', [butlerTab, appTab], 'app:demo/messages'), leaf('g2', [T('t1')])), 'g1');
+  const switchedInPlace = openBesidePure(twoPanesSameHome, { kind: 'butler' });
+  assertInvariants(switchedInPlace);
+  assert.equal(switchedInPlace.focusedGroupId, 'g1');
+
+  // 源码接线守卫：openInSplit 须返回 boolean，且 Shell 依据真实分屏结果返回
+  const paneCtxSrc = read('cv/PaneContext.tsx');
+  assert.match(paneCtxSrc, /openInSplit\?:\s*\(target:\s*PaneTarget\)\s*=>\s*boolean;/u);
+  const keepAliveSrc = read('lib/keepAlive.tsx');
+  assert.match(keepAliveSrc, /openInSplit\?:\s*\(target:\s*PaneTarget\)\s*=>\s*boolean;/u);
+  const shellSrc = read('cv/Shell.tsx');
+  assert.match(shellSrc, /const onOpenInSplit = useCallback\(\(target: PaneTarget\): boolean =>/u);
+  assert.match(shellSrc, /paneViewOf\(next, viewportWidth\) === 'split' && next\.focusedGroupId !== beforeFocusedId/u);
+});

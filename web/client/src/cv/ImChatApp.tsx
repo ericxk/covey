@@ -5192,8 +5192,7 @@ export const ImChatApp: React.FC<{
   const openSplitTargetOrNav = useCallback(
     (target: PaneTarget): boolean => {
       if (canUseSplitView() && openInSplit) {
-        openInSplit(target);
-        return true;
+        return openInSplit(target);
       }
       void navigate(paneTargetPath(target));
       return false;

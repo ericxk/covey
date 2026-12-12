@@ -572,7 +572,8 @@ const TopicPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
-  const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key);
+  const hasSnapTopic: boolean = Boolean(snap?.topics.some((x: SnapshotTopic) => x.key === key));
+  const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key, hasSnapTopic || !fetchWanted(loc.search));
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
@@ -661,14 +662,14 @@ const TopicPage: React.FC = () => {
   }, [missingTopic, loc.pathname]);
   const turnsReady: boolean = !!data && !isPlaceholderData;
   const turns: TurnView[] = turnsReady ? (data?.turns ?? []) : [];
-  const noteDisplayTitle: string = topicDisplayTitle(t, turns) || '话题';
+  const noteDisplayTitle: string = (t ? topicDisplayTitle(t, turns) : '') || '话题';
   const last: TurnView | undefined = lastAgent(turns);
   const hasRunningTurn: boolean = turns.some(isRunningTurn);
   const running: boolean = turnsReady
     ? hasRunningTurn
     : resolveTopicRunning({ turnsReady: false, turns, snapTopic: t, qKeys });
   const failed: boolean = !running && isFailedTurn(last?.status);
-  const workspace: string = data?.topic.workspace ?? '';
+  const workspace: string = data?.topic?.workspace ?? '';
   const hn: string = harnessTitle(t) || '它';
   const placeholder: string = running
     ? desktop ? `补充说明，${hn}${/[A-Za-z0-9]$/u.test(hn) ? ' ' : ''}将在本轮看到` : '补充说明…'
