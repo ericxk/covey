@@ -28,7 +28,8 @@ showed the same tabs was taken out: the page is the one place the owner changes 
   pages (app/web/web_panels.py); 本周用量 as the card counts it (``usage``, the item key USAGE_KEY).
   敏感词脱敏 is retired: the page no longer draws it, and a change of its two switches (``redaction``) or its terms (``terms``) from a
   page drawn before is refused, REDACTION_RETIRED. So is the butler's 私聊顶层的消息 (v15, 每条直接开一个话题 with ``confirm``): a
-  page that still sends it is told so (cards/settings_rows.py MODE_KINDS, MODE_RETIRED).
+  page that still sends it is told so (cards/settings_rows.py MODE_KINDS, MODE_RETIRED), and 长回答 (cards/settings_rows.py
+  REPLY_DOC, REPLY_DOC_RETIRED): 新话题 no longer ends with its row.
   A row's change is app/web/web_rules.py SettingsRules ``changes`` then core/butler_settings.py ``update``, the one
   main-thread.json every reader takes; the receipt is ``saved_notice``. Only the owner: app/access.py
   ``is_owner`` of the owner the Bridge knows (the page's own check is its login).
@@ -102,7 +103,7 @@ COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works 
 NOTE_LENGTH = settings_rows.NOTE_LENGTH
 TOPIC_KEY = re.compile(r"[0-9a-f]{16,128}")  # 切回原模型's option: a topic's key, as the page's operations name it.
 EDITABLE = frozenset({settings_rows.TOPIC_HARNESS, settings_rows.TOPIC_PROVIDER, settings_rows.TOPIC_MODEL, settings_rows.TOPIC_EFFORT,
-                      settings_rows.SUBAGENTS, settings_rows.REPLY_DOC,
+                      settings_rows.SUBAGENTS,
                       settings_rows.DIGEST_TIMES, settings_rows.QUIET_HOURS, settings_rows.AUTO_UPGRADE,
                       settings_rows.NIGHT_AUTO_ADVANCE, *settings_rows.AUTONOMY_KINDS, settings_rows.WAIT_REMIND,
                       settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT, settings_rows.COMPACT,
@@ -1335,9 +1336,7 @@ class WebSettings:
         found = settings_rows.topic_settings(defaults, choices, web_rules.workspace_names(ctx.state_dir), LIMIT,
                                      panel.follows(ctx, defaults, choices, chat), LIMIT, panel.fallback(ctx, defaults, choices, chat),
                                      butler=butler.enabled())
-        # 长回答 (bot-wide, app/turns/reply_docs.py) with them: the page draws a row that is no model's as a line of its own under
-        # 新话题, its tooltip only when it takes effect (more_note is 子 Agent's).
-        return {"note": settings_rows.TOPIC_NOTE, "rows": rows_of([*found, settings_rows.reply_doc_setting(settings)])}
+        return {"note": settings_rows.TOPIC_NOTE, "rows": rows_of(found)}
 
     def butler(self, ctx, settings, choices) -> dict:
         """配置's 管家, its rows (Harness first, 压缩阈值 where it counts); the page may change
@@ -1595,6 +1594,8 @@ class WebSettings:
             raise ValueError(settings_rows.MODE_RETIRED)
         if kind in settings_rows.LEAD_KINDS:  # 专项负责人's own rows on a page drawn before T982.
             raise ValueError(settings_rows.LEAD_RETIRED)
+        if kind == settings_rows.REPLY_DOC:  # 长回答 on a page drawn before it was taken out.
+            raise ValueError(settings_rows.REPLY_DOC_RETIRED)
         if kind not in EDITABLE:
             raise ValueError(READ_ONLY)
         if not isinstance(option, str):

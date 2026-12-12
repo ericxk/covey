@@ -29,7 +29,7 @@ from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSI
 from covey.cards.launch_config import effort_choices
 from covey.core import butler, butler_settings, night_auto_advance, projects, wait_remind
 from covey.core.providers import provider_of
-from covey.core.butler_settings import FallbackChoice, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
+from covey.core.butler_settings import FallbackChoice, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import read_object
 from covey.core.workspaces import config_path
 
@@ -57,8 +57,6 @@ SAVED_BACKUP = '已保存：管家与负责人备用已更新，仅在管家和�
 # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py), a lead's too
 # with COVEY_PROJECTS=1; a turn on another Harness has none.
 WHEN_SUBAGENTS = '用 Claude Code 的话题和管家下一轮起生效'
-WHEN_REPLY_DOC = '下一条回答起生效'
-SAVED_REPLY_DOC = '已保存：下一条回答起照这个来。'
 WHEN_DIGEST_TIMES = '立即生效，按北京时间到点发早晚汇总'
 SAVED_DIGEST_TIMES = '已保存：早晚汇总时间已更新，立即生效。'
 WHEN_QUIET_HOURS = '立即生效，夜间非紧急提醒会攒到白天再发'
@@ -188,8 +186,6 @@ def takes_effect(kind):
     leads follow too with COVEY_PROJECTS=1, as saved_notice does."""
     if kind == SUBAGENTS:
         return WHEN_SUBAGENTS_ROLES if projects.enabled() else WHEN_SUBAGENTS
-    if kind == REPLY_DOC:
-        return WHEN_REPLY_DOC
     if kind == DIGEST_TIMES:
         return WHEN_DIGEST_TIMES
     if kind == QUIET_HOURS:
@@ -220,8 +216,6 @@ def saved_notice(kind):
     rows say the leads follow too with COVEY_PROJECTS=1 (SAVED_ROLES)."""
     if kind == SUBAGENTS:
         return SAVED_SUBAGENTS_ROLES if projects.enabled() else SAVED_SUBAGENTS
-    if kind == REPLY_DOC:
-        return SAVED_REPLY_DOC
     if kind == DIGEST_TIMES:
         return SAVED_DIGEST_TIMES
     if kind == QUIET_HOURS:
@@ -256,8 +250,6 @@ ROW_CHANGES = {
     # 子 Agent: bot-wide (backends/claude/subagents.py), not a new topic's default, though on that page.
     SUBAGENTS: (TOPIC, lambda rows, choices, option, state_dir: (
         {'subagents': option} if option in SUBAGENT_MODES else None)),
-    # 长回答: bot-wide (app/turns/reply_docs.py), on the same page.
-    REPLY_DOC: (TOPIC, lambda rows, choices, option, state_dir: ({'reply_doc': option} if option in REPLY_DOCS else None)),
     DIGEST_TIMES: (TOPIC, lambda rows, choices, option, state_dir: (
         {'digest_times': val} if (val := butler_settings.parse_digest_times(option)) is not None else None)),
     QUIET_HOURS: (TOPIC, lambda rows, choices, option, state_dir: (
@@ -401,8 +393,8 @@ class SettingsRules:
         settings = butler_harness.drawn(saved, self.topics.apps)
         defaults = settings.topic_defaults
         kind, option = value['kind'], value.get('option')
-        if kind in RETIRED_KINDS or kind in MODE_KINDS or kind in LEAD_KINDS:
-            # 直接开工, 私聊顶层的消息 and 专项负责人's own rows are gone: a page drawn before that names one changes nothing.
+        if kind in RETIRED_KINDS or kind in MODE_KINDS or kind in LEAD_KINDS or kind == REPLY_DOC:
+            # 直接开工, 私聊顶层的消息, 专项负责人's own rows and 长回答 are gone: a page drawn before that names one changes nothing.
             return {}
         if not isinstance(option, str):
             return None

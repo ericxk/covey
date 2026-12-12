@@ -897,18 +897,21 @@ class WebSettingsTest(SettingsCase):
         record = json.loads(pins.record_path(self.ctx.state_dir, "oc_dm").read_text())
         self.assertIn(topic, record["dismissed"])
 
-    def test_the_reply_doc_row_is_a_line_of_new_topics_and_the_page_may_change_it(self):
-        """长回答 (app/turns/reply_docs.py): pushed with 新话题's rows (the page draws a row that is no model's as a line of its own),
-        editable, saved bot-wide with the card's receipt."""
-        rows = {r["kind"]: r for r in self.snap()["config"]["topic"]["rows"]}
-        row = rows[cards.REPLY_DOC]
-        self.assertEqual((row["label"], row["current"], row["editable"]), ("长回答", "card", True))
-        self.assertEqual([o["value"] for o in row["options"]], ["card", "doc"])
-        self.assertEqual(row["when"], web_rules.WHEN_REPLY_DOC)
-        self.assertEqual(self.op(what="row", kind=cards.REPLY_DOC, option="doc"), ("done", web_rules.SAVED_REPLY_DOC))
-        self.assertEqual(settings.load(self.ctx.state_dir).reply_doc, "doc")
-        rows = {r["kind"]: r for r in self.snap()["config"]["topic"]["rows"]}
-        self.assertEqual(rows[cards.REPLY_DOC]["current"], "doc")
+    def test_the_retired_reply_doc_row_is_gone_refused_from_an_older_page_and_kept_in_the_file(self):
+        """长回答 is retired (docs/legacy.md): 新话题 no longer ends with its row, a page drawn before that changes it is told
+        REPLY_DOC_RETIRED and nothing changes, and a file's ``reply_doc`` loads, is not read and is written back as it was
+        (``KEPT``) so an older release goes on reading it."""
+        write_json(settings.path(self.ctx.state_dir), {"schema_version": 1, "reply_doc": "doc"})
+        rows = {r["kind"] for r in self.snap()["config"]["topic"]["rows"]}
+        self.assertNotIn(cards.REPLY_DOC, rows)
+        self.assertFalse(hasattr(settings.load(self.ctx.state_dir), "reply_doc"))
+        before = settings.path(self.ctx.state_dir).read_bytes()
+        for option in ("doc", "card"):
+            self.assertEqual(self.op(what="row", kind=cards.REPLY_DOC, option=option), ("failed", cards.REPLY_DOC_RETIRED))
+        self.assertEqual(settings.path(self.ctx.state_dir).read_bytes(), before)
+        self.assertEqual(self.op(what="row", kind=cards.SUBAGENTS, option="same")[0], "done")
+        saved = read_json(settings.path(self.ctx.state_dir))
+        self.assertEqual((saved["reply_doc"], saved["subagents"]), ("doc", "same"))
 
     def test_each_row_says_when_its_change_takes_effect(self):
         """T970: every row of 配置 says ``when`` its change takes effect (the page's grey line under its section), the same thing its

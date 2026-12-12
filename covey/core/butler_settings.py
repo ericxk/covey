@@ -10,6 +10,8 @@ and ``topic_defaults.redaction`` are not read, and a write keeps them as the fil
 So is the private chat mode (私聊顶层的消息, ``mode`` and ``enabled``): whether the butler serves the chat is COVEY_BUTLER's
 alone (core/butler.py ``enabled``); the file's mode is kept, unread. So is 专项负责人 (``lead``, T982): a project's lead runs on
 the butler's Harness, model and budget, one setting for both (app/project/lead_harness.py); the file's ``lead`` is kept, unread.
+So is 长回答 (``reply_doc``): a long reply no longer goes into a cloud document, its one-screen digest goes out beside the
+full draft (app/turns/reply_polish.py); the file's ``reply_doc`` is kept, unread.
 """
 from __future__ import annotations
 
@@ -30,10 +32,6 @@ RUN_MODES = ("direct", "worktree")  # core/workspaces.py RUN_MODES: 原目录, �
 # ; backends/claude/subagents.py): "light" Sonnet, with a read-only Explore on Haiku; "same" Claude Code's own
 # way (each on the turn's model). Bot-wide, under 更多 on the 设置 card's 配置; missing or unknown reads as "light".
 SUBAGENTS = ("light", "same")
-# 长回答 (app/turns/reply_docs.py 全文文档): "card" a reply whole on its card (docs/ui.md U10), "doc" a long one in a cloud
-# document with its conclusion on the card. Bot-wide, under 更多 on the 设置 card's 模型 and on the web page's; missing or
-# unknown reads as "card".
-REPLY_DOCS = ("card", "doc")
 DIGEST_DEFAULT = "09:30,21:30"
 DIGEST_MAX = 6
 # 夜间自动推进 (core/night_auto_advance.py): how many minutes a question card waits in the quiet hours before it goes on with
@@ -296,7 +294,6 @@ class Settings:
     topic_defaults: TopicDefaults = TopicDefaults()
     workspace_notes: tuple = ()  # (workspace name, one line on what it is for), in the owner's order.
     subagents: str = SUBAGENTS[0]  # SUBAGENTS.
-    reply_doc: str = REPLY_DOCS[0]  # REPLY_DOCS.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
     fallback: FallbackChoice = FallbackChoice()  # 备用调度模型 (FallbackChoice); empty harness disables failover.
     worker_failover: WorkerFailover = WorkerFailover()  # 干活话题备用池 (WorkerFailover); off by default.
@@ -378,7 +375,6 @@ def from_json(data) -> Settings:
         workspace_notes=tuple((str(k), str(v)) for k, v in notes.items() if isinstance(v, str))
         if isinstance(notes, dict) else (),
         subagents=data["subagents"] if data.get("subagents") in SUBAGENTS else base.subagents,
-        reply_doc=data["reply_doc"] if data.get("reply_doc") in REPLY_DOCS else base.reply_doc,
         # Not through _choice: a retired Harness named here stays named (the calls say it is gone), never 自动.
         assist=AssistChoice(harness=_text(assist.get("harness")), off=assist.get("off") is True,
                             **({"model": _text(assist.get("model")), "effort": _text(assist.get("effort"))}
@@ -461,9 +457,9 @@ def _for_write(state_dir) -> dict:
 
 # Keys of retired settings no Settings field reads, written back as the file has them so an older release goes on
 # reading what it wrote: desk_topics (front-desk topics), review (独立复核's model), redaction (敏感词脱敏 of the butler),
-# the private chat mode (``mode``, and ``enabled`` an older release wrote beside it) and 专项负责人 (``lead``: a lead runs on
-# the butler's, T982).
-KEPT = ("desk_topics", "review", "redaction", "mode", "enabled", "lead")
+# the private chat mode (``mode``, and ``enabled`` an older release wrote beside it), 专项负责人 (``lead``: a lead runs on
+# the butler's, T982) and 长回答 (``reply_doc``: a long reply's digest goes out beside its full draft instead).
+KEPT = ("desk_topics", "review", "redaction", "mode", "enabled", "lead", "reply_doc")
 KEPT_TOPIC = ("redaction",)  # The same inside topic_defaults (敏感词脱敏 of the topics it opens).
 
 
