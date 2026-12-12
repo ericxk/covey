@@ -300,11 +300,12 @@ def record_tokens(record) -> int:
                if type(value := part.get(name)) is int and value >= 0)
 
 
-# Receipts that no longer change: taken by a lead turn that ended well and is over, or that the owner stopped
-# (project_lead.take_receipts never takes such a one again). Read once per process instead of every TICK: an inbox keeps every receipt, a hundred and more each.
+# Receipts that no longer change (project_lead.settled_for_good): taken by a lead turn that ended well and is over, or that the
+# owner stopped, or settled by the Bridge (project_lead.take_receipts never takes such a one again). Read once per process
+# instead of every TICK: an inbox holds hundreds of them until past project_lead.ARCHIVE_ABOVE they move to its archive.
 _settled = {}  # inbox directory -> {file name: receipt}
 _settled_lock = threading.Lock()
-SETTLED = project_lead.GOOD_ENDS & ENDED
+ARCHIVE_EVERY = 60  # Seconds between two looks at whether a project's inbox has receipts to archive (``ProjectLoop.tidy``).
 
 
 def inbox(state_dir, project_id) -> list:
@@ -329,7 +330,7 @@ def inbox(state_dir, project_id) -> list:
         taker = item.get("taken_by")
         job = (read_job_record(job_path(state_dir, taker)) or {}) if taker else {}
         done = bool(item.get(project_lead.RECEIPT_DONE))  # Settled by the Bridge (project_lead.settle_receipt): read by nobody now.
-        if job.get("status") in SETTLED or job.get("status") in ENDED and owner_stopped(job) or done:
+        if project_lead.settled_for_good(item, job):
             settled[path.name] = item
         # project_lead.took_it with no turn of its own: untaken, or taken by a turn that did not end well and the owner
         # did not stop (``gives_back``).
@@ -596,15 +597,20 @@ def semantic_report_rows(record, key) -> list:
             and str(row.get("text") or "").strip()]
 
 
-def split_report_rows(state_dir, project_id, record, key) -> tuple[list, list]:
+def split_report_rows(state_dir, project_id, record, key, taken=None) -> tuple[list, list]:
     """Split a lead turn's reportable notes into ``(feishu_rows, deduped_rows)``:
     ``feishu_rows`` are delivered to Feishu (unchanged ``told_already`` behavior); ``deduped_rows`` are semantically
-    ``report=True`` notes skipped on Feishu because the member topic already relayed to the owner."""
+    ``report=True`` notes skipped on Feishu because the member topic already relayed to the owner. ``taken``: the receipts the
+    turn took when the caller has them (app/web/web_collect.py reads them for every turn of a build at once), else read
+    here once, and only when a RETOLD note asks."""
     rows = [row for row in semantic_report_rows(record, key)
             if project_lead.reportable(record.get("style"), row.get("kind"))]
-    if any(row.get("kind") in RETOLD for row in rows) and told_already(state_dir, project_id, key):
+    if not any(row.get("kind") in RETOLD for row in rows):
+        return rows, []
+    taken = project_lead.taken_receipts(state_dir, project_id, key) if taken is None else taken
+    if told(state_dir, taken):
         told_labels = set()
-        for item in project_lead.taken_receipts(state_dir, project_id, key):
+        for item in taken:
             label = str(item.get("label") or "").strip()
             if not label and item.get("thread"):
                 label = str(topic_label(Path(state_dir), str(item["thread"])) or "").strip()
@@ -626,23 +632,26 @@ def split_report_rows(state_dir, project_id, record, key) -> tuple[list, list]:
     return rows, []
 
 
-def report_rows(state_dir, project_id, record, key) -> list:
+def report_rows(state_dir, project_id, record, key, taken=None) -> list:
     """The report notes of the lead's turn ``key`` that go to the owner (``report_out``): ``report`` true and of a kind the
     project's style lets through (project_lead.reportable), the RETOLD ones left out only when they merely retell the
     topics already relayed or answered in this turn's taken receipts (``told_already``): a note that explicitly reports
-    another member topic is kept."""
-    return split_report_rows(state_dir, project_id, record, key)[0]
+    another member topic is kept. ``taken``: as ``split_report_rows``'s."""
+    return split_report_rows(state_dir, project_id, record, key, taken)[0]
 
 
-def web_report_info(state_dir, project_id, record, key) -> tuple[bool, bool]:
+def web_report_info(state_dir, project_id, record, key, taken=None) -> tuple[bool, bool]:
     """``(has_semantic_report, feishu_deduped)`` for the lead's turn ``key`` on the web workbench:
-    any ``project_note(report=True)`` keeps the turn as ``role="agent"`` even when Feishu deduped it."""
-    if report_rows(state_dir, project_id, record, key):
-        return True, False
+    any ``project_note(report=True)`` keeps the turn as ``role="agent"`` even when Feishu deduped it. ``taken``: as
+    ``split_report_rows``'s; without it the receipts the turn took are read here once, and only when a RETOLD note asks."""
     sem = semantic_report_rows(record, key)
+    if taken is None and any(row.get("kind") in RETOLD for row in sem):
+        taken = project_lead.taken_receipts(state_dir, project_id, key)
+    if report_rows(state_dir, project_id, record, key, taken):
+        return True, False
     if not sem:
         return False, False
-    _, deduped_rows = split_report_rows(state_dir, project_id, record, key)
+    _, deduped_rows = split_report_rows(state_dir, project_id, record, key, taken)
     deduped = bool(deduped_rows) or any(row.get("feishu_deduped") is True for row in sem)
     return True, deduped
 
@@ -1393,7 +1402,11 @@ def told_already(state_dir, project_id, key) -> bool:
     (``receipt_told``, read when the lead reports: W1-A C4), or a consult's (``collab_answered``: its integrator delivers what
     came of it, the lead only reads it): a ``thread`` or ``note`` report of that turn would tell him the same again, so it is
     not sent (``report_rows``)."""
-    taken = project_lead.taken_receipts(state_dir, project_id, key)
+    return told(state_dir, project_lead.taken_receipts(state_dir, project_id, key))
+
+
+def told(state_dir, taken) -> bool:
+    """``told_already`` of the receipts ``taken`` a lead turn took."""
     return bool(taken) and all(item.get("kind") == "thread_end" and receipt_told(state_dir, item)
                                or item.get("kind") == collab.RECEIPT_ANSWERED for item in taken)
 
@@ -1416,6 +1429,7 @@ class ProjectLoop:
         self.at, self.moved, self.slowest, self.slow_logged = "", 0.0, ("", 0.0), 0.0
         self.waiting = {}  # project id -> (why, until) of the wake held back last (``waits``): logged once.
         self.enqueue_waits = {}  # project id -> (failures, until, failed_at) after ``enqueue`` returned False.
+        self.tidied = {}  # project id -> when its inbox was last looked at for receipts to archive (``tidy``).
 
     def threads(self):
         return ((self.name, self.run),) if projects.enabled() else ()
@@ -1502,6 +1516,7 @@ class ProjectLoop:
                         self.follow(record)
                         if record.get("state") == projects.ACTIVE:
                             self.look(record, now)
+                        self.tidy(record, now)
                 except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
                     self.runtime.log(f"project loop failed project={pid[:8]}: {type(exc).__name__}")
             self.going("")
@@ -1517,6 +1532,21 @@ class ProjectLoop:
             lead_harness.follow(self.env.topics, self.env.state_dir, record)
         except Exception as exc:  # noqa: BLE001 - it tries again at the next look
             self.runtime.log(f"project lead follow failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
+
+    def tidy(self, record, now) -> None:
+        """The receipts that change no more moved out of the project's inbox (project_lead.archive_settled), a look at it each
+        ARCHIVE_EVERY seconds at most; logged when some moved. A disk error is logged, and the next look tries again."""
+        pid = str(record["id"])
+        if now - self.tidied.get(pid, 0.0) < ARCHIVE_EVERY or self.behind():
+            return
+        self.tidied[pid] = now
+        try:
+            moved, left = project_lead.archive_settled(Path(self.env.state_dir), pid)
+        except OSError as exc:
+            self.runtime.log(f"project inbox archive failed project={pid[:8]}: {type(exc).__name__}")
+            return
+        if moved:
+            self.runtime.log(f"project inbox archived project={pid[:8]} moved={moved} left={left}")
 
     def pause(self, record, reason, now=None, idle=0) -> None:
         """The project paused by a guard (``reason``: tokens, wake_idle, wake_loop, wake_failed, stalled). With COVEY_PROJECT_ASK=1 the same write keeps

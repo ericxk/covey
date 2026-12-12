@@ -18,9 +18,14 @@ how its session lives. Only a lead topic's turn (core/butler.py ``is_lead``) com
 - The inbox, ``projects/<id>/inbox/<n>.json`` ({id, kind, thread, label, text, at, taken_by}): receipts of what happened since
   the lead last looked (a member topic's turn ended, a question held, the owner spoke in a member topic). ``add_receipt`` writes
   one (the Bridge does, app/project/project_loop.py: a member's turn ended, the owner spoke in a member topic, nothing moved), ``take_receipts`` gives the lead's turn what it has not read:
-  at most INBOX_ROWS, what to look at first and then the newest, the rest counted for a later turn. Those a turn the owner
-  stopped had taken stay with it (``gives_back``): the next turn is told how many.
+  at most INBOX_ROWS whole, what to look at first and then the newest; the others that came BACKLOG_SECONDS ago or more are
+  taken with them as one digest (``Taken.folded``, a backlog after a pause or failures read in one turn), the rest counted
+  for a later turn. Those a turn the owner stopped had taken stay with it (``gives_back``): the next turn is told how many.
   ``settle_receipt`` marks one ``done`` that no turn is to read any more (app/project/triage.py: its question went to the owner).
+  A receipt that changes no more (``settled_for_good``) leaves the inbox for ``projects/<id>/inbox-archive/`` once the inbox
+  holds more than ARCHIVE_ABOVE (``archive_settled``, app/project/project_loop.py): what a turn took is read from both
+  (``taken_by_turn``), a receipt written again by its id is not written twice; the newest KEEP_LIVE stay, and so do the
+  kinds others read from the inbox's files (NEVER_ARCHIVED).
 - With 协作 on (COVEY_COLLAB=1, docs/projects.md 负责人对照目标跟进) the lead answers for the project's goal: its rules say so
   (``COLLAB_RULES``), and its pack (the consult's ``read_only_pack`` too) shows the 简报 (``brief_block``: the background, once
   in a new session, and the actions a line each, core/project_actions.py), the 目标检查表 and the 协作 gaps not dealt
@@ -32,12 +37,18 @@ Rules 1 and 6 (AGENTS.md): the records are written under their own lock and noth
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
+import os
 import re
 import secrets
 import sys
+import threading
 import time
+from collections import Counter, OrderedDict
+from collections.abc import Mapping
 from pathlib import Path
+from types import MappingProxyType
 
 from covey.app.butler import butler_asks
 from covey.app.project import project_approvals, project_context
@@ -53,7 +64,7 @@ from covey.core import limits
 from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, topic_job_records,
                              upsert_job_record)
 from covey.core.locks import resource_lock
-from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
+from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
 from covey.core.statuses import ENDED, RUNNING, retry_pending
 from covey.core.text import cut, kept_lines, last_line, stamp
 from covey.core.topics import topic_file, topic_label, topic_title
@@ -70,7 +81,18 @@ NOTE_TEXT = limits.PROJECT_NOTE_ZI
 LINE = limits.PROJECT_LINE_CHARS
 RECEIPT_CHARS = limits.PROJECT_RECEIPT_CHARS
 INBOX_ROWS = limits.PROJECT_INBOX_ROWS
+# Receipts a turn is not given whole that came this long ago or more are folded into a digest it takes with the rest
+# (``chosen``): after hours of failed or paused wake-ups the lead had a backlog, and read it INBOX_ROWS a turn, woken again
+# each TICK (2026-12-12: ten wake-ups in ten minutes for 189 receipts). A fresh burst is still given whole, over turns.
+BACKLOG_SECONDS = 3600
+BACKLOG_TOPICS = 12  # Topics the digest gives a line each, those with the newest receipts first; the others counted.
 GOOD_ENDS = frozenset({"done", "waiting_user", "continued"})  # A turn that took its inbox and answered.
+SETTLED = GOOD_ENDS & ENDED  # A turn whose receipts are never given back (``gives_back``) and never taken again.
+# The inbox's archive (``archive_settled``): what every reader goes over stays this small however long a project runs.
+ARCHIVE = "inbox-archive"  # projects/<id>/inbox-archive/<ms>-<hex>.jsonl, a receipt a line, never written again.
+KEEP_LIVE = 200  # The newest receipts stay in the inbox (project_loop last_activity reads the newest one).
+ARCHIVE_ABOVE = KEEP_LIVE + 100  # The inbox is tidied only past this many, so it is not done a few receipts at a time.
+ARCHIVE_MOST = 100  # Receipts moved in one go: the project loop's look waits for it (2026-12-12: 300 took 6 s on the network disk).
 HEAVY_TURNS = 12  # Non-revisit, non-retry turns in one topic before reuse requires an explicit reason.
 HEAVY_LEAD_24H = 4  # Lead-dispatched turns to the same topic within 24 hours.
 HEAVY_CTX_PCT = 60  # Latest context_tokens / context_window percentage.
@@ -367,10 +389,11 @@ def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=F
                 receipt_id="", job="") -> dict:
     """One receipt in the inbox (what a member's turn did, a question held, what the owner said in a member topic): a file of
     its own, named in the order they came (or by a caller-supplied deterministic ``receipt_id``, idempotent under lock so
-    crash-retried writers never duplicate or clobber ``taken_by``). ``label``: its topic's number (T12) as it is when
-    written, kept when it has one (W2-C: the pack names the topic so, not by its id). ``relayed``: the member turn's result
-    went to the owner already (app/project/project_loop.py after_runner), kept only when true. ``message_id``: the owner's message a
-    ``start`` came of (app/project/projects.py step_receipt; app/project/project_loop.py started_by), kept only when given."""
+    crash-retried writers never duplicate or clobber ``taken_by``, the archive's copy counted: ``archive_settled``). ``label``:
+    its topic's number (T12) as it is when written, kept when it has one (W2-C: the pack names the topic so, not by its id).
+    ``relayed``: the member turn's result went to the owner already (app/project/project_loop.py after_runner), kept only when
+    true. ``message_id``: the owner's message a ``start`` came of (app/project/projects.py step_receipt;
+    app/project/project_loop.py started_by), kept only when given."""
     stamp = now_of(at)
     thread = str(thread or "")
     label = topic_label(Path(state_dir), thread) if thread else ""
@@ -383,7 +406,7 @@ def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=F
     path = inbox_dir(state_dir, project_id) / (item["id"] + ".json")
     if rid:
         with resource_lock("record", path):
-            existing = read_for_write(path)
+            existing = read_for_write(path) or dict(archived(state_dir, project_id).get(rid))
             if existing.get("id"):
                 return existing
             write_json(path, item, ensure_ascii=False, indent=1)
@@ -398,8 +421,9 @@ RECEIPT_DONE = "done"  # {why, at}: a receipt the Bridge settled for the lead (a
 def settle_receipt(state_dir, project_id, receipt_id, why) -> bool:
     """Mark the inbox's receipt ``receipt_id`` settled (``RECEIPT_DONE``, with ``why``), under its lock: no wake-up turn is
     queued for it and no lead turn takes it any more (``take_receipts``; app/project/project_loop.py inbox), but one that has it
-    already reads it again on a second call. Whether it was marked now (False: none such, or settled before); one that
-    cannot be read raises core/state.py Unreadable and is left as it is. W2-C."""
+    already reads it again on a second call. Whether it was marked now (False: none such, settled before, or archived: a
+    lead turn that ended well read it, ``archive_settled``); one that cannot be read raises core/state.py Unreadable and is
+    left as it is. W2-C."""
     path = inbox_dir(state_dir, project_id) / f"{receipt_id}.json"
     if not receipt_id or not path.exists():
         return False
@@ -428,21 +452,39 @@ def took_it(state_dir, taken_by, key) -> bool:
     return gives_back(read_job_record(job_file(state_dir, taken_by)) or {})
 
 
+def settled_for_good(item, job) -> bool:
+    """Whether the receipt ``item`` changes no more and no turn reads it again (``job``: the record of the lead turn that took
+    it, {} for none): a turn took it that ended well or that the owner stopped, which never gives it back (``gives_back``) and
+    lets no other turn take it (``took_it``); or the Bridge settled it (``settle_receipt``) and no turn has it, or the one
+    that has it ended (``_waiting`` gives a settled one only to the turn that had it, on its second call)."""
+    status = job.get("status")
+    if not item.get("taken_by"):
+        return bool(item.get(RECEIPT_DONE))
+    return status in SETTLED or status in ENDED and (owner_stopped(job) or bool(item.get(RECEIPT_DONE)))
+
+
 class Taken(list):
-    """The receipts a turn is given (``take_receipts``, ``peek_receipts``), oldest first; ``left``: how many more are the
-    lead's to read, given to a later turn (the pack says so, ``inbox_block``)."""
+    """The receipts a turn is given whole (``take_receipts``, ``peek_receipts``), oldest first; ``folded``: the older ones it
+    takes with them as one digest (``chosen``, ``inbox_block``), oldest first; ``left``: how many more are the lead's to read,
+    given to a later turn (the pack says so, ``inbox_block``)."""
     left = 0
+    folded = ()
 
 
-def chosen(items, limit) -> Taken:
-    """Of ``items`` (the receipts the lead has to read, oldest first) the ``limit`` a turn is given: those to look at first
-    (FIRST_KINDS), then the newest of the rest (W2-C: an inbox that grew past ``limit`` gave the oldest, which a wake-up of
-    long ago was about); oldest first, ``left`` the others."""
+def chosen(items, limit, now=None) -> Taken:
+    """Of ``items`` (the receipts the lead has to read, oldest first) the ``limit`` a turn is given whole: those to look at
+    first (FIRST_KINDS), then the newest of the rest (W2-C: an inbox that grew past ``limit`` gave the oldest, which a
+    wake-up of long ago was about); oldest first. Of the others, those that came BACKLOG_SECONDS or more before ``now``
+    (none without it) and that the lead need not act on one by one (not WHOLE_KINDS) are ``folded``; ``left`` the rest."""
     first = [item for item in items if item.get("kind") in FIRST_KINDS]
     rest = [item for item in items if item.get("kind") not in FIRST_KINDS]
     picked = {id(item) for item in (first[::-1] + rest[::-1])[:max(0, limit)]}
     found = Taken(item for item in items if id(item) in picked)
-    found.left = len(items) - len(found)
+    over = [item for item in items if id(item) not in picked]
+    if now is not None:
+        found.folded = [item for item in over if item.get("kind") not in WHOLE_KINDS
+                        and now - receipt_order(item)[0] >= BACKLOG_SECONDS]
+    found.left = len(over) - len(found.folded)
     return found
 
 
@@ -459,7 +501,8 @@ def _inbox_records(state_dir, project_id) -> list[tuple[Path, dict]]:
 
 
 def _waiting(state_dir, project_id, key) -> list:
-    """(path, receipt) of each receipt the lead's turn ``key`` has to read (``took_it``), oldest first; read only."""
+    """(path, receipt) of each receipt the lead's turn ``key`` has to read (``took_it``), oldest first; read only. None is in
+    the archive: ``archive_settled`` moves only those no turn reads again."""
     takers = {}  # A turn's record is read once.
     found = []
     for path, item in _inbox_records(state_dir, project_id):
@@ -474,15 +517,15 @@ def _waiting(state_dir, project_id, key) -> list:
     return found
 
 
-def take_receipts(state_dir, project_id, key, limit=INBOX_ROWS) -> Taken:
-    """The receipts the lead's turn ``key`` has not read, at most ``limit`` (``chosen``: what to look at first, then the
-    newest), oldest first, marked as taken by it (a second call of the same turn gives them again); ``left``, how many it was
-    not given."""
+def take_receipts(state_dir, project_id, key, limit=INBOX_ROWS, now=None) -> Taken:
+    """The receipts the lead's turn ``key`` has not read, at most ``limit`` whole (``chosen``: what to look at first, then the
+    newest) and the backlog folded, oldest first, all marked as taken by it (a second call of the same turn gives them
+    again); ``left``, how many it was not given. ``now``: what the backlog's age is told from (time.time() when not given)."""
     waiting = _waiting(state_dir, project_id, key)
     paths = {id(item): path for path, item in waiting}
-    picked = chosen([item for _, item in waiting], limit)
-    found = Taken()
-    for item in picked:
+    picked = chosen([item for _, item in waiting], limit, now_of(now))
+    found, folded = Taken(), []
+    for item, into in [*((item, found) for item in picked), *((item, folded) for item in picked.folded)]:
         path = paths[id(item)]
         with resource_lock("record", path):
             item = read_object(path)
@@ -493,26 +536,178 @@ def take_receipts(state_dir, project_id, key, limit=INBOX_ROWS) -> Taken:
             if item.get("taken_by") != key:
                 item["taken_by"] = key
                 write_json(path, item, ensure_ascii=False, indent=1)
-        found.append(item)
-    found.left = picked.left
+        into.append(item)
+    found.left, found.folded = picked.left, folded
+    return found
+
+
+def taken_by_turn(state_dir, project_id, keys) -> dict:
+    """{key: the receipts the lead's turn ``key`` took (``take_receipts``), oldest first} for each of ``keys``: the inbox gone
+    over once, its archive asked for the rest (``archived``: the inbox's copy of one counts; an archive that does not read
+    is logged and left out). Copies; reads only."""
+    found = {str(key): [] for key in keys if key}
+    live = set()
+    for _, item in _inbox_records(state_dir, project_id):
+        live.add(item.get("id"))
+        if item.get("taken_by") in found:
+            found[item["taken_by"]].append(dict(item))
+    try:
+        store = archived(state_dir, project_id) if found else None
+    except OSError as exc:
+        LOGGER.warning("inbox archive of %s does not read (%s): the inbox's receipts only", project_id, type(exc).__name__)
+        store = None
+    for key, rows in found.items():
+        rows += [dict(item) for item in (store.taken(key) if store else ()) if item["id"] not in live]
+        rows.sort(key=receipt_order)
     return found
 
 
 def taken_receipts(state_dir, project_id, key) -> list:
-    """The receipts the lead's turn ``key`` took (``take_receipts``), oldest first; reads only."""
-    if not key:
-        return []
-    rows = [dict(item) for _, item in _inbox_records(state_dir, project_id) if item.get("taken_by") == key]
-    rows.sort(key=receipt_order)
-    return rows
+    """The receipts the lead's turn ``key`` took (``take_receipts``), oldest first, from the inbox and its archive; reads only."""
+    return taken_by_turn(state_dir, project_id, (key,)).get(str(key), []) if key else []
 
 
 def inbox_items(state_dir, project_id) -> list:
     """Every receipt of the project's inbox, read or not, oldest first: the 协作 gaps are read from them
-    (core/project_checklist.py gaps). Reads only."""
+    (core/project_checklist.py gaps; a gap is never archived, NEVER_ARCHIVED), and a question's receipts the Bridge settles
+    (app/project/triage.py settle_receipt: untaken ones, which are never archived either). Reads only."""
     rows = [dict(item) for _, item in _inbox_records(state_dir, project_id) if item.get("id")]
     rows.sort(key=receipt_order)
     return rows
+
+
+# The inbox's archive: a long project's inbox gathered every receipt (2026-12-12: 2,258 in nine days, every reader going
+# over them; the web page's build of the lead's, once per lead turn with a report, for seconds). Those that change no more
+# leave for segments (a receipt a line, each segment written whole once and never again); the newest KEEP_LIVE stay, and so
+# do the kinds read from the inbox's files by others: a 协作 gap until the lead closes it (core/project_checklist.py gaps),
+# the project's ``start`` (app/project/projects.py has_receipt) and a member's ask (app/butler/butler_asks.py
+# taken_member_asks, _lead_inbox_job: the 交回 of the answer and the ask's state).
+NEVER_ARCHIVED = (collab.RECEIPT_GAP, "start", "member_ask")
+ARCHIVES_KEPT = 32  # Projects whose archive is kept read (``archived``), the one asked for longest ago let go first.
+
+
+def archive_dir(state_dir, project_id) -> Path:
+    return projects.folder(state_dir) / project_id / ARCHIVE
+
+
+def _segment(path) -> dict:
+    """{id: receipt} of the archive's segment at ``path``; a line that does not read is logged and left out (a segment is
+    written whole by a rename, ``archive_settled``, so none should). An OSError of the disk's is the caller's."""
+    found = {}
+    text = file_cache.retry_transient(lambda: path.read_text(encoding="utf-8"))
+    for number, line in enumerate(text.splitlines(), 1):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            LOGGER.warning("inbox archive %s: line %d does not read; left out", Path(path).name, number)
+            continue
+        if isinstance(item, dict) and item.get("id"):
+            found[str(item["id"])] = item
+    return found
+
+
+@dataclasses.dataclass(frozen=True)
+class Archived:
+    """What a project's archive holds, as its segments (``names``, with their inodes) say: the last copy of each receipt
+    (``items``: a later segment's over an earlier one's, a receipt changed while it was moved having been moved again) and
+    the ids of those each lead turn took (``takers``). The receipts are kept, not read again: the web page asks for every
+    reported turn's at each build, and a segment is never written again (about 2 KB a receipt in memory; ARCHIVES_KEPT)."""
+    folder: Path
+    names: tuple
+    items: Mapping[str, dict]
+    takers: Mapping[str, tuple]
+
+    def get(self, rid) -> dict:
+        """The archive's copy of receipt ``rid`` ({} for none); the index's own: change nothing in it."""
+        return self.items.get(str(rid), {})
+
+    def taken(self, key) -> list:
+        """The archived receipts the lead's turn ``key`` took, in no order; the index's own: change nothing in them."""
+        return [self.items[rid] for rid in self.takers.get(str(key), ())]
+
+
+_archives: OrderedDict[str, Archived] = OrderedDict()  # archive folder -> its index as last read
+_archives_lock = threading.Lock()
+
+
+def archived(state_dir, project_id) -> Archived:
+    """The index of the project's archive (``Archived``), read again only from a segment it has not seen. The listing is the
+    disk's, not the 本机实时通道's copy: a receipt moved a moment ago is seen at once by a writer that would write it again
+    by its id (``add_receipt``). One that cannot be listed or read raises the OSError (an archive taken for empty would let
+    that writer write a receipt again)."""
+    folder = archive_dir(state_dir, project_id)
+    try:
+        with os.scandir(folder) as found:
+            names = tuple(sorted((entry.name, entry.inode()) for entry in found
+                                 if entry.name.endswith(".jsonl") and not entry.name.startswith(".")))
+    except FileNotFoundError:
+        names = ()
+    with _archives_lock:
+        kept = _archives.get(str(folder))
+        if kept is not None:
+            _archives.move_to_end(str(folder))
+    if kept is not None and kept.names == names:
+        return kept
+    grown = kept is not None and names[:len(kept.names)] == kept.names
+    items = dict(kept.items) if grown else {}
+    for name in names[len(kept.names) if grown else 0:]:
+        items.update(_segment(folder / name[0]))
+    takers = {}
+    for rid, item in items.items():
+        if item.get("taken_by"):
+            takers.setdefault(str(item["taken_by"]), []).append(rid)
+    index = Archived(folder, names, MappingProxyType(items), MappingProxyType({key: tuple(ids) for key, ids in takers.items()}))
+    with _archives_lock:
+        _archives[str(folder)] = index
+        _archives.move_to_end(str(folder))
+        while len(_archives) > ARCHIVES_KEPT:
+            _archives.popitem(last=False)
+    return index
+
+
+def archive_settled(state_dir, project_id, most=ARCHIVE_MOST) -> tuple[int, int]:
+    """Move up to ``most`` of the oldest receipts that change no more (``settled_for_good``) out of the project's inbox, once it
+    holds more than ARCHIVE_ABOVE: written to a new segment of its archive first (one archived as it is now already is not
+    written again), then each one's file removed under its lock if it is still what was archived. One changed meanwhile
+    stays (the inbox's copy counts, a later call moves it again); one whose removal failed stays too, in both, the inbox's
+    counting. The newest KEEP_LIVE stay, and NEVER_ARCHIVED kinds. (receipts moved, receipts left in the inbox); an OSError
+    of the disk's is the caller's."""
+    listed = len(file_cache.dir_entries(inbox_dir(state_dir, project_id), ".json"))
+    if listed <= ARCHIVE_ABOVE:
+        return 0, listed
+    records = sorted(_inbox_records(state_dir, project_id), key=lambda pair: receipt_order(pair[1]))
+    jobs = {}
+    candidates = []
+    for path, item in records[:-KEEP_LIVE]:
+        taker = str(item.get("taken_by") or "")
+        if taker and taker not in jobs:
+            jobs[taker] = read_job_record(job_file(state_dir, taker)) or {}
+        if item.get("id") and item.get("kind") not in NEVER_ARCHIVED and settled_for_good(item, jobs.get(taker, {})):
+            candidates.append((path, item))
+        if len(candidates) >= most:
+            break
+    if not candidates:
+        return 0, len(records)
+    store = archived(state_dir, project_id)
+    fresh = [item for _, item in candidates if store.get(item["id"]) != item]
+    if fresh:
+        segment = archive_dir(state_dir, project_id) / f"{int(time.time() * 1000):013d}-{secrets.token_hex(2)}.jsonl"
+        write_private_text(segment, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in fresh))
+    moved = 0
+    for path, item in candidates:
+        try:
+            with resource_lock("record", path):
+                if read_for_write(path) != item:
+                    continue  # Changed since it was read and archived: the inbox's copy counts until a later call.
+                path.unlink(missing_ok=True)
+        except OSError as exc:
+            LOGGER.warning("inbox archive: %s stays in the inbox (%s); a later call removes it", path.name, type(exc).__name__)
+            continue
+        file_cache.drop(path)
+        moved += 1
+    if moved:
+        file_cache.drop(inbox_dir(state_dir, project_id))  # The 本机实时通道's copy lists it again now, not at its next look.
+    return moved, len(records) - moved
 
 
 # The pack.
@@ -983,6 +1178,10 @@ OWNER_PREFIXES = DIRECT_MESSAGE_PREFIXES  # The message ids of the owner's own w
 OWNER_WORDS_SHOWN = 5
 OWNER_WORDS_TEXT = 240
 FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask", "owner_said")  # The receipts the lead looks at first.
+# Never folded into a backlog's digest (``chosen``): each is the lead's to act on (a gap to close, a question to answer, the
+# owner's choice, word or start, a member's ask), and so is a member's question put to the owner (``asked``): with the
+# owner's word they are what app/project/project_loop.py rechecks wakes the lead for and ``asks_block`` reads.
+WHOLE_KINDS = (*FIRST_KINDS, "asked")
 CONSULTS_SHOWN = 3  # The consults' receipts the inbox shows; the others are counted.
 
 
@@ -1281,12 +1480,14 @@ def inbox_block(state_dir, receipts, record) -> str:
     first (a 协作 gap, a question, the owner's choice or word, a start, a member_ask), the topics' deliveries (``thread_end``, with the
     items of the 目标检查表 a topic delivers that are not met yet), the rest, and last the consults' receipts, folded (the
     newest CONSULTS_SHOWN and a count: they wake nobody, and their integrator delivers); off, a line each as before. Either
-    way the receipts the turn was not given (``Taken.left``) are counted last."""
+    way the backlog the turn took folded (``Taken.folded``) follows as a digest (``backlog_lines``), and the receipts it was
+    not given (``Taken.left``) are counted last."""
     head = "自上次唤醒以来的收件箱："
-    if not receipts:
-        return head + "没有新的。"
     left = getattr(receipts, "left", 0)
-    more = f"\n另有 {left} 条较早的回执这一轮没给，下一轮接着给。" if left else ""
+    more = "".join("\n" + line for line in backlog_lines(state_dir, getattr(receipts, "folded", ())))
+    more += f"\n另有 {left} 条较早的回执这一轮没给，下一轮接着给。" if left else ""
+    if not receipts:
+        return head + ("没有新的逐条回执。" + more if more else "没有新的。")
     if not turn_source.enabled():
         rows = []
         for item in receipts:
@@ -1323,6 +1524,29 @@ def inbox_block(state_dir, receipts, record) -> str:
         if len(consults) > CONSULTS_SHOWN:
             out.append(f"另有 {len(consults) - CONSULTS_SHOWN} 条更早的（要细节用 topic_read 看汇总方的话题）。")
     return "\n".join(out) + more
+
+
+def backlog_lines(state_dir, folded) -> list:
+    """The receipts a turn took folded (``Taken.folded``, a backlog) as the pack says them: how many, then a line a topic (its
+    number, the project's own for none) with its kinds counted and when they came, the topic with the newest first,
+    BACKLOG_TOPICS of them and the others counted. [] for none."""
+    if not folded:
+        return []
+    groups = {}
+    for item in folded:
+        label = item.get("label") or (topic_label(state_dir, item["thread"]) if item.get("thread") else "") or "专项本身"
+        groups.setdefault(label, []).append(item)
+    order = sorted(groups.items(), key=lambda pair: max(receipt_order(item) for item in pair[1]), reverse=True)
+    lines = [f"较早积压的 {len(folded)} 条回执（来了 {BACKLOG_SECONDS // 3600} 小时以上）这一轮按话题合并成下面几行，算你读过、"
+             "不会再为它们叫醒你；各话题现在怎样以上面的话题列表为准，要细节用 topic_read 看："]
+    for label, items in order[:BACKLOG_TOPICS]:
+        kinds = "、".join(f"{kind} {count} 条" for kind, count in Counter(item.get("kind") for item in items).most_common())
+        times = sorted(receipt_order(item)[0] for item in items)
+        lines.append(f"- {label}：{kinds}（{stamp(times[0])} 至 {stamp(times[-1])}）")
+    if len(order) > BACKLOG_TOPICS:
+        rest = order[BACKLOG_TOPICS:]
+        lines.append(f"- 另有 {len(rest)} 个话题共 {sum(len(items) for _, items in rest)} 条")
+    return lines
 
 
 def device_workspace(state_dir, record) -> tuple:
@@ -1744,7 +1968,7 @@ def library_added(state_dir, project_id, since) -> str:
     return f"资料库新增 {len(rows)} 条（上一轮开始以来）：\n" + "\n".join(lines)
 
 
-STOPPED_SHOWN = INBOX_ROWS  # List every receipt a stopped turn could have taken (up to INBOX_ROWS) so none are dropped.
+STOPPED_SHOWN = INBOX_ROWS  # What a stopped turn was given whole (``chosen`` of what it took); a backlog it took folded is counted.
 
 
 def stopped_block(state_dir, record, key) -> str:
@@ -1757,9 +1981,10 @@ def stopped_block(state_dir, record, key) -> str:
     taken = taken_receipts(state_dir, record["id"], str(last.get("key") or job_key(last.get("message_id"), last.get("job_id"))))
     if not taken:
         return ""
-    lines = [receipt_line(item) for item in taken[:STOPPED_SHOWN]]
-    if len(taken) > STOPPED_SHOWN:
-        lines.append(f"- 另有 {len(taken) - STOPPED_SHOWN} 条")
+    whole = chosen(taken, STOPPED_SHOWN)
+    lines = [receipt_line(item) for item in whole]
+    if whole.left:
+        lines.append(f"- 另有 {whole.left} 条是积压时按话题合并给它的，不再逐条列")
     return (f"上一轮被用户停了，它拿到的 {len(taken)} 条回执没读完（不会再为它们叫醒你）：\n"
             + "\n".join(lines))
 
@@ -1974,8 +2199,9 @@ def outcome_line(state_dir, key) -> str:
 # What a 协作 consult of the lead reads (app/collab/collab_channel.py): the pack, nothing taken.
 
 def peek_receipts(state_dir, project_id, limit=INBOX_ROWS) -> Taken:
-    """The receipts no turn of the lead has read for good, the ``limit`` a turn would be given (``chosen``), oldest first,
-    read only: none is marked as taken (the lead's own turn takes them, ``take_receipts``)."""
+    """The receipts no turn of the lead has read for good, the ``limit`` a turn would be given (``chosen``), oldest first, and
+    how many more; read only: none is marked as taken (the lead's own turn takes them, ``take_receipts``), and none folded
+    (a fold counts as read, ``backlog_lines``)."""
     return chosen([item for _, item in _waiting(state_dir, project_id, "")], limit)
 
 

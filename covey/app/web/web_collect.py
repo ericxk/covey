@@ -3823,7 +3823,10 @@ class Collector:
     def reported_by(state, topic, project, topic_data=None):
         """``project_loop.web_report_info`` for the turns of the lead topic ``topic``, its project's record read once a build:
         returns ``(has_semantic_report, feishu_deduped)`` so ``report=True`` notes stay ``role='agent'`` on web even when
-        Feishu skipped sending a card due to ``told_already``."""
+        Feishu skipped sending a card due to ``told_already``. What the turns with a RETOLD note took is read for all of them
+        at once, at the first asked (project_lead.taken_by_turn): asked turn by turn, a long project's inbox was gone over
+        whole up to four times a turn, a lock of the 本机实时通道's copy for each receipt (2026-12-12: 2,258 receipts, the
+        build held for 2-7 s)."""
         found = project_of(topic_data) if topic_data is not None else projects.topic_project(state, str(topic or ""))
         if found is None:
             return lambda key: (False, False)
@@ -3834,7 +3837,9 @@ class Collector:
                 job = row.get("job")
                 if job:
                     notes_by_job.setdefault(job, []).append(row)
+        retold = [job for job, rows in notes_by_job.items() if any(row.get("kind") in project_loop.RETOLD for row in rows)]
         memo: dict = {}
+        taken: dict = {}
 
         def check(key):
             hit = memo.get(key)
@@ -3842,14 +3847,19 @@ class Collector:
                 return hit
             rows = notes_by_job.get(key)
             slim = {**record, "notes": rows if rows is not None else ()}
-            res = project_loop.web_report_info(state, found.id, slim, key)
+            if retold and not taken:
+                taken.update(project_lead.taken_by_turn(state, found.id, retold))
+            res = project_loop.web_report_info(state, found.id, slim, key, taken.get(key, []) if retold else ())
             memo[key] = res
             return res
 
         return check
 
     def member_ends(self, state, project) -> list:
-        """[(time, "T34 做完了")] of the project's inbox: only the receipts of a member's end, which the owner reads as they are."""
+        """[(time, "T34 做完了")] of the project's inbox and its archive (app/project/project_lead.py archived: a receipt moved
+        there is still one of the lead's history), the newest RECEIPTS_KEPT: only the receipts of a member's end, which the
+        owner reads as they are. Built again when the inbox's stamp moves, which a move into the archive does (it removes
+        the inbox's files); an archive that does not read leaves the inbox's, logged."""
         pid = project["id"]
         folder = project_lead.inbox_dir(state, pid)
         stamp = file_stamp(folder)
@@ -3869,12 +3879,19 @@ class Collector:
                 seen[name] = row if row.get("kind") == "thread_end" else {}
         for name in set(seen) - set(names):
             seen.pop(name, None)
+        try:
+            ends = {rid: row for rid, row in project_lead.archived(state, pid).items.items() if row.get("kind") == "thread_end"}
+        except OSError as exc:
+            if self.log:
+                self.log(f"web collect project inbox archive failed project={str(pid)[:12]}: {type(exc).__name__}")
+            ends = {}
+        ends.update((row["id"], row) for row in map(seen.get, names) if row and row.get("id"))  # The inbox's copy counts.
         found = []
-        for name in names:
-            row = seen.get(name) or {}
+        for row in ends.values():
             words = web_turns.event_words(row.get("text"))
             if words:
                 found.append((float(row.get("at") or 0), words))
+        found = sorted(found, key=lambda pair: pair[0])[-RECEIPTS_KEPT:]
         self.shared.keep(self.shared.member_ends_cache, pid, (stamp, tuple(found), settled(stamp)), LEAD_STARTS_KEPT)
         return found
 
