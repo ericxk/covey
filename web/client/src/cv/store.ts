@@ -9,8 +9,6 @@ interface UiState {
   /** 跟随系统的深浅色（设置里「外观」选了跟随系统）；light 是按系统解析出来的那一种 */
   auto: boolean;
   collapsed: boolean;
-  /** 桌面进入工作台应用页时用户是否偏好手动展开外侧主栏（默认 false，自动收窄为极窄图标栏） */
-  appSideExpanded: boolean;
 }
 /* 跟随系统：covey.themeAuto 记着选了它；covey.theme 照旧写当下解析出来的深浅，入口页的骨架和自托管登录页只读 covey.theme，
  * 不用各自再判断一遍系统设置（只在离开期间系统换了深浅时，下次打开的骨架闪一下旧颜色） */
@@ -21,7 +19,6 @@ let state: UiState = {
   light: auto0 ? systemLight() : pref('theme', 'dark') === 'light',
   auto: auto0,
   collapsed: pref('collapsed', '0') === '1',
-  appSideExpanded: pref('appSideExpanded', '0') === '1',
 };
 if (auto0) setPref('theme', state.light ? 'light' : 'dark');
 const { subscribe, emit } = createSubscribers();
@@ -34,8 +31,6 @@ export const useUi = (): UiState => useSyncExternalStore(subscribe, () => state)
 export const getUi = (): UiState => state;
 /** 只订阅侧栏收起（外壳顶层不订阅它，只有侧栏那一块重画） */
 export const useCollapsed = (): boolean => useSyncExternalStore(subscribe, () => state.collapsed);
-/** 订阅应用页外侧主栏展开偏好（仅桌面侧栏使用） */
-export const useAppSideExpanded = (): boolean => useSyncExternalStore(subscribe, () => state.appSideExpanded);
 
 /** 浏览器顶栏、状态栏和页面外沿跟着主题：同步 html/body 底色、color-scheme、data-theme 与 theme-color，避免软键盘弹起露出黑底 */
 export const CHROME_BG: Record<'light' | 'dark', string> = { light: '#FAFAFB', dark: '#17181A' };
@@ -97,10 +92,6 @@ if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
 export const setCollapsed = (v: boolean): void => {
   setPref('collapsed', v ? '1' : '0');
   set({ collapsed: v });
-};
-export const setAppSideExpanded = (v: boolean): void => {
-  setPref('appSideExpanded', v ? '1' : '0');
-  set({ appSideExpanded: v });
 };
 
 /* 以前的「先放着」只记在这台浏览器上（covey.later）、只改这一端的计数；T647 P1-C3 起并成会告诉 Covey 的「不管了」（dismiss，

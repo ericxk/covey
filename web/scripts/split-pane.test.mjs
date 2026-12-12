@@ -1742,26 +1742,17 @@ test('B1–B8、B12、B14 回归：迁移保焦、同组拖转正、满栏插缝
   );
 });
 
-test('应用页自动收窄外侧主栏、Cmd/Ctrl+B 手动切回与 /new 分屏开新话题', () => {
+test('应用页不再自动收窄外侧主栏、全站统一手动折叠按钮与 /new 分屏开新话题', () => {
   const appTab = { type: 'app', key: 'demo/messages' };
   const singleApp = createInitialPaneLayout(appTab);
-  const singleTopic = createInitialPaneLayout(T('t1'));
   const splitAppTopic = openBesidePure(singleApp, { kind: 'topic', key: 't1' });
 
-  // 1) isAppInSplitView 与 shouldAutoMiniSideForApp
-  assert.equal(SL.isAppInSplitView('/apps/demo/messages', singleApp, 1440), true);
-  assert.equal(SL.isAppInSplitView('/topics/t1', splitAppTopic, 1440), true);
-  assert.equal(SL.isAppInSplitView('/topics/t1', singleTopic, 1440), false);
-  assert.equal(SL.isAppInSplitView('/settings/config', splitAppTopic, 1440), false, '进入非分屏页（如设置页）不视为停在应用页');
-  // 宽屏进入 /apps/... 自动收窄（即使单格未分屏）；离开恢复
-  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 1440, false), true);
-  assert.equal(SL.shouldAutoMiniSideForApp('/topics/t1', singleTopic, 1440, false), false);
-  // 分屏左侧挂着应用页、焦点在右侧话题时仍保持自动收窄
-  assert.equal(SL.shouldAutoMiniSideForApp('/topics/t1', splitAppTopic, 1440, false), true);
-  // 手动点展开（或 Cmd/Ctrl+B 记偏好）后退出自动收窄；非宽屏(<1024px)不介入
-  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 1440, true), false);
-  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 900, false), false);
-  assert.equal(SL.shouldAutoMiniSideForApp('/apps/demo/messages', singleApp, 390, false), false);
+  // 1) 不再暴露应用页自动收窄逻辑；宽屏(1440px)打开应用页或应用分屏均保持用户手动状态，仅 1024 档分屏仍触发分屏自动收窄
+  assert.equal('shouldAutoMiniSideForApp' in SL, false, '已取消进入应用页自动收窄外侧主栏');
+  assert.equal('isAppInSplitView' in SL, false, '不再残留未使用的 isAppInSplitView');
+  assert.equal(shouldAutoMiniSideForSplit(singleApp, 1440), false);
+  assert.equal(shouldAutoMiniSideForSplit(splitAppTopic, 1440), false);
+  assert.equal(shouldAutoMiniSideForSplit(splitAppTopic, 1024), true, '1024 档多窗格分屏自动收窄保留不动');
 
   // 2) /new 路由与工作签往返解析，支持从聊天应用在右侧分屏打开 /new?project=p1
   const newTarget = parsePaneTarget('/new', '?project=p1');
@@ -1778,12 +1769,26 @@ test('应用页自动收窄外侧主栏、Cmd/Ctrl+B 手动切回与 /new 分屏
   assert.equal(leaves.length, 2, '在聊天应用页点开新话题应在右侧拆出第二窗格');
   assert.equal(leaves[1].activeTabId, 'new:new');
 
-  // 3) 源码接线守卫：Sidebar 快捷键、Shell 动态槽与 NewTopic 窗格路由
+  // 3) 源码接线守卫：全站统一走 userCollapsed + PanelLeftClose/PanelLeftOpen 清晰方向按钮、移除 appSideExpanded 与内联 style 遮盖
   const sidebarSrc = read('cv/Sidebar.tsx');
-  assert.match(sidebarSrc, /shouldAutoMiniSideForApp\(/u);
-  assert.match(sidebarSrc, /useAppSideExpanded\(/u);
-  assert.match(sidebarSrc, /e\.code !== 'KeyB'/u, 'Sidebar 须支持 Cmd/Ctrl+B 切换侧栏展开偏好');
+  assert.doesNotMatch(sidebarSrc, /shouldAutoMiniSideForApp|useAppSideExpanded|setAppSideExpanded|appAutoMini/u);
+  assert.match(sidebarSrc, /e\.code !== 'KeyB'/u, 'Sidebar 须支持 Cmd/Ctrl+B 切换侧栏展开收起');
   assert.match(sidebarSrc, /data-testid="side-collapse-btn"/u);
+  assert.match(sidebarSrc, /<PanelLeftOpen\b/u, '收起态折叠按钮须使用带向右箭头的 PanelLeftOpen');
+  assert.match(sidebarSrc, /<PanelLeftClose\b/u, '展开态折叠按钮须使用带向左箭头的 PanelLeftClose');
+  const toggleBtnBlock = sidebarSrc.slice(
+    sidebarSrc.indexOf('className="side-toggle"'),
+    sidebarSrc.indexOf('</button>', sidebarSrc.indexOf('className="side-toggle"')) + 9,
+  );
+  assert.doesNotMatch(toggleBtnBlock, /style=\{\{/u, '折叠按钮不再用内联 style 压死悬停底色与高亮');
+  const storeSrc = read('cv/store.ts');
+  assert.doesNotMatch(storeSrc, /appSideExpanded/u, 'store.ts 不再保留 appSideExpanded 状态或本地存储读写');
+  const desktopCss = read('cv/desktop-v4.css');
+  assert.match(
+    desktopCss,
+    /\.side\.a-side\.mini\s+\.brand\s*\{[^}]*flex-direction:\s*column/u,
+    '收起窄轨顶部改为竖排，避免 Logo 与展开按钮横排拥挤',
+  );
   const shellSrc = read('cv/Shell.tsx');
   assert.match(shellSrc, /if \(slotKey === 'new:new'\) return <NewTopicPage \/>;/u);
   const newTopicSrc = read('cv/NewTopic.tsx');
@@ -1808,8 +1813,7 @@ test('单窗格命中已有非激活标签时 openBesidePure 拆移至右侧新�
   assert.equal(allTabsOf(splitButler).length, 2, '拆移已有标签不得复制出重复标签');
   assert.equal(paneViewOf(splitButler, 1440), 'split');
   assert.notEqual(splitButler.focusedGroupId, singleWithBoth.focusedGroupId);
-  assert.equal(SL.isAppInSplitView('/butler', splitButler, 1440), true, '左侧保留聊天应用页时仍属应用分屏态');
-  assert.equal(SL.shouldAutoMiniSideForApp('/butler', splitButler, 1440, false), true, '左侧保留聊天应用页时主栏保持 52px 自动收窄');
+  assert.equal(shouldAutoMiniSideForSplit(splitButler, 1440), false, '宽屏应用分屏不再自动收窄外侧主栏');
 
   // 单窗格且目标就是当前唯一激活签：不会假拆出新窗格
   const onlyApp = createInitialPaneLayout(appTab);

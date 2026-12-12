@@ -46,10 +46,8 @@
   }
 
   .cv:not(.m) .side.a-side.mini.split-mini .brand {
-    flex-direction: column;
-    height: auto;
     gap: 6px;
-    padding: 8px 0 4px;
+    padding: 10px 0 8px;
   }
 
   .cv:not(.m) .side.a-side.mini.split-mini .row,

@@ -595,28 +595,6 @@ export function shouldAutoMiniSideForSplit(state: PaneLayoutStateV2, viewportWid
   return paneViewOf(state, viewportWidth) === 'split';
 }
 
-/** 当前桌面舞台是否正打开工作台应用页（单屏直达或分屏任意可见窗格停在 /apps/...） */
-export function isAppInSplitView(
-  pathname: string,
-  state: PaneLayoutStateV2,
-  viewportWidth: number,
-): boolean {
-  if (pathname.startsWith('/apps/')) return true;
-  if (!isSplittableRoute(pathname)) return false;
-  return visiblePanesOf(state, viewportWidth).some((p: PaneSlot) => p.target.kind === 'app');
-}
-
-/** 桌面宽屏进入工作台应用页时默认自动收窄外侧主栏为 52px 图标轨，离开自动恢复；用户手动展开偏好为真时尊重展开 */
-export function shouldAutoMiniSideForApp(
-  pathname: string,
-  state: PaneLayoutStateV2,
-  viewportWidth: number,
-  appSideExpanded: boolean,
-): boolean {
-  if (viewportWidth < 1024 || appSideExpanded) return false;
-  return isAppInSplitView(pathname, state, viewportWidth);
-}
-
 export interface PaneRect {
   x: number;
   y: number;
