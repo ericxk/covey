@@ -283,9 +283,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.rewind = RewindCards(self.topics)
             self.proxy = Proxy(self.topics)
             self.weekly_usage = WeeklyUsage(self.runtime, self.messenger, self.voice, self.titles)
-            # 用量战报 (app/panels/usage_report.py): a thread that keeps the six periods' snapshots cached for the web page
-            # and sends nothing; /report and the butler's usage_report_send draw one as a picture on demand.
-            self.usage_report = usage_report.UsageReport(self.runtime, self.messenger, self.voice)
+            # 用量战报 (app/panels/usage_report.py): a thread that keeps the periods cached for the web page and warms the
+            # day's short line through the 辅助模型, sending nothing; /report and the butler's usage_report_send draw one as a
+            # picture on demand.
+            self.usage_report = usage_report.UsageReport(self.runtime, self.messenger, self.voice, self.topics)
             # 采纳 under an answer card's line that waits in 待审核 (app/memory/memory_collect.py AcceptLine).
             self.memory_accept = AcceptLine(self.runtime, self.messenger, self.voice)
             # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts; no thread unless
