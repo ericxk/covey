@@ -571,8 +571,36 @@ export const Conversation: React.FC<{
   };
   useEffect(() => {
     if (!sel) return undefined;
+    let selBarPressed = false;
+    let pressTimer: number | null = null;
+    const clearPressTimer = (): void => {
+      if (pressTimer !== null) {
+        window.clearTimeout(pressTimer);
+        pressTimer = null;
+      }
+    };
+    const onBarPointerDown = (e: PointerEvent): void => {
+      const target = e.target as Element | null;
+      if (!target?.closest?.('[data-testid="selection-toolbar"]')) return;
+      selBarPressed = true;
+      clearPressTimer();
+      pressTimer = window.setTimeout(() => {
+        selBarPressed = false;
+        pressTimer = null;
+      }, 400);
+    };
+    const onBarPointerRelease = (): void => {
+      if (!selBarPressed) return;
+      clearPressTimer();
+      pressTimer = window.setTimeout(() => {
+        selBarPressed = false;
+        pressTimer = null;
+      }, 0);
+    };
     const hideSel = (): void => setSel(null);
     const onSelChange = (): void => {
+      // 移动端轻点划词条按钮期间暂缓卸载，避免 iOS 先清选区抢在 click 前销毁按钮
+      if (selBarPressed) return;
       const s: Selection | null = window.getSelection();
       if (!s || s.isCollapsed || !s.rangeCount) {
         setSel(null);
@@ -588,11 +616,18 @@ export const Conversation: React.FC<{
     };
     window.addEventListener('resize', hideSel);
     window.addEventListener('blur', hideSel);
+    document.addEventListener('pointerdown', onBarPointerDown, true);
+    document.addEventListener('pointerup', onBarPointerRelease, true);
+    document.addEventListener('pointercancel', onBarPointerRelease, true);
     document.addEventListener('selectionchange', onSelChange);
     document.addEventListener('keydown', onEsc);
     return () => {
+      clearPressTimer();
       window.removeEventListener('resize', hideSel);
       window.removeEventListener('blur', hideSel);
+      document.removeEventListener('pointerdown', onBarPointerDown, true);
+      document.removeEventListener('pointerup', onBarPointerRelease, true);
+      document.removeEventListener('pointercancel', onBarPointerRelease, true);
       document.removeEventListener('selectionchange', onSelChange);
       document.removeEventListener('keydown', onEsc);
     };
@@ -1241,7 +1276,10 @@ export const Conversation: React.FC<{
         }}
         onTouchCancel={onTouchEnd}
         onKeyDown={onKeyDown}
-        onKeyUp={room || mode === 'topic' ? () => onMouseUp(box.current) : undefined}
+        onKeyUp={room || mode === 'topic' ? (e: React.KeyboardEvent<HTMLDivElement>) => {
+          if (e.key === 'Escape') return;
+          onMouseUp(box.current);
+        } : undefined}
         onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
           if (sel && !(e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]'))) {
             setSel(null);

@@ -86,7 +86,7 @@
   .cv .cp-rich :not(pre) > code {
     font-family: var(--mono);
     font-weight: 400;
-    font-size: 0.93em;
+    font-size: 13px;
     padding: 0 4px;
     border: 0;
     border-radius: 4px;

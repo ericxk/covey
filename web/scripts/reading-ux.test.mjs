@@ -128,10 +128,18 @@ test('1. 摘录浮钮定位：宽栏仅放段落外侧且与所有字符框零�
   });
   assert.equal(offscreen, null, '滚出滚动区可视范围的段落不展示浮钮');
 
-  // 保留键盘入口：Conversation 监听 onKeyUp 触达划词条，ExcerptFloat 监听 focusin/Escape
-  assert.match(readCv('Conversation.tsx'), /onKeyUp=\{room \|\| mode === 'topic'/u);
-  assert.match(readCv('Md.tsx'), /addEventListener\('focusin'/u);
-  assert.match(readCv('Md.tsx'), /e\.key !== 'Escape'/u);
+  // 保留键盘入口：Conversation 监听 onKeyUp（跳过 Escape）触达划词条，ExcerptFloat 先判外侧留白再遍历字符并精准清理 focusout
+  const convSrc = readCv('Conversation.tsx');
+  const mdSrc = readCv('Md.tsx');
+  assert.match(convSrc, /onKeyUp=\{room \|\| mode === 'topic'/u);
+  assert.match(convSrc, /e\.key === 'Escape'/u, 'Conversation onKeyUp 与 keydown 须正确处理 Escape 防回弹');
+  assert.match(convSrc, /selBarPressed/u, 'Conversation 须在点击划词条期间暂缓 selectionchange 卸载');
+  assert.match(mdSrc, /addEventListener\('focusin'/u);
+  assert.match(mdSrc, /e\.key !== 'Escape'/u);
+  assert.match(mdSrc, /cur\.el\.contains\(next\)/u, 'ExcerptFloat focusout 须在焦点离开段落且非摘录钮时清理激活态');
+  const earlyExitPos = mdSrc.indexOf('Math.ceil(blockRect.right + EXCERPT_GAP) + measuredW > usableRight');
+  const collectCallPos = mdSrc.indexOf('textRects: collectBlockTextRects(blk)');
+  assert.ok(earlyExitPos > 0 && collectCallPos > earlyExitPos, 'Md.tsx 须先判断右侧独立留白再执行 collectBlockTextRects 遍历');
 });
 
 test('2. 精读划词选区可见性、真实宽高夹紧与复用 SelectionToolbar（清除 sel-btn）', () => {
@@ -207,6 +215,7 @@ test('3. 消息时间与去向裁切：时间独占短列、去向 minmax(0,1fr)
   assert.match(turnSrc, /tm-has-route/u);
   assert.match(turnSrc, /className="tm-time short"/u);
   assert.match(roomBitsSrc, /aria-expanded=\{expanded\}/u, 'RouteWho 须支持点击展开全称并输出 aria-expanded');
+  assert.match(roomBitsSrc, /aria-label=\{t\.route\}/u, 'RouteWho 须提供 aria-label={t.route}');
   assert.match(roomBitsSrc, /className=\{`rt rt-btn/u);
 
   const chatRoot = postcss.parse(readCv('chat-v4.css'));
@@ -234,7 +243,7 @@ test('3. 消息时间与去向裁切：时间独占短列、去向 minmax(0,1fr)
   assert.equal(rtPhone.get('min-height'), 'var(--hit)', '手机端去向点击区不少于 44px');
 });
 
-test('4. 正文阅读去蓝与行距统一：中性等宽 0.93em、真链接下划线、对话与精读 14/24 桌面 15/25 手机 16/24 小标题', () => {
+test('4. 正文阅读去蓝与行距统一：整数刻度中性等宽（桌面 13px / 手机 14px）、真链接下划线、对话与精读 14/24 桌面 15/25 手机 16/24 小标题', () => {
   const declsOf = (file, sel) => {
     const root = postcss.parse(readCv(file));
     const out = new Map();
@@ -244,12 +253,14 @@ test('4. 正文阅读去蓝与行距统一：中性等宽 0.93em、真链接下�
     return out;
   };
 
-  // 行内代码去蓝
+  // 行内代码去蓝且守住整数刻度（桌面 13px，手机 14px）
   const code = declsOf('conversation-c.css', '.cv .mdans :not(pre) > code');
-  assert.equal(code.get('font-size'), '0.93em');
+  assert.equal(code.get('font-size'), '13px');
   assert.equal(code.get('color'), 'inherit');
   assert.equal(code.get('border'), '0');
   assert.equal(code.get('overflow-wrap'), 'break-word');
+  assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans :not(pre) > code').get('font-size'), '14px');
+  assert.equal(declsOf('notes.css', '.cv.m .nr-read-article .mdans :not(pre) > code').get('font-size'), '14px');
   const proseVars = declsOf('conversation-c.css', '.cv .mdans .prose');
   assert.equal(proseVars.get('--tw-prose-code'), 'var(--t1)');
   assert.equal(proseVars.get('--tw-prose-invert-code'), 'var(--t1)');
@@ -271,6 +282,8 @@ test('4. 正文阅读去蓝与行距统一：中性等宽 0.93em、真链接下�
   // 手机 15/25、小标题 16/24、划词条 44x44
   assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans .prose').get('font-size'), '15px');
   assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans .prose').get('line-height'), '25px');
+  assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans p').get('font-size'), '15px');
+  assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans li').get('font-size'), '15px');
   assert.equal(declsOf('m/conversation.css', '.cv.m .conv .mdans h2').get('font-size'), '16px');
   assert.equal(declsOf('notes.css', '.cv.m .nr-read-article .mdans .prose').get('font-size'), '15px');
   assert.equal(declsOf('notes.css', '.cv.m .nr-read-article .mdans .prose').get('line-height'), '25px');
@@ -281,4 +294,327 @@ test('4. 正文阅读去蓝与行距统一：中性等宽 0.93em、真链接下�
   const strong = declsOf('conversation-c.css', '.cv .mdans strong');
   assert.equal(strong.get('font-weight'), '600');
   assert.equal(strong.get('color'), 'var(--t1)');
+});
+
+test('5. NoteBody 真实行为回归：弹层 [role=dialog] 与正文内 <a> 正常弹条、Esc 不回弹、邻格滚动不误关、触屏点击保护', () => {
+  // 最小 DOM 节点树，支持 contains 与 closest
+  class FakeNode {
+    constructor(tag, attrs = {}, parent = null) {
+      this.tag = tag.toLowerCase();
+      this.attrs = attrs;
+      this.parent = parent;
+      this.children = [];
+      this._listeners = new Map();
+      if (parent) parent.children.push(this);
+    }
+    contains(other) {
+      for (let n = other; n; n = n.parent) if (n === this) return true;
+      return false;
+    }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).some((part) => {
+        if (part.startsWith('[')) {
+          const m = /^\[([^=\]]+)(?:="([^"]*)")?\]$/u.exec(part);
+          if (!m) return false;
+          return m[2] === undefined ? Object.hasOwn(this.attrs, m[1]) : this.attrs[m[1]] === m[2];
+        }
+        return this.tag === part.toLowerCase();
+      });
+    }
+    closest(sel) {
+      for (let n = this; n; n = n.parent) if (n.matches(sel)) return n;
+      return null;
+    }
+    addEventListener(type, fn) {
+      const list = this._listeners.get(type) ?? [];
+      list.push(fn);
+      this._listeners.set(type, list);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    getBoundingClientRect() {
+      return { left: 40, top: 80, right: 660, bottom: 820, width: 620, height: 740 };
+    }
+  }
+
+  const prevWindow = globalThis.window;
+  const prevDoc = globalThis.document;
+  const prevNode = globalThis.Node;
+  const prevRO = globalThis.ResizeObserver;
+
+  const winListeners = [];
+  const docListeners = [];
+  let currentSel = null;
+  const dispatch = (list, type, evt) => {
+    for (const item of [...list]) {
+      if (item.type === type) item.fn({ type, ...evt });
+    }
+  };
+
+  try {
+    globalThis.Node = FakeNode;
+    globalThis.ResizeObserver = undefined;
+    globalThis.window = {
+      innerWidth: 700,
+      innerHeight: 900,
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: (fn) => setTimeout(fn, 0),
+      cancelAnimationFrame: (id) => clearTimeout(id),
+      getSelection: () => currentSel,
+      addEventListener: (type, fn, opt) => winListeners.push({ type, fn, capture: opt === true || Boolean(opt?.capture) }),
+      removeEventListener: (type, fn) => {
+        const idx = winListeners.findIndex((l) => l.type === type && l.fn === fn);
+        if (idx >= 0) winListeners.splice(idx, 1);
+      },
+    };
+    globalThis.document = {
+      addEventListener: (type, fn, opt) => docListeners.push({ type, fn, capture: opt === true || Boolean(opt?.capture) }),
+      removeEventListener: (type, fn) => {
+        const idx = docListeners.findIndex((l) => l.type === type && l.fn === fn);
+        if (idx >= 0) docListeners.splice(idx, 1);
+      },
+    };
+
+    // 最小 Hook 运行时（真实挂载 NoteBody 与 SelectionToolbar）
+    const st = { slots: [], effects: [], dirty: false, i: 0 };
+    const depsMoved = (a, b) => !a || !b || a.length !== b.length || a.some((v, idx) => !Object.is(v, b[idx]));
+    const slotOf = () => [st, st.i++];
+    const useEffect = (fn, deps) => {
+      const [s, k] = slotOf();
+      const slot = s.slots[k] ?? (s.slots[k] = { deps: null, cleanup: undefined });
+      if (slot.deps && deps && !depsMoved(slot.deps, deps)) return;
+      slot.deps = deps ?? null;
+      s.effects.push(() => {
+        slot.cleanup?.();
+        const back = fn();
+        slot.cleanup = typeof back === 'function' ? back : undefined;
+      });
+    };
+    const useMemo = (fn, deps) => {
+      const [s, k] = slotOf();
+      const slot = s.slots[k];
+      if (slot && !depsMoved(slot.deps, deps)) return slot.value;
+      const value = fn();
+      s.slots[k] = { value, deps };
+      return value;
+    };
+    const fakeReact = {
+      Fragment: 'Fragment',
+      createContext: (v) => ({ Provider: ({ children }) => children, _v: v }),
+      useContext: (c) => c?._v,
+      useState: (init) => {
+        const [s, k] = slotOf();
+        let slot = s.slots[k];
+        if (!slot) {
+          slot = { value: typeof init === 'function' ? init() : init };
+          slot.set = (v) => {
+            const next = typeof v === 'function' ? v(slot.value) : v;
+            if (Object.is(next, slot.value)) return;
+            slot.value = next;
+            s.dirty = true;
+          };
+          s.slots[k] = slot;
+        }
+        return [slot.value, slot.set];
+      },
+      useMemo,
+      useCallback: (fn, deps) => useMemo(() => fn, deps),
+      useRef: (v) => useMemo(() => ({ current: v }), []),
+      useEffect,
+      useLayoutEffect: useEffect,
+    };
+    const jsx = (type, props, key) => ({ type, props, key });
+
+    const selMod = loadTsxPure('SelectionToolbar.tsx', {
+      react: { default: fakeReact, ...fakeReact },
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      './noteModel': { clampSelectionCoords, isSelectionRectVisible },
+      './noteExcerptCtx': { cleanNodeText: () => '', extractSelectionText: () => '', extractTurnContextFromElement: () => ({}) },
+      './conversation-c.css': {},
+    });
+    const noteModelReal = {
+      clampSelectionCoords,
+      isSelectionRectVisible,
+      buildAiEditPrompt: () => '',
+      buildNoteQuoteMarkdown: (t) => t,
+      buildSendTargetOptions: () => [],
+      DEFAULT_FEISHU_LOGIN_CMD: '',
+      extractMarkdownHeadings: () => [],
+      isProjectNoteEnded: () => false,
+      isSafariBrowser: () => false,
+      NOTE_DOC_TITLE_MAX: 80,
+      resolveDefaultNoteView: () => 'read',
+      validateFeishuDocUrl: () => ({ ok: true, url: 'https://example.feishu.cn/docx/Doc123456' }),
+    };
+    const noteMod = loadTsxPure('NoteBody.tsx', {
+      react: { default: fakeReact, ...fakeReact },
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      'react-dom': { createPortal: (node) => node },
+      '@tanstack/react-query': { useQueryClient: () => ({}) },
+      sonner: { toast: Object.assign(() => {}, { error: () => {}, success: () => {}, message: () => {} }) },
+      '@client/src/hooks/use-workbench': { useSnapshot: () => ({ data: { topics: [], projects: [] } }), useSettings: () => ({ data: undefined }) },
+      '@client/src/lib/clipboard': { copyText: async () => true },
+      './SelectionToolbar': selMod,
+      './noteModel': noteModelReal,
+      './noteStore': {
+        bindFeishuNoteDoc: async () => ({ ok: true, message: '' }),
+        clearStashedExcerpts: () => {},
+        createFeishuNoteDoc: async () => ({ ok: true, message: '' }),
+        discardLegacyNoteDraft: async () => {},
+        dispatchNoteComposerInsert: () => {},
+        fetchFeishuDocComments: async () => ({ ok: true, message: '' }),
+        fetchFeishuDocView: async () => ({ ok: true, message: '' }),
+        fetchNote: async () => ({ ok: true, message: '' }),
+        migrateLegacyNoteDraft: async () => ({ ok: true, message: '' }),
+        removeStashedExcerpt: () => {},
+        retryStashedExcerpts: async () => ({ ok: true, message: '' }),
+        setNoteScopeForTopic: () => {},
+        setNoteViewMode: () => {},
+        unbindFeishuNoteDoc: async () => ({ ok: true, message: '' }),
+        useLegacyNoteDraft: () => null,
+        useNoteEntry: () => ({
+          loaded: true,
+          loading: false,
+          loadError: '',
+          legacyMarkdown: '',
+          meta: { feishu: { doc_token: 'Doc123456', doc_url: 'https://example.feishu.cn/docx/Doc123456', doc_title: '测试笔记' } },
+          feishuReady: true,
+          feishuHint: '',
+          feishuBusy: false,
+          feishuError: '',
+          viewLoading: false,
+          viewError: '',
+          commentsLoading: false,
+          commentsError: '',
+        }),
+        useNoteScopeForTopic: () => 'topic',
+        useNoteTenantHost: () => null,
+        useNoteViewMode: () => 'read',
+        useStashedExcerpts: () => [],
+      },
+      './docCache': {
+        getCachedNoteDoc: () => ({ view: { markdown: '# 标题\n正文与 [链接](/topics)', title: '测试笔记' }, comments: { unresolved: [], resolved: [] } }),
+        useCachedNoteDoc: () => ({ view: { markdown: '# 标题\n正文与 [链接](/topics)', title: '测试笔记' }, comments: { unresolved: [], resolved: [] } }),
+        setCachedNoteDocScroll: () => {},
+        markNoteDocViewStale: () => {},
+      },
+      './PaneContext': { usePaneFocused: () => true },
+      './popDismiss': { watchEscapeDismiss: () => () => {}, watchPopDismiss: () => () => {} },
+      './useFloatingPop': { portalRoot: () => null },
+      './scrollMotion': { scrollBehavior: () => 'auto' },
+      './Md': { Md: () => null },
+      './NoteFeishuMenu': { NoteFeishuMenu: () => null },
+      './NoteCommentsOverlay': { NoteCommentsOverlay: () => null },
+      './sendOp': { sendOp: async () => ({ phase: 'done' }) },
+      './launch': { onDevice: () => {} },
+      './launchRepos': { launchPayload: () => ({}) },
+      './notes.css': {},
+    });
+
+    // 构造位于 Drawer [role="dialog"] 内的 DOM 树 + 邻格 .feed
+    const dialogRoot = new FakeNode('div', { role: 'dialog', class: 'm-sheet note-msheet' });
+    const readRoot = new FakeNode('div', { class: 'nr-read-scroll' }, dialogRoot);
+    const para = new FakeNode('p', {}, readRoot);
+    const linkInside = new FakeNode('a', { href: '/topics' }, para);
+    const tocBtn = new FakeNode('button', { 'data-testid': 'note-toc-toggle' }, dialogRoot);
+    const selBarEl = new FakeNode('div', { 'data-testid': 'note-read-selbar' }, dialogRoot);
+    const selBarBtn = new FakeNode('button', {}, selBarEl);
+    const siblingFeed = new FakeNode('div', { class: 'feed' });
+
+    const walk = function* (node) {
+      if (!node || typeof node !== 'object') return;
+      if (Array.isArray(node)) {
+        for (const c of node) yield* walk(c);
+        return;
+      }
+      yield node;
+      yield* walk(node.props?.children);
+    };
+    let tree = null;
+    const render = () => {
+      for (let i = 0; i < 10; i += 1) {
+        st.i = 0;
+        st.dirty = false;
+        tree = noteMod.NoteBody({ topicKey: 't1', mobile: true });
+        for (const n of walk(tree)) {
+          if (n.props?.className === 'nr-read-scroll' && n.props.ref) n.props.ref.current = readRoot;
+        }
+        st.effects.splice(0).forEach((run) => run());
+        if (!st.dirty) return;
+      }
+    };
+    const hasSelBar = () => [...walk(tree)].some((n) => n.type === selMod.SelectionToolbar && n.props?.testId === 'note-read-selbar');
+
+    render();
+    assert.equal(hasSelBar(), false, '初始无选区时不显示划词条');
+
+    currentSel = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => '弹层里选中的文字',
+      getRangeAt: () => ({
+        commonAncestorContainer: para,
+        getBoundingClientRect: () => ({ left: 80, top: 240, right: 260, bottom: 264, width: 180, height: 24 }),
+      }),
+    };
+
+    // 场景 A：位于 [role="dialog"] 弹层内的正文 <p> 松手必须弹出划词条
+    dispatch(docListeners, 'mouseup', { target: para });
+    render();
+    assert.equal(hasSelBar(), true, '位于 [role="dialog"] 弹层内的笔记正文划词松手必须弹出划词条');
+
+    // 场景 E：分屏另一侧 .feed 自动滚底，不得把精读划词条收掉
+    dispatch(winListeners, 'scroll', { target: siblingFeed });
+    render();
+    assert.equal(hasSelBar(), true, '分屏另一侧对话流滚动不得收起精读划词条');
+
+    // 场景 F：iOS 轻点划词条按钮期间发生 selectionchange 折叠，不得在 click 前卸载划词条
+    dispatch(docListeners, 'pointerdown', { target: selBarBtn });
+    const savedSel = currentSel;
+    currentSel = { isCollapsed: true, rangeCount: 0, toString: () => '' };
+    dispatch(docListeners, 'selectionchange', {});
+    render();
+    assert.equal(hasSelBar(), true, '点击划词条期间 selectionchange 折叠不得抢先卸载按钮');
+    currentSel = savedSel;
+
+    // 场景 D：按 Esc keydown 收起，紧跟 Escape keyup 绝不能又弹回
+    dispatch(docListeners, 'keydown', { key: 'Escape', target: para });
+    render();
+    assert.equal(hasSelBar(), false, '按 Escape keydown 后划词条必须隐藏');
+    dispatch(docListeners, 'keyup', { key: 'Escape', target: para });
+    render();
+    assert.equal(hasSelBar(), false, 'Escape keyup 后划词条绝不能再次弹回');
+
+    // 场景 B：划词拖到正文内 <a> 链接上松手，必须弹出划词条
+    dispatch(docListeners, 'mouseup', { target: linkInside });
+    render();
+    assert.equal(hasSelBar(), true, '划词拖到精读正文内 <a> 链接上松手必须正常弹出划词条');
+
+    // 场景 C：点目录切换按钮抬手，不得把旧选区重新顶出来盖住目录
+    dispatch(docListeners, 'pointerdown', { target: tocBtn });
+    dispatch(docListeners, 'mouseup', { target: tocBtn });
+    render();
+    assert.equal(hasSelBar(), false, '点目录按钮抬手不得把旧选区划词条重新顶出');
+
+    // 阅读容器自身滚动必须先隐藏划词条
+    dispatch(docListeners, 'mouseup', { target: para });
+    render();
+    assert.equal(hasSelBar(), true);
+    dispatch(winListeners, 'scroll', { target: readRoot });
+    render();
+    assert.equal(hasSelBar(), false, '精读容器自身滚动时必须立即隐藏划词条');
+
+    // 清理 effect
+    for (const slot of st.slots) slot?.cleanup?.();
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.document = prevDoc;
+    globalThis.Node = prevNode;
+    globalThis.ResizeObserver = prevRO;
+  }
 });

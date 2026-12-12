@@ -18,7 +18,7 @@
 .rm-act{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--t3);font-size:12px;cursor:pointer;text-decoration:none}
 .rm-act:hover{color:var(--accent-t);background:var(--hover)}
 .rm-act svg{width:12px;height:12px}
-/* 时间后面的去向：放不下时整段换到下一行（手机上时间那一栏占满整行），不顶出气泡；去向自己（.rt）照旧不折字 */
+/* 时间后面的去向：时间独占短列，去向列用 minmax(0, 1fr)，栏宽不足整体折行，每个名字默认最多两行且点击可展开全称 */
 .rm-route{color:var(--t3);font-size:12px}
 .rm-selq{position:fixed;z-index:30;display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border:1px solid var(--line2);border-radius:13px;background:var(--s3);color:var(--t1);font-size:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25);transform:translate(-50%,-100%)}
 .rm-selq svg{width:12px;height:12px;color:var(--accent-t)}

@@ -335,6 +335,30 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
     let settleTimer: number | null = null;
     let rafId: number | null = null;
+    let selBarPressed = false;
+    let selBarPressTimer: number | null = null;
+    const clearSelBarPressTimer = (): void => {
+      if (selBarPressTimer !== null) {
+        window.clearTimeout(selBarPressTimer);
+        selBarPressTimer = null;
+      }
+    };
+    const markSelBarPressed = (): void => {
+      selBarPressed = true;
+      clearSelBarPressTimer();
+      selBarPressTimer = window.setTimeout(() => {
+        selBarPressed = false;
+        selBarPressTimer = null;
+      }, 400);
+    };
+    const releaseSelBarPressed = (): void => {
+      if (!selBarPressed) return;
+      clearSelBarPressTimer();
+      selBarPressTimer = window.setTimeout(() => {
+        selBarPressed = false;
+        selBarPressTimer = null;
+      }, 0);
+    };
     const cancelPending = (): void => {
       if (settleTimer !== null) {
         window.clearTimeout(settleTimer);
@@ -377,11 +401,33 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       scheduleUpdate(140);
     };
 
+    const onWindowScroll = (e: Event): void => {
+      const curRoot: HTMLDivElement | null = readScrollRef.current;
+      if (!curRoot) return;
+      const scrollTarget: EventTarget | null = e.target;
+      // 只响应阅读容器自身、其祖先容器或页面级滚动，避免分屏另一侧对话流自动跟底收掉划词条
+      if (
+        scrollTarget !== document
+        && scrollTarget !== window
+        && scrollTarget !== curRoot
+        && !(scrollTarget instanceof Node && scrollTarget.contains(curRoot))
+      ) {
+        return;
+      }
+      onViewportShift();
+    };
+
     const onPointerEnd = (e: Event): void => {
+      if (e.type === 'keyup' && (e as KeyboardEvent).key === 'Escape') return;
       const target = e.target as Element | null;
       if (target?.closest?.('[data-testid="note-read-selbar"]')) return;
-      // 点工具栏按钮、目录项或弹层控件抬手时，不把阅读区里的旧选区重新顶出
-      if (target?.closest?.('button, a, input, textarea, [role="menu"], [role="menuitem"], [role="dialog"]')) {
+      const curRoot: HTMLDivElement | null = readScrollRef.current;
+      const inReadRoot: boolean = Boolean(curRoot && target && curRoot.contains(target as Node));
+      // 只拦截明确交互控件与阅读区外链接，不误杀外层笔记弹层 [role="dialog"] 及正文内 <a> 链接
+      if (
+        target?.closest?.('[data-testid="note-toc-popover"], [data-testid="note-ai-edit-dialog"], button, input, textarea, [role="menu"], [role="menuitem"]')
+        || (!inReadRoot && target?.closest?.('a'))
+      ) {
         cancelPending();
         setReadSel(null);
         return;
@@ -392,12 +438,16 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
     const onPointerDown = (e: PointerEvent): void => {
       const target = e.target as Element | null;
-      if (target?.closest?.('[data-testid="note-read-selbar"]')) return;
+      if (target?.closest?.('[data-testid="note-read-selbar"]')) {
+        markSelBarPressed();
+        return;
+      }
       cancelPending();
       setReadSel(null);
     };
 
     const onSelectionChange = (): void => {
+      if (selBarPressed) return;
       const curRoot: HTMLDivElement | null = readScrollRef.current;
       const sel: Selection | null = window.getSelection();
       if (!curRoot || !sel || sel.isCollapsed || sel.rangeCount === 0) {
@@ -442,7 +492,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     }
 
     const vv: VisualViewport | null | undefined = window.visualViewport;
-    window.addEventListener('scroll', onViewportShift, { passive: true, capture: true });
+    window.addEventListener('scroll', onWindowScroll, { passive: true, capture: true });
     window.addEventListener('resize', onViewportShift);
     vv?.addEventListener('resize', onViewportShift);
     vv?.addEventListener('scroll', onViewportShift);
@@ -452,12 +502,15 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     document.addEventListener('keyup', onPointerEnd);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('pointerdown', onPointerDown, true);
-    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('pointerup', releaseSelBarPressed, true);
+    document.addEventListener('pointercancel', releaseSelBarPressed, true);
+    document.addEventListener('keydown', onKeyDown, true);
     return () => {
       cancelPending();
+      clearSelBarPressTimer();
       ro?.disconnect();
       root?.removeEventListener?.('scroll', onViewportShift);
-      window.removeEventListener('scroll', onViewportShift, true);
+      window.removeEventListener('scroll', onWindowScroll, true);
       window.removeEventListener('resize', onViewportShift);
       vv?.removeEventListener('resize', onViewportShift);
       vv?.removeEventListener('scroll', onViewportShift);
@@ -467,7 +520,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       document.removeEventListener('keyup', onPointerEnd);
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('pointerdown', onPointerDown, true);
-      document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('pointerup', releaseSelBarPressed, true);
+      document.removeEventListener('pointercancel', releaseSelBarPressed, true);
+      document.removeEventListener('keydown', onKeyDown, true);
     };
   }, [viewMode, commentsOpen, tocOpen, hasAiEdit, cachedDoc?.view?.markdown]);
 

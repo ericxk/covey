@@ -1437,6 +1437,10 @@
     line-height: 24px;
   }
 
+  .cv.m .nr-read-article .mdans :not(pre) > code {
+    font-size: 14px;
+  }
+
   .cv .nr-body.is-mobile .nr-cmt-foot {
     padding: var(--sp-2) var(--sp-3) calc(var(--sp-2) + var(--sa-b));
   }

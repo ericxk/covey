@@ -229,15 +229,33 @@ export const ExcerptFloat: React.FC<{
       return;
     }
     const isMobile: boolean = Boolean(wrap.closest('.cv.m'));
+    if (isMobile) {
+      setActive(null);
+      return;
+    }
     const measuredW: number = btnRef.current?.offsetWidth ? Math.max(EXCERPT_BTN_WIDTH, Math.ceil(btnRef.current.offsetWidth)) : EXCERPT_BTN_WIDTH;
     const measuredH: number = btnRef.current?.offsetHeight ? Math.max(EXCERPT_BTN_HEIGHT, Math.ceil(btnRef.current.offsetHeight)) : EXCERPT_BTN_HEIGHT;
+    const blockRect: ExcerptRect = toRect(blk.getBoundingClientRect());
+    const feedRect: ExcerptRect = toRect(feed.getBoundingClientRect());
+    const usableRight: number = feedRect.left + feed.clientWidth - EXCERPT_EDGE_MARGIN;
+    // 先判右侧独立留白和段落可视性，窄栏直接退出，免去逐字 Range 遍历
+    if (
+      blockRect.width <= 0
+      || blockRect.height <= 0
+      || blockRect.bottom <= feedRect.top
+      || blockRect.top >= feedRect.bottom
+      || Math.ceil(blockRect.right + EXCERPT_GAP) + measuredW > usableRight
+    ) {
+      setActive(null);
+      return;
+    }
     const placed: ExcerptPlacement | null = computeExcerptFloatPlacement({
-      blockRect: toRect(blk.getBoundingClientRect()),
-      feedRect: toRect(feed.getBoundingClientRect()),
+      blockRect,
+      feedRect,
       feedClientWidth: feed.clientWidth,
       wrapRect: toRect(wrap.getBoundingClientRect()),
       textRects: collectBlockTextRects(blk),
-      isMobile,
+      isMobile: false,
       buttonWidth: measuredW,
       buttonHeight: measuredH,
     });
@@ -320,9 +338,14 @@ export const ExcerptFloat: React.FC<{
     };
 
     const onFocusOut = (e: FocusEvent): void => {
+      const cur = activeRef.current;
+      if (!cur) return;
       const next = e.relatedTarget;
-      if (next instanceof Node && wrap.contains(next)) return;
-      if (activeRef.current?.armed) setActive(null);
+      // 焦点仍在当前段落内或移到摘录按钮自身时保留，切到段落外其他元素时立即清激活态
+      if (next instanceof Node && (cur.el.contains(next) || (btnRef.current !== null && btnRef.current.contains(next)))) {
+        return;
+      }
+      setActive(null);
     };
 
     const onKeyDown = (e: KeyboardEvent): void => {

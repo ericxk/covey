@@ -213,7 +213,7 @@ export const RouteTop: React.FC<{
   );
 };
 
-/** 你说的那句下面的去向：“→ [头像] 汇总 · 协助 [头像][头像]”“→ 管家 → [T12]”；窄栏最多两行，点击原地切换看全称 */
+/** 你说的那句下面的去向：“→ [头像] 汇总 · 协助 [头像][头像]”“→ 管家 → [T12]”；窄栏每个名字最多两行，点击原地切换看全称 */
 export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefined; butler: string | null }> = ({ t, snap, butler }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
   const v: RouteView | undefined = t.routeView;
@@ -231,6 +231,7 @@ export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefine
         className={`rt rt-btn rt-plain-btn${expanded ? ' is-open' : ''}`}
         data-testid="route-who"
         aria-expanded={expanded}
+        aria-label={t.route}
         title={t.route}
         onClick={toggle}
       >
@@ -245,6 +246,7 @@ export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefine
       className={`rt rt-btn${expanded ? ' is-open' : ''}`}
       data-testid="route-who"
       aria-expanded={expanded}
+      aria-label={t.route}
       title={t.route}
       onClick={toggle}
     >

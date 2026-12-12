@@ -44,6 +44,9 @@
   .cv.m .conv .mdans li > p:last-child {
     margin-bottom: 0;
   }
+  .cv.m .conv .mdans :not(pre) > code {
+    font-size: 14px;
+  }
   .cv.m .conv .feed > .col {
     padding-left: 0;
     padding-right: 0;
