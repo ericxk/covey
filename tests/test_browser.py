@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gc
 import json
 import os
 import socket
@@ -678,6 +679,84 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer["frames"], 3)
         self.assertEqual(said, [1, 2, 3])
         self.assertEqual(most, 1)
+
+    async def test_a_page_that_does_not_open_says_which_address_and_why(self):
+        page = UnreachablePage(self.done)
+        context = mock.Mock(new_page=mock.AsyncMock(return_value=page))
+        with mock.patch.object(self.host, "browser", mock.AsyncMock(return_value=context)):
+            answer = await self.service.tools.call("A", "browser_open", {"url": "https://docs.example.test/pricing"})
+        self.assertEqual(answer["code"], "nav_error")
+        # The redirect's target is what failed, said in words with its code; not Playwright's call log.
+        self.assertTrue(answer["text"].startswith(
+            "打不开 https://learn.example.test/docs/pricing（https://docs.example.test/pricing 跳转到了这里）：浏览器经代理上网"),
+            answer["text"])
+        self.assertIn("net::ERR_TUNNEL_CONNECTION_FAILED", answer["text"])
+        self.assertNotIn("Call log", answer["text"])
+        # Chromium's error page, drawn blank by the headless shell, is written over with the same.
+        page.commit_error_page()
+        for _ in range(50):
+            if page.set_content.await_count:
+                break
+            await asyncio.sleep(0.01)
+        body = page.set_content.await_args.args[0]
+        self.assertIn("<title>打不开 learn.example.test</title>", body)
+        self.assertIn("https://learn.example.test/docs/pricing", body)
+        self.assertIn("代理没连通这个网站", body)
+        # A later navigation that goes through forgets the failure.
+        page.url = page.main_frame.url = "https://example.test/"
+        page.handlers["framenavigated"](page.main_frame)
+        self.assertEqual(self.host.sessions["A"].failed, {})
+
+    async def test_a_title_given_up_mid_navigation_leaves_no_answer_unread(self):
+        # Playwright waits for a page's answer with asyncio.wait, which does not pass a cancel on: a title given up on
+        # by cancelling leaves its answer, an error once the navigation ends, unread and logged at every look.
+        loop = asyncio.get_running_loop()
+        unread = []
+        loop.set_exception_handler(lambda _loop, context: unread.append(context["message"]))
+        self.addCleanup(loop.set_exception_handler, None)
+        session = self.page_for("A")
+        answers = []
+
+        async def title():  # As Playwright's Channel._inner_send.
+            answer = loop.create_future()
+            answers.append(answer)
+            done, _ = await asyncio.wait({answer})
+            return next(iter(done)).result()
+        session.page.title = title
+        await self.host.look(session)
+        self.assertEqual(len(answers), 1)
+        answers.pop().set_exception(RuntimeError("Execution context was destroyed, most likely because of a navigation"))
+        await asyncio.sleep(0.05)
+        gc.collect()
+        self.assertEqual(unread, [])
+
+
+class UnreachablePage(FakePage):
+    """A page whose navigation fails as Chromium's does through a proxy that cannot reach the site a redirect leads to:
+    the request fails (``requestfailed``), then ``goto`` raises, then the error page commits (``commit_error_page``)."""
+
+    def __init__(self, done):
+        super().__init__(done, url="about:blank")
+        self.handlers = {}
+        self.main_frame = mock.Mock(url="about:blank")
+        self.set_content = mock.AsyncMock()
+
+    def on(self, event, callback):
+        self.handlers[event] = callback
+
+    def is_closed(self):
+        return False
+
+    async def goto(self, url, **kwargs):
+        request = mock.Mock(url="https://learn.example.test/docs/pricing", failure="net::ERR_TUNNEL_CONNECTION_FAILED",
+                            frame=self.main_frame)
+        request.is_navigation_request.return_value = True
+        self.handlers.get("requestfailed", lambda _request: None)(request)
+        raise RuntimeError(f"Page.goto: net::ERR_TUNNEL_CONNECTION_FAILED at {url}\nCall log:\n  - navigating to \"{url}\"")
+
+    def commit_error_page(self):
+        self.url = self.main_frame.url = "chrome-error://chromewebdata/"
+        self.handlers.get("framenavigated", lambda _frame: None)(self.main_frame)
 
 
 if __name__ == "__main__":

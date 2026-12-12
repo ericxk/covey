@@ -8,6 +8,9 @@ PROFILE_LOCK) for that long; an extension's one-shot reads go through it (``ones
 - Each topic has a page of its own (``Session``), all sharing the profile's cookies; at most MAX_TOPICS at once (the
   least recently used free one goes for a new topic), each closed PAGE_IDLE seconds after its last use. Pages a topic's
   page opens (``window.open``) become its current page.
+- Chromium goes out through the proxy of the service's environment (HTTPS_PROXY, NO_PROXY: ``wanted`` keeps them). A
+  navigation that fails leaves Chromium's error page, blank in the headless shell: the topic hears which address failed
+  (a redirect's target too) and why in words (``unreachable``), and the page is written over with the same (``explain``).
 - Each page has a driver (core/browser_drive.py): the topic's Harness, the owner or nobody. A topic's calls run one at a
   time; a Harness call waits up to BUSY_WAIT seconds for the one before it and for the owner to give the page back, and
   then answers ``busy`` or ``human_driving``. Asking the owner (``ask_human``) and a click or key that changes data
@@ -54,6 +57,7 @@ import contextlib
 import fcntl
 import functools
 import hashlib
+import html
 import json
 import os
 import re
@@ -64,6 +68,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from covey.core import browser_client, browser_drive, browser_env
 from covey.service import browser_live
@@ -112,6 +117,29 @@ VIEWPORT = {"width": 1280, "height": 800}
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/141.0.0.0 Safari/537.36")
 SCHEMES = ("http://", "https://")
+ERROR_PAGE = "chrome-error://"  # Where a page whose navigation failed is.
+# A failed navigation's net error (Playwright's ``request.failure``) in words, for the topic and for the owner watching
+# the 网页签. Through the proxy the common one is the proxy not reaching the site: the browser is not at fault, and
+# trying again does not help, which the Harness is better told than left to guess.
+NET_ERRORS = {
+    "ERR_TUNNEL_CONNECTION_FAILED": "浏览器经代理上网，代理没连通这个网站（被代理拒绝或超时）；浏览器本身没问题，重试多半也一样",
+    "ERR_PROXY_CONNECTION_FAILED": "连不上本机设置的代理服务器",
+    "ERR_NAME_NOT_RESOLVED": "域名解析不出来",
+    "ERR_CONNECTION_REFUSED": "对方拒绝了连接",
+    "ERR_CONNECTION_CLOSED": "连接被对方或中途的网络断开了",
+    "ERR_CONNECTION_RESET": "连接被对方或中途的网络重置了",
+    "ERR_CONNECTION_TIMED_OUT": "连接超时",
+    "ERR_TIMED_OUT": "连接超时",
+    "ERR_ADDRESS_UNREACHABLE": "这台机器到不了这个地址",
+    "ERR_INTERNET_DISCONNECTED": "这台机器没有网络",
+    "ERR_SSL_PROTOCOL_ERROR": "加密连接没建立起来",
+}
+ERROR_HTML = """<!doctype html><meta charset="utf-8"><title>打不开 {host}</title>
+<body style="font:15px/1.7 system-ui,sans-serif;color:#222;max-width:640px;margin:14vh auto;padding:0 28px">
+<h1 style="font-size:22px;font-weight:600;margin:0 0 12px">打不开 {host}</h1>
+<p style="margin:0 0 8px">{reason}</p>
+<p style="margin:0 0 28px;color:#777;word-break:break-all">{url}</p>
+<p style="color:#999;font-size:13px">这一页是常驻浏览器写的说明，网站本身没有打开。</p>"""
 # ``version``: the files of a release a Manager of any release hashes to tell whether the service runs that release's code
 # (service/manager.py ``ensure_browser``). Never changed: a deploy does not replace the Manager, which hashes a new release with
 # the list of the code it started with; a longer list here reads as other code to every older Manager, which then replaces the
@@ -254,6 +282,36 @@ async def within(awaitable, seconds: float | None = None):
         raise Failure(HUNG.format(seconds=round(seconds)), "page_hung") from None
 
 
+async def glance(awaitable, seconds: float):
+    """``awaitable``'s result, or TimeoutError past ``seconds`` with the call left to end on its own rather than cancelled:
+    Playwright waits for the page's answer with ``asyncio.wait``, which does not pass a cancel on, so a cancelled call's
+    answer that comes later as an error (``Execution context was destroyed`` once a navigation ends) is logged as a Future
+    exception never retrieved. For a read nothing else waits on (the title ``Host.look`` asks for every second)."""
+    task = asyncio.ensure_future(awaitable)
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+    done, _ = await asyncio.wait({task}, timeout=seconds)
+    if not done:
+        raise asyncio.TimeoutError
+    return task.result()
+
+
+def net_reason(error: str) -> str:
+    """A failed load's ``net::ERR_…`` in words, the code kept after them (what to search for or tell an admin)."""
+    code = error.removeprefix("net::")
+    words = NET_ERRORS.get(code) or ("网站证书没通过校验" if code.startswith("ERR_CERT_") else "")
+    return f"{words}（{error}）" if words else error or "原因不明"
+
+
+def unreachable(url: str, failed: tuple[str, str] | None, exc: Exception) -> str:
+    """What the topic hears when ``url`` did not open: the address that failed (a redirect's target too) and why; with no
+    failed request seen (an aborted navigation), Playwright's first line, not its call log."""
+    if failed is None:
+        return f"打不开 {url}：{clip((str(exc).splitlines() or [type(exc).__name__])[0], 300)}"
+    target, reason = failed
+    hop = "" if target.rstrip("/") == url.rstrip("/") else f"（{url} 跳转到了这里）"
+    return f"打不开 {target}{hop}：{reason}"
+
+
 class Session:
     """One topic's pages (the last is the current one), driver and recent use."""
 
@@ -269,6 +327,9 @@ class Session:
         self.changed = asyncio.Condition()
         self.url, self.title = "", ""  # The current page's as ``tend`` last saw them: a move is a change of the view.
         self.titled = 0.0  # When the title alone last changed the view.
+        # Page -> (address, reason) of its main frame's last navigation that failed, until one goes through: what the
+        # topic hears (``Tools.t_open``) and what the error page says (``Host.explain``).
+        self.failed: dict = {}
 
     @property
     def page(self):
@@ -477,7 +538,7 @@ class Host:
         for session in self.sessions.values():
             if opener in session.pages:
                 session.pages.append(page)
-                page.on("close", functools.partial(self.on_page_close, session))
+                self.watch(session, page)
                 while len(session.pages) > MAX_POPUPS + 1:
                     await session.pages.pop(0).close()
                 session.drive.version += 1
@@ -486,10 +547,47 @@ class Host:
         with contextlib.suppress(Exception):
             await page.close()  # Opened by a one-shot read's page or a page closed since: nobody would ever close it.
 
+    def watch(self, session: Session, page) -> None:
+        """``page``, one of ``session``'s: its close and its main frame's failed navigations followed."""
+        page.on("close", functools.partial(self.on_page_close, session))
+        page.on("requestfailed", functools.partial(self.on_request_failed, session, page))
+        page.on("framenavigated", functools.partial(self.on_navigated, session, page))
+
     def on_page_close(self, session: Session, page) -> None:
+        session.failed.pop(page, None)
         if page in session.pages:
             session.pages.remove(page)
             asyncio.ensure_future(self.changed())
+
+    @staticmethod
+    def on_request_failed(session: Session, page, request) -> None:
+        # Comes before the navigation's own error (``goto`` raising) and before the error page commits.
+        if request.is_navigation_request() and request.frame == page.main_frame:
+            session.failed[page] = (request.url, net_reason(request.failure or ""))
+
+    def on_navigated(self, session: Session, page, frame) -> None:
+        if frame != page.main_frame:
+            return
+        if not frame.url.startswith(ERROR_PAGE):
+            session.failed.pop(page, None)
+        elif page in session.failed:
+            asyncio.ensure_future(self.explain(session, page))
+
+    async def explain(self, session: Session, page) -> None:
+        """The headless shell draws Chromium's error page blank: written over with the address that failed and why, for
+        the owner watching the 网页签 and the topic's next read. After the call or the owner's input acting on the page
+        (``acting``), and only if the page still shows that error. Writing it is no navigation: no ``framenavigated``."""
+        async with session.acting:
+            failed = session.failed.get(page)
+            if failed is None or page.is_closed() or not page.url.startswith(ERROR_PAGE):
+                return
+            url, reason = failed
+            body = ERROR_HTML.format(host=html.escape(urlsplit(url).hostname or url), reason=html.escape(reason),
+                                     url=html.escape(url))
+            try:
+                await within(page.set_content(body))
+            except Exception as exc:  # noqa: BLE001 - the page moved on or closed meanwhile; nothing waits on this
+                log(f"topic {session.topic[:12]}: error page not written: {type(exc).__name__}: {clip(exc, 200)}")
 
     # Topics ----------------------------------------------------------------------------------
 
@@ -516,7 +614,7 @@ class Host:
             page = await context.new_page()
             session = self.sessions.setdefault(topic, Session(topic))
             session.pages.append(page)
-            page.on("close", functools.partial(self.on_page_close, session))
+            self.watch(session, page)
             self.lost.pop(topic, None)
         await self.changed()
         return session
@@ -575,7 +673,7 @@ class Host:
             return
         title = session.title
         with contextlib.suppress(Exception):  # A page between documents, or closing.
-            title = await asyncio.wait_for(page.title(), 1)
+            title = await glance(page.title(), 1)
         moved = page.url != session.url
         if moved or (title != session.title and time.monotonic() - session.titled >= TITLE_EVERY):
             session.url, session.title, session.titled = page.url, title, time.monotonic()
@@ -803,11 +901,12 @@ class Tools:
         session = await self.host.session(topic, create=True)
         async with self.driving(session) as page:
             note = ""
+            session.failed.pop(page, None)  # Only this navigation's failure is told.
             try:
                 await page.goto(url, wait_until="domcontentloaded", timeout=NAV_MS)
             except Exception as exc:  # noqa: BLE001 - a slow page still shows what it has
                 if "Timeout" not in type(exc).__name__:
-                    raise Failure(f"打不开 {url}：{clip(exc, 300)}", "nav_error") from None
+                    raise Failure(unreachable(url, session.failed.get(page), exc), "nav_error") from None
                 note = "（页面 30 秒没加载完，下面是已经出来的部分）"
             with contextlib.suppress(Exception):
                 await page.wait_for_load_state("load", timeout=SETTLE_MS)
