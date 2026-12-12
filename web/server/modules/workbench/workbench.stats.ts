@@ -27,7 +27,12 @@ export class StatsReads {
         encode(substring(convert_to(coalesce(u.body, ''), 'UTF8') from 1 for 900), 'hex') as head_hex,
         case when jsonb_typeof(u.data->'artifacts') = 'array' then jsonb_array_length(u.data->'artifacts') else 0 end as artifacts,
         coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed,
-        t.data->'delivery_state' as delivery_state
+        case
+          when nullif(btrim(coalesce(u.data->'delivery'->>'commit', '')), '') is not null
+            or nullif(btrim(coalesce(u.data->'delivery'->>'deployed', '')), '') is not null
+          then t.data->'delivery_state'
+          else null
+        end as delivery_state
       from turns u join topics t on t.key = u.topic_key
       where u.role not in ('owner', 'event')
         and u.status = 'done'

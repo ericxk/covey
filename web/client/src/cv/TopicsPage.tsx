@@ -190,7 +190,13 @@ const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTM
       </section>
     );
   }
-  const layerTone: string = s.key === 'result_live' ? 'tone-live' : s.key === 'result_shipping' ? 'tone-shipping' : '';
+  const layerTone: string = s.key === 'result_live'
+    ? 'tone-live'
+    : s.key === 'result_shipping'
+      ? 'tone-shipping'
+      : s.key === 'result_other'
+        ? 'tone-other'
+        : '';
   return (
     <section
       className={`tl-sec${layerTone ? ` ${layerTone}` : ''}`}

@@ -115,10 +115,11 @@ test('selectDeliveryState：覆盖 live / claimed / shipping 各阶段 / held / 
   assert.equal(doc.isShipping, false);
   assert.equal(doc.phase, '');
 
-  // 7. 旧快照无 delivery_state：平稳降级为已生效可用，且按 tone 补回层语义
+  // 7. 旧快照无 delivery_state：不硬猜已生效（hasDeliveryState=false, isLive=false），整份缺失时前端照旧平铺
   const legacyResult = selectDeliveryState(undefined, 'result');
+  assert.equal(legacyResult.hasDeliveryState, false);
   assert.equal(legacyResult.layer, 'live');
-  assert.equal(legacyResult.isLive, true);
+  assert.equal(legacyResult.isLive, false);
   assert.equal(legacyResult.isShipping, false);
   assert.equal(selectDeliveryState(undefined, 'waiting').layer, 'decide');
   assert.equal(selectDeliveryState(undefined, 'stopped').layer, 'error');
@@ -138,12 +139,13 @@ test('selectTopicDelivery：专项负责人可继承已做完子话题的 delive
     },
   };
   const dv = selectTopicDelivery(lead, { fallbackTopic: child, tone: 'result' });
+  assert.equal(dv.hasDeliveryState, true);
   assert.equal(dv.isShipping, true);
   assert.equal(dv.phase, '网页待审批');
   assert.equal(dv.phaseTone, 'brand');
 });
 
-test('partitionResultTopics 与 sliceBoardResults：按层稳定拆桶、统计 held 数，超上限时双区保底不互相饿死', () => {
+test('partitionResultTopics 与 sliceBoardResults：缺 delivery_state 不硬猜已生效，排队区 held 稳排最前防截断隐藏，超上限多区保底', () => {
   const items = [
     { id: 'r1', ds: { layer: 'live', label: '已生效可用', kind: 'doc' } },
     { id: 'r2', ds: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'releasing', phase: '自动测试中' } },
@@ -152,14 +154,24 @@ test('partitionResultTopics 与 sliceBoardResults：按层稳定拆桶、统计 
     { id: 'r5', ds: undefined },
   ];
   const part = partitionResultTopics(items, (x) => selectDeliveryState(x.ds, 'result'));
-  assert.deepEqual(part.live.map((x) => x.id), ['r1', 'r3', 'r5']);
-  assert.deepEqual(part.shipping.map((x) => x.id), ['r2', 'r4']);
+  assert.equal(part.hasAnyDeliveryState, true);
+  assert.deepEqual(part.live.map((x) => x.id), ['r1', 'r3']);
+  assert.deepEqual(part.shipping.map((x) => x.id), ['r4', 'r2'], 'held 停住项必须在截断前稳定排到排队组最前');
+  assert.deepEqual(part.other.map((x) => x.id), ['r5'], '无 delivery_state 的结果单列 other，不硬猜归入已生效可用');
   assert.equal(part.heldCount, 1);
 
+  // 整份快照都缺 delivery_state：hasAnyDeliveryState=false，全部进 other 供前端照旧平铺
+  const legacyOnly = partitionResultTopics([{ id: 'o1', ds: undefined }, { id: 'o2', ds: undefined }], (x) => selectDeliveryState(x.ds, 'result'));
+  assert.equal(legacyOnly.hasAnyDeliveryState, false);
+  assert.deepEqual(legacyOnly.live, []);
+  assert.deepEqual(legacyOnly.shipping, []);
+  assert.deepEqual(legacyOnly.other.map((x) => x.id), ['o1', 'o2']);
+
   // 未超上限全列
-  const under = sliceBoardResults(part.live, part.shipping, 12);
-  assert.equal(under.live.length, 3);
+  const under = sliceBoardResults(part.live, part.shipping, 12, part.other);
+  assert.equal(under.live.length, 2);
   assert.equal(under.shipping.length, 2);
+  assert.equal(under.other.length, 1);
   assert.equal(under.hidden, 0);
 
   // 超上限：10 条 live + 10 条 shipping，cap=12 时各保底 6 条，绝不被单侧挤空
@@ -168,6 +180,7 @@ test('partitionResultTopics 与 sliceBoardResults：按层稳定拆桶、统计 
   const balanced = sliceBoardResults(live10, ship10, 12);
   assert.equal(balanced.live.length, 6);
   assert.equal(balanced.shipping.length, 6);
+  assert.equal(balanced.other.length, 0);
   assert.equal(balanced.hidden, 8);
 
   // 一侧少于半数（2 条 live + 15 条 shipping，cap=12）：live 全显 2 条，其余 10 条给 shipping
@@ -176,20 +189,36 @@ test('partitionResultTopics 与 sliceBoardResults：按层稳定拆桶、统计 
   assert.equal(skewed.shipping.length, 10);
   assert.equal(skewed.hidden, 5);
 
+  // 三区均有且超上限：8 live + 8 shipping + 1 other，cap=12 → other 占 1，剩余 11 按 6/5 均衡
+  const three = sliceBoardResults(live10.slice(0, 8), ship10.slice(0, 8), 12, ['o0']);
+  assert.equal(three.live.length, 6);
+  assert.equal(three.shipping.length, 5);
+  assert.equal(three.other.length, 1);
+  assert.equal(three.hidden, 5);
+
   // 单侧为空
   const onlyShip = sliceBoardResults([], ship10, 4);
-  assert.deepEqual(onlyShip, { live: [], shipping: ['s0', 's1', 's2', 's3'], hidden: 6 });
+  assert.deepEqual(onlyShip, { live: [], shipping: ['s0', 's1', 's2', 's3'], other: [], hidden: 6 });
 });
 
-test('看板、右栏、手机大厅与服务端 stats 接线守卫：拆栏顺序正确且全量消费 delivery_state', () => {
+test('看板、右栏、手机大厅与服务端 stats 接线守卫：拆栏顺序、结果行不转圈、大厅单虚拟列表与仅交付轮采信', () => {
   const board = readWeb('client/src/cv/Board.tsx');
   assert.match(board, /data-testid="board-decide-section"/u);
   assert.match(board, /data-testid="board-stopped-section"/u);
   assert.match(board, /data-testid="board-result-live"/u);
   assert.match(board, /data-testid="board-result-shipping"/u);
+  assert.match(board, /data-testid="board-result-other"/u);
   assert.match(board, /data-testid="board-result-held-cnt"/u);
   assert.match(board, /data-testid="delivery-phase-tag"/u);
-  // 桌面与手机均将整理建议与代发审批归在待拍板之后、报错停住之前
+  // B2 守卫：ResultRow 必须保持 StatusBadge status="done"，绝不对排队/停住结果行挂在做转圈或停住红叉
+  const resultRowStart = board.indexOf('const ResultRow:');
+  const resultRowEnd = board.indexOf('const SYNCING =', resultRowStart);
+  const resultRowSlice = board.slice(resultRowStart, resultRowEnd);
+  assert.match(resultRowSlice, /<StatusBadge status="done"/u, '结果行 StatusBadge 必须保持 done');
+  assert.doesNotMatch(resultRowSlice, /status=\{badgeStatus\}|isShipping \? 'running'/u, '结果行不得挂 running 转圈或 failed 红叉');
+  // M5 守卫：待拍板计数与结论带 c.waiting 一致
+  assert.match(board, /data-testid="board-decide-cnt">\{c\.waiting\}/u, '待拍板组头计数须与等你总数 c.waiting 对齐');
+  // 桌面看板按 待拍板 → 整理/代发 → 报错停住 顺序分栏
   const mainStart = board.indexOf('const mainBody = (');
   const mainSlice = board.slice(mainStart);
   const decideIdx = mainSlice.indexOf('data-testid="board-decide-section"');
@@ -197,10 +226,16 @@ test('看板、右栏、手机大厅与服务端 stats 接线守卫：拆栏顺�
   const errorIdx = mainSlice.indexOf('data-testid="board-stopped-section"');
   assert.ok(decideIdx > 0 && tidyIdx > decideIdx && errorIdx > tidyIdx, '桌面看板须按 待拍板 → 整理/代发 → 报错停住 顺序分栏');
 
+  // B1 守卫：手机消息页非 projects 筛选共用同一个 VirtualRows（items={allEntries}），切筛选绝不双列表卸载重挂
+  const lobby = readWeb('client/src/cv/MobileLobbyPage.tsx');
+  assert.match(lobby, /kind:\s*'layer-hd'/u, '分区头应作为条目并入单 VirtualRows');
+  assert.doesNotMatch(lobby, /partitionedSections\.map/u, '禁止按分区循环挂载多个 VirtualRows');
+
   const rail = readWeb('client/src/cv/BoardRail.tsx');
   assert.match(rail, /resolveRailDeliveries\(d,\s*all\)/u);
   assert.match(rail, /data-testid="rail-delivery-chip"/u);
 
+  // M6 守卫：workbench.stats.ts 仅在 24 小时这一轮本身写了 commit 或 deployed 时才采信 t.data->delivery_state
   const stats = readWeb('server/modules/workbench/workbench.stats.ts');
-  assert.match(stats, /t\.data->'delivery_state' as delivery_state/u);
+  assert.match(stats, /u\.data->'delivery'->>'commit'[\s\S]*u\.data->'delivery'->>'deployed'[\s\S]*then t\.data->'delivery_state'/u);
 });

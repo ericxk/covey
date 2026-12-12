@@ -162,12 +162,15 @@ test('话题页三层分层：splitActRows 拆待拍板与报错停住，有结�
   const rv = topicsView(rSnap, a, [running], 'result', '', toneOf, wordOf);
   assert.equal(rv.counts.result, 4);
   assert.deepEqual(rv.sections.map((s) => [s.key, s.label, s.heldCount ?? 0, s.rows.map((r) => r.key)]), [
-    ['result_live', '已生效可用', 0, ['rl1', 'k3']],
-    ['result_shipping', '排队上线中', 1, ['rs1', 'rs2']],
+    ['result_live', '已生效可用', 0, ['rl1']],
+    ['result_shipping', '排队上线中', 1, ['rs2', 'rs1']],
+    ['result_other', '其余结果', 0, ['k3']],
   ]);
   const heldRow = rv.sections[1].rows.find((r) => r.key === 'rs2');
   assert.equal(heldRow?.deliveryPhase, '自动上线暂停');
   assert.equal(heldRow?.deliveryHeld, true);
   assert.equal(heldRow?.deliveryMeasured, false);
   assert.match(heldRow?.deliveryTip ?? '', /按话题自述，非本机实测/u);
+  // M3：全量均无 delivery_state 时照旧平铺一节 recent，不硬猜已生效
+  assert.deepEqual(view('result').sections.map((s) => [s.key, s.rows.map((r) => r.key)]), [['recent', ['k3']]]);
 });

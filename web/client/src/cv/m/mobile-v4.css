@@ -790,34 +790,28 @@
     color: var(--ui-brand-ink);
   }
 
-  /* 手机大厅三层分层标题与行内交付阶段短标签（390px 不折行溢出） */
-  .cv.m .m-layer-sec {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .cv.m .m-layer-sec + .m-layer-sec {
-    margin-top: 8px;
-  }
-
-  .cv.m .m-layer-sec.tone-error {
-    padding: 8px;
-    border-radius: var(--ui-r-capsule);
-    background: var(--ui-err-tint);
-    box-shadow: inset 0 0 0 1px var(--cv-tone-red-line);
-  }
-
+  /* 手机大厅单虚拟列表分区头与行内交付阶段短标签（390px 不折行溢出，与会话卡共用同一 VirtualRows） */
   .cv.m .m-layer-hd {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 4px 0;
+    padding: 8px 4px 2px;
     min-width: 0;
     font-size: 12px;
     font-weight: 600;
     color: var(--ui-ink-2);
+  }
+
+  .cv.m .m-layer-hd-entry.tone-error {
+    padding: 8px 12px;
+    border-radius: var(--ui-r-card);
+    background: var(--ui-err-tint);
+    box-shadow: inset 0 0 0 1px var(--cv-tone-red-line);
+  }
+
+  .cv.m .m-feed-card.is-error-card,
+  .cv.m .m-feed-card.is-held-card {
+    box-shadow: inset 0 0 0 1px var(--cv-tone-red-line), var(--ui-shadow-btn);
   }
 
   .cv.m .m-layer-dot {
@@ -858,6 +852,14 @@
 
   .cv.m .m-layer-hd.tone-shipping .m-layer-dot {
     background: var(--ui-brand);
+  }
+
+  .cv.m .m-layer-hd.tone-other {
+    color: var(--ui-ink-2);
+  }
+
+  .cv.m .m-layer-hd.tone-other .m-layer-dot {
+    background: var(--ui-ink-3);
   }
 
   .cv.m .m-layer-lbl {

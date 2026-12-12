@@ -262,4 +262,18 @@ test('右栏最近交付按 delivery_state 翻绿：顺带自动上线提交不�
   assert.equal(overlaid.items[1].deployed, true);
   assert.equal(deliveryState(overlaid.items[1]).state, 'live');
   assert.equal(deliveryState(overlaid.items[1]).text, '已生效');
+
+  // 4. M6：近 24 小时这一轮只是后续闲聊（既没 commit 也没 deployed、服务端没给 delivery_state）时，绝不从快照叠加旧代码交付
+  const chatOnly = deliveriesOf([
+    { topic_key: 't-chat', number: 207, title: '闲聊追问', at: NOW - 10, head: '好的收到', artifacts: 0, commit: '', deployed: '' },
+  ]);
+  const notLeaked = resolveRailDeliveries(chatOnly, [
+    {
+      key: 't-chat',
+      delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'live', phase: '已生效', measured: true },
+    },
+  ]);
+  assert.equal(notLeaked.live, 0);
+  assert.equal(notLeaked.items[0].deployed, false);
+  assert.deepEqual(deliveryState(notLeaked.items[0]), { state: 'done', text: '做完' });
 });

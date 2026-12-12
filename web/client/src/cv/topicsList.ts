@@ -58,6 +58,7 @@ export interface ListRow {
   /** 在做的：第几步/共几步 */
   plan?: string;
   unseen: boolean;
+  hasDeliveryState?: boolean;
   deliveryLayer?: DeliveryLayer | null;
   deliveryPhase?: string;
   deliveryPhaseTone?: DeliveryChipTone;
@@ -81,7 +82,7 @@ export interface ListShape {
 }
 
 export interface ListSection {
-  key: 'pinned' | 'act' | 'running' | 'result_live' | 'result_shipping' | 'recent' | 'found' | 'groups' | 'group' | 'project' | 'loose';
+  key: 'pinned' | 'act' | 'running' | 'result_live' | 'result_shipping' | 'result_other' | 'recent' | 'found' | 'groups' | 'group' | 'project' | 'loose';
   /** key 是 group、project 时：哪个群、哪个专项（一个一组，React 的 key 用它区分） */
   group?: string;
   label: string;
@@ -98,12 +99,13 @@ type Snap = Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>;
 
 function rowDelivery(dv: SelectedDeliveryView, forcedLayer?: DeliveryLayer): Pick<
   ListRow,
-  'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+  'hasDeliveryState' | 'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
 > {
   const out: Pick<
     ListRow,
-    'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+    'hasDeliveryState' | 'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
   > = {};
+  if (dv.hasDeliveryState) out.hasDeliveryState = true;
   const layer: DeliveryLayer | null = forcedLayer ?? dv.layer;
   if (layer) out.deliveryLayer = layer;
   if (dv.phase) {
@@ -252,15 +254,22 @@ export function topicsView(
     const rows: ListRow[] = results.map((t: SnapshotTopic) => (isLeadTopic(t) ? projectResultRow(t) : recentRow(t)));
     if (!rows.length) return { sections: [{ key: 'recent', label: '有结果，还没看', rows }], counts };
     const liveRows: ListRow[] = [];
-    const shippingRows: ListRow[] = [];
-    let heldCount = 0;
+    const shippingHeld: ListRow[] = [];
+    const shippingNormal: ListRow[] = [];
+    const otherRows: ListRow[] = [];
     for (const r of rows) {
-      if (r.deliveryLayer === 'shipping') {
-        shippingRows.push(r);
-        if (r.deliveryHeld) heldCount += 1;
-      } else {
+      if (r.hasDeliveryState && r.deliveryLayer === 'shipping') {
+        if (r.deliveryHeld) shippingHeld.push(r);
+        else shippingNormal.push(r);
+      } else if (r.hasDeliveryState && r.deliveryLayer === 'live') {
         liveRows.push(r);
+      } else {
+        otherRows.push(r);
       }
+    }
+    const shippingRows: ListRow[] = [...shippingHeld, ...shippingNormal];
+    if (!liveRows.length && !shippingRows.length) {
+      return { sections: [{ key: 'recent', label: '有结果，还没看', rows }], counts };
     }
     const resSections: ListSection[] = [];
     if (liveRows.length) resSections.push({ key: 'result_live', label: '已生效可用', rows: liveRows });
@@ -269,9 +278,10 @@ export function topicsView(
         key: 'result_shipping',
         label: '排队上线中',
         rows: shippingRows,
-        ...(heldCount > 0 ? { heldCount } : {}),
+        ...(shippingHeld.length > 0 ? { heldCount: shippingHeld.length } : {}),
       });
     }
+    if (otherRows.length) resSections.push({ key: 'result_other', label: '其余结果', rows: otherRows });
     return { sections: resSections, counts };
   }
   if (filter === 'groups') {

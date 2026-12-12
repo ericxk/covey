@@ -156,6 +156,7 @@ export interface LobbyPinnedItem {
   tone: ToneKey;
   word: string;
   topic: SnapshotTopic;
+  hasDeliveryState?: boolean;
   deliveryLayer?: DeliveryLayer | null;
   deliveryPhase?: string;
   deliveryPhaseTone?: DeliveryChipTone;
@@ -180,6 +181,7 @@ export interface LobbyFeedItem {
   number?: number | null;
   topic?: SnapshotTopic;
   project?: SnapshotProject;
+  hasDeliveryState?: boolean;
   deliveryLayer?: DeliveryLayer | null;
   deliveryPhase?: string;
   deliveryPhaseTone?: DeliveryChipTone;
@@ -189,22 +191,23 @@ export interface LobbyFeedItem {
 }
 
 export interface LobbyFeedSection {
-  key: 'decide' | 'error' | 'live' | 'shipping';
+  key: 'decide' | 'error' | 'live' | 'shipping' | 'other';
   label: string;
   hint: string;
-  tone: 'decide' | 'error' | 'live' | 'shipping';
+  tone: 'decide' | 'error' | 'live' | 'shipping' | 'other';
   heldCount: number;
   items: LobbyFeedItem[];
 }
 
 function lobbyDeliveryFields(dv: SelectedDeliveryView): Pick<
   LobbyFeedItem,
-  'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+  'hasDeliveryState' | 'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
 > {
   const out: Pick<
     LobbyFeedItem,
-    'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+    'hasDeliveryState' | 'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
   > = {};
+  if (dv.hasDeliveryState) out.hasDeliveryState = true;
   if (dv.layer) out.deliveryLayer = dv.layer;
   if (dv.phase) {
     out.deliveryPhase = dv.phase;
@@ -216,7 +219,9 @@ function lobbyDeliveryFields(dv: SelectedDeliveryView): Pick<
   return out;
 }
 
-/** 手机消息页在「要处理」「有结果」筛选下的三层分组：待拍板 / 报错停住、已生效可用 / 排队上线中 */
+/** 手机消息页在「要处理」「有结果」筛选下的三层分组：
+ *  - 要处理：拆「待拍板」与「报错停住」；
+ *  - 有结果：整份无 delivery_state 时返回空数组照旧平铺，不硬猜已生效；带状态时拆「已生效可用」「排队上线中」（held 排最前）及未标注的「其余结果」。 */
 export function partitionLobbyFeed(feed: readonly LobbyFeedItem[], filter: LobbyFilter): LobbyFeedSection[] {
   if (filter === 'waiting') {
     const decide: LobbyFeedItem[] = [];
@@ -238,22 +243,37 @@ export function partitionLobbyFeed(feed: readonly LobbyFeedItem[], filter: Lobby
   }
   if (filter === 'result') {
     const live: LobbyFeedItem[] = [];
-    const shipping: LobbyFeedItem[] = [];
-    let heldCount = 0;
+    const shippingHeld: LobbyFeedItem[] = [];
+    const shippingNormal: LobbyFeedItem[] = [];
+    const other: LobbyFeedItem[] = [];
     for (const item of feed) {
-      if (item.deliveryLayer === 'shipping') {
-        shipping.push(item);
-        if (item.deliveryHeld) heldCount += 1;
-      } else {
+      if (item.hasDeliveryState && item.deliveryLayer === 'shipping') {
+        if (item.deliveryHeld) shippingHeld.push(item);
+        else shippingNormal.push(item);
+      } else if (item.hasDeliveryState && item.deliveryLayer === 'live') {
         live.push(item);
+      } else {
+        other.push(item);
       }
     }
+    const shipping: LobbyFeedItem[] = [...shippingHeld, ...shippingNormal];
+    if (live.length === 0 && shipping.length === 0) return [];
     const sections: LobbyFeedSection[] = [];
     if (live.length > 0) {
       sections.push({ key: 'live', label: '已生效可用', hint: '可直接查看或验收', tone: 'live', heldCount: 0, items: live });
     }
     if (shipping.length > 0) {
-      sections.push({ key: 'shipping', label: '排队上线中', hint: '在合入、测试或发布路上', tone: 'shipping', heldCount, items: shipping });
+      sections.push({
+        key: 'shipping',
+        label: '排队上线中',
+        hint: '在合入、测试或发布路上',
+        tone: 'shipping',
+        heldCount: shippingHeld.length,
+        items: shipping,
+      });
+    }
+    if (other.length > 0) {
+      sections.push({ key: 'other', label: '其余结果', hint: '未附交付阶段', tone: 'other', heldCount: 0, items: other });
     }
     return sections;
   }

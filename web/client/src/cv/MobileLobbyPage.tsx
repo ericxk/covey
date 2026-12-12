@@ -37,11 +37,14 @@ const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
 const LOBBY_ROW_GAP = 8;
 const EARLIER_BAR_HEIGHT = 46;
+const LAYER_HD_HEIGHT = 30;
+const LAYER_HD_ERROR_HEIGHT = 40;
 const feedItemKey = (item: LobbyFeedItem): string => item.key;
 
 type LobbyAllEntry =
-  | { kind: 'row'; key: string; item: LobbyFeedItem }
-  | { kind: 'earlier-bar'; key: 'earlier-bar' };
+  | { kind: 'row'; key: string; item: LobbyFeedItem; errorCard?: boolean; layerKey?: LobbyFeedSection['key'] }
+  | { kind: 'earlier-bar'; key: 'earlier-bar' }
+  | { kind: 'layer-hd'; key: string; section: LobbyFeedSection };
 
 const allEntryKey = (entry: LobbyAllEntry): string => entry.key;
 
@@ -122,11 +125,15 @@ const FeedRow = React.memo(function FeedRow({
   timeText,
   onActivityAction,
   rowProps,
+  errorCard,
+  layerKey,
 }: {
   item: LobbyFeedItem;
   timeText: string;
   onActivityAction?: () => void;
   rowProps?: RowProps | null;
+  errorCard?: boolean;
+  layerKey?: LobbyFeedSection['key'];
 }) {
   const openAction: (() => void) | null = item.kind === 'butler'
     ? () => openPhoneAction({ kind: 'butler' })
@@ -138,8 +145,9 @@ const FeedRow = React.memo(function FeedRow({
           ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
           : null;
   const press = useRowLongPress(openAction);
+  const cardClass = `m-feed-card${errorCard ? ' is-error-card' : ''}${item.deliveryHeld ? ' is-held-card' : ''}`;
   return (
-    <div ref={rowProps?.ref} data-index={rowProps?.['data-index']} className="m-feed-card">
+    <div ref={rowProps?.ref} data-index={rowProps?.['data-index']} className={cardClass} data-lobby-layer={layerKey}>
       <Link
         to={item.to}
         className="m-feed-row"
@@ -421,17 +429,35 @@ const MobileLobbyPage: React.FC = () => {
     [view, filter],
   );
   const allEntries: LobbyAllEntry[] = useMemo(() => {
-    if (!view || filter !== 'all') return [];
-    const list: LobbyAllEntry[] = [];
-    for (const item of headFeed) list.push({ kind: 'row', key: item.key, item });
-    if (view.earlierProjects.length > 0) {
-      list.push({ kind: 'earlier-bar', key: 'earlier-bar' });
-      if (earlierOpen) {
-        for (const item of view.earlierProjects) list.push({ kind: 'row', key: `earlier:${item.key}`, item });
+    if (!view || filter === 'projects') return [];
+    if (filter === 'all') {
+      const list: LobbyAllEntry[] = [];
+      for (const item of headFeed) list.push({ kind: 'row', key: item.key, item });
+      if (view.earlierProjects.length > 0) {
+        list.push({ kind: 'earlier-bar', key: 'earlier-bar' });
+        if (earlierOpen) {
+          for (const item of view.earlierProjects) list.push({ kind: 'row', key: `earlier:${item.key}`, item });
+        }
       }
+      for (const item of topicFeed) list.push({ kind: 'row', key: item.key, item });
+      return list;
     }
-    for (const item of topicFeed) list.push({ kind: 'row', key: item.key, item });
-    return list;
+    if (filter === 'waiting' || filter === 'result') {
+      const sections: LobbyFeedSection[] = partitionLobbyFeed(view.feed, filter);
+      if (sections.length === 0) {
+        return view.feed.map((item: LobbyFeedItem): LobbyAllEntry => ({ kind: 'row', key: item.key, item }));
+      }
+      const list: LobbyAllEntry[] = [];
+      for (const sec of sections) {
+        list.push({ kind: 'layer-hd', key: `hd:${sec.key}`, section: sec });
+        const isErr: boolean = sec.key === 'error';
+        for (const item of sec.items) {
+          list.push({ kind: 'row', key: item.key, item, errorCard: isErr, layerKey: sec.key });
+        }
+      }
+      return list;
+    }
+    return view.feed.map((item: LobbyFeedItem): LobbyAllEntry => ({ kind: 'row', key: item.key, item }));
   }, [view, filter, headFeed, topicFeed, earlierOpen]);
 
   const estimateFeedRow = useCallback(
@@ -439,7 +465,13 @@ const MobileLobbyPage: React.FC = () => {
     [now],
   );
   const estimateAllEntry = useCallback(
-    (entry: LobbyAllEntry): number => (entry.kind === 'earlier-bar' ? EARLIER_BAR_HEIGHT : estimateLobbyRowHeight(entry.item, now)),
+    (entry: LobbyAllEntry): number => (
+      entry.kind === 'earlier-bar'
+        ? EARLIER_BAR_HEIGHT
+        : entry.kind === 'layer-hd'
+          ? (entry.section.tone === 'error' ? LAYER_HD_ERROR_HEIGHT : LAYER_HD_HEIGHT)
+          : estimateLobbyRowHeight(entry.item, now)
+    ),
     [now],
   );
   const earlierCount: number = view?.earlierProjects.length ?? 0;
@@ -468,21 +500,40 @@ const MobileLobbyPage: React.FC = () => {
           </div>
         );
       }
+      if (entry.kind === 'layer-hd') {
+        const sec = entry.section;
+        return (
+          <div
+            ref={p?.ref}
+            data-index={p?.['data-index']}
+            className={`m-layer-hd m-layer-hd-entry tone-${sec.tone}`}
+            data-testid={`lobby-sec-${sec.key}`}
+          >
+            <span className="m-layer-dot" aria-hidden="true" />
+            <span className="m-layer-lbl">{sec.label}</span>
+            <span className="m-layer-cnt short">{sec.items.length}</span>
+            {sec.heldCount > 0 ? (
+              <span className="m-del-tag short tone-err is-held" data-testid="lobby-held-cnt">
+                {sec.heldCount} 项停住
+              </span>
+            ) : (
+              <span className="m-layer-hint">{sec.hint}</span>
+            )}
+          </div>
+        );
+      }
       return (
         <FeedRow
           item={entry.item}
           timeText={entry.item.at ? shortWhen(entry.item.at, now) : ''}
           onActivityAction={entry.item.kind === 'activity' ? openActivitySheet : undefined}
           rowProps={p}
+          errorCard={entry.errorCard}
+          layerKey={entry.layerKey}
         />
       );
     },
     [earlierOpen, earlierCount, now, openActivitySheet],
-  );
-
-  const partitionedSections: LobbyFeedSection[] = useMemo(
-    () => (view && (filter === 'waiting' || filter === 'result') ? partitionLobbyFeed(view.feed, filter) : []),
-    [view, filter],
   );
 
   // 桌面访问 /lobby 直接回到主工作台看板
@@ -664,7 +715,7 @@ const MobileLobbyPage: React.FC = () => {
               ) : null}
             </section>
           </>
-        ) : filter === 'all' ? (
+        ) : (
           <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
             {allEntries.length > 0 ? (
               <VirtualRows
@@ -678,64 +729,11 @@ const MobileLobbyPage: React.FC = () => {
                 overscan={6}
                 row={renderAllEntry}
               />
-            ) : (
+            ) : filter === 'all' ? (
               <div className="m-lobby-empty">
                 <b>还没有会话</b>
                 <span>点右上角「+」新建话题，或在飞书里给 Covey 发一句话。</span>
               </div>
-            )}
-          </section>
-        ) : filter === 'waiting' || filter === 'result' ? (
-          <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
-            {partitionedSections.length > 0 ? (
-              partitionedSections.map((sec: LobbyFeedSection) => (
-                <div key={sec.key} className={`m-layer-sec tone-${sec.tone}`} data-testid={`lobby-sec-${sec.key}`}>
-                  <div className={`m-layer-hd tone-${sec.tone}`}>
-                    <span className="m-layer-dot" aria-hidden="true" />
-                    <span className="m-layer-lbl">{sec.label}</span>
-                    <span className="m-layer-cnt short">{sec.items.length}</span>
-                    {sec.heldCount > 0 ? (
-                      <span className="m-del-tag short tone-err is-held" data-testid="lobby-held-cnt">
-                        {sec.heldCount} 项停住
-                      </span>
-                    ) : (
-                      <span className="m-layer-hint">{sec.hint}</span>
-                    )}
-                  </div>
-                  <VirtualRows
-                    items={sec.items}
-                    scroller={scrollRef}
-                    estimate={estimateFeedRow}
-                    keyOf={feedItemKey}
-                    gap={LOBBY_ROW_GAP}
-                    className="m-feed-virt"
-                    min={30}
-                    overscan={6}
-                    row={renderFeedRow}
-                  />
-                </div>
-              ))
-            ) : (
-              <div className="m-lobby-empty">
-                <b>当前筛选下没有会话</b>
-                <span>切回「全部」可查看所有会话。</span>
-              </div>
-            )}
-          </section>
-        ) : (
-          <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
-            {feed.length > 0 ? (
-              <VirtualRows
-                items={feed}
-                scroller={scrollRef}
-                estimate={estimateLobbyRowHeight}
-                keyOf={feedItemKey}
-                gap={LOBBY_ROW_GAP}
-                className="m-feed-virt"
-                min={30}
-                overscan={6}
-                row={renderFeedRow}
-              />
             ) : (
               <div className="m-lobby-empty">
                 <b>当前筛选下没有会话</b>

@@ -404,6 +404,8 @@ export function resolveTopicHeadTone(opts: {
 export type DeliveryChipTone = 'ok' | 'brand' | 'err' | 'neutral';
 
 export interface SelectedDeliveryView {
+  /** 后端是否明确带了 delivery_state（为 false 时不硬猜已生效，整份快照缺失则保持平铺） */
+  hasDeliveryState: boolean;
   layer: DeliveryLayer | null;
   layerLabel: string;
   kind: 'doc' | 'code' | null;
@@ -416,7 +418,7 @@ export interface SelectedDeliveryView {
   tip: string;
   /** 是否归入结果区的「排队上线中」分区 */
   isShipping: boolean;
-  /** 是否归入结果区的「已生效可用」分区（缺 delivery_state 时默认回退到已生效可用） */
+  /** 是否归入结果区的「已生效可用」分区（仅当存在 delivery_state 且 layer 为 live 时为真） */
   isLive: boolean;
 }
 
@@ -463,6 +465,7 @@ export function selectDeliveryState(
   if (!ds) {
     const fallbackLayer: DeliveryLayer | null = layerFromTone(fallbackTone);
     return {
+      hasDeliveryState: false,
       layer: fallbackLayer,
       layerLabel: fallbackLayer ? DELIVERY_LAYER_LABELS[fallbackLayer] : '',
       kind: null,
@@ -474,7 +477,7 @@ export function selectDeliveryState(
       phaseTone: 'neutral',
       tip: '',
       isShipping: false,
-      isLive: true,
+      isLive: false,
     };
   }
   const layer: DeliveryLayer | null = normalizeDeliveryLayer(ds.layer) ?? layerFromTone(fallbackTone);
@@ -490,7 +493,9 @@ export function selectDeliveryState(
   else if (stage === 'committed') phaseTone = 'neutral';
   else if (phase) phaseTone = 'brand';
   const isShipping: boolean = layer === 'shipping';
+  const isLive: boolean = layer === 'live';
   return {
+    hasDeliveryState: true,
     layer,
     layerLabel,
     kind,
@@ -502,7 +507,7 @@ export function selectDeliveryState(
     phaseTone,
     tip: deliveryTipOf(ds, phase, layerLabel),
     isShipping,
-    isLive: !isShipping,
+    isLive,
   };
 }
 
@@ -517,61 +522,94 @@ export function selectTopicDelivery(
 export interface PartitionedResults<T> {
   live: T[];
   shipping: T[];
+  /** 未带 delivery_state（旧后端、超 3 天不再跟踪或尚未量出）的结果，不硬猜归入已生效可用 */
+  other: T[];
   heldCount: number;
+  /** 是否存在任意一条带 delivery_state 的结果（为 false 时前端照旧平铺不分组） */
+  hasAnyDeliveryState: boolean;
 }
 
-/** 将「有结果」列表按交付状态拆成「已生效可用」与「排队上线中」，各组内保持原先后顺序 */
+/** 将「有结果」列表按交付状态拆成「已生效可用」「排队上线中」与未标注的「其余结果」；
+ *  排队组内稳定将 held 停住项排到最前，避免截断时标题写停住却把停住项收进“还有 N 条”。 */
 export function partitionResultTopics<T>(
   items: readonly T[],
   deliveryOf: (item: T) => SelectedDeliveryView,
 ): PartitionedResults<T> {
   const live: T[] = [];
-  const shipping: T[] = [];
-  let heldCount = 0;
+  const shippingHeld: T[] = [];
+  const shippingNormal: T[] = [];
+  const other: T[] = [];
   for (const item of items) {
     const dv: SelectedDeliveryView = deliveryOf(item);
-    if (dv.isShipping) {
-      shipping.push(item);
-      if (dv.held) heldCount += 1;
-    } else {
+    if (dv.hasDeliveryState && dv.isShipping) {
+      if (dv.held) shippingHeld.push(item);
+      else shippingNormal.push(item);
+    } else if (dv.hasDeliveryState && dv.isLive) {
       live.push(item);
+    } else {
+      other.push(item);
     }
   }
-  return { live, shipping, heldCount };
+  const shipping: T[] = [...shippingHeld, ...shippingNormal];
+  return {
+    live,
+    shipping,
+    other,
+    heldCount: shippingHeld.length,
+    hasAnyDeliveryState: live.length > 0 || shipping.length > 0,
+  };
 }
 
-/** 看板「有结果没看」超上限时的双区配额切分：总数未超全列；超限时两区均衡保底，避免任一非空层被完全挤掉 */
+function allocateFairCaps(lengths: readonly number[], cap: number): number[] {
+  const caps: number[] = lengths.map(() => 0);
+  let remaining: number = Math.max(0, cap);
+  let active: number[] = lengths.map((len: number, idx: number) => (len > 0 ? idx : -1)).filter((idx: number) => idx >= 0);
+  while (remaining > 0 && active.length > 0) {
+    const share: number = Math.floor(remaining / active.length);
+    if (share === 0) {
+      for (const idx of active) {
+        if (remaining <= 0) break;
+        if (caps[idx] < lengths[idx]) {
+          caps[idx] += 1;
+          remaining -= 1;
+        }
+      }
+      break;
+    }
+    let progressed = false;
+    const nextActive: number[] = [];
+    for (const idx of active) {
+      const room: number = lengths[idx] - caps[idx];
+      const give: number = Math.min(room, share);
+      if (give > 0) {
+        caps[idx] += give;
+        remaining -= give;
+        progressed = true;
+      }
+      if (caps[idx] < lengths[idx]) nextActive.push(idx);
+    }
+    if (!progressed) break;
+    active = nextActive;
+  }
+  return caps;
+}
+
+/** 看板「有结果没看」超上限时的多区均衡保底切分：总数未超全列；超限时各非空区均保底不被单侧挤空 */
 export function sliceBoardResults<T>(
   live: readonly T[],
   shipping: readonly T[],
   cap: number,
-): { live: T[]; shipping: T[]; hidden: number } {
-  const total: number = live.length + shipping.length;
+  other: readonly T[] = [],
+): { live: T[]; shipping: T[]; other: T[]; hidden: number } {
+  const total: number = live.length + shipping.length + other.length;
   if (total <= cap) {
-    return { live: [...live], shipping: [...shipping], hidden: 0 };
+    return { live: [...live], shipping: [...shipping], other: [...other], hidden: 0 };
   }
-  if (live.length === 0) {
-    return { live: [], shipping: shipping.slice(0, cap), hidden: total - cap };
-  }
-  if (shipping.length === 0) {
-    return { live: live.slice(0, cap), shipping: [], hidden: total - cap };
-  }
-  const half: number = Math.floor(cap / 2);
-  let liveCap: number;
-  let shippingCap: number;
-  if (live.length <= half) {
-    liveCap = live.length;
-    shippingCap = cap - liveCap;
-  } else if (shipping.length <= half) {
-    shippingCap = shipping.length;
-    liveCap = cap - shippingCap;
-  } else {
-    liveCap = half;
-    shippingCap = cap - half;
-  }
+  const [liveCap, shippingCap, otherCap] = allocateFairCaps([live.length, shipping.length, other.length], cap);
   return {
     live: live.slice(0, liveCap),
     shipping: shipping.slice(0, shippingCap),
-    hidden: total - (liveCap + shippingCap),
+    other: other.slice(0, otherCap),
+    hidden: total - (liveCap + shippingCap + otherCap),
   };
 }

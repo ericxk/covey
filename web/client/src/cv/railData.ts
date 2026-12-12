@@ -97,7 +97,11 @@ export function resolveRailDeliveries(
   let liveDelta = 0;
   let shipping = 0;
   const items: DeliveryItem[] = deliveries.items.map((it: DeliveryItem): DeliveryItem => {
-    const mergedDs: TopicDeliveryState | undefined = byKey.get(it.topic_key)?.delivery_state ?? it.delivery_state;
+    // 只有近 24 小时这一轮本身写了交付（commit / deployed 或服务端已核验附带 delivery_state）才叠加实时快照，避免后续闲聊轮带出旧交付
+    const hasTurnDelivery: boolean = Boolean(it.commit || it.deployed || it.delivery_state);
+    const mergedDs: TopicDeliveryState | undefined = hasTurnDelivery
+      ? (byKey.get(it.topic_key)?.delivery_state ?? it.delivery_state)
+      : undefined;
     const nextDeployed: boolean = isDeliveryLive(mergedDs, it.deployed);
     liveDelta += (nextDeployed ? 1 : 0) - (it.deployed ? 1 : 0);
     if (mergedDs?.layer === 'shipping') shipping += 1;

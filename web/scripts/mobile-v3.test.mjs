@@ -465,7 +465,7 @@ test('手机消息页三层分层：要处理拆待拍板/报错停住，有结�
     ['shipping', '排队上线中', 1],
   ]);
   assert.deepEqual(resSecs[0].items.map((x) => x.key), ['topic:t-live-doc', 'topic:t-live-claimed']);
-  assert.deepEqual(resSecs[1].items.map((x) => x.key), ['project:p-live', 'topic:t-ship-held']);
+  assert.deepEqual(resSecs[1].items.map((x) => x.key), ['topic:t-ship-held', 'project:p-live'], '排队组内 held 停住项排最前');
   const claimedItem = resSecs[0].items.find((x) => x.key === 'topic:t-live-claimed');
   assert.equal(claimedItem?.deliveryPhase, '已部署');
   assert.equal(claimedItem?.deliveryMeasured, false);
@@ -475,4 +475,8 @@ test('手机消息页三层分层：要处理拆待拍板/报错停住，有结�
   const heldItem = resSecs[1].items.find((x) => x.key === 'topic:t-ship-held');
   assert.equal(heldItem?.deliveryHeld, true);
   assert.equal(heldItem?.deliveryPhaseTone, 'err');
+
+  // M3：旧后端整份快照都缺 delivery_state 时，partitionLobbyFeed('result') 返回空数组供页面照旧平铺，不硬猜已生效
+  const legacyRes = buildMobileLobby(sampleSnap(), NOW, true, 'result');
+  assert.deepEqual(partitionLobbyFeed(legacyRes.feed, 'result'), []);
 });

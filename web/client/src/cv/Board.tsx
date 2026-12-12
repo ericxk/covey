@@ -585,7 +585,6 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; delivery: 
     : t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
   // 专项这一条用专项头像，不用 T 号徽标：T 号属于做完的那个话题，写在后面
   const badge: React.ReactNode = project ? <RoleAvatar name={project.avatar} size={22} /> : <TopicBadge number={t.number} />;
-  const badgeStatus: Status = delivery.held ? 'failed' : delivery.stage === 'committed' ? 'idle' : delivery.isShipping ? 'running' : 'done';
   if (!desktop) {
     return (
       <div
@@ -632,7 +631,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; delivery: 
       onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
     >
       <div className="nb-rowh">
-        <StatusBadge status={badgeStatus} label={delivery.phase || '有结果'} />
+        <StatusBadge status="done" label={delivery.phase || '有结果'} />
         {badge}
         <b className="nb-rowt">{title}</b>
         <GroupTag t={t} />
@@ -900,6 +899,10 @@ const Board: React.FC = () => {
   // 卡和行里的 T 号头像一样宽（按最长的号码，至少 T 加三位），标题对成一条线（同侧栏 --tw）
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   const stoppedAndStuckCount: number = c.stopped + c.stuck;
+  const proposalCount: number = a.proposals.length;
+  const decideHint: string = proposalCount > 0
+    ? `等你确认或回答（含整理建议 ${proposalCount}）`
+    : '等你确认或回答';
   const resultEntries = unread.map((t: SnapshotTopic) => {
     const project: SnapshotProject | undefined = isLeadTopic(t) && t.project_key
       ? projectMap.get(t.project_key)
@@ -908,45 +911,70 @@ const Board: React.FC = () => {
     return { topic: t, delivery: selectTopicDelivery(t, { fallbackTopic: done, tone: 'result' }) };
   });
   const resultBuckets = partitionResultTopics(resultEntries, (entry) => entry.delivery);
-  const shownResults = sliceBoardResults(resultBuckets.live, resultBuckets.shipping, UNREAD_SHOWN);
+  const shownResults = sliceBoardResults(resultBuckets.live, resultBuckets.shipping, UNREAD_SHOWN, resultBuckets.other);
   const renderResultGroups = (): React.ReactNode => (
     <>
-      {shownResults.live.length > 0 ? (
-        <div className="nb-res-group" data-testid="board-result-live">
-          <h3 className="nb-subh tone-live">
-            <span className="nb-subh-dot" aria-hidden="true" />
-            <span>已生效可用</span>
-            <em>{resultBuckets.live.length}</em>
-            <span className="nb-subh-hint">可直接查看或验收</span>
-          </h3>
-          <div className="nb-rows">
-            {shownResults.live.map(({ topic, delivery }) => (
-              <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
-            ))}
-          </div>
+      {!resultBuckets.hasAnyDeliveryState ? (
+        <div className="nb-rows">
+          {shownResults.other.map(({ topic, delivery }) => (
+            <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+          ))}
         </div>
-      ) : null}
-      {shownResults.shipping.length > 0 ? (
-        <div className={`nb-res-group${resultBuckets.heldCount > 0 ? ' has-held' : ''}`} data-testid="board-result-shipping">
-          <h3 className="nb-subh tone-shipping">
-            <span className="nb-subh-dot" aria-hidden="true" />
-            <span>排队上线中</span>
-            <em>{resultBuckets.shipping.length}</em>
-            {resultBuckets.heldCount > 0 ? (
-              <span className="nb-subh-alert short" data-testid="board-result-held-cnt">
-                {resultBuckets.heldCount} 项停住
-              </span>
-            ) : (
-              <span className="nb-subh-hint">在合入、测试或发布路上</span>
-            )}
-          </h3>
-          <div className="nb-rows">
-            {shownResults.shipping.map(({ topic, delivery }) => (
-              <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
-            ))}
-          </div>
-        </div>
-      ) : null}
+      ) : (
+        <>
+          {shownResults.live.length > 0 ? (
+            <div className="nb-res-group" data-testid="board-result-live">
+              <h3 className="nb-subh tone-live">
+                <span className="nb-subh-dot" aria-hidden="true" />
+                <span>已生效可用</span>
+                <em>{resultBuckets.live.length}</em>
+                <span className="nb-subh-hint">可直接查看或验收</span>
+              </h3>
+              <div className="nb-rows">
+                {shownResults.live.map(({ topic, delivery }) => (
+                  <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {shownResults.shipping.length > 0 ? (
+            <div className={`nb-res-group${resultBuckets.heldCount > 0 ? ' has-held' : ''}`} data-testid="board-result-shipping">
+              <h3 className="nb-subh tone-shipping">
+                <span className="nb-subh-dot" aria-hidden="true" />
+                <span>排队上线中</span>
+                <em>{resultBuckets.shipping.length}</em>
+                {resultBuckets.heldCount > 0 ? (
+                  <span className="nb-subh-alert short" data-testid="board-result-held-cnt">
+                    {resultBuckets.heldCount} 项停住
+                  </span>
+                ) : (
+                  <span className="nb-subh-hint">在合入、测试或发布路上</span>
+                )}
+              </h3>
+              <div className="nb-rows">
+                {shownResults.shipping.map(({ topic, delivery }) => (
+                  <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {shownResults.other.length > 0 ? (
+            <div className="nb-res-group" data-testid="board-result-other">
+              <h3 className="nb-subh tone-other">
+                <span className="nb-subh-dot" aria-hidden="true" />
+                <span>其余结果</span>
+                <em>{resultBuckets.other.length}</em>
+                <span className="nb-subh-hint">未附交付阶段</span>
+              </h3>
+              <div className="nb-rows">
+                {shownResults.other.map(({ topic, delivery }) => (
+                  <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
       {shownResults.hidden > 0 ? <Link className="nb-more" to="/topics?f=result">还有 {shownResults.hidden} 条，去话题页看全部 ›</Link> : null}
     </>
   );
@@ -979,8 +1007,8 @@ const Board: React.FC = () => {
           <h2 className="nb-sh nb-sh-layer tone-decide">
             <span className="nb-sh-dot" aria-hidden="true" />
             <span>待拍板</span>
-            <em data-testid="board-decide-cnt">{waiting.length}</em>
-            <span className="nb-sh-hint">等你确认或回答</span>
+            <em data-testid="board-decide-cnt">{c.waiting}</em>
+            <span className="nb-sh-hint">{decideHint}</span>
           </h2>
           <div className="nb-actgrid">
             {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
@@ -1034,8 +1062,8 @@ const Board: React.FC = () => {
           <h2 className="nb-sh nb-sh-layer tone-decide">
             <span className="nb-sh-dot" aria-hidden="true" />
             <span>待拍板</span>
-            <em data-testid="board-decide-cnt">{waiting.length}</em>
-            <span className="nb-sh-hint">等你确认或回答</span>
+            <em data-testid="board-decide-cnt">{c.waiting}</em>
+            <span className="nb-sh-hint">{decideHint}</span>
           </h2>
           <div className="nb-actgrid">
             {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
