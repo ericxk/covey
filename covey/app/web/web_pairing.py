@@ -4,13 +4,14 @@
 one read of the disk they make is lead_starts' (a member's task records), as the method it was had made."""
 from __future__ import annotations
 
+import re
 import time
 from bisect import bisect_left, bisect_right
 
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
 from covey.app.answers import SKIPPED
-from covey.cards.question_cards import DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered, question_context
+from covey.cards.question_cards import DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered
 from covey.core import board_read, night_auto_advance, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
@@ -20,6 +21,7 @@ from covey.core.text import cut
 from covey.core.topics import topic_file
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
+WEB_CONTEXT_CHARS = 2000  # Web question cards preserve full paragraphs without Feishu's 120-char single-line cut.
 QUESTION_STATES = {"pending": "open", "cancelled": "cancelled", "superseded": "cancelled"}
 CANCEL_REASONS = ("stale", "switched", "rewound", "lead_stop", "web_stop", "butler_stop", "project_done", "project_cancelled",
                   "project_merged", "lead_closed")  # A cancelled question's cancel_reason, pushed as its closed_by.
@@ -416,6 +418,43 @@ def lead_starts(state, project, records, *, came=None, label=None, topic=None) -
     return out
 
 
+def web_question_context(each) -> str:
+    """A question's background text for the web workbench: keep full paragraphs up to WEB_CONTEXT_CHARS without
+    truncating at Feishu card's 120-character single-line limit."""
+    raw = each.get("context") if isinstance(each, dict) else None
+    if not isinstance(raw, str):
+        return ""
+    lines = [line.rstrip() for line in raw.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
+    cleaned = web_images.scrub(re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip())
+    if len(cleaned) <= WEB_CONTEXT_CHARS:
+        return cleaned
+    return cleaned[: WEB_CONTEXT_CHARS - 1].rstrip() + "…"
+
+
+def _question_source_topic(row, topic, records=()) -> str:
+    """Member topic key whose handoff/reply prompted this lead question, if recorded on the question or asking job."""
+    direct = str(row.get("source_topic_key") or "").strip()
+    if direct and direct != topic:
+        return direct
+    qid = str(row.get("job_id") or "").strip()
+    qkey = str(row.get("job_key") or "").strip()
+    if not (qid or qkey):
+        return ""
+    for rec in records or ():
+        if not isinstance(rec, dict):
+            continue
+        if (qid and str(rec.get("job_id") or "") == qid) or (qkey and str(rec.get("key") or "") == qkey):
+            href = rec.get("handoff_ref")
+            if isinstance(href, dict):
+                frm = str(href.get("from_room") or "").strip()
+                if frm.startswith("topic:"):
+                    src = frm[6:].strip()
+                    if src and src != topic:
+                        return src
+            break
+    return ""
+
+
 def question(row, topic, count, project="", number=0, records=(), rows=()):
     status = row.get("status", "pending")
     if status == "pending" and row.get("display_pending"):
@@ -428,7 +467,7 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
                       "options": [{"label": str(o.get("label") or ""), "description": str(o.get("description") or "")}
                                   for o in each.get("options") or () if isinstance(o, dict)],
                       "multiple": bool(each.get("multiple")),
-                      "context": question_context(each)})  # The card's 背景 line (data contract v20).
+                      "context": web_question_context(each)})
     answers = row.get("answers") if isinstance(row.get("answers"), dict) else {}
     said = web_images.scrub("；".join("、".join(str(a) for a in (value.get("answers") if isinstance(value, dict) else [value]) or ())
                                       for value in answers.values()))
@@ -438,11 +477,14 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
     closed_at, closed_by = closed(row, state, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state == "open" else None
+    source_topic = _question_source_topic(row, topic, records)
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
             "state": state, "answer": said, "asked_at": moment(row.get("created_at")),
             "answered_at": closed_at if state == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
             "auto_advance_at": plan["at"] if plan else None,
-            "project_key": project, "topic_number": number, **lesser(row, state, closed_by)}
+            "project_key": project, "topic_number": number,
+            **({"source_topic_key": source_topic} if source_topic else {}),
+            **lesser(row, state, closed_by)}
 
 
 def lesser(row, state, closed_by) -> dict:

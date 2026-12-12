@@ -240,8 +240,11 @@
   /* ── 动效 3 · 翻题竖滑与里程表数字：题干竖着滑走、下一题从下面滑进来，卡片高度平滑过渡；页码一位一位滚动 ── */
   .ui-slide {
     position: relative;
-    overflow: hidden;
+    overflow: visible;
     transition: height var(--ui-dur-slide) var(--ui-ease-slide);
+  }
+  .ui-slide[data-animating="1"] {
+    overflow: hidden;
   }
   .ui-slide-pane[data-enter="up"] {
     animation: ui-slide-in-up var(--ui-dur-slide) var(--ui-ease-slide) both;

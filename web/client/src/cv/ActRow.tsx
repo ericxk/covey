@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
-import type { CollabView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, QuestionView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
@@ -194,11 +194,36 @@ export const ActRow = React.memo(function ActRow({
     );
   }
 
-  // 别处在等你的题：永不并组、永不折叠
+  // 别处在等你的题：永不并组、永不折叠；显示真实发问身份（管家 / 负责人 / T 号），有来源子话题时直达前文说明
   if (item.actKind === 'question') {
     const topic: SnapshotTopic | undefined = topicMap.get(t.topic_key);
-    const isButler: boolean = t.topic_key === butlerKey;
+    const qView: QuestionView | undefined = snap?.questions.find(
+      (x: QuestionView) => `q-${x.token}` === t.key || (x.state === 'open' && x.topic_key === t.topic_key),
+    );
+    const sp: Speaker = speaker(t, snap, butlerKey);
+    const isButler: boolean = sp.kind === 'butler';
+    const isLead: boolean = sp.kind === 'lead';
     const here: boolean = Boolean(askingLeadKey && t.topic_key === askingLeadKey && onAnswerHere);
+    const proj: SnapshotProject | undefined = isLead
+      ? snap?.projects.find(
+          (p: SnapshotProject) => p.lead_topic_key === t.topic_key || p.key === topic?.project_key || p.key === qView?.project_key,
+        )
+      : undefined;
+    const topicNum: number | null = !isButler && !isLead
+      ? ((sp.number && sp.number > 0 ? sp.number : null)
+        ?? (qView?.topic_number && qView.topic_number > 0 ? qView.topic_number : null))
+      : null;
+    const whoLabel: string = isButler
+      ? '管家'
+      : isLead
+        ? (here ? '负责人' : sp.name)
+        : (topicNum ? '' : (sp.title || topic?.title || '话题'));
+    const sourceKey: string = qView?.source_topic_key && qView.source_topic_key !== t.topic_key ? qView.source_topic_key : '';
+    const sourceTopic: SnapshotTopic | undefined = sourceKey ? topicMap.get(sourceKey) : undefined;
+    const sourceLabel: string = sourceTopic?.number ? `看 T${sourceTopic.number} 说明` : '看来源说明';
+    const goTo: string = isLead && proj
+      ? `/projects/${encodeURIComponent(proj.key)}/chat`
+      : `/topics/${encodeURIComponent(t.topic_key)}`;
     return (
       <div
         className={`act act-ask${hl ? ' hl' : ''}`}
@@ -209,18 +234,34 @@ export const ActRow = React.memo(function ActRow({
         data-testid="act-question"
       >
         <span className="act-av">
-          {isButler ? <RoleAvatar who={{ kind: 'butler' }} zoom /> : <TopicBadge number={topic?.number} />}
+          {isButler ? (
+            <RoleAvatar who={{ kind: 'butler' }} zoom />
+          ) : isLead ? (
+            <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar ?? proj?.avatar }} zoom />
+          ) : (
+            <TopicBadge number={topicNum} />
+          )}
         </span>
-        {isButler ? <b className="act-who">管家</b> : topic?.number ? null : <b className="act-who">话题</b>}
+        {whoLabel ? <b className="act-who">{whoLabel}</b> : null}
         <span className="act-wait short">等你</span>
         <span className="act-first">问你：{stripMarkdownInline(t.body, 160)}</span>
         <span className="act-at short">{atText}</span>
+        {sourceKey ? (
+          <Link
+            className="act-src short"
+            to={`/topics/${encodeURIComponent(sourceKey)}`}
+            title={sourceTopic?.title ? `查看 ${sourceTopic.title}` : '查看来源话题说明'}
+            data-testid="act-question-source"
+          >
+            {sourceLabel}
+          </Link>
+        ) : null}
         {isButler ? (
           <span className="act-muted short">去飞书答</span>
         ) : here ? (
           <button type="button" className="act-go short" onClick={onAnswerHere}>去回答 ›</button>
         ) : (
-          <Link className="act-go short" to={`/topics/${encodeURIComponent(t.topic_key)}`}>去回答 ›</Link>
+          <Link className="act-go short" to={goTo}>去回答 ›</Link>
         )}
       </div>
     );

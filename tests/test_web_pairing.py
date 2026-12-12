@@ -120,5 +120,74 @@ class OrderQueuedUsersTest(unittest.TestCase):
         return time.perf_counter() - began
 
 
+class WebQuestionContextAndSourceTest(unittest.TestCase):
+    def test_web_question_preserves_full_context_beyond_feishu_120_chars(self):
+        from covey.cards import question_cards
+
+        long_ctx = (
+            "基于四档并发实测：16/32/64/128 档合计约 6.5 小时、占 64 卡；"
+            "若增加第 5 档 max（256 并发），单档多耗 3.2 小时与 1.4M token，峰值显存逼近 88%。\n\n"
+            "同时 200v200 可覆盖剩余 47 道多容器复杂题，预计额外耗时 4.8 小时。"
+        )
+        self.assertGreater(len(long_ctx), question_cards.CONTEXT_CHARS)
+        # 飞书问题卡保持 120 字单行截断不受影响
+        self.assertTrue(question_cards.question_context({"context": long_ctx}).endswith("…"))
+        self.assertLessEqual(len(question_cards.question_context({"context": long_ctx})), question_cards.CONTEXT_CHARS)
+
+        row = {
+            "token": "tokctx01",
+            "topic_id": "lead_topic_1",
+            "status": "pending",
+            "question_message_id": "om_q_ctx",
+            "created_at": "2026-12-12T08:15:00Z",
+            "questions": [
+                {"id": "tier", "header": "实验档位", "question": "是否加第五档？", "context": long_ctx, "options": []},
+            ],
+        }
+        view = web_pairing.question(row, "lead_topic_1", 3, project="proj1", number=0)
+        self.assertIsNotNone(view)
+        self.assertEqual(view["questions"][0]["context"], long_ctx)
+
+        # 超出 2000 字上限才安全截断
+        huge_ctx = "背" * (web_pairing.WEB_CONTEXT_CHARS + 50)
+        clipped = web_pairing.web_question_context({"context": huge_ctx})
+        self.assertEqual(len(clipped), web_pairing.WEB_CONTEXT_CHARS)
+        self.assertTrue(clipped.endswith("…"))
+
+    def test_web_question_extracts_source_topic_key_from_asking_job_handoff(self):
+        src_topic = "2111" + "c" * 28
+        lead_topic = "lead" + "d" * 28
+        row = {
+            "token": "toksrc01",
+            "topic_id": lead_topic,
+            "status": "pending",
+            "question_message_id": "om_q_src",
+            "job_id": 16010,
+            "created_at": "2026-12-12T08:15:00Z",
+            "questions": [{"id": "q1", "question": "怎么定？", "options": []}],
+        }
+        records = [
+            {
+                "job_id": 16010,
+                "handoff_ref": {"from_room": f"topic:{src_topic}", "kind": "ask_lead", "to_room": "lead:proj1"},
+            }
+        ]
+        view = web_pairing.question(row, lead_topic, 5, project="proj1", number=0, records=records)
+        self.assertEqual(view["source_topic_key"], src_topic)
+
+        # 没有来源或指向自身时不附带空字段
+        plain = web_pairing.question(row, lead_topic, 5, project="proj1", number=0, records=[{"job_id": 16010}])
+        self.assertNotIn("source_topic_key", plain)
+        self_ref = web_pairing.question(
+            row,
+            lead_topic,
+            5,
+            project="proj1",
+            number=0,
+            records=[{"job_id": 16010, "handoff_ref": {"from_room": f"topic:{lead_topic}"}}],
+        )
+        self.assertNotIn("source_topic_key", self_ref)
+
+
 if __name__ == "__main__":
     unittest.main()

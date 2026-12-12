@@ -182,7 +182,8 @@
   }
 
   .cv .act-btn,
-  .cv .act-go {
+  .cv .act-go,
+  .cv .act-src {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
@@ -198,13 +199,19 @@
     text-decoration: none;
   }
 
+  .cv .act-src {
+    color: var(--ui-ink-2);
+    background: var(--ui-inset);
+  }
+
   .cv .act-go {
     color: var(--ui-brand-ink);
     font-weight: var(--fw-medium);
   }
 
   .cv .act-btn:hover,
-  .cv .act-go:hover {
+  .cv .act-go:hover,
+  .cv .act-src:hover {
     color: var(--ui-brand-ink);
     background: var(--ui-hover);
   }
@@ -647,6 +654,7 @@
   }
 
   .cv.m .act-go,
+  .cv.m .act-src,
   .cv.m .act-btn {
     min-height: var(--hit);
     min-width: var(--hit);
@@ -726,7 +734,7 @@
     gap: var(--sp-1);
   }
 
-  .cv.m :is(.act-head, .act-cl-head, .act-go, .act-btn, .att-chip, .afoot-proc)::after {
+  .cv.m :is(.act-head, .act-cl-head, .act-go, .act-src, .act-btn, .att-chip, .afoot-proc)::after {
     content: none;
   }
 }

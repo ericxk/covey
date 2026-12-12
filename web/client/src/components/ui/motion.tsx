@@ -166,37 +166,59 @@ interface Pane {
   dir: 'up' | 'down';
 }
 
-/** 翻题竖滑：旧题往上滑出、新题从下面滑进（360ms 柔和减速），外框高度从旧题平滑过渡到新题 */
+/** 翻题竖滑：旧题往上滑出、新题从下面滑进（360ms 柔和减速），仅切题过渡期间锁定高度，静止后释放高度与裁切避免遮挡动态内容 */
 export function SlideSwap({ index, children, className }: SlideSwapProps): React.ReactElement {
   const current = React.useRef<HTMLDivElement | null>(null);
   const last = React.useRef<{ index: number; node: React.ReactNode }>({ index, node: children });
+  const prevHeight = React.useRef<number | null>(null);
   const [seen, setSeen] = React.useState<number>(index);
   const [leaving, setLeaving] = React.useState<Pane | null>(null);
   const [height, setHeight] = React.useState<number | null>(null);
   if (seen !== index) {
     // 上一次画的那页留下来做离场；减弱动效时直接换
+    const reduce: boolean = prefersReducedMotion();
     setSeen(index);
-    setLeaving(prefersReducedMotion() ? null : { ...last.current, dir: slideDirection(seen, index) });
+    setLeaving(reduce ? null : { ...last.current, dir: slideDirection(seen, index) });
+    if (!reduce && prevHeight.current !== null) setHeight(prevHeight.current);
   }
   React.useLayoutEffect(() => {
     last.current = { index, node: children };
+    const el: HTMLDivElement | null = current.current;
+    if (el && !leaving) prevHeight.current = el.offsetHeight;
   });
   React.useLayoutEffect(() => {
+    if (!leaving) {
+      setHeight(null);
+      return undefined;
+    }
     const el: HTMLDivElement | null = current.current;
     if (!el) return undefined;
-    setHeight(el.offsetHeight);
-    if (typeof ResizeObserver === 'undefined') return undefined;
+    const raf: number = window.requestAnimationFrame(() => {
+      if (current.current) setHeight(current.current.offsetHeight);
+    });
+    if (typeof ResizeObserver === 'undefined') return () => window.cancelAnimationFrame(raf);
     const watch = new ResizeObserver(() => setHeight(el.offsetHeight));
     watch.observe(el);
-    return () => watch.disconnect();
-  }, [index]);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      watch.disconnect();
+    };
+  }, [index, leaving]);
   React.useEffect(() => {
     if (!leaving) return undefined;
-    const id: ReturnType<typeof setTimeout> = setTimeout(() => setLeaving(null), 400);
+    const id: ReturnType<typeof setTimeout> = setTimeout(() => {
+      setLeaving(null);
+      setHeight(null);
+    }, 400);
     return () => clearTimeout(id);
   }, [leaving]);
+  const animating: boolean = Boolean(leaving);
   return (
-    <div className={cn('ui-slide', className)} style={height === null ? undefined : { height }}>
+    <div
+      className={cn('ui-slide', className)}
+      data-animating={animating ? '1' : undefined}
+      style={animating && height !== null ? { height } : undefined}
+    >
       {leaving ? (
         <div key={`leave-${leaving.index}`} className="ui-slide-pane" data-leave={leaving.dir} aria-hidden="true" inert>
           {leaving.node}

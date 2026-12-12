@@ -598,6 +598,9 @@ export function questionView(q: QuestionRow): QuestionView {
     restorable: d.restorable === true,
     closed_at: typeof d.closed_at === 'number' ? d.closed_at : null,
     asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,
+    ...(typeof d.project_key === 'string' && d.project_key ? { project_key: d.project_key } : {}),
+    ...(typeof d.topic_number === 'number' && d.topic_number > 0 ? { topic_number: d.topic_number } : {}),
+    ...(typeof d.source_topic_key === 'string' && d.source_topic_key ? { source_topic_key: d.source_topic_key } : {}),
     ...(ver > 0 ? { ver } : {}),
   };
 }

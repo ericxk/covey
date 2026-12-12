@@ -6,7 +6,7 @@
  *
  * 判断“回你的”还是“自己醒来”优先读结构化字段（source、auto、event），老数据保留前缀兜底。
  */
-import type { CollabView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnSource, TurnView } from '@shared/api.interface';
+import type { CollabView, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnSource, TurnView } from '@shared/api.interface';
 import { ASK_LIVE } from '@shared/collab';
 import type { Group } from './collab';
 import { dayKey, shortWhen } from './format';
@@ -45,6 +45,8 @@ export interface DialogRow {
   group: Group;
   /** 本房间主角自己醒来的汇报：头行标明自醒来源，正文默认收起至结论段 */
   autoReport: boolean;
+  /** 正在等用户拍板的问题所对应的来源/前文详细说明卡（对应 open question 的 token 列表） */
+  questionContextFor?: string[];
   at: number | null;
 }
 
@@ -80,9 +82,128 @@ export interface FeedRowContext {
   room?: { lead?: { key: string; project: string } } | null;
   topicKey: string;
   butlerKey?: string | null;
-  snap?: Pick<SnapshotResponse, 'projects' | 'topics'> | undefined;
+  snap?: (Pick<SnapshotResponse, 'projects' | 'topics'> & { questions?: readonly QuestionView[] }) | undefined;
   collabs?: ReadonlyMap<string, CollabView>;
   replyMap?: ReadonlyMap<string, ReplyRef>;
+}
+
+interface PromotedSubtopicTurns {
+  /** 用户在房间里直接点名追问子话题后，该子话题的直接回复 */
+  directKeys: Set<string>;
+  /** 正在等用户拍板的问题所对应的来源/前文详细说明轮次（turn.key -> question tokens） */
+  questionContext: Map<string, string[]>;
+}
+
+const QUESTION_CONTEXT_GRACE_SEC = 30;
+
+function isSubtopicKey(key: string, ctx: FeedRowContext, leads: ReadonlySet<string>): boolean {
+  if (!key) return false;
+  if (ctx.butlerKey && key === ctx.butlerKey) return false;
+  if (ctx.room?.lead && key === ctx.room.lead.key) return false;
+  return !leads.has(key);
+}
+
+function collectPromotedSubtopicTurns(
+  groups: readonly Group[],
+  ctx: FeedRowContext,
+  leads: ReadonlySet<string>,
+  topics: ReadonlyMap<string, SnapshotTopic>,
+): PromotedSubtopicTurns {
+  const directKeys = new Set<string>();
+  const questionContext = new Map<string, string[]>();
+  if (!ctx.room) return { directKeys, questionContext };
+
+  const pendingDirect = new Set<string>();
+  const agentTurnsByTopic = new Map<string, { key: string; at: number; hasBody: boolean }[]>();
+  const synthQuestions: { token: string; topicKey: string; at: number | null }[] = [];
+
+  for (const g of groups) {
+    for (const o of g.owner) {
+      if (o.merged || (o.by && o.by !== 'owner') || isSystemOwner(o)) continue;
+      const rtO = o as RoomTurn;
+      const cands: string[] = [];
+      if (rtO.synth === 'sent' || rtO.targets?.length) {
+        if (rtO.targets?.length) cands.push(...rtO.targets);
+        if (rtO.ref) cands.push(rtO.ref);
+        if (rtO.topic_key) cands.push(rtO.topic_key);
+      } else if (rtO.topic_key && isSubtopicKey(rtO.topic_key, ctx, leads)) {
+        cands.push(rtO.topic_key);
+      }
+      for (const target of cands) {
+        if (isSubtopicKey(target, ctx, leads)) pendingDirect.add(target);
+      }
+    }
+    const ag: TurnView | null = g.agent;
+    if (!ag) continue;
+    const rt: RoomTurn = toRoomTurn(ag, ctx.topicKey);
+    if (rt.role === 'event') {
+      if (rt.synth === 'question' && rt.topic_key) {
+        synthQuestions.push({
+          token: rt.key.replace(/^q-/u, ''),
+          topicKey: rt.topic_key,
+          at: rt.room_at || rt.started_at || null,
+        });
+      }
+      continue;
+    }
+    if (rt.role === 'owner' || !isSubtopicKey(rt.topic_key, ctx, leads)) continue;
+    const turnAt: number = rt.ended_at ?? rt.started_at ?? rt.room_at ?? 0;
+    const list = agentTurnsByTopic.get(rt.topic_key) ?? [];
+    list.push({ key: rt.key, at: turnAt, hasBody: Boolean((rt.body ?? '').trim()) });
+    agentTurnsByTopic.set(rt.topic_key, list);
+    if (ctx.replyMap?.get(rt.key)?.kind === 'reply' || pendingDirect.has(rt.topic_key)) {
+      directKeys.add(rt.key);
+      pendingDirect.delete(rt.topic_key);
+    }
+  }
+
+  // 为每道当前待答问题找出提问前最新的来源/提问子话题详细回复，避免被折进动态组
+  const seenQuestionTokens = new Set<string>();
+  const linkContext = (token: string, targetTopic: string, askedAt: number | null): void => {
+    if (!isSubtopicKey(targetTopic, ctx, leads)) return;
+    const turns = agentTurnsByTopic.get(targetTopic);
+    if (!turns?.length) return;
+    const limit: number = askedAt !== null ? askedAt + QUESTION_CONTEXT_GRACE_SEC : Infinity;
+    let picked: { key: string; at: number; hasBody: boolean } | undefined;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const cand = turns[i];
+      if (cand.at <= limit && cand.hasBody) {
+        picked = cand;
+        break;
+      }
+    }
+    if (!picked) {
+      for (let i = turns.length - 1; i >= 0; i -= 1) {
+        if (turns[i].at <= limit) {
+          picked = turns[i];
+          break;
+        }
+      }
+    }
+    if (!picked) return;
+    const tokens: string[] = questionContext.get(picked.key) ?? [];
+    if (!tokens.includes(token)) tokens.push(token);
+    questionContext.set(picked.key, tokens);
+  };
+
+  for (const q of ctx.snap?.questions ?? []) {
+    if (q.state !== 'open') continue;
+    const inRoom: boolean = !ctx.room.lead
+      || q.topic_key === ctx.room.lead.key
+      || q.project_key === ctx.room.lead.project
+      || topics.get(q.topic_key)?.project_key === ctx.room.lead.project;
+    if (!inRoom) continue;
+    seenQuestionTokens.add(q.token);
+    const askedAt: number | null = typeof q.asked_at === 'number' && q.asked_at > 0 ? q.asked_at : null;
+    if (q.source_topic_key) linkContext(q.token, q.source_topic_key, askedAt);
+    if (isSubtopicKey(q.topic_key, ctx, leads)) linkContext(q.token, q.topic_key, askedAt);
+  }
+  for (const sq of synthQuestions) {
+    if (seenQuestionTokens.has(sq.token)) continue;
+    if (isSubtopicKey(sq.topicKey, ctx, leads)) linkContext(sq.token, sq.topicKey, sq.at);
+  }
+
+  return { directKeys, questionContext };
 }
 
 const AUTO_SOURCES: ReadonlySet<TurnSource> = new Set<TurnSource>(['wake', 'schedule', 'bridge_wake']);
@@ -154,6 +275,7 @@ export function classifyGroup(
   ctx: FeedRowContext,
   leadKeys?: ReadonlySet<string>,
   topicMap?: ReadonlyMap<string, SnapshotTopic>,
+  promoted?: PromotedSubtopicTurns,
 ): DialogRow | ActRowItem {
   const at: number | null = groupTime(g);
   // 用户本人原话永远是一级对话块、绝不并组；若调用方绕过 groupTurns 直接传入纯系统 owner 组，兜底转系统动作行
@@ -315,10 +437,22 @@ export function classifyGroup(
     return { kind: 'dialog', key: rt.key, group: g, autoReport: auto, at };
   }
 
-  // 专项负责人页：负责人的回答与自醒汇报是一级对话块，子话题回带结论降为二级动作行
+  // 专项负责人页：负责人的回答与自醒汇报、直接回你 @ 追问的子话题回复、以及待答问题对应的前文详细说明卡是一级对话块；其余子话题交回降为二级动作行
+  const qCtxTokens: string[] | undefined = promoted?.questionContext.get(rt.key);
+  const directSubtopicReply: boolean = Boolean(promoted?.directKeys.has(rt.key) || ref?.kind === 'reply');
   if (ctx.room.lead) {
     if (rt.topic_key === ctx.room.lead.key) {
       return { kind: 'dialog', key: rt.key, group: g, autoReport: auto, at };
+    }
+    if (directSubtopicReply || qCtxTokens?.length) {
+      return {
+        kind: 'dialog',
+        key: rt.key,
+        group: g,
+        autoReport: false,
+        ...(qCtxTokens?.length ? { questionContextFor: qCtxTokens } : {}),
+        at,
+      };
     }
     return {
       kind: 'act',
@@ -334,7 +468,7 @@ export function classifyGroup(
     };
   }
 
-  // 管家页：管家本人的对话、回你的负责人回答以及负责人自醒失败轮是一级对话块（保留 FailBox 就地恢复）；其余负责人自醒汇报与话题交回降为二级动作行
+  // 管家页：管家本人的对话、回你的负责人回答、负责人自醒失败轮、直接回你的子话题与待答问题前文说明卡是一级对话块；其余负责人自醒汇报与常规话题交回降为二级动作行
   if (ctx.butlerKey && rt.topic_key === ctx.butlerKey) {
     return { kind: 'dialog', key: rt.key, group: g, autoReport: auto, at };
   }
@@ -351,6 +485,16 @@ export function classifyGroup(
       bucket: 'lead_auto',
       turn: rt,
       group: g,
+      at,
+    };
+  }
+  if (directSubtopicReply || qCtxTokens?.length) {
+    return {
+      kind: 'dialog',
+      key: rt.key,
+      group: g,
+      autoReport: false,
+      ...(qCtxTokens?.length ? { questionContextFor: qCtxTokens } : {}),
       at,
     };
   }
@@ -429,6 +573,7 @@ export function buildFeedRows(groups: readonly Group[], ctx: FeedRowContext): Fe
       .map((p: SnapshotProject) => p.lead_topic_key)
       .filter((k): k is string => Boolean(k)),
   );
+  const promoted: PromotedSubtopicTurns = collectPromotedSubtopicTurns(groups, ctx, leads, topics);
 
   const out: FeedRow[] = [];
   let buf: ActRowItem[] = [];
@@ -458,7 +603,7 @@ export function buildFeedRows(groups: readonly Group[], ctx: FeedRowContext): Fe
   for (const g of groups) {
     const batch: (DialogRow | ActRowItem)[] = g.owner.length > 1 && !g.agent && g.owner.every((o: TurnView) => isSystemOwner(o))
       ? g.owner.map((o: TurnView) => systemOwnerRow(o, ctx.topicKey))
-      : [classifyGroup(g, ctx, leads, topics)];
+      : [classifyGroup(g, ctx, leads, topics, promoted)];
     for (const row of batch) {
       if (row.kind === 'dialog' || row.pinned) {
         flush();

@@ -8,7 +8,7 @@ import { fmtWindow, shortWhen } from './format';
 import { shouldDropPendingBubble } from '@client/src/data/pendingOps';
 import { Md } from './Md';
 import { AnswerTable } from './chatTurn';
-import { QuestionPanel, type QuestionForm } from './Question';
+import { QuestionPanel, type QuestionForm, type QuestionSourceTopic } from './Question';
 import { bubbleWords } from './opWords';
 import { liveEtaDisplay, progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
@@ -214,9 +214,30 @@ export const PendingList: React.FC<{
 });
 
 /** 问题面板：读底部输入框的字（有题在等时它就是回答），单独订阅草稿，打字时只有它和输入框跟着变 */
-export const QuestionSlot: React.FC<{ topicKey: string; form: QuestionForm; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ topicKey, form, onWrite, onSubmitted, readonly = false }) => {
+export const QuestionSlot: React.FC<{
+  topicKey: string;
+  form: QuestionForm;
+  onWrite: () => void;
+  onSubmitted?: () => void;
+  readonly?: boolean;
+  sourceTopic?: QuestionSourceTopic | null;
+  onJumpToSource?: (() => void) | null;
+  expandSignal?: number;
+}> = ({ topicKey, form, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0 }) => {
   const text: string = useDraft(topicKey);
-  return <QuestionPanel key={form.question?.token ?? ''} form={form} text={text} onWrite={onWrite} onSubmitted={onSubmitted} readonly={readonly} />;
+  return (
+    <QuestionPanel
+      key={form.question?.token ?? ''}
+      form={form}
+      text={text}
+      onWrite={onWrite}
+      onSubmitted={onSubmitted}
+      readonly={readonly}
+      sourceTopic={sourceTopic}
+      onJumpToSource={onJumpToSource}
+      expandSignal={expandSignal}
+    />
+  );
 };
 
 /** 聊天样式（管家、负责人）的刻度：你说的每一句；卡片正文是紧跟着的那条回答 */

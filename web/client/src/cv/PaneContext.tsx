@@ -78,13 +78,25 @@ export function usePaneNavigate(): (to: To | number, options?: NavigateOptions) 
   );
 }
 
-/** 在指定窗格根节点内查找待答问题锚点并平滑滚到视野中央（替代全局 #a-question） */
+/** 在指定窗格根节点内查找待答问题锚点并平滑滚入视野：低于视口时居中完整露出，高于视口时从顶部起读不裁切 */
 export function scrollPaneToQuestion(root?: ParentNode | null): boolean {
   const scope: ParentNode | null = root ?? (typeof document !== 'undefined' ? document : null);
   if (!scope) return false;
   const el: HTMLElement | null = scope.querySelector<HTMLElement>('[data-question-anchor="1"]');
   if (!el) return false;
-  el.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+  const feed: HTMLElement | null = el.closest<HTMLElement>('.feed');
+  if (!feed) {
+    el.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
+    return true;
+  }
+  const elRect: DOMRect = el.getBoundingClientRect();
+  const feedRect: DOMRect = feed.getBoundingClientRect();
+  const elTopInFeed: number = feed.scrollTop + (elRect.top - feedRect.top);
+  const pad = 16;
+  const targetTop: number = elRect.height <= feed.clientHeight - pad * 2
+    ? elTopInFeed - Math.max(pad, Math.round((feed.clientHeight - elRect.height) / 2))
+    : elTopInFeed - pad;
+  feed.scrollTo({ top: Math.max(0, targetTop), behavior: scrollBehavior() });
   return true;
 }
 

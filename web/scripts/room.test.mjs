@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../client/src/cv/room.ts';
 import * as C from '../client/src/cv/collab.ts';
+import { splitQuestionContext } from '../client/src/cv/questionDelegate.ts';
 
 const B = 'butler';
 const L = 'lead1';
@@ -564,4 +565,55 @@ test('大厅与专项首屏含早开工 running/waiting 轮次时，hasOlder=tru
   // 4. Conversation.tsx 必须把响应的 floor 传给 buildRoom
   const convSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
   assert.match(convSrc, /buildRoom\(\{[\s\S]*?hasOlder:\s*hasOlder\(rq\.data\),[\s\S]*?floor:\s*roomFloorOf\(rq\.data\)/u, 'Conversation.tsx 应向 buildRoom 传入服务端 floor');
+});
+
+test('问题横条发问身份识别与来源直达：负责人不再退回通用「话题」，无 T 号话题不丢标题', () => {
+  const leadSnap = {
+    ...snap,
+    topics: [
+      ...snap.topics,
+      { key: L, number: 0, title: '负责人', kind: 'lead', project_key: 'p1', state: '等你', unseen: false, updated_at: 400 },
+      { key: 'lead-orphan', number: 0, title: '独立负责人', kind: 'lead', project_key: null, state: '等你', unseen: false, updated_at: 400 },
+      { key: 't-nonum', number: 0, title: '排查挂载锁竞争', kind: 'topic', project_key: 'p1', state: '等你', unseen: false, updated_at: 400 },
+    ],
+  };
+  assert.deepEqual(R.speaker({ topic_key: L }, leadSnap, B), { name: '夜航改版 负责人', kind: 'lead' });
+  assert.deepEqual(R.speaker({ topic_key: 'lead-orphan' }, leadSnap, B), { name: '独立负责人', kind: 'lead' });
+  assert.deepEqual(R.speaker({ topic_key: B }, leadSnap, B), { name: '管家', kind: 'butler' });
+  assert.deepEqual(R.speaker({ topic_key: 't-nonum' }, leadSnap, B), { name: '排查挂载锁竞争', kind: 'topic', number: null, title: '排查挂载锁竞争' });
+
+  const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const actSrc = readFileSync(join(cvDir, 'ActRow.tsx'), 'utf8');
+  assert.match(actSrc, /const sp: Speaker = speaker\(t, snap, butlerKey\);/u, '问题横条统一走 speaker() 识别真实身份');
+  assert.match(actSrc, /data-testid="act-question-source"/u, '问题横条带来源子话题说明直达入口');
+  assert.match(actSrc, /\/projects\/\$\{encodeURIComponent\(proj\.key\)\}\/chat/u, '非本房负责人问题横条直达专项负责人对话');
+});
+
+test('问题卡满宽对齐、完整背景折展与 SlideSwap 静止态不裁切守卫', () => {
+  // 220 字常规背景直接完整输出，不带省略号
+  const normal = '实测四档总耗时 6.5 小时。'.repeat(16);
+  const normalRes = splitQuestionContext(normal);
+  assert.equal(normalRes.long, false);
+  assert.equal(normalRes.text, normal);
+  assert.equal(normalRes.preview.endsWith('…'), false);
+
+  // 420 字超长背景先露 280 字预览，展开后返回完整原文且无残留省略号
+  const longCtx = '甲'.repeat(420);
+  const longRes = splitQuestionContext(longCtx);
+  assert.equal(longRes.long, true);
+  assert.equal(Array.from(longRes.preview).length, 281);
+  assert.ok(longRes.preview.endsWith('…'));
+  assert.equal(longRes.text, longCtx);
+
+  const clientSrc = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+  const chatCss = readFileSync(join(clientSrc, 'cv', 'chat-v4.css'), 'utf8');
+  const qcBlock = chatCss.slice(chatCss.indexOf('.cv .qc {'), chatCss.indexOf('.cv .qc.qc-muted'));
+  assert.doesNotMatch(qcBlock, /max-width:\s*600px/u, '问题卡取消 600px 窄宽上限，与对话栏等宽');
+  assert.match(qcBlock, /width:\s*100%/u);
+
+  const motionSrc = readFileSync(join(clientSrc, 'components', 'ui', 'motion.tsx'), 'utf8');
+  assert.match(motionSrc, /data-animating=\{animating \? '1' : undefined\}/u, 'SlideSwap 仅切题过渡期间锁定高度');
+  const uiCss = readFileSync(join(clientSrc, 'components', 'ui', 'ui.css'), 'utf8');
+  assert.match(uiCss, /\.ui-slide\s*\{[^}]*overflow:\s*visible;/u, 'SlideSwap 静止态放开 overflow 避免裁切');
+  assert.match(uiCss, /\.ui-slide\[data-animating="1"\]\s*\{[^}]*overflow:\s*hidden;/u);
 });

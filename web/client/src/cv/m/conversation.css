@@ -922,6 +922,31 @@
     min-width: var(--hit);
     padding: 0 8px;
   }
+  .cv.m .qc .q-src {
+    padding: 4px 10px;
+    gap: 6px;
+  }
+  .cv.m .qc .q-src-btn,
+  .cv.m .qc .q-src-link,
+  .cv.m .qc .q-ctx-toggle {
+    min-height: var(--hit);
+    padding: 0 10px;
+  }
+  .cv.m .qc .q-step-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+  .cv.m .qc .q-step-tab {
+    flex: none;
+    min-height: var(--hit);
+    padding: 0 12px 0 8px;
+  }
+  .cv.m .msg-topic-link {
+    min-height: var(--hit);
+    padding: 0 10px;
+  }
   .cv.m .qc .opts {
     gap: 8px;
   }

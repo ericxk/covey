@@ -584,7 +584,19 @@ export function groupTurns(rows: TurnView[]): Group[] {
       }
       owner.push(t);
     } else if (t.role === 'event') {
-      if ((synth === 'collab' || synth === 'receipt') && owner.length) flush();
+      if (owner.length) {
+        if (synth === 'collab' || synth === 'receipt') {
+          flush();
+        } else {
+          // 房间里不认领后续回答的发件行（answer_key === ''，如 @ 子话题追问或未配对消息）不能被后面的事件/调度跨过，
+          // 否则后续调度会倒挂到用户气泡上方，并与更早的动态误并成组。
+          const unlinked: TurnView[] = owner.filter((o: TurnView) => answerOf(o) === '');
+          if (unlinked.length) {
+            out.push({ owner: unlinked, agent: null, n: 0 });
+            owner = owner.filter((o: TurnView) => answerOf(o) !== '');
+          }
+        }
+      }
       out.push({ owner: [], agent: t, n: 0 });
     } else {
       // 大厅：管家还没答完时插进来别人的回答或话题结论，不认领你刚说的话；那几句先单独成组，排在它前面

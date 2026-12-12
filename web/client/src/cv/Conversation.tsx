@@ -923,16 +923,46 @@ export const Conversation: React.FC<{
     [onNoteExcerpt],
   );
 
+  const [questionExpandSignal, setQuestionExpandSignal] = useState<number>(0);
   const stableQuote = useCallback((t: RoomTurn): void => actRef.current.quoteOf(t), []);
   const stablePutQuote = useCallback((q: QuoteRef): void => actRef.current.putQuote(q), []);
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
-  const stableAnswerHere = useCallback((): void => { scrollPaneToQuestion(paneRoot.current); }, [paneRoot]);
+  const stableAnswerHere = useCallback((): void => {
+    setQuestionExpandSignal((n: number) => n + 1);
+    window.requestAnimationFrame(() => {
+      scrollPaneToQuestion(paneRoot.current);
+    });
+  }, [paneRoot]);
   const stableClearComposer = useCallback((): void => input.current?.clear(), []);
   const locationKeyRef = useRef<string>(location.key);
   locationKeyRef.current = location.key;
   const stableJump = useCallback((seq: number, tk?: string): void => {
     setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: locationKeyRef.current }));
   }, [setJump]);
+  const questionSourceTopic = useMemo(() => {
+    const srcKey: string = asking?.source_topic_key && asking.source_topic_key !== topicKey ? asking.source_topic_key : '';
+    if (!srcKey) return null;
+    const t: SnapshotTopic | undefined = topicMap.get(srcKey);
+    return {
+      key: srcKey,
+      number: t?.number && t.number > 0 ? t.number : null,
+      title: t?.title ?? '',
+    };
+  }, [asking?.source_topic_key, topicKey, topicMap]);
+  const questionSourceTurn = useMemo(() => {
+    if (!asking) return null;
+    for (let i = feedRows.length - 1; i >= 0; i -= 1) {
+      const r: FeedRow = feedRows[i];
+      if (r.kind === 'dialog' && r.questionContextFor?.includes(asking.token) && r.group.agent) {
+        return r.group.agent as RoomTurn;
+      }
+    }
+    return null;
+  }, [asking, feedRows]);
+  const stableJumpToQuestionSource = useMemo(
+    () => (questionSourceTurn ? () => stableJump(questionSourceTurn.seq, questionSourceTurn.topic_key) : null),
+    [questionSourceTurn, stableJump],
+  );
   const prevRecentOpsRef = useRef<OutboxView[]>([]);
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
@@ -1474,7 +1504,7 @@ export const Conversation: React.FC<{
                           turn={ag}
                           readOnly={Boolean(readonly)}
                           hl={isHlMatch(hl, rt)}
-                          who={sp.name}
+                          who={sp.kind === 'topic' && sp.title ? sp.title : sp.name}
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
                           onEditResend={editResendFn(rt.key, roomStoppedRecall)}
@@ -1487,6 +1517,9 @@ export const Conversation: React.FC<{
                           homeRead={turnHomeRead}
                           replyAction={isActivityRoom ? replyActionOf(rt, replyLabel) : undefined}
                           handoverCard={handoverCard}
+                          topicHref={sp.kind === 'topic' && rt.topic_key ? `/topics/${encodeURIComponent(rt.topic_key)}` : undefined}
+                          topicLinkLabel={sp.kind === 'topic' ? (sp.number ? `打开 T${sp.number} ›` : '打开话题 ›') : undefined}
+                          questionContextAttr={row.questionContextFor?.length ? row.questionContextFor.join(',') : undefined}
                           fail={failed ? (() => {
                             const isButlerTurn: boolean = rt.topic_key === butlerKey || turnTopic(rt.topic_key)?.kind === 'butler';
                             return keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}|${isButlerTurn ? 1 : 0}`, () => (
@@ -1524,7 +1557,7 @@ export const Conversation: React.FC<{
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} />
+              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
@@ -1559,7 +1592,15 @@ export const Conversation: React.FC<{
       </div>
       {showAskJump && asking ? (
         <div className="ask-jump-wrap" role="region" aria-label="待答问题快捷跳转">
-          <button type="button" className="ask-jump" onClick={() => toQuestion(paneRoot.current)} data-testid="lead-ask-jump">
+          <button
+            type="button"
+            className="ask-jump"
+            onClick={() => {
+              setQuestionExpandSignal((n: number) => n + 1);
+              window.requestAnimationFrame(() => toQuestion(paneRoot.current));
+            }}
+            data-testid="lead-ask-jump"
+          >
             <Dot tone="waiting" />
             <span className="ask-jump-l">等你</span>
             <span className="ask-jump-q">{askBand(asking).head}</span>

@@ -447,10 +447,10 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
   for (const q of snap?.questions ?? []) {
     if (q.state !== 'open' || !q.questions.length) continue;
     const t: SnapshotTopic | undefined = topics.get(q.topic_key);
-    if (!t) continue;
+    if (!t && !leads.has(q.topic_key) && q.topic_key !== butler) continue;
     const head: string = q.questions[0].question || q.questions[0].header || '';
     const more: string = q.questions.length > 1 ? `（共 ${q.questions.length} 题）` : '';
-    const row: RoomTurn = synth(`q-${q.token}`, q.topic_key, q.asked_at ?? t.updated_at, 'question', `${head}${more}`);
+    const row: RoomTurn = synth(`q-${q.token}`, q.topic_key, q.asked_at ?? t?.updated_at ?? 0, 'question', `${head}${more}`);
     row.ref = q.topic_key;
     out.push(row);
   }
@@ -616,12 +616,16 @@ export function activityReplyLabel(sp: Speaker): string {
 
 /** 一条回答是谁说的：管家、“X 负责人”，或“T12 标题” */
 export function speaker(t: RoomTurn, snap: SnapshotResponse | undefined, butler: string | null): Speaker {
-  if (t.topic_key === butler) return { name: '管家', kind: 'butler' };
-  const p: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.lead_topic_key === t.topic_key);
-  if (p) return { name: leadName(p.title), kind: 'lead', ...(p.avatar ? { avatar: p.avatar } : {}) };
   const topic: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === t.topic_key);
+  if (t.topic_key === butler || topic?.kind === 'butler') return { name: '管家', kind: 'butler' };
+  const p: SnapshotProject | undefined = snap?.projects.find(
+    (x: SnapshotProject) => x.lead_topic_key === t.topic_key || (topic?.kind === 'lead' && Boolean(topic.project_key) && x.key === topic.project_key),
+  );
+  if (p) return { name: leadName(p.title), kind: 'lead', ...(p.avatar ? { avatar: p.avatar } : {}) };
+  if (topic?.kind === 'lead') return { name: topic.title || '负责人', kind: 'lead' };
+  const num: number | null = topic?.number && topic.number > 0 ? topic.number : null;
   return topic
-    ? { name: `${topic.number ? `T${topic.number} ` : ''}${topic.title}`, kind: 'topic', number: topic.number, title: topic.title }
+    ? { name: `${num ? `T${num} ` : ''}${topic.title}`, kind: 'topic', number: num, title: topic.title }
     : { name: '话题', kind: 'topic' };
 }
 

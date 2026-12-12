@@ -291,3 +291,85 @@ test('管家大厅：负责人自醒失败轮归入对话块保留 FailBox 恢�
   assert.equal(rows[0].group.agent.status, 'failed');
   assert.deepEqual(rows[2].items.map((x) => x.actKind), ['lead_auto', 'lead_auto']);
 });
+
+test('负责人页：直接 @ 子话题追问的回复不折进动态组，且后续调度绝不倒挂到用户气泡上方', () => {
+  const ctx = { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap };
+  const raw = [
+    // 早期后台常规交回与调度（未直接点名）：仍应合并为动态组
+    mk(T2, 1, 'agent', 10, { relayed_at: BASE + 10, body: 'T1481 后台核对完成' }),
+    mk(T3, 1, 'agent', 20, { relayed_at: BASE + 20, body: 'T1484 后台核对完成' }),
+    mk(L1, 1, 'event', 30, { event: 'wake', wake: { why: '巡检', text: '后台巡检' } }),
+    // 用户直接 @T1486 追问（synth=sent, answer_key=''）
+    mk(T1, 2, 'owner', 40, { synth: 'sent', ref: T1, answer_key: '', targets: [T1], body: '这个恢复顺序具体是指什么？' }),
+    // T1486 直接回复：应直接提升为 dialog，不与后面的调度并组
+    mk(T1, 3, 'agent', 50, { relayed_at: BASE + 50, body: '指先恢复网络命名空间再挂快照卷。' }),
+    // 用户第二次直接 @T1486 追问
+    mk(T1, 4, 'owner', 60, { synth: 'sent', ref: T1, answer_key: '', targets: [T1], body: '再补一组复现日志' }),
+    // 两次后续负责人调度：必须留在第二次追问气泡之后，不能跨过 owner 倒挂到前面
+    mk(L1, 2, 'event', 70, { event: 'wake', wake: { why: 'T1486 交回', text: '记录说明' } }),
+    mk(L1, 3, 'event', 80, { event: 'wake', wake: { why: '巡检', text: '继续等确认' } }),
+  ];
+  const groups = C.groupTurns(raw);
+  const rows = F.buildFeedRows(groups, ctx);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'dialog' ? `dialog:${r.group.agent?.key ?? r.group.owner[0]?.key}` : r.kind)),
+    [
+      'cluster',
+      `dialog:${T1}:2`,
+      `dialog:${T1}:3`,
+      `dialog:${T1}:4`,
+      'cluster',
+    ],
+  );
+  assert.equal(rows[0].items.length, 3, '后台交回与调度仍合并为动态组');
+  assert.equal(rows[4].items.length, 2, '后续两次调度排在第二次用户追问之后并组');
+});
+
+test('负责人页：当前待答问题关联的来源子话题详细说明卡直接提升为 dialog 并带定位标记', () => {
+  const snapWithAsk = {
+    ...snap,
+    questions: [
+      {
+        token: 'q-lead-1',
+        topic_key: L1,
+        project_key: 'p1',
+        source_topic_key: T1,
+        turn_key: null,
+        state: 'open',
+        answer: null,
+        asked_at: BASE + 100,
+        questions: [{ id: 'a', header: '档位', question: '是否加第五档？', options: [] }],
+      },
+      {
+        token: 'q-sub-2',
+        topic_key: T4,
+        project_key: 'p1',
+        turn_key: null,
+        state: 'open',
+        answer: null,
+        asked_at: BASE + 150,
+        questions: [{ id: 'b', header: '压测', question: '压测并发定多少？', options: [] }],
+      },
+    ],
+  };
+  const ctx = { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap: snapWithAsk };
+  const raw = [
+    mk(T2, 1, 'agent', 20, { relayed_at: BASE + 20, body: '无关子话题 1' }),
+    mk(T3, 1, 'agent', 30, { relayed_at: BASE + 30, body: '无关子话题 2' }),
+    // T1486 在负责人发问前给出的详细可行性分析卡：应提升为 dialog
+    mk(T1, 2, 'agent', 80, { relayed_at: BASE + 80, body: '### 可行性分析\n支持增设第五档。' }),
+    mk(L1, 1, 'event', 100, { synth: 'question', key: 'q-q-lead-1', ref: L1, body: '是否加第五档？' }),
+    // T1490 自己提问前的说明卡：同样应提升为 dialog
+    mk(T4, 2, 'agent', 140, { relayed_at: BASE + 140, body: '当前 128 并发延迟拐点已测出。' }),
+    mk(T4, 3, 'event', 150, { synth: 'question', key: 'q-q-sub-2', ref: T4, body: '压测并发定多少？' }),
+  ];
+  const rows = F.buildFeedRows(C.groupTurns(raw), ctx);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'act' ? `act:${r.actKind}` : r.kind)),
+    ['cluster', 'dialog', 'act:question', 'dialog', 'act:question'],
+  );
+  assert.deepEqual(rows[1].questionContextFor, ['q-lead-1']);
+  assert.equal(rows[1].group.agent.key, `${T1}:2`);
+  assert.deepEqual(rows[3].questionContextFor, ['q-sub-2']);
+  assert.equal(rows[3].group.agent.key, `${T4}:2`);
+});

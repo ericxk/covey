@@ -755,6 +755,12 @@ export interface QuestionView {
   closed_at?: number | null;
   /** 什么时候问的（秒，Covey v9）：大厅按它把问题排进时间线 */
   asked_at?: number | null;
+  /** 所属专项（由 Covey 随问题同步下发，旧后端可能省略） */
+  project_key?: string;
+  /** 所属话题的 T 号（负责人与管家无 T 号时省略） */
+  topic_number?: number;
+  /** 引发这道问题的来源子话题（如子话题转交负责人提问时的 topic_key），供横条与问题卡直达前文说明 */
+  source_topic_key?: string;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据，老版本推送为 0 或省略） */
   ver?: number;
 }

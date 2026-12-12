@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react';
 import { AUTO_FOLD_MS, prefersReducedMotion } from '@/components/ui/logic';
 import { Fold } from '@/components/ui/motion';
@@ -175,7 +176,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -208,6 +209,11 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   handoverCard?: React.ReactNode;
   /** 只读话题（如别人设备或历史只读视图）：隐藏画布内嵌追问按钮 */
   readOnly?: boolean;
+  /** 房间里直接展示的子话题回答：头行提供打开该子话题全文的直达入口 */
+  topicHref?: string;
+  topicLinkLabel?: string;
+  /** 作为待答问题前文说明卡的定位标识（逗号分隔的问题 token） */
+  questionContextAttr?: string;
 }) {
   const ops = useWebOps();
   const desktop: boolean = useIsDesktop();
@@ -430,14 +436,19 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }
 
   return (
-    <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
+    <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-question-context={questionContextAttr || undefined} data-home-read={homeRead ? '1' : undefined} style={ring}>
       {/* 第 1 块：头行 + 承接锚点 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
-        <b>{who}</b>
-        <span>{headTime}</span>
+        <b title={who}>{who}</b>
+        <span className="short">{headTime}</span>
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
         {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
+        {topicHref ? (
+          <Link className="msg-topic-link short" to={topicHref} data-testid="msg-topic-link">
+            {topicLinkLabel || '打开话题 ›'}
+          </Link>
+        ) : null}
         {replyAction ? (
           <button
             type="button"

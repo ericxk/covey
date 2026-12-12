@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
 import type { OutboxView, QuestionItem, QuestionOption, QuestionView } from '@shared/api.interface';
@@ -12,12 +13,12 @@ import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
 import { isRecommended, withoutRecommended } from './recommended';
-import { canDelegateQuestion } from './questionDelegate';
+import { canDelegateQuestion, splitQuestionContext } from './questionDelegate';
 import { useTick } from './ui';
 import { autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
 import './autonomy.css';
 
-export { canDelegateQuestion };
+export { canDelegateQuestion, splitQuestionContext };
 
 // 推荐标的认法只有一份（recommended.ts，来自 core/look.py）：以前这里自写的正则把“不推荐……”也标成推荐，又认不出 (Recommended)
 export const isRec = (o: QuestionOption): boolean => isRecommended(o.label);
@@ -327,6 +328,12 @@ const SKIP_LABEL = '不回答此题';
 const OWN_LABEL = '都不合适，自己写';
 const ASIDE_TIP = '暂不处理这组问题，将从待办移除；下一轮开始前可随时撤销';
 
+export interface QuestionSourceTopic {
+  key: string;
+  number: number | null;
+  title: string;
+}
+
 /** 暂不处理的时刻，后面带一个空格接正文；不是今天的带月-日 */
 const hm = (at: number | null | undefined): string => (at ? `${shortWhen(at)} ` : '');
 
@@ -344,18 +351,35 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
   </button>
 );
 
-/** 话题页里的问题面板：无内框柔浮卡、滑移选项、多题竖滑翻题与页码滚动；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
-export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ form, text, onWrite, onSubmitted, readonly = false }) => {
+/** 话题页里的问题面板：满宽柔浮卡、滑移选项、多题快捷标签与竖滑翻题；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
+export const QuestionPanel: React.FC<{
+  form: QuestionForm;
+  text: string;
+  onWrite: () => void;
+  onSubmitted?: () => void;
+  readonly?: boolean;
+  sourceTopic?: QuestionSourceTopic | null;
+  onJumpToSource?: (() => void) | null;
+  expandSignal?: number;
+}> = ({ form, text, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0 }) => {
   const holdMut = useSendOutbox();
   const [folded, setFolded] = useState<boolean>(false);
   const [peekToken, setPeekToken] = useState<string>('');
   const [heldToken, setHeldToken] = useState<string>('');
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
   const [stepState, setStepState] = useState<{ token: string; index: number; showAll: boolean }>({ token: '', index: 0, showAll: false });
+  const [ctxOpen, setCtxOpen] = useState<Record<string, boolean>>({});
+  const lastExpandRef = useRef<number>(expandSignal);
   const advanceTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
   }, []);
+  useEffect(() => {
+    if (expandSignal <= lastExpandRef.current) return;
+    lastExpandRef.current = expandSignal;
+    setFolded(false);
+    setPeekToken('');
+  }, [expandSignal]);
   const question: QuestionView | null = form.question;
   const hasAutoTimer: boolean = question?.state === 'open' && typeof question.auto_advance_at === 'number';
   const now: number = useTick(hasAutoTimer ? 15000 : 0);
@@ -442,14 +466,37 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
     ) : null;
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
-        {q.header ? <div className="mini-note">{q.header}</div> : null}
+        {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}
         <div className="qt">
           {multiQ ? `${qi + 1}. ` : ''}
           {q.question}
           {q.multiple ? <span className="t3 q-multi">（可多选）</span> : null}
           {flag ? <span className="q-flag"> · 还没处理</span> : null}
         </div>
-        {q.context ? <div className="t3 q-ctx">背景：{q.context}</div> : null}
+        {q.context ? (() => {
+          const ctxInfo = splitQuestionContext(q.context);
+          const ctxKey = `${activeToken}:${q.id}`;
+          const expanded: boolean = Boolean(ctxOpen[ctxKey]);
+          return (
+            <div className="q-ctx">
+              <div className="q-ctx-body">
+                <span className="q-ctx-lbl">背景：</span>
+                {expanded || !ctxInfo.long ? ctxInfo.text : ctxInfo.preview}
+              </div>
+              {ctxInfo.long ? (
+                <button
+                  type="button"
+                  className="q-ctx-toggle short"
+                  aria-expanded={expanded}
+                  data-testid="question-ctx-toggle"
+                  onClick={() => setCtxOpen((prev) => ({ ...prev, [ctxKey]: !expanded }))}
+                >
+                  {expanded ? '收起背景' : '展开完整背景'}
+                </button>
+              ) : null}
+            </div>
+          );
+        })() : null}
         {free(q) ? null : (
           <GlideMenu className="opts">
             {q.options.map((o: QuestionOption, i: number) => {
@@ -553,8 +600,61 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
           收起 <ChevronDown className="qh-chev" aria-hidden="true" />
         </button>
       </div>
+      {sourceTopic ? (
+        <div className="q-src" data-testid="question-source-bar">
+          <FileText className="q-src-ic" aria-hidden="true" />
+          <span className="q-src-txt" title={sourceTopic.title || undefined}>
+            说明来自 <b>{sourceTopic.number ? `T${sourceTopic.number}` : '来源话题'}</b>
+            {sourceTopic.title ? ` · ${sourceTopic.title}` : ''}
+          </span>
+          <div className="q-src-acts">
+            {onJumpToSource ? (
+              <button
+                type="button"
+                className="q-src-btn short"
+                data-testid="question-source-jump"
+                onClick={onJumpToSource}
+              >
+                看上方说明
+              </button>
+            ) : null}
+            <Link
+              className="q-src-link short"
+              to={`/topics/${encodeURIComponent(sourceTopic.key)}`}
+              data-testid="question-source-link"
+            >
+              打开话题 ›
+            </Link>
+          </div>
+        </div>
+      ) : null}
       {multiQ && !showAll ? (
         <>
+          <div className="q-step-tabs" role="tablist" aria-label="题目切换" data-testid="question-step-tabs">
+            {question.questions.map((q: QuestionItem, qi: number) => {
+              const active: boolean = qi === stepIdx;
+              const done: boolean = form.answered(q);
+              const missingHere: boolean = form.nudged && !done;
+              const tabTitle: string = q.header || `第 ${qi + 1} 题`;
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`question-step-tab-${qi}`}
+                  className={`q-step-tab${active ? ' is-active' : ''}${done ? ' is-done' : ''}${missingHere ? ' is-missing' : ''}`}
+                  title={q.question}
+                  onClick={() => setStep(qi)}
+                >
+                  <span className="q-step-num short">
+                    {done ? <Check size={11} aria-hidden="true" /> : qi + 1}
+                  </span>
+                  <span className="q-step-lbl">{tabTitle}</span>
+                </button>
+              );
+            })}
+          </div>
           <SlideSwap index={stepIdx} className="q-slide">
             {renderQuestionItem(question.questions[stepIdx], stepIdx)}
           </SlideSwap>
