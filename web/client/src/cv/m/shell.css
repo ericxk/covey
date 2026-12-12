@@ -193,10 +193,12 @@
   .cv.m .st-wrap .st-in.st-flat {
     padding-bottom: var(--sp-3);
   }
-  /* 托管右下浮标存在时，无底栏手机滚动列表的可操作视口收在浮标上沿并留 4px 间距，保证首屏/半屏/末行右侧按钮都不落入浮标区；关闭浮标后自动回收零留白 */
-  .cv.m.notabs.has-plat-badge :is(.tl-page, .pl-page, .pm-scroll, .scroll, .st-wrap) {
-    margin-bottom: calc(max(var(--sa-b), var(--wm-inset, var(--wm-clear-y))) + var(--sp-1));
-    padding-bottom: var(--sp-4);
+  /* 托管右下浮标存在时，无底栏手机滚动列表不常驻底边空带，仅在列表末尾叠出浮标占高让末行右侧按钮可滚至浮标上沿之上；关闭浮标后自动回收 */
+  .cv.m.notabs.has-plat-badge :is(.tl-page, .pl-page, .pm-scroll, .scroll) {
+    padding-bottom: calc(var(--sp-8) + max(var(--sa-b), var(--wm-inset, var(--wm-clear-y))));
+  }
+  .cv.m.notabs.has-plat-badge .st-wrap {
+    padding-bottom: calc(var(--sp-6) + max(var(--sa-b), var(--wm-inset, var(--wm-clear-y))));
   }
   .cv.m .lx-page {
     padding-bottom: 0;
@@ -392,8 +394,11 @@
   .cv.m.kb-open .main {
     padding-bottom: 0;
   }
-  .cv.m.kb-open :is(.tl-page, .pl-page, .pm-scroll, .scroll, .st-wrap) {
-    margin-bottom: 0;
+  .cv.m.kb-open :is(.tl-page, .pl-page, .pm-scroll, .scroll) {
+    padding-bottom: var(--sp-8);
+  }
+  .cv.m.kb-open .st-wrap {
+    padding-bottom: var(--sp-6);
   }
   .cv.m.kb-open .mdock {
     padding-bottom: var(--sp-1);

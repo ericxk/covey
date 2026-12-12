@@ -256,12 +256,12 @@
   .cv.m .pm-pacts{display:flex;flex-wrap:wrap;gap:var(--hit-gap);margin-top:var(--sp-1)}
   .cv.m .pm-pacts .btn{height:var(--hit);min-width:88px;padding:0 var(--sp-4);font-size:var(--fs-ui)}
 
-  /* 托管态无底栏的专项简报与子话题滚动区：把可操作视口收在右下水印上沿之上，关水印后立即回收 */
-  .cv.m.notabs.has-plat-badge :is(.bo-page,.a-prmob){margin-bottom:calc(max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))) + var(--sp-1))}
+  /* 托管态无底栏的专项简报滚动区：不常驻底边空带，仅在列表末尾叠出右下水印占高，关水印后立即回收 */
+  .cv.m.notabs.has-plat-badge .bo-grid{padding-bottom:calc(var(--sp-8) + max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))))}
 }
 
 @layer state {
-  .cv.m.kb-open :is(.bo-page,.a-prmob){margin-bottom:0}
+  .cv.m.kb-open .bo-grid{padding-bottom:var(--sp-8)}
 }
 
 @media (prefers-reduced-motion:reduce){

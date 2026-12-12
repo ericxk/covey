@@ -1119,10 +1119,9 @@ class AppFrameTest(unittest.TestCase):
 
 
 class PhoneNavTest(unittest.TestCase):
-    """U47: direction-B phone shell (replaces old U27 5-tab bar). No persistent 5-tab bar or sidebar drawer; 46px single-row
-    head taps title to open SwitcherSheet; chat pages embed a 44px switcher button at composer left and browse pages float a
-    48px frosted button at bottom-left; SwitcherSheet shares workTabs, sideGroupTopics, QuickSwitch search (no Esc kbd) and
-    cv/actions.ts parity with desktop; /topics, /new, grouped settings home and bottom-sheet pickers remain intact."""
+    """U47: two-tab phone shell (消息 / 看板) with level-2 fullscreen conversations: compact 52px topic head (back, tap-to-expand
+    full title & project link, full second-row status, persistent 接手 only on need_human, progress/notes/web-tab in ⋯),
+    shared cv/actions.ts parity with desktop, /topics, /new, grouped settings home and bottom-sheet pickers."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1215,6 +1214,24 @@ class PhoneNavTest(unittest.TestCase):
         conv_css = (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8")
         self.assertIn(".cv.m .mdock {", conv_css)
         self.assertIn(".cv.m .mcomp .comp-action {", conv_css)
+
+    def test_mobile_topic_header_compact_and_expandable(self):
+        head = self.read("Head.tsx")
+        self.assertIn('data-testid="mobile-head-toggle"', head)
+        self.assertIn('data-testid="mobile-head-expand"', head)
+        self.assertIn("mExpand?:", head)
+        topic = self.read("TopicPage.tsx")
+        self.assertIn("mExpand={mobileExpand}", topic)
+        self.assertIn("browserControl === 'need_human' && onOpenBrowser", topic)
+        self.assertIn('data-testid="mobile-browser-btn"', topic)
+        self.assertIn('data-testid="topic-more-btn"', topic)
+        self.assertIn('data-testid="topic-drawer-open"', topic)
+        self.assertIn('data-testid="topic-more-note"', topic)
+        self.assertIn('data-testid="topic-more-browser"', topic)
+        for retired in ('data-testid="mobile-note-btn"', 'data-testid="mobile-artifacts-btn"', 'className="m-conv-proj-btn"'):
+            with self.subTest(retired=retired):
+                self.assertNotIn(retired, topic)
+        self.assertNotIn(".m-conv-proj-btn", self.read("m/mobile-v4.css"))
 
 
 class AlongsideTest(unittest.TestCase):

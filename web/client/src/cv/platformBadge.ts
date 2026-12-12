@@ -2,8 +2,8 @@
  *  用户在它的菜单里点“不再展示”以后，它从页面上整个卸掉，本机浏览器一直记着；换设备、换浏览器才会再出来。
  *
  *  只读：不碰平台自己的存储，也不为它抬高固定对话输入区（贴在右下角的固定按钮在自己那一行里往左让开）；
- *  同时量出浮标在视口底部的实际占高（--wm-inset），供手机底部面板与无底栏滚动列表在有浮标时让出右下角，
- *  点掉浮标或自托管无浮标时立刻归零回收、不留多余空白。 */
+ *  同时量出浮标在视口底部的实际占高，供手机底部面板与无底栏滚动列表末尾在有浮标时让出右下角，
+ *  点掉、隐藏浮标或自托管无浮标时立刻归零回收、不留多余空白。 */
 import { useSyncExternalStore } from 'react';
 
 /** 平台浮标的根节点：电脑上是 …-watermark，手机视口是 …-watermark-mobile */
@@ -42,6 +42,12 @@ export function measureBadgeInset(el: Element | null, viewportHeight: number): n
   return Math.min(raw, cap);
 }
 
+/** 计算平台浮标存在状态与占底高度：节点隐藏或量不到可见尺寸时按“不在”处理，避免回落多留空白 */
+export function badgeStateOf(el: Element | null, viewportHeight: number): { on: boolean; inset: number } {
+  const inset: number = measureBadgeInset(el, viewportHeight);
+  return inset > 0 ? { on: true, inset } : { on: false, inset: 0 };
+}
+
 interface BadgeState {
   on: boolean;
   inset: number;
@@ -57,9 +63,8 @@ let observedBadgeEl: Element | null = null;
 function readBadgeState(): BadgeState {
   if (typeof document === 'undefined') return { on: false, inset: 0 };
   const el: Element | null = badgeElementIn(document.getElementById('root'));
-  if (!el) return { on: false, inset: 0 };
   const vh: number = typeof window !== 'undefined' ? window.innerHeight : 0;
-  return { on: true, inset: measureBadgeInset(el, vh) };
+  return badgeStateOf(el, vh);
 }
 
 function syncBadgeResizeObserver(el: Element | null): void {
@@ -74,9 +79,8 @@ function syncBadgeResizeObserver(el: Element | null): void {
 function syncBadge(): void {
   const el: Element | null = typeof document === 'undefined' ? null : badgeElementIn(document.getElementById('root'));
   syncBadgeResizeObserver(el);
-  const next: BadgeState = el
-    ? { on: true, inset: measureBadgeInset(el, typeof window !== 'undefined' ? window.innerHeight : 0) }
-    : { on: false, inset: 0 };
+  const vh: number = typeof window !== 'undefined' ? window.innerHeight : 0;
+  const next: BadgeState = badgeStateOf(el, vh);
   if (next.on === badgeState.on && next.inset === badgeState.inset) return;
   badgeState = next;
   badgeSubs.forEach((fn: () => void) => fn());

@@ -257,6 +257,13 @@ const TopicHead: React.FC<{
           ) : null}
         </>
       );
+  const moreBadgeCount: number = ruleCount + (noteSupported ? noteUnsentCount : 0);
+  const moreBadgeLabel: string = [
+    ruleCount > 0 ? `${ruleCount} 条规矩` : '',
+    noteSupported && noteUnsentCount > 0 ? `${noteUnsentCount} 条待发笔记` : '',
+  ]
+    .filter(Boolean)
+    .join('，');
   const closeMore = (): void => {
     setMoreOpen(false);
     setRenaming(false);
@@ -333,7 +340,7 @@ const TopicHead: React.FC<{
                   className="btn sm"
                   onClick={onOpenBrowser}
                   data-testid="topic-browser-open"
-                  title="打开或聚焦该话题的内置网页签"
+                  title="打开或聚焦该话题的网页签"
                 >
                   <Globe size={13} aria-hidden="true" />
                   <span>{browserControl === 'need_human' ? '接手网页' : '网页签'}</span>
@@ -348,7 +355,7 @@ const TopicHead: React.FC<{
                   type="button"
                   className="m-hdr-art-btn is-urgent"
                   data-testid="mobile-browser-btn"
-                  aria-label="接手内置网页签"
+                  aria-label="接手网页签"
                   onClick={onOpenBrowser}
                 >
                   <Globe aria-hidden="true" />
@@ -364,7 +371,7 @@ const TopicHead: React.FC<{
                 data-testid="topic-more-btn"
               >
                 <MoreHorizontal aria-hidden="true" />
-                {ruleCount > 0 ? <span className="mtop-more-dot" aria-label={`${ruleCount} 条规矩`}>{ruleCount}</span> : null}
+                {moreBadgeCount > 0 ? <span className="mtop-more-dot" aria-label={moreBadgeLabel}>{moreBadgeCount}</span> : null}
               </button>
             </>
           )
@@ -450,7 +457,7 @@ const TopicHead: React.FC<{
               >
                 <Globe aria-hidden="true" />
                 <span className="tm-item-tx">
-                  <span>{browserControl === 'need_human' ? '接手内置网页签' : '内置网页签'}</span>
+                  <span>{browserControl === 'need_human' ? '接手网页' : '网页签'}</span>
                   <span className="tm-item-sub">查看话题正在打开的网页画面并按需接管</span>
                 </span>
               </button>

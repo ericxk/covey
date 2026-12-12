@@ -353,8 +353,12 @@
   }
 
   .cv .act-target-pick:focus-visible {
+    outline: none;
+  }
+
+  .cv .act-target-pick:focus-visible .act-target-pick-in {
     outline: 2px solid var(--ui-ring);
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
 
   .cv .act-target-pick-in {
@@ -438,8 +442,12 @@
   }
 
   .cv .act-target-chip:focus-visible {
+    outline: none;
+  }
+
+  .cv .act-target-chip:focus-visible .act-target-chip-in {
     outline: 2px solid var(--ui-ring);
-    outline-offset: 1px;
+    outline-offset: -1px;
   }
 
   .cv .act-target-chip-in {
@@ -562,6 +570,11 @@
   .cv.m .act-target-chip-in {
     height: 32px;
     padding: 0 var(--sp-3);
+  }
+
+  .cv.m .act-target-pick:focus-visible .act-target-pick-in,
+  .cv.m .act-target-chip:focus-visible .act-target-chip-in {
+    outline-offset: 1px;
   }
 
   .cv.m .act-empty-btn {

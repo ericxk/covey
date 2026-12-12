@@ -18,7 +18,7 @@ import {
   sheetDragOffset,
   sheetScrimOpacity,
 } from '../client/src/cv/m/gesture.ts';
-import { BADGE_SELECTOR, badgeElementIn, badgeIn, measureBadgeInset } from '../client/src/cv/platformBadge.ts';
+import { BADGE_SELECTOR, badgeElementIn, badgeIn, badgeStateOf, measureBadgeInset } from '../client/src/cv/platformBadge.ts';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -119,9 +119,15 @@ test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方
   assert.doesNotMatch(primCss, /animation:m-sheet-in[^;]*(both|forwards)/u, '.m-sheet 入场动画不得锁住 transform');
 });
 
-test('托管右下角浮标：实测底部占用高度并驱动弹层与手机滚动列表避让，自托管无多余空白', () => {
+test('托管右下角浮标：实测底部占用高度并驱动弹层与手机滚动列表末尾留白，隐藏或自托管零多余空白', () => {
   const fakeBadge = {
     getBoundingClientRect: () => ({ top: 799, bottom: 832, height: 33, width: 97 }),
+  };
+  const hiddenBadge = {
+    getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0, width: 0 }),
+  };
+  const offscreenBadge = {
+    getBoundingClientRect: () => ({ top: 900, bottom: 933, height: 33, width: 97 }),
   };
   const fakeRoot = {
     querySelector: (sel) => (sel === BADGE_SELECTOR ? fakeBadge : null),
@@ -129,9 +135,13 @@ test('托管右下角浮标：实测底部占用高度并驱动弹层与手机�
   assert.equal(badgeElementIn(fakeRoot), fakeBadge);
   assert.equal(badgeElementIn(null), null);
   assert.equal(measureBadgeInset(fakeBadge, 844), 45, '右下距底 12px、高 33px 的浮标占用底部 45px');
-  assert.equal(measureBadgeInset({ getBoundingClientRect: () => ({ top: 800, bottom: 800, height: 0, width: 0 }) }, 844), 0);
-  assert.equal(measureBadgeInset({ getBoundingClientRect: () => ({ top: 900, bottom: 933, height: 33, width: 97 }) }, 844), 0);
+  assert.equal(measureBadgeInset(hiddenBadge, 844), 0);
+  assert.equal(measureBadgeInset(offscreenBadge, 844), 0);
   assert.equal(measureBadgeInset(null, 844), 0);
+  assert.deepEqual(badgeStateOf(fakeBadge, 844), { on: true, inset: 45 });
+  assert.deepEqual(badgeStateOf(hiddenBadge, 844), { on: false, inset: 0 }, '浮标节点被隐藏时按不在处理，避免回落多留空白');
+  assert.deepEqual(badgeStateOf(offscreenBadge, 844), { on: false, inset: 0 });
+  assert.deepEqual(badgeStateOf(null, 844), { on: false, inset: 0 });
 
   const readCv = (rel) => readFileSync(join(HERE, '..', 'client', 'src', 'cv', rel), 'utf8');
   const shellTsx = readCv('Shell.tsx');
@@ -148,20 +158,22 @@ test('托管右下角浮标：实测底部占用高度并驱动弹层与手机�
     /\.cv\.has-plat-badge \.m-sheet\s*\{[^}]*padding-bottom:\s*calc\(max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\s*\+\s*var\(--sp-2\)\)/u,
     '底部弹层在托管有水印时须取安全区与水印实测高度较大值并留间距',
   );
+  assert.match(primCss, /\.cv\.m\.kb-open \.m-sheet\{padding-bottom:0\}/u, '软键盘弹起时底部弹层须回收底留白');
   assert.match(
     shellCss,
-    /\.cv\.m\.notabs\.has-plat-badge\s*:is\(\.tl-page,\s*\.pl-page,\s*\.pm-scroll,\s*\.scroll,\s*\.st-wrap\)\s*\{[^}]*margin-bottom:\s*calc\(max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\s*\+\s*var\(--sp-1\)\)/u,
-    '无底栏手机滚动列表在托管有水印时须把可操作视口收在水印上沿之上',
+    /\.cv\.m\.notabs\.has-plat-badge\s*:is\(\.tl-page,\s*\.pl-page,\s*\.pm-scroll,\s*\.scroll\)\s*\{[^}]*padding-bottom:\s*calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)/u,
+    '无底栏手机滚动列表在托管有水印时须仅在列表末尾叠出浮标占高',
   );
   assert.match(
     shellCss,
-    /\.cv\.m\.kb-open\s*:is\(\.tl-page,\s*\.pl-page,\s*\.pm-scroll,\s*\.scroll,\s*\.st-wrap\)\s*\{[^}]*margin-bottom:\s*0/u,
-    '软键盘弹起时手机滚动列表须回收水印底留白',
+    /\.cv\.m\.notabs\.has-plat-badge \.st-wrap\s*\{[^}]*padding-bottom:\s*calc\(var\(--sp-6\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)/u,
+    '设置/额度/周期滚动列表在托管有水印时须仅在列表末尾叠出浮标占高',
   );
+  assert.doesNotMatch(shellCss, /\.has-plat-badge[^{]*\{[^}]*margin-bottom:/u, '列表页不得因浮标常驻底边 margin-bottom 空带');
   assert.match(
     briefMobileCss,
-    /\.cv\.m\.notabs\.has-plat-badge\s*:is\(\.bo-page,\s*\.a-prmob\)\s*\{[^}]*margin-bottom:/u,
-    '专项简报与子话题手机滚动区在托管有水印时也须收起可操作视口',
+    /\.cv\.m\.notabs\.has-plat-badge \.bo-grid\{padding-bottom:calc\(var\(--sp-8\)\s*\+\s*max\(var\(--sa-b\),\s*var\(--wm-inset,\s*var\(--wm-clear-y\)\)\)\)\}/u,
+    '专项简报在托管有水印时须仅在末尾叠出浮标占高',
   );
 });
 
@@ -179,24 +191,27 @@ test('手机话题顶栏、发给按钮条、网页签连接态与四项小控�
   const briefOneTsx = readCv('ProjectBriefOne.tsx');
   const briefOneCss = readCv('briefone.css');
   const schedCss = readCv('schedules.css');
-  const memCss = readCv('memorycenter.css');
   const briefCss = readCv('brief.css');
   const pkgJson = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'));
 
-  // 1. 手机话题顶栏：标题可展开看全名并返回专项，仅接管态常驻网页入口，进度与笔记收进更多
+  // 1. 手机话题顶栏：标题可展开看全名并返回专项，仅接管态常驻网页入口，进度、笔记与网页签收进更多
   assert.match(headTsx, /data-testid="mobile-head-toggle"/u);
   assert.match(headTsx, /data-testid="mobile-head-expand"/u);
   assert.match(topicTsx, /browserControl === 'need_human' && onOpenBrowser/u, '手机顶栏仅在需要接手时常驻网页签入口');
   assert.doesNotMatch(topicTsx, /data-testid="mobile-note-btn"/u, '手机顶栏不再常驻笔记按钮');
   assert.doesNotMatch(topicTsx, /data-testid="mobile-artifacts-btn"/u, '手机顶栏不再常驻进度/产物按钮');
-  assert.match(topicTsx, /data-testid="topic-more-browser"/u, '更多面板须提供内置网页签入口');
+  assert.match(topicTsx, /data-testid="topic-more-browser"/u, '更多面板须提供网页签入口');
+  assert.match(topicTsx, /const moreBadgeCount:\s*number\s*=\s*ruleCount\s*\+\s*\(noteSupported \? noteUnsentCount : 0\)/u, '更多按钮小红点须计入待发笔记数');
+  assert.doesNotMatch(topicTsx, /内置网页签/u, '界面文案按名词表统一称“网页签”');
+  assert.doesNotMatch(mV4Css, /\.m-conv-proj-btn\b/u, '已废弃的 .m-conv-proj-btn 须清理');
   assert.match(mV4Css, /\.cv\.m \.m-conv-proj-link\s*\{[^}]*min-height:\s*var\(--hit\)/u, '展开面板的返回专项链接须不少于 44px 高');
 
-  // 2. 发给一排按钮：横滚容器内靠真实 44px 外层按钮承接点击，不依赖被裁伪元素
+  // 2. 发给一排按钮：横滚容器内靠真实 44px 外层按钮承接点击，聚焦环画在内层防横滚裁切
   assert.match(targetTsx, /className="act-target-chip-in"/u);
   assert.match(targetTsx, /className="act-target-pick-in"/u);
   assert.doesNotMatch(roomCss, /\.act-target-chip::after/u, '横滚容器内快捷收件人按钮不得再靠 ::after 撑高');
   assert.match(roomCss, /\.cv\.m \.act-target-chip\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(roomCss, /\.cv \.act-target-chip:focus-visible \.act-target-chip-in\s*\{[^}]*outline:/u);
 
   // 3. 网页签顶部连接状态：外层按钮承接热区（桌面 >= 24px、手机 >= 44px），内层只显状态与箭头
   assert.match(browserTsx, /className="bt-conn-btn"[\s\S]*data-testid="browser-conn-pill"/u);
@@ -211,7 +226,6 @@ test('手机话题顶栏、发给按钮条、网页签连接态与四项小控�
   assert.match(briefOneTsx, /data-testid="brief-view-list"/u);
   assert.match(briefOneCss, /\.cv \.bo-view button\s*\{[^}]*min-height:\s*24px/u);
   assert.match(schedCss, /\.cv \.sc-ed \.mc-sel,\.cv \.sc-time\{min-height:var\(--hit\);height:var\(--hit\)\}/u);
-  assert.match(memCss, /\.cv \.mc-sel\{[^}]*min-height:var\(--hit\);height:var\(--hit\)/u);
   assert.match(briefCss, /\.cv \.pb-s-check\{--c:var\(--accent-t\);--c-bg:var\(--accent-bg\)\}/u);
   assert.match(briefCss, /background:var\(--c-bg,/u);
   assert.equal(pkgJson.scripts.stylelint, 'stylelint "client/src/**/*.css" --quiet');

@@ -30,7 +30,7 @@ export const RULES = {
   'safe-area': 'env(safe-area-inset-*) 只在 cv/tokens.css 里读一次，别处用它定义的变量',
   vh: '手机上生效的样式不用裸 vh（飞书和 Safari 的工具栏一伸一缩，vh 比看得见的高），用 dvh 或 --app-h',
   'fixed-width': '手机上生效的样式不写没有上限的 360px 以上固定宽（375 宽的手机直接出框），要配 max-width',
-  'badge-lift': '不为右下角平台浮标整块抬高底部（--badge-lift、--badge-safe、usePlatformBadge），按钮自己避开右下角',
+  'badge-lift': '不为右下角平台浮标抬高整页、底部固定区或常驻留空带（禁 --badge-lift、--badge-safe、usePlatformBadge）；--wm-inset 仅许用于无底栏手机列表的末尾 padding-bottom 与底部弹层 .m-sheet 的 padding-bottom',
   'global-svg': '不对所有 svg 写死宽高和描边（.cv svg{width;stroke}）：会把显式给了尺寸的图标和图表里的 svg 一起改掉',
   nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
   actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
@@ -129,6 +129,38 @@ export function badWidths(params) {
   return bad;
 }
 
+const WM_LIST_FILES = new Set(['cv/m/shell.css', 'cv/m/project-brief.css']);
+const WM_LIST_TARGETS = new Set(['.tl-page', '.pl-page', '.pm-scroll', '.scroll', '.st-wrap', '.bo-grid']);
+
+/** 展开单层 :is(...) 便于核对 --wm-inset 仅落在批准的选择器上 */
+function expandSimpleIs(sel) {
+  const clean = sel.replace(/\s+/gu, ' ').trim();
+  const m = /:is\(([^()]+)\)/u.exec(clean);
+  if (!m) return [clean];
+  const pre = clean.slice(0, m.index);
+  const suf = clean.slice(m.index + m[0].length);
+  return m[1].split(',').flatMap((part) => expandSimpleIs(`${pre}${part.trim()}${suf}`));
+}
+
+/** --wm-inset / --wm-clear-y 仅允许用于底部弹层 .m-sheet 与无底栏手机列表的末尾 padding-bottom */
+function allowedWmInsetDecl(file, decl) {
+  if (decl.prop.toLowerCase() !== 'padding-bottom') return false;
+  if (!decl.parent || decl.parent.type !== 'rule') return false;
+  const sels = fullSelectors(decl.parent).flatMap(expandSimpleIs);
+  if (sels.length === 0) return false;
+  if (file === 'cv/m/primitives.css') {
+    return sels.every((s) => /\.has-plat-badge\b/u.test(s) && /\.m-sheet$/u.test(s));
+  }
+  if (WM_LIST_FILES.has(file)) {
+    return sels.every((s) => {
+      if (!/\.cv\.m\.notabs\.has-plat-badge\b/u.test(s)) return false;
+      const tail = s.trim().split(/\s+/u).pop() || '';
+      return WM_LIST_TARGETS.has(tail);
+    });
+  }
+  return false;
+}
+
 /** 样式表里的违规：每处一条 {rule, file, line, what} */
 export function cssFindings(files) {
   const out = [];
@@ -159,6 +191,9 @@ export function cssFindings(files) {
     root.walkDecls((decl) => {
       if (name !== TOKENS && /env\(\s*safe-area-inset-/u.test(decl.value)) out.push(finding('safe-area', name, decl, `${decl.prop}: ${decl.value}`));
       if (/--badge-(lift|safe)\b/u.test(decl.prop + decl.value)) out.push(finding('badge-lift', name, decl, `${decl.prop}: ${decl.value}`));
+      if (name !== TOKENS && /--wm-(inset|clear-y)\b/u.test(decl.prop + decl.value) && !allowedWmInsetDecl(name, decl)) {
+        out.push(finding('badge-lift', name, decl, `${decl.prop}: ${decl.value}`));
+      }
       if (name !== TOKENS && !LEGACY_FILES.has(name)) {
         const val = decl.value.replace(/url\([^)]*\)/gu, '');
         for (const m of val.matchAll(BARE_HEX)) out.push(finding('raw-hex', name, decl, `${decl.prop}: ${decl.value}（${m[0]}）`));
@@ -210,6 +245,9 @@ export function codeFindings(files) {
   for (const [name, text] of files) {
     const at = (rule, index, what) => out.push({ rule, file: name, line: lineOf(text, index), what });
     for (const m of text.matchAll(/--badge-(lift|safe)\b|\busePlatformBadge\b/gu)) at('badge-lift', m.index, m[0]);
+    if (name !== 'cv/Shell.tsx' && name !== 'cv/look.gen.ts') {
+      for (const m of text.matchAll(/--wm-(inset|clear-y)\b/gu)) at('badge-lift', m.index, m[0]);
+    }
     for (const m of text.matchAll(/(['"`])[^'"`\n]*?\b\d+(?:\.\d+)?vh\b[^'"`\n]*?\1/gu)) at('vh', m.index, m[0]);
     for (const m of text.matchAll(/env\(\s*safe-area-inset-[\w-]+/gu)) at('safe-area', m.index, m[0]);
     for (const m of text.matchAll(/(?<![\w-])(width|minWidth)\s*:\s*(\d{3,4})(?![\d.]|\s*[*/+-])/gu)) {
@@ -431,11 +469,21 @@ test('固定宽：手机上 ≥360px 又没有 max-width 才算', () => {
   assert.deepEqual(codeFindings([['cv/S.tsx', 'const pop = { width: 376, zIndex: 70 }; const w = { width: 340 };']]).filter((f) => f.rule === 'fixed-width').map((f) => f.what), ['width: 376']);
 });
 
-test('平台浮标抬高：样式表和代码里的 --badge-lift、--badge-safe、usePlatformBadge 都算', () => {
+test('平台浮标抬高：禁 --badge-lift/--badge-safe/usePlatformBadge，--wm-inset 仅允许用于底部弹层与无底栏列表末尾 padding-bottom', () => {
   const css = '.cv.m.notabs .mcomp{margin-bottom:calc(8px + var(--badge-lift, 0px))}';
   assert.equal(cssFindings([['cv/feel.css', css]]).filter((f) => f.rule === 'badge-lift').length, 1);
+  const okSheet = '@layer ui{.cv.has-plat-badge .m-sheet{padding-bottom:calc(max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))) + var(--sp-2))}}';
+  const okList = '@layer phone{.cv.m.notabs.has-plat-badge :is(.tl-page,.st-wrap){padding-bottom:calc(var(--sp-8) + max(var(--sa-b),var(--wm-inset,var(--wm-clear-y))))}}';
+  const badMargin = '@layer phone{.cv.m.notabs.has-plat-badge .tl-page{margin-bottom:var(--wm-inset)}}';
+  const badDock = '@layer phone{.cv.m.has-plat-badge .mdock{padding-bottom:var(--wm-inset)}}';
+  assert.equal(cssFindings([['cv/m/primitives.css', okSheet]]).filter((f) => f.rule === 'badge-lift').length, 0);
+  assert.equal(cssFindings([['cv/m/shell.css', okList]]).filter((f) => f.rule === 'badge-lift').length, 0);
+  assert.equal(cssFindings([['cv/m/shell.css', badMargin]]).filter((f) => f.rule === 'badge-lift').length, 1);
+  assert.equal(cssFindings([['cv/m/conversation.css', badDock]]).filter((f) => f.rule === 'badge-lift').length, 1);
   const code = "const badge = usePlatformBadge();\nconst s = { '--badge-safe': '40px' };";
   assert.deepEqual(codeFindings([['cv/Shell.tsx', code]]).filter((f) => f.rule === 'badge-lift').map((f) => f.line), [1, 2]);
+  assert.equal(codeFindings([['cv/Shell.tsx', "const s = { '--wm-inset': '45px' };"]]).filter((f) => f.rule === 'badge-lift').length, 0);
+  assert.equal(codeFindings([['cv/Composer.tsx', "const s = { '--wm-inset': '45px' };"]]).filter((f) => f.rule === 'badge-lift').length, 1);
 });
 
 test('全局 svg：.cv 下所有 svg 写死宽高或描边才算，按钮里的、带类的不算', () => {

@@ -288,7 +288,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 | `safe-area` | `env(safe-area-inset-*)` 只在 `cv/tokens.css` 里读，别处用它定义的变量 |
 | `vh` | 手机上生效的样式和行内样式不用裸 `vh`，用 `dvh` 或 `--app-h` |
 | `fixed-width` | 手机上生效的样式不写没有 `max-width` 的 360px 以上固定宽，行内样式里的 `width: 376` 也算 |
-| `badge-lift` | 不为右下角平台浮标整块抬高底部（`--badge-lift`、`--badge-safe`、`usePlatformBadge`） |
+| `badge-lift` | 不为右下角平台浮标整块抬高整页、底部固定区或常驻留空带（禁 `--badge-lift`、`--badge-safe`、`usePlatformBadge`）；`--wm-inset` 与 `--wm-clear-y` 仅许用于无底栏手机列表的末尾 `padding-bottom` 与底部弹层 `.m-sheet` 的 `padding-bottom` |
 | `global-svg` | 不对 `.cv` 下所有 `svg` 写死宽高和描边（`svg:where(.lucide)` 这种在括号里收窄到一类的不算） |
 | `nowrap` | `white-space:nowrap` 要配省略号（同一条，或同一个类在别处配了），或者是 `tags.css` 短标签表里的类、`[data-hscroll]` 里的东西 |
 | `actions` | `cv/actions.ts`（共用操作清单）每个动作写 `phone`（手机上从哪进）或 `desktopOnly`（只在电脑上有，和理由）；文件还没有时不数 |
