@@ -246,7 +246,7 @@ test('长文本与对抗输入在毫秒级完成，不发生 O(n^2) 主线程卡
   }
 });
 
-test('conversation-c.css @layer ui 保留旧过程说明行内代码/加粗字重、正文整像素行内代码与嵌套任务列表缩进', () => {
+test('conversation-c.css @layer ui 保留旧过程说明行内代码/加粗字重、正文 0.93em 中性行内代码与嵌套任务列表缩进', () => {
   const css = readFileSync(new URL('../client/src/cv/conversation-c.css', import.meta.url), 'utf8');
   const root = postcss.parse(css);
   const declsOf = (selectorExact) => {
@@ -260,7 +260,9 @@ test('conversation-c.css @layer ui 保留旧过程说明行内代码/加粗字�
   };
 
   const mdCode = declsOf('.cv .mdans :not(pre) > code');
-  assert.equal(mdCode.get('font-size'), '12px', '正文行内代码应使用整像素 12px 而非 0.9em');
+  assert.equal(mdCode.get('font-size'), '0.93em', '正文行内代码应使用 0.93em 中性等宽字');
+  assert.equal(mdCode.get('color'), 'inherit', '正文行内代码应跟随正文色，不再借用蓝色');
+  assert.equal(mdCode.get('border'), '0', '正文行内代码去掉厚描边');
 
   const psStrong = declsOf('.cv .conv .ps-ch-md .mdans strong');
   assert.equal(psStrong.get('font-weight'), '500', '旧过程说明小字加粗应降回 500');

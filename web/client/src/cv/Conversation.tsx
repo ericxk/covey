@@ -569,6 +569,34 @@ export const Conversation: React.FC<{
     scrolled();
     onFeedScroll();
   };
+  useEffect(() => {
+    if (!sel) return undefined;
+    const hideSel = (): void => setSel(null);
+    const onSelChange = (): void => {
+      const s: Selection | null = window.getSelection();
+      if (!s || s.isCollapsed || !s.rangeCount) {
+        setSel(null);
+        return;
+      }
+      const root: HTMLDivElement | null = box.current;
+      if (root && !root.contains(s.getRangeAt(0).commonAncestorContainer)) {
+        setSel(null);
+      }
+    };
+    const onEsc = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setSel(null);
+    };
+    window.addEventListener('resize', hideSel);
+    window.addEventListener('blur', hideSel);
+    document.addEventListener('selectionchange', onSelChange);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('resize', hideSel);
+      window.removeEventListener('blur', hideSel);
+      document.removeEventListener('selectionchange', onSelChange);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [sel, setSel]);
   const turnTopic = (key: string): SnapshotTopic | undefined => topicMap.get(key);
   /** 失败的这句往哪儿修：发给谁就修谁的配置（管家去设置 → 模型，负责人和话题就地换配置） */
   const failFixOf = (p: Pending, reason: string): FailFix | null => {
@@ -1213,6 +1241,7 @@ export const Conversation: React.FC<{
         }}
         onTouchCancel={onTouchEnd}
         onKeyDown={onKeyDown}
+        onKeyUp={room || mode === 'topic' ? () => onMouseUp(box.current) : undefined}
         onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
           if (sel && !(e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]'))) {
             setSel(null);

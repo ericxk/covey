@@ -69,8 +69,124 @@ const urlTransform = (url: string): string => (url.startsWith(SCHEME) ? url : de
 
 const EXCERPT_BLOCK_SELECTOR = '.mdans:not(.mdsaid) .prose p, .mdans:not(.mdsaid) .prose h1, .mdans:not(.mdsaid) .prose h2, .mdans:not(.mdsaid) .prose h3, .mdans:not(.mdsaid) .prose h4';
 const EXCERPT_EXCLUDE_SELECTOR = 'pre, table, .a-qa, [data-note-ui="1"]';
+const EXCERPT_BTN_WIDTH = 64;
+const EXCERPT_BTN_HEIGHT = 24;
+const EXCERPT_GAP = 8;
+const EXCERPT_EDGE_MARGIN = 8;
 const STREAM_THROTTLE_MS = 120;
 const REF_DEF_RE = /^\s{0,3}\[[^\]\n]+\]:\s+\S/mu;
+
+export interface ExcerptRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface ExcerptPlacementInput {
+  blockRect: ExcerptRect;
+  feedRect: ExcerptRect;
+  feedClientWidth: number;
+  wrapRect: ExcerptRect;
+  textRects: readonly ExcerptRect[];
+  isMobile?: boolean;
+  buttonWidth?: number;
+  buttonHeight?: number;
+  gap?: number;
+  edgeMargin?: number;
+}
+
+export interface ExcerptPlacement {
+  top: number;
+  left: number;
+  vpLeft: number;
+  vpTop: number;
+  vpRight: number;
+  vpBottom: number;
+}
+
+/** 两个视口矩形是否相交（pad > 0 时预留像素安全间隙） */
+export function rectsIntersect(a: ExcerptRect, b: ExcerptRect, pad = 0): boolean {
+  return a.left - pad < b.right && a.right + pad > b.left && a.top - pad < b.bottom && a.bottom + pad > b.top;
+}
+
+/**
+ * 计算段旁摘录浮钮位置：只在段落外侧确有独立空白、且与正文所有字符矩形零相交时返回坐标；
+ * 手机或窄栏（外侧空余放不下整颗按钮）一律返回 null，改由划词工具条与消息尾栏“更多”承接。
+ */
+export function computeExcerptFloatPlacement(input: ExcerptPlacementInput): ExcerptPlacement | null {
+  if (input.isMobile) return null;
+  const btnW: number = Math.max(24, Math.ceil(input.buttonWidth ?? EXCERPT_BTN_WIDTH));
+  const btnH: number = Math.max(24, Math.ceil(input.buttonHeight ?? EXCERPT_BTN_HEIGHT));
+  const gap: number = input.gap ?? EXCERPT_GAP;
+  const edge: number = input.edgeMargin ?? EXCERPT_EDGE_MARGIN;
+  const { blockRect, feedRect, wrapRect } = input;
+
+  if (blockRect.width <= 0 || blockRect.height <= 0) return null;
+  if (blockRect.bottom <= feedRect.top || blockRect.top >= feedRect.bottom) return null;
+  if (feedRect.bottom - feedRect.top < btnH + 8) return null;
+
+  // 严格放在段落右缘之外，并守住滚动条内侧的可视右边界，绝不向段落内部回缩
+  const usableRight: number = feedRect.left + input.feedClientWidth - edge;
+  const vpLeft: number = Math.ceil(blockRect.right + gap);
+  const vpRight: number = vpLeft + btnW;
+  if (vpRight > usableRight) return null;
+
+  const vpTop: number = Math.max(
+    Math.round(feedRect.top + 4),
+    Math.min(Math.round(feedRect.bottom - btnH - 4), Math.round(blockRect.top)),
+  );
+  const vpBottom: number = vpTop + btnH;
+  const candidate: ExcerptRect = {
+    left: vpLeft,
+    top: vpTop,
+    right: vpRight,
+    bottom: vpBottom,
+    width: btnW,
+    height: btnH,
+  };
+
+  if (rectsIntersect(candidate, blockRect, 0)) return null;
+  for (const tr of input.textRects) {
+    if (tr.width <= 0 || tr.height <= 0) continue;
+    if (rectsIntersect(candidate, tr, 1)) return null;
+  }
+
+  return {
+    top: Math.round(vpTop - wrapRect.top),
+    left: Math.round(vpLeft - wrapRect.left),
+    vpLeft,
+    vpTop,
+    vpRight,
+    vpBottom,
+  };
+}
+
+function toRect(r: DOMRect | DOMRectReadOnly): ExcerptRect {
+  return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+}
+
+function collectBlockTextRects(blk: HTMLElement): ExcerptRect[] {
+  const rects: ExcerptRect[] = [];
+  const doc: Document | null = blk.ownerDocument;
+  if (!doc) return rects;
+  const walker = doc.createTreeWalker(blk, NodeFilter.SHOW_TEXT);
+  let node: Node | null;
+  while ((node = walker.nextNode())) {
+    const raw: string = node.textContent ?? '';
+    if (!raw.trim()) continue;
+    const range: Range = doc.createRange();
+    range.selectNodeContents(node);
+    const list: DOMRectList = range.getClientRects();
+    for (let i = 0; i < list.length; i += 1) {
+      const cr = list[i];
+      if (cr && cr.width > 0 && cr.height > 0) rects.push(toRect(cr));
+    }
+  }
+  return rects;
+}
 
 function resolveExcerptBlock(target: EventTarget | null, root: HTMLElement): HTMLElement | null {
   if (!(target instanceof Element)) return null;
@@ -82,8 +198,8 @@ function resolveExcerptBlock(target: EventTarget | null, root: HTMLElement): HTM
 }
 
 /**
- * 容器级委托单共享段落/标题摘录浮标：替代过去在每个 <p>/<h1>–<h4> 内各挂一个有状态组件与 <button><svg>，
- * 长对话立减数千 DOM 节点；悬停或触屏轻点段落时在 .feedwrap 内定位展示唯一一颗浮标，滚动即隐，零滚动布局开销。
+ * 容器级委托单共享段落/标题摘录浮标：仅在桌面宽栏外侧留白足够、且与正文字符框零相交时定位展示，
+ * 悬停移入移出不改正文文档流与换行；窄栏与手机由划词工具条和消息末尾“更多”承接，同时保留键盘入口。
  */
 export const ExcerptFloat: React.FC<{
   containerRef: React.RefObject<HTMLDivElement | null>;
@@ -94,13 +210,16 @@ export const ExcerptFloat: React.FC<{
     isHeading: boolean;
     top: number;
     left: number;
+    vpLeft: number;
+    vpTop: number;
+    vpRight: number;
+    vpBottom: number;
     armed: boolean;
   } | null>(null);
-  const activeElRef = useRef<HTMLElement | null>(null);
-  const armedRef = useRef<boolean>(false);
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const activeRef = useRef(active);
   const lastTargetRef = useRef<EventTarget | null>(null);
-  activeElRef.current = active?.el ?? null;
-  armedRef.current = Boolean(active?.armed);
+  activeRef.current = active;
 
   const positionBlock = useCallback((blk: HTMLElement, armed: boolean): void => {
     const feed: HTMLDivElement | null = containerRef.current;
@@ -109,18 +228,48 @@ export const ExcerptFloat: React.FC<{
       setActive(null);
       return;
     }
-    const feedRect: DOMRect = feed.getBoundingClientRect();
-    const wrapRect: DOMRect = wrap.getBoundingClientRect();
-    const blkRect: DOMRect = blk.getBoundingClientRect();
-    if (blkRect.bottom <= feedRect.top || blkRect.top >= feedRect.bottom) {
+    const isMobile: boolean = Boolean(wrap.closest('.cv.m'));
+    const measuredW: number = btnRef.current?.offsetWidth ? Math.max(EXCERPT_BTN_WIDTH, Math.ceil(btnRef.current.offsetWidth)) : EXCERPT_BTN_WIDTH;
+    const measuredH: number = btnRef.current?.offsetHeight ? Math.max(EXCERPT_BTN_HEIGHT, Math.ceil(btnRef.current.offsetHeight)) : EXCERPT_BTN_HEIGHT;
+    const placed: ExcerptPlacement | null = computeExcerptFloatPlacement({
+      blockRect: toRect(blk.getBoundingClientRect()),
+      feedRect: toRect(feed.getBoundingClientRect()),
+      feedClientWidth: feed.clientWidth,
+      wrapRect: toRect(wrap.getBoundingClientRect()),
+      textRects: collectBlockTextRects(blk),
+      isMobile,
+      buttonWidth: measuredW,
+      buttonHeight: measuredH,
+    });
+    if (!placed) {
       setActive(null);
       return;
     }
     const isHeading: boolean = blk.tagName !== 'P';
-    const top: number = Math.max(4, Math.round(blkRect.top - wrapRect.top));
-    const left: number = Math.max(8, Math.min(Math.round(wrapRect.width - 72), Math.round(blkRect.right - wrapRect.left - 62)));
-    setActive({ el: blk, isHeading, top, left, armed });
+    setActive({ el: blk, isHeading, ...placed, armed });
   }, [containerRef]);
+
+  // 渲染后用按钮实测矩形再验一遍边界与文字零相交，防不同字体或缩放下按钮偏宽
+  useEffect(() => {
+    if (!active || !btnRef.current) return;
+    const feed: HTMLDivElement | null = containerRef.current;
+    const wrap: HTMLElement | null = feed?.parentElement ?? null;
+    if (!feed || !wrap || !active.el.isConnected) {
+      setActive(null);
+      return;
+    }
+    const br: DOMRect = btnRef.current.getBoundingClientRect();
+    const fr: DOMRect = feed.getBoundingClientRect();
+    const usableRight: number = fr.left + feed.clientWidth - EXCERPT_EDGE_MARGIN;
+    const btnBox: ExcerptRect = toRect(br);
+    const blkBox: ExcerptRect = toRect(active.el.getBoundingClientRect());
+    const textRects: ExcerptRect[] = collectBlockTextRects(active.el);
+    const overlaps: boolean = rectsIntersect(btnBox, blkBox, 0)
+      || textRects.some((tr: ExcerptRect) => rectsIntersect(btnBox, tr, 1));
+    if (br.right > usableRight + 1 || overlaps) {
+      setActive(null);
+    }
+  }, [active, containerRef]);
 
   useEffect(() => {
     if (!ctx) {
@@ -131,55 +280,95 @@ export const ExcerptFloat: React.FC<{
     const wrap: HTMLElement | null = feed?.parentElement ?? null;
     if (!feed || !wrap) return undefined;
 
+    const inBridgeCorridor = (clientX: number, clientY: number): boolean => {
+      const cur = activeRef.current;
+      if (!cur || !cur.el.isConnected) return false;
+      const blkRect: DOMRect = cur.el.getBoundingClientRect();
+      const top: number = Math.min(blkRect.top, cur.vpTop) - 6;
+      const bottom: number = Math.max(blkRect.bottom, cur.vpBottom) + 6;
+      const left: number = blkRect.left;
+      const right: number = cur.vpRight + 8;
+      return clientX >= left && clientX <= right && clientY >= top && clientY <= bottom;
+    };
+
     const onPointerMove = (e: PointerEvent): void => {
       if (e.pointerType === 'touch') return;
-      if (e.target === lastTargetRef.current) return;
-      lastTargetRef.current = e.target;
       if (e.target instanceof Element && e.target.closest('[data-note-ui="1"]')) return;
-      const blk: HTMLElement | null = resolveExcerptBlock(e.target, feed);
-      if (!blk) {
-        if (activeElRef.current && !armedRef.current) setActive(null);
+      if (e.target === lastTargetRef.current) {
+        const cur = activeRef.current;
+        if (cur && !cur.armed && !resolveExcerptBlock(e.target, feed) && !inBridgeCorridor(e.clientX, e.clientY)) {
+          setActive(null);
+        }
         return;
       }
-      if (blk === activeElRef.current) return;
+      lastTargetRef.current = e.target;
+      const blk: HTMLElement | null = resolveExcerptBlock(e.target, feed);
+      if (!blk) {
+        const cur = activeRef.current;
+        if (cur && !cur.armed && !inBridgeCorridor(e.clientX, e.clientY)) setActive(null);
+        return;
+      }
+      if (blk === activeRef.current?.el) return;
       positionBlock(blk, false);
     };
 
-    const onClick = (e: MouseEvent): void => {
-      if ((e.target as Element | null)?.closest('a, button, [data-note-ui="1"]')) return;
-      const sel: string = window.getSelection?.()?.toString().trim() ?? '';
-      if (sel) return;
+    const onFocusIn = (e: FocusEvent): void => {
+      if (e.target instanceof Element && e.target.closest('[data-note-ui="1"]')) return;
       const blk: HTMLElement | null = resolveExcerptBlock(e.target, feed);
-      if (!blk) {
-        if (activeElRef.current) setActive(null);
-        return;
-      }
-      if (blk === activeElRef.current && armedRef.current) {
-        setActive(null);
-        return;
-      }
+      if (!blk) return;
       positionBlock(blk, true);
+    };
+
+    const onFocusOut = (e: FocusEvent): void => {
+      const next = e.relatedTarget;
+      if (next instanceof Node && wrap.contains(next)) return;
+      if (activeRef.current?.armed) setActive(null);
+    };
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || !activeRef.current) return;
+      setActive(null);
     };
 
     const onLeave = (): void => {
       lastTargetRef.current = null;
-      if (activeElRef.current && !armedRef.current) setActive(null);
+      if (activeRef.current && !activeRef.current.armed) setActive(null);
     };
 
-    const onScroll = (): void => {
+    const onViewportChange = (): void => {
       lastTargetRef.current = null;
-      if (activeElRef.current) setActive(null);
+      if (activeRef.current) setActive(null);
     };
+
+    let roMounted = false;
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined'
+      ? null
+      : new ResizeObserver(() => {
+          if (!roMounted) {
+            roMounted = true;
+            return;
+          }
+          onViewportChange();
+        });
+    ro?.observe(feed);
+    ro?.observe(wrap);
 
     feed.addEventListener('pointermove', onPointerMove, { passive: true });
-    feed.addEventListener('click', onClick);
-    feed.addEventListener('scroll', onScroll, { passive: true });
+    feed.addEventListener('focusin', onFocusIn);
+    feed.addEventListener('scroll', onViewportChange, { passive: true });
+    wrap.addEventListener('focusout', onFocusOut);
+    wrap.addEventListener('keydown', onKeyDown);
     wrap.addEventListener('pointerleave', onLeave);
+    window.addEventListener('resize', onViewportChange);
     return () => {
+      ro?.disconnect();
       feed.removeEventListener('pointermove', onPointerMove);
-      feed.removeEventListener('click', onClick);
-      feed.removeEventListener('scroll', onScroll);
+      feed.removeEventListener('focusin', onFocusIn);
+      feed.removeEventListener('scroll', onViewportChange);
+      wrap.removeEventListener('focusout', onFocusOut);
+      wrap.removeEventListener('keydown', onKeyDown);
       wrap.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('resize', onViewportChange);
     };
   }, [ctx, containerRef, positionBlock]);
 
@@ -209,22 +398,16 @@ export const ExcerptFloat: React.FC<{
 
   return (
     <button
+      ref={btnRef}
       type="button"
-      className="ex-act"
+      className="ex-act ex-float short"
       data-note-ui="1"
       data-testid={active.isHeading ? 'md-heading-excerpt' : 'md-para-excerpt'}
       aria-label={active.isHeading ? '摘录此节标题到笔记' : '摘录此段到笔记'}
       title="记入笔记"
       style={{
-        position: 'absolute',
         top: active.top,
         left: active.left,
-        zIndex: 12,
-        opacity: 1,
-        pointerEvents: 'auto',
-        marginLeft: 0,
-        background: 'var(--surface)',
-        borderColor: 'var(--hairline)',
       }}
       onClick={handleExcerpt}
     >

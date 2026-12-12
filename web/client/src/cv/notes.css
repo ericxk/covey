@@ -667,8 +667,76 @@
     max-width: 72ch;
     margin: 0 auto;
     color: var(--read);
-    font: var(--fw-normal) var(--fs-sm)/1.72 var(--font);
+    font: var(--fw-normal) var(--fs-sm)/24px var(--font);
     overflow-wrap: anywhere;
+  }
+
+  /* 对齐对话与精读的正文行距（桌面 14/24）、段间/组间留白和小标题字阶（16/24） */
+  .cv .nr-read-article .mdans .prose {
+    font-size: 14px;
+    line-height: 24px;
+  }
+
+  .cv .nr-read-article .mdans p {
+    margin: 0 0 8px;
+    line-height: 24px;
+  }
+
+  .cv .nr-read-article .mdans .prose > :first-child {
+    margin-top: 0;
+  }
+
+  .cv .nr-read-article .mdans .prose > :last-child {
+    margin-bottom: 0;
+  }
+
+  .cv .nr-read-article .mdans h1,
+  .cv .nr-read-article .mdans h2 {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+    margin: 16px 0 6px;
+  }
+
+  .cv .nr-read-article .mdans h3 {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22px;
+    margin: 12px 0 4px;
+  }
+
+  .cv .nr-read-article .mdans h4,
+  .cv .nr-read-article .mdans h5,
+  .cv .nr-read-article .mdans h6 {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 22px;
+    margin: 10px 0 4px;
+  }
+
+  .cv .nr-read-article .mdans ul,
+  .cv .nr-read-article .mdans ol {
+    margin: 4px 0 12px;
+    padding-left: 20px;
+  }
+
+  .cv .nr-read-article .mdans li > ul,
+  .cv .nr-read-article .mdans li > ol {
+    margin: 4px 0;
+    padding-left: 20px;
+  }
+
+  .cv .nr-read-article .mdans li {
+    margin: 4px 0;
+    line-height: 24px;
+  }
+
+  .cv .nr-read-article .mdans li > p {
+    margin: 0 0 4px;
+  }
+
+  .cv .nr-read-article .mdans li > p:last-child {
+    margin-bottom: 0;
   }
 
   .cv .nr-read-selbar {
@@ -1346,6 +1414,27 @@
   .cv .nr-body.is-mobile .nr-read-scroll,
   .cv .nr-body.is-mobile .nr-empty-wrap {
     padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) + var(--sa-b));
+  }
+
+  .cv.m .nr-read-article .mdans .prose,
+  .cv.m .nr-read-article .mdans p,
+  .cv.m .nr-read-article .mdans li {
+    font-size: 15px;
+    line-height: 25px;
+  }
+
+  .cv.m .nr-read-article .mdans h1,
+  .cv.m .nr-read-article .mdans h2 {
+    font-size: 16px;
+    line-height: 24px;
+  }
+
+  .cv.m .nr-read-article .mdans h3,
+  .cv.m .nr-read-article .mdans h4,
+  .cv.m .nr-read-article .mdans h5,
+  .cv.m .nr-read-article .mdans h6 {
+    font-size: 15px;
+    line-height: 24px;
   }
 
   .cv .nr-body.is-mobile .nr-cmt-foot {

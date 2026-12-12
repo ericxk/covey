@@ -177,6 +177,8 @@
     column-gap: 16px;
     row-gap: 4px;
     margin: 10px 0;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .cv .um .tm {
@@ -184,6 +186,26 @@
     font-size: 12px;
     flex: none;
     margin-left: auto;
+  }
+
+  .cv .um:not(.is-failed) .tm.tm-has-route {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: 6px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    margin-left: auto;
+  }
+
+  .cv .um .tm-time {
+    line-height: 22px;
+  }
+
+  .cv .um .rm-route {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .cv:not(.light) .um .tm {
@@ -282,10 +304,16 @@
   }
 
   .cv .mdans .prose,
-  .cv .mdans :is(p, li, td) {
+  .cv .mdans :is(p, li) {
     color: var(--ui-ink);
     font-size: 14px;
-    line-height: var(--ui-lh-body);
+    line-height: 24px;
+  }
+
+  .cv .mdans td {
+    color: var(--ui-ink);
+    font-size: 14px;
+    line-height: 1.5;
   }
 
   .cv .mdans :is(strong, h1, h2, h3, h4, h5) {
@@ -296,12 +324,15 @@
   .cv .mdans a {
     color: var(--ui-brand-ink);
     font-weight: 500;
-    text-decoration: none;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    text-decoration-color: color-mix(in srgb, var(--ui-brand-ink) 65%, transparent);
   }
 
-  .cv .mdans a:hover {
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  .cv .mdans a:hover,
+  .cv .mdans a:focus-visible {
+    text-decoration-color: var(--ui-brand-ink);
   }
 
   /* 回答内答题表、失败说明与数字摘要 */

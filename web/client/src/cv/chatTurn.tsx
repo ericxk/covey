@@ -85,7 +85,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
     : local.length ? local : undefined;
   return (
-    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-orig-seq={(o as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
+    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${route ? ' has-route' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-orig-seq={(o as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
         {label ? (
           <span className="a-who">
@@ -131,9 +131,9 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
           </div>
         ) : null}
       </div>
-      <span className="tm">
-        {shortWhen(o.started_at)}
-        {route ? <span className="rm-route"> {route}</span> : null}
+      <span className={`tm${route ? ' tm-has-route' : ''}`}>
+        <span className="tm-time short">{shortWhen(o.started_at)}</span>
+        {route ? <span className="rm-route">{route}</span> : null}
       </span>
       {imgs?.length ? <SentImages images={imgs} /> : null}
       {fail ?? null}

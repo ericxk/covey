@@ -503,25 +503,66 @@ export function buildCommentsFeedbackPrompt(opts: {
 /** 划词浮条锚在选区上方时自己占的高度（约 36px 再留 4px） */
 const SEL_BAR_ROOM = 40;
 
+export interface SelectionRectBox {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  right?: number;
+  bottom?: number;
+}
+
+/**
+ * 判断选区矩形是否仍与当前阅读容器可视区及视口相交；
+ * 选区滚出容器上/下/左/右边界或容器不可见时返回 false，防止划词条浮在别段正文上。
+ */
+export function isSelectionRectVisible(
+  rect: SelectionRectBox,
+  bounds: { left: number; top: number; right: number; bottom: number },
+  viewport?: { width: number; height: number },
+): boolean {
+  if (rect.width <= 0 && rect.height <= 0) return false;
+  const rRight: number = rect.right ?? rect.left + rect.width;
+  const rBottom: number = rect.bottom ?? rect.top + rect.height;
+  const visLeft: number = Math.max(bounds.left, 0);
+  const visTop: number = Math.max(bounds.top, 0);
+  const visRight: number = viewport ? Math.min(bounds.right, viewport.width) : bounds.right;
+  const visBottom: number = viewport ? Math.min(bounds.bottom, viewport.height) : bounds.bottom;
+  if (visRight <= visLeft || visBottom <= visTop) return false;
+  return rBottom > visTop && rect.top < visBottom && rRight > visLeft && rect.left < visRight;
+}
+
 /**
  * 计算划词浮条在视口中的安全锚点（桌面与手机 390px 边缘不裁切）。
  * viewport.top 是选区所在滚动区的上沿：浮条放在选区上方会越过它时改放到选区下方，
- * 不然选区顶部压在页头下面时，浮条会盖到页头和顶部工作标签栏上，点标签点到的是浮条
+ * 不然选区顶部压在页头下面时，浮条会盖到页头和顶部工作标签栏上，点标签点到的是浮条。
  */
 export function clampSelectionCoords(
   rect: { left: number; width: number; top: number; bottom?: number },
-  viewport: { width: number; height: number; top?: number },
+  viewport: { width: number; height: number; top?: number; bottom?: number; left?: number; right?: number },
   barWidth = 228,
+  barHeight = SEL_BAR_ROOM,
 ): { x: number; y: number } {
+  const roomH: number = Math.max(28, Math.ceil(barHeight));
   const half: number = Math.ceil(barWidth / 2) + 8;
-  const minX: number = Math.min(half, Math.max(12, Math.floor(viewport.width / 2)));
-  const maxX: number = Math.max(minX, viewport.width - half);
+  const boundLeft: number = Math.max(0, viewport.left ?? 0);
+  const boundRight: number = Math.min(viewport.width, viewport.right ?? viewport.width);
+  const fitsBounds: boolean = boundRight - boundLeft >= half * 2;
+  const edgeLeft: number = fitsBounds ? boundLeft : 0;
+  const edgeRight: number = fitsBounds ? boundRight : viewport.width;
+  const minX: number = Math.min(edgeLeft + half, Math.max(12, Math.floor((edgeLeft + edgeRight) / 2)));
+  const maxX: number = Math.max(minX, edgeRight - half);
   const rawX: number = rect.left + rect.width / 2;
   const x: number = Math.round(Math.min(Math.max(rawX, minX), maxX));
+  const topBound: number = Math.max(8, viewport.top ?? 0);
+  const bottomBound: number = Math.min(viewport.height - 8, viewport.bottom ?? viewport.height - 8);
   const preferredTop: number = rect.top - 8;
-  const y: number = preferredTop - SEL_BAR_ROOM >= Math.max(8, viewport.top ?? 0)
-    ? Math.round(preferredTop)
-    : Math.round(Math.min(viewport.height - 16, (rect.bottom ?? rect.top + 24) + 42));
+  if (preferredTop - roomH >= topBound) {
+    return { x, y: Math.round(Math.min(bottomBound, preferredTop)) };
+  }
+  const belowY: number = (rect.bottom ?? rect.top + 24) + 8 + roomH;
+  const minY: number = Math.min(bottomBound, topBound + roomH);
+  const y: number = Math.round(Math.max(minY, Math.min(bottomBound, belowY)));
   return { x, y };
 }
 

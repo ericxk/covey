@@ -213,18 +213,47 @@ export const RouteTop: React.FC<{
   );
 };
 
-/** 你说的那句下面的去向：“→ [头像] 汇总 · 协助 [头像][头像]”“→ 管家 → [T12]”；认不全时画文字 */
+/** 你说的那句下面的去向：“→ [头像] 汇总 · 协助 [头像][头像]”“→ 管家 → [T12]”；窄栏最多两行，点击原地切换看全称 */
 export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefined; butler: string | null }> = ({ t, snap, butler }) => {
+  const [expanded, setExpanded] = useState<boolean>(false);
   const v: RouteView | undefined = t.routeView;
   const keys: string[] = v ? [...(v.integrator ? [v.integrator] : []), ...(v.helpers ?? []), ...v.to] : [];
-  if (!v || !t.route || !keys.every((k: string) => knownKey(k, snap, butler)) || (v.via && !butler)) return <>{t.route}</>;
+  const structured: boolean = Boolean(v && t.route && keys.every((k: string) => knownKey(k, snap, butler)) && (!v.via || butler));
+  const toggle = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    e.stopPropagation();
+    setExpanded((prev: boolean) => !prev);
+  };
+  if (!structured) {
+    if (!t.route) return null;
+    return (
+      <button
+        type="button"
+        className={`rt rt-btn rt-plain-btn${expanded ? ' is-open' : ''}`}
+        data-testid="route-who"
+        aria-expanded={expanded}
+        title={t.route}
+        onClick={toggle}
+      >
+        <span className="rt-plain">{t.route}</span>
+      </button>
+    );
+  }
   const who = (k: string): React.ReactNode => <Who key={k} info={mentionInfo(k, snap, butler)} />;
   return (
-    <span className="rt" data-testid="route-who" title={t.route}>
-      →{' '}
-      {v.via && butler ? <>{who(butler)}{v.to.length ? ' → ' : ''}</> : null}
-      {v.integrator ? <>{who(v.integrator)} 汇总{v.helpers?.length ? <> · 协助 {v.helpers.map(who)}</> : null}</> : v.to.map(who)}
-    </span>
+    <button
+      type="button"
+      className={`rt rt-btn${expanded ? ' is-open' : ''}`}
+      data-testid="route-who"
+      aria-expanded={expanded}
+      title={t.route}
+      onClick={toggle}
+    >
+      <span className="rt-arrow" aria-hidden="true">→</span>
+      <span className="rt-list">
+        {v!.via && butler ? <>{who(butler)}{v!.to.length ? <span className="rt-sep" aria-hidden="true">→</span> : null}</> : null}
+        {v!.integrator ? <>{who(v!.integrator)}<span className="rt-meta">汇总</span>{v!.helpers?.length ? <><span className="rt-meta">· 协助</span>{v!.helpers.map(who)}</> : null}</> : v!.to.map(who)}
+      </span>
+    </button>
   );
 };
 

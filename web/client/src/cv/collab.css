@@ -735,29 +735,112 @@
     bottom: calc(100% + 4px);
   }
 
-  /* 去向里的头像 */
+  /* 去向里的头像与名称：默认最多两行不越界，点击原地展开全称 */
   .rt {
     display: inline-flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 4px;
     flex-wrap: wrap;
     vertical-align: middle;
   }
 
-  .cv :is(.rt, .rm-pick, .rc) .who {
+  .cv :is(.rm-pick, .rc) .who {
     flex: 0 1 auto;
     max-width: 100%;
   }
 
-  .cv :is(.rt, .rm-pick, .rc) .who-n {
+  .cv :is(.rm-pick, .rc) .who-n {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .cv .rt {
+    min-width: 0;
     max-width: 100%;
-    justify-content: flex-end;
+    white-space: normal;
+    flex-shrink: 1;
+  }
+
+  .cv .rt.rt-btn {
+    display: inline-grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    column-gap: 4px;
+    min-height: 24px;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border: 0;
+    border-radius: var(--ui-r-chip);
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    line-height: 18px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .rt.rt-btn.rt-plain-btn {
+    display: inline-flex;
+    align-items: flex-start;
+  }
+
+  .cv .rt.rt-btn:hover,
+  .cv .rt.rt-btn:focus-visible {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .rt-arrow,
+  .cv .rt-sep,
+  .cv .rt-meta {
+    flex: none;
+    line-height: 18px;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .rt-list {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 2px 4px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cv .rt .who {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .cv .rt .who :is(.rm-pic, .rm-av, .a-tbadge) {
+    margin-top: 1px;
+  }
+
+  .cv .rt .who-n,
+  .cv .rt .rt-plain {
+    flex: 1 1 auto;
+    min-width: 0;
+    line-height: 18px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    text-align: left;
+  }
+
+  .cv .rt.is-open .who-n,
+  .cv .rt.is-open .rt-plain {
+    display: block;
+    -webkit-line-clamp: unset;
+    overflow: visible;
   }
 
   /* 顶栏「成员 N」 */
@@ -927,5 +1010,17 @@
     top: 58px;
     width: auto;
     max-height: 70dvh;
+  }
+
+  .cv.m .rt.rt-btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 6px 4px;
+    margin: 0;
+    align-items: center;
+  }
+
+  .cv.m .um:not(.is-failed) .tm.tm-has-route {
+    align-items: center;
   }
 }

@@ -49,6 +49,12 @@ import { scrollBehavior } from './scrollMotion';
 import { sendOp } from './sendOp';
 import { portalRoot } from './useFloatingPop';
 import {
+  resolveReadSelection,
+  SelectionToolbar,
+  type SelectionPopoverState,
+  type SelectionToolbarAction,
+} from './SelectionToolbar';
+import {
   getCachedNoteDoc,
   markNoteDocViewStale,
   setCachedNoteDocScroll,
@@ -59,7 +65,6 @@ import {
   buildFeishuIframeAllow,
   buildNoteContextSnippet,
   buildSendTargetOptions,
-  clampSelectionCoords,
   extractMarkdownHeadings,
   FEISHU_IFRAME_SANDBOX,
   isProjectNoteEnded,
@@ -211,7 +216,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
   const [tocOpen, setTocOpen] = useState<boolean>(false);
 
-  const [readSel, setReadSel] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [readSel, setReadSel] = useState<SelectionPopoverState | null>(null);
   const [aiEditText, setAiEditText] = useState<string>('');
   const [aiEditInst, setAiEditInst] = useState<string>('');
   const [aiEditTargetKind, setAiEditTargetKind] = useState<NoteSendTargetKind>('current_topic');
@@ -320,60 +325,151 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     };
   }, [hasAiEdit]);
 
-  // 精读视图划词监听
+  // 精读视图划词监听：在容器滚动、缩放、拖分屏、目录跳转或选区失焦时先隐藏，稳定后按真实选区重算，选区滚出视口时不显示
   useEffect(() => {
-    if (viewMode !== 'read' || commentsOpen || !cachedDoc?.view?.markdown) {
+    if (viewMode !== 'read' || commentsOpen || tocOpen || hasAiEdit || !cachedDoc?.view?.markdown) {
       setReadSel(null);
       return undefined;
     }
+    const root: HTMLDivElement | null = readScrollRef.current;
+
+    let settleTimer: number | null = null;
+    let rafId: number | null = null;
+    const cancelPending = (): void => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    };
+
     const updateSel = (): void => {
-      const root: HTMLDivElement | null = readScrollRef.current;
-      if (!root) return;
-      const sel: Selection | null = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      const curRoot: HTMLDivElement | null = readScrollRef.current;
+      if (!curRoot) {
         setReadSel(null);
         return;
       }
-      const range: Range = sel.getRangeAt(0);
-      const ancestor: Node = range.commonAncestorContainer;
-      if (!root.contains(ancestor)) {
-        setReadSel(null);
-        return;
-      }
-      const text: string = sel.toString().trim();
-      if (!text) {
-        setReadSel(null);
-        return;
-      }
-      const rect: DOMRect = range.getBoundingClientRect();
-      if (rect.width === 0 && rect.height === 0) {
-        setReadSel(null);
-        return;
-      }
-      const pt = clampSelectionCoords(
-        rect,
+      const next: SelectionPopoverState | null = resolveReadSelection(
+        window.getSelection(),
+        curRoot,
         { width: window.innerWidth, height: window.innerHeight, top: readScrollRef.current?.getBoundingClientRect().top ?? 0 },
         280,
       );
-      setReadSel({ text, x: pt.x, y: pt.y });
+      setReadSel(next);
     };
-    const onClear = (e: PointerEvent): void => {
+
+    const scheduleUpdate = (delayMs: number): void => {
+      cancelPending();
+      settleTimer = window.setTimeout(() => {
+        settleTimer = null;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          updateSel();
+        });
+      }, delayMs);
+    };
+
+    const onViewportShift = (): void => {
+      setReadSel(null);
+      scheduleUpdate(140);
+    };
+
+    const onPointerEnd = (e: Event): void => {
       const target = e.target as Element | null;
-      if (target?.closest('[data-testid="note-read-selbar"]')) return;
-      if (readScrollRef.current?.contains(target)) return;
+      if (target?.closest?.('[data-testid="note-read-selbar"]')) return;
+      // 点工具栏按钮、目录项或弹层控件抬手时，不把阅读区里的旧选区重新顶出
+      if (target?.closest?.('button, a, input, textarea, [role="menu"], [role="menuitem"], [role="dialog"]')) {
+        cancelPending();
+        setReadSel(null);
+        return;
+      }
+      cancelPending();
+      updateSel();
+    };
+
+    const onPointerDown = (e: PointerEvent): void => {
+      const target = e.target as Element | null;
+      if (target?.closest?.('[data-testid="note-read-selbar"]')) return;
+      cancelPending();
       setReadSel(null);
     };
-    document.addEventListener('mouseup', updateSel);
-    document.addEventListener('touchend', updateSel);
-    document.addEventListener('keyup', updateSel);
-    document.addEventListener('pointerdown', onClear, true);
-    return () => {
-      document.removeEventListener('mouseup', updateSel);
-      document.removeEventListener('touchend', updateSel);
-      document.removeEventListener('keyup', updateSel);
-      document.removeEventListener('pointerdown', onClear, true);
+
+    const onSelectionChange = (): void => {
+      const curRoot: HTMLDivElement | null = readScrollRef.current;
+      const sel: Selection | null = window.getSelection();
+      if (!curRoot || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+        cancelPending();
+        setReadSel(null);
+        return;
+      }
+      if (!curRoot.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        cancelPending();
+        setReadSel(null);
+        return;
+      }
+      scheduleUpdate(100);
     };
-  }, [viewMode, commentsOpen, cachedDoc?.view?.markdown]);
+
+    const onBlur = (): void => {
+      cancelPending();
+      setReadSel(null);
+    };
+
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape') return;
+      cancelPending();
+      setReadSel(null);
+    };
+
+    let roReady = false;
+    const ro: ResizeObserver | null = root && typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          if (!roReady) {
+            roReady = true;
+            return;
+          }
+          onViewportShift();
+        })
+      : null;
+    if (root) {
+      ro?.observe(root);
+      const wsBody: Element | null = root.closest?.('.ws-body') ?? null;
+      if (wsBody && wsBody !== root) ro?.observe(wsBody);
+      root.addEventListener?.('scroll', onViewportShift, { passive: true });
+    }
+
+    const vv: VisualViewport | null | undefined = window.visualViewport;
+    window.addEventListener('scroll', onViewportShift, { passive: true, capture: true });
+    window.addEventListener('resize', onViewportShift);
+    vv?.addEventListener('resize', onViewportShift);
+    vv?.addEventListener('scroll', onViewportShift);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('mouseup', onPointerEnd);
+    document.addEventListener('touchend', onPointerEnd, { passive: true });
+    document.addEventListener('keyup', onPointerEnd);
+    document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      cancelPending();
+      ro?.disconnect();
+      root?.removeEventListener?.('scroll', onViewportShift);
+      window.removeEventListener('scroll', onViewportShift, true);
+      window.removeEventListener('resize', onViewportShift);
+      vv?.removeEventListener('resize', onViewportShift);
+      vv?.removeEventListener('scroll', onViewportShift);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('mouseup', onPointerEnd);
+      document.removeEventListener('touchend', onPointerEnd);
+      document.removeEventListener('keyup', onPointerEnd);
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [viewMode, commentsOpen, tocOpen, hasAiEdit, cachedDoc?.view?.markdown]);
 
   const headings: MarkdownHeading[] = useMemo(
     () => extractMarkdownHeadings(cachedDoc?.view?.markdown ?? ''),
@@ -433,6 +529,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const handleJumpHeading = (h: MarkdownHeading): void => {
     const root: HTMLDivElement | null = readScrollRef.current;
     setTocOpen(false);
+    setReadSel(null);
+    window.getSelection()?.removeAllRanges();
     if (!root) return;
     const nodes: NodeListOf<HTMLElement> = root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6');
     const el: HTMLElement | undefined = nodes[h.index];
@@ -1445,47 +1543,40 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
       {readSel && viewMode === 'read' && !commentsOpen
         ? createPortal(
-            <div
-              className="sel-bar nr-read-selbar"
-              role="toolbar"
-              aria-label="精读划词操作"
-              data-testid="note-read-selbar"
-              data-note-ui="1"
-              style={{ left: readSel.x, top: readSel.y }}
-              onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-            >
-              {canInsertComposer ? (
-                <button
-                  type="button"
-                  className="sel-btn is-pri"
-                  data-testid="note-read-add-ctx"
-                  onClick={handleReadAddCtx}
-                >
-                  <CornerDownLeft strokeWidth={1.7} aria-hidden="true" />
-                  <span>加为上下文</span>
-                </button>
-              ) : null}
-              {!activeReadOnly && targetOptions.length > 0 ? (
-                <button
-                  type="button"
-                  className="sel-btn"
-                  data-testid="note-read-ai-edit"
-                  onClick={handleReadOpenAiEdit}
-                >
-                  <Sparkles strokeWidth={1.7} aria-hidden="true" />
-                  <span>让 AI 改这段</span>
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className="sel-btn"
-                data-testid="note-read-copy"
-                onClick={handleReadCopy}
-              >
-                <Copy strokeWidth={1.7} aria-hidden="true" />
-                <span>复制</span>
-              </button>
-            </div>,
+            <SelectionToolbar
+              selection={readSel}
+              className="nr-read-selbar"
+              ariaLabel="精读划词操作"
+              testId="note-read-selbar"
+              actions={([
+                ...(canInsertComposer
+                  ? [{
+                      id: 'add-ctx',
+                      label: '加为上下文',
+                      icon: <CornerDownLeft strokeWidth={1.6} aria-hidden="true" />,
+                      onClick: handleReadAddCtx,
+                      primary: true,
+                      testId: 'note-read-add-ctx',
+                    }]
+                  : []),
+                ...(!activeReadOnly && targetOptions.length > 0
+                  ? [{
+                      id: 'ai-edit',
+                      label: '让 AI 改这段',
+                      icon: <Sparkles strokeWidth={1.6} aria-hidden="true" />,
+                      onClick: handleReadOpenAiEdit,
+                      testId: 'note-read-ai-edit',
+                    }]
+                  : []),
+                {
+                  id: 'copy',
+                  label: '复制',
+                  icon: <Copy strokeWidth={1.6} aria-hidden="true" />,
+                  onClick: handleReadCopy,
+                  testId: 'note-read-copy',
+                },
+              ] satisfies SelectionToolbarAction[])}
+            />,
             portalRoot(),
           )
         : null}

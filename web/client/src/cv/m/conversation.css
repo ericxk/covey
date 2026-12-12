@@ -2,39 +2,47 @@
    所有尺寸、间距、圆角、层级与安全区均读 tokens.css 令牌；不写裸 vh，不直接读 env(safe-area-*)，不加底部浮标抬高。 */
 
 @layer phone {
-  /* 1. 方案 C 手机端字阶与列宽（大厅/专项轻卡净宽 ≥ 348px；普通话题满宽带净宽 ≥ 370px） */
+  /* 1. 方案 C 手机端字阶与列宽（正文 15/25，小标题 16/24；大厅/专项轻卡净宽 ≥ 348px；普通话题满宽带净宽 ≥ 370px） */
   .cv.m .conv .mdans .prose {
-    font-size: 14px;
-    line-height: 1.56;
+    font-size: 15px;
+    line-height: 25px;
   }
   .cv.m .conv .mdans p {
     margin: 0 0 8px;
-    line-height: 1.56;
+    font-size: 15px;
+    line-height: 25px;
   }
   .cv.m .conv .mdans h1,
   .cv.m .conv .mdans h2 {
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 600;
-    line-height: 1.45;
-    margin: 10px 0 4px;
+    line-height: 24px;
+    margin: 12px 0 6px;
   }
   .cv.m .conv .mdans h3 {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
-    line-height: 1.45;
-    margin: 8px 0 4px;
+    line-height: 24px;
+    margin: 10px 0 4px;
   }
   .cv.m .conv .mdans h4,
   .cv.m .conv .mdans h5,
   .cv.m .conv .mdans h6 {
-    font-size: 13px;
+    font-size: 15px;
     font-weight: 600;
-    line-height: 1.5;
+    line-height: 24px;
     margin: 8px 0 4px;
   }
   .cv.m .conv .mdans li {
-    margin: 2px 0;
-    line-height: 1.56;
+    margin: 4px 0;
+    font-size: 15px;
+    line-height: 25px;
+  }
+  .cv.m .conv .mdans li > p {
+    margin: 0 0 4px;
+  }
+  .cv.m .conv .mdans li > p:last-child {
+    margin-bottom: 0;
   }
   .cv.m .conv .feed > .col {
     padding-left: 0;

@@ -17,6 +17,7 @@ const COMPONENTS = {
   [new URL('GlobalNoteRail.tsx', CV).href]: 'GlobalNoteRail.tsx',
   [new URL('NoteSheet.tsx', CV).href]: 'NoteSheet.tsx',
   [new URL('NoteBody.tsx', CV).href]: 'NoteBody.tsx',
+  [new URL('SelectionToolbar.tsx', CV).href]: 'SelectionToolbar.tsx',
   [new URL('NoteFeishuMenu.tsx', CV).href]: 'NoteFeishuMenu.tsx',
   [new URL('NoteCommentsOverlay.tsx', CV).href]: 'NoteCommentsOverlay.tsx',
   [new URL('DocTabPage.tsx', CV).href]: 'DocTabPage.tsx',
@@ -354,7 +355,7 @@ const STUBS = {
   './useFloatingPop': 'export const portalRoot = () => null;',
   './scrollMotion': 'export const scrollBehavior = () => "auto";',
   './Md': 'export const Md = () => null;',
-  './noteExcerptCtx': 'export const NoteExcerptCtx = { Provider: ({ children }) => children };',
+  './noteExcerptCtx': 'export const NoteExcerptCtx = { Provider: ({ children }) => children }; export const cleanNodeText = () => ""; export const extractSelectionText = () => ""; export const extractTurnContextFromElement = () => ({});',
   './groups': 'export const isLeftGroup = () => false; export const topicAllows = () => true;',
   './store': 'export const useCollapsed = () => false;',
   './Shell': 'export const Head = () => null;',
@@ -388,6 +389,7 @@ const STUBS = {
     'export const markNoteDocViewStale = () => {};',
   ].join('\n'),
   './notes.css': 'export {};',
+  './conversation-c.css': 'export {};',
   './CanvasDocView': 'export const CanvasDocView = () => null;',
   './gesture': ['beginSheetBodyDrag', 'hasActiveSelection', 'moveSheetBodyDrag', 'sheetDragClose', 'sheetDragOffset', 'sheetScrimOpacity']
     .map((name) => noop.replace('NAME', name)).join('\n'),
@@ -420,6 +422,7 @@ const STUBS = {
 
 const REAL = {
   './NoteBody': 'NoteBody.tsx',
+  './SelectionToolbar': 'SelectionToolbar.tsx',
   './NoteFeishuMenu': 'NoteFeishuMenu.tsx',
   './NoteCommentsOverlay': 'NoteCommentsOverlay.tsx',
   './m/Sheet': 'm/Sheet.tsx',
@@ -450,6 +453,7 @@ registerHooks({
 const { GlobalNoteRail } = await import(new URL('GlobalNoteRail.tsx', CV).href);
 const { NoteSheet } = await import(new URL('NoteSheet.tsx', CV).href);
 const { NoteBody } = await import(new URL('NoteBody.tsx', CV).href);
+const { SelectionToolbar } = await import(new URL('SelectionToolbar.tsx', CV).href);
 const { NoteFeishuMenu } = await import(new URL('NoteFeishuMenu.tsx', CV).href);
 const { NoteCommentsOverlay } = await import(new URL('NoteCommentsOverlay.tsx', CV).href);
 const DocTabPage = (await import(new URL('DocTabPage.tsx', CV).href)).default;
@@ -626,7 +630,10 @@ test('重要-2：多弹层经 popDismiss 共享 LIFO 栈逐层收起（评论叠
   }
   flushAll();
   window.getSelection = prevGetSelection;
-  clickTrigger(bodyComp, 'note-read-ai-edit');
+  const selBarComp = mountChild(bodyComp, SelectionToolbar);
+  clickTrigger(selBarComp, 'note-read-ai-edit');
+  selBarComp.unmount();
+  flushAll();
   assert.ok(byTestId(bodyComp, 'note-ai-edit-dialog'), 'AI 改写弹层已开');
 
   let aiTopMenuClosed = 0;
