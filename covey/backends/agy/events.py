@@ -339,9 +339,6 @@ class StreamRows:
                 return
             self.sid = value
             self.adapter.conversation = value
-            if self.control is not None:
-                with self.control.lock:
-                    self.control.ready = not self.control.closing
             if not self.resumed:  # A process after a supplement goes on with the conversation already reported.
                 try:
                     self.request.observers.session(value)
@@ -372,6 +369,12 @@ class StreamRows:
             index = step.get("step_index")
             if type(index) is int:
                 self.kinds[index] = str(step.get("step_type") or "")
+                if self.kinds[index] == "user_input" and self.control is not None:
+                    # Only now has agy taken this process's words in. At ``init`` it is still sending them to the
+                    # conversation: a supplement's SIGINT then made that send fail as agy shut down (1.5.30, 12-12), and
+                    # the next process went on with the supplement alone, the words never in the conversation.
+                    with self.control.lock:
+                        self.control.ready = not self.control.closing
                 if self.kinds[index] == "agent_response" and isinstance(step.get("text_delta"), str):
                     self.texts[index] = self.texts.get(index, "") + step["text_delta"]
         try:

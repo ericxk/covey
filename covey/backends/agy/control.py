@@ -44,7 +44,9 @@ class AgyControl:
         self.user_requests = set()
         self.lock = threading.Lock()
         self.process = None
-        self.ready = False  # The running process said its conversation (init).
+        # The running process took its words in (its root user_input step, StreamRows.on_line); a supplement before it
+        # is not ready (SteerNotReady): app/steer/steering.py holds it and sends it again once it is.
+        self.ready = False
         self.closing = False
         self.pending = []  # (text, event id), until a process takes them
         self.reaper = None  # The thread that stops what a stopped process left running, once it has exited.

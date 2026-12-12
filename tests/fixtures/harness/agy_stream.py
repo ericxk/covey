@@ -37,9 +37,9 @@ if scenario == "model-gone":
           'model "gemini-4-neon" PRIVATE_DETAIL', file=sys.stderr); sys.exit(1)
 if scenario == "crash":
     print("panic: runtime error: index out of range [3] with length 3", file=sys.stderr); sys.exit(2)
-if scenario in ("steer", "steer-between", "hang", "lost") and "--conversation" in args:
+if scenario in ("steer", "steer-between", "steer-early", "hang", "lost") and "--conversation" in args:
     scenario = "ok"  # The process after the supplement (or after the hung or lost request): the turn goes on and ends.
-if scenario in ("steer", "steer-between", "hang", "hang-always"):
+if scenario in ("steer", "steer-between", "steer-early", "hang", "hang-always"):
     import signal
 
     def interrupted(*_):
@@ -104,7 +104,18 @@ if json.loads(record["stdin"] or "{}").get("message", {}).get("content") == "/co
     result("SUCCESS", ""); sys.exit(0)
 emit({"event": "init", "conversation_id": "11111111-2222-4333-8444-555555555555" if scenario == "mismatch" else sid,
       "init": {"cwd": os.getcwd(), "tools": ["run_command", "view_file"], "permission_mode": "always-proceed"}})
+if scenario == "steer-early":
+    # agy 1.5.30 (2026-12-12) said its conversation, then sent the words to it: a SIGINT in between ended it before they
+    # were in. It takes them in (``user_input``) once the test says so (``.go``), or after 30 s.
+    open(os.environ["FAKE_AGY_RECORD"] + ".init", "w").close()
+    waited = time.monotonic() + 30
+    while not os.path.exists(os.environ["FAKE_AGY_RECORD"] + ".go") and time.monotonic() < waited:
+        time.sleep(0.05)
 step(0, "DONE", "user_input")
+with open(os.environ["FAKE_AGY_RECORD"] + ".taken", "a") as taken:  # The words each process took in, in order.
+    taken.write(json.dumps(json.loads(record["stdin"] or "{}").get("message", {}).get("content"), ensure_ascii=False) + "\n")
+if scenario == "steer-early":
+    time.sleep(30)  # Until the supplement's SIGINT ends it.
 if spent == "after-input":
     result("ERROR", error="You have exhausted your quota on this model."); sys.exit(1)
 step(1, "ACTIVE", "agent_response", text_delta="先看一下")
