@@ -494,6 +494,7 @@
 | `core/job_archive.py` | 按月归档 (COVEY_ARCHIVE_DAYS, off unset) |
 | `core/jobs.py` | Shared durable job-state helpers for the Feishu bridge scripts |
 | `core/knowledge.py` | 知识条目: short entries the owner asked to be remembered ("记一下"), kept in one place so every Harness reads them … |
+| `core/lead_only.py` | The Bridge's lines written for a project's lead alone, which a lead's hand-on never quotes to a topic |
 | `core/limit_reset.py` | When a model limit resets, and what a passing server fault looks like, read off Claude Code's own output |
 | `core/limits.py` | Shared business and tool limits: single source of truth for lengths, counts, and sizing rules |
 | `core/listen.py` | Where a local server listens (`parse_bind`: `[::]:10601`, `0.0.0.0:10601` or a bare port, meaning `[::]` |

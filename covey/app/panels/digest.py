@@ -82,7 +82,7 @@ from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, bo
 from covey.cards.digest import MEMORY_KIND, ORIGIN, WORKTREE_KIND, digest_card, digest_text, folded_board
 from covey.core import (bg, board_read, knowledge, look, memory, night_auto_advance, projects, quiet_hours, topic_first,
                         turn_words, web_sync)
-from covey.core import project_proposals
+from covey.core import project_checklist, project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
 from covey.core.failure import LABELS as FAILURE_LABELS, failure_view
@@ -747,11 +747,18 @@ class Digest:
         看板's 专项 part has it), 等你 → 停住了 → 可能卡住 → 在做 (project_facts.PROGRESS_RANK), each the most recently changed first.
         A project paused (a guard's pause is a row of 停住了 already, ``asks_view``; the owner's stop, folded away) or done is not
         in it, nor one whose records cannot be read (a log line). {} with the switch off, with 专项 off or none at
-        work: the view is then as before. It never makes a card be sent."""
+        work: the view is then as before. It never makes a card be sent. ``progress_rework``, with any: how often this week
+        (本周, as 本周找你 counts it) a lead of ``chat``'s projects, at work or not, handed a topic the same work again (core/
+        project_checklist.py reworks), for the part's line under its rows."""
         if not projects.enabled() or not topic_first.enabled():
             return {}
-        found = []
+        found, reworked = [], 0
         for record in projects.records(ctx.state_dir, chat):
+            try:
+                reworked += len(project_checklist.reworks(ctx.state_dir, str(record.get("id") or ""),
+                                                          since=now - weekly_usage.WINDOW_DAYS * 86400))
+            except (OSError, ValueError) as exc:  # The digest goes out without that project's reworks.
+                self.runtime.log(f"digest rework log unreadable project={str(record.get('id') or '')[-6:]}: {type(exc).__name__}")
             if projects.state_of(record) != projects.ACTIVE:
                 continue
             try:
@@ -769,7 +776,9 @@ class Digest:
         for entry in found:
             entry.pop("_at")
             entry["url"] = urls.get((entry.pop("_lead"), entry.pop("_card")), "")
-        return {"progress": found} if found else {}
+        if not found:
+            return {}
+        return {"progress": found, **({"progress_rework": reworked} if reworked else {})}
 
     def tidy(self, ctx, chat):
         """The 专项 part (cards/project_proposal.py board_rows): with 整理专项 on, in the owner's private chat (a group's
