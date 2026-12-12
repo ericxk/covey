@@ -47,10 +47,11 @@ test('只列分流、整理专项、自动记记忆三行（T898）：旧版 Cov
   assert.deepEqual(A.SHOWN, ['track', 'tidy', 'learn']);
 });
 
-test('辅助模型行内轻状态摘要：全正常折成 1 行（取最近时间）、全未调用不展开、存在 warn/bad 自动展开且 bad 优先', () => {
-  assert.deepEqual(A.assistHealthSummary([]), {
+test('辅助模型行内轻状态摘要：全正常或主动关闭折叠，超时/出错及需处理未调用异常自动展开并写明原因', () => {
+  assert.deepEqual(A.assistHealthSummary([], NOW), {
     hasLines: false,
     abnormal: false,
+    abnormalKey: '',
     tone: 'off',
     label: '还没调过模型',
   });
@@ -60,19 +61,32 @@ test('辅助模型行内轻状态摘要：全正常折成 1 行（取最近时�
     R({ feature: 'tidy', label: '整理专项', at: NOW - 10800 }),
     R({ feature: 'learn', label: '自动记记忆', at: NOW - 46800 }),
   ];
-  const okSum = A.assistHealthSummary(A.recentLines(okRows, NOW), okRows, NOW);
-  assert.deepEqual(okSum, {
+  assert.deepEqual(A.assistHealthSummary(okRows, NOW), {
     hasLines: true,
     abnormal: false,
+    abnormalKey: '',
     tone: 'ok',
     label: '3 项运行正常 · 最近 1 小时前',
+  });
+
+  // 主动关闭（none）与功能未启用（not_enabled）属于平静未调用，折叠不报异常
+  const quietOffRows = [
+    R({ feature: 'track', label: '分流', ok: false, code: 'none', words: '设置里选了不用模型', ms: 0, at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'not_enabled', words: '这台机器上没启用', ms: 0, at: NOW - 600 }),
+  ];
+  assert.deepEqual(A.assistHealthSummary(quietOffRows, NOW), {
+    hasLines: true,
+    abnormal: false,
+    abnormalKey: '',
+    tone: 'off',
+    label: '2 项未调用',
   });
 
   const mixedOffRows = [
     R({ feature: 'track', label: '分流', at: NOW - 180 }),
     R({ feature: 'tidy', label: '整理专项', ok: false, code: 'none', words: '不用模型', at: NOW - 600 }),
   ];
-  const mixedOffSum = A.assistHealthSummary(A.recentLines(mixedOffRows, NOW), mixedOffRows, NOW);
+  const mixedOffSum = A.assistHealthSummary(mixedOffRows, NOW);
   assert.equal(mixedOffSum.abnormal, false);
   assert.equal(mixedOffSum.tone, 'ok');
   assert.equal(mixedOffSum.label, '1 项运行正常 · 1 项未调用 · 最近 3 分钟前');
@@ -82,20 +96,99 @@ test('辅助模型行内轻状态摘要：全正常折成 1 行（取最近时�
     R({ feature: 'tidy', label: '整理专项', at: NOW - 10800 }),
     R({ feature: 'learn', label: '自动记记忆', at: NOW - 46800 }),
   ];
-  const warnSum = A.assistHealthSummary(A.recentLines(warnRows, NOW), warnRows, NOW);
-  assert.deepEqual(warnSum, {
-    hasLines: true,
-    abnormal: true,
-    tone: 'warn',
-    label: '分流超时，按新开处理 · 3 分钟前',
-  });
+  const warnSum = A.assistHealthSummary(warnRows, NOW);
+  assert.equal(warnSum.abnormal, true);
+  assert.equal(warnSum.tone, 'warn');
+  assert.equal(warnSum.label, '分流超时，按新开处理 · 3 分钟前');
 
   const badAndWarnRows = [
     R({ feature: 'track', label: '分流', ok: false, code: 'timeout', words: '超时了', ms: 30000, at: NOW - 180 }),
     R({ feature: 'tidy', label: '整理专项', ok: false, code: 'authentication_error', words: '登录失效', ms: 900, at: NOW - 120 }),
   ];
-  const badSum = A.assistHealthSummary(A.recentLines(badAndWarnRows, NOW), badAndWarnRows, NOW);
+  const badSum = A.assistHealthSummary(badAndWarnRows, NOW);
   assert.equal(badSum.abnormal, true);
   assert.equal(badSum.tone, 'bad');
   assert.equal(badSum.label, '整理专项出错：登录失效 等 2 项异常');
+});
+
+test('需处理的未调用原因（unusable / broken / cooling / no_backend 等）自动展开且在胶囊写出原因', () => {
+  const allUnusable = [
+    R({ feature: 'track', label: '分流', ok: false, code: 'unusable', words: '选的模型用不了', ms: 0, at: NOW - 120 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'unusable', words: '选的模型用不了', ms: 0, at: NOW - 240 }),
+    R({ feature: 'learn', label: '自动记记忆', ok: false, code: 'unusable', words: '选的模型用不了', ms: 0, at: NOW - 360 }),
+  ];
+  const sumUnusable = A.assistHealthSummary(allUnusable, NOW);
+  assert.equal(sumUnusable.abnormal, true);
+  assert.equal(sumUnusable.tone, 'bad');
+  assert.match(sumUnusable.label, /分流未调用：选的模型用不了/u);
+  assert.match(sumUnusable.label, /3 项异常/u);
+
+  const brokenOne = [
+    R({ feature: 'track', label: '分流', at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'broken', words: '刚失败过，15 分钟内后台先不用它', ms: 0, at: NOW - 60 }),
+  ];
+  const sumBroken = A.assistHealthSummary(brokenOne, NOW);
+  assert.equal(sumBroken.abnormal, true);
+  assert.equal(sumBroken.tone, 'bad');
+  assert.match(sumBroken.label, /整理专项未调用：刚失败过/u);
+
+  const coolingOne = [
+    R({ feature: 'track', label: '分流', at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'cooling', words: '这一项刚被官方内容安全拦过，6 小时内不再送给它', ms: 0, at: NOW - 60 }),
+  ];
+  const sumCooling = A.assistHealthSummary(coolingOne, NOW);
+  assert.equal(sumCooling.abnormal, true);
+  assert.equal(sumCooling.tone, 'warn');
+  assert.match(sumCooling.label, /整理专项未调用：这一项刚被官方内容安全拦过/u);
+
+  for (const [code, words] of [
+    ['no_backend', '没有能用的模型'],
+    ['refusal_gate', '今天后台被官方内容安全拦了好几次'],
+    ['not_allowed', '当前不允许调用'],
+    ['not_one_shot', '不能一问一答'],
+  ]) {
+    const sum = A.assistHealthSummary([R({ feature: 'track', label: '分流', ok: false, code, words, ms: 0, at: NOW - 60 })], NOW);
+    assert.equal(sum.abnormal, true, `${code} 应自动展开`);
+    assert.equal(sum.tone, 'bad', `${code} 应标红提示处理`);
+    assert.ok(sum.label.includes(words), `${code} 胶囊应直接写出原因`);
+  }
+});
+
+test('辅助折叠状态机行为：正常手动展开不被重拉覆盖，异常变化重置手动收起，恢复正常自动收起', () => {
+  let state = A.INITIAL_ASSIST_FOLD;
+  // 1) 正常态默认折叠；手动点开后重拉（同为空异常指纹）保持展开
+  assert.equal(A.isAssistFoldOpen(state, ''), false);
+  state = A.toggleAssistFoldState(state, '');
+  assert.equal(A.isAssistFoldOpen(state, ''), true);
+  state = A.syncAssistFoldState(state, '');
+  assert.equal(A.isAssistFoldOpen(state, ''), true);
+
+  // 2) 出现超时（warn）→ 异常指纹变化，自动展开；用户手动收起后，同异常重拉保持收起
+  const warnKey = A.assistHealthSummary(
+    [R({ feature: 'track', label: '分流', ok: false, code: 'timeout', words: '超时了', ms: 30000, at: NOW - 120 })],
+    NOW,
+  ).abnormalKey;
+  assert.ok(warnKey.length > 0);
+  state = A.syncAssistFoldState(state, warnKey);
+  assert.equal(A.isAssistFoldOpen(state, warnKey), true);
+  state = A.toggleAssistFoldState(state, warnKey);
+  assert.equal(A.isAssistFoldOpen(state, warnKey), false);
+  state = A.syncAssistFoldState(state, warnKey);
+  assert.equal(A.isAssistFoldOpen(state, warnKey), false);
+
+  // 3) 异常项变化（升级为 bad 或新增 unusable）→ 重置手动收起，重新自动展开
+  const badKey = A.assistHealthSummary(
+    [
+      R({ feature: 'track', label: '分流', ok: false, code: 'timeout', words: '超时了', ms: 30000, at: NOW - 120 }),
+      R({ feature: 'tidy', label: '整理专项', ok: false, code: 'unusable', words: '选的模型用不了', ms: 0, at: NOW - 60 }),
+    ],
+    NOW,
+  ).abnormalKey;
+  assert.notEqual(badKey, warnKey);
+  state = A.syncAssistFoldState(state, badKey);
+  assert.equal(A.isAssistFoldOpen(state, badKey), true);
+
+  // 4) 全部恢复正常 → 异常指纹回到空串，自动收起回 1 行轻状态胶囊
+  state = A.syncAssistFoldState(state, '');
+  assert.equal(A.isAssistFoldOpen(state, ''), false);
 });

@@ -285,7 +285,7 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         return False
     target_ctx = _target_context(target_app, state_dir, updated_topic, record)
     backup_label = _label_of(backup, apps)
-    note = f"主模型受限，已自动切到备用调度模型（{backup_label}）继续处理"
+    note = f"主模型受限，已自动切到管家与负责人备用（{backup_label}）继续处理"
     retry_mid = f"{record.get('message_id') or job.message_id}-failover"
     try:
         target_app.controls.requeue(

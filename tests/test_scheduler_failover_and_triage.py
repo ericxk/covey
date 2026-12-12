@@ -423,7 +423,7 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
         self.assertTrue(switched)
         self.assertEqual(len(enqueued), 1)
         self.assertEqual(enqueued[0][1]["model_override"], ("gpt-5.4", "high"))
-        self.assertIn("备用调度模型", enqueued[0][1]["queued_note"])
+        self.assertIn("管家与负责人备用", enqueued[0][1]["queued_note"])
 
         # Effective switches to backup while configured primary remains untouched.
         eff = butler_harness.effective(self.ctx.state_dir, self.apps)

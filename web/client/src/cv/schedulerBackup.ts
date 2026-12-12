@@ -1,4 +1,4 @@
-/** 管家与专项负责人的备用调度模型状态纯函数：供顶部状态条、设置页横幅与单测共用。 */
+/** 管家与专项负责人的备用模型状态纯函数：供顶部状态条、设置页横幅与单测共用。 */
 import type { SettingsBackupStatus, SettingsConfigPage, SettingsData } from '@shared/api.interface';
 import { formatModelSentence } from './modelName';
 import { leftWords, whenWords } from './quota';
@@ -17,7 +17,7 @@ export function backupStatusOf(data: SettingsData | null | undefined): SettingsB
 export function formatBackupSummary(status: SettingsBackupStatus, nowSec: number): { headline: string; meta: string } {
   const backupName: string = formatModelSentence(status.backup_label || status.backup?.model || status.backup?.harness || '备用模型');
   const primaryName: string = formatModelSentence(status.primary_label || status.primary?.model || status.primary?.harness || '原主模型');
-  const headline = `已切备用调度模型 · ${backupName}`;
+  const headline = `已切管家与负责人备用 · ${backupName}`;
   const resetAt: number = Number(status.reset_at || 0);
   if (resetAt > 0) {
     const left: string = leftWords(resetAt, nowSec);

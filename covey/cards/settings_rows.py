@@ -2,7 +2,7 @@
 (core/butler_settings.py) is called, what it offers and what it shows chosen. The sections are 新话题 (what every new topic is
 preselected with, the launch card's and the topics the butler opens alike: Harness, 供应商, 模型, 思考预算), 管家 (the same four
 and when to compact; titled 管家和负责人 with COVEY_PROJECTS=1: a project's lead runs on the same, app/project/lead_harness.py),
-辅助模型, 备用调度模型 and the bot-wide rows (子 Agent, 长回答, 早晚汇总, 夜间免打扰, 夜间自动推进, 定时自动升级). The Harness, 供应商, 模型 and 思考预算
+辅助模型, 管家与负责人备用 and the bot-wide rows (子 Agent, 长回答, 早晚汇总, 夜间免打扰, 夜间自动推进, 定时自动升级). The Harness, 供应商, 模型 and 思考预算
 rows offer what the launch card's do (core/menu_choice.py tiers, budget_options), so they are cards/launch_config.py Settings.
 
 Each row's ``kind`` is how the page names the row it changes (app/web/web_settings.py ``change_row``): the names the Feishu 设置
@@ -47,11 +47,12 @@ BACKUP_PROVIDER = 'bridge_main_backup_provider'
 BACKUP_MODEL = 'bridge_main_backup_model'
 BACKUP_EFFORT = 'bridge_main_backup_effort'
 BACKUP_RESTORE = 'bridge_main_backup_restore'
+BACKUP_TITLE = '管家与负责人备用'
 BACKUP_OFF = 'off'
 BACKUP_OFF_LABEL = '不设（关闭）'
-BACKUP_NOTE = ('仅对管家和专项负责人生效：主力模型撞额度耗尽或持续限流且确认命中当前活跃子池时，自动切到这里继续处理；'
-               '普通干活话题看「干活话题备用池」，默认关。默认不设，与原体验一致。')
-# 干活话题备用池 (core/butler_settings.py WorkerFailover, app/turns/worker_failover.py; off by default): the page's own section
+BACKUP_NOTE = ('仅对管家和专项负责人生效：主力模型撞限流或额度耗尽且确认命中当前活跃子池时，自动切到这里继续处理；'
+               '普通话题看下方「普通话题自动备用」。默认不设。')
+# 普通话题自动备用 (core/butler_settings.py WorkerFailover, app/turns/worker_failover.py; off by default): the page's own section
 # (app/web/web_settings.py ``worker_failover``), changed through these rows: its two switches (option on or off), its rules
 # (option: the whole list as JSON, [{from: {harness, model}, to: {harness, model, effort}}], at most WORKER_RULES_MAX) and
 # 切回原模型 of a topic on a backup model (option: the topic's key).
@@ -60,10 +61,10 @@ WORKER_BACKUP_REFUSAL = 'bridge_worker_backup_refusal'
 WORKER_BACKUP_RULES = 'bridge_worker_backup_rules'
 WORKER_BACKUP_RESTORE = 'bridge_worker_backup_restore'
 WORKER_KINDS = frozenset({WORKER_BACKUP, WORKER_BACKUP_REFUSAL, WORKER_BACKUP_RULES, WORKER_BACKUP_RESTORE})
-WORKER_TITLE = '干活话题备用池'
-WORKER_NOTE = ('默认关。开了以后，普通话题撞上持续限流、额度用完或上游连续出错（404、5xx）时，按下面的规则自动换到等效的备用模型，'
-               '带上交接摘要接着做这一轮；同一轮最多换一次，换了引擎而写仓有没提交的改动时不自动换，只在卡上提醒核对。'
-               '失败卡和安全拒答卡上会有「用备用模型接着做」，点一下就换。')
+WORKER_TITLE = '普通话题自动备用'
+WORKER_NOTE = ('默认关。开启后，普通话题撞上持续限流、额度用完或上游连续出错（404、5xx）时，按规则自动换到等效的备用模型，'
+               '带上交接摘要接着做这一轮；同一轮最多换一次，跨引擎且写仓有未提交改动时不自动换，只在卡上提醒核对。'
+               '开启后，失败卡和安全拒答卡会提供「用备用模型接着做」按钮。')
 # Retired (docs/legacy.md 直接开工): a page drawn before that still names one changes nothing (app/web/web_rules.py changes).
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'

@@ -394,7 +394,7 @@ Harness 自己的记忆在代答话题里不读不写，开没开这个开关都
 
 ### 设置在哪里改
 
-管家的设置（新话题默认、管家和负责人、辅助模型、备用调度模型、子 Agent、长回答、早晚汇总等）只在网页工作台的设置页改（`app/web/web_settings.py`；每一行怎么列在 `cards/settings_rows.py`，选了存什么、什么时候生效在 `app/web/web_rules.py`）。管家只读设置，没有改设置的工具，用户问到时请用户到网页设置页改。飞书设置卡（菜单键 `bridge_settings`、管家以前的菜单键 `main_thread_settings`、工具 `settings_panel`）已下线：旧卡上的任何按钮和旧菜单只回一句“飞书里的设置已下线，请到网页工作台的设置页修改”，不改任何设置（[已下线的功能](legacy.md#已下线的功能)）。
+管家的设置（新话题默认、管家和负责人、辅助模型、管家与负责人备用、普通话题自动备用、子 Agent、长回答、早晚汇总等）只在网页工作台的设置页改（`app/web/web_settings.py`；每一行怎么列在 `cards/settings_rows.py`，选了存什么、什么时候生效在 `app/web/web_rules.py`）。管家只读设置，没有改设置的工具，用户问到时请用户到网页设置页改。飞书设置卡（菜单键 `bridge_settings`、管家以前的菜单键 `main_thread_settings`、工具 `settings_panel`）已下线：旧卡上的任何按钮和旧菜单只回一句“飞书里的设置已下线，请到网页工作台的设置页修改”，不改任何设置（[已下线的功能](legacy.md#已下线的功能)）。
 
 模型和思考预算只列说得出是哪一个的选项：模型行没有 Claude Code 目录里的“Default (recommended)”，思考预算行没有“推荐”和“模型原生默认”（`core/menu_choice.py` 的 `explicit`、`plain_budgets`），因为看不出它们实际跑哪个；管家、专项负责人两段的这两行也没有“默认”。新话题段的空选项留着，写明没固定、现在跟到哪个（“不固定（跟上次：Opus 5.5）”），免得看着像又一个固定的选项。以前存下的这类值照旧画出、打勾，换掉后就不再出现。代答的模型行（`cards/proxy_panel.py`）用同一套行，也一样。启动卡、换配置卡和网页开新话题也一样（`cards/launch_config.py` 的 `model_settings` 用 `offered_models`、`plain_budgets`，预选和点击记下的档用 `named_budget`）：不列“Default (recommended)”“推荐 · xhigh”“模型原生默认”，以前记下的这几项画成它实际跑的那一档；新话题段只选了 Harness、或上次用的是“Default (recommended)”时，预选这个 Harness 的具体模型（`app/launch/preselection.py` 的 `harness_model`），话题正绑在它上面时换配置卡照旧列出它（[UI 规范 · 拍板记录](ui.md#13-拍板记录) U5）。子 Agent 一项对 Bridge 起的每一轮 Claude Code 都生效（`backends/claude/subagents.py`），参数见[实现细节 · 设置的细节](butler-internals.md#设置的细节)。
 

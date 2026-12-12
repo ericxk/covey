@@ -497,11 +497,38 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn('<h3 className="st-h">提醒与定时</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
-        self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 备用调度模型, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
+        self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 管家与负责人备用, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
         self.assertIn("border-top:1px solid var(--ui-line);border-bottom:1px solid var(--ui-line);border-radius:0;background:transparent", self.css)
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
+
+    def test_model_two_zones_and_assist_fold(self):
+        """U14 (方案 A): 模型页拆为「默认模型」与「受限自动备用」两区；辅助模型正常态折成行内 1 行轻胶囊，
+        超时/出错及需处理未调用异常自动展开；规则说明进 Base UI Popover，#worker-failover 锚点挂在整分区上。"""
+        config = self.tsx[self.tsx.index("const ConfigTab"):self.tsx.index("const MainTab")]
+        for part in (
+            'data-testid="settings-model-defaults"',
+            '<h3 className="st-h">默认模型</h3>',
+            'data-testid="assist-health-toggle"',
+            "assistHealthSummary(",
+            "isAssistFoldOpen(",
+            "<Collapsible open={assistOpen}>",
+            'id="worker-failover"',
+            'data-testid="settings-model-failover"',
+            '<h3 className="st-h">受限自动备用</h3>',
+            "<WorkerFailoverInfoPopover",
+            "useLocation()",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, config)
+        card = (REPO / "web" / "client" / "src" / "cv" / "settings" / "WorkerFailoverCard.tsx").read_text(encoding="utf-8")
+        self.assertIn("<Popover>", card)
+        self.assertNotIn('id="worker-failover"', card)
+        self.assertNotIn("hashchange", card)
+        from covey.cards import settings_rows
+        self.assertEqual(settings_rows.BACKUP_TITLE, "管家与负责人备用")
+        self.assertEqual(settings_rows.WORKER_TITLE, "普通话题自动备用")
 
     def test_proxy_switch_login_model_and_query_add(self):
         tab = (REPO / "web" / "client" / "src" / "cv" / "settings" / "ProxyTab.tsx").read_text(encoding="utf-8")

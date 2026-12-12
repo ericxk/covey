@@ -273,7 +273,8 @@
   .cv .assist-health-btn.bad .dot{background:var(--ui-err)}
   .cv .assist-health-btn.off .dot{background:var(--ui-ink-3)}
   .cv .assist-health-lbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .cv .assist-health-chev{width:12px;height:12px;flex:none;color:currentColor;opacity:.7;transition:transform 180ms var(--ui-ease)}
+  .cv .st-sec#worker-failover{scroll-margin-top:var(--sp-4)}
+  .cv .assist-health-chev{width:12px;height:12px;flex:none;color:currentColor;opacity:.7;transition:transform var(--ui-dur-color) var(--ui-ease)}
   .cv .assist-health-btn[aria-expanded="true"] .assist-health-chev{transform:rotate(180deg)}
   .cv .st-runs-panel{margin:0}
   .cv .st-runs{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px var(--sp-4);align-items:baseline;margin:0 0 var(--sp-3);padding:var(--sp-2) var(--sp-3);border-radius:var(--ui-r-ctl);background:var(--ui-inset);font-size:12px;line-height:1.5}
@@ -338,12 +339,12 @@
   .cv.m .st-seg{height:auto;min-height:36px}
   .cv.m .st-pick{height:auto;min-height:var(--hit);flex-wrap:wrap;row-gap:2px;padding:8px 28px 8px 12px;text-align:left;white-space:normal}
   .cv.m .st-pick b,.cv.m .st-pick-r{overflow:visible}
-  .cv.m .assist-health-btn{min-height:36px;padding:6px 10px 6px 8px}
+  .cv.m .assist-health-btn{min-height:36px;padding:6px var(--sp-3) 6px var(--sp-2)}
   .cv.m .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
 
   /* 手机端（<768px）：保持 16px 输入框防缩放，所有触控热区 ≥44px */
   @media (max-width:767px){
-    .cv .assist-health-btn{min-height:36px;padding:6px 10px 6px 8px}
+    .cv .assist-health-btn{min-height:36px;padding:6px var(--sp-3) 6px var(--sp-2)}
     .cv .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
     .cv .st-in,.cv .st-in.st-flat{padding:var(--sp-3) var(--sp-4) 96px}
     .cv .st-r{grid-template-columns:1fr;gap:4px}

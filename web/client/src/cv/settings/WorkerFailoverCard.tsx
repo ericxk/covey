@@ -34,34 +34,57 @@ import '../worker-failover.css';
 const ALL_MODELS_SENTINEL = '__all__';
 const DEFAULT_EFFORT_SENTINEL = '__default__';
 
+/** 将后端 worker_failover.note 拆成规则要点，避免前端另写一套容易漂移的说明；旧后端无 note 时回落准确默认要点 */
+function failoverRuleBullets(note: string | undefined, backupTitle: string): string[] {
+  const cleaned: string = (note ?? '').trim().replace(/^默认关[。．.]?\s*/u, '');
+  const parts: string[] = cleaned
+    ? cleaned
+        .split(/[。；;]+/u)
+        .map((s: string) => s.trim())
+        .filter(Boolean)
+        .map((s: string) => `${s}。`)
+    : [
+        '开启后，普通话题撞上持续限流、额度用完或上游连续出错（404 / 5xx）时，按规则带交接摘要自动换到备用模型续跑这一轮。',
+        '同一轮最多自动换一次；跨引擎且写仓有未提交改动时不自动换，只在卡上提醒核对。',
+        '开启后，失败卡和安全拒答卡会提供「用备用模型接着做」按钮。',
+      ];
+  parts.push(`管家与专项负责人走上方「${backupTitle}」，不占用下方规则条数。`);
+  return parts;
+}
+
 /** 「受限自动备用」标题右侧点击触发的规则说明气泡（桌面与手机均可点，Esc 或点外部关闭） */
-export const WorkerFailoverInfoPopover: React.FC = () => (
-  <Popover>
-    <PopoverTrigger
-      render={
-        <button type="button" className="wf-info-btn" data-testid="wf-info-trigger">
-          <Info aria-hidden="true" />
-          <span>规则说明</span>
-        </button>
-      }
-    />
-    <PopoverContent
-      side="bottom"
-      align="end"
-      sideOffset={6}
-      title="什么时候自动换用备用模型"
-      className="wf-info-pop"
-      data-testid="wf-info-popover"
-    >
-      <ul className="wf-info-list">
-        <li>普通话题遇持续限流、额度用完或上游连续出错（404 / 5xx）时，按规则带交接摘要续跑这一轮。</li>
-        <li>同一轮最多自动切换一次；跨引擎且写仓有未提交改动时不自动切，只在卡上提醒核对。</li>
-        <li>停住卡和安全拒答卡提供「用备用模型接着做」按钮，随时可手动一键切用。</li>
-        <li>管家与专项负责人走上方独立备用模型，不占用下方规则条数。</li>
-      </ul>
-    </PopoverContent>
-  </Popover>
-);
+export const WorkerFailoverInfoPopover: React.FC<{ note?: string; backupTitle?: string }> = ({
+  note,
+  backupTitle = '管家与负责人备用',
+}) => {
+  const bullets: string[] = useMemo(() => failoverRuleBullets(note, backupTitle), [note, backupTitle]);
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <button type="button" className="wf-info-btn" data-testid="wf-info-trigger">
+            <Info aria-hidden="true" />
+            <span>规则说明</span>
+          </button>
+        }
+      />
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        title="什么时候自动换用备用模型"
+        className="wf-info-pop"
+        data-testid="wf-info-popover"
+      >
+        <ul className="wf-info-list">
+          {bullets.map((line: string) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+};
 
 export const WorkerFailoverCard: React.FC<{
   wf: SettingsWorkerFailover;
@@ -69,7 +92,6 @@ export const WorkerFailoverCard: React.FC<{
   ops: Ops;
   now: number;
 }> = ({ wf, catalog, ops, now }) => {
-  const secRef = useRef<HTMLDivElement | null>(null);
   const kinds = useMemo(() => workerKindsOf(wf), [wf]);
   const maxRules: number = wf.max_rules > 0 ? wf.max_rules : DEFAULT_MAX_RULES;
   const rules: readonly WorkerFailoverRule[] = useMemo(() => (Array.isArray(wf.rules) ? wf.rules : []), [wf.rules]);
@@ -89,18 +111,6 @@ export const WorkerFailoverCard: React.FC<{
     if (refusalPhase !== 'saving') setWantRefusal(null);
   }, [wf.on_refusal, refusalPhase]);
 
-  // 从设置搜索直达 #worker-failover 时滚动定位到该区块
-  useEffect(() => {
-    const scrollToHash = (): void => {
-      if (typeof window === 'undefined' || window.location.hash !== '#worker-failover') return;
-      const reduced: boolean = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-      secRef.current?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
-    };
-    scrollToHash();
-    window.addEventListener('hashchange', scrollToHash);
-    return () => window.removeEventListener('hashchange', scrollToHash);
-  }, []);
-
   const shownEnabled: boolean = wantEnabled ?? wf.enabled;
   const shownRefusal: boolean = wantRefusal ?? wf.on_refusal;
   const rulesBusy: boolean = rulesPhase === 'saving';
@@ -119,6 +129,15 @@ export const WorkerFailoverCard: React.FC<{
     }
     prevRulesPhase.current = rulesPhase;
   }, [rulesPhase]);
+
+  // 仅在服务端确认关闭后收起编辑器；若关闭总开关保存失败，原样保留正在编辑的草稿与错误提示
+  useEffect(() => {
+    if (!wf.enabled && enabledPhase !== 'saving') {
+      setEditIndex(null);
+      setDraft(null);
+      setFormErr('');
+    }
+  }, [wf.enabled, enabledPhase]);
 
   const restingItems: RestingRouteView[] = useMemo(() => activeRestingRoutes(wf.resting, now, catalog), [wf.resting, now, catalog]);
 
@@ -190,7 +209,7 @@ export const WorkerFailoverCard: React.FC<{
   };
 
   const onToggleEnabled = (next: boolean): void => {
-    if (!next) closeEditor();
+    if (rulesBusy) return;
     setWantEnabled(next);
     void ops.run('wf_enabled', workerSwitchPayload(kinds.enabled, next));
   };
@@ -317,6 +336,7 @@ export const WorkerFailoverCard: React.FC<{
     });
   };
 
+  const wfTitle: string = wf.title || '普通话题自动备用';
   const switchDesc: string = shownEnabled
     ? '受限时按以下规则自动换用备用模型'
     : rules.length > 0
@@ -324,16 +344,21 @@ export const WorkerFailoverCard: React.FC<{
       : '受限时按规则自动换用备用模型';
 
   return (
-    <div className="wf-sec" id="worker-failover" ref={secRef} data-testid="settings-worker-failover">
+    <div className="wf-sec" data-testid="settings-worker-failover">
       <Item
-        label="普通话题自动备用"
+        label={wfTitle}
         desc={switchDesc}
-        extra={<Receipt s={ops.st['wf_enabled']} />}
+        extra={
+          <>
+            <Receipt s={ops.st['wf_enabled']} />
+            {!shownEnabled && ops.st['wf_rules']?.phase === 'failed' ? <Receipt s={ops.st['wf_rules']} /> : null}
+          </>
+        }
       >
         <Switch
           checked={shownEnabled}
-          disabled={enabledPhase === 'saving'}
-          aria-label="普通话题自动备用"
+          disabled={enabledPhase === 'saving' || rulesBusy}
+          aria-label={wfTitle}
           data-testid="wf-enabled-switch"
           onCheckedChange={onToggleEnabled}
         />
@@ -527,7 +552,7 @@ export const WorkerFailoverCard: React.FC<{
             <div className="wf-sub-switch">
               <div className="st-item-t">
                 <div className="st-item-l">安全拒答时自动交接</div>
-                <div className="st-item-d">关闭时在停住卡提供手动切换按钮</div>
+                <div className="st-item-d">关闭时在失败卡提供手动切换按钮</div>
                 <Receipt s={ops.st['wf_refusal']} />
               </div>
               <Switch

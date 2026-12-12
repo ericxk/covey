@@ -93,10 +93,6 @@
   }
 
   /* ---------- 设置 → 模型页「受限自动备用」普通话题区与规则说明 Popover ---------- */
-  .cv .wf-sec {
-    scroll-margin-top: var(--sp-4);
-  }
-
   .cv .wf-info-btn {
     display: inline-flex;
     align-items: center;
@@ -169,7 +165,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-4);
-    padding-top: 10px;
+    padding-top: var(--sp-3);
     border-top: 1px solid var(--ui-line);
   }
 
@@ -209,7 +205,7 @@
   }
 
   .cv .wf-empty {
-    padding: 10px var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
     border-radius: var(--ui-r-ctl);
     background: var(--ui-inset);
     font-size: var(--fs-xs);
@@ -227,7 +223,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: 10px var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
     border: 1px solid var(--ui-line);
     border-radius: var(--ui-r-ctl);
     background: var(--ui-inset);
@@ -462,7 +458,7 @@
 
   .cv.m .wf-info-btn {
     min-height: var(--hit);
-    padding: 0 10px;
+    padding: 0 var(--sp-3);
   }
 
   .cv.m .wf-sub-fold {
@@ -479,7 +475,7 @@
   @media (max-width: 767px) {
     .cv .wf-info-btn {
       min-height: var(--hit);
-      padding: 0 10px;
+      padding: 0 var(--sp-3);
     }
 
     .cv .wf-add-btn,

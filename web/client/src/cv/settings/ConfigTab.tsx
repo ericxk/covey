@@ -1,12 +1,21 @@
-/** 设置页「模型」页签（两分区渐进收拢）：上区「默认模型」（新话题、管家和负责人、辅助模型 + 轻状态胶囊），下区「受限自动备用」（管家备用 + 普通话题自动备用）。 */
+/** 设置页「模型」页签（两分区渐进收拢）：上区「默认模型」（新话题、管家和负责人、辅助模型 + 轻状态胶囊），下区「受限自动备用」（管家与负责人备用 + 普通话题自动备用）。 */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { ChevronDown } from 'lucide-react';
 import type { SettingsConfigPage, SettingsExtensionSection, SettingsMainPage, SettingsRow } from '@shared/api.interface';
 import { Collapsible, CollapsiblePanel } from '@/components/ui/collapsible';
 import { useTick } from '../ui';
 import { Note, type Ops } from '../settingsOps';
-import { assistHealthSummary, recentLines, type RecentLine } from '../assistRecent';
+import {
+  INITIAL_ASSIST_FOLD,
+  assistHealthSummary,
+  isAssistFoldOpen,
+  recentLines,
+  syncAssistFoldState,
+  toggleAssistFoldState,
+  type AssistFoldState,
+  type RecentLine,
+} from '../assistRecent';
 import { formatModelSentence } from '../modelName';
 import { whenLine } from '../settingsSearch';
 import {
@@ -77,6 +86,8 @@ const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
 const ASSIST_FOR = '后台分流、整理专项和记记忆';
 
 export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; proxyTarget?: string; ops: Ops }> = ({ p, hasProxy, proxyTarget, ops }) => {
+  const { hash } = useLocation();
+  const failoverSecRef = useRef<HTMLElement | null>(null);
   const now: number = Math.floor(useTick(30000));
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
@@ -89,20 +100,25 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
     [p.assist, now],
   );
   const assistHealth = useMemo(
-    () => assistHealthSummary(assistLines, p.assist?.recent, now),
-    [assistLines, p.assist?.recent, now],
+    () => assistHealthSummary(p.assist?.recent, now),
+    [p.assist?.recent, now],
   );
 
-  // 全正常时默认折叠为行内 1 行轻状态胶囊；出现 warn / bad 时自动展开，用户手动点击后尊重本次开关
-  const [assistManualOpen, setAssistManualOpen] = useState<boolean | null>(null);
-  const prevAssistAbnormal = useRef<boolean>(assistHealth.abnormal);
+  // 全正常或主动关闭（none / not_enabled）默认收成行内 1 行胶囊；出现超时、出错或需处理未调用异常时自动展开，异常集合变化时重置手动收起
+  const [assistFold, setAssistFold] = useState<AssistFoldState>(() =>
+    syncAssistFoldState(INITIAL_ASSIST_FOLD, assistHealth.abnormalKey),
+  );
   useEffect(() => {
-    if (prevAssistAbnormal.current !== assistHealth.abnormal) {
-      setAssistManualOpen(null);
-      prevAssistAbnormal.current = assistHealth.abnormal;
-    }
-  }, [assistHealth.abnormal]);
-  const assistOpen: boolean = assistHealth.hasLines && (assistManualOpen ?? assistHealth.abnormal);
+    setAssistFold((prev: AssistFoldState) => syncAssistFoldState(prev, assistHealth.abnormalKey));
+  }, [assistHealth.abnormalKey]);
+  const assistOpen: boolean = assistHealth.hasLines && isAssistFoldOpen(assistFold, assistHealth.abnormalKey);
+
+  // 站内搜索或外链直达 #worker-failover 时定位到整个「受限自动备用」分区，保证标题与规则说明不被滚出视口
+  useEffect(() => {
+    if (hash !== '#worker-failover' || !failoverSecRef.current) return;
+    const reduced: boolean = typeof window !== 'undefined' && (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+    failoverSecRef.current.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+  }, [hash]);
 
   const isProxyExt = (s: SettingsExtensionSection): boolean =>
     s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && !!hasProxy);
@@ -110,6 +126,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
   const hasProxyExts: boolean = (p.extensions ?? []).some(isProxyExt);
   const hasBackup: boolean = Boolean(p.backup && p.backup.rows.length > 0);
   const hasFailoverSec: boolean = hasBackup || Boolean(p.worker_failover);
+  const backupTitle: string = p.backup?.title || '管家与负责人备用';
 
   return (
     <>
@@ -140,7 +157,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
                         className={`assist-health-btn ui-hit ${assistHealth.tone}`}
                         aria-expanded={assistOpen}
                         data-testid="assist-health-toggle"
-                        onClick={() => setAssistManualOpen(!assistOpen)}
+                        onClick={() => setAssistFold((prev: AssistFoldState) => toggleAssistFoldState(prev, assistHealth.abnormalKey))}
                       >
                         <i className="dot" aria-hidden="true" />
                         <span className="assist-health-lbl">{assistHealth.label}</span>
@@ -165,21 +182,21 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
       </section>
 
       {hasFailoverSec ? (
-        <section className="st-sec" data-testid="settings-model-failover">
+        <section className="st-sec" id="worker-failover" ref={failoverSecRef} data-testid="settings-model-failover">
           <div className="st-sec-head">
             <h3 className="st-h">受限自动备用</h3>
-            {p.worker_failover ? <WorkerFailoverInfoPopover /> : null}
+            {p.worker_failover ? <WorkerFailoverInfoPopover note={p.worker_failover.note} backupTitle={backupTitle} /> : null}
           </div>
           <div className="st-list st-card">
             {hasBackup && p.backup ? (
               <>
                 <Item
-                  label="管家与负责人备用"
+                  label={backupTitle}
                   hint={p.backup.note}
-                  desc="撞限流或额度见底时自动切用"
+                  desc="撞限流或额度用完时自动切用"
                 >
                   <ModelPicker
-                    title="管家与负责人备用模型"
+                    title={backupTitle}
                     rows={p.backup.rows}
                     layout={BACKUP_LAYOUT}
                     ops={ops}

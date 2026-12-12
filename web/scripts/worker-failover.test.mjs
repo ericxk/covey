@@ -352,8 +352,8 @@ test('话题切回刷新收敛、opTrack 与 Conversation 去噪及设置搜索�
       more_note: '',
       locked: '',
       worker_failover: {
-        title: '干活话题备用池',
-        note: '默认关闭，普通话题受限时自动换用备用模型',
+        title: '普通话题自动备用',
+        note: '默认关。开启后，普通话题受限时按规则自动换用备用模型。',
         enabled: true,
         on_refusal: false,
         rules: [{ from: { harness: 'claude', model: '', label: 'Claude Code' }, to: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）' } }],
@@ -416,15 +416,20 @@ test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守
   // 方案 A 两分区渐进收拢与减负守卫：默认模型 + 受限自动备用、辅助健康折叠、Base UI Popover 规则说明、关态收起与旧规则轻提示
   assert.match(configSrc, /<h3 className="st-h">默认模型<\/h3>/u);
   assert.match(configSrc, /<h3 className="st-h">受限自动备用<\/h3>/u);
-  assert.match(configSrc, /<WorkerFailoverInfoPopover \/>/u);
+  assert.match(configSrc, /<WorkerFailoverInfoPopover note=\{p\.worker_failover\.note\} backupTitle=\{backupTitle\} \/>/u);
   assert.match(configSrc, /assistHealthSummary\(/u);
   assert.match(configSrc, /<Collapsible open=\{assistOpen\}>/u);
+  assert.match(configSrc, /id="worker-failover"/u);
+  assert.match(configSrc, /useLocation\(\)/u);
   assert.equal(cardSrc.includes('className="st-lead"'), false, '顶部 3 行说明书墙应已移除');
+  assert.equal(cardSrc.includes('随时可手动一键切用'), false, '规则说明不应写成随时可手动一键切用');
+  assert.equal(cardSrc.includes('停住卡'), false, '文案统一为失败卡，不混用停住卡');
+  assert.equal(cardSrc.includes('id="worker-failover"'), false, '锚点应挂在整分区 section 上');
+  assert.equal(cardSrc.includes('hashchange'), false, '改用 react-router useLocation().hash');
   assert.match(cardSrc, /<Popover>/u);
   assert.match(cardSrc, /<span>规则说明<\/span>/u);
   assert.match(cardSrc, /<Collapsible open=\{shownEnabled\}>/u);
   assert.match(cardSrc, /已存 \$\{rules\.length\} 条规则，开启后生效/u);
-  assert.match(cardSrc, /id="worker-failover"/u);
 
   // 样式层、零裸色、左侧 2px 引导线、分屏现用模型优先展示与手机 390 44px 触控热区守卫
   assert.match(css, /@layer ui/u);

@@ -841,7 +841,7 @@ def _apply_retire_settings(state_dir: Path, found: dict) -> tuple[int, list[str]
                             "old_harness": old,
                             "new_harness": "",
                             "action": action,
-                            "message": f"备用调度模型原指向已停用或退役引擎 {old}，已自动关闭备用切换，可按需重新配置。",
+                            "message": f"管家与负责人备用原指向已停用或退役引擎 {old}，已自动关闭备用切换，可按需重新配置。",
                         })
                 if changed_main:
                     write_json(main_path, data, ensure_ascii=False, indent=1)

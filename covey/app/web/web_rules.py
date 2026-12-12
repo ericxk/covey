@@ -35,7 +35,7 @@ from covey.core.workspaces import config_path
 
 BUTLER, TOPIC = 'main', 'topic'  # The scopes of a row (ROW_CHANGES): the butler's own and the leads', a new topic's or bot-wide.
 ASSIST_SCOPE = 'assist'  # The scope of 辅助模型's 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
-BACKUP_SCOPE = 'backup'  # The scope of 备用调度模型's Harness, 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
+BACKUP_SCOPE = 'backup'  # The scope of 管家与负责人备用's Harness, 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
 # Said on the page once a setting was saved (docs/ui.md 5.2: 保存后用一句灰字回执), by the scope of the row (ROW_CHANGES).
 SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。'}
 SAVED_NOTE = '已保存。'  # A workspace's 用途 (``notes``), and a row whose scope says nothing more.
@@ -53,7 +53,7 @@ WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和负责人下一�
 WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和负责人手上这一轮做完后换，各开新会话'
 WHEN_ASSIST = '辅助模型下一次调用起生效'
 WHEN_BACKUP = '立即生效，仅管家和负责人主力模型撞额度或持续限流时启用'
-SAVED_BACKUP = '已保存：备用调度模型已更新，仅在管家和负责人主力模型受限时启用。'
+SAVED_BACKUP = '已保存：管家与负责人备用已更新，仅在管家和负责人主力模型受限时启用。'
 # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py), a lead's too
 # with COVEY_PROJECTS=1; a turn on another Harness has none.
 WHEN_SUBAGENTS = '用 Claude Code 的话题和管家下一轮起生效'

@@ -1323,7 +1323,7 @@ class WebSettings:
         return {"on": True, "rows": rows_of(own)}
 
     def backup(self, ctx, settings, choices) -> dict:
-        """配置's 备用调度模型 (optional failover model for butler and project leads) plus active failover status."""
+        """配置's 管家与负责人备用 (optional failover model for butler and project leads) plus active failover status."""
         status = None
         if core_failover.path(ctx.state_dir).exists():
             apps = self.apps()
@@ -1335,14 +1335,14 @@ class WebSettings:
             )
         own = settings_rows.backup_setting_list(settings, choices, LIMIT)
         return {
-            "title": "备用调度模型",
+            "title": settings_rows.BACKUP_TITLE,
             "note": settings_rows.BACKUP_NOTE,
             "rows": rows_of(own),
             **({"status": status} if status is not None else {}),
         }
 
     def worker_failover(self, ctx, settings) -> dict:
-        """配置's 干活话题备用池 (core/butler_settings.py WorkerFailover; docs/web.md): its two switches (``enabled``,
+        """配置's 普通话题自动备用 (core/butler_settings.py WorkerFailover; docs/web.md): its two switches (``enabled``,
         ``on_refusal``), its ``rules`` ({from, to}, each side with the ``label`` cards name it by), at most ``max_rules``, the
         row ``kinds`` that change them and 切回原模型, and the routes ``resting`` now (core/worker_failover.py rest). The page
         picks the models from ``model_catalog``."""
