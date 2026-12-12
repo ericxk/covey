@@ -245,7 +245,7 @@ export function imAssistShape(payload: Record<string, unknown>, topicKey: string
   return out;
 }
 
-/** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
+/** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试、用备用模型接着做）：
  * 要 topic_key、不带 project_key，payload 只有 job_id（任务号，数字或数字串）和 action。能不能做由 Covey 按记录定，这里只挡形状不对的。
  * 对就返回规整后的任务号，不对返回原因（400 的消息） */
 export function recoverShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { job_id: string } | { error: string } {

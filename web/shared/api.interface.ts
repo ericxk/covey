@@ -1070,14 +1070,22 @@ export interface TurnAnswer {
 }
 export const FAILURE_ACTIONS = ['continue', 'retry', 'diagnose', 'split', 'switch_model'] as const;
 export type FailureAction = (typeof FAILURE_ACTIONS)[number];
-/** v33：网页发 recover 操作能做的（和任务卡上同名按钮是同一个调用）；stop_auto_retry 只在排着自动重试时有 */
-export const RECOVER_ACTIONS = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry'] as const;
+/** v33：网页发 recover 操作能做的（和任务卡上同名按钮是同一个调用）；stop_auto_retry 只在排着自动重试时有；backup 用于干活话题备用池一跳切备 */
+export const RECOVER_ACTIONS = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry', 'backup'] as const;
 export type RecoverAction = (typeof RECOVER_ACTIONS)[number];
 /** 一颗按钮在网页上怎么做（failure.how）：recover 发 recover 操作、switch 打开同页的换配置、settings 跳网页设置「模型」页（管家模型）、feishu 只有飞书能做 */
 export const FAILURE_HOWS = ['recover', 'switch', 'settings', 'feishu'] as const;
 export type FailureHow = (typeof FAILURE_HOWS)[number];
-/** 按钮的 key：没成功的一轮能做的，加上排着自动重试时的“停止自动重试” */
-export type FailureButton = FailureAction | 'stop_auto_retry';
+/** 按钮的 key：没成功的一轮能做的，加上排着自动重试时的“停止自动重试”与干活话题备用池的“用备用模型接着做” */
+export type FailureButton = FailureAction | 'stop_auto_retry' | 'backup';
+/** 干活话题备用池给这一轮的一跳切备建议（不进 failure.actions，旧网页不会多画按钮） */
+export interface TurnFailureBackup {
+  harness: string;
+  model: string;
+  effort: string;
+  label: string;
+  action: 'backup';
+}
 /** v33：排好的自动重试（只在排着时有）：几点重试（秒）、第几次、一共几次（限流那条有进展就重新数，为 null）、为什么、现在就跑它的是哪个 action */
 export interface TurnAutoRetry {
   state: 'pending';
@@ -1097,6 +1105,8 @@ export interface TurnFailure {
   how?: Partial<Record<FailureButton, FailureHow>>;
   /** v33：排着的自动重试；有它时只画“现在重试”“停止自动重试”和 actions 里别的，不另画 continue/retry */
   auto_retry?: TurnAutoRetry;
+  /** 干活话题备用池一跳切备建议：有它时将“用备用模型接着做”作为主按钮，发 recover {job_id, action: 'backup'} */
+  backup?: TurnFailureBackup;
 }
 /** v33：recover 操作的 payload（topic_key 是那一轮所在的话题、管家或负责人） */
 export interface RecoverPayload {
@@ -1530,6 +1540,25 @@ export interface DeliveryState {
   commits_more?: number;
 }
 
+/** 干活话题切备状态里的一侧模型路由 */
+export interface TopicWorkerFailoverRoute {
+  harness: string;
+  model: string;
+  effort?: string;
+  label: string;
+}
+
+/** 话题条目上的干活话题备用池激活态：话题当前在用备用模型时才带，切回或换配置后清除 */
+export interface TopicWorkerFailover {
+  from: TopicWorkerFailoverRoute;
+  to: TopicWorkerFailoverRoute;
+  reason: string;
+  reason_words: string;
+  auto: boolean;
+  at: number | null;
+  job_id: number | string | null;
+}
+
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
@@ -1576,6 +1605,8 @@ export interface SnapshotTopic {
   view?: TopicView;
   /** 结果收件箱的层和交付走到哪了（只有普通话题，有才带；shared/deliveries.ts 的 deliveryStateOf 整形） */
   delivery_state?: DeliveryState;
+  /** 干活话题当前已切到备用模型（切回或换过别的配置后消失），供话题顶栏黄条与一键切回使用 */
+  worker_failover?: TopicWorkerFailover;
   /** v13：成员话题什么时候进的专项（秒）。专项报告只算它进来以后结束的轮次，和专项卡的 token 同一个口径；没有就从专项开始算 */
   joined_at?: number;
   /** v20：话题现在的配置（只有 kind=topic、Covey 读得到模型目录时才有）。有它且设置里有 launch 时，输入框下的配置栏能点开换配置。
@@ -2379,6 +2410,41 @@ export interface SettingsAutonomy {
   rows: SettingsRow[];
 }
 
+/** 干活话题备用池单条规则（from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */
+export interface WorkerFailoverRule {
+  from: { harness: string; model: string; label?: string };
+  to: { harness: string; model: string; effort: string; label?: string };
+}
+
+/** 干活话题备用池当前冷却中的线路 */
+export interface WorkerFailoverResting {
+  harness: string;
+  model: string;
+  label: string;
+  code: string;
+  until: number;
+}
+
+/** 干活话题备用池写操作使用的 settings row kind */
+export interface WorkerFailoverKinds {
+  enabled: string;
+  on_refusal: string;
+  rules: string;
+  restore: string;
+}
+
+/** 设置页「模型」页签的干活话题备用池配置（默认关闭，普通话题按错因切备） */
+export interface SettingsWorkerFailover {
+  title: string;
+  note?: string;
+  enabled: boolean;
+  on_refusal: boolean;
+  rules: WorkerFailoverRule[];
+  max_rules: number;
+  kinds: WorkerFailoverKinds;
+  resting: WorkerFailoverResting[];
+}
+
 export interface SettingsConfigPage {
   summary: string;
   topic: SettingsConfigTopic;
@@ -2411,6 +2477,8 @@ export interface SettingsConfigPage {
   night_auto_advance?: SettingsRow & { minutes?: number; window?: string };
   /** 三档托管模式（严格手动 / 夜间托管 / 忙碌托管）与忙碌等待、单话题上限三行设置 */
   autonomy?: SettingsAutonomy;
+  /** 干活话题备用池（普通话题限流、额度用完、上游连续出错或安全拒答时的备用模型规则与冷却状态） */
+  worker_failover?: SettingsWorkerFailover;
   /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
   model_catalog?: ModelCatalogHarness[];
 }

@@ -178,20 +178,24 @@ test('网页不再替按钮发话：topicText 没有 ACTION_SAY，页面代码�
   assert.match(readFileSync(join(CV, 'RecoverBits.tsx'), 'utf8'), /openSwitch\(topicKey\)/u);
 });
 
-test('服务端：failure 放行 labels、how、auto_retry，只留认得的；不在排着的自动重试不带', () => {
+test('服务端：failure 放行 labels、how、auto_retry、backup，只留认得的；不在排着的自动重试与缺字段的 backup 不带', () => {
   const f = V.failureOf({
     title: '限流了', detail: 'HTTP 429', actions: ['retry', 'diagnose', 'nope'],
     labels: { retry: '现在重试', diagnose: '看原因', stop_auto_retry: '停止自动重试', bogus: 'x' },
     how: { retry: 'recover', diagnose: 'recover', stop_auto_retry: 'recover', switch_model: 'teleport' },
     auto_retry: { state: 'pending', at: 1800000600.4, attempt: 2, total: 5, kind: 'rate_limited', now: 'retry', extra: 1 },
+    backup: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）', action: 'backup', extra: 1 },
   });
   assert.deepEqual(f, {
     title: '限流了', detail: 'HTTP 429', actions: ['retry', 'diagnose'],
     labels: { retry: '现在重试', diagnose: '看原因', stop_auto_retry: '停止自动重试' },
     how: { retry: 'recover', diagnose: 'recover', stop_auto_retry: 'recover' },
     auto_retry: { state: 'pending', at: 1800000600.4, attempt: 2, total: 5, kind: 'rate_limited', now: 'retry' },
+    backup: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）', action: 'backup' },
   });
   assert.equal('auto_retry' in V.failureOf({ title: 'x', actions: [], auto_retry: { state: 'cancelled' } }), false);
+  assert.equal('backup' in V.failureOf({ title: 'x', actions: [], backup: { harness: 'agy', model: '', action: 'backup' } }), false);
+  assert.equal('backup' in V.failureOf({ title: 'x', actions: [], backup: { harness: 'agy', model: 'm', action: 'retry' } }), false);
   // 旧 Covey（v32 及以前）只推 title、detail、actions：照旧
   assert.deepEqual(V.failureOf({ title: '没做完', actions: ['continue'] }), { title: '没做完', actions: ['continue'] });
 });
@@ -203,16 +207,60 @@ test('服务端：进度放行 slow_step 和 command（在等命令跑完、这�
   assert.deepEqual(V.progressOf({ phase: 'x', slow_step: { number: 'a' }, command: 'no' }), { phase: 'x', slow_step: null });
 });
 
-test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key、payload 只有 job_id 和 action）', () => {
+test('服务端：recover 是认得的操作，形状照 docs/web.md（topic_key、payload 只有 job_id 和 action，含 backup 一跳切备）', () => {
   assert.ok(OUTBOX_KINDS.includes('recover'));
-  assert.deepEqual([...RECOVER_ACTIONS], ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry']);
+  assert.deepEqual([...RECOVER_ACTIONS], ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry', 'backup']);
   assert.deepEqual(C.recoverShape({ job_id: 22, action: 'continue' }, 't1', ''), { job_id: '22' });
   assert.deepEqual(C.recoverShape({ job_id: '23', action: 'stop_auto_retry' }, 't1', ''), { job_id: '23' });
+  assert.deepEqual(C.recoverShape({ job_id: 24, action: 'backup' }, 't1', ''), { job_id: '24' });
+  assert.deepEqual(C.recoverShape({ job_id: '25', action: 'backup' }, 't1', ''), { job_id: '25' });
   assert.match(C.recoverShape({ job_id: '1', action: 'continue' }, '', '').error, /topic_key/u);
   assert.match(C.recoverShape({ job_id: '1', action: 'continue' }, 't1', 'p1').error, /project_key/u);
   assert.match(C.recoverShape({ job_id: 'x', action: 'continue' }, 't1', '').error, /job_id/u);
   assert.match(C.recoverShape({ job_id: '1', action: 'switch_model' }, 't1', '').error, /action/u);
   assert.match(C.recoverShape({ job_id: '1', action: 'retry', text: '继续' }, 't1', '').error, /只有/u);
+});
+
+test('干活话题备用池一跳按钮：turn.failure.backup 存在时「用备用模型接着做」占主按钮，原重试降为次按钮', () => {
+  const f = {
+    title: '这一轮被上游安全策略拦住了',
+    actions: ['continue', 'retry', 'diagnose', 'switch_model'],
+    labels: { continue: '检查并继续', retry: '现在重试', diagnose: '看原因', switch_model: '换个模型' },
+    how: { continue: 'recover', retry: 'recover', diagnose: 'recover', switch_model: 'switch' },
+    backup: { harness: 'agy', model: 'gemini-4-neon', effort: 'high', label: 'Antigravity · Gemini 4 Neon（high）', action: 'backup' },
+  };
+  const plan = R.recoverPlan(f, { canSwitch: true });
+  assert.deepEqual(keys(plan), [
+    ['backup', '用备用模型接着做', 'recover', true],
+    ['continue', '检查并继续', 'recover', false],
+    ['retry', '现在重试', 'recover', false],
+    ['diagnose', '看原因', 'recover', false],
+    ['switch_model', '换个模型', 'switch', false],
+  ]);
+  assert.equal(plan.backup?.model, 'gemini-4-neon');
+  assert.deepEqual(R.recoverPayload('24', 'backup'), { job_id: '24', action: 'backup' });
+  assert.deepEqual(R.resolveRecoverAction(plan.buttons[0], { jobId: '24', hasOnSwitch: true }), {
+    kind: 'recover',
+    payload: { job_id: '24', action: 'backup' },
+  });
+  // 排着自动重试时同样把 backup 置顶为主按钮，其余按钮降为次按钮
+  const withAuto = {
+    ...f,
+    auto_retry: { state: 'pending', at: 1_800_000_600, attempt: 1, total: 5, kind: 'rate_limited', now: 'retry' },
+  };
+  const autoPlan = R.recoverPlan(withAuto, { canSwitch: true });
+  assert.deepEqual(keys(autoPlan), [
+    ['backup', '用备用模型接着做', 'recover', true],
+    ['retry', '现在重试', 'recover', false],
+    ['stop_auto_retry', '停止自动重试', 'recover', false],
+    ['diagnose', '看原因', 'recover', false],
+    ['switch_model', '换个模型', 'switch', false],
+  ]);
+  // 手机看板折叠模式只露 backup 主按钮
+  const folded = R.foldButtons(plan.buttons);
+  assert.equal(folded.main?.key, 'backup');
+  assert.equal(folded.main?.primary, true);
+  assert.deepEqual(folded.rest.map((b) => b.key), ['continue', 'retry', 'diagnose', 'switch_model']);
 });
 
 test('手机看板的停住卡只露一颗：主按钮（检查并继续）露在外面，其余收进「更多」；排着自动重试时露现在重试', () => {

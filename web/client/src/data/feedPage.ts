@@ -377,6 +377,7 @@ interface HydratableTopic {
   queued_total?: unknown;
   progress?: unknown;
   latest_failure?: unknown;
+  worker_failover?: unknown;
   gist?: HydratableGist;
 }
 
@@ -408,9 +409,10 @@ export function withTurnsConfig<T extends HydratableTopic>(
   const needQueuedTotal: boolean = t.queued_total === undefined && full.queued_total !== undefined;
   const needProgress: boolean = t.progress === undefined && full.progress !== undefined;
   const needFailure: boolean = t.latest_failure === undefined && full.latest_failure !== undefined;
+  const needFailover: boolean = t.worker_failover === undefined && full.worker_failover !== undefined;
   const needGist: boolean = needFullGist(t.gist, full.gist);
   if (!needConfig && !needSession && !needRepos && !needActions && !needContext
-    && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needGist) return t;
+    && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needFailover && !needGist) return t;
   return {
     ...t,
     ...(needConfig ? { config: full.config } : {}),
@@ -422,6 +424,7 @@ export function withTurnsConfig<T extends HydratableTopic>(
     ...(needQueuedTotal ? { queued_total: full.queued_total } : {}),
     ...(needProgress ? { progress: full.progress } : {}),
     ...(needFailure ? { latest_failure: full.latest_failure } : {}),
+    ...(needFailover ? { worker_failover: full.worker_failover } : {}),
     ...(needGist ? { gist: full.gist } : {}),
   } as T;
 }

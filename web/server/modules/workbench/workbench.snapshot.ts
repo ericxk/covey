@@ -60,7 +60,7 @@ import {
 } from './workbench.room-read';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf, workerFailoverOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
@@ -136,6 +136,8 @@ interface SnapTopicRow {
   note_meta?: unknown;
   /** 结果收件箱的层和交付走到哪了（普通话题，Covey 推了才有） */
   delivery_state?: unknown;
+  /** 干活话题当前已切到备用模型（普通话题，Covey 推了才有） */
+  worker_failover?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -261,7 +263,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -373,6 +375,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     // 结果收件箱的层（待拍板、报错停住、已生效可用、排队上线中）和最新交付的提交走到哪了
     const delivery = deliveryStateOf(r.delivery_state);
     if (delivery) out.delivery_state = delivery;
+    // 干活话题当前是否已切到备用模型
+    const workerFailover = workerFailoverOf(r.worker_failover);
+    if (workerFailover) out.worker_failover = workerFailover;
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');

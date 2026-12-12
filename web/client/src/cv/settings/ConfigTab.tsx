@@ -25,6 +25,7 @@ import {
 import { ModelPicker } from './ModelPicker';
 import { ExtensionCard } from './ExtensionCard';
 import { BackupActiveBanner } from '../SchedulerBackupBar';
+import { WorkerFailoverCard } from './WorkerFailoverCard';
 
 /** 辅助模型最近一次：分流、整理专项、自动记记忆各一行，结果、耗时、时间；用了谁放在提示里 */
 const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
@@ -126,6 +127,14 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
           </>
         ) : null}
       </div>
+      {p.worker_failover ? (
+        <WorkerFailoverCard
+          wf={p.worker_failover}
+          catalog={p.model_catalog ?? []}
+          ops={ops}
+          now={now}
+        />
+      ) : null}
       {configExts.map((s: SettingsExtensionSection) => <ExtensionCard key={s.key} s={s} ops={ops} />)}
       {hasProxy || hasProxyExts ? (
         <p className="st-note">

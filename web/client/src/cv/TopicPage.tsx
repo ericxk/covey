@@ -53,6 +53,7 @@ import { ArchiveFetch, fetchFromChat, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
+import { WorkerFailoverBar } from './WorkerFailoverBar';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 import { TopicHeadMore } from './TopicHeadMore';
@@ -880,6 +881,7 @@ const TopicPage: React.FC = () => {
           browserControl={browserSession?.control ?? null}
           onOpenBrowser={browserSession ? openTopicBrowser : undefined}
         />
+        <WorkerFailoverBar topicKey={key} failover={t?.worker_failover} />
         <OwnerSendTopicBanner topic={t} />
         {browserSession?.control === 'need_human' ? (
           <div className="bt-chat-echo" role="status" data-testid="chat-handoff-card">

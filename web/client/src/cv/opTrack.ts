@@ -156,6 +156,14 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
     if (body.payload?.kind === 'bridge_main_backup_restore') {
       return { all: [{ t: 'settings' }, { t: 'snapshot' }], follow: [] };
     }
+    if (body.payload?.kind === 'bridge_worker_backup_restore') {
+      const targetKey: string = bodyOf(body.payload, 'option');
+      const topicPulls: Pull[] = targetKey ? [{ t: 'turns', key: targetKey }] : [];
+      return {
+        all: [...topicPulls, { t: 'snapshot' }, { t: 'settings' }],
+        follow: [...topicPulls, { t: 'snapshot' }],
+      };
+    }
     return { all: [{ t: 'settings' }], follow: [] };
   }
   if (kind === 'memory_edit') return { all: [{ t: 'memory' }], follow: [] };
@@ -382,6 +390,16 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
         if (action === 'pick') return !hit || hit.state !== 'choose';
         if (action === 'send') return !hit || (hit.state !== 'drafted' && hit.state !== 'unsent' && hit.state !== 'waiting' && hit.state !== 'failed');
         return true;
+      };
+    }
+    case 'settings': {
+      if (p?.kind !== 'bridge_worker_backup_restore') return null;
+      const key: string = bodyOf(p, 'option');
+      if (!key) return null;
+      return (v: View): boolean => {
+        if (v.turns && v.turns.topic.key === key) return !v.turns.topic.worker_failover;
+        const t = v.snap?.topics.find((x) => x.key === key);
+        return !!v.snap && (!t || !t.worker_failover);
       };
     }
     default:

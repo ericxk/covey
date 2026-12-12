@@ -64,9 +64,12 @@ import {
   type TopicStarter,
   type TopicSlowStep,
   type TopicView,
+  type TopicWorkerFailover,
+  type TopicWorkerFailoverRoute,
   type TurnAnswer,
   type TurnAutoRetry,
   type TurnFailure,
+  type TurnFailureBackup,
   type TurnProgressNote,
   type TurnQuote,
   type TurnWake,
@@ -541,7 +544,56 @@ export function failureOf(v: unknown): TurnFailure | undefined {
   if (Object.keys(how).length) out.how = how;
   const auto: TurnAutoRetry | undefined = autoRetryOf(d.auto_retry);
   if (auto) out.auto_retry = auto;
+  const backup: TurnFailureBackup | undefined = failureBackupOf(d.backup);
+  if (backup) out.backup = backup;
   return out;
+}
+
+/** 干活话题备用池给这一轮的一跳切备建议：必须包含 harness、model 与 action='backup'，否则当没有 */
+function failureBackupOf(v: unknown): TurnFailureBackup | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const harness: string = str(d.harness).trim();
+  const model: string = str(d.model).trim();
+  if (!harness || !model || d.action !== 'backup') return undefined;
+  const effort: string = str(d.effort).trim();
+  const label: string = clip(d.label, 120) || `${harness} · ${model}`;
+  return { harness, model, effort, label, action: 'backup' };
+}
+
+function workerFailoverRouteOf(v: unknown): TopicWorkerFailoverRoute | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const harness: string = str(d.harness).trim();
+  if (!harness) return undefined;
+  const model: string = str(d.model).trim();
+  const effort: string = str(d.effort).trim();
+  const label: string = clip(d.label, 120) || (model ? `${harness} · ${model}` : harness);
+  return { harness, model, ...(effort ? { effort } : {}), label };
+}
+
+/** 话题条目上的干活话题备用池激活态：切回或换配置后为空，形状不对就当没有 */
+export function workerFailoverOf(v: unknown): TopicWorkerFailover | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const from: TopicWorkerFailoverRoute | undefined = workerFailoverRouteOf(d.from);
+  const to: TopicWorkerFailoverRoute | undefined = workerFailoverRouteOf(d.to);
+  if (!from || !to) return undefined;
+  const rawJob: unknown = d.job_id;
+  const jobId: number | string | null = typeof rawJob === 'number' && Number.isInteger(rawJob) && rawJob > 0
+    ? rawJob
+    : /^\d{1,12}$/u.test(str(rawJob).trim())
+      ? str(rawJob).trim()
+      : null;
+  return {
+    from,
+    to,
+    reason: clip(d.reason, 40),
+    reason_words: clip(d.reason_words, 40),
+    auto: d.auto === true,
+    at: moment(d.at),
+    job_id: jobId,
+  };
 }
 
 

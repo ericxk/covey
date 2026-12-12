@@ -4,7 +4,7 @@
  *   switch 打开同页的换配置，settings 跳到网页设置「模型」页（管家的换个模型），feishu 留给其它只有飞书能做的动作；
  * - 排着自动重试时只给“现在重试”“停止自动重试”和别的，都不做主按钮，免得和排好的那次并排再开一轮。
  * 纯函数，单测在 scripts/recover.test.mjs。 */
-import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure, RecoverPayload } from '@shared/api.interface';
+import type { FailureAction, FailureButton, FailureHow, RecoverAction, TurnAutoRetry, TurnFailure, TurnFailureBackup, RecoverPayload } from '@shared/api.interface';
 import { MODEL_SETTINGS_TO } from './failedSay';
 
 /** 按钮的默认叫法（covey core/failure.py LABELS，docs/ui.md 第 6 节）：旧数据没有 labels 时用 */
@@ -15,20 +15,23 @@ const BUTTON_LABEL: Record<FailureButton, string> = {
   split: '拆小再试',
   switch_model: '换个模型',
   stop_auto_retry: '停止自动重试',
+  backup: '用备用模型接着做',
 };
 
 export interface RecoverButton {
   key: FailureButton;
   label: string;
   how: FailureHow;
-  /** 实心靛色的主按钮；一块最多一个，排着自动重试时没有 */
+  /** 实心主按钮；一块最多一个；有备用池一跳建议时归 backup，否则排着自动重试时没有 */
   primary: boolean;
 }
 
 export interface RecoverPlan {
   buttons: RecoverButton[];
-  /** 排着的自动重试（有它时上面没有主按钮） */
+  /** 排着的自动重试（没有 backup 时上面没有主按钮） */
   auto: TurnAutoRetry | null;
+  /** 干活话题备用池给这一轮的一跳切备建议（有它时将 backup 排在最前作为主按钮） */
+  backup: TurnFailureBackup | null;
 }
 
 /** 换个模型在网页上怎么做：普通话题走同页换配置，管家走网页设置「模型」页 */
@@ -38,7 +41,7 @@ interface PlanContext {
   isButler?: boolean;
 }
 
-const RECOVERS: readonly string[] = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry'];
+const RECOVERS: readonly string[] = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry', 'backup'];
 const isRecoverAction = (k: string): k is RecoverAction => RECOVERS.includes(k);
 
 /** 这一颗怎么做：Covey 说了算（failure.how）；管家的换个模型兼容旧数据 how='feishu' 或缺省 how，统一去网页设置「模型」页；
@@ -58,6 +61,7 @@ const labelOf = (f: TurnFailure, key: FailureButton): string => f.labels?.[key] 
 /** 画哪几颗、谁是主按钮。actions 为空就是现在没有能点的（Covey 故意不给：换旧模型重试、重启后的自动接着做已经排好），不补「检查并继续」 */
 export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {
   const auto: TurnAutoRetry | null = f.auto_retry?.state === 'pending' ? f.auto_retry : null;
+  const backup: TurnFailureBackup | null = f.backup?.action === 'backup' && f.backup.harness && f.backup.model ? f.backup : null;
   const keys: FailureButton[] = auto
     ? [...(auto.now ? [auto.now] : []), 'stop_auto_retry', ...f.actions.filter((a: FailureAction) => a !== 'continue' && a !== 'retry')]
     : [...f.actions];
@@ -69,12 +73,19 @@ export function recoverPlan(f: TurnFailure, ctx: PlanContext): RecoverPlan {
     const label: string = auto && key === auto.now ? (f.labels?.[key] && key !== 'continue' ? f.labels[key] as string : BUTTON_LABEL.retry) : labelOf(f, key);
     buttons.push({ key, label, how: howOf(f, key, ctx), primary: false });
   }
-  // 一块最多一个主按钮：第一颗接着做的（检查并继续、现在重试、重新投递结果）；排着自动重试时一个都没有
-  if (!auto) {
+  // 一块最多一个主按钮：有干活话题备用池建议时「用备用模型接着做」占主按钮，原有重试降为次按钮；否则照旧取第一颗接着做的
+  if (backup) {
+    buttons.unshift({
+      key: 'backup',
+      label: f.labels?.backup || BUTTON_LABEL.backup,
+      how: 'recover',
+      primary: true,
+    });
+  } else if (!auto) {
     const main: RecoverButton | undefined = buttons.find((b: RecoverButton) => b.key === 'continue' || b.key === 'retry') ?? buttons[0];
     if (main) main.primary = true;
   }
-  return { buttons, auto };
+  return { buttons, auto, backup };
 }
 
 /** 手机看板的停住卡只露一颗（fold）：有主按钮露主按钮，排着自动重试（没有主按钮）时露第一颗（现在重试）；其余收进「更多」 */

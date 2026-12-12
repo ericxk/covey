@@ -1,9 +1,10 @@
 import React, { useState, useSyncExternalStore } from 'react';
-import { ChevronDown, RotateCcw } from 'lucide-react';
+import { ArrowRightLeft, ChevronDown, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
 import type { FailureButton, SnapshotTopic, TurnFailure } from '@shared/api.interface';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { boardOn } from './lib';
+import { formatModelSentence } from './modelName';
 import { usePaneNavigate } from './PaneContext';
 import { useTick } from './ui';
 import { autoRetryWords, foldButtons, recoverPayload, recoverPlan, resolveRecoverAction, type RecoverButton, type RecoverPlan } from './recover';
@@ -13,6 +14,7 @@ import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { openSwitch } from './switchOpen';
 import { Sheet } from './m/Sheet';
 import './recover.css';
+import './worker-failover.css';
 import './m/board-settings.css';
 
 /* 点过的那一颗的回执记在这一页里（内存，不存本机）：点了检查并继续，新的一轮一开，停住的那一轮就不再给按钮，回执还留在它下面 */
@@ -146,7 +148,17 @@ export const RecoverActions: React.FC<{
   };
   const shown: RecoverButton[] = plan.buttons.filter((b: RecoverButton) => b.how !== 'recover' || !!recoverPayload(jobId, b.key) || !!noJob);
   const autoLine: string = plan.auto ? autoRetryWords(plan.auto, now, failure.title) : '';
-  const icon = (b: RecoverButton): React.ReactNode => (b.primary && (b.key === 'continue' || b.key === 'retry') ? <RotateCcw /> : null);
+  const backupTarget: string = plan.backup
+    ? formatModelSentence(plan.backup.label || `${plan.backup.harness} · ${plan.backup.model}`)
+    : '';
+  const backupShown: boolean = !done && Boolean(backupTarget) && shown.some((b: RecoverButton) => b.key === 'backup');
+  const icon = (b: RecoverButton): React.ReactNode => (
+    b.primary && b.key === 'backup'
+      ? <ArrowRightLeft size={13} aria-hidden="true" />
+      : b.primary && (b.key === 'continue' || b.key === 'retry')
+        ? <RotateCcw />
+        : null
+  );
   if (fold) {
     const { main, rest } = foldButtons(shown);
     return (
@@ -155,13 +167,28 @@ export const RecoverActions: React.FC<{
         {done ? null : (
           <span className="rc-btns">
             {main ? (
-              <button type="button" className={`btn${main.primary ? ' pri' : ''} rc-main`} disabled={op.busy} onClick={() => press(main)}>{icon(main)}{main.label}</button>
+              <button
+                type="button"
+                className={`btn${main.primary ? ' pri' : ''} rc-main`}
+                data-action={main.key}
+                data-testid={main.key === 'backup' ? 'recover-backup-btn' : undefined}
+                disabled={op.busy}
+                onClick={() => press(main)}
+              >
+                {icon(main)}
+                {main.label}
+              </button>
             ) : null}
             {rest.length || extra ? (
               <button type="button" className="btn rc-more" aria-haspopup="dialog" disabled={op.busy} onClick={() => setMore(true)}>更多<ChevronDown aria-hidden="true" /></button>
             ) : null}
           </span>
         )}
+        {backupShown ? (
+          <span className="rc-backup-note" data-testid="recover-backup-note">
+            将切到备用模型 {backupTarget}{/[）)]$/u.test(backupTarget) ? '' : ' '}并携带交接摘要接着做
+          </span>
+        ) : null}
         {line ? (
           <span className={`rc-said${lineBad ? ' bad' : ''}`} role={lineBad ? 'alert' : 'status'} title={lineTitle || undefined}>
             {line}
@@ -175,7 +202,7 @@ export const RecoverActions: React.FC<{
             }}
           >
             {rest.map((b: RecoverButton) => (
-              <button type="button" key={b.key} className="btn rc-srow" disabled={op.busy} onClick={() => { setMore(false); press(b); }}>{b.label}</button>
+              <button type="button" key={b.key} className="btn rc-srow" data-action={b.key} disabled={op.busy} onClick={() => { setMore(false); press(b); }}>{b.label}</button>
             ))}
             {extra}
           </div>
@@ -189,7 +216,15 @@ export const RecoverActions: React.FC<{
       {done ? null : (
         <span className="rc-btns">
           {shown.map((b: RecoverButton) => (
-            <button type="button" key={b.key} className={`btn sm${b.primary ? ' pri' : ''}`} disabled={op.busy} onClick={() => press(b)}>
+            <button
+              type="button"
+              key={b.key}
+              className={`btn sm${b.primary ? ' pri' : ''}`}
+              data-action={b.key}
+              data-testid={b.key === 'backup' ? 'recover-backup-btn' : undefined}
+              disabled={op.busy}
+              onClick={() => press(b)}
+            >
               {icon(b)}
               {b.label}
             </button>
@@ -197,6 +232,11 @@ export const RecoverActions: React.FC<{
           {extra}
         </span>
       )}
+      {backupShown ? (
+        <span className="rc-backup-note" data-testid="recover-backup-note">
+          将切到备用模型 {backupTarget}{/[）)]$/u.test(backupTarget) ? '' : ' '}并携带交接摘要接着做
+        </span>
+      ) : null}
       {line ? (
         <span className={`rc-said${lineBad ? ' bad' : ''}`} role={lineBad ? 'alert' : 'status'} title={lineTitle || undefined}>
           {line}

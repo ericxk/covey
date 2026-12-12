@@ -167,6 +167,47 @@ export function searchGroups(
     if (cfg.lead) add('lead', cfg.lead.title, 'lead', cfg.lead.note ?? '', rows(cfg.lead.rows));
     if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words, formatModelSentence(cfg.assist.words)].join(' '), rows(cfg.assist.rows));
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));
+    if (cfg.worker_failover) {
+      const wf = cfg.worker_failover;
+      const wfRules = Array.isArray(wf.rules) ? wf.rules : [];
+      const wfMax: number = wf.max_rules > 0 ? wf.max_rules : 2;
+      const ruleWords: string = wfRules
+        .map((r) => [r.from.label ?? r.from.model ?? r.from.harness, r.to.label ?? r.to.model ?? r.to.harness].filter(Boolean).join(' '))
+        .join(' ');
+      const restingWords: string = (wf.resting ?? []).map((x) => x.label || x.model || x.harness).join(' ');
+      out.push({
+        id: 'config:worker_failover',
+        tab: 'config',
+        tabLabel: cfgLabel,
+        title: wf.title || '干活话题备用池',
+        look: 'links',
+        go: '去模型',
+        note: [
+          wf.note ?? '',
+          '干活话题备用池 备用池 自动切备 限流 额度 上游出错 切回原模型 冷却 规则 安全拒答',
+          ruleWords,
+          restingWords,
+        ].join(' '),
+        items: [
+          {
+            kind: 'link',
+            key: 'wf:pool',
+            label: wf.title || '干活话题备用池',
+            value: `${wf.enabled ? '已开启' : '已关闭'} · ${wfRules.length}/${wfMax} 条规则`,
+            to: '/settings/config#worker-failover',
+            hay: norm(['干活话题备用池 备用池 切备 规则 冷却 限流 额度 上游出错 切回', wf.note ?? '', ruleWords, restingWords].join(' ')),
+          },
+          {
+            kind: 'link',
+            key: 'wf:refusal',
+            label: '遇到安全拒答自动交接',
+            value: wf.on_refusal ? '已开启' : '仅在停住卡提供一跳按钮',
+            to: '/settings/config#worker-failover',
+            hay: norm('安全拒答 拒答 自动交接 用备用模型接着做 policy refusal'),
+          },
+        ],
+      });
+    }
     // 当没有“通用”页签（旧单测仅传 config/proxy）时，托管模式与提醒仍归 config 下可搜
     const hasFallbackAutonomy: boolean = Boolean(cfg.autonomy && Array.isArray(cfg.autonomy.rows) && cfg.autonomy.rows.length > 0);
     if (!genLabel && hasFallbackAutonomy && cfg.autonomy) {
