@@ -8,15 +8,17 @@ import dataclasses
 import datetime
 import json
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from covey.app.answers import AnswerBy
 from covey.app.panels.night_auto_advance import NightAutoAdvance
 from covey.app.web import web_pairing, web_settings
 from covey.cards import settings_rows
-from covey.core import butler_settings, night_auto_advance as night, quiet_hours, web_sync
+from covey.core import butler_settings, night_auto_advance as night, quiet_hours, turn_source, web_sync
 from covey.core.butler_settings import ALL_EXCEPT, ALLOWLIST, Autonomy, Schedule, TempWindow
 from covey.core.state import write_json
 from support.world import QuestionFixture
@@ -57,9 +59,9 @@ def card(*questions, **extra):
 
 
 def went_on(at_, topic="t" * 16, by=None):
-    """One of ``topic``'s cards answered at ``at_``: by 自动推进 (``by`` None), else by ``by`` ({party, channel})."""
-    when = datetime.datetime.fromtimestamp(at_, ZONE).isoformat()
-    row = {"topic_id": topic, "status": "answered", "answered_at": when}
+    """One of ``topic``'s cards answered at ``at_`` (epoch seconds, as app/questions/questions.py submit_answer writes it): by
+    自动推进 (``by`` None), else by ``by`` (its ``answer_by``)."""
+    row = {"topic_id": topic, "status": "answered", "answered_at": float(at_)}
     if by is None:
         return {**row, "response_kind": night.KIND, "answer_by": {"party": "bridge", "channel": "auto"}}
     return {**row, "response_kind": "form", "answer_by": by}
@@ -126,6 +128,7 @@ class RollbackTest(unittest.TestCase):
         "lunch only": {},
         "workdays only": {},
         "every night": {},
+        "every night, 夜间免打扰 off": {},
         "temporary 信任 window over the nights": {},
     }
 
@@ -139,13 +142,16 @@ class RollbackTest(unittest.TestCase):
             return v2(workdays)
         if name == "every night":
             return v2(nights, lunch)
+        if name == "every night, 夜间免打扰 off":  # An older Bridge goes on in no night then, and every night once they are on.
+            return v2(nights, lunch, quiet="off")
         if name == "temporary 信任 window over the nights":
             return edited(v2(nights), MON_DAY, op="temp_start", span="4h", level="trust", confirm=True)
         return v2(nights, **self.SCENES[name])
 
     def test_the_older_fields_say_no_more_than_the_block(self):
         expected = {"paused": "manual", "only picked topics": "manual", "lunch only": "manual", "workdays only": "manual",
-                    "every night": "night", "temporary 信任 window over the nights": "busy"}
+                    "every night": "night", "every night, 夜间免打扰 off": "manual",
+                    "temporary 信任 window over the nights": "busy"}
         for name, mode in expected.items():
             with self.subTest(name):
                 settings = self.scene(name)
@@ -260,20 +266,99 @@ class FuseTest(unittest.TestCase):
         found = night.window(edited(v2(), start, op="temp_start", span=12 * 60, level="trust", confirm=True), start + 60)
         first = start + 600
         past = [went_on(first), went_on(first + 3600)]
+        stopped = "已连续自动推进 4 小时，停下来等你把关"
         self.assertEqual(night.limit(card(), found, first + 4 * 3600 - 60, past), "")
-        self.assertEqual(night.limit(card(), found, first + 4 * 3600, past), "已连续自动推进 4 小时，停下来等你把关")
-        # The owner answered one of its cards since: the hours count from the first that went on after that.
-        owner = went_on(first + 1800, by={"party": "owner", "channel": "feishu"})
-        self.assertEqual(night.limit(card(), found, first + 4 * 3600, [*past, owner]), "")
-        # A lead's answer, or another topic's card, is not the owner's word.
-        lead = went_on(first + 1800, by={"party": "lead", "channel": "lead"})
-        self.assertTrue(night.limit(card(), found, first + 4 * 3600, [*past, lead]))
+        self.assertEqual(night.limit(card(), found, first + 4 * 3600, past), stopped)
+        # An older record's ``answered_at``, an ISO time, reads the same.
+        older = [{**row, "answered_at": datetime.datetime.fromtimestamp(row["answered_at"], ZONE).isoformat()} for row in past]
+        self.assertEqual(night.limit(card(), found, first + 4 * 3600, older), stopped)
+        # The owner answered one of its cards since (his click, his message, the page, the butler on a message of his): the
+        # hours count from the first that went on after that.
+        for by in ({"party": "owner", "channel": "card"}, {"party": "owner", "channel": "message", "message_id": "om_1"},
+                   {"party": "owner", "channel": "web", "message_id": "op_1"},
+                   {"party": "butler", "channel": "tool", "message_id": "om_2"}):
+            with self.subTest(by=by):
+                self.assertEqual(night.limit(card(), found, first + 4 * 3600, [*past, went_on(first + 1800, by=by)]), "")
+        # Nobody else's answer is his word: a lead's, a topic's, the butler's on no message of his, a group member's (of no
+        # party: ``answer_by`` keeps nothing of him, ``answer_by_id`` his open_id), one that names nobody.
+        member = {"topic_id": "t" * 16, "status": "answered", "answered_at": float(first + 1800), "answer_by_id": "ou_other"}
+        for row in (went_on(first + 1800, by={"party": "lead", "channel": "tool"}),
+                    went_on(first + 1800, by={"party": "topic", "channel": "tool"}),
+                    went_on(first + 1800, by={"party": "butler", "channel": "tool"}), member,
+                    {key: value for key, value in member.items() if key != "answer_by_id"}):
+            with self.subTest(row=row):
+                self.assertEqual(night.limit(card(), found, first + 4 * 3600, [*past, row]), stopped)
         self.assertEqual(night.limit(card(topic_id="u" * 16), found, first + 4 * 3600, past), "")
+        # The window's start bounds them: a card that went on in an earlier one, the owner having only written since, does
+        # not stop the first of this one.
+        self.assertEqual(night.limit(card(), found, first, [went_on(start - 6 * 3600)]), "")
+        self.assertEqual(night.limit(card(), found, first + 4 * 3600, [went_on(start - 6 * 3600), *past]), stopped)
         self.assertEqual(night.limit(card(), found, first + 7200, [went_on(first + n) for n in range(5)]),
                          "这次忙碌托管已自动推进 5 次，停下来等你把关")
         # 标准 has no such hours.
         standard = night.window(edited(v2(), start, op="temp_start", span=12 * 60), start + 60)
         self.assertEqual(night.limit(card(), standard, first + 6 * 3600, past[:1]), "")
+
+
+class OlderPageTest(unittest.TestCase):
+    """The 托管与等待 page before contract 101 on a file with the block: what it shows and what its 托管模式 rows do are the
+    block's as the owner means them, never the fields beside it (a floor for an older Bridge)."""
+
+    def test_strict_by_hand_and_the_night_row_off_stop_whatever_is_on(self):
+        workdays = v2(schedule("workdays", "22:00", "09:00"))
+        self.assertEqual(night.legacy(workdays, MON_DAY)["autonomy_mode"], "manual")  # The floor: no weekend night...
+        self.assertEqual(night.mode(night.older_view(workdays, MON_DAY), MON_DAY), "night")  # ...not what the page shows.
+        for row, value in (("mode", night.MANUAL), ("night", 0)):
+            with self.subTest(row=row):
+                after = dataclasses.replace(workdays, **night.from_v1(workdays, row, value, MON_DAY))
+                self.assertFalse(any(each.enabled for each in after.autonomy_v2.schedules))
+                self.assertIsNone(night.window(after, TUE_NIGHT))
+                self.assertEqual(night.mode(night.older_view(after, MON_DAY), MON_DAY), night.MANUAL)
+                self.assertEqual(night.from_v1(after, row, value, MON_DAY), {})  # Again: nothing changes.
+        # 严格手动 ends a temporary window too; the night row off leaves it (as before the block).
+        busy = edited(workdays, MON_DAY, op="temp_start", span="2h")
+        self.assertEqual(night.mode(night.older_view(busy, MON_DAY), MON_DAY), night.BUSY)
+        manual = night.from_v1(busy, "mode", night.MANUAL, MON_DAY)["autonomy_v2"]
+        self.assertEqual((manual.temp_window, any(each.enabled for each in manual.schedules)), (None, False))
+        self.assertIsNotNone(night.from_v1(busy, "night", 0, MON_DAY)["autonomy_v2"].temp_window)
+
+    def test_night_holds_the_nights_and_only_the_night_rows_minutes_set_the_wait(self):
+        weekend = edited(v2(schedule("weekend", "10:00", "22:00", (6, 7))), MON_DAY, op="level_rule", level="standard",
+                         wait_minutes=30)
+        self.assertIsNone(night.window(weekend, TUE_NIGHT))
+        after = dataclasses.replace(weekend, **night.from_v1(weekend, "mode", night.NIGHT, MON_DAY))
+        self.assertEqual(after.autonomy_v2.levels.standard.wait_minutes, 30)  # Its wait as it was, not 10.
+        opened = night.window(after, TUE_NIGHT)
+        self.assertEqual((opened.label, opened.wait), ("夜间", 1800))
+        self.assertEqual((after.autonomy_mode, night.mode(night.older_view(after, MON_DAY), MON_DAY)), ("night", "night"))
+        self.assertEqual(night.from_v1(after, "mode", night.NIGHT, MON_DAY), {})
+        self.assertEqual(night.window(after, at(12, 12)).wait, 1800)  # The weekend schedule as it was.
+        twenty = night.from_v1(weekend, "night", 20, MON_DAY)["autonomy_v2"]  # 夜间自动推进's own minutes.
+        self.assertEqual((twenty.levels.standard.wait_minutes, night.window(dataclasses.replace(weekend, autonomy_v2=twenty),
+                                                                            TUE_NIGHT).wait), (20, 1200))
+        # The night schedule there but off, or on other hours: on, in the nights' hours, its level as it was.
+        own = v2(Schedule("legacy_night", "夜间", False, (1,), "23:00", "06:00", "light", None))
+        back = night.from_v1(own, "mode", night.NIGHT, MON_DAY)["autonomy_v2"].schedules[0]
+        self.assertEqual(back, Schedule("legacy_night", "夜间", True, EVERY_DAY, "22:00", "09:00", "light", None))
+        # No room for it: the new page says what to do.
+        full = v2(*(schedule(f"s{n}", "12:00", "13:00") for n in range(8)))
+        with self.assertRaisesRegex(ValueError, "新版托管页"):
+            night.from_v1(full, "mode", night.NIGHT, MON_DAY)
+
+    def test_busy_never_carries_trust_and_opens_from_now_once_the_window_is_over(self):
+        trust = edited(v2(), MON_DAY, op="temp_start", span="2h", level="trust", confirm=True)
+        longer = night.from_v1(trust, "mode", "busy_4h", MON_DAY + 60)["autonomy_v2"].temp_window
+        self.assertEqual((longer.since, longer.until, longer.level), (MON_DAY, MON_DAY + 60 + 4 * 3600, None))
+        # Over, not yet taken out by the watcher: a new one from now, at the default level.
+        late = night.from_v1(trust, "mode", "busy_2h", MON_DAY + 7210)["autonomy_v2"].temp_window
+        self.assertEqual((late.since, late.until, late.level), (MON_DAY + 7210, MON_DAY + 7210 + 7200, None))
+        self.assertIsNone(night.from_v1(trust, "mode", night.BUSY_EXTEND, MON_DAY + 7210))  # Not offered once it is over.
+        # 「+1 小时」 as the new page's 延长: the window's level and wait (the level's) kept.
+        light = edited(edited(v2(), MON_DAY, op="temp_start", span="4h"), MON_DAY, op="temp_level", level="light")
+        moved = night.from_v1(light, "mode", night.BUSY_EXTEND, MON_DAY)["autonomy_v2"].temp_window
+        self.assertEqual((moved.until, moved.level, moved.wait_minutes), (MON_DAY + 5 * 3600, "light", None))
+        # 忙碌托管's wait: the open window's.
+        self.assertEqual(night.from_v1(light, "busy_wait", 20, MON_DAY)["autonomy_v2"].temp_window.wait_minutes, 20)
 
 
 class EditTest(unittest.TestCase):
@@ -289,10 +374,6 @@ class EditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, night.TEMP_OVER):
             night.edit(settings, {"op": "temp_extend"}, MON_DAY + 5 * 3600)
         self.assertEqual(night.edit(settings, {"op": "temp_end"}, MON_DAY)[1], "已提前结束临时窗，回到待机")
-        # A page before 101 moving only the end (+1 小时): the window keeps its wait, the level's, not the older field's.
-        light = edited(settings, MON_DAY, op="temp_level", level="light")
-        moved = night.from_v1(light, night.switch(light, night.BUSY_EXTEND, MON_DAY), MON_DAY)["autonomy_v2"].temp_window
-        self.assertEqual((moved.until, moved.level, moved.wait_minutes), (MON_DAY + 5 * 3600, "light", None))
         # Under 只托勾选 nothing goes on yet: the receipt says so.
         self.assertIn(night.ALLOWLIST_EMPTY, night.edit(butler_settings.Settings(), {"op": "temp_start", "span": "2h"}, MON_DAY)[1])
         # 全部暂停: until resumed, an hour, the next 09:00; opening a window resumes.
@@ -308,6 +389,8 @@ class EditTest(unittest.TestCase):
         self.assertEqual(len(edited(full, MON_DAY, op="schedule_remove", id="s0").autonomy_v2.schedules), 7)
         with self.assertRaisesRegex(ValueError, "不认识的托管改动"):
             night.edit(v2(), {"op": "nuke"}, MON_DAY)
+        with self.assertRaisesRegex(ValueError, "临时窗只能开"):  # Not a TypeError's 「这次没办成」.
+            night.edit(v2(), {"op": "temp_start", "span": ["2h"]}, MON_DAY)
         self.assertEqual(tuple(night.EDITS), night.OPS)
 
     def test_what_is_over_is_taken_out(self):
@@ -317,6 +400,27 @@ class EditTest(unittest.TestCase):
         self.assertEqual((once["autonomy_v2"].paused_until, once["autonomy_mode"]), (0.0, "busy"))
         over = night.expired(dataclasses.replace(settings, **once), MON_DAY + 7200)
         self.assertEqual((over["autonomy_v2"].temp_window, over["autonomy_mode"]), (None, "manual"))
+        # A window no page opens (a hand edit's, ending in a month) ends 12 hours from now; 「到今天结束」 just after
+        # midnight, the longest a page opens, is left as it is.
+        far = v2(temp_window=TempWindow(MON_DAY, MON_DAY + 30 * 86400, "忙碌托管", None, None))
+        self.assertEqual(night.expired(far, MON_DAY + 60)["autonomy_v2"].temp_window.until, MON_DAY + 60 + 12 * 3600)
+        today = edited(v2(), at(14, 0, 1), op="temp_start", span="today")
+        self.assertEqual(night.expired(today, at(14, 0, 2)), {})
+
+    def test_what_does_not_read_stops_rather_than_goes_on(self):
+        with self.assertLogs("covey.core.butler_settings", "WARNING") as logs:
+            found = butler_settings.autonomy_from_json({"paused_until": "soon", "schedules": [{"id": "x"}],
+                                                        "temp_window": {"since": 5, "until": 1}})
+        self.assertEqual((found.paused_until, found.schedules, found.temp_window), (butler_settings.UNTIL_RESUMED, (), None))
+        self.assertEqual(len(logs.output), 3)  # Each part left out says so.
+        for raw in (True, -2, "1h", [1]):
+            with self.subTest(raw=raw), self.assertLogs("covey.core.butler_settings", "WARNING"):
+                self.assertEqual(butler_settings.autonomy_from_json({"paused_until": raw}).paused_until,
+                                 butler_settings.UNTIL_RESUMED)
+        for raw, paused in ((None, 0.0), (0, 0.0), (butler_settings.UNTIL_RESUMED, butler_settings.UNTIL_RESUMED),
+                            (MON_DAY, MON_DAY)):
+            with self.subTest(raw=raw):
+                self.assertEqual(butler_settings.autonomy_from_json({"paused_until": raw}).paused_until, paused)
 
 
 class CardWordsTest(unittest.TestCase):
@@ -351,7 +455,7 @@ class WatcherTest(QuestionFixture, unittest.TestCase):
         if stamp_with is not None:
             saved.update(night.stamp(saved, stamp_with, now))
         path = self.ctx_topic.state_dir / "questions" / f"{token}.json"
-        path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        write_json(path, saved)  # As a writer does: the questions' journal says so, a look after the first sees it.
         return path
 
     def read(self, path):
@@ -433,6 +537,45 @@ class WatcherTest(QuestionFixture, unittest.TestCase):
         self.assertNotIn("auto_advance", saved)
         self.assertIs(saved["auto_advance_failed"], True)
 
+    def test_a_stamp_of_a_window_over_never_goes_on_at_once_in_the_next(self):
+        """No look came between two windows (the Bridge was down): a card stamped in the first is not answered at once in the
+        second; with retroactive_stamp on the next look stamps it with its whole wait in this one."""
+        settings = v2(schedule("mornings", "08:00", "09:00", EVERY_DAY), schedule("nights", "22:00", "23:00", EVERY_DAY))
+        self.write(settings)
+        path = self.save("c" * 16, settings, now=at(15, 8, 45))
+        evening = at(15, 22, 5)
+        self.assertEqual(night.verdict(self.read(path), settings, evening), "打标的那段托管已经结束")
+        older = {**self.read(path), "auto_advance": {"at": at(15, 8, 55), "wait": 600, "until": at(15, 9)}}  # Before the levels.
+        self.assertEqual(night.verdict(older, settings, evening), "打标的那段托管已经结束")
+        self.assertEqual(self.tick(evening)[0], [])
+        self.assertNotIn("auto_advance", self.read(path))
+        self.assertEqual(self.tick(evening + 30)[0], [])
+        self.assertEqual(self.read(path)["auto_advance"]["at"], evening + 30 + 600)
+
+    def test_trusts_hours_count_the_answers_submit_answer_writes_and_start_again_at_the_owners(self):
+        """``answered_at`` as app/questions/questions.py submit_answer writes it (the wall clock's epoch seconds, a float): the
+        looks are set around now. Under 信任 at 2 hours a topic's cards stop 2 hours after the first the watcher answered,
+        and go on again once the owner answers one of its cards."""
+        clock = time.time()
+        opened = clock - 3600
+        trust = edited(edited(v2(), opened, op="level_rule", level="trust", max_hours=2), opened, op="temp_start",
+                       span=12 * 60, level="trust", confirm=True)
+        self.write(trust)
+        first = self.save("c" * 16, trust, now=clock - 600)
+        self.assertEqual(self.tick(clock)[0], ["c" * 16])
+        self.assertIs(type(self.read(first)["answered_at"]), float)
+        stopped = self.save("e" * 16, trust, now=clock + 60)
+        self.assertEqual(self.tick(clock + 2 * 3600 + 60)[0], [])
+        self.assertNotIn("auto_advance", self.read(stopped))
+        self.assertEqual(self.read(stopped)["status"], "pending")
+        owner = AnswerBy(party=turn_source.PARTY_OWNER, channel="card", open_id="ou_user")
+        self.save("f" * 16)
+        with mock.patch("covey.app.project.project_context.memstore.add_decision"):
+            self.app.questions.submit_answer(self.ctx_topic, "oc_chat", "f" * 16, {"option_0": "0"}, "owner-f", by=owner)
+        again = self.save("9" * 16, trust, now=clock + 2 * 3600 + 120)
+        self.assertEqual(self.tick(clock + 2 * 3600 + 120 + 300)[0], ["9" * 16])
+        self.assertEqual(self.read(again)["status"], "answered")
+
     def test_the_watcher_ends_the_temporary_window_and_a_pause_and_writes_the_older_fields_again(self):
         settings = edited(edited(v2(schedule("nights", "21:00", "10:00", EVERY_DAY)), MON_DAY, op="temp_start", span="2h"),
                           MON_DAY, op="pause", span="1h")
@@ -486,6 +629,49 @@ class ContractTest(SettingsCase):
         self.assertTrue(next(each for each in saved.autonomy_v2.schedules if each.id == "legacy_night").enabled)
         self.assertEqual((saved.autonomy_v2.levels.standard.wait_minutes, saved.autonomy_mode, saved.night_auto_advance),
                          (20, "night", 20))
+
+    def test_the_page_changes_a_levels_rule(self):
+        state = self.ctx.state_dir
+        self.assertEqual(self.op(what="autonomy", op="level_rule", level="standard", wait_minutes=20)[0], "done")
+        self.assertEqual(butler_settings.load(state).autonomy_v2.levels.standard.wait_minutes, 20)
+        self.assertEqual(self.op(what="autonomy", op="level_rule", level="standard", nuke=1)[0], "failed")
+
+    def test_the_older_page_shows_and_changes_the_block_as_it_holds(self):
+        state = self.ctx.state_dir
+        write_json(state / butler_settings.FILE, {"quiet_hours": "22:00-09:00"})
+        workdays = {"id": "workdays", "label": "工作日夜间", "enabled": True, "days": [1, 2, 3, 4, 5], "start": "22:00",
+                    "end": "09:00"}
+        self.assertEqual(self.op(what="autonomy", op="schedule_save", schedule=workdays)[0], "done")
+        self.assertEqual(self.op(what="autonomy", op="scope", default_mode="all_except")[0], "done")
+        saved = butler_settings.load(state)
+        self.assertEqual(saved.autonomy_mode, "manual")  # The floor beside the block: no weekend night...
+        self.assertEqual(self.snap()["config"]["autonomy"]["mode"], "night")  # ...while the page says what holds.
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTONOMY_MODE, option="manual")[0], "done")
+        saved = butler_settings.load(state)
+        self.assertFalse(any(each.enabled for each in saved.autonomy_v2.schedules))
+        self.assertEqual(self.snap()["config"]["autonomy"]["mode"], "manual")
+
+    def test_new_digest_times_write_the_older_fields_again_beside_the_block(self):
+        state = self.ctx.state_dir
+        write_json(state / butler_settings.FILE, {"digest_times": "09:30,21:30", "night_auto_advance": 10})
+        self.assertEqual(self.op(what="autonomy", op="scope", retroactive_stamp=False)[0], "done")
+        self.assertEqual(butler_settings.load(state).autonomy_mode, "night")
+        # 夜间免打扰 follows 早晚汇总: earlier, its nights (20:00-08:00) start before the schedule (21:30-09:30) does.
+        self.assertEqual(self.op(what="row", kind=settings_rows.DIGEST_TIMES, option="08:00,20:00")[0], "done")
+        self.assertEqual(butler_settings.load(state).autonomy_mode, "manual")
+        self.assertEqual(self.op(what="row", kind=settings_rows.DIGEST_TIMES, option="09:30,21:30")[0], "done")
+        self.assertEqual(butler_settings.load(state).autonomy_mode, "night")
+        self.assertEqual(self.op(what="row", kind=settings_rows.DIGEST_TIMES, option="off")[0], "done")
+        self.assertEqual(butler_settings.load(state).autonomy_mode, "manual")  # No 夜间免打扰: never 夜间托管 beside the block.
+
+    def test_a_window_that_ends_with_the_file_as_it_was_shows_between_full_looks(self):
+        clock = time.time()
+        butler_settings.save(self.ctx.state_dir, edited(v2(), clock - 60, op="temp_start", span=15))
+        self.assertTrue(self.web.snapshot("dm")["config"]["autonomy_v2"]["now"]["on"])
+        with mock.patch.object(web_settings.time, "time", return_value=clock + 1200):
+            later = self.web.snapshot("dm", fresh=False)
+        self.assertFalse(later["config"]["autonomy_v2"]["now"]["on"])
+        self.assertEqual(later["config"]["autonomy"]["mode"], "manual")
 
     def test_new_quiet_hours_write_the_older_fields_again_beside_the_block(self):
         state = self.ctx.state_dir

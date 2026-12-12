@@ -812,13 +812,14 @@ class WebSettings:
 
     def part_key(self, ctx, part, chat, sources, path_stamps=None, home_stamp=None) -> tuple:
         """What a part was built from: the state directory, the chat, its sources' stamps (``sources``: part_sources) and, for
-        常用路径, the worktrees' scan (``worktree_gen``)."""
+        常用路径, the worktrees' scan (``worktree_gen``); for 配置 also the cards that went on lately (``recent_stamp``) and the
+        托管 window open now (``autonomy_stamp``: it opens and ends with the file as it was)."""
         if path_stamps is None:
             stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
         else:
             stamps = tuple(path_stamps[path] for path in sources.get(part, ()))
         home_part = (self.home_stamps(ctx) if home_stamp is None else home_stamp) if part == HOME else 0
-        recent = self.recent_stamp(ctx) if part == CONFIG else 0
+        recent = (self.recent_stamp(ctx), self.autonomy_stamp(ctx)) if part == CONFIG else 0
         return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0, home_part, recent)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
@@ -1290,8 +1291,9 @@ class WebSettings:
         # when there are none). Its own key, beside the reminders: a page that does not know it leaves it out.
         window = night_auto_advance.hours_words(settings)
         now = time.time()
-        night_row = settings_rows.night_auto_advance_setting(settings, now)
-        busy = night_auto_advance.mode(settings, now) == night_auto_advance.BUSY
+        shown = night_auto_advance.older_view(settings, now)  # The older page's 托管模式, of the block once it is written.
+        night_row = settings_rows.night_auto_advance_setting(shown, now)
+        busy = night_auto_advance.mode(shown, now) == night_auto_advance.BUSY
         night_auto = {**row(night_row, True),
                       "when": web_rules.WHEN_NIGHT_AUTO_BUSY if busy else web_rules.takes_effect(settings_rows.NIGHT_AUTO_ADVANCE),
                       "minutes": 0 if night_row.current == "off" else int(night_row.current), "window": window}
@@ -1304,7 +1306,7 @@ class WebSettings:
         return {**found, "more": rows_of([settings_rows.subagent_setting(settings)]) if sub else [],
                 "more_note": settings_rows.SUBAGENT_NOTE if sub else "", "locked": settings_rows.LOCKED if on else "",
                 "reminders": reminders, "auto_upgrade": auto_upgrade, "night_auto_advance": night_auto,
-                "autonomy": autonomy(settings, now, window, recent), "autonomy_v2": autonomy_v2(settings, now),
+                "autonomy": autonomy(shown, now, window, recent), "autonomy_v2": autonomy_v2(settings, now),
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
@@ -1568,17 +1570,16 @@ class WebSettings:
         return getattr(self, "change_" + what)(ctx, payload)
 
     def apply(self, ctx, kind, value) -> str:
-        """``value`` ({option}) of a row of ``kind`` through the rules' ``changes``, written by ``update``; the receipt."""
+        """``value`` ({option}) of a row of ``kind`` through the rules' ``changes``, written under the settings' lock
+        (core/butler_settings.py ``revise``); the receipt."""
         changes = self.panel().changes(ctx, {}, {"kind": kind, **value})
         if changes is None:
             raise ValueError(GONE)
         if not changes:
             return "没有变化"
-        if kind != settings_rows.QUIET_HOURS:
-            _update_settings(ctx.state_dir, changes)
-            return web_rules.saved_notice(kind)
-        # An older Bridge's 夜间托管 works in the 夜间免打扰 hours: beside ``autonomy_v2`` the 托管模式 fields are written again for
-        # the new hours (core/night_auto_advance.py ``legacy``), under the lock with the file as it is then.
+        # Beside ``autonomy_v2`` the 托管模式 fields an older Bridge reads are written again from the settings as they are then
+        # (core/night_auto_advance.py ``legacy``, {} without the block), under the lock: its 夜间托管 works in the 夜间免打扰 hours,
+        # and those follow 早晚汇总 by default, so a change of either moves what it may say.
         try:
             butler_settings.revise(ctx.state_dir, lambda saved: {
                 **changes, **night_auto_advance.legacy(dataclasses.replace(saved, **changes), time.time())})
@@ -1597,8 +1598,9 @@ class WebSettings:
 
         def decide(saved):
             now = time.time()
-            was_busy.append(night_auto_advance.mode(saved, now) == night_auto_advance.BUSY)
-            was_until.append(saved.busy_until)
+            seen = night_auto_advance.older_view(saved, now)  # What the page shows, of the block once it is written.
+            was_busy.append(night_auto_advance.mode(seen, now) == night_auto_advance.BUSY)
+            was_until.append(seen.busy_until)
             changes = web_rules.autonomy_changes(saved, kind, option, now)
             if changes is None:
                 raise ValueError(night_auto_advance.EXTEND_OVER if extending else GONE)
@@ -1612,6 +1614,7 @@ class WebSettings:
         if after is None:
             return "没有变化"
         if extending:
+            after = night_auto_advance.older_view(after, time.time())
             back = night_auto_advance.MODE_NAMES[after.busy_return_mode]
             until = night_auto_advance.clock(after.busy_until)
             moved = after.busy_until - was_until[-1]
@@ -1627,10 +1630,10 @@ class WebSettings:
         """A 托管 change (data contract v101: ``{what: "autonomy", op, ...}``, core/night_auto_advance.py OPS), worked out and
         written under the settings' lock from the file as it is then (``edit``, core/butler_settings.py ``revise``): a pause
         racing the watcher's end of a temporary window never writes back what it ended. The receipt; ValueError says why not."""
-        receipts = []
+        receipts, change = [], {key: value for key, value in payload.items() if key != "what"}
 
         def decide(saved):
-            fields, receipt = night_auto_advance.edit(saved, payload, time.time())
+            fields, receipt = night_auto_advance.edit(saved, change, time.time())
             receipts.append(receipt)
             return fields
         try:

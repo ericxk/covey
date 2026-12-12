@@ -16,6 +16,7 @@ full draft (app/turns/reply_polish.py); the file's ``reply_doc`` is kept, unread
 from __future__ import annotations
 
 import dataclasses
+import logging
 import re
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from covey.core.roster import RETIRED
 from covey.core.state import read_for_write, read_object, write_json
 
 FILE = contract.SETTINGS_FILE
+LOG = logging.getLogger(__name__)
 SCHEMA = 1
 COMPACT_TOKENS = 200_000
 RUN_MODES = ("direct", "worktree")  # core/workspaces.py RUN_MODES: 原目录, 独立 worktree.
@@ -350,7 +352,9 @@ def _level_rule(raw, level) -> LevelRule:
 
 def autonomy_from_json(raw) -> Autonomy | None:
     """``autonomy_v2`` of main-thread.json, None when the file has none (night_auto_advance.py ``migrated`` reads it then). A part
-    that does not read is its default; a schedule that does not read, or repeats an id, is left out (SCHEDULES_MAX at most)."""
+    that does not read is its default, and 全部暂停 that does not read holds until resumed (it is how 托管 is stopped at once);
+    a schedule or a temporary window that does not read, or a schedule that repeats an id, is left out and logged
+    (SCHEDULES_MAX at most)."""
     if not isinstance(raw, dict):
         return None
     base = Autonomy()
@@ -359,19 +363,28 @@ def autonomy_from_json(raw) -> Autonomy | None:
     for item in raw.get("schedules") if isinstance(raw.get("schedules"), list) else ():
         try:
             found = parse_schedule(item)
-        except ValueError:
+        except ValueError as exc:
+            LOG.warning("autonomy_v2 schedule left out: %s", exc)
             continue
-        if found.id not in seen and len(schedules) < SCHEDULES_MAX:
-            seen.add(found.id)
-            schedules.append(found)
+        if found.id in seen or len(schedules) >= SCHEDULES_MAX:
+            LOG.warning("autonomy_v2 schedule left out: id %s repeated or past %d", found.id, SCHEDULES_MAX)
+            continue
+        seen.add(found.id)
+        schedules.append(found)
     try:
         temp = parse_temp_window(raw["temp_window"]) if raw.get("temp_window") is not None else None
-    except ValueError:
+    except ValueError as exc:
+        LOG.warning("autonomy_v2 temp_window left out: %s", exc)
         temp = None
     paused = raw.get("paused_until")
+    if paused is None or paused == 0 or paused == UNTIL_RESUMED or _epoch(paused):
+        paused = UNTIL_RESUMED if paused == UNTIL_RESUMED else _epoch(paused)
+    else:
+        LOG.warning("autonomy_v2 paused_until unreadable: paused until resumed")
+        paused = UNTIL_RESUMED
     levels = raw.get("levels") if isinstance(raw.get("levels"), dict) else {}
     return Autonomy(
-        paused_until=UNTIL_RESUMED if paused == UNTIL_RESUMED else _epoch(paused),
+        paused_until=paused,
         default_level=raw["default_level"] if raw.get("default_level") in DEFAULT_LEVELS else base.default_level,
         scope_mode=scope["default_mode"] if scope.get("default_mode") in SCOPE_MODES else base.scope_mode,
         retroactive_stamp=scope["retroactive_stamp"] if type(scope.get("retroactive_stamp")) is bool else base.retroactive_stamp,

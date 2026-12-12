@@ -97,6 +97,7 @@ ROLLING = 12 * 3600  # A window longer than this counts a topic's cards over its
 HORIZON_DAYS = 8  # How far either side of now the schedules' spans are joined (a whole-week schedule has no end to find).
 TEMP_SPANS = {"2h": 2 * 3600, "4h": 4 * 3600, "today": None}  # 临时专注窗's quick spans (None: to the end of the day).
 TEMP_MINUTES = (15, 12 * 60)  # Its own span, in minutes.
+TEMP_MOST = 24 * 3600  # The furthest from when it is written a window the pages open ends: 「到今天结束」 just after midnight.
 PAUSE_SPANS = ("until_resumed", "1h", "tomorrow")  # 全部暂停: until resumed, an hour, or the next MORNING.
 MORNING = 9 * 60
 SCHEDULE_FULL = f"周期时段最多 {butler_settings.SCHEDULES_MAX} 条，先删掉一条再加"
@@ -341,24 +342,33 @@ def on(settings, now) -> bool:
                                                   or (temp is not None and now < temp.until))
 
 
-def night_covered(settings, autonomy, now) -> bool:
-    """Whether the enabled schedules hold through each 夜间免打扰 night of the week around ``now``: an older Bridge's 夜间托管 goes
-    on in all of those hours (and in none while they are off, so then it may say it)."""
-    hours = quiet_hours.window(settings=settings)
-    if hours is None:
-        return True
-    merged, length = merged_spans(autonomy.schedules, now), ((hours[1] - hours[0]) % (24 * 60) or 24 * 60) * 60
+def covered(schedules, hours, now) -> bool:
+    """Whether the enabled ``schedules`` hold through each night of ``hours`` ((start, end) minutes after midnight) in the week
+    around ``now``."""
+    merged, length = merged_spans(schedules, now), ((hours[1] - hours[0]) % (24 * 60) or 24 * 60) * 60
     today = datetime.datetime.fromtimestamp(now, quiet_hours.ZONE).date()
     starts = (datetime.datetime.combine(today + datetime.timedelta(days=offset), datetime.time(), quiet_hours.ZONE).timestamp()
               + hours[0] * 60 for offset in range(-1, 7))
     return all(any(start <= begin and begin + length <= end for start, end in merged) for begin in starts)
 
 
+def night_covered(settings, autonomy, now) -> bool:
+    """Whether an older Bridge's 夜间托管 may be written beside ``autonomy``: it goes on in every 夜间免打扰 night, so the enabled
+    schedules must hold through each of the week around ``now`` (``covered``). Never while those hours are off: it does not go
+    on then, and once they are on again (早晚汇总 set again, or the file read back by it without the block) it would go on every
+    night the block does not."""
+    hours = quiet_hours.window(settings=settings)
+    return hours is not None and covered(autonomy.schedules, hours, now)
+
+
 def legacy(settings, now) -> dict:
     """The 托管模式 fields written beside ``settings.autonomy_v2`` at ``now`` ({} for a file without it), so an older Bridge
-    reading the file never goes on more than this one: 严格手动 while paused or under 只托勾选 (it knows no picked topic);
-    夜间托管 only while the schedules on hold through every 夜间免打扰 night (``night_covered``), with their longest wait; 忙碌托管
-    while the temporary window is on, back to that; the smallest cap of the levels that may hold, within what it reads."""
+    reading the file never opens a window this one does not, waits less or goes on more times in one: 严格手动 while paused or
+    under 只托勾选 (it knows no picked topic); 夜间托管 only while the schedules on hold through every 夜间免打扰 night
+    (``night_covered``), with their longest wait; 忙碌托管 while the temporary window is on, back to that; the smallest cap of
+    the levels that may hold, within what it reads. What each card may be is not said here: an older Bridge lets a card of
+    several questions go on as before the levels (docs/configuration.md 夜间自动推进). Written at every write of the block and of the settings
+    it reads (``written``; app/web/web_settings.py ``apply``: the 夜间免打扰 hours and 早晚汇总 they follow by default)."""
     autonomy = settings.autonomy_v2
     if autonomy is None:
         return {}
@@ -399,8 +409,8 @@ def switch(settings, option, now) -> dict | None:
     严格手动 and 夜间托管 end 忙碌托管; 夜间托管 keeps its minutes (NIGHT_WAIT_DEFAULT when none); 严格手动 writes
     ``night_auto_advance`` 0, so an older release reading the file never goes on either. A busy choice (BUSY_SPANS) turns 忙碌托管
     on from now, or moves its end while it is on (its start and the mode it returns to stay). BUSY_EXTEND moves the end of
-    忙碌托管 that is on by EXTEND_SECONDS (``extend``); once it is over it is not offered (None). With ``autonomy_v2`` written,
-    app/web/web_settings.py makes them on it (``from_v1``)."""
+    忙碌托管 that is on by EXTEND_SECONDS (``extend``); once it is over it is not offered (None). With ``autonomy_v2`` written
+    the rows are made on it instead (``from_v1``)."""
     current = mode(settings, now)
     if option == BUSY_EXTEND:
         return extend(settings, now) if current == BUSY else None
@@ -440,52 +450,104 @@ def clamp(value, low, high) -> int:
     return min(max(value, low), high)
 
 
-def from_v1(before, changes, now) -> dict:
-    """What a choice on the older 托管模式 rows writes once ``autonomy_v2`` is there (compat: the 托管与等待 page before contract
-    101, until it is gone): ``changes``, what ``switch``, ``night_switch`` and the wait and cap rows set on the 托管模式 fields of
-    ``before``, made on the block. The night part turned on: a schedule on (夜间托管 of the older file when none is); turned off:
-    every schedule off. 忙碌托管: the temporary window. The minutes and the cap: the default level's, within its ranges. Either
-    part on: 全量托管, and 全部暂停 ends. The 托管模式 fields are then written from the block (``written``). {} for none."""
-    if not changes:
-        return {}
-    after, autonomy = dataclasses.replace(before, **changes), autonomy_of(before)
-    night, busy = night_on(after, now), mode(after, now) == BUSY
-    schedules = autonomy.schedules
-    if night and not any(each.enabled for each in schedules):
-        if any(each.id == LEGACY_ID for each in schedules):
-            schedules = tuple(dataclasses.replace(each, enabled=True) if each.id == LEGACY_ID else each for each in schedules)
-        elif len(schedules) >= butler_settings.SCHEDULES_MAX:
-            raise ValueError(SCHEDULE_FULL)
-        else:
-            schedules = (legacy_schedule(before, True), *schedules)
-    elif night_on(before, now) and not night:
-        schedules = tuple(dataclasses.replace(each, enabled=False) for each in schedules)
-    temp = autonomy.temp_window
-    if busy:
-        kept = temp is not None and after.busy_wait_minutes == before.busy_wait_minutes  # Its wait as it was: maybe the level's.
-        temp = TempWindow(after.busy_since or now, after.busy_until, temp.label if temp else BUSY_LABEL,
-                          temp.level if temp else None, temp.wait_minutes if kept else busy_minutes(after))
-    elif mode(before, now) == BUSY:
-        temp = None
+# -- compat: the 托管与等待 page before contract 101, until it is gone: its 托管模式 rows on ``autonomy_v2`` --------------------
+
+OLDER_FULL = (f"周期时段已经有 {butler_settings.SCHEDULES_MAX} 条，这一页加不了夜间时段：请到新版托管页删掉一条，或把已有的时段"
+              "改到夜里")
+
+
+def older_view(settings, now):
+    """``settings`` with its 托管模式 fields as ``autonomy_v2`` means them at ``now``: what the older page shows. 严格手动 while
+    托管 is closed or nothing is on; 忙碌托管 while the temporary window is on, back to 夜间托管 while a schedule is on; else
+    夜间托管 while any schedule is on, whatever its hours (the page never says 严格手动 while something may go on); the default
+    level's wait and cap. The fields in the file are a floor for an older Bridge (``legacy``), not what holds. ``settings``
+    itself without the block."""
+    autonomy = settings.autonomy_v2
+    if autonomy is None:
+        return settings
+    off = bool(closed(autonomy, now))
+    temp = None if off else temp_window(autonomy, now)
+    night = not off and any(each.enabled for each in autonomy.schedules)
+    rule = autonomy.levels.of(autonomy.default_level)
+    return dataclasses.replace(settings, autonomy_mode=BUSY if temp else NIGHT if night else MANUAL,
+                               night_auto_advance=rule.wait_minutes if night else 0, max_per_topic=rule.max_per_topic,
+                               busy_until=temp.end if temp else 0.0, busy_since=temp.start if temp else 0.0,
+                               busy_return_mode=NIGHT if night else MANUAL,
+                               busy_wait_minutes=temp.wait // 60 if temp else settings.busy_wait_minutes)
+
+
+def nights_on(settings, autonomy, now) -> tuple:
+    """``autonomy``'s schedules once the older rows' 夜间托管 holds: as they are when the enabled ones hold through each night of
+    the 夜间免打扰 hours (FALLBACK_NIGHT while those are off, ``legacy_schedule``); else 夜间托管 of the older file on, every day
+    in those hours, its level and wait as they were (added when there is none). ValueError OLDER_FULL with no room for it."""
+    night = legacy_schedule(settings, True)
+    if covered(autonomy.schedules, (minute_of(night.start), minute_of(night.end)), now):
+        return autonomy.schedules
+    if any(each.id == LEGACY_ID for each in autonomy.schedules):
+        return tuple(dataclasses.replace(each, enabled=True, days=night.days, start=night.start, end=night.end)
+                     if each.id == LEGACY_ID else each for each in autonomy.schedules)
+    if len(autonomy.schedules) >= butler_settings.SCHEDULES_MAX:
+        raise ValueError(OLDER_FULL)
+    return (night, *autonomy.schedules)
+
+
+def from_v1(before, row, value, now) -> dict | None:
+    """What a choice on the older page's 托管模式 rows does once ``autonomy_v2`` is there, made at ``now`` on the block as the
+    owner meant it (what ``older_view`` shows), never worked out from the 托管模式 fields (a floor for an older Bridge):
+    ``row`` "mode" (``value`` an option of its), "night" (夜间自动推进's minutes, 0 off), "busy_wait" or "cap" (minutes, a
+    number). 严格手动 turns every schedule off and ends the temporary window; 夜间托管 holds the nights (``nights_on``) and ends
+    it; 夜间自动推进 on holds them and sets the default level's wait, off turns every schedule off. A busy span (BUSY_SPANS)
+    opens the window from now, or moves the end of the one on, never at 信任 (which only the new page opens, confirmed); 「+1
+    小时」 (BUSY_EXTEND) moves that end by EXTEND_SECONDS, never past EXTEND_MOST from now. 忙碌托管's wait is the open window's
+    and the next one's; the cap is the default level's (each within its range). Whatever turns something on is 全量托管 and ends
+    全部暂停 (the older page has neither). The fields to write (``written``, and ``busy_wait_minutes`` the next busy span reads);
+    {} for none (「+1 小时」 at its cap); None for a choice not offered (「+1 小时」 or 忙碌托管 with no window on, as the page
+    shows it). ValueError OLDER_FULL."""
+    autonomy = before.autonomy_v2
+    stored = None if closed(autonomy, now) or temp_window(autonomy, now) is None else autonomy.temp_window
     level = autonomy.default_level
     rule, ranges = autonomy.levels.of(level), butler_settings.LEVEL_RANGES[level]
-    if after.night_auto_advance and after.night_auto_advance != before.night_auto_advance:
-        rule = dataclasses.replace(rule, wait_minutes=clamp(after.night_auto_advance, *ranges["wait_minutes"]))
-    if after.max_per_topic and after.max_per_topic != before.max_per_topic:
-        rule = dataclasses.replace(rule, max_per_topic=clamp(after.max_per_topic, *ranges["max_per_topic"]))
-    on_now = night or busy
-    autonomy = dataclasses.replace(autonomy, schedules=schedules, temp_window=temp,
-                                   levels=dataclasses.replace(autonomy.levels, **{level: rule}),
-                                   scope_mode=ALL_EXCEPT if on_now else autonomy.scope_mode,
-                                   paused_until=0.0 if on_now else autonomy.paused_until)
-    return {**changes, **written(before, autonomy, now)}
+    schedules, temp, extra, on_now = autonomy.schedules, autonomy.temp_window, {}, False
+    if row == "mode" and value in (BUSY, BUSY_EXTEND):
+        if stored is None:
+            return None
+        until = min(stored.until + EXTEND_SECONDS, now + EXTEND_MOST)
+        if value == BUSY or until <= stored.until:
+            return {}
+        temp = dataclasses.replace(stored, until=until)
+    elif row == "mode" and value in BUSY_SPANS:
+        until = end_of_day(now) if BUSY_SPANS[value] is None else now + BUSY_SPANS[value]
+        temp = (TempWindow(now, until, BUSY_LABEL, None, busy_minutes(before)) if stored is None
+                else dataclasses.replace(stored, until=until, level=None if stored.level == "trust" else stored.level))
+        on_now = True
+    elif (row == "mode" and value in (MANUAL, NIGHT)) or row == "night":
+        on_now = value == NIGHT or (row == "night" and value > 0)
+        schedules = (nights_on(before, autonomy, now) if on_now
+                     else tuple(dataclasses.replace(each, enabled=False) for each in schedules))
+        temp = None if row == "mode" else temp
+        if row == "night" and on_now:
+            rule = dataclasses.replace(rule, wait_minutes=clamp(value, *ranges["wait_minutes"]))
+    elif row == "busy_wait":
+        extra = {"busy_wait_minutes": value}
+        temp = temp if stored is None else dataclasses.replace(stored, wait_minutes=value)
+    elif row == "cap":
+        rule = dataclasses.replace(rule, max_per_topic=clamp(value, *ranges["max_per_topic"]))
+    else:
+        return None
+    after = dataclasses.replace(autonomy, schedules=schedules, temp_window=temp,
+                                levels=dataclasses.replace(autonomy.levels, **{level: rule}),
+                                **({"scope_mode": ALL_EXCEPT, "paused_until": 0.0} if on_now else {}))
+    if after == autonomy and all(getattr(before, key) == changed for key, changed in extra.items()):
+        return {}
+    return {**extra, **written(before, after, now)}
 
 
 def expired(settings, now) -> dict:
     """The fields that end what is over at ``now`` (the watcher writes them, core/butler_settings.py ``revise``): of a file without
     ``autonomy_v2``, 忙碌托管 whose ``busy_until`` is past goes back to the mode it was turned on from; of one with it, the
-    temporary window over and a 全部暂停 whose time is past are taken out (the 托管模式 fields written again with them). {} when
-    nothing is over."""
+    temporary window over and a 全部暂停 whose time is past are taken out, and a window that ends further than TEMP_MOST from
+    ``now`` (no page writes one so: a hand edit's) ends EXTEND_MOST from now; the 托管模式 fields are written again with them.
+    {} when nothing is over."""
     if settings.autonomy_v2 is None:
         if settings.autonomy_mode != BUSY or now < settings.busy_until:
             return {}
@@ -493,6 +555,8 @@ def expired(settings, now) -> dict:
     autonomy, changes = settings.autonomy_v2, {}
     if autonomy.temp_window is not None and now >= autonomy.temp_window.until:
         changes["temp_window"] = None
+    elif autonomy.temp_window is not None and autonomy.temp_window.until > now + TEMP_MOST:
+        changes["temp_window"] = dataclasses.replace(autonomy.temp_window, until=now + EXTEND_MOST)
     if autonomy.paused_until > 0 and now >= autonomy.paused_until:
         changes["paused_until"] = 0.0
     return written(settings, dataclasses.replace(autonomy, **changes), now) if changes else {}
@@ -578,32 +642,54 @@ def count_span(found, now) -> tuple:
     return max(found.start, now - ROLLING), found.end
 
 
-def streak_since(records: Iterable[Mapping], topic_id: str) -> float | None:
-    """When the first of ``topic_id``'s cards that went on by themselves since the owner last answered one of its cards went on
-    (epoch seconds; ``records``: its answered cards); None when none has. A lead's answer is not the owner's."""
-    owner, went = 0.0, []
+def answered_epoch(record) -> float | None:
+    """When ``record`` was answered (epoch seconds): ``answered_at`` as a record of this release holds it (core/store.py
+    SETTLED_STAMPS), or the ISO time of an older record's; None for none."""
+    raw = record.get("answered_at")
+    return float(raw) if type(raw) in (int, float) else epoch_seconds(raw)
+
+
+def owner_answered(record) -> bool:
+    """Whether the answered ``record`` holds the owner's own answer, as app/questions/questions.py ``owner_submitted`` tells it
+    when it is given: his party (his click, his message, the web page), or the butler's on a message of his. Not a group
+    member's (``answer_by_id``: his party is none, so ``answer_by`` keeps nothing), a lead's, a topic's, the Bridge's, nor one
+    whose ``answer_by`` is not known."""
+    by = record.get("answer_by")
+    if not isinstance(by, Mapping) or record.get("answer_by_id"):
+        return False
+    return by.get("party") == turn_source.PARTY_OWNER or (by.get("party") == turn_source.PARTY_BUTLER
+                                                          and bool(by.get("message_id")))
+
+
+def streak_since(records: Iterable[Mapping], topic_id: str, start: float) -> float | None:
+    """When the first of ``topic_id``'s cards that went on by themselves since the owner last answered one of its cards
+    (``owner_answered``), and since ``start`` (the window's), went on (epoch seconds; ``records``: its answered cards); None when
+    none has. The window's start bounds it: a card that went on in an earlier window, the owner having only written since, does
+    not stop the first of this one."""
+    floor, went = start, []
     for row in records:
         if not isinstance(row, Mapping) or row.get("topic_id") != topic_id:
             continue
-        at = epoch_seconds(row.get("answered_at")) or 0.0
-        by = row.get("answer_by") if isinstance(row.get("answer_by"), Mapping) else {}
+        at = answered_epoch(row)
+        if at is None:
+            continue
         if auto_answered(row):
             went.append(at)
-        elif by.get("party") not in (turn_source.PARTY_LEAD, turn_source.PARTY_BRIDGE):
-            owner = max(owner, at)
-    since = [at for at in went if at > owner]
+        elif owner_answered(row):
+            floor = max(floor, at)
+    since = [at for at in went if at >= floor]
     return min(since) if since else None
 
 
 def limit(record, found, now, past=()) -> str:
     """Why ``record`` may not go on in the window ``found`` at ``now`` for what its topic's cards already did (``past``: its
     answered cards): ``found.cap`` of them went on in it (``count_span``), or 信任's ``max_hours`` ran out since the first that
-    went on after the owner last answered (``streak_since``); '' else."""
+    went on in it after the owner last answered (``streak_since``); '' else."""
     topic = str(record.get("topic_id") or "")
     if topic_window_count(past, topic, *count_span(found, now)) >= found.cap:
         where = "这次忙碌托管" if found.mode == BUSY else f"这段{found.label}"
         return f"{where}已自动推进 {found.cap} 次，停下来等你把关"
-    since = streak_since(past, topic) if found.max_hours and topic else None
+    since = streak_since(past, topic, found.start) if found.max_hours and topic else None
     if since is not None and now - since >= found.max_hours * 3600:
         return f"已连续自动推进 {found.max_hours} 小时，停下来等你把关"
     return ""
@@ -648,7 +734,7 @@ def topic_window_count(records: Iterable[Mapping], topic_id: str, win_start: flo
     for row in records:
         if not isinstance(row, Mapping) or row.get("topic_id") != topic_id or not auto_answered(row):
             continue
-        at = epoch_seconds(row.get("answered_at"))
+        at = answered_epoch(row)
         if at is not None and win_start <= at < win_end:
             count += 1
             continue
@@ -721,8 +807,10 @@ def verdict(record, settings, now) -> str:
     """What the watcher does with the stamped pending ``record`` at ``now`` (``settings``: the butler's): DUE, it goes on now;
     WAIT, not yet (its wait is not over, or the owner does not see it yet: held for a project's lead, its card not sent);
     MOVED, its window goes on otherwise than it was stamped (``holding``, ``moved``: stamped again from now); else why it no
-    longer may, and its stamp is dropped: 托管 paused, out of 范围, its window over or closed, or no longer allowed. "The owner
-    sees it" is the 等你 test every reader takes (core/waiting.py ``asks_owner``: the web page shows it too)."""
+    longer may, and its stamp is dropped: 托管 paused, out of 范围, its window over or closed (one that ended before the window
+    open now began too: no look came between them, the Bridge was down; with ``retroactive_stamp`` on the next look stamps it
+    with its whole wait in this one), or no longer allowed. "The owner sees it" is the 等你 test every reader takes
+    (core/waiting.py ``asks_owner``: the web page shows it too)."""
     found = plan(record)
     if found is None or record.get("status", "pending") != "pending":
         return "没有待推进的安排"
@@ -734,6 +822,8 @@ def verdict(record, settings, now) -> str:
         if stamped_mode(found) == BUSY:
             return "忙碌托管已结束"
         return "托管时段已过" if any(each.enabled for each in autonomy.schedules) else "托管时段都关了"
+    if found["until"] <= current.start:
+        return "打标的那段托管已经结束"
     if moved(found, current):
         return MOVED
     why = refusal(record, current)
@@ -773,7 +863,7 @@ def _pause(autonomy, payload, now):
 
 def _temp_start(autonomy, payload, now):
     span, (low, high) = payload.get("span"), TEMP_MINUTES
-    if span in TEMP_SPANS:
+    if type(span) is str and span in TEMP_SPANS:
         until = end_of_day(now) if TEMP_SPANS[span] is None else now + TEMP_SPANS[span]
     elif type(span) is int and low <= span <= high:
         until = now + span * 60

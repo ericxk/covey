@@ -117,7 +117,8 @@ class NightAutoAdvance:
         after = butler_settings.revise(state, lambda current: night_auto_advance.expired(current, now))
         if after is None:
             return butler_settings.load(state)
-        self.runtime.log(f"autonomy over: temporary window or pause ended, mode {after.autonomy_mode}")
+        self.runtime.log(f"autonomy over: temporary window or pause ended, or a window's end brought back, "
+                         f"mode {after.autonomy_mode}")
         return after
 
     def target(self, state, record):

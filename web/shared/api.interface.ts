@@ -3286,12 +3286,12 @@ export const SETTINGS_WHATS = [
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** 设置操作的整个 payload：what 加上它自己的那几样（前端发件处拿它约束形状，T1171） */
 export type SettingsOp<W extends SettingsWhat, P = Record<never, never>> = { what: W } & P;
-/** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
 /** settings 的 what=autonomy 的 op（v101，core/night_auto_advance.py OPS 同一份） */
 export const AUTONOMY_OPS = [
   'pause', 'resume', 'temp_start', 'temp_extend', 'temp_end', 'temp_level', 'default_level', 'level_rule', 'scope',
   'schedule_save', 'schedule_remove',
 ] as const;
+/** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），

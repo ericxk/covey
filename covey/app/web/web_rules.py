@@ -264,30 +264,34 @@ ROW_CHANGES = {
 }
 
 
+# The older page's 托管模式 rows as core/night_auto_advance.py ``from_v1`` names them.
+OLDER_ROWS = {AUTONOMY_MODE: "mode", NIGHT_AUTO_ADVANCE: "night", BUSY_WAIT: "busy_wait", AUTO_CAP: "cap"}
+
+
 def autonomy_changes(saved, kind, option, now):
     """The settings fields a choice on 托管模式's rows, 夜间自动推进's own (its minutes) or 超时提醒's sets at ``now``, from the settings
     ``saved``: what they set depends on the mode now (core/night_auto_advance.py ``switch``, ``night_switch``) or on whether 超时提醒
     was on (core/wait_remind.py ``switch``: when it was turned on), so the page's
     write works them out under the settings' lock from the file as it is then (app/web/web_settings.py ``apply_autonomy``),
     never from a read that 忙碌托管's end (the watcher's write) went past. Once ``autonomy_v2`` is written, what the 托管模式 rows
-    set is made on it and the fields written from it (core/night_auto_advance.py ``from_v1``; ValueError when it cannot be).
-    {} for none, None for a choice not offered."""
+    say is made on it as the owner meant it, and the fields written from it (core/night_auto_advance.py ``from_v1``; ValueError
+    when it cannot be). {} for none, None for a choice not offered."""
     if kind == WAIT_REMIND:
         minutes = butler_settings.parse_wait_remind(option)
         return None if minutes is None else wait_remind.switch(saved, minutes, now)
+    value = option if kind == AUTONOMY_MODE else {NIGHT_AUTO_ADVANCE: butler_settings.parse_night_auto_advance,
+                                                  BUSY_WAIT: butler_settings.parse_busy_wait,
+                                                  AUTO_CAP: butler_settings.parse_max_per_topic}[kind](option)
+    if value is None:
+        return None
+    if saved.autonomy_v2 is not None:  # compat: the 托管模式 rows of a page before contract 101, until it is gone
+        return night_auto_advance.from_v1(saved, OLDER_ROWS[kind], value, now)
     if kind == AUTONOMY_MODE:
-        changes = night_auto_advance.switch(saved, option, now)
-    elif kind == NIGHT_AUTO_ADVANCE:
-        minutes = butler_settings.parse_night_auto_advance(option)
-        changes = None if minutes is None else night_auto_advance.night_switch(saved, minutes, now)
-    else:
-        field, parse = {BUSY_WAIT: ('busy_wait_minutes', butler_settings.parse_busy_wait),
-                        AUTO_CAP: ('max_per_topic', butler_settings.parse_max_per_topic)}[kind]
-        value = parse(option)
-        changes = None if value is None else {} if getattr(saved, field) == value else {field: value}
-    if changes and saved.autonomy_v2 is not None:  # compat: the 托管模式 rows of a page before contract 101, until it is gone
-        return night_auto_advance.from_v1(saved, changes, now)
-    return changes
+        return night_auto_advance.switch(saved, value, now)
+    if kind == NIGHT_AUTO_ADVANCE:
+        return night_auto_advance.night_switch(saved, value, now)
+    field = {BUSY_WAIT: 'busy_wait_minutes', AUTO_CAP: 'max_per_topic'}[kind]
+    return {} if getattr(saved, field) == value else {field: value}
 
 
 def assist_pick(saved, picked, choices):
