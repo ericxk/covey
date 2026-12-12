@@ -13,7 +13,7 @@ import { pref, setPref, topicNumberOf, type ToneKey } from './lib';
 import { asks } from './projectData';
 import { openQuestionKeys, selectRunningTopics, selectTopicView } from './topicSelectors';
 import { sinceWords } from './statusGroups';
-import { FILTERS, LAYOUTS, topicsView, type ListRow, type ListSection, type ListShape, type TopicFilter, type TopicsLayout } from './topicsList';
+import { FILTERS, LAYOUTS, splitActRows, topicsView, type ListRow, type ListSection, type ListShape, type TopicFilter, type TopicsLayout } from './topicsList';
 import { groupName } from './groups';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSideOrder, useSideTopicSort } from './sidePrefs';
@@ -28,6 +28,21 @@ const ROW_H = 61;
 
 /** 行尾的操作菜单（置顶、改名、归入专项这类共用动作接上以后传进来）：给了才占一格 */
 type RowMenu = (r: ListRow) => React.ReactNode;
+
+const TopicDeliveryTag: React.FC<{ r: ListRow }> = ({ r }) => (
+  r.deliveryPhase ? (
+    <span
+      className={`tl-del-tag short tone-${r.deliveryPhaseTone ?? 'neutral'}${r.deliveryHeld ? ' is-held' : ''}${r.deliveryMeasured === false ? ' is-unmeasured' : ''}`}
+      title={r.deliveryTip || undefined}
+      aria-label={r.deliveryTip || r.deliveryPhase}
+      data-testid="topics-delivery-tag"
+      data-held={r.deliveryHeld ? '1' : undefined}
+      data-measured={r.deliveryMeasured === false ? '0' : undefined}
+    >
+      {r.deliveryPhase}
+    </span>
+  ) : null
+);
 
 /** 手机上的一行：状态点单独一列排在最左（不再压在 T 号头像右下角盖住末位数字），行尾接共用操作槽位（div 外壳避免 a 内嵌 button） */
 const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: RowMenu }> = React.memo(function PhoneRow({ r, now, p, menu }) {
@@ -50,7 +65,10 @@ const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: R
           )}
           <span className="tl-main">
             <span className="tl-t">{r.title}</span>
-            <span className="tl-s">{r.sub}</span>
+            <span className="tl-s-row">
+              <TopicDeliveryTag r={r} />
+              <span className="tl-s">{r.sub}</span>
+            </span>
           </span>
           <span className="tl-m">
             {r.plan ?? (r.at ? sinceWords(Math.max(0, now - r.at)) : '')}
@@ -75,7 +93,10 @@ const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: R
       )}
       <span className="tl-main">
         <span className="tl-t">{r.title}</span>
-        <span className="tl-s">{r.sub}</span>
+        <span className="tl-s-row">
+          <TopicDeliveryTag r={r} />
+          <span className="tl-s">{r.sub}</span>
+        </span>
       </span>
       <span className="tl-m">
         {r.plan ?? (r.at ? sinceWords(Math.max(0, now - r.at)) : '')}
@@ -117,7 +138,10 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
       )}
       <span className="tl-main">
         <span className="tl-t">{r.title}</span>
-        <span className="tl-s">{r.sub}</span>
+        <span className="tl-s-row">
+          <TopicDeliveryTag r={r} />
+          <span className="tl-s">{r.sub}</span>
+        </span>
       </span>
       <span className="tl-m">
         {r.plan ?? (r.at ? sinceWords(Math.max(0, now - r.at)) : '')}
@@ -128,26 +152,67 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
 });
 
 /** 一组：组名一行，下面一行一个；行多时只画看得见的那一段（lib/virtual.tsx，整页同一个滚动区） */
-const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTMLDivElement>; phone: boolean; menu?: RowMenu }> = ({ s, now, root, phone, menu }) => (
-  <section className="tl-sec" aria-label={s.label}>
-    <div className="tl-h">
-      <span>{s.label}</span>
-      <b>{s.rows.length}</b>
-    </div>
-    {s.rows.length ? (
-      <VirtualRows
-        className="tl-list"
-        items={s.rows}
-        scroller={root}
-        estimate={() => ROW_H}
-        keyOf={(r: ListRow) => r.key}
-        row={(r: ListRow, _i: number, p: RowProps | null) => (phone ? <PhoneRow r={r} now={now} p={p} menu={menu} /> : <Row r={r} now={now} p={p} />)}
-      />
-    ) : (
-      <p className="tl-empty">{s.key === 'act' ? '没有要你处理的' : s.key === 'running' ? '现在没有在做的' : s.key === 'found' ? '标题和 T 号里没找到' : s.key === 'group' ? '这个群里还没有话题' : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'}</p>
-    )}
-  </section>
-);
+const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTMLDivElement>; phone: boolean; menu?: RowMenu }> = ({ s, now, root, phone, menu }) => {
+  const renderRows = (items: ListRow[]): React.ReactNode => (
+    <VirtualRows
+      className="tl-list"
+      items={items}
+      scroller={root}
+      estimate={() => ROW_H}
+      keyOf={(r: ListRow) => r.key}
+      row={(r: ListRow, _i: number, p: RowProps | null) => (phone ? <PhoneRow r={r} now={now} p={p} menu={menu} /> : <Row r={r} now={now} p={p} />)}
+    />
+  );
+  if (s.key === 'act' && s.rows.length > 0) {
+    const { decide, error } = splitActRows(s.rows);
+    return (
+      <section className="tl-sec" aria-label={s.label}>
+        {decide.length > 0 ? (
+          <div className="tl-subsec tone-decide" data-testid="topics-act-decide">
+            <div className="tl-h tl-subh tone-decide">
+              <span className="tl-subh-dot" aria-hidden="true" />
+              <span>待拍板</span>
+              <b>{decide.length}</b>
+            </div>
+            {renderRows(decide)}
+          </div>
+        ) : null}
+        {error.length > 0 ? (
+          <div className="tl-subsec tone-error" data-testid="topics-act-error">
+            <div className="tl-h tl-subh tone-error">
+              <span className="tl-subh-dot" aria-hidden="true" />
+              <span>报错停住</span>
+              <b>{error.length}</b>
+            </div>
+            {renderRows(error)}
+          </div>
+        ) : null}
+      </section>
+    );
+  }
+  const layerTone: string = s.key === 'result_live' ? 'tone-live' : s.key === 'result_shipping' ? 'tone-shipping' : '';
+  return (
+    <section
+      className={`tl-sec${layerTone ? ` ${layerTone}` : ''}`}
+      aria-label={s.label}
+      data-testid={layerTone ? `topics-${s.key}` : undefined}
+    >
+      <div className={`tl-h${layerTone ? ` tl-subh ${layerTone}` : ''}`}>
+        {layerTone ? <span className="tl-subh-dot" aria-hidden="true" /> : null}
+        <span>{s.label}</span>
+        <b>{s.rows.length}</b>
+        {s.heldCount && s.heldCount > 0 ? (
+          <span className="tl-del-tag short tone-err is-held" data-testid="topics-held-cnt">
+            {s.heldCount} 项停住
+          </span>
+        ) : null}
+      </div>
+      {s.rows.length ? renderRows(s.rows) : (
+        <p className="tl-empty">{s.key === 'act' ? '没有要你处理的' : s.key === 'running' ? '现在没有在做的' : s.key === 'found' ? '标题和 T 号里没找到' : s.key === 'group' ? '这个群里还没有话题' : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'}</p>
+      )}
+    </section>
+  );
+};
 
 /** 话题页（/topics，T1022）：手机底部标签「话题」的一整页。顶上搜索和筛选，下面按组列全部话题 */
 const TopicsPage: React.FC = () => {

@@ -1985,7 +1985,8 @@ export interface StatsResponse {
    * 动态和本周用量页面早就不画了，服务端不再算 */
   deliveries: Deliveries;
 }
-/** 一个话题近 24 小时最近做完的一轮：head 是正文开头（≤400 字，页面取第一句），commit 是交付写的第一个提交，deployed 是交付里写了上线 */
+/** 一个话题近 24 小时最近做完的一轮：head 是正文开头（≤400 字，页面取第一句），commit 是交付写的第一个提交，
+ *  deployed 优先按话题 delivery_state.layer === 'live'（代码交付）判定、缺失时回退交付里写的 deployed */
 export interface DeliveryItem {
   topic_key: string;
   number: number | null;
@@ -1995,6 +1996,8 @@ export interface DeliveryItem {
   artifacts: number;
   commit: string;
   deployed: boolean;
+  /** 话题最新交付状态（Covey 推了才有；用于右栏展示当前阶段与顺带上线翻绿） */
+  delivery_state?: DeliveryState;
 }
 /** items 是最近的几个（新的在前）；topics、live 按近 24 小时全部算 */
 export interface Deliveries {

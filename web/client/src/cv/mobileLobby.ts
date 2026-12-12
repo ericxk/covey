@@ -1,6 +1,6 @@
 /** 手机一级两标签主界面（消息大厅 + 看板）共用的数据选择、计数口径与短模型名纯函数。
  *  大厅、看板与两标签底栏一律从此模块取计数，确保要处理 / 等你 / 停住与卡住 / 有结果 / 在做 / 置顶去重 100% 自洽。 */
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TidyData, TidyProposal } from '@shared/api.interface';
+import type { DeliveryLayer, SnapshotProject, SnapshotResponse, SnapshotTopic, TidyData, TidyProposal } from '@shared/api.interface';
 import { pinnedTopics } from '@client/src/data/topicPins';
 import { plainPreview } from './briefOne';
 import { byMember, groupTag, sideGroups, starterWords, type SideGroup } from './groups';
@@ -16,9 +16,12 @@ import {
   selectProjectStatus,
   selectProjectSteadyAt,
   selectRunningTopics,
+  selectTopicDelivery,
   selectTopicSteadyAt,
   selectTopicView,
   selectUnreadResults,
+  type DeliveryChipTone,
+  type SelectedDeliveryView,
 } from './topicSelectors';
 
 export type LobbyFilter = 'all' | 'projects' | 'waiting' | 'running' | 'result';
@@ -153,6 +156,12 @@ export interface LobbyPinnedItem {
   tone: ToneKey;
   word: string;
   topic: SnapshotTopic;
+  deliveryLayer?: DeliveryLayer | null;
+  deliveryPhase?: string;
+  deliveryPhaseTone?: DeliveryChipTone;
+  deliveryHeld?: boolean;
+  deliveryMeasured?: boolean;
+  deliveryTip?: string;
 }
 
 export interface LobbyFeedItem {
@@ -171,6 +180,84 @@ export interface LobbyFeedItem {
   number?: number | null;
   topic?: SnapshotTopic;
   project?: SnapshotProject;
+  deliveryLayer?: DeliveryLayer | null;
+  deliveryPhase?: string;
+  deliveryPhaseTone?: DeliveryChipTone;
+  deliveryHeld?: boolean;
+  deliveryMeasured?: boolean;
+  deliveryTip?: string;
+}
+
+export interface LobbyFeedSection {
+  key: 'decide' | 'error' | 'live' | 'shipping';
+  label: string;
+  hint: string;
+  tone: 'decide' | 'error' | 'live' | 'shipping';
+  heldCount: number;
+  items: LobbyFeedItem[];
+}
+
+function lobbyDeliveryFields(dv: SelectedDeliveryView): Pick<
+  LobbyFeedItem,
+  'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+> {
+  const out: Pick<
+    LobbyFeedItem,
+    'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+  > = {};
+  if (dv.layer) out.deliveryLayer = dv.layer;
+  if (dv.phase) {
+    out.deliveryPhase = dv.phase;
+    out.deliveryPhaseTone = dv.phaseTone;
+  }
+  if (dv.held) out.deliveryHeld = true;
+  if (dv.measured !== undefined) out.deliveryMeasured = dv.measured;
+  if (dv.tip) out.deliveryTip = dv.tip;
+  return out;
+}
+
+/** 手机消息页在「要处理」「有结果」筛选下的三层分组：待拍板 / 报错停住、已生效可用 / 排队上线中 */
+export function partitionLobbyFeed(feed: readonly LobbyFeedItem[], filter: LobbyFilter): LobbyFeedSection[] {
+  if (filter === 'waiting') {
+    const decide: LobbyFeedItem[] = [];
+    const error: LobbyFeedItem[] = [];
+    for (const item of feed) {
+      const isError: boolean = item.deliveryLayer === 'error'
+        || (!item.deliveryLayer && (item.tone === 'stopped' || item.tone === 'stuck'));
+      if (isError) error.push(item);
+      else decide.push(item);
+    }
+    const sections: LobbyFeedSection[] = [];
+    if (decide.length > 0) {
+      sections.push({ key: 'decide', label: '待拍板', hint: '等你确认或回答', tone: 'decide', heldCount: 0, items: decide });
+    }
+    if (error.length > 0) {
+      sections.push({ key: 'error', label: '报错停住', hint: '停住了或可能卡住', tone: 'error', heldCount: 0, items: error });
+    }
+    return sections;
+  }
+  if (filter === 'result') {
+    const live: LobbyFeedItem[] = [];
+    const shipping: LobbyFeedItem[] = [];
+    let heldCount = 0;
+    for (const item of feed) {
+      if (item.deliveryLayer === 'shipping') {
+        shipping.push(item);
+        if (item.deliveryHeld) heldCount += 1;
+      } else {
+        live.push(item);
+      }
+    }
+    const sections: LobbyFeedSection[] = [];
+    if (live.length > 0) {
+      sections.push({ key: 'live', label: '已生效可用', hint: '可直接查看或验收', tone: 'live', heldCount: 0, items: live });
+    }
+    if (shipping.length > 0) {
+      sections.push({ key: 'shipping', label: '排队上线中', hint: '在合入、测试或发布路上', tone: 'shipping', heldCount, items: shipping });
+    }
+    return sections;
+  }
+  return [];
 }
 
 export interface LobbyFilterCounts {
@@ -386,6 +473,7 @@ export function buildMobileLobby(
       tone: view.tone,
       word: view.word,
       topic: t,
+      ...lobbyDeliveryFields(selectTopicDelivery(t, { tone: view.tone })),
     };
   });
 
@@ -446,6 +534,7 @@ export function buildMobileLobby(
         unreadTone: 'blue',
         avatar: 'butler',
         topic: bt,
+        ...lobbyDeliveryFields(selectTopicDelivery(bt, { tone: bv.tone })),
       };
       if (inLobbyFilter(item, [bt.key], filter, counted)) feed.push(item);
     }
@@ -526,18 +615,29 @@ export function buildMobileLobby(
             ? resultWords(result)
             : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
     const histTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
+    const rowTone: ToneKey = isHistorical ? histTone : pill.tone;
+    const projDelivery = isHalted(p)
+      ? { deliveryLayer: 'error' as const }
+      : filter === 'result' && result
+        ? lobbyDeliveryFields(selectTopicDelivery(result, { fallbackTopic: lead, tone: 'result' }))
+        : filter === 'waiting'
+          ? lobbyDeliveryFields(selectTopicDelivery(lead, { tone: leadView?.tone ?? rowTone }))
+          : result && !leadView?.waiting && !leadView?.stopped && !leadView?.stuck
+            ? lobbyDeliveryFields(selectTopicDelivery(result, { fallbackTopic: lead, tone: rowTone }))
+            : lobbyDeliveryFields(selectTopicDelivery(lead, { fallbackTopic: result, tone: rowTone }));
     const item: LobbyFeedItem = {
       key: `project:${p.key}`,
       kind: 'project',
       to: `/projects/${encodeURIComponent(p.key)}`,
       name: p.title,
       preview,
-      tone: isHistorical ? histTone : pill.tone,
+      tone: rowTone,
       word: isHistorical ? (st.haltText || pill.text || toneWord(histTone)) : (pill.text || toneWord(pill.tone)),
       at: latestAt,
       unread,
       avatar: p.avatar,
       project: p,
+      ...projDelivery,
     };
     const stands: string[] = [...(lead ? [lead.key] : []), ...(isHalted(p) ? [`project:${p.key}`] : [])];
     // 状态筛选只看这一行代表的事：已结束专项的负责人还有题在等，也在「要处理」里出现
@@ -574,6 +674,7 @@ export function buildMobileLobby(
       unread,
       number: t.number,
       topic: t,
+      ...lobbyDeliveryFields(selectTopicDelivery(t, { tone: tv.tone })),
     });
   }
   topicItems.sort((a: LobbyFeedItem, b: LobbyFeedItem) => {
@@ -600,6 +701,7 @@ export function buildMobileLobby(
         word: toneWord('waiting'),
         at: 0,
         unread: 0,
+        deliveryLayer: 'decide',
       });
     }
   }

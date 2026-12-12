@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deliveryHead, deliveryState, machineRows, meters, quotaGroups, quotaRows, usageLine } from '../client/src/cv/railData.ts';
-import { deliveriesOf, deliveryStateOf } from '../shared/deliveries.ts';
+import { deliveryHead, deliveryState, machineRows, meters, quotaGroups, quotaRows, resolveRailDeliveries, usageLine } from '../client/src/cv/railData.ts';
+import { deliveriesOf, deliveryStateOf, isDeliveryLive } from '../shared/deliveries.ts';
 
 // 2026-11-29 10:30（上海）
 const NOW = Date.parse('2026-11-29T10:30:00+08:00') / 1000;
@@ -170,4 +170,96 @@ test('看板右栏顺序与窄屏折行：额度位于用量下方，收件箱�
   const boardCss = readFileSync(join(cvDir, 'board-v4.css'), 'utf8');
   assert.match(boardCss, /\.cv \.nb-actgrid,\s*\.cv \.nb-rows\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/u);
   assert.match(boardCss, /\.cv \.nb-act\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column/u);
+});
+
+test('右栏最近交付按 delivery_state 翻绿：顺带自动上线提交不再停在已合主干，排队中/暂停/非实测与文档交付各有降级口径', () => {
+  // 1. 服务端 deliveriesOf：代码交付以 delivery_state.layer === live 为准，文档交付不虚增已上线数
+  const rows = [
+    {
+      topic_key: 't-ridealong', number: 201, title: '顺带上线提交', at: NOW - 30, head: '结论：已合入主干', artifacts: 1,
+      commit: 'aaaa11112222', deployed: '',
+      delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'live', phase: '已生效', measured: true, commits: ['aaaa11112222'] },
+    },
+    {
+      topic_key: 't-shipping', number: 202, title: '正在自动测试', at: NOW - 60, head: '结论：代码已合入', artifacts: 0,
+      commit: 'bbbb22223333', deployed: '模型旧自述',
+      delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'releasing', phase: '自动测试中', measured: true, commits: ['bbbb22223333'] },
+    },
+    {
+      topic_key: 't-held', number: 203, title: '自动上线暂停', at: NOW - 90, head: '结论：等修复重试', artifacts: 0,
+      commit: 'cccc33334444', deployed: '',
+      delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'held', phase: '自动上线暂停', measured: true, held: true },
+    },
+    {
+      topic_key: 't-claimed', number: 204, title: '远端自述已部署', at: NOW - 120, head: '结论：远端已部署', artifacts: 0,
+      commit: 'dddd44445555', deployed: '',
+      delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'claimed', phase: '已部署', measured: false },
+    },
+    {
+      topic_key: 't-doc', number: 205, title: '纯分析报告', at: NOW - 150, head: '结论：报告已落盘', artifacts: 2,
+      commit: '', deployed: '',
+      delivery_state: { layer: 'live', label: '已生效可用', kind: 'doc' },
+    },
+    {
+      topic_key: 't-legacy', number: 206, title: '旧格式回退', at: NOW - 180, head: '结论：已上线', artifacts: 0,
+      commit: 'eeee55556666', deployed: '本机现网第 700 代',
+    },
+  ];
+  const d = deliveriesOf(rows);
+  assert.equal(d.topics, 6);
+  assert.equal(d.live, 3, '顺带上线(live) + 远端自述(claimed) + 旧格式回退 = 3；文档与排队中/暂停不计入已上线');
+  assert.equal(d.items[0].deployed, true);
+  assert.equal(d.items[1].deployed, false);
+  assert.equal(d.items[2].deployed, false);
+  assert.equal(d.items[3].deployed, true);
+  assert.equal(d.items[4].deployed, false);
+  assert.equal(d.items[5].deployed, true);
+
+  // 2. deliveryState 卡片胶囊：阶段词、held 警示标记、非本机实测提示与外仓降级
+  const sLive = deliveryState(d.items[0]);
+  assert.equal(sLive.state, 'live');
+  assert.equal(sLive.text, '已生效');
+  assert.equal(sLive.measured, true);
+  assert.match(sLive.tip ?? '', /本机实测/u);
+
+  const sShip = deliveryState(d.items[1]);
+  assert.equal(sShip.state, 'shipping');
+  assert.equal(sShip.text, '自动测试中');
+  assert.equal(sShip.held, undefined);
+
+  const sHeld = deliveryState(d.items[2]);
+  assert.equal(sHeld.state, 'shipping');
+  assert.equal(sHeld.text, '自动上线暂停');
+  assert.equal(sHeld.held, true);
+
+  const sClaimed = deliveryState(d.items[3]);
+  assert.equal(sClaimed.state, 'live');
+  assert.equal(sClaimed.text, '已部署');
+  assert.equal(sClaimed.measured, false);
+  assert.match(sClaimed.tip ?? '', /按话题自述，非本机实测/u);
+
+  const sDoc = deliveryState(d.items[4]);
+  assert.deepEqual(sDoc, { state: 'files', text: '2 个产物' });
+
+  const sCommitted = deliveryState({
+    deployed: false, commit: 'ffff66667777', artifacts: 0,
+    delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'committed', phase: '已提交待部署', measured: false },
+  });
+  assert.equal(sCommitted.state, 'merged');
+  assert.equal(sCommitted.text, '已提交待部署');
+  assert.equal(sCommitted.measured, false);
+
+  // 3. resolveRailDeliveries 叠加实时快照：stats 还没刷新时，快照里 t-shipping 翻 live 立即同步翻绿并加 1
+  assert.equal(isDeliveryLive(d.items[0].delivery_state, false), true);
+  const overlaid = resolveRailDeliveries(d, [
+    {
+      key: 't-shipping',
+      delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'live', phase: '已生效', measured: true },
+    },
+  ]);
+  assert.equal(overlaid.live, 4);
+  assert.equal(overlaid.shipping, 1);
+  assert.equal(overlaid.items[1].deployed, true);
+  assert.equal(deliveryState(overlaid.items[1]).state, 'live');
+  assert.equal(deliveryState(overlaid.items[1]).text, '已生效');
 });

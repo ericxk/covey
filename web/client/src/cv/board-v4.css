@@ -299,6 +299,165 @@
     color: var(--ui-ink-3);
   }
 
+  /* 三层收件箱拆栏：待拍板与报错停住分栏扫描，结果区按已生效可用 / 排队上线中分区 */
+  .cv .nb-sec {
+    margin-bottom: 20px;
+  }
+
+  .cv .nb-sec > .nb-actgrid,
+  .cv .nb-sec > .nb-rows {
+    margin-bottom: 0;
+  }
+
+  .cv .nb-sec-error {
+    padding: 12px;
+    border-radius: var(--ui-r-capsule);
+    background: var(--ui-err-tint);
+    box-shadow: inset 0 0 0 1px var(--cv-tone-red-line);
+  }
+
+  .cv .nb-sec-error > .nb-sh {
+    margin: 0 0 10px;
+  }
+
+  .cv .nb-sh-layer {
+    margin-top: 8px;
+    font-weight: 600;
+    color: var(--ui-ink);
+  }
+
+  .cv .nb-sh-layer.tone-error {
+    color: var(--ui-err-ink);
+  }
+
+  .cv .nb-sh-dot,
+  .cv .nb-subh-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-ink-3);
+    flex: none;
+  }
+
+  .cv .nb-sh-layer.tone-decide .nb-sh-dot {
+    background: var(--ui-warn);
+  }
+
+  .cv .nb-sh-layer.tone-error .nb-sh-dot {
+    background: var(--ui-err);
+  }
+
+  .cv .nb-sh-hint,
+  .cv .nb-subh-hint {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--ui-ink-3);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .nb-res-group {
+    margin-bottom: 12px;
+  }
+
+  .cv .nb-res-group:last-of-type {
+    margin-bottom: 0;
+  }
+
+  .cv .nb-res-group > .nb-rows {
+    margin-bottom: 0;
+  }
+
+  .cv .nb-subh {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0 8px;
+    padding: 0 4px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ui-ink-2);
+    min-width: 0;
+  }
+
+  .cv .nb-subh em {
+    font-style: normal;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .nb-subh.tone-live {
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .nb-subh.tone-live .nb-subh-dot {
+    background: var(--ui-ok);
+  }
+
+  .cv .nb-subh.tone-shipping {
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .nb-subh.tone-shipping .nb-subh-dot {
+    background: var(--ui-brand);
+  }
+
+  .cv .nb-subh-alert {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 20px;
+  }
+
+  /* 交付阶段短标签（已生效绿、在途蓝、停住红、待部署灰；非实测虚线边） */
+  .cv .nb-dlv-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--ui-r-pill);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 20px;
+    background: var(--ui-hover-2);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .nb-dlv-tag.tone-ok {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .nb-dlv-tag.tone-brand {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .nb-dlv-tag.tone-err {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+    font-weight: 600;
+  }
+
+  .cv .nb-dlv-tag.is-unmeasured {
+    border: 1px dashed var(--ui-line-strong);
+    line-height: 18px;
+  }
+
+  .cv .nb-row.is-held {
+    box-shadow: inset 0 0 0 1px var(--cv-tone-red-line), var(--ui-shadow-card);
+  }
+
   /* 方案 A v2 独立浮胶囊任务行（等你 / 停住 / 有结果 / 在做） */
   .cv .nb-actgrid,
   .cv .nb-rows {
@@ -647,6 +806,52 @@
 
   .cv .nb-board .br-drow:hover {
     background: var(--ui-hover);
+  }
+
+  .cv .nb-board .br-chip {
+    height: 20px;
+    padding: 0 8px;
+    border-radius: var(--ui-r-pill);
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--ui-hover-2);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .nb-board .br-chip i {
+    background: var(--ui-ink-3);
+  }
+
+  .cv .nb-board .br-chip.live {
+    background: var(--ui-ok-tint);
+    color: var(--ui-ok-ink);
+  }
+
+  .cv .nb-board .br-chip.live i {
+    background: var(--ui-ok);
+  }
+
+  .cv .nb-board .br-chip.shipping {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .nb-board .br-chip.shipping i {
+    background: var(--ui-brand);
+  }
+
+  .cv .nb-board .br-chip.shipping.is-held {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
+    font-weight: 600;
+  }
+
+  .cv .nb-board .br-chip.shipping.is-held i {
+    background: var(--ui-err);
+  }
+
+  .cv .nb-board .br-chip.is-unmeasured {
+    border: 1px dashed var(--ui-line-strong);
   }
 }
 

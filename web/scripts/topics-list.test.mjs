@@ -2,7 +2,7 @@
 // 先是要你处理、在做两组（和侧栏、看板同一口径），再是其余按最近；筛选和搜索。跑：npm run test:topics
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FILTERS, LAYOUTS, matches, recentSub, topicsView } from '../client/src/cv/topicsList.ts';
+import { FILTERS, LAYOUTS, matches, recentSub, splitActRows, topicsView } from '../client/src/cv/topicsList.ts';
 
 const topic = (key, n, tone, extra = {}) => ({ key, kind: 'topic', number: n, title: `话题${n}`, tone, state: tone, unseen: false, latest: '', updated_at: 1000 + n, project_key: null, ...extra });
 const projects = [{ key: 'p1', title: '账单专项', avatar: 'fox', status_reason: '', updated_at: 900 }];
@@ -138,4 +138,36 @@ test('其余话题按侧栏「话题排序」排：编号倒序、编号正序�
   assert.deepEqual(keys(undefined), ['k9', 'k3', 'k2']);
   const none = topicsView({ ...snap, topics: [old] }, { waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }, [], 'all', '', toneOf, wordOf, '', { layout: 'project' });
   assert.deepEqual(none.sections.map((s) => [s.key, s.label]), [['loose', '全部话题']], '没有专项也没有别的组时只一节「全部话题」');
+});
+
+test('话题页三层分层：splitActRows 拆待拍板与报错停住，有结果筛选拆已生效可用与排队上线中并带阶段和 held 数', () => {
+  const actSec = view('act').sections[0];
+  const split = splitActRows(actSec.rows);
+  assert.deepEqual(split.decide.map((r) => r.key), ['k7']);
+  assert.deepEqual(split.error.map((r) => r.key), ['k5']);
+
+  const rLive = topic('rl1', 31, 'result', {
+    unseen: true, updated_at: 2600, latest: '已生效',
+    delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'live', phase: '已生效', measured: true },
+  });
+  const rShip = topic('rs1', 32, 'result', {
+    unseen: true, updated_at: 2550, latest: '自动测试中',
+    delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'releasing', phase: '自动测试中', measured: true },
+  });
+  const rHeld = topic('rs2', 33, 'result', {
+    unseen: true, updated_at: 2500, latest: '暂停',
+    delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'held', phase: '自动上线暂停', measured: false, held: true },
+  });
+  const rSnap = { ...snap, topics: [...snap.topics, rLive, rShip, rHeld] };
+  const rv = topicsView(rSnap, a, [running], 'result', '', toneOf, wordOf);
+  assert.equal(rv.counts.result, 4);
+  assert.deepEqual(rv.sections.map((s) => [s.key, s.label, s.heldCount ?? 0, s.rows.map((r) => r.key)]), [
+    ['result_live', '已生效可用', 0, ['rl1', 'k3']],
+    ['result_shipping', '排队上线中', 1, ['rs1', 'rs2']],
+  ]);
+  const heldRow = rv.sections[1].rows.find((r) => r.key === 'rs2');
+  assert.equal(heldRow?.deliveryPhase, '自动上线暂停');
+  assert.equal(heldRow?.deliveryHeld, true);
+  assert.equal(heldRow?.deliveryMeasured, false);
+  assert.match(heldRow?.deliveryTip ?? '', /按话题自述，非本机实测/u);
 });

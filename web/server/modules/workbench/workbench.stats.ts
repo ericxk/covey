@@ -26,7 +26,8 @@ export class StatsReads {
         (u.data->>'ended_at')::double precision as at,
         encode(substring(convert_to(coalesce(u.body, ''), 'UTF8') from 1 for 900), 'hex') as head_hex,
         case when jsonb_typeof(u.data->'artifacts') = 'array' then jsonb_array_length(u.data->'artifacts') else 0 end as artifacts,
-        coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed
+        coalesce(u.data->'delivery'->>'commit', '') as commit, coalesce(u.data->'delivery'->>'deployed', '') as deployed,
+        t.data->'delivery_state' as delivery_state
       from turns u join topics t on t.key = u.topic_key
       where u.role not in ('owner', 'event')
         and u.status = 'done'
@@ -44,7 +45,7 @@ export class StatsReads {
       order by (u.data->>'ended_at')::double precision desc
       limit 200`).catch(() => []);
     return {
-      deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head_hex: string | null; artifacts: number; commit: string; deployed: string }>(rows)
+      deliveries: deliveriesOf(asRows<{ topic_key: string; number: number | null; title: string; at: number; head_hex: string | null; artifacts: number; commit: string; deployed: string; delivery_state?: unknown }>(rows)
         .map(({ head_hex: hex, ...r }) => ({ ...r, head: typeof hex === 'string' && hex ? Buffer.from(hex, 'hex').toString('utf8').replace(/\uFFFD/g, '') : '' }))),
     };
   }

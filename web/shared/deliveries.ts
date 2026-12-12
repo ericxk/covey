@@ -1,14 +1,49 @@
-/* 看板右栏「最近交付」（T973）：服务端 stats 查出来的行（近 24 小时每个普通话题最近做完的一轮）怎么理成页面要的样子。
+/* 看板右栏「最近交付」：服务端 stats 查出来的行（近 24 小时每个普通话题最近做完的一轮）怎么理成页面要的样子。
  * 纯函数，服务端和单测（scripts/rail-data.test.mjs）共用。 */
 import type { Deliveries, DeliveryItem, DeliveryState } from './api.interface';
 /** 看板右栏「最近交付」：每个话题一行（已按时间倒序），列最近 DELIVERIES_SHOWN 个；话题数和已上线数按全部算。
- *  deployed 是那一轮交付里写了上线（话题自己写的；被别的话题顺带上线的不会补写，页面照实写“已合主干”） */
+ *  代码交付优先按话题的 delivery_state 判定是否已上线（含经自动上线顺带发布的提交），缺失或纯文档交付回退 deployed 字段 */
 export const DELIVERIES_SHOWN = 8;
-export function deliveriesOf(rows: { topic_key: string; number: number | null; title: string; at: number; head: string; artifacts: number; commit: string; deployed: string }[]): Deliveries {
-  const items: DeliveryItem[] = rows.map((r) => ({
-    topic_key: r.topic_key, number: r.number === null || r.number === undefined ? null : Number(r.number), title: r.title || '', at: Number(r.at) || 0,
-    head: String(r.head || ''), artifacts: Number(r.artifacts) || 0, commit: String(r.commit || '').split(/\s+/)[0] || '', deployed: !!String(r.deployed || '').trim(),
-  }));
+
+const LIVE_CODE_STAGES: ReadonlySet<string> = new Set(['live', 'claimed']);
+
+/** 判定一条交付是否计入右栏「已上线」：代码交付优先信实测/自述的 delivery_state，纯文档交付不虚增已上线数，缺字段时优雅回退 */
+export function isDeliveryLive(ds: DeliveryState | undefined, fallbackDeployed: boolean): boolean {
+  if (!ds || ds.kind !== 'code') return fallbackDeployed;
+  if (ds.layer === 'live') return true;
+  if (ds.layer === 'shipping') return false;
+  if (ds.stage) return LIVE_CODE_STAGES.has(ds.stage);
+  return fallbackDeployed;
+}
+
+export interface DeliveryQueryRow {
+  topic_key: string;
+  number: number | null;
+  title: string;
+  at: number;
+  head: string;
+  artifacts: number;
+  commit: string;
+  deployed: string;
+  delivery_state?: unknown;
+}
+
+export function deliveriesOf(rows: DeliveryQueryRow[]): Deliveries {
+  const items: DeliveryItem[] = rows.map((r) => {
+    const ds: DeliveryState | undefined = deliveryStateOf(r.delivery_state);
+    const fallbackDeployed: boolean = !!String(r.deployed || '').trim();
+    return {
+      topic_key: r.topic_key,
+      number: r.number === null || r.number === undefined ? null : Number(r.number),
+      title: r.title || '',
+      at: Number(r.at) || 0,
+      head: String(r.head || ''),
+      artifacts: Number(r.artifacts) || 0,
+      commit: String(r.commit || '').split(/\s+/)[0] || '',
+      deployed: isDeliveryLive(ds, fallbackDeployed),
+      ...(ds ? { delivery_state: ds } : {}),
+    };
+  });
   return { items: items.slice(0, DELIVERIES_SHOWN), topics: items.length, live: items.filter((i: DeliveryItem) => i.deployed).length };
 }
 

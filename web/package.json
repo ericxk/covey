@@ -102,6 +102,7 @@
     "test:feedwin": "node --import ./scripts/alias.mjs --test scripts/feed-window.test.mjs",
     "test:upgrade": "node --import ./scripts/alias.mjs --test scripts/upgrade.test.mjs",
     "test:delivery-pipeline": "node --import ./scripts/alias.mjs --test scripts/delivery-pipeline.test.mjs",
+    "test:delivery-inbox": "node --import ./scripts/alias.mjs --test scripts/delivery-inbox.test.mjs",
     "test:memv43": "node --import ./scripts/alias.mjs --test scripts/memory-v43.test.mjs",
     "test:memcenter": "node --import ./scripts/alias.mjs --test scripts/memory-center.test.mjs",
     "test:canvas-edit": "node --import ./scripts/alias.mjs --test scripts/memory-canvas.test.mjs",

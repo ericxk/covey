@@ -24,7 +24,8 @@
     .im-covey-topic-badge, .im-collab-pill, .im-fwd-new-tag, .im-filter-pill, .im-res-tag,
     .cv-flow-tag, .cv-tbl-badge, .cv-tbl-flt-pill,
     .aut-cap-pill, .aut-pop-tag, .q-auto-tag,
-    .bt-conn-pill, .bt-kbd
+    .bt-conn-pill, .bt-kbd,
+    .nb-dlv-tag, .nb-subh-alert, .m-del-tag, .m-layer-cnt, .tl-del-tag
   ) {
     white-space: nowrap;
     flex-shrink: 0;

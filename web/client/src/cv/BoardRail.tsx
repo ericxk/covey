@@ -5,7 +5,7 @@ import { useQuota, useSettings, useSnapshot, useUsage } from '@client/src/hooks/
 import { fmtTok, shortWhen } from './format';
 import { sourceAlert } from './quota';
 import { selectQuotaRowDisplay, selectQuotaSources, type SelectedQuotaGroup, type SelectedQuotaRow } from './quotaSelectors';
-import { deliveryHead, deliveryState, machineRows, quotaGroups, usageLine, type MachineRow, type Meter } from './railData';
+import { deliveryHead, deliveryState, machineRows, quotaGroups, resolveRailDeliveries, usageLine, type MachineRow, type Meter } from './railData';
 import { TopicBadge } from './RoleAvatar';
 import { useTick } from './ui';
 import { canDo } from './webOps';
@@ -35,18 +35,30 @@ const Deliveries: React.FC<{ st: StatsResponse | undefined }> = ({ st }) => {
   const d = st?.deliveries;
   const all: SnapshotTopic[] = useSnapshot().data?.topics ?? [];
   if (!d || !d.items.length) return null;
+  const resolved = resolveRailDeliveries(d, all);
   return (
-    <section className="br-card br-del">
-      <Head title="最近交付" sub={`24 小时 · ${d.topics} 个话题 · ${d.live} 个已上线`} />
-      {d.items.slice(0, 6).map((it: DeliveryItem) => {
+    <section className="br-card br-del" data-testid="rail-deliveries">
+      <Head title="最近交付" sub={`24 小时 · ${resolved.topics} 个话题 · ${resolved.live} 个已上线`} />
+      {resolved.items.slice(0, 6).map((it: DeliveryItem) => {
         const s = deliveryState(it);
+        const chipClass = `br-chip short ${s.state}${s.held ? ' is-held' : ''}${s.measured === false ? ' is-unmeasured' : ''}`;
         return (
           <Link key={it.topic_key} className="br-drow" to={topicPath(all.find((t: SnapshotTopic) => t.key === it.topic_key) ?? { key: it.topic_key, kind: 'topic', project_key: null })} title={it.title}>
             <TopicBadge number={it.number} />
             <span className="br-dc">
               <span className="br-dh">{deliveryHead(it.head) || it.title}</span>
               <span className="br-d2">
-                <span className={`br-chip ${s.state}`}><i />{s.text}</span>
+                <span
+                  className={chipClass}
+                  title={s.tip || undefined}
+                  aria-label={s.tip || s.text}
+                  data-testid="rail-delivery-chip"
+                  data-delivery-state={s.state}
+                  data-held={s.held ? '1' : undefined}
+                  data-measured={s.measured === false ? '0' : undefined}
+                >
+                  <i />{s.text}
+                </span>
                 {it.artifacts && s.state !== 'files' ? <span className="br-meta">{it.artifacts} 个产物</span> : null}
                 <span className="br-time">{shortWhen(it.at)}</span>
               </span>

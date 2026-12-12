@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMobileLobby, computeMobileBoardCounts, shortModelLabel } from '../client/src/cv/mobileLobby.ts';
+import { buildMobileLobby, computeMobileBoardCounts, partitionLobbyFeed, shortModelLabel } from '../client/src/cv/mobileLobby.ts';
 import { TOPIC_COLORS } from '../client/src/cv/look.gen.ts';
 import { asks } from '../client/src/cv/projectData.ts';
 import { hidePhoneTabs, motionOf } from '../client/src/cv/pageMotion.ts';
@@ -420,4 +420,59 @@ test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入�
     /\.cv\.m\.kb-open\s+\.lx-newbox\s+\.mdock\s*\{[^}]*padding:\s*0/u,
     '手机 /new 键盘态下中部输入底座不套用贴底栏额外 padding',
   );
+});
+
+test('手机消息页三层分层：要处理拆待拍板/报错停住，有结果拆已生效可用/排队上线中并保留阶段与非实测提示，四态与未读计数不变', () => {
+  const snap = {
+    synced_at: new Date(NOW * 1000).toISOString(),
+    butler_key: 'butler-1',
+    projects: [
+      { key: 'p-live', title: '产品体验', status: '在做', avatar: 'fox', updated_at: NOW - 100, lead_topic_key: 'lead-live' },
+      { key: 'p-halt', title: '暂停专项', status: '停住', status_reason: '连续 3 次构建超限', avatar: 'owl', updated_at: NOW - 90, lead_topic_key: 'lead-halt' },
+    ],
+    topics: [
+      { key: 'butler-1', kind: 'butler', number: null, title: '管家', tone: 'idle', updated_at: NOW - 60, latest: '在听' },
+      { key: 'lead-live', kind: 'lead', number: null, project_key: 'p-live', title: '产品体验 · 负责人', tone: 'result', state: '做完', board: 'result', unseen: true, updated_at: NOW - 40, latest: '子话题已提交' },
+      { key: 'lead-halt', kind: 'lead', number: null, project_key: 'p-halt', title: '暂停专项 · 负责人', tone: 'idle', updated_at: NOW - 95, latest: '已停住' },
+      { key: 't-wait', kind: 'topic', number: 2010, project_key: 'p-live', title: '确认配色方向', tone: 'waiting', updated_at: NOW - 50, latest: '请拍板', delivery_state: { layer: 'decide', label: '待拍板', kind: 'doc' } },
+      { key: 't-stop', kind: 'topic', number: 2011, project_key: 'p-live', title: '修复发布报错', tone: 'stopped', board: 'stopped', latest_status: 'failed', updated_at: NOW - 70, latest: '报错停住', delivery_state: { layer: 'error', label: '报错停住', kind: 'doc' } },
+      { key: 't-live-doc', kind: 'topic', number: 2012, project_key: null, title: '竞品调研报告', tone: 'result', state: '做完', board: 'result', unseen: true, updated_at: NOW - 80, latest: '报告已写好', delivery_state: { layer: 'live', label: '已生效可用', kind: 'doc' } },
+      { key: 't-live-claimed', kind: 'topic', number: 2013, project_key: null, title: '远端服务升级', tone: 'result', state: '做完', board: 'result', unseen: true, updated_at: NOW - 85, latest: '已部署到远端', delivery_state: { layer: 'live', label: '已生效可用', kind: 'code', stage: 'claimed', phase: '已部署', measured: false } },
+      { key: 't-ship-held', kind: 'topic', number: 2014, project_key: null, title: '自动上线卡住', tone: 'result', state: '做完', board: 'result', unseen: true, updated_at: NOW - 88, latest: '已合主干', delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'held', phase: '自动上线暂停', measured: true, held: true } },
+      { key: 't-proj-ship', kind: 'topic', number: 2015, project_key: 'p-live', title: '专项子话题在审批', tone: 'done', state: '做完', board: 'result', unseen: false, updated_at: NOW - 45, latest: '网页待审批', delivery_state: { layer: 'shipping', label: '排队上线中', kind: 'code', stage: 'bridge_live', phase: '网页待审批', measured: true } },
+    ],
+    questions: [
+      { key: 'q-wait', topic_key: 't-wait', token: 'tok-w', state: 'open', questions: [{ id: 'a', question: '确认吗？', options: [{ label: '确认（推荐）' }] }] },
+    ],
+  };
+  const tidy = { proposals: [{ id: 'pr-1', state: 'open', headline: '归并 2 个旧话题', detail: '', action: 'merge' }] };
+
+  const waitView = buildMobileLobby(snap, NOW, true, 'waiting', undefined, tidy);
+  assert.equal(waitView.filterCounts.waiting, waitView.counts.actTotal);
+  assert.equal(waitView.feed.length, waitView.counts.actTotal);
+  const waitSecs = partitionLobbyFeed(waitView.feed, 'waiting');
+  assert.deepEqual(waitSecs.map((s) => [s.key, s.label, s.items.map((x) => x.key)]), [
+    ['decide', '待拍板', ['topic:t-wait', 'proposal:pr-1']],
+    ['error', '报错停住', ['project:p-halt', 'topic:t-stop']],
+  ]);
+
+  const resView = buildMobileLobby(snap, NOW, true, 'result', undefined, tidy);
+  assert.equal(resView.filterCounts.result, resView.counts.unreadResults);
+  assert.equal(resView.feed.length, resView.counts.unreadResults);
+  const resSecs = partitionLobbyFeed(resView.feed, 'result');
+  assert.deepEqual(resSecs.map((s) => [s.key, s.label, s.heldCount]), [
+    ['live', '已生效可用', 0],
+    ['shipping', '排队上线中', 1],
+  ]);
+  assert.deepEqual(resSecs[0].items.map((x) => x.key), ['topic:t-live-doc', 'topic:t-live-claimed']);
+  assert.deepEqual(resSecs[1].items.map((x) => x.key), ['project:p-live', 'topic:t-ship-held']);
+  const claimedItem = resSecs[0].items.find((x) => x.key === 'topic:t-live-claimed');
+  assert.equal(claimedItem?.deliveryPhase, '已部署');
+  assert.equal(claimedItem?.deliveryMeasured, false);
+  assert.match(claimedItem?.deliveryTip ?? '', /按话题自述，非本机实测/u);
+  const projItem = resSecs[1].items.find((x) => x.key === 'project:p-live');
+  assert.equal(projItem?.deliveryPhase, '网页待审批');
+  const heldItem = resSecs[1].items.find((x) => x.key === 'topic:t-ship-held');
+  assert.equal(heldItem?.deliveryHeld, true);
+  assert.equal(heldItem?.deliveryPhaseTone, 'err');
 });

@@ -1,12 +1,24 @@
 /* 看板右栏（T973 第二版，样张 A「交付优先」）每块写什么：最近交付的一行、机器的几个数、额度的每个号、用量一行。
  * 纯函数，单测在 scripts/rail-data.test.mjs。时间都是秒。 */
-import type { DeliveryItem, QuotaSource, SettingsDeviceRow, SettingsNodeDot, UsageDay, UsageResponse } from '@shared/api.interface';
+import type {
+  Deliveries,
+  DeliveryItem,
+  DeliveryState as TopicDeliveryState,
+  QuotaSource,
+  SettingsDeviceRow,
+  SettingsNodeDot,
+  SnapshotTopic,
+  UsageDay,
+  UsageResponse,
+} from '@shared/api.interface';
+import { isDeliveryLive } from '@shared/deliveries';
 import {
   selectBoardQuotaGroups,
   selectBoardQuotaRows,
   type SelectedQuotaGroup,
   type SelectedQuotaRow,
 } from './quotaSelectors';
+import { selectDeliveryState } from './topicSelectors';
 
 /** 结论的第一句：去掉 Markdown 记号和“结论”这类小标题，取第一行有字的话，到第一个句号（不超过 max 字） */
 export function deliveryHead(raw: string, max = 80): string {
@@ -26,14 +38,74 @@ export function deliveryHead(raw: string, max = 80): string {
   return '';
 }
 
-type DeliveryState = 'live' | 'merged' | 'files' | 'done';
+export type DeliveryChipState = 'live' | 'shipping' | 'merged' | 'files' | 'done';
 
-/** 一行交付的状态词：写了上线是已上线；写了提交是已合主干（带短提交号）；只有产物写几个产物；都没有是做完 */
-export function deliveryState(d: Pick<DeliveryItem, 'deployed' | 'commit' | 'artifacts'>): { state: DeliveryState; text: string } {
+export interface DeliveryRailView {
+  state: DeliveryChipState;
+  text: string;
+  held?: boolean;
+  measured?: boolean;
+  tip?: string;
+}
+
+/** 一行交付的状态词：代码交付优先按后端实测 delivery_state 判已生效 / 排队阶段 / 暂停，无 delivery_state 或文档交付照旧回退 */
+export function deliveryState(
+  d: Pick<DeliveryItem, 'deployed' | 'commit' | 'artifacts'> & { delivery_state?: TopicDeliveryState },
+  liveDeliveryState?: TopicDeliveryState,
+): DeliveryRailView {
+  const ds: TopicDeliveryState | undefined = liveDeliveryState ?? d.delivery_state;
+  if (ds && ds.kind === 'code') {
+    const dv = selectDeliveryState(ds);
+    const meta: Pick<DeliveryRailView, 'measured' | 'tip'> = {};
+    if (dv.measured !== undefined) meta.measured = dv.measured;
+    if (dv.tip) meta.tip = dv.tip;
+    if (dv.layer === 'live' || dv.stage === 'live' || dv.stage === 'claimed') {
+      return { state: 'live', text: dv.phase || '已上线', ...meta };
+    }
+    if (dv.layer === 'shipping' || dv.phase) {
+      if (dv.stage === 'committed') {
+        return { state: 'merged', text: dv.phase || '已提交待部署', ...meta };
+      }
+      return {
+        state: 'shipping',
+        text: dv.phase || (dv.held ? '自动上线停住' : '排队上线中'),
+        ...(dv.held ? { held: true } : {}),
+        ...meta,
+      };
+    }
+  }
   if (d.deployed) return { state: 'live', text: '已上线' };
   if (d.commit) return { state: 'merged', text: `已合主干 ${d.commit.slice(0, 7)}` };
   if (d.artifacts > 0) return { state: 'files', text: `${d.artifacts} 个产物` };
   return { state: 'done', text: '做完' };
+}
+
+export interface ResolvedRailDeliveries {
+  items: DeliveryItem[];
+  topics: number;
+  live: number;
+  shipping: number;
+}
+
+/** 叠加实时快照的 delivery_state 到 /api/stats 最近交付：自动上线顺带把提交推上现网后立即翻绿并同步更新已上线数 */
+export function resolveRailDeliveries(
+  deliveries: Deliveries,
+  topics: readonly SnapshotTopic[],
+): ResolvedRailDeliveries {
+  const byKey = new Map<string, SnapshotTopic>();
+  for (const t of topics) byKey.set(t.key, t);
+  let liveDelta = 0;
+  let shipping = 0;
+  const items: DeliveryItem[] = deliveries.items.map((it: DeliveryItem): DeliveryItem => {
+    const mergedDs: TopicDeliveryState | undefined = byKey.get(it.topic_key)?.delivery_state ?? it.delivery_state;
+    const nextDeployed: boolean = isDeliveryLive(mergedDs, it.deployed);
+    liveDelta += (nextDeployed ? 1 : 0) - (it.deployed ? 1 : 0);
+    if (mergedDs?.layer === 'shipping') shipping += 1;
+    if (!mergedDs) return it;
+    return { ...it, deployed: nextDeployed, delivery_state: mergedDs };
+  });
+  const live: number = Math.max(0, Math.min(deliveries.topics, deliveries.live + liveDelta));
+  return { items, topics: deliveries.topics, live, shipping };
 }
 
 /** 机器一行里的几个数：监控节点那行“CPU 9% · 内存 80% · 盘 51%”拆成格；读不到（?）是 null，不到 0.5% 的“<1%”记成 0.4；80% 及以上算吃紧 */

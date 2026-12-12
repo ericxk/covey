@@ -6,14 +6,23 @@
  *  其余话题能按专项分组（一个专项一节，不在专项里的收在最后「独立话题」，专项的先后跟电脑侧栏拖出来的顺序）或平铺成一节；
  *  两种都按侧栏「话题排序」那一项排（sidePrefs.ts，电脑和手机同一份），不另设一套。
  *  纯函数，单测在 scripts/topics-list.test.mjs。 */
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { DeliveryLayer, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { projectResultTopic, type Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
 import { pinnedTopics } from '@client/src/data/topicPins';
 import { applySavedOrder, sortSideTopics, type SideTopicSort } from './sidePrefs';
 import { byMember, groupSub, groupTag, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
-import { compareTopicsByRecent, isLeadTopic, openQuestionKeys, selectTopicSteadyAt, selectTopicView } from './topicSelectors';
+import {
+  compareTopicsByRecent,
+  isLeadTopic,
+  openQuestionKeys,
+  selectTopicDelivery,
+  selectTopicSteadyAt,
+  selectTopicView,
+  type DeliveryChipTone,
+  type SelectedDeliveryView,
+} from './topicSelectors';
 
 /** 点一个话题去哪：管家去大厅，专项负责人去专项的对话，别的去话题页。看板的卡和行、右栏最近交付都用这一个，三种话题的去处不各写一份 */
 export const topicPath = (t: Pick<SnapshotTopic, 'key' | 'kind' | 'project_key'>): string => (
@@ -49,6 +58,12 @@ export interface ListRow {
   /** 在做的：第几步/共几步 */
   plan?: string;
   unseen: boolean;
+  deliveryLayer?: DeliveryLayer | null;
+  deliveryPhase?: string;
+  deliveryPhaseTone?: DeliveryChipTone;
+  deliveryHeld?: boolean;
+  deliveryMeasured?: boolean;
+  deliveryTip?: string;
 }
 
 /** 其余话题怎么摆：按专项分组，或平铺成一节 */
@@ -66,10 +81,11 @@ export interface ListShape {
 }
 
 export interface ListSection {
-  key: 'pinned' | 'act' | 'running' | 'recent' | 'found' | 'groups' | 'group' | 'project' | 'loose';
+  key: 'pinned' | 'act' | 'running' | 'result_live' | 'result_shipping' | 'recent' | 'found' | 'groups' | 'group' | 'project' | 'loose';
   /** key 是 group、project 时：哪个群、哪个专项（一个一组，React 的 key 用它区分） */
   group?: string;
   label: string;
+  heldCount?: number;
   rows: ListRow[];
 }
 
@@ -80,9 +96,47 @@ interface TopicsView {
 
 type Snap = Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>;
 
-const fromStatus = (r: StatusRow, unseen: boolean, hideSince: boolean): ListRow => ({
+function rowDelivery(dv: SelectedDeliveryView, forcedLayer?: DeliveryLayer): Pick<
+  ListRow,
+  'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+> {
+  const out: Pick<
+    ListRow,
+    'deliveryLayer' | 'deliveryPhase' | 'deliveryPhaseTone' | 'deliveryHeld' | 'deliveryMeasured' | 'deliveryTip'
+  > = {};
+  const layer: DeliveryLayer | null = forcedLayer ?? dv.layer;
+  if (layer) out.deliveryLayer = layer;
+  if (dv.phase) {
+    out.deliveryPhase = dv.phase;
+    out.deliveryPhaseTone = dv.phaseTone;
+  }
+  if (dv.held) out.deliveryHeld = true;
+  if (dv.measured !== undefined) out.deliveryMeasured = dv.measured;
+  if (dv.tip) out.deliveryTip = dv.tip;
+  return out;
+}
+
+/** 将「要你处理」行拆成「待拍板」与「报错停住」两组（供话题页视觉拆栏） */
+export function splitActRows(rows: readonly ListRow[]): { decide: ListRow[]; error: ListRow[] } {
+  const decide: ListRow[] = [];
+  const error: ListRow[] = [];
+  for (const r of rows) {
+    if (r.deliveryLayer === 'error') error.push(r);
+    else decide.push(r);
+  }
+  return { decide, error };
+}
+
+const fromStatus = (
+  r: StatusRow,
+  unseen: boolean,
+  hideSince: boolean,
+  topic: SnapshotTopic | undefined,
+  forcedLayer?: DeliveryLayer,
+): ListRow => ({
   key: r.key, to: r.to, kind: r.kind, tone: r.tone, title: r.title, sub: r.sub, number: r.number, avatar: r.avatar,
   at: hideSince ? undefined : r.since, plan: r.plan, unseen,
+  ...rowDelivery(selectTopicDelivery(topic), forcedLayer),
 });
 
 /** T 号或标题里有这几个字（不分大小写）；“t12”“T12”“12”都算 T12 */
@@ -123,25 +177,40 @@ export function topicsView(
   const byKey = new Map<string, SnapshotTopic>(snap.topics.map((t: SnapshotTopic) => [t.key, t]));
   const unreadOf = (t: SnapshotTopic | undefined): boolean => (t ? selectTopicView(t, { qKeys }).unreadResult : false);
   const unseenOf = (key: string): boolean => unreadOf(byKey.get(key));
-  const act: ListRow[] = g.act.map((r: StatusRow) => fromStatus(r, unseenOf(r.key), false));
+  const act: ListRow[] = g.act.map((r: StatusRow) => {
+    const t: SnapshotTopic | undefined = byKey.get(r.key);
+    const actLayer: DeliveryLayer = r.kind === 'tidy'
+      ? 'decide'
+      : r.kind === 'project'
+        ? 'error'
+        : t && selectTopicView(t, { qKeys }).waiting
+          ? 'decide'
+          : 'error';
+    return fromStatus(r, unseenOf(r.key), false, t, actLayer);
+  });
   const run: ListRow[] = g.running.map((r: StatusRow) => {
     const t: SnapshotTopic | undefined = byKey.get(r.key);
     const v = t ? selectTopicView(t, { qKeys }) : null;
-    return fromStatus(r, unseenOf(r.key), v ? v.doing && !v.queued : true);
+    return fromStatus(r, unseenOf(r.key), v ? v.doing && !v.queued : true, t);
   });
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   const listed = new Set<string>([...act, ...run].map((r: ListRow) => r.key).concat(pins.map((t: SnapshotTopic) => t.key)));
   const recentRow = (t: SnapshotTopic): ListRow => ({
     key: t.key, to: `/topics/${encodeURIComponent(t.key)}`, kind: 'topic', tone: toneOf(t), title: t.title,
     sub: recentSub(t, snap.projects, wordOf(t)), number: t.number, at: t.updated_at, unseen: unreadOf(t),
+    ...rowDelivery(selectTopicDelivery(t)),
   });
   // 专项合并成一条「有结果」（负责人那一条）：标题写专项名，第二行写做完的是哪个话题，点开进专项页
   const projectResultRow = (t: SnapshotTopic): ListRow => {
     const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
     const done: SnapshotTopic | undefined = p ? projectResultTopic(snap, p) : undefined;
     const what: string = done ? `${done.number ? `T${done.number} ` : ''}${done.title}` : '专项里有话题做完了';
-    return { key: t.key, to: topicPath(t), kind: 'lead', tone: toneOf(t), title: p?.title ?? t.title, sub: `${wordOf(t)} · ${what}`,
-      number: null, avatar: p?.avatar, at: t.updated_at, unseen: true };
+    const dv: SelectedDeliveryView = selectTopicDelivery(done, { fallbackTopic: t, tone: 'result' });
+    return {
+      key: t.key, to: topicPath(t), kind: 'lead', tone: toneOf(t), title: p?.title ?? t.title, sub: `${wordOf(t)} · ${what}`,
+      number: null, avatar: p?.avatar, at: t.updated_at, unseen: true,
+      ...rowDelivery(dv),
+    };
   };
   // 专项那一节里的行：第二行不再写专项名（节标题就是）
   const projectRow = (t: SnapshotTopic): ListRow => ({ ...recentRow(t), sub: recentSub(t, [], wordOf(t)) });
@@ -181,7 +250,29 @@ export function topicsView(
   if (filter === 'running') return { sections: [{ key: 'running', label: '在做', rows: run }], counts };
   if (filter === 'result') {
     const rows: ListRow[] = results.map((t: SnapshotTopic) => (isLeadTopic(t) ? projectResultRow(t) : recentRow(t)));
-    return { sections: [{ key: 'recent', label: '有结果，还没看', rows }], counts };
+    if (!rows.length) return { sections: [{ key: 'recent', label: '有结果，还没看', rows }], counts };
+    const liveRows: ListRow[] = [];
+    const shippingRows: ListRow[] = [];
+    let heldCount = 0;
+    for (const r of rows) {
+      if (r.deliveryLayer === 'shipping') {
+        shippingRows.push(r);
+        if (r.deliveryHeld) heldCount += 1;
+      } else {
+        liveRows.push(r);
+      }
+    }
+    const resSections: ListSection[] = [];
+    if (liveRows.length) resSections.push({ key: 'result_live', label: '已生效可用', rows: liveRows });
+    if (shippingRows.length) {
+      resSections.push({
+        key: 'result_shipping',
+        label: '排队上线中',
+        rows: shippingRows,
+        ...(heldCount > 0 ? { heldCount } : {}),
+      });
+    }
+    return { sections: resSections, counts };
   }
   if (filter === 'groups') {
     return { sections: chats.map((g: SideGroup): ListSection => ({ key: 'group', group: g.key, label: g.name, rows: g.topics.map(recentRow) })), counts };

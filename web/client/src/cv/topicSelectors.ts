@@ -5,6 +5,8 @@
  * - 所有视图层文件不得绕过本选择器直接比较 topic.state / topic.status / topic.unseen / project.status。
  */
 import type {
+  DeliveryLayer,
+  DeliveryState,
   QuestionView,
   SnapshotProject,
   SnapshotResponse,
@@ -394,4 +396,182 @@ export function resolveTopicHeadTone(opts: {
     ? (pressing ? 'stopped' : 'cancelled')
     : baseTone;
   return !opts.snapLive && resolved === 'stuck' ? 'running' : resolved;
+}
+
+/* ---- 结果收件箱三层分层与交付阶段选择器（消费 SnapshotTopic.delivery_state，不动底层四态与未读计数） ---- */
+
+/** 行内交付阶段小标签色阶：橙色严格只给等你与可能卡住（UI 规范），上线停住用红、已生效用绿、在途用蓝、外仓待部署用灰 */
+export type DeliveryChipTone = 'ok' | 'brand' | 'err' | 'neutral';
+
+export interface SelectedDeliveryView {
+  layer: DeliveryLayer | null;
+  layerLabel: string;
+  kind: 'doc' | 'code' | null;
+  stage: string;
+  phase: string;
+  detail: string;
+  measured: boolean | undefined;
+  held: boolean;
+  phaseTone: DeliveryChipTone;
+  tip: string;
+  /** 是否归入结果区的「排队上线中」分区 */
+  isShipping: boolean;
+  /** 是否归入结果区的「已生效可用」分区（缺 delivery_state 时默认回退到已生效可用） */
+  isLive: boolean;
+}
+
+const DELIVERY_LAYER_LABELS: Record<DeliveryLayer, string> = {
+  decide: '待拍板',
+  error: '报错停住',
+  live: '已生效可用',
+  shipping: '排队上线中',
+};
+
+function normalizeDeliveryLayer(raw: string | undefined): DeliveryLayer | null {
+  if (raw === 'decide' || raw === 'error' || raw === 'live' || raw === 'shipping') return raw;
+  return null;
+}
+
+function layerFromTone(tone: ToneKey | undefined): DeliveryLayer | null {
+  if (tone === 'waiting') return 'decide';
+  if (tone === 'stopped' || tone === 'stuck') return 'error';
+  if (tone === 'result' || tone === 'done') return 'live';
+  return null;
+}
+
+function deliveryTipOf(ds: DeliveryState, phase: string, layerLabel: string): string {
+  const parts: string[] = [];
+  const head: string = phase || layerLabel;
+  if (head) parts.push(head);
+  const detail: string = ds.detail?.trim() ?? '';
+  if (detail && detail !== head) parts.push(detail);
+  if (ds.measured === false) parts.push('按话题自述，非本机实测');
+  else if (ds.measured === true && ds.kind === 'code') parts.push('本机实测');
+  if (ds.commits && ds.commits.length > 0) {
+    const shorts: string = ds.commits.map((c: string) => c.slice(0, 7)).join('、');
+    const total: number = ds.commits.length + (ds.commits_more ?? 0);
+    parts.push(ds.commits_more && ds.commits_more > 0 ? `提交 ${shorts} 等 ${total} 个` : `提交 ${shorts}`);
+  }
+  return parts.join(' · ');
+}
+
+/** 解析单个 delivery_state 对象为统一展示模型（看板、右栏最近交付、手机消息页与话题列表共用） */
+export function selectDeliveryState(
+  ds: DeliveryState | null | undefined,
+  fallbackTone?: ToneKey,
+): SelectedDeliveryView {
+  if (!ds) {
+    const fallbackLayer: DeliveryLayer | null = layerFromTone(fallbackTone);
+    return {
+      layer: fallbackLayer,
+      layerLabel: fallbackLayer ? DELIVERY_LAYER_LABELS[fallbackLayer] : '',
+      kind: null,
+      stage: '',
+      phase: '',
+      detail: '',
+      measured: undefined,
+      held: false,
+      phaseTone: 'neutral',
+      tip: '',
+      isShipping: false,
+      isLive: true,
+    };
+  }
+  const layer: DeliveryLayer | null = normalizeDeliveryLayer(ds.layer) ?? layerFromTone(fallbackTone);
+  const layerLabel: string = ds.label?.trim() || (layer ? DELIVERY_LAYER_LABELS[layer] : '');
+  const kind: 'doc' | 'code' | null = ds.kind === 'doc' || ds.kind === 'code' ? ds.kind : null;
+  const stage: string = ds.stage?.trim() ?? '';
+  const held: boolean = ds.held === true || stage === 'held';
+  const rawPhase: string = ds.phase?.trim() ?? '';
+  const phase: string = rawPhase || (layer === 'shipping' ? (held ? '自动上线停住' : '排队上线中') : '');
+  let phaseTone: DeliveryChipTone = 'neutral';
+  if (held) phaseTone = 'err';
+  else if (stage === 'live' || stage === 'claimed' || (layer === 'live' && Boolean(phase))) phaseTone = 'ok';
+  else if (stage === 'committed') phaseTone = 'neutral';
+  else if (phase) phaseTone = 'brand';
+  const isShipping: boolean = layer === 'shipping';
+  return {
+    layer,
+    layerLabel,
+    kind,
+    stage,
+    phase,
+    detail: ds.detail?.trim() ?? '',
+    measured: typeof ds.measured === 'boolean' ? ds.measured : undefined,
+    held,
+    phaseTone,
+    tip: deliveryTipOf(ds, phase, layerLabel),
+    isShipping,
+    isLive: !isShipping,
+  };
+}
+
+/** 解析话题（或专项负责人代表的已做完子话题）的交付展示态 */
+export function selectTopicDelivery(
+  t: Pick<SnapshotTopic, 'delivery_state'> | null | undefined,
+  opts: { fallbackTopic?: Pick<SnapshotTopic, 'delivery_state'> | null; tone?: ToneKey } = {},
+): SelectedDeliveryView {
+  return selectDeliveryState(t?.delivery_state ?? opts.fallbackTopic?.delivery_state, opts.tone);
+}
+
+export interface PartitionedResults<T> {
+  live: T[];
+  shipping: T[];
+  heldCount: number;
+}
+
+/** 将「有结果」列表按交付状态拆成「已生效可用」与「排队上线中」，各组内保持原先后顺序 */
+export function partitionResultTopics<T>(
+  items: readonly T[],
+  deliveryOf: (item: T) => SelectedDeliveryView,
+): PartitionedResults<T> {
+  const live: T[] = [];
+  const shipping: T[] = [];
+  let heldCount = 0;
+  for (const item of items) {
+    const dv: SelectedDeliveryView = deliveryOf(item);
+    if (dv.isShipping) {
+      shipping.push(item);
+      if (dv.held) heldCount += 1;
+    } else {
+      live.push(item);
+    }
+  }
+  return { live, shipping, heldCount };
+}
+
+/** 看板「有结果没看」超上限时的双区配额切分：总数未超全列；超限时两区均衡保底，避免任一非空层被完全挤掉 */
+export function sliceBoardResults<T>(
+  live: readonly T[],
+  shipping: readonly T[],
+  cap: number,
+): { live: T[]; shipping: T[]; hidden: number } {
+  const total: number = live.length + shipping.length;
+  if (total <= cap) {
+    return { live: [...live], shipping: [...shipping], hidden: 0 };
+  }
+  if (live.length === 0) {
+    return { live: [], shipping: shipping.slice(0, cap), hidden: total - cap };
+  }
+  if (shipping.length === 0) {
+    return { live: live.slice(0, cap), shipping: [], hidden: total - cap };
+  }
+  const half: number = Math.floor(cap / 2);
+  let liveCap: number;
+  let shippingCap: number;
+  if (live.length <= half) {
+    liveCap = live.length;
+    shippingCap = cap - liveCap;
+  } else if (shipping.length <= half) {
+    shippingCap = shipping.length;
+    liveCap = cap - shippingCap;
+  } else {
+    liveCap = half;
+    shippingCap = cap - half;
+  }
+  return {
+    live: live.slice(0, liveCap),
+    shipping: shipping.slice(0, shippingCap),
+    hidden: total - (liveCap + shippingCap),
+  };
 }

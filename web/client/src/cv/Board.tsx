@@ -19,7 +19,19 @@ import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
 import { FALLBACK_FAILURE, liveEtaDisplay, mobileRunMeta, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, projectResultTopic, type Asks } from './projectData';
-import { isLeadTopic, isRunningTurn, openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
+import {
+  isLeadTopic,
+  isRunningTurn,
+  openQuestionKeys,
+  openQuestionMap,
+  partitionResultTopics,
+  selectRunningTopics,
+  selectTopicDelivery,
+  selectTopicView,
+  selectUnreadResults,
+  sliceBoardResults,
+  type SelectedDeliveryView,
+} from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -92,6 +104,24 @@ const Who: React.FC<{ t: SnapshotTopic; p: SnapshotProject | undefined }> = ({ t
 const GroupTag: React.FC<{ t: SnapshotTopic }> = ({ t }) =>
   t.chat ? <span className="g-tag">{[groupTag(t), byMember(t) ? starterWords(t) : '', isLeftGroup(t) ? '已退群' : ''].filter(Boolean).join(' · ')}</span> : null;
 
+/** 交付阶段短标签：已生效用绿、排队在途用蓝、外仓待部署用灰、自动上线停住用红；非本机实测加虚线边并在提示说明 */
+const DeliveryPhaseTag: React.FC<{ dv: SelectedDeliveryView }> = ({ dv }) => {
+  if (!dv.phase) return null;
+  return (
+    <span
+      className={`nb-dlv-tag short tone-${dv.phaseTone}${dv.held ? ' is-held' : ''}${dv.measured === false ? ' is-unmeasured' : ''}`}
+      title={dv.tip || undefined}
+      aria-label={dv.tip || dv.phase}
+      data-testid="delivery-phase-tag"
+      data-tone={dv.phaseTone}
+      data-held={dv.held ? '1' : undefined}
+      data-measured={dv.measured === false ? '0' : undefined}
+    >
+      {dv.phase}
+    </span>
+  );
+};
+
 /** 话题、管家、负责人的“要你处理”卡：等你、停住了、可能卡住。一张卡最多一个主按钮。
  * 等你：管家的题只能在飞书里答（Covey 不收网页替管家答），负责人的题在它的话题页答；停住了：按钮照 v33 的 failure 画，点了发 recover */
 const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotResponse; q?: QuestionView }> = ({ t, tone, snap, q }) => {
@@ -115,6 +145,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   const canSwitch: boolean = t.kind === 'topic' && topicAllows(t, 'switch');
   const quick: boolean = tone === 'waiting' && !butler && canAnswer && !!q && quickAnswerable(q) && (item?.options.length ?? 0) <= 3;
   const f = t.latest_failure;
+  const actDelivery: SelectedDeliveryView = selectTopicDelivery(t, { tone });
   const since: string = waitText(Math.max(60, now - t.updated_at));
   let line: React.ReactNode;
   let meta: string;
@@ -184,6 +215,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
           <span className={`m-st-word short tone-${tone}`}>{STATES[tone].word}</span>
           {t.kind === 'topic' && t.number ? <TopicBadge number={t.number} /> : null}
           {headProj ? <span className="nb-mproj">{headProj}</span> : null}
+          <DeliveryPhaseTag dv={actDelivery} />
           <span className="nb-meta short">{meta}</span>
         </div>
         <div className="nb-actt">
@@ -270,6 +302,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
       <div className="nb-acth">
         <StatusBadge status={toneToStatus(tone)} label={STATES[tone].word} />
         <span className={`nb-act-state tone-${tone}`}>{STATES[tone].word}</span>
+        <DeliveryPhaseTag dv={actDelivery} />
         <span className="nb-meta">{meta}</span>
         {tone === 'waiting' ? (
           <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
@@ -537,7 +570,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
 
 /** 有结果没看：一行，右边「记为看过」。点了先乐观记为看过（sendOp.sendQuiet），这一行跟着从“有结果没看”里拿掉，Covey 没办成再回来。
  *  专项合并成负责人这一条：写专项名和做完的是哪个话题，点开进专项页（进去就记为看过），「记为看过」记的是整个专项 */
-const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse }> = ({ t, snap }) => {
+const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; delivery: SelectedDeliveryView }> = ({ t, snap, delivery }) => {
   const nav = usePaneNavigate();
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
@@ -552,9 +585,16 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse }> = ({ t, 
     : t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
   // 专项这一条用专项头像，不用 T 号徽标：T 号属于做完的那个话题，写在后面
   const badge: React.ReactNode = project ? <RoleAvatar name={project.avatar} size={22} /> : <TopicBadge number={t.number} />;
+  const badgeStatus: Status = delivery.held ? 'failed' : delivery.stage === 'committed' ? 'idle' : delivery.isShipping ? 'running' : 'done';
   if (!desktop) {
     return (
-      <div className="nb-row nb-res nb-mres" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
+      <div
+        className={`nb-row nb-res nb-mres${delivery.held ? ' is-held' : ''}`}
+        role="link"
+        tabIndex={0}
+        onClick={() => nav(topicPath(t))}
+        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
+      >
         <div className="nb-mres-head">
           <div className="nb-mres-top">
             {project || t.number ? badge : null}
@@ -574,17 +614,29 @@ const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse }> = ({ t, 
             </button>
           )}
         </div>
-        {line ? <div className="nb-mres-sub">{line}</div> : null}
+        {delivery.phase || line ? (
+          <div className="nb-mres-meta">
+            <DeliveryPhaseTag dv={delivery} />
+            {line ? <div className="nb-mres-sub">{line}</div> : null}
+          </div>
+        ) : null}
       </div>
     );
   }
   return (
-    <div className="nb-row nb-res" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
+    <div
+      className={`nb-row nb-res${delivery.held ? ' is-held' : ''}`}
+      role="link"
+      tabIndex={0}
+      onClick={() => nav(topicPath(t))}
+      onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
+    >
       <div className="nb-rowh">
-        <StatusBadge status="done" label="有结果" />
+        <StatusBadge status={badgeStatus} label={delivery.phase || '有结果'} />
         {badge}
         <b className="nb-rowt">{title}</b>
         <GroupTag t={t} />
+        <DeliveryPhaseTag dv={delivery} />
         <span className="nb-rowl nb-inl">{line}</span>
         {seen ? (
           <span className="nb-meta nb-right">已记为看过</span>
@@ -848,6 +900,56 @@ const Board: React.FC = () => {
   // 卡和行里的 T 号头像一样宽（按最长的号码，至少 T 加三位），标题对成一条线（同侧栏 --tw）
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   const stoppedAndStuckCount: number = c.stopped + c.stuck;
+  const resultEntries = unread.map((t: SnapshotTopic) => {
+    const project: SnapshotProject | undefined = isLeadTopic(t) && t.project_key
+      ? projectMap.get(t.project_key)
+      : undefined;
+    const done: SnapshotTopic | undefined = project ? projectResultTopic(viewSnap, project) : undefined;
+    return { topic: t, delivery: selectTopicDelivery(t, { fallbackTopic: done, tone: 'result' }) };
+  });
+  const resultBuckets = partitionResultTopics(resultEntries, (entry) => entry.delivery);
+  const shownResults = sliceBoardResults(resultBuckets.live, resultBuckets.shipping, UNREAD_SHOWN);
+  const renderResultGroups = (): React.ReactNode => (
+    <>
+      {shownResults.live.length > 0 ? (
+        <div className="nb-res-group" data-testid="board-result-live">
+          <h3 className="nb-subh tone-live">
+            <span className="nb-subh-dot" aria-hidden="true" />
+            <span>已生效可用</span>
+            <em>{resultBuckets.live.length}</em>
+            <span className="nb-subh-hint">可直接查看或验收</span>
+          </h3>
+          <div className="nb-rows">
+            {shownResults.live.map(({ topic, delivery }) => (
+              <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {shownResults.shipping.length > 0 ? (
+        <div className={`nb-res-group${resultBuckets.heldCount > 0 ? ' has-held' : ''}`} data-testid="board-result-shipping">
+          <h3 className="nb-subh tone-shipping">
+            <span className="nb-subh-dot" aria-hidden="true" />
+            <span>排队上线中</span>
+            <em>{resultBuckets.shipping.length}</em>
+            {resultBuckets.heldCount > 0 ? (
+              <span className="nb-subh-alert short" data-testid="board-result-held-cnt">
+                {resultBuckets.heldCount} 项停住
+              </span>
+            ) : (
+              <span className="nb-subh-hint">在合入、测试或发布路上</span>
+            )}
+          </h3>
+          <div className="nb-rows">
+            {shownResults.shipping.map(({ topic, delivery }) => (
+              <ResultRow key={topic.key} t={topic} snap={viewSnap} delivery={delivery} />
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {shownResults.hidden > 0 ? <Link className="nb-more" to="/topics?f=result">还有 {shownResults.hidden} 条，去话题页看全部 ›</Link> : null}
+    </>
+  );
   const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
   const settingsAria: string = hasSettingsDot
     ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
@@ -873,16 +975,28 @@ const Board: React.FC = () => {
         </div>
       </div>
       {waiting.length > 0 ? (
-        <section className="m-bsec" aria-label="等你">
-          <h2 className="nb-sh">等你<em>{waiting.length}</em></h2>
+        <section className="m-bsec nb-sec nb-sec-decide" aria-label="待拍板" data-testid="board-decide-section">
+          <h2 className="nb-sh nb-sh-layer tone-decide">
+            <span className="nb-sh-dot" aria-hidden="true" />
+            <span>待拍板</span>
+            <em data-testid="board-decide-cnt">{waiting.length}</em>
+            <span className="nb-sh-hint">等你确认或回答</span>
+          </h2>
           <div className="nb-actgrid">
             {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
           </div>
         </section>
       ) : null}
+      <TidyPanel />
+      <OwnerSendBoardPanel topics={topics} />
       {stoppedAndStuckCount > 0 ? (
-        <section className="m-bsec" aria-label="停住了与可能卡住" data-testid="board-stopped-section">
-          <h2 className="nb-sh">停住了与可能卡住<em>{stoppedAndStuckCount}</em></h2>
+        <section className="m-bsec nb-sec nb-sec-error" aria-label="报错停住" data-testid="board-stopped-section">
+          <h2 className="nb-sh nb-sh-layer tone-error">
+            <span className="nb-sh-dot" aria-hidden="true" />
+            <span>报错停住</span>
+            <em data-testid="board-error-cnt">{stoppedAndStuckCount}</em>
+            <span className="nb-sh-hint">停住了或可能卡住</span>
+          </h2>
           <div className="nb-actgrid">
             {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={viewSnap} />)}
             {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
@@ -890,13 +1004,10 @@ const Board: React.FC = () => {
           </div>
         </section>
       ) : null}
-      <TidyPanel />
-      <OwnerSendBoardPanel topics={topics} />
       {unread.length > 0 ? (
-        <section className="m-bsec" aria-label="有结果没看" data-testid="board-result-section">
+        <section className="m-bsec nb-sec nb-sec-result" aria-label="有结果没看" data-testid="board-result-section">
           <h2 className="nb-sh">{STATES.result.heading}<em data-testid="board-res-cnt">{unread.length}</em></h2>
-          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} snap={viewSnap} />)}</div>
-          {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
+          {renderResultGroups()}
         </section>
       ) : null}
       {running.length > 0 ? (
@@ -918,22 +1029,41 @@ const Board: React.FC = () => {
   const mainBody = (
     <>
       {band}
-      {waiting.length + stopped.length + halted.length + stuck.length ? (
-        <div className="nb-actgrid">
-          {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
-          {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={viewSnap} />)}
-          {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
-          {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={viewSnap} />)}
-        </div>
+      {waiting.length > 0 ? (
+        <section className="nb-sec nb-sec-decide" aria-label="待拍板" data-testid="board-decide-section">
+          <h2 className="nb-sh nb-sh-layer tone-decide">
+            <span className="nb-sh-dot" aria-hidden="true" />
+            <span>待拍板</span>
+            <em data-testid="board-decide-cnt">{waiting.length}</em>
+            <span className="nb-sh-hint">等你确认或回答</span>
+          </h2>
+          <div className="nb-actgrid">
+            {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
+          </div>
+        </section>
       ) : null}
       <TidyPanel />
       <OwnerSendBoardPanel topics={topics} />
+      {stoppedAndStuckCount > 0 ? (
+        <section className="nb-sec nb-sec-error" aria-label="报错停住" data-testid="board-stopped-section">
+          <h2 className="nb-sh nb-sh-layer tone-error">
+            <span className="nb-sh-dot" aria-hidden="true" />
+            <span>报错停住</span>
+            <em data-testid="board-error-cnt">{stoppedAndStuckCount}</em>
+            <span className="nb-sh-hint">停住了或可能卡住</span>
+          </h2>
+          <div className="nb-actgrid">
+            {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={viewSnap} />)}
+            {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
+            {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={viewSnap} />)}
+          </div>
+        </section>
+      ) : null}
       {unread.length ? (
-        <>
-          <h2 className="nb-sh">{STATES.result.heading}<em>{unread.length}</em></h2>
-          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} snap={viewSnap} />)}</div>
-          {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
-        </>
+        <section className="nb-sec nb-sec-result" aria-label="有结果没看" data-testid="board-result-section">
+          <h2 className="nb-sh">{STATES.result.heading}<em data-testid="board-res-cnt">{unread.length}</em></h2>
+          {renderResultGroups()}
+        </section>
       ) : null}
       {running.length ? (
         <>

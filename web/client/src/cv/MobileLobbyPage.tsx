@@ -13,7 +13,7 @@ import { Sheet } from './m/Sheet';
 import * as U from './unread';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
-import { buildMobileLobby, estimateLobbyRowHeight, LOBBY_FILTERS, sameLobbyRow, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
+import { buildMobileLobby, estimateLobbyRowHeight, LOBBY_FILTERS, partitionLobbyFeed, sameLobbyRow, type LobbyFeedItem, type LobbyFeedSection, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { pluginsSupported } from './plugins';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -90,6 +90,7 @@ function useRowLongPress(onFire: (() => void) | null) {
 // 行都包 memo（sameLobbyRow）：大厅在保活池里藏起、露出（PaneActiveContext 变了）、外壳重画、快照刷新时，这一行没变就不跟着重画
 const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedItem }) {
   const press = useRowLongPress(() => openPhoneAction({ kind: 'topic', topic: item.topic }));
+  const replaceWord: boolean = Boolean(item.deliveryPhase) && (item.tone === 'result' || item.tone === 'done');
   return (
     <Link
       to={item.to}
@@ -99,7 +100,19 @@ const PinnedRow = React.memo(function PinnedRow({ item }: { item: LobbyPinnedIte
     >
       {item.number ? <TopicBadge number={item.number} /> : null}
       <span className="m-pin-title">{item.title}</span>
-      <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
+      {item.deliveryPhase ? (
+        <span
+          className={`m-del-tag short tone-${item.deliveryPhaseTone ?? 'neutral'}${item.deliveryHeld ? ' is-held' : ''}${item.deliveryMeasured === false ? ' is-unmeasured' : ''}`}
+          title={item.deliveryTip || undefined}
+          aria-label={item.deliveryTip || item.deliveryPhase}
+          data-testid="lobby-delivery-tag"
+          data-held={item.deliveryHeld ? '1' : undefined}
+          data-measured={item.deliveryMeasured === false ? '0' : undefined}
+        >
+          {item.deliveryPhase}
+        </span>
+      ) : null}
+      {item.word && !replaceWord ? <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span> : null}
     </Link>
   );
 }, sameLobbyRow);
@@ -155,7 +168,21 @@ const FeedRow = React.memo(function FeedRow({
           <div className="m-row-sub">
             <span className="m-row-preview">{item.preview}</span>
             <span className="m-row-tail">
-              {item.word ? <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span> : null}
+              {item.deliveryPhase ? (
+                <span
+                  className={`m-del-tag short tone-${item.deliveryPhaseTone ?? 'neutral'}${item.deliveryHeld ? ' is-held' : ''}${item.deliveryMeasured === false ? ' is-unmeasured' : ''}`}
+                  title={item.deliveryTip || undefined}
+                  aria-label={item.deliveryTip || item.deliveryPhase}
+                  data-testid="lobby-delivery-tag"
+                  data-held={item.deliveryHeld ? '1' : undefined}
+                  data-measured={item.deliveryMeasured === false ? '0' : undefined}
+                >
+                  {item.deliveryPhase}
+                </span>
+              ) : null}
+              {item.word && !(Boolean(item.deliveryPhase) && (item.tone === 'result' || item.tone === 'done')) ? (
+                <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
+              ) : null}
               {item.unread > 0 ? (
                 <span
                   className={`m-unread short${item.unreadTone === 'muted' ? ' is-muted' : ''}`}
@@ -453,6 +480,11 @@ const MobileLobbyPage: React.FC = () => {
     [earlierOpen, earlierCount, now, openActivitySheet],
   );
 
+  const partitionedSections: LobbyFeedSection[] = useMemo(
+    () => (view && (filter === 'waiting' || filter === 'result') ? partitionLobbyFeed(view.feed, filter) : []),
+    [view, filter],
+  );
+
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
   if (!view) return null;
@@ -471,8 +503,9 @@ const MobileLobbyPage: React.FC = () => {
       : '暂无待处理';
 
   const noticeParts: string[] = [];
-  if (counts.waitingCount > 0) noticeParts.push(`${counts.waitingCount} 件事等你拍板`);
-  if (counts.stoppedAndStuckCount > 0) noticeParts.push(`${counts.stoppedAndStuckCount} 件停住或可能卡住`);
+  if (counts.waitingCount > 0) noticeParts.push(`${counts.waitingCount} 件待拍板`);
+  if (counts.stoppedAndStuckCount > 0) noticeParts.push(`${counts.stoppedAndStuckCount} 件报错停住`);
+  const noticeErrorOnly: boolean = counts.waitingCount === 0 && counts.stoppedAndStuckCount > 0;
 
   const filterCount = (k: LobbyFilter): number => {
     if (k === 'projects') return filterCounts.projects;
@@ -535,7 +568,7 @@ const MobileLobbyPage: React.FC = () => {
 
       <div ref={scrollRef} className="m-scroll m-scroll-with-tabs" data-testid="mobile-lobby-scroll">
         {filter === 'all' && counts.actTotal > 0 ? (
-          <Link to="/" className="m-lobby-notice" data-testid="lobby-go-board">
+          <Link to="/" className={`m-lobby-notice${noticeErrorOnly ? ' is-error' : ''}`} data-testid="lobby-go-board">
             <span className="m-lobby-notice-txt">{noticeParts.join(' · ')}</span>
             <span className="m-lobby-notice-go short">
               去看板
@@ -649,6 +682,43 @@ const MobileLobbyPage: React.FC = () => {
               <div className="m-lobby-empty">
                 <b>还没有会话</b>
                 <span>点右上角「+」新建话题，或在飞书里给 Covey 发一句话。</span>
+              </div>
+            )}
+          </section>
+        ) : filter === 'waiting' || filter === 'result' ? (
+          <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
+            {partitionedSections.length > 0 ? (
+              partitionedSections.map((sec: LobbyFeedSection) => (
+                <div key={sec.key} className={`m-layer-sec tone-${sec.tone}`} data-testid={`lobby-sec-${sec.key}`}>
+                  <div className={`m-layer-hd tone-${sec.tone}`}>
+                    <span className="m-layer-dot" aria-hidden="true" />
+                    <span className="m-layer-lbl">{sec.label}</span>
+                    <span className="m-layer-cnt short">{sec.items.length}</span>
+                    {sec.heldCount > 0 ? (
+                      <span className="m-del-tag short tone-err is-held" data-testid="lobby-held-cnt">
+                        {sec.heldCount} 项停住
+                      </span>
+                    ) : (
+                      <span className="m-layer-hint">{sec.hint}</span>
+                    )}
+                  </div>
+                  <VirtualRows
+                    items={sec.items}
+                    scroller={scrollRef}
+                    estimate={estimateFeedRow}
+                    keyOf={feedItemKey}
+                    gap={LOBBY_ROW_GAP}
+                    className="m-feed-virt"
+                    min={30}
+                    overscan={6}
+                    row={renderFeedRow}
+                  />
+                </div>
+              ))
+            ) : (
+              <div className="m-lobby-empty">
+                <b>当前筛选下没有会话</b>
+                <span>切回「全部」可查看所有会话。</span>
               </div>
             )}
           </section>
