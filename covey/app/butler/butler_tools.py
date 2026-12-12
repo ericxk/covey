@@ -45,6 +45,7 @@ from covey.core import ask_kinds, butler_requests, butler, butler_settings, butl
 from covey.core import job_archive, occupancy, topics
 from covey.core.butler import butler_topic_id
 from covey.core import limits
+from covey.core import butler_opened
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
@@ -77,6 +78,21 @@ JOB_RESULT_CHARS, JOB_TEXT_CHARS = 3000, 1000  # Of the result and the owner's w
 ARTIFACTS = 5  # Checkpoint artifacts listed per turn in topic_read.
 RECENT_TOPICS = 3  # Per workspace in workspaces_list.
 PROXY_NOTE = "（管家按用户的话代答）"  # On every answer question_answer submits: its 补充说明.
+
+
+def uncertain(state_dir, request) -> dict:
+    """The answer to ``request`` a stop cut short: UNCERTAIN, and when it is a topic_start or topic_fork (a lead's
+    project_topic_start too) that had made its topic already, which one. Told only "uncertain", a lead opened the same work
+    again in a new topic and left the first numbered with no task; the call is not run again either way (rule 6)."""
+    record = butler_opened.by_token(state_dir, butler_opened.request_token(request))
+    if butler_opened.kind_of(record) == butler_opened.SEND or not butler_opened.topic_of(record):
+        return butler_requests.UNCERTAIN
+    made = butler_opened.topic_of(record)
+    label = topics.topic_label(Path(state_dir), made) or f"id {made[:12]}"
+    text = (f"{butler_requests.UNCERTAIN['text']}这次已经建好了话题 {label}，第一轮可能没发出去：先用 topic_read 看它，"
+            f"要接着做就用 topic_send 发给它，不要再开一个新话题。")
+    return {**butler_requests.UNCERTAIN, "text": text,
+            "data": {**butler_requests.UNCERTAIN["data"], "topic_id": made, "label": label}}
 
 
 class ButlerTools:
@@ -116,10 +132,13 @@ class ButlerTools:
             thread.join(max(0.0, deadline - time.monotonic()))
 
     def recover(self):
-        """Requests a previous process claimed and never answered: answered UNCERTAIN, not run again."""
+        """Requests a previous process claimed and never answered: answered UNCERTAIN, not run again (``uncertain``)."""
         for request in butler_requests.orphans(self.env.state_dir):
-            butler_requests.answer(self.env.state_dir, request.id, butler_requests.UNCERTAIN)
-            self.env.runtime.log(f"main tool name={request.tool} ok=uncertain job={request.job_key[-12:]}")
+            answer = uncertain(self.env.state_dir, request)
+            butler_requests.answer(self.env.state_dir, request.id, answer)
+            made = answer["data"].get("topic_id", "")
+            self.env.runtime.log(f"main tool name={request.tool} ok=uncertain job={request.job_key[-12:]}"
+                                 + (f" made={made[:12]}" if made else ""))
 
     def tick(self):
         for request in butler_requests.pending(self.env.state_dir):

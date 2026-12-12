@@ -107,7 +107,7 @@ class Case(unittest.TestCase):
         environment(self, **self.switches)
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="账单迁移", project_id=PID, now=NOW))
         write_topic(self.state, topic_id=LEAD, chat_id=CHAT, project=projects.project_field(PID, projects.LEAD))
-        write_topic(self.state, topic_id=MEMBER, chat_id=CHAT, project=projects.project_field(PID, projects.MEMBER))
+        write_topic(self.state, topic_id=MEMBER, chat_id=CHAT, topic_number=7, project=projects.project_field(PID, projects.MEMBER))
 
     def record(self):
         return projects.read_record(self.state, PID)

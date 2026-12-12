@@ -19,10 +19,9 @@ from covey.core.locks import LOCK, resource_lock
 from covey.core.state import read_for_write, read_json, read_object, write_json, write_private_text
 from covey.core.turn_words import request_line
 
-# Held only to write: a new topic (its number from counter.json), the Harness of an old one pinned, a number given to a
-# topic from before numbering. Never to read: topic.json and the aliases are replaced whole (core/state.py
-# atomic_write_bytes), so a read sees one version. A read under it that hung on the network disk held up every click and
-# message of the Bridge for 8 minutes (T680).
+# Held only to write: a new topic (its number from counter.json), the Harness of an old one pinned. Never to read:
+# topic.json and the aliases are replaced whole (core/state.py atomic_write_bytes), so a read sees one version. A read
+# under it that hung on the network disk held up every click and message of the Bridge for 8 minutes (T680).
 _LOCK = threading.RLock()
 # (state dir, topic id) -> its T number: given once and never changed, so kept from its first read.
 _numbers: dict[tuple[str, str], int] = {}
@@ -361,12 +360,13 @@ def update_devices(state_dir: Path, topic_id: str, change) -> list:
 
 
 def topic_number(state_dir: Path, topic_id: str) -> int:
-    """A short number shown on a topic's cards (T12), so the topic can be named and found.
-    Topics created before numbering get theirs when first shown. 0 if there is no topic.
+    """A short number shown on a topic's cards (T12), so the topic can be named and found. 0 if there is no topic, or
+    it has no number: the butler, a project's lead, a 咨询通道, and the topics from before numbering.
 
-    Read without a lock and kept from then on (a number never changes): every card, the 专项卡 each second for each of
-    its topics and the board ask for it. Only a topic without a number yet takes the locks topic.json's writers hold
-    (``_give_number``). Under them, a read hung on the network disk once held up every route of the Bridge (T680)."""
+    Only read, never given here: a number is given once, when ``_place`` makes the topic. Giving one on a read let any
+    process that read a topic number it, and a script run outside the Bridge (which cannot tell a project's lead from a
+    topic there) numbered projects' leads that way. Read without a lock and kept from then on (a number never
+    changes): every card, the 专项卡 each second for each of its topics and the board ask for it."""
     if not topic_id:
         return 0
     key = (str(Path(state_dir)), topic_id)
@@ -382,25 +382,9 @@ def topic_number(state_dir: Path, topic_id: str) -> int:
         return 0  # The butler (app/butler/butler.py) is no numbered topic.
     number = data.get("topic_number")
     if type(number) is not int:
-        number = _give_number(state_dir, path)
-        if not number:
-            return 0
+        return 0
     _numbers[key] = number
     return number
-
-
-def _give_number(state_dir: Path, path: Path) -> int:
-    """The number of a topic from before numbering, given once: topic.json read again under the locks of its writers
-    (the order of launch submission: workspace LOCK, then _LOCK), so two callers cannot give it two. 0 when unreadable."""
-    with LOCK, _LOCK:
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return 0
-        if type(data.get("topic_number")) is not int:
-            data["topic_number"] = _next_topic_number(state_dir)
-            write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-        return data["topic_number"]
 
 
 def topic_label(state_dir: Path, topic_id: str) -> str:

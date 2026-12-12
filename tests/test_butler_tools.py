@@ -22,7 +22,7 @@ from covey.app.butler import butler_tools
 from covey.app.answers import answer_fields
 from covey.app.butler.butler_env import ButlerEnv, reply
 from covey.app.butler.butler_tools import PROXY_NOTE, REFUSED, ButlerTools
-from covey.core import butler_mcp, butler_requests, butler, mcp_stdio
+from covey.core import butler_mcp, butler_opened, butler_requests, butler, mcp_stdio
 from covey.core.butler_tool_specs import NAMES
 from covey.core.state import write_private_text
 from covey.core.history_storage import append_history
@@ -310,6 +310,29 @@ class LoopTest(unittest.TestCase):
         self.assertTrue(butler_requests.claim(self.state, request_id))  # A previous process took it and stopped.
         self.tools.recover()
         self.assertEqual(self.answer(request_id), butler_requests.UNCERTAIN)
+        self.tools.tick()
+        self.handler.assert_not_called()
+
+    def test_an_orphan_start_that_made_its_topic_names_it(self):
+        butler_job(self.state)
+        made = self.request(tool="topic_start", args={"title": "排查"})
+        empty = self.request(tool="topic_start", args={"title": "另一个"})
+        for request_id in (made, empty):
+            self.assertTrue(butler_requests.claim(self.state, request_id))
+        topic = "ab" * 32
+        write_topic(self.state, topic_id=topic, chat_id="oc_x", topic_number=12)
+        opened = butler_opened.record_path(self.state, SimpleNamespace(id=made))
+        butler_opened.save(opened, {"request": made, "plan": {"harness": "codex"}, "topic_id": topic})
+        butler_opened.save(butler_opened.record_path(self.state, SimpleNamespace(id=empty)),
+                           {"request": empty, "plan": {"harness": "codex"}})  # Stopped before its topic was made.
+        self.tools.recover()
+        answer = self.answer(made)
+        self.assertFalse(answer["ok"])
+        self.assertEqual(answer["data"], {"uncertain": True, "topic_id": topic, "label": "T12"})
+        self.assertIn("T12", answer["text"])
+        self.assertIn("不要再开一个新话题", answer["text"])
+        self.assertEqual(self.answer(empty), butler_requests.UNCERTAIN)
+        self.assertIn(f"made={topic[:12]}", " ".join(self.logs))
         self.tools.tick()
         self.handler.assert_not_called()
 

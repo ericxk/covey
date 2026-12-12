@@ -1579,6 +1579,7 @@ class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
             {"topic_id": tid},
             topic_id=tid,
             chat_id=self.demo_chat,
+            topic_number=95,
             harness_id="claude",
             title="修测试",
             workdir=str(self.work),

@@ -6,6 +6,7 @@ import inspect
 import json
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from support.cards import stream_runtime
@@ -24,7 +25,7 @@ from types import SimpleNamespace
 
 
 class UnifiedTests(UnifiedCase):
-    def test_topics_get_short_numbers_in_creation_order_and_old_topics_on_first_show(self):
+    def test_topics_get_short_numbers_in_creation_order_and_a_read_never_gives_one(self):
         from types import SimpleNamespace
         from covey.cards.streaming import build_stream_card
         from covey.core.topics import topic_label
@@ -32,13 +33,15 @@ class UnifiedTests(UnifiedCase):
         _, second = self.route('second')
         self.assertEqual((read_topic(first)['topic_number'], read_topic(second)['topic_number']), (1, 2))
         self.assertEqual(topic_label(self.ctx.state_dir, first.topic_id), 'T1')
-        # A topic from before numbering is numbered when first shown, then keeps it.
+        # A topic from before numbering stays without one: a read neither numbers it nor moves the counter.
         _, old = self.route('old')
         data = read_topic(old)
         data.pop('topic_number')
         write_topic(old, data)
-        self.assertEqual(topic_label(self.ctx.state_dir, old.topic_id), 'T4')
-        self.assertEqual(topic_label(self.ctx.state_dir, old.topic_id), 'T4')
+        counter = (Path(self.ctx.state_dir) / 'topics' / 'counter.json').read_text()
+        self.assertEqual(topic_label(self.ctx.state_dir, old.topic_id), '')
+        self.assertNotIn('topic_number', read_topic(old))
+        self.assertEqual((Path(self.ctx.state_dir) / 'topics' / 'counter.json').read_text(), counter)
         self.assertEqual(topic_label(self.ctx.state_dir, ''), '')
         runtime = stream_runtime()
         job = SimpleNamespace(job_id=196, user_text='看下这个转发', topic_label='T1', model='m', effort='', timeout=0)
