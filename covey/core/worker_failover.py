@@ -1,4 +1,4 @@
-"""干活话题备用池: which equivalent model an ordinary topic moves to when its route is out, and the records that say so.
+"""普通话题自动备用: which equivalent model an ordinary topic moves to when its route is out, and the records that say so.
 
 The rules are the owner's (core/butler_settings.py WorkerFailover, off by default, set on the web page's 设置 「模型」). A
 topic whose turn failed on a lasting limit of its route moves to the target of the first rule that matches the route

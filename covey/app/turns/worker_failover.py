@@ -1,4 +1,4 @@
-"""干活话题备用池 in the Bridge: a failed turn's topic moved to the backup model its rule names and the turn gone on there
+"""普通话题自动备用 in the Bridge: a failed turn's topic moved to the backup model its rule names and the turn gone on there
 (core/worker_failover.py decides; the owner's rules in web settings, off by default).
 
 - ``after_turn`` (app/turns/detached.py after_job, once the task runner has exited; never in a task runner, rule 8): with
