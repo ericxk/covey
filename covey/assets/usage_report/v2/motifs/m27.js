@@ -21,12 +21,12 @@
     const midY = 148, nSamples = 96;
     const wavePts = [];
     const envPts = [];
-    const lastIdx = Math.max(1, series.length - 1);
+    const maxIdx = Math.max(0, series.length - 1);
     for (let s = 0; s < nSamples; s += 1) {
       const t = s / (nSamples - 1);
-      const f = t * lastIdx;
-      const i0 = Math.floor(f), i1 = Math.min(series.length - 1, i0 + 1), frac = f - i0;
-      const val = series[i0] * (1 - frac) + series[i1] * frac;
+      const f = t * maxIdx;
+      const i0 = Math.min(Math.floor(f), maxIdx), i1 = Math.min(maxIdx, i0 + 1), frac = f - i0;
+      const val = (series[i0] || 0) * (1 - frac) + (series[i1] || 0) * frac;
       const amp = (val / maxV) * 86;
       const px = 22 + t * (sw - 44);
       const py = midY - amp * Math.sin(s * 0.95);
@@ -69,7 +69,7 @@
       const days = view.series.days || [];
       days.forEach((d, idx) => {
         const tx = days.length === 1 ? sw / 2 : 22 + (idx / (days.length - 1)) * (sw - 44);
-        const anc = idx === 0 ? 'start' : idx === days.length - 1 ? 'end' : 'middle';
+        const anc = days.length === 1 ? 'middle' : idx === 0 ? 'start' : idx === days.length - 1 ? 'end' : 'middle';
         out.push(k.text(d.weekday, tx.toFixed(1), sh - 16, {size: 11, fill: c.scrMuted, anchor: anc}));
       });
     }

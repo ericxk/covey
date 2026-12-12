@@ -15,11 +15,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from support import INHERITED_DATA_HOME
 from support.records import write_job
 from covey.app import assist
 from covey.app.butler.track_judge import Failed
 from covey.app.panels import report_data, report_view, usage_report
-from covey.core import report_copy, report_motifs, report_style
+from covey.core import browser_env, report_copy, report_motifs, report_style
 from covey.core.state import write_json
 
 ZONE = "Asia/Shanghai"
@@ -751,6 +752,182 @@ class TemplateTest(Base):
         self.assertEqual(html.count("</script>"), len(usage_report.templates()) + 1)  # The title cannot close a script.
         self.assertIn('class="fig"', html)
         self.assertTrue(re.search(r"CoveyReport\.renderMotif\(VIEW", html))
+
+    def test_one_day_weekly_has_no_nan_across_all_32_motifs(self):
+        self.put(turn(T0 + 9 * H, T0 + 12 * H))
+        one_day_weekly = self.view("weekly_7d")
+        self.assertEqual(len(one_day_weekly["series"]["days"]), 1)
+        script = (
+            "const base = " + json.dumps(one_day_weekly, ensure_ascii=False) + ";"
+            "const out = {};"
+            "for (const id of CoveyReport.registered()) {"
+            "  const n = CoveyReport.info(id).palettes.length;"
+            "  for (let v = 0; v < n; v += 1) {"
+            "    const svg = CoveyReport.renderMotif(Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: id, variant: v})}), {});"
+            "    if (/NaN|undefined/.test(svg)) out[`${id}_v${v}`] = svg.match(/.{0,25}(?:NaN|undefined).{0,25}/)[0];"
+            "  }"
+            "}"
+            "console.log(JSON.stringify(out));"
+        )
+        self.assertEqual(node(script), {})
+
+    def test_registry_half_even_rounding_and_boundary_hardening(self):
+        self.busy_week()
+        daily = self.view("daily")
+        script = (
+            "const k = CoveyReport.kit;"
+            "const daily = " + json.dumps(daily, ensure_ascii=False) + ";"
+            "const badMotifs = ['__proto__', 'constructor', 'toString', 'm99'].map(m => CoveyReport.resolve(Object.assign({}, daily, {draw: Object.assign({}, daily.draw, {motif: m})})));"
+            "const badVariants = [-1, -99, NaN, undefined, 999].map(v => CoveyReport.renderMotif(Object.assign({}, daily, {draw: Object.assign({}, daily.draw, {motif: 'm01', variant: v})}), {}).startsWith('<svg'));"
+            "const wrap1 = k.wrap('这是一段很长很长肯定超出一行宽度的测试句子用于验证截断', 14, 120, 1);"
+            "const ctrlEsc = k.esc('A\\x00B\\x08C\\x0bD\\x1fE');"
+            "const sealEsc = k.seal({name: '张', seal: {shape: 'round\" onload=\"x', grid: ['10001','01010','00100','01010','10001']}}, 0, 0, 36, '#000');"
+            "const longName = 'Christopher Alexander Montgomery-Worthington 司马相如文测试超长署名';"
+            "const longTxt = k.text(longName, 0, 20, {size: 22, fill: '#000', width: 120});"
+            "const longFs = parseFloat((longTxt.match(/font-size=\"([\\d.]+)\"/) || [0, 0])[1]);"
+            "const m30v1 = CoveyReport.renderMotif(Object.assign({}, daily, {owner: Object.assign({}, daily.owner, {name: 'Zhang Xinyu'}), draw: Object.assign({}, daily.draw, {motif: 'm30', variant: 1})}), {});"
+            "const m30Title = m30v1.match(/<text[^>]*>COVEY 色卡 · 克莱因蓝<\\/text>/)[0];"
+            "const m30TitleFs = parseFloat(m30Title.match(/font-size=\"([\\d.]+)\"/)[1]);"
+            "console.log(JSON.stringify({"
+            "  one_025: k.one(0.25), one_225: k.one(2.25), one_035: k.one(0.35),"
+            "  every_125: k.every(12.5), every_135: k.every(13.5), every_225: k.every(2.25),"
+            "  pct_half: k.pct(0.1225),"
+            "  badMotifs, badVariants, wrap1, ctrlEsc, sealEsc, longFs, longHasEllipsis: longTxt.includes('…'), m30TitleFs"
+            "}));"
+        )
+        got = node(script)
+        self.assertEqual(got["one_025"], report_copy.one(0.25))
+        self.assertEqual(got["one_225"], report_copy.one(2.25))
+        self.assertEqual(got["one_035"], report_copy.one(0.35))
+        self.assertEqual(got["every_125"], report_copy.every(12.5))
+        self.assertEqual(got["every_135"], report_copy.every(13.5))
+        self.assertEqual(got["every_225"], report_copy.every(2.25))
+        self.assertEqual(got["pct_half"], report_copy.percent(0.1225))
+        self.assertEqual(got["badMotifs"], ["m01", "m01", "m01", "m01"])
+        self.assertEqual(got["badVariants"], [True] * 5)
+        self.assertEqual(len(got["wrap1"]), 1)
+        self.assertTrue(got["wrap1"][0].endswith("…"))
+        self.assertEqual(got["ctrlEsc"], "ABCDE")
+        self.assertIn('data-seal="round&quot; onload=&quot;x"', got["sealEsc"])
+        self.assertGreaterEqual(got["longFs"], 11.0)
+        self.assertTrue(got["longHasEllipsis"])
+        # m30 克莱因蓝在长署名 Zhang Xinyu 下须按剩余空间收紧标题字号，避免撞到署名
+        self.assertLessEqual(got["m30TitleFs"], 26.5)
+
+
+SHOT_PYTHON = browser_env.playwright_python() or (browser_env.playwright_python(home=Path(INHERITED_DATA_HOME))
+                                                   if INHERITED_DATA_HOME else None)
+BROWSERS = browser_env.browsers_dir().is_dir()
+
+
+@unittest.skipUnless(SHOT_PYTHON and BROWSERS and Path("/etc/fonts/fonts.conf").exists(), "no Playwright with its browser here")
+class BrowserCanvasTest(Base):
+    """Real Chromium: all 32 motifs × 66 palettes pass the 150×205 export blank check and m30 long names never collide."""
+
+    def test_all_66_palettes_pass_150x205_canvas_check_and_m30_long_names_clear(self):
+        self.busy_week()
+        daily = self.view("daily")
+        weekly = self.view("weekly_7d")
+        templates_src = "\n".join(path.read_text(encoding="utf-8") for path in usage_report.templates())
+        probe_py = """
+import json, sys
+from playwright.sync_api import sync_playwright
+
+payload = json.load(sys.stdin)
+html = "<!doctype html><meta charset=utf-8><body><script>" + payload["templates"].replace("</", "<\\\\/") + "</script></body>"
+js = r'''async ([daily, weekly]) => {
+  const W = 1200, H = 1640, PW = 150, PH = 205;
+  const exportCanvas = document.createElement('canvas');
+  exportCanvas.width = W; exportCanvas.height = H;
+  const eCtx = exportCanvas.getContext('2d');
+  const probeCanvas = document.createElement('canvas');
+  probeCanvas.width = PW; probeCanvas.height = PH;
+  const pCtx = probeCanvas.getContext('2d', {willReadFrequently: true});
+  const checkPixels = (data) => {
+    const counts = new Uint32Array(32768);
+    let opaque = 0, top = 0;
+    const total = PW * PH;
+    for (let i = 0; i < total; i += 1) {
+      const o = i * 4;
+      if (data[o + 3] < 200) continue;
+      opaque += 1;
+      const k = ((data[o] >> 3) << 10) | ((data[o + 1] >> 3) << 5) | (data[o + 2] >> 3);
+      const n = counts[k] + 1; counts[k] = n;
+      if (n > top) top = n;
+    }
+    return opaque / total > 0.9 && (opaque - top) / opaque >= 0.005;
+  };
+  const rasterOk = (svg) => new Promise((resolve) => {
+    const url = URL.createObjectURL(new Blob([svg], {type: 'image/svg+xml;charset=utf-8'}));
+    const img = new Image();
+    img.onload = () => {
+      eCtx.clearRect(0, 0, W, H); eCtx.drawImage(img, 0, 0, W, H);
+      pCtx.clearRect(0, 0, PW, PH); pCtx.drawImage(exportCanvas, 0, 0, PW, PH);
+      URL.revokeObjectURL(url);
+      resolve(checkPixels(pCtx.getImageData(0, 0, PW, PH).data));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve(false); };
+    img.src = url;
+  });
+  const failed = [];
+  let checked = 0;
+  for (const id of CoveyReport.registered()) {
+    const n = CoveyReport.info(id).palettes.length;
+    for (let v = 0; v < n; v += 1) {
+      const base = v % 2 === 0 ? daily : weekly;
+      const svg = CoveyReport.renderMotif(Object.assign({}, base, {draw: Object.assign({}, base.draw, {motif: id, variant: v})}), {});
+      checked += 1;
+      if (!(await rasterOk(svg))) failed.push(`${id}_v${v}`);
+    }
+  }
+  // Also verify blank/single-color canvas is rejected
+  pCtx.fillStyle = '#FFFFFF'; pCtx.fillRect(0, 0, PW, PH);
+  const blankRejected = !checkPixels(pCtx.getImageData(0, 0, PW, PH).data);
+  // Check m30 Klein Blue long names ink bounding boxes
+  const m30Hits = [];
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  for (const nm of ['张三', '司马相如文', 'Zhang Xinyu', 'Christopher', '王小明 Wang']) {
+    for (let v = 0; v < 3; v += 1) {
+      const svg = CoveyReport.renderMotif(Object.assign({}, daily, {
+        owner: Object.assign({}, daily.owner, {name: nm}),
+        draw: Object.assign({}, daily.draw, {motif: 'm30', variant: v}),
+      }), {});
+      host.innerHTML = svg;
+      const texts = [...host.querySelectorAll('svg text')];
+      const titleEl = texts.find(t => (t.textContent || '').includes('COVEY 色卡'));
+      const nameEl = texts.find(t => (t.textContent || '') === nm || (t.textContent || '').startsWith(nm.slice(0, 4)));
+      if (titleEl && nameEl) {
+        const a = titleEl.getBoundingClientRect(), b = nameEl.getBoundingClientRect();
+        if (Math.min(a.right, b.right) > Math.max(a.left, b.left) && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)) {
+          m30Hits.push({nm, v, gap: Math.round(b.left - a.right)});
+        }
+      }
+    }
+  }
+  return {checked, failed, blankRejected, m30Hits};
+}'''
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    ctx = b.new_context(viewport={"width": 800, "height": 900})
+    page = ctx.new_page()
+    page.set_content(html, wait_until="load")
+    res = page.evaluate(js, [payload["daily"], payload["weekly"]])
+    b.close()
+print(json.dumps(res, ensure_ascii=False))
+"""
+        env = {**os.environ, "FONTCONFIG_FILE": "/etc/fonts/fonts.conf"}
+        done = subprocess.run(
+            [str(SHOT_PYTHON), "-I", "-c", probe_py],
+            input=json.dumps({"templates": templates_src, "daily": daily, "weekly": weekly}, ensure_ascii=False),
+            capture_output=True, text=True, timeout=120, check=False, env=env,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+        self.assertEqual(got["checked"], 66)
+        self.assertEqual(got["failed"], [], got["failed"])
+        self.assertTrue(got["blankRejected"])
+        self.assertEqual(got["m30Hits"], [], got["m30Hits"])
 
 
 if __name__ == "__main__":

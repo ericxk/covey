@@ -12,13 +12,46 @@
   const SANS = '"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "DejaVu Sans", sans-serif';
   const SERIF = '"Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", "STSong", "DejaVu Serif", serif';
   const MONO = '"DejaVu Sans Mono", "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace';
-  const motifs = {};
+  const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+  const motifs = Object.create(null);
 
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
+  // 过滤 XML 1.0 非法控制字符，再转义实体，防止破坏 SVG 解析或注入属性。
+  const XML_CTRL = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
+  const esc = s => String(s == null ? '' : s).replace(XML_CTRL, '').replace(/[&<>"']/g,
     c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const one = x => Number(x || 0).toFixed(1).replace(/\.0$/, '');
-  const pct = x => (Number(x || 0) * 100).toFixed(1).replace(/\.0$/, '') + '%';
-  const every = x => x >= 10 ? String(Math.round(x)) : Number(x).toFixed(1).replace(/\.0$/, '');
+
+  // IEEE-754 精确二进制浮点四舍六入五成双，与 Python report_copy.py 的 f"{x:.1f}" / round(x) 逐位一致。
+  function fixedHalfEven(value, digits) {
+    const num = Number(value || 0);
+    if (!Number.isFinite(num)) return String(num);
+    const neg = num < 0;
+    const abs = Math.abs(num);
+    if (abs >= 1e20) {
+      const body = `${BigInt(abs).toString()}${digits === 1 ? '.0' : ''}`;
+      return neg ? `-${body}` : body;
+    }
+    const exact = abs.toFixed(20);
+    const dot = exact.indexOf('.');
+    const intPart = exact.slice(0, dot);
+    const fracPart = exact.slice(dot + 1);
+    const keepFrac = fracPart.slice(0, digits);
+    const nextDigit = fracPart[digits];
+    const tail = fracPart.slice(digits + 1);
+    let scaled = BigInt(intPart + keepFrac);
+    const roundUp = nextDigit > '5' || (nextDigit === '5' && (/[^0]/.test(tail) || scaled % 2n !== 0n));
+    if (roundUp) scaled += 1n;
+    if (scaled === 0n) return digits === 1 ? '0.0' : '0';
+    const raw = scaled.toString();
+    const formatted = digits === 0 ? raw : `${raw.length > 1 ? raw.slice(0, -1) : '0'}.${raw.slice(-1)}`;
+    return neg ? `-${formatted}` : formatted;
+  }
+
+  const one = x => fixedHalfEven(x, 1).replace(/\.0$/, '');
+  const pct = x => fixedHalfEven(Number(x || 0) * 100, 1).replace(/\.0$/, '') + '%';
+  const every = x => {
+    const num = Number(x || 0);
+    return num >= 10 ? fixedHalfEven(num, 0) : fixedHalfEven(num, 1).replace(/\.0$/, '');
+  };
   const comma = n => String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   const pad2 = n => String(n).padStart(2, '0');
   const shortDate = iso => String(iso || '').slice(5).replace('-', '.');
@@ -59,9 +92,25 @@
     const wide = measure(words, size);
     return width && wide > width ? Math.floor(size * width / wide * 10) / 10 : size;
   }
+  // 超过 width 按比例缩字号；字号触底（默认 11px）仍超宽时按字符截断并补省略号，避免超长署名缩到不可读。
+  function ellipsize(words, size, width) {
+    if (!width || measure(words, size) <= width) return words;
+    const chars = Array.from(words);
+    let cut = '';
+    for (const ch of chars) {
+      if (measure(cut + ch + '…', size) > width) break;
+      cut += ch;
+    }
+    return (cut || chars[0] || '').trim() + '…';
+  }
   function text(words, x, y, o) {
-    const str = String(words == null ? '' : words);
-    const size = fit(str, o.size, o.width);
+    let str = String(words == null ? '' : words);
+    let size = fit(str, o.size, o.width);
+    const floor = o.minSize != null ? o.minSize : (o.size >= 11 ? 11 : o.size);
+    if (o.width && size < floor) {
+      size = floor;
+      str = ellipsize(str, size, o.width);
+    }
     const fam = o.family || (o.mono ? MONO : SANS);
     const extra = (o.track ? ` letter-spacing="${o.track}"` : '')
       + (o.opacity != null ? ` fill-opacity="${o.opacity}"` : '')
@@ -72,10 +121,13 @@
       + ` fill="${o.fill}" text-anchor="${o.anchor || 'start'}"${extra}>${esc(str)}</text>`;
   }
 
-  // 多行折行：保持英文词与数字百分号整体不断开，避免行首落标点；超过 maxLines 末行补省略号。
+  // 多行折行：保持英文词与数字百分号整体不断开，避免行首落标点；支持 maxLines=1 及多行省略号截断。
   function wrap(words, size, width, maxLines) {
     const raw = String(words == null ? '' : words).trim();
     if (!raw) return [];
+    if (maxLines === 1) {
+      return [measure(raw, size) <= width ? raw : ellipsize(raw, size, width)];
+    }
     const tokens = raw.match(/[A-Za-z0-9]+(?:[.:%/-][A-Za-z0-9]+)*%?|\s+|./gu) || [];
     const noStart = /^[。，、：；！？》）”’%）.,:%]/;
     const atoms = [];
@@ -372,14 +424,14 @@
     } else {
       mark += grid(x + s * .2, y + s * .2, s * .6);
     }
-    return `<g data-seal="${owner.seal.shape}">${mark}</g>`;
+    return `<g data-seal="${esc(owner.seal.shape)}">${mark}</g>`;
   }
 
   const kit = {
     W, H, SANS, SERIF, MONO,
-    esc, one, pct, every, comma, pad2, shortDate, spaced,
+    esc, fixedHalfEven, one, pct, every, comma, pad2, shortDate, spaced,
     fnv1a32, seed, stream, deco,
-    measure, fit, text, wrap, lines,
+    measure, fit, ellipsize, text, wrap, lines,
     has, headline, subline, toolsLine, facts, cards,
     buckets, peakInfo, activeSpan, catmull, barcode, gridMark, badge, seal,
   };
@@ -388,14 +440,19 @@
     if (!ID.test(id) || typeof render !== 'function') throw new Error('母题要写成 mNN，并给一个 render(view, opts)');
     motifs[id] = {render, palettes: (meta && meta.palettes) || []};
   }
-  // 这一期实际用哪套画：抽中的已经注册就是它，否则 FALLBACK。
-  const resolve = view => (view.draw && motifs[view.draw.motif] ? view.draw.motif : FALLBACK);
+  // 这一期实际用哪套画：只查自有属性（防 __proto__/constructor 原型链穿透），未注册回落 FALLBACK。
+  const resolve = view => {
+    const id = view && view.draw ? view.draw.motif : '';
+    return typeof id === 'string' && hasOwn(motifs, id) ? id : FALLBACK;
+  };
   function renderMotif(view, opts) {
     const id = resolve(view), entry = motifs[id];
-    const variant = Math.min(view.draw ? view.draw.variant : 0, Math.max(entry.palettes.length - 1, 0));
+    const maxVar = Math.max(entry.palettes.length - 1, 0);
+    const rawVar = view && view.draw ? Number(view.draw.variant) : 0;
+    const variant = Number.isFinite(rawVar) ? Math.max(0, Math.min(Math.trunc(rawVar), maxVar)) : 0;
     return entry.render(view, Object.assign({width: W, height: H, kit, palette: entry.palettes[variant], variant}, opts || {}));
   }
-  const info = id => (motifs[id] ? {palettes: motifs[id].palettes.slice()} : null);
+  const info = id => (typeof id === 'string' && hasOwn(motifs, id) ? {palettes: motifs[id].palettes.slice()} : null);
   const registered = () => Object.keys(motifs).sort();
 
   root.CoveyReport = {W, H, FALLBACK, kit, register, resolve, renderMotif, info, registered};

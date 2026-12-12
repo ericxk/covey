@@ -58,6 +58,7 @@ import {
   V2_EXPORT_H,
   V2_EXPORT_W,
   copyV2PngToClipboard,
+  hasRenderedPosterPixels,
   isV2CanvasReady,
 } from '../client/src/cv/usageReportV2Canvas.ts';
 import {
@@ -691,6 +692,17 @@ test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致�
   }
   assert.ok(seen.size >= 24, `60 次抽签覆盖面过窄：${seen.size}`);
 
+  // 与 Python core/report_copy.py 对拍四舍六入五成双进位（0.25 / 2.25 / 12.5）
+  const halfView = makeView('daily', 2.25, 'complete');
+  halfView.metrics.workdays = 0.25;
+  halfView.metrics.ask_every = 12.5;
+  halfView.metrics.pass_rate = 0.1225;
+  const hw = factsWordsV2(halfView).words;
+  assert.equal(hw.hours, '2.2');
+  assert.equal(hw.workdays, '0.2');
+  assert.equal(hw.autonomy, '12');
+  assert.equal(hw.pass_rate, '12.2%');
+
   // 文案筛选与零延迟轮换
   assert.ok(factsWordsV2(daily).facts.hours === 42.6);
   assert.ok(eligiblePosterLines(daily, bank).length > 5);
@@ -702,34 +714,46 @@ test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致�
   assert.equal(v2ReportFilename(weekly, 'm31'), 'covey-用量战报-近7天周报-2026-12-12-m31.png');
 });
 
-test('v2.1 高清导出校验与 WebKit 同步复制：拦截空白/纯色画布，点击同步触发 clipboard.write', async () => {
+test('v2.1 高清导出校验与 WebKit 同步复制：全画布像素占比防误判、无 2D 上下文返回 false、点击同步触发 clipboard.write', async () => {
   assert.equal(isV2CanvasReady(null), false);
   assert.equal(isV2CanvasReady({ width: 300, height: 150 }), false);
-  // 全透明画布应判未就绪
-  const transparentCanvas = {
-    width: V2_EXPORT_W,
-    height: V2_EXPORT_H,
-    getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }) }),
+  // 拿不到 getContext 或 2D 上下文时一律判未就绪（不留给测试的放行分支）
+  assert.equal(isV2CanvasReady({ width: V2_EXPORT_W, height: V2_EXPORT_H }), false);
+  assert.equal(isV2CanvasReady({ width: V2_EXPORT_W, height: V2_EXPORT_H, getContext: () => null }), false);
+
+  const makePixels = (total, fillPixel) => {
+    const data = new Uint8ClampedArray(total * 4);
+    for (let i = 0; i < total; i += 1) {
+      const [r, g, b, a] = fillPixel(i);
+      data[i * 4] = r;
+      data[i * 4 + 1] = g;
+      data[i * 4 + 2] = b;
+      data[i * 4 + 3] = a;
+    }
+    return data;
   };
-  assert.equal(isV2CanvasReady(transparentCanvas), false);
-  // 单一纯色空白画布应判未就绪
-  const singleColorCanvas = {
-    width: V2_EXPORT_W,
-    height: V2_EXPORT_H,
-    getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) }) }),
-  };
-  assert.equal(isV2CanvasReady(singleColorCanvas), false);
-  // 多色非透明 1200×1640 画布判就绪
-  const realCanvas = {
+  const N = 1000;
+  // 全透明拦截
+  assert.equal(hasRenderedPosterPixels(makePixels(N, () => [0, 0, 0, 0]), N), false);
+  // 透明占比过高（89% 不透明）拦截
+  assert.equal(hasRenderedPosterPixels(makePixels(N, (i) => (i < 890 ? [245, 240, 230, 255] : [0, 0, 0, 0])), N), false);
+  // 纯单色空白拦截
+  assert.equal(hasRenderedPosterPixels(makePixels(N, () => [255, 255, 255, 255]), N), false);
+  // 非主色占比 0.3%（低于 0.5%）拦截
+  assert.equal(hasRenderedPosterPixels(makePixels(N, (i) => (i < 3 ? [20, 30, 40, 255] : [250, 248, 242, 255])), N), false);
+  // 留白很多但非主色占 1%（如 m13/m24/m26 正常海报）放行
+  assert.equal(hasRenderedPosterPixels(makePixels(N, (i) => (i < 10 ? [180, 48, 36, 255] : [250, 248, 242, 255])), N), true);
+
+  const makeCanvas = (pixelFn) => ({
     width: V2_EXPORT_W,
     height: V2_EXPORT_H,
     getContext: () => ({
-      getImageData: (x) => ({
-        data: new Uint8ClampedArray(x < 600 ? [245, 240, 230, 255] : [20, 30, 40, 255]),
-      }),
+      getImageData: (_x, _y, w, h) => ({ data: makePixels(w * h, pixelFn) }),
     }),
-  };
-  assert.equal(isV2CanvasReady(realCanvas), true);
+  });
+  assert.equal(isV2CanvasReady(makeCanvas(() => [0, 0, 0, 0])), false);
+  assert.equal(isV2CanvasReady(makeCanvas(() => [255, 255, 255, 255])), false);
+  assert.equal(isV2CanvasReady(makeCanvas((i) => (i % 100 === 0 ? [20, 30, 40, 255] : [245, 240, 230, 255]))), true);
 
   const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const origCI = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
@@ -747,6 +771,17 @@ test('v2.1 高清导出校验与 WebKit 同步复制：拦截空白/纯色画布
     const pending = copyV2PngToClipboard(() => new Promise((r) => setTimeout(() => r(new Blob(['png'], { type: 'image/png' })), 10)));
     assert.equal(writeSync, true, 'v2 复制图片须在点击当下同步调用 clipboard.write');
     assert.equal(await pending, 'copied');
+
+    // Safari 下若编码失败被包装成 NotAllowedError，仍须归类为 failed 而非误报 denied
+    setEnv(
+      {
+        clipboard: {
+          write: (items) => Promise.resolve(items[0].map['image/png']).catch(() => Promise.reject(Object.assign(new Error('not allowed'), { name: 'NotAllowedError' }))),
+        },
+      },
+      FakeCI,
+    );
+    assert.equal(await copyV2PngToClipboard(async () => null), 'failed');
 
     setEnv({ clipboard: { write: () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })) } }, FakeCI);
     assert.equal(await copyV2PngToClipboard(async () => null, new Blob(['x'])), 'denied');
@@ -781,6 +816,10 @@ test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑
   assert.match(studio, /复制图片/u, '须保留复制图片按钮');
   assert.match(studio, /保存高清图/u, '须保留保存高清图按钮');
   assert.match(studio, /const \[hideName, setHideName\] = useState<boolean>\(false\)/u, '隐藏姓名开关须默认关闭（默认显示真名）');
+  assert.match(studio, /const \[captionPickId, setCaptionPickId\] = useState<string \| null>\(null\)/u, '发群配文须只存句子 id，随刷新用最新数据重填');
+  assert.match(studio, /console\.error\(/u, '渲染出错须记日志，不得静默吞错');
+  assert.match(studio, /这张战报没画出来/u, '渲染出错须有独立提示，不得与零工时混用');
+  assert.match(studio, /readyBlobRef\.current\?\.svg ===/u, '缓存 PNG 须与生成它的 SVG 比对防隐藏姓名竞态');
   assert.match(studio, /reportQ\.isError && !views/u, '后台刷新失败不得卸掉已有战报画布');
   assert.match(studio, /reportQ\.isRefetchError/u, '后台刷新失败须原地展示灰字提示');
   assert.match(studio, /<ZoomStage\b/u, '查看大图须复用 ZoomStage');

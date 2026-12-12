@@ -2,8 +2,9 @@
  * 用量战报 v2.1 前端同源引擎（纯函数 + 本地避重）：
  * - 读 latest.json.views（daily / daily_live / weekly_7d），不改动后端与共享协议；
  * - 抽签算法与 covey/core/report_motifs.py 逐位对齐（UTF-8 FNV-1a32 + mulberry32、近 10 次避重 + 同系列避重）；
- * - 文案筛选与填数与 covey/core/report_copy.py 同口径（when 条件、降级隐藏项、日报日期称呼、中英数字空格）。
+ * - 文案筛选与填数与 covey/core/report_copy.py 同口径（四舍六入五成双、when 条件、降级隐藏项、日报日期称呼、中英数字空格）。
  */
+import { fixedHalfEven } from './usageReportStyle';
 
 export type UsageReportV2Period = 'daily' | 'weekly_7d';
 export type UsageReportV2ViewKey = 'daily' | 'daily_live' | 'weekly_7d';
@@ -267,15 +268,11 @@ export function mulberry32(value: number): () => number {
 }
 
 function fmtOne(value: number): string {
-  return Number(value).toFixed(1).replace(/\.0$/u, '');
+  return fixedHalfEven(value, 1).replace(/\.0$/u, '');
 }
 
 function fmtPercent(value: number): string {
-  return `${(value * 100).toFixed(1).replace(/\.0$/u, '')}%`;
-}
-
-function fmtEvery(value: number): string {
-  return value >= 10 ? String(Math.round(value)) : Number(value).toFixed(1).replace(/\.0$/u, '');
+  return `${fixedHalfEven(value * 100, 1).replace(/\.0$/u, '')}%`;
 }
 
 function dottedDate(iso: string): string {
@@ -314,9 +311,9 @@ export interface V2FactsAndWords {
 /** 与 covey/core/report_copy.py facts_words 完全对齐 */
 export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
   const m = view.metrics;
-  const hourly = view.series.hourly;
-  const hidden = new Set(view.hidden);
-  const tools = m.tools;
+  const hourly = Array.isArray(view.series.hourly) ? view.series.hourly : [];
+  const hidden = new Set(Array.isArray(view.hidden) ? view.hidden : []);
+  const tools = Array.isArray(m.tools) ? m.tools : [];
   const total = hourly.reduce((acc, v) => acc + v, 0);
   const dual = tools.length > 1
     && tools[1].share >= DUAL_SHARE
@@ -357,7 +354,9 @@ export function factsWordsV2(view: UsageReportV2View): V2FactsAndWords {
     peak_at: hidden.has('peak') ? null : m.peak_at,
     pass_rate: hidden.has('pass_rate') || m.pass_rate === null ? null : fmtPercent(m.pass_rate),
     streak: hidden.has('streak') ? null : String(m.streak),
-    autonomy: hidden.has('ask_every') || m.ask_every === null ? null : fmtEvery(m.ask_every),
+    autonomy: hidden.has('ask_every') || m.ask_every === null
+      ? null
+      : (m.ask_every >= 10 ? fixedHalfEven(m.ask_every, 0) : fmtOne(m.ask_every)),
     top_engine: hidden.has('top_tool') || !m.top_tool ? null : m.top_tool.name,
     engine_summary: dual
       ? tools.slice(0, 2).map((t) => `${t.name} 占 ${fmtPercent(t.share)}`).join('、')

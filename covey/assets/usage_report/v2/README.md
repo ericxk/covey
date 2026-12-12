@@ -80,7 +80,7 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 - 种子：`seed = FNV-1a32(owner_seed|period|date_key|nonce)`（UTF-8 字节），由它起一个 mulberry32 序列，依次取母题、配色变体、图上短句和发群配文。`kit.seed`、`kit.stream` 和后端逐位一样。
 - 母题按 `motifs.json` 里这一期的权重加权，排开最近 10 次抽过的母题和眼前这张（换一张时）或上一次的系列；文案排开最近 14 天用过的，都用过了挑最久没用的，换一张、换一句时还有别的能挑就不挑回眼前这条。保底句（只有一条不到 1 小时工时门槛的那几条）只在没有别的句子能用时才出现。
 - 文案只说这一期的数撑得住的话：做完 0 轮时不出带轮次数的句子；周报刚用不满 7 天时不出写“七”“一周”的句子，写“近 N 天”的按实际天数填。
-- 记录在 `<状态目录>/usage-report/picks.json` 的 `draws`：同一期同一天沿用；换一张、换一句各追加一条、`nonce` 加一。后端是准的，网页不用自己再抽一遍。
+- 记录在 `<状态目录>/usage-report/picks.json` 的 `draws`：飞书与后端定时汇总同一期同一天沿用；换一张、换一句各追加一条、`nonce` 加一。网页首屏直接展示服务端抽好的底稿，点「换一张」「换一句」当前在本页用同一套算法即时重抽（不写回 `picks.json`，刷新后回到服务端当日底稿）。
 - 后端已有的入口：飞书 `/report 换一张`、管家工具 `usage_report_send` 的 `reroll`，Python 里 `report_view.build(..., reroll="card" | "caption")`。
 - `draw.motif`、`draw.name` 是抽中的那套；它还没有模板时图上画的是 m01。界面上要说母题名，用 `CoveyReport.resolve(view)` 出来的那套（后端跟管家说的也是实际画的那套，`report_motifs.painted`）。
 
@@ -109,9 +109,9 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 - 辅证几行用 `kit.facts(view)`：按周期排好序、降级的已经去掉，每行 `{key, label, value}`，各套写法一致。
 - 不联网、不读文件、不用 `Math.random`（要“随机”的装饰从 `kit.stream(kit.seed(view.owner.seed, view.period, view.date_key, view.draw.motif))` 取：`draw.seed` 换一句时也会变，用它画装饰会让只换配文的图也变样），不用渐变、发光、斜体中文、emoji 和标题上方的全大写英文标签；中文和数字、英文之间留空格。
 
-## 前端接手时要做的
+## 前端接线进展与后续计划
 
-1. 把这个目录同步进网页（v1 是 `web/scripts/sync-usage-report.mjs` 把 `poster.js` 等拷到 `web/client/src/cv/usage-report/`，v2 照样加一份，单测按字节核对）。
-2. 网页战报页读 `views`，周期胶囊切 `daily` / `weekly_7d`，日报旁的“昨日收版 / 今日实时”切 `daily` / `daily_live`；“隐藏姓名”在前端把 `owner.name` 当空字符串再画。
-3. “换一张”“换一句”“换一句鲜活点评”要从网页调后端，需要新增一种网页操作（数据约定加一版，`web/shared/api.interface.ts` 的 `OUTBOX_KINDS`、`covey/core/web_sync.py` 的同一张表、`covey/app/web/web_ops.py` 里接 `report_view.build(..., reroll=…)` 和 `report_view.quip(...)`）。这一步动网页数据约定，留给前端话题和它一起做。
-4. 网页换到 v2 以后，删掉 `latest.json` 的 `periods`、`report_data.snapshot`、`core/report_style.py` 和 v1 的 `palettes.json`、`copy.json`、`poster.js`（代码里标了 `compat: web UsageReportStudio`）。
+1. （已完成）同步这个目录进网页：`web/scripts/sync-usage-report.mjs` 已同步 v1 三件和 v2 全部 35 个文件到 `web/client/src/cv/usage-report/`，Python 与前端单测逐字节核对。
+2. （已完成）网页战报页读取 `latest.json.views`，周期胶囊切 `daily` / `weekly_7d`，日报旁“昨日收版 / 今日实时”切 `daily` / `daily_live`；右下角“隐藏姓名”把 `owner.name` 置空重画。
+3. （当前过渡）在不改网页数据约定的前提下，网页端“换一张”与“换一句”在浏览器本地运行同源 FNV-1a32 / mulberry32 抽签（配 `localStorage` 近 10 次与同系列避重），**暂不写回服务端 `picks.json`**，刷新页面后恢复服务端当日底稿，飞书 `/report` 看到的可能是另一张；后续改协议接入 `OUTBOX_KINDS`、`covey/core/web_sync.py` 与 `covey/app/web/web_ops.py` 后再统一写回并支持手动重刷短评。
+4. （后续清理）确认所有旧客户端切到 v2 后，再删掉 `latest.json` 的 `periods`、`report_data.snapshot`、`core/report_style.py` 和 v1 遗留资产。

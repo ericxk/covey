@@ -2,9 +2,11 @@
  * 用量战报 v2.1（「设置 › 用量」页首）：
  * - 只保留 4 组极简控件：周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报）、主图区与「发群配文」框、
  *   主按钮组（换一张 / 复制图片 / 保存高清图）、右下角「隐藏姓名」开关；
- * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与 128 条文案库，和飞书 /report 100% 同源；
- * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；导出与复制严格校验 2 倍高清（1200 × 1640）非空白 PNG，
- *   复制图片在点击同步栈内发起 clipboard.write，保活 Safari / iOS / 飞书内置浏览器手势。
+ * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与 128 条文案库，首屏按服务端抽好的底稿绘制；
+ *   本页「换一张」「换一句」用同源算法即时重抽（不写回服务端 picks.json），只记文案 id、刷新时按最新数字重填；
+ * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；模板渲染异常打日志并展示独立错误态，不与零工时混用；
+ * - 导出与复制按整图缩放像素校验 2 倍高清（1200 × 1640）非空白 PNG，缓存与 SVG 字符串绑定防隐藏姓名竞态，
+ *   复制图片在点击同步栈内发起 clipboard.write 保活 Safari / iOS / 飞书内置浏览器手势。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -32,6 +34,7 @@ import rawCopyBank from './usage-report/v2/copy_bank.json';
 import {
   activeViewKey,
   buildEffectiveV2View,
+  eligiblePosterLines,
   eligibleShareCaptions,
   extractV2Views,
   loadRecentMotifs,
@@ -41,10 +44,8 @@ import {
   saveRecentMotifs,
   v2ReportFilename,
   type MotifCatalogData,
-  type UsageReportV2CaptionCopy,
   type UsageReportV2Draw,
   type UsageReportV2Period,
-  type UsageReportV2PosterCopy,
   type UsageReportV2View,
   type UsageReportV2ViewKey,
   type V2CopyBankData,
@@ -80,7 +81,25 @@ interface ActionNotice {
 interface ViewOverride {
   dateKey: string;
   draw: UsageReportV2Draw;
-  poster: UsageReportV2PosterCopy | null;
+  /** 只记选中的图上短句 id，后台刷新数据时用最新指标重新填数 */
+  posterId: string | null;
+}
+
+interface CachedPng {
+  svg: string;
+  blob: Blob;
+}
+
+interface RenderedPoster {
+  motifId: string;
+  motifName: string;
+  paletteName: string;
+  svg: string;
+}
+
+interface RenderOutcome {
+  poster: RenderedPoster | null;
+  error: string | null;
 }
 
 /** 延迟显现加载骨架，命中缓存时不闪屏 */
@@ -107,7 +126,8 @@ export const UsageReportStudio: React.FC = () => {
   const [dailyLive, setDailyLive] = useState<boolean>(false);
   const [hideName, setHideName] = useState<boolean>(false);
   const [overrides, setOverrides] = useState<Partial<Record<UsageReportV2ViewKey, ViewOverride>>>({});
-  const [captionPick, setCaptionPick] = useState<UsageReportV2CaptionCopy | null>(null);
+  /** 只记选中的发群配文 id，后台今日实时刷新进来时按最新 baseView 重新填数 */
+  const [captionPickId, setCaptionPickId] = useState<string | null>(null);
   const [recentMotifs, setRecentMotifs] = useState<string[]>(() => loadRecentMotifs());
 
   const [svgUrl, setSvgUrl] = useState<string | null>(null);
@@ -120,7 +140,8 @@ export const UsageReportStudio: React.FC = () => {
 
   const initialPickedRef = useRef<boolean>(false);
   const userPickedRef = useRef<boolean>(false);
-  const readyBlobRef = useRef<Blob | null>(null);
+  const readyBlobRef = useRef<CachedPng | null>(null);
+  const activeSvgRef = useRef<string | null>(null);
   const svgUrlRef = useRef<string | null>(null);
   const zoomUrlRef = useRef<string | null>(null);
   const zoomDlgRef = useRef<HTMLDivElement>(null);
@@ -158,40 +179,71 @@ export const UsageReportStudio: React.FC = () => {
     return ov;
   }, [overrides, viewKey, baseView]);
 
+  const posterPool = useMemo(
+    () => (baseView && baseView.metrics.hours > 0 ? eligiblePosterLines(baseView, COPY_BANK) : []),
+    [baseView],
+  );
+
   const effectiveView: UsageReportV2View | null = useMemo(() => {
     if (!baseView) return null;
+    const livePoster = activeOverride
+      ? (activeOverride.posterId
+        ? (posterPool.find((p) => p.id === activeOverride.posterId) ?? baseView.copy.poster)
+        : baseView.copy.poster)
+      : undefined;
     return buildEffectiveV2View(baseView, {
       draw: activeOverride?.draw ?? null,
-      poster: activeOverride ? activeOverride.poster : undefined,
+      poster: livePoster,
       hideName,
     });
-  }, [baseView, activeOverride, hideName]);
+  }, [baseView, activeOverride, posterPool, hideName]);
 
   const hasHours: boolean = Boolean(effectiveView && effectiveView.metrics.hours > 0);
 
-  // 实时生成与飞书 /report 100% 同源的 600 × 820 纯 SVG
-  const renderedPoster = useMemo(() => {
+  // 实时生成与飞书 /report 共用的 600 × 820 纯 SVG；出错记录日志并回退或报错，不伪装成零工时
+  const renderOutcome = useMemo<RenderOutcome | null>(() => {
     if (!effectiveView || !hasHours) return null;
-    try {
-      const motifId = resolveV2Motif(effectiveView);
-      const svg = renderV2Motif(effectiveView);
+    const drawWith = (targetView: UsageReportV2View): RenderedPoster => {
+      const motifId = resolveV2Motif(targetView);
+      const svg = renderV2Motif(targetView);
       const meta = MOTIF_CATALOG.motifs.find((m) => m.id === motifId);
-      const paletteName = v2MotifPaletteName(motifId, effectiveView.draw.variant);
+      const paletteName = v2MotifPaletteName(motifId, targetView.draw.variant);
       return {
         motifId,
-        motifName: meta?.name ?? effectiveView.draw.name,
+        motifName: meta?.name ?? targetView.draw.name,
         paletteName,
         svg,
       };
-    } catch {
-      return null;
+    };
+    try {
+      return { poster: drawWith(effectiveView), error: null };
+    } catch (err: unknown) {
+      console.error('[UsageReportStudio] 渲染战报母题出错:', effectiveView.draw.motif, err);
+      if (effectiveView.draw.motif !== 'm01') {
+        try {
+          const fallbackView: UsageReportV2View = {
+            ...effectiveView,
+            draw: { ...effectiveView.draw, motif: 'm01', variant: 0 },
+          };
+          return { poster: drawWith(fallbackView), error: null };
+        } catch (fallbackErr: unknown) {
+          console.error('[UsageReportStudio] 回退 m01 渲染同样出错:', fallbackErr);
+        }
+      }
+      return { poster: null, error: err instanceof Error ? err.message : '绘制战报出错' };
     }
   }, [effectiveView, hasHours]);
+
+  const renderedPoster: RenderedPoster | null = renderOutcome?.poster ?? null;
+  const renderError: string | null = renderOutcome?.error ?? null;
 
   // 用 Blob URL 呈现纯 SVG（不直接拼入原始 HTML 片段，且免受宿主样式干扰），同时后台预编码 2 倍高清 PNG
   useEffect(() => {
     const svg = renderedPoster?.svg ?? null;
-    readyBlobRef.current = null;
+    activeSvgRef.current = svg;
+    if (readyBlobRef.current && readyBlobRef.current.svg !== svg) {
+      readyBlobRef.current = null;
+    }
     if (!svg) {
       if (svgUrlRef.current) {
         URL.revokeObjectURL(svgUrlRef.current);
@@ -208,7 +260,9 @@ export const UsageReportStudio: React.FC = () => {
     let alive = true;
     void renderSvgToPngBlob(svg)
       .then((blob) => {
-        if (alive && blob) readyBlobRef.current = blob;
+        if (alive && blob && activeSvgRef.current === svg) {
+          readyBlobRef.current = { svg, blob };
+        }
       })
       .catch(() => {
         // 预编码失败时留给点击导出瞬间再试一次
@@ -225,7 +279,7 @@ export const UsageReportStudio: React.FC = () => {
     }
   }, []);
 
-  // 全屏灯箱（ZoomStage）：优先使用已就绪的 2 倍无损 PNG，回收对象 URL
+  // 全屏灯箱（ZoomStage）：优先使用已就绪且匹配当前 SVG 的 2 倍无损 PNG，回收对象 URL
   useEffect(() => {
     const svg = renderedPoster?.svg ?? null;
     if (!zoomOpen || !svg) {
@@ -238,11 +292,12 @@ export const UsageReportStudio: React.FC = () => {
       return undefined;
     }
     let alive = true;
-    const source: Promise<Blob | null> = readyBlobRef.current
-      ? Promise.resolve(readyBlobRef.current)
+    const cached = readyBlobRef.current?.svg === svg ? readyBlobRef.current.blob : null;
+    const source: Promise<Blob | null> = cached
+      ? Promise.resolve(cached)
       : renderSvgToPngBlob(svg).catch(() => null);
     void source.then((blob) => {
-      if (!alive || !blob) return;
+      if (!alive || !blob || activeSvgRef.current !== svg) return;
       const url = URL.createObjectURL(blob);
       if (zoomUrlRef.current) URL.revokeObjectURL(zoomUrlRef.current);
       zoomUrlRef.current = url;
@@ -277,20 +332,24 @@ export const UsageReportStudio: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [zoomOpen]);
 
-  // 发群配文池：优先展示后端预热短评（quip），「换一句」零延迟轮换 128 条文案库
+  // 发群配文池：优先展示后端预热短评（quip），「换一句」只记句子 id、每次渲染按最新 baseView 重填数字
   const captionPool = useMemo(
     () => (baseView && hasHours ? eligibleShareCaptions(baseView, COPY_BANK) : []),
     [baseView, hasHours],
   );
+  const pickedCaption = useMemo(
+    () => (captionPickId ? (captionPool.find((c) => c.id === captionPickId) ?? null) : null),
+    [captionPickId, captionPool],
+  );
   const prewarmedQuip: string = baseView?.copy.quip?.text?.trim() ?? '';
-  const showingQuip: boolean = Boolean(!captionPick && prewarmedQuip);
+  const showingQuip: boolean = Boolean(!pickedCaption && prewarmedQuip);
   const activeCaptionText: string = useMemo(() => {
     if (!baseView || !hasHours) return '';
-    if (captionPick) return captionPick.text;
+    if (pickedCaption) return pickedCaption.text;
     if (prewarmedQuip) return prewarmedQuip;
     if (baseView.copy.caption?.text) return baseView.copy.caption.text;
     return captionPool[0]?.text ?? '';
-  }, [baseView, hasHours, captionPick, prewarmedQuip, captionPool]);
+  }, [baseView, hasHours, pickedCaption, prewarmedQuip, captionPool]);
 
   const canRotateCaption: boolean = captionPool.length > (showingQuip ? 0 : 1);
 
@@ -306,7 +365,7 @@ export const UsageReportStudio: React.FC = () => {
   const handleSelectPeriod = (next: UsageReportV2Period): void => {
     userPickedRef.current = true;
     setTab(next);
-    setCaptionPick(null);
+    setCaptionPickId(null);
     setCaptionCopied(false);
     setNotice(null);
   };
@@ -314,7 +373,7 @@ export const UsageReportStudio: React.FC = () => {
   const handleSelectDailyLive = (live: boolean): void => {
     userPickedRef.current = true;
     setDailyLive(live);
-    setCaptionPick(null);
+    setCaptionPickId(null);
     setCaptionCopied(false);
     setNotice(null);
   };
@@ -325,17 +384,17 @@ export const UsageReportStudio: React.FC = () => {
     // 当前在展示预热短评时，首击进入文案库首句；轮完一圈后再回到预热短评
     if (showingQuip) {
       const first = captionPool.find((c) => c.text !== prewarmedQuip) ?? captionPool[0];
-      setCaptionPick(first ?? null);
+      setCaptionPickId(first?.id ?? null);
       return;
     }
-    const curId = captionPick?.id ?? baseView.copy.caption?.id ?? null;
+    const curId = pickedCaption?.id ?? baseView.copy.caption?.id ?? null;
     const next = nextShareCaption(baseView, curId, COPY_BANK);
     if (!next) return;
-    if (prewarmedQuip && captionPick && captionPool.length > 0 && next.id === captionPool[0].id) {
-      setCaptionPick(null);
+    if (prewarmedQuip && pickedCaption && captionPool.length > 0 && next.id === captionPool[0].id) {
+      setCaptionPickId(null);
       return;
     }
-    setCaptionPick(next);
+    setCaptionPickId(next.id);
   };
 
   const handleCopyCaption = async (): Promise<void> => {
@@ -366,7 +425,7 @@ export const UsageReportStudio: React.FC = () => {
       [viewKey]: {
         dateKey: baseView.date_key,
         draw: rolled.draw,
-        poster: rolled.poster,
+        posterId: rolled.poster?.id ?? null,
       },
     }));
     setRecentMotifs(rolled.recent);
@@ -376,14 +435,18 @@ export const UsageReportStudio: React.FC = () => {
 
   const handleSavePng = async (fromLightbox = false): Promise<void> => {
     if (!effectiveView || !renderedPoster || exportBusy) return;
+    const targetSvg = renderedPoster.svg;
     setExportBusy('save');
     try {
-      const blob = readyBlobRef.current ?? (await renderSvgToPngBlob(renderedPoster.svg));
+      const cached = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
+      const blob = cached ?? (await renderSvgToPngBlob(targetSvg));
       if (!blob) {
         reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
         return;
       }
-      readyBlobRef.current = blob;
+      if (activeSvgRef.current === targetSvg) {
+        readyBlobRef.current = { svg: targetSvg, blob };
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -400,15 +463,19 @@ export const UsageReportStudio: React.FC = () => {
 
   const handleCopyPng = async (fromLightbox = false): Promise<void> => {
     if (!renderedPoster || exportBusy) return;
+    const targetSvg = renderedPoster.svg;
+    const prepared = readyBlobRef.current?.svg === targetSvg ? readyBlobRef.current.blob : null;
     setExportBusy('copy');
     try {
       // 同步进入 clipboard.write，不在 write 前 await，保活 Safari / iOS / 飞书 iOS 用户手势
       const status: V2CopyImageStatus = await copyV2PngToClipboard(
-        () => renderSvgToPngBlob(renderedPoster.svg).then((blob) => {
-          if (blob) readyBlobRef.current = blob;
+        () => renderSvgToPngBlob(targetSvg).then((blob) => {
+          if (blob && activeSvgRef.current === targetSvg) {
+            readyBlobRef.current = { svg: targetSvg, blob };
+          }
           return blob;
         }),
-        readyBlobRef.current,
+        prepared,
       );
       if (status === 'copied') {
         reportOutcome('ok', '已复制 2 倍高清图，可直接粘贴发群', fromLightbox);
@@ -431,7 +498,7 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-head">
           <div className="ur-head-t">
             <h3>用量战报</h3>
-            <span className="ur-meta">32 套视觉母题 · 飞书与网页同源</span>
+            <span className="ur-meta">32 套视觉母题 · 飞书与网页共用</span>
           </div>
         </div>
         <div className="ur-empty">
@@ -578,7 +645,7 @@ export const UsageReportStudio: React.FC = () => {
         </p>
       ) : null}
 
-      {!hasHours || !renderedPoster ? (
+      {!hasHours ? (
         <div className="ur-empty">
           <p className="ur-empty-title">这一期还没有工时记录</p>
           <p className="ur-empty-desc">
@@ -593,6 +660,17 @@ export const UsageReportStudio: React.FC = () => {
               {alternateSwitch.label}
             </Button>
           ) : null}
+        </div>
+      ) : !renderedPoster ? (
+        <div className="ur-empty" role="alert">
+          <p className="ur-empty-title">这张战报没画出来</p>
+          <p className="ur-empty-desc">
+            {renderError ? `绘制模板时出错（${renderError}），点「换一张」试试其他模板。` : '绘制模板时出错，点「换一张」试试其他模板。'}
+          </p>
+          <Button variant="secondary" size="sm" onClick={handleRerollCard}>
+            <Dices size={14} aria-hidden="true" />
+            换一张
+          </Button>
         </div>
       ) : (
         <div className="ur-studio">
@@ -721,6 +799,7 @@ export const UsageReportStudio: React.FC = () => {
                 <span className="ur-hide-label">隐藏姓名</span>
                 <Switch
                   checked={hideName}
+                  disabled={exportBusy !== null}
                   onCheckedChange={setHideName}
                   aria-label="隐藏姓名"
                 />

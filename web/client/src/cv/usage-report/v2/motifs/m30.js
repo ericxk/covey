@@ -43,13 +43,20 @@
       out.push(k.text(isDaily ? `${it.short} 时` : it.label, (bx + bw / 2).toFixed(1), baseY + 26, {size: 12.5, weight: 700, fill: c.band_ink, anchor: 'middle'}));
     });
 
-    // 下半部白色潘通色卡名牌
+    // 下半部白色潘通色卡名牌（按可用宽度减去署名实占宽与留白限制标题宽，防长署名与克莱因蓝标题相撞）
     const by = sy + chipH;
+    const ownerName = view.owner.name || '';
+    const nameMaxW = 132;
+    const availToSeal = (rx - 46) - lx;
+    const nameW = ownerName
+      ? Math.min(nameMaxW, Math.ceil(k.measure(ownerName, Math.max(11, k.fit(ownerName, 20, nameMaxW)))))
+      : 0;
+    const titleMaxW = Math.max(180, availToSeal - (nameW > 0 ? nameW + 24 : 0));
     out.push(
-      k.text(`COVEY 色卡 · ${c.name}`, lx, by + 62, {size: 30, weight: 800, fill: c.ink, width: 310}),
-      k.text(k.headline(view), lx, by + 94, {size: 16, weight: 700, fill: c.band, width: 345}),
+      k.text(`COVEY 色卡 · ${c.name}`, lx, by + 62, {size: 30, weight: 800, fill: c.ink, width: titleMaxW}),
+      k.text(k.headline(view), lx, by + 94, {size: 16, weight: 700, fill: c.band, width: span - 48}),
       k.seal(view.owner, rx - 36, by + 32, 36, c.band),
-      view.owner.name ? k.text(view.owner.name, rx - 46, by + 58, {size: 22, weight: 700, fill: c.ink, anchor: 'end', width: 120}) : '',
+      ownerName ? k.text(ownerName, rx - 46, by + 58, {size: 20, weight: 700, fill: c.ink, anchor: 'end', width: nameMaxW}) : '',
       `<line x1="${lx}" y1="${by + 124}" x2="${rx}" y2="${by + 124}" stroke="${c.rule}" stroke-width="1.5"/>`,
     );
 
