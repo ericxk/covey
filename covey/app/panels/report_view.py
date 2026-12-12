@@ -82,7 +82,9 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") ->
     numbers = report_motifs.stream(report_motifs.seed(owner_seed, period, date_key, nonce))
     before = draws if reroll or kept is None else [entry for entry in draws if entry is not kept]
     recent = [entry["motif"] for entry in before[-report_motifs.RECENT:]]
-    last = report_motifs.by_id(before[-1]["motif"]) if before else None
+    # 隔开的是眼前这张的系列：看过周报再回日报换一张时，draws 的最后一条是周报的，不能拿它当“上一张”。
+    anchor = kept if kept is not None else (before[-1] if before else None)
+    last = report_motifs.by_id(anchor["motif"]) if anchor else None
     motif, variant = report_motifs.draw(period, numbers, recent, last.series if last else "")
     if kept is not None and reroll != "card" and (same := report_motifs.by_id(kept["motif"])) is not None:
         motif, variant = same, min(kept["variant"], same.variants - 1)
@@ -95,8 +97,10 @@ def settle(draws, owner_seed, period, date_key, facts, words, now, reroll="") ->
         if kept is not None and reroll != again and kept[field] in {entry["id"] for entry in entries}:
             picked[field] = kept[field]
             continue
-        avoid = {entry[field] for entry in lately} | ({kept[field]} if kept is not None and reroll == again else set())
-        chosen = report_copy.choose(entries, avoid, number)
+        used = {}
+        for each in lately:
+            used[each[field]] = max(used.get(each[field], 0), each["at"])
+        chosen = report_copy.choose(entries, used, number, kept[field] if kept is not None and reroll == again else None)
         picked[field] = chosen["id"] if chosen else None
     entry = {"period": period, "date_key": date_key, "nonce": nonce, "motif": motif.id, "variant": variant, **picked,
              "at": round(now) if kept is None or reroll else kept["at"]}

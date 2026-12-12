@@ -80,7 +80,8 @@
       ? `<circle cx="${x + r}" cy="${y + r}" r="${r - 1.5}" fill="none" stroke="${color}" stroke-width="3"/>`
       : `<rect x="${x + 1.5}" y="${y + 1.5}" width="${s - 3}" height="${s - 3}" fill="none" stroke="${color}" stroke-width="3"/>`;
     if (name.length && owner.seal.shape !== 'grid') {
-      const size2 = name.length === 1 ? s * .5 : s * .34;
+      // 竖排的字高加起来要落在章框里：三个字时 3 × .27 × 1.02 ≈ .83 个章高，两个字 .69，一个字 .5。
+      const size2 = [s * .5, s * .34, s * .27][name.length - 1];
       mark += name.map((ch, i) => text(ch, x + r, y + r + size2 * .36 + (i - (name.length - 1) / 2) * size2 * 1.02,
         {size: size2, weight: 700, fill: color, anchor: 'middle', family: SERIF})).join('');
     } else {

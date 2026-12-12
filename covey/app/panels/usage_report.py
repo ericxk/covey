@@ -287,7 +287,8 @@ def send_tool(env, request) -> dict:
         return reply(False, "战报图画好了，发到飞书时没成功。", png=str(png))
     words = view["copy"]["quip"] or view["copy"]["caption"]
     line = f"发群配文可以用：{words['text']}" if words else ""
-    return reply(True, f"已把战报图发到这个会话：{caption(view)}（母题 {view['draw']['name']}）。{line}"
+    motif = report_motifs.painted(view["draw"]["motif"])  # 还没有模板的母题画出来是 m01，跟模型说画出来的那套。
+    return reply(True, f"已把战报图发到这个会话：{caption(view)}（母题 {motif.name}）。{line}"
                        "图已经在会话里了，回复里不用再贴数。", period=view["period"], message_id=sent)
 
 

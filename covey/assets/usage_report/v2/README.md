@@ -65,22 +65,24 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 | `night_hours`、`night_days` | 0–7 点睡后加班的小时数；周报里有睡后加班的天数 |
 | `created`、`done`、`stopped`、`settled`、`pass_rate` | 新开轮次、做完、停住了、做完加停住；一次跑通率 = 做完 ÷（做完 + 停住了），用户主动停的不算，没有可算的是 null |
 | `questions`、`ask_every` | 问题卡张数；每几轮问 1 次（没问过是 null，看 `no_interrupt`） |
-| `tools`、`top_tool` | 各工具（Claude Code、Codex、Antigravity、其他引擎）按工时的占比；主力工具（不是“其他引擎”） |
+| `tools`、`top_tool` | 各工具（Claude Code、Codex、Antigravity、其他引擎）按工时的占比，多的在前；主力工具是工时最多的那家，最多的是“其他引擎”时不提 |
 | `streak` | 到这一期最后一天为止连跑了几天 |
 | `days`、`active_days` | 这一期几天、其中有活的几天 |
 | `best_day` | `{date, weekday, hours}` 工时最多的一天 |
 | `weekend_hours`、`hot_hour` | 周末的工时；最忙的钟点（0–23） |
 
-`hidden` 里可能出现：`night_hours`（凌晨不到 2 小时）、`peak`（峰值不到 2）、`ask_every`（没有问题卡）、`pass_rate`（没有可算的）、`streak`（连跑不到 2 天）、`top_tool`。模板遇到它们就不画那一行，不要写 0 凑数。
+`hidden` 里可能出现：`night_hours`（凌晨不到 2 小时）、`peak`（峰值不到 2）、`ask_every`（没有问题卡）、`pass_rate`（没有可算的）、`streak`（连跑不到 2 天）、`top_tool`（工时最多的是说不出名字的“其他引擎”）。模板遇到它们就不画那一行，不要写 0 凑数。
 
 `series.days` 每天 `{date, weekday, hours, done, night, peak, weekend}`；`series.matrix` 是逐日逐钟点的工时（日报 1 行，周报最多 7 行），`hourly` 是各天同一钟点相加。
 
 ## 抽签和“换一张”
 
 - 种子：`seed = FNV-1a32(owner_seed|period|date_key|nonce)`（UTF-8 字节），由它起一个 mulberry32 序列，依次取母题、配色变体、图上短句和发群配文。`kit.seed`、`kit.stream` 和后端逐位一样。
-- 母题按 `motifs.json` 里这一期的权重加权，排开最近 10 次抽过的母题和上一次的系列；文案排开最近 14 天用过的。保底句（只有一条不到 1 小时工时门槛的那几条）只在没有别的句子能用时才出现。
+- 母题按 `motifs.json` 里这一期的权重加权，排开最近 10 次抽过的母题和眼前这张（换一张时）或上一次的系列；文案排开最近 14 天用过的，都用过了挑最久没用的，换一张、换一句时还有别的能挑就不挑回眼前这条。保底句（只有一条不到 1 小时工时门槛的那几条）只在没有别的句子能用时才出现。
+- 文案只说这一期的数撑得住的话：做完 0 轮时不出带轮次数的句子；周报刚用不满 7 天时不出写“七”“一周”的句子，写“近 N 天”的按实际天数填。
 - 记录在 `<状态目录>/usage-report/picks.json` 的 `draws`：同一期同一天沿用；换一张、换一句各追加一条、`nonce` 加一。后端是准的，网页不用自己再抽一遍。
 - 后端已有的入口：飞书 `/report 换一张`、管家工具 `usage_report_send` 的 `reroll`，Python 里 `report_view.build(..., reroll="card" | "caption")`。
+- `draw.motif`、`draw.name` 是抽中的那套；它还没有模板时图上画的是 m01。界面上要说母题名，用 `CoveyReport.resolve(view)` 出来的那套（后端跟管家说的也是实际画的那套，`report_motifs.painted`）。
 
 ## 辅助模型短评
 
@@ -105,7 +107,7 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 - 配色：每组至少有 `paper`（底色）、`ink`（主字），`ink`、`muted` 对 `paper` 和 `band_ink` 对 `band` 都要过 WCAG 4.5:1，单测会逐套核对。
 - 文字一律经 `kit.text`（会转义、按估宽缩字号）或 `kit.esc`；署名可能是空的（隐藏姓名），私章用 `kit.seal(view.owner, x, y, size, color)`。
 - 辅证几行用 `kit.facts(view)`：按周期排好序、降级的已经去掉，每行 `{key, label, value}`，各套写法一致。
-- 不联网、不读文件、不用 `Math.random`（要“随机”的装饰从 `kit.stream(view.draw.seed)` 取），不用渐变、发光、斜体中文、emoji 和标题上方的全大写英文标签；中文和数字、英文之间留空格。
+- 不联网、不读文件、不用 `Math.random`（要“随机”的装饰从 `kit.stream(kit.seed(view.owner.seed, view.period, view.date_key, view.draw.motif))` 取：`draw.seed` 换一句时也会变，用它画装饰会让只换配文的图也变样），不用渐变、发光、斜体中文、emoji 和标题上方的全大写英文标签；中文和数字、英文之间留空格。
 
 ## 前端接手时要做的
 

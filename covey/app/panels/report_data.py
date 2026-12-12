@@ -382,7 +382,7 @@ def figures(period, now, found, day=None) -> dict:
     settled = outcome["done"] + outcome["stopped"]
     run_days, _ = streak(found.days, days[-1]["date"], now)
     best = max(days, key=lambda each: each["hours"])
-    used = shares(tools, other=OTHER_ENGINE)
+    used = shares(tools)  # 按工时大小排，“其他引擎”不压到最后：它最多时主力工具就不提，不把小份额的写成主力。
     peak_at = lines["peak_at"]
     metrics = {
         "hours": round(hours, 1), "workdays": round(hours / 8, 1),

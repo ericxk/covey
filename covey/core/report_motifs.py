@@ -16,6 +16,7 @@ from pathlib import Path
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "usage_report" / "v2"
 PERIODS = ("daily", "weekly_7d")
 RECENT = 10  # 避开最近几次抽过的母题。
+FALLBACK = "m01"  # 同 registry.js 的 FALLBACK：抽中的母题还没有模板时用它画。
 
 
 @dataclasses.dataclass(frozen=True)
@@ -49,6 +50,11 @@ def series_names() -> dict:
 
 def by_id(motif_id) -> Motif | None:
     return next((motif for motif in catalog() if motif.id == motif_id), None)
+
+
+def painted(motif_id) -> Motif:
+    """图上实际画的那套：抽中的 ``motifs/<id>.js`` 还没有时，registry.js 落到 FALLBACK 画，跟用户说母题也得说这套。"""
+    return by_id(motif_id if (ASSETS / "motifs" / f"{motif_id}.js").is_file() else FALLBACK)
 
 
 def fnv1a32(text) -> int:

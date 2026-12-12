@@ -354,18 +354,44 @@ class DrawTest(Base):
         self.assertEqual(len(set(posters)), min(14, len(report_copy.usable("poster_templates", "daily", facts, words))))
         self.assertEqual(len(set(captions)), min(14, len(report_copy.usable("share_captions", "daily", facts, words))))
 
+    def test_a_reroll_after_the_other_period_moves_off_this_cards_series(self):
+        daily, weekly = report_copy.facts_words(sample(), "daily"), report_copy.facts_words(sample(), "weekly_7d")
+        for n in range(200):
+            owner = f"o{n}"
+            day, draws = report_view.settle([], owner, "daily", "2026-11-04", *daily, NOW)
+            _, draws = report_view.settle(draws, owner, "weekly_7d", "2026-11-04", *weekly, NOW)
+            card, _ = report_view.settle(draws, owner, "daily", "2026-11-04", *daily, NOW + 60, reroll="card")
+            self.assertNotEqual(report_motifs.by_id(card["motif"]).series, report_motifs.by_id(day["motif"]).series, owner)
+
+
+def sample(hourly=None, **metrics):
+    """A period's numbers in figures' shape, big enough for most lines; ``metrics`` and ``hourly`` override."""
+    base = {"hours": 185.4, "workdays": 23.2, "peak": 12, "peak_at": "14:32", "night_hours": 30.1, "night_days": 5,
+            "weekend_hours": 90.0, "created": 130, "done": 120, "stopped": 3, "settled": 123, "pass_rate": 0.9756,
+            "questions": 5, "ask_every": 26.0, "tools": [{"name": "Claude Code", "share": 0.6}, {"name": "Codex", "share": 0.4}],
+            "top_tool": {"name": "Claude Code", "share": 0.6}, "streak": 42, "days": 7, "active_days": 7,
+            "best_day": {"date": "2026-12-09", "weekday": "周三", "hours": 120.5}, "hot_hour": 14, **metrics}
+    return {"since": "2026-12-07", "until": "2026-12-13", "metrics": base, "hidden": [],
+            "series": {"hourly": hourly or [1.0] * 24}}
+
+
+def lines(figures, period, relation=""):
+    """Every line the bank could use for this period, filled in: {id: text}, the picture's and the caption's."""
+    facts, words = report_copy.facts_words(figures, period)
+    said = {}
+    for entry in report_copy.usable("poster_templates", period, facts, words):
+        filled = report_copy.poster(entry["id"], words, relation)
+        said[entry["id"]] = f"{filled['title']} / {filled['sub']}"
+    for entry in report_copy.usable("share_captions", period, facts, words):
+        said[entry["id"]] = report_copy.caption(entry["id"], words, relation)["text"]
+    return said
+
 
 class CopyBankTest(unittest.TestCase):
     """copy_bank.json: 64 lines for the picture and 64 to post with it, every condition and blank a real number."""
 
     def figures(self, **metrics):
-        base = {"hours": 185.4, "workdays": 23.2, "peak": 12, "peak_at": "14:32", "night_hours": 30.1, "night_days": 5,
-                "weekend_hours": 90.0, "created": 130, "done": 120, "stopped": 3, "settled": 123, "pass_rate": 0.9756,
-                "questions": 5, "ask_every": 26.0, "tools": [{"name": "Claude Code", "share": 0.6}, {"name": "Codex", "share": 0.4}],
-                "top_tool": {"name": "Claude Code", "share": 0.6}, "streak": 42, "days": 7, "active_days": 7,
-                "best_day": {"date": "2026-12-09", "weekday": "周三", "hours": 120.5}, "hot_hour": 14, **metrics}
-        return {"since": "2026-12-07", "until": "2026-12-13", "metrics": base, "hidden": [],
-                "series": {"hourly": [1.0] * 24}}
+        return sample(**metrics)
 
     def test_sizes_ids_and_no_banned_words(self):
         bank = report_copy.bank()
@@ -426,6 +452,122 @@ class CopyBankTest(unittest.TestCase):
         self.assertEqual(report_copy.fill("昨晚 0 到 7 点，今日份", words, "earlier"), "前一晚 0 到 7 点，当日份")
         self.assertEqual(report_copy.fill("昨晚 0 到 7 点", words, "today"), "昨晚 0 到 7 点")
 
+    def test_a_used_up_pool_takes_the_longest_unused_and_a_reroll_moves_off(self):
+        entries = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+        used = {"a": 300, "b": 100, "c": 200}
+        for number in (0.0, 0.5, 0.99):
+            self.assertEqual(report_copy.choose(entries, used, number)["id"], "b")
+            self.assertEqual(report_copy.choose(entries, used, number, current="b")["id"], "c")
+            self.assertNotEqual(report_copy.choose(entries, {}, number, current="a")["id"], "a")
+        self.assertEqual(report_copy.choose(entries[:1], used, 0.3, current="a")["id"], "a")  # Nothing else to take.
+        self.assertIsNone(report_copy.choose([], used, 0.3))
+
+
+class TrueWordsTest(Base):
+    """What the picture and the caption say holds for the numbers drawn: no 跑完 0 轮, no 这 7 天 for a four-day week, the
+    main tool the one with the most hours, the motif named the one painted, and each line's conditions fit its words."""
+
+    def test_nothing_done_yet_says_no_rounds(self):
+        self.put(turn(T0 + 8 * H, status="running"))  # One turn running since 08:00 and nothing done today.
+        view = self.view("daily", live=True)
+        self.assertEqual((view["mode"], view["metrics"]["done"]), ("live", 0))
+        said = lines(view, "daily", "today")
+        self.assertTrue(any(key.startswith("p") for key in said) and any(key.startswith("s") for key in said), said)
+        for entry_id, text in said.items():
+            self.assertNotRegex(text, r"(?<![\d.])0 轮", entry_id)
+        self.assertNotRegex(view["copy"]["poster"]["sub"] + view["copy"]["caption"]["text"], r"(?<![\d.])0 轮")
+        week = self.view("weekly_7d")
+        self.assertIsNotNone(week["copy"]["poster"])
+        self.assertIsNotNone(week["copy"]["caption"])
+        for figures, period in ((sample(done=0, settled=0, pass_rate=None, hours=0.3, workdays=0.0), "daily"),
+                                (sample(done=0, settled=0, pass_rate=None, hours=0.3, workdays=0.0), "weekly_7d")):
+            figures["hidden"] = ["pass_rate", "night_hours", "peak", "streak", "ask_every"]
+            facts, words = report_copy.facts_words(figures, period)
+            self.assertIsNone(words["done"])
+            for kind in ("poster_templates", "share_captions"):
+                self.assertTrue(report_copy.usable(kind, period, facts, words), (kind, period))
+
+    def test_a_four_day_week_is_not_called_seven_days(self):
+        for back in (3, 2, 1):
+            self.put(turn(T0 - back * DAY + 9 * H, T0 - back * DAY + 20 * H))
+        self.put(turn(T0 + 9 * H, T0 + 12 * H))
+        view = self.view("weekly_7d")
+        self.assertEqual((view["metrics"]["days"], view["label"]), (4, "近 4 天周报 · 11.01–11.04*"))
+        said = lines(view, "weekly_7d")
+        self.assertTrue(said)
+        for entry_id, text in said.items():
+            self.assertNotRegex(text, r"七|一周|单周|(?<!\d)7 天|(?<!\d)7 晚", entry_id)
+        _, words = report_copy.facts_words(view, "weekly_7d")
+        self.assertEqual(report_copy.poster("p64", words)["title"], "近 4 天协作小结")
+        self.assertEqual(report_copy.quip_input(view, "weekly_7d")["period"], "近 4 天周报")
+        full = sample()  # A whole week still says 7.
+        _, words = report_copy.facts_words(full, "weekly_7d")
+        self.assertEqual(report_copy.poster("p62", words)["title"], "这 7 天 AI 替你扛了不少")
+        self.assertIn("p40", lines(full, "weekly_7d"))
+
+    def test_the_main_tool_is_the_one_with_the_most_hours(self):
+        self.put(turn(T0 - DAY + 8 * H, T0 - DAY + 18 * H, harness="mystery"))  # Ten hours of an engine with no name.
+        self.put(turn(T0 - DAY + 9 * H, T0 - DAY + 10 * H, harness="codex"))
+        figures = report_data.figures("daily", NOW, self.found(), T0 - DAY)
+        m = figures["metrics"]
+        self.assertEqual([tool["name"] for tool in m["tools"]], [report_data.OTHER_ENGINE, "Codex"])
+        self.assertIsNone(m["top_tool"])
+        self.assertIn("top_tool", figures["hidden"])
+        facts, words = report_copy.facts_words(figures, "daily")
+        self.assertEqual((words["top_engine"], facts["dual_engine"]), (None, 0))
+        for entry_id, text in lines(figures, "daily", "yesterday").items():
+            self.assertNotIn("Codex", text, entry_id)
+        self.assertEqual(report_copy.OTHER_ENGINE, report_data.OTHER_ENGINE)
+        named = [{"name": "Claude Code", "share": 0.6}, {"name": report_data.OTHER_ENGINE, "share": 0.4}]
+        self.assertEqual(report_copy.facts_words(sample(tools=named), "weekly_7d")[0]["dual_engine"], 0)
+        named[1]["name"] = "Codex"
+        self.assertEqual(report_copy.facts_words(sample(tools=named), "weekly_7d")[0]["dual_engine"], 1)
+
+    def test_the_butler_names_the_motif_that_was_painted(self):
+        self.busy_week()
+        view = self.view("weekly_7d")
+        view["draw"].update(motif="m18", name=report_motifs.by_id("m18").name)
+        only_m01 = tempfile.TemporaryDirectory()
+        self.addCleanup(only_m01.cleanup)
+        (Path(only_m01.name) / "motifs").mkdir()
+        shutil.copy(V2 / "motifs.json", Path(only_m01.name) / "motifs.json")
+        shutil.copy(V2 / "motifs" / "m01.js", Path(only_m01.name) / "motifs" / "m01.js")
+        messenger = mock.Mock()
+        messenger.send_image.return_value = "om_picture"
+        env = types.SimpleNamespace(chat=lambda: "oc_owner", state_dir=self.state, profile="p", messenger=messenger,
+                                    voice=mock.Mock(), runtime=mock.Mock(log=mock.Mock()))
+        with mock.patch.object(report_motifs, "ASSETS", Path(only_m01.name)), \
+                mock.patch.object(usage_report, "make", return_value=(self.state / "x.png", view)):
+            answer = usage_report.send_tool(env, types.SimpleNamespace(id="r1", args={"period": "weekly_7d"}))
+            self.assertTrue(answer["ok"], answer)
+            self.assertIn(f"母题 {report_motifs.by_id('m01').name}", answer["text"])
+            self.assertNotIn(report_motifs.by_id("m18").name, answer["text"])
+            self.assertEqual([report_motifs.painted(motif).id for motif in ("m18", "m01")], ["m01", "m01"])
+
+    def test_each_lines_conditions_fit_its_words(self):
+        def ids(figures, period="daily", relation=""):
+            return set(lines(figures, period, relation))
+        # p05 counts the rounds with an outcome and brags only about a good pass rate.
+        self.assertNotIn("p05", ids(sample(done=1, stopped=5, settled=6, pass_rate=1 / 6, workdays=3.0)))
+        good = lines(sample(done=9, stopped=1, settled=10, pass_rate=0.9, workdays=3.0), "daily")
+        self.assertIn("交代下去的 10 轮任务，90% 一次跑通", good["p05"])
+        # 白天 is 7:00–20:00: the busiest hour at 03:00 is not daytime.
+        night_owl = dict(night_hours=1.5, hours=12.0, hot_hour=3)
+        self.assertFalse({"p26", "s11"} & ids(sample(**night_owl)))
+        self.assertTrue({"p26", "s11"} <= ids(sample(**dict(night_owl, hot_hour=14))))
+        # 午饭前 counts 7–12, not the small hours.
+        small_hours = [2.0] * 7 + [0.0] * 7 + [1.0] * 4 + [0.0] * 6  # 14 h before 07:00, 4 h in the afternoon.
+        self.assertFalse({"p28", "s31"} & ids(sample(small_hours, hours=18.0)))
+        morning = [0.0] * 8 + [3.0] * 4 + [1.0] * 2 + [0.0] * 10  # 12 h from 08:00 to noon, 2 h after.
+        self.assertTrue({"p28", "s31"} <= ids(sample(morning, hours=14.0)))
+        # 七个深夜 wants seven nights.
+        self.assertNotIn("p48", ids(sample(night_hours=60.0, night_days=1), "weekly_7d"))
+        self.assertIn("p48", ids(sample(night_hours=60.0, night_days=7), "weekly_7d"))
+        # Yesterday's edition: the poster was just drawn, not drawn 昨天.
+        caption = lines(sample(done=120), "daily", "yesterday")["s16"]
+        self.assertIn("刚抽的这张海报", caption)
+        self.assertNotIn("昨天这张", caption)
+
 
 class QuipTest(Base):
     """The 辅助模型's short line: a few redacted numbers out, checked before it is kept, the bank's line otherwise."""
@@ -453,6 +595,16 @@ class QuipTest(Base):
                          ("昨天 AI 跑了 18 小时，做完 3 轮，省心不少", "number"),
                          ("昨天 AI 跑了 17 小时，" + "做完很多轮" * 8, "length")):
             self.assertTrue(report_copy.quip_checked(raw, basis)[1].startswith(why), raw)
+
+    def test_symbols_and_the_old_jargon_are_caught_too(self):
+        basis = {"hours": "17", "done": "3", "hot_window": "14:00–15:00"}
+        for raw, why in (("昨天 AI 跑了 17 小时，做完 3 轮，给自己点个⭐", "emoji"),
+                         ("昨天 AI 跑了 17 小时，做完 3 轮‼省心不少", "emoji"),
+                         ("昨天 AI 跑了 17 小时，并行倍率拉满，做完 3 轮", "banned"),
+                         ("昨天 AI 跑了 17 小时，缓存命中率很高，做完 3 轮", "banned"),
+                         ("昨天 AI 跑了 17 小时，做完 3 轮，tok/s 很稳", "banned")):
+            self.assertTrue(report_copy.quip_checked(raw, basis)[1].startswith(why), raw)
+        self.assertEqual(report_copy.quip_checked("昨天 AI 跑了 17 小时 · 做完 3 轮，14:00–15:00 最忙", basis)[1], "")
 
     def answer(self, text):
         return json.dumps({"type": "result", "result": text, "is_error": False})
@@ -524,6 +676,15 @@ class TemplateTest(Base):
         self.assertNotIn("张", weekly)  # 隐藏姓名.
         self.assertIn("周四", weekly)  # The 7 days' bars carry their weekdays.
         self.assertNotRegex(daily + weekly, r"[一-鿿][0-9]|[0-9][一-鿿]")
+
+    def test_a_three_character_name_stays_inside_the_seal(self):
+        got = node("const owner = name => ({name, seal: {shape: 'square', grid: ['10001', '01010', '00100', '01010', '10001']}});"
+                   "const sizes = name => Array.from(CoveyReport.kit.seal(owner(name), 0, 0, 45, '#000')"
+                   ".matchAll(/font-size=\"([\\d.]+)\"/g), m => +m[1]);"
+                   "console.log(JSON.stringify(['张', '张三', '欧阳娜'].map(sizes)));")
+        self.assertEqual([len(sizes) for sizes in got], [1, 2, 3])
+        for sizes in got:
+            self.assertLessEqual(sum(sizes) * 1.02, 45 - 6, sizes)  # The stacked characters inside the 3px frame.
 
     def test_every_registered_motif_has_its_variants_and_they_pass_wcag(self):
         got = node("console.log(JSON.stringify(Object.fromEntries(CoveyReport.registered().map(id => [id, CoveyReport.info(id)]))));")
