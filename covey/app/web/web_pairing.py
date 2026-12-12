@@ -496,9 +496,14 @@ def lesser(row, state, closed_by) -> dict:
     """What the page needs of 不处理 beside 提交回答 (data contract v20, v29; cards/question_cards.py aside_offered): ``extras`` whether
     it can be clicked on an open question, ``restorable`` whether a question set aside (``closed_by`` set_aside) can still be opened
     again (its topic's next turn has not taken it), ``delegatable`` whether low-risk one-click delegation is allowed, and the
-    auto-advance hint, holdable state and the mode it was stamped in (``auto_advance_mode``: night or busy) when present."""
+    auto-advance hint, holdable state and the mode it was stamped in (``auto_advance_mode``: night or busy) when present. A card
+    that already went on by itself (``closed_by`` night_auto) says its mode too: the page titles it 忙碌托管 or 夜间 by it."""
     out = {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside",
            "delegatable": bool(state == "open" and delegate_offered(row))}
+    if closed_by == "night_auto":
+        # The stamp stays on the answered record (core/night_auto_advance.py ``settled`` reads it too); one from before the
+        # modes has no mode and is night's.
+        out["auto_advance_mode"] = night_auto_advance.stamped_mode(night_auto_advance.plan(row))
     if state == "open":
         hint = night_auto_advance.hint(row)
         if hint:

@@ -1549,11 +1549,13 @@ class WebSettings:
         end never writes a mode the watcher's write already went past, and 「+1 小时」 (``busy_extend_1h``) clicked as it ends
         extends nothing (core/night_auto_advance.py EXTEND_OVER). The receipt; ValueError for a choice not offered."""
         was_busy = []  # Whether 忙碌托管 was on as the file said under the lock: the night row's receipt says so.
+        was_until = []  # Its end then: 「+1 小时」's receipt says how far it really moved.
         extending = kind == settings_rows.AUTONOMY_MODE and option == night_auto_advance.BUSY_EXTEND
 
         def decide(saved):
             now = time.time()
             was_busy.append(night_auto_advance.mode(saved, now) == night_auto_advance.BUSY)
+            was_until.append(saved.busy_until)
             changes = web_rules.autonomy_changes(saved, kind, option, now)
             if changes is None:
                 raise ValueError(night_auto_advance.EXTEND_OVER if extending else GONE)
@@ -1568,7 +1570,12 @@ class WebSettings:
             return "没有变化"
         if extending:
             back = night_auto_advance.MODE_NAMES[after.busy_return_mode]
-            return f"已延长 1 小时：忙碌托管到 {night_auto_advance.clock(after.busy_until)}，到点回到{back}。"
+            until = night_auto_advance.clock(after.busy_until)
+            moved = after.busy_until - was_until[-1]
+            if moved < night_auto_advance.EXTEND_SECONDS:  # Stopped at the cap (``extend``): say how much it really moved.
+                gained = f"{int(moved // 60)} 分钟" if moved >= 60 else "不到 1 分钟"
+                return f"只延长了 {gained}：忙碌托管最多开到现在起 12 小时，已延到上限 {until}，到点回到{back}。"
+            return f"已延长 1 小时：忙碌托管到 {until}，到点回到{back}。"
         if kind == settings_rows.NIGHT_AUTO_ADVANCE and was_busy[-1]:
             return web_rules.SAVED_NIGHT_AUTO_BUSY
         return web_rules.saved_notice(kind)

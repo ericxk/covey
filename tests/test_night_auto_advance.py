@@ -750,7 +750,13 @@ class BusyCardTest(unittest.TestCase):
         self.assertEqual((open_item["auto_advance_mode"], open_item["auto_advance_at"]), ("busy", DAY + 300))
         self.assertTrue(open_item["auto_advance_hint"].startswith("忙碌托管中"))
         item = web_pairing.question(done, "t" * 16, 1)
-        self.assertEqual(item["closed_by"], "night_auto")
+        self.assertEqual((item["closed_by"], item["auto_advance_mode"]), ("night_auto", "busy"))
+        # One stamped at night, and one from before the modes (its stamp has no mode), are night's; the owner's own has none.
+        at_night = {**done, night.RECORD: {**done[night.RECORD], "mode": night.NIGHT}}
+        before_modes = {**done, night.RECORD: {k: v for k, v in done[night.RECORD].items() if k != "mode"}}
+        for row in (at_night, before_modes):
+            self.assertEqual(web_pairing.question(row, "t" * 16, 1)["auto_advance_mode"], "night")
+        self.assertNotIn("auto_advance_mode", web_pairing.question({**done, "response_kind": ""}, "t" * 16, 1))
         self.assertIn("忙碌托管期间没人回", web_pairing.settled_words(done))
         self.assertEqual(digest_cards.auto_pick({"pick": "CSV", "mode": "busy"}), "忙碌托管时按推荐选了「CSV」")
 
@@ -944,6 +950,18 @@ class AutonomySettingsTest(SettingsCase):
         self.assertEqual(said, f"已延长 1 小时：忙碌托管到 {night.clock(saved.busy_until)}，到点回到严格手动。")
         butler_settings.update(self.ctx.state_dir, busy_until=time.time() + 13 * 3600)
         self.assertEqual(self.op(**extend), ("failed", night.EXTEND_CAPPED))
+
+    def test_plus_one_hour_near_its_cap_says_how_far_it_really_went(self):
+        extend = dict(what="row", kind=settings_rows.AUTONOMY_MODE, option=night.BUSY_EXTEND)
+        self.assertEqual(self.op(what="row", kind=settings_rows.AUTONOMY_MODE, option="busy_2h")[0], "done")
+        for short, gained in ((150, "2 分钟"), (20, "不到 1 分钟")):
+            with self.subTest(short=short):
+                butler_settings.update(self.ctx.state_dir, busy_until=time.time() + 12 * 3600 - short)
+                status, said = self.op(**extend)
+                saved = butler_settings.load(self.ctx.state_dir)
+                self.assertEqual(status, "done")
+                self.assertEqual(said, f"只延长了 {gained}：忙碌托管最多开到现在起 12 小时，"
+                                       f"已延到上限 {night.clock(saved.busy_until)}，到点回到严格手动。")
 
     def test_plus_one_hour_racing_busys_end_extends_nothing(self):
         # The watcher already wrote 忙碌托管 back to 夜间托管; the page's click read the settings just before that.
