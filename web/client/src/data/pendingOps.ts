@@ -143,6 +143,8 @@ export type PendingIntent =
       baseSeq?: number;
       answers?: TurnAnswer[];
       note?: string;
+      files?: PendingFile[];
+      reuseImages?: string[];
       answerPayload?: Record<string, unknown>;
       restoreDraft?: string;
     }
@@ -273,7 +275,13 @@ const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
 export const isAnswerBubbleOp = (op: Pick<PendingOp, 'intent'>): boolean =>
   op.intent.type === 'answer'
   && op.intent.act === 'answer'
-  && Boolean((op.intent.answers && op.intent.answers.length > 0) || op.intent.note || op.intent.text);
+  && Boolean(
+    (op.intent.answers && op.intent.answers.length > 0)
+    || op.intent.note
+    || op.intent.text
+    || op.intent.files?.length
+    || op.intent.reuseImages?.length,
+  );
 
 /** 发言或带即时气泡的答题：失败时要留成气泡等你处理 */
 export const isBubbleKind = (op: Pick<PendingOp, 'kind' | 'intent'>): boolean => op.kind === 'say' || isAnswerBubbleOp(op);
@@ -373,33 +381,88 @@ function liveJobIdOf(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id'
 const cleanTitle = (v: unknown): string =>
   typeof v === 'string' ? v.split(/\s+/u).filter(Boolean).join(' ') : '';
 
+function parsePayloadFiles(raw: unknown): PendingFile[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PendingFile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name: string = typeof obj.name === 'string' ? obj.name.trim() : '';
+    const mime: string = typeof obj.mime === 'string' ? obj.mime.trim() : 'application/octet-stream';
+    if (!name) continue;
+    const id: string = typeof obj.id === 'string' ? obj.id.trim() : '';
+    out.push({
+      ...(id ? { id } : {}),
+      name,
+      mime,
+      ...(typeof obj.size === 'number' && Number.isFinite(obj.size) ? { size: obj.size } : {}),
+    });
+  }
+  return out;
+}
+
+function parseReuseImages(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+    .map((x: string) => x.trim().toLowerCase());
+}
+
+function answerMediaSummary(files: readonly PendingFile[], reuseImages: readonly string[]): string {
+  let images = reuseImages.length;
+  let docs = 0;
+  for (const f of files) {
+    if ((f.mime || '').startsWith('image/')) images += 1;
+    else docs += 1;
+  }
+  const parts: string[] = [];
+  if (images > 0) parts.push(`图片 ${images} 张`);
+  if (docs > 0) parts.push(`文件 ${docs} 个`);
+  return parts.length ? `附件：${parts.join('、')}` : '';
+}
+
 /** 根据提交载荷与题面构造即时待发回答气泡的预览数据（与后端 web_pairing.answer_rows 口径对齐） */
 function buildAnswerBubbleFields(
   p: Record<string, unknown>,
   question: QuestionView | undefined,
   baseSeq: number,
+  ctxFiles?: PendingFile[],
 ): {
   text: string;
   baseSeq: number;
   answers?: TurnAnswer[];
   note?: string;
+  files?: PendingFile[];
+  reuseImages?: string[];
   answerPayload: Record<string, unknown>;
   restoreDraft?: string;
 } {
   const note: string = typeof p.note === 'string' ? p.note.trim() : '';
   const delegated: boolean = p.delegate === true;
   const skipAll: boolean = p.skip === true;
+  const files: PendingFile[] = ctxFiles?.length ? ctxFiles : parsePayloadFiles(p.files);
+  const reuseImages: string[] = parseReuseImages(p.reuse_images);
+  const mediaSummary: string = answerMediaSummary(files, reuseImages);
   const rawAnswers: Record<string, unknown> =
     p.answers && typeof p.answers === 'object' && !Array.isArray(p.answers) ? (p.answers as Record<string, unknown>) : {};
   const answers: TurnAnswer[] = [];
   let restoreDraft: string = note;
 
   if (question?.questions?.length) {
+    const singleFilesAnswer: boolean =
+      question.questions.length === 1
+      && !delegated
+      && !skipAll
+      && !note
+      && Object.keys(rawAnswers).length === 0
+      && Boolean(mediaSummary);
     for (const q of question.questions) {
       const prompt: string = (q.question || q.header || '').trim();
       let choice = '没答';
       if (delegated) {
         choice = '交给你定';
+      } else if (singleFilesAnswer) {
+        choice = mediaSummary;
       } else if (!skipAll) {
         const val: unknown = rawAnswers[q.id];
         if (val && typeof val === 'object' && !Array.isArray(val) && (val as { skip?: unknown }).skip === true) {
@@ -448,6 +511,7 @@ function buildAnswerBubbleFields(
     note
     || restoreDraft
     || answers.map((a: TurnAnswer) => a.choice).filter((c: string) => c && c !== '没答').join('；')
+    || mediaSummary
     || (delegated ? '交给你定' : '没答');
 
   return {
@@ -455,6 +519,8 @@ function buildAnswerBubbleFields(
     baseSeq,
     ...(answers.length ? { answers } : {}),
     ...(note ? { note } : {}),
+    ...(files.length ? { files } : {}),
+    ...(reuseImages.length ? { reuseImages } : {}),
     answerPayload: { ...p },
     ...(restoreDraft ? { restoreDraft } : {}),
   };
@@ -535,7 +601,7 @@ export function buildIntentFromOutbox(
       if (!token || p.hold_auto === true || p.stop_auto === true || p.override_auto === true) return { type: 'other', kind: 'answer' };
       const act: 'answer' | 'aside' | 'restore' = p.restore === true ? 'restore' : p.aside === true ? 'aside' : 'answer';
       const bubble = act === 'answer' && (ctx?.question || ctx?.includeAnswerBubble)
-        ? buildAnswerBubbleFields(p, ctx?.question, ctx?.baseSeq ?? 0)
+        ? buildAnswerBubbleFields(p, ctx?.question, ctx?.baseSeq ?? 0, ctx?.files)
         : null;
       return {
         type: 'answer',
@@ -1118,8 +1184,11 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     case 'answer': {
       const open: boolean = snap.questions.some((q: QuestionView) => q.token === intent.token && q.state === 'open');
       if (intent.act === 'restore') return open;
-      const stillWaiting: boolean = !!t && ((t.view?.tone ?? t.tone) === 'waiting' || t.state === '等你');
+      const tone: string = t ? (t.view?.tone ?? t.tone ?? '') : '';
+      const stillWaiting: boolean = !!t && (tone === 'waiting' || t.state === '等你');
+      const running: boolean = !!t && (LIVE_TONES.has(tone) || t.state === '在做');
       if (isAnswerBubbleOp(op)) {
+        if (!open && running && nowMs - op.createdAt < PENDING_OP_TTL_MS) return false;
         if (op.phase === 'done') return nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
         return !open && !stillWaiting && nowMs - op.createdAt > ECHO_GRACE_MS;
       }
@@ -1186,6 +1255,9 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       if (open) return false;
       const p: Pending = opToPending(op);
       if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
+      const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
+      const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
+      if (running && nowMs - op.createdAt < PENDING_OP_TTL_MS) return false;
       const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
       return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
     }
@@ -1212,13 +1284,26 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
-/** 待发气泡（普通发话、答题）收到 done 回执但还没等到你那一轮时，是否已过宽限期：都从回执办好（doneAt）起算 ECHO_GRACE_MS */
+/** 题已关、话题仍在做且你的回答轮次尚未推回时，继续保留已确认的待发答题气泡，不在 60 秒时提前消失 */
+function isAnswerBubbleKeptWhileRunning(
+  op: PendingOp,
+  opts: { open: boolean; running: boolean; echoed: boolean },
+  nowMs: number,
+): boolean {
+  if (!isAnswerBubbleOp(op) || isFailedPhase(op.phase)) return false;
+  if (opts.open || !opts.running || opts.echoed) return false;
+  return nowMs - op.createdAt < PENDING_OP_TTL_MS;
+}
+
+/** 待发气泡（普通发话、答题）收到 done 回执但还没等到你那一轮时，是否已过宽限期：都从回执办好（doneAt）起算 ECHO_GRACE_MS；答题气泡在题已关且话题在做时持续保留 */
 export function shouldDropPendingBubble(
-  p: Pick<Pending, 'at' | 'doneAt'>,
+  p: Pick<Pending, 'at' | 'doneAt' | 'kind'>,
   rowState: OutboxView['state'] | undefined,
   nowMs: number = Date.now(),
+  opts?: { keepWhileRunning?: boolean },
 ): boolean {
   if (rowState !== 'done') return false;
+  if (p.kind === 'answer' && opts?.keepWhileRunning && nowMs - p.at < PENDING_OP_TTL_MS) return false;
   const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
   return nowMs - base > ECHO_GRACE_MS;
 }
@@ -1250,6 +1335,8 @@ export function opToPending(op: PendingOp): Pending {
       answerToken: it.token,
       ...(it.answers?.length ? { answers: it.answers } : {}),
       ...(it.note ? { note: it.note } : {}),
+      ...(it.files?.length ? { files: it.files } : {}),
+      ...(it.reuseImages?.length ? { reuseImages: it.reuseImages } : {}),
       ...(it.answerPayload ? { answerPayload: it.answerPayload } : {}),
       ...(it.restoreDraft ? { restoreDraft: it.restoreDraft } : {}),
       ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),
@@ -1342,7 +1429,7 @@ function getDefaultStorage(): PendingOpsStorage | null {
 
 /** 序列化单条待持久化操作：剔除仅本次会话有效的 blob: 图片地址 */
 function serializeForIdb(op: PendingOp): PendingOp {
-  if (op.intent.type === 'say' && op.intent.files?.length) {
+  if ((op.intent.type === 'say' || op.intent.type === 'answer') && op.intent.files?.length) {
     const cleanFiles: PendingFile[] = op.intent.files.map((f: PendingFile) => ({
       ...(f.id ? { id: f.id } : {}),
       name: f.name,
@@ -1791,6 +1878,15 @@ export function createPendingOpsStore(opts: {
     const gone: string[] = [];
     for (const op of map.values()) {
       if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
+      const intent: PendingIntent = op.intent;
+      if (isAnswerBubbleOp(op) && intent.type === 'answer' && op.topicKey) {
+        const answerToken: string = intent.token;
+        const t = snap.topics.find((x: SnapshotTopic) => x.key === op.topicKey);
+        const open: boolean = snap.questions.some((q: QuestionView) => q.token === answerToken && q.state === 'open');
+        const tone: string = t ? (t.view?.tone ?? t.tone ?? '') : '';
+        const running: boolean = !!t && (LIVE_TONES.has(tone) || t.state === '在做');
+        if (isAnswerBubbleKeptWhileRunning(op, { open, running, echoed: false }, nowMs)) continue;
+      }
       if (!retainOp(op, nowMs, isConvergedBySnapshot(op, snap, nowMs))) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
@@ -1803,6 +1899,14 @@ export function createPendingOpsStore(opts: {
     for (const op of map.values()) {
       if (op.topicKey !== topicKey && op.viewKey !== topicKey) continue;
       if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
+      const intent: PendingIntent = op.intent;
+      if (isAnswerBubbleOp(op) && intent.type === 'answer') {
+        const open: boolean = !!data.question && data.question.token === intent.token && data.question.state === 'open';
+        const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
+        const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
+        const echoed: boolean = Boolean(findEchoedTurn(opToPending(op), data.turns, !!intent.room));
+        if (isAnswerBubbleKeptWhileRunning(op, { open, running, echoed }, nowMs)) continue;
+      }
       if (!retainOp(op, nowMs, isConvergedByTurns(op, data, nowMs))) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerUpLeft, Paperclip, RotateCcw } from 'lucide-react';
 import { AUTO_FOLD_MS, prefersReducedMotion } from '@/components/ui/logic';
 import { Fold } from '@/components/ui/motion';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
@@ -111,6 +111,15 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         ) : (
           <Md body={withoutImageLine(shownText(o), imgs)} said />
         )}
+        {!raw && o.attachments?.length ? (
+          <div className="um-files" data-testid="owner-attachments">
+            {o.attachments.map((att: string, i: number) => (
+              <span className="um-file" key={`${i}-${att}`}>
+                <Paperclip aria-hidden="true" /> {att}
+              </span>
+            ))}
+          </div>
+        ) : null}
         {!raw && o.quote?.text && quote ? (
           <div className="um-quote" data-testid="owner-quote">
             <div className="um-quote-head">{o.quote.label || '引用内容'}</div>

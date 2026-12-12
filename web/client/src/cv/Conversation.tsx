@@ -25,7 +25,9 @@ import type { LaunchBox } from './launch';
 import { Composer, type ComposerHandle } from './Composer';
 import { queueEnterHint } from './composerText';
 import { ConfigBar } from './ConfigBar';
-import { composerWords, useQuestionForm } from './Question';
+import { useQuestionForm } from './Question';
+import { QuestionAsideBanner, QuestionYieldBar } from './QuestionInput';
+import { questionAttachmentsSupported, questionAttKey } from './questionForm';
 import { ctxLimitOk, harnessTitle, queuedWords, steerQueues } from './lib';
 import {
   isFailedTurn,
@@ -102,7 +104,6 @@ import { FeedAnchor } from './FeedAnchor';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
-import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx, syncTopicStatusIndex } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
 import { pairTopicWakeTriggers } from './autoWake';
@@ -563,9 +564,18 @@ export const Conversation: React.FC<{
     [topicIsButler, topicIsLead, topicLeadAvatar, topicNumber],
   );
 
-  // 有题在等时底部输入框就是回答
+  // 有题在等时由上方问题卡内直接作答，底栏退让成轻条（点“先聊别的”才恢复底栏按独立消息发）
   const asking = question && isOpenQuestion(question) ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
+  const [chatAsideToken, setChatAsideToken] = useState<string>('');
+  const [questionFolded, setQuestionFolded] = useState<boolean>(false);
+  const askingToken: string = asking?.token ?? '';
+  useEffect(() => {
+    setQuestionFolded(false);
+  }, [askingToken]);
+  const chatAside: boolean = Boolean(askingToken && chatAsideToken === askingToken);
+  const showQuestionYield: boolean = answering && !chatAside && !questionFolded;
+  const canAttachQuestion: boolean = questionAttachmentsSupported(webContract) && !readonly;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
   // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
@@ -573,7 +583,7 @@ export const Conversation: React.FC<{
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
-    room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
+    room, topicKey, mode, butler, topic, answering: showQuestionYield, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
   });
   const onScroll = (): void => {
     if (!box.current) return;
@@ -943,9 +953,12 @@ export const Conversation: React.FC<{
     toQuestion(paneRoot.current);
   }, [paneRoot]);
   const stableAnswerHere = useCallback((): void => {
+    setChatAsideToken('');
     setQuestionExpandSignal((n: number) => n + 1);
   }, []);
-  const stableClearComposer = useCallback((): void => input.current?.clear(), []);
+  const stableQuestionSubmitted = useCallback((): void => {
+    setChatAsideToken('');
+  }, []);
   const locationKeyRef = useRef<string>(location.key);
   locationKeyRef.current = location.key;
   const stableJump = useCallback((seq: number, tk?: string): void => {
@@ -1007,14 +1020,22 @@ export const Conversation: React.FC<{
     );
   }
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
-  const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
-    && !isActivityRoom && routeCanQueue;
-  const autoQueue: boolean = !readonly && !answering && !(waiting && !isLeadTopic(topic))
-    && !isActivityRoom && routeCanQueue && steerQueues(topic, running);
+  const asideQueueChat: boolean = Boolean(
+    answering && !isLeadTopic(topic) && (webContract ?? 0) >= 72 && !isActivityRoom && routeCanQueue,
+  );
+  const canQueueSend: boolean = (
+    ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
+    && !isActivityRoom && routeCanQueue
+  ) || asideQueueChat;
+  const autoQueue: boolean = (
+    !readonly && !answering && !(waiting && !isLeadTopic(topic))
+    && !isActivityRoom && routeCanQueue && steerQueues(topic, running)
+  ) || asideQueueChat;
   const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
+  const effectiveQueueDelivery: boolean = canQueueDelivery || asideQueueChat;
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
   const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
-  const queueBubbleOn: boolean = showQueuedBubbles && (canQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
+  const queueBubbleOn: boolean = showQueuedBubbles && (effectiveQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
   const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
     && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
@@ -1023,14 +1044,36 @@ export const Conversation: React.FC<{
     else setDraft(topicKey, text);
     window.requestAnimationFrame(() => input.current?.focus());
   };
-  const restorePendingToComposer = (p: Pending): boolean =>
-    fillRecallToComposer({
+  const restorePendingToComposer = (p: Pending): boolean => {
+    if (p.kind === 'answer' && asking && p.answerToken === asking.token) {
+      const recalledText: string = restorePendingDraftText(p);
+      if (recalledText) form.restoreDraft(recalledText);
+      let keepFailedBubble = false;
+      if (canAttachQuestion && (p.files?.length || p.reuseImages?.length)) {
+        const restoreRes = restoreDraftAttachments(questionAttKey(topicKey, asking.token), {
+          files: p.files,
+          reuseImages: p.reuseImages,
+        });
+        const feedback = planRestoreAttachmentsFeedback(restoreRes, {
+          maxFiles: UPLOAD_MAX_FILES,
+          source: 'failed',
+        });
+        keepFailedBubble = feedback.keepFailedBubble;
+        if (feedback.limitNotice) toast.warning(feedback.limitNotice);
+      }
+      if (!keepFailedBubble) removePending(topicKey, [p.id]);
+      setChatAsideToken('');
+      setQuestionExpandSignal((n: number) => n + 1);
+      return !keepFailedBubble;
+    }
+    return fillRecallToComposer({
       source: 'failed',
       text: restorePendingDraftText(p),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
       pendingId: p.id,
     });
+  };
   const canRetryAnswer = (p: Pending): boolean =>
     p.kind === 'answer' && !!p.answerPayload && !!question && question.token === p.answerToken && isOpenQuestion(question);
   const resendPlanOf = (p: Pending) => buildResendPlan(
@@ -1047,7 +1090,8 @@ export const Conversation: React.FC<{
     },
   );
   const canResendPending = (p: Pending): boolean => canRetryAnswer(p) || Boolean(resendPlanOf(p));
-  const canRestorePending = (p: Pending): boolean => p.kind !== 'answer' || restorePendingDraftText(p).length > 0;
+  const canRestorePending = (p: Pending): boolean =>
+    p.kind !== 'answer' || restorePendingDraftText(p).length > 0 || Boolean(p.files?.length || p.reuseImages?.length);
   const resendLabelFor = (p: Pending): string =>
     canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
   /** 重发失败的这句；网络报错未确认时沿用原 op_id 防重复执行，明确被服务端拒收时才换新 op_id；返回真的发出去了没有 */
@@ -1205,19 +1249,6 @@ export const Conversation: React.FC<{
     }
     fillRecallToComposer(hit, { warnFiles: hit.source === 'stopped' });
     return true;
-  };
-  const answerFromComposer = (value: string): boolean => {
-    if (form.complete(value)) {
-      form.submit(value);
-      return true;
-    }
-    form.nudge();
-    window.requestAnimationFrame(() => {
-      const panel: HTMLElement | null = askEl.current ?? paneRoot.current?.querySelector<HTMLElement>('[data-question-anchor="1"]') ?? null;
-      (panel?.querySelector<HTMLElement>('[data-missing="1"]') ?? panel)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
-    });
-    if (form.missing) toast.message(`还差 ${form.missing} 题没答：答完，或写一句补充说明再提交`);
-    return false;
   };
 
   // 行组件缓存：头像、失败块、交给谁、引用回调按内容缓存成同一个对象，没变的行不重画
@@ -1578,10 +1609,10 @@ export const Conversation: React.FC<{
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
+              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onWrite={focusComposer} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
@@ -1691,40 +1722,55 @@ export const Conversation: React.FC<{
           onStop: () => { void stop(); },
         }}
       >
-        {readonly ?? <Composer
-        key={topicKey}
-        topicKey={topicKey}
-        maxSeq={maxSeq}
-        onValue={onText}
-        inputRef={input}
-        placeholder={waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
-        hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
-        wordsFor={answering ? (t: string) => composerWords(form, t) : undefined}
-        onSubmit={answering ? answerFromComposer : undefined}
-        canSubmitFor={answering ? (t: string) => form.complete(t) : undefined}
-        launch={launch}
-        route={route}
-        config={hold ? null : (config ?? ownConfig)}
-        mobileModelLabel={mobileModelLabel}
-        mobileModelTo={mobileModelTo}
-        sendLabel={answering ? '提交回答' : '发送'}
-        onStop={stoppable ? stop : undefined}
-        stopping={stopping}
-        stopLabel={stopLabel}
-        stopTitle={stopTitle}
-        stopIdleTitle={stopIdleTitle}
-        onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
-        canStopAndRecall={canStopAndRecall}
-        onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
-        escArmed={escArmed}
-        queueSend={canQueueSend}
-        queueDelivery={canQueueDelivery}
-        queueAction={canQueueAction}
-        autoQueue={autoQueue}
-        steerOnSend={steerOnSend}
-        targetJobId={steerTargetJobId}
-        extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
-      />}
+        {!readonly && showQuestionYield ? (
+          <QuestionYieldBar
+            count={asking?.questions.length ?? 1}
+            onSwitchChat={() => {
+              if (askingToken) setChatAsideToken(askingToken);
+              window.requestAnimationFrame(() => input.current?.focus());
+            }}
+          />
+        ) : (
+          <>
+            {!readonly && answering && chatAside ? (
+              <QuestionAsideBanner
+                queued={asideQueueChat}
+                onBack={stableAnswerHere}
+              />
+            ) : null}
+            {readonly ?? <Composer
+              key={topicKey}
+              topicKey={topicKey}
+              maxSeq={maxSeq}
+              onValue={onText}
+              inputRef={input}
+              placeholder={asideQueueChat ? '先聊别的（将排在问题卡后面）' : waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
+              hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
+              launch={launch}
+              route={route}
+              config={hold ? null : (config ?? ownConfig)}
+              mobileModelLabel={mobileModelLabel}
+              mobileModelTo={mobileModelTo}
+              sendLabel="发送"
+              onStop={stoppable ? stop : undefined}
+              stopping={stopping}
+              stopLabel={stopLabel}
+              stopTitle={stopTitle}
+              stopIdleTitle={stopIdleTitle}
+              onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
+              canStopAndRecall={canStopAndRecall}
+              onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
+              escArmed={escArmed}
+              queueSend={canQueueSend}
+              queueDelivery={effectiveQueueDelivery}
+              queueAction={canQueueAction}
+              autoQueue={autoQueue}
+              steerOnSend={steerOnSend}
+              targetJobId={steerTargetJobId}
+              extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
+            />}
+          </>
+        )}
       </ReadonlyStopCtx.Provider>
       {shareKey && shareData?.shareRound ? (
         <Suspense fallback={null}>

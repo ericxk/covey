@@ -422,8 +422,66 @@ test('答题待发气泡回显等待放宽至 60 秒（严格从回执完成 don
   assert.deepEqual(store.reconcileSnapshot(snapClosed, at59s), [], 'reconcileSnapshot 在 doneAt+59s 不得提前回收');
   assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at59s).removed, [], 'reconcileTurns 在 doneAt+59s 不得提前回收');
 
-  // doneAt + 60.5s：超过 60 秒兜底回收
+  // doneAt + 60.5s：题已关且话题仍在做、回显轮次尚未推回时继续保留答题气泡，不提前消失
   const at60_5s = doneAt + 60_500;
-  assert.equal(PO.shouldDropPendingBubble(pending, 'done', at60_5s), true);
-  assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at60_5s).removed, ['op-ans-slow']);
+  assert.equal(PO.shouldDropPendingBubble(pending, 'done', at60_5s, { keepWhileRunning: true }), false, '题已关话题在做时超过 60 秒仍保留答题气泡');
+  assert.deepEqual(store.reconcileSnapshot(snapClosed, at60_5s), [], 'reconcileSnapshot 在题已关话题在做时保留答题气泡');
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at60_5s).removed, [], 'reconcileTurns 在题已关话题在做时保留答题气泡');
+
+  // 一旦话题不再运行（如做完或空闲），超过 60 秒后按宽限期正常兜底回收
+  const turnsDoneNoEcho = {
+    ...turnsNoEcho,
+    topic: { ...baseTopic('t-ans', { state: '做完', tone: 'done' }), workspace: '', project_title: null },
+  };
+  assert.equal(PO.shouldDropPendingBubble(pending, 'done', at60_5s, { keepWhileRunning: false }), true);
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsDoneNoEcho, at60_5s).removed, ['op-ans-slow']);
+});
+
+test('答题待发气泡在题已关且话题在做超过 60 秒后，回显轮次一推回立刻接棒回收', () => {
+  let clock = 1_700_000_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const q = makeQuestion();
+  const req = {
+    op_id: 'op-ans-long-run',
+    kind: 'answer',
+    topic_key: 't-ans',
+    payload: { token: 'tok-1', answers: { q1: '方案 A（推荐）' }, note: '' },
+  };
+  const intent = PO.buildIntentFromOutbox(req, { question: q, includeAnswerBubble: true, baseSeq: 5 });
+  store.upsert({
+    opId: req.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent,
+  });
+  const doneAt = clock + 10_000;
+  store.patch(req.op_id, { phase: 'done', message: '回答已提交', doneAt });
+
+  const at120s = doneAt + 120_000;
+  const turnsRunningEchoed = {
+    topic: { ...baseTopic('t-ans', { state: '在做', tone: 'running' }), workspace: '', project_title: null },
+    turns: [
+      { key: 't-ans:5', seq: 5, role: 'agent', status: 'waiting', body: '请确认' },
+      {
+        key: 't-ans:6',
+        seq: 6,
+        role: 'owner',
+        status: 'done',
+        body: '用户补充回答：方案 A（推荐）',
+        source_op: req.op_id,
+        answers: [{ question: '怎么推进这次改动？', choice: '方案 A（推荐）' }],
+      },
+    ],
+    question: { ...q, state: 'answered' },
+    outbox: [{ seq: 1, op_id: req.op_id, kind: 'answer', topic_key: 't-ans', project_key: null, payload: req.payload, state: 'done', message: '已提交', created_at: '' }],
+  };
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsRunningEchoed, at120s).removed, [req.op_id]);
+  assert.equal(store.pendingSayOf('t-ans').length, 0);
 });

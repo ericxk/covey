@@ -168,6 +168,7 @@
     "test:note-esc": "node --import ./scripts/alias.mjs --test scripts/note-esc.test.mjs",
     "test:api-gzip": "node --import ./scripts/alias.mjs --test scripts/api-gzip.test.mjs",
     "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs",
+    "test:question-plan-a": "node --import ./scripts/alias.mjs --test scripts/question-plan-a.test.mjs",
     "test:answer-pending": "node --import ./scripts/alias.mjs --test scripts/answer-pending.test.mjs",
     "test:answer-files": "node --import ./scripts/alias.mjs --test scripts/answer-files.test.mjs",
     "test:room-split-v83": "node --import ./scripts/alias.mjs --test scripts/room-split-v83.test.mjs",

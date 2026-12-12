@@ -16,7 +16,9 @@ import {
   type RestoreAttachmentsResult,
 } from './uploadParts';
 import { errorText } from './format';
+import { localImage, rememberImageSize, rememberImageThumb, rememberSentImage, sentImageFileOf } from './localImageCache';
 
+export { localImage };
 export type { RestoreAttachmentsResult };
 
 /** 输入框的一个附件：选好就开始传，传完才有 file（发送时带的编号） */
@@ -151,10 +153,12 @@ function saveList(conv: string, items: Attachment[]): void {
   }
 }
 export function getAttachments(conv: string): Attachment[] {
+  if (!conv) return EMPTY;
   if (!lists.has(conv)) lists.set(conv, loadList(conv));
   return lists.get(conv) ?? EMPTY;
 }
 function setList(conv: string, f: (cur: Attachment[]) => Attachment[]): void {
+  if (!conv) return;
   const next: Attachment[] = f(getAttachments(conv));
   lists.set(conv, next);
   saveList(conv, next);
@@ -163,48 +167,13 @@ function setList(conv: string, f: (cur: Attachment[]) => Attachment[]): void {
 const patch = (conv: string, key: string, p: Partial<Attachment>): void =>
   setList(conv, (cur: Attachment[]) => cur.map((a: Attachment) => (a.key === key ? { ...a, ...p } : a)));
 
-/** 发出去的图在本页的样子：上传编号 -> 原文件（这次打开页面以来传的）；地址按需建、最多留 LOCAL_KEPT 个 */
-const LOCAL_KEPT = 40;
-const sentById = new Map<string, File>();
-const sizes = new WeakMap<File, [number, number]>();
-const localUrls = new Map<string, string>();
-
-/** 刚发出的一张图的本地地址和尺寸：服务端图传上来之前，气泡先用它，不用等。没有原文件时用内存里的草稿小图 */
-export function localImage(id: string): { src: string; w?: number; h?: number } | undefined {
-  const f: File | undefined = sentById.get(id);
-  if (!f) {
-    for (const list of lists.values()) {
-      const a: Attachment | undefined = list.find((x: Attachment) => x.file?.id === id && x.thumb);
-      if (a?.thumb) return { src: a.thumb };
-    }
-    return undefined;
-  }
-  let src: string | undefined = localUrls.get(id);
-  if (src) {
-    // 命中时刷新 LRU 位置，降低最近刚发图片被挤掉的概率
-    localUrls.delete(id);
-    localUrls.set(id, src);
-  } else {
-    src = URL.createObjectURL(f);
-    localUrls.set(id, src);
-    if (localUrls.size > LOCAL_KEPT) {
-      const [oldId, oldUrl] = localUrls.entries().next().value as [string, string];
-      localUrls.delete(oldId);
-      sentById.delete(oldId);
-      URL.revokeObjectURL(oldUrl);
-    }
-  }
-  const wh: [number, number] | undefined = sizes.get(f);
-  return wh ? { src, w: wh[0], h: wh[1] } : { src };
-}
-
 /** 图片缩成长边 THUMB_PX 的 JPEG data URL（仅内存预览）；读不了就 undefined */
 function thumbOf(f: File): Promise<string | undefined> {
   return new Promise((resolve) => {
     const url: string = URL.createObjectURL(f);
     const img = new Image();
     img.onload = () => {
-      if (img.naturalWidth && img.naturalHeight) sizes.set(f, [img.naturalWidth, img.naturalHeight]);
+      if (img.naturalWidth && img.naturalHeight) rememberImageSize(f, img.naturalWidth, img.naturalHeight);
       const k: number = Math.min(1, THUMB_PX / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
       const c = document.createElement('canvas');
       c.width = Math.max(1, Math.round(img.naturalWidth * k));
@@ -262,7 +231,11 @@ async function upload(conv: string, key: string, f: File, name: string): Promise
       if (signal.aborted || !blobs.has(key)) return;
       const file: SayFile = await withRetry(() => uploadDone(id, signal), signal);
       if (signal.aborted || !blobs.has(key)) return;
-      if (mime.startsWith('image/')) sentById.set(file.id, f);
+      if (mime.startsWith('image/')) {
+        rememberSentImage(file.id, f);
+        const curThumb: string | undefined = getAttachments(conv).find((x: Attachment) => x.key === key)?.thumb;
+        if (curThumb) rememberImageThumb(file.id, curThumb);
+      }
       patch(conv, key, { phase: 'done', progress: 1, file });
     } catch (e) {
       if (signal.aborted || isAbortError(e) || !blobs.has(key)) return;
@@ -292,7 +265,7 @@ export function restoreDraftAttachments(
       maxFiles: UPLOAD_MAX_FILES,
       lookupLocalSrc: (id: string) => localImage(id)?.src,
       onFileRestored: (fid: string, key: string) => {
-        const cached: File | undefined = sentById.get(fid);
+        const cached: File | undefined = sentImageFileOf(fid);
         if (cached) blobs.set(key, cached);
       },
     });
@@ -304,6 +277,7 @@ export function restoreDraftAttachments(
 
 /** 从任意窗格或组件向指定对话（topicKey）的草稿附件区添加文件并启动分段上传（不自动发送） */
 export function addDraftFiles(conv: string, list: FileList | File[]): string {
+  if (!conv) return '';
   const files: File[] = Array.from(list);
   const room: number = UPLOAD_MAX_FILES - getAttachments(conv).length;
   const notes: string[] = [];
@@ -323,7 +297,12 @@ export function addDraftFiles(conv: string, list: FileList | File[]): string {
     const name: string = nameOf(f);
     blobs.set(key, f);
     next.push({ key, name, mime: f.type || 'application/octet-stream', size: f.size, image, phase: 'uploading', progress: 0, at: Date.now() });
-    if (image) void thumbOf(f).then((thumb?: string) => thumb && blobs.has(key) && patch(conv, key, { thumb }));
+    if (image) void thumbOf(f).then((thumb?: string) => {
+      if (!thumb || !blobs.has(key)) return;
+      const doneId: string | undefined = getAttachments(conv).find((x: Attachment) => x.key === key)?.file?.id;
+      if (doneId) rememberImageThumb(doneId, thumb);
+      patch(conv, key, { thumb });
+    });
     void upload(conv, key, f, name);
   }
   if (next.length) setList(conv, (cur: Attachment[]) => [...cur, ...next]);
