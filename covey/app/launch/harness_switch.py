@@ -31,6 +31,7 @@ import dataclasses
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from covey.app.binding import (STALE_CARD, active_task, current_binding_card, run_mode_of,
                                         switch_topic)
@@ -514,14 +515,35 @@ class HarnessSwitch(CardActionQueue):
                     refused = devices.undeclared_refusal(where.split(":", 1)[0], name, choice.get("title") or name)
                     if refused:
                         raise ValueError(refused.replace("任务尚未启动", "话题配置没有改变"))
-                switched = switch_topic(self.topics, target, chat, record, name, model, effort, mode, place=place)
+                force = bool(lead_of(record) and str((event.get("action_value") or {}).get("force") or "").lower() in ("1", "true"))
+                pending_forced = False
+                if force and active_task(self.topics, ctx.state_dir, record["topic_id"]):
+                    env_like = SimpleNamespace(topics=self.topics, runtime=self.topics.runtime, state_dir=ctx.state_dir)
+                    target_label = str(choice.get("label") or f"{name} · {model or '默认模型'}")
+                    plan = lead_harness.SwitchPlan(harness=name, model=model, effort=effort, work_mode=mode,
+                                                   key=record["selected_model"], budget=record.get("selected_effort") or "",
+                                                   label=target_label)
+                    outcome, switched = lead_harness.force_switch(env_like, app, target, chat, plan, op_id=click, by="card")
+                    pending_forced = outcome == "pending"
+                else:
+                    switched = switch_topic(self.topics, target, chat, record, name, model, effort, mode, place=place)
             except ValueError as exc:
                 reason = str(exc)
                 if lead_of(record):  # A lead has no task card: its 换配置 is on the 专项卡.
                     reason = reason.replace("请在最新的任务卡上重新打开换配置", "请在专项卡上重新点「换配置」")
                 self.refuse(ctx, path, record, app, target, chat, click, reason)
                 return
-            if switched is not None:
+            if pending_forced:
+                target_label = str(choice.get("label") or f"{name} · {model or '默认模型'}")
+                by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
+                pending_text = f"已请负责人停下当前轮与排队任务，停稳后将自动切换为 {target_label}。"
+                done = {**record, "status": "done"}
+                if not self.replace(ctx, path, record, done, notice_card(pending_text, "已安排强制换配置", by=by), "switch-done"):
+                    self.save(path, {**done, "sequence": record["sequence"]})
+                    self.tell(app, target, chat, f"{pending_text}\n{by}" if by else pending_text,
+                              "done", click, bool(record.get("top_level")))
+                return
+            if switched is not None and not force:
                 try:
                     model_usage.record(ctx.state_dir, chat, record["selected_model"], record.get("selected_effort") or "",
                                        mode, "switch", form=path.stem)

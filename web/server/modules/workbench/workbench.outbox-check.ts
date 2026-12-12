@@ -594,6 +594,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
       if (typeof v !== 'string' || Array.from(v).length > 200) throw new BadRequestException(`switch 的 ${k} 要是文字（可为空）`);
     }
     if (payload.run_mode !== undefined && !(LAUNCH_RUN_MODES as readonly string[]).includes(str(payload.run_mode))) throw new BadRequestException('switch 的 run_mode 要是 direct 或 worktree');
+    if (payload.force !== undefined && typeof payload.force !== 'boolean') throw new BadRequestException('switch 的 force 要是布尔值');
     return;
   }
   if (kind === 'topic_rename') {

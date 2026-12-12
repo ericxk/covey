@@ -59,7 +59,7 @@ from covey.backends.agy import accounts
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy import trajectory
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
-from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stream_outcome
+from covey.backends.agy.errors import AUTH_RE, ELIGIBILITY_RE, error_code, failure_words, stderr_lines, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
 from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
 from covey.backends.agy.models import EFFORTS, GATEWAY_EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
@@ -371,24 +371,43 @@ class AntigravityBackend(BackendRuntime):
         (core/agy_home.py ``ScratchHome``: the login, no conversations) over the active account's HOME with gateway
         relay vars stripped, as each agy that is no topic's turn: through an LLM gateway even ``agy models`` goes on,
         as it starts, with the conversations it finds (backends/agy/home.py)."""
-        env, _account = self._native_catalog_env(ctx)
+        env, account = self._native_catalog_env(ctx)
         error = None
         keep_native = False
         catalog = {}
         try:
-            with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
-                done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
-                                      stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
-                                      start_new_session=True, check=False)
-            if done.returncode != 0:
-                signed_out = bool(AUTH_RE.search(done.stderr + done.stdout))
+            tried = set()
+            while True:
+                if account:
+                    tried.add(account)
+                with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
+                    done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
+                                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
+                                          start_new_session=True, check=False)
+                if done.returncode == 0:
+                    catalog = models_from_listing(done.stdout)
+                    if not catalog:
+                        error = ValueError("Antigravity（agy models）没有列出模型")
+                    break
+                combined_output = f"{done.stderr or ''}\n{done.stdout or ''}"
+                ineligible = bool(ELIGIBILITY_RE.search(combined_output))
+                if ineligible and account:
+                    accounts.mark_ineligible(ctx.state_dir, account, native_env(self.environment(ctx)))
+                    next_env, next_account = self._native_catalog_env(ctx)
+                    if next_account and next_account not in tried:
+                        env, account = next_env, next_account
+                        continue
+                signed_out = bool(AUTH_RE.search(combined_output))
                 keep_native = not signed_out
-                error = ValueError(NOT_LOGGED_IN if signed_out else
-                                   f"Antigravity（agy models）失败（退出码 {done.returncode}）")
-            else:
-                catalog = models_from_listing(done.stdout)
-                if not catalog:
-                    error = ValueError("Antigravity（agy models）没有列出模型")
+                if signed_out:
+                    error = ValueError(NOT_LOGGED_IN)
+                elif ineligible:
+                    error = ValueError("Antigravity 当前账号地区或资格不可用（agy models 失败）")
+                else:
+                    tail = (stderr_lines(done.stderr) or [""])[-1]
+                    suffix = f"：{tail[:120]}…" if len(tail) > 120 else (f"：{tail}" if tail else "")
+                    error = ValueError(f"Antigravity（agy models）失败（退出码 {done.returncode}）{suffix}")
+                break
         except subprocess.TimeoutExpired:
             keep_native = True
             error = RuntimeError("Antigravity（agy models）没有回应")

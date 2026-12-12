@@ -1046,6 +1046,25 @@ class Region400AndAgyAndUnresumableTests(UnifiedCase):
         self.assertNotIn("不带到别的账号上续", msg)
         self.assertTrue(any("原原生会话已不可续接" in n for n in notes))
 
+    def test_agy_group_healthy_reads_dot_separated_quota_snapshot_keys(self):
+        from covey.core import quota, scheduler_failover
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            store = quota.Store(state)
+            snap_ok = quota.parse({
+                "schema": quota.SCHEMA, "title": "Antigravity · Gemini", "collected_at": now, "ttl": 600,
+                "accounts": [{"alias": "主号", "state": quota.OK, "windows": []}],
+            })
+            snap_out = quota.parse({
+                "schema": quota.SCHEMA, "title": "Antigravity · Claude/GPT", "collected_at": now, "ttl": 600,
+                "accounts": [{"alias": "副号", "state": quota.LOGIN, "windows": []}],
+            })
+            store.saved("agy.gemini", "agy", snap_ok, title="Antigravity · Gemini", now=now, group="gemini")
+            store.saved("agy.3p", "agy", snap_out, title="Antigravity · Claude/GPT", now=now, group="3p")
+            self.assertIs(scheduler_failover._agy_group_healthy(state, "gemini", now), True)
+            self.assertIs(scheduler_failover._agy_group_healthy(state, "3p", now), False)
+
 
 if __name__ == "__main__":
     unittest.main()

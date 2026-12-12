@@ -1507,9 +1507,13 @@ class ProjectLoop:
             self.going("")
 
     def follow(self, record) -> None:
-        """The lead brought to the butler's Harness, model and budget, the one setting for both (app/project/lead_harness.py follow).
+        """Apply any pending owner switch first, else bring the lead to the butler's setting (lead_harness.follow).
         Never raises: the look goes on with the lead as it is."""
         try:
+            lead = str(record.get("lead_topic_id") or "")
+            chat = str(record.get("chat_id") or "")
+            if lead:
+                lead_harness.consume_pending(self.env, self.env.state_dir, lead, chat)
             lead_harness.follow(self.env.topics, self.env.state_dir, record)
         except Exception as exc:  # noqa: BLE001 - it tries again at the next look
             self.runtime.log(f"project lead follow failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
@@ -1600,6 +1604,9 @@ class ProjectLoop:
 
     def look(self, record, now) -> None:
         state, pid, lead = Path(self.env.state_dir), record["id"], str(record.get("lead_topic_id") or "")
+        from covey.app.binding import pending_switch_of
+        if lead and pending_switch_of(state, lead, now) is not None:
+            return  # Owner's pending/forced switch is waiting for the old turn to exit; never re-wake under it.
         if hold(record, now) == "tokens":
             return self.pause(record, "tokens", now)
         if record.get(RETRY_HELD):
@@ -2042,10 +2049,16 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
             until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]
             if now < until:
                 return "down", until
-        if latest and latest.get("status") == "cancelled" and owner_stopped(latest) and projects.woken(latest):
-            # Owner stopping a waking lead must not immediately bounce back on the next 10 s tick while they are
+        if latest and _unexplained_failed(latest):
+            streak = next((n for n, job in enumerate(turns) if not _unexplained_failed(job)), len(turns))
+            if streak >= 2:
+                until = ended + DOWN_LADDER[min(streak - 1, len(DOWN_LADDER)) - 1]
+                if now < until:
+                    return "down", until
+        if latest and latest.get("status") == "cancelled" and owner_stopped(latest):
+            # Owner stopping a lead must not immediately bounce back on the next 10 s tick while they are
             # switching models or investigating; preserve any prior stuck backoff streak or hold at least one step.
-            rest = [job for job in turns if not (job.get("status") == "cancelled" and owner_stopped(job) and projects.woken(job))]
+            rest = [job for job in turns if not (job.get("status") == "cancelled" and owner_stopped(job))]
             prior_row = next((n for n, job in enumerate(rest) if not stuck(job)), len(rest)) if rest and stuck(rest[0]) else 1
             until = ended + DOWN_LADDER[min(max(1, prior_row), len(DOWN_LADDER)) - 1]
             if now < until:
@@ -2068,6 +2081,13 @@ def backend_down(job) -> bool:
     if job.get("status") == "failed" and str(job.get("status_message") or "").startswith((failure.STARTUP_FAILED, failure.STARTUP_FAILED_OLD)):
         return True
     return failure.failure_code(job) == failure.START_FAILED
+
+
+def _unexplained_failed(job) -> bool:
+    """Whether ``job`` failed without a retryable limit/server fault code, even if it used tools or tokens."""
+    if job.get("status") != "failed":
+        return False
+    return failure.failure_code(job) in ("root_failed", "process_exit", "root_incomplete", "request_hung")
 
 
 def stuck(job) -> bool:

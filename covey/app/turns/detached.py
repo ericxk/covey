@@ -547,7 +547,14 @@ def after_job(gateway, app, job, ctx) -> None:
     member_asks.answered(gateway, job, ctx)  # Project lead response lifecycle receipts -> asking member topic.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
     promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
-    scheduler_failover.after_turn(gateway, app, job, ctx)  # Optional backup failover for butler/lead scheduler roles only.
+    from covey.app.binding import pending_switch_of
+    from covey.app.project import lead_harness
+    had_pending = pending_switch_of(ctx.state_dir, getattr(job, "topic_id", "")) is not None
+    if had_pending:
+        lead_harness.consume_pending(gateway, ctx.state_dir, str(getattr(job, "topic_id", "") or ""),
+                                     str(getattr(job, "chat_id", "") or ""))
+    if not had_pending:
+        scheduler_failover.after_turn(gateway, app, job, ctx)  # Optional backup failover for butler/lead scheduler roles only.
     worker_failover.after_turn(gateway, app, job, ctx)  # 干活话题备用池: an ordinary topic onto its backup model (off by default).
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
     record = find_job_record(ctx.state_dir, job.message_id)

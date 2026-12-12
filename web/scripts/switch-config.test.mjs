@@ -62,7 +62,10 @@ test('负责人换不了的情况', () => {
   const base = S.fromConfig(L, C);
   assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, false, true), '');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'codex:gpt' }, false, true), '');
-  assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, true), '负责人运行中，请等待本轮结束');
+  // 负责人运行中允许点「停止并切换」（强制停止本轮后自动切换），不再在前端拦死
+  assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, true), '');
+  // 普通话题运行中仍需先手动停止
+  assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, false), '运行中暂不可切换，请先停止');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'pi:gpt' }, false, true), S.LEAD_ONLY);
   // 负责人现在的模型不能当负责人（Harness 换过能力）：没改也说清为什么
   const pi = S.fromConfig(L, { ...C, model: 'pi:gpt' });

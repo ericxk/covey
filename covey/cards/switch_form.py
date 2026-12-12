@@ -43,7 +43,7 @@ SWITCH_GIST = "切换后将开启新会话并延续上下文"  # SWITCH_NOTE's o
 LEAD_NOTE = ("切换后，负责人下一轮将开启新会话，自动同步专项状态（目标、话题与记忆）及近期对话，工作区不变。"
              "此处仅列出支持调用内置工具、可担任负责人的模型。")
 LEAD_GIST = "切换后，负责人下一轮将开启新会话并同步专项状态"
-LEAD_BUSY = "负责人正在运行中，请等待本轮结束后点击「确认更换」（此卡持续有效）。"
+LEAD_BUSY = "负责人正在运行中：点「停止并更换」会停止当前轮与排队任务并直接切换配置。"
 NOTE_ID = "switch_note"
 HANDOFF_ID = "switch_handoff"  # The 交接 block of the first task card after a switch (``handoff_block``).
 HANDOFF_SUMMARY_CHARS = 6000  # Of the old model's summary the block opens on; its file keeps it whole.
@@ -155,8 +155,10 @@ def switch_card(form, settings, total):
         elements.append(note(UNCHANGED))
     # Greyed out until a choice changes (a blue 确认更换 over 先改一项再点确认更换 read as clickable);
     # a click on an older card is still refused with UNCHANGED (app/binding.py).
-    confirm = callback_button("确认更换", {"kind": CONFIRM, "token": token}, style="primary_filled", width="fill",
-                              disabled=True if unchanged(form) else None)
+    lead_force = bool(lead and form.get("active_task"))
+    confirm_value = {"kind": CONFIRM, "token": token, **({"force": "1"} if lead_force else {})}
+    confirm = callback_button("停止并更换" if lead_force else "确认更换", confirm_value, style="primary_filled",
+                              width="fill", disabled=True if unchanged(form) else None)
     elements.append(row((confirm, 1), (callback_button("取消", {"kind": CANCEL, "token": token}, style="default",
                                                        width="fill"), 1)))
     # What a switch does, one grey line under the buttons that opens on it: its four lines sat between the choices and

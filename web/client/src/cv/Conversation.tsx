@@ -741,7 +741,7 @@ export const Conversation: React.FC<{
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic?.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
     : room?.lead && !butler && isLeadTopic(topic)
-      ? <ConfigBar topic={topic} workspace={ownData?.topic?.workspace ?? ''} busy={leadBusy} />
+      ? <ConfigBar topic={topic} workspace={ownData?.topic?.workspace ?? ''} busy={leadBusy} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
       : undefined;
   const nav = usePaneNavigate();
   const leadSwitch = (key: string): (() => void) | undefined => {

@@ -2777,10 +2777,19 @@ export interface LaunchPayload extends LaunchPreselect {
 }
 
 /* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchPayload）、输入框附件 ---- */
+/** 待当前轮退出后自动生效的换配置意图（负责人强制切换超时兜底时透出） */
+export interface PendingSwitchInfo {
+  label: string;
+  at?: number;
+}
 /** 话题现在的配置：和开新话题同一套键（model 是 launch.models[].key；键不在目录里时网页要你重选模型） */
-export type TopicConfig = LaunchPreselect;
-/** outbox kind=switch 的 payload：同飞书 🔁 换配置的“确认更换” */
-export type SwitchPayload = LaunchPreselect;
+export type TopicConfig = LaunchPreselect & {
+  pending_switch?: PendingSwitchInfo;
+};
+/** outbox kind=switch 的 payload：同飞书 🔁 换配置的“确认更换”；force 仅用于负责人运行中停止当前轮并强制切换 */
+export type SwitchPayload = LaunchPreselect & {
+  force?: boolean;
+};
 
 /** say 的 payload 里的一个附件（先经 /api/uploads 传完） */
 export interface SayFile {

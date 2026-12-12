@@ -213,6 +213,8 @@ export const ConfigBar: React.FC<{
   const cur: SwitchSel = sel ?? base;
   const changed: string[] = changedFields(base, cur);
   const blocked: string = switchBlock(all, base, cur, busy, lead);
+  const forceSwitch: boolean = lead && busy;
+  const pendingSwitchLabel: string = config?.pending_switch?.label ?? '';
   const box: PanelBox = {
     data,
     sel: cur,
@@ -233,6 +235,7 @@ export const ConfigBar: React.FC<{
     if (!topic || blocked || !changed.length) return;
     // 旧 Covey 原样；新 Covey 去掉 workspace、run_mode、仓库（不带 repos：话题照旧用 Covey 记下的仓库）
     const payload: SwitchPayload = switchPayload(all, cur) as unknown as SwitchPayload;
+    const sendPayload: SwitchPayload = forceSwitch ? { ...payload, force: true } : payload;
     const nextModel: LaunchModel | undefined = all.models.find((m: LaunchModel) => m.key === payload.model);
     const opId: string = newOpId();
     const nowMs: number = Date.now();
@@ -267,7 +270,7 @@ export const ConfigBar: React.FC<{
     setMessage('');
     setSel(null);
     setOpen(false);
-    void sendOp({ op_id: opId, kind: 'switch', topic_key: topic.key, payload: { ...payload } }, qc).then((r: OpResult) => {
+    void sendOp({ op_id: opId, kind: 'switch', topic_key: topic.key, payload: { ...sendPayload } }, qc).then((r: OpResult) => {
       if (r.phase === 'done') {
         toast.success(opWords('done', r.message || '已换配置'));
         return;
@@ -289,7 +292,7 @@ export const ConfigBar: React.FC<{
         ) : blocked ? (
           <span className={busy ? 'warn' : 'bad'}>{blocked}</span>
         ) : changed.length ? (
-          <span>改了{changed.map((k: string) => FIELD_WORD[k] ?? k).join('、')}：{lead ? leadNext() : `下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`}</span>
+          <span>改了{changed.map((k: string) => FIELD_WORD[k] ?? k).join('、')}：{forceSwitch ? '将停止当前轮并立即切换（开启新会话）' : lead ? leadNext() : `下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`}</span>
         ) : (
           <span>{lead ? '点击修改负责人的配置' : forModel ? '选择新的模型配置' : '点击修改当前配置'}</span>
         )}
@@ -302,7 +305,7 @@ export const ConfigBar: React.FC<{
         disabled={!!blocked || !changed.length || phase === 'sending'}
         data-testid="switch-confirm"
       >
-        确认更换
+        {forceSwitch ? '停止并切换' : '确认更换'}
       </button>
     </div>
   );
@@ -319,14 +322,20 @@ export const ConfigBar: React.FC<{
       >
         <div className="cfg-head">
           <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-          <span className="t3">{forModel ? '其余配置不变' : '下一轮生效'}</span>
+          <span className="t3">{forModel ? '其余配置不变' : forceSwitch ? '停止当前轮后生效' : '下一轮生效'}</span>
         </div>
-        {busy ? (
+        {busy || pendingSwitchLabel ? (
           <div className="cfg-busy-bar" role="status" data-testid="config-busy-bar">
-            <span>{lead ? '负责人运行中，请等待本轮结束后再换配置' : '运行中暂不可换配置，请先停止当前任务'}</span>
-            {!lead && onStop ? (
+            <span>
+              {lead
+                ? (pendingSwitchLabel
+                  ? `待本轮停稳后自动切换为 ${pendingSwitchLabel}`
+                  : '负责人运行中，点下方「停止并切换」将停止当前轮与排队任务后换配置')
+                : '运行中暂不可换配置，请先停止当前任务'}
+            </span>
+            {busy && onStop ? (
               <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
-                {stopping ? (stopLabel || '正在停…') : '先停止再换'}
+                {stopping ? (stopLabel || '正在停…') : lead ? '停止当前轮' : '先停止再换'}
               </button>
             ) : null}
           </div>
@@ -342,7 +351,7 @@ export const ConfigBar: React.FC<{
         className={`cfg-btn${open ? ' on' : ''}${busy ? ' is-busy' : ''}`}
         onClick={toggle}
         aria-expanded={open}
-        title={`${busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`}
+        title={`${busy ? (lead ? (pendingSwitchLabel ? `待切换为 ${pendingSwitchLabel}` : '负责人运行中，点开可停止当前轮并切换配置') : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`}
         data-testid="config-bar"
       >
         {desktop ? (
@@ -352,7 +361,11 @@ export const ConfigBar: React.FC<{
               {where && engine ? <span className="cfg-where">{where} · </span> : null}
               <span className="cfg-eng">{engine || where}</span>
             </span>
-            {busy ? <span className="cfg-busy-note" data-testid="config-busy-note">运行中暂不可换</span> : null}
+            {busy || pendingSwitchLabel ? (
+              <span className="cfg-busy-note" data-testid="config-busy-note">
+                {pendingSwitchLabel ? '待切换' : lead ? '运行中可切换' : '运行中暂不可换'}
+              </span>
+            ) : null}
           </>
         ) : (
           <span className="cfg-short" data-testid="mobile-model-btn" title={label}>

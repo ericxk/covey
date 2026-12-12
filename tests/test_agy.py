@@ -494,16 +494,20 @@ class AntigravityTests(unittest.TestCase):
         cases = {
             "rate_limited": ("429 Too Many Requests", "RESOURCE_EXHAUSTED (code 429): rate limit exceeded",
                              "Quota exceeded for quota metric 'Generate Content API requests per minute'",
-                             "Your quota will reset after 4h12m. You have exhausted your capacity on this model."),
+                             "Your quota will reset after 4h12m. You have exhausted your capacity on this model.",
+                             "MODEL_CAPACITY_EXHAUSTED", "No capacity available for this model"),
             "server_fault": ("UNAVAILABLE (code 503): The model is overloaded.", "INTERNAL (code 500): oops",
                              "DEADLINE_EXCEEDED (code 504)", "stream error: stream ID 7; INTERNAL_ERROR",
                              'Post "https://example.invalid/v1": read: connection reset by peer',
                              "The model API is currently overloaded and may experience intermittent errors.",
                              "unexpected EOF", "context deadline exceeded",
                              "There was a network issue connecting to the server, please try again."),
-            "quota_exhausted": ("you are out of credits", "Quota exhausted for this account", "usage limit reached"),
+            "quota_exhausted": ("you are out of credits", "Quota exhausted for this account", "usage limit reached",
+                                "You have exhausted your capacity on this model."),
             "authentication_error": ("You are not logged into Antigravity.", "401 Unauthorized",
-                                     "authentication failed or timed out"),
+                                     "authentication failed or timed out",
+                                     "Eligibility check failed: Your current account is not eligible for Antigravity, "
+                                     "because it is not currently available in your location."),
             # A safety block is never a limit or a fault, whatever else it says (T872: said as what it is).
             "policy_refusal": ("INTERNAL (code 500): response blocked by SAFETY", "429: content violates the usage policy",
                                "UNAVAILABLE: PROHIBITED_CONTENT"),
@@ -512,7 +516,8 @@ class AntigravityTests(unittest.TestCase):
                                   'supported for model "gemini-4-neon"',
                                   "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found"),
             "": ("PRIVATE_DETAIL internal", "PERMISSION_DENIED (code 403): Your location is not eligible",
-                 "INVALID_ARGUMENT (code 400): bad request", "tool run_command failed", ""),
+                 "INVALID_ARGUMENT (code 400): bad request", "tool run_command failed",
+                 "protocol violation: unexpected frame", ""),
         }
         cases["rate_limited"] += ("model gemini-3.1-pro is out of quota until 2026-11-23T08:00:00Z",
                                   # Ark through an LLM gateway: a minute's tokens, not a spent quota (T1167).
@@ -523,6 +528,25 @@ class AntigravityTests(unittest.TestCase):
             for error in errors:
                 with self.subTest(error=error):
                     self.assertEqual(error_code(error), code)
+
+    def test_stderr_fallback_promotes_eligibility_limits_and_server_faults(self):
+        from types import SimpleNamespace
+        from covey.backends.agy.errors import failure_words, outcome
+        elig = ("error: Eligibility check failed: Your current account is not eligible for Antigravity, "
+                "because it is not currently available in your location.")
+        rows_no_result = SimpleNamespace(invalid=False, result=None, sid=None)
+        self.assertEqual(outcome(rows_no_result, 1, elig, threading.Event()), ("failed", "authentication_error"))
+        self.assertIn("地区或当前资格不可用", failure_words(self.ctx, "authentication_error", elig, None, time.time()))
+        rows_with_sid = SimpleNamespace(invalid=False, result={"status": "ERROR", "error": ""}, sid=SID)
+        self.assertEqual(outcome(rows_with_sid, 1, elig, threading.Event()), ("failed", "authentication_error"))
+        self.assertEqual(outcome(rows_no_result, 1, "error: 429 Too Many Requests", threading.Event()),
+                         ("failed", "rate_limited"))
+        self.assertEqual(outcome(rows_no_result, 1, "error: UNAVAILABLE (code 503): overloaded", threading.Event()),
+                         ("failed", "server_fault"))
+        cancelled = threading.Event()
+        cancelled.set()
+        self.assertEqual(outcome(rows_no_result, 1, "error: UNAVAILABLE (code 503): overloaded", cancelled),
+                         ("failed", "process_exit"))
 
     def test_a_failure_says_what_it_was_and_agys_own_words_go_to_the_card(self):
         """T872: a failure agy named is said as what it was (a model the account lost: the title's failure_detail), and

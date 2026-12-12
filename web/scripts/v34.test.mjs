@@ -143,3 +143,20 @@ test('服务端：收尾、停止要 project_key、payload 空；不对要 topic
   assert.match(C.memoryUndoShape({ job_id: '7', entry_id: 'a b' }, 't1', '').error, /entry_id/u);
   assert.match(C.memoryUndoShape({ job_id: '7', entry_id: 'e1' }, '', 'p1').error, /topic_key/u);
 });
+
+test('服务端：switch 认布尔 force，topic_config 透传有效的 pending_switch', () => {
+  const base = { model: 'codex:gpt', effort: 'high', work_mode: '' };
+  assert.doesNotThrow(() => C.checkOutbox('switch', { ...base, force: true }, { topic_key: 't1', project_key: '' }));
+  assert.doesNotThrow(() => C.checkOutbox('switch', { ...base, force: false }, { topic_key: 't1', project_key: '' }));
+  assert.throws(() => C.checkOutbox('switch', { ...base, force: '1' }, { topic_key: 't1', project_key: '' }), /force 要是布尔值/u);
+  const cfg = S.configOf({
+    model: 'codex:gpt',
+    effort: 'high',
+    work_mode: '',
+    workspace: 'covey',
+    pending_switch: { label: 'Claude · Opus', at: 1800000000 },
+  });
+  assert.deepEqual(cfg?.pending_switch, { label: 'Claude · Opus', at: 1800000000 });
+  const bad = S.configOf({ model: 'codex:gpt', effort: 'high', work_mode: '', workspace: 'covey', pending_switch: { label: '' } });
+  assert.equal(bad?.pending_switch, undefined);
+});

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import signal
 import tempfile
 import threading
 import time
@@ -201,6 +202,26 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
             timer.join(5)
         signal_group.assert_not_called()
         self.assertIsNone(task_controls.hard_stop_later(SimpleNamespace(job_id=1, backend_process=None), self.logs.append))
+
+    def test_hard_stop_escalates_to_sigkill_when_process_ignores_sigterm(self):
+        from covey.app.clicks import task_controls
+        process = mock.Mock(**{"poll.return_value": None})
+        sent = []
+        done = threading.Event()
+
+        def record_signal(_proc, sig):
+            sent.append(sig)
+            if sig == signal.SIGKILL:
+                done.set()
+
+        with mock.patch.object(task_controls, "signal_group", side_effect=record_signal):
+            timer = task_controls.hard_stop_later(
+                SimpleNamespace(job_id=9, backend_process=process), self.logs.append, after=0.01, kill_after=0.02
+            )
+            timer.join(5)
+            self.assertTrue(done.wait(2.0), sent)
+        self.assertEqual(sent, [signal.SIGTERM, signal.SIGKILL])
+        self.assertTrue(any("SIGKILL job=#9" in line for line in self.logs), self.logs)
 
     def test_stop_changes_the_top_of_the_card_in_its_first_write(self):
         job, ctx = self.running_with_card()

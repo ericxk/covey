@@ -631,12 +631,24 @@ export function configOf(v: unknown): TopicConfig | undefined {
   const model: string = str(d.model).trim();
   const workspace: string = str(d.workspace).trim();
   if (!model || !workspace) return undefined;
+  let pendingSwitch: TopicConfig['pending_switch'];
+  if (isObj(d.pending_switch)) {
+    const ps: Record<string, unknown> = obj(d.pending_switch);
+    const label: string = clip(ps.label, 120);
+    if (label) {
+      pendingSwitch = {
+        label,
+        ...(typeof ps.at === 'number' && Number.isFinite(ps.at) ? { at: ps.at } : {}),
+      };
+    }
+  }
   return {
     model,
     effort: str(d.effort),
     work_mode: str(d.work_mode),
     workspace,
     run_mode: d.run_mode === 'worktree' ? 'worktree' : 'direct',
+    ...(pendingSwitch ? { pending_switch: pendingSwitch } : {}),
   };
 }
 

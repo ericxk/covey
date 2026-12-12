@@ -88,28 +88,40 @@ TOP_CARD = "card_top_level"
 # it within a second or two (it checks the stop between rows); this is for when that thread is held, as on a stalled
 # disk (held on a job record's lock for minutes, Claude ran on).
 HARD_STOP_AFTER = 5.0
+HARD_KILL_AFTER = 5.0  # Seconds after SIGTERM before escalating to SIGKILL on a hung process group.
 
 
 RECALLED_QUEUED = "原消息已撤回，未执行"  # The record of a queued task whose message the owner recalled.
 NOT_QUEUED = "没排上队，没有执行"  # The record of a task whose enqueue raised once it was recorded queued (not_queued).
 
-def hard_stop_later(job, log, after=None):
+def hard_stop_later(job, log, after=None, kill_after=None):
     """Arm the stop that does not wait for the turn's thread: ``after`` seconds on, the backend process this process
-    started for ``job`` (``backend_process``) gets SIGTERM on its process group if it is still running. The thread, once
-    free, finds the stop asked (cancel_event) and ends the turn as stopped. None when this process runs no backend for
-    it (a task runner's job seen from the Bridge: the click went on to the runner)."""
+    started for ``job`` (``backend_process``) gets SIGTERM on its process group if it is still running, followed by
+    SIGKILL ``kill_after`` seconds later if it ignores SIGTERM. The thread, once free, finds the stop asked
+    (cancel_event) and ends the turn as stopped. None when this process runs no backend for it (a task runner's job
+    seen from the Bridge: the click went on to the runner)."""
     process = getattr(job, "backend_process", None)
     if process is None:
         return None
     after = HARD_STOP_AFTER if after is None else after
+    kill_wait = HARD_KILL_AFTER if kill_after is None else kill_after
 
     def stop():
         try:
             if process.poll() is None:
                 log(f"job stop: backend still running {after:g}s after 停止, SIGTERM job=#{job.job_id}")
                 signal_group(process, signal.SIGTERM)
+                if kill_wait > 0:
+                    deadline = time.monotonic() + kill_wait
+                    while process.poll() is None:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            log(f"job stop: backend still running {kill_wait:g}s after SIGTERM, SIGKILL job=#{job.job_id}")
+                            signal_group(process, signal.SIGKILL)
+                            break
+                        time.sleep(min(0.05, left))
         except Exception as exc:  # noqa: BLE001 - the turn's own thread still stops it
-            log(f"job stop: SIGTERM failed job=#{job.job_id}: {type(exc).__name__}")
+            log(f"job stop: hard stop failed job=#{job.job_id}: {type(exc).__name__}")
 
     timer = threading.Timer(after, stop)
     timer.daemon = True

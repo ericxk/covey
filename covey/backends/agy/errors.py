@@ -21,8 +21,21 @@ from covey.core.text import redact
 STDERR_LINES = 40
 # What agy's error says when the turn failed for the account, not the task (its own words, matched loosely).
 AUTH_RE = re.compile(r"authenticat|sign(ed)? ?in|log(ged)? ?in|unauthori[sz]ed|\b401\b|credential", re.I)
-LIMIT_RE = re.compile(r"\b429\b|rate.?limit|resource.?exhausted|too many requests", re.I)
-QUOTA_RE = re.compile(r"quota|credits?\b.*(exhausted|insufficient|out)|out of credits|usage limit", re.I)
+# Account-level eligibility/location rejection from agy CLI (e.g. "Eligibility check failed: Your current account is not
+# eligible for Antigravity, because it is not currently available in your location."): treated as an account auth failure
+# so multi-account pools hold the account out and fail over to a healthy one instead of looping as root_failed.
+ELIGIBILITY_RE = re.compile(
+    r"not eligible for antigravity|not currently available in your location|account is not eligible",
+    re.I,
+)
+LIMIT_RE = re.compile(
+    r"\b429\b|rate.?limit|resource.?exhausted|too many requests|(?:model_)?capacity_exhausted|no capacity available",
+    re.I,
+)
+QUOTA_RE = re.compile(
+    r"quota|credits?\b.*(exhausted|insufficient|out)|out of credits|usage limit|exhausted your capacity",
+    re.I,
+)
 # A quota that comes back by itself, as Google words one ("Your quota will reset after 2h31m10s", "… per minute", "model
 # … is out of quota until <time>"), or a gateway's quota of tokens or requests a minute (Ark through AGY_LLM_GATEWAY_URL:
 # "429: TPM quota exhausted. No spare capacity…", 7 turns failed for good on it 11-30 to 12-01, T1167): a limit,
@@ -38,8 +51,13 @@ FAULT_RE = re.compile(r"\b50[0234] (?:internal|bad gateway|service unavailable|g
                       r"broken pipe|unexpected eof|\bgoaway\b|i/o timeout|tls handshake timeout|deadline exceeded|"
                       r"stream (?:error|closed|disconnected|ended)|network (?:issue|error)", re.I)
 # A safety block (Gemini's finish reasons and policy words): never a limit or a fault, whatever else the error says.
-POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bspii\b|violat|usage polic|"
-                       r"content polic|acceptable use|flagged", re.I)
+POLICY_RE = re.compile(
+    r"\bsafety\b|prohibited.?content|blocklist|recitation|\bspii\b|"
+    r"(?:policy|safety|content|terms|guideline)s?\s+violat|"
+    r"violat\w*\s+(?:the\s+|our\s+)?(?:usage|content|safety|acceptable\s+use)?\s*(?:polic|terms|guideline)|"
+    r"usage polic|content polic|acceptable use|flagged",
+    re.I,
+)
 # Google's NOT_FOUND once the conversation is under way (agy 1.5.27, 2026-12-09: "NOT_FOUND (code 404): Requested entity was
 # not found." 3 to 5 tool steps into four turns of gemini-4-neon, its AGY_ERROR saying retryable false; each one run again went
 # through): a passing fault of its server, retried as one (``outcome``). Before the conversation began it may be the account's
@@ -59,7 +77,7 @@ EFFORT_MISMATCH_RE = re.compile(r"--effort\s+is\s+not\s+supported", re.I)
 # What agy's error names, the first row that matches (``error_code``): a login (never retried), a safety block, a model
 # the account cannot use, a spent quota (never retried), a limit or a quota that resets by itself, a passing server fault.
 CODES = Rules((
-    rule("authentication_error", AUTH_RE),
+    rule("authentication_error", AUTH_RE, ELIGIBILITY_RE),
     rule("policy_refusal", POLICY_RE),
     rule("model_unavailable", MODEL_RE),
     rule("quota_exhausted", QUOTA_RE, unless=WINDOW_RE),
@@ -94,7 +112,7 @@ def stream_outcome(rows, rc, cancel_event):
     status, error = result.get("status"), str(result.get("error") or "")
     if rows.invalid:
         return "failed", "protocol_error"
-    if status == "ERROR" or (rows.result is None and type(rc) is int and rc != 0):
+    if status == "ERROR" and error:
         code = error_code(error)
         if code in RETRIED and cancel_event is not None and cancel_event.is_set():
             return "cancelled", "cancelled"  # The stop's own end (a cut stream, a closed connection): no fault.
@@ -123,8 +141,9 @@ def stderr_lines(stderr):
 
 
 def auth_failure(stderr):
-    """Whether agy stopped before its turn for want of a login (it prints its sign-in URL on stderr)."""
-    return bool(AUTH_RE.search(ERROR_ID_RE.sub("", stderr or "")))
+    """Whether agy stopped before its turn for want of a usable login or account eligibility."""
+    cleaned = ERROR_ID_RE.sub("", stderr or "")
+    return bool(AUTH_RE.search(cleaned) or ELIGIBILITY_RE.search(cleaned))
 
 
 def error_words(rows, stderr) -> str:
@@ -143,27 +162,33 @@ def lost_midway(rows, stderr) -> bool:
 
 
 def outcome(rows, rc, stderr, cancel_event):
-    """``stream_outcome``, with a process that ended before its conversation for want of a login said as one, and one
-    that said nothing of its own whose stderr names a safety block or a model the account cannot use said as that, or,
-    its conversation under way, a NOT_FOUND of Google's (LOST_MIDWAY_RE) as a passing server fault."""
+    """``stream_outcome``, with a process that ended before its conversation for want of a login or eligibility said
+    as ``authentication_error``, and one that said nothing of its own whose stderr names a classified error
+    (auth/policy/model/quota/limit/fault) promoted to it, or, its conversation under way, a NOT_FOUND of Google's
+    (LOST_MIDWAY_RE) as a passing server fault."""
     status, code = stream_outcome(rows, rc, cancel_event)
+    cancelled = cancel_event is not None and cancel_event.is_set()
     if code in ("process_exit", "root_incomplete") and rows.sid is None and auth_failure(stderr):
         code = "authentication_error"
     elif status == "failed" and code in UNSAID:
         words = error_words(rows, stderr)
         said = error_code(words)
-        if said in ("policy_refusal", "model_unavailable"):
+        if said in ("authentication_error", "policy_refusal", "model_unavailable", "quota_exhausted"):
             code = said
-        elif (not said and rows.sid is not None and LOST_MIDWAY_RE.search(words)
-              and not (cancel_event is not None and cancel_event.is_set())):
+        elif said in RETRIED and not cancelled:
+            code = said
+        elif not said and rows.sid is not None and LOST_MIDWAY_RE.search(words) and not cancelled:
             code = "server_fault"
     return status, code
 
 
 def failure_words(ctx, code, words, reset, now) -> str:
-    """What the failure card's title says of a failed turn in agy's terms (RunResult.failure_detail): the model it could
-    not use, or a spent quota with when it is back; "" otherwise (agy's own words are in 技术详情, ``said_words``)."""
+    """What the failure card's title says of a failed turn in agy's terms (RunResult.failure_detail): account
+    eligibility, the model it could not use, or a spent quota with when it is back; "" otherwise (agy's own words are
+    in 技术详情, ``said_words``)."""
     model = ctx.model or "所选模型"
+    if code == "authentication_error" and ELIGIBILITY_RE.search(str(words or "")):
+        return "当前 Antigravity 账号在该地区或当前资格不可用，请检查账号地区、出口网络或切换其他可用账号"
     if code == "model_unavailable":
         return f"Antigravity 不认 {model}（账号没有它的权限、它已下线，或不支持所选档位）"
     if code == "quota_exhausted" and reset:

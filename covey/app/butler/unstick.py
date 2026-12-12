@@ -31,6 +31,7 @@ from covey.core.run_dir import QUEUED
 from covey.core.text import cut, stamp
 
 HUNG_MINUTES = 10
+LEAD_IDLE_HUNG_MINUTES = 15  # Autonomous lead wake-ups with no owner message queued still unstick after this quiet span.
 NOTICE_SECONDS = 180
 LOOK_EVERY = 30
 HUNG_STATUS = STATUS_MESSAGES["request_hung"]  # core/failure.py names it request_hung from these words.
@@ -100,13 +101,28 @@ def check(ctx, job, facts, *, reply=None, log=None, now=None) -> bool:
     if not traits_of(job).lists_supplements or job.cancel_event.is_set() or getattr(job, "hung_stop", None):
         return False
     now = time.time() if now is None else now
+    from covey.app.binding import pending_switch_of
+    pending = pending_switch_of(ctx.state_dir, getattr(job, "topic_id", ""), now)
+    if pending is not None and pending.get("force"):
+        if log is not None:
+            log(f"force switch stopping turn job=#{job.job_id}")
+        job.cancel_event.set()
+        return True
     quiet = quiet_for(facts, now)
     if quiet is None or quiet < NOTICE_SECONDS or now - getattr(job, "hung_looked", 0.0) < LOOK_EVERY:
         return False
     job.hung_looked = now
     waiting = waiting_behind(ctx.state_dir, job)
     if not waiting:
-        return False
+        # Autonomous lead wake-ups have no owner message queued behind them, yet can still hang on a stuck model request.
+        from covey.core import projects
+        if not projects.woken(job) or quiet < float(LEAD_IDLE_HUNG_MINUTES * 60):
+            return False
+        job.hung_stop = {"quiet": int(quiet), "waiting": 0}
+        if log is not None:
+            log(f"hung lead wake-up stopped job=#{job.job_id} quiet_s={int(quiet)}")
+        job.cancel_event.set()
+        return True
     told = getattr(job, "hung_told", None)
     if told is None:
         told = job.hung_told = set()

@@ -238,7 +238,7 @@ def subpool_health(snapshot: dict, model: str, now: float | None = None) -> dict
 
 def _agy_group_healthy(state_dir, group: str, now: float) -> bool | None:
     """Whether ``agy`` account pool ``group`` has usable accounts right now (None when no snapshot exists)."""
-    entry = quota.Store(state_dir).read(f"agy-{group}")
+    entry = quota.Store(state_dir).read(f"agy.{group}")
     snap = entry.get("snapshot") if isinstance(entry, dict) else None
     if not isinstance(snap, dict):
         return None

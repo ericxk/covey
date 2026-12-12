@@ -135,6 +135,37 @@ class UnstickTests(unittest.TestCase):
         marked = steering.requeue_lost(ctx, self.job, [record])
         self.assertEqual([one["mid"] for one in marked], ["om_second"])
 
+    def test_force_pending_switch_and_idle_lead_wakeup_unstick_without_waiting_behind(self):
+        from covey.app.binding import PENDING_SWITCH
+        from covey.core.topics import topic_file
+        now = time.time()
+        lead_job = SimpleNamespace(
+            job_id=51, message_id="lead-p1-1", topic_id="lead-topic", chat_id="oc_owner",
+            user_text="", cancel_event=threading.Event(),
+            turn_source={"kind": "wake", "level": "agent", "asserted_by": "bridge", "origin": {}},
+            timings={"submitted": now - 1200, "backend_requested": now - 1200},
+        )
+        # Autonomous lead wake-up quiet below 15m stays; above 15m unsticks even with nothing waiting behind.
+        self.assertFalse(unstick.check(self.ctx, lead_job, facts(600, now), reply=self.reply, log=self.logs.append, now=now))
+        self.assertFalse(lead_job.cancel_event.is_set())
+        self.assertTrue(unstick.check(self.ctx, lead_job, facts(unstick.LEAD_IDLE_HUNG_MINUTES * 60 + 5, now + 60),
+                                      reply=self.reply, log=self.logs.append, now=now + 60))
+        self.assertTrue(lead_job.cancel_event.is_set())
+        self.assertEqual(lead_job.hung_stop["waiting"], 0)
+        # A force pending_switch immediately cancels the running lead turn on the next monitor tick.
+        force_job = SimpleNamespace(
+            job_id=52, message_id="lead-p1-2", topic_id="lead-force", chat_id="oc_owner",
+            user_text="", cancel_event=threading.Event(), timings={"submitted": now, "backend_requested": now},
+        )
+        tpath = topic_file(self.state, "lead-force")
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(json.dumps({
+            "topic_id": "lead-force",
+            PENDING_SWITCH: {"harness_id": "codex", "model": "gpt-6", "effort": "high", "force": True, "at": now},
+        }))
+        self.assertTrue(unstick.check(self.ctx, force_job, facts(1, now), reply=self.reply, log=self.logs.append, now=now))
+        self.assertTrue(force_job.cancel_event.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -152,6 +152,8 @@ def topic_config(topic, choices=None, prefix=None):
     to find a budget preset's model and to name a saved budget the model no longer lists by the level it runs (core/budgets.py, as
     the 换配置 card draws it); None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works
     on, "" for 本机, read only (``switch`` does not move a topic to another machine)."""
+    import time
+    from covey.app.binding import PENDING_SWITCH, PENDING_SWITCH_TTL
     from covey.core.menu_choice import plain_budget, preset_choice
     harness = str(topic.get("harness_id") or "")
     if not harness:
@@ -161,9 +163,16 @@ def topic_config(topic, choices=None, prefix=None):
     entry = (choices or {}).get(key)
     if budget and entry and entry.get("levels"):
         budget = plain_budget(entry, budget)
-    return {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
-            "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
-            "device": device_of(topic.get("workdir"))}
+    out = {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
+           "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
+           "device": device_of(topic.get("workdir"))}
+    pending = topic.get(PENDING_SWITCH)
+    if isinstance(pending, dict) and str(pending.get("harness_id") or "").strip():
+        at = pending.get("at")
+        if not (isinstance(at, (int, float)) and not isinstance(at, bool) and time.time() - float(at) >= PENDING_SWITCH_TTL):
+            out["pending_switch"] = {"label": str(pending.get("label") or f"{pending['harness_id']} · {pending.get('model') or '默认模型'}"),
+                                     **({"at": float(at)} if isinstance(at, (int, float)) and not isinstance(at, bool) else {})}
+    return out
 
 
 def _label(app, choices, key, topic) -> str:
@@ -203,29 +212,11 @@ def _place(env, ctx, chat, current, workspace, mode, harness, choice):
     return {"workspace": name, "workdir": str(binding.workdir), "run_mode": "direct", "branch": ""}
 
 
-def _receipt(apps, before, after, lead=False, repos="") -> str:
-    from covey.app.harnesses import title_of
-    from covey.core.model_names import model_name
-
-    def named(side):
-        app = apps.get(side["harness_id"])
-        title = app.spec.title if app is not None else title_of(str(side["harness_id"] or ""))
-        return " · ".join(part for part in (title, model_name(side.get("model")) or side.get("model") or "默认模型") if part)
-    parts = []
-    if [before[k] for k in ("harness_id", "model", "effort", "work_mode")] != [after[k] for k in ("harness_id", "model", "effort", "work_mode")]:
-        parts.append(f"{named(before)} → {named(after)}" + (f" · 思考 {after['effort']}" if after.get("effort") else ""))
-    if (before.get("workspace"), before.get("run_mode")) != (after.get("workspace"), after.get("run_mode")):
-        parts.append(f"工作区 {before.get('workspace') or '?'} → {after.get('workspace') or '?'}")
-    if repos:
-        parts.append(repos)
-    return "已换配置：" + "；".join(parts or ["已更新"]) + ("，负责人下一轮起由新会话接着做" if lead else "，下一句话起由新会话接着做")
-
-
 def switch(env, op_id, chat, topic_id, payload) -> str:
     """Change the topic's configuration (see the module's docstring); the receipt the page shows. ValueError says why nothing changed."""
     from covey.app.launch import model_usage
     from covey.app.project import lead_harness
-    from covey.app.binding import busy_reason, switch_topic
+    from covey.app.binding import active_task, busy_reason, switch_receipt, switch_topic
     from covey.app.card_lanes import after_ack
     from covey.app.launch.harness_switch import done_text
     from covey.app.launch_models import available_models, run_choice
@@ -268,8 +259,9 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     same = (key, budget, mode, place) == (current["model"], current["effort"], current["work_mode"], None)
     if same and repos is None:
         raise ValueError("配置没有变化")
+    force = bool(lead and payload.get("force") is True)
     reason = busy_reason(env.topics, target, chat, action="换配置")
-    if reason:
+    if reason and not (force and active_task(env.topics, state, target.topic_id)):
         raise ValueError(reason.replace("在任务卡上停止", "停止"))
     moved = f"仓库 {repos_words(shown_repos(topic.get('repos')))} → {repos_words(repos)}" if repos is not None else ""
 
@@ -298,10 +290,23 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
               "current": {"label": _label(app, choices, current["model"], topic), "work_mode": current["work_mode"],
                           "workspace": current["workspace"], "run_mode": current["run_mode"], "workdir": str(topic.get("workdir") or "")},
               **({"lead": lead_harness.named(lead[3])} if lead else {})}
-    switched = switch_topic(env.topics, target, chat, form, harness, model, effort, work_mode, place=place)
+    forced_now = False
+    if force and active_task(env.topics, state, target.topic_id):
+        target_label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
+        plan = lead_harness.SwitchPlan(harness=harness, model=model, effort=effort, work_mode=work_mode,
+                                       key=key, budget=budget, label=target_label)
+        outcome, switched = lead_harness.force_switch(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
+        if outcome == "pending":
+            sync = getattr(env, "web_sync", None)
+            if sync is not None and callable(getattr(sync, "task_ended", None)):
+                sync.task_ended(target.topic_id)
+            return f"已请负责人停下当前轮，停稳后将自动切换为 {target_label}"
+        forced_now = True
+    else:
+        switched = switch_topic(env.topics, target, chat, form, harness, model, effort, work_mode, place=place)
     if repos is not None:  # After the rebind it rode on: one that was refused changed nothing.
         set_repos()
-    if switched is not None:
+    if switched is not None and not forced_now:
         try:
             model_usage.record(state, chat, key, budget, work_mode, "switch", form="web-" + str(op_id))
         except OSError as exc:
@@ -311,7 +316,8 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     # Feishu's thread says it too, once the page has its done (T1083: a reply is no part of the switch); the switch is done whether
     # this goes out or not.
     after_ack(functools.partial(_note, env, now, target, chat, text, op_id, topic_id))
-    return _receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)
+    receipt = switch_receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)
+    return receipt.replace("已换配置：", "已停止当前轮并换配置：", 1) if forced_now else receipt
 
 
 def _note(env, app, target, chat, text, op_id, topic_id) -> None:

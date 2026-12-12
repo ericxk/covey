@@ -24,10 +24,12 @@ from covey.core.state import read_json, write_json
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.store import directory_store, transition_question
 from covey.core.locks import LOCK, resource_lock, topic_lock
-from covey.core.topics import read_topic
+from covey.core.topics import load_topic, read_topic
 from covey.core.workspaces import touch_workspace, worktree_root
 
 BUSY = frozenset(RUNNING | {"waiting_workspace"})
+PENDING_SWITCH = "pending_switch"
+PENDING_SWITCH_TTL = 1800  # Seconds a deferred/forced switch intent stands before auto-expiring.
 # Card actions that start a job; refused on cards from before the latest switch.
 JOB_STARTING = frozenset({"bridge_job_retry", "bridge_steer_requeue", SWITCH_OPEN, BACKUP_KIND})
 STALE_CARD = "话题已换过配置，这张卡属于更换前的任务；请在最新的任务卡上操作，或直接在话题里发消息。"
@@ -77,6 +79,67 @@ def active_task(topics, state_dir, topic_id):
     if any(record.get("status") in BUSY for _, record in directory_store(state_dir / "jobs").query(topic_id=topic_id)):
         return True
     return topics.runtime.jobs.in_topic(topic_id)
+
+
+def pending_switch_of(state_dir, topic_id, now=None) -> dict | None:
+    """The unexpired pending switch intent stored on ``topic_id``'s topic.json, or None. Lock-free read."""
+    if not topic_id or not state_dir:
+        return None
+    now = time.time() if now is None else now
+    try:
+        topic = load_topic(Path(state_dir), str(topic_id))
+    except (OSError, ValueError):
+        return None
+    row = topic.get(PENDING_SWITCH) if isinstance(topic, dict) else None
+    if not isinstance(row, dict) or not str(row.get("harness_id") or "").strip():
+        return None
+    at = row.get("at")
+    if isinstance(at, (int, float)) and not isinstance(at, bool) and now - float(at) >= PENDING_SWITCH_TTL:
+        return None
+    return row
+
+
+def save_pending_switch(ctx, pending: dict) -> dict:
+    """Persist ``pending`` on ``ctx``'s topic.json under topic_lock -> LOCK so ProjectLoop holds wake-ups until applied."""
+    topic_dir = ctx.history_path.parent
+    saved = dict(pending)
+    with topic_lock(ctx), LOCK:
+        topic = read_topic(ctx)
+        topic[PENDING_SWITCH] = saved
+        write_json(topic_dir / "topic.json", topic, ensure_ascii=False, indent=2)
+    return saved
+
+
+def clear_pending_switch(ctx) -> bool:
+    """Remove any pending switch intent from ``ctx``'s topic.json under topic_lock -> LOCK."""
+    topic_dir = ctx.history_path.parent
+    with topic_lock(ctx), LOCK:
+        topic = read_topic(ctx)
+        if PENDING_SWITCH not in topic:
+            return False
+        topic.pop(PENDING_SWITCH, None)
+        write_json(topic_dir / "topic.json", topic, ensure_ascii=False, indent=2)
+    return True
+
+
+def switch_receipt(apps, before, after, lead=False, repos="") -> str:
+    """Short Chinese receipt describing a completed configuration switch."""
+    from covey.app.harnesses import title_of
+    from covey.core.model_names import model_name
+
+    def named(side):
+        app = apps.get(side["harness_id"])
+        title = app.spec.title if app is not None else title_of(str(side["harness_id"] or ""))
+        return " · ".join(part for part in (title, model_name(side.get("model")) or side.get("model") or "默认模型") if part)
+
+    parts = []
+    if [before[k] for k in ("harness_id", "model", "effort", "work_mode")] != [after[k] for k in ("harness_id", "model", "effort", "work_mode")]:
+        parts.append(f"{named(before)} → {named(after)}" + (f" · 思考 {after['effort']}" if after.get("effort") else ""))
+    if (before.get("workspace"), before.get("run_mode")) != (after.get("workspace"), after.get("run_mode")):
+        parts.append(f"工作区 {before.get('workspace') or '?'} → {after.get('workspace') or '?'}")
+    if repos:
+        parts.append(repos)
+    return "已换配置：" + "；".join(parts or ["已更新"]) + ("，负责人下一轮起由新会话接着做" if lead else "，下一句话起由新会话接着做")
 
 
 def busy_reason(topics, ctx, chat, action="确认更换"):
@@ -202,6 +265,7 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
                                                                 automatic=failover["auto"], job_id=failover["job_id"])
         else:
             topic.pop(worker_failover.FIELD, None)
+        topic.pop(PENDING_SWITCH, None)
         topic.setdefault("switches", []).append({"at": time.time(), "revision": revision, "job_id": form.get("job_id"),
                                                  "from": outgoing, "to": incoming,
                                                  **({"failover": {"reason": failover["reason"], "auto": failover["auto"],

@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -384,6 +385,78 @@ class CardSwitchTest(UpCase):
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
             refused = ops.run({"kind": "switch", "op_id": "op-w4", "topic_key": butler.butler_topic_id(CHAT), "payload": config})
         self.assertEqual(refused, ("failed", "管家的配置在设置的「模型」里改"))
+
+    def test_web_and_card_force_switch_stop_busy_lead_and_defer_when_runner_exits_slowly(self):
+        from covey.app.binding import PENDING_SWITCH, pending_switch_of
+        from covey.app.project import project_loop
+        from covey.app.web import web_launch
+        ops = Ops(self.env)
+        models = {model["key"]: model for model in
+                  web_launch.catalog(self.env, self.app.apps["claude"].harness.context, CHAT)["models"]}
+        base_cfg = {**web_switch.topic_config(self.topic()), "model": "codex:codex-model",
+                    "effort": models["codex:codex-model"]["start_budget"]}
+        upsert_job_record(self.state, "lead-stuck", topic_id=self.lead, chat_id=CHAT, job_id=19, status="running",
+                          harness_id="claude")
+        # 1. Without force, busy lead is still refused.
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            state_no_force, msg_no_force = ops.run(
+                {"kind": "switch", "op_id": "op-f0", "topic_key": self.lead, "payload": base_cfg}
+            )
+        self.assertEqual(state_no_force, "failed")
+        self.assertIn("负责人还有一轮在排队或在做", msg_no_force)
+        # 2. With force=True when runner hasn't exited yet: persists pending_switch, exposes it in topic_config,
+        # blocks ProjectLoop wake-ups and butler follow, then applies automatically once the job finishes.
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \
+                mock.patch.object(lead_harness, "FORCE_SWITCH_WAIT", 0.05), \
+                mock.patch.object(lead_harness, "FORCE_SWITCH_POLL", 0.01):
+            state_pending, msg_pending = ops.run(
+                {"kind": "switch", "op_id": "op-f1", "topic_key": self.lead, "payload": {**base_cfg, "force": True}}
+            )
+        self.assertEqual(state_pending, "done", msg_pending)
+        self.assertIn("停稳后将自动切换为", msg_pending)
+        self.assertIsNotNone(pending_switch_of(self.state, self.lead))
+        self.assertIn("pending_switch", web_switch.topic_config(self.topic()))
+        self.assertEqual(lead_harness.follow(self.app.topics, self.state, self.project), "wait")
+        # Once the stuck job finishes, consume_pending completes the switch and clears pending_switch.
+        upsert_job_record(self.state, "lead-stuck", topic_id=self.lead, chat_id=CHAT, job_id=19, status="cancelled",
+                          harness_id="claude")
+        switched = lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False)
+        self.assertIsNotNone(switched)
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+        # 3. Card drawn while lead is busy labels confirm as 停止并更换 with force=1 and switches inline once stopped.
+        upsert_job_record(self.state, "lead-card-busy", topic_id=self.lead, chat_id=CHAT, job_id=20, status="running",
+                          harness_id="codex")
+        form, path = self.open(click="click-busy-force")
+        self.assertTrue(form["active_task"])
+        self.click(form, hs.MODEL, "agy:agy-model")
+        updated = json.loads(path.read_text())
+        card_json = json.dumps(switch_form.build_switch_card(updated), ensure_ascii=False)
+        self.assertIn("停止并更换", card_json)
+        self.assertIn('"force": "1"', card_json)
+        # Simulate stop_lead_jobs releasing the running job record so inline force_switch completes immediately.
+        def release_job(*_a, **_kw):
+            upsert_job_record(self.state, "lead-card-busy", topic_id=self.lead, chat_id=CHAT, job_id=20,
+                              status="cancelled", harness_id="codex")
+        ev = {"chat_id": CHAT, "event_id": "ev-force-confirm", "message_id": updated["message_id"],
+              "action_value": {"kind": hs.CONFIRM, "token": updated["token"], "force": "1"}}
+        with mock.patch.object(lead_harness, "stop_lead_jobs", side_effect=release_job), \
+                mock.patch.object(self.switch, "submit", side_effect=lambda busy, handler, *args: handler(*args) or True), \
+                FakeCardKit({"data": {}}):
+            self.switch.dispatch(self.ctx, ev)
+        self.assertEqual(json.loads(path.read_text())["status"], "done")
+        self.assertEqual(self.topic()["harness_id"], "agy")
+        # Verify project_loop.limit_wait cools down after consecutive unexplained failures with tokens.
+        now = time.time()
+        upsert_job_record(self.state, "lead-f1", topic_id=self.lead, chat_id=CHAT, job_id=21, status="failed",
+                          failure_code="root_failed", harness_id="agy", model="agy-model", input_tokens=100,
+                          updated_at=now - 20)
+        upsert_job_record(self.state, "lead-f2", topic_id=self.lead, chat_id=CHAT, job_id=22, status="failed",
+                          failure_code="root_failed", harness_id="agy", model="agy-model", input_tokens=120,
+                          updated_at=now - 5)
+        why, until = project_loop.limit_wait(self.state, self.project, [], now)
+        self.assertEqual(why, "down")
+        self.assertGreater(until, now)
 
     def test_a_failed_lead_turns_other_model_is_the_pages_switch(self):
         record = {"topic_id": self.lead, "chat_id": CHAT, "status": "failed", "execution_status": "failed",

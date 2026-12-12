@@ -666,38 +666,7 @@ def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
     return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note), put_off(env, app, ctx, chat)
 
 
-def put_off(env, app, ctx, chat) -> int:
-    """What would wake the topic of ``ctx`` later, taken back as its stop means (T990: with nothing running, a stop left them and
-    the topic went on when they came): its automatic retries waiting (app/turns/auto_retry.py ``cancel``, ``stopped``), its
-    policy fallback retries waiting (app/turns/policy_retry.py ``cancel``, ``owner``), and its 到点回来看
-    (app/panels/revisits.py ``drop``); how many. Never raises."""
-    from covey.app.panels import revisits
-    from covey.app.turns import auto_retry, policy_retry
-
-    topic, log = ctx.topic_id, getattr(getattr(env, "runtime", None), "log", None)
-    count = 0
-    try:
-        apps = getattr(getattr(env, "topics", None), "apps", None) or {}
-        jobs = topic_job_records(Path(ctx.state_dir), topic, chat_id=chat)
-    except Exception as exc:  # noqa: BLE001 - the stop itself is done; the retry's own checks stay
-        jobs = []
-        if log is not None:
-            log(f"stop of topic={topic[-8:]}: retries not read: {type(exc).__name__}")
-    for job in jobs:
-        owner_app = apps.get(job.get("backend")) or app
-        if auto_retry.pending(job):
-            try:
-                count += bool(auto_retry.cancel(owner_app, ctx, job, "stopped"))
-            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
-                if log is not None:
-                    log(f"stop of topic={topic[-8:]}: retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
-        if policy_retry.pending(job):
-            try:
-                count += bool(policy_retry.cancel(owner_app, ctx, job, "owner"))
-            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
-                if log is not None:
-                    log(f"stop of topic={topic[-8:]}: policy retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
-    return count + bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))  # Never raises.
+from covey.app.project.lead_harness import put_off  # noqa: F401 - re-exported for web_ops and callers
 
 
 def project_topic_stop(env, request):

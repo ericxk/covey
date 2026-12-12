@@ -38,9 +38,9 @@ export function changedFields(base: SwitchSel, sel: SwitchSel): string[] {
 }
 
 /** 网页上不能确认的原因；能确认返回 ''。running：话题在做或排队。
- *  lead（v36，专项负责人）：在做时等它做完（它没有任务卡可停）；模型要能当负责人；工作区和运行方式面板上不画，不查 worktree */
+ *  lead（专项负责人）：运行中支持强制停止当前轮并切换；模型要能当负责人；工作区和运行方式面板上不画，不查 worktree */
 export function switchBlock(d: LaunchData, base: SwitchSel, sel: SwitchSel, running: boolean, lead = false): string {
-  if (running) return lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可切换，请先停止';
+  if (running && !lead) return '运行中暂不可切换，请先停止';
   const m: LaunchModel | undefined = d.models.find((x: LaunchModel) => x.key === sel.model);
   if (!m) return '当前模型已不在可选列表中，请重新选择';
   if (lead && m.bridge_tools !== true) return LEAD_ONLY;

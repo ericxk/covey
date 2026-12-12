@@ -251,6 +251,8 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(agy_accounts.group_of(state, "gemini-pro-orchestrator", groups), "gemini")
         self.assertEqual(agy_accounts.group_of(state, "claude-opus-5-5", groups), "3p")
         self.assertEqual(agy_accounts.group_of(state, "gpt-oss-120b"), "3p")
+        self.assertEqual(agy_accounts.group_of(state, "o3-mini"), "3p")
+        self.assertEqual(agy_accounts.group_of(state, "opus"), "3p")
         self.assertEqual(agy_accounts.group_of(state, ""), "gemini")
 
     def test_a_turn_starts_on_the_active_account_unless_it_is_held_out(self):
@@ -276,6 +278,41 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(agy_accounts.pick({"paused": {"主号": now}}, accounts, "gemini", now), b)
         self.assertEqual(agy_accounts.pick({"only": "主号", "spent": {"主号": {"gemini": now + 60}}}, accounts, "gemini",
                                            now), main)  # 只用这个号: it, spent or not.
+
+    def test_recent_unknown_active_yields_to_healthy_account_and_snapshot_never_fakes_ok(self):
+        main, b = agy_accounts.Account("主号", None), agy_accounts.Account("副号", self.root / "b")
+        (self.root / "b" / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (self.root / "b" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
+        accounts, now = [main, b], time.time()
+        state = {
+            "active": {"gemini": "副号"},
+            "unknown": {"副号": now - 60},
+            "usage": {
+                "主号": {"at": now - 60, "groups": {"gemini": {"buckets": [{"window": "5h", "left": 0.9, "reset": now + 3600}]}}},
+                "副号": {"at": now - 45 * 3600, "groups": {"gemini": {"buckets": [{"window": "5h", "left": 1.0, "reset": 0}]}}},
+            },
+        }
+        self.assertEqual(agy_accounts.pick(state, accounts, "gemini", now), main)
+        snap = agy_accounts.snapshot(state, accounts, "gemini", now, self.root)
+        by_alias = {row["alias"]: row["state"] for row in snap["accounts"]}
+        self.assertEqual(by_alias["主号"], quota.OK)
+        self.assertEqual(by_alias["副号"], quota.UNKNOWN)
+
+    def test_ineligible_account_is_held_with_cooldown_and_switches_active_group(self):
+        main, b = agy_accounts.Account("主号", None), agy_accounts.Account("副号", self.root / "b")
+        (self.root / "b" / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (self.root / "b" / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake")
+        self.write({"accounts": [{"name": "主号"}, {"name": "副号", "home": str(self.root / "b")}]})
+        state_dir = self.root / "state"
+        now = time.time()
+        agy_accounts.Records(state_dir).change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
+        with mock.patch.dict(os.environ, {"HOME": str(self.root)}):
+            self.assertTrue(agy_accounts.mark_ineligible(state_dir, "副号", os.environ, now=now))
+            saved = agy_accounts.Records(state_dir).read()
+            self.assertEqual(saved["active"], {"gemini": "主号", "3p": "主号"})
+            self.assertTrue(agy_accounts.held(saved, b, "gemini", now + 60, self.root))
+            self.assertIn("地区或账号资格不可用", agy_accounts.held_words(saved, b, "gemini", now + 60))
+            self.assertFalse(agy_accounts.held(saved, b, "gemini", now + agy_accounts.ELIGIBILITY_HOLD + 1, self.root))
 
 
 class RankTests(unittest.TestCase):

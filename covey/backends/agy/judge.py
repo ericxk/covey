@@ -117,6 +117,8 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
     ``settings``: the deny rules (backends/agy/home.py READ_ONLY_SETTINGS); ``cwd``: the empty directory it runs in
     (made; default <state>/agy-judge); ``follow``, ``effort``: the model and budget of the setting (``choose``);
     ``classify``: the Harness's reading of an error's words (backends/agy/errors.py error_code)."""
+    picked_account = [""]
+
     @contextlib.contextmanager
     def started(folder, env):
         """The question's command line, words and environment (core/one_shot.py ask): the model, the login it runs with
@@ -131,15 +133,29 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
                 with ScratchHome(Path(ctx.state_dir) / "tmp", turn_env) as home:
                     yield argv(turn_ctx, turn_ctx.model, level, settings), line, {**turn_env, "HOME": str(home)}
             return
+        try:
+            listed = accounts.load(environ)
+        except ValueError:
+            listed = []
+        if listed:
+            state = accounts.Records(ctx.state_dir).read()
+            group = str((state.get("groups") or {}).get(model or "") or accounts.group_of(ctx.state_dir, model))
+            real = Path(env.get("HOME") or Path.home())
+            picked_account[0] = accounts.pick(state, listed, group, time.time(), real).name
         env = home_of(ctx, env, model, environ)
         if not signed_in(env):
             raise AskFailed("not_signed_in")
         with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
             yield argv(ctx, model, level, settings), line, {**env, "HOME": str(home)}
 
-    return one_shot.ask(ctx, "agy-judge", cwd=cwd, limit=limit, start=started,
-                        done=lambda row: row.get("event") == "result", answer=lambda rows: answer_of(rows, classify),
-                        skip=("oauth2",), classify=classify)
+    try:
+        return one_shot.ask(ctx, "agy-judge", cwd=cwd, limit=limit, start=started,
+                            done=lambda row: row.get("event") == "result", answer=lambda rows: answer_of(rows, classify),
+                            skip=("oauth2",), classify=classify)
+    except AskFailed as exc:
+        if picked_account[0] and accounts.ELIGIBILITY_WORDS.search(str(exc.detail or "")):
+            accounts.mark_ineligible(ctx.state_dir, picked_account[0], environ)
+        raise
 
 
 def model_of(backend, ctx, *, follow: str = "", environ=None) -> str:

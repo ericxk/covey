@@ -18,21 +18,28 @@ next change of the setting takes it along again.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
+import time
 
 from covey.app import butler_harness
-from covey.app.binding import OPEN_FOR_THE_OWNER, switch_topic
+from covey.app.binding import (OPEN_FOR_THE_OWNER, active_task, clear_pending_switch, pending_switch_of,
+                               save_pending_switch, switch_receipt, switch_topic)
+from covey.cards.switch_form import UNCHANGED
 from covey.core import projects
 from covey.core.harness import backend_capabilities
+from covey.core.jobs import JOB_STOP_ACTION_KIND, topic_job_records
 from covey.core.locks import LOCK
 from covey.core.state import Unreadable, read_for_write, write_json
 from covey.core.store import directory_store
 from covey.core.text import cut
-from covey.core.topics import load_topic, topic_file
+from covey.core.topics import load_topic, remember_topic_message, topic_file
 
 # Said where a model cannot run a lead: on the 换配置 card, by the web page's switch, to the butler's topic_start.
 CANNOT_LEAD = "负责人只能用能接 Bridge 工具的 Harness（和管家能选的一样），它要用这些工具派话题，并在上面守住只读"
 OWN = projects.LEAD_OWN  # topic.json of a lead given its own Harness, model and budget (``keeps_own``).
+FORCE_SWITCH_WAIT = 3.0  # Seconds force_switch waits outside locks for a stopping lead turn to settle synchronously.
+FORCE_SWITCH_POLL = 0.15  # Poll interval while waiting for the stopping lead turn to exit.
 
 
 def can_lead(entry) -> bool:
@@ -151,6 +158,8 @@ def follow(topics, state_dir, record) -> str:
         return ""
     if not data.get("harness_id") or not isinstance(data.get("project"), dict):
         return ""  # Not bound yet (app/project/projects.py step_lead writes it).
+    if pending_switch_of(state, lead) is not None:
+        return "wait"  # Explicit owner switch pending; never overwrite it with butler follow.
     primary = butler_harness.configured(state, topics.apps)
     eff = butler_harness.effective(state, topics.apps)
     butler = {"harness": eff["harness"], "model": eff["model"], "effort": eff["effort"]} if eff else {}
@@ -212,3 +221,157 @@ def named(record) -> dict:
     """{project_id, name} of the project ``record`` as a 换配置 record keeps it (app/launch/harness_switch.py ``lead``): its words
     name the project."""
     return {"project_id": str(record.get("id") or ""), "name": cut(str(record.get("name") or ""), 30)}
+
+
+@dataclass(frozen=True)
+class SwitchPlan:
+    """Validated target binding for a lead force-switch request."""
+    harness: str
+    model: str
+    effort: str
+    work_mode: str = ""
+    key: str = ""
+    budget: str = ""
+    label: str = ""
+
+
+def put_off(env, app, ctx, chat) -> int:
+    """What would wake the topic of ``ctx`` later, taken back when stopped: automatic retries, policy fallback retries,
+    and 到点回来看; how many were cancelled. Never raises."""
+    from covey.app.panels import revisits
+    from covey.app.turns import auto_retry, policy_retry
+
+    topic, log = ctx.topic_id, getattr(getattr(env, "runtime", None), "log", None)
+    count = 0
+    try:
+        apps = getattr(getattr(env, "topics", None), "apps", None) or {}
+        jobs = topic_job_records(Path(ctx.state_dir), topic, chat_id=chat)
+    except Exception as exc:  # noqa: BLE001 - the stop itself is done; the retry's own checks stay
+        jobs = []
+        if log is not None:
+            log(f"stop of topic={topic[-8:]}: retries not read: {type(exc).__name__}")
+    for job in jobs:
+        owner_app = apps.get(job.get("backend")) or app
+        if auto_retry.pending(job):
+            try:
+                count += bool(auto_retry.cancel(owner_app, ctx, job, "stopped"))
+            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
+                if log is not None:
+                    log(f"stop of topic={topic[-8:]}: retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
+        if policy_retry.pending(job):
+            try:
+                count += bool(policy_retry.cancel(owner_app, ctx, job, "owner"))
+            except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
+                if log is not None:
+                    log(f"stop of topic={topic[-8:]}: policy retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
+    return count + bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))  # Never raises.
+
+
+def stop_lead_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
+    """Cancel every queued turn and request stop on running turns of a lead topic, outside record locks."""
+    from covey.app import runner_ipc
+
+    state = Path(ctx.state_dir)
+    put_off(env, app, ctx, chat)
+    topic_jobs = list(env.runtime.jobs.topic_jobs(ctx.topic_id, chat))
+    queued = [job for job in topic_jobs if not job.execution_started and not getattr(job, "cancelled_before_start", False)]
+    running = [job for job in topic_jobs if job.execution_started and not getattr(job, "cancelled_before_start", False)]
+    owner_id = env.runtime.access.owner_id()
+    for phase, jobs, queued_only in (("queued", queued, True), ("running", running, False)):
+        for job in jobs:
+            message = f"force-switch-{phase}-{op_id or 'lead'}-{job.job_id}"
+            remember_topic_message(state, ctx.topic_id, chat, message)
+            stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
+            action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": by}
+            click = {"chat_id": chat, "message_id": message, "event_id": f"force-switch-{op_id}-{job.job_id}",
+                     "operator_id": owner_id, "action_value": action}
+            if not queued_only and runner_ipc.forward_card_action(env.runtime, stop_ctx, click, action):
+                continue
+            app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, quiet=True, queued_only=queued_only)
+
+
+def force_switch(env, app, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web") -> tuple:
+    """Stop any running/queued turns of a project lead and switch it to ``plan``.
+
+    Persists ``pending_switch`` first so ProjectLoop cannot re-wake the lead while the old runner exits, cancels all
+    queued turns and stops the running turn outside locks, then briefly waits for exit. Returns ``("switched", pair)``
+    if completed inline or ``("pending", None)`` when deferred to ``after_job`` / ``ProjectLoop.tick``.
+    """
+    if not runs_lead(env.topics.apps.get(plan.harness)):
+        raise ValueError(CANNOT_LEAD)
+    state = Path(ctx.state_dir)
+    save_pending_switch(ctx, {
+        "harness_id": plan.harness,
+        "model": plan.model,
+        "effort": plan.effort,
+        "work_mode": plan.work_mode,
+        "key": plan.key,
+        "budget": plan.budget,
+        "label": plan.label or f"{plan.harness} · {plan.model or '默认模型'}",
+        "force": True,
+        "at": time.time(),
+        "op_id": str(op_id or ""),
+        "chat_id": str(chat or ""),
+        "by": str(by or "web"),
+    })
+    stop_lead_jobs(env, app, ctx, chat, str(op_id or ""), str(by or "web"))
+    deadline = time.monotonic() + FORCE_SWITCH_WAIT
+    while active_task(env.topics, state, ctx.topic_id) and time.monotonic() < deadline:
+        time.sleep(FORCE_SWITCH_POLL)
+    if not active_task(env.topics, state, ctx.topic_id):
+        switched = consume_pending(env, state, ctx.topic_id, chat, notify=False)
+        if switched is not None:
+            return "switched", switched
+    return "pending", None
+
+
+def consume_pending(env, state_dir, topic_id: str, chat: str = "", *, notify: bool = True):
+    """Apply a lead's ``pending_switch`` once its topic has no active task; returns ``(outgoing, incoming)`` or None."""
+    state = Path(state_dir)
+    pending = pending_switch_of(state, topic_id)
+    if pending is None or active_task(env.topics, state, topic_id):
+        return None
+    chat_id = str(chat or pending.get("chat_id") or "")
+    found = target(env.topics, state, topic_id, chat_id)
+    if found is None:
+        return None
+    app, ctx, topic, record = found
+    harness = str(pending.get("harness_id") or "")
+    model = str(pending.get("model") or "")
+    effort = str(pending.get("effort") or "")
+    work_mode = str(pending.get("work_mode") or "")
+    if not runs_lead(env.topics.apps.get(harness)):
+        clear_pending_switch(ctx)
+        env.runtime.log(f"pending switch dropped topic={topic_id[:12]}: {harness} cannot lead")
+        return None
+    form = {"harness_id": topic.get("harness_id"), "binding_revision": topic.get("binding_revision", 1), "job_id": None}
+    try:
+        switched = switch_topic(env.topics, ctx, chat_id, form, harness, model, effort, work_mode)
+    except ValueError as exc:
+        if str(exc) == UNCHANGED:
+            clear_pending_switch(ctx)
+        else:
+            env.runtime.log(f"pending switch waits topic={topic_id[:12]}: {cut(str(exc), 160)}")
+        return None
+    if pending.get("key"):
+        try:
+            from covey.app.launch import model_usage
+            model_usage.record(state, chat_id, str(pending["key"]), str(pending.get("budget") or ""), work_mode,
+                               "switch", form="force-" + str(pending.get("op_id") or int(time.time())))
+        except OSError as exc:
+            env.runtime.log(f"model usage save failed on pending switch: {type(exc).__name__}")
+    sync = getattr(env, "web_sync", None)
+    if sync is not None and callable(getattr(sync, "task_ended", None)):
+        try:
+            sync.task_ended(topic_id)
+        except Exception as exc:  # noqa: BLE001 - best-effort UI refresh
+            env.runtime.log(f"pending switch web sync failed: {type(exc).__name__}")
+    if notify:
+        try:
+            now_app = env.topics.apps.get(harness) or app
+            note = f"专项「{named(record)['name'] or '专项'}」" + switch_receipt(env.topics.apps, *switched, lead=True)
+            now_app.messenger.reply(ctx, chat_id, note, now_app.key("switch-pending", str(pending.get("op_id") or topic_id)),
+                                    voice=now_app.voice)
+        except Exception as exc:  # noqa: BLE001 - switch already applied
+            env.runtime.log(f"pending switch notice failed: {type(exc).__name__}")
+    return switched
