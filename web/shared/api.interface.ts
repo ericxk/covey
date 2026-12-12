@@ -4594,6 +4594,14 @@ export type ImCardTone =
   | 'default' | 'blue' | 'cyan' | 'green' | 'yellow' | 'orange'
   | 'red' | 'pink' | 'purple' | 'indigo' | 'grey';
 
+export type ImCardTextSize = 'xs' | 'sm' | 'md' | 'lg';
+export type ImCardSpacing = 'none' | 'tight' | 'normal';
+export type ImCardImageFit = 'cover' | 'contain';
+export type ImCardPanelIconPosition = 'left' | 'right' | 'inline';
+export type ImCardColumnsWrap = 'never' | 'narrow';
+export type ImCardActionStyle = 'default' | 'primary' | 'danger' | 'text' | 'primary_text' | 'danger_text';
+export type ImCardActionSize = 'xs' | 'sm' | 'md';
+
 export interface ImCardTagWire {
   text: string;
   tone?: ImCardTone;
@@ -4611,9 +4619,13 @@ export interface ImCardHeaderWire {
 export interface ImCardActionWire {
   label: string;
   kind?: 'button' | 'select' | 'input' | 'picker';
-  style?: 'default' | 'primary' | 'danger' | 'text';
+  style?: ImCardActionStyle;
+  size?: ImCardActionSize;
+  width?: 'auto' | 'fill';
   url?: string;
   disabled?: boolean;
+  placeholder?: string;
+  multiline?: boolean;
 }
 
 export interface ImCardFieldWire {
@@ -4623,12 +4635,13 @@ export interface ImCardFieldWire {
 
 export interface ImCardColumnWire {
   weight?: number;
-  /** v95：auto 按内容宽，weighted 按 weight 分，数字是像素（16..600）；不带的照 weight 分 */
+  /** v95/v96：auto 按内容宽，weighted 按 weight 分，数字是像素（8..600）；不带的照 weight 分 */
   width?: 'auto' | 'weighted' | number;
   /** v95：内容横向、竖向怎么放 */
   align?: 'left' | 'center' | 'right';
   valign?: 'top' | 'center' | 'bottom';
   tone?: ImCardTone;
+  padding?: ImCardSpacing;
   blocks: ImCardBlockWire[];
 }
 
@@ -4639,20 +4652,54 @@ export interface ImCardTableWire {
 }
 
 export type ImCardBlockWire =
-  | { type: 'markdown'; content: string }
+  | { type: 'markdown'; content: string; size?: ImCardTextSize }
   | { type: 'fields'; items: ImCardFieldWire[] }
-  | { type: 'columns'; columns: ImCardColumnWire[] }
-  | { type: 'panel'; title: string; expanded?: boolean; blocks: ImCardBlockWire[] }
+  | { type: 'columns'; columns: ImCardColumnWire[]; gap?: ImCardSpacing; wrap?: ImCardColumnsWrap; tone?: ImCardTone }
+  | {
+      type: 'panel';
+      title: string;
+      expanded?: boolean;
+      blocks: ImCardBlockWire[];
+      borderless?: boolean;
+      icon_position?: ImCardPanelIconPosition;
+      title_size?: ImCardTextSize;
+      title_tone?: ImCardTone;
+    }
   | { type: 'table'; table: ImCardTableWire }
-  | { type: 'divider' }
+  | { type: 'divider'; spacing?: 'tight' | 'normal' }
   | { type: 'note'; content: string }
-  | { type: 'image'; resource_key?: string; alt?: string; aspect_ratio?: number; image_id?: string }
+  | {
+      type: 'image';
+      resource_key?: string;
+      alt?: string;
+      aspect_ratio?: number;
+      image_id?: string;
+      width?: number;
+      height?: number;
+      fit?: ImCardImageFit;
+      radius?: number | 'full';
+      compact?: boolean;
+      preview?: boolean;
+      natural_width?: number;
+      natural_height?: number;
+    }
   | { type: 'file'; name: string; size_bytes?: number; summary?: string; resource_key?: string }
   | { type: 'actions'; items: ImCardActionWire[] }
   | { type: 'tags'; items: ImCardTagWire[] }
-  | { type: 'container'; tone?: ImCardTone; blocks: ImCardBlockWire[] }
-  /** v95：带颜色的文字和行内标签（富文本块同 rich_blocks，文字片段可带 tone、另有 tag 片段） */
-  | { type: 'rich'; blocks: ImRichBlockWire[] }
+  | {
+      type: 'container';
+      tone?: ImCardTone;
+      blocks: ImCardBlockWire[];
+      border?: boolean;
+      solid?: boolean;
+      padding?: ImCardSpacing;
+      radius?: number;
+      width?: 'auto' | 'fill';
+      height?: number;
+      url?: string;
+    }
+  /** v95/v96：带颜色的文字和行内标签（富文本块同 rich_blocks，文字片段可带 tone、另有 tag 片段） */
+  | { type: 'rich'; blocks: ImRichBlockWire[]; size?: ImCardTextSize }
   | { type: 'unsupported'; label: string };
 
 export interface ImCardWire {
@@ -4661,6 +4708,8 @@ export interface ImCardWire {
   needs_source_app?: boolean;
   streaming?: boolean;
   truncated?: boolean;
+  density?: 'compact' | 'normal';
+  header_url?: string;
 }
 
 export interface ImSummaryCardWire {
@@ -4696,8 +4745,8 @@ export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' |
 export type ImRichSpanWire =
   /** v95：tone 是这段字的颜色（ImCardTone 里除 default 的） */
   | { type: 'text'; text: string; marks?: ImRichTextMark[]; tone?: ImCardTone }
-  /** v95：行内的彩色小标签 */
-  | { type: 'tag'; text: string; tone?: ImCardTone }
+  /** v95/v96：行内的彩色小标签（solid=true 时实心彩底白字） */
+  | { type: 'tag'; text: string; tone?: ImCardTone; solid?: boolean }
   | { type: 'at'; id: string; name: string; is_all?: boolean }
   | { type: 'link'; text: string; href: string; doc_title?: string; doc_type?: string }
   | { type: 'emotion'; key: string; emoji: string; label: string; image_id?: string };

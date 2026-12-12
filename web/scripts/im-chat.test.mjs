@@ -1771,7 +1771,7 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
   assert.deepEqual(filteredFwd.map((a) => a.kind), ['file']);
   assert.equal(IM.filterRedundantAttachments(fwdAtts, { variant: 'link', title: '外链' }).length, 2);
 
-  // 3) Bug 4：卡片动作外链兼容 url/open_url/openUrl 且有合法外链时不置 disabled
+  // 3) 卡片动作外链兼容 url/open_url/openUrl，未标 disabled 时正常可点，显式 disabled:true 时保留禁用态
   const parsedCard = IM.parseImMessagesResult({
     messages: [
       {
@@ -1783,7 +1783,8 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
             {
               type: 'actions',
               items: [
-                { label: '查看详情', open_url: 'https://example.com/approve/1', style: 'primary', disabled: true },
+                { label: '查看详情', open_url: 'https://example.com/approve/1', style: 'primary' },
+                { label: '已过期外链', open_url: 'https://example.com/approve/old', style: 'default', disabled: true },
                 { label: '仅原应用回调', style: 'default', disabled: true },
               ],
             },
@@ -1797,9 +1798,11 @@ test('首批聊天区视觉改造、4 处前端缺陷修复与当前会话内搜
   assert.equal(actBlock?.type, 'actions');
   if (actBlock?.type === 'actions') {
     assert.equal(actBlock.items[0].url, 'https://example.com/approve/1');
-    assert.equal(Boolean(actBlock.items[0].disabled), false, '有合法外链的卡片按钮不得被误标为 disabled');
-    assert.equal(actBlock.items[1].url, undefined);
-    assert.equal(actBlock.items[1].disabled, true);
+    assert.equal(Boolean(actBlock.items[0].disabled), false, '未禁用的合法外链按钮应正常可点');
+    assert.equal(actBlock.items[1].url, 'https://example.com/approve/old');
+    assert.equal(actBlock.items[1].disabled, true, '带 url 但显式 disabled:true 的按钮须保留禁用状态');
+    assert.equal(actBlock.items[2].url, undefined);
+    assert.equal(actBlock.items[2].disabled, true);
   }
 
   // 4) 连续同人 5 分钟动态圆角分组标记（首/中/末/单条，引用或话题根打断）
@@ -3477,4 +3480,324 @@ test('三批协作联动、轻 Markdown、动态撤编时限、5 页签群资源
   assert.ok(topicPageSrc.includes('topic-outside-tag'), '外部直答话题页头须有轻标识');
   assert.ok(topicPageSrc.includes('readonly-stop-btn'), '外部直答话题只读底条须支持受控停止');
   assert.ok(topicPageSrc.includes("stopCtx.stopping ? stopCtx.stopLabel : '停止'"), '只读停止按钮空闲态须显示「停止」而非「正在停…」');
+});
+
+test('数据约定 v96 卡片中立排版字段、显式小图尺寸计算与 5 项前端缺陷修复守卫', () => {
+  // 1) v96 全量可选字段归一化与不安全链接拦截
+  const deepNested = {
+    type: 'container',
+    blocks: [
+      {
+        type: 'columns',
+        columns: [
+          {
+            blocks: [
+              {
+                type: 'panel',
+                title: '第 3 层',
+                blocks: [
+                  {
+                    type: 'container',
+                    blocks: [
+                      {
+                        type: 'panel',
+                        title: '第 5 层',
+                        blocks: [{ type: 'markdown', content: '深层内容保留' }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  const card = IM.normalizeImCard({
+    density: 'compact',
+    header_url: 'https://example.com/header',
+    header: { title: '审批通知', tone: 'orange', tags: [{ text: 'CN', tone: 'blue', solid: true }] },
+    blocks: [
+      {
+        type: 'container',
+        border: false,
+        padding: 'none',
+        url: 'https://example.com/profile',
+        blocks: [
+          {
+            type: 'columns',
+            gap: 'tight',
+            wrap: 'never',
+            tone: 'blue',
+            columns: [
+              {
+                width: 28,
+                align: 'left',
+                valign: 'center',
+                padding: 'none',
+                blocks: [
+                  {
+                    type: 'image',
+                    resource_key: 'rk_avatar',
+                    image_id: '0123456789abcdef',
+                    width: 28,
+                    height: 28,
+                    fit: 'cover',
+                    radius: 'full',
+                    compact: true,
+                    preview: false,
+                    natural_width: 256,
+                    natural_height: 256,
+                  },
+                ],
+              },
+              {
+                width: 'weighted',
+                weight: 1,
+                align: 'left',
+                valign: 'center',
+                padding: 'tight',
+                blocks: [
+                  {
+                    type: 'rich',
+                    size: 'sm',
+                    blocks: [
+                      {
+                        type: 'paragraph',
+                        spans: [
+                          { type: 'text', text: '负责人回复' },
+                          { type: 'tag', text: '在座', tone: 'green', solid: true },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'container',
+        tone: 'green',
+        border: false,
+        solid: true,
+        padding: 'tight',
+        radius: 8,
+        width: 'auto',
+        height: 28,
+        url: 'javascript:alert(1)',
+        blocks: [{ type: 'markdown', content: '**#42**', size: 'xs' }],
+      },
+      {
+        type: 'panel',
+        title: '你问 15:24 · 简要回顾',
+        borderless: true,
+        icon_position: 'inline',
+        title_size: 'xs',
+        title_tone: 'grey',
+        blocks: [{ type: 'markdown', content: '原始提问内容', size: 'sm' }],
+      },
+      { type: 'divider', spacing: 'tight' },
+      {
+        type: 'table',
+        table: {
+          columns: ['', '档位', '说明'],
+          rows: [['推荐', 'A 档', '默认方案']],
+        },
+      },
+      {
+        type: 'actions',
+        items: [
+          { kind: 'select', label: '选择选项', placeholder: '确认并屏蔽', width: 'fill', size: 'sm' },
+          { kind: 'input', label: '', placeholder: '填写补充说明', multiline: true, width: 'fill' },
+          { kind: 'button', label: '提交回答', style: 'primary', width: 'fill', size: 'md' },
+          { kind: 'button', label: '去看板', style: 'primary_text', size: 'xs', url: 'https://example.com/board', disabled: true },
+          { kind: 'button', label: '停止', style: 'danger_text', size: 'xs' },
+        ],
+      },
+      deepNested,
+    ],
+  });
+
+  assert.ok(card, 'v96 卡片应完整归一化');
+  assert.equal(card.density, 'compact');
+  assert.equal(card.headerUrl, 'https://example.com/header');
+
+  // 头部无框可点容器 + 列对齐沿用 v95 + 显式 28×28 头像字段
+  const hdrBox = card.blocks[0];
+  assert.equal(hdrBox.type, 'container');
+  if (hdrBox.type === 'container') {
+    assert.equal(hdrBox.border, false);
+    assert.equal(hdrBox.padding, 'none');
+    assert.equal(hdrBox.url, 'https://example.com/profile');
+    const cols = hdrBox.blocks[0];
+    assert.equal(cols.type, 'columns');
+    if (cols.type === 'columns') {
+      assert.equal(cols.gap, 'tight');
+      assert.equal(cols.wrap, 'never');
+      assert.equal(cols.tone, 'blue');
+      assert.equal(cols.columns[0].width, 28);
+      assert.equal(cols.columns[0].align, 'left');
+      assert.equal(cols.columns[0].valign, 'center');
+      assert.equal(cols.columns[0].padding, 'none');
+      assert.equal(cols.columns[1].padding, 'tight');
+      const img = cols.columns[0].blocks[0];
+      assert.equal(img.type, 'image');
+      if (img.type === 'image') {
+        assert.equal(img.width, 28);
+        assert.equal(img.height, 28);
+        assert.equal(img.fit, 'cover');
+        assert.equal(img.radius, 'full');
+        assert.equal(img.compact, true);
+        assert.equal(img.preview, false);
+        assert.equal(img.naturalWidth, 256);
+        assert.equal(img.naturalHeight, 256);
+      }
+      const rich = cols.columns[1].blocks[0];
+      assert.equal(rich.type, 'rich');
+      if (rich.type === 'rich') {
+        assert.equal(rich.size, 'sm');
+        const p = rich.blocks[0];
+        assert.equal(p.type, 'paragraph');
+        if (p.type === 'paragraph') {
+          const tagSpan = p.spans[1];
+          assert.equal(tagSpan.type, 'tag');
+          if (tagSpan.type === 'tag') assert.equal(tagSpan.solid, true);
+        }
+      }
+    }
+  }
+
+  // 实心胶囊容器 + 不安全 javascript: 链接剥离
+  const badgeBox = card.blocks[1];
+  assert.equal(badgeBox.type, 'container');
+  if (badgeBox.type === 'container') {
+    assert.equal(badgeBox.solid, true);
+    assert.equal(badgeBox.border, false);
+    assert.equal(badgeBox.padding, 'tight');
+    assert.equal(badgeBox.radius, 8);
+    assert.equal(badgeBox.width, 'auto');
+    assert.equal(badgeBox.height, 28);
+    assert.equal(badgeBox.url, undefined, 'container 的 javascript: 链接必须被剥离');
+    assert.equal(badgeBox.blocks[0].type, 'markdown');
+    if (badgeBox.blocks[0].type === 'markdown') assert.equal(badgeBox.blocks[0].size, 'xs');
+  }
+
+  // 无框行内箭头 panel + tight divider
+  const panel = card.blocks[2];
+  assert.equal(panel.type, 'panel');
+  if (panel.type === 'panel') {
+    assert.equal(panel.borderless, true);
+    assert.equal(panel.iconPosition, 'inline');
+    assert.equal(panel.titleSize, 'xs');
+    assert.equal(panel.titleTone, 'grey');
+  }
+  const div = card.blocks[3];
+  assert.equal(div.type, 'divider');
+  if (div.type === 'divider') assert.equal(div.spacing, 'tight');
+
+  // 空表头单元格不误删，防止列错位
+  const tbl = card.blocks[4];
+  assert.equal(tbl.type, 'table');
+  if (tbl.type === 'table') {
+    assert.deepEqual(tbl.table.columns, ['', '档位', '说明'], '空表头单元格须按原位保留');
+    assert.deepEqual(tbl.table.rows[0], ['推荐', 'A 档', '默认方案']);
+  }
+
+  // actions 新样式/尺寸/宽/表单控件 + 带 url 保留 disabled:true
+  const acts = card.blocks[5];
+  assert.equal(acts.type, 'actions');
+  if (acts.type === 'actions') {
+    assert.equal(acts.items.length, 5);
+    assert.equal(acts.items[0].kind, 'select');
+    assert.equal(acts.items[0].placeholder, '确认并屏蔽');
+    assert.equal(acts.items[0].width, 'fill');
+    assert.equal(acts.items[0].size, 'sm');
+    assert.equal(acts.items[1].kind, 'input');
+    assert.equal(acts.items[1].label, '填写补充说明', '空 label 的输入框应回退使用 placeholder');
+    assert.equal(acts.items[1].multiline, true);
+    assert.equal(acts.items[2].style, 'primary');
+    assert.equal(acts.items[2].width, 'fill');
+    assert.equal(acts.items[3].style, 'primary_text');
+    assert.equal(acts.items[3].size, 'xs');
+    assert.equal(acts.items[3].url, 'https://example.com/board');
+    assert.equal(acts.items[3].disabled, true);
+    assert.equal(acts.items[4].style, 'danger_text');
+  }
+
+  // 深度 5-6 层嵌套不被截断 + 8px 细列宽模板
+  const nested = card.blocks[6];
+  assert.equal(nested.type, 'container');
+  assert.equal(
+    IM.buildCardColumnsTemplate([
+      { width: 12, blocks: [] },
+      { width: 'auto', blocks: [] },
+      { weight: 2, blocks: [] },
+    ]),
+    'minmax(0, 12px) minmax(0, max-content) minmax(0, 2fr)',
+  );
+
+  // 2) computeChatImageBox：显式小图跳过 80×64 下限与 240×180 默认占位
+  assert.deepEqual(
+    IM.computeChatImageBox({ explicitWidth: 28, explicitHeight: 28, fit: 'cover' }),
+    { width: 28, height: 28, wide: false, contain: false, known: true },
+    '28×28 显式头像必须精确按 28×28 渲染，不得被拉成 80×64 或 240×180',
+  );
+  assert.deepEqual(
+    IM.computeChatImageBox({ explicitWidth: 120, w: 400, h: 200 }),
+    { width: 120, height: 60, wide: false, contain: false, known: true },
+    '仅传显式宽时按自然宽高比计算高，不受 64px 下限抬高',
+  );
+  assert.deepEqual(
+    IM.computeChatImageBox({ w: 32, h: 32, compact: true }),
+    { width: 32, height: 32, wide: false, contain: false, known: true },
+    'compact 小图无显式宽高时保留自然小尺寸',
+  );
+  assert.deepEqual(
+    IM.computeChatImageBox({ explicitWidth: 480, explicitHeight: 160, fit: 'contain' }),
+    { width: 480, height: 160, wide: true, contain: true, known: true },
+    '卡片内显式宽图允许超过 350px 聊天大图上限（上限 600px）',
+  );
+
+  // 3) 旧版 v95 / 无新字段向后兼容
+  const legacyCard = IM.normalizeImCard({
+    header: { title: '旧版卡片' },
+    blocks: [{ type: 'markdown', content: '兼容正文' }],
+  });
+  assert.ok(legacyCard);
+  assert.equal(legacyCard.density, undefined);
+  assert.equal(legacyCard.headerUrl, undefined);
+
+  // 4) 前端 5 项 Bug 修复与样式守卫
+  const cardSrc = readCv('ImCardView.tsx');
+  assert.ok(
+    cardSrc.includes('const headerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || null;'),
+    '卡头外链只能来自 card.headerUrl 或 header.openUrl，不得混入会话回退 openUrl',
+  );
+  assert.ok(cardSrc.includes('data-testid="im-card-act-select"'), 'select 控件须独立渲染为下拉外观');
+  assert.ok(cardSrc.includes('data-testid="im-card-act-input"'), 'input 控件须独立渲染为输入框外观');
+  assert.ok(cardSrc.includes('data-testid="im-card-box-link"'), '带 url 的 container 须渲染为可点击链接');
+
+  const chatSrc = readCv('ImChatApp.tsx');
+  assert.ok(chatSrc.includes('data-testid="im-card-img-box"'), '显式尺寸卡片图须走独立紧凑图容器');
+  assert.ok(chatSrc.includes('naturalWidth: blk.naturalWidth'), 'ImChatApp 须透传 naturalWidth 给卡片图');
+
+  const cssSrc = readCv('imChat.css');
+  assert.ok(cssSrc.includes('.im-card-md .mdans code::before'), '须清掉卡片回退 Markdown 行内代码字面反引号');
+  assert.ok(cssSrc.includes('.im-card-tag.is-solid'), '须补齐实心标签 .im-card-tag.is-solid 样式');
+  assert.ok(cssSrc.includes('.im-card-box.is-solid'), '须提供实心胶囊容器 .im-card-box.is-solid 样式');
+  assert.ok(cssSrc.includes('.im-card.is-compact .im-card-body'), '须支持 compact 卡片紧凑内边距与行距');
+  assert.ok(cssSrc.includes('.im-card-cols:not(.is-nowrap)'), '小屏仅折叠非 nowrap 分栏，保住头像/徽章/元信息行不塌陷');
+  assert.ok(cssSrc.includes('@container imcard (max-width: 340px)'), '窄栏须按卡片容器宽度保护按钮不竖向折字');
+  assert.ok(
+    cssSrc.includes('.cv a.im-card-box.is-link.is-solid') && cardSrc.includes('is-act-grid'),
+    '可点击实心容器须保持白字对比度，且仅纯多按钮分栏在窄屏折为两列网格',
+  );
+  assert.ok(
+    cssSrc.indexOf('.cv .im-card-act-ctrl.is-fill') > cssSrc.indexOf('.cv .im-card-act-ctrl.is-input {'),
+    'is-fill 规则须排在 .is-input 之后，防止单行满宽输入框被 flex-basis 220px 覆盖',
+  );
 });

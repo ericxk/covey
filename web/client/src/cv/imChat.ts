@@ -141,6 +141,15 @@ export type ImCardTone =
   | 'indigo'
   | 'grey';
 
+export type ImCardTextSize = 'xs' | 'sm' | 'md' | 'lg';
+export type ImCardSpacing = 'none' | 'tight' | 'normal';
+export type ImCardImageFit = 'cover' | 'contain';
+export type ImCardPanelIconPosition = 'left' | 'right' | 'inline';
+export type ImCardColumnsWrap = 'never' | 'narrow';
+export type ImCardActionStyle = 'default' | 'primary' | 'danger' | 'text' | 'primary_text' | 'danger_text';
+export type ImCardActionSize = 'xs' | 'sm' | 'md';
+export type ImCardDensity = 'compact' | 'normal';
+
 const CARD_TONES = new Set<string>([
   'default',
   'blue',
@@ -184,6 +193,7 @@ export interface ImCardColumn {
   align?: ImCardColumnAlign;
   valign?: ImCardColumnValign;
   tone?: ImCardTone;
+  padding?: ImCardSpacing;
   blocks: ImCardBlock[];
 }
 
@@ -196,25 +206,63 @@ export interface ImCardTable {
 export interface ImCardAction {
   kind: 'button' | 'select' | 'input' | 'picker';
   label: string;
-  style?: 'default' | 'primary' | 'danger' | 'text';
+  style?: ImCardActionStyle;
+  size?: ImCardActionSize;
+  width?: 'auto' | 'fill';
   url?: string | null;
   disabled?: boolean;
+  placeholder?: string;
+  multiline?: boolean;
 }
 
 export type ImCardBlock =
-  | { type: 'markdown'; content: string }
-  | { type: 'rich'; blocks: ImRichBlock[] }
-  | { type: 'divider' }
+  | { type: 'markdown'; content: string; size?: ImCardTextSize }
+  | { type: 'rich'; blocks: ImRichBlock[]; size?: ImCardTextSize }
+  | { type: 'divider'; spacing?: 'tight' | 'normal' }
   | { type: 'fields'; items: ImCardField[] }
-  | { type: 'columns'; columns: ImCardColumn[] }
-  | { type: 'panel'; title: string; expanded?: boolean; blocks: ImCardBlock[] }
+  | { type: 'columns'; columns: ImCardColumn[]; gap?: ImCardSpacing; wrap?: ImCardColumnsWrap; tone?: ImCardTone }
+  | {
+      type: 'panel';
+      title: string;
+      expanded?: boolean;
+      blocks: ImCardBlock[];
+      borderless?: boolean;
+      iconPosition?: ImCardPanelIconPosition;
+      titleSize?: ImCardTextSize;
+      titleTone?: ImCardTone;
+    }
   | { type: 'table'; table: ImCardTable }
-  | { type: 'image'; resourceKey?: string; alt?: string; aspectRatio?: number; knownImageId?: string }
+  | {
+      type: 'image';
+      resourceKey?: string;
+      alt?: string;
+      aspectRatio?: number;
+      knownImageId?: string;
+      width?: number;
+      height?: number;
+      fit?: ImCardImageFit;
+      radius?: number | 'full';
+      compact?: boolean;
+      preview?: boolean;
+      naturalWidth?: number;
+      naturalHeight?: number;
+    }
   | { type: 'file'; resourceKey?: string; name: string; sizeBytes?: number; summary?: string }
   | { type: 'note'; content: string }
   | { type: 'tags'; items: ImCardTag[] }
   | { type: 'actions'; items: ImCardAction[] }
-  | { type: 'container'; tone?: ImCardTone; blocks: ImCardBlock[] }
+  | {
+      type: 'container';
+      tone?: ImCardTone;
+      blocks: ImCardBlock[];
+      border?: boolean;
+      solid?: boolean;
+      padding?: ImCardSpacing;
+      radius?: number;
+      width?: 'auto' | 'fill';
+      height?: number;
+      url?: string;
+    }
   | { type: 'unsupported'; label: string };
 
 export interface ImCard {
@@ -223,6 +271,8 @@ export interface ImCard {
   truncated?: boolean;
   streaming?: boolean;
   needsSourceApp?: boolean;
+  density?: ImCardDensity;
+  headerUrl?: string | null;
 }
 
 export interface ImSummaryCard {
@@ -253,7 +303,7 @@ export type ImRichTextMark = 'bold' | 'italic' | 'underline' | 'strikethrough' |
 
 export type ImRichSpan =
   | { type: 'text'; text: string; marks?: ImRichTextMark[]; tone?: ImCardTone }
-  | { type: 'tag'; text: string; tone?: ImCardTone }
+  | { type: 'tag'; text: string; tone?: ImCardTone; solid?: boolean }
   | { type: 'at'; id: string; name: string; isAll?: boolean; isSelf?: boolean }
   | { type: 'link'; text: string; href: string; docTitle?: string; docType?: string }
   | { type: 'emotion'; key: string; emoji: string; label: string; knownImageId?: string };
@@ -641,6 +691,22 @@ function asTone(v: unknown): ImCardTone | undefined {
   return CARD_TONES.has(s) ? (s as ImCardTone) : undefined;
 }
 
+function asCardTextSize(v: unknown): ImCardTextSize | undefined {
+  const s: string = asStr(v).toLowerCase();
+  return s === 'xs' || s === 'sm' || s === 'md' || s === 'lg' ? s : undefined;
+}
+
+function asCardSpacing(v: unknown): ImCardSpacing | undefined {
+  const s: string = asStr(v).toLowerCase();
+  return s === 'none' || s === 'tight' || s === 'normal' ? s : undefined;
+}
+
+function asBoundedInt(v: unknown, min: number, max: number): number | undefined {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
+  const n: number = Math.round(v);
+  return n >= min && n <= max ? n : undefined;
+}
+
 function asMatchSource(v: unknown): 'local' | 'remote' | undefined {
   const s: string = asStr(v);
   return s === 'local' || s === 'remote' ? s : undefined;
@@ -660,7 +726,7 @@ function normalizeCardTags(raw: unknown): ImCardTag[] {
 }
 
 function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
-  if (!Array.isArray(raw) || depth > 4) return [];
+  if (!Array.isArray(raw) || depth > 6) return [];
   const out: ImCardBlock[] = [];
   for (const item of raw) {
     const o = asObj(item);
@@ -668,12 +734,16 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
     if (!kind) continue;
     if (kind === 'markdown') {
       const content: string = typeof o.content === 'string' ? o.content : '';
-      if (content.trim()) out.push({ type: 'markdown', content });
+      const size = asCardTextSize(o.size);
+      if (content.trim()) out.push({ type: 'markdown', content, ...(size ? { size } : {}) });
     } else if (kind === 'rich') {
       const blocks = normalizeRichBlocks(o.blocks);
-      if (blocks.length) out.push({ type: 'rich', blocks });
+      const size = asCardTextSize(o.size);
+      if (blocks.length) out.push({ type: 'rich', blocks, ...(size ? { size } : {}) });
     } else if (kind === 'divider') {
-      out.push({ type: 'divider' });
+      const rawSp: string = asStr(o.spacing).toLowerCase();
+      const spacing: 'tight' | 'normal' | undefined = rawSp === 'tight' || rawSp === 'normal' ? rawSp : undefined;
+      out.push({ type: 'divider', ...(spacing ? { spacing } : {}) });
     } else if (kind === 'fields') {
       const items: ImCardField[] = [];
       for (const fi of Array.isArray(o.items) ? o.items : []) {
@@ -695,8 +765,9 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
         let width: ImCardColumnWidth | undefined;
         if (rawW === 'auto' || rawW === 'weighted') {
           width = rawW;
-        } else if (typeof rawW === 'number' && Number.isFinite(rawW) && rawW >= 16 && rawW <= 600) {
-          width = Math.round(rawW);
+        } else {
+          const pxW = asBoundedInt(rawW, 8, 600);
+          if (pxW !== undefined) width = pxW;
         }
         const rawAlign = asStr(co.align);
         const align: ImCardColumnAlign | undefined =
@@ -705,6 +776,7 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
         const valign: ImCardColumnValign | undefined =
           rawValign === 'top' || rawValign === 'center' || rawValign === 'bottom' ? rawValign : undefined;
         const tone = asTone(co.tone);
+        const padding = asCardSpacing(co.padding);
         const blocks = normalizeCardBlocks(co.blocks, depth + 1);
         cols.push({
           ...(weight && weight > 0 ? { weight } : {}),
@@ -712,18 +784,47 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
           ...(align ? { align } : {}),
           ...(valign ? { valign } : {}),
           ...(tone ? { tone } : {}),
+          ...(padding ? { padding } : {}),
           blocks,
         });
       }
-      if (cols.length) out.push({ type: 'columns', columns: cols });
+      if (cols.length) {
+        const gap = asCardSpacing(o.gap);
+        const rawWrap: string = asStr(o.wrap).toLowerCase();
+        const wrap: ImCardColumnsWrap | undefined = rawWrap === 'never' || rawWrap === 'narrow' ? rawWrap : undefined;
+        const tone = asTone(o.tone);
+        out.push({
+          type: 'columns',
+          columns: cols,
+          ...(gap ? { gap } : {}),
+          ...(wrap ? { wrap } : {}),
+          ...(tone ? { tone } : {}),
+        });
+      }
     } else if (kind === 'panel') {
       const title: string = asStr(o.title) || '详情';
       const blocks = normalizeCardBlocks(o.blocks, depth + 1);
-      out.push({ type: 'panel', title, ...(o.expanded === true ? { expanded: true } : {}), blocks });
+      const rawIconPos: string = asStr(o.icon_position).toLowerCase();
+      const iconPosition: ImCardPanelIconPosition | undefined =
+        rawIconPos === 'left' || rawIconPos === 'right' || rawIconPos === 'inline' ? rawIconPos : undefined;
+      const titleSize = asCardTextSize(o.title_size);
+      const titleTone = asTone(o.title_tone);
+      out.push({
+        type: 'panel',
+        title,
+        ...(o.expanded === true ? { expanded: true } : {}),
+        ...(o.borderless === true ? { borderless: true } : {}),
+        ...(iconPosition ? { iconPosition } : {}),
+        ...(titleSize ? { titleSize } : {}),
+        ...(titleTone ? { titleTone } : {}),
+        blocks,
+      });
     } else if (kind === 'table') {
       const tbl = asObj(o.table);
       const rawCols = Array.isArray(tbl.columns) ? tbl.columns : [];
-      const columns: string[] = rawCols.map((c: unknown) => asStr(c)).filter(Boolean);
+      const columns: string[] = rawCols.map((c: unknown) =>
+        typeof c === 'string' ? c.trim() : c === undefined || c === null ? '' : String(c).trim(),
+      );
       if (!columns.length) continue;
       const rows: string[][] = [];
       for (const ri of Array.isArray(tbl.rows) ? tbl.rows : []) {
@@ -735,6 +836,7 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
           }),
         );
       }
+      if (!columns.some(Boolean) && !rows.length) continue;
       const pageSize = asNum(tbl.page_size);
       out.push({
         type: 'table',
@@ -749,12 +851,30 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
       const alt: string = asStr(o.alt);
       const aspectRatio = asNum(o.aspect_ratio);
       const knownImageId = asImageId(o.image_id);
+      const width = asBoundedInt(o.width, 12, 600);
+      const height = asBoundedInt(o.height, 12, 600);
+      const rawFit: string = asStr(o.fit).toLowerCase();
+      const fit: ImCardImageFit | undefined = rawFit === 'cover' || rawFit === 'contain' ? rawFit : undefined;
+      const radius: number | 'full' | undefined =
+        o.radius === 'full' ? 'full' : asBoundedInt(o.radius, 0, 32);
+      const compact: boolean = o.compact === true;
+      const preview: boolean | undefined = typeof o.preview === 'boolean' ? o.preview : undefined;
+      const naturalWidth = asBoundedInt(o.natural_width, 1, 8192);
+      const naturalHeight = asBoundedInt(o.natural_height, 1, 8192);
       out.push({
         type: 'image',
         ...(resourceKey ? { resourceKey } : {}),
         ...(alt ? { alt } : {}),
         ...(aspectRatio && aspectRatio > 0 ? { aspectRatio } : {}),
         ...(knownImageId ? { knownImageId } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+        ...(fit ? { fit } : {}),
+        ...(radius !== undefined ? { radius } : {}),
+        ...(compact ? { compact: true } : {}),
+        ...(preview !== undefined ? { preview } : {}),
+        ...(naturalWidth !== undefined ? { naturalWidth } : {}),
+        ...(naturalHeight !== undefined ? { naturalHeight } : {}),
       });
     } else if (kind === 'file') {
       const resourceKey: string = asStr(o.resource_key);
@@ -778,7 +898,8 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
       const items: ImCardAction[] = [];
       for (const ai of Array.isArray(o.items) ? o.items : []) {
         const ao = asObj(ai);
-        const label: string = asStr(ao.label);
+        const placeholder: string = asStr(ao.placeholder);
+        const label: string = asStr(ao.label) || placeholder;
         if (!label) continue;
         const rawKind: string = asStr(ao.kind);
         const actionKind: ImCardAction['kind'] =
@@ -787,9 +908,19 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
             : 'button';
         const rawStyle: string = asStr(ao.style);
         const style: ImCardAction['style'] =
-          rawStyle === 'primary' || rawStyle === 'danger' || rawStyle === 'default' || rawStyle === 'text'
+          rawStyle === 'primary'
+          || rawStyle === 'danger'
+          || rawStyle === 'default'
+          || rawStyle === 'text'
+          || rawStyle === 'primary_text'
+          || rawStyle === 'danger_text'
             ? rawStyle
             : undefined;
+        const rawSize: string = asStr(ao.size).toLowerCase();
+        const size: ImCardActionSize | undefined =
+          rawSize === 'xs' || rawSize === 'sm' || rawSize === 'md' ? rawSize : undefined;
+        const rawWidth: string = asStr(ao.width).toLowerCase();
+        const width: 'auto' | 'fill' | undefined = rawWidth === 'auto' || rawWidth === 'fill' ? rawWidth : undefined;
         const url = safeCardUrl(
           asStr(ao.url) || asStr(ao.href) || asStr(ao.open_url) || asStr(ao.openUrl) || asStr(ao.openURL),
         );
@@ -797,18 +928,37 @@ function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
           kind: actionKind,
           label,
           ...(style ? { style } : {}),
+          ...(size ? { size } : {}),
+          ...(width ? { width } : {}),
           ...(url ? { url } : {}),
-          ...(!url && ao.disabled === true ? { disabled: true } : {}),
+          ...(ao.disabled === true ? { disabled: true } : {}),
+          ...(placeholder ? { placeholder } : {}),
+          ...(ao.multiline === true ? { multiline: true } : {}),
         });
       }
       if (items.length) out.push({ type: 'actions', items });
     } else if (kind === 'container') {
       const tone = asTone(o.tone);
+      const border: boolean | undefined = typeof o.border === 'boolean' ? o.border : undefined;
+      const solid: boolean = o.solid === true;
+      const padding = asCardSpacing(o.padding);
+      const radius = asBoundedInt(o.radius, 0, 32);
+      const rawWidth: string = asStr(o.width).toLowerCase();
+      const width: 'auto' | 'fill' | undefined = rawWidth === 'auto' || rawWidth === 'fill' ? rawWidth : undefined;
+      const height = asBoundedInt(o.height, 16, 120);
+      const url = safeCardUrl(asStr(o.url));
       const blocks = normalizeCardBlocks(o.blocks, depth + 1);
       if (blocks.length) {
         out.push({
           type: 'container',
           ...(tone ? { tone } : {}),
+          ...(border !== undefined ? { border } : {}),
+          ...(solid ? { solid: true } : {}),
+          ...(padding ? { padding } : {}),
+          ...(radius !== undefined ? { radius } : {}),
+          ...(width ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+          ...(url ? { url } : {}),
           blocks,
         });
       }
@@ -841,12 +991,18 @@ export function normalizeImCard(raw: ImCardWire | unknown): ImCard | undefined {
       : undefined;
   const blocks = normalizeCardBlocks(o.blocks, 0);
   if (!header && !blocks.length) return undefined;
+  const rawDensity: string = asStr(o.density).toLowerCase();
+  const density: ImCardDensity | undefined =
+    rawDensity === 'compact' || rawDensity === 'normal' ? rawDensity : undefined;
+  const headerUrl = safeCardUrl(asStr(o.header_url));
   return {
     ...(header ? { header } : {}),
     blocks,
     ...(o.truncated === true ? { truncated: true } : {}),
     ...(o.streaming === true ? { streaming: true } : {}),
     ...(o.needs_source_app === true ? { needsSourceApp: true } : {}),
+    ...(density ? { density } : {}),
+    ...(headerUrl ? { headerUrl } : {}),
   };
 }
 
@@ -973,7 +1129,7 @@ function normalizeRichSpans(raw: unknown): ImRichSpan[] {
       const text: string = asStr(o.text);
       if (!text) continue;
       const tone = asTone(o.tone);
-      out.push({ type: 'tag', text, ...(tone ? { tone } : {}) });
+      out.push({ type: 'tag', text, ...(tone ? { tone } : {}), ...(o.solid === true ? { solid: true } : {}) });
     } else if (stype === 'at') {
       const name: string = asStr(o.name);
       if (!name) continue;
@@ -5468,6 +5624,8 @@ export interface ImImageBoxSpec {
 
 /**
  * 计算聊天单图的确定像素盒（落在 maxWidth × maxHeight 内）：
+ * - 传入卡片显式尺寸（explicitWidth / explicitHeight）时跳过聊天大图 80×64 下限与 240×180 占位，按声明尺寸渲染；
+ * - compact 模式下按自然尺寸直出且不强抬至 80×64；
  * - 已知原始宽高时按原比例等比缩放，避免 shrink-to-fit 容器内百分比宽塌成 2×2 或外框撑宽留白；
  * - 极窄超宽图给最小高度保护并切 contain 展示完整主体；
  * - 尺寸未知时给稳定骨架宽高，待加载解码后由自然尺寸刷新。
@@ -5479,14 +5637,43 @@ export function computeChatImageBox(input: {
   maxWidth?: number;
   maxHeight?: number;
   gone?: boolean;
+  explicitWidth?: number;
+  explicitHeight?: number;
+  fit?: ImCardImageFit;
+  compact?: boolean;
 }): ImImageBoxSpec {
   if (input.gone) {
     return { width: 160, height: 96, wide: false, contain: false, known: false };
   }
-  const maxW: number = Math.max(IM_BARE_IMAGE_MIN_W, Math.floor(input.maxWidth ?? IM_BARE_IMAGE_MAX_W));
-  const maxH: number = Math.max(IM_BARE_IMAGE_MIN_H, Math.floor(input.maxHeight ?? IM_BARE_IMAGE_MAX_H));
   const rawW: number = typeof input.w === 'number' && Number.isFinite(input.w) && input.w > 0 ? input.w : 0;
   const rawH: number = typeof input.h === 'number' && Number.isFinite(input.h) && input.h > 0 ? input.h : 0;
+  const ar: number = typeof input.aspectRatio === 'number' && Number.isFinite(input.aspectRatio) && input.aspectRatio > 0
+    ? input.aspectRatio
+    : 0;
+  const expW: number = typeof input.explicitWidth === 'number' && Number.isFinite(input.explicitWidth) && input.explicitWidth > 0
+    ? Math.round(input.explicitWidth)
+    : 0;
+  const expH: number = typeof input.explicitHeight === 'number' && Number.isFinite(input.explicitHeight) && input.explicitHeight > 0
+    ? Math.round(input.explicitHeight)
+    : 0;
+
+  if (expW > 0 || expH > 0) {
+    const capW: number = Math.max(12, Math.floor(input.maxWidth ?? 600));
+    const capH: number = Math.max(12, Math.floor(input.maxHeight ?? 600));
+    const natRatio: number = rawW > 0 && rawH > 0 ? rawW / rawH : ar;
+    let width: number = expW > 0 ? expW : natRatio > 0 ? Math.round(expH * natRatio) : expH;
+    let height: number = expH > 0 ? expH : natRatio > 0 ? Math.round(expW / natRatio) : expW;
+    const scale: number = Math.min(1, capW / Math.max(1, width), capH / Math.max(1, height));
+    width = Math.max(12, Math.round(width * scale));
+    height = Math.max(12, Math.round(height * scale));
+    const ratio: number = width / height;
+    const wide: boolean = ratio > 2.4;
+    const contain: boolean = input.fit === 'contain' ? true : input.fit === 'cover' ? false : wide;
+    return { width, height, wide, contain, known: true };
+  }
+
+  const maxW: number = Math.max(IM_BARE_IMAGE_MIN_W, Math.floor(input.maxWidth ?? IM_BARE_IMAGE_MAX_W));
+  const maxH: number = Math.max(IM_BARE_IMAGE_MIN_H, Math.floor(input.maxHeight ?? IM_BARE_IMAGE_MAX_H));
 
   if (rawW > 0 && rawH > 0) {
     const ratio: number = rawW / rawH;
@@ -5494,14 +5681,20 @@ export function computeChatImageBox(input: {
     const scale: number = Math.min(1, maxW / rawW, maxH / rawH);
     let width: number = Math.round(rawW * scale);
     let height: number = Math.round(rawH * scale);
-    let contain: boolean = wide;
+    if (input.compact) {
+      width = Math.max(12, Math.min(maxW, width));
+      height = Math.max(12, Math.min(maxH, height));
+      const contain: boolean = input.fit === 'contain' ? true : input.fit === 'cover' ? false : wide;
+      return { width, height, wide, contain, known: true };
+    }
+    let contain: boolean = input.fit === 'contain' ? true : input.fit === 'cover' ? false : wide;
     if (width < IM_BARE_IMAGE_MIN_W) {
       width = Math.min(maxW, IM_BARE_IMAGE_MIN_W);
-      if (rawW < IM_BARE_IMAGE_MIN_W) contain = true;
+      if (rawW < IM_BARE_IMAGE_MIN_W && input.fit !== 'cover') contain = true;
     }
     if (height < IM_BARE_IMAGE_MIN_H) {
       height = Math.min(maxH, IM_BARE_IMAGE_MIN_H);
-      contain = true;
+      if (input.fit !== 'cover') contain = true;
     }
     return {
       width: Math.max(IM_BARE_IMAGE_MIN_W, Math.min(maxW, width)),
@@ -5512,26 +5705,23 @@ export function computeChatImageBox(input: {
     };
   }
 
-  const ar: number = typeof input.aspectRatio === 'number' && Number.isFinite(input.aspectRatio) && input.aspectRatio > 0
-    ? input.aspectRatio
-    : 0;
   if (ar > 0) {
     const clamped: number = Math.max(0.55, Math.min(2.4, ar));
     if (clamped >= 1) {
       const width: number = Math.min(maxW, IM_BARE_IMAGE_FALLBACK_W);
       const height: number = Math.max(IM_BARE_IMAGE_MIN_H, Math.min(maxH, Math.round(width / clamped)));
-      return { width, height, wide: ar > 2.4, contain: ar > 2.4, known: false };
+      return { width, height, wide: ar > 2.4, contain: input.fit === 'contain' || ar > 2.4, known: false };
     }
     const height: number = Math.min(maxH, 220);
     const width: number = Math.max(IM_BARE_IMAGE_MIN_W, Math.min(maxW, Math.round(height * clamped)));
-    return { width, height, wide: false, contain: false, known: false };
+    return { width, height, wide: false, contain: input.fit === 'contain', known: false };
   }
 
   return {
     width: Math.min(maxW, IM_BARE_IMAGE_FALLBACK_W),
     height: Math.min(maxH, IM_BARE_IMAGE_FALLBACK_H),
     wide: false,
-    contain: false,
+    contain: input.fit === 'contain',
     known: false,
   };
 }
@@ -6503,7 +6693,7 @@ export function buildCardColumnsTemplate(columns: readonly ImCardColumn[]): stri
   return columns
     .map((col: ImCardColumn) => {
       if (col.width === 'auto') return 'minmax(0, max-content)';
-      if (typeof col.width === 'number' && Number.isFinite(col.width) && col.width >= 16 && col.width <= 600) {
+      if (typeof col.width === 'number' && Number.isFinite(col.width) && col.width >= 8 && col.width <= 600) {
         return `minmax(0, ${Math.round(col.width)}px)`;
       }
       const w = Math.max(1, Math.min(12, col.weight ?? 1));

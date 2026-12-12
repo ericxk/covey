@@ -187,6 +187,7 @@ import {
   type ImAssistParsed,
   type ImAttachment,
   type ImCardBlock,
+  type ImCardImageFit,
   type ImChatFilter,
   type ImChatSummary,
   type ImContact,
@@ -552,6 +553,17 @@ const ImPlainMessageBody: React.FC<{
   );
 });
 
+interface CardImageDisplaySpec {
+  width?: number;
+  height?: number;
+  fit?: ImCardImageFit;
+  radius?: number | 'full';
+  compact?: boolean;
+  preview?: boolean;
+  naturalWidth?: number;
+  naturalHeight?: number;
+}
+
 /** 聊天里的一张图：优先消费内联/缓存编号，双阶段视口优先级拉取，410/404 自动清映射回退重拉一次 */
 const ChatImage: React.FC<{
   cacheScope: string;
@@ -561,6 +573,7 @@ const ChatImage: React.FC<{
   aspectRatio?: number;
   sticker?: boolean;
   inMulti?: boolean;
+  cardImage?: CardImageDisplaySpec;
   fetchMedia: ImFetchMediaFn;
   bumpMediaPriority?: ImBumpMediaPriorityFn;
   recoverExpiredMedia?: ImRecoverMediaFn;
@@ -573,6 +586,7 @@ const ChatImage: React.FC<{
   aspectRatio,
   sticker,
   inMulti,
+  cardImage,
   fetchMedia,
   bumpMediaPriority,
   recoverExpiredMedia,
@@ -621,8 +635,24 @@ const ChatImage: React.FC<{
   useEffect(() => () => {
     if (hoverFullTimerRef.current !== null) window.clearTimeout(hoverFullTimerRef.current);
   }, []);
+  const hasExplicitCardSize: boolean = Boolean(
+    cardImage && (cardImage.width !== undefined || cardImage.height !== undefined),
+  );
+  const useCardImageView: boolean = Boolean(
+    cardImage
+    && (hasExplicitCardSize
+      || cardImage.compact
+      || cardImage.preview === false
+      || cardImage.radius !== undefined
+      || cardImage.fit !== undefined),
+  );
+  const skipHoverPrefetch: boolean = Boolean(
+    isSticker
+    || cardImage?.preview === false
+    || (hasExplicitCardSize && (cardImage?.width ?? 65) <= 64 && (cardImage?.height ?? 65) <= 64),
+  );
   const scheduleHoverFullPrefetch = useCallback((): void => {
-    if (isSticker || !image?.id) return;
+    if (skipHoverPrefetch || !image?.id) return;
     if (hoverFullTimerRef.current !== null) window.clearTimeout(hoverFullTimerRef.current);
     hoverFullTimerRef.current = window.setTimeout(() => {
       hoverFullTimerRef.current = null;
@@ -636,7 +666,7 @@ const ChatImage: React.FC<{
         prefetchImBlob(image.id, 'full', { mode: 'hover' });
       }
     }, 180);
-  }, [cacheScope, chatId, image?.id, isSticker, msgId, resourceKey]);
+  }, [cacheScope, chatId, image?.id, msgId, resourceKey, skipHoverPrefetch]);
   const cancelHoverFullPrefetch = useCallback((): void => {
     if (hoverFullTimerRef.current !== null) {
       window.clearTimeout(hoverFullTimerRef.current);
@@ -727,12 +757,26 @@ const ChatImage: React.FC<{
     });
   }, [cachedKey, chatId, effectiveBlobStatus, image?.id, msgId, recovering, resourceKey]);
 
+  const measuredHere = measured && measured.key === cachedKey ? measured : null;
+  const knownNatW: number | undefined = image?.w || att.width || cardImage?.naturalWidth || measuredHere?.w || undefined;
+  const knownNatH: number | undefined = image?.h || att.height || cardImage?.naturalHeight || measuredHere?.h || undefined;
+  const cardRadiusCss: string | undefined =
+    cardImage?.radius === 'full'
+      ? '50%'
+      : cardImage?.radius !== undefined
+        ? `${cardImage.radius}px`
+        : undefined;
+
   const box = isSticker
     ? { width: 104, height: 104, wide: false, contain: false, known: true }
     : computeChatImageBox({
-        w: image?.w || att.width || (measured && measured.key === cachedKey ? measured.w : undefined),
-        h: image?.h || att.height || (measured && measured.key === cachedKey ? measured.h : undefined),
+        w: knownNatW,
+        h: knownNatH,
         aspectRatio,
+        ...(cardImage?.width !== undefined ? { explicitWidth: cardImage.width } : {}),
+        ...(cardImage?.height !== undefined ? { explicitHeight: cardImage.height } : {}),
+        ...(cardImage?.fit ? { fit: cardImage.fit } : {}),
+        ...(cardImage?.compact ? { compact: true } : {}),
       });
 
   if (image && !blobInputChanged && blob.url) {
@@ -751,21 +795,84 @@ const ChatImage: React.FC<{
         </div>
       );
     }
-    const measuredHere = measured && measured.key === cachedKey ? measured : null;
-    const knownW: number | undefined = image.w || att.width || measuredHere?.w || undefined;
-    const knownH: number | undefined = image.h || att.height || measuredHere?.h || undefined;
+    const lightboxKey: string = resourceKey || (image.id ? `img:${image.id}` : '');
+    if (useCardImageView) {
+      const canPreview: boolean = cardImage?.preview !== false && Boolean(onOpenLightbox && lightboxKey);
+      const fitCls: string =
+        cardImage?.fit === 'cover'
+          ? 'is-cover'
+          : cardImage?.fit === 'contain'
+            ? 'is-contain'
+            : box.contain
+              ? 'is-contain'
+              : hasExplicitCardSize
+                ? 'is-cover'
+                : 'is-contain';
+      const frameStyle: React.CSSProperties = {
+        width: `${box.width}px`,
+        maxWidth: '100%',
+        aspectRatio: `${box.width} / ${box.height}`,
+        ...(cardRadiusCss ? { borderRadius: cardRadiusCss } : {}),
+      };
+      const imgEl = (
+        <img
+          src={blob.url}
+          alt={imgNote || ''}
+          className={`im-card-img ${fitCls}`}
+          loading="lazy"
+          decoding="async"
+          onLoad={
+            !(image.w && image.h) && !(cardImage?.width && cardImage?.height)
+              ? (e) => {
+                  const nw = e.currentTarget.naturalWidth;
+                  const nh = e.currentTarget.naturalHeight;
+                  if (nw > 0 && nh > 0) {
+                    setMeasured((prev) =>
+                      prev && prev.key === cachedKey && prev.w === nw && prev.h === nh
+                        ? prev
+                        : { key: cachedKey, w: nw, h: nh },
+                    );
+                  }
+                }
+              : undefined
+          }
+        />
+      );
+      return (
+        <div
+          className="im-card-img-box"
+          style={frameStyle}
+          data-testid="im-card-img-box"
+          onMouseEnter={canPreview ? scheduleHoverFullPrefetch : undefined}
+          onMouseLeave={canPreview ? cancelHoverFullPrefetch : undefined}
+        >
+          {canPreview ? (
+            <button
+              type="button"
+              className="im-card-img-btn"
+              aria-label={imgNote || '查看大图'}
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenLightbox?.(msgId, lightboxKey, image);
+              }}
+            >
+              {imgEl}
+            </button>
+          ) : (
+            <div className="im-card-img-frame">{imgEl}</div>
+          )}
+        </div>
+      );
+    }
     const item = {
       id: image.id,
       src: blob.url,
-      w: knownW,
-      h: knownH,
+      w: knownNatW,
+      h: knownNatH,
       kind: 'sent' as const,
       ...(imgNote ? { note: imgNote } : {}),
     };
-    const fixedBox = inMulti
-      ? undefined
-      : computeChatImageBox({ w: knownW, h: knownH, aspectRatio });
-    const lightboxKey: string = resourceKey || (image.id ? `img:${image.id}` : '');
+    const fixedBox = inMulti ? undefined : box;
     return (
       <div
         className="im-chat-img-wrap"
@@ -797,12 +904,22 @@ const ChatImage: React.FC<{
     || (!recovering && image && (effectiveBlobStatus === 'error' || (effectiveBlobStatus === 'expired' && recoveredIdRef.current === image.id))
       ? '图片暂未取到'
       : '');
+  const isMiniCardImg: boolean = Boolean(useCardImageView && box.width <= 64 && box.height <= 64);
   return (
-    <div ref={boxRef} className={isSticker ? 'im-att-img-wait is-sticker' : 'im-att-img-wait'} data-testid="im-att-image">
+    <div ref={boxRef} className={isSticker ? 'im-att-img-wait is-sticker' : useCardImageView ? 'im-att-img-wait is-card-img' : 'im-att-img-wait'} data-testid="im-att-image">
       {showErr ? (
         <button
           type="button"
-          className="im-att-retry"
+          className={isMiniCardImg ? 'im-att-retry is-mini' : 'im-att-retry'}
+          style={
+            isMiniCardImg
+              ? {
+                  width: `${box.width}px`,
+                  height: `${box.height}px`,
+                  ...(cardRadiusCss ? { borderRadius: cardRadiusCss } : {}),
+                }
+              : undefined
+          }
           onClick={(e) => {
             e.stopPropagation();
             if (image && resourceKey && latest.current.recoverExpiredMedia) {
@@ -826,14 +943,25 @@ const ChatImage: React.FC<{
               setRound((n: number) => n + 1);
             }
           }}
-          title="点一下再试"
+          title={`${showErr}，点一下再试`}
         >
-          <AttachmentCard att={att} note={`${showErr}，点一下再试`} />
+          {isMiniCardImg ? <ImageIcon aria-hidden="true" /> : <AttachmentCard att={att} note={`${showErr}，点一下再试`} />}
         </button>
       ) : (
         <div
-          className={isSticker ? 'im-att-img-skeleton is-sticker' : 'im-att-img-skeleton'}
-          style={{ width: `${box.width}px`, aspectRatio: `${box.width} / ${box.height}` }}
+          className={
+            isSticker
+              ? 'im-att-img-skeleton is-sticker'
+              : isMiniCardImg
+                ? 'im-att-img-skeleton is-mini'
+                : 'im-att-img-skeleton'
+          }
+          style={{
+            width: `${box.width}px`,
+            maxWidth: '100%',
+            aspectRatio: `${box.width} / ${box.height}`,
+            ...(cardRadiusCss ? { borderRadius: cardRadiusCss } : {}),
+          }}
           role="status"
           aria-label="图片加载中"
         >
@@ -861,7 +989,7 @@ function renderRichSpans(
     if (sp.type === 'tag') {
       const toneCls = sp.tone ? `tone-${sp.tone}` : 'tone-default';
       return (
-        <span key={idx} className={`im-card-tag short is-inline ${toneCls}`} data-testid="im-rich-tag">
+        <span key={idx} className={`im-card-tag short is-inline ${toneCls}${sp.solid ? ' is-solid' : ''}`} data-testid="im-rich-tag">
           {sp.text}
         </span>
       );
@@ -1954,10 +2082,20 @@ const ImMessageRow: React.FC<{
                             chatId={selectedChatId}
                             msgId={m.msgId}
                             aspectRatio={blk.aspectRatio}
+                            cardImage={{
+                              ...(blk.width !== undefined ? { width: blk.width } : {}),
+                              ...(blk.height !== undefined ? { height: blk.height } : {}),
+                              ...(blk.fit ? { fit: blk.fit } : {}),
+                              ...(blk.radius !== undefined ? { radius: blk.radius } : {}),
+                              ...(blk.compact ? { compact: true } : {}),
+                              ...(blk.preview !== undefined ? { preview: blk.preview } : {}),
+                              ...(blk.naturalWidth !== undefined ? { naturalWidth: blk.naturalWidth } : {}),
+                              ...(blk.naturalHeight !== undefined ? { naturalHeight: blk.naturalHeight } : {}),
+                            }}
                             fetchMedia={fetchMedia}
                             bumpMediaPriority={bumpMediaPriority}
                             recoverExpiredMedia={recoverExpiredMedia}
-                            onOpenLightbox={onOpenLightbox}
+                            onOpenLightbox={blk.preview === false ? undefined : onOpenLightbox}
                           />
                         ) : null
                     : undefined
@@ -5813,10 +5951,20 @@ export const ImChatApp: React.FC<{
                         chatId={im.selectedChatId}
                         msgId={m.msgId}
                         aspectRatio={blk.aspectRatio}
+                        cardImage={{
+                          ...(blk.width !== undefined ? { width: blk.width } : {}),
+                          ...(blk.height !== undefined ? { height: blk.height } : {}),
+                          ...(blk.fit ? { fit: blk.fit } : {}),
+                          ...(blk.radius !== undefined ? { radius: blk.radius } : {}),
+                          ...(blk.compact ? { compact: true } : {}),
+                          ...(blk.preview !== undefined ? { preview: blk.preview } : {}),
+                          ...(blk.naturalWidth !== undefined ? { naturalWidth: blk.naturalWidth } : {}),
+                          ...(blk.naturalHeight !== undefined ? { naturalHeight: blk.naturalHeight } : {}),
+                        }}
                         fetchMedia={im.fetchMedia}
                         bumpMediaPriority={im.bumpMediaPriority}
                         recoverExpiredMedia={im.recoverExpiredMedia}
-                        onOpenLightbox={lbOpen}
+                        onOpenLightbox={blk.preview === false ? undefined : lbOpen}
                       />
                     ) : null
                 : undefined

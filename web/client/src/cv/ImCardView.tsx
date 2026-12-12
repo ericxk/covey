@@ -165,7 +165,7 @@ function renderFallbackRichSpans(spans: readonly ImRichSpan[]): React.ReactNode 
   return spans.map((sp: ImRichSpan, idx: number) => {
     if (sp.type === 'tag') {
       return (
-        <span key={idx} className={`im-card-tag short is-inline ${toneClass(sp.tone)}`} data-testid="im-rich-tag">
+        <span key={idx} className={`im-card-tag short is-inline ${toneClass(sp.tone)}${sp.solid ? ' is-solid' : ''}`} data-testid="im-rich-tag">
           {sp.text}
         </span>
       );
@@ -277,26 +277,42 @@ const CardBlocks: React.FC<{
       switch (b.type) {
         case 'markdown':
           return (
-            <div key={idx} className="im-card-md">
+            <div key={idx} className={`im-card-md${b.size ? ` is-size-${b.size}` : ''}`}>
               <Md body={b.content} breaks />
             </div>
           );
         case 'rich':
           return (
-            <div key={idx} className="im-card-rich" data-testid="im-card-rich">
+            <div key={idx} className={`im-card-rich${b.size ? ` is-size-${b.size}` : ''}`} data-testid="im-card-rich">
               {ctx.renderRich ? ctx.renderRich(b.blocks) : <FallbackRichBlocks blocks={b.blocks} />}
             </div>
           );
         case 'divider':
-          return <hr key={idx} className="im-card-div" />;
+          return <hr key={idx} className={`im-card-div${b.spacing === 'tight' ? ' is-tight' : ''}`} />;
         case 'fields':
           return <CardFieldsBlock key={idx} items={b.items} />;
         case 'columns': {
           const tpl: string = buildCardColumnsTemplate(b.columns);
+          const isActGrid: boolean =
+            b.columns.length >= 3
+            && b.columns.every(
+              (col) =>
+                col.blocks.length > 0
+                && col.blocks.every((cb) => cb.type === 'actions' && cb.items.every((a) => a.kind === 'button')),
+            );
+          const colsCls: string = [
+            'im-card-cols',
+            b.gap ? `is-gap-${b.gap}` : '',
+            b.wrap === 'never' ? 'is-nowrap' : '',
+            isActGrid ? 'is-act-grid' : '',
+            b.tone && b.tone !== 'default' ? toneClass(b.tone) : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
           return (
             <div
               key={idx}
-              className="im-card-cols"
+              className={colsCls}
               data-testid="im-card-cols"
               style={{ ['--im-card-cols' as string]: tpl } as React.CSSProperties}
             >
@@ -306,6 +322,7 @@ const CardBlocks: React.FC<{
                   col.tone ? toneClass(col.tone) : '',
                   col.align ? `is-align-${col.align}` : '',
                   col.valign ? `is-valign-${col.valign}` : '',
+                  col.padding ? `is-pad-${col.padding}` : '',
                 ]
                   .filter(Boolean)
                   .join(' ');
@@ -318,33 +335,71 @@ const CardBlocks: React.FC<{
             </div>
           );
         }
-        case 'panel':
+        case 'panel': {
+          const iconPos = b.iconPosition ?? 'left';
+          const panelCls: string = [
+            'im-card-panel',
+            b.borderless ? 'is-borderless' : '',
+            `is-icon-${iconPos}`,
+            b.titleSize ? `is-title-${b.titleSize}` : '',
+            b.titleTone ? `is-title-tone-${b.titleTone}` : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
           return (
             <details
               key={idx}
-              className="im-card-panel"
+              className={panelCls}
               open={Boolean(b.expanded)}
               onClick={(e) => e.stopPropagation()}
             >
               <summary className="im-card-panel-sum">
-                <ChevronDown className="im-card-panel-chev" aria-hidden="true" />
+                {iconPos === 'left' ? <ChevronDown className="im-card-panel-chev" aria-hidden="true" /> : null}
                 <span className="im-card-panel-title-md">
                   <Md body={b.title} />
                 </span>
+                {iconPos !== 'left' ? <ChevronDown className="im-card-panel-chev" aria-hidden="true" /> : null}
               </summary>
               <div className="im-card-panel-body">
                 <CardBlocks blocks={b.blocks} ctx={ctx} />
               </div>
             </details>
           );
+        }
         case 'table':
           return <CardTableBlock key={idx} table={b.table} />;
         case 'image': {
           const customNode = ctx.renderImage ? ctx.renderImage(b) : null;
+          const isExplicitSmall: boolean = Boolean(
+            b.compact || b.width !== undefined || b.height !== undefined,
+          );
           if (customNode) {
             return (
-              <div key={idx} className="im-card-media" data-testid="im-card-media">
+              <div
+                key={idx}
+                className={`im-card-media${isExplicitSmall ? ' is-sized' : ''}`}
+                data-testid="im-card-media"
+              >
                 {customNode}
+              </div>
+            );
+          }
+          if (b.width !== undefined && b.height !== undefined && b.width <= 48 && b.height <= 48) {
+            const stubRadius: string | undefined =
+              b.radius === 'full' ? '50%' : b.radius !== undefined ? `${b.radius}px` : undefined;
+            return (
+              <div
+                key={idx}
+                className="im-card-media-stub is-mini"
+                style={{
+                  width: `${b.width}px`,
+                  height: `${b.height}px`,
+                  ...(stubRadius ? { borderRadius: stubRadius } : {}),
+                }}
+                data-testid="im-card-image-placeholder"
+                title={b.alt || '卡片图片（缺少预览资源）'}
+              >
+                <ImageIcon aria-hidden="true" />
               </div>
             );
           }
@@ -395,6 +450,41 @@ const CardBlocks: React.FC<{
             <div key={idx} className="im-card-acts" onClick={(e) => e.stopPropagation()}>
               {b.items.map((act: ImCardAction, aIdx) => {
                 const styleCls: string = act.style ? `is-${act.style}` : 'is-default';
+                const sizeCls: string = act.size ? ` is-size-${act.size}` : '';
+                const fillCls: string = act.width === 'fill' ? ' is-fill' : '';
+                if (act.kind === 'select' || act.kind === 'picker') {
+                  const displayText: string = act.placeholder || act.label;
+                  return (
+                    <div
+                      key={aIdx}
+                      className={`im-card-act-ctrl is-select${sizeCls}${fillCls}${act.disabled === true ? ' is-disabled' : ''}`}
+                      role="combobox"
+                      aria-expanded={false}
+                      aria-disabled="true"
+                      data-testid="im-card-act-select"
+                      title={act.disabled === true ? displayText : '该选项需在原应用中操作'}
+                    >
+                      <span className="im-card-act-ctrl-text">{displayText}</span>
+                      <ChevronDown className="im-card-act-ctrl-chev" aria-hidden="true" />
+                    </div>
+                  );
+                }
+                if (act.kind === 'input') {
+                  const displayText: string = act.placeholder || act.label;
+                  return (
+                    <div
+                      key={aIdx}
+                      className={`im-card-act-ctrl is-input${act.multiline ? ' is-multiline' : ''}${sizeCls}${fillCls}${act.disabled === true ? ' is-disabled' : ''}`}
+                      role="textbox"
+                      aria-readonly="true"
+                      aria-disabled="true"
+                      data-testid="im-card-act-input"
+                      title={act.disabled === true ? displayText : '该输入需在原应用中操作'}
+                    >
+                      <span className="im-card-act-ctrl-text">{displayText}</span>
+                    </div>
+                  );
+                }
                 if (act.url && act.disabled !== true) {
                   return (
                     <a
@@ -402,7 +492,7 @@ const CardBlocks: React.FC<{
                       href={act.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className={`im-card-act-btn is-link ${styleCls}`}
+                      className={`im-card-act-btn is-link ${styleCls}${sizeCls}${fillCls}`}
                       data-testid="im-card-act-link"
                     >
                       <span>{act.label}</span>
@@ -410,11 +500,12 @@ const CardBlocks: React.FC<{
                     </a>
                   );
                 }
+                const stateCls: string = act.disabled === true ? 'is-disabled' : 'is-readonly';
                 return (
                   <button
                     key={aIdx}
                     type="button"
-                    className={`im-card-act-btn is-disabled ${styleCls}`}
+                    className={`im-card-act-btn ${stateCls} ${styleCls}${sizeCls}${fillCls}`}
                     disabled
                     title={act.disabled === true ? act.label : '该交互需在原应用中操作'}
                   >
@@ -424,12 +515,48 @@ const CardBlocks: React.FC<{
               })}
             </div>
           );
-        case 'container':
+        case 'container': {
+          const boxCls: string = [
+            'im-card-box',
+            toneClass(b.tone),
+            b.border === false ? 'is-borderless' : '',
+            b.solid ? 'is-solid' : '',
+            b.padding ? `is-pad-${b.padding}` : '',
+            b.width ? `is-width-${b.width}` : '',
+            b.height !== undefined ? 'has-height' : '',
+            b.url ? 'is-link' : '',
+          ]
+            .filter(Boolean)
+            .join(' ');
+          const boxStyle: React.CSSProperties | undefined =
+            b.radius !== undefined || b.height !== undefined
+              ? {
+                  ...(b.radius !== undefined ? { borderRadius: `${b.radius}px` } : {}),
+                  ...(b.height !== undefined ? { minHeight: `${b.height}px` } : {}),
+                }
+              : undefined;
+          if (b.url) {
+            return (
+              <a
+                key={idx}
+                href={b.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={boxCls}
+                style={boxStyle}
+                data-testid="im-card-box-link"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <CardBlocks blocks={b.blocks} ctx={ctx} />
+              </a>
+            );
+          }
           return (
-            <div key={idx} className={`im-card-box ${toneClass(b.tone)}`}>
+            <div key={idx} className={boxCls} style={boxStyle}>
               <CardBlocks blocks={b.blocks} ctx={ctx} />
             </div>
           );
+        }
         case 'unsupported':
           return (
             <div key={idx} className="im-card-unsup">
@@ -452,18 +579,19 @@ export const ImCardView: React.FC<{
   renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
 }> = ({ card, openUrl, openExternalLabel, renderImage, renderFile, renderRich }) => {
   const hdr = card.header;
-  const linkUrl: string | null = hdr?.openUrl || openUrl || null;
+  const headerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || null;
+  const footerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || openUrl || null;
   const showSourceNote: boolean = shouldShowCardSourceAppNote(card);
   const hasFooter: boolean = Boolean(card.truncated || showSourceNote);
   return (
-    <div className="im-card" data-testid="im-card-view">
+    <div className={`im-card${card.density === 'compact' ? ' is-compact' : ''}`} data-testid="im-card-view">
       {hdr ? (
         <div className={`im-card-hdr ${toneClass(hdr.tone)}`}>
           <div className="im-card-hdr-main">
             <div className="im-card-hdr-row">
-              {linkUrl ? (
+              {headerLinkUrl ? (
                 <a
-                  href={linkUrl}
+                  href={headerLinkUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="im-card-title-link"
@@ -496,9 +624,9 @@ export const ImCardView: React.FC<{
           <span className="im-card-foot-note">
             {card.truncated ? '卡片内容较长，已截断部分内容' : '部分交互仅在原应用可用'}
           </span>
-          {linkUrl ? (
+          {footerLinkUrl ? (
             <a
-              href={linkUrl}
+              href={footerLinkUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="im-card-foot-link"
