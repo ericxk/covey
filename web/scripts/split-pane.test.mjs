@@ -2360,6 +2360,20 @@ test('满 12 普通签撤销关闭补记挤掉签并提示，且收口菜单文�
   const unnamedReopenToast = formatReopenEvictedToast([{ type: 'topic', key: fakeKey }], null, '⌥⇧T');
   assert.equal(unnamedReopenToast, '这一格满 12 张了，先收起了最早的一张，再按 ⌥⇧T 可以找回');
   assert.ok(!unnamedReopenToast.includes(fakeKey), '解析不到标题时绝不把 32 位 key 露给用户');
+  assert.equal(
+    formatReopenEvictedToast([{ type: 'new', key: 'new' }], reopenSnap, '⌥⇧T'),
+    '这一格满 12 张了，先收起了「新话题」',
+    '新话题签不进关闭历史，不得误提示再按快捷键可找回',
+  );
+  assert.equal(
+    formatReopenEvictedToast(
+      [{ type: 'browser', key: 'b1', title: '文档站', browser: { url: 'https://docs.example.com', controlMode: 'human' } }],
+      reopenSnap,
+      '⌥⇧T',
+    ),
+    '这一格满 12 张了，先收起了「文档站」',
+    '普通网页签不进关闭历史，不得误提示再按快捷键可找回',
+  );
 
   // 2. 文案、图标、无障碍、死代码与术语统一守卫
   const barSrc = read('cv/PaneTabBar.tsx');
