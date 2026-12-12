@@ -408,7 +408,7 @@ export function controlFromLiveDrive(drive: {
   return 'watching';
 }
 
-/** 识别两次轮询之间后台新出现的浏览器会话（用于右侧自动出预览签、不抢左侧对话焦点） */
+/** 识别两次轮询之间后台新出现的浏览器会话（仅在所属话题或专项负责人页正处于当前可见窗格时自动出预览签，不抢焦点） */
 export function diffNewBackgroundSessions(
   knownKeys: ReadonlySet<string>,
   sessions: readonly BrowserSession[],

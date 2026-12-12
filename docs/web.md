@@ -950,6 +950,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **看进度**：网页签开着又连不上直连通道时，每 30 秒发一次 `browser_op` 的 `watch`（续约 60 秒）。续约期间 Bridge 从常驻浏览器读这个页面的画面帧（页面不变不出帧），最快每 2 秒传一张最新的，同时最多 2 个话题；没人续约就一张也不传。传图走图片自己的令牌份额，一帧是一次 `/sync/image` 加一次条目推送。
 - **发件 `browser_op`**（要 `topic_key`、不带 `project_key`）：`payload.action` 是 `watch`（续约看进度）、`takeover`（接管）、`release`（交还，`note` 附言最多 500 字）、`answer`（回答一个请求：`request`，`decision` 是确认请求的 `approve`/`deny` 或接手请求的 `done`/`deny`，可带 `note`）、`input`（`events` 1 到 50 个：`click`、`move`、`down`、`up`、`wheel`、`key`、`keydown`、`keyup`、`text`（整段文字，一次最多 5000 字）、`cmd`（`selectAll`、`undo`、`redo`、`delete`）、`go`、`back`、`forward`、`reload`、`resize`；带 `takeover: true` 先接管）。坐标是页面的 CSS 像素。回执的 `message` 是“看进度中”“你接手了”“还给它了”“回答了”“送到了”；没接管就送输入、页面没了、常驻浏览器没在跑回 failed 并写原因。连续拖拽不支持。
 - **请人接手的链接**：飞书提醒里的“到网页签里处理”是 `<page_url>/topics/<话题>?tab=browser`（`cards/web_links.py` 的 `browser_url`），网页打开这个话题并切到它的网页签。
+- **自动弹出范围**：桌面端轮询 `/api/browser` 发现新会话时，只在当前可见窗格正显示该话题（`/topics/<话题>`）或其所属专项页且该会话对应专项负责人（`lead_topic_key`）时才自动在旁侧弹出预览签（不抢焦点）；看别的专项、别的话题、看板、全部动态、管家或设置页时不自动弹出，已开网页签照常原地刷新元数据，其余情形经侧栏小地球、话题顶栏、接手卡片或 `?tab=browser` 主动打开。
 
 ### 数据约定 v93：会话标记、音视频、资料卡、置顶免打扰与聊天区 AI 辅助
 

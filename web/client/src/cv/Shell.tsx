@@ -277,10 +277,15 @@ const KEEP_PHONE: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
 ];
 
-/** 零 DOM 网页签后台同步器：独立承载 /api/browser 轮询、后台新会话预览签与 ?tab=browser 直达，避免缩略帧每 2 秒触发整个 Shell 重画 */
-const BrowserShellSync: React.FC<{ desktop: boolean; viewportWidth: number }> = React.memo(function BrowserShellSync({
+/** 零 DOM 网页签后台同步器：独立承载 /api/browser 轮询、按当前可见页绑定的后台新会话预览签与 ?tab=browser 直达，避免缩略帧每 2 秒触发整个 Shell 重画 */
+const BrowserShellSync: React.FC<{
+  desktop: boolean;
+  viewportWidth: number;
+  snapRef: { readonly current: { readonly projects?: readonly { readonly key: string; readonly lead_topic_key?: string | null }[] } | undefined };
+}> = React.memo(function BrowserShellSync({
   desktop,
   viewportWidth,
+  snapRef,
 }) {
   const loc = useLocation();
   const navigate = useNavigate();
@@ -299,6 +304,7 @@ const BrowserShellSync: React.FC<{ desktop: boolean; viewportWidth: number }> = 
       if (s.topic_key) knownBrowserKeysRef.current.add(s.topic_key);
     }
     if (!desktop || !fresh.length) return;
+    const projects = snapRef.current?.projects;
     for (const s of fresh) {
       openBackgroundBrowserPreview(
         makeWorkTab('browser', s.topic_key, {
@@ -311,10 +317,10 @@ const BrowserShellSync: React.FC<{ desktop: boolean; viewportWidth: number }> = 
             control: s.control,
           },
         }),
-        viewportWidth,
+        { viewportWidth, pathname: loc.pathname, projects },
       );
     }
-  }, [desktop, browserSessions, viewportWidth]);
+  }, [desktop, browserSessions, viewportWidth, loc.pathname, snapRef]);
 
   useEffect(() => {
     if (!hasBrowserTabQuery(loc.search)) return;
@@ -929,7 +935,7 @@ const Shell: React.FC = () => {
       <ProjectAvatarPicker />
       <AvatarLightbox />
       <QuickSwitch />
-      <BrowserShellSync desktop={desktop} viewportWidth={viewportWidth} />
+      <BrowserShellSync desktop={desktop} viewportWidth={viewportWidth} snapRef={snapDataRef} />
       {desktop ? <SplitDragGhost /> : null}
       {desktop ? null : <PhoneActionSheet />}
       <Toaster />

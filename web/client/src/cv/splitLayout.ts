@@ -921,17 +921,60 @@ export function patchBrowserTabMetaPure(
   return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
 }
 
+export interface BrowserPreviewBindOpts {
+  viewportWidth?: number;
+  /** 当前顶层路由路径；若提供且不在可分屏工作区（如设置页 /settings/...），不自动新开预览签 */
+  pathname?: string;
+  /** 快照里的专项列表，用于把可见专项页绑定到该专项负责人的 topic_key */
+  projects?: readonly { readonly key: string; readonly lead_topic_key?: string | null }[];
+}
+
+/**
+ * 查找当前桌面可见窗格中与浏览器会话 topicKey 绑定的窗格：
+ * - 非可分屏顶层路由（如设置页、搜索页）返回 null；
+ * - 可见窗格正在看 /topics/<topicKey> 时命中；
+ * - 可见窗格正在看某专项页（含子视图）且该专项负责人 lead_topic_key 正是 topicKey 时命中；
+ * - 看板、全部动态、管家、新话题、别的话题、别的专项（含其子话题）或非激活背景标签均不命中。
+ */
+export function findVisibleBrowserOwnerPane(
+  state: PaneLayoutStateV2,
+  topicKey: string,
+  opts: BrowserPreviewBindOpts = {},
+): PaneSlot | null {
+  const cleanKey: string = topicKey.trim();
+  if (!cleanKey) return null;
+  if (opts.pathname !== undefined && (isSettingsPath(opts.pathname) || !isSplittableRoute(opts.pathname))) {
+    return null;
+  }
+  const vpW: number = opts.viewportWidth ?? 1440;
+  const visible: PaneSlot[] = visiblePanesOf(state, vpW);
+  for (const pane of visible) {
+    if (pane.target.kind === 'topic' && pane.target.key === cleanKey) {
+      return pane;
+    }
+    if (pane.target.kind === 'project' && opts.projects?.length) {
+      const projKey: string = pane.target.key;
+      const proj = opts.projects.find((p) => p.key === projKey);
+      if (proj?.lead_topic_key && proj.lead_topic_key === cleanKey) {
+        return pane;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * 话题首次打开网页时在后台放一张斜体预览签（绝不抢当前聚焦窗格的焦点与键盘输入）：
- * - 已打开该网页签：仅原地刷新元数据，不动激活签与焦点；
- * - 已分屏：优先放到已有网页签的非聚焦分组（或旁侧分组）并切换该侧激活签，焦点牢牢留在原分组；
- * - 单屏且够宽（>=880px）且当前非空看板：在右侧劈出新格挂载预览签，焦点仍留在左侧对话格；
- * - 单屏偏窄或空看板：挂进当前分组标签栏末尾为后台预览签，不切离当前页面。
+ * - 已打开该网页签：始终原地刷新元数据，不动激活签与焦点；
+ * - 未打开：仅当会话所属 topic_key 正处于当前桌面可见窗格（话题页或该专项负责人对应的专项页）时才打开，否则原样返回；
+ * - 已分屏：优先放到既非聚焦也非所属窗格的旁侧窗格（否则非聚焦窗格）并切换该侧激活签，焦点牢牢留在原分组；
+ * - 单屏且够宽（>=880px）：在右侧劈出新格挂载预览签，焦点仍留在左侧对话格；
+ * - 单屏偏窄或单格临时最大化：挂进可见所属窗格标签栏末尾为后台预览签，不切离当前页面。
  */
 export function openBackgroundBrowserPreviewPure(
   state: PaneLayoutStateV2,
   tab: WorkTab,
-  opts: { viewportWidth?: number } = {},
+  opts: BrowserPreviewBindOpts = {},
 ): PaneLayoutStateV2 {
   if (tab.type !== 'browser') return state;
   const id: string = tabId(tab);
@@ -939,6 +982,12 @@ export function openBackgroundBrowserPreviewPure(
   if (existing) {
     return patchBrowserTabMetaPure(state, tab.key, { title: tab.title, browser: tab.browser });
   }
+  const boundKey: string = tab.browser?.boundTopicKey || tab.key;
+  const owner: PaneSlot | null = findVisibleBrowserOwnerPane(state, boundKey, opts);
+  if (!owner) return state;
+
+  const vpW: number = opts.viewportWidth ?? 1440;
+  const view: 'single' | 'split' | 'maximized' = paneViewOf(state, vpW);
   const leaves: PaneLeaf[] = leavesOf(state.root);
   const focused: PaneLeaf = focusedLeafOf(state);
   const entry: WorkTab = makeWorkTab('browser', tab.key, {
@@ -947,34 +996,41 @@ export function openBackgroundBrowserPreviewPure(
     route: tab.route,
     browser: tab.browser,
   });
-  if (leaves.length > 1) {
+  if (view === 'split') {
     const nonFocused: PaneLeaf[] = leaves.filter((l: PaneLeaf) => l.id !== focused.id);
-    const dest: PaneLeaf = nonFocused.find((l: PaneLeaf) => l.tabs.some((t: WorkTab) => t.type === 'browser'))
-      ?? (besideGroupId(state) ? findLeaf(state.root, besideGroupId(state) as string) : undefined)
-      ?? nonFocused[0];
-    const destPreviewNeedHuman: boolean = dest.tabs.some(
-      (t: WorkTab) => Boolean(t.preview) && t.type === 'browser' && t.browser?.control === 'need_human',
+    const nonOwner: PaneLeaf[] = nonFocused.filter((l: PaneLeaf) => l.id !== owner.id);
+    const pool: PaneLeaf[] = nonOwner.length > 0 ? nonOwner : nonFocused;
+    const besideId: string | null = besideGroupId(state);
+    const beside: PaneLeaf | undefined = besideId ? pool.find((l: PaneLeaf) => l.id === besideId) : undefined;
+    const dest: PaneLeaf = pool.find((l: PaneLeaf) => l.tabs.some((t: WorkTab) => t.type === 'browser'))
+      ?? beside
+      ?? pool[0];
+    const destKeepPreview: boolean = dest.tabs.some(
+      (t: WorkTab) => Boolean(t.preview) && (
+        (t.type === 'browser' && t.browser?.control === 'need_human')
+        || (dest.id === owner.id && tabId(t) === dest.activeTabId)
+      ),
     );
-    const rawDest: WorkTab[] = destPreviewNeedHuman ? [...dest.tabs, entry] : openPreviewTab(dest.tabs, entry);
+    const rawDest: WorkTab[] = destKeepPreview ? [...dest.tabs, entry] : openPreviewTab(dest.tabs, entry);
     const listed: WorkTab[] = capTabs(rawDest, id);
     const root: PaneNode = replaceLeaf(state.root, dest.id, { ...dest, tabs: listed, activeTabId: id });
     return settle(state, root, { focusedGroupId: focused.id });
   }
-  const vpW: number = opts.viewportWidth ?? 1440;
-  if (vpW >= MIN_SPLIT_VIEWPORT_W && focused.tabs.length > 0 && canSplitTo(state, entry, focused.id)) {
+  if (leaves.length === 1 && vpW >= MIN_SPLIT_VIEWPORT_W && focused.tabs.length > 0 && canSplitTo(state, entry, focused.id)) {
     const fresh: PaneLeaf = { type: 'leaf', id: freshId('g', state.root), tabs: [entry], activeTabId: id };
     const root: PaneNode = splitLeafAt(state.root, focused.id, 'right', fresh, freshId('s', state.root));
     return settle(state, root, { focusedGroupId: focused.id, maximizedGroupId: null });
   }
-  // 窄桌面单组模式：当前激活签本身也是预览签时改为追加而非原地替换，防止 activeTabId 悬空或把用户正在看的页顶掉
-  const activeIsPreview: boolean = focused.tabs.some(
-    (t: WorkTab) => tabId(t) === focused.activeTabId && Boolean(t.preview),
+  // 窄桌面单组模式或单格临时最大化：当前激活签本身也是预览签时改为追加而非原地替换，防止 activeTabId 悬空或把用户正在看的页顶掉
+  const host: PaneLeaf = findLeaf(state.root, owner.id) ?? focused;
+  const activeIsPreview: boolean = host.tabs.some(
+    (t: WorkTab) => tabId(t) === host.activeTabId && Boolean(t.preview),
   );
   const rawListed: WorkTab[] = activeIsPreview
-    ? [...focused.tabs, entry]
-    : openPreviewTab(focused.tabs, entry);
-  const listed: WorkTab[] = capTabs(rawListed, focused.activeTabId);
-  const root: PaneNode = replaceLeaf(state.root, focused.id, { ...focused, tabs: listed });
+    ? [...host.tabs, entry]
+    : openPreviewTab(host.tabs, entry);
+  const listed: WorkTab[] = capTabs(rawListed, host.activeTabId);
+  const root: PaneNode = replaceLeaf(state.root, host.id, { ...host, tabs: listed });
   return settle(state, root, { focusedGroupId: focused.id });
 }
 
@@ -1948,9 +2004,15 @@ export function patchBrowserTabMeta(key: string, patch: { title?: string; browse
   return commit(patchBrowserTabMetaPure(paneState, key, patch));
 }
 
-/** 话题首次打开网页时在旁侧/后台挂一张预览签，绝不抢当前焦点 */
-export function openBackgroundBrowserPreview(tab: WorkTab, viewportWidth?: number): PaneLayoutStateV2 {
-  return commit(openBackgroundBrowserPreviewPure(paneState, tab, { viewportWidth: viewportWidth ?? viewportMetrics.viewportWidth }), 'docs');
+/** 话题首次打开网页时仅在所属页面正可见于当前窗格（或网页签已打开待刷新元数据）时更新布局，绝不抢当前焦点 */
+export function openBackgroundBrowserPreview(tab: WorkTab, opts: BrowserPreviewBindOpts = {}): PaneLayoutStateV2 {
+  return commit(
+    openBackgroundBrowserPreviewPure(paneState, tab, {
+      ...opts,
+      viewportWidth: opts.viewportWidth ?? viewportMetrics.viewportWidth,
+    }),
+    'docs',
+  );
 }
 
 /** 点击侧栏小地球 / 接手卡片 / ?tab=browser 时在右侧打开或聚焦网页签 */

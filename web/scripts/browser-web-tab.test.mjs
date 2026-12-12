@@ -169,7 +169,12 @@ test('browserModel：令牌选取、Esc 接管守卫、交给话题格式与后�
   assert.deepEqual(fresh.map((s) => s.topic_key), ['t2']);
 });
 
-test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小地球右侧打开与失效绑定剪枝', () => {
+test('workTabs & splitLayout：后台预览签按当前可见页绑定、绝不抢左格焦点、点击小地球右侧打开与失效绑定剪枝', () => {
+  const projects = [
+    { key: 'p-alpha', lead_topic_key: 'lead-alpha' },
+    { key: 'p-beta', lead_topic_key: 'lead-beta' },
+  ];
+
   // 1. 后台新网页会话：单屏 1440px 正在看话题 t1 -> 右侧劈出预览签，焦点牢牢留在左侧 g1！
   const t1 = WT.makeWorkTab('topic', 't1', { title: '主话题' });
   const s0 = SL.createInitialPaneLayout(t1);
@@ -178,40 +183,67 @@ test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小�
     title: '文档页',
     browser: { url: 'https://docs.example/a', controlMode: 'cua', boundTopicKey: 't1', control: 'agent', connTier: 'live' },
   });
-  const s1 = SL.openBackgroundBrowserPreviewPure(s0, bt1, { viewportWidth: 1440 });
-  assert.equal(SL.leavesOf(s1.root).length, 2, '宽屏单格下应自动在右侧开出网页预览格');
+  const s1 = SL.openBackgroundBrowserPreviewPure(s0, bt1, { viewportWidth: 1440, pathname: '/topics/t1', projects });
+  assert.equal(SL.leavesOf(s1.root).length, 2, '宽屏单格看所属话题时应自动在右侧开出网页预览格');
   assert.equal(s1.focusedGroupId, 'g1', '后台网页预览签绝不能抢左侧对话焦点');
   const rightLeaf = SL.leavesOf(s1.root).find((l) => l.id !== 'g1');
   assert.ok(rightLeaf);
   assert.equal(rightLeaf.activeTabId, 'browser:t1');
   assert.equal(rightLeaf.tabs[0].preview, true);
 
-  // 2. 多格已有网页签时，第二个后台网页签复用右侧预览位，焦点仍在左侧 g1
-  const bt2 = WT.makeWorkTab('browser', 't2', {
+  // 2. 多格已有网页签时：无关话题不得抢占右侧预览位；可见话题自身新开会话才复用右侧预览位且不抢左侧焦点
+  const btUnrelated = WT.makeWorkTab('browser', 't2', {
     preview: true,
     title: '审批页',
     browser: { url: 'https://approve.example', controlMode: 'cua', boundTopicKey: 't2', control: 'agent' },
   });
-  const s2 = SL.openBackgroundBrowserPreviewPure(s1, bt2, { viewportWidth: 1440 });
-  assert.equal(SL.leavesOf(s2.root).length, 2);
-  assert.equal(s2.focusedGroupId, 'g1', '替换右侧后台预览签也不抢左侧焦点');
-  const right2 = SL.leavesOf(s2.root).find((l) => l.id !== 'g1');
-  assert.equal(right2.activeTabId, 'browser:t2');
+  const sBlockedMulti = SL.openBackgroundBrowserPreviewPure(s1, btUnrelated, { viewportWidth: 1440, pathname: '/topics/t1', projects });
+  assert.equal(sBlockedMulti, s1, '已分屏时无关话题开浏览器绝不得抢占旁格切换激活签');
 
-  // 3. 窄桌面 (<880px)：后台预览签静默加入当前组标签栏但不切走当前激活签（含当前签本身也是预览签的场景）
-  const sNarrow = SL.openBackgroundBrowserPreviewPure(s0, bt1, { viewportWidth: 800 });
+  const sTwoPaneOldBrowser = SL.splitTabPure(
+    s0,
+    WT.makeWorkTab('browser', 't-old', {
+      preview: true,
+      title: '旧网页',
+      browser: { url: 'https://old.example', controlMode: 'human', boundTopicKey: 't-old', control: 'watching' },
+    }),
+    'g1',
+    'right',
+  );
+  const sFocusLeft = SL.focusGroupPure(sTwoPaneOldBrowser, 'g1');
+  const sReusedRight = SL.openBackgroundBrowserPreviewPure(sFocusLeft, bt1, { viewportWidth: 1440, pathname: '/topics/t1', projects });
+  assert.equal(SL.leavesOf(sReusedRight.root).length, 2);
+  assert.equal(sReusedRight.focusedGroupId, 'g1', '复用右侧后台预览签也不抢左侧焦点');
+  const right2 = SL.leavesOf(sReusedRight.root).find((l) => l.id !== 'g1');
+  assert.equal(right2.activeTabId, 'browser:t1');
+
+  // 3. 窄桌面 (<880px)：仅当前可见所属话题的后台预览签静默加入当前组标签栏但不切走当前激活签（含当前签本身也是预览签的场景）
+  const sNarrow = SL.openBackgroundBrowserPreviewPure(s0, bt1, { viewportWidth: 800, pathname: '/topics/t1', projects });
   assert.equal(SL.leavesOf(sNarrow.root).length, 1);
   assert.equal(SL.leavesOf(sNarrow.root)[0].activeTabId, 'topic:t1');
   assert.equal(SL.leavesOf(sNarrow.root)[0].tabs.some((x) => WT.tabId(x) === 'browser:t1' && x.preview), true);
 
-  const previewTopic = WT.makeWorkTab('topic', 'c'.repeat(32), { preview: true, title: '当前预览话题' });
+  const previewTopicKey = 'c'.repeat(32);
+  const previewTopic = WT.makeWorkTab('topic', previewTopicKey, { preview: true, title: '当前预览话题' });
   const sNarrowPreview0 = SL.createInitialPaneLayout(previewTopic);
-  const btBg = WT.makeWorkTab('browser', 'b'.repeat(32), { title: '线上看板告警' });
-  const sNarrowPreview1 = SL.openBackgroundBrowserPreviewPure(sNarrowPreview0, btBg, { viewportWidth: 860 });
+  const btOwnPreview = WT.makeWorkTab('browser', previewTopicKey, { title: '线上看板告警' });
+  const sNarrowPreview1 = SL.openBackgroundBrowserPreviewPure(sNarrowPreview0, btOwnPreview, {
+    viewportWidth: 860,
+    pathname: `/topics/${previewTopicKey}`,
+    projects,
+  });
   const narrowLeaf = SL.leavesOf(sNarrowPreview1.root)[0];
   assert.equal(narrowLeaf.activeTabId, WT.tabId(previewTopic), '窄桌面后台新网页绝不能把当前激活的预览签顶掉');
   assert.equal(narrowLeaf.tabs.some((x) => WT.tabId(x) === narrowLeaf.activeTabId), true, 'activeTabId 绝不能悬空');
-  assert.equal(narrowLeaf.tabs.some((x) => WT.tabId(x) === WT.tabId(btBg) && x.preview), true, '新网页签应追加为预览签');
+  assert.equal(narrowLeaf.tabs.some((x) => WT.tabId(x) === WT.tabId(btOwnPreview) && x.preview), true, '所属话题的新网页签应追加为预览签');
+
+  const btOtherNarrow = WT.makeWorkTab('browser', 'b'.repeat(32), { title: '无关话题网页' });
+  const sNarrowBlocked = SL.openBackgroundBrowserPreviewPure(sNarrowPreview0, btOtherNarrow, {
+    viewportWidth: 860,
+    pathname: `/topics/${previewTopicKey}`,
+    projects,
+  });
+  assert.equal(sNarrowBlocked, sNarrowPreview0, '窄桌面时无关话题不得往当前标签栏硬塞网页签');
 
   // 3b. 满 12 签挤签保护处于 need_human 的网页签
   const needHumanBrowser = WT.makeWorkTab('browser', 'nh', {
@@ -224,8 +256,9 @@ test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小�
   }
   assert.equal(SL.allTabsOf(sCap).some((x) => WT.tabId(x) === 'browser:nh'), true, '满 12 签挤签时应优先保留请你接手的网页签');
 
-  // 4. 主动点击侧栏小地球 / ?tab=browser：右侧常驻打开并聚焦
-  const sBeside = SL.openBrowserTabBesidePure(s0, bt1, { viewportWidth: 1440 });
+  // 4. 主动点击侧栏小地球 / ?tab=browser：即使当前在看专项页，主动点开无关话题网页签仍右侧常驻打开并聚焦
+  const sProjAlpha = SL.createInitialPaneLayout(WT.makeWorkTab('project', 'p-alpha', { title: '专项甲' }));
+  const sBeside = SL.openBrowserTabBesidePure(sProjAlpha, bt1, { viewportWidth: 1440 });
   assert.equal(SL.leavesOf(sBeside.root).length, 2);
   assert.notEqual(sBeside.focusedGroupId, 'g1', '主动点小地球时应聚焦右侧网页签');
   const focusedTab = SL.activeTabOf(SL.focusedLeafOf(sBeside));
@@ -245,6 +278,141 @@ test('workTabs & splitLayout：后台预览签绝不抢左格焦点、点击小�
 
   // 6. 与主干新建话题签并存：isTabValid 必须保留 type === 'new'
   assert.equal(WT.isTabValid({ type: 'new', key: 'new' }, new Set(), new Set()), true, '合并后新建话题签不可被误剪枝');
+});
+
+test('splitLayout：后台预览签严格绑定可见页面（专项页/其他页不串弹、负责人命中、已开签原地刷新）', () => {
+  const projects = [
+    { key: 'p-alpha', lead_topic_key: 'lead-alpha' },
+    { key: 'p-beta', lead_topic_key: 'lead-beta' },
+  ];
+  const makeBrowser = (key, extra = {}) => WT.makeWorkTab('browser', key, {
+    preview: true,
+    title: extra.title ?? `网页-${key}`,
+    browser: {
+      url: extra.url ?? `https://example.test/${key}`,
+      controlMode: (extra.control ?? 'agent') === 'agent' ? 'cua' : 'human',
+      boundTopicKey: key,
+      control: extra.control ?? 'agent',
+    },
+  });
+
+  // 1. 正在看专项甲时，无关子话题打开浏览器：绝不劈屏、不加标签
+  const sProj = SL.createInitialPaneLayout(WT.makeWorkTab('project', 'p-alpha', { title: '专项甲' }));
+  const sChildBlocked = SL.openBackgroundBrowserPreviewPure(sProj, makeBrowser('t-child'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha',
+    projects,
+  });
+  assert.equal(sChildBlocked, sProj, '查看专项页时无关话题开浏览器不得自动劈屏或插入网页签');
+
+  // 2. 正在看专项甲（含子视图 /memory）时，该专项负责人自己打开浏览器：允许旁侧弹出预览签
+  const sLeadPop = SL.openBackgroundBrowserPreviewPure(sProj, makeBrowser('lead-alpha'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha',
+    projects,
+  });
+  assert.equal(SL.leavesOf(sLeadPop.root).length, 2, '专项页命中该专项负责人会话时应在右侧弹出预览签');
+  assert.equal(sLeadPop.focusedGroupId, 'g1', '弹出后焦点仍留在专项页');
+  assert.equal(SL.leavesOf(sLeadPop.root).find((l) => l.id !== 'g1')?.activeTabId, 'browser:lead-alpha');
+
+  const sProjMem = SL.createInitialPaneLayout(
+    WT.makeWorkTab('project', 'p-alpha', { title: '专项甲', route: { sub: '/memory' } }),
+  );
+  const sLeadMemPop = SL.openBackgroundBrowserPreviewPure(sProjMem, makeBrowser('lead-alpha'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha/memory',
+    projects,
+  });
+  assert.equal(SL.leavesOf(sLeadMemPop.root).length, 2, '专项记忆子视图同样绑定该专项负责人会话');
+
+  // 3. 看别的专项、别的话题、看板、全部动态、管家、新话题或设置页时，一律不弹出
+  const cases = [
+    { name: '别的专项页', state: SL.createInitialPaneLayout(WT.makeWorkTab('project', 'p-beta')), pathname: '/projects/p-beta', key: 'lead-alpha' },
+    { name: '别的话题页', state: SL.createInitialPaneLayout(WT.makeWorkTab('topic', 't-other')), pathname: '/topics/t-other', key: 't-child' },
+    { name: '看板页', state: SL.createInitialPaneLayout(null), pathname: '/', key: 't-child' },
+    { name: '全部动态页', state: SL.createInitialPaneLayout(WT.makeWorkTab('activity', 'activity')), pathname: '/activity', key: 't-child' },
+    { name: '管家页', state: SL.createInitialPaneLayout(WT.makeWorkTab('butler', 'butler')), pathname: '/butler', key: 't-child' },
+    { name: '新话题页', state: SL.createInitialPaneLayout(WT.makeWorkTab('new', 'new')), pathname: '/new', key: 't-child' },
+    { name: '设置页（底层虽留有目标话题签）', state: SL.createInitialPaneLayout(WT.makeWorkTab('topic', 't-child')), pathname: '/settings/model', key: 't-child' },
+  ];
+  for (const c of cases) {
+    const out = SL.openBackgroundBrowserPreviewPure(c.state, makeBrowser(c.key), {
+      viewportWidth: 1440,
+      pathname: c.pathname,
+      projects,
+    });
+    assert.equal(out, c.state, `${c.name}下后台浏览器会话不得自动弹出或改写布局`);
+  }
+
+  // 4. 话题仅作为非激活背景标签留在标签栏里（当前激活的是专项页）：不属于可见窗格，不得弹出
+  let sInactiveTab = SL.createInitialPaneLayout(WT.makeWorkTab('topic', 't-child'));
+  sInactiveTab = SL.openTabPure(sInactiveTab, WT.makeWorkTab('project', 'p-alpha'), { preview: false }).state;
+  const sInactiveBlocked = SL.openBackgroundBrowserPreviewPure(sInactiveTab, makeBrowser('t-child'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha',
+    projects,
+  });
+  assert.equal(sInactiveBlocked, sInactiveTab, '话题未处于激活可见窗格时不得自动弹出网页签');
+
+  // 5. 多窗格中被临时最大化或窄屏折叠隐藏的窗格不算可见，不得因隐藏格触发弹出
+  const sSplitTwo = SL.splitTabPure(sProj, WT.makeWorkTab('topic', 't-child'), 'g1', 'right');
+  const sFocusedProj = SL.focusGroupPure(sSplitTwo, 'g1');
+  const sMaxProj = SL.toggleMaximizeGroupPure(sFocusedProj, 'g1');
+  assert.equal(
+    SL.openBackgroundBrowserPreviewPure(sMaxProj, makeBrowser('t-child'), { viewportWidth: 1440, pathname: '/projects/p-alpha', projects }),
+    sMaxProj,
+    '被临时最大化遮住的非可见窗格话题不得触发弹出',
+  );
+  assert.equal(
+    SL.openBackgroundBrowserPreviewPure(sFocusedProj, makeBrowser('t-child'), { viewportWidth: 800, pathname: '/projects/p-alpha', projects }),
+    sFocusedProj,
+    '窄屏软退单屏时被隐藏窗格的话题不得触发弹出',
+  );
+
+  // 6. 三窗格时非聚焦格可见话题开网页，优先放到既非聚焦也非所属话题的第三格，同时保护两格都不被盖住
+  const sThree0 = SL.splitTabPure(sSplitTwo, makeBrowser('t-old'), 'g2', 'right');
+  const sThreeFocus = SL.focusGroupPure(sThree0, 'g1');
+  const sThreeAfter = SL.openBackgroundBrowserPreviewPure(sThreeFocus, makeBrowser('t-child'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha',
+    projects,
+  });
+  assert.equal(sThreeAfter.focusedGroupId, 'g1');
+  assert.equal(SL.findLeaf(sThreeAfter.root, 'g2')?.activeTabId, 'topic:t-child', '所属话题所在窗格不被覆盖');
+  assert.equal(SL.findLeaf(sThreeAfter.root, 'g3')?.activeTabId, 'browser:t-child', '新预览签落在第三格');
+
+  // 6b. 两窗格中非聚焦格以预览签打开着所属话题时，新网页签不把该话题预览签挤掉
+  const sTwoPreview0 = SL.splitTabPure(
+    sProj,
+    WT.makeWorkTab('topic', 't-child', { preview: true, title: '临时预览话题' }),
+    'g1',
+    'right',
+  );
+  const sTwoPreviewFocus = SL.focusGroupPure(sTwoPreview0, 'g1');
+  const sTwoPreviewAfter = SL.openBackgroundBrowserPreviewPure(sTwoPreviewFocus, makeBrowser('t-child'), {
+    viewportWidth: 1440,
+    pathname: '/projects/p-alpha',
+    projects,
+  });
+  assert.equal(sTwoPreviewAfter.focusedGroupId, 'g1');
+  const g2Preview = SL.findLeaf(sTwoPreviewAfter.root, 'g2');
+  assert.equal(g2Preview?.activeTabId, 'browser:t-child');
+  assert.equal(g2Preview?.tabs.some((t) => WT.tabId(t) === 'topic:t-child'), true, '所属话题预览签不得被自己的网页签顶掉');
+
+  // 7. 某话题网页签本来已打开在某个分组（即使当前切去别的专项或设置页）：仍原地刷新元数据，不抢焦点、不切签
+  let sAlreadyOpen = SL.createInitialPaneLayout(makeBrowser('t-child', { title: '旧标题', url: 'https://old.test', control: 'watching' }));
+  sAlreadyOpen = SL.openTabPure(sAlreadyOpen, WT.makeWorkTab('project', 'p-beta'), { preview: false }).state;
+  const sRefreshed = SL.openBackgroundBrowserPreviewPure(
+    sAlreadyOpen,
+    makeBrowser('t-child', { title: '新标题', url: 'https://new.test', control: 'need_human' }),
+    { viewportWidth: 1440, pathname: '/settings/model', projects },
+  );
+  assert.equal(SL.leavesOf(sRefreshed.root).length, 1, '刷新已开网页签绝不劈屏');
+  assert.equal(SL.focusedLeafOf(sRefreshed).activeTabId, 'project:p-beta', '刷新已开网页签绝不切换当前激活签');
+  const refreshedTab = SL.allTabsOf(sRefreshed).find((t) => WT.tabId(t) === 'browser:t-child');
+  assert.equal(refreshedTab?.title, '新标题');
+  assert.equal(refreshedTab?.browser?.url, 'https://new.test');
+  assert.equal(refreshedTab?.browser?.control, 'need_human');
 });
 
 test('pageMotion 与 opTrack：手机 /browser/<key> 隐藏底栏、browser_op 走静默刷新', () => {
@@ -295,6 +463,9 @@ test('源码架构守卫：缩略帧走鉴权 axios、不混进 recentOps、侧�
   assert.match(shellSrc, /if \(slotKey === 'new:new'\) return <NewTopicPage \/>;/u, 'Shell 须保留主干新建话题签分支');
   assert.match(shellSrc, /if \(slotKey\.startsWith\('browser:'\)\) return <BrowserTabPage \/>;/u, 'Shell 须保留内置网页签分支');
   assert.match(shellSrc, /const BrowserShellSync:/u, 'Shell 须将 useBrowser 轮询隔离进零 DOM 子组件 BrowserShellSync');
+  const browserSyncBody = shellSrc.slice(shellSrc.indexOf('const BrowserShellSync:'), shellSrc.indexOf('const Shell: React.FC'));
+  assert.match(browserSyncBody, /openBackgroundBrowserPreview\([\s\S]*?pathname:\s*loc\.pathname/u, 'BrowserShellSync 必须传入当前路径以按可见页绑定弹出');
+  assert.match(browserSyncBody, /openBackgroundBrowserPreview\([\s\S]*?\bprojects\b/u, 'BrowserShellSync 必须传入专项列表以匹配负责人会话');
   const shellMainBody = shellSrc.slice(shellSrc.indexOf('const Shell: React.FC'));
   assert.doesNotMatch(shellMainBody, /\buseBrowser\(/u, 'Shell 主体禁止直接订阅整份 /api/browser 导致看进度档每帧整壳重画');
   assert.match(shellMainBody, /useBrowserTopicKeysSig\(\)/u, 'Shell 剪枝只订阅窄话题 key 签名');
