@@ -42,7 +42,7 @@ from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
 from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
-from covey.core import occupancy, topics
+from covey.core import job_archive, occupancy, topics
 from covey.core.butler import butler_topic_id
 from covey.core import limits
 from covey.core.butler_opened import done, record_path
@@ -289,6 +289,16 @@ def _group_readonly_refusal(env, chat, ref, *, wanted_number: int | None = None)
     return f"{name} 是{group_label(env.state_dir, tchat)}的话题，只能通过 topic_read 只读查看，不能在私聊里修改或操作"
 
 
+def archived_topic(env, chat, topic_id):
+    """(topic_id, its records oldest first) of ``chat``'s own topic ``topic_id`` the board's reading of jobs/ may lack: quiet a
+    month, every record of it went to jobs/archive/ (core/job_archive.py) while its topic.json stayed. Those are read where they
+    are, the newest TURNS_KEPT, with whatever jobs/ has of it; None when it is no topic of ``chat`` or one of the butler's."""
+    if not topic_id or topic_data(env, topic_id).get("chat_id") != chat or butler.is_butler_topic(topic_id, chat):
+        return None
+    records = [*topic_job_records(env.state_dir, topic_id), *job_archive.topic_records(env.state_dir, topic_id)]
+    return topic_id, sorted(records, key=job_number)
+
+
 def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False, allow_group=False):
     """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, a project id / lead topic
     id when ``allow_lead`` is True, an external-channel topic when ``allow_external`` is True, or a registered
@@ -301,6 +311,9 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         for topic_id in records:
             if number(env, topic_id) == wanted:
                 return topic_id, records[topic_id]
+        found = archived_topic(env, chat, butler_topics.numbered_topic(env.state_dir, chat, wanted))
+        if found is not None:
+            return found
         if allow_external or allow_group:
             found = _cross_chat_resolve(env, chat, ref, wanted_number=wanted,
                                         allow_external=allow_external, allow_group=allow_group)
@@ -321,9 +334,9 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
             return found
     elif refusal := _group_readonly_refusal(env, chat, ref):
         raise ValueError(refusal)
-    if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat \
-            and not butler.is_butler_topic(ref, chat):
-        return ref, []
+    found = archived_topic(env, chat, ref) if re.fullmatch("[0-9a-f]{16,128}", ref) else None
+    if found is not None:
+        return found
     raise ValueError(f"找不到话题“{ref[:40]}”：写 T 号（如 T412）或 topic_id")
 
 

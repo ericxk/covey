@@ -11,7 +11,8 @@ Each move is a rename on the same disk under the record's lock (the writers' loc
 ``.manifest.jsonl`` of the month, ``in`` with the record's indexed fields, ``out`` when it comes back. A reader (core/jobs.py
 read_job_record, find_job_record, max_job_id; core/trace_store.py load_trace) looks here only when jobs/ has no such file;
 a writer (upsert_job_record and the others) puts an archived record back first (``restore``), and the first record of a new
-job of a topic brings back the topic's newest archived ones (``revive_topic``), so the web page draws its turns whole again.
+job of a topic brings back what jobs/ lacks of the topic's newest TURNS_KEPT (``revive_topic``), so the web page draws its turns
+whole again; a reader of a topic whose records all left reads them where they are (``topic_records``).
 A release without this module does not know these folders: scripts/deploy_bridge.sh refuses it while any record is here
 (``covey_maintenance.py --unarchive`` puts them all back)."""
 
@@ -25,8 +26,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from covey.core import file_cache
+from covey.core import butler_tracks, file_cache
 from covey.core.locks import resource_lock
+from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
@@ -93,13 +95,13 @@ def _months(state) -> list[str]:
         return []
 
 
-def _index(state, fresh=False) -> dict:
+def _index(state) -> dict:
     """name -> (month, fields) of every record the manifests say is archived, validated by archive directory and
     manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS."""
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
-    if kept is not None and not fresh and now - kept[0] < CACHE_SECONDS:
+    if kept is not None and now - kept[0] < CACHE_SECONDS:
         return kept[3]
     root = folder(state)
     dir_stamp = _raw_stamp(root)
@@ -107,9 +109,9 @@ def _index(state, fresh=False) -> dict:
         with _guard:
             _cache[key] = (now, None, {}, {})
         return {}
-    months = list(kept[2]) if (kept is not None and not fresh and kept[1] == dir_stamp) else _months(state)
+    months = list(kept[2]) if (kept is not None and kept[1] == dir_stamp) else _months(state)
     manifest_stamps = {month: _raw_stamp(root / month / MANIFEST) for month in months}
-    if kept is not None and not fresh and kept[1] == dir_stamp and manifest_stamps == kept[2]:
+    if kept is not None and kept[1] == dir_stamp and manifest_stamps == kept[2]:
         with _guard:
             _cache[key] = (now, dir_stamp, manifest_stamps, kept[3])
         return kept[3]
@@ -264,14 +266,12 @@ def archive_one(state, name, month, still) -> bool:
     return True
 
 
-def _restore_name(state, name) -> bool:
-    hot = _hot(state, name)
-    found = locate(state, name)
-    if found is None:
-        return False
-    month = found.parent.name
+def _bring_back(state, name, month) -> bool:
+    """Move jobs/archive/``month``/``name`` and its process record back where they were, under the record's lock and the process
+    record's, its manifest line after; whether it moved (not when jobs/ has one by that name or it is no longer there). The
+    caller tells the others once it is done (``_settled``): a batch reads the manifests once, not once a record."""
+    hot, found = _hot(state, name), folder(state) / month / name
     with resource_lock("record", hot.absolute()):
-        found = folder(state) / month / name
         if hot.exists() or not found.is_file():
             return False
         plain = Path(state) / "traces" / _trace_names(name)[0]
@@ -282,8 +282,22 @@ def _restore_name(state, name) -> bool:
                 if source.is_file() and not (Path(state) / "traces" / each).exists():
                     os.rename(source, Path(state) / "traces" / each)
             _append(folder(state) / month / MANIFEST, {"op": "out", "name": name, "at": time.time()})
-    _forget(state)
-    _told(state, name)
+    return True
+
+
+def _settled(state, names) -> None:
+    """Records ``names`` came back: this process reads the manifests again next time, every store hears of each (``_told``)."""
+    if names:
+        _forget(state)
+    for name in names:
+        _told(state, name)
+
+
+def _restore_name(state, name) -> bool:
+    found = locate(state, name)
+    if found is None or not _bring_back(state, name, found.parent.name):
+        return False
+    _settled(state, [name])
     return True
 
 
@@ -297,13 +311,40 @@ def restore(state, name) -> bool:
 
 
 def revive_topic(state, topic_id) -> int:
-    """The topic ``topic_id`` has a new job: bring back the newest TURNS_KEPT of its archived records, as the web page draws
-    them. How many came back."""
-    if not topic_id or (not _index(state) and not folder(state).is_dir()):
+    """The topic ``topic_id`` has a new job, or the web page draws it again (fetched back or pinned, app/web/web_ops.py
+    topic_fetch, app/web/web_collect.py): bring back those of its archived records that are among its newest TURNS_KEPT, so
+    jobs/ holds them as the web page draws them, and no more. A topic with TURNS_KEPT records in jobs/ already reads no
+    manifest: what it has archived is older than those, and each such record brought back went out again at the next daily
+    maintenance while a new turn of the topic waited behind the move under its lock (13 s typical, up to 54 s). A 代答 topic
+    (not on the page) and the butler's own (in use, its newest turns never leave) bring back none. How many came back."""
+    if not topic_id or not folder(state).is_dir():
         return 0
-    mine = [(name, fields) for name, (_, fields) in _index(state, fresh=True).items() if fields.get("topic_id") == topic_id]
-    mine.sort(key=lambda item: _number(item[1]), reverse=True)
-    return sum(_restore_name(state, name) for name, _ in mine[:TURNS_KEPT])
+    from covey.core.store import directory_store
+    data = read_object(Path(state) / "topics" / topic_id / "topic.json")  # core/topics.py topic_file; it imports core/jobs.py.
+    if data.get("proxy") or butler_tracks.track_of(topic_id, data.get("chat_id")) is not None:
+        return 0
+    hot = [int(value) for value in directory_store(Path(state) / "jobs").field_values("job_id", topic_id=topic_id)
+           if str(value).isdigit()]
+    if len(hot) >= TURNS_KEPT:
+        return 0
+    # What this process read of the manifests, CACHE_SECONDS at most since another's move: no topic's new job parses them whole.
+    archived = [(_number(fields), name, month) for name, (month, fields) in _index(state).items()
+                if fields.get("topic_id") == topic_id]
+    newest = sorted([*((number, "", "") for number in hot), *archived], key=lambda row: row[0], reverse=True)[:TURNS_KEPT]
+    back = [name for _, name, month in newest if name and _bring_back(state, name, month)]
+    _settled(state, back)
+    return len(back)
+
+
+def topic_records(state, topic_id) -> list[dict]:
+    """The newest TURNS_KEPT archived records of the topic ``topic_id``, newest first, read where they are: a reader of a topic
+    whose records left jobs/ (the butler's topic_read of a topic quiet for a month) sees its last turns, none moved back for
+    it. [] without any."""
+    if not topic_id:
+        return []
+    mine = sorted(((name, month, fields) for name, (month, fields) in _index(state).items() if fields.get("topic_id") == topic_id),
+                  key=lambda row: _number(row[2]), reverse=True)
+    return [found for name, month, _ in mine[:TURNS_KEPT] if (found := _read(folder(state) / month / name)) is not None]
 
 
 def unarchive_all(state, say=lambda line: None) -> int:
@@ -317,7 +358,8 @@ def unarchive_all(state, say=lambda line: None) -> int:
         except OSError:
             continue
         for name in names:
-            if _restore_name(state, name):
+            if _bring_back(state, name, month):
+                _settled(state, [name])
                 moved += 1
             else:
                 say(f"没挪回 {month}/{name}：jobs/ 里已经有同名记录，或它不在了")
@@ -372,7 +414,7 @@ def _outbox_waits(record) -> bool:
 def select(records, live, now, days_, questions, pinned=()) -> list[tuple[str, str]]:
     """(key, month) of each record to archive now, oldest first: ended, no runner of it alive (``live``: their keys), last
     changed ``days_`` days ago or more, not among the newest TURNS_KEPT of a topic with a job of the last TOPIC_DAYS days
-    or pinned on the web workbench (``pinned``), no question still waiting on it (``questions``), no result the outbox may
+    or pinned or fetched back on the web workbench (``pinned``), no question still waiting on it (``questions``), no result the outbox may
     still send, and the whole chain of its retries (``retry_of``) as old. Reads nothing: ``records`` are every job record,
     as the store has them."""
     cutoff, recent = now - days_ * DAY, now - TOPIC_DAYS * DAY

@@ -505,7 +505,7 @@ def upsert_job_record(state_dir: Path, key: str, **fields: Any) -> dict[str, Any
             record['latency_ms'] = durations(record['timings'])
         record.setdefault("created_at", now)
         write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
-    if existing is None and record.get("topic_id"):  # A new job: its topic's archived turns come back for the web page.
+    if existing is None and record.get("topic_id"):  # A new job: what jobs/ lacks of its topic's newest turns comes back.
         from covey.core import job_archive
         job_archive.revive_topic(state_dir, record["topic_id"])
     return record

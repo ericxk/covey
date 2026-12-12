@@ -1620,12 +1620,13 @@ class Collector:
                 outside = "" if topic in jobs else self.outside_of(topic)
                 if outside:
                     jobs[topic] = sorted(topic_job_records(state, topic, chat_id=outside, readonly=True), key=board_read.job_number)
-            # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py): not only the TOPIC_DAYS ones;
-            # if daily job archiving previously moved all of its jobs out of jobs/, revive the newest TURNS_KEPT back into jobs/.
-            missing_pinned = [topic for topic in self.pinned if topic not in jobs]
-            if missing_pinned:
+            # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py), and so does one the page
+            # fetched back: not only the TOPIC_DAYS ones. Daily job archiving keeps their newest TURNS_KEPT in jobs/; one whose jobs
+            # all left before it was pinned or fetched (or before a release that brings them back at 取回) has them revived here.
+            missing = [topic for topic in sorted({*self.pinned, *self.fetched}) if not jobs.get(topic)]
+            if missing:
                 from covey.core import job_archive
-                for topic in missing_pinned:
+                for topic in missing:
                     try:
                         if job_archive.revive_topic(state, topic):
                             chat_id = self.chat_for(topic, chat)
@@ -1635,7 +1636,7 @@ class Collector:
                                 jobs[topic] = revived
                     except OSError as exc:
                         if self.log is not None:
-                            self.log(f"web sync revive pinned topic {topic[:12]} failed: {type(exc).__name__}")
+                            self.log(f"web sync revive kept topic {topic[:12]} failed: {type(exc).__name__}")
             # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
                               if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]

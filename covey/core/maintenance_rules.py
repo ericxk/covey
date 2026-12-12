@@ -26,7 +26,7 @@ from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
 from covey.core.process import paths_in_commands, paths_in_use
-from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins
+from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins, web_sync
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -773,9 +773,11 @@ class ArchiveJobs(Rule):
             pinned = topic_pins.all_pinned(run.state, strict=True)
         except Unreadable:
             return []
+        # A topic the web page fetched back (取回) is drawn FETCH_DAYS as a pinned one is: its newest turns stay as theirs do.
+        kept = {*pinned, *web_sync.fetched(run.state, run.now)}
         folder = run.state / "questions"
         questions = [row for _, row in directory_store(folder).query()] if folder.is_dir() else []
-        return job_archive.select(records, run.live, run.now, days, questions, pinned=pinned)
+        return job_archive.select(records, run.live, run.now, days, questions, pinned=kept)
 
     def select(self, run):
         return self.due(run, run.records)

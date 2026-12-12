@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import datetime
 import json
+import time
 from unittest import mock
 
 from covey.app.web.web_sync import WebSync
 from covey.core import http_upstream, topic_gist, web_sync
 from covey.core.jobs import job_file
+from covey.core.maintenance import maintain
 from covey.core.state import write_private_text
 from support.records import write_topic
 
@@ -101,6 +103,47 @@ class ArchiveTest(WebCase):
             for step in range(15, 19):
                 third.push_once(T0 + step)
         self.assertIn({"type": "topic", "key": OTHER}, self.deleted()[before:])
+
+    def test_a_topic_whose_records_all_went_to_the_archive_comes_back_with_its_turns(self):
+        """Quiet a month, its records all went to jobs/archive/ (core/job_archive.py): 取回 brings them back to jobs/, which the op's
+        touch builds from (it built nothing, and the page waited on 正在载入). One fetched while they were archived (by a release
+        that did not bring them back) has them back at the next pass."""
+        from covey.core import job_archive
+        from covey.core.jobs import read_job_record
+
+        def archive():
+            path = job_file(self.state, f"k-{OTHER[:4]}")
+            month = job_archive.month_of(read_job_record(path))
+            self.assertTrue(job_archive.archive_one(self.state, path.name, month, lambda current: True))
+        self.topic()
+        self.topic(OTHER, number=8, title="对账")
+        self.sync.push_once(T0)
+        self.age(OTHER)
+        archive()
+        self.web.contract = web_sync.ARCHIVE_FROM
+        self.sync = self.fresh()
+        for step in range(1, 4):
+            self.sync.push_once(T0 + step)
+        self.assertIn({"type": "topic", "key": OTHER}, self.deleted())
+        before = len(self.web.items("topic"))
+        self.assertEqual(self.fetch(1), ("done", "已取回网页，稍等就能看到它的对话"))
+        self.assertTrue(job_file(self.state, f"k-{OTHER[:4]}").is_file(), "back in jobs/")
+        self.sync.touch_once(T0 + 10)
+        built = [item for item in self.web.items("topic")[before:] if item["key"] == OTHER]
+        self.assertTrue(built, "built and pushed by the op's touch")
+        # The next daily maintenance leaves it while it stays fetched: it moved it out again the next day, back to square one.
+        plan = maintain(self.state, apply=True, idle=lambda: True, backup=False)
+        self.assertNotIn(f"k-{OTHER[:4]}", [key for key, _ in plan["archive_jobs"]])
+        self.assertTrue(job_file(self.state, f"k-{OTHER[:4]}").is_file(), "still in jobs/ after the daily maintenance")
+        later = maintain(self.state, now=time.time() + (web_sync.FETCH_DAYS + 1) * 86400)  # A dry run, FETCH_DAYS on: it would go.
+        self.assertIn(f"k-{OTHER[:4]}", [key for key, _ in later["archive_jobs"]])
+        archive()
+        again = self.fresh()
+        before = len(self.web.items("topic"))
+        for step in range(11, 15):
+            again.push_once(T0 + step)
+        self.assertIn(OTHER, [item["key"] for item in self.web.items("topic")[before:]], "revived and built by the pass")
+        self.assertEqual(job_archive.archived_count(self.state), 0)
 
     def test_what_cannot_be_fetched_fails_and_writes_nothing(self):
         self.topic()

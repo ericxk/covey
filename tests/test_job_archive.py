@@ -97,6 +97,19 @@ class SelectTest(ArchiveCase):
         topic_pins.path(self.state).write_text("{corrupt")
         self.assertEqual(maintenance_rules.ArchiveJobs.due(run, [pinned, unpinned]), [])
 
+    def test_a_topic_the_web_page_fetched_back_keeps_its_newest_turns_while_it_stays_fetched(self):
+        from types import SimpleNamespace
+        from covey.core import maintenance_rules, web_sync
+
+        fetched = self.job("fetched-old", 1, topic="t-fetched", age=60)
+        other = self.job("other-old", 2, topic="t-other", age=60)
+        run = SimpleNamespace(state=self.state, live=set(), now=NOW)
+        self.assertEqual(len(maintenance_rules.ArchiveJobs.due(run, [fetched, other])), 2)
+        web_sync.fetch(self.state, "t-fetched", NOW - 86400)
+        self.assertEqual([key for key, _ in maintenance_rules.ArchiveJobs.due(run, [fetched, other])], ["other-old"])
+        later = SimpleNamespace(state=self.state, live=set(), now=NOW + web_sync.FETCH_DAYS * 86400)
+        self.assertEqual(len(maintenance_rules.ArchiveJobs.due(later, [fetched, other])), 2, "FETCH_DAYS on, it goes")
+
 
 class MoveTest(ArchiveCase):
     def test_an_archived_record_is_found_by_its_key_its_number_and_its_trace(self):
@@ -147,15 +160,71 @@ class MoveTest(ArchiveCase):
         self.assertTrue(job_file(self.state, "b").is_file())
 
     def test_a_new_job_of_a_topic_brings_back_its_newest_turns(self):
+        """The new job counts among the topic's newest TURNS_KEPT: the archive gives what jobs/ lacks of them."""
         for number in range(1, 4):
             self.job(f"k{number}", number, topic="came-back")
             self.archive(f"k{number}")
         self.job("other", 9, topic="elsewhere")
         self.archive("other")
-        with mock.patch.object(job_archive, "TURNS_KEPT", 2):
+        with mock.patch.object(job_archive, "TURNS_KEPT", 3):
             upsert_job_record(self.state, "new", topic_id="came-back", job_id=10, status="queued")
         back = sorted(p.name for p in (self.state / "jobs").glob("*.json"))
         self.assertEqual(back, ["k2.json", "k3.json", "new.json"])
+        self.assertEqual(job_archive.archived_count(self.state), 2)  # k1 and the other topic's.
+
+    def test_the_manifests_are_read_once_for_all_that_come_back(self):
+        """They were read again for each record brought back: 10–54 s for a hundred on the network disk."""
+        for number in range(1, 6):
+            self.job(f"k{number}", number, topic="quiet")
+            self.archive(f"k{number}")
+        with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
+            self.assertEqual(job_archive.revive_topic(self.state, "quiet"), 5)
+        self.assertEqual(index.call_count, 1)
+        self.assertEqual(job_archive.archived_count(self.state), 0)
+
+    def test_a_busy_topic_brings_back_none_and_jobs_holds_its_newest_turns_and_no_more(self):
+        """A topic with TURNS_KEPT records in jobs/ reads no manifest: what it has archived is older, and brought back it went
+        out again at the next daily maintenance while the new turn waited (2,999 such moves in ten days)."""
+        for number in range(1, 6):
+            self.job(f"old{number}", number, topic="busy")
+            self.archive(f"old{number}")
+        for number in range(6, 8):
+            self.job(f"hot{number}", number, topic="busy", age=1)
+        with mock.patch.object(job_archive, "TURNS_KEPT", 4):
+            self.assertEqual(job_archive.revive_topic(self.state, "busy"), 2)  # 6 and 7 in jobs/: 5 and 4 complete four.
+            self.assertEqual(sorted(p.name for p in (self.state / "jobs").glob("*.json")),
+                             ["hot6.json", "hot7.json", "old4.json", "old5.json"])
+            due = job_archive.select([read_job_record(path) for path in (self.state / "jobs").glob("*.json")], set(), NOW, 30, [])
+            self.assertEqual(due, [], "what came back stays: the next maintenance has nothing of it to move out again")
+            upsert_job_record(self.state, "hot8", topic_id="busy", job_id=8, status="queued")
+            with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
+                self.assertEqual(job_archive.revive_topic(self.state, "busy"), 0)
+            self.assertEqual(index.call_count, 0)
+        self.assertEqual(job_archive.archived_count(self.state), 3)
+
+    def test_a_proxy_topic_and_the_butlers_own_bring_back_none(self):
+        from covey.core.butler import butler_topic_id
+        from support.records import write_topic
+        butler = butler_topic_id("chat")
+        write_topic(self.state, topic_id="t-proxy", chat_id="oc_proxy", proxy={"name": "张三"})
+        write_topic(self.state, topic_id=butler, chat_id="chat", main_thread=True)
+        for topic in ("t-proxy", butler):
+            self.job(f"{topic[:8]}-1", 1, topic=topic)
+            self.archive(f"{topic[:8]}-1")
+            upsert_job_record(self.state, f"{topic[:8]}-2", topic_id=topic, chat_id="chat", job_id=2, status="queued")
+            self.assertEqual(job_archive.revive_topic(self.state, topic), 0)
+        self.assertEqual(job_archive.archived_count(self.state), 2)
+
+    def test_a_reader_reads_a_topics_archived_records_where_they_are(self):
+        for number in range(1, 5):
+            self.job(f"k{number}", number, topic="quiet", final_text=f"第 {number} 轮")
+            self.archive(f"k{number}")
+        with mock.patch.object(job_archive, "TURNS_KEPT", 3):
+            found = job_archive.topic_records(self.state, "quiet")
+        self.assertEqual([record["job_id"] for record in found], [4, 3, 2])
+        self.assertEqual(found[0]["final_text"], "第 4 轮")
+        self.assertEqual((job_archive.topic_records(self.state, "elsewhere"), job_archive.topic_records(self.state, "")), ([], []))
+        self.assertEqual(job_archive.archived_count(self.state), 4, "nothing moved for a read")
 
     def test_a_crash_between_the_manifest_and_the_rename_leaves_it_where_it_was(self):
         record = self.job("old", 1)

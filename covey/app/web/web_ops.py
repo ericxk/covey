@@ -118,7 +118,7 @@ from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, 
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import avatars, night_auto_advance, spaces, timing, topic_pins
+from covey.core import avatars, job_archive, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
@@ -1104,6 +1104,9 @@ class Ops:
             raise ValueError("这个话题不认识，或不在你的私聊里")
         if data.get("proxy"):
             raise ValueError("代答的话题不在网页上")
+        # Quiet a month, its records may all have gone to jobs/archive/ (core/job_archive.py): the build of the op's touch reads
+        # jobs/ alone, so they come back first, the newest TURNS_KEPT; daily archiving leaves them while it stays fetched.
+        job_archive.revive_topic(state, topic)
         return "已取回网页，稍等就能看到它的对话" if web_sync.fetch(state, topic, time.time()) else "已经取回过了，正在刷新它的对话"
 
     # -- steps_fetch -------------------------------------------------------------------------------------------------------

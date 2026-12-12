@@ -458,6 +458,28 @@ class HandlerTest(unittest.TestCase):
             with mock.patch.object(butler_tools.butler_topics, "lead_of", return_value=("p1", "专项")):
                 self.assertFalse(self.call("topic_read", topic="管家", job="41")["ok"])
 
+    def test_a_topic_whose_turns_all_went_to_the_archive_is_read_by_its_number_and_its_id(self):
+        """Quiet a month, every record of T6 went to jobs/archive/ (core/job_archive.py) while its topic.json stayed: topic_read by
+        T6 said the owner's chat had no T6, by its id 还没有任务. Read where they are, none moved back."""
+        from covey.core import job_archive
+        from covey.core.jobs import job_file, read_job_record
+        topic = "f6" * 16
+        self.topic(topic, 6, "旧账", jobs=[(1, {"status": "done", "user_text": "对一下上月的账", "final_text": "对完了"}),
+                                          (2, {"status": "done", "user_text": "再看看", "final_text": "没有差额"})])
+        for key in ("f6f6f6-1", "f6f6f6-2"):
+            path = job_file(self.state, key)
+            month = job_archive.month_of(read_job_record(path))
+            self.assertTrue(job_archive.archive_one(self.state, path.name, month, lambda current: True))
+        for ref in ("T6", topic):
+            read = self.call("topic_read", topic=ref, turns=5)
+            self.assertTrue(read["ok"])
+            self.assertIn("用户：对一下上月的账", read["text"])
+            self.assertIn("没有差额", read["text"])
+            self.assertNotIn("还没有任务", read["text"])
+        self.assertIn("对完了", self.call("topic_read", topic="T6", job="#1")["text"])
+        self.assertTrue(self.call("topic_rename", topic="T6", title="上月对账")["ok"])
+        self.assertEqual(job_archive.archived_count(self.state), 2, "a read moves nothing back")
+
     def test_another_chats_topic_is_not_found(self):
         self.topic("e5" * 16, 5, "别人的", chat="oc_other", jobs=[(1, {"status": "done"})])
         for ref in ("T5", "e5" * 16):
