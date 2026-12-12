@@ -442,6 +442,8 @@ class Shared:
         # The groups whose topics go to the page beside the chat's (WebSync.group_scope, set before each look): chat_id -> its view,
         # {key, space, name, open_url, names, left}; {} (no group) for a page older than GROUPS_FROM or a config that says no.
         self.scope = {}
+        # Whether ``scope`` is the page's: not before the page's first answer of the process (WebSync.heard_answer), when it is {}.
+        self.scope_known = False
         self.page_figures = False  # Whether the page draws 图解 (data contract FIGURES_FROM), set with ``scope`` before each look.
         self.page_ui = False  # Whether the page draws ui blocks (data contract UI_FROM), set with ``page_figures``.
         self.page_canvas = False  # Whether the page renders verified sandbox figure canvases (data contract CANVAS_FROM).
@@ -1127,6 +1129,10 @@ class Collector:
         self.marks = frozenset()  # What the board's 要你处理 turns on, as the last quick look read its indexes (``board_marks``).
         # The full pass under way: the topics still to look at, and whether the last step ended it.
         self.pass_left, self.pass_done = [], False
+        # What the pass under way may delete at its end: None, every topic pushed that it did not see; a set, only those of it. A pass
+        # begun before the page's first answer (Shared.scope_known) read the chat's topics, in jobs/ and its archive, and no group's:
+        # the page may show one it did not read. The next pass, knowing the groups, deletes it if the page should not have it.
+        self.deletable = None
         self.urgent = 0  # How many of the last look's items, at its head, are the hot topics' (WebSync.push_once sends them first).
         self.groups = []  # The last look's items by whose they are: [(topic or "project:<id>", seq of its read, items)] (WebSync).
         self.projects_due = True  # The next quick looks build every project again, not only the ones that changed (a pass started).
@@ -1651,6 +1657,7 @@ class Collector:
             for topic, (chat_id, at) in job_archive.topics_of(state, {chat, *self.scope}).items():
                 if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
                     self.archived[topic] = at
+            self.deletable = None if self.shared.scope_known else {("topic", topic) for topic in (*jobs, *self.archived)}
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.
             self.backfill_extra = {("topic", topic) for topic in jobs if topic not in self.pass_left} if backfill else set()
             self.pass_left += [key for _, key in sorted(self.backfill_extra)]
@@ -1692,8 +1699,11 @@ class Collector:
                 family_kept = {("topic", topic) for topic in (*family, *known_leads)} & self.shared.pushed_topics
                 # A topic left out (its read stuck) is still on the page, and so is one the quick look builds: not deleted.
                 seen = self.shared.pass_seen | family_kept | {("topic", topic) for topic in out | skip | set(self.fetched)}
-                deleted += [{"type": kind, "key": key} for kind, key in sorted(self.shared.pushed_topics - seen)]
-                self.shared.pushed_topics = seen - self.backfill_extra
+                gone = self.shared.pushed_topics - seen
+                if self.deletable is not None:
+                    gone &= self.deletable
+                deleted += [{"type": kind, "key": key} for kind, key in sorted(gone)]
+                self.shared.pushed_topics = (self.shared.pushed_topics - gone | seen) - self.backfill_extra
                 for topic in [topic for topic in self.shared.prints if ("topic", topic) not in self.shared.pushed_topics]:
                     del self.shared.prints[topic]  # Deleted, or only a backfill looked at it: its next build is a whole one.
                 current = set(self.collab_now)

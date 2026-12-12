@@ -316,6 +316,8 @@ class WebSync:
         # The groups shown changed since the last pass began (``group_scope``): the next one starts once none is under way, so the groups'
         # topics that are not hot reach the page in seconds, not FULL_SECONDS later.
         self.scope_moved = False
+        # Whether the page answered once since this process began (``heard_answer``): till then which groups it shows is not known.
+        self.page_answered = False
         self.client = Client(heard=self.heard_answer)
         self.ver_clock = PersistentVerClock(floor_loader=self.read_persisted_max_ver)
         self.shared = Shared()  # The caches and what the page has, shared by the two collectors and kept by a new one (start_over).
@@ -831,12 +833,13 @@ class WebSync:
         What it says of its page's version goes to ``note_peer``."""
         self.note_peer(answer)
         contract = web_sync.contract_of(answer)
-        if contract is None:
-            return
         with self.contract_lock:
-            if contract == self.page_contract:
-                return
-            self.page_contract = contract
+            same = contract is None or contract == self.page_contract
+            if not same:
+                self.page_contract = contract
+        self.page_answered = True  # After the contract: a pass that sees it reads the groups the page shows (pass_once).
+        if same:
+            return
         # What the next look draws for it: no wait for the next pass's scope (figures and ui blocks, look_rev with them).
         self.shared.page_figures, self.shared.page_ui = self.page_says(web_sync.FIGURES_FROM), self.page_says(web_sync.UI_FROM)
         self.shared.page_canvas = self.page_says(web_sync.CANVAS_FROM)
@@ -1478,6 +1481,7 @@ class WebSync:
         self.images_ready()
         passer, sent = self.passer, self.sent
         now = time.time() if now is None else now
+        self.shared.scope_known = self.page_answered  # Read before the scope: a contract heard between the two only adds groups.
         self.shared.scope, self.shared.page_figures = self.group_scope(), self.page_says(web_sync.FIGURES_FROM)
         self.shared.page_ui = self.page_says(web_sync.UI_FROM)
         self.shared.page_canvas = self.page_says(web_sync.CANVAS_FROM)

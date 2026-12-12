@@ -507,6 +507,7 @@ class PushTest(WebCase):
 
         self.sync.push_once(T0)
         self.sync.shared.pushed_topics.add(("topic", "e" * 32))
+        self.sync.shared.scope_known = True  # What pass_once sets before a step once the page answered (T0's push): the groups known.
         self.assertIn(("topic", BUTLER), self.sync.shared.pushed_topics)
         self.assertIn(("topic", LEAD), self.sync.shared.pushed_topics)
 
