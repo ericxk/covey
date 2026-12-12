@@ -939,8 +939,13 @@ export const QuestionPanel: React.FC<{
         >
           <div className="q-auto-top">
             <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
-              {auto.kind === 'paused' ? '已暂停' : auto.modeLabel}
+              {auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
             </span>
+            {auto.kind !== 'paused' && auto.levelLabel ? (
+              <span className={`q-auto-lvl-tag short is-${auto.level ?? 'standard'}`} data-testid="question-auto-level">
+                {auto.levelLabel}
+              </span>
+            ) : null}
             <span className="q-auto-text">{auto.text}</span>
             {auto.kind === 'countdown' && auto.remainingText ? (
               <span className="q-auto-rem" data-testid="question-auto-remaining">
@@ -1055,7 +1060,12 @@ const AutoSettledPanel: React.FC<{ question: QuestionView }> = ({ question }) =>
       <div className="qh qh-muted">
         <Check className="qh-ic-ok" aria-hidden="true" />
         <span>{hm(question.closed_at)}{s.title}</span>
-        <span className={`q-auto-tag short is-${s.mode}`}>{s.modeLabel}</span>
+        <span className={`q-auto-tag short is-${s.mode}`}>{s.windowLabel}</span>
+        {s.levelLabel ? (
+          <span className={`q-auto-lvl-tag short is-${s.level ?? 'standard'}`} data-testid="question-auto-settled-level">
+            {s.levelLabel}
+          </span>
+        ) : null}
         {ctl?.state_label ? (
           <span className={`q-auto-st-tag short is-${ctl.state}`} data-testid="question-auto-state">
             {ctl.state_label}

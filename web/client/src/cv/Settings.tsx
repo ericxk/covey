@@ -257,9 +257,10 @@ const SettingsPage: React.FC = () => {
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
   const counts: Record<string, number> = countByTab(found);
   const cfg = snap && isConfigPage(snap.data.config) ? snap.data.config : undefined;
-  const rawAutBusy: boolean = cfg?.autonomy?.mode === 'busy';
+  const rawAutBusy: boolean = Boolean(cfg?.autonomy_v2?.temp_window || cfg?.autonomy?.mode === 'busy');
   const autNow: number = useTick(rawAutBusy ? 30000 : 0);
-  const autonomyBusy: boolean = resolveAutonomyState(cfg, autNow).mode === 'busy';
+  const autResolved = resolveAutonomyState(cfg, autNow);
+  const autonomyBusy: boolean = autResolved.v2 ? (!autResolved.v2.paused && autResolved.v2.tempActive) : autResolved.mode === 'busy';
   const moreNote: string = cfg ? cfg.more_note : '';
   const nextCtx = useMemo(() => ({
     configNext: cfg?.next,
@@ -499,7 +500,7 @@ const SettingsPage: React.FC = () => {
           </nav>
         </aside>
         <main className="st-main">
-          <div className="st-in st-flat">{contentNode}</div>
+          <div className={`st-in st-flat${tab === AUTONOMY_TAB.key && !searching && cfg?.autonomy_v2 ? ' st-in-wide' : ''}`}>{contentNode}</div>
         </main>
       </div>
     );

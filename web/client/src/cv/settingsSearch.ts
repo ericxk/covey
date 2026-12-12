@@ -50,7 +50,7 @@ const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
 const AUTONOMY_SEARCH_NOTE =
-  '托管与等待 托管模式 严格手动 夜间托管 忙碌托管 开会 外出 2 小时 4 小时 到今天结束 延长 忙碌托管等待 单话题上限 自动推进 夜间自动推进 近期自动推进 停下来 改选 回落 到期 免打扰 放行边界 超时提醒 未回复 飞书提醒';
+  '托管与等待 托管模式 严格手动 夜间托管 忙碌托管 临时窗 开会 外出 2 小时 4 小时 到今天结束 延长 忙碌托管等待 单话题上限 自动推进 夜间自动推进 近期自动推进 停下来 改选 回落 到期 免打扰 放行边界 超时提醒 未回复 飞书提醒 推进程度 轻度 标准 信任 熔断 周期时段 重叠 全部暂停 急停 恢复托管 托管范围 全托排除 只托勾选 旧问题卡 补标 24 小时 时间轴';
 
 const autonomySearchItems = (
   aut: NonNullable<SettingsConfigPage['autonomy']>,
@@ -296,6 +296,47 @@ export function searchGroups(
         look: 'time',
         note: '夜间免打扰 生效时段 安静时段 早晚汇总 汇总卡片 提醒 账单',
         items: rows(autReminders),
+      });
+    }
+    if (cfg.autonomy_v2) {
+      const v2 = cfg.autonomy_v2;
+      const schedNames: string = v2.schedules.map((s) => `${s.label} ${s.start}-${s.end}`).join(' ');
+      const levelWord: string = v2.default_level === 'light' ? '轻度' : '标准';
+      const scopeWord: string = v2.scope.default_mode === 'all_except' ? '全托排除' : '只托勾选';
+      out.push({
+        id: 'autonomy:v2',
+        tab: AUTONOMY_TAB.key,
+        tabLabel: autLabel,
+        title: '时段、程度与范围',
+        look: 'links',
+        go: '去托管与等待',
+        note: `${AUTONOMY_SEARCH_NOTE} ${schedNames}`,
+        items: [
+          {
+            kind: 'link',
+            key: 'autonomy:v2:level',
+            label: '推进程度（轻度 / 标准 / 信任）',
+            value: `当前默认 ${levelWord} 档 · 信任档限临时窗二次确认与连续熔断`,
+            to: '/settings/autonomy',
+            hay: norm(`推进程度 轻度 标准 信任 熔断 硬停 参数 等待 单话题上限 ${levelWord}`),
+          },
+          {
+            kind: 'link',
+            key: 'autonomy:v2:schedules',
+            label: '周期托管时段与 24 小时时间轴',
+            value: `已配 ${v2.schedules.length} 条（启用 ${v2.schedules.filter((s) => s.enabled).length} 条）`,
+            to: '/settings/autonomy',
+            hay: norm(`周期时段 生效时段 时间轴 重叠 跨午夜 全部暂停 恢复托管 临时窗 ${schedNames}`),
+          },
+          {
+            kind: 'link',
+            key: 'autonomy:v2:scope',
+            label: '托管范围与旧待答卡补标',
+            value: `${scopeWord} · ${v2.scope.retroactive_stamp ? '开窗时从此刻重算等待' : '仅对新发问题卡生效'}`,
+            to: '/settings/autonomy',
+            hay: norm(`托管范围 全托排除 只托勾选 旧问题卡 补标 重算等待 ${scopeWord}`),
+          },
+        ],
       });
     }
   }

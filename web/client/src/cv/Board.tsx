@@ -185,8 +185,13 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
       data-mode={auto.mode}
     >
       <span className={`q-auto-tag short${auto.kind === 'paused' ? '' : ` is-${auto.mode}`}`}>
-        {auto.kind === 'paused' ? '已暂停' : auto.modeLabel}
+        {auto.kind === 'paused' ? '已暂停' : auto.windowLabel}
       </span>
+      {auto.kind !== 'paused' && auto.levelLabel ? (
+        <span className={`q-auto-lvl-tag short is-${auto.level ?? 'standard'}`}>
+          {auto.levelLabel}
+        </span>
+      ) : null}
       <span className="nb-auto-txt">{auto.boardText}</span>
       {auto.kind === 'countdown' && q.auto_advance_holdable && !heldHere && !butler && canAnswer ? (
         <button

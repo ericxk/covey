@@ -1,6 +1,6 @@
 /** 「放行边界」说明气泡（Base UI Popover）：电脑端挂在「托管与等待」页头右侧，手机端挂在顶栏右侧 44px 图标钮上。 */
 import React from 'react';
-import { Info } from 'lucide-react';
+import { Shield } from 'lucide-react';
 import { Button, IconButton } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
@@ -17,7 +17,7 @@ export const AutonomyBoundaryPopover: React.FC<{ compact?: boolean }> = ({ compa
             className="aut-m-info-btn"
             data-testid="autonomy-boundary-trigger"
           >
-            <Info aria-hidden="true" />
+            <Shield aria-hidden="true" />
           </IconButton>
         ) : (
           <Button
@@ -27,7 +27,7 @@ export const AutonomyBoundaryPopover: React.FC<{ compact?: boolean }> = ({ compa
             className="aut-info-btn"
             data-testid="autonomy-boundary-trigger"
           >
-            <Info aria-hidden="true" />
+            <Shield aria-hidden="true" />
             <span>放行边界</span>
           </Button>
         )
@@ -37,34 +37,34 @@ export const AutonomyBoundaryPopover: React.FC<{ compact?: boolean }> = ({ compa
       side="bottom"
       align="end"
       sideOffset={8}
-      title="哪些题会自动按推荐项继续"
+      title="所有档位共用四条硬红线"
       className="aut-boundary-pop"
       data-testid="autonomy-boundary-popover"
     >
       <div className="aut-pop-grp">
         <div className="aut-pop-row">
-          <i className="aut-pop-dot is-ok" aria-hidden="true" />
+          <i className="aut-pop-dot is-stop" aria-hidden="true" />
           <span>
-            <b>仅放行低风险常规单选题</b>：题面标明允许、单选且带唯一推荐项，超时无人回复后按推荐推进。
+            <b>五类高危一律硬停</b>：部署上线、删除或不可逆修改、花钱、对外发送、长时间占机器，以及你明说要自己定的题，代码级永远等你。
+          </span>
+        </div>
+        <div className="aut-pop-row">
+          <i className="aut-pop-dot is-stop" aria-hidden="true" />
+          <span>
+            <b>无人值守禁区永远拦截</b>：合入主干、推远端、跨设备命令与批量换配置，无论哪一档都不会自动推进。
           </span>
         </div>
       </div>
       <div className="aut-pop-grp">
         <div className="aut-pop-row">
-          <i className="aut-pop-dot is-stop" aria-hidden="true" />
+          <i className="aut-pop-dot is-ok" aria-hidden="true" />
           <span>
-            <b>五类高危一律拦人</b>：部署上线、删除或不可逆修改、花钱、对外发送、长时间占机器，永远等你确认。
-          </span>
-        </div>
-        <div className="aut-pop-row">
-          <i className="aut-pop-dot is-stop" aria-hidden="true" />
-          <span>
-            <b>点名问你与多选题一律拦人</b>：你明说自己定的题、多选题、卡住求助题不会自动推进。
+            <b>三档逐级放开与双上限熔断</b>：轻度与标准默认只推单题常规单选；信任档仅在临时窗二次确认后开启，带单话题次数上限与连续时长熔断。
           </span>
         </div>
       </div>
       <div className="aut-pop-foot">
-        自动推进不算你本人同意或授权，也不会写入长期记忆或决定；事后随时可停下来或改选。
+        自动推进以 Covey 代理身份提交，绝不算你本人同意或授权，也不写进长期记忆或决定；随时可全部暂停、停下来或改选。
       </div>
     </PopoverContent>
   </Popover>
