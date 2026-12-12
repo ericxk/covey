@@ -32,11 +32,11 @@ TOOLS = (
          {"url": {"type": "string", "description": "http:// 或 https:// 开头"}}, ("url",)),
     tool("browser_snapshot", "重新读当前页面：标题、正文和可点元素。[编号] 给 click、type 用，页面变了编号会失效，要重新读。",
          {"max_chars": {"type": "integer", "description": "最多读多少字，默认 8000，上限 20000"}}),
-    tool("browser_click", "点页面上的元素：给 ref，或给 text（点写着这些字的元素）。提交、发送、审批、删除这类会改数据的点击，先请用户确认。",
+    tool("browser_click", "点页面上的元素：给 ref，或给 text（点写着这些字的元素）。提交、发送、审批、删除这类会改数据的点击，Bridge 会先在页面上请用户确认。",
          {"ref": REF, "text": STRING, "double": BOOL, "button": {"type": "string", "enum": ["left", "right"]}}),
-    tool("browser_type", "往输入框里输入文字，默认先清空；submit=true 时输完按回车（会发出内容的先请用户确认）。",
+    tool("browser_type", "往输入框里输入文字，默认先清空；submit=true 时输完按回车（会发出内容的，Bridge 先在页面上请用户确认）。",
          {"ref": REF, "text": STRING, "submit": BOOL, "clear": BOOL}, ("ref", "text")),
-    tool("browser_press", "按键，如 Enter、Escape、Tab、Control+A；给 ref 时先聚焦那个元素。在输入框按回车发出内容的先请用户确认。",
+    tool("browser_press", "按键，如 Enter、Escape、Tab、Control+A；给 ref 时先聚焦那个元素。在输入框按回车发出内容的，Bridge 先在页面上请用户确认。",
          {"key": STRING, "ref": REF}, ("key",)),
     tool("browser_scroll", "滚动页面：dy 像素，正数向下，默认 600；给 ref 时滚到那个元素。", {"dy": NUMBER, "ref": REF}),
     tool("browser_screenshot", "截当前页面（full=true 截整页），返回图片文件路径，用你的看图工具打开。", {"full": BOOL}),
@@ -44,7 +44,8 @@ TOOLS = (
          {"text": STRING, "gone": STRING, "seconds": NUMBER}),
     tool("browser_close", "关掉这个话题的网页。用完就关，省内存。"),
     tool("browser_ask_human", "请用户接手：要扫码登录、输入验证码，或拿不准该不该点时，写清 reason。等用户在网页上处理完交还给你，返回用户的附言；"
-         "一次没等到会给 request 编号，带上它再调一次接着等。",
+         "一次没等到会给 request 编号，带上它再调一次接着等。页面上已在请用户确认时带上那个 request 等，不另发问题卡、不用命令轮询；"
+         "用户接手登录不等于同意提交。",
          {"reason": STRING, "request": {"type": "string", "description": "上次没等到时给的编号"}}),
 )
 NAMES = frozenset(item["name"] for item in TOOLS)

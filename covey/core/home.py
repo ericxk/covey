@@ -69,7 +69,8 @@ RULE_LINES = {
     "repo_map": {"turn": "用户明说要记住、改用途或状态、去掉一个常用路径时：covey repo add <路径> [用途]、"
                          "covey repo set <名字> <用途|可用|只读|冻结>、covey repo remove <名字>（一轮结束后生效，不用另写进记忆）。"},
     "device": {"agents": "去别的机器用 `covey device`：先读那边仓库或目录的规范，只读的设备只看不改。",
-               "turn": "要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；只读设备只能看，不能改。"},
+               "turn": "要用别的设备：设备和设备上的目录在常用路径末尾，用 covey device（covey device --help 看用法）；只读设备只能看，不能改。",
+               "lead": "要看别的设备：用 device_list 看有哪些，再用 device_ls、device_stat、device_get 只读查看；要改或跑命令的派话题去做。"},
     "secrets": {"agents": "不读、不打印、不保存密钥和凭据（令牌、密码、登录文件），也不写进代码、日志和文档。"},
     "search_more": {"agents": "搜索超时或被截断就缩小范围再搜，不原样重试、不只加长超时；没搜完不说“没有”。"},
     "stop": {"agents": "停命令停整个进程组（`kill -TERM -- -<PGID>`），停完确认没有留下的进程。"},

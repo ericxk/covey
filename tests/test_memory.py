@@ -162,6 +162,87 @@ class TurnCase(Case):
         knowledge.save(self.state, "owner", "decision", "文档写中文")
 
 
+class LeadRulesTest(TurnCase):
+    """A project's lead keeps no checkpoint and runs no command (core/checkpoint.py LEAD_RULE, app/project/project_lead.py),
+    but its assembled rules told it to write memory_used into a checkpoint and gave it the command lines of the memory
+    and of devices. The whole text of its turn, both ways it is made, says each thing once and nothing it cannot do."""
+
+    def turn(self, lead):
+        import dataclasses
+        from covey.app.turns import home_turn
+        from covey.core.harness import LEAD, TOOL_LIMIT
+        self.env(**ON)
+        memstore.add(self.state, kind="rule", scope="global", text="发版前先跑全量")
+        topic = projects.lead_topic_id(DM, PID) if lead else TOPIC
+        ctx = dataclasses.replace(self.ctx, topic_id=topic, history_path=self.state / "topics" / topic / "history.jsonl",
+                                  options={TOOL_LIMIT: LEAD} if lead else {})
+        write_topic(ctx, {"home_start": True, "workdir": str(ctx.workdir)})
+        runs = self.app().runs
+        job = self.job(topic=topic)
+        with mock.patch.object(home_turn.device_access, "listed", return_value=True):
+            rules = runs.bridge_rules(ctx, job, system=True)
+            resumed = runs._with_rules(ctx, job, "MSG", runs.bridge_rules(ctx, job), system=False, fresh=False,
+                                       rules_session=False)
+        return rules, resumed
+
+    def test_a_leads_rules_say_its_tools_never_a_checkpoint_field_or_a_command(self):
+        from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, REMEMBER_RULE
+        from covey.app.turns.home_turn import DEVICE_RULE, LEAD_DEVICE_RULE
+        from covey.core.checkpoint import LEAD_RULE
+        for text in self.turn(lead=True):
+            for said in (LEAD_RULE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, LEAD_DEVICE_RULE, "发版前先跑全量"):
+                self.assertIn(said, text)
+            for never in ("memory_used", "covey_memory.py", "covey memory", " --state ", "covey device", "covey repo add",
+                          RULES_GUIDE, DEVICE_RULE, REMEMBER_RULE, MEMORY_FIX_RULE):
+                self.assertNotIn(never, text)
+
+    def test_a_topics_rules_keep_the_checkpoint_and_the_commands(self):
+        from covey.app.prompts import RULES_GUIDE, RULES_SEARCH_LEAD
+        from covey.app.turns.home_turn import DEVICE_RULE, LEAD_DEVICE_RULE
+        from covey.core.checkpoint import LEAD_RULE
+        for text in self.turn(lead=False):
+            for said in (RULES_GUIDE, DEVICE_RULE, "covey repo add", "search --state"):
+                self.assertIn(said, text)
+            for never in (LEAD_RULE, RULES_SEARCH_LEAD, LEAD_DEVICE_RULE):
+                self.assertNotIn(never, text)
+
+
+class UnreadTest(TurnCase):
+    """A memory that could not be read was the same as none: '' in the rules, nothing said, and those rules kept as the
+    session's own. The turn is told now, the log says where and what failed, and the rules made without it are no
+    version for the session to keep."""
+
+    def test_a_failed_read_is_said_at_the_tail_logged_and_kept_out_of_the_sessions_baseline(self):
+        from covey.app.memory import rules_sent
+        self.env(**ON)
+        memstore.add(self.state, kind="rule", scope="global", text="发版前先跑全量")
+        job = self.job()
+        owner = lambda: True  # noqa: E731
+        self.assertEqual(memory_turn.unread(job), "")
+        self.assertNotIn(memory_turn.UNREAD_NOTE, memory_turn.tail(self.ctx, job, owner))
+        with mock.patch.object(memory_turn, "plan", side_effect=OSError("nas")), \
+                self.assertLogs(memory_turn.LOGGER, "WARNING") as logged:
+            self.assertEqual(memory_turn.block(self.ctx, job, owner_turn=owner), "")
+            said = memory_turn.tail(self.ctx, job, owner)
+        self.assertEqual(memory_turn.unread(job), "rules:OSError")  # The first stage that failed.
+        self.assertIn("(rules): OSError", logged.output[0])
+        self.assertIn("(tail): OSError", logged.output[1])
+        self.assertEqual(said, memory_turn.UNREAD_NOTE)
+        self.assertIn("不是没有条目", said)
+        write_topic(self.ctx, {"binding_revision": 1})
+        job.session_id, job.topic_id, job.result_backend = "sid", "t1", "claude"
+        job.rules_plan = rules_sent.Plan(rules_sent.SYSTEM, "new_session", "v-without-memory", "compaction")
+        write_job(self.state, job.message_id, job_id=job.job_id, topic_id="t1", chat_id=DM, status="done")
+        rules_sent.settle(self.ctx, job, "done")
+        self.assertEqual(rules_sent.entry(self.ctx, job, "sid"), {})  # Not kept: the next turn tells its rules whole.
+        fine = self.job(job_id=6)
+        fine.session_id, fine.topic_id, fine.result_backend = "sid", "t1", "claude"
+        fine.rules_plan = job.rules_plan
+        write_job(self.state, fine.message_id, job_id=6, topic_id="t1", chat_id=DM, status="done")
+        rules_sent.settle(self.ctx, fine, "done")
+        self.assertEqual(rules_sent.entry(self.ctx, fine, "sid")["system"], "v-without-memory")
+
+
 class TurnTest(TurnCase):
     def test_switch_off_the_rules_the_reminder_and_the_cards_are_what_they_were(self):
         self.env(**{knowledge.ENV: "1"})

@@ -41,6 +41,22 @@ class SwitchTest(unittest.TestCase):
     def test_a_turn_the_owner_told_to_do_it_there_has_no_budget(self):
         self.assertEqual(prompts.tool_budget("这个你直接做吧，查一下日志"), {})
 
+    def test_a_no_a_question_or_a_quote_of_those_words_keeps_the_budget_and_the_reminder(self):
+        """"不要你直接做" and "你自己做了吗？" lost the butler both, as if the owner had said to do it right there."""
+        for said in ("你直接做", "别开话题，就在这里做", "你自己做吧", "不要开话题，查一下日志"):
+            with self.subTest(said=said):
+                self.assertEqual((prompts.tool_budget(said), prompts.tool_nudge(said)), ({}, {}))
+        for said in ("不要你直接做", "你自己做了吗？", "不用你自己做，开个话题", "他说“你直接做”，你看呢", "你直接做吧？",
+                     "你自己做的？"):
+            with self.subTest(said=said):
+                self.assertEqual(prompts.tool_budget(said), _budget(prompts.BUDGET_CALLS))
+                self.assertTrue(prompts.tool_nudge(said))
+
+    def test_the_refusal_says_to_answer_with_what_was_found_and_hand_on_the_facts(self):
+        self.assertNotIn("别再自己查", prompts.BUDGET_TEXT)
+        self.assertIn("已经查到、够答的就直接答", prompts.BUDGET_TEXT)
+        self.assertIn("写上已经查到的事实", prompts.BUDGET_TEXT)
+
     def test_a_reminder_at_another_number_says_that_number(self):
         self.assertEqual(prompts.tool_nudge("查"), {"after": prompts.TOOL_NUDGE_CALLS, "text": prompts.TOOL_NUDGE_TEXT})
         lowered = prompts.tool_nudge("查", after=3)

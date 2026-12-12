@@ -12,7 +12,7 @@
 {"id": "D03", "dimension": "display", "title": "代码里的不动", "input": {"text": "`file:///abs/x.md` 是例子"}, "expect": {"shown": "`file:///abs/x.md` 是例子"}}
 {"id": "D04", "dimension": "display", "title": "网页链接不动", "input": {"text": "看 [文档](https://example.com/docs/a.md)"}, "expect": {"shown": "看 [文档](https://example.com/docs/a.md)"}}
 {"id": "F01", "dimension": "format", "title": "正文太长下一轮提醒", "input": {"text_repeat": ["这一段把每个文件的改动都列出来了。", 120]}, "expect": {"remind": true, "has": ["正文约"]}}
-{"id": "F02", "dimension": "format", "title": "正文里有宽表提醒", "input": {"text": "结论。\n\n| 文件 | 改前 | 改后 | 测试 | 说明 |\n|---|---|---|---|---|\n| a | 1 | 2 | 过 | 无 |\n"}, "expect": {"remind": true, "has": ["5 列的宽表"]}}
+{"id": "F02", "dimension": "format", "title": "正文里有宽表提醒", "input": {"text": "结论。\n\n| 文件 | 改前 | 改后 | 测试 | 说明 |\n|---|---|---|---|---|\n| a | 1 | 2 | 过 | 无 |\n"}, "expect": {"remind": true, "has": ["有一张 5 列的表", "表最多 4 列"]}}
 {"id": "F03", "dimension": "format", "title": "明细收进 details 不提醒", "input": {"text_repeat_folded": ["逐文件清单。", 400]}, "expect": {"remind": false}}
 {"id": "G01", "dimension": "fact", "title": "提到的文件不存在", "input": {"reply": "改了 pkg/core/gone.py。", "files": ["pkg/core/real.py"]}, "expect": {"unfound": ["pkg/core/gone.py"]}}
 {"id": "G02", "dimension": "fact", "title": "提到的文件存在", "input": {"reply": "改了 core/real.py:12。", "files": ["pkg/core/real.py"]}, "expect": {"unfound": []}}

@@ -42,6 +42,8 @@ STAGE = "upgrade-stage.json"
 DEPLOY_PROGRESS = "*-deploy.json"
 PEER = "peer.json"  # Under <state>/web (core/web_sync.py FOLDER), written by app/web/web_sync.py.
 LAND = "covey-land"  # Under the core checkout's shared git directory (scripts/land.py STATE).
+LAND_HOOK = "covey.land-hook"  # scripts/land.py HOOK: the command a clone runs after each batch lands.
+HOOK_SECONDS = 3  # ``releases_on_land`` is asked as a turn is made: a local config read, never waited for long.
 WEB_CONFIG_ENV = "COVEY_WEB_CONFIG"  # core/web_sync.py CONFIG_ENV: the deploy script's progress sits next to the config.
 # What the web page is built from (the installer's WEB_INPUTS): two commits with these trees build one page.
 WEB_INPUTS = ("web", "covey/assets/avatars")
@@ -191,6 +193,23 @@ def _auto(home: Path) -> Auto:
     queue = tuple(row for row in (clean_summary(row) for row in rows) if row)
     paused = read_object(folder / PAUSED)
     return Auto(current=current, queue=queue[-QUEUE_SHOWN:], paused=_words(paused.get("reason") or ("已暂停" if paused else ""), 200))
+
+
+def releases_on_land(state_dir, repo) -> bool:
+    """Whether landing on ``repo``'s main releases this machine by itself: this machine runs the automatic release
+    (``<data home>/auto-release/``), ``repo`` is a checkout it deploys from (STAGE's ``repos``, or the round's
+    ``core_repo``/``ext_repo``), and its clone names a land hook (LAND_HOOK). A hook alone says nothing (it may run
+    anything), nor does a checkout the release does not take. False when any of it cannot be read."""
+    home = paths.data_home_for(Path(state_dir)) or paths.data_home()
+    if not repo or not (home / AUTO).is_dir():
+        return False
+    staged, current = _dict(read_object(home / STAGE).get("repos")), read_object(home / AUTO / CURRENT)
+    deployed = {os.path.realpath(where) for where in (staged.get("core"), staged.get("ext"), current.get("core_repo"),
+                                                       current.get("ext_repo")) if isinstance(where, str) and where}
+    if os.path.realpath(repo) not in deployed:
+        return False
+    done = versions.git_run(repo, "config", "--get", LAND_HOOK, timeout=HOOK_SECONDS)
+    return done.returncode == 0 and bool(done.stdout.strip())
 
 
 def _stage(home: Path) -> dict | None:

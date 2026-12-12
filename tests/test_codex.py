@@ -1179,13 +1179,15 @@ class CodexHandoffSummaryTests(unittest.TestCase):
         from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 
         backend = CodexBackend()
-        full_note, = backend.prompt_notes(dataclasses.replace(self.ctx, options={"sandbox": "danger-full-access"}))
-        self.assertIn("covey bg start", full_note)
-        self.assertIn("sleep_tool", full_note)
+        # Codex's own tools only: which way to run a long command is the rules' wait line, said once (app/prompts.py
+        # long_wait), and a turn in a sandbox of its own is never told of covey bg at all (app/turns/runs.py _bg_allowed).
+        for sandbox in ("danger-full-access", "workspace-write", "read-only"):
+            note, = backend.prompt_notes(dataclasses.replace(self.ctx, options={"sandbox": sandbox}))
+            self.assertIn("sleep_tool", note, sandbox)
+            for words in ("covey bg", "revisit", "几分钟以上"):
+                self.assertNotIn(words, note, sandbox)
         ws_note, = backend.prompt_notes(dataclasses.replace(self.ctx, options={"sandbox": "workspace-write"}))
-        self.assertIn("workspace-write", ws_note)
-        self.assertIn("covey bg 不可用", ws_note)
-        self.assertIn("revisit", ws_note)
+        self.assertIn("子进程也会被结束", ws_note)
         for limit in (CONSULT, LEAD, READ, PROXY):
             self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, options={TOOL_LIMIT: limit})), (), limit)
         self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, device="gpu1")), ())

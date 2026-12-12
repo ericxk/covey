@@ -36,8 +36,10 @@ RULES = home.rule_lines("turn", ("repo_map",), bullet="- ")
 # The home block of a topic that keeps off this machine's files (``local``), after its outputs directory's line.
 EXTERNAL = home.rule_lines("external", ("scope", "repo_use", "search"))
 OUTPUTS_LINE = home.RULE_LINES["outputs"]["turn"]
-# The home block's line on devices (core/device_access.py), with COVEY_DEVICES on; never in an EXTERNAL topic's block.
+# The home block's line on devices (core/device_access.py), with COVEY_DEVICES on; never in an EXTERNAL topic's block. A
+# project's lead runs no command: its line names its read-only device tools (core/device_tools.py), and it has no RULES.
 DEVICE_RULE = home.rule_lines("turn", ("device",), bullet="- ")
+LEAD_DEVICE_RULE = home.rule_lines("lead", ("device",), bullet="- ")
 
 
 def _topic(ctx) -> dict:
@@ -74,9 +76,10 @@ def outputs_dir(ctx, data=None) -> str:
     return home.outputs_for(ctx, _topic(ctx) if data is None else data)
 
 
-def static_block(ctx) -> str:
+def static_block(ctx, lead: bool = False) -> str:
     """The home block of ``ctx``'s rules: '' for a topic that did not start in the home, or one on a device (its
-    workspace block, as before; app/prompts.py home_section)."""
+    workspace block, as before; app/prompts.py home_section). A project's ``lead`` runs no command: no repo-map commands
+    (RULES), and its device line names its tools (LEAD_DEVICE_RULE)."""
     if getattr(ctx, "device", ""):
         return ""
     data = _topic(ctx)
@@ -92,7 +95,8 @@ def static_block(ctx) -> str:
         lines.append(OUTPUTS_LINE.format(outputs))
     # Whether there is a device at all, not which: the line stays the same while the list changes, so the rules do too
     # (only the first device listed, or the last one taken off, changes them once).
-    return "\n".join(lines) + "\n" + RULES + ("\n" + DEVICE_RULE if device_access.listed() else "")
+    device = (LEAD_DEVICE_RULE if lead else DEVICE_RULE) if device_access.listed() else ""
+    return "\n".join([*lines, *(() if lead else (RULES,)), *((device,) if device else ())])
 
 
 def outputs_of(ctx, data=None) -> str:

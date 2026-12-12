@@ -73,7 +73,7 @@ def memory_chars(state_dir, lead=False) -> tuple[int | None, int]:
             return 0, 0
         rules, left = memory_turn.rules_of(state_dir, owner=True, lead=lead)
         left, cut = memory_turn.titles_of(left)
-        text = memory_rules_block(rules, left, cut=cut)
+        text = memory_rules_block(rules, left, cut=cut, lead=lead)
         return len(text), len(rules) + len(left) + cut
     except Exception:  # noqa: BLE001
         return None, 0
@@ -89,7 +89,8 @@ def covey_chars(agent: str, who: str) -> tuple[int | None, int | None]:
         if who == "butler":
             return BUTLER_CHECKPOINT_RULE
         return checkpoint_rules(topic_first=topic_first.enabled())
-    said = _chars(lambda: constraints(agent, lead=who == "lead", butler=who == "butler") + "\n" + home_turn.RULES)
+    said = _chars(lambda: constraints(agent, lead=who == "lead", butler=who == "butler")
+                  + ("" if who == "lead" else "\n" + home_turn.RULES))  # A lead has no repo-map commands (static_block).
     return said, _chars(contract)
 
 

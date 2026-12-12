@@ -939,10 +939,15 @@ class ContextThreadPromptFooterReactionButlerTest(_IsolationBase):
             note,
         )
         self.assertIn("外部私聊「张江梓」", rules)
-        self.assertIn("以用户本人的名义直接发回", rules)
-        self.assertIn("不要写内部排查过程", rules)
+        self.assertIn("以用户本人的名义统一发回", rules)
+        self.assertIn("不写内部排查过程", rules)
         self.assertIn("requires_user=true", rules)
         self.assertNotIn("分两层交付", rules)
+        # Who reads what is said in one place, and the contract's "reply" and local reports are the owner's.
+        self.assertEqual(rules.count("通过 /agent 触发"), 1)
+        self.assertIn("这一轮谁看什么（以这一段为准）", rules)
+        self.assertIn("执行约定里“飞书回复”“完整证据放本地文件”说的是给用户本人的回复", rules)
+        self.assertIn("决策背景写在问题卡里给他看", rules)
 
         # Also verify Runs.bridge_rules picks up persisted external_session automatically.
         ext_chat = channel_ids.make_chat_id("extchat", "acct1", "oc_peer_prompt")
@@ -971,7 +976,7 @@ class ContextThreadPromptFooterReactionButlerTest(_IsolationBase):
         ctx = dataclasses.replace(claude.harness.context, topic_id="ext_prompt_1", channel="extchat")
         live_rules = claude.runs.bridge_rules(ctx, job, fresh=True)
         self.assertIn("外部群聊「研发项目群」", live_rules)
-        self.assertIn("以用户本人的名义直接发回", live_rules)
+        self.assertIn("以用户本人的名义统一发回", live_rules)
 
         resumed = resume_reminders(external_agent=True)
         self.assertIn("外部会话", resumed)

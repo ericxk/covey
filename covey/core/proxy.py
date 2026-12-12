@@ -522,7 +522,9 @@ def batch_prompt(contact: dict, batch: dict, settings: dict, style: str = "", *,
                       f"“（代答）”是之前的代答以用户本人的身份发的，不算用户说过的话）：", *chat]
     read = (f"用 lark-cli --profile {settings.get('user_profile', '')} 以 --as user 读"
             f"（chat_id={messages[-1]['chat_id']}，最新消息 {messages[-1]['id']}）")
-    notes = contact.get("session_dir") or extensions.setting("contact_notes_dir")
+    # The contact's own notes directory, written when it was added (app/proxy/proxy_commands.py): without one there is
+    # nowhere to keep notes, so the prompt names none (the caller says so in its log), never an empty path to make.
+    notes = str(contact.get("session_dir") or "")
     lines += [
         "",
         f"{RULES_HEAD}{owner}）回复。你的最终回复会原样以用户本人的身份发给对方，不加任何标注。",
@@ -532,7 +534,7 @@ def batch_prompt(contact: dict, batch: dict, settings: dict, style: str = "", *,
         "留给用户。",
         (f"- 上面附了这个会话最近的聊天；要更早的聊天、相关群聊和文档时，{read}，也查用户的代码和记录。" if chat else
          f"- 先检索再答，答准为先：{read}这个会话和相关群聊、文档，查用户的代码和记录。"),
-        *([f"- 本联系人的笔记目录：{contact.get('session_dir', '')}（{extensions.setting('contact_notes_hint', '不存在就建')}）。"
+        *([f"- 本联系人的笔记目录：{notes}（{extensions.setting('contact_notes_hint', '不存在就建')}）。"
            "先读 README.md 的「摘要」（对方是谁、常聊什么、用户在这些事上的情况、最近在聊），要细节再查同目录 log.md。"
            "这一轮的过程记录追加到 log.md 末尾，不写进 README；摘要里的事实变了（新话头、用户新的进展）才改摘要，"
            "摘要不超过 60 行。"] if notes else []),

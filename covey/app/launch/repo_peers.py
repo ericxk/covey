@@ -7,9 +7,12 @@ task whose record changed within ``WINDOW``, by its workdir, its topic.json, or 
 a turn not settled yet). With any it is one line naming them (T number and title, the repository and worktree, the first
 files their branch changes), then the topic branches of the same repositories not merged yet whose topic is not running
 (core/occupancy.py ``unmerged``), then, when this topic's own worktree changes a file one of them changes too, the files
-and topics, and the rule for pushing, merging and deploying; without, ''. Never blocks for long (git is waited for
-core/occupancy.py BRIDGE_WAIT seconds, the rest is read the next turn) and never fails a turn: a path that cannot be read
-is no repository.
+and topics, to be checked line by line against its own worktree's base and merged the repository's own way (``CHECK``);
+without, ''. How to merge and test is each repository's (its AGENTS.md: one lands through a queue, another merges to
+master), so the line names no flow of its own. A repository whose landing releases this machine by itself
+(core/delivery_pipeline.py ``releases_on_land``) is said too (``RELEASES``): its merge is a deploy. Never blocks for long
+(git is waited for core/occupancy.py BRIDGE_WAIT seconds, the rest is read the next turn) and never fails a turn: a path
+that cannot be read is no repository.
 
 ``duplicates`` is the butler's topic_start's 可能重复: the topics writing the new topic's repositories with a title like
 its; a new topic that names no repository (it started in the home) is compared with every topic writing one now.
@@ -20,7 +23,7 @@ import logging
 import os
 from pathlib import Path
 
-from covey.core import occupancy, topic_repos
+from covey.core import delivery_pipeline, occupancy, topic_repos
 from covey.core.butler import is_butler_topic
 from covey.core.topics import load_topic, proxy_topic
 from covey.core.topic_repos import of_topic, repo_of
@@ -33,8 +36,11 @@ _cache = topic_repos.cache  # The same dict: the tests clear it between cases.
 WINDOW = occupancy.WINDOW
 SHOWN = 3
 SIMILAR = 0.3  # Of titles, in the same repository.
-RULE = ("推送、合并、部署之前先 git fetch，落后就 rebase；rebase 之后只重跑本改动相关的测试，不为追主干重跑全量；"
-        "只提交自己改的文件，推送前看 git diff origin/main...HEAD --stat。")
+# After a clash (``overlap_line``): the lines both change, read against this topic's own worktree's base (its topic.json
+# ``base``, the remote branch it was made from), then the repository's own way of merging and testing.
+CHECK = "对照你 worktree 的基线{diff}核对重叠的行；合入和验证照这个仓库的约定（它的 AGENTS.md）做。"
+RELEASES = ("{names} 合进主干会触发本机自动上线：合入就等于部署，合入前照部署的规矩核对授权，没有授权就停在合入前、提交留在分支上；"
+            "合入后看自动上线的结果，不再自己部署。")
 
 
 def changing(state_dir, topic_id, workdir, now=None) -> dict[str, tuple[str, str]]:
@@ -143,15 +149,17 @@ def mine_worktrees(state_dir, topic_id, mine) -> dict:
             and os.path.normpath(entry.worktree) != os.path.normpath(entry.path)}
 
 
-def overlap_line(rows) -> str:
+def overlap_line(rows, base="") -> str:
     """The loud part (撞文件) of a line: the topics of ``rows`` (core/occupancy.py Neighbour) changing a file this topic's
-    own worktree changes too, and the files; '' when none does."""
+    own worktree changes too, and the files, then CHECK against ``base`` (the remote branch this topic's worktree was made
+    from, '' not known); '' when none does."""
     hits = [f"{row.write.label or row.write.named} 也改了 " + "、".join(row.overlap[:occupancy.FILES_SHOWN])
             + (f" 等 {len(row.overlap)} 个" if len(row.overlap) > occupancy.FILES_SHOWN else "") for row in rows if row.overlap]
     if not hits:
         return ""
     return ("【撞文件】你这边改的文件别的话题也在改：" + "；".join(hits)
-            + "。先看它合进主干没有，改到同一处先和它对齐，别各改各的。")
+            + "。先看它合进主干没有，改到同一处先和它对齐，别各改各的；"
+            + CHECK.format(diff=f"（git diff {base}...HEAD）" if base else ""))
 
 
 def peer_words(row, mine) -> str:
@@ -171,8 +179,8 @@ def line(state_dir, topic_id, mine, *, now=None, wait=None) -> str:
     wait = occupancy.BRIDGE_WAIT if wait is None else wait
     places = {place: (name or os.path.basename(occupancy.repo_path_of(place)), occupancy.repo_path_of(place))
               for place, (name, _) in mine.items()}
-    rows, _ = occupancy.neighbours(state_dir, places, mine=topic_id, own=mine_worktrees(state_dir, topic_id, mine),
-                                   now=now, wait=wait)
+    own = mine_worktrees(state_dir, topic_id, mine)
+    rows, _ = occupancy.neighbours(state_dir, places, mine=topic_id, own=own, now=now, wait=wait)
     peers = [row for row in rows if row.write.status != occupancy.UNMERGED]
     behind = [row for row in rows if row.write.status == occupancy.UNMERGED]
     if not rows:
@@ -186,19 +194,31 @@ def line(state_dir, topic_id, mine, *, now=None, wait=None) -> str:
     if behind:
         parts.append("同仓还没合进主干的分支：" + "、".join(
             f"{row.write.label}（改了 {row.changed.shown()}）" for row in behind) + "。")
-    return "".join(parts) + overlap_line(rows) + RULE
+    base = next((ref.split("@", 1)[0] for ref in own.values() if ref), "")
+    return "".join(parts) + overlap_line(rows, base)
+
+
+def releases_line(state_dir, mine) -> str:
+    """RELEASES for the repositories of ``mine`` (``changing``) whose landing releases this machine by itself; '' for none."""
+    names = [name or os.path.basename(occupancy.repo_path_of(place)) for place, (name, _) in mine.items()
+             if delivery_pipeline.releases_on_land(state_dir, occupancy.repo_path_of(place))]
+    return RELEASES.format(names="、".join(names)) if names else ""
 
 
 def note(ctx, job, now=None) -> str:
-    """The turn's line about the topics working in the same repository, '' for none; an ordinary topic's own turn, not a
-    device's, a 代答 topic's or the butler's."""
+    """The turn's line about the topics working in the same repository, then the one about a repository whose landing
+    releases this machine (``releases_line``); '' for neither. An ordinary topic's own turn, not a device's, a 代答 topic's
+    or the butler's."""
     try:
         topic = job.topic_id or ctx.topic_id
         if (not topic or ctx.device or proxy_topic(ctx) or is_butler_topic(topic, job.chat_id)
                 or getattr(job, "read_only", False)):
             return ""
         mine = changing(ctx.state_dir, topic, ctx.workdir, now)
-        return line(ctx.state_dir, topic, mine, now=now) if mine else ""
+        if not mine:
+            return ""
+        return "\n\n".join(part for part in (line(ctx.state_dir, topic, mine, now=now), releases_line(ctx.state_dir, mine))
+                           if part)
     except Exception as exc:  # noqa: BLE001 - a hint, never a failed turn
         LOGGER.warning("repo peers: the turn's line not made: %r", exc)
         return ""

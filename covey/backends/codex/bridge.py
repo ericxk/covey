@@ -343,12 +343,13 @@ class CodexBackend(BackendRuntime):
         return f"Codex 沙箱模式：{self.sandbox(ctx)}"
 
     def prompt_notes(self, ctx: BridgeContext) -> tuple[str, ...]:
+        """Codex's own tools for a long command, never the rules' word on which way to run one (app/prompts.py long_wait,
+        which a turn in a sandbox of its own is told without 长命令: app/turns/runs.py _bg_allowed)."""
         if not topic_wake.bg_hint_allowed(ctx):
             return ()
-        if self.sandbox(ctx) == "workspace-write":
-            return ("当前处于 workspace-write 沙箱（独立 PID 命名空间），covey bg 不可用；"
-                    "不要用后台 PTY 或 sleep_tool 死守，跨轮等待改用检查点 revisit。",)
-        return ("几分钟以上的本机长命令用 covey bg start，不要用后台 PTY 或 sleep_tool 死守。",)
+        if not topic_wake.bg_runs_here(ctx):
+            return ("这个沙箱里命令一结束，它留在后台的子进程也会被结束：不要用后台 PTY、nohup 或 sleep_tool 守着长命令。",)
+        return ("不要用后台 PTY 或 sleep_tool 守着长命令。",)
 
     def startup_lines(self, ctx: BridgeContext) -> list[str]:
         return [

@@ -22,10 +22,15 @@ changed them, the memory's 规矩 grew). ``plan`` says what the turn's message c
 
 - ``SYSTEM``: nothing, the session has them (a new session; the version it has is the turn's; or the turn's was told in a
   message already, ``OVERRIDE``, and the conversation is ``intact`` since).
-- ``OVERRIDE``: the turn's rules whole in its message, headed by ``OVERRIDE_HEAD`` (they win over the session's own). The
-  butler's turn (the pilot) is told only the lines that changed from the version its session has at the system level
-  (``changes``, under ``CHANGES_HEAD``) when that version's text is kept and the change is small (``CHANGES_SHARE`` of the
-  rules at most, ``CHANGES_MAX`` characters); else whole, as any other.
+- ``OVERRIDE``: the turn's rules whole in its message, headed by ``OVERRIDE_HEAD`` (they replace the Bridge's rules of the
+  system prompt, and the version a message told before, by name: nothing else of the system prompt). The butler's turn
+  (the pilot) is told only the lines that changed from the version its session has at the system level (``changes``,
+  under ``CHANGES_HEAD``) when that version's text is kept and the change is small (``CHANGES_SHARE`` of the rules at
+  most, ``CHANGES_MAX`` characters); else whole, as any other.
+- ``REVERT``: the turn's version is the session's own again after a message told it another (A, then B, then A): the
+  message says once (``REVERT_HEAD``) that the version told is over and the system prompt's holds again, else the last
+  word the conversation has is B's. The record forgets the override only once that turn ended well (``record``), so a
+  turn that failed tells it again.
 
 ``intact``: no compaction in the previous turn (``compactions``) or before this one (``compact_first``), no fall of the
 previous turn's ``context_tokens`` by more than ``DROP`` from the one before (a compaction no event said), the previous
@@ -35,7 +40,8 @@ whole when it does not.
 
 The record, ``<state>/topics/<topic>/rules-sent.json`` ({"v":2,"sessions":{"<harness>:<session_id>":{"system",
 "override","turns","binding"}}}), is written only after a turn that ended well (``settle``): ``system`` the version the
-session has at the system level, ``override`` the version a message told it since. A fork's first turn reads its
+session has at the system level (its baseline), ``override`` the version a message told it since, the last word it has
+('' when none, or when a REVERT turn said the baseline holds again). A fork's first turn reads its
 source's record; a ↩️ 回退 (``forget``) and a 🔁 换配置 (``binding``) count as none. A session with no system rules (one from
 before, or the switch off) gets its rules in each resumed turn's message, as before.
 
@@ -55,8 +61,8 @@ from covey.core.jobs import job_key, job_path, read_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_object, update_json
 
-SYSTEM, OVERRIDE = "system", "override"
-MODES = (SYSTEM, OVERRIDE)
+SYSTEM, OVERRIDE, REVERT = "system", "override", "revert"
+MODES = (SYSTEM, OVERRIDE, REVERT)
 FULL = "full"  # What a turn without system rules sends (its job record's ``rules_sent``), as before.
 N_FULL = 8  # Turns after an override before it is told again.
 DROP = 0.3  # The previous turn's context this much smaller than the one before: a compaction no event said.
@@ -66,12 +72,19 @@ SESSIONS_KEPT = 20  # Sessions a topic's record keeps; the oldest go.
 GOOD_ENDS = ("done", "waiting_user", "continued")  # A turn that ended well: its prompt is in its session.
 MISSING = "rules_missing"  # A checkpoint's field: the turn could not see its rules.
 REREAD, ON_COMPACTION = "turn", "compaction"  # How a session keeps them (``refresh_of``); "" a session's start only.
-OVERRIDE_HEAD = ("[Bridge 规则有新版：这个会话系统提示里的 Bridge 规则是旧的，下面是现在的全文（v{version}），"
-                 "和系统提示里的不一样时以这份为准]")
+# The heads say what they replace by name: the Bridge's rules of the system prompt and, when a message told another version
+# before (``told``), that one too; never "this wins wherever they differ", which a model may stretch past the Bridge's own
+# rules. What a turn may do (its approvals, its tools) is checked by the code each turn, not by these words.
+OVERRIDE_HEAD = ("[Bridge 规则更新（v{version}）：下面是 Bridge 规则现在的全文，整份替换系统提示里的 Bridge 规则{told}；"
+                 "只换 Bridge 规则这一段，系统提示里别的内容照旧]")
 # Only what changed (the butler's turn, ``override`` with a ``base``): the lines of the session's own version that no longer
 # hold, then the lines that are new or say it differently; the rest of the system prompt stands.
-CHANGES_HEAD = ("[Bridge 规则有新版（v{version}）：只列和你系统提示里那份比变了的条款，其余照旧；"
-                "两边说法不一样时以这里为准]")
+CHANGES_HEAD = "[Bridge 规则更新（v{version}）：只列和系统提示里 Bridge 规则比变了的条款，其余照旧{told}]"
+TOLD_OVERRIDE = "，也替换之前消息里发过的那份（v{told}）"
+TOLD_CHANGES = "；之前消息里发过的那份更新（v{told}）整份不再适用"
+# A to B to A: the version a message told is over, the system prompt's holds again (``REVERT``).
+REVERT_HEAD = ("[Bridge 规则恢复（v{version}）：之前消息里发过的那份 Bridge 规则更新（v{told}）已结束，"
+               "恢复按系统提示里的 Bridge 规则做；那份更新里新增或改动的条款都不再适用]")
 CHANGES_GONE = "不再适用（系统提示里的这几条作废）："
 CHANGES_NEW = "新增或改成："
 CHANGES_SHARE = 0.3  # Of the turn's rules, in characters of the changed lines: past it they are told whole.
@@ -109,6 +122,11 @@ class Plan:
     # at the system level in place of the turn's, so its prompt's prefix, and its cache, stay as they were; '' none.
     pinned: str = dataclasses.field(default="", repr=False)
     text: str = dataclasses.field(default="", repr=False)  # The turn's rules, kept for the session when it takes them.
+
+    @property
+    def told(self) -> str:
+        """The version a message told the session since its baseline (the record's ``override``), '' for none."""
+        return str(self.entry.get("override") or "")
 
 
 def path(state_dir, topic_id) -> Path:
@@ -223,7 +241,17 @@ def decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict |
     A Harness that reads them again at every turn keeps a session's own (``pinned_text``) at the system level: its
     prompt's prefix stays the same, and its cache with it; it takes the turn's in a new session, when it has none kept,
     and after an idle compaction between turns (``idle_compacted``: no post-compaction turn has warmed the cache yet),
-    else keeps the pinned prefix and is told them as any other (OVERRIDE)."""
+    else keeps the pinned prefix and is told them as any other (OVERRIDE). A turn whose session needs nothing of its rules
+    but was told another version by a message since (A, then B, now A) is told that one is over (REVERT)."""
+    mode, reason, held = _decide(ctx, job, session_id, current=current, refresh=refresh, previous=previous, before=before)
+    told = entry(ctx, job, session_id).get("override")
+    if mode == SYSTEM and told and told != current:
+        return REVERT, reason or "reverted", held
+    return mode, reason, held
+
+
+def _decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None,
+            before: dict | None) -> tuple[str, str, bool]:
     found = entry(ctx, job, session_id)
     held, why = intact(ctx, previous, before, found)
     if not session_id and not (getattr(ctx, "options", None) or {}).get("fork_session"):
@@ -246,7 +274,7 @@ def decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict |
 
 
 def plan(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None, before: dict | None) -> str:
-    """The turn's mode (``decide``): SYSTEM or OVERRIDE."""
+    """The turn's mode (``decide``): SYSTEM, OVERRIDE or REVERT."""
     return decide(ctx, job, session_id, current=current, refresh=refresh, previous=previous, before=before)[0]
 
 
@@ -267,7 +295,8 @@ def system_text(found, rules: str) -> str:
 
 
 def mode_of(job) -> str:
-    """The mode of ``job``'s turn (its ``rules_plan``): SYSTEM, OVERRIDE, or FULL without one (its rules in its message)."""
+    """The mode of ``job``'s turn (its ``rules_plan``): SYSTEM, OVERRIDE, REVERT, or FULL without one (its rules in its
+    message)."""
     found = getattr(job, "rules_plan", None)
     return found.mode if isinstance(found, Plan) else FULL
 
@@ -301,15 +330,22 @@ def changes(base: str, text: str) -> tuple[list, list] | None:
     return gone, added
 
 
-def override(text: str, current: str, base: str = "") -> str:
+def override(text: str, current: str, base: str = "", told: str = "") -> str:
     """The turn's rules in its message (OVERRIDE), under OVERRIDE_HEAD; with ``base``, the text of the version the session has
-    at the system level, only the lines that changed (``changes``) when they are few."""
+    at the system level, only the lines that changed (``changes``) when they are few. ``told``: the version a message told
+    the session before (A, then B, now C), which the head says this one replaces."""
     found = changes(base, text) if base else None
+    told = "" if told == current else told
     if found is None:
-        return OVERRIDE_HEAD.format(version=current) + "\n" + text
+        return OVERRIDE_HEAD.format(version=current, told=TOLD_OVERRIDE.format(told=told) if told else "") + "\n" + text
     gone, added = found
-    return "\n".join((CHANGES_HEAD.format(version=current), *((CHANGES_GONE, *gone) if gone else ()),
-                      *((CHANGES_NEW, *added) if added else ())))
+    head = CHANGES_HEAD.format(version=current, told=TOLD_CHANGES.format(told=told) if told else "")
+    return "\n".join((head, *((CHANGES_GONE, *gone) if gone else ()), *((CHANGES_NEW, *added) if added else ())))
+
+
+def revert(found: Plan) -> str:
+    """What a REVERT turn's message says (REVERT_HEAD): the version told is over, the system prompt's holds again."""
+    return REVERT_HEAD.format(version=found.current, told=found.told)
 
 
 def system_base(ctx, job, found) -> str:
@@ -321,7 +357,7 @@ def system_base(ctx, job, found) -> str:
 def record(ctx, job, session_id, found: Plan, *, compacted: bool = False) -> None:
     """After a turn that ended well (the caller's to know): ``session_id``'s record says what it has. A new session (or one
     a compaction rendered again, on a Harness of ``ON_COMPACTION``): the turn's version at the system level; an override:
-    the turn's version told; else one turn more since the override. A Harness that reads them again keeps none. A fork's
+    the turn's version told; a revert: no version told any more; else one turn more since the override. A Harness that reads them again keeps none. A fork's
     first turn starts from its source's record. Unreadable leaves the file as it was."""
     topic, harness = _topic(ctx, job), _harness(ctx, job)
     if not session_id or not topic or not harness or found.mode not in MODES:
@@ -349,6 +385,8 @@ def record(ctx, job, session_id, found: Plan, *, compacted: bool = False) -> Non
             item = {"system": found.current, "override": "", "turns": 0}
         elif found.mode == OVERRIDE:
             item.update(override=found.current, turns=0)
+        elif found.mode == REVERT:
+            item.update(override="", turns=0)
         else:
             item["turns"] = _int(item.get("turns")) + 1
         item["binding"] = now
@@ -386,10 +424,14 @@ def forget(state_dir, topic_id, harness: str = "", session_id: str = "") -> None
 
 def settle(ctx, job, status: str, log=None) -> None:
     """``record`` for ``job``'s turn when it ended well (``status`` in done/waiting_user) and planned its rules
-    (``rules_plan``), under the session it ended in; ``compacted`` from its job record's ``compactions``. Never raises:
-    the turn is over."""
+    (``rules_plan``), under the session it ended in; ``compacted`` from its job record's ``compactions``. Not for a turn
+    whose rules were made without its memory (app/memory/memory_turn.py ``unread``): a read that failed once is no version
+    for the session to keep, so the next turn tells its rules again. Never raises: the turn is over."""
+    from covey.app.memory import memory_turn
+
     found = getattr(job, "rules_plan", None)
-    if not isinstance(found, Plan) or status not in ("done", "waiting_user"):
+    if (not isinstance(found, Plan) or status not in ("done", "waiting_user")
+            or memory_turn.unread(job).startswith(memory_turn.RULES_STAGE)):
         return
     try:
         key = job_key(job.message_id, job.job_id)

@@ -110,6 +110,13 @@ def bg_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
     return ""
 
 
+def bg_runs_here(ctx) -> bool:
+    """Whether ``ctx``'s turn runs its commands in the host's PID namespace, as ``covey bg`` needs (core/bg_cli.py refuses
+    a sandbox of its own): not in a Codex sandbox other than danger-full-access (``options["sandbox"]``, the only Harness
+    that sets it). A turn whose commands could not use it is not told of it."""
+    return str((getattr(ctx, "options", None) or {}).get("sandbox") or "danger-full-access") == "danger-full-access"
+
+
 def bg_hint_allowed(ctx) -> bool:
     """Whether ``ctx``'s turn should receive Harness-specific ``covey bg`` boundary hints."""
     from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT

@@ -79,13 +79,15 @@ class RepoTest(Case):
 
 
 class NoteTest(Case):
-    def test_a_running_topic_in_the_same_repository_is_named_with_the_rule(self):
+    def test_a_running_topic_in_the_same_repository_is_named_and_no_flow_is_told(self):
+        """Each line ended with "落后就 rebase … git diff origin/main...HEAD --stat", whatever the repository's own way of
+        merging (one lands through a queue and rebases nothing, another merges to master), clash or not."""
         self.topic("other", 12, "修登录")
         self.job("other", self.repo / "pkg" / "sub")
         line = self.note()
-        self.assertTrue(line.startswith("同一个仓库里还有话题在做：T12《修登录》。"), line)
-        for words in ("git fetch", "rebase", "只提交自己改的文件", "git diff origin/main...HEAD --stat"):
-            self.assertIn(words, line)
+        self.assertEqual(line, "同一个仓库里还有话题在做：T12《修登录》。")
+        for words in ("git fetch", "rebase", "origin/main", "只提交自己改的文件"):
+            self.assertNotIn(words, line)
 
     def test_a_queued_one_counts_and_a_long_list_is_cut(self):
         for n in range(5):
@@ -150,7 +152,7 @@ class RepoAwareTest(Case):
         write_topic(self.state, topic_id="mine", repos=[{"name": "covey", "path": str(covey), "mode": "write"}])
         line = self.note(self.root)
         self.assertIn("T812《改 covey》 也在改 covey（worktree " + str(self.root / "wt-covey") + "）", line)
-        self.assertIn("git fetch", line)
+        self.assertNotIn("git fetch", line)
         self.assertEqual([named for named, _ in repo_peers.others(self.state, "mine", self.root, self.now)], ["T812《改 covey》"])
 
     def test_a_read_repository_does_not_count(self):

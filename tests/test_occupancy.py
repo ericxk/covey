@@ -32,6 +32,7 @@ try:  # ``test_map.py prove`` runs these on the code before core/occupancy.py: t
 except ImportError:
     occupancy = None
 from covey.core.run_dir import DEVICES, run_dir
+from covey.core.state import write_json
 from covey.core.task_processes import TASK_DIR_ENV
 
 MINE, PEER, OLD = "a1" * 16, "b2" * 16, "c3" * 16
@@ -183,7 +184,43 @@ class NoteTest(Case):
         self.assertTrue(line.startswith(f"同一个仓库里还有话题在做：T12《修登录》 也在改 core（worktree {peer}；改了 app.py）。"), line)
         self.assertIn("同仓还没合进主干的分支：T20（改了 lib.py）。", line)
         self.assertIn("【撞文件】你这边改的文件别的话题也在改：T12 也改了 app.py。", line)
-        self.assertTrue(line.endswith(repo_peers.RULE))
+        # The clash is checked against this topic's own worktree's base, then merged the repository's own way.
+        self.assertTrue(line.endswith(repo_peers.CHECK.format(diff="（git diff origin/main...HEAD）")), line)
+        self.assertNotIn("rebase", line)
+
+    def test_a_clash_names_the_base_this_topics_worktree_was_made_from(self):
+        # A repository whose main line is master (the extension): the line named origin/main whatever the base.
+        mine = self.worktree(7, MINE)
+        self.topic(MINE, 7, "改启动", repos=[self.mine_entry(mine, base="origin/master@1111")])
+        peer = self.worktree(12, PEER)
+        self.topic(PEER, 12, "修登录")
+        self.request(self.job(PEER, "om_peer"), peer)
+        (peer / "app.py").write_text("print('peer')\n")
+        (mine / "app.py").write_text("print('mine')\n")
+        line = self.note()
+        self.assertIn("（git diff origin/master...HEAD）核对重叠的行", line)
+        self.assertNotIn("origin/main", line)
+
+    def test_a_repository_whose_landing_releases_this_machine_says_its_merge_is_a_deploy(self):
+        """Merging could start the automatic release (scripts/land.py's hook) while the handoff said "merge, then stop
+        and leave the deploy to the lead". Said only when this machine releases from that checkout and its clone has a
+        land hook: a hook alone may run anything."""
+        mine = self.worktree(7, MINE)
+        self.topic(MINE, 7, "改启动", repos=[self.mine_entry(mine)])
+        self.assertEqual(self.note(), "")
+        (self.data / "auto-release").mkdir()
+        write_json(self.data / "upgrade-stage.json", {"repos": {"core": str(self.repo), "ext": ""}})
+        self.assertEqual(self.note(), "")  # No hook in the clone.
+        run_git(self.repo, "config", "covey.land-hook", "python3 /absolute/auto_release.py --commit {commit}")
+        said = repo_peers.RELEASES.format(names="core")
+        self.assertEqual(self.note(), said)
+        self.assertIn("合入就等于部署", said)
+        self.assertIn("不再自己部署", said)
+        write_json(self.data / "upgrade-stage.json", {"repos": {"core": str(self.root / "elsewhere"), "ext": ""}})
+        self.assertEqual(self.note(), "")  # A hook, but this machine releases from another checkout.
+        write_json(self.data / "upgrade-stage.json", {"repos": {"core": str(self.repo), "ext": ""}})
+        (self.data / "auto-release").rmdir()
+        self.assertEqual(self.note(), "")  # No automatic release on this machine.
 
     def test_no_clash_no_loud_part_and_no_one_else_no_line(self):
         mine = self.worktree(7, MINE)

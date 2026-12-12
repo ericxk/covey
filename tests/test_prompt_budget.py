@@ -15,13 +15,14 @@ from unittest import mock
 from covey.app.butler import track_judge
 from covey.app.memory import memory_learn, memory_weekly
 from covey.app.project.project_lead import lead_rules
-from covey.app.prompts import butler_rules, constraints
+from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, butler_rules, constraints
 from covey.app.turns import reply_polish
+from covey.app.turns.home_turn import DEVICE_RULE, LEAD_DEVICE_RULE, RULES as HOME_RULES
 from covey.backends.agy.home import EAGER_BYTES, tool_size
-from covey.core import browser_mcp, question_gate
+from covey.core import browser_mcp, device_tools, question_gate
 from covey.core.butler_tool_specs import listed
-from covey.core.checkpoint import checkpoint_rules
-from covey.core.reply_check import format_reminder
+from covey.core.checkpoint import BUTLER_CHECKPOINT_RULE, LEAD_RULE, checkpoint_rules
+from covey.core.reply_check import ReplyShape, format_reminder
 
 # The butler's and a lead's MCP servers as a fully set up machine lists them (tests/test_agy.py measures the same).
 BUTLER_ENV = {"COVEY_BUTLER_RULES": "1", "COVEY_PROJECTS": "1", "COVEY_KNOWLEDGE": "1", "COVEY_HISTORY_CMD": "/absolute/history",
@@ -40,7 +41,19 @@ CEILINGS = {
     # Tool descriptions a turn's Harness loads (Antigravity's up-front room is EAGER_BYTES).
     "tools.butler": 14100,
     "tools.lead": 14000,
-    "tools.browser": 3100,
+    # 3100 until the click, type and press tools said the Bridge itself asks on the page before a change, and the ask tool
+    # that such a request is waited on, not asked again on a card (a second ask for the same click).
+    "tools.browser": 3300,
+    "tools.devices": 1230,
+    # What each role's turn really loads at once: a topic the browser's, the butler the Bridge's, a lead the Bridge's and the
+    # read-only device tools' (core/tool_limits_map.py DEVICE_TOOLS). Antigravity moves what does not fit EAGER_BYTES to
+    # load on demand without a word (backends/agy/home.py eager_names), so a lead's is held to it exactly, no room added.
+    "tools.lead+devices": EAGER_BYTES,
+    # The fixed parts of each role's rules together, as one turn has them (constraints, its own rules, its checkpoint
+    # contract, the memory's guide and the home block's command lines): parts that grow one by one add up here.
+    "role.topic": 11900,
+    "role.butler": 12900,
+    "role.lead": 12500,
     # The background model's prompts.
     "assist.memory_learn": 2000,
     "assist.memory_repeat": 2000,
@@ -64,6 +77,11 @@ def measured() -> dict:
     size = lambda text: len(text.encode("utf-8"))  # noqa: E731
     with mock.patch.dict(os.environ, clean, clear=True):
         worst = question_gate.Bounce((question_gate.PLAN, question_gate.COST), ("一个写得很长的推荐选项标签",) * 4)
+        lead_tools = tools_bytes((*listed(LEAD_ENV), *device_tools.TOOLS))
+        topic = (constraints("Claude Code"), checkpoint_rules(topic_first=True), RULES_GUIDE, HOME_RULES, DEVICE_RULE)
+        butler = (constraints("Claude Code", butler=True), butler_rules(), BUTLER_CHECKPOINT_RULE, RULES_GUIDE)
+        lead = (constraints("Claude Code", lead=True), lead_rules(None, noted=True), LEAD_RULE, RULES_GUIDE_HEAD,
+                RULES_SEARCH_LEAD, LEAD_DEVICE_RULE)
         return {
             "constraints.topic": size(constraints("Claude Code")),
             "constraints.butler": size(constraints("Claude Code", butler=True)),
@@ -75,13 +93,18 @@ def measured() -> dict:
             "tools.butler": tools_bytes(listed(BUTLER_ENV)),
             "tools.lead": tools_bytes(listed(LEAD_ENV)),
             "tools.browser": tools_bytes(browser_mcp.TOOLS),
+            "tools.devices": tools_bytes(device_tools.TOOLS),
+            "tools.lead+devices": lead_tools,
+            "role.topic": sum(size(part) for part in topic),
+            "role.butler": sum(size(part) for part in butler),
+            "role.lead": sum(size(part) for part in lead),
             "assist.memory_learn": size(memory_learn.SYSTEM),
             "assist.memory_repeat": size(memory_weekly.REPEAT_SYSTEM),
             "assist.memory_check": size(memory_weekly.CHECK_SYSTEM),
             "assist.reply_polish": size(reply_polish.POLISH_SYSTEM),
             "assist.track_judge": size(track_judge.SYSTEM),
             "once.question_bounce": max(size(worst.prompt(to)) for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
-            "once.format_reminder": size(format_reminder("说明。" * 2000 + "\n\n| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n")),
+            "once.format_reminder": size(format_reminder(ReplyShape(6000, 6))),
         }
 
 
@@ -104,8 +127,14 @@ class PromptBudgetTest(unittest.TestCase):
                                         f"{name} is {sizes[name]} bytes, its ceiling {ceiling}: lower the ceiling")
 
     def test_the_tools_of_a_role_fit_antigravitys_up_front_room_with_the_ceilings(self):
-        self.assertLess(CEILINGS["tools.butler"], EAGER_BYTES)
-        self.assertLess(CEILINGS["tools.lead"], EAGER_BYTES)
+        """By what each role's turn loads together, not tool list by tool list: a lead's Bridge tools were under their
+        ceiling while with the device tools it mounts too they stood 42 bytes from EAGER_BYTES, and a ceiling of the two
+        apart (14,000 + 1,230) would have let them pass it."""
+        for role in ("tools.browser", "tools.butler", "tools.lead+devices"):
+            with self.subTest(role):
+                self.assertLessEqual(CEILINGS[role], EAGER_BYTES)
+        sizes = measured()
+        self.assertLessEqual(sizes["tools.lead"] + sizes["tools.devices"], EAGER_BYTES)
 
 
 if __name__ == "__main__":

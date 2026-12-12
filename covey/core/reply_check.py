@@ -402,23 +402,56 @@ def english_drift(request: str, reply: str) -> bool:
 
 
 READABLE_CHARS = 1500  # A reply's visible prose past this is long to read on a phone (``format_reminder``).
+# How ``reply_shape`` counts: a delivered turn's record keeps its figures with this (``shape_record``), and a record measured
+# by another rule is measured again from its text (``shown_shape``).
+SHAPE_RULE = 1
 
 
-def format_reminder(text: str) -> str:
-    """One line for the turn after a reply that is long to read on a phone, '' when it reads fine: its visible prose
-    (outside fenced code and ``<details>``, blanks left out) past READABLE_CHARS, or a table of WIDE_TABLE_MIN_COLS columns
-    or more outside ``<details>``. The rules no longer carry these figures (app/prompts.py WRITING_RULES): the code
-    checks them and says so once, after the fact."""
+@dataclasses.dataclass(frozen=True)
+class ReplyShape:
+    """What ``format_reminder`` looks at of a reply as shown: its visible prose in characters (outside fenced code and
+    ``<details>``, blanks left out) and its widest table's columns outside ``<details>`` (0 for none)."""
+    chars: int
+    cols: int
+
+
+def reply_shape(text: str) -> ReplyShape:
+    """ReplyShape of ``text``."""
     text = str(text or "")
     visible = len("".join(DETAILS_RE.sub(" ", _replace_fence(text, keep_newlines=True)).split()))
-    tables = inspect_tables(text, include_details=False)
-    wide = tables.max_cols if tables.max_cols >= WIDE_TABLE_MIN_COLS else 0
-    if visible <= READABLE_CHARS and not wide:
+    return ReplyShape(visible, inspect_tables(text, include_details=False).max_cols)
+
+
+def shape_record(text: str) -> dict:
+    """The job record's ``shown_shape`` of the reply a delivered turn showed (``text``: the polished one when it went out)."""
+    found = reply_shape(text)
+    return {"chars": found.chars, "cols": found.cols, "rule": SHAPE_RULE}
+
+
+def shown_shape(record: dict) -> ReplyShape:
+    """The shape of the reply a delivered turn's ``record`` showed: as measured when it went out (``shown_shape``, by
+    SHAPE_RULE); a record from before, of the polished reply it saved for that turn, else of its own final text."""
+    kept = record.get("shown_shape")
+    if (isinstance(kept, dict) and kept.get("rule") == SHAPE_RULE
+            and all(type(kept.get(key)) is int for key in ("chars", "cols"))):
+        return ReplyShape(kept["chars"], kept["cols"])
+    polished = str(record.get("polished_final_text") or "") if record.get("polished_reply") else ""
+    return reply_shape(polished or str(record.get("final_text") or ""))
+
+
+def format_reminder(shape: ReplyShape) -> str:
+    """One line for the turn after a reply (``shape``, ``shown_shape``) that is long to read on a phone, '' when it reads
+    fine: visible prose past READABLE_CHARS, or a table of WIDE_TABLE_MIN_COLS columns or more. A long reply and a wide
+    table each say what they are and what to do of them. The rules no longer carry these figures (app/prompts.py
+    WRITING_RULES): the code checks them and says so once, after the fact."""
+    long, wide = shape.chars > READABLE_CHARS, shape.cols >= WIDE_TABLE_MIN_COLS
+    if not (long or wide):
         return ""
-    found = "、".join(part for part in (f"正文约 {visible:,} 字（不算代码块和收起的明细）" if visible > READABLE_CHARS else "",
-                                         f"有 {wide} 列的宽表" if wide else "") if part)
-    return (f"[Bridge 提醒] 上一条回复{found}，在手机上读着累。这一轮照常做；明细、宽表和逐条清单放本地报告或 <details>，"
-            "正文只留结论和依据。")
+    facts = ([f"正文约 {shape.chars:,} 字（不算代码块和收起的明细），超过 {READABLE_CHARS:,} 字"] if long else []) + (
+        [f"有一张 {shape.cols} 列的表"] if wide else [])
+    asks = (["明细放本地报告或 <details>，正文只留结论和依据"] if long else []) + (
+        [f"表最多 {WIDE_TABLE_MIN_COLS - 1} 列，逐项对照放本地报告或 <details>"] if wide else [])
+    return "[Bridge 提醒] 上一条回复" + "，还".join(facts) + "。这一轮照常做，" + "；".join(asks) + "。"
 
 
 def _split_table_row(line: str) -> list[str]:

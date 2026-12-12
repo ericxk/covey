@@ -50,9 +50,9 @@ class CodexMemoriesTest(unittest.TestCase):
     def ctx(self, **options):
         return make_context(Path("/x"), options=options)
 
-    def test_a_proxy_turns_server_neither_reads_nor_makes_memories_and_keeps_its_question(self):
+    def test_a_proxy_turns_server_neither_reads_nor_makes_memories_and_asks_no_one(self):
         pairs = flag_pairs(appserver.server_flags(self.ctx(**{TOOL_LIMIT: PROXY})))
-        self.assertEqual(pairs, {"features.default_mode_request_user_input": "true", "features.memories": "false",
+        self.assertEqual(pairs, {"features.default_mode_request_user_input": "false", "features.memories": "false",
                                  "memories.generate_memories": "false", "memories.use_memories": "false",
                                  "allow_login_shell": "false", "features.shell_snapshot": "false"})
 

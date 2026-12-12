@@ -24,7 +24,7 @@ from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.proxy import owner_send
 from covey.app.prompts import USAGE_NOTE, butler_message, butler_rules
-from covey.app.memory.rules_sent import OVERRIDE, SYSTEM
+from covey.app.memory.rules_sent import OVERRIDE, REVERT, SYSTEM
 from covey.app.turns.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
@@ -156,6 +156,91 @@ class DecideTest(Case):
         self.assertEqual(rules_sent.N_FULL, 8)
 
 
+class RevertTest(Case):
+    """A session's rules at the system level are A, a message told it B, the turn's are A again: the conversation's last
+    word was B's, which said it won wherever the two differ. The turn says once that B is over (REVERT), and the record
+    forgets B only once that turn ended well."""
+
+    def told(self, current, number, mode, reason="changed"):
+        """A turn of ``mode`` that ended well, its record written as settle writes it."""
+        rules_sent.record(self.ctx, self.job(number), SID, rules_sent.Plan(mode, reason, current, "compaction",
+                                                                           entry=self.entry()))
+
+    def test_a_to_b_to_a_to_a_is_told_the_revert_once(self):
+        self.recorded(current="A")
+        self.told("B", 2, OVERRIDE)
+        self.assertEqual(self.decide(current="A"), (REVERT, "reverted", True))
+        found = rules_sent.make(self.ctx, self.job(), SID, current="A", refresh="compaction", previous={"status": "done"},
+                                before=None)
+        self.assertEqual((found.mode, found.told), (REVERT, "B"))
+        said = rules_sent.revert(found)
+        self.assertEqual(said, rules_sent.REVERT_HEAD.format(version="A", told="B"))
+        self.assertIn("vB", said)
+        self.assertIn("恢复按系统提示里的 Bridge 规则做", said)
+        self.told("A", 3, REVERT, "reverted")
+        self.assertEqual((self.entry()["system"], self.entry()["override"]), ("A", ""))
+        self.assertEqual(self.decide(current="A"), (SYSTEM, "", True))  # The fourth turn: nothing more to say.
+
+    def test_a_revert_that_failed_is_told_again(self):
+        self.recorded(current="A")
+        self.told("B", 2, OVERRIDE)
+        job = self.job(3)
+        job.session_id = SID
+        job.rules_plan = rules_sent.make(self.ctx, job, SID, current="A", refresh="compaction",
+                                         previous={"status": "done"}, before=None)
+        rules_sent.settle(self.ctx, job, "failed")
+        self.assertEqual(self.entry()["override"], "B")
+        self.assertEqual(self.decide(current="A", previous={"status": "failed"}), (REVERT, "reverted", False))
+        rules_sent.settle(self.ctx, job, "done")
+        self.assertEqual(self.entry()["override"], "")
+
+    def test_a_fork_reverts_from_its_sources_record_and_keeps_its_own(self):
+        self.recorded(current="A")
+        self.told("B", 2, OVERRIDE)
+        fork = make_context(self.root, topic_id=TOPIC, history_path=self.ctx.history_path, model="m",
+                            options={"fork_session": SID})
+        mode = rules_sent.decide(fork, self.job(), None, current="A", refresh="compaction", previous={"status": "done"},
+                                 before=None)
+        self.assertEqual(mode[0], REVERT)
+        found = rules_sent.make(fork, self.job(), None, current="A", refresh="compaction", previous={"status": "done"},
+                                before=None)
+        rules_sent.record(fork, self.job(3), OTHER, found)
+        self.assertEqual((self.entry(OTHER)["system"], self.entry(OTHER)["override"]), ("A", ""))
+        self.assertEqual(self.entry()["override"], "B")  # The source session was told B and nothing since.
+
+    def test_a_compaction_that_rendered_b_at_the_system_level_tells_a_whole_and_a_switch_has_no_record(self):
+        self.recorded(current="A")
+        job = self.job(2)
+        job.session_id = SID
+        job.rules_plan = rules_sent.Plan(OVERRIDE, "changed", "B", "compaction", entry=self.entry())
+        write_job(self.state, "om2", job_id=2, topic_id=TOPIC, chat_id="oc", status="done", compactions=1)
+        rules_sent.settle(self.ctx, job, "done")  # Claude Code: the compaction rendered the turn's rules, B, as its own.
+        self.assertEqual((self.entry()["system"], self.entry()["override"]), ("B", ""))
+        self.assertEqual(self.decide(current="A")[:2], (OVERRIDE, "changed"))
+        self.told("B", 3, OVERRIDE)
+        write_topic(self.ctx, {"binding_revision": 2})  # A 换配置: the record is no one's any more.
+        self.assertEqual(self.decide(current="A")[:2], (OVERRIDE, "unknown"))
+
+    def test_another_field_changed_while_b_was_told_is_a_replacement_that_names_b(self):
+        base = "\n".join(f"- 第{i}条：照旧写的规矩，每条差不多这么长，说清一件事。" for i in range(40))
+        rules_sent.record(self.ctx, self.job(1), SID, rules_sent.Plan(SYSTEM, "new_session", "A", "compaction", text=base))
+        self.told("B", 2, OVERRIDE)
+        self.assertEqual(self.decide(current="C")[:2], (OVERRIDE, "changed"))
+        found = rules_sent.make(self.ctx, self.job(), SID, current="C", refresh="compaction", previous={"status": "done"},
+                                before=None)
+        self.assertEqual(found.told, "B")
+        newer = base.replace("- 第5条：照旧写的规矩", "- 第5条：改过的规矩")
+        whole = rules_sent.override(newer, "C", told=found.told)
+        self.assertTrue(whole.startswith(rules_sent.OVERRIDE_HEAD.format(version="C", told="，也替换之前消息里发过的那份（vB）")),
+                        whole)
+        changed = rules_sent.override(newer, "C", base, found.told)
+        self.assertIn("之前消息里发过的那份更新（vB）整份不再适用", changed)
+        for said in (whole, changed):
+            self.assertNotIn("以这份为准", said)
+            self.assertNotIn("以这里为准", said)
+        self.assertNotIn("vC，也替换", rules_sent.override(newer, "C", told="C"))  # Told C already: nothing to replace.
+
+
 class RecordTest(Case):
     def test_a_new_session_or_one_rendered_again_by_a_compaction_has_the_turns_version(self):
         self.recorded(current="v1")
@@ -194,7 +279,7 @@ class RecordTest(Case):
         self.assertEqual(rules_sent.system_base(self.ctx, self.job(), plan), base)
         newer = base.replace("- 第3条：照旧写的规矩", "- 第3条：改过的规矩") + "\n- 新加的一条。"
         told = rules_sent.override(newer, "v2", base)
-        self.assertTrue(told.startswith(rules_sent.CHANGES_HEAD.format(version="v2")), told)
+        self.assertTrue(told.startswith(rules_sent.CHANGES_HEAD.format(version="v2", told="")), told)
         self.assertIn(rules_sent.CHANGES_GONE + "\n- 第3条：照旧写的规矩", told)
         self.assertIn("- 第3条：改过的规矩", told)
         self.assertIn("- 新加的一条。", told)
@@ -202,9 +287,9 @@ class RecordTest(Case):
         self.assertLess(len(told), len(newer) / 4)
         # Most of it changed: whole, as before; no base kept: whole.
         rewritten = "\n".join(f"- 新写法第{i}条，和原来一句都不一样。" for i in range(40))
-        self.assertTrue(rules_sent.override(rewritten, "v3", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v3")))
-        self.assertTrue(rules_sent.override(newer, "v2").startswith(rules_sent.OVERRIDE_HEAD.format(version="v2")))
-        self.assertTrue(rules_sent.override(base, "v1", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v1")))
+        self.assertTrue(rules_sent.override(rewritten, "v3", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v3", told="")))
+        self.assertTrue(rules_sent.override(newer, "v2").startswith(rules_sent.OVERRIDE_HEAD.format(version="v2", told="")))
+        self.assertTrue(rules_sent.override(base, "v1", base).startswith(rules_sent.OVERRIDE_HEAD.format(version="v1", told="")))
 
     def test_only_a_turn_that_ended_well_with_a_plan_is_recorded_and_its_compactions_are_read_from_its_record(self):
         job = self.job(7)
@@ -295,7 +380,7 @@ class RunsTest(Case):
         self.recorded(current="old-version")
         job, request = self.turn(app, backend, 2, SID)
         self.assertEqual((job.rules_plan.mode, job.rules_plan.reason), (OVERRIDE, "changed"))
-        self.assertIn(rules_sent.OVERRIDE_HEAD.format(version=job.rules_plan.current), request.prompt)
+        self.assertIn(rules_sent.OVERRIDE_HEAD.format(version=job.rules_plan.current, told=""), request.prompt)
         self.assertIn(CHECKPOINT_RULES, request.prompt)
         self.end(job)
         job, request = self.turn(app, backend, 3, SID)

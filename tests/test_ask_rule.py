@@ -125,8 +125,11 @@ class FiveKindsOneSourceTest(unittest.TestCase):
         self.assertIn(ASK_GRANT, ASK_RULE)
         self.assertIn(ASK_RULE, checkpoint.checkpoint_rules())
         for words in ("这一轮带上的记忆里用户亲口说的", "管家、负责人带给本话题的那几条", "只管它写明的那一类事",
-                      "删除和其他撤不回的操作永远照常问", "标“负责人记的”的", "自动学到的", f"不能替用户同意{ASK_SHORT}", "报一句"):
+                      "删除和其他撤不回的操作永远照常问", "标“负责人记的”的", "自动学到的", f"不能替用户同意{ASK_SHORT}",
+                      "能免问的只有用户亲口给过、范围对得上、现在仍有效的授权", "依据用户的这种授权没问就花了钱或占了机器的"):
             self.assertIn(words, ASK_GRANT)
+        # "按它没问" read as the 负责人记的 entries just named, the ones that may not: each sentence names its own subject.
+        self.assertNotIn("按它没问", ASK_GRANT)
         # Before the rest of the rule: what may be done without asking comes after what must be asked.
         self.assertLess(ASK_RULE.index(ASK_KINDS), ASK_RULE.index(ASK_GRANT))
 
@@ -164,9 +167,24 @@ class CodexInstructionsByLimitTest(unittest.TestCase):
         return codex_instructions(SimpleNamespace(options={**({TOOL_LIMIT: limit} if limit else {}), **options}))
 
     def test_an_ordinary_turn_has_them_all(self):
-        from covey.core.harness import PROXY
         self.assertEqual(self.instructions(), CODEX_INSTRUCTIONS)
-        self.assertEqual(self.instructions(PROXY), CODEX_INSTRUCTIONS)
+
+    def test_a_proxy_turn_asks_nobody_and_hands_back_to_the_owner(self):
+        """A 代答 thread had the ordinary topic's words (write requires_user, call request_user_input) while its batches said
+        never to ask: its own words now, the thread's from its start, and its question tool off."""
+        from types import SimpleNamespace
+        from covey.backends.codex import appserver
+        from covey.core.harness import PROXY, TOOL_LIMIT
+        from covey.core.proxy import SKIP_MARK
+        ctx = SimpleNamespace(options={TOOL_LIMIT: PROXY})
+        found = self.instructions(PROXY)
+        self.assertEqual(found, appserver.ASK_PROXY + appserver.SUBAGENTS)
+        self.assertEqual(appserver.thread_instructions(ctx), found)
+        self.assertEqual(appserver.turn_instructions(ctx), "")
+        for words in ("request_user_input", "requires_user", "按检查点约定"):
+            self.assertNotIn(words, found)
+        self.assertIn("不写检查点", found)
+        self.assertIn(SKIP_MARK, found)
 
     def test_a_consult_turn_asks_nobody(self):
         from covey.backends.codex.appserver import SUBAGENTS
@@ -330,6 +348,16 @@ class WordingTest(unittest.TestCase):
             ctx_proxy_opt = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: PROXY})
             ctx_lead_opt = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={TOOL_LIMIT: LEAD})
             ctx_device = SimpleNamespace(state_dir=state, topic_id="t_ord", device="gpu1", options={})
+            # Codex in a sandbox of its own: covey bg is refused there (core/bg_cli.py), so its turn is never told of it.
+            ctx_sandboxed = SimpleNamespace(state_dir=state, topic_id="t_ord", device="", options={"sandbox": "workspace-write"})
+            with mock.patch.object(revisits.records, "enabled", return_value=True):
+                self.assertEqual(Runs.waits_of(ctx_sandboxed, job_ord), prompts.WAIT_REVISIT)
+            with mock.patch.object(revisits.records, "enabled", return_value=False):
+                self.assertEqual(Runs.waits_of(ctx_sandboxed, job_ord), "")
+            from covey.backends.codex.bridge import CodexBackend
+            said = prompts.constraints("codex", notes=CodexBackend().prompt_notes(ctx_sandboxed),
+                                       waits=Runs.waits_of(ctx_sandboxed, job_ord)) + Runs._bg_note(ctx_sandboxed, job_ord)
+            self.assertNotIn("covey bg", said)
 
             for label, ctx_item, job_item in (
                 ("butler", ctx_butler, job_butler),
@@ -341,9 +369,24 @@ class WordingTest(unittest.TestCase):
                 ("proxy_opt", ctx_proxy_opt, job_ord),
                 ("lead_opt", ctx_lead_opt, job_ord),
                 ("device", ctx_device, job_ord),
+                ("sandboxed", ctx_sandboxed, job_ord),
             ):
                 with self.subTest(case=label):
                     self.assertEqual(Runs._bg_note(ctx_item, job_item), "")
+
+    def test_a_long_command_gets_one_answer_by_what_the_turn_can_use_its_kind_and_its_length(self):
+        """A seven-minute local build was both "前台一次跑完" (under ten minutes) and "几分钟以上用 covey bg": the wait line
+        now says it once, by what the turn can use, then the kind of thing, then how long."""
+        from covey.app.panels import bg_commands
+        self.assertNotIn("几分钟以上", bg_commands.BG_RULE)
+        for waits in ("", prompts.WAIT_REVISIT, prompts.WAIT_BG_REVISIT, prompts.WAIT_BG, prompts.WAIT_LEAD):
+            with self.subTest(waits=waits):
+                said = prompts.constraints("claude", waits=waits)
+                self.assertEqual(said.count("前台一次跑完"), 1)
+                self.assertEqual(said.count(f"预计 {prompts.SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询"), 1)
+                self.assertEqual("covey bg" in said, waits in (prompts.WAIT_BG, prompts.WAIT_BG_REVISIT))
+                self.assertEqual("到点回来看" in said, waits in (prompts.WAIT_REVISIT, prompts.WAIT_BG_REVISIT))
+                self.assertIn("本机测试和构建预计 10 分钟内跑完的", said)
 
 
 if __name__ == "__main__":

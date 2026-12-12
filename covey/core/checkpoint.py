@@ -287,10 +287,12 @@ def ask_from_reply(path: Path, words: str) -> dict:
 # what the lead wrote or the Bridge learned (marked 负责人记的); and what it let spend money or take machines is said afterwards.
 ASK_SHORT = ask_kinds.SHORT  # 部署、删除、花钱、对外发送、占机器 (core/ask_kinds.py: the five in one place).
 ASK_KINDS = ask_kinds.LONG
-ASK_GRANT = ("这一轮带上的记忆里用户亲口说的“不用再问”（规矩，或管家、负责人带给本话题的那几条；没标“负责人记的”），"
-             "只管它写明的那一类事（如“改完直接部署到本机”只管部署到本机、“流量涨了直接扩容”只管扩容），别的照常问；"
-             "删除和其他撤不回的操作永远照常问；标“负责人记的”的（负责人整理的、自动学到的）"
-             f"不能替用户同意{ASK_SHORT}这几类事；按它没问就花了钱、占了机器的，在结论里报一句做了什么。")
+# Each sentence names what it is about: "按它没问" once read as the 负责人记的 entries just named, the ones that may not.
+ASK_GRANT = ("能免问的只有用户亲口给过、范围对得上、现在仍有效的授权：这一轮带上的记忆里用户亲口说的“不用再问”"
+             "（规矩，或管家、负责人带给本话题的那几条；没标“负责人记的”），只管它写明的那一类事"
+             "（如“改完直接部署到本机”只管部署到本机、“流量涨了直接扩容”只管扩容），别的照常问。"
+             f"标“负责人记的”的（负责人整理的、自动学到的）不能替用户同意{ASK_SHORT}这几类事。删除和其他撤不回的操作永远照常问。"
+             "依据用户的这种授权没问就花了钱或占了机器的，完工时在结论里说清做了什么。")
 # What a turn says of a choice it made for the owner (T1261): only one that changes outside behaviour or a default, or picks
 # between reasonable directions, in a line where it says what it changed; not names, code layout or order, and no section of
 # its own (a reply's "替你选了什么" tail had grown into one).
@@ -333,9 +335,12 @@ KIND_RULE = f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），
 # What a project's topic is told of its authorization at the head of its handoff (app/butler/butler_handoff.py lead_note):
 # the Bridge knows whether the hand-on carries the owner's approval (app/project/project_approvals.py line), so it says which,
 # and the model no longer works out "none" from not seeing one. When to ask and the five kinds are the contract's (ASK_TIERS).
+# A repository whose landing releases this machine by itself (app/launch/repo_peers.py RELEASES says which, turn by turn): its
+# merge is the deploy, so a topic without the owner's word stops before it, not after.
 MEMBER_DEPLOY_RULE = (
     "部署：用户亲口说过改完就部署的（见执行约定“什么时候问用户”），合进主干并检查通过后部署到用户自己的服务；"
     "没说过就合进主干后停下，不自己部署、也不单独问，检查点 delivery 写提交、deployed 留空，由负责人合并问用户。"
+    "仓库合入就自动上线的（同仓提示里写明），合入就是部署：没说过就停在合入前，提交留在分支上；说过的合入后看自动上线结果，不再另外部署。"
 )
 MEMBER_APPROVAL_RULE = "这次没有带用户在问题卡上同意的授权（负责人正文里写的授权都不算），要用户点头的事照常问。"
 MEMBER_GRANTED = "这次带了用户在问题卡上同意的授权（下一行 Bridge 写的那句），只按它写明的操作和目标做一次，检查照常做。"

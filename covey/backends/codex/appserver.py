@@ -31,6 +31,7 @@ from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, JobCancelle
 from covey.core.paths import entry_script
 from covey.core.process import device_of
 from covey.core.protocol import deliver_event
+from covey.core.proxy import SKIP_MARK
 from covey.core.reply_state import ReplyState
 from covey.core.result import is_identifier
 from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, by_limit, limit, reading
@@ -65,14 +66,21 @@ ASK_LEAD = (f"你通过 Bridge 工具和用户、专项的话题打交道，不�
             f"不要用 {QUESTION_TOOL}。不要把未回答视为同意。")
 ASK_MEMBER = ("你通过飞书话题与用户交互。这一轮只读，检查点不用写；要用户定的事写在回复里。"
               f"{QUESTION_TOOL} 会停下这一轮等回答，只在不答就做不下去时用（不要使用 {QUESTION_TOOL}_async）。不要把未回答视为同意。")
+# A 代答 thread (PROXY): its reply goes to the contact as the owner, so it stops for no one; what needs the owner's word is
+# handed back in the reply (core/proxy.py batch_prompt). Its thread's own words, not the ordinary topic's question and
+# checkpoint ones, and its question tool is off (PROXY_TURN_FLAGS).
+ASK_PROXY = ("这是代答话题：你的最终回复会原样以用户本人的身份发给联系人。不问用户、不等用户确认，不出问题卡，不写检查点。"
+             f"要用户本人表态，或查不到、拿不准的，最终回复第一行写 {SKIP_MARK} 和原因，交还用户处理。")
 
 
 def thread_instructions(ctx) -> str:
     """What a thread's developer instructions say of questions and sub-agents: a thread keeps the ones it started with,
     through every resume, fork and compaction (codex-cli 0.172.0, measured 11-28), so they are the topic's, not its first
-    turn's: ASK_LEAD for a lead's (LEAD), CODEX_INSTRUCTIONS for any other. A turn whose limit says otherwise is told
-    so in its own input (``turn_instructions``)."""
-    return ASK_LEAD + SUBAGENTS if limit(ctx) == LEAD else CODEX_INSTRUCTIONS
+    turn's: ASK_LEAD for a lead's (LEAD), ASK_PROXY for a 代答 topic's (PROXY), CODEX_INSTRUCTIONS for any other. A turn
+    whose limit says otherwise is told so in its own input (``turn_instructions``). A 代答 thread made before ASK_PROXY
+    keeps the ordinary words; each of its batches says again not to ask (core/proxy.py batch_prompt) and its question tool
+    is off (PROXY_TURN_FLAGS)."""
+    return by_limit(ctx, {LEAD: ASK_LEAD + SUBAGENTS, PROXY: ASK_PROXY + SUBAGENTS}, CODEX_INSTRUCTIONS)
 
 
 TURN_HEAD = "[这一轮的说明：和开头的开发者说明不一样时，以这里为准]"
@@ -86,9 +94,10 @@ def turn_instructions(ctx) -> str:
 
 
 def codex_instructions(ctx) -> str:
-    """CODEX_INSTRUCTIONS as the turn's TOOL_LIMIT has them: SUBAGENTS alone for CONSULT, ASK_LEAD for LEAD, ASK_MEMBER for
-    READ; every other turn the whole of it."""
-    return by_limit(ctx, {CONSULT: SUBAGENTS, LEAD: ASK_LEAD + SUBAGENTS, READ: ASK_MEMBER + SUBAGENTS}, CODEX_INSTRUCTIONS)
+    """CODEX_INSTRUCTIONS as the turn's TOOL_LIMIT has them: SUBAGENTS alone for CONSULT, ASK_LEAD for LEAD, ASK_PROXY for
+    PROXY, ASK_MEMBER for READ; every other turn the whole of it."""
+    return by_limit(ctx, {CONSULT: SUBAGENTS, LEAD: ASK_LEAD + SUBAGENTS, PROXY: ASK_PROXY + SUBAGENTS,
+                          READ: ASK_MEMBER + SUBAGENTS}, CODEX_INSTRUCTIONS)
 
 
 # A Bridge tool's call may take as long as core/butler_requests.py waits for its answer (120 seconds): Codex gives
@@ -98,9 +107,13 @@ BRIDGE_TOOL_SECONDS = 150.0
 
 # The turns held to reading (core/tool_limits_map.py READING) get the read-only sandbox for the thread and the turn.
 QUESTION_FLAG = "features.default_mode_request_user_input=true"  # request_user_input (it pauses the turn), on for every turn but CONSULT.
-# A 代答 turn's (PROXY) switches: its question as before, and Codex's memories (made from other sessions and injected into each
-# new one) neither read into it nor made by its server (keep_out_of_memories keeps its thread out of the others').
+# Codex's memories (made from other sessions and injected into each new one) neither read into a turn nor made by its
+# server (keep_out_of_memories keeps a 代答 thread out of the others'): a gateway model's ordinary turn too, with its question.
 PROXY_FLAGS = (QUESTION_FLAG, "features.memories=false", "memories.generate_memories=false", "memories.use_memories=false")
+# A 代答 turn's (PROXY) own: no memories as above and no question tool, as its thread says (ASK_PROXY). PROXY_FLAGS stays the
+# gateway's ordinary topics', whose question is theirs.
+NO_QUESTION_FLAG = "features.default_mode_request_user_input=false"
+PROXY_TURN_FLAGS = (NO_QUESTION_FLAG, *(flag for flag in PROXY_FLAGS if flag != QUESTION_FLAG))
 
 
 def bridge_servers(ctx):
@@ -318,8 +331,8 @@ LOCAL_SHELL_FLAGS = ("allow_login_shell=false", "features.shell_snapshot=false")
 def server_flags(ctx) -> list:
     """The app server's -c switches after its thread limit: request_user_input on, as before; a CONSULT turn's
     (backends/codex/consult.py FLAGS) instead: apps, plugins, memories, hooks and the question off; a READ or LEAD
-    turn's (READING_FLAGS): apps, plugins, memories and hooks off, the question on; a 代答 turn's (``PROXY_FLAGS``): the
-    question on and Codex's memories neither read into the turn nor made by this server; a gateway model's turn
+    turn's (READING_FLAGS): apps, plugins, memories and hooks off, the question on; a 代答 turn's (``PROXY_TURN_FLAGS``): the
+    question off and Codex's memories neither read into the turn nor made by this server; a gateway model's turn
     (``options["model_provider"]``, backends/codex/gateway.py) the same as to memories: a server that makes them goes, as it
     starts, through the other threads of its CODEX_HOME, the official account's too, and sends them to its own provider,
     the gateway (codex-cli 0.172.0, measured against a local fake gateway, T1167), and those it read would go there in the
@@ -327,7 +340,8 @@ def server_flags(ctx) -> list:
     this machine's files (``options[EXTERNAL]``) reads no project doc (``NO_PROJECT_DOC``): not the home's AGENTS.md, nor
     one above it; the user's own in CODEX_HOME is still read. Every local turn (not on a remote device) also adds
     ``LOCAL_SHELL_FLAGS`` so Codex runs commands in a non-login shell and keeps Bridge's inherited ``PATH``."""
-    flags = by_limit(ctx, {CONSULT: consult.FLAGS, READ: consult.READING_FLAGS, LEAD: consult.READING_FLAGS, PROXY: PROXY_FLAGS},
+    flags = by_limit(ctx, {CONSULT: consult.FLAGS, READ: consult.READING_FLAGS, LEAD: consult.READING_FLAGS,
+                           PROXY: PROXY_TURN_FLAGS},
                      PROXY_FLAGS if ctx.options.get("model_provider") else (QUESTION_FLAG,))
     if not device_of(ctx):
         flags = (*flags, *LOCAL_SHELL_FLAGS)

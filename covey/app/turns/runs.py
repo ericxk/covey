@@ -206,16 +206,18 @@ class Runs:
         principles = self.principles(ctx, job)
         project = project_context.block(ctx, job, resumed=not library)
         knowledge_text = knowledge_turn.block(ctx, job, owner_turn=owner, resumed=False)
-        remember = knowledge_turn.remembers(ctx, job, owner_turn=owner)
-        memory_text = memory_turn.block(ctx, job, owner_turn=owner)
-        memory_fix = memory_turn.fix_rule(ctx, job, owner)
+        # A project's lead keeps no checkpoint and runs no command: no rule that writes one (记一下, memory fixes), no
+        # command line to look the memory up or reach a device (its Bridge tools do both).
+        remember = not is_lead and knowledge_turn.remembers(ctx, job, owner_turn=owner)
+        memory_text = memory_turn.block(ctx, job, owner_turn=owner, lead=is_lead)
+        memory_fix = not is_lead and memory_turn.fix_rule(ctx, job, owner)
         gists = (
             workspace_gists.block(ctx, job, owner_turn=owner)
             if fresh and not home_turn.light_topic(ctx)
             else ""
         )
         checkpoint = self.checkpoint_rules(ctx, job)
-        home_block = home_turn.static_block(ctx)
+        home_block = home_turn.static_block(ctx, lead=is_lead)
         waits = self.waits_of(ctx, job)
         if is_external_agent:
             ext_note = external_agent_note(
@@ -273,12 +275,13 @@ class Runs:
 
     @staticmethod
     def _bg_allowed(ctx: BridgeContext, job: ReplyJob | None) -> bool:
-        """Whether ``job``'s topic passes core/topic_wake.py's gate for local 长命令 (covey bg)."""
+        """Whether ``job``'s topic passes core/topic_wake.py's gate for local 长命令 (covey bg), in a turn whose commands can
+        use it (``bg_runs_here``: not in Codex's workspace-write or read-only sandbox, where it is refused)."""
         from covey.core import topic_wake
 
         topic = (job.topic_id if job is not None else "") or ctx.topic_id
         if (job is None or not topic or getattr(ctx, "device", "") or proxy_topic(ctx)
-                or not topic_wake.bg_hint_allowed(ctx)):
+                or not topic_wake.bg_hint_allowed(ctx) or not topic_wake.bg_runs_here(ctx)):
             return False
         try:
             return not topic_wake.bg_refusal(ctx.state_dir, topic, job.chat_id, job_record=job)
@@ -481,6 +484,7 @@ class Runs:
         ``live``'s context (a fork's first run and the butler's turn replace it) and whether its session has the
         rules at system level."""
         fresh = not session_id
+        setattr(job, memory_turn.UNREAD, "")  # Read again for this run (a retried job is the same object).
         # What the turn may do (app/turns/tool_limits.py), in its context before anything of it runs.
         live.ctx = tool_limits.limited(self.runtime.access, live.ctx, job, self.runtime.log)
         # A topic that keeps off this machine's files (app/turns/home_turn.py external): each Harness leaves the home's own
@@ -913,12 +917,16 @@ class Runs:
             prompt = background + "\n\n" + prompt if background else prompt
         elif rules_session:
             # The session has the rules at the system level (app/memory/rules_sent.py): an older version of them is told the
-            # turn's whole, which wins over its own; the knowledge entries since the topic's previous turn too.
-            if rules_sent.mode_of(job) == rules_sent.OVERRIDE:
+            # turn's whole, which replaces the Bridge's rules there and any version a message told before; a session told
+            # another version and back on its own again hears once that the one told is over.
+            mode = rules_sent.mode_of(job)
+            if mode == rules_sent.OVERRIDE:
                 # The butler's turn (the pilot) is told only what changed when it is little (rules_sent.changes).
                 butler = self.slim(ctx, job) and not self.lead_turn(ctx, job)
                 base = rules_sent.system_base(ctx, job, job.rules_plan) if butler else ""
-                prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current, base)
+                prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current, base, job.rules_plan.told)
+            elif mode == rules_sent.REVERT:
+                prompt += "\n\n" + rules_sent.revert(job.rules_plan)
         elif not proxy_topic(ctx):
             # A 代答 topic's batch prompts carry its rules each turn (core/proxy.py batch_prompt): nothing appended.
             # Sessions without the rules at system level (older ones, or no such channel); their original prompts may still describe the tool repository as the
@@ -929,17 +937,17 @@ class Runs:
             project = project_context.block(ctx, job, resumed=True)
             # The knowledge entries (core/knowledge.py) too, only those since the topic's previous turn.
             owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
+            is_lead = self.lead_turn(ctx, job)
+            is_butler = self.slim(ctx, job) and not is_lead
             knowledge_text = knowledge_turn.block(ctx, job, owner_turn=owner, resumed=True)
-            remember = knowledge_turn.remembers(ctx, job, owner_turn=owner)
-            memory_text = memory_turn.block(ctx, job, owner_turn=owner)
-            memory_fix = memory_turn.fix_rule(ctx, job, owner)
+            remember = not is_lead and knowledge_turn.remembers(ctx, job, owner_turn=owner)  # As ``_rules_text``.
+            memory_text = memory_turn.block(ctx, job, owner_turn=owner, lead=is_lead)
+            memory_fix = not is_lead and memory_turn.fix_rule(ctx, job, owner)
             # The backend's constraints of this turn, and the 主目录段 as
             # the rules have it: a topic from the home keeps its repo map and the rules of working from it (T900 W0-4).
             where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir,
-                                 home=home_turn.static_block(ctx))
+                                 home=home_turn.static_block(ctx, lead=is_lead))
             from covey.app.channels.plain_presenter import is_isolated_external
-            is_lead = self.lead_turn(ctx, job)
-            is_butler = self.slim(ctx, job) and not is_lead
             is_external_agent = bool(is_isolated_external(getattr(self, "runtime", None), job, ctx)) and not is_lead and not is_butler
             prompt += "\n\n" + resume_reminders(
                 self.backend_notes(ctx, is_lead or is_butler), lead=is_lead, butler=is_butler,
@@ -971,9 +979,9 @@ class Runs:
             return rules_sent.Plan(rules_sent.OVERRIDE, "unreadable", current, rules_sent.refresh_of(caps), False)
 
     def _note_rules(self, ctx: BridgeContext, job: ReplyJob, *, fresh: bool) -> None:
-        """What the turn did with its rules on its job record (``rules_sent``: system, override, or full for rules in the
-        message; ``rules_sent_reason`` with a plan, app/memory/rules_sent.py decide): none for a 代答 topic. A failure is a line
-        in the log."""
+        """What the turn did with its rules on its job record (``rules_sent``: system, override, revert, or full for rules in
+        the message; ``rules_sent_reason`` with a plan, app/memory/rules_sent.py decide): none for a 代答 topic. A failure is a
+        line in the log."""
         if proxy_topic(ctx):
             return
         found = getattr(job, "rules_plan", None)
@@ -1029,8 +1037,8 @@ class Runs:
         if proxy_topic(ctx):
             return ""
         topic = str(getattr(job, "topic_id", "") or ctx.topic_id or "")
-        return turn_tail(memory_turn.tail(ctx, job, lambda: self.owner_turn(ctx, job)), repos_turn.tail(ctx, job),
-                         note_docs_block(ctx.state_dir, topic))
+        return turn_tail(memory_turn.tail(ctx, job, lambda: self.owner_turn(ctx, job), lead=self.lead_turn(ctx, job)),
+                         repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic))
 
     def _dead_subagents(self, ctx: BridgeContext, job: ReplyJob) -> dict | None:
         """What the subagents of the topic's last ended task delivered (app/turns/subagent_recovery.py), when that task failed
@@ -1052,8 +1060,9 @@ class Runs:
 
     def _context_note(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None) -> str:
         """The lines about the previous turn for an ordinary topic's resumed turn: its context high in its window (app/prompts.py
-        context_high: its figures, the checkpoint first, then the turn as usual), and its delivered reply long to read on a
-        phone (core/reply_check.py format_reminder). '' for a new session, the butler's family (it compacts; a project's
+        context_high: its figures, the checkpoint first, then the turn as usual), and its delivered reply, as the owner read
+        it (the polished one when it went out: core/reply_check.py shown_shape), long to read on a phone (core/reply_check.py
+        format_reminder). '' for a new session, the butler's family (it compacts; a project's
         lead rebuilds its session from the disk) and a 代答 topic, and for a previous turn that says neither."""
         topic = job.topic_id or ctx.topic_id
         if not session_id or not job.checkpoint_path or proxy_topic(ctx) or is_butler_topic(topic, job.chat_id):
@@ -1063,7 +1072,7 @@ class Runs:
                          if r.get("job_id") != job.job_id and r.get("status") in ENDED), None)
         except (OSError, ValueError, AttributeError):
             return ""
-        shape = (reply_check.format_reminder(last.get("final_text") or "")
+        shape = (reply_check.format_reminder(reply_check.shown_shape(last))
                  if last and last.get("status") in DELIVERED and not self.slim(ctx, job) else "")
         return "".join("\n\n" + line for line in (context_high(last), shape) if line)
 

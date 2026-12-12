@@ -401,6 +401,10 @@ class Proxy:
             # The chat as it is: the owner's own messages too, which the topic's history never has.
             recent = self.recent_chat(ctx, settings, contact) if recent is None else recent
             context = records.read_context(ctx.state_dir)
+            if not contact.get("session_dir") and extensions.setting("contact_notes_dir"):
+                # Notes directories are on, but this contact has none (added before them): its batch keeps no notes.
+                self.runtime.log(f"proxy contact={records.digest(contact['key'])[:8]} batch={batch['id'][:8]}: "
+                                 "no notes directory, notes skipped")
             prompt = records.batch_prompt(contact, batch, settings, records.read_style(ctx.state_dir),
                                           context=context, recent=recent)
             # The projects the chat itself brought up: a reply may name those (``decide``, unprompted_projects).

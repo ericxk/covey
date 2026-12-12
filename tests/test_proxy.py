@@ -66,6 +66,18 @@ class RecordTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     records.move_batch(Path('/unused'), sent, status)
 
+    def test_a_contact_without_a_notes_directory_is_given_none_to_make(self):
+        """A contact added before notes directories, on a deployment that has them: the prompt said
+        "本联系人的笔记目录：（不存在就建）", a directory with no path. It names none now."""
+        batch = records.new_batch(PERSON, [records.incoming(item('m1', '接口文档在哪'))])
+        with mock.patch.object(records.extensions, 'setting',
+                               side_effect=lambda key, default=None: 'notes/{task}' if key == 'contact_notes_dir' else default):
+            bare = records.batch_prompt({**PERSON, 'session_dir': ''}, batch, {})
+            kept = records.batch_prompt(PERSON, batch, {})
+        self.assertNotIn('笔记目录', bare)
+        self.assertNotIn('（不存在就建）', bare)
+        self.assertIn(f"本联系人的笔记目录：{PERSON['session_dir']}（", kept)
+
     def test_prompt_names_the_sender_and_how_to_decline(self):
         batch = records.new_batch(PERSON, [records.incoming(item('m1', '接口文档在哪'))])
         prompt = records.batch_prompt(PERSON, batch, {'owner_name': '王小明', 'user_profile': 'me'})

@@ -50,9 +50,11 @@ MAX_CMD_CHARS = 120
 HOPS = 8  # Automatic retry hops followed from a bg-wake turn.
 
 REMAINING_STOP_NOTE = "这个话题还有 {n} 条长命令在跑，跑完会叫醒；要停在网页上点停掉或在话题里说一声。"
+# How long a command must be to come here is the constraints' wait line's (app/prompts.py long_wait: a local test or build
+# within ten minutes stays in the foreground), said once there, not again here.
 BG_RULE = (
-    "本机长命令：几分钟以上的本机命令用 covey bg start --label 名字 -- 命令 启动，"
-    "跑完带退出码和日志自动叫醒（每小时超时提醒不杀进程，--timeout-hook 设秒或 0 关），不用 revisit/sleep。"
+    "本机长命令：用 covey bg start --label 名字 -- 命令 启动，"
+    "跑完带退出码和日志自动叫醒（每小时超时提醒不杀进程，--timeout-hook 设秒或 0 关），不用 revisit/sleep 守着。"
     "查停用 list/stop，盯或取消外部进程用 watch/unwatch。"
 )
 

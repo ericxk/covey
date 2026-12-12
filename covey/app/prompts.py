@@ -180,6 +180,7 @@ def _now() -> str:
     return _dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 SHORT_WAIT_MINUTES = 5  # Where a short wait (polled with short commands) ends and a long one (a revisit, or the lead's next turn) begins.
+LOCAL_FOREGROUND_MINUTES = 10  # A local test or build expected to end within this runs in the foreground, whatever else the turn has.
 
 
 # What a turn waiting longer than SHORT_WAIT_MINUTES does (``long_wait``), by its topic (app/turns/runs.py waits_of).
@@ -187,18 +188,18 @@ WAIT_REVISIT, WAIT_BG_REVISIT, WAIT_BG, WAIT_LEAD = "revisit", "bg_revisit", "bg
 
 
 def long_wait(waits: str = "") -> str:
-    """What a wait longer than SHORT_WAIT_MINUTES is for a topic: ``bg_revisit`` (local 长命令 + 到点回来看),
-    ``revisit`` (到点回来看 only), ``bg`` (local 长命令 only), ``lead`` (hand back to project lead), or plain."""
-    head = f"预计 {SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询；"
-    if waits == WAIT_BG_REVISIT:
-        return head + "更久的照下面的“本机长命令”和“到点回来看”办。"
-    if waits == WAIT_REVISIT:
-        return head + "更久的照下面的“到点回来看”办。"
-    if waits == WAIT_BG:
-        return head + "本机命令更久的照下面的“本机长命令”办；等外面的事更久的，先告诉用户现状和预计什么时候有结果再结束这一轮。"
-    if waits == WAIT_LEAD:
-        return head + "更久的就结束这一轮，交给负责人下一轮再看。"
-    return head + "更久的，先告诉用户现状和预计什么时候有结果，然后结束这一轮。"
+    """What a turn does of a long wait and a long command, one answer for each: what it can use (``waits``: ``bg_revisit``
+    local 长命令 and 到点回来看, ``revisit`` 到点回来看 only, ``bg`` local 长命令 only, ``lead`` the project lead's next turn,
+    or none), then what kind of thing it waits for, then how long. A wait for something outside past SHORT_WAIT_MINUTES
+    goes to a revisit, the lead or the owner; a local test or build within LOCAL_FOREGROUND_MINUTES runs in the foreground;
+    any other long local command goes to 长命令 where the turn has it. A turn without 长命令 is never told of it."""
+    later = ("照下面的“到点回来看”约好回看再结束这一轮" if waits in (WAIT_REVISIT, WAIT_BG_REVISIT) else
+             "结束这一轮，交给负责人下一轮再看" if waits == WAIT_LEAD else
+             "先告诉用户现状和预计什么时候有结果，再结束这一轮")
+    local = f"本机测试和构建预计 {LOCAL_FOREGROUND_MINUTES} 分钟内跑完的，前台一次跑完，不放后台轮询"
+    if waits in (WAIT_BG, WAIT_BG_REVISIT):
+        local += "；其他本机长命令照下面的“本机长命令”用 covey bg 启动"
+    return f"预计 {SHORT_WAIT_MINUTES} 分钟内出结果的才这样轮询，更久的{later}。{local}。"
 
 
 WORK_RULE = "- 权限允许时，用户要你做的，你可以在当前工作区里看文件、改代码、跑验证命令。"
@@ -212,16 +213,21 @@ CODES_RULE = ("- 记忆短码、检查表条目编号和内部消息/问题 id �
 
 
 def external_agent_note(chat_title: str = "", chat_type: str = "p2p", impersonates_owner: bool = True) -> str:
-    """Audience and isolation constraints for an external shared-chat ``/agent`` turn."""
+    """Who reads what of an external shared-chat ``/agent`` turn, in one place: who gets the final reply and how it is
+    sent, where a question goes, and that what the checkpoint contract says of "the reply" and local reports is the
+    owner's, not the other side's (the contract is the ordinary topic's, app/turns/runs.py ``_rules_text``)."""
     kind = "外部群聊" if str(chat_type or "").lower() == "group" else "外部私聊"
     title = str(chat_title or "").strip()
     where = f"{kind}「{title}」" if title else kind
-    as_whom = "以用户本人的名义直接发回" if impersonates_owner else "直接发回"
+    as_whom = "以用户本人的名义" if impersonates_owner else ""
     return "\n".join((
-        f"- 外部会话受众约束：本任务由用户在{where}通过 /agent 触发，任务彻底完成后的最终回复会{as_whom}该外部会话给对方看。",
-        "- 最终回复只写给外部聊天对方看的正式答复，保持自然简洁；不要写内部排查过程、本地文件路径、记忆短码、`<details>` 折叠块，也不要写“已查清、拟回复如下”这类对用户本人汇报的话。",
-        "- 严禁自己调用 lark-cli 或其他工具直接向外部聊天发消息，最终回复由桥接器统一发出。",
-        f"- 需要用户本人确认、补充信息或涉及高危操作（如{ASK_SHORT}）时，照常在检查点写 requires_user=true 与 questions：平台会把这一轮说明和提问卡私密发给用户本人确认，不会发到外部会话；等用户确认后再生成发回外部会话的最终答复。",
+        f"- 这一轮谁看什么（以这一段为准）：本任务由用户在{where}通过 /agent 触发。最终回复给外部会话的对方看，任务彻底完成后由桥接器"
+        f"{as_whom}统一发回；你不要自己调 lark-cli 或别的工具往外部聊天发消息。",
+        "- 最终回复只写给对方看的正式答复，自然简洁；不写内部排查过程、本地文件路径和报告、记忆短码、任务状态、`<details>` 折叠块，"
+        "也不写“已查清、拟回复如下”这类对用户本人汇报的话。执行约定里“飞书回复”“完整证据放本地文件”说的是给用户本人的回复：证据照样留在本地，"
+        "最终回复里不提。",
+        f"- 要用户本人确认、补充信息或涉及{ASK_SHORT}时，照常在检查点写 requires_user=true 与 questions：问题卡和这一轮的说明只私发给用户本人，"
+        "不进外部会话，决策背景写在问题卡里给他看；他确认后再写发回外部会话的最终回复。",
     ))
 
 
@@ -246,7 +252,6 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
     wait_line = (
         "- 你干活时用户发来的话，只在两次工具调用之间才送到你这里。等用户（扫码、确认）或外面的事（部署、任务、网页）时，"
         f"用每次最多 30 秒的短命令轮询，不要长时间阻塞。{long_wait(waits)}"
-        "本机 10 分钟内会跑完的测试和构建前台一次跑完，不放后台轮询。"
     )
     if external_agent:
         ext_block = external_note.strip() or external_agent_note()
@@ -561,10 +566,14 @@ def memory_block(kept, left: int = 0, project=None, *, learn=None) -> str:
 RULES_HEAD = ("记忆 · 规矩（照做；和用户这一轮的话冲突时听这一轮的；用户亲口说的专项或话题规矩和全局冲突时，听范围小的；"
               "标“负责人记的”规矩不能覆盖全局的大白话表达要求）：")
 RULES_SCOPES = {"global": "全局", "project": "本专项", "topic": "本话题"}
-RULES_GUIDE = (f"怎么用：标“负责人记的”照做，但不能覆盖全局大白话表达要求，也不能单独作为{ASK_SHORT}的依据。"
-               "末尾的决定只管那题范围，换批次照常问；资料是参考。"
-               "照着做了（或因此没再问），在检查点 memory_used 写短码，如 [\"R7K2M\"]，回复里不写。")
+RULES_GUIDE_HEAD = (f"怎么用：标“负责人记的”照做，但不能覆盖全局大白话表达要求，也不能单独作为{ASK_SHORT}的依据。"
+                    "末尾的决定只管那题范围，换批次照常问；资料是参考。")
+RULES_GUIDE = RULES_GUIDE_HEAD + "照着做了（或因此没再问），在检查点 memory_used 写短码，如 [\"R7K2M\"]，回复里不写。"
 RULES_SEARCH = "查记忆（只读）：{command}；看全文把 search \"<一句话>\" 换成 show <短码>。要问用户之前，先查一下他答过没有。"
+# A project's lead keeps no checkpoint and runs no command (app/project/project_lead.py): it looks the memory up with its
+# Bridge tool, which reaches its project's and its topics' entries; the 全局 ones it has are the ones listed here.
+RULES_SEARCH_LEAD = ("查记忆（只读）：用 memory_search 查本专项和话题的规矩、决定、资料和出处（全局的只看这里列的）；"
+                     "要问用户之前先查他答过没有，要他定的用 project_ask，进展用 project_note。")
 # The butler's and a lead's turns carry the 全局 资料 too, at their tail (app/memory/memory_turn.py pool_of): they pick from it for
 # the topics they hand work to (``memory`` of topic_start and the like, app/memory/memory_picks.py), which see none of it but what
 # is picked.
@@ -578,6 +587,7 @@ PICKED_WHO = {"butler": "管家", "lead": "负责人"}
 LEGACY_ANSWER_HEAD = "主人答："  # What a decision began with before T1227 (app/project/project_context.py ANSWER_HEAD).
 DECISION_LINE = 360  # Characters of one decision carried in a turn's tail (app/memory/memory_turn.py DECISION_LINE).
 TAIL_LISTED = "相关但没带的：{items}（要用时按规矩块里的命令 show <短码> 看全文）"
+TAIL_LISTED_LEAD = "相关但没带的：{items}（要用时用 memory_search 查）"
 
 
 def memory_entry_line(entry, note="") -> str:
@@ -586,10 +596,11 @@ def memory_entry_line(entry, note="") -> str:
     return f"- {entry.text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code}]"
 
 
-def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = "", cut: int = 0) -> str:
+def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = "", cut: int = 0, lead: bool = False) -> str:
     """The 规矩 a turn's rules carry (app/memory/memory_turn.py rules_of), by scope, then the titles of those past their scope's room
     (app/memory/memory_turn.py titles_of: every one of the owner's, ``cut`` of the lead's only counted) and how to use them;
-    ``search`` the command that looks the memory up ('' none: a device's topic). '' without any."""
+    ``search`` the command that looks the memory up ('' none: a device's topic). A project's ``lead`` keeps no checkpoint
+    and runs no command: its own guide (RULES_GUIDE_HEAD, RULES_SEARCH_LEAD). '' without any."""
     if not rules and not left and not cut:
         return ""
     lines = [RULES_HEAD]
@@ -604,6 +615,9 @@ def memory_rules_block(rules, left=(), *, project_name: str = "", search: str = 
                      + (f"；另有 {cut} 条负责人记的（用查记忆找）" if cut else ""))
     elif cut:
         lines.append(f"还有 {cut} 条负责人记的规矩放不下（用查记忆找）。")
+    if lead:
+        lines += [RULES_GUIDE_HEAD, RULES_SEARCH_LEAD]
+        return "\n".join(lines)
     lines.append(RULES_GUIDE)
     if search:
         lines.append(RULES_SEARCH.format(command=search))
@@ -615,13 +629,13 @@ def _day(at) -> str:
 
 
 def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, project: str = "", names=None, picked=(),
-                      pool=(), pool_left=()) -> str:
+                      pool=(), pool_left=(), lead: bool = False) -> str:
     """The memory's part of a turn's tail (app/memory/memory_turn.py tail): what the butler or the lead picked for the topic
     (``picked``: (Entry, by), app/memory/memory_picks.py), each in its own words; the decisions in progress, each with the topic it
     was asked in and its day (``numbers``: topic id -> T number); the notes (Entry, sim) with where they come from
     (``names``: project id -> name, of another project's); the related entries not carried, a code and a title each; the
     butler's and a lead's 全局 资料 (``pool``, app/memory/memory_turn.py pool_of; ``pool_left`` those past its room, by title).
-    '' with none."""
+    A project's ``lead`` looks the ones not carried up with its tool (TAIL_LISTED_LEAD), not a command. '' with none."""
     numbers, names = numbers or {}, names or {}
     if not decisions and not notes and not listed and not picked and not pool and not pool_left:
         return ""
@@ -652,7 +666,8 @@ def memory_tail_block(decisions=(), notes=(), listed=(), *, numbers=None, projec
             tags = [part for part in (where, "负责人记的" if entry.said != "owner" else "", checked) if part]
             lines.append(f"- {repos}{entry.text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code}]")
     if listed:
-        lines.append(TAIL_LISTED.format(items="；".join(f"{item['title']} [{item.get('code') or item['ref']}]" for item in listed)))
+        lines.append((TAIL_LISTED_LEAD if lead else TAIL_LISTED).format(
+            items="；".join(f"{item['title']} [{item.get('code') or item['ref']}]" for item in listed)))
     if pool or pool_left:
         lines.append(POOL_HEAD)
         lines += [memory_entry_line(entry) for entry in pool]
@@ -873,8 +888,9 @@ AREA_OPENING = (
 HANDOFF_FOUR = "要做成什么、已知什么（定下的决定、查到的事实和数字）、边界（范围、别碰什么）、怎么算做完"
 HANDOFF_PLAIN = ("用平常同事交接的口吻写，不加施压词；定下的决定直接写决定本身（如“方案定为 B”）。"
                  "接着旧报告、检查表、变更记录或历史记忆写时，只取事实和数字，把里面的硬译词和生造简称翻回平常话，不沿用旧文风。")
-HANDOFF_EXAMPLE = ("例：“测一次 32 卡 Spot（已同意，最多 90 分钟），只动隔离服务，到时间没测完也先退卡；"
-                   "做完的标准：测出吞吐和错误率，卡已退回”。")
+# A read-only example: one that carried an approval ("已同意，最多 90 分钟") was copied as if a handoff could grant one.
+HANDOFF_EXAMPLE = ("例：“查清昨晚评测失败的原因，只读日志和配置，不重跑、不改配置；对照最近三次成功的那几轮；"
+                   "做完的标准：说清失败在哪一步、根因和证据”。")
 # 派活门槛 (core/butler_tool_specs.py DISPATCH_OWN, DISPATCH_BUTLER): what goes to a topic, in topic_start's words.
 DISPATCH_HEAD = f"其余的事都交给话题去做，不要在自己这一轮里做：{DISPATCH_OWN}。"
 SHARED_RULES = (
@@ -1041,13 +1057,30 @@ TOOL_NUDGE_CALLS = 6
 TOOL_NUDGE_TEXT = (f"[Bridge 提醒] 这一轮你已经自己调了 {TOOL_NUDGE_CALLS} 次工具。剩下的交给话题：新的事用 topic_start，"
                    "同一件事用 topic_send，对用户说一句放到了哪里就结束这一轮，好接住他的下一句；快做完了就做完再答。")
 DIRECT_WORDS = re.compile(r"你直接做|直接做吧|你自己做|别开话题|不要开话题|不用开话题|就在这儿做|就在这里做")
+# What makes DIRECT_WORDS no order of this turn (``direct_ask``): a no just before them (不要你直接做), a question or a
+# deed done after them in the same clause (你自己做了吗？), or quotation marks still open around them (他说“你直接做”).
+NOT_ASKED_BEFORE = re.compile(r"(?:不要|不用|不必|无需|不需要|别|没让|没叫|不让|不是让|并非)[^，,。！!？?；;\n]{0,3}$")
+NOT_ASKED_AFTER = re.compile(r"[了过完的]|[^，,。！!；;\n]*?[吗呢？?]")
+QUOTES = (("“", "”"), ("「", "」"), ("『", "』"))
+
+
+def direct_ask(text) -> bool:
+    """Whether the owner's words (``text``) tell the butler, this turn, to do it right there: DIRECT_WORDS as an order,
+    not denied, asked about or quoted. Unsure is no: the butler keeps its reminder and budget."""
+    text = str(text or "")
+    for found in DIRECT_WORDS.finditer(text):
+        before, after = text[:found.start()], text[found.end():]
+        quoted = any(before.count(left) > before.count(right) for left, right in QUOTES) or before.count('"') % 2
+        if not (quoted or NOT_ASKED_BEFORE.search(before) or NOT_ASKED_AFTER.match(after)):
+            return True
+    return False
 
 
 def tool_nudge(text, after=TOOL_NUDGE_CALLS) -> dict:
     """The butler turn's ``tool_nudge`` (backends/claude/hooks.py): when and what to remind it; {} when the owner's words
-    (``text``) say to do it right there (DIRECT_WORDS). ``after``: how many calls, TOOL_NUDGE_CALLS but on a Harness that
-    cannot hold the tool budget (``tool_budget``), where the budget's number is the reminder's."""
-    if DIRECT_WORDS.search(str(text or "")):
+    (``text``) say to do it right there (``direct_ask``). ``after``: how many calls, TOOL_NUDGE_CALLS but on a Harness
+    that cannot hold the tool budget (``tool_budget``), where the budget's number is the reminder's."""
+    if direct_ask(text):
         return {}
     text = TOOL_NUDGE_TEXT if after == TOOL_NUDGE_CALLS else TOOL_NUDGE_TEXT.replace(f" {TOOL_NUDGE_CALLS} 次", f" {after} 次")
     return {"after": after, "text": text}
@@ -1057,12 +1090,12 @@ def tool_nudge(text, after=TOOL_NUDGE_CALLS) -> dict:
 # web, subagents; the Bridge's tools never count) the next one is refused where its Harness can hold it (Claude Code's
 # PreToolUse hook, agy's hooks.json command; elsewhere the reminder comes at that number), so a quick answer that grew into
 # a long look goes to a topic and the owner's next message is not held up behind it. Gentle: a look of a few reads still
-# fits, and a turn whose owner said to do it right there has none (DIRECT_WORDS). The environment no longer sets it
+# fits, and a turn whose owner said to do it right there has none (``direct_ask``). The environment no longer sets it
 # (COVEY_BUTLER_TOOL_BUDGET is retired, core/switches.py).
 BUDGET_CALLS = 10
 BUDGET_TEXT = ("[Bridge] 这一轮你自己已经调了 {calls} 次干活的工具（命令、读写文件、搜索、联网、子 Agent），这次的 {tool} 被拦下了。"
-               "别再自己查：剩下的交给话题，新的事用 topic_start，同一件事用 topic_send，对用户说一句放到了哪里就结束这一轮；"
-               "已经查到、够答的就直接答。")
+               "已经查到、够答的就直接答；其余交给话题，新的事用 topic_start，同一件事用 topic_send，任务说明里写上已经查到的事实，"
+               "对用户说一句放到了哪里就结束这一轮。")
 
 
 def budget_calls() -> int:
@@ -1072,9 +1105,9 @@ def budget_calls() -> int:
 
 def tool_budget(text) -> dict:
     """The butler turn's ``tool_budget``: {"calls": n, "text": the refusal, its ``{tool}`` the refused tool's name}; {} when
-    the owner's words (``text``) say to do it right there (DIRECT_WORDS)."""
+    the owner's words (``text``) say to do it right there (``direct_ask``)."""
     calls = budget_calls()
-    if not calls or DIRECT_WORDS.search(str(text or "")):
+    if not calls or direct_ask(text):
         return {}
     return {"calls": calls, "text": BUDGET_TEXT.replace("{calls}", str(calls))}
 

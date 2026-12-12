@@ -72,9 +72,9 @@ def display(given: dict, expect: dict) -> tuple[bool, dict]:
 
 
 def format_(given: dict, expect: dict) -> tuple[bool, dict]:
-    from covey.core.reply_check import format_reminder
+    from covey.core.reply_check import format_reminder, reply_shape
 
-    line = format_reminder(_text(given, "text"))
+    line = format_reminder(reply_shape(_text(given, "text")))
     return bool(line) == expect["remind"] and all(words in line for words in expect.get("has", ())), {"line": line}
 
 

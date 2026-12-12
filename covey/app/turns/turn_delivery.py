@@ -18,7 +18,7 @@ from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import (FILE_BYTES, display_saved_reply, paused_question_delivery_key,
                                       saved_delivery_key, saved_delivery_kind)
 from covey.core.jobs import find_job_record, job_key, owner_stopped, quick_held, upsert_job_record
-from covey.core import (background, failure, memory_words, placement, projects, repo_check, topic_repos,
+from covey.core import (background, failure, memory_words, placement, projects, repo_check, reply_check, topic_repos,
                         turn_source, turn_words, web_sync)
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
@@ -129,6 +129,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.held_failure = False
         self.listed = False  # A stopped or refused butler turn's card (or top-level notice) lists its supplements.
         self.display_text = None  # The reply as its card shows it, once deliver has it.
+        # The reply the owner reads, before display-only decoration: the polished one when it went out, without the
+        # question its form carries (``texts``). Its shape goes on the record when it is delivered (core/reply_check.py
+        # shape_record), for the next turn's reminder of a long reply.
+        self.shown_text = ""
         # The answer card sent on its own (_answer_apart), saved as the job's answer_message_id: the pinned board
         # pins it for a 话题区's result (app/panels/pins.py).
         self.answer_message = ""
@@ -225,6 +229,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                              delivery_error=delivery_failure.category if delivery_failure and not delivered else '',
                              delivery_retry_after=delivery_failure.retry_after if delivery_failure and not delivered else 0,
                              **({"answer_message_id": self.answer_message} if self.answer_message else {}),
+                             **({"shown_shape": reply_check.shape_record(self.shown_text)} if delivered else {}),
                              **({"policy_retry_card": final_card} if self.retry_promised and updated else {}),
                              **auto_retry.schedule_fields(self.retry), **auto_retry.capped_fields(self.capped))
         if not self.deferred_plain_delivery:
@@ -299,6 +304,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             job.polished_source_fingerprint = fp
             if polished.raw_artifact_path:
                 job.raw_reply_artifact_path = polished.raw_artifact_path
+        self.shown_text = display_text
         # Display only: delivery_text, the saved reply, stays as it was. A link to a file of this machine opens nowhere a
         # reply is read (a card, the page, a plain-text channel): its words, the file named in code (core/text.py).
         display_text = local_links(self.owner_words(display_text))

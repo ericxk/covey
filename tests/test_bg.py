@@ -136,6 +136,13 @@ class TopicWakeGateTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
 
+    def test_only_a_turn_in_the_hosts_pid_namespace_runs_long_commands(self):
+        from types import SimpleNamespace
+        for options, runs in (({}, True), ({"sandbox": "danger-full-access"}, True), ({"sandbox": "workspace-write"}, False),
+                              ({"sandbox": "read-only"}, False)):
+            with self.subTest(options=options):
+                self.assertEqual(topic_wake.bg_runs_here(SimpleNamespace(options=options)), runs)
+
     def test_ordinary_and_project_member_allowed_others_refused(self):
         topic_ok = "a" * 32
         _seed_local_topic(self.state, topic_ok)

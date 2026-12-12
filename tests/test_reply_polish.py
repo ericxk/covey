@@ -446,6 +446,12 @@ class DeliveryIntegrationTest(unittest.TestCase):
         self.assertIsNotNone(record)
         self.assertEqual(record["final_text"], raw)
         self.assertTrue(record.get("polished_reply"))
+        # The next turn's reminder of a long reply goes by what was shown (the polished one), measured as it went out.
+        from covey.core import reply_check
+        self.assertEqual(record["shown_shape"], reply_check.shape_record(delivery.shown_text))
+        self.assertIn("涨了 4.4 个百分点", delivery.shown_text)
+        self.assertTrue(reply_check.format_reminder(reply_check.reply_shape(raw)))
+        self.assertEqual(reply_check.format_reminder(reply_check.shown_shape(record)), "")
         raw_path = Path(record["raw_reply_artifact_path"])
         self.assertTrue(raw_path.is_file())
         self.assertEqual(raw_path.read_text(encoding="utf-8"), raw)

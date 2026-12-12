@@ -30,6 +30,7 @@ Nothing is written but the job record's ``memory_ids`` (carried whole: {n, ref, 
 (app/memory/memory_collect.py reads them once the turn has ended)."""
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import sys
@@ -511,31 +512,57 @@ def search_command(ctx, job, owner) -> str:
     return " ".join(shlex.quote(word) for word in words) + ' "<一句话>"'
 
 
-def block(ctx, job, *, owner_turn) -> str:
+LOGGER = logging.getLogger(__name__)
+# A job's attribute: "<stage>:<error type>" when its memory could not be read (``unread``), stage RULES (its 规矩 in the
+# rules) or TAIL (its tail). Not the same as no entries: the turn is told so (UNREAD_NOTE), and rules made without the
+# memory never become its session's baseline (app/memory/rules_sent.py settle).
+UNREAD, RULES_STAGE, TAIL_STAGE = "memory_unread", "rules", "tail"
+UNREAD_NOTE = ("[Bridge 提醒] 这一轮没读到记忆（读取出错，不是没有条目）：要靠以前的授权或决定才能做的事，先核对出处再做。")
+
+
+def _unread(job, stage: str, exc: Exception) -> None:
+    """The memory of ``job``'s turn not read at ``stage``: a line in the log with the error's type, and the job says so,
+    the first stage that failed kept (the rules are made before the tail: a tail that fails too leaves RULES_STAGE)."""
+    LOGGER.warning("memory of job #%s not read (%s): %s", getattr(job, "job_id", ""), stage, type(exc).__name__)
+    if job is not None and not unread(job):
+        setattr(job, UNREAD, f"{stage}:{type(exc).__name__}")
+
+
+def unread(job) -> str:
+    """``job``'s UNREAD ("<stage>:<error type>"), '' when its memory was read (or there was none to read)."""
+    return str(getattr(job, UNREAD, "") or "")
+
+
+def block(ctx, job, *, owner_turn, lead: bool = False) -> str:
     """The memory's part of ``job``'s rules: its 规矩 (app/prompts.py memory_rules_block); '' with COVEY_MEMORY off, for a
-    代答 topic, or with none."""
+    代答 topic, or with none, and when it could not be read (``unread`` then says so). A project's ``lead`` is given no
+    command to look it up with: it has memory_search."""
     try:
         if not active(ctx):
             return ""
         made = plan(ctx, job, owner_turn)
-        return memory_rules_block(made.rules, made.left, project_name=made.project_name,
-                                  search=search_command(ctx, job, owner_turn()), cut=made.cut)
-    except Exception:  # noqa: BLE001 - the turn goes on without it
+        return memory_rules_block(made.rules, made.left, project_name=made.project_name, lead=lead,
+                                  search="" if lead else search_command(ctx, job, owner_turn()), cut=made.cut)
+    except Exception as exc:  # noqa: BLE001 - the turn goes on without it, and is told so at its tail
+        _unread(job, RULES_STAGE, exc)
         return ""
 
 
-def tail(ctx, job, owner_turn) -> str:
+def tail(ctx, job, owner_turn, lead: bool = False) -> str:
     """The memory's dynamic block of ``job``'s turn, at the prompt's tail after the checkpoint note (app/prompts.py
     memory_tail_block): the decisions in progress, this turn's relevant notes and the titles of the related ones not
-    carried. Never in the rules, which stay one cacheable prefix. '' with nothing to say."""
+    carried, then UNREAD_NOTE when the memory could not be read for the rules or here. Never in the rules, which stay one
+    cacheable prefix. '' with nothing to say."""
+    said = ""
     try:
-        if not active(ctx):
-            return ""
-        made = plan(ctx, job, owner_turn)
-        return memory_tail_block(made.decisions, made.notes, made.listed, numbers=made.numbers, project=made.project,
-                                 names=made.names, picked=made.picked, pool=made.pool, pool_left=made.pool_left)
-    except Exception:  # noqa: BLE001 - the turn goes on without it
-        return ""
+        if active(ctx):
+            made = plan(ctx, job, owner_turn)
+            said = memory_tail_block(made.decisions, made.notes, made.listed, numbers=made.numbers, project=made.project,
+                                     names=made.names, picked=made.picked, pool=made.pool, pool_left=made.pool_left,
+                                     lead=lead)
+    except Exception as exc:  # noqa: BLE001 - the turn goes on without it, and is told so just below
+        _unread(job, TAIL_STAGE, exc)
+    return "\n".join(part for part in (said, UNREAD_NOTE if unread(job) else "") if part)
 
 
 def ids_of(made: Plan) -> tuple[list, list]:
