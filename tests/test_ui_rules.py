@@ -2226,6 +2226,53 @@ class ShareDialogTest(unittest.TestCase):
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body), "share.css 只读令牌，不写裸色值")
 
 
+class BoardLedgerTest(unittest.TestCase):
+    """U58: 网页看板「准数与编号总账」方案 A（结论带内嵌胶囊 + 原地展开）结构、样式层与五态防回退守卫。"""
+
+    WEB = REPO / "web"
+
+    def read_cv(self, name: str) -> str:
+        return (self.WEB / "client" / "src" / "cv" / name).read_text(encoding="utf-8")
+
+    def test_scheme_a_wiring_and_routes(self):
+        ui = self.read_cv("ui.tsx")
+        self.assertIn("labelRight?: React.ReactNode", ui)
+        self.assertIn("nb-l1-row", ui)
+        board = self.read_cv("Board.tsx")
+        self.assertIn("useLedger(", board)
+        self.assertIn("BoardLedgerTrigger", board)
+        self.assertIn("BoardLedgerDrawer", board)
+        self.assertIn("BoardLedgerMobileBlock", board)
+        logic = self.read_cv("boardLedger.ts")
+        self.assertIn("route: '/topics'", logic)
+        self.assertIn("route: '/search'", logic)
+        self.assertIn("ledgerOf(", logic)
+        comp = self.read_cv("BoardLedger.tsx")
+        self.assertIn("重新获取", comp)
+        self.assertIn("编号前老话题", comp)
+        self.assertIn("<Fold ", comp)
+        api = (self.WEB / "client" / "src" / "api" / "workbench.ts").read_text(encoding="utf-8")
+        self.assertIn("export async function fetchLedger(", api)
+        self.assertIn("'/api/ledger'", api)
+        self.assertIn("ledgerOf(res.data)", api)
+
+    def test_ledger_styles_layered_and_token_only(self):
+        board_css = self.read_cv("board-v4.css")
+        self.assertIn("@layer ui {", board_css)
+        self.assertIn(".cv .nb-lg-trig", board_css)
+        self.assertIn(".cv .nb-lg-drawer", board_css)
+        board_body = re.sub(r"/\*.*?\*/", "", board_css, flags=re.S)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", board_body), "board-v4.css 只读令牌，不写裸十六进制色值")
+        phone_css = self.read_cv("m/board-settings.css")
+        self.assertIn("@layer phone {", phone_css)
+        self.assertIn(".cv.m .nb-lg-trig", phone_css)
+        phone_body = re.sub(r"/\*.*?\*/", "", phone_css, flags=re.S)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", phone_body), "m/board-settings.css 只读令牌，不写裸十六进制色值")
+        tags_css = self.read_cv("tags.css")
+        for cls in (".nb-lg-badge", ".nb-lg-sub-tag", ".nb-lg-link", ".nb-lg-close", ".nb-lg-retry"):
+            self.assertIn(cls, tags_css)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": "WebSettingsLayoutTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -2238,7 +2285,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
          "U54": "PluginKindIconsTest",
          "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest",
-         "U57": "WorkbenchAppsChatTest"}
+         "U57": "WorkbenchAppsChatTest", "U58": "BoardLedgerTest"}
 
 
 def decisions() -> list:

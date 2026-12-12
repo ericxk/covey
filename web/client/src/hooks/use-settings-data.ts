@@ -2,6 +2,7 @@ import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
 import type {
   SettingsResponse,
   TidyResponse,
+  TopicLedgerResponse,
   MainMemoryResponse,
   UpgradeResponse,
   QuotaResponse,
@@ -9,7 +10,7 @@ import type {
   MemoryKeyResponse,
   SchedulesResponse,
 } from '@shared/api.interface';
-import { fetchSettings, fetchTidy, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules } from '@client/src/api/workbench';
+import { fetchSettings, fetchTidy, fetchLedger, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules } from '@client/src/api/workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { pipelineNeedsFastPoll } from '@client/src/cv/deliveryPipeline';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
@@ -44,6 +45,8 @@ export const useSettings = () =>
 
 export const TIDY_KEY = ['tidy'] as const;
 
+export const LEDGER_KEY = ['ledger'] as const;
+
 export const MEMORY_KEY = ['memory'] as const;
 
 /** v16 整理专项的建议：在看板/列表页每 10 秒拉一次，切进具体话题或动态页后降频至每分钟 */
@@ -55,6 +58,23 @@ export const useTidy = () =>
     gcTime: KEEP_MS,
     ...useAux(),
   });
+
+/** v98 编号总账：仅在看板保活可见且允许加载时按需刷新，避免拖慢首屏快照或在非看板页空转 */
+export const useLedger = (enabled = true) => {
+  const active: boolean = usePaneActive();
+  const aux = useAux();
+  return useQuery<TopicLedgerResponse>({
+    queryKey: LEDGER_KEY,
+    queryFn: fetchLedger,
+    enabled: enabled && active,
+    refetchInterval: (): number | false => (
+      active && routeMatches((p: string) => p === '/' || p === '/board') ? 30_000 : false
+    ),
+    gcTime: KEEP_MS,
+    retry: false,
+    ...aux,
+  });
+};
 
 // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** v37：主记忆（设置页「记忆」）；改了以后 Covey 回执之前就推，页面收到 done 再取一次。
