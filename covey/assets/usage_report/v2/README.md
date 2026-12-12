@@ -7,7 +7,7 @@
 | `motifs.json` | 32 套视觉母题的元数据：4 个系列各 8 套，每套的中文名、一句话说明、日报和周报的抽签权重、配色变体数 |
 | `copy_bank.json` | 128 条精写文案（64 条图上短句、64 条发群配文）、14 天不重复、辅助模型短评的提示词和检查规则 |
 | `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit` |
-| `motifs/mNN.js` | 每套母题一个文件；现在只有 `m01.js`（极简占位版），其余 31 套还没落地时都由 m01 代画 |
+| `motifs/mNN.js` | 每套母题一个文件，32 套母题（`m01.js`–`m32.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
 
 后端代码：数在 `covey/app/panels/report_data.py` 的 `figures`，一期数据由 `covey/app/panels/report_view.py` 的 `build` 合成，抽签在 `covey/core/report_motifs.py`，文案在 `covey/core/report_copy.py`，出图和 `/report` 在 `covey/app/panels/usage_report.py`。
 

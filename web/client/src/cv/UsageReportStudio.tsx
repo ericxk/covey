@@ -1,185 +1,89 @@
 /**
- * 用量战报（「设置 › 用量」页首）：
- * - 打开即展示今天自动缓存版（凌晨今天无工时时自动落到最近一期有工时的战报），尚未同步数据时给出等待提示；
- * - 后台刷新失败保留当前画布并在原地给一行灰字提示，不卸掉画布也不导出默认空白图；
- * - 复用共享色盘、文案与徽章，严格按 when 条件填真实数据；
- * - 主打共享 poster.js 特刊印刷风，支持切换田野手账与值班指挥单、脱敏署名开关（默认匿名）、
- *   ZoomStage 手势查看大图，以及 WebKit 同步保活手势的 2 倍高清 PNG 保存/复制。
+ * 用量战报 v2.1（「设置 › 用量」页首）：
+ * - 只保留 4 组极简控件：周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报）、主图区与「发群配文」框、
+ *   主按钮组（换一张 / 复制图片 / 保存高清图）、右下角「隐藏姓名」开关；
+ * - 复用 covey/assets/usage_report/v2/ 全部 32 套共享 SVG 母题与 128 条文案库，和飞书 /report 100% 同源；
+ * - 后台刷新出错时保留当前画布并在原地给一行灰字提示；导出与复制严格校验 2 倍高清（1200 × 1640）非空白 PNG，
+ *   复制图片在点击同步栈内发起 clipboard.write，保活 Safari / iOS / 飞书内置浏览器手势。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  ChevronRight,
   Copy,
   Dices,
   Download,
   Maximize2,
-  Palette,
   RefreshCw,
-  RotateCcw,
-  ShieldCheck,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type {
-  UsageReportEdition,
-  UsageReportPalette,
-  UsageReportPeriod,
-  UsageReportPeriodData,
-} from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMe, useUsageReport } from '@client/src/hooks/use-workbench';
+import { useUsageReport } from '@client/src/hooks/use-workbench';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogFullscreenContent } from '@/components/ui/dialog';
-import { Input, Switch } from '@/components/ui/input';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { Switch } from '@/components/ui/input';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { Segmented } from '@/components/ui/tabs';
 import { isDialogCoveredByHigherModal } from './avatarPicker';
-import { Sheet } from './m/Sheet';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
-import rawPalettes from './usage-report/palettes.json';
-import rawCopyBank from './usage-report/copy.json';
+import rawMotifCatalog from './usage-report/v2/motifs.json';
+import rawCopyBank from './usage-report/v2/copy_bank.json';
 import {
-  LAYOUT_OPTIONS,
-  MAX_SIGNATURE_LEN,
-  PERIOD_LABELS,
-  PERIOD_ORDER,
-  availablePeriodsHint,
-  drawLuckyPick,
-  eligibleByVoice,
-  eligibleTemplates,
-  groupPalettes,
-  nextEligibleCopy,
-  pickInitialPeriod,
-  reportFilename,
-  resolveEdition,
-  sanitizeSignature,
-  type UsageReportCopyBank,
-  type UsageReportLayout,
-  type UsageReportPaletteGroup,
-} from './usageReportStyle';
+  activeViewKey,
+  buildEffectiveV2View,
+  eligibleShareCaptions,
+  extractV2Views,
+  loadRecentMotifs,
+  nextShareCaption,
+  pickInitialV2Selection,
+  rerollCardLocally,
+  saveRecentMotifs,
+  v2ReportFilename,
+  type MotifCatalogData,
+  type UsageReportV2CaptionCopy,
+  type UsageReportV2Draw,
+  type UsageReportV2Period,
+  type UsageReportV2PosterCopy,
+  type UsageReportV2View,
+  type UsageReportV2ViewKey,
+  type V2CopyBankData,
+} from './usageReportV2';
 import {
-  canvasToPngBlob,
-  copyCanvasToClipboard,
-  isCanvasReady,
-  renderUsageReport,
-  type CopyImageStatus,
-} from './usageReportCanvas';
+  V2_EXPORT_H,
+  V2_EXPORT_W,
+  copyTextToClipboard,
+  copyV2PngToClipboard,
+  renderSvgToPngBlob,
+  type V2CopyImageStatus,
+} from './usageReportV2Canvas';
+import {
+  renderV2Motif,
+  resolveV2Motif,
+  v2MotifPaletteName,
+} from './usageReportV2Motifs';
 import './usageReport.css';
 
-const PALETTES = rawPalettes as readonly UsageReportPalette[];
-const COPY_BANK = rawCopyBank as unknown as UsageReportCopyBank;
-const PALETTE_GROUPS: readonly UsageReportPaletteGroup[] = groupPalettes(PALETTES);
-const TOTAL_PALETTES: number = PALETTES.length;
-const LIGHT_PALETTES: number = PALETTES.filter((p) => p.mode === 'light').length;
-const DARK_PALETTES: number = PALETTES.filter((p) => p.mode === 'dark').length;
-const GROUP_COUNT: number = PALETTE_GROUPS.length;
+const MOTIF_CATALOG = rawMotifCatalog as unknown as MotifCatalogData;
+const COPY_BANK = rawCopyBank as unknown as V2CopyBankData;
 
-type ModeFilter = 'all' | 'light' | 'dark';
-
-const MODE_ITEMS: readonly { value: ModeFilter; label: string }[] = [
-  { value: 'all', label: `全部 ${TOTAL_PALETTES}` },
-  { value: 'light', label: `浅纸 ${LIGHT_PALETTES}` },
-  { value: 'dark', label: `深纸 ${DARK_PALETTES}` },
+const PERIOD_ITEMS: readonly { value: UsageReportV2Period; label: string }[] = [
+  { value: 'daily', label: '日报' },
+  { value: 'weekly_7d', label: '近 7 天周报' },
 ];
 
-interface CopyNotice {
+interface ActionNotice {
   tone: 'ok' | 'warn';
   text: string;
 }
 
-/** 色盘选择器内容（电脑 Popover 与手机 Sheet 共用） */
-const PalettePickerBody: React.FC<{
-  selectedId: string;
-  onSelect: (id: string) => void;
-}> = ({ selectedId, onSelect }) => {
-  const [mode, setMode] = useState<ModeFilter>('all');
-  const [groupFilter, setGroupFilter] = useState<string>('all');
+interface ViewOverride {
+  dateKey: string;
+  draw: UsageReportV2Draw;
+  poster: UsageReportV2PosterCopy | null;
+}
 
-  const visibleGroups = useMemo(() => {
-    return PALETTE_GROUPS
-      .filter((g) => groupFilter === 'all' || g.group === groupFilter)
-      .map((g) => ({
-        group: g.group,
-        items: g.items.filter((p) => mode === 'all' || p.mode === mode),
-      }))
-      .filter((g) => g.items.length > 0);
-  }, [mode, groupFilter]);
-
-  return (
-    <div className="ur-pal-pop">
-      <div className="ur-pal-filters">
-        <Segmented<ModeFilter>
-          size="sm"
-          label="按明暗筛选色盘"
-          value={mode}
-          onValueChange={setMode}
-          items={MODE_ITEMS}
-          className="ur-pal-seg"
-        />
-        <div className="ur-pal-groups" role="group" aria-label="按色系分组筛选">
-          <button
-            type="button"
-            className="ur-pal-gbtn"
-            aria-pressed={groupFilter === 'all'}
-            onClick={() => setGroupFilter('all')}
-          >
-            全部分组
-          </button>
-          {PALETTE_GROUPS.map((g) => (
-            <button
-              key={g.group}
-              type="button"
-              className="ur-pal-gbtn"
-              aria-pressed={groupFilter === g.group}
-              onClick={() => setGroupFilter(g.group)}
-            >
-              {g.group}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="ur-pal-scroll">
-        {visibleGroups.length > 0 ? visibleGroups.map((g) => (
-          <div key={g.group} className="ur-pal-sec">
-            <div className="ur-pal-sec-h">
-              <span>{g.group}</span>
-              <span>{g.items.length} 套</span>
-            </div>
-            <div className="ur-pal-grid">
-              {g.items.map((p) => {
-                const active: boolean = p.id === selectedId;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`ur-pal-tile${active ? ' on' : ''}`}
-                    aria-pressed={active}
-                    onClick={() => onSelect(p.id)}
-                  >
-                    <span className="ur-swatch" style={{ backgroundColor: p.paper }} aria-hidden="true">
-                      <i className="ur-swatch-accent" style={{ backgroundColor: p.accent }} />
-                      <i className="ur-swatch-ink" style={{ backgroundColor: p.ink }} />
-                      <i className="ur-swatch-tint" style={{ backgroundColor: p.tint }} />
-                    </span>
-                    <span className="ur-pal-name">{p.name}</span>
-                    {active ? <Check className="ur-pal-ck" size={14} aria-hidden="true" /> : null}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )) : <p className="ur-pal-empty">当前筛选下没有色盘</p>}
-      </div>
-    </div>
-  );
-};
-
-/** 延迟显现加载提示，命中缓存时不闪屏 */
+/** 延迟显现加载骨架，命中缓存时不闪屏 */
 function useDelayedPending(active: boolean, ms = 180): boolean {
   const [shown, setShown] = useState<boolean>(false);
   useEffect(() => {
@@ -194,44 +98,39 @@ function useDelayedPending(active: boolean, ms = 180): boolean {
 }
 
 export const UsageReportStudio: React.FC = () => {
-  const desktop: boolean = useIsDesktop();
   const reportQ = useUsageReport();
-  const meQ = useMe();
   const showLoading: boolean = useDelayedPending(reportQ.isLoading);
 
-  const [period, setPeriod] = useState<UsageReportPeriod>('today');
-  const [layout, setLayout] = useState<UsageReportLayout>('editorial');
-  const [paletteOverride, setPaletteOverride] = useState<string | null>(null);
-  const [voiceOverride, setVoiceOverride] = useState<string | null>(null);
-  const [copyOverride, setCopyOverride] = useState<string | null>(null);
-  const [luckyRoll, setLuckyRoll] = useState<number>(0);
+  const views = useMemo(() => extractV2Views(reportQ.data), [reportQ.data]);
 
-  // 脱敏署名开关：默认关闭（匿名）；输入署名防抖后再重绘 2 倍大图，避免手机敲字卡顿
-  const [signed, setSigned] = useState<boolean>(false);
-  const [customSig, setCustomSig] = useState<string | null>(null);
-  const [debouncedSig, setDebouncedSig] = useState<string>('');
+  const [tab, setTab] = useState<UsageReportV2Period>('daily');
+  const [dailyLive, setDailyLive] = useState<boolean>(false);
+  const [hideName, setHideName] = useState<boolean>(false);
+  const [overrides, setOverrides] = useState<Partial<Record<UsageReportV2ViewKey, ViewOverride>>>({});
+  const [captionPick, setCaptionPick] = useState<UsageReportV2CaptionCopy | null>(null);
+  const [recentMotifs, setRecentMotifs] = useState<string[]>(() => loadRecentMotifs());
 
-  const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [svgUrl, setSvgUrl] = useState<string | null>(null);
   const [zoomOpen, setZoomOpen] = useState<boolean>(false);
   const [zoomed, setZoomed] = useState<boolean>(false);
   const [zoomUrl, setZoomUrl] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<'save' | 'copy' | null>(null);
-  const [notice, setNotice] = useState<CopyNotice | null>(null);
-  const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
-  const [renderTick, setRenderTick] = useState<number>(0);
+  const [captionCopied, setCaptionCopied] = useState<boolean>(false);
+  const [notice, setNotice] = useState<ActionNotice | null>(null);
 
-  const userPickedPeriodRef = useRef<boolean>(false);
-  const initialPeriodSetRef = useRef<boolean>(false);
+  const initialPickedRef = useRef<boolean>(false);
+  const userPickedRef = useRef<boolean>(false);
   const readyBlobRef = useRef<Blob | null>(null);
+  const svgUrlRef = useRef<string | null>(null);
   const zoomUrlRef = useRef<string | null>(null);
   const zoomDlgRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ZoomHandle>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  const captionTimerRef = useRef<number | null>(null);
 
-  const closePalette = useCallback(() => setPaletteOpen(false), []);
   const closeZoom = useCallback(() => setZoomOpen(false), []);
 
-  const flashNotice = useCallback((next: CopyNotice) => {
+  const flashNotice = useCallback((next: ActionNotice) => {
     setNotice(next);
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = window.setTimeout(() => setNotice(null), 5000);
@@ -239,97 +138,97 @@ export const UsageReportStudio: React.FC = () => {
 
   useEffect(() => () => {
     if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
   }, []);
 
-  const report = reportQ.data ?? null;
-
-  // 首次拿到战报数据时，若今天还没工时（如凌晨刚过零点），自动落到第一个有战报的周期
+  // 首次拿到 v2 三期视图时自动落到有工时的周期（优先昨日收版，其次今日实时或近 7 天周报）
   useEffect(() => {
-    if (!report || initialPeriodSetRef.current || userPickedPeriodRef.current) return;
-    initialPeriodSetRef.current = true;
-    const picked: UsageReportPeriod = pickInitialPeriod(report, PALETTES, COPY_BANK);
-    if (picked !== 'today') setPeriod(picked);
-  }, [report]);
+    if (!views || initialPickedRef.current || userPickedRef.current) return;
+    initialPickedRef.current = true;
+    const picked = pickInitialV2Selection(views);
+    setTab(picked.tab);
+    setDailyLive(picked.live);
+  }, [views]);
 
-  const periodData: UsageReportPeriodData | null = report?.periods?.[period] ?? null;
-  const snap = periodData?.snap ?? null;
+  const viewKey: UsageReportV2ViewKey = activeViewKey(tab, dailyLive);
+  const baseView: UsageReportV2View | null = views ? views[viewKey] : null;
+  const activeOverride: ViewOverride | null = useMemo(() => {
+    const ov = overrides[viewKey];
+    if (!ov || !baseView || ov.dateKey !== baseView.date_key) return null;
+    return ov;
+  }, [overrides, viewKey, baseView]);
 
-  const edition: UsageReportEdition | null = useMemo(
-    () => resolveEdition(periodData, { paletteId: paletteOverride, voice: voiceOverride, copyId: copyOverride }, PALETTES, COPY_BANK),
-    [periodData, paletteOverride, voiceOverride, copyOverride],
-  );
+  const effectiveView: UsageReportV2View | null = useMemo(() => {
+    if (!baseView) return null;
+    return buildEffectiveV2View(baseView, {
+      draw: activeOverride?.draw ?? null,
+      poster: activeOverride ? activeOverride.poster : undefined,
+      hideName,
+    });
+  }, [baseView, activeOverride, hideName]);
 
-  const voiceGroups = useMemo(
-    () => (snap ? eligibleByVoice(snap.facts, COPY_BANK) : []),
-    [snap],
-  );
+  const hasHours: boolean = Boolean(effectiveView && effectiveView.metrics.hours > 0);
 
-  const eligibleCount = useMemo(
-    () => (snap ? eligibleTemplates(snap.facts, COPY_BANK).length : 0),
-    [snap],
-  );
+  // 实时生成与飞书 /report 100% 同源的 600 × 820 纯 SVG
+  const renderedPoster = useMemo(() => {
+    if (!effectiveView || !hasHours) return null;
+    try {
+      const motifId = resolveV2Motif(effectiveView);
+      const svg = renderV2Motif(effectiveView);
+      const meta = MOTIF_CATALOG.motifs.find((m) => m.id === motifId);
+      const paletteName = v2MotifPaletteName(motifId, effectiveView.draw.variant);
+      return {
+        motifId,
+        motifName: meta?.name ?? effectiveView.draw.name,
+        paletteName,
+        svg,
+      };
+    } catch {
+      return null;
+    }
+  }, [effectiveView, hasHours]);
 
-  const activePoolCount: number = useMemo(() => {
-    if (!snap) return 0;
-    if (!voiceOverride) return eligibleCount;
-    const found = voiceGroups.find((g) => g.voice.id === voiceOverride);
-    return found && found.templates.length > 0 ? found.templates.length : eligibleCount;
-  }, [snap, voiceOverride, voiceGroups, eligibleCount]);
-
-  const emptyHint: string = useMemo(
-    () => availablePeriodsHint(report, period, PALETTES, COPY_BANK),
-    [report, period],
-  );
-
-  const defaultSig: string = useMemo(() => sanitizeSignature(meQ.data?.name ?? ''), [meQ.data?.name]);
-  const rawSigInput: string = customSig !== null ? customSig : defaultSig;
-  const effectiveSignature: string = signed ? sanitizeSignature(rawSigInput) : '';
-
+  // 用 Blob URL 呈现纯 SVG（不直接拼入原始 HTML 片段，且免受宿主样式干扰），同时后台预编码 2 倍高清 PNG
   useEffect(() => {
-    if (!signed || !effectiveSignature) {
-      setDebouncedSig('');
+    const svg = renderedPoster?.svg ?? null;
+    readyBlobRef.current = null;
+    if (!svg) {
+      if (svgUrlRef.current) {
+        URL.revokeObjectURL(svgUrlRef.current);
+        svgUrlRef.current = null;
+      }
+      setSvgUrl(null);
       return undefined;
     }
-    const id = window.setTimeout(() => setDebouncedSig(effectiveSignature), 180);
-    return () => window.clearTimeout(id);
-  }, [signed, effectiveSignature]);
+    const nextUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    if (svgUrlRef.current) URL.revokeObjectURL(svgUrlRef.current);
+    svgUrlRef.current = nextUrl;
+    setSvgUrl(nextUrl);
 
-  const fallbackPalette: UsageReportPalette = useMemo(
-    () => PALETTES.find((p) => p.id === paletteOverride) ?? PALETTES[0],
-    [paletteOverride],
-  );
-  const activePalette: UsageReportPalette = edition?.palette ?? fallbackPalette;
-  const activeVoice: string = edition?.voice ?? '';
-  const isCustomized: boolean = Boolean(
-    paletteOverride || voiceOverride || copyOverride || layout !== 'editorial' || signed,
-  );
-  const activeLayoutMeta = useMemo(
-    () => LAYOUT_OPTIONS.find((x) => x.id === layout) ?? LAYOUT_OPTIONS[0],
-    [layout],
-  );
-
-  // 画布挂载或数据/版式/色盘/文案/署名变动时重绘 2 倍高清画布，并后台预编码 PNG Blob 保活 WebKit 复制手势
-  useEffect(() => {
-    if (!canvasEl || !snap) return undefined;
     let alive = true;
-    readyBlobRef.current = null;
-    try {
-      renderUsageReport(canvasEl, snap, edition, layout, fallbackPalette, debouncedSig, emptyHint);
-      setRenderTick((n) => n + 1);
-      if (edition && isCanvasReady(canvasEl, layout)) {
-        void canvasToPngBlob(canvasEl).then((blob) => {
-          if (alive) readyBlobRef.current = blob;
-        });
-      }
-    } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : '绘制用量战报失败');
-    }
-    return () => { alive = false; };
-  }, [canvasEl, snap, edition, layout, fallbackPalette, debouncedSig, emptyHint]);
+    void renderSvgToPngBlob(svg)
+      .then((blob) => {
+        if (alive && blob) readyBlobRef.current = blob;
+      })
+      .catch(() => {
+        // 预编码失败时留给点击导出瞬间再试一次
+      });
+    return () => {
+      alive = false;
+    };
+  }, [renderedPoster?.svg]);
 
-  // 全屏大图灯箱（ZoomStage）：按当前画布准备无损原图 URL，关灯箱或离开页面时必回收
+  useEffect(() => () => {
+    if (svgUrlRef.current) {
+      URL.revokeObjectURL(svgUrlRef.current);
+      svgUrlRef.current = null;
+    }
+  }, []);
+
+  // 全屏灯箱（ZoomStage）：优先使用已就绪的 2 倍无损 PNG，回收对象 URL
   useEffect(() => {
-    if (!zoomOpen || !canvasEl || !isCanvasReady(canvasEl, layout)) {
+    const svg = renderedPoster?.svg ?? null;
+    if (!zoomOpen || !svg) {
       if (zoomUrlRef.current) {
         URL.revokeObjectURL(zoomUrlRef.current);
         zoomUrlRef.current = null;
@@ -341,7 +240,7 @@ export const UsageReportStudio: React.FC = () => {
     let alive = true;
     const source: Promise<Blob | null> = readyBlobRef.current
       ? Promise.resolve(readyBlobRef.current)
-      : canvasToPngBlob(canvasEl);
+      : renderSvgToPngBlob(svg).catch(() => null);
     void source.then((blob) => {
       if (!alive || !blob) return;
       const url = URL.createObjectURL(blob);
@@ -356,9 +255,9 @@ export const UsageReportStudio: React.FC = () => {
         zoomUrlRef.current = null;
       }
     };
-  }, [zoomOpen, canvasEl, layout, renderTick]);
+  }, [zoomOpen, renderedPoster?.svg]);
 
-  // 灯箱键盘缩放快捷键（与 DraftLightbox 保持一致）
+  // 灯箱键盘缩放快捷键
   useEffect(() => {
     if (!zoomOpen) return undefined;
     const onKey = (e: KeyboardEvent): void => {
@@ -378,6 +277,23 @@ export const UsageReportStudio: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey, true);
   }, [zoomOpen]);
 
+  // 发群配文池：优先展示后端预热短评（quip），「换一句」零延迟轮换 128 条文案库
+  const captionPool = useMemo(
+    () => (baseView && hasHours ? eligibleShareCaptions(baseView, COPY_BANK) : []),
+    [baseView, hasHours],
+  );
+  const prewarmedQuip: string = baseView?.copy.quip?.text?.trim() ?? '';
+  const showingQuip: boolean = Boolean(!captionPick && prewarmedQuip);
+  const activeCaptionText: string = useMemo(() => {
+    if (!baseView || !hasHours) return '';
+    if (captionPick) return captionPick.text;
+    if (prewarmedQuip) return prewarmedQuip;
+    if (baseView.copy.caption?.text) return baseView.copy.caption.text;
+    return captionPool[0]?.text ?? '';
+  }, [baseView, hasHours, captionPick, prewarmedQuip, captionPool]);
+
+  const canRotateCaption: boolean = captionPool.length > (showingQuip ? 0 : 1);
+
   const reportOutcome = useCallback((tone: 'ok' | 'warn', text: string, fromLightbox: boolean) => {
     if (fromLightbox) {
       if (tone === 'ok') toast.success(text);
@@ -387,148 +303,140 @@ export const UsageReportStudio: React.FC = () => {
     flashNotice({ tone, text });
   }, [flashNotice]);
 
-  const ensureDrawn = useCallback((): HTMLCanvasElement | null => {
-    if (!canvasEl || !snap || !edition) return null;
-    if (!isCanvasReady(canvasEl, layout)) {
-      renderUsageReport(canvasEl, snap, edition, layout, fallbackPalette, effectiveSignature, emptyHint);
-      readyBlobRef.current = null;
-    }
-    return isCanvasReady(canvasEl, layout) ? canvasEl : null;
-  }, [canvasEl, snap, edition, layout, fallbackPalette, effectiveSignature, emptyHint]);
-
-  const handleSelectPeriod = (next: UsageReportPeriod): void => {
-    userPickedPeriodRef.current = true;
-    setPeriod(next);
-    // 切换周期时清掉单句锁定，保证严格按新周期的 when 条件选稿；保留用户主动选定的色盘和口吻偏好
-    setCopyOverride(null);
+  const handleSelectPeriod = (next: UsageReportV2Period): void => {
+    userPickedRef.current = true;
+    setTab(next);
+    setCaptionPick(null);
+    setCaptionCopied(false);
     setNotice(null);
   };
 
-  const handleLuckyDraw = (): void => {
-    if (!snap || !edition) return;
-    const drawn = drawLuckyPick(
-      snap,
-      activePalette.id,
-      edition.copy,
-      luckyRoll,
-      PALETTES,
-      COPY_BANK,
-    );
-    if (!drawn) return;
-    setLuckyRoll(drawn.nextRoll);
-    setPaletteOverride(drawn.paletteId);
-    setVoiceOverride(null);
-    setCopyOverride(drawn.copyId);
+  const handleSelectDailyLive = (live: boolean): void => {
+    userPickedRef.current = true;
+    setDailyLive(live);
+    setCaptionPick(null);
+    setCaptionCopied(false);
     setNotice(null);
   };
 
-  const handlePickVoice = (voiceId: string): void => {
-    if (!snap || !edition) return;
-    const group = voiceGroups.find((g) => g.voice.id === voiceId);
-    if (!group || group.templates.length === 0) return;
-    if (activeVoice === voiceId) {
-      const next = nextEligibleCopy(snap, edition.copy, voiceId, COPY_BANK);
-      if (next) {
-        setVoiceOverride(voiceId);
-        setCopyOverride(next.id);
-      }
+  const handleNextCaption = (): void => {
+    if (!baseView || !hasHours || captionPool.length === 0) return;
+    setCaptionCopied(false);
+    // 当前在展示预热短评时，首击进入文案库首句；轮完一圈后再回到预热短评
+    if (showingQuip) {
+      const first = captionPool.find((c) => c.text !== prewarmedQuip) ?? captionPool[0];
+      setCaptionPick(first ?? null);
       return;
     }
-    setVoiceOverride(voiceId);
-    setCopyOverride(null);
-  };
-
-  const handleNextCopy = (): void => {
-    if (!snap || !edition) return;
-    const next = nextEligibleCopy(snap, edition.copy, voiceOverride, COPY_BANK);
+    const curId = captionPick?.id ?? baseView.copy.caption?.id ?? null;
+    const next = nextShareCaption(baseView, curId, COPY_BANK);
     if (!next) return;
-    setCopyOverride(next.id);
+    if (prewarmedQuip && captionPick && captionPool.length > 0 && next.id === captionPool[0].id) {
+      setCaptionPick(null);
+      return;
+    }
+    setCaptionPick(next);
   };
 
-  const handleResetDefault = (): void => {
-    setLayout('editorial');
-    setPaletteOverride(null);
-    setVoiceOverride(null);
-    setCopyOverride(null);
-    setSigned(false);
+  const handleCopyCaption = async (): Promise<void> => {
+    if (!activeCaptionText) return;
+    const ok = await copyTextToClipboard(activeCaptionText);
+    if (ok) {
+      setCaptionCopied(true);
+      if (captionTimerRef.current !== null) window.clearTimeout(captionTimerRef.current);
+      captionTimerRef.current = window.setTimeout(() => setCaptionCopied(false), 2200);
+      flashNotice({ tone: 'ok', text: '已复制发群配文，可直接粘贴发群' });
+    } else {
+      flashNotice({ tone: 'warn', text: '浏览器限制了自动复制，请长按或选中配文手动复制' });
+    }
+  };
+
+  const handleRerollCard = (): void => {
+    if (!baseView || !effectiveView || !hasHours) return;
+    const rolled = rerollCardLocally(
+      baseView,
+      effectiveView.draw,
+      effectiveView.copy.poster?.id ?? null,
+      recentMotifs,
+      MOTIF_CATALOG,
+      COPY_BANK,
+    );
+    setOverrides((prev) => ({
+      ...prev,
+      [viewKey]: {
+        dateKey: baseView.date_key,
+        draw: rolled.draw,
+        poster: rolled.poster,
+      },
+    }));
+    setRecentMotifs(rolled.recent);
+    saveRecentMotifs(rolled.recent);
     setNotice(null);
   };
 
   const handleSavePng = async (fromLightbox = false): Promise<void> => {
-    if (!snap || !edition || exportBusy) return;
-    const target = ensureDrawn();
-    if (!target) {
-      reportOutcome('warn', '战报还没画完，请稍后再试', fromLightbox);
-      return;
-    }
-    // 若用户刚敲完署名还未过防抖窗口，导出瞬间先按最新署名同步重绘
-    let blob: Blob | null = readyBlobRef.current;
-    if (effectiveSignature !== debouncedSig) {
-      renderUsageReport(target, snap, edition, layout, fallbackPalette, effectiveSignature, emptyHint);
-      blob = null;
-    }
+    if (!effectiveView || !renderedPoster || exportBusy) return;
     setExportBusy('save');
     try {
-      blob = blob ?? (await canvasToPngBlob(target));
+      const blob = readyBlobRef.current ?? (await renderSvgToPngBlob(renderedPoster.svg));
       if (!blob) {
-        reportOutcome('warn', '生成高清 PNG 失败，请稍后重试', fromLightbox);
+        reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
         return;
       }
+      readyBlobRef.current = blob;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = reportFilename(period, snap, layout);
+      a.download = v2ReportFilename(effectiveView, renderedPoster.motifId);
       a.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-      reportOutcome('ok', `已开始下载 2 倍高清图（${target.width} × ${target.height}）`, fromLightbox);
+      reportOutcome('ok', `已开始下载 2 倍高清图（${V2_EXPORT_W} × ${V2_EXPORT_H}）`, fromLightbox);
+    } catch {
+      reportOutcome('warn', '生成高清 PNG 没成功，请稍后重试', fromLightbox);
     } finally {
       setExportBusy(null);
     }
   };
 
   const handleCopyPng = async (fromLightbox = false): Promise<void> => {
-    if (!snap || !edition || exportBusy) return;
-    const target = ensureDrawn();
-    if (!target) {
-      reportOutcome('warn', '战报还没画完，请稍后再试', fromLightbox);
-      return;
-    }
-    let prepared: Blob | null = readyBlobRef.current;
-    if (effectiveSignature !== debouncedSig) {
-      renderUsageReport(target, snap, edition, layout, fallbackPalette, effectiveSignature, emptyHint);
-      prepared = null;
-    }
+    if (!renderedPoster || exportBusy) return;
     setExportBusy('copy');
     try {
       // 同步进入 clipboard.write，不在 write 前 await，保活 Safari / iOS / 飞书 iOS 用户手势
-      const status: CopyImageStatus = await copyCanvasToClipboard(target, prepared);
+      const status: V2CopyImageStatus = await copyV2PngToClipboard(
+        () => renderSvgToPngBlob(renderedPoster.svg).then((blob) => {
+          if (blob) readyBlobRef.current = blob;
+          return blob;
+        }),
+        readyBlobRef.current,
+      );
       if (status === 'copied') {
-        reportOutcome('ok', '已复制 2 倍高清图，可直接粘贴发送', fromLightbox);
+        reportOutcome('ok', '已复制 2 倍高清图，可直接粘贴发群', fromLightbox);
       } else if (status === 'denied') {
         reportOutcome('warn', '剪贴板写入未获授权，请点「保存高清图」下载 PNG', fromLightbox);
       } else if (status === 'unsupported') {
         reportOutcome('warn', '当前浏览器不支持直接复制图片，请点「保存高清图」下载 PNG', fromLightbox);
       } else {
-        reportOutcome('warn', '复制图片失败，请重试或改用「保存高清图」', fromLightbox);
+        reportOutcome('warn', '复制图片未成功，请重试或改用「保存高清图」', fromLightbox);
       }
     } finally {
       setExportBusy(null);
     }
   };
 
-  // 仅在没有任何缓存数据时才展示整块报错态；后台刷新失败保留当前画布
-  if (reportQ.isError && !report) {
+  // 仅在没有任何缓存数据时才展示整块报错态；后台刷新出错保留当前画布
+  if (reportQ.isError && !views) {
     return (
       <section className="ur-wrap" aria-label="用量战报">
         <div className="ur-head">
           <div className="ur-head-t">
             <h3>用量战报</h3>
-            <span className="ur-meta">可分享高清战报</span>
+            <span className="ur-meta">32 套视觉母题 · 飞书与网页同源</span>
           </div>
         </div>
         <div className="ur-empty">
-          <p className="ur-empty-title">读取用量战报失败</p>
-          <p className="ur-empty-desc">暂时没拿到服务端缓存的战报数据，下方用量明细仍可照常查看。</p>
+          <p className="ur-empty-title">暂时没拿到战报数据</p>
+          <p className="ur-empty-desc">暂时没读到服务端缓存的战报数据，下方用量明细仍可照常查看。</p>
           <Button variant="secondary" size="sm" onClick={() => void reportQ.refetch()}>
             <RefreshCw size={14} aria-hidden="true" />
             重新加载
@@ -539,7 +447,7 @@ export const UsageReportStudio: React.FC = () => {
   }
 
   // 加载态（延迟 180ms 才露，命中缓存时不闪屏）
-  if (reportQ.isLoading && !report) {
+  if (reportQ.isLoading && !views) {
     return (
       <section className="ur-wrap" aria-label="用量战报" aria-busy="true">
         {showLoading ? (
@@ -547,8 +455,7 @@ export const UsageReportStudio: React.FC = () => {
             <div className="ur-skel-poster" />
             <div className="ur-skel-desk">
               <div className="ur-skel-line short" />
-              <div className="ur-skel-line" />
-              <div className="ur-skel-line" />
+              <div className="ur-skel-box" />
               <div className="ur-skel-line" />
             </div>
           </div>
@@ -557,8 +464,8 @@ export const UsageReportStudio: React.FC = () => {
     );
   }
 
-  // 尚未收到缓存数据（刚升级 Covey 或首次 15 分钟周期未跑完）
-  if (!report || !snap) {
+  // 尚未收到 v2 视图缓存
+  if (!views || !baseView || !effectiveView) {
     return (
       <section className="ur-wrap" aria-label="用量战报">
         <div className="ur-head">
@@ -570,7 +477,7 @@ export const UsageReportStudio: React.FC = () => {
         <div className="ur-empty">
           <p className="ur-empty-title">战报还在准备中</p>
           <p className="ur-empty-desc">
-            Covey 每 15 分钟自动汇总六期战报。首次同步完成后这里会自动显示。
+            Covey 每 15 分钟自动汇总日报和近 7 天周报，首次同步后这里会自动显示。
           </p>
           <Button variant="secondary" size="sm" onClick={() => void reportQ.refetch()}>
             <RefreshCw size={14} aria-hidden="true" />
@@ -581,385 +488,305 @@ export const UsageReportStudio: React.FC = () => {
     );
   }
 
-  const hasHours: boolean = snap.hours > 0;
-  const hasEdition: boolean = Boolean(edition);
-  const hoursWord: string = snap.words?.hours ?? snap.hours.toFixed(1);
-  const metaLine: string = snap.partial
-    ? `截至 ${snap.until.slice(5).replace('-', '/')} ${snap.cutoff} · 不含话题名与路径`
-    : `${snap.since.slice(5).replace('-', '/')} – ${snap.until.slice(5).replace('-', '/')} · 不含话题名与路径`;
+  const alternateSwitch = (() => {
+    if (hasHours) return null;
+    if (tab === 'daily' && views.weekly_7d.metrics.hours > 0) {
+      return {
+        label: '先看近 7 天周报',
+        onClick: () => handleSelectPeriod('weekly_7d'),
+      };
+    }
+    if (tab === 'daily' && !dailyLive && views.daily_live.metrics.hours > 0) {
+      return {
+        label: '先看今日实时',
+        onClick: () => handleSelectDailyLive(true),
+      };
+    }
+    if (tab === 'daily' && dailyLive && views.daily.metrics.hours > 0) {
+      return {
+        label: '先看昨日收版',
+        onClick: () => handleSelectDailyLive(false),
+      };
+    }
+    if (tab === 'weekly_7d' && (views.daily.metrics.hours > 0 || views.daily_live.metrics.hours > 0)) {
+      return {
+        label: '先看日报',
+        onClick: () => {
+          handleSelectPeriod('daily');
+          if (views.daily.metrics.hours <= 0 && views.daily_live.metrics.hours > 0) {
+            setDailyLive(true);
+          }
+        },
+      };
+    }
+    return null;
+  })();
 
-  const paletteTrigger = (
-    <button
-      type="button"
-      className="ur-pal-trigger"
-      aria-expanded={paletteOpen}
-      onClick={!desktop ? () => setPaletteOpen(!paletteOpen) : undefined}
-    >
-      <span className="ur-swatch sm" style={{ backgroundColor: activePalette.paper }} aria-hidden="true">
-        <i className="ur-swatch-accent" style={{ backgroundColor: activePalette.accent }} />
-        <i className="ur-swatch-ink" style={{ backgroundColor: activePalette.ink }} />
-      </span>
-      <span className="ur-pal-trigger-txt">
-        <b>{activePalette.name}</b>
-        <em>{activePalette.group} · {activePalette.mode === 'dark' ? '深纸' : '浅纸'}</em>
-      </span>
-      <span className="ur-pal-trigger-go">
-        {TOTAL_PALETTES} 套
-        <ChevronRight size={14} aria-hidden="true" />
-      </span>
-    </button>
-  );
-
-  const exportBar = (
-    <div className="ur-actions">
-      <div className="ur-actions-row">
-        <Button
-          variant="brand"
-          size="md"
-          disabled={!hasEdition || exportBusy !== null}
-          onClick={() => void handleSavePng(false)}
-          className="ur-act-primary"
-        >
-          <Download size={15} aria-hidden="true" />
-          {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
-        </Button>
-        <Button
-          variant="secondary"
-          size="md"
-          disabled={!hasEdition || exportBusy !== null}
-          onClick={() => void handleCopyPng(false)}
-          className="ur-act-secondary"
-        >
-          <Copy size={15} aria-hidden="true" />
-          {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
-        </Button>
-      </div>
-      {notice ? (
-        <p className={`ur-notice ${notice.tone}`} role="status" aria-live="polite">
-          {notice.text}
-        </p>
-      ) : null}
-    </div>
-  );
-
-  const periodPicker = (
-    <div className="ur-field">
-      <div className="ur-field-h">
-        <span className="ur-field-l">统计周期</span>
-        <span className="ur-field-sub">
-          {hasHours ? `${hoursWord} 小时 · ${snap.tasks.done} 轮做完` : '还没有工时记录'}
-        </span>
-      </div>
-      <div className="ur-periods" role="group" aria-label="选择战报统计周期">
-        {PERIOD_ORDER.map((key) => {
-          const item = report.periods[key];
-          const dim = !resolveEdition(item, {}, PALETTES, COPY_BANK);
-          return (
-            <button
-              key={key}
-              type="button"
-              className={`ur-period-btn${dim ? ' dim' : ''}`}
-              aria-pressed={period === key}
-              onClick={() => handleSelectPeriod(key)}
-            >
-              {PERIOD_LABELS[key]}
-            </button>
-          );
-        })}
-      </div>
-    </div>
-  );
-
-  const controlsDesk = (
-    <div className="ur-desk">
-      {desktop ? periodPicker : null}
-
-      <div className="ur-field">
-        <div className="ur-field-h">
-          <span className="ur-field-l">版式</span>
-          <span className="ur-field-sub">{activeLayoutMeta.note}</span>
-        </div>
-        <div className="ur-layouts" role="group" aria-label="切换战报版式">
-          {LAYOUT_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className="ur-layout-btn"
-              aria-pressed={layout === opt.id}
-              onClick={() => setLayout(opt.id)}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="ur-field">
-        <div className="ur-field-h">
-          <span className="ur-field-l">文案口吻</span>
-          {hasEdition ? (
-            <button
-              type="button"
-              className="ur-inline-btn"
-              disabled={activePoolCount <= 1}
-              onClick={handleNextCopy}
-            >
-              换一句（{activePoolCount} 句可选）
-            </button>
-          ) : (
-            <span className="ur-field-sub">没有匹配文案</span>
-          )}
-        </div>
-        <div className="ur-voices" role="group" aria-label="选择文案口吻">
-          {voiceGroups.map(({ voice, templates }) => {
-            const disabled = templates.length === 0 || !hasEdition;
-            const selected = !disabled && activeVoice === voice.id;
-            return (
-              <button
-                key={voice.id}
-                type="button"
-                className="ur-voice-btn"
-                disabled={disabled}
-                aria-pressed={selected}
-                title={disabled ? '这一期的数据不满足该口吻条件' : `${voice.note}（本期 ${templates.length} 句可选）`}
-                onClick={() => handlePickVoice(voice.id)}
-              >
-                <span>{voice.id}</span>
-                <em className="ur-voice-n">{templates.length}</em>
-              </button>
-            );
-          })}
-        </div>
-        {edition ? (
-          <p className="ur-copy-preview">
-            当前文案：「{edition.title}」{edition.badge ? ` · 徽章「${edition.badge.name}」` : ''}
-          </p>
-        ) : hasHours ? (
-          <p className="ur-copy-preview dim">
-            这一期的数还不够出图（已记 {hoursWord} 小时）。{emptyHint ? `${emptyHint}。` : ''}
-          </p>
-        ) : (
-          <p className="ur-copy-preview dim">
-            {snap.partial ? '这一期还没有工时记录。' : '这一期没有工时记录。'}{emptyHint ? `${emptyHint}。` : ''}
-          </p>
-        )}
-      </div>
-
-      <div className="ur-field">
-        <div className="ur-field-h">
-          <span className="ur-field-l">
-            <Palette size={13} aria-hidden="true" />
-            纸墨色盘
-          </span>
-          <span className="ur-field-sub">{GROUP_COUNT} 组纸墨配色</span>
-        </div>
-        <RouteCloseGuard open={paletteOpen} onClose={closePalette} />
-        {desktop ? (
-          <Popover open={paletteOpen} onOpenChange={setPaletteOpen}>
-            <PopoverTrigger render={paletteTrigger} />
-            <PopoverContent side="top" align="end" sideOffset={8} className="ur-pal-card p-3" aria-label="选择战报色盘">
-              <PalettePickerBody
-                selectedId={activePalette.id}
-                onSelect={(id) => {
-                  setPaletteOverride(id);
-                  setPaletteOpen(false);
-                }}
-              />
-            </PopoverContent>
-          </Popover>
-        ) : (
-          <>
-            {paletteTrigger}
-            {paletteOpen ? (
-              <Sheet open onClose={closePalette} title={`选择纸墨色盘（${TOTAL_PALETTES} 套）`} className="ur-pal-sheet">
-                <PalettePickerBody
-                  selectedId={activePalette.id}
-                  onSelect={(id) => {
-                    setPaletteOverride(id);
-                    setPaletteOpen(false);
-                  }}
-                />
-              </Sheet>
-            ) : null}
-          </>
-        )}
-      </div>
-
-      <div className="ur-field ur-sig-field">
-        <div className="ur-sig-row">
-          <div className="ur-sig-txt">
-            <span className="ur-field-l">
-              <ShieldCheck size={13} aria-hidden="true" />
-              导出附署名
-            </span>
-            <span className="ur-sig-desc">
-              {signed
-                ? (effectiveSignature ? `将在页脚印上「${effectiveSignature}」，不含话题与路径` : '输入署名后会印在页脚')
-                : '默认匿名，不含话题名、仓库路径与人名'}
-            </span>
-          </div>
-          <Switch
-            checked={signed}
-            onCheckedChange={(checked) => setSigned(Boolean(checked))}
-            aria-label="导出附署名"
-          />
-        </div>
-        {signed ? (
-          <div className="ur-sig-input">
-            <Input
-              value={rawSigInput}
-              onValueChange={(val) => setCustomSig(val)}
-              placeholder={`输入署名（最多 ${MAX_SIGNATURE_LEN} 字）`}
-              maxLength={MAX_SIGNATURE_LEN}
-              aria-label="战报署名"
-            />
-          </div>
-        ) : null}
-      </div>
-
-      {desktop ? exportBar : null}
-    </div>
-  );
+  const metaLine: string = baseView.footnote
+    ? `${baseView.label} · ${baseView.footnote.replace(/^\*\s*/u, '')}`
+    : baseView.label;
 
   return (
     <section className="ur-wrap" aria-label="用量战报">
+      {/* 第 1 组控件：顶栏与周期胶囊（日报含昨日收版/今日实时轻切｜近 7 天周报） */}
       <div className="ur-head">
         <div className="ur-head-t">
           <h3>用量战报</h3>
           <span className="ur-meta">{metaLine}</span>
         </div>
-        <div className="ur-head-acts">
-          {isCustomized ? (
-            <Button variant="quiet" size="sm" onClick={handleResetDefault}>
-              <RotateCcw size={13} aria-hidden="true" />
-              恢复默认
-            </Button>
+        <div className="ur-period-bar">
+          <Segmented<UsageReportV2Period>
+            size="sm"
+            label="切换战报周期"
+            value={tab}
+            onValueChange={handleSelectPeriod}
+            items={PERIOD_ITEMS}
+            className="ur-period-seg"
+          />
+          {tab === 'daily' ? (
+            <div className="ur-day-mode" role="group" aria-label="切换日报口径">
+              <button
+                type="button"
+                className="ur-day-btn"
+                aria-pressed={!dailyLive}
+                onClick={() => handleSelectDailyLive(false)}
+              >
+                昨日收版
+              </button>
+              <button
+                type="button"
+                className="ur-day-btn"
+                aria-pressed={dailyLive}
+                onClick={() => handleSelectDailyLive(true)}
+              >
+                今日实时
+              </button>
+            </div>
           ) : null}
-          <Button variant="secondary" size="sm" disabled={!hasEdition} onClick={handleLuckyDraw}>
-            <Dices size={14} aria-hidden="true" />
-            手气抽签
-          </Button>
         </div>
       </div>
 
-      {reportQ.isRefetchError ? (
-        <p className="ur-refetch-err" role="status">
-          刚没连上服务，先看上次同步的数，连上后会自动更新。
+      {tab === 'daily' && dailyLive && baseView.fallback ? (
+        <p className="ur-fallback-note" role="status">
+          {baseView.fallback}
         </p>
       ) : null}
 
-      {!desktop ? <div className="ur-phone-periods">{periodPicker}</div> : null}
+      {reportQ.isRefetchError ? (
+        <p className="ur-refetch-err" role="status">
+          后台刷新未更新，当前仍显示上次缓存的战报。
+        </p>
+      ) : null}
 
-      <div className="ur-studio">
-        <div className="ur-stage-col">
-          <div className="ur-stage">
-            <button
-              type="button"
-              className="ur-canvas-btn"
-              onClick={() => setZoomOpen(true)}
-              aria-label="查看战报大图"
-            >
-              <canvas
-                ref={setCanvasEl}
-                className="ur-canvas"
-                style={{ aspectRatio: `${activeLayoutMeta.canvasWidth} / ${activeLayoutMeta.canvasHeight}` }}
-              />
-            </button>
-          </div>
-          <div className="ur-stage-foot">
-            <span>{activeLayoutMeta.canvasWidth * 2} × {activeLayoutMeta.canvasHeight * 2} · 2× 高清 PNG</span>
-            <button type="button" className="ur-inline-btn" onClick={() => setZoomOpen(true)}>
-              <Maximize2 size={12} aria-hidden="true" />
-              查看大图
-            </button>
-          </div>
+      {!hasHours || !renderedPoster ? (
+        <div className="ur-empty">
+          <p className="ur-empty-title">这一期还没有工时记录</p>
+          <p className="ur-empty-desc">
+            {tab === 'daily' && dailyLive
+              ? '今天还没有累计工时，跑满 1 小时后会在这里实时更新。'
+              : tab === 'daily'
+                ? '最近还没有完整一天的工时记录，跑出记录后会自动生成战报。'
+                : '近 7 天还没有工时记录，等跑出记录后会自动生成战报。'}
+          </p>
+          {alternateSwitch ? (
+            <Button variant="secondary" size="sm" onClick={alternateSwitch.onClick}>
+              {alternateSwitch.label}
+            </Button>
+          ) : null}
         </div>
-
-        {!desktop ? exportBar : null}
-        {controlsDesk}
-      </div>
-
-      <RouteCloseGuard open={zoomOpen} onClose={closeZoom} />
-      <Dialog
-        open={zoomOpen}
-        onOpenChange={(next, details) => {
-          if (next) return;
-          if (details.reason === 'escape-key' && isDialogCoveredByHigherModal(zoomDlgRef.current)) {
-            details.cancel();
-            return;
-          }
-          setZoomOpen(false);
-        }}
-      >
-        <DialogFullscreenContent
-          ref={zoomDlgRef}
-          initialFocus={zoomDlgRef}
-          title="查看大图"
-          zLayer="viewer"
-          className="lbx"
-          aria-label="查看大图"
-          data-testid="usage-report-lightbox"
-          onClick={() => { if (!zoomed) setZoomOpen(false); }}
-        >
-          <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-            <span className="lbx-note">
-              {PERIOD_LABELS[period]} · {activeLayoutMeta.label} · {activePalette.name}
-            </span>
-            {zoomUrl ? (
+      ) : (
+        <div className="ur-studio">
+          {/* 第 2 组控件（左）：主图区 */}
+          <div className="ur-stage-col">
+            <div
+              className="ur-stage"
+              data-motif={renderedPoster.motifId}
+              data-owner-hidden={hideName ? '1' : '0'}
+            >
               <button
                 type="button"
-                className="lbx-btn"
-                onClick={() => zoomRef.current?.toggle()}
-                title={zoomed ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'}
-                aria-label={zoomed ? '回原样' : '放大'}
+                className="ur-poster-btn"
+                aria-label="点击查看大图"
+                onClick={() => setZoomOpen(true)}
               >
-                {zoomed ? <ZoomOut /> : <ZoomIn />}
+                {svgUrl ? (
+                  <img
+                    src={svgUrl}
+                    alt={`${baseView.label} · ${renderedPoster.motifName}`}
+                    className="ur-poster-img"
+                    width={600}
+                    height={820}
+                  />
+                ) : (
+                  <span className="ur-poster-hold" />
+                )}
               </button>
-            ) : null}
+            </div>
+            <div className="ur-stage-foot">
+              <span className="ur-stage-meta">
+                {renderedPoster.motifName}
+                {renderedPoster.paletteName ? ` · ${renderedPoster.paletteName}` : ''}
+                {` · ${V2_EXPORT_W} × ${V2_EXPORT_H}`}
+              </span>
+              <button
+                type="button"
+                className="ur-inline-btn"
+                onClick={() => setZoomOpen(true)}
+              >
+                <Maximize2 size={13} aria-hidden="true" />
+                查看大图
+              </button>
+            </div>
+          </div>
+
+          {/* 右侧工作区：配文框 + 主按钮组 + 右下角隐藏姓名 */}
+          <div className="ur-desk">
+            {/* 第 2 组控件（右）：一键复制「发群配文」框 */}
+            <div className="ur-caption-box">
+              <div className="ur-caption-head">
+                <div className="ur-caption-title">
+                  <span>发群配文</span>
+                  {showingQuip ? <span className="short ur-quip-chip">鲜活短评</span> : null}
+                </div>
+                <button
+                  type="button"
+                  className="ur-inline-btn"
+                  disabled={!canRotateCaption}
+                  onClick={handleNextCaption}
+                >
+                  换一句
+                </button>
+              </div>
+              <p className="ur-caption-text" data-testid="ur-caption-text">
+                {activeCaptionText || '这一期没有匹配到发群配文。'}
+              </p>
+              <div className="ur-caption-foot">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={!activeCaptionText}
+                  onClick={() => void handleCopyCaption()}
+                  className="ur-caption-copy"
+                >
+                  {captionCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  {captionCopied ? '已复制配文' : '复制配文'}
+                </Button>
+              </div>
+            </div>
+
+            {/* 第 3 组控件：主按钮组（换一张 / 复制图片 / 保存高清图） */}
+            <div className="ur-actions">
+              <div className="ur-actions-row">
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={exportBusy !== null}
+                  onClick={handleRerollCard}
+                  className="ur-act-reroll"
+                >
+                  <Dices size={15} aria-hidden="true" />
+                  换一张
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="md"
+                  disabled={exportBusy !== null}
+                  onClick={() => void handleCopyPng(false)}
+                  className="ur-act-copy"
+                >
+                  <Copy size={15} aria-hidden="true" />
+                  {exportBusy === 'copy' ? '正在复制…' : '复制图片'}
+                </Button>
+                <Button
+                  variant="brand"
+                  size="md"
+                  disabled={exportBusy !== null}
+                  onClick={() => void handleSavePng(false)}
+                  className="ur-act-save"
+                >
+                  <Download size={15} aria-hidden="true" />
+                  {exportBusy === 'save' ? '正在导出…' : '保存高清图'}
+                </Button>
+              </div>
+              {notice ? (
+                <p className={`ur-notice ${notice.tone}`} role="status" aria-live="polite">
+                  {notice.text}
+                </p>
+              ) : null}
+            </div>
+
+            {/* 第 4 组控件：右下角「隐藏姓名」开关 */}
+            <div className="ur-desk-foot">
+              <label className="ur-hide-toggle">
+                <span className="ur-hide-label">隐藏姓名</span>
+                <Switch
+                  checked={hideName}
+                  onCheckedChange={setHideName}
+                  aria-label="隐藏姓名"
+                />
+              </label>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 全屏查看大图（ZoomStage 支持双击、捏合与滚轮缩放） */}
+      <RouteCloseGuard open={zoomOpen} onClose={closeZoom} />
+      <Dialog open={zoomOpen} onOpenChange={(next) => { if (!next) closeZoom(); }}>
+        <DialogFullscreenContent
+          ref={zoomDlgRef}
+          title={`用量战报 · ${renderedPoster?.motifName ?? ''}`}
+          zLayer="viewer"
+          className="lb"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeZoom();
+          }}
+        >
+          <div className="lb-bar" onClick={(e) => e.stopPropagation()}>
+            <span className="lb-t">
+              {`用量战报 · ${renderedPoster?.motifName ?? ''}`}
+            </span>
+            <span className="lb-z">
+              <button type="button" className="lb-b" aria-label="缩小" disabled={!zoomed} onClick={() => zoomRef.current?.zoomBy(1 / 1.5)}>
+                <ZoomOut size={15} />
+              </button>
+              <button type="button" className="lb-b" aria-label="放大" onClick={() => zoomRef.current?.zoomBy(1.5)}>
+                <ZoomIn size={15} />
+              </button>
+              <button type="button" className="lb-b lb-z-fit" disabled={!zoomed} onClick={() => zoomRef.current?.reset()}>
+                复原
+              </button>
+            </span>
             <button
               type="button"
-              className="lbx-btn"
-              disabled={!hasEdition || exportBusy !== null}
+              className="lb-b"
+              disabled={!renderedPoster || exportBusy !== null}
               onClick={() => void handleSavePng(true)}
-              title="保存高清图"
-              aria-label="保存高清图"
             >
-              <Download />
+              保存高清图
             </button>
             <button
               type="button"
-              className="lbx-btn"
-              disabled={!hasEdition || exportBusy !== null}
+              className="lb-b"
+              disabled={!renderedPoster || exportBusy !== null}
               onClick={() => void handleCopyPng(true)}
-              title="复制图片"
-              aria-label="复制图片"
             >
-              <Copy />
+              复制图片
             </button>
-            <button
-              type="button"
-              className="lbx-btn"
-              onClick={closeZoom}
-              title="关闭（Esc）"
-              aria-label="关闭预览"
-            >
-              <X />
+            <button type="button" className="lb-x" aria-label="关闭" onClick={closeZoom}>
+              <X size={18} />
             </button>
           </div>
-          {zoomUrl ? (
+          {zoomUrl || svgUrl ? (
             <ZoomStage
               ref={zoomRef}
-              src={zoomUrl}
-              alt="用量战报大图"
-              resetKey={`${period}-${layout}-${activePalette.id}-${edition?.copy ?? ''}-${debouncedSig}`}
-              onBackdrop={closeZoom}
+              src={zoomUrl ?? svgUrl ?? ''}
+              alt={`${baseView.label}高清战报`}
+              resetKey={`${viewKey}:${renderedPoster?.motifId ?? ''}:${effectiveView.draw.variant}:${hideName ? 1 : 0}`}
               onZoomed={setZoomed}
+              onBackdrop={closeZoom}
             />
-          ) : (
-            <div className="lbx-stage">
-              <span className="lbx-gone">正在准备大图…</span>
-            </div>
-          )}
+          ) : null}
         </DialogFullscreenContent>
       </Dialog>
     </section>

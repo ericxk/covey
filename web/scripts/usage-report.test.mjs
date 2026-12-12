@@ -38,6 +38,33 @@ import {
   emptyCopyFor,
   isCanvasReady,
 } from '../client/src/cv/usageReportCanvas.ts';
+import {
+  RECENT_MOTIF_LIMIT,
+  activeViewKey,
+  buildEffectiveV2View,
+  eligiblePosterLines,
+  eligibleShareCaptions,
+  extractV2Views,
+  factsWordsV2,
+  fnv1a32,
+  mulberry32,
+  nextShareCaption,
+  pickInitialV2Selection,
+  rerollCardLocally,
+  v2ReportFilename,
+  v2Seed,
+} from '../client/src/cv/usageReportV2.ts';
+import {
+  V2_EXPORT_H,
+  V2_EXPORT_W,
+  copyV2PngToClipboard,
+  isV2CanvasReady,
+} from '../client/src/cv/usageReportV2Canvas.ts';
+import {
+  registeredV2Motifs,
+  renderV2Motif,
+  resolveV2Motif,
+} from '../client/src/cv/usageReportV2Motifs.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
@@ -501,23 +528,264 @@ test('画布尺寸校验拒绝 300×150 默认空白图，剪贴板复制同步�
   }
 });
 
-test('源码与样式守卫：刷新报错不卸画布、ZoomStage 大图、无失实文案、样式全进 @layer 且零裸 hex', () => {
+test('v2.1 共享母题镜像与 32 套渲染：与核心资产逐字节一致、FNV-1a32/mulberry32 逐位对齐、避重与配文轮换有效', () => {
+  const v2Src = path.join(ASSET_SRC, 'v2');
+  const v2Web = path.join(ASSET_WEB, 'v2');
+  const expectedMotifs = Array.from({ length: 32 }, (_, i) => `m${String(i + 1).padStart(2, '0')}`);
+
+  if (fs.existsSync(v2Src)) {
+    for (const file of ['motifs.json', 'copy_bank.json', 'registry.js']) {
+      assert.ok(
+        fs.readFileSync(path.join(v2Src, file)).equals(fs.readFileSync(path.join(v2Web, file))),
+        `v2/${file} 与核心资产不一致`,
+      );
+    }
+    for (const id of expectedMotifs) {
+      const rel = path.join('motifs', `${id}.js`);
+      assert.ok(
+        fs.readFileSync(path.join(v2Src, rel)).equals(fs.readFileSync(path.join(v2Web, rel))),
+        `v2/${rel} 与核心资产不一致`,
+      );
+    }
+  }
+
+  const catalog = JSON.parse(fs.readFileSync(path.join(v2Web, 'motifs.json'), 'utf8'));
+  const bank = JSON.parse(fs.readFileSync(path.join(v2Web, 'copy_bank.json'), 'utf8'));
+  assert.equal(catalog.motifs.length, 32);
+  assert.equal(bank.poster_templates.length, 64);
+  assert.equal(bank.share_captions.length, 64);
+  assert.deepEqual(registeredV2Motifs(), expectedMotifs);
+
+  // 与 Python core/report_motifs.py 对拍 FNV-1a32、v2Seed 与 mulberry32
+  if (fs.existsSync(path.join(REPO, 'covey', 'core', 'report_motifs.py'))) {
+    const pyScript = [
+      'import json, sys',
+      `sys.path.insert(0, ${JSON.stringify(REPO)})`,
+      'from covey.core import report_motifs',
+      's = report_motifs.seed("3dc2bb2aaf76", "daily", "2026-12-12", 3)',
+      'g = report_motifs.stream(s)',
+      'print(json.dumps({"fnv": report_motifs.fnv1a32("张三|日报"), "seed": s, "nums": [next(g) for _ in range(5)]}))',
+    ].join('\n');
+    const py = JSON.parse(execFileSync('python3', ['-B', '-c', pyScript], { encoding: 'utf8' }));
+    assert.equal(fnv1a32('张三|日报'), py.fnv);
+    const seed = v2Seed('3dc2bb2aaf76', 'daily', '2026-12-12', 3);
+    assert.equal(seed, py.seed);
+    const rnd = mulberry32(seed);
+    assert.deepEqual([rnd(), rnd(), rnd(), rnd(), rnd()], py.nums);
+  }
+
+  const makeView = (period = 'daily', hours = 42.6, mode = 'complete') => ({
+    v: 2,
+    period,
+    mode,
+    fallback: '',
+    date_key: '2026-12-12',
+    since: period === 'weekly_7d' ? '2026-12-06' : '2026-12-12',
+    until: '2026-12-12',
+    partial: mode === 'live',
+    cutoff: mode === 'live' ? '15:00' : '24:00',
+    label: period === 'weekly_7d' ? '近 7 天周报 · 12.06–12.12' : '日报 · 2026.12.12',
+    footnote: '',
+    generated_at: 1797120000,
+    owner: {
+      name: '<b>张&三</b>',
+      seed: '3dc2bb2aaf76',
+      hidden: false,
+      seal: { shape: 'round', grid: ['01110', '10101', '11011', '10101', '01110'] },
+    },
+    metrics: {
+      hours,
+      workdays: Number((hours / 8).toFixed(1)),
+      peak: 6,
+      peak_at: '15:10',
+      night_hours: 12.4,
+      night_days: period === 'weekly_7d' ? 5 : 1,
+      created: 224,
+      done: 218,
+      stopped: 2,
+      settled: 220,
+      pass_rate: 0.991,
+      questions: 12,
+      ask_every: 18.2,
+      tools: [{ name: 'Claude Code', share: 0.62 }, { name: 'Codex', share: 0.38 }],
+      top_tool: { name: 'Claude Code', share: 0.62 },
+      streak: 19,
+      days: period === 'weekly_7d' ? 7 : 1,
+      active_days: period === 'weekly_7d' ? 7 : 1,
+      best_day: { date: '2026-12-10', weekday: '周四', hours: 61.4 },
+      weekend_hours: 20.0,
+      hot_hour: 15,
+    },
+    hidden: [],
+    no_interrupt: false,
+    series: {
+      hourly: Array.from({ length: 24 }, (_, h) => (h === 15 ? 6.2 : 1.5)),
+      days: ['周一', '周二', '周三', '周四', '周五', '周六', '周日'].map((weekday, i) => ({
+        date: `2026-12-${String(6 + i).padStart(2, '0')}`,
+        weekday,
+        hours: i === 3 ? 61.4 : 28.0,
+        done: 120,
+        night: 4.0,
+        peak: 6,
+        weekend: i >= 5,
+      })),
+      matrix: Array.from({ length: period === 'weekly_7d' ? 7 : 1 }, () => Array.from({ length: 24 }, () => 1.5)),
+    },
+    draw: {
+      seed: v2Seed('3dc2bb2aaf76', period, '2026-12-12', 0),
+      nonce: 0,
+      motif: 'm01',
+      name: '瑞士国际大字报',
+      series: 'print',
+      series_name: '经典平面与印刷海报',
+      variant: 0,
+    },
+    copy: {
+      poster: { id: 'p01', title: '一天跑出 5.3 个工作日', sub: '白班稳稳跑完 218 轮，一次跑通率 99.1%。' },
+      caption: { id: 's01', voice: '平实', text: '今天让 AI 干了 42.6 小时，做完 218 轮。' },
+      quip: { text: '今天 AI 稳稳跑完 218 轮，全程很省心', at: 1797120000 },
+    },
+  });
+
+  const daily = makeView('daily', 42.6, 'complete');
+  const dailyZero = makeView('daily', 0, 'complete');
+  const dailyLive = makeView('daily', 4.5, 'live');
+  const weekly = makeView('weekly_7d', 296.5, 'complete');
+  assert.ok(extractV2Views({ views: { daily, daily_live: dailyLive, weekly_7d: weekly } }));
+  assert.equal(extractV2Views({ periods: {} }), null);
+  assert.deepEqual(pickInitialV2Selection({ daily: dailyZero, daily_live: dailyLive, weekly_7d: weekly }), { tab: 'daily', live: true });
+  assert.deepEqual(pickInitialV2Selection({ daily: dailyZero, daily_live: makeView('daily', 0, 'live'), weekly_7d: weekly }), { tab: 'weekly_7d', live: false });
+  assert.equal(activeViewKey('daily', false), 'daily');
+  assert.equal(activeViewKey('daily', true), 'daily_live');
+  assert.equal(activeViewKey('weekly_7d', true), 'weekly_7d');
+
+  // 全部 32 套母题均可渲染，且隐藏姓名与 XSS 转义生效
+  for (const id of expectedMotifs) {
+    const view = buildEffectiveV2View(daily, { draw: { ...daily.draw, motif: id }, hideName: false });
+    assert.equal(resolveV2Motif(view), id);
+    const svg = renderV2Motif(view);
+    assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), id);
+    assert.ok(svg.includes(`data-motif="${id}"`), id);
+    assert.ok(!svg.includes('<b>'), `${id} 未转义 HTML`);
+    const hiddenSvg = renderV2Motif(buildEffectiveV2View(daily, { draw: { ...daily.draw, motif: id }, hideName: true }));
+    assert.ok(!hiddenSvg.includes('张'), `${id} 隐藏姓名后仍残留人名`);
+  }
+  assert.equal(resolveV2Motif({ ...daily, draw: { ...daily.draw, motif: 'm99' } }), 'm01');
+
+  // 连续 60 次「换一张」：严守近 10 次避重与同系列避重，覆盖全部 32 套母题
+  let curDraw = daily.draw;
+  let curPoster = daily.copy.poster.id;
+  let recent = [];
+  const seen = new Set([curDraw.motif]);
+  for (let i = 0; i < 60; i += 1) {
+    const prevSeries = curDraw.series;
+    const prevRecent = [...recent, curDraw.motif].slice(-RECENT_MOTIF_LIMIT);
+    const next = rerollCardLocally(daily, curDraw, curPoster, recent, catalog, bank);
+    assert.notEqual(next.draw.series, prevSeries, `第 ${i + 1} 次撞同系列`);
+    assert.ok(!prevRecent.includes(next.draw.motif), `第 ${i + 1} 次撞近 10 次母题`);
+    assert.notEqual(next.poster?.id, curPoster, `第 ${i + 1} 次图上短句未变化`);
+    curDraw = next.draw;
+    curPoster = next.poster?.id ?? null;
+    recent = next.recent;
+    seen.add(curDraw.motif);
+  }
+  assert.ok(seen.size >= 24, `60 次抽签覆盖面过窄：${seen.size}`);
+
+  // 文案筛选与零延迟轮换
+  assert.ok(factsWordsV2(daily).facts.hours === 42.6);
+  assert.ok(eligiblePosterLines(daily, bank).length > 5);
+  const captions = eligibleShareCaptions(daily, bank);
+  assert.ok(captions.length > 5);
+  const nextCap = nextShareCaption(daily, captions[0].id, bank);
+  assert.ok(nextCap && nextCap.id !== captions[0].id);
+  assert.equal(v2ReportFilename(daily, 'm06'), 'covey-用量战报-日报-2026-12-12-m06.png');
+  assert.equal(v2ReportFilename(weekly, 'm31'), 'covey-用量战报-近7天周报-2026-12-12-m31.png');
+});
+
+test('v2.1 高清导出校验与 WebKit 同步复制：拦截空白/纯色画布，点击同步触发 clipboard.write', async () => {
+  assert.equal(isV2CanvasReady(null), false);
+  assert.equal(isV2CanvasReady({ width: 300, height: 150 }), false);
+  // 全透明画布应判未就绪
+  const transparentCanvas = {
+    width: V2_EXPORT_W,
+    height: V2_EXPORT_H,
+    getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 0]) }) }),
+  };
+  assert.equal(isV2CanvasReady(transparentCanvas), false);
+  // 单一纯色空白画布应判未就绪
+  const singleColorCanvas = {
+    width: V2_EXPORT_W,
+    height: V2_EXPORT_H,
+    getContext: () => ({ getImageData: () => ({ data: new Uint8ClampedArray([255, 255, 255, 255]) }) }),
+  };
+  assert.equal(isV2CanvasReady(singleColorCanvas), false);
+  // 多色非透明 1200×1640 画布判就绪
+  const realCanvas = {
+    width: V2_EXPORT_W,
+    height: V2_EXPORT_H,
+    getContext: () => ({
+      getImageData: (x) => ({
+        data: new Uint8ClampedArray(x < 600 ? [245, 240, 230, 255] : [20, 30, 40, 255]),
+      }),
+    }),
+  };
+  assert.equal(isV2CanvasReady(realCanvas), true);
+
+  const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origCI = Object.getOwnPropertyDescriptor(globalThis, 'ClipboardItem');
+  const setEnv = (nav, CI) => {
+    Object.defineProperty(globalThis, 'navigator', { value: nav, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'ClipboardItem', { value: CI, configurable: true, writable: true });
+  };
+  try {
+    let writeSync = false;
+    class FakeCI { constructor(map) { this.map = map; } }
+    setEnv(
+      { clipboard: { write: (items) => { writeSync = true; return Promise.resolve(items[0].map['image/png']).then(() => undefined); } } },
+      FakeCI,
+    );
+    const pending = copyV2PngToClipboard(() => new Promise((r) => setTimeout(() => r(new Blob(['png'], { type: 'image/png' })), 10)));
+    assert.equal(writeSync, true, 'v2 复制图片须在点击当下同步调用 clipboard.write');
+    assert.equal(await pending, 'copied');
+
+    setEnv({ clipboard: { write: () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })) } }, FakeCI);
+    assert.equal(await copyV2PngToClipboard(async () => null, new Blob(['x'])), 'denied');
+
+    setEnv({ clipboard: { write: () => Promise.reject(Object.assign(new Error('no'), { name: 'NotSupportedError' })) } }, FakeCI);
+    assert.equal(await copyV2PngToClipboard(async () => null, new Blob(['x'])), 'unsupported');
+
+    setEnv({ clipboard: { write: () => Promise.reject(new Error('io')) } }, FakeCI);
+    assert.equal(await copyV2PngToClipboard(async () => null, new Blob(['x'])), 'failed');
+
+    setEnv({}, undefined);
+    assert.equal(await copyV2PngToClipboard(async () => null, new Blob(['x'])), 'unsupported');
+  } finally {
+    if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    if (origCI) Object.defineProperty(globalThis, 'ClipboardItem', origCI);
+    else delete globalThis.ClipboardItem;
+  }
+});
+
+test('v2.1 源码与样式守卫：仅留 4 组极简控件、去旧表单与黑话、无 dangerouslySetInnerHTML、样式全进 @layer 且零裸 hex', () => {
   const studio = fs.readFileSync(path.join(CV, 'UsageReportStudio.tsx'), 'utf8');
-  const canvas = fs.readFileSync(path.join(CV, 'usageReportCanvas.ts'), 'utf8');
   const page = fs.readFileSync(path.join(CV, 'UsagePage.tsx'), 'utf8');
   const css = fs.readFileSync(path.join(CV, 'usageReport.css'), 'utf8');
 
   assert.match(page, /<UsageReportStudio\s*\/>/u, 'UsagePage 须直接接入 UsageReportStudio');
-  assert.match(canvas, /import\s+['"]\.\/usage-report\/poster\.js['"]/u, '特刊印刷风须直接复用共享 poster.js');
-  assert.match(canvas, /poster\.draw\(canvas,/u, '特刊印刷风须调用 CoveyPoster.draw');
-  assert.match(studio, /const \[signed, setSigned\] = useState<boolean>\(false\)/u, '署名开关须默认关闭（匿名）');
-  assert.match(studio, /reportQ\.isError && !report/u, '后台刷新失败不得卸掉已有战报画布');
+  assert.match(studio, /昨日收版/u, '日报须支持昨日收版');
+  assert.match(studio, /今日实时/u, '日报须支持今日实时轻切');
+  assert.match(studio, /近 7 天周报/u, '须保留近 7 天周报周期');
+  assert.match(studio, /发群配文/u, '须保留一键复制发群配文框');
+  assert.match(studio, /换一句/u, '须保留发群配文换一句');
+  assert.match(studio, /换一张/u, '须保留换一张即时重抽');
+  assert.match(studio, /复制图片/u, '须保留复制图片按钮');
+  assert.match(studio, /保存高清图/u, '须保留保存高清图按钮');
+  assert.match(studio, /const \[hideName, setHideName\] = useState<boolean>\(false\)/u, '隐藏姓名开关须默认关闭（默认显示真名）');
+  assert.match(studio, /reportQ\.isError && !views/u, '后台刷新失败不得卸掉已有战报画布');
   assert.match(studio, /reportQ\.isRefetchError/u, '后台刷新失败须原地展示灰字提示');
-  assert.match(studio, /<ZoomStage\b/u, '查看大图须复用 ZoomStage 支持捏合与双击缩放');
-  assert.match(studio, /maxLength=\{MAX_SIGNATURE_LEN\}/u, '署名输入框上限须与清洗长度 20 字一致');
-  assert.doesNotMatch(studio, /发 \/report/u, '空态不得失实声称 /report 会刷新网页缓存');
-  assert.doesNotMatch(studio, /花名/u, '署名提示不得与默认真名自相矛盾');
-  assert.doesNotMatch(canvas, /工坊/u, '导出图片页脚不得带界面内部词“工坊”');
+  assert.match(studio, /<ZoomStage\b/u, '查看大图须复用 ZoomStage');
+  assert.doesNotMatch(studio, /dangerouslySetInnerHTML/u, '不得使用 dangerouslySetInnerHTML');
+  assert.doesNotMatch(studio, /纸墨色盘|文案口吻|田野手账|值班指挥单|导出附署名|并行倍率|墙钟|并发脉冲|发 \/report|花名/u, '不得残留旧选模板表单与旧黑话');
   assert.match(studio, /当前浏览器不支持直接复制图片/u, '不支持剪贴板写图时须有清晰中文提示');
 
   const root = postcss.parse(css, { from: 'cv/usageReport.css' });

@@ -62,7 +62,7 @@ def node(script):
     """Run ``script`` in Node after registry.js and every motifs/mNN.js; its stdout as JSON."""
     files = usage_report.templates()
     source = "".join(path.read_text(encoding="utf-8") + "\n" for path in files) + script
-    done = subprocess.run([NODE, "-e", source], capture_output=True, text=True, timeout=60, check=False)
+    done = subprocess.run([NODE], input=source, capture_output=True, text=True, timeout=60, check=False)
     if done.returncode != 0:
         raise AssertionError(done.stderr)
     return json.loads(done.stdout)
@@ -653,29 +653,66 @@ class QuipTest(Base):
 
 @unittest.skipUnless(NODE, "no node here")
 class TemplateTest(Base):
-    """registry.js and m01: the shared entry the Bridge's picture and the web page both draw with."""
+    """registry.js and all 32 motifs (m01–m32): the shared entry the Bridge's picture and the web page both draw with."""
 
-    def test_m01_draws_both_periods_and_stands_in_for_the_rest(self):
+    def test_all_32_motifs_draw_both_periods_and_m01_stands_in_for_unknown(self):
         self.busy_week()
         write_json(self.state / "bot-identity.json", {"owner": "ou_x", "owner_name": "<b>张&三</b>"})
-        views = [self.view("daily"), self.view("weekly_7d", hide_name=True)]
-        views[1]["draw"]["motif"] = "m17"  # Not landed yet: m01 draws it.
-        got = node("const views = " + json.dumps(views, ensure_ascii=False) + ";"
-                   "console.log(JSON.stringify({registered: CoveyReport.registered(), used: views.map(CoveyReport.resolve),"
-                   " svgs: views.map(v => CoveyReport.renderMotif(v, {}))}));")
-        self.assertEqual(got["registered"], ["m01"])
-        self.assertEqual(got["used"], ["m01", "m01"])  # Only m01 is landed: every draw is drawn with it.
-        daily, weekly = got["svgs"]
-        for svg, view in zip(got["svgs"], views):
-            self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
-            self.assertIn('width="600" height="820"', svg)
-            self.assertIn(view["label"].replace("*", ""), svg)
-            self.assertIn(view["copy"]["poster"]["title"], svg)
-        self.assertIn("&lt;b&gt;张&amp;三&lt;/b&gt;", daily)
-        self.assertNotIn("<b>", daily)
-        self.assertNotIn("张", weekly)  # 隐藏姓名.
-        self.assertIn("周四", weekly)  # The 7 days' bars carry their weekdays.
-        self.assertNotRegex(daily + weekly, r"[一-鿿][0-9]|[0-9][一-鿿]")
+        daily_base = self.view("daily")
+        weekly_base = self.view("weekly_7d", hide_name=True)
+        expected_ids = [f"m{n:02d}" for n in range(1, 33)]
+        probe_views = [
+            {**daily_base, "draw": {**daily_base["draw"], "motif": "m17", "variant": 0}},
+            {**weekly_base, "draw": {**weekly_base["draw"], "motif": "m99", "variant": 0}},
+        ]
+        script = (
+            "const daily = " + json.dumps(daily_base, ensure_ascii=False) + ";"
+            "const weekly = " + json.dumps(weekly_base, ensure_ascii=False) + ";"
+            "const probes = " + json.dumps(probe_views, ensure_ascii=False) + ";"
+            "const ids = CoveyReport.registered();"
+            "const dailySvgs = Object.fromEntries(ids.map(id => [id, CoveyReport.renderMotif(Object.assign({}, daily, {draw: Object.assign({}, daily.draw, {motif: id, variant: 0})}), {})]));"
+            "const weeklySvgs = Object.fromEntries(ids.map(id => [id, CoveyReport.renderMotif(Object.assign({}, weekly, {draw: Object.assign({}, weekly.draw, {motif: id, variant: 0})}), {})]));"
+            "console.log(JSON.stringify({registered: ids, used: probes.map(CoveyReport.resolve), dailySvgs, weeklySvgs}));"
+        )
+        got = node(script)
+        self.assertEqual(got["registered"], expected_ids)
+        self.assertEqual(got["used"], ["m17", "m01"])  # Registered draws itself; unknown falls back to m01.
+        for motif_id in expected_ids:
+            d_svg = got["dailySvgs"][motif_id]
+            w_svg = got["weeklySvgs"][motif_id]
+            for tag, svg in (("daily", d_svg), ("weekly", w_svg)):
+                self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"), (motif_id, tag))
+                self.assertIn('width="600" height="820"', svg, (motif_id, tag))
+                self.assertIn(f'data-motif="{motif_id}"', svg, (motif_id, tag))
+                self.assertNotIn("NaN", svg, (motif_id, tag))
+                self.assertNotIn("undefined", svg, (motif_id, tag))
+                self.assertNotRegex(svg, r"[一-鿿][0-9]|[0-9][一-鿿]", (motif_id, tag))
+            self.assertNotIn("<b>", d_svg, motif_id)
+            self.assertNotIn("张", w_svg, motif_id)  # 隐藏姓名.
+        self.assertIn("&lt;b&gt;张&amp;三&lt;/b&gt;", got["dailySvgs"]["m01"])
+        self.assertIn("周四", got["weeklySvgs"]["m01"])
+
+    def test_web_v2_mirror_matches_shared_assets_byte_for_byte(self):
+        web_v2 = Path(__file__).resolve().parents[1] / "web" / "client" / "src" / "cv" / "usage-report" / "v2"
+        root_names = ("motifs.json", "copy_bank.json", "registry.js")
+        self.assertTrue(web_v2.is_dir(), "missing web v2 mirror; run `cd web && node scripts/sync-usage-report.mjs`")
+        self.assertEqual({p.name for p in web_v2.iterdir() if p.is_file()}, set(root_names))
+        for name in root_names:
+            self.assertEqual(
+                (web_v2 / name).read_bytes(),
+                (V2 / name).read_bytes(),
+                f"v2/{name} differs from web mirror; run `cd web && node scripts/sync-usage-report.mjs`",
+            )
+        src_motifs = sorted(p.name for p in (V2 / "motifs").iterdir() if p.is_file())
+        web_motifs = sorted(p.name for p in (web_v2 / "motifs").iterdir() if p.is_file())
+        self.assertEqual(src_motifs, [f"m{n:02d}.js" for n in range(1, 33)])
+        self.assertEqual(web_motifs, src_motifs)
+        for name in src_motifs:
+            self.assertEqual(
+                (web_v2 / "motifs" / name).read_bytes(),
+                (V2 / "motifs" / name).read_bytes(),
+                f"v2/motifs/{name} differs from web mirror; run `cd web && node scripts/sync-usage-report.mjs`",
+            )
 
     def test_a_three_character_name_stays_inside_the_seal(self):
         got = node("const owner = name => ({name, seal: {shape: 'square', grid: ['10001', '01010', '00100', '01010', '10001']}});"
