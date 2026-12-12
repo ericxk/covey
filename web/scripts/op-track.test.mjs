@@ -474,6 +474,22 @@ test('switch / recover / project_finish 的收敛预期与长窗口：看板与�
   assert.equal(swExp({ turns: { topic: { key: 't1', config: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } }, turns: [] } }), true);
   assert.equal(swExp({ snap: { topics: [{ key: 't1', config: { model: 'agy:gemini-4-neon', effort: 'high', work_mode: '' } }], projects: [], questions: [] } }), true);
 
+  // 负责人带 force 的 switch：跨引擎延迟切或待停稳时，按匹配 force 的 pending_switch 收敛，不与另一档混淆
+  const swDefer = K.expectation(
+    { op_id: 'sw2', kind: 'switch', topic_key: 'lead1', payload: { model: 'codex:gpt', effort: 'high', work_mode: '', force: false } },
+    new Set(),
+  );
+  assert.ok(swDefer);
+  assert.equal(swDefer({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: true } } }], projects: [], questions: [] } }), false);
+  assert.equal(swDefer({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: false } } }], projects: [], questions: [] } }), true);
+  const swForce = K.expectation(
+    { op_id: 'sw3', kind: 'switch', topic_key: 'lead1', payload: { model: 'codex:gpt', effort: 'high', work_mode: '', force: true } },
+    new Set(),
+  );
+  assert.ok(swForce);
+  assert.equal(swForce({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: false } } }], projects: [], questions: [] } }), false);
+  assert.equal(swForce({ snap: { topics: [{ key: 'lead1', config: { model: 'claude:opus', effort: 'high', work_mode: '', pending_switch: { label: 'Codex · gpt', force: true } } }], projects: [], questions: [] } }), true);
+
   // recover：看板或侧栏右键重跑时 v.turns 为空，靠 v.snap 准确收敛
   const recExp = K.expectation({ op_id: 'rc1', kind: 'recover', topic_key: 't2', payload: { job_id: '9', action: 'continue' } }, new Set());
   assert.ok(recExp);

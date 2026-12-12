@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { usePaneFocused, usePaneNavigate } from './PaneContext';
@@ -18,7 +18,18 @@ import { pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
-import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
+import {
+  changedFields,
+  describePendingSwitch,
+  fromConfig,
+  isSameLeadEngine,
+  leadBusySubmitPayload,
+  leadData,
+  switchBlock,
+  type PendingSwitchDisplay,
+  type SwitchSel,
+} from './switchConfig';
+import { MobileConfigNoticeSlotCtx } from './Composer';
 import { topicAllows } from './groups';
 import { stripOneShotSearchParams } from './topicSlot';
 import { portalRoot } from './useFloatingPop';
@@ -51,6 +62,7 @@ export const ConfigBar: React.FC<{
   stopLabel?: string;
 }> = ({ topic, workspace, busy, onStop, stopping = false, stopLabel }) => {
   const desktop: boolean = useIsDesktop();
+  const mobileNoticeSlot: HTMLDivElement | null = useContext(MobileConfigNoticeSlotCtx);
   const { data: settings } = useSettings();
   const topicOps: readonly PendingOp[] = useTopicOverlayOps(topic?.key);
   const switchAwaiting: boolean = topicOps.some((op: PendingOp) => op.kind === 'switch' && op.phase === 'awaiting_confirm');
@@ -213,8 +225,9 @@ export const ConfigBar: React.FC<{
   const cur: SwitchSel = sel ?? base;
   const changed: string[] = changedFields(base, cur);
   const blocked: string = switchBlock(all, base, cur, busy, lead);
-  const forceSwitch: boolean = lead && busy;
-  const pendingSwitchLabel: string = config?.pending_switch?.label ?? '';
+  const leadBusy: boolean = lead && busy;
+  const sameLeadEngine: boolean = leadBusy && changed.length > 0 && isSameLeadEngine(all, base, cur);
+  const pendingSwitch: PendingSwitchDisplay | null = describePendingSwitch(config?.pending_switch);
   const box: PanelBox = {
     data,
     sel: cur,
@@ -231,15 +244,19 @@ export const ConfigBar: React.FC<{
     setOpen(!open);
   };
   const forModel: boolean = why === 'model';
-  const confirm = (): void => {
+  const submitSwitch = (force?: boolean): void => {
     if (!topic || blocked || !changed.length) return;
     // 旧 Covey 原样；新 Covey 去掉 workspace、run_mode、仓库（不带 repos：话题照旧用 Covey 记下的仓库）
     const payload: SwitchPayload = switchPayload(all, cur) as unknown as SwitchPayload;
-    const sendPayload: SwitchPayload = forceSwitch ? { ...payload, force: true } : payload;
+    const sendPayload: SwitchPayload = leadBusySubmitPayload(payload, lead, busy, force);
     const nextModel: LaunchModel | undefined = all.models.find((m: LaunchModel) => m.key === payload.model);
+    const willWaitPending: boolean = leadBusy && (force === true || !isSameLeadEngine(all, base, cur));
+    const pendingLabel: string = nextModel
+      ? [nextModel.harness_title, nextModel.provider_name ?? '', formatModelName(nextModel.label) || nextModel.label].filter(Boolean).join(' · ')
+      : payload.model;
     const opId: string = newOpId();
     const nowMs: number = Date.now();
-    // 先写入包含模型与供应商展示名的乐观意图，马上收起弹层并切底部配置栏，失败再自动回滚并提示
+    // 立即切换或同引擎热写时乐观切换底部配置栏；跨引擎延迟切或强停待停稳时仅挂待切提示，避免错误覆写现行运行模型
     pendingOps.upsert({
       opId,
       kind: 'switch',
@@ -264,6 +281,13 @@ export const ConfigBar: React.FC<{
           harnessTitle: nextModel.harness_title,
           ...(nextModel.provider_name ? { providerName: nextModel.provider_name } : {}),
         } : {}),
+        ...(willWaitPending ? {
+          pendingOnly: {
+            label: pendingLabel,
+            force: force === true,
+            ...(config.pending_switch?.at !== undefined ? { prevAt: config.pending_switch.at } : {}),
+          },
+        } : {}),
       },
     });
     setPhase('idle');
@@ -282,33 +306,85 @@ export const ConfigBar: React.FC<{
       toast.error(opWords(r.phase === 'unsent' ? 'unsent' : 'failed', r.message));
     });
   };
+  const unchangedHint: string = lead
+    ? (pendingSwitch
+      ? '与当前运行配置一致，修改任意一项后可替换待切换安排'
+      : `与当前配置一致，修改任意一项后可${leadBusy ? '切换' : '更换'}`)
+    : forModel
+      ? '与当前配置一致，选择其他模型后可更换'
+      : '与当前配置一致，修改任意一项后可更换';
+  const changedNames: string = changed.map((k: string) => FIELD_WORD[k] ?? k).join('、');
+  const changedHint: string = leadBusy
+    ? (sameLeadEngine
+      ? `改了${changedNames}：点“下一轮生效”不打断本轮；点“停止本轮并切换”会停下本轮`
+      : `改了${changedNames}：点“下一轮生效”在本轮做完后自动切换；点“停止本轮并切换”会停下本轮`)
+    : lead
+      ? `改了${changedNames}：${leadNext()}`
+      : `改了${changedNames}：下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`;
+  const submitDisabled: boolean = !!blocked || !changed.length || phase === 'sending';
   const foot = (
-    <div className="cfg-foot">
-      <div className="cfg-note">
+    <div className={`cfg-foot${leadBusy ? ' is-dual' : ''}`}>
+      <div className="cfg-note" data-testid="switch-note">
         {phase === 'failed' ? (
           <span className="bad" role="alert">{message}</span>
         ) : phase === 'sending' ? (
           <span>正在换…</span>
         ) : blocked ? (
-          <span className={busy ? 'warn' : 'bad'}>{blocked}</span>
+          <span className={busy && !lead ? 'warn' : 'bad'}>{blocked}</span>
         ) : changed.length ? (
-          <span>改了{changed.map((k: string) => FIELD_WORD[k] ?? k).join('、')}：{forceSwitch ? '将停止当前轮并立即切换（开启新会话）' : lead ? leadNext() : `下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`}</span>
+          <span>{changedHint}</span>
         ) : (
-          <span>{lead ? '点击修改负责人的配置' : forModel ? '选择新的模型配置' : '点击修改当前配置'}</span>
+          <span>{unchangedHint}</span>
         )}
       </div>
-      <button type="button" className="btn sm" onClick={() => setOpen(false)} disabled={phase === 'sending'}>取消</button>
-      <button
-        type="button"
-        className="btn sm pri"
-        onClick={confirm}
-        disabled={!!blocked || !changed.length || phase === 'sending'}
-        data-testid="switch-confirm"
-      >
-        {forceSwitch ? '停止并切换' : '确认更换'}
-      </button>
+      {leadBusy ? (
+        <div className="cfg-acts" data-testid="switch-actions">
+          <button type="button" className="btn sm txt cfg-cancel" onClick={() => setOpen(false)} disabled={phase === 'sending'}>取消</button>
+          <button
+            type="button"
+            className="btn sm cfg-force-btn"
+            onClick={() => submitSwitch(true)}
+            disabled={submitDisabled}
+            data-testid="switch-force"
+          >
+            停止本轮并切换
+          </button>
+          <button
+            type="button"
+            className="btn sm pri"
+            onClick={() => submitSwitch(false)}
+            disabled={submitDisabled}
+            data-testid="switch-confirm"
+          >
+            下一轮生效
+          </button>
+        </div>
+      ) : (
+        <>
+          <button type="button" className="btn sm" onClick={() => setOpen(false)} disabled={phase === 'sending'}>取消</button>
+          <button
+            type="button"
+            className="btn sm pri"
+            onClick={() => submitSwitch()}
+            disabled={submitDisabled}
+            data-testid="switch-confirm"
+          >
+            确认更换
+          </button>
+        </>
+      )}
     </div>
   );
+  const busyBarTone: string = pendingSwitch
+    ? (pendingSwitch.force ? ' is-force' : ' is-defer')
+    : lead
+      ? ' is-lead-busy'
+      : '';
+  const busyBarText: string = lead
+    ? (pendingSwitch
+      ? pendingSwitch.text
+      : '负责人运行中：可选“下一轮生效”不打断本轮，或“停止本轮并切换”')
+    : '运行中暂不可换配置，请先停止当前任务';
   const popNode: React.ReactNode = open && paneActive ? (
     <>
       {sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
@@ -322,17 +398,16 @@ export const ConfigBar: React.FC<{
       >
         <div className="cfg-head">
           <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-          <span className="t3">{forModel ? '其余配置不变' : forceSwitch ? '停止当前轮后生效' : '下一轮生效'}</span>
+          <span className="t3">{forModel ? '其余配置不变' : leadBusy ? '运行中 · 可不打断切换' : '下一轮生效'}</span>
         </div>
-        {busy || pendingSwitchLabel ? (
-          <div className="cfg-busy-bar" role="status" data-testid="config-busy-bar">
-            <span>
-              {lead
-                ? (pendingSwitchLabel
-                  ? `待本轮停稳后自动切换为 ${pendingSwitchLabel}`
-                  : '负责人运行中，点下方「停止并切换」将停止当前轮与排队任务后换配置')
-                : '运行中暂不可换配置，请先停止当前任务'}
-            </span>
+        {busy || pendingSwitch ? (
+          <div
+            className={`cfg-busy-bar${busyBarTone}`}
+            role="status"
+            data-testid="config-busy-bar"
+            data-pending-mode={pendingSwitch?.mode}
+          >
+            <span>{busyBarText}</span>
             {busy && onStop ? (
               <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
                 {stopping ? (stopLabel || '正在停…') : lead ? '停止当前轮' : '先停止再换'}
@@ -344,14 +419,39 @@ export const ConfigBar: React.FC<{
       </div>
     </>
   ) : null;
+  const cfgSub: string = pendingSwitch
+    ? pendingSwitch.text
+    : busy
+      ? (lead ? '运行中可切换' : '运行中暂不可换（点开可先停止）')
+      : '';
+  const btnTitle: string = `${pendingSwitch
+    ? pendingSwitch.text
+    : busy
+      ? (lead ? '负责人运行中，点开可选下一轮生效或停止本轮并切换' : '运行中暂不可换配置，请先停止当前任务')
+      : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`;
+  const mobilePendingNode: React.ReactNode = !desktop && pendingSwitch && mobileNoticeSlot
+    ? createPortal(
+      <div
+        className={`cfg-mpending is-${pendingSwitch.mode}`}
+        role="status"
+        data-testid="config-pending-note"
+        data-pending-mode={pendingSwitch.mode}
+        title={pendingSwitch.text}
+      >
+        {pendingSwitch.text}
+      </div>,
+      mobileNoticeSlot,
+    )
+    : null;
   return (
     <span className="cfg" ref={wrap}>
       <button
         type="button"
-        className={`cfg-btn${open ? ' on' : ''}${busy ? ' is-busy' : ''}`}
+        className={`cfg-btn${open ? ' on' : ''}${busy ? ' is-busy' : ''}${pendingSwitch ? ` is-pending is-${pendingSwitch.mode}` : ''}`}
         onClick={toggle}
         aria-expanded={open}
-        title={`${busy ? (lead ? (pendingSwitchLabel ? `待切换为 ${pendingSwitchLabel}` : '负责人运行中，点开可停止当前轮并切换配置') : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}${switchAwaiting ? `（${AWAITING_CONFIRM_WORD}）` : ''}`}
+        title={btnTitle}
+        data-cfg-sub={cfgSub || undefined}
         data-testid="config-bar"
       >
         {desktop ? (
@@ -361,19 +461,29 @@ export const ConfigBar: React.FC<{
               {where && engine ? <span className="cfg-where">{where} · </span> : null}
               <span className="cfg-eng">{engine || where}</span>
             </span>
-            {busy || pendingSwitchLabel ? (
+            {pendingSwitch ? (
+              <span
+                className={`cfg-pending-note is-${pendingSwitch.mode}`}
+                data-testid="config-pending-note"
+                data-pending-mode={pendingSwitch.mode}
+                title={pendingSwitch.text}
+              >
+                {pendingSwitch.text}
+              </span>
+            ) : busy ? (
               <span className="cfg-busy-note" data-testid="config-busy-note">
-                {pendingSwitchLabel ? '待切换' : lead ? '运行中可切换' : '运行中暂不可换'}
+                {lead ? '运行中可切换' : '运行中暂不可换'}
               </span>
             ) : null}
           </>
         ) : (
-          <span className="cfg-short" data-testid="mobile-model-btn" title={label}>
+          <span className="cfg-short" data-testid="mobile-model-btn" title={btnTitle}>
             {shortLabel}
           </span>
         )}
         {open ? <ChevronUp strokeWidth={1.6} /> : <ChevronDown strokeWidth={1.6} />}
       </button>
+      {mobilePendingNode}
       {sheet && popNode ? createPortal(popNode, portalRoot()) : popNode}
     </span>
   );

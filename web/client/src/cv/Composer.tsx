@@ -1,4 +1,4 @@
-import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUp, AtSign, ChevronDown, Code2, ListEnd, Maximize2, Minimize2, Paperclip, Plus, SlidersHorizontal, Square, Type, Undo2, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -31,6 +31,9 @@ import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
 import { Sheet } from './m/Sheet';
 import { usePaneFocused } from './PaneContext';
+
+/** 手机输入底座顶部预留的轻量状态槽（用于展示负责人待切换等与配置栏关联的单行状态条） */
+export const MobileConfigNoticeSlotCtx = createContext<HTMLDivElement | null>(null);
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
  * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
@@ -211,6 +214,7 @@ export const Composer: React.FC<{
   const att = useAttachments(topicKey);
   const [big, setBig] = useState<boolean>(false);
   const [plusOpen, setPlusOpen] = useState<boolean>(false);
+  const [mobileNoticeSlot, setMobileNoticeSlot] = useState<HTMLDivElement | null>(null);
   const cfgHostRef = useRef<HTMLDivElement | null>(null);
   /** Enter 发送还是换行：收着时发送，放大后、触屏手机上换行 */
   const sendOnEnter: boolean = !big && !touchFirst();
@@ -719,6 +723,7 @@ export const Composer: React.FC<{
     const cfgBtn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]') ?? null;
     const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
     const cfgLabel: string = (cfgBtn?.querySelector('.cfg-short, .cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
+    const cfgSub: string = (cfgBtn?.getAttribute('data-cfg-sub') || '').trim();
     const cfgBusy: boolean = !!cfgBtn?.classList.contains('is-busy');
     const allowMention: boolean = Boolean(route?.onTrigger);
     const showMobileSend: boolean = sendMode.showSend;
@@ -734,6 +739,7 @@ export const Composer: React.FC<{
     // 手机 16px 两行满宽无字纯图标输入栏：首行 100% 满宽，次行左放 + / @（负责人零 @）/ 可点短模型签，右放纯图标停止/排队/发送钮；
     // 托管态仅次行右端局部避让水印，不设底部托槽。
     return (
+      <MobileConfigNoticeSlotCtx.Provider value={mobileNoticeSlot}>
       <div className={`mdock${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}${has3RightActs ? ' has-3acts' : ''}`}>
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
@@ -741,6 +747,7 @@ export const Composer: React.FC<{
         {route?.top ? <div className="mcroute">{route.top}</div> : null}
         {route?.chip && !fresh ? <div className="mcchip">{route.chip}</div> : null}
         {chips ? <div className="mcatts">{chips}</div> : null}
+        <div className="mcfg-notice-slot" ref={setMobileNoticeSlot} />
         <div
           className={`mcomp${drag ? ' drag' : ''}`}
           data-testid="mobile-composer"
@@ -893,9 +900,11 @@ export const Composer: React.FC<{
                   <span className="tm-item-sub">
                     {!cfgBtn
                       ? `${cfgLabel || '当前配置'} · 暂不可切换`
-                      : cfgBusy
-                        ? `${cfgLabel || '当前配置'} · 运行中暂不可换（点开可先停止）`
-                        : cfgLabel || '切换 Harness、模型或思考预算'}
+                      : cfgSub
+                        ? `${cfgLabel || '当前配置'} · ${cfgSub}`
+                        : cfgBusy
+                          ? `${cfgLabel || '当前配置'} · 运行中暂不可换（点开可先停止）`
+                          : cfgLabel || '切换 Harness、模型或思考预算'}
                   </span>
                 </span>
               </button>
@@ -920,6 +929,7 @@ export const Composer: React.FC<{
           </div>
         </Sheet>
       </div>
+      </MobileConfigNoticeSlotCtx.Provider>
     );
   }
   const showDesktopSend: boolean = sendMode.showSend;

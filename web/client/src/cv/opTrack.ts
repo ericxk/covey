@@ -318,15 +318,19 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
       const workspace: string | undefined = typeof p?.workspace === 'string' ? p.workspace.trim() : undefined;
       const runMode: string | undefined = typeof p?.run_mode === 'string' ? p.run_mode.trim() : undefined;
       const device: string | undefined = typeof p?.device === 'string' ? p.device.trim() : undefined;
+      const forceFlag: boolean | undefined = typeof p?.force === 'boolean' ? p.force : undefined;
       const key: string = body.topic_key ?? '';
-      const matched = (cfg: SnapshotTopic['config'] | undefined): boolean =>
-        !!cfg
-        && cfg.model === model
-        && cfg.effort === effort
-        && (cfg.work_mode ?? '') === workMode
-        && (workspace === undefined || (cfg.workspace ?? '') === workspace)
-        && (runMode === undefined || (cfg.run_mode ?? '') === runMode)
-        && (device === undefined || (cfg.device ?? '') === device);
+      const matched = (cfg: SnapshotTopic['config'] | undefined): boolean => {
+        if (!cfg) return false;
+        const switched: boolean = cfg.model === model
+          && cfg.effort === effort
+          && (cfg.work_mode ?? '') === workMode
+          && (workspace === undefined || (cfg.workspace ?? '') === workspace)
+          && (runMode === undefined || (cfg.run_mode ?? '') === runMode)
+          && (device === undefined || (cfg.device ?? '') === device);
+        if (switched) return true;
+        return forceFlag !== undefined && !!cfg.pending_switch?.label && (cfg.pending_switch.force !== false) === forceFlag;
+      };
       return (v: View): boolean => {
         if (v.turns) return matched(v.turns.topic.config);
         const t = v.snap?.topics.find((x) => x.key === key);

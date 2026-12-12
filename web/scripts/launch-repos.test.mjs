@@ -65,12 +65,19 @@ test('launch payload：新 Covey 键集合是 golden 的去掉 device、repos（
   assert.deepEqual(Object.keys(R.launchPayload(NEW, pre, 'hi', [], false)).sort(), ['effort', 'model', 'text', 'work_mode']);
 });
 
-test('switch payload：不带 device；新 Covey 也不带 repos（Covey 当作仓库没改），负责人一样', () => {
-  const cur = { ...pre, workspace: 'old', run_mode: 'direct', device: 'testbox', repos: [{ name: 'a', mode: 'read' }] };
+test('switch payload：不带 device、pending_switch；新 Covey 也不带 repos（Covey 当作仓库没改），负责人一样', () => {
+  const cur = {
+    ...pre,
+    workspace: 'old',
+    run_mode: 'direct',
+    device: 'testbox',
+    repos: [{ name: 'a', mode: 'read' }],
+    pending_switch: { label: 'Codex · gpt-6', force: false, at: 100 },
+  };
   for (const p of [R.switchPayload(NEW, cur), R.switchPayload(LIVE, cur)]) {
     assert.deepEqual(Object.keys(p).sort(), ['effort', 'model', 'work_mode']);
   }
-  assert.deepEqual(R.switchPayload(OLD, { ...OLD.preselect, device: 'box' }), { ...OLD.preselect });
+  assert.deepEqual(R.switchPayload(OLD, { ...OLD.preselect, device: 'box', pending_switch: { label: 'x', force: true } }), { ...OLD.preselect });
 });
 
 test('换配置：初值就是话题的配置，只看模型几项变没变；worktree 拦截只在旧 Covey', () => {

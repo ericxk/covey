@@ -157,6 +157,30 @@ test('服务端：switch 认布尔 force，topic_config 透传有效的 pending_
     pending_switch: { label: 'Claude · Opus', at: 1800000000 },
   });
   assert.deepEqual(cfg?.pending_switch, { label: 'Claude · Opus', at: 1800000000 });
+  const cfgForce = S.configOf({
+    model: 'codex:gpt',
+    effort: 'high',
+    work_mode: '',
+    workspace: 'covey',
+    pending_switch: { label: 'Claude · Opus', at: 1800000001, force: true },
+  });
+  assert.deepEqual(cfgForce?.pending_switch, { label: 'Claude · Opus', at: 1800000001, force: true });
+  const cfgDefer = S.configOf({
+    model: 'codex:gpt',
+    effort: 'high',
+    work_mode: '',
+    workspace: 'covey',
+    pending_switch: { label: 'Codex · gpt-6', at: 1800000002, force: false },
+  });
+  assert.deepEqual(cfgDefer?.pending_switch, { label: 'Codex · gpt-6', at: 1800000002, force: false });
+  const cfgBadForce = S.configOf({
+    model: 'codex:gpt',
+    effort: 'high',
+    work_mode: '',
+    workspace: 'covey',
+    pending_switch: { label: 'Codex · gpt-6', at: 1800000003, force: '1' },
+  });
+  assert.deepEqual(cfgBadForce?.pending_switch, { label: 'Codex · gpt-6', at: 1800000003 });
   const bad = S.configOf({ model: 'codex:gpt', effort: 'high', work_mode: '', workspace: 'covey', pending_switch: { label: '' } });
   assert.equal(bad?.pending_switch, undefined);
 });

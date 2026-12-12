@@ -292,3 +292,59 @@ test('改阶段只走 apply：发件流程和旧发件接口里不再有直接�
   assert.match(store, /const phase: PendingOpPhase = nextPhase\(prev\.phase, ev\);/u, 'apply 照 nextPhase 改');
   assert.match(store, /const phase: PendingOpPhase = nextPhase\(cur\.phase, row\.state\);/u, '发件箱那一行也照 nextPhase 改');
 });
+
+test('负责人跨引擎待切或强停待停稳的 switch 乐观态：只挂 pending_switch、不覆写现行模型，待切推回后干净收敛', () => {
+  const now = 1_800_000_000_000;
+  const store = PO.createPendingOpsStore({ now: () => now });
+  const lead = {
+    key: 'lead-defer',
+    kind: 'lead',
+    harness: 'claude',
+    model: 'opus',
+    model_name: 'Opus 5.5',
+    state: '在做',
+    tone: 'running',
+    config: { model: 'claude:opus', effort: 'xhigh', work_mode: '', workspace: 'covey', run_mode: 'direct' },
+  };
+  store.upsert({
+    opId: 'sw-defer-1',
+    kind: 'switch',
+    outboxKind: 'switch',
+    topicKey: 'lead-defer',
+    phase: 'waiting',
+    message: '',
+    createdAt: now,
+    updatedAt: now,
+    settled: false,
+    intent: {
+      type: 'switch',
+      model: 'codex:gpt-6',
+      effort: 'high',
+      workMode: '',
+      modelName: 'gpt-6',
+      harness: 'codex',
+      harnessTitle: 'Codex',
+      pendingOnly: { label: 'Codex · gpt-6', force: false },
+    },
+  });
+  const overlaid = PO.overlaySnapshot({ topics: [lead], projects: [], questions: [] }, store.all(), now);
+  assert.equal(overlaid.topics[0].config.model, 'claude:opus', '延迟待切不覆写现行运行模型');
+  assert.equal(overlaid.topics[0].model_name, 'Opus 5.5');
+  assert.deepEqual(overlaid.topics[0].config.pending_switch, { label: 'Codex · gpt-6', force: false });
+
+  // 服务端推回 force: true（与所选 force: false 不一致）不误收敛
+  store.reconcileSnapshot({
+    topics: [{ ...lead, config: { ...lead.config, pending_switch: { label: 'Codex · gpt-6', force: true, at: 100 } } }],
+    projects: [],
+    questions: [],
+  }, now);
+  assert.ok(store.get('sw-defer-1'), 'force 不匹配时保留未决意图');
+
+  // 服务端推回 force: false 后立即收敛回收
+  store.reconcileSnapshot({
+    topics: [{ ...lead, config: { ...lead.config, pending_switch: { label: 'Codex · gpt-6', force: false, at: 101 } } }],
+    projects: [],
+    questions: [],
+  }, now);
+  assert.equal(store.get('sw-defer-1'), undefined, '匹配 pending_switch.force 后收敛清除');
+});

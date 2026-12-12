@@ -64,10 +64,11 @@ export function launchPayload(
   return { ...sel, text, run_mode: onDevice ? 'direct' : sel.run_mode, ...extra };
 }
 
-/** 换配置的 payload：都不带 device（T879：换配置换不了机器）；新 Covey 再清洗（不带 repos：Covey 当作仓库没改，话题照旧用它记下的） */
+/** 换配置的 payload：都不带 device 和只读的 pending_switch；新 Covey 再清洗（不带 repos：Covey 当作仓库没改，话题照旧用它记下的） */
 export function switchPayload<T extends WithPlace>(d: LaunchData, cur: T): Record<string, unknown> {
-  const { device: _device, ...rest } = cur;
+  const { device: _device, pending_switch: _pending, ...rest } = cur as T & { pending_switch?: unknown };
   void _device;
+  void _pending;
   if (!isRepoMode(d)) return { ...rest };
   return cleanRepoPayload(rest as T);
 }

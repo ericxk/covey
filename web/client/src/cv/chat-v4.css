@@ -661,6 +661,31 @@
     text-overflow: ellipsis;
   }
 
+  .cv .cfg-pending-note {
+    margin-left: 6px;
+    padding: 1px 8px;
+    border-radius: var(--ui-r-pill);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.45;
+    min-width: 0;
+    max-width: 260px;
+    flex: 0 1 auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cv .cfg-pending-note.is-force {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .cfg-pending-note.is-defer {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
   .cv .cfg-busy-bar {
     display: flex;
     align-items: center;
@@ -672,6 +697,45 @@
     background: var(--ui-warn-tint);
     color: var(--ui-warn-ink);
     font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .cv .cfg-busy-bar.is-defer {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+
+  .cv .cfg-busy-bar.is-lead-busy {
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
+    box-shadow: var(--ui-shadow-hairline);
+  }
+
+  .cv .cfg-foot.is-dual {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .cv .cfg-foot.is-dual .cfg-note {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .cv .cfg-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    margin-left: auto;
+  }
+
+  .cv .btn.cfg-force-btn {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .btn.cfg-force-btn:is(:hover, :focus-visible):not(:disabled) {
+    background: color-mix(in srgb, var(--ui-warn) 24%, transparent);
   }
 
   .cv .typing {

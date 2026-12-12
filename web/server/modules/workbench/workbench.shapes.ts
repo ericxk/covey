@@ -639,6 +639,7 @@ export function configOf(v: unknown): TopicConfig | undefined {
       pendingSwitch = {
         label,
         ...(typeof ps.at === 'number' && Number.isFinite(ps.at) ? { at: ps.at } : {}),
+        ...(typeof ps.force === 'boolean' ? { force: ps.force } : {}),
       };
     }
   }

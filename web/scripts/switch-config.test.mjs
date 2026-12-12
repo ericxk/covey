@@ -23,6 +23,9 @@ test('初值补成模型能选的', () => {
   const g = S.fromConfig(D, { ...C, model: 'codex:gpt', effort: 'zzz' });
   assert.deepEqual([g.effort, g.work_mode], ['low', 'auto']);
   assert.equal(S.fromConfig(D, { ...C, model: 'gone:x' }).model, 'gone:x');
+  // TopicConfig 附带的只读 pending_switch 不得透进表单初值，避免再次提交时带出多余字段
+  const withPending = S.fromConfig(D, { ...C, pending_switch: { label: 'Codex · gpt-6', force: false, at: 100 } });
+  assert.equal('pending_switch' in withPending, false);
 });
 
 test('没动过不算变化，只补齐也不算', () => {
@@ -62,7 +65,7 @@ test('负责人换不了的情况', () => {
   const base = S.fromConfig(L, C);
   assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, false, true), '');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'codex:gpt' }, false, true), '');
-  // 负责人运行中允许点「停止并切换」（强制停止本轮后自动切换），不再在前端拦死
+  // 负责人运行中允许选「下一轮生效」或「停止本轮并切换」，不再在前端拦死
   assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, true), '');
   // 普通话题运行中仍需先手动停止
   assert.equal(S.switchBlock(L, base, { ...base, effort: 'low' }, true, false), '运行中暂不可切换，请先停止');
@@ -77,6 +80,61 @@ test('负责人换不了的情况', () => {
   // 普通话题照旧：不看 bridge_tools
   assert.equal(S.switchBlock(L, base, { ...base, model: 'pi:gpt' }, false), '');
   assert.equal(S.switchBlock(L, base, { ...base, model: 'pi:gpt' }, false, false), '');
+});
+
+test('负责人运行中两档负载、同引擎判断与按 force 区分待切文案', () => {
+  const base = S.fromConfig(L, C);
+  const raw = { model: 'codex:gpt', effort: 'low', work_mode: 'auto' };
+  assert.deepEqual(S.leadBusySubmitPayload(raw, true, true, false), { ...raw, force: false });
+  assert.deepEqual(S.leadBusySubmitPayload(raw, true, true, true), { ...raw, force: true });
+  // 空闲负责人与普通话题均不携带 force
+  assert.equal('force' in S.leadBusySubmitPayload(raw, true, false, true), false);
+  assert.equal('force' in S.leadBusySubmitPayload(raw, false, true, true), false);
+  assert.equal('force' in S.leadBusySubmitPayload(raw, false, false), false);
+
+  // 同引擎同工作模式可热写下一轮生效；换引擎或换工作模式需挂待切
+  assert.equal(S.isSameLeadEngine(L, base, { ...base, effort: 'low' }), true);
+  assert.equal(S.isSameLeadEngine(L, base, { ...base, model: 'codex:gpt', work_mode: 'auto' }), false);
+  const codexBase = S.fromConfig(L, { ...C, model: 'codex:gpt', work_mode: 'auto' });
+  assert.equal(S.isSameLeadEngine(L, codexBase, { ...codexBase, work_mode: 'fast' }), false);
+  assert.equal(S.isSameLeadEngine(L, codexBase, { ...codexBase, effort: 'high' }), true);
+
+  // 按 config.pending_switch.force 严格区分两种待切提示
+  assert.equal(S.describePendingSwitch(undefined), null);
+  assert.equal(S.describePendingSwitch({ label: '   ' }), null);
+  assert.deepEqual(S.describePendingSwitch({ label: 'Codex · gpt-6', force: true, at: 100 }), {
+    label: 'Codex · gpt-6',
+    force: true,
+    mode: 'force',
+    text: '停稳后将切换为 Codex · gpt-6',
+  });
+  assert.deepEqual(S.describePendingSwitch({ label: 'Codex · gpt-6', force: false, at: 100 }), {
+    label: 'Codex · gpt-6',
+    force: false,
+    mode: 'defer',
+    text: '本轮做完后切换为 Codex · gpt-6',
+  });
+  // 旧版未推 force 字段时按停稳后切换兼容
+  assert.deepEqual(S.describePendingSwitch({ label: 'Claude · Opus', at: 100 }), {
+    label: 'Claude · Opus',
+    force: true,
+    mode: 'force',
+    text: '停稳后将切换为 Claude · Opus',
+  });
+});
+
+test('ConfigBar 负责人运行中双按钮、未改动禁用态与两类待切提示守卫', async () => {
+  const { readFileSync } = await import('node:fs');
+  const bar = readFileSync(new URL('../client/src/cv/ConfigBar.tsx', import.meta.url), 'utf8');
+  assert.match(bar, /data-testid="switch-confirm"[\s\S]{0,80}下一轮生效/u);
+  assert.match(bar, /data-testid="switch-force"[\s\S]{0,80}停止本轮并切换/u);
+  assert.match(bar, /onClick=\{\(\) => submitSwitch\(false\)\}/u);
+  assert.match(bar, /onClick=\{\(\) => submitSwitch\(true\)\}/u);
+  assert.match(bar, /className="btn sm cfg-force-btn"/u, '停止本轮并切换不得使用主按钮样式');
+  assert.match(bar, /describePendingSwitch\(config\?\.pending_switch\)/u);
+  assert.match(bar, /leadBusySubmitPayload\(payload, lead, busy, force\)/u);
+  assert.match(bar, /与当前配置一致/u);
+  assert.match(bar, /data-testid="config-pending-note"/u);
 });
 
 // T789：换配置面板按输入框的框固定定位（对话区 overflow:hidden，放大编辑时 absolute 的面板上半截被裁掉）

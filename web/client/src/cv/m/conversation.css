@@ -702,6 +702,32 @@
     order: -1;
     min-width: 112px;
   }
+  .cv.m .cfg-pop.sheet .cfg-foot.is-dual .cfg-acts {
+    order: -1;
+    flex: 1 0 100%;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 8px;
+    margin-left: 0;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot.is-dual [data-testid="switch-confirm"] {
+    order: -2;
+    flex: 1 1 calc(50% - 4px);
+    min-width: 120px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot.is-dual [data-testid="switch-force"] {
+    order: -1;
+    flex: 1 1 calc(50% - 4px);
+    min-width: 132px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot.is-dual .cfg-cancel {
+    order: 1;
+    flex: 0 0 auto;
+    min-width: 84px;
+    background: var(--ui-hover-2);
+    color: var(--ui-ink-2);
+  }
   .cv.m .cfg-pop.sheet .cfg-busy-bar {
     display: flex;
     flex-wrap: wrap;
@@ -714,9 +740,40 @@
     color: var(--wait);
     font-size: 13px;
   }
+  .cv.m .cfg-pop.sheet .cfg-busy-bar.is-defer {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
+  }
+  .cv.m .cfg-pop.sheet .cfg-busy-bar.is-lead-busy {
+    background: var(--ui-inset);
+    color: var(--ui-ink-2);
+    box-shadow: var(--ui-shadow-hairline);
+  }
   .cv.m .cfg-pop.sheet .cfg-busy-bar .btn {
     min-height: var(--hit);
     padding: 0 12px;
+  }
+  .cv.m .mcfg-notice-slot:empty {
+    display: none;
+  }
+  .cv.m .cfg-mpending {
+    margin: 0 10px 6px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .cv.m .cfg-mpending.is-force {
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+  }
+  .cv.m .cfg-mpending.is-defer {
+    background: var(--ui-brand-tint);
+    color: var(--ui-brand-ink);
   }
 
   /* 5. 回答尾栏 AnswerFoot：左侧过程入口或用时，右侧只留「复制」与「⋯」，真实 44px 高、零溢出零互撞 */

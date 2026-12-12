@@ -1447,7 +1447,7 @@ test('高频组件接线守卫：QueuedBubbles 解开假乐观、ConfigBar 立�
   assert.match(submitSlice, /setEditing\(null\)/u, 'QueuedBubbles 提交编辑后立即关闭编辑框');
 
   const cfg = readSrc('cv/ConfigBar.tsx');
-  const confirmIdx = cfg.indexOf('const confirm =');
+  const confirmIdx = cfg.indexOf('const submitSwitch =');
   const footIdx = cfg.indexOf('const foot =', confirmIdx);
   const confirmSlice = cfg.slice(confirmIdx, footIdx > confirmIdx ? footIdx : confirmIdx + 2200);
   assert.match(confirmSlice, /pendingOps\.upsert/u, 'ConfigBar 提交换配置先写乐观意图');

@@ -155,7 +155,7 @@ export type PendingIntent =
   | { type: 'topic_move'; projectKey: string | null }
   | { type: 'project_rename'; title: string }
   | { type: 'project_avatar'; avatar: ProjectAvatarName }
-  /** 换配置（switch）：回执前先在底部配置栏和快照里切到目标模型与参数 */
+  /** 换配置（switch）：回执前先在底部配置栏和快照里切到目标模型与参数，或挂待切换提示 */
   | {
       type: 'switch';
       model: string;
@@ -168,6 +168,8 @@ export type PendingIntent =
       harness?: string;
       harnessTitle?: string;
       providerName?: string;
+      /** 负责人运行中跨引擎延迟切或停止待停稳：仅乐观挂待切提示，不提前覆写现行运行模型 */
+      pendingOnly?: { label: string; force: boolean; prevAt?: number };
     }
   /** 恢复重试（recover，不含 stop_auto_retry）：回执前先从停住切回在做 */
   | { type: 'recover'; action: string; jobId?: string }
@@ -713,6 +715,17 @@ function switchConfigMatched(
   return true;
 }
 
+function switchIntentConverged(
+  cfg: SnapshotTopic['config'] | undefined,
+  intent: Extract<PendingIntent, { type: 'switch' }>,
+): boolean {
+  if (switchConfigMatched(cfg, intent)) return true;
+  const pending = intent.pendingOnly;
+  if (!pending || !cfg?.pending_switch?.label) return false;
+  if ((cfg.pending_switch.force !== false) !== pending.force) return false;
+  return pending.prevAt === undefined || cfg.pending_switch.at !== pending.prevAt;
+}
+
 function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
   const intent: PendingIntent = op.intent;
   if (intent.type === 'seen') {
@@ -769,14 +782,28 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
     return next;
   }
   if (intent.type === 'switch') {
-    if (switchConfigMatched(topic.config, intent) && (!intent.modelName || topic.model_name === intent.modelName)) {
+    if (intent.pendingOnly) {
+      if (switchIntentConverged(topic.config, intent)) return topic;
+      const baseCfg = topic.config ?? { model: '', effort: '', work_mode: '', workspace: '', run_mode: '', device: '' };
+      return {
+        ...topic,
+        config: {
+          ...baseCfg,
+          pending_switch: {
+            label: intent.pendingOnly.label,
+            force: intent.pendingOnly.force,
+          },
+        },
+      };
+    }
+    if (switchConfigMatched(topic.config, intent) && !topic.config?.pending_switch && (!intent.modelName || topic.model_name === intent.modelName)) {
       return topic;
     }
     const colon: number = intent.model.indexOf(':');
     const nextHarness: string = intent.harness ?? (colon >= 0 ? intent.model.slice(0, colon) : topic.harness);
     const nextModel: string = colon >= 0 ? intent.model.slice(colon + 1) : intent.model;
     const modelMoved: boolean = intent.model !== (topic.config?.model ?? '');
-    const nextConfig = {
+    const nextConfig: NonNullable<SnapshotTopic['config']> = {
       ...(topic.config ?? { model: '', effort: '', work_mode: '', workspace: '', run_mode: '', device: '' }),
       model: intent.model,
       effort: intent.effort,
@@ -785,6 +812,7 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
       ...(intent.runMode !== undefined ? { run_mode: intent.runMode } : {}),
       ...(intent.device !== undefined ? { device: intent.device } : {}),
     };
+    delete nextConfig.pending_switch;
     const next: T = {
       ...topic,
       harness: nextHarness,
@@ -1107,7 +1135,7 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       if (intent.recallText && !op.recallApplied) return false;
       return !(t?.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
     case 'switch':
-      return !t || switchConfigMatched(t.config, intent);
+      return !t || switchIntentConverged(t.config, intent);
     case 'recover': {
       if (!t) return true;
       const tone: string = t.view?.tone ?? t.tone ?? '';
@@ -1170,7 +1198,7 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       if (intent.recallText && !op.recallApplied) return false;
       return !(data.topic.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
     case 'switch':
-      return switchConfigMatched(data.topic.config, intent);
+      return switchIntentConverged(data.topic.config, intent);
     case 'recover': {
       const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
       return LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
