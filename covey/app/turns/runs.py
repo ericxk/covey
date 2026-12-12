@@ -56,6 +56,11 @@ from covey.core.saved_results import consume_paused_question_answer, observe_ver
 from covey.core.session_guard import claim_native_session, finish_native_session
 from covey.core.history_storage import recent_history
 from covey.core.topics import proxy_topic, read_topic
+from covey.core.text import cut_middle
+
+# Of one stderr line of a backend in the task runner's log: above what a backend bounds its own to (backends/agy/errors.py
+# LINE_CHARS and its mark); the end kept, where an error says its id and whether it may be retried.
+LOG_LINE_CHARS, LOG_LINE_TAIL = 480, 120
 
 
 def _file_size(item) -> int:
@@ -101,7 +106,8 @@ def log_backend_failure(log, job_id, data) -> None:
             "status", "code", "stage", "exception", "reason", "errno", "process_exit_code", "exit_code", "write_size",
             "write_offset") if type(data.get(name)) in (str, int))
         log(f"backend failure job=#{job_id} {facts}")
-        lines = [str(line)[:400] for line in data.get("stderr") or () if isinstance(line, str)]
+        lines = [cut_middle(line, LOG_LINE_CHARS, LOG_LINE_TAIL) for line in data.get("stderr") or ()
+                 if isinstance(line, str)]
         for line in lines:
             log(f"backend stderr job=#{job_id} | {line}")
         if not lines:
