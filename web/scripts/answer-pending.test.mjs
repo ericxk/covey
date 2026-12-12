@@ -591,3 +591,93 @@ test('答题待发气泡运行中放宽严格受 ANSWER_RUNNING_HOLD_MS（10 分
   assert.equal(PO.shouldDropPendingBubble(store2.pendingSayOf('t-ans')[0], 'done', at10m + 1, { keepWhileRunning: true }), true);
   assert.deepEqual(store2.reconcileSnapshot(snapRunning, at10m), ['op-cap-test']);
 });
+
+test('等待/发送中的答题气泡遇别窗口同题回答绝不提前收掉（后续判失败仍留失败气泡可放回），且 baseSeq=0 不被历史同题面误收', () => {
+  const clock = 1_700_000_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const q = makeQuestion();
+  const reqWait = {
+    op_id: 'op-win-b',
+    kind: 'answer',
+    topic_key: 't-ans',
+    payload: { token: 'tok-1', answers: { q1: '方案 B' }, note: '我自己写的方案' },
+  };
+  const intentWait = PO.buildIntentFromOutbox(reqWait, { question: q, includeAnswerBubble: true, baseSeq: 5 });
+  store.upsert({
+    opId: reqWait.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: intentWait,
+  });
+
+  const siblingTurn = {
+    key: 't-ans:6',
+    seq: 6,
+    role: 'owner',
+    status: 'done',
+    body: '用户补充回答：方案 A（推荐）',
+    source_op: 'op-win-a',
+    answers: [{ question: '接下来怎么推进？', choice: '方案 A（推荐）' }],
+  };
+  const turnsWhileWaiting = {
+    topic: { ...baseTopic('t-ans', { state: '在做', tone: 'running' }), workspace: '', project_title: null },
+    turns: [{ key: 't-ans:5', seq: 5, role: 'agent', status: 'waiting', body: '请确认' }, siblingTurn],
+    question: { ...q, state: 'answered' },
+    outbox: [{ seq: 2, op_id: reqWait.op_id, kind: 'answer', topic_key: 't-ans', project_key: null, payload: reqWait.payload, state: 'new', message: '', created_at: '' }],
+  };
+
+  // 等待阶段（outbox 仍为 new）遇到另一窗口同题回答：不得提前收掉，以免丢失用户草稿
+  const rec1 = store.reconcileTurns('t-ans', turnsWhileWaiting, clock + 5_000);
+  assert.deepEqual(rec1.removed, [], '等待阶段的答题气泡不得被别窗口同题回显提前收掉');
+  assert.equal(store.get('op-win-b')?.phase, 'waiting');
+
+  // 随后后端对该不同答案判失败：必须保留失败气泡并可提取原文放回重填
+  const turnsRejected = {
+    ...turnsWhileWaiting,
+    outbox: [{ seq: 2, op_id: reqWait.op_id, kind: 'answer', topic_key: 't-ans', project_key: null, payload: reqWait.payload, state: 'failed', message: '该问题已在其他窗口回答', created_at: '' }],
+  };
+  const rec2 = store.reconcileTurns('t-ans', turnsRejected, clock + 8_000);
+  assert.deepEqual(rec2.removed, []);
+  assert.equal(rec2.failed.length, 1);
+  assert.equal(store.get('op-win-b')?.phase, 'failed');
+  assert.equal(store.failedSays().some((p) => p.id === 'op-win-b'), true, '被拒后必须保留失败气泡供放回重填');
+  assert.equal(RS.restorePendingDraftText(store.pendingSayOf('t-ans')[0]), '我自己写的方案');
+
+  // baseSeq=0（如看板快速答题未缓存轮次）即使已 done，也不得被历史同题面轮次误收
+  const storeZero = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const reqZero = {
+    op_id: 'op-q2-zero',
+    kind: 'answer',
+    topic_key: 't-ans',
+    payload: { token: 'tok-2', answers: { q1: '方案 A（推荐）' }, note: '' },
+  };
+  const intentZero = PO.buildIntentFromOutbox(reqZero, { question: { ...q, token: 'tok-2' }, includeAnswerBubble: true, baseSeq: 0 });
+  storeZero.upsert({
+    opId: reqZero.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'done',
+    message: '已提交',
+    createdAt: clock,
+    updatedAt: clock,
+    doneAt: clock + 1_000,
+    settled: false,
+    intent: intentZero,
+  });
+  const turnsWithOlderSameQ = {
+    topic: { ...baseTopic('t-ans', { state: '在做', tone: 'running' }), workspace: '', project_title: null },
+    turns: [{ key: 't-ans:3', seq: 3, role: 'owner', status: 'done', body: '旧回答', source_op: 'op-old-q1', answers: [{ question: '接下来怎么推进？', choice: '方案 B' }] }],
+    question: { ...q, token: 'tok-2', state: 'answered' },
+    outbox: [{ seq: 3, op_id: reqZero.op_id, kind: 'answer', topic_key: 't-ans', project_key: null, payload: reqZero.payload, state: 'done', message: '已提交', created_at: '' }],
+  };
+  assert.deepEqual(storeZero.reconcileTurns('t-ans', turnsWithOlderSameQ, clock + 5_000).removed, [], 'baseSeq=0 时不得被历史同题面轮次误收');
+});

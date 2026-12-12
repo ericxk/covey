@@ -1255,7 +1255,7 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       if (!isAnswerBubbleOp(op)) return !open;
       if (open) return false;
       const p: Pending = opToPending(op);
-      if (findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(p, data.turns)) return true;
+      if (findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(op, p, data.turns)) return true;
       const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
       const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
       if (running) return false;
@@ -1285,9 +1285,9 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
-/** 另一窗口已对同一道题提交并落盘为正式回答轮次（source_op 不同但首题匹配），避免重复提交的副本气泡滞留 */
-function hasSiblingAnswerEcho(p: Pending, turns: readonly TurnView[]): boolean {
-  if (p.kind !== 'answer' || !p.answers?.length) return false;
+/** 另一窗口已对同一道题提交并落盘为正式回答轮次（仅在本条已 done 且具备有效 baseSeq 时生效，避免等待中被误收丢失失败草稿或被历史同题面误收） */
+function hasSiblingAnswerEcho(op: Pick<PendingOp, 'phase'>, p: Pending, turns: readonly TurnView[]): boolean {
+  if (op.phase !== 'done' || p.kind !== 'answer' || p.baseSeq <= 0 || !p.answers?.length) return false;
   const firstQ: string = p.answers[0]?.question?.trim() ?? '';
   if (!firstQ) return false;
   return turns.some((t: TurnView) =>
@@ -1922,7 +1922,7 @@ export function createPendingOpsStore(opts: {
         const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
         const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
         const p: Pending = opToPending(op);
-        const echoed: boolean = Boolean(findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(p, data.turns));
+        const echoed: boolean = Boolean(findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(op, p, data.turns));
         extendedHold = isAnswerBubbleExtendedHold(op, { open, running, echoed });
       }
       if (!retainOp(op, nowMs, isConvergedByTurns(op, data, nowMs), extendedHold)) gone.push(op.opId);
