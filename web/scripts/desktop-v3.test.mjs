@@ -203,7 +203,7 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.match(dblMatch[0], /promoteWorkTab\(tb\);/u, '双击标签转正');
   assert.doesNotMatch(dblMatch[0], /closeTabSynced|closePaneTab/u, '双击标签不得关闭标签');
   assert.doesNotMatch(bar, /双击关闭|双击保留/u, '顶栏悬停提示不得再写双击关闭');
-  assert.match(bar, /预览签 · 双击固定/u);
+  assert.match(bar, /预览中 · 双击保持打开/u);
   assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
   const sh = read('cv/Shell.tsx');
   assert.match(sh, /createPreviewScrollTracker\(40, 800\)/u);

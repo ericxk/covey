@@ -973,6 +973,7 @@
     pointer-events: none;
     opacity: 0;
     z-index: 2;
+    transition: opacity var(--ui-dur-color) var(--ui-ease);
   }
 
   .cv:not(.m) .wt-strip-wrap::before {
@@ -1021,6 +1022,7 @@
     align-items: center;
     gap: 4px;
     flex: 0 1 auto;
+    transition: background-color var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease), opacity var(--ui-dur-color) var(--ui-ease);
   }
 
   /* 短固定页（看板、管家、全部动态）不参与挤压截断，始终完整展示中文标题 */
@@ -1093,6 +1095,26 @@
     opacity: 0.72;
   }
 
+  .cv:not(.m) .ptb.is-inline-dragging,
+  .cv:not(.m) .ptb.is-inline-dragging .wt-link {
+    cursor: grabbing;
+  }
+
+  .cv:not(.m) .ptb.is-inline-dragging .wt-tab:not(.dragging) {
+    transition: transform var(--ui-dur-glide) var(--ui-ease-slide), background-color var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv:not(.m) .ptb.is-inline-dragging .wt-tab.dragging {
+    z-index: 4;
+    opacity: 1;
+    transition: none;
+    will-change: transform;
+  }
+
+  .cv:not(.m) .ptb.is-inline-dragging .wt-tab.dragging.pin-boundary::after {
+    opacity: 0;
+  }
+
   .cv:not(.m) .wt-tab.is-preview .wt-lbl {
     font-style: italic;
   }
@@ -1136,6 +1158,7 @@
     height: 14px;
     color: var(--ui-ink-3);
     flex: none;
+    transition: color var(--ui-dur-color) var(--ui-ease);
   }
 
   /* 工作标签栏话题 T 号复用 badge.css 的降饱和轻彩底字令牌，仅收敛为 18px 紧凑胶囊尺寸以免撑宽标签 */
@@ -1225,6 +1248,7 @@
     align-items: center;
     justify-content: center;
     flex: none;
+    transition: background-color var(--ui-dur-color) var(--ui-ease), color var(--ui-dur-color) var(--ui-ease);
   }
 
   .cv:not(.m) .wt-x {
@@ -1255,6 +1279,18 @@
     .cv:not(.m) .wt-x::after {
       width: 100%;
       height: 100%;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cv:not(.m) .wt-strip-wrap::before,
+    .cv:not(.m) .wt-strip-wrap::after,
+    .cv:not(.m) .wt-tab,
+    .cv:not(.m) .ptb.is-inline-dragging .wt-tab:not(.dragging),
+    .cv:not(.m) .wt-ic,
+    .cv:not(.m) .wt-x,
+    .cv:not(.m) .wt-lock {
+      transition: none;
     }
   }
 

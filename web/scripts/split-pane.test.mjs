@@ -92,7 +92,7 @@ import {
   visiblePanesOf,
   workTabToTarget,
 } from '../client/src/cv/splitLayout.ts';
-import { WORK_TABS_KEY, createPreviewScrollTracker, isInModalOverlay, matchTabShortcut, mightBeWorkBarShortcut, parseStoredTabs, parseWorkRoute, pruneTabs, reorderTabs, tabId, tabPath } from '../client/src/cv/workTabs.ts';
+import { WORK_TABS_KEY, computeInlineTabDrag, computeTabStripFlip, createPreviewScrollTracker, isInModalOverlay, matchTabShortcut, mightBeWorkBarShortcut, parseStoredTabs, parseWorkRoute, pruneTabs, reorderTabs, tabId, tabPath } from '../client/src/cv/workTabs.ts';
 import { stripOneShotSearchParams } from '../client/src/cv/topicSlot.ts';
 import { shouldAdvanceReadCursor, shouldAutoFollowPull } from '../client/src/cv/scrollFollow.ts';
 import {
@@ -2169,4 +2169,141 @@ test('单窗格命中已有非激活标签时 openBesidePure 拆移至右侧新�
   const shellSrc = read('cv/Shell.tsx');
   assert.match(shellSrc, /const onOpenInSplit = useCallback\(\(target: PaneTarget\): boolean =>/u);
   assert.match(shellSrc, /paneViewOf\(next, viewportWidth\) === 'split' && next\.focusedGroupId !== beforeFocusedId/u);
+});
+
+test('同窗格标签栏横向拖拽让位与水平 FLIP 补位纯函数：不等宽换位、锁定分区隔离、滞回防抖与减弱动效守卫', () => {
+  // 1. 不等宽标签（短固定「看板」72px 与宽话题签 210px）：宽签往左跨过窄签、窄签往右跨过宽签均能自然换位且不越界
+  const mixed = [
+    { id: 'board', left: 0, width: 72, pinned: false },
+    { id: 'topic:a', left: 76, width: 210, pinned: false },
+    { id: 'topic:b', left: 290, width: 140, pinned: false },
+  ];
+  // 拖动宽签 topic:a（宽 210）往左贴边（desiredLeft = -40 -> 夹紧到 0），跨过中点 38，board 向右让出 214px
+  const wideLeft = computeInlineTabDrag(mixed, 'topic:a', -40, 1);
+  assert.ok(wideLeft);
+  assert.equal(wideLeft.targetIdx, 0, '宽签向左夹紧到 0 必须能跨过更窄的看板签');
+  assert.equal(wideLeft.dragDx, -76);
+  assert.equal(wideLeft.shifts.get('board'), 214);
+  assert.equal(wideLeft.shifts.has('topic:b'), false);
+
+  // 拖动窄签 board（宽 72）往右穿过 topic:a（中点 107）到达末位
+  const narrowRight = computeInlineTabDrag(mixed, 'board', 360, 0);
+  assert.ok(narrowRight);
+  assert.equal(narrowRight.targetIdx, 2);
+  assert.equal(narrowRight.shifts.get('topic:a'), -76);
+  assert.equal(narrowRight.shifts.get('topic:b'), -76);
+
+  // 中点附近 4px 滞回防抖：刚过中点 2px 不翻槽，超过 4px 才换位
+  const nearMid = computeInlineTabDrag(mixed, 'board', 109, 0);
+  assert.equal(nearMid.targetIdx, 0, '中点 107 + 2px 在滞回死区内不抖动翻槽');
+  const pastMid = computeInlineTabDrag(mixed, 'board', 112, 0);
+  assert.equal(pastMid.targetIdx, 1, '越过滞回阈后立刻让位');
+  assert.equal(pastMid.shifts.get('topic:a'), -76);
+
+  // 2. 锁定区与普通区严格隔离：普通签不能侵入锁定区，锁定签不能侵入普通区；单签分区返回 null 不做假拖动
+  const zoned = [
+    { id: 'board', left: 0, width: 72, pinned: true },
+    { id: 'topic:p1', left: 76, width: 120, pinned: true },
+    { id: 'topic:u1', left: 208, width: 140, pinned: false },
+    { id: 'topic:u2', left: 352, width: 140, pinned: false },
+  ];
+  const unpinnedLeft = computeInlineTabDrag(zoned, 'topic:u2', 0, 3);
+  assert.ok(unpinnedLeft);
+  assert.equal(unpinnedLeft.targetIdx, 2, '普通签左拖最远停在普通区首位，绝不越过锁定分隔线');
+  assert.equal(unpinnedLeft.dragDx, -144);
+  assert.equal(unpinnedLeft.shifts.get('topic:u1'), 144);
+  assert.equal(unpinnedLeft.shifts.has('board'), false);
+  assert.equal(unpinnedLeft.shifts.has('topic:p1'), false);
+
+  const pinnedRight = computeInlineTabDrag(zoned, 'board', 400, 0);
+  assert.ok(pinnedRight);
+  assert.equal(pinnedRight.targetIdx, 1, '锁定签右拖最远停在锁定区末位');
+  assert.equal(pinnedRight.shifts.get('topic:p1'), -76);
+  assert.equal(pinnedRight.shifts.has('topic:u1'), false);
+
+  const soloPinned = [
+    { id: 'board', left: 0, width: 72, pinned: true },
+    { id: 'topic:u1', left: 84, width: 140, pinned: false },
+  ];
+  assert.equal(computeInlineTabDrag(soloPinned, 'board', 100, 0), null, '单签锁定区不启动同栏重排');
+  assert.equal(computeInlineTabDrag(soloPinned, 'topic:u1', 0, 1), null, '单签普通区不启动同栏重排');
+
+  // 3. 水平 FLIP 计划：首次挂载不动、锁定/关签/重排算准位移、批量新入超过 3 张克制静默
+  assert.deepEqual(
+    computeTabStripFlip(new Map(), new Map([['board', 0], ['topic:a', 76]])),
+    { moves: new Map(), entered: [] },
+    '首次挂载前无旧位置，不得播入场动画',
+  );
+  const flipPin = computeTabStripFlip(
+    new Map([['board', 0], ['topic:a', 76], ['topic:b', 220]]),
+    new Map([['topic:b', 0], ['board', 152], ['topic:a', 228], ['topic:c', 372]]),
+  );
+  assert.equal(flipPin.moves.get('topic:b'), 220);
+  assert.equal(flipPin.moves.get('board'), -152);
+  assert.equal(flipPin.moves.get('topic:a'), -152);
+  assert.deepEqual(flipPin.entered, ['topic:c']);
+
+  const bulkAdd = computeTabStripFlip(
+    new Map([['board', 0]]),
+    new Map([['board', 0], ['topic:1', 76], ['topic:2', 200], ['topic:3', 324], ['topic:4', 448]]),
+  );
+  assert.deepEqual(bulkAdd.entered, [], '单批新增超过 3 张不齐闪入场');
+
+  // 4. 源码与样式守卫：仅 transform/opacity/color 过渡、prefers-reduced-motion 降级、strip.scrollTo 平滑滚入且无 scrollIntoView
+  const barSrc = read('cv/PaneTabBar.tsx');
+  const dCss = read('cv/desktop-v4.css');
+  assert.match(barSrc, /strip\.scrollTo\(\{ left: nextLeft, behavior: scrollBehavior\(\) \}\)/u, '激活签滚入视野须经 scrollBehavior 平滑横滚');
+  assert.doesNotMatch(barSrc, /\.scrollIntoView\(/u, '不得调用 scrollIntoView 引发看板或外层容器跳动');
+  assert.match(barSrc, /prefersReducedMotion\(\)/u, 'JS FLIP 须尊重系统减弱动效设置');
+  assert.match(dCss, /\.ptb\.is-inline-dragging\s+\.wt-tab:not\(\.dragging\)\s*\{[^}]*transition:\s*transform\s+var\(--ui-dur-glide\)/u);
+  assert.match(dCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.wt-tab[\s\S]*?transition:\s*none;/u);
+});
+
+test('满 12 普通签撤销关闭补记挤掉签并提示，且收口菜单文案、悬停提示、无障碍与死代码清理', () => {
+  // 1. 满 12 张普通签时撤销关闭：被挤掉的最早普通签补记进恢复历史并由 evicted 返回，再按一次可找回
+  const full12 = layout(leaf('g1', [
+    { type: 'board', key: 'board' },
+    ...Array.from({ length: 11 }, (_, i) => T(`n${i + 1}`, { title: `话题 ${i + 1}` })),
+  ], 'topic:n11'), 'g1');
+  const closedOne = closeTabPure(full12, 'topic:n11');
+  let hist = recordClosedTabsPure([], full12, closedOne);
+  const refilled = openTabPure(closedOne, T('n12', { title: '话题 12' }), { preview: false }).state;
+  assert.equal(findLeaf(refilled.root, 'g1').tabs.length, 12);
+
+  const reopened = reopenClosedTabPure(refilled, hist);
+  assert.equal(tabId(reopened.reopened.tab), 'topic:n11', '找回刚关掉的 n11');
+  assert.deepEqual(reopened.evicted.map(tabId), ['topic:n1'], '满 12 签时返回被挤掉的最早普通签 n1');
+  assert.deepEqual(reopened.history.map((r) => tabId(r.tab)), ['topic:n1'], '被挤掉的 n1 补记进关闭历史栈，不再永久丢失');
+  const reopenedEvicted = reopenClosedTabPure(reopened.state, reopened.history);
+  assert.equal(tabId(reopenedEvicted.reopened.tab), 'topic:n1', '再次撤销关闭可找回刚被挤掉的 n1');
+  assertInvariants(reopenedEvicted.state, '满 12 签连续撤销关闭');
+
+  // 命令式 reopenLastClosedTab 同样同步更新历史栈并返回 evicted
+  SL.clearClosedTabHistory();
+  for (const l of leavesOf(SL.getPaneLayout().root)) SL.closePaneGroup(l.id);
+  SL.clearClosedTabHistory();
+  for (let i = 1; i <= 11; i += 1) SL.openTargetInGroup({ kind: 'topic', key: `f${i}` }, { preview: false });
+  SL.closePaneTab('topic:f11');
+  SL.openTargetInGroup({ kind: 'topic', key: 'f12' }, { preview: false });
+  const impReopen = SL.reopenLastClosedTab();
+  assert.equal(tabId(impReopen.reopened.tab), 'topic:f11');
+  assert.deepEqual(impReopen.evicted.map(tabId), ['topic:f1']);
+  assert.deepEqual(SL.getClosedTabHistory().map((r) => tabId(r.tab)), ['topic:f1']);
+  SL.clearClosedTabHistory();
+
+  // 2. 文案、图标、无障碍、死代码与术语统一守卫
+  const barSrc = read('cv/PaneTabBar.tsx');
+  const splitSrc = read('cv/splitLayout.ts');
+  const wtSrc = read('cv/workTabs.ts');
+  assert.match(barSrc, /notifyEvictedTabs\(before, res\.state,/u, '撤销关闭挤掉普通签时须弹出轻提示');
+  assert.doesNotMatch(barSrc, /锁定这张|解锁这张/u, '菜单文案须统一为锁定标签/解锁标签');
+  assert.match(barSrc, /activeTab\.pinned \? '解锁标签' : '锁定标签'/u);
+  assert.match(barSrc, /ctxTab\.pinned \? '解锁标签' : '锁定标签'/u);
+  assert.match(barSrc, /预览中 · 双击保持打开/u);
+  assert.doesNotMatch(barSrc, /<Pin\b/u, '保持打开不再复用易与锁定混淆的 Pin 图标');
+  assert.match(barSrc, /data-testid="wt-tab-lock-badge"\s+role="img"/u, '只读锁标记补充 role="img" 便于读屏朗读');
+  assert.doesNotMatch(barSrc, /\bBOARD_TAB_ID\b/u, '清理未使用的 BOARD_TAB_ID 导入');
+  assert.equal('setPaneTabPinned' in SL, false, '清理无调用方的 setPaneTabPinned 死代码');
+  assert.doesNotMatch(splitSrc, /选项卡/u, 'splitLayout.ts 统一称“标签”');
+  assert.doesNotMatch(wtSrc, /选项卡/u, 'workTabs.ts 统一称“标签”');
 });

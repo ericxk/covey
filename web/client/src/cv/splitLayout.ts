@@ -967,7 +967,7 @@ export function promoteTabPure(state: PaneLayoutStateV2, id: string): PaneLayout
   return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
 }
 
-/** 设置或取消一张选项卡的锁定状态：锁定自动转常驻并归入本组左侧，取消锁定回到未锁定区首部 */
+/** 设置或取消一张标签的锁定状态：锁定自动转常驻并归入本组左侧，取消锁定回到未锁定区首部 */
 export function setTabPinnedPure(state: PaneLayoutStateV2, id: string, pinned: boolean): PaneLayoutStateV2 {
   const home: PaneLeaf | undefined = findGroupOfTab(state, id);
   if (!home || !home.tabs.some((t: WorkTab) => tabId(t) === id)) return state;
@@ -975,7 +975,7 @@ export function setTabPinnedPure(state: PaneLayoutStateV2, id: string, pinned: b
   return tabs === home.tabs ? state : settle(state, replaceLeaf(state.root, home.id, { ...home, tabs }));
 }
 
-/** 切换一张选项卡的锁定状态 */
+/** 切换一张标签的锁定状态 */
 export function toggleTabPinnedPure(state: PaneLayoutStateV2, id: string): PaneLayoutStateV2 {
   const home: PaneLeaf | undefined = findGroupOfTab(state, id);
   const cur: WorkTab | undefined = home?.tabs.find((t: WorkTab) => tabId(t) === id);
@@ -1985,8 +1985,8 @@ export function hasReopenableClosedTab(state: PaneLayoutStateV2, history: readon
 export function reopenClosedTabPure(
   state: PaneLayoutStateV2,
   history: readonly ClosedTabRecord[],
-): { state: PaneLayoutStateV2; history: ClosedTabRecord[]; reopened: ClosedTabRecord | null; blocked?: boolean } {
-  if (!history.length) return { state, history: history as ClosedTabRecord[], reopened: null };
+): { state: PaneLayoutStateV2; history: ClosedTabRecord[]; reopened: ClosedTabRecord | null; evicted: WorkTab[]; blocked?: boolean } {
+  if (!history.length) return { state, history: history as ClosedTabRecord[], reopened: null, evicted: [] };
   const rest: ClosedTabRecord[] = [...history];
   let fallbackOpen: ClosedTabRecord | null = null;
   while (rest.length > 0) {
@@ -2010,7 +2010,7 @@ export function reopenClosedTabPure(
     nextTabs.splice(at, 0, restored);
     const capped = tryCapTabs(nextTabs, [id], dest.activeTabId);
     if (capped.blocked || !capped.tabs) {
-      return { state, history: history as ClosedTabRecord[], reopened: null, blocked: true };
+      return { state, history: history as ClosedTabRecord[], reopened: null, evicted: [], blocked: true };
     }
     const root: PaneNode = replaceLeaf(state.root, dest.id, { ...dest, tabs: capped.tabs, activeTabId: id });
     const switchedGroup: boolean = dest.id !== state.focusedGroupId;
@@ -2018,13 +2018,18 @@ export function reopenClosedTabPure(
       ...focusOn(state, dest.id),
       ...(switchedGroup ? flashOn(state, dest.id) : {}),
     };
-    return { state: settle(state, root, patch), history: rest, reopened: rec };
+    const nextState: PaneLayoutStateV2 = settle(state, root, patch);
+    const evicted: WorkTab[] = evictedTabsBetween(state, nextState);
+    const nextHistory: ClosedTabRecord[] = evicted.length
+      ? recordClosedTabsPure(rest, state, nextState)
+      : rest;
+    return { state: nextState, history: nextHistory, reopened: rec, evicted };
   }
   if (fallbackOpen) {
     const res = openTabPure(state, fallbackOpen.tab, { preview: false, flash: true });
-    return { state: res.state, history: [], reopened: fallbackOpen };
+    return { state: res.state, history: [], reopened: fallbackOpen, evicted: [] };
   }
-  return { state, history: [], reopened: null };
+  return { state, history: [], reopened: null, evicted: [] };
 }
 
 let capBlockedSeq = 0;
@@ -2174,10 +2179,6 @@ export function promoteWorkTab(target: WorkTab | string): void {
   commit(promoteTabPure(paneState, typeof target === 'string' ? target : tabId(target)));
 }
 
-export function setPaneTabPinned(target: WorkTab | string, pinned: boolean): PaneLayoutStateV2 {
-  return commit(setTabPinnedPure(paneState, typeof target === 'string' ? target : tabId(target), pinned));
-}
-
 export function togglePaneTabPinned(target: WorkTab | string): PaneLayoutStateV2 {
   return commit(toggleTabPinnedPure(paneState, typeof target === 'string' ? target : tabId(target)));
 }
@@ -2310,14 +2311,14 @@ function commitClose(next: PaneLayoutStateV2): PaneLayoutStateV2 {
   return out;
 }
 
-export function reopenLastClosedTab(): { state: PaneLayoutStateV2; reopened: ClosedTabRecord | null; blocked?: boolean } {
-  const { state: next, history, reopened, blocked } = reopenClosedTabPure(paneState, closedTabHistory);
+export function reopenLastClosedTab(): { state: PaneLayoutStateV2; reopened: ClosedTabRecord | null; evicted: WorkTab[]; blocked?: boolean } {
+  const { state: next, history, reopened, evicted, blocked } = reopenClosedTabPure(paneState, closedTabHistory);
   if (blocked) {
     emitCapBlocked();
-    return { state: paneState, reopened: null, blocked: true };
+    return { state: paneState, reopened: null, evicted: [], blocked: true };
   }
   saveClosedTabHistory(history);
-  return { state: commit(next, 'docs'), reopened };
+  return { state: commit(next, 'docs'), reopened, evicted };
 }
 
 export function closePaneTab(id: string, groupId?: string): PaneLayoutStateV2 {

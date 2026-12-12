@@ -390,6 +390,128 @@ export function reorderTabs(tabs: readonly WorkTab[], fromId: string, toIdx: num
   return next;
 }
 
+export interface TabSlotBox {
+  id: string;
+  left: number;
+  width: number;
+  pinned: boolean;
+}
+
+export interface InlineDragPlan {
+  fromIdx: number;
+  targetIdx: number;
+  /** 被拖标签相对初始槽位的水平位移（px），严格限制在所属锁定/普通分区之内 */
+  dragDx: number;
+  /** 目标槽位的左沿（标签条内容坐标系 px） */
+  targetSlotLeft: number;
+  /** 同分区其余需让位标签的水平偏移（id -> translateX px，仅列非零项） */
+  shifts: Map<string, number>;
+}
+
+const INLINE_DRAG_HYSTERESIS_PX = 4;
+
+/** 计算同窗格标签栏横向拖拽时的跟手位移、目标槽位与其余标签让位距离（纯函数，锁定与普通分区严格隔离） */
+export function computeInlineTabDrag(
+  slots: readonly TabSlotBox[],
+  dragId: string,
+  desiredLeft: number,
+  prevTargetIdx: number,
+  fallbackGap = 4,
+): InlineDragPlan | null {
+  const fromIdx: number = slots.findIndex((s: TabSlotBox) => s.id === dragId);
+  if (fromIdx < 0 || slots.length < 2) return null;
+  const pinCount: number = slots.filter((s: TabSlotBox) => s.pinned).length;
+  const isPinned: boolean = slots[fromIdx].pinned;
+  const lo: number = isPinned ? 0 : pinCount;
+  const hi: number = isPinned ? pinCount - 1 : slots.length - 1;
+  if (hi <= lo) return null;
+
+  const dragSlot: TabSlotBox = slots[fromIdx];
+  const zoneMinLeft: number = slots[lo].left;
+  const zoneMaxRight: number = slots[hi].left + slots[hi].width;
+  const zoneGap: number = lo + 1 <= hi
+    ? Math.max(0, slots[lo + 1].left - (slots[lo].left + slots[lo].width))
+    : fallbackGap;
+
+  const clampedLeft: number = Math.max(zoneMinLeft, Math.min(zoneMaxRight - dragSlot.width, desiredLeft));
+  const dragDx: number = Math.round((clampedLeft - dragSlot.left) * 100) / 100;
+
+  const others: TabSlotBox[] = [];
+  for (let i = lo; i <= hi; i += 1) {
+    if (i !== fromIdx) others.push(slots[i]);
+  }
+  const slotLefts: number[] = [];
+  let cursor: number = zoneMinLeft;
+  for (let p = 0; p <= others.length; p += 1) {
+    slotLefts.push(cursor);
+    if (p < others.length) cursor += others[p].width + zoneGap;
+  }
+
+  let p: number = Math.max(0, Math.min(others.length, prevTargetIdx - lo));
+  while (p < others.length) {
+    const mid: number = (slotLefts[p] + slotLefts[p + 1]) / 2;
+    const hyst: number = Math.min(INLINE_DRAG_HYSTERESIS_PX, others[p].width * 0.2);
+    if (clampedLeft > mid + hyst) p += 1;
+    else break;
+  }
+  while (p > 0) {
+    const mid: number = (slotLefts[p - 1] + slotLefts[p]) / 2;
+    const hyst: number = Math.min(INLINE_DRAG_HYSTERESIS_PX, others[p - 1].width * 0.2);
+    if (clampedLeft < mid - hyst) p -= 1;
+    else break;
+  }
+
+  const shifts = new Map<string, number>();
+  let walk: number = zoneMinLeft;
+  for (let i = 0; i <= others.length; i += 1) {
+    if (i === p) walk += dragSlot.width + zoneGap;
+    if (i < others.length) {
+      const sibling: TabSlotBox = others[i];
+      const dx: number = Math.round((walk - sibling.left) * 100) / 100;
+      if (Math.abs(dx) >= 0.5) shifts.set(sibling.id, dx);
+      walk += sibling.width + zoneGap;
+    }
+  }
+
+  return {
+    fromIdx,
+    targetIdx: lo + p,
+    dragDx,
+    targetSlotLeft: slotLefts[p],
+    shifts,
+  };
+}
+
+export interface TabFlipPlan {
+  /** 需要水平滑移补位的标签（id -> 起始 translateX 偏移 px，动画从该值滑向 0） */
+  moves: Map<string, number>;
+  /** 本次新进入该标签栏的标签 id（单批过多或首次挂载时不播淡入） */
+  entered: string[];
+}
+
+/** 计算标签栏 DOM 变化前后的水平 FLIP 滑移与新签轻入计划（纯函数） */
+export function computeTabStripFlip(
+  prevLefts: ReadonlyMap<string, number>,
+  nextLefts: ReadonlyMap<string, number>,
+  opts?: { maxDelta?: number; maxEntered?: number; skipEnterIds?: ReadonlySet<string> },
+): TabFlipPlan {
+  const moves = new Map<string, number>();
+  if (prevLefts.size === 0) return { moves, entered: [] };
+  const maxDelta: number = opts?.maxDelta ?? 1200;
+  const maxEntered: number = opts?.maxEntered ?? 3;
+  const added: string[] = [];
+  for (const [id, nextLeft] of nextLefts) {
+    const prevLeft: number | undefined = prevLefts.get(id);
+    if (prevLeft === undefined) {
+      if (!opts?.skipEnterIds?.has(id)) added.push(id);
+      continue;
+    }
+    const dx: number = Math.round((prevLeft - nextLeft) * 100) / 100;
+    if (Math.abs(dx) >= 1 && Math.abs(dx) <= maxDelta) moves.set(id, dx);
+  }
+  return { moves, entered: added.length <= maxEntered ? added : [] };
+}
+
 /** 校验单条持久化路径在最新快照下是否仍然有效（清理失效话题/专项冷启死循环） */
 export function isWorkPathValid(
   path: string,
@@ -861,7 +983,7 @@ export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boole
  * - Option/Alt+1..9（按物理键 e.code）：切第 1..8 个标签，9 跳到最后一个
  * - Option/Alt+[ 与 ]（按物理键 BracketLeft / BracketRight）：切左右相邻标签
  * - Option/Alt+W（全平台）与 Control+W（仅 macOS，按物理键 KeyW）：关闭当前打开的工作标签（已锁定标签受保护，返回 close-locked）
- * - Cmd+Shift+T（macOS）、Ctrl+Shift+T（全平台）与 Option/Alt+Shift+T（全平台备用键，避开普通浏览器宿主拦截）：恢复最近关闭的选项卡
+ * - Cmd+Shift+T（macOS）、Ctrl+Shift+T（全平台）与 Option/Alt+Shift+T（全平台备用键，避开普通浏览器宿主拦截）：恢复最近关闭的标签
  * 输入法真实组词期间（isComposing）一律放行不拦截，中文输入法空闲态带物理键码的快捷键正常生效。
  */
 export function matchTabShortcut(
@@ -875,7 +997,7 @@ export function matchTabShortcut(
   if (inOverlay || isShortcutBlockedByIme(e)) return null;
   const code: string = e.code ?? '';
 
-  // 0. 恢复最近关闭的选项卡：macOS Cmd+Shift+T、全平台 Ctrl+Shift+T 与备用键 Option/Alt+Shift+T（与 Option/Alt+W 对称）
+  // 0. 恢复最近关闭的标签：macOS Cmd+Shift+T、全平台 Ctrl+Shift+T 与备用键 Option/Alt+Shift+T（与 Option/Alt+W 对称）
   const isReopenMod: boolean = e.shiftKey && (
     (mac && e.metaKey && !e.ctrlKey && !e.altKey)
     || (e.ctrlKey && !e.metaKey && !e.altKey)
@@ -908,7 +1030,7 @@ export function matchTabShortcut(
   }
 
   // 3. Option/Alt+W（全平台）与 Control+W（仅 macOS，非 macOS 放行给浏览器原生关标签）：
-  // 非组字态下无论焦点是否在输入框都拦截，避免在输入框里敲出 ∑；已锁定选项卡禁止关闭并返回 close-locked
+  // 非组字态下无论焦点是否在输入框都拦截，避免在输入框里敲出 ∑；已锁定标签禁止关闭并返回 close-locked
   const isAltCloseMod: boolean = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
   const isMacCtrlCloseMod: boolean = mac && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
   if (isAltCloseMod || isMacCtrlCloseMod) {
