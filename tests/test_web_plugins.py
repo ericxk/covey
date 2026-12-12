@@ -18,7 +18,7 @@ from unittest import mock
 
 from covey.app.plugins.manager import PluginManager
 from covey.app.web import web_plugins, web_sync as app_web
-from covey.core import plugin_market, plugin_ops, plugin_store
+from covey.core import plugin_logs, plugin_market, plugin_ops, plugin_store
 from covey.core.state import read_object
 from test_web_sync import WebCase
 
@@ -1335,6 +1335,230 @@ class WebPluginsEndToEndTest(WebCase):
                 release_failed_un.set()
                 self.assertEqual(self._wait_op_settled(ok_un["op_run_id"])["state"], "succeeded")
                 wp.wait_workers(5.0)
+
+
+FAKE_CARD_SECRET = "fake-card-secret-0001"
+
+
+def _nested(kind: str, levels: int, leaf: dict) -> dict:
+    """``leaf`` inside ``levels`` wrappers of ``kind`` (a container, a panel or a one-column set)."""
+    block = leaf
+    for _ in range(levels):
+        if kind == "columns":
+            block = {"type": "columns", "columns": [{"blocks": [block]}]}
+        else:
+            block = {"type": kind, "title": "层", "blocks": [block]}
+    return block
+
+
+def _leaf_of(block: dict) -> dict:
+    while block["type"] in ("container", "panel", "columns"):
+        block = block["columns"][0]["blocks"][0] if block["type"] == "columns" else block["blocks"][0]
+    return block
+
+
+class CardLayoutV96Test(unittest.TestCase):
+    """The optional layout fields of a structured card (docs/web.md 数据约定 v96): kept as the page draws them, dropped when out
+    of range or unsafe, six levels of nesting kept whole, and a card that says none of them comes out as it did before."""
+
+    def setUp(self):
+        self.redactor = plugin_logs.PluginLogRing("chat-im")
+        self.redactor.set_secrets([FAKE_CARD_SECRET])
+
+    def norm(self, raw: dict) -> dict | None:
+        return web_plugins._normalize_im_card(raw, self.redactor)
+
+    def test_the_contract_is_96(self):
+        from covey.core import web_sync
+
+        self.assertEqual(web_sync.CONTRACT_VERSION, 96)
+        self.assertEqual(web_plugins.IM_CARD_MAX_DEPTH, 6)
+
+    def test_every_layout_field_in_range_is_kept_as_the_page_draws_it(self):
+        card = self.norm({
+            "header": {"title": "服务告警", "tone": "red"},
+            "density": "Compact",
+            "header_url": "https://example.com/alarm/1",
+            "blocks": [
+                {"type": "markdown", "content": "正文", "size": "SM"},
+                {"type": "rich", "size": "xs", "blocks": [{"type": "paragraph", "spans": [
+                    {"type": "tag", "text": "T2115", "tone": "blue", "solid": True},
+                    {"type": "tag", "text": "空心", "tone": "green", "solid": False}]}]},
+                {"type": "image", "resource_key": "img_avatar", "width": 28, "height": 28.4, "fit": "cover", "radius": "full",
+                 "compact": True, "preview": False, "natural_width": 640, "natural_height": "480px"},
+                {"type": "image", "resource_key": "img_round", "radius": 0, "fit": "contain"},
+                {"type": "panel", "title": "你问", "borderless": True, "icon_position": "inline", "title_size": "xs",
+                 "title_tone": "grey", "blocks": [{"type": "markdown", "content": "问题"}]},
+                {"type": "container", "border": False, "solid": True, "padding": "tight", "radius": 24, "width": "auto",
+                 "height": 28, "url": "https://example.com/topic/T2123", "tone": "blue",
+                 "blocks": [{"type": "markdown", "content": "T2123"}]},
+                {"type": "columns", "gap": "tight", "wrap": "never", "tone": "blue", "columns": [
+                    {"width": "28px", "padding": "none", "valign": "center", "blocks": [{"type": "image", "resource_key": "img_a"}]},
+                    {"width": 7.6, "align": "right", "blocks": [{"type": "markdown", "content": "窄"}]},
+                    {"width": "auto", "padding": "normal", "blocks": [{"type": "markdown", "content": "名字"}]},
+                    {"width": "weighted", "weight": 2, "blocks": [{"type": "markdown", "content": "旧写法"}]},
+                ]},
+                {"type": "divider", "spacing": "tight"},
+                {"type": "actions", "items": [
+                    {"label": "查看", "style": "primary_text", "size": "sm", "width": "fill"},
+                    {"label": "忽略", "style": "danger_text", "size": "xs", "width": "auto"},
+                    {"label": "选择处理人", "kind": "select", "placeholder": "请选择"},
+                    {"label": "补充说明", "kind": "input", "placeholder": f"别写 {FAKE_CARD_SECRET}", "multiline": True},
+                ]},
+            ],
+        })
+        self.assertEqual(card["density"], "compact")
+        self.assertEqual(card["header_url"], "https://example.com/alarm/1")
+        md, rich, avatar, round_img, panel, box, cols, divider, actions = card["blocks"]
+        self.assertEqual(md, {"type": "markdown", "content": "正文", "size": "sm"})
+        self.assertEqual(rich["size"], "xs")
+        self.assertEqual(rich["blocks"][0]["spans"], [{"type": "tag", "text": "T2115", "tone": "blue", "solid": True},
+                                                      {"type": "tag", "text": "空心", "tone": "green"}])
+        self.assertEqual(avatar, {"type": "image", "resource_key": "img_avatar", "width": 28, "height": 28, "fit": "cover",
+                                  "radius": "full", "compact": True, "preview": False, "natural_width": 640,
+                                  "natural_height": 480})
+        self.assertEqual((round_img["radius"], round_img["fit"]), (0, "contain"))
+        self.assertEqual({k: panel[k] for k in ("borderless", "icon_position", "title_size", "title_tone")},
+                         {"borderless": True, "icon_position": "inline", "title_size": "xs", "title_tone": "grey"})
+        self.assertEqual({k: v for k, v in box.items() if k != "blocks"},
+                         {"type": "container", "tone": "blue", "border": False, "solid": True, "padding": "tight", "radius": 24,
+                          "width": "auto", "height": 28, "url": "https://example.com/topic/T2123"})
+        self.assertEqual((cols["gap"], cols["wrap"], cols["tone"]), ("tight", "never", "blue"))
+        first, second, third, fourth = cols["columns"]
+        self.assertEqual((first["width"], first["padding"], first["valign"]), (28, "none", "center"))
+        self.assertEqual((second["width"], second["align"]), (8, "right"), "7.6 px rounds to 8, the narrowest column")
+        self.assertEqual((third["width"], third["padding"]), ("auto", "normal"))
+        self.assertEqual((fourth["width"], fourth["weight"]), ("weighted", 2))
+        self.assertEqual(divider, {"type": "divider", "spacing": "tight"})
+        self.assertEqual(actions["items"], [
+            {"label": "查看", "style": "primary_text", "size": "sm", "width": "fill"},
+            {"label": "忽略", "style": "danger_text", "size": "xs", "width": "auto"},
+            {"label": "选择处理人", "kind": "select", "placeholder": "请选择"},
+            {"label": "补充说明", "kind": "input", "placeholder": "别写 ***", "multiline": True},
+        ])
+
+    def test_values_out_of_range_or_of_the_wrong_kind_are_dropped(self):
+        card = self.norm({
+            "header": {"title": "卡"},
+            "density": "dense",
+            "blocks": [
+                {"type": "markdown", "content": "a", "size": "xl"},
+                {"type": "image", "resource_key": "img_1", "width": 11, "height": 601, "fit": "stretch", "radius": 33,
+                 "compact": "yes", "preview": 0, "natural_width": 0, "natural_height": -5},
+                {"type": "image", "resource_key": "img_2", "width": True, "height": float("nan"), "radius": "half",
+                 "natural_width": float("inf"), "natural_height": 10 ** 30},
+                {"type": "panel", "title": "p", "borderless": 1, "icon_position": "top", "title_size": "huge",
+                 "title_tone": "rainbow", "blocks": [{"type": "markdown", "content": "b"}]},
+                {"type": "container", "border": "false", "padding": "loose", "radius": 25, "width": "half", "height": 15,
+                 "blocks": [{"type": "markdown", "content": "c"}]},
+                {"type": "container", "height": 121, "radius": -1, "blocks": [{"type": "markdown", "content": "d"}]},
+                {"type": "columns", "gap": "wide", "wrap": "always", "tone": "plaid", "columns": [
+                    {"width": 7.4, "padding": "big", "blocks": [{"type": "markdown", "content": "e"}]},
+                    {"width": 601, "blocks": [{"type": "markdown", "content": "f"}]},
+                    {"width": "7px", "blocks": [{"type": "markdown", "content": "g"}]},
+                    {"width": "28 pt", "blocks": [{"type": "markdown", "content": "h"}]},
+                    {"width": "fill", "blocks": [{"type": "markdown", "content": "i"}]},
+                ]},
+                {"type": "divider", "spacing": "loose"},
+                {"type": "actions", "items": [{"label": "x", "style": "ghost", "size": "lg", "width": "half",
+                                               "multiline": "true", "placeholder": "   "}]},
+            ],
+        })
+        self.assertNotIn("density", card)
+        layout_keys = {"size", "width", "height", "fit", "radius", "compact", "preview", "natural_width", "natural_height",
+                       "borderless", "icon_position", "title_size", "title_tone", "border", "solid", "padding", "url", "gap",
+                       "wrap", "spacing", "style", "multiline", "placeholder"}
+
+        def said(node: dict) -> set:
+            return set(node) & layout_keys
+
+        md, img1, img2, panel, box1, box2, cols, divider, actions = card["blocks"]
+        for block in (md, img1, img2, panel, box1, box2, divider):
+            self.assertEqual(said(block), set(), block)
+        self.assertEqual(set(cols) & {"gap", "wrap", "tone"}, set())
+        for col in cols["columns"]:
+            self.assertEqual(said(col), set(), col)
+        self.assertEqual(actions["items"], [{"label": "x"}])
+
+    def test_unsafe_links_are_dropped_and_a_header_link_needs_a_header(self):
+        for bad in ("javascript:alert(1)", "data:text/html,hi", "ftp://example.com/x", "https://exa mple.com", "//example.com",
+                    "https://example.com/a\nb", 42):
+            card = self.norm({"header": {"title": "卡"}, "header_url": bad, "blocks": [
+                {"type": "container", "url": bad, "blocks": [{"type": "markdown", "content": "a"}]}]})
+            self.assertNotIn("header_url", card, bad)
+            self.assertNotIn("url", card["blocks"][0], bad)
+        card = self.norm({"header_url": "https://example.com/a", "blocks": [{"type": "markdown", "content": "没有卡头"}]})
+        self.assertNotIn("header_url", card, "nothing to put the header's link on")
+        card = self.norm({"header": {"title": "卡", "open_url": "https://example.com/old"}, "header_url": "mailto:a@example.com",
+                          "blocks": []})
+        self.assertEqual((card["header"]["open_url"], card["header_url"]), ("https://example.com/old", "mailto:a@example.com"))
+
+    def test_five_and_six_levels_of_nesting_are_kept_whole_and_the_seventh_is_cut(self):
+        leaf = {"type": "markdown", "content": "最里面"}
+        for kind in ("container", "panel", "columns"):
+            for levels in (5, 6):
+                card = self.norm({"blocks": [_nested(kind, levels, leaf)]})
+                self.assertNotIn("truncated", card, (kind, levels))
+                self.assertEqual(_leaf_of(card["blocks"][0]), leaf, (kind, levels))
+            card = self.norm({"header": {"title": "卡"}, "blocks": [_nested(kind, 7, leaf)]})
+            self.assertIs(card["truncated"], True, kind)
+            self.assertNotIn("最里面", json.dumps(card, ensure_ascii=False), kind)
+        # Six levels of mixed wrappers, a platform's notice card: a column set in a panel in a container, twice.
+        mixed = leaf
+        for kind in ("columns", "panel", "container", "columns", "panel", "container"):
+            mixed = _nested(kind, 1, mixed)
+        card = self.norm({"blocks": [mixed]})
+        self.assertNotIn("truncated", card)
+        self.assertEqual(_leaf_of(card["blocks"][0]), leaf)
+        # A row of buttons six levels down is still a row of buttons, kept last.
+        bar = _nested("container", 6, {"type": "actions", "items": [{"label": "批准"}]})
+        card = self.norm({"blocks": [{"type": "markdown", "content": "正文"}, bar]})
+        self.assertEqual(_leaf_of(card["blocks"][-1]), {"type": "actions", "items": [{"label": "批准"}]})
+
+    def test_a_card_without_any_v96_field_comes_out_as_before(self):
+        old = {
+            "header": {"title": "审批", "subtitle": "张三提交", "tone": "orange", "tags": [{"text": "待审", "tone": "red"}],
+                       "open_url": "https://example.com/approve"},
+            "blocks": [
+                {"type": "markdown", "content": "**请假** 2 天"},
+                {"type": "rich", "blocks": [{"type": "paragraph", "spans": [{"type": "tag", "text": "P0", "tone": "orange"}]}]},
+                {"type": "note", "content": "备注"},
+                {"type": "divider"},
+                {"type": "tags", "items": [{"text": "人事"}]},
+                {"type": "fields", "items": [{"markdown": "**天数** 2", "short": True}]},
+                {"type": "columns", "columns": [
+                    {"width": 120, "weight": 2, "align": "center", "valign": "bottom", "tone": "grey",
+                     "blocks": [{"type": "image", "resource_key": "img_1", "alt": "图", "aspect_ratio": 1.5}]},
+                    {"width": "auto", "blocks": [{"type": "file", "name": "a.pdf", "size_bytes": 10}]}]},
+                {"type": "panel", "title": "详情", "expanded": True, "blocks": [
+                    {"type": "table", "table": {"columns": ["项", "值"], "rows": [["a", "1"]], "page_size": 5}}]},
+                {"type": "container", "tone": "blue", "blocks": [{"type": "unsupported", "label": "投票"}]},
+                {"type": "actions", "items": [{"label": "同意", "kind": "button", "style": "primary",
+                                               "url": "https://example.com/ok", "disabled": True}]},
+            ],
+        }
+        self.assertEqual(self.norm(old), {
+            "header": {"title": "审批", "subtitle": "张三提交", "tone": "orange", "tags": [{"text": "待审", "tone": "red"}],
+                       "open_url": "https://example.com/approve"},
+            "blocks": [
+                {"type": "markdown", "content": "**请假** 2 天"},
+                {"type": "rich", "blocks": [{"type": "paragraph", "spans": [{"type": "tag", "text": "P0", "tone": "orange"}]}]},
+                {"type": "note", "content": "备注"},
+                {"type": "divider"},
+                {"type": "tags", "items": [{"text": "人事"}]},
+                {"type": "fields", "items": [{"markdown": "**天数** 2", "short": True}]},
+                {"type": "columns", "columns": [
+                    {"blocks": [{"type": "image", "resource_key": "img_1", "alt": "图", "aspect_ratio": 1.5}], "weight": 2,
+                     "width": 120, "align": "center", "valign": "bottom", "tone": "grey"},
+                    {"blocks": [{"type": "file", "name": "a.pdf", "size_bytes": 10}], "width": "auto"}]},
+                {"type": "panel", "title": "详情", "blocks": [
+                    {"type": "table", "table": {"columns": ["项", "值"], "rows": [["a", "1"]], "page_size": 5}}],
+                 "expanded": True},
+                {"type": "container", "blocks": [{"type": "unsupported", "label": "投票"}], "tone": "blue"},
+                {"type": "actions", "items": [{"label": "同意", "kind": "button", "style": "primary",
+                                               "url": "https://example.com/ok", "disabled": True}]},
+            ],
+        })
 
 
 if __name__ == "__main__":

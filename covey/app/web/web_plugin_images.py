@@ -20,7 +20,11 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
 PICTURE_KINDS = ("image", "sticker")  # Attachments the page shows as pictures (im_media kind).
-WALK_DEPTH = 8  # A card nests its blocks a few levels (container, panel, columns): deeper is not drawn either.
+# How deep the walk goes: a thread's root message is 6 levels down a page (the list of pages, the threads, a thread, its root
+# message, its card, the card's blocks), each of the card's IM_CARD_MAX_DEPTH (6, app/web/web_plugins.py) levels of nesting
+# takes 4 more at most (a column set's columns, a column, its blocks, a block) and a rich block's picture 2: a picture the card
+# keeps is never too deep to get its id.
+WALK_DEPTH = 32
 PREWARM_PER_PAGE = 12  # Pictures of one page of messages fetched ahead, the newest first.
 PREWARM_QUEUE_MAX = 48  # Waiting pictures at most: the oldest wanted (a chat the owner has left) go first.
 PREWARM_YIELD_SECONDS = 8.0  # How long the prewarm waits for the owner's own picture fetches to end before it fetches one anyway.
@@ -119,16 +123,23 @@ def found(messages: Any) -> Found:
 
 def attach(messages: Any, pictures: dict[str, dict], avatars: dict[str, dict], emojis: dict[str, dict]) -> int:
     """Put the ids the page has on ``messages`` in place: ``image_id`` on a picture (``pictures``: resource key -> recall's answer)
-    and on an emoji, ``cover_image_id`` beside a video's ``cover_key``, ``avatar_image_id`` beside an ``avatar_key``. Returns
-    how many were put."""
+    and on an emoji, ``cover_image_id`` beside a video's ``cover_key``, ``avatar_image_id`` beside an ``avatar_key``. A card's
+    picture (an ``image`` among a card's ``blocks``) whose size the page knows gets ``natural_width`` / ``natural_height`` too
+    (docs/web.md 数据约定 v96), unless the plugin said them: the page keeps its shape while it loads, and the size the card says
+    to draw it at (``width`` / ``height``) stays as it is. Returns how many ids were put."""
     count = 0
 
     def visit(node: dict, _msg_id: str, under: str) -> None:
         nonlocal count
         picture = _picture_key(node)
         if picture and picture in pictures:
-            node["image_id"] = pictures[picture]["id"]
+            known = pictures[picture]
+            node["image_id"] = known["id"]
             count += 1
+            width, height = known.get("w") or 0, known.get("h") or 0
+            if (under == "blocks" and node.get("type") == "image" and width > 0 and height > 0
+                    and "natural_width" not in node and "natural_height" not in node):
+                node["natural_width"], node["natural_height"] = width, height
         cover = _cover_key(node, under)
         if cover and cover in pictures:
             node["cover_image_id"] = pictures[cover]["id"]

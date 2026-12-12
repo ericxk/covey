@@ -921,6 +921,21 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v96：机器人卡片的排版字段
+
+全部可选：插件不给，卡片照 v95 的样子画；值超出范围或类型不对的，Covey 把这一项去掉，当插件没说。字段名只讲卡片长什么样，不带任何平台自己的叫法，别的聊天插件也照用。插件怎么给见 [聊天插件指南 · 卡片排版字段](plugin-guides/channel-im.md#卡片排版字段数据约定-v96)。
+
+- **卡片顶层**：`density`（`compact` 紧凑、`normal`）；`header_url` 是点卡头去哪，和卡头的 `open_url`、会话的链接分开，有卡头才留。
+- **图片块 `image`**：`width`、`height` 是画多大（12 到 600 像素）；`fit`（`cover` 裁满、`contain` 完整放下）；`radius`（0 到 32 像素，或 `full` 画成圆形）；`compact`（按图宽占位，不撑满一行）；`preview`（`false` 时点了不开大图）；`natural_width`、`natural_height` 是原图大小（正整数），只用来在图加载出来之前留对形状，不顶替 `width`、`height`。网页已经有这张图时，Covey 补 `image_id` 的同时补上原图宽高；插件自己给了就不动。
+- **文字**：`markdown`、`rich` 块可带 `size`（`xs`、`sm`、`md`、`lg`）；富文本的 `tag` 片段可带 `solid: true`（实心底色、白字）。
+- **面板 `panel`**：`borderless`（不画边框和底色）、`icon_position`（展开箭头在 `left`、`right`，或 `inline` 紧跟标题文字）、`title_size`、`title_tone`。
+- **容器 `container`**：`border`（`false` 不画边框）、`solid`（实心底色、白字，做徽章用）、`padding`（`none`、`tight`、`normal`）、`radius`（0 到 24 像素）、`width`（`auto` 贴着内容、`fill` 铺满）、`height`（16 到 120 像素）、`url`（整块点了去哪）。
+- **分栏 `columns`**：列的 `width` 放宽到 8 到 600 像素（小数四舍五入，也认 `"28px"` 这种写法），仍认 `auto`、`weighted`；列的 `align`（横向 `left`、`center`、`right`）和 `valign`（竖向 `top`、`center`、`bottom`）照 v95 不变；列多 `padding`。整个分栏多 `gap`（列间距，`none`、`tight`、`normal`）、`wrap`（`never` 手机窄屏也不折成一列，`narrow` 窄屏可以折）和 `tone`（底色）。
+- **分割线 `divider`**：`spacing`（`tight` 上下不另留空、`normal`）。
+- **按钮行 `actions`**：`style` 多 `primary_text`、`danger_text`（只有文字颜色的按钮）；每项多 `size`（`xs`、`sm`、`md`）、`width`（`auto`、`fill`）、`placeholder`（下拉框和输入框里的提示字，最多 80 字）、`multiline`（多行输入框）。
+- **链接**：`header_url` 和容器的 `url` 与卡片里别的链接同一个校验，只留 http、https 和 mailto，`javascript:`、`data:` 这类整项去掉。
+- **嵌套层数**：分栏、面板、容器往里套最多 6 层（v95 是 4 层），再往里的截掉并标 `truncated`；一张卡 60 个块和 16 KiB 的上限不变。
+
 ### 数据约定 v95：聊天区的直答话题状态、代发与代答就地提示、Markdown 发送和会话资源
 
 全部可选：插件不给、不声明，Covey 不推，页面照 v94 的样子画。插件该回什么见 [聊天插件指南 · Markdown 发送、撤回时限、资源筛选与卡片版式](plugin-guides/channel-im.md#markdown-发送撤回时限资源筛选与卡片版式)。
@@ -1165,5 +1180,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v93 | 聊天会话标记、音视频、资料卡、置顶免打扰与 AI 辅助（[数据约定 v93](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助)）：`im_messages` 带 `thread_activity`、`effective_read_pos`、`at_me_pos`，消息带 `position`、语音转写、视频封面，卡片带 `doc_type`、`icon_key`、`cover_key`，表情回应名字放到 20 个，会话行可带 `last_message_in_thread`；`im_media` 多 `audio`、`media` 并回 `playable`，下载端点支持 `inline=1` 与 `Range`；新增只读 `im_link_preview`、`im_emoji_catalog`、`im_chat_info`、`im_user_profile` 与写 `im_set_pin`、`im_set_mute`；发件新增只读 `im_assist`（聊天区 AI 摘要与帮拟回复，独立车道，不留痕） |
 | v94 | 网页签（[数据约定 v94](#数据约定-v94网页签)）：`settings` 多 `browser` 条目（常驻浏览器的页面、驾驶权四态、等用户的请求、直连实时通道的端口和一次性令牌、看进度的最新一帧），网页服务端多 GET `/api/browser`；发件多 `browser_op`（看进度续约、接管、交还附言、回答请求、点击按键整段发字）。只推给报 v94 及以上的网页 |
 | v95 | 聊天区直答话题状态、代发与代答就地提示、Markdown 发送和会话资源（[数据约定 v95](#数据约定-v95聊天区的直答话题状态代发与代答就地提示markdown-发送和会话资源)）：消息带 `covey_topic`，插件会话里开的直答话题可经 `topic_fetch` 取回、只能看和停（`outside`、`OUTSIDE_TOPIC_OPS`）；代发草稿带 `target_chat_id`、`target_open_id`，代答页联系人带匹配键和拦下的建议回复 `held`；`im_send` / `im_reply` / `im_edit` 可选 `format`（`send_markdown`），`im_messages` 带撤回、编辑时限，`im_search` 可筛发送人、时间、附件类型（`search_filters`），新增只读 `im_chat_resources`（`chat_resources`）；卡片分栏 `width`、`align`、`valign`，新块 `rich`，富文本 `tone` 与 `tag`，卡片文字只按登记密钥脱敏、末尾按钮行先保住 |
+| v96 | 机器人卡片的排版字段（[数据约定 v96](#数据约定-v96机器人卡片的排版字段)）：卡片顶层 `density`、`header_url`；图片的显示尺寸、裁切、圆角、紧凑、能否开大图和原图宽高（网页已有的图由 Covey 补 `natural_width`、`natural_height`）；文字块 `size`、实心标签；面板无框与箭头位置；容器边框、实心、内边距、圆角、宽高和整块链接；分栏列宽放到 8 像素、列内边距、列间距、窄屏不折行和底色；分割线间距；按钮的文字样式、大小、铺满、提示字和多行输入；嵌套从 4 层放到 6 层。全部可选，旧插件的卡照旧画 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import mimetypes
 import os
 import re
@@ -18,7 +19,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from covey.app.card_lanes import after_ack
@@ -78,7 +79,7 @@ IM_TOPIC_TITLE_MAX_CHARS = 200
 IM_POS_MAX = 9_007_199_254_740_991
 IM_CARD_MAX_BYTES = 16 * 1024
 IM_CARD_MAX_BLOCKS = 60
-IM_CARD_MAX_DEPTH = 4
+IM_CARD_MAX_DEPTH = 6  # Blocks inside column sets, panels and containers: a platform's notice card nests five or six.
 IM_CARD_MAX_MD_CHARS = 4000
 IM_CARD_TRUNCATED_NOTE = "卡片内容较长，已折叠剩余部分，可前往原应用查看完整内容"
 IM_MEMBERS_MAX_BYTES = 64 * 1024
@@ -107,14 +108,23 @@ OUTBOUND_UPLOAD_TTL_SECONDS = 3600.0
 IM_CARD_TONES = frozenset({
     "default", "blue", "cyan", "green", "yellow", "orange", "red", "pink", "purple", "indigo", "grey",
 })
-# A column's width: ``auto`` (as wide as what it holds), ``weighted`` (its share by ``weight``) or pixels in IM_CARD_COLUMN_PX; and
-# where its contents sit across (``align``) and down (``valign``).
+# A column's width: ``auto`` (as wide as what it holds), ``weighted`` (its share by ``weight``) or pixels in IM_CARD_COLUMN_PX (a
+# platform's 28 px avatar column too); and where its contents sit across (``align``) and down (``valign``).
 IM_CARD_COLUMN_WIDTHS = frozenset({"auto", "weighted"})
-IM_CARD_COLUMN_PX = (16, 600)
+IM_CARD_COLUMN_PX = (8, 600)
 IM_CARD_ALIGNS = frozenset({"left", "center", "right"})
 IM_CARD_VALIGNS = frozenset({"top", "center", "bottom"})
 IM_CARD_ACTION_KINDS = frozenset({"button", "select", "input", "picker"})
-IM_CARD_ACTION_STYLES = frozenset({"default", "primary", "danger", "text"})
+IM_CARD_ACTION_STYLES = frozenset({"default", "primary", "danger", "text", "primary_text", "danger_text"})
+# The layout words of data contract v96 (docs/web.md 数据约定 v96), all neutral: what a card looks like, never a platform's names.
+IM_CARD_TEXT_SIZES = frozenset({"xs", "sm", "md", "lg"})
+IM_CARD_SPACINGS = frozenset({"none", "tight", "normal"})
+IM_CARD_FILLS = frozenset({"auto", "fill"})
+IM_CARD_IMAGE_PX = (12, 600)
+IM_CARD_IMAGE_RADIUS_PX = (0, 32)
+IM_CARD_BOX_RADIUS_PX = (0, 24)
+IM_CARD_BOX_HEIGHT_PX = (16, 120)
+IM_CARD_NATURAL_PX_MAX = 100_000
 IM_SUMMARY_VARIANTS = frozenset({"link", "doc", "share_chat", "share_user", "forward"})
 IM_RICH_TEXT_MARKS = frozenset({"bold", "italic", "underline", "strikethrough", "code"})
 IM_RICH_TAG = "tag"  # A rich text span that is a small coloured label inline (a platform card's text tag).
@@ -634,6 +644,92 @@ def _safe_card_url(raw: Any) -> str:
     return ""
 
 
+_CARD_PX_RE = re.compile(r"(\d{1,6}(?:\.\d{1,3})?)px")
+
+
+def _card_px(raw: Any, low: int, high: int) -> int | None:
+    """A card length in whole pixels from ``low`` to ``high``: an int, a float (rounded) or a string like ``"28px"``; None for
+    anything else, a value out of range included (the page then draws as if the plugin had not said it)."""
+    if isinstance(raw, str):
+        match = _CARD_PX_RE.fullmatch(raw.strip().lower())
+        if match is None:
+            return None
+        raw = float(match.group(1))
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or (isinstance(raw, float) and not math.isfinite(raw)):
+        return None
+    value = round(raw)
+    return value if low <= value <= high else None
+
+
+def _card_word(raw: Any, allowed: frozenset[str]) -> str | None:
+    value = raw.strip().lower() if isinstance(raw, str) else ""
+    return value if value in allowed else None
+
+
+def _card_flag(raw: Any) -> bool | None:
+    return raw if isinstance(raw, bool) else None
+
+
+def _one_of(allowed: frozenset[str]) -> Callable[[Any], str | None]:
+    return lambda raw: _card_word(raw, allowed)
+
+
+def _px_in(low: int, high: int) -> Callable[[Any], int | None]:
+    return lambda raw: _card_px(raw, low, high)
+
+
+# The optional layout fields of data contract v96 (docs/web.md 数据约定 v96) by block type: key -> the check that gives the value
+# the page draws, or None to drop it. Nothing here is required: a card from a plugin that says none of them is drawn as before.
+_CARD_LAYOUT: dict[str, dict[str, Callable[[Any], Any]]] = {
+    "markdown": {"size": _one_of(IM_CARD_TEXT_SIZES)},
+    "rich": {"size": _one_of(IM_CARD_TEXT_SIZES)},
+    "image": {
+        "width": _px_in(*IM_CARD_IMAGE_PX),
+        "height": _px_in(*IM_CARD_IMAGE_PX),
+        "fit": _one_of(frozenset({"cover", "contain"})),
+        "radius": lambda raw: _card_word(raw, frozenset({"full"})) or _card_px(raw, *IM_CARD_IMAGE_RADIUS_PX),
+        "compact": _card_flag,
+        "preview": _card_flag,
+        # The picture's own size, for its shape before it loads; never in place of ``width`` / ``height`` (the size to draw).
+        "natural_width": _px_in(1, IM_CARD_NATURAL_PX_MAX),
+        "natural_height": _px_in(1, IM_CARD_NATURAL_PX_MAX),
+    },
+    "panel": {
+        "borderless": _card_flag,
+        "icon_position": _one_of(frozenset({"left", "right", "inline"})),
+        "title_size": _one_of(IM_CARD_TEXT_SIZES),
+        "title_tone": _one_of(IM_CARD_TONES),
+    },
+    "container": {
+        "border": _card_flag,
+        "solid": _card_flag,
+        "padding": _one_of(IM_CARD_SPACINGS),
+        "radius": _px_in(*IM_CARD_BOX_RADIUS_PX),
+        "width": _one_of(IM_CARD_FILLS),
+        "height": _px_in(*IM_CARD_BOX_HEIGHT_PX),
+        "url": lambda raw: _safe_card_url(raw) or None,
+    },
+    "columns": {"gap": _one_of(IM_CARD_SPACINGS), "wrap": _one_of(frozenset({"never", "narrow"})), "tone": _one_of(IM_CARD_TONES)},
+    "divider": {"spacing": _one_of(frozenset({"tight", "normal"}))},
+}
+_CARD_COLUMN_LAYOUT: dict[str, Callable[[Any], Any]] = {"padding": _one_of(IM_CARD_SPACINGS)}
+_CARD_ACTION_LAYOUT: dict[str, Callable[[Any], Any]] = {
+    "size": _one_of(frozenset({"xs", "sm", "md"})),
+    "width": _one_of(IM_CARD_FILLS),
+    "multiline": _card_flag,
+}
+
+
+def _card_layout(raw: dict[str, Any], spec: dict[str, Callable[[Any], Any]]) -> dict[str, Any]:
+    """The fields of ``spec`` that ``raw`` says in a form the page draws; the rest are dropped."""
+    out: dict[str, Any] = {}
+    for key, check in spec.items():
+        value = check(raw.get(key))
+        if value is not None:
+            out[key] = value
+    return out
+
+
 def _clean_card_text(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int) -> tuple[str, bool]:
     if not isinstance(raw, str):
         return "", False
@@ -720,21 +816,21 @@ def _normalize_card_blocks(
             continue
         block = _normalize_one_card_block(btype, item, redactor, depth, state)
         if block is not None:
+            block.update(_card_layout(item, _CARD_LAYOUT.get(block["type"], {})))
             out.append(block)
     return out
 
 
 def _normalize_card_column(col: dict[str, Any], redactor: plugin_logs.PluginLogRing, depth: int, state: dict[str, Any]) -> dict[str, Any]:
-    """One column of a ``columns`` block: its blocks, ``weight`` (1..12), ``width`` (IM_CARD_COLUMN_WIDTHS or whole pixels in
-    IM_CARD_COLUMN_PX), ``align`` / ``valign`` and ``tone``, each kept only when it is one the page draws."""
+    """One column of a ``columns`` block: its blocks, ``weight`` (1..12), ``width`` (IM_CARD_COLUMN_WIDTHS or pixels in
+    IM_CARD_COLUMN_PX, ``_card_px``), ``align`` / ``valign``, ``tone`` and ``padding``, each kept only when it is one the page
+    draws."""
     col_out: dict[str, Any] = {"blocks": _normalize_card_blocks(col.get("blocks"), redactor, depth + 1, state)}
     weight = col.get("weight")
     if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 12:
         col_out["weight"] = int(weight) if float(weight).is_integer() else round(float(weight), 2)
-    width = col.get("width")
-    if isinstance(width, str) and width.strip().lower() in IM_CARD_COLUMN_WIDTHS:
-        col_out["width"] = width.strip().lower()
-    elif isinstance(width, int) and not isinstance(width, bool) and IM_CARD_COLUMN_PX[0] <= width <= IM_CARD_COLUMN_PX[1]:
+    width = _card_word(col.get("width"), IM_CARD_COLUMN_WIDTHS) or _card_px(col.get("width"), *IM_CARD_COLUMN_PX)
+    if width is not None:
         col_out["width"] = width
     for key, allowed in (("align", IM_CARD_ALIGNS), ("valign", IM_CARD_VALIGNS)):
         value = str(col.get(key) or "").strip().lower()
@@ -743,6 +839,7 @@ def _normalize_card_column(col: dict[str, Any], redactor: plugin_logs.PluginLogR
     tone = str(col.get("tone") or "").strip().lower()
     if tone in IM_CARD_TONES:
         col_out["tone"] = tone
+    col_out.update(_card_layout(col, _CARD_COLUMN_LAYOUT))
     return col_out
 
 
@@ -934,6 +1031,10 @@ def _normalize_one_card_block(
                 act["url"] = url
             if entry.get("disabled") is True:
                 act["disabled"] = True
+            placeholder, _ = _card_text(entry.get("placeholder"), redactor, 80)
+            if placeholder.strip():
+                act["placeholder"] = placeholder.strip()
+            act.update(_card_layout(entry, _CARD_ACTION_LAYOUT))
             actions.append(act)
         if not actions:
             return None
@@ -973,6 +1074,14 @@ def _normalize_im_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[st
             hdr["open_url"] = open_url
         if hdr["title"] or hdr.get("tags"):
             out["header"] = hdr
+    density = _card_word(raw.get("density"), frozenset({"compact", "normal"}))
+    if density:
+        out["density"] = density
+    # Where the header itself goes (v96), kept apart from the header's ``open_url`` and the chat's: a page linked the whole header
+    # to whatever URL the card had, and showed an arrow on headers that go nowhere.
+    header_url = _safe_card_url(raw.get("header_url"))
+    if header_url and "header" in out:
+        out["header_url"] = header_url
 
     state: dict[str, Any] = {"count": 0, "truncated": bool(raw.get("truncated") is True)}
     raw_blocks = raw.get("blocks") if isinstance(raw.get("blocks"), list) else []
@@ -1280,6 +1389,8 @@ def _normalize_rich_spans(raw: Any, redactor: plugin_logs.PluginLogRing, card: b
             tone = str(entry.get("tone") or "").strip().lower()
             if tone in IM_CARD_TONES:
                 span["tone"] = tone
+            if entry.get("solid") is True:
+                span["solid"] = True  # Filled with its colour, white words (a card header's tag says it the same way).
             out.append(span)
         elif stype == "at":
             name, _ = clean(entry.get("name"), redactor, 80)

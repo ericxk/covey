@@ -1388,7 +1388,7 @@ test('聊天区 v93 的 6 个动作：链接预览、表情面板、会话资料
 test('聊天区 v95：Markdown 发送、搜索筛选和会话资源的服务端入参校验和 Bridge 对称，会话资源是只读且进重读限流和去重', () => {
   const shape = (p) => SP.pluginOpShape({ plugin_id: 'demo-im', ...p }, '', '');
   const bad = (p) => 'error' in shape(p);
-  assert.equal(API.CONTRACT_VERSION, 95);
+  assert.ok(API.CONTRACT_VERSION >= 95);
 
   // format：markdown 才往下传，plain 和不带都不传；别的值不收
   const send = { action: 'im_send', client_msg_id: 'c1', chat_id: 'c_md', text: '**粗**' };

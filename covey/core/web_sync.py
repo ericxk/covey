@@ -36,7 +36,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v95: 聊天插件消息上叠加直答话题的 ``covey_topic``（状态词、能否打开），网页可取回、查看和停止
+# The data contract this Covey speaks (docs/web.md 数据约定 v96: 机器人卡片的中立排版字段，全部可选——卡片顶层 ``density`` / ``header_url``，
+# 图片的显示尺寸、裁切、圆角、紧凑、能否点开大图和原图宽高，文字块字号，面板无框与箭头位置，容器边框、实心、内边距、圆角、宽高和整块链接，
+# 分栏列宽放宽到 8 px 与列内边距、块间距、窄屏不折行和底色，分割线间距，按钮的文字样式、大小、铺满、占位文案与多行输入；卡片嵌套放到 6 层；
+# v95: 聊天插件消息上叠加直答话题的 ``covey_topic``（状态词、能否打开），网页可取回、查看和停止
 # 插件会话里开的直答话题（OUTSIDE_TOPIC_OPS）；代发草稿多 ``target_chat_id`` / ``target_open_id``，代答页联系人多匹配键和拦下的建议回复 ``held``；
 # ``im_send`` / ``im_reply`` / ``im_edit`` 可选 ``format``（能力位 ``send_markdown``），``im_messages`` 带 ``recall_window_seconds`` /
 # ``edit_window_seconds``，``im_search`` 可按发送人、时间、附件类型筛（``search_filters``），新增只读 ``im_chat_resources``（``chat_resources``）；
@@ -92,7 +95,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 95
+CONTRACT_VERSION = 96
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

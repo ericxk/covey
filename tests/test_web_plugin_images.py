@@ -6,7 +6,8 @@ import threading
 import time
 import unittest
 
-from covey.app.web import web_plugin_images as wpi
+from covey.app.web import web_plugin_images as wpi, web_plugins
+from covey.core import plugin_logs
 
 
 def page() -> list[dict]:
@@ -58,6 +59,42 @@ class FoundAndAttachTest(unittest.TestCase):
         self.assertEqual(second["card"]["blocks"][0]["blocks"][0]["image_id"], "c" * 32)
         self.assertNotIn("image_id", second["rich_blocks"][1])
         self.assertEqual(wpi.attach(messages, {}, {}, {}), 0)
+
+    def test_a_cards_picture_gets_its_own_size_beside_the_size_the_card_draws_it_at(self):
+        messages = [{"msg_id": "m1", "attachments": [{"kind": "image", "resource_key": "img_att"}],
+                     "rich_blocks": [{"type": "image", "resource_key": "img_rich", "width": 800, "height": 600}],
+                     "card": {"blocks": [
+                         {"type": "image", "resource_key": "img_avatar", "width": 28, "height": 28},
+                         {"type": "image", "resource_key": "img_said", "natural_width": 300, "natural_height": 200},
+                         {"type": "image", "resource_key": "img_unknown_size"},
+                     ]}}]
+        known = {"img_att": {"id": "a" * 32, "w": 1024, "h": 768}, "img_rich": {"id": "b" * 32, "w": 800, "h": 600},
+                 "img_avatar": {"id": "c" * 32, "w": 640, "h": 640}, "img_said": {"id": "d" * 32, "w": 900, "h": 600},
+                 "img_unknown_size": {"id": "e" * 32, "w": 0, "h": 0}}
+        self.assertEqual(wpi.attach(messages, known, {}, {}), 5)
+        avatar, said, unknown = messages[0]["card"]["blocks"]
+        self.assertEqual(avatar, {"type": "image", "resource_key": "img_avatar", "width": 28, "height": 28, "image_id": "c" * 32,
+                                  "natural_width": 640, "natural_height": 640}, "the 28 px the card says stays")
+        self.assertEqual((said["natural_width"], said["natural_height"]), (300, 200), "what the plugin said is kept")
+        self.assertNotIn("natural_width", unknown)
+        self.assertNotIn("natural_width", messages[0]["attachments"][0], "only a card's pictures")
+        self.assertNotIn("natural_width", messages[0]["rich_blocks"][0])
+
+    def test_a_picture_as_deep_as_a_card_keeps_one_gets_its_id(self):
+        redactor = plugin_logs.PluginLogRing("chat-im")
+        block = {"type": "rich", "blocks": [{"type": "image", "resource_key": "img_deep"}]}
+        for _ in range(web_plugins.IM_CARD_MAX_DEPTH):
+            block = {"type": "columns", "columns": [{"blocks": [block]}]}
+        card = web_plugins._normalize_im_card({"blocks": [block]}, redactor)
+        self.assertNotIn("truncated", card)
+        threads = [{"thread_id": "t1", "root_message": {"msg_id": "m1", "card": card}}]
+        shown = [threads]  # As WebPlugins._attach_known_images walks a page of threads.
+        self.assertEqual(wpi.found(shown).pictures, {"img_deep": ("m1", "image")})
+        self.assertEqual(wpi.attach(shown, {"img_deep": {"id": "f" * 32, "w": 64, "h": 64}}, {}, {}), 1)
+        deep = card["blocks"][0]
+        for _ in range(web_plugins.IM_CARD_MAX_DEPTH):
+            deep = deep["columns"][0]["blocks"][0]
+        self.assertEqual(deep["blocks"][0]["image_id"], "f" * 32)
 
 
 class FlightsTest(unittest.TestCase):
