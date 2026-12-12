@@ -194,12 +194,12 @@ export const ActRow = React.memo(function ActRow({
     );
   }
 
-  // 别处在等你的题：永不并组、永不折叠；显示真实发问身份（管家 / 负责人 / T 号），有来源子话题时直达前文说明
+  // 别处在等你的题：永不并组、永不折叠；显示真实发问身份（管家 / 负责人 / T 号），来源话题存在时直达前文说明
   if (item.actKind === 'question') {
     const topic: SnapshotTopic | undefined = topicMap.get(t.topic_key);
-    const qView: QuestionView | undefined = snap?.questions.find(
-      (x: QuestionView) => `q-${x.token}` === t.key || (x.state === 'open' && x.topic_key === t.topic_key),
-    );
+    const qView: QuestionView | undefined = t.key.startsWith('q-')
+      ? snap?.questions.find((x: QuestionView) => `q-${x.token}` === t.key)
+      : snap?.questions.find((x: QuestionView) => x.state === 'open' && x.topic_key === t.topic_key);
     const sp: Speaker = speaker(t, snap, butlerKey);
     const isButler: boolean = sp.kind === 'butler';
     const isLead: boolean = sp.kind === 'lead';
@@ -246,11 +246,11 @@ export const ActRow = React.memo(function ActRow({
         <span className="act-wait short">等你</span>
         <span className="act-first">问你：{stripMarkdownInline(t.body, 160)}</span>
         <span className="act-at short">{atText}</span>
-        {sourceKey ? (
+        {sourceKey && sourceTopic ? (
           <Link
             className="act-src short"
             to={`/topics/${encodeURIComponent(sourceKey)}`}
-            title={sourceTopic?.title ? `查看 ${sourceTopic.title}` : '查看来源话题说明'}
+            title={sourceTopic.title ? `查看 ${sourceTopic.title}` : '查看来源话题说明'}
             data-testid="act-question-source"
           >
             {sourceLabel}

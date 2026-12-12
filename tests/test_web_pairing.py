@@ -178,6 +178,12 @@ class WebQuestionContextAndSourceTest(unittest.TestCase):
         # 没有来源或指向自身时不附带空字段
         plain = web_pairing.question(row, lead_topic, 5, project="proj1", number=0, records=[{"job_id": 16010}])
         self.assertNotIn("source_topic_key", plain)
+        # 问题记录本身没有 source_topic_key 写入方，不走无依据直接字段回退
+        unwritten_row = {**row, "source_topic_key": src_topic}
+        self.assertNotIn("source_topic_key", web_pairing.question(unwritten_row, lead_topic, 5, project="proj1", number=0, records=[]))
+        # 已关闭的问题不附带 source_topic_key，避免 push_question 与全量采集之间 rev 抖动
+        answered_row = {**row, "status": "answered", "answers": {"q1": {"answers": ["好"]}}}
+        self.assertNotIn("source_topic_key", web_pairing.question(answered_row, lead_topic, 5, project="proj1", number=0, records=records))
         self_ref = web_pairing.question(
             row,
             lead_topic,

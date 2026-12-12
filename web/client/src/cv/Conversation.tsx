@@ -1,6 +1,6 @@
 import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
+import { usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
@@ -927,12 +927,12 @@ export const Conversation: React.FC<{
   const stableQuote = useCallback((t: RoomTurn): void => actRef.current.quoteOf(t), []);
   const stablePutQuote = useCallback((q: QuoteRef): void => actRef.current.putQuote(q), []);
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
+  const stableScrollToQuestion = useCallback((): void => {
+    toQuestion(paneRoot.current);
+  }, [paneRoot]);
   const stableAnswerHere = useCallback((): void => {
     setQuestionExpandSignal((n: number) => n + 1);
-    window.requestAnimationFrame(() => {
-      scrollPaneToQuestion(paneRoot.current);
-    });
-  }, [paneRoot]);
+  }, []);
   const stableClearComposer = useCallback((): void => input.current?.clear(), []);
   const locationKeyRef = useRef<string>(location.key);
   locationKeyRef.current = location.key;
@@ -947,6 +947,7 @@ export const Conversation: React.FC<{
       key: srcKey,
       number: t?.number && t.number > 0 ? t.number : null,
       title: t?.title ?? '',
+      canOpen: Boolean(t),
     };
   }, [asking?.source_topic_key, topicKey, topicMap]);
   const questionSourceTurn = useMemo(() => {
@@ -1557,7 +1558,7 @@ export const Conversation: React.FC<{
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} />
+              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
@@ -1595,10 +1596,7 @@ export const Conversation: React.FC<{
           <button
             type="button"
             className="ask-jump"
-            onClick={() => {
-              setQuestionExpandSignal((n: number) => n + 1);
-              window.requestAnimationFrame(() => toQuestion(paneRoot.current));
-            }}
+            onClick={stableAnswerHere}
             data-testid="lead-ask-jump"
           >
             <Dot tone="waiting" />

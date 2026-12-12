@@ -373,3 +373,117 @@ test('负责人页：当前待答问题关联的来源子话题详细说明卡�
   assert.deepEqual(rows[3].questionContextFor, ['q-sub-2']);
   assert.equal(rows[3].group.agent.key, `${T4}:2`);
 });
+
+test('防刷屏收紧：全部动态 6 道待答题、管家转派、协作协助方与 20 小时前旧交回绝不拆碎期间动态', () => {
+  const L3 = 'lead3';
+  const X1 = 'topicX1';
+  const X2 = 'topicX2';
+  const X3 = 'topicX3';
+  const X4 = 'topicX4';
+  const richSnap = {
+    butler_key: B,
+    projects: [
+      ...snap.projects,
+      { key: 'p3', title: '存储优化', lead_topic_key: L3, status: '在做', started_at: 100, updated_at: 500 },
+    ],
+    topics: [
+      ...snap.topics,
+      { key: X1, number: 1501, title: '日志抽检', kind: 'topic', project_key: 'p2', state: '做完', updated_at: 300 },
+      { key: X2, number: 1502, title: '汇总协作', kind: 'topic', project_key: 'p2', state: '做完', updated_at: 300 },
+      { key: X3, number: 1503, title: '协助核对', kind: 'topic', project_key: 'p3', state: '做完', updated_at: 300 },
+      { key: X4, number: 1504, title: '指标回归', kind: 'topic', project_key: 'p3', state: '做完', updated_at: 300 },
+    ],
+    questions: [
+      { token: 'q1', topic_key: L1, project_key: 'p1', source_topic_key: T1, turn_key: null, state: 'open', answer: null, asked_at: BASE + 300, questions: [{ id: 'a', question: 'Q1？', options: [] }] },
+      { token: 'q2', topic_key: T2, project_key: 'p1', turn_key: null, state: 'open', answer: null, asked_at: BASE + 310, questions: [{ id: 'a', question: 'Q2？', options: [] }] },
+      { token: 'q3', topic_key: L2, project_key: 'p2', source_topic_key: X1, turn_key: null, state: 'open', answer: null, asked_at: BASE + 320, questions: [{ id: 'a', question: 'Q3？', options: [] }] },
+      { token: 'q4', topic_key: X2, project_key: 'p2', turn_key: null, state: 'open', answer: null, asked_at: BASE + 330, questions: [{ id: 'a', question: 'Q4？', options: [] }] },
+      { token: 'q5', topic_key: L3, project_key: 'p3', source_topic_key: X3, turn_key: null, state: 'open', answer: null, asked_at: BASE + 340, questions: [{ id: 'a', question: 'Q5？', options: [] }] },
+      { token: 'q6', topic_key: X4, project_key: 'p3', turn_key: null, state: 'open', answer: null, asked_at: BASE + 350, questions: [{ id: 'a', question: 'Q6？', options: [] }] },
+    ],
+  };
+
+  // 1. 全部动态页：6 道跨专项待答题 + 管家转派 X1 + 多人协作 @X2/@X3，全部常规子话题交回仍收进动态组不刷屏
+  const activityRaw = [
+    // 管家原话带 handed targets=[X1]（经管家转派，不是用户直接 @X1）
+    mk(B, 1, 'owner', 10, { body: '帮我查下日志', targets: [X1], route: '→ 管家 → T1501' }),
+    mk(B, 2, 'agent', 15, { body: '已转给 T1501。' }),
+    // 多人协作发件行（@X2 汇总、@X3 协助）：不是单点直达追问
+    mk(X2, 1, 'owner', 20, { synth: 'sent', ref: X2, answer_key: '', targets: [X2, X3], routeView: { to: [], integrator: X2, helpers: [X3] }, body: '一起核对口径' }),
+    // 8 条子话题交回（其中 6 条对应 6 道 open 题或管家转派/协作）
+    mk(T1, 2, 'agent', 100, { relayed_at: BASE + 100, body: 'T1 说明' }),
+    mk(T2, 2, 'agent', 110, { relayed_at: BASE + 110, body: 'T2 说明' }),
+    mk(T3, 2, 'agent', 120, { relayed_at: BASE + 120, body: 'T3 交回' }),
+    mk(T4, 2, 'agent', 130, { relayed_at: BASE + 130, body: 'T4 交回' }),
+    mk(X1, 2, 'agent', 140, { relayed_at: BASE + 140, body: 'X1 常规交回' }),
+    mk(X2, 2, 'agent', 150, { relayed_at: BASE + 150, body: 'X2 交回' }),
+    mk(X3, 2, 'agent', 160, { relayed_at: BASE + 160, body: 'X3 协作常规交回' }),
+    mk(X4, 2, 'agent', 170, { relayed_at: BASE + 170, body: 'X4 说明' }),
+  ];
+  const actRows = F.buildFeedRows(C.groupTurns(activityRaw), {
+    mode: 'chat',
+    room: { scope: 'activity' },
+    topicKey: B,
+    butlerKey: B,
+    snap: richSnap,
+  });
+  const promotedSubtopicDialogs = actRows.filter((r) => r.kind === 'dialog' && r.group.agent && r.group.agent.topic_key !== B);
+  assert.equal(promotedSubtopicDialogs.length, 0, '全部动态页不得因跨专项待答题、管家转派或多人协作把常规交回提成对话块');
+  const relayCluster = actRows.find((r) => r.kind === 'cluster');
+  assert.ok(relayCluster && relayCluster.items.length === 8, '8 条常规子话题交回应完整并入同一动态组');
+
+  // 2. 管家大厅：管家转派 X1（6 小时后交回）与协作协助方 X3（2 小时后交回）照常并进动态组
+  const butlerRaw = [
+    mk(B, 1, 'owner', 10, { body: '帮我看下', targets: [X1] }),
+    mk(B, 2, 'agent', 15, { body: '已转派' }),
+    mk(X2, 1, 'owner', 20, { synth: 'sent', ref: X2, answer_key: '', targets: [X2, X3], routeView: { to: [], integrator: X2, helpers: [X3] }, body: '协作看下' }),
+    mk(T3, 2, 'agent', 7220, { relayed_at: BASE + 7220, body: '常规交回' }),
+    mk(X3, 2, 'agent', 7250, { relayed_at: BASE + 7250, body: 'X3 两小时后常规交回' }),
+    mk(X1, 2, 'agent', 21610, { relayed_at: BASE + 21610, body: 'X1 六小时后常规交回' }),
+  ];
+  const butlerRows = F.buildFeedRows(C.groupTurns(butlerRaw), {
+    mode: 'chat',
+    room: { scope: 'butler' },
+    topicKey: B,
+    butlerKey: B,
+    snap: richSnap,
+  });
+  const butlerCluster = butlerRows.find((r) => r.kind === 'cluster');
+  assert.ok(butlerCluster && butlerCluster.items.length === 3, '管家转派与协作协助方交回必须保留在动态组里');
+
+  // 3. 负责人页：来源子话题唯一一条交回在发问前 20 小时 -> 超出 2 小时贴近窗，不得误提为前文说明卡；
+  //    用户单点 @T2 追问后首条即时回复提为 dialog，第二条后续常规交回及超时 5 小时后的交回不提
+  const oldAskAt = BASE + 20 * 3600;
+  const staleSnap = {
+    ...snap,
+    questions: [
+      { token: 'q-stale', topic_key: L1, project_key: 'p1', source_topic_key: T1, turn_key: null, state: 'open', answer: null, asked_at: oldAskAt, questions: [{ id: 'a', question: '旧来源题？', options: [] }] },
+    ],
+  };
+  const staleRaw = [
+    // T1 在 20 小时前的旧交回 + 一条常规调度 -> 同天并入动态组，不得标成前文说明卡
+    mk(T1, 1, 'agent', 100, { relayed_at: BASE + 100, body: '20 小时前的旧交回' }),
+    mk(L1, 1, 'event', 120, { event: 'wake', wake: { why: '巡检', text: '旧巡检' } }),
+    // 20 小时后发起问题
+    mk(L1, 2, 'event', 20 * 3600, { synth: 'question', key: 'q-q-stale', ref: L1, body: '旧来源题？' }),
+    // 直接 @T2 后首条即时回复提升，后续第二条交回回归动作行
+    mk(T2, 1, 'owner', 20 * 3600 + 60, { synth: 'sent', ref: T2, answer_key: '', targets: [T2], routeView: { to: [T2] }, body: '看下这里' }),
+    mk(T2, 2, 'agent', 20 * 3600 + 120, { relayed_at: BASE + 20 * 3600 + 120, body: '直接回你的第一条' }),
+    mk(T2, 3, 'agent', 20 * 3600 + 300, { relayed_at: BASE + 20 * 3600 + 300, body: '后续常规交回' }),
+    mk(L1, 3, 'event', 20 * 3600 + 320, { event: 'wake', wake: { why: '巡检', text: '后续巡检' } }),
+    // 直接 @T3 后 5 小时才交回（超出 2 小时窗）：不提升
+    mk(T3, 1, 'owner', 20 * 3600 + 400, { synth: 'sent', ref: T3, answer_key: '', targets: [T3], routeView: { to: [T3] }, body: '顺便查一下' }),
+    mk(T3, 2, 'agent', 25 * 3600 + 500, { relayed_at: BASE + 25 * 3600 + 500, body: '5 小时后的交回' }),
+  ];
+  const staleRows = F.buildFeedRows(C.groupTurns(staleRaw), {
+    mode: 'chat',
+    room: { scope: 'lead', lead: { key: L1, project: 'p1' } },
+    topicKey: L1,
+    butlerKey: B,
+    snap: staleSnap,
+  });
+  assert.equal(staleRows.some((r) => r.kind === 'dialog' && r.questionContextFor?.includes('q-stale')), false, '20 小时前的旧交回不得标为前文说明卡');
+  assert.equal(staleRows.some((r) => r.kind === 'dialog' && r.group.agent?.key === `${T2}:2`), true, '单点 @ 追问后首条即时回复仍直出');
+  assert.equal(staleRows.some((r) => r.kind === 'dialog' && r.group.agent?.key === `${T2}:3`), false, '同一子话题的第二条后续常规交回不重复提升');
+  assert.equal(staleRows.some((r) => r.kind === 'dialog' && r.group.agent?.key === `${T3}:2`), false, '超出 2 小时直接回复窗口的交回不提升');
+});

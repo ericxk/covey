@@ -201,7 +201,7 @@
 
   .cv .act-src {
     color: var(--ui-ink-2);
-    background: var(--ui-inset);
+    background: transparent;
   }
 
   .cv .act-go {

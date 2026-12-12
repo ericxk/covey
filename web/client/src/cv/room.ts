@@ -448,6 +448,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
     if (q.state !== 'open' || !q.questions.length) continue;
     const t: SnapshotTopic | undefined = topics.get(q.topic_key);
     if (!t && !leads.has(q.topic_key) && q.topic_key !== butler) continue;
+    if (!t && !q.asked_at) continue;
     const head: string = q.questions[0].question || q.questions[0].header || '';
     const more: string = q.questions.length > 1 ? `（共 ${q.questions.length} 题）` : '';
     const row: RoomTurn = synth(`q-${q.token}`, q.topic_key, q.asked_at ?? t?.updated_at ?? 0, 'question', `${head}${more}`);

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText } from 'lucide-react';
 import { toast } from 'sonner';
@@ -332,6 +332,8 @@ export interface QuestionSourceTopic {
   key: string;
   number: number | null;
   title: string;
+  /** 来源话题仍在当前快照里、点击可跳入话题页；已删除或未加载时不出死链 */
+  canOpen: boolean;
 }
 
 /** 暂不处理的时刻，后面带一个空格接正文；不是今天的带月-日 */
@@ -361,7 +363,8 @@ export const QuestionPanel: React.FC<{
   sourceTopic?: QuestionSourceTopic | null;
   onJumpToSource?: (() => void) | null;
   expandSignal?: number;
-}> = ({ form, text, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0 }) => {
+  onExpanded?: () => void;
+}> = ({ form, text, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => {
   const holdMut = useSendOutbox();
   const [folded, setFolded] = useState<boolean>(false);
   const [peekToken, setPeekToken] = useState<string>('');
@@ -370,20 +373,37 @@ export const QuestionPanel: React.FC<{
   const [stepState, setStepState] = useState<{ token: string; index: number; showAll: boolean }>({ token: '', index: 0, showAll: false });
   const [ctxOpen, setCtxOpen] = useState<Record<string, boolean>>({});
   const lastExpandRef = useRef<number>(expandSignal);
+  const pendingScrollRef = useRef<number>(0);
+  const onExpandedRef = useRef<(() => void) | undefined>(onExpanded);
+  onExpandedRef.current = onExpanded;
   const advanceTimerRef = useRef<number | null>(null);
   useEffect(() => () => {
     if (advanceTimerRef.current !== null) window.clearTimeout(advanceTimerRef.current);
   }, []);
-  useEffect(() => {
-    if (expandSignal <= lastExpandRef.current) return;
-    lastExpandRef.current = expandSignal;
-    setFolded(false);
-    setPeekToken('');
-  }, [expandSignal]);
   const question: QuestionView | null = form.question;
   const hasAutoTimer: boolean = question?.state === 'open' && typeof question.auto_advance_at === 'number';
   const now: number = useTick(hasAutoTimer ? 15000 : 0);
   const activeToken: string = question?.token ?? '';
+  const peekOpen: boolean = Boolean(activeToken && peekToken === activeToken);
+  const optimisticFold: boolean = Boolean(question?.state === 'open' && !readonly && form.locked && !peekOpen);
+  useLayoutEffect(() => {
+    if (expandSignal <= lastExpandRef.current) return;
+    lastExpandRef.current = expandSignal;
+    if (folded || optimisticFold) {
+      // 收起态先同步触发展开，等展开后的完整卡片提交进 DOM 再滚位，避免按 44px 收起按钮误算落点
+      pendingScrollRef.current = expandSignal;
+      if (folded) setFolded(false);
+      if (optimisticFold && activeToken) setPeekToken(activeToken);
+      return;
+    }
+    pendingScrollRef.current = 0;
+    onExpandedRef.current?.();
+  }, [expandSignal, folded, optimisticFold, activeToken]);
+  useLayoutEffect(() => {
+    if (pendingScrollRef.current === 0 || folded || optimisticFold) return;
+    pendingScrollRef.current = 0;
+    onExpandedRef.current?.();
+  }, [folded, optimisticFold, expandSignal]);
   const totalQ: number = question?.questions.length ?? 0;
   const multiQ: boolean = totalQ > 1;
   const rawStep: number = stepState.token === activeToken ? stepState.index : 0;
@@ -405,9 +425,7 @@ export const QuestionPanel: React.FC<{
   const auto = questionAutoAdvance(question, now, heldHere);
   const locked: boolean = form.locked || readonly;
   const can: boolean = form.complete(text) && !locked;
-  const peekOpen: boolean = peekToken === question.token;
   // 提交回答 / 不处理 / 停止后先乐观收起题面，避免大卡片一直锁在眼前；回执拒绝时 form.locked 自动解开并重展开原题
-  const optimisticFold: boolean = !readonly && form.locked && !peekOpen;
   if (optimisticFold) {
     const foldHead: string = form.act === 'aside'
       ? '已暂不处理'
@@ -607,25 +625,29 @@ export const QuestionPanel: React.FC<{
             说明来自 <b>{sourceTopic.number ? `T${sourceTopic.number}` : '来源话题'}</b>
             {sourceTopic.title ? ` · ${sourceTopic.title}` : ''}
           </span>
-          <div className="q-src-acts">
-            {onJumpToSource ? (
-              <button
-                type="button"
-                className="q-src-btn short"
-                data-testid="question-source-jump"
-                onClick={onJumpToSource}
-              >
-                看上方说明
-              </button>
-            ) : null}
-            <Link
-              className="q-src-link short"
-              to={`/topics/${encodeURIComponent(sourceTopic.key)}`}
-              data-testid="question-source-link"
-            >
-              打开话题 ›
-            </Link>
-          </div>
+          {onJumpToSource || sourceTopic.canOpen ? (
+            <div className="q-src-acts">
+              {onJumpToSource ? (
+                <button
+                  type="button"
+                  className="q-src-btn short"
+                  data-testid="question-source-jump"
+                  onClick={onJumpToSource}
+                >
+                  看上方说明
+                </button>
+              ) : null}
+              {sourceTopic.canOpen ? (
+                <Link
+                  className="q-src-link short"
+                  to={`/topics/${encodeURIComponent(sourceTopic.key)}`}
+                  data-testid="question-source-link"
+                >
+                  打开话题 ›
+                </Link>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {multiQ && !showAll ? (

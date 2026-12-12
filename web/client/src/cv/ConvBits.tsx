@@ -223,7 +223,8 @@ export const QuestionSlot: React.FC<{
   sourceTopic?: QuestionSourceTopic | null;
   onJumpToSource?: (() => void) | null;
   expandSignal?: number;
-}> = ({ topicKey, form, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0 }) => {
+  onExpanded?: () => void;
+}> = ({ topicKey, form, onWrite, onSubmitted, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => {
   const text: string = useDraft(topicKey);
   return (
     <QuestionPanel
@@ -236,6 +237,7 @@ export const QuestionSlot: React.FC<{
       sourceTopic={sourceTopic}
       onJumpToSource={onJumpToSource}
       expandSignal={expandSignal}
+      onExpanded={onExpanded}
     />
   );
 };

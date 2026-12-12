@@ -432,26 +432,19 @@ def web_question_context(each) -> str:
 
 
 def _question_source_topic(row, topic, records=()) -> str:
-    """Member topic key whose handoff/reply prompted this lead question, if recorded on the question or asking job."""
-    direct = str(row.get("source_topic_key") or "").strip()
-    if direct and direct != topic:
-        return direct
-    qid = str(row.get("job_id") or "").strip()
-    qkey = str(row.get("job_key") or "").strip()
+    """Member topic key whose handoff prompted this question, from the asking job's ``handoff_ref``."""
+    qid = str(row.get("job_id") or "")
+    qkey = str(row.get("job_key") or "")
     if not (qid or qkey):
         return ""
-    for rec in records or ():
-        if not isinstance(rec, dict):
-            continue
+    for rec in records:
         if (qid and str(rec.get("job_id") or "") == qid) or (qkey and str(rec.get("key") or "") == qkey):
             href = rec.get("handoff_ref")
-            if isinstance(href, dict):
-                frm = str(href.get("from_room") or "").strip()
-                if frm.startswith("topic:"):
-                    src = frm[6:].strip()
-                    if src and src != topic:
-                        return src
-            break
+            frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
+            if frm.startswith("topic:"):
+                src = frm[6:].strip()
+                return src if src and src != topic else ""
+            return ""
     return ""
 
 
@@ -477,7 +470,7 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
     closed_at, closed_by = closed(row, state, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state == "open" else None
-    source_topic = _question_source_topic(row, topic, records)
+    source_topic = _question_source_topic(row, topic, records) if state == "open" else ""
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
             "state": state, "answer": said, "asked_at": moment(row.get("created_at")),
             "answered_at": closed_at if state == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,

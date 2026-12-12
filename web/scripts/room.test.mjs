@@ -585,11 +585,23 @@ test('问题横条发问身份识别与来源直达：负责人不再退回通�
   const cvDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const actSrc = readFileSync(join(cvDir, 'ActRow.tsx'), 'utf8');
   assert.match(actSrc, /const sp: Speaker = speaker\(t, snap, butlerKey\);/u, '问题横条统一走 speaker() 识别真实身份');
+  assert.match(actSrc, /t\.key\.startsWith\('q-'\)[\s\S]*?`q-\$\{x\.token\}` === t\.key/u, '同话题多道待答题时按当前横条 token 精确匹配来源，不误命中另一道题');
+  assert.match(actSrc, /sourceKey && sourceTopic \?/u, '来源话题不在当前快照里时不渲染死链');
   assert.match(actSrc, /data-testid="act-question-source"/u, '问题横条带来源子话题说明直达入口');
   assert.match(actSrc, /\/projects\/\$\{encodeURIComponent\(proj\.key\)\}\/chat/u, '非本房负责人问题横条直达专项负责人对话');
+
+  // 快照里没有话题记录且 asked_at 为空的负责人问题不合成 room_at=0 排到时间线最顶
+  const orphanLeadSnap = {
+    ...snap,
+    questions: [
+      { token: 'q-zero', topic_key: L, turn_key: null, state: 'open', answer: null, asked_at: null, questions: [{ id: 'a', question: '缺时间？', options: [] }] },
+    ],
+  };
+  const orphanRows = R.buildRoom({ turns: [turn(B, 1, 'owner', 200)], outbox: [], snap: orphanLeadSnap, butler: B });
+  assert.equal(orphanRows.some((r) => r.key === 'q-q-zero'), false, '无 topic 记录且无 asked_at 的问题不合成 0 时刻横条');
 });
 
-test('问题卡满宽对齐、完整背景折展与 SlideSwap 静止态不裁切守卫', () => {
+test('问题卡满宽对齐、完整背景折展、SlideSwap 不裁切与收起态展开后滚位守卫', () => {
   // 220 字常规背景直接完整输出，不带省略号
   const normal = '实测四档总耗时 6.5 小时。'.repeat(16);
   const normalRes = splitQuestionContext(normal);
@@ -616,4 +628,13 @@ test('问题卡满宽对齐、完整背景折展与 SlideSwap 静止态不裁切
   const uiCss = readFileSync(join(clientSrc, 'components', 'ui', 'ui.css'), 'utf8');
   assert.match(uiCss, /\.ui-slide\s*\{[^}]*overflow:\s*visible;/u, 'SlideSwap 静止态放开 overflow 避免裁切');
   assert.match(uiCss, /\.ui-slide\[data-animating="1"\]\s*\{[^}]*overflow:\s*hidden;/u);
+
+  // 收起态点「去回答 ›」必须等 QuestionPanel 展开完成布局提交后再滚位；来源话题不在快照时不出死链
+  const qSrc = readFileSync(join(clientSrc, 'cv', 'Question.tsx'), 'utf8');
+  assert.match(qSrc, /useLayoutEffect\(\(\) => \{[\s\S]*?pendingScrollRef\.current === 0 \|\| folded \|\| optimisticFold[\s\S]*?onExpandedRef\.current\?\.\(\)/u, 'QuestionPanel 在展开态提交后的 useLayoutEffect 里触发滚位');
+  assert.match(qSrc, /sourceTopic\.canOpen \? \(/u, '来源话题不在当前快照时不渲染打开话题死链');
+  const convSrc = readFileSync(join(clientSrc, 'cv', 'Conversation.tsx'), 'utf8');
+  assert.match(convSrc, /onExpanded=\{stableScrollToQuestion\}/u, 'Conversation 通过 onExpanded 在展开布局完成后再滚动');
+  assert.doesNotMatch(convSrc, /requestAnimationFrame\(\(\) => \{\s*scrollPaneToQuestion/u, '不得在展开前用 rAF 抢先按收起高度滚动');
+  assert.doesNotMatch(convSrc, /requestAnimationFrame\(\(\) => toQuestion/u, '顶部等你条也不得在展开前抢先滚动');
 });
