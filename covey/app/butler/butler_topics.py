@@ -63,8 +63,9 @@ from covey.core.attachments import attachment_block
 from covey.core.card_sequence import file_card, reserve
 from covey.core.jobs import find_job_record, topic_job_records
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.locks import LOCK, topic_lock
-from covey.core.butler_opened import by_token, done, once_a_turn, record_path, request_token, save
+from covey.core.locks import LOCK, resource_lock, topic_lock
+from covey.core.butler_opened import (CALLS, StartSignature, by_token, done, find_duplicate_start, once_a_turn,
+                                      payload_signature, prompt_head, record_path, request_token, same_task, save)
 from covey.core.butler import is_butler_topic, is_lead
 from covey.core.state import read_object, write_json
 from covey.core.history_storage import append_history, maybe_save_full_text
@@ -1130,6 +1131,88 @@ def rest_of(args, *texts) -> dict:
     return {key: value for key, value in args.items() if key not in texts}
 
 
+def _live_project_topics(state_dir, project_id: str, chat: str) -> dict[str, tuple[str, str]]:
+    """``{topic_id: (title, prompt)}`` for member topics of ``project_id`` currently queued or running."""
+    state = Path(state_dir)
+    proj = projects.read_record(state, project_id) or {}
+    live: dict[str, tuple[str, str]] = {}
+    for tid in proj.get("threads") or ():
+        if not isinstance(tid, str) or not tid:
+            continue
+        jobs = topic_job_records(state, tid, chat_id=chat, readonly=True)
+        active = next((row for row in reversed(jobs) if row.get("status") in RUNNING), None)
+        if active is None:
+            continue
+        handoff = active.get("handoff")
+        raw_task = handoff.get("task_text") if isinstance(handoff, dict) else ""
+        if not isinstance(raw_task, str) or not raw_task.strip():
+            raw_task = active.get("user_text")
+        task_text = raw_task.strip() if isinstance(raw_task, str) else ""
+        live[tid] = (topic_title(state, tid), task_text)
+    return live
+
+
+def _duplicate_start_answer(env, sig: StartSignature, request, lead, chat: str) -> dict | None:
+    """Return a deduplicated answer when the same task on the same resolved ``(harness, model)`` was already opened
+    (or is in-flight) in this turn's retry chain or among this project's active member topics; None otherwise."""
+    state = Path(env.state_dir)
+    chain = _retry_chain(state, getattr(request, "job_key", ""))
+    job_keys = {key for key, _ in chain if key}
+    if getattr(request, "job_key", ""):
+        job_keys.add(str(request.job_key))
+    project_id = lead[0] if lead is not None else ""
+    live_map = _live_project_topics(state, project_id, chat) if project_id else {}
+    hit = find_duplicate_start(
+        state,
+        sig,
+        job_keys=job_keys,
+        exclude_token=request_token(request),
+        project_id=project_id,
+        live_topics=set(live_map),
+    )
+    model_name = sig.model or sig.harness or "同一模型"
+    if hit is not None:
+        if hit.busy:
+            return reply(
+                False,
+                f"相同模型（{model_name}）正在为同一件事「{hit.title or sig.title}」开话题，没有再开重复话题；等它的结果，不要再调。",
+                repeated=True,
+            )
+        saved_answer = by_token(state, hit.token).get("answer")
+        answer = saved_answer if isinstance(saved_answer, dict) else {"ok": True, "data": {}}
+        existing_data = answer.get("data") if isinstance(answer.get("data"), dict) else {}
+        label = hit.label or str(existing_data.get("label") or "")
+        existing_title = hit.title or sig.title
+        named = f"{label}「{existing_title}」" if label else f"「{existing_title}」"
+        scope_text = "本专项" if project_id else "这一轮"
+        return {
+            **answer,
+            "text": (
+                f"{scope_text}已经用相同模型（{model_name}）为同一件事开了 {named}，没有再开重复话题。"
+                "直接跟进这个话题即可；如果用户明确要求换不同模型独立对比，请按依据指定不同模型。"
+            ),
+            "data": {**existing_data, "repeated": True},
+        }
+    for tid, (member_title, member_prompt) in live_map.items():
+        meta = load_topic(state, tid)
+        if str(meta.get("harness_id") or "") != sig.harness or str(meta.get("model") or "") != sig.model:
+            continue
+        if not member_prompt or not same_task(sig.title, sig.prompt, member_title, member_prompt):
+            continue
+        label = topic_label(state, tid) or tid[:8]
+        named = f"{label}「{member_title or sig.title}」"
+        return reply(
+            True,
+            f"本专项已有相同模型（{model_name}）正在做同一件事的话题 {named}，没有再开重复话题。"
+            "直接跟进这个话题即可；如果用户明确要求换不同模型独立对比，请按依据指定不同模型。",
+            topic_id=tid,
+            label=label,
+            started=True,
+            repeated=True,
+        )
+    return None
+
+
 def _start(env, request, chat, args, title, prompt, why):
     """topic_start's work once its arguments are checked and no same call came first: its plan, then ``_open``."""
     path = record_path(env.state_dir, request)
@@ -1150,13 +1233,42 @@ def _start(env, request, chat, args, title, prompt, why):
             plan["basis"] = shown
         # Every new topic starts at once (a plan saved by an older release before a restart keeps its own ``start``).
         plan["start"] = plan["run_mode"] == "direct" and not plan.get("worktree_wanted")
-        # No read-only first turn (T956): the butler's and a lead's ``readonly`` was a model's guess that held nothing back
-        # the owner's words and the rules did not, and stopped work he asked for (T950). A plan an older release saved with
+        # No read-only first turn: the butler's and a lead's ``readonly`` was a model's guess that held nothing back
+        # the owner's words and the rules did not, and stopped work he asked for. A plan an older release saved with
         # ``read_only`` is opened as any other.
-        record = {"request": request.id, "job_key": request.job_key, "chat_id": chat, "title": title,
-                  "why": why, "plan": plan, "at": time.time(), "sequence": 0, **said_by(lead)}
-        save(path, record)
-    return _open(env, request, path, record, chat, prompt, args)
+        chain = _retry_chain(env.state_dir, getattr(request, "job_key", ""))
+        root_key = chain[0][0] if chain else str(getattr(request, "job_key", "") or request_token(request))
+        scope = f"project-{lead[0]}" if lead is not None else f"turn-{root_key}"
+        scope_lock = Path(env.state_dir) / CALLS / f"start-scope-{scope}.lock"
+        sig = StartSignature(
+            harness=str(plan.get("harness") or ""),
+            model=str(plan.get("model") or ""),
+            title=title,
+            prompt=prompt,
+            payload_sig=payload_signature(args, plan),
+        )
+        # Serialize same-model duplicate detection and in-flight claim without holding any lock across Feishu calls.
+        with resource_lock("record", scope_lock):
+            duplicate = _duplicate_start_answer(env, sig, request, lead, chat)
+            if duplicate is not None:
+                return duplicate
+            record = {
+                "request": request.id, "job_key": request.job_key, "chat_id": chat, "title": title,
+                "why": why, "plan": plan, "at": time.time(), "sequence": 0,
+                "prompt_head": prompt_head(prompt), "payload_sig": sig.payload_sig, "in_flight": True,
+                **({"project_id": lead[0]} if lead is not None else {}),
+                **said_by(lead),
+            }
+            save(path, record)
+    try:
+        return _open(env, request, path, record, chat, prompt, args)
+    finally:
+        if record.get("in_flight"):
+            record["in_flight"] = False
+            try:
+                save(path, record)
+            except OSError as exc:
+                _log.warning("clearing in_flight on opened record failed path=%s error=%s", path, exc)
 
 
 def said_by(lead) -> dict:
@@ -1259,6 +1371,7 @@ def _open(env, request, path, record, chat, prompt, args):
     said = str(record.get("memory_said") or "")
     text += ("。" + said.strip()) if said else ""
     text = joined(text, link_back(env, request, app.harness.context, record["topic_id"], text=prompt, after=0))
+    record.pop("in_flight", None)
     return done(path, record, reply(True, text, topic_id=record["topic_id"], label=label, root_message_id=root,
                                      started=bool(plan["start"]),
                                      **({"handed": record["handed"]} if record.get("handed") else {})))

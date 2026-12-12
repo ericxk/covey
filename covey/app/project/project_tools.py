@@ -368,6 +368,10 @@ def project_topic_start(env, request):
             project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
         raise
     topic = answer.get("data", {}).get("topic_id")
+    if topic and answer.get("data", {}).get("repeated") is True:
+        if row is not None:
+            project_approvals.release(env.state_dir, pid, row["id"], request=req_id)
+        return answer
     if topic:
         if row is not None:
             project_approvals.bind_topic(env.state_dir, pid, row["id"], topic, request=req_id)

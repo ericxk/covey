@@ -1189,6 +1189,30 @@ class DispatchDetailTest(ButlerTopicsCase):
         self.assertNotIn("repeated", answer["data"])
         self.assertTrue(self.start("f3")["data"]["repeated"])  # The one that succeeded is the first now.
 
+    def test_numbered_variant_and_retry_chain_deduplicate_same_model_starts(self):
+        self.assertEqual(butler_opened.base_title("评估选表与选镜像的分工（一）"), "评估选表与选镜像的分工")
+        self.assertEqual(butler_opened.base_title("评估选表与选镜像的分工 (2)"), "评估选表与选镜像的分工")
+        self.assertEqual(butler_opened.base_title("评估选表与选镜像的分工 - 方案A"), "评估选表与选镜像的分工")
+        self.assertEqual(butler_opened.base_title("复核评审单276代码"), "复核评审单276代码")
+        prompt = "排查昨天下午接口超时高峰的慢查询来源并给出索引调整方案。"
+        first = self.start("nv1", title="排查接口超时（一）", prompt=prompt, why="第一路")
+        second = self.start("nv2", title="排查接口超时（二）", prompt=prompt, why="第二路")
+        self.assertTrue(first["ok"] and second["ok"])
+        self.assertTrue(second["data"].get("repeated"))
+        self.assertEqual(second["data"]["topic_id"], first["data"]["topic_id"])
+        # Distinct parallel targets on the same model still open separately.
+        web_chk = self.start("par1", title="CUA走查网页版体验与隐患", prompt="走查网页版主流程交互体验与控制台报错。")
+        mob_chk = self.start("par2", title="CUA走查手机版体验与隐患", prompt="走查手机版主流程交互体验与触屏响应。")
+        self.assertNotEqual(web_chk["data"]["topic_id"], mob_chk["data"]["topic_id"])
+        self.assertFalse(mob_chk["data"].get("repeated"))
+        # A retried butler turn shares the same retry_of chain and does not re-open the same topic.
+        upsert_job_record(self.ctx.state_dir, "main-job-retry", job_id=8, user_text="开个话题查日志",
+                          prompt_text="开个话题查日志", chat_id=CHAT, message_id="om_owner_msg", retry_of="main-job")
+        retried = butler_topics.topic_start(self.env, Request("nv3", "topic_start", {
+            "title": "排查接口超时（二）", "prompt": prompt, "workspace": "project", "why": "重试"}, "main-job-retry", 0.0))
+        self.assertTrue(retried["ok"] and retried["data"].get("repeated"))
+        self.assertEqual(retried["data"]["topic_id"], first["data"]["topic_id"])
+
     def test_a_projects_thread_is_not_forked(self):
         data = self.start("open")["data"]
         job = self.job("open")

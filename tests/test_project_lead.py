@@ -144,11 +144,12 @@ class RulesTest(Case):
         self.assertEqual(config["mcpServers"][butler.MCP_SERVER]["env"].get(projects.AUTOWAKE_ENV), "1")
 
     def test_a_comparison_the_owner_asks_for_is_two_topics_that_only_propose_and_a_summary(self):
-        # #37: the same task twice, one vendor each, the task text saying to propose and change nothing (T956: no
-        # ``readonly`` to set); the summary says what came from whom and what neither answered.
+        # By default a comparison stays one topic; only when the owner explicitly asks for different models to compare
+        # independently (with a basis to switch models) does the lead open two proposal topics and summarize trade-offs.
         rules = project_lead.lead_rules()
         self.assertNotIn("readonly", rules)
-        for words in ("比较几种做法时", "开两个只出方案的话题", "同样说明", "不同模型", "取舍依据", "未决问题"):
+        for words in ("评估或比较几种做法默认只开一个话题", "明确要求换不同模型独立对比", "开两个不同模型的只出方案话题",
+                      "取舍依据", "未决问题"):
             self.assertIn(words, rules)
 
     def test_a_topic_saying_it_is_done_is_checked_before_the_project_is_finished(self):
@@ -814,6 +815,69 @@ class MemberToolsTest(ToolsCase):
         second = self.start("r1")
         self.assertEqual(first["data"]["topic_id"], second["data"]["topic_id"])
         self.assertEqual(len(self.reload()["threads"]), 1)
+
+    def test_numbered_duplicate_on_same_model_in_one_turn_reuses_first_topic(self):
+        task = "评估选表与选镜像的职责边界，整理当前链路的重复查询和缓存失效风险，给出推荐分工方案。"
+        with mock.patch.object(project_tools.lead_thread, "handed") as handed:
+            first = self.start("dup1", title="评估选表与选镜像的分工（一）", prompt=task, why="方案对比一")
+            second = self.start("dup2", title="评估选表与选镜像的分工（二）", prompt=task, why="方案对比二")
+        self.assertTrue(first["ok"], first)
+        self.assertTrue(second["ok"], second)
+        self.assertTrue(second["data"].get("repeated"), second)
+        self.assertEqual(second["data"]["topic_id"], first["data"]["topic_id"])
+        self.assertEqual(len(self.reload()["threads"]), 1)
+        self.assertEqual(self.app.messenger.create_and_send_card.call_count, 1)
+        self.assertEqual(handed.call_count, 1)
+        self.assertIn("没有再开重复话题", second["text"])
+
+    def test_numbered_suffix_with_distinct_prompts_opens_both_topics(self):
+        first = self.start("split1", title="数据迁移改造（一）", prompt="把历史用户表 schema 迁移到新库并补齐唯一索引，验证写入兼容。")
+        second = self.start("split2", title="数据迁移改造（二）", prompt="重写订单结算查询接口并跑全量对账脚本，确认响应延迟达标。")
+        self.assertTrue(first["ok"] and second["ok"])
+        self.assertNotEqual(first["data"]["topic_id"], second["data"]["topic_id"])
+        self.assertFalse(second["data"].get("repeated"))
+        self.assertEqual(len(self.reload()["threads"]), 2)
+
+    def test_numbered_duplicate_on_different_models_opens_both_topics(self):
+        task = "评估选表与选镜像的职责边界，整理当前链路的重复查询和缓存失效风险，给出推荐分工方案。"
+        first = self.start("mm1", title="评估选表与选镜像的分工（一）", prompt=task)
+        second = self.start("mm2", title="评估选表与选镜像的分工（二）", prompt=task, harness="claude")
+        self.assertTrue(first["ok"] and second["ok"], (first, second))
+        self.assertNotEqual(first["data"]["topic_id"], second["data"]["topic_id"])
+        self.assertFalse(second["data"].get("repeated"))
+        self.assertEqual(len(self.reload()["threads"]), 2)
+
+    def test_same_task_across_retry_chain_and_active_project_turn_is_deduplicated(self):
+        task = "评估选表与选镜像的职责边界，整理当前链路的重复查询和缓存失效风险，给出推荐分工方案。"
+        first = self.start("live1", title="评估选表与选镜像的分工（一）", prompt=task)
+        self.assertTrue(first["ok"], first)
+        write_job(self.state, "main-" + butler_topics_token("live1"), topic_id=first["data"]["topic_id"],
+                  chat_id=CHAT, status="running", phase="分析分工")
+        # A retry of the lead turn with a new job_key still deduplicates.
+        write_job(self.state, "lead-job-retry", topic_id=LEAD, chat_id=CHAT, job_id=2, status="running",
+                  message_id="lead-pid-2", retry_of="lead-job")
+        retried = self.tool("project_topic_start", job="lead-job-retry", request_id="live2",
+                            title="评估选表与选镜像的分工（二）", prompt=task, workspace="project", why="重试")
+        self.assertTrue(retried["ok"] and retried["data"].get("repeated"), retried)
+        self.assertEqual(retried["data"]["topic_id"], first["data"]["topic_id"])
+        # An unrelated later wake-up turn also deduplicates while the first topic is still live.
+        write_job(self.state, "lead-job-wake2", topic_id=LEAD, chat_id=CHAT, job_id=3, status="running",
+                  message_id="lead-pid-3")
+        woken = self.tool("project_topic_start", job="lead-job-wake2", request_id="live3",
+                          title="评估选表与选镜像的分工（二）",
+                          prompt="请从另一视角评估选表与选镜像的职责边界，整理当前链路的重复查询和缓存失效风险，给出推荐分工方案。",
+                          workspace="project", why="再派一次")
+        self.assertTrue(woken["ok"] and woken["data"].get("repeated"), woken)
+        self.assertEqual(woken["data"]["topic_id"], first["data"]["topic_id"])
+        self.assertEqual(len(self.reload()["threads"]), 1)
+        # Once the first topic has ended (failed/cancelled), a fresh separate wake-up turn may re-open the task.
+        write_job(self.state, "main-" + butler_topics_token("live1"), topic_id=first["data"]["topic_id"],
+                  chat_id=CHAT, status="failed")
+        reopened = self.tool("project_topic_start", job="lead-job-wake2", request_id="live4",
+                             title="评估选表与选镜像的分工（二）", prompt=task, workspace="project", why="失败后重开")
+        self.assertTrue(reopened["ok"] and not reopened["data"].get("repeated"), reopened)
+        self.assertNotEqual(reopened["data"]["topic_id"], first["data"]["topic_id"])
+        self.assertEqual(len(self.reload()["threads"]), 2)
 
     def test_no_dispatch_card_is_made_for_a_lead(self):
         with mock.patch.dict(os.environ, {dispatch_cards.ENV: "1"}), \
