@@ -1032,13 +1032,20 @@ class AppFeelTest(unittest.TestCase):
         self.assertNotIn("setCompact", page)
         self.assertNotIn("onUserScroll", page)
         self.assertNotIn('className="a-ovlead"', page)
-        # 顶部去掉“目标 + 最新结论 + 现在”大框卡，仅保留活跃长命令/回看/代发草稿无框轻提示带，无则零占位
+        # 顶部去掉“目标 + 最新结论 + 现在”大框卡，在跑长命令/到点与条件回看/最近交给这里的周期任务固定在输入框上方常驻紧凑条，无条目零占位
+        self.assertRegex(page, r'composerLead=\{!hold \? <TopicAutoWakeBar topic=\{t\} /> : undefined\}')
+        self.assertIn('<TopicWakeHeadChip topic={t} />', page)
         self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<TopicOverview topicKey=\{key\} />')
         self.assertRegex(page, r'<TopicOverview topicKey=\{key\} mobile />\s*<MobileProgress topicKey=\{key\} />')
         ov = (self.WEB_CV / "TopicOverview.tsx").read_text(encoding="utf-8")
         self.assertNotIn("ov2-band", ov)
         self.assertIn('data-testid="topic-wait-strip"', ov)
         self.assertIn('data-testid="topic-drawer-goal"', ov)
+        wake_bar = (self.WEB_CV / "TopicAutoWakeBar.tsx").read_text(encoding="utf-8")
+        self.assertIn('data-testid="topic-auto-wake-bar"', wake_bar)
+        self.assertIn('data-testid="turn-auto-wake"', wake_bar)
+        self.assertIn("kind: 'revisit_cancel'", wake_bar)
+        self.assertIn("kind: 'bg_stop'", wake_bar)
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
@@ -1321,7 +1328,7 @@ class HallBriefTest(unittest.TestCase):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
         self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
         self.assertIn("replyRefs(", room)
-        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} readOnly={readOnly} />",
+        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} />",
                       (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) never passes brief.
 
 class RoleRulesPageTest(unittest.TestCase):

@@ -25,6 +25,8 @@ import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
+import { TurnAutoWakeRow } from './TopicAutoWakeBar';
+import { resolveTurnAutoWake } from './autoWake';
 import './autonomy.css';
 
 /* 回答四块在话题页、管家页、专项负责人页完全一致：
@@ -176,7 +178,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -197,6 +199,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   brief?: boolean;
   /** 主角自己醒来主动汇报（无紧邻用户原话）：在承接行标明“自己醒来”，与正常回答统一 1200 字以内全量直接展示 */
   autoReport?: boolean;
+  /** 话题页并入回答头的前置系统自动拉起触发行（供展开查看原触发详情） */
+  wakeTrigger?: TurnView | null;
   /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里 */
   liveTopic?: SnapshotTopic;
   /** 回答上方的承接锚点：回你哪句或同步进展 */
@@ -461,13 +465,19 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           </button>
         ) : null}
       </div>
-      {replyRef ? (
-        <div className={`msg-ref${replyRef.kind === 'sync' ? ' msg-ref-sync' : ''}`} data-testid="reply-ref">
-          {replyRef.kind === 'reply' ? <CornerUpLeft aria-hidden="true" /> : null}
+      {replyRef?.kind === 'reply' ? (
+        <div className="msg-ref" data-testid="reply-ref">
+          <CornerUpLeft aria-hidden="true" />
           <span>
-            {replyRef.kind === 'reply'
-              ? `回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`
-              : `${autoReport ? '自己醒来 · 同步进展' : '同步进展'}${syncRefTime && syncRefTime !== headTime ? ` · ${syncRefTime}` : ''}`}
+            {`回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`}
+          </span>
+        </div>
+      ) : resolveTurnAutoWake(turn, wakeTrigger) ? (
+        <TurnAutoWakeRow turn={turn} trigger={wakeTrigger} />
+      ) : replyRef ? (
+        <div className="msg-ref msg-ref-sync" data-testid="reply-ref">
+          <span>
+            {`${autoReport ? '自己醒来 · 同步进展' : '同步进展'}${syncRefTime && syncRefTime !== headTime ? ` · ${syncRefTime}` : ''}`}
           </span>
         </div>
       ) : autoReport ? (
@@ -578,7 +588,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey, ownerFails, readOnly }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, wakeTrigger, opNotes, lastOwnerKey, ownerFails, readOnly }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -591,6 +601,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   liveTopic?: SnapshotTopic;
   replyRef?: ReplyRef;
   autoReport?: boolean;
+  wakeTrigger?: TurnView | null;
   opNotes?: OutboxView[];
   lastOwnerKey?: string | null;
   /** 其实没发出去的那几行（轮次 key → 底下那块未发送） */
@@ -609,7 +620,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           fail={ownerFails?.get(o.key)}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} readOnly={readOnly} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} /> : null}
     </>
   );
 });

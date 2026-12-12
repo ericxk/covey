@@ -1237,6 +1237,16 @@ export type TurnSource = typeof TURN_SOURCES[number];
 /** v78：事件行（role 是 event）的小类：负责人调度、负责人派出了、成员话题做完了、转交回执、协助方回执 */
 export const TURN_EVENTS = ['wake', 'dispatch', 'member_end', 'handover', 'collab_helper'] as const;
 export type TurnEvent = typeof TURN_EVENTS[number];
+/** 自动拉起轮次的细分来源：长命令结束、长命令超时巡检、定时回看、条件回看、周期任务、负责人唤醒 */
+export const AUTO_WAKE_KINDS = ['bg_exit', 'bg_timeout', 'revisit_due', 'revisit_check', 'schedule', 'lead_wake'] as const;
+export type AutoWakeKind = (typeof AUTO_WAKE_KINDS)[number];
+export interface TurnAutoWake {
+  kind: AutoWakeKind;
+  /** 单行简明触发摘要（去掉内部前缀与模型指令，<=120 字） */
+  summary?: string;
+  /** 可展开查看的原触发详情（<=600 字） */
+  detail?: string;
+}
 
 /** v83：持久化房间级转交引用，替代易过期的 main-thread/opened/ 供前端精确配对与去重 */
 export const HANDOFF_REF_KINDS = ['dispatch', 'project_send', 'ask_butler', 'ask_lead'] as const;
@@ -1282,6 +1292,8 @@ export interface TurnView {
   source?: TurnSource;
   /** v78：Covey 自己起的这一轮（周期任务、到点回来看和长命令的叫醒、叫醒负责人），不是你刚说的话 */
   auto?: boolean;
+  /** 结构化自动拉起元数据（长命令结束/超时、定时/条件回看、周期任务、负责人唤醒及触发摘要/详情） */
+  auto_wake?: TurnAutoWake;
   /** v78：事件行的小类（只在 role 是 event 的行上） */
   event?: TurnEvent;
   /** v78：管家同时做几件事时，这一行来自其余几路的哪一路（1–4），并在管家的对话里；track_seq 是它在那一路里的第几条。
@@ -1649,6 +1661,8 @@ export interface SnapshotTopic {
   revisit?: TopicRevisit;
   /** v77：本机长命令（covey bg）活跃列表，带纯 os.stat 日志活跃度与 can_stop（外部 watch 恒为 false） */
   bg_commands?: TopicBgCommand[];
+  /** 绑定到本话题或近期驱动过本话题的周期任务轻量摘要 */
+  bound_schedules?: TopicBoundSchedule[];
   /** v34 / v79：等你确认的代发草稿（开了代发、有草稿才有）；v79 补齐网页确认所需完整字段，并配合 settings.ops 里的 owner_send_act 支持在网页直接操作 */
   owner_send?: OwnerSendDraft[];
   /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
@@ -3287,11 +3301,47 @@ export interface TidyDecidePayload {
 }
 
 /* ---- v34：到点回来看、代发草稿、完成标准与改动、要你处理的权威计数 ---- */
+export interface TopicRevisitCheckLast {
+  at: number;
+  found: string;
+  said: string;
+}
+export interface TopicRevisitCheck {
+  /** 检查间隔（分钟） */
+  every: number;
+  /** ok 退出码 0 满足；changed 结果变化满足 */
+  when: 'ok' | 'changed';
+  /** 精简后的检查命令文本 */
+  run_text: string;
+  /** 下一次检查时刻（秒） */
+  next_at?: number;
+  /** 已检查次数 */
+  runs: number;
+  /** 连续出错次数 */
+  errors: number;
+  /** 最近一次检查结果 */
+  last?: TopicRevisitCheckLast;
+}
+export interface TopicRevisitHit {
+  at?: number;
+  why: string;
+  said: string;
+}
 export interface TopicRevisit {
   /** 约好的时刻（秒） */
   at: number;
   /** 到点要看什么（一句话） */
   what: string;
+  /** 原始回看说明（仅在 what 拼接了条件/提示尾巴时另带） */
+  look?: string;
+  /** 第几轮连续回看（>=1） */
+  round?: number;
+  /** 条件回看检查详情 */
+  check?: TopicRevisitCheck;
+  /** 条件回看命中或报错停止的记录 */
+  hit?: TopicRevisitHit;
+  /** 条件检查未生效时的说明 */
+  note?: string;
   /** v35：这条预约是几点约下的（秒，带小数）；「取消」带上它，Covey 只取消同一条，换了新的不误删。旧 Covey 没有，就不画「取消」 */
   set_at?: number;
   /** v35：Covey 已经排出回看那一轮、正在回看（这时取消不了） */
@@ -3305,7 +3355,7 @@ export interface BgLogActivity {
   mtime?: number;
 }
 export type BgCommandKind = 'managed' | 'watch';
-export type BgCommandState = 'running' | 'exited' | 'abnormal';
+export type BgCommandState = 'running' | 'exited' | 'abnormal' | 'stopped';
 export interface TopicBgCommand {
   id: string;
   kind: BgCommandKind;
@@ -3318,8 +3368,25 @@ export interface TopicBgCommand {
   state: BgCommandState;
   rc?: number;
   end_reason?: string;
+  /** 超时巡检提醒周期（秒，仅配置且 >0 时带） */
+  timeout_hook_seconds?: number;
+  /** 已触发超时巡检提醒次数 */
+  hook_count?: number;
+  /** 最近一次超时巡检提醒时刻（秒） */
+  last_hook_at?: number;
+  /** 下一次超时巡检提醒时刻（秒） */
+  hook_due_at?: number;
   /** 只有 managed 且 running 为 true；外部 watch 进程恒为 false */
   can_stop: boolean;
+}
+export interface TopicBoundSchedule {
+  id: string;
+  title: string;
+  rule_text: string;
+  enabled: boolean;
+  next_at: number | null;
+  running?: boolean;
+  paused_why?: string;
 }
 export interface BgStopPayload {
   bg_id: string;

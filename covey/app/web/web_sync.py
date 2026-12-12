@@ -152,7 +152,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop")
+PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
 LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", "dismiss"})
 # Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn

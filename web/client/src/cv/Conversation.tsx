@@ -90,7 +90,7 @@ import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, 
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
-import { buildFeedRows, keepClusterKeys, rowHasTurnKey, rowMatchesTarget, type FeedRow } from './feedRows';
+import { buildFeedRows, keepClusterKeys, rowHasTurnKey, rowMatchesTarget, type ActRowItem, type FeedRow } from './feedRows';
 import { FoldContext, foldScope, type FoldScope } from './foldMemory';
 import { ActCluster, ActRow } from './ActRow';
 import { artifactRefKey } from './docRoute';
@@ -105,6 +105,7 @@ import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx, syncTopicStatusIndex } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
+import { pairTopicWakeTriggers } from './autoWake';
 import type { ShareRound, ShareSpeaker } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
@@ -154,6 +155,8 @@ export const Conversation: React.FC<{
   lead?: React.ReactNode;
   /** 滚动区最下面的内容（手机与窄屏话题记忆，异步加载完成时不推动上方消息） */
   tail?: React.ReactNode;
+  /** 输入框上方常驻紧凑区（话题页自动拉起 / 后台守候条），不进滚动流、不与 .feed-dock 重叠 */
+  composerLead?: React.ReactNode;
   /** 输入框下面那行小字；不给就是上下文 */
   extra?: React.ReactNode;
   /** 话题页：输入框下沿的配置栏（换配置） */
@@ -187,7 +190,7 @@ export const Conversation: React.FC<{
   composerAppendSignal?: { id: number; topicKey?: string; text: string } | null;
   /** 房间或过滤态暂无消息时的可操作空态 */
   empty?: React.ReactNode;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, composerLead, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
@@ -520,6 +523,15 @@ export const Conversation: React.FC<{
     prevFeedRows.current = kept;
     return kept;
   }, [shown, mode, room, topicKey, butlerKey, snap, collabMap, replyMap]);
+  const topicWakePaired = useMemo(
+    () => (mode === 'topic'
+      ? pairTopicWakeTriggers(feedRows, {
+          isHighlighted: (r: ActRowItem) => rowMatchesTarget(r, hl, focusCollab),
+          unreadLineKey: lineKey,
+        })
+      : null),
+    [mode, feedRows, hl, focusCollab, lineKey],
+  );
   // 你点开、收起的动态组、单条动态、执行过程、产物明细按页记住（cv/foldMemory.ts）：重挂、进二级页再回来都照旧
   const foldPage: string = `${isActivityRoom ? 'activity' : roomKind}:${topicKey}`;
   const fold: FoldScope = useMemo(() => foldScope(foldPage), [foldPage]);
@@ -1346,15 +1358,22 @@ export const Conversation: React.FC<{
             </div>
           ) : null}
           {(hold ? NO_ROWS : feedRows).map((row: FeedRow, ri: number, list: FeedRow[]) => {
+            if (topicWakePaired?.skipKeys.has(row.key)) return null;
             const ts: number | null = row.at;
             const curDay: string = ts ? dayKey(ts) : '';
-            const prevTs: number | null = ri > 0 ? list[ri - 1].at : null;
+            let prevTs: number | null = null;
+            for (let pi = ri - 1; pi >= 0; pi -= 1) {
+              if (!topicWakePaired?.skipKeys.has(list[pi].key)) {
+                prevTs = list[pi].at;
+                break;
+              }
+            }
             const prevDay: string = prevTs ? dayKey(prevTs) : '';
-            const showDateSep: boolean = !!curDay && ((ri > 0 && curDay !== prevDay) || (ri === 0 && curDay !== dayKey(now)));
+            const showDateSep: boolean = !!curDay && ((prevTs !== null && curDay !== prevDay) || (prevTs === null && curDay !== dayKey(now)));
             const daySep: React.ReactNode = showDateSep && ts ? (
               <div className="daysep" role="separator" data-testid="conv-daysep">{dateDividerLabel(ts, now)}</div>
             ) : null;
-            const line: React.ReactNode = lineKey && rowHasTurnKey(row, lineKey) ? <UnreadLine /> : null;
+            const line: React.ReactNode = (lineKey && rowHasTurnKey(row, lineKey)) || topicWakePaired?.transferredLineDialogKey === row.key ? <UnreadLine /> : null;
 
             // 分支 1：单条动作行
             if (row.kind === 'act') {
@@ -1451,6 +1470,7 @@ export const Conversation: React.FC<{
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                     replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
                     autoReport={row.autoReport}
+                    wakeTrigger={topicWakePaired?.triggerByDialogKey.get(row.key)}
                     opNotes={recentOps.length ? recentOps : undefined}
                     lastOwnerKey={lastOwnerKey}
                     ownerFails={g.owner.some((o: TurnView) => ownerFailEls.has(o.key)) ? ownerFailEls : undefined}
@@ -1661,6 +1681,7 @@ export const Conversation: React.FC<{
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
         </div>
       ) : null}
+      {composerLead}
       <ReadonlyStopCtx.Provider
         value={{
           stoppable: readonlyStoppable,

@@ -61,7 +61,7 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
 } from './workbench.shapes';
@@ -115,6 +115,7 @@ interface SnapTopicRow {
   config: unknown;
   revisit: unknown;
   bg_commands?: unknown;
+  bound_schedules?: unknown;
   owner_send: unknown;
   session: unknown;
   pinned_at: number | string | null;
@@ -266,7 +267,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -404,6 +405,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   // v77：本机长命令列表（带 os.stat 日志活跃度与 can_stop）
   const bgCommands = bgCommandsOf(r.bg_commands);
   if (bgCommands) out.bg_commands = bgCommands;
+  // 绑定到本话题或近期驱动过本话题的周期任务
+  const boundSchedules = boundSchedulesOf(r.bound_schedules);
+  if (boundSchedules) out.bound_schedules = boundSchedules;
   const drafts = ownerSendOf(r.owner_send);
   if (drafts) out.owner_send = drafts;
   // v47 / v71 会话状态：管家、负责人与普通话题均透传
@@ -463,6 +467,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   // v78：这一轮是谁起的（source）、是不是 Covey 自己起的（auto），事件行的小类（event）；只放行认得的值
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;
+  const autoWake = autoWakeOf(d.auto_wake);
+  if (autoWake) out.auto_wake = autoWake;
   if (typeof d.event === 'string' && (TURN_EVENTS as readonly string[]).includes(d.event)) out.event = d.event as TurnEvent;
   // 管家同时做几件事时其余并行槽位的行并在管家这一个对话里：第几路、那一路里的第几条
   if (typeof d.track === 'number' && Number.isInteger(d.track) && d.track >= 1 && d.track <= 32) out.track = d.track;

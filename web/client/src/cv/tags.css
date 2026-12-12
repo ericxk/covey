@@ -25,7 +25,8 @@
     .cv-flow-tag, .cv-tbl-badge, .cv-tbl-flt-pill,
     .aut-cap-pill, .aut-pop-tag, .q-auto-tag,
     .bt-conn-pill, .bt-kbd,
-    .nb-dlv-tag, .nb-subh-alert, .m-del-tag, .m-layer-cnt, .tl-del-tag
+    .nb-dlv-tag, .nb-subh-alert, .m-del-tag, .m-layer-cnt, .tl-del-tag,
+    .twk-tag, .twk-cnt, .twk-meta-tag, .twk-head-badge, .twk-turn-tag
   ) {
     white-space: nowrap;
     flex-shrink: 0;

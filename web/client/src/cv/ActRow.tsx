@@ -27,12 +27,25 @@ import { StartedChips } from './turnBits';
 import type { HlTarget } from './useFeedWindow';
 import { ProcessStream } from './Waterfall';
 import { canDo } from './webOps';
+import { autoWakeLabel, inferLegacyAutoWake } from './autoWake';
 import * as U from './unread';
 import './act.css';
 
-function systemTagAndText(t: RoomTurn): { label: string; summary: string; hasMore: boolean } {
+function systemTagAndText(t: RoomTurn): { label: string; summary: string; detail: string; hasMore: boolean } {
   const raw: string = (t.body ?? '').trim();
   const first: string = (raw.split('\n').find((line: string) => line.trim()) ?? raw).trim();
+  const wake = t.auto_wake && t.auto_wake.kind !== 'lead_wake'
+    ? t.auto_wake
+    : t.source === 'bridge_wake'
+      ? inferLegacyAutoWake(t)
+      : null;
+  if (wake && wake.kind !== 'lead_wake') {
+    const label: string = autoWakeLabel(wake.kind);
+    const summary: string = (wake.summary || first).trim();
+    const detail: string = (wake.detail || raw).trim();
+    const hasMore: boolean = Boolean(detail && (detail.includes('\n') || detail !== summary));
+    return { label, summary: stripMarkdownInline(summary, 160) || summary, detail, hasMore };
+  }
   let label = '自动触发';
   let summary: string = first;
   if (t.source === 'schedule' || /^周期任务/u.test(first)) {
@@ -45,11 +58,11 @@ function systemTagAndText(t: RoomTurn): { label: string; summary: string; hasMor
     label = '到点回来看';
     summary = first.replace(/^到点回来看[：:\s]*/u, '').trim() || first;
   } else if (t.source === 'wake' || /^叫醒负责人/u.test(first)) {
-    label = '自动唤醒';
+    label = '同步进展';
     summary = first.replace(/^叫醒负责人[：:\s]*/u, '').trim() || first;
   }
   const hasMore: boolean = raw.includes('\n') && raw.length > first.length + 4;
-  return { label, summary: stripMarkdownInline(summary, 160) || summary, hasMore };
+  return { label, summary: stripMarkdownInline(summary, 160) || summary, detail: raw, hasMore };
 }
 
 export interface ActRowProps {
@@ -477,7 +490,7 @@ export const ActRow = React.memo(function ActRow({
         )}
         {sys.hasMore && open ? (
           <div className="act-body">
-            <Md body={t.body} dim={false} />
+            <Md body={sys.detail} dim={false} />
           </div>
         ) : null}
       </div>
