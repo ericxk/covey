@@ -115,3 +115,77 @@ test('看板多点防飘移守卫：flip.ts 统一坐标系原点、Board.tsx �
   const afterAnchor = new Map([[a, 241], [b, 605]]);
   assert.deepEqual(moves(beforeAnchor, afterAnchor, 1000, 44), [{ el: b, dy: 60 }]);
 });
+
+test('侧栏切话题防跳动回归守卫：useFlip 微任务绘制前结算、叶级选择器齐步无嵌套、路由与侧栏点击静默锚定、窄侧栏静默提示单行不折', async () => {
+  const { readFileSync } = await import('node:fs');
+  const postcss = (await import('postcss')).default;
+  const sideGroupMod = await import('../client/src/cv/sideGroupTopics.ts');
+  const flipSrc = readFileSync(new URL('../client/src/cv/flip.ts', import.meta.url), 'utf8');
+  const sideSrc = readFileSync(new URL('../client/src/cv/Sidebar.tsx', import.meta.url), 'utf8');
+  const cssSrc = readFileSync(new URL('../client/src/cv/desktop-v4.css', import.meta.url), 'utf8');
+
+  // 1. flip.ts 在 MutationObserver 微任务里同步结算，避免推迟到下一帧 rAF 先闪到新位置再回拽
+  assert.match(flipSrc, /new MutationObserver\(settle\)/u, 'useFlip 须在 MutationObserver 微任务内直接调用 settle，避免 1 帧闪跳回拽');
+  assert.doesNotMatch(flipSrc, /requestAnimationFrame\(settle\)/u, 'useFlip 不得把 settle 推迟到下一帧 requestAnimationFrame');
+  assert.match(flipSrc, /if \(!box\.isConnected\) return;/u, 'settle 须先检查容器是否仍在文档树内');
+
+  // 2. 侧栏 FLIP 选择器覆盖全部叶级行（含分组头与静默组尾）且绝不包含裸 .a-tp（防止与 .a-tpw 父子双倍叠加位移）
+  assert.equal(typeof sideGroupMod.SIDEBAR_FLIP_SELECTOR, 'string', 'sideGroupTopics.ts 须导出 SIDEBAR_FLIP_SELECTOR');
+  const parts = sideGroupMod.SIDEBAR_FLIP_SELECTOR.split(',').map((s) => s.trim()).filter(Boolean);
+  for (const required of ['.sec', '.ss-more', '.a-grph', '.a-tpw', '.a-exp-div', '.a-gfoot', '.a-loadmore', '.a-archive-toggle']) {
+    assert.ok(parts.includes(required), `SIDEBAR_FLIP_SELECTOR 缺少关键叶级行 ${required}`);
+  }
+  assert.equal(parts.includes('.a-tp'), false, 'SIDEBAR_FLIP_SELECTOR 不得含裸 .a-tp，避免与外层 .a-tpw 父子嵌套叠加位移');
+  assert.equal(parts.includes('.a-grp'), false, 'SIDEBAR_FLIP_SELECTOR 不得含整组 .a-grp，避免与内部 .a-grph/.a-tpw 嵌套叠加');
+  assert.match(sideSrc, /useFlip<HTMLDivElement>\(SIDEBAR_FLIP_SELECTOR\)/u, 'Sidebar 须直接使用 SIDEBAR_FLIP_SELECTOR 挂载 useFlip');
+
+  // 3. 路由切换、侧栏内点击与筛选切换均静默 FLIP，并在 useLayoutEffect 绘制前锚定被点击导航行
+  assert.match(sideSrc, /useLayoutEffect\(\(\) => \{[\s\S]{0,600}holdStill\(SIDEBAR_CLICK_STILL_MS\)[\s\S]{0,600}box\.scrollTop \+= moved;[\s\S]{0,120}\}, \[loc\.pathname, loc\.search\]\);/u, 'Sidebar 须在路由切换的 useLayoutEffect 中静默 FLIP 并在绘制前锚定点击行');
+  assert.match(sideSrc, /onClickCapture=\{onSideScrollClickCapture\}/u, '侧栏滚动区须在捕获阶段拦截点击静默 FLIP 并记录锚点行');
+  assert.match(sideSrc, /onClick=\{\(\) => setActiveOnlyStill\(false\)\}/u, '切「全部」筛选须静默 FLIP');
+  assert.match(sideSrc, /onClick=\{\(\) => setActiveOnlyStill\(\(v: boolean\) => !v\)\}/u, '切「只看活跃」筛选须静默 FLIP');
+  assert.match(sideSrc, /data-testid="side-group-hidden-calm"[\s\S]{0,180}className="a-gfoot-note"\s+title=\{`已隐藏 \$\{sel\.hiddenCalmCount\} 个静默话题`\}/u, '静默提示行须提供完整文案 title 供窄侧栏悬停查看');
+
+  // 4. 窄侧栏 .a-gfoot-calm / .a-gfoot-note / .a-gfoot-btn / .a-gfoot-done 单行与省略守卫
+  const root = postcss.parse(cssSrc);
+  const rules = new Map();
+  root.walkRules((rule) => {
+    const decls = Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value.trim()]));
+    for (const sel of rule.selectors) {
+      rules.set(sel.replace(/\s+/gu, ' ').trim(), { ...(rules.get(sel.replace(/\s+/gu, ' ').trim()) ?? {}), ...decls });
+    }
+  });
+  const calm = rules.get('.cv:not(.m) .a-side .a-gfoot-calm');
+  assert.ok(calm, 'desktop-v4.css 须声明 .a-gfoot-calm 规则');
+  assert.equal(calm['justify-content'], 'space-between');
+  assert.equal(calm['min-height'], '28px');
+
+  const note = rules.get('.cv:not(.m) .a-side .a-gfoot-note');
+  assert.ok(note, 'desktop-v4.css 须声明 .a-gfoot-note 规则防止图标按块级折行');
+  assert.equal(note.display, 'inline-flex');
+  assert.equal(note['align-items'], 'center');
+  assert.equal(note['min-width'], '0');
+  assert.equal(note['white-space'], 'nowrap');
+
+  const noteSpan = rules.get('.cv:not(.m) .a-side .a-gfoot-note > span');
+  assert.ok(noteSpan, 'desktop-v4.css 须为 .a-gfoot-note > span 配置单行省略');
+  assert.equal(noteSpan['white-space'], 'nowrap');
+  assert.equal(noteSpan['text-overflow'], 'ellipsis');
+  assert.equal(noteSpan.overflow, 'hidden');
+
+  const noteSvg = rules.get('.cv:not(.m) .a-side .a-gfoot-note svg');
+  assert.ok(noteSvg, 'desktop-v4.css 须锁定 .a-gfoot-note svg 尺寸与 flex: none');
+  assert.equal(noteSvg.width, '12px');
+  assert.equal(noteSvg.height, '12px');
+  assert.equal(noteSvg.flex, 'none');
+
+  const footBtn = rules.get('.cv:not(.m) .a-side .a-gfoot-btn');
+  assert.ok(footBtn, 'desktop-v4.css 须声明 .a-gfoot-btn');
+  assert.equal(footBtn['white-space'], 'nowrap');
+  assert.equal(footBtn.flex, 'none');
+
+  const footDone = rules.get('.cv:not(.m) .a-side .a-gfoot-done');
+  assert.ok(footDone, 'desktop-v4.css 须声明 .a-gfoot-done 单行省略');
+  assert.equal(footDone['white-space'], 'nowrap');
+  assert.equal(footDone['text-overflow'], 'ellipsis');
+});

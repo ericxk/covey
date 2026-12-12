@@ -101,9 +101,9 @@ export function sameOrder(a: readonly unknown[], b: readonly unknown[]): boolean
 
 /**
  * 返回的是回调 ref：挂到容器上（`ref={flip}`），容器换了、晚一点才挂上都接得上。
- * 同一帧里的结构变更并成一次放到下一帧（rAF）处理；仅监听 childList（不监听 characterData），
- * 并用 IntersectionObserver 追踪视口内元素，仅测量可见元素，避免全量 getBoundingClientRect 击穿 content-visibility: auto。
- * 系统开了“减少动态效果”时什么都不做。
+ * 在 MutationObserver 微任务里（浏览器绘制本帧之前）同步结算同批结构变更，避免先闪到新位置再下一帧回拽；
+ * 仅监听 childList（不监听 characterData），并用 IntersectionObserver 追踪视口内元素，仅测量可见元素，
+ * 避免全量 getBoundingClientRect 击穿 content-visibility: auto。系统开了“减少动态效果”时什么都不做。
  */
 export function useFlip<T extends HTMLElement>(selector: string, enabled = true): (node: T | null) => void {
   const [box, setBox] = useState<T | null>(null);
@@ -119,12 +119,10 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
     let last: Map<Element, number> = collectVisibleOffsets(box, lastEls);
     let lastScrollTop: number = box.scrollTop;
     let lastScrollHeight: number = box.scrollHeight;
-    let raf = 0;
-    let animate = false;
     let cancelIdle: (() => void) | null = null;
     // 仅在容器总高未变（纯用户滚动，非视口上方高度变化触发的浏览器滚动锚定）时同步基准 scrollTop
     const onScroll = (): void => {
-      if (!raf && box.scrollHeight === lastScrollHeight) lastScrollTop = box.scrollTop;
+      if (box.scrollHeight === lastScrollHeight) lastScrollTop = box.scrollTop;
     };
     box.addEventListener('scroll', onScroll, { passive: true });
 
@@ -191,11 +189,10 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       lastScrollHeight = box.scrollHeight;
     };
     const settle = (): void => {
-      raf = 0;
+      if (!box.isConnected) return;
       const els: Element[] = pick();
       if (sameOrder(lastEls, els)) {
         if (!cancelIdle) cancelIdle = whenIdle(remeasure, 1000);
-        animate = false;
         return;
       }
       cancelIdle?.();
@@ -204,7 +201,7 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       const added: number = newlyObserved.length > 0
         ? newlyObserved.length
         : els.reduce((n: number, el: Element) => (last.has(el) ? n : n + 1), 0);
-      const willAnimate: boolean = animate && flipAnimates(lastEls.length, added, bootQuiet() || heldStill());
+      const willAnimate: boolean = flipAnimates(lastEls.length, added, bootQuiet() || heldStill());
       // 正在滑的可见节点先停下，量到的才是它真正的位置
       for (const el of (ioReady ? visible : els)) {
         for (const a of el.getAnimations()) if (a.id === ID) a.cancel();
@@ -221,17 +218,12 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
           a.id = ID;
         }
       }
-      animate = false;
       lastEls = els;
       last = now;
       lastScrollTop = nowScrollTop;
       lastScrollHeight = box.scrollHeight;
     };
-    const later = (anim: boolean): void => {
-      animate = animate || anim;
-      if (!raf) raf = window.requestAnimationFrame(settle);
-    };
-    const mo = new MutationObserver(() => later(true));
+    const mo = new MutationObserver(settle);
     mo.observe(box, { childList: true, subtree: true });
     const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
       if (!cancelIdle) cancelIdle = whenIdle(remeasure, 1000);
@@ -242,7 +234,6 @@ export function useFlip<T extends HTMLElement>(selector: string, enabled = true)
       mo.disconnect();
       ro?.disconnect();
       io?.disconnect();
-      if (raf) window.cancelAnimationFrame(raf);
       cancelIdle?.();
     };
   }, [box, selector, enabled]);

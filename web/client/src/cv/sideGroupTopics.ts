@@ -16,6 +16,9 @@ import { isOrdinaryTopic, selectIsLiveTopic, selectRoleActivity, selectTopicView
 export const GROUP_CALM_DEFAULT = 3;
 /** 原地渐进展开步长（无硬上限） */
 export const GROUP_EXPAND_STEP = 25;
+/** 侧栏 FLIP 追踪的互斥叶级行集合：覆盖小节头、置顶、分组标题、话题行、展开分割线、静默/更多组尾与历史/群聊折叠头，避免后台同步时组头与子行错拍撕裂 */
+export const SIDEBAR_FLIP_SELECTOR =
+  '.ss-h, .ss-more, .sec, .a-grph, .a-tpw, .a-grpb > .a-tp, .a-pins > .a-tp, .ui-glide > .a-tp, .a-exp-div, .a-gfoot, .a-loadmore, .a-archive-toggle';
 /** 侧栏已看失败话题签名的本机持久化键（最多留最近 200 条，防止无界增长） */
 export const SIDE_STOPPED_SEEN_KEY = 'covey.sideStoppedSeen.v1';
 const MAX_STOPPED_SEEN_ENTRIES = 200;

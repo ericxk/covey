@@ -1,5 +1,5 @@
 /** 电脑的侧栏（从 Shell.tsx 搬出来，T1171）：新话题、大厅、看板、周期任务、设置几个入口，专项分组和话题行、搜索、同步点，以及收起的窄条。 */
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, Globe, LayoutDashboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
@@ -111,6 +111,7 @@ import {
   resolveRetiredStoppedKeys,
   retireProjectGroupCounts,
   selectGroupTopics,
+  SIDEBAR_FLIP_SELECTOR,
   sortHotTopics,
   stoppedFailureSig,
   useStoppedSeenMap,
@@ -660,6 +661,12 @@ const EMPTY_TOPICS: readonly SnapshotTopic[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
 const NOOP = (): void => undefined;
 
+/** 用户在侧栏内点击切换、筛选、折叠或经顶栏/快切切路由后静默 FLIP 的时长（ms），覆盖两阶段导航与失败退场副作用 */
+const SIDEBAR_CLICK_STILL_MS = 500;
+/** 导航链接点击锚点有效期（ms），覆盖两阶段导航 rAF + setTimeout(0) 延迟并防止未切路由时残留旧锚点 */
+const SIDEBAR_ANCHOR_TTL_MS = 500;
+const SIDEBAR_ANCHOR_ROW_SELECTOR = '.a-tpw, .a-grph, .a-gfoot, .a-archive-toggle, .ss-more, .row, .a-nav';
+
 function activeTopicKeyOf(pathname: string): string {
   const m: RegExpExecArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (!m) return '';
@@ -1120,7 +1127,7 @@ const GroupTopicList = React.memo(function GroupTopicList({
       ))}
       {activeOnly && !revealCalm && sel.hiddenCalmCount > 0 ? (
         <div className="a-gfoot a-gfoot-calm" data-testid="side-group-hidden-calm">
-          <span className="a-gfoot-note">
+          <span className="a-gfoot-note" title={`已隐藏 ${sel.hiddenCalmCount} 个静默话题`}>
             <EyeOff aria-hidden="true" />
             <span>已隐藏 {sel.hiddenCalmCount} 个静默话题</span>
           </span>
@@ -1213,7 +1220,9 @@ const GroupTopicList = React.memo(function GroupTopicList({
         </div>
       ) : activeOnly && revealCalm && hasCalmInGroup ? (
         <div className="a-gfoot a-gfoot-calm" data-testid="side-group-hide-calm-row">
-          <span className="a-gfoot-note">已显示本组静默话题</span>
+          <span className="a-gfoot-note" title="已显示本组静默话题">
+            <span>已显示本组静默话题</span>
+          </span>
           <button
             type="button"
             className="a-gfoot-btn"
@@ -2348,7 +2357,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     () => overlaySnapshot(hold.view, snapOps),
     [hold.view, snapOps],
   );
-  const flip = useFlip<HTMLDivElement>('.ss-h, .ss-more, .a-tp, .sec');
+  const flip = useFlip<HTMLDivElement>(SIDEBAR_FLIP_SELECTOR);
   const loc = useLocation();
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
   const [treeQuery, setTreeQuery] = useState<string>('');
@@ -2357,10 +2366,54 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const [foldSignal, setFoldSignal] = useState<FoldSignal>({ seq: 0, open: true });
   const [, setFoldTick] = useState<number>(0);
   const scroller = React.useRef<HTMLDivElement>(null);
+  const clickAnchorRef = useRef<{ row: Element; top: number; at: number } | null>(null);
+  const prevRouteRef = useRef<string>(`${loc.pathname}${loc.search}`);
   const attachScroller = React.useCallback((el: HTMLDivElement | null): void => {
     scroller.current = el;
     flip(el);
   }, [flip]);
+  // 路由切换（侧栏点击、顶部标签栏、快切或前进后退）同步静默 FLIP，并在绘制前把刚点击的行锚回原视口纵坐标
+  useLayoutEffect(() => {
+    const routeKey = `${loc.pathname}${loc.search}`;
+    const routeChanged: boolean = prevRouteRef.current !== routeKey;
+    prevRouteRef.current = routeKey;
+    if (routeChanged) holdStill(SIDEBAR_CLICK_STILL_MS);
+    const anchor = clickAnchorRef.current;
+    if (!anchor) return;
+    clickAnchorRef.current = null;
+    if (typeof performance !== 'undefined' && performance.now() - anchor.at > SIDEBAR_ANCHOR_TTL_MS) return;
+    const box: HTMLDivElement | null = scroller.current;
+    if (!box || !anchor.row.isConnected) return;
+    const moved: number = anchor.row.getBoundingClientRect().top - anchor.top;
+    if (Math.abs(moved) >= 1) box.scrollTop += moved;
+  }, [loc.pathname, loc.search]);
+  const onSideScrollClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    const target = e.target as Element | null;
+    if (!target?.closest('a, button')) return;
+    holdStill(SIDEBAR_CLICK_STILL_MS);
+    const link: Element | null = target.closest('a[href]');
+    if (!link) return;
+    const row: Element | null = link.closest(SIDEBAR_ANCHOR_ROW_SELECTOR);
+    if (!row) return;
+    clickAnchorRef.current = {
+      row,
+      top: row.getBoundingClientRect().top,
+      at: typeof performance !== 'undefined' ? performance.now() : 0,
+    };
+  }, []);
+  const setActiveOnlyStill = useCallback((next: boolean | ((cur: boolean) => boolean)): void => {
+    holdStill(SIDEBAR_CLICK_STILL_MS);
+    setActiveOnly(next);
+  }, []);
+  const setScopeStill = useCallback((next: QuickScope): void => {
+    holdStill(SIDEBAR_CLICK_STILL_MS);
+    setScope(next);
+  }, []);
+  const setTreeQueryStill = useCallback((next: string): void => {
+    holdStill(SIDEBAR_CLICK_STILL_MS);
+    setTreeQuery(next);
+  }, []);
   const launchCfg = useSettings().data?.data?.launch;
   const launchOn: boolean = !!launchCfg;
   const canProjectNew: boolean = launchOn && Boolean(launchCfg?.supports_project);
@@ -2433,6 +2486,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     [side, unOpen, treeQuery, topicSort, now, snapLive],
   );
   const toggleScope = useCallback((target: QuickScope): void => {
+    holdStill(SIDEBAR_CLICK_STILL_MS);
     setScope((cur: QuickScope) => (cur === target ? 'all' : target));
   }, []);
   const onGroupOpenChange = useCallback((): void => {
@@ -2897,7 +2951,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               className={`qf-btn${!activeOnly ? ' on' : ''}`}
               aria-pressed={!activeOnly}
               data-testid="side-filter-all"
-              onClick={() => setActiveOnly(false)}
+              onClick={() => setActiveOnlyStill(false)}
             >
               <span>全部</span>
             </button>
@@ -2907,7 +2961,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               aria-pressed={activeOnly}
               data-testid="side-filter-active"
               title="隐藏已读完结话题和静默分组，只看此刻要处理的活话题"
-              onClick={() => setActiveOnly((v: boolean) => !v)}
+              onClick={() => setActiveOnlyStill((v: boolean) => !v)}
             >
               <span>只看活跃</span>
               <span className="qf-n">{liveTopicCount}</span>
@@ -2922,15 +2976,15 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         </div>
       ) : null}
       {mini ? (
-        <SideSearch mini value={treeQuery} onChange={setTreeQuery} scopeMeta={null} onClearScope={() => setScope('all')} />
+        <SideSearch mini value={treeQuery} onChange={setTreeQueryStill} scopeMeta={null} onClearScope={() => setScopeStill('all')} />
       ) : (
         <div className="side-search-row">
           <SideSearch
             mini={false}
             value={treeQuery}
-            onChange={setTreeQuery}
+            onChange={setTreeQueryStill}
             scopeMeta={scopeMeta}
-            onClearScope={() => setScope('all')}
+            onClearScope={() => setScopeStill('all')}
           />
           {data.butler_key || groups.length > 0 ? (
             <SideScopeMenu
@@ -2939,7 +2993,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               butlerCount={numbered.length}
               live={live}
               old={old}
-              onPick={setScope}
+              onPick={setScopeStill}
             />
           ) : null}
         </div>
@@ -2960,7 +3014,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
           <i aria-hidden="true" />
         </Link>
       ) : null}
-      <div ref={attachScroller} className="side-scroll" style={{ overflowY: 'auto', flex: 1, minHeight: 0 }} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+      <div
+        ref={attachScroller}
+        className="side-scroll"
+        style={{ overflowY: 'auto', flex: 1, minHeight: 0 }}
+        onClickCapture={onSideScrollClickCapture}
+        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+      >
         <GlideMenu>
           <div className="side-primary-nav">
             <SideBoard mini={mini} act={act} running={running} />
@@ -3039,7 +3099,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               {filteredEmpty ? (
                 <div className="s1-tree-empty">
                   <span>没有匹配的话题或专项</span>
-                  <button type="button" className="btn sm" onClick={() => { setActiveOnly(false); setScope('all'); setTreeQuery(''); }}>清空筛选</button>
+                  <button type="button" className="btn sm" onClick={() => { setActiveOnlyStill(false); setScopeStill('all'); setTreeQueryStill(''); }}>清空筛选</button>
                 </div>
               ) : null}
               {kw ? (
@@ -3084,7 +3144,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                         type="button"
                         className="a-sec-reset"
                         data-testid="side-scope-reset"
-                        onClick={() => setScope('all')}
+                        onClick={() => setScopeStill('all')}
                       >
                         恢复全部
                       </button>
@@ -3317,7 +3377,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               {activeOnlyEmpty ? (
                 <div className="s1-tree-empty" data-testid="side-active-empty">
                   <span>当前没有活跃话题</span>
-                  <button type="button" className="btn sm" onClick={() => setActiveOnly(false)}>显示全部话题</button>
+                  <button type="button" className="btn sm" onClick={() => setActiveOnlyStill(false)}>显示全部话题</button>
                 </div>
               ) : null}
             </SideDragCtx.Provider>
