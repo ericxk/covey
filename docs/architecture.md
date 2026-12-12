@@ -558,7 +558,7 @@ cancelled、superseded：终态
 
 - 检查点问题登记前先归一化（`core/checkpoint.py` 的 `normalize_questions`，`runs._leave_checkpoint_question`、`CheckpointQuestions.defer`、重投三处共用）：数字或缺的 `id` 补成字符串、重复的加后缀，字符串题面、空题面用 `header`，字符串选项、`text`/`title` 当 `label`，`multiSelect`/`multi_select` 当 `multiple`，要密钥的题（`isSecret`）丢掉，其余字段原样保留；写对的原样不动。没有 `questions` 时用 `question` 出一道自由回答题；一题都不剩才算登记失败。`requires_user` 为真却什么都没问的不等用户（日志一行）。登记失败记 `checkpoint_question_tries`，重投时第二次还失败就不再等（`checkpoint_question_stopped`、检查点 `release_user_wait`），把问题用文字发到话题，直接回复即可，话题的下一句照常排成新的一轮（`Redelivery.stop_question_wait`）。
 - 正文没送达时不展示控件、不接受回答。只有一个待答问题且只有一题时话题消息就是回答，否则存为暂存消息，回答真正发送时才取走（`claim_held`），只发一次或不发。
-- 提交在锁内转 `submitting` 并存答案，锁外发送，异常转 `uncertain`；“核查已保存回答”用保存的答案重交。原任务已结束时 `enqueue_continuation` 建续答任务（`after_ack` 后续）。
+- 提交在锁内转 `submitting` 并存答案，锁外发送，异常转 `uncertain`；“核查已保存回答”用保存的答案重交。原任务已结束时 `enqueue_continuation` 建续答任务（`after_ack` 后续）。点卡片提交的，回执后问题卡马上在另一条后续道（`paint_later`，`beside`）按记录重画成“已保存，正在发送”，不等续答任务入队（入队前要把等回答的那一轮改成已续接，网络盘忙时这一步卡过 33 秒），入队后再画成已回答；网页答题和文字回答照旧只在续答任务入队后画一次。
 - 选没选推荐（`COVEY_TOPIC_FIRST` 开着才记，关着时问题记录和原来一样）：同一次转 `submitting` 的写里，每道单选题（不是 `multiple`）恰好一个选项的 `label` 带“（推荐）”（或 `(Recommended)`，`app/answers.py` 的 `RECOMMENDED_MARK`）、回答正好是它的一个选项时，记进 `chose_recommended`：`{题目 id: 选的是不是推荐项}`（`chose_recommended`）。没有推荐项、标了两个、多选、自由填写或填的字不是选项、不回答此题、问题反馈的不记；一题都不算时没有这个字段。负责人替答的（`answer_by.party` 是 `lead`，`project_answer`）不记；网页、话题消息、管家代答都走 `submit_answer`，照记。`answers` 不变，读问题记录的地方都不读它（旧版本读到也不出错），留给统计用户改主意的比例。
 - 收起旧问题（`fold_older_questions`，只在 Bridge 做）：较新的问题卡显示后，更早的仍是 `pending` 的问题转 `superseded`，卡整卡重画成收起样式；来源任务还在的不收。等它的暂存消息改等新问题（`HeldNotes.wait_instead`）。
 - 停止任务时本任务的待答问题转 `cancelled`。启动时 `recover_question_delivery` 把 `submitting`、`awaiting_ack` 记 `uncertain` 等用户核查，不自动重发。

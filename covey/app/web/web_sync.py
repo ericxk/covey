@@ -155,6 +155,10 @@ BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "qu
 PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
 LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", "dismiss"})
+# Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn
+# is queued after the answer's ack, beside the topic's lane, and a stop or a switch is about it too.
+AFTER_ANSWER = ("stop", "switch")
+ANSWER_WAIT = 120  # Seconds they wait at most (a continuation waited 76 s on the network disk, 2026-12-11), then go on.
 # The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects).
 PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish")
 
@@ -422,6 +426,10 @@ class WebSync:
         self.plugin_ack_pacer = SmoothPacer(PLUGIN_ACK_MIN_GAP)
         self.topic_items = {}  # topic id -> the topic item last posted (its ``sent`` rev): what ``patch_topic`` changes a field of.
         self.touch_marks = {}  # topic id -> (kind, seq, monotonic time) of the operation whose touch is due: its touch logs how long it took.
+        # topic id -> (kind, seq, monotonic time it was done, seconds its follow-ups took): the touch after them logs ``next=``.
+        self.next_marks = {}
+        # lane -> Event set once the answer handed to its ``beside:`` lane has queued its new turn (AFTER_ANSWER), under inflight_lock.
+        self.answer_follow_ups = {}
         self.pace = Pace(runtime.log)  # The quick looks' and the touches' step times, logged once a minute.
         self.down = {}  # thread name -> failures in a row.
         self.health_lock = threading.Lock()
@@ -1280,12 +1288,17 @@ class WebSync:
 
     def touched_log(self, topics) -> None:
         """A content-free line for each operation whose topics a touch just pushed: from the operation done to its topic on the page
-        (``web op <kind> seq=N touch=…ms``), which the operation's own line (run, push, ack) does not cover."""
+        (``web op <kind> seq=N touch=…ms``), which the operation's own line (run, push, ack) does not cover; for one whose
+        follow-ups ran (``follow_up``: an answer's new turn queued), how long they took and when what they made went up
+        (``web op <kind> seq=N follow_up=…ms next=…ms``): its touch line comes before them."""
         clock = time.monotonic()
         with self.touch_lock:
             done = {self.touch_marks.pop(topic) for topic in topics if topic in self.touch_marks}
+            after = {self.next_marks.pop(topic) for topic in topics if topic in self.next_marks}
         for kind, seq, ran in sorted(done, key=lambda mark: mark[1]):
             self.runtime.log(f"web op {kind} seq={seq} touch={(clock - ran) * 1000:.0f}ms")
+        for kind, seq, ran, took in sorted(after, key=lambda mark: mark[1]):
+            self.runtime.log(f"web op {kind} seq={seq} follow_up={took * 1000:.0f}ms next={(clock - ran) * 1000:.0f}ms")
 
     def asked_topics(self, tokens, chat) -> set:
         """The topics of the owner's chat or shown groups the question records ``tokens`` belong to (``heard``)."""
@@ -2751,6 +2764,11 @@ class WebSync:
         A content-free line says where its seconds went (``wait``: from the page's row to this fetch, by the two clocks)."""
         ledger, op_id, seq, kind = self.ledger, str(row["op_id"]), row["seq"], str(row.get("kind") or "")
         readonly_op = self.is_readonly_plugin_op(row)
+        if kind in AFTER_ANSWER:
+            with self.inflight_lock:
+                answering = self.answer_follow_ups.get(self.lane_of(row))
+            if answering is not None and not answering.wait(ANSWER_WAIT):
+                self.runtime.log(f"web op {kind} seq={seq} goes on: the answer before it has not queued its turn in {ANSWER_WAIT} s")
         began = time.monotonic()
         queued = (began - self.inflight.get(op_id, began)) * 1000
         bundle = None
@@ -2834,7 +2852,13 @@ class WebSync:
                         if kind in BEFORE_ACK:
                             self.before_ack(kind, row)  # The page reads the new settings, the tidy list, the memory when it sees done.
                         if kind == "answer":
-                            self.push_question(row)  # Closed/restored questions and updated topic go up in one batch before ack.
+                            # Only the question before the ack: its topic goes up with the touch, built beside the ack.
+                            asked = self.push_question(row)
+                            if asked and asked not in touched:
+                                touched.append(asked)
+                                self.collector.touch(asked)
+                                with self.touch_lock:
+                                    self.touch_marks[asked] = (kind, seq, ran)
                         if kind == "launch" and state == "done" and opened:
                             self.patch_topic(opened, kind)
                         if kind in PATCHES and state == "done" and row.get("topic_key"):
@@ -2864,21 +2888,57 @@ class WebSync:
             with self.inflight_lock:
                 self.inflight.pop(op_id, None)
                 self.inflight_seq.pop(op_id, None)
-        if later:
-            primary = [item for item in later if not item[2]]
-            beside = [item for item in later if item[2]]
-            if primary:
-                card_lanes.run_follow_ups(primary, self.runtime.log)
-                if touched:
-                    self.touch_soon(touched)  # And what they made (the answer's new turn), without waiting for independent card repaints.
-            if beside:
-                # Independent card repaints wait for neither the topic's next operation nor its touch, but run in operation
-                # order among themselves: two 不对 in a row redraw the answer card whole, and the earlier one finishing last
-                # would leave the card showing the memory before the second undo.
-                try:
-                    self.op_lanes.put("beside:" + self.lane_of(row), functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
-                except RuntimeError:
-                    card_lanes.run_follow_ups(beside, self.runtime.log)
+        if not later:
+            return
+        primary = [item for item in later if not item[2]]
+        beside = [item for item in later if item[2]]
+        if kind == "answer" and primary:
+            # An answer's new turn is queued in the topic's ``beside:`` lane, so the topic's next operation need not wait for
+            # it: before queuing it the answered task's record turns continued, a write in the jobs folder that waited 33 s on a
+            # busy network disk (2026-12-12), and every operation of the topic waited as long. A stop or a switch still waits
+            # for it (AFTER_ANSWER). Its card is repainted after it, in the same lane, as before.
+            lane, queued_turn = self.lane_of(row), threading.Event()
+            with self.inflight_lock:
+                self.answer_follow_ups[lane] = queued_turn
+            self.put_beside(row, functools.partial(self.answer_follow_up, lane, queued_turn, primary, beside, touched,
+                                                   (kind, seq, ran)))
+            return
+        if primary:
+            self.follow_up(primary, touched, (kind, seq, ran))
+        if beside:
+            self.put_beside(row, functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
+
+    def follow_up(self, primary, touched, mark) -> None:
+        """An operation's follow-ups (``card_lanes.collecting``), then the push of what they made (an answer's new turn), which
+        is said with how long they took once it is on the page (``touched_log``). ``mark``: the operation's (kind, seq, done)."""
+        began = time.monotonic()
+        card_lanes.run_follow_ups(primary, self.runtime.log)
+        if touched:
+            with self.touch_lock:
+                for topic in touched:
+                    self.next_marks[topic] = (*mark, time.monotonic() - began)
+            self.touch_soon(touched)  # Without waiting for the independent card repaints.
+
+    def answer_follow_up(self, lane, queued_turn, primary, beside, touched, mark) -> None:
+        """An answer's follow-ups in the ``beside:`` lane (``do_op``): its new turn queued (``queued_turn`` set, which a stop
+        or a switch of the topic waits for) and pushed, then its card repainted."""
+        try:
+            self.follow_up(primary, touched, mark)
+        finally:
+            queued_turn.set()
+            with self.inflight_lock:
+                if self.answer_follow_ups.get(lane) is queued_turn:
+                    del self.answer_follow_ups[lane]
+        card_lanes.run_follow_ups(beside, self.runtime.log)
+
+    def put_beside(self, row, work) -> None:
+        """``work`` in the ``beside:`` lane of operation ``row``'s lane: waiting for none of its operations nor its touch, but in
+        operation order with the other work there: two 不对 in a row redraw the answer card whole, and the earlier one
+        finishing last would leave the card showing the memory before the second undo."""
+        try:
+            self.op_lanes.put("beside:" + self.lane_of(row), work)
+        except RuntimeError:
+            work()
 
     def ack_mode(self):
         """How an operation's pushes before its ack go (AckBundle): "ack" when the page writes what an ack carries, "probe" while that
@@ -3210,8 +3270,10 @@ class WebSync:
         return sent
 
     def push_question(self, row) -> str:
-        """Push the question and its updated topic together in one batch before the ack (K5) on answer/aside/restore
-        (including ``restore=True`` which flips ``status`` back to ``pending``). Returns its topic id or ''."""
+        """Push the question before the ack (K5) on answer/aside/restore (including ``restore=True`` which flips ``status``
+        back to ``pending``): the page reads it folded (or open again) when it sees done. Its topic is left to the touch,
+        which builds it beside the ack: with the topic built in it, this push held the ack 1.8 s at the median on 2026-12-12
+        (10.6 s at most). Returns its topic id or ''."""
         payload = row.get("payload") or {}
         token = str(payload.get("token") or "")
         is_restore = payload.get("restore") is True
@@ -3244,10 +3306,6 @@ class WebSync:
                             batch.append(q_item)
         except Exception as exc:  # noqa: BLE001 - the ack goes on; the touch builds the topic all the same
             self.runtime.log(f"web sync question before ack failed: {type(exc).__name__}")
-        if topic:
-            topic_item = self._build_topic_patch(topic, "answer")
-            if topic_item is not None:
-                batch.append(topic_item)
         if batch:
             try:
                 self.post_batch(batch)

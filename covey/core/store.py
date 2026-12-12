@@ -165,8 +165,11 @@ def _append_journal_batch(folder: Path, names: tuple[str, ...]) -> None:
             batcher.pending[item] = None
         if batcher.writing:
             target = batcher.next_gen
-            while batcher.done_gen < target:
-                batcher.cond.wait()
+            # Another thread's append carries this name: watched as that write is. A wait here held a click 76 s on
+            # 2026-12-11, and only a stuck loop's stack showed where.
+            with storage_watch.watched(f"等写完 {folder.name}/{JOURNAL}"):
+                while batcher.done_gen < target:
+                    batcher.cond.wait()
             return
         batcher.writing = True
         try:
@@ -180,11 +183,13 @@ def _append_journal_batch(folder: Path, names: tuple[str, ...]) -> None:
                 ok = False
                 try:
                     payload = ((RELIST + "\n" if missed else "") + "".join(f"{item}\n" for item in batch)).encode()
-                    fd = os.open(folder / JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-                    try:
-                        os.write(fd, payload)
-                    finally:
-                        os.close(fd)
+                    # An O_CREAT open waits for the folder's lock, as a listing of it holds it.
+                    with storage_watch.watched(f"写文件 {folder.name}/{JOURNAL}"):
+                        fd = os.open(folder / JOURNAL, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+                        try:
+                            os.write(fd, payload)
+                        finally:
+                            os.close(fd)
                     ok = True
                 except OSError:
                     ok = False

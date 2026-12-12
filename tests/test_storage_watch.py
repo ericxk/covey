@@ -293,6 +293,38 @@ class WatchedReadsTests(unittest.TestCase):
             self.assertIn(what, Recorder.seen)
         self.assertNotIn("列目录 jobs", Recorder.seen)
 
+    def test_a_record_writes_folder_and_journal_append_are_watched_and_so_is_a_wait_for_another_append(self):
+        """A click hung 33 s on 2026-12-12 between its record lock and its new turn, in the making of jobs/ (a chmod) or the
+        journal append after the write, and no slow line said which: each is watched now, and so is a writer's wait for the
+        append another thread is making with its name (a stuck loop's stack showed one, 76 s, on 2026-12-11)."""
+        jobs = self.root / "jobs"
+        state.ensure_private_dir(jobs)
+        self.assertIn("建目录 " + storage_watch.named(jobs), Recorder.seen)
+        opening, release, real_open = threading.Event(), threading.Event(), os.open
+        self.addCleanup(release.set)
+
+        def slow_open(path, *args, **kwargs):
+            if Path(path).name == store_module.JOURNAL and not opening.is_set():
+                opening.set()
+                release.wait(5)
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(store_module.os, "open", side_effect=slow_open):
+            first = threading.Thread(target=store_module.note_change, args=(jobs, "a.json"))
+            first.start()
+            self.assertTrue(opening.wait(5))
+            second = threading.Thread(target=store_module.note_change, args=(jobs, "b.json"))
+            second.start()
+            end = time.monotonic() + 5
+            while time.monotonic() < end and "等写完 jobs/.journal" not in Recorder.seen:
+                time.sleep(0.01)
+            release.set()
+            first.join(5)
+            second.join(5)
+        self.assertIn("写文件 jobs/.journal", Recorder.seen)
+        self.assertIn("等写完 jobs/.journal", Recorder.seen)
+        self.assertEqual(set((jobs / store_module.JOURNAL).read_text().split()), {"a.json", "b.json"})
+
     def test_topic_json_traces_and_the_web_pages_stat_are_watched(self):
         topic = "0" * 64
         path = self.root / "topics" / topic / "topic.json"
