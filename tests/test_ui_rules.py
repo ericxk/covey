@@ -70,7 +70,8 @@ BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那�
 
 
 SETTINGS_PARTS = ("Settings.tsx", "settingsNav.ts", "settings/parts.tsx", "settings/ModelPicker.tsx",
-                  "settings/GeneralTab.tsx", "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
+                  "settings/GeneralTab.tsx", "settings/AutonomyTab.tsx", "settings/AutonomyBoundaryPopover.tsx",
+                  "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
                   "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx",
                   "settings/PluginsTab.tsx", "settings/PluginDetail.tsx", "settings/PluginModals.tsx",
                   "settings/PluginLogsDrawer.tsx")
@@ -453,10 +454,11 @@ class TidyFailedTest(unittest.TestCase):
 
 class WebSettingsLayoutTest(unittest.TestCase):
     """U14/U16 (Scheme A): the web page's 设置 uses a single-level grouped left sidebar (back to workspace + search + 3 groups:
-    常规与偏好 [通用、模型、代答] / 环境与记忆 [工作空间、记忆] / 运行与系统 [用量、账号额度、更新与关于]) and a 760px single-column
-    content pane with uniform page headings; single-layer 8px cards, visible concise descriptions under labels; 「通用」 holds appearance,
-    topic sort, reminders/auto-upgrade, reply_doc and selfhost sessions; 「模型」 holds models only; 「代答」 holds switch, login, reply_check,
-    proxy model, query/group whitelist add, and shared-login extensions; 「能做什么」 folds into 更新与关于."""
+    常规与偏好 [通用、模型、托管与等待、代答] / 环境与记忆 [工作空间、记忆、插件] / 运行与系统 [用量、账号额度、更新与关于]) and a
+    single-column content pane with uniform page headings; visible concise descriptions under labels; 「通用」 holds appearance,
+    topic sort, reply_doc, auto-upgrade and selfhost sessions; 「托管与等待」 holds the focus quick-start console, recent auto-advance
+    audit bar, night steady rules and folded wait/remind params; 「模型」 holds models and failover only; 「代答」 holds switch, login,
+    reply_check, proxy model, query/group whitelist add, and shared-login extensions; 「能做什么」 folds into 更新与关于."""
 
     def setUp(self):
         cv = REPO / "web" / "client" / "src" / "cv"
@@ -472,7 +474,8 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn('<div className="st-in st-flat">', self.tsx)
         for group_label in ("'常规与偏好'", "'环境与记忆'", "'运行与系统'"):
             self.assertIn(group_label, self.tsx)
-        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{PLUGINS_TAB.label}", "{USAGE_TAB.label}", "{QUOTA_TAB.label}", "更新与关于", "{pageTitle}"):
+        for heading in ("{AUTONOMY_TAB.label}", "{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{PLUGINS_TAB.label}",
+                        "{USAGE_TAB.label}", "{QUOTA_TAB.label}", "更新与关于", "{pageTitle}"):
             with self.subTest(heading=heading):
                 self.assertIn(f'<h2 className="st-ph">{heading}</h2>', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
@@ -494,7 +497,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
     def test_cards_with_a_row_a_setting_and_model_buttons(self):
         self.assertIn('<h3 className="st-h">白名单</h3>', self.tsx)
         self.assertIn('<h3 className="st-h">外观与浏览</h3>', self.tsx)
-        self.assertIn('<h3 className="st-h">提醒与定时</h3>', self.tsx)
+        self.assertIn('<h3 className="st-h">夜间稳态</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
         self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 管家与负责人备用, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
@@ -502,6 +505,35 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))
         self.assertNotIn("FeishuBtn", self.tsx)
+
+    def test_autonomy_tab_scheme_a_and_general_slim(self):
+        """U16 (方案 A): 「托管与等待」独立成页（/settings/autonomy），含放行边界浮层、专注速启台、可展开近期自动推进账本、
+        夜间稳态通纸区与折叠等待/超时轻提醒参数区；通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
+        cv = REPO / "web" / "client" / "src" / "cv"
+        general = (cv / "settings" / "GeneralTab.tsx").read_text(encoding="utf-8")
+        autonomy = (cv / "settings" / "AutonomyTab.tsx").read_text(encoding="utf-8")
+        boundary = (cv / "settings" / "AutonomyBoundaryPopover.tsx").read_text(encoding="utf-8")
+        capsule = (cv / "AutonomyCapsule.tsx").read_text(encoding="utf-8")
+        question = (cv / "Question.tsx").read_text(encoding="utf-8")
+        for gone in ("resolveAutonomyState", "settings-autonomy-section", "digest_times", "quiet_hours"):
+            self.assertNotIn(gone, general)
+        for part in (
+            'data-testid="autonomy-focus-card"',
+            'data-testid="autonomy-busy-extend"',
+            'data-testid="autonomy-busy-stop"',
+            'data-testid="autonomy-audit-toggle"',
+            'data-testid="autonomy-night-switch"',
+            'data-testid="autonomy-quiet-warn"',
+            'data-testid="autonomy-advanced-toggle"',
+            'data-testid="autonomy-wait-remind-switch"',
+            "<AutoControlActions",
+            "<TopicTag",
+        ):
+            with self.subTest(part=part):
+                self.assertIn(part, autonomy)
+        self.assertIn("<Popover>", boundary)
+        self.assertIn('to="/settings/autonomy"', capsule)
+        self.assertIn("<AutoControlActions", question)
 
     def test_model_two_zones_and_assist_fold(self):
         """U14 (方案 A): 模型页拆为「默认模型」与「受限自动备用」两区；辅助模型正常态折成行内 1 行轻胶囊，
@@ -668,7 +700,7 @@ class MemoryPathsTest(unittest.TestCase):
         # 侧栏左下角的「设置」固定进 /settings，待审核数通过角标提示（U18 方案 A）
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
         self.assertIn('to="/settings"', shell)
-        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, plugins: pluginsPending, upgrade: mark, quota: qMark }}", settings_tsx())
+        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, plugins: pluginsPending, upgrade: mark, quota: qMark, autonomyBusy }}", settings_tsx())
         self.assertIn('data-testid="settings-plugins-pending"', settings_tsx())
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const settingsTo = (_memory: number, _workspace: number, _upMark: string): string => '/settings';", logic)
@@ -1190,7 +1222,9 @@ class PhoneNavTest(unittest.TestCase):
         tsx = settings_tsx()
         self.assertIn("if (!desktop && !tab) {", tsx)
         self.assertIn("<SettingsHome", tsx)
-        self.assertIn("<Head title={pageTitle} back={mobileBack} />", tsx)
+        self.assertIn("title={pageTitle}", tsx)
+        self.assertIn("back={mobileBack}", tsx)
+        self.assertIn("right={tab === AUTONOMY_TAB.key ? <AutonomyBoundaryPopover compact /> : undefined}", tsx)
         self.assertIn(
             "const mobileBack: string = tab === PLUGINS_TAB.key && sub && pageId",
             tsx,

@@ -16,6 +16,7 @@ import { isRecommended, withoutRecommended } from './recommended';
 import { canDelegateQuestion, splitQuestionContext } from './questionDelegate';
 import { useTick } from './ui';
 import { autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
+import { AutoControlActions } from './AutoControlActions';
 import './autonomy.css';
 
 export { canDelegateQuestion, splitQuestionContext };
@@ -30,8 +31,8 @@ export const quickAnswerable = (q: QuestionView): boolean =>
 
 /** 一道题的回答：选项原文（多选是列表）、自己写的字，或 {skip: true}（不回答此题，Covey v20） */
 type AnswerValue = string | string[] | { skip: true };
-/** 一次动作是哪一种：提交回答、不处理、撤销不处理、停止、先等我 */
-type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop' | 'hold_auto';
+/** 一次动作是哪一种：提交回答、不处理、撤销不处理、停止、先等我、停下来、改选 */
+type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop' | 'hold_auto' | 'stop_auto' | 'override_auto';
 
 /** 发出一条动作；结果（已发出 → 已执行 / 失败）由对话里的 OpStatus 从 outbox 行读出，这里只管发。发请求本身失败时写进 error。 */
 function useAnswer(topicKey: string): {
@@ -837,15 +838,21 @@ const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   return <div role="status" className="t3 q-phase">{words}</div>;
 };
 
-/** 已由夜间托管或忙碌托管自动推进结算的问题卡：标明推进档位、已选推荐项与边界说明 */
+/** 已由夜间托管或忙碌托管自动推进结算的问题卡：标明推进档位、状态、已选推荐项、停下来/改选控制与边界说明 */
 const AutoSettledPanel: React.FC<{ question: QuestionView }> = ({ question }) => {
   const s = autoSettledSummary(question);
+  const ctl = question.auto_control;
   return (
     <div className="qc qc-muted q-auto-settled" data-testid="question-auto-settled" data-mode={s.mode} aria-label={s.title}>
       <div className="qh qh-muted">
         <Check className="qh-ic-ok" aria-hidden="true" />
         <span>{hm(question.closed_at)}{s.title}</span>
         <span className={`q-auto-tag short is-${s.mode}`}>{s.modeLabel}</span>
+        {ctl?.state_label ? (
+          <span className={`q-auto-st-tag short is-${ctl.state}`} data-testid="question-auto-state">
+            {ctl.state_label}
+          </span>
+        ) : null}
       </div>
       {s.answerText ? (
         <div className="q-auto-settled-ans">
@@ -853,7 +860,10 @@ const AutoSettledPanel: React.FC<{ question: QuestionView }> = ({ question }) =>
           <span>{s.answerText}</span>
         </div>
       ) : null}
-      <div className="q-auto-boundary">{s.boundary}</div>
+      <div className="q-auto-settled-foot">
+        <div className="q-auto-boundary">{s.boundary}</div>
+        <AutoControlActions token={question.token} topicKey={question.topic_key} control={ctl} />
+      </div>
     </div>
   );
 };
