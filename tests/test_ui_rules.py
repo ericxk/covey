@@ -70,7 +70,9 @@ BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那�
 
 
 SETTINGS_PARTS = ("Settings.tsx", "settingsNav.ts", "settings/parts.tsx", "settings/ModelPicker.tsx",
-                  "settings/GeneralTab.tsx", "settings/AutonomyTab.tsx", "settings/AutonomyBoundaryPopover.tsx",
+                  "settings/GeneralTab.tsx", "settings/AutonomyTab.tsx", "settings/AutonomySchedulePanel.tsx",
+                  "settings/AutonomyDialogs.tsx", "settings/AutonomyLegacyTab.tsx",
+                  "settings/AutonomyBoundaryPopover.tsx",
                   "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
                   "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx",
                   "settings/PluginsTab.tsx", "settings/PluginDetail.tsx", "settings/PluginModals.tsx",
@@ -507,11 +509,16 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertNotIn("FeishuBtn", self.tsx)
 
     def test_autonomy_tab_scheme_a_and_general_slim(self):
-        """U16 (方案 A): 「托管与等待」独立成页（/settings/autonomy），含放行边界浮层、专注速启台、可展开近期自动推进账本、
-        夜间托管与免打扰通纸区（夜间免打扰常驻折叠区外）与折叠等待/超时提醒参数区；通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
+        """U16 (方案 A 值班仪表盘): 「托管与等待」独立成页（/settings/autonomy），含顶部态势速启与暂停带、三档程度与参数、
+        24 小时三轨时间轴与周期时段、独立常驻夜间免打扰行、右吸顶此刻一览与近 7 天账本，以及旧后端回退视图；
+        通用页移出托管与早晚汇总/免打扰，话题页结算卡同步提供停下来与改选。"""
         cv = REPO / "web" / "client" / "src" / "cv"
         general = (cv / "settings" / "GeneralTab.tsx").read_text(encoding="utf-8")
         autonomy = (cv / "settings" / "AutonomyTab.tsx").read_text(encoding="utf-8")
+        schedule_panel = (cv / "settings" / "AutonomySchedulePanel.tsx").read_text(encoding="utf-8")
+        dialogs = (cv / "settings" / "AutonomyDialogs.tsx").read_text(encoding="utf-8")
+        legacy = (cv / "settings" / "AutonomyLegacyTab.tsx").read_text(encoding="utf-8")
+        autonomy_v2 = "\n".join((autonomy, schedule_panel, dialogs))
         boundary = (cv / "settings" / "AutonomyBoundaryPopover.tsx").read_text(encoding="utf-8")
         settings = (cv / "Settings.tsx").read_text(encoding="utf-8")
         capsule = (cv / "AutonomyCapsule.tsx").read_text(encoding="utf-8")
@@ -522,26 +529,50 @@ class WebSettingsLayoutTest(unittest.TestCase):
             'data-testid="autonomy-focus-card"',
             'data-testid="autonomy-busy-extend"',
             'data-testid="autonomy-busy-stop"',
+            'data-testid="autonomy-pause-trigger"',
+            'data-testid="autonomy-timeline"',
+            'data-testid="autonomy-quiet-row"',
+            'data-testid="autonomy-scope-panel"',
+            'data-testid="autonomy-live-panel"',
+            'data-testid="autonomy-ledger-panel"',
+            'data-testid="autonomy-wait-remind-switch"',
+            'autonomy-trust-confirm-dialog',
+            "<AutoControlActions",
+            "<TopicTag",
+            "<AutonomyLegacyTab",
+        ):
+            with self.subTest(v2_part=part):
+                self.assertIn(part, autonomy_v2)
+        # v2 独立夜间免打扰须常驻低频提醒折叠区之外
+        self.assertLess(
+            schedule_panel.index('data-testid="autonomy-quiet-row"'),
+            schedule_panel.index("<Collapsible open={remOpen}>"),
+        )
+        # 旧后端回退页（AutonomyLegacyTab）须保留旧版全部结构与免打扰常驻折叠区外约定
+        for part in (
+            'data-testid="autonomy-focus-card"',
+            'data-testid="autonomy-busy-extend"',
+            'data-testid="autonomy-busy-stop"',
             'data-testid="autonomy-audit-toggle"',
             'data-testid="autonomy-night-switch"',
             'data-testid="autonomy-quiet-warn"',
             'data-testid="autonomy-quiet-row"',
             'data-testid="autonomy-advanced-toggle"',
-            'data-testid="autonomy-wait-remind-switch"',
             "<AutoControlActions",
             "<TopicTag",
         ):
-            with self.subTest(part=part):
-                self.assertIn(part, autonomy)
-        # 夜间免打扰须在夜间自动推进折叠区之外，严格手动下仍直接可见可改
-        fold_start = autonomy.index("<Collapsible open={shownNightOn}>")
-        fold_end = autonomy.index("</Collapsible>", fold_start)
-        quiet_pos = autonomy.index('data-testid="autonomy-quiet-row"')
+            with self.subTest(legacy_part=part):
+                self.assertIn(part, legacy)
+        fold_start = legacy.index("<Collapsible open={shownNightOn}>")
+        fold_end = legacy.index("</Collapsible>", fold_start)
+        quiet_pos = legacy.index('data-testid="autonomy-quiet-row"')
         self.assertGreater(quiet_pos, fold_end)
         # 名称与名词表和后端行名一致
+        all_autonomy = "\n".join((autonomy_v2, legacy))
         for retired_word in ("高危卡超时轻提醒", "夜间自动托管", "单话题连续上限", "到今晚结束", "夜间稳态"):
-            self.assertNotIn(retired_word, autonomy)
-        self.assertIn("超时提醒", autonomy)
+            self.assertNotIn(retired_word, all_autonomy)
+        self.assertIn("超时提醒", schedule_panel)
+        self.assertIn("超时提醒", legacy)
         self.assertIn("isErr(snap.data.config)", settings)
         self.assertIn("<Popover>", boundary)
         self.assertIn('to="/settings/autonomy"', capsule)
