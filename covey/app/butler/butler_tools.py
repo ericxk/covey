@@ -27,6 +27,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from itertools import islice
 from pathlib import Path
 
 from covey.app.access import group_label, readable_group_chat, speaker_label
@@ -49,7 +50,7 @@ from covey.core import butler_opened
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import job_file, newest_turn, read_job_record, records_dir, topic_job_records, upsert_job_record
+from covey.core.jobs import job_file, newest_turn, read_job_record, records_dir, topic_job_records, topic_turns, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
@@ -311,11 +312,10 @@ def _group_readonly_refusal(env, chat, ref, *, wanted_number: int | None = None)
 def archived_topic(env, chat, topic_id):
     """(topic_id, its records oldest first) of ``chat``'s own topic ``topic_id`` the board's reading of jobs/ may lack: quiet a
     month, every record of it went to jobs/archive/ (core/job_archive.py) while its topic.json stayed. Those are read where they
-    are, the newest TURNS_KEPT, with whatever jobs/ has of it; None when it is no topic of ``chat`` or one of the butler's."""
+    are, the newest TURNS_KEPT of jobs/ and the archive together; None when it is no topic of ``chat`` or one of the butler's."""
     if not topic_id or topic_data(env, topic_id).get("chat_id") != chat or butler.is_butler_topic(topic_id, chat):
         return None
-    records = [*topic_job_records(env.state_dir, topic_id), *job_archive.topic_records(env.state_dir, topic_id)]
-    return topic_id, sorted(records, key=job_number)
+    return topic_id, list(islice(topic_turns(env.state_dir, topic_id), job_archive.TURNS_KEPT))[::-1]
 
 
 def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False, allow_group=False):

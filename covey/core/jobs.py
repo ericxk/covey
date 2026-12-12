@@ -10,7 +10,7 @@ import time
 import dataclasses
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from covey.core import file_cache, limits, look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_json
@@ -776,6 +776,26 @@ def topic_job_records(state_dir: Path, topic_id: str, readonly=False, **filters)
     copies, for a caller that changes nothing in them (JsonDirectoryStore.query)."""
     return [record for _, record in directory_store(jobs_dir(state_dir)).query(topic_id=topic_id, readonly=readonly,
                                                                                **filters)]
+
+
+def topic_turns(state_dir: Path, topic_id: str, oldest_first: bool = False, **filters) -> Iterator[dict[str, Any]]:
+    """Every job record of the topic ``topic_id``, in jobs/ or in the archive (core/job_archive.py), by job number, newest
+    first (``oldest_first``: oldest first). jobs/ is as this process's store holds it, the archive as its manifests say; a
+    record in both (moved back a moment ago) is taken from jobs/. A reader of a topic's earlier turns (the one before, the
+    first one, the last of a session) uses this, not ``topic_job_records``: jobs/ alone lacks every turn of a topic quiet a
+    month. ``filters``: fields the manifests keep too (chat_id, status, job_id), a value or a set of them. An archived record
+    is read only when the iteration gets to it: ``next`` or ``islice`` over this reads no more of them than it takes."""
+    from covey.core import job_archive
+    if not topic_id:
+        return
+    hot = {path.name: record for path, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, **filters)}
+    rows = [(job_archive.job_number(record), name, record) for name, record in hot.items()]
+    rows += [row for row in job_archive.topic_entries(state_dir, topic_id, **filters) if row[1] not in hot]
+    rows.sort(key=lambda row: row[0], reverse=not oldest_first)
+    for _, name, held in rows:
+        record = held if isinstance(held, dict) else job_archive.read_entry(state_dir, name, held)
+        if record is not None:
+            yield record
 
 
 def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:

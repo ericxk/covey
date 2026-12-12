@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 import time
+from itertools import islice
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
 from support.records import state_dir
 
+from covey.app.harnesses import earlier_chat_records
 from covey.core import job_archive
-from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record,
+from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record, topic_turns,
                              update_job_record_if, upsert_job_record)
 from covey.core.maintenance import dry_run_report, maintain
 from covey.core.state import write_private_text
@@ -215,16 +217,49 @@ class MoveTest(ArchiveCase):
             self.assertEqual(job_archive.revive_topic(self.state, topic), 0)
         self.assertEqual(job_archive.archived_count(self.state), 2)
 
-    def test_a_reader_reads_a_topics_archived_records_where_they_are(self):
+    def test_a_topics_turns_are_read_from_jobs_and_the_archive_together_and_nothing_moves(self):
         for number in range(1, 5):
-            self.job(f"k{number}", number, topic="quiet", final_text=f"第 {number} 轮")
+            self.job(f"k{number}", number, topic="quiet", final_text=f"第 {number} 轮", status="failed" if number == 2 else "done")
             self.archive(f"k{number}")
-        with mock.patch.object(job_archive, "TURNS_KEPT", 3):
-            found = job_archive.topic_records(self.state, "quiet")
-        self.assertEqual([record["job_id"] for record in found], [4, 3, 2])
-        self.assertEqual(found[0]["final_text"], "第 4 轮")
-        self.assertEqual((job_archive.topic_records(self.state, "elsewhere"), job_archive.topic_records(self.state, "")), ([], []))
+        self.job("k5", 5, topic="quiet", age=1)
+        self.job("other", 6, topic="elsewhere")
+        numbers = lambda records: [record["job_id"] for record in records]
+        self.assertEqual(numbers(topic_turns(self.state, "quiet")), [5, 4, 3, 2, 1])
+        self.assertEqual(numbers(topic_turns(self.state, "quiet", oldest_first=True)), [1, 2, 3, 4, 5])
+        self.assertEqual(next(topic_turns(self.state, "quiet", oldest_first=True))["final_text"], "第 1 轮")
+        with mock.patch.object(job_archive, "read_entry", wraps=job_archive.read_entry) as read:
+            self.assertEqual(numbers(islice(topic_turns(self.state, "quiet"), 2)), [5, 4])
+        self.assertEqual(read.call_count, 1, "an archived record is read only when the iteration gets to it")
+        self.assertEqual(numbers(topic_turns(self.state, "quiet", status="failed")), [2])
+        self.assertEqual(numbers(topic_turns(self.state, "quiet", status=frozenset({"failed", "done"}), chat_id="chat")),
+                         [5, 4, 3, 2, 1])
+        self.assertEqual((numbers(topic_turns(self.state, "nowhere")), numbers(topic_turns(self.state, ""))), ([], []))
         self.assertEqual(job_archive.archived_count(self.state), 4, "nothing moved for a read")
+
+    def test_the_turns_before_a_new_one_come_from_jobs_first_and_then_from_the_archive(self):
+        for key, number, fields in (("k1", 1, {}), ("k2", 2, {"kind": "steer"}), ("k3", 3, {}), ("k4", 4, {"chat_id": "else"})):
+            self.job(key, number, topic="quiet", **fields)
+            self.archive(key)
+        self.job("k5", 5, topic="quiet", age=1)
+        numbers = lambda records: [record["job_id"] for record in records]
+        self.assertEqual(numbers(earlier_chat_records(self.state, "quiet", "chat")), [5, 3, 1])
+        self.assertEqual(numbers(earlier_chat_records(self.state, "quiet", "chat", status="failed")), [])
+        with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
+            self.assertEqual(next(earlier_chat_records(self.state, "quiet", "chat"))["job_id"], 5)
+        self.assertEqual(index.call_count, 0, "the archive is not looked at while jobs/ has what is wanted")
+
+    def test_a_record_moved_since_the_manifests_were_read_is_read_where_it_is_now(self):
+        self.job("back", 1, topic="quiet", final_text="回来了")
+        self.job("gone", 2, topic="quiet")
+        for key in ("back", "gone"):
+            self.archive(key)
+        entries = {name: month for _, name, month in job_archive.topic_entries(self.state, "quiet")}
+        self.assertTrue(job_archive.restore(self.state, "back.json"))
+        (job_archive.folder(self.state) / entries["gone.json"] / "gone.json").unlink()
+        self.assertEqual(job_archive.read_entry(self.state, "back.json", entries["back.json"])["final_text"], "回来了")
+        with self.assertLogs(job_archive.LOG, "WARNING") as logged:
+            self.assertIsNone(job_archive.read_entry(self.state, "gone.json", entries["gone.json"]))
+        self.assertIn("gone.json", logged.output[0])
 
     def test_archived_topic_ids_are_the_topics_with_a_record_still_archived(self):
         self.job("a1", 1, topic="t-a", age=50)

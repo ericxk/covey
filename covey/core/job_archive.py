@@ -12,13 +12,14 @@ Each move is a rename on the same disk under the record's lock (the writers' loc
 read_job_record, find_job_record, max_job_id; core/trace_store.py load_trace) looks here only when jobs/ has no such file;
 a writer (upsert_job_record and the others) puts an archived record back first (``restore``), and the first record of a new
 job of a topic brings back what jobs/ lacks of the topic's newest TURNS_KEPT (``revive_topic``), so the web page draws its turns
-whole again; a reader of a topic whose records all left reads them where they are (``topic_records``).
+whole again; a reader of a topic's earlier turns reads them where they are (core/jobs.py topic_turns, from ``topic_entries``).
 A release without this module does not know these folders: scripts/deploy_bridge.sh refuses it while any record is here
 (``covey_maintenance.py --unarchive`` puts them all back)."""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -44,6 +45,7 @@ TOPIC_DAYS = 30
 TURNS_KEPT = 100
 BATCH = 500  # Records one maintenance run moves at most; the rest go the next day.
 CACHE_SECONDS = 10.0  # How long a process trusts what it read of the manifests; a miss looks in the month folders anyway.
+LOG = logging.getLogger(__name__)
 # Questions a job's record stays for: still waiting, or put aside (不处理, which goes back to pending on 撤销).
 WAITING_QUESTIONS = OPEN_QUESTIONS | {"set_aside"}
 # The record fields the manifest keeps of each record, for a find by number or by topic without reading it (core/store.py).
@@ -334,7 +336,7 @@ def revive_topic(state, topic_id) -> int:
     if len(hot) >= TURNS_KEPT:
         return 0
     # What this process read of the manifests, CACHE_SECONDS at most since another's move: no topic's new job parses them whole.
-    archived = [(_number(fields), name, month) for name, (month, fields) in _index(state).items()
+    archived = [(job_number(fields), name, month) for name, (month, fields) in _index(state).items()
                 if fields.get("topic_id") == topic_id]
     newest = sorted([*((number, "", "") for number in hot), *archived], key=lambda row: row[0], reverse=True)[:TURNS_KEPT]
     back = [name for _, name, month in newest if name and _bring_back(state, name, month)]
@@ -342,15 +344,32 @@ def revive_topic(state, topic_id) -> int:
     return len(back)
 
 
-def topic_records(state, topic_id) -> list[dict]:
-    """The newest TURNS_KEPT archived records of the topic ``topic_id``, newest first, read where they are: a reader of a topic
-    whose records left jobs/ (the butler's topic_read of a topic quiet for a month) sees its last turns, none moved back for
-    it. [] without any."""
+def topic_entries(state, topic_id, **filters) -> list[tuple[int, str, str]]:
+    """(job number, jobs/ file name, month) of every archived record of the topic ``topic_id`` whose manifest fields match
+    ``filters`` (chat_id, status, job_id: a value, or a set of them as core/store.py query takes), from the manifests alone
+    (nothing read)."""
     if not topic_id:
         return []
-    mine = sorted(((name, month, fields) for name, (month, fields) in _index(state).items() if fields.get("topic_id") == topic_id),
-                  key=lambda row: _number(row[2]), reverse=True)
-    return [found for name, month, _ in mine[:TURNS_KEPT] if (found := _read(folder(state) / month / name)) is not None]
+    wanted = {field: value if isinstance(value, (set, frozenset)) else {value} for field, value in filters.items()}
+    return [(job_number(fields), name, month) for name, (month, fields) in _index(state).items()
+            if fields.get("topic_id") == topic_id and all(fields.get(field) in values for field, values in wanted.items())]
+
+
+def read_entry(state, name, month) -> dict | None:
+    """The archived record ``name`` the manifests put in ``month``. One moved since they were read (back to jobs/ for a new
+    turn, or archived again in another month) is read where it is now; None, logged, when it is nowhere."""
+    found = _read(folder(state) / month / name)
+    if found is not None:
+        return found
+    found = _read(_hot(state, name))
+    if found is not None:
+        return found
+    _forget(state)
+    path = locate(state, name)
+    found = _read(path) if path is not None else None
+    if found is None:
+        LOG.warning("archived record %s (manifest month %s) is in neither jobs/ nor the archive", name, month)
+    return found
 
 
 def topics_of(state, chats) -> dict:
@@ -431,7 +450,7 @@ def _stamp(value) -> float | None:
         return None
 
 
-def _number(fields) -> int:
+def job_number(fields) -> int:
     value = fields.get("job_id")
     return int(value) if isinstance(value, int) or (isinstance(value, str) and value.isdigit()) else 0
 
@@ -466,7 +485,7 @@ def select(records, live, now, days_, questions, pinned=()) -> list[tuple[str, s
     kept = set()
     for topic_id, rows in by_topic.items():
         if topic_id in pinned_topics or any((changed_at(row) or now) >= recent for row in rows):
-            rows = sorted(rows, key=_number, reverse=True)
+            rows = sorted(rows, key=job_number, reverse=True)
             kept.update(row.get("key") for row in rows[:TURNS_KEPT])
 
     def goes(record):
