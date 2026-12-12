@@ -9,7 +9,6 @@ import { newOpId } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
 import { useSendOutbox, useTopicOverlayOps, useTrackedOp } from './sendOp';
 import { errorText, shortWhen } from './format';
-import { BREAK_KEY, SEND_KEY } from './composerText';
 import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
@@ -18,7 +17,7 @@ import { canDelegateQuestion, splitQuestionContext } from './questionDelegate';
 import { useTick } from './ui';
 import { autoSettledSummary, isAutoSettledQuestion, questionAutoAdvance } from './autonomy';
 import { AutoControlActions } from './AutoControlActions';
-import { useAttachments } from './attachments';
+import { clearDraftAttachments, useAttachments } from './attachments';
 import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
 import {
@@ -32,6 +31,7 @@ import {
   isFreeQuestion,
   isQuestionFormComplete,
   isQuestionItemAnswered,
+  nextWriteOwnState,
   questionAttKey,
   type AnswerMedia,
   type QuestionChoice,
@@ -222,10 +222,20 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
           : pendingOp?.phase === 'sending'
             ? 'sending'
             : 'sent';
+  // 同一话题下旧题关闭或换新题时，中止并清掉上一张题卡遗留的附件草稿；切保活标签页时 topicKey/token 不变，不误清
+  const prevOpenRef = useRef<{ topicKey: string; token: string }>({ topicKey: '', token: '' });
+  useEffect(() => {
+    const curOpen: string = question?.state === 'open' ? question.token : '';
+    const prev = prevOpenRef.current;
+    if (prev.topicKey === topicKey && prev.token && prev.token !== curOpen) {
+      clearDraftAttachments(questionAttKey(topicKey, prev.token));
+    }
+    prevOpenRef.current = { topicKey, token: curOpen };
+  }, [topicKey, question?.state, question?.token]);
   const priorCreatedMs: number = prior?.created_at ? Date.parse(prior.created_at) : 0;
   const sentAt: number = own
     ? ans.sentAt
-    : (pendingOp?.updatedAt ?? pendingOp?.createdAt ?? (Number.isFinite(priorCreatedMs) ? priorCreatedMs : 0));
+    : (pendingOp?.createdAt ?? pendingOp?.updatedAt ?? (Number.isFinite(priorCreatedMs) ? priorCreatedMs : 0));
   // 动作发出后锁住直到服务端状态收敛或明确拒绝；等满没回音（timeout）保持锁定并温和展示“等 Covey 确认”，不静默回滚闪跳
   const closing: boolean = own || !!prior || (!!pendingOp && pendingOp.intent.type === 'answer' && pendingOp.intent.act !== 'restore');
   const locked: boolean = (closing && (phase === 'sending' || phase === 'sent' || phase === 'done')) || (ans.pending && askedFor === token);
@@ -281,7 +291,10 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
     },
     type: (q: QuestionItem, v: string): void => set(q, { ...NONE, other: !free(q), typed: v }),
     skipOne: (q: QuestionItem): void => set(q, choice(q).skip ? NONE : { ...NONE, skip: true }),
-    writeOwn: (q: QuestionItem): void => set(q, choice(q).other ? NONE : { ...NONE, other: true }),
+    writeOwn: (q: QuestionItem): void => {
+      const next = nextWriteOwnState(items, cur.choices, cur.note, q);
+      setState({ ...cur, choices: next.choices, note: next.note });
+    },
     answered,
     complete,
     missing,
@@ -329,30 +342,6 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
   };
 }
 
-/** 有题在等时，底部输入框的占位文字和下面那行小字 */
-export function composerWords(form: QuestionForm, text: string): { placeholder: string; hint: string } {
-  const q: QuestionView | null = form.question;
-  const enter = `${SEND_KEY} 提交回答 · ${BREAK_KEY} 换行`;
-  if (!q || !q.questions.length) return { placeholder: '输入回答', hint: enter };
-  if (form.single) {
-    const item: QuestionItem = q.questions[0];
-    const c: Choice = form.choice(item);
-    if (c.skip) return { placeholder: '补充不回答的原因（可选）', hint: enter };
-    if (c.picked.length) return { placeholder: '补充说明（可选）', hint: enter };
-    if (free(item) || c.other) return { placeholder: '输入回答', hint: enter };
-    return { placeholder: '点上方选项，或直接输入回答', hint: enter };
-  }
-  const written: boolean = text.trim().length > 0;
-  return {
-    placeholder: `上方有 ${q.questions.length} 道题待答 · 写补充说明可直接跳过提交`,
-    hint: !form.missing
-      ? written ? `${SEND_KEY} 提交回答及补充说明` : enter
-      : written
-        ? `${SEND_KEY} 提交（其余 ${form.missing} 题记为跳过）`
-        : `还有 ${form.missing} 题未选 · 填写补充说明也可跳过提交`,
-  };
-}
-
 const SKIP_LABEL = '不回答此题';
 const OWN_LABEL = '都不合适，自己写';
 const ASIDE_TIP = '暂不处理这组问题，将从待办移除；下一轮开始前可随时撤销';
@@ -387,8 +376,6 @@ export const QuestionPanel: React.FC<{
   form: QuestionForm;
   topicKey?: string;
   canAttach?: boolean;
-  text?: string;
-  onWrite?: () => void;
   onSubmitted?: () => void;
   onFoldChange?: (folded: boolean) => void;
   readonly?: boolean;
@@ -696,7 +683,10 @@ export const QuestionPanel: React.FC<{
                 onClick={() => {
                   const willOpen: boolean = !c.other;
                   form.writeOwn(q);
-                  if (willOpen) window.requestAnimationFrame(() => itemEditorRef.current?.focus());
+                  if (willOpen) {
+                    if (form.single) setNoteOpenToken('');
+                    window.requestAnimationFrame(() => itemEditorRef.current?.focus());
+                  }
                 }}
               />
             )}
@@ -983,8 +973,9 @@ export const QuestionPanel: React.FC<{
       <div className="qf">
         <button
           type="button"
-          className="btn pri"
-          disabled={!can}
+          className={`btn pri${!can ? ' is-incomplete' : ''}`}
+          disabled={locked || !attsReady || (form.single && !can)}
+          aria-disabled={!can || undefined}
           data-testid="question-submit-btn"
           onClick={doSubmit}
         >
@@ -1039,7 +1030,10 @@ export const QuestionPanel: React.FC<{
 const PhaseLine: React.FC<{ form: QuestionForm }> = ({ form }) => {
   const waiting: boolean = form.phase === 'sent' && !form.awaitingConfirm;
   const nowSec: number = useTick(waiting ? 1000 : 0);
-  if (form.phase === 'failed') return <div role="alert" className="q-phase q-phase-err">{opWords(form.unsent ? 'unsent' : 'failed', form.failedMsg)}，可以再试一次</div>;
+  if (form.phase === 'failed') {
+    const retryTip: string = form.act === 'answer' ? '，可点下方气泡重试或放回重填' : '，可以再试一次';
+    return <div role="alert" className="q-phase q-phase-err">{opWords(form.unsent ? 'unsent' : 'failed', form.failedMsg)}{retryTip}</div>;
+  }
   if (form.phase === 'sending') return <div role="status" className="t3 q-phase">{opWords('sending')}</div>;
   if (form.phase === 'sent' && form.awaitingConfirm) return <div role="status" className="t3 q-phase" title={opWords('timeout')}>{AWAITING_CONFIRM_WORD}</div>;
   if (form.phase === 'sent') {

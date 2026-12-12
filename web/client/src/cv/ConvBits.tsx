@@ -225,7 +225,6 @@ export const QuestionSlot: React.FC<{
   topicKey: string;
   form: QuestionForm;
   canAttach?: boolean;
-  onWrite?: () => void;
   onSubmitted?: () => void;
   onFoldChange?: (folded: boolean) => void;
   readonly?: boolean;
@@ -233,13 +232,12 @@ export const QuestionSlot: React.FC<{
   onJumpToSource?: (() => void) | null;
   expandSignal?: number;
   onExpanded?: () => void;
-}> = ({ topicKey, form, canAttach = false, onWrite, onSubmitted, onFoldChange, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => (
+}> = ({ topicKey, form, canAttach = false, onSubmitted, onFoldChange, readonly = false, sourceTopic = null, onJumpToSource = null, expandSignal = 0, onExpanded }) => (
   <QuestionPanel
     key={form.question?.token ?? ''}
     topicKey={topicKey}
     form={form}
     canAttach={canAttach}
-    onWrite={onWrite}
     onSubmitted={onSubmitted}
     onFoldChange={onFoldChange}
     readonly={readonly}

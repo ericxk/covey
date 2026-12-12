@@ -145,7 +145,7 @@ export const QuestionEditor: React.FC<{
     if (!action) return;
     if (action === 'submit') {
       e.preventDefault();
-      if (canSubmit && onSubmit) onSubmit();
+      if (onSubmit && (canSubmit || !disabled)) onSubmit();
       return;
     }
     const el = e.currentTarget;

@@ -485,3 +485,109 @@ test('答题待发气泡在题已关且话题在做超过 60 秒后，回显轮�
   assert.deepEqual(store.reconcileTurns('t-ans', turnsRunningEchoed, at120s).removed, [req.op_id]);
   assert.equal(store.pendingSayOf('t-ans').length, 0);
 });
+
+test('答题待发气泡运行中放宽严格受 ANSWER_RUNNING_HOLD_MS（10 分钟）有界约束，且双窗口重复提交随另一窗口回显立刻收敛', () => {
+  assert.equal(PO.ANSWER_RUNNING_HOLD_MS, 10 * 60_000);
+  const pendingOpsSrc = readSrc('data/pendingOps.ts');
+  assert.doesNotMatch(pendingOpsSrc, /isAnswerBubbleKeptWhileRunning/u, '不得在 retainOp 之前提前 continue 绕开形式化规则');
+
+  const clock = 1_700_000_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const q = makeQuestion();
+  const reqWin2 = {
+    op_id: 'op-win-2',
+    kind: 'answer',
+    topic_key: 't-ans',
+    payload: { token: 'tok-1', answers: { q1: '方案 A（推荐）' }, note: '' },
+  };
+  const intent = PO.buildIntentFromOutbox(reqWin2, { question: q, includeAnswerBubble: true, baseSeq: 5 });
+  store.upsert({
+    opId: reqWin2.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent,
+  });
+  const doneAt = clock + 5_000;
+  store.patch(reqWin2.op_id, { phase: 'done', message: '已处理', doneAt });
+
+  const snapRunning = {
+    synced_at: 's1',
+    butler_key: null,
+    projects: [],
+    topics: [baseTopic('t-ans', { state: '在做', tone: 'running', board: '' })],
+    questions: [],
+  };
+  const turnsNoEcho = {
+    topic: { ...baseTopic('t-ans', { state: '在做', tone: 'running' }), workspace: '', project_title: null },
+    turns: [{ key: 't-ans:5', seq: 5, role: 'agent', status: 'waiting', body: '请确认' }],
+    question: { ...q, state: 'answered' },
+    outbox: [{ seq: 1, op_id: reqWin2.op_id, kind: 'answer', topic_key: 't-ans', project_key: null, payload: reqWin2.payload, state: 'done', message: '已处理', created_at: '' }],
+  };
+
+  // 9 分 59 秒仍在有界保留期内
+  const at9m59s = doneAt + PO.ANSWER_RUNNING_HOLD_MS - 1_000;
+  assert.deepEqual(store.reconcileSnapshot(snapRunning, at9m59s), []);
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at9m59s).removed, []);
+  assert.equal(PO.shouldDropPendingBubble(store.pendingSayOf('t-ans')[0], 'done', at9m59s, { keepWhileRunning: true }), false);
+
+  // 场景 1：另一窗口 op-win-1 的正式回答轮次落盘后，本窗口重复提交的 op-win-2 立刻收敛（且不同题面不误伤）
+  const turnsOtherQuestion = {
+    ...turnsNoEcho,
+    turns: [
+      ...turnsNoEcho.turns,
+      {
+        key: 't-ans:6',
+        seq: 6,
+        role: 'owner',
+        status: 'done',
+        body: '用户补充回答：无关旧题',
+        source_op: 'op-other',
+        answers: [{ question: '另一道无关的题？', choice: '无所谓' }],
+      },
+    ],
+  };
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsOtherQuestion, doneAt + 20_000).removed, [], '不同题面的回答轮次不得误回收当前气泡');
+  const turnsSiblingEchoed = {
+    ...turnsNoEcho,
+    turns: [
+      ...turnsNoEcho.turns,
+      {
+        key: 't-ans:6',
+        seq: 6,
+        role: 'owner',
+        status: 'done',
+        body: '用户补充回答：方案 A（推荐）',
+        source_op: 'op-win-1',
+        answers: [{ question: '接下来怎么推进？', choice: '方案 A（推荐）' }],
+      },
+    ],
+  };
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsSiblingEchoed, doneAt + 30_000).removed, [reqWin2.op_id]);
+
+  // 场景 2：即使始终未等到任何回显轮次，满 10 分钟（ANSWER_RUNNING_HOLD_MS）后由 retainOp 严格回收，绝不挂 24 小时
+  const store2 = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  store2.upsert({
+    opId: 'op-cap-test',
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent,
+  });
+  store2.patch('op-cap-test', { phase: 'done', message: '已处理', doneAt });
+  const at10m = doneAt + PO.ANSWER_RUNNING_HOLD_MS;
+  assert.equal(PO.shouldDropPendingBubble(store2.pendingSayOf('t-ans')[0], 'done', at10m + 1, { keepWhileRunning: true }), true);
+  assert.deepEqual(store2.reconcileSnapshot(snapRunning, at10m), ['op-cap-test']);
+});

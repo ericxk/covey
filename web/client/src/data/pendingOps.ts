@@ -31,6 +31,7 @@ import { SNAP_WHO, hash, siteOf } from './snapCache';
 import { isPinned } from './topicPins';
 import { makeSeenIntent, seenable, seenCovers, type SeenTopicLike } from './topicSeen';
 import {
+  ANSWER_RUNNING_HOLD_MS,
   DONE_HOLD_MS,
   PENDING_OP_TTL_MS,
   enterPhase,
@@ -45,7 +46,7 @@ import {
   type OpEvent,
 } from './opCore';
 
-export { DONE_HOLD_MS, PENDING_OP_TTL_MS, isFailedPhase, isOverlayPhase, isUnconfirmedPhase };
+export { ANSWER_RUNNING_HOLD_MS, DONE_HOLD_MS, PENDING_OP_TTL_MS, isFailedPhase, isOverlayPhase, isUnconfirmedPhase };
 
 export const PENDING_OPS_VERSION = 1;
 const OPS_PREFIX = 'covey.ops.';
@@ -1188,7 +1189,7 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       const stillWaiting: boolean = !!t && (tone === 'waiting' || t.state === '等你');
       const running: boolean = !!t && (LIVE_TONES.has(tone) || t.state === '在做');
       if (isAnswerBubbleOp(op)) {
-        if (!open && running && nowMs - op.createdAt < PENDING_OP_TTL_MS) return false;
+        if (!open && running) return false;
         if (op.phase === 'done') return nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
         return !open && !stillWaiting && nowMs - op.createdAt > ECHO_GRACE_MS;
       }
@@ -1254,10 +1255,10 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       if (!isAnswerBubbleOp(op)) return !open;
       if (open) return false;
       const p: Pending = opToPending(op);
-      if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
+      if (findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(p, data.turns)) return true;
       const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
       const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
-      if (running && nowMs - op.createdAt < PENDING_OP_TTL_MS) return false;
+      if (running) return false;
       const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
       return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
     }
@@ -1284,18 +1285,30 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
-/** 题已关、话题仍在做且你的回答轮次尚未推回时，继续保留已确认的待发答题气泡，不在 60 秒时提前消失 */
-function isAnswerBubbleKeptWhileRunning(
-  op: PendingOp,
-  opts: { open: boolean; running: boolean; echoed: boolean },
-  nowMs: number,
-): boolean {
-  if (!isAnswerBubbleOp(op) || isFailedPhase(op.phase)) return false;
-  if (opts.open || !opts.running || opts.echoed) return false;
-  return nowMs - op.createdAt < PENDING_OP_TTL_MS;
+/** 另一窗口已对同一道题提交并落盘为正式回答轮次（source_op 不同但首题匹配），避免重复提交的副本气泡滞留 */
+function hasSiblingAnswerEcho(p: Pending, turns: readonly TurnView[]): boolean {
+  if (p.kind !== 'answer' || !p.answers?.length) return false;
+  const firstQ: string = p.answers[0]?.question?.trim() ?? '';
+  if (!firstQ) return false;
+  return turns.some((t: TurnView) =>
+    t.role === 'owner'
+    && t.seq > p.baseSeq
+    && Boolean(t.source_op)
+    && t.source_op !== p.id
+    && Array.isArray(t.answers)
+    && t.answers.some((a) => a.question.trim() === firstQ),
+  );
 }
 
-/** 待发气泡（普通发话、答题）收到 done 回执但还没等到你那一轮时，是否已过宽限期：都从回执办好（doneAt）起算 ECHO_GRACE_MS；答题气泡在题已关且话题在做时持续保留 */
+/** 题已关、话题仍在做且回答轮次尚未推回时，答题气泡的 done 保留上限放宽至 ANSWER_RUNNING_HOLD_MS（统一经 retainOp 判定） */
+function isAnswerBubbleExtendedHold(
+  op: PendingOp,
+  opts: { open: boolean; running: boolean; echoed: boolean },
+): boolean {
+  return isAnswerBubbleOp(op) && !isFailedPhase(op.phase) && !opts.open && opts.running && !opts.echoed;
+}
+
+/** 待发气泡（普通发话、答题）收到 done 回执但还没等到你那一轮时，是否已过宽限期：普通按 ECHO_GRACE_MS，答题运行中按 ANSWER_RUNNING_HOLD_MS */
 export function shouldDropPendingBubble(
   p: Pick<Pending, 'at' | 'doneAt' | 'kind'>,
   rowState: OutboxView['state'] | undefined,
@@ -1303,9 +1316,9 @@ export function shouldDropPendingBubble(
   opts?: { keepWhileRunning?: boolean },
 ): boolean {
   if (rowState !== 'done') return false;
-  if (p.kind === 'answer' && opts?.keepWhileRunning && nowMs - p.at < PENDING_OP_TTL_MS) return false;
   const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
-  return nowMs - base > ECHO_GRACE_MS;
+  const limit: number = p.kind === 'answer' && opts?.keepWhileRunning ? ANSWER_RUNNING_HOLD_MS : ECHO_GRACE_MS;
+  return nowMs - base > limit;
 }
 
 /** 将一条 say 或带即时气泡的 answer PendingOp 投影为既有 Pending 气泡结构 */
@@ -1465,7 +1478,8 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
       || (isBubble && (op.phase === 'unsent' || op.phase === 'failed'))
       ? op.phase
       : 'waiting';
-    if (phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) >= DONE_HOLD_MS) continue;
+    const doneLimit: number = isAnswerBubbleOp({ intent: op.intent as PendingIntent }) ? ANSWER_RUNNING_HOLD_MS : DONE_HOLD_MS;
+    if (phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) >= doneLimit) continue;
     out.push({
       opId: op.opId,
       kind: op.kind as PendingOpKind,
@@ -1645,7 +1659,8 @@ export function createPendingOpsStore(opts: {
     const out: PendingOp[] = [];
     for (const op of map.values()) {
       if (!isDurableOp(op)) continue;
-      if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) >= DONE_HOLD_MS) continue;
+      const doneLimit: number = isAnswerBubbleOp(op) ? ANSWER_RUNNING_HOLD_MS : DONE_HOLD_MS;
+      if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) >= doneLimit) continue;
       if (opExpired(op, nowMs)) continue;
       out.push(serializeForIdb(op));
     }
@@ -1879,15 +1894,16 @@ export function createPendingOpsStore(opts: {
     for (const op of map.values()) {
       if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
       const intent: PendingIntent = op.intent;
+      let extendedHold = false;
       if (isAnswerBubbleOp(op) && intent.type === 'answer' && op.topicKey) {
         const answerToken: string = intent.token;
         const t = snap.topics.find((x: SnapshotTopic) => x.key === op.topicKey);
         const open: boolean = snap.questions.some((q: QuestionView) => q.token === answerToken && q.state === 'open');
         const tone: string = t ? (t.view?.tone ?? t.tone ?? '') : '';
         const running: boolean = !!t && (LIVE_TONES.has(tone) || t.state === '在做');
-        if (isAnswerBubbleKeptWhileRunning(op, { open, running, echoed: false }, nowMs)) continue;
+        extendedHold = isAnswerBubbleExtendedHold(op, { open, running, echoed: false });
       }
-      if (!retainOp(op, nowMs, isConvergedBySnapshot(op, snap, nowMs))) gone.push(op.opId);
+      if (!retainOp(op, nowMs, isConvergedBySnapshot(op, snap, nowMs), extendedHold)) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return gone;
@@ -1900,14 +1916,16 @@ export function createPendingOpsStore(opts: {
       if (op.topicKey !== topicKey && op.viewKey !== topicKey) continue;
       if (!DURABLE_KINDS.has(op.kind) || isFailedPhase(op.phase)) continue;
       const intent: PendingIntent = op.intent;
+      let extendedHold = false;
       if (isAnswerBubbleOp(op) && intent.type === 'answer') {
         const open: boolean = !!data.question && data.question.token === intent.token && data.question.state === 'open';
         const tone: string = data.topic.view?.tone ?? data.topic.tone ?? '';
         const running: boolean = LIVE_TONES.has(tone) || data.topic.state === '在做' || data.turns.some((t: TurnView) => isRunningTurnStatus(t));
-        const echoed: boolean = Boolean(findEchoedTurn(opToPending(op), data.turns, !!intent.room));
-        if (isAnswerBubbleKeptWhileRunning(op, { open, running, echoed }, nowMs)) continue;
+        const p: Pending = opToPending(op);
+        const echoed: boolean = Boolean(findEchoedTurn(p, data.turns, !!intent.room) || hasSiblingAnswerEcho(p, data.turns));
+        extendedHold = isAnswerBubbleExtendedHold(op, { open, running, echoed });
       }
-      if (!retainOp(op, nowMs, isConvergedByTurns(op, data, nowMs))) gone.push(op.opId);
+      if (!retainOp(op, nowMs, isConvergedByTurns(op, data, nowMs), extendedHold)) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return { removed: gone, failed };

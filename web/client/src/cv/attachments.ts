@@ -309,6 +309,16 @@ export function addDraftFiles(conv: string, list: FileList | File[]): string {
   return notes.join('；');
 }
 
+/** 中断并清空指定草稿槽位的全部附件（含上传中的请求与本地缓存） */
+export function clearDraftAttachments(conv: string): void {
+  if (!conv) return;
+  for (const a of getAttachments(conv)) {
+    abortUpload(a.key);
+    blobs.delete(a.key);
+  }
+  setList(conv, () => []);
+}
+
 /** 一个对话（conv：话题、管家、负责人的 key）的草稿附件：add 选进来就开始传，remove 删掉并中断上传，retry 重传失败的，clear 发出后清空 */
 export function useAttachments(conv: string): {
   items: Attachment[];
@@ -338,13 +348,7 @@ export function useAttachments(conv: string): {
     const a: Attachment | undefined = getAttachments(conv).find((x: Attachment) => x.key === key);
     if (f && a) void upload(conv, key, f, a.name);
   };
-  const clear = (): void => {
-    for (const a of getAttachments(conv)) {
-      abortUpload(a.key);
-      blobs.delete(a.key);
-    }
-    setList(conv, () => []);
-  };
+  const clear = (): void => clearDraftAttachments(conv);
   const ready: boolean = items.every((a: Attachment) => a.phase === 'done');
   const files: SayFile[] = items.filter((a: Attachment) => a.file).map((a: Attachment) => a.file as SayFile);
   const reuseImages: string[] = items.filter((a: Attachment) => a.reuseId).map((a: Attachment) => a.reuseId as string);

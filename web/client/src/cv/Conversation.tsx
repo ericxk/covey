@@ -348,6 +348,7 @@ export const Conversation: React.FC<{
   const escLastRef = useRef<number>(0);
   const escTimerRef = useRef<number>(0);
   const lastStoppedJobIdRef = useRef<string>('');
+  const pendingComposerTaskRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef<boolean>(true);
   const topicKeyRef = useRef<string>(topicKey);
   topicKeyRef.current = topicKey;
@@ -365,6 +366,7 @@ export const Conversation: React.FC<{
     setEscArmed(false);
     escLastRef.current = 0;
     lastStoppedJobIdRef.current = '';
+    pendingComposerTaskRef.current = null;
     recallingQueueJobsRef.current.clear();
     if (escTimerRef.current) {
       window.clearTimeout(escTimerRef.current);
@@ -575,6 +577,16 @@ export const Conversation: React.FC<{
   }, [askingToken]);
   const chatAside: boolean = Boolean(askingToken && chatAsideToken === askingToken);
   const showQuestionYield: boolean = answering && !chatAside && !questionFolded;
+  const yieldStateRef = useRef<{ active: boolean; token: string }>({ active: showQuestionYield, token: askingToken });
+  yieldStateRef.current = { active: showQuestionYield, token: askingToken };
+  const openComposerAndRun = useCallback((task: () => void): void => {
+    if (yieldStateRef.current.active && yieldStateRef.current.token) {
+      pendingComposerTaskRef.current = task;
+      setChatAsideToken(yieldStateRef.current.token);
+      return;
+    }
+    task();
+  }, []);
   const canAttachQuestion: boolean = questionAttachmentsSupported(webContract) && !readonly;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
@@ -582,9 +594,18 @@ export const Conversation: React.FC<{
   const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
-    room, topicKey, mode, butler, topic, answering: showQuestionYield, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
+  const { route, onText, putQuote, quoteOf, sel, setSel, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
+    room, topicKey, mode, butler, topic, answering: showQuestionYield, onRequestComposer: openComposerAndRun, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive, fold,
   });
+  const routeOpsRef = useRef({ askSelection, quoteOf, putQuote, replyCollab, onText });
+  routeOpsRef.current = { askSelection, quoteOf, putQuote, replyCollab, onText };
+  useEffect(() => {
+    if (showQuestionYield || readonly) return;
+    const task = pendingComposerTaskRef.current;
+    if (!task) return;
+    pendingComposerTaskRef.current = null;
+    task();
+  }, [showQuestionYield, readonly]);
   const onScroll = (): void => {
     if (!box.current) return;
     if (sel) setSel(null);
@@ -751,7 +772,10 @@ export const Conversation: React.FC<{
           : '原消息含文件附件，需重新添加',
       );
     }
-    window.requestAnimationFrame(() => input.current?.focus());
+    openComposerAndRun(() => {
+      if (merged !== cur) routeOpsRef.current.onText(merged);
+      window.requestAnimationFrame(() => input.current?.focus());
+    });
     return !keepFailedBubble;
   };
   const stopAndRecall = (): void => {
@@ -920,25 +944,29 @@ export const Conversation: React.FC<{
 
   const prevInviteRef = useRef<number>(inviteSignal);
   useEffect(() => {
-    if (inviteSignal <= prevInviteRef.current) return;
+    if (inviteSignal <= prevInviteRef.current || readonly) return;
     prevInviteRef.current = inviteSignal;
-    const curText: string = getDraft(topicKey);
-    input.current?.insert(curText && !/\s$/u.test(curText) ? ' @' : '@');
-  }, [inviteSignal, topicKey]);
+    openComposerAndRun(() => {
+      const curText: string = getDraft(topicKey);
+      input.current?.insert(curText && !/\s$/u.test(curText) ? ' @' : '@');
+    });
+  }, [inviteSignal, readonly, topicKey, openComposerAndRun]);
 
   const prevAppendIdRef = useRef<number>(0);
   useEffect(() => {
     if (!composerAppendSignal || composerAppendSignal.id <= prevAppendIdRef.current || readonly) return;
     if (composerAppendSignal.topicKey && composerAppendSignal.topicKey !== topicKey) return;
     prevAppendIdRef.current = composerAppendSignal.id;
-    const curText: string = getDraft(topicKey);
-    const merged: string = appendToDraftMarkdown(curText, composerAppendSignal.text);
-    if (input.current) input.current.setValue(merged);
-    else setDraft(topicKey, merged);
-    onText(merged);
-    window.requestAnimationFrame(() => input.current?.focus());
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [composerAppendSignal, readonly, topicKey]);
+    const appendText: string = composerAppendSignal.text;
+    openComposerAndRun(() => {
+      const curText: string = getDraft(topicKey);
+      const merged: string = appendToDraftMarkdown(curText, appendText);
+      if (input.current) input.current.setValue(merged);
+      else setDraft(topicKey, merged);
+      routeOpsRef.current.onText(merged);
+      window.requestAnimationFrame(() => input.current?.focus());
+    });
+  }, [composerAppendSignal, readonly, topicKey, openComposerAndRun]);
 
   const noteExcerptCtxValue = useMemo(
     () => (onNoteExcerpt ? { onExcerpt: onNoteExcerpt } : null),
@@ -1040,9 +1068,12 @@ export const Conversation: React.FC<{
   const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
     && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
   const copyQueuedToComposer = (text: string): void => {
-    if (input.current) input.current.setValue(text);
-    else setDraft(topicKey, text);
-    window.requestAnimationFrame(() => input.current?.focus());
+    openComposerAndRun(() => {
+      if (input.current) input.current.setValue(text);
+      else setDraft(topicKey, text);
+      routeOpsRef.current.onText(text);
+      window.requestAnimationFrame(() => input.current?.focus());
+    });
   };
   const restorePendingToComposer = (p: Pending): boolean => {
     if (p.kind === 'answer' && asking && p.answerToken === asking.token) {
@@ -1295,9 +1326,9 @@ export const Conversation: React.FC<{
     return entry.fn;
   };
   actRef.current = {
-    quoteOf,
-    putQuote,
-    replyCollab,
+    quoteOf: (t: RoomTurn) => openComposerAndRun(() => routeOpsRef.current.quoteOf(t)),
+    putQuote: (q: QuoteRef) => openComposerAndRun(() => routeOpsRef.current.putQuote(q)),
+    replyCollab: (t: RoomTurn, c: CollabView | undefined) => openComposerAndRun(() => routeOpsRef.current.replyCollab(t, c)),
     fillRecall: (draft: RecallDraft) => {
       fillRecallToComposer(draft, { warnFiles: true });
     },
@@ -1609,7 +1640,7 @@ export const Conversation: React.FC<{
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onWrite={focusComposer} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
+              <QuestionSlot topicKey={topicKey} form={form} canAttach={canAttachQuestion} onSubmitted={stableQuestionSubmitted} onFoldChange={setQuestionFolded} readonly={!!readonly} sourceTopic={questionSourceTopic} onJumpToSource={stableJumpToQuestionSource} expandSignal={questionExpandSignal} onExpanded={stableScrollToQuestion} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} topicRunning={running || Boolean(topicView?.doing)} openQuestionToken={askingToken} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
@@ -1665,8 +1696,11 @@ export const Conversation: React.FC<{
         <SelectionToolbar
           selection={sel}
           onAsk={!readonly ? () => {
-            askSelection(sel, topicWho);
+            const target = sel;
+            const fallback: string = topicWho;
+            setSel(null);
             window.getSelection?.()?.removeAllRanges();
+            openComposerAndRun(() => routeOpsRef.current.askSelection(target, fallback));
           } : undefined}
           onNote={onNoteExcerpt ? () => {
             onNoteExcerpt({
@@ -1726,8 +1760,7 @@ export const Conversation: React.FC<{
           <QuestionYieldBar
             count={asking?.questions.length ?? 1}
             onSwitchChat={() => {
-              if (askingToken) setChatAsideToken(askingToken);
-              window.requestAnimationFrame(() => input.current?.focus());
+              openComposerAndRun(() => window.requestAnimationFrame(() => input.current?.focus()));
             }}
           />
         ) : (

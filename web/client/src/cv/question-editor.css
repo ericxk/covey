@@ -522,6 +522,11 @@
     width: 100%;
     padding: 6px 24px 0;
   }
+
+  /* 多题尚有未处理题时主按钮保持弱化外观，但保留点击与键盘触达以标出未答题并跳题 */
+  .cv .qf .btn.pri.is-incomplete:not(:disabled) {
+    opacity: 0.48;
+  }
 }
 
 @layer desktop {
@@ -623,5 +628,12 @@
   .cv.m .q-aside-back {
     min-height: var(--hit);
     padding: 0 12px;
+  }
+}
+
+@layer state {
+  /* 手机软键盘弹起时收起底栏退让轻条，避免在卡内打字时占用可视高度 */
+  .cv.m.kb-open .q-yield-dock {
+    display: none;
   }
 }

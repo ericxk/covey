@@ -58,7 +58,7 @@ export function attachmentSummaryLine(
   return parts.length ? `附件：${parts.join('、')}` : '';
 }
 
-/** 判断一道题是否已作答；单题模式下也认卡内文字或纯附件 */
+/** 判断一道题是否已作答；单题模式下若卡内自由输入框未展开则认补充说明，展开时仅认输入框内容或纯附件 */
 export function isQuestionItemAnswered(
   q: QuestionItem,
   c: QuestionChoice,
@@ -67,10 +67,31 @@ export function isQuestionItemAnswered(
   if (c.skip || c.picked.length > 0) return true;
   if (c.typed.trim().length > 0) return true;
   if (opts.single) {
-    if ((opts.text ?? '').trim().length > 0) return true;
+    const singleEditorOpen: boolean = !c.skip && (isFreeQuestion(q) || c.other);
+    if (!singleEditorOpen && (opts.text ?? '').trim().length > 0) return true;
     if (opts.hasMedia) return true;
   }
   return false;
+}
+
+/** 切换某道题的“都不合适，自己写”态：单题切入时将已有补充说明迁入自由输入框并清空隐藏说明 */
+export function nextWriteOwnState(
+  items: readonly QuestionItem[],
+  choices: Record<string, QuestionChoice>,
+  note: string,
+  q: QuestionItem,
+): { choices: Record<string, QuestionChoice>; note: string } {
+  const prev: QuestionChoice = choices[q.id] ?? NONE_CHOICE;
+  if (prev.other) {
+    return { choices: { ...choices, [q.id]: NONE_CHOICE }, note };
+  }
+  if (items.length === 1 && note.length > 0) {
+    return {
+      choices: { ...choices, [q.id]: { ...NONE_CHOICE, other: true, typed: note.trim() ? note : '' } },
+      note: '',
+    };
+  }
+  return { choices: { ...choices, [q.id]: { ...NONE_CHOICE, other: true } }, note };
 }
 
 /** 判断整张问题卡当前能否提交回答 */
@@ -139,7 +160,8 @@ export function buildAnswerSubmitPayload(
     const q: QuestionItem = items[0];
     const c: QuestionChoice = choiceOf(q);
     if (!c.skip && !c.picked.length) {
-      const written: string = c.typed.trim() || trimmedNote;
+      const singleEditorOpen: boolean = isFreeQuestion(q) || c.other;
+      const written: string = c.typed.trim() || (singleEditorOpen ? '' : trimmedNote);
       const answers: Record<string, AnswerValue> = written ? { [q.id]: written } : {};
       return { token: question.token, answers, note: '', ...mediaPart };
     }
@@ -230,9 +252,16 @@ export function formatAnswerWaitLine(elapsedSec: number): string {
   const sec: number = Number.isFinite(elapsedSec) ? Math.floor(elapsedSec) : 0;
   if (sec <= 3) return opWords('waiting');
   if (sec < 60) return `${opWords('waiting')}（已等 ${sec} 秒）`;
-  const min: number = Math.floor(sec / 60);
-  const rem: number = sec % 60;
-  return rem > 0
-    ? `${opWords('waiting')}（已等 ${min} 分 ${rem} 秒）`
-    : `${opWords('waiting')}（已等 ${min} 分钟）`;
+  if (sec < 3600) {
+    const min: number = Math.floor(sec / 60);
+    const rem: number = sec % 60;
+    return rem > 0
+      ? `${opWords('waiting')}（已等 ${min} 分 ${rem} 秒）`
+      : `${opWords('waiting')}（已等 ${min} 分钟）`;
+  }
+  const hr: number = Math.floor(sec / 3600);
+  const remMin: number = Math.floor((sec % 3600) / 60);
+  return remMin > 0
+    ? `${opWords('waiting')}（已等 ${hr} 小时 ${remMin} 分钟）`
+    : `${opWords('waiting')}（已等 ${hr} 小时）`;
 }
