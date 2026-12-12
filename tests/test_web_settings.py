@@ -2040,6 +2040,33 @@ class StampCoverageTest(SettingsCase):
         os.utime(state / "proxy" / "contacts", ns=(1, 1))
         self.assertNotEqual(self.web.stamps(), before)
 
+    def test_a_plugin_page_that_replaces_the_proxy_tab_leaves_its_data_in_the_item(self):
+        """An enabled plugin whose settings page replaces 代答 (``proxy_redirect``) takes the tab's place on the page, but the chat
+        area still reads ``proxy`` (each contact's targets and the replies held back, data contract v95): the part is built as long
+        as this deployment has 代答, and a reply held back later builds it again."""
+        from covey.core import proxy as proxy_records
+        proxy_records.write_contact(self.state, {"key": "p2p:ou_demo", "name": "乙", "kind": "p2p", "target": "ou_demo",
+                                                 "chat_id": "oc_demo", "added_at": 2.0})
+        redirect = {"plugin_id": "demo-conn", "page_id": "proxy", "title": "代答"}
+        with mock.patch.object(web_settings, "proxy_replacement_page", return_value=redirect):
+            data = self.snap()
+            self.assertEqual(data["proxy_redirect"], redirect)
+            self.assertNotIn(web_settings.PROXY_TAB, [tab["key"] for tab in data["tabs"]])
+            self.assertIn("proxy", data)
+            self.assertTrue(data["proxy"]["enabled"])
+            contact = next(c for c in data["proxy"]["contacts"] if c["key"] == "p2p:ou_demo")
+            self.assertEqual((contact["target_chat_id"], contact["target_open_id"]), ("oc_demo", "ou_demo"))
+            self.assertNotIn("held", contact)
+            before = self.web.stamps()
+            proxy_records.write_batch(self.state, {"id": "b1", "contact": "p2p:ou_demo", "status": "held", "reply": "先这样回",
+                                                   "created_at": 3.0, "updated_at": 3.0})
+            self.assertNotEqual(self.web.stamps(), before)
+            data = self.web.snapshot("dm", fresh=False)
+            contact = next(c for c in data["proxy"]["contacts"] if c["key"] == "p2p:ou_demo")
+            self.assertEqual([held["id"] for held in contact["held"]], ["b1"])
+            with mock.patch.object(self.web, "proxy_panel", return_value=None):  # No 代答 in this deployment: nothing to read.
+                self.assertNotIn("proxy", self.snap())
+
     def test_what_changes_all_the_time_moves_the_stamps_once_a_minute(self):
         from covey.core import nodes
         for name in ("latest.json", "link.json"):

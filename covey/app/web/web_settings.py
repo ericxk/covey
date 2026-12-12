@@ -784,12 +784,14 @@ class WebSettings:
         tabs = web_tabs(ctx.state_dir)
         labels = {**LABELS, PROXY_TAB: PROXY_LABEL}
         proxy_redirect = proxy_replacement_page(ctx.state_dir)
-        show_legacy_proxy = proxy_redirect is None and self.proxy_panel() is not None
-        tabs = [*tabs, *([PROXY_TAB] if show_legacy_proxy else [])]
+        # 代答's part is built whenever this deployment has 代答: the chat area reads its contacts' targets and held replies (v95).
+        # Only its tab goes when an enabled plugin's settings page replaces it (``proxy_redirect``).
+        proxy_part = [PROXY_TAB] if self.proxy_panel() is not None else []
+        shown = [*tabs, *(proxy_part if proxy_redirect is None else [])]
         # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
         # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
         # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
-        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(),
+        data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in shown], "feishu": self.feishu(),
                 "feishu_enabled": bool(getattr(self.env.runtime, "feishu_enabled", True)),
                 "ops": page_ops(ctx.state_dir), "contract": web_sync.CONTRACT_VERSION,
                 **({"proxy_redirect": proxy_redirect} if proxy_redirect is not None else {})}
@@ -817,7 +819,7 @@ class WebSettings:
                  WORKSPACE: lambda: self.workspaces(ctx, settings()),
                  HOME: lambda: self.home(ctx),  # The home block (v52), no tab.
                  ABOUT_PART: lambda: self.about(ctx)}  # 能做什么 (optional), no tab.
-        all_parts = ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART)
+        all_parts = ("launch", *tabs, *proxy_part, WORKSPACE, HOME, ABOUT_PART)
         sources = self.part_sources(ctx)
         path_stamps = {}
         for part in all_parts:
@@ -880,9 +882,8 @@ class WebSettings:
             worker.join(max(0.0, deadline - time.monotonic()))
         with self.read_lock:
             done.set()
-            late = [part for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART) if part not in found
-                    and (part in waited or need is None)]
-        for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART):
+            late = [part for part in all_parts if part not in found and (part in waited or need is None)]
+        for part in all_parts:
             if part in found and found[part] is not None:
                 data[part] = found[part]
             elif part in found:  # Could not be read.
@@ -898,7 +899,7 @@ class WebSettings:
             self.env.runtime.log(f"web settings tabs {' '.join(late)} still reading after {wait:g} s: shown as last built")
         spent = time.monotonic() - began
         if spent >= SLOW_BUILD:
-            words = [took[part] for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART) if part in took] + [f"{part}=late" for part in late]
+            words = [took[part] for part in all_parts if part in took] + [f"{part}=late" for part in late]
             self.env.runtime.log(f"web settings built in {spent * 1000:.0f}ms: {' '.join(words) or 'nothing new'}")
         return data
 
