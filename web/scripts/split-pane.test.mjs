@@ -40,6 +40,7 @@ import {
   focusGroupPure,
   focusedPaneOf,
   formatEvictedToast,
+  formatReopenEvictedToast,
   hasReopenableClosedTab,
   hitTestTabBar,
   leafTargetOf,
@@ -2249,10 +2250,63 @@ test('同窗格标签栏横向拖拽让位与水平 FLIP 补位纯函数：不�
   );
   assert.deepEqual(bulkAdd.entered, [], '单批新增超过 3 张不齐闪入场');
 
+  // 3b. 横向滚动收回与超 1200px 长距离锁定归位（必改 2 + 放宽 maxDelta 回归）
+  // 复现 A：12 张签滚最右（scrollLeft 214），关掉中间一张（宽 112px）后浏览器收回 scrollLeft 到 102：
+  // 左侧标签视觉左沿右移 112px（dx = -112 平滑右滑），右侧标签内容左移 112 与滚动收回 112 抵消（视觉不动，不进 moves）
+  const closeAtRight = computeTabStripFlip(
+    new Map([['board', 0], ['topic:l1', 76], ['topic:l2', 188], ['topic:r1', 412], ['topic:r2', 524]]),
+    new Map([['board', 0], ['topic:l1', 76], ['topic:l2', 188], ['topic:r1', 300], ['topic:r2', 412]]),
+    { prevScrollLeft: 214, nextScrollLeft: 102 },
+  );
+  assert.equal(closeAtRight.moves.get('board'), -112);
+  assert.equal(closeAtRight.moves.get('topic:l1'), -112);
+  assert.equal(closeAtRight.moves.get('topic:l2'), -112);
+  assert.equal(closeAtRight.moves.has('topic:r1'), false, '右侧签内容左移与滚动收回抵消，不得先右跳再滑回');
+  assert.equal(closeAtRight.moves.has('topic:r2'), false);
+
+  // 复现 B：分屏原窗格带滚动（scrollLeft 30）跨格拖走一张（宽 112px）后滚动归 0：
+  // 左侧签 dx = -30，右侧签从视觉位 194 滑向 112（dx = +82，而非未扣滚动时的 +112）
+  const crossPaneScroll = computeTabStripFlip(
+    new Map([['board', 0], ['topic:r1', 224]]),
+    new Map([['board', 0], ['topic:r1', 112]]),
+    { prevScrollLeft: 30, nextScrollLeft: 0 },
+  );
+  assert.equal(crossPaneScroll.moves.get('board'), -30);
+  assert.equal(crossPaneScroll.moves.get('topic:r1'), 82);
+
+  // 12 张满条最右签锁定归位跨度超过 1200px 时默认不截断，仍平滑滑移
+  const longPin = computeTabStripFlip(
+    new Map([['board', 0], ['topic:end', 1280]]),
+    new Map([['topic:end', 0], ['board', 120]]),
+    { prevScrollLeft: 214, nextScrollLeft: 214 },
+  );
+  assert.equal(longPin.moves.get('topic:end'), 1280, '默认不设 1200px 上限，避免满条最右签锁定直接瞬移');
+  assert.equal(longPin.moves.get('board'), -120);
+
   // 4. 源码与样式守卫：仅 transform/opacity/color 过渡、prefers-reduced-motion 降级、strip.scrollTo 平滑滚入且无 scrollIntoView
   const barSrc = read('cv/PaneTabBar.tsx');
   const dCss = read('cv/desktop-v4.css');
   assert.match(barSrc, /strip\.scrollTo\(\{ left: nextLeft, behavior: scrollBehavior\(\) \}\)/u, '激活签滚入视野须经 scrollBehavior 平滑横滚');
+  assert.match(
+    barSrc,
+    /restLeft[\s\S]*?strip\.scrollTo\(\{ left: nextLeft, behavior: scrollBehavior\(\) \}\)[\s\S]*?\[activeTabId, activeTabPinned, draggingTabId, inlineDraggingId, syncFade\]/u,
+    '激活签滚入视野须随 activeTabId/activeTabPinned 变化触发并扣除在途 FLIP 位移，锁定末尾签后自动滚回可见区且关非激活签不误拽回',
+  );
+  assert.match(
+    barSrc,
+    /computeTabStripFlip\(effectivePrev, nextLefts, \{ prevScrollLeft, nextScrollLeft \}\)/u,
+    '水平 FLIP 须传入变化前后的 scrollLeft 换算视觉坐标',
+  );
+  assert.match(
+    barSrc,
+    /collectRestingStripLefts\(strip\)/u,
+    '标签列表未变但单签宽度变化时须用去变换静置坐标刷新基线',
+  );
+  assert.match(
+    barSrc,
+    /for \(const tabEl of el\.querySelectorAll<HTMLElement>\('\.wt-tab\[data-tab-id\]'\)\) ro\.observe\(tabEl\)/u,
+    'ResizeObserver 须同步监听每张标签宽度变化',
+  );
   assert.doesNotMatch(barSrc, /\.scrollIntoView\(/u, '不得调用 scrollIntoView 引发看板或外层容器跳动');
   assert.match(barSrc, /prefersReducedMotion\(\)/u, 'JS FLIP 须尊重系统减弱动效设置');
   assert.match(dCss, /\.ptb\.is-inline-dragging\s+\.wt-tab:not\(\.dragging\)\s*\{[^}]*transition:\s*transform\s+var\(--ui-dur-glide\)/u);
@@ -2291,11 +2345,27 @@ test('满 12 普通签撤销关闭补记挤掉签并提示，且收口菜单文�
   assert.deepEqual(SL.getClosedTabHistory().map((r) => tabId(r.tab)), ['topic:f1']);
   SL.clearClosedTabHistory();
 
+  // 1b. 满 12 张撤销关闭挤出最早签时的轻提示：说明被收起的名称并提示再按快捷键可找回
+  const fakeKey = '8'.repeat(32);
+  const reopenSnap = { topics: [{ key: fakeKey, title: '给订单接口补集成测试' }] };
+  assert.equal(formatReopenEvictedToast([], reopenSnap, '⌥⇧T'), null);
+  assert.equal(
+    formatReopenEvictedToast([{ type: 'topic', key: fakeKey }], reopenSnap, '⌥⇧T'),
+    '这一格满 12 张了，先收起了「给订单接口补集成测试」，再按 ⌥⇧T 可以找回',
+  );
+  assert.equal(
+    formatReopenEvictedToast([{ type: 'topic', key: fakeKey }], reopenSnap, 'Alt+Shift+T'),
+    '这一格满 12 张了，先收起了「给订单接口补集成测试」，再按 Alt+Shift+T 可以找回',
+  );
+  const unnamedReopenToast = formatReopenEvictedToast([{ type: 'topic', key: fakeKey }], null, '⌥⇧T');
+  assert.equal(unnamedReopenToast, '这一格满 12 张了，先收起了最早的一张，再按 ⌥⇧T 可以找回');
+  assert.ok(!unnamedReopenToast.includes(fakeKey), '解析不到标题时绝不把 32 位 key 露给用户');
+
   // 2. 文案、图标、无障碍、死代码与术语统一守卫
   const barSrc = read('cv/PaneTabBar.tsx');
   const splitSrc = read('cv/splitLayout.ts');
   const wtSrc = read('cv/workTabs.ts');
-  assert.match(barSrc, /notifyEvictedTabs\(before, res\.state,/u, '撤销关闭挤掉普通签时须弹出轻提示');
+  assert.match(barSrc, /formatReopenEvictedToast\(/u, '撤销关闭挤掉普通签时须弹出带找回提示的轻提示');
   assert.doesNotMatch(barSrc, /锁定这张|解锁这张/u, '菜单文案须统一为锁定标签/解锁标签');
   assert.match(barSrc, /activeTab\.pinned \? '解锁标签' : '锁定标签'/u);
   assert.match(barSrc, /ctxTab\.pinned \? '解锁标签' : '锁定标签'/u);

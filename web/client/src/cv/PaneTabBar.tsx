@@ -85,6 +85,7 @@ import {
   closeTabsToRightInGroup,
   findLeaf,
   focusPaneGroup,
+  formatReopenEvictedToast,
   getClosedTabHistory,
   getPaneLayout,
   hasReopenableClosedTab,
@@ -121,7 +122,7 @@ import {
   type PaneTarget,
   type SplitDragSession,
 } from './splitLayout';
-import { notifyEvictedTabs, startSplitPointerDrag } from './SplitChrome';
+import { startSplitPointerDrag } from './SplitChrome';
 import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 
 const DRAG_THRESHOLD = 6;
@@ -151,7 +152,7 @@ function readCurrentTranslateX(el: HTMLElement): number {
   return 0;
 }
 
-/** 采集标签条内所有标签在内容坐标系下的左沿位置（与容器外移和横向滚动解耦） */
+/** 采集标签条内所有标签在内容坐标系下的当前视觉左沿（含行内拖拽位移，供拖拽松手与取消衔接） */
 function collectStripLefts(strip: HTMLElement): Map<string, number> {
   const out = new Map<string, number>();
   const sr: DOMRect = strip.getBoundingClientRect();
@@ -159,6 +160,18 @@ function collectStripLefts(strip: HTMLElement): Map<string, number> {
     const id: string | undefined = el.dataset.tabId;
     if (!id) continue;
     out.set(id, el.getBoundingClientRect().left - sr.left + strip.scrollLeft);
+  }
+  return out;
+}
+
+/** 采集标签条内所有标签去除水平 transform 后的静置布局内容左沿（不随在途 FLIP 动画偏移） */
+function collectRestingStripLefts(strip: HTMLElement): Map<string, number> {
+  const out = new Map<string, number>();
+  const sr: DOMRect = strip.getBoundingClientRect();
+  for (const el of strip.querySelectorAll<HTMLElement>('.wt-tab[data-tab-id]')) {
+    const id: string | undefined = el.dataset.tabId;
+    if (!id) continue;
+    out.set(id, el.getBoundingClientRect().left - sr.left + strip.scrollLeft - readCurrentTranslateX(el));
   }
   return out;
 }
@@ -408,10 +421,14 @@ export const PaneShortcuts: React.FC = () => {
         }
         cancelPendingGo();
         clearIntent();
-        const before: PaneLayoutStateV2 = getPaneLayout();
         const res = reopenLastClosedTab();
         if (res.reopened) {
-          notifyEvictedTabs(before, res.state, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY));
+          const reopenMsg: string | null = formatReopenEvictedToast(
+            res.evicted,
+            qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY),
+            mac ? '⌥⇧T' : 'Alt+Shift+T',
+          );
+          if (reopenMsg) toast.info(reopenMsg);
           syncSplitUrl(res.state, false, true);
         }
         return;
@@ -536,9 +553,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   const pointerActivatedRef = useRef<string | null>(null);
   // 正在进行同窗格横向重排拖拽（期间挂起 FLIP，待落位后再由 FLIP 接手收尾）
   const inlineDraggingRef = useRef<boolean>(false);
-  // 上一次稳定布局的标签内容区左沿表与容器宽（供水平 FLIP 补位与防尺寸变动误播动画）
+  // 上一次稳定布局的标签内容区左沿表、对应横向滚动位置与容器宽（供水平 FLIP 扣滚动换算视觉坐标与防大幅改宽误播）
   const prevLeftsRef = useRef<Map<string, number>>(new Map());
+  const prevScrollLeftRef = useRef<number>(0);
   const prevStripWidthRef = useRef<number>(0);
+  const justFlippedRef = useRef<boolean>(false);
   // 正在进行的拖拽收尾函数：卸载时立即取消，不留 window 监听和停靠浮层
   const dragCancelRef = useRef<(() => void) | null>(null);
   useEffect(() => () => dragCancelRef.current?.(), []);
@@ -564,6 +583,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
 
   const activeTab: WorkTab | null = activeTabOf(leaf);
   const activeTabId: string = nonSplitPage ? '' : leaf.activeTabId;
+  const activeTabPinned: boolean = Boolean(activeTab?.pinned);
   const activeIdx: number = activeTab ? leaf.tabs.findIndex((t: WorkTab) => tabId(t) === tabId(activeTab)) : -1;
   const viewportAllowsSplit: boolean = viewportWidth <= 0 || viewportWidth >= MIN_SPLIT_VIEWPORT_W;
   const canSplitGroup: boolean = Boolean(!nonSplitPage && activeTab && viewportAllowsSplit && canSplitTo(split, activeTab, leaf.id));
@@ -590,21 +610,26 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     syncSplitUrl(closePaneTab(id, leaf.id), multiGroup);
   }, [leaf.id, multiGroup, syncSplitUrl]);
 
+  const reopenHint: string = mac ? '⌥⇧T' : 'Alt+Shift+T';
+  const reopenTitle: string = mac
+    ? '桌面应用里也能按 ⌘⇧T；普通浏览器占了就用 ⌥⇧T'
+    : '桌面应用里也能按 Ctrl+Shift+T；普通浏览器占了就用 Alt+Shift+T';
+
   const reopenClosedSynced = useCallback((): void => {
-    const before: PaneLayoutStateV2 = getPaneLayout();
     const res = reopenLastClosedTab();
     if (res.reopened) {
-      notifyEvictedTabs(before, res.state, snapRef.current);
+      const reopenMsg: string | null = formatReopenEvictedToast(res.evicted, snapRef.current, reopenHint);
+      if (reopenMsg) toast.info(reopenMsg);
       syncSplitUrl(res.state, false, true);
     }
-  }, [syncSplitUrl]);
+  }, [reopenHint, syncSplitUrl]);
 
   const tabLayoutSig: string = useMemo(
     () => leaf.tabs.map((t: WorkTab) => `${tabId(t)}:${t.pinned ? 1 : 0}`).join('|'),
     [leaf.tabs],
   );
 
-  // 标签增删、重排、锁定/解锁归位或跨组落位时执行仅 transform/opacity 的水平 FLIP 平滑补位（遵守减弱动效）
+  // 标签增删、重排、锁定/解锁归位或跨组落位时执行仅 transform/opacity 的水平 FLIP 平滑补位（扣除滚动变化按视觉坐标计算，遵守减弱动效）
   useLayoutEffect(() => {
     const strip: HTMLDivElement | null = stripRef.current;
     if (!strip) return;
@@ -613,7 +638,9 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       dragCancelRef.current?.();
     }
     const stripWidth: number = strip.clientWidth;
-    const resized: boolean = prevStripWidthRef.current > 0 && Math.abs(stripWidth - prevStripWidthRef.current) > 2;
+    // 仅在窗格拆分/合拢/大幅缩放（>80px）时跳过 FLIP；单枚「向右拆分」按钮显隐（约 28px）保留新签轻入与补位
+    const resized: boolean = prevStripWidthRef.current > 0 && Math.abs(stripWidth - prevStripWidthRef.current) > 80;
+    const prevScrollLeft: number = prevScrollLeftRef.current;
     const els: HTMLElement[] = [...strip.querySelectorAll<HTMLElement>('.wt-tab[data-tab-id]')];
     const effectivePrev = new Map<string, number>();
     for (const el of els) {
@@ -627,10 +654,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       }
       cancelTabAnims(el);
     }
+    const nextScrollLeft: number = strip.scrollLeft;
     const nextLefts: Map<string, number> = collectStripLefts(strip);
     const shouldAnimate: boolean = !resized && !prefersReducedMotion() && typeof strip.animate === 'function';
     if (shouldAnimate) {
-      const plan = computeTabStripFlip(effectivePrev, nextLefts);
+      const plan = computeTabStripFlip(effectivePrev, nextLefts, { prevScrollLeft, nextScrollLeft });
       if (plan.moves.size > 0 || plan.entered.length > 0) {
         const byId = new Map<string, HTMLElement>();
         for (const el of els) {
@@ -651,13 +679,23 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       }
     }
     prevLeftsRef.current = nextLefts;
+    prevScrollLeftRef.current = nextScrollLeft;
     prevStripWidthRef.current = stripWidth;
+    justFlippedRef.current = true;
   }, [tabLayoutSig]);
 
-  const reopenHint: string = mac ? '⌥⇧T' : 'Alt+Shift+T';
-  const reopenTitle: string = mac
-    ? '桌面应用里也能按 ⌘⇧T；普通浏览器占了就用 ⌥⇧T'
-    : '桌面应用里也能按 Ctrl+Shift+T；普通浏览器占了就用 Alt+Shift+T';
+  // 标签列表未变但单签宽度变化（如标题补齐、未读加粗、按住 Alt 出现编号角标）时刷新静置布局基线，避免下一次 FLIP 起点偏移
+  useLayoutEffect(() => {
+    if (justFlippedRef.current) {
+      justFlippedRef.current = false;
+      return;
+    }
+    const strip: HTMLDivElement | null = stripRef.current;
+    if (!strip || inlineDraggingRef.current || strip.clientWidth <= 0) return;
+    prevLeftsRef.current = collectRestingStripLefts(strip);
+    prevScrollLeftRef.current = strip.scrollLeft;
+    prevStripWidthRef.current = strip.clientWidth;
+  });
 
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {
@@ -668,7 +706,8 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     setFade((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
 
-  // 当前激活标签自动横向滚入标签条视野（仅滚动 strip 本身，不触发外层容器 scrollIntoView 抖动；拖拽中不抢滚动）
+  // 当前激活标签自动横向滚入标签条视野（随 activeTabId 或 activeTabPinned 变化触发：切签与锁定/解锁归位都会滚回可见区，
+  // 滚到远处关闭非激活签时不会误拽回当前签；扣除在途 FLIP 位移按静置位置判定，绝不调用外层 scrollIntoView）
   useEffect(() => {
     const strip: HTMLDivElement | null = stripRef.current;
     if (!activeTabId || draggingTabId || inlineDraggingId || !strip) return;
@@ -676,12 +715,15 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
     if (el) {
       const sr: DOMRect = strip.getBoundingClientRect();
       const er: DOMRect = el.getBoundingClientRect();
+      const tx: number = readCurrentTranslateX(el);
+      const restLeft: number = er.left - tx;
+      const restRight: number = er.right - tx;
       const pad = 4;
       let nextLeft: number | null = null;
-      if (er.left < sr.left + pad) {
-        nextLeft = Math.max(0, strip.scrollLeft + (er.left - sr.left) - pad);
-      } else if (er.right > sr.right - pad) {
-        nextLeft = strip.scrollLeft + (er.right - sr.right) + pad;
+      if (restLeft < sr.left + pad) {
+        nextLeft = Math.max(0, strip.scrollLeft + (restLeft - sr.left) - pad);
+      } else if (restRight > sr.right - pad) {
+        nextLeft = strip.scrollLeft + (restRight - sr.right) + pad;
       }
       if (nextLeft !== null && Math.abs(nextLeft - strip.scrollLeft) >= 1) {
         if (typeof strip.scrollTo === 'function') {
@@ -689,12 +731,13 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         } else {
           strip.scrollLeft = nextLeft;
         }
+        prevScrollLeftRef.current = strip.scrollLeft;
       }
     }
     syncFade();
-  }, [activeTabId, draggingTabId, inlineDraggingId, syncFade]);
+  }, [activeTabId, activeTabPinned, draggingTabId, inlineDraggingId, syncFade]);
 
-  // 鼠标滚轮横向滑动标签条 + ResizeObserver 溢出渐隐监听
+  // 鼠标滚轮横向滑动标签条 + ResizeObserver 监听条宽与单签宽度变化（刷新溢出渐隐与静置基线）
   useEffect(() => {
     const el: HTMLDivElement | null = stripRef.current;
     if (!el) return undefined;
@@ -705,29 +748,35 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         e.preventDefault();
         const scale: number = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? el.clientWidth : 1;
         el.scrollLeft += e.deltaY * scale;
+        prevScrollLeftRef.current = el.scrollLeft;
         syncFade();
       }
     };
     const onScroll = (): void => {
+      prevScrollLeftRef.current = el.scrollLeft;
       syncFade();
       setCtxMenu(null);
     };
     let roRaf = 0;
-    const scheduleFade = (): void => {
+    const onResize = (): void => {
+      if (!inlineDraggingRef.current && el.clientWidth > 0) {
+        prevStripWidthRef.current = el.clientWidth;
+        prevLeftsRef.current = collectRestingStripLefts(el);
+        prevScrollLeftRef.current = el.scrollLeft;
+      }
       if (roRaf) return;
       roRaf = window.requestAnimationFrame(() => {
         roRaf = 0;
         syncFade();
-        if (!inlineDraggingRef.current && el.clientWidth > 0 && Math.abs(el.clientWidth - prevStripWidthRef.current) > 2) {
-          prevStripWidthRef.current = el.clientWidth;
-          prevLeftsRef.current = collectStripLefts(el);
-        }
       });
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('scroll', onScroll, { passive: true });
-    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFade);
-    ro?.observe(el);
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(onResize);
+    if (ro) {
+      ro.observe(el);
+      for (const tabEl of el.querySelectorAll<HTMLElement>('.wt-tab[data-tab-id]')) ro.observe(tabEl);
+    }
     syncFade();
     return () => {
       el.removeEventListener('wheel', onWheel);
@@ -735,7 +784,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       ro?.disconnect();
       if (roRaf) window.cancelAnimationFrame(roRaf);
     };
-  }, [leaf.tabs.length, syncFade]);
+  }, [tabLayoutSig, syncFade]);
 
   // 路由切换或标签数变化时收起右键菜单
   useEffect(() => {
@@ -758,6 +807,9 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
   };
 
   const onBarPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>): void => {
+    if (stripRef.current && !inlineDraggingRef.current) {
+      prevScrollLeftRef.current = stripRef.current.scrollLeft;
+    }
     if (focused || !multiGroup || e.button !== 0) return;
     const el = e.target as Element | null;
     if (!el || !barRef.current?.contains(el)) return;
@@ -834,6 +886,7 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           }
         }
         prevLeftsRef.current = restingLefts;
+        prevScrollLeftRef.current = strip.scrollLeft;
       }
     };
 
@@ -912,9 +965,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
           if (ev.clientY >= sr.top - 4 && ev.clientY <= sr.bottom + 6) {
             if (ev.clientX < sr.left + 24 && strip.scrollLeft > 0) {
               strip.scrollLeft -= 10;
+              prevScrollLeftRef.current = strip.scrollLeft;
               syncFade();
             } else if (ev.clientX > sr.right - 24 && strip.scrollLeft < strip.scrollWidth - strip.clientWidth) {
               strip.scrollLeft += 10;
+              prevScrollLeftRef.current = strip.scrollLeft;
               syncFade();
             }
           }
@@ -930,9 +985,11 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
       const sr: DOMRect = strip.getBoundingClientRect();
       if (ev.clientX < sr.left + 24 && strip.scrollLeft > 0) {
         strip.scrollLeft = Math.max(0, strip.scrollLeft - 10);
+        prevScrollLeftRef.current = strip.scrollLeft;
         syncFade();
       } else if (ev.clientX > sr.right - 24 && strip.scrollLeft < strip.scrollWidth - strip.clientWidth) {
         strip.scrollLeft = Math.min(strip.scrollWidth - strip.clientWidth, strip.scrollLeft + 10);
+        prevScrollLeftRef.current = strip.scrollLeft;
         syncFade();
       }
       const desiredLeft: number = (ev.clientX - grabOffset) - sr.left + strip.scrollLeft;
@@ -963,7 +1020,10 @@ export const PaneTabBar: React.FC<PaneTabBarProps> = ({
         if (shouldCommit) {
           inlineDrag = null;
           const strip: HTMLDivElement | null = stripRef.current;
-          if (strip) prevLeftsRef.current = collectStripLefts(strip);
+          if (strip) {
+            prevLeftsRef.current = collectStripLefts(strip);
+            prevScrollLeftRef.current = strip.scrollLeft;
+          }
           barRef.current?.classList.remove('is-inline-dragging');
           for (const el of active.elById.values()) el.style.transform = '';
           inlineDraggingRef.current = false;

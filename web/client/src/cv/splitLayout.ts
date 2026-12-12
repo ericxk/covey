@@ -1307,6 +1307,22 @@ export function formatEvictedToast(evicted: readonly WorkTab[], snap?: EvictedNa
   return `目标窗格已满 ${MAX_WORK_TABS} 张，已收起最早的「${name}」${suffix}`;
 }
 
+/** 构造满 12 张时撤销关闭挤出最早签的轻提示：说明被收起的是哪一张，并提示再按快捷键可以找回 */
+export function formatReopenEvictedToast(
+  evicted: readonly WorkTab[],
+  snap?: EvictedNameSource | null,
+  reopenHint = '⌥⇧T',
+): string | null {
+  if (!evicted.length) return null;
+  const name: string | null = resolveEvictedTabLabel(evicted[0], snap);
+  if (!name) {
+    const target: string = evicted.length > 1 ? `最早的 ${evicted.length} 张` : '最早的一张';
+    return `这一格满 ${MAX_WORK_TABS} 张了，先收起了${target}，再按 ${reopenHint} 可以找回`;
+  }
+  const suffix: string = evicted.length > 1 ? `等 ${evicted.length} 张` : '';
+  return `这一格满 ${MAX_WORK_TABS} 张了，先收起了「${name}」${suffix}，再按 ${reopenHint} 可以找回`;
+}
+
 /** 把一个分组并进相邻分组：两组合计超 12 张时原样返回不丢签；未超限时标签一张不丢地挪过去（预览签转正），这一格合拢 */
 export function mergeGroupPure(state: PaneLayoutStateV2, groupId: string): PaneLayoutStateV2 {
   const leaf: PaneLeaf | undefined = findLeaf(state.root, groupId);

@@ -489,16 +489,28 @@ export interface TabFlipPlan {
   entered: string[];
 }
 
+export interface TabFlipOptions {
+  /** 单签水平滑移上限（默认不设上限，避免 12 张满条最右签锁定时跨条归位直接瞬移） */
+  maxDelta?: number;
+  maxEntered?: number;
+  skipEnterIds?: ReadonlySet<string>;
+  /** 布局变化前后的标签条 scrollLeft（传入时换算为视觉坐标，抵消删签或跨格拖走引起浏览器收回滚动条的偏移） */
+  prevScrollLeft?: number;
+  nextScrollLeft?: number;
+}
+
 /** 计算标签栏 DOM 变化前后的水平 FLIP 滑移与新签轻入计划（纯函数） */
 export function computeTabStripFlip(
   prevLefts: ReadonlyMap<string, number>,
   nextLefts: ReadonlyMap<string, number>,
-  opts?: { maxDelta?: number; maxEntered?: number; skipEnterIds?: ReadonlySet<string> },
+  opts?: TabFlipOptions,
 ): TabFlipPlan {
   const moves = new Map<string, number>();
   if (prevLefts.size === 0) return { moves, entered: [] };
-  const maxDelta: number = opts?.maxDelta ?? 1200;
+  const maxDelta: number = opts?.maxDelta ?? Number.POSITIVE_INFINITY;
   const maxEntered: number = opts?.maxEntered ?? 3;
+  const prevScroll: number = opts?.prevScrollLeft ?? 0;
+  const nextScroll: number = opts?.nextScrollLeft ?? 0;
   const added: string[] = [];
   for (const [id, nextLeft] of nextLefts) {
     const prevLeft: number | undefined = prevLefts.get(id);
@@ -506,7 +518,9 @@ export function computeTabStripFlip(
       if (!opts?.skipEnterIds?.has(id)) added.push(id);
       continue;
     }
-    const dx: number = Math.round((prevLeft - nextLeft) * 100) / 100;
+    const prevVisual: number = prevLeft - prevScroll;
+    const nextVisual: number = nextLeft - nextScroll;
+    const dx: number = Math.round((prevVisual - nextVisual) * 100) / 100;
     if (Math.abs(dx) >= 1 && Math.abs(dx) <= maxDelta) moves.set(id, dx);
   }
   return { moves, entered: added.length <= maxEntered ? added : [] };
