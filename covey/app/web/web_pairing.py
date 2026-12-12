@@ -477,7 +477,19 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
             "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number,
             **({"source_topic_key": source_topic} if source_topic else {}),
-            **lesser(row, state, closed_by)}
+            **lesser(row, state, closed_by), **auto_control(row, records)}
+
+
+def auto_control(row, records=()) -> dict:
+    """{"auto_control": ...} of a card that went on by itself (夜间托管 or 忙碌托管), {} for any other: where it stands and whether
+    停下来 and 改选 still apply, read as 设置's list of the cards that went on lately reads it (core/night_auto_advance.py
+    ``controls``), from the turn its answer started among ``records`` (its topic's jobs; the card's ``delivery_state`` without
+    them). The page answers them with ``{stop_auto: true}`` or ``{override_auto: true}`` (app/web/web_ops.py ``auto_control``)."""
+    if row.get("status") != "answered" or not night_auto_advance.auto_answered(row):
+        return {}
+    turn = str(row.get("continuation_job_id") or "")
+    job = next((record for record in records if turn and str(record.get("job_id") or "") == turn), None)
+    return {"auto_control": night_auto_advance.controls(row, str(job.get("status") or "") if job else "")}
 
 
 def lesser(row, state, closed_by) -> dict:

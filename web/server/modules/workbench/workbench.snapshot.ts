@@ -12,6 +12,7 @@ import {
   TURN_EVENTS,
   TURN_SOURCES,
   TURNS_LIMIT_MAX,
+  type AutoControl,
   type BriefAction,
   type ChecklistItem,
   type CollabView,
@@ -58,6 +59,7 @@ import {
   snapshotRoomReadSql,
   type UnreadTopicInput,
 } from './workbench.room-read';
+import { autoControlOf } from './workbench.shapes';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
@@ -587,6 +589,7 @@ function turnImages(v: unknown): TurnImage[] {
 export function questionView(q: QuestionRow): QuestionView {
   const d: Record<string, unknown> = obj(q.data);
   const ver: number = verOf(q.ver);
+  const autoControl: AutoControl | undefined = autoControlOf(d.auto_control);
   return {
     token: q.key,
     topic_key: q.topic_key,
@@ -607,6 +610,7 @@ export function questionView(q: QuestionRow): QuestionView {
     ...(typeof d.project_key === 'string' && d.project_key ? { project_key: d.project_key } : {}),
     ...(typeof d.topic_number === 'number' && d.topic_number > 0 ? { topic_number: d.topic_number } : {}),
     ...(typeof d.source_topic_key === 'string' && d.source_topic_key ? { source_topic_key: d.source_topic_key } : {}),
+    ...(autoControl ? { auto_control: autoControl } : {}),
     ...(ver > 0 ? { ver } : {}),
   };
 }

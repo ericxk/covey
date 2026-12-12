@@ -34,6 +34,7 @@ from collections.abc import Iterable, Mapping
 
 from covey.core import ask_kinds, butler_settings, look, project_gates, quiet_hours, waiting
 from covey.core.state import epoch_seconds
+from covey.core.statuses import RUNNING, TERMINAL
 
 FLAG = "night_auto"  # A question's: the asking turn allows it to go on unanswered at night.
 RECORD = "auto_advance"  # A question record's: {at, wait, until} (epoch seconds, seconds, epoch seconds) while it may go on.
@@ -55,6 +56,14 @@ BUSY_WAIT_DEFAULT = 10  # Minutes, ``busy_wait_minutes`` never set.
 MAX_PER_TOPIC_DEFAULT = 2  # ``max_per_topic`` never set.
 # The mode row's busy choices (``switch``): how long 忙碌托管 stays on from the click; None to the end of the day (Asia/Shanghai).
 BUSY_SPANS = {"busy_2h": 2 * 3600, "busy_4h": 4 * 3600, "busy_today": None}
+# The mode row's 「+1 小时」 while 忙碌托管 is on (``switch``): its end moves on by EXTEND_SECONDS, never past EXTEND_MOST from the
+# click. Clicked once it is over, nothing changes and the page is told so (EXTEND_OVER): it is turned on again by a span, not by
+# a button that was drawn while it was on.
+BUSY_EXTEND = "busy_extend_1h"
+EXTEND_SECONDS = 3600
+EXTEND_MOST = 12 * 3600
+EXTEND_OVER = "忙碌托管已经到点结束了，这次没有延长；要接着托管，请重新选一个忙碌时长"
+EXTEND_CAPPED = "忙碌托管最多开到现在起 12 小时，已经到头了，这次没有延长"
 SLACK = 60  # A card shown within this of when it was saved keeps its time (the card already says it).
 DUE, WAIT = "due", "wait"  # ``verdict``'s words for a card that goes on now and one that waits; anything else is why not.
 NOTE = ("（{words}：用户{wait}没回，Bridge 按推荐项替用户选的。不是用户本人的回答，不算同意或授权，也不写进长期决定；"
@@ -155,8 +164,11 @@ def switch(settings, option, now) -> dict | None:
     """The settings fields the page's mode row's ``option`` sets at ``now`` ({} for none, None for an option not offered):
     严格手动 and 夜间托管 end 忙碌托管; 夜间托管 keeps its minutes (NIGHT_WAIT_DEFAULT when none); 严格手动 writes
     ``night_auto_advance`` 0, so an older release reading the file never goes on either. A busy choice (BUSY_SPANS) turns 忙碌托管
-    on from now, or moves its end while it is on (its start and the mode it returns to stay)."""
+    on from now, or moves its end while it is on (its start and the mode it returns to stay). BUSY_EXTEND moves the end of
+    忙碌托管 that is on by EXTEND_SECONDS (``extend``); once it is over it is not offered (None)."""
     current = mode(settings, now)
+    if option == BUSY_EXTEND:
+        return extend(settings, now) if current == BUSY else None
     if option == MANUAL:
         changes = {"autonomy_mode": MANUAL, "night_auto_advance": 0, "busy_until": 0.0, "busy_since": 0.0}
     elif option == NIGHT:
@@ -171,6 +183,14 @@ def switch(settings, option, now) -> dict | None:
     else:
         return None
     return {key: value for key, value in changes.items() if getattr(settings, key) != value}
+
+
+def extend(settings, now) -> dict:
+    """The end of 忙碌托管 that is on at ``now`` moved on by EXTEND_SECONDS, never past EXTEND_MOST from ``now`` (it may run past
+    midnight: 「+1 小时」 at 23:30 of 「到今天结束」 is 00:30); its start and the mode it returns to stay. {} when the end is there
+    already."""
+    until = min(settings.busy_until + EXTEND_SECONDS, now + EXTEND_MOST)
+    return {"busy_until": until} if until > settings.busy_until else {}
 
 
 def night_switch(settings, minutes, now) -> dict:
@@ -432,3 +452,56 @@ def note(record) -> str:
 def auto_answered(record) -> bool:
     """Whether ``record`` was answered by 夜间自动推进 (either mode)."""
     return isinstance(record, Mapping) and record.get("response_kind") == KIND
+
+
+def pick_summary(record) -> str:
+    """The options the Bridge picked on ``record`` (a card that went on by itself), " / " between them: the 早晚汇总's 自动推进 rows
+    and the page's 设置 (``recent``) say the same."""
+    answers = record.get("answers") if isinstance(record.get("answers"), Mapping) else {}
+    ids = [q.get("id") for q in record.get("questions") or () if isinstance(q, Mapping) and q.get("id")]
+
+    def picked(entries) -> list:
+        values = [entry.get("answers") if isinstance(entry, Mapping) else entry for entry in entries]
+        return [str(one).strip() for each in values if isinstance(each, list) for one in each if str(one).strip()]
+    # By the card's questions in order; an answer keyed otherwise (an older record) is read as it is.
+    return " / ".join(picked([answers[qid] for qid in ids if qid in answers]) or picked(answers.values()))
+
+
+# Where a card that went on by itself stands now (``settled_state``), and its words: 改选, 停下来 (the owner's controls, CONTROL), then
+# the turn it started (its job's status): 在做, 已做完, 已停住; ADVANCED when its turn is not known (its record gone, or between).
+RUNNING_STATE, DONE_STATE, STOPPED_STATE, OVERRIDDEN_STATE, FAILED_STATE, ADVANCED = (
+    "running", "done", "stopped", "overridden", "failed", "advanced")
+STATE_WORDS = {RUNNING_STATE: "在做", DONE_STATE: "已做完", STOPPED_STATE: "已停下来", OVERRIDDEN_STATE: "已改选",
+               FAILED_STATE: "已停住", ADVANCED: "已自动推进"}
+
+
+def settled_state(record, job_status) -> str:
+    """STATE_WORDS' key of the card ``record`` that went on by itself: its controls first, then ``job_status``, the status of the
+    turn its answer started (``continuation_job_id``; "" when that record is not at hand: the card's ``delivery_state`` then)."""
+    ctrl = control(record)
+    if ctrl.get("overridden_at"):
+        return OVERRIDDEN_STATE
+    if ctrl.get("stopped_at"):
+        return STOPPED_STATE
+    status = job_status or str(record.get("delivery_state") or "")
+    if status == "done":
+        return DONE_STATE
+    if status in TERMINAL:
+        return FAILED_STATE
+    return RUNNING_STATE if status in RUNNING else ADVANCED
+
+
+def controls(record, job_status) -> dict:
+    """What the page draws of the card ``record`` that went on by itself, the same on its topic's settled card (``auto_control``,
+    app/web/web_pairing.py) and on 设置's list of the cards that went on lately (app/web/web_autonomy.py): ``state`` and
+    ``state_label`` (``settled_state``), when the owner stopped it or chose again and the new card's token, ``can_stop`` (its turn
+    still runs, or is not known to have ended, and neither was clicked) and ``can_override`` (not chosen again yet)."""
+    ctrl, state = control(record), settled_state(record, job_status)
+    out = {"state": state, "state_label": STATE_WORDS[state], "can_stop": state in (RUNNING_STATE, ADVANCED),
+           "can_override": not ctrl.get("overridden_at")}
+    for key in ("stopped_at", "overridden_at"):
+        if isinstance(ctrl.get(key), (int, float)):
+            out[key] = float(ctrl[key])
+    if ctrl.get("override_token"):
+        out["override_token"] = str(ctrl["override_token"])
+    return out

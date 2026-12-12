@@ -185,6 +185,7 @@
 | `app/panels/strangers.py` | The one line a person who is not the owner gets for writing to the bot in private |
 | `app/panels/topic_seen.py` | Which topics the owner has seen, from Feishu's read receipts |
 | `app/panels/usage_report.py` | 用量战报：每 15 分钟静默把六个周期的脱敏快照算好存起来（网页打开就有，不往飞书发任何东西），飞书里发 /report（可跟 今日、昨日、本周、上周、7天、30天）或叫管家“发本周战报”时，现出一张 2 … |
+| `app/panels/wait_remind.py` | 超时提醒 at the Bridge: one thread that, every TICK seconds while the owner turned it on, finds the question … |
 | `app/panels/weekly_usage.py` | 本周用量: the bot menu's item answered with a card of the last WINDOW_DAYS days' tasks |
 | `app/panels/welcome.py` | The welcome card: sent once per new deployment to the owner's private chat, its examples taken as his messages |
 
@@ -315,6 +316,7 @@
 | 文件 | 管什么 |
 | --- | --- |
 | `app/web/web_artifacts.py` | 网页按需打开一轮的产物: the page names one file of a turn's 产物 by its `key` and gets, with the operation's ack, what to … |
+| `app/web/web_autonomy.py` | The cards that went on by themselves lately, on the web page's 设置 |
 | `app/web/web_browser.py` | 网页签 at the Bridge: what the web page needs of the 常驻浏览器 to show a topic's page and let the owner drive it, in … |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
 | `app/web/web_files.py` | 网页上传的附件 |
@@ -646,6 +648,7 @@
 | `core/upgrader.py` | Where a bot's upgrader is |
 | `core/usage.py` | Numeric-only output throughput |
 | `core/versions.py` | Semantic release versions, git tag resolution and release notes parsing |
+| `core/wait_remind.py` | 超时提醒: a question card that waits for the owner and will not go on by itself is told of once, in a short … |
 | `core/waiting.py` | Unified pure read model for topic waiting and blocking state (`waiting_on`) |
 | `core/web_backup.py` | 自托管网页的数据库备份与恢复: the page's own PGlite database in the daily backup and back out of it |
 | `core/web_profile.py` | 代答's Feishu web login (its browser profile) |

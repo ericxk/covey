@@ -15,8 +15,9 @@ from __future__ import annotations
 from covey.cards.launch_config import DEFAULT, Setting, harness_setting, known, tier_rows
 from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
 from covey.core import night_auto_advance
+from covey.core.progress import minutes_words
 from covey.core.butler_settings import (BUSY_WAIT_MINUTES, MAX_PER_TOPIC, NIGHT_AUTO_MINUTES, REPLY_DOCS,
-                                        SUBAGENTS as SUBAGENT_MODES)
+                                        SUBAGENTS as SUBAGENT_MODES, WAIT_REMIND_MINUTES)
 
 ENABLE = 'bridge_main_enable'  # Retired (MODE_KINDS): an older card's 开启/关闭 of the butler and the mode's 确定改.
 MODEL = 'bridge_main_model'
@@ -41,6 +42,9 @@ AUTONOMY_MODE = 'bridge_main_autonomy_mode'
 BUSY_WAIT = 'bridge_main_busy_wait'
 AUTO_CAP = 'bridge_main_auto_max_per_topic'
 AUTONOMY_KINDS = frozenset({AUTONOMY_MODE, BUSY_WAIT, AUTO_CAP})
+# 超时提醒 (core/wait_remind.py): a card waiting for the owner that will not go on by itself is told of once after these minutes
+# ('off' or 15..480); on the 托管与等待 page beside 托管模式's rows (app/web/web_settings.py ``autonomy``).
+WAIT_REMIND = 'bridge_main_wait_remind'
 # Optional backup scheduler model for butler and project leads (default off).
 BACKUP_HARNESS = 'bridge_main_backup_harness'
 BACKUP_PROVIDER = 'bridge_main_backup_provider'
@@ -231,6 +235,9 @@ def night_auto_advance_setting(settings, now):
 
 AUTONOMY_CHOICES = (('manual', '严格手动（默认）'), ('night', '夜间托管'), ('busy_2h', '忙碌 2 小时'),
                     ('busy_4h', '忙碌 4 小时'), ('busy_today', '忙碌到今天结束'))
+# What the mode row takes beside its choices: ``busy`` (its current value under 忙碌托管, which changes nothing) and 「+1 小时」 of
+# 忙碌托管 that is on (core/night_auto_advance.py BUSY_EXTEND, a button of the page, not a choice of the row).
+AUTONOMY_OPTIONS = frozenset({*dict(AUTONOMY_CHOICES), night_auto_advance.BUSY, night_auto_advance.BUSY_EXTEND})
 
 
 def autonomy_words(settings, now):
@@ -265,6 +272,18 @@ def auto_cap_setting(settings):
     choices = [(str(n), f'每个话题每段最多 {n} 次' + ('（默认）' if n == night_auto_advance.MAX_PER_TOPIC_DEFAULT else ''))
                for n in MAX_PER_TOPIC]
     return Setting('auto_cap', '单话题上限', AUTO_CAP, str(cap), known(choices, str(cap), f'每个话题每段最多 {cap} 次'))
+
+
+WAIT_REMIND_CHOICES = (('off', '关闭（默认）'), *((str(n), f'等你超过 {minutes_words(n * 60)}就提醒一次') for n in WAIT_REMIND_MINUTES))
+
+
+def wait_remind_setting(settings):
+    """超时提醒's row (core/wait_remind.py): off, or how many minutes a card waits for the owner before he is told once; a value
+    the page's own minutes or a hand edit wrote is kept."""
+    minutes = settings.wait_remind_minutes or 0
+    current = str(minutes) if minutes else 'off'
+    return Setting('wait_remind', '超时提醒', WAIT_REMIND, current,
+                   known(list(WAIT_REMIND_CHOICES), current, f'等你超过 {minutes_words(minutes * 60)}就提醒一次'))
 
 
 def auto_upgrade_setting(settings):

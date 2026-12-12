@@ -59,7 +59,8 @@ from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import WORKER_BACKUP_RESTORE
-from covey.core import avatars, board_read, file_cache, model_names, notes, projects, spaces, store, topic_gist, topic_pins, web_sync
+from covey.core import (avatars, board_read, file_cache, model_names, night_auto_advance, notes, projects, spaces, store, topic_gist,
+                        topic_pins, web_sync)
 from covey.core.butler import butler_topic_id
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
@@ -3232,7 +3233,9 @@ class WebSync:
                 found = projects.topic_project(state, rec_topic)
                 lead = found is not None and found.role == projects.LEAD and projects.enabled()
                 label = "" if lead else board_read.topic_label(state, rec_topic)[0]
-                rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore else ()
+                # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
+                auto = night_auto_advance.auto_answered(record)
+                rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore or auto else ()
                 made = web_pairing.question(record, rec_topic, 0, found.id if found is not None else "", int(label[1:]) if label[1:].isdigit() else 0, rec_jobs)
                 if made:
                     q_item = web_sync.item("question", token, made, ver=read_ver)

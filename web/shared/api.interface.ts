@@ -761,8 +761,30 @@ export interface QuestionView {
   topic_number?: number;
   /** 引发这道问题的来源子话题（如子话题转交负责人提问时的 topic_key），供横条与问题卡直达前文说明 */
   source_topic_key?: string;
+  /** 自动推进（夜间托管或忙碌托管）替你选过的题才有：现在走到哪、还能不能「停下来」「改选」，和设置页「近期自动推进」同一份判断；旧 Covey 不推 */
+  auto_control?: AutoControl;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据，老版本推送为 0 或省略） */
   ver?: number;
+}
+
+/** 自动推进了的问题卡现在走到哪：改选过、停下来了，或看它接着做的那一轮（在做、已做完、已停住）；那一轮的记录不在手边时是 advanced（已自动推进） */
+export type AutoControlState = 'running' | 'done' | 'stopped' | 'overridden' | 'failed' | 'advanced';
+
+/** 自动推进了的问题卡的状态和反悔按钮（Covey core/night_auto_advance.py 的 controls）：
+ *  「停下来」发 answer 操作 {token, stop_auto: true}，「改选」发 {token, override_auto: true}（停掉接着做的那一轮，再发一张不自动推进的新卡） */
+export interface AutoControl {
+  state: AutoControlState;
+  /** 在做、已做完、已停下来、已改选、已停住、已自动推进 */
+  state_label: string;
+  /** 接着做的那一轮还在跑或不确定已经结束，也没点过停下来或改选 */
+  can_stop: boolean;
+  /** 还没改选过 */
+  can_override: boolean;
+  /** 点停下来、改选的时刻（epoch 秒） */
+  stopped_at?: number;
+  overridden_at?: number;
+  /** 改选后新发的问题卡 token */
+  override_token?: string;
 }
 
 export interface TopicBrief {
@@ -2544,8 +2566,31 @@ export interface SettingsAutonomy {
   max_per_topic: number;
   /** 夜间托管生效的免打扰时段（HH:MM-HH:MM）；未开夜间免打扰时为空串 */
   window: string;
-  /** 三行后端设置：bridge_main_autonomy_mode / bridge_main_busy_wait / bridge_main_auto_max_per_topic */
+  /** 三行后端设置：bridge_main_autonomy_mode / bridge_main_busy_wait / bridge_main_auto_max_per_topic；
+   *  忙碌托管开着时托管模式一行另收 option busy_extend_1h（「+1 小时」：结束时间往后挪 1 小时，最多到此刻起 12 小时；已到点结束的回 failed 并说明） */
   rows: SettingsRow[];
+  /** 超时提醒一行（kind bridge_main_wait_remind，option 是 off 或 15–480 分钟，给 30、60、120）：等你的问题卡不会自动推进、超时没回就提醒一次；minutes 为 0 是关。旧 Covey 不推 */
+  wait_remind?: SettingsRow & { minutes: number };
+  /** 最近 7 天自动推进替你选过的题，新的在前，最多 20 条；旧 Covey 不推，读不出来时也不推 */
+  recent?: AutonomyRecentItem[];
+  /** 最近 7 天一共几条（recent 只放最新 20 条） */
+  recent_total?: number;
+}
+
+/** 设置页「近期自动推进」的一条：状态与反悔按钮和话题页问题卡的 auto_control 同源 */
+export interface AutonomyRecentItem extends AutoControl {
+  token: string;
+  topic_key: string;
+  /** 话题 T 号；还没编号的话题没有 */
+  topic_number?: number;
+  /** 话题标题，过长时 Covey 已截断并带省略号 */
+  title: string;
+  /** 替你选的选项，多题用“ / ”隔开 */
+  pick: string;
+  /** 哪一档盖的：夜间托管或忙碌托管 */
+  mode: AutoAdvanceMode;
+  /** 自动推进的时刻（epoch 秒） */
+  at: number;
 }
 
 /** 干活话题备用池单条规则（from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */

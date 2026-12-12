@@ -794,6 +794,8 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     return;
   }
   if (kind !== 'answer') return;
+  // 自动推进了的问题卡上的「停下来」「改选」：只看 token，能不能停、改由 Covey 定
+  if ((payload.stop_auto === true || payload.override_auto === true) && str(payload.token)) return;
   if (!str(payload.token)) throw new BadRequestException('answer 要 token');
   // 不处理、撤销不处理和「先等我」暂停夜间自动推进只看 token，不带附件
   if (payload.aside === true || payload.restore === true || payload.hold_auto === true) return;

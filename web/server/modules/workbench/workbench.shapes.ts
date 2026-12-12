@@ -18,6 +18,8 @@ import {
   OWNER_SEND_TEXT_MAX,
   type ActionStoredState,
   type ArtifactFallbackReason,
+  type AutoControl,
+  type AutoControlState,
   type ArtifactFetchResult,
   type BgCommandKind,
   type BgCommandState,
@@ -1109,4 +1111,22 @@ export function projectNotesOf(v: unknown): ProjectNote[] | undefined {
     out.push({ id: clip(d.id, 32), at: finite(d.at) ?? 0, kind: clip(d.kind, 20) || 'note', text });
   }
   return out.length ? out.slice(-10) : undefined;
+}
+
+const AUTO_CONTROL_STATES: readonly AutoControlState[] = ['running', 'done', 'stopped', 'overridden', 'failed', 'advanced'];
+
+/** 自动推进了的问题卡现在走到哪和能不能「停下来」「改选」（Covey core/night_auto_advance.py 的 controls，设置页近期自动推进同一份）；
+ *  state 认不得就没有，按钮只认 true，时刻只认有限数，新卡 token 只认十六进制 */
+export function autoControlOf(v: unknown): AutoControl | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const state: AutoControlState | undefined = AUTO_CONTROL_STATES.find((one: AutoControlState) => one === d.state);
+  if (!state) return undefined;
+  const out: AutoControl = { state, state_label: clip(d.state_label, 20), can_stop: d.can_stop === true, can_override: d.can_override === true };
+  const stopped: number | undefined = finite(d.stopped_at);
+  const overridden: number | undefined = finite(d.overridden_at);
+  if (stopped !== undefined) out.stopped_at = stopped;
+  if (overridden !== undefined) out.overridden_at = overridden;
+  if (typeof d.override_token === 'string' && /^[0-9a-f]{8,64}$/u.test(d.override_token)) out.override_token = d.override_token;
+  return out;
 }

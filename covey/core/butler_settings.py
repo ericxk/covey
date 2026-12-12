@@ -46,6 +46,10 @@ AUTONOMY_MODES = ("manual", "night", "busy")
 BUSY_RETURN_MODES = ("manual", "night")
 BUSY_WAIT_MINUTES = (5, 10, 20, 30)  # 忙碌托管's wait, offered on the page; any whole minutes 1..NIGHT_AUTO_MAX read.
 MAX_PER_TOPIC = (1, 2, 3)  # How many cards of one topic may go on by themselves in one window (a night, one 忙碌托管).
+# 超时提醒 (core/wait_remind.py): how many minutes a card that waits for the owner and will not go on by itself waits before he is
+# told once. Off unless he turns it on in web settings; the page offers these, any whole minutes in WAIT_REMIND_RANGE read.
+WAIT_REMIND_MINUTES = (30, 60, 120)
+WAIT_REMIND_RANGE = (15, 480)
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 OFF_VALUES = frozenset({"off", "0", "no", "none", "false"})
 
@@ -128,6 +132,22 @@ def parse_max_per_topic(raw) -> int | None:
     if isinstance(raw, str) and raw.strip().isdigit():
         raw = int(raw.strip())
     return raw if type(raw) is int and raw in MAX_PER_TOPIC else None
+
+
+def parse_wait_remind(raw) -> int | None:
+    """超时提醒's wait: 0 (off: 'off', '0', False) or whole minutes in WAIT_REMIND_RANGE (an int or its digits); None when
+    invalid."""
+    if raw is False:
+        return 0
+    if isinstance(raw, str):
+        text = raw.strip().lower()
+        if text in OFF_VALUES:
+            return 0
+        raw = int(text) if text.isdigit() else None
+    if type(raw) is not int:
+        return None
+    low, high = WAIT_REMIND_RANGE
+    return raw if raw == 0 or low <= raw <= high else None
 
 
 def _epoch(raw) -> float:
@@ -298,6 +318,11 @@ class Settings:
     busy_return_mode: str = "manual"
     busy_wait_minutes: int | None = None  # 忙碌托管's wait; None never set (night_auto_advance.BUSY_WAIT_DEFAULT).
     max_per_topic: int | None = None  # MAX_PER_TOPIC; None never set (night_auto_advance.MAX_PER_TOPIC_DEFAULT).
+    # 超时提醒 (core/wait_remind.py): minutes a card waits for the owner before he is told once; 0 he turned it off, None never set
+    # (off, and not written). ``wait_remind_since``: when he turned it on (epoch seconds, written only while on): a card that was
+    # already overdue then is never told of, so turning it on does not bring a burst of old cards.
+    wait_remind_minutes: int | None = None
+    wait_remind_since: float = 0.0
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
     #  opens is a 话题区; a file that says true gets one warning line at the Bridge's start
@@ -341,6 +366,7 @@ def from_json(data) -> Settings:
     auto = parse_auto_upgrade(data.get("auto_upgrade"))
     night = parse_night_auto_advance(data.get("night_auto_advance")) if "night_auto_advance" in data else None
     busy = parse_autonomy_mode(data.get("autonomy_mode")) == "busy"
+    remind = parse_wait_remind(data.get("wait_remind_minutes")) if "wait_remind_minutes" in data else None
     return Settings(
         harness=harness, model=model, effort=effort, model_harness=_text(data.get("model_harness")) if model else "",
         workspace=_text(data.get("workspace")),
@@ -370,7 +396,8 @@ def from_json(data) -> Settings:
         busy_return_mode=data["busy_return_mode"] if busy and data.get("busy_return_mode") in BUSY_RETURN_MODES
         else base.busy_return_mode,
         busy_wait_minutes=parse_busy_wait(data.get("busy_wait_minutes")),
-        max_per_topic=parse_max_per_topic(data.get("max_per_topic")))
+        max_per_topic=parse_max_per_topic(data.get("max_per_topic")),
+        wait_remind_minutes=remind, wait_remind_since=_epoch(data.get("wait_remind_since")) if remind else 0.0)
 
 
 def to_json(settings: Settings) -> dict:
@@ -388,9 +415,11 @@ def to_json(settings: Settings) -> dict:
                                    "rules": worker_rules_json(pool.rules)}
     if settings.night_auto_advance is None:
         data.pop("night_auto_advance", None)  # Never set: the file keeps no default of its own (off now).
-    for key in ("autonomy_mode", "busy_wait_minutes", "max_per_topic"):
+    for key in ("autonomy_mode", "busy_wait_minutes", "max_per_topic", "wait_remind_minutes"):
         if data.get(key) is None:
             data.pop(key, None)  # Never set: a later default reaches the owner.
+    if not settings.wait_remind_minutes:
+        data.pop("wait_remind_since", None)  # 超时提醒's own, only while it is on.
     if settings.autonomy_mode != "busy":
         for key in ("busy_until", "busy_since", "busy_return_mode"):
             data.pop(key, None)  # 忙碌托管's own, only while it is on.

@@ -873,6 +873,27 @@ class Ops:
         return any(board_read_model.question_state(state, row).asks_owner
                    for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending"))
 
+    def auto_control(self, state, chat, row, record, *, override=False) -> str:
+        """停下来 (or, ``override``, 改选) of a card that went on by itself, as its card's buttons do (app/clicks/task_controls.py
+        ``stop_auto``, ``override_auto``): marked on the card, and the turn its answer started stopped, forwarded to the task
+        runner that has it. The page's 设置 (its list of the cards that went on lately) and the topic's settled card read the
+        record after it. ValueError for a card that did not go on by itself."""
+        token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
+        if not night_auto_advance.auto_answered(record):
+            raise ValueError("这张问题卡不是自动推进的，没有可停或可改选的")
+        app, ctx = self.topic(state, chat, topic)
+        event, owner = PREFIX + str(row.get("op_id")), self.runtime.access.owner_id()
+        settled = night_auto_advance.settled_state(record, "")
+        if override:
+            if settled == night_auto_advance.OVERRIDDEN_STATE:
+                return "之前已经改选过了，新问题卡在等你重选"
+            app.controls.override_auto(ctx, chat, token, event, owner, by="web")
+            return "已撤回自动选的推荐项，停掉了接着做的那一轮；新问题卡已发出，请重新选"
+        if settled in (night_auto_advance.OVERRIDDEN_STATE, night_auto_advance.STOPPED_STATE):
+            return "这次自动推进之前已经停下来了"
+        app.controls.stop_auto(ctx, chat, token, event, owner, by="web")
+        return "已停下来：这次自动推进接着做的那一轮已叫停；要继续，直接在话题里说"
+
     # -- answer ------------------------------------------------------------------------------------------------------------
 
     def answer(self, state, chat, row, payload) -> str:
@@ -890,6 +911,8 @@ class Ops:
             if not app.questions.hold_night_auto(ctx, chat, token, PREFIX + str(row.get("op_id"))):
                 return "本题已暂停自动推进，会一直等你回复"
             return night_auto_advance.HELD_HINT
+        if payload.get("stop_auto") is True or payload.get("override_auto") is True:
+            return self.auto_control(state, chat, row, record, override=payload.get("override_auto") is True)
         if record.get("status", "pending") != "pending":
             return self.settled(state, record, payload)
         if triage.held(record):

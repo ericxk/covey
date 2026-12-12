@@ -27,7 +27,7 @@ from covey.app.web import web_sync as web_sync_app
 from covey.app.web.web_sync import WebSync
 from covey.cards import settings_rows as cards
 from covey.core import butler_settings as settings, groups as group_records, repomap, role_rules, web_sync
-from covey.core.jobs import upsert_job_record
+from covey.core.jobs import records_dir, upsert_job_record
 from covey.core.state import read_json, write_json
 from covey.core.workspaces import config_path
 from covey.core.defaults import RECOMMENDED
@@ -1972,9 +1972,13 @@ class StampCoverageTest(SettingsCase):
         return seen
 
     def uncovered(self, read) -> list:
-        """The files read that no source stands for: a source is the file itself or the directory it is in."""
+        """The files read that no source stands for: a source is the file itself or the directory it is in. The question and job
+        records 托管与等待's list reads through their indexes in memory (core/store.py) are stood for by its stamp of them
+        (``recent_stamp``, app/web/web_autonomy.py), not by a path."""
         sources = set(self.web.sources(self.web.context()))
-        return sorted(str(path.relative_to(self.state)) for path in read if path not in sources and path.parent not in sources)
+        indexed = {self.state / "questions", records_dir(self.state)}
+        return sorted(str(path.relative_to(self.state)) for path in read
+                      if path not in sources and path.parent not in sources and path.parent not in indexed)
 
     def test_every_file_the_snapshot_reads_is_a_source_of_the_stamps(self):
         read = self.reads()
@@ -2154,8 +2158,9 @@ class StampCoverageTest(SettingsCase):
         shutil.rmtree(self.state / "proxy" / "contacts")
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
-        # And the worktrees' scan and a late part (T970), and the home's own files (v52: stamped coarsely, ``home_stamps``).
-        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 3)
+        # And the worktrees' scan and a late part (T970), the home's own files (v52: stamped coarsely, ``home_stamps``) and the
+        # list of the cards that went on by themselves (``recent_stamp``: the indexes in memory).
+        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 4)
 
 
 class PartsTest(SettingsCase):
