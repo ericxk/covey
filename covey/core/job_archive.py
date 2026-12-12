@@ -353,6 +353,20 @@ def topic_records(state, topic_id) -> list[dict]:
     return [found for name, month, _ in mine[:TURNS_KEPT] if (found := _read(folder(state) / month / name)) is not None]
 
 
+def topics_of(state, chats) -> dict:
+    """topic id -> (its chat, the last change of its archived records in epoch seconds) of every topic of ``chats`` the manifests
+    hold, from the fields they keep (nothing read): a topic quiet a month whose records all left jobs/ is in no reading of jobs/,
+    and the web page's 历史话题目录 (app/web/web_collect.py) lists it from here."""
+    chats, found = set(chats), {}
+    for _, fields in _index(state).values():
+        topic, chat = fields.get("topic_id"), fields.get("chat_id")
+        if isinstance(topic, str) and topic and chat in chats:
+            at = _stamp(fields.get("updated_at")) or 0.0
+            if topic not in found or at > found[topic][1]:
+                found[topic] = (chat, at)
+    return found
+
+
 def unarchive_all(state, say=lambda line: None) -> int:
     """Every archived record back in jobs/ (covey_maintenance.py --unarchive), before a release that does not know the archive
     runs here (scripts/deploy_bridge.sh refuses it until then). How many came back; it can be stopped and run again."""

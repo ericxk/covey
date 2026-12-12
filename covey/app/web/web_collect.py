@@ -27,7 +27,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, delivery_state, failure, file_cache, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
 from covey.core import butler_settings, owner_send as owner_send_records
 from covey.core import worker_failover as pool_rules
 from covey.core import topic_pins
@@ -35,7 +35,7 @@ from covey.core import memory as core_memory, memstore
 from covey.core import progress as turn_progress
 from covey.core.attachments import split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
-from covey.core.butler import butler_topic_id, is_butler_root_or_track
+from covey.core.butler import butler_topic_id, is_butler_root_or_track, is_butler_topic
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
 from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records
@@ -1625,7 +1625,6 @@ class Collector:
             # all left before it was pinned or fetched (or before a release that brings them back at 取回) has them revived here.
             missing = [topic for topic in sorted({*self.pinned, *self.fetched}) if not jobs.get(topic)]
             if missing:
-                from covey.core import job_archive
                 for topic in missing:
                     try:
                         if job_archive.revive_topic(state, topic):
@@ -1643,6 +1642,11 @@ class Collector:
             kept = set(self.pass_left)
             self.archived = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
                              for topic, records_ in jobs.items() if topic not in kept}
+            # One quiet a month whose records all went to jobs/archive/ is in none of the readings of jobs/ above: the 历史话题目录
+            # lists it all the same, from the archive's manifests, so the page finds it and 取回 brings it back.
+            for topic, (chat_id, at) in job_archive.topics_of(state, {chat, *self.scope}).items():
+                if topic not in jobs and not is_butler_topic(topic, chat_id) and not collab.is_channel(topic):
+                    self.archived[topic] = at
             # The topics only that pass looks at: once it ends they are forgotten as pushed, so the next pass does not delete them.
             self.backfill_extra = {("topic", topic) for topic in jobs if topic not in self.pass_left} if backfill else set()
             self.pass_left += [key for _, key in sorted(self.backfill_extra)]

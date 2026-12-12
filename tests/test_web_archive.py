@@ -145,6 +145,33 @@ class ArchiveTest(WebCase):
         self.assertIn(OTHER, [item["key"] for item in self.web.items("topic")[before:]], "revived and built by the pass")
         self.assertEqual(job_archive.archived_count(self.state), 0)
 
+    def test_a_topic_whose_records_all_went_to_the_archive_is_listed(self):
+        """Quiet a month, its records all went to jobs/archive/: no reading of jobs/ has it, and the 历史话题目录 listed only the quiet
+        topics still in jobs/ (12-12: 355 of the 371 topics left off the page were missing), so the page could neither find it
+        nor 取回 it. It is listed from the archive's manifests; one of another chat archived the same is not."""
+        from covey.core import job_archive
+        from covey.core.jobs import read_job_record
+        from support.records import write_job, write_topic
+
+        stranger = "f" * 32
+        write_topic(self.state, topic_id=stranger, chat_id="oc_stranger", harness_id="claude", topic_number=9, origin={"title": "别处"})
+        write_job(self.state, "k-ffff", topic_id=stranger, chat_id="oc_stranger", job_id=9, status="done")
+        self.topic()
+        self.topic(OTHER, number=8, title="对账")
+        self.sync.push_once(T0)
+        self.age(OTHER)
+        for key in (f"k-{OTHER[:4]}", "k-ffff"):
+            path = job_file(self.state, key)
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)),
+                                                    lambda current: True))
+        self.web.contract = web_sync.ARCHIVE_FROM
+        self.sync = self.fresh()
+        for step in range(1, 4):
+            self.sync.push_once(T0 + step)
+        rows = self.archive()["topics"]
+        self.assertEqual([(row["key"], row["number"], row["title"]) for row in rows], [(OTHER, 8, "对账")])
+        self.assertEqual(rows[0]["at"], int(T0) - 31 * 86400, "its last change, as the manifest kept it (whole seconds)")
+
     def test_what_cannot_be_fetched_fails_and_writes_nothing(self):
         self.topic()
         write_topic(self.state, topic_id=OTHER, chat_id="oc_other", harness_id="claude", topic_number=8)
