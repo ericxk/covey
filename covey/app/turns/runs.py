@@ -15,6 +15,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from itertools import islice
 from pathlib import Path
 
 from covey.app.turns import home_turn, question_bounce, quota_failure, repos_turn, subagent_recovery, tool_limits
@@ -35,7 +36,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
+from covey.core import agy_tools, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -763,23 +764,31 @@ class Runs:
     def _session_saw_topic_root(self, ctx: BridgeContext, job: ReplyJob, session_id: str, root_id: str) -> bool:
         """Whether ``session_id`` already saw ``root_id`` (the topic's first message or an earlier completed turn that
         carried its background). Returns True when no prior records remain for ``session_id``, and False when all
-        completed turns of ``session_id`` only quoted other messages in the thread without carrying the root."""
-        try:
-            same = [r for r in self.harness.topic_records(ctx, job.chat_id)
-                    if r.get("job_id") != job.job_id and r.get("session_id") == session_id
-                    and r.get("status") in ("done", "waiting_user", "continued")]
+        completed turns of ``session_id`` only quoted other messages in the thread without carrying the root.
+        Each resumed turn of a thread asks this before it runs: jobs/ alone answers when it has a turn of ``session_id``,
+        the archive unread (it can hold every turn of the topic older than a month). Only a topic back after a month, whose
+        session's turns all went to the archive, has its turns read there, newest first and only until one answers, among
+        the newest TURNS_KEPT of the topic (core/job_archive.py)."""
+        root_marker = f"- root_id: `{root_id}`"
+
+        def ended(record):
+            return (record.get("job_id") != job.job_id and record.get("session_id") == session_id
+                    and record.get("status") in ("done", "waiting_user", "continued"))
+
+        try:  # Around the loop: the archived turns are read as it takes them.
+            same = [r for r in self.harness.topic_records(ctx, job.chat_id) if ended(r)] or (
+                r for r in islice(self.harness.earlier_turns(ctx, job.chat_id), job_archive.TURNS_KEPT) if ended(r))
+            seen = False
+            for record in same:
+                seen = True
+                prompt = str(record.get("prompt_text") or "")
+                if record.get("message_id") == root_id or (TOPIC_ROOT_HEAD in prompt and drop_topic_root(prompt, root_id) != prompt):
+                    return True
+                if "回复上下文：" not in prompt or root_marker not in prompt:
+                    return True
+            return not seen
         except (OSError, ValueError, AttributeError):
             return True
-        if not same:
-            return True
-        root_marker = f"- root_id: `{root_id}`"
-        for record in same:
-            prompt = str(record.get("prompt_text") or "")
-            if record.get("message_id") == root_id or (TOPIC_ROOT_HEAD in prompt and drop_topic_root(prompt, root_id) != prompt):
-                return True
-            if "回复上下文：" not in prompt or root_marker not in prompt:
-                return True
-        return False
 
     @staticmethod
     def _dedup_earlier_topic_root(rows: list[dict], root_id: str, said: str) -> list[dict]:
@@ -975,9 +984,9 @@ class Runs:
             return None
         current = rules_sent.version(rules)
         try:
-            done = [record for record in self.harness.topic_records(ctx, job.chat_id)
-                    if record.get("job_id") != job.job_id and record.get("status") not in RUNNING]
-            previous, before = (done + [None, None])[:2]
+            done = islice((record for record in self.harness.earlier_turns(ctx, job.chat_id)
+                           if record.get("job_id") != job.job_id and record.get("status") not in RUNNING), 2)
+            previous, before = ([*done] + [None, None])[:2]
             return rules_sent.make(ctx, job, session_id, current=current, refresh=rules_sent.refresh_of(caps),
                                    previous=previous, before=before, text=rules)
         except Exception as exc:  # noqa: BLE001 - the turn tells its rules whole
@@ -1052,7 +1061,7 @@ class Runs:
         if job.recovery_context is not None or job.kind != "chat":
             return None
         try:
-            ended = next((r for r in self.harness.topic_records(ctx, job.chat_id)
+            ended = next((r for r in self.harness.earlier_turns(ctx, job.chat_id)
                           if r.get("job_id") != job.job_id and r.get("status") in ENDED), None)
         except (OSError, ValueError, AttributeError):
             return None
@@ -1074,7 +1083,7 @@ class Runs:
         if not session_id or not job.checkpoint_path or proxy_topic(ctx) or is_butler_topic(topic, job.chat_id):
             return ""
         try:
-            last = next((r for r in self.harness.topic_records(ctx, job.chat_id)
+            last = next((r for r in self.harness.earlier_turns(ctx, job.chat_id)
                          if r.get("job_id") != job.job_id and r.get("status") in ENDED), None)
         except (OSError, ValueError, AttributeError):
             return ""

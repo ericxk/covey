@@ -11,7 +11,8 @@ from unittest import mock
 
 from support.records import state_dir
 
-from covey.app.harnesses import earlier_chat_records
+from covey.app.harnesses import chat_records, earlier_chat_records
+from covey.app.turns.runs import Runs
 from covey.core import job_archive
 from covey.core.jobs import (find_job_record, job_file, max_job_id, read_job_record, slim_finished_job_record, topic_turns,
                              update_job_record_if, upsert_job_record)
@@ -247,6 +248,27 @@ class MoveTest(ArchiveCase):
         with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
             self.assertEqual(next(earlier_chat_records(self.state, "quiet", "chat"))["job_id"], 5)
         self.assertEqual(index.call_count, 0, "the archive is not looked at while jobs/ has what is wanted")
+
+    def test_whether_a_resumed_session_saw_the_topic_root_reads_the_archive_only_when_jobs_has_none_of_its_turns(self):
+        # runs.py _session_saw_topic_root, before each resumed turn of a thread. s-old began with the topic's first message
+        # and went to the archive with it; s-new, in jobs/, only quoted it: jobs/ answers for s-new, the archive unread.
+        quoted = "回复上下文：\n- root_id: `om_root`"
+        self.job("k1", 1, topic="quiet", session_id="s-older")
+        self.job("k2", 2, topic="quiet", session_id="s-old", message_id="om_root")
+        self.job("k3", 3, topic="quiet", session_id="s-old", prompt_text=quoted)
+        for key in ("k1", "k2", "k3"):
+            self.archive(key)
+        self.job("k4", 4, topic="quiet", age=1, session_id="s-new", prompt_text=quoted)
+        runs = mock.Mock(harness=mock.Mock(topic_records=lambda ctx, chat_id: chat_records(self.state, "quiet", chat_id),
+                                           earlier_turns=lambda ctx, chat_id: earlier_chat_records(self.state, "quiet", chat_id)))
+        job = mock.Mock(chat_id="chat", job_id=5)
+        with mock.patch.object(job_archive, "_index", wraps=job_archive._index) as index:
+            self.assertFalse(Runs._session_saw_topic_root(runs, None, job, "s-new", "om_root"))
+        self.assertEqual(index.call_count, 0, "jobs/ has a turn of the session: the archive is not read")
+        with mock.patch.object(job_archive, "read_entry", wraps=job_archive.read_entry) as read:
+            self.assertTrue(Runs._session_saw_topic_root(runs, None, job, "s-old", "om_root"), "its first turn, archived")
+        self.assertEqual([call.args[1] for call in read.call_args_list], ["k3.json", "k2.json"], "read until one answers")
+        self.assertTrue(Runs._session_saw_topic_root(runs, None, job, "s-none", "om_root"))
 
     def test_a_record_moved_since_the_manifests_were_read_is_read_where_it_is_now(self):
         self.job("back", 1, topic="quiet", final_text="回来了")

@@ -49,7 +49,7 @@ from covey.app.project import dispatch_cards
 from covey.app.memory import memory_picks
 from covey.app.butler.forks import FINISHED, fork_token
 from covey.core import limits
-from covey.app.harnesses import chat_records
+from covey.app.harnesses import chat_records, earlier_chat_records
 from covey.app.butler.butler_env import arg_text, reply
 from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
@@ -1845,7 +1845,8 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
         if lead is not None:
             return reply(False, f"{label} 正在跑，现在不能分叉；要并行做另一件事，用 project_topic_start 新开话题并在说明里写清参考它的哪些结论。")
         return reply(False, f"{label} 正在跑，现在不能分叉；要并行做另一件事用 topic_start 新开话题，要给同一件事加话用 topic_send。")
-    source = next((r for r in records if r.get("status") in FINISHED), None)
+    # A topic quiet a month has its finished turns in jobs/archive/ only (core/job_archive.py).
+    source = next((r for r in earlier_chat_records(env.state_dir, ctx.topic_id, chat) if r.get("status") in FINISHED), None)
     if source is None:
         return reply(False, f"{label} 还没有结束的任务，不能分叉。")
     record.update(request=request.id, job_key=request.job_key, chat_id=chat, source=ctx.topic_id,
