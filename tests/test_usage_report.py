@@ -250,6 +250,18 @@ class SharedLibraryTest(unittest.TestCase):
             for field, _, _ in badge["when"]:
                 self.assertIn(field, facts, badge["id"])
 
+    def test_web_mirror_matches_shared_assets_byte_for_byte(self):
+        web_dir = Path(__file__).resolve().parents[1] / "web" / "client" / "src" / "cv" / "usage-report"
+        names = ("palettes.json", "copy.json", "poster.js")
+        self.assertEqual({path.name for path in report_style.ASSETS.iterdir() if path.is_file()}, set(names))
+        self.assertEqual({path.name for path in web_dir.iterdir() if path.is_file()}, set(names))
+        for name in names:
+            self.assertEqual(
+                (web_dir / name).read_bytes(),
+                (report_style.ASSETS / name).read_bytes(),
+                f"{name} differs from web mirror; run `cd web && node scripts/sync-usage-report.mjs`",
+            )
+
 
 class PickTest(unittest.TestCase):
     """The day's pick: the same all day, not the colours or words of the days before, a seed for another."""

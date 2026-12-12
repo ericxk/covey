@@ -399,9 +399,9 @@ export function searchGroups(
       title: '用量统计',
       look: 'links',
       go: '看用量',
-      note: '用量 token 消耗 缓存命中 每日明细 统计',
+      note: '用量 token 消耗 缓存命中 每日明细 统计 战报 海报 导图',
       items: [
-        { kind: 'link', key: 'usage:overview', label: '用量与明细', value: '按日、话题、专项和模型统计消耗', to: '/settings/usage', hay: norm('用量 token 消耗 每日明细 缓存命中 统计') },
+        { kind: 'link', key: 'usage:overview', label: '用量战报与明细', value: '导出 2 倍高清战报，按日、话题、专项和模型查明细', to: '/settings/usage', hay: norm('用量 token 消耗 每日明细 缓存命中 统计 战报 海报 导图 色盘 口吻') },
       ],
     });
   }
