@@ -795,20 +795,27 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   }
   if (kind !== 'answer') return;
   if (!str(payload.token)) throw new BadRequestException('answer 要 token');
-  // 不处理、撤销不处理、一键「交给你定」和「先等我」暂停夜间自动推进不要求先选答案或写补充说明
-  if (payload.aside === true || payload.restore === true || payload.delegate === true || payload.hold_auto === true) return;
+  // 不处理、撤销不处理和「先等我」暂停夜间自动推进只看 token，不带附件
+  if (payload.aside === true || payload.restore === true || payload.hold_auto === true) return;
+  // v100：回答可带附件，形状和上限同 say 的；附件存不存在、传没传完由 workbench.outbox.ts 落库前查
+  const files: SayFile[] = sayFiles(payload.files);
+  const reuse: string[] = sayReuseImages(payload.reuse_images);
+  if (reuse.length) payload.reuse_images = reuse;
+  const attached: boolean = files.length > 0 || reuse.length > 0;
+  // 一键「交给你定」不要求先选答案或写补充说明
+  if (payload.delegate === true) return;
   const note: string = str(payload.note).trim();
-  // skip：只交补充说明；ask 是 v29 前的网页发的“先问一句”，Covey 按 skip 处理
+  // skip：只交补充说明（或只交附件）；ask 是 v29 前的网页发的“先问一句”，Covey 按 skip 处理
   if (payload.skip === true || payload.ask === true) {
-    if (!note) throw new BadRequestException('补充说明是空的：写上你想说的再提交');
+    if (!note && !attached) throw new BadRequestException('补充说明是空的：写上你想说的再提交');
     return;
   }
   const answers: unknown = payload.answers;
   if (answers !== undefined && (answers === null || typeof answers !== 'object' || Array.isArray(answers))) {
     throw new BadRequestException('answers 要是“题目 id → 回答”的对象');
   }
-  // 提交回答：带了补充说明时没答的题算不回答，answers 可以为空（Covey v29）
-  if (!note && (!answers || !Object.keys(answers as Record<string, unknown>).length)) {
+  // 提交回答：带了补充说明时没答的题算不回答，answers 可以为空（Covey v29）；只带附件时单题以附件作答（Covey v100，几道题的由 Covey 拒）
+  if (!note && !attached && (!answers || !Object.keys(answers as Record<string, unknown>).length)) {
     throw new BadRequestException('先答题，或写上补充说明再提交');
   }
 }

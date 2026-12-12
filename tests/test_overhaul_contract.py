@@ -179,6 +179,13 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  plain_body\?: string;$")  # TurnView, what the page reads.
         self.assertEqual(web_sync.BODY_BYTES, ts_number("MAX_BODY_BYTES", UTIL_TS))  # Cut alike on both sides, as the body is.
 
+    def test_an_answers_files_line_reaches_the_page_from_either_server(self):
+        # v100: the answer turn's ``attachments`` (app/web/web_said.py answer_view) is one of the turn fields turnExtras hands on.
+        extras = re.search(r"^function turnExtras\(.*?^}", SNAPSHOT_TS.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIsNotNone(extras, "workbench.snapshot.ts has no turnExtras")
+        self.assertIn("out.attachments = attachments", extras.group(0))
+        self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  attachments\?: string\[\];$")  # TurnView, what the page reads.
+
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
         self.assertEqual((web_sync.ACK_ITEMS_MOST, web_sync.ACK_ITEMS_BYTES), (ts_number("ACK_ITEMS_MAX"), ts_number("ACK_ITEMS_MAX_BYTES")))

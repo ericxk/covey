@@ -32,7 +32,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
   own answer (``owner``: a question without options takes the text written, ``{"skip": true}`` is 不回答此题, and with ``note`` a question
   left out is 不回答此题, as 提交回答 has it since v29). ``skip`` true, and ``ask`` true from a page before v29: the ``note`` alone, which it
   requires. 不处理 beside 提交回答 (cards/question_cards.py aside_offered) by its own path (app/questions/questions.py): ``aside`` true, and
-  ``restore`` true is its 撤销. A question that no longer waits (``settled``):
+  ``restore`` true is its 撤销. ``files`` and ``reuse_images`` (v100) are taken as a say's (``attach``) into the answer's
+  ``_attachments`` (app/answers.py ATTACHMENTS), and with them alone one question is answered by their line, or the
+  ``skip``/``delegate`` note is; any not taken fails the whole answer. A question that no longer waits (``settled``):
   the same answer it has is ``done`` and sent nothing; any other is ``failed`` saying who closed it and how (you, the lead, a newer
   question, maintenance, a stop or a switch) and what to do now.
 - ``stop``: the topic's task stops as a click on its card's 停止 does: forwarded to its task runner when it has one (app/runner_ipc.py), else
@@ -106,7 +108,7 @@ from urllib.parse import quote
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, worker_failover
 from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
-from covey.app.answers import (WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
+from covey.app.answers import (ATTACHMENTS, WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
                                submitted_answer)
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
@@ -120,7 +122,7 @@ from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, job_archive, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
-from covey.core.attachments import message_words, split_message_words
+from covey.core.attachments import message_words, parse_attachment_block, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
@@ -832,7 +834,6 @@ class Ops:
         """The owner's words to a topic waiting on a question, as a message in its thread in Feishu: the answer of the one question waiting
         (written, as the card's answer box takes it); several, or one the lead holds, are refused and stay open. Local attachment
         paths stay in the dedicated attachments field rather than ``answer_0`` so cards and decisions never record raw paths."""
-        from covey.app.answers import ATTACHMENTS
         from covey.app.web import web_images
         from covey.core import board_read as board_read_model
         from covey.core.store import directory_store
@@ -900,32 +901,38 @@ class Ops:
         app, ctx = self.topic(state, chat, topic)
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
+        # Files sent with the answer (data contract v100), saved under the topic's incoming_media as a say's are: a file that
+        # cannot be taken fails the whole answer here, before anything of it is saved or sent, and the question waits on.
+        files = web_files.listed(payload.get("files"))
+        reuse_ids = web_files.listed_reuse_images(payload.get("reuse_images"))
         if payload.get("delegate") is True:
-            fields = delegate_fields(record, {SUPPLEMENT: note})
-            try:
-                app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
-            except ValueError:
-                latest = read_object(state / "questions" / (token + ".json"))
-                if latest and latest.get("status", "pending") != "pending":
-                    return self.settled(state, latest, payload)
-                raise
-            return "已交给任务自行决定"
-        # ``skip``, and ``ask`` from a page before v29 (先问一句 folded into 提交回答): the 补充说明 alone.
-        # ``ask``: a page before v29 (old contract R4); retire when every page in use says ``contract`` 29 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
-        if payload.get("skip") is True or payload.get("ask") is True:
-            try:
-                fields = skip_all_fields(record.get("questions") or [], {SUPPLEMENT: note})
-            except AnswerIncomplete:
-                raise ValueError("补充说明是空的：写上你想说的再提交") from None
-            try:
-                app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
-            except ValueError:
-                latest = read_object(state / "questions" / (token + ".json"))
-                if latest and latest.get("status", "pending") != "pending":
-                    return self.settled(state, latest, payload)
-                raise
-            return "补充说明已交给任务（题目算没答）"
-        fields = answer_fields(record, payload.get("answers"), note, owner=True)
+            delegate_fields(record)  # A question that cannot be delegated is refused before its files are taken.
+        media_dir = state / "topics" / topic / "incoming_media"
+        kept = {path.name for path in media_dir.iterdir()} if (files or reuse_ids) and media_dir.is_dir() else set()
+        attachments = self.attach(state, topic, "", files, reuse_ids=reuse_ids)
+        if (files or reuse_ids) and not attachments:
+            raise ValueError("附件取不到：复用的历史图片已经不在了，删掉重选")
+        try:
+            if payload.get("delegate") is True:
+                fields, done = delegate_fields(record, {SUPPLEMENT: note, ATTACHMENTS: attachments}), "已交给任务自行决定"
+            # ``skip``, and ``ask`` from a page before v29 (先问一句 folded into 提交回答): the 补充说明 alone.
+            # ``ask``: a page before v29 (old contract R4); retire when every page in use says ``contract`` 29 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
+            elif payload.get("skip") is True or payload.get("ask") is True:
+                try:
+                    fields = skip_all_fields(record.get("questions") or [], {SUPPLEMENT: note, ATTACHMENTS: attachments})
+                except AnswerIncomplete:
+                    raise ValueError("补充说明是空的：写上你想说的再提交") from None
+                done = "补充说明已交给任务（题目算没答）" if note else "附件已交给任务（题目算没答）"
+            else:
+                fields = answer_fields(record, payload.get("answers"), note, owner=True, attachments=attachments)
+                unanswered = not any(key.startswith(("option_", "answer_")) for key in fields)
+                done = "补充说明已交给任务（题目算没答）" if note and unanswered else "答案已交给任务"
+        except ValueError:
+            # A form that is no answer yet leaves no file behind: the ones this answer saved go (none another took before it).
+            for item in parse_attachment_block(attachments):
+                if Path(item.path).name not in kept:
+                    Path(item.path).unlink(missing_ok=True)
+            raise
         try:
             app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
         except ValueError:
@@ -933,9 +940,10 @@ class Ops:
             if latest and latest.get("status", "pending") != "pending":
                 return self.settled(state, latest, payload)
             raise
-        if note and not any(key.startswith(("option_", "answer_")) for key in fields):
-            return "补充说明已交给任务（题目算没答）"
-        return "答案已交给任务"
+        if attachments:  # A file to a project's lead goes into its library, as one said to it does (``say``); others: nothing.
+            project_context.owner_files(state, topic, chat, attachments, state / "topics" / topic / "incoming_media",
+                                        self.runtime.log)
+        return done
 
     def aside(self, state, chat, row, record, *, restore=False) -> str:
         """不处理 (or, ``restore``, its 撤销) on the question ``record`` as its card's button does (app/questions/questions.py set_aside, restore):
@@ -970,17 +978,23 @@ class Ops:
     @staticmethod
     def settled(state, record, payload) -> str:
         """The answer to a question that no longer waits: the same answer the owner gave it already is done (a second click,
-        or the page showing the form until its next push), nothing sent again; any other is refused with who closed the
-        question and how, and what to do now (app/web/web_pairing.py settled_words)."""
+        or the page showing the form until its next push; files sent again among the ones it was given with), nothing sent
+        again; any other is refused with who closed the question and how, and what to do now (app/web/web_pairing.py
+        settled_words)."""
         from covey.app.web import web_pairing
         from covey.core.store import directory_store
         topic = str(record.get("topic_id") or "")
         status = record.get("status", "pending")
         note = str(payload.get("note") or "").strip() if isinstance(payload.get("note"), str) else ""
+        # Files sent again (data contract v100) are the same answer's only when each is among the files it was given with.
+        sent = ([f"/web-{each['id'][:16]}-" for each in web_files.listed(payload.get("files"))]
+                + [f"/web-reuse-{each[:16]}-" for each in web_files.listed_reuse_images(payload.get("reuse_images"))])
+        saved_files = str(record.get("attachments") or "")
+        same_files = all(prefix in saved_files for prefix in sent)
         if status in ("answered", "submitting") and triage.of(record).get("state") != triage.ANSWERED:
             if record.get("response_kind") == "delegate" and payload.get("delegate") is True:
                 saved_note = str(record.get("supplement") or "").strip()
-                if note == saved_note:
+                if note == saved_note and same_files:
                     return ("同样的“交给你定”已提交，正在交给任务，这次没有重复发送" if status == "submitting"
                             else "这题你已经点了“交给你定”，已经交给任务，这次没有重复发送")
             if record.get("response_kind") == "feedback":
@@ -991,11 +1005,12 @@ class Ops:
                             else "同样的补充说明已经提交给任务，这次没有重复发送")
             elif payload.get("skip") is not True and payload.get("ask") is not True:
                 try:
-                    given = submitted_answer(record, answer_fields(record, payload.get("answers"), note, owner=True))[0]
+                    given = submitted_answer(record, answer_fields(record, payload.get("answers"), note, owner=True,
+                                                                   attachments=saved_files if sent else ""))[0]
                 except (ValueError, KeyError, TypeError):
                     given = None
                 saved_note = str(record.get("supplement") or "").strip()
-                if given is not None and given == record.get("answers") and note == saved_note:
+                if given is not None and given == record.get("answers") and note == saved_note and same_files:
                     return ("同样的回答已提交，正在交给任务，这次没有重复发送" if status == "submitting"
                             else "这题你已经答过同样的答案，已经交给任务，这次没有重复发送")
         records = topic_job_records(state, topic) if topic else []

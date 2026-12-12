@@ -60,7 +60,8 @@ import {
 } from './workbench.room-read';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf, workerFailoverOf,
+  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
+  workerFailoverOf,
 } from './workbench.shapes';
 import { arr, asRows, clipBody, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
@@ -418,6 +419,9 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const answers = answersOf(d.answers);
   const failure = failureOf(d.failure);
   if (answers) out.answers = answers;
+  // v100：回答这一轮带的附件摘要行
+  const attachments = turnAttachmentsOf(d.attachments);
+  if (attachments) out.attachments = attachments;
   if (failure) out.failure = failure;
   if (d.by === 'owner' || d.by === 'lead' || d.by === 'butler' || d.by === 'member' || d.by === 'auto') out.by = d.by;
   // v61：群里的同事说的那一行带名字（不知道时为空串）

@@ -517,6 +517,13 @@ export function answersOf(v: unknown): TurnAnswer[] | undefined {
   return out.length ? out.slice(0, 40) : undefined;
 }
 
+/** v100：回答这一轮随回答带的附件摘要行（“附件：图片 1 张、文件 1 个”），一回答一行，留几行防坏数据；不是字符串数组或全空就没有 */
+export function turnAttachmentsOf(v: unknown): string[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: string[] = v.map((a: unknown) => str(a).trim().slice(0, 200)).filter(Boolean).slice(0, 4);
+  return out.length ? out : undefined;
+}
+
 /** 按钮的 key：没成功的一轮能做的，加上排着自动重试时的“停止自动重试” */
 const BUTTONS: readonly FailureButton[] = [...FAILURE_ACTIONS, 'stop_auto_retry'];
 
