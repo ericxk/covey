@@ -466,7 +466,8 @@ def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) 
             card = str(record.get("question_message_id") or "")
         rows.append({"topic": topic, "label": label, "title": title, "pick": night_auto_advance.pick_summary(record),
                      "state": night_auto_advance.STATE_WORDS[settled], "tone": AUTO_TONES[settled], "card": card,
-                     "mode": night_auto_advance.stamped_mode(night_auto_advance.plan(record))})
+                     "mode": night_auto_advance.stamped_mode(night_auto_advance.plan(record)),
+                     "when": night_auto_advance.when_words(night_auto_advance.plan(record))})
     return rows
 
 

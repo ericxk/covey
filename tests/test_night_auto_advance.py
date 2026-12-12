@@ -40,6 +40,19 @@ def allowed(**extra):
             "options": [{"label": "CSV（推荐）", "description": "表格软件直接打开"}, {"label": "JSON"}], **extra}
 
 
+def went_on(count, at, topic="t" * 16):
+    """``count`` cards of ``topic`` that went on by themselves at ``at``: its answered cards as the cap counts them."""
+    when = datetime.datetime.fromtimestamp(at, ZONE).isoformat()
+    return [{"topic_id": topic, "status": "answered", "response_kind": night.KIND, "answered_at": when,
+             "answer_by": {"party": "bridge", "channel": "auto"}} for _ in range(count)]
+
+
+def planned(at, wait, until, mode="night", label="夜间", level="standard"):
+    """A stamp as ``stamp`` writes it (an older file's 夜间托管 is the schedule 夜间, its 忙碌托管 the temporary window)."""
+    return {"at": at, "wait": wait, "until": until, "mode": mode, "level": level, "label": label, "multi": False,
+            "blocked": False}
+
+
 def record(*questions, **extra):
     return {"token": "b" * 16, "topic_id": "t" * 16, "chat_id": "oc_chat", "job_id": 7, "status": "pending",
             "blocking": True, "created_at": NIGHT, "questions": list(questions or [allowed()]), **extra}
@@ -94,7 +107,7 @@ class RulesTest(unittest.TestCase):
 
     def test_a_card_is_stamped_only_in_the_quiet_hours_with_the_setting_on_and_time_left(self):
         stamped = night.stamp(record(), ON, NIGHT)
-        self.assertEqual(stamped, {"auto_advance": {"at": NIGHT + 600, "wait": 600, "until": END, "mode": "night"}})
+        self.assertEqual(stamped, {"auto_advance": planned(NIGHT + 600, 600, END)})
         self.assertEqual(night.stamp(record(), butler_settings.Settings(quiet_hours="22:00-09:00"), NIGHT), {})  # Never set.
         self.assertEqual(night.stamp(record(), butler_settings.Settings(quiet_hours="22:00-09:00", night_auto_advance=0), NIGHT), {})
         self.assertEqual(night.stamp(record(), ON, DAY), {})
@@ -358,9 +371,10 @@ class GuardrailsAndControlsTest(QuestionFixture, unittest.TestCase):
         )
         self.assertIsNotNone(day_win)
         self.assertEqual(day_win[1] - day_win[0], 5 * 3600)
-        self.assertTrue(night.stamp(record(), ON, NIGHT, window_count=1))  # Two a night by default.
-        self.assertEqual(night.stamp(record(), ON, NIGHT, window_count=2), {})
-        self.assertEqual(night.stamp(record(), dataclasses.replace(ON, max_per_topic=1), NIGHT, window_count=1), {})
+        self.assertTrue(night.stamp(record(), ON, NIGHT, went_on(1, NIGHT - 60)))  # Two a night by default.
+        self.assertEqual(night.stamp(record(), ON, NIGHT, went_on(2, NIGHT - 60)), {})
+        self.assertEqual(night.stamp(record(), dataclasses.replace(ON, max_per_topic=1), NIGHT, went_on(1, NIGHT - 60)), {})
+        self.assertTrue(night.stamp(record(), ON, NIGHT, went_on(2, NIGHT - 86400)))  # The night before is another window.
 
     def test_watcher_enforces_the_owners_cap_of_one_per_topic_per_night(self):
         p1, _ = self.save("a" * 16)
@@ -526,14 +540,14 @@ class AutonomyModeTest(unittest.TestCase):
 
     def test_busy_stamps_by_day_with_its_own_wait_and_end(self):
         stamped = night.stamp(record(created_at=DAY), BUSY, DAY)
-        self.assertEqual(stamped, {"auto_advance": {"at": DAY + 300, "wait": 300, "until": BUSY_UNTIL, "mode": "busy"}})
+        self.assertEqual(stamped, {"auto_advance": planned(DAY + 300, 300, BUSY_UNTIL, "busy", "忙碌托管")})
         self.assertEqual(night.stamp(record(), BUSY, BUSY_UNTIL - 200), {})  # Its wait would run past 忙碌托管's end.
         self.assertEqual(night.stamp(record(), ON, DAY), {})  # 夜间托管 by day: none.
         self.assertEqual(night.stamp(record(), dataclasses.replace(BUSY, autonomy_mode="manual"), DAY), {})
         found = night.window(BUSY, DAY)
         self.assertEqual((found.mode, found.start, found.end, found.wait), ("busy", DAY - 600, BUSY_UNTIL, 300))
-        self.assertTrue(night.stamp(record(), BUSY, DAY, window_count=1))
-        self.assertEqual(night.stamp(record(), BUSY, DAY, window_count=2), {})
+        self.assertTrue(night.stamp(record(), BUSY, DAY, went_on(1, DAY - 60)))
+        self.assertEqual(night.stamp(record(), BUSY, DAY, went_on(2, DAY - 60)), {})
 
     def test_a_busy_card_goes_on_only_while_busy_and_a_night_card_only_while_the_night_part_is_on(self):
         busy_card = {**record(question_message_id="om_q"), **night.stamp(record(), BUSY, DAY)}
@@ -582,9 +596,10 @@ class BusyGuardrailsTest(unittest.TestCase):
         for question in ("要不要把推荐项改成 JSON？", "main 函数里先打印日志吗？", "按主题分组还是按时间？"):
             with self.subTest(question):
                 self.assertTrue(night.stamp(record(allowed(question=question)), BUSY, DAY))
-        # A card stamped before the modes (no ``mode``: a night card) never goes on by day under 忙碌托管.
+        # A card stamped before the modes (no ``mode``: a night card) never goes on by day under 忙碌托管 as it was stamped: its
+        # window goes on otherwise (MOVED), and the watcher stamps it again with 忙碌托管's whole wait from then.
         old = {**record(question_message_id="om_q"), "auto_advance": {"at": DAY + 60, "wait": 600, "until": BUSY_UNTIL}}
-        self.assertEqual(night.verdict(old, BUSY, DAY + 120), "夜间免打扰时段已过")
+        self.assertEqual(night.verdict(old, BUSY, DAY + 120), night.MOVED)
         # A stamped card whose question changed to one of them is dropped, not answered.
         stamped = {**record(question_message_id="om_q"), **night.stamp(record(), BUSY, DAY)}
         self.assertNotIn(night.verdict({**stamped, "questions": [allowed(kind="owner_asked")]}, BUSY, DAY + 300),
@@ -615,7 +630,7 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
             _, saved, _, _ = self.app.questions.native.register(
                 self.ctx_topic, self.job, {"request_id": "checkpoint-b", "isBlocking": True, "questions": [allowed()]},
                 None, defer_question=True)
-        self.assertEqual(saved["auto_advance"], {"at": DAY + 300, "wait": 300, "until": BUSY_UNTIL, "mode": "busy"})
+        self.assertEqual(saved["auto_advance"], planned(DAY + 300, 300, BUSY_UNTIL, "busy", "忙碌托管"))
 
     def test_the_bridge_answers_a_busy_card_as_itself_never_as_the_owners_decision(self):
         self.settings()

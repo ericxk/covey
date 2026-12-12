@@ -265,12 +265,12 @@ AUTO_HEADING = "自动推进"  # Its section, 夜间托管's and 忙碌托管's 
 
 
 def auto_pick(row):
-    """What a row of the 自动推进 section says was picked and when: "忙碌托管时按推荐选了「CSV」", "夜里按推荐选了「CSV」"; ''
-    without a pick."""
+    """What a row of the 自动推进 section says was picked and when: "忙碌托管时按推荐选了「CSV」", "夜里按推荐选了「CSV」",
+    "「午休」时段按推荐选了「CSV」" (its ``when``, core/night_auto_advance.py ``when_words``); '' without a pick."""
     pick = safe_text(row.get("pick") or "", 36)
     if not pick:
         return ""
-    return ("忙碌托管时" if row.get("mode") == "busy" else "夜里") + f"按推荐选了「{pick}」"
+    return ("忙碌托管时" if row.get("mode") == "busy" else row.get("when") or "夜里") + f"按推荐选了「{pick}」"
 
 
 def auto_advanced_elements(view, shown):

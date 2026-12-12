@@ -59,17 +59,20 @@ def stamp(state) -> tuple:
 
 
 def item(state, at, record, jobs) -> dict:
-    """One card of ``recent``: its token, topic (key, T number, title), the options picked, the mode that stamped it, when it went
-    on (``at``, epoch seconds) and its state and controls (core/night_auto_advance.py ``controls``; ``jobs``: the turns by id)."""
+    """One card of ``recent``: its token, topic (key, T number, title), the options picked, the mode that stamped it, its level
+    and its window's name (data contract v101), when it went on (``at``, epoch seconds) and its state and controls
+    (core/night_auto_advance.py ``controls``; ``jobs``: the turns by id)."""
     topic = str(record.get("topic_id") or "")
     label, title = digest.topic_label(state, topic)
     job = jobs.get(str(record.get("continuation_job_id") or ""))
     found = night_auto_advance.controls(record, str(job.get("status") or "") if job else "")
+    plan = night_auto_advance.plan(record)
     return {"token": str(record.get("token") or ""), "topic_key": topic,
             **({"topic_number": int(label[1:])} if label[1:].isdigit() else {}),
             "title": title if len(title) <= TITLE_MOST else title[:TITLE_MOST - 1] + "…",
             "pick": night_auto_advance.pick_summary(record),
-            "mode": night_auto_advance.stamped_mode(night_auto_advance.plan(record)), "at": at, **found}
+            "mode": night_auto_advance.stamped_mode(plan), "level": night_auto_advance.level_of(plan),
+            "label": night_auto_advance.label_of(plan), "at": at, **found}
 
 
 def recent(state, chat, now) -> dict:

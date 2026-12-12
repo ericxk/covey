@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 100;
+export const CONTRACT_VERSION = 101;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op'] as const;
@@ -742,8 +742,12 @@ export interface QuestionView {
   delegatable?: boolean;
   /** 自动推进倒计时触发时间戳（epoch 秒）；未计划自动推进时为 null/未提供 */
   auto_advance_at?: number | null;
-  /** 盖章时的托管模式（夜间托管或忙碌托管）；旧后端未下发时缺省 */
+  /** 盖章时的托管来源：night 是周期托管时段（含旧的夜间托管），busy 是临时窗（忙碌托管）；旧后端未下发时缺省 */
   auto_advance_mode?: AutoAdvanceMode;
+  /** 盖章时的托管程度（light 轻度 / standard 标准 / trust 信任；v101，旧卡按标准）；旧后端未下发时缺省 */
+  auto_advance_level?: AutonomyLevel;
+  /** 盖章时的时段名（如「工作日夜间」「午休」，临时窗是「忙碌托管」；v101）；旧后端未下发时缺省 */
+  auto_advance_label?: string;
   /** 自动推进提示文案（倒计时或已暂停时提供） */
   auto_advance_hint?: string;
   /** 本题是否正在等待自动推进，可点「先等我」取消 */
@@ -2591,6 +2595,72 @@ export interface SettingsAutonomy {
   recent_total?: number;
 }
 
+/** 托管程度（v101）：轻度 / 标准 / 信任；信任只能在临时窗里单开，不能当默认 */
+export type AutonomyLevel = 'light' | 'standard' | 'trust';
+/** 托管范围（v101）：只托勾选（新配置默认）/ 全量托管排除少数（旧配置迁移过来）；第一期还没有勾选清单，只托勾选等于不推进 */
+export type AutonomyScopeMode = 'allowlist' | 'all_except';
+
+/** 一档的规则（v101）；轻度两个开关恒为 false；max_hours 只有信任档有（单话题连续自动推进的小时上限） */
+export interface AutonomyLevelRule {
+  wait_minutes: number;
+  max_per_topic: number;
+  allow_multi_q: boolean;
+  allow_blocked: boolean;
+  max_hours?: number;
+}
+
+/** 一条周期托管时段（v101）：days 是 1–7（周一到周日）；start/end 是 HH:MM，end 不晚于 start 就跨到次日，00:00-24:00 是全天；
+ *  level 只能是 light/standard 或 null（跟默认程度）；wait_minutes 为 null 时用档位的 */
+export interface AutonomySchedule {
+  id: string;
+  label: string;
+  enabled: boolean;
+  days: number[];
+  start: string;
+  end: string;
+  level: AutonomyLevel | null;
+  wait_minutes: number | null;
+}
+
+/** 临时窗（v101，旧版叫忙碌托管）：since/until 是 epoch 秒；level 可为信任（开时要 confirm） */
+export interface AutonomyTempWindow {
+  since: number;
+  until: number;
+  label: string;
+  level: AutonomyLevel | null;
+  wait_minutes: number | null;
+}
+
+/** 此刻生效（v101）：开着时写来源、时段名、档位、等待、上限和到几点；关着时写原因和下一段几点开始 */
+export type AutonomyNow =
+  | {
+    on: true; source: 'temp' | 'schedule'; label: string; level: AutonomyLevel; wait_minutes: number; max_per_topic: number;
+    until: number; max_hours: number; allow_multi_q: boolean; allow_blocked: boolean;
+  }
+  | { on: false; why: string; next_start: number | null };
+
+/** config.autonomy_v2（v101）：托管时段和免打扰分开，多条周期时段、临时窗、全部暂停、三档程度和范围。
+ *  改它发 settings 的 {what: 'autonomy', op, ...}（AUTONOMY_OPS）；过渡期 config.autonomy 照旧下发 */
+export interface SettingsAutonomyV2 {
+  version: 2;
+  /** 全部暂停到几点（epoch 秒）；-1 是到手动恢复；0 是没暂停 */
+  paused_until: number;
+  default_level: 'light' | 'standard';
+  scope: { default_mode: AutonomyScopeMode; retroactive_stamp: boolean };
+  schedules: AutonomySchedule[];
+  temp_window: AutonomyTempWindow | null;
+  levels: Record<AutonomyLevel, AutonomyLevelRule>;
+  /** 文件里已经写了 autonomy_v2；false 时是按旧托管模式字段推出来的（旧配置还没在新页面上改过） */
+  materialized: boolean;
+  paused: boolean;
+  now: AutonomyNow;
+  /** 时间有重叠的两条时段（按 id）；重叠处取程度低、等待长、上限小的 */
+  overlaps: [string, string][];
+  /** 各档可填的范围 [下限, 上限] */
+  limits: Record<AutonomyLevel, Record<string, [number, number]>>;
+  schedules_max: number;
+}
+
 /** 设置页「近期自动推进」的一条：状态与反悔按钮和话题页问题卡的 auto_control 同源 */
 export interface AutonomyRecentItem extends AutoControl {
   token: string;
@@ -2603,6 +2673,10 @@ export interface AutonomyRecentItem extends AutoControl {
   pick: string;
   /** 哪一档盖的：夜间托管或忙碌托管 */
   mode: AutoAdvanceMode;
+  /** 托管程度（v101；旧 Covey 不推） */
+  level?: AutonomyLevel;
+  /** 时段名（v101；旧 Covey 不推） */
+  label?: string;
   /** 自动推进的时刻（epoch 秒） */
   at: number;
 }
@@ -2674,6 +2748,8 @@ export interface SettingsConfigPage {
   night_auto_advance?: SettingsRow & { minutes?: number; window?: string };
   /** 三档托管模式（严格手动 / 夜间托管 / 忙碌托管）与忙碌等待、单话题上限三行设置 */
   autonomy?: SettingsAutonomy;
+  /** 托管 v2（v101）：周期时段、临时窗、全部暂停、三档程度和范围；旧 Covey 不推 */
+  autonomy_v2?: SettingsAutonomyV2;
   /** 干活话题备用池（普通话题限流、额度用完、上游连续出错或安全拒答时的备用模型规则与冷却状态） */
   worker_failover?: SettingsWorkerFailover;
   /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
@@ -3204,11 +3280,18 @@ export const SETTINGS_WHATS = [
   'role_rule_save', 'role_rule_reset', 'role_rule_restore',
   // v64：扩展自己的设置一节里改一行（section、row、value）
   'extension',
+  // v101：托管（op 见 AUTONOMY_OPS，取值范围由 Covey 校验）
+  'autonomy',
 ] as const;
 export type SettingsWhat = (typeof SETTINGS_WHATS)[number];
 /** 设置操作的整个 payload：what 加上它自己的那几样（前端发件处拿它约束形状，T1171） */
 export type SettingsOp<W extends SettingsWhat, P = Record<never, never>> = { what: W } & P;
 /** v15：proxy 的 op；add（T1001）：按邮箱加白名单；login（T1001）：在网页上扫码登录 */
+/** settings 的 what=autonomy 的 op（v101，core/night_auto_advance.py OPS 同一份） */
+export const AUTONOMY_OPS = [
+  'pause', 'resume', 'temp_start', 'temp_extend', 'temp_end', 'temp_level', 'default_level', 'level_rule', 'scope',
+  'schedule_save', 'schedule_remove',
+] as const;
 export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', 'resume', 'remove'] as const;
 /** 同步条目 type=settings 的 key；settings 是设置快照，usage 是本周用量（v15），tidy 是整理专项的建议（v16），asks 是要你处理（v34），
  * memory 是主记忆（v37），upgrade 是版本与更新（v39），quota 是账号与额度（v42），schedules 是周期任务（v48），usage_detail 是用量明细（v51），

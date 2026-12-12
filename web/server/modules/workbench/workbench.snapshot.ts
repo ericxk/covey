@@ -607,6 +607,9 @@ export function questionView(q: QuestionRow): QuestionView {
     delegatable: d.delegatable === true,
     ...(typeof d.auto_advance_at === 'number' ? { auto_advance_at: d.auto_advance_at } : {}),
     ...(d.auto_advance_mode === 'night' || d.auto_advance_mode === 'busy' ? { auto_advance_mode: d.auto_advance_mode } : {}),
+    ...(d.auto_advance_level === 'light' || d.auto_advance_level === 'standard' || d.auto_advance_level === 'trust'
+      ? { auto_advance_level: d.auto_advance_level } : {}),
+    ...(typeof d.auto_advance_label === 'string' && d.auto_advance_label ? { auto_advance_label: d.auto_advance_label } : {}),
     ...(typeof d.auto_advance_hint === 'string' && d.auto_advance_hint ? { auto_advance_hint: d.auto_advance_hint } : {}),
     ...(d.auto_advance_holdable === true ? { auto_advance_holdable: true } : {}),
     ...(typeof d.closed_by === 'string' && d.closed_by ? { closed_by: d.closed_by } : {}),

@@ -51,6 +51,96 @@ WAIT_REMIND_RANGE = (15, 480)
 TIME_RE = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 OFF_VALUES = frozenset({"off", "0", "no", "none", "false"})
 
+# 托管 v2 (core/night_auto_advance.py): main-thread.json's ``autonomy_v2`` block says when cards may go on by themselves (托管时段:
+# weekly ``schedules`` and one temporary window, ``temp_window``, apart from 夜间免打扰), how far (三档程度: LEVELS, each with its
+# wait and cap, ``levels``) and over whom (范围, ``scope``); ``paused_until`` stops all of it at once (全部暂停). A file without
+# the block reads it from the 托管模式 fields above (night_auto_advance.py ``migrated``); the block is written once the owner
+# changes 托管, and the 托管模式 fields are written beside it from it (``legacy``) so an older Bridge reading the file does no more.
+AUTONOMY_VERSION = 2
+LEVELS = ("light", "standard", "trust")  # 轻度 < 标准 < 信任: the order is how far each goes (``min`` is the safer).
+LEVEL_NAMES = {"light": "轻度", "standard": "标准", "trust": "信任"}
+DEFAULT_LEVELS = ("light", "standard")  # What ``default_level`` may be: 信任 is never the default for every topic.
+ALLOWLIST, ALL_EXCEPT = "allowlist", "all_except"  # 范围: 只托勾选 (a new file's), 全量托管排除少数 (an older owner's).
+SCOPE_MODES = (ALLOWLIST, ALL_EXCEPT)
+SCHEDULES_MAX = 8
+LABEL_MAX = 12  # Characters of a schedule's or a temporary window's name.
+SCHEDULE_ID = re.compile(r"[a-z][a-z0-9_]{0,23}")
+DAY_END = "24:00"  # A schedule's end that is midnight after its start day (00:00-24:00: the whole day).
+UNTIL_RESUMED = -1.0  # ``paused_until`` that holds until the owner resumes (恢复托管), not a time.
+# The numbers the page may set of each level (``level_rule``), both ends in; 轻度 never answers more than one card a window, and
+# its two switches stay off.
+LEVEL_RANGES = {"light": {"wait_minutes": (5, 60), "max_per_topic": (1, 1)},
+                "standard": {"wait_minutes": (1, 120), "max_per_topic": (1, 5)},
+                "trust": {"wait_minutes": (1, 60), "max_per_topic": (3, 10), "max_hours": (2, 8)}}
+
+
+@dataclasses.dataclass(frozen=True)
+class LevelRule:
+    """One of the three levels: the wait before a card goes on, how many of a topic's cards go on in one window
+    (``max_per_topic``), whether a card of 2–4 questions may (``allow_multi_q``) and a 卡住才问 question with a safe way out
+    (``allow_blocked``), and 信任's 连续托管时长熔断 (``max_hours``: a topic's cards stop going on this many hours after the first
+    one since the owner last answered; 0 none)."""
+    wait_minutes: int
+    max_per_topic: int
+    allow_multi_q: bool = False
+    allow_blocked: bool = False
+    max_hours: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class Levels:
+    light: LevelRule = LevelRule(15, 1)
+    standard: LevelRule = LevelRule(10, 2)
+    trust: LevelRule = LevelRule(5, 5, allow_multi_q=True, allow_blocked=True, max_hours=4)
+
+    def of(self, level: str) -> LevelRule:
+        return getattr(self, level)
+
+
+@dataclasses.dataclass(frozen=True)
+class Schedule:
+    """A weekly 托管时段: on each of ``days`` (1 Monday .. 7 Sunday) from ``start`` to ``end`` (HH:MM; an end not after the start
+    is the next day's, DAY_END that midnight), at ``level`` (None: the default one; only ever lowers it) and ``wait_minutes``
+    (None: the level's)."""
+    id: str
+    label: str
+    enabled: bool
+    days: tuple
+    start: str
+    end: str
+    level: str | None = None
+    wait_minutes: int | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class TempWindow:
+    """临时专注窗 (忙碌托管 on the 托管模式 row): on from ``since`` to ``until`` (epoch seconds), at ``level`` (None: the default
+    one; 信任 only when the owner confirmed it) and ``wait_minutes`` (None: the level's)."""
+    since: float
+    until: float
+    label: str
+    level: str | None = None
+    wait_minutes: int | None = None
+
+
+PRESETS = (Schedule("workday_night", "工作日夜间", False, (1, 2, 3, 4, 5), "22:00", "09:00"),
+           Schedule("lunch_break", "午休", False, (1, 2, 3, 4, 5), "12:00", "13:30", level="light", wait_minutes=10),
+           Schedule("weekend", "周末", False, (6, 7), "10:00", "22:00"))
+
+
+@dataclasses.dataclass(frozen=True)
+class Autonomy:
+    """``autonomy_v2`` of main-thread.json (the comment above AUTONOMY_VERSION). ``retroactive_stamp``: a window that opens
+    (or a level raised) stamps the cards already waiting for the owner too, each with its whole wait from then; off, only
+    cards asked inside it."""
+    paused_until: float = 0.0
+    default_level: str = "standard"
+    scope_mode: str = ALLOWLIST
+    retroactive_stamp: bool = True
+    schedules: tuple = PRESETS
+    temp_window: TempWindow | None = None
+    levels: Levels = Levels()
+
 
 def parse_digest_times(raw) -> str | None:
     """Canonical digest schedule string: 'off', or sorted comma-separated HH:MM (up to DIGEST_MAX); None when invalid."""
@@ -164,6 +254,151 @@ def parse_auto_upgrade(raw) -> str | None:
     if match is None:
         return None
     return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+
+
+# -- 托管 v2: each part read the same way from the file (a bad part reads as its default) and from the page (ValueError says why).
+
+def parse_clock(raw, end=False) -> str:
+    """'HH:MM' of ``raw``; DAY_END too for an ``end``. ValueError else."""
+    text = raw.strip() if isinstance(raw, str) else ""
+    if end and text == DAY_END:
+        return DAY_END
+    match = TIME_RE.fullmatch(text)
+    if match is None:
+        raise ValueError("时间要写成 24 小时制的 HH:MM，如 22:00")
+    return f"{int(match.group(1)):02d}:{int(match.group(2)):02d}"
+
+
+def parse_label(raw) -> str:
+    """A schedule's or a temporary window's name: 1..LABEL_MAX characters, no colon or bracket (the card's line puts it before
+    one). ValueError else."""
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text or len(text) > LABEL_MAX or any(mark in text for mark in "：:（）()\n\r\t"):
+        raise ValueError(f"名字要 1 到 {LABEL_MAX} 个字，不带冒号和括号")
+    return text
+
+
+def parse_level(raw, allowed=LEVELS) -> str | None:
+    """A level of ``allowed``, or None for none (null: the default level). ValueError else."""
+    if raw is None:
+        return None
+    if raw not in allowed:
+        raise ValueError("托管程度只能是" + "、".join(LEVEL_NAMES[name] for name in allowed))
+    return raw
+
+
+def parse_wait(raw, low=1, high=NIGHT_AUTO_MAX) -> int | None:
+    """A wait in whole minutes low..high (an int), or None for none (null: the level's). ValueError else."""
+    if raw is None:
+        return None
+    if type(raw) is not int or not low <= raw <= high:
+        raise ValueError(f"等待时间要是 {low} 到 {high} 之间的整分钟")
+    return raw
+
+
+def parse_schedule(raw) -> Schedule:
+    """A 托管时段 as the file and the page hold it: {id, label, enabled, days, start, end, level?, wait_minutes?}. A schedule never
+    names 信任 (it only lowers the level: night_auto_advance.py ``window``). ValueError says what is wrong."""
+    if not isinstance(raw, dict):
+        raise ValueError("周期时段要是一个对象")
+    sid = raw.get("id")
+    if not isinstance(sid, str) or not SCHEDULE_ID.fullmatch(sid):
+        raise ValueError("周期时段的 id 要小写字母开头，只用小写字母、数字和下划线，最多 24 个")
+    days = raw.get("days")
+    if (not isinstance(days, list) or not days or any(type(day) is not int or not 1 <= day <= 7 for day in days)
+            or len(set(days)) != len(days)):
+        raise ValueError("周期时段要选星期几：1 到 7（周一到周日），不重复")
+    if type(raw.get("enabled")) is not bool:
+        raise ValueError("周期时段的 enabled 要是 true 或 false")
+    start, end = parse_clock(raw.get("start")), parse_clock(raw.get("end"), end=True)
+    if start == end:
+        raise ValueError("开始和结束不能是同一时刻；全天写 00:00 到 24:00")
+    try:
+        level = parse_level(raw.get("level"), DEFAULT_LEVELS)
+    except ValueError:
+        raise ValueError("周期时段只能设轻度或标准，信任档只能在临时窗里单独开") from None
+    return Schedule(sid, parse_label(raw.get("label")), raw["enabled"], tuple(sorted(days)), start, end, level,
+                    parse_wait(raw.get("wait_minutes")))
+
+
+def parse_temp_window(raw) -> TempWindow:
+    """临时专注窗 as the file holds it: {since, until, label, level?, wait_minutes?}. ValueError else."""
+    if not isinstance(raw, dict):
+        raise ValueError("临时窗要是一个对象")
+    since, until = _epoch(raw.get("since")), _epoch(raw.get("until"))
+    if not until or since > until:
+        raise ValueError("临时窗的起止时间不对")
+    return TempWindow(since, until, parse_label(raw.get("label")), parse_level(raw.get("level")),
+                      parse_wait(raw.get("wait_minutes")))
+
+
+def _level_rule(raw, level) -> LevelRule:
+    """``levels.<level>`` of the file: each number in LEVEL_RANGES and each switch a bool, else the default's; 轻度's switches
+    stay off and only 信任 has ``max_hours``."""
+    base, raw = Levels().of(level), raw if isinstance(raw, dict) else {}
+    ranges = LEVEL_RANGES[level]
+
+    def number(key):
+        value, (low, high) = raw.get(key), ranges[key]
+        return value if type(value) is int and low <= value <= high else getattr(base, key)
+
+    def switch(key):
+        return raw[key] if level != "light" and type(raw.get(key)) is bool else getattr(base, key)
+    return LevelRule(number("wait_minutes"), number("max_per_topic"), switch("allow_multi_q"), switch("allow_blocked"),
+                     number("max_hours") if "max_hours" in ranges else 0)
+
+
+def autonomy_from_json(raw) -> Autonomy | None:
+    """``autonomy_v2`` of main-thread.json, None when the file has none (night_auto_advance.py ``migrated`` reads it then). A part
+    that does not read is its default; a schedule that does not read, or repeats an id, is left out (SCHEDULES_MAX at most)."""
+    if not isinstance(raw, dict):
+        return None
+    base = Autonomy()
+    scope = raw.get("scope") if isinstance(raw.get("scope"), dict) else {}
+    schedules, seen = [] if isinstance(raw.get("schedules"), list) else list(base.schedules), set()
+    for item in raw.get("schedules") if isinstance(raw.get("schedules"), list) else ():
+        try:
+            found = parse_schedule(item)
+        except ValueError:
+            continue
+        if found.id not in seen and len(schedules) < SCHEDULES_MAX:
+            seen.add(found.id)
+            schedules.append(found)
+    try:
+        temp = parse_temp_window(raw["temp_window"]) if raw.get("temp_window") is not None else None
+    except ValueError:
+        temp = None
+    paused = raw.get("paused_until")
+    levels = raw.get("levels") if isinstance(raw.get("levels"), dict) else {}
+    return Autonomy(
+        paused_until=UNTIL_RESUMED if paused == UNTIL_RESUMED else _epoch(paused),
+        default_level=raw["default_level"] if raw.get("default_level") in DEFAULT_LEVELS else base.default_level,
+        scope_mode=scope["default_mode"] if scope.get("default_mode") in SCOPE_MODES else base.scope_mode,
+        retroactive_stamp=scope["retroactive_stamp"] if type(scope.get("retroactive_stamp")) is bool else base.retroactive_stamp,
+        schedules=tuple(schedules), temp_window=temp,
+        levels=Levels(**{name: _level_rule(levels.get(name), name) for name in LEVELS}))
+
+
+def schedule_json(schedule: Schedule) -> dict:
+    return {**dataclasses.asdict(schedule), "days": list(schedule.days)}
+
+
+def level_rule_json(rule: LevelRule, level: str) -> dict:
+    """A level as the file and the page hold it: ``max_hours`` only of 信任."""
+    found = dataclasses.asdict(rule)
+    if "max_hours" not in LEVEL_RANGES[level]:
+        found.pop("max_hours")
+    return found
+
+
+def autonomy_json(autonomy: Autonomy) -> dict:
+    """``autonomy_v2`` as main-thread.json holds it (and the page's ``config.autonomy_v2`` starts from)."""
+    temp = autonomy.temp_window
+    return {"version": AUTONOMY_VERSION, "paused_until": autonomy.paused_until, "default_level": autonomy.default_level,
+            "scope": {"default_mode": autonomy.scope_mode, "retroactive_stamp": autonomy.retroactive_stamp},
+            "schedules": [schedule_json(each) for each in autonomy.schedules],
+            "temp_window": dataclasses.asdict(temp) if temp is not None else None,
+            "levels": {name: level_rule_json(autonomy.levels.of(name), name) for name in LEVELS}}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -320,6 +555,9 @@ class Settings:
     # already overdue then is never told of, so turning it on does not bring a burst of old cards.
     wait_remind_minutes: int | None = None
     wait_remind_since: float = 0.0
+    # 托管 v2 (Autonomy): None while the file has no ``autonomy_v2`` (read from the 托管模式 fields above then:
+    # core/night_auto_advance.py ``autonomy``); once it has one, that is what holds, and the fields above are written from it.
+    autonomy_v2: Autonomy | None = None
     # Retired: main-thread.json's desk_topics opened front-desk topics in older releases, frozen since
     # (core/migrate.py desk-retire). It is no longer read, so every topic the butler
     #  opens is a 话题区; a file that says true gets one warning line at the Bridge's start
@@ -393,7 +631,8 @@ def from_json(data) -> Settings:
         else base.busy_return_mode,
         busy_wait_minutes=parse_busy_wait(data.get("busy_wait_minutes")),
         max_per_topic=parse_max_per_topic(data.get("max_per_topic")),
-        wait_remind_minutes=remind, wait_remind_since=_epoch(data.get("wait_remind_since")) if remind else 0.0)
+        wait_remind_minutes=remind, wait_remind_since=_epoch(data.get("wait_remind_since")) if remind else 0.0,
+        autonomy_v2=autonomy_from_json(data.get("autonomy_v2")))
 
 
 def to_json(settings: Settings) -> dict:
@@ -419,6 +658,10 @@ def to_json(settings: Settings) -> dict:
     if settings.autonomy_mode != "busy":
         for key in ("busy_until", "busy_since", "busy_return_mode"):
             data.pop(key, None)  # 忙碌托管's own, only while it is on.
+    if settings.autonomy_v2 is None:
+        data.pop("autonomy_v2", None)  # Never changed: read from the 托管模式 fields, as an older release wrote them.
+    else:
+        data["autonomy_v2"] = autonomy_json(settings.autonomy_v2)
     return data
 
 

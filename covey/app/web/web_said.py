@@ -355,7 +355,7 @@ def answer_view(text, record) -> dict:
             for note in LEAD_NOTES + BUTLER_NOTES:
                 words = words.replace(note, "")
             words = "\n".join(line for line in words.split("\n")
-                              if not line.strip().startswith(night_auto_advance.NOTE_PREFIXES)).strip()
+                              if not night_auto_advance.NOTE_START.match(line.strip())).strip()
             if words:
                 notes.append(words)
     out = {"by": answered_by(text, record)}
@@ -381,7 +381,7 @@ def answered_by(text, record) -> str:
     """Who answered: night auto-advance, the lead (the question triage, app/project/triage.py), the butler
     (question_answer, on the owner's words), or the owner; the question record says it when there is one, else the note."""
     record = record or {}
-    if night_auto_advance.auto_answered(record) or any(head in str(text or "") for head in night_auto_advance.NOTE_PREFIXES):
+    if night_auto_advance.auto_answered(record) or night_auto_advance.NOTE_START.search(str(text or "")):
         return "auto"
     event = str(record.get("answer_event") or "")
     if triage.state(record) == triage.ANSWERED or event.startswith("lead-") or any(note in text for note in LEAD_NOTES):

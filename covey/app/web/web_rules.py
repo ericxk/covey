@@ -62,16 +62,17 @@ SAVED_DIGEST_TIMES = '已保存：早晚汇总时间已更新，立即生效。'
 WHEN_QUIET_HOURS = '立即生效，夜间非紧急提醒会攒到白天再发'
 SAVED_QUIET_HOURS = '已保存：夜间免打扰时段已更新，立即生效。'
 WHEN_AUTO_UPGRADE = '立即生效，按北京时间每天空闲时检查并自动升级'
-# 夜间自动推进 (core/night_auto_advance.py): only cards asked after the change are stamped; turned off, the stamped ones stop too.
-WHEN_NIGHT_AUTO = '之后夜间免打扰时段里新发的问题卡生效；关掉立即生效'
-SAVED_NIGHT_AUTO = '已保存：夜间自动推进已更新，之后夜里新发的问题卡照这个来。'
+# 夜间自动推进 (core/night_auto_advance.py): the cards waiting in a 托管时段 are stamped (one already waiting when it opens, with its
+# whole wait from then: ``retroactive_stamp``); turned off, the stamped ones stop too.
+WHEN_NIGHT_AUTO = '托管时段里等你回的问题卡生效，开窗前就在等的从开窗起算；关掉立即生效'
+SAVED_NIGHT_AUTO = '已保存：夜间自动推进已更新，托管时段里等你回的问题卡照这个来。'
 SAVED_AUTO_UPGRADE = '已保存：定时自动升级时间已更新，立即生效。'
-# 托管模式 (core/night_auto_advance.py): a mode stamps the cards asked after the change; one turned off or over stops the stamped
-# ones too. Its wait and its cap count from the next card.
-WHEN_AUTONOMY = '之后新发的问题卡照新模式；回到严格手动立即生效，忙碌托管到点自动回到开启前的模式'
-SAVED_AUTONOMY = '已保存：托管模式已更新，之后新发的问题卡照这个来。'
-WHEN_AUTONOMY_ROW = '之后新发的问题卡生效'
-SAVED_AUTONOMY_ROW = '已保存：之后新发的问题卡照这个来。'
+# 托管模式 (core/night_auto_advance.py): a mode turned on stamps the cards waiting for the owner, their whole wait from then; one
+# turned off or over stops the stamped ones too. A new wait counts again from the change (MOVED), a new cap at the next answer.
+WHEN_AUTONOMY = '等你回的问题卡从开启起算等待；回到严格手动立即生效，忙碌托管到点自动回到开启前的模式'
+SAVED_AUTONOMY = '已保存：托管模式已更新，等你回的问题卡从现在起算等待。'
+WHEN_AUTONOMY_ROW = '立即生效：已打上自动推进的卡按新设置重算'
+SAVED_AUTONOMY_ROW = '已保存：已打上自动推进的卡按新设置重算。'
 # 夜间自动推进's own row while 忙碌托管 is on: it changes only the mode 忙碌托管 returns to (night_auto_advance.py night_switch).
 WHEN_NIGHT_AUTO_BUSY = '忙碌托管开着：这里只改它到点后回到的档'
 SAVED_NIGHT_AUTO_BUSY = '已保存：忙碌托管到点后照这个来，忙碌托管开着时不变。'
@@ -268,21 +269,25 @@ def autonomy_changes(saved, kind, option, now):
     ``saved``: what they set depends on the mode now (core/night_auto_advance.py ``switch``, ``night_switch``) or on whether 超时提醒
     was on (core/wait_remind.py ``switch``: when it was turned on), so the page's
     write works them out under the settings' lock from the file as it is then (app/web/web_settings.py ``apply_autonomy``),
-    never from a read that 忙碌托管's end (the watcher's write) went past. {} for none, None for a choice not offered."""
-    if kind == AUTONOMY_MODE:
-        return night_auto_advance.switch(saved, option, now)
-    if kind == NIGHT_AUTO_ADVANCE:
-        minutes = butler_settings.parse_night_auto_advance(option)
-        return None if minutes is None else night_auto_advance.night_switch(saved, minutes, now)
+    never from a read that 忙碌托管's end (the watcher's write) went past. Once ``autonomy_v2`` is written, what the 托管模式 rows
+    set is made on it and the fields written from it (core/night_auto_advance.py ``from_v1``; ValueError when it cannot be).
+    {} for none, None for a choice not offered."""
     if kind == WAIT_REMIND:
         minutes = butler_settings.parse_wait_remind(option)
         return None if minutes is None else wait_remind.switch(saved, minutes, now)
-    field, parse = {BUSY_WAIT: ('busy_wait_minutes', butler_settings.parse_busy_wait),
-                    AUTO_CAP: ('max_per_topic', butler_settings.parse_max_per_topic)}[kind]
-    value = parse(option)
-    if value is None:
-        return None
-    return {} if getattr(saved, field) == value else {field: value}
+    if kind == AUTONOMY_MODE:
+        changes = night_auto_advance.switch(saved, option, now)
+    elif kind == NIGHT_AUTO_ADVANCE:
+        minutes = butler_settings.parse_night_auto_advance(option)
+        changes = None if minutes is None else night_auto_advance.night_switch(saved, minutes, now)
+    else:
+        field, parse = {BUSY_WAIT: ('busy_wait_minutes', butler_settings.parse_busy_wait),
+                        AUTO_CAP: ('max_per_topic', butler_settings.parse_max_per_topic)}[kind]
+        value = parse(option)
+        changes = None if value is None else {} if getattr(saved, field) == value else {field: value}
+    if changes and saved.autonomy_v2 is not None:  # compat: the 托管模式 rows of a page before contract 101, until it is gone
+        return night_auto_advance.from_v1(saved, changes, now)
+    return changes
 
 
 def assist_pick(saved, picked, choices):

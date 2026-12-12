@@ -31,7 +31,7 @@ from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, notes, owner_send as owner_send_core, plugin_manifest, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
+from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, night_auto_advance, notes, owner_send as owner_send_core, plugin_manifest, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -162,6 +162,11 @@ class WebSyncContractTest(unittest.TestCase):
         whats = ts_array("SETTINGS_WHATS")
         self.assertEqual(len(whats), len(set(whats)))
         self.one_sided(set(web_settings.CHANGES), set(whats), COVEY_ONLY_WHATS, {}, "settings whats")
+
+    def test_the_autonomy_ops_are_the_same_on_both_sides(self):
+        # v101: the page's server lets an ``autonomy`` change through by its op (workbench.outbox-check.ts), Covey makes it
+        # (core/night_auto_advance.py edit): an op on one side alone is refused by the other.
+        self.assertEqual(ts_array("AUTONOMY_OPS"), list(night_auto_advance.OPS))
 
     def test_memory_edit_has_the_same_actions_and_batch_on_both_sides(self):
         self.assertEqual(list(web_memory.ACTIONS_V43), ts_array("MEMORY_EDIT_ACTIONS_V43"))

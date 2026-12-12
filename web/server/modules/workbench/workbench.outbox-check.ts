@@ -18,6 +18,7 @@ import {
   PROJECT_AVATARS,
   PROJECT_TITLE_MAX,
   PROXY_OPS,
+  AUTONOMY_OPS,
   RECOVER_ACTIONS,
   SETTINGS_WHATS,
   TOPIC_TITLE_MAX,
@@ -409,6 +410,23 @@ export function ownerSendActShape(
   return { draft_id: draftId, action: 'send', digest };
 }
 
+const AUTONOMY_PAYLOAD_MAX = 2000; // 一次托管改动最多一条时段，JSON 远小于这个
+
+/** settings 的 what=autonomy（v101）形状不对时的原因，对了是 null：op 认得、整体不超长、要对象的是对象、开关是布尔 */
+export function autonomySettingsError(payload: Record<string, unknown>): string | null {
+  const op: string = str(payload.op);
+  if (!(AUTONOMY_OPS as readonly string[]).includes(op)) return 'autonomy 的 op 不合法';
+  if (JSON.stringify(payload).length > AUTONOMY_PAYLOAD_MAX) return 'autonomy 的内容太长';
+  if (op === 'schedule_save' && (typeof payload.schedule !== 'object' || payload.schedule === null || Array.isArray(payload.schedule))) {
+    return 'schedule_save 要 schedule';
+  }
+  if (op === 'schedule_remove' && !str(payload.id)) return 'schedule_remove 要 id';
+  for (const key of ['confirm', 'allow_multi_q', 'allow_blocked', 'retroactive_stamp']) {
+    if (payload[key] !== undefined && typeof payload[key] !== 'boolean') return `autonomy 的 ${key} 要是布尔`;
+  }
+  return null;
+}
+
 /** settings 发件的 what 和各自的字段；针对单个话题的设置操作（如切回原模型）允许附带 topic_key 以触发后端即时重推 */
 export function checkSettings(payload: Record<string, unknown>, topicKey = ''): void {
   const what: string = str(payload.what);
@@ -490,6 +508,10 @@ export function checkSettings(payload: Record<string, unknown>, topicKey = ''): 
         throw new BadRequestException('proxy add 要 query 或 email');
       }
     }
+  } else if (what === 'autonomy') {
+    // v101：托管的 op；字段的取值范围由 Covey 校验（core/night_auto_advance.py edit），这里只核形状和大小
+    const err: string | null = autonomySettingsError(payload);
+    if (err) throw new BadRequestException(err);
   } else if (what === 'extension') {
     const section: string = str(payload.section).trim();
     const row: string = str(payload.row).trim();

@@ -2162,8 +2162,9 @@ class StampCoverageTest(SettingsCase):
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
         # And the worktrees' scan and a late part (T970), the home's own files (v52: stamped coarsely, ``home_stamps``) and the
-        # list of the cards that went on by themselves (``recent_stamp``: the indexes in memory).
-        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 4)
+        # list of the cards that went on by themselves (``recent_stamp``: the indexes in memory), and 托管's 此刻生效
+        # (``autonomy_stamp``: the window open now, read once a minute).
+        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 5)
 
 
 class PartsTest(SettingsCase):
