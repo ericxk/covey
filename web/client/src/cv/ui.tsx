@@ -131,7 +131,7 @@ export const ConclusionBand: React.FC<{
     {labelRight ? (
       <div className="nb-l1-row">
         <div className="nb-l1">{label}</div>
-        <div className="nb-l1-right">{labelRight}</div>
+        <div className="nb-l1-right" aria-live="off">{labelRight}</div>
       </div>
     ) : (
       <div className="nb-l1">{label}</div>

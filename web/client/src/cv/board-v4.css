@@ -101,7 +101,6 @@
     justify-content: space-between;
     gap: 8px 12px;
     flex-wrap: wrap;
-    min-height: 28px;
   }
 
   .cv .nb-l1 {
@@ -229,15 +228,17 @@
     opacity: 0.35;
   }
 
-  /* 看板准数与编号总账（方案 A：结论带首行内嵌胶囊 + 原地平滑展开面板） */
+  /* 看板准数与编号总账（方案 A：结论带首行内嵌胶囊 + 原地平滑展开面板；桌面 24px 胶囊配 -2px 纵边距不撑高 20px 首行） */
   .cv .nb-lg-trig {
     display: inline-flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    min-height: 30px;
+    height: 24px;
+    min-height: 24px;
     max-width: 100%;
-    padding: 0 12px;
+    padding: 0 10px;
+    margin: -2px 0;
     border: 0;
     border-radius: var(--ui-r-pill);
     background: var(--ui-surface);
@@ -510,17 +511,8 @@
     transition: background-color var(--ui-dur-color) var(--ui-ease);
   }
 
-  .cv .nb-lg-row.is-clickable {
-    cursor: pointer;
-  }
-
-  .cv .nb-lg-row.is-clickable:hover {
+  .cv .nb-lg-row:hover {
     background: var(--ui-hover);
-  }
-
-  .cv .nb-lg-row.is-clickable:focus-visible {
-    outline: 2px solid var(--ui-ring);
-    outline-offset: -2px;
   }
 
   .cv .nb-lg-row.is-zero {
@@ -805,6 +797,12 @@
       flex-direction: column;
       flex-wrap: nowrap;
       align-items: stretch;
+    }
+
+    .cv .nb-lg-trig {
+      height: auto;
+      min-height: 28px;
+      margin: 0;
     }
 
     .cv .nb-lg-row-l {

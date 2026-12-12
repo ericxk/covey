@@ -885,7 +885,7 @@ const Board: React.FC = () => {
   const runningOnlyCount: number = Math.max(0, running.length - queuedCount);
   const ledgerView = deriveBoardLedgerView({
     ledger: ledgerQuery.data,
-    loading: ledgerQuery.isLoading || (ledgerQuery.isPending && ledgerQuery.fetchStatus === 'fetching'),
+    loading: ledgerQuery.isLoading,
     error: ledgerQuery.isError,
     snapshotBoardTotal: topics.length,
   });

@@ -48,7 +48,7 @@
 
   /* ---------- 看板：准数与编号总账（方案 A 手机 44px 触控轻条 + 原地平滑展开面板） ---------- */
   .cv.m .nb-lg-mwrap{display:flex;flex-direction:column;align-items:stretch;min-width:0}
-  .cv.m .nb-lg-trig{width:100%;min-height:var(--hit);padding:0 var(--sp-3);border-radius:var(--ui-r-ctl);justify-content:space-between;text-align:left}
+  .cv.m .nb-lg-trig{width:100%;height:auto;min-height:var(--hit);padding:0 var(--sp-3);margin:0;border-radius:var(--ui-r-ctl);justify-content:space-between;text-align:left}
   .cv.m .nb-lg-fold{padding:var(--sp-2) 1px 2px}
   .cv.m .nb-lg-drawer{padding:var(--sp-3) var(--sp-3)}
   .cv.m .nb-lg-row{min-height:var(--hit);padding:var(--sp-2) var(--sp-1);gap:var(--sp-1) var(--sp-2)}

@@ -102,59 +102,41 @@ export const BoardLedgerDrawer: React.FC<BoardLedgerDrawerProps> = ({
     void nav(route);
   };
 
-  const renderRow = (row: LedgerRowView): React.ReactNode => {
-    const clickable: boolean = Boolean(row.route);
-    const onRowActivate = (): void => {
-      if (row.route) navigateRow(row.route);
-    };
-    return (
-      <div
-        key={row.key}
-        className={`nb-lg-row${row.isZero ? ' is-zero' : ''}${row.isAlert ? ' is-alert' : ''}${clickable ? ' is-clickable' : ''}`}
-        data-testid={`board-ledger-row-${row.key}`}
-        role={clickable ? 'link' : undefined}
-        tabIndex={clickable ? 0 : undefined}
-        onClick={clickable ? onRowActivate : undefined}
-        onKeyDown={clickable ? (e: React.KeyboardEvent) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            onRowActivate();
-          }
-        } : undefined}
-      >
-        <div className="nb-lg-row-l">
-          <span className="nb-lg-row-name short">{row.name}</span>
-          <span className="nb-lg-row-desc">{row.desc}</span>
-          {row.outsideChips.length > 0 ? (
-            <div className="nb-lg-subchips" data-testid="board-ledger-outside-chips">
-              {row.outsideChips.map((chip) => (
-                <span key={chip.kind} className="nb-lg-sub-tag">
-                  {chip.label} <b>{formatCount(chip.count)}</b>
-                </span>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        <div className="nb-lg-row-r">
-          <span className="nb-lg-num short">{formatCount(row.count)}</span>
-          {row.route && row.linkText ? (
-            <button
-              type="button"
-              className={`nb-lg-link short${row.primaryLink ? ' is-primary' : ''}`}
-              data-testid={`board-ledger-link-${row.key}`}
-              onClick={(e: React.MouseEvent) => {
-                e.stopPropagation();
-                navigateRow(row.route!);
-              }}
-            >
-              <span>{row.linkText}</span>
-              <ChevronRight className="nb-lg-link-ico" aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
+  const renderRow = (row: LedgerRowView): React.ReactNode => (
+    <div
+      key={row.key}
+      className={`nb-lg-row${row.isZero ? ' is-zero' : ''}${row.isAlert ? ' is-alert' : ''}`}
+      data-testid={`board-ledger-row-${row.key}`}
+    >
+      <div className="nb-lg-row-l">
+        <span className="nb-lg-row-name short">{row.name}</span>
+        <span className="nb-lg-row-desc">{row.desc}</span>
+        {row.outsideChips.length > 0 ? (
+          <div className="nb-lg-subchips" data-testid="board-ledger-outside-chips">
+            {row.outsideChips.map((chip) => (
+              <span key={chip.kind} className="nb-lg-sub-tag">
+                {chip.label} <b>{formatCount(chip.count)}</b>
+              </span>
+            ))}
+          </div>
+        ) : null}
       </div>
-    );
-  };
+      <div className="nb-lg-row-r">
+        <span className="nb-lg-num short">{formatCount(row.count)}</span>
+        {row.route && row.linkText ? (
+          <button
+            type="button"
+            className={`nb-lg-link short${row.primaryLink ? ' is-primary' : ''}`}
+            data-testid={`board-ledger-link-${row.key}`}
+            onClick={() => navigateRow(row.route!)}
+          >
+            <span>{row.linkText}</span>
+            <ChevronRight className="nb-lg-link-ico" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
 
   const renderBody = (): React.ReactNode => {
     if (view.mode === 'loading') {
@@ -215,7 +197,7 @@ export const BoardLedgerDrawer: React.FC<BoardLedgerDrawerProps> = ({
     const sumLabel: string = view.alertCount > 0
       ? `有 ${formatCount(view.alertCount)} 个编号待核查`
       : hasLatest
-        ? '七项合计严丝合缝，0 遗漏'
+        ? `七行加起来 ${formatCount(view.rowSum)}，正好对上 ${formatTopicNo(view.latest)}`
         : '还没有分配 T 号的话题';
     const sumEq: string = hasLatest
       ? `${formatCount(view.rowSum)} / ${formatTopicNo(view.latest)}`
@@ -235,7 +217,7 @@ export const BoardLedgerDrawer: React.FC<BoardLedgerDrawerProps> = ({
               </span>
             </div>
             <div className="nb-lg-formula" data-testid="board-ledger-formula">
-              看板实显 <b>{formatCount(view.boardTotal)}</b> 个 = 带编号 <b>{formatCount(ledger.rows.board)}</b> + 编号前老话题 <b>{formatCount(oldCount)}</b>
+              看板上现在 <b>{formatCount(view.boardTotal)}</b> 个 = 带 T 号 <b>{formatCount(ledger.rows.board)}</b> + 编号前老话题 <b>{formatCount(oldCount)}</b>
             </div>
           </div>
           <button type="button" className="nb-lg-close short" data-testid="board-ledger-close" onClick={onClose}>
@@ -282,7 +264,7 @@ export const BoardLedgerDrawer: React.FC<BoardLedgerDrawerProps> = ({
                   {hasLatest ? `另含编号前老话题（不占 T1 – ${formatTopicNo(view.latest)}）` : '编号前老话题'}
                 </div>
                 <div className="nb-lg-old-sub">
-                  引入 T 号前建的旧话题，仍在看板展示：带号 {formatCount(ledger.rows.board)} + 老话题 {formatCount(oldCount)} = 看板共 {formatCount(view.boardTotal)} 个
+                  引入 T 号之前建的旧话题，现在仍在看板里，这 {formatCount(oldCount)} 个不占 T 号
                 </div>
               </>
             ) : (
@@ -309,6 +291,7 @@ export const BoardLedgerDrawer: React.FC<BoardLedgerDrawerProps> = ({
       <div
         id={drawerId}
         className="nb-lg-drawer"
+        aria-live="off"
         data-testid="board-ledger-drawer"
         data-open={open ? '1' : '0'}
         data-mode={view.mode}

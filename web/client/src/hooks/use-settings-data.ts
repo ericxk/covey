@@ -59,7 +59,7 @@ export const useTidy = () =>
     ...useAux(),
   });
 
-/** v98 编号总账：仅在看板保活可见且允许加载时按需刷新，避免拖慢首屏快照或在非看板页空转 */
+/** v98 编号总账：仅在看板保活可见且允许加载时按需刷新；可见性已由 usePaneActive() 管住，不依赖无前缀路径，确保托管环境 /app/<id>/ 下照常每 30 秒刷新 */
 export const useLedger = (enabled = true) => {
   const active: boolean = usePaneActive();
   const aux = useAux();
@@ -67,9 +67,7 @@ export const useLedger = (enabled = true) => {
     queryKey: LEDGER_KEY,
     queryFn: fetchLedger,
     enabled: enabled && active,
-    refetchInterval: (): number | false => (
-      active && routeMatches((p: string) => p === '/' || p === '/board') ? 30_000 : false
-    ),
+    refetchInterval: active ? 30_000 : false,
     gcTime: KEEP_MS,
     retry: false,
     ...aux,

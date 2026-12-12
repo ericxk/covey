@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { ledgerOf } from '../shared/topicLedger.ts';
 import { LEDGER_ROWS } from '../shared/api.interface.ts';
 import {
@@ -96,6 +98,10 @@ test('状态 1（常态有差额）：两笔账恒等式、七行顺序、别的
   const barTotal = view.barSegments.reduce((acc, s) => acc + s.count, 0);
   assert.equal(barTotal, 2190);
   assert.deepEqual(view.barSegments.map((s) => s.tone), ['board', 'archive', 'other']);
+  const otherSeg = view.barSegments.find((s) => s.tone === 'other');
+  assert.equal(otherSeg?.label, '其余去向');
+  assert.equal(otherSeg?.count, 16 + 33 + 163);
+  assert.ok(!otherSeg?.label.includes('空号'), '灰段不含空号，空号归在橙色待核查段');
 });
 
 test('状态 2（异常核查态）：unlisted 或 missing > 0 时标橙告警并进入比例条待核查段', () => {
@@ -212,7 +218,81 @@ test('状态 5（接口降级态）：null、异常、恒等式损坏均统一�
   assert.equal(recovered.boardTotal, 1825);
 });
 
-test('前端接入守卫：fetchLedger 走 ledgerOf 降级、useLedger 保活按需、Board 与组件带降级重试', () => {
+test('useLedger 托管前缀定时刷新：window.location.pathname 为 /app/x/ 时仍给 30 秒，保活隐藏时停轮询', () => {
+  const hookPath = fileURLToPath(new URL('../client/src/hooks/use-settings-data.ts', import.meta.url));
+  const { outputText } = ts.transpileModule(readFileSync(hookPath, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+
+  const runUseLedger = (pathname, paneActive, enabled = true) => {
+    const prevWindow = globalThis.window;
+    globalThis.window = { location: { pathname } };
+    let capturedOpts = null;
+    try {
+      const stubs = {
+        '@tanstack/react-query': {
+          keepPreviousData: Symbol('keepPreviousData'),
+          useQueries: () => [],
+          useQuery: (opts) => {
+            capturedOpts = opts;
+            return opts;
+          },
+        },
+        '@client/src/api/workbench': {
+          fetchSettings: () => null,
+          fetchTidy: () => null,
+          fetchLedger: () => null,
+          fetchMemory: () => null,
+          fetchMemoryKey: () => null,
+          fetchUpgrade: () => null,
+          fetchQuota: () => null,
+          fetchSchedules: () => null,
+        },
+        '@client/src/lib/keepAlive': {
+          usePaneActive: () => paneActive,
+        },
+        '@client/src/cv/deliveryPipeline': {
+          pipelineNeedsFastPoll: () => false,
+        },
+        './query-shared': {
+          KEEP_MS: 300_000,
+          quietWhenHidden: (active) => (active ? {} : { notifyOnChangeProps: [] }),
+        },
+      };
+      const mod = { exports: {} };
+      const fakeRequire = (id) => {
+        if (id in stubs) return stubs[id];
+        throw new Error(`未提供 stub 的依赖：${id}`);
+      };
+      new Function('require', 'module', 'exports', outputText)(fakeRequire, mod, mod.exports);
+      mod.exports.useLedger(enabled);
+      const rawInterval = capturedOpts?.refetchInterval;
+      const resolvedInterval = typeof rawInterval === 'function' ? rawInterval({}) : rawInterval;
+      return { enabled: capturedOpts?.enabled, refetchInterval: resolvedInterval };
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+  };
+
+  // 托管环境带 /app/<应用 id>/ 前缀、子路径与自托管根路径均应每 30 秒自动刷新
+  for (const pathname of ['/app/x/', '/app/app_local_review/', '/app/x/board', '/', '/board']) {
+    const res = runUseLedger(pathname, true, true);
+    assert.equal(res.enabled, true, `${pathname} 可见态应启用查询`);
+    assert.equal(res.refetchInterval, 30_000, `${pathname} 可见态须给 30 秒定时刷新，不能被路径前缀拦住`);
+  }
+
+  // 保活池隐藏时停止查询与轮询
+  const hidden = runUseLedger('/app/x/', false, true);
+  assert.equal(hidden.enabled, false);
+  assert.equal(hidden.refetchInterval, false);
+
+  // 首屏快照未到达（enabled=false）时不提前发请求
+  const waitingSnap = runUseLedger('/app/x/', true, false);
+  assert.equal(waitingSnap.enabled, false);
+});
+
+test('前端接入守卫：fetchLedger 走 ledgerOf 降级、useLedger 按 active 轮询、文案无生造缩写与 AI 腔', () => {
   const api = readFileSync(new URL('../client/src/api/workbench.ts', import.meta.url), 'utf8');
   const ledgerFnMatch = api.match(/export async function fetchLedger\(\): Promise<TopicLedgerResponse>[\s\S]*?\n\}/u);
   assert.ok(ledgerFnMatch, 'workbench.ts 应导出 fetchLedger()');
@@ -222,9 +302,12 @@ test('前端接入守卫：fetchLedger 走 ledgerOf 降级、useLedger 保活按
   assert.match(ledgerFn, /\bcatch\b/u);
 
   const hooks = readFileSync(new URL('../client/src/hooks/use-settings-data.ts', import.meta.url), 'utf8');
+  const useLedgerMatch = hooks.match(/export const useLedger = [\s\S]*?\n\};/u);
+  assert.ok(useLedgerMatch, 'use-settings-data.ts 应导出 useLedger');
   assert.match(hooks, /export const LEDGER_KEY = \['ledger'\] as const/u);
-  assert.match(hooks, /export const useLedger = /u);
-  assert.match(hooks, /enabled:\s*enabled && active/u);
+  assert.match(useLedgerMatch[0], /enabled:\s*enabled && active/u);
+  assert.match(useLedgerMatch[0], /refetchInterval:\s*active \? 30_000 : false/u);
+  assert.doesNotMatch(useLedgerMatch[0], /routeMatches/u, 'useLedger 不应依赖无 basename 的 routeMatches');
 
   const barrel = readFileSync(new URL('../client/src/hooks/use-workbench.ts', import.meta.url), 'utf8');
   assert.match(barrel, /\buseLedger\b/u);
@@ -239,4 +322,5 @@ test('前端接入守卫：fetchLedger 走 ledgerOf 降级、useLedger 保活按
   const comp = readFileSync(new URL('../client/src/cv/BoardLedger.tsx', import.meta.url), 'utf8');
   assert.match(comp, /data-testid="board-ledger-retry"/u);
   assert.match(comp, /重新获取/u);
+  assert.doesNotMatch(comp, /看板实显|严丝合缝/u, '文案不应含自造缩写或 AI 腔');
 });

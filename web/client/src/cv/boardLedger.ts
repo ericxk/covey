@@ -1,6 +1,6 @@
 /** 看板顶部「准数与编号总账」纯状态机与口径格式化（无 React 依赖，便于单测）。
  *  规则：
- *  - 两笔账清晰分离：看板实显准数 = 带编号（rows.board）+ 编号前老话题（old_on_board）；
+ *  - 两笔账清晰分离：看板上现在总数 = 带 T 号（rows.board）+ 编号前老话题（old_on_board）；
  *    编号总账 T1..TN = LEDGER_ROWS 七行之和，恒等于 latest。
  *  - 数字规范：T 号标识符绝不带千分位逗号（如 T1234），纯计数使用等宽千分位（如 1,825）。
  *  - 覆盖五种运行态：常态有差额（normal）、异常核查态（alert）、零差额小数据态（clean）、
@@ -195,7 +195,7 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
     const raw: Array<{ tone: LedgerBarTone; label: string; count: number }> = [
       { tone: 'board', label: '看板上', count: verified.rows.board },
       { tone: 'archive', label: '历史目录', count: verified.rows.archive },
-      { tone: 'other', label: '其余渠道与空号', count: otherCount },
+      { tone: 'other', label: '其余去向', count: otherCount },
       { tone: 'warn', label: '待核查', count: alertCount },
     ];
     for (const seg of raw) {
