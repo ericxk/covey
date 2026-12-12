@@ -2777,16 +2777,21 @@ export interface LaunchPayload extends LaunchPreselect {
 }
 
 /* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchPayload）、输入框附件 ---- */
-/** 待当前轮退出后自动生效的换配置意图（负责人强制切换超时兜底时透出） */
+/** 负责人等这一轮结束后自动生效的换配置（运行中换引擎，或强制切换时旧的一轮还没停稳） */
 export interface PendingSwitchInfo {
+  /** 要换成的模型，如「Codex · gpt-6」 */
   label: string;
+  /** 记下的时刻（Unix 秒）；30 分钟没生效就作废、不再推 */
   at?: number;
+  /** true：已请这一轮停下（停止本轮并切换）；false：不打断，这一轮做完再换。旧 Covey 不推 */
+  force?: boolean;
 }
 /** 话题现在的配置：和开新话题同一套键（model 是 launch.models[].key；键不在目录里时网页要你重选模型） */
 export type TopicConfig = LaunchPreselect & {
   pending_switch?: PendingSwitchInfo;
 };
-/** outbox kind=switch 的 payload：同飞书 🔁 换配置的“确认更换”；force 仅用于负责人运行中停止当前轮并强制切换 */
+/** outbox kind=switch 的 payload：同飞书 🔁 换配置的“确认更换”。负责人运行中时 force=true 先停这一轮和排着的任务再换；
+ * 不带 force：同一引擎、同一工作模式只换模型或思考预算的下一轮起生效，换引擎或工作模式的等这一轮做完自动换（config 里出 pending_switch） */
 export type SwitchPayload = LaunchPreselect & {
   force?: boolean;
 };

@@ -15,7 +15,9 @@
   says from what to what.
 - A project's lead (data contract v36): its ``config`` is pushed too, and ``switch`` changes it as the 专项卡's 换配置 does
   (app/launch/harness_switch.py): only a model a lead can run on (app/project/lead_harness.py ``can_lead``), its workspace and run mode as they
-  are; the 已换配置 words go as a reply to the 专项卡.
+  are; the 已换配置 words go as a reply to the 专项卡. One with a turn queued or running is not refused: the payload's ``force`` true stops
+  that turn first (lead_harness.py ``force_switch``), else the switch is for its next turn or once this one is over (``defer_switch``);
+  a switch that waits is its ``config``'s ``pending_switch`` ({label, force, at}).
 - The repositories a topic uses (data contract v43 §4, ``repos?: {name, mode}[]``; ``asked_repos``): a payload that has ``repos``
   sets them (each checked as a new topic's are, app/butler/butler_topics.py ``declared_repos``; one the topic has keeps its worktree and
   what it read, a new one is declared; ``[]`` clears them), one without leaves them. Repositories alone are a change too: written
@@ -152,8 +154,7 @@ def topic_config(topic, choices=None, prefix=None):
     to find a budget preset's model and to name a saved budget the model no longer lists by the level it runs (core/budgets.py, as
     the 换配置 card draws it); None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works
     on, "" for 本机, read only (``switch`` does not move a topic to another machine)."""
-    import time
-    from covey.app.binding import PENDING_SWITCH, PENDING_SWITCH_TTL
+    from covey.app.binding import pending_in
     from covey.core.menu_choice import plain_budget, preset_choice
     harness = str(topic.get("harness_id") or "")
     if not harness:
@@ -166,12 +167,11 @@ def topic_config(topic, choices=None, prefix=None):
     out = {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
            "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
            "device": device_of(topic.get("workdir"))}
-    pending = topic.get(PENDING_SWITCH)
-    if isinstance(pending, dict) and str(pending.get("harness_id") or "").strip():
-        at = pending.get("at")
-        if not (isinstance(at, (int, float)) and not isinstance(at, bool) and time.time() - float(at) >= PENDING_SWITCH_TTL):
-            out["pending_switch"] = {"label": str(pending.get("label") or f"{pending['harness_id']} · {pending.get('model') or '默认模型'}"),
-                                     **({"at": float(at)} if isinstance(at, (int, float)) and not isinstance(at, bool) else {})}
+    pending = pending_in(topic)
+    if pending is not None:
+        # A lead's switch waiting for its turn to end (app/project/lead_harness.py): ``force`` true when that turn was told to stop.
+        out["pending_switch"] = {"label": str(pending.get("label") or f"{pending['harness_id']} · {pending.get('model') or '默认模型'}"),
+                                 "force": pending.get("force") is True, "at": float(pending["at"])}
     return out
 
 
@@ -259,9 +259,12 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     same = (key, budget, mode, place) == (current["model"], current["effort"], current["work_mode"], None)
     if same and repos is None:
         raise ValueError("配置没有变化")
-    force = bool(lead and payload.get("force") is True)
+    # A lead with a turn queued or running is switched all the same (app/project/lead_harness.py): stopping it first only
+    # with ``force`` (停止本轮并切换), else for its next turn or once this one is over.
+    busy = bool(lead) and active_task(env.topics, state, target.topic_id)
+    force = busy and payload.get("force") is True
     reason = busy_reason(env.topics, target, chat, action="换配置")
-    if reason and not (force and active_task(env.topics, state, target.topic_id)):
+    if reason and not busy:
         raise ValueError(reason.replace("在任务卡上停止", "停止"))
     moved = f"仓库 {repos_words(shown_repos(topic.get('repos')))} → {repos_words(repos)}" if repos is not None else ""
 
@@ -290,23 +293,30 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
               "current": {"label": _label(app, choices, current["model"], topic), "work_mode": current["work_mode"],
                           "workspace": current["workspace"], "run_mode": current["run_mode"], "workdir": str(topic.get("workdir") or "")},
               **({"lead": lead_harness.named(lead[3])} if lead else {})}
-    forced_now = False
-    if force and active_task(env.topics, state, target.topic_id):
+    if busy:
         target_label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
         plan = lead_harness.SwitchPlan(harness=harness, model=model, effort=effort, work_mode=work_mode,
                                        key=key, budget=budget, label=target_label)
-        outcome, switched = lead_harness.force_switch(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
-        if outcome == "pending":
+        if force:
+            outcome, switched = lead_harness.force_switch(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
+        else:
+            outcome, switched = lead_harness.defer_switch(env, target, chat, plan, op_id=str(op_id or ""), by="web")
+        if outcome != "switched":
             sync = getattr(env, "web_sync", None)
             if sync is not None and callable(getattr(sync, "task_ended", None)):
-                sync.task_ended(target.topic_id)
-            return f"已请负责人停下当前轮，停稳后将自动切换为 {target_label}"
-        forced_now = True
+                sync.task_ended(target.topic_id)  # The page's 换配置 shows the new model or what waits (``pending_switch``).
+            words = lead_harness.busy_words(outcome, target_label, force)
+            if outcome != "model":
+                return words
+            # Nothing else says this one in Feishu (a pending one's own end does, lead_harness.py consume_pending).
+            head = f"**已换配置** · 专项「{lead_harness.named(lead[3])['name'] or '专项'}」的负责人"
+            after_ack(functools.partial(_note, env, app, target, chat, f"{head}\n{words}。", op_id, topic_id))
+            return "已换配置：" + words
     else:
         switched = switch_topic(env.topics, target, chat, form, harness, model, effort, work_mode, place=place)
     if repos is not None:  # After the rebind it rode on: one that was refused changed nothing.
         set_repos()
-    if switched is not None and not forced_now:
+    if switched is not None and not busy:  # A busy lead's choice is kept as the switch is made (app/project/lead_harness.py).
         try:
             model_usage.record(state, chat, key, budget, work_mode, "switch", form="web-" + str(op_id))
         except OSError as exc:
@@ -317,7 +327,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     # this goes out or not.
     after_ack(functools.partial(_note, env, now, target, chat, text, op_id, topic_id))
     receipt = switch_receipt(env.topics.apps, *switched, lead=bool(lead), repos=moved)
-    return receipt.replace("已换配置：", "已停止当前轮并换配置：", 1) if forced_now else receipt
+    return receipt.replace("已换配置：", "已停止当前轮并换配置：", 1) if force else receipt
 
 
 def _note(env, app, target, chat, text, op_id, topic_id) -> None:

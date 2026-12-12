@@ -1604,9 +1604,13 @@ class ProjectLoop:
 
     def look(self, record, now) -> None:
         state, pid, lead = Path(self.env.state_dir), record["id"], str(record.get("lead_topic_id") or "")
-        from covey.app.binding import pending_switch_of
-        if lead and pending_switch_of(state, lead, now) is not None:
-            return  # Owner's pending/forced switch is waiting for the old turn to exit; never re-wake under it.
+        from covey.app.binding import active_task, pending_switch_of
+        switching = pending_switch_of(state, lead, now) if lead else None
+        if switching is not None and (switching.get("force") or active_task(self.env.topics, state, lead)):
+            # The owner's switch waits for the lead's turn to end (``follow`` makes it at the look after): no wake under the
+            # old binding meanwhile. One that waits for nothing but the owner's answer (lead_harness.py consume_pending)
+            # holds nothing: the lead goes on as it is until then.
+            return
         if hold(record, now) == "tokens":
             return self.pause(record, "tokens", now)
         if record.get(RETRY_HELD):
@@ -2049,8 +2053,8 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
             until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]
             if now < until:
                 return "down", until
-        if latest and _unexplained_failed(latest):
-            streak = next((n for n, job in enumerate(turns) if not _unexplained_failed(job)), len(turns))
+        if latest and failed_again(latest):
+            streak = next((n for n, job in enumerate(turns) if not failed_again(job)), len(turns))
             if streak >= 2:
                 until = ended + DOWN_LADDER[min(streak - 1, len(DOWN_LADDER)) - 1]
                 if now < until:
@@ -2083,11 +2087,14 @@ def backend_down(job) -> bool:
     return failure.failure_code(job) == failure.START_FAILED
 
 
-def _unexplained_failed(job) -> bool:
-    """Whether ``job`` failed without a retryable limit/server fault code, even if it used tools or tokens."""
-    if job.get("status") != "failed":
+def failed_again(job) -> bool:
+    """Whether the lead's turn ``job`` (a record) failed, whatever failed it and whether or not it did work first, but on a
+    limit whose automatic retry or rest ``limit_wait`` holds for (auto_retry.OTHER_CODES): two in a row wait the
+    DOWN_LADDER. A list of the codes that count let the others wake the lead every 10 s until the wake guard's pause."""
+    if job.get("status") not in ("failed", "timed_out"):
         return False
-    return failure.failure_code(job) in ("root_failed", "process_exit", "root_incomplete", "request_hung")
+    code = failure.failure_code(job)
+    return bool(code) and code not in auto_retry.OTHER_CODES
 
 
 def stuck(job) -> bool:

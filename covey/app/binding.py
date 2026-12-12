@@ -30,6 +30,7 @@ from covey.core.workspaces import touch_workspace, worktree_root
 BUSY = frozenset(RUNNING | {"waiting_workspace"})
 PENDING_SWITCH = "pending_switch"
 PENDING_SWITCH_TTL = 1800  # Seconds a deferred/forced switch intent stands before auto-expiring.
+PENDING_MOVED = "换配置的安排刚刚变过，按最新的那次再换"  # A switch_topic of a pending switch that a newer one replaced.
 # Card actions that start a job; refused on cards from before the latest switch.
 JOB_STARTING = frozenset({"bridge_job_retry", "bridge_steer_requeue", SWITCH_OPEN, BACKUP_KIND})
 STALE_CARD = "话题已换过配置，这张卡属于更换前的任务；请在最新的任务卡上操作，或直接在话题里发消息。"
@@ -81,22 +82,29 @@ def active_task(topics, state_dir, topic_id):
     return topics.runtime.jobs.in_topic(topic_id)
 
 
-def pending_switch_of(state_dir, topic_id, now=None) -> dict | None:
-    """The unexpired pending switch intent stored on ``topic_id``'s topic.json, or None. Lock-free read."""
-    if not topic_id or not state_dir:
-        return None
-    now = time.time() if now is None else now
-    try:
-        topic = load_topic(Path(state_dir), str(topic_id))
-    except (OSError, ValueError):
-        return None
+def pending_in(topic, now=None) -> dict | None:
+    """The switch ``topic`` (its topic.json) waits to make once its turn is over (``PENDING_SWITCH``: the target's
+    ``harness_id``, ``model``, ``effort``, ``label``, ``force`` and when it was asked, ``at``, a number), or None: none,
+    one that does not say when it was asked, or one asked PENDING_SWITCH_TTL ago or more, which nothing applies any more."""
     row = topic.get(PENDING_SWITCH) if isinstance(topic, dict) else None
     if not isinstance(row, dict) or not str(row.get("harness_id") or "").strip():
         return None
     at = row.get("at")
-    if isinstance(at, (int, float)) and not isinstance(at, bool) and now - float(at) >= PENDING_SWITCH_TTL:
+    now = time.time() if now is None else now
+    if not isinstance(at, (int, float)) or isinstance(at, bool) or now - float(at) >= PENDING_SWITCH_TTL:
         return None
     return row
+
+
+def pending_switch_of(state_dir, topic_id, now=None) -> dict | None:
+    """``pending_in`` of ``topic_id``'s topic.json, read without a lock; None when it cannot be read."""
+    if not topic_id or not state_dir:
+        return None
+    try:
+        topic = load_topic(Path(state_dir), str(topic_id))
+    except (OSError, ValueError):
+        return None
+    return pending_in(topic, now)
 
 
 def save_pending_switch(ctx, pending: dict) -> dict:
@@ -110,12 +118,14 @@ def save_pending_switch(ctx, pending: dict) -> dict:
     return saved
 
 
-def clear_pending_switch(ctx) -> bool:
-    """Remove any pending switch intent from ``ctx``'s topic.json under topic_lock -> LOCK."""
+def clear_pending_switch(ctx, at=None) -> bool:
+    """Remove the pending switch intent from ``ctx``'s topic.json under topic_lock -> LOCK; with ``at``, only the one asked
+    then (a newer one asked meanwhile stays). Whether one was removed."""
     topic_dir = ctx.history_path.parent
     with topic_lock(ctx), LOCK:
         topic = read_topic(ctx)
-        if PENDING_SWITCH not in topic:
+        row = topic.get(PENDING_SWITCH)
+        if row is None or (at is not None and (not isinstance(row, dict) or row.get("at") != at)):
             return False
         topic.pop(PENDING_SWITCH, None)
         write_json(topic_dir / "topic.json", topic, ensure_ascii=False, indent=2)
@@ -219,6 +229,9 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
         reason = busy_reason(topics, ctx, chat)
         if reason:
             raise ValueError(reason)
+        # A pending switch applied (app/project/lead_harness.py consume_pending) only while it is still the one asked for.
+        if "pending_at" in form and (topic.get(PENDING_SWITCH) or {}).get("at") != form["pending_at"]:
+            raise ValueError(PENDING_MOVED)
         retiring = topic.get("retired") in ("harness", "provider")
         if not (retiring or place is not None or (name, model, effort, work_mode) != (
                 topic["harness_id"], topic.get("model", ""), topic.get("effort", ""), topic.get("work_mode", ""))):

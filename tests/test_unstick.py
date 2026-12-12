@@ -166,6 +166,42 @@ class UnstickTests(unittest.TestCase):
         self.assertTrue(unstick.check(self.ctx, force_job, facts(1, now), reply=self.reply, log=self.logs.append, now=now))
         self.assertTrue(force_job.cancel_event.is_set())
 
+    def test_a_force_switch_never_stops_a_turn_sent_after_it(self):
+        """强制切换只停它之前就在的那一轮：用户点完强制切换紧接着发的消息排在后面，旧的一轮停下后它开跑，
+        不能被同一个待切当成要停的轮再停掉（它跑完，待切再接着换）。"""
+        from covey.app.binding import PENDING_SWITCH
+        from covey.core.topics import topic_file
+        now = time.time()
+        tpath = topic_file(self.state, "lead-after")
+        tpath.parent.mkdir(parents=True, exist_ok=True)
+        tpath.write_text(json.dumps({
+            "topic_id": "lead-after",
+            PENDING_SWITCH: {"harness_id": "codex", "model": "gpt-6", "effort": "high", "force": True, "at": now},
+        }))
+        later = SimpleNamespace(
+            job_id=53, message_id="om_owner_after", topic_id="lead-after", chat_id="oc_owner", user_text="接着做",
+            cancel_event=threading.Event(), timings={"submitted": now + 5, "backend_requested": now + 6},
+        )
+        self.assertFalse(unstick.check(self.ctx, later, facts(1, now + 10), reply=self.reply, log=self.logs.append,
+                                       now=now + 10))
+        self.assertFalse(later.cancel_event.is_set())
+        earlier = SimpleNamespace(
+            job_id=52, message_id="lead-p1-2", topic_id="lead-after", chat_id="oc_owner", user_text="",
+            cancel_event=threading.Event(), timings={"submitted": now - 30, "backend_requested": now - 29},
+        )
+        self.assertTrue(unstick.check(self.ctx, earlier, facts(1, now + 10), reply=self.reply, log=self.logs.append,
+                                      now=now + 10))
+        self.assertTrue(earlier.cancel_event.is_set())
+        # A wake-up the loop queued as the switch was asked is no message of the owner's: it stops too.
+        woken = SimpleNamespace(
+            job_id=54, message_id="lead-p1-4", topic_id="lead-after", chat_id="oc_owner", user_text="",
+            cancel_event=threading.Event(), turn_source={"kind": "wake", "level": "agent", "asserted_by": "bridge", "origin": {}},
+            timings={"submitted": now + 5, "backend_requested": now + 6},
+        )
+        self.assertTrue(unstick.check(self.ctx, woken, facts(1, now + 10), reply=self.reply, log=self.logs.append,
+                                      now=now + 10))
+        self.assertTrue(woken.cancel_event.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()

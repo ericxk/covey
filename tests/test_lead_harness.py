@@ -315,17 +315,10 @@ class CardSwitchTest(UpCase):
                                     titles={"codex": "Codex", "claude": "Claude Code"})
         self.assertEqual(facts.inputs, ("Codex", "codex-model", "思考 high"))
 
-    def test_a_busy_lead_is_waited_for_and_only_the_owner_opens_it(self):
-        form, path = self.open()
+    def test_only_the_owner_opens_a_leads_card(self):
+        """A busy lead's card is switched, not waited for: test_a_card_drawn_while_idle_and_confirmed_while_busy_waits_for_the_turn."""
+        form, _ = self.open()
         self.click(form, hs.MODEL, "agy:agy-model")
-        upsert_job_record(self.state, "lead-busy", topic_id=self.lead, chat_id=CHAT, job_id=9, status="running",
-                          harness_id="claude")
-        self.click(json.loads(path.read_text()), hs.CONFIRM)
-        refused = json.loads(path.read_text())
-        self.assertEqual(refused["status"], "ready")
-        self.assertIn("负责人还有一轮在排队或在做，等它做完再确认更换", refused["notice"])
-        self.assertEqual(self.topic()["harness_id"], "claude")
-        job_path(self.state, "lead-busy").unlink()
         self.sent.reset_mock()
         self.assertEqual(self.open(operator="ou_someone_else", click="click-other")[0]["token"], form["token"])  # No new form.
         self.assertFalse(self.sent.called)
@@ -386,6 +379,186 @@ class CardSwitchTest(UpCase):
             refused = ops.run({"kind": "switch", "op_id": "op-w4", "topic_key": butler.butler_topic_id(CHAT), "payload": config})
         self.assertEqual(refused, ("failed", "管家的配置在设置的「模型」里改"))
 
+    def busy(self, number=19, harness="claude"):
+        """The lead with a turn running (its job record): what makes a switch now not a plain rebind."""
+        upsert_job_record(self.state, f"lead-busy-{number}", topic_id=self.lead, chat_id=CHAT, job_id=number,
+                          status="running", harness_id=harness)
+
+    def page_switch(self, op_id, model, **extra):
+        from covey.app.web import web_launch
+        models = {entry["key"]: entry for entry in
+                  web_launch.catalog(self.env, self.app.apps["claude"].harness.context, CHAT)["models"]}
+        payload = {**web_switch.topic_config(self.topic()), "model": model, "effort": models[model]["start_budget"], **extra}
+        payload.pop("pending_switch", None)
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            return Ops(self.env).run({"kind": "switch", "op_id": op_id, "topic_key": self.lead, "payload": payload})
+
+    def test_a_busy_lead_takes_a_new_model_of_its_harness_at_its_next_turn_without_a_stop(self):
+        """负责人运行中只换同一引擎的模型或思考预算：不停这一轮、不留待切，直接写进 topic.json，下一轮起生效
+        （和跟随管家设置的热写一样）；绑定版本不变，算用户自己选的（``OWN``），选择记进用量。"""
+        from covey.app.binding import PENDING_SWITCH
+        from covey.app.launch import model_usage
+        self.busy()
+        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped, \
+                mock.patch.object(model_usage, "record") as used:
+            state, words = self.page_switch("op-hot", "claude:claude-model")
+        self.assertEqual(state, "done", words)
+        self.assertIn("下一轮起改用", words)
+        stopped.assert_not_called()
+        topic = self.topic()
+        self.assertEqual((topic["harness_id"], topic["model"], topic["binding_revision"]), ("claude", "claude-model", 1))
+        self.assertNotIn(PENDING_SWITCH, topic)
+        self.assertEqual(topic[projects.LEAD_OWN]["harness"], "claude")
+        self.assertEqual(used.call_args.args[2], "claude:claude-model")
+        self.assertEqual(json.loads(job_path(self.state, "lead-busy-19").read_text())["status"], "running")
+
+    def test_a_busy_lead_moved_to_another_harness_switches_once_its_turn_ends(self):
+        """负责人运行中换引擎、不强制：记下待切（不带 force），不停这一轮；页面的 config 带出待切，巡检不唤醒、
+        跟随管家不覆盖；这一轮结束后自动换过去。"""
+        from covey.app.binding import PENDING_SWITCH, pending_switch_of
+        self.busy()
+        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped:
+            state, words = self.page_switch("op-later", "codex:codex-model")
+        self.assertEqual(state, "done", words)
+        self.assertIn("这一轮做完后将自动切换为", words)
+        stopped.assert_not_called()
+        self.assertFalse(pending_switch_of(self.state, self.lead)["force"])
+        self.assertIs(web_switch.topic_config(self.topic())["pending_switch"]["force"], False)
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        self.assertEqual(lead_harness.follow(self.app.topics, self.state, self.project), "wait")
+        upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
+                          harness_id="claude")
+        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+
+    def test_a_card_drawn_while_idle_and_confirmed_while_busy_waits_for_the_turn(self):
+        """专项卡的换配置卡在负责人空闲时打开（确认更换不带 force），点确认时负责人已在跑：不再拒绝，换引擎的
+        等这一轮做完；卡换成“已安排换配置”。"""
+        from covey.app.binding import pending_switch_of
+        form, path = self.open(click="click-idle")
+        self.assertFalse(form["active_task"])
+        self.click(form, hs.MODEL, "codex:codex-model")
+        self.busy(number=23)
+        with mock.patch.object(lead_harness, "stop_lead_jobs") as stopped, \
+                mock.patch.object(hs, "notice_card", wraps=hs.notice_card) as drawn:
+            self.click(json.loads(path.read_text()), hs.CONFIRM)
+        stopped.assert_not_called()
+        self.assertEqual(json.loads(path.read_text())["status"], "done")
+        self.assertEqual(drawn.call_args.args[1], "已安排换配置")
+        self.assertIn("这一轮做完后将自动切换为", drawn.call_args.args[0])
+        self.assertFalse(pending_switch_of(self.state, self.lead)["force"])
+        self.assertEqual(self.topic()["harness_id"], "claude")
+
+    def test_a_force_on_a_card_whose_lead_went_idle_is_a_plain_switch_kept_in_the_usage(self):
+        """卡在负责人运行时画出（停止并更换带 force），点的时候这一轮已经结束：照普通换配置换，用户选的模型照样记进用量。"""
+        from covey.app.launch import model_usage
+        self.busy(number=24)
+        form, path = self.open(click="click-busy")
+        self.assertTrue(form["active_task"])
+        self.click(form, hs.MODEL, "codex:codex-model")
+        upsert_job_record(self.state, "lead-busy-24", topic_id=self.lead, chat_id=CHAT, job_id=24, status="done",
+                          harness_id="claude")
+        updated = json.loads(path.read_text())
+        event = {"chat_id": CHAT, "event_id": "ev-force-idle", "message_id": updated["message_id"],
+                 "action_value": {"kind": hs.CONFIRM, "token": updated["token"], "force": "1"}}
+        with mock.patch.object(model_usage, "record") as used, \
+                mock.patch.object(self.switch, "submit", side_effect=lambda busy, handler, *args: handler(*args) or True), \
+                FakeCardKit({"data": {}}):
+            self.switch.dispatch(self.ctx, event)
+        self.assertEqual(json.loads(path.read_text())["status"], "done")
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        self.assertEqual(used.call_args.args[2], "codex:codex-model")
+
+    def test_a_force_switch_takes_back_queued_turns_through_the_stop_the_buttons_use(self):
+        """强制切换撤掉排着的轮，走的是停止按钮那个 ``cancel_reply_job_from_card``：按它真实的签名调（不多带参数），
+        只撤没开跑的（``queued_only``），记成用户在网页上停的。"""
+        from covey.app.clicks.task_controls import TaskControls
+        app, ctx, _, _ = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        queued = SimpleNamespace(job_id=31, message_id="lead-queued-31", execution_started=False, cancelled_before_start=False)
+        with mock.patch.object(self.app.runtime.jobs, "topic_jobs", return_value=[queued]), \
+                mock.patch.object(TaskControls, "cancel_reply_job_from_card", autospec=True, return_value=True) as cancel:
+            lead_harness.stop_lead_jobs(self.env, app, ctx, CHAT, "op-q", "web")
+        cancel.assert_called_once()
+        self.assertTrue(cancel.call_args.kwargs["queued_only"])
+        action = cancel.call_args.args[2]
+        self.assertEqual((action["job_id"], action["by"]), ("31", "web"))
+
+    def test_a_waiting_switch_does_not_void_a_question_the_lead_just_asked(self):
+        """不强制的待切，碰上负责人这一轮最后问了用户、还没答的问题：先不换（换了会把那张卡作废，而说好了不打断这一轮），
+        答完再换；和跟随管家设置时一样等。"""
+        from covey.app.binding import pending_switch_of
+        self.busy()
+        self.page_switch("op-asked", "codex:codex-model")
+        upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
+                          harness_id="claude")
+        folder = self.state / "questions"
+        folder.mkdir(parents=True, exist_ok=True)
+        write_json(folder / "q1.json", {"topic_id": self.lead, "chat_id": CHAT, "status": "pending"})
+        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        self.assertIsNotNone(pending_switch_of(self.state, self.lead))
+        write_json(folder / "q1.json", {"topic_id": self.lead, "chat_id": CHAT, "status": "answered"})
+        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        self.assertEqual(self.topic()["harness_id"], "codex")
+
+    def test_a_switch_that_never_came_is_dropped_and_said_once(self):
+        """待切 30 分钟没能生效：作废，在专项卡上说一句没换成（只说一次，结束回调和巡检都会看到它），负责人还用原来的配置。"""
+        from covey.app.binding import PENDING_SWITCH, PENDING_SWITCH_TTL
+        self.busy()
+        self.page_switch("op-old", "codex:codex-model")
+        topic = self.topic()
+        topic[PENDING_SWITCH]["at"] -= PENDING_SWITCH_TTL + 5
+        write_json(topic_file(self.state, self.lead), topic, ensure_ascii=False, indent=2)
+        said = []
+        for each in self.app.topics.apps.values():
+            each.messenger.reply = mock.Mock(side_effect=lambda *a, **k: said.append(a[2]))
+        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("一直没能生效", said[0])
+        self.assertEqual(self.topic()["harness_id"], "claude")
+
+    def test_a_switch_replaced_meanwhile_is_not_made_from_the_old_read(self):
+        """几处同时去换：读到旧那条待切的一方，换的时候核对它还是不是那一条，不是就不换，留给最新的那条。"""
+        from covey.app.binding import PENDING_MOVED, pending_switch_of, switch_topic
+        self.busy()
+        self.page_switch("op-p1", "codex:codex-model")
+        old = pending_switch_of(self.state, self.lead)
+        _, context, topic, _ = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        time.sleep(0.01)
+        self.page_switch("op-p2", "agy:agy-model")
+        upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
+                          harness_id="claude")
+        form = {"harness_id": topic["harness_id"], "binding_revision": topic["binding_revision"], "job_id": None,
+                "pending_at": old["at"]}
+        with self.assertRaisesRegex(ValueError, PENDING_MOVED):
+            switch_topic(self.app.topics, context, CHAT, form, "codex", old["model"], old["effort"])
+        self.assertEqual(pending_switch_of(self.state, self.lead)["harness_id"], "agy")
+
+    def test_a_busy_leads_switch_to_what_it_runs_already_is_no_change(self):
+        """负责人运行中点确认、选的就是它现在的配置：和空闲时一样回“先改一项”，不写成用户自己选的、不记用量。"""
+        _, context, topic, _ = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        plan = lead_harness.SwitchPlan(harness=topic["harness_id"], model=topic["model"], effort=topic["effort"])
+        with self.assertRaisesRegex(ValueError, switch_form.UNCHANGED):
+            lead_harness.defer_switch(self.env, context, CHAT, plan)
+        self.assertNotIn(projects.LEAD_OWN, self.topic())
+
+    def test_a_force_switch_made_first_by_the_turns_end_says_it_is_done(self):
+        """强制切换短等的时候旧轮退出了、它的结束回调先换好：回执说已停下并切换，不说“停稳后将自动切换”。"""
+        self.busy()
+
+        def turn_ends(*_args, **_kwargs):
+            upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19,
+                              status="cancelled", harness_id="claude")
+            self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT, notify=False))
+        with mock.patch.object(lead_harness, "stop_lead_jobs", side_effect=turn_ends):
+            state, words = self.page_switch("op-race", "codex:codex-model", force=True)
+        self.assertEqual(state, "done", words)
+        self.assertIn("已停止负责人当前轮并切换为", words)
+        self.assertEqual(self.topic()["harness_id"], "codex")
+
     def test_web_and_card_force_switch_stop_busy_lead_and_defer_when_runner_exits_slowly(self):
         from covey.app.binding import PENDING_SWITCH, pending_switch_of
         from covey.app.project import project_loop
@@ -397,13 +570,13 @@ class CardSwitchTest(UpCase):
                     "effort": models["codex:codex-model"]["start_budget"]}
         upsert_job_record(self.state, "lead-stuck", topic_id=self.lead, chat_id=CHAT, job_id=19, status="running",
                           harness_id="claude")
-        # 1. Without force, busy lead is still refused.
+        # 1. Without force, a busy lead moved to another Harness waits for its turn to end (not refused, not stopped).
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
             state_no_force, msg_no_force = ops.run(
                 {"kind": "switch", "op_id": "op-f0", "topic_key": self.lead, "payload": base_cfg}
             )
-        self.assertEqual(state_no_force, "failed")
-        self.assertIn("负责人还有一轮在排队或在做", msg_no_force)
+        self.assertEqual(state_no_force, "done", msg_no_force)
+        self.assertFalse(pending_switch_of(self.state, self.lead)["force"])
         # 2. With force=True when runner hasn't exited yet: persists pending_switch, exposes it in topic_config,
         # blocks ProjectLoop wake-ups and butler follow, then applies automatically once the job finishes.
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT), \

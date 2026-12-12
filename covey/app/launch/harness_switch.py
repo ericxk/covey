@@ -515,16 +515,22 @@ class HarnessSwitch(CardActionQueue):
                     refused = devices.undeclared_refusal(where.split(":", 1)[0], name, choice.get("title") or name)
                     if refused:
                         raise ValueError(refused.replace("任务尚未启动", "话题配置没有改变"))
-                force = bool(lead_of(record) and str((event.get("action_value") or {}).get("force") or "").lower() in ("1", "true"))
-                pending_forced = False
-                if force and active_task(self.topics, ctx.state_dir, record["topic_id"]):
+                # A lead with a turn queued or running is switched all the same: 停止本轮并更换 (``force``, the button of a card
+                # drawn while it ran) stops that turn first, a 确认更换 of a card drawn before it began waits for it.
+                busy = bool(lead_of(record)) and active_task(self.topics, ctx.state_dir, record["topic_id"])
+                force = busy and str((event.get("action_value") or {}).get("force") or "").lower() in ("1", "true")
+                outcome = ""
+                if busy:
                     env_like = SimpleNamespace(topics=self.topics, runtime=self.topics.runtime, state_dir=ctx.state_dir)
-                    target_label = str(choice.get("label") or f"{name} · {model or '默认模型'}")
                     plan = lead_harness.SwitchPlan(harness=name, model=model, effort=effort, work_mode=mode,
                                                    key=record["selected_model"], budget=record.get("selected_effort") or "",
-                                                   label=target_label)
-                    outcome, switched = lead_harness.force_switch(env_like, app, target, chat, plan, op_id=click, by="card")
-                    pending_forced = outcome == "pending"
+                                                   label=str(choice.get("label") or f"{name} · {model or '默认模型'}"))
+                    if force:
+                        outcome, switched = lead_harness.force_switch(env_like, app, target, chat, plan, op_id=click,
+                                                                      by="project")
+                    else:
+                        outcome, switched = lead_harness.defer_switch(env_like, target, chat, plan, op_id=click,
+                                                                      by="project")
                 else:
                     switched = switch_topic(self.topics, target, chat, record, name, model, effort, mode, place=place)
             except ValueError as exc:
@@ -533,17 +539,16 @@ class HarnessSwitch(CardActionQueue):
                     reason = reason.replace("请在最新的任务卡上重新打开换配置", "请在专项卡上重新点「换配置」")
                 self.refuse(ctx, path, record, app, target, chat, click, reason)
                 return
-            if pending_forced:
-                target_label = str(choice.get("label") or f"{name} · {model or '默认模型'}")
+            if busy and outcome != "switched":
+                words = lead_harness.busy_words(outcome, plan.label, force) + "。"
+                title = "已换配置" if outcome in ("model", "applied") else "已安排强制换配置" if force else "已安排换配置"
                 by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
-                pending_text = f"已请负责人停下当前轮与排队任务，停稳后将自动切换为 {target_label}。"
                 done = {**record, "status": "done"}
-                if not self.replace(ctx, path, record, done, notice_card(pending_text, "已安排强制换配置", by=by), "switch-done"):
+                if not self.replace(ctx, path, record, done, notice_card(words, title, by=by), "switch-done"):
                     self.save(path, {**done, "sequence": record["sequence"]})
-                    self.tell(app, target, chat, f"{pending_text}\n{by}" if by else pending_text,
-                              "done", click, bool(record.get("top_level")))
+                    self.tell(app, target, chat, f"{words}\n{by}" if by else words, "done", click, bool(record.get("top_level")))
                 return
-            if switched is not None and not force:
+            if switched is not None and not busy:  # A busy lead's choice is kept as the switch is made (lead_harness.py).
                 try:
                     model_usage.record(ctx.state_dir, chat, record["selected_model"], record.get("selected_effort") or "",
                                        mode, "switch", form=path.stem)
@@ -552,6 +557,8 @@ class HarnessSwitch(CardActionQueue):
             # A stopped turn's 换个模型: it goes on now, on the new binding; its card follows in the topic's thread.
             went_on = self.go_on(ctx, record, click) if switched is not None and record.get("go_on") else None
             text = done_text(record, choice, effort, mode, place, switched, went_on)
+            if force:
+                text += "\n负责人原来那一轮已停下，排着的任务也撤掉了。"
             by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
             done = {**record, "status": "done", **({"switched": {"from": switched[0], "to": switched[1]}} if switched else {})}
             if not self.replace(ctx, path, record, done, notice_card(text, "已换配置", by=by), "switch-done"):

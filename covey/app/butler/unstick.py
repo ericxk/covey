@@ -103,7 +103,11 @@ def check(ctx, job, facts, *, reply=None, log=None, now=None) -> bool:
     now = time.time() if now is None else now
     from covey.app.binding import pending_switch_of
     pending = pending_switch_of(ctx.state_dir, getattr(job, "topic_id", ""), now)
-    if pending is not None and pending.get("force"):
+    sent = (getattr(job, "timings", None) or {}).get("submitted", 0.0)  # Marked as it is queued (app/app.py record_job_state).
+    # 停止本轮并切换 stops the turns that were there when it was asked, and a wake-up queued as it was asked. A message the
+    # owner sent after it runs, and the switch waits for it: that turn is not one the owner asked to stop.
+    from covey.core import projects
+    if pending is not None and pending.get("force") and (float(sent) <= float(pending["at"]) or projects.woken(job)):
         if log is not None:
             log(f"force switch stopping turn job=#{job.job_id}")
         job.cancel_event.set()
@@ -115,7 +119,6 @@ def check(ctx, job, facts, *, reply=None, log=None, now=None) -> bool:
     waiting = waiting_behind(ctx.state_dir, job)
     if not waiting:
         # Autonomous lead wake-ups have no owner message queued behind them, yet can still hang on a stuck model request.
-        from covey.core import projects
         if not projects.woken(job) or quiet < float(LEAD_IDLE_HUNG_MINUTES * 60):
             return False
         job.hung_stop = {"quiet": int(quiet), "waiting": 0}

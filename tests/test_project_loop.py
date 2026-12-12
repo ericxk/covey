@@ -802,6 +802,43 @@ class LimitTest(Loop):
         self.loop.tick(NOW + 30)
         self.assertEqual(len(self.queued), 1)
 
+    def test_a_waiting_switch_holds_wake_ups_only_while_the_lead_is_busy_or_stopped_for_it(self):
+        """负责人有待切时：强制的（已请这一轮停下）或负责人还在忙，巡检不叫醒；不强制、负责人已空闲却还没换（在等用户答题），
+        照常叫醒，不让负责人干等到待切作废。"""
+        from covey.app.binding import PENDING_SWITCH
+        busy = {"on": False}
+        self.env.topics.runtime = SimpleNamespace(jobs=SimpleNamespace(in_topic=lambda topic, **_: busy["on"]))
+        self.autowake()
+        self.receipt()
+        for force, on, woken in ((True, False, 0), (False, True, 0), (False, False, 1)):
+            with self.subTest(force=force, busy=on):
+                self.queued.clear()
+                busy["on"] = on
+                write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude",
+                            project=projects.project_field(PID, projects.LEAD),
+                            **{PENDING_SWITCH: {"harness_id": "codex", "model": "m", "effort": "", "force": force, "at": NOW}})
+                self.loop.tick(NOW + 15)
+                self.assertEqual(len(self.queued), woken)
+
+    def test_failed_wake_ups_in_a_row_hold_the_lead_whatever_failed_them(self):
+        """连续失败不论失败码、做没做事都进退避阶梯：两轮都在传输上断了（做了事、用了 token），下一次唤醒等
+        DOWN_LADDER[0]；只认几种失败码时，这种失败每 10 秒就再叫醒一次。"""
+        for code in ("transport_error", "child_error", "timeout"):
+            with self.subTest(code=code):
+                self.setUp()
+                self.autowake()
+                self.receipt()
+                for n in (1, 2):
+                    key = projects.wake_id(PID, n)
+                    write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=n, message_id=key, status="failed",
+                              failure_code=code, tool_step_count=5, input_tokens=4000,
+                              timings={"execution_finished": NOW - 60 + n * 30})
+                self.update(wakes={"count": 2, "streak": 2, "last_at": NOW, "recent": [NOW]})
+                self.loop.tick(NOW + 30)
+                self.assertEqual(self.woken(), [])
+                self.loop.tick(NOW + 65)
+                self.assertEqual(len(self.queued), 1)
+
     def test_owner_stopping_a_waking_lead_holds_backoff_until_cooldown_or_model_switch(self):
         """Stopping a waking lead must not immediately bounce back 10 s later on leftover unread receipts; it preserves
         any prior stuck backoff streak, while a model switch or cooldown expiry wakes it cleanly."""
