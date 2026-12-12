@@ -38,11 +38,11 @@
 }
 
 @layer desktop {
-  /* 1024px 档分屏自动收成的 52px 图标轨（可手动展开，不影响 800px 单屏 68px 窄轨） */
+  /* 1024px 档分屏自动收成的 52px 图标轨（可手动展开，留足 44px 按钮加 1px 右边框空间） */
   .cv:not(.m) .side.a-side.mini.split-mini {
     width: 52px;
     min-width: 52px;
-    padding: 0 4px;
+    padding: 0 2px;
   }
 
   .cv:not(.m) .side.a-side.mini.split-mini .brand {
@@ -87,11 +87,11 @@
     height: 14px;
   }
 
-  /* 1. 极简通纸 12px 圆角主舞台（取消全局顶栏后顶部补 8px 外槽留白，单屏/多屏共享同一通纸容器） */
+  /* 1. 桌面贴边铺满主舞台（单屏/多屏共享同一无外边距、无外圆角舞台容器） */
   .cv:not(.m) .ws-body {
     flex-direction: row;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-2) var(--sp-2) 0;
+    gap: 0;
+    padding: 0;
   }
 
   .cv:not(.m) .ws-body.is-settings {
@@ -108,11 +108,11 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    margin: 0 var(--sp-2) var(--sp-2) 0;
-    border-radius: var(--r-sheet);
-    border: 1px solid var(--d-paper-line);
+    margin: 0;
+    border-radius: 0;
+    border: 0;
     background: var(--d-paper-bg);
-    box-shadow: var(--d-paper-shadow);
+    box-shadow: none;
     overflow: hidden;
   }
 

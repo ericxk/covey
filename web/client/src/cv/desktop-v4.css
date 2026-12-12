@@ -1,4 +1,4 @@
-/* 桌面端方案 A v2 外壳、纯净无框侧栏（GlideMenu）、工作标签栏、单层页头与唯一右侧双页签辅助栏。
+/* 桌面端方案 A v2 外壳、侧栏（GlideMenu）、工作标签栏、单层页头与右侧双页签辅助栏。
  * 全量声明 @layer ui / @layer desktop，零 .cv.cv 覆盖、零裸色值、字重仅用 400/500/600。 */
 
 @layer ui {
@@ -868,18 +868,18 @@
 }
 
 @layer desktop {
-  /* ---------------- 1. 桌面三层柔表面主壳 ---------------- */
+  /* ---------------- 1. 桌面贴边铺满主壳 ---------------- */
   .cv:not(.m) .app {
     background: var(--ui-page);
   }
 
   .cv:not(.m) .main {
     position: relative;
-    margin: 8px 8px 8px 0;
-    border-radius: 16px;
+    margin: 0;
+    border-radius: 0;
     overflow: hidden;
     background: var(--ui-canvas);
-    box-shadow: var(--ui-shadow-hairline);
+    box-shadow: none;
     container-type: inline-size;
     container-name: main;
   }
@@ -890,20 +890,23 @@
 
   .cv:not(.m) .st-rail {
     background: var(--ui-page);
-    border-right: 0;
+    border-right: 1px solid var(--ui-line);
   }
 
   .cv:not(.m) .st-main {
-    margin: 8px 8px 8px 0;
-    border-radius: 16px;
+    margin: 0;
+    border-radius: 0;
     background: var(--ui-surface);
-    box-shadow: var(--ui-shadow-card);
+    box-shadow: none;
   }
 
-  /* 唯一右侧辅助栏圆润独立浮起面板 */
+  /* 右侧停靠辅助栏与主区贴边平铺，左沿 1px 细线分隔 */
   .cv:not(.m) .gnr-rail.is-docked {
+    border: 0;
     border-left: 1px solid var(--ui-line);
+    border-radius: 0;
     background: var(--ui-canvas);
+    box-shadow: none;
   }
 
   /* 断网/同步条排在标签栏正下方 */
@@ -1548,13 +1551,13 @@
     }
   }
 
-  /* ---------------- 4. 方案 A v2 纯净无硬框侧栏 + GlideMenu ---------------- */
+  /* ---------------- 4. 方案 A v2 侧栏 + GlideMenu ---------------- */
   .cv:not(.m) .side {
     width: var(--pane-side, 264px);
     flex: none;
     height: 100%;
     background: var(--ui-page);
-    border-right: 0;
+    border-right: 1px solid var(--ui-line);
     box-shadow: none;
     display: flex;
     flex-direction: column;
@@ -2847,12 +2850,13 @@
     background: var(--ui-scrim);
   }
 
-  /* 窄桌面（768–1023px）点击展开侧栏时浮于遮罩之上可点（补回原 scheme1.css:1300） */
+  /* 窄桌面（768–1023px）点击展开侧栏时浮于遮罩之上可点（自身投影已含 1px 边线，去掉右边框避免双线） */
   .cv:not(.m).narrow .side.narrow-open {
     position: fixed;
     inset: 0 auto 0 0;
     width: 276px;
     z-index: 45;
+    border-right: 0;
     box-shadow: var(--ui-shadow-overlay);
   }
 

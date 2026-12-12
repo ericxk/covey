@@ -501,11 +501,11 @@
     color: var(--ui-ink);
   }
 
-  /* 右侧通纸正文：8px st-main 外边距 + 28px 上内边距 = 36px，与左侧返回按钮齐平；860px 宽解除额度表恒折行 */
+  /* 右侧通纸正文：st-main 贴边铺满后直接给 36px 上内边距，与左侧返回按钮齐平；860px 宽解除额度表恒折行 */
   .cv:not(.m) .st-in,
   .cv:not(.m) .st-in.st-flat {
     max-width: 860px;
-    padding: calc(var(--sa-t) + 28px) var(--sp-8) 72px;
+    padding: calc(var(--sa-t) + 36px) var(--sp-8) 72px;
   }
 
   .cv:not(.m) .st-selc .st-sel,
@@ -544,7 +544,7 @@
 
     .cv:not(.m) .st-in,
     .cv:not(.m) .st-in.st-flat {
-      padding: calc(var(--sa-t) + 24px) var(--sp-5) 56px;
+      padding: calc(var(--sa-t) + 36px) var(--sp-5) 56px;
     }
 
     .cv:not(.m) .ws-two {

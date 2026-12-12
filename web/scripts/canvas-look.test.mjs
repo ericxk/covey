@@ -82,12 +82,12 @@ test('句子和标题里的数字用比例数字，表格和代码里的仍等�
   assert.equal(at(css, '.cv .mdans .prose :is(table, pre, code)')['font-variant-numeric'], 'tabular-nums');
 });
 
-test('电脑上无硬竖框侧栏与中性方案 A v2 托盘底色；手机不画圆角画布', () => {
+test('电脑端主区与设置主区上右下贴边铺满、侧栏保留 1px 细分割线；手机不画圆角画布', () => {
   const css = rules('desktop-v4.css');
   const tokens = rules('tokens.css');
   assert.equal(at(tokens, '.cv.light')['--ui-page'], '#FAFAFB', '浅色外衬与侧栏为极简白');
   assert.equal(at(tokens, '.cv.light')['--ui-canvas'], '#F3F4F6', '浅色工作区托盘为柔灰');
-  assert.equal(at(tokens, '.cv.light')['--ui-surface'], '#FFFFFF', '浅色浮卡为纯白');
+  assert.equal(at(tokens, '.cv.light')['--ui-surface'], '#FFFFFF', '浅色表面为纯白');
   assert.deepEqual(
     [at(tokens, '.cv')['--ui-page'], at(tokens, '.cv')['--ui-canvas'], at(tokens, '.cv')['--ui-surface']],
     ['#17181A', '#1B1C1F', '#232428'],
@@ -95,7 +95,21 @@ test('电脑上无硬竖框侧栏与中性方案 A v2 托盘底色；手机不�
   );
   assert.equal(at(css, '.cv:not(.m) .app').background, 'var(--ui-page)', '外槽就是侧栏底色');
   const side = at(css, '.cv:not(.m) .side');
-  assert.equal(side['border-right'], '0', '方案 A v2 无硬竖框侧栏');
+  assert.equal(side['border-right'], '1px solid var(--ui-line)', '桌面侧栏与主区由 1px 细分割线隔开');
+  assert.equal(at(css, '.cv:not(.m).narrow .side.narrow-open')['border-right'], '0', '窄桌面浮层展开侧栏不与投影叠双线');
+  const main = at(css, '.cv:not(.m) .main');
+  assert.equal(main.margin, '0', '桌面主区去掉外边距贴边铺满');
+  assert.equal(main['border-radius'], '0', '桌面主区去掉外圆角');
+  assert.equal(main['box-shadow'], 'none', '桌面主区去掉浮卡外阴影');
+  assert.equal(at(css, '.cv:not(.m) .st-rail')['border-right'], '1px solid var(--ui-line)', '设置左栏与设置主区由 1px 细分割线隔开');
+  const stMain = at(css, '.cv:not(.m) .st-main');
+  assert.equal(stMain.margin, '0', '设置主区去掉外边距贴边铺满');
+  assert.equal(stMain['border-radius'], '0', '设置主区去掉外圆角');
+  assert.equal(stMain['box-shadow'], 'none', '设置主区去掉浮卡外阴影');
+  const dockedRail = at(css, '.cv:not(.m) .gnr-rail.is-docked');
+  assert.equal(dockedRail['border-left'], '1px solid var(--ui-line)', '停靠笔记栏左沿 1px 细分割线');
+  assert.equal(dockedRail['border-radius'], '0', '停靠笔记栏贴边铺满无圆角');
+  assert.equal(dockedRail['box-shadow'], 'none', '停靠笔记栏无外浮卡阴影');
   assert.ok(!css.some((r) => r.selectors.some((s) => /\.cv\.m\b/u.test(s) && /\.main\b/u.test(s)) && r.decls['border-radius']), '手机不画圆角画布');
 });
 

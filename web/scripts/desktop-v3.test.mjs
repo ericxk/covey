@@ -331,7 +331,11 @@ test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬
   assert.match(ccss, /\.d-comp-dock \.composer:focus-within\s*\{[^}]*box-shadow:\s*var\(--ui-shadow-raised\)/u, '聚焦输入卡须带清晰抬升阴影');
 
   const spcss = read('cv/split-pane.css').replace(/\/\*[\s\S]*?\*\//gu, '');
-  assert.match(spcss, /\.sp-stage\s*\{[^}]*border-radius:\s*var\(--r-sheet\)[^}]*background:\s*var\(--d-paper-bg\)/u, '主舞台须收拢为 12px 圆角大通纸');
+  assert.match(spcss, /\.cv:not\(\.m\)\s+\.ws-body\s*\{[^}]*gap:\s*0;[^}]*padding:\s*0;/u, '桌面主内容容器须零内边距零间隙以防内圈灰缝回潮');
+  assert.match(spcss, /\.sp-stage\s*\{[^}]*margin:\s*0;[^}]*border-radius:\s*0;[^}]*border:\s*0;[^}]*background:\s*var\(--d-paper-bg\);[^}]*box-shadow:\s*none;/u, '桌面主舞台须贴边铺满且无外圆角与外浮卡阴影');
+  assert.match(dcss, /\.cv:not\(\.m\)\s+\.main\s*\{[^}]*margin:\s*0;[^}]*border-radius:\s*0;[^}]*box-shadow:\s*none;/u, '桌面主区须上右下贴边铺满');
+  assert.match(dcss, /\.cv:not\(\.m\)\s+\.st-main\s*\{[^}]*margin:\s*0;[^}]*border-radius:\s*0;[^}]*background:\s*var\(--ui-surface\);[^}]*box-shadow:\s*none;/u, '桌面设置主区须上右下贴边铺满');
+  assert.match(dcss, /\.cv:not\(\.m\)\s+\.st-rail\s*\{[^}]*border-right:\s*1px solid var\(--ui-line\);/u, '设置左栏与设置主区须保留 1px 细分割线');
 
   const convcss = read('cv/conversation-c.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.match(convcss, /\.cv:not\(\.m\)\s+\.conv\.conv-room\s+\.feed\s+\.msg\s*\{[^}]*background:\s*transparent/u, '桌面房间消息流须采用去外框极简通纸排版');
