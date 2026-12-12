@@ -1,10 +1,12 @@
-/** 设置页「模型」页签（方案 A）：名副其实只管各角色默认模型与辅助模型运行状态；通知、代答、授权与扩展各归其位。 */
-import React from 'react';
+/** 设置页「模型」页签（两分区渐进收拢）：上区「默认模型」（新话题、管家和负责人、辅助模型 + 轻状态胶囊），下区「受限自动备用」（管家备用 + 普通话题自动备用）。 */
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ChevronDown } from 'lucide-react';
 import type { SettingsConfigPage, SettingsExtensionSection, SettingsMainPage, SettingsRow } from '@shared/api.interface';
+import { Collapsible, CollapsiblePanel } from '@/components/ui/collapsible';
 import { useTick } from '../ui';
 import { Note, type Ops } from '../settingsOps';
-import { recentLines, type RecentLine } from '../assistRecent';
+import { assistHealthSummary, recentLines, type RecentLine } from '../assistRecent';
 import { formatModelSentence } from '../modelName';
 import { whenLine } from '../settingsSearch';
 import {
@@ -25,14 +27,14 @@ import {
 import { ModelPicker } from './ModelPicker';
 import { ExtensionCard } from './ExtensionCard';
 import { BackupActiveBanner } from '../SchedulerBackupBar';
-import { WorkerFailoverCard } from './WorkerFailoverCard';
+import { WorkerFailoverCard, WorkerFailoverInfoPopover } from './WorkerFailoverCard';
 
 /** 辅助模型最近一次：分流、整理专项、自动记记忆各一行，结果、耗时、时间；用了谁放在提示里 */
 const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
   lines.length ? (
     <div className="st-runs" role="table" aria-label="辅助模型最近一次">
       {lines.map((x: RecentLine) => (
-        <div key={x.key} className={`st-run ${x.tone}`} role="row">
+        <div key={x.key} className={`st-run ${x.tone}`} role="row" title={x.who !== '—' ? x.who : undefined}>
           <span className="st-run-f" role="cell">{x.feature}</span>
           <span className={`st-run-o ${x.tone}`} role="cell">{x.result}</span>
           <span className="st-run-t" role="cell">{x.took}</span>
@@ -81,60 +83,127 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
   const backupEff: string = whenLine(p.backup?.rows ?? []);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
   const assistWords: string = p.assist ? formatModelSentence(assistNow(p.assist)) : '';
+
+  const assistLines: RecentLine[] = useMemo(
+    () => (p.assist ? recentLines(p.assist.recent, now) : []),
+    [p.assist, now],
+  );
+  const assistHealth = useMemo(
+    () => assistHealthSummary(assistLines, p.assist?.recent, now),
+    [assistLines, p.assist?.recent, now],
+  );
+
+  // 全正常时默认折叠为行内 1 行轻状态胶囊；出现 warn / bad 时自动展开，用户手动点击后尊重本次开关
+  const [assistManualOpen, setAssistManualOpen] = useState<boolean | null>(null);
+  const prevAssistAbnormal = useRef<boolean>(assistHealth.abnormal);
+  useEffect(() => {
+    if (prevAssistAbnormal.current !== assistHealth.abnormal) {
+      setAssistManualOpen(null);
+      prevAssistAbnormal.current = assistHealth.abnormal;
+    }
+  }, [assistHealth.abnormal]);
+  const assistOpen: boolean = assistHealth.hasLines && (assistManualOpen ?? assistHealth.abnormal);
+
   const isProxyExt = (s: SettingsExtensionSection): boolean =>
     s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && !!hasProxy);
   const configExts: SettingsExtensionSection[] = (p.extensions ?? []).filter((s: SettingsExtensionSection) => !isProxyExt(s));
   const hasProxyExts: boolean = (p.extensions ?? []).some(isProxyExt);
+  const hasBackup: boolean = Boolean(p.backup && p.backup.rows.length > 0);
+  const hasFailoverSec: boolean = hasBackup || Boolean(p.worker_failover);
 
   return (
     <>
-      <div className="st-list st-card">
-        <Item label={p.topic.title} hint={p.topic.note} desc="自己开或管家开的话题都用这套">
-          <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} next={modelRowsOf(p.next?.topic)} />
-        </Item>
-        {p.more.map((r: SettingsRow) => (
-          <LineView key={r.key} row={r} ops={ops} hint={p.more_note} desc="主模型派出去搜代码和查资料的子 Agent" />
-        ))}
-        <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
-        {p.backup && p.backup.rows.length ? (
-          <>
-            <Item
-              label={p.backup.title}
-              hint={p.backup.note}
-              desc="仅管家与专项负责人撞限流或额度见底时自动切用，普通话题不变"
-            >
-              <ModelPicker
-                title="备用调度模型"
-                rows={p.backup.rows}
-                layout={BACKUP_LAYOUT}
-                ops={ops}
-                eff={backupEff}
-                next={p.next?.backup}
-              />
-            </Item>
-            {p.backup.status?.active ? (
-              <BackupActiveBanner status={p.backup.status} ops={ops} now={now} />
+      <section className="st-sec" data-testid="settings-model-defaults">
+        <div className="st-sec-head">
+          <h3 className="st-h">默认模型</h3>
+        </div>
+        <div className="st-list st-card">
+          <Item label={p.topic.title} hint={p.topic.note} desc="自己开或管家开的话题都用这套">
+            <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} next={modelRowsOf(p.next?.topic)} />
+          </Item>
+          {p.more.map((r: SettingsRow) => (
+            <LineView key={r.key} row={r} ops={ops} hint={p.more_note} desc="主模型派出去搜代码和查资料的子 Agent" />
+          ))}
+          <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
+          {p.assist ? (
+            <>
+              <Item
+                label={p.assist.title}
+                hint={p.assist.note}
+                desc={ASSIST_FOR}
+                extra={
+                  <>
+                    {assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}
+                    {assistHealth.hasLines ? (
+                      <button
+                        type="button"
+                        className={`assist-health-btn ui-hit ${assistHealth.tone}`}
+                        aria-expanded={assistOpen}
+                        data-testid="assist-health-toggle"
+                        onClick={() => setAssistManualOpen(!assistOpen)}
+                      >
+                        <i className="dot" aria-hidden="true" />
+                        <span className="assist-health-lbl">{assistHealth.label}</span>
+                        <ChevronDown className="assist-health-chev" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <div className="st-item-d" data-testid="assist-health-empty">{assistHealth.label}</div>
+                    )}
+                  </>
+                }
+              >
+                <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} next={p.next?.assist} />
+              </Item>
+              <Collapsible open={assistOpen}>
+                <CollapsiblePanel className="st-runs-panel" data-testid="assist-runs-panel">
+                  <RecentRuns lines={assistLines} />
+                </CollapsiblePanel>
+              </Collapsible>
+            </>
+          ) : null}
+        </div>
+      </section>
+
+      {hasFailoverSec ? (
+        <section className="st-sec" data-testid="settings-model-failover">
+          <div className="st-sec-head">
+            <h3 className="st-h">受限自动备用</h3>
+            {p.worker_failover ? <WorkerFailoverInfoPopover /> : null}
+          </div>
+          <div className="st-list st-card">
+            {hasBackup && p.backup ? (
+              <>
+                <Item
+                  label="管家与负责人备用"
+                  hint={p.backup.note}
+                  desc="撞限流或额度见底时自动切用"
+                >
+                  <ModelPicker
+                    title="管家与负责人备用模型"
+                    rows={p.backup.rows}
+                    layout={BACKUP_LAYOUT}
+                    ops={ops}
+                    eff={backupEff}
+                    next={p.next?.backup}
+                  />
+                </Item>
+                {p.backup.status?.active ? (
+                  <BackupActiveBanner status={p.backup.status} ops={ops} now={now} />
+                ) : null}
+              </>
             ) : null}
-          </>
-        ) : null}
-        {p.assist ? (
-          <>
-            <Item label={p.assist.title} hint={p.assist.note} desc={ASSIST_FOR}
-              extra={assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}>
-              <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} next={p.next?.assist} />
-            </Item>
-            <RecentRuns lines={recentLines(p.assist.recent, now)} />
-          </>
-        ) : null}
-      </div>
-      {p.worker_failover ? (
-        <WorkerFailoverCard
-          wf={p.worker_failover}
-          catalog={p.model_catalog ?? []}
-          ops={ops}
-          now={now}
-        />
+            {p.worker_failover ? (
+              <WorkerFailoverCard
+                wf={p.worker_failover}
+                catalog={p.model_catalog ?? []}
+                ops={ops}
+                now={now}
+              />
+            ) : null}
+          </div>
+        </section>
       ) : null}
+
       {configExts.map((s: SettingsExtensionSection) => <ExtensionCard key={s.key} s={s} ops={ops} />)}
       {hasProxy || hasProxyExts ? (
         <p className="st-note">

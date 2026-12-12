@@ -160,7 +160,7 @@ export function searchGroups(
         'backup',
         cfg.backup.title,
         'backup',
-        [cfg.backup.note ?? '', '备用 调度 限流 额度 自动切换 切回原主模型', cfg.backup.status?.active ? `${cfg.backup.status.backup_label} ${cfg.backup.status.primary_label}` : ''].join(' '),
+        [cfg.backup.note ?? '', '受限自动备用 管家与负责人备用 备用 调度 限流 额度 自动切换 切回原主模型', cfg.backup.status?.active ? `${cfg.backup.status.backup_label} ${cfg.backup.status.primary_label}` : ''].join(' '),
         rows(cfg.backup.rows),
       );
     }
@@ -179,12 +179,12 @@ export function searchGroups(
         id: 'config:worker_failover',
         tab: 'config',
         tabLabel: cfgLabel,
-        title: wf.title || '干活话题备用池',
+        title: wf.title || '普通话题自动备用',
         look: 'links',
         go: '去模型',
         note: [
           wf.note ?? '',
-          '干活话题备用池 备用池 自动换用备用模型 备用规则 限流 额度 上游出错 切回原模型 冷却 安全拒答',
+          '受限自动备用 普通话题自动备用 干活话题备用池 备用池 自动换用备用模型 备用规则 规则说明 限流 额度 上游出错 切回原模型 冷却 暂时不会被切过去 安全拒答',
           ruleWords,
           restingWords,
         ].join(' '),
@@ -192,18 +192,28 @@ export function searchGroups(
           {
             kind: 'link',
             key: 'wf:pool',
-            label: wf.title || '干活话题备用池',
-            value: `${wf.enabled ? '已开启' : '已关闭'} · ${wfRules.length}/${wfMax} 条规则`,
+            label: '普通话题自动备用',
+            value: wf.enabled
+              ? `已开启 · ${wfRules.length}/${wfMax} 条规则`
+              : wfRules.length > 0
+                ? `已关闭 · 已存 ${wfRules.length} 条规则，开启后生效`
+                : '已关闭 · 受限时按规则自动换用备用模型',
             to: '/settings/config#worker-failover',
-            hay: norm(['干活话题备用池 备用池 备用规则 自动换用备用模型 冷却 限流 额度 上游出错 切回原模型', wf.note ?? '', ruleWords, restingWords].join(' ')),
+            hay: norm([
+              '受限自动备用 普通话题自动备用 干活话题备用池 备用池 备用规则 规则说明 自动换用备用模型 冷却 暂时不会被切过去 限流 额度 上游出错 切回原模型',
+              wf.title || '',
+              wf.note ?? '',
+              ruleWords,
+              restingWords,
+            ].join(' ')),
           },
           {
             kind: 'link',
             key: 'wf:refusal',
-            label: '遇到安全拒答自动交接',
-            value: wf.on_refusal ? '已开启' : '仅在停住卡提供「用备用模型接着做」按钮',
+            label: '安全拒答时自动交接',
+            value: wf.on_refusal ? '已开启' : '关闭时在停住卡提供手动切换按钮',
             to: '/settings/config#worker-failover',
-            hay: norm('安全拒答 拒答 自动交接 用备用模型接着做 policy refusal'),
+            hay: norm('安全拒答 拒答 安全拒答时自动交接 遇到安全拒答自动交接 自动交接 用备用模型接着做 policy refusal'),
           },
         ],
       });

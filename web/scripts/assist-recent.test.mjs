@@ -46,3 +46,56 @@ test('只列分流、整理专项、自动记记忆三行（T898）：旧版 Cov
   assert.equal(lines[1].took, '5.2 秒');
   assert.deepEqual(A.SHOWN, ['track', 'tidy', 'learn']);
 });
+
+test('辅助模型行内轻状态摘要：全正常折成 1 行（取最近时间）、全未调用不展开、存在 warn/bad 自动展开且 bad 优先', () => {
+  assert.deepEqual(A.assistHealthSummary([]), {
+    hasLines: false,
+    abnormal: false,
+    tone: 'off',
+    label: '还没调过模型',
+  });
+
+  const okRows = [
+    R({ feature: 'track', label: '分流', at: NOW - 3600 }),
+    R({ feature: 'tidy', label: '整理专项', at: NOW - 10800 }),
+    R({ feature: 'learn', label: '自动记记忆', at: NOW - 46800 }),
+  ];
+  const okSum = A.assistHealthSummary(A.recentLines(okRows, NOW), okRows, NOW);
+  assert.deepEqual(okSum, {
+    hasLines: true,
+    abnormal: false,
+    tone: 'ok',
+    label: '3 项运行正常 · 最近 1 小时前',
+  });
+
+  const mixedOffRows = [
+    R({ feature: 'track', label: '分流', at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'none', words: '不用模型', at: NOW - 600 }),
+  ];
+  const mixedOffSum = A.assistHealthSummary(A.recentLines(mixedOffRows, NOW), mixedOffRows, NOW);
+  assert.equal(mixedOffSum.abnormal, false);
+  assert.equal(mixedOffSum.tone, 'ok');
+  assert.equal(mixedOffSum.label, '1 项运行正常 · 1 项未调用 · 最近 3 分钟前');
+
+  const warnRows = [
+    R({ feature: 'track', label: '分流', ok: false, code: 'timeout', words: '超时了', ms: 30000, at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', at: NOW - 10800 }),
+    R({ feature: 'learn', label: '自动记记忆', at: NOW - 46800 }),
+  ];
+  const warnSum = A.assistHealthSummary(A.recentLines(warnRows, NOW), warnRows, NOW);
+  assert.deepEqual(warnSum, {
+    hasLines: true,
+    abnormal: true,
+    tone: 'warn',
+    label: '分流超时，按新开处理 · 3 分钟前',
+  });
+
+  const badAndWarnRows = [
+    R({ feature: 'track', label: '分流', ok: false, code: 'timeout', words: '超时了', ms: 30000, at: NOW - 180 }),
+    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'authentication_error', words: '登录失效', ms: 900, at: NOW - 120 }),
+  ];
+  const badSum = A.assistHealthSummary(A.recentLines(badAndWarnRows, NOW), badAndWarnRows, NOW);
+  assert.equal(badSum.abnormal, true);
+  assert.equal(badSum.tone, 'bad');
+  assert.equal(badSum.label, '整理专项出错：登录失效 等 2 项异常');
+});

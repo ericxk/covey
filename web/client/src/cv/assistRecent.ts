@@ -1,5 +1,5 @@
-/** 设置页「模型」里「辅助模型」下面常开的最近一次（T884；T1001 起常开）：分流、整理专项、记忆自己长各一行，
- * 成没成（连原因和后果一起说）、耗时、什么时候，用了谁放在悬停提示里。纯函数（npm run test:assist） */
+/** 设置页「模型」里「辅助模型」的最近一次运行记录与行内轻状态摘要：分流、整理专项、自动记记忆各一行，
+ * 全正常时折成行内 1 行胶囊，出现 warn/bad 时自动展开明细。纯函数（npm run test:assist） */
 import type { SettingsAssistRecent } from '@shared/api.interface';
 import { ago } from './topicText';
 
@@ -76,4 +76,78 @@ export function recentLines(rows: readonly SettingsAssistRecent[] | undefined, n
     if (!had || r.at > had.at) latest.set(key, { ...r, feature: key, label: LABEL[key] ?? r.label });
   }
   return SHOWN.filter((key: string) => latest.has(key)).map((key: string) => recentLine(latest.get(key) as SettingsAssistRecent, now));
+}
+
+export interface AssistHealthSummary {
+  hasLines: boolean;
+  /** 存在超时/限流（warn）或明确出错（bad）项，默认应展开 3 行明细 */
+  abnormal: boolean;
+  tone: RecentTone;
+  label: string;
+}
+
+/** 汇总辅助模型最近运行状态：全正常时收成 1 行轻状态胶囊文案，存在 warn/bad 项时标明异常并自动展开 */
+export function assistHealthSummary(
+  lines: readonly RecentLine[],
+  rows?: readonly SettingsAssistRecent[],
+  now?: number,
+): AssistHealthSummary {
+  if (!lines.length) {
+    return { hasLines: false, abnormal: false, tone: 'off', label: '还没调过模型' };
+  }
+
+  const bads: RecentLine[] = lines.filter((x: RecentLine) => x.tone === 'bad');
+  const warns: RecentLine[] = lines.filter((x: RecentLine) => x.tone === 'warn');
+  const problems: RecentLine[] = [...bads, ...warns];
+  if (problems.length > 0) {
+    const first: RecentLine = problems[0];
+    const tone: RecentTone = bads.length > 0 ? 'bad' : 'warn';
+    const tail: string = problems.length > 1
+      ? ` 等 ${problems.length} 项异常`
+      : first.when && first.when !== '—'
+        ? ` · ${first.when}`
+        : '';
+    return {
+      hasLines: true,
+      abnormal: true,
+      tone,
+      label: `${first.feature}${first.result}${tail}`,
+    };
+  }
+
+  const okCount: number = lines.filter((x: RecentLine) => x.tone === 'ok').length;
+  const offCount: number = lines.length - okCount;
+  if (okCount === 0) {
+    return {
+      hasLines: true,
+      abnormal: false,
+      tone: 'off',
+      label: lines.length === 1 ? `${lines[0].feature}未调用` : `${lines.length} 项未调用`,
+    };
+  }
+
+  let latestWhen = '';
+  if (rows && rows.length > 0 && typeof now === 'number') {
+    let maxAt = 0;
+    for (const r of rows) {
+      const key: string = ROW_OF[r.feature] ?? r.feature;
+      if (!SHOWN.includes(key)) continue;
+      if (r.at > maxAt) maxAt = r.at;
+    }
+    if (maxAt > 0) latestWhen = ago(maxAt, now);
+  }
+  if (!latestWhen) {
+    const fallback: RecentLine | undefined = lines.find((x: RecentLine) => x.when && x.when !== '—');
+    latestWhen = fallback ? fallback.when.replace(/\s*·\s*手动$/u, '') : '';
+  }
+
+  const parts: string[] = [`${okCount} 项运行正常`];
+  if (offCount > 0) parts.push(`${offCount} 项未调用`);
+  if (latestWhen) parts.push(`最近 ${latestWhen}`);
+  return {
+    hasLines: true,
+    abnormal: false,
+    tone: 'ok',
+    label: parts.join(' · '),
+  };
 }

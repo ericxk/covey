@@ -53,6 +53,9 @@
   .cv .st-ph{margin:0 0 var(--sp-5);font-size:var(--fs-lg);font-weight:var(--fw-semibold);line-height:var(--lh-title);letter-spacing:-0.01em;color:var(--ui-ink)}
   .cv .st-h{margin:var(--sp-6) 0 var(--sp-2);font-size:var(--fs-xs);font-weight:var(--fw-semibold);line-height:var(--lh-note);color:var(--ui-ink-3);letter-spacing:0.01em}
   .cv .st-sec:first-child>.st-h{margin-top:0}
+  .cv .st-sec-head{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);margin:var(--sp-6) 0 var(--sp-2)}
+  .cv .st-sec:first-of-type>.st-sec-head{margin-top:0}
+  .cv .st-sec-head>.st-h{margin:0}
   .cv .st-h4{font-size:13px;font-weight:600;color:var(--ui-ink-2);margin:16px 0 8px}
   .cv .st-lead{margin:-4px 0 var(--sp-2);font-size:var(--fs-xs);line-height:1.55;color:var(--ui-ink-3)}
   .cv .st-note{margin:var(--sp-3) 0 0;font-size:var(--fs-xs);line-height:1.6;color:var(--ui-ink-3)}
@@ -256,8 +259,23 @@
   .cv .st-prune .st-why{padding-top:0}
   .cv .st-free{margin-top:4px}
 
-  /* 辅助模型最近运行微条 */
+  /* 辅助模型行内轻状态胶囊与可展开运行微条 */
   .cv .st-now{color:var(--ui-ink-2)}
+  .cv .assist-health-btn{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:24px;margin-top:6px;padding:2px var(--sp-2) 2px 6px;border:0;border-radius:var(--ui-r-pill);background:var(--ui-inset);color:var(--ui-ink-2);font-size:var(--fs-xs);line-height:1.4;text-align:left;cursor:pointer;transition:background-color var(--ui-dur-color),color var(--ui-dur-color)}
+  .cv .assist-health-btn:hover{background:var(--ui-hover-2);color:var(--ui-ink)}
+  .cv .assist-health-btn:focus-visible{outline:2px solid var(--ui-ring);outline-offset:2px}
+  .cv .assist-health-btn.warn{background:var(--ui-warn-tint);color:var(--ui-warn-ink)}
+  .cv .assist-health-btn.warn:hover{background:color-mix(in srgb,var(--ui-warn) 22%,var(--ui-surface));color:var(--ui-warn-ink)}
+  .cv .assist-health-btn.bad{background:var(--ui-err-tint);color:var(--ui-err-ink)}
+  .cv .assist-health-btn.bad:hover{background:color-mix(in srgb,var(--ui-err) 22%,var(--ui-surface));color:var(--ui-err-ink)}
+  .cv .assist-health-btn .dot{width:6px;height:6px;border-radius:50%;background:var(--ui-ok);flex:none}
+  .cv .assist-health-btn.warn .dot{background:var(--ui-warn)}
+  .cv .assist-health-btn.bad .dot{background:var(--ui-err)}
+  .cv .assist-health-btn.off .dot{background:var(--ui-ink-3)}
+  .cv .assist-health-lbl{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cv .assist-health-chev{width:12px;height:12px;flex:none;color:currentColor;opacity:.7;transition:transform 180ms var(--ui-ease)}
+  .cv .assist-health-btn[aria-expanded="true"] .assist-health-chev{transform:rotate(180deg)}
+  .cv .st-runs-panel{margin:0}
   .cv .st-runs{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px var(--sp-4);align-items:baseline;margin:0 0 var(--sp-3);padding:var(--sp-2) var(--sp-3);border-radius:var(--ui-r-ctl);background:var(--ui-inset);font-size:12px;line-height:1.5}
   .cv .st-run{display:contents}
   .cv .st-run>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -320,9 +338,13 @@
   .cv.m .st-seg{height:auto;min-height:36px}
   .cv.m .st-pick{height:auto;min-height:var(--hit);flex-wrap:wrap;row-gap:2px;padding:8px 28px 8px 12px;text-align:left;white-space:normal}
   .cv.m .st-pick b,.cv.m .st-pick-r{overflow:visible}
+  .cv.m .assist-health-btn{min-height:36px;padding:6px 10px 6px 8px}
+  .cv.m .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
 
   /* 手机端（<768px）：保持 16px 输入框防缩放，所有触控热区 ≥44px */
   @media (max-width:767px){
+    .cv .assist-health-btn{min-height:36px;padding:6px 10px 6px 8px}
+    .cv .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
     .cv .st-in,.cv .st-in.st-flat{padding:var(--sp-3) var(--sp-4) 96px}
     .cv .st-r{grid-template-columns:1fr;gap:4px}
     .cv .st-l{padding-top:0;font-size:12px;color:var(--ui-ink-3)}

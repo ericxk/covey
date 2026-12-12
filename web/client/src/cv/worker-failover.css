@@ -92,17 +92,85 @@
     color: var(--ui-ink-2);
   }
 
-  /* ---------- 设置 → 模型页「干活话题备用池」区块 ---------- */
+  /* ---------- 设置 → 模型页「受限自动备用」普通话题区与规则说明 Popover ---------- */
   .cv .wf-sec {
-    margin-top: var(--sp-6);
+    scroll-margin-top: var(--sp-4);
   }
 
-  .cv .wf-rules-block {
-    padding: var(--sp-4) 0;
-    border-top: 1px solid var(--ui-line);
+  .cv .wf-info-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 24px;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--ui-r-pill);
+    background: transparent;
+    color: var(--ui-ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color var(--ui-dur-color), color var(--ui-dur-color);
+  }
+
+  .cv .wf-info-btn:hover,
+  .cv .wf-info-btn[data-popup-open],
+  .cv .wf-info-btn[aria-expanded="true"] {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .wf-info-btn:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 2px;
+  }
+
+  .cv .wf-info-btn svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .cv .wf-info-pop {
+    width: 320px;
+    max-width: calc(100vw - 32px);
+    padding: var(--sp-3) var(--sp-4);
+    border: 1px solid var(--ui-line-strong);
+    font-size: var(--fs-xs);
+    line-height: 1.55;
+  }
+
+  .cv .wf-info-list {
+    margin: 0;
+    padding-left: var(--sp-4);
+    list-style: disc;
+    color: var(--ui-ink-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .cv .wf-fold-panel {
+    margin: 0;
+  }
+
+  .cv .wf-sub-fold {
+    margin: 2px 0 var(--sp-4) var(--sp-1);
+    padding: var(--sp-3) 0 var(--sp-1) var(--sp-4);
+    border-left: 2px solid var(--ui-line-strong);
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
+  }
+
+  .cv .wf-sub-switch {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding-top: 10px;
+    border-top: 1px solid var(--ui-line);
   }
 
   .cv .wf-rules-head {
@@ -141,12 +209,12 @@
   }
 
   .cv .wf-empty {
-    padding: var(--sp-3);
+    padding: 10px var(--sp-3);
     border-radius: var(--ui-r-ctl);
     background: var(--ui-inset);
     font-size: var(--fs-xs);
     line-height: var(--lh-note);
-    color: var(--ui-ink-2);
+    color: var(--ui-ink-3);
   }
 
   .cv .wf-rule-list {
@@ -215,6 +283,11 @@
     align-items: center;
     gap: var(--sp-1);
     flex: none;
+  }
+
+  .cv .wf-del-btn:hover:not(:disabled) {
+    background: var(--ui-err-tint);
+    color: var(--ui-err-ink);
   }
 
   /* 内联规则编辑器（使用方案 A v2 凹槽底，不套双层阴影卡片） */
@@ -387,8 +460,33 @@
     margin: 0 var(--sp-1);
   }
 
-  .cv.m .wf-rules-block {
-    padding: var(--sp-3) 0;
+  .cv.m .wf-info-btn {
+    min-height: var(--hit);
+    padding: 0 10px;
+  }
+
+  .cv.m .wf-sub-fold {
+    margin-left: 2px;
+    padding-left: var(--sp-3);
+  }
+
+  .cv.m .wf-add-btn,
+  .cv.m .wf-act-btn,
+  .cv.m .wf-select-trigger {
+    min-height: var(--hit);
+  }
+
+  @media (max-width: 767px) {
+    .cv .wf-info-btn {
+      min-height: var(--hit);
+      padding: 0 10px;
+    }
+
+    .cv .wf-add-btn,
+    .cv .wf-act-btn,
+    .cv .wf-select-trigger {
+      min-height: var(--hit);
+    }
   }
 
   .cv.m .wf-rules-head {

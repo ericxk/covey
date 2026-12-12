@@ -92,14 +92,38 @@ function formatRouteSegment(segment: string): string {
   return `${niceBody}${suffix}`;
 }
 
-/** 格式化含 " · " 的整句模型名，保留每段里的供应商路由前缀（不走会剥掉 "/" 的 formatModelSentence） */
+/** 去掉与当前 Harness 重复的「自带」供应商前缀（如 Claude Code 下的「Claude 自带」→「自带」） */
+export function shortProviderLabel(providerLabel: string, harnessLabel: string, harnessId = ''): string {
+  const prov: string = providerLabel.trim();
+  if (!prov) return '';
+  const hLabel: string = harnessLabel.trim();
+  const hFirst: string = hLabel.split(/\s+/u)[0] ?? '';
+  const candidates: string[] = [hLabel, hFirst, harnessId.trim()]
+    .filter((s: string) => s.length > 0)
+    .sort((a: string, b: string) => b.length - a.length);
+  const provLow: string = prov.toLowerCase();
+  for (const prefix of candidates) {
+    const prefLow: string = prefix.toLowerCase();
+    if (!provLow.startsWith(prefLow)) continue;
+    const rest: string = prov.slice(prefix.length).replace(/^[\s·/-]+/u, '').trim();
+    if (rest === '自带') return '自带';
+  }
+  return prov;
+}
+
+/** 格式化含 " · " 的整句模型名，保留每段里的供应商路由前缀并去掉与 Harness 重复的「自带」前缀 */
 export function formatRouteText(raw: string | null | undefined): string {
   const s: string = String(raw ?? '').trim();
   if (!s) return '';
   if (!s.includes('·')) return formatRouteSegment(s);
-  return s
-    .split(/\s*·\s*/u)
-    .map((part: string, idx: number) => (idx === 0 ? part.trim() : formatRouteSegment(part)))
+  const parts: string[] = s.split(/\s*·\s*/u).map((part: string) => part.trim()).filter(Boolean);
+  const head: string = parts[0] ?? '';
+  return parts
+    .map((part: string, idx: number) => {
+      if (idx === 0) return part;
+      const clean: string = idx === 1 ? shortProviderLabel(part, head) : part;
+      return formatRouteSegment(clean);
+    })
     .filter(Boolean)
     .join(' · ');
 }
@@ -119,16 +143,17 @@ export function catalogModelsFor(catalog: readonly ModelCatalogHarness[], harnes
   const out: CatalogModelChoice[] = [];
   const seen = new Set<string>();
   for (const p of h.providers as readonly ModelCatalogProvider[]) {
+    const provLabel: string = shortProviderLabel(p.label, h.label || h.harness, h.harness);
     for (const m of p.models as readonly ModelCatalogModel[]) {
       if (!m.id || seen.has(m.id)) continue;
       seen.add(m.id);
       const nice: string = formatModelName(m.label || m.id);
-      const needProv: boolean = multiProvider && Boolean(p.label) && !nice.toLowerCase().includes(p.label.toLowerCase());
+      const needProv: boolean = multiProvider && Boolean(provLabel) && !nice.toLowerCase().includes(provLabel.toLowerCase());
       out.push({
         id: m.id,
-        label: needProv ? `${p.label} · ${nice}` : nice,
+        label: needProv ? `${provLabel} · ${nice}` : nice,
         providerId: p.id,
-        providerLabel: p.label,
+        providerLabel: provLabel,
         efforts: filterRealEfforts(m.efforts),
         defaultEffort: normalizeWorkerEffort(m.default_effort),
       });

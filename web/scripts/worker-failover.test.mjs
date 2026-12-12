@@ -207,6 +207,62 @@ test('必改 #2：同一模型不同供应商在提示条、规则列表、冷�
   const backup = { harness: 'claude', model: 'flux/claude-opus-5-5', effort: 'high', label: 'Claude Code · flux/Opus 5.5', action: 'backup' };
   assert.equal(WF.formatBackupTargetLabel(backup, CATALOG), 'Claude Code · Flux · Opus 5.5（high）');
   assert.equal(WF.formatBackupTargetLabel(backup, []), 'Claude Code · flux/Opus 5.5（high）');
+
+  // 去掉与 Harness 重复的「自带」前缀（如 Claude Code · Claude 自带 → Claude Code · 自带）
+  assert.equal(WF.shortProviderLabel('Claude 自带', 'Claude Code', 'claude'), '自带');
+  assert.equal(WF.shortProviderLabel('Claude Code 自带', 'Claude Code', 'claude'), '自带');
+  assert.equal(WF.shortProviderLabel('Antigravity 自带', 'Antigravity', 'agy'), '自带');
+  assert.equal(WF.shortProviderLabel('Flux', 'Claude Code', 'claude'), 'Flux');
+  const prefixedCatalog = [
+    {
+      harness: 'claude',
+      label: 'Claude Code',
+      providers: [
+        {
+          id: 'anthropic',
+          label: 'Claude 自带',
+          models: [{ id: 'claude-opus-5-5', label: 'Opus 5.5', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] }],
+        },
+        {
+          id: 'flux',
+          label: 'Flux',
+          models: [{ id: 'flux/claude-opus-5-5', label: 'Opus 5.5', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] }],
+        },
+      ],
+    },
+    {
+      harness: 'agy',
+      label: 'Antigravity',
+      providers: [
+        {
+          id: 'google',
+          label: 'Antigravity 自带',
+          models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] }],
+        },
+        {
+          id: 'flux',
+          label: 'Flux',
+          models: [{ id: 'flux/gemini-4-neon', label: 'Gemini 4 Neon', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] }],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    WF.catalogModelsFor(prefixedCatalog, 'claude').map((m) => m.label),
+    ['自带 · Opus 5.5', 'Flux · Opus 5.5'],
+  );
+  assert.equal(
+    WF.formatRuleSide({ harness: 'claude', model: 'claude-opus-5-5', effort: 'high' }, prefixedCatalog, false),
+    'Claude Code · 自带 · Opus 5.5（high）',
+  );
+  assert.equal(
+    WF.formatRuleSide({ harness: 'agy', model: 'gemini-4-neon' }, prefixedCatalog, true),
+    'Antigravity · 自带 · Gemini 4 Neon',
+  );
+  assert.equal(
+    WF.formatRouteText('Claude Code · Claude 自带 · claude-opus-5-5（xhigh）'),
+    'Claude Code · 自带 · Opus 5.5（xhigh）',
+  );
 });
 
 test('建议 #3：无档位模型的 default 思考预算从下拉滤除，校验放行且发送前归一为空串', () => {
@@ -312,9 +368,22 @@ test('话题切回刷新收敛、opTrack 与 Conversation 去噪及设置搜索�
   assert.equal(hitPool.length, 1);
   assert.equal(hitPool[0].id, 'config:worker_failover');
   assert.equal(hitPool[0].items[0].to, '/settings/config#worker-failover');
+  const hitNewWords = SS.filterGroups(groups, '受限自动备用');
+  assert.equal(hitNewWords.length, 1);
+  assert.equal(hitNewWords[0].id, 'config:worker_failover');
+  const hitInfoWords = SS.filterGroups(groups, '规则说明');
+  assert.equal(hitInfoWords.length, 1);
+  assert.equal(hitInfoWords[0].items[0].to, '/settings/config#worker-failover');
   const hitRefusal = SS.filterGroups(groups, '安全拒答');
   assert.equal(hitRefusal.length, 1);
   assert.equal(hitRefusal[0].items[0].key, 'wf:refusal');
+  // 关闭态且已有旧规则时，搜索预览同步给出「已存 N 条规则，开启后生效」轻提示
+  const closedGroups = SS.searchGroups({
+    config: { ...data.config, worker_failover: { ...data.config.worker_failover, enabled: false } },
+  }, [{ key: 'config', label: '模型' }]);
+  const closedHit = SS.filterGroups(closedGroups, '普通话题自动备用');
+  assert.equal(closedHit.length, 1);
+  assert.match(closedHit[0].items[0].value, /已存 1 条规则，开启后生效/u);
 });
 
 test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守卫', () => {
@@ -334,20 +403,39 @@ test('页面接线、平常话文案与样式层/手机压缩/分屏防截断守
   assert.equal(R.recoverPlan({ title: '限流', actions: ['retry'], backup: { harness: 'agy', model: 'gemini-4-neon', effort: '', label: 'Gemini 4 Neon', action: 'backup' } }, { canSwitch: true }).buttons[0].key, 'backup');
 
   // 清除自造简称（用户可见文案与搜索值）
-  const combined = [barSrc, cardSrc, logicSrc, searchSrc].join('\n');
-  for (const banned of ['切备规则', '已自动切备', '切备续跑', '暂不切入', '一跳按钮', '原线路']) {
-    assert.equal(combined.includes(banned), false, `不应出现自造简称：${banned}`);
+  const configSrc = readCv('settings/ConfigTab.tsx');
+  const settingsCss = readCv('settings.css');
+  const combined = [barSrc, cardSrc, logicSrc, searchSrc, configSrc].join('\n');
+  for (const banned of ['切备规则', '已自动切备', '切备续跑', '暂不切入', '暂停切入', '一跳按钮', '原线路']) {
+    assert.equal(combined.includes(banned), false, `不应出现自造简称或生硬说法：${banned}`);
   }
   assert.match(cardSrc, /备用规则/u);
-  assert.match(cardSrc, /暂停切入/u);
+  assert.match(cardSrc, /暂时不会被切过去/u);
   assert.match(cardSrc, /自动换用备用模型/u);
 
-  // 样式层、零裸色、分屏现用模型优先展示与手机 390 两列 Grid 压缩（按钮保持 var(--hit) = 44px）
+  // 方案 A 两分区渐进收拢与减负守卫：默认模型 + 受限自动备用、辅助健康折叠、Base UI Popover 规则说明、关态收起与旧规则轻提示
+  assert.match(configSrc, /<h3 className="st-h">默认模型<\/h3>/u);
+  assert.match(configSrc, /<h3 className="st-h">受限自动备用<\/h3>/u);
+  assert.match(configSrc, /<WorkerFailoverInfoPopover \/>/u);
+  assert.match(configSrc, /assistHealthSummary\(/u);
+  assert.match(configSrc, /<Collapsible open=\{assistOpen\}>/u);
+  assert.equal(cardSrc.includes('className="st-lead"'), false, '顶部 3 行说明书墙应已移除');
+  assert.match(cardSrc, /<Popover>/u);
+  assert.match(cardSrc, /<span>规则说明<\/span>/u);
+  assert.match(cardSrc, /<Collapsible open=\{shownEnabled\}>/u);
+  assert.match(cardSrc, /已存 \$\{rules\.length\} 条规则，开启后生效/u);
+  assert.match(cardSrc, /id="worker-failover"/u);
+
+  // 样式层、零裸色、左侧 2px 引导线、分屏现用模型优先展示与手机 390 44px 触控热区守卫
   assert.match(css, /@layer ui/u);
   assert.match(css, /@layer phone/u);
-  assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(css), false, '不允许裸 hex 色值');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(css), false, 'worker-failover.css 不允许裸 hex 色值');
+  assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(settingsCss.replace(/url\([^)]*\)/gu, '')), false, 'settings.css 不允许裸 hex 色值');
+  assert.match(css, /\.cv \.wf-sub-fold\s*\{[^}]*border-left:\s*2px solid var\(--ui-line-strong\)/u);
   assert.match(css, /\.cv \.wf-to\s*\{[^}]*flex:\s*0 1 auto/u);
   assert.match(css, /\.cv \.wf-origin\s*\{[^}]*flex:\s*1 100 0/u);
   assert.match(css, /\.cv\.m \.wf-bar\s*\{[^}]*grid-template-areas:/u);
   assert.match(css, /\.cv\.m \.wf-restore-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(css, /\.cv\.m \.wf-info-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(css, /\.cv\.m \.wf-add-btn,\s*\.cv\.m \.wf-act-btn,\s*\.cv\.m \.wf-select-trigger\s*\{[^}]*min-height:\s*var\(--hit\)/u);
 });
