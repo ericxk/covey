@@ -41,7 +41,7 @@
     padding-right: 0;
   }
   .cv.m .conv.conv-room .feed {
-    padding: 10px 8px 48px;
+    padding: 10px 8px 52px;
   }
   .cv.m .conv.conv-room .feed .msg {
     margin: 10px 0 12px;
@@ -49,7 +49,7 @@
     border-radius: 12px;
   }
   .cv.m .conv.conv-topic .feed {
-    padding: 10px 12px 48px;
+    padding: 10px 12px 52px;
   }
   .cv.m .conv.conv-topic .feed .msg {
     margin: 12px 0 16px;
@@ -792,13 +792,20 @@
     text-decoration: none;
   }
 
-  /* 6. 浮动胶囊 ↓ 回到最新（44px 透明真热区 + 28px 轻浮丸）与底部运行提示实体轻栏 */
-  .cv.m .to-latest {
-    left: auto;
-    right: 10px;
-    bottom: 4px;
-    transform: none;
+  /* 6. 底部统一悬浮容器：回到最新（44px 透明真热区 + 28px 轻浮丸）与底部运行提示实体轻栏垂直排布，互不重叠 */
+  .cv.m .feed-dock {
+    left: 0;
+    right: 0;
+    bottom: 0;
     z-index: var(--z-float);
+    align-items: stretch;
+    gap: 4px;
+    padding: 0;
+  }
+  .cv.m .feed-dock > .to-latest,
+  .cv.m .feed-dock > .to-latest:is(:hover, :focus-visible) {
+    align-self: flex-end;
+    margin-right: 10px;
     height: var(--hit);
     min-width: var(--hit);
     padding: 0;
@@ -806,6 +813,9 @@
     border-radius: 0;
     background: transparent;
     box-shadow: none;
+  }
+  .cv.m .feed-dock > .to-latest:last-child {
+    margin-bottom: 4px;
   }
   .cv.m .to-latest-in {
     display: inline-flex;
@@ -821,17 +831,15 @@
     font-size: 12px;
     font-weight: 500;
     line-height: 1;
-    box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.35);
+    box-shadow: var(--ui-shadow-raised);
   }
   .cv.m .to-latest-in svg {
     width: 13px;
     height: 13px;
     flex: none;
   }
-  .cv.m .feedwrap.has-pill > .to-latest {
-    bottom: 35px;
-  }
-  .cv.m .to-latest.to-unread {
+  .cv.m .feed-dock > .to-latest.to-unread,
+  .cv.m .feed-dock > .to-latest.to-unread:is(:hover, :focus-visible) {
     border: 0;
     background: transparent;
   }
@@ -840,22 +848,17 @@
     border-color: color-mix(in srgb, var(--a1) 48%, var(--line2));
     color: var(--accent-t);
   }
-  /* 仅在上翻远历史或运行轮次未渲染时出现：整条浮在对话区底边上（不占文档流，显隐不改滚动区高度），实体底色与顶线分界清晰；
+  /* 仅在上翻远历史或运行轮次未渲染时出现：整条贴在 .feed-dock 底部（不占文档流，显隐不改滚动区高度），实体底色与顶线分界清晰；
      过程卡一露进视口它就收起，不叠压过程卡 */
-  .cv.m .livepill {
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    transform: none;
-    z-index: 2;
+  .cv.m .feed-dock > .livepill {
     width: 100%;
     max-width: none;
     margin: 0;
     padding: 6px 12px;
+    border: 0;
     border-radius: 0;
-    border-top: 1px solid var(--line);
-    background: var(--s1);
+    border-top: 1px solid var(--ui-line);
+    background: var(--ui-surface);
     box-shadow: none;
     font-size: 12px;
     line-height: 18px;

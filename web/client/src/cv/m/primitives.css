@@ -73,7 +73,7 @@
 @layer state {
   /* 键盘开着（pageMotion.ts 的 useKeyboardFit 挂 kb-open，点进输入框那一刻就挂）：只留页头、输入框与活跃的 @ 候选/引用区。
      页头由 m/shell.css 微收至 40px（内部按钮保 44px 真实热区）、副标题收起；负责人条、回到最新、等你跳转条、在做的胶囊与静态邀请条收起 */
-  .cv.m.kb-open :is(.rm-lead-head,.to-latest,.ask-jump-wrap,.livepill,.mdock .rm-invite){display:none}
+  .cv.m.kb-open :is(.rm-lead-head,.feed-dock,.to-latest,.ask-jump-wrap,.livepill,.mdock .rm-invite){display:none}
   .cv.m.kb-open .mtop{height:var(--hit);min-height:var(--hit);padding-top:0;padding-bottom:0;align-items:center}
   .cv.m.kb-open .mtop h1{white-space:nowrap;overflow:hidden}
   .cv.m.kb-open .mtop .tt .ms{display:none}

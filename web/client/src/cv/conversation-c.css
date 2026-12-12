@@ -921,7 +921,6 @@
   .cv:not(.m) .conv.conv-room .feed,
   .cv:not(.m) .conv.conv-topic .feed {
     background: var(--d-paper-bg);
-    padding-bottom: var(--sp-5);
   }
   .cv:not(.m) .conv.conv-room .feedwrap::before {
     background: linear-gradient(180deg, var(--d-paper-bg), transparent);

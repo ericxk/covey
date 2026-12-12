@@ -151,7 +151,7 @@ test('对话区消息头头像不被协作小头像误伤，且运行转圈清�
   const room = parse('room.css');
   assert.equal(find(room, '.cv .msg>.who .rm-pic .a-avatar').width, '28px');
   assert.equal(find(room, '.cv .msg>.who .a-tbadge').height, '24px');
-  assert.equal(find(parse('composer.css'), '.cv .livepill .dot.tone-running').width, '11px');
+  assert.equal(find(parse('chat-v4.css'), '.cv .livepill .dot.tone-running').width, '11px');
 });
 
 test('手机话题列表头像居中、状态点锚定在头像右下角', async () => {

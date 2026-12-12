@@ -750,20 +750,24 @@ test('滑动跳动 3：对话区条目不用 content-visibility；扩窗不按�
   assert.match(read('cv/useFeedScroll.ts'), /const steady = \(\): boolean => restored\.current && paneActiveRef\.current && !fs\.current\.follow/u, '跟随贴底时不插手');
 });
 
-test('滑动跳动 4：运行胶囊浮在对话区底边，显隐不改滚动区高度；续载条各状态同高，载到最早留同高的一条', async () => {
+test('滑动跳动 4：运行胶囊与回到最新浮钮收纳在底部统一浮层容器，显隐不改滚动区高度且互不重叠；续载条各状态同高，载到最早留同高的一条', async () => {
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /\{livePill && topic \? <LivePill topic=\{topic\} \/> : null\}\s*<\/div>/u, '胶囊画在 .feedwrap 里');
-  assert.match(conv, /className=\{`feedwrap\$\{livePill \? ' has-pill' : ''\}/u);
+  assert.match(conv, /<div className="feed-dock" data-testid="feed-bottom-dock">[\s\S]*?data-testid="to-latest"[\s\S]*?\{livePill && topic \? <LivePill topic=\{topic\} \/> : null\}\s*<\/div>/u, '回到最新/未读与运行胶囊统一收纳在 .feed-dock 垂直浮层容器里');
+  assert.match(conv, /<div className="feedwrap">/u, '.feedwrap 不再挂废弃的 has-pill / pill-pin 位置类');
   const decl = (file, sel, prop) => {
     let v = null;
     postcss.parse(read(file)).walkRules((r) => {
-      if (r.selector === sel) r.walkDecls(prop, (d) => { v = d.value; });
+      if (r.selector.split(',').map((s) => s.trim()).includes(sel)) r.walkDecls(prop, (d) => { v = d.value; });
     });
     return v;
   };
-  assert.equal(decl('cv/composer.css', '.cv .feedwrap > .livepill', 'position'), 'absolute', '电脑端胶囊不占文档流');
-  assert.equal(decl('cv/m/conversation.css', '.cv.m .livepill', 'position'), 'absolute', '手机端胶囊不占文档流');
-  assert.equal(decl('cv/chat-v4.css', '.cv .to-latest', 'position'), 'absolute', '回到最新浮钮绝对定位于滚动区底边，不占文档流');
+  assert.equal(decl('cv/chat-v4.css', '.cv .feed-dock', 'position'), 'absolute', '底部浮层容器绝对定位于滚动区底边，不占文档流');
+  assert.equal(decl('cv/chat-v4.css', '.cv .feed-dock', 'pointer-events'), 'none', '浮层外框透传滚轮和点击，不拦下方正文滚动');
+  assert.equal(decl('cv/chat-v4.css', '.cv .feed-dock', 'flex-direction'), 'column', '底部浮层垂直排布，杜绝重叠');
+  assert.equal(decl('cv/chat-v4.css', '.cv .btn.sm.to-latest', 'position'), 'relative', '回到最新浮钮由 .feed-dock 垂直排布，且保留 relative 约束热区不泄漏到 .feed-dock');
+  assert.equal(decl('cv/chat-v4.css', '.cv .btn.to-latest::after', 'content'), 'none', '关闭 .btn::after 扩区，防止在底栏空白处拦截滚轮与点击');
+  assert.equal(decl('cv/chat-v4.css', '.cv .livepill', 'position'), 'static', '运行胶囊由 .feed-dock 垂直排布，不再单独绝对定位叠压按钮');
+  assert.equal(decl('cv/m/conversation.css', '.cv.m .feed-dock > .livepill', 'position'), null, '手机端胶囊随 .feed-dock 排布，不另起绝对定位');
   // 续载条：可点那种是按钮（细指针 24px、触屏 44px）加分隔线上下边距；其余两种状态的条要和它一样高
   const baseCss = read('cv/base-shell.css');
   let daysepMargin = null;

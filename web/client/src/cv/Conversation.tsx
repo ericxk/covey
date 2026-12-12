@@ -1190,6 +1190,8 @@ export const Conversation: React.FC<{
   const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen });
   const livePill: boolean = Boolean(!queueEditing && running && topic && !isActivityRoom
     && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }));
+  const showScrollJump: boolean = !askSeen && !queueEditing && (stage === 'unread' || stage === 'latest');
+  const showBottomDock: boolean = showScrollJump || livePill;
 
   return (
     <TurnActionsCtx.Provider value={turnActions}>
@@ -1197,7 +1199,7 @@ export const Conversation: React.FC<{
     <FoldContext.Provider value={fold}>
     <div className={`conv${sceneCls}`}>
       {head}
-      <div className={`feedwrap${livePill ? ' has-pill' : ''}${livePill && !ownHasRunningTurn ? ' pill-pin' : ''}`}>
+      <div className="feedwrap">
       <div
         className={`feed${loaded ? '' : ' wait'}${queueEditing ? ' qedit' : ''}`}
         ref={box}
@@ -1532,18 +1534,21 @@ export const Conversation: React.FC<{
           }}
         />
       ) : null}
-      {askSeen || queueEditing ? null : stage === 'unread' ? (
-        <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
-          <span className="to-latest-in short"><ArrowDown /> {U.unreadWords(unread.n)}</span>
-        </button>
-      ) : stage === 'latest' ? (
-        <button type="button" className="btn sm to-latest" onClick={toLatest} data-testid="to-latest">
-          <span className="to-latest-in short"><ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}</span>
-        </button>
+      {/* 底部统一悬浮容器：绝对定位于对话区底边，不占文档流（显隐不改滚动区高度）；外层透传滚轮和点击，内部交互按钮与运行胶囊垂直排布、绝不重叠 */}
+      {showBottomDock ? (
+        <div className="feed-dock" data-testid="feed-bottom-dock">
+          {askSeen || queueEditing ? null : stage === 'unread' ? (
+            <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
+              <span className="to-latest-in short"><ArrowDown /> {U.unreadWords(unread.n)}</span>
+            </button>
+          ) : stage === 'latest' ? (
+            <button type="button" className="btn sm to-latest" onClick={toLatest} data-testid="to-latest">
+              <span className="to-latest-in short"><ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}</span>
+            </button>
+          ) : null}
+          {livePill && topic ? <LivePill topic={topic} /> : null}
+        </div>
       ) : null}
-      {/* 运行胶囊浮在对话区底边上，不占文档流：它在滚动中随过程卡进出视口显隐，占流的话每次都把滚动区压矮或撑高 31px，
-          停在底部时滚动位置被夹回一截，还会触发贴底 */}
-      {livePill && topic ? <LivePill topic={topic} /> : null}
       </div>
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
