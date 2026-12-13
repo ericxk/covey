@@ -123,13 +123,14 @@ export function overwriteSlot(op: Pick<PendingOp, 'intent' | 'topicKey' | 'proje
     it.type === 'topic_pin'
     || it.type === 'topic_rename'
     || it.type === 'topic_move'
+    || it.type === 'topic_autonomy'
     || it.type === 'seen'
     || it.type === 'switch'
     || it.type === 'recover'
   ) {
     return op.topicKey ? `${it.type}:${op.topicKey}` : '';
   }
-  if (it.type === 'project_rename' || it.type === 'project_avatar') {
+  if (it.type === 'project_rename' || it.type === 'project_avatar' || it.type === 'project_autonomy') {
     return op.projectKey ? `${it.type}:${op.projectKey}` : '';
   }
   // 重开、收尾和停止改的是同一个状态：后点的盖过先点的（停了又马上继续或收尾）

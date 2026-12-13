@@ -44,6 +44,7 @@ import {
 import { InlineTimeSelect, TempWindowDialog, TrustConfirmDialog, type TempWindowSubmit } from './AutonomyDialogs';
 import { AutonomyLegacyTab } from './AutonomyLegacyTab';
 import { AutonomySchedulePanel } from './AutonomySchedulePanel';
+import { AutonomyScopePanel } from './AutonomyScopePanel';
 import '../autonomy.css';
 import '../autonomy-tab.css';
 
@@ -748,7 +749,7 @@ const AutonomyV2Paper: React.FC<{
                 <div className="aut-param-head">
                   <div>
                     <div className="aut-row-t">各档等待时长与放行细项</div>
-                    <div className="aut-row-d">信任档仅在临时窗二次确认后开启</div>
+                    <div className="aut-row-d">信任档需二次确认，可用于临时窗或单独设置的专项与话题</div>
                   </div>
                   <Segmented
                     size="sm"
@@ -987,29 +988,12 @@ const AutonomyV2Paper: React.FC<{
               </div>
             </div>
 
-            {v2.scopeMode === 'allowlist' ? (
-              <div className="aut-scope-sub" data-testid="autonomy-allowlist-notice">
-                <div className="aut-scope-empty">
-                  <span>
-                    {v2.allowlistEmpty
-                      ? '当前为「只托勾选」，尚未勾选专项或话题，暂不自动推进。'
-                      : `当前为「只托勾选」，已勾选 ${v2.pickedCount} 项专项或话题会照常按时段推进。`}
-                  </span>
-                  {v2.allowlistEmpty && editable ? (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      data-testid="autonomy-scope-switch-allexcept"
-                      disabled={scopeSaving}
-                      onClick={() => void ops.run('autonomy_scope', autonomyScopePayload({ default_mode: 'all_except' }))}
-                    >
-                      切到全托排除并启用
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
+            <AutonomyScopePanel
+              v2={v2}
+              editable={editable}
+              scopeSaving={scopeSaving}
+              onSwitchAllExcept={() => void ops.run('autonomy_scope', autonomyScopePayload({ default_mode: 'all_except' }))}
+            />
           </div>
         </div>
       </section>

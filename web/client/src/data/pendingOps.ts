@@ -8,7 +8,10 @@
  */
 import { clear as idbClear, createStore, del as idbDel, get as idbGet, keys as idbKeys, promisifyRequest, set as idbSet, type UseStore } from 'idb-keyval';
 import {
+  AUTONOMY_OVERRIDE_MODES,
   PROJECT_AVATARS,
+  type AutonomyOverrideMode,
+  type EffectiveAutonomy,
   type OutboxKind,
   type OutboxRequest,
   type OutboxView,
@@ -156,8 +159,10 @@ export type PendingIntent =
   | { type: 'topic_pin'; pinned: boolean; at: number }
   | { type: 'topic_rename'; title: string }
   | { type: 'topic_move'; projectKey: string | null }
+  | { type: 'topic_autonomy'; mode: AutonomyOverrideMode; confirm?: boolean }
   | { type: 'project_rename'; title: string }
   | { type: 'project_avatar'; avatar: ProjectAvatarName }
+  | { type: 'project_autonomy'; mode: AutonomyOverrideMode; confirm?: boolean }
   /** 换配置（switch）：回执前先在底部配置栏和快照里切到目标模型与参数，或挂待切换提示 */
   | {
       type: 'switch';
@@ -229,8 +234,10 @@ const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'topic_pin',
   'topic_rename',
   'topic_move',
+  'topic_autonomy',
   'project_rename',
   'project_avatar',
+  'project_autonomy',
   'project_reopen',
   'project_finish',
   'project_stop',
@@ -256,8 +263,10 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'topic_pin',
   'topic_rename',
   'topic_move',
+  'topic_autonomy',
   'project_rename',
   'project_avatar',
+  'project_autonomy',
   'project_reopen',
   'project_finish',
   'project_stop',
@@ -267,6 +276,7 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
 const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'project_rename',
   'project_avatar',
+  'project_autonomy',
   'project_reopen',
   'project_finish',
   'project_stop',
@@ -642,6 +652,17 @@ export function buildIntentFromOutbox(
       const raw: unknown = p.project_key;
       return { type: 'topic_move', projectKey: typeof raw === 'string' && raw ? raw : null };
     }
+    case 'topic_autonomy': {
+      const mode: unknown = p.mode;
+      if (!body.topic_key || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) {
+        return { type: 'other', kind: 'topic_autonomy' };
+      }
+      return {
+        type: 'topic_autonomy',
+        mode: mode as AutonomyOverrideMode,
+        ...(p.confirm === true ? { confirm: true } : {}),
+      };
+    }
     case 'project_rename': {
       const title: string = cleanTitle(p.title);
       return title ? { type: 'project_rename', title } : { type: 'other', kind: 'project_rename' };
@@ -651,6 +672,17 @@ export function buildIntentFromOutbox(
       return typeof avatar === 'string' && (PROJECT_AVATARS as readonly string[]).includes(avatar)
         ? { type: 'project_avatar', avatar: avatar as ProjectAvatarName }
         : { type: 'other', kind: 'project_avatar' };
+    }
+    case 'project_autonomy': {
+      const mode: unknown = p.mode;
+      if (!body.project_key || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) {
+        return { type: 'other', kind: 'project_autonomy' };
+      }
+      return {
+        type: 'project_autonomy',
+        mode: mode as AutonomyOverrideMode,
+        ...(p.confirm === true ? { confirm: true } : {}),
+      };
     }
     case 'switch': {
       const model: string = typeof p.model === 'string' ? p.model.trim() : '';
@@ -735,11 +767,17 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
     case 'topic_move':
       payload = { project_key: it.projectKey };
       break;
+    case 'topic_autonomy':
+      payload = { mode: it.mode, ...(it.confirm === true ? { confirm: true } : {}) };
+      break;
     case 'project_rename':
       payload = { title: it.title };
       break;
     case 'project_avatar':
       payload = { avatar: it.avatar };
+      break;
+    case 'project_autonomy':
+      payload = { mode: it.mode, ...(it.confirm === true ? { confirm: true } : {}) };
       break;
     case 'switch':
       payload = {
@@ -820,6 +858,28 @@ function applyTopicIntent<T extends SnapshotTopic>(topic: T, op: PendingOp): T {
     if (topic.kind !== 'topic' || topic.chat) return topic;
     if ((topic.project_key || null) === intent.projectKey) return topic;
     return { ...topic, project_key: intent.projectKey };
+  }
+  if (intent.type === 'topic_autonomy') {
+    if (topic.kind !== 'topic' || topic.chat || topic.outside) return topic;
+    if ((topic.autonomy ?? 'inherit') === intent.mode) return topic;
+    const pid: string = topic.effective_autonomy?.project_id ?? topic.project_key ?? '';
+    const eff: EffectiveAutonomy | undefined = intent.mode === 'manual'
+      ? { level: '', from: 'topic', explicit: true, why: '本话题已停托，等你定', project_id: pid, words: '本话题已停托，等你定' }
+      : intent.mode !== 'inherit'
+        ? {
+            level: intent.mode,
+            from: 'topic',
+            explicit: true,
+            why: '',
+            project_id: pid,
+            words: `${intent.mode === 'light' ? '轻度' : intent.mode === 'trust' ? '信任' : '标准'}托管 · 本话题单设`,
+          }
+        : topic.effective_autonomy;
+    return {
+      ...topic,
+      autonomy: intent.mode,
+      ...(eff ? { effective_autonomy: eff } : {}),
+    };
   }
   if (intent.type === 'dismiss') {
     if (typeof topic.board !== 'string' || topic.board === '') return topic;
@@ -1056,6 +1116,21 @@ export function overlaySnapshot(
             cur = { ...cur, title: op.intent.title };
           } else if (op.intent.type === 'project_avatar' && cur.avatar !== op.intent.avatar) {
             cur = { ...cur, avatar: op.intent.avatar };
+          } else if (op.intent.type === 'project_autonomy' && (cur.autonomy ?? 'inherit') !== op.intent.mode) {
+            const m: AutonomyOverrideMode = op.intent.mode;
+            const eff: EffectiveAutonomy | undefined = m === 'manual'
+              ? { level: '', from: 'project', explicit: true, why: '专项已停托', project_id: cur.key, words: '专项已停托' }
+              : m !== 'inherit'
+                ? {
+                    level: m,
+                    from: 'project',
+                    explicit: true,
+                    why: '',
+                    project_id: cur.key,
+                    words: `${m === 'light' ? '轻度' : m === 'trust' ? '信任' : '标准'}托管 · 专项单设`,
+                  }
+                : cur.effective_autonomy;
+            cur = { ...cur, autonomy: m, ...(eff ? { effective_autonomy: eff } : {}) };
           } else if ((op.intent.type === 'project_reopen' || op.intent.type === 'project_finish') && reopenable(cur)) {
             cur = { ...cur, ...REOPENED_PROJECT };
           } else if (op.intent.type === 'project_stop' && resolveProjectStatus(cur).canStop) {
@@ -1148,6 +1223,10 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
     return !p || p.avatar === intent.avatar;
   }
+  if (intent.type === 'project_autonomy') {
+    const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
+    return !p || (p.autonomy ?? 'inherit') === intent.mode;
+  }
   // 重开与收尾：Covey 推回的已经不是做完、收起、停住；停止：已经不是在做、等你（多半是你停的停住）
   if (intent.type === 'project_reopen' || intent.type === 'project_finish') {
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
@@ -1174,6 +1253,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       return intent.title ? t.title === intent.title && !!t.title_custom : !t.title_custom;
     case 'topic_move':
       return !t || (t.project_key || null) === intent.projectKey;
+    case 'topic_autonomy':
+      return !t || (t.autonomy ?? 'inherit') === intent.mode;
     case 'dismiss':
       return !t || t.board === '';
     case 'stop': {
@@ -1278,6 +1359,8 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
     }
     case 'seen':
       return (!data.topic.unseen && data.topic.tone !== 'result') || !seenCovers(data.topic, { ...intent, t: op.createdAt });
+    case 'topic_autonomy':
+      return (data.topic.autonomy ?? 'inherit') === intent.mode;
     case 'dismiss':
       return data.topic.board === '';
     default:

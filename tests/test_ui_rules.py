@@ -516,10 +516,12 @@ class WebSettingsLayoutTest(unittest.TestCase):
         general = (cv / "settings" / "GeneralTab.tsx").read_text(encoding="utf-8")
         autonomy = (cv / "settings" / "AutonomyTab.tsx").read_text(encoding="utf-8")
         schedule_panel = (cv / "settings" / "AutonomySchedulePanel.tsx").read_text(encoding="utf-8")
+        scope_panel = (cv / "settings" / "AutonomyScopePanel.tsx").read_text(encoding="utf-8")
+        scope_control = (cv / "AutonomyScopeControl.tsx").read_text(encoding="utf-8")
         ledger_drawer = (cv / "settings" / "AutonomyLedgerDrawer.tsx").read_text(encoding="utf-8")
         dialogs = (cv / "settings" / "AutonomyDialogs.tsx").read_text(encoding="utf-8")
         legacy = (cv / "settings" / "AutonomyLegacyTab.tsx").read_text(encoding="utf-8")
-        autonomy_v2 = "\n".join((autonomy, schedule_panel, ledger_drawer, dialogs))
+        autonomy_v2 = "\n".join((autonomy, schedule_panel, scope_panel, scope_control, ledger_drawer, dialogs))
         boundary = (cv / "settings" / "AutonomyBoundaryPopover.tsx").read_text(encoding="utf-8")
         settings = (cv / "Settings.tsx").read_text(encoding="utf-8")
         capsule = (cv / "AutonomyCapsule.tsx").read_text(encoding="utf-8")
@@ -538,6 +540,9 @@ class WebSettingsLayoutTest(unittest.TestCase):
             'data-testid="autonomy-default-level-seg"',
             'data-testid="autonomy-quiet-row"',
             'data-testid="autonomy-scope-panel"',
+            'data-testid="autonomy-scope-add-btn"',
+            'data-testid="topic-autonomy-chip"',
+            'data-testid="project-autonomy-chip"',
             'data-testid="autonomy-ledger-panel"',
             'data-testid="autonomy-wait-remind-switch"',
             'autonomy-trust-confirm-dialog',
@@ -580,6 +585,8 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn("isErr(snap.data.config)", settings)
         self.assertIn("<Popover>", boundary)
         self.assertIn('to="/settings/autonomy"', capsule)
+        self.assertNotIn("一期暂未开放", capsule)
+        self.assertNotIn("v2.scopeMode === 'allowlist'", capsule)
         self.assertIn("<AutoControlActions", question)
 
     def test_model_two_zones_and_assist_fold(self):

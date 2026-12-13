@@ -2,7 +2,7 @@
  *  旧 Covey 照旧只读，不会点了才说“不认识的操作”。 */
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, MoreHorizontal, Pencil, Play } from 'lucide-react';
+import { ArrowLeft, Check, MoreHorizontal, Pencil, Play } from 'lucide-react';
 import { toast } from 'sonner';
 import type { OutboxRequest, SnapshotProject } from '@shared/api.interface';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
@@ -11,6 +11,11 @@ import { RouteCloseGuard } from '@/components/ui/portal';
 import { opWords } from './opWords';
 import { canFinish, canStop, isHalted } from './projectData';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
+import {
+  ProjectAutonomyInlinePanel,
+  ScopeAutonomyIcon,
+  useProjectAutonomySummary,
+} from './AutonomyScopeControl';
 import { canDo } from './webOps';
 import './webops.css';
 
@@ -181,20 +186,24 @@ export const ProjectMenu: React.FC<{
   hideOps?: boolean;
 }> = ({ p, onRename, views, hideOps = false }) => {
   const o: ProjectOpsState = useProjectOps(p, false, false);
+  const projAutonomy = useProjectAutonomySummary(p);
   const [open, setOpen] = useState<boolean>(false);
+  const [subView, setSubView] = useState<'menu' | 'autonomy'>('menu');
   const openNow = useRef<boolean>(false);
   openNow.current = open;
   const { setAsking } = o;
   const close = useCallback((): void => {
     setOpen(false);
+    setSubView('menu');
     setAsking(false);
   }, [setAsking]);
   useEffect(() => {
     close();
   }, [p.key, close]);
   const hasViews: boolean = Boolean(views?.length);
+  const hasAutonomy: boolean = projAutonomy.eligible && Boolean(projAutonomy.view);
   const hasOps: boolean = !hideOps && (o.mayFinish || o.mayStop || o.mayAgain || Boolean(o.said) || Boolean(onRename));
-  if (!hasOps && !hasViews) return null;
+  if (!hasOps && !hasViews && !hasAutonomy) return null;
   const run = async (k: ProjectKind): Promise<void> => {
     const r: OpResult = await o.act(k);
     if (openNow.current) return;
@@ -216,7 +225,10 @@ export const ProjectMenu: React.FC<{
         open={open}
         onOpenChange={(next: boolean) => {
           setOpen(next);
-          if (!next) setAsking(false);
+          if (!next) {
+            setSubView('menu');
+            setAsking(false);
+          }
         }}
       >
         <PopoverTrigger
@@ -238,15 +250,24 @@ export const ProjectMenu: React.FC<{
           side="bottom"
           align="end"
           sideOffset={6}
-          className="pj-pop pj-pop-portal w-[280px] p-1.5"
-          role="menu"
+          className={`pj-pop pj-pop-portal p-1.5${subView === 'autonomy' ? ' w-[308px]' : ' w-[280px]'}`}
           aria-label="专项操作"
           data-testid="project-menu-pop"
         >
-          {o.asking ? (
+          {subView === 'autonomy' && hasAutonomy ? (
+            <div className="sp-more-session">
+              <div className="sp-more-subhead">
+                <button type="button" className="sp-more-back" onClick={() => setSubView('menu')} aria-label="返回专项操作">
+                  <ArrowLeft className="sp-more-ic" aria-hidden="true" />
+                  <span>专项托管设置</span>
+                </button>
+              </div>
+              <ProjectAutonomyInlinePanel project={p} onDone={close} onNavigateSettings={close} />
+            </div>
+          ) : o.asking ? (
             <StopConfirm p={p} o={o} />
           ) : (
-            <>
+            <div role="menu" aria-label="专项操作">
               {hasViews ? (
                 <div className="pj-mviews" role="group" aria-label="专项视图">
                   {views!.map((v: ProjectMenuView) => (
@@ -276,7 +297,19 @@ export const ProjectMenu: React.FC<{
                   ))}
                 </div>
               ) : null}
-              {hasViews && hasOps ? <div className="pj-msep" role="separator" /> : null}
+              {hasViews && (hasOps || hasAutonomy) ? <div className="pj-msep" role="separator" /> : null}
+              {hasAutonomy && projAutonomy.view ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pj-mi"
+                  data-testid="project-menu-autonomy"
+                  onClick={() => setSubView('autonomy')}
+                >
+                  <b><ScopeAutonomyIcon tone={projAutonomy.view.tone} /> 托管设置 · {projAutonomy.view.chipLabel}</b>
+                  <span>{projAutonomy.view.sourceLabel}</span>
+                </button>
+              ) : null}
               {!hideOps && onRename ? (
                 <button
                   type="button"
@@ -310,8 +343,8 @@ export const ProjectMenu: React.FC<{
                   <span>停止专项及运行中的任务</span>
                 </button>
               ) : null}
-              {!items && !hasViews && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
-            </>
+              {!items && !hasViews && !hasAutonomy && !o.said ? <span className="pj-mnone">这个专项现在没有能做的操作</span> : null}
+            </div>
           )}
           {!hideOps && o.said ? <span className={`rc-said pj-msaid${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>{o.said.line}</span> : null}
         </PopoverContent>

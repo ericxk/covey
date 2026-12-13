@@ -3,7 +3,7 @@ import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
+import { Brain, ChevronLeft, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -23,6 +23,12 @@ import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { ProjectMenu, ProjectOps, reopenProject, type ProjectMenuView } from './ProjectOps';
+import {
+  ProjectAutonomyChip,
+  ProjectAutonomyInlinePanel,
+  ScopeAutonomyIcon,
+  useProjectAutonomySummary,
+} from './AutonomyScopeControl';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
 import { ProjectTitleEdit } from './TitleEdit';
@@ -281,38 +287,72 @@ const ProjectSheet: React.FC<{
   halted: boolean;
 }> = ({ open, onClose, p, lead, view, base, pill, started, newTo, onRename, onAvatar, onOpenNote, halted }) => {
   const goal: string = projectNote(p);
-  const later = (fn: () => void) => (): void => {
+  const projAutonomy = useProjectAutonomySummary(p);
+  const [autonomyView, setAutonomyView] = useState<boolean>(false);
+  const closeAll = useCallback((): void => {
+    setAutonomyView(false);
     onClose();
+  }, [onClose]);
+  useEffect(() => {
+    if (!open) setAutonomyView(false);
+  }, [open, p.key]);
+  const later = (fn: () => void) => (): void => {
+    closeAll();
     fn();
   };
   return (
     <Sheet open={open} onClose={onClose} title={p.title} className="pj-sheet">
-      <div className="pj-sh-head">
-        <span className="pj-sh-av"><RoleAvatar name={p.avatar} size={28} zoom zoomLabel={`${p.title} · 负责人`} /></span>
-        <span className="pj-sh-st">{pill}{started ? <span className="pj-sh-when">{started}</span> : null}</span>
-      </div>
-      {goal ? <p className="pj-sh-goal">{p.goal ? <b>目标</b> : null}{goal}</p> : null}
-      <nav className="pj-sh-list" aria-label="专项里的几处">
-        <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} on={view === 'chat'} onClick={onClose} testid="project-sheet-chat" />
-        <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} on={view === 'brief'} onClick={onClose} testid="project-sheet-brief" />
-        <SheetRow icon={<Brain />} label="记忆" to={`${base}/memory`} on={view === 'memory'} onClick={onClose} testid="project-sheet-memory" />
-        {onOpenNote ? <SheetRow icon={<NotebookPen />} label="专项总记" onClick={later(onOpenNote)} testid="project-sheet-note" /> : null}
-      </nav>
-      <div className="pj-sh-list">
-        {lead ? (
-          <div className="pj-sh-row pj-sh-ctx">
-            <span className="pj-sh-ic" aria-hidden="true"><FileText /></span>
-            <span className="pj-sh-l">负责人的上下文</span>
-            <Suspense fallback={null}><SessionChip topic={lead} /></Suspense>
+      {autonomyView && projAutonomy.eligible ? (
+        <div className="aut-sheet-sub" data-testid="project-sheet-autonomy-panel">
+          <button
+            type="button"
+            className="aut-sheet-back"
+            onClick={() => setAutonomyView(false)}
+          >
+            <ChevronLeft aria-hidden="true" />
+            <span>返回 · 专项托管设置</span>
+          </button>
+          <ProjectAutonomyInlinePanel project={p} onDone={closeAll} onNavigateSettings={closeAll} />
+        </div>
+      ) : (
+        <>
+          <div className="pj-sh-head">
+            <span className="pj-sh-av"><RoleAvatar name={p.avatar} size={28} zoom zoomLabel={`${p.title} · 负责人`} /></span>
+            <span className="pj-sh-st">{pill}{started ? <span className="pj-sh-when">{started}</span> : null}</span>
           </div>
-        ) : null}
-        {newTo ? <SheetRow icon={<Plus />} label="在这个专项开新话题" to={newTo} onClick={onClose} testid="project-sheet-new" /> : null}
-        {onRename ? <SheetRow icon={<Pencil />} label="改专项名" onClick={later(onRename)} testid="project-sheet-rename" /> : null}
-        {onAvatar ? <SheetRow icon={<ImageIcon />} label="换负责人头像" onClick={later(onAvatar)} testid="project-sheet-avatar" /> : null}
-        <SheetRow icon={<Link2 />} label="复制链接" onClick={later(() => copyActionLink(projectHref(p.key)))} testid="project-sheet-copy-link" />
-        <SheetRow icon={<Home />} label="前往管家" to="/butler" onClick={onClose} testid="project-sheet-butler" />
-      </div>
-      {halted ? null : <ProjectOps p={p} className="pj-sh-ops" />}
+          {goal ? <p className="pj-sh-goal">{p.goal ? <b>目标</b> : null}{goal}</p> : null}
+          <nav className="pj-sh-list" aria-label="专项里的几处">
+            <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} on={view === 'chat'} onClick={closeAll} testid="project-sheet-chat" />
+            <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} on={view === 'brief'} onClick={closeAll} testid="project-sheet-brief" />
+            <SheetRow icon={<Brain />} label="记忆" to={`${base}/memory`} on={view === 'memory'} onClick={closeAll} testid="project-sheet-memory" />
+            {onOpenNote ? <SheetRow icon={<NotebookPen />} label="专项总记" onClick={later(onOpenNote)} testid="project-sheet-note" /> : null}
+          </nav>
+          <div className="pj-sh-list">
+            {projAutonomy.eligible && projAutonomy.view ? (
+              <SheetRow
+                icon={<ScopeAutonomyIcon tone={projAutonomy.view.tone} />}
+                label="托管设置"
+                note={projAutonomy.view.chipLabel}
+                onClick={() => setAutonomyView(true)}
+                testid="project-sheet-autonomy"
+              />
+            ) : null}
+            {lead ? (
+              <div className="pj-sh-row pj-sh-ctx">
+                <span className="pj-sh-ic" aria-hidden="true"><FileText /></span>
+                <span className="pj-sh-l">负责人的上下文</span>
+                <Suspense fallback={null}><SessionChip topic={lead} /></Suspense>
+              </div>
+            ) : null}
+            {newTo ? <SheetRow icon={<Plus />} label="在这个专项开新话题" to={newTo} onClick={closeAll} testid="project-sheet-new" /> : null}
+            {onRename ? <SheetRow icon={<Pencil />} label="改专项名" onClick={later(onRename)} testid="project-sheet-rename" /> : null}
+            {onAvatar ? <SheetRow icon={<ImageIcon />} label="换负责人头像" onClick={later(onAvatar)} testid="project-sheet-avatar" /> : null}
+            <SheetRow icon={<Link2 />} label="复制链接" onClick={later(() => copyActionLink(projectHref(p.key)))} testid="project-sheet-copy-link" />
+            <SheetRow icon={<Home />} label="前往管家" to="/butler" onClick={closeAll} testid="project-sheet-butler" />
+          </div>
+          {halted ? null : <ProjectOps p={p} className="pj-sh-ops" />}
+        </>
+      )}
     </Sheet>
   );
 };
@@ -342,6 +382,7 @@ const ProjectPage: React.FC = () => {
   const needReport: boolean = Boolean(key) && rest.startsWith('/brief');
   const { data: rep } = useReport(key, needReport);
   const rawProj: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
+  const projAutonomy = useProjectAutonomySummary(rawProj);
   const leadNow: SnapshotTopic | undefined = snap && rawProj ? leadOf(snap, rawProj) : undefined;
   const leadComposerSignal = useNoteComposerAppendSignal(leadNow?.key ?? '');
   const isThisProjectInRail: boolean = Boolean(
@@ -588,6 +629,14 @@ const ProjectPage: React.FC = () => {
           <span className={`m-conv-sub-txt tone-${pillTone}`}>
             {pillText || (pillTone === 'running' && leadTotal > 0 ? `在做 · 第 ${leadDone}/${leadTotal} 步` : pillTone === 'running' ? '在做' : pillTone === 'waiting' ? '等你' : pillTone === 'stopped' ? '停住了' : '空闲')}
           </span>
+          {projAutonomy.eligible && projAutonomy.view && projAutonomy.view.ownMode !== 'inherit' ? (
+            <>
+              <span className="m-conv-sub-sep">·</span>
+              <span className={`aut-m-sub-tag tone-${projAutonomy.view.tone}`} data-testid="mobile-project-autonomy-tag">
+                {projAutonomy.view.chipLabel}
+              </span>
+            </>
+          ) : null}
         </>
       );
   const railOpen: boolean = desktop && globalNote.open;
@@ -651,6 +700,11 @@ const ProjectPage: React.FC = () => {
                   {projectStashed.length > 0 ? <span className="nr-open-n short">{projectStashed.length}</span> : null}
                   {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
                 </button>
+              ) : null}
+              {projAutonomy.eligible ? (
+                <span className="pj-hfold" data-pj-fold="autonomy">
+                  <ProjectAutonomyChip project={p} />
+                </span>
               ) : null}
               {lead ? (
                 <span className="pj-hfold" data-pj-fold="sess">

@@ -1492,6 +1492,12 @@
     }
   }
 
+  @container topic-main (max-width: 899px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="autonomy"] {
+      display: none;
+    }
+  }
+
   @container topic-main (max-width: 859px) {
     .cv:not(.m) .a-topic .a-hmeta > [data-fold="sess"] {
       display: none;
@@ -1591,6 +1597,12 @@
   .cv:not(.m) .pj-page.rail-open .hd [data-testid="project-progress-open"],
   .cv:not(.m) .pj-page.rail-open .hd [data-testid="project-note-open"] {
     display: none;
+  }
+
+  @container project-main (max-width: 900px) {
+    .cv:not(.m) .pj-page .hd [data-pj-fold="autonomy"] {
+      display: none;
+    }
   }
 
   @container project-main (max-width: 820px) {

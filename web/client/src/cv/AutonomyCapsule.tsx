@@ -181,7 +181,7 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
                       ? `临时窗 · ${v2.tempLevelLabel}`
                       : v2.heroKind === 'schedule'
                         ? `${v2.nowLabel} · ${v2.nowLevelLabel}`
-                        : v2.scopeMode === 'allowlist'
+                        : v2.allowlistEmpty
                           ? '只托勾选'
                           : v2.enabledSchedules.length > 0
                             ? `周期 · ${v2.defaultLevelLabel}`
@@ -214,10 +214,10 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
                     周期时段「{v2.nowLabel}」生效中（{v2.nowLevelLabel}档 · 至 {v2.nowUntilClock}）
                   </span>
                 </div>
-              ) : v2.scopeMode === 'allowlist' ? (
+              ) : v2.allowlistEmpty ? (
                 <div className="aut-pop-banner" data-testid="autonomy-pop-allowlist-warn">
                   <AlertTriangle aria-hidden="true" />
-                  <span>范围是「只托勾选」，一期暂未开放勾选清单；切到全托排除后才会自动推进</span>
+                  <span>范围是「只托勾选」，还没有勾选专项或话题；去托管页勾选或切到全托排除后才会自动推进</span>
                 </div>
               ) : v2.enabledSchedules.length > 0 ? (
                 <div className="aut-pop-banner is-brand" data-testid="autonomy-pop-standby-status">
@@ -265,7 +265,7 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
                     提前结束
                   </button>
                 </div>
-              ) : v2.scopeMode === 'allowlist' ? (
+              ) : v2.allowlistEmpty ? (
                 <div className="aut-pop-ctrl-row">
                   <button
                     type="button"
@@ -473,7 +473,7 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean }> = ({ compact = fal
               data-testid="autonomy-pop-settings-link"
               onClick={close}
             >
-              <span>管理时段、档位与账本</span>
+              <span>管理范围、时段与账本</span>
               <ChevronRight aria-hidden="true" />
             </Link>
           </div>

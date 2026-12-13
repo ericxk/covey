@@ -3,8 +3,8 @@
  * 「⋯」打开时用 foldedIn 读页头上带 data-fold 的元素此刻画没画出来，两边不会对不上。
  */
 
-/** 按先收起的在前：在飞书打开、在专项里看、置顶、上下文用量、进度与产物 */
-export const HEAD_FOLDS = ['chat', 'proj', 'pin', 'sess', 'drawer'] as const;
+/** 按先收起的在前：在飞书打开、在专项里看、置顶、托管状态、上下文用量、进度与产物 */
+export const HEAD_FOLDS = ['chat', 'proj', 'pin', 'autonomy', 'sess', 'drawer'] as const;
 export type HeadFold = (typeof HEAD_FOLDS)[number];
 
 const isFold = (v: string | undefined): v is HeadFold => (HEAD_FOLDS as readonly string[]).includes(v ?? '');

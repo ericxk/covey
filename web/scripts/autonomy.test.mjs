@@ -883,6 +883,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   const general = readSrc('cv', 'settings', 'GeneralTab.tsx');
   const autonomyTab = readSrc('cv', 'settings', 'AutonomyTab.tsx');
   const schedulePanel = readSrc('cv', 'settings', 'AutonomySchedulePanel.tsx');
+  const scopePanel = readSrc('cv', 'settings', 'AutonomyScopePanel.tsx');
+  const scopeControl = readSrc('cv', 'AutonomyScopeControl.tsx');
   const ledgerDrawer = readSrc('cv', 'settings', 'AutonomyLedgerDrawer.tsx');
   const dialogs = readSrc('cv', 'settings', 'AutonomyDialogs.tsx');
   const legacyTab = readSrc('cv', 'settings', 'AutonomyLegacyTab.tsx');
@@ -895,6 +897,10 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   const autonomyTabCss = readSrc('cv', 'autonomy-tab.css');
   const board = readSrc('cv', 'Board.tsx');
   const question = readSrc('cv', 'Question.tsx');
+  const topicPage = readSrc('cv', 'TopicPage.tsx');
+  const topicHeadMore = readSrc('cv', 'TopicHeadMore.tsx');
+  const projectPage = readSrc('cv', 'ProjectPage.tsx');
+  const projectOps = readSrc('cv', 'ProjectOps.tsx');
   const tagsCss = readSrc('cv', 'tags.css');
 
   // 1. GeneralTab 已瘦身；AutonomyTab 承载原生通纸行列表（860px 无框套框）并保留旧后端回退
@@ -902,6 +908,24 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(autonomyTab, /resolveAutonomyState/u);
   assert.match(autonomyTab, /AutonomyLegacyTab/u);
   assert.match(autonomyTab, /AutonomySchedulePanel/u);
+  assert.match(autonomyTab, /AutonomyScopePanel/u);
+  assert.match(scopePanel, /TrustConfirmDialog/u);
+  assert.match(scopePanel, /project_autonomy/u);
+  assert.match(scopePanel, /topic_autonomy/u);
+  assert.match(scopePanel, /autonomy-scope-add-btn/u);
+  assert.match(scopePanel, /autonomy-overrides-list/u);
+  assert.match(scopePanel, /autonomy-scope-switch-allexcept/u);
+  assert.match(scopeControl, /TrustConfirmDialog/u);
+  assert.match(scopeControl, /topic-autonomy-chip/u);
+  assert.match(scopeControl, /topic-mobile-autonomy-btn/u);
+  assert.match(scopeControl, /project-autonomy-chip/u);
+  assert.match(topicPage, /TopicAutonomyChip/u);
+  assert.match(topicPage, /TopicAutonomyMobileTrigger/u);
+  assert.match(topicPage, /topic-more-autonomy/u);
+  assert.match(topicHeadMore, /TopicAutonomyInlinePanel/u);
+  assert.match(projectPage, /ProjectAutonomyChip/u);
+  assert.match(projectPage, /project-sheet-autonomy/u);
+  assert.match(projectOps, /ProjectAutonomyInlinePanel/u);
   assert.match(autonomyTab, /TrustConfirmDialog/u);
   assert.match(autonomyTab, /TempWindowDialog/u);
   assert.match(autonomyTab, /autonomy-focus-card/u);
@@ -972,6 +996,10 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.match(capsule, /<PopoverTrigger\b/u);
   assert.match(capsule, /<PopoverContent\b/u);
   assert.match(capsule, /board-autonomy-capsule/u);
+  // 胶囊弹层三处空范围判断必须用 v2.allowlistEmpty，且不得留有过时的“一期暂未开放”文案
+  assert.doesNotMatch(capsule, /v2\.scopeMode\s*===\s*'allowlist'/u, 'AutonomyCapsule 弹层不得按 scopeMode === allowlist 误拦已有勾选项');
+  assert.doesNotMatch(capsule, /一期暂未开放/u, 'AutonomyCapsule 不得保留过时的“一期暂未开放”文案');
+  assert.ok((capsule.match(/v2\.allowlistEmpty/gu) ?? []).length >= 3, 'AutonomyCapsule 弹层标签、横幅与切回按钮均须判断 v2.allowlistEmpty');
   assert.match(board, /import \{ AutonomyCapsule \} from '\.\/AutonomyCapsule'/u);
   assert.match(board, /<AutonomyCapsule\s*\/>/u);
   assert.match(board, /<AutonomyCapsule\s+compact\s*\/>/u);
@@ -1000,7 +1028,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
       assert.doesNotMatch(d.value, /#[0-9a-f]{3,8}\b/iu, `${cssName} 禁止裸色值：${d.prop}: ${d.value}`);
     });
     root.walkRules((r) => {
-      if (r.selectors.some((s) => /\.(?:aut-pop|aut-boundary-pop|aut-pause-pop|aut-temp-pop)\b/u.test(s) && !/\.aut-pop-/u.test(s))) {
+      if (r.selectors.some((s) => /\.(?:aut-pop|aut-sc-pop|aut-boundary-pop|aut-pause-pop|aut-temp-pop)\b/u.test(s) && !/\.aut-pop-/u.test(s))) {
         r.walkDecls((d) => {
           if (d.prop === 'position') assert.equal(d.value.trim(), 'relative');
           if (['top', 'right', 'bottom', 'left'].includes(d.prop)) assert.equal(d.value.trim(), 'auto');
@@ -1014,6 +1042,7 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
     '.aut-cap-pill', '.aut-cap-lvl', '.aut-pop-tag', '.q-auto-tag', '.q-auto-lvl-tag', '.q-auto-st-tag',
     '.aut-state-tag', '.aut-mode-tag', '.aut-st-tag', '.aut-status-pill', '.aut-lvl-tag',
     '.aut-sched-tag', '.aut-lock-badge', '.aut-kpi-badge', '.aut-ledger-cnt',
+    '.aut-ovr-cnt', '.aut-ovr-kind', '.aut-ovr-saving', '.aut-ovr-tag', '.aut-sc-chip', '.aut-sc-badge',
   ]) {
     assert.ok(tagsCss.includes(cls), `tags.css 缺少短标签类 ${cls}`);
   }
@@ -1024,6 +1053,8 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
     ['GeneralTab.tsx', general],
     ['AutonomyTab.tsx', autonomyTab],
     ['AutonomySchedulePanel.tsx', schedulePanel],
+    ['AutonomyScopePanel.tsx', scopePanel],
+    ['AutonomyScopeControl.tsx', scopeControl],
     ['AutonomyLedgerDrawer.tsx', ledgerDrawer],
     ['AutonomyDialogs.tsx', dialogs],
     ['AutonomyLegacyTab.tsx', legacyTab],
@@ -1040,4 +1071,199 @@ test('设置页、看板胶囊与问题卡源码接线、样式分层与名词�
   assert.ok(legacyTab.indexOf('data-testid="autonomy-quiet-row"') > nightFoldEnd, '旧回退页里夜间免打扰须在夜间自动推进折叠区之外');
   const advFoldStart = autonomyTab.indexOf('data-testid="autonomy-advanced-section"');
   assert.ok(autonomyTab.indexOf('data-testid="autonomy-quiet-row"') < advFoldStart, 'v2 页里夜间免打扰须常驻可见，在底部高级折叠区之外');
+});
+
+test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、overrides 合并、原地视图与 pendingOps/opTrack 联动', async () => {
+  const S = await import(resolve(SRC, 'cv/autonomyScope.ts'));
+  const A = await import(resolve(SRC, 'cv/autonomy.ts'));
+  const C = await import(resolve(WEB, 'server/modules/workbench/workbench.outbox-check.ts'));
+  const T = await import(resolve(SRC, 'cv/opTrack.ts'));
+  const P = await import(resolve(SRC, 'data/pendingOps.ts'));
+  const O = await import(resolve(SRC, 'data/opCore.ts'));
+  const MON = Date.parse('2026-12-14T12:30:00+08:00') / 1000;
+
+  // 1. 专项语境文案替换
+  assert.equal(
+    S.formatProjectAutonomyWords('范围是「只托勾选」，这个话题和它的专项都没勾选'),
+    '范围是「只托勾选」，这个专项还没勾选',
+  );
+  assert.equal(S.formatProjectAutonomyWords('标准托管 · 跟随全局'), '标准托管 · 跟随全局');
+
+  // 2. payload 构造与 v102 checkOutbox 严密对齐
+  for (const mode of ['inherit', 'manual', 'light', 'standard']) {
+    assert.doesNotThrow(() => C.checkOutbox('topic_autonomy', S.topicAutonomyPayload(mode), { topic_key: 't1' }));
+    assert.doesNotThrow(() => C.checkOutbox('project_autonomy', S.projectAutonomyPayload(mode), { project_key: 'p1' }));
+  }
+  assert.throws(() => C.checkOutbox('topic_autonomy', S.topicAutonomyPayload('trust', false), { topic_key: 't1' }), /confirm/u);
+  assert.doesNotThrow(() => C.checkOutbox('topic_autonomy', S.topicAutonomyPayload('trust', true), { topic_key: 't1' }));
+  assert.doesNotThrow(() => C.checkOutbox('project_autonomy', S.projectAutonomyPayload('trust', true), { project_key: 'p1' }));
+
+  // 3. 候选资格过滤：排除群话题、外部直答、私聊系统直答、管家、负责人与已完结/已取消专项
+  const projects = [
+    { key: 'p-live', title: 'Covey 产品与体验', status: '在做', updated_at: MON - 60, autonomy: 'inherit' },
+    { key: 'p-done', title: '已收尾专项', status: '做完', updated_at: MON - 120, autonomy: 'inherit' },
+    { key: 'p-cancel', title: '已取消专项', status: '已取消', updated_at: MON - 180, autonomy: 'manual' },
+  ];
+  const topics = [
+    { key: 't-normal', kind: 'topic', number: 2251, title: '普通私聊话题', project_key: 'p-live', updated_at: MON - 30, autonomy: 'inherit' },
+    { key: 't-group', kind: 'topic', number: 2252, title: '群里话题', chat: { key: 'oc_1', name: '测试群' }, updated_at: MON - 20 },
+    { key: 't-outside', kind: 'topic', number: 2253, title: '外部直答', outside: { title: '外群' }, updated_at: MON - 10 },
+    { key: 't-sys', kind: 'topic', number: 2254, title: '私聊直答', effective_autonomy: { level: '', from: 'system', explicit: false, why: '直答话题不自动推进', project_id: '', words: '直答话题不自动推进' }, updated_at: MON - 5 },
+    { key: 't-butler', kind: 'butler', title: '管家', updated_at: MON },
+    { key: 't-lead', kind: 'lead', title: '负责人', project_key: 'p-live', updated_at: MON },
+  ];
+  assert.equal(S.isEligibleAutonomyTopic(topics[0]), true);
+  assert.equal(S.isEligibleAutonomyTopic(topics[1]), false, '群话题不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[2]), false, '外部直答不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[3]), false, '系统排除（私聊直答/代答/已停用）不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[4]), false, '管家不可单设');
+  assert.equal(S.isEligibleAutonomyTopic(topics[5]), false, '负责人不可单设');
+  assert.equal(S.isActiveAutonomyProject(projects[0]), true);
+  assert.equal(S.isActiveAutonomyProject(projects[1]), false, '已做完专项不作为活跃候选');
+  assert.equal(S.isActiveAutonomyProject(projects[2]), false, '已取消专项不可设');
+
+  const filtered = S.filterAutonomyCandidates({
+    query: '',
+    tab: 'all',
+    projects,
+    topics,
+    existingProjects: new Map(),
+    existingTopics: new Map(),
+    allowProject: true,
+    allowTopic: true,
+  });
+  assert.deepEqual(filtered.items.map((x) => `${x.kind}:${x.id}`), ['project:p-live', 'topic:t-normal']);
+  const byNumber = S.filterAutonomyCandidates({
+    query: '2251',
+    tab: 'all',
+    projects,
+    topics,
+    existingProjects: new Map(),
+    existingTopics: new Map(),
+    allowProject: true,
+    allowTopic: true,
+  });
+  assert.deepEqual(byNumber.items.map((x) => x.id), ['t-normal']);
+
+  // 4. 专项与话题原地展示视图（含专项“这个专项还没勾选”文案修正）
+  const v2Allow = A.resolveAutonomyState({
+    ...makeAutonomyConfig(),
+    autonomy_v2: makeV2Payload({ scope: { default_mode: 'allowlist', retroactive_stamp: true } }),
+  }, MON).v2;
+  const projAllowView = S.resolveProjectAutonomyView({
+    key: 'p-live',
+    title: 'Covey 产品与体验',
+    status: '在做',
+    autonomy: 'inherit',
+    effective_autonomy: {
+      level: '',
+      from: 'global',
+      explicit: false,
+      why: '范围是「只托勾选」，这个话题和它的专项都没勾选',
+      project_id: '',
+      words: '范围是「只托勾选」，这个话题和它的专项都没勾选',
+    },
+  }, v2Allow);
+  assert.equal(projAllowView.chipLabel, '未托管');
+  assert.equal(projAllowView.detailText, '范围是「只托勾选」，这个专项还没勾选');
+  assert.doesNotMatch(projAllowView.detailText, /这个话题和它的专项都没勾选/u);
+
+  const topicInheritProj = S.resolveTopicAutonomyView(
+    { key: 't-normal', project_key: 'p-live', autonomy: 'inherit' },
+    { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'light' },
+    v2Allow,
+  );
+  assert.equal(topicInheritProj.chipLabel, '轻度托管');
+  assert.equal(topicInheritProj.source, 'project');
+  assert.equal(topicInheritProj.inheritLabel, '跟随专项');
+  assert.match(topicInheritProj.sourceLabel, /Covey 产品与体验/u);
+
+  const topicManual = S.resolveTopicAutonomyView(
+    { key: 't-normal', project_key: 'p-live', autonomy: 'manual' },
+    { key: 'p-live', title: 'Covey 产品与体验', status: '在做', autonomy: 'standard' },
+    v2Allow,
+  );
+  assert.equal(topicManual.chipLabel, '已停托');
+  assert.equal(topicManual.tone, 'manual');
+  assert.equal(topicManual.source, 'topic');
+
+  // 5. overrides 合并乐观新增、改档、移除、缺快照老话题与超 200 条截断标记
+  const merged = S.mergeAutonomyOverrides(
+    {
+      projects: [{ id: 'p-live', name: 'Covey 产品与体验', mode: 'standard', updated_at: MON - 100 }],
+      topics: [{ id: 't-old-9999', mode: 'manual', project_id: '', updated_at: MON - 200 }],
+      topics_total: 205,
+      picked: 1,
+      exempt: 205,
+    },
+    [
+      { kind: 'topic', id: 't-normal', mode: 'trust', createdAt: MON * 1000 },
+      { kind: 'project', id: 'p-live', mode: 'inherit', createdAt: (MON + 1) * 1000 },
+    ],
+    topics,
+    projects,
+  );
+  assert.equal(merged.projects.length, 0, '乐观改为 inherit 的专项应立即从覆盖列表移除');
+  assert.equal(merged.topics.length, 2);
+  assert.equal(merged.topics[0].id, 't-normal');
+  assert.equal(merged.topics[0].number, 2251);
+  assert.equal(merged.topics[0].pending, true);
+  assert.equal(merged.topics[1].id, 't-old-9999');
+  assert.equal(merged.topics[1].inSnapshot, false);
+  assert.match(merged.topics[1].title, /话题 t-old-99/u);
+  assert.equal(merged.topicsTruncated, true);
+  assert.equal(merged.picked, 1);
+  assert.equal(merged.exempt, 1);
+
+  // 6. pendingOps 与 opTrack 对 topic_autonomy / project_autonomy 的槽位覆盖、乐观叠加、收敛与拉取计划
+  const topicReq = { op_id: 'op-ta-1', kind: 'topic_autonomy', topic_key: 't-normal', payload: { mode: 'manual' } };
+  const projReq = { op_id: 'op-pa-1', kind: 'project_autonomy', project_key: 'p-live', payload: { mode: 'trust', confirm: true } };
+  assert.deepEqual(T.pullPlan(topicReq, true).all.map((p) => p.t), ['turns', 'snapshot', 'settings']);
+  assert.deepEqual(T.pullPlan(projReq, true).all.map((p) => p.t), ['snapshot', 'settings']);
+
+  const taIntent = P.buildIntentFromOutbox(topicReq);
+  const paIntent = P.buildIntentFromOutbox(projReq);
+  assert.deepEqual(taIntent, { type: 'topic_autonomy', mode: 'manual' });
+  assert.deepEqual(paIntent, { type: 'project_autonomy', mode: 'trust', confirm: true });
+  assert.equal(O.overwriteSlot({ intent: taIntent, topicKey: 't-normal' }), 'topic_autonomy:t-normal');
+  assert.equal(O.overwriteSlot({ intent: paIntent, projectKey: 'p-live' }), 'project_autonomy:p-live');
+
+  const store = P.createPendingOpsStore({ storage: () => null, now: () => MON * 1000 });
+  store.upsert({
+    opId: 'op-ta-1',
+    kind: 'topic_autonomy',
+    outboxKind: 'topic_autonomy',
+    topicKey: 't-normal',
+    phase: 'waiting',
+    message: '',
+    createdAt: MON * 1000,
+    updatedAt: MON * 1000,
+    settled: false,
+    intent: taIntent,
+  });
+  store.upsert({
+    opId: 'op-pa-1',
+    kind: 'project_autonomy',
+    outboxKind: 'project_autonomy',
+    projectKey: 'p-live',
+    phase: 'waiting',
+    message: '',
+    createdAt: MON * 1000,
+    updatedAt: MON * 1000,
+    settled: false,
+    intent: paIntent,
+  });
+  const baseSnap = { topics, projects, questions: [], rev: 1 };
+  const overlaid = P.overlaySnapshot(baseSnap, store.snapshotOps(), MON * 1000);
+  assert.equal(overlaid.topics.find((x) => x.key === 't-normal')?.autonomy, 'manual');
+  assert.equal(overlaid.projects.find((x) => x.key === 'p-live')?.autonomy, 'trust');
+
+  // 服务端快照收敛后自动回收
+  const convergedSnap = {
+    ...baseSnap,
+    topics: topics.map((x) => (x.key === 't-normal' ? { ...x, autonomy: 'manual' } : x)),
+    projects: projects.map((x) => (x.key === 'p-live' ? { ...x, autonomy: 'trust' } : x)),
+  };
+  const removed = store.reconcileSnapshot(convergedSnap, MON * 1000 + 500);
+  assert.deepEqual(removed.sort(), ['op-pa-1', 'op-ta-1']);
 });

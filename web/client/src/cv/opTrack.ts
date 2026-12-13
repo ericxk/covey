@@ -8,7 +8,7 @@
  *     直到看到预期的新状态（你的那一轮出现了、问题收起了、话题停了…）。
  * 取数一律“上一次还没回来就跳过”（cancelRefetch: false，在 sendOp.ts 的 pull 里）：CUA 第一版每 300 毫秒取整份快照并取消在途请求，
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
-import type { OutboxRequest, OutboxStatus, OutboxView, PendingSwitchInfo, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
+import { AUTONOMY_OVERRIDE_MODES, type AutonomyOverrideMode, type OutboxRequest, type OutboxStatus, type OutboxView, type PendingSwitchInfo, type QuestionView, type RoomResponse, type SnapshotProject, type SnapshotResponse, type SnapshotTopic, type TurnsResponse } from '@shared/api.interface';
 import { turnSourceOp } from '@client/src/data/pendingOps';
 import { reopenable, resolveProjectStatus } from '@shared/topicView';
 import { OP_WAIT_MS } from './opWords';
@@ -198,6 +198,15 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   }
   // 专项的状态都在快照里：回执后取快照，没看到新状态就接着取快照（不带话题，own 是空的，以前 follow 为空取一次就停）
   if (kind === 'reopen' || kind === 'project_stop' || kind === 'project_finish') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
+  // v102 话题/专项单独设托管：后端回执前随轻量补丁推回话题或专项条目，同时刷新设置页 overrides 清单与在等问题卡
+  if (kind === 'topic_autonomy') {
+    const all: Pull[] = [...own, { t: 'snapshot' }, { t: 'settings' }];
+    const follow: Pull[] = turnsActive && own.length ? [...own, { t: 'snapshot' }, { t: 'settings' }] : [{ t: 'snapshot' }, { t: 'settings' }];
+    return { all, follow, done: [{ t: 'snapshot' }, { t: 'settings' }] };
+  }
+  if (kind === 'project_autonomy') {
+    return { all: [{ t: 'snapshot' }, { t: 'settings' }], follow: [{ t: 'snapshot' }, { t: 'settings' }], done: [{ t: 'snapshot' }, { t: 'settings' }] };
+  }
   // 停下来 / 改选自动推进的问题卡：同步刷新话题轮次、快照与设置页「近期自动推进」账本
   if (kind === 'answer' && (body.payload?.stop_auto === true || body.payload?.override_auto === true)) {
     const all: Pull[] = [...own, { t: 'snapshot' }, { t: 'settings' }];
@@ -415,6 +424,26 @@ export function expectation(
         return !!v.snap && (!p || moved(p));
       };
     }
+    case 'topic_autonomy': {
+      const key: string = body.topic_key ?? '';
+      const mode: string = bodyOf(p, 'mode');
+      if (!key || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+      const matched = (t: SnapshotTopic | undefined): boolean =>
+        !!t && ((t.autonomy ?? 'inherit') === mode);
+      return (v: View): boolean => {
+        if (v.turns && v.turns.topic.key === key) return matched(v.turns.topic);
+        return !!v.snap && matched(v.snap.topics.find((x: SnapshotTopic) => x.key === key));
+      };
+    }
+    case 'project_autonomy': {
+      const key: string = body.project_key ?? '';
+      const mode: string = bodyOf(p, 'mode');
+      if (!key || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+      return (v: View): boolean => {
+        const proj = v.snap?.projects.find((x: SnapshotProject) => x.key === key);
+        return !!v.snap && (!proj || (proj.autonomy ?? 'inherit') === mode);
+      };
+    }
     case 'bg_stop': {
       const bgId: string = bodyOf(p, 'bg_id');
       const key: string = body.topic_key ?? '';
@@ -505,6 +534,12 @@ export function optimisticTopic(body: Pick<OutboxRequest, 'kind'> & Partial<Pick
     const nextKey: string | null = typeof raw === 'string' && raw ? raw : null;
     if ((t.project_key || null) === nextKey) return null;
     return { ...t, project_key: nextKey };
+  }
+  if (body.kind === 'topic_autonomy') {
+    const mode: unknown = (body.payload ?? {}).mode;
+    if (t.kind !== 'topic' || t.chat || typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+    if ((t.autonomy ?? 'inherit') === mode) return null;
+    return { ...t, autonomy: mode as AutonomyOverrideMode };
   }
   if (body.kind === 'stop') {
     if (body.payload?.collab) return null;
@@ -615,6 +650,21 @@ export function applyOptimistic(snap: SnapshotResponse | undefined, body: Pick<O
     const projectWas: SnapshotProject = snap.projects[pi];
     if (projectWas.avatar === avatar) return null;
     const projectPlaced: SnapshotProject = { ...projectWas, avatar };
+    const projects: SnapshotProject[] = snap.projects.slice();
+    projects[pi] = projectPlaced;
+    return {
+      snap: { ...snap, projects },
+      mark: { key: body.project_key, placed: null, was: null, projectPlaced, projectWas },
+    };
+  }
+  if (body.kind === 'project_autonomy' && body.project_key) {
+    const mode: unknown = (body.payload ?? {}).mode;
+    if (typeof mode !== 'string' || !(AUTONOMY_OVERRIDE_MODES as readonly string[]).includes(mode)) return null;
+    const pi: number = snap.projects.findIndex((p: SnapshotProject) => p.key === body.project_key);
+    if (pi < 0) return null;
+    const projectWas: SnapshotProject = snap.projects[pi];
+    if ((projectWas.autonomy ?? 'inherit') === mode) return null;
+    const projectPlaced: SnapshotProject = { ...projectWas, autonomy: mode as AutonomyOverrideMode };
     const projects: SnapshotProject[] = snap.projects.slice();
     projects[pi] = projectPlaced;
     return {

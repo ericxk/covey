@@ -1,0 +1,556 @@
+/** 话题页与专项页原地托管入口（契约 v102）：
+ *  - 读取条目上的 autonomy 与 effective_autonomy，在普通私聊话题和活跃专项上展示克制入口；
+ *  - 点开可看生效档位、继承来源并一键停托、改档或改回跟随全局/专项，设信任档走已有 TrustConfirmDialog 二次确认；
+ *  - 桌面端挂 Popover（窄屏自动随页头折叠进 ⋯ 菜单子视图），手机端提供 >= 44px 触控热区与底部 Sheet。 */
+import React, { useCallback, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { Check, ChevronRight, Shield, ShieldCheck, ShieldOff } from 'lucide-react';
+import type {
+  AutonomyLevelRule,
+  AutonomyOverrideMode,
+  OutboxRequest,
+  SettingsConfigPage,
+  SettingsError,
+  SnapshotProject,
+  SnapshotTopic,
+} from '@shared/api.interface';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
+import { RouteCloseGuard } from '@/components/ui/portal';
+import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench';
+import { Sheet } from './m/Sheet';
+import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from './opWords';
+import { sendOp, type OpResult } from './sendOp';
+import { LEVEL_LABEL, resolveAutonomyState, type AutonomyV2State } from './autonomy';
+import {
+  canProjectAutonomy,
+  canTopicAutonomy,
+  isActiveAutonomyProject,
+  isEligibleAutonomyTopic,
+  projectAutonomyPayload,
+  resolveProjectAutonomyView,
+  resolveTopicAutonomyView,
+  topicAutonomyPayload,
+  type ResolvedScopeAutonomy,
+} from './autonomyScope';
+import { TrustConfirmDialog } from './settings/AutonomyDialogs';
+import './autonomy.css';
+
+const DEFAULT_TRUST_RULE: AutonomyLevelRule = {
+  wait_minutes: 5,
+  max_per_topic: 5,
+  max_hours: 4,
+  allow_multi_q: true,
+  allow_blocked: true,
+};
+
+const isConfigPage = (p: SettingsConfigPage | SettingsError | undefined): p is SettingsConfigPage =>
+  !!p && typeof p === 'object' && typeof (p as SettingsError).error !== 'string';
+
+function useAutonomyV2(): { v2: AutonomyV2State | null; trustRule: AutonomyLevelRule } {
+  const { data } = useSettings();
+  const rawCfg = data?.data?.config;
+  const config: SettingsConfigPage | null = isConfigPage(rawCfg) ? rawCfg : null;
+  const v2: AutonomyV2State | null = useMemo(
+    () => (config?.autonomy_v2 ? resolveAutonomyState(config, Date.now() / 1000).v2 : null),
+    [config],
+  );
+  return {
+    v2,
+    trustRule: v2?.levels.trust ?? DEFAULT_TRUST_RULE,
+  };
+}
+
+export const ScopeAutonomyIcon: React.FC<{ tone: ResolvedScopeAutonomy['tone']; className?: string }> = ({ tone, className }) => {
+  if (tone === 'manual') return <ShieldOff className={className} aria-hidden="true" />;
+  if (tone === 'level' || tone === 'trust') return <ShieldCheck className={className} aria-hidden="true" />;
+  return <Shield className={className} aria-hidden="true" />;
+};
+
+interface FeedbackState {
+  tone: 'ok' | 'err' | 'warn';
+  text: string;
+}
+
+/** 发起 topic_autonomy / project_autonomy 的共用 hook（带信任档确认与行内回执） */
+export function useScopeAutonomyAction(opts: {
+  kind: 'topic' | 'project';
+  targetKey: string;
+  targetLabel: string;
+  onDone?: () => void;
+}) {
+  const qc = useQueryClient();
+  const { trustRule } = useAutonomyV2();
+  const [busy, setBusy] = useState<boolean>(false);
+  const [feedback, setFeedback] = useState<FeedbackState | null>(null);
+  const [confirmTrustOpen, setConfirmTrustOpen] = useState<boolean>(false);
+
+  const commit = useCallback(
+    async (mode: AutonomyOverrideMode, confirm = false): Promise<void> => {
+      if (busy) return;
+      setBusy(true);
+      setFeedback(null);
+      const body: OutboxRequest = opts.kind === 'project'
+        ? {
+            op_id: newOpId(),
+            kind: 'project_autonomy',
+            project_key: opts.targetKey,
+            payload: projectAutonomyPayload(mode, confirm) as unknown as Record<string, unknown>,
+          }
+        : {
+            op_id: newOpId(),
+            kind: 'topic_autonomy',
+            topic_key: opts.targetKey,
+            payload: topicAutonomyPayload(mode, confirm) as unknown as Record<string, unknown>,
+          };
+      const r: OpResult = await sendOp(body, qc);
+      setBusy(false);
+      if (r.phase === 'done') {
+        const msg: string = plainReceipt(r.message) || '已保存';
+        setFeedback({ tone: 'ok', text: msg });
+        opts.onDone?.();
+        return;
+      }
+      if (r.phase === 'timeout') {
+        setFeedback({ tone: 'warn', text: `${AWAITING_CONFIRM_WORD}：${opWords('timeout')}` });
+        return;
+      }
+      setFeedback({ tone: 'err', text: opWords(r.phase, r.message) });
+    },
+    [busy, opts, qc],
+  );
+
+  const pick = useCallback(
+    (mode: AutonomyOverrideMode, curMode: AutonomyOverrideMode): void => {
+      if (busy) return;
+      if (mode === curMode) {
+        opts.onDone?.();
+        return;
+      }
+      if (mode === 'trust') {
+        setConfirmTrustOpen(true);
+        return;
+      }
+      void commit(mode, false);
+    },
+    [busy, commit, opts],
+  );
+
+  const trustDialog = (
+    <TrustConfirmDialog
+      open={confirmTrustOpen}
+      actionLabel={`将${opts.targetLabel}设为${LEVEL_LABEL.trust}档托管`}
+      trustRule={trustRule}
+      busy={busy}
+      onCancel={() => setConfirmTrustOpen(false)}
+      onConfirm={() => {
+        setConfirmTrustOpen(false);
+        void commit('trust', true);
+      }}
+    />
+  );
+
+  return { busy, feedback, pick, trustDialog };
+}
+
+/** 话题 / 专项原地托管面板主体（供桌面 Popover、页头 ⋯ 子视图、手机 Sheet 共用） */
+export const ScopeAutonomyPanelBody: React.FC<{
+  kind: 'topic' | 'project';
+  view: ResolvedScopeAutonomy;
+  busy: boolean;
+  feedback: FeedbackState | null;
+  onPick: (mode: AutonomyOverrideMode) => void;
+  onNavigateSettings?: () => void;
+}> = ({ kind, view, busy, feedback, onPick, onNavigateSettings }) => {
+  const options: readonly {
+    mode: AutonomyOverrideMode;
+    label: string;
+    desc: string;
+    tone?: 'manual' | 'trust';
+  }[] = [
+    {
+      mode: 'inherit',
+      label: view.inheritLabel,
+      desc: view.inheritDesc,
+    },
+    {
+      mode: 'manual',
+      label: '手动停托',
+      desc: kind === 'project' ? '本专项下未单设的话题都等你本人回' : '本话题所有问题卡都等你本人回',
+      tone: 'manual',
+    },
+    {
+      mode: 'light',
+      label: '轻度托管',
+      desc: '只推单题纯常规确认，每窗最多 1 次',
+    },
+    {
+      mode: 'standard',
+      label: '标准托管',
+      desc: '常规低风险单选按推荐项继续',
+    },
+    {
+      mode: 'trust',
+      label: '信任托管',
+      desc: '放行多题常规卡与安全退路，需二次确认',
+      tone: 'trust',
+    },
+  ];
+
+  return (
+    <div className="aut-sc-panel" data-testid={`${kind}-autonomy-panel`}>
+      <div className="aut-sc-sum" data-testid={`${kind}-autonomy-summary`}>
+        <div className="aut-sc-sum-top">
+          <span className={`aut-sc-badge tone-${view.tone} short`} data-testid={`${kind}-autonomy-status`}>
+            <ScopeAutonomyIcon tone={view.tone} />
+            <span>{view.statusLabel}</span>
+          </span>
+          <span className="aut-sc-src" data-testid={`${kind}-autonomy-source`}>{view.sourceLabel}</span>
+        </div>
+        {view.detailText && !(view.effectiveLevel && view.detailText.startsWith(`${view.statusLabel} · `)) ? (
+          <p className="aut-sc-detail" data-testid={`${kind}-autonomy-detail`}>{view.detailText}</p>
+        ) : null}
+        {view.windowNote ? (
+          <p className="aut-sc-win">{view.windowNote}</p>
+        ) : null}
+      </div>
+
+      <div className="aut-sc-opts" role="radiogroup" aria-label={kind === 'project' ? '专项托管档位' : '话题托管档位'}>
+        {options.map((opt) => {
+          const active: boolean = view.ownMode === opt.mode;
+          return (
+            <button
+              key={opt.mode}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={busy}
+              className={`aut-sc-opt${active ? ' is-on' : ''}${opt.tone ? ` is-${opt.tone}` : ''}`}
+              data-testid={`${kind}-autonomy-opt-${opt.mode}`}
+              onClick={() => onPick(opt.mode)}
+            >
+              <span className="aut-sc-opt-main">
+                <span className="aut-sc-opt-t">{opt.label}</span>
+                <span className="aut-sc-opt-d">{opt.desc}</span>
+              </span>
+              {active ? <Check className="aut-sc-opt-chk" aria-hidden="true" /> : null}
+            </button>
+          );
+        })}
+      </div>
+
+      {busy ? (
+        <div className="aut-pop-rc" role="status">正在更新…</div>
+      ) : feedback ? (
+        <div
+          className={`aut-pop-rc is-${feedback.tone}`}
+          role={feedback.tone === 'err' ? 'alert' : 'status'}
+          data-testid={`${kind}-autonomy-feedback`}
+        >
+          {feedback.text}
+        </div>
+      ) : null}
+
+      <div className="aut-pop-foot">
+        <Link
+          to="/settings/autonomy"
+          className="aut-pop-link"
+          data-testid={`${kind}-autonomy-settings-link`}
+          onClick={onNavigateSettings}
+        >
+          <span>管理全局范围与时段</span>
+          <ChevronRight aria-hidden="true" />
+        </Link>
+      </div>
+    </div>
+  );
+};
+
+/** 桌面话题页头克制轻胶囊（仅普通私聊话题且后端认 topic_autonomy 时渲染） */
+export const TopicAutonomyChip: React.FC<{
+  topic: SnapshotTopic;
+  project?: SnapshotProject;
+}> = ({ topic, project }) => {
+  const webOps = useWebOps();
+  const { v2 } = useAutonomyV2();
+  const [open, setOpen] = useState<boolean>(false);
+  const close = useCallback((): void => setOpen(false), []);
+
+  const eligible: boolean = isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps);
+  const view = useMemo(
+    () => resolveTopicAutonomyView(topic, project, v2),
+    [topic, project, v2],
+  );
+  const targetLabel: string = topic.number ? `T${topic.number} ${topic.title}` : `本话题`;
+  const act = useScopeAutonomyAction({
+    kind: 'topic',
+    targetKey: topic.key,
+    targetLabel,
+    onDone: close,
+  });
+
+  if (!eligible) return null;
+
+  return (
+    <>
+      <RouteCloseGuard open={open} onClose={close} />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={(
+            <button
+              type="button"
+              className={`aut-sc-chip tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''} short`}
+              data-testid="topic-autonomy-chip"
+              data-autonomy-mode={view.ownMode}
+              title={view.detailText || view.ariaLabel}
+              aria-label={view.ariaLabel}
+            >
+              <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
+              <span>{view.chipLabel}</span>
+            </button>
+          )}
+        />
+        <PopoverContent
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="aut-sc-pop"
+          data-testid="topic-autonomy-popover"
+          aria-label="话题托管设置"
+        >
+          <ScopeAutonomyPanelBody
+            kind="topic"
+            view={view}
+            busy={act.busy}
+            feedback={act.feedback}
+            onPick={(mode) => {
+              if (mode === 'trust') setOpen(false);
+              act.pick(mode, view.ownMode);
+            }}
+            onNavigateSettings={close}
+          />
+        </PopoverContent>
+      </Popover>
+      {act.trustDialog}
+    </>
+  );
+};
+
+/** 手机话题页顶栏 44×44px 纯图标原地入口（不挤标题，点击弹出底部 Sheet） */
+export const TopicAutonomyMobileTrigger: React.FC<{
+  topic: SnapshotTopic;
+  project?: SnapshotProject;
+}> = ({ topic, project }) => {
+  const webOps = useWebOps();
+  const { v2 } = useAutonomyV2();
+  const [open, setOpen] = useState<boolean>(false);
+  const close = useCallback((): void => setOpen(false), []);
+
+  const eligible: boolean = isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps);
+  const view = useMemo(
+    () => resolveTopicAutonomyView(topic, project, v2),
+    [topic, project, v2],
+  );
+  const targetLabel: string = topic.number ? `T${topic.number} ${topic.title}` : '本话题';
+  const act = useScopeAutonomyAction({
+    kind: 'topic',
+    targetKey: topic.key,
+    targetLabel,
+    onDone: close,
+  });
+
+  if (!eligible) return null;
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`aut-m-head-btn tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''}`}
+        data-testid="topic-mobile-autonomy-btn"
+        data-autonomy-mode={view.ownMode}
+        aria-label={view.ariaLabel}
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+      >
+        <ScopeAutonomyIcon tone={view.tone} />
+        {view.ownMode !== 'inherit' ? <i className="aut-m-head-dot" aria-hidden="true" /> : null}
+      </button>
+      <Sheet open={open} onClose={close} title="话题托管设置">
+        <ScopeAutonomyPanelBody
+          kind="topic"
+          view={view}
+          busy={act.busy}
+          feedback={act.feedback}
+          onPick={(mode) => {
+            if (mode === 'trust') setOpen(false);
+            act.pick(mode, view.ownMode);
+          }}
+          onNavigateSettings={close}
+        />
+      </Sheet>
+      {act.trustDialog}
+    </>
+  );
+};
+
+/** 话题页头 ⋯ 菜单 / 手机更多面板内嵌使用的话题托管主体 */
+export const TopicAutonomyInlinePanel: React.FC<{
+  topic: SnapshotTopic;
+  project?: SnapshotProject;
+  onDone?: () => void;
+  onNavigateSettings?: () => void;
+}> = ({ topic, project, onDone, onNavigateSettings }) => {
+  const { v2 } = useAutonomyV2();
+  const view = useMemo(
+    () => resolveTopicAutonomyView(topic, project, v2),
+    [topic, project, v2],
+  );
+  const targetLabel: string = topic.number ? `T${topic.number} ${topic.title}` : '本话题';
+  const act = useScopeAutonomyAction({
+    kind: 'topic',
+    targetKey: topic.key,
+    targetLabel,
+    onDone,
+  });
+  return (
+    <>
+      <ScopeAutonomyPanelBody
+        kind="topic"
+        view={view}
+        busy={act.busy}
+        feedback={act.feedback}
+        onPick={(mode) => act.pick(mode, view.ownMode)}
+        onNavigateSettings={onNavigateSettings}
+      />
+      {act.trustDialog}
+    </>
+  );
+};
+
+/** 桌面专项页头克制轻胶囊（仅活跃专项且后端认 project_autonomy 时渲染） */
+export const ProjectAutonomyChip: React.FC<{
+  project: SnapshotProject;
+}> = ({ project }) => {
+  const webOps = useWebOps();
+  const { v2 } = useAutonomyV2();
+  const [open, setOpen] = useState<boolean>(false);
+  const close = useCallback((): void => setOpen(false), []);
+
+  const eligible: boolean = isActiveAutonomyProject(project) && canProjectAutonomy(webOps);
+  const view = useMemo(
+    () => resolveProjectAutonomyView(project, v2),
+    [project, v2],
+  );
+  const act = useScopeAutonomyAction({
+    kind: 'project',
+    targetKey: project.key,
+    targetLabel: `专项「${project.title}」`,
+    onDone: close,
+  });
+
+  if (!eligible) return null;
+
+  return (
+    <>
+      <RouteCloseGuard open={open} onClose={close} />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger
+          render={(
+            <button
+              type="button"
+              className={`aut-sc-chip tone-${view.tone}${view.ownMode !== 'inherit' ? ' is-explicit' : ''} short`}
+              data-testid="project-autonomy-chip"
+              data-autonomy-mode={view.ownMode}
+              title={view.detailText || view.ariaLabel}
+              aria-label={view.ariaLabel}
+            >
+              <ScopeAutonomyIcon tone={view.tone} className="aut-sc-chip-ic" />
+              <span>{view.chipLabel}</span>
+            </button>
+          )}
+        />
+        <PopoverContent
+          side="bottom"
+          align="end"
+          sideOffset={6}
+          className="aut-sc-pop"
+          data-testid="project-autonomy-popover"
+          aria-label="专项托管设置"
+        >
+          <ScopeAutonomyPanelBody
+            kind="project"
+            view={view}
+            busy={act.busy}
+            feedback={act.feedback}
+            onPick={(mode) => {
+              if (mode === 'trust') setOpen(false);
+              act.pick(mode, view.ownMode);
+            }}
+            onNavigateSettings={close}
+          />
+        </PopoverContent>
+      </Popover>
+      {act.trustDialog}
+    </>
+  );
+};
+
+/** 专项页头 ⋯ 菜单与手机底部 Sheet 内嵌使用的专项托管主体 */
+export const ProjectAutonomyInlinePanel: React.FC<{
+  project: SnapshotProject;
+  onDone?: () => void;
+  onNavigateSettings?: () => void;
+}> = ({ project, onDone, onNavigateSettings }) => {
+  const { v2 } = useAutonomyV2();
+  const view = useMemo(
+    () => resolveProjectAutonomyView(project, v2),
+    [project, v2],
+  );
+  const act = useScopeAutonomyAction({
+    kind: 'project',
+    targetKey: project.key,
+    targetLabel: `专项「${project.title}」`,
+    onDone,
+  });
+  return (
+    <>
+      <ScopeAutonomyPanelBody
+        kind="project"
+        view={view}
+        busy={act.busy}
+        feedback={act.feedback}
+        onPick={(mode) => act.pick(mode, view.ownMode)}
+        onNavigateSettings={onNavigateSettings}
+      />
+      {act.trustDialog}
+    </>
+  );
+};
+
+/** 读取话题/专项的托管摘要（供手机 ⋯ 面板入口行与窄屏菜单行显示短状态） */
+export function useTopicAutonomySummary(
+  topic: SnapshotTopic | undefined,
+  project?: SnapshotProject,
+): { eligible: boolean; view: ResolvedScopeAutonomy | null } {
+  const webOps = useWebOps();
+  const { v2 } = useAutonomyV2();
+  const eligible: boolean = Boolean(topic && isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps));
+  const view = useMemo(
+    () => (topic && eligible ? resolveTopicAutonomyView(topic, project, v2) : null),
+    [topic, project, v2, eligible],
+  );
+  return { eligible, view };
+}
+
+export function useProjectAutonomySummary(
+  project: SnapshotProject | undefined,
+): { eligible: boolean; view: ResolvedScopeAutonomy | null } {
+  const webOps = useWebOps();
+  const { v2 } = useAutonomyV2();
+  const eligible: boolean = Boolean(project && isActiveAutonomyProject(project) && canProjectAutonomy(webOps));
+  const view = useMemo(
+    () => (project && eligible ? resolveProjectAutonomyView(project, v2) : null),
+    [project, v2, eligible],
+  );
+  return { eligible, view };
+}

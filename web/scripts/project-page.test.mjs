@@ -44,7 +44,7 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   assert.match(menu, /<StopConfirm p=\{p\} o=\{o\} \/>/u);
   assert.match(menu, /data-testid="project-menu-rename"/u);
   assert.match(menu, /const hasOps:\s*boolean\s*=\s*!hideOps && \(o\.mayFinish \|\| o\.mayStop \|\| o\.mayAgain \|\| Boolean\(o\.said\) \|\| Boolean\(onRename\)\);/u);
-  assert.match(menu, /if \(!hasOps && !hasViews\) return null;/u);
+  assert.match(menu, /if \(!hasOps && !hasViews && !hasAutonomy\) return null;/u);
   assert.match(menu, /data-testid=\{`project-menu-view-\$\{v\.key\}`\}/u);
   // 菜单收着时办完的，回执用 toast 说
   assert.match(menu, /if \(openNow\.current\) return;/u);

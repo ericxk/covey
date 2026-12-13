@@ -7,10 +7,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ExternalLink, Link2, MoreHorizontal, PanelRight, Pin, Share2, UserPlus } from 'lucide-react';
-import type { SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { copyActionLink, topicHref } from './actions';
+import {
+  ScopeAutonomyIcon,
+  TopicAutonomyInlinePanel,
+  useTopicAutonomySummary,
+} from './AutonomyScopeControl';
 import { foldedIn, watchFolds, type HeadFold } from './headFold';
 import { isLeftGroup } from './groups';
 import { pinnedNow, usePinTopic } from './PinBits';
@@ -19,10 +24,11 @@ import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
 import { nextMenuFocusIndex } from './splitLayout';
 
-type View = 'menu' | 'session';
+type View = 'menu' | 'session' | 'autonomy';
 
 export const TopicHeadMore: React.FC<{
   t: SnapshotTopic;
+  project?: SnapshotProject;
   title: string;
   meta: string;
   drawerCount: string;
@@ -30,7 +36,7 @@ export const TopicHeadMore: React.FC<{
   canCopyLink: boolean;
   onOpenDrawer: () => void;
   onInvite?: () => void;
-}> = ({ t, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite }) => {
+}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite }) => {
   const [open, setOpen] = useState<boolean>(false);
   const [view, setView] = useState<View>('menu');
   const [folded, setFolded] = useState<ReadonlySet<HeadFold>>(() => new Set<HeadFold>());
@@ -38,6 +44,7 @@ export const TopicHeadMore: React.FC<{
   const pop = useRef<HTMLDivElement>(null);
   const pinTopic = usePinTopic();
   const overlayOps = useTopicOverlayOps(t.key);
+  const topicAutonomy = useTopicAutonomySummary(t, project);
 
   const close = useCallback((): void => {
     setOpen(false);
@@ -108,6 +115,22 @@ export const TopicHeadMore: React.FC<{
       </button>,
     );
   }
+  if (folded.has('autonomy') && topicAutonomy.eligible && topicAutonomy.view) {
+    foldItems.push(
+      <button
+        key="autonomy"
+        type="button"
+        role="menuitem"
+        className="wt-mi sp-more-item"
+        data-testid="topic-head-more-autonomy"
+        onClick={() => setView('autonomy')}
+      >
+        <ScopeAutonomyIcon tone={topicAutonomy.view.tone} className="sp-more-ic" />
+        <span className="sp-more-tx">托管设置</span>
+        <span className="sp-more-cnt short">{topicAutonomy.view.chipLabel}</span>
+      </button>,
+    );
+  }
   if (folded.has('pin') && canPin) {
     foldItems.push(
       <button
@@ -165,7 +188,7 @@ export const TopicHeadMore: React.FC<{
         align="end"
         side="bottom"
         sideOffset={6}
-        className={`wt-menu sp-more-pop a-hmore-pop p-1${view === 'session' ? ' is-session w-[376px]' : ' w-[248px]'}`}
+        className={`wt-menu sp-more-pop a-hmore-pop p-1${view === 'session' ? ' is-session w-[376px]' : view === 'autonomy' ? ' w-[308px]' : ' w-[248px]'}`}
         data-testid="topic-head-more-pop"
         aria-label="话题更多操作"
       >
@@ -179,6 +202,16 @@ export const TopicHeadMore: React.FC<{
                 </button>
               </div>
               <SessionPanelBody topic={t} onClose={close} />
+            </div>
+          ) : view === 'autonomy' ? (
+            <div className="sp-more-session">
+              <div className="sp-more-subhead">
+                <button type="button" className="sp-more-back" onClick={() => setView('menu')} aria-label="返回更多操作">
+                  <ArrowLeft className="sp-more-ic" aria-hidden="true" />
+                  <span>话题托管设置</span>
+                </button>
+              </div>
+              <TopicAutonomyInlinePanel topic={t} project={project} onDone={close} onNavigateSettings={close} />
             </div>
           ) : (
             <>

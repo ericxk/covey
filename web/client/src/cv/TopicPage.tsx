@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
+import { BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -58,6 +58,13 @@ import { WorkerFailoverBar } from './WorkerFailoverBar';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 import { TopicHeadMore } from './TopicHeadMore';
+import {
+  ScopeAutonomyIcon,
+  TopicAutonomyChip,
+  TopicAutonomyInlinePanel,
+  TopicAutonomyMobileTrigger,
+  useTopicAutonomySummary,
+} from './AutonomyScopeControl';
 import { NoteSheet } from './NoteSheet';
 import type { NoteExcerptRequest } from './noteExcerptCtx';
 import { buildFeishuExcerptMarkdown, isNotesSupported, isProjectNoteEnded } from './noteModel';
@@ -139,15 +146,19 @@ const TopicHead: React.FC<{
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
   const [roundsOpen, setRoundsOpen] = useState<boolean>(false);
+  const [autonomyInMore, setAutonomyInMore] = useState<boolean>(false);
   const topicKey: string = t?.key ?? '';
   const overlayOps = useTopicOverlayOps(topicKey);
   const v43 = useV43TopicEntries(topicKey, !desktop);
   const ruleCount: number = useMemo(() => (Array.isArray(v43) ? briefOf(v43).total : 0), [v43]);
   const rounds: Round[] = useMemo(() => (moreOpen && !desktop ? groupRounds(turns, t?.round ?? 0).filter((r: Round) => !r.event) : []), [moreOpen, desktop, turns, t?.round]);
+  const proj: SnapshotProject | undefined = t?.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
+  const topicAutonomy = useTopicAutonomySummary(t, proj);
   useEffect(() => {
     setMoreOpen(false);
     setRenaming(false);
     setRoundsOpen(false);
+    setAutonomyInMore(false);
   }, [topicKey]);
   if (!t) return <Head title="话题" back="/lobby" />;
   // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合
@@ -203,7 +214,6 @@ const TopicHead: React.FC<{
     </>
   );
   const mobileTitle: string = topicDisplayTitle(t, turns) || '未命名话题';
-  const proj: SnapshotProject | undefined = t.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
   const artifactNames = new Set<string>();
   for (const turn of turns) {
     for (const a of turn.artifacts ?? []) {
@@ -271,6 +281,7 @@ const TopicHead: React.FC<{
     setMoreOpen(false);
     setRenaming(false);
     setRoundsOpen(false);
+    setAutonomyInMore(false);
   };
   return (
     <>
@@ -294,6 +305,11 @@ const TopicHead: React.FC<{
               ) : null}
               {t.chat?.open_url ? <a className="btn sm" data-fold="chat" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
               {pin ? <span className="a-hfold" data-fold="pin">{pin}</span> : null}
+              {topicAutonomy.eligible ? (
+                <span className="a-hfold" data-fold="autonomy">
+                  <TopicAutonomyChip topic={t} project={proj} />
+                </span>
+              ) : null}
               {t.session && !isOutsideTopic(t) ? (
                 <span className="a-hfold" data-fold="sess">
                   <SessionChip topic={t} />
@@ -313,6 +329,7 @@ const TopicHead: React.FC<{
               </button>
               <TopicHeadMore
                 t={t}
+                project={proj}
                 title={mobileTitle}
                 meta={meta}
                 drawerCount={drawerCount}
@@ -364,6 +381,8 @@ const TopicHead: React.FC<{
                   <Globe aria-hidden="true" />
                   <span>接手</span>
                 </button>
+              ) : topicAutonomy.eligible ? (
+                <TopicAutonomyMobileTrigger topic={t} project={proj} />
               ) : null}
               <button
                 type="button"
@@ -381,7 +400,21 @@ const TopicHead: React.FC<{
         }
       />
       {!desktop ? (
-        <Sheet open={moreOpen} onClose={closeMore} title={t.number ? `T${t.number} ${mobileTitle}` : mobileTitle}>
+        <Sheet open={moreOpen} onClose={closeMore} title={autonomyInMore ? '话题托管设置' : t.number ? `T${t.number} ${mobileTitle}` : mobileTitle}>
+          {autonomyInMore && topicAutonomy.eligible ? (
+            <div className="aut-sheet-sub" data-testid="topic-more-autonomy-panel">
+              <button
+                type="button"
+                className="aut-sheet-back"
+                onClick={() => setAutonomyInMore(false)}
+              >
+                <ChevronLeft aria-hidden="true" />
+                <span>返回更多操作</span>
+              </button>
+              <TopicAutonomyInlinePanel topic={t} project={proj} onDone={closeMore} onNavigateSettings={closeMore} />
+            </div>
+          ) : (
+          <>
           <div className="tm-meta">
             <div className="tm-meta-row">{badgeEl}</div>
             {meta ? <div className="tm-meta-sub">{meta}</div> : null}
@@ -430,6 +463,21 @@ const TopicHead: React.FC<{
                 <span className="tm-item-val short">{artifactCount}</span>
               ) : null}
             </button>
+            {topicAutonomy.eligible && topicAutonomy.view ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-autonomy"
+                onClick={() => setAutonomyInMore(true)}
+              >
+                <ScopeAutonomyIcon tone={topicAutonomy.view.tone} />
+                <span className="tm-item-tx">
+                  <span>托管设置</span>
+                  <span className="tm-item-sub">{topicAutonomy.view.sourceLabel}</span>
+                </span>
+                <span className="tm-item-val short">{topicAutonomy.view.chipLabel}</span>
+              </button>
+            ) : null}
             {noteSupported ? (
               <button
                 type="button"
@@ -607,6 +655,8 @@ const TopicHead: React.FC<{
               <MemoryList entries={v43} scope="topics" />
             </div>
           ) : null}
+          </>
+          )}
         </Sheet>
       ) : null}
     </>
