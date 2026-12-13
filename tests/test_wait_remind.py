@@ -208,7 +208,6 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.save(self.token)
         self.assertEqual(self.tick(DAY, sent=SEND_NOT_SENT), ([], [mock.ANY]))
         self.assertNotIn(self.token, json.loads(wait_remind.path(self.state).read_text())["told"])
-        self.assertEqual(self.tick(DAY + 30, sent="")[0], [])  # No channel: given back too.
         told, texts = self.tick(DAY + 60)
         self.assertEqual((told, len(texts)), ([self.token], 1))
         self.save("c" * 16)
@@ -262,6 +261,22 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(self.tick_at(DAY + 30), [])
         self.assertEqual(self.tick_at(DAY + 400), [])  # Past the dedup's three minutes too.
         self.assertEqual(len(keys), 1)
+
+    def test_with_no_channel_to_go_by_its_cards_are_told_of_unsent_and_the_ledger_left_alone(self):
+        """A page-only Bridge: Feishu off, no other channel ready. Given back, the cards were claimed and given back again at
+        every look, the ledger written twice each time, and never went."""
+        self.settings()
+        self.save(self.token)
+        self.app.runtime.channels = ChannelRegistry()
+        self.app.messenger.send_message.reset_mock()
+        with mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=False), \
+                mock.patch.object(wait_remind, "release", wraps=wait_remind.release) as release, \
+                mock.patch.object(wait_remind, "write_json", wraps=wait_remind.write_json) as written:
+            told = [self.watch.tick(self.look, now=DAY + 30 * n) for n in range(3)]
+        self.assertEqual(told, [[self.token], [], []])
+        self.assertIn(self.token, json.loads(wait_remind.path(self.state).read_text())["told"])
+        self.assertEqual((written.call_count, release.call_count), (1, 0))  # Its claim only.
+        self.app.messenger.send_message.assert_not_called()
 
     def test_the_message_goes_to_the_notify_chat_as_a_notice(self):
         self.settings()

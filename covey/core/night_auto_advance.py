@@ -48,6 +48,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import re
+import time
 from collections.abc import Iterable, Mapping
 
 from covey.core import ask_kinds, autonomy_scope, butler_settings, look, project_gates, quiet_hours, turn_source, waiting
@@ -187,9 +188,10 @@ def cap(settings) -> int:
 
 # -- 托管 v2: what holds, its windows and levels ---------------------------------------------------------------------------------
 
-def autonomy_of(settings) -> Autonomy:
-    """托管 as it holds: the file's ``autonomy_v2``, or for a file without it what its 托管模式 fields say (``migrated``)."""
-    return settings.autonomy_v2 if settings.autonomy_v2 is not None else migrated(settings)
+def autonomy_of(settings, now=None) -> Autonomy:
+    """托管 as it holds at ``now`` (the clock's when None): the file's ``autonomy_v2``, or for a file without it what its 托管模式
+    fields say then (``migrated``)."""
+    return settings.autonomy_v2 if settings.autonomy_v2 is not None else migrated(settings, now)
 
 
 def clock_of(minute) -> str:
@@ -205,13 +207,16 @@ def legacy_schedule(settings, enabled) -> Schedule:
     return Schedule(LEGACY_ID, LEGACY_LABEL, enabled, (1, 2, 3, 4, 5, 6, 7), start, end)
 
 
-def migrated(settings) -> Autonomy:
-    """``autonomy_v2`` of a file that has none, from its 托管模式 fields, nothing lost: 严格手动 (or nothing set) is a new file's
-    (只托勾选, every schedule off); 夜间托管 is 全量托管 with a schedule every day in its 夜间免打扰 hours (off while those are off,
-    as it never went on then); 忙碌托管 a temporary window with its wait, the schedule on as the mode it returns to says. 标准, the
-    default level, waits ``night_auto_advance`` minutes and takes ``max_per_topic``. Read again at each read until the block is
-    written, so until then 夜间托管 follows the 夜间免打扰 hours as it always did."""
-    stored = settings.autonomy_mode or (NIGHT if settings.night_auto_advance else MANUAL)
+def migrated(settings, now=None) -> Autonomy:
+    """``autonomy_v2`` of a file that has none, from its 托管模式 fields as they hold at ``now`` (the clock's when None), nothing
+    lost: 严格手动 (or nothing set) is a new file's (只托勾选, every schedule off); 夜间托管 is 全量托管 with a schedule every day
+    in its 夜间免打扰 hours (off while those are off, as it never went on then); 忙碌托管 a temporary window with its wait, the
+    schedule on as the mode it returns to says. 忙碌托管 whose ``busy_until`` is past is the mode it returns to (``mode``), with
+    no window: the watcher writes that back only at its first look (``expired``), and a 托管 change saved before it would
+    write 全量托管 for an owner who went back to 严格手动. 标准, the default level, waits ``night_auto_advance`` minutes and takes
+    ``max_per_topic``. Read again at each read until the block is written, so until then 夜间托管 follows the 夜间免打扰 hours
+    as it always did."""
+    stored = mode(settings, time.time() if now is None else now)
     night = stored == NIGHT or (stored == BUSY and settings.busy_return_mode == NIGHT)
     base = Autonomy()
     standard = dataclasses.replace(base.levels.standard, wait_minutes=night_minutes(settings), max_per_topic=cap(settings))
@@ -369,7 +374,7 @@ def windows(settings, now, reach=None) -> tuple:
     """(the temporary window, the 托管时段) open at ``now`` for a topic at ``reach`` (core/autonomy_scope.py ``Reach``; None: one
     that follows the global default), each None when it is not; both None while paused or when its 范围 takes it at no level
     (停托, out of 只托勾选, a topic 托管 never takes)."""
-    autonomy = autonomy_of(settings)
+    autonomy = autonomy_of(settings, now)
     scope = scope_of(autonomy, reach)
     if paused(autonomy, now) or not scope.level:
         return None, None
@@ -396,7 +401,7 @@ def on(settings, now, reach=None) -> tuple:
     ``night_auto_rule``, app/turns/runs.py): (the level, whether a card of several questions and a blocked one may go on), of
     the window open now, else of the topic's own level; () when its 范围 takes it at none, or no schedule is on and the
     temporary window has ended. 全部暂停 leaves it: a card marked meanwhile goes on once 托管 is resumed."""
-    autonomy = autonomy_of(settings)
+    autonomy = autonomy_of(settings, now)
     scope, temp = scope_of(autonomy, reach), autonomy.temp_window
     if not scope.level or not (any(each.enabled for each in autonomy.schedules) or (temp is not None and now < temp.until)):
         return ()
@@ -918,7 +923,7 @@ def verdict(record, settings, now, reach=None) -> str:
         return "没有待推进的安排"
     current = holding(found, settings, now, reach)
     if current is None:
-        autonomy = autonomy_of(settings)
+        autonomy = autonomy_of(settings, now)
         scope = scope_of(autonomy, reach)
         if paused(autonomy, now):
             return "托管已全部暂停"
@@ -1141,7 +1146,7 @@ def edit(settings, payload, now, picked=0) -> tuple:
     op = payload.get("op")
     if op not in EDITS:
         raise ValueError("不认识的托管改动")
-    before = autonomy_of(settings)
+    before = autonomy_of(settings, now)
     after, receipt = EDITS[op](before, payload, now)
     if after == before:
         return {}, "没有变化"
@@ -1181,7 +1186,7 @@ def state(settings, now, picked=0) -> dict:
     set to a level, core/autonomy_scope.py ``overrides``): ``on`` with the window's kind (``source``: temp or schedule), name,
     level, wait, cap, end and switches; or off with ``why`` (全部暂停, 只托勾选 with nothing picked, out of hours) and when
     the next schedule starts (``next_start``)."""
-    autonomy = autonomy_of(settings)
+    autonomy = autonomy_of(settings, now)
     found = window(settings, now, shown_scope(autonomy, picked))
     if found is None:
         why = ("托管已全部暂停" if paused(autonomy, now) else ALLOWLIST_EMPTY if autonomy.scope_mode == ALLOWLIST and not picked

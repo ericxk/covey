@@ -57,7 +57,7 @@ class NightAutoAdvance:
         state = Path(ctx.state_dir)
         now = time.time() if now is None else now
         settings = self.expire(state, now)
-        autonomy = night_auto_advance.autonomy_of(settings)
+        autonomy = night_auto_advance.autonomy_of(settings, now)
         retro = autonomy.retroactive_stamp and night_auto_advance.timed(autonomy, now)
         store = directory_store(state / "questions")
         rows = store.query(lambda record: (topics is None or record.get("topic_id") in topics) and (

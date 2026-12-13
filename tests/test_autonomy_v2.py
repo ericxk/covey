@@ -97,11 +97,27 @@ class MigrationTest(unittest.TestCase):
         # 忙碌托管: the temporary window with its own wait; the night schedule on only when it returns to 夜间托管.
         busy = dataclasses.replace(ON, autonomy_mode="busy", busy_since=MON_DAY - 600, busy_until=MON_DAY + 7200,
                                    busy_return_mode="manual", busy_wait_minutes=5)
-        found = night.autonomy_of(busy)
+        found = night.autonomy_of(busy, MON_DAY)
         self.assertEqual(found.temp_window, TempWindow(MON_DAY - 600, MON_DAY + 7200, "忙碌托管", None, 5))
         self.assertFalse(found.schedules[0].enabled)
         opened = night.window(busy, MON_DAY)
         self.assertEqual((opened.mode, opened.wait, opened.end), ("busy", 300, MON_DAY + 7200))
+
+    def test_a_busy_window_already_over_is_read_as_the_mode_it_returns_to_before_the_watcher_writes_it_back(self):
+        """An older file left on 忙碌托管 whose time is past (upgraded, or the Bridge down meanwhile): until the watcher's first
+        look writes it back (``expired``) it reads as the mode it returns to, with no window, and a 托管 change saved then
+        writes that, not 全量托管."""
+        busy = dataclasses.replace(ON, autonomy_mode="busy", busy_since=MON_DAY - 7200, busy_until=MON_DAY - 600,
+                                   busy_return_mode="manual", busy_wait_minutes=5)
+        saved = edited(busy, MON_DAY, op="default_level", level="light").autonomy_v2
+        self.assertEqual((saved.scope_mode, saved.temp_window, saved.default_level), (ALLOWLIST, None, "light"))
+        found = night.autonomy_of(busy, MON_DAY)
+        self.assertEqual((found.scope_mode, found.temp_window), (ALLOWLIST, None))
+        self.assertFalse(any(each.enabled for each in found.schedules))
+        back = night.autonomy_of(dataclasses.replace(busy, busy_return_mode="night"), MON_DAY)  # Back to 夜间托管.
+        self.assertEqual((back.scope_mode, back.temp_window, back.schedules[0].enabled), (ALL_EXCEPT, None, True))
+        still = night.autonomy_of(busy, MON_DAY - 1200)  # Before its end: the window.
+        self.assertEqual((still.scope_mode, still.temp_window.until), (ALL_EXCEPT, MON_DAY - 600))
 
     def test_the_block_written_is_read_back_whole_and_an_older_bridges_write_leaves_the_older_fields(self):
         settings = edited(ON, MON_DAY, op="schedule_save", schedule={

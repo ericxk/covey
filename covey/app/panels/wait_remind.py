@@ -8,7 +8,9 @@ what still waits. The ledger (core/wait_remind.py ``claim``) is written under it
 A message that surely did not go gives its cards back for the next look, which sends it again: its dedup key
 (app/channels/registry.py claim_push, three minutes) is the try's, as the 托管小结's is, so that try is not taken for this one
 already pushed, while Feishu's idempotency key stays the text's. One that may have gone (no answer, an ambiguous failure)
-keeps its cards told of: never sent twice.
+keeps its cards told of: never sent twice. With no channel to tell him by (a page-only Bridge, Feishu off and no other
+channel ready; no chat to send to) its cards are told of all the same, unsent: given back, they would be claimed and given
+back again at every look, the ledger written twice each time, and never go.
 """
 from __future__ import annotations
 
@@ -47,7 +49,8 @@ class WaitRemind:
         every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
 
     def tick(self, ctx, now=None) -> list:
-        """One look at ``now``: the tokens of the cards told of (claimed: the message went, or may have)."""
+        """One look at ``now``: the tokens of the cards told of (claimed: the message went, or may have, or had no channel to go
+        by)."""
         if self.messenger is None or self.voice is None:
             return []
         state = Path(ctx.state_dir)
@@ -85,12 +88,17 @@ class WaitRemind:
         if how == SEND_UNCERTAIN:
             self.runtime.log(f"wait remind uncertain n={len(cards)}: kept as told of, never sent again")
             return [card.token for card in cards]
-        if how != SEND_SENT:
+        if how == SEND_NOT_SENT:
             wait_remind.release(state, [card.token for card in cards], now)
             if not self.failing:
-                self.runtime.log(f"wait remind not sent n={len(cards)}: {'failed' if how == SEND_NOT_SENT else 'no chat'}")
+                self.runtime.log(f"wait remind not sent n={len(cards)}: failed")
             self.failing = True
             return []
+        if how != SEND_SENT:
+            if not self.failing:
+                self.runtime.log(f"wait remind not sent n={len(cards)}: no channel, kept as told of")
+            self.failing = True
+            return [card.token for card in cards]
         self.failing = False
         self.runtime.log(f"wait remind sent n={len(cards)} tokens={','.join(card.token[:10] for card in cards)}")
         return [card.token for card in cards]

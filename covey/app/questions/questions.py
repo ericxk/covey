@@ -450,8 +450,8 @@ class Questions:
         stamp dropped (FUSED when its cap or 信任's hours stop it, which its card says) unless it is only not yet (WAIT,
         MOVED: the watcher's next look sees to it)."""
         loaded = butler_settings.load(ctx.state_dir)
-        scope = autonomy_scope.reach(ctx.state_dir, ctx.topic_id, night_auto_advance.autonomy_of(loaded))
         now = time.time()
+        scope = autonomy_scope.reach(ctx.state_dir, ctx.topic_id, night_auto_advance.autonomy_of(loaded, now))
         why, fused = night_auto_advance.last_word(record, loaded, now, scope, past)
         if not why:
             return

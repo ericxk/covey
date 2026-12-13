@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from covey.app.channels.registry import ChannelRegistry
-from covey.app.panels import digest as digest_panel
+from covey.app.panels import autonomy_recap as recap_panel, digest as digest_panel
 from covey.app.panels.autonomy_recap import AutonomyRecap, digest_says, fuses
 from covey.cards.autonomy_recap import NOT_YOURS, SHOWN, recap_card, recap_text
 from covey.core import autonomy_recap as recap, butler_settings, card_limits, night_auto_advance as night, quiet_hours
@@ -273,7 +273,6 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.went_on("c" * 16, DAY + 1800)
         self.on(settings(temp=None))
         self.assertEqual(self.tick(DAY + 7230, sent=False)[0], "failed")
-        self.assertEqual(self.tick(DAY + 7260, sent=None)[0], "failed")  # No chat to send it to: given back too.
         said, views = self.tick(DAY + 7290)
         self.assertEqual((said, views[0]["until"]), (recap.SENT, DAY + 7200))
         self.on(settings(temp=TempWindow(DAY + 8000, DAY + 9000, night.BUSY_LABEL, "standard")))
@@ -307,12 +306,30 @@ class TickTest(QuestionFixture, unittest.TestCase):
         told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
         self.assertEqual([row["how"] for row in told], [recap.SENT])
 
+    def test_with_no_channel_to_go_by_a_recap_is_told_unsent_and_the_ledger_left_alone(self):
+        """A page-only Bridge: Feishu off, no other channel ready. Given back, the recap was claimed and given back again at
+        every look, the ledger written twice each time, and never went."""
+        self.tick(DAY)
+        self.went_on("c" * 16, DAY + 1800)
+        self.on(settings(temp=None))
+        self.app.runtime.channels = ChannelRegistry()
+        self.app.messenger.send_message.reset_mock()
+        with mock.patch.object(self.app.runtime.access, "channel_enabled", return_value=False, create=True), \
+                mock.patch.object(recap, "release", wraps=recap.release) as release:
+            said = [self.recap.tick(self.look, now=DAY + 7230 + 30 * n) for n in range(3)]
+        release.assert_not_called()
+        ledger = json.loads(recap.path(self.state).read_text(encoding="utf-8"))
+        self.assertIsNone(ledger["held"])
+        self.assertEqual([(row["since"], row["until"]) for row in ledger["told"]], [(DAY, DAY + 7200)])
+        self.app.messenger.send_message.assert_not_called()
+        self.assertEqual(said, [recap_panel.NOWHERE, "", ""])
+
     def test_the_card_goes_to_the_owners_private_chat(self):
         self.tick(DAY)
         self.went_on("c" * 16, DAY + 1800)
         self.on(settings(temp=None))
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value="oc_dm"), \
-                mock.patch("covey.app.panels.autonomy_recap.deliver_system_notice", return_value=("feishu", False)):
+                mock.patch("covey.app.panels.autonomy_recap.route_system_notice", return_value=("feishu", "")):
             self.assertEqual(self.recap.tick(self.look, now=DAY + 7230), recap.SENT)
         call = self.app.messenger.send_message.call_args
         self.assertEqual(call.args[1], "oc_dm")

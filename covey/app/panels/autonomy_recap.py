@@ -12,7 +12,8 @@ many cards asked meanwhile did not and wait for him, the topics stopped, and 去
   itself: the digest lists the cards that went on, not which topic stopped and why.
 - A card that failed outright goes again at the next look: its notice's dedup key (app/channels/registry.py claim_push, three
   minutes) is the try's, so the try after a failure is not taken for one already pushed; Feishu's idempotency key stays the
-  span's.
+  span's. With no channel to send it by (a page-only Bridge, Feishu off and no other channel ready; no chat to send to) it is
+  told all the same, unsent (NOWHERE): given back, it would be claimed and given back again at every look, never to go.
 - A look reads the pending records of the owner's space from the questions' index in memory (core/store.py), never the disk
   file by file; the ledger is written under its lock before the card goes, outside it (AGENTS.md rule 1).
 """
@@ -21,11 +22,12 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app.channels.plain_presenter import deliver_system_notice
+from covey.app.channels.plain_presenter import route_system_notice
 from covey.app.panels import digest, pins
 from covey.cards import web_links
 from covey.cards.autonomy_recap import recap_card, recap_text
 from covey.core import autonomy_recap, board_read, butler_settings, night_auto_advance, quiet_hours, wait_remind
+from covey.core.channels import SEND_SENT
 from covey.core.jobs import records_dir
 from covey.core.loops import every
 from covey.core.state import read_object
@@ -36,6 +38,7 @@ START_WAIT = 50  # Seconds after the Bridge starts before the first.
 DIGEST_WAIT = 30 * 60  # A recap held over the quiet hours waits for the 早晚汇总 that comes within this ...
 DIGEST_GRACE = 10 * 60  # ... and goes this long after that time when no digest went.
 WAIT, COVERED = "wait", "covered"  # ``digest_says``: not yet, the digest said it.
+NOWHERE = "nowhere"  # ``deliver``: no channel to send it by, told all the same.
 
 
 class AutonomyRecap:
@@ -56,7 +59,7 @@ class AutonomyRecap:
 
     def tick(self, ctx, now=None) -> str:
         """One look at ``now``: what became of the recap held ('' none, or not yet; else autonomy_recap.SENT, EMPTY, DIGEST,
-        or "failed" given back, "uncertain" kept as told)."""
+        or "failed" given back, "uncertain" kept as told, NOWHERE told with no channel to send it by)."""
         state = Path(ctx.state_dir)
         now = time.time() if now is None else now
         chat = self.runtime.access.owner_space()
@@ -65,7 +68,7 @@ class AutonomyRecap:
         settings = butler_settings.load(state)
         quiet = quiet_hours.quiet(now, settings=settings)
         pending = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
-        ends = night_auto_advance.timed_end(night_auto_advance.autonomy_of(settings), now)
+        ends = night_auto_advance.timed_end(night_auto_advance.autonomy_of(settings, now), now)
         held = autonomy_recap.advance(state, ends is not None, fuses(pending), now, quiet, ends)
         if held is None or quiet:
             return ""
@@ -87,7 +90,8 @@ class AutonomyRecap:
         return self.deliver(ctx, state, held, view, now)
 
     def deliver(self, ctx, state, held, view, now) -> str:
-        """``held`` claimed and its card sent: given back when that failed outright, kept as told when it may have gone."""
+        """``held`` claimed and its card sent: given back when that failed outright, kept as told when it may have gone or had
+        no channel to go by."""
         if not autonomy_recap.claim(state, held, now):
             return ""
         try:
@@ -95,10 +99,15 @@ class AutonomyRecap:
         except Exception as exc:  # noqa: BLE001 - it may have gone out: kept as told (AGENTS.md rule 1), never sent twice
             self.runtime.log(f"autonomy recap uncertain n={len(view['rows'])}: {type(exc).__name__}")
             return "uncertain"
+        if sent is None:
+            if not self.failing:
+                self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: no channel, kept as told")
+            self.failing = True
+            return NOWHERE
         if not sent:
             autonomy_recap.release(state, held, now)
             if not self.failing:
-                self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: {'failed' if sent is False else 'no chat'}")
+                self.runtime.log(f"autonomy recap not sent n={len(view['rows'])}: failed")
             self.failing = True
             return "failed"
         self.failing = False
@@ -130,19 +139,15 @@ class AutonomyRecap:
 
     def send(self, ctx, held, view, tried):
         """The card to the owner's private chat (another channel: its Markdown, with that channel's 3-minute dedup): True when
-        sent or deduplicated, False when it failed, None with no chat to send it to. Its key is the span's, so a card sent again
-        after a failure is the same one to Feishu's idempotency; the dedup's is the try's (``tried``: when it was claimed), so
-        the try after a failure is not taken for this one, already pushed."""
+        sent or deduplicated, False when it failed, None with no channel or chat to send it to. Its key is the span's, so a
+        card sent again after a failure is the same one to Feishu's idempotency; the dedup's is the try's (``tried``: when it
+        was claimed), so the try after a failure is not taken for this one, already pushed."""
         key = self.voice.safe_key(self.voice.key("autonomy-recap", f"{int(held.since)}-{int(held.until)}"))
         text = recap_text(view)
-        channel_used, plain_ok = deliver_system_notice(self.runtime, f"autonomy-recap:{key}:{int(tried)}", text, key,
-                                                       preferred=("feishu",))
-        if channel_used == "deduped":
-            return True
-        if channel_used == "none":
-            return None
+        channel_used, how = route_system_notice(self.runtime, f"autonomy-recap:{key}:{int(tried)}", text, key,
+                                                preferred=("feishu",))
         if channel_used != "feishu":
-            return plain_ok
+            return (how == SEND_SENT) if how else None
         chat = self.runtime.access.owner_chat()
         if not chat:
             return None
