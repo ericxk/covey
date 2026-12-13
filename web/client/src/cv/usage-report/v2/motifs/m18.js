@@ -135,7 +135,9 @@
       });
     } else if (hasReply) {
       // 日报 + v2.2 快递签收时效（问题卡拍板速度）
-      const qCount = m.answered_by && m.answered_by.owner ? m.answered_by.owner : m.questions;
+      const qCount = k.has(view, 'answered_by') && m.answered_by && Number(m.answered_by.owner || 0) > 0
+        ? m.answered_by.owner
+        : (m.reply && Number(m.reply.count || 0) > 0 ? m.reply.count : m.questions);
       out.push(
         k.text('快递签收时效', lx, sortY, {size: 18, weight: 800, fill: c.ink, width: 210}),
         k.text(hasAgree ? `推荐一致 ${k.pct(m.agree.picked / m.agree.counted)}` : `本人签收 ${qCount} 件`, rx, sortY, {size: 14.5, weight: 700, fill: c.accent, anchor: 'end', width: 210}),

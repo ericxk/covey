@@ -1,31 +1,56 @@
-// m27 合成器示波器：音频硬件面板 + 深色示波屏画真实实测工时波形（移除假正弦载波，带量程与峰值游标）。
+// m27 台式示波器：金属机壳与四角斜槽螺钉 + 凹陷遮光罩 CRT 屏（屏外刻横纵每格小时档位）+ 实测折线与游标 + 旋钮参数台。
 (function (root) {
   'use strict';
   const PALETTES = [
-    {name: '硬件灰橘屏', paper: '#ECEEE9', ink: '#151614', muted: '#525650', band: '#C64116', band_ink: '#FFFFFF', screen: '#141614', scrBorder: '#2C302B', scrGrid: '#262B26', scrMuted: '#A7B1A4', wave: '#F05A28', env: '#53C28B'},
-    {name: '冷银绿示波', paper: '#E8ECEC', ink: '#141D1D', muted: '#4A5959', band: '#176653', band_ink: '#FFFFFF', screen: '#111918', scrBorder: '#263634', scrGrid: '#202E2C', scrMuted: '#A0B3AF', wave: '#4CD69B', env: '#F0AE42'},
+    {name: '硬件灰橘屏', backdrop: '#CFD3CC', paper: '#E8EAE4', ink: '#151714', muted: '#4F544D', band: '#C44015', band_ink: '#FFFFFF', hood: '#242723', screen: '#121512', scrGrid: '#283028', scrMuted: '#A8B3A5', wave: '#F05A28', env: '#55C78E', knob: '#30342F', knobCap: '#D7DAD2', rule: '#C2C6BD'},
+    {name: '冷银绿示波', backdrop: '#C9D2D2', paper: '#E5EAEA', ink: '#141D1D', muted: '#475757', band: '#166350', band_ink: '#FFFFFF', hood: '#1D2928', screen: '#101817', scrGrid: '#21312F', scrMuted: '#A1B4B0', wave: '#4DD99C', env: '#F0B243', knob: '#283635', knobCap: '#D2DCDB', rule: '#BCC8C8'},
   ];
+
+  const REC_NAME = {hours: '工时', created: '新开轮次', done: '完成轮次', topics: '活跃话题', peak: '同时峰值'};
+
+  function screw(cx, cy, ang, c) {
+    return `<g transform="translate(${cx},${cy}) rotate(${ang})">`
+      + `<circle cx="0" cy="0" r="6.5" fill="${c.rule}" stroke="${c.muted}" stroke-width="1.2"/>`
+      + `<line x1="-4.2" y1="0" x2="4.2" y2="0" stroke="${c.ink}" stroke-width="1.6"/></g>`;
+  }
+
+  function knob(cx, cy, r, ang, label, val, c, k) {
+    const rad = (ang * Math.PI) / 180;
+    const x2 = cx + Math.cos(rad) * (r - 6);
+    const y2 = cy + Math.sin(rad) * (r - 6);
+    return `<g>`
+      + `<circle cx="${cx}" cy="${cy + 3}" r="${r + 2}" fill="#000000" fill-opacity="0.16"/>`
+      + `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${c.knob}"/>`
+      + `<circle cx="${cx}" cy="${cy}" r="${r - 6}" fill="${c.knobCap}" stroke="${c.knob}" stroke-width="1.2"/>`
+      + `<line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${c.band}" stroke-width="2.6" stroke-linecap="round"/>`
+      + k.text(label, cx, cy + r + 16, {size: 12, weight: 700, fill: c.muted, anchor: 'middle', width: 92})
+      + k.text(val, cx, cy + r + 38, {size: 13.5, weight: 800, fill: c.ink, anchor: 'middle', width: 92, num: true})
+      + `</g>`;
+  }
 
   function render(view, opts) {
     const k = opts.kit, c = opts.palette, W = opts.width, H = opts.height, m = view.metrics;
     const isDaily = view.period === 'daily';
-    const lx = 36, rx = 564, span = rx - lx;
+    const hidden = k.isHidden(view);
+    const cut = k.cutoffHour(view).decimal;
+    const cutTxt = k.cutoffText(view);
+    const lx = 44, rx = 556, span = rx - lx;
+
     const rawSeries = isDaily
       ? (view.series.hourly || new Array(24).fill(0))
-      : ((view.series.days || []).length ? view.series.days.map(d => d.hours) : [0]);
-    const cut = k.cutoffHour(view).decimal;
+      : ((view.series.days || []).length ? view.series.days.map(d => Number(d.hours || 0)) : [0]);
     const rawMax = Math.max(...rawSeries, 0);
     const yCap = k.niceCeil(rawMax, isDaily ? 2 : 10);
+    const yDiv = yCap / 4; // 纵轴 4 格，单格小时数一目了然
     let pkIdx = 0;
     rawSeries.forEach((v, i) => { if (v > rawSeries[pkIdx]) pkIdx = i; });
     const pkVal = Number(rawSeries[pkIdx] || 0);
-    const cards = k.cards(view).slice(0, 3);
-    const cutTxt = k.cutoffText(view);
 
-    // 示波屏真实坐标：0 基线在底，纵轴 0 — yCap 小时，绝不画假正弦波
-    const sx = lx, sy = 104, sw = span, sh = 290;
-    const plotL = 56, plotR = sw - 22, plotT = 56, plotB = sh - 44;
-    const plotW = plotR - plotL, plotH = plotB - plotT;
+    // 遮光罩与示波屏坐标（保证 plotH >= 148，且实测折线保留 stroke-width="2.8" 精确路径）
+    const hx = 40, hy = 94, hw = 520, hh = 322;
+    const sx = 54, sy = 108, sw = 492, sh = 266;
+    const plotL = 54, plotR = sw - 20, plotT = 46, plotB = sh - 40;
+    const plotW = plotR - plotL, plotH = plotB - plotT; // 180px
     const nPts = rawSeries.length;
     const xOf = i => (nPts <= 1 ? plotL + plotW / 2 : plotL + (i / (nPts - 1)) * plotW);
     const yOf = v => plotB - (Math.max(0, v) / yCap) * plotH;
@@ -50,33 +75,96 @@
     const pkLbl = isDaily
       ? `${k.pad2(pkIdx)}–${k.pad2(pkIdx + 1)} 点 · ${k.one(pkVal)} 小时`
       : `${(view.series.days[pkIdx] || {}).weekday || ''} · ${k.one(pkVal)} 小时`;
-    const pkAnc = pkX > sw - 150 ? 'end' : pkX < 140 ? 'start' : 'middle';
+    const pkAnc = pkX > sw - 150 ? 'end' : pkX < 150 ? 'start' : 'middle';
     const pkTx = pkAnc === 'end' ? pkX - 8 : pkAnc === 'start' ? pkX + 8 : pkX;
+
+    // v2.2 仪器下方双实测槽
+    const recs = k.has(view, 'records') && Array.isArray(m.records) && m.records.length ? m.records : null;
+    const wow = k.has(view, 'wow') && m.wow && m.wow.hours && typeof m.wow.hours.change === 'number' ? m.wow : null;
+    const del = k.has(view, 'delegation') && m.delegation && Number(m.delegation.dispatches || 0) > 0 ? m.delegation : null;
+    const topics = k.has(view, 'topics_active') && Number(m.topics_active || 0) > 0 ? Math.round(Number(m.topics_active)) : null;
+    const hasBusy = k.has(view, 'busy_hours') && k.has(view, 'parallel_avg') && Number(m.busy_hours || 0) > 0;
+
+    let bay1K = '累计完工轮次';
+    let bay1V = m.done > 0 ? `${k.comma(m.done)} 轮` : `${k.comma(m.created)} 轮`;
+    let bay1Sub = m.done > 0
+      ? (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`)
+      : '新开任务进行中';
+    if (wow) {
+      const sign = wow.hours.change >= 0 ? '+' : '-';
+      bay1K = '较上周同期工时';
+      bay1V = `${sign}${k.pct(Math.abs(wow.hours.change))}`;
+      bay1Sub = `上周同段 ${k.one(wow.hours.last)} 小时`;
+    } else if (recs) {
+      bay1K = '纪录触发';
+      bay1V = `刷新 ${recs.length} 项`;
+      bay1Sub = `${REC_NAME[recs[0].key] || '单期'}超过 ${k.shortDate(recs[0].previous_date)}`;
+    } else if (hasBusy) {
+      bay1K = '钟表有活与均并发';
+      bay1V = `${k.one(m.busy_hours)} 小时`;
+      bay1Sub = `平均同时 ${k.one(m.parallel_avg)} 个 AI`;
+    }
+
+    let bay2K = '折合工作日';
+    let bay2V = `${k.one(m.workdays)} 天`;
+    let bay2Sub = '按每天 8 小时算';
+    if (topics) {
+      bay2K = '活跃通道（话题）';
+      bay2V = `${k.comma(topics)} 个`;
+      bay2Sub = del ? `负责人派活占 ${k.pct(del.lead_share)}` : `共 ${m.active_days} 天有活`;
+    } else if (k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0) {
+      bay2K = '凌晨 0–7 点通道';
+      bay2V = `${k.one(m.night_hours)} 小时`;
+      bay2Sub = `占全期 ${k.pct(m.night_hours / Math.max(m.hours, 0.01))}`;
+    }
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m27">`,
-      `<defs>${k.hatchDef('m27-hatch', c.scrMuted, 0.35, 8)}</defs>`,
-      `<rect width="${W}" height="${H}" fill="${c.paper}"/>`,
-      // 顶栏
-      k.text(isDaily ? 'COVEY OP-24 示波器' : 'COVEY OP-7D 示波器', lx, 62, {size: 20, weight: 700, fill: c.ink, mono: true, track: 1}),
-      k.badge(view.label, rx, 36, {h: 30, px: 14, size: 14, weight: 700, bg: c.band, fg: c.band_ink, rx: 4, align: 'right', maxW: 255, num: true}).svg,
-      `<line x1="${lx}" y1="84" x2="${rx}" y2="84" stroke="${c.ink}" stroke-width="2"/>`,
+      `<defs>${k.grainDef('m27-grain', c.ink, 0.025)}${k.hatchDef('m27-hatch', c.scrMuted, 0.35, 8)}</defs>`,
+      // 台式金属机壳
+      `<rect width="${W}" height="${H}" fill="${c.backdrop}"/>`,
+      `<rect x="24" y="24" width="552" height="772" rx="14" fill="#000000" fill-opacity="0.16"/>`,
+      `<rect x="18" y="18" width="564" height="784" rx="14" fill="${c.paper}" stroke="${c.ink}" stroke-width="2.4"/>`,
+      `<rect x="18" y="18" width="564" height="784" rx="14" fill="url(#m27-grain)"/>`,
+      // 四角实体斜槽螺钉
+      screw(34, 34, 22, c),
+      screw(566, 34, -35, c),
+      screw(34, 786, -18, c),
+      screw(566, 786, 48, c),
+      // 仪器顶部铭牌栏
+      k.text(isDaily ? 'COVEY 台式示波器 · 24H' : 'COVEY 台式示波器 · 7D', lx + 12, 64, {size: 18, weight: 800, fill: c.ink, width: 255}),
+      k.badge(view.label, rx - 12, 40, {h: 28, px: 12, size: 13.5, weight: 700, bg: c.band, fg: c.band_ink, rx: 4, align: 'right', maxW: 235, num: true}).svg,
+      `<line x1="${lx}" y1="80" x2="${rx}" y2="80" stroke="${c.rule}" stroke-width="1.6"/>`,
 
-      // 黑色示波窗
+      // 深色凹陷遮光罩（屏外刻横纵档位，读数与挡位一眼分明）
+      `<rect x="${hx}" y="${hy}" width="${hw}" height="${hh}" rx="12" fill="${c.hood}" stroke="${c.ink}" stroke-width="2"/>`,
+      `<rect x="${sx - 3}" y="${sy - 3}" width="${sw + 6}" height="${sh + 6}" rx="9" fill="#000000" fill-opacity="0.45"/>`,
+      // 屏外底缘刻字：单格小时数与横轴每格跨度
+      k.text(`纵轴 1 格 = ${k.one(yDiv)} 小时`, hx + 22, hy + hh - 16, {size: 13, weight: 700, fill: c.scrMuted, width: 210}),
+      k.text(isDaily ? '横轴 1 格 = 6 小时' : `横轴共 ${nPts} 天逐日`, hx + hw - 22, hy + hh - 16, {size: 13, weight: 700, fill: c.scrMuted, anchor: 'end', width: 210}),
+
+      // CRT 示波屏主体
       `<g transform="translate(${sx},${sy})">`,
-      `<rect width="${sw}" height="${sh}" rx="10" fill="${c.screen}" stroke="${c.scrBorder}" stroke-width="2"/>`,
-      k.text(isDaily ? 'CH1 · 24 小时实测工时' : `CH1 · 近 ${m.days} 天每日工时`, 20, 32, {size: 13, weight: 700, fill: c.scrMuted}),
-      k.text(`量程 0–${k.one(yCap)} 小时`, sw - 20, 32, {size: 13, weight: 700, fill: c.wave, anchor: 'end', num: true}),
-      // 纵轴刻度线与读数（0、中间值、上限）
-      `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="#3E473E" stroke-width="1.4"/>`,
-      `<line x1="${plotL}" y1="${(plotT + plotB) / 2}" x2="${plotR}" y2="${(plotT + plotB) / 2}" stroke="${c.scrGrid}" stroke-dasharray="3 4"/>`,
+      `<rect width="${sw}" height="${sh}" rx="8" fill="${c.screen}" stroke="#394039" stroke-width="1.4"/>`,
+      k.text(isDaily ? '通道 1 · 逐小时实测工时（小时）' : `通道 1 · 逐日实测工时（小时）`, 16, 26, {size: 12.5, weight: 700, fill: c.scrMuted, width: 270}),
+      k.text(`量程 0–${k.one(yCap)} 小时`, sw - 16, 26, {size: 12.5, weight: 700, fill: c.wave, anchor: 'end', num: true}),
+      // 4 等分水平参考线（匹配单格 = yDiv 小时）
+      `<line x1="${plotL}" y1="${plotB}" x2="${plotR}" y2="${plotB}" stroke="#445044" stroke-width="1.4"/>`,
+      `<line x1="${plotL}" y1="${(plotB - plotH * 0.25).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.25).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`,
+      `<line x1="${plotL}" y1="${(plotB - plotH * 0.5).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.5).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="3 4"/>`,
+      `<line x1="${plotL}" y1="${(plotB - plotH * 0.75).toFixed(1)}" x2="${plotR}" y2="${(plotB - plotH * 0.75).toFixed(1)}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`,
       `<line x1="${plotL}" y1="${plotT}" x2="${plotR}" y2="${plotT}" stroke="${c.scrGrid}" stroke-dasharray="3 4"/>`,
-      k.text(`${k.one(yCap)}`, plotL - 8, plotT + 4, {size: 12, fill: c.scrMuted, anchor: 'end', mono: true}),
-      k.text(`${k.one(yCap / 2)}`, plotL - 8, (plotT + plotB) / 2 + 4, {size: 12, fill: c.scrMuted, anchor: 'end', mono: true}),
-      k.text('0', plotL - 8, plotB + 4, {size: 12, fill: c.scrMuted, anchor: 'end', mono: true}),
+      k.text(k.one(yCap), plotL - 8, plotT + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
+      k.text(k.one(yCap / 2), plotL - 8, (plotT + plotB) / 2 + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
+      k.text('0', plotL - 8, plotB + 4, {size: 11.5, fill: c.scrMuted, anchor: 'end', mono: true}),
     ];
 
-    // 未到来时段阴影（日报 live 时）
+    if (isDaily) {
+      [6, 12, 18].forEach(hr => {
+        const vx = xOf(hr);
+        out.push(`<line x1="${vx.toFixed(1)}" y1="${plotT}" x2="${vx.toFixed(1)}" y2="${plotB}" stroke="${c.scrGrid}" stroke-dasharray="2 4"/>`);
+      });
+    }
     if (isDaily && view.partial && cut < 24) {
       const cutX = plotL + (Math.min(23, Math.ceil(cut)) / 23) * plotW;
       out.push(`<rect x="${cutX.toFixed(1)}" y="${plotT}" width="${Math.max(4, plotR - cutX).toFixed(1)}" height="${plotH}" fill="url(#m27-hatch)"/>`);
@@ -89,61 +177,62 @@
         `<circle cx="${partialSeg[1][0].toFixed(1)}" cy="${partialSeg[1][1].toFixed(1)}" r="4.2" fill="${c.screen}" stroke="${c.wave}" stroke-width="2"/>`,
       );
     }
-    // 采样点与峰值亮游标
     validPts.forEach(p => {
-      out.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${p[2] === pkIdx ? 4.5 : 2.5}" fill="${p[2] === pkIdx ? c.env : c.wave}"/>`);
+      out.push(`<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${p[2] === pkIdx ? 4.5 : 2.3}" fill="${p[2] === pkIdx ? c.env : c.wave}"/>`);
     });
     if (pkVal > 0) {
       out.push(
-        `<line x1="${pkX.toFixed(1)}" y1="${plotT}" x2="${pkX.toFixed(1)}" y2="${plotB}" stroke="${c.env}" stroke-opacity="0.65" stroke-width="1.2" stroke-dasharray="3 3"/>`,
+        `<line x1="${pkX.toFixed(1)}" y1="${plotT}" x2="${pkX.toFixed(1)}" y2="${plotB}" stroke="${c.env}" stroke-opacity="0.7" stroke-width="1.2" stroke-dasharray="3 3"/>`,
         k.text(pkLbl, pkTx.toFixed(1), Math.max(plotT + 14, pkY - 10).toFixed(1), {size: 12.5, weight: 700, fill: c.env, anchor: pkAnc, halo: c.screen, haloWidth: 4}),
       );
     }
-    // 横轴刻度
     if (isDaily) {
-      [[0, 'start', '00:00'], [6, 'middle', '06:00'], [12, 'middle', '12:00'], [18, 'middle', '18:00'], [23, 'end', '24:00']].forEach(([hr, anc, lbl]) => {
+      [[0, 'start', '00 点'], [6, 'middle', '06 点'], [12, 'middle', '12 点'], [18, 'middle', '18 点'], [23, 'end', '24 点']].forEach(([hr, anc, lbl]) => {
         const tx = anc === 'start' ? plotL : anc === 'end' ? plotR : xOf(hr);
-        out.push(k.text(lbl, tx.toFixed(1), sh - 16, {size: 12.5, fill: c.scrMuted, anchor: anc, mono: true}));
+        out.push(k.text(lbl, tx.toFixed(1), sh - 14, {size: 12, fill: c.scrMuted, anchor: anc, mono: true}));
       });
     } else {
       const days = view.series.days || [];
       days.forEach((d, idx) => {
         const anc = days.length === 1 ? 'middle' : idx === 0 ? 'start' : idx === days.length - 1 ? 'end' : 'middle';
         const lbl = view.partial && idx === days.length - 1 ? `${d.weekday}*` : d.weekday;
-        out.push(k.text(lbl, xOf(idx).toFixed(1), sh - 16, {size: 12.5, weight: 600, fill: c.scrMuted, anchor: anc}));
+        out.push(k.text(lbl, xOf(idx).toFixed(1), sh - 14, {size: 12, weight: 600, fill: c.scrMuted, anchor: anc}));
       });
     }
     out.push('</g>');
 
-    // 主角数字区（tspan 同基线紧排）
+    // 下部硬件操控台：左数字读数区 + 右双机械旋钮（纵轴档位 / 峰值或天数）
     out.push(
-      k.numUnit(k.one(m.hours), '小时', lx - 2, 488, {
-        size: 80, unitSize: 27, weight: 800, unitWeight: 700, fill: c.ink, width: span, track: -3, dx: 10,
+      k.text('实测累计工时', lx, 448, {size: 14, weight: 700, fill: c.muted}),
+      k.numUnit(k.one(m.hours), '小时', lx - 2, 516, {
+        size: 56, unitSize: 21, weight: 900, unitWeight: 700, fill: c.ink, width: 294, track: -2, dx: 8,
       }),
-      k.text(k.headline(view), lx, 528, {size: 21, weight: 700, fill: c.band, width: span}),
-      k.text(k.subline(view), lx, 556, {size: 15, fill: c.muted, width: span}),
+      k.lines(k.headline(view), lx, 558, 22, {size: 16.5, weight: 700, fill: c.band, width: 294, maxLines: 2}),
+      // 双物理旋钮
+      knob(404, 496, 30, -130 + Math.min(1, yDiv / 50) * 220, '纵轴每格', `${k.one(yDiv)} 小时`, c, k),
+      knob(504, 496, 30, -130 + (k.has(view, 'peak') ? Math.min(1, m.peak / 24) * 220 : 110), k.has(view, 'peak') ? '同时峰值' : '活跃天数', k.has(view, 'peak') ? `${m.peak} 个 AI` : `${m.active_days} 天`, c, k),
     );
 
-    // 三栏旋钮参数
-    out.push(
-      `<line x1="${lx}" y1="584" x2="${rx}" y2="584" stroke="${c.ink}" stroke-width="2"/>`,
-      `<line x1="${lx}" y1="700" x2="${rx}" y2="700" stroke="${c.ink}" stroke-width="2"/>`,
-    );
-    const colW = span / Math.max(1, cards.length);
-    cards.forEach((item, idx) => {
-      const gx = lx + idx * colW;
+    // 底部双实测参数窗（替代三栏模板）
+    const bayY = 610, bayH = 98, bayW = (span - 16) / 2;
+    [
+      {x: lx, k: bay1K, v: bay1V, sub: bay1Sub, hi: true},
+      {x: lx + bayW + 16, k: bay2K, v: bay2V, sub: bay2Sub, hi: false},
+    ].forEach(b => {
       out.push(
-        k.text(item.label, gx, 616, {size: 13.5, weight: 700, fill: c.muted, width: colW - 10}),
-        k.text(item.value, gx, 654, {size: 27, weight: 800, fill: c.ink, width: colW - 10, num: true}),
-        k.text(item.sub, gx, 680, {size: 13, fill: c.muted, width: colW - 10}),
+        `<rect x="${b.x.toFixed(1)}" y="${bayY}" width="${bayW.toFixed(1)}" height="${bayH}" rx="6" fill="#FFFFFF" fill-opacity="0.58" stroke="${c.rule}" stroke-width="1.4"/>`,
+        k.text(b.k, (b.x + 14).toFixed(1), bayY + 26, {size: 13, weight: 700, fill: c.muted, width: bayW - 28}),
+        k.text(b.v, (b.x + 14).toFixed(1), bayY + 60, {size: 25, weight: 900, fill: b.hi ? c.band : c.ink, width: bayW - 28, num: true}),
+        k.text(b.sub, (b.x + 14).toFixed(1), bayY + 84, {size: 13, weight: 600, fill: c.muted, width: bayW - 28, num: true}),
       );
     });
 
-    // 底栏人物与状态
+    // 机身底部铭牌与私章
     out.push(
-      k.seal(view.owner, lx, 730, 36, c.ink),
-      k.text(view.owner.name || 'COVEY 音频面板', lx + 46, 756, {size: 21, weight: 700, fill: c.ink, width: 200}),
-      k.text(cutTxt || k.toolsLine(view) || `约等于 ${k.one(m.workdays)} 个工作日`, rx, 756, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 270, mono: !cutTxt}),
+      `<line x1="${lx}" y1="726" x2="${rx}" y2="726" stroke="${c.rule}" stroke-width="1.4"/>`,
+      k.seal(view.owner, lx + 10, 738, 34, c.ink),
+      k.text(hidden ? '匿名仪器面板' : view.owner.name, lx + 54, 762, {size: 19, weight: 700, fill: c.ink, width: 205}),
+      k.text(cutTxt || k.toolsLine(view) || `${view.date_key} 实测`, rx - 10, 762, {size: 13.5, weight: 700, fill: c.muted, anchor: 'end', width: 245, mono: !cutTxt}),
       '</svg>',
     );
     return out.join('');

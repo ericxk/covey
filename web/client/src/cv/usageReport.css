@@ -544,6 +544,10 @@
       padding-right: 0;
     }
 
+    .cv .ur-hide-toggle {
+      min-height: var(--hit);
+    }
+
     .cv .ur-skel {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -595,7 +599,8 @@
   }
 
   @media (pointer: coarse) {
-    .cv .ur-day-btn {
+    .cv .ur-day-btn,
+    .cv .ur-hide-toggle {
       min-height: var(--hit);
     }
   }

@@ -23,7 +23,6 @@
     let heroUnit = '';
     let heroSub = '';
     const rows = [];
-    let codexNote = '';
 
     if (hands) {
       const cmds = Math.round(Number(hands.commands || 0));
@@ -37,8 +36,8 @@
       heroNum = k.comma(cmds);
       heroUnit = '条';
       heroSub = subs > 0
-        ? `修改 ${k.comma(files)} 个文件 · 调派 ${k.comma(subs)} 个帮手`
-        : `修改 ${k.comma(files)} 个文件 · 累计 ${k.one(m.hours)} 小时`;
+        ? `按轮累计改 ${k.comma(files)} 个文件 · 调派 ${k.comma(subs)} 个帮手`
+        : `按轮累计改 ${k.comma(files)} 个文件 · 累计 ${k.one(m.hours)} 小时`;
 
       rows.push({
         no: '01',
@@ -48,9 +47,9 @@
       });
       rows.push({
         no: '02',
-        name: '修改代码文件',
+        name: '各轮改文件合计',
         qty: `${k.comma(files)} 个`,
-        note: edits > 0 ? `共改动 ${k.comma(edits)} 次` : '实测改动文件',
+        note: edits > 0 ? `共改 ${k.comma(edits)} 次 · 按轮相加` : '各轮去重后相加',
       });
       if (subs > 0) {
         rows.push({
@@ -87,7 +86,6 @@
           note: k.has(view, 'pass_rate') ? `占比 ${k.pct(m.pass_rate)}` : `停住 ${k.comma(m.stopped)} 轮`,
         });
       }
-      codexNote = '* 改文件数不含 Codex 工具内改动';
     } else {
       // v2.1 退路：分清已完成、停住、已结束，不虚构检验合格阈值
       const showDone = m.done > 0;
@@ -214,7 +212,7 @@
     out.push(
       k.text('验收纪要', lx, footY + 14, {size: 13.5, weight: 700, fill: c.muted}),
       k.lines(k.headline(view), lx, footY + 42, 24, {size: 17.5, weight: 800, fill: c.ink, width: 315, maxLines: 2}),
-      codexNote ? k.text(codexNote, lx, by + bh - 44, {size: 12.5, fill: c.muted, width: 320}) : k.text(k.subline(view), lx, by + bh - 44, {size: 13, fill: c.muted, width: 320}),
+      k.text(hands ? '* 文件数为各轮改过文件数相加，未跨轮去重' : k.subline(view), lx, by + bh - 44, {size: 12.5, fill: c.muted, width: 320}),
       k.seal(view.owner, lx + 308, footY + 56, 36, c.band),
       // 右侧竣工核验红章（严格避开文字）
       `<g transform="translate(${rx - 52},${footY + 54}) rotate(-9)" opacity="0.9">`,

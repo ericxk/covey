@@ -675,7 +675,10 @@
     const maxVar = Math.max(entry.palettes.length - 1, 0);
     const rawVar = view && view.draw ? Number(view.draw.variant) : 0;
     const variant = Number.isFinite(rawVar) ? Math.max(0, Math.min(Math.trunc(rawVar), maxVar)) : 0;
-    return entry.render(view, Object.assign({width: W, height: H, kit, palette: entry.palettes[variant], variant}, opts || {}));
+    const safeView = view && view.owner && view.owner.hidden && view.owner.name
+      ? Object.assign({}, view, {owner: Object.assign({}, view.owner, {name: ''})})
+      : view;
+    return entry.render(safeView, Object.assign({width: W, height: H, kit, palette: entry.palettes[variant], variant}, opts || {}));
   }
   const info = id => (typeof id === 'string' && hasOwn(motifs, id) ? {palettes: motifs[id].palettes.slice()} : null);
   const registered = () => Object.keys(motifs).sort();

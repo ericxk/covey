@@ -9,7 +9,7 @@
 | `registry.js` | 模板注册表 `CoveyReport` 和模板共用的小工具 `kit` |
 | `motifs/mNN.js` | 每套母题一个文件，32 套母题（`m01.js`–`m32.js`）全部落地；若遇到未注册母题 id 仍按 `m01` 代画 |
 
-后端代码：数在 `covey/app/panels/report_data.py` 的 `figures`，一期数据由 `covey/app/panels/report_view.py` 的 `build` 合成，抽签在 `covey/core/report_motifs.py`，文案在 `covey/core/report_copy.py`，出图和 `/report` 在 `covey/app/panels/usage_report.py`。
+后端代码：基础数在 `covey/app/panels/report_data.py` 的 `figures`，逐日账本在 `covey/app/panels/report_days.py`，v2.2 12 组新看点在 `covey/app/panels/report_points.py` 的 `extend`，一期数据由 `covey/app/panels/report_view.py` 的 `build` 合成，抽签在 `covey/core/report_motifs.py`，文案和过头说法过滤在 `covey/core/report_copy.py`，出图和 `/report` 在 `covey/app/panels/usage_report.py`。
 
 ## 一期数据从哪来
 
@@ -56,13 +56,15 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 }
 ```
 
-`metrics` 只有大白话的数，没有钟上时长、并行倍率、Token 这类说法：
+`metrics` 的 v2.1 基础字段全是大白话统计量，v2.2 在保持 `"v": 2` 和全部 v2.1 字段不变的前提下，追加 12 组实测看点字段（不含话题号、标题、原话、路径和黑话标签；前端模板遇到缺字段时优雅回退 v2.1）：
+
+### v2.1 基础字段
 
 | 键 | 意思 |
 | --- | --- |
 | `hours`、`workdays` | AI 累计干活小时（几个同时跑的各算各的），折合工作日（8 小时一天），都留一位小数 |
 | `peak`、`peak_at` | 最多同时开动几个；第一次到这个数的时刻，日报 `14:32`，周报 `周三 14:32` |
-| `night_hours`、`night_days` | 0–7 点睡后加班的小时数；周报里有睡后加班的天数 |
+| `night_hours`、`night_days` | 0–7 点凌晨累计的小时数；周报里有凌晨活动的天数 |
 | `created`、`done`、`stopped`、`settled`、`pass_rate` | 新开轮次、做完、停住了、做完加停住；一次跑通率 = 做完 ÷（做完 + 停住了），用户主动停的不算，没有可算的是 null |
 | `questions`、`ask_every` | 问题卡张数；每几轮问 1 次（没问过是 null，看 `no_interrupt`） |
 | `tools`、`top_tool` | 各工具（Claude Code、Codex、Antigravity、其他引擎）按工时的占比，多的在前；主力工具是工时最多的那家，最多的是“其他引擎”时不提 |
@@ -71,7 +73,26 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 | `best_day` | `{date, weekday, hours}` 工时最多的一天 |
 | `weekend_hours`、`hot_hour` | 周末的工时；最忙的钟点（0–23） |
 
-`hidden` 里可能出现：`night_hours`（凌晨不到 2 小时）、`peak`（峰值不到 2）、`ask_every`（没有问题卡）、`pass_rate`（没有可算的）、`streak`（连跑不到 2 天）、`top_tool`（工时最多的是说不出名字的“其他引擎”）。模板遇到它们就不画那一行，不要写 0 凑数。
+### v2.2 追加看点字段（可选，未达门槛时进入 `hidden`）
+
+| 键 | 结构与意思 | 进入 `hidden` 的条件 |
+| --- | --- | --- |
+| `busy_hours`、`parallel_avg`、`over10_hours` | 钟表上至少一轮在跑的小时、工时 ÷ 钟表有活小时（平均同时在跑几个）、10 个以上同时跑的累计小时 | 分别不到 6.0 小时 / 1.0 小时 / 0.5 小时（按保留一位后的数判） |
+| `topics_active` | 本期有活的话题个数 | 不到 3 个 |
+| `nonstop`、`nonstop_record` | 本期最长连续运转 `{hours, from, to, ongoing}`（两轮空不到 60 秒不算停，时刻 `MM-DD HH:MM`，`ongoing` 仅在本期未过完且该段仍在转时为真）；账本全历史最长 `{hours, from, to}` | `nonstop` 日报不到 6 小时、周报不到 12 小时；`nonstop_record` 账本有活天不满 14 天 |
+| `owner_inputs`、`minutes_per_input`、`rounds_per_input` | 用户亲口说的话（按来源去重、重跑不算）、每句换来的工时分钟和新开轮次 | 不到 3 句（隐藏键 `leverage`） |
+| `sleep`、`sleeps` | 睡后交付 `{date, from, to, away_hours, ai_hours, done, topics}`（前一晚 18:00 后最后一句到 06:00 后第一句）；周报 `sleep` 取 AI 干得最多的一晚，`sleeps` 为本期每一晚 | 离开不到 3 小时、该段 AI 不到 1 小时或早上未发话（隐藏键 `sleep`） |
+| `last_word_at`、`night_share`、`weekday_avg`、`weekend_avg` | 最晚收工时刻（22:00 以后才有）、0–7 点工时占比、近 30 天工作日与周末日均工时 | 22:00 前收工（`last_word_at`）；`night_hours` 被藏（`night_share`）；工作日或周末不满 3 天（`rhythm`） |
+| `pass_streak` | `{current, best_in_period, record, record_at}` 连续跑通（停住才断、用户主动停不算断也不计数；当前不足 20 轮时 `current` 为 null） | 本期无跑通轮次（`pass_streak`） |
+| `delegation` | `{lead_share, leads, dispatches, topics}` 负责人派活占工时比例、负责人数、已执行派活次数与话题数 | 无派活或占比不到两成 |
+| `wow` | 周报独有 `{hours, created, inputs}`，每项 `{this, last, change}`，与再往前 7 天同一时刻段对比 | 日报、不满 7 天、记录不满 14 天或上周工时不到 10 小时 |
+| `deep_think_share`、`models_by_hours`、`tokens` | 思考预算 xhigh/max/ultra 工时占比；按工时前 3 模型加“其他模型”；`{input, cache_ratio, output, untracked}` | 占比不到一半；头名是“其他模型”；无输入或未记轮超一成 |
+| `reply`、`agree`、`answered_by` | 用户亲自答卡耗时 `{count, median_s, p25_s, p75_s, within5_share, fastest_s, slowest_s}`；推荐项一致 `{picked, counted}`；答卡来源 `{owner, butler, lead, auto}` | 答卡不到 5 张；计入题不到 10 道；只有用户本人作答 |
+| `hands`、`fiercest` | 动手计数合计 `{commands, failed, edits, files, subagents, untracked}`（`files` 为各轮改过不同文件数相加，未跨轮去重）；命令最多一轮 `{commands, subagents, tokens}` | 命令不到 50 条或未记轮超一成；无记录或日报该轮不到 200 条 |
+| `battlefield` | 主战场 `{by, rows: [{name, code, share}], unassigned, count, hardest: {days, rounds, hours}}`（按真用过仓库均摊，未登记超三成改按专项 `project`；`code` 为“仓库 A / 专项 A”，匿名态自动用代号） | 仓库与专项均未登记 |
+| `records`、`near_records` | 刷新个人纪录 `[{key, value, previous, previous_date}]` 与差不到一成未破 `[{key, value, record, record_date}]`（持平不算；日报比单日 `hours/created/done/topics/peak`，周报比在本期开始前结束的滚动 7 天 `hours/created`） | 账本有活天不满 14 天、未达最低门槛或列表为空 |
+
+`hidden` 里可能出现：v2.1 的 `night_hours`、`peak`、`ask_every`、`pass_rate`、`streak`、`top_tool`，以及 v2.2 的 `busy_hours`、`parallel_avg`、`over10_hours`、`topics_active`、`nonstop`、`nonstop_record`、`leverage`、`sleep`、`last_word_at`、`night_share`、`rhythm`、`pass_streak`、`delegation`、`wow`、`deep_think_share`、`models_by_hours`、`tokens`、`reply`、`agree`、`answered_by`、`hands`、`fiercest`、`battlefield`、`records`、`near_records`。模板读任一指标前先经 `kit.has(view, key)` 检查，被藏起时不画那一项，不要写 0 凑数。
 
 `series.days` 每天 `{date, weekday, hours, done, night, peak, weekend}`；`series.matrix` 是逐日逐钟点的工时（日报 1 行，周报最多 7 行），`hourly` 是各天同一钟点相加。
 
@@ -103,7 +124,7 @@ Bridge 每 15 分钟重算一次，写进 `<状态目录>/usage-report/latest.js
 ```
 
 - 文件名 `motifs/mNN.js`，和 `register` 的 id 一样；放进这个目录就同时对飞书和网页生效，不用改 Python。
-- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串；`CoveyReport.resolve(view)` 告诉你实际用了哪套（没注册的按 m01）。
+- 入口 `CoveyReport.renderMotif(view, opts)` 返回 SVG 字符串，并在入口统一拦截 `owner.hidden`（为真时自动清空副本里的 `owner.name`，不改动原对象）；`CoveyReport.resolve(view)` 告诉你实际用了哪套（没注册的按 m01）。
 - 配色：每组至少有 `paper`（底色）、`ink`（主字），`ink`、`muted` 对 `paper` 和 `band_ink` 对 `band` 都要过 WCAG 4.5:1，单测会逐套核对。
 - 文字一律经 `kit.text`（会转义、按估宽缩字号）或 `kit.esc`；署名可能是空的（隐藏姓名），私章用 `kit.seal(view.owner, x, y, size, color)`。
 - 辅证几行用 `kit.facts(view)`：按周期排好序、降级的已经去掉，每行 `{key, label, value}`，各套写法一致。

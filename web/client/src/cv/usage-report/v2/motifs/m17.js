@@ -45,7 +45,10 @@
       counterUnit = '轮';
       subLeftK = '历史最高连跑纪录';
       subLeftV = `${k.comma(Math.max(psRec, counterNum))} 轮`;
-      subLeftNote = ps.record_at ? `创于 ${ps.record_at}` : '一次未停住纪录';
+      const recAt = ps.record_at
+        ? String(ps.record_at).trim().replace(/^\d{4}-/, '').replace(/^(\d{2})-(\d{2})\b/, '$1.$2')
+        : '';
+      subLeftNote = recAt ? `创于 ${recAt}` : '一次未停住纪录';
       subRightK = '本期完成与停住';
       subRightV = k.has(view, 'pass_rate') && m.pass_rate != null ? k.pct(m.pass_rate) : `${k.comma(m.done)} 轮`;
       subRightNote = `完成 ${k.comma(m.done)} · 停住 ${k.comma(m.stopped)}`;

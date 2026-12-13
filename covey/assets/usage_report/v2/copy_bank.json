@@ -35,8 +35,8 @@
      5
     ]
    ],
-   "title": "单日省出 {workdays} 个工作日",
-   "sub": "AI 合计干了 {hours} 小时，一次跑通率 {pass_rate}。"
+   "title": "一天折合 {workdays} 个工作日",
+   "sub": "AI 合计跑了 {hours} 小时，一次跑通率 {pass_rate}。"
   },
   {
    "id": "p03",
@@ -49,8 +49,8 @@
      15
     ]
    ],
-   "title": "一个人带出小团队",
-   "sub": "今天 AI 合计跑了 {hours} 小时，顶 {workdays} 个工作日。"
+   "title": "单日跑出小团队的量",
+   "sub": "今天 AI 合计跑了 {hours} 小时，折合 {workdays} 个工作日。"
   },
   {
    "id": "p04",
@@ -82,8 +82,8 @@
      80
     ]
    ],
-   "title": "顺手省出 {workdays} 个工作日",
-   "sub": "交代下去的 {settled} 轮任务，{pass_rate} 一次跑通。"
+   "title": "今天折合 {workdays} 个工作日",
+   "sub": "已结束的 {settled} 轮里，{pass_rate} 一次跑通。"
   },
   {
    "id": "p06",
@@ -143,8 +143,8 @@
      7
     ]
    ],
-   "title": "你睡着时它加班 {night_hours} 小时",
-   "sub": "凌晨 0 到 7 点没停过，醒来直接收成品。"
+   "title": "凌晨 7 个钟点每小时都有活",
+   "sub": "0 到 7 点累计跑了 {night_hours} 小时，这一段一直在线。"
   },
   {
    "id": "p10",
@@ -157,8 +157,8 @@
      6
     ]
    ],
-   "title": "睡后还在默默干活",
-   "sub": "凌晨 0 到 7 点自动跑完 {night_hours} 小时，全天 {hours} 小时。"
+   "title": "凌晨 0 到 7 点一直在推进",
+   "sub": "这段累计跑了 {night_hours} 小时，全天合计 {hours} 小时。"
   },
   {
    "id": "p11",
@@ -171,8 +171,8 @@
      25
     ]
    ],
-   "title": "一整夜替你顶完 {night_hours} 小时",
-   "sub": "人睡了，任务还在跑，早上醒来全收尾。"
+   "title": "凌晨 0 到 7 点跑了 {night_hours} 小时",
+   "sub": "多路并行把夜场拉满，全天累计 {hours} 小时。"
   },
   {
    "id": "p12",
@@ -185,8 +185,8 @@
      3
     ]
    ],
-   "title": "早起直接验收夜班成果",
-   "sub": "昨晚 0 到 7 点 AI 替你多干了 {night_hours} 小时。"
+   "title": "凌晨 0 到 7 点也在出活",
+   "sub": "这一段 AI 累计跑了 {night_hours} 小时，全天共 {hours} 小时。"
   },
   {
    "id": "p13",
@@ -214,7 +214,7 @@
     ]
    ],
    "title": "凌晨也有 AI 帮着看摊",
-   "sub": "睡后自动推进 {night_hours} 小时，全天做完 {done} 轮。"
+   "sub": "0 到 7 点累计推进 {night_hours} 小时，全天做完 {done} 轮。"
   },
   {
    "id": "p15",
@@ -242,7 +242,7 @@
     ]
    ],
    "title": "{peak_at}，{peak} 路齐发",
-   "sub": "今天省出 {workdays} 个工作日，{done} 轮活干干净净。"
+   "sub": "全天折合 {workdays} 个工作日，稳稳做完 {done} 轮。"
   },
   {
    "id": "p17",
@@ -269,8 +269,8 @@
      3
     ]
    ],
-   "title": "多线程一起推进更省心",
-   "sub": "最多 {peak} 个 AI 并肩干活，省下 {workdays} 个工作日。"
+   "title": "多条线并着推更顺手",
+   "sub": "最多 {peak} 个 AI 同时在跑，折合 {workdays} 个工作日。"
   },
   {
    "id": "p19",
@@ -312,7 +312,7 @@
     ]
    ],
    "title": "每 {autonomy} 轮才问我一次",
-   "sub": "交代完就能安心开会，顺手省出 {workdays} 个工作日。"
+   "sub": "交代完不用老盯着，今天折合 {workdays} 个工作日。"
   },
   {
    "id": "p22",
@@ -401,8 +401,8 @@
      20
     ]
    ],
-   "title": "不熬夜也能干出 {workdays} 天活",
-   "sub": "白天专注跑完 {done} 轮，最忙在 {hot_window}。"
+   "title": "白天就跑出 {workdays} 个工作日",
+   "sub": "活主要集中在白班，做完 {done} 轮，最忙在 {hot_window}。"
   },
   {
    "id": "p27",
@@ -420,8 +420,8 @@
      20
     ]
    ],
-   "title": "白班稳推，下班准点",
-   "sub": "白天跑完 {hours} 小时，{pass_rate} 一次跑通。"
+   "title": "白班为主，节奏干脆",
+   "sub": "全天跑了 {hours} 小时，一次跑通率 {pass_rate}。"
   },
   {
    "id": "p28",
@@ -486,8 +486,8 @@
      30
     ]
    ],
-   "title": "{done} 轮里 {pass_rate} 一次过",
-   "sub": "返工极少，今天合计替你干了 {hours} 小时。"
+   "title": "做完 {done} 轮，一次跑通率 {pass_rate}",
+   "sub": "停住的轮次很少，今天合计跑了 {hours} 小时。"
   },
   {
    "id": "p32",
@@ -501,7 +501,7 @@
     ]
    ],
    "title": "今天最顺手是 {top_engine}",
-   "sub": "配合跑完 {done} 轮，省下 {workdays} 个工作日。"
+   "sub": "一块跑完 {done} 轮，折合 {workdays} 个工作日。"
   },
   {
    "id": "p33",
@@ -543,8 +543,8 @@
      7
     ]
    ],
-   "title": "一周顶 {workdays} 个工作日",
-   "sub": "7 天累计干活 {hours} 小时，一次跑通率 {pass_rate}。"
+   "title": "7 天折合 {workdays} 个工作日",
+   "sub": "一周累计跑了 {hours} 小时，一次跑通率 {pass_rate}。"
   },
   {
    "id": "p35",
@@ -567,8 +567,8 @@
      7
     ]
    ],
-   "title": "这一周多赚出一个多月",
-   "sub": "近 7 天合计 {hours} 小时，最多 {peak} 个 AI 同时跑。"
+   "title": "一周折合 {workdays} 个工作日",
+   "sub": "近 7 天合计 {hours} 小时，最多 {peak} 个 AI 同时在跑。"
   },
   {
    "id": "p36",
@@ -586,8 +586,8 @@
      7
     ]
    ],
-   "title": "一周省出 {workdays} 个工作日",
-   "sub": "7 天放手跑完 {done} 轮，{best_day} 单日最高 {best_hours} 小时。"
+   "title": "这一周折合 {workdays} 个工作日",
+   "sub": "7 天做完 {done} 轮，{best_day} 单日最高 {best_hours} 小时。"
   },
   {
    "id": "p37",
@@ -657,8 +657,8 @@
      7
     ]
    ],
-   "title": "七日成章，省出 {workdays} 天",
-   "sub": "7 天做完 {done} 轮，主力是 {top_engine}。"
+   "title": "七天合计折合 {workdays} 个工作日",
+   "sub": "近 7 天做完 {done} 轮，主力搭档是 {top_engine}。"
   },
   {
    "id": "p41",
@@ -732,8 +732,8 @@
      7
     ]
    ],
-   "title": "7 晚睡后替你加了 {night_hours} 小时班",
-   "sub": "人照常睡觉，后台 7 天总共做完 {done} 轮。"
+   "title": "7 个凌晨都有活，累计 {night_hours} 小时",
+   "sub": "0 到 7 点连着七晚在线，全周共做完 {done} 轮。"
   },
   {
    "id": "p46",
@@ -746,8 +746,8 @@
      20
     ]
    ],
-   "title": "凌晨安静跑完 {night_hours} 小时",
-   "sub": "这 {days} 天总计 {hours} 小时，早上起来直接收成果。"
+   "title": "凌晨 0 到 7 点累计 {night_hours} 小时",
+   "sub": "这 {days} 天总计 {hours} 小时，夜里推进了不少。"
   },
   {
    "id": "p47",
@@ -760,8 +760,8 @@
      6
     ]
    ],
-   "title": "{night_days} 个晚上都有夜班收菜",
-   "sub": "睡后合计 {night_hours} 小时，全周折合 {workdays} 个工作日。"
+   "title": "{night_days} 个凌晨都有任务在跑",
+   "sub": "0 到 7 点合计 {night_hours} 小时，近 {days} 天折合 {workdays} 个工作日。"
   },
   {
    "id": "p48",
@@ -779,8 +779,8 @@
      7
     ]
    ],
-   "title": "七个深夜，多赚出 {night_hours} 小时",
-   "sub": "最多 {peak} 个 AI 同时开工，一次跑通率 {pass_rate}。"
+   "title": "七个凌晨累计跑了 {night_hours} 小时",
+   "sub": "最多 {peak} 个 AI 同时在跑，一次跑通率 {pass_rate}。"
   },
   {
    "id": "p49",
@@ -813,7 +813,7 @@
     ]
    ],
    "title": "多线并行的一周",
-   "sub": "高峰开到 {peak} 路，7 天顶了 {workdays} 个工作日。"
+   "sub": "高峰同时开到 {peak} 路，7 天折合 {workdays} 个工作日。"
   },
   {
    "id": "p51",
@@ -850,8 +850,8 @@
      7
     ]
    ],
-   "title": "这一周放手得很彻底",
-   "sub": "平均 {autonomy} 轮才确认一次，合计省出 {workdays} 个工作日。"
+   "title": "这一周放手得很顺",
+   "sub": "平均 {autonomy} 轮才问一次，7 天折合 {workdays} 个工作日。"
   },
   {
    "id": "p53",
@@ -869,8 +869,8 @@
      100
     ]
    ],
-   "title": "{done} 轮活，{pass_rate} 一次跑通",
-   "sub": "{days} 天几乎没返工，累计省出 {workdays} 个工作日。"
+   "title": "{done} 轮活，一次跑通率 {pass_rate}",
+   "sub": "近 {days} 天很少停住，累计折合 {workdays} 个工作日。"
   },
   {
    "id": "p54",
@@ -978,8 +978,8 @@
      7
     ]
    ],
-   "title": "七天规律作息，一样高产",
-   "sub": "白天稳稳跑完 {done} 轮，省下 {workdays} 个工作日。"
+   "title": "七天重心在白班，照样跑满",
+   "sub": "近 7 天做完 {done} 轮，折合 {workdays} 个工作日。"
   },
   {
    "id": "p60",
@@ -1030,8 +1030,8 @@
      5
     ]
    ],
-   "title": "这 {days} 天 AI 替你扛了不少",
-   "sub": "合计 {hours} 小时，省出 {workdays} 个工作日。"
+   "title": "这 {days} 天 AI 搭把手跑了不少",
+   "sub": "累计 {hours} 小时，折合 {workdays} 个工作日。"
   },
   {
    "id": "p63",
@@ -1087,7 +1087,7 @@
      10
     ]
    ],
-   "text": "昨天总计 {hours} 小时，其中凌晨 0 到 7 点 AI 自己加了 {night_hours} 小时班，人基本没熬。"
+   "text": "昨天总计跑了 {hours} 小时，其中凌晨 0 到 7 点就占了 {night_hours} 小时。"
   },
   {
    "id": "s03",
@@ -1183,7 +1183,7 @@
      20
     ]
    ],
-   "text": "{days} 天跑了 {hours} 小时，睡着那段自动替我加了 {night_hours} 小时班，白天轻松不少。"
+   "text": "近 {days} 天合计 {hours} 小时，凌晨 0 到 7 点跑了 {night_hours} 小时，分担了不少量。"
   },
   {
    "id": "s10",
@@ -1196,7 +1196,7 @@
      5
     ]
    ],
-   "text": "发张近 {days} 天周报，累计 {hours} 小时，相当于省出 {workdays} 个工作日。"
+   "text": "发张近 {days} 天周报，累计 {hours} 小时，按一天 8 小时算折合 {workdays} 个工作日。"
   },
   {
    "id": "s11",
@@ -1219,7 +1219,7 @@
      20
     ]
    ],
-   "text": "没熬夜，白天集中跑完 {done} 轮，最忙在 {hot_window}，合计 {hours} 小时。"
+   "text": "今天的活主要集中在白天，跑完 {done} 轮，最忙在 {hot_window}，合计 {hours} 小时。"
   },
   {
    "id": "s12",
@@ -1312,7 +1312,7 @@
      7
     ]
    ],
-   "text": "一周干完 {workdays} 个工作日的活，相当于一个人干四个月，群里还有更高的吗？"
+   "text": "一周累计跑出 {hours} 小时，按 8 小时一天折合 {workdays} 个工作日，群里还有更高的吗？"
   },
   {
    "id": "s18",
@@ -1364,7 +1364,7 @@
      20
     ]
    ],
-   "text": "{days} 天多赚出 {workdays} 个工作日，感觉今年年假可以提前盘算一下了。"
+   "text": "这 {days} 天累计工时折合 {workdays} 个工作日，开着多路并行真比单线快一截。"
   },
   {
    "id": "s22",
@@ -1390,7 +1390,7 @@
      20
     ]
    ],
-   "text": "今天最舒服的是每 {autonomy} 轮才问我一次，基本交代完就去开会了，回来 {done} 轮全收尾。"
+   "text": "今天最省心的是平均 {autonomy} 轮才问一次，开会间隙后台就把 {done} 轮活做完了。"
   },
   {
    "id": "s24",
@@ -1403,7 +1403,7 @@
      10
     ]
    ],
-   "text": "平均 {autonomy} 轮才需要确认一下，今天省出 {workdays} 个工作日，喝咖啡的时间多了一倍。"
+   "text": "平均 {autonomy} 轮才需要拍一次板，全天累计折合 {workdays} 个工作日，喝咖啡都从容了些。"
   },
   {
    "id": "s25",
@@ -1434,7 +1434,7 @@
      2
     ]
    ],
-   "text": "交代清楚直接放手，今天 AI 帮我多扛了 {hours} 小时，准点下班毫无压力。"
+   "text": "把要求说清楚就放手跑，今天 AI 累计干了 {hours} 小时，折合 {workdays} 个工作日。"
   },
   {
    "id": "s27",
@@ -1465,7 +1465,7 @@
      7
     ]
    ],
-   "text": "这一周平均 {autonomy} 轮才找我一次，7 天自己跑完 {done} 轮，省出 {workdays} 个工作日。"
+   "text": "这一周平均 {autonomy} 轮才问一次，7 天自己跑完 {done} 轮，折合 {workdays} 个工作日。"
   },
   {
    "id": "s29",
@@ -1491,7 +1491,7 @@
      98
     ]
    ],
-   "text": "{days} 天跑通率 {pass_rate}，返工少才最省命，顺手攒出 {workdays} 个工作日。"
+   "text": "近 {days} 天一次跑通率 {pass_rate}，很少卡住，累计工时折合 {workdays} 个工作日。"
   },
   {
    "id": "s31",
@@ -1530,7 +1530,7 @@
      5
     ]
    ],
-   "text": "今天没怎么盯屏幕，回来一看已经做完 {done} 轮、省出 {workdays} 天工时。"
+   "text": "今天没怎么一直盯着，回头一看已经做完 {done} 轮，累计折合 {workdays} 个工作日。"
   },
   {
    "id": "s34",
@@ -1543,7 +1543,7 @@
      15
     ]
    ],
-   "text": "我睡我的，它干它的——昨晚 0 点到 7 点 AI 加了 {night_hours} 小时班，早上起来直接收菜。"
+   "text": "昨晚 0 到 7 点 AI 累计跑了 {night_hours} 小时，多路并行拉得挺满，顺手晒一张。"
   },
   {
    "id": "s35",
@@ -1556,7 +1556,7 @@
      5
     ]
    ],
-   "text": "睡前丢了一批活，早上睁眼发现凌晨已经悄悄跑完 {night_hours} 小时。"
+   "text": "夜里挂了一批活，今天一看凌晨 0 到 7 点就跑了 {night_hours} 小时。"
   },
   {
    "id": "s36",
@@ -1569,7 +1569,7 @@
      30
     ]
    ],
-   "text": "光凌晨 0 到 7 点就跑出 {night_hours} 小时，醒来像白捡了好几天工时。"
+   "text": "光凌晨 0 到 7 点就累计跑出 {night_hours} 小时，多路并行加起来比白天还猛。"
   },
   {
    "id": "s37",
@@ -1582,7 +1582,7 @@
      2
     ]
    ],
-   "text": "昨天睡后自动推进 {night_hours} 小时，全天凑满 {hours} 小时，夜班真香。"
+   "text": "昨天 0 到 7 点跑了 {night_hours} 小时，全天累计 {hours} 小时，夜里这段也没空转。"
   },
   {
    "id": "s38",
@@ -1595,7 +1595,7 @@
      100
     ]
    ],
-   "text": "这 {days} 天光睡觉那段时间 AI 就替我跑了 {night_hours} 小时，真正实现睡后产出。"
+   "text": "这 {days} 天光凌晨 0 到 7 点就跑了 {night_hours} 小时，夜里这段也把进度推了一大截。"
   },
   {
    "id": "s39",
@@ -1613,7 +1613,7 @@
      7
     ]
    ],
-   "text": "过去一周凌晨自动代跑 {night_hours} 小时，每天早上打开电脑都是现成进度。"
+   "text": "过去一周凌晨 0 到 7 点累计跑了 {night_hours} 小时，不少任务在夜里就推了一截。"
   },
   {
    "id": "s40",
@@ -1626,7 +1626,7 @@
      5
     ]
    ],
-   "text": "{days} 天里有 {night_days} 个晚上都有 AI 帮忙值夜班，合计多干出 {night_hours} 小时。"
+   "text": "{days} 天里有 {night_days} 个凌晨 0 到 7 点都在跑任务，这段合计 {night_hours} 小时。"
   },
   {
    "id": "s41",
@@ -1639,7 +1639,7 @@
      10
     ]
    ],
-   "text": "以前赶活靠熬夜，现在睡前排好队，凌晨 {night_hours} 小时全让 AI 替我扛。"
+   "text": "把任务排进队列交给 AI 接着跑，凌晨 0 到 7 点累计出了 {night_hours} 小时。"
   },
   {
    "id": "s42",
@@ -1657,7 +1657,7 @@
      7
     ]
    ],
-   "text": "一周睡后加班 {night_hours} 小时、全周 {hours} 小时，头发保住了，活也干完了。"
+   "text": "一周里 0 到 7 点累计跑了 {night_hours} 小时，全周合计 {hours} 小时，夜里也没闲着。"
   },
   {
    "id": "s43",
@@ -1670,7 +1670,7 @@
      8
     ]
    ],
-   "text": "昨晚睡觉期间后台跑满 {night_hours} 小时，今天白天直接验收改细节。"
+   "text": "昨晚 0 到 7 点后台累计跑了 {night_hours} 小时，白天接着改细节顺畅不少。"
   },
   {
    "id": "s44",
@@ -1787,7 +1787,7 @@
      4
     ]
    ],
-   "text": "今天同时最多开了 {peak} 个任务，合计省出 {workdays} 个工作日，效率比单跑高不少。"
+   "text": "今天同时最多开了 {peak} 路任务，累计折合 {workdays} 个工作日，并行确实快不少。"
   },
   {
    "id": "s53",
@@ -1852,7 +1852,7 @@
      5
     ]
    ],
-   "text": "{date_short}：{hours} 小时，睡后占 {night_hours} 小时，{pass_rate} 一次过。"
+   "text": "{date_short}：{hours} 小时，凌晨 0 到 7 点占 {night_hours} 小时，一次跑通率 {pass_rate}。"
   },
   {
    "id": "s58",
@@ -1865,7 +1865,7 @@
      15
     ]
    ],
-   "text": "今天 {done} 轮，每 {autonomy} 轮问 1 次，省出 {workdays} 个工作日。"
+   "text": "今天做完 {done} 轮，平均 {autonomy} 轮问 1 次，折合 {workdays} 个工作日。"
   },
   {
    "id": "s59",
@@ -1917,7 +1917,7 @@
      20
     ]
    ],
-   "text": "{days} 天 {hours} 小时，睡后 {night_hours} 小时，峰值 {peak} 路。"
+   "text": "{days} 天 {hours} 小时，凌晨 0 到 7 点占 {night_hours} 小时，峰值 {peak} 路。"
   },
   {
    "id": "s63",

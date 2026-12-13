@@ -32,6 +32,133 @@ export interface UsageReportV2BestDay {
   hours: number;
 }
 
+export interface UsageReportV2Nonstop {
+  hours: number;
+  from: string | null;
+  to: string | null;
+  ongoing: boolean;
+}
+
+export interface UsageReportV2NonstopRecord {
+  hours: number;
+  from: string | null;
+  to: string | null;
+}
+
+export interface UsageReportV2Sleep {
+  date: string;
+  from: string;
+  to: string;
+  away_hours: number;
+  ai_hours: number;
+  done: number;
+  topics: number;
+}
+
+export interface UsageReportV2PassStreak {
+  current: number | null;
+  best_in_period: number;
+  record: number | null;
+  record_at: string | null;
+}
+
+export interface UsageReportV2Delegation {
+  lead_share: number;
+  leads: number;
+  dispatches: number;
+  topics: number;
+}
+
+export interface UsageReportV2WowItem {
+  this: number;
+  last: number;
+  change: number | null;
+}
+
+export interface UsageReportV2Wow {
+  hours: UsageReportV2WowItem;
+  created: UsageReportV2WowItem;
+  inputs: UsageReportV2WowItem;
+}
+
+export interface UsageReportV2Tokens {
+  input: number;
+  cache_ratio: number | null;
+  output: number;
+  untracked: number;
+}
+
+export interface UsageReportV2Reply {
+  count: number;
+  median_s: number | null;
+  p25_s: number | null;
+  p75_s: number | null;
+  within5_share: number | null;
+  fastest_s: number | null;
+  slowest_s: number | null;
+}
+
+export interface UsageReportV2Agree {
+  picked: number;
+  counted: number;
+}
+
+export interface UsageReportV2AnsweredBy {
+  owner: number;
+  butler: number;
+  lead: number;
+  auto: number;
+}
+
+export interface UsageReportV2Hands {
+  commands: number;
+  failed: number;
+  edits: number;
+  files: number;
+  subagents: number;
+  untracked: number;
+}
+
+export interface UsageReportV2Fiercest {
+  commands: number;
+  subagents: number;
+  tokens: number | null;
+}
+
+export interface UsageReportV2BattlefieldRow {
+  name: string;
+  code: string;
+  share: number;
+}
+
+export interface UsageReportV2HardestTopic {
+  days: number;
+  rounds: number;
+  hours: number;
+}
+
+export interface UsageReportV2Battlefield {
+  by: 'repo' | 'project' | string;
+  rows: readonly UsageReportV2BattlefieldRow[];
+  unassigned: number;
+  count: number;
+  hardest: UsageReportV2HardestTopic | null;
+}
+
+export interface UsageReportV2Record {
+  key: string;
+  value: number;
+  previous: number;
+  previous_date: string;
+}
+
+export interface UsageReportV2NearRecord {
+  key: string;
+  value: number;
+  record: number;
+  record_date: string;
+}
+
 export interface UsageReportV2Metrics {
   hours: number;
   workdays: number;
@@ -54,6 +181,36 @@ export interface UsageReportV2Metrics {
   best_day: UsageReportV2BestDay;
   weekend_hours: number;
   hot_hour: number | null;
+  // v2.2 扩展看点字段（可选，缺字段时模板自动回退 v2.1）
+  busy_hours?: number;
+  parallel_avg?: number | null;
+  over10_hours?: number;
+  topics_active?: number;
+  nonstop?: UsageReportV2Nonstop | null;
+  nonstop_record?: UsageReportV2NonstopRecord | null;
+  owner_inputs?: number;
+  minutes_per_input?: number | null;
+  rounds_per_input?: number | null;
+  sleep?: UsageReportV2Sleep | null;
+  sleeps?: readonly UsageReportV2Sleep[];
+  last_word_at?: string | null;
+  night_share?: number | null;
+  weekday_avg?: number | null;
+  weekend_avg?: number | null;
+  pass_streak?: UsageReportV2PassStreak | null;
+  delegation?: UsageReportV2Delegation | null;
+  wow?: UsageReportV2Wow | null;
+  deep_think_share?: number;
+  models_by_hours?: readonly UsageReportV2Tool[];
+  tokens?: UsageReportV2Tokens | null;
+  reply?: UsageReportV2Reply | null;
+  agree?: UsageReportV2Agree | null;
+  answered_by?: UsageReportV2AnsweredBy | null;
+  hands?: UsageReportV2Hands | null;
+  fiercest?: UsageReportV2Fiercest | null;
+  battlefield?: UsageReportV2Battlefield | null;
+  records?: readonly UsageReportV2Record[];
+  near_records?: readonly UsageReportV2NearRecord[];
 }
 
 export interface UsageReportV2DayPoint {

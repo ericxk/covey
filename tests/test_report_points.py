@@ -478,7 +478,13 @@ class CopyTest(Base):
                     self.assertEqual(report_copy.overclaims(entry), "", entry["id"])
         flagged = {entry["id"] for kind in ("poster_templates", "share_captions") for entry in report_copy.bank()[kind]
                    if report_copy.overclaims(entry)}
-        self.assertTrue({"p02", "p09", "p31", "s26", "s57"} <= flagged)
+        self.assertEqual(flagged, set())
+        for sample_bad in (
+            {"title": "单日省出 10 个工作日", "sub": "合计 80 小时"},
+            {"title": "你睡着时它加班 12 小时", "sub": "醒来直接收成品"},
+            {"text": "全天 99% 一次过，准点下班"},
+        ):
+            self.assertTrue(report_copy.overclaims(sample_bad), sample_bad)
 
     def test_a_quip_that_says_too_much_is_refused_and_the_model_is_told(self):
         basis = {"hours": "17", "workdays": "2.1", "night_hours": "5", "pass_rate": "98%"}

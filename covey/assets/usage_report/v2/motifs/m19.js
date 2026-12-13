@@ -156,7 +156,7 @@
     // 左栏底部柱图：周报 7 晚夜间工时 / 日报 0–7 点逐时柱
     const miniY = 604, miniH = 104, miniBase = miniY + miniH;
     out.push(
-      k.text(isDaily ? '凌晨 0–7 点逐时工时' : (sleeps ? '各晚睡后 AI 工时' : '近 7 晚 0–7 点工时'), colL, miniY - 8, {size: 13.5, weight: 700, fill: c.ink, width: colLW}),
+      k.text(isDaily ? '凌晨 0–7 点逐时工时' : (sleeps && sleeps.length ? '各晚睡后 AI 工时' : `近 ${m.days} 晚 0–7 点工时`), colL, miniY - 8, {size: 13.5, weight: 700, fill: c.ink, width: colLW}),
       `<line x1="${colL}" y1="${miniBase}" x2="${colL + colLW}" y2="${miniBase}" stroke="${c.ink}" stroke-width="1.2"/>`,
     );
     const barItems = isDaily
@@ -227,10 +227,10 @@
     const weAvg = Number(m.weekend_avg || 0);
     const wxRows = [
       {k: '全天最热档', v: `${k.pad2(hotHr)}:00–${k.pad2(hotHr + 1)}:00 · ${k.one(hotVal)} h`},
-      m.last_word_at
+      (k.has(view, 'last_word_at') && m.last_word_at)
         ? {k: '最晚收工', v: `${m.last_word_at} 发出最后一句`}
         : {k: '凌晨 0–7 点', v: hasNight ? `${k.one(m.night_hours)} 小时（占 ${k.pct(nightRatio)}）` : '本期无凌晨加班'},
-      (wkAvg > 0 && weAvg > 0)
+      (k.has(view, 'rhythm') && wkAvg > 0 && weAvg > 0)
         ? {k: '周末体感', v: `工作日的 ${k.pct(weAvg / wkAvg)}`}
         : {k: '本期总计', v: `${k.one(m.hours)} 小时 · ${k.comma(m.done)} 轮`},
     ];

@@ -566,7 +566,7 @@ class TrueWordsTest(Base):
         night_owl = dict(night_hours=1.5, hours=12.0, hot_hour=3)
         self.assertEqual(fitting(sample(**night_owl), "daily", {"p26", "s11"}), set())
         self.assertEqual(fitting(sample(**dict(night_owl, hot_hour=14)), "daily", {"p26", "s11"}), {"p26", "s11"})
-        self.assertFalse({"p26", "s11"} & ids(sample(**dict(night_owl, hot_hour=14))))  # 没熬夜: not drawn.
+        self.assertTrue({"p26", "s11"} <= ids(sample(**dict(night_owl, hot_hour=14))))  # Rewritten daytime lines are drawn.
         # 午饭前 counts 7–12, not the small hours.
         small_hours = [2.0] * 7 + [0.0] * 7 + [1.0] * 4 + [0.0] * 6  # 14 h before 07:00, 4 h in the afternoon.
         self.assertFalse({"p28", "s31"} & ids(sample(small_hours, hours=18.0)))
@@ -797,7 +797,7 @@ class TemplateTest(Base):
             "const longTxt = k.text(longName, 0, 20, {size: 22, fill: '#000', width: 120});"
             "const longFs = parseFloat((longTxt.match(/font-size=\"([\\d.]+)\"/) || [0, 0])[1]);"
             "const m30v1 = CoveyReport.renderMotif(Object.assign({}, daily, {owner: Object.assign({}, daily.owner, {name: 'Zhang Xinyu'}), draw: Object.assign({}, daily.draw, {motif: 'm30', variant: 1})}), {});"
-            "const m30Title = m30v1.match(/<text[^>]*>COVEY 色卡 · 克莱因蓝<\\/text>/)[0];"
+            "const m30Title = m30v1.match(/<text[^>]*>COVEY 翻牌时刻表 · 深蓝时刻<\\/text>/)[0];"
             "const m30TitleFs = parseFloat(m30Title.match(/font-size=\"([\\d.]+)\"/)[1]);"
             "console.log(JSON.stringify({"
             "  one_025: k.one(0.25), one_225: k.one(2.25), one_035: k.one(0.35),"
@@ -822,7 +822,7 @@ class TemplateTest(Base):
         self.assertIn('data-seal="round&quot; onload=&quot;x"', got["sealEsc"])
         self.assertGreaterEqual(got["longFs"], 11.0)
         self.assertTrue(got["longHasEllipsis"])
-        # m30 克莱因蓝在长署名 Zhang Xinyu 下须按剩余空间收紧标题字号，避免撞到署名
+        # m30 深蓝时刻在长署名 Zhang Xinyu 下须按剩余空间收紧标题字号，避免撞到署名
         self.assertLessEqual(got["m30TitleFs"], 26.5)
 
 
@@ -909,7 +909,7 @@ js = r'''async ([daily, weekly]) => {
       }), {});
       host.innerHTML = svg;
       const texts = [...host.querySelectorAll('svg text')];
-      const titleEl = texts.find(t => (t.textContent || '').includes('COVEY 色卡'));
+      const titleEl = texts.find(t => (t.textContent || '').includes('COVEY 翻牌时刻表'));
       const nameEl = texts.find(t => (t.textContent || '') === nm || (t.textContent || '').startsWith(nm.slice(0, 4)));
       if (titleEl && nameEl) {
         const a = titleEl.getBoundingClientRect(), b = nameEl.getBoundingClientRect();
