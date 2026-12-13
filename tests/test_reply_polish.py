@@ -181,6 +181,23 @@ class PolishTextTest(unittest.TestCase):
         self.assertTrue(out.applied)
         self.assertEqual(out.text, kept)
 
+    def test_a_link_moved_after_its_parentheses_or_swapped_references_revert_to_the_draft(self):
+        """A link whose path changes after ``(v1)`` and two references swapped are each sent back once, then the draft goes out
+        as it is; the same links kept are taken."""
+        links = "[报告](https://example.org/wiki/A(v1)/old)\n[甲][a] [乙][b]\n\n[a]: https://example.org/a\n[b]: https://example.org/b"
+        raw = _dense_reply() + "\n" + links
+        for wrong in (links.replace("/old)", "/new)"), links.replace("[甲][a] [乙][b]", "[甲][b] [乙][a]")):
+            with self.subTest(wrong=wrong), mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                    mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + wrong)) as ask:
+                out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+                self.assertEqual((out.applied, out.text, out.reason, ask.call_count), (False, raw, "fact_check:mutated_links", 2))
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(_clean_polished() + "\n" + links)):
+            out = reply_polish.polish_text(raw, owner_request="请汇总", topics=self.topics, state_dir=self.state,
+                                           log=self.logs.append)
+        self.assertTrue(out.applied)
+
     def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
         raw = _dense_reply()
         bad_id = _clean_polished().replace("case027", "case250")

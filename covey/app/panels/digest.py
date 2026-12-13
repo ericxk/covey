@@ -1030,11 +1030,10 @@ class Digest:
         part = claimed["part"]
         removed = kept = gone = 0
         for each in prune_worktrees(ctx.state_dir, [p for p in part.get("paths") or () if isinstance(p, str)], now):
-            if each.outcome == REMOVED:
-                removed += 1
-                continue
-            kept, gone = kept + (each.outcome == KEPT), gone + (each.outcome != KEPT)
-            self.runtime.log(f"digest worktree {each.outcome} {each.path[-60:]}: {cut(each.why, 120)}")
+            removed, kept = removed + (each.outcome == REMOVED), kept + (each.outcome == KEPT)
+            gone += each.outcome not in (REMOVED, KEPT)
+            if each.why:  # Why not, or for one removed what could not be looked at.
+                self.runtime.log(f"digest worktree {each.outcome} {each.path[-60:]}: {cut(each.why, 120)}")
         part = {**{key: value for key, value in part.items() if key != "cleaning"},
                 "done": {"removed": removed, "kept": kept, "gone": gone, "at": now}}
         drawn = {}

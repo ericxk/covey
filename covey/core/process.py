@@ -111,26 +111,43 @@ def is_owned(identity):
 
 def paths_in_use(root: Path) -> set[Path]:
     """The entries directly under ``root`` that some process of this user has as its working
-    directory or holds open, read from /proc."""
+    directory or holds open, read from /proc (``paths_in_use_report``'s first)."""
+    return paths_in_use_report(root)[0]
+
+
+def paths_in_use_report(root: Path) -> tuple[set[Path], int]:
+    """``paths_in_use``, and how many of this user's processes it could not read whole for want of permission (one that made
+    itself undumpable keeps its open files even from its own user; its working directory is still looked at): a caller that
+    must know a directory is idle says so rather than taking those for idle. OSError when /proc cannot be listed."""
     root = Path(root).absolute()
-    used = set()
+    used, unseen = set(), 0
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():
             continue
         try:
             if proc.stat().st_uid != os.getuid():
                 continue
-            links = [proc / "cwd", *(proc / "fd").iterdir()]
         except OSError:
-            continue  # Exited, or not ours to read.
+            continue  # Exited.
+        links, blind = [proc / "cwd"], False
+        try:
+            links += list((proc / "fd").iterdir())
+        except PermissionError:
+            blind = True
+        except OSError:
+            continue  # Exited.
         for link in links:
             try:
                 target = Path(os.readlink(link))
-            except OSError:
+            except PermissionError:
+                blind = True
                 continue
+            except OSError:
+                continue  # Closed or exited meanwhile.
             if target.is_relative_to(root) and target != root:
                 used.add(root / target.relative_to(root).parts[0])
-    return used
+        unseen += blind
+    return used, unseen
 
 
 def paths_in_commands(candidates) -> set[Path]:

@@ -7,16 +7,19 @@ One rule for both places that offer them for cleaning: the 网页「常用路径
   ``<仓库>-<时间>-<id8>``; a directory is a worktree when it is no link and its ``.git`` is a file (``is_worktree``). No git, no
   deeper, at most WORKTREE_SCAN. The scan and the branch reads run in a thread of their own (``Scan``), one per root at a time:
   a page asked for while one runs waits for that one, it does not start a second; a network disk that hangs leaves one thread,
-  not one per page. ``worktrees_page`` waits WORKTREE_SECONDS for it; a scan not done by then gives the last complete scan
-  marked ``stale``, or before any ``reading``, never a partial or empty list that reads as a full one.
+  not one per page. ``worktrees_page`` waits WORKTREE_SECONDS for it. Only a scan that read everything is kept and shown: one not
+  done by then, one a read error stopped (``failed``) or one whose thread could not start gives the last complete scan marked
+  ``stale``, or before any ``reading`` (or ``failed``), never a partial or empty list that reads as a full one; one that began
+  before a worktree was removed is read again, and the last complete scan drops what was removed.
 - Which may go (``topic_ended``): the worktree's topic, by the id8 in its path, has every job ended and the last more than
   PRUNABLE_AFTER ago; one that cannot be told is not offered.
-- Removing one (``prune_worktrees``, the one entry of the page and of 清掉): each path read again at the click
-  (``prune_refusal``: its topic as above, no running job with its workdir in it, no background command or pending revisit of
-  its topic, no process in it), for ``T<号>-<id8>/<仓库>/`` under the lock core/repomap.py ``worktree_for`` takes to use it
-  again, so a topic starting again does not have it removed under it; only a worktree directory under the root, no link;
-  ``git worktree remove`` without --force from its main repository (one with changes, untracked files or a lock stays), its
-  branch untouched.
+- Removing one (``prune_worktrees``, the one entry of the page and of 清掉): each path under the lock core/repomap.py
+  ``worktree_for`` makes or takes up that worktree under (``worktree_lock``, either layout; one held now is skipped, not waited
+  for), then read again under it: still that worktree, its topic as above, no running job with its workdir in it, no
+  background command or pending revisit of its topic (``prune_refusal``), no process in it (core/process.py
+  ``paths_in_use_report`` read for it now, not once a batch; a process table that cannot be read keeps it, processes whose open
+  files cannot be read are said in the receipt). Only a worktree directory under the root, no link; ``git worktree remove``
+  without --force from its main repository (one with changes, untracked files or a lock stays), its branch untouched.
 """
 from __future__ import annotations
 
@@ -33,7 +36,8 @@ from pathlib import Path
 from covey.core import bg, revisits
 from covey.core.file_lock import file_lock
 from covey.core.jobs import running_job_records, topic_job_records
-from covey.core.process import paths_in_use
+from covey.core.process import paths_in_use_report
+from covey.core.repomap import worktree_lock
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED
 from covey.core.workspaces import worktree_root
@@ -45,6 +49,7 @@ PRUNABLE_AFTER = 86400  # A worktree is offered for cleaning once its topic ende
 GIT_SECONDS = 20  # ``git worktree remove``'s time.
 NEW_LAYOUT, TOPIC_DIR = re.compile(r"T(\d+)-([0-9a-f]{8})"), re.compile(r"(?:.*-)?([0-9a-f]{8})")
 REMOVED, KEPT, SKIPPED = "removed", "kept", "skipped"  # ``Pruned.outcome``.
+UNFINISHED = frozenset({"stale", "reading", "failed"})  # The marks of a page that is not a scan just done (``worktrees_page``).
 
 
 def worktree_branch(path) -> str:
@@ -60,19 +65,19 @@ def worktree_branch(path) -> str:
 
 
 def is_worktree(path) -> bool:
-    """Whether ``path`` is a git worktree's directory: a real directory (no link) whose ``.git`` is a file."""
-    try:
-        return path.is_dir() and not path.is_symlink() and (path / ".git").is_file() and not (path / ".git").is_symlink()
-    except OSError:
-        return False
+    """Whether ``path`` is a git worktree's directory: a real directory (no link) whose ``.git`` is a file. OSError when that
+    cannot be read (not one that is not there)."""
+    return path.is_dir() and not path.is_symlink() and (path / ".git").is_file() and not (path / ".git").is_symlink()
 
 
 def scan_worktrees(root, found) -> None:
     """The worktrees under ``root``, two levels at most (the new layout ``T<号>-<id8>/<仓库>/``, the old ``<仓库>-<时间>-<id8>``), appended
-    to ``found`` as {rel (the path under root), repo, topic8, number}: no deeper, no git, at most WORKTREE_SCAN."""
+    to ``found`` as {rel (the path under root), repo, topic8, number}: no deeper, no git, at most WORKTREE_SCAN. A root that is
+    not there has none; any other read that fails raises OSError (a directory gone meanwhile is skipped), so a scan cut short
+    is never taken for a whole one."""
     try:
         top = sorted(os.scandir(root), key=lambda entry: entry.name)
-    except OSError:
+    except FileNotFoundError:
         return
     for first in top:
         if len(found) >= WORKTREE_SCAN:
@@ -89,8 +94,8 @@ def scan_worktrees(root, found) -> None:
             continue
         try:
             second = sorted(os.scandir(path), key=lambda entry: entry.name)
-        except OSError:
-            continue
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # Removed since the root was read.
         for entry in second:
             if len(found) >= WORKTREE_SCAN:
                 return
@@ -102,7 +107,7 @@ def scan_worktrees(root, found) -> None:
 def is_dir_here(entry) -> bool:
     try:
         return entry.is_dir(follow_symlinks=False)
-    except OSError:
+    except FileNotFoundError:
         return False
 
 
@@ -143,53 +148,84 @@ def topic_ended(state_dir, topics, id8, now) -> Ended:
 
 class Scan:
     """One scan of a worktree root in a thread of its own (``worktrees_page``): ``scan_worktrees`` and each one's branch
-    (``worktree_branch``), so a page given an older scan reads nothing on that disk. ``done`` once it ended; the scan of a
-    root that ended is kept as LAST_SCAN, the scan running as SCANS, both under SCANS_LOCK."""
+    (``worktree_branch``), so a page given an older scan reads nothing on that disk. ``done`` once it read everything, ``error``
+    when a read failed; ``removals`` is REMOVALS when it began. The scan running is SCANS', the last complete one LAST_SCAN's
+    (one that began before a removal is not kept), both under SCANS_LOCK; SCANS_DONE counts those kept."""
 
     def __init__(self, root) -> None:
-        self.root, self.found, self.done = root, [], False
+        self.root, self.found, self.done, self.error, self.removals = root, [], False, "", REMOVALS
         self.worker = threading.Thread(target=self.run, name="worktree-scan", daemon=True)
 
     def run(self) -> None:
+        global SCANS_DONE
         try:
             scan_worktrees(self.root, self.found)
             for each in self.found:
                 each["branch"] = worktree_branch(each["path"])
             self.done = True
+        except OSError as exc:
+            self.error = f"读不了 worktree 目录（{type(exc).__name__}）"
         finally:  # The next page starts a new scan, even after this one failed.
             with SCANS_LOCK:
-                SCANS.pop(str(self.root), None)
-                if self.done:
+                if SCANS.get(str(self.root)) is self:
+                    del SCANS[str(self.root)]
+                if self.done and self.removals == REMOVALS:
                     LAST_SCAN[str(self.root)] = (time.time(), self.found)
+                    SCANS_DONE += 1
 
 
 SCANS_LOCK = threading.Lock()
 SCANS: dict[str, Scan] = {}  # root -> its scan running now: at most one a root.
 LAST_SCAN: dict[str, tuple[float, list]] = {}  # root -> (when, what) of its last complete scan.
+SCANS_DONE = 0  # Complete scans kept so far: app/web/web_settings.py pushes the one a page waited for (``scans_done``).
+REMOVALS = 0  # Worktrees removed so far: a scan that began before one is not kept (``Scan``).
+
+
+def scans_done() -> int:
+    """How many complete scans were kept so far (SCANS_DONE)."""
+    return SCANS_DONE
+
+
+def start_scan(root) -> Scan | None:
+    """The scan of ``root`` running now, else one started; None when its thread cannot start (nothing is left registered, so
+    the next page tries again)."""
+    with SCANS_LOCK:  # Registered before its thread can end and take itself out.
+        scan = SCANS.get(str(root))
+        if scan is None:
+            scan = Scan(root)
+            try:
+                scan.worker.start()
+            except RuntimeError:
+                return None
+            SCANS[str(root)] = scan
+    return scan
 
 
 def worktrees_page(state_dir, now) -> dict:
     """``worktrees`` of the repos page: {total, prunable: [{repo, branch, tail, topic_number?, ended_at?}]}: the worktrees under
-    core/workspaces.py ``worktree_root()`` (``Scan``: the one running, else a new one; WORKTREE_SECONDS at most), those whose
-    topic ended over a day ago offered for cleaning (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most.
-    A scan not done in time: the last complete one with ``stale`` and ``scanned_at``, or before any {total 0, prunable [],
-    ``reading``}. ``tail`` is the path under that root, which ``prune_worktrees`` takes as it is."""
+    core/workspaces.py ``worktree_root()`` (``Scan``: the one running, else a new one; WORKTREE_SECONDS at most, a scan that
+    began before a removal read again within them), those whose topic ended over a day ago offered for cleaning
+    (``topic_ended``; one that cannot be told is not), PRUNE_MAX at most. Any other: the last complete scan with ``stale`` and
+    ``scanned_at`` (and ``failed``, why, when a read failed or the thread did not start), or before any {total 0, prunable [],
+    ``reading`` or ``failed``}. ``tail`` is the path under that root, which ``prune_worktrees`` takes as it is."""
     root = worktree_root()
-    with SCANS_LOCK:
-        scan = SCANS.get(str(root))
+    deadline = time.monotonic() + WORKTREE_SECONDS
+    for _ in range(2):
+        scan = start_scan(root)
         if scan is None:
-            scan = SCANS[str(root)] = Scan(root)
-            scan.worker.start()
-    scan.worker.join(WORKTREE_SECONDS)
-    marks = {}
-    if scan.done:
-        found = scan.found
+            break
+        scan.worker.join(max(0.0, deadline - time.monotonic()))
+        if not scan.done or scan.removals == REMOVALS:
+            break
+    if scan is not None and scan.done and scan.removals == REMOVALS:
+        found, marks = scan.found, {}
     else:
+        failed = "扫描没能开始" if scan is None else scan.error
         with SCANS_LOCK:
             last = LAST_SCAN.get(str(root))
         if last is None:
-            return {"total": 0, "prunable": [], "reading": True}
-        found, marks = last[1], {"stale": True, "scanned_at": last[0]}
+            return {"total": 0, "prunable": [], **({"failed": failed} if failed else {"reading": True})}
+        found, marks = last[1], {"stale": True, "scanned_at": last[0], **({"failed": failed} if failed else {})}
     topics = []
     if found:
         try:
@@ -211,8 +247,9 @@ def worktrees_page(state_dir, now) -> dict:
 
 @dataclasses.dataclass(frozen=True)
 class Pruned:
-    """What ``prune_worktrees`` did with one path (``path`` as it was asked): REMOVED; SKIPPED, not a worktree to remove or not
-    one that may go now (``why``); KEPT, git would not remove it (``why``: changes, untracked files, a lock)."""
+    """What ``prune_worktrees`` did with one path (``path`` as it was asked): REMOVED (``why``: what could not be looked at, when
+    something); SKIPPED, not a worktree to remove or not one that may go now (``why``); KEPT, git would not remove it (``why``:
+    changes, untracked files, a lock)."""
 
     path: str
     outcome: str
@@ -223,44 +260,59 @@ def prune_worktrees(state_dir, paths, now) -> list[Pruned]:
     """The worktrees ``paths`` name (absolute, or under the root as the page's ``tail``), each read again and removed when it
     still may go (``prune_one``), one by one; nothing else is touched, not a directory around one, not a branch."""
     root = worktree_root()
-    real = Path(os.path.realpath(root))
-    try:
-        used = paths_in_use(real)
-    except OSError:  # No /proc (macOS): the topic, its jobs and git's own check still hold.
-        used = set()
-    return [prune_one(state_dir, root, str(text), now, used) for text in dict.fromkeys(paths)]
+    return [prune_one(state_dir, root, str(text), now) for text in dict.fromkeys(paths)]
 
 
-def prune_one(state_dir, root, text, now, used) -> Pruned:
-    """``text``'s worktree removed when ``prune_refusal`` finds nothing against it. A ``T<号>-<id8>/<仓库>/`` one is read again
-    and removed under the lock core/repomap.py ``worktree_for`` holds while it takes that worktree up again; one whose lock
-    is held now is skipped, not waited for: a topic is using it."""
+def prune_one(state_dir, root, text, now) -> Pruned:
+    """``text``'s worktree removed when nothing is against it, read under its lock (core/repomap.py ``worktree_lock``: the one
+    ``worktree_for`` makes or takes it up under, for either layout; one held now is skipped, not waited for, a topic is using
+    it): the path still that worktree (``worktree_target``), ``prune_refusal``, then no process in it now (``paths_in_use_report``
+    of its directory; one that cannot be told keeps it)."""
+    global REMOVALS
     try:
         target = worktree_target(root, text)
     except ValueError as exc:
         return Pruned(text, SKIPPED, str(exc))
-    rel = target.relative_to(Path(os.path.realpath(root)))
     held = contextlib.ExitStack()
-    if len(rel.parts) == 2:
-        try:
-            held.enter_context(file_lock(target.parent / f".{target.name}.lock", operation=fcntl.LOCK_EX | fcntl.LOCK_NB))
-        except BlockingIOError:
-            return Pruned(text, SKIPPED, "有话题正在用它")
-        except (OSError, ValueError) as exc:
-            return Pruned(text, SKIPPED, f"拿不到它的锁（{type(exc).__name__}）")
+    try:
+        held.enter_context(file_lock(worktree_lock(target), operation=fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        return Pruned(text, SKIPPED, "有话题正在用它")
+    except (OSError, ValueError) as exc:
+        return Pruned(text, SKIPPED, f"拿不到它的锁（{type(exc).__name__}）")
+    unseen = 0
     with held:
-        why = prune_refusal(state_dir, rel, target, now, used)
+        try:
+            if worktree_target(root, text) != target:
+                return Pruned(text, SKIPPED, "路径指向的目录变了")
+        except ValueError as exc:  # Gone or changed while the lock was taken.
+            return Pruned(text, SKIPPED, str(exc))
+        rel = target.relative_to(Path(os.path.realpath(root)))
+        why = prune_refusal(state_dir, rel, target, now)
+        if not why:
+            try:
+                used, unseen = paths_in_use_report(target.parent)
+            except OSError as exc:
+                why = f"读不了进程表（{type(exc).__name__}），确认不了没有进程在用"
+            else:
+                why = "有进程正在这个目录里" if target in used else ""
         if why:
             return Pruned(text, SKIPPED, why)
         why = remove_worktree(target)
-    return Pruned(text, KEPT, why) if why else Pruned(text, REMOVED)
+    if why:
+        return Pruned(text, KEPT, why)
+    with SCANS_LOCK:  # A scan begun before is not kept; the last complete one no longer lists it.
+        REMOVALS += 1
+        last = LAST_SCAN.get(str(root))
+        if last is not None:
+            LAST_SCAN[str(root)] = (last[0], [each for each in last[1] if each["rel"] != rel.as_posix()])
+    return Pruned(text, REMOVED, f"有 {unseen} 个进程的打开文件读不了，只看了它们的当前目录" if unseen else "")
 
 
-def prune_refusal(state_dir, rel, target, now, used) -> str:
+def prune_refusal(state_dir, rel, target, now) -> str:
     """Why the worktree ``target`` (``rel``: its path under the root) may not go now, '' when it may: its topic by the id8 in
-    its path has not ended over a day ago (``topic_ended``), a process of this user is in it or holds a file there (``used``:
-    core/process.py ``paths_in_use`` of the root), a running job works in it, its topic has a background command running or
-    a revisit pending."""
+    its path has not ended over a day ago (``topic_ended``), a running job works in it, its topic has a background command
+    running or a revisit pending."""
     if len(rel.parts) == 2:  # The layout T<号>-<id8>/<仓库>/ (``scan_worktrees``), else the old <仓库>-<时间>-<id8>.
         match = NEW_LAYOUT.fullmatch(rel.parts[0])
         id8 = match[2] if match else ""
@@ -276,9 +328,6 @@ def prune_refusal(state_dir, rel, target, now, used) -> str:
     ended = topic_ended(state_dir, topics, id8, now)
     if ended.why:
         return ended.why
-    # paths_in_use names the root's own entries: for T<号>-<id8>/<仓库>/ a process in any worktree of the topic keeps them all.
-    if (target.parent if len(rel.parts) == 2 else target) in used:
-        return "有进程正在这个目录里"
     try:
         running = running_job_records(Path(state_dir))
     except (OSError, ValueError) as exc:
@@ -311,10 +360,13 @@ def worktree_target(root, text):
     if not 1 <= len(path.parts) <= 2:
         raise ValueError("路径不在 worktree 目录下")
     target = real / path
-    if any((real / Path(*path.parts[:n])).is_symlink() for n in range(1, len(path.parts) + 1)):
-        raise ValueError("路径是个链接，不删")
-    if not is_worktree(target):
-        raise ValueError("不是 git worktree（.git 不是文件），不删")
+    try:
+        if any((real / Path(*path.parts[:n])).is_symlink() for n in range(1, len(path.parts) + 1)):
+            raise ValueError("路径是个链接，不删")
+        if not is_worktree(target):
+            raise ValueError("不是 git worktree（.git 不是文件），不删")
+    except OSError as exc:
+        raise ValueError(f"读不了这个目录（{type(exc).__name__}）") from None
     return target
 
 

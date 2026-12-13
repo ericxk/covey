@@ -86,7 +86,7 @@ from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
 from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
-from covey.app.worktrees import KEPT, PRUNE_MAX, REMOVED, WORKTREE_SECONDS, prune_worktrees, worktrees_page
+from covey.app.worktrees import KEPT, PRUNE_MAX, REMOVED, UNFINISHED, WORKTREE_SECONDS, prune_worktrees, scans_done, worktrees_page
 from covey.app.turns import scheduler_failover as turn_failover
 from covey.app.turns import worker_failover
 from covey.core import scheduler_failover as core_failover
@@ -505,7 +505,7 @@ def prune_receipt(state_dir, paths, now) -> str:
     touched, not a directory around one, not a branch. The receipt lists them, each with what was done or why not; with none
     removed it is a refusal (ValueError)."""
     done = prune_worktrees(state_dir, paths, now)
-    lines = [f"- {tail(each.path, PATH_SIZE)}：" + ("已删除" if each.outcome == REMOVED else
+    lines = [f"- {tail(each.path, PATH_SIZE)}：" + (("已删除" + (f"（{each.why}）" if each.why else "")) if each.outcome == REMOVED else
                                                      ("没删，" if each.outcome == KEPT else "跳过，") + each.why) for each in done]
     removed = sum(each.outcome == REMOVED for each in done)
     receipt = f"要删 {len(lines)} 个 worktree，删掉 {removed} 个：\n" + "\n".join(lines)
@@ -599,9 +599,11 @@ class WebSettings:
     def __init__(self, env) -> None:
         self.env = env
         self.node_aliases = None  # ((state dir, registry mtime), aliases) of node_files.
-        self.worktrees = None  # (when, state dir, the page) of the last worktree scan (WORKTREE_CACHE).
+        # (when, state dir, the page, app/worktrees.py scans_done() before it was asked for) of the last worktree scan kept.
+        self.worktrees = None
         self.scan_lock, self.scanning = threading.Lock(), False  # A scan of the worktrees in its own thread (``worktree_view``).
         self.worktree_gen = 0  # Moved by a scan that found something new and by a prune: a source of ``stamps`` and of 常用路径's.
+        self.worktree_epoch = 0  # Moved by each scan kept and each prune: a scan begun before either is not kept (``keep_scan``).
         self.built = {}  # part -> (its key, its data): each part of ``snapshot`` as last built (``part_key``).
         self.running = {}  # part -> its build's thread while it reads past a build's PART_SECONDS (``snapshot``).
         self.late_gen = 0  # Moved by a part built after its build had gone on without it: a source of ``stamps``.
@@ -706,7 +708,14 @@ class WebSettings:
         last: ``home_stamps``, at most every HOME_SECONDS."""
         ctx = SimpleNamespace(state_dir=Path(self.env.state_dir), default_workdir=self.workdir())
         out = [self.stamp(path) for path in self.sources(ctx)]
-        return (*out, self.worktree_gen, self.late_gen, self.home_stamps(ctx), self.recent_stamp(ctx), self.autonomy_stamp(ctx))
+        return (*out, self.worktree_stamp(), self.late_gen, self.home_stamps(ctx), self.recent_stamp(ctx), self.autonomy_stamp(ctx))
+
+    def worktree_stamp(self) -> tuple:
+        """What 常用路径's worktrees were built from: ``worktree_gen``, and while the page shows a scan that was not done
+        (app/worktrees.py UNFINISHED) how many complete scans were kept since (``scans_done``), so the one that ends late is
+        built and pushed then, not at the next full build."""
+        kept = self.worktrees
+        return self.worktree_gen, scans_done() if kept is not None and UNFINISHED & kept[2].keys() else 0
 
     def workdir(self):
         """The home (the default Harness's ``default_workdir``), None when it cannot be told."""
@@ -832,7 +841,7 @@ class WebSettings:
             stamps = tuple(path_stamps[path] for path in sources.get(part, ()))
         home_part = (self.home_stamps(ctx) if home_stamp is None else home_stamp) if part == HOME else 0
         recent = (self.recent_stamp(ctx), self.autonomy_stamp(ctx)) if part == CONFIG else 0
-        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0, home_part, recent)
+        return (str(ctx.state_dir), chat, stamps, self.worktree_stamp() if part == REPOS else 0, home_part, recent)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
 
@@ -1520,28 +1529,35 @@ class WebSettings:
 
     def worktree_view(self, state_dir, now, background=False) -> dict:
         """The worktrees (``worktrees_page``) as last scanned, kept WORKTREE_CACHE seconds, or WORKTREE_SECONDS when that scan was not
-        done in time (``stale``, ``reading``: asked again soon, it joins the scan still running rather than starting one). Older, or
-        none yet, they are scanned again in this build; with ``background`` and a scan to show they are shown as they were and
-        scanned again in a thread of its own (one at a time, ``rescan``), so a push does not wait seconds on the network disk."""
+        done (``stale``, ``reading``, ``failed``: asked again soon, it joins the scan still running rather than starting one), and
+        no longer once a complete scan was kept since (``worktree_stamp``). Older, or none yet, they are scanned again in this
+        build; with ``background`` and a scan to show they are shown as they were and scanned again in a thread of its own (one
+        at a time, ``rescan``), so a push does not wait seconds on the network disk."""
         with self.scan_lock:
             kept = self.worktrees
             mine = kept is not None and kept[1] == str(state_dir)
-            done = mine and not {"stale", "reading"} & kept[2].keys()  # app/worktrees.py worktrees_page: a scan not done in time.
-            if mine and 0 <= now - kept[0] < (WORKTREE_CACHE if done else WORKTREE_SECONDS):
+            done = mine and not UNFINISHED & kept[2].keys()
+            if mine and 0 <= now - kept[0] < (WORKTREE_CACHE if done else WORKTREE_SECONDS) and (done or kept[3] == scans_done()):
                 return kept[2]
+            epoch, scans = self.worktree_epoch, scans_done()
             if mine and background:
                 if not self.scanning:
-                    self.scanning = True
-                    threading.Thread(target=self.rescan, args=(state_dir, kept[2]), name="web-worktrees", daemon=True).start()
+                    worker = threading.Thread(target=self.rescan, args=(state_dir, kept[2], epoch, scans), name="web-worktrees",
+                                              daemon=True)
+                    try:
+                        worker.start()
+                    except RuntimeError as exc:  # The page as it was; the next build tries again.
+                        self.env.runtime.log(f"web settings worktrees not scanned: {exc}")
+                    else:
+                        self.scanning = True
                 return kept[2]
         found = worktrees_page(state_dir, now)
-        with self.scan_lock:
-            self.worktrees = (now, str(state_dir), found)
+        self.keep_scan(state_dir, now, found, epoch, scans)
         return found
 
-    def rescan(self, state_dir, before) -> None:
-        """``worktree_view``'s scan in its own thread: kept as the last scan; one that differs from ``before`` moves ``worktree_gen``
-        (a source of ``stamps``), so the next push has it. Never raises."""
+    def rescan(self, state_dir, before, epoch, scans) -> None:
+        """``worktree_view``'s scan in its own thread, kept as the last scan unless a prune or another scan came first (``keep_scan``);
+        one that differs from ``before`` moves ``worktree_gen`` (a source of ``stamps``), so the next push has it. Never raises."""
         now = time.time()
         try:
             found = worktrees_page(state_dir, now)
@@ -1550,10 +1566,19 @@ class WebSettings:
             found = None
         with self.scan_lock:
             self.scanning = False
-            if found is not None and self.worktrees is not None and self.worktrees[1] == str(state_dir):
-                self.worktrees = (now, str(state_dir), found)
-                if found != before:
-                    self.worktree_gen += 1
+        if found is not None and self.keep_scan(state_dir, now, found, epoch, scans) and found != before:
+            with self.scan_lock:
+                self.worktree_gen += 1
+
+    def keep_scan(self, state_dir, now, found, epoch, scans) -> bool:
+        """``found`` (the scan asked for when ``worktree_epoch`` was ``epoch`` and app/worktrees.py scans_done() ``scans``) kept as
+        the last scan, unless a prune or a scan kept since moved the epoch: a scan that began before them is late. Whether kept."""
+        with self.scan_lock:
+            if epoch != self.worktree_epoch:
+                return False
+            self.worktree_epoch += 1
+            self.worktrees = (now, str(state_dir), found, scans)
+            return True
 
     @staticmethod
     def path_devices() -> list:
@@ -1839,10 +1864,13 @@ class WebSettings:
             raise ValueError("请先选好要清理的 worktree")
         if len(paths) > PRUNE_MAX:
             raise ValueError(f"一次最多删 {PRUNE_MAX} 个")
-        with self.scan_lock:
-            self.worktrees = None  # The next page is scanned again,
-            self.worktree_gen += 1  # and built again.
-        return prune_receipt(ctx.state_dir, paths, time.time())
+        try:
+            return prune_receipt(ctx.state_dir, paths, time.time())
+        finally:
+            with self.scan_lock:
+                self.worktrees = None  # The next page is scanned again,
+                self.worktree_gen += 1  # built again,
+                self.worktree_epoch += 1  # and a scan begun before the prune is not kept.
 
     def gateway(self):
         """The nodes' gateway (Parts ``gateway``), None in a task runner."""

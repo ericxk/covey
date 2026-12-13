@@ -431,6 +431,84 @@ class FactPreservationTest(unittest.TestCase):
         found = reply_check.check_fact_preservation(orig, counted)
         self.assertEqual((found.reason, found.invented), ("mutated_quantities", ("5 个",)))
 
+    def test_a_digest_does_not_vouch_for_its_own_count_and_reads_every_end_sign_and_word(self):
+        """Only the draft's lists and tables vouch for a count: a digest's own three points or 、 run do not make 积压 3 条 the
+        draft's 326. A range's lower end, a sign, 九条, nine files and 9h12m are read as their digits are; 删 201 行 is the
+        draft's -201 行 said in words, 一轮、两处 stay words."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：{draft}\n\n{filler}", f"**结论：{said}**\n\n{tail}")
+
+        for draft, said, named in (
+                ("积压 326 条。", "积压 3 条。", "3 个"),
+                ("积压 326 条。", "积压 3 条。\n\n- 告警\n- 重试\n- 归档", "3 个"),
+                ("积压 326 条。", "积压 3 条，检查了配置、日志、权限。", "3 个"),
+                ("队列已恢复。", "有 3 个集群故障：\n\n- 甲\n- 乙\n- 丙", "3 个"),
+                ("配置如下。\n```\n- a\n- b\n- c\n```", "共 3 个集群。", "3 个"),  # A list in code is no list of the draft's.
+                ("耗时 12–18 秒。", "耗时 15–18 秒。", "15 s"),
+                ("温差变化 -2.5 倍。", "温差变化 2.5 倍。", "2.5 倍"),
+                ("收到三条。", "收到九条。", "9 个"),
+                ("改了 three files。", "改了 nine files。", "9 个"),
+                ("改了 3 files。", "改了 9 files。", "9 个"),
+                ("耗时 3h12m。", "耗时 9h12m。", "9 h"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_quantities"))
+                self.assertIn(named, found.invented)
+
+        for draft, said in (
+                ("集群如下。\n\n- 甲\n- 乙\n- 丙", "共 3 个集群。"),
+                ("改了配置、日志、权限三处。", "改了 3 处。"),
+                ("耗时 12–18 秒。", "耗时 12~18 秒，最短 12 秒。"),
+                ("温差变化 -2.5 倍。", "温差变化 -2.5 倍。"),
+                ("提交改了 18 个文件（+379 / -201 行）。", "改了 18 个文件，增 379 行、删 201 行。"),
+                ("收到三条。", "收到 3 条。"),
+                ("耗时 3 小时 12 分钟。", "耗时 3h12m。"),
+                ("改了一个文件。", "又跑了一轮，修了两处，四处查了日志。"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
+    def test_a_link_target_is_read_whole_and_by_its_reference(self):
+        """A target with parentheses inside is read as CommonMark reads it, a reference by its definition, a bare address up to
+        a space or Chinese punctuation: a path changed after ``(v1)``, two references swapped, a definition pointed elsewhere,
+        a Chinese path renamed, and two links under the same words swapped or one of them kept are turned down."""
+        filler, tail = ("这里是补充细节说明，交代具体排查背景和验证结果。" * n for n in (6, 4))
+
+        def check(draft, said):
+            return reply_check.check_fact_preservation(f"结论：见下。\n{draft}\n\n{filler}", f"**结论：见下。**\n{said}\n\n{tail}")
+
+        for draft, said in (
+                ("[报告](https://example.org/wiki/A(v1)/old)", "[报告](https://example.org/wiki/A(v1)/new)"),
+                ("![截图](https://example.org/a(v1)/x.png)", "![截图](https://example.org/a(v1)/y.png)"),
+                ("[甲][a] [乙][b]\n\n[a]: https://example.org/a\n[b]: https://example.org/b",
+                 "[甲][b] [乙][a]\n\n[a]: https://example.org/a\n[b]: https://example.org/b"),
+                ("[报表][r]\n\n[r]: ./a.md", "[报表][r]\n\n[r]: ./b.md"),
+                ("地址 https://example.org/a(old) 。", "地址 https://example.org/a(new) 。"),
+                ("地址 https://example.org/原稿 。", "地址 https://example.org/改稿 。"),
+                ("甲[报告](https://example.org/a) 乙[报告](https://example.org/b)",
+                 "甲[报告](https://example.org/b) 乙[报告](https://example.org/a)"),
+                ("甲[报告](https://example.org/a) 乙[报告](https://example.org/b)", "乙[报告](https://example.org/a)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertEqual((found.ok, found.reason), (False, "mutated_links"))
+
+        for draft, said in (
+                ("[报告](https://example.org/wiki/A(v1)/old)", "[完整报告](https://example.org/wiki/A(v1)/old)"),
+                ("[报表][r]\n\n[r]: ./a.md", "[报表](./a.md)"),
+                ("地址 https://example.org/a(v1)。", "地址：https://example.org/a(v1)"),
+                ("见 https://example.org/a里面的说明", "见[报告](https://example.org/a)"),
+                ("甲[报告](https://example.org/a) 乙[报告](https://example.org/b)",
+                 "甲[报告](https://example.org/a)，乙[报告](https://example.org/b)"),
+        ):
+            with self.subTest(said=said):
+                found = check(draft, said)
+                self.assertTrue(found.ok, found.detail)
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"

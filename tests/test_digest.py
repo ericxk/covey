@@ -1143,6 +1143,101 @@ class WorktreeTests(UnifiedCase):
         self.app.digest.worktrees_cleaned(self.ctx, "om_digest", now=later)  # Once: a second click does nothing.
         self.app.messenger.patch_card.assert_not_called()
 
+    def known(self, rel, topic_id, number):
+        """A worktree at ``rel`` whose ended topic's record names it, as repomap.use takes it up again (core/paths.py's
+        worktree_root is the test's too, so one made again lands there)."""
+        from covey.app import worktrees
+        from covey.core import repomap
+        patcher = mock.patch("covey.core.paths.worktree_root", return_value=self.wt_root)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        tree = self.worktree(rel)
+        self.topic(topic_id, number, "done")
+        main = self.root / "mains" / "covey"
+        repomap.write(self.state, [repomap.Repo("covey", str(main))])
+        write_json(self.state / "topics" / topic_id / "topic.json",
+                   {"chat_id": CHAT, "topic_number": number, "repos": [{"name": "covey", "path": str(main), "mode": "write",
+                                                                         "worktree": str(tree),
+                                                                         "branch": worktrees.worktree_branch(tree)}]})
+        return tree
+
+    def test_a_worktree_taken_up_again_while_it_is_cleaned_is_made_again_and_one_taken_up_first_stays(self):
+        """清掉 against a topic taking its worktree up again, both layouts, real git, as on the page: cleaned first, the
+        topic waits for the cleaning's lock and gets one made again; taken up first, the cleaning skips it."""
+        from covey.app import worktrees
+        from covey.core import repomap
+
+        def use(topic_id, out):
+            out.append(repomap.use({"state": self.state, "topic": topic_id}, "covey", write=True))
+
+        def card(paths):
+            write_json(self.state / RECORD, {"sent": {"om_digest": {"slot": 1.0, "view": {
+                "slot": 1.0, "since": 0.0, "waiting": [], "running": [], "done": [], "worktrees": {"count": len(paths), "paths": paths}}}}})
+
+        later = time.time() + 2 * 86400
+        cleaned = {"T12-aaaa1111/covey": ("aaaa1111-1", 12), "covey-20261120-101010-bbbb2222": ("bbbb2222-2", 13)}
+        trees = {rel: self.known(rel, topic_id, number) for rel, (topic_id, number) in cleaned.items()}
+        card(list(cleaned))
+        inside = {trees[rel]: threading.Event() for rel in cleaned}
+        go = {trees[rel]: threading.Event() for rel in cleaned}
+        git, taken, takers = worktrees.remove_worktree, {rel: [] for rel in cleaned}, []
+
+        def removing(target):
+            inside[target].set()
+            self.assertTrue(go[target].wait(10))
+            return git(target)
+
+        with mock.patch.object(worktrees, "remove_worktree", side_effect=removing):
+            cleaning = threading.Thread(target=self.app.digest.worktrees_cleaned, args=(self.ctx, "om_digest"),
+                                        kwargs={"now": later})
+            cleaning.start()
+            for rel, (topic_id, _) in cleaned.items():
+                self.assertTrue(inside[trees[rel]].wait(10))
+                upsert_job_record(self.state, "again-" + topic_id, status="running", topic_id=topic_id, workdir=str(trees[rel]))
+                takers.append(threading.Thread(target=use, args=(topic_id, taken[rel])))
+                takers[-1].start()
+                takers[-1].join(0.5)
+                self.assertTrue(takers[-1].is_alive())  # It waits for the cleaning's lock.
+                go[trees[rel]].set()
+            cleaning.join(20)
+            for taker in takers:
+                taker.join(60)
+        for rel, (topic_id, number) in cleaned.items():
+            made = taken[rel][0]
+            self.assertTrue(made["created"] and os.path.isfile(os.path.join(made["worktree"], ".git")), made)
+            self.assertEqual(made["worktree"], str(self.wt_root / f"T{number}-{topic_id[:8]}" / "covey"))
+        saved = json.loads((self.state / RECORD).read_text())["sent"]["om_digest"]["view"]["worktrees"]["done"]
+        self.assertEqual(saved["removed"], 2)
+
+        held = {"T14-cccc3333/covey": ("cccc3333-3", 14), "covey-20261120-101010-dddd4444": ("dddd4444-4", 15)}
+        trees = {rel: self.known(rel, topic_id, number) for rel, (topic_id, number) in held.items()}
+        card(list(held))
+        holding = {str(trees[rel]): threading.Event() for rel in held}
+        release, oid, taken = threading.Event(), repomap._oid, {rel: [] for rel in held}
+
+        def reading(path, *args):
+            if str(path) in holding and not holding[str(path)].is_set():  # Under the lock it takes the worktree up under.
+                holding[str(path)].set()
+                self.assertTrue(release.wait(10))
+            return oid(path, *args)
+
+        with mock.patch.object(repomap, "_oid", side_effect=reading):
+            takers = [threading.Thread(target=use, args=(topic_id, taken[rel])) for rel, (topic_id, _) in held.items()]
+            for taker in takers:
+                taker.start()
+            self.assertTrue(all(event.wait(10) for event in holding.values()))
+            try:
+                self.app.digest.worktrees_cleaned(self.ctx, "om_digest", now=later)
+            finally:
+                release.set()
+                for taker in takers:
+                    taker.join(30)
+        saved = json.loads((self.state / RECORD).read_text())["sent"]["om_digest"]["view"]["worktrees"]["done"]
+        self.assertEqual({key: saved[key] for key in ("removed", "kept", "gone")}, {"removed": 0, "kept": 0, "gone": 2})
+        for rel, tree in trees.items():
+            self.assertEqual((taken[rel][0]["worktree"], taken[rel][0]["created"]), (str(tree), False))
+            self.assertTrue(os.path.isfile(tree / ".git"))
+
     def test_a_click_while_the_cleaning_is_queued_or_runs_is_told_so_and_cleans_nothing_more(self):
         """A17: 清掉 clicked again while it ran was a log line only."""
         from covey.app.card_lanes import collecting
