@@ -122,6 +122,9 @@ NOT_BACKED_UP = {
     "revisits": "到点回来看's turns to queue: a restore starts no task",
     "bg": "长命令's running records (core/bg.py): a restore starts no task and watches no old process",
     "limit-notices": "the once-only record of a notice already sent: a restore sends nothing again",
+    "autonomy-recap.json": "托管小结's ledger of the stretch under way (core/autonomy_recap.py): a restored one would send "
+                           "the recap held when it was backed up, or count a stretch from then; without it the next look "
+                           "starts one afresh",
     "stranger-replies": "marks of the one line a day a person who is not the owner got, kept 7 days",
     "answer-cards": "answer cards of the last 7 days, for their 产物 links",
     "fold-cards": "relays of the last 7 days whose 这一轮中途的汇报 closes on its text: without them only its title closes it",
