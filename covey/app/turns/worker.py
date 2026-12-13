@@ -3,7 +3,7 @@
 forms, the card's closing state)."""
 from __future__ import annotations
 
-from covey.core.trace import task_trace
+from covey.core.trace import hands, task_trace
 from covey.core.turn_words import SEED_NEXT, device_restarted, retry_hint, stop_line
 
 import contextlib
@@ -23,7 +23,7 @@ from covey.core.harness import JobCancelled, backend_capabilities, normalize_run
 from covey.core.saved_results import reruns_after_withdrawal, observe_verified_reply
 from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key,
-                             owner_stopped, quick_held, topic_job_records)
+                             owner_stopped, quick_held, topic_job_records, upsert_job_record)
 from covey.core.progress import turn_seconds
 from covey.core import browser_client, fact_check, loop_guard, timing, topic_repos, turn_source
 from covey.core.limit_reset import is_session_unresumable
@@ -307,6 +307,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
         turn, snapshot = _run_turn(job, ctx, harness=harness, runtime=runtime, cards=cards, sessions=sessions, runs=runs,
                                    record_job_state=record_job_state, send_text=send_text, capabilities=capabilities,
                                    revision=revision, session_id=session_id)
+    record_hands(ctx, job, runtime.log)
     # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
@@ -350,6 +351,21 @@ def settle_repos(ctx, job, runtime, *, later=False, stopped=False):
         for note in notes:
             noted_later(note, job, runtime)
     return both
+
+
+def record_hands(ctx, job, log) -> None:
+    """What the turn did with its hands (core/trace.py ``hands``) into its job record, for the 用量战报
+    (app/panels/report_data.py). Here, once the backend is done and before anything is delivered, since every turn that
+    ran passes here: a lead's wake-up whose reply is kept unsent, a web-only or a plain channel's turn never reach
+    Cards.finalize_trace, and the report hides its 动手 figures once over a tenth of the turns have none. The trace's end
+    (``finish``) only turns running steps unconfirmed, which counts the same. A turn run again writes its own count over
+    the one before, never added to it. Never raises: a turn left uncounted is logged, its result still goes out."""
+    try:
+        with job.trace_lock:
+            done = hands(job.tool_trace)
+        upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), hands=done)
+    except Exception as exc:  # noqa: BLE001 - only the report's figures: the turn's result goes out all the same
+        log(f"hands of job #{job.job_id} not recorded: {type(exc).__name__}: {exc}")
 
 
 def noted_later(note, job, runtime) -> None:

@@ -393,7 +393,7 @@ def hands(trace) -> dict:
     """What the turn of ``trace`` (a ToolTrace) did, its subtasks at every level included: commands run (``commands``) and
     those that failed, file changes (``edits``) and the files they changed (``files``, each once), and subtasks
     (``subagents``: the more of the subtasks it knows and its 分配子任务 steps; Antigravity reports only the calls). The
-    job record keeps it when the turn ends (app/clicks/task_details.py finalize_trace); the 用量战报 adds it up.
+    job record keeps it when the turn ends (app/turns/worker.py record_hands); the 用量战报 adds it up.
 
     A nested subtask is the root's child and its parent's (``tree``), and the same object only until a restart restores the
     trace from its snapshot: a step is counted once by the subtask it is in and its key, not by the node it is reached from."""

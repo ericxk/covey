@@ -20,7 +20,7 @@ from unittest.mock import Mock, patch
 from support import make_job
 from support.cards import figures_line, md_text, walk_dicts, panel_title, split_panel, trace_panel
 from support.fake_lark import FakeCardKit
-from support.records import saved
+from support.records import saved, write_job
 from support.world import QuestionFixture, build_claude_app
 
 from covey.app.turns.recovery_cards import recovery_card
@@ -1260,13 +1260,17 @@ class LiveEventTest(QuestionFixture, unittest.TestCase):
         self.app.interaction.structured_harness_event(self.ctx_topic,self.job,'answer_snapshot',{'text':'stale'},self.rpc)
         self.assertEqual(received,['partial'])
 
-    def test_the_job_record_keeps_what_the_turn_did(self):
+    def test_ending_the_trace_leaves_the_count_the_turn_kept(self):
+        # The worker keeps what the turn did as it ends (app/turns/worker.py record_hands); the card's end of the trace
+        # writes its step count, never a second count over that one.
+        kept = {"commands": 2, "failed_commands": 1, "edits": 0, "files": 0, "subagents": 0}
+        write_job(self.ctx_topic.state_dir, self.job.message_id, hands=kept)
         tool = {"id": "cmd", "name": "bash", "detail": "pwd", "started_at": 1000}
         self.app.interaction.structured_harness_event(self.ctx_topic, self.job, "tool",
                                                       {**tool, "status": "done", "ended_at": 1001, "exit_code": 0}, self.rpc)
         self.app.cards.finalize_trace(self.ctx_topic, self.job)
-        self.assertEqual(saved(self.ctx_topic.state_dir, self.job.message_id)["hands"],
-                         {"commands": 1, "failed_commands": 0, "edits": 0, "files": 0, "subagents": 0})
+        record = saved(self.ctx_topic.state_dir, self.job.message_id)
+        self.assertEqual((record["hands"], record["tool_step_count"]), (kept, 1))
 
     def test_final_process_retains_note_tool_and_timing_in_same_element(self):
         self.app.interaction.structured_harness_event(self.ctx_topic, self.job, "progress_note", {"id":"note", "text":"先读取目录"}, self.rpc)

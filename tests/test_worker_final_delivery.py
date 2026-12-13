@@ -13,6 +13,7 @@ from support import make_job
 from support.fake_lark import FakeCardKit
 from support.final_delivery import FinalDeliveryHarness, make_reply_job
 from support.git import commit_all, init_git_repo
+from support.records import saved
 from covey.core.harness import RunResult
 from covey.core.jobs import find_job_record, record_bridge_job_state
 from covey.cards.ui import state_pill, state_word
@@ -704,3 +705,83 @@ class FailureTraceTest(unittest.TestCase):
             long = failure_trace(exc, SimpleNamespace(job_id=1))
         self.assertLess(len(long), TRACE_CHARS + 100)
         self.assertTrue(long.endswith("x"))
+
+
+class HandsTest(unittest.TestCase):
+    """Every turn that ran keeps what it did with its hands in its job record (app/turns/worker.py record_hands), for the
+    用量战报: also one whose result never goes through Cards.finalize_trace. 2026-12-13, live: a lead's wake-up whose
+    reply was kept unsent ("wake-up reply kept, not sent") had none, and wake-ups are about half of all turns."""
+
+    DID = {"commands": 2, "failed_commands": 1, "edits": 1, "files": 1, "subagents": 0}
+
+    def harness(self, root, steps=3):
+        harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
+        harness.logged = []
+        harness.app.runtime.log = harness.logged.append
+
+        def generate_reply(_ctx, job, _session_id, _progress):
+            done = {"status": "done", "started_at": 1, "ended_at": 2}
+            events = ({"id": "ls", "name": "bash", "detail": "ls", "exit_code": 0, **done},
+                      {"id": "bad", "name": "bash", "detail": "false", **done, "status": "failed", "exit_code": 1},
+                      {"id": "e1", "name": "edit", "detail": "/absolute/a.py", **done})
+            for event in events[-steps:]:
+                job.tool_trace.accept("tool", event)
+            return RunResult("最终回复", None)
+
+        harness.app.runs.generate_reply_for_worker = generate_reply
+        return harness
+
+    def traced(self, harness):
+        return [kind for kind, _content in harness.card_events if kind == "trace"]
+
+    def test_a_delivered_turn_keeps_what_it_did_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = self.harness(root, steps=3)
+            job = make_reply_job("chat", root=root, with_progress=True)
+            harness.run(job)
+            self.assertEqual(self.traced(harness), ["trace"])  # Through finalize_trace, as before.
+            self.assertEqual(saved(harness.ctx.state_dir, job.message_id)["hands"], self.DID)
+            # The same message run again (a restart): its own count, not added to the one before.
+            again = self.harness(root, steps=1)
+            again.run(make_reply_job("chat", root=root, with_progress=True))
+            self.assertEqual(saved(harness.ctx.state_dir, job.message_id)["hands"],
+                             {"commands": 0, "failed_commands": 0, "edits": 1, "files": 1, "subagents": 0})
+
+    def test_a_turn_whose_reply_is_not_sent_keeps_it_too(self):
+        reply = "收到，等线程。"
+
+        def settled(turn, _result, *_args, **_kwargs):  # A completed turn with its saved, authorized reply.
+            turn.final_text = reply
+            turn.verified_delivery = SimpleNamespace(text=reply, fingerprint="f1")
+            turn.verified_outcome = SimpleNamespace(status="completed", notice=lambda: "", error_code="")
+
+        for case in ("wake-up kept unsent", "web only"):
+            with self.subTest(case), tempfile.TemporaryDirectory() as tmp, mock.patch(
+                    "covey.app.turns.worker.settle_turn", settled), mock.patch(
+                    "covey.app.project.project_loop.silent", return_value=case == "wake-up kept unsent"), mock.patch(
+                    "covey.app.turns.turn_delivery.TurnDelivery.texts", return_value=(reply, reply, False)):
+                root = Path(tmp)
+                harness = self.harness(root, steps=3)
+                if case == "web only":
+                    harness.app.runtime.access = SimpleNamespace(feishu_deliverable=lambda _chat: False)
+                job = make_reply_job("chat", root=root, with_progress=False)  # Neither has a task card in Feishu.
+                harness.run(job)
+                self.assertEqual(harness.sent, [])
+                self.assertEqual(self.traced(harness), [])  # Never through finalize_trace.
+                if case == "wake-up kept unsent":
+                    self.assertIn(f"wake-up reply kept, not sent job=#{job.job_id}", harness.logged)
+                self.assertEqual(saved(harness.ctx.state_dir, job.message_id)["hands"], self.DID)
+
+    def test_a_trace_it_cannot_count_costs_the_turn_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("covey.app.turns.worker.hands",
+                                                              side_effect=ValueError("bad step")):
+            root = Path(tmp)
+            harness = self.harness(root)
+            job = make_reply_job("chat", root=root, with_progress=True)
+            harness.run(job)
+            self.assertIn(("update", "unit-final"), harness.card_events)  # The result went out as ever.
+            self.assertEqual(self.traced(harness), ["trace"])
+            self.assertNotIn("hands", saved(harness.ctx.state_dir, job.message_id))
+            self.assertIn(f"hands of job #{job.job_id} not recorded: ValueError: bad step", harness.logged)
+
