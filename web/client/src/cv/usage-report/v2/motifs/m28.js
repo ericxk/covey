@@ -72,7 +72,7 @@
       : k.dateRange(view.since, view.until);
     const saveTag = k.has(view, 'streak') && Number(m.streak || 0) >= 2
       ? `存档 连跑 ${m.streak} 天`
-      : (isDaily ? `存档 ${k.activeHours(view)} 个钟点` : `存档 共 ${m.days} 天`);
+      : (isDaily ? `有活 ${k.activeHours(view)} 个钟点` : `存档 共 ${m.days} 天`);
 
     const sx = 30, sy = 22, sw = 540, sh = 776;
     const lensX = sx + 22, lensY = sy + 24, lensW = sw - 44, lensH = 492;

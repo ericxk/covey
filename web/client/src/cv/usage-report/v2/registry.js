@@ -245,9 +245,9 @@
     return `<text x="${x}" y="${y}" font-family='${fam}' text-anchor="${o.anchor || 'start'}"${op}${halo} style="font-variant-numeric:tabular-nums">${numSpan}${unitSpan}</text>`;
   }
 
-  // 把句中数字+单位、日期、工具名与附着标点合成不可拆原子，供平衡折行使用。
+  // 把句中数字+单位、日期区间、工具名与附着标点合成不可拆原子，供平衡折行使用。
   function tokenizeAtoms(raw) {
-    const chunkRe = /(?:Claude Code|Gemini 4 Neon|GPT-[0-9.]+ [A-Za-z]+|Antigravity|Codex|[0-9]+(?:\.[0-9]+)?(?:\s*[%％]|(?:\s*(?:小时|分钟|工作日|个工作日|轮|天|晚|次|个\s*AI|个|张|点|时|月|日|亿|万|倍|人|件)))|[0-9]{2}[–—-][0-9]{2}(?:\s*[点时])?|[A-Za-z0-9]+(?:[.:%/-][A-Za-z0-9]+)*%?|\s+|.)/gu;
+    const chunkRe = /(?:Claude Code|Gemini 4 Neon|GPT-[0-9.]+ [A-Za-z]+|Antigravity|Codex|[0-9]{2}\.[0-9]{2}[–—-][0-9]{2}\.[0-9]{2}|[0-9]+(?:\.[0-9]+)?(?:\s*[%％]|(?:\s*(?:小时|分钟|工作日|个工作日|轮|天|晚|次|个\s*AI|个|张|点|时|月|日|亿|万|倍|人|件)))|[0-9]{2}[–—-][0-9]{2}(?:\s*[点时])?|[A-Za-z0-9]+(?:[.:%/-][A-Za-z0-9]+)*%?|\s+|.)/gu;
     const rawTokens = raw.match(chunkRe) || [];
     const noStart = /^[。，、：；！？》）”’%）.,:%·/]/;
     const noEnd = /^[《（“‘(\[]$/;

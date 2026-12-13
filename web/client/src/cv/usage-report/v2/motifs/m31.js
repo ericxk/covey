@@ -211,10 +211,10 @@
     const box1K = topics ? '活跃话题' : (isDaily ? '有活钟点' : '出勤天数');
     const box1V = topics
       ? `${k.comma(topics)} 个`
-      : (isDaily ? `${k.activeHours(view)} / 24 档` : `${m.active_days} / ${m.days} 天`);
+      : (isDaily ? `${k.activeHours(view)} 个钟点` : `${m.active_days} / ${m.days} 天`);
     const box1Sub = k.has(view, 'streak')
       ? `连跑第 ${m.streak} 天`
-      : (isDaily ? '按整点小时统计' : `共 ${m.days} 天周期`);
+      : (isDaily ? (view.partial ? '截至目前有活时段' : '全天 24 小时统计') : `共 ${m.days} 天周期`);
 
     const hasPeak = k.has(view, 'peak');
     const box2K = del ? '派活占工时' : (k.has(view, 'night_hours') ? '凌晨 0–7 点' : (hasPeak ? '同时峰值' : '折合工作日'));
@@ -231,7 +231,7 @@
       ? (k.has(view, 'pass_rate') && m.pass_rate != null
         ? `一次跑通 ${k.pct(m.pass_rate)}`
         : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : `共新开 ${k.comma(m.created)} 轮`))
-      : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : (view.partial ? '任务推进中' : '本期暂未收口'));
+      : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : (view.partial ? '任务推进中' : '尚无完成轮次'));
 
     out.push(
       `<rect x="${lx}" y="${ledY}" width="${span}" height="${ledH}" fill="none" stroke="${c.ink}" stroke-width="1.5"/>`,

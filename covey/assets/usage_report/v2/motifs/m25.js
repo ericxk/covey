@@ -87,7 +87,9 @@
       k: k.has(view, 'peak') ? '同时峰值' : (isDaily ? '有活钟点' : '活跃天数'),
       v: k.has(view, 'peak')
         ? `${m.peak} 个 AI（${m.peak_at || '同期'}）`
-        : (isDaily ? `${k.activeHours(view)} / 24 个钟点` : `${m.active_days} / ${m.days} 天`),
+        : (isDaily
+          ? (view.partial ? `截至目前 ${k.activeHours(view)} 个钟点` : `${k.activeHours(view)} / 24 个钟点`)
+          : `${m.active_days} / ${m.days} 天`),
       hi: false,
     });
 

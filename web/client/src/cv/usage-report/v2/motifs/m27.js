@@ -103,7 +103,7 @@
     let bay1V = m.done > 0 ? `${k.comma(m.done)} 轮` : `${k.comma(m.created)} 轮`;
     let bay1Sub = m.done > 0
       ? (k.has(view, 'pass_rate') && m.pass_rate != null ? `一次跑通 ${k.pct(m.pass_rate)}` : `新开 ${k.comma(m.created)} 轮`)
-      : (view.partial ? '新开任务进行中' : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : '尚无完工轮次'));
+      : (view.partial ? '新开任务进行中' : (m.stopped > 0 ? `已停住 ${k.comma(m.stopped)} 轮` : '尚无完成轮次'));
     if (wow) {
       bay1K = '较上周同期工时';
       bay1V = k.wowDelta(wow.hours.change);

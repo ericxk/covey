@@ -94,8 +94,10 @@
       `<line x1="${lx}" y1="${py + 132}" x2="${rx}" y2="${py + 132}" stroke="${c.ink}" stroke-width="1.5"/>`,
     );
 
-    // 左侧超大日期（满 7 天且周一开局才写“本周最忙日”，其余滚动窗口写“近 N 天最忙日”）+ 右侧整期累计与 v2.2 亮点
-    const busyDayHead = k.isMondayWeek(view) ? '本周最忙日' : `近 ${m.days} 天最忙日`;
+    // 左侧超大日期（1 天写“当日”，满 7 天且周一开局写“本周最忙日”，其余滚动窗口写“近 N 天最忙日”）+ 右侧整期累计与 v2.2 亮点
+    const busyDayHead = m.days === 1
+      ? (view.partial ? '当日*' : '当日')
+      : (k.isMondayWeek(view) ? '本周最忙日' : `近 ${m.days} 天最忙日`);
     out.push(
       !isDaily
         ? k.text(`${busyDayHead} · ${Number(mo)} 月 ${Number(dy)} 日 ${m.best_day.weekday || ''}`, lx, py + 154, {size: 14, weight: 800, fill: c.band, width: 215})
@@ -173,7 +175,7 @@
       ? `完成 ${k.comma(m.done)} 轮${k.has(view, 'pass_rate') && m.pass_rate != null ? ` · ${k.pct(m.pass_rate)}` : ''}`
       : (m.stopped > 0
         ? `新开 ${k.comma(m.created)} 轮 · 停住 ${k.comma(m.stopped)} 轮`
-        : (view.partial ? `新开 ${k.comma(m.created)} 轮 · 推进中` : `新开 ${k.comma(m.created)} 轮 · 暂未收口`));
+        : (view.partial ? `新开 ${k.comma(m.created)} 轮 · 推进中` : `新开 ${k.comma(m.created)} 轮 · 尚无完成轮次`));
 
     out.push(
       `<line x1="${lx}" y1="${almY}" x2="${rx}" y2="${almY}" stroke="${c.ink}" stroke-width="1.5"/>`,

@@ -36,9 +36,7 @@
       const rUnit = REC_UNIT[r0.key] || '';
       const rPrev = r0.key === 'hours' ? k.one(r0.previous) : k.comma(r0.previous);
       specBadge = recs.length > 1 ? `${rName}等 ${recs.length} 项破纪录` : `破纪录 · ${rName}`;
-      if (recs.length > 1) {
-        specNote = `共刷新 ${recs.length} 项个人纪录`;
-      } else if (isDaily) {
+      if (isDaily) {
         specNote = `超 ${k.shortDate(r0.previous_date)} 的 ${rPrev} ${rUnit}`.trim();
       } else {
         const w = k.weekSpan(r0.previous_date);

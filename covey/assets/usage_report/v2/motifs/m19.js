@@ -108,7 +108,9 @@
       headSub = k.subline(view);
       bigLabel = isDaily ? '全天累计工时' : `近 ${m.days} 天累计工时`;
       bigVal = k.one(m.hours);
-      bigSub = `折合 ${k.one(m.workdays)} 个工作日 · 做完 ${k.comma(m.done)} 轮`;
+      bigSub = m.done > 0
+        ? `折合 ${k.one(m.workdays)} 个工作日 · 做完 ${k.comma(m.done)} 轮`
+        : `折合 ${k.one(m.workdays)} 个工作日 · 新开 ${k.comma(m.created)} 轮`;
       dispatchLines.push(`本期最忙钟点为 ${k.pad2(hotHr)}–${k.pad2(hotHr + 1)} 点，单小时累计 ${k.one(hotVal)} 小时。`);
       const tl = k.toolsLine(view);
       if (tl) dispatchLines.push(`主力搭档：${tl}。`);

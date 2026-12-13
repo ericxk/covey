@@ -46,24 +46,26 @@
       const chg = wow.hours.change;
       const delta = k.wowDelta(chg);
       memoNote = delta === '持平'
-        ? `与上一周同期工时持平，同段均为 ${k.one(wow.hours.last)} 小时。`
+        ? `与上一周同期工时持平，上周同段 ${k.one(wow.hours.last)} 小时。`
         : `比上一周同期${chg > 0 ? '多跑' : '少跑'} ${k.pct(Math.abs(chg))}，上周同段 ${k.one(wow.hours.last)} 小时。`;
     } else if (del) {
       memoNote = `负责人派活占总工时 ${k.pct(del.lead_share)}，共派发 ${k.comma(del.dispatches)} 次。`;
     } else if (topics) {
       memoNote = `同期共有 ${k.comma(topics)} 个活跃话题在推进。`;
     } else if (!isDaily && m.best_day && m.best_day.hours > 0) {
-      memoNote = `${m.best_day.weekday}单日跑出 ${k.one(m.best_day.hours)} 小时，是近 ${m.days} 天最忙一天。`;
+      memoNote = m.days === 1
+        ? `${m.best_day.weekday}单日跑出 ${k.one(m.best_day.hours)} 小时。`
+        : `${m.best_day.weekday}单日跑出 ${k.one(m.best_day.hours)} 小时，是近 ${m.days} 天最忙一天。`;
     } else if (m.done > 0) {
       memoNote = `这一期共完成 ${k.comma(m.done)} 轮${k.has(view, 'pass_rate') && m.pass_rate != null ? `，一次跑通率 ${k.pct(m.pass_rate)}` : ''}。`;
     } else {
-      memoNote = view.partial ? `这一期新开 ${k.comma(m.created)} 轮，仍在推进中。` : `这一期新开 ${k.comma(m.created)} 轮，暂未收口。`;
+      memoNote = view.partial ? `这一期新开 ${k.comma(m.created)} 轮，仍在推进中。` : `这一期新开 ${k.comma(m.created)} 轮，尚无完成轮次。`;
     }
 
     // 右下搭接短笺的手画圈注证据：日报圈最忙小时，周报圈最忙日
     const evidHead = isDaily
       ? (view.partial ? '截至目前最忙' : '全天最忙钟点')
-      : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`);
+      : (m.days === 1 ? (view.partial ? '当日工时*' : '当日工时') : (k.isMondayWeek(view) ? '本周最忙一天' : `近 ${m.days} 天最忙一天`));
     const evidWhen = isDaily
       ? `${k.pad2(hotHr)}–${k.pad2(hotHr + 1)} 点`
       : `${m.best_day.weekday} ${k.shortDate(m.best_day.date)}`;
@@ -74,7 +76,8 @@
       const nUnit = REC_UNIT[nr.key] || '';
       const nVal = nr.key === 'hours' ? k.one(nr.value) : k.comma(nr.value);
       const nRec = nr.key === 'hours' ? k.one(nr.record) : k.comma(nr.record);
-      evidSub = `${REC_NAME[nr.key] || '纪录'} ${nVal} ${nUnit}，距纪录 ${nRec} ${nUnit} 差一点`;
+      const gap = /[A-Za-z0-9]$/.test(nUnit) ? ' ' : '';
+      evidSub = `${REC_NAME[nr.key] || '纪录'} ${nVal} ${nUnit}，距纪录 ${nRec} ${nUnit}${gap}差一点`;
     } else if (topics) {
       evidSub = `覆盖 ${k.comma(topics)} 个活跃话题`;
     } else if (k.has(view, 'peak')) {

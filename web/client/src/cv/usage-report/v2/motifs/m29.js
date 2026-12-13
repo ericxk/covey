@@ -38,7 +38,7 @@
       if (r0.key === 'created') row3CoversCreated = true;
       const recWhen = isDaily
         ? `原 ${k.shortDate(r0.previous_date)}（${rPrev}）`
-        : (k.weekSpan(r0.previous_date) ? `原 ${k.weekSpan(r0.previous_date)} 7 天` : `此前最好 7 天（${rPrev}）`);
+        : (k.weekSpan(r0.previous_date) ? `原 ${k.weekSpan(r0.previous_date)}（${rPrev}）` : `此前最好 7 天（${rPrev}）`);
       row3 = {
         tag: '刷新纪录',
         when: recWhen,
@@ -82,7 +82,7 @@
       };
     }
 
-    // 两条核心峰值实测记录（隐藏峰值时不把整期合计归到单日 date_key，也不与第 3 行重复印新开总量）
+    // 两条核心峰值实测记录（隐藏峰值时不与主数下方“完成/新开 N 轮”及第 3 行重复，也不把整期合计归到单日）
     const peakRows = [];
     if (k.has(view, 'peak') && Number(m.peak || 0) > 0) {
       peakRows.push({
@@ -91,19 +91,26 @@
         val: `${m.peak} 个 AI`,
       });
     } else {
+      const rangeWhen = isDaily ? k.shortDate(view.date_key) : k.dateRange(view.since, view.until);
       const periodWhen = isDaily
         ? k.shortDate(view.date_key)
         : (m.days === 1 ? k.shortDate(view.since) : `近 ${m.days} 天合计`);
-      if (row3CoversCreated) {
-        peakRows.push(m.done > 0
-          ? {tag: '完成轮次', when: periodWhen, val: `${k.comma(m.done)} 轮`}
-          : {tag: isDaily ? '有活钟点' : '活跃天数', when: periodWhen, val: isDaily ? `${k.activeHours(view)} 个钟点` : `${m.active_days} / ${m.days} 天`});
+      if (m.done > 0 && !row3CoversCreated) {
+        peakRows.push({tag: '新开总量', when: periodWhen, val: `${k.comma(m.created)} 轮`});
+      } else if (m.done > 0) {
+        // 主数右侧已印“完成 N 轮”、第 3 行已印新开纪录，改展示其他不重复实测项
+        if (k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0) {
+          peakRows.push({tag: '凌晨 0–7 点', when: rangeWhen, val: `${k.one(m.night_hours)} 小时`});
+        } else if (topics && k.has(view, 'pass_rate') && m.pass_rate != null) {
+          peakRows.push({tag: '一次跑通', when: rangeWhen, val: k.pct(m.pass_rate)});
+        } else {
+          peakRows.push({tag: '折合工作日', when: '按 8 小时算', val: `${k.one(m.workdays)} 天`});
+        }
+      } else if (isDaily || m.days === 1) {
+        // done === 0 时主数右侧已印“新开 N 轮”，改展示有活钟点
+        peakRows.push({tag: '有活钟点', when: rangeWhen, val: `${k.activeHours(view)} 个钟点`});
       } else {
-        peakRows.push({
-          tag: '新开总量',
-          when: periodWhen,
-          val: `${k.comma(m.created)} 轮`,
-        });
+        peakRows.push({tag: '活跃天数', when: rangeWhen, val: `${m.active_days} / ${m.days} 天`});
       }
     }
     if (isDaily) {
