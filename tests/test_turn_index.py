@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -192,6 +193,25 @@ class SearchTest(Case):
         self.assertEqual(self.index().counts(), (4, 3))
         self.assertEqual(running, "k4")
 
+    def test_the_turns_skipped_are_not_read_and_the_rest_come_a_chunk_at_a_time(self):
+        keys = [self.turn(f"第 {number} 次部署") for number in range(1, 6)]
+        self.built()
+        skip = {job_file(self.state, key).name for key in keys[:3]}  # What the caller read in jobs/.
+        statements, connect = [], sqlite3.connect
+
+        def traced(*args, **kwargs):
+            conn = connect(*args, **kwargs)
+            conn.set_trace_callback(statements.append)
+            return conn
+        with mock.patch.object(turn_index, "CHUNK", 1), mock.patch.object(turn_index.sqlite3, "connect", traced), \
+                mock.patch.object(turn_index.zlib, "decompress", wraps=zlib.decompress) as unpacked:
+            self.assertEqual(self.found("部署", skip=skip), [4, 5])  # Two characters: every turn's words looked at...
+            # ...but only those of the two not skipped are read, one chunk (here one row) a statement, and unpacked.
+            self.assertEqual([("rid IN" in sql) for sql in statements if "data" in sql], [True, True])
+            self.assertEqual(unpacked.call_count, 2)
+            self.assertEqual(self.found("次部署", "部署", skip=skip), [4, 5])
+            self.assertEqual(self.found("部署"), [1, 2, 3, 4, 5])
+
     def test_a_needle_of_many_trigrams_and_quotes(self):
         long = "一段很长的结论" * 20 + '带 "引号" 的'
         self.turn(long)
@@ -213,6 +233,44 @@ class SearchTest(Case):
         turn_index._status[str(self.state)] = "还在建"
         self.addCleanup(turn_index._status.clear)
         self.assertEqual(turn_index.older(self.state, ["xyz"], [CHAT]).missing, "还在建")
+
+
+class LoneSurrogateTest(Case):
+    """Half an emoji in a checkpoint (``\\ud83d`` alone in the JSON: no UTF-8 writer takes it, SQLite neither) and a file name
+    that is not UTF-8 stay one turn's matter: a build and the journal's cursor go past them."""
+
+    def broken(self, words):
+        key = self.turn(words, checkpoint={})
+        (self.state / "checkpoints" / f"{key}.json").write_text('{"phase": "表情\\ud83d断了", "completed": ["断在\\udc00这里"]}',
+                                                                encoding="utf-8")
+        return key
+
+    def test_a_build_keeps_it_with_a_question_mark(self):
+        self.broken("半个表情的那轮")
+        self.turn("后面一轮")
+        self.built()
+        self.assertEqual(self.index().counts(), (2, 2))
+        self.assertEqual(self.found("断了"), [1])
+        self.assertEqual(self.found("后面一轮"), [2])
+        _, words = turn_index.older(self.state, ["断了"], [CHAT]).turns[0]
+        self.assertEqual(words[1:3], [("检查点阶段", "表情?断了", True), ("检查点做完的步骤", "断在?这里", True)])
+
+    def test_the_journal_goes_past_it(self):
+        self.turn("建库时就有的")
+        self.built()
+        index = self.index()
+        self.broken("建库后来的半个表情")
+        self.turn("坏的那轮之后")
+        self.assertEqual(index.follow(self.state), 2)
+        self.assertEqual(index.meta("cursor"), turn_index.position(self.state))
+        self.assertEqual(self.found("断了"), [2])
+        self.assertEqual(self.found("之后"), [3])
+
+    def test_a_file_name_that_is_not_utf8_is_no_row(self):
+        self.turn("一轮")
+        (self.state / "jobs" / os.fsdecode(b"\xff.json")).write_text("{}", encoding="utf-8")
+        self.built()
+        self.assertEqual(self.index().counts(), (1, 1))
 
 
 class FollowTest(Case):

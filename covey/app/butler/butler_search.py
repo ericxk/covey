@@ -55,7 +55,7 @@ DOC_LINK = re.compile(r"/(?:wiki|docx|docs|doc|sheets|sheet|base|bitable|file|sl
 TOKEN = re.compile(r"[A-Za-z0-9]{16,64}")
 FIRST, ALSO, LATER, MENTIONED = "第一次出现", "结果里也有", "后续沿用", "只是提到"
 CLASS_WEIGHT = {FIRST: 3, ALSO: 2, LATER: 1, MENTIONED: 1}
-KEPT = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "user_text", "prompt_text", "final_text",
+KEPT = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "user_text", "final_text",
         "status_message", "checkpoint_path", "updated_at", "created_at", "workspace_name")  # Of a job record: what a search reads.
 KIND_NAMES = {"token": "token", "path": "路径", "keyword": "关键词"}
 NOTHING = ("没有命中：话题的记录（用户的话、结果、检查点）里没有这些线索。wiki 链接可先查出它对应的 docx token 再搜，"

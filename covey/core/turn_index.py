@@ -50,6 +50,7 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.process import service_key
 from covey.core.statuses import ENDED
 from covey.core.store import JOURNAL, RELIST
+from covey.core.text import cut
 
 SCHEMA = 1  # In each generation's name, its user_version and its pointer's name: a release with another one builds its own.
 DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
@@ -67,6 +68,7 @@ READ_SECONDS, WRITE_SECONDS = 1.0, 5.0  # How long a search and the keeper wait 
 GRAMS_MAX = 32  # Trigrams of one needle asked for at most: any of them finds a superset.
 CHUNK = 500  # Row ids one statement asks for.
 READERS = 8  # Records and checkpoints read at a time (core/store.py SCAN_THREADS).
+LOG_CHARS = 300  # A log line of this module at most, "…" at its end when cut.
 # Of a job record, what a turn found in the index carries (app/butler/butler_search.py reads it as it reads a record).
 RECORD = ("key", "topic_id", "chat_id", "sender_id", "job_id", "status", "updated_at", "created_at", "workspace_name")
 SKIPPED = frozenset({"bridge_preflight", "updated_at"})  # The Bridge's own checkpoint fields, not the turn's.
@@ -152,7 +154,8 @@ def fold(text) -> str:
 def words(record, checkpoint) -> list[tuple[str, str, bool]]:
     """(where, text, made) of each field topics_search reads of a turn: its result, each field of its checkpoint but SKIPPED
     (``checkpoint``: the file's fields), its status line and the owner's words; made is True for what the turn wrote, False
-    for the owner's words (user_text, and the checkpoint's OWNERS)."""
+    for the owner's words (user_text, and the checkpoint's OWNERS). Not prompt_text: that is what the Harness got, the owner's
+    words with what the Bridge put around them."""
     found = [("结果", str(record.get("final_text") or ""), True)]
     for key, value in checkpoint.items():
         if key in SKIPPED:
@@ -162,20 +165,23 @@ def words(record, checkpoint) -> list[tuple[str, str, bool]]:
             if item not in (None, "", [], {}):
                 found.append((name, item if isinstance(item, str) else str(item), key not in OWNERS))
     found.append(("状态", str(record.get("status_message") or ""), True))
-    found.append(("用户的话", str(record.get("user_text") or record.get("prompt_text") or ""), False))
+    found.append(("用户的话", str(record.get("user_text") or ""), False))
     return [(where, text, made) for where, text, made in found if text]
 
 
 def row(record) -> Row:
-    """What the index keeps of ``record``: its words (with its checkpoint, read now) once its job has ended."""
-    chat, job = str(record.get("chat_id") or ""), job_archive.job_number(record)
+    """What the index keeps of ``record``: its words (with its checkpoint, read now) once its job has ended. A lone surrogate
+    (``\\ud83d`` in a JSON file, an emoji cut in half) cannot be written as UTF-8, to SQLite or anywhere: the words kept have
+    "?" for it, so one such checkpoint does not stop a build or the journal's cursor."""
+    chat, job = str(record.get("chat_id") or "").encode("utf-8", "replace").decode("utf-8"), job_archive.job_number(record)
     if record.get("status") not in ENDED:
         return Row(chat, job, None, None, "")
     path = record.get("checkpoint_path")
-    found = words(record, read_checkpoint(Path(path)) if isinstance(path, str) and path else {})
+    found = [(where, text.encode("utf-8", "replace").decode("utf-8"), made)
+             for where, text, made in words(record, read_checkpoint(Path(path)) if isinstance(path, str) and path else {})]
     text = "\n".join(fold(text) for _, text, _ in found)
     data = json.dumps({"record": {key: record[key] for key in RECORD if key in record}, "words": found}, ensure_ascii=False,
-                      separators=(",", ":")).encode()
+                      separators=(",", ":")).encode("utf-8", "replace")
     return Row(chat, job, hashlib.sha1(text.encode()).hexdigest(), zlib.compress(data, 6), text)
 
 
@@ -188,7 +194,8 @@ def _stamp(path) -> tuple | None:
 
 
 def _record_name(name) -> bool:
-    return name.endswith(".json") and not name.startswith(".")
+    """A job record's file name: one that is not valid UTF-8 (a surrogate escape, not printable) cannot be a row's name."""
+    return name.endswith(".json") and not name.startswith(".") and name.isprintable()
 
 
 def _listed(folder, place_) -> list[Seen]:
@@ -537,7 +544,8 @@ def next_generation(folder) -> Path:
 def older(state_dir, needles, chats, skip=frozenset()) -> Older:
     """The turns of ``chats`` the index has whose words may hold one of ``needles`` (as Clue.find looks for them: a superset,
     which the caller checks), but those whose record file name is in ``skip`` (the caller read them in jobs/). A needle shorter
-    than a trigram is looked for in the kept words of every turn of ``chats`` instead."""
+    than a trigram is looked for in the kept words of every turn of ``chats`` instead. The kept words are read CHUNK rows at a
+    time, and only of the turns not skipped."""
     folder, where = place(state_dir)
     if folder is None:
         return Older(missing=where)
@@ -545,48 +553,54 @@ def older(state_dir, needles, chats, skip=frozenset()) -> Older:
     if path is None:
         return Older(missing=status(state_dir) or "本机的老对话全文索引还没建好")
     needles = sorted({fold(needle) for needle in needles if needle})
-    long, short = [needle for needle in needles if len(needle) >= 3], [needle for needle in needles if len(needle) < 3]
-    chats = sorted(chats)
-    marks = ",".join("?" * len(chats))
+    long, short = [needle for needle in needles if len(needle) >= 3], tuple(needle for needle in needles if len(needle) < 3)
+    turns = []
     try:
         conn = sqlite3.connect(str(path), timeout=READ_SECONDS)
         try:
             conn.execute("PRAGMA query_only=ON")
-            matched = _matched(conn, long, chats) if long else []
-            every = conn.execute(f"SELECT rid, name, data FROM turns WHERE digest IS NOT NULL AND chat IN ({marks})",
-                                 chats).fetchall() if short else []
+            wanted = _wanted(conn, long, short, sorted(chats), skip)
+            rids = sorted(wanted)
+            for start in range(0, len(rids), CHUNK):
+                part = rids[start:start + CHUNK]
+                # Each statement read to its end: no read transaction is held while the words are unpacked.
+                for rid, data in conn.execute(f"SELECT rid, data FROM turns WHERE rid IN ({','.join('?' * len(part))})",
+                                              part).fetchall():
+                    kept = json.loads(zlib.decompress(data))
+                    found = [tuple(item) for item in kept["words"]]
+                    if wanted[rid] and not any(needle in fold(text) for needle in wanted[rid] for _, text, _ in found):
+                        continue
+                    turns.append((kept["record"], found))
         finally:
-            conn.close()  # Before the words are unpacked: no read transaction is held meanwhile.
+            conn.close()
     except sqlite3.Error as exc:
         return Older(missing=f"本机的老对话全文索引这次没读成（{exc}）")
-    turns, taken = [], set()
-    for rows, checked in ((matched, ()), (every, short)):
-        for rid, name, data in rows:
-            if rid in taken or name in skip:
-                continue
-            kept = json.loads(zlib.decompress(data))
-            found = [tuple(item) for item in kept["words"]]
-            if checked and not any(needle in fold(text) for needle in checked for _, text, _ in found):
-                continue
-            taken.add(rid)
-            turns.append((kept["record"], found))
     return Older(tuple(turns))
 
 
-def _matched(conn, needles, chats) -> list:
-    """(rid, name, data) of the turns of ``chats`` whose folded words have every trigram of one of ``needles``."""
-    parts = []
-    for needle in needles:
-        grams = sorted({needle[at:at + 3] for at in range(len(needle) - 2)})
-        grams = grams[::len(grams) // GRAMS_MAX + 1]  # Fewer of them find a superset too.
-        parts.append("(" + " AND ".join('"' + gram.replace('"', '""') + '"' for gram in grams) + ")")
-    rids = [rid for (rid,) in conn.execute("SELECT rowid FROM words WHERE words MATCH ?", (" OR ".join(parts),))]
-    rows, marks = [], ",".join("?" * len(chats))
-    for start in range(0, len(rids), CHUNK):
-        part = rids[start:start + CHUNK]
-        rows += conn.execute(f"SELECT rid, name, data FROM turns WHERE rid IN ({','.join('?' * len(part))}) AND chat IN "
-                             f"({marks}) AND digest IS NOT NULL", [*part, *chats]).fetchall()
-    return rows
+def _wanted(conn, long, short, chats, skip) -> dict:
+    """rid -> the short needles to look for in its words (() when its trigrams hold a long one, which the caller checks) of the
+    turns of ``chats`` with words, but those whose file name is in ``skip``. Row ids and names only: no words are read here;
+    every turn of ``chats`` only when there is a short needle, else those the trigrams found."""
+    marks = ",".join("?" * len(chats))
+    hits = []
+    if long:
+        parts = []
+        for needle in long:
+            grams = sorted({needle[at:at + 3] for at in range(len(needle) - 2)})
+            grams = grams[::len(grams) // GRAMS_MAX + 1]  # Fewer of them find a superset too.
+            parts.append("(" + " AND ".join('"' + gram.replace('"', '""') + '"' for gram in grams) + ")")
+        hits = [rid for (rid,) in conn.execute("SELECT rowid FROM words WHERE words MATCH ?", (" OR ".join(parts),))]
+    if short:
+        rows = conn.execute(f"SELECT rid, name FROM turns WHERE digest IS NOT NULL AND chat IN ({marks})", chats).fetchall()
+    else:
+        rows = []
+        for start in range(0, len(hits), CHUNK):
+            part = hits[start:start + CHUNK]
+            rows += conn.execute(f"SELECT rid, name FROM turns WHERE rid IN ({','.join('?' * len(part))}) AND chat IN ({marks}) "
+                                 "AND digest IS NOT NULL", [*part, *chats]).fetchall()
+    hits = set(hits)
+    return {rid: () if rid in hits else short for rid, name in rows if name not in skip}
 
 
 def status(state_dir) -> str:
@@ -619,7 +633,7 @@ class Keeper:
             fd = file_lock.open_lock(folder / LOCK)
         except (OSError, ValueError) as exc:
             self.say(f"本机的老对话全文索引的目录用不了（{exc}）")
-            self.log(f"turn index none: {type(exc).__name__}: {exc}"[:300])
+            self.log(cut(f"turn index none: {type(exc).__name__}: {exc}", LOG_CHARS))
             shutdown.wait()
             return
         try:
@@ -670,7 +684,7 @@ class Keeper:
             except Stopped:
                 return
             except sqlite3.Error as exc:
-                self.log(f"turn index {path.name} failed: {type(exc).__name__}: {exc}; built again"[:300])
+                self.log(cut(f"turn index {path.name} failed: {type(exc).__name__}: {exc}; built again", LOG_CHARS))
                 _pointer(folder).unlink(missing_ok=True)
             finally:
                 index.close()
@@ -686,7 +700,7 @@ class Keeper:
                 if changed is None:
                     kind, changed = "reconcile", index.reconcile(self.state, stop)
             except OSError as exc:  # The state directory's disk: the next round tries again.
-                self.log(f"turn index read failed: {type(exc).__name__}: {exc}"[:300])
+                self.log(cut(f"turn index read failed: {type(exc).__name__}: {exc}", LOG_CHARS))
                 kind, changed = "failed", 0
             if changed or kind == "reconcile":
                 rows, indexed = index.counts()
@@ -717,7 +731,8 @@ class Keeper:
                     child.wait()
                 return None
         if child.returncode != 0:
-            self.log(f"turn index build {target.name} failed: exit {child.returncode}: {_last_line(folder / BUILD_LOG)}"[:300])
+            self.log(cut(f"turn index build {target.name} failed: exit {child.returncode}: {_last_line(folder / BUILD_LOG)}",
+                         LOG_CHARS))
             return None
         index, why = _open(target)
         if index is not None:
