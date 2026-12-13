@@ -27,6 +27,7 @@ import { IM_BLOB_PRIO, useImImageBlob } from './imMediaBlob';
 import {
   buildCardColumnsTemplate,
   formatAttachmentSize,
+  resolveImCardFooterLink,
   shouldShowCardSourceAppNote,
   type ImCard,
   type ImCardAction,
@@ -618,15 +619,16 @@ const CardBlocks: React.FC<{
 export const ImCardView: React.FC<{
   card: ImCard;
   openUrl?: string | null;
+  chatOpenUrl?: string | null;
   openExternalLabel?: string;
   renderImage?: (block: Extract<ImCardBlock, { type: 'image' }>) => React.ReactNode;
   renderFile?: (block: Extract<ImCardBlock, { type: 'file' }>) => React.ReactNode;
   renderRich?: (blocks: readonly ImRichBlock[]) => React.ReactNode;
-}> = ({ card, openUrl, openExternalLabel, renderImage, renderFile, renderRich }) => {
+}> = ({ card, openUrl, chatOpenUrl, openExternalLabel, renderImage, renderFile, renderRich }) => {
   const hdr = card.header;
-  // 卡头外链图标只认显式 headerUrl，避免把整卡兜底链接 hdr.openUrl 画成卡头多余外链图标
+  // 卡头外链图标只认显式 headerUrl，与底栏回原消息/会话入口分开
   const headerLinkUrl: string | null = card.headerUrl ?? null;
-  const footerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || openUrl || null;
+  const footerLink = resolveImCardFooterLink({ openUrl, chatOpenUrl, openExternalLabel });
   const showSourceNote: boolean = shouldShowCardSourceAppNote(card);
   const hasFooter: boolean = Boolean(card.truncated || showSourceNote);
   return (
@@ -670,15 +672,15 @@ export const ImCardView: React.FC<{
           <span className="im-card-foot-note">
             {card.truncated ? '卡片内容较长，已截断部分内容' : '部分交互仅在原应用可用'}
           </span>
-          {footerLinkUrl ? (
+          {footerLink ? (
             <a
-              href={footerLinkUrl}
+              href={footerLink.href}
               target="_blank"
               rel="noopener noreferrer"
               className="im-card-foot-link"
               onClick={(e) => e.stopPropagation()}
             >
-              <span>{openExternalLabel || '在原应用打开'}</span>
+              <span>{footerLink.label}</span>
               <ExternalLink aria-hidden="true" />
             </a>
           ) : null}

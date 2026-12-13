@@ -1488,7 +1488,7 @@ const ImMessageRow: React.FC<{
   singlePane: boolean;
   cacheScope: string;
   selectedChatId: string;
-  activeOpenUrl: string | null;
+  chatOpenUrl: string | null;
   openExternalLabel: string;
   canSeeImages: boolean;
   canDownloadFiles: boolean;
@@ -1560,7 +1560,7 @@ const ImMessageRow: React.FC<{
   singlePane,
   cacheScope,
   selectedChatId,
-  activeOpenUrl,
+  chatOpenUrl,
   openExternalLabel,
   canSeeImages,
   canDownloadFiles,
@@ -2064,7 +2064,8 @@ const ImMessageRow: React.FC<{
             <div ref={anchorRef} className="im-msg-anchor is-card">
               <ImCardView
                 card={m.card}
-                openUrl={m.openUrl || activeOpenUrl}
+                openUrl={m.openUrl}
+                chatOpenUrl={chatOpenUrl}
                 openExternalLabel={openExternalLabel}
                 renderImage={
                   canSeeImages && selectedChatId
@@ -5318,7 +5319,8 @@ export const ImChatApp: React.FC<{
           truncated: !hasChatOwnSplit && im.membersTruncated,
         })
       : im.selectedChat?.alias || '';
-  const activeOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || app.externalUrl;
+  const activeChatOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || null;
+  const activeOpenUrl: string | null = activeChatOpenUrl || app.externalUrl;
 
   const activeMetaRef = useRef({ activeChatTitle, activeOpenUrl });
   activeMetaRef.current = { activeChatTitle, activeOpenUrl };
@@ -5933,7 +5935,8 @@ export const ImChatApp: React.FC<{
         {hasRichCard && m.card ? (
           <ImCardView
             card={m.card}
-            openUrl={m.openUrl || activeOpenUrl}
+            openUrl={m.openUrl}
+            chatOpenUrl={activeChatOpenUrl}
             openExternalLabel={app.openExternalLabel}
             renderImage={
               canSeeImages && im.selectedChatId
@@ -7616,7 +7619,7 @@ export const ImChatApp: React.FC<{
                                   singlePane={singlePane}
                                   cacheScope={im.cacheScope}
                                   selectedChatId={im.selectedChatId}
-                                  activeOpenUrl={activeOpenUrl}
+                                  chatOpenUrl={activeChatOpenUrl}
                                   openExternalLabel={app.openExternalLabel}
                                   canSeeImages={canSeeImages}
                                   canDownloadFiles={canDownloadFiles}

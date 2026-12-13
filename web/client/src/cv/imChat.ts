@@ -6725,6 +6725,33 @@ export function shouldShowCardSourceAppNote(card: ImCard): boolean {
   return hasCardSourceOnlyInteraction(card.blocks);
 }
 
+export interface ImCardFooterLink {
+  href: string;
+  label: string;
+  scope: 'message' | 'chat';
+}
+
+/**
+ * 解析卡片底栏回原应用入口：只认消息级链接（openUrl）和会话级回退链接（chatOpenUrl），
+ * 与卡片自带的卡头链接、整卡外链分开；仅有会话链接时明示「打开会话」，两者都没有时不给无效链接。
+ */
+export function resolveImCardFooterLink(opts: {
+  openUrl?: string | null;
+  chatOpenUrl?: string | null;
+  openExternalLabel?: string;
+}): ImCardFooterLink | null {
+  const messageUrl: string | null = safeHttpsUrl(opts.openUrl);
+  if (messageUrl) {
+    const label: string = (opts.openExternalLabel ?? '').trim() || '在原应用打开';
+    return { href: messageUrl, label, scope: 'message' };
+  }
+  const chatUrl: string | null = safeHttpsUrl(opts.chatOpenUrl);
+  if (chatUrl) {
+    return { href: chatUrl, label: '打开会话', scope: 'chat' };
+  }
+  return null;
+}
+
 export interface ImUnreadMarkerState {
   firstUnreadMsgId: string;
   firstUnreadPos: number;

@@ -3778,8 +3778,8 @@ test('数据约定 v96 卡片中立排版字段、显式小图尺寸计算与 5 
     '卡头外链只能来自显式 card.headerUrl，不得把整卡兜底 hdr?.openUrl 画成卡头外链图标',
   );
   assert.ok(
-    cardSrc.includes('const footerLinkUrl: string | null = card.headerUrl || hdr?.openUrl || openUrl || null;'),
-    '底栏外链须保留 card.headerUrl / hdr?.openUrl / openUrl 回退链',
+    cardSrc.includes('const footerLink = resolveImCardFooterLink({ openUrl, chatOpenUrl, openExternalLabel });'),
+    '底栏链接须经 resolveImCardFooterLink 独立解析消息级与会话级地址，不得被卡片自带外链覆盖',
   );
   assert.ok(cardSrc.includes('data-testid="im-card-act-select"'), 'select 控件须独立渲染为下拉外观');
   assert.ok(cardSrc.includes('data-testid="im-card-act-input"'), 'input 控件须独立渲染为输入框外观');
@@ -4063,7 +4063,7 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
     '外层已在 <a> 内时，内层带 url 的实心徽章须改画 <div> 并去掉 is-link',
   );
 
-  // 2) 审批通知卡卡头多余外链图标：仅认 card.headerUrl，不再把 hdr.openUrl 画成卡头外链；底栏保留回退
+  // 2) 审批通知卡卡头多余外链图标：仅认 card.headerUrl，不再把 hdr.openUrl 画成卡头外链；截断底栏也不拿 hdr.openUrl 冒充原消息
   const approvalCardHtml = renderCard({
     header: {
       title: '每日待办提醒：流程审批待处理',
@@ -4075,9 +4075,12 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
   });
   assert.equal(approvalCardHtml.includes('im-card-title-link'), false, '无 card.headerUrl 时卡头不得回退 hdr.openUrl 画外链');
   assert.equal(approvalCardHtml.includes('im-card-title-ext'), false, '无 card.headerUrl 时卡头不得出现多余外链图标');
-  assert.ok(
-    approvalCardHtml.includes('class="im-card-foot-link"') && approvalCardHtml.includes('href="https://example.com/card-fallback"'),
-    '底栏仍须保留 hdr.openUrl 整卡跳转回退',
+  assert.ok(approvalCardHtml.includes('卡片内容较长，已截断部分内容'), '无消息和会话链接时仍须展示截断提示');
+  assert.equal(approvalCardHtml.includes('im-card-foot-link'), false, '无消息级与会话级链接时底栏不得回退到 hdr.openUrl');
+  assert.equal(
+    approvalCardHtml.includes('https://example.com/card-fallback'),
+    false,
+    '整卡 card_link 不得在缺少原消息与会话链接时冒充截断底栏跳转',
   );
 
   const explicitHeaderLinkHtml = renderCard({
@@ -4088,6 +4091,268 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
   assert.ok(
     explicitHeaderLinkHtml.includes('class="im-card-title-link"') && explicitHeaderLinkHtml.includes('href="https://example.com/header-explicit"'),
     '显式传入 card.headerUrl 时卡头须正常渲染外链',
+  );
+
+  // 2B) 截断卡片底栏回原消息链接与会话回退五种场景回归（逐项核对卡头外链、底栏 href 与文案）
+  const decodeAttr = (raw) => raw.replaceAll('&amp;', '&');
+  const parseCardLinks = (html) => {
+    const headerMatch = html.match(/<a\s+href="([^"]+)"[^>]*class="im-card-title-link"/u);
+    const footerPart = html.split('data-testid="im-card-foot"')[1] ?? '';
+    const footHrefMatch = footerPart.match(/<a\s+href="([^"]+)"[^>]*class="im-card-foot-link"/u);
+    const footLabelMatch = footerPart.match(/class="im-card-foot-link"[^>]*><span>([^<]+)<\/span>/u);
+    return {
+      headerHref: headerMatch ? decodeAttr(headerMatch[1]) : null,
+      hasFooter: footerPart.length > 0,
+      hasTruncatedNote: footerPart.includes('卡片内容较长，已截断部分内容'),
+      hasSourceNote: footerPart.includes('部分交互仅在原应用可用'),
+      footerHref: footHrefMatch ? decodeAttr(footHrefMatch[1]) : null,
+      footerLabel: footLabelMatch ? footLabelMatch[1] : null,
+    };
+  };
+  const renderCardWithProps = (props) =>
+    renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        null,
+        React.createElement(ImCardView, props),
+      ),
+    );
+
+  const msgUrl = 'https://example.org/client/message/link/open?openChatId=oc_demo&messageId=om_demo';
+  const chatUrl = 'https://example.org/client/chat/open?openChatId=oc_demo';
+  const cardLinkUrl = 'https://example.org/approval';
+  const headerLinkUrl = 'https://example.org/detail';
+  const extLabel = '在飞书打开';
+
+  // 纯函数校验：优先级、文案、无效链接过滤
+  assert.deepEqual(
+    IM.resolveImCardFooterLink({ openUrl: msgUrl, chatOpenUrl: chatUrl, openExternalLabel: extLabel }),
+    { href: msgUrl, label: extLabel, scope: 'message' },
+  );
+  assert.deepEqual(
+    IM.resolveImCardFooterLink({ openUrl: null, chatOpenUrl: chatUrl, openExternalLabel: extLabel }),
+    { href: chatUrl, label: '打开会话', scope: 'chat' },
+  );
+  assert.equal(
+    IM.resolveImCardFooterLink({ openUrl: null, chatOpenUrl: null, openExternalLabel: extLabel }),
+    null,
+  );
+  assert.deepEqual(
+    IM.resolveImCardFooterLink({ openUrl: 'javascript:alert(1)', chatOpenUrl: chatUrl, openExternalLabel: extLabel }),
+    { href: chatUrl, label: '打开会话', scope: 'chat' },
+    '消息级链接非法时应降级到合法会话级链接',
+  );
+  assert.equal(
+    IM.resolveImCardFooterLink({ openUrl: '   ', chatOpenUrl: 'http://insecure.example.org/chat', openExternalLabel: extLabel }),
+    null,
+    '空白或非 https 链接不得渲染为有效底栏链接',
+  );
+  assert.deepEqual(
+    IM.resolveImCardFooterLink({ openUrl: msgUrl }),
+    { href: msgUrl, label: '在原应用打开', scope: 'message' },
+    '未传 openExternalLabel 时消息级底栏默认展示「在原应用打开」',
+  );
+
+  // 走完整协议解析（parseImMessagesResult -> ImCardView），验证与现有协议字段及补齐消息链接后的输入兼容
+  const wireCases = [
+    {
+      name: '场景 1：无自带链 + 有消息级链接',
+      rawMessage: {
+        msg_id: 'om_demo',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '截断按钮卡',
+        created_at: 1_700_000_001,
+        open_url: msgUrl,
+        card: {
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: chatUrl,
+      expectHeaderHref: null,
+      expectFooterHref: msgUrl,
+      expectFooterLabel: extLabel,
+    },
+    {
+      name: '场景 2：带整卡 card_link（header.open_url）+ 有消息级链接',
+      rawMessage: {
+        msg_id: 'om_demo',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '审批卡',
+        created_at: 1_700_000_002,
+        open_url: msgUrl,
+        card: {
+          header: { title: '项目审批', open_url: cardLinkUrl },
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: chatUrl,
+      expectHeaderHref: null,
+      expectFooterHref: msgUrl,
+      expectFooterLabel: extLabel,
+    },
+    {
+      name: '场景 3：同时带卡头链（header_url）与 card_link + 有消息级链接',
+      rawMessage: {
+        msg_id: 'om_demo',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '详情审批卡',
+        created_at: 1_700_000_003,
+        open_url: msgUrl,
+        card: {
+          header: { title: '项目审批', open_url: cardLinkUrl },
+          header_url: headerLinkUrl,
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: chatUrl,
+      expectHeaderHref: headerLinkUrl,
+      expectFooterHref: msgUrl,
+      expectFooterLabel: extLabel,
+    },
+    {
+      name: '场景 4A：无自带链 + 仅会话级链接（无消息级 open_url）',
+      rawMessage: {
+        msg_id: 'om_web_1',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '网页通道截断卡',
+        created_at: 1_700_000_004,
+        card: {
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: chatUrl,
+      expectHeaderHref: null,
+      expectFooterHref: chatUrl,
+      expectFooterLabel: '打开会话',
+    },
+    {
+      name: '场景 4B：带卡头链与 card_link + 仅会话级链接（底栏仍回会话且保留卡头外链）',
+      rawMessage: {
+        msg_id: 'om_web_2',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '网页通道带卡头链截断卡',
+        created_at: 1_700_000_005,
+        card: {
+          header: { title: '项目审批', open_url: cardLinkUrl },
+          header_url: headerLinkUrl,
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: chatUrl,
+      expectHeaderHref: headerLinkUrl,
+      expectFooterHref: chatUrl,
+      expectFooterLabel: '打开会话',
+    },
+    {
+      name: '场景 5A：无自带链 + 无消息链且无会话链',
+      rawMessage: {
+        msg_id: 'om_web_3',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '无备用地址截断卡',
+        created_at: 1_700_000_006,
+        card: {
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: null,
+      expectHeaderHref: null,
+      expectFooterHref: null,
+      expectFooterLabel: null,
+    },
+    {
+      name: '场景 5B：带卡头链与 card_link + 无消息链且无会话链（保留卡头链，底栏不给跑偏链接）',
+      rawMessage: {
+        msg_id: 'om_web_4',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '带卡头链无备用地址截断卡',
+        created_at: 1_700_000_007,
+        card: {
+          header: { title: '项目审批', open_url: cardLinkUrl },
+          header_url: headerLinkUrl,
+          blocks: [{ type: 'actions', items: [{ label: '按钮13', url: 'https://example.org/item/13' }] }],
+          truncated: true,
+        },
+      },
+      chatOpenUrl: null,
+      expectHeaderHref: headerLinkUrl,
+      expectFooterHref: null,
+      expectFooterLabel: null,
+    },
+  ];
+
+  for (const tc of wireCases) {
+    const [parsed] = IM.parseImMessagesResult({ messages: [tc.rawMessage] }).messages;
+    assert.ok(parsed?.card, `${tc.name}：应成功解析出卡片`);
+    const html = renderCardWithProps({
+      card: parsed.card,
+      openUrl: parsed.openUrl,
+      chatOpenUrl: tc.chatOpenUrl,
+      openExternalLabel: extLabel,
+    });
+    const links = parseCardLinks(html);
+    assert.equal(links.hasFooter, true, `${tc.name}：截断卡应渲染底栏`);
+    assert.equal(links.hasTruncatedNote, true, `${tc.name}：截断卡应显示截断提示`);
+    assert.equal(links.headerHref, tc.expectHeaderHref, `${tc.name}：卡头外链不符`);
+    assert.equal(links.footerHref, tc.expectFooterHref, `${tc.name}：底栏 href 不符`);
+    assert.equal(links.footerLabel, tc.expectFooterLabel, `${tc.name}：底栏文案不符`);
+  }
+
+  // 非截断但带原生回调交互的卡片：同样优先消息级链接、缺失时退到「打开会话」、无链接时不借 card_link
+  const interactiveCard = IM.normalizeImCard({
+    header: { title: '待审批', open_url: cardLinkUrl },
+    header_url: headerLinkUrl,
+    blocks: [{ type: 'actions', items: [{ label: '同意', style: 'primary' }] }],
+    needs_source_app: true,
+  });
+  assert.ok(interactiveCard);
+  const interactiveMsgLinks = parseCardLinks(
+    renderCardWithProps({ card: interactiveCard, openUrl: msgUrl, chatOpenUrl: chatUrl, openExternalLabel: extLabel }),
+  );
+  assert.equal(interactiveMsgLinks.hasSourceNote, true);
+  assert.equal(interactiveMsgLinks.headerHref, headerLinkUrl);
+  assert.equal(interactiveMsgLinks.footerHref, msgUrl);
+  assert.equal(interactiveMsgLinks.footerLabel, extLabel);
+
+  const interactiveChatLinks = parseCardLinks(
+    renderCardWithProps({ card: interactiveCard, openUrl: null, chatOpenUrl: chatUrl, openExternalLabel: extLabel }),
+  );
+  assert.equal(interactiveChatLinks.hasSourceNote, true);
+  assert.equal(interactiveChatLinks.headerHref, headerLinkUrl);
+  assert.equal(interactiveChatLinks.footerHref, chatUrl);
+  assert.equal(interactiveChatLinks.footerLabel, '打开会话');
+
+  // ImChatApp 调用方守卫：会话级链接与应用主页链接拆分，两处 ImCardView 不再混传 m.openUrl || activeOpenUrl
+  const chatAppSrc = readCv('ImChatApp.tsx');
+  assert.ok(
+    chatAppSrc.includes('const activeChatOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || null;'),
+    'ImChatApp 须单独计算会话级链接 activeChatOpenUrl，不把 app.externalUrl 混作会话链接',
+  );
+  assert.equal(
+    chatAppSrc.includes('openUrl={m.openUrl || activeOpenUrl}'),
+    false,
+    'ImChatApp 两处 ImCardView 不得再把消息级与会话/应用级链接混进同一个 openUrl',
+  );
+  assert.equal(
+    chatAppSrc.match(/openUrl=\{m\.openUrl\}/gu)?.length ?? 0,
+    2,
+    'ImChatApp 主消息流与富正文两处 ImCardView 均须独立传入 openUrl={m.openUrl}',
+  );
+  assert.ok(
+    chatAppSrc.includes('chatOpenUrl={chatOpenUrl}') && chatAppSrc.includes('chatOpenUrl={activeChatOpenUrl}'),
+    'ImChatApp 两处 ImCardView 均须通过 chatOpenUrl 单独传入会话级回退地址',
   );
 
   // 3) 样式守卫：实心容器/标签链接白字、富文本去除双重间距、紧凑卡末段权重修正与底栏禁用文字按钮
