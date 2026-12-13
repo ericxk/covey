@@ -32,8 +32,9 @@ were saved is left as it is. All empty, the line of old questions too, nothing i
 only that line, the card is sent: it is what the owner has to deal with.
 
 <state>/digest.json keeps the last time sent (``last_slot``, epoch seconds), the send under way (``pending``:
-the time, its view, card and Markdown, its idempotency key, tries) and the last SENT_KEPT cards sent (``sent``:
-message id -> {slot, view}). A time is sent once (``due``): while it is the
+the time, its view, card and Markdown, its idempotency key, tries), the last SENT_KEPT cards sent (``sent``:
+message id -> {slot, view}) and the cards that went on by themselves the digests sent listed (``auto_listed``: token -> time,
+LISTED_KEPT; the 托管小结 does not list them again, app/panels/autonomy_recap.py). A time is sent once (``due``): while it is the
 latest past, not sent yet and at most CATCH_UP seconds ago, so a Bridge stopped over the time and back within the
 hour sends it once, later it is skipped. The card is built and saved before it is sent, outside the lock (rule 1);
 a send not confirmed is tried again RETRY seconds later with the same key and card, at most SEND_TRIES times
@@ -102,6 +103,7 @@ CATCH_UP = 3600
 RETRY = 60
 SEND_TRIES = 3
 SENT_KEPT = 6  # Cards whose view is kept for 这些都不用回答了: three days at two a day.
+LISTED_KEPT = 7 * 86400  # Seconds a card the digest listed under 自动推进 is remembered (``auto_listed``).
 LOOKBACK = 3 * 86400  # 做完 reaches back this far at most (board_read.read reads jobs written within it).
 TIME = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 LINK_READS = 6  # The 看板's links read at once (``Digest.urls``), as topic_links reads a text's T numbers.
@@ -456,9 +458,10 @@ def auto_advanced_view(state, chat, since, slot, read_jobs, *, off=frozenset()) 
 
 def auto_rows(state, found, read_jobs) -> list:
     """The 自动推进 rows of the cards ``found`` ((when, record), ``auto_answered_in``), as the 早晚汇总 and the 托管小结
-    (app/panels/autonomy_recap.py) list them: the topic, the options picked, where its turn stands (``read_jobs``: the turns,
-    by id or by the answer's message), the card's message, the kind of window (``mode``, ``when``) and, since the levels, the
-    level and the window's name (``level``, ``span``: 标准托管 · 「午休」时段, core/night_auto_advance.py ``span_words``)."""
+    (app/panels/autonomy_recap.py) list them: the topic, the card's token (what the 托管小结 checks the digest by), the options
+    picked, where its turn stands (``read_jobs``: the turns, by id or by the answer's message), the card's message, the kind of
+    window (``mode``, ``when``) and, since the levels, the level and the window's name (``level``, ``span``: 标准托管 · 「午休」
+    时段, core/night_auto_advance.py ``span_words``)."""
     by_id = {str(job.get("job_id")): job for job in read_jobs if job.get("job_id") is not None}
     by_msg = {str(job.get("message_id")): job for job in read_jobs if job.get("message_id")}
     rows = []
@@ -473,11 +476,19 @@ def auto_rows(state, found, read_jobs) -> list:
         if not card:
             card = str(record.get("question_message_id") or "")
         plan = night_auto_advance.plan(record)
-        rows.append({"topic": topic, "label": label, "title": title, "pick": night_auto_advance.pick_summary(record),
+        rows.append({"topic": topic, "token": token, "label": label, "title": title,
+                     "pick": night_auto_advance.pick_summary(record),
                      "state": night_auto_advance.STATE_WORDS[settled], "tone": AUTO_TONES[settled], "card": card,
                      "mode": night_auto_advance.stamped_mode(plan), "when": night_auto_advance.when_words(plan),
                      "level": night_auto_advance.level_of(plan), "span": night_auto_advance.span_words(plan)})
     return rows
+
+
+def auto_listed(state) -> set:
+    """The tokens of the cards that went on by themselves the owner's digests sent listed (digest.json ``auto_listed``, the
+    last LISTED_KEPT seconds'): the 托管小结 (app/panels/autonomy_recap.py) does not list them again."""
+    listed = read_object(record_path(state, "", RECORD)).get("auto_listed")
+    return set(listed) if isinstance(listed, dict) else set()
 
 
 MEMORY_RETIRED = "整理记忆不再提新约定，这个按钮已下线，没有改动任何记忆；只有「撤销」还在。"
@@ -1165,7 +1176,8 @@ class Digest:
         if sent_ok:
             message = cards[0] if cards else ""
             self.save(ctx, last_slot=slot, sent_at=time.time(), message_id=message, pending=None,
-                      sent=self.kept(ctx, message, slot, pending.get("view")))
+                      sent=self.kept(ctx, message, slot, pending.get("view")),
+                      auto_listed=self.listed(ctx, slot, pending.get("view")))
             self.runtime.log(f"digest sent slot={time.strftime('%H:%M', time.localtime(slot))} "
                              f"card={'yes' if cards else 'no'}")
         elif pending["tries"] >= SEND_TRIES:
@@ -1173,6 +1185,16 @@ class Digest:
             self.runtime.log(f"digest not sent after {pending['tries']} tries; given up")
         else:
             self.runtime.log(f"digest not sent try={pending['tries']}; tried again in {RETRY} s")
+
+    def listed(self, ctx, slot, view):
+        """The record's ``auto_listed`` with the cards this one lists under 自动推进 (its view's rows: a view saved before rows
+        had a token adds none), those of the last LISTED_KEPT seconds."""
+        saved = read_object(self.path(ctx)).get("auto_listed")
+        saved = saved if isinstance(saved, dict) else {}
+        listed = {token: at for token, at in saved.items() if type(at) in (int, float) and at > slot - LISTED_KEPT}
+        rows = view.get("auto_advanced") if isinstance(view, dict) else None
+        listed.update({row["token"]: slot for row in rows or () if isinstance(row, dict) and row.get("token")})
+        return listed
 
     def kept(self, ctx, message, slot, view):
         """The record's ``sent`` with this card's view, the last SENT_KEPT cards' (no view: an older pending's)."""

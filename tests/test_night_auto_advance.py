@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import errno
 import json
 import tempfile
 import time
@@ -27,6 +28,7 @@ from covey.core import ask_kinds, autonomy_scope, butler_settings, checkpoint, l
 from covey.core import turn_source
 from covey.core import run_dir
 from covey.core.store import directory_store
+from covey.core import state as state_module
 from covey.core.state import write_json
 from support.clock import answers_at
 from test_questions import QuestionFixture, text_of
@@ -792,31 +794,82 @@ class BusyBridgeTest(QuestionFixture, unittest.TestCase):
                     self.assertEqual(saved["status"], "pending")
                     self.assertNotIn(night.RECORD, saved)
 
-    def test_a_card_taken_by_another_process_the_index_has_not_seen_counts_in_the_cap(self):
-        """The watcher's index may not have seen yet what a task runner wrote: under the topic's lock, held across processes,
-        the other pending cards stamped to go on are read again by name."""
-        self.settings(max_per_topic=1)
-        first, _ = self.save("a" * 16)
-        path, saved = self.save("c" * 16)
-        topic, store = self.record["topic_id"], directory_store(path.parent)
-        real = store.query
-        stale = real(topic_id=topic, readonly=True)  # As the index has them: both pending.
+    def behind(self, path, change=lambda row: row):
+        """The questions' index of ``path``'s directory as it was before another process wrote (``change`` of each row: as the
+        index saw it then): a count of what went on reads that; a task runner then takes the first card on the disk."""
+        store = directory_store(path.parent)
+        real, topic = store.query, self.record["topic_id"]
+        stale = [(where, change(row)) for where, row in real(topic_id=topic, readonly=True)]
 
-        def behind(*args, **filters):  # The index has not seen the runner's write: a count of what went on misses it.
+        def query(*args, **filters):
             if filters.get("topic_id") == topic and night.COUNTED <= set(filters.get("status") or ()):
                 return [(where, row) for where, row in stale if row.get("status") in filters["status"]]
             return real(*args, **filters)
+        first = path.parent / ("a" * 16 + ".json")
         taken = {**json.loads(first.read_text(encoding="utf-8")), "status": "submitting", "response_kind": night.KIND,
                  "answered_at": DAY + 299, "answer_by": {"party": "bridge", "channel": "auto"}}
-        first.write_text(json.dumps(taken, ensure_ascii=False), encoding="utf-8")  # A task runner took it.
+        first.write_text(json.dumps(taken, ensure_ascii=False), encoding="utf-8")
+        return mock.patch.object(store, "query", side_effect=query)
+
+    def test_a_card_taken_by_another_process_the_index_has_not_seen_counts_in_the_cap(self):
+        """The watcher's index may not have seen yet what a task runner wrote: under the topic's lock, held across processes,
+        the topic's other pending cards are read again by name."""
+        self.settings(max_per_topic=1)
+        self.save("a" * 16)
+        path, saved = self.save("c" * 16)
         fields = {**night.picks(saved), night.FIELD: True, night.AT: DAY + 299}
-        with mock.patch.object(store, "query", side_effect=behind), answers_at(DAY + 300), \
+        with self.behind(path), answers_at(DAY + 300), \
                 mock.patch.object(self.app.questions, "paint_question_state"), self.assertRaises(night.Withdrawn):
             self.app.questions.submit_answer(self.ctx_topic, saved["chat_id"], "c" * 16, fields, "night-auto-c",
                                              by=AnswerBy(party=turn_source.PARTY_BRIDGE, channel=AUTO))
         saved = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
         self.assertIsInstance(locks.resource_lock("auto-answer", path.parent / "auto-answer"), locks.SharedFileLock)
+
+    def test_a_card_the_index_saw_before_it_was_stamped_is_read_again_for_the_count(self):
+        """The index may have seen a card before it was stamped to go on (another process stamped it, then took it): each
+        other pending card of the topic is read again, stamped or not as the index saw it."""
+        self.settings(max_per_topic=1)
+        self.save("a" * 16)
+        path, saved = self.save("c" * 16)
+        w, _ = self.watcher()
+
+        def unstamped(row):
+            return {key: value for key, value in row.items() if key != night.RECORD or row["token"] != "a" * 16}
+        with self.behind(path, unstamped), answers_at(DAY + 300), mock.patch.object(self.app.questions, "paint_question_state"):
+            self.assertFalse(w.answer(path, saved, (self.app, self.ctx_topic), DAY + 300, set()))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
+        self.assertEqual(self.rpc.answer.call_count, 0)
+
+    def test_a_card_that_cannot_be_read_at_the_count_holds_the_answer_for_the_next_look(self):
+        """Under the topic's lock, another card of it there but unreadable now (a network disk's passing error): the topic's
+        count is not known, so the card does not go on in this look and nothing is written (its stamp kept, no 触限, no
+        failed try), never counted as the index last saw it; the next look, the disk back, counts what went on."""
+        self.settings(max_per_topic=1)
+        first, _ = self.save("a" * 16)
+        path, saved = self.save("c" * 16)
+        w, _ = self.watcher()
+        target = (self.app, self.ctx_topic)
+        real = state_module.read_json
+
+        def flaky(where, *args, **kw):
+            if Path(where) == first:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(where, *args, **kw)
+        with self.behind(path), mock.patch.object(self.app.questions, "paint_question_state"):
+            with mock.patch.object(state_module, "read_json", side_effect=flaky), answers_at(DAY + 300), \
+                    self.assertLogs("covey.app.questions.questions", "WARNING") as warned:
+                self.assertFalse(w.answer(path, saved, target, DAY + 300, set()))
+            held = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((held["status"], night.FUSED in held, held[night.RECORD]), ("pending", False, saved[night.RECORD]))
+            self.assertEqual((w.tries, self.rpc.answer.call_count), ({}, 0))
+            self.assertIn("unreadable at an auto-answer's count", warned.output[0])
+            with answers_at(DAY + 330):  # The disk back: the card the runner took counts.
+                self.assertFalse(w.answer(path, held, target, DAY + 330, set()))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((saved["status"], saved[night.FUSED]["why"]), ("pending", "这次忙碌托管已自动推进 1 次，停下来等你把关"))
+        self.assertEqual((w.tries, self.rpc.answer.call_count), ({}, 0))
 
     def test_an_answer_a_task_runner_did_not_confirm_holds_its_topics_next_cards_for_the_look(self):
         """Handed to the task runner that asked it, no receipt in time: it may have gone, so the next card of its topic is not

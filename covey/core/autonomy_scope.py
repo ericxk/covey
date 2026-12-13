@@ -164,9 +164,10 @@ def placed(state_dir, topic_id, data=None) -> Placed:
     say now (read without a lock: rule 2), every read done here: a caller that decides at a time (app/questions/questions.py
     ``_last_word``) reads this first and takes the time after, so a slow disk does not carry its decision past a window's
     end. Either record there and not readable now, its cards wait (UNREADABLE): 停托 never lapses into going on for a passing
-    read error (the project's only when the topic follows it). A ``project`` field that names no project (a role or id that
-    is not one, not an object) is not taken for no project: its cards wait (BAD_PROJECT) and it is logged, as a project set
-    to 停托 may be the one it was. Whether it is a lead and which project reaches it are read from that same ``data``, never
+    read error (the project's only when the topic follows it). A ``project`` field there that names no project (null, a role
+    or id that is not one, not an object) is not taken for no project: its cards wait (BAD_PROJECT) and it is logged, as a
+    project set to 停托 may be the one it was; a topic taken out of its project has no such field at all (core/topics.py
+    ``clear_topic_project``). Whether it is a lead and which project reaches it are read from that same ``data``, never
     from a second read of the file that may fail where the first did not (a topic.json missing is a topic of no project; one
     that cannot be read, UNREADABLE)."""
     if not isinstance(topic_id, str) or not projects.TOPIC_RE.fullmatch(topic_id):
@@ -179,7 +180,7 @@ def placed(state_dir, topic_id, data=None) -> Placed:
     never = excluded(topic_id, data)
     found, own = projects.project_in(data), mode_of(data)
     follows = not never and own == INHERIT
-    if found is None and data.get("project") is not None and follows:
+    if found is None and "project" in data and follows:
         LOG.warning("project field of %s names no project: its cards wait (%r)", topic_id, data.get("project"))
         return Placed(held=Reach("", PROJECT, True, BAD_PROJECT))
     pid, mode = project_mode(state_dir, found)

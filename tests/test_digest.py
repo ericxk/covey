@@ -18,8 +18,8 @@ from unittest import mock
 from support.records import state_dir, write_topic
 from support.world import UnifiedCase
 from covey.app.panels import digest, overview, pins
-from covey.app.panels.digest import (CATCH_UP, RECORD, ZONE, Digest, collect, due, parse_times, since_of,
-                                       slots, taken_off)
+from covey.app.panels.digest import (CATCH_UP, LISTED_KEPT, RECORD, ZONE, Digest, auto_listed, collect, due, parse_times,
+                                       since_of, slots, taken_off)
 from covey.cards.board import OPEN_KIND, board_card
 from covey.cards.digest import SHOWN, digest_card, digest_text
 from covey.cards.overview import DISMISS, UNDO
@@ -271,6 +271,16 @@ class TickTests(Records, unittest.TestCase):
 
     def record(self):
         return json.loads((self.state / RECORD).read_text())
+
+    def test_a_digest_sent_keeps_the_cards_it_listed_as_gone_on_by_themselves_for_a_week(self):
+        """digest.json ``auto_listed``: the tokens of its 自动推进 rows (the 托管小结 does not list them again), with those of
+        the digests before it of the last LISTED_KEPT seconds."""
+        write_json(self.state / RECORD, {"auto_listed": {"old": self.slot - LISTED_KEPT - 1, "kept": self.slot - 3600}})
+        view = {"auto_advanced": [{"token": "new", "topic": "t"}, {"topic": "a row saved before rows had a token"}]}
+        self.assertEqual(self.feature.listed(self.ctx, self.slot, view), {"kept": self.slot - 3600, "new": self.slot})
+        self.assertEqual(self.feature.listed(self.ctx, self.slot, None), {"kept": self.slot - 3600})
+        write_json(self.state / RECORD, {"auto_listed": {"kept": self.slot - 3600}, "last_slot": self.slot})
+        self.assertEqual(auto_listed(self.state), {"kept"})
 
     def test_nothing_to_list_sends_nothing_and_the_time_is_done(self):
         self.feature.tick(self.ctx, self.times, now=self.slot + 5)

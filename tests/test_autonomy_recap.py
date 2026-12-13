@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from covey.core.butler_settings import ALL_EXCEPT, Autonomy, TempWindow
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.feishu.transport import NOT_SENT, UNCERTAIN
 from covey.core.state import write_json
+from covey.core.store import transition_question
 from support.world import QuestionFixture
 
 ZONE = quiet_hours.ZONE
@@ -135,11 +137,39 @@ class TickTest(QuestionFixture, unittest.TestCase):
         (self.state / "questions" / f"{token}.json").write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
         return saved
 
-    def went_on(self, token, when, label="开会 2 小时", level="standard", mode=night.BUSY):
-        return self.save(token, status="answered", response_kind=night.KIND, answered_at=when,
+    def went_on(self, token, when, label="开会 2 小时", level="standard", mode=night.BUSY, status="answered"):
+        return self.save(token, status=status, response_kind=night.KIND, answered_at=when,
                          answer_by={"party": "bridge", "channel": "auto"}, answers={"scope": {"answers": ["全部"]}},
                          **{night.RECORD: {"at": when, "wait": 600, "until": DAY + 7200, "mode": mode, "level": level,
                                            "label": label}})
+
+    def digest_goes(self, now):
+        """The 早晚汇总 of the owner's private chat at ``now``, built and sent as the Bridge does (app/panels/digest.py)."""
+        runtime = SimpleNamespace(log=lambda _: None, shutdown=threading.Event(),
+                                  access=SimpleNamespace(owner_chat=lambda: "oc_chat", notify_chat=lambda: "oc_chat"))
+        messenger = mock.Mock()
+        messenger.send_message.return_value = True
+        feature = digest_panel.Digest(runtime, messenger, self.app.voice)
+        feature.link = lambda ctx, chat, text, cards=None: text
+        feature.url = lambda ctx, topic, card="": ""
+        with mock.patch("time.time", return_value=now):
+            feature.tick(self.look, digest_panel.configured(state_dir=self.state), now=now)
+        self.assertEqual(messenger.send_message.call_count, 1)
+
+    def confirmed(self, token):
+        """The answer of ``token``, on its way, confirmed as the Bridge confirms it (core/store.py: the index sees it)."""
+        self.assertTrue(transition_question(self.state / "questions" / f"{token}.json", {"submitting"}, status="answered",
+                                            delivery_state="delivered"))
+
+    def night_to_the_digest(self, read_end):
+        """托管 of a night to end at 09:30 with the quiet hours, the morning digest's time; c went on at 02:00, and the last
+        look before the end (09:29:40) read ``read_end`` for it. 09:30 returned."""
+        end = at(15, 9, 30)
+        self.on(settings(temp=TempWindow(at(14, 23), read_end, night.BUSY_LABEL, "standard"), quiet="22:00-09:30"))
+        self.tick(at(14, 23))
+        self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL)
+        self.assertEqual(self.tick(end - 20), ("", []))
+        return end
 
     def tick(self, now, sent=SEND_SENT, recap_=None):
         with mock.patch.object(AutonomyRecap, "send", return_value=sent) as send:
@@ -194,7 +224,8 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(self.tick(at(14, 23)), ("", []))  # Held over the quiet hours.
         self.assertEqual(self.tick(at(15, 6)), ("", []))
         self.assertEqual(self.tick(at(15, 9, 0)), ("", []))  # The 09:30 digest comes within half an hour: it waits.
-        write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5})
+        write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5,
+                                                      "auto_listed": {"c" * 16: at(15, 9, 30)}})
         self.assertEqual(self.tick(at(15, 9, 31)), (recap.DIGEST, []))
         self.assertEqual(self.tick(at(15, 9, 32)), ("", []))
 
@@ -204,7 +235,8 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL)
         self.on(settings(temp=None))
         self.assertEqual(self.tick(at(15, 9) + 10), ("", []))  # Not quiet any more, but the 09:30 digest lists it.
-        write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5})
+        write_json(self.state / digest_panel.RECORD, {"last_slot": at(15, 9, 30), "sent_at": at(15, 9, 30) + 5,
+                                                      "auto_listed": {"c" * 16: at(15, 9, 30)}})
         self.assertEqual(self.tick(at(15, 9, 31)), (recap.DIGEST, []))
 
     def test_a_night_that_ends_at_the_digests_time_found_over_seconds_late_is_said_by_it(self):
@@ -216,10 +248,66 @@ class TickTest(QuestionFixture, unittest.TestCase):
         self.went_on("c" * 16, at(15, 2), label=night.BUSY_LABEL)
         self.assertEqual(self.tick(end - 20), ("", []))  # Still on, to end at 09:30.
         self.on(settings(temp=None, quiet="22:00-09:30"))
-        write_json(self.state / digest_panel.RECORD, {"last_slot": end, "sent_at": end + 5})
+        write_json(self.state / digest_panel.RECORD, {"last_slot": end, "sent_at": end + 5, "auto_listed": {"c" * 16: end}})
         self.assertEqual(self.tick(end + 10), (recap.DIGEST, []))
         told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
         self.assertEqual([(row["until"], row["how"]) for row in told], [(end, recap.DIGEST)])
+
+    def test_a_card_confirmed_after_the_digest_went_is_the_one_the_recap_lists(self):
+        """d went out at 09:29:56 and was confirmed at 09:30:05; the digest went at 09:30:02 with c only: the recap lists d,
+        not c again, and says how many the digest listed."""
+        end = self.night_to_the_digest(at(15, 9, 30))
+        self.went_on("d" * 16, end - 4, label=night.BUSY_LABEL, status="submitting")
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.digest_goes(end + 2)
+        self.confirmed("d" * 16)
+        said, views = self.tick(end + 10)
+        self.assertEqual((said, [([row.get("token") for row in view["rows"]], view.get("said")) for view in views]),
+                         (recap.SENT, [(["d" * 16], 1)]))
+        self.assertIn("这段托管里自动推进 1 笔（另有 1 笔已在早晚汇总里列出）", recap_text(views[0]))
+        self.assertEqual(self.tick(end + 40), ("", []))
+
+    def test_a_stretch_made_longer_whose_cards_the_digest_listed_all_is_said_by_it(self):
+        """Read to end at 09:29:50, made longer unseen, d went on at 09:29:56 and it was ended: the look at 09:30:10 ends the
+        stretch then, past the digest's time; the digest at 09:30:02 listed c and d, so the recap is not sent again."""
+        end = self.night_to_the_digest(at(15, 9, 30) - 10)
+        self.went_on("d" * 16, end - 4, label=night.BUSY_LABEL)
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.digest_goes(end + 2)
+        self.assertEqual(self.tick(end + 10), (recap.DIGEST, []))
+        told = json.loads(recap.path(self.state).read_text(encoding="utf-8"))["told"]
+        self.assertEqual([(row["until"], row["how"]) for row in told], [(end + 10, recap.DIGEST)])
+
+    def test_a_card_that_went_on_after_the_digest_in_a_stretch_made_longer_is_the_one_the_recap_lists(self):
+        end = self.night_to_the_digest(at(15, 9, 30) - 10)
+        self.digest_goes(end + 2)  # c only: d goes on at 09:30:04, in the hour the window was made longer by.
+        self.went_on("d" * 16, end + 4, label=night.BUSY_LABEL)
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        said, views = self.tick(end + 10)
+        self.assertEqual((said, [([row.get("token") for row in view["rows"]], view.get("said")) for view in views]),
+                         (recap.SENT, [(["d" * 16], 1)]))
+
+    def test_an_answer_still_on_its_way_holds_the_recap_until_it_is_confirmed(self):
+        """Its only card went out after the end the last look read, still submitting when the look finds the stretch over:
+        the stretch ends at that look, and the recap waits for the answer, then lists it."""
+        end = self.night_to_the_digest(at(15, 9, 30) - 10)
+        self.went_on("d" * 16, end - 4, label=night.BUSY_LABEL, status="submitting")
+        (self.state / "questions" / ("c" * 16 + ".json")).unlink()  # d only.
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.assertEqual(self.tick(end + 10), ("", []))
+        self.assertEqual(self.tick(end + 40), ("", []))
+        self.confirmed("d" * 16)
+        said, views = self.tick(end + 70)
+        self.assertEqual((said, [([row.get("token") for row in view["rows"]], view["until"]) for view in views]),
+                         (recap.SENT, [(["d" * 16], end + 10)]))
+
+    def test_an_answer_never_confirmed_holds_the_recap_settle_wait_at_most(self):
+        end = self.night_to_the_digest(at(15, 9, 30) - 10)
+        self.went_on("d" * 16, end - 4, label=night.BUSY_LABEL, status="submitting")
+        (self.state / "questions" / ("c" * 16 + ".json")).unlink()
+        self.on(settings(temp=None, quiet="22:00-09:30"))
+        self.assertEqual(self.tick(end - 4 + recap_panel.SETTLE_WAIT - 5), ("", []))
+        self.assertEqual(self.tick(end - 4 + recap_panel.SETTLE_WAIT + 5), (recap.EMPTY, []))
 
     def test_a_stretch_ended_early_or_made_longer_ends_when_it_did(self):
         self.tick(DAY)  # On, to end at DAY + 7200.

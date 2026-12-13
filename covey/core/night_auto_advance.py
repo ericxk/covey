@@ -97,6 +97,9 @@ SLACK = 60  # A card shown within this of when it was saved keeps its time (the 
 # ``verdict``'s words for a card that goes on now, one that waits and one whose window goes on otherwise than it was stamped
 # (stamped again, ``holding``); anything else is why not.
 DUE, WAIT, MOVED = "due", "wait", "moved"
+# A card about to go on whose topic's count cannot be known now (a card of it there and unreadable: app/questions/questions.py
+# ``went_on``): left as it is, like WAIT, for the next look.
+UNSURE = "unsure"
 NOTE = ("（{words}：用户{wait}没回，Bridge 按推荐项替用户选的。不是用户本人的回答，不算同意或授权，也不写进长期决定；"
         "后面碰到要用户定的事照常问。）")
 # How the note starts, whatever the window was called (``words``): app/web/web_said.py reads past it.

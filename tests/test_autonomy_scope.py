@@ -20,7 +20,7 @@ from covey.app.project import project_clicks, project_facts
 from covey.app.web.web_collect import project_autonomy
 from covey.cards import project_card
 from covey.core import autonomy_scope as scope, butler, butler_settings, checkpoint, night_auto_advance as night, projects
-from covey.core import turn_source, web_sync
+from covey.core import topics, turn_source, web_sync
 from covey.core.butler_settings import ALL_EXCEPT, ALLOWLIST, Autonomy
 from covey.core.state import read_object, write_json
 from covey.core.topics import load_topic, set_topic_project
@@ -267,9 +267,10 @@ class ReadFaultTest(StoreCase):
 
 
 class BadProjectFieldTest(StoreCase):
-    """A topic.json whose ``project`` field names no project (a role or id that is not one, not an object): the project it was
-    in may be set to 停托, so its cards wait for the owner, logged, never going on at the global default. No field at all is
-    a topic of no project; ``project_in`` still says None for both (its other readers)."""
+    """A topic.json whose ``project`` field names no project (null, a role or id that is not one, not an object): the project
+    it was in may be set to 停托, so its cards wait for the owner, logged, never going on at the global default. No field at
+    all is a topic of no project (core/topics.py clear_topic_project takes it out); ``project_in`` still says None for both
+    (its other readers)."""
 
     def test_a_project_field_that_names_no_project_holds_its_cards(self):
         scope.set_project(self.state, PID, "manual", 100.0)
@@ -286,6 +287,23 @@ class BadProjectFieldTest(StoreCase):
         self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE)), ("light", scope.TOPIC, True, ""))  # Its own.
         write_json(path, {key: value for key, value in data.items() if key != "project"})
         self.assertEqual(scope.reach(self.state, MEMBER, EVERYONE).level, EVERYONE.default_level)  # No project.
+
+    def test_a_project_field_set_to_null_holds_its_cards_unlike_none_at_all(self):
+        scope.set_project(self.state, PID, "manual", 100.0)
+        path = projects.topic_file(self.state, MEMBER)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        write_json(path, {**data, "project": None})
+        with self.assertLogs("covey.core.autonomy_scope", "WARNING") as warned:
+            self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE)), ("", scope.PROJECT, True, scope.BAD_PROJECT))
+        self.assertIn("names no project", warned.output[0])
+        self.assertIsNone(projects.project_in({**data, "project": None}))
+        write_json(path, {**data, "project": None, "autonomy": {"mode": "light", "updated_at": 1.0}})
+        self.assertEqual(said(scope.reach(self.state, MEMBER, EVERYONE)), ("light", scope.TOPIC, True, ""))  # Its own.
+        self.assertTrue(topics.clear_topic_project(self.state, MEMBER))  # Taken out of its project: no field at all.
+        self.assertNotIn("project", json.loads(path.read_text(encoding="utf-8")))
+        cleared = json.loads(path.read_text(encoding="utf-8"))
+        write_json(path, {key: value for key, value in cleared.items() if key != "autonomy"})
+        self.assertEqual(scope.reach(self.state, MEMBER, EVERYONE).level, EVERYONE.default_level)
 
 
 class ReadFaultWatcherTest(QuestionFixture, unittest.TestCase):

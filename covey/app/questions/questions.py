@@ -14,6 +14,7 @@ import dataclasses
 import functools
 import hashlib
 import json
+import logging
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -45,13 +46,15 @@ from covey.app.questions.held_notes import HeldNotes
 from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
 from covey.app.project.triage import Triage
-from covey.core.state import read_object, write_private_text
+from covey.core.state import Unreadable, read_for_write, read_object, write_private_text
 from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
 from covey.app.runner_ipc import answer_runner, forward_answer, runner_for
+
+LOG = logging.getLogger(__name__)
 
 
 def _topic_lock_for(ctx, topic_id=""):
@@ -431,19 +434,18 @@ class Questions:
         the Bridge and its task runners (core/locks.py "auto-answer", a file under the topic's directory), so the count its
         last check reads and the write that takes its place in the topic's cap are one step: the topic's cards that went on
         (``went_on``) are read first, outside the card's lock (no scan of the questions under it). Held only for that step,
-        never across the answer's delivery. A card refused there (Withdrawn) is painted again as it was left, once the locks
-        are let go."""
+        never across the answer's delivery. A card refused there (Withdrawn: its count not known now, or its last check) is
+        painted again as it was left, once the locks are let go."""
         with resource_lock("auto-answer", Path(ctx.state_dir) / "topics" / ctx.topic_id / "auto-answer"):
-            past = went_on(path, ctx.topic_id)
             try:
-                return self._take(ctx, chat, token, path, fields, event_id, by, past=past)
+                return self._take(ctx, chat, token, path, fields, event_id, by, past=went_on(path, ctx.topic_id))
             except night_auto_advance.Withdrawn as refused:
                 stopped = refused
         if stopped.record is not None:
             self.paint_question_state(ctx, stopped.record)
         raise stopped
 
-    def _last_word(self, ctx, path, record, past) -> None:
+    def _last_word(self, ctx, path, record, past) -> float:
         """The last check of a card that goes on by itself, under its card's lock (core/night_auto_advance.py ``last_word``):
         the look that chose it read the settings, its topic's 范围 and its count before the cards ahead of it were answered,
         and a while may have passed (the owner went back to 严格手动, ended 忙碌托管, set its topic or project to 停托 or
@@ -948,13 +950,19 @@ def went_on(path, topic) -> list:
     """The cards of ``topic`` that went on (core/night_auto_advance.py COUNTED: answers on their way too) as the disk has them
     now, for the card at ``path`` about to go on by itself (``Questions._auto_take``, under its topic's lock): the questions'
     index in memory (core/store.py) may not have seen yet what another process (the watcher, a task runner) wrote, so each of
-    the topic's other pending cards stamped to go on (the only ones that may have just gone) is read again by name; one that
-    cannot be read now counts as the index has it."""
+    the topic's other pending cards is read again by name, stamped to go on or not as the index last saw it (another process
+    may have stamped and taken it since); one gone counts for nothing. One there that cannot be read now leaves the topic's
+    count unknown: Withdrawn (UNSURE), nothing written, the card left pending with its stamp and no failed try counted, so
+    the watcher's next look counts again."""
     found = []
     for where, row in directory_store(path.parent).query(topic_id=topic, status=night_auto_advance.COUNTED | {"pending"},
                                                           readonly=True):
-        if row.get("status") == "pending" and where != path and night_auto_advance.plan(row) is not None:
-            row = read_object(where) or row
+        if row.get("status") == "pending" and where != path:
+            try:
+                row = read_for_write(where)  # The disk's, past the page's copy; {} for a card gone meanwhile.
+            except Unreadable as exc:
+                LOG.warning("question %s of topic %s unreadable at an auto-answer's count: %s", where.name, topic[:12], exc)
+                raise night_auto_advance.Withdrawn(night_auto_advance.UNSURE) from exc
         if row.get("status") in night_auto_advance.COUNTED:
             found.append(row)
     return found

@@ -2,9 +2,9 @@
 one compact card once the stretch of 托管 is over or a topic was stopped in it.
 
 The view: ``since`` and ``until`` (the span, epoch seconds), ``rows`` (the 早晚汇总's 自动推进 rows, app/panels/digest.py
-``auto_rows``, each with the ``url`` of its topic's page), ``waiting`` (how many cards asked in the span did not go on and
-wait for the owner), ``fuses`` ([{label, title, why, url}]: the topics whose cap or 信任's hours stopped them) and ``web``
-(the web page's 托管 settings, '' without the page). Its title bar says the span and the counts (none that is 0); the topics
+``auto_rows``, each with the ``url`` of its topic's page; those the 早晚汇总 listed already left out, ``said`` of them),
+``waiting`` (how many cards asked in the span did not go on and wait for the owner), ``fuses`` ([{label, title, why, url}]:
+the topics whose cap or 信任's hours stopped them) and ``web`` (the web page's 托管 settings, '' without the page). Its title bar says the span and the counts (none that is 0); the topics
 stopped come first, as 等你 rows (orange), then the rows that went on, SHOWN of each and the rest counted (a card holds 200
 nodes at most: cards/elements.py), and its last line what an answer the Bridge gave is not, with 去账本核对 to the page's list
 where 停下来 and 改选 are."""
@@ -28,9 +28,11 @@ def span_words(view) -> str:
 
 
 def summary(view) -> str:
-    """The card's first line: how many went on, and how many cards of the span still wait for the owner."""
-    went = len(view["rows"])
+    """The card's first line: how many went on (and how many more the 早晚汇总 listed already), and how many cards of the
+    span still wait for the owner."""
+    went, said = len(view["rows"]), int(view.get("said") or 0)
     head = f"这段托管里自动推进 {went} 笔" if went else "这段托管里没有新的自动推进"
+    head += f"（另有 {said} 笔已在早晚汇总里列出）" if said else ""
     waiting = int(view["waiting"])
     return head + (f"；另有 {waiting} 张问题卡没自动推进，在等你处理。" if waiting else "；没有拦下要你处理的问题卡。")
 

@@ -8,9 +8,13 @@ many cards asked meanwhile did not and wait for him, the topics stopped, and 去
   its stretch ends at the window's end, however late the look that finds it over, unless a card went on or a topic was
   stopped after that end, the window made longer unseen: then at that look, core/autonomy_recap.py ``step``);
   when the 早晚汇总 comes within DIGEST_WAIT of then it waits for it,
-  and one sent at or after the recap's end lists the same cards: the recap is told as said by it, not sent (合入早报). One that
-  did not come by DIGEST_GRACE after its time (off, failed) leaves the recap to go. A recap that names a topic stopped goes
-  itself: the digest lists the cards that went on, not which topic stopped and why.
+  and the cards the digests sent listed (by token, app/panels/digest.py ``auto_listed``) are left out of it: none left, the
+  recap is told as said by the digest, not sent (合入早报); some left (confirmed after the digest went, or answered in a span
+  made longer past it), it lists those, and says how many the digest listed. One that did not come by DIGEST_GRACE after its
+  time (off, failed) leaves the recap to go. A recap that names a topic stopped goes itself: the digest lists the cards that
+  went on, not which topic stopped and why.
+- An answer of its span still on its way (submitting) holds the recap until it is confirmed, SETTLE_WAIT at most: settled
+  without it, the recap would say nothing went on, or leave it out.
 - A card that surely did not go (Feishu or another channel said so) goes again at the next look: its notice's dedup key
   (app/channels/registry.py claim_push, three minutes) is the try's, so the try after a failure is not taken for one already
   pushed; Feishu's idempotency key stays the span's. One that may have gone (no answer, an ambiguous failure) stays told,
@@ -40,7 +44,8 @@ TICK = 30  # Seconds between looks: a recap goes at most this late after its str
 START_WAIT = 50  # Seconds after the Bridge starts before the first.
 DIGEST_WAIT = 30 * 60  # A recap held over the quiet hours waits for the 早晚汇总 that comes within this ...
 DIGEST_GRACE = 10 * 60  # ... and goes this long after that time when no digest went.
-WAIT, COVERED = "wait", "covered"  # ``digest_says``: not yet, the digest said it.
+WAIT = "wait"  # ``digest_says``: not yet.
+SETTLE_WAIT = 5 * 60  # A recap waits at most this long after an answer of its span went out for it to be confirmed.
 NOWHERE = "nowhere"  # ``deliver``: no channel to send it by, told all the same.
 
 
@@ -75,25 +80,33 @@ class AutonomyRecap:
         stopped = fuses(pending)
         planned = autonomy_recap.planned_end(state) if ends is None else None
         late = planned is not None and planned < now and (
-            any(at > planned for at, _ in stopped.values()) or bool(digest.auto_answered_in(state, chat, planned, now)))
+            any(at > planned for at, _ in stopped.values()) or bool(digest.auto_answered_in(state, chat, planned, now))
+            or bool(on_the_way(state, chat, planned, now)))
         held = autonomy_recap.advance(state, ends is not None, stopped, now, quiet, ends, late)
         if held is None or quiet:
             return ""
+        if any(now - at < SETTLE_WAIT for at in on_the_way(state, chat, held.since, held.until)):
+            return ""  # An answer of its span not confirmed yet: listed or not, it is the next look's to say.
         view = self.view(state, chat, held, pending)
         if not view["rows"] and not view["fuses"]:  # 0 笔静默: nothing went on, nothing stopped.
             if autonomy_recap.claim(state, held, now, autonomy_recap.EMPTY):
                 self.runtime.log("autonomy recap not sent: nothing went on")
             return autonomy_recap.EMPTY
-        # Due in the quiet hours, or at their end (a night's 托管时段 ends as they do): the morning digest may say it, unless it
-        # names a topic stopped (the digest does not say which, nor why).
+        # Due in the quiet hours, or at their end (a night's 托管时段 ends as they do): the morning digest may say what went on;
+        # it is waited for unless the recap names a topic stopped (the digest does not say which, nor why). The cards the
+        # digests listed (by token: one confirmed after a digest went, or a span made longer past it, is not taken for said)
+        # are left out; none left and none stopped, the recap is told as said by the digest (合入早报).
         night = held.quiet or quiet_hours.quiet(held.until - TICK, settings=settings)
-        said = digest_says(state, held, now, self.runtime.log) if night and not held.fuses else ""
-        if said == WAIT:
-            return ""
-        if said == COVERED:
-            if autonomy_recap.claim(state, held, now, autonomy_recap.DIGEST):
-                self.runtime.log(f"autonomy recap said by the digest n={len(view['rows'])}")
-            return autonomy_recap.DIGEST
+        if night:
+            if not held.fuses and digest_says(state, held, now, self.runtime.log) == WAIT:
+                return ""
+            listed = digest.auto_listed(state)
+            left = [row for row in view["rows"] if row["token"] not in listed]
+            if not left and not held.fuses:
+                if autonomy_recap.claim(state, held, now, autonomy_recap.DIGEST):
+                    self.runtime.log(f"autonomy recap said by the digest n={len(view['rows'])}")
+                return autonomy_recap.DIGEST
+            view = {**view, "rows": left, "said": len(view["rows"]) - len(left)}
         return self.deliver(ctx, state, held, view, now)
 
     def deliver(self, ctx, state, held, view, now) -> str:
@@ -179,10 +192,10 @@ def fuses(pending) -> dict:
 
 
 def digest_says(state, held, now, log) -> str:
-    """Whether the 早晚汇总 says ``held`` (a recap due in the quiet hours) instead: COVERED when its last time (``last_slot``) is
-    at or after the recap's end and it was sent for it (``sent_at`` since: a time with nothing to list, or given up after
-    its tries, moves ``last_slot`` only); it lists the same cards (app/panels/digest.py ``auto_answered_in``). WAIT while one
-    comes within DIGEST_WAIT of ``now``, until DIGEST_GRACE after its time; '' when none does (off, far off, or it did not go)."""
+    """Whether to wait for the 早晚汇总 before ``held`` (a recap due in the quiet hours) goes: WAIT while one at or after its
+    end comes within DIGEST_WAIT of ``now`` and was not sent for that time yet (``last_slot`` there and ``sent_at`` since: a
+    time with nothing to list, or given up after its tries, moves ``last_slot`` only), until DIGEST_GRACE after its time; ''
+    when it went (what it listed is then known: app/panels/digest.py ``auto_listed``) or none comes (off, far off, failed)."""
     times = digest.configured(log, state_dir=state)
     coming = [at for at in digest.slots(times, now + DIGEST_WAIT) if at >= held.until] if times else []
     if not coming:
@@ -190,5 +203,16 @@ def digest_says(state, held, now, log) -> str:
     record = read_object(pins.record_path(state, "", digest.RECORD))
     last, sent_at = record.get("last_slot"), record.get("sent_at")
     if type(last) in (int, float) and type(sent_at) in (int, float) and held.until <= last <= sent_at:
-        return COVERED
+        return ""
     return WAIT if now < coming[0] + DIGEST_GRACE else ""
+
+
+def on_the_way(state, chat, since, until) -> list:
+    """When each answer of ``chat`` that went on by itself in (since, until] is still on its way (submitting: its
+    ``answered_at`` written as it went out, core/night_auto_advance.py KIND), from the questions' index in memory."""
+    found = []
+    for _, record in directory_store(state / "questions").query(chat_id=chat, status="submitting", readonly=True):
+        at = record.get("answered_at")
+        if night_auto_advance.auto_answered(record) and type(at) in (int, float) and since < at <= until:
+            found.append(float(at))
+    return found
