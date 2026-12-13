@@ -28,13 +28,11 @@
     const minsPer = Number(m.minutes_per_input || 0);
     const roundsPer = Number(m.rounds_per_input || 0);
     const hasLeverage = k.has(view, 'leverage') && ownerInputs >= 3 && minsPer > 0;
-    const prevMins = Number(m.minutes_per_input_4w_ago || 0);
-    const ratio4w = (!isDaily && hasLeverage && prevMins > 0 && minsPer / prevMins >= 1.2) ? (minsPer / prevMins) : 0;
 
     const hasNight = k.has(view, 'night_hours') && m.night_hours > 0;
     const dayHours = Math.max(0, Number(m.hours || 0) - (hasNight ? Number(m.night_hours || 0) : 0));
 
-    // 构建可核对明细行（绝不重复连跑行）
+    // 构建可核对明细行（绝不重复连跑或轮次行）
     const rows = [];
     if (hasLeverage) {
       rows.push({label: '你亲口说的话', value: `${k.comma(ownerInputs)} 句`, accent: true});
@@ -42,13 +40,15 @@
       if (hasNight) {
         rows.push({label: '其中凌晨 0–7 点', value: `${k.one(m.night_hours)} 小时`});
         rows.push({label: '其中白天 7–24 点', value: `${k.one(dayHours)} 小时`});
-      } else if (m.done > 0) {
-        rows.push({label: '累计做完任务', value: `${k.comma(m.done)} 轮`});
       }
       if (m.done > 0 && rows.length < 5) {
         rows.push({label: '累计做完轮次', value: `${k.comma(m.done)} 轮`});
-      } else if (k.has(view, 'peak') && rows.length < 5) {
+      }
+      if (k.has(view, 'peak') && rows.length < 5) {
         rows.push({label: '最多同时运行', value: `${m.peak} 个 AI`});
+      }
+      if (rows.length < 5 && (view.no_interrupt || k.has(view, 'ask_every'))) {
+        rows.push({label: '问题卡间隔', value: view.no_interrupt ? '全程没打扰' : `每 ${k.every(m.ask_every)} 轮问 1 次`});
       }
     } else {
       // v2.1 真实账单：先拆可加总工时，再列完成/并发/打扰
@@ -131,9 +131,9 @@
     );
     const totY = totTop + 62;
     if (hasLeverage) {
-      const subNote = ratio4w > 0
-        ? `相当于 ${k.one(roundsPer)} 轮 · 比 4 周前多 ${k.one(ratio4w)} 倍`
-        : (roundsPer > 0 ? `每句约 ${k.one(roundsPer)} 轮 · 折合 ${k.one(m.workdays)} 工作日` : `折合 ${k.one(m.workdays)} 个工作日`);
+      const subNote = roundsPer > 0
+        ? `每句约 ${k.one(roundsPer)} 轮 · 折合 ${k.one(m.workdays)} 工作日`
+        : `折合 ${k.one(m.workdays)} 个工作日`;
       out.push(
         k.text('每说 1 句换来', lx, totY - 14, {size: 17, weight: 800, fill: c.ink}),
         k.text(subNote, lx, totY + 12, {size: 13.5, fill: c.muted, width: 235}),

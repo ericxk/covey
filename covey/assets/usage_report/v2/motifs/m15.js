@@ -14,13 +14,13 @@
       + `</g>`;
   }
 
-  // 动态仪表盘量程：5 档整刻度，永远不压平超过上限的峰值
+  // 动态仪表盘量程：5 档整刻度，峰值超过量程 90% 自动升档留余量，避免指针顶死终点
   function gaugeCap(peak) {
     const p = Math.max(1, Number(peak || 0));
-    for (const cap of [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100]) {
-      if (cap >= p) return cap;
+    for (const cap of [5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 125, 150, 200]) {
+      if (p <= cap * 0.9) return cap;
     }
-    return Math.ceil(p / 25) * 25;
+    return Math.ceil((p / 0.9) / 25) * 25;
   }
 
   function render(view, opts) {
@@ -34,9 +34,9 @@
     const parallelAvg = Number(m.parallel_avg || 0);
     const over10 = Number(m.over10_hours || 0);
 
-    // 统一表盘几何参数（零点 142° → 满刻度 398°，共 256° 扫角，刻度、红点和指针共享同一角度函数）
-    const cx = 300, cy = 376, dialR = 198, tickR = 178, labelR = 148;
-    const angleOf = v => (142 + (Math.max(0, Math.min(cap, v)) / cap) * 256) * Math.PI / 180;
+    // 统一表盘几何参数（零点 148° → 满刻度 392°，共 244° 扫角；指针尖收在数字圈内，下半盘文字在极限扫角下方，几何上永不相交）
+    const cx = 300, cy = 368, dialR = 198, tickR = 178, labelR = 148, needleR = 114, tailR = 26;
+    const angleOf = v => (148 + (Math.max(0, Math.min(cap, v)) / cap) * 244) * Math.PI / 180;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m15">`,
@@ -85,26 +85,25 @@
       }
     }
 
-    // 峰值红色指针与刻度红点（共用 angleOf）
+    // 峰值红色指针（尖端缩进数字圈内不压刻度）与外圈刻度红点（共用 angleOf）
     const pAng = angleOf(peakVal);
-    const tipX = cx + (tickR - 2) * Math.cos(pAng), tipY = cy + (tickR - 2) * Math.sin(pAng);
-    const tailX = cx - 34 * Math.cos(pAng), tailY = cy - 34 * Math.sin(pAng);
+    const tipX = cx + needleR * Math.cos(pAng), tipY = cy + needleR * Math.sin(pAng);
+    const tailX = cx - tailR * Math.cos(pAng), tailY = cy - tailR * Math.sin(pAng);
     const perpX = -Math.sin(pAng), perpY = Math.cos(pAng);
     const dotX = cx + (tickR + 6) * Math.cos(pAng), dotY = cy + (tickR + 6) * Math.sin(pAng);
 
-    // 盘面内部文字（先排文字，指针落在中心轴并精准避开主数字区与两侧刻度数字）
+    // 盘面内部文字全收至下半盘安全区（y >= cy + 88），上半盘与数字圈完全留给指针扫过
     const peakSub = hasPeak
       ? (m.peak_at ? `${m.peak_at} 首次达到` : '本期最高同时运行')
       : '单路平稳推进';
     out.push(
-      k.text('同时运行', cx, cy - 68, {size: 19, weight: 700, fill: c.dialMuted, anchor: 'middle'}),
-      k.text('最多', cx, cy + 54, {size: 17, weight: 700, fill: c.dialMuted, anchor: 'middle'}),
-      k.numUnit(String(peakVal), '个 AI', cx, cy + 106, {
-        size: 48, unitSize: 23, weight: 900, unitWeight: 800, fill: c.dialInk, anchor: 'middle', width: 176, track: -2, dx: 7,
+      k.text('最多同时运行', cx, cy + 88, {size: 16.5, weight: 700, fill: c.dialMuted, anchor: 'middle'}),
+      k.numUnit(String(peakVal), '个 AI', cx, cy + 136, {
+        size: 46, unitSize: 22, weight: 900, unitWeight: 800, fill: c.dialInk, anchor: 'middle', width: 176, track: -2, dx: 7,
       }),
-      k.text(peakSub, cx, cy + 142, {size: 16.5, weight: 800, fill: c.band, anchor: 'middle', width: 210}),
-      // 机械红指针 + 双层铆钉轴帽 + 刻度红点
-      `<polygon points="${(tipX).toFixed(1)},${(tipY).toFixed(1)} ${(cx + perpX * 6.5).toFixed(1)},${(cy + perpY * 6.5).toFixed(1)} ${(tailX + perpX * 8.5).toFixed(1)},${(tailY + perpY * 8.5).toFixed(1)} ${(tailX - perpX * 8.5).toFixed(1)},${(tailY - perpY * 8.5).toFixed(1)} ${(cx - perpX * 6.5).toFixed(1)},${(cy - perpY * 6.5).toFixed(1)}" fill="${c.band}" stroke="${c.dialInk}" stroke-width="1"/>`,
+      k.text(peakSub, cx, cy + 168, {size: 15.5, weight: 800, fill: c.band, anchor: 'middle', width: 205}),
+      // 机械红指针 + 双层铆钉轴帽 + 外圈刻度红点
+      `<polygon data-needle="m15" points="${(tipX).toFixed(1)},${(tipY).toFixed(1)} ${(cx + perpX * 6).toFixed(1)},${(cy + perpY * 6).toFixed(1)} ${(tailX + perpX * 7.5).toFixed(1)},${(tailY + perpY * 7.5).toFixed(1)} ${(tailX - perpX * 7.5).toFixed(1)},${(tailY - perpY * 7.5).toFixed(1)} ${(cx - perpX * 6).toFixed(1)},${(cy - perpY * 6).toFixed(1)}" fill="${c.band}" stroke="${c.dialInk}" stroke-width="1"/>`,
       `<circle cx="${dotX.toFixed(1)}" cy="${dotY.toFixed(1)}" r="6" fill="${c.band}" stroke="${c.dial}" stroke-width="1.5"/>`,
       `<circle cx="${cx}" cy="${cy}" r="18" fill="#2A2E2D" stroke="${c.dial}" stroke-width="2"/>`,
       `<circle cx="${cx}" cy="${cy}" r="10" fill="#B5BDB9"/>`,

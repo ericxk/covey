@@ -17,12 +17,13 @@
     const perfL = px + 38, perfR = px + pw - 38;
     const lx = perfL + 22, rx = perfR - 22, span = rx - lx;
 
-    // 优先读 v2.2 tokens / models_by_hours / deep_think_share，绝不把 Token 折算成金额
-    const tok = m.tokens && Number(m.tokens.input || 0) > 0 ? m.tokens : null;
-    const models = Array.isArray(m.models_by_hours) && m.models_by_hours.length
+    // 优先读 v2.2 tokens / models_by_hours / deep_think_share（先查 hidden），绝不把 Token 折算成金额
+    const tok = k.has(view, 'tokens') && m.tokens && Number(m.tokens.input || 0) > 0 ? m.tokens : null;
+    const hasModels = k.has(view, 'models_by_hours') && Array.isArray(m.models_by_hours) && m.models_by_hours.length > 0;
+    const models = hasModels
       ? m.models_by_hours.filter(x => x && x.name && Number(x.share || 0) > 0).slice(0, 4)
       : (m.tools || []).filter(x => x && x.name && Number(x.share || 0) > 0).slice(0, 4);
-    const deepThink = Number(m.deep_think_share || 0);
+    const deepThink = k.has(view, 'deep_think_share') ? Number(m.deep_think_share || 0) : 0;
 
     const out = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" data-motif="m23">`,
@@ -87,10 +88,10 @@
         `<line x1="${lx}" y1="${py + 308}" x2="${rx}" y2="${py + 308}" stroke="${c.rule}" stroke-width="1.8"/>`,
       );
 
-      // 用电结构（双模型占比明细）
+      // 用电结构（模型或工具占比明细）
       const stY = py + 338;
       out.push(
-        k.text('用电结构（按工时分工）', lx, stY, {size: 15, weight: 800, fill: c.band}),
+        k.text(hasModels ? '用电结构（按工时分工）' : '工具结构（按工时分工）', lx, stY, {size: 15, weight: 800, fill: c.band}),
         k.text('占比', rx, stY, {size: 14, weight: 700, fill: c.muted, anchor: 'end'}),
       );
       models.forEach((md, idx) => {

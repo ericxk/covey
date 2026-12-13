@@ -125,11 +125,16 @@
     if (s < 3600) return `${one(s / 60)} 分钟`;
     return `${one(s / 3600)} 小时`;
   }
-  // 清洗可能混入的任何话题号，确保海报上永不印话题号。
+  // 清洗可能混入的任何话题号（不依赖词边界，兼容下划线与前后字母），并清理首尾连接符。
   function stripTopicIds(raw) {
-    return String(raw == null ? '' : raw).replace(/\bT\d{2,}\b/g, '').replace(/\s{2,}/g, ' ').trim();
+    return String(raw == null ? '' : raw)
+      .replace(/T\d{2,}/g, '')
+      .replace(/([._/-])\1+/g, '$1')
+      .replace(/^[\s._/-]+|[\s._/-]+$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
   }
-  // 主战场脱敏视图：默认取仓库/专项短名，开启「隐藏姓名」时一律替换为「仓库 A / 专项 A」代号。
+  // 主战场脱敏视图：默认取仓库/专项短名，开启「隐藏姓名」时优先用后端 code（缺省回退「仓库 A / 专项 A」），并透传后端 count。
   function battlefieldRows(view) {
     const bf = view && view.metrics && view.metrics.battlefield;
     if (!bf || !Array.isArray(bf.rows) || !bf.rows.length || !has(view, 'battlefield')) return null;
@@ -140,12 +145,16 @@
       .filter(r => r && Number(r.share || 0) > 0)
       .slice(0, 6)
       .map((r, idx) => {
-        const code = String.fromCharCode(65 + (idx % 26));
+        const fallbackCode = `${unit} ${String.fromCharCode(65 + (idx % 26))}`;
+        const rawCode = typeof r.code === 'string' ? stripTopicIds(r.code) : '';
+        const alias = rawCode ? spaced(rawCode) : fallbackCode;
         const raw = stripTopicIds(String(r.name || '').split(/[\\/]/).filter(Boolean).pop() || '');
-        const label = hide || !raw ? `${unit} ${code}` : spaced(raw);
-        return {name: label, share: Number(r.share || 0), code, isAlias: hide || !raw};
+        const label = hide || !raw ? alias : spaced(raw);
+        return {name: label, share: Number(r.share || 0), code: alias, isAlias: hide || !raw};
       });
     if (!rows.length) return null;
+    const countNum = Number(bf.count);
+    const count = Number.isFinite(countNum) && countNum > 0 ? Math.round(countNum) : null;
     const hardest = bf.hardest && Number(bf.hardest.hours || 0) > 0
       ? {
           days: Math.max(1, Math.round(Number(bf.hardest.days || 1))),
@@ -153,7 +162,7 @@
           hours: Number(bf.hardest.hours || 0),
         }
       : null;
-    return {by, unit, hidden: hide, rows, hardest};
+    return {by, unit, hidden: hide, rows, count, hardest};
   }
 
   // 一行字估宽：按粗体中文字、大写拉丁字母与数字略留余量，避免长署名或三栏长值挨得太紧。
@@ -622,9 +631,10 @@
     };
   }
 
-  // 私章：shape 是 round、square 或 grid；有名字时圆章、方章里刻名字（最多 3 个字），否则刻 5×5 对称格子。
+  // 私章：shape 是 round、square 或 grid；未隐藏且有名字时刻名字（最多 3 个字），否则刻 5×5 对称格子。
   function seal(owner, x, y, size, color) {
-    const s = size, r = s / 2, cells = owner.seal.grid, name = Array.from(owner.name || '').slice(0, 3);
+    const s = size, r = s / 2, cells = owner.seal.grid;
+    const name = owner.hidden ? [] : Array.from(owner.name || '').slice(0, 3);
     const grid = (gx, gy, gs) => cells.map((row, i) => Array.from(row).map((bit, j) => bit === '1'
       ? `<rect x="${gx + j * gs / 5}" y="${gy + i * gs / 5}" width="${gs / 5}" height="${gs / 5}" fill="${color}"/>` : '').join('')).join('');
     let mark = owner.seal.shape === 'round'

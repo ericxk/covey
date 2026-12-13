@@ -28,8 +28,8 @@
     const nsHours = ns ? Number(ns.hours || 0) : 0;
     const useNonstop = Boolean(ns && nsHours >= (isDaily ? 6 : 12));
     const sp = k.activeSpan(view);
-    const parallelAvg = Number(m.parallel_avg || 0);
-    const busyHours = Number(m.busy_hours || 0);
+    const parallelAvg = k.has(view, 'parallel_avg') ? Number(m.parallel_avg || 0) : 0;
+    const busyHours = k.has(view, 'busy_hours') ? Number(m.busy_hours || 0) : 0;
     const nsRec = m.nonstop_record && Number(m.nonstop_record.hours || 0) > 0 ? m.nonstop_record : null;
 
     let fromMain = sp.from, fromSub = sp.fromSub;

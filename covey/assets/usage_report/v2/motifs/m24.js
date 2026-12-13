@@ -76,7 +76,9 @@
     if (bf && bf.rows.length) {
       const r0 = bf.rows[0], r1 = bf.rows[1];
       const top2Share = r0.share + (r1 ? r1.share : 0);
-      if (bf.rows.length === 1) {
+      const totalCount = bf.count;
+      const singleOnly = bf.rows.length === 1 && (!totalCount || totalCount === 1);
+      if (singleOnly) {
         headLine = hidden ? `全情投入 1 个${bf.unit}` : `主战场 · ${r0.name}`;
         subLine = `本期 ${k.pct(r0.share)} 工时集中投入 · 共 ${k.one(m.hours)} 小时`;
       } else {
@@ -84,8 +86,12 @@
           ? `头号战场占 ${k.pct(r0.share)}`
           : `主战场 ${r0.name}，占 ${k.pct(r0.share)}`;
         subLine = r1
-          ? `前两个${bf.unit}合计占 ${k.pct(top2Share)} · 共涉足 ${bf.rows.length} 个${bf.unit}`
-          : `本期共涉足 ${bf.rows.length} 个${bf.unit} · 累计 ${k.one(m.hours)} 小时`;
+          ? (totalCount
+            ? `前两个${bf.unit}合计占 ${k.pct(top2Share)} · 共涉足 ${totalCount} 个${bf.unit}`
+            : `前两个${bf.unit}合计占 ${k.pct(top2Share)} · 累计 ${k.one(m.hours)} 小时`)
+          : (totalCount
+            ? `本期共涉足 ${totalCount} 个${bf.unit} · 累计 ${k.one(m.hours)} 小时`
+            : `本期累计 ${k.one(m.hours)} 小时`);
       }
       footLeft = bf.hardest
         ? `最硬骨头：跨 ${bf.hardest.days} 天 · ${k.comma(bf.hardest.rounds)} 轮 · ${k.one(bf.hardest.hours)} 小时`

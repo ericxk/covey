@@ -19,8 +19,11 @@
     const hasNight = k.has(view, 'night_hours') && Number(m.night_hours || 0) > 0;
     const nightRatio = m.hours > 0 ? Number(m.night_hours || 0) / Number(m.hours || 1) : 0;
 
-    // 优先读 v2.2 睡后交付字段（sleep / sleeps），缺字段优雅退回 v2.1 凌晨 0–7 点 + 双峰值对比发现
-    const sleep = isDaily && m.sleep && Number(m.sleep.ai_hours || 0) >= 1 && Number(m.sleep.away_hours || 0) >= 3 && k.has(view, 'sleep')
+    // 优先读 v2.2 睡后交付字段（sleep / sleeps；校验时刻为非空字符串），缺字段优雅退回 v2.1 凌晨 0–7 点 + 双峰值对比发现
+    const sleep = isDaily && m.sleep && k.has(view, 'sleep')
+      && typeof m.sleep.from === 'string' && m.sleep.from.trim()
+      && typeof m.sleep.to === 'string' && m.sleep.to.trim()
+      && Number(m.sleep.ai_hours || 0) >= 1 && Number(m.sleep.away_hours || 0) >= 3
       ? m.sleep
       : null;
     const sleeps = !isDaily && Array.isArray(m.sleeps) && m.sleeps.length > 0 && k.has(view, 'sleep')
@@ -37,24 +40,39 @@
 
     if (sleep) {
       const mult = sleep.away_hours > 0 ? sleep.ai_hours / sleep.away_hours : 0;
-      headTitle = `${sleep.from} 下线后，${sleep.topics} 个话题连夜交活`;
+      const sleepTopics = Math.round(Number(sleep.topics || 0));
+      const sleepDone = Math.round(Number(sleep.done || 0));
+      headTitle = sleepTopics > 0
+        ? `${sleep.from} 下线后，${sleepTopics} 个话题连夜交活`
+        : `${sleep.from} 下线后，AI 连夜跑了 ${k.one(sleep.ai_hours)} 小时`;
       headSub = `你离开 ${k.one(sleep.away_hours)} 小时，AI 替你干了 ${k.one(sleep.ai_hours)} 小时（${k.one(mult)} 倍），到 ${sleep.to} 回来直接收稿。`;
       bigLabel = `睡后交付（${sleep.from}–${sleep.to}）`;
       bigVal = k.one(sleep.ai_hours);
-      bigSub = `交活 ${sleep.topics} 个话题 · 做完 ${k.comma(sleep.done)} 轮`;
-      dispatchLines.push(`你于 ${sleep.from} 发出当日最后一句，至 ${sleep.to} 回归期间，AI 累计完成 ${k.comma(sleep.done)} 轮。`);
+      bigSub = sleepTopics > 0 && sleepDone > 0
+        ? `交活 ${sleepTopics} 个话题 · 做完 ${k.comma(sleepDone)} 轮`
+        : (sleepDone > 0
+          ? `连夜做完 ${k.comma(sleepDone)} 轮`
+          : `离席 ${k.one(sleep.away_hours)} 小时 · 持续推进`);
+      dispatchLines.push(sleepDone > 0
+        ? `你于 ${sleep.from} 发出睡前最后一句，至 ${sleep.to} 回归期间，AI 累计完成 ${k.comma(sleepDone)} 轮。`
+        : `你于 ${sleep.from} 发出睡前最后一句，至 ${sleep.to} 回归期间，AI 连夜运行了 ${k.one(sleep.ai_hours)} 小时。`);
       dispatchLines.push(`全天共运行 ${k.one(m.hours)} 小时，${k.pad2(hotHr)} 点档最忙（${k.one(hotVal)} 小时）。`);
     } else if (sleeps && sleeps.length) {
       const sumAi = sleeps.reduce((a, s) => a + Number(s.ai_hours || 0), 0);
       const bestS = sleeps.reduce((b, s) => (Number(s.ai_hours || 0) > Number(b.ai_hours || 0) ? s : b), sleeps[0]);
-      const bestDate = bestS.date ? `${String(bestS.date).replace(/-/g, '.')} 晚` : '最猛一晚';
-      const bestWhen = bestS.from ? `${bestS.from} 下线后` : `${bestDate}睡后`;
-      const bestTail = bestS.topics
-        ? `${bestS.topics} 个话题连夜交稿`
-        : (bestS.done ? `连夜跑完 ${k.comma(bestS.done)} 轮` : '连夜持续推进');
-      const bestNote = bestS.topics
-        ? `交活 ${bestS.topics} 个话题`
-        : (bestS.done ? `做完 ${k.comma(bestS.done)} 轮` : '连夜交付');
+      const bestFrom = typeof bestS.from === 'string' && bestS.from.trim() ? bestS.from.trim() : '';
+      const bestDate = typeof bestS.date === 'string' && bestS.date.trim()
+        ? `${bestS.date.trim().replace(/^\d{4}-/, '').replace(/-/g, '.')} 晚`
+        : '最猛一晚';
+      const bestWhen = bestFrom ? `${bestFrom} 下线后` : `${bestDate}睡后`;
+      const bestTopics = Math.round(Number(bestS.topics || 0));
+      const bestDone = Math.round(Number(bestS.done || 0));
+      const bestTail = bestTopics > 0
+        ? `${bestTopics} 个话题连夜交稿`
+        : (bestDone > 0 ? `连夜跑完 ${k.comma(bestDone)} 轮` : '连夜持续推进');
+      const bestNote = bestTopics > 0
+        ? `交活 ${bestTopics} 个话题`
+        : (bestDone > 0 ? `做完 ${k.comma(bestDone)} 轮` : '连夜交付');
       headTitle = `${sleeps.length} 晚睡后交付，累计跑完 ${k.one(sumAi)} 小时`;
       headSub = `最猛一晚 ${bestWhen} AI 干了 ${k.one(bestS.ai_hours)} 小时，${bestTail}。`;
       bigLabel = `${sleeps.length} 晚睡后 AI 工时`;
@@ -144,7 +162,11 @@
     const barItems = isDaily
       ? hourly.slice(0, 7).map((v, hr) => ({lbl: k.pad2(hr), val: Number(v || 0), partial: false}))
       : (sleeps && sleeps.length
-        ? sleeps.slice(-7).map((s, i) => ({lbl: String(s.date || `D${i + 1}`).slice(5), val: Number(s.ai_hours || 0), partial: false}))
+        ? sleeps.slice(-7).map((s, i) => {
+            const ds = typeof s.date === 'string' ? s.date.trim() : '';
+            const lbl = ds.length >= 10 ? ds.slice(5) : (ds || `D${i + 1}`);
+            return {lbl, val: Number(s.ai_hours || 0), partial: false};
+          })
         : (view.series.days || []).map((d, i, arr) => ({lbl: d.weekday.replace(/^周/, ''), val: Number(d.night || 0), partial: Boolean(view.partial && i === arr.length - 1)})));
     const bMax = Math.max(...barItems.map(x => x.val), 0.001);
     const bPk = barItems.reduce((b, cur, i) => (cur.val > barItems[b].val ? i : b), 0);

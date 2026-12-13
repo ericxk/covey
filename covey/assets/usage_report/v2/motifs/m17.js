@@ -34,17 +34,18 @@
     let subRightK = '', subRightV = '', subRightNote = '';
 
     if (hasPassStreak) {
-      if (psCur >= 20) {
+      const showCurrent = (!isDaily || view.partial) && psCur >= 20;
+      if (showCurrent) {
         bannerLine = '本项目当前已连续安全跑通';
         counterNum = psCur;
       } else {
         bannerLine = isDaily ? '当日最长连续安全跑通' : `近 ${m.days} 天最长连续跑通`;
-        counterNum = psBest;
+        counterNum = psBest > 0 ? psBest : psCur;
       }
       counterUnit = '轮';
       subLeftK = '历史最高连跑纪录';
       subLeftV = `${k.comma(Math.max(psRec, counterNum))} 轮`;
-      subLeftNote = ps.record_at ? `截至 ${ps.record_at}` : '一次未停住纪录';
+      subLeftNote = ps.record_at ? `创于 ${ps.record_at}` : '一次未停住纪录';
       subRightK = '本期完成与停住';
       subRightV = k.has(view, 'pass_rate') && m.pass_rate != null ? k.pct(m.pass_rate) : `${k.comma(m.done)} 轮`;
       subRightNote = `完成 ${k.comma(m.done)} · 停住 ${k.comma(m.stopped)}`;

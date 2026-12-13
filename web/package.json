@@ -80,6 +80,7 @@
     "test:quick": "node --import ./scripts/alias.mjs --test scripts/quick-switch.test.mjs",
     "test:usage": "node --test scripts/usage.test.mjs",
     "test:usage-report": "node --import ./scripts/alias.mjs --test scripts/usage-report.test.mjs",
+    "test:usage-report-v22": "node --import ./scripts/alias.mjs --test scripts/usage-report-v22.test.mjs",
     "test:collab": "node --import ./scripts/alias.mjs --test scripts/collab.test.mjs",
     "test:webbuild": "node --import ./scripts/alias.mjs --test scripts/web-build.test.mjs",
     "test:memory": "node --import ./scripts/alias.mjs --test scripts/memory.test.mjs",

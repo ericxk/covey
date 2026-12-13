@@ -37,13 +37,13 @@ function makeBaseView(period = 'weekly_7d', overrides = {}) {
     cutoff: '12:35',
     status: 'live',
     owner: {
-      name: '胥可',
-      seed: 'SECRET99887766',
-      initials: 'XK',
+      name: '测试用户',
+      seed: 'DEMO_SEED_998877',
+      initials: 'TU',
       hidden: false,
-      seal: { grid: [1, 0, 1, 0, 1, 0, 1, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 0, 1, 0, 1], style: 'stamp' },
+      seal: { grid: ['10101', '01110', '11011', '01110', '10101'], shape: 'square' },
     },
-    draw: { motif: 'm01', variant: 0, series: 'poster', style: 'editorial' },
+    draw: { motif: 'm01', variant: 0, series: 'print', style: 'editorial' },
     hidden: [],
     no_interrupt: false,
     metrics: {
@@ -94,54 +94,86 @@ function makeV22View(period = 'weekly_7d', overrides = {}) {
   return makeBaseView(period, {
     ...overrides,
     metrics: {
-      busy_hours: isDaily ? 18.4 : 141.6,
-      parallel_avg: isDaily ? 10.1 : 5.8,
-      over10_hours: isDaily ? 3.2 : 29.5,
-      topics_active: isDaily ? 24 : 88,
+      busy_hours: isDaily ? 18.4 : 151.6,
+      parallel_avg: isDaily ? 7.7 : 5.5,
+      over10_hours: isDaily ? 3.2 : 19.2,
+      topics_active: isDaily ? 86 : 770,
       nonstop: isDaily
         ? { hours: 14.5, from: '08:12', to: '22:42', ongoing: false }
-        : { hours: 47.5, from: '12-08 02:14', to: '12-10 01:44', ongoing: false },
-      nonstop_record: { hours: 47.5, from: '12-08 02:14', to: '12-10 01:44' },
-      owner_inputs: isDaily ? 14 : 58,
-      minutes_per_input: isDaily ? 253 : 854,
-      rounds_per_input: isDaily ? 26.1 : 70.9,
-      sleep: { from: '00:30', to: '08:30', away_hours: 8.0, ai_hours: 21.6, done: 48, topics: 11 },
+        : { hours: 47.5, from: '12-11 10:50', to: '12-13 10:18', ongoing: false },
+      nonstop_record: { hours: 111.9, from: '11-25 10:08', to: '11-30 02:03' },
+      owner_inputs: isDaily ? 47 : 966,
+      minutes_per_input: isDaily ? 79.6 : 51.5,
+      rounds_per_input: isDaily ? 8.4 : 4.4,
+      sleep: { date: '2026-12-12', from: '02:14', to: '07:39', away_hours: 5.4, ai_hours: 36.1, done: 134, topics: 38 },
       sleeps: [
-        { date: '12-07', ai_hours: 21.4, done: 42 },
-        { date: '12-08', ai_hours: 28.6, done: 58 },
-        { date: '12-09', ai_hours: 34.2, done: 66 },
+        { date: '2026-12-07', from: '01:20', to: '08:10', away_hours: 6.8, ai_hours: 21.4, done: 42, topics: 14 },
+        { date: '2026-12-08', from: '01:50', to: '08:20', away_hours: 6.5, ai_hours: 28.6, done: 58, topics: 19 },
+        { date: '2026-12-12', from: '02:14', to: '07:39', away_hours: 5.4, ai_hours: 36.1, done: 134, topics: 38 },
       ],
-      pass_streak: { current: 124, best_in_period: 186, record: 218, record_at: '12-11' },
-      delegation: { lead_share: 0.72, leads: 4, dispatches: 128, topics: 54 },
-      deep_think_share: 0.64,
+      pass_streak: { current: 293, best_in_period: 663, record: 940, record_at: '12-08 17:25' },
+      delegation: { lead_share: 0.7783, leads: 7, dispatches: 193, topics: 150 },
+      deep_think_share: 0.9938,
       models_by_hours: [
-        { name: 'Gemini 4 Neon', share: 0.45 },
-        { name: 'Claude Opus 4.5', share: 0.36 },
-        { name: 'GPT-5.3 Codex', share: 0.14 },
-        { name: '其他模型', share: 0.05 },
+        { name: 'Opus', share: 0.4897 },
+        { name: 'Gemini 4 Neon', share: 0.4767 },
+        { name: 'GPT-6.3 Astra', share: 0.0285 },
+        { name: '其他模型', share: 0.0051 },
       ],
-      tokens: { input: 3820000000, cache_ratio: 0.912, output: 19400000 },
-      last_word_at: '00:18',
-      weekday_avg: 112.4,
-      weekend_avg: 128.6,
+      tokens: { input: 6982783138, cache_ratio: 0.9722, output: 35080720, untracked: 1 },
+      last_word_at: '02:14',
+      weekday_avg: 102.1,
+      weekend_avg: 91.0,
       battlefield: {
         by: 'repo',
         rows: [
-          { name: 'T1633 covey', share: 0.56 },
-          { name: 'EnvReplay', share: 0.24 },
-          { name: 'covey-internal', share: 0.13 },
-          { name: 'hexwire-gateway', share: 0.07 },
+          { name: 'T1633 repo-alpha', code: '仓库 A', share: 0.6202 },
+          { name: 'repo-beta_T2243', code: '仓库 B', share: 0.1361 },
+          { name: 'T2244gamma', code: '仓库 C', share: 0.0458 },
         ],
-        hardest: { days: 6, rounds: 148, hours: 68.4 },
+        unassigned: 0.0493,
+        count: 16,
+        hardest: { days: 5, rounds: 116, hours: 14.2 },
       },
-      reply: { median_s: 38, p25_s: 16, p75_s: 92, within5_share: 0.91, fastest_s: 6 },
-      agree: { picked: 42, counted: 49 },
-      answered_by: { owner: 49, butler: 6, lead: 12, auto: 0 },
-      hands: { commands: 4820, failed: 312, edits: 1640, files: 418, subagents: 286 },
+      reply: { count: 37, median_s: 149.8, p25_s: 102.5, p75_s: 518.2, within5_share: 0.7027, fastest_s: 11.3 },
+      agree: { picked: 32, counted: 44 },
+      answered_by: { owner: 37, butler: 0, lead: 0, auto: 0 },
+      hands: { commands: 4820, failed: 312, edits: 1640, files: 418, subagents: 286, untracked: 0 },
       fiercest: { commands: 142, subagents: 14, tokens: 62000000 },
       ...overrides.metrics,
     },
   });
+}
+
+// 2D 凸多边形与轴对齐矩形分离轴相交判断（用于 m15 机械表盘指针防压字硬校验）
+function polyIntersectsRect(poly, rect) {
+  const rectPts = [
+    [rect.x0, rect.y0],
+    [rect.x1, rect.y0],
+    [rect.x1, rect.y1],
+    [rect.x0, rect.y1],
+  ];
+  const axes = [[1, 0], [0, 1]];
+  for (let i = 0; i < poly.length; i += 1) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    if (dx !== 0 || dy !== 0) axes.push([-dy, dx]);
+  }
+  const project = (pts, ax) => {
+    let min = Infinity, max = -Infinity;
+    for (const p of pts) {
+      const v = p[0] * ax[0] + p[1] * ax[1];
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    return [min, max];
+  };
+  for (const ax of axes) {
+    const [a0, a1] = project(poly, ax);
+    const [b0, b1] = project(rectPts, ax);
+    if (a1 < b0 || b1 < a0) return false;
+  }
+  return true;
 }
 
 test('双目录 v2 资产逐字节一致', () => {
@@ -155,7 +187,7 @@ test('双目录 v2 资产逐字节一致', () => {
   }
 });
 
-test('共用工具：0-24 点全覆盖、numUnit 同基线 tspan 与短语平衡防孤字', () => {
+test('共用工具：0-24 点全覆盖、numUnit 同基线 tspan、短语平衡防孤字与话题号清洗', () => {
   const k = globalThis.CoveyReport.kit;
   const hourly = Array.from({ length: 24 }, (_, h) => (h === 23 ? 4.8 : 0));
   const daily23 = makeBaseView('daily', {
@@ -199,6 +231,17 @@ test('共用工具：0-24 点全覆盖、numUnit 同基线 tspan 与短语平衡
   const oneLine = k.wrap('这是一句很长很长用来验证单行省略号截断行为的句子', 16, 120, 1);
   assert.equal(oneLine.length, 1);
   assert.ok(oneLine[0].endsWith('…'));
+
+  // stripTopicIds：不依赖词边界，滤净下划线/前后字母相连话题号并收尾连接符
+  assert.equal(k.stripTopicIds('repo_T2243'), 'repo');
+  assert.equal(k.stripTopicIds('T2243_repo'), 'repo');
+  assert.equal(k.stripTopicIds('T2243abc'), 'abc');
+  assert.equal(k.stripTopicIds('my-T2243-repo'), 'my-repo');
+  assert.equal(k.stripTopicIds('T2243'), '');
+
+  // 私章严查 owner.hidden，即使未清空 name 也不刻人名字符
+  const hiddenSeal = k.seal({ name: '测试用户', hidden: true, seal: { grid: ['10101', '01110', '11011', '01110', '10101'], shape: 'square' } }, 10, 10, 36, '#111');
+  assert.ok(!hiddenSeal.includes('测') && hiddenSeal.includes('<rect'), 'owner.hidden=true 时私章仍刻出人名');
 });
 
 test('旧模板 5 处单点硬伤回归锁定（m12/m32/m14/m27/m02）', () => {
@@ -212,7 +255,7 @@ test('旧模板 5 处单点硬伤回归锁定（m12/m32/m14/m27/m02）', () => {
   assert.ok(m32Svg.includes('y="86"'), 'm32 顶带安全文字行缺失');
   assert.ok(m32Svg.includes('本周最忙日'), 'm32 周报未切到最忙日');
 
-  // m14：夜间占比条按真实比例绘制（50% 占比时长度严格为满槽一半，而非放大至满格）
+  // m14：夜间占比条按真实比例绘制（50% 占比时长度严格为满槽一半）
   const m14View = makeBaseView('daily', {
     root: { draw: { motif: 'm14', variant: 0 } },
     metrics: { hours: 100.0, night_hours: 50.0 },
@@ -237,14 +280,141 @@ test('旧模板 5 处单点硬伤回归锁定（m12/m32/m14/m27/m02）', () => {
   assert.ok(ys.slice(0, 20).every((y) => Math.abs(y - ys[0]) < 1), `m27 零值时段仍存在假波动：${ys.slice(0, 10)}`);
   assert.ok(ys[ys.length - 1] < ys[0] - 80, 'm27 未在 23 点真实跃升');
 
-  // m02：匿名模式下绝不泄漏 owner.seed
+  // m02：匿名模式下绝不泄漏 owner.seed 与姓名
   const anonM02 = buildEffectiveV2View(makeV22View('weekly_7d'), {
     draw: { motif: 'm02', variant: 0, series: 'print', style: 'receipt' },
     hideName: true,
   });
   const m02Svg = renderV2Motif(anonM02);
-  assert.ok(!m02Svg.includes('SECRET99'), 'm02 匿名模式泄漏了 owner.seed');
-  assert.ok(!m02Svg.includes('胥可'), 'm02 匿名模式残留了姓名');
+  assert.ok(!m02Svg.includes('DEMO_SEED'), 'm02 匿名模式泄漏了 owner.seed');
+  assert.ok(!m02Svg.includes('测试用户'), 'm02 匿名模式残留了姓名');
+});
+
+test('m15 机械并发峰值表：多档峰值（3/5/10/12/19/20/100）指针与全部盘面文字零相交且留量程余量', () => {
+  const k = globalThis.CoveyReport.kit;
+  for (const peak of [3, 5, 10, 12, 19, 20, 100]) {
+    const view = makeV22View('weekly_7d', {
+      root: { draw: { motif: 'm15', variant: 0 } },
+      metrics: { peak },
+    });
+    const svg = renderV2Motif(view);
+    const needleMatch = svg.match(/<polygon data-needle="m15" points="([^"]+)"/);
+    assert.ok(needleMatch, `峰值 ${peak} 缺少 m15 指针多边形`);
+    const poly = needleMatch[1].trim().split(/\s+/).map((pt) => pt.split(',').map(Number));
+
+    // 解析表盘区域内（y: 160..580）全部 <text> 元素外框并做分离轴相交校验
+    const textRe = /<text x="([0-9.-]+)" y="([0-9.-]+)"[^>]*font-size="([0-9.]+)"[^>]*text-anchor="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g;
+    let maxTick = 0;
+    for (const m of svg.matchAll(textRe)) {
+      const tx = Number(m[1]), ty = Number(m[2]), fs = Number(m[3]), anchor = m[4];
+      if (ty < 160 || ty > 580) continue;
+      const plain = m[5].replace(/<[^>]+>/g, '');
+      if (/^\d+$/.test(plain.trim())) maxTick = Math.max(maxTick, Number(plain.trim()));
+      const tw = k.measure(plain, fs);
+      const x0 = anchor === 'middle' ? tx - tw / 2 : (anchor === 'end' ? tx - tw : tx);
+      const rect = { x0, x1: x0 + tw, y0: ty - fs * 0.85, y1: ty + fs * 0.18 };
+      assert.ok(
+        !polyIntersectsRect(poly, rect),
+        `m15 峰值 ${peak} 时指针压到文字「${plain}」`,
+      );
+    }
+    assert.ok(peak <= maxTick * 0.9 + 1e-6, `m15 峰值 ${peak} 未在量程 ${maxTick} 上留足 10% 余量`);
+  }
+});
+
+test('m24 护照主战场：透传后端 count、优先用后端 code、匿名换代号且永不印话题号', () => {
+  const v22 = makeV22View('weekly_7d');
+  const normal = buildEffectiveV2View(v22, {
+    draw: { motif: 'm24', variant: 0, series: 'objects', style: 'passport' },
+    hideName: false,
+  });
+  const normalSvg = renderV2Motif(normal);
+  assert.ok(normalSvg.includes('repo-alpha') && normalSvg.includes('repo-beta') && normalSvg.includes('gamma'), 'm24 未显示清洗后仓库短名');
+  assert.ok(normalSvg.includes('共涉足 16 个仓库'), 'm24 未按后端 count 展示真实仓库总数');
+  for (const tid of ['T1633', 'T2243', 'T2244']) {
+    assert.ok(!normalSvg.includes(tid), `m24 默认模式泄漏了话题号 ${tid}`);
+  }
+
+  // 无 count 时不瞎编个数
+  const noCount = makeV22View('weekly_7d', {
+    root: { draw: { motif: 'm24', variant: 0 } },
+    metrics: {
+      battlefield: {
+        by: 'repo',
+        rows: [
+          { name: 'repo-alpha', code: '代号甲', share: 0.62 },
+          { name: 'repo-beta', code: '代号乙', share: 0.28 },
+        ],
+      },
+    },
+  });
+  const noCountSvg = renderV2Motif(noCount);
+  assert.ok(!noCountSvg.includes('共涉足'), '缺 count 时不应按 rows.length 虚报仓库数');
+
+  // 隐藏姓名：优先使用后端给的 code，绝不泄漏真实仓库名和姓名
+  const hidden = buildEffectiveV2View(noCount, {
+    draw: { motif: 'm24', variant: 0, series: 'objects', style: 'passport' },
+    hideName: true,
+  });
+  const hiddenSvg = renderV2Motif(hidden);
+  assert.ok(hiddenSvg.includes('代号甲') && hiddenSvg.includes('代号乙'), 'm24 未优先使用后端 code');
+  for (const secret of ['repo-alpha', 'repo-beta', '测试用户']) {
+    assert.ok(!hiddenSvg.includes(secret), `m24 隐藏姓名仍泄漏敏感词：${secret}`);
+  }
+});
+
+test('v2.2 语义细节回归（m02/m23/m19/m16/m03/m17）', () => {
+  // #6 m02：有亲口输入但凌晨工时隐藏时，明细绝不重复印两行轮次
+  const m02View = makeV22View('daily', {
+    root: { draw: { motif: 'm02', variant: 0 }, hidden: ['night_hours'] },
+    metrics: { night_hours: 0 },
+  });
+  const m02Svg = renderV2Motif(m02View);
+  assert.equal((m02Svg.match(/365 轮/g) || []).length, 1, 'm02 重复打印了完成轮次行');
+
+  // #7 m23：tokens 或 models_by_hours 被 hidden 时走退路
+  const m23HideTok = renderV2Motif(makeV22View('weekly_7d', {
+    root: { draw: { motif: 'm23', variant: 0 }, hidden: ['tokens'] },
+  }));
+  assert.ok(m23HideTok.includes('COVEY 针式工时流水单') && !m23HideTok.includes('亿'), 'm23 未遵守 tokens hidden');
+  const m23HideModels = renderV2Motif(makeV22View('weekly_7d', {
+    root: { draw: { motif: 'm23', variant: 0 }, hidden: ['models_by_hours'] },
+  }));
+  assert.ok(m23HideModels.includes('工具结构') && !m23HideModels.includes('GPT-6.3 Astra'), 'm23 未遵守 models_by_hours hidden');
+
+  // #8 m19：0 话题/0 轮次换句式、非字符串时刻安全退回、写“睡前最后一句”、sleeps 日期正常截出 MM-DD
+  const m19Zero = renderV2Motif(makeV22View('daily', {
+    root: { draw: { motif: 'm19', variant: 0 } },
+    metrics: { sleep: { date: '2026-12-12', from: '02:14', to: '07:39', away_hours: 5.4, ai_hours: 4.2, done: 0, topics: 0 } },
+  }));
+  assert.ok(!m19Zero.includes('0 个话题') && !m19Zero.includes('做完 0 轮') && m19Zero.includes('睡前最后一句'));
+  const m19BadFrom = renderV2Motif(makeV22View('daily', {
+    root: { draw: { motif: 'm19', variant: 0 } },
+    metrics: { sleep: { from: null, to: 123, away_hours: 5.4, ai_hours: 4.2, done: 10, topics: 2 } },
+  }));
+  assert.ok(!m19BadFrom.includes('undefined') && m19BadFrom.includes('凌晨 0–7 点'));
+  const m19Week = renderV2Motif(makeV22View('weekly_7d', { root: { draw: { motif: 'm19', variant: 0 } } }));
+  assert.ok(m19Week.includes('12-07') && m19Week.includes('12-12'), 'm19 周报 sleeps YYYY-MM-DD 日期标签丢失');
+
+  // #9 m16：检查 fiercest hidden，可见时带 Token 单位
+  const m16Shown = renderV2Motif(makeV22View('weekly_7d', { root: { draw: { motif: 'm16', variant: 0 } } }));
+  assert.ok(m16Shown.includes('最猛单轮施工') && m16Shown.includes('Token'), 'm16 最猛单轮未带 Token 单位');
+  const m16Hidden = renderV2Motif(makeV22View('weekly_7d', { root: { draw: { motif: 'm16', variant: 0 }, hidden: ['fiercest'] } }));
+  assert.ok(!m16Hidden.includes('最猛单轮施工'), 'm16 未遵守 fiercest hidden');
+
+  // #10 m03：检查 busy_hours hidden
+  const m03Hidden = renderV2Motif(makeV22View('daily', {
+    root: { draw: { motif: 'm03', variant: 0 }, hidden: ['busy_hours'] },
+    metrics: { busy_hours: 2.3 },
+  }));
+  assert.ok(!m03Hidden.includes('钟表在途'), 'm03 未遵守 busy_hours hidden');
+
+  // #11 m17：纪录日期写“创于”，已收版日报用当日最长而非实时 current
+  const m17Closed = renderV2Motif(makeV22View('daily', {
+    root: { draw: { motif: 'm17', variant: 0 }, partial: false, cutoff: '' },
+  }));
+  assert.ok(m17Closed.includes('创于 12-08 17:25'), 'm17 纪录时间未写“创于”');
+  assert.ok(m17Closed.includes('当日最长连续安全跑通'), 'm17 收版日报误用实时 current');
 });
 
 test('10 款标杆实物海报：v2.2 富数据与纯 v2.1 退回双态稳定，无 NaN/undefined', () => {
@@ -260,27 +430,6 @@ test('10 款标杆实物海报：v2.2 富数据与纯 v2.1 退回双态稳定，
       assert.ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), `${name}/${id} 未返回合法 SVG`);
       assert.ok(!/\bNaN\b|\bundefined\b/.test(svg), `${name}/${id} 出现 NaN 或 undefined`);
     }
-  }
-});
-
-test('m24 护照主战场隐私红线：默认显示仓库短名、隐藏姓名换代号、永不印话题号', () => {
-  const v22 = makeV22View('weekly_7d');
-  const normal = buildEffectiveV2View(v22, {
-    draw: { motif: 'm24', variant: 0, series: 'object', style: 'passport' },
-    hideName: false,
-  });
-  const normalSvg = renderV2Motif(normal);
-  assert.ok(normalSvg.includes('covey') && normalSvg.includes('EnvReplay'), 'm24 默认模式未显示仓库短名');
-  assert.ok(!normalSvg.includes('T1633'), 'm24 泄漏了话题号 T1633');
-
-  const hidden = buildEffectiveV2View(v22, {
-    draw: { motif: 'm24', variant: 0, series: 'object', style: 'passport' },
-    hideName: true,
-  });
-  const hiddenSvg = renderV2Motif(hidden);
-  assert.ok(hiddenSvg.includes('仓库 A') && hiddenSvg.includes('仓库 B'), 'm24 隐藏姓名未替换成代号');
-  for (const secret of ['covey', 'EnvReplay', 'covey-internal', 'hexwire-gateway', 'T1633', '胥可']) {
-    assert.ok(!hiddenSvg.includes(secret), `m24 隐藏姓名仍泄漏敏感词：${secret}`);
   }
 });
 

@@ -14,9 +14,9 @@
     const bx = 38, by = 28, bw = 524, bh = 764;
     const lx = bx + 32, rx = bx + bw - 32, span = rx - lx;
 
-    // 优先读取 v2.2 hands（命令数 >= 50 且未隐藏），缺字段优雅退回 v2.1 工程交付验收单
-    const hands = m.hands && Number(m.hands.commands || 0) >= 50 && k.has(view, 'hands') ? m.hands : null;
-    const fiercest = !isDaily && m.fiercest && Number(m.fiercest.commands || 0) >= 200 ? m.fiercest : null;
+    // 优先读取 v2.2 hands / fiercest（先查 hidden，门槛统一交给后端），缺字段优雅退回 v2.1 工程交付验收单
+    const hands = m.hands && k.has(view, 'hands') && Number(m.hands.commands || 0) > 0 ? m.hands : null;
+    const fiercest = m.fiercest && k.has(view, 'fiercest') && Number(m.fiercest.commands || 0) > 0 ? m.fiercest : null;
 
     let heroLabel = '';
     let heroNum = '';
@@ -68,11 +68,16 @@
         });
       }
       if (fiercest) {
+        const fSubs = Number(fiercest.subagents || 0);
+        const fToks = Number(fiercest.tokens || 0);
+        const fParts = [];
+        if (fSubs > 0) fParts.push(`${fSubs} 帮手`);
+        if (fToks > 0) fParts.push(`${k.fmtTokens(fToks)} Token`);
         rows.push({
           no: '04',
           name: '最猛单轮施工',
           qty: `${k.comma(fiercest.commands)} 条命令`,
-          note: `${fiercest.subagents ? `${fiercest.subagents} 帮手` : ''}${fiercest.tokens ? ` · ${k.fmtTokens(fiercest.tokens)}` : ''}`.replace(/^ · /, '') || '单轮纪录',
+          note: fParts.join(' · ') || '单轮纪录',
         });
       } else {
         rows.push({
@@ -182,10 +187,10 @@
     const tblY = by + 324;
     out.push(
       `<rect x="${lx}" y="${tblY}" width="${span}" height="34" fill="${c.band}"/>`,
-      k.text('序号', lx + 14, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
-      k.text('施工工序', lx + 64, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
-      k.text('实测工程量', lx + 230, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
-      k.text('核验备注', rx - 14, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink, anchor: 'end'}),
+      k.text('序号', lx + 12, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
+      k.text('施工工序', lx + 54, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
+      k.text('实测工程量', lx + 192, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink}),
+      k.text('核验备注', rx - 12, tblY + 23, {size: 13.5, weight: 700, fill: c.band_ink, anchor: 'end'}),
     );
     const rowH = 56;
     rows.forEach((r, idx) => {
@@ -195,10 +200,10 @@
       }
       out.push(
         `<line x1="${lx}" y1="${ry + rowH}" x2="${rx}" y2="${ry + rowH}" stroke="${c.subRule}" stroke-width="1.2"/>`,
-        k.text(r.no, lx + 14, ry + 35, {size: 15, weight: 800, fill: c.muted, mono: true}),
-        k.text(r.name, lx + 64, ry + 35, {size: 16, weight: 700, fill: c.ink, width: 158}),
-        k.text(r.qty, lx + 230, ry + 35, {size: 19, weight: 900, fill: idx === 0 ? c.band : c.ink, width: 120, num: true}),
-        k.text(r.note, rx - 14, ry + 35, {size: 14, weight: 600, fill: c.muted, anchor: 'end', width: 128, num: true}),
+        k.text(r.no, lx + 12, ry + 35, {size: 15, weight: 800, fill: c.muted, mono: true}),
+        k.text(r.name, lx + 54, ry + 35, {size: 16, weight: 700, fill: c.ink, width: 132}),
+        k.text(r.qty, lx + 192, ry + 35, {size: 18.5, weight: 900, fill: idx === 0 ? c.band : c.ink, width: 102, num: true}),
+        k.text(r.note, rx - 12, ry + 35, {size: 13.5, minSize: 10.5, weight: 600, fill: c.muted, anchor: 'end', width: 150, num: true}),
       );
     });
     const tblEnd = tblY + 34 + rows.length * rowH;
