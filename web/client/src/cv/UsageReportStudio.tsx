@@ -39,6 +39,7 @@ import rawCopyBank from './usage-report/v2/copy_bank.json';
 import { MAX_SIGNATURE_LEN, sanitizeSignature } from './usageReportStyle';
 import {
   DM_BUSY_TEXT,
+  DM_NO_STORE_TEXT,
   DM_PENDING_KEY,
   DM_UNCONFIRMED_TEXT,
   DM_UNSAVED_TEXT,
@@ -51,7 +52,7 @@ import {
   followDmPending,
   forgetDmPending,
   formatUsageReportDmOutcome,
-  holdDmSend,
+  holdDmPicture,
   markDmUnconfirmed,
   posterDigest,
   sendUncertain,
@@ -640,17 +641,31 @@ export const UsageReportStudio: React.FC = () => {
     setNotice(null);
     const opId: string = newOpId();
     let release: () => void = () => undefined;
+    // 浏览器没有 navigator.locks：别的页只能从 localStorage 认出这一单，存不下就不发
+    let needStore = false;
     let posted = false;
     try {
       if (prior) await forgetDmPending(site, who, prior.opId);
       if (scoped) {
-        // 先拿这一单的发送锁、再认领这张图：从认领到有结果一直拿着，别的页据此知道这页还在提交（POST 慢、查无此单时不替它收尾）；
-        // 几个页同时点时只让一页上传、发出（上传完还要核对一次）
-        release = await holdDmSend(opId);
+        // 先拿这张图的发送锁、再认领：从认领到有结果一直拿着。别的页抢不到就不发（这页存没存下记录都一样），
+        // 跟着等的页也据此知道这页还在提交（POST 慢、查无此单时不替它收尾）
+        const hold = await holdDmPicture({ site, who, digest });
+        if (!hold.ok) {
+          if (mountedRef.current) reportOutcome('warn', DM_BUSY_TEXT, fromLightbox, digest);
+          return;
+        }
+        release = hold.release;
+        needStore = !hold.locked;
         const claim = await claimDmPending({ site, who, digest, opId, owner: DM_OWNER, at: Date.now() });
         reloadDmPending();
         if (!claim.ok) {
           if (mountedRef.current) reportOutcome('warn', DM_BUSY_TEXT, fromLightbox, digest);
+          return;
+        }
+        if (!claim.stored && needStore) {
+          await forgetDmPending(site, who, opId);
+          reloadDmPending();
+          if (mountedRef.current) reportOutcome('err', DM_NO_STORE_TEXT, fromLightbox, digest);
           return;
         }
         if (!claim.stored) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
@@ -681,7 +696,13 @@ export const UsageReportStudio: React.FC = () => {
           reloadDmPending();
           return;
         }
-        // 发件请求存不进 localStorage：这一页照样锁着，但刷新、别的页认不出这单已经发出
+        // 发件请求存不进 localStorage：没有锁时别的页认不出这单已经发出，不发；有锁时照发，但刷新后认不出来
+        if (!confirmed.stored && needStore) {
+          await forgetDmPending(site, who, opId);
+          reloadDmPending();
+          if (mountedRef.current) reportOutcome('err', DM_NO_STORE_TEXT, fromLightbox, digest);
+          return;
+        }
         if (!confirmed.stored && mountedRef.current) reportOutcome('warn', DM_UNSAVED_TEXT, fromLightbox, digest);
       }
       posted = true;

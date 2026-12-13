@@ -475,7 +475,7 @@ const TopicHead: React.FC<{
                   <span>托管设置</span>
                   <span className="tm-item-sub">{topicAutonomy.view.sourceLabel}</span>
                 </span>
-                <span className="tm-item-val short">{topicAutonomy.view.chipLabel}</span>
+                <span className="tm-item-val short">{topicAutonomy.chipLabel}</span>
               </button>
             ) : null}
             {noteSupported ? (

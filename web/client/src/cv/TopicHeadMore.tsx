@@ -127,7 +127,7 @@ export const TopicHeadMore: React.FC<{
       >
         <ScopeAutonomyIcon tone={topicAutonomy.view.tone} className="sp-more-ic" />
         <span className="sp-more-tx">托管设置</span>
-        <span className="sp-more-cnt short">{topicAutonomy.view.chipLabel}</span>
+        <span className="sp-more-cnt short">{topicAutonomy.chipLabel}</span>
       </button>,
     );
   }

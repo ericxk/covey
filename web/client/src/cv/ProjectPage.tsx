@@ -397,7 +397,7 @@ const ProjectSheet: React.FC<{
               <SheetRow
                 icon={<ScopeAutonomyIcon tone={projAutonomy.view.tone} />}
                 label="托管设置"
-                note={projAutonomy.view.chipLabel}
+                note={projAutonomy.chipLabel}
                 onClick={() => setAutonomyView(true)}
                 testid="project-sheet-autonomy"
               />
@@ -708,7 +708,7 @@ const ProjectPage: React.FC = () => {
             <>
               <span className="m-conv-sub-sep">·</span>
               <span className={`aut-m-sub-tag tone-${projAutonomy.view.tone}`} data-testid="mobile-project-autonomy-tag">
-                {projAutonomy.view.chipLabel}
+                {projAutonomy.chipLabel}
               </span>
             </>
           ) : null}

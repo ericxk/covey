@@ -240,17 +240,19 @@ test('多标签页合并：本页收掉的不复活、同一条新的为准（�
           if (o.phase === 'failed' && (mine.dismissed || theirs.dismissed)) assert.equal(o.dismissed, true, '删掉记号粘住');
         }
       }
-      // 同一槽位的不同操作按发起时间分先后：库里只有别的页才有、发起比本页这条晚的在，本页这条就不写回；反过来库里那条拿掉
+      // 同一槽位的不同操作按发起时间分先后：库里只有别的页才有、发起比本页这个槽位每一条都晚的在，本页这个槽位的都不写回；
+      // 不比本页最新那条晚的拿掉
       const slot = (o) => C.overwriteSlot(o);
       const theirsOnly = remote.filter((r) => !localIds.has(r.opId) && !removed.has(r.opId));
-      const beaten = (o) => Boolean(slot(o)) && theirsOnly.some((r) => slot(r) === slot(o) && r.createdAt > o.createdAt);
+      const newestMine = (s) => Math.max(...local.filter((o) => slot(o) === s).map((o) => o.createdAt));
+      const theirsWin = (s) => theirsOnly.some((r) => slot(r) === s && r.createdAt > newestMine(s));
       for (const o of local) {
-        if (beaten(o)) assert.ok(!out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 被别的页后发起的同槽位操作换掉了`);
+        if (slot(o) && theirsWin(slot(o))) assert.ok(!out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 被别的页后发起的同槽位操作换掉了`);
         else if (out.length < cap) assert.ok(out.some((x) => x.opId === o.opId), `本页的 ${o.opId} 要写进去`);
       }
       for (const r of theirsOnly) {
-        if (slot(r) && local.some((o) => slot(o) === slot(r) && r.createdAt <= o.createdAt)) {
-          assert.ok(!out.some((x) => x.opId === r.opId), `库里的 ${r.opId} 发起不比本页同槽位的晚，拿掉`);
+        if (slot(r) && local.some((o) => slot(o) === slot(r)) && r.createdAt <= newestMine(slot(r))) {
+          assert.ok(!out.some((x) => x.opId === r.opId), `库里的 ${r.opId} 发起不比本页同槽位最新的晚，拿掉`);
         }
       }
       const byId = (list) => [...list].sort((x, y) => x.opId.localeCompare(y.opId));
@@ -273,6 +275,16 @@ test('同一槽位的不同操作按发起时间分新旧：旧单晚到的回�
   assert.deepEqual(C.mergeStoredOps([neo], [old], none, 10), C.mergeStoredOps(C.mergeStoredOps([neo], [old], none, 10), [old], none, 10), '再并一次不变');
   const other = op('other', 500, 500, 'standard');
   assert.deepEqual(C.mergeStoredOps([{ ...other, topicKey: 't2' }], [old], none, 10).map((o) => o.opId).sort(), ['old', 'other'], '别的目标不受影响');
+  // 本页同一槽位有一新一旧两条，库里另一页那条发起在两者之间：比本页最新那条早，拿掉；本页两条互不拿掉。
+  // 结果跟本页两条的先后无关，并完再并一次也一样
+  const mid = op('mid', 1500, 1500, 'standard');
+  for (const local of [[neo, old], [old, neo]]) {
+    const out = C.mergeStoredOps([mid], local, none, 10);
+    assert.deepEqual(out.map((o) => o.opId).sort(), ['new', 'old'], `本页按 ${local.map((o) => o.opId).join('、')} 的先后`);
+    assert.deepEqual(C.mergeStoredOps(out, local, none, 10).map((o) => o.opId).sort(), ['new', 'old']);
+  }
+  const later = op('later', 3000, 3000, 'standard');
+  assert.deepEqual(C.mergeStoredOps([later], [neo, old], none, 10).map((o) => o.opId), ['later'], '库里那条比本页每一条都晚：本页这个槽位的都不写回');
 });
 
 test('两条改同一话题标题的操作都还在这页等回执（另一个标签页存进库里、刷新时读回来的）：存回去两条都在（以前后一条把前一条挤掉，再刷新就没了）', async () => {

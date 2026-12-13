@@ -18,7 +18,7 @@ import { overlayFresh } from '@client/src/data/opCore';
 import { TopicBadge } from '../RoleAvatar';
 import { AWAITING_CONFIRM_WORD, opWords, plainReceipt } from '../opWords';
 import { sendOp, type OpResult } from '../sendOp';
-import { savingLine, scopeWord, useScopeSaving, type ScopeSaving } from '../AutonomyScopeControl';
+import { savingInStore, savingLine, scopeWord, useScopeSaving, type ScopeSaving } from '../AutonomyScopeControl';
 import { LEVEL_LABEL, describeLevelAllowedTypes, type AutonomyV2State } from '../autonomy';
 import {
   EXPLICIT_OVERRIDE_MODES,
@@ -473,6 +473,12 @@ export const AutonomyScopePanel: React.FC<{
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
+    const other: ScopeSaving | null = await savingInStore(req.kind, req.id);
+    if (other) {
+      setBusyKey('');
+      setFeedback({ tone: 'warn', text: `${req.label}${savingLine(other.mode)}` });
+      return;
+    }
     const existingBridge = settledBridge.get(tag);
     const prevMode: AutonomyOverrideMode | undefined = existingBridge && existingBridge.baseRaw === v2.raw.overrides
       ? existingBridge.prevMode

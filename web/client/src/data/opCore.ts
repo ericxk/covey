@@ -151,8 +151,8 @@ export function overwriteSlot(op: Pick<PendingOp, 'intent' | 'topicKey' | 'proje
  * - 本页明确收掉、删掉、换掉的（removed）不从库里复活；
  * - 同一条按 updatedAt 新的为准，一样新时本页的为准；删掉记号粘住：另一个标签页晚一步把同一条重查成 failed 时，
  *   不把这边的删掉覆盖回去；
- * - 同一槽位的不同操作按发起时间（createdAt）分先后，后发起的换掉先发起的：本页的一条占了某个槽位，库里只有别的标签页
- *   才有的、发起不比它晚的同槽位操作拿掉；库里别的标签页后发起的同槽位操作在，本页这条就不再写回。不按 updatedAt 比：
+ * - 同一槽位的不同操作按发起时间（createdAt）分先后，后发起的换掉先发起的：库里只有别的标签页才有的同槽位操作，
+ *   发起比本页这个槽位的每一条都晚的留下，本页这个槽位的都不再写回；不比本页最新那条晚的拿掉。不按 updatedAt 比：
  *   旧单晚到的回执、超时也会刷新 updatedAt，按它比会让旧单反把新单顶掉。本页自己的几条互不拿掉
  *   （以前按本页的先后互相拿掉，刷新后本页还在等回执的那条就没了）；
  * - 最多留最后 cap 条。
@@ -175,14 +175,22 @@ export function mergeStoredOps(
     const dismissed: boolean = winner.phase === 'failed' && (lop.dismissed === true || existing?.dismissed === true);
     merged.set(lop.opId, dismissed && !winner.dismissed ? { ...winner, dismissed: true } : winner);
   }
+  // 按槽位整体比，不一对一对边比边删：那样结果跟本页几条的先后有关，并完再并一次也可能不一样
+  const newestMine = new Map<string, number>();
   for (const lop of local) {
     const slot: string = overwriteSlot(lop);
-    if (!slot) continue;
-    for (const [id, other] of merged.entries()) {
-      if (mine.has(id) || overwriteSlot(other) !== slot) continue;
-      if (other.createdAt <= lop.createdAt) merged.delete(id);
-      else merged.delete(lop.opId);
-    }
+    if (slot) newestMine.set(slot, Math.max(newestMine.get(slot) ?? -Infinity, lop.createdAt));
   }
+  const theirsWin = new Set<string>();
+  const drop: string[] = [];
+  for (const [id, other] of merged.entries()) {
+    const slot: string = mine.has(id) ? '' : overwriteSlot(other);
+    const top: number | undefined = slot ? newestMine.get(slot) : undefined;
+    if (top === undefined) continue;
+    if (other.createdAt > top) theirsWin.add(slot);
+    else drop.push(id);
+  }
+  for (const lop of local) if (theirsWin.has(overwriteSlot(lop))) drop.push(lop.opId);
+  for (const id of drop) merged.delete(id);
   return [...merged.values()].slice(-cap);
 }

@@ -558,7 +558,9 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
     } catch (e) {
       err = e;
     }
-    // 查到、查不到都先核对还是不是原来那条
+    // 托管档位：这页可能漏收了别的页的广播（同一目标已经换成后发的一档，或别的页已经有了结论），查到、查不到都先从
+    // IndexedDB 补一次再核对。库里记着这条被换掉了的，这里补读时就收掉了，不再照它晚到的回执办（办好、拒收、查无此单都一样）
+    if (isSharedOp(op)) await pendingOps.pullShared();
     if (!stillCurrent(op)) return;
     if (!status) {
       // 几个标签页共用的托管档位：这一页查不到结果（查无此单、网络不通、服务出错）不算结束，锁的截止时间没到就保持原样，
@@ -597,10 +599,12 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       return;
     }
     // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并清掉旧报错，再接回 trackOp（上面核对过还是原来那条，
-    // 这里接上的就是它本身，不会新登记一条）
+    // 这里接上的就是它本身，不会新登记一条）。托管档位至少等到发起时定下的截止时间：这页自己先等满不算超时，
+    // 不然这页先写成待确认、落盘盖掉库里那条“等回执”，别的页跟着提前放开
     pendingOps.apply(op.opId, 'queued');
     if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
-    void trackOp(qc, req, { quiet: op.kind === 'seen' });
+    const ms: number | undefined = isSharedOp(op) ? Math.max(OP_WAIT_MS, scopeLockEnd(op) - Date.now()) : undefined;
+    void trackOp(qc, req, { quiet: op.kind === 'seen', ms });
   } finally {
     rechecking.delete(op.opId);
   }

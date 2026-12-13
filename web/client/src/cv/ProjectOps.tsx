@@ -306,7 +306,7 @@ export const ProjectMenu: React.FC<{
                   data-testid="project-menu-autonomy"
                   onClick={() => setSubView('autonomy')}
                 >
-                  <b><ScopeAutonomyIcon tone={projAutonomy.view.tone} /> 托管设置 · {projAutonomy.view.chipLabel}</b>
+                  <b><ScopeAutonomyIcon tone={projAutonomy.view.tone} /> 托管设置 · {projAutonomy.chipLabel}</b>
                   <span>{projAutonomy.view.sourceLabel}</span>
                 </button>
               ) : null}

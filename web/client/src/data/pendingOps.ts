@@ -1720,6 +1720,8 @@ export interface PendingOpsStore {
   scope: () => { site: string; who: string };
   /** 从 IndexedDB 补上别的标签页存下、这页还没有的在途操作（托管档位），已有的照它们的阶段往前走；切回前台时调 */
   pullShared: () => Promise<void>;
+  /** 发新的托管档位前用：先从 IndexedDB 补一次（这页可能漏收了别的页改档的广播），再看这个目标有没有正在保存的操作 */
+  savingScopeOp: (kind: 'topic' | 'project', key: string) => Promise<PendingOp | undefined>;
   prime: (site: string, who: string, waitMs?: number) => Promise<number>;
   flush: () => Promise<boolean>;
   clearStored: () => Promise<void>;
@@ -1732,7 +1734,8 @@ export function createPendingOpsStore(opts: {
   now?: () => number;
 } = {}): PendingOpsStore {
   const getStorage = opts.storage ?? getDefaultStorage;
-  const nowFn = opts.now ?? Date.now;
+  // 每次现取 Date.now()，不存函数本身：和页面别处（useScopeSaving、sendOp 都是现调 Date.now()）读同一个钟
+  const nowFn = opts.now ?? ((): number => Date.now());
 
   const map = new Map<string, PendingOp>();
   /** 本标签页显式收敛、删除或替换掉的 opId，用于在多标签页读改写合并时不把本地已清掉的条目复活 */
@@ -1865,7 +1868,11 @@ export function createPendingOpsStore(opts: {
     stored: readonly EndedOp[],
   ): PersistedEnvelope | undefined => {
     const allEnded = new Map<string, EndedOp>();
-    for (const e of [...stored, ...ended.values()]) if (nowMs - e.at < ENDED_KEEP_MS) allEnded.set(e.opId, e);
+    for (const e of [...stored, ...ended.values()]) {
+      // 被换掉了的不改记成别的结论：没收到广播的页晚一步查到旧单办好、拒收，也不能把库里的“被换掉”改掉
+      if (nowMs - e.at >= ENDED_KEEP_MS || allEnded.get(e.opId)?.phase === 'replaced') continue;
+      allEnded.set(e.opId, e);
+    }
     const endedList: EndedOp[] = [...allEnded.values()].slice(-MAX_PERSISTED_OPS);
     const stale = (op: PendingOp): boolean => isSharedOp(op) && isUnconfirmedPhase(op.phase) && allEnded.has(op.opId);
     const ownItems: PendingOp[] = localItems.filter((op: PendingOp) => !stale(op));
@@ -2073,6 +2080,9 @@ export function createPendingOpsStore(opts: {
   const apply = (opId: string, ev: OpEvent, info: { message?: string } = {}): PendingOp | undefined => {
     const prev: PendingOp | undefined = map.get(opId);
     if (!prev) return undefined;
+    // 别的页发起的托管档位，这页自己等满了、截止时间还没到：不算超时。发起页可能还在等，这页写成待确认会随落盘
+    // 盖掉库里那条“等回执”，别的页跟着提前放开；发起页超时（收它的广播、补读库里的）、Covey 有了结论或过了截止时间才放开
+    if (ev === 'timeout' && !receiving && isSharedOp(prev) && !mine.has(opId) && nowFn() < scopeLockEnd(prev)) return prev;
     const phase: PendingOpPhase = nextPhase(prev.phase, ev);
     if (phase === prev.phase) return prev;
     return patch(opId, enterPhase(phase, info, nowFn()));
@@ -2281,6 +2291,12 @@ export function createPendingOpsStore(opts: {
     } catch {
       memoryFallback = true;
     }
+  };
+
+  const savingScopeOp = async (kind: 'topic' | 'project', key: string): Promise<PendingOp | undefined> => {
+    await pullShared();
+    const hit = scopeOpOf([...map.values()], kind, key, nowFn());
+    return hit?.state === 'saving' ? hit.op : undefined;
   };
 
   const hydrateFromList = (loaded: PendingOp[]): number => {
@@ -2510,6 +2526,7 @@ export function createPendingOpsStore(opts: {
     setScope,
     scope: () => ({ site: scopeSite, who: scopeWho }),
     pullShared,
+    savingScopeOp,
     prime,
     flush: async () => {
       flushPromise = flushPromise.then(() => doFlush(), () => doFlush());

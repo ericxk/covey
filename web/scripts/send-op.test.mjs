@@ -427,6 +427,55 @@ test('托管旧单的回执晚到：查的时候同一目标又改了一档（�
   }
 });
 
+test('漏收广播的旧页：旧单查回来（排队、办好、拒收、503、查无此单）时库里已经记着它被换掉了：先补读库，照库里的收掉旧单、补上新单，不照旧单的回执办', async () => {
+  const qc = new QueryClient();
+  const op = (opId, mode, age, phase) => ({
+    opId, kind: 'topic_autonomy', outboxKind: 'topic_autonomy', topicKey: 't-miss', phase, message: '',
+    createdAt: Date.now() - age, updatedAt: Date.now() - age, settled: false, restored: true, intent: { type: 'topic_autonomy', mode },
+  });
+  const state = () => PO.pendingOps.topicOps('t-miss').map((o) => [o.opId, o.intent.mode, o.phase]);
+  const realPull = PO.pendingOps.pullShared;
+  try {
+    for (const [i, answer] of [
+      () => ({ op_id: 'x', state: 'new' }),
+      () => ({ op_id: 'x', state: 'done' }),
+      () => ({ op_id: 'x', state: 'failed', message: '模拟旧单拒收' }),
+      () => { throw http503(); },
+      () => { throw http404(); },
+    ].entries()) {
+      const oldId = `miss-old-${i}`;
+      const newId = `miss-new-${i}`;
+      // 模拟 IndexedDB 里的共享记录：甲改档以前库里只有旧单；改档以后记着旧单被换掉、新单在等回执（补读本身见 autonomy.test.mjs）
+      let replacedInDb = false;
+      PO.pendingOps.pullShared = async () => {
+        if (!replacedInDb) return;
+        PO.pendingOps.remove(oldId);
+        if (!PO.pendingOps.get(newId)) PO.pendingOps.upsert(op(newId, 'light', 0, 'waiting'));
+      };
+      let answerOld;
+      net.status = (opId) => (opId === oldId ? new Promise((r, j) => { answerOld = () => { try { r(answer()); } catch (e) { j(e); } }; }) : new Promise(() => {}));
+      // 旧单 76 秒前发起、已经待确认：乙切回前台去查它
+      PO.pendingOps.upsert(op(oldId, 'manual', PO.SCOPE_SAVING_MS + 1_000, 'awaiting_confirm'));
+      recheckAwaitingOps(qc);
+      for (let k = 0; k < 10; k += 1) await nextTick();
+      assert.ok(net.gets.some((g) => g.opId === oldId), '去查旧单了');
+      assert.equal(PO.scopeOpOf(PO.pendingOps.snapshotOps(), 'topic', 't-miss', Date.now()).state, 'unconfirmed');
+      // 查的时候甲改成了轻度，乙没收到广播
+      replacedInDb = true;
+      answerOld();
+      for (let k = 0; k < 10; k += 1) await nextTick();
+      assert.deepEqual(state(), [[newId, 'light', 'waiting']], `旧单回执（第 ${i + 1} 种）回来后，乙照库里的换成了新单`);
+      assert.equal(PO.scopeOpOf(PO.pendingOps.snapshotOps(), 'topic', 't-miss', Date.now()).state, 'saving', '乙锁着，标准档点不了');
+      assert.equal(net.gets.filter((g) => g.opId === oldId).length, 1, '旧单不再接着跟');
+      PO.pendingOps.remove(newId);
+    }
+  } finally {
+    PO.pendingOps.pullShared = realPull;
+    for (const o of PO.pendingOps.topicOps('t-miss')) PO.pendingOps.remove(o.opId);
+    net.status = null;
+  }
+});
+
 test('POST 还在路上时同一目标被后发的操作换掉了：POST 回包、回执晚到都不把旧单重新登记回来', async () => {
   const qc = new QueryClient();
   const body = (opId, mode) => ({ op_id: opId, kind: 'topic_autonomy', topic_key: 't-slow', payload: { mode } });

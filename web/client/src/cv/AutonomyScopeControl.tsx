@@ -139,6 +139,14 @@ export function useScopeSaving(): (kind: 'topic' | 'project', key: string) => Sc
   );
 }
 
+/** 发新的托管档位前先从 IndexedDB 补一次别的标签页的在途操作：这页可能漏收了广播（还以为旧单待确认、可以改档），
+ *  同一目标库里已经有别的页在保存的就不发，返回它（页面跟着显示保存中），免得旧页再发一笔把新档位盖掉 */
+export async function savingInStore(kind: 'topic' | 'project', key: string): Promise<ScopeSaving | null> {
+  const op: PendingOp | undefined = await pendingOps.savingScopeOp(kind, key);
+  const mode: AutonomyOverrideMode | null = op ? modeOf(op) : null;
+  return mode ? { mode, state: 'saving' } : null;
+}
+
 /** 发起 topic_autonomy / project_autonomy 的共用 hook（带信任档确认与行内回执） */
 export function useScopeAutonomyAction(opts: {
   kind: 'topic' | 'project';
@@ -173,6 +181,14 @@ export function useScopeAutonomyAction(opts: {
       const startedSeq: number = opts.openSeqRef?.current ?? 0;
       setSending(true);
       setFeedback(null);
+      const other: ScopeSaving | null = await savingInStore(opts.kind, opts.targetKey);
+      if (other) {
+        if (mountedRef.current) {
+          setSending(false);
+          setFeedback({ tone: 'warn', text: savingLine(other.mode) });
+        }
+        return;
+      }
       const body: OutboxRequest = opts.kind === 'project'
         ? {
             op_id: newOpId(),
@@ -702,11 +718,18 @@ export const ProjectAutonomyInlinePanel: React.FC<{
   );
 };
 
-/** 读取话题/专项的托管摘要（供手机 ⋯ 面板入口行与窄屏菜单行显示短状态） */
+/** 话题/专项的托管摘要（供手机 ⋯ 面板入口行、窄屏菜单行和专项页的入口行显示短状态）。
+ *  chipLabel 和胶囊上那几个字同一个说法：改档还没等到 Covey 确认时说“停托中…”“停托待确认”，不按要改成的档位说已停托 */
+export interface ScopeAutonomySummary {
+  eligible: boolean;
+  view: ResolvedScopeAutonomy | null;
+  chipLabel: string;
+}
+
 export function useTopicAutonomySummary(
   topic: SnapshotTopic | undefined,
   project?: SnapshotProject,
-): { eligible: boolean; view: ResolvedScopeAutonomy | null } {
+): ScopeAutonomySummary {
   const webOps = useWebOps();
   const { v2 } = useAutonomyV2();
   const eligible: boolean = Boolean(topic && isEligibleAutonomyTopic(topic) && canTopicAutonomy(webOps));
@@ -714,12 +737,11 @@ export function useTopicAutonomySummary(
     () => (topic && eligible ? resolveTopicAutonomyView(topic, project, v2) : null),
     [topic, project, v2, eligible],
   );
-  return { eligible, view };
+  const scope: ScopeSaving | null = useScopeSaving()('topic', topic?.key ?? '');
+  return { eligible, view, chipLabel: scope ? scopeWord(scope) : view?.chipLabel ?? '' };
 }
 
-export function useProjectAutonomySummary(
-  project: SnapshotProject | undefined,
-): { eligible: boolean; view: ResolvedScopeAutonomy | null } {
+export function useProjectAutonomySummary(project: SnapshotProject | undefined): ScopeAutonomySummary {
   const webOps = useWebOps();
   const { v2 } = useAutonomyV2();
   const eligible: boolean = Boolean(project && isActiveAutonomyProject(project) && canProjectAutonomy(webOps));
@@ -727,5 +749,6 @@ export function useProjectAutonomySummary(
     () => (project && eligible ? resolveProjectAutonomyView(project, v2) : null),
     [project, v2, eligible],
   );
-  return { eligible, view };
+  const scope: ScopeSaving | null = useScopeSaving()('project', project?.key ?? '');
+  return { eligible, view, chipLabel: scope ? scopeWord(scope) : view?.chipLabel ?? '' };
 }

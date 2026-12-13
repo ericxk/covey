@@ -1946,7 +1946,8 @@ test('停托跨标签：没有广播时，旧单过了截止时间才查回来�
   await withTabs(async ({ PO, idb, tab, stopOp, scope }) => {
     const tabA = await tab();
     const tabB = await tab();
-    const old = stopOp('stop-old', 'manual');
+    // 原单 80 秒前发起：已经过了锁的截止时间
+    const old = { ...stopOp('stop-old', 'manual'), createdAt: Date.now() - 80_000, updatedAt: Date.now() - 80_000 };
     tabA.upsert(old);
     tabA.apply('stop-old', 'posted');
     await tabA.flush();
@@ -1979,6 +1980,90 @@ test('停托跨标签：没有广播时，旧单过了截止时间才查回来�
     assert.equal(scope(tabC).state, 'saving');
     assert.equal(PO.scopeOpOf(tabA.snapshotOps(), 'topic', 't7', Date.now()).op.opId, 'stop-new');
 
+  }, { channel: MuteChannel });
+});
+
+test('停托跨标签：别的页自己等满 60 秒、发起页还在等（截止时间没到）：不写待确认、不盖库里的等回执，新开的页照旧锁着；发起页超时或过了截止时间才放开', async () => {
+  await withTabs(async ({ idb, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    tabA.upsert(stopOp('stop-wait'));
+    tabA.apply('stop-wait', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    assert.equal(tabB.get('stop-wait').phase, 'waiting');
+    // 乙比甲先开始轮询（甲的 POST 慢），乙先等满：这不是发起页说的超时
+    tabB.apply('stop-wait', 'timeout');
+    assert.equal(tabB.get('stop-wait').phase, 'waiting', '接收页自己等满不改成待确认');
+    assert.equal(scope(tabB).state, 'saving', '照旧锁到截止时间');
+    await tabB.flush();
+    await tick();
+    const [key] = await idb.keys();
+    assert.deepEqual((await idb.get(key)).ops.map((o) => [o.opId, o.phase]), [['stop-wait', 'waiting']], '库里还是等回执');
+    const tabC = await tab();
+    await tabC.pullShared();
+    assert.equal(scope(tabC).state, 'saving', '新开的页照旧锁着');
+    // 甲自己等满：甲说了算，写待确认；乙、丙补读后跟着放开
+    tabA.apply('stop-wait', 'timeout');
+    assert.equal(tabA.get('stop-wait').phase, 'awaiting_confirm');
+    await tabA.flush();
+    await tabB.pullShared();
+    await tabC.pullShared();
+    assert.equal(tabB.get('stop-wait').phase, 'awaiting_confirm');
+    assert.equal(scope(tabB).state, 'unconfirmed');
+    assert.equal(scope(tabC).state, 'unconfirmed');
+
+    // 过了截止时间（80 秒前发起）别的页自己等满：照常写待确认
+    tabA.upsert({ ...stopOp('stop-past', 'manual', 't8'), createdAt: Date.now() - 80_000, updatedAt: Date.now() - 80_000 });
+    tabA.apply('stop-past', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    tabB.apply('stop-past', 'timeout');
+    assert.equal(tabB.get('stop-past').phase, 'awaiting_confirm');
+  }, { channel: MuteChannel });
+});
+
+test('停托跨标签：漏收广播的旧页按旧单的状态以为可以改档：发新一档前先补读库，同一目标别的页在保存就不发；旧单在这页晚一步办好，库里的“被换掉”也不改', async () => {
+  await withTabs(async ({ idb, tab, stopOp, scope }) => {
+    const tabA = await tab();
+    const tabB = await tab();
+    tabA.upsert({ ...stopOp('stop-o', 'manual'), createdAt: Date.now() - 80_000, updatedAt: Date.now() - 80_000 });
+    tabA.apply('stop-o', 'posted');
+    await tabA.flush();
+    await tabB.pullShared();
+    // 过了截止时间：甲乙都显示待确认，甲改成轻度（乙没收到广播）
+    tabA.apply('stop-o', 'timeout');
+    tabA.upsert({ ...stopOp('stop-n', 'light'), createdAt: Date.now(), updatedAt: Date.now() });
+    tabA.apply('stop-n', 'posted');
+    await tabA.flush();
+    assert.equal(scope(tabB).op.opId, 'stop-o');
+    assert.equal(scope(tabB).state, 'unconfirmed', '乙还以为能改档');
+    // 乙点标准档：发之前补读一次，看到甲在保存轻度，不发
+    const hit = await tabB.savingScopeOp('topic', 't7');
+    assert.equal(hit?.opId, 'stop-n');
+    assert.equal(tabB.get('stop-o'), undefined, '乙照库里的结束记录收掉旧单');
+    assert.equal(scope(tabB).state, 'saving');
+    assert.equal(await tabB.savingScopeOp('topic', 't-free'), undefined, '别的目标没人在保存，照常发');
+
+    // 丁发起的旧单被甲换掉了，丁漏收广播、没先补读就照旧单晚到的回执记了办好：落盘时库里的“被换掉”不改成办好，新单照旧在
+    const tabD = await tab();
+    tabD.upsert({ ...stopOp('stop-o2', 'manual', 't9'), createdAt: Date.now() - 80_000, updatedAt: Date.now() - 80_000 });
+    tabD.apply('stop-o2', 'posted');
+    await tabD.flush();
+    await tabA.pullShared();
+    tabA.upsert({ ...stopOp('stop-n2', 'light', 't9'), createdAt: Date.now(), updatedAt: Date.now() });
+    tabA.apply('stop-n2', 'posted');
+    await tabA.flush();
+    tabD.apply('stop-o2', 'done');
+    await tabD.flush();
+    await tick();
+    const [key] = await idb.keys();
+    const env = await idb.get(key);
+    assert.equal(env.ended.find((e) => e.opId === 'stop-o2')?.phase, 'replaced', '被换掉的不改记成办好');
+    assert.deepEqual(env.ops.filter((o) => o.topicKey === 't9').map((o) => [o.opId, o.phase]), [['stop-n2', 'waiting']]);
+    const tabC = await tab();
+    await tabC.pullShared();
+    assert.equal(scope(tabC, Date.now(), 't9')?.op.opId, 'stop-n2', '新开的页锁着新单');
   }, { channel: MuteChannel });
 });
 
@@ -2057,6 +2142,16 @@ test('停托锁接线：话题页、专项页的入口和设置页「托管范�
   assert.equal((panel.match(/disabled=\{Boolean\(busyKey\) \|\| saving\}/gu) ?? []).length, 4, '专项和话题两行的档位与移除都锁');
   assert.match(panel, /disabled=\{busy \|\| !selected \|\| selSaving\}/u, '添加范围弹窗按选中的目标锁');
   assert.match(panel, /busy=\{Boolean\(busyKey\) \|\| \(pendingTrust !== null && scopeOf\(pendingTrust\.kind, pendingTrust\.id\)\?\.state === 'saving'\)\}/u, '信任确认弹窗按目标锁');
+  assert.match(panel, /const other: ScopeSaving \| null = await savingInStore\(req\.kind, req\.id\);\n\s+if \(other\) \{/u, '设置页发之前也补读一次库');
+  assert.ok(ctl.indexOf('await savingInStore(opts.kind, opts.targetKey)') < ctl.indexOf('const r: OpResult = await sendOp(body, qc);'), '话题页、专项页发之前补读一次库');
+  // 手机 ⋯ 面板、窄屏“更多”菜单和专项页的入口行：和胶囊一个说法，还没确认时不说已停托
+  assert.equal((ctl.match(/chipLabel: scope \? scopeWord\(scope\) : view\?\.chipLabel \?\? ''/gu) ?? []).length, 2, '话题、专项摘要都先看还没确认的那条');
+  for (const [file, want] of [['TopicPage.tsx', '{topicAutonomy.chipLabel}'], ['TopicHeadMore.tsx', '{topicAutonomy.chipLabel}'], ['ProjectOps.tsx', '{projAutonomy.chipLabel}'], ['ProjectPage.tsx', '{projAutonomy.chipLabel}']]) {
+    const src = readSrc('cv', file);
+    assert.ok(src.includes(want), `${file} 用摘要的 chipLabel`);
+    assert.doesNotMatch(src, /Autonomy\.view\.chipLabel/u, `${file} 不再直接用按要改成的档位写的说法`);
+  }
   const send = readSrc('cv', 'sendOp.ts');
   assert.match(send, /void pendingOps\.pullShared\(\)\.then\(\(\) => \{/u, '切回前台先补别的标签页的在途操作再查回执');
+  assert.match(send, /if \(isSharedOp\(op\)\) await pendingOps\.pullShared\(\);\n\s+if \(!stillCurrent\(op\)\) return;/u, '查回执回来先补读库再核对');
 });
