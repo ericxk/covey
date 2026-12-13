@@ -1,10 +1,8 @@
-/** 看板顶部「准数与编号总账」纯状态机与口径格式化（无 React 依赖，便于单测）。
+/** 看板一行入口与全部话题页底部「编号去向」纯状态机与口径格式化（无 React 依赖，便于单测）。
  *  规则：
- *  - 两笔账清晰分离：看板上现在总数 = 带 T 号（rows.board）+ 编号前老话题（old_on_board）；
- *    编号总账 T1..TN = LEDGER_ROWS 七行之和，恒等于 latest。
- *  - 数字规范：T 号标识符绝不带千分位逗号（如 T1234），纯计数使用等宽千分位（如 1,825）。
- *  - 覆盖五种运行态：常态有差额（normal）、异常核查态（alert）、零差额小数据态（clean）、
- *    首次加载中（loading，保留快照准数）、接口降级态（fallback，保留快照准数并提供重试）。 */
+ *  - 看板常态只露一行「全部话题 N 个 >」；仅当「没列上」或「空号」大于 0 时在看板附带异常提醒。
+ *  - 完整编号去向（T1..TN 七行 + 编号前老话题）移至全部话题页（/topics）底部小字，可按需展开明细。
+ *  - 数字规范：T 号标识符绝不带千分位逗号（如 T1234），纯计数使用等宽千分位（如 1,825）。 */
 import {
   LEDGER_OUTSIDE,
   LEDGER_ROWS,
@@ -32,7 +30,7 @@ export interface LedgerRowView {
   count: number;
   isZero: boolean;
   isAlert: boolean;
-  route?: '/topics' | '/search';
+  route?: '/topics';
   linkText?: string;
   primaryLink?: boolean;
   outsideChips: LedgerOutsideChip[];
@@ -48,23 +46,29 @@ export interface LedgerBarSegment {
 export interface BoardLedgerView {
   mode: LedgerViewMode;
   dotTone: LedgerDotTone;
-  /** 看板在列准数：有效总账取 rows.board + old_on_board，加载与降级态回退快照计数 */
+  /** 全部话题总数（看板右上角与全部话题页头统一口径） */
+  allTotal: number;
+  /** 近期常驻准数：有效总账取 rows.board + old_on_board，加载与降级态回退快照计数 */
   boardTotal: number;
   /** 本地快照计数（供加载与降级说明引用） */
   snapshotBoardTotal: number;
   /** 仅 ready 三态（normal / alert / clean）存在，且已通过恒等式校验 */
   ledger: TopicLedger | null;
   latest: number;
-  /** latest - rows.board（非在看板的带编号话题数） */
+  /** latest - rows.board（非近期常驻的带编号话题数） */
   diff: number;
-  /** rows.unlisted + rows.missing（> 0 时触发异常核查态） */
+  /** rows.unlisted + rows.missing（> 0 时触发看板提醒与异常核查态） */
   alertCount: number;
   /** 七行总和（ready 态下严格等于 latest） */
   rowSum: number;
   rows: LedgerRowView[];
   barSegments: LedgerBarSegment[];
-  /** 触发胶囊右侧摘要纯文本（供无障碍标签与单测核对） */
-  triggerSummaryText: string;
+  /** 看板一行入口文字（全部话题 N 个） */
+  boardEntryText: string;
+  /** 仅没列上或空号 > 0 时的看板提醒文案；常态为 null */
+  boardAlertText: string | null;
+  /** 全部话题页底部小字一行摘要 */
+  topicsFooterSummary: string;
 }
 
 interface RowMeta {
@@ -74,19 +78,19 @@ interface RowMeta {
   zeroDesc?: string;
   alertDesc?: string;
   isAlertRow?: boolean;
-  route?: '/topics' | '/search';
+  route?: '/topics';
   linkText?: string;
   primaryLink?: boolean;
 }
 
 const ROW_META: readonly RowMeta[] = [
-  { key: 'board', name: '看板上', desc: '近 30 天带号话题', route: '/topics', linkText: '看话题页' },
-  { key: 'archive', name: '历史目录', desc: '超 30 天或已归档，可搜回', route: '/search', linkText: '查历史目录', primaryLink: true },
+  { key: 'board', name: '近期对话', desc: '已在网页常驻的带号话题', route: '/topics', linkText: '看全部话题' },
+  { key: 'archive', name: '更早话题', desc: '点开自动载入对话', route: '/topics', linkText: '看全部话题', primaryLink: true },
   { key: 'lead', name: '专项负责人', desc: '早期占过号的负责人' },
   { key: 'empty', name: '空话题', desc: '建过但没跑过任务' },
-  { key: 'outside', name: '别的渠道', desc: '不在看板上的外部来源' },
-  { key: 'unlisted', name: '已归档未列', desc: '已归档但未进历史目录', zeroDesc: '全部已进历史目录', alertDesc: '已归档但未进历史目录', isAlertRow: true },
-  { key: 'missing', name: '没找到', desc: '建话题中断留下的空号', zeroDesc: '无空号', alertDesc: '建话题中断留下的空号', isAlertRow: true },
+  { key: 'outside', name: '别的渠道', desc: '群聊、代答和直答等来源' },
+  { key: 'unlisted', name: '没列上', desc: '还没列进全部话题', zeroDesc: '都已列进全部话题', alertDesc: '还没列进全部话题', isAlertRow: true },
+  { key: 'missing', name: '空号', desc: '建话题中断留下的空号', zeroDesc: '无空号', alertDesc: '建话题中断留下的空号', isAlertRow: true },
 ];
 
 export const OUTSIDE_LABELS: Record<typeof LEDGER_OUTSIDE[number], string> = {
@@ -114,19 +118,51 @@ export interface DeriveBoardLedgerInput {
   loading: boolean;
   /** 请求层是否出错 */
   error?: boolean;
-  /** 本地快照里当前看板展示的普通话题总数（加载与降级态回退准数） */
+  /** 本地快照里当前普通话题总数（加载与降级态回退准数） */
   snapshotBoardTotal: number;
+  /** 由全部话题索引计算出的统一总数（优先使用） */
+  allTopicsTotal?: number;
+}
+
+function buildAlertText(unlisted: number, missing: number): string | null {
+  const parts: string[] = [];
+  if (unlisted > 0) parts.push(`没列上 ${formatCount(unlisted)}`);
+  if (missing > 0) parts.push(`空号 ${formatCount(missing)}`);
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function buildFooterSummary(verified: TopicLedger, outsideChips: readonly LedgerOutsideChip[]): string {
+  if (verified.latest === 0) return '还没分过 T 号';
+  const topicTotal: number = verified.rows.board + verified.rows.archive + verified.old_on_board;
+  const oldSuffix: string = verified.old_on_board > 0 ? `（含编号前 ${formatCount(verified.old_on_board)}）` : '';
+  const parts: string[] = [
+    `编号至 ${formatTopicNo(verified.latest)}`,
+    `话题 ${formatCount(topicTotal)}${oldSuffix}`,
+  ];
+  if (verified.rows.lead > 0) parts.push(`负责人 ${formatCount(verified.rows.lead)}`);
+  if (verified.rows.empty > 0) parts.push(`空话题 ${formatCount(verified.rows.empty)}`);
+  if (verified.rows.outside > 0) {
+    const sub: string = outsideChips.map((c) => `${c.label} ${formatCount(c.count)}`).join(' / ');
+    parts.push(`别的渠道 ${formatCount(verified.rows.outside)}${sub ? `（${sub}）` : ''}`);
+  }
+  if (verified.rows.unlisted > 0) parts.push(`没列上 ${formatCount(verified.rows.unlisted)}`);
+  if (verified.rows.missing > 0) parts.push(`空号 ${formatCount(verified.rows.missing)}`);
+  return parts.join(' · ');
 }
 
 export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedgerView {
   const snapshotBoardTotal: number = Number.isFinite(input.snapshotBoardTotal)
     ? Math.max(0, Math.trunc(input.snapshotBoardTotal))
     : 0;
+  const fallbackAll: number = typeof input.allTopicsTotal === 'number' && Number.isFinite(input.allTopicsTotal)
+    ? Math.max(0, Math.trunc(input.allTopicsTotal))
+    : snapshotBoardTotal;
 
   if (input.loading && input.ledger === undefined && !input.error) {
     return {
       mode: 'loading',
       dotTone: 'muted',
+      allTotal: fallbackAll,
       boardTotal: snapshotBoardTotal,
       snapshotBoardTotal,
       ledger: null,
@@ -136,7 +172,9 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
       rowSum: 0,
       rows: [],
       barSegments: [],
-      triggerSummaryText: '总账核对中…',
+      boardEntryText: `全部话题 ${formatCount(fallbackAll)} 个`,
+      boardAlertText: null,
+      topicsFooterSummary: '编号去向核对中…',
     };
   }
 
@@ -145,6 +183,7 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
     return {
       mode: 'fallback',
       dotTone: 'muted',
+      allTotal: fallbackAll,
       boardTotal: snapshotBoardTotal,
       snapshotBoardTotal,
       ledger: null,
@@ -154,11 +193,17 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
       rowSum: 0,
       rows: [],
       barSegments: [],
-      triggerSummaryText: '总账暂不可用',
+      boardEntryText: `全部话题 ${formatCount(fallbackAll)} 个`,
+      boardAlertText: null,
+      topicsFooterSummary: '编号去向暂不可用',
     };
   }
 
   const boardTotal: number = verified.rows.board + verified.old_on_board;
+  const ledgerAllTotal: number = verified.rows.board + verified.rows.archive + verified.old_on_board;
+  const allTotal: number = typeof input.allTopicsTotal === 'number' && Number.isFinite(input.allTopicsTotal)
+    ? Math.max(0, Math.trunc(input.allTopicsTotal))
+    : Math.max(ledgerAllTotal, snapshotBoardTotal);
   const diff: number = verified.latest - verified.rows.board;
   const alertCount: number = verified.rows.unlisted + verified.rows.missing;
   const rowSum: number = LEDGER_ROWS.reduce((acc: number, key: LedgerRow) => acc + verified.rows[key], 0);
@@ -193,8 +238,8 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
   if (verified.latest > 0) {
     const otherCount: number = verified.rows.lead + verified.rows.empty + verified.rows.outside;
     const raw: Array<{ tone: LedgerBarTone; label: string; count: number }> = [
-      { tone: 'board', label: '看板上', count: verified.rows.board },
-      { tone: 'archive', label: '历史目录', count: verified.rows.archive },
+      { tone: 'board', label: '近期对话', count: verified.rows.board },
+      { tone: 'archive', label: '更早话题', count: verified.rows.archive },
       { tone: 'other', label: '其余去向', count: otherCount },
       { tone: 'warn', label: '待核查', count: alertCount },
     ];
@@ -207,20 +252,10 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
     }
   }
 
-  let triggerSummaryText: string;
-  if (verified.latest === 0) {
-    triggerSummaryText = '还没分过 T 号';
-  } else if (mode === 'clean') {
-    triggerSummaryText = `最新 ${formatTopicNo(verified.latest)} · 全在看板`;
-  } else if (mode === 'alert') {
-    triggerSummaryText = `至 ${formatTopicNo(verified.latest)} · ${formatCount(alertCount)} 个待核查`;
-  } else {
-    triggerSummaryText = `至 ${formatTopicNo(verified.latest)} · 另 ${formatCount(diff)} 号去向`;
-  }
-
   return {
     mode,
     dotTone,
+    allTotal,
     boardTotal,
     snapshotBoardTotal,
     ledger: verified,
@@ -230,6 +265,8 @@ export function deriveBoardLedgerView(input: DeriveBoardLedgerInput): BoardLedge
     rowSum,
     rows,
     barSegments,
-    triggerSummaryText,
+    boardEntryText: `全部话题 ${formatCount(allTotal)} 个`,
+    boardAlertText: buildAlertText(verified.rows.unlisted, verified.rows.missing),
+    topicsFooterSummary: buildFooterSummary(verified, outsideChips),
   };
 }

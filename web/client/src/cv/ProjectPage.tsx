@@ -3,10 +3,12 @@ import { Link, Navigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronLeft, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, PanelRight, Pencil, Play, Plus } from 'lucide-react';
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { newOpId, useProjectCatalog, useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { computeProjectTopicCounts } from '@client/src/data/catalogData';
+import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { seenToken } from '@client/src/data/topicSeen';
@@ -186,7 +188,20 @@ const ChatSkel: React.FC = () => (
 
 /** 还没有负责人那一路时，退回 v1：话题列表 + 选中话题的对话。手机上列表上面补一个说话的入口（开新话题、带着专项名去找管家），
  * 不会只剩一串话题、不知道该和谁说 */
-const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; sel: string | undefined; desktop: boolean; live: boolean; entry?: React.ReactNode }> = ({ topics, qKeys, sel, desktop, live, entry }) => {
+const Fallback: React.FC<{
+  topics: SnapshotTopic[];
+  olderTopics?: readonly TopicCatalogRow[];
+  olderTotal?: number;
+  olderHasMore?: boolean;
+  olderLoadingMore?: boolean;
+  onLoadMoreOlder?: () => void;
+  qKeys: ReadonlySet<string>;
+  sel: string | undefined;
+  desktop: boolean;
+  live: boolean;
+  entry?: React.ReactNode;
+}> = ({ topics, olderTopics = [], olderTotal = 0, olderHasMore = false, olderLoadingMore = false, onLoadMoreOlder, qKeys, sel, desktop, live, entry }) => {
+  const [olderOpen, setOlderOpen] = useState<boolean>(false);
   const list: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, { qKeys, live }));
   const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel)
     ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).waiting)
@@ -201,7 +216,43 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; 
             <i className={`dot tone-${selectTopicView(t, { qKeys, live }).tone}`} /><TopicBadge number={t.number} /><span className="t">{t.title}</span>
           </Link>
         ))}
-        {!list.length ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
+        {olderTotal > 0 ? (
+          <div className="bo-older-wrap" data-testid="project-fallback-older">
+            <button
+              type="button"
+              className="bo-older-toggle"
+              aria-expanded={olderOpen}
+              data-testid="project-older-topics-toggle"
+              onClick={() => setOlderOpen((v: boolean) => !v)}
+            >
+              <span>更早 {olderTotal} 个</span>
+              {olderOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+            </button>
+            {olderOpen ? (
+              <>
+                {olderTopics.map((r: TopicCatalogRow) => (
+                  <Link
+                    key={r.key}
+                    to={`/topics/${encodeURIComponent(r.key)}`}
+                    className="row"
+                    state={{ topicHint: { number: r.number, title: r.title } }}
+                    data-topic-number={r.number ? String(r.number) : undefined}
+                    data-topic-title={r.title || undefined}
+                    onClick={() => rememberTopicHint(r.key, { number: r.number, title: r.title })}
+                  >
+                    <i className="dot tone-done" /><TopicBadge number={r.number} /><span className="t">{r.title}</span>
+                  </Link>
+                ))}
+                {olderHasMore && onLoadMoreOlder ? (
+                  <button type="button" className="bo-rmore" disabled={olderLoadingMore} onClick={onLoadMoreOlder}>
+                    {olderLoadingMore ? '正在载入…' : '载入更多'}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        {!list.length && olderTotal === 0 ? <p className="t3 a-pempty">这个专项还没有话题。</p> : null}
       </div>
     </div>
   );
@@ -479,6 +530,15 @@ const ProjectPage: React.FC = () => {
 
   const [pageEl, setPageEl] = useState<HTMLDivElement | null>(null);
   const [narrowTabs, setNarrowTabs] = useState<boolean>(false);
+  const projCatalog = useProjectCatalog(rawProj?.key ?? '', Boolean(rawProj));
+  const ownTopicsMemo: SnapshotTopic[] = useMemo(
+    () => (snap && rawProj ? ownTopics(snap, rawProj) : []),
+    [snap, rawProj],
+  );
+  const projCounts = useMemo(
+    () => computeProjectTopicCounts(ownTopicsMemo, projCatalog.rows, projCatalog.total, projCatalog.ready, projCatalog.hasMore),
+    [ownTopicsMemo, projCatalog.rows, projCatalog.total, projCatalog.ready, projCatalog.hasMore],
+  );
   useEffect(() => {
     if (!desktop || !pageEl) {
       setNarrowTabs(false);
@@ -526,7 +586,7 @@ const ProjectPage: React.FC = () => {
         ? 'memory'
         : 'chat';
   const qKeys: Set<string> = openQuestionKeys(snap);
-  const topics: SnapshotTopic[] = ownTopics(snap, p);
+  const topics: SnapshotTopic[] = ownTopicsMemo;
   const lead: SnapshotTopic | undefined = leadNow;
   const projStatus = selectProjectStatus(p);
   const isEnded: boolean = projStatus.finished || projStatus.cancelled;
@@ -621,7 +681,7 @@ const ProjectPage: React.FC = () => {
   const mobileSub: React.ReactNode = desktop
     ? undefined
     : isEnded
-      ? <span>{projStatus.finished ? '已结束' : '已取消'} · {topics.length} 个话题</span>
+      ? <span>{projStatus.finished ? '已结束' : '已取消'} · {projCounts.allTotal} 个话题</span>
       : (
         <>
           <span className="short">负责人</span>
@@ -770,7 +830,20 @@ const ProjectPage: React.FC = () => {
       <div className={desktop ? 'pj-body-wrap' : `pj-body-wrap pj-body v-${view}`}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
           {view === 'brief' ? (
-            <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
+            <ProjectBriefOne key={p.key}
+              p={p}
+              snap={snap}
+              lead={lead}
+              base={base}
+              rep={rep}
+              topics={topics}
+              olderTopics={projCounts.olderRows}
+              olderTotal={projCounts.olderTotal}
+              allTopicsTotal={projCounts.allTotal}
+              olderHasMore={projCatalog.hasMore}
+              olderLoadingMore={projCatalog.loadingMore}
+              onLoadMoreOlder={projCatalog.loadMore}
+            />
           ) : view === 'memory' ? (
             <ProjectMemory key={p.key} p={p} />
           ) : lead ? (
@@ -790,6 +863,11 @@ const ProjectPage: React.FC = () => {
           ) : (
             <Fallback
               topics={topics}
+              olderTopics={projCounts.olderRows}
+              olderTotal={projCounts.olderTotal}
+              olderHasMore={projCatalog.hasMore}
+              olderLoadingMore={projCatalog.loadingMore}
+              onLoadMoreOlder={projCatalog.loadMore}
               qKeys={qKeys}
               sel={selTopic}
               desktop={desktop}

@@ -684,7 +684,7 @@ export const AutonomyScopePanel: React.FC<{
                     <div className="aut-ovr-sub">
                       {t.projectName
                         ? `专项：${t.projectName}`
-                        : '历史话题（不在近期快照中）'}
+                        : '更早话题'}
                     </div>
                   ) : null}
                 </div>

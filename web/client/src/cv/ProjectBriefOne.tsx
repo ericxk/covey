@@ -27,9 +27,12 @@ import type {
   SnapshotProject,
   SnapshotResponse,
   SnapshotTopic,
+  TopicCatalogRow,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex, useProjectFull, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { matchCatalogTopics } from '@client/src/data/catalogData';
+import { rememberTopicHint } from './archiveFetchState';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { usePaneLocation, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { useTick } from './ui';
@@ -336,13 +339,34 @@ export const ProjectBriefOne: React.FC<{
   base: string;
   rep?: ReportResponse;
   topics: SnapshotTopic[];
-}> = ({ p, snap, lead, base, rep, topics }) => {
+  olderTopics?: readonly TopicCatalogRow[];
+  olderTotal?: number;
+  allTopicsTotal?: number;
+  olderHasMore?: boolean;
+  olderLoadingMore?: boolean;
+  onLoadMoreOlder?: () => void;
+}> = ({
+  p,
+  snap,
+  lead,
+  base,
+  rep,
+  topics,
+  olderTopics = [],
+  olderTotal = 0,
+  allTopicsTotal,
+  olderHasMore = false,
+  olderLoadingMore = false,
+  onLoadMoreOlder,
+}) => {
   const desktop: boolean = useIsDesktop();
   const live: boolean = useSnapshotLive();
   const now: number = useTick(30000);
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
   const loc = usePaneLocation();
+  const [olderOpen, setOlderOpen] = useState<boolean>(false);
+  const displayTopicTotal: number = allTopicsTotal !== undefined ? allTopicsTotal : topics.length + olderTotal;
 
   // 精简快照补齐详情里的文件与背景，加载中不误闪“还没有文件”
   const { p: full, loading: fullLoading } = useProjectFull(p);
@@ -388,6 +412,11 @@ export const ProjectBriefOne: React.FC<{
       }),
     [topics, qKeys, now, live, topicFilter, topicQuery, topicsOpen, topicPageLimit],
   );
+  const matchedOlderTopics: TopicCatalogRow[] = useMemo(() => {
+    const qStr: string = topicQuery.trim();
+    if (!qStr || olderTopics.length === 0) return [];
+    return matchCatalogTopics(olderTopics, new Set<string>(), qStr, { limit: 60 });
+  }, [olderTopics, topicQuery]);
 
   const fileSel: BriefFileSelection = useMemo(
     () => selectBriefFiles(full.library ?? [], fileKind),
@@ -505,7 +534,7 @@ export const ProjectBriefOne: React.FC<{
                   </span>
                 ) : null}
                 <span className="bo-wide-only short">
-                  话题 {topics.length} · 文件 {fileCount} 份
+                  话题 {displayTopicTotal} · 文件 {fileCount} 份
                 </span>
               </span>
               <button
@@ -514,7 +543,7 @@ export const ProjectBriefOne: React.FC<{
                 data-testid="brief-jump-resources"
                 onClick={() => jumpTo(RESOURCES_ID, true)}
               >
-                话题 {topics.length} · 文件 {fileCount} 份 ↓
+                话题 {displayTopicTotal} · 文件 {fileCount} 份 ↓
               </button>
             </div>
 
@@ -657,7 +686,7 @@ export const ProjectBriefOne: React.FC<{
               <div className="bo-acts">
                 {!b.actions.length ? (
                   <p className="bo-muted bo-empty">
-                    负责人还没把目标拆成动作{b.members.length ? `；专项里有 ${b.members.length} 个话题` : ''}
+                    负责人还没把目标拆成动作{displayTopicTotal ? `；专项里有 ${displayTopicTotal} 个话题` : ''}
                   </p>
                 ) : null}
                 {o.open.map((v: ActionView) => (
@@ -701,15 +730,15 @@ export const ProjectBriefOne: React.FC<{
             <section className="bo-rsec bo-rtopics" aria-label="专项话题">
               <div className="bo-rh">
                 <h3>话题</h3>
-                <span className="bo-num short">{topics.length}</span>
+                <span className="bo-num short">{displayTopicTotal}</span>
                 {topicSel.priorityCount > 0 ? (
                   <span className="bo-rh-sub short">待看与在做 {topicSel.priorityCount}</span>
                 ) : null}
               </div>
 
-              {topicRail.showSearch || topicRail.showFilters ? (
+              {topicRail.showSearch || topicRail.showFilters || olderTotal > 0 ? (
                 <div className="bo-rctrl">
-                  {topicRail.showSearch ? (
+                  {topicRail.showSearch || olderTotal > 0 ? (
                     <div className="bo-search">
                       <Search className="bo-search-ic" aria-hidden="true" />
                       <input
@@ -743,7 +772,7 @@ export const ProjectBriefOne: React.FC<{
                       {(
                         [
                           ['active', `待看与在做 ${topicSel.priorityCount}`],
-                          ['all', `全部 ${topics.length}`],
+                          ['all', `全部 ${displayTopicTotal}`],
                           ['done', `已读做完 ${topicSel.doneCount}`],
                         ] as const
                       ).map(([k, label]) => (
@@ -768,7 +797,7 @@ export const ProjectBriefOne: React.FC<{
                 </div>
               ) : null}
 
-              {topicSel.shown.length > 0 ? (
+              {topicSel.shown.length > 0 || matchedOlderTopics.length > 0 ? (
                 <div className={`bo-tlist${topicRail.listExpanded ? ' is-expanded' : ''}`}>
                   {topicSel.shown.map(({ topic: t, view: tv, priority }: BriefTopicItem) => (
                     <Link
@@ -787,16 +816,84 @@ export const ProjectBriefOne: React.FC<{
                       </span>
                     </Link>
                   ))}
+                  {matchedOlderTopics.map((r: TopicCatalogRow) => (
+                    <Link
+                      key={r.key}
+                      to={`/topics/${encodeURIComponent(r.key)}`}
+                      className="bo-trow"
+                      data-testid="brief-older-topic-item"
+                      state={{ topicHint: { number: r.number, title: r.title } }}
+                      data-topic-number={r.number ? String(r.number) : undefined}
+                      data-topic-title={r.title || undefined}
+                      onClick={() => rememberTopicHint(r.key, { number: r.number, title: r.title })}
+                    >
+                      <i className="bo-dot tone-done" aria-hidden="true" />
+                      <span className="bo-tcode short">{r.number !== null ? `T${r.number}` : '话题'}</span>
+                      <span className="bo-tttl" title={r.title}>
+                        {r.title}
+                      </span>
+                      <span className="bo-tst short">{shortWhen(r.at, now)}</span>
+                    </Link>
+                  ))}
                 </div>
-              ) : (
+              ) : olderTotal === 0 || topicQuery.trim() ? (
                 <p className="bo-muted bo-empty">
-                  {!topics.length
+                  {!displayTopicTotal
                     ? '这个专项还没有话题。'
                     : topicQuery.trim()
                       ? `没有匹配「${topicQuery.trim()}」的话题。`
-                      : '这一类里还没有话题，切到「全部」可查看历史记录。'}
+                      : '这一类里还没有话题，切到「全部」可查看全部话题。'}
                 </p>
-              )}
+              ) : null}
+
+              {!topicQuery.trim() && olderTotal > 0 && topicSel.activeFilter !== 'active' ? (
+                <div className="bo-older-wrap" data-testid="brief-older-topics">
+                  <button
+                    type="button"
+                    className="bo-older-toggle"
+                    aria-expanded={olderOpen}
+                    data-testid="brief-older-topics-toggle"
+                    onClick={() => setOlderOpen((v: boolean) => !v)}
+                  >
+                    <span>更早 {olderTotal} 个</span>
+                    {olderOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
+                  </button>
+                  {olderOpen ? (
+                    <div className="bo-tlist bo-older-list">
+                      {olderTopics.map((r: TopicCatalogRow) => (
+                        <Link
+                          key={r.key}
+                          to={`/topics/${encodeURIComponent(r.key)}`}
+                          className="bo-trow"
+                          data-testid="brief-older-topic-item"
+                          state={{ topicHint: { number: r.number, title: r.title } }}
+                          data-topic-number={r.number ? String(r.number) : undefined}
+                          data-topic-title={r.title || undefined}
+                          onClick={() => rememberTopicHint(r.key, { number: r.number, title: r.title })}
+                        >
+                          <i className="bo-dot tone-done" aria-hidden="true" />
+                          <span className="bo-tcode short">{r.number !== null ? `T${r.number}` : '话题'}</span>
+                          <span className="bo-tttl" title={r.title}>
+                            {r.title}
+                          </span>
+                          <span className="bo-tst short">{shortWhen(r.at, now)}</span>
+                        </Link>
+                      ))}
+                      {olderHasMore && onLoadMoreOlder ? (
+                        <button
+                          type="button"
+                          className="bo-rmore"
+                          data-testid="brief-older-topics-more"
+                          disabled={olderLoadingMore}
+                          onClick={onLoadMoreOlder}
+                        >
+                          {olderLoadingMore ? '正在载入…' : '载入更多'}
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
 
               {topicRail.showFooter ? (
                 <div className="bo-rfoot">
@@ -826,7 +923,7 @@ export const ProjectBriefOne: React.FC<{
                         setTopicPageLimit(BRIEF_TOPIC_PAGE);
                       }}
                     >
-                      查看全部 {topics.length} 个话题
+                      查看全部 {displayTopicTotal} 个话题
                     </button>
                   ) : null}
                   {topicRail.canLoadMore ? (

@@ -25,6 +25,7 @@ import type {
   StatsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicCatalogPage,
   TopicLedgerResponse,
   UsageDetailResponse,
   UsageReportResponse,
@@ -410,6 +411,39 @@ export async function fetchLedger(): Promise<TopicLedgerResponse> {
     /* 离线、超时或服务端异常时降级为空，看板保留本地快照准数并提供「重新获取」入口 */
     return null;
   }
+}
+
+export interface FetchCatalogOpts extends ReqOpts {
+  limit?: number;
+  before?: string | null;
+  project?: string | null;
+}
+
+const EMPTY_CATALOG: TopicCatalogPage = { rows: [], next: null, total: null, ready: false };
+
+/** v103：全部话题分页索引（GET /api/catalog）。旧服务端 404/501 时温和降级为 ready: false，不打断页面；其余网络/5xx 异常抛出由调用方展示重试 */
+export async function fetchCatalog(o: FetchCatalogOpts = {}): Promise<TopicCatalogPage> {
+  const params: Record<string, string | number> = {};
+  if (o.limit && o.limit > 0) params.limit = o.limit;
+  if (o.before) params.before = o.before;
+  if (o.project) params.project = o.project;
+  const res = await axiosForBackend({
+    url: '/api/catalog',
+    method: 'GET',
+    params: Object.keys(params).length ? params : undefined,
+    ...extra(o),
+  });
+  noteDegraded(res.headers);
+  if (res.status === 404 || res.status === 501) return EMPTY_CATALOG;
+  throwIfHttpError(res);
+  const d = res.data as Partial<TopicCatalogPage> | null | undefined;
+  if (!d || typeof d !== 'object' || !Array.isArray(d.rows)) return EMPTY_CATALOG;
+  return {
+    rows: d.rows,
+    next: typeof d.next === 'string' && d.next ? d.next : null,
+    total: typeof d.total === 'number' && Number.isFinite(d.total) ? d.total : null,
+    ready: d.ready === true,
+  };
 }
 
 /* v20：输入框附件，分段传（支持取消信号，删卡时立即中断在途上传） */

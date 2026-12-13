@@ -7,8 +7,11 @@ import { toast } from 'sonner';
 import { Menu, MenuContent, MenuGroup, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { GlideMenu } from '@/components/ui/motion';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
+import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
+import { hoverPrefetch, hoverProject, newOpId, useCatalogStore, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
+import { matchCatalogTopics } from '@client/src/data/catalogData';
+import { useTopicIndexStore } from '@client/src/lib/topicIndex';
+import { rememberTopicHint } from './archiveFetchState';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { getMergedBrowserSession, useBrowserTopicControl } from '@client/src/hooks/use-browser';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
@@ -1909,11 +1912,13 @@ const SideSearch: React.FC<{
     if (!composing.current) setRaw(value);
   }, [value]);
   const { data } = useSnapshot();
-  // 输入的是 T 号、快照里有这个话题：回车直接打开它（走预建搜索索引 O(1) 直达）
-  const direct = (q: string): SnapshotTopic | undefined => {
+  // 输入的是 T 号、近期快照或全部话题索引里有这个话题：回车直接打开它（O(1) 直达）
+  const directKey = (q: string): string | undefined => {
     const n: number | null = topicNumberOf(q);
     if (n === null || !data) return undefined;
-    return getSearchIndex(data.topics, data.projects).byNumber.get(n)?.topic;
+    const hit: SnapshotTopic | undefined = getSearchIndex(data.topics, data.projects).byNumber.get(n)?.topic;
+    if (hit) return hit.key;
+    return useTopicIndexStore.getState().byNumber.get(n);
   };
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   // ⌘K 是全站的快速切换（QuickSwitch.tsx）；这个框只在侧栏里即时筛
@@ -1980,11 +1985,11 @@ const SideSearch: React.FC<{
           }
           if (e.key !== 'Enter' || e.nativeEvent.isComposing || composing.current) return;
           const q: string = raw.trim();
-          const t: SnapshotTopic | undefined = direct(q);
-          if (t) {
+          const hitKey: string | undefined = directKey(q);
+          if (hitKey) {
             e.preventDefault();
             clear();
-            nav(`/topics/${encodeURIComponent(t.key)}`);
+            nav(`/topics/${encodeURIComponent(hitKey)}`);
           } else if (q) nav(`/search?q=${encodeURIComponent(q)}`, { replace: loc.pathname === '/search' });
         }}
         placeholder={scopeMeta ? '筛组内话题…' : '筛专项或话题'}
@@ -2005,7 +2010,7 @@ const SideSearch: React.FC<{
             e.stopPropagation();
             openQuickSwitch();
           }}
-          title="快速切换：搜话题、专项、对话正文与归档"
+          title="快速切换：搜全部话题、专项与对话正文"
           aria-label="打开快速切换"
         >
           <span className="kbd">{mac ? '⌘K' : 'Ctrl+K'}</span>
@@ -2435,6 +2440,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const upMark: string = useUpgradeMark();
   const { capsule, held } = useQuotaCapsule();
   const { data: tidy } = useTidy();
+  const catalogRows: readonly TopicCatalogRow[] = useCatalogStore((s) => s.rows);
   const tidyOn: boolean = !!tidy;
   const now: number = useMemo(() => Date.now() / 1000, [data, tidy, snapLive]);
   const [unOpen, setUnOpen] = useState<boolean>(false);
@@ -2896,7 +2902,15 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const filteredLoose: SnapshotTopic[] = filtering && (effectiveScope === 'all' || effectiveScope === 'butler')
     ? sortSideTopics([...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t)), topicSort, { stoppedKeys: alertStoppedKeys, retiredStoppedKeys, qKeys })
     : [];
-  const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length);
+  const filteredOlder: TopicCatalogRow[] = filtering && catalogRows.length > 0
+    ? matchCatalogTopics(catalogRows, new Set<string>(topics.map((t: SnapshotTopic) => t.key)), treeQuery, {
+        projectKey: effectiveScope === 'all' ? null : effectiveScope === 'butler' ? '__loose__' : effectiveScope,
+        excludeGroups: effectiveScope === 'butler',
+        projectTitles: new Map<string, string>(data.projects.map((p: SnapshotProject) => [p.key, p.title])),
+        limit: 20,
+      })
+    : [];
+  const filteredEmpty: boolean = filtering && !(filteredLive?.length || filteredOld?.length || filteredChats?.length || filteredLoose.length || filteredOlder.length);
 
   // 非搜索态下按负责人范围与「只看活跃」决定哪些分组可见（当前打开与悬停暂留的会话保底露出）
   const butlerHasActive: boolean = looseHotKeys.size > 0
@@ -3157,6 +3171,24 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               ) : null}
               {filteredChats?.map(({ g, kids }) => (
                 <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onGroup={activeGroupKey === g.key} activeTopicKey={activeTopicChatKey === g.key ? activeTopicKey : ''} filtering filteredTopics={kids} />
+              ))}
+              {filteredOlder.map((r: TopicCatalogRow) => (
+                <Link
+                  key={`older:${r.key}`}
+                  to={`/topics/${encodeURIComponent(r.key)}`}
+                  data-glide-row=""
+                  data-testid="side-older-topic-hit"
+                  className={`a-tp is-calm${r.key === activeTopicKey ? ' on' : ''}`}
+                  title={r.number ? `T${r.number} ${r.title}` : r.title}
+                  state={{ topicHint: { number: r.number, title: r.title } }}
+                  data-topic-number={r.number ? String(r.number) : undefined}
+                  data-topic-title={r.title || undefined}
+                  onClick={() => rememberTopicHint(r.key, { number: r.number, title: r.title })}
+                >
+                  <TopicLogo n={r.number} tone="done" />
+                  <span className="a-tt">{r.title}</span>
+                  {r.at ? <RelTime at={r.at} /> : null}
+                </Link>
               ))}
               {filteredEmpty ? (
                 <div className="s1-tree-empty">

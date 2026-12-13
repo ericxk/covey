@@ -6,7 +6,7 @@
  *  其余话题能按专项分组（一个专项一节，不在专项里的收在最后「独立话题」，专项的先后跟电脑侧栏拖出来的顺序）或平铺成一节；
  *  两种都按侧栏「话题排序」那一项排（sidePrefs.ts，电脑和手机同一份），不另设一套。
  *  纯函数，单测在 scripts/topics-list.test.mjs。 */
-import type { DeliveryLayer, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { DeliveryLayer, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 import { projectResultTopic, type Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
@@ -58,6 +58,8 @@ export interface ListRow {
   /** 在做的：第几步/共几步 */
   plan?: string;
   unseen: boolean;
+  /** 是否为来自 /api/catalog 的更早话题（未常驻近期快照，点开自动载入） */
+  older?: boolean;
   hasDeliveryState?: boolean;
   deliveryLayer?: DeliveryLayer | null;
   deliveryPhase?: string;
@@ -148,6 +150,28 @@ export function matches(t: Pick<SnapshotTopic, 'title' | 'number'>, q: string): 
   const n: string | null = /^t?(\d+)$/u.exec(s)?.[1] ?? null;
   if (n !== null && t.number !== null && String(t.number) === n) return true;
   return t.title.toLowerCase().includes(s);
+}
+
+/** 把一条 /api/catalog 索引行转成话题列表行（点开直接进 /topics/<key> 自动载入） */
+export function catalogRowToListRow(
+  r: Pick<TopicCatalogRow, 'key' | 'number' | 'title' | 'project_key' | 'essence' | 'at' | 'chat'>,
+  projectTitles: ReadonlyMap<string, string>,
+  fallbackProjectTitle = '',
+): ListRow {
+  const projectTitle: string = (r.project_key ? projectTitles.get(r.project_key) : '') || fallbackProjectTitle;
+  const parts: string[] = [projectTitle, r.chat ? '# 群聊' : '', r.essence].filter((x: string) => x.length > 0);
+  return {
+    key: r.key,
+    to: `/topics/${encodeURIComponent(r.key)}`,
+    kind: 'topic',
+    tone: 'done',
+    title: r.title || (r.number !== null ? `T${r.number}` : '话题'),
+    sub: parts.join(' · ') || '更早话题',
+    number: r.number,
+    at: r.at || undefined,
+    unseen: false,
+    older: true,
+  };
 }
 
 /** 其余话题一行的第二行：状态词、属于哪个专项（群里的话题是“# 群名”，同事开的再写是谁）、最新一轮的一句话（去掉 Markdown 记号，同负责人小面板的预览） */

@@ -6,7 +6,7 @@ import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { turnsKey, useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { turnsKey, useCatalogRow, useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation, useReadonlyStop } from './Conversation';
 import { Head } from './Shell';
@@ -678,8 +678,10 @@ const TopicPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
+  const catalogRow = useCatalogRow(key);
   const hasSnapTopic: boolean = Boolean(snap?.topics.some((x: SnapshotTopic) => x.key === key));
-  const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key, hasSnapTopic || !fetchWanted(loc.search));
+  const knownOlderTopic: boolean = Boolean(snap && snapLive && !hasSnapTopic && catalogRow);
+  const { data, isPlaceholderData, isLoading: turnsLoading, isError: turnsError } = useTurns(key, hasSnapTopic || (!fetchWanted(loc.search) && !knownOlderTopic));
   // “去回答”第 0 帧（T1081 三期）：进一个有题在等的话题时，先只画页头、问题卡（快照里的题，能直接点答）和输入框；
   // 对话、总览、配置栏、右栏下一帧（rAF + 低优先级）再补。只在进这个话题的那一下决定，停在页里时来了新题不再“先收起来”
   // 地址带 ?seq=、?turn=、?collab=（要定位到某一轮）时不先收起对话（T1120 F1：收起的那一帧定位找不到目标，放开后落到页底）
@@ -764,18 +766,20 @@ const TopicPage: React.FC = () => {
     hasTurnsTopic: Boolean(data?.topic),
   });
   useEffect(() => {
-    if (missingTopic) clearInvalidLastWorkPath(loc.pathname);
-  }, [missingTopic, loc.pathname]);
+    if (missingTopic && !catalogRow) clearInvalidLastWorkPath(loc.pathname);
+  }, [missingTopic, catalogRow, loc.pathname]);
   const topicHint: TopicHint | null = useMemo(
-    () => parseTopicHint(loc.state) ?? (key ? readTopicHint(key) : null),
-    [loc.state, key],
+    () => parseTopicHint(loc.state)
+      ?? (key ? readTopicHint(key) : null)
+      ?? (catalogRow ? { number: catalogRow.number, title: catalogRow.title } : null),
+    [loc.state, key, catalogRow],
   );
-  // 胶囊点击带入话题编号与标题但快照尚未含该话题时，先给页签填友好标题避免探测过渡帧闪现十六进制 key
+  // 带入话题编号与标题（或命中索引）但快照尚未含该话题时，先给页签填友好标题避免闪现十六进制 key
   useEffect(() => {
     if (!hasSnapTopic && key && topicHint) {
-      setWorkTabTitle({ type: 'topic', key }, formatUnsyncedTabTitle(topicHint));
+      setWorkTabTitle({ type: 'topic', key }, formatUnsyncedTabTitle(topicHint, fetchFromChat(loc.search) ? 'chat' : 'direct'));
     }
-  }, [hasSnapTopic, key, topicHint]);
+  }, [hasSnapTopic, key, topicHint, loc.search]);
   // 话题取回或补同步进入快照后，同步清理直达/胶囊取回会话记录，并在轮次曾停在 404 时立即触发重拉载入对话
   useEffect(() => {
     if (!hasSnapTopic || !key) return;
@@ -936,24 +940,15 @@ const TopicPage: React.FC = () => {
   }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
-  // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
-  if (!t && fetchWanted(loc.search)) {
+  // 尚未常驻快照的老话题或直答话题：点开直接自动载入对话，有了再画正文
+  if (!t && (fetchWanted(loc.search) || knownOlderTopic || missingTopic)) {
+    const fromChat: boolean = fetchFromChat(loc.search);
+    const loadingTitle: string = formatUnsyncedTabTitle(topicHint, fromChat ? 'chat' : 'direct');
     return (
       <div className="a-topic">
         <div className="a-center">
-          <Head title={fetchFromChat(loc.search) ? '直答话题' : '归档话题'} back={fetchFromChat(loc.search) ? undefined : '/search'} />
-          <ArchiveFetch topicKey={key} here={false} />
-        </div>
-      </div>
-    );
-  }
-  // 线上快照与轮次接口均确认网页未同步该老话题：不再静默跳回看板，展示清晰状态页并允许一键取回或返回看板
-  if (missingTopic) {
-    return (
-      <div className="a-topic">
-        <div className="a-center">
-          <Head title="未同步的话题" back="/" />
-          <ArchiveFetch topicKey={key} here={false} auto={false} hint={topicHint} />
+          <Head title={loadingTitle} back={fromChat ? undefined : '/topics'} />
+          <ArchiveFetch topicKey={key} here={false} hint={topicHint} />
         </div>
       </div>
     );
@@ -963,7 +958,7 @@ const TopicPage: React.FC = () => {
     return (
       <div className="a-topic">
         <div className="a-center">
-          <Head title="话题" back="/" />
+          <Head title={topicHint ? formatUnsyncedTabTitle(topicHint) : '话题'} back="/topics" />
         </div>
       </div>
     );

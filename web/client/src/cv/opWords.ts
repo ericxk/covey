@@ -106,7 +106,7 @@ const OP_NAME: Record<string, string> = {
   topic_move: '调整归属',
   project_rename: '专项改名',
   project_avatar: '更换头像',
-  topic_fetch: '取回话题',
+  topic_fetch: '载入对话',
   steps_fetch: '加载完整步骤',
   share_doc: '导出飞书文档',
   queue_edit: '修改排队消息',

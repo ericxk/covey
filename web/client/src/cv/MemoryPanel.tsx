@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import type { LocateResponse, MemoryItem, SnapshotTopic } from '@shared/api.interface';
 import { fetchLocate } from '@client/src/api/workbench';
 import { newOpId, useSnapshot, useTopicByNumber } from '@client/src/hooks/use-workbench';
+import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { toDate } from './format';
 import { participantOf } from './collab';
 import { topicHref } from './lib';
@@ -69,6 +70,7 @@ const Row: React.FC<{
   m: MemoryItem; all: MemoryItem[]; scope: MemoryScope; open: boolean; onToggle: () => void; onJump: (id: string) => void;
 }> = ({ m, all, scope, open, onToggle, onJump }) => {
   const byNum = useTopicByNumber();
+  const byNumAll = useTopicIndexStore((s) => s.byNumber);
   const openOrigin = useOpenOrigin();
   const [busy, setBusy] = useState<boolean>(false);
   const sendWait = useSendAndWait();
@@ -79,6 +81,7 @@ const Row: React.FC<{
   const next: MemoryItem | undefined = replacedBy(m, all);
   const n: number | undefined = m.origin?.topic_number;
   const from: SnapshotTopic | undefined = n ? byNum.get(n) : undefined;
+  const fromHref: string | null = from ? topicHref(from) : (n && byNumAll.has(n) ? `/topics/${encodeURIComponent(byNumAll.get(n)!)}` : null);
   const forget = async (): Promise<void> => {
     if (!m.id || !('project_key' in scope)) return;
     setBusy(true);
@@ -107,7 +110,7 @@ const Row: React.FC<{
           ) : null}
           <div className="a-mmeta">
             <span>{src.detail}</span>
-            {n ? (from ? <Link to={topicHref(from)} className="mono short">来自 T{n}</Link> : <span className="mono short">来自 T{n}</span>) : null}
+            {n ? (fromHref ? <Link to={fromHref} className="mono short">来自 T{n}</Link> : <span className="mono short">来自 T{n}</span>) : null}
             {m.at ? <span>{when(m.at)} 记下</span> : null}
             <span>{VALID_WORD[m.valid ?? 'active'] ?? m.valid}</span>
             {carriedWord(m) ? <span>{carriedWord(m)}</span> : null}

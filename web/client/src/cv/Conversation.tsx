@@ -1355,7 +1355,8 @@ export const Conversation: React.FC<{
   const sceneCls: string = room ? ' conv-room' : mode === 'topic' ? ' conv-topic' : '';
   const askingLeadKey: string | null = asking && room?.lead ? room.lead.key : null;
 
-  const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen });
+  const turnsCapped: boolean = Boolean(!room && turns.length > 0 && turns[0].seq > 1);
+  const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped, seen: olderSeen, capped: turnsCapped });
   const livePill: boolean = Boolean(!queueEditing && running && topic && !isActivityRoom
     && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }));
   const showScrollJump: boolean = !askSeen && !queueEditing && (stage === 'unread' || stage === 'latest');
@@ -1407,6 +1408,10 @@ export const Conversation: React.FC<{
             <div className="feed-older feed-older-err" role="alert" data-testid="feed-older-error">
               <span>更早的对话没载入</span>
               <button type="button" className="feed-older-retry" onClick={retryOlder}>重试</button>
+            </div>
+          ) : olderBanner === 'capped' ? (
+            <div className="feed-older feed-older-end" data-testid="feed-older-capped">
+              <span>网页仅显示最近 100 轮对话</span>
             </div>
           ) : olderBanner === 'end' ? (
             <div className="feed-older feed-older-end" data-testid="feed-older-end">

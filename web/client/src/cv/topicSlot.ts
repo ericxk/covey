@@ -190,11 +190,11 @@ export function isLocateTerminal(act: LocateAction): boolean {
   return act === 'scroll' || act === 'none';
 }
 
-export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more' | 'end';
+export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more' | 'end' | 'capped';
 
 /** 对话顶部「载入更早的对话」提示区状态：只要还有更早历史且未加载中，始终提供轻量手动文字按钮作兜底入口。
- *  这一屏里出现过续载条（seen）、往上载到了最早一轮时换成同样高的「已经是最早的对话」（end），不直接拿掉：
- *  这时你多半正停在最顶上（scrollTop 接近 0），条一拿掉下面整段往上跳它那么高，滚动位置没法再往上补 */
+ *  翻到顶时：若话题超过网页保留上限（capped，最早一轮 seq > 1），显式说明网页仅显示最近 100 轮对话；
+ *  仅真正到最早一轮且这一屏出现过续载条（seen）时才换成同样高的「已经是最早的对话」（end），避免内容上跳 */
 export function olderBannerState(p: {
   loaded: boolean;
   canEarlier: boolean;
@@ -203,9 +203,13 @@ export function olderBannerState(p: {
   olderError: boolean;
   autoCapped: boolean;
   seen?: boolean;
+  capped?: boolean;
 }): OlderBannerKind {
   if (!p.loaded || p.hold) return 'hidden';
-  if (!p.canEarlier) return p.seen ? 'end' : 'hidden';
+  if (!p.canEarlier) {
+    if (p.capped) return 'capped';
+    return p.seen ? 'end' : 'hidden';
+  }
   if (p.fetchingOlder) return 'loading';
   if (p.olderError) return 'error';
   return p.autoCapped ? 'more-capped' : 'more';

@@ -317,6 +317,230 @@
     color: var(--ui-ink-3);
   }
 
+  .cv .tl-older-foot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px 16px;
+  }
+
+  .cv .tl-older-hint {
+    font-size: 12px;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .tl-older-err {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .tl-older-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: var(--ui-ctl-sm);
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-btn);
+    color: var(--ui-ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .cv .tl-older-btn:hover {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  /* 全部话题页底部小字编号去向 */
+  .cv .tl-lg-foot {
+    margin: 16px 16px 0;
+    padding: 12px 0 4px;
+    border-top: 1px solid var(--ui-line);
+    color: var(--ui-ink-3);
+    font-size: 12px;
+    line-height: 1.5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .tl-lg-bar-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .cv .tl-lg-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--ui-ink-3);
+  }
+
+  .cv .tl-lg-foot.is-alert .tl-lg-summary {
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .tl-lg-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-warn);
+    flex: none;
+  }
+
+  .cv .tl-lg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: none;
+    color: var(--ui-ink-3);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .cv .tl-lg-btn:hover {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .tl-lg-chev {
+    width: 14px;
+    height: 14px;
+    transition: transform var(--ui-dur-size) var(--ui-ease);
+  }
+
+  .cv .tl-lg-chev.is-open {
+    transform: rotate(180deg);
+  }
+
+  .cv .tl-lg-fold {
+    padding-top: 8px;
+  }
+
+  .cv .tl-lg-detail {
+    padding: 12px;
+    border-radius: var(--ui-r-card);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-hairline);
+  }
+
+  .cv .tl-lg-bar {
+    display: flex;
+    height: 6px;
+    border-radius: var(--ui-r-pill);
+    overflow: hidden;
+    background: var(--ui-field);
+    margin-bottom: 10px;
+  }
+
+  .cv .tl-lg-bar-seg.is-board {
+    background: var(--ui-brand);
+  }
+
+  .cv .tl-lg-bar-seg.is-archive {
+    background: var(--ui-ink-3);
+  }
+
+  .cv .tl-lg-bar-seg.is-other {
+    background: var(--ui-line-strong);
+  }
+
+  .cv .tl-lg-bar-seg.is-warn {
+    background: var(--ui-warn);
+  }
+
+  .cv .tl-lg-rows {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cv .tl-lg-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+  }
+
+  .cv .tl-lg-row + .tl-lg-row {
+    border-top: 1px solid var(--ui-line);
+  }
+
+  .cv .tl-lg-row.is-zero {
+    opacity: 0.6;
+  }
+
+  .cv .tl-lg-row.is-alert .tl-lg-row-name,
+  .cv .tl-lg-row.is-alert .tl-lg-num {
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .tl-lg-row-l {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    min-width: 0;
+  }
+
+  .cv .tl-lg-row-name {
+    color: var(--ui-ink);
+    font-weight: 500;
+  }
+
+  .cv .tl-lg-row-desc {
+    color: var(--ui-ink-3);
+  }
+
+  .cv .tl-lg-subchips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cv .tl-lg-sub {
+    padding: 0 6px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+    font-size: 11px;
+  }
+
+  .cv .tl-lg-num {
+    font: 500 12px/1 var(--mono);
+    color: var(--ui-ink);
+  }
+
+  .cv .tl-lg-sum {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--ui-line);
+    color: var(--ui-ink-3);
+    font-size: 12px;
+  }
+
+  .cv .tl-lg-old {
+    font-family: var(--mono);
+  }
+
   .cv .tl-deep {
     display: flex;
     align-items: center;

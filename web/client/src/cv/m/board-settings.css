@@ -46,7 +46,10 @@
   .cv.m .cv-offline.is-inline{position:static;top:auto;left:auto;right:auto;transform:none;width:100%;max-width:100%;margin:0;box-sizing:border-box;border-radius:0;border:0;border-bottom:1px solid var(--hairline);background:var(--s2);padding:var(--sp-2) var(--sp-3);justify-content:center;pointer-events:auto}
   .cv.m .cv-offline.cv-syncing.in-app.is-inline{top:auto;left:auto;right:auto;margin:0;max-width:100%;padding:6px var(--sp-3)}
 
-  /* ---------- 看板：准数与编号总账（方案 A 手机 44px 触控轻条 + 原地平滑展开面板） ---------- */
+  /* ---------- 看板：全部话题一行入口（手机 44px 触控轻条；仅异常时附带提醒） ---------- */
+  .cv.m .nb-lg-entry.is-mobile{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);width:100%;margin:0}
+  .cv.m .nb-lg-go.is-mobile{flex:1 1 auto;justify-content:space-between;min-height:var(--hit);height:auto;padding:0 var(--sp-3);border-radius:var(--ui-r-ctl);font-size:var(--fs-sub)}
+  .cv.m .nb-lg-entry.is-mobile .nb-lg-alert{min-height:var(--hit);height:auto;padding:0 var(--sp-3);border-radius:var(--ui-r-ctl)}
   .cv.m .nb-lg-mwrap{display:flex;flex-direction:column;align-items:stretch;min-width:0}
   .cv.m .nb-lg-trig{width:100%;height:auto;min-height:var(--hit);padding:0 var(--sp-3);margin:0;border-radius:var(--ui-r-ctl);justify-content:space-between;text-align:left}
   .cv.m .nb-lg-fold{padding:var(--sp-2) 1px 2px}
@@ -138,6 +141,8 @@
   .cv.m .tl-mrow .tl-st > .dot{position:static;margin:0}
   .cv.m .tl-mrow :is(.tl-logo,.tl-av){min-width:44px}
   .cv.m .tl-mrow .tl-more{flex:none;display:grid;place-items:center;width:var(--hit);height:var(--hit);margin-right:calc(var(--sp-2) * -1)}
+  .cv.m .tl-older-btn,.cv.m .tl-lg-btn{min-height:var(--hit);padding:0 var(--sp-3)}
+  .cv.m :is(.tl-older-btn,.tl-lg-btn)::after{content:none}
 
   /* ---------- 搜索（Search.tsx）：整条输入框都能点中，16px 字（iOS 上小于 16px 一聚焦整页就放大） ---------- */
   .cv.m .sr-in{min-height:48px}

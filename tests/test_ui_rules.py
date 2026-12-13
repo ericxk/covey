@@ -1258,7 +1258,7 @@ class PhoneNavTest(unittest.TestCase):
         app = (REPO / "web" / "client" / "src" / "app.tsx").read_text(encoding="utf-8")
         self.assertIn('<Route path="topics" element={<TopicsPage />} />', app)
         page = self.read("TopicsPage.tsx")
-        self.assertIn('<Head title="话题"', page)
+        self.assertIn('<Head title="全部话题"', page)
         self.assertIn('className="tl-search"', page)
         self.assertIn("FILTERS.map(", page)
         self.assertIn('data-testid="topics-row-more"', page)
@@ -2270,27 +2270,32 @@ class ShareDialogTest(unittest.TestCase):
 
 
 class BoardLedgerTest(unittest.TestCase):
-    """U58: 网页看板「准数与编号总账」方案 A（结论带内嵌胶囊 + 原地展开）结构、样式层与五态防回退守卫。"""
+    """U58: 统一话题界面与看板一行总账（全部话题分页、老话题自动载入、看板一行入口 + /topics 底部去向、百轮到顶提示）。"""
 
     WEB = REPO / "web"
 
     def read_cv(self, name: str) -> str:
         return (self.WEB / "client" / "src" / "cv" / name).read_text(encoding="utf-8")
 
-    def test_scheme_a_wiring_and_routes(self):
+    def test_unified_topics_and_one_line_board_ledger(self):
         ui = self.read_cv("ui.tsx")
         self.assertIn("labelRight?: React.ReactNode", ui)
         self.assertIn("nb-l1-row", ui)
         board = self.read_cv("Board.tsx")
         self.assertIn("useLedger(", board)
-        self.assertIn("BoardLedgerTrigger", board)
-        self.assertIn("BoardLedgerDrawer", board)
-        self.assertIn("BoardLedgerMobileBlock", board)
+        self.assertIn("useCatalogSummary(", board)
+        self.assertIn("BoardLedgerEntry", board)
+        self.assertNotIn("BoardLedgerDrawer", board, "看板常态不展开七行总账抽屉")
+        topics_page = self.read_cv("TopicsPage.tsx")
+        self.assertIn("TopicsLedgerFooter", topics_page)
+        self.assertIn("title=\"全部话题\"", topics_page)
+        self.assertIn("loadMoreCatalog", topics_page)
         logic = self.read_cv("boardLedger.ts")
         self.assertIn("route: '/topics'", logic)
-        self.assertIn("route: '/search'", logic)
+        self.assertNotIn("route: '/search'", logic, "编号去向不再导向旧搜索页历史目录")
         self.assertIn("ledgerOf(", logic)
         comp = self.read_cv("BoardLedger.tsx")
+        self.assertIn("全部话题", comp)
         self.assertIn("重新获取", comp)
         self.assertIn("编号前老话题", comp)
         self.assertIn("<Fold ", comp)
@@ -2298,19 +2303,48 @@ class BoardLedgerTest(unittest.TestCase):
         self.assertIn("export async function fetchLedger(", api)
         self.assertIn("'/api/ledger'", api)
         self.assertIn("ledgerOf(res.data)", api)
+        self.assertIn("export async function fetchCatalog(", api)
+        self.assertIn("'/api/catalog'", api)
+
+    def test_auto_load_copy_and_no_legacy_jargon(self):
+        af_state = self.read_cv("archiveFetchState.ts")
+        af_comp = self.read_cv("ArchiveFetch.tsx")
+        self.assertIn("正在载入对话…", af_state)
+        self.assertIn("运行 Covey 的机器现在连不上，对话暂时打不开", af_state)
+        self.assertNotIn("取回话题", af_state)
+        self.assertNotIn("取回话题", af_comp)
+        self.assertNotIn("保留 7 天", af_state)
+        conv = self.read_cv("Conversation.tsx")
+        self.assertIn("网页仅显示最近 100 轮对话", conv)
+        self.assertIn("已经是最早的对话", conv)
+        for fname in (
+            "boardLedger.ts",
+            "BoardLedger.tsx",
+            "archiveFetchState.ts",
+            "ArchiveFetch.tsx",
+            "TopicsPage.tsx",
+            "QuickSwitch.tsx",
+            "Search.tsx",
+        ):
+            src = self.read_cv(fname)
+            for forbidden in ("历史目录", "历史归档", "归档话题", "未同步的话题", "超过 30 天的话题", "取回并打开"):
+                self.assertNotIn(forbidden, src, f"{fname} 不得再出现旧说法「{forbidden}」")
 
     def test_ledger_styles_layered_and_token_only(self):
         board_css = self.read_cv("board-v4.css")
         self.assertIn("@layer ui {", board_css)
-        self.assertIn(".cv .nb-lg-trig", board_css)
-        self.assertIn(".cv .nb-lg-drawer", board_css)
+        self.assertIn(".cv .nb-lg-go", board_css)
+        self.assertIn(".cv .nb-lg-alert", board_css)
         board_body = re.sub(r"/\*.*?\*/", "", board_css, flags=re.S)
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", board_body), "board-v4.css 只读令牌，不写裸十六进制色值")
         phone_css = self.read_cv("m/board-settings.css")
         self.assertIn("@layer phone {", phone_css)
-        self.assertIn(".cv.m .nb-lg-trig", phone_css)
+        self.assertIn(".cv.m .nb-lg-go.is-mobile", phone_css)
         phone_body = re.sub(r"/\*.*?\*/", "", phone_css, flags=re.S)
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", phone_body), "m/board-settings.css 只读令牌，不写裸十六进制色值")
+        sec_css = self.read_cv("secondary-compat.css")
+        self.assertIn(".cv .tl-lg-foot", sec_css)
+        self.assertIn(".cv .tl-older-foot", sec_css)
         tags_css = self.read_cv("tags.css")
         for cls in (".nb-lg-badge", ".nb-lg-sub-tag", ".nb-lg-link", ".nb-lg-close", ".nb-lg-retry"):
             self.assertIn(cls, tags_css)

@@ -2251,6 +2251,45 @@
     text-decoration: underline;
   }
 
+  /* 专项更早成员折叠行（「更早 N 个」） */
+  .cv .bo-older-wrap {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .bo-older-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 4px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t3);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .bo-older-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--t1);
+  }
+
+  .cv .bo-older-toggle svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  .cv .bo-older-list {
+    margin-top: 4px;
+  }
+
   /* 文件轨 */
   .cv .bo-flist {
     display: flex;

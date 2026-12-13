@@ -228,7 +228,68 @@
     opacity: 0.35;
   }
 
-  /* 看板准数与编号总账（方案 A：结论带首行内嵌胶囊 + 原地平滑展开面板；桌面 24px 胶囊配 -2px 纵边距不撑高 20px 首行） */
+  /* 看板右上角一行「全部话题 N 个 >」（常态单行轻入口，仅异常时附带提醒） */
+  .cv .nb-lg-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    margin: -2px 0;
+  }
+
+  .cv .nb-lg-go {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    min-height: 24px;
+    padding: 0 8px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-surface);
+    box-shadow: var(--ui-shadow-btn);
+    font-size: 12px;
+    color: var(--ui-ink-2);
+    text-decoration: none;
+    font-variant-numeric: tabular-nums;
+    transition:
+      background-color var(--ui-dur-color) var(--ui-ease),
+      color var(--ui-dur-color) var(--ui-ease);
+  }
+
+  .cv .nb-lg-go:hover {
+    background: var(--ui-hover);
+    color: var(--ui-ink);
+  }
+
+  .cv .nb-lg-go:focus-visible {
+    outline: 2px solid var(--ui-ring);
+    outline-offset: 2px;
+  }
+
+  .cv .nb-lg-go b {
+    font: 600 12px/1 var(--mono);
+    color: var(--ui-ink);
+  }
+
+  .cv .nb-lg-alert {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--ui-r-pill);
+    background: var(--ui-warn-tint);
+    color: var(--ui-warn-ink);
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .nb-lg-alert:hover {
+    background: var(--ui-hover);
+  }
+
   .cv .nb-lg-trig {
     display: inline-flex;
     align-items: center;

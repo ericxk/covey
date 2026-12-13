@@ -1,10 +1,9 @@
-/* 未同步老话题与归档/外部直答话题取回页（数据约定 v68）：
- * - 通过搜索、⌘K 或聊天区带 ?fetch=1 进入时自动发 topic_fetch 取回；
- * - 通过直达链接或派出话题胶囊进入未同步老话题时先停在明确状态页，提供一键「取回话题」与「返回看板」；
- * - 对等回执与回执后等快照同步均施加总超时保护，超时给出准确说明并允许重试，不再无限转圈或错写“请求没发出去”。 */
+/* 更早话题与外部直答话题自动载入页：
+ * - 点开任何尚未常驻快照的老话题或直答话题时自动发 topic_fetch 载入，不再要求手动点击按钮；
+ * - 施加总超时保护，超时或失败给出明确提示并允许「再试一次」或「返回看板」。 */
 import React, { useCallback, useEffect, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Clock, Download, History, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Clock, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { newOpId, turnsKey, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
@@ -42,15 +41,15 @@ interface FetchSession {
 const asked = new Set<string>();
 /** 正在进行中的 topic_fetch 请求：供聊天页预发后挂载的 ArchiveFetch 共享同一结果 */
 const inFlight = new Map<string, Promise<OpResult>>();
-/** 按话题记录本次取回的起止时间与回执，支持重挂衔接与总超时计算 */
+/** 按话题记录本次载入的起止时间与结果，支持重挂衔接与总超时计算 */
 const sessions = new Map<string, FetchSession>();
-/** 当前挂载在屏上的未同步老话题状态页引用计数（含分屏非聚焦格），供 Shell 快照裁剪豁免 */
+/** 当前挂载在屏上的载入页引用计数（含分屏非聚焦格），供 Shell 快照裁剪豁免 */
 const mountedUnsyncedCounts = new Map<string, number>();
 
-/** 当前会话中正在向后端取回的归档或外部直答话题 key（供分屏与顶签保活裁剪豁免） */
+/** 当前会话中正在载入的话题 key（供分屏与顶签保活裁剪豁免） */
 export const getFetchingTopicKeys = (): ReadonlySet<string> => asked;
 
-/** 当前在屏展示未同步老话题状态页的话题 key 集合（供 Shell 快照裁剪豁免，不误顶回看板） */
+/** 当前在屏展示载入页的话题 key 集合（供 Shell 快照裁剪豁免） */
 export const getPreservedUnsyncedTopicKeys = (): ReadonlySet<string> => new Set<string>(mountedUnsyncedCounts.keys());
 
 export const fetchWanted = (search: string): boolean => new URLSearchParams(search).get('fetch') === '1';
@@ -62,14 +61,14 @@ function clearTopicSession(topicKey: string): void {
   sessions.delete(topicKey);
 }
 
-/** 话题进入快照后（含无 ?fetch=1 的直达/胶囊取回路径），同步清理会话去重与计时记录 */
+/** 话题进入快照后，清理会话去重与计时记录 */
 export function clearTopicFetchSession(topicKey: string): void {
   const key: string = topicKey.trim();
   if (!key) return;
   clearTopicSession(key);
 }
 
-/** 发起一次 topic_fetch 取回网页可见数据（同会话去重，超时或失败放行重试） */
+/** 发起一次 topic_fetch 载入话题对话（同会话去重，超时或失败放行重试） */
 export function requestTopicFetch(topicKey: string, qc: QueryClient): Promise<OpResult> | null {
   const key: string = topicKey.trim();
   if (!key) return null;
@@ -101,7 +100,7 @@ export function requestTopicFetch(topicKey: string, qc: QueryClient): Promise<Op
   return p;
 }
 
-function initialSnapshotFor(topicKey: string, auto: boolean): ArchiveFetchSnapshot {
+function initialSnapshotFor(topicKey: string): ArchiveFetchSnapshot {
   const rec: FetchSession | undefined = sessions.get(topicKey);
   if (rec) {
     return {
@@ -112,8 +111,8 @@ function initialSnapshotFor(topicKey: string, auto: boolean): ArchiveFetchSnapsh
     };
   }
   return {
-    requested: auto || inFlight.has(topicKey),
-    startedAt: auto ? Date.now() : null,
+    requested: true,
+    startedAt: Date.now(),
     doneAt: null,
     result: null,
   };
@@ -122,10 +121,8 @@ function initialSnapshotFor(topicKey: string, auto: boolean): ArchiveFetchSnapsh
 export const ArchiveFetch: React.FC<{
   topicKey: string;
   here: boolean;
-  /** true：挂载后自动发 topic_fetch（搜索/⌘K/聊天直答）；false：直达未同步老话题，先展示状态页等用户点击取回 */
-  auto?: boolean;
   hint?: TopicHint | null;
-}> = ({ topicKey, here, auto = true, hint = null }) => {
+}> = ({ topicKey, here, hint = null }) => {
   const qc = useQueryClient();
   const nav = usePaneNavigate();
   const loc = usePaneLocation();
@@ -135,19 +132,17 @@ export const ArchiveFetch: React.FC<{
   const opsReady: boolean = ops !== undefined;
   const able: boolean = canDo(ops, 'topic_fetch');
   const fromChat: boolean = fetchFromChat(loc.search);
-  const origin: ArchiveFetchOrigin = fromChat ? 'chat' : auto ? 'search' : 'direct';
+  const origin: ArchiveFetchOrigin = fromChat ? 'chat' : 'direct';
   const effectiveHint: TopicHint | null = hint ?? readTopicHint(topicKey);
 
-  const [snapState, setSnapState] = useState<ArchiveFetchSnapshot>(() => initialSnapshotFor(topicKey, auto));
+  const [snapState, setSnapState] = useState<ArchiveFetchSnapshot>(() => initialSnapshotFor(topicKey));
   const [tries, setTries] = useState<number>(0);
   const [now, setNow] = useState<number>(() => Date.now());
   const [prevKey, setPrevKey] = useState<string>(topicKey);
-  const [prevAuto, setPrevAuto] = useState<boolean>(auto);
 
-  if (prevKey !== topicKey || prevAuto !== auto) {
+  if (prevKey !== topicKey) {
     setPrevKey(topicKey);
-    setPrevAuto(auto);
-    setSnapState(initialSnapshotFor(topicKey, auto));
+    setSnapState(initialSnapshotFor(topicKey));
     setNow(Date.now());
   }
 
@@ -156,13 +151,13 @@ export const ArchiveFetch: React.FC<{
     if (topicKey && hint) rememberTopicHint(topicKey, hint);
   }, [topicKey, hint]);
 
-  // 为未同步/取回中的话题页签设置友好标题，不再在桌面标签栏裸露 32 位十六进制 key
+  // 为载入中的话题页签设置友好标题，不再在桌面标签栏裸露 32 位十六进制 key
   useEffect(() => {
     if (here || !topicKey) return;
     setWorkTabTitle({ type: 'topic', key: topicKey }, formatUnsyncedTabTitle(effectiveHint, origin));
   }, [here, topicKey, effectiveHint, origin]);
 
-  // 仅在可见窗格展示状态页时登记引用计数：双栏非聚焦可见窗格照常豁免，藏进保活池的后端未知页签不再滞留
+  // 仅在可见窗格展示载入页时登记引用计数：双栏非聚焦可见窗格照常豁免
   useEffect(() => {
     if (here || !topicKey || !paneActive) return undefined;
     mountedUnsyncedCounts.set(topicKey, (mountedUnsyncedCounts.get(topicKey) ?? 0) + 1);
@@ -173,9 +168,9 @@ export const ArchiveFetch: React.FC<{
     };
   }, [here, topicKey, paneActive]);
 
-  // 触发或接续取回请求
+  // 挂载后自动发起或接续载入请求
   useEffect(() => {
-    if (!able || here || !snapState.requested) return undefined;
+    if (!able || here) return undefined;
     let alive = true;
     const syncFromSession = (): void => {
       if (!alive) return;
@@ -215,9 +210,9 @@ export const ArchiveFetch: React.FC<{
     return () => {
       alive = false;
     };
-  }, [able, here, snapState.requested, topicKey, qc, tries]);
+  }, [able, here, topicKey, qc, tries]);
 
-  // 话题已经进入快照：清理会话记录、刷新可能缓存的 404 轮次、并移除一次性 ?fetch=1 参数（保留 ?seq= 等深链）
+  // 话题进入快照：清理会话记录、刷新可能缓存的 404 轮次、并移除一次性 ?fetch=1 参数（保留 ?seq= 等深链）
   useEffect(() => {
     if (!here) return;
     clearTopicSession(topicKey);
@@ -238,7 +233,7 @@ export const ArchiveFetch: React.FC<{
     now,
   });
 
-  // 为请求中与回执后等同步阶段设置精确的总超时定时器，超时即释放去重锁并允许重试
+  // 为载入阶段设置精确的总超时定时器，超时即释放去重锁并允许重试
   useEffect(() => {
     if (here) return undefined;
     if (view.stage !== 'syncing' && view.stage !== 'requesting') return undefined;
@@ -269,7 +264,7 @@ export const ArchiveFetch: React.FC<{
     };
   }, [here, view.stage, snapState.startedAt, snapState.doneAt, topicKey]);
 
-  const startFetch = useCallback((): void => {
+  const retryFetch = useCallback((): void => {
     clearTopicSession(topicKey);
     const ts: number = Date.now();
     setNow(ts);
@@ -289,19 +284,13 @@ export const ArchiveFetch: React.FC<{
     }
   }, [nav, paneId, topicKey]);
 
-  const goSearch = useCallback((): void => {
-    nav('/search');
-  }, [nav]);
-
   if (here) return null;
 
   const icon: React.ReactNode = view.tone === 'loading'
     ? <Loader2 className="arf-spin" aria-hidden="true" />
     : view.tone === 'warn'
       ? <Clock aria-hidden="true" />
-      : view.tone === 'error'
-        ? <AlertTriangle aria-hidden="true" />
-        : <History aria-hidden="true" />;
+      : <AlertTriangle aria-hidden="true" />;
 
   return (
     <div className="arf-wrap">
@@ -328,13 +317,8 @@ export const ArchiveFetch: React.FC<{
           </div>
         </div>
         <div className="arf-acts">
-          {view.primaryAction === 'fetch' ? (
-            <Button type="button" variant="brand" size="md" onClick={startFetch} data-testid="archive-fetch-btn">
-              <Download aria-hidden="true" />
-              <span>{view.primaryLabel}</span>
-            </Button>
-          ) : view.primaryAction === 'retry' ? (
-            <Button type="button" variant="brand" size="md" onClick={startFetch} data-testid="archive-fetch-retry">
+          {view.primaryAction === 'retry' ? (
+            <Button type="button" variant="brand" size="md" onClick={retryFetch} data-testid="archive-fetch-retry">
               <RefreshCw aria-hidden="true" />
               <span>{view.primaryLabel}</span>
             </Button>
@@ -342,11 +326,6 @@ export const ArchiveFetch: React.FC<{
           {view.showBoardLink ? (
             <Button type="button" variant="secondary" size="md" onClick={goBoard} data-testid="archive-fetch-board">
               返回看板
-            </Button>
-          ) : null}
-          {view.showSearchLink ? (
-            <Button type="button" variant="quiet" size="md" onClick={goSearch} data-testid="archive-fetch-search">
-              回到搜索
             </Button>
           ) : null}
         </div>

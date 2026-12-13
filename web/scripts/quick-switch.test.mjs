@@ -84,12 +84,12 @@ test('专项、页面：名字或目标里每个词都中；T 号不找专项；
   assert.equal(projSec.items[3].meta, '已取消');
 });
 
-test('地址：话题页、大厅、负责人在专项页的对话，seq 定位到那一轮；历史话题带 fetch=1', () => {
+test('地址：话题页、大厅、负责人在专项页的对话，seq 定位到那一轮；更早话题直接进话题页自动载入', () => {
   assert.equal(convPath('topic', 'a b', null, 3), '/topics/a%20b?seq=3');
   assert.equal(convPath('butler', 'x', null, 2), '/butler?seq=2');
   assert.equal(convPath('lead', 'l', 'p1', 7), '/projects/p1/chat?seq=7');
   assert.equal(convPath('lead', 'l', null), '/topics/l');
-  assert.equal(archivePath('k'), '/topics/k?fetch=1');
+  assert.equal(archivePath('k'), '/topics/k');
 });
 
 const base = { topics: TOPICS, projects: PROJECTS, hasButler: true, memory: [], server: null, now: 1000 * 86400 };
@@ -102,7 +102,7 @@ test('没字时：置顶、等你和在做、最近、页面', () => {
   assert.ok(!s[2].items.some((i) => i.id === 't:d' || i.id === 't:b'), '不重复');
 });
 
-test('有字时：本地先出，服务端的对话正文和历史话题接在后面，已经列过的会话不重复；最后一条去搜索页', () => {
+test('有字时：近期与更早话题同列「话题」组（更早排在近期后，不单列历史分组），对话正文接在后面；最后一条去搜索页', () => {
   const server = {
     terms: ['发布'],
     groups: [
@@ -114,15 +114,31 @@ test('有字时：本地先出，服务端的对话正文和历史话题接在�
     more: false,
   };
   const s = quickSections({ ...base, q: '发布', server });
-  assert.deepEqual(s.map((x) => x.key), ['topics', 'turns', 'archive', 'all']);
+  assert.deepEqual(s.map((x) => x.key), ['topics', 'turns', 'all']);
+  // 近期命中 d、a 在前，更早命中 old 紧接其后，无单独历史分组且无 fetch 标记
+  assert.deepEqual(s[0].items.map((i) => [i.id, i.to, i.older ?? false]), [
+    ['t:d', '/topics/d', false],
+    ['t:a', '/topics/a', false],
+    ['t:old', '/topics/old', true],
+  ]);
+  assert.equal(s[0].items[2].meta, '40 天前');
   assert.deepEqual(s[1].items.map((i) => [i.title, i.to]), [['产品打磨 Covey · 负责人', '/projects/p1/chat?seq=9']]);
-  assert.deepEqual(s[2].items.map((i) => [i.number, i.to, i.meta, i.fetch]), [[178, '/topics/old?fetch=1', '40 天前', true]]);
   assert.equal(s.at(-1).items[0].to, '/search?q=%E5%8F%91%E5%B8%83');
-  // T 号只在历史里：历史排最前
+  // T 号只在更早里：在「话题」组内排首位
   const t = quickSections({ ...base, q: 'T178', server: { ...server, archived: [server.archived[0]] } });
-  assert.equal(t[0].key, 'archive');
-  // 本地有这个号：话题排最前
+  assert.equal(t[0].key, 'topics');
+  assert.equal(t[0].items[0].number, 178);
+  // 本地有这个号：排首位
   assert.equal(quickSections({ ...base, q: 'T514', server })[0].key, 'topics');
+  // catalog 本地预热索引直接命中更早话题（无需等服务端）
+  const fromCatalog = quickSections({
+    ...base,
+    q: '旧脚本',
+    catalog: [{ key: 'cat1', number: 88, title: '旧脚本排查', project_key: 'p1', essence: '要点', at: 900 * 86400, chat: '' }],
+  });
+  assert.equal(fromCatalog[0].key, 'topics');
+  assert.equal(fromCatalog[0].items[0].id, 't:cat1');
+  assert.equal(fromCatalog[0].items[0].sub, '产品打磨 Covey');
   assert.equal(flatItems(s).length, s.reduce((n, x) => n + x.items.length, 0));
 });
 
@@ -154,19 +170,18 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
   };
   const chatTopic = topic('g_chat', 89, '群聊里的话题', { chat: { key: 'c_1', space: 'team', name: '测试群' } });
 
-  // 通过 @管家 前缀限定只看管家散话题、管家正文（排除群聊正文）和无专项归档
+  // 通过 @管家 前缀限定只看管家散话题（近期在前、更早在后）与管家正文（排除群聊）
   const butlerRes = quickSections({ ...base, topics: [...TOPICS, chatTopic], q: '@管家 发布', server });
-  assert.deepEqual(butlerRes.map((x) => x.key), ['topics', 'turns', 'archive', 'all']);
-  assert.deepEqual(butlerRes[0].items.map((i) => i.id), ['t:d', 't:a']);
+  assert.deepEqual(butlerRes.map((x) => x.key), ['topics', 'turns', 'all']);
+  assert.deepEqual(butlerRes[0].items.map((i) => i.id), ['t:d', 't:a', 't:old_b']);
   assert.deepEqual(butlerRes[1].items.map((i) => i.id), ['g:x1']);
-  assert.deepEqual(butlerRes[2].items.map((i) => i.id), ['a:old_b']);
   assert.equal(butlerRes.at(-1).items[0].to, '/search?q=%E5%8F%91%E5%B8%83');
 
-  // 通过显式 scope='p1' 限定只看专项 p1 下的话题、负责人正文与专项归档
+  // 通过显式 scope='p1' 限定只看专项 p1 下的话题（含更早）与负责人正文
   const projRes = quickSections({ ...base, q: '发布', scope: 'p1', server });
-  assert.deepEqual(projRes.map((x) => x.key), ['turns', 'archive', 'all']);
-  assert.deepEqual(projRes[0].items.map((i) => i.id), ['g:lead']);
-  assert.deepEqual(projRes[1].items.map((i) => i.id), ['a:old_p']);
+  assert.deepEqual(projRes.map((x) => x.key), ['topics', 'turns', 'all']);
+  assert.deepEqual(projRes[0].items.map((i) => i.id), ['t:old_p']);
+  assert.deepEqual(projRes[1].items.map((i) => i.id), ['g:lead']);
 });
 
 test('限定范围空输入与筛选解除 8 条截断：43+ 条专项完整倒序列出、超大专项分批追加，全局 all 保持精简上限', () => {
@@ -416,7 +431,7 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
   assert.match(src('Conversation.tsx'), /<ActRow\b/u);
   assert.match(src('ActRow.tsx'), /aria-expanded=\{open\}/u);
-  assert.match(src('TopicPage.tsx'), /<ArchiveFetch topicKey=\{key\} here=\{false\} \/>/);
+  assert.match(src('TopicPage.tsx'), /<ArchiveFetch topicKey=\{key\} here=\{false\}/);
   assert.match(src('ArchiveFetch.tsx'), /kind: 'topic_fetch'/);
 });
 

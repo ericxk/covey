@@ -12,7 +12,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useCatalogStore, useCatalogWarmup, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { readCachedPluginsIndex, usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useBrowser, useBrowserTopicKeysSig } from '@client/src/hooks/use-browser';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
@@ -57,6 +57,8 @@ import { fetchWanted, getFetchingTopicKeys, getPreservedUnsyncedTopicKeys } from
 import { collectPreservedTopicKeys, formatUnsyncedTabTitle, parseTopicHintFromDataset, readTopicHint, rememberTopicHint } from './archiveFetchState';
 import { keyDir } from './scrollFollow';
 import { createPreviewScrollTracker, isEditableElement, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
+import { parseDocKey } from './docRoute';
+import { topicKeyOf } from './topicSlot';
 import { diffNewBackgroundSessions, hasBrowserTabQuery, stripBrowserTabQuery } from './browserModel';
 import {
   collectFetchingTopicKeys,
@@ -369,6 +371,9 @@ const Shell: React.FC = () => {
   // 首屏骨架的侧栏和成品一样宽：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
   const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
+  const catalogByKey = useCatalogStore((s) => s.byKey);
+  const catalogReady: boolean = useCatalogStore((s) => s.ready);
+  const catalogComplete: boolean = useCatalogStore((s) => s.complete);
   const snapDataRef = useRef(data);
   snapDataRef.current = data;
   const ops = useSettings().data?.data?.ops;
@@ -451,6 +456,7 @@ const Shell: React.FC = () => {
   const [booting, setBooting] = useState<boolean>(true);
   const snapTier: SnapshotTier = useSnapshotTier();
   const fetched: boolean = !!data && snapTier === 'live';
+  useCatalogWarmup(fetched);
   const bootAt = useRef<number>(0);
   useEffect(() => {
     if (!booting) return undefined;
@@ -476,22 +482,40 @@ const Shell: React.FC = () => {
       void navigate(target, { replace: true });
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
-  // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径（全部分组里正在取回的 ?fetch=1 归档话题豁免）；拿空的分组照常合拢
+  // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径：
+  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签；索引尚未拉齐前暂保留现有话题与文档签。
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
     const before: PaneLayoutStateV2 = getPaneLayout();
-    const preserved: ReadonlySet<string> = collectPreservedTopicKeys(
-      loc.pathname,
-      getPreservedUnsyncedTopicKeys(),
-      getFetchingTopicKeys(),
+    const preserved = new Set<string>(
+      collectPreservedTopicKeys(
+        loc.pathname,
+        getPreservedUnsyncedTopicKeys(),
+        getFetchingTopicKeys(),
+      ),
     );
+    const tabsNow: readonly WorkTab[] = getWorkTabs();
+    if (!catalogReady || !catalogComplete) {
+      for (const tb of tabsNow) {
+        if (tb.type === 'topic' && tb.key) preserved.add(tb.key);
+        else if (tb.type === 'doc' && tb.key) {
+          const parsedDoc = parseDocKey(tb.key);
+          if (parsedDoc?.docKind === 'note' && parsedDoc.scope === 'topic') preserved.add(parsedDoc.targetKey);
+          else if (parsedDoc && parsedDoc.docKind !== 'note') preserved.add(parsedDoc.topicKey);
+        }
+      }
+      const savedPath: string | null = readSavedWorkPath();
+      const savedKey: string = savedPath ? topicKeyOf(savedPath) : '';
+      if (savedKey) preserved.add(savedKey);
+    }
     const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
       loc.pathname,
       loc.search,
-      getWorkTabs(),
+      tabsNow,
       preserved,
     );
     const topicKeys = new Set<string>(data.topics.map((t) => t.key));
+    for (const k of catalogByKey.keys()) topicKeys.add(k);
     const projectKeys = new Set<string>(data.projects.map((p) => p.key));
     const after: PaneLayoutStateV2 = prunePaneTabs(topicKeys, projectKeys, keep, Boolean(data.butler_key), appKeys, browserTopicKeys);
     if (desktop && after !== before && isSplittableRoute(loc.pathname)) {
@@ -500,19 +524,28 @@ const Shell: React.FC = () => {
         void navigate(nextUrl, { replace: true });
       }
     }
-  }, [desktop, fetched, data, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
+  }, [desktop, fetched, data, catalogByKey, catalogReady, catalogComplete, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
 
-  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
+  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认既不在快照也不在全部索引里的失效话题不写回
   useEffect(() => {
     if (desktop) return;
     if (bootRedirecting.current && loc.pathname === '/') return;
     bootRedirecting.current = false;
     const parsed: WorkTab | null = parseWorkRoute(loc.pathname);
-    if (fetched && data && parsed?.type === 'topic' && !fetchWanted(loc.search) && !data.topics.some((t) => t.key === parsed.key)) {
+    if (
+      fetched
+      && data
+      && catalogReady
+      && catalogComplete
+      && parsed?.type === 'topic'
+      && !fetchWanted(loc.search)
+      && !data.topics.some((t) => t.key === parsed.key)
+      && !catalogByKey.has(parsed.key)
+    ) {
       return;
     }
     syncRouteToPanes(loc.pathname, loc.search, loc.hash);
-  }, [desktop, fetched, data, loc.pathname, loc.search, loc.hash]);
+  }, [desktop, fetched, data, catalogByKey, catalogReady, catalogComplete, loc.pathname, loc.search, loc.hash]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   // 监听桌面视口与主区舞台净宽（供 1024 自动 52px 图标轨与 <880 软退单屏使用，不增违规 matchMedia 断点）

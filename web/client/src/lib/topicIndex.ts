@@ -1,8 +1,8 @@
-/* 编号 → 话题的小表（T1081 topicIndexStore）：正文里的 T12 链到那个话题。以前每段 Markdown 都订阅整份快照、各自建一张 959 项的表，
- * 快照一变（Covey 每推一批）所有 Markdown 重新解析。现在只在“编号:key”的集合变了（新编号的话题出现、话题没了）时才换一张新表，
- * 其余时候 Markdown 不重画。 */
+/* 编号 → 话题的小表：正文里的 T12 链到那个话题。
+ * 合并两层来源：近期快照（syncTopicIndex，优先）与全部话题索引（mergeCatalogTopicIndex，补齐更早话题）。
+ * 只在“编号:key”的集合实际变化时才换一张新表，其余时候 Markdown 不重画。 */
 import { create } from 'zustand';
-import type { SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
 
 export interface TopicIndex {
   /** “编号:key”排好序连起来：表的版本，Markdown 的渲染缓存按它分 */
@@ -22,11 +22,49 @@ export function topicSig(topics: readonly SnapshotTopic[]): { sig: string; pairs
 }
 
 let lastTopics: readonly SnapshotTopic[] | null = null;
+let snapSig = '';
+let snapPairs: [number, string][] = [];
+const catalogByNum = new Map<number, string>();
+let catalogVersion = 0;
+
+function publishIndex(): void {
+  const sig: string = catalogVersion === 0 ? snapSig : `${snapSig}|c${catalogVersion}`;
+  if (sig === useTopicIndexStore.getState().sig) return;
+  const merged = new Map<number, string>(catalogByNum);
+  for (const [num, key] of snapPairs) merged.set(num, key);
+  useTopicIndexStore.setState({ sig, byNumber: merged });
+}
+
 /** 快照到了：话题数组换了才算签名，签名变了才换表 */
 export function syncTopicIndex(topics: readonly SnapshotTopic[] | undefined): void {
   if (!topics || topics === lastTopics) return;
   lastTopics = topics;
-  const { sig, pairs } = topicSig(topics);
-  if (sig === useTopicIndexStore.getState().sig) return;
-  useTopicIndexStore.setState({ sig, byNumber: new Map<number, string>(pairs) });
+  const next = topicSig(topics);
+  if (next.sig === snapSig) return;
+  snapSig = next.sig;
+  snapPairs = next.pairs;
+  publishIndex();
+}
+
+/** 全部话题索引页到了：补齐更早话题的 T 号映射，近期快照优先覆盖同号项 */
+export function mergeCatalogTopicIndex(rows: readonly Pick<TopicCatalogRow, 'key' | 'number'>[]): void {
+  let changed = false;
+  for (const r of rows) {
+    if (r.number === null || r.number === undefined || !r.key) continue;
+    if (catalogByNum.get(r.number) !== r.key) {
+      catalogByNum.set(r.number, r.key);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  catalogVersion += 1;
+  publishIndex();
+}
+
+/** 清空索引表中的更早话题层（测试重置用） */
+export function clearCatalogTopicIndex(): void {
+  if (catalogByNum.size === 0 && catalogVersion === 0) return;
+  catalogByNum.clear();
+  catalogVersion = 0;
+  publishIndex();
 }

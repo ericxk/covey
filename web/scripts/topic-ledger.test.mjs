@@ -1,7 +1,7 @@
-// 编号总账（v98）的形状校验与看板方案 A 前端五态逻辑单测：
-// 1. 服务端 GET /api/ledger 与网页前端均经 web/shared/topicLedger.ts 的 ledgerOf 校验，七行之和不等于最新号一律降级；
-// 2. 看板状态机（web/client/src/cv/boardLedger.ts）完整覆盖常态有差额、异常核查态、零差额小数据态、首次加载中与接口降级态；
-// 3. 数字规范（T 号不带千分位逗号、纯计数千分位）、两笔账恒等式、外部渠道拆列与跳转路由（/topics、/search）防回退。
+// 编号总账（v98 + v103 统一话题界面）的形状校验、看板一行入口与全部话题页底部去向单测：
+// 1. 服务端 GET /api/ledger 与网页前端均经 web/shared/topicLedger.ts 的 ledgerOf 校验；
+// 2. 看板状态机（web/client/src/cv/boardLedger.ts）收拢为一行「全部话题 N 个」，仅 unlisted/missing > 0 时给看板提醒；
+// 3. 完整编号去向与编号前老话题落到全部话题页（/topics）底部小字，文案零「历史目录/搜回/取回」残留。
 // 跑：npm run test:ledger
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -59,29 +59,34 @@ test('数字格式：T 号绝不带千分位逗号，纯计数带千分位', () 
   assert.equal(formatCount(-5), '0');
 });
 
-test('状态 1（常态有差额）：两笔账恒等式、七行顺序、别的渠道拆列与路由映射准确', () => {
+test('状态 1（常态无异常）：看板只露「全部话题 N 个」不提醒，页底摘要与七行去向准确且无旧说法', () => {
   const view = deriveBoardLedgerView({
     ledger: realNormal(),
     loading: false,
     snapshotBoardTotal: 1825,
+    allTopicsTotal: 2056,
   });
   assert.equal(view.mode, 'normal');
   assert.equal(view.dotTone, 'ok');
+  assert.equal(view.allTotal, 2056);
   assert.equal(view.boardTotal, 1825);
   assert.equal(view.diff, 443);
   assert.equal(view.alertCount, 0);
   assert.equal(view.rowSum, 2190);
-  assert.equal(view.triggerSummaryText, '至 T2190 · 另 443 号去向');
+  assert.equal(view.boardEntryText, '全部话题 2,056 个');
+  assert.equal(view.boardAlertText, null, '常态没列上和空号均为 0，看板不弹提醒');
+  assert.match(view.topicsFooterSummary, /^编号至 T2190 · 话题 2,056（含编号前 78）/u);
+  assert.match(view.topicsFooterSummary, /别的渠道 163（群聊 147 \/ 代答 9 \/ 直答 7）/u);
   assert.deepEqual(view.rows.map((r) => r.key), [...LEDGER_ROWS]);
 
   const boardRow = view.rows.find((r) => r.key === 'board');
+  assert.equal(boardRow?.name, '近期对话');
   assert.equal(boardRow?.route, '/topics');
-  assert.equal(boardRow?.linkText, '看话题页');
 
   const archiveRow = view.rows.find((r) => r.key === 'archive');
-  assert.equal(archiveRow?.route, '/search');
-  assert.equal(archiveRow?.linkText, '查历史目录');
-  assert.equal(archiveRow?.primaryLink, true);
+  assert.equal(archiveRow?.name, '更早话题');
+  assert.equal(archiveRow?.route, '/topics');
+  assert.doesNotMatch(`${archiveRow?.name} ${archiveRow?.desc}`, /历史目录|搜回|归档|30 天/u);
 
   const outsideRow = view.rows.find((r) => r.key === 'outside');
   assert.deepEqual(outsideRow?.outsideChips, [
@@ -91,20 +96,17 @@ test('状态 1（常态有差额）：两笔账恒等式、七行顺序、别的
   ]);
 
   const unlistedRow = view.rows.find((r) => r.key === 'unlisted');
+  assert.equal(unlistedRow?.name, '没列上');
   assert.equal(unlistedRow?.isZero, true);
   assert.equal(unlistedRow?.isAlert, false);
-  assert.equal(unlistedRow?.desc, '全部已进历史目录');
+  assert.equal(unlistedRow?.desc, '都已列进全部话题');
 
   const barTotal = view.barSegments.reduce((acc, s) => acc + s.count, 0);
   assert.equal(barTotal, 2190);
   assert.deepEqual(view.barSegments.map((s) => s.tone), ['board', 'archive', 'other']);
-  const otherSeg = view.barSegments.find((s) => s.tone === 'other');
-  assert.equal(otherSeg?.label, '其余去向');
-  assert.equal(otherSeg?.count, 16 + 33 + 163);
-  assert.ok(!otherSeg?.label.includes('空号'), '灰段不含空号，空号归在橙色待核查段');
 });
 
-test('状态 2（异常核查态）：unlisted 或 missing > 0 时标橙告警并进入比例条待核查段', () => {
+test('状态 2（异常核查态）：仅当没列上或空号 > 0 时产出看板提醒并进比例条待核查段', () => {
   const alertLedger = {
     latest: 2190,
     rows: { board: 1747, archive: 215, lead: 16, empty: 33, outside: 163, unlisted: 14, missing: 2 },
@@ -120,18 +122,26 @@ test('状态 2（异常核查态）：unlisted 或 missing > 0 时标橙告警�
   assert.equal(view.dotTone, 'warn');
   assert.equal(view.alertCount, 16);
   assert.equal(view.rowSum, 2190);
-  assert.equal(view.triggerSummaryText, '至 T2190 · 16 个待核查');
+  assert.equal(view.boardAlertText, '没列上 14 · 空号 2');
+  assert.match(view.topicsFooterSummary, /没列上 14 · 空号 2/u);
 
   const unlistedRow = view.rows.find((r) => r.key === 'unlisted');
   const missingRow = view.rows.find((r) => r.key === 'missing');
   assert.equal(unlistedRow?.isAlert, true);
-  assert.equal(unlistedRow?.desc, '已归档但未进历史目录');
+  assert.equal(unlistedRow?.desc, '还没列进全部话题');
   assert.equal(missingRow?.isAlert, true);
   assert.equal(missingRow?.desc, '建话题中断留下的空号');
   assert.deepEqual(view.barSegments.map((s) => s.tone), ['board', 'archive', 'other', 'warn']);
+
+  const onlyMissing = deriveBoardLedgerView({
+    ledger: { ...alertLedger, rows: { ...alertLedger.rows, archive: 229, unlisted: 0, missing: 2 } },
+    loading: false,
+    snapshotBoardTotal: 1825,
+  });
+  assert.equal(onlyMissing.boardAlertText, '空号 2');
 });
 
-test('状态 3（零差额小数据态与 0 条极简空部署）：全部在看板时不露差额且无 0 值错链', () => {
+test('状态 3（零差额小数据态与 0 条极简空部署）：无异常不提醒，无 0 值错链', () => {
   const cleanLedger = {
     latest: 18,
     rows: { board: 18, archive: 0, lead: 0, empty: 0, outside: 0, unlisted: 0, missing: 0 },
@@ -146,8 +156,9 @@ test('状态 3（零差额小数据态与 0 条极简空部署）：全部在看
   assert.equal(view.mode, 'clean');
   assert.equal(view.dotTone, 'ok');
   assert.equal(view.boardTotal, 18);
-  assert.equal(view.diff, 0);
-  assert.equal(view.triggerSummaryText, '最新 T18 · 全在看板');
+  assert.equal(view.allTotal, 18);
+  assert.equal(view.boardAlertText, null);
+  assert.equal(view.boardEntryText, '全部话题 18 个');
   const archiveRow = view.rows.find((r) => r.key === 'archive');
   assert.equal(archiveRow?.isZero, true);
   assert.equal(archiveRow?.route, undefined);
@@ -165,32 +176,30 @@ test('状态 3（零差额小数据态与 0 条极简空部署）：全部在看
   });
   assert.equal(emptyView.mode, 'clean');
   assert.equal(emptyView.barSegments.length, 0);
-  assert.equal(emptyView.triggerSummaryText, '还没分过 T 号');
+  assert.equal(emptyView.topicsFooterSummary, '还没分过 T 号');
 });
 
-test('状态 4（首次加载中）：保留快照准数，不显示误导性的 0', () => {
-  const view = deriveBoardLedgerView({
+test('状态 4（首次加载中）与状态 5（接口降级态）：保留准数、看板不误告警、页底支持重试', () => {
+  const loadingView = deriveBoardLedgerView({
     ledger: undefined,
     loading: true,
     snapshotBoardTotal: 1825,
+    allTopicsTotal: 2056,
   });
-  assert.equal(view.mode, 'loading');
-  assert.equal(view.dotTone, 'muted');
-  assert.equal(view.boardTotal, 1825);
-  assert.equal(view.snapshotBoardTotal, 1825);
-  assert.equal(view.triggerSummaryText, '总账核对中…');
-});
+  assert.equal(loadingView.mode, 'loading');
+  assert.equal(loadingView.allTotal, 2056);
+  assert.equal(loadingView.boardAlertText, null);
+  assert.equal(loadingView.topicsFooterSummary, '编号去向核对中…');
 
-test('状态 5（接口降级态）：null、异常、恒等式损坏均统一回退快照准数并支持恢复', () => {
   const fromNull = deriveBoardLedgerView({
     ledger: null,
     loading: false,
     snapshotBoardTotal: 1825,
   });
   assert.equal(fromNull.mode, 'fallback');
-  assert.equal(fromNull.dotTone, 'muted');
   assert.equal(fromNull.boardTotal, 1825);
-  assert.equal(fromNull.triggerSummaryText, '总账暂不可用');
+  assert.equal(fromNull.boardAlertText, null);
+  assert.equal(fromNull.topicsFooterSummary, '编号去向暂不可用');
 
   const fromErr = deriveBoardLedgerView({
     ledger: realNormal(),
@@ -207,15 +216,6 @@ test('状态 5（接口降级态）：null、异常、恒等式损坏均统一�
     snapshotBoardTotal: 1825,
   });
   assert.equal(fromBroken.mode, 'fallback');
-
-  // 模拟点击「重新获取」后恢复为常态
-  const recovered = deriveBoardLedgerView({
-    ledger: realNormal(),
-    loading: false,
-    snapshotBoardTotal: 1825,
-  });
-  assert.equal(recovered.mode, 'normal');
-  assert.equal(recovered.boardTotal, 1825);
 });
 
 test('useLedger 托管前缀定时刷新：window.location.pathname 为 /app/x/ 时仍给 30 秒，保活隐藏时停轮询', () => {
@@ -275,52 +275,38 @@ test('useLedger 托管前缀定时刷新：window.location.pathname 为 /app/x/ 
     }
   };
 
-  // 托管环境带 /app/<应用 id>/ 前缀、子路径与自托管根路径均应每 30 秒自动刷新
   for (const pathname of ['/app/x/', '/app/app_local_review/', '/app/x/board', '/', '/board']) {
     const res = runUseLedger(pathname, true, true);
     assert.equal(res.enabled, true, `${pathname} 可见态应启用查询`);
-    assert.equal(res.refetchInterval, 30_000, `${pathname} 可见态须给 30 秒定时刷新，不能被路径前缀拦住`);
+    assert.equal(res.refetchInterval, 30_000, `${pathname} 可见态须给 30 秒定时刷新`);
   }
 
-  // 保活池隐藏时停止查询与轮询
   const hidden = runUseLedger('/app/x/', false, true);
   assert.equal(hidden.enabled, false);
   assert.equal(hidden.refetchInterval, false);
 
-  // 首屏快照未到达（enabled=false）时不提前发请求
   const waitingSnap = runUseLedger('/app/x/', true, false);
   assert.equal(waitingSnap.enabled, false);
 });
 
-test('前端接入守卫：fetchLedger 走 ledgerOf 降级、useLedger 按 active 轮询、文案无生造缩写与 AI 腔', () => {
+test('前端接入守卫：看板收成一行入口，编号去向挂全部话题页底，零旧说法', () => {
   const api = readFileSync(new URL('../client/src/api/workbench.ts', import.meta.url), 'utf8');
   const ledgerFnMatch = api.match(/export async function fetchLedger\(\): Promise<TopicLedgerResponse>[\s\S]*?\n\}/u);
   assert.ok(ledgerFnMatch, 'workbench.ts 应导出 fetchLedger()');
-  const ledgerFn = ledgerFnMatch[0];
-  assert.match(ledgerFn, /url:\s*'\/api\/ledger'/u);
-  assert.match(ledgerFn, /return ledgerOf\(res\.data\)/u);
-  assert.match(ledgerFn, /\bcatch\b/u);
-
-  const hooks = readFileSync(new URL('../client/src/hooks/use-settings-data.ts', import.meta.url), 'utf8');
-  const useLedgerMatch = hooks.match(/export const useLedger = [\s\S]*?\n\};/u);
-  assert.ok(useLedgerMatch, 'use-settings-data.ts 应导出 useLedger');
-  assert.match(hooks, /export const LEDGER_KEY = \['ledger'\] as const/u);
-  assert.match(useLedgerMatch[0], /enabled:\s*enabled && active/u);
-  assert.match(useLedgerMatch[0], /refetchInterval:\s*active \? 30_000 : false/u);
-  assert.doesNotMatch(useLedgerMatch[0], /routeMatches/u, 'useLedger 不应依赖无 basename 的 routeMatches');
-
-  const barrel = readFileSync(new URL('../client/src/hooks/use-workbench.ts', import.meta.url), 'utf8');
-  assert.match(barrel, /\buseLedger\b/u);
+  assert.match(ledgerFnMatch[0], /url:\s*'\/api\/ledger'/u);
+  assert.match(ledgerFnMatch[0], /return ledgerOf\(res\.data\)/u);
 
   const board = readFileSync(new URL('../client/src/cv/Board.tsx', import.meta.url), 'utf8');
   assert.match(board, /const ledgerQuery = useLedger\(Boolean\(snap\)\)/u);
-  assert.match(board, /<BoardLedgerTrigger\b/u);
-  assert.match(board, /<BoardLedgerDrawer\b/u);
-  assert.match(board, /<BoardLedgerMobileBlock\b/u);
-  assert.match(board, /ledgerQuery\.refetch\(\)/u);
+  assert.match(board, /<BoardLedgerEntry\b/u);
+  assert.doesNotMatch(board, /<BoardLedgerDrawer\b/u, '看板不再展开七行总账抽屉');
+
+  const topicsPage = readFileSync(new URL('../client/src/cv/TopicsPage.tsx', import.meta.url), 'utf8');
+  assert.match(topicsPage, /<TopicsLedgerFooter\b/u);
+  assert.match(topicsPage, /ledgerQuery\.refetch\(\)/u);
 
   const comp = readFileSync(new URL('../client/src/cv/BoardLedger.tsx', import.meta.url), 'utf8');
   assert.match(comp, /data-testid="board-ledger-retry"/u);
   assert.match(comp, /重新获取/u);
-  assert.doesNotMatch(comp, /看板实显|严丝合缝/u, '文案不应含自造缩写或 AI 腔');
+  assert.doesNotMatch(comp, /历史目录|取回|看板实显|严丝合缝/u);
 });

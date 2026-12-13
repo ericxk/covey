@@ -1,11 +1,26 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { MoreHorizontal, Search, Sparkles, X } from 'lucide-react';
-import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { hoverPrefetch, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
+import type { SearchArchiveHit, SnapshotProject, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
+import { ledgerOf } from '@shared/topicLedger';
+import {
+  hoverPrefetch,
+  loadMoreCatalog,
+  useCatalogSummary,
+  useLedger,
+  useSearchResult,
+  useSnapshot,
+  useSnapshotLive,
+  useTidy,
+} from '@client/src/hooks/use-workbench';
+import { computeAllTopicsTotal, matchCatalogTopics, olderCatalogRows } from '@client/src/data/catalogData';
+import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
 import { openPhoneAction } from './actions';
+import { rememberTopicHint } from './archiveFetchState';
+import { deriveBoardLedgerView, formatCount } from './boardLedger';
+import { TopicsLedgerFooter } from './BoardLedger';
 import { Head } from './Shell';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
@@ -13,7 +28,18 @@ import { pref, setPref, topicNumberOf, type ToneKey } from './lib';
 import { asks } from './projectData';
 import { openQuestionKeys, selectRunningTopics, selectTopicView } from './topicSelectors';
 import { sinceWords } from './statusGroups';
-import { FILTERS, LAYOUTS, splitActRows, topicsView, type ListRow, type ListSection, type ListShape, type TopicFilter, type TopicsLayout } from './topicsList';
+import {
+  catalogRowToListRow,
+  FILTERS,
+  LAYOUTS,
+  splitActRows,
+  topicsView,
+  type ListRow,
+  type ListSection,
+  type ListShape,
+  type TopicFilter,
+  type TopicsLayout,
+} from './topicsList';
 import { groupName } from './groups';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSideOrder, useSideTopicSort } from './sidePrefs';
@@ -25,6 +51,8 @@ const LOUD: ReadonlySet<string> = new Set<string>(['waiting', 'stopped', 'stuck'
 
 /** 一行大约多高（虚拟列表先按它排，画出来再量真的） */
 const ROW_H = 61;
+
+const SEARCH_DEBOUNCE_MS = 220;
 
 /** 行尾的操作菜单（置顶、改名、归入专项这类共用动作接上以后传进来）：给了才占一格 */
 type RowMenu = (r: ListRow) => React.ReactNode;
@@ -44,15 +72,32 @@ const TopicDeliveryTag: React.FC<{ r: ListRow }> = ({ r }) => (
   ) : null
 );
 
+function olderLinkProps(r: ListRow): {
+  state?: { topicHint: { number: number | null; title: string } };
+  'data-topic-number'?: string;
+  'data-topic-title'?: string;
+  onClick?: () => void;
+} {
+  if (!r.older) return {};
+  const hint = { number: r.number ?? null, title: r.title };
+  return {
+    state: { topicHint: hint },
+    ...(r.number ? { 'data-topic-number': String(r.number) } : {}),
+    ...(r.title ? { 'data-topic-title': r.title } : {}),
+    onClick: () => rememberTopicHint(r.key, hint),
+  };
+}
+
 /** 手机上的一行：状态点单独一列排在最左（不再压在 T 号头像右下角盖住末位数字），行尾接共用操作槽位（div 外壳避免 a 内嵌 button） */
 const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: RowMenu }> = React.memo(function PhoneRow({ r, now, p, menu }) {
   const tone = r.tone as ToneKey;
-  const loud: boolean = r.kind === 'topic' || r.kind === 'group' ? LOUD.has(tone) : true;
-  const moreNode: React.ReactNode = menu ? menu(r) : null;
+  const loud: boolean = r.older ? false : (r.kind === 'topic' || r.kind === 'group' ? LOUD.has(tone) : true);
+  const moreNode: React.ReactNode = menu && !r.older ? menu(r) : null;
+  const extra = olderLinkProps(r);
   if (moreNode) {
     return (
       <div className={`tl-mrow-wrap${r.unseen ? ' unseen' : ''}`} {...(p ?? {})}>
-        <Link to={r.to} className={`tl-row tl-mrow tl-mrow-link${r.unseen ? ' unseen' : ''}`}>
+        <Link to={r.to} className={`tl-row tl-mrow tl-mrow-link${r.unseen ? ' unseen' : ''}`} {...extra}>
           <span className="tl-st" aria-hidden={!loud}>{loud ? <Dot tone={tone} /> : null}</span>
           {r.kind === 'group' ? (
             <span className="tl-av"><span className="g-av" aria-hidden="true">#</span></span>
@@ -80,7 +125,7 @@ const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: R
     );
   }
   return (
-    <Link to={r.to} className={`tl-row tl-mrow${r.unseen ? ' unseen' : ''}`} {...(p ?? {})}>
+    <Link to={r.to} className={`tl-row tl-mrow${r.unseen ? ' unseen' : ''}`} {...extra} {...(p ?? {})}>
       <span className="tl-st" aria-hidden={!loud}>{loud ? <Dot tone={tone} /> : null}</span>
       {r.kind === 'group' ? (
         <span className="tl-av"><span className="g-av" aria-hidden="true">#</span></span>
@@ -106,13 +151,14 @@ const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: R
   );
 });
 
-/** 一行。p：虚拟列表要挂在行上的量高度 ref 和序号（组里行少时不虚拟化，是 null）。手机不预取（滑动列表时手指一按就发请求） */
+/** 一行。p：虚拟列表要挂在行上的量高度 ref 和序号（组里行少时不虚拟化，是 null）。手机与更早话题不预取 */
 const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.memo(function Row({ r, now, p }) {
   const qc = useQueryClient();
-  const warm = r.kind === 'topic' ? hoverPrefetch(qc, r.key) : {};
+  const warm = r.kind === 'topic' && !r.older ? hoverPrefetch(qc, r.key) : {};
+  const extra = olderLinkProps(r);
   const tone = r.tone as ToneKey;
   return (
-    <Link to={r.to} className={`tl-row${r.unseen ? ' unseen' : ''}`} {...warm} {...(p ?? {})}>
+    <Link to={r.to} className={`tl-row${r.unseen ? ' unseen' : ''}`} {...warm} {...extra} {...(p ?? {})}>
       {r.kind === 'group' ? (
         // v61：「群聊」一节的一个群：头像位置是“#”，状态点是群里最要紧的那件
         <span className="tl-av">
@@ -125,7 +171,7 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
         <span className="a-tlogo tl-logo">
           <span className="tl-in">
             <TopicBadge number={r.number} />
-            {LOUD.has(tone) ? <Dot tone={tone} /> : null}
+            {!r.older && LOUD.has(tone) ? <Dot tone={tone} /> : null}
           </span>
         </span>
       ) : (
@@ -152,7 +198,14 @@ const Row: React.FC<{ r: ListRow; now: number; p: RowProps | null }> = React.mem
 });
 
 /** 一组：组名一行，下面一行一个；行多时只画看得见的那一段（lib/virtual.tsx，整页同一个滚动区） */
-const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTMLDivElement>; phone: boolean; menu?: RowMenu }> = ({ s, now, root, phone, menu }) => {
+const Section: React.FC<{
+  s: ListSection;
+  now: number;
+  root: React.RefObject<HTMLDivElement>;
+  phone: boolean;
+  menu?: RowMenu;
+  emptyText?: string;
+}> = ({ s, now, root, phone, menu, emptyText }) => {
   const renderRows = (items: ListRow[]): React.ReactNode => (
     <VirtualRows
       className="tl-list"
@@ -214,21 +267,37 @@ const Section: React.FC<{ s: ListSection; now: number; root: React.RefObject<HTM
         ) : null}
       </div>
       {s.rows.length ? renderRows(s.rows) : (
-        <p className="tl-empty">{s.key === 'act' ? '没有要你处理的' : s.key === 'running' ? '现在没有在做的' : s.key === 'found' ? '标题和 T 号里没找到' : s.key === 'group' ? '这个群里还没有话题' : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'}</p>
+        <p className="tl-empty">
+          {emptyText ?? (
+            s.key === 'act'
+              ? '没有要你处理的'
+              : s.key === 'running'
+                ? '现在没有在做的'
+                : s.key === 'found'
+                  ? '没有找到匹配的话题'
+                  : s.key === 'group'
+                    ? '这个群里还没有话题'
+                    : '还没有话题。在大厅跟管家说一句要做的事，或在飞书里发给 Covey'
+          )}
+        </p>
       )}
     </section>
   );
 };
 
-/** 话题页（/topics，T1022）：手机底部标签「话题」的一整页。顶上搜索和筛选，下面按组列全部话题 */
+/** 全部话题页（/topics）：近期来自快照、更早按页接 /api/catalog；搜索覆全部话题，编号去向收在页底小字 */
 const TopicsPage: React.FC = () => {
   const { data } = useSnapshot();
   const live: boolean = useSnapshotLive();
   const { data: tidy } = useTidy();
+  const catalog = useCatalogSummary(Boolean(data));
+  const ledgerQuery = useLedger(Boolean(data));
   const now: number = useTick(60000);
   const nav = useNavigate();
+  const loc = useLocation();
   const scroller = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState<string>('');
+  const [askedQuery, setAskedQuery] = useState<string>('');
   const desktop: boolean = useIsDesktop();
   // 手机上其余话题按专项分组还是平铺（记在这台浏览器上），先后跟侧栏的「话题排序」和专项顺序（电脑上设的手机也认）
   const [layout, setLayoutState] = useState<TopicsLayout>(() => (pref('topics.layout', 'project') === 'flat' ? 'flat' : 'project'));
@@ -242,7 +311,7 @@ const TopicsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const group: string = params.get('group') ?? '';
   const scope: string = params.get('scope') ?? '';
-  // 筛选写进链接（?f=，T1253）：刷新、分享、卡片直达都回到同一个筛选；链接里没写时用这台浏览器上次选的
+  // 筛选写进链接（?f=）：刷新、分享、卡片直达都回到同一个筛选；链接里没写时用这台浏览器上次选的
   const [saved, setSaved] = useState<string>(() => pref('topics.filter', 'all'));
   const linked: string = params.get('f') ?? saved;
   const filter: TopicFilter = FILTERS.some((f) => f.key === linked) ? (linked as TopicFilter) : 'all';
@@ -254,6 +323,16 @@ const TopicsPage: React.FC = () => {
     setParams(next, { replace: true });
     scroller.current?.scrollTo({ top: 0 });
   };
+  const q: string = query.trim();
+  useEffect(() => {
+    if (!q) {
+      setAskedQuery('');
+      return undefined;
+    }
+    const t = setTimeout(() => setAskedQuery(q), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [q]);
+  const serverSearch = useSearchResult(askedQuery);
   const topicMap = useMemo(() => {
     const m = new Map<string, SnapshotTopic>();
     for (const t of data?.topics ?? []) m.set(t.key, t);
@@ -264,6 +343,16 @@ const TopicsPage: React.FC = () => {
     for (const p of data?.projects ?? []) m.set(p.key, p);
     return m;
   }, [data?.projects]);
+  const projectTitles = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const p of data?.projects ?? []) m.set(p.key, p.title);
+    return m;
+  }, [data?.projects]);
+  const snapTopicKeys = useMemo(
+    () => (data?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic').map((t: SnapshotTopic) => t.key),
+    [data?.topics],
+  );
+  const snapTopicKeySet = useMemo(() => new Set<string>(snapTopicKeys), [snapTopicKeys]);
   const phoneRowMenu: RowMenu | undefined = useMemo(() => {
     if (desktop) return undefined;
     return (r: ListRow): React.ReactNode => {
@@ -313,6 +402,77 @@ const TopicsPage: React.FC = () => {
       return null;
     };
   }, [desktop, topicMap, projectMap]);
+
+  const olderBrowseRows: ListRow[] = useMemo(() => {
+    const raw: TopicCatalogRow[] = olderCatalogRows(catalog.rows, snapTopicKeySet);
+    const filtered: TopicCatalogRow[] = group ? raw.filter((r: TopicCatalogRow) => r.chat === group) : raw;
+    return filtered.map((r: TopicCatalogRow) => catalogRowToListRow(r, projectTitles));
+  }, [catalog.rows, snapTopicKeySet, group, projectTitles]);
+
+  const olderSearchRows: ListRow[] = useMemo(() => {
+    if (!q) return [];
+    const out: ListRow[] = [];
+    const seen = new Set<string>(snapTopicKeySet);
+    const localHits: TopicCatalogRow[] = matchCatalogTopics(catalog.rows, seen, q, {
+      chat: group || null,
+      projectTitles,
+      limit: 60,
+    });
+    for (const r of localHits) {
+      seen.add(r.key);
+      out.push(catalogRowToListRow(r, projectTitles));
+    }
+    if (!group) {
+      for (const h of (serverSearch.data?.archived ?? []) as SearchArchiveHit[]) {
+        if (seen.has(h.key)) continue;
+        seen.add(h.key);
+        out.push(
+          catalogRowToListRow(
+            {
+              key: h.key,
+              number: h.number,
+              title: h.title,
+              project_key: null,
+              essence: h.essence,
+              at: h.at,
+              chat: '',
+            },
+            projectTitles,
+            h.project,
+          ),
+        );
+      }
+    }
+    return out;
+  }, [q, catalog.rows, snapTopicKeySet, group, projectTitles, serverSearch.data?.archived]);
+
+  // 滚到「更早」页底时自动继续加载下一页
+  const moreRef = useRef<HTMLDivElement>(null);
+  const showOlderBrowse: boolean = !q && ((filter === 'all' && !group) || (Boolean(group) && olderBrowseRows.length > 0));
+  useEffect(() => {
+    if (!showOlderBrowse || !catalog.next || catalog.loadingMore || catalog.error) return undefined;
+    const el: HTMLDivElement | null = moreRef.current;
+    const rootEl: HTMLDivElement | null = scroller.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return undefined;
+    const io = new IntersectionObserver(
+      (entries: IntersectionObserverEntry[]) => {
+        if (entries.some((e: IntersectionObserverEntry) => e.isIntersecting)) {
+          void loadMoreCatalog();
+        }
+      },
+      { root: rootEl, rootMargin: '240px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [showOlderBrowse, catalog.next, catalog.loadingMore, catalog.error]);
+
+  // 从看板异常提醒跳到 /topics#ledger 时滚到底部编号去向
+  useEffect(() => {
+    if (loc.hash !== '#ledger') return;
+    const el: HTMLElement | null = document.getElementById('ledger');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [loc.hash, data]);
+
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
   const found = asks(data, now, tidy);
@@ -324,15 +484,54 @@ const TopicsPage: React.FC = () => {
   // 电脑上这一页照旧平铺、按最近（侧栏已经按专项分好了）
   const shape: ListShape = desktop ? {} : { layout, sort, projectOrder: order.projects };
   const view = topicsView(data, a, running, filter, query, toneFor, wordFor, group, shape);
+  // 搜索态合并近期与更早命中进同一组（近期在前、更早在后，不单列历史分组）
+  const sections: ListSection[] = q && view.sections.length === 1 && view.sections[0].key === 'found'
+    ? [{ ...view.sections[0], rows: [...view.sections[0].rows, ...olderSearchRows] }]
+    : view.sections;
   const chat = group ? data.topics.find((t: SnapshotTopic) => t.chat?.key === group)?.chat : undefined;
-  const q: string = query.trim();
   const shaped: boolean = !desktop && !group && !q && filter === 'all';
+  const verifiedLedger = ledgerQuery.isError ? null : ledgerOf(ledgerQuery.data);
+  const allTotal: number = computeAllTopicsTotal({
+    catalogReady: catalog.ready,
+    catalogTotal: catalog.total,
+    catalogComplete: catalog.complete,
+    catalogByKey: catalog.byKey,
+    snapTopicKeys,
+    ledger: verifiedLedger,
+  });
+  const ledgerView = deriveBoardLedgerView({
+    ledger: ledgerQuery.data,
+    loading: ledgerQuery.isLoading,
+    error: ledgerQuery.isError,
+    snapshotBoardTotal: view.counts.all,
+    allTopicsTotal: allTotal,
+  });
+  const olderTotalDisplay: number = group
+    ? olderBrowseRows.length
+    : olderBrowseRows.length + (catalog.next && catalog.total !== null ? Math.max(0, catalog.total - catalog.rows.length) : 0);
   const submit = (e: React.FormEvent): void => {
     e.preventDefault();
     if (!q) return;
     const n: number | null = topicNumberOf(q);
-    const t: SnapshotTopic | undefined = n === null ? undefined : data.topics.find((x: SnapshotTopic) => x.kind === 'topic' && x.number === n);
-    nav(t ? `/topics/${encodeURIComponent(t.key)}` : `/search?q=${encodeURIComponent(q)}`);
+    if (n !== null) {
+      const snapHit: SnapshotTopic | undefined = data.topics.find((x: SnapshotTopic) => x.kind === 'topic' && x.number === n);
+      if (snapHit) {
+        nav(`/topics/${encodeURIComponent(snapHit.key)}`);
+        return;
+      }
+      const indexedKey: string | undefined = useTopicIndexStore.getState().byNumber.get(n);
+      if (indexedKey) {
+        nav(`/topics/${encodeURIComponent(indexedKey)}`);
+        return;
+      }
+      const olderHit: ListRow | undefined = olderSearchRows.find((r: ListRow) => r.number === n);
+      if (olderHit) {
+        rememberTopicHint(olderHit.key, { number: olderHit.number ?? null, title: olderHit.title });
+        nav(olderHit.to);
+        return;
+      }
+    }
+    nav(`/search?q=${encodeURIComponent(q)}`);
   };
   // 页头右边：其余话题按专项分组还是平铺（只在筛选“全部”、没有搜索词时有用）
   const laySwitch: React.ReactNode = shaped ? (
@@ -348,17 +547,21 @@ const TopicsPage: React.FC = () => {
       {f.key !== 'all' && view.counts[f.key] ? <em className={f.key === 'act' ? 'wait' : ''}>{view.counts[f.key]}</em> : null}
     </button>
   ));
+  const searchingMore: boolean = Boolean(q) && (q !== askedQuery || serverSearch.isFetching);
+  const showOlderSection: boolean = showOlderBrowse && (
+    olderBrowseRows.length > 0 || catalog.loading || catalog.error || Boolean(catalog.next)
+  );
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {group ? (
         <Head
           title={`# ${groupName(chat)}`}
-          sub={`${view.sections[0]?.rows.length ?? 0} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
+          sub={`${(view.sections[0]?.rows.length ?? 0) + olderBrowseRows.length} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
           back={desktop ? undefined : '/lobby'}
           right={chat?.open_url ? <a className="btn sm" href={chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : undefined}
         />
       ) : (
-        <Head title="话题" sub={`${view.counts.all} 个`} back={desktop ? undefined : '/lobby'} right={laySwitch} />
+        <Head title="全部话题" sub={`${formatCount(allTotal)} 个`} back={desktop ? undefined : '/lobby'} right={laySwitch} />
       )}
       <div className="tl-page" ref={scroller}>
         <div className="tl-top">
@@ -369,8 +572,8 @@ const TopicsPage: React.FC = () => {
               enterKeyHint="search"
               value={query}
               onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQuery(e.target.value)}
-              placeholder="搜索话题、对话或 T 号"
-              aria-label="搜索话题"
+              placeholder="搜索全部话题、对话或 T 号"
+              aria-label="搜索全部话题"
             />
             {query ? (
               <button type="button" className="tl-clear" aria-label="清空" onClick={() => setQuery('')}>
@@ -384,11 +587,73 @@ const TopicsPage: React.FC = () => {
             <HScroll className="tl-filters" label="筛选"><div className="tl-fl" role="tablist" aria-label="筛选">{filters}</div></HScroll>
           )}
         </div>
-        {view.sections.map((s: ListSection) => <Section key={`${filter}-${s.key}-${s.group ?? ''}`} s={s} now={now} root={scroller} phone={!desktop} menu={phoneRowMenu} />)}
+        {sections.map((s: ListSection) => (
+          <Section
+            key={`${filter}-${s.key}-${s.group ?? ''}`}
+            s={s}
+            now={now}
+            root={scroller}
+            phone={!desktop}
+            menu={phoneRowMenu}
+            emptyText={s.key === 'found' && searchingMore ? '正在搜索更多话题…' : undefined}
+          />
+        ))}
+        {showOlderSection ? (
+          <section className="tl-sec" aria-label="更早" data-testid="topics-older-section">
+            <div className="tl-h">
+              <span>更早</span>
+              <b>{formatCount(olderTotalDisplay)}</b>
+            </div>
+            {olderBrowseRows.length > 0 ? (
+              <VirtualRows
+                className="tl-list"
+                items={olderBrowseRows}
+                scroller={scroller}
+                estimate={() => ROW_H}
+                keyOf={(r: ListRow) => r.key}
+                row={(r: ListRow, _i: number, p: RowProps | null) => (desktop ? <Row r={r} now={now} p={p} /> : <PhoneRow r={r} now={now} p={p} />)}
+              />
+            ) : null}
+            <div className="tl-older-foot" ref={moreRef}>
+              {catalog.error ? (
+                <div className="tl-older-err">
+                  <span>更早话题暂时没加载出来</span>
+                  <button
+                    type="button"
+                    className="tl-older-btn short"
+                    data-testid="topics-older-retry"
+                    onClick={() => void loadMoreCatalog()}
+                  >
+                    再试一次
+                  </button>
+                </div>
+              ) : catalog.loading || catalog.loadingMore ? (
+                <span className="tl-older-hint">正在载入更早话题…</span>
+              ) : catalog.next ? (
+                <button
+                  type="button"
+                  className="tl-older-btn short"
+                  data-testid="topics-older-more"
+                  onClick={() => void loadMoreCatalog()}
+                >
+                  载入更多
+                </button>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
         {q ? (
           <Link className="tl-deep" to={`/search?q=${encodeURIComponent(q)}`}>
-            <Search aria-hidden="true" />在对话里搜「{q}」
+            <Search aria-hidden="true" />在对话正文里搜「{q}」
           </Link>
+        ) : null}
+        {!q && !group ? (
+          <TopicsLedgerFooter
+            view={ledgerView}
+            retrying={ledgerQuery.isFetching}
+            defaultOpen={loc.hash === '#ledger' || ledgerView.alertCount > 0}
+            onRetry={() => void ledgerQuery.refetch()}
+          />
         ) : null}
       </div>
     </div>

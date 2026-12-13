@@ -1,14 +1,14 @@
-/* ⌘K 快速切换（数据约定 v68）：居中一个框，支持 @负责人 / 作用域范围胶囊即时过滤，打字秒出本地话题（含已折叠更早）、专项、页面和记忆，
- * 停笔约 0.2 秒再问服务端补对话正文和超过 30 天的归档话题。↑↓ 选、回车打开、⌘1–9 直达前 9 项、⌘回车去搜索页、Esc 关。
+/* ⌘K 快速切换：居中一个框，支持 @负责人 / 作用域范围胶囊即时过滤，打字秒出全部话题、专项、页面和记忆，
+ * 停笔约 0.2 秒再问服务端补对话正文与未预热的更早话题。↑↓ 选、回车打开、⌘1–9 直达前 9 项、⌘回车去搜索页、Esc 关。
  * 怎么筛怎么排在 quickSwitch.ts，这里只管画和键盘。 */
 import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { ArrowRight, Clock, Columns2, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
-import type { SearchResult, SnapshotProject } from '@shared/api.interface';
+import { ArrowRight, Clock, Columns2, FileText, FolderKanban, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
+import type { SearchResult, SnapshotProject, TopicCatalogRow } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { prefetchTurns } from '@client/src/hooks/use-prefetch';
 import { hoverProject, prefetchProject } from '@client/src/hooks/use-project';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -36,6 +36,7 @@ import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot } from './ui';
+import { rememberTopicHint } from './archiveFetchState';
 import { preloadRoute } from './pages';
 import { isMacPlatform } from './workTabs';
 import { focusedPaneOf, MIN_SPLIT_VIEWPORT_W, openTargetBeside, openTargetInGroup, openWorkTabPermanent, paneTargetPath, parsePaneTarget, targetToWorkTab, useSplitViewport } from './splitLayout';
@@ -72,7 +73,6 @@ const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   page: <LayoutGrid aria-hidden="true" />,
   memory: <StickyNote aria-hidden="true" />,
   turn: <FileText aria-hidden="true" />,
-  archive: <History aria-hidden="true" />,
   all: <Search aria-hidden="true" />,
 };
 
@@ -109,6 +109,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
   const { data: snap } = useSnapshot();
+  const catalog: readonly TopicCatalogRow[] = useCatalogStore((s) => s.rows);
   const ops = useSettings().data?.data?.ops;
   const pluginsIdx = usePluginsIndex(enabled && pluginsSupported(ops), false);
   const appsPrefs = useWorkbenchAppsPrefs();
@@ -191,9 +192,10 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       index: searchIndex,
       qKeys,
       apps,
+      catalog,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps]);
+  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalog]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(deferredEffectiveQ), [deferredEffectiveQ]);
 
@@ -270,10 +272,10 @@ const QuickRow = React.memo<QuickRowProps>(function QuickRow({
   onGoSplit,
 }) {
   const prefetch = useMemo(() => {
-    if (it.kind === 'topic' && it.to.startsWith('/topics/')) return hoverPrefetch(qc, it.id.slice(2));
+    if (it.kind === 'topic' && !it.older && it.to.startsWith('/topics/')) return hoverPrefetch(qc, it.id.slice(2));
     if (it.kind === 'project' && it.to.startsWith('/projects/')) return hoverProject(qc, it.id.slice(2));
     return {};
-  }, [qc, it.kind, it.to, it.id]);
+  }, [qc, it.kind, it.older, it.to, it.id]);
   const canSplit: boolean = useMemo(
     () => Boolean(desktop && it.kind !== 'all' && !it.externalUrl && parsePaneTarget(it.to)),
     [desktop, it.kind, it.externalUrl, it.to],
@@ -300,7 +302,6 @@ const QuickRow = React.memo<QuickRowProps>(function QuickRow({
       <span className="qs-m">
         {it.tone ? <Dot tone={it.tone} /> : null}
         {it.meta}
-        {it.fetch ? <span className="qs-fetch">取回</span> : null}
         {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
       </span>
       {canSplit ? (
@@ -367,7 +368,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   useEffect(() => {
     if (!pickedItem) return undefined;
     const id: number = window.setTimeout(() => {
-      if (pickedItem.kind === 'topic' && pickedItem.to.startsWith('/topics/')) {
+      if (pickedItem.kind === 'topic' && !pickedItem.older && pickedItem.to.startsWith('/topics/')) {
         prefetchTurns(qc, pickedItem.id.slice(2));
       } else if (pickedItem.kind === 'project' && pickedItem.to.startsWith('/projects/')) {
         prefetchProject(qc, pickedItem.id.slice(2));
@@ -381,6 +382,9 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 
   const go = useCallback((it: QuickItem | undefined): void => {
     if (!it) return;
+    if (it.older && it.id.startsWith('t:')) {
+      rememberTopicHint(it.id.slice(2), { number: it.number, title: it.title });
+    }
     onClose(false);
     if (it.externalUrl) {
       window.open(it.externalUrl, '_blank', 'noopener,noreferrer');
@@ -402,6 +406,9 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 
   const goSplit = useCallback((it: QuickItem | undefined): void => {
     if (!it || !desktop) return;
+    if (it.older && it.id.startsWith('t:')) {
+      rememberTopicHint(it.id.slice(2), { number: it.number, title: it.title });
+    }
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
       go(it);
       return;
@@ -604,7 +611,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
           </div>
         ))}
         {effectiveQ && !visibleItems.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
-        {!effectiveQ && scope !== 'all' && !visibleItems.length ? <p className="qs-empty" data-testid="qs-scope-empty">当前范围里还没有本地话题，输入关键词可穿透历史归档。</p> : null}
+        {!effectiveQ && scope !== 'all' && !visibleItems.length ? <p className="qs-empty" data-testid="qs-scope-empty">当前范围里还没有话题，输入关键词可继续搜索。</p> : null}
       </div>
       <div className="qs-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
@@ -614,7 +621,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
         <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
         {/* “@ 切换范围”和其它按键提示放在底栏：放在胶囊那一行右端时，横向滚动的最后一个胶囊被裁在它旁边，像被它盖住了半截 */}
         {hasButler || projects.length > 0 ? <span data-testid="qs-scope-tip"><kbd>@</kbd> 切换范围</span> : null}
-        <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话与归档…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
+        <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜更多对话…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
       </div>
     </div>
   );

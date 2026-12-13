@@ -1,19 +1,18 @@
-/* 未同步老话题状态页与取回操作（topic_fetch）的纯状态推导、超时计算与文案生成。
+/* 更早话题与外部直答话题自动载入（topic_fetch）的纯状态推导、超时计算与文案生成。
  * 无 DOM 与定时器依赖，由 ArchiveFetch.tsx 消费，单测在 scripts/archive-fetch.test.mjs。 */
 import { plainReceipt } from './opWords';
 import { topicKeyOf } from './topicSlot';
 
-/** 等待本机 Covey 返回 topic_fetch 操作回执的超时上限（常态实测 0.15–1.3 秒） */
+/** 等待 Covey 返回 topic_fetch 操作结果的超时上限（常态实测 0.15–1.3 秒） */
 export const ARCHIVE_FETCH_RECEIPT_TIMEOUT_MS = 30_000;
-/** 收到 done 回执后等待话题同步进网页快照的超时上限（常态实测 0.6–1.4 秒） */
+/** 收到完成信号后等待对话落入网页的超时上限（常态实测 0.6–1.4 秒） */
 export const ARCHIVE_FETCH_SYNC_TIMEOUT_MS = 25_000;
-/** 从发起取回到话题落入网页快照的总超时硬上限，避免回执偏慢叠加同步卡顿时过久转圈 */
+/** 从发起载入到对话打开的总超时硬上限，避免过久转圈 */
 export const ARCHIVE_FETCH_TOTAL_TIMEOUT_MS = 45_000;
 
 export type ArchiveFetchOrigin = 'direct' | 'search' | 'chat';
 
 export type ArchiveFetchStage =
-  | 'idle'
   | 'checking'
   | 'unsupported'
   | 'requesting'
@@ -47,14 +46,14 @@ export interface ArchiveFetchView {
   tone: ArchiveFetchTone;
   title: string;
   detail: string;
-  primaryAction: 'fetch' | 'retry' | null;
+  primaryAction: 'retry' | null;
   primaryLabel: string;
   showBoardLink: boolean;
   showSearchLink: boolean;
   busy: boolean;
 }
 
-/** 外边界一次校验：从路由 state 中提取可选的话题编号与标题提示（如派出话题胶囊带入） */
+/** 外边界一次校验：从路由 state 中提取可选的话题编号与标题提示 */
 export function parseTopicHint(state: unknown): TopicHint | null {
   if (!state || typeof state !== 'object') return null;
   const raw: unknown = (state as { topicHint?: unknown }).topicHint;
@@ -80,7 +79,7 @@ export function parseTopicHintFromDataset(
   return { number: num, title };
 }
 
-/** 生成未同步/取回中话题的友好页签标题，避免在页签栏裸露 32 位十六进制话题 key */
+/** 生成载入中话题的友好页签标题，避免在页签栏裸露 32 位十六进制话题 key */
 export function formatUnsyncedTabTitle(
   hint: TopicHint | null | undefined,
   origin: ArchiveFetchOrigin = 'direct',
@@ -91,8 +90,7 @@ export function formatUnsyncedTabTitle(
   if (num !== null) return `T${num}`;
   if (title) return title;
   if (origin === 'chat') return '直答话题';
-  if (origin === 'search') return '归档话题';
-  return '未同步的话题';
+  return '话题';
 }
 
 const MAX_TOPIC_HINTS = 64;
@@ -121,7 +119,7 @@ export function clearRememberedTopicHints(): void {
   rememberedHints.clear();
 }
 
-/** 计算收到 done 回执后剩余可等待网页同步的毫秒数（同时受同步窗口与总超时约束） */
+/** 计算收到完成信号后剩余可等待对话打开的毫秒数（同时受窗口与总超时约束） */
 export function remainingSyncTimeoutMs(
   startedAt: number | null,
   doneAt: number | null,
@@ -137,7 +135,7 @@ export function remainingSyncTimeoutMs(
   return Math.max(0, Math.min(syncLeft, totalLeft));
 }
 
-/** 计算请求发出后的剩余总超时毫秒数（作为回执等待的兜底上限） */
+/** 计算请求发出后的剩余总超时毫秒数（作为等待兜底上限） */
 export function remainingTotalTimeoutMs(
   startedAt: number | null,
   now: number,
@@ -147,7 +145,7 @@ export function remainingTotalTimeoutMs(
   return Math.max(0, totalTimeoutMs - Math.max(0, now - startedAt));
 }
 
-/** 汇总需在快照裁剪时豁免的话题 key：当前直达路由、在屏未同步状态页与正在取回的话题 */
+/** 汇总需在快照裁剪时豁免的话题 key：当前直达路由、在屏载入页与正在载入的话题 */
 export function collectPreservedTopicKeys(
   locPathname: string,
   mountedUnsyncedKeys: ReadonlySet<string>,
@@ -165,6 +163,11 @@ export function collectPreservedTopicKeys(
   return out;
 }
 
+const OFFLINE_TITLE = '运行 Covey 的机器现在连不上，对话暂时打不开';
+const OFFLINE_DETAIL = '运行 Covey 的机器可能暂时不在线或正在重启。你可以再试一次，或先返回看板。';
+const LOADING_TITLE = '正在载入对话…';
+const LOADING_DETAIL = '通常需要几秒，载入完成后会自动打开。';
+
 /** 根据当前能力、入口来源、请求状态与时钟推导出用户可见的页面状态与动作 */
 export function resolveArchiveFetchView(input: {
   opsReady: boolean;
@@ -178,22 +181,17 @@ export function resolveArchiveFetchView(input: {
   const { opsReady, able, origin, state, now } = input;
   const syncTimeoutMs: number = input.syncTimeoutMs ?? ARCHIVE_FETCH_SYNC_TIMEOUT_MS;
   const totalTimeoutMs: number = input.totalTimeoutMs ?? ARCHIVE_FETCH_TOTAL_TIMEOUT_MS;
-  const showSearchLink: boolean = origin === 'search';
 
   if (!opsReady) {
     return {
       stage: 'checking',
-      tone: 'neutral',
-      title: origin === 'direct'
-        ? '这个话题还没同步到网页'
-        : origin === 'chat'
-          ? '正在准备取回直答话题'
-          : '正在准备取回老话题',
-      detail: '正在读取当前 Covey 支持的操作，请稍候…',
+      tone: 'loading',
+      title: LOADING_TITLE,
+      detail: LOADING_DETAIL,
       primaryAction: null,
       primaryLabel: '',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: true,
     };
   }
@@ -202,26 +200,12 @@ export function resolveArchiveFetchView(input: {
     return {
       stage: 'unsupported',
       tone: 'warn',
-      title: origin === 'chat' ? '当前 Covey 暂不支持取回直答话题' : '这个话题还没同步到网页',
+      title: origin === 'chat' ? '当前版本暂不支持在网页打开这条直答话题' : '当前版本暂不支持在网页打开这个话题',
       detail: origin === 'chat'
-        ? '当前 Covey 还不能把外部直答话题取回网页，请升级到新版本后再试。'
-        : '当前 Covey 还不能把老话题取回网页，请升级到新版本后再试；原话题在飞书里照常可以查看。',
+        ? '请升级 Covey 后再试。'
+        : '请升级 Covey 后再试，原对话在飞书里照常可以查看。',
       primaryAction: null,
       primaryLabel: '',
-      showBoardLink: true,
-      showSearchLink,
-      busy: false,
-    };
-  }
-
-  if (!state.requested) {
-    return {
-      stage: 'idle',
-      tone: 'neutral',
-      title: '这个话题还没同步到网页',
-      detail: '超过 30 天没动静的话题不常驻网页，点下方按钮可从本机取回，取回后保留 7 天。',
-      primaryAction: 'fetch',
-      primaryLabel: '取回话题',
       showBoardLink: true,
       showSearchLink: false,
       busy: false,
@@ -233,14 +217,14 @@ export function resolveArchiveFetchView(input: {
     return {
       stage: 'unsent',
       tone: 'error',
-      title: '取回请求没发出去',
+      title: '暂时连不上网页服务',
       detail: reason
-        ? `请求没能送到网页服务（${reason}）。请检查网络连接后再试一次。`
-        : '请求没能送到网页服务，请检查网络连接后再试一次。',
+        ? `请求没能送到网页服务（${reason}），请检查网络连接后再试一次。`
+        : '请检查网络连接后再试一次。',
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: false,
     };
   }
@@ -250,14 +234,14 @@ export function resolveArchiveFetchView(input: {
     return {
       stage: 'failed',
       tone: 'error',
-      title: '没能取回这个话题',
+      title: '对话暂时打不开',
       detail: reason
-        ? `Covey 返回：${reason}。如果本地记录已清理，可在飞书原话题串里查看。`
-        : 'Covey 没能从本机取回这个话题，可能是记录已不存在。你可以再试一次，或在飞书原话题串里查看。',
+        ? `没能载入这个话题的对话（${reason}）。你可以再试一次，或在飞书原话题串里查看。`
+        : '没能载入这个话题的对话，你可以再试一次，或在飞书原话题串里查看。',
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: false,
     };
   }
@@ -266,12 +250,12 @@ export function resolveArchiveFetchView(input: {
     return {
       stage: 'receipt_timeout',
       tone: 'warn',
-      title: '等待本地取回超时',
-      detail: '取回请求已发出，但等待本机 Covey 回执超时（运行 Covey 的机器可能暂时不在线或正在重启）。你可以再试一次，或先返回看板。',
+      title: OFFLINE_TITLE,
+      detail: OFFLINE_DETAIL,
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: false,
     };
   }
@@ -282,28 +266,24 @@ export function resolveArchiveFetchView(input: {
       return {
         stage: 'sync_timeout',
         tone: 'warn',
-        title: '同步到网页超时',
-        detail: origin === 'chat'
-          ? 'Covey 已收到取回请求，但等待同步到网页超时，还没载入这条直答话题。你可以再试一次，或先返回看板。'
-          : 'Covey 已收到取回请求，但等待同步到网页超时，还没载入这个话题的对话。你可以再试一次，或先返回看板。',
+        title: OFFLINE_TITLE,
+        detail: OFFLINE_DETAIL,
         primaryAction: 'retry',
         primaryLabel: '再试一次',
         showBoardLink: true,
-        showSearchLink,
+        showSearchLink: false,
         busy: false,
       };
     }
     return {
       stage: 'syncing',
       tone: 'loading',
-      title: '已收到本地回执，正在同步对话…',
-      detail: origin === 'chat'
-        ? 'Covey 正在把这条直答话题同步到网页，通常需要几秒，请稍候。'
-        : 'Covey 正在把这个老话题的记录同步到网页，通常需要几秒；超时后会自动停止等待并允许重试。',
+      title: LOADING_TITLE,
+      detail: LOADING_DETAIL,
       primaryAction: null,
       primaryLabel: '',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: true,
     };
   }
@@ -313,12 +293,12 @@ export function resolveArchiveFetchView(input: {
     return {
       stage: 'receipt_timeout',
       tone: 'warn',
-      title: '等待本地取回超时',
-      detail: '取回请求已发出，但等待本机 Covey 回执超时（运行 Covey 的机器可能暂时不在线或正在重启）。你可以再试一次，或先返回看板。',
+      title: OFFLINE_TITLE,
+      detail: OFFLINE_DETAIL,
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink,
+      showSearchLink: false,
       busy: false,
     };
   }
@@ -326,14 +306,12 @@ export function resolveArchiveFetchView(input: {
   return {
     stage: 'requesting',
     tone: 'loading',
-    title: origin === 'chat' ? '正在取回直答话题…' : '正在请 Covey 取回这个话题…',
-    detail: origin === 'chat'
-      ? '正在请 Covey 把这条直答话题取回网页，稍候即可查看进度与结果。'
-      : '正在通知本机 Covey 拉回历史记录，通常需要 1–3 秒；取回后会自动打开对话并保留 7 天。',
+    title: LOADING_TITLE,
+    detail: LOADING_DETAIL,
     primaryAction: null,
     primaryLabel: '',
     showBoardLink: true,
-    showSearchLink,
+    showSearchLink: false,
     busy: true,
   };
 }

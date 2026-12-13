@@ -2,9 +2,10 @@
  * 怎么筛、怎么排、点了去哪，以及 @负责人 / 作用域范围过滤。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
  * 说法和服务端一样（shared/search.ts）：几个词都要中；T514 只认号；纯数字号和字面都认；只中专项名的话题不一个个列（专项本身列出来）。 */
 import type {
-  PluginWorkbenchIcon, SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
+  PluginWorkbenchIcon, SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicCatalogRow, TopicKind,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
+import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { byNumberDesc, type ToneKey } from './lib';
 import {
   getSearchIndex,
@@ -18,7 +19,7 @@ import {
 import { isLeadTopic, selectProjectStatus, selectTopicView } from './topicSelectors';
 import { matchWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 
-export type QuickKind = 'topic' | 'project' | 'app' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
+export type QuickKind = 'topic' | 'project' | 'app' | 'page' | 'memory' | 'turn' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
 export type QuickScope = 'all' | 'butler' | string;
 
@@ -33,8 +34,8 @@ export interface QuickItem {
   number: number | null;
   to: string;
   tone?: ToneKey;
-  /** 超过 30 天、网页上没有的话题：打开时先发 topic_fetch 取回 */
-  fetch?: boolean;
+  /** 是否为尚未常驻快照的更早话题（用于跳过悬停 /turns 预取与写入标题提示） */
+  older?: boolean;
   /** 工作台应用图标（仅 kind='app'） */
   icon?: PluginWorkbenchIcon;
   /** 安全外链地址（仅 external_link 应用） */
@@ -83,8 +84,8 @@ export function convPath(kind: TopicKind, key: string, projectKey: string | null
   return `/topics/${encodeURIComponent(key)}${at}`;
 }
 
-/** 历史话题的地址：话题页带 fetch=1，进去先取回 */
-export const archivePath = (key: string): string => `/topics/${encodeURIComponent(key)}?fetch=1`;
+/** 更早话题的地址：直接进话题页，由话题页自动载入对话 */
+export const archivePath = (key: string): string => `/topics/${encodeURIComponent(key)}`;
 
 /** 常用页面：名字和能搜到它的词（中英文都认） */
 export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; sub: string }> = [
@@ -92,7 +93,7 @@ export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; su
   { title: '全部动态', to: '/activity', words: '全部动态 动态 时间线 activity feed', sub: '管家、负责人与话题全员时间线' },
   { title: '管家', to: '/butler', words: '管家 大厅 butler hall', sub: '与管家一对一对话及直管独立话题' },
   { title: '新话题', to: '/new', words: '新话题 新建 new topic launch', sub: '直接开新话题，可选归属专项' },
-  { title: '所有话题', to: '/topics', words: '话题 列表 topics', sub: '按状态筛' },
+  { title: '全部话题', to: '/topics', words: '全部话题 所有话题 话题 列表 topics', sub: '查看全部话题与按状态筛选' },
   { title: '全部专项', to: '/projects', words: '专项 历史专项 专项一览 projects history', sub: '活跃与历史专项' },
   { title: '周期任务', to: '/schedules', words: '周期任务 定时 schedule', sub: '到点起一轮' },
   { title: '设置', to: '/settings', words: '设置 配置 模型 settings config model', sub: '模型、代答、更新' },
@@ -270,6 +271,8 @@ export interface QuickInput {
   qKeys?: ReadonlySet<string>;
   /** 可选：已启用工作台应用条目（穿透侧栏「更多应用」折叠） */
   apps?: readonly WorkbenchAppItem[];
+  /** 可选：/api/catalog 已拉取的全部话题索引行（近期之后直接补齐更早话题） */
+  catalog?: readonly TopicCatalogRow[];
 }
 
 function appToQuickItem(a: WorkbenchAppItem): QuickItem {
@@ -350,11 +353,69 @@ export function quickSections(input: QuickInput): QuickSection[] {
   const localLimit: number = scoped ? index.topics.length : QUICK_MOST.topics;
   const local: IndexedTopic[] = searchTopicsIndexed(index, terms, localLimit, scope);
   const seen = new Set<string>(local.map((e: IndexedTopic) => e.key));
+  const snapKeys = new Set<string>(input.topics.map((t: SnapshotTopic) => t.key));
+  const projectTitles = new Map<string, string>();
+  for (const p of input.projects) projectTitles.set(p.key, p.title);
+  const server: SearchResult | null = input.server;
+
+  // 更早话题来源：本地已预热的 /api/catalog 索引 + 服务端搜索补充，去重后合并进同一「话题」组（排在近期之后，不单列历史分组）
+  const olderSeen = new Set<string>(snapKeys);
+  const olderItems: QuickItem[] = [];
+  const olderCap: number = scoped ? 200 : QUICK_MOST.archive;
+  const catalogHits: TopicCatalogRow[] = input.catalog?.length
+    ? matchCatalogTopics(input.catalog, olderSeen, queryText, {
+        projectKey: !scoped ? null : scope === 'butler' ? '__loose__' : scope,
+        excludeGroups: scope === 'butler',
+        projectTitles,
+        limit: olderCap,
+      })
+    : [];
+  for (const r of catalogHits) {
+    olderSeen.add(r.key);
+    seen.add(r.key);
+    const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
+    olderItems.push({
+      id: `t:${r.key}`,
+      kind: 'topic',
+      title: r.title,
+      sub: pTitle || r.essence || (input.hasButler ? '管家' : ''),
+      meta: daysAgo(r.at, input.now),
+      number: r.number,
+      to: archivePath(r.key),
+      older: true,
+    });
+  }
+  for (const r of (server?.archived ?? [])) {
+    if (olderItems.length >= olderCap) break;
+    if (olderSeen.has(r.key) || !archiveInScope(r, scope, targetProject)) continue;
+    olderSeen.add(r.key);
+    seen.add(r.key);
+    olderItems.push({
+      id: `t:${r.key}`,
+      kind: 'topic',
+      title: r.title,
+      sub: r.project || r.essence || (input.hasButler ? '管家' : ''),
+      meta: daysAgo(r.at, input.now),
+      number: r.number,
+      to: archivePath(r.key),
+      older: true,
+    });
+  }
+
+  const localItems: QuickItem[] = local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler));
+  const numbered: boolean = terms.some((x: SearchTerm) => x.number !== null);
+  const exactLocal: boolean = local.some((e: IndexedTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === e.number));
+  const exactOlderItems: QuickItem[] = numbered && !exactLocal
+    ? olderItems.filter((it: QuickItem) => terms.some((x: SearchTerm) => x.number !== null && x.number === it.number))
+    : [];
+  const restOlderItems: QuickItem[] = exactOlderItems.length
+    ? olderItems.filter((it: QuickItem) => !exactOlderItems.includes(it))
+    : olderItems;
+  const mergedTopicItems: QuickItem[] = [...exactOlderItems, ...localItems, ...restOlderItems];
   const topics: QuickSection = {
     key: 'topics',
-    label: scoped ? `话题 · ${local.length}` : '话题',
-    hint: local.length ? '含已折叠更早话题' : undefined,
-    items: local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)),
+    label: scoped ? `话题 · ${mergedTopicItems.length}` : '话题',
+    items: mergedTopicItems,
   };
   const projectHits: QuickSection = {
     key: 'projects', label: '专项',
@@ -389,7 +450,6 @@ export function quickSections(input: QuickInput): QuickSection[] {
       ? []
       : input.memory.slice(0, QUICK_MOST.memory).map((m) => ({ id: `m:${m.code}`, kind: 'memory' as const, title: m.title, sub: '', meta: m.kind, number: null, to: m.to })),
   };
-  const server: SearchResult | null = input.server;
   const turns: QuickSection = {
     key: 'turns', label: '对话里提到',
     hint: '穿透正文',
@@ -408,29 +468,12 @@ export function quickSections(input: QuickInput): QuickSection[] {
         };
       }),
   };
-  const archive: QuickSection = {
-    key: 'archive', label: '更早的话题',
-    hint: '30 天前归档穿透',
-    items: (server?.archived ?? [])
-      .filter((r: SearchArchiveHit) => archiveInScope(r, scope, targetProject))
-      .slice(0, QUICK_MOST.archive)
-      .map((r: SearchArchiveHit) => ({
-        id: `a:${r.key}`, kind: 'archive' as const, title: r.title, sub: r.project || r.essence || (input.hasButler ? '管家' : ''), meta: daysAgo(r.at, input.now), number: r.number,
-        to: archivePath(r.key), fetch: true,
-      })),
-  };
   const cleanQ: string = queryText.trim();
   const all: QuickSection = {
     key: 'all', label: '',
     items: [{ id: 'all', kind: 'all', title: `在搜索页看“${cleanQ}”的全部结果`, sub: '', meta: '', number: null, to: `/search?q=${encodeURIComponent(cleanQ)}` }],
   };
-  const numbered: boolean = terms.some((x: SearchTerm) => x.number !== null);
-  const exactLocal: boolean = local.some((e: IndexedTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === e.number));
-  const exactOld: boolean = archive.items.some((i: QuickItem) => terms.some((x: SearchTerm) => x.number !== null && x.number === i.number));
-  const order: QuickSection[] = numbered && !exactLocal && exactOld
-    ? [archive, topics, projectHits, appHits, pages, memory, turns]
-    : [topics, projectHits, appHits, pages, memory, turns, archive];
-  return [...order, all].filter((s: QuickSection) => s.items.length);
+  return [topics, projectHits, appHits, pages, memory, turns, all].filter((s: QuickSection) => s.items.length);
 }
 
 /** 超大分组渐进渲染切片：单组 ≤ QUICK_SCOPED_RENDER_THRESHOLD 条时直接全量露出；超出时按 limit 分批截断并返回剩余计数 */

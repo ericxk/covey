@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
@@ -7,7 +7,9 @@ import { StatusBadge, type Status } from '@/components/ui/badge';
 import { Fold } from '@/components/ui/motion';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, newOpId, useLedger, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
+import { ledgerOf } from '@shared/topicLedger';
+import { computeAllTopicsTotal } from '@client/src/data/catalogData';
+import { hoverPrefetch, newOpId, useCatalogSummary, useLedger, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
@@ -42,7 +44,7 @@ import { questionAutoAdvance } from './autonomy';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
-import { BoardLedgerDrawer, BoardLedgerMobileBlock, BoardLedgerTrigger } from './BoardLedger';
+import { BoardLedgerEntry } from './BoardLedger';
 import { deriveBoardLedgerView } from './boardLedger';
 import { holdStill, useFlip } from './flip';
 import { computeMobileBoardCounts } from './mobileLobby';
@@ -809,10 +811,9 @@ const Board: React.FC = () => {
   const live: boolean = useSnapshotLive();
   const { data: st } = useStats();
   const { data: tidy } = useTidy();
-  // 首屏快照就绪后再按需拉取编号总账，不抢占首屏快照渲染
+  // 首屏快照就绪后再按需拉取编号总账与全部话题总数，不抢占首屏快照渲染
   const ledgerQuery = useLedger(Boolean(snap));
-  const [ledgerOpen, setLedgerOpen] = useState<boolean>(false);
-  const ledgerDrawerId: string = useId();
+  const catalog = useCatalogSummary(Boolean(snap));
   const pend = usePending();
   const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
@@ -888,45 +889,27 @@ const Board: React.FC = () => {
   if (!act && n) sub.unshift('暂无待处理');
   const firstLine: string = firstAsk(a, qBy, viewSnap);
   const runningOnlyCount: number = Math.max(0, running.length - queuedCount);
+  const verifiedLedger = ledgerQuery.isError ? null : ledgerOf(ledgerQuery.data);
+  const allTopicsTotal: number = computeAllTopicsTotal({
+    catalogReady: catalog.ready,
+    catalogTotal: catalog.total,
+    catalogComplete: catalog.complete,
+    catalogByKey: catalog.byKey,
+    snapTopicKeys: topics.map((t: SnapshotTopic) => t.key),
+    ledger: verifiedLedger,
+  });
   const ledgerView = deriveBoardLedgerView({
     ledger: ledgerQuery.data,
     loading: ledgerQuery.isLoading,
     error: ledgerQuery.isError,
     snapshotBoardTotal: topics.length,
+    allTopicsTotal,
   });
-  const toggleLedger = (): void => {
-    holdStill(400);
-    setLedgerOpen((was: boolean) => !was);
-  };
-  const closeLedger = (): void => {
-    holdStill(400);
-    setLedgerOpen(false);
-  };
-  const retryLedger = (): void => {
-    void ledgerQuery.refetch();
-  };
   const band = (
     <BoardConclusionBand
       live={live}
       desktop={desktop}
-      labelRight={(
-        <BoardLedgerTrigger
-          view={ledgerView}
-          open={ledgerOpen}
-          controlsId={ledgerDrawerId}
-          onToggle={toggleLedger}
-        />
-      )}
-      ledgerDrawer={(
-        <BoardLedgerDrawer
-          view={ledgerView}
-          open={ledgerOpen}
-          drawerId={ledgerDrawerId}
-          retrying={ledgerQuery.isFetching}
-          onClose={closeLedger}
-          onRetry={retryLedger}
-        />
-      )}
+      labelRight={<BoardLedgerEntry view={ledgerView} />}
       n={n}
       baseWords={words}
       wordsNode={wordsNode}
@@ -1056,14 +1039,7 @@ const Board: React.FC = () => {
           <span className="m-kpi-lbl">在做</span>
         </div>
       </div>
-      <BoardLedgerMobileBlock
-        view={ledgerView}
-        open={ledgerOpen}
-        retrying={ledgerQuery.isFetching}
-        onToggle={toggleLedger}
-        onClose={closeLedger}
-        onRetry={retryLedger}
-      />
+      <BoardLedgerEntry view={ledgerView} mobile />
       {waiting.length > 0 ? (
         <section className="m-bsec nb-sec nb-sec-decide" aria-label="待拍板" data-testid="board-decide-section">
           <h2 className="nb-sh nb-sh-layer tone-decide">
