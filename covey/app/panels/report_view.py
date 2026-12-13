@@ -2,7 +2,8 @@
 脱敏数据（字段见 covey/assets/usage_report/v2/README.md）。
 
 - 署名（``owner_of``）：bot-identity.json 里的中文名 ``owner_name``，默认展示，隐藏姓名时不放进来；``seed`` 是使用者
-  open_id 的 SHA-256 前 12 位，只拿来起抽签种子和画私章，推不回原值。
+  open_id 的 SHA-256 前 12 位，只拿来起抽签种子和画私章，推不回原值。隐藏姓名时主战场的仓库名、专项名也换成代号。
+- v2.2 的新看点（app/panels/report_points.py ``extend``）加在 ``metrics`` 和 ``hidden`` 后面，v2.1 的字段原样。
 - 抽签记在 ``<状态目录>/usage-report/picks.json`` 的 ``draws``（同一文件的 ``picks`` 是 v1 的）：每期每天一条，同一期
   同一天再算沿用它；“换一张”（``reroll="card"``：母题、配色变体和图上短句）、“换一句”（``"caption"``：发群配文）各追加
   一条，重抽次数加一。新抽排开最近 10 次的母题和上一次的系列（core/report_motifs.py ``draw``）、最近 14 天用过的文案；
@@ -21,7 +22,7 @@ from pathlib import Path
 from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
-from covey.app.panels import report_data
+from covey.app.panels import report_data, report_points
 from covey.core import assist as assist_records, report_copy, report_motifs
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -138,8 +139,11 @@ def build(state_dir, period, now, found, live=False, hide_name=False, reroll="")
     if period not in report_data.V2_PERIODS or reroll not in ("", *REROLLS):
         raise ValueError(f"没有这一期或这种重抽：{period} {reroll}")
     day, live, fallback = report_data.report_day(now, found, live) if period == "daily" else (None, False, "")
-    figures = report_data.figures(period, now, found, day)
+    figures = report_points.extend(report_data.figures(period, now, found, day), period, now, found)
     owner = owner_of(state_dir, hide_name)
+    field = figures["metrics"]["battlefield"]
+    if hide_name and field is not None:  # 隐藏姓名：主战场的仓库名、专项名换成代号，出图和网页拿到的都是代号。
+        field["rows"] = [{**row, "name": row["code"]} for row in field["rows"]]
     facts, words = report_copy.facts_words(figures, period)
     date_key = figures["until"]
     path = folder(state_dir) / PICKS
@@ -200,7 +204,7 @@ def quip(state_dir, view, topics, manual=True, log=print) -> dict:
     cwd = Path(state_dir) / "tmp" / "usage-report-quip"
     cwd.mkdir(parents=True, exist_ok=True)
     try:
-        raw = assist.ask(assist.REPORT_QUIP, report_copy.bank()["assist_live_quip"]["system_prompt"],
+        raw = assist.ask(assist.REPORT_QUIP, report_copy.bank()["assist_live_quip"]["system_prompt"] + report_copy.QUIP_RULES,
                          json.dumps(basis, ensure_ascii=False), topics=topics, limit=QUIP_SECONDS, cwd=cwd,
                          manual=manual, state=state_dir, log=log)
         text, problem = report_copy.quip_checked(track_judge.answer_text(raw), basis)

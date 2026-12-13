@@ -190,11 +190,19 @@ class PrivacyTest(Base):
 
     def test_a_run_keeps_only_its_whitelisted_fields(self):
         self.assertEqual({field.name for field in __import__("dataclasses").fields(report_data.Run)},
-                         {"created", "start", "end", "counted", "ended", "owner", "steps", "tokens", "rate", "engine", "model"})
+                         {"created", "start", "end", "counted", "ended", "owner", "steps", "tokens", "rate", "engine", "model",
+                          "effort", "topic", "source", "lead", "said", "hands"})
+        run = report_data.run_of(turn(T0, T0 + H, topic_id="topic-secret-id", effort="XHigh"))
+        self.assertRegex(run.topic, r"^[0-9a-f]{12}$")  # The topic's id only as a hash: counted and matched, never shown.
+        self.assertNotIn("topic-secret-id", repr(run))
+        self.assertEqual(run.effort, "xhigh")
 
     def test_model_names_are_public_ones_without_dates(self):
         cases = {"claude-sonnet-4-5-20250929": "Sonnet 4.5", "claude-opus-4-5-20251101[1m]": "Opus 4.5",
                  "gpt-5-codex-2025-09-15": "GPT-5 Codex", "claude-opus-5-5": "Opus 5.5", "gemini-4-neon": "Gemini 4 Neon",
+                 # A gateway's route ends in a six-figure YYMMDD date; six figures that are no date stay, and are no name.
+                 "flux/gemini-4-neon-261118": "Gemini 4 Neon", "gemini-4-neon-261118[1m]": "Gemini 4 Neon",
+                 "gpt-6.3-astra-261118": "GPT-6.3 Astra", "gpt-6.3-astra-261399": "其他模型",
                  "acme/secret-model": "其他模型", "/mnt/x/y": "其他模型", "": "其他模型", None: "其他模型"}
         for raw, name in cases.items():
             self.assertEqual(report_data.model_of(raw), name, raw)

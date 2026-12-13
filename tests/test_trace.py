@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 from support import make_job
 from support.cards import figures_line, md_text, walk_dicts, panel_title, split_panel, trace_panel
 from support.fake_lark import FakeCardKit
+from support.records import saved
 from support.world import QuestionFixture, build_claude_app
 
 from covey.app.turns.recovery_cards import recovery_card
@@ -32,7 +33,7 @@ from covey.cards.trace_updates import incremental_actions, panel_json
 from covey.cards.trace_view import (
     FOLD_CHARS, TRACE_ELEMENTS, TraceView, element_count, json_size as json_bytes, text_chunks)
 from covey.core.text import safe_text, short_count
-from covey.core.trace import TRACE_BYTES, ToolTrace, task_trace
+from covey.core.trace import TRACE_BYTES, ToolTrace, hands, task_trace
 from covey.core.trace_store import compress_trace, load_trace, save_trace, trace_path
 from covey.feishu.events import CARD_ACTION_EVENT_JQ
 
@@ -368,6 +369,31 @@ class NestedLifecycleTest(unittest.TestCase):
         self.assertEqual(trace.children["a"].steps["ls"]["status"], "unconfirmed")
         self.assertFalse(trace.accept("agent_state", {**closed, "status": "running"}))  # Late, not a new run.
         self.assertEqual(trace.agents["a"]["status"], "shutdown")
+
+
+class HandsTest(unittest.TestCase):
+    """hands: what a turn did, its subtasks at every level included, for the 用量战报."""
+
+    def test_each_step_counts_once_live_or_restored(self):
+        trace = ToolTrace()
+        trace.accept("agent_state", {"id": "a", "name": "A", "status": "running", "started_at": 1})
+        trace.accept("agent_state", {"id": "b", "parent_id": "a", "name": "B", "status": "running", "started_at": 2})
+        done = {"status": "done", "started_at": 3, "ended_at": 4}
+        for event in ({"id": "ls", "name": "bash", "detail": "ls", "exit_code": 0, **done},
+                      {"id": "bad", "name": "bash", "detail": "false", **done, "status": "failed", "exit_code": 1},
+                      {"id": "e1", "name": "edit", "detail": "/absolute/a.py", **done},
+                      {"id": "w1", "child_id": "a", "name": "write", "detail": "/absolute/a.py", **done},
+                      {"id": "e2", "child_id": "b", "name": "edit", "detail": "/absolute/b.py, /absolute/c.py", **done},
+                      {"id": "pwd", "child_id": "b", "name": "bash", "detail": "pwd", "exit_code": 0, **done},
+                      {"id": "spawn", "name": "task", "detail": "核对配置", **done},
+                      {"id": "look", "name": "read", "detail": "/absolute/a.py", **done}):
+            trace.accept("tool", event)
+        trace.note("n", "先看看目录")
+        expected = {"commands": 3, "failed_commands": 1, "edits": 3, "files": 3, "subagents": 2}
+        self.assertEqual(hands(trace), expected)
+        # Restored, B is two copies (A's child and the root's): its steps still count once.
+        self.assertEqual(hands(ToolTrace.restore(trace.snapshot())), expected)
+        self.assertEqual(hands(ToolTrace()), {"commands": 0, "failed_commands": 0, "edits": 0, "files": 0, "subagents": 0})
 
 
 class DeepTraceTest(unittest.TestCase):
@@ -1233,6 +1259,14 @@ class LiveEventTest(QuestionFixture, unittest.TestCase):
         self.job.answer_finalized=True
         self.app.interaction.structured_harness_event(self.ctx_topic,self.job,'answer_snapshot',{'text':'stale'},self.rpc)
         self.assertEqual(received,['partial'])
+
+    def test_the_job_record_keeps_what_the_turn_did(self):
+        tool = {"id": "cmd", "name": "bash", "detail": "pwd", "started_at": 1000}
+        self.app.interaction.structured_harness_event(self.ctx_topic, self.job, "tool",
+                                                      {**tool, "status": "done", "ended_at": 1001, "exit_code": 0}, self.rpc)
+        self.app.cards.finalize_trace(self.ctx_topic, self.job)
+        self.assertEqual(saved(self.ctx_topic.state_dir, self.job.message_id)["hands"],
+                         {"commands": 1, "failed_commands": 0, "edits": 0, "files": 0, "subagents": 0})
 
     def test_final_process_retains_note_tool_and_timing_in_same_element(self):
         self.app.interaction.structured_harness_event(self.ctx_topic, self.job, "progress_note", {"id":"note", "text":"先读取目录"}, self.rpc)

@@ -9,7 +9,8 @@ v2 只有日报（默认最近一天收版，可切今日实时）和近 7 天�
 
 存在 ``<状态目录>/usage-report/``：``latest.json``（网页的 ``usage_report`` 条目原样推它：``views`` 是 v2 的日报收版、
 今日实时、近 7 天周报三份；``periods`` 是 v1 六期，只留给还没换到 v2 的网页工坊）、``picks.json``（v2 的抽签 ``draws``，
-v1 的 ``picks``）、``quips.json``（短评）、``png/``（出过的图，留最近 PNG_KEPT 张）。"""
+v1 的 ``picks``）、``quips.json``（短评）、``days.json``（逐日账本，纪录类看点用，app/panels/report_days.py）、``png/``
+（出过的图，留最近 PNG_KEPT 张）。"""
 from __future__ import annotations
 
 import dataclasses
@@ -21,7 +22,7 @@ import time
 from pathlib import Path
 
 from covey.app.butler.butler_env import reply
-from covey.app.panels import report_data, report_view
+from covey.app.panels import report_data, report_days, report_view
 from covey.app.panels.bot_menu import slash_text
 from covey.core import browser_env, figure, report_copy, report_motifs, report_style
 from covey.core.loops import every
@@ -125,8 +126,10 @@ def views(state_dir, now, found) -> dict:
     return {key: report_view.build(state_dir, period, now, found, live=live) for key, (period, live) in VIEWS.items()}
 
 
-def write_latest(state_dir, now, found) -> dict:
-    """各期都算一遍写进 ``latest.json``（网页推它）。写下的内容。"""
+def write_latest(state_dir, now, found, log=print) -> dict:
+    """先把逐日账本（app/panels/report_days.py）合上这次读到的写回去，再各期都算一遍写进 ``latest.json``（网页推它）。
+    写下的内容。"""
+    found = report_days.keep(folder(state_dir), found, now, log)
     latest = {"v": 2, "generated_at": round(now), "views": views(state_dir, now, found),
               "periods": styled(state_dir, now, found, report_data.PERIODS)}
     write_json(folder(state_dir) / LATEST, latest)
@@ -135,7 +138,7 @@ def write_latest(state_dir, now, found) -> dict:
 
 def refresh(state_dir, now=None, log=None) -> dict:
     now = time.time() if now is None else now
-    return write_latest(state_dir, now, report_data.scan(state_dir, now, log=log))
+    return write_latest(state_dir, now, report_data.scan(state_dir, now, log=log), log=log or print)
 
 
 def cached(state_dir) -> dict:
@@ -200,11 +203,11 @@ def render(state_dir, view, data_root=None) -> Path:
 def make(state_dir, ask, log=None) -> tuple:
     """现算一期并出图：(PNG, 这一期)。换一张时顺手重写 latest.json，网页跟着看到新抽的那张。"""
     now = time.time()
-    found = report_data.scan(state_dir, now, log=log)
+    found = report_days.attach(folder(state_dir), report_data.scan(state_dir, now, log=log), now)
     view = report_view.build(state_dir, ask.period, now, found, live=ask.live, hide_name=ask.hide_name,
                              reroll="card" if ask.reroll else "")
     if ask.reroll:
-        write_latest(state_dir, now, found)
+        write_latest(state_dir, now, found, log=log or print)
     return render(state_dir, view), view
 
 

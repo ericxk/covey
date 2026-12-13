@@ -8,8 +8,10 @@ None，不说“跑完 0 轮”。周报刚用不满 7 天时，写“七”“�
 按实际天数填。日报的句子按这一期是哪天把“今天”“昨天”换成对的说法（``DAY_WORDS``）。挑的时候排开最近 14 天用过的，
 都用过了挑最久没用的那条（``choose``）。
 
-短评只把脱敏的几样数交给辅助模型（``quip_input``，字段是文案库 ``input_fields_only`` 列的），回来的一句要过字数、emoji、
-禁用词（含感叹号）和“数字都出自给的数”几道检查（``quip_checked``），不过就不用。只用标准库。"""
+句子里有数撑不起的说法（``OVERCLAIM``：把折合的工作日说成省下的、把一次跑通率说成完成率或没返工、拿凌晨有活说人睡着了）
+就不挑。短评只把脱敏的几样数交给辅助模型（``quip_input``，字段是文案库 ``input_fields_only`` 列的），提示词后面接上同样的
+口径提醒（``QUIP_RULES``），回来的一句要过字数、emoji、禁用词（含感叹号）、过头说法和“数字都出自给的数”几道检查
+（``quip_checked``），不过就不用。只用标准库。"""
 from __future__ import annotations
 
 import functools
@@ -38,6 +40,16 @@ DAY_WORD = re.compile("今天|今日|昨天|昨日|昨晚")
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\u25A0-\u25FF\u2190-\u21FF\u2300-\u23FF"
                    "\u203C\u2049\u2122\u2139\u3030\u303D\u3297\u3299\u200D\u20E3\uFE0F]")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
+# 数撑不起的说法（口径见 app/panels/report_data.py）：工作日是累计工时除以 8 折出来的，不是用户自己省下、多赚的时间；一次
+# 跑通率是做完 ÷（做完 + 停住了），说不出完成率、准点、一次过、没返工；凌晨 0 到 7 点有活说明不了人在睡（睡后、睡着、
+# 睡觉期间）、没熬夜、醒来就收工、没人盯着。精写库里带这些说法的句子不进抽签（``usable``），辅助模型写出来的也不用
+# （``quip_checked``）。
+OVERCLAIM = re.compile(r"省[出下了]|多赚|攒出|白捡|一个人干|顶了?\s*(?:\{workdays\}|[\d.]+)"
+                       r"|完成率|干干净净|[没不零]返工|全收尾|一次过|准点"
+                       r"|睡|没熬|熬夜|醒来|睁眼|无人值守|没人盯|整夜|通宵|没停过|收成[品果]")
+# 交给辅助模型的口径提醒，接在文案库的提示词后面（文案库在 assets/usage_report/v2/，网页也读同一份）。
+QUIP_RULES = ("口径别说过头：工作日是累计工时除以 8 折出来的，只能说“折合”，不说省出、省下；一次跑通率就叫一次跑通率，"
+              "不说完成率、一次过、没返工；凌晨 0 到 7 点的数只说 AI 那段时间跑了多少，不说睡后、人睡着、熬夜、醒来、没人盯。")
 # 短评里不出自给的数也能写的：凌晨 0 到 7 点、问 1 次、一天 8 小时、24 小时。
 PLAIN_NUMBERS = frozenset({"0", "1", "7", "8", "24"})
 
@@ -153,9 +165,17 @@ def fallback(entry) -> bool:
     return len(entry["when"]) == 1 and entry["when"][0][:2] == ["hours", ">="] and entry["when"][0][2] < 1
 
 
+def overclaims(entry) -> str:
+    """精写库这一条里数撑不起的说法（``OVERCLAIM``）；没有是 ''。"""
+    found = next((match for text in texts(entry) if (match := OVERCLAIM.search(text))), None)
+    return found[0] if found else ""
+
+
 def usable(kind, period, facts, words) -> list:
-    """``kind``（poster_templates 或 share_captions）里这一期能用的，按 id 排；有正经句子时不含保底句。"""
-    found = sorted((entry for entry in bank()[kind] if fits(entry, period, facts, words)), key=lambda entry: entry["id"])
+    """``kind``（poster_templates 或 share_captions）里这一期能用的，按 id 排；有正经句子时不含保底句，说过头的
+    （``overclaims``）都不含。"""
+    found = sorted((entry for entry in bank()[kind] if fits(entry, period, facts, words) and not overclaims(entry)),
+                   key=lambda entry: entry["id"])
     return [entry for entry in found if not fallback(entry)] or found
 
 
@@ -202,6 +222,8 @@ def quip_checked(raw, basis) -> tuple:
     banned = next((word for word in rules["banned_words"] if word in text), "")
     if banned:
         return text, f"banned:{banned}"
+    if found := OVERCLAIM.search(text):
+        return text, f"overclaim:{found[0]}"
     given = set(NUMBER.findall(" ".join(str(value) for value in basis.values()))) | PLAIN_NUMBERS
     made_up = [number for number in NUMBER.findall(text) if number not in given]
     return (text, f"number:{made_up[0]}") if made_up else (text, "")

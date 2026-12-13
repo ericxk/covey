@@ -177,6 +177,8 @@
 | `app/panels/quota_return.py` | 额度恢复了的一句话: a turn that failed on a spent quota whose reset is known but further off than … |
 | `app/panels/quota_watch.py` | 账号与额度 at the Bridge: one thread that keeps the quota snapshots current, unless COVEY_QUOTA=0 |
 | `app/panels/report_data.py` | 用量战报的数：从任务记录（jobs/ 和按月归档）和问题记录算出一期的脱敏数，一次读完（`scan`）各期共用。 |
+| `app/panels/report_days.py` | 用量战报的逐日账本：`<状态目录>/usage-report/days.json` 一天一行，记这一天的工时、峰值、新开和做完的轮次、用户亲口的话、 … |
+| `app/panels/report_points.py` | 用量战报 v2.2 的新看点：在 v2.1 的数（app/panels/report_data.py `figures`）上加 12 组，日报、今日实时和近 7 天周报 都有；v2.1 … |
 | `app/panels/report_view.py` | 用量战报 v2 的一期（`build`）：数、署名和私章、抽中的母题、文案和辅助模型的短评，合成网页和飞书出图共用的一份 脱敏数据（字段见 covey/assets/usage_report/v2/README.md）。 |
 | `app/panels/revisits.py` | 到点回来看 at the Bridge: a topic that waits on something outside (a training, CI, a deploy) ends its turn with … |
 | `app/panels/schedules.py` | 周期任务 at the Bridge (COVEY_SCHEDULES, on unless 0 |

@@ -372,6 +372,52 @@ def finish_record_trace(trace, record):
     return trace
 
 
+# What a turn did with its hands (``hands``), by step title (core/protocol.py STEP_TITLES; a tool it has no title for keeps
+# its own name, Claude's MultiEdit and NotebookEdit). Writing the checkpoint (CHECKPOINT_STEP) is the Bridge's bookkeeping,
+# a 子任务 row is sync_agents' line for a subtask and a note is words: none of them is counted.
+HAND_TITLES = {"执行命令": "commands", "后台命令": "commands", "修改文件": "edits", "写入文件": "edits",
+               "multiedit": "edits", "notebookedit": "edits", "分配子任务": "calls"}
+
+
+def edited_paths(step) -> list:
+    """The files a file step changed, from its detail: Antigravity's "<purpose> · <path>", a change of several files (Codex's)
+    as "path, path", else the detail whole. Only compared with each other, never shown."""
+    detail = str(step.get("detail") or "")
+    if " · " in detail:
+        detail = detail.rsplit(" · ", 1)[1]
+    parts = detail.split(", ") if step.get("title") == "修改文件" and ", /" in detail else [detail]
+    return [part.strip() for part in parts if part.strip()]
+
+
+def hands(trace) -> dict:
+    """What the turn of ``trace`` (a ToolTrace) did, its subtasks at every level included: commands run (``commands``) and
+    those that failed, file changes (``edits``) and the files they changed (``files``, each once), and subtasks
+    (``subagents``: the more of the subtasks it knows and its 分配子任务 steps; Antigravity reports only the calls). The
+    job record keeps it when the turn ends (app/clicks/task_details.py finalize_trace); the 用量战报 adds it up.
+
+    A nested subtask is the root's child and its parent's (``tree``), and the same object only until a restart restores the
+    trace from its snapshot: a step is counted once by the subtask it is in and its key, not by the node it is reached from."""
+    counts = dict.fromkeys(("commands", "failed_commands", "edits", "calls"), 0)
+    seen, files, agents = set(), set(), set()
+    stack = [("", trace)]
+    while stack:
+        owner, node = stack.pop()
+        agents.update(node.agents)
+        stack.extend(node.children.items())
+        for key, step in node.steps.items():
+            kind = HAND_TITLES.get(step.get("title"))
+            if (owner, key) in seen or kind is None or step.get("status") == "note":
+                continue
+            seen.add((owner, key))
+            counts[kind] += 1
+            if kind == "commands" and step.get("status") == "failed":
+                counts["failed_commands"] += 1
+            if kind == "edits":
+                files.update(edited_paths(step))
+    return {"commands": counts["commands"], "failed_commands": counts["failed_commands"], "edits": counts["edits"],
+            "files": len(files), "subagents": max(len(agents), counts["calls"])}
+
+
 def has_subtasks(usage):
     """Whether a turn's usage (``turn_usage``) has subtasks, reported or not: 主任务 then leads its main
     task's figures."""

@@ -131,12 +131,16 @@ class NumbersTest(Base):
         self.assertEqual(len(figures["series"]["hourly"]), 24)
         self.assertEqual([len(row) for row in figures["series"]["matrix"]], [24])
         self.assertAlmostEqual(sum(figures["series"]["hourly"]), 7.5, places=3)
-        self.assertEqual(figures["hidden"], ["streak"])  # One day of records: no streak worth a line.
+        # One day of records: no streak worth a line. v2.2's own come after v2.1's, which keep their order.
+        self.assertEqual(figures["hidden"], ["streak", "busy_hours", "over10_hours"])
+        self.assertEqual((m["busy_hours"], m["parallel_avg"], m["over10_hours"]), (5.0, 1.5, 0.0))  # 01:00–05:00, 13:00–14:00.
 
     def test_the_jargon_is_gone(self):
+        # v2.2 brings 钟表上有活的时长 (busy_hours) and token back as numbers for the 实物 posters to put in plain words;
+        # v1's names for them stay out, and no line says them in jargon.
         self.busy_week()
         text = json.dumps(self.view("weekly_7d"), ensure_ascii=False)
-        for key in ("busy_hours", "parallel_hours", "tokens", "cache_ratio", "speed", "models", "tool_steps", "quarter"):
+        for key in ("parallel_hours", "speed", "models", "tool_steps", "quarter"):
             self.assertNotIn(f'"{key}"', text)
         for word in report_copy.bank()["assist_live_quip"]["post_validation"]["banned_words"]:
             self.assertNotIn(word, text, word)
@@ -145,7 +149,7 @@ class NumbersTest(Base):
     def test_extremes_are_left_out_not_made_up(self):
         self.put(turn(T0 - DAY + 10 * H, T0 - DAY + 12 * H))
         figures = report_data.figures("daily", NOW, self.found(), T0 - DAY)
-        self.assertEqual(set(figures["hidden"]), {"night_hours", "peak", "ask_every", "streak"})
+        self.assertEqual(set(figures["hidden"]), {"night_hours", "peak", "ask_every", "streak", "busy_hours", "over10_hours"})
         self.assertTrue(figures["no_interrupt"])  # No question card all day: 全程没打扰.
         _, words = report_copy.facts_words(figures, "daily")
         self.assertEqual([words[key] for key in ("night_hours", "peak", "peak_at", "autonomy", "streak")], [None] * 5)
@@ -503,8 +507,8 @@ class TrueWordsTest(Base):
         self.assertEqual(report_copy.quip_input(view, "weekly_7d")["period"], "近 4 天周报")
         full = sample()  # A whole week still says 7.
         _, words = report_copy.facts_words(full, "weekly_7d")
-        self.assertEqual(report_copy.poster("p62", words)["title"], "这 7 天 AI 替你扛了不少")
-        self.assertIn("p40", lines(full, "weekly_7d"))
+        self.assertEqual(report_copy.poster("p37", words)["title"], "近 7 天合计跑了 185.4 小时")
+        self.assertIn("p56", lines(full, "weekly_7d"))  # 7 天全勤.
 
     def test_the_main_tool_is_the_one_with_the_most_hours(self):
         self.put(turn(T0 - DAY + 8 * H, T0 - DAY + 18 * H, harness="mystery"))  # Ten hours of an engine with no name.
@@ -548,22 +552,29 @@ class TrueWordsTest(Base):
     def test_each_lines_conditions_fit_its_words(self):
         def ids(figures, period="daily", relation=""):
             return set(lines(figures, period, relation))
-        # p05 counts the rounds with an outcome and brags only about a good pass rate.
-        self.assertNotIn("p05", ids(sample(done=1, stopped=5, settled=6, pass_rate=1 / 6, workdays=3.0)))
-        good = lines(sample(done=9, stopped=1, settled=10, pass_rate=0.9, workdays=3.0), "daily")
-        self.assertIn("交代下去的 10 轮任务，90% 一次跑通", good["p05"])
+        # s27 brags only about a good pass rate.
+        self.assertNotIn("s27", ids(sample(done=9, stopped=1, settled=10, pass_rate=0.9)))
+        good = lines(sample(done=99, stopped=1, settled=100, pass_rate=0.99), "daily")
+        self.assertIn("99 轮里 99% 一次跑通", good["s27"])
+        def fitting(figures, period, wanted):
+            """Which of ``wanted`` fit ``figures``: lines saying too much (p26, s11, p48) are not drawn, yet their
+            conditions, as the page reads them, still hold."""
+            facts, words = report_copy.facts_words(figures, period)
+            return {entry["id"] for kind in ("poster_templates", "share_captions") for entry in report_copy.bank()[kind]
+                    if entry["id"] in wanted and report_copy.fits(entry, period, facts, words)}
         # 白天 is 7:00–20:00: the busiest hour at 03:00 is not daytime.
         night_owl = dict(night_hours=1.5, hours=12.0, hot_hour=3)
-        self.assertFalse({"p26", "s11"} & ids(sample(**night_owl)))
-        self.assertTrue({"p26", "s11"} <= ids(sample(**dict(night_owl, hot_hour=14))))
+        self.assertEqual(fitting(sample(**night_owl), "daily", {"p26", "s11"}), set())
+        self.assertEqual(fitting(sample(**dict(night_owl, hot_hour=14)), "daily", {"p26", "s11"}), {"p26", "s11"})
+        self.assertFalse({"p26", "s11"} & ids(sample(**dict(night_owl, hot_hour=14))))  # 没熬夜: not drawn.
         # 午饭前 counts 7–12, not the small hours.
         small_hours = [2.0] * 7 + [0.0] * 7 + [1.0] * 4 + [0.0] * 6  # 14 h before 07:00, 4 h in the afternoon.
         self.assertFalse({"p28", "s31"} & ids(sample(small_hours, hours=18.0)))
         morning = [0.0] * 8 + [3.0] * 4 + [1.0] * 2 + [0.0] * 10  # 12 h from 08:00 to noon, 2 h after.
         self.assertTrue({"p28", "s31"} <= ids(sample(morning, hours=14.0)))
         # 七个深夜 wants seven nights.
-        self.assertNotIn("p48", ids(sample(night_hours=60.0, night_days=1), "weekly_7d"))
-        self.assertIn("p48", ids(sample(night_hours=60.0, night_days=7), "weekly_7d"))
+        self.assertEqual(fitting(sample(night_hours=60.0, night_days=1), "weekly_7d", {"p48"}), set())
+        self.assertEqual(fitting(sample(night_hours=60.0, night_days=7), "weekly_7d", {"p48"}), {"p48"})
         # Yesterday's edition: the poster was just drawn, not drawn 昨天.
         caption = lines(sample(done=120), "daily", "yesterday")["s16"]
         self.assertIn("刚抽的这张海报", caption)

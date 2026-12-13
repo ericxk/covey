@@ -11,7 +11,7 @@ from covey.cards.streaming import task_details_panel
 from covey.cards.task_figures import compact_figures, figures_element, io_figures, io_lines
 from covey.cards.task_status import ran_shown
 from covey.cards import answer_card
-from covey.core.trace import ToolTrace
+from covey.core.trace import ToolTrace, hands
 from covey.cards.trace_updates import incremental_actions, panel_json
 from covey.cards.trace_view import TraceView
 from covey.app.clicks.task_card import note_element, panel_nodes, panel_room
@@ -224,7 +224,10 @@ class TaskDetails:
         if trace is None:
             return False
         self.cards._end_trace(ctx, job, stopped)
-        upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=trace.total)
+        with job.trace_lock:
+            done = hands(trace)
+        # The 用量战报 adds these up (app/panels/report_data.py): counted once here, its traces are never replayed.
+        upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=trace.total, hands=done)
         self.queue_trace(ctx, job, urgent=True)
         trace_closed = job.trace_card_updates.close()
         return self.trace_updates(job).close() and trace_closed

@@ -118,21 +118,28 @@ def asked(state_dir, since, now) -> int:
     return len(asked_times(state_dir, since, now))
 
 
-def asked_times(state_dir, since, now) -> list[float]:
-    """When each question ``asked`` counts from ``since`` to ``now`` was asked (epoch seconds): the 用量战报 counts them by
-    its periods from one read (app/panels/report_data.py)."""
-    def when(record):
-        at = record.get("created_at")
-        return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else epoch_seconds(at)
+def asked_at(record) -> float | None:
+    """When question ``record`` was asked (epoch seconds; an ISO time in an older record); None when it does not say."""
+    at = record.get("created_at")
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else epoch_seconds(at)
 
+
+def asked_records(state_dir, since, now) -> list[dict]:
+    """The question records ``asked`` counts from ``since`` to ``now``: the 用量战报 reads them once for its periods and its
+    reply figures (app/panels/report_data.py)."""
     def fresh(fields):  # A record changed before the window was asked before it too (its time unread: read whole).
         at = epoch_seconds(fields.get("updated_at"))
         return at is None or at >= since
 
     found = directory_store(Path(state_dir) / "questions").query(
-        lambda record: (at := when(record)) is not None and since <= at <= now and bool(record.get("question_message_id"))
+        lambda record: (at := asked_at(record)) is not None and since <= at <= now and bool(record.get("question_message_id"))
         and triage.state(record) != triage.ANSWERED, narrow=fresh, readonly=True)
-    return [when(record) for _, record in found]
+    return [record for _, record in found]
+
+
+def asked_times(state_dir, since, now) -> list[float]:
+    """When each question ``asked`` counts from ``since`` to ``now`` was asked (epoch seconds)."""
+    return [asked_at(record) for record in asked_records(state_dir, since, now)]
 
 
 def reached(state_dir, now, titles=None, log=None) -> dict:
@@ -318,6 +325,17 @@ DETAIL_TITLE_CHARS = 40  # Of a topic's title in 用量明细: the page cuts it 
 _topic_rows = {}  # (state, topic) -> (topic.json's stamp, row): read again only once the file changed.
 
 
+def topic_kind(state_dir, topic_id, chat_id, data) -> tuple:
+    """``topic_row``'s ``kind`` and ``project`` of topic ``topic_id`` (``data``: its topic.json): the 用量战报 reads them with
+    the topic's repositories (app/panels/report_data.py place_of), from the one read."""
+    found = projects.topic_project(state_dir, topic_id)
+    if found and found.role == "lead":
+        return "lead", found.id
+    if butler.is_butler_topic(topic_id, chat_id):
+        return "butler", ""
+    return ("proxy" if data.get("proxy") else "topic"), found.id if found else ""
+
+
 def topic_row(state_dir, topic_id, chat_id) -> dict:
     """A topic as 用量明细 names it: ``key`` (its id, the page's topic link), ``label`` (T1010; "" without a number), ``title`` (as
     every card names it, cut to DETAIL_TITLE_CHARS), ``kind`` (topic, butler, lead or proxy: any other topic, the butler's, a project's lead, a 代答 topic) and
@@ -333,16 +351,12 @@ def topic_row(state_dir, topic_id, chat_id) -> dict:
     kept = _topic_rows.get((str(state_dir), topic_id))
     if kept is not None and stamp is not None and kept[0] == stamp:
         return kept[1]
-    found = projects.topic_project(state_dir, topic_id)
-    project = found.id if found else ""
-    data = read_object(path) if stamp is not None else {}
+    kind, project = topic_kind(state_dir, topic_id, chat_id, read_object(path) if stamp is not None else {})
     label, title = topics.label_title(state_dir, topic_id)
-    if found and found.role == "lead":
-        kind, label, title = "lead", "", "负责人"
-    elif butler.is_butler_topic(topic_id, chat_id):
-        kind, label, title, project = "butler", "", "管家", ""
-    else:
-        kind = "proxy" if data.get("proxy") else "topic"
+    if kind == "lead":
+        label, title = "", "负责人"
+    elif kind == "butler":
+        label, title = "", "管家"
     title = re.sub(r"[*`]", "", title).strip()
     row = {"key": topic_id, "label": label if label.startswith("T") else "",
            "title": title if len(title) <= DETAIL_TITLE_CHARS else title[:DETAIL_TITLE_CHARS - 1] + "…", "kind": kind, "project": project}
