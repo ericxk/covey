@@ -771,20 +771,31 @@ _MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
 _RICH_FENCE_RE = re.compile(r"^[ \t]*```(?:figure|ui)\b.*?^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 # A number with what it counts, times or weighs (326 条, 1.2 万个, 45 秒, 3 GB): a digest may leave one out, never say one the draft
 # does not (``quantities``). Measure words read as one another (326 条 is 326 个), a time or a size only as itself; a month, a
-# day or an hour of the clock is a date, not a quantity, and so is not one of them.
-_QTY_UNIT = (r"个小时|个星期|个月|小时|星期|周|天|分钟|秒钟|毫秒|秒|ms|sec|min|hrs?|h|s|[KMGT]i?B|tokens?|倍|元"
-             r"|个|条|项|处|件|次|份|张|台|行|篇|封|轮|批|位|名|人|家|笔|例|组|套|道|题|页|步|层|列|颗|片|字|帧|节|章|段|遍|场|核|卡")
+# day or an hour of the clock is a date, not a quantity, and so is not one of them. A measure word that begins a longer word
+# (200 元素, 404 处理) is not one: replaying the digests adopted so far, those, places (第 3 步) and counts of a list read as
+# changed figures, and so does a draft's number written another way (三包, five, 3h12m, one inside a path).
+_QTY_UNIT = (r"个小时|个星期|个月|小时|星期|周(?![报末期])|天|分钟|秒钟|毫秒|秒|ms|sec|min|hrs?|h|s|[KMGT]i?B|字节|tokens?|倍"
+             r"|个|条(?!件)|项(?!目)|处(?!理)|件|次|份|张|台|行(?![为业动])|篇|封|轮|批|位(?!置)|名|人|家|笔|例|组|套|道(?!理)"
+             r"|题(?!目)|页(?!面)|步|层|列|颗|片|字|帧|节(?!点)|章|段|遍|场(?!景)|核(?!心)|卡")
 _QTY_NUM_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![0-9]|\.\d)")
 _QTY_TAIL_RE = re.compile(rf"[ \t]*(万|亿)?[ \t]*(?:({_QTY_UNIT})(?![A-Za-z0-9_]))?")
-_CN_QTY_RE = re.compile(rf"(?<![零一二两三四五六七八九十百千万])([一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九十])[ \t]*({_QTY_UNIT})")
+_ORDINAL_RE = re.compile(r"第[ \t]*\d+(?:[ \t]*[、/][ \t]*\d+)*")
+_CN_NUMERAL = r"(?<![零一二两三四五六七八九十百千万])([一二两三四五六七八九]?十[一二三四五六七八九]?|[一二两三四五六七八九十])"
+_CN_QTY_RE = re.compile(rf"{_CN_NUMERAL}[ \t]*({_QTY_UNIT})")
+_CN_COUNT_RE = re.compile(rf"{_CN_NUMERAL}(?=[\u4e00-\u9fff])")
 _CN_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
-_SAME_UNIT = {"个小时": "h", "小时": "h", "hr": "h", "hrs": "h", "秒钟": "s", "秒": "s", "sec": "s", "毫秒": "ms", "分钟": "min",
-              "个星期": "周", "星期": "周", "tokens": "token"}
-_OWN_UNIT = frozenset({"h", "s", "ms", "min", "周", "天", "个月", "token", "倍", "元"})
+_EN_COUNT_RE = re.compile(r"\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b", re.I)
+_EN_COUNTS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve")
+_COMPACT_TIME_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d+)(h|m)(\d+)(m|s)(?![A-Za-z0-9_])")
+_SAME_UNIT = {"个小时": "h", "小时": "h", "hr": "h", "hrs": "h", "秒钟": "s", "秒": "s", "sec": "s", "m": "min", "毫秒": "ms",
+              "分钟": "min", "个星期": "周", "星期": "周", "tokens": "token", "字节": "B"}
+_OWN_UNIT = frozenset({"h", "s", "ms", "min", "周", "天", "个月", "token", "倍"})
+_LIST_LINE_RE = re.compile(r"^([ \t]*)(?:[-*+]|\d+[.)])[ \t]+\S")
+_SERIES_RE = re.compile(r"[^、，,。；;：:\n]+(?:[ \t]*[、+][ \t]*[^、，,。；;：:\n+]+)+")
 # A link's target, Markdown's (an image's too) and a bare address: a digest keeps one only as the draft or the owner wrote it,
 # and a link keeping its draft's words keeps their target (``link_changes``).
 _MD_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"\n]*\")?\s*\)")
-_BARE_URL_RE = re.compile(r"https?://[^\s<>()\[\]`\"'，。；：！？、）】」』]+")
+_BARE_URL_RE = re.compile(r"https?://[^\s<>()\[\]`\"'，。；：！？、）】」』\u4e00-\u9fff]+")
 
 
 def plain_zi(text: str) -> int:
@@ -934,7 +945,7 @@ def extract_fact_anchors(text: str) -> FactAnchors:
     lead_cleaned = _fact_scan_text(raw[:FACT_LEAD_CHARS])
     l_pcts, l_ratios, l_commits, _, _ = _extract_from_cleaned(lead_cleaned)
     lead_critical = tuple(dict.fromkeys((*l_pcts, *l_ratios, *l_commits)))
-    counted, bare, spelled = quantities(cleaned)
+    counted, bare, spelled = quantities(raw)
     return FactAnchors(
         percentages=pcts,
         ratios=ratios,
@@ -948,34 +959,80 @@ def extract_fact_anchors(text: str) -> FactAnchors:
     )
 
 
-def quantities(cleaned: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
-    """(the quantities, "<number> <unit>"; the bare numbers; the quantities in Chinese numerals up to 九十九) of ``cleaned``
-    (``_fact_scan_text``), percentages left out: a unit after a number (_QTY_UNIT) makes it a quantity, 万 and 亿 before it
-    scale it, a measure word reads as 个. Only a draft's spelled ones count, as what a digest may write in digits: 一轮、两处
-    in a digest are words, not figures to check."""
-    text = _PCT_RE.sub(" ", cleaned)
-    counted, bare, spelled = set(), set(), set()
+def quantities(raw: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """(the quantities, "<number> <unit>"; the bare numbers; the counts a draft says another way) of ``raw``, read as
+    ``_fact_scan_text`` leaves it with percentages out: a unit after a number (_QTY_UNIT) makes it a quantity, 万 and 亿 before
+    it scale it, a measure word reads as 个; a place (第 3 步, 第 190、220 行) and a number a path holds are bare. The third
+    are only what a digest may write in digits: Chinese numerals up to 九十九 (三个, 三包), English ones up to twelve and
+    3h12m; 一轮、两处 in a digest are words, not figures to check."""
+    text = str(raw or "")
+    bare = {_qty_number(number) for path in PATH_RE.findall(LINK_FULL_RE.sub(" ", _MD_LINK_LABEL_RE.sub(r"\1", text)))
+            for number in re.findall(r"\d+(?:\.\d+)?", path)}
+    text = _PCT_RE.sub(" ", _fact_scan_text(text.replace("，", "、")))  # 第 190，220 行 is two numbers, not 190,220.
+    for place in _ORDINAL_RE.findall(text):
+        bare.update(_qty_number(number) for number in re.findall(r"\d+", place))
+    text = _ORDINAL_RE.sub(" ", text)
+    counted, spelled = set(), set()
     for match in _QTY_NUM_RE.finditer(text):
         tail = _QTY_TAIL_RE.match(text, match.end())
         scale = {"万": 10_000, "亿": 100_000_000}.get(tail[1] or "", 1)
-        value = _norm_number(f"{float(match[1].replace(',', '')) * scale:.4f}") if scale > 1 else _norm_number(match[1])
+        value = _qty_number(f"{float(match[1].replace(',', '')) * scale:.4f}" if scale > 1 else match[1])
         if tail[2]:
             counted.add(f"{value} {_unit(tail[2])}")
         else:
             bare.add(value)
     for match in _CN_QTY_RE.finditer(text):
-        tens, ten, ones = match[1].rpartition("十")
-        number = (_CN_DIGITS.get(tens, 1) * 10 if ten else 0) + _CN_DIGITS.get(ones, 0)
-        spelled.add(f"{number} {_unit(match[2])}")
+        spelled.add(f"{_cn_number(match[1])} {_unit(match[2])}")
+    spelled.update(f"{_cn_number(match[1])} 个" for match in _CN_COUNT_RE.finditer(text))
+    spelled.update(f"{_EN_COUNTS.index(match[1].lower()) + 1} 个" for match in _EN_COUNT_RE.finditer(text))
+    for first, unit, second, small in _COMPACT_TIME_RE.findall(text):
+        spelled.update((f"{_qty_number(first)} {_unit(unit)}", f"{_qty_number(second)} {_unit(small)}"))
     return frozenset(counted), frozenset(bare), frozenset(spelled)
 
 
+def _qty_number(raw: str) -> str:
+    """``raw`` as ``quantities`` compares and shows it: _norm_number's, 0.2 not .2."""
+    value = _norm_number(raw)
+    return "0" + value if value.startswith(".") else value
+
+
+def _cn_number(word: str) -> int:
+    """一 to 九十九 as a number."""
+    tens, ten, ones = word.rpartition("十")
+    return (_CN_DIGITS.get(tens, 1) * 10 if ten else 0) + _CN_DIGITS.get(ones, 0)
+
+
 def _unit(word: str) -> str:
-    """The unit ``word`` is checked as: a time, a size, token, 倍 or 元 as itself (_SAME_UNIT's spellings as one), a measure word as 个."""
+    """The unit ``word`` is checked as: a time, a size, token or 倍 as itself (_SAME_UNIT's spellings as one), a measure word as 个."""
     unit = _SAME_UNIT.get(word, word)
     if unit.endswith("B"):
         return unit.upper().replace("I", "")
     return unit if unit in _OWN_UNIT else "个"
+
+
+def list_sizes(text: str) -> frozenset[int]:
+    """How many items each list of ``text`` has: a Markdown list's items at one indent (a sub-list counted apart), a table's
+    rows under its header, a run joined by 、 or +. A digest's 共 4 个集群 may count the draft's four rows, or its own three
+    points."""
+    sizes, run, rows = set(), {}, 0
+    for line in [*str(text or "").splitlines(), "."]:  # The last line ends what is still open.
+        item = _LIST_LINE_RE.match(line)
+        if item or (run and line[:1] in " \t"):  # A wrapped item's next line does not end its list.
+            depth = len(item[1].expandtabs(4)) if item else -1
+            sizes.update(count for indent, count in run.items() if indent > depth >= 0)
+            run = {indent: count for indent, count in run.items() if indent <= depth or depth < 0}
+            if item:
+                run[depth] = run.get(depth, 0) + 1
+        elif line.strip():
+            sizes.update(run.values())
+            run = {}
+        if line.lstrip().startswith("|"):
+            rows += not _TABLE_SEP_RE.match(line)
+        elif rows:
+            sizes.add(rows - 1)  # The first row is the header.
+            rows = 0
+        sizes.update(len(re.split(r"[ \t]*[、+][ \t]*", series)) for series in _SERIES_RE.findall(line))
+    return frozenset(size for size in sizes if size > 0)
 
 
 def links(text: str) -> tuple[tuple[str, str], ...]:
@@ -1192,30 +1249,25 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
             0.0, len(orig.ids), 0, invented=tuple(invented_ids[:6]),
         )
 
-    allowed_counted, allowed_bare = orig.counted | orig.spelled | req.counted | req.spelled, orig.bare | req.bare
-    invented_counted = sorted(q for q in cand.counted if q not in allowed_counted and q.split(" ", 1)[0] not in allowed_bare)
-    if invented_counted:
-        return FactCheckResult(
-            False, "mutated_quantities", f"改写稿出现原稿未出现的数量（{_listed(tuple(invented_counted), 4)}）",
-            0.0, len(orig.counted), 0, invented=tuple(invented_counted[:6]),
-        )
-
+    # 2. Reject a digest that says a quantity or a link the draft does not (a count of a list it shows may be its own), lost
+    # what decides (digest_keep: the figures, the commit, the opening conclusion's numbers, an id) or turned the meaning
+    # round. Every such problem is reported at once, so the retry fixes them all instead of mending one and dropping
+    # another; ``reason`` names the first.
+    allowed_counted = orig.counted | orig.spelled | req.counted | req.spelled
+    sizes = {str(size) for size in list_sizes(orig_text) | list_sizes(cand_text)}
+    invented_counted = tuple(sorted(q for q in cand.counted if q not in allowed_counted and q.split(" ", 1)[0] not in
+                                    orig.bare | req.bare and not (q.endswith(" 个") and q[:-2] in sizes)))
     moved = link_changes(orig_text + "\n" + str(request or ""), cand_text)
-    if moved:
-        return FactCheckResult(
-            False, "mutated_links", f"改写稿的链接地址原稿里没有，或同名链接换了地址（{_listed(moved, 3)}）",
-            0.0, 0, 0, invented=moved[:6],
-        )
-
-    # 2. Reject a digest that lost what decides (digest_keep: the figures, the commit, the opening conclusion's
-    # numbers, an id) or turned the meaning round. Every such problem is reported at once, so the retry fixes them all
-    # instead of mending one and dropping another; ``reason`` names the first.
     keep = digest_keep(orig_text)
     missing_crit = tuple(a for a in keep.critical if not _critical_present(a, cand))
     crit_total = len(keep.critical)
     kept = crit_total - len(missing_crit)
     crit_rate = round(kept / crit_total, 4) if crit_total else 1.0
     problems: list[tuple[str, str, tuple[str, ...]]] = []
+    if invented_counted:
+        problems.append(("mutated_quantities", f"改写稿出现原稿未出现的数量（{_listed(invented_counted, 4)}）", ()))
+    if moved:
+        problems.append(("mutated_links", f"改写稿的链接地址原稿里没有，或同名链接换了地址（{_listed(moved, 3)}）", ()))
     if kept < keep.need:
         problems.append(("critical_loss", f"核心实测数字/提交号丢失过多（保留 {kept}/{crit_total}，至少要 {keep.need} 个，"
                                           f"缺 {_listed(missing_crit, 5)}）", missing_crit))
@@ -1235,7 +1287,7 @@ def check_fact_preservation(original: str, candidate: str, request: str = "") ->
     if problems:
         missing = tuple(dict.fromkeys(a for _, _, lost in problems for a in lost))
         return FactCheckResult(False, problems[0][0], "；".join(detail for _, detail, _ in problems), crit_rate,
-                               crit_total, kept, missing=missing[:8])
+                               crit_total, kept, missing=missing[:8], invented=(invented_counted + moved)[:6])
 
     return FactCheckResult(True, "", "ok", crit_rate, crit_total, kept, missing=missing_crit[:8])
 

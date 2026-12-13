@@ -415,6 +415,22 @@ class FactPreservationTest(unittest.TestCase):
         self.assertEqual(reply_check.check_fact_preservation(orig, asked).reason, "mutated_quantities")
         self.assertTrue(reply_check.check_fact_preservation(orig, asked, request="上限按 500 条算").ok)
 
+    def test_what_reads_as_a_changed_quantity_but_is_not_one_passes(self):
+        """Replaying the digests adopted so far: a count of a list the draft or the digest shows, a measure word that begins a
+        longer word (200 元素), a place (第 3 步), the draft's number written another way (T+3h12m, three, one in a path) are
+        no changed figures; a count of nothing there is."""
+        orig = (
+            "结论：四个集群都升级完了，提交 ea0e3433。\n\n| 集群 | 状态 |\n| --- | --- |\n| a | ok |\n| b | ok |\n| c | ok |\n"
+            "| d | ok |\n\n卡片超过飞书 200 个元素上限时第 3 步会截断，重试间隔见 `scan/0.2s/0.5s`，前后跑了 T+3h12m，"
+            "改了 three files。\n" + ("这里是补充细节说明，交代具体排查背景和验证结果。" * 6)
+        )
+        digest = ("**结论：全部 4 个集群都升级完了，提交 ea0e3433。**\n\n- 卡片超飞书 200 元素上限时，第 3 步会截断。\n"
+                  "- 重试间隔 0.2s 和 0.5s，前后跑了 3 小时 12 分钟，改了 3 个文件。\n- 下一步：等你看完再合。")
+        self.assertTrue(reply_check.check_fact_preservation(orig, digest).ok, reply_check.check_fact_preservation(orig, digest).detail)
+        counted = digest.replace("全部 4 个集群", "全部 5 个集群")
+        found = reply_check.check_fact_preservation(orig, counted)
+        self.assertEqual((found.reason, found.invented), ("mutated_quantities", ("5 个",)))
+
     def test_rejects_large_number_loss_and_missing_rich_blocks(self):
         orig = (
             "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"
