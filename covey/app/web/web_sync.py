@@ -2881,6 +2881,8 @@ class WebSync:
             return "artifact-read"
         if row.get("kind") == "im_assist":
             return "im-assist"
+        if row.get("kind") == "usage_report_dm":  # Takes up to 10 MB from the page and sends it to Feishu: behind no chat's operation.
+            return "usage-report"
         if row.get("topic_key"):
             return "topic:" + str(row["topic_key"])
         if row.get("project_key"):
@@ -2945,7 +2947,7 @@ class WebSync:
                                 self.patch_projects([note_key], kind)
                     finally:
                         self.bundle_local.bundle = None
-            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist"):
+            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist", "usage_report_dm"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
                 payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
                 # 切回原模型 is a settings row whose option is the topic it rebinds (app/web/web_settings.py apply_worker), sent

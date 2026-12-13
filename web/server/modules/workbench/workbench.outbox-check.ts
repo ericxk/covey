@@ -25,6 +25,7 @@ import {
   TOPIC_TITLE_MAX,
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
+  USAGE_REPORT_PNG_MAX_BYTES,
   type ArtifactFetchMode,
   type ArtifactFetchPayload,
   type AutonomyOverrideMode,
@@ -34,6 +35,7 @@ import {
   type OutboxRequest,
   type OwnerSendActPayload,
   type SayFile,
+  type UsageReportDmPayload,
 } from '@shared/api.interface';
 import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
@@ -358,6 +360,26 @@ export function autonomyShape(kind: 'topic_autonomy' | 'project_autonomy', paylo
   return typeof payload.confirm === 'boolean' ? { mode, confirm: payload.confirm } : { mode };
 }
 
+/** v104：战报图一键发到飞书私聊：不带 topic_key、project_key，payload 只有 files，恰好一张 image/png、不超过 USAGE_REPORT_PNG_MAX_BYTES。
+ *  传没传完、库里记的类型和大小由 workbench.outbox.ts 落库前查；文件头是不是 PNG、发到哪由 Covey 定（它只发用户和机器人的私聊） */
+export function usageReportDmShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): UsageReportDmPayload | { error: string } {
+  if (topicKey || projectKey) return { error: 'usage_report_dm 不带 topic_key、project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'files');
+  if (extra.length) return { error: `usage_report_dm 不认识 ${extra[0]}` };
+  if (!Array.isArray(payload.files) || payload.files.length !== 1) return { error: '一次只发一张战报图' };
+  const d: Record<string, unknown> = obj(payload.files[0]);
+  const id: string = str(d.id);
+  const name: string = str(d.name);
+  const size: number = num(d.size);
+  if (!UPLOAD_ID.test(id)) return { error: '战报图的附件 id 不合法' };
+  if (!name || Array.from(name).length > 200) return { error: '战报图的文件名不合法' };
+  if (d.mime !== 'image/png') return { error: '战报图要是 PNG' };
+  if (!Number.isInteger(size) || size <= 0 || size > USAGE_REPORT_PNG_MAX_BYTES) {
+    return { error: `战报图不能超过 ${USAGE_REPORT_PNG_MAX_BYTES / 1024 / 1024} MB` };
+  }
+  return { files: [{ id, name, mime: 'image/png', size }] };
+}
+
 /** v35：取消一条定时回看：要 topic_key、不带 project_key，payload 只有 set_at（正数秒，Covey 核对是同一条才取消） */
 export function revisitCancelShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { set_at: number } | { error: string } {
   if (!topicKey || projectKey) return { error: 'revisit_cancel 要 topic_key、不带 project_key' };
@@ -676,6 +698,13 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'topic_autonomy' || kind === 'project_autonomy') {
     const shape = autonomyShape(kind, payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'usage_report_dm') {
+    // v104：存进发件箱的是理过的 files（只留 id、name、mime、size）
+    const shape = usageReportDmShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.files = shape.files;
     return;
   }
   if (kind === 'topic_fetch') {

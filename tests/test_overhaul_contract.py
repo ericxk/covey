@@ -24,7 +24,7 @@ from support.fake_backends import FakeBackend
 from support.world import harness_app
 from covey.app.proxy import owner_send as owner_send_app
 from covey.app.turns import home_turn, repos_turn
-from covey.app.web import web_collect, web_files, web_memory, web_ops, web_plugins, web_settings
+from covey.app.web import web_collect, web_files, web_memory, web_ops, web_plugins, web_report_dm, web_settings
 from covey.cards import owner_send as owner_send_cards
 from covey.app.memory import memory_turn
 from covey.app.questions import question_dedup
@@ -200,6 +200,7 @@ class WebSyncContractTest(unittest.TestCase):
 
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
+        self.assertEqual(web_report_dm.PNG_BYTES, ts_number("USAGE_REPORT_PNG_MAX_BYTES"))  # v104 usage_report_dm's picture.
         self.assertEqual((web_sync.ACK_ITEMS_MOST, web_sync.ACK_ITEMS_BYTES), (ts_number("ACK_ITEMS_MAX"), ts_number("ACK_ITEMS_MAX_BYTES")))
         self.assertEqual(web_sync.SKIP_MOST, ts_number("INBOX_SKIP_MAX"))
         self.assertEqual(projects.NAME_CHARS, ts_number("PROJECT_TITLE_MAX"))

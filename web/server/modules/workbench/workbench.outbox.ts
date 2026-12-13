@@ -1,7 +1,7 @@
 /** 页面的发件箱（POST /api/outbox、GET /api/outbox/:opId）：收下一条操作（形状校验在 workbench.outbox-check.ts）、查它的结果，和最近的发件 */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
+import { isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
@@ -157,6 +157,16 @@ export class OutboxStore {
         const ok = asRows<{ n: number }>(await this.db.execute(sql`select count(*)::int as n from uploads
           where id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)}) and done and expires_at > now()`))[0];
         if (num(ok?.n) !== new Set(ids).size) throw new BadRequestException('有附件没传完或已过期，删掉重传');
+      }
+    }
+    // v104：战报图只认传完、没过期的那一张，库里记的类型是 PNG、大小在上限内（checkOutbox 已把 files 理成恰好一项）
+    if (req.kind === 'usage_report_dm') {
+      const [file] = payload.files as SayFile[];
+      const up = asRows<{ mime: string; size: number | string }>(await this.db.execute(sql`select mime, size from uploads
+        where id = ${file.id} and done and expires_at > now()`))[0];
+      if (!up) throw new BadRequestException('战报图没传完或已过期，重新发一次');
+      if (up.mime !== 'image/png' || Number(up.size) > USAGE_REPORT_PNG_MAX_BYTES) {
+        throw new BadRequestException(`战报图要是不超过 ${USAGE_REPORT_PNG_MAX_BYTES / 1024 / 1024} MB 的 PNG`);
       }
     }
     const res = await this.db.execute(

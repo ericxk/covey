@@ -452,6 +452,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `im_assist`（v93） | 不带 `topic_key`、`project_key`，`payload` 是 `{mode, messages, chat_title?, chat_kind?, reply_to_msg_id?, intent?}`，只认用户，单走 `im-assist` 车道：聊天区的只读 AI 摘要或帮拟回复草稿，用页面手上的几条消息问一次辅助模型，经回执 `data` 返回，见[数据约定 v92](#数据约定-v93会话标记音视频资料卡置顶免打扰与聊天区-ai-辅助) |
 | `topic_autonomy`（v102） | `topic_key`，`payload` 是 `{mode, confirm?}`，只认用户、你私聊里的话题（群里的话题回 failed）：给这个话题单设托管（`inherit` 恢复跟随、`manual` 停托、`light`、`standard`，`trust` 要 `confirm: true`），写在 topic.json 的 `autonomy`（`{mode, updated_at}`）。回执前把话题条目的 `autonomy`、`effective_autonomy` 一起推上去（同 `seen`）；在等的问题卡马上按新设置重看一遍：停托或降档的撤掉倒计时，开了的按设置补标。管家、负责人、代答、已停用和直答话题回 failed |
 | `project_autonomy`（v102） | `project_key`，`payload` 同上，只认用户且开启专项：给专项单设托管，管它里面没单设的话题；写在专项记录的 `autonomy`，不改 `updated_at`（专项的排序不动）。回执前随 K5 推送更新后的专项条目，它的话题马上重建，在等的问题卡马上重看；回执写有几个话题单设过、保留各自的设置。已取消的专项回 failed |
+| `usage_report_dm`（v104） | 不带 `topic_key`、`project_key`，`payload` 只有 `files`（恰好一张经 `/api/uploads` 传完的 `image/png`，不超过 10 MB），只认用户，单走 `usage-report` 车道：把网页画好的用量战报图发到用户和机器人的飞书私聊，不发群、不走代发，见[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -932,6 +933,18 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v104：战报图一键发到飞书私聊
+
+网页上的用量战报以前只能截图或下载，要转发还得自己存图再发。v104 给网页一个发件操作 `usage_report_dm`：页面把画好的那张海报先经 `/api/uploads` 传完，再发这条操作，Covey 把它发到用户和机器人的飞书私聊，用户在飞书里长按就能转发。这一版只动 Covey、网页服务端和共用的接口定义，页面上的按钮由下一步接上。
+
+- **形状**：不带 `topic_key`、`project_key`；`payload` 只有 `files`，恰好一项 `{id, name, mime, size}`，`mime` 是 `image/png`，`size` 不超过 `USAGE_REPORT_PNG_MAX_BYTES`（10 MB，Covey 一侧是 `app/web/web_report_dm.py` 的 `PNG_BYTES`）。网页服务端 `workbench.outbox-check.ts` 的 `usageReportDmShape` 核形状，`workbench.outbox.ts` 落库前再查这张图传完了、没过期，库里记的类型是 PNG、大小在上限内，不对回 400。
+- **只发私聊**：发到 `Runtime.access.feishu_owner_chat()`，也就是用户和机器人的那个私聊；不看操作带的会话，不发群、不走代发。只认用户（同 `im_assist`）。没接飞书回 failed“这个 Covey 没接飞书，发不了”，还不知道那个私聊回 failed“还不知道你和机器人的飞书私聊，先在飞书里给机器人发一句话”，这两种都不去网页拉图。
+- **怎么发**（`app/web/web_report_dm.py`）：用 `web_files.fetch` 把图拉进 `<状态目录>/usage-report/outgoing/` 下这次自己的临时目录（网页说它超过 10 MB 的，一段都不拉），核文件头是 PNG、宽高不为零，再经 `Messenger.send_image` 发出去，飞书的去重键是 `usage-report-web-<op_id>`。不管发没发成，临时目录都在 `finally` 里删掉；进程半路退出留下的目录，过一小时由下一次发送清掉。飞书没回消息编号时回 failed，并提醒私聊里要是已经有这张图就不用再发。
+- **不重发**：和别的写操作一样，收件箱先把 op_id 记进 `inbox.json` 再做，同一个 op_id 只做一次；做到一半 Covey 重启的，回“结果不确定”，不重发。网页服务端的发件表按 op_id 唯一，同一个 op_id 再发回 409。
+- **回执**：`done` 的回执是“已发到你和机器人的飞书私聊”，不带 `data`，也不推任何条目。
+- **为什么不叫 `usage_report_send`**：发件表的 `kind` 列是 `varchar(16)`（自托管和托管平台两份表结构都是），17 个字符放不下；管家工具里的 `usage_report_send` 是另一回事，发到管家这一轮的会话。
+- **旧网页**：不认 v104 的页面不发这条操作，什么都不变；`ops` 里有 `usage_report_dm` 而设置条目的 `feishu_enabled` 是 false 时，页面也不该画这个按钮。
+
 ### 数据约定 v103：话题索引
 
 网页库以前只有近 30 天的话题（连同对话），更早的话题挤在一块 `topic_archive` 设置条目里，最多 3000 个，只能搜、不能翻。v103 给每个话题在网页库里留一行索引，近期的和更早的都有；对话照旧只推近 30 天的，老话题的对话照旧按需取回。这一版只动 Covey、网页服务端和表结构，页面还是 v102 的样子（取回、历史目录的说法不变），全部话题列表和搜索框改由下一步的页面改动接上。
@@ -1262,5 +1275,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v101 | 托管时段、三档程度和全部暂停（[数据约定 v101](#数据约定-v101托管时段三档程度和全部暂停)）：设置条目多 `config.autonomy_v2`，发件 `settings` 多 `{what: "autonomy", op}`（`AUTONOMY_OPS`），问题条目多 `auto_advance_level`、`auto_advance_label`，`autonomy.recent` 每条多 `level`、`label`；`config.autonomy` 过渡期照旧 |
 | v103 | 话题索引（[数据约定 v103](#数据约定-v103话题索引)）：同步类型多 `catalog`（每个话题一行，近期和更早的都有），网页服务端存进新表 `topic_catalog`，加 `GET /api/catalog` 分页列表，搜索的老话题从它查；说了 v103 的网页不再收 `topic_archive`，旧网页照旧 |
 | v102 | 专项和话题单独设托管（[数据约定 v102](#数据约定-v102专项和话题单独设托管)）：话题条目和专项条目多 `autonomy`、`effective_autonomy`，`config.autonomy_v2` 多 `overrides`，发件多 `topic_autonomy`、`project_autonomy`；旧网页不画、不发，可选 |
+| v104 | 战报图一键发到飞书私聊（[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊)）：发件多 `usage_report_dm`（`files` 恰好一张不超过 10 MB 的 PNG），Covey 只发到用户和机器人的飞书私聊；旧网页不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

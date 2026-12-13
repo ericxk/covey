@@ -91,6 +91,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
   (app/panels/schedules.py save and remove, as the butler's schedule_set does them); no topic or project with them.
 - ``im_assist`` (data contract v93, the owner's only): the chat area's AI summary or reply draft from the messages the page sends
   (app/web/web_im_assist.py), read-only, no topic or project; the answer rides the ack's data.
+- ``usage_report_dm`` (data contract v104, the owner's only): the usage report picture the page drew and uploaded (``files``, one PNG)
+  sent to the owner's private chat with the bot on Feishu, never a group and never as 代发 (app/web/web_report_dm.py),
+  no topic or project. Without Feishu, or before the Bridge knows that chat, it is ``failed`` saying so.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
 a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
 group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
@@ -120,7 +123,7 @@ from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_im_assist, web_memory, web_plugin_images, web_plugins, web_quota,
-                           web_turns)
+                           web_report_dm, web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -419,7 +422,7 @@ class Ops:
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
                        "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist,
-                       "browser_op": self.browser_op}.get(kind)
+                       "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1233,6 +1236,22 @@ class Ops:
         if not data["ok"]:
             return data["error_text"]
         return "已写好摘要" if req.mode == "summary" else "已拟好回复草稿"
+
+    # -- usage_report_dm (data contract v104) ------------------------------------------------------------------------------
+
+    def usage_report_dm(self, state, chat, row, payload) -> str:
+        """The page's 发到飞书 of the usage report: the one PNG it drew and uploaded goes to the owner's private chat with the bot
+        on Feishu alone (app/web/web_report_dm.py send); ``chat`` is not used (without Feishu it is the web's own
+        space). In its own ``usage-report`` lane (app/web/web_sync.py); the inbox writes it down before it is done, so one op_id
+        is sent once and one cut short by a restart is failed as uncertain, never sent again."""
+        if any(row.get(key) for key in ("topic_key", "project_key")):
+            raise ValueError("发战报图不带话题和专项")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能发战报图")
+        listed = web_report_dm.picture(payload)
+        sent = web_report_dm.send(self.env, self.fetch, str(row["op_id"]), listed)
+        self.runtime.log(f"usage report sent from the page message={sent[-8:]}")
+        return "已发到你和机器人的飞书私聊"
 
     # -- artifact_fetch ----------------------------------------------------------------------------------------------------
 

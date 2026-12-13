@@ -337,6 +337,7 @@
 | `app/web/web_plugins.py` | Web workbench Plugin Center controller |
 | `app/web/web_push_client.py` | 网页工作台同步的客户端: the page's /openapi over HTTP (`Client`, `WebError`) |
 | `app/web/web_quota.py` | 账号与额度 on the web page |
+| `app/web/web_report_dm.py` | 网页战报图一键发到飞书私聊: the usage report the page drew comes as one PNG through the page's chunked uploads and goes to … |
 | `app/web/web_room.py` | What the web page's room needs beside the butler's and the leads' turns |
 | `app/web/web_rules.py` | The rules of 配置 on the web page's 设置 |
 | `app/web/web_said.py` | Who said a topic's owner line and the words the web page shows for it |

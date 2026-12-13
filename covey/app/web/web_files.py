@@ -50,10 +50,11 @@ def listed(files) -> list:
     return out
 
 
-def fetch(request, media_dir, files) -> list:
+def fetch(request, media_dir, files, max_bytes=MAX_BYTES) -> list:
     """Each of ``files`` (``listed``) taken from the page with ``request`` (app/web/web_push_client.py Client.request) and saved under
-    ``media_dir``: ListedAttachment each, in order. ValueError names the file that could not be taken and why; the files it
-    saved before that one are removed again (one it only overwrote stays)."""
+    ``media_dir``: ListedAttachment each, in order. A file the page says is over ``max_bytes`` is refused before any part is taken
+    (the usage report's picture has a lower cap than a say's files, app/web/web_report_dm.py PNG_BYTES). ValueError names the
+    file that could not be taken and why; the files it saved before that one are removed again (one it only overwrote stays)."""
     from covey.app.web.web_push_client import WebError
     media_dir = Path(media_dir)
     saved, created = [], []
@@ -65,8 +66,8 @@ def fetch(request, media_dir, files) -> list:
                 size, parts = int(meta.get("size") or 0), int(meta.get("parts") or 0)
                 if not meta.get("done") or parts <= 0:
                     raise ValueError(f"附件 {name} 还没传完")
-                if size > MAX_BYTES:
-                    raise ValueError(f"附件 {name} 超过 {MAX_BYTES // 1024 // 1024} MB")
+                if size > max_bytes:
+                    raise ValueError(f"附件 {name} 超过 {max_bytes // 1024 // 1024} MB")
                 chunks, total = [], 0
                 for n in range(parts):
                     data = base64.b64decode(str(request("GET", f"/sync/upload/part?id={each['id']}&n={n}").get("data") or ""), validate=True)
