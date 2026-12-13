@@ -412,8 +412,12 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
     baseSeq = calmList.length;
   }
 
-  // 再算叠加上 extra 后的目标已完结条数（同样遵守「绝不折 1 条」）
-  let seqQuota: number = Math.min(calmList.length, Math.max(baseSeq, defaultCalmQuota + extra));
+  // 再算叠加上 extra 后的目标已完结条数（同样遵守「绝不折 1 条」）：
+  // extra 只数新露出的条数，当前打开和悬停暂留的已经露着，跨过它们不占展开步长
+  let seqQuota: number = baseSeq;
+  for (let need = defaultCalmQuota + extra - baseSeq; need > 0 && seqQuota < calmList.length; seqQuota += 1) {
+    if (!isKept(calmList[seqQuota].key)) need -= 1;
+  }
   if (calmList.length - seqQuota - countTailKept(seqQuota) === 1) {
     seqQuota = calmList.length;
   }
@@ -465,17 +469,14 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
 }
 
 /** 「只看活跃」模式下点击组内「显示 / 展开更早」时应设置的 extraShown：
- *  默认名额下已能多露出静默话题（如 0–2 条动态）时保持原 extra；
- *  若动态条数已占满默认总条数（如 >=3 条动态）或默认槽位已被保底话题占完，则直接前进一档，避免点击后 0 新增。 */
+ *  统一按「默认再多一步」展开（Math.max(已有 extraShown, 默认折叠态的 nextExtra)），
+ *  剩余 <= GROUP_EXPAND_STEP + 1 条时一步展全；若在「全部」下已展开更多，则保持原 extraShown 不再多展。 */
 export function nextExtraOnRevealCalm(
   input: Omit<SelectGroupTopicsInput, 'activeOnly'>,
 ): number {
-  const current = selectGroupTopics({ ...input, activeOnly: true });
-  const revealed = selectGroupTopics({ ...input, activeOnly: false });
-  if (revealed.shown.length > current.shown.length || revealed.hiddenCount === 0) {
-    return Math.max(0, input.extraShown ?? 0);
-  }
-  return revealed.nextExtra;
+  const existing: number = Math.max(0, input.extraShown ?? 0);
+  const fromBase = selectGroupTopics({ ...input, extraShown: 0, activeOnly: false });
+  return Math.max(existing, fromBase.nextExtra);
 }
 
 /* ---------- 本机已看失败话题签名 store（桌面侧栏与手机 SwitcherSheet 共享） ---------- */

@@ -142,7 +142,7 @@ const PhoneBriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
   );
 };
 
-/** 管家卡与专项卡共用的话题行列表与原地展开页脚 */
+/** 管家卡与专项卡共用的话题行列表与原地展开页脚（默认露 max(3, 动态数) 条，只看活跃点「展开更早」统一按默认再多一步展开） */
 const CardTopicList: React.FC<{
   ordered: readonly SnapshotTopic[];
   views: ReadonlyMap<string, SelectedTopicView>;

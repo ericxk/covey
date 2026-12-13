@@ -1161,6 +1161,58 @@ test('管家与全部分组统一减法规则（默认露 max(3, 动态数)、�
   assert.equal(atFourth.expandedCount, 3);
   assert.equal(atFourth.expandedDividerKey, 'loose_4');
 
+  // 5b2. 保底话题（activeKey + retainKeys）落进展开窗口时跨过不占 extra 步长（3/4/19 动态与 0 动态中段双保底）
+  const seven3Hot = Array.from({ length: 7 }, (_, i) => mk(i));
+  const hot3 = new Set(['loose_0', 'loose_1', 'loose_2']);
+  const kept2Fold = G.selectGroupTopics({
+    ordered: seven3Hot, hotKeys: hot3, activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: 0,
+  });
+  assert.equal(kept2Fold.shown.length, 5);
+  assert.equal(kept2Fold.hiddenCount, 2);
+  assert.equal(kept2Fold.nextExtra, 2);
+  const kept2After = G.selectGroupTopics({
+    ordered: seven3Hot, hotKeys: hot3, activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: kept2Fold.nextExtra,
+  });
+  assert.equal(kept2After.hiddenCount, 0);
+  assert.equal(kept2After.shown.length, 7);
+  assert.equal(kept2After.expandedCount, 2);
+  assert.equal(kept2After.expandedDividerKey, 'loose_5');
+
+  const twelve4Hot = Array.from({ length: 12 }, (_, i) => mk(i));
+  const hot4KeptFold = G.selectGroupTopics({
+    ordered: twelve4Hot, hotKeys: hot4, activeKey: 'loose_4', retainKeys: new Set(['loose_5']), extraShown: 0,
+  });
+  assert.equal(hot4KeptFold.hiddenCount, 6);
+  const hot4KeptAfter = G.selectGroupTopics({
+    ordered: twelve4Hot, hotKeys: hot4, activeKey: 'loose_4', retainKeys: new Set(['loose_5']), extraShown: hot4KeptFold.nextExtra,
+  });
+  assert.equal(hot4KeptAfter.expandedCount, 6);
+  assert.equal(hot4KeptAfter.hiddenCount, 0);
+  assert.equal(hot4KeptAfter.expandedDividerKey, 'loose_6');
+
+  const hot19KeptFold = G.selectGroupTopics({
+    ordered: many, hotKeys: hot19, activeKey: 'loose_19', extraShown: 0,
+  });
+  assert.equal(hot19KeptFold.hiddenCount, 585);
+  assert.equal(hot19KeptFold.nextStepCount, G.GROUP_EXPAND_STEP);
+  const hot19KeptAfter = G.selectGroupTopics({
+    ordered: many, hotKeys: hot19, activeKey: 'loose_19', extraShown: hot19KeptFold.nextExtra,
+  });
+  assert.equal(hot19KeptAfter.expandedCount, G.GROUP_EXPAND_STEP);
+  assert.equal(hot19KeptAfter.hiddenCount, 560);
+  assert.equal(hot19KeptAfter.expandedDividerKey, 'loose_20');
+
+  const zeroMidKept = G.selectGroupTopics({
+    ordered: calm7, hotKeys: new Set(), activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: 0,
+  });
+  assert.equal(zeroMidKept.hiddenCount, 2);
+  const zeroMidAfter = G.selectGroupTopics({
+    ordered: calm7, hotKeys: new Set(), activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: zeroMidKept.nextExtra,
+  });
+  assert.equal(zeroMidAfter.hiddenCount, 0);
+  assert.equal(zeroMidAfter.expandedCount, 2);
+  assert.equal(zeroMidAfter.expandedDividerKey, 'loose_5');
+
   // 5c. 自定义 calmDefault 仍遵守 max(calmDefault, 动态数) 规则
   for (const [calmDef, hotN, expectLen] of [
     [5, 0, 5],
@@ -1176,16 +1228,29 @@ test('管家与全部分组统一减法规则（默认露 max(3, 动态数)、�
   }
 
   // 6. 「只看活跃」模式：隐藏已完结话题并汇报 hiddenCalmCount，当前打开的已完结话题仍保底可见；
-  //    点击「显示 / 展开更早」（nextExtraOnRevealCalm）在 3+ 动态或默认槽位已被占完时自动前进一档，避免 0 新增
+  //    点击「显示 / 展开更早」（nextExtraOnRevealCalm）统一按「默认再多一步」展开（剩 <= 26 条一步展全，已展开更多则保持原 extra）
   const actOnly = G.selectGroupTopics({ ordered: many, hotKeys: hot2, activeKey: 'loose_200', activeOnly: true });
   assert.deepEqual(actOnly.shown.map((t) => t.key), ['loose_0', 'loose_1', 'loose_200']);
   assert.equal(actOnly.hiddenCalmCount, 602);
-  assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: new Set(['loose_0']), activeKey: '', extraShown: 0 }), 0);
-  assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: hot2, activeKey: '', extraShown: 0 }), 0);
+  assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: new Set(), activeKey: '', extraShown: 0 }), 7);
+  assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: new Set(['loose_0']), activeKey: '', extraShown: 0 }), 7);
+  assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: hot2, activeKey: '', extraShown: 0 }), 7);
   assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: hot2, activeKey: 'loose_2', extraShown: 0 }), 7);
   assert.equal(G.nextExtraOnRevealCalm({ ordered: Array.from({ length: 5 }, (_, i) => mk(i)), hotKeys: hot4, activeKey: '', extraShown: 0 }), 0);
   assert.equal(G.nextExtraOnRevealCalm({ ordered: ten, hotKeys: hot4, activeKey: '', extraShown: 0 }), 6);
+  assert.equal(G.nextExtraOnRevealCalm({ ordered: many, hotKeys: hot2, activeKey: '', extraShown: 0 }), G.GROUP_EXPAND_STEP);
   assert.equal(G.nextExtraOnRevealCalm({ ordered: many, hotKeys: hot4, activeKey: '', extraShown: 0 }), G.GROUP_EXPAND_STEP);
+  assert.equal(G.nextExtraOnRevealCalm({ ordered: many, hotKeys: hot2, activeKey: '', extraShown: 50 }), 50);
+  // 「只看活跃」下 3 动态 + 两条保底点「显示」：一步全露
+  const revealKeptExtra = G.nextExtraOnRevealCalm({
+    ordered: seven3Hot, hotKeys: hot3, activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: 0,
+  });
+  assert.equal(revealKeptExtra, 2);
+  const revealKeptSel = G.selectGroupTopics({
+    ordered: seven3Hot, hotKeys: hot3, activeKey: 'loose_3', retainKeys: new Set(['loose_4']), extraShown: revealKeptExtra, activeOnly: false,
+  });
+  assert.equal(revealKeptSel.hiddenCount, 0);
+  assert.equal(revealKeptSel.expandedCount, 2);
 
   // 7. sortHotTopics：等你 > 停住了 > 在做 > 有结果未读，同档按 T 号倒序
   const hotSorted = G.sortHotTopics(

@@ -1061,7 +1061,8 @@ interface SideProject {
 }
 
 /** 管家、全部专项与群聊共用的分组话题列表与单行轻折叠组尾：
- *  默认露 max(3, 动态数) 条（活的全露、不足 3 条时用近期静默话题补齐并微退让）、绝不折 1 条、原地按 +25 无上限展开、只看活跃时附「已隐藏 N 个静默话题 · 显示」。 */
+ *  默认露 max(3, 动态数) 条（活的全露、不足 3 条时用近期静默话题补齐并微退让）、绝不折 1 条、原地按 +25 无上限展开；
+ *  只看活跃时附「已隐藏 N 个静默话题 · 显示」（点击统一按默认再多一步展开，剩 ≤ 26 条一步展全）。 */
 const GroupTopicList = React.memo(function GroupTopicList({
   ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, retainedKeys, canPin, filtering, activeOnly, ascending = false,
   extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
