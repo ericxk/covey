@@ -60,7 +60,7 @@ test('quotePreview 短内容直出、超过 4 行或 180 字折叠并给出总�
   assert.equal(longSingle.total, 240);
 });
 
-test('topicGoal 与 topicDisplayTitle 在快照未命中（t 为空）时不崩溃，TopicPage 首次取回外部话题先等待快照', () => {
+test('topicGoal 与 topicDisplayTitle 在快照未命中（t 为空）时不崩溃，TopicPage 首次载入更早或外部话题先等待快照', () => {
   const turns = [
     { key: 'k1', seq: 1, role: 'owner', status: 'done', body: '/agent 帮我解读一下这段说明' },
   ];
@@ -74,8 +74,8 @@ test('topicGoal 与 topicDisplayTitle 在快照未命中（t 为空）时不崩�
   const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
   assert.match(
     topicPageSrc,
-    /useTurns\(key,\s*hasSnapTopic \|\| !fetchWanted\(loc\.search\)\)/u,
-    'TopicPage 在 ?fetch=1 且快照尚未落地时须暂停轮次请求，避免先打 404 且抢占 snapshot 轮询',
+    /useTurns\(key,\s*hasSnapTopic \|\| \(!fetchWanted\(loc\.search\) && !knownOlderTopic\)\)/u,
+    'TopicPage 在 ?fetch=1 或已知更早话题且快照尚未落地时须暂停轮次请求，避免先打 404 且抢占 snapshot 轮询',
   );
   assert.match(
     topicPageSrc,

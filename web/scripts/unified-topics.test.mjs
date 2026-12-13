@@ -145,7 +145,7 @@ test('catalogData：分页合并去重、过滤更早行、多条件检索、全
   assert.equal(listRow.sub, '产品打磨 · 超时重试');
 });
 
-test('olderBannerState：超 100 轮截断返回 capped，仅真到头且出现过续载条才返回 end', () => {
+test('olderBannerState：网页未包含更早对话时返回 capped，仅真到头且出现过续载条才返回 end', () => {
   const base = { loaded: true, canEarlier: false, hold: false, fetchingOlder: false, olderError: false, autoCapped: false };
   assert.equal(olderBannerState({ ...base, seen: false, capped: false }), 'hidden');
   assert.equal(olderBannerState({ ...base, seen: true, capped: false }), 'end');
@@ -154,11 +154,33 @@ test('olderBannerState：超 100 轮截断返回 capped，仅真到头且出现�
   assert.equal(olderBannerState({ ...base, canEarlier: true, seen: true, capped: true }), 'more');
 });
 
-test('外壳与外围接入检查：预热全量索引、标签恢复不静默关闭老话题签、记忆与托管面板无旧说法', () => {
+test('外壳与外围接入检查：预热退避续拉、标签保护区分状态、手机不写失效路由、首页失败可重试、排除 topic_fetch 回执', () => {
   const shell = read('cv/Shell.tsx');
   assert.match(shell, /useCatalogWarmup\(fetched\)/u);
   assert.match(shell, /for \(const k of catalogByKey\.keys\(\)\) topicKeys\.add\(k\)/u);
-  assert.match(shell, /if \(!catalogReady \|\| !catalogComplete\)/u);
+  assert.match(shell, /const catalogProtecting: boolean = !catalogComplete && catalogWarmupStatus !== 'abandoned';/u);
+  assert.doesNotMatch(shell, /&& catalogReady\s*&& catalogComplete\s*&& parsed\?\.type === 'topic'/u, '手机写 lastWorkPath 不得因等待拉齐而写入已删话题');
+
+  const catalogHook = read('hooks/use-catalog.ts');
+  assert.match(catalogHook, /export async function retryCatalog\(/u);
+  assert.match(catalogHook, /if \(!cur\.next && cur\.error\)/u);
+  assert.match(catalogHook, /WARM_BACKOFF_MS/u);
+  assert.match(catalogHook, /visibilitychange/u);
+  assert.match(catalogHook, /activeKeyRef\.current !== reqKey/u, 'useProjectCatalog 须防切专项串行');
+
+  const api = read('api/workbench.ts');
+  assert.match(api, /catch \(err: unknown\)[\s\S]{0,220}status === 404 \|\| status === 501[\s\S]{0,80}EMPTY_CATALOG/u, 'fetchCatalog 须在 catch 中把 axios 404/501 温和降级');
+
+  const topicsPage = read('cv/TopicsPage.tsx');
+  assert.match(topicsPage, /onClick=\{\(\) => void retryCatalog\('user'\)\}/u);
+  assert.match(topicsPage, /ledgerScrolledRef/u);
+  assert.match(topicsPage, /if \(!showOlderBrowse \|\| atLedgerHash/u, '进入 #ledger 时暂停自动续载避免页底被推远');
+  assert.doesNotMatch(topicsPage, /\}, \[loc\.hash, data\]\)/u, '#ledger 滚动依赖不得包含 data');
+
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /o\.kind !== 'topic_fetch'/u, 'recentOps 须过滤 topic_fetch 避免露出已取回网页回执');
+  assert.match(conv, /更早的对话没放到网页上，可以在飞书原话题里看/u);
+  assert.doesNotMatch(conv, /网页仅显示最近 100 轮对话/u);
 
   const mem = read('cv/MemoryPanel.tsx');
   assert.match(mem, /useTopicIndexStore/u);
@@ -169,4 +191,5 @@ test('外壳与外围接入检查：预热全量索引、标签恢复不静默�
   const brief = read('cv/ProjectBriefOne.tsx');
   assert.match(brief, /data-testid="brief-older-topics-toggle"/u);
   assert.match(brief, /更早 \{olderTotal\} 个/u);
+  assert.match(brief, /allTopicsTotal=\{displayTopicTotal\}/u);
 });

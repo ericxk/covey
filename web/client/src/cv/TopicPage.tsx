@@ -737,7 +737,7 @@ const TopicPage: React.FC = () => {
     if (!paneActive) setDrawerOpen(false);
   }, [paneActive]);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
-  // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
+  // 精简快照里更早话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const topicProject: SnapshotProject | undefined = t?.project_key
     ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key)
@@ -780,7 +780,7 @@ const TopicPage: React.FC = () => {
       setWorkTabTitle({ type: 'topic', key }, formatUnsyncedTabTitle(topicHint, fetchFromChat(loc.search) ? 'chat' : 'direct'));
     }
   }, [hasSnapTopic, key, topicHint, loc.search]);
-  // 话题取回或补同步进入快照后，同步清理直达/胶囊取回会话记录，并在轮次曾停在 404 时立即触发重拉载入对话
+  // 更早话题载入进入快照后，同步清理载入会话记录，并在轮次曾停在 404 时立即触发重拉载入对话
   useEffect(() => {
     if (!hasSnapTopic || !key) return;
     clearTopicFetchSession(key);

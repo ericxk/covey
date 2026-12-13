@@ -15,5 +15,5 @@ export { topicOfPath, prefetchTurns, hoverPrefetch, useWarmup, abortPrefetch, WA
 export { SETTINGS_KEY, useSettings, TIDY_KEY, LEDGER_KEY, MEMORY_KEY, useTidy, useLedger, useMemory, MEMORY_INDEX_KEY, useMemoryIndex, useMemoryMode, useMemoryKey, UPGRADE_KEY, useUpgrade, QUOTA_KEY, useQuota, SCHEDULES_KEY, useSchedules, HOME_FILES_KEY, useMemoryKeys, useWebOps, useWebContract } from './use-settings-data';
 export type { MemoryMode } from './use-settings-data';
 export { useProjectDetail, withDetail, useProjectFull, hoverProject } from './use-project';
-export { useCatalogStore, useCatalogSummary, useCatalogRow, useCatalogWarmup, ensureCatalogFirstPage, loadMoreCatalog, startCatalogWarmup, useProjectCatalog } from './use-catalog';
-export type { CatalogState, ProjectCatalogResult } from './use-catalog';
+export { useCatalogStore, useCatalogSummary, useCatalogRow, useCatalogWarmup, ensureCatalogFirstPage, loadMoreCatalog, retryCatalog, startCatalogWarmup, useProjectCatalog } from './use-catalog';
+export type { CatalogState, CatalogWarmupStatus, ProjectCatalogResult } from './use-catalog';

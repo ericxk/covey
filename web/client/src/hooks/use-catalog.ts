@@ -1,10 +1,10 @@
 /**
  * 全部话题索引（GET /api/catalog）的前端共享状态与钩子：
  * - 全局索引仓库（catalogStore）：看板、全部话题页、⌘K、侧栏筛选、正文 T 号转链和标签页恢复共用；
- * - 首份线上快照落地后低优先级预热，自动把所有 T 号并进 topicIndexStore；
- * - 专项全量成员钩子（useProjectCatalog）：按 project 拉取该专项全部话题，支持超过 200 条继续翻页。
+ * - 首份线上快照落地后低优先级预热，自动把所有 T 号并进 topicIndexStore，出错时有限退避重试、切回前台自动续拉；
+ * - 专项全量成员钩子（useProjectCatalog）：按 project 拉取该专项全部话题，切专项自动中止旧续载防串行。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { create } from 'zustand';
 import { CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, type TopicCatalogPage, type TopicCatalogRow } from '@shared/api.interface';
 import { fetchCatalog, getServerDegraded, type Intent } from '@client/src/api/workbench';
@@ -13,7 +13,11 @@ import { mergeCatalogTopicIndex } from '@client/src/lib/topicIndex';
 
 const WARM_MAX_PAGES = 30;
 const WARM_YIELD_MS = 180;
+const WARM_BACKOFF_MS: readonly number[] = [2_000, 4_000, 8_000, 16_000];
 const HEAD_REFRESH_STALE_MS = 60_000;
+
+/** 后台预热状态：idle 尚未启动；running 进行中（含退避重试）；complete 已拉齐；abandoned 已放弃（达重试或页数上限，切回前台可再续拉） */
+export type CatalogWarmupStatus = 'idle' | 'running' | 'complete' | 'abandoned';
 
 export interface CatalogState {
   rows: readonly TopicCatalogRow[];
@@ -23,6 +27,7 @@ export interface CatalogState {
   ready: boolean;
   fetched: boolean;
   complete: boolean;
+  warmupStatus: CatalogWarmupStatus;
   loading: boolean;
   loadingMore: boolean;
   error: boolean;
@@ -37,6 +42,7 @@ const INITIAL: CatalogState = {
   ready: false,
   fetched: false,
   complete: false,
+  warmupStatus: 'idle',
   loading: false,
   loadingMore: false,
   error: false,
@@ -73,6 +79,7 @@ function applyPage(page: TopicCatalogPage, isFirst: boolean): void {
     ready: page.ready || cur.ready,
     fetched: true,
     complete,
+    warmupStatus: complete ? 'complete' : cur.warmupStatus,
     loading: false,
     loadingMore: false,
     error: false,
@@ -102,10 +109,10 @@ export async function ensureCatalogFirstPage(intent: Intent = 'prefetch', force 
   return firstPageFlight;
 }
 
-/** 继续加载下一页更早话题（/topics 点击「载入更多」或滚底触发） */
+/** 继续加载下一页更早话题（/topics 点击「载入更多」或滚底触发）；若首页曾失败则自动重试首页 */
 export async function loadMoreCatalog(limit: number = CATALOG_PAGE_DEFAULT, intent: Intent = 'user'): Promise<void> {
   const cur: CatalogState = useCatalogStore.getState();
-  if (!cur.fetched) {
+  if (!cur.fetched || (!cur.next && cur.error)) {
     await ensureCatalogFirstPage(intent, true);
     return;
   }
@@ -126,39 +133,107 @@ export async function loadMoreCatalog(limit: number = CATALOG_PAGE_DEFAULT, inte
   return moreFlight;
 }
 
+/** 失败后重试：没有游标且报错时重拉首页，已有游标则续拉下一页 */
+export async function retryCatalog(intent: Intent = 'user'): Promise<void> {
+  const cur: CatalogState = useCatalogStore.getState();
+  if (!cur.next && cur.error) {
+    await ensureCatalogFirstPage(intent, true);
+    return;
+  }
+  await loadMoreCatalog(CATALOG_PAGE_DEFAULT, intent);
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** 低优先级后台预热全部话题索引，供正文 T 号跳转、⌘K、侧栏筛选和标签恢复使用 */
+/** 低优先级后台预热全部话题索引，供正文 T 号跳转、⌘K、侧栏筛选和标签恢复使用；遇错有限退避重试，重试耗尽记为 abandoned */
 export function startCatalogWarmup(): void {
   if (warmRunning) return;
+  if (useCatalogStore.getState().complete) {
+    useCatalogStore.setState({ warmupStatus: 'complete' });
+    return;
+  }
   warmRunning = true;
+  useCatalogStore.setState({ warmupStatus: 'running' });
   void (async () => {
+    let retries = 0;
+    let pagesPulled = 0;
     try {
-      await ensureCatalogFirstPage('prefetch');
-      for (let i = 1; i < WARM_MAX_PAGES; i += 1) {
-        const st: CatalogState = useCatalogStore.getState();
-        if (!st.ready || st.complete || !st.next || st.error) break;
-        if (getServerDegraded() !== 'ok') break;
+      while (pagesPulled < WARM_MAX_PAGES) {
+        const before: CatalogState = useCatalogStore.getState();
+        if (before.complete) {
+          useCatalogStore.setState({ warmupStatus: 'complete' });
+          return;
+        }
+        if (getServerDegraded() !== 'ok') {
+          if (retries >= WARM_BACKOFF_MS.length) {
+            useCatalogStore.setState({ warmupStatus: 'abandoned' });
+            return;
+          }
+          await sleep(WARM_BACKOFF_MS[retries]);
+          retries += 1;
+          continue;
+        }
+
+        const needFirst: boolean = !before.fetched || (!before.next && (before.error || !before.ready));
+        if (needFirst) {
+          await ensureCatalogFirstPage('prefetch', before.error || !before.ready);
+        } else if (before.next) {
+          await loadMoreCatalog(CATALOG_PAGE_MOST, 'prefetch');
+        } else {
+          break;
+        }
+
+        const after: CatalogState = useCatalogStore.getState();
+        if (after.complete) {
+          useCatalogStore.setState({ warmupStatus: 'complete' });
+          return;
+        }
+        if (after.error || !after.ready) {
+          if (retries >= WARM_BACKOFF_MS.length) {
+            useCatalogStore.setState({ warmupStatus: 'abandoned' });
+            return;
+          }
+          await sleep(WARM_BACKOFF_MS[retries]);
+          retries += 1;
+          continue;
+        }
+        retries = 0;
+        pagesPulled += 1;
+        if (!after.next) {
+          useCatalogStore.setState({ warmupStatus: 'complete' });
+          return;
+        }
         await sleep(WARM_YIELD_MS);
-        const again: CatalogState = useCatalogStore.getState();
-        if (!again.ready || again.complete || !again.next || again.error) break;
-        if (getServerDegraded() !== 'ok') break;
-        await loadMoreCatalog(CATALOG_PAGE_MOST, 'prefetch');
       }
+      const fin: CatalogState = useCatalogStore.getState();
+      useCatalogStore.setState({ warmupStatus: fin.complete ? 'complete' : 'abandoned' });
     } finally {
       warmRunning = false;
     }
   })();
 }
 
-/** 外壳在线上快照首次落地后触发一次后台预热 */
+/** 外壳在线上快照首次落地后触发后台预热；切回前台时若未拉齐则自动续拉 */
 export function useCatalogWarmup(snapLive: boolean): void {
   useEffect(() => {
-    if (!snapLive) return;
+    if (!snapLive) return undefined;
     const t = setTimeout(() => {
       startCatalogWarmup();
     }, 350);
-    return () => clearTimeout(t);
+    const onVisible = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+      const st: CatalogState = useCatalogStore.getState();
+      if (!st.complete && !warmRunning) startCatalogWarmup();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisible);
+    }
+    return () => {
+      clearTimeout(t);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisible);
+      }
+    };
   }, [snapLive]);
 }
 
@@ -199,9 +274,12 @@ interface ProjectCacheEntry {
 
 const projectCatalogCache = new Map<string, ProjectCacheEntry>();
 
-/** 单个专项的全部成员索引（GET /api/catalog?project=...），首次拿 200 条并支持继续翻页 */
+/** 单个专项的全部成员索引（GET /api/catalog?project=...），首次拿 200 条并支持继续翻页，切换专项时自动中止旧续载防串行 */
 export function useProjectCatalog(projectKey: string | null | undefined, enabled = true): ProjectCatalogResult {
   const key: string = projectKey ?? '';
+  const activeKeyRef = useRef<string>(key);
+  activeKeyRef.current = key;
+  const moreCtrlRef = useRef<AbortController | null>(null);
   const cached: ProjectCacheEntry | undefined = key ? projectCatalogCache.get(key) : undefined;
   const [rows, setRows] = useState<TopicCatalogRow[]>(() => cached?.rows ?? []);
   const [total, setTotal] = useState<number | null>(() => cached?.total ?? null);
@@ -213,7 +291,10 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
   const [epoch, setEpoch] = useState<number>(0);
 
   useEffect(() => {
-    if (!key || !enabled) return;
+    moreCtrlRef.current?.abort();
+    moreCtrlRef.current = null;
+    setLoadingMore(false);
+    if (!key || !enabled) return undefined;
     const hit: ProjectCacheEntry | undefined = projectCatalogCache.get(key);
     if (hit) {
       setRows(hit.rows);
@@ -221,19 +302,20 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
       setNext(hit.next);
       setReady(hit.ready);
       setError(false);
-      if (epoch === 0 && Date.now() - hit.at < HEAD_REFRESH_STALE_MS) return;
+      if (epoch === 0 && Date.now() - hit.at < HEAD_REFRESH_STALE_MS) return undefined;
     } else {
       setRows([]);
       setTotal(null);
       setNext(null);
       setReady(false);
     }
+    const reqKey: string = key;
     const ctrl = new AbortController();
     setLoading(!hit);
     setError(false);
-    void fetchCatalog({ project: key, limit: CATALOG_PAGE_MOST, intent: 'user', signal: ctrl.signal })
+    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_MOST, intent: 'user', signal: ctrl.signal })
       .then((page: TopicCatalogPage) => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
         const merged: TopicCatalogRow[] = hit ? mergeCatalogRows(hit.rows, page.rows) : page.rows;
         const entry: ProjectCacheEntry = {
@@ -243,7 +325,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
           ready: page.ready,
           at: Date.now(),
         };
-        projectCatalogCache.set(key, entry);
+        projectCatalogCache.set(reqKey, entry);
         setRows(entry.rows);
         setTotal(entry.total);
         setNext(entry.next);
@@ -251,25 +333,35 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
         setLoading(false);
       })
       .catch(() => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         setLoading(false);
         setError(true);
       });
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      moreCtrlRef.current?.abort();
+      moreCtrlRef.current = null;
+    };
   }, [key, enabled, epoch]);
 
   const loadMore = useCallback((): void => {
     if (!key || !next || loadingMore) return;
+    const reqKey: string = key;
     const cursor: string = next;
+    moreCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    moreCtrlRef.current = ctrl;
     setLoadingMore(true);
     setError(false);
-    void fetchCatalog({ project: key, limit: CATALOG_PAGE_DEFAULT, before: cursor, intent: 'user' })
+    void fetchCatalog({ project: reqKey, limit: CATALOG_PAGE_DEFAULT, before: cursor, intent: 'user', signal: ctrl.signal })
       .then((page: TopicCatalogPage) => {
+        if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         if (page.rows.length > 0) mergeCatalogTopicIndex(page.rows);
         setRows((prev: TopicCatalogRow[]) => {
+          if (activeKeyRef.current !== reqKey) return prev;
           const merged: TopicCatalogRow[] = mergeCatalogRows(prev, page.rows);
-          const cur: ProjectCacheEntry | undefined = projectCatalogCache.get(key);
-          projectCatalogCache.set(key, {
+          const cur: ProjectCacheEntry | undefined = projectCatalogCache.get(reqKey);
+          projectCatalogCache.set(reqKey, {
             rows: merged,
             total: cur?.total ?? page.total,
             next: page.next,
@@ -282,6 +374,7 @@ export function useProjectCatalog(projectKey: string | null | undefined, enabled
         setLoadingMore(false);
       })
       .catch(() => {
+        if (ctrl.signal.aborted || activeKeyRef.current !== reqKey) return;
         setLoadingMore(false);
         setError(true);
       });

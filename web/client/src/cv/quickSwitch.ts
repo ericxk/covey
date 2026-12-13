@@ -1,4 +1,4 @@
-/* ⌘K 快速切换（数据约定 v68）：本地秒出的部分（话题、专项、页面、记忆标题）和服务端补的部分（对话正文、超过 30 天的话题）
+/* ⌘K 快速切换（数据约定 v68 + v103）：本地秒出的部分（全部话题索引、专项、页面、记忆标题）和服务端补的部分（对话正文与更早话题）
  * 怎么筛、怎么排、点了去哪，以及 @负责人 / 作用域范围过滤。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
  * 说法和服务端一样（shared/search.ts）：几个词都要中；T514 只认号；纯数字号和字面都认；只中专项名的话题不一个个列（专项本身列出来）。 */
 import type {
@@ -204,7 +204,7 @@ function turnInScope(
   return g.project_key === scope;
 }
 
-/** 判定 30 天前归档话题是否落在所选负责人作用域内 */
+/** 判定更早话题是否落在所选负责人作用域内 */
 function archiveInScope(
   r: SearchArchiveHit,
   scope: QuickScope,
@@ -247,7 +247,7 @@ export function matchPages(terms: readonly SearchTerm[], hasButler: boolean): ty
   return out;
 }
 
-/** 多久以前（历史话题用，粗到天） */
+/** 多久以前（更早话题用，粗到天） */
 export function daysAgo(at: number, now: number): string {
   const d: number = Math.floor((now - at) / 86400);
   return d >= 1 ? `${d} 天前` : '今天';
@@ -358,23 +358,27 @@ export function quickSections(input: QuickInput): QuickSection[] {
   for (const p of input.projects) projectTitles.set(p.key, p.title);
   const server: SearchResult | null = input.server;
 
-  // 更早话题来源：本地已预热的 /api/catalog 索引 + 服务端搜索补充，去重后合并进同一「话题」组（排在近期之后，不单列历史分组）
+  // 更早话题来源：本地已预热的 /api/catalog 索引 + 服务端搜索补充，去重后合并进同一「话题」组（排在近期之后，不单列历史分组）。
+  // 输入带数字（含纯数字“12”或“T12”）且近期无精确命中时，先跨全量索引与服务端结果把编号完全相等的话题挑出，不受 olderCap 条数上限截断。
+  const localItems: QuickItem[] = local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler));
+  const exactNums = new Set<number>(terms.flatMap((x: SearchTerm) => (x.number !== null ? [x.number] : [])));
+  const exactLocal: boolean = exactNums.size > 0 && local.some((e: IndexedTopic) => e.number !== null && exactNums.has(e.number));
+
   const olderSeen = new Set<string>(snapKeys);
-  const olderItems: QuickItem[] = [];
+  const exactOlderItems: QuickItem[] = [];
+  const restOlderItems: QuickItem[] = [];
   const olderCap: number = scoped ? 200 : QUICK_MOST.archive;
-  const catalogHits: TopicCatalogRow[] = input.catalog?.length
-    ? matchCatalogTopics(input.catalog, olderSeen, queryText, {
-        projectKey: !scoped ? null : scope === 'butler' ? '__loose__' : scope,
-        excludeGroups: scope === 'butler',
-        projectTitles,
-        limit: olderCap,
-      })
-    : [];
-  for (const r of catalogHits) {
-    olderSeen.add(r.key);
-    seen.add(r.key);
+  const catalogProjectFilter: string | null = !scoped ? null : scope === 'butler' ? '__loose__' : scope;
+
+  const catalogRowInScope = (r: TopicCatalogRow): boolean => {
+    if (scope === 'butler' && r.chat) return false;
+    if (catalogProjectFilter === '__loose__') return !r.project_key;
+    if (catalogProjectFilter) return r.project_key === catalogProjectFilter;
+    return true;
+  };
+  const catalogToQuickItem = (r: TopicCatalogRow): QuickItem => {
     const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
-    olderItems.push({
+    return {
       id: `t:${r.key}`,
       kind: 'topic',
       title: r.title,
@@ -383,34 +387,62 @@ export function quickSections(input: QuickInput): QuickSection[] {
       number: r.number,
       to: archivePath(r.key),
       older: true,
-    });
+    };
+  };
+  const archiveToQuickItem = (r: SearchArchiveHit): QuickItem => ({
+    id: `t:${r.key}`,
+    kind: 'topic',
+    title: r.title,
+    sub: r.project || r.essence || (input.hasButler ? '管家' : ''),
+    meta: daysAgo(r.at, input.now),
+    number: r.number,
+    to: archivePath(r.key),
+    older: true,
+  });
+
+  if (exactNums.size > 0 && !exactLocal) {
+    for (const r of (input.catalog ?? [])) {
+      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !catalogRowInScope(r)) continue;
+      const pTitle: string = r.project_key ? (projectTitles.get(r.project_key) ?? '') : '';
+      const hay: string = `${r.title} ${pTitle} ${r.essence}`.toLowerCase();
+      if (!termsHitTopic(terms, r.number, hay)) continue;
+      olderSeen.add(r.key);
+      seen.add(r.key);
+      exactOlderItems.push(catalogToQuickItem(r));
+    }
+    for (const r of (server?.archived ?? [])) {
+      if (olderSeen.has(r.key) || r.number === null || !exactNums.has(r.number) || !archiveInScope(r, scope, targetProject)) continue;
+      const hay: string = `${r.title} ${r.project} ${r.essence}`.toLowerCase();
+      if (!termsHitTopic(terms, r.number, hay)) continue;
+      olderSeen.add(r.key);
+      seen.add(r.key);
+      exactOlderItems.push(archiveToQuickItem(r));
+    }
+  }
+
+  const catalogHits: TopicCatalogRow[] = input.catalog?.length
+    ? matchCatalogTopics(input.catalog, olderSeen, queryText, {
+        projectKey: catalogProjectFilter,
+        excludeGroups: scope === 'butler',
+        projectTitles,
+        limit: olderCap,
+      })
+    : [];
+  for (const r of catalogHits) {
+    if (restOlderItems.length >= olderCap) break;
+    if (olderSeen.has(r.key)) continue;
+    olderSeen.add(r.key);
+    seen.add(r.key);
+    restOlderItems.push(catalogToQuickItem(r));
   }
   for (const r of (server?.archived ?? [])) {
-    if (olderItems.length >= olderCap) break;
+    if (restOlderItems.length >= olderCap) break;
     if (olderSeen.has(r.key) || !archiveInScope(r, scope, targetProject)) continue;
     olderSeen.add(r.key);
     seen.add(r.key);
-    olderItems.push({
-      id: `t:${r.key}`,
-      kind: 'topic',
-      title: r.title,
-      sub: r.project || r.essence || (input.hasButler ? '管家' : ''),
-      meta: daysAgo(r.at, input.now),
-      number: r.number,
-      to: archivePath(r.key),
-      older: true,
-    });
+    restOlderItems.push(archiveToQuickItem(r));
   }
 
-  const localItems: QuickItem[] = local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler));
-  const numbered: boolean = terms.some((x: SearchTerm) => x.number !== null);
-  const exactLocal: boolean = local.some((e: IndexedTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === e.number));
-  const exactOlderItems: QuickItem[] = numbered && !exactLocal
-    ? olderItems.filter((it: QuickItem) => terms.some((x: SearchTerm) => x.number !== null && x.number === it.number))
-    : [];
-  const restOlderItems: QuickItem[] = exactOlderItems.length
-    ? olderItems.filter((it: QuickItem) => !exactOlderItems.includes(it))
-    : olderItems;
   const mergedTopicItems: QuickItem[] = [...exactOlderItems, ...localItems, ...restOlderItems];
   const topics: QuickSection = {
     key: 'topics',

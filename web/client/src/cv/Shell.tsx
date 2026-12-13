@@ -372,7 +372,7 @@ const Shell: React.FC = () => {
   const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot({ defer: isDirectApp });
   const catalogByKey = useCatalogStore((s) => s.byKey);
-  const catalogReady: boolean = useCatalogStore((s) => s.ready);
+  const catalogWarmupStatus = useCatalogStore((s) => s.warmupStatus);
   const catalogComplete: boolean = useCatalogStore((s) => s.complete);
   const snapDataRef = useRef(data);
   snapDataRef.current = data;
@@ -483,7 +483,8 @@ const Shell: React.FC = () => {
     }
   }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
   // 线上快照落地后双端统一清理已删除的话题/专项标签与失效的冷启恢复路径：
-  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签；索引尚未拉齐前暂保留现有话题与文档签。
+  // 近期快照与全部话题索引里的老话题均视为有效，不静默关闭老话题签；
+  // 预热仍在进行中（idle/running）暂保现有话题与文档签，一旦拉齐（complete）或放弃重试（abandoned）即恢复正常清理。
   useEffect(() => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
     const before: PaneLayoutStateV2 = getPaneLayout();
@@ -495,7 +496,8 @@ const Shell: React.FC = () => {
       ),
     );
     const tabsNow: readonly WorkTab[] = getWorkTabs();
-    if (!catalogReady || !catalogComplete) {
+    const catalogProtecting: boolean = !catalogComplete && catalogWarmupStatus !== 'abandoned';
+    if (catalogProtecting) {
       for (const tb of tabsNow) {
         if (tb.type === 'topic' && tb.key) preserved.add(tb.key);
         else if (tb.type === 'doc' && tb.key) {
@@ -524,9 +526,9 @@ const Shell: React.FC = () => {
         void navigate(nextUrl, { replace: true });
       }
     }
-  }, [desktop, fetched, data, catalogByKey, catalogReady, catalogComplete, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
+  }, [desktop, fetched, data, catalogByKey, catalogComplete, catalogWarmupStatus, appKeys, browserTopicKeys, loc.pathname, loc.search, navigate]);
 
-  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认既不在快照也不在全部索引里的失效话题不写回
+  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；不在快照也不在已拉索引里的路由不写回 lastWorkPath，避免已删话题成为设置返回目标
   useEffect(() => {
     if (desktop) return;
     if (bootRedirecting.current && loc.pathname === '/') return;
@@ -535,8 +537,6 @@ const Shell: React.FC = () => {
     if (
       fetched
       && data
-      && catalogReady
-      && catalogComplete
       && parsed?.type === 'topic'
       && !fetchWanted(loc.search)
       && !data.topics.some((t) => t.key === parsed.key)
@@ -545,7 +545,7 @@ const Shell: React.FC = () => {
       return;
     }
     syncRouteToPanes(loc.pathname, loc.search, loc.hash);
-  }, [desktop, fetched, data, catalogByKey, catalogReady, catalogComplete, loc.pathname, loc.search, loc.hash]);
+  }, [desktop, fetched, data, catalogByKey, loc.pathname, loc.search, loc.hash]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   // 监听桌面视口与主区舞台净宽（供 1024 自动 52px 图标轨与 <880 软退单屏使用，不增违规 matchMedia 断点）

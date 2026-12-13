@@ -712,11 +712,12 @@ export { TIMELINE_ID };
 export const ProjectTimeline: React.FC<{
   p: SnapshotProject;
   topics: SnapshotTopic[];
+  allTopicsTotal?: number;
   lead: SnapshotTopic | undefined;
   rep: ReportResponse | undefined;
   now: number;
   defaultOpen?: boolean;
-}> = ({ p, topics, lead, rep, now, defaultOpen }) => {
+}> = ({ p, topics, allTopicsTotal, lead, rep, now, defaultOpen }) => {
   const desktop: boolean = useIsDesktop();
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
   const [open, setOpen] = useState<boolean>(Boolean(defaultOpen));
@@ -731,7 +732,10 @@ export const ProjectTimeline: React.FC<{
     () => model.rounds.reduce((s: number, r: Round) => s + (r.turn.usage?.total ?? 0), 0),
     [model.rounds],
   );
-  const noTopics: boolean = !topics.length;
+  const recentCount: number = topics.length;
+  const totalTopics: number = allTopicsTotal !== undefined ? Math.max(allTopicsTotal, recentCount) : recentCount;
+  const hasOlderTopics: boolean = totalTopics > recentCount;
+  const noTopics: boolean = !recentCount;
   const leadLane: Lane | undefined = model.lanes.find((l: Lane) => l.lead);
   const sum: PlanSummary = planSummary(model);
   const overs = new Set<string>(sum.over.map((r: Overrun) => r.lane.key));
@@ -741,8 +745,14 @@ export const ProjectTimeline: React.FC<{
         <span className="rpt-sum-t bo-tl-title short">进展报告与时间轴</span>
         <span className="bo-tl-stats">
           {start ? <span>历时 <b>{waited(Math.max(60, now - start))}</b></span> : null}
-          <span>{topics.length} 个话题</span>
-          {totalTok > 0 ? <span>共 <b>{fmtTok(totalTok)}</b> token</span> : null}
+          <span data-testid="brief-retro-topics">
+            {hasOlderTopics
+              ? recentCount > 0
+                ? `${totalTopics} 个话题（时间轴与用量为近期 ${recentCount} 个）`
+                : `${totalTopics} 个话题（均在更早记录里）`
+              : `${totalTopics} 个话题`}
+          </span>
+          {totalTok > 0 ? <span>{hasOlderTopics ? '近期共' : '共'} <b>{fmtTok(totalTok)}</b> token</span> : null}
           {retro ? (
             <>
               <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（代答 ${retro.byLead}）` : ''}</span>
@@ -781,11 +791,16 @@ export const ProjectTimeline: React.FC<{
           {!rep ? (
             <p className="bo-muted bo-tl-empty">加载中…</p>
           ) : noTopics ? (
-            <p className="bo-muted bo-tl-empty">还没有话题。话题开始做以后，时间轴会画在这里。</p>
+            <p className="bo-muted bo-tl-empty">
+              {hasOlderTopics
+                ? `专项里有 ${totalTopics} 个更早话题，近期没有可画时间轴的对话。`
+                : '还没有话题。话题开始做以后，时间轴会画在这里。'}
+            </p>
           ) : (
             <div className="bo-tl-pane rt-card">
               <div className="rpt-h">
                 <b>时间轴</b>
+                {hasOlderTopics ? <span className="t3">仅含近期 {recentCount} 个话题</span> : null}
               </div>
               {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
             </div>

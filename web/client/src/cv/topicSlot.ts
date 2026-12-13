@@ -193,7 +193,7 @@ export function isLocateTerminal(act: LocateAction): boolean {
 export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more' | 'end' | 'capped';
 
 /** 对话顶部「载入更早的对话」提示区状态：只要还有更早历史且未加载中，始终提供轻量手动文字按钮作兜底入口。
- *  翻到顶时：若话题超过网页保留上限（capped，最早一轮 seq > 1），显式说明网页仅显示最近 100 轮对话；
+ *  翻到顶时：若网页未包含更早的对话（capped，最早一条 seq > 1），明确说明更早的对话需在飞书原话题里看；
  *  仅真正到最早一轮且这一屏出现过续载条（seen）时才换成同样高的「已经是最早的对话」（end），避免内容上跳 */
 export function olderBannerState(p: {
   loaded: boolean;

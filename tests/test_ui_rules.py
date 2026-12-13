@@ -2310,12 +2310,14 @@ class BoardLedgerTest(unittest.TestCase):
         af_state = self.read_cv("archiveFetchState.ts")
         af_comp = self.read_cv("ArchiveFetch.tsx")
         self.assertIn("正在载入对话…", af_state)
+        self.assertIn("对话还在载入，好了会自动打开", af_state)
         self.assertIn("运行 Covey 的机器现在连不上，对话暂时打不开", af_state)
         self.assertNotIn("取回话题", af_state)
         self.assertNotIn("取回话题", af_comp)
         self.assertNotIn("保留 7 天", af_state)
         conv = self.read_cv("Conversation.tsx")
-        self.assertIn("网页仅显示最近 100 轮对话", conv)
+        self.assertIn("更早的对话没放到网页上，可以在飞书原话题里看", conv)
+        self.assertNotIn("网页仅显示最近 100 轮对话", conv)
         self.assertIn("已经是最早的对话", conv)
         for fname in (
             "boardLedger.ts",
@@ -2346,7 +2348,7 @@ class BoardLedgerTest(unittest.TestCase):
         self.assertIn(".cv .tl-lg-foot", sec_css)
         self.assertIn(".cv .tl-older-foot", sec_css)
         tags_css = self.read_cv("tags.css")
-        for cls in (".nb-lg-badge", ".nb-lg-sub-tag", ".nb-lg-link", ".nb-lg-close", ".nb-lg-retry"):
+        for cls in (".nb-lg-alert", ".tl-lg-btn", ".tl-lg-row-name", ".tl-lg-sub", ".tl-lg-num"):
             self.assertIn(cls, tags_css)
 
 

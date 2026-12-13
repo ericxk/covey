@@ -10,7 +10,7 @@ export const ARCHIVE_FETCH_SYNC_TIMEOUT_MS = 25_000;
 /** 从发起载入到对话打开的总超时硬上限，避免过久转圈 */
 export const ARCHIVE_FETCH_TOTAL_TIMEOUT_MS = 45_000;
 
-export type ArchiveFetchOrigin = 'direct' | 'search' | 'chat';
+export type ArchiveFetchOrigin = 'direct' | 'chat';
 
 export type ArchiveFetchStage =
   | 'checking'
@@ -35,7 +35,6 @@ export interface ArchiveFetchResultLike {
 }
 
 export interface ArchiveFetchSnapshot {
-  requested: boolean;
   startedAt: number | null;
   doneAt: number | null;
   result: ArchiveFetchResultLike | null;
@@ -49,7 +48,6 @@ export interface ArchiveFetchView {
   primaryAction: 'retry' | null;
   primaryLabel: string;
   showBoardLink: boolean;
-  showSearchLink: boolean;
   busy: boolean;
 }
 
@@ -165,6 +163,8 @@ export function collectPreservedTopicKeys(
 
 const OFFLINE_TITLE = '运行 Covey 的机器现在连不上，对话暂时打不开';
 const OFFLINE_DETAIL = '运行 Covey 的机器可能暂时不在线或正在重启。你可以再试一次，或先返回看板。';
+const SLOW_TITLE = '对话还在载入，好了会自动打开';
+const SLOW_DETAIL = 'Covey 已收到请求，内容送达网页还需要一点时间。你可以稍等片刻，或点下方再试一次。';
 const LOADING_TITLE = '正在载入对话…';
 const LOADING_DETAIL = '通常需要几秒，载入完成后会自动打开。';
 
@@ -191,7 +191,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: null,
       primaryLabel: '',
       showBoardLink: true,
-      showSearchLink: false,
       busy: true,
     };
   }
@@ -207,7 +206,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: null,
       primaryLabel: '',
       showBoardLink: true,
-      showSearchLink: false,
       busy: false,
     };
   }
@@ -224,7 +222,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink: false,
       busy: false,
     };
   }
@@ -241,7 +238,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink: false,
       busy: false,
     };
   }
@@ -255,7 +251,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink: false,
       busy: false,
     };
   }
@@ -266,12 +261,11 @@ export function resolveArchiveFetchView(input: {
       return {
         stage: 'sync_timeout',
         tone: 'warn',
-        title: OFFLINE_TITLE,
-        detail: OFFLINE_DETAIL,
+        title: SLOW_TITLE,
+        detail: SLOW_DETAIL,
         primaryAction: 'retry',
         primaryLabel: '再试一次',
         showBoardLink: true,
-        showSearchLink: false,
         busy: false,
       };
     }
@@ -283,7 +277,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: null,
       primaryLabel: '',
       showBoardLink: true,
-      showSearchLink: false,
       busy: true,
     };
   }
@@ -298,7 +291,6 @@ export function resolveArchiveFetchView(input: {
       primaryAction: 'retry',
       primaryLabel: '再试一次',
       showBoardLink: true,
-      showSearchLink: false,
       busy: false,
     };
   }
@@ -311,7 +303,6 @@ export function resolveArchiveFetchView(input: {
     primaryAction: null,
     primaryLabel: '',
     showBoardLink: true,
-    showSearchLink: false,
     busy: true,
   };
 }

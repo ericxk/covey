@@ -716,6 +716,7 @@ export const ProjectBriefOne: React.FC<{
           <ProjectTimeline
             p={p}
             topics={topics}
+            allTopicsTotal={displayTopicTotal}
             lead={lead}
             rep={rep}
             now={now}

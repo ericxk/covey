@@ -75,7 +75,10 @@ test('进展报告与时间轴默认折成一行真实统计，点开原地展�
   assert.ok(tl.indexOf('rpt-sum') < tl.indexOf('<b>时间轴</b>'));
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
   assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more">\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} desktop=\{desktop\} \/>\}/u);
-  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
+  assert.match(tl, /allTopicsTotal\?: number/u);
+  assert.match(tl, /时间轴与用量为近期/u);
+  assert.match(tl, /均在更早记录里/u);
+  assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">\s*\{hasOlderTopics\s*\?\s*`专项里有 \$\{totalTopics\} 个更早话题，近期没有可画时间轴的对话。`\s*:\s*'还没有话题。话题开始做以后，时间轴会画在这里。'\}\s*<\/p>/u);
   // 蓝色当前时刻竖线严格收束在主轨道容器（rtl-tracks）内，底部折叠汇总区（rtl-folds）独立在下方，去掉截断 T 号长串与重复展开提示
   const tracksIdx = rep.indexOf('className="rtl-tracks"');
   const nowIdx = rep.indexOf('className="rtl-nowbox"');

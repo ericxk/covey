@@ -7,6 +7,8 @@ import { ledgerOf } from '@shared/topicLedger';
 import {
   hoverPrefetch,
   loadMoreCatalog,
+  retryCatalog,
+  useCatalogStore,
   useCatalogSummary,
   useLedger,
   useSearchResult,
@@ -446,11 +448,14 @@ const TopicsPage: React.FC = () => {
     return out;
   }, [q, catalog.rows, snapTopicKeySet, group, projectTitles, serverSearch.data?.archived]);
 
-  // 滚到「更早」页底时自动继续加载下一页
+  // 滚到「更早」页底时自动继续加载下一页；带着 #ledger 来看页底编号去向时暂停自动续载，避免页底被翻页推远
   const moreRef = useRef<HTMLDivElement>(null);
+  const ledgerScrolledRef = useRef<boolean>(false);
+  const atLedgerHash: boolean = loc.hash === '#ledger';
+  const hasSnapData: boolean = Boolean(data);
   const showOlderBrowse: boolean = !q && ((filter === 'all' && !group) || (Boolean(group) && olderBrowseRows.length > 0));
   useEffect(() => {
-    if (!showOlderBrowse || !catalog.next || catalog.loadingMore || catalog.error) return undefined;
+    if (!showOlderBrowse || atLedgerHash || !catalog.next || catalog.loadingMore || catalog.error) return undefined;
     const el: HTMLDivElement | null = moreRef.current;
     const rootEl: HTMLDivElement | null = scroller.current;
     if (!el || typeof IntersectionObserver === 'undefined') return undefined;
@@ -464,14 +469,94 @@ const TopicsPage: React.FC = () => {
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [showOlderBrowse, catalog.next, catalog.loadingMore, catalog.error]);
+  }, [showOlderBrowse, atLedgerHash, catalog.next, catalog.loadingMore, catalog.error]);
 
-  // 从看板异常提醒跳到 /topics#ledger 时滚到底部编号去向
+  // 从看板异常提醒跳到 /topics#ledger（或冷启直达）时稳稳落到页底编号去向：
+  // - 去掉 data 依赖防止后续快照刷新拽回用户；
+  // - 仅真实用户输入（滚轮/触控/按下/键盘）立即放手，不被 @tanstack/react-virtual 内部 scrollTo 误伤；
+  // - 当后台预热拉齐（或停止）且 #ledger 已连续稳定落在视口底端 350ms 后自动卸载守护（最长 8 秒兜底）。
   useEffect(() => {
-    if (loc.hash !== '#ledger') return;
-    const el: HTMLElement | null = document.getElementById('ledger');
-    el?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [loc.hash, data]);
+    if (!atLedgerHash) {
+      ledgerScrolledRef.current = false;
+      return undefined;
+    }
+    if (!hasSnapData || ledgerScrolledRef.current) return undefined;
+    ledgerScrolledRef.current = true;
+    const sc: HTMLDivElement | null = scroller.current;
+    if (!sc) return undefined;
+    let stopped = false;
+    let rafId = 0;
+    let stableSince = 0;
+    const isLedgerAtBottom = (): boolean => {
+      const el: HTMLElement | null = document.getElementById('ledger');
+      if (!el) return false;
+      const scRect: DOMRect = sc.getBoundingClientRect();
+      const elRect: DOMRect = el.getBoundingClientRect();
+      return elRect.height > 0 && elRect.bottom <= scRect.bottom + 12 && elRect.top < scRect.bottom;
+    };
+    const isCatalogSettled = (): boolean => {
+      const st = useCatalogStore.getState();
+      return st.complete || st.warmupStatus === 'abandoned' || (st.fetched && !st.loading && !st.loadingMore && !st.next);
+    };
+    const pinBottom = (): void => {
+      if (stopped) return;
+      const el: HTMLElement | null = document.getElementById('ledger');
+      sc.scrollTop = sc.scrollHeight;
+      if (el) el.scrollIntoView({ behavior: 'auto', block: 'end' });
+    };
+    const detach = (): void => {
+      if (stopped) return;
+      stopped = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.clearInterval(pollTimer);
+      window.clearTimeout(maxTimer);
+      mo?.disconnect();
+      sc.removeEventListener('wheel', detach);
+      sc.removeEventListener('touchstart', detach);
+      sc.removeEventListener('pointerdown', detach);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || e.key === ' ') detach();
+    };
+    const checkAndPin = (): void => {
+      if (stopped) return;
+      if (!isLedgerAtBottom()) {
+        stableSince = 0;
+        pinBottom();
+        return;
+      }
+      if (isCatalogSettled()) {
+        const nowTs: number = Date.now();
+        if (!stableSince) stableSince = nowTs;
+        else if (nowTs - stableSince >= 350) detach();
+      } else {
+        stableSince = 0;
+      }
+    };
+    const scheduleCheck = (): void => {
+      if (stopped || rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        checkAndPin();
+      });
+    };
+    sc.addEventListener('wheel', detach, { passive: true });
+    sc.addEventListener('touchstart', detach, { passive: true });
+    sc.addEventListener('pointerdown', detach, { passive: true });
+    window.addEventListener('keydown', onKeyDown);
+    const mo: MutationObserver | null = typeof MutationObserver === 'undefined'
+      ? null
+      : new MutationObserver(scheduleCheck);
+    mo?.observe(sc, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
+    const pollTimer: number = window.setInterval(checkAndPin, 120);
+    const maxTimer: number = window.setTimeout(detach, 8_000);
+    pinBottom();
+    scheduleCheck();
+    return () => {
+      detach();
+    };
+  }, [atLedgerHash, hasSnapData]);
 
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
@@ -622,7 +707,7 @@ const TopicsPage: React.FC = () => {
                     type="button"
                     className="tl-older-btn short"
                     data-testid="topics-older-retry"
-                    onClick={() => void loadMoreCatalog()}
+                    onClick={() => void retryCatalog('user')}
                   >
                     再试一次
                   </button>

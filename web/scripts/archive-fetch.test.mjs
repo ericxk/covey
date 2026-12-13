@@ -16,7 +16,7 @@ test('打开更早话题直接自动载入：无手动取回按钮，不出现�
     opsReady: false,
     able: false,
     origin: 'direct',
-    state: { requested: true, startedAt: null, doneAt: null, result: null },
+    state: { startedAt: null, doneAt: null, result: null },
     now: 1000,
   });
   assert.equal(checking.stage, 'checking');
@@ -24,13 +24,12 @@ test('打开更早话题直接自动载入：无手动取回按钮，不出现�
   assert.equal(checking.primaryAction, null);
   assert.equal(checking.busy, true);
   assert.equal(checking.showBoardLink, true);
-  assert.equal(checking.showSearchLink, false);
 
   const unsupported = AF.resolveArchiveFetchView({
     opsReady: true,
     able: false,
     origin: 'direct',
-    state: { requested: true, startedAt: null, doneAt: null, result: null },
+    state: { startedAt: null, doneAt: null, result: null },
     now: 1000,
   });
   assert.equal(unsupported.stage, 'unsupported');
@@ -41,7 +40,7 @@ test('打开更早话题直接自动载入：无手动取回按钮，不出现�
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: false, startedAt: 1000, doneAt: null, result: null },
+    state: { startedAt: 1000, doneAt: null, result: null },
     now: 2000,
   });
   assert.equal(requesting.stage, 'requesting');
@@ -56,7 +55,7 @@ test('机器离线/超时、请求未发出与载入失败严格区分，且均�
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 1000, doneAt: null, result: { phase: 'timeout', message: '' } },
+    state: { startedAt: 1000, doneAt: null, result: { phase: 'timeout', message: '' } },
     now: 31_000,
   });
   assert.equal(receiptTimeout.stage, 'receipt_timeout');
@@ -66,13 +65,12 @@ test('机器离线/超时、请求未发出与载入失败严格区分，且均�
   assert.equal(receiptTimeout.primaryAction, 'retry');
   assert.equal(receiptTimeout.primaryLabel, '再试一次');
   assert.equal(receiptTimeout.showBoardLink, true);
-  assert.equal(receiptTimeout.showSearchLink, false);
 
   const unsent = AF.resolveArchiveFetchView({
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 1000, doneAt: null, result: { phase: 'unsent', message: 'Network Error' } },
+    state: { startedAt: 1000, doneAt: null, result: { phase: 'unsent', message: 'Network Error' } },
     now: 2000,
   });
   assert.equal(unsent.stage, 'unsent');
@@ -85,7 +83,7 @@ test('机器离线/超时、请求未发出与载入失败严格区分，且均�
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 1000, doneAt: null, result: { phase: 'failed', message: '找不到这个话题的记录' } },
+    state: { startedAt: 1000, doneAt: null, result: { phase: 'failed', message: '找不到这个话题的记录' } },
     now: 2000,
   });
   assert.equal(failed.stage, 'failed');
@@ -94,12 +92,12 @@ test('机器离线/超时、请求未发出与载入失败严格区分，且均�
   assert.equal(failed.primaryAction, 'retry');
 });
 
-test('done 阶段总超时保护：窗口内显示正在载入对话，超时显示机器连不上并允许重试', () => {
+test('done 阶段总超时保护：窗口内显示正在载入对话，推得慢时提示还在载入并允许重试，不误报机器离线', () => {
   const syncing = AF.resolveArchiveFetchView({
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 0, doneAt: 1000, result: { phase: 'done', message: '' } },
+    state: { startedAt: 0, doneAt: 1000, result: { phase: 'done', message: '' } },
     now: 6000,
   });
   assert.equal(syncing.stage, 'syncing');
@@ -113,13 +111,15 @@ test('done 阶段总超时保护：窗口内显示正在载入对话，超时显
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 0, doneAt: 1000, result: { phase: 'done', message: '' } },
+    state: { startedAt: 0, doneAt: 1000, result: { phase: 'done', message: '' } },
     now: 26_000,
   });
   assert.equal(timedOut.stage, 'sync_timeout');
   assert.equal(timedOut.busy, false);
-  assert.equal(timedOut.title, '运行 Covey 的机器现在连不上，对话暂时打不开');
+  assert.equal(timedOut.title, '对话还在载入，好了会自动打开');
+  assert.doesNotMatch(`${timedOut.title} ${timedOut.detail}`, /连不上|回执|同步|取回|本机/u);
   assert.equal(timedOut.primaryAction, 'retry');
+  assert.equal(timedOut.primaryLabel, '再试一次');
 
   // 第 28 秒才收到 done：总超时硬上限 45 秒约束剩余窗口为 17 秒
   assert.equal(AF.remainingSyncTimeoutMs(0, 28_000, 28_000), 17_000);
@@ -128,21 +128,22 @@ test('done 阶段总超时保护：窗口内显示正在载入对话，超时显
     opsReady: true,
     able: true,
     origin: 'chat',
-    state: { requested: true, startedAt: 0, doneAt: 28_000, result: { phase: 'done', message: '' } },
+    state: { startedAt: 0, doneAt: 28_000, result: { phase: 'done', message: '' } },
     now: 45_000,
   });
   assert.equal(totalCapped.stage, 'sync_timeout');
-  assert.equal(totalCapped.title, '运行 Covey 的机器现在连不上，对话暂时打不开');
+  assert.equal(totalCapped.title, '对话还在载入，好了会自动打开');
 
-  // 请求阶段极端失联兜底：超过总超时上限自动停止加载
+  // 请求阶段极端失联兜底：超过总超时上限自动停止加载并显示机器连不上
   const stuckReq = AF.resolveArchiveFetchView({
     opsReady: true,
     able: true,
     origin: 'direct',
-    state: { requested: true, startedAt: 0, doneAt: null, result: null },
+    state: { startedAt: 0, doneAt: null, result: null },
     now: AF.ARCHIVE_FETCH_TOTAL_TIMEOUT_MS,
   });
   assert.equal(stuckReq.stage, 'receipt_timeout');
+  assert.equal(stuckReq.title, '运行 Covey 的机器现在连不上，对话暂时打不开');
   assert.equal(stuckReq.primaryAction, 'retry');
   assert.doesNotMatch(stuckReq.detail, /开发机/u);
 });
@@ -167,7 +168,6 @@ test('路由提示解析、dataset 透传、页签标题格式化（无归档/�
   assert.equal(AF.formatUnsyncedTabTitle({ number: 142, title: '' }), 'T142');
   assert.equal(AF.formatUnsyncedTabTitle({ number: null, title: '排查演练' }), '排查演练');
   assert.equal(AF.formatUnsyncedTabTitle(null, 'direct'), '话题');
-  assert.equal(AF.formatUnsyncedTabTitle(null, 'search'), '话题');
   assert.equal(AF.formatUnsyncedTabTitle(null, 'chat'), '直答话题');
 
   AF.clearRememberedTopicHints();

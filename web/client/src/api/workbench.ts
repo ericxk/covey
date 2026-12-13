@@ -427,23 +427,29 @@ export async function fetchCatalog(o: FetchCatalogOpts = {}): Promise<TopicCatal
   if (o.limit && o.limit > 0) params.limit = o.limit;
   if (o.before) params.before = o.before;
   if (o.project) params.project = o.project;
-  const res = await axiosForBackend({
-    url: '/api/catalog',
-    method: 'GET',
-    params: Object.keys(params).length ? params : undefined,
-    ...extra(o),
-  });
-  noteDegraded(res.headers);
-  if (res.status === 404 || res.status === 501) return EMPTY_CATALOG;
-  throwIfHttpError(res);
-  const d = res.data as Partial<TopicCatalogPage> | null | undefined;
-  if (!d || typeof d !== 'object' || !Array.isArray(d.rows)) return EMPTY_CATALOG;
-  return {
-    rows: d.rows,
-    next: typeof d.next === 'string' && d.next ? d.next : null,
-    total: typeof d.total === 'number' && Number.isFinite(d.total) ? d.total : null,
-    ready: d.ready === true,
-  };
+  try {
+    const res = await axiosForBackend({
+      url: '/api/catalog',
+      method: 'GET',
+      params: Object.keys(params).length ? params : undefined,
+      ...extra(o),
+    });
+    noteDegraded(res.headers);
+    if (res.status === 404 || res.status === 501) return EMPTY_CATALOG;
+    throwIfHttpError(res);
+    const d = res.data as Partial<TopicCatalogPage> | null | undefined;
+    if (!d || typeof d !== 'object' || !Array.isArray(d.rows)) return EMPTY_CATALOG;
+    return {
+      rows: d.rows,
+      next: typeof d.next === 'string' && d.next ? d.next : null,
+      total: typeof d.total === 'number' && Number.isFinite(d.total) ? d.total : null,
+      ready: d.ready === true,
+    };
+  } catch (err: unknown) {
+    const status: number | undefined = (err as { response?: { status?: number } } | null)?.response?.status;
+    if (status === 404 || status === 501) return EMPTY_CATALOG;
+    throw err;
+  }
 }
 
 /* v20：输入框附件，分段传（支持取消信号，删卡时立即中断在途上传） */

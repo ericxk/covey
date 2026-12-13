@@ -447,3 +447,56 @@ test('筛选胶囊那一行只放胶囊：“@ 切换范围”放进底栏按键
   assert.match(css, /\.cv \.qs-foot\s*\{[^}]*flex-wrap:\s*wrap;/u, '底栏多一条提示也不横向溢出，放不下就换行');
   assert.match(css, /\.cv \.qs-foot\s*\{[^}]*gap:\s*4px 12px;/u, '列间距 12px：Windows 文案六段提示在 640px 弹窗里排一行');
 });
+
+test('纯数字精确编号（如“12”）在大量更早文本命中下仍优先挑出 T12，不被 olderCap 截断', () => {
+  // 模拟本地 catalog 仅拉到前 6 条标题含“12”的新话题，而真正的 T12 在服务端 archived 中返回
+  const catalog = Array.from({ length: 6 }, (_, i) => ({
+    key: `old_24${i}12`,
+    number: 2400 + i * 10 + 12,
+    title: `常规任务 12 月复盘 ${i}`,
+    project_key: null,
+    essence: '',
+    at: 900_000 - i * 100,
+    chat: '',
+  }));
+  const server = {
+    groups: [],
+    archived: [
+      { key: 'old_12', number: 12, title: '早期三栏重构方案', project: '', essence: '', at: 100_000 },
+    ],
+  };
+  const secsFromServer = quickSections({
+    q: '12',
+    scope: 'all',
+    topics: [topic('recent_1', 2500, '近期含 12 标题')],
+    projects: [],
+    hasButler: true,
+    memory: [],
+    server,
+    now: 999_999,
+    catalog,
+  });
+  const topicSec1 = secsFromServer.find((s) => s.key === 'topics');
+  assert.ok(topicSec1);
+  assert.equal(topicSec1.items[0].id, 't:old_12', '服务端补回的精确 T12 必须排在第一位，不被 olderCap 挤掉');
+
+  // 本地全量索引包含 2500 条时，输入纯数字“12”同样直接置顶 T12
+  const fullCatalog = [
+    ...catalog,
+    { key: 'old_12', number: 12, title: '早期三栏重构方案', project_key: null, essence: '', at: 100_000, chat: '' },
+  ];
+  const secsFromCatalog = quickSections({
+    q: '12',
+    scope: 'all',
+    topics: [topic('recent_1', 2500, '近期含 12 标题')],
+    projects: [],
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999_999,
+    catalog: fullCatalog,
+  });
+  const topicSec2 = secsFromCatalog.find((s) => s.key === 'topics');
+  assert.ok(topicSec2);
+  assert.equal(topicSec2.items[0].id, 't:old_12', '本地全量索引中的精确 T12 必须排在第一位');
+});

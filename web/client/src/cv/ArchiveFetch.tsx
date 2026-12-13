@@ -104,14 +104,12 @@ function initialSnapshotFor(topicKey: string): ArchiveFetchSnapshot {
   const rec: FetchSession | undefined = sessions.get(topicKey);
   if (rec) {
     return {
-      requested: true,
       startedAt: rec.startedAt,
       doneAt: rec.doneAt,
       result: rec.result,
     };
   }
   return {
-    requested: true,
     startedAt: Date.now(),
     doneAt: null,
     result: null,
@@ -177,7 +175,6 @@ export const ArchiveFetch: React.FC<{
       const rec: FetchSession | undefined = sessions.get(topicKey);
       if (rec) {
         setSnapState({
-          requested: true,
           startedAt: rec.startedAt,
           doneAt: rec.doneAt,
           result: rec.result,
@@ -269,7 +266,6 @@ export const ArchiveFetch: React.FC<{
     const ts: number = Date.now();
     setNow(ts);
     setSnapState({
-      requested: true,
       startedAt: ts,
       doneAt: null,
       result: null,

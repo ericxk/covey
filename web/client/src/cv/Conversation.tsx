@@ -395,7 +395,7 @@ export const Conversation: React.FC<{
     fillRecall: () => undefined,
   });
 
-  // 精简快照里归档话题没有 config：退回轮次接口回的；复用 topicMap O(1) 查找避免线性扫描全量话题
+  // 精简快照里更早话题没有 config：退回轮次接口回的；复用 topicMap O(1) 查找避免线性扫描全量话题
   const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
   const snapTopic: SnapshotTopic | undefined = topicMap.get(topicKey);
   const fullTopic = ownData?.topic;
@@ -1020,7 +1020,7 @@ export const Conversation: React.FC<{
   const prevRecentOpsRef = useRef<OutboxView[]>([]);
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
-      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op')
+      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op' && o.kind !== 'topic_fetch')
       .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true && o.payload?.hold_auto !== true && o.payload?.stop_auto !== true && o.payload?.override_auto !== true))
       .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
       .slice(0, 3);
@@ -1411,7 +1411,7 @@ export const Conversation: React.FC<{
             </div>
           ) : olderBanner === 'capped' ? (
             <div className="feed-older feed-older-end" data-testid="feed-older-capped">
-              <span>网页仅显示最近 100 轮对话</span>
+              <span>更早的对话没放到网页上，可以在飞书原话题里看</span>
             </div>
           ) : olderBanner === 'end' ? (
             <div className="feed-older feed-older-end" data-testid="feed-older-end">
