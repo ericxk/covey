@@ -411,6 +411,32 @@ export function isScopeBridgeSettled(
   return rawChanged && entry.prevMode !== undefined && rawMode !== entry.prevMode;
 }
 
+/** 合并在途变更与落盘桥接项：同键在途项缺 prevMode 时沿用桥接项记下的发件前旧档位，防止截断态隐藏行改档在途期间被误算成新增 */
+export function mergePendingScopeChanges(
+  pending: readonly PendingScopeChange[],
+  bridge: ReadonlyMap<string, SettledScopeBridgeEntry>,
+): readonly PendingScopeChange[] {
+  if (bridge.size === 0) return pending;
+  const liveKeys = new Set<string>();
+  let enriched = false;
+  const live: PendingScopeChange[] = pending.map((c) => {
+    const k = `${c.kind}:${c.id}`;
+    liveKeys.add(k);
+    const b = bridge.get(k);
+    if (b?.prevMode && !c.prevMode) {
+      enriched = true;
+      return { ...c, prevMode: b.prevMode };
+    }
+    return c;
+  });
+  const extra: PendingScopeChange[] = [];
+  for (const [k, ch] of bridge) {
+    if (!liveKeys.has(k)) extra.push(ch);
+  }
+  if (extra.length > 0) return [...live, ...extra];
+  return enriched ? live : pending;
+}
+
 export type ScopeOpDelivery = 'close_and_toast' | 'toast' | 'inline';
 
 /** 决定原地托管操作返回后的回执投递方式：按当下开关态、打开序号与挂载状态判定，避免发件途中关弹层或重开后失败无声 */

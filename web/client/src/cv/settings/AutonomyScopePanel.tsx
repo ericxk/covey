@@ -28,6 +28,7 @@ import {
   filterAutonomyCandidates,
   isScopeBridgeSettled,
   mergeAutonomyOverrides,
+  mergePendingScopeChanges,
   nextPickerModeOnCandidate,
   projectAutonomyPayload,
   topicAutonomyPayload,
@@ -425,15 +426,10 @@ export const AutonomyScopePanel: React.FC<{
     return undefined;
   }, [projects, v2.raw.overrides, pendingChanges, settledBridge, qc]);
 
-  const mergedPending = useMemo((): readonly PendingScopeChange[] => {
-    if (settledBridge.size === 0) return pendingChanges;
-    const liveKeys = new Set<string>(pendingChanges.map((c) => `${c.kind}:${c.id}`));
-    const extra: PendingScopeChange[] = [];
-    for (const [k, ch] of settledBridge) {
-      if (!liveKeys.has(k)) extra.push(ch);
-    }
-    return extra.length ? [...pendingChanges, ...extra] : pendingChanges;
-  }, [pendingChanges, settledBridge]);
+  const mergedPending = useMemo(
+    (): readonly PendingScopeChange[] => mergePendingScopeChanges(pendingChanges, settledBridge),
+    [pendingChanges, settledBridge],
+  );
 
   const view = useMemo(
     () => mergeAutonomyOverrides(v2.raw.overrides, mergedPending, topics, projects),
@@ -456,9 +452,12 @@ export const AutonomyScopePanel: React.FC<{
     const tag = `${req.kind}:${req.id}`;
     setBusyKey(tag);
     setFeedback(null);
-    const prevMode: AutonomyOverrideMode | undefined = req.kind === 'project'
-      ? (existingProjects.get(req.id) ?? projects.find((x) => x.key === req.id)?.autonomy)
-      : (existingTopics.get(req.id) ?? topics.find((x) => x.key === req.id)?.autonomy);
+    const existingBridge = settledBridge.get(tag);
+    const prevMode: AutonomyOverrideMode | undefined = existingBridge && existingBridge.baseRaw === v2.raw.overrides
+      ? existingBridge.prevMode
+      : req.kind === 'project'
+        ? (existingProjects.get(req.id) ?? projects.find((x) => x.key === req.id)?.autonomy)
+        : (existingTopics.get(req.id) ?? topics.find((x) => x.key === req.id)?.autonomy);
     const bridgeEntry: SettledScopeBridgeEntry = {
       kind: req.kind,
       id: req.id,

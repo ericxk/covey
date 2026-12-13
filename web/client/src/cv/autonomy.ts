@@ -126,7 +126,10 @@ export function describeLevelAllowedTypes(
   if (rule.allow_multi_q) extras.push('2–4 题均为常规单选的多题卡');
   if (rule.allow_blocked) extras.push('有安全退路的卡住求助（仅限单题卡）');
   if (extras.length === 0) return '仅单题常规低风险单选';
-  if (extras.length === 1) return `常规低风险单选与${extras[0]}`;
+  if (extras.length === 1) {
+    const sep: string = /^\d/u.test(extras[0]) ? '与 ' : '与';
+    return `常规低风险单选${sep}${extras[0]}`;
+  }
   return `常规低风险单选、${extras[0]}与${extras[1]}`;
 }
 

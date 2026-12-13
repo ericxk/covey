@@ -1344,6 +1344,46 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   assert.equal(truncRemoveVisible.exempt, 154);
   assert.equal(truncRemoveVisible.topicsTruncated, true);
 
+  // 截断态下对隐藏区话题改档（发件在途项无 prevMode、桥接项有 prevMode）：
+  // mergePendingScopeChanges 把桥接项的 prevMode 补到同键在途项上，发件在途与回执后计数全程守恒（总数不变、原档 -1、新档 +1）
+  const hiddenInFlight = [{ kind: 'topic', id: 't-hidden-202', mode: 'manual', createdAt: MON * 1000 }];
+  const hiddenBridge = new Map([
+    [
+      'topic:t-hidden-202',
+      {
+        kind: 'topic',
+        id: 't-hidden-202',
+        mode: 'manual',
+        createdAt: MON * 1000 - 5,
+        pending: false,
+        prevMode: 'standard',
+        baseRaw: truncRawWithTwoVisible,
+        doneAt: 0,
+      },
+    ],
+  ]);
+  const combinedHiddenPending = S.mergePendingScopeChanges(hiddenInFlight, hiddenBridge);
+  assert.equal(combinedHiddenPending.length, 1);
+  assert.equal(combinedHiddenPending[0].prevMode, 'standard');
+  assert.notEqual(combinedHiddenPending[0].pending, false, '发件在途期间保留在途标记，同时带出桥接项的 prevMode');
+  const truncInFlightHiddenChange = S.mergeAutonomyOverrides(
+    {
+      projects: [],
+      topics: truncRawWithTwoVisible.topics,
+      topics_total: 204,
+      picked: 52,
+      exempt: 152,
+    },
+    combinedHiddenPending,
+    // 模拟 pendingOps.overlaySnapshot 已把隐藏话题在快照里乐观覆写成新档位 manual
+    [{ key: 't-hidden-202', number: 202, title: '隐藏区旧话题', kind: 'topic', project_key: null, autonomy: 'manual', updated_at: MON }],
+    [],
+  );
+  assert.equal(truncInFlightHiddenChange.topics.length, 3);
+  assert.equal(truncInFlightHiddenChange.topicsTotal, 204, '截断态隐藏行发件在途期间总数绝不多算 1');
+  assert.equal(truncInFlightHiddenChange.picked, 51, '原标准档托管数在途期间同步减 1');
+  assert.equal(truncInFlightHiddenChange.exempt, 153, '停托数在途期间同步加 1');
+
   // 截断态下对隐藏区话题改档（提供 prevMode）：从隐藏区迁至可见区，总数严格守恒
   const truncChangeHidden = S.mergeAutonomyOverrides(
     truncRawWithTwoVisible,
@@ -1448,6 +1488,7 @@ test('托管 v2 二期范围覆盖：专项文案修正、候选严格过滤、o
   assert.match(scopePanelSrc, /modeTouched/u);
   assert.match(scopePanelSrc, /nextPickerModeOnCandidate/u);
   assert.match(scopePanelSrc, /isScopeBridgeSettled/u);
+  assert.match(scopePanelSrc, /mergePendingScopeChanges/u);
   assert.match(scopePanelSrc, /aut-dlg-foot/u);
   const scopeCtlSrc = readSrc('cv', 'AutonomyScopeControl.tsx');
   assert.match(scopeCtlSrc, /clearFeedback/u);
@@ -1559,13 +1600,13 @@ test('托管 v2 三期对齐：题型细控文案、动态放行边界、无倒�
   // 1. 各档放行范围描述与细控开关严格同步，避免与已开细控自相矛盾
   assert.equal(A.describeLevelAllowedTypes('light', { allow_multi_q: true, allow_blocked: true }), '仅单题常规低风险单选');
   assert.equal(A.describeLevelAllowedTypes('standard', { allow_multi_q: false, allow_blocked: false }), '仅单题常规低风险单选');
-  assert.match(
+  assert.equal(
     A.describeLevelAllowedTypes('standard', { allow_multi_q: true, allow_blocked: false }),
-    /2–4 题均为常规单选的多题卡/u,
+    '常规低风险单选与 2–4 题均为常规单选的多题卡',
   );
-  assert.match(
+  assert.equal(
     A.describeLevelAllowedTypes('standard', { allow_multi_q: false, allow_blocked: true }),
-    /卡住求助（仅限单题卡）/u,
+    '常规低风险单选与有安全退路的卡住求助（仅限单题卡）',
   );
   const trustAll = A.describeLevelAllowedTypes('trust', { allow_multi_q: true, allow_blocked: true });
   assert.match(trustAll, /2–4 题均为常规单选的多题卡/u);
